@@ -1041,6 +1041,11 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         if ((mine && mine->p.type == CAM_LFACE)
             || (!mine && ((uint16_t)(f->ops[i].opcode - 0x3c) <= 12 || (uint16_t)(f->ops[i].opcode - 0xc9) <= 0x23))) {
             free(ev->e);
+            if ((mine && (mine->lthr || mine->p.lf_opcode == 0x3f)) || f->ops[i].opcode == 63) {   /* ours (safety): name the thread */
+                snprintf(err, errn, "operation %d is a lathe Thread: %s (lathe posts: decision P4) - not posted",
+                         i + 1, "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
+                return 0;
+            }
             snprintf(err, errn, "operation %d is a lathe operation (%s): lathe posts are not supported here (decision "
                      "P4) - leave it out of the post",
                      i + 1, mine ? cam_type_label(mine->p.type) : f->ops[i].type[0] ? f->ops[i].type : "lathe");

@@ -74,7 +74,7 @@ OcsBody *ocs_from_xt(const uint8_t *xb, size_t n, double scale, char *err, size_
 
 /* ---- names (formats/solid_history.md 3; McEptr records). Records are numbered per body (0 .. ocs_nrecs - 1); a ref is a chain entity,
    another record, or none. Each op of the body has its three lists (McOperation +0x44 / +0x60 / +0x80). */
-enum { OCS_REF_NONE = 0, OCS_REF_ENT = 1, OCS_REF_REC = 2 };
+enum { OCS_REF_NONE = 0, OCS_REF_ENT = 1, OCS_REF_REC = 2, OCS_REF_VAL = 3 };   /* VAL: r1 / r2 written as the number itself (a primitive face's index, formats/solid_primitive_save.md 2) */
 typedef struct { uint32_t kind; int op; int r1t, r2t; int64_t r1, r2; } OcsRec;
 int ocs_nrecs(const OcsBody *b);
 const OcsRec *ocs_rec(const OcsBody *b, int i);
@@ -115,16 +115,47 @@ int ocs_fillet(const OcsBody *b, const int *edges, int ne, const OcsFilP *p, Ocs
    FUN_180032890's 2D solve (equal to the distances at right angles). The result carries the blend names like ocs_fillet's. */
 typedef struct { int type; double d1, d2; int propagate, mitered; } OcsChamP;   /* mitered: stored, built as one batch (OCCT's MakeChamfer; ps_chamfer's edge-by-edge loop NOT reproduced) */
 int ocs_chamfer(const OcsBody *b, const int *edges, const int *sides, int ne, const OcsChamP *p, OcsBody **out, char *err, size_t errn);
+/* ---- Variable Fillet (formats/solid_fillet.md 12; sld_var_fillet 0x1800e2ef0 -> ps_var_rad_fillet -> FUN_18003a820 -> BLECVR): per edge k[i] radius
+   points, s = the normalized parameter on the edge's interval (t = t0 + s (t1 - t0), FUN_18003a820), r = the radius (part units). linear = P+0 == 1
+   (Linear, KI option 0x3e85); else Smooth. The law between the points is OCCT's (ours, formats/solid_fillet.md 12.6): Linear = piecewise linear in
+   the spine parameter, Smooth = Law_Interpol through the points. Every edge of an OCCT contour must be one of `edges` (a tangent continuation without
+   radius points: 0, err "NOT PORTED ..."). Names as ocs_fillet's. */
+int ocs_var_fillet(const OcsBody *b, const int *edges, int ne, const int *k, const double *const *s, const double *const *r, int linear,
+                   OcsBody **out, char *err, size_t errn);
+/* the edge's vertices (TopExp::Vertices, the edge's first / last parameter; 0-based in TopExp::MapShapes VERTEX order: ps_get_edge_vertices) */
+int ocs_edge_verts(const OcsBody *b, int edge, int v[2]);
+/* the point at the normalized parameter s of the edge's interval (ps_get_edge_interval + ps_get_edge_point) */
+int ocs_edge_eval(const OcsBody *b, int edge, double s, double p[3]);
+/* the edge's point nearest to the line o + t d: *s its normalized parameter, *dist its distance to the line (PK_TOPOL_range_vector stand-in) */
+int ocs_edge_nearest(const OcsBody *b, int edge, const double o[3], const double d[3], double *s, double *dist);
+/* ---- Face to Face Fillet (formats/solid_fillet.md 13; sld_face_face_fillet 0x1800e1e60 -> ps_face_face_fillet -> FUN_180035800 -> PK_FACE_make_blend).
+   Built only where OCCT makes the same blend: constant radius between two sets of faces that meet along common edges (the rolling-ball blend of those
+   edges, BRepFilletAPI_MakeFillet). Anything else: 0 with *why = 1 no common edge between the sets, 2 the tangent continuation of a common edge leaves
+   the sets (propagate off), and err; *why = 0 = a kernel failure. */
+int ocs_fxf(const OcsBody *b, const int *f1, int n1, const int *f2, int n2, double radius, int propagate, OcsBody **out, int *why, char *err, size_t errn);
 /* ---- Shell (formats/solid_shell.md; sld_shell 0x180166370 -> ps_shell_body -> PK_BODY_hollow_2). faces = the faces left open (none: a closed cavity); dir 0 inward t1,
    1 outward t2, 2 both (union of the two). 0 on failure with err ("Cannot shell body with all faces open." = sld 338). */
 typedef struct { int dir; double t1, t2; } OcsShellP;
 int ocs_shell(const OcsBody *b, const int *faces, int nf, const OcsShellP *p, OcsBody **out, char *err, size_t errn);
+/* ---- Thicken (formats/solid_thicken.md; sld_thicken -> ps_thicken_sheet_op -> PK_BODY_thicken_3): b a sheet; dir 0 Direction 1 (t1, against the face normal),
+   1 Direction 2 (t2, along it), 2 Both. The result carries one more op with the 0x2f / 0x31 / 0x1a / 0x19 names (Both: unnamed). err = sld 567 / 875 text */
+int ocs_thicken(const OcsBody *b, int dir, double t1, double t2, OcsBody **out, char *err, size_t errn);
+OcsBody *ocs_brick_from_brep(const uint8_t *s, size_t n);   /* a shape named as an imported brick (op 0: edges kind 0, faces 0x34) */
 /* ---- Trim by Plane (formats/solid_trim_plane.md): the part of b on the normal side of the plane (flip: the other side) is kept; split: the other side is returned as a second body.
    out[0] = the kept part (the body's history + an unnamed op), out[1] = the rest (split only). 0 on failure with err. */
 int ocs_trim_plane(const OcsBody *b, const double org[3], const double nrm[3], int split, int flip, OcsBody *out[2], int *nout, char *err, size_t errn);
 /* ---- Draft Faces (formats/solid_draft.md): the faces tilted by `angle` (radians, signed) about their intersection with the reference face's plane; a positive angle widens the part going away from the reference face (Parasolid's sign, checked on the real kernel).
    The result is b with an unnamed op. 0 on failure with err. */
 int ocs_draft(const OcsBody *b, int ref_face, const int *faces, int nf, double angle, OcsBody **out, char *err, size_t errn);
+/* ---- Draft, all four modes (sld_draftface 0x180113b60; formats/solid_draft.md): mode 0 Face (ref_face), 1 Plane / 3 Extrude (dir, the plane org / nrm), 2 Edge (dir, ref_edges[i] =
+   face i's hinge edge); rev negates the direction; angle in radians (negative: the direction negated). Names as ps_draft_faces. */
+typedef struct { int mode, ref_face, rev; const int *ref_edges; double dir[3], org[3], nrm[3]; } OcsDraftP;
+int ocs_draft2(const OcsBody *b, const OcsDraftP *p, const int *faces, int nf, double angle, OcsBody **out, char *err, size_t errn);
+/* ---- Trim to Surface/Sheet (formats/solid_trim_plane.md): the tool = surf (an untrimmed NURBS net: cp w, wx, wy, wz per point, nv rows of nu - as OccOpenSurf) or
+   sheet (a sheet body); the front side (the tool normal's side) kept, flip the back; split: the other side's pieces as new bodies. out has room for 8. *eid = the sld
+   message on failure (673 would destroy solid, 674 does not bisect, 552 failed). */
+typedef struct { int nu, nv, du, dv, nku, nkv; const double *ku, *kv, *cp; } OcsNurbs;
+int ocs_trim_sheet(const OcsBody *b, const OcsNurbs *surf, const OcsBody *sheet, int split, int flip, OcsBody **out, int *nout, int *eid, char *err, size_t errn);
 /* ---- Patterns (formats/solid_pattern.md): a copy of b moved by the row-major 3 x 4 matrix m (names dropped), and an op marked unnamed with the reason */
 OcsBody *ocs_moved(const OcsBody *b, const double m[12]);
 void ocs_op_unname(OcsBody *b, int op, const char *why);
@@ -138,7 +169,9 @@ int ocs_edge_faces(const OcsBody *b, int edge, int f[2]);         /* ps_get_edge
    rad between the edge tangents at the shared vertex; ps_edge_find_tangents is NOT DECODED) */
 int ocs_tangent_edges(const OcsBody *b, int edge, int **out);
 int ocs_tangent_faces(const OcsBody *b, int face, int **out);
-int ocs_sub_center(const OcsBody *b, int kind, int idx, double c[3]);   /* ps_get_bbox_center: kind 0 face, 1 edge */
+int ocs_sub_center(const OcsBody *b, int kind, int idx, double c[3]);
+int ocs_is_solid(const OcsBody *b);                                   /* the body has a solid (0: a sheet; Trim to Sheet's is_solid_a_sheet) */
+int ocs_sub_dir(const OcsBody *b, int kind, int idx, double d[3]);       /* Draft to Edge's direction: a planar face's outward normal (kind 0) / a line edge's direction (1); 0 = neither */   /* ps_get_bbox_center: kind 0 face, 1 edge */
 int ocs_find_rec(const OcsBody *b, int kind, int rec);            /* the face (0) / edge (1) carrying record rec, -1 */
 /* the picks of sld_pick_one_ent with mask 7 on one body: the nearest face hit along o + t d (*face, *t); *edge = an edge of the body within
    `ap` (part units, measured perpendicular to the ray) of the ray, the nearest along it; -1 when none. 1 when something was hit */

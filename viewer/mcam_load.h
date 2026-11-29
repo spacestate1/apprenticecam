@@ -372,6 +372,9 @@ typedef struct {
     double ctl_seq[3];      /* page 8 nc_output_ctrl (ent +0x80): +0 StartSeqNum, +8 SeqNumInc, +0x10 the maximum */
     int ctl_ncout[4];       /* nc_output_ctrl +0x129 op comments, +0x12a group comments, +0x12b group name, +0x12d machine name */
     int ctl_arcfeed;        /* page 9 ent +0xa35: the mill NC path feed ctrl +0xd (AdjustArcFeedrates(1)) */
+    int ctl_lcyc_ok; unsigned char ctl_lcyc[0x25];   /* page 10 (CCNCControl::AddNcCycles 0x1800317a0: control +0x1020 -> ent +0x80) the lathe canned
+                               cycles nc_lathe_cycles_ctrl (GetCycles_L 0x180036c50: control +0x5b06 -> +0x1346 = ent +0x3a6), bytes 0..0x24 (the
+                               CCNCMachine::DoThread* / DoFirstStart* flags 0x10..0x24, mcmachinedef 0x180073d10..; formats/lathe.md 17) */
     int ctl_post_ok; unsigned char ctl_post[15];   /* the control's post_dlg_settings (CCNCControl::GetPostSettings +0x416b..+0x4179 = file_ctrl
                                +0xd3b = page-2 ent +0xdc9; formats/align_geo.md 4.1): [0] NCI keep, [1] NCI overwrite, [2] NC keep, [3] NC
                                overwrite (0 = Ask), [8] NC edit. Read for 2017 parts (major 0x13); X9: NOT DECODED (ctl_post_ok 0) */

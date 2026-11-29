@@ -2923,9 +2923,10 @@ static int dispatch(Nci *N)
         return 1;
     }
     case 200: case 0xc9:
-        if (!comments_on_path(N)) return 0;
-        /* rd200 / rd201 + pthread0$ / CPostThread::ProcessThread / pthd_end$: NOT DECODED (lathe threading) */
-        return 1;
+        /* rd200 / rd201 + pthread0$ / CPostThread::ProcessThread / pthd_end$: NOT DECODED (lathe threading). Ours (safety): the run stops
+           with an error instead of posting the program without the thread */
+        mp_rt_error(N->r, 0, "NCI record %d (a lathe thread cycle): thread posting (the post's rd200 / rd201) is NOT DECODED - the threads would be missing - not posted", g);
+        return -1;
     case 900:
         if (!comments_on_path(N)) return 0;
         rd_simple(N, 900, rc->prm);

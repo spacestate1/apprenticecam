@@ -288,7 +288,7 @@ is the angle 90 deg -+ prm+0x1c0, and the 89.9 / 90.1 deg tests at 1.56905 / 1.5
 ## 6 WriteCutList 0x1801f6c60 (one-way, cc off / control) [D]
 ```
 if (count == 0) return OK
-cc in {0, 2, 3} ((op+0x568 & 0xfffc) == 0 && != 1): shift every cut-list point by -(ltool_rec+0x30, +0x38) rotated into the frame, and the part ctour by the same (restored after the pass)   // not the target
+cc in {0, 2, 3} ((op+0x568 & 0xfffc) == 0 && != 1): shift every cut-list point by -(ltool_rec+0x30, +0x38) rotated into the frame, and the part ctour by the same (restored after the pass)   // ported 2026-11-27 (lathe_toolcomp.md 16.4)
 if (this[0x268]) { save op+0x1370; op+0x1370 = 0 }
 BufferPass -> ShortenBufferedPass -> ExtendBufferedPass -> inspection -> chip break preprocess; any failure = fail
 this+0x1bc = 0

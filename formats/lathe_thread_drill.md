@@ -1,6 +1,6 @@
 # Lathe Thread (opcode 63), Lathe Drill (64), Lathe Point (65): decoded from mclathe.dll (2026-11-24)
 
-Status: DECODE ONLY (read-only analysis), nothing ported. Source: `decomp/mclathe_all.c` (local-only dump of mclathe.dll),
+Status: Drill PORTED (formats/lathe.md 14), Thread PORTED 2026-11-28 (section 7: UNVERIFIED, no stored Thread NCI on this machine), Point decode only. Source: `decomp/mclathe_all.c` (local-only dump of mclathe.dll),
 functions cited as `Name 0xaddr`; print with `python3 tools/decomp_fn.py decomp/mclathe_all.c 'REGEX'`. Style and the op
 frame (op = ent+0x68, `FixLatheToolOrigin`, `lwr_sof`, `SendLToolHome`, feed op+0x310 neg = per rev, rpm op+0x328, view
 op+0x6d0 / +0x6d2 = WCS, +0x570 / +0x572 = Tplane) as formats/lathe.md sections 5 / 6. Labels: **by use** = inferred
@@ -188,7 +188,8 @@ Which of the third coordinate / second coordinate of `world_to_lathe` is the hol
 | 0x138 / 0x140 | f64 / u8 | 506 + 517 / 10506 | depth + incremental flag (518 flag) |
 | 0x300 | f64 | 512 / 10512 | tool tip angle (degrees; `ToolTipLength`) |
 | 0x1269 / 0x126a | u8 | none | "measure from stock" flags for clearance / feed plane (by use, 2.1) |
-Defaults: NOT AVAILABLE (LATHE_INCH defaults and millturn.mcam_8 not mounted).
+Defaults: NOT AVAILABLE (LATHE_INCH defaults and millturn.mcam_8 not mounted). (2026-11-28: measured since - formats/lathe.md 14.2; the
+Drill page's controls -> these fields: formats/drill_dialog_fields.tsv; the new Drill command: lathe.md 14.)
 
 ### 2.3 The cycle (`CLNciFmt::wr_ldrill_cycle 0x1800c2150(ent, machine, p_2d (x, y), Zc, Zr, depth)`)
 - Esc (`KeyPress(0x1b)`) -> ok = 0. The point converted back: X = `latheX_to_wcsY(x)`, Zc / Zr / depth via `latheZ_to_wcsX`.
@@ -244,3 +245,39 @@ dir), 0x24 (+0x548), 0x28 / 0x29 / 0x2a (+0xfc / +0x100 / +0xf8), 0x37 (post fil
 4. Drill: the cycle names / which controls each cycle enables (post text page 40 via `CPostText::GetTextFromPageIndex`, `CLDrillProp::OnSelchangeCycleCombo`, around line 29230 of the dump; address not noted); the `wr_ldrill_cycle` sign rule and the second / third coordinate of `world_to_lathe`; `wr_lin_move` with gcode -1; fmt+0x292e / +0x2930, fmt+0x250.
 5. Point: `wr_lin_move` gcode -1, `TOOLPATHOPCLASS::CalcRapidPts` / `ToolDiffRapid`, the meaning of tp+0xd8 values, what a plain rapid point writes.
 6. Defaults of all three ops (LATHE_INCH / LATHE_MM `.mcam-defaults`, not mounted): none quoted.
+
+## 7 Thread PORTED (2026-11-28, branch lathe-thread on lathe-new-cutoff): viewer/lathe_thread.c
+Status: the engine is ported; **UNVERIFIED against Mastercam** - no Thread op with stored NCI exists on this machine.
+- Searched for opcode 63 (every file with the 0x98 part header): ~/mastercam-re/files (incl. the hashed copies), `<windows>/Users/Public/Documents/
+  shared Mcam2017`, <mastercam-samples> (912 parts, all .mcam there), tools/tests/screenshots/PARTS. Thread records only in
+  LATHE_INCH / LATHE_MM `.mcam-defaults` / `.mcam-operations` (op 3 inch, op 6 mm) and four hashed copies of those files in ~/mastercam-re/files -
+  none carries NCI. No `.nci` file anywhere on the machine. So nothing below is checked against Mastercam's output.
+- Record layouts: 200 / 201 are decoded since this doc was written (formats/lathe_nci_records.md 2.3: `bnci_wr_l200 0x1800943b0`, `bnci_wr_l201
+  0x180094520`), so section 0's "NOT DECODED" for them is superseded.
+- What the port does, as 1.1 - 1.6 read (every expression in the decompile's order): bnci_lthread's guard (taper beyond +/- 1.570795326794896 rad:
+  no NCI - refused here with that reason), the radii for ID / OD (halved) and face (not halved) with the allowances when op +0x1231 == 0, the taper
+  shift by op +0x1230 and the sign of the taper, the overrun away from the start, R3, the negative side; the multi-start accel shift (op +0x12b8 /
+  +0x1250 > 1 / +0x12ba; +/- by op +0x12b9) **which also rewrites the stack copy's lead into the positive pitch** (local_17e0: the copy is what
+  find_first_cut_from_ncuts, find_thread_rapid_pt and wr_thread_cycle read, so record 201's lead is then the pitch); the first cut (op +0x1240, or
+  find_first_cut_from_ncuts with its w = p / 12 for R2 < R1 / face); find_thread_rapid_pt in full incl. the face branch (output (radial, Z) swapped)
+  and the `(short)(int)` truncations of the pass count (x86: out of range -> 0); the one G0 (`wr_lin_move` gcode 0 at op +0x310: lathe_nci.h
+  lnw_wr_lin, the first move of the op); record 200 (starts: 1, or op +0x1250 when op +0x12b8 and != 0, negated when > 1 and op +0x12b9 == 0 -
+  the 200 test does not read op +0x12ba) and 201 (the points A = (Zs, R1), B = (Ze, R2), C = (Ze, R3) with the third component left over from the
+  previous point, view_to_world(op +0x6d2) -> world_to_view(op +0x572), a / b / c / d / e picked by local_222 / local_224).
+- `calc_thd_pts` returns >= 1 unless calloc fails (read in full): wr_thread_cycle then writes 200 / 201 whatever the zigzag; the zigzag itself is only
+  drawn / used for update_boundaries_linear (the stock): **not ported** (no display of the passes; the toolpath shown is the G0 alone).
+- Refused: planes other than the measured ones (view Top with the identity matrix, Tplane rows (0,1,0) (0,0,1) (1,0,0), both origins 0: as
+  lathe_drill_gen), start = end (find_thread_rapid_pt's atan of x / 0), a start point that is not a number.
+- The start / end-of-operation rapids (lathe_rapid.c) are applied to a stored op as for the other engines; for opcode 63 they refuse at
+  LATHEPROJECTCLASS::OpType / the threading tool outline (THDINSERTCLASS: NOT PORTED) and the op keeps its moves with that warning. After the cycle
+  Mastercam sets prev_nc_pt to the start point (local_1f8; FUN_180166910 with components: NOT DECODED) and fmt+0x292e / +0x2930 = 0xc9 / 0xc8.
+- Hooks: cam_fileop.c opcode 63 -> CAM_LFACE; cam2d.c gen_lathe_thread (the record alone: a Thread op has no geometry) -> CamOp.m (the G0) and
+  CamOp.lthr / lthr_rec (200's 8 fields, 201's 13, in the writers' argument order); cam_cli `--lthread F` prints them; tools/tests/lathe_oracle.py
+  compares 200 / 201 field by field (within its tol) when a stored Thread has them (a difference -> DIFFERS).
+- The post (viewer/mp): rd200 / rd201 and the pthread0$ / CPostThread machinery are NOT DECODED there (mp_nciloop.c 2925, nci_ascii.c 607 warns
+  "lathe thread record"); our NCI writer does not write lathe ops at all (nci_write.c: "lathe / wire operations are not written"), so nothing reaches
+  the post from a regenerated thread: no post output format changed.
+- Checks: tools/tests/lathe_thread_test.sh - LATHE_INCH.mcam-defaults op 3 worked out by hand (G0 Z0.210944 X0.225, first cut 0.0120487, records
+  200 / 201) and 21 record edits (ID, equal depth / area by first cut, first cut 0, last cut + spring cuts, taper both ends, negative X, allowances,
+  overrun toward +Z, multi-start both directions and not enabled, negative lead-in, NC type 2, pitch lead, face) against a separate Python reading of
+  1.3 - 1.6, plus the refusals: LATHE THREAD TEST OK.

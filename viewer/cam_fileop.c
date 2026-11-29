@@ -50,7 +50,9 @@ int cam_fileop_type(const Op *o) {
     case 64: return CAM_LFACE;      /* Lathe Drill (CLDrillTp, viewer/lathe_finish.c lathe_drill_gen; formats/lathe_thread_drill.md 2) */
     case 60: return CAM_LFACE;      /* Lathe Rough (CLRoughTp, viewer/lathe_rough.c; formats/lathe_rough_*.md) */
     case 61: return CAM_LFACE;      /* Lathe Finish (CLFinishTp, viewer/lathe_finish.c; formats/lathe_finish.md): regenerated under the lathe op type, gen_lathe_face dispatches on the record's opcode */
+    case 63: return CAM_LFACE;      /* Lathe Thread (CLThreadTp, viewer/lathe_thread.c; formats/lathe_thread_drill.md 1) */
     case 67: return CAM_LFACE;      /* Lathe Cutoff (CLCutoffTp, viewer/lathe_finish.c lathe_cutoff_gen; formats/lathe_groove_cutoff.md 2) */
+    case 68: return CAM_LFACE;      /* Lathe Groove (Chain) (CLGrooveTp::bnci_lplunge_rough, viewer/lathe_groove.c; formats/lathe_groove_cutoff.md 1 / 4) */
     case 66: return CAM_LFACE;      /* Lathe Face (mclathe.dll CLFaceTp, viewer/lathe_face.c; formats/lathe.md 6) */
     case 134: switch (rd16(o->raw, o->raw_n, 0x1228)) {   /* 2D High Speed style */
         case 0: return CAM_DYNAMIC; case 1: return CAM_AREA; case 2: return CAM_DYNCONTOUR; case 3: return CAM_PEEL; }

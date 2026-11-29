@@ -25,6 +25,9 @@
 #include "lathe_face.h"   /* Lathe Face (opcode 66, CAM_LFACE) */
 #include "lathe_finish.h" /* Lathe Finish (opcode 61, regenerated under CAM_LFACE, the lathe op type) */
 #include "lathe_newop.h"  /* a new Lathe Face of the menu / ribbon (CamParams.lf_new) */
+#include "lathe_rapid.h"  /* the start / end-of-operation rapids of the lathe ops */
+#include "lathe_groove.h"  /* Lathe Groove (opcode 68, regenerated under CAM_LFACE) */
+#include "lathe_thread.h" /* Lathe Thread (opcode 63): the G0 + the cycle records 200 / 201 */
 
 /* ------------------------------------------------------------------------------------------------ chaining */
 static double d2(V3 a, V3 b) { return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z); }
@@ -1047,6 +1050,13 @@ static const char *TYPE_LABELS[CAM_NTYPES] = { "", "Contour", "Pocket", "Drill",
                                                "Lathe Face" };   /* CAM_LFACE: opcode 66 (mcam_opcode_name) */   /* CAM_SFPENCIL: classic op 39 (mccoreres 4360; surf_classic3.md 10) */   /* CAM_SFPROJECT: op 13 (mccoreres 4338) */   /* CAM_SFRADIAL: op 12 (mccoreres 4337) */   /* CAM_SRPLUNGE: op 44 (mccoreres 4365; surf_classic2.md 2) */   /* CAM_SRMPOCKET: op 131 (mccoreres 4432), op 10's engine (surf_classic2.md 1) */   /* CAM_BLEND: classic op 109 (mcmsurfres 142 "Finish blend parameters"; formats/blend.md) */   /* CAM_PENCIL: the 3D gallery item (HST op 132 style 6, formats/pencil.md) */   /* engraveres: the gallery / menu 3628 item (opcode 416) */   /* mccoreres 4635 (the HST name block, Raster = 4619) */   /* op 11: mccoreres op description (classic finish parallel) */   /* the 3D gallery item (HST op 132 style 2) */   /* srough: the op names
                                                mccoreres 4335 / 4330 (Mastercam's operation description for op 10 / 5) */
 const char *cam_type_label(int t) { return t > 0 && t < CAM_NTYPES ? TYPE_LABELS[t] : "Op"; }
+/* a new lathe op made here (CamParams.lf_new) keeps CAM_LFACE (the lathe op type) - its name by its opcode (mcam_opcode_name 61 "Lathe Finish") */
+const char *cam_op_type_label(const CamParams *p) {
+    if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3c) return "Lathe Rough";   /* mcam_opcode_name 60 */
+    if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x40) return "Lathe Drill";   /* mcam_opcode_name 64 */
+    if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3f) return "Lathe Thread";  /* mcam_opcode_name 63 */
+    if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x43) return "Lathe Cutoff";  /* mcam_opcode_name 67 */
+    return p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3d ? "Lathe Finish" : cam_type_label(p->type); }
 int cam_type_from_label(const char *s) {
     for (int t = 1; t < CAM_NTYPES; t++) if (!strcasecmp(s, TYPE_LABELS[t])) return t;
     if (!strcasecmp(s, "Chamfer")) return CAM_CONTOUR;
@@ -4310,50 +4320,42 @@ static void cam_v3(int id, const double org[3], V3 *q) { double w[3] = { q->x, q
    formats/lathe_finish.md 10; UNVERIFIED against Mastercam output). The op's TP refs in file order: kind 6 starts a chain, kind 7 its entities, kind 1 a point
    entity: the points in front of a chain are its entry points, the points after the last chain the exit points (CFinishTpGeometry::GetAllGeometry). Chain
    entities must be lines / arcs in the Top plane; the contour frame = world (x = Z, y = X). */
-static int gen_lathe_finish(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
-    McamFile *fm = (McamFile *)f;
-    LfinChain ch[64]; McceEnt *ents[64]; int nch = 0;
-    double (*pend)[2] = malloc(sizeof *pend * (size_t)(f->ntp + 1)); int npend = 0;
-    double (*entry[64])[2]; int nentry[64];
-    int32_t *ids = malloc(sizeof(int32_t) * (size_t)(f->ntp + 1)); int *revs = malloc(sizeof(int) * (size_t)(f->ntp + 1)); int nid = 0;
-    char err[400] = ""; int ok = 1;
+/* the start / end-of-operation rapids of a stored lathe op (lathe_rapid.c: add_rapid_from_prev_pt / SendLToolHome with the chuck / stock
+   components, formats/lathe_nci_records.md 4.8). Refused (NOT DECODED / NOT PORTED for this op): the cut moves are kept and the reason
+   becomes the op's warning, as before */
+static void lathe_start_end_rapids(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn, LfinMove **lm, int *nl) {
+    char e[400] = "";
+    if (lathe_rapid_apply(f, fo, rec, srcn, lm, nl, e, sizeof e)) { if (strstr(op->warning, "rapids are not made")) op->warning[0] = 0; if (e[0]) snprintf(op->warning, sizeof op->warning, "%s", e); }
+    else snprintf(op->warning, sizeof op->warning, "%s", e);
+}
+/* the chains of a lathe Finish as the engine takes them: NCH chains (Chain: entity indices / directions in F) with the point entities in
+   front of each (ENTRY[c], NENTRY[c]: world x, y) and the points after the last chain (EXITP) -> lathe_finish.c; FO = the stored op (its
+   start / end rapids, lathe_rapid.c) or NULL (a new op: not yet in the op list, no rapids - as a new Face) */
+static int lfin_run(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn, const Chain *chs, int nch,
+                    double (*const *entry)[2], const int *nentry, const double (*exitp)[2], int nexit) {
+    LfinChain ch[64]; McceEnt *ents[64]; int nc = 0, ok = 1;
+    char err[400] = "";
     static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    for (int i = 0; i <= f->ntp && ok; i++) {
-        const TpRef *t = i < f->ntp ? &f->tp[i] : NULL;
-        if (t && t->op_id != fo->id) continue;
-        if (!t || t->kind == 6) {
-            if (nid) {
-                Chain c; memset(&c, 0, sizeof c);
-                if (nch >= 64 || !cam_chain_from_idns(fm, ids, revs, nid, &c)) { snprintf(err, sizeof err, "Lathe Finish: a chain cannot be rebuilt here (missing geometry)"); ok = 0; break; }
-                McceEnt *me = malloc((size_t)(c.n + 1) * sizeof *me);
-                for (int k = 0; k < c.n && ok; k++) {
-                    const Ent *E = &f->ents[c.ent[k]]; int r = c.rev[k]; McceEnt *x = &me[k]; memset(x, 0, sizeof *x);
-                    if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; x->id = 'L'; x->a[0] = u.x; x->a[1] = u.y; x->a[2] = v.x; x->a[3] = v.y; }
-                    else if (E->type == E_ARC && cam_arc_in_plane(E, ID)) { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; }
-                    else { snprintf(err, sizeof err, "Lathe Finish: a chain entity is not a line or an arc in the view plane (spline / 3D: NOT PORTED)"); ok = 0; }
-                }
-                if (ok) {
-                    entry[nch] = malloc(sizeof(double[2]) * (size_t)(npend + 1)); memcpy(entry[nch], pend, sizeof(double[2]) * (size_t)npend); nentry[nch] = npend; npend = 0;
-                    ents[nch] = me; ch[nch] = (LfinChain){ me, c.n, (const double (*)[2])entry[nch], nentry[nch] }; nch++;
-                } else free(me);
-                cam_chain_free(&c);
-            }
-            nid = 0;
-            if (!t) break;
-            continue;
+    for (int k = 0; k < nch && ok; k++) {
+        const Chain *c = &chs[k];
+        McceEnt *me = malloc((size_t)(c->n + 1) * sizeof *me);
+        for (int j = 0; j < c->n && ok; j++) {
+            const Ent *E = &f->ents[c->ent[j]]; int r = c->rev[j]; McceEnt *x = &me[j]; memset(x, 0, sizeof *x);
+            if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; x->id = 'L'; x->a[0] = u.x; x->a[1] = u.y; x->a[2] = v.x; x->a[3] = v.y; }
+            else if (E->type == E_ARC && cam_arc_in_plane(E, ID)) { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; }
+            else { snprintf(err, sizeof err, "Lathe Finish: a chain entity is not a line or an arc in the view plane (spline / 3D: NOT PORTED)"); ok = 0; }
         }
-        if (t->kind == 7) { ids[nid] = t->ent; revs[nid] = t->rev == 0 || t->rev == 1 ? t->rev : -1; nid++; }
-        else if (t->kind == 1) { pend[npend][0] = t->xyz[0]; pend[npend][1] = t->xyz[1]; npend++; }
+        if (ok) { ents[nc] = me; ch[nc] = (LfinChain){ me, c->n, (const double (*)[2])entry[k], nentry[k] }; nc++; } else free(me);
     }
     LfinMove *lm = NULL; int nl = 0; char w[300] = "";
     if (ok) {
-        LfinIn in = { rec, srcn, ch, nch, (const double (*)[2])pend, npend, mc_systol_units(mcam_is_metric(f))->tol };
+        LfinIn in = { rec, srcn, ch, nc, exitp, nexit, mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol };
         ok = lathe_finish_gen(&in, &lm, &nl, err, sizeof err, w, sizeof w);
     }
-    for (int c = 0; c < nch; c++) { free(ents[c]); free(entry[c]); }
-    free(pend); free(ids); free(revs);
+    for (int c = 0; c < nc; c++) free(ents[c]);
     if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     if (w[0]) snprintf(op->warning, sizeof op->warning, "%s", w);
+    if (fo) lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
     MB b = { 0 };
     for (int i = 0; i < nl; i++) {
         mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
@@ -4362,6 +4364,55 @@ static int gen_lathe_finish(const McamFile *f, CamOp *op, const Op *fo, const ui
     free(lm);
     op->m = b.m; op->nm = b.n;
     return 1;
+}
+static int gen_lathe_finish(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
+    McamFile *fm = (McamFile *)f;
+    Chain chs[64]; int nch = 0;
+    double (*pend)[2] = malloc(sizeof *pend * (size_t)(f->ntp + 1)); int npend = 0;
+    double (*entry[64])[2]; int nentry[64];
+    int32_t *ids = malloc(sizeof(int32_t) * (size_t)(f->ntp + 1)); int *revs = malloc(sizeof(int) * (size_t)(f->ntp + 1)); int nid = 0;
+    int ok = 1;
+    for (int i = 0; i <= f->ntp && ok; i++) {
+        const TpRef *t = i < f->ntp ? &f->tp[i] : NULL;
+        if (t && t->op_id != fo->id) continue;
+        if (!t || t->kind == 6) {
+            if (nid) {
+                memset(&chs[nch], 0, sizeof chs[nch]);
+                if (nch >= 64 || !cam_chain_from_idns(fm, ids, revs, nid, &chs[nch])) { snprintf(op->error, sizeof op->error, "Lathe Finish: a chain cannot be rebuilt here (missing geometry)"); ok = 0; break; }
+                entry[nch] = malloc(sizeof(double[2]) * (size_t)(npend + 1)); memcpy(entry[nch], pend, sizeof(double[2]) * (size_t)npend); nentry[nch] = npend; npend = 0;
+                nch++;
+            }
+            nid = 0;
+            if (!t) break;
+            continue;
+        }
+        if (t->kind == 7) { ids[nid] = t->ent; revs[nid] = t->rev == 0 || t->rev == 1 ? t->rev : -1; nid++; }
+        else if (t->kind == 1) { pend[npend][0] = t->xyz[0]; pend[npend][1] = t->xyz[1]; npend++; }
+    }
+    if (ok) ok = lfin_run(f, op, fo, rec, srcn, chs, nch, (double (*const *)[2])entry, nentry, (const double (*)[2])pend, npend);
+    for (int c = 0; c < nch; c++) { free(entry[c]); cam_chain_free(&chs[c]); }
+    free(pend); free(ids); free(revs);
+    return ok;
+}
+/* a new Finish made here (lathe_newop.c, CamParams.lf_opcode 0x3d): its chains as picked (core_ui cui_lface.c, the lathe chaining) - a point
+   chain (Point mode, cam_chain_is_point) in front of a chain is that chain's entry point, the points after the last chain the exit points
+   (CFinishTpGeometry::GetAllGeometry, as gen_lathe_finish reads them from the TP records) */
+static int gen_lathe_finish_new(const McamFile *f, CamOp *op, const uint8_t *rec, uint32_t srcn) {
+    Chain chs[64]; int nch = 0;
+    double (*pend)[2] = malloc(sizeof *pend * (size_t)(op->nchains + 1)); int npend = 0;
+    double (*entry[64])[2]; int nentry[64];
+    for (int c = 0; c < op->nchains; c++) {
+        const Chain *C = &op->chains[c];
+        if (cam_chain_is_point(f, C)) { const Ent *E = &f->ents[C->ent[0]]; pend[npend][0] = E->a.x; pend[npend][1] = E->a.y; npend++; continue; }
+        if (nch >= 64) { free(pend); for (int k = 0; k < nch; k++) free(entry[k]); snprintf(op->error, sizeof op->error, "Lathe Finish: more than 64 chains"); return 0; }
+        chs[nch] = *C;
+        entry[nch] = malloc(sizeof(double[2]) * (size_t)(npend + 1)); memcpy(entry[nch], pend, sizeof(double[2]) * (size_t)npend); nentry[nch] = npend; npend = 0;
+        nch++;
+    }
+    int ok = lfin_run(f, op, NULL, rec, srcn, chs, nch, (double (*const *)[2])entry, nentry, (const double (*)[2])pend, npend);
+    for (int c = 0; c < nch; c++) free(entry[c]);
+    free(pend);
+    return ok;
 }
 /* Lathe Rough (opcode 60): the op's chains (part, then an optional stock chain; points before / after = entry / exit points: refused) -> lathe_rough.c (one-way OD / ID,
    formats/lathe_rough_*.md; UNVERIFIED against Mastercam output) */
@@ -4404,6 +4455,46 @@ static int gen_lathe_rough(const McamFile *f, CamOp *op, const Op *fo, const uin
     free(ents[0]); free(ents[1]);
     if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     if (w[0]) snprintf(op->warning, sizeof op->warning, "%s", w);
+    lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
+    MB b = { 0 };
+    for (int i = 0; i < nl; i++) {
+        mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
+        if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }
+    }
+    free(lm);
+    op->m = b.m; op->nm = b.n;
+    return 1;
+}
+/* a new Rough made here (lathe_newop.c, CamParams.lf_opcode 0x3c; formats/lathe.md 13): its chains as picked (core_ui cui_lface.c, the lathe chaining
+   type 1: the part chain, then an optional stock chain - CLChainAndCtour::analyze_lchains) -> lathe_rough.c as the stored ops' gen_lathe_rough gives
+   them. Entry / exit points refused as there (build_lctour's entry / exit lists: NOT PORTED). No start / end-of-operation rapids: the new op is not
+   in the stored op list (lathe_rapid.c needs it there) - as a new Face / Finish; after a save and reopen it is a stored op and gets them */
+static int gen_lathe_rough_new(const McamFile *f, CamOp *op, const uint8_t *rec, uint32_t srcn) {
+    McceEnt *ents[2] = { NULL, NULL }; int nent[2] = { 0, 0 }, nch = 0, npts = 0, ok = 1;
+    char err[400] = ""; static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    for (int c = 0; c < op->nchains && ok; c++) {
+        const Chain *C = &op->chains[c];
+        if (cam_chain_is_point(f, C)) { npts++; continue; }
+        if (nch >= 2) { snprintf(err, sizeof err, "Lathe Rough: more than two chains (part + stock)"); ok = 0; break; }
+        McceEnt *me = calloc((size_t)C->n + 1, sizeof *me);
+        for (int k = 0; k < C->n && ok; k++) {
+            const Ent *E = &f->ents[C->ent[k]]; int r = C->rev[k]; McceEnt *x = &me[k];
+            if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; x->id = 'L'; x->a[0] = u.x; x->a[1] = u.y; x->a[2] = v.x; x->a[3] = v.y; }
+            else if (E->type == E_ARC && cam_arc_in_plane(E, ID)) { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; }
+            else { snprintf(err, sizeof err, "Lathe Rough: a chain entity is not a line or an arc in the view plane (spline / 3D: NOT PORTED)"); ok = 0; }
+        }
+        if (ok) { ents[nch] = me; nent[nch] = C->n; nch++; } else free(me);
+    }
+    if (ok && npts) { snprintf(err, sizeof err, "Lathe Rough: the op has %d entry / exit point entities (build_lctour entry / exit lists, G1 through them) - NOT PORTED", npts); ok = 0; }
+    LfinMove *lm = NULL; int nl = 0; char w[300] = "";
+    if (ok) {
+        double tol = mc_systol_units(mcam_is_metric(f))->tol, nc = mcam_is_metric(f) ? 0.002 : 0.0001;
+        LroIn in = { rec, srcn, ents[0], nent[0], ents[1], nent[1], tol, nc };
+        ok = lathe_rough_gen(&in, &lm, &nl, err, sizeof err, w, sizeof w);
+    }
+    free(ents[0]); free(ents[1]);
+    if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    if (w[0]) snprintf(op->warning, sizeof op->warning, "%s", w);
     MB b = { 0 };
     for (int i = 0; i < nl; i++) {
         mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
@@ -4421,6 +4512,7 @@ static int gen_lathe_drill(const McamFile *f, CamOp *op, const Op *fo, const uin
     LdrIn in = { rec, srcn, pt[0], pt[1], pt[2], mc_systol_units(mcam_is_metric(f))->tol };
     LfinMove *lm = NULL; int nl = 0; char err[400];
     if (!lathe_drill_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
     if (np > 1) snprintf(op->warning, sizeof op->warning, "Lathe Drill: only the first of %d points is drilled (bnci_ldrill)", np);
     MB b = { 0 };
     for (int i = 0; i < nl; i++) { mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf; }
@@ -4428,24 +4520,136 @@ static int gen_lathe_drill(const McamFile *f, CamOp *op, const Op *fo, const uin
     op->m = b.m; op->nm = b.n;
     return 1;
 }
-/* Lathe Cutoff (opcode 67): the op's one point entity (tp kind 1) -> lathe_cutoff_gen (the plain cutoff of formats/lathe_groove_cutoff.md 2.7; UNVERIFIED) */
-static int gen_lathe_cutoff(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
-    double pt[3]; int np = 0;
-    for (int t = 0; t < f->ntp; t++) if (f->tp[t].op_id == fo->id && f->tp[t].kind == 1) { if (!np) memcpy(pt, f->tp[t].xyz, sizeof pt); np++; }
-    if (np != 1) { snprintf(op->error, sizeof op->error, "Lathe Cutoff: the operation has %d point entities (bnci_lcutoff needs exactly one)", np); return 0; }
-    LcoIn in = { rec, srcn, pt[0], pt[1], mc_systol_units(mcam_is_metric(f))->tol };
+/* a new Lathe Drill (formats/lathe.md 14): its drill point is the one the Drill page's OnOK (FUN_180029810) makes at its X / Z (op +0x1210 / +0x1208:
+   lathe_to_world((X, 0, Z)) = the world (Z, X, 0) on the planes lnop_drill_planes_ok takes); the page not opened (lf_new 1): no point - bnci_ldrill
+   writes no NCI. Then lathe_drill_gen as for a stored op; no start / end-of-operation rapids (the new op is not in the stored op list, as a new
+   Finish; the drill tool's outline for them, MakeDrillingToolGeo, is not ported either) */
+static int gen_lathe_drill_new(const McamFile *f, CamOp *op, const uint8_t *rec) {
+    if (op->p.lf_new != 2) { snprintf(op->error, sizeof op->error, "Lathe Drill: the operation has no drill point - the Drill page (its OnOK makes the point at its X / Z) was not opened; bnci_ldrill writes no NCI without one"); return 0; }
+    if (!lnop_drill_planes_ok(rec)) { snprintf(op->error, sizeof op->error, "Lathe Drill: the op's planes are not the Top view and the lathe plane at the origin (lathe_to_world for others NOT DECODED)"); return 0; }
+    double z, x; memcpy(&z, rec + LFN_OP + 0x1208, 8); memcpy(&x, rec + LFN_OP + 0x1210, 8);
+    LdrIn in = { rec, LFN_REC, z, x, 0.0, mc_systol_units(mcam_is_metric(f))->tol };
     LfinMove *lm = NULL; int nl = 0; char err[400];
-    if (!lathe_cutoff_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    if (!lathe_drill_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     MB b = { 0 };
     for (int i = 0; i < nl; i++) { mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf; }
     free(lm);
     op->m = b.m; op->nm = b.n;
     return 1;
 }
+/* Lathe Cutoff (opcode 67): the op's one point entity (tp kind 1) -> lathe_cutoff_gen (formats/lathe_groove_cutoff.md 2.9, formats/lathe.md 15.6) */
+static int gen_lathe_cutoff(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
+    double pt[3]; int np = 0;
+    for (int t = 0; t < f->ntp; t++) if (f->tp[t].op_id == fo->id && f->tp[t].kind == 1) { if (!np) memcpy(pt, f->tp[t].xyz, sizeof pt); np++; }
+    if (np != 1) { snprintf(op->error, sizeof op->error, "Lathe Cutoff: the operation has %d point entities (bnci_lcutoff needs exactly one)", np); return 0; }
+    LcoIn in = { rec, srcn, pt[0], pt[1], mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol };
+    LfinMove *lm = NULL; int nl = 0; char err[400];
+    if (!lathe_cutoff_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    MB b = { 0 };
+    for (int i = 0; i < nl; i++) {
+        mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
+        if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }   /* the end shape's arcs */
+    }
+    free(lm);
+    op->m = b.m; op->nm = b.n;
+    return 1;
+}
+/* a new Lathe Cutoff (formats/lathe.md 15): its cut point is the one picked before the sheet (get_cutoff_boundary 0x180021180: point_proc_assoc,
+   the op's TP kind 1 point; here CamOp.holes[0]), then lathe_cutoff_gen as for a stored op; no start / end-of-operation rapids (the new op is
+   not in the stored op list, as a new Finish / Drill) */
+static int gen_lathe_cutoff_new(const McamFile *f, CamOp *op, const uint8_t *rec) {
+    if (op->nholes != 1) { snprintf(op->error, sizeof op->error, "Lathe Cutoff: the operation has %d cut points (bnci_lcutoff needs exactly one)", op->nholes); return 0; }
+    LcoIn in = { rec, LFN_REC, op->holes[0].x, op->holes[0].y, mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol };
+    LfinMove *lm = NULL; int nl = 0; char err[400];
+    if (!lathe_cutoff_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    MB b = { 0 };
+    for (int i = 0; i < nl; i++) {
+        mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
+        if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }   /* the end shape's arcs */
+    }
+    free(lm);
+    op->m = b.m; op->nm = b.n;
+    return 1;
+}
+static int groove_touch(void *ctx, double x, double y) { return lathe_touch_test((LrTouch *)ctx, x, y); }
+/* Lathe Groove (Chain) (opcode 68): the op's chain (one; point entities = entry / exit points: refused) -> lathe_groove.c (formats/lathe_groove_cutoff.md 4) */
+static int gen_lathe_groove(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
+    McamFile *fm = (McamFile *)f; McceEnt *ents = NULL; int nent = 0, nch = 0, npts = 0;
+    int32_t *ids = malloc(sizeof(int32_t) * (size_t)(f->ntp + 1)); int *revs = malloc(sizeof(int) * (size_t)(f->ntp + 1)); int nid = 0;
+    char err[400] = ""; int ok = 1; static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    for (int i = 0; i <= f->ntp && ok; i++) {
+        const TpRef *t = i < f->ntp ? &f->tp[i] : NULL;
+        if (t && t->op_id != fo->id) continue;
+        if (!t || t->kind == 6) {
+            if (nid) {
+                Chain c; memset(&c, 0, sizeof c);
+                if (nch >= 1 || !cam_chain_from_idns(fm, ids, revs, nid, &c)) { snprintf(err, sizeof err, nch >= 1 ? "Lathe Groove: a second chain (a chained stock: build_lctour's stock contour) is NOT PORTED" : "Lathe Groove: a chain cannot be rebuilt here (missing geometry)"); ok = 0; break; }
+                McceEnt *me = calloc((size_t)c.n + 1, sizeof *me);
+                for (int k = 0; k < c.n && ok; k++) {
+                    const Ent *E = &f->ents[c.ent[k]]; int r = c.rev[k]; McceEnt *x = &me[k];
+                    if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; x->id = 'L'; x->a[0] = u.x; x->a[1] = u.y; x->a[2] = v.x; x->a[3] = v.y; }
+                    else if (E->type == E_ARC && cam_arc_in_plane(E, ID)) { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; }
+                    else { snprintf(err, sizeof err, "Lathe Groove: a chain entity is not a line or an arc in the view plane (spline / 3D: NOT PORTED)"); ok = 0; }
+                }
+                if (ok) { ents = me; nent = c.n; nch++; } else free(me);
+                cam_chain_free(&c);
+            }
+            nid = 0;
+            if (!t) break;
+            continue;
+        }
+        if (t->kind == 7) { ids[nid] = t->ent; revs[nid] = t->rev == 0 || t->rev == 1 ? t->rev : -1; nid++; }
+        else if (t->kind == 1) npts++;
+    }
+    free(ids); free(revs);
+    if (ok && npts) { snprintf(err, sizeof err, "Lathe Groove: the op has %d entry / exit point entities (build_lctour entry / exit lists) - NOT PORTED", npts); ok = 0; }
+    char e2[300] = "";
+    /* LATHE_GROOVE_TOUCH_NONE=1 (tests only: tools/tests/lathe_groove_test.sh): ToolTouchesComponent taken as -2 everywhere, without loading the
+       components - for a stored op whose machine group is not a lathe group (mill-turn: the components are NOT DECODED there) and whose stored
+       moves show no clearance-distance split (formats/lathe_groove_cutoff.md 4) */
+    int tnone = getenv("LATHE_GROOVE_TOUCH_NONE") && getenv("LATHE_GROOVE_TOUCH_NONE")[0] == '1';
+    LrTouch *T = ok && !tnone ? lathe_touch_open(f, fo, rec, srcn, e2, sizeof e2) : NULL;
+
+    LfinMove *lm = NULL; int nl = 0;
+    if (ok) {
+        const McSysTol *st = mc_systol_units(mcam_is_metric(f));
+        LgrIn in = { rec, srcn, ents, nent, NULL, 0, T && lathe_touch_comps(T) ? groove_touch : NULL, T, !tnone && !T ? e2 : NULL, st->tol, st->nc_tol, st->curve_chord_dev, mcam_is_metric(f) };
+        ok = lathe_groove_gen(&in, &lm, &nl, err, sizeof err);
+    }
+    lathe_touch_close(T);
+    free(ents);
+    if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
+    MB b = { 0 };
+    for (int i = 0; i < nl; i++) {
+        mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
+        if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }
+    }
+    free(lm);
+    op->m = b.m; op->nm = b.n;
+    return 1;
+}
+/* Lathe Thread (opcode 63, formats/lathe_thread_drill.md 1 / 7): no geometry - the record alone -> lathe_thread_gen: the G0 to the thread start
+   (CamOp.m) and the cycle records 200 / 201 (CamOp.lthr_rec); the passes are the post's. FO = the stored op (its start / end rapids, lathe_rapid.c)
+   or NULL (a new op: not in the op list, no rapids - as a new Finish / Drill / Cutoff) */
+static int gen_lathe_thread(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
+    LthIn in = { rec, srcn, mc_systol_units(mcam_is_metric(f))->tol };
+    LfinMove *lm = NULL; int nl = 0; char err[400]; Lthr200 a; Lthr201 b;
+    if (!lathe_thread_gen(&in, &lm, &nl, &a, &b, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    if (fo) lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
+    MB mb = { 0 };
+    for (int i = 0; i < nl; i++) { mv(&mb, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); mb.m[mb.n - 1].ctf = lm[i].ctf; }
+    free(lm);
+    op->m = mb.m; op->nm = mb.n;
+    const double v[21] = { a.spring_n, a.spring_stock, a.pulloff, a.starts, a.clearance, a.leadin, a.eqdepth, a.ncuts,
+                           b.a, b.b, b.c, b.d, b.lead, b.first, b.last, b.accel, b.a1, b.a2, b.nctype, b.face, b.e };
+    memcpy(op->lthr_rec, v, sizeof v); op->lthr = 1;
+    return 1;
+}
 static double (*lf_made_out)[3]; static int *lf_nmade_out;   /* cam_lface_points: where the face points GetFaceBoundaryFromStock made go */
 static int gen_lathe_face(const McamFile *f, CamOp *op) {
     const CamParams *p = &op->p; const Op *fo = NULL;
-    free(op->m); op->m = NULL; op->nm = 0; op->error[0] = 0; op->warning[0] = 0; op->filtered = 0; op->gen_units = mcam_is_metric(f) + 1; op->nci_blocks = 0;
+    free(op->m); op->m = NULL; op->nm = 0; op->error[0] = 0; op->warning[0] = 0; op->filtered = 0; op->gen_units = mcam_is_metric(f) + 1; op->nci_blocks = 0; op->lthr = 0;
     if (p->file_op_id > 0) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == p->file_op_id && f->ops[i].raw) { fo = &f->ops[i]; break; }
     /* a new op (formats/lathe.md 7.1): lathe_face (mclathe 0x1801a3290) -> init_operation(op, 0x42) = InitOperation's default_ops_get:
        the lathe defaults file's Face record (cam_lathe_default_record); with an earlier Face in the group and config 17028 "Get defaults
@@ -4461,6 +4665,15 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
         char e2[200];
         if (!lfn_record(f, p, &lfrec, e2, sizeof e2)) { snprintf(op->error, sizeof op->error, "%s", e2); return 0; }
         src = lfrec; srcn = LFN_REC;
+        if (p->lf_opcode == 0x3d) {                      /* a new Finish (formats/lathe.md 12): the record + its chains -> lathe_finish.c */
+            int okf = gen_lathe_finish_new(f, op, lfrec, LFN_REC); free(lfrec); return okf; }
+        if (p->lf_opcode == 0x40) { int okf = gen_lathe_drill_new(f, op, lfrec); free(lfrec); return okf; }   /* a new Drill (formats/lathe.md 14) */
+        if (p->lf_opcode == 0x43) { int okf = gen_lathe_cutoff_new(f, op, lfrec); free(lfrec); return okf; }  /* a new Cutoff (formats/lathe.md 15) */
+        if (p->lf_opcode == 0x3f) {                      /* a new Thread (formats/lathe.md 17): the record alone (no geometry); no start / end rapids */
+            if (!lnop_drill_planes_ok(lfrec)) { free(lfrec); snprintf(op->error, sizeof op->error, "Lathe Thread: the op's planes are not the Top view and the lathe plane at the origin (world_to_view for others NOT DECODED)"); return 0; }
+            int okt = gen_lathe_thread(f, op, NULL, lfrec, LFN_REC); free(lfrec); return okt; }
+        if (p->lf_opcode == 0x3c) {                      /* a new Rough (formats/lathe.md 13): the record + its chains -> lathe_rough.c */
+            int okr = gen_lathe_rough_new(f, op, lfrec, LFN_REC); free(lfrec); return okr; }
         /* GetOpStockBoundary 0x1801e9d60: OpActiveSpindle(op) = the op's axis combination's spindle (lathe_axis.c; for a new op the
            tool pick wrote it to op +0x541, SetOpActiveSpindleFromAxisCombo): 1 = the right-spindle stock, polygon 0x1d - NOT PORTED */
         if (lfrec[0x68 + 0x541] == 1) { free(lfrec); snprintf(op->error, sizeof op->error, "Lathe Face: the tool's axis combination works on the right spindle (op +0x541 = 1): the right-spindle stock (polygon 0x1d) is NOT PORTED"); return 0; }
@@ -4480,7 +4693,9 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
     if (fo && srcn >= 0x2938 && rec[0x6c] == 0x3d && rec[0x6d] == 0) { int okf = gen_lathe_finish(f, op, fo, rec, srcn); free(rec); return okf; }
     if (fo && srcn >= 0x2938 && rec[0x6c] == 0x3c && rec[0x6d] == 0) { int okf = gen_lathe_rough(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 60 */
     if (fo && srcn >= 0x2938 && rec[0x6c] == 0x40 && rec[0x6d] == 0) { int okf = gen_lathe_drill(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 64 */
-    if (fo && srcn >= 0x2938 && rec[0x6c] == 0x43 && rec[0x6d] == 0) { int okf = gen_lathe_cutoff(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 67 */   /* opcode 61 (op +4 = rec +0x6c) */
+    if (fo && srcn >= 0x2938 && rec[0x6c] == 0x43 && rec[0x6d] == 0) { int okf = gen_lathe_cutoff(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 67 */
+    if (fo && srcn >= 0x2938 && rec[0x6c] == 0x44 && rec[0x6d] == 0) { int okf = gen_lathe_groove(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 68 */
+    if (fo && srcn >= 0x2938 && rec[0x6c] == 0x3f && rec[0x6d] == 0) { int okf = gen_lathe_thread(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 63 */
     double (*pts)[3] = malloc(sizeof *pts * (size_t)(f->ntp + 1)); int np = 0;
     for (int t = 0; fo && t < f->ntp; t++) if (f->tp[t].op_id == fo->id && f->tp[t].kind == 1) { memcpy(pts[np], f->tp[t].xyz, sizeof pts[np]); np++; }
     double tol = mc_systol_units(mcam_is_metric(f))->tol;
@@ -4501,6 +4716,14 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
     int ok = lathe_face_gen(&in, &lm, &nl, err, sizeof err);
     free(rec); free(pts); ls_free(&stock);
     if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    if (fo) {   /* the start / end-of-operation rapids of a stored Face (lathe_rapid.c), in the engines' contour frame (x = Z, y = X) */
+        LfinMove *fm = malloc(sizeof *fm * (size_t)(nl > 0 ? nl : 1)); int nf = nl;
+        for (int i = 0; i < nl; i++) fm[i] = (LfinMove){ lm[i].rapid, lm[i].z, lm[i].x, lm[i].feed, lm[i].ctf, 0, 0, 0, 0 };
+        if (nl > 0) lathe_start_end_rapids(f, op, fo, fo->raw, fo->raw_n, &fm, &nf);
+        free(lm); lm = malloc(sizeof *lm * (size_t)(nf > 0 ? nf : 1)); nl = nf;
+        for (int i = 0; i < nf; i++) lm[i] = (LfMove){ fm[i].rapid, fm[i].y, fm[i].x, fm[i].feed, fm[i].ctf };
+        free(fm);
+    }
     MB b = { 0 };
     for (int i = 0; i < nl; i++) { mv(&b, lm[i].rapid, lm[i].z, lm[i].x, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf; }
     free(lm);
@@ -4733,6 +4956,18 @@ int cam_write_gcode(FILE *out, const McamFile *f, CamOp **ops, int nops, const c
     GW w = { out, 100, -1, "", "", "", "" };
     /* units: the part's (NCI 1016 met_tool); a part whose ops disagree is refused rather than posted at the wrong scale */
     if (f->metric == 2) { fprintf(out, "(ERROR: the part mixes inch and metric operations - not posted)\n"); return 0; }
+    /* ours (safety): lathe ops (CAM_LFACE) are never written as mill G-code - the same refusals, in the same order, as the LinuxCNC post
+       (nc_post.c post_collect_events): a Thread its own message (thread posting NOT DECODED), any other lathe op decision P4's */
+    for (int i = 0; i < nops; i++) {
+        char msg[300] = "";
+        if (ops[i]->lthr || (ops[i]->p.type == CAM_LFACE && ops[i]->p.lf_opcode == 0x3f))
+            snprintf(msg, sizeof msg, "operation %d is a lathe Thread: %s (lathe posts: decision P4) - not posted", i + 1,
+                     "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
+        else if (ops[i]->p.type == CAM_LFACE)
+            snprintf(msg, sizeof msg, "operation %d is a lathe operation (%s): lathe posts are not supported here (decision P4) - leave it out "
+                     "of the post", i + 1, cam_type_label(ops[i]->p.type));
+        if (msg[0]) { fprintf(out, "(ERROR: %s)\n", msg); fprintf(stderr, "FAILED: %s\n", msg); return 0; }
+    }
     int inch = !mcam_is_metric(f);
     gdec = inch ? 4 : 3; fdec = inch ? 2 : 0;
     fprintf(out, "(%s)\n(generated by mcamui - 2D toolpaths, %s)\n", progname, inch ? "inch" : f->metric == 1 ? "mm" : "mm - part units unknown, assumed");
@@ -4831,6 +5066,7 @@ static const struct { const char *k; size_t off; char t; } PKEYS_FC[] = { PI_(us
 static const struct { const char *k; size_t off; char t; } PKEYS_CT[] = { PI_(ct_cutoff_op), PI_(ct_uid), PI_(ct_parent_uid) };
 /* a new Lathe Face of the menu / ribbon command (lathe_newop.c): written only for such an op */
 static const struct { const char *k; size_t off; char t; } PKEYS_LF[] = { PI_(lf_new), PI_(lf_slot) };
+static const struct { const char *k; size_t off; char t; } PKEYS_LF2[] = { PI_(lf_opcode), PI_(lf_src) };   /* written when not 0 */
 static int planes_default(const CamParams *p) {
     if (p->tplane > 1 || p->cplane > 1 || p->wcs > 1 || p->wofs_manual || p->wwofs >= 0 || p->cwofs >= 0) return 0;
     for (int k = 0; k < 3; k++) if (p->torg[k] != 0 || p->corg[k] != 0 || p->worg[k] != 0) return 0;
@@ -4839,6 +5075,7 @@ static int planes_default(const CamParams *p) {
 int cam_planes_default(const CamParams *p) { return planes_default(p); }
 int cam_set_param(CamParams *p, const char *key, double v) {
     for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++) if (!strcmp(PKEYS_LF[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_LF[k].off) = (int)v; return 1; }
+    for (size_t k = 0; k < sizeof PKEYS_LF2 / sizeof PKEYS_LF2[0]; k++) if (!strcmp(PKEYS_LF2[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_LF2[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_CT / sizeof PKEYS_CT[0]; k++) if (!strcmp(PKEYS_CT[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_CT[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_FC / sizeof PKEYS_FC[0]; k++) if (!strcmp(PKEYS_FC[k].k, key)) {
         char *base = (char *)p + PKEYS_FC[k].off;
@@ -4916,6 +5153,8 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             fprintf(f, "P %s %d\n", PKEYS_CT[k].k, *(const int *)((const char *)&op->p + PKEYS_CT[k].off));
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++)
             fprintf(f, "P %s %d\n", PKEYS_LF[k].k, *(const int *)((const char *)&op->p + PKEYS_LF[k].off));
+        if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF2 / sizeof PKEYS_LF2[0]; k++)
+            if (*(const int *)((const char *)&op->p + PKEYS_LF2[k].off)) fprintf(f, "P %s %d\n", PKEYS_LF2[k].k, *(const int *)((const char *)&op->p + PKEYS_LF2[k].off));
         if (op->p.use_circ) for (size_t k = 0; k < sizeof PKEYS_FC / sizeof PKEYS_FC[0]; k++) {
             const char *base = (const char *)&op->p + PKEYS_FC[k].off;
             if (PKEYS_FC[k].t == 'd') fprintf(f, "P %s %.10g\n", PKEYS_FC[k].k, *(const double *)base);

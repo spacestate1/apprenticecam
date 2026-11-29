@@ -1,12 +1,12 @@
 # Lathe Groove (opcode 62 = 0x3e, chain variant 68 = 0x44) and Lathe Cutoff (67 = 0x43): decode (2026-11-24)
 
-Status: DECODE ONLY (no code written, nothing ported). Sources: `decomp/mclathe_all.c` (functions cited as `Name 0xaddr`;
+Status: Groove (Chain) 0x44 single chain PORTED 2026-11-28 (section 4: rough + finish, checked against the one stored op with patched bytes);
+Groove 0x3e (1 point / 2 points / 3 lines) still DECODE ONLY; Cutoff PORTED 2026-11-28 (section 2.9, formats/lathe.md 15). Sources: `decomp/mclathe_all.c` (functions cited as `Name 0xaddr`;
 print with `python3 tools/decomp_fn.py decomp/mclathe_all.c 'REGEX'`), `formats/lathe.md` sections 5 and 6 (style, `ctour_rec`,
 `ltool_rec`, `wr_lin_move`), `formats/opparams/param_reference.tsv` (ids; the writer ids below are the MP parameter number,
 MP id = 10000 + id for the 3xx / 7xx ids).
 Labels: **by use** = inferred from how the code uses the field; **NOT DECODED** = function seen but its rule not read.
-**No oracle data on this machine**: the Windows sample disc (`Lathe.mcam`, `LATHE_INCH.mcam-defaults`) is not mounted, so none
-of the rules below is checked against a stored NCI and no default values are listed.
+(2026-11-24: no oracle data then. 2026-11-28: the stored Groove ops found on this machine - section 4.1.)
 
 Opcode map as read (the opcode -> regen table itself lives in mastercam.dll, not in this dump): `regen_lathe_groove 0x1801a59b0`
 -> `CLGrooveTp::bnci_lgroove 0x180079630` (opcode 0x3e; the task statement's 62); `regen_lathe_plunge_rough 0x1801a5da0` ->
@@ -287,6 +287,143 @@ No end shape, no clearance cut, no peck, no retract, cc off (or the nose radius 
 `lthcc0` mode 'C' / `lthcc1`; the end shape (chamfer / radius types 1 and 2) record construction in detail (`make_cutoff_ctour` branches read for structure only); `cutoff_comp_tool_width` / `_rad` orientation case table (read, not transcribed to a port);
 `PtToStockDist` helpers (`PartMaxRad`, `PartMinX`, `Width`); `load_cantxt` / `unload_cantxt` / `set_canned_text` / `GetCannedTextAtRadius` / `draw_cutoff_cantxt` (canned text at radii, ids 13031..13041); op+0xb80 == 2 stock-mode `CopyGeo`; `lcutoff` / `get_cutoff_boundary` UI; `swap_canned_pts`; `proj_pt_cutoff_ctour` (used by the canned text points); the meaning of op+0x15a8 (read as the Z offset by use); `CLEntryExit::enter_contour` / `exit_contour` internals (as lathe.md 5.6);
 NCI numbers (SOF fields) written by `lwr_sof`; units of prm+0x90 (radians vs degrees as stored: the code takes `tan(pi/2 - prm+0x90)` so it is radians in memory; the MP "Chamfer angle" id 714 is likely degrees in the UI).
+
+### 2.9 2026-11-28: ported (branch lathe-new-cutoff; formats/lathe.md 15)
+- **Checked against a stored op**: TUTORIAL #1 TURNING TOOLPATHS.mcam op 16 (emastercam training 2017; the only stored Cutoff found) regenerated with
+  its planes' origin / op +0x292 / op +0xb80 record-patched (tools/tests/lathe_cutoff_test.sh): the 5 cut moves equal the stored NCI bit for bit.
+- Corrections to 2.4 / 2.5 / 2.7 (read in full now): lthcc0 'C' is lthcc0's non-'F' path (OffsetCtourInfo; lathe_toolcomp.md 10) and offsets the
+  radial line by the nose radius toward the comp side, so with computer compensation the cut's Z is P.x (op 16: +0.016 by lthcc0, -0.016 by
+  lthcc2_groove_rough), not P.x - ltool+0x30. lthcc2_groove_rough (0x1800b0e80): v = -(ltool+0x30, +0x38); rec 1 / rec n by special_case 0x1800b11f0
+  when their element is a line (a vertical line: (v.x, 0) - y unchanged; a horizontal one: (0, v.y); both ends equal: (v.x, 0) for code < 5 else
+  (0, v.y); else v), else moved by v; the middle records by v. The end y: group A y - r - t38 + r, group B y + r - t38 - r; then with the front edge
+  flag (ltool +0x60) and prm +8 = 0: group A subtracts |ltool +0x48| when it is > 0, group B adds it when < 0 (prm +8 = 1: the signs swapped).
+  The lead in amount: (dx, dy) = (0, L), or (sin a, cos a) L for an end shape of type != 1 with tol <= a <= pi/2 - tol; rec 1 += (dx * (side 0 ?
+  -Up : Up), dy * Up) when rec 2 is a line, else a line record is inserted first (insert_ctour_rec 0x1800186e0).
+- The retract (prm +0x18, make_cutoff_toolpath after exit_contour): 1 -> y = |prm +0x20| * Up, 2 -> y = |prm +0x28| * Up + (prm +0x3e1 ?
+  PtToStockDist : 0) + P.y; a **G0** (wr_cutoff_move gcode 0) at (prev_nc_pt.x, y). op 16: G0 X 1.275 = 1.175 + 0.1.
+- make_cutoff_ctour read in full (lathe.md 15.6; lathe_finish.c co_make_ctour): type 1 (corner radius prm +0x80 >= tol) -> 3 records (line start at
+  P.x + sd r80, a CW / CCW arc to (P.x, P.y - s r80), the line); other types (chamfer; type 2 checks tol <= angle <= pi/2 - tol and size >= tol) ->
+  the chamfer of width d7 / height d8 (prm +0x98 picks which of prm +0xa0 is given, the other through tan(pi/2 - angle)) with an optional top
+  radius (prm +0x80: a tan((pi/2 - a) / 2) fillet arc) and bottom radius (prm +0x88: a tan(a / 2) arc), then the line to prm +0. sd = Up,
+  negated for side 0; an arc's cw = (sd * s <= 0).
+- The UI (lcutoff / get_cutoff_boundary / CLCutoffProp) is read: lathe.md 15.1 - 15.5, cutoff_dialog_fields.tsv.
+- Still NOT DECODED / NOT PORTED (refused): the clearance cut (compute_clearance_cut, cutoff_comp_tool_width / _rad), pecking (output_peck_moves),
+  canned text, the feed / spindle change at a radius, PtToStockDist (its helpers), stock mode 2's CopyGeo, compensation in control (the G41 / G42
+  words), planes with an origin / other views.
+
+## 4 Groove (Chain), opcode 0x44, one chain: ported 2026-11-28 (branch lathe-groove; viewer/lathe_groove.c)
+
+### 4.1 Stored Groove ops on this machine (searched 2026-11-28)
+Searched for OP_ID records with opcode 62 / 68 (and 0xd0 / 0xd4 / 0xe0 / 0xe1) in ~/mastercam-re/files (all files, also the hash-named ones),
+`<windows>/Users/Public/Documents/shared Mcam2017`, `<windows>/Users/*/Documents` (every *.mcam), <mastercam-samples> and
+tools/tests/screenshots/PARTS:
+| part | op | opcode | NCI | use |
+|---|---|---|---|---|
+| emastercam 2017 Mill-Turn `TUTORIAL #1 TURNING TOOLPATHS.mcam` | 4 | 68 (chain, op +0x11d8 = 3) | 58 moves | **the oracle** (4.6) |
+| github longnbk4 `tien.mcam` | 14, 15 | 68 | none stored | (record length 0x2940: a later version's layout; no NCI) |
+| LATHE_INCH / LATHE_MM .mcam-defaults, Lathe_Inch / Lathe_MM .mcam-operations | 55 | 62 | defaults | (also 0xd0 / 0xd4 / 0xe0 defaults) |
+**No stored opcode 62 op with NCI exists here**: the 1 point / 2 point / 3 line groove cannot be checked. (The 904 / 920 / 556-byte records with
+opcode 62 / 68 in the mill training parts are mill ops of another layout, not lathe.)
+
+### 4.2 The call path as ported (`CLGrooveTp::bnci_lplunge_rough 0x180079b60` -> `bnci_plunge_rough_single 0x180079df0`)
+Read in full (corrects / completes 1.7):
+1. `set_post_cut_direction`; the clearance block (op +0x15b8 not 1 / 2 -> 2 with op +0x15b0 = op +0xb78 or the group's, stored back); this+0x228 = op +0x135a.
+2. op +0xb68 (stock) -> `GrvOuterBdryCtour` (NOT PORTED: refused); `build_lctour` (for 0x44 op +0x888 is replaced by the four extension flags op +0x14b0 /
+   +0x14f8 / +0x1550 / +0x1598 around the part's AdjustCtourRec: refused when one is set). A chained stock (build_lctour's 2nd contour) wins over the
+   stock boundary; neither -> **the stock line**: in the groove frame two records at x = max x of the chain + prm +0x30, y = the chain's first / last y.
+3. Both contours in the view frame: `set_groove_ctour_dir` (stock line first, then the chain: the reversed flag of the chain is kept), the stock line
+   `ExtendGrvOuterBdry 0x180033fd0` in the groove frame (a record in front and one after, each 4 |yn - y1| beyond the ends), `set_cut_direction(op
+   +0x11d8, prm +2, reversed, angle)`.
+4. Rough (op +0x1310): a copy of the chain contour kept for the finish; `break_ctour_arcs_q`; in the groove frame `remove_ctour_undercuts`
+   (refused when an element rises) and `ModifyLToolRecForRoughing(op, xmax - xmin, tool)` (tool angle +0x28 below pi/2 -> square: +0x61 / +0x18 /
+   +0x50 / +0x58 = 0, +0x28 = pi/2; nose radius < tol: NOT PORTED); back in the view frame `lthcc1(chain, tool, 0, 0, 'G')` and `lthcc1(stock line, ...,
+   'R')` (compensation type and side passed as 0); the hint = the chain's (min x, mid y) in the groove frame turned back; `lthcc0(op, 'G', chain, r = nose
+   radius, stock X / Z prm +0x18 / +0x20, side 0, useCutAngle 1, angle pi/2 - a, hint)`, `lthcc0(op, 'P', stock line, r, 0, 0, side 0, 0, 0, 0, v_z)`,
+   `lthcc2_groove_rough` for both (cc type 0 = computer); `lwr_sof` (op +0x568 = 0 around it); the entry points; `groove_nc` in the groove frame (1.5);
+   `add_end_cut_at_fpos`; the tool record restored.
+5. Finish (op +0x1430): `finish_chain_grv` (4.4) on the kept copy; then the exit points; `SendLToolHome`.
+lthcc0 mode 'G' (lathe_toolcomp.c, 2026-11-28): this+0x50 = the mode, this+0x58 = the hint; `LineLineIntersect 0x1800b3fa0` in mode 'G' returns, for two
+lines that are each other reversed (every end within tol), the end of the first nearer the hint and skips the l_hv_ints shortcuts; `intersect_subloops`
+passes the hint only in mode 'G'; `GetCutAngle 0x1800b6c50` for 0x3e / 0x44 / 0xd0 / 0xd4: the ends turned by -a, start.y < end.y -> a + pi/2, end.y <
+start.y -> a - pi/2.
+
+### 4.3 The rough (`groove_nc` and below), as ported - additions to 1.5
+- `find_cuts_to_depth 0x18007c160`: dir 0: start 0, step +1; dir 1: start N, step -1; dir 2: start N div 2, the step sign flipped before every line
+  (initial +1 for N odd, -1 even), idx_k = idx_(k-1) + k * s. **The wall lines**: idx 0 is skipped when this+0x40ca and (|y_0 - y_1| >= tol or the
+  first element is not along the plunge axis: |y(rec 1) - y(rec 2)| >= tol), idx N likewise with this+0x40cb and the last element; this+0x40ca /
+  0x40cb = !this+0x40c8 / !0x40c9 (GrvOuterBdryCtour's "stock wall at start / end", 0 without it) unless (op +0xb68 == 0 and prm +0x30 > 0) or prm +0xb0.
+  TUTORIAL op 4 (V groove, 45 deg walls): the compensated chain is 4 records (1.18, -1.2462) (0.63, -1.7962) (0.63, -3.0538) (1.18, -3.6038) in the
+  groove frame, N = 13 intervals of -0.18135, lines 1 .. 12 cut, the two wall lines skipped.
+- Levels of one line: y_k, then the horizontal lines of the chain strictly between y_k and y_k + dy above the bottom limit (`filter_vert_lines`), taken
+  in order for s = +1, backwards otherwise. `find_cut_top_bottom`: the floor = the smallest-x hit of y with the chain (intersect_hline_ctour: an element
+  along the line gives both its ends; 10 retries at y + k tol), the outer point the same with the stock line; cut when floor < top, outer > bottom and
+  floor <= outer - tol (stair cleanup: outer > bottom only).
+- `make_cuts_to_depth 0x18007eec0`: per cut, the peck type (prm +0x48 off -> 0; else this+0x228 for the first cut of the band or without "first plunge
+  only"); the first cut of a later band first goes from the previous position to (prev x, outer y) (collision avoidance, G0 / retract feed).
+  `ProcessCutDepths` acts only for angle 0 / 180 with >= 2 cuts (refused).
+- `make_one_cut 0x18007f860`: A = (outer x + prm +0x28, y). The first line of the first band: a G0 (gcode 0) to A. Otherwise with the rapid flag set
+  (op +0x11c0, for the first cut of a band only when prm +2 == 2): B = (prev x, A y) when prev x >= A x else (A x, prev y); `ToolTouchesComponent`
+  at B (-2 = no component touched) -> a rapid (gcode -1) to B (retract feed when op +0x11c0 = 0); when |A - B| > tol the same at A. A touched
+  component makes a split at the clearance distance from prev_nc_pt (refused). Without the rapid flag but op +0x11c0 set: a rapid to B, then a G1
+  to A at op +0x310.
+- `output_groove_peck_move 0x180080710`: plunge feed = first-plunge feed (op +0x13f8, negated unless op +0x1400 = 'M') on the first cut of a band when
+  op +0x13f0, else op +0x310; retract feed op +0x1408 (first cut, op +0x1401) / op +0x11c8 (op +0x11c0 = 0) / a rapid; a later peck first returns to
+  the last peck + op +0x1338 when the tool is higher; the peck retract (op +0x1370 2: + op +0x1380, 1: op +0x1378) is a G0 (gcode 0) or G1. Dwell
+  (op +0x1388) -> wr_dwell_ss: refused.
+- `do_rough_backoff_move`: only when the cut's direction value is not 0 (the first cut of a band has 0), prm +0x38 >= tol, `check_backoff_depth`
+  (get_prev_plunge_pt: the neighbour plunge in the y-sorted list reaches within max(0.29 r, tol)) and `check_rough_backoff_collision`; then a G1 at
+  op +0x310 to (x + b |dy|, y + b dir |dy|), b = prm +0x38 / 100.
+- `do_retract_move`: x = min(stock line hit, top limit) + prm +0x28 (with depth cuts and prm +0xa0 = 0: the first value of the pass, kept); nothing
+  when that is below the current x - tol; a rapid (op +0x11c0) or G1 at the retract feed.
+- `add_collision_avoidance_moves`: the move at max(prev x, A x) from A.y to prev.y crossing the chain (ends excluded) is raised by prm +0x28 (min 0.05 in
+  / 1.25 mm) until clear, then two moves.
+
+### 4.4 The finish (`finish_chain_grv 0x180063da0` -> `finish_one_pass 0x1800644f0`), as ported
+- Per pass: the chain copy, reversed when (start.y < end.y in the groove frame) != prm +1 ("start on positive side"); `OffsetChainGrooveCtour
+  0x1800635f0` = `lthcc1(c, tool, op +0x568, this+0x4161 = prm +1, 'F')` + `loffset_contour 0x180064c00`: hint = the contour's (mid x, min y) in the
+  frame turned by pi/2 - a; offset = k * stepover + r (k = passes - pass for stepover >= 0, r = nose radius in the computer); `lthcc0(op, 'G', c, offset,
+  stock X, stock Z, side prm +1, 0, 0, pi/2 - a, hint)` (a negative stock larger than the offset: a two-step 'F' path, refused); `lthcc2_finish
+  0x1800b03d0` (ctour version: special_case with code -1 at the ends; a last vertical / horizontal line shorter than the move deleted; a first element
+  turned back deleted).
+- `SplitGrvCtour 0x180063710`: span = |y1 - yn| (groove frame); split distance d6 = span / 2 when op +0x15e9 == 1, else prm +0x28 (op +0x1458); overlap
+  prm +0x30 (op +0x1460) (both corrected for compensation in control with op +0x1454, refused); h1 = the pass from the prm +1 side, h2 = h1 reversed;
+  h1 cut (`TruncCtourAtY`) at y1 + s d6, h2 at y1 + s (d6 - overlap), s = prm +1 ? +1 : -1; `FindGrooveFloorCorners` only feeds the last-pass slow-down
+  (op +0x15b9, refused).
+- The retract points: `FindEntryPt 0x180062d70` = `CLEntryExit::find_first_enter_contour_pt 0x1800405f0` with the lead block prm +0xd8 (prm +1 set) /
+  prm +0x38 and side this+0x4162, for **h2 (used after cut 1) and h1 (used after cut 2)**: p0 - v (`calc_manual_ee_vector 0x18003f5d0`: mode +0x4a 1 =
+  the first element's tangent scaled to |ee vector|, 2 = that turned by -+90 deg, 0 = the stored vector).
+- `finish_one_cut 0x180063f90` (cut k: lead block prm +0x38 / +0xd8, side prm +1 / !prm +1): the finish feed override (op +0x15d0: op +0x310 :=
+  op +0x15d8, negated for 'R'; 'S' = surface speed, refused); `enter_contour 0x18003f7d0`: Q = p0 - v, `add_rapid_from_prev_pt` -> `add_rapid_pts`
+  -> `CalcRapidPts`: with no components `BreakRapidMove` (the corner by `GetPlungeDirection` for the groove opcodes: angle -90 -> 0, 90 -> 1, 0 -> 2,
+  180 -> 3, else by the tool orientation; corner (prev x, Q y) or (Q x, prev y)), a G0 to Q, the lead-in G1 to p0 (a rapid with ee +0x49);
+  `wr_contour_groove_finish 0x1801d0e00` (records 1 .. n at the finish feed); `FindRetrHt` = max(groove x of the cut's start, of the retract point);
+  `GrooveFinishRetract 0x180063210`: `check_groove_finish_backoff 0x18006f630` (amount op +0x15b0 (op +0x15b8 = 2) or op +0x15b0 % of the tool's +0x10
+  (op +0x15b8 = 1); direction prm +1 ? -1 : +1, negated for cut 2 - DAT_1802e9f60 = (-1, -1), mclathe.dll .rdata) with `check_backoff_collision
+  0x1801ce1e0` (the points P + (d, -+d dir) tested with `TestPointWRTCtour` - the pass closed by a line from its end to its start, BOUNDARYCLASS
+  TestPoint: back off toward the one inside when only one is), then a rapid / retract-feed move to (height, y).
+- Cut 1 is made when the pass spans >= tol in y (else only when there is no h2); cut 2 when h2 has >= 2 records.
+
+### 4.5 Output frame
+The engine writes view-frame points; the NCI points are `XY_to_lathe` (formats/lathe_nci_records.md 1.1) with the op's planes: (Z, X) = (row 3, row 1) of
+the tool plane matrix applied to the view point (the Top view, origins 0). TUTORIAL op 4's tool plane (id 13, rows (0,-1,0) (0,0,-1) (1,0,0), a
+lower-turret plane) gives Z = x, X = -y: the chain at y -0.625 .. -1.175 is cut at NCI X 0.625 .. 1.175 as stored. So the moves cam_cli shows for such an
+op are the NCI's, mirrored against the geometry on screen (the other lathe engines only take the upper plane where both agree).
+
+### 4.6 Oracle (tools/tests/lathe_groove_test.sh)
+TUTORIAL #1 op 4 regenerated with three EXPLICIT stand-ins for parts that are not decoded: the view origin (-1.5434, 0, 0) record-patched to 0, op +0xb68
+(stock flag, value 3) patched to 0 (the stock line from the chain's top instead of GrvOuterBdryCtour), and ToolTouchesComponent / CalcRapidPts taken
+as "no components" (LATHE_GROOVE_TOUCH_NONE=1: the part's machine group is a mill-turn group whose components are not loaded here; the stored moves show
+no clearance-distance split and no component corner). Result: **all 58 stored moves** (47 rough, 11 finish: kind, point within 1e-4, feed) - max
+deviation 6.6e-8, the rough's clearance X (the chain's top is 1.17499993, the stock 1.175). Unpatched the op is refused (the stock boundary).
+Also checked there (against the decoded rules, not Mastercam): rough only, backoff 0, cut direction 0, 3 steps, peck by number 2; refusals.
+
+### 4.7 Still NOT DECODED / NOT PORTED (refused)
+GrvOuterBdryCtour (OpOuterBdryCtour's groove-type InitVars, SetGrvLeadInOutLines / AdjustCtourRec), the chain extensions, entry / exit points,
+several chains (op +0x11d8 = 4), undercuts (remove_ctour_undercuts with a rising element, the finish's op +0x15f8), arcs met by the plunge lines /
+moves, face grooves with several plunges (ProcessCutDepths), remove_step, tool inspection, dwell, ToolTouchesComponent / CalcRapidPts / the backoff
+test with components (B2TouchesB1 / LrTouch are ported for lathe groups, the clearance-distance split is not), the LATHETOOLCLASS +0xb80 clearance
+(finish with one half; the backoff amount without op +0x15b8), compensation other than computer in the finish, the slow-down, surface-speed feeds,
+the reference point, the filter, views other than Top / origins, and all of opcode 0x3e (CGrooveShape, rough_one_groove_*, finish_one_groove).
 
 ## 3 Summary for a port
 - **Port-ready (exact simple case)**: Cutoff 2.7 (single radial G1 from the cut point, with lead in / out vectors from `enter_contour` / `exit_contour`, optional peck 2.6 and retract 2.5 step 7); Groove rough 1.5 step 6 (plunge lines, step count rule, order, plunge / retract / backoff / peck / dwell rules) once the compensated ctour 1 / ctour 2 are known.

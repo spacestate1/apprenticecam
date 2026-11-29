@@ -359,3 +359,32 @@ int la_machine_feed_limits(const McamFile *f, int32_t grp, int metric, double li
     lim[2][0] = 0; lim[2][1] = 1e30;
     return 1;
 }
+/* Cnc::Tool::TurningOpUsesBAxis 0x1801780f0 (mclathe): a lathe op with a tool whose combination AxisCombinationFromID(op +0x11bc, 0)
+   has RotAxComp(3) or RotAxComp(9) (fill's rot39) */
+int la_combo_b_axis(const McamFile *f, int32_t grp, int32_t combo_id, int *b, char *err, size_t errn) {
+    static Ac acs[AC_MAX]; int i = 0; LaCombo c;
+    const uint8_t *mach = active_lathe_machine(f, grp, err, errn);
+    if (!mach) return 0;
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination"); return 0; }
+    fill(f, &acs[i], i, &c);
+    *b = c.rot39;
+    return 1;
+}
+/* CCNCMachine::GetToolChgPos(op, out, 2, NULL) 0x180069b20 (decomp/mdef_toolchgpos.c): the op's combination (AxisCombinationFromID(op
+   +0x11bc, 0)) -> CAxisCombination::GetToolChgPos(out, IsMetric) 0x1800143b0: ToolChgPos = the MachinePosition this +0x1ec8 + 0x308 *
+   (metric != 0) (VerifyUnitsAndIndex 0x180018d70), axes 1 / 2 / 3 = MachinePosition +0x100 / +0x120 / +0x140 (AxisCoordinateValue
+   0x180116880). The CAxisCombination ctor 0x1800109e0 (~/mastercam-re/work/lathe/mdef/mdef_all.c l.11720-11733) builds those two
+   MachinePositions from the machine_position structs at this +0x80 / +0x370 (0x2f0 bytes each; MachinePosition(machine, machine_position *)
+   0x180116350 copies one to MachinePosition +8): the axes are this +0x80 +0xf8 / +0x118 / +0x138 = record body (this - 8) +0x170 /
+   +0x190 / +0x1b0 (inch) and +0x460 / +0x480 / +0x4a0 (metric). Measured: lathe.mcam_8 combination 42 body +0x170 = 10, +0x190 = 5 =
+   its ops' stored 1002 home field (+0x70: X 5, Z 10). AddWCSOriginToPt3D (the view origin) and param_3 = 2 (no conversion) are the
+   caller's. 1 = out set */
+int la_tool_chg_pos(const McamFile *f, int32_t grp, int32_t combo_id, int metric, double out[3], char *err, size_t errn) {
+    static Ac acs[AC_MAX]; int i = 0;
+    const uint8_t *mach = active_lathe_machine(f, grp, err, errn);
+    if (!mach) return 0;
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination (GetToolChgPos returns 0)"); return 0; }
+    const uint8_t *b = acs[i].b + (metric ? 0x368 : 0x78);
+    for (int k = 0; k < 3; k++) memcpy(&out[k], b + 0xf8 + 0x20 * k, 8);
+    return 1;
+}

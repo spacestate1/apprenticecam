@@ -33,7 +33,12 @@ enum { SLD_CLS_RAW = 0, SLD_CLS_EXTRUDE = 1, SLD_CLS_FILLET = 2, SLD_CLS_BODY = 
 enum { SLD_OP_REVOLVE_CUT = 3, SLD_OP_REVOLVE_BOSS = 4, SLD_OP_REVOLVE = 5, SLD_OP_SWEEP_CUT = 6, SLD_OP_SWEEP_BOSS = 7, SLD_OP_SWEEP = 8 };
 #define SLD_TOOL_TOKEN(i) ((1ull << 61) | (uint64_t)(i))   /* a Boolean op's tool = the SldNew index until the save knows the solids' eptrs */
 enum { SLD_OP_BOOL_REMOVE = 0xb, SLD_OP_BOOL_COMMON = 0xc, SLD_OP_BOOL_ADD = 0xd };
-enum { SLD_OP_PRIM_BLOCK = 0xf, SLD_OP_PRIM_CONE = 0x10, SLD_OP_PRIM_CYL = 0x11, SLD_OP_PRIM_SPHERE = 0x12, SLD_OP_PRIM_TORUS = 0x13 };   /* SldPrimitiveOp (FUN_180285cd0); read as a class only for block / cylinder */
+/* SldDraftFaceOp (type 0x19, ctor FUN_180279b00) and SldTrimOp (type 0x1a, ctor FUN_180290ba0): McSldEntOp + their params (formats/solid_draft.md, solid_trim_plane.md) */
+enum { SLD_OP_DRAFT = 0x19, SLD_OP_TRIM = 0x1a };
+enum { SLD_CLS_DRAFT = 20, SLD_CLS_TRIM = 21 };
+enum { SLD_OP_PRIM_BLOCK = 0xf, SLD_OP_PRIM_CONE = 0x10, SLD_OP_PRIM_CYL = 0x11, SLD_OP_PRIM_SPHERE = 0x12, SLD_OP_PRIM_TORUS = 0x13 };   /* SldPrimitiveOp (FUN_180285cd0; formats/solid_primitive_save.md) */
+enum { SLD_OP_THICKEN = 0x1d, SLD_CLS_THICKEN = 0x1d };   /* SldThickenOp (FUN_18028c0b0; formats/solid_thicken.md): the base + SLD_THICKEN_PARAMS 0x20 bytes in FP */
+enum { SLD_OP_FXF = 0x1e, SLD_CLS_FXF = 10 };   /* SldFXFOp (ctor FUN_1802822b0, vtable 0x18030b758; formats/solid_fillet.md 13): Face to Face Fillet */
 
 typedef struct {
     int type;               /* op type (+0x30; also written before the size) */
@@ -74,6 +79,9 @@ typedef struct {
        radius items: per item i32 k, k x 8 bytes (item +0x08), k x 8 bytes (item +0x30) */
     uint8_t FP[0x20];       /* the fillet's 0x18 bytes, or (SLD_CLS_CHAMFER, SldChamferOp read FUN_180277f10) SLD_CHAMFER_PARAMS 0x20 bytes; a chamfer has no variable-radius items */
     int nvr; int *vrk; uint64_t **vra, **vrb;
+    /* SldFXFOp (read FUN_180282720, write FUN_180282b70, size FUN_180282390 = McSldEntOp + 0x45): SLD_FXF_FILLET_PARAMS 0x28 bytes raw (op+0xf0),
+       i32 op+0x118 = the count of selection-1 faces at the head of list A, u8 op+0x11c help point flag, p_3d op+0x120 the help point */
+    uint8_t XP[0x28]; int32_t xn1; uint8_t xhelp; double xhp[3];
     /* SldBodyOp (type 0xe, an imported / history-removed "brick"; formats/solid_import_save.md 2): read FUN_18026f4f0, write FUN_18026fc80,
        size FUN_18026e420: after the base u32 size + the XT of the op's own body copy (PK_PART_transmit "sld_N_bo", FUN_18026fa70) */
     uint8_t *bxt; size_t nbxt;
@@ -88,6 +96,9 @@ typedef struct {
        u64 target). 64-bit files of ops version >= 0x19 only (formats/solid_revolve.md, solid_sweep.md) */
     uint8_t RP[0x58];       /* the revolve's 0x58 bytes, or the sweep's 0x10 */
     int npath; uint64_t *path; int32_t path0;
+    /* SldTrimOp (read FUN_180291860, write FUN_1802921e0, size FUN_1802913c0): McSldEntOp, then SLD_TRIM_PARAMS 0x48 bytes raw (op +0xf0; file ops version > 0x14,
+       64-bit). SldDraftFaceOp (read FUN_18027a270, write FUN_18027a7d0, size FUN_180279bf0): McSldEntOp, then SLD_DRAFTFACE_PARAMS 0x78 bytes raw (op +0xf0) */
+    uint8_t TP[0x78];
     /* SLD_CLS_RAW: the op's bytes after the type / size */
     uint8_t *raw; size_t nraw;
 } SldOp;
@@ -140,7 +151,12 @@ void sld_shellp_put(uint8_t *P, const SldShellP *p);
 void sld_champ_get(const uint8_t *P, SldChamP *p);
 void sld_champ_put(uint8_t *P, const SldChamP *p);   /* the padding (P+4, +0x1a..+0x1f) is left as it is */
 void sld_filp_get(const uint8_t *P, SldFilP *p);
-void sld_filp_put(uint8_t *P, const SldFilP *p);   /* the padding bytes (P+4, +0x16, +0x17) are left as they are */
+void sld_filp_put(uint8_t *P, const SldFilP *p);
+/* SLD_FXF_FILLET_PARAMS (formats/solid_fillet.md 13.1): +0 operation type (0 Radius, 1 Width, 2 Hold line), +4 hold line type (0 Single side, 1 Double sided),
+   +8 radius, +0x10 width, +0x18 ratio, +0x20 propagate, +0x21 continuous curvature; +0x22..+0x27 padding (left as it is) */
+typedef struct { int type, hold; double radius, width, ratio; int propagate, curv; } SldFxfP;
+void sld_fxfp_get(const uint8_t *P, SldFxfP *p);
+void sld_fxfp_put(uint8_t *P, const SldFxfP *p);   /* the padding bytes (P+4, +0x16, +0x17) are left as they are */
 /* writes the fields into P; bytes of P that are no field (padding) are left as they are (the caller zeroes P for a new op) */
 void sld_extp_put(uint8_t *P, const SldExtP *p);
 
@@ -167,4 +183,16 @@ typedef struct SldNew {
     int hidden;                         /* a Boolean's tool solid (Body.tool): not a solid of its own, not written */
 } SldNew;
 void sld_new_free(SldNew *s, int n);
+
+/* SLD_TRIM_PARAMS (0x48 bytes; sld_trim 0x180110e80, SldTrimOp +0xf0..+0x137): +0 type (1 plane, 2 surface, 3 sheet solid), +4 the plane's id (association,
+   FUN_180292190), +8 point, +0x20 normal, +0x38 the surface / sheet solid's DB eptr, +0x40 flip (ps_trim_to_sheet token 0x4718 + flip), +0x41 use the parent
+   (untrimmed) surface, +0x42 make associative to plane (FUN_180291680) */
+typedef struct { int type, plane_id; double pt[3], nrm[3]; uint64_t ent; int flip, parent, assoc; } SldTrimP;
+void sld_trimp_get(const uint8_t *P, SldTrimP *p);
+void sld_trimp_put(uint8_t *P, const SldTrimP *p);   /* P is zeroed first (the padding bytes are 0 in the corpus ops) */
+/* SLD_DRAFTFACE_PARAMS (0x78 bytes; sld_draftface 0x180113b60, SldDraftFaceOp +0xf0..+0x167): +0 type (0 face, 1 plane, 2 edge, 3 extrude), +4 the plane's id,
+   +8 angle (degrees), +0x10 direction, +0x28 the plane's origin, +0x40 its normal, +0x58 its x axis, +0x70 propagate, +0x71 reverse, +0x72 make associative */
+typedef struct { int type, plane_id; double angle, dir[3], org[3], nrm[3], xax[3]; int propagate, reverse, assoc; } SldDraftP;
+void sld_draftp_get(const uint8_t *P, SldDraftP *p);
+void sld_draftp_put(uint8_t *P, const SldDraftP *p);   /* P is zeroed first */
 #endif

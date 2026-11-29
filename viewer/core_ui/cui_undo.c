@@ -121,12 +121,12 @@ void camops_attach(void) {          /* back where they were (op_index kept acros
     char *placed = xcalloc(ncamops ? ncamops : 1, 1);
     for (int a = 0; a < n; a++) {
         CamOp *c = camops[ord[a]]; int at = c->op_index;
-        int k = mcam_add_op(&F, cam_type_label(c->p.type), c->name, c->p.tool_num, c->m, c->nm);
+        int k = mcam_add_op(&F, cam_op_type_label(&c->p), c->name, c->p.tool_num, c->m, c->nm);
         if (at > k) at = k;
         mcam_move_op(&F, k, at); c->op_index = at; placed[ord[a]] = 1;
     }
     for (int j = 0; j < ncamops; j++) if (!placed[j])        /* new ones: at the end */
-        camops[j]->op_index = mcam_add_op(&F, cam_type_label(camops[j]->p.type), camops[j]->name, camops[j]->p.tool_num, camops[j]->m, camops[j]->nm);
+        camops[j]->op_index = mcam_add_op(&F, cam_op_type_label(&camops[j]->p), camops[j]->name, camops[j]->p.tool_num, camops[j]->m, camops[j]->nm);
     free(placed);
 }
 

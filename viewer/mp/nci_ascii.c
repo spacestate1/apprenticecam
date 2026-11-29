@@ -605,7 +605,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
         a_real(c, s, D(r, 0xc8));
         break;
     case 200: case 201:
-        if (L) { warnf(c, "lathe thread record %d", g); return -1; }
+        if (L) { warnf(c, "lathe thread record %d: thread posting (the post's rd200 / rd201) is NOT DECODED - the threads would be missing", g); return -1; }
         break;
     default: break;                                               /* Empty (18008b52e) */
     }
@@ -1463,6 +1463,11 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
     if (data) part_index(&C, data, X.len);
     char *sel = calloc((size_t)f->nops + 1, 1);
     for (int i = 0; i < nops; i++) if (op_index[i] >= 0 && op_index[i] < f->nops) sel[op_index[i]] = 1;
+    for (int i = 0; i < f->nops; i++)                             /* ours (safety): a selected lathe Thread (opcode 63) - not posted */
+        if (sel[i] && f->ops[i].opcode == 63) {
+            snprintf(err, errn, "operation %d is a lathe Thread: %s; not posted", i + 1, "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
+            free(sel); free(data); return 0;
+        }
     assign_tool_changes(&X, sel);
     renumber_work_offsets(&X, sel);
     const Op *prev = NULL; int open = 0;

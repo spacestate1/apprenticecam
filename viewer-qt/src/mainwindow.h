@@ -213,7 +213,7 @@ public:
     bool copyImagePick_ = false; int ciX_[2] = { 0, 0 }, ciY_[2] = { 0, 0 }, ciN_ = 0;
 private:
     BackplotDialog *bpDlg_ = nullptr; BpVcrBar *vcr_ = nullptr; BpOptionsDialog *bpoDlg_ = nullptr; BpStopsDialog *csDlg_ = nullptr; SimulatorWindow *vfWin_ = nullptr;
-    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr };
+    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr };
     AboutWindow *aboutWin_ = nullptr; KeysWindow *keysWin_ = nullptr; QTimer *play_ = nullptr; int renameShown_ = 0; bool stlBrowse_ = false;   /* the Stock Setup's STL file dialog is up */
     bool syncingMisc_ = false;
     QToolButton *shade_[6] = {};

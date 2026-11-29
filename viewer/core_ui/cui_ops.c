@@ -90,11 +90,12 @@ const CMItem cm_items[] = {
         { 2, "Ruled", 0, 0 }, { 2, "Revolved", 0, 0 }, { 2, "Swept 2D", 0, 0 }, { 2, "Swept 3D", 0, 0 }, { 2, "Coons patch", 0, 0 }, { 2, "Lofted", 0, 0 },
       S_(1), { 1, "Probe", 0, 0 },
     /* Lathe toolpaths (MENU 780 position 1, opmanres; greyed unless the arrow's machine group is a lathe, OnRclick): Face 3680 ->
-       FT lathe_face (decomp/opman_create_map.tsv) = the new Lathe Face (cui_lface.c, formats/lathe.md 8); the other lathe ops are
+       FT lathe_face (decomp/opman_create_map.tsv) = the new Lathe Face (cui_lface.c, formats/lathe.md 8); Finish 3677 -> FT lathe_finish = the
+       new Lathe Finish (cui_lface.c, formats/lathe.md 12); the other lathe ops are
        not made here (greyed) */
     { 0, "Lathe toolpaths", CM_NA, NULL },
-      { 1, "Rough", 0, 0 }, { 1, "Finish", 0, 0 }, { 1, "Thread", 0, 0 }, { 1, "Groove", 0, 0 }, { 1, "Plunge turn", 0, 0 }, { 1, "Contour rough", 0, 0 },
-      { 1, "Dynamic rough", 0, 0 }, { 1, "Face", CM_LFACE, NULL }, { 1, "Cutoff", 0, 0 }, { 1, "Drill", 0, 0 }, { 1, "Point", 0, 0 }, { 1, "Transform", 0, 0 },
+      { 1, "Rough", CM_LROUGH, NULL }, { 1, "Finish", CM_LFINISH, NULL },   /* Rough 3676 -> FT lathe_rough = the new Lathe Rough (formats/lathe.md 13) */ { 1, "Thread", CM_LTHREAD, NULL }, { 1, "Groove", 0, 0 }, { 1, "Plunge turn", 0, 0 }, { 1, "Contour rough", 0, 0 },
+      { 1, "Dynamic rough", 0, 0 }, { 1, "Face", CM_LFACE, NULL }, { 1, "Cutoff", CM_LCUTOFF, NULL }, { 1, "Drill", CM_LDRILL, NULL }, { 1, "Point", 0, 0 }, { 1, "Transform", 0, 0 },
       { 1, "Manual entry", 0, 0 },
       { 1, "Quick", CM_NA, NULL }, { 2, "Quick rough", 0, 0 }, { 2, "Quick finish", 0, 0 }, { 2, "Quick groove", 0, 0 },
       { 1, "Canned", CM_NA, NULL }, { 2, "Canned rough", 0, 0 }, { 2, "Canned finish", 0, 0 }, { 2, "Canned groove", 0, 0 }, { 2, "Canned pattern", 0, 0 },
@@ -151,7 +152,7 @@ int cm_leaf_ok(int act) {
     case CM_GRP_RENAME: case CM_GRP_DELETE: return cm_group != 0;
     case CM_GRP_DELEMPTY: return loaded;
     case CM_OP: return 1;
-    case CM_LFACE: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
+    case CM_LFACE: case CM_LFINISH: case CM_LROUGH: case CM_LDRILL: case CM_LCUTOFF: case CM_LTHREAD: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
     default: return 1;
     }
 }
@@ -170,6 +171,11 @@ void cm_run(int i) {
     switch (m->act) {
     case CM_OP: if (!loaded && cui_hooks.new_part) cui_hooks.new_part(); geo_end(); ex_mode = 0; gallery_pick(m->arg); break;
     case CM_LFACE: geo_end(); ex_mode = 0; lface_open(); break;                              /* lathe_face 0x1801a3290 (cui_lface.c) */
+    case CM_LFINISH: geo_end(); ex_mode = 0; lfinish_open(); break;                          /* 3677 -> FT lathe_finish 0x1801a33e0 (cui_lface.c) */
+    case CM_LDRILL: geo_end(); ex_mode = 0; ldrill_open(); break;                            /* 3682 -> FT lathe_drill 0x1801a2b70 (cui_lface.c) */
+    case CM_LROUGH: geo_end(); ex_mode = 0; lrough_open(); break;                            /* 3676 -> FT lathe_rough 0x1801a3d80 (cui_lface.c) */
+    case CM_LCUTOFF: geo_end(); ex_mode = 0; lcutoff_open(); break;                          /* 3681 -> FT lathe_cutoff 0x1801a2a20 (cui_lcutoff.inc) */
+    case CM_LTHREAD: geo_end(); ex_mode = 0; lthread_open(); break;                          /* 3678 -> FT lathe_thread 0x1801a44d0 (cui_lthread.inc) */
     case CM_EDIT: if (op_nselected() > 0 && cui_hooks.op_menu) cui_hooks.op_menu(CM_EDIT); break;          /* RunEditCommonParams: CEditCommonDlg on the selected ops */
     case CM_DELETE: delete_selected_op(); break;            /* 3566 -> COpMgrTree::OnDeleteKey */
     case CM_UNDO: do_undo(); break;
@@ -982,12 +988,12 @@ void readd_camops(void) {             /* rebuild our ops' F.ops entries (new mov
     for (int a = n - 1; a >= 0; a--) mcam_remove_op(&F, camops[ord[a]]->op_index);   /* highest index first */
     for (int a = 0; a < n; a++) {                                    /* lowest first: each goes back where it was */
         CamOp *c = camops[ord[a]]; int at = c->op_index;
-        int k = mcam_add_op(&F, cam_type_label(c->p.type), c->name, c->p.tool_num, c->m, c->nm);
+        int k = mcam_add_op(&F, cam_op_type_label(&c->p), c->name, c->p.tool_num, c->m, c->nm);
         if (at > k) at = k;
         mcam_move_op(&F, k, at); c->op_index = at;
     }
     for (int j = 0; j < ncamops; j++) if (camops[j]->op_index < 0)  /* not placed yet: at the end */
-        camops[j]->op_index = mcam_add_op(&F, cam_type_label(camops[j]->p.type), camops[j]->name, camops[j]->p.tool_num, camops[j]->m, camops[j]->nm);
+        camops[j]->op_index = mcam_add_op(&F, cam_op_type_label(&camops[j]->p), camops[j]->name, camops[j]->p.tool_num, camops[j]->m, camops[j]->nm);
 }
 /* the tree position of stored op ID that is about to be taken over (-1: none / already one of ours) */
 int takeover_index(int id) {
@@ -999,7 +1005,7 @@ int takeover_index(int id) {
 }
 /* add OP's moves to F.ops at tree position AT (-1 = the end), keeping the program order = the tree order */
 void add_op_at(CamOp *op, int at) {
-    int k = mcam_add_op(&F, cam_type_label(op->p.type), op->name, op->p.tool_num, op->m, op->nm);
+    int k = mcam_add_op(&F, cam_op_type_label(&op->p), op->name, op->p.tool_num, op->m, op->nm);
     if (at < 0 || at > k) at = k;
     if (at != k) { mcam_move_op(&F, k, at); for (int j = 0; j < ncamops; j++) if (camops[j] != op && camops[j]->op_index >= at) camops[j]->op_index++; }
     op->op_index = at;

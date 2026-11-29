@@ -1254,6 +1254,202 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     for (int k = 0; k < nops; k++) {
         const CamOp *op = ops[k]; const CamParams *p = &op->p;
         size_t tp0 = tpb.n;                                            /* this op's tp records start here (nci_write's capture) */
+        if (p->type == CAM_LFACE && p->lf_new && p->file_op_id <= 0 && p->lf_opcode == 0x43) {   /* a new Lathe Cutoff (formats/lathe.md 15.7) */
+            uint8_t *lr = NULL; char we[300] = "";
+            if (!lfn_record(F, p, &lr, we, sizeof we)) { free(lr); skipped++; NOTE("%s%s (%s)", notes[0] ? "; " : "", cam_op_label(op), we); continue; }
+            if (op->nholes != 1) { free(lr); skipped++; NOTE("%s%s (no cut point)", notes[0] ? "; " : "", cam_op_label(op)); continue; }
+            /* the cut point: point_proc_assoc picked a point entity -> create_point_ent at it (cui_lcutoff.inc); its z = the picked entity's */
+            double fp[3] = { op->holes[0].x, op->holes[0].y, 0.0 };
+            for (int i = 0; i < F->nents; i++) if (F->ents[i].type == E_POINT && fabs(F->ents[i].a.x - fp[0]) < 1e-9 && fabs(F->ents[i].a.y - fp[1]) < 1e-9) { fp[2] = F->ents[i].a.z; break; }
+            uint8_t *r = xmalloc(4 + LFN_REC); w32(r, LFN_REC); memcpy(r + 4, lr, LFN_REC); free(lr);
+            uint8_t *e = r + 4;
+            int32_t op_id = next_op++, op_idn = next_idn++; int64_t op_eptr = next_eptr; next_eptr += 0x3000;
+            w64(e + 0x20, (uint64_t)op_eptr); w32(e + 0x30, (uint32_t)now); w32(e + 0x34, (uint32_t)op_idn);
+            e[0x48] = (uint8_t)major; e[0x49] = (uint8_t)minor; memcpy(e + 0x4b, g_vstamp + 3, 4);
+            w32(e + 0x68, (uint32_t)op_id);
+            memset(e + 0x6e, 0, 0x78); snprintf((char *)e + 0x6e, 0x78, "%s", op->name);
+            w16(e + 0xe6, (uint16_t)(++maxseq));
+            if (F->grp_rec) w32(e + 0x160, (uint32_t)F->grp_prog);   /* OMsetOperationToMachine (as the mill ops above) */
+            if (F->ctl_ok && seq_ok(F->ctl_seq[0]) && seq_ok(F->ctl_seq[1])) { w32(e + 0x164, (uint32_t)(int32_t)F->ctl_seq[0]); w32(e + 0x168, (uint32_t)(int32_t)F->ctl_seq[1]); }
+            w32(e + 0xe8, 0xffffffffu); w32(e + 0xec, 0xffffffffu);
+            e[0xfc] = 1;                                                /* op +0x94 dirty (get_cutoff_boundary sets it; no NCI written, as every op saved here) */
+            if (p->lf_src <= 0) w64(e + 0x1210, 0);                     /* op +0x11a8: the defaults file's holder idn names nothing here */
+            /* the TP counts as the stored Cutoff holds them (TUTORIAL #1 TURNING TOOLPATHS.mcam op 16: op +0x88 = 1, +0x8c = 0, +0xd4 = 1) */
+            w32(e + 0x68 + 0x88, 1); w32(e + 0x68 + 0x8c, 0); w32(e + 0x68 + 0xd4, 1);
+            if (my_group >= 0) { w32(e + 0x2f4, (uint32_t)my_group); w32(e + 0x5bc, (uint32_t)my_mgroup); }
+            NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            put(&opb, r, 4 + LFN_REC);
+            if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
+            free(r);
+            {   /* the point entity (create_point_ent, in_assoc_mode) + its TP kind 1 record (init_tp_ent(.., 1, 1, 'P'), store_ent_assoc): the layout of
+                   TUTORIAL #1 TURNING TOOLPATHS.mcam op 16's (measured: 'P', no name, +0xd8 / +0xe0 -1e38 / 1e38, +0x140..+0x158 -1e38, +0x160 i16 -1) */
+                int32_t pidn = next_idn++; int64_t pep = next_eptr; next_eptr += 0x200;
+                uint8_t pr[4 + 0x80]; memset(pr, 0, sizeof pr); w32(pr, 0x80); uint8_t *pe = pr + 4;
+                head(pe, 1, 0, 0, 1, 1, pep, now, pidn, major, minor, 1);
+                wd(pe + 0x68, fp[0]); wd(pe + 0x70, fp[1]); wd(pe + 0x78, fp[2]);
+                put(&geob, pr, sizeof pr); newgeo++;
+                uint8_t tr[4 + 0x388]; memset(tr, 0, sizeof tr); w32(tr, 0x388);
+                uint8_t *t = tr + 4;
+                head(t, 0x4000, 1, 2, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 1); next_eptr += 0x400;
+                w32(t + 0x68, (uint32_t)op_id); w32(t + 0x6c, (uint32_t)pidn); w32(t + 0xc8, (uint32_t)pidn);
+                w32(t + 0x70, (uint32_t)now); w32(t + 0x74, 1); w32(t + 0x78, 1);
+                w64(t + 0x80, (uint64_t)pep); w64(t + 0xd0, (uint64_t)pep); w64(t + 0x88, (uint64_t)op_eptr);
+                w16(t + 0x90, 1);
+                wd(t + 0x98, fp[0]); wd(t + 0xa0, fp[1]); wd(t + 0xa8, fp[2]);
+                t[0xb0] = 'P';
+                wd(t + 0xd8, -1e38); wd(t + 0xe0, 1e38); wd(t + 0x140, -1e38); wd(t + 0x148, -1e38); wd(t + 0x150, -1e38); wd(t + 0x158, -1e38);
+                w16(t + 0x160, 0xffff);
+                put(&tpb, tr, sizeof tr);
+                refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = pidn;
+            }
+            if (cap && cap->tp && tpb.n > tp0) { cap->tpn[k] = (uint32_t)(tpb.n - tp0); cap->tp[k] = xmalloc(cap->tpn[k]); memcpy(cap->tp[k], tpb.b + tp0, cap->tpn[k]); }
+            added++;
+            continue;
+        }
+        if (p->type == CAM_LFACE && p->lf_new && p->file_op_id <= 0 && p->lf_opcode == 0x3f) {   /* a new Lathe Thread (formats/lathe.md 17.7) */
+            uint8_t *lr = NULL; char we[300] = "";
+            if (!lfn_record(F, p, &lr, we, sizeof we)) { free(lr); skipped++; NOTE("%s%s (%s)", notes[0] ? "; " : "", cam_op_label(op), we); continue; }
+            uint8_t *r = xmalloc(4 + LFN_REC); w32(r, LFN_REC); memcpy(r + 4, lr, LFN_REC); free(lr);
+            uint8_t *e = r + 4;
+            int32_t op_id = next_op++, op_idn = next_idn++; int64_t op_eptr = next_eptr; next_eptr += 0x3000;
+            w64(e + 0x20, (uint64_t)op_eptr); w32(e + 0x30, (uint32_t)now); w32(e + 0x34, (uint32_t)op_idn);
+            e[0x48] = (uint8_t)major; e[0x49] = (uint8_t)minor; memcpy(e + 0x4b, g_vstamp + 3, 4);
+            w32(e + 0x68, (uint32_t)op_id);
+            memset(e + 0x6e, 0, 0x78); snprintf((char *)e + 0x6e, 0x78, "%s", op->name);
+            w16(e + 0xe6, (uint16_t)(++maxseq));
+            if (F->grp_rec) w32(e + 0x160, (uint32_t)F->grp_prog);   /* OMsetOperationToMachine (as the mill ops above) */
+            if (F->ctl_ok && seq_ok(F->ctl_seq[0]) && seq_ok(F->ctl_seq[1])) { w32(e + 0x164, (uint32_t)(int32_t)F->ctl_seq[0]); w32(e + 0x168, (uint32_t)(int32_t)F->ctl_seq[1]); }
+            w32(e + 0xe8, 0xffffffffu); w32(e + 0xec, 0xffffffffu);
+            e[0xfc] = 1;                                                /* op +0x94 dirty (the defaults records hold 1; no NCI written, as every op saved here) */
+            if (p->lf_src <= 0) w64(e + 0x1210, 0);                     /* op +0x11a8: the defaults file's holder idn names nothing here */
+            /* no TP records: a thread op has no geometry (CLThreadTp::lthread calls edit_lathe_operation directly); the counts as the defaults' Thread
+               records hold them (LATHE_INCH op 3 / LATHE_MM op 6: op +0x88 / +0x8c / +0xd4 = 0, record +0xf0 / +0xf4 / +0xf8 = 0) */
+            w32(e + 0x68 + 0x88, 0); w32(e + 0x68 + 0x8c, 0); w32(e + 0x68 + 0xd4, 0);
+            w32(e + 0xf0, 0); w32(e + 0xf4, 0); w32(e + 0xf8, 0);
+            if (my_group >= 0) { w32(e + 0x2f4, (uint32_t)my_group); w32(e + 0x5bc, (uint32_t)my_mgroup); }
+            NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            put(&opb, r, 4 + LFN_REC);
+            if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
+            free(r);
+            added++;
+            continue;
+        }
+        if (p->type == CAM_LFACE && p->lf_new && p->file_op_id <= 0 && p->lf_opcode == 0x40) {   /* a new Lathe Drill (formats/lathe.md 14.7) */
+            uint8_t *lr = NULL; char we[300] = "";
+            if (!lfn_record(F, p, &lr, we, sizeof we)) { free(lr); skipped++; NOTE("%s%s (%s)", notes[0] ? "; " : "", cam_op_label(op), we); continue; }
+            int haspt = p->lf_new == 2;                                 /* the Drill page's OnOK made the point (FUN_180029810) */
+            if (haspt && !lnop_drill_planes_ok(lr)) { free(lr); skipped++; NOTE("%s%s (its planes: lathe_to_world NOT DECODED)", notes[0] ? "; " : "", cam_op_label(op)); continue; }
+            double pz, px; memcpy(&pz, lr + LFN_OP + 0x1208, 8); memcpy(&px, lr + LFN_OP + 0x1210, 8);
+            double fp[3] = { pz, px, 0.0 };                             /* lathe_to_world((X, 0, Z)) on those planes */
+            uint8_t *r = xmalloc(4 + LFN_REC); w32(r, LFN_REC); memcpy(r + 4, lr, LFN_REC); free(lr);
+            uint8_t *e = r + 4;
+            int32_t op_id = next_op++, op_idn = next_idn++; int64_t op_eptr = next_eptr; next_eptr += 0x3000;
+            w64(e + 0x20, (uint64_t)op_eptr); w32(e + 0x30, (uint32_t)now); w32(e + 0x34, (uint32_t)op_idn);
+            e[0x48] = (uint8_t)major; e[0x49] = (uint8_t)minor; memcpy(e + 0x4b, g_vstamp + 3, 4);
+            w32(e + 0x68, (uint32_t)op_id);
+            memset(e + 0x6e, 0, 0x78); snprintf((char *)e + 0x6e, 0x78, "%s", op->name);
+            w16(e + 0xe6, (uint16_t)(++maxseq));
+            if (F->grp_rec) w32(e + 0x160, (uint32_t)F->grp_prog);   /* OMsetOperationToMachine (as the mill ops above) */
+            if (F->ctl_ok && seq_ok(F->ctl_seq[0]) && seq_ok(F->ctl_seq[1])) { w32(e + 0x164, (uint32_t)(int32_t)F->ctl_seq[0]); w32(e + 0x168, (uint32_t)(int32_t)F->ctl_seq[1]); }
+            w32(e + 0xe8, 0xffffffffu); w32(e + 0xec, 0xffffffffu);
+            e[0xfc] = 1;                                                /* op +0x94 dirty (the page's OnOK sets it; no NCI written, as every op saved here) */
+            if (p->lf_src <= 0) w64(e + 0x1210, 0);                     /* op +0x11a8: the defaults file's holder idn names nothing here */
+            /* the TP counts as the stored drill ops hold them (millturn.mcam_8 ops 3 / 14: op +0x88 = 1, +0x8c = 0, +0xd4 = 1; record +0xf0 / +0xf4 /
+               +0xf8 = 1 / 0 / 0); no point: 0 (ldrill's op +0x88 = op +0xd4 = 0) */
+            w32(e + 0x68 + 0x88, (uint32_t)haspt); w32(e + 0x68 + 0x8c, 0); w32(e + 0x68 + 0xd4, (uint32_t)haspt);
+            w32(e + 0xf0, (uint32_t)haspt); w32(e + 0xf4, 0); w32(e + 0xf8, 0);
+            if (my_group >= 0) { w32(e + 0x2f4, (uint32_t)my_group); w32(e + 0x5bc, (uint32_t)my_mgroup); }
+            NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            put(&opb, r, 4 + LFN_REC);
+            if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
+            free(r);
+            if (haspt) {   /* the point entity (create_point_ent, in_assoc_mode) + its TP kind 1 record (init_tp_ent(.., 1, 1, 'P'), store_ent_assoc): the
+                              layout the Face points are written with (measured on millturn.mcam_8 op 3's: 'P', "unnamed drill point", +0xd8 / +0xe0 -1e38 / 1e38) */
+                int32_t pidn = next_idn++; int64_t pep = next_eptr; next_eptr += 0x200;
+                uint8_t pr[4 + 0x80]; memset(pr, 0, sizeof pr); w32(pr, 0x80); uint8_t *pe = pr + 4;
+                head(pe, 1, 0, 0, 1, 1, pep, now, pidn, major, minor, 1);
+                wd(pe + 0x68, fp[0]); wd(pe + 0x70, fp[1]); wd(pe + 0x78, fp[2]);
+                put(&geob, pr, sizeof pr); newgeo++;
+                uint8_t tr[4 + 0x388]; memset(tr, 0, sizeof tr); w32(tr, 0x388);
+                uint8_t *t = tr + 4;
+                head(t, 0x4000, 1, 2, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 1); next_eptr += 0x400;
+                w32(t + 0x68, (uint32_t)op_id); w32(t + 0x6c, (uint32_t)pidn); w32(t + 0xc8, (uint32_t)pidn);
+                w32(t + 0x70, (uint32_t)now); w32(t + 0x74, 1); w32(t + 0x78, 1);
+                w64(t + 0x80, (uint64_t)pep); w64(t + 0xd0, (uint64_t)pep); w64(t + 0x88, (uint64_t)op_eptr);
+                w16(t + 0x90, 1);
+                wd(t + 0x98, fp[0]); wd(t + 0xa0, fp[1]); wd(t + 0xa8, fp[2]);
+                t[0xb0] = 'P';
+                wd(t + 0xd8, -1e38); wd(t + 0xe0, 1e38); wd(t + 0x140, -1e38); wd(t + 0x148, -1e38); wd(t + 0x150, -1e38); wd(t + 0x158, -1e38);
+                snprintf((char *)t + 0x116, 0x20, "unnamed drill point");
+                put(&tpb, tr, sizeof tr);
+                refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = pidn;
+            }
+            if (cap && cap->tp && tpb.n > tp0) { cap->tpn[k] = (uint32_t)(tpb.n - tp0); cap->tp[k] = xmalloc(cap->tpn[k]); memcpy(cap->tp[k], tpb.b + tp0, cap->tpn[k]); }
+            added++;
+            continue;
+        }
+        /* a new Lathe Finish (formats/lathe.md 12.7) or Rough (13.7: the same records - lathe.mcam_8 ops 1 / 2, millturn.mcam_8 op 2: one chain,
+           op +0x88 / +0x8c / +0xd4 = n + 1 / 1 / n, record +0xf0 / +0xf4 / +0xf8 = n + 1 / 1 / 1) */
+        if (p->type == CAM_LFACE && p->lf_new && p->file_op_id <= 0 && (p->lf_opcode == 0x3d || p->lf_opcode == 0x3c)) {
+            uint8_t *lr = NULL; char we[300] = "";
+            int npt = 0; for (int c = 0; c < op->nchains; c++) if (cam_chain_is_point(F, &op->chains[c])) npt++;
+            /* save_chain_op (mccore; not decompiled here) for a point chain (an entry / exit point of the lathe chaining): its TP records
+               are NOT DECODED - not written */
+            if (npt) { skipped++; NOTE("%s%s (its entry / exit point chains: save_chain_op's records for them are NOT DECODED)", notes[0] ? "; " : "", cam_op_label(op)); continue; }
+            /* a Rough with its stock chain: no stored Rough op with two chains was measured (op +0x90 = record +0xf8 for two chains NOT DECODED) */
+            if (p->lf_opcode == 0x3c && op->nchains > 1) { skipped++; NOTE("%s%s (a part + stock chain: the op's second chain count op +0x90 for two chains is NOT DECODED - no stored Rough op has two)", notes[0] ? "; " : "", cam_op_label(op)); continue; }
+            if (!lfn_record(F, p, &lr, we, sizeof we)) { free(lr); skipped++; NOTE("%s%s (%s)", notes[0] ? "; " : "", cam_op_label(op), we); continue; }
+            uint8_t *r = xmalloc(4 + LFN_REC); w32(r, LFN_REC); memcpy(r + 4, lr, LFN_REC); free(lr);
+            uint8_t *e = r + 4;
+            int32_t op_id = next_op++, op_idn = next_idn++; int64_t op_eptr = next_eptr; next_eptr += 0x3000;
+            w64(e + 0x20, (uint64_t)op_eptr); w32(e + 0x30, (uint32_t)now); w32(e + 0x34, (uint32_t)op_idn);
+            e[0x48] = (uint8_t)major; e[0x49] = (uint8_t)minor; memcpy(e + 0x4b, g_vstamp + 3, 4);
+            w32(e + 0x68, (uint32_t)op_id);
+            memset(e + 0x6e, 0, 0x78); snprintf((char *)e + 0x6e, 0x78, "%s", op->name);
+            w16(e + 0xe6, (uint16_t)(++maxseq));
+            if (F->grp_rec) w32(e + 0x160, (uint32_t)F->grp_prog);   /* OMsetOperationToMachine (as the mill ops above) */
+            if (F->ctl_ok && seq_ok(F->ctl_seq[0]) && seq_ok(F->ctl_seq[1])) { w32(e + 0x164, (uint32_t)(int32_t)F->ctl_seq[0]); w32(e + 0x168, (uint32_t)(int32_t)F->ctl_seq[1]); }
+            w32(e + 0xe8, 0xffffffffu); w32(e + 0xec, 0xffffffffu);
+            e[0xfc] = 1;                                                /* op +0x94 dirty: no NCI written (as every op saved here) */
+            if (p->lf_src <= 0) w64(e + 0x1210, 0);                     /* op +0x11a8: the defaults file's holder idn names nothing here */
+            /* the TP counts as the stored Finish ops hold them (millturn.mcam_8 op 4: one chain of 6 entities -> op +0x88 = 7 records, op +0x8c = 1
+               chain, op +0xd4 = 6; record +0xf0 / +0xf4 / +0xf8 = 7 / 1 / 1; validate_toolpath's recount, formats/align_geo.md 1.3) */
+            int ntp = 0; for (int c = 0; c < op->nchains; c++) ntp += 1 + op->chains[c].n;
+            w32(e + 0x68 + 0x88, (uint32_t)ntp); w32(e + 0x68 + 0x8c, (uint32_t)op->nchains); w32(e + 0x68 + 0xd4, (uint32_t)(ntp - op->nchains));
+            w32(e + 0xf0, (uint32_t)ntp); w32(e + 0xf4, (uint32_t)op->nchains); w32(e + 0xf8, (uint32_t)op->nchains);
+            if (my_group >= 0) { w32(e + 0x2f4, (uint32_t)my_group); w32(e + 0x5bc, (uint32_t)my_mgroup); }
+            NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            put(&opb, r, 4 + LFN_REC);
+            if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
+            free(r);
+            /* the chains: a kind 6 header + one kind 7 record per entity, as chained (the layout the mill ops' chains are written with, below) */
+            for (int c = 0; c < op->nchains; c++) {
+                const Chain *ch = &op->chains[c];
+                int64_t chn_eptr = next_eptr; next_eptr += 0x400;
+                uint8_t hr[4 + 0x388]; memset(hr, 0, sizeof hr); w32(hr, 0x388);
+                uint8_t *hh = hr + 4;
+                head(hh, 0x4000, 1, 2, 0x9f, 1, chn_eptr, now, next_idn++, major, minor, 0);
+                w32(hh + 0x68, (uint32_t)op_id); w64(hh + 0x80, (uint64_t)next_eptr); w64(hh + 0x88, (uint64_t)op_eptr);
+                w16(hh + 0x90, 6); w32(hh + 0x98, (uint32_t)(c + 1)); w32(hh + 0x9c, (uint32_t)ch->n); hh[0xa1] = (uint8_t)ch->closed;
+                snprintf((char *)hh + 0xa4, 0x20, "Chain %d", c + 1);
+                put(&tpb, hr, sizeof hr);
+                for (int j = 0; j < ch->n; j++) {
+                    const Ent *en = &F->ents[ch->ent[j]];
+                    uint8_t br[4 + 0x388]; memset(br, 0, sizeof br); w32(br, 0x388);
+                    uint8_t *b = br + 4;
+                    head(b, 0x4000, 1, 2, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 1); next_eptr += 0x400;
+                    w32(b + 0x68, (uint32_t)op_id); w32(b + 0x6c, (uint32_t)en->idn); w32(b + 0x70, (uint32_t)en->ctime);
+                    w32(b + 0x74, en->cls); w32(b + 0x78, en->cls); w64(b + 0x80, (uint64_t)en->eptr); w64(b + 0x88, (uint64_t)op_eptr);
+                    w16(b + 0x90, 7); w32(b + 0x98, (uint32_t)(c + 1)); w32(b + 0x9c, (uint32_t)(j + 1)); w64(b + 0xa0, (uint64_t)chn_eptr);
+                    b[0xa8] = (uint8_t)ch->rev[j];
+                    put(&tpb, br, sizeof br);
+                    refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = en->idn;
+                }
+            }
+            if (cap && cap->tp && tpb.n > tp0) { cap->tpn[k] = (uint32_t)(tpb.n - tp0); cap->tp[k] = xmalloc(cap->tpn[k]); memcpy(cap->tp[k], tpb.b + tp0, cap->tpn[k]); }
+            added++;
+            continue;
+        }
         if (p->type == CAM_LFACE && p->lf_new && p->file_op_id <= 0) {   /* a new Lathe Face (lathe_newop.c, formats/lathe.md 8.6) */
             uint8_t *lr = NULL; char we[300] = ""; double fp[2][3];
             if (!lfn_record(F, p, &lr, we, sizeof we) || !cam_lface_points(F, op, fp, we, sizeof we)) {
@@ -1780,6 +1976,10 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                     uint64_t t = op->tool[q]; int ti = (int)(t & 0xffffffff);
                     if (!(t >> 61) || ti < 0 || ti >= F->nsldnew || !F->sldnew[ti].S) { bad = 1; continue; }
                     op->tool[q] = (uint64_t)F->sldnew[ti].S;
+                }
+                if (op->cls == SLD_CLS_TRIM) {            /* a Trim to Surface's surface (SLD_TRIM_PARAMS +0x38): MCAM_EPTR_TOKEN -> the surface's eptr */
+                    SldTrimP tp; sld_trimp_get(op->TP, &tp);
+                    if (tp.ent >> 62) { int ei = (int)(tp.ent & 0xffffffff); if (ei < 0 || ei >= F->nents || !F->ents[ei].eptr) bad = 1; else { tp.ent = (uint64_t)F->ents[ei].eptr; sld_trimp_put(op->TP, &tp); } }
                 }
                 for (int c = 0; c < op->nch; c++) for (int q = 0; q < op->cnt[c]; q++) {
                     uint64_t t = op->ent[c][q]; if (!(t >> 62)) continue;

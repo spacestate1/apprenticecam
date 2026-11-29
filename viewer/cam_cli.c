@@ -169,6 +169,16 @@ static void write_moves_arcs(const char *path, const CamOp *op) {
         fclose(o);
 }
 
+/* --moves-full (ours, tools/tests/lathe_oracle.py): as --moves-arcs plus the feed, every number with 17 significant digits */
+static void write_moves_full(const char *path, const CamOp *op) {
+    FILE *o = fopen(path, "w");
+    for (int k = 0; o && k < op->nm; k++)
+        fprintf(o, "%.17g %.17g %.17g %d %d %d %.17g %.17g %.17g\n", op->m[k].p.x, op->m[k].p.y, op->m[k].p.z, op->m[k].rapid,
+                op->m[k].arc, op->m[k].cw, op->m[k].cx, op->m[k].cy, op->m[k].feed);
+    if (o)
+        fclose(o);
+}
+
 /* --chains-out: the op's chains as polylines: "chain N closed|open", then x y per point. */
 static void write_chain_polylines(const McamFile *f, const char *path, const CamOp *op) {
     FILE *o = fopen(path, "w");
@@ -1108,6 +1118,17 @@ static int cmd_fileop(McamFile *f, int argc, char **argv) {
     for (int i = 4; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--moves-arcs"))
             write_moves_arcs(argv[++i], &op);
+    for (int i = 4; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--moves-full"))
+            write_moves_full(argv[++i], &op);
+    /* --lthread F (ours, tools/tests/lathe_oracle.py): a Lathe Thread's cycle records, "200" + its 8 fields, "201" + its 13 (17 digits) */
+    for (int i = 4; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--lthread")) {
+            FILE *o = fopen(argv[++i], "w");
+            for (int k = 0; o && op.lthr && k < 21; k++)
+                fprintf(o, "%s%.17g%s", k == 0 ? "200 " : k == 8 ? "201 " : "", op.lthr_rec[k], k == 7 || k == 20 ? "\n" : " ");
+            if (o) fclose(o);
+        }
     if (ncf) {
         FILE *o = fopen(ncf, "w");
         CamOp *ops1[1] = { &op };
@@ -1187,7 +1208,9 @@ static int cmd_tprefs(McamFile *f) {
             if (t->kind == 6)
                 printf("op %d code %d k6 role %d chain %d\n", o->id, o->opcode, t->role, t->chain);
             else if (t->kind == 7)
-                printf("op %d code %d k7 chain %d index %d rev %d\n", o->id, o->opcode, t->chain, t->index, t->rev);
+                printf("op %d code %d k7 chain %d index %d rev %d ent %d\n", o->id, o->opcode, t->chain, t->index, t->rev, t->ent);
+            else if (t->kind == 1)
+                printf("op %d code %d k1 ent %d xyz %.6f %.6f %.6f\n", o->id, o->opcode, t->ent, t->xyz[0], t->xyz[1], t->xyz[2]);
         }
     }
     return 0;

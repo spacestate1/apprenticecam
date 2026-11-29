@@ -366,6 +366,7 @@ void geo_let_chain_changed(void) { if (geo_cmd != G_LETTERS) return; if (wm_let_
 void geo_chains_done(void) {
     if (!geo_chaining) return;
     if (ns_chaining) { ns_chains_done(); return; }   /* Geometry Nesting's Add chained parts / sheets (cui_nest.c) */
+    if (lop_chaining) { lop_chains_done(); return; } /* a new lathe op's chaining (cui_lface.c: CLFinishTp::lfinish -> get_valid_chain) */
     chain_keep_last();
     if (!geo_chain_append) geo_chains_free();
     geo_chain_append = 0;
@@ -703,6 +704,7 @@ void geo_take(int e, V3 w) {
     if (geo_cmd == G_LETTERS && e >= 0 && wm_let_arcpick(e, w)) { if (wm_let_take_cancelled()) { geo_end(); return; } scene_reupload(); return; }
     if (geo_cmd == G_LETTERS && !geo_need()) return;     /* ours, LET-1: Top of Chain takes no point - the live letters stay as they are */   /* FUN_18006d450: a cancelled width prompt ends the loop */
     if (geo_cmd == G_PTNODES && (e < 0 || e >= F.nents || F.ents[e].type != E_SPLINE)) return;   /* select_ent mask 0x88 */
+    if (srf_prim_edit_idx >= 0 && geo_cmd >= G_SBLOCK && geo_cmd <= G_STOR && !prim_top_pick) { srf_prim_edit_base = w; overlay_dirty = 1; return; }   /* modify mode: a new base point (FUN_18000aff0 event 1) */
     if (geo_cmd == G_SCONE && prim_top_pick) {           /* the cone's Top radius pick (FUN_180032250 param_2 4): type 8 centred at base + height x
                                                            axis in the cone's view; > tol -> +0x18, Top radius mode (+0x2a 1) */
         int ac = geo_snap_ent != 0 || geo_pick_ac_next; geo_pick_ac_next = 0; prim_top_pick = 0;
@@ -839,6 +841,7 @@ static void geo_cand_show(void) {
 void geo_point(V3 p) { geo_take(-1, p); }
 
 void geo_end(void) {
+    srf_prim_edit_idx = -1;                               /* Edit Parameters of a Simple primitive ends with the panel (geo_prim_edit) */
     if (bb_on()) bb_abort();                              /* the Bounding Box panel left without its OK: Cancel (cui_bbox.c) */
     if (xf_on()) xf_abort();                              /* a Transform dialog left without OK / Cancel: Cancel (cui_xform.c) */
     if (dr_cmd(geo_cmd)) dr_end();                        /* the dimension loop's exit (cui_draft.c) */
@@ -847,6 +850,7 @@ void geo_end(void) {
     if (geo_cmd == G_LETTERS) let_chs_free();            /* ours, LET-1 */
     if (geo_chaining) { chain_dlg_done(); cam_clear_selection(); geo_chaining = 0; }   /* chain_it cancelled: cancel_chaining, the mode kept (run_chain_dlg LAB_1801f1afa) */
     if (ns_chaining) ns_chain_end();                     /* Geometry Nesting's chain_it cancelled: back to its property sheet (cui_nest.c) */
+    if (lop_chaining) lop_chain_end();                   /* a new lathe op's chaining cancelled (cui_lface.c): no op */
     geo_chains_free(); geo_panel_req = -1;               /* free_chains(&local_4d0) at the loop exit (sketcher_fillet_2.c:306-309) */
     geo_soft_strip(geo_cmd);                             /* the soft locks end with the panel (geo_soft_strip) */
     if (SN_CMD()) srf_sn_end();                /* FUN_180110e60 (cui_srfedit.c) */
@@ -2414,7 +2418,9 @@ void geo_exec(void) {
         case 4: prm[0] = gp.v_r; prm[1] = gp.v_w; prm[2] = gp.sa; prm[3] = gp.ea; break;
         }
         srf_prim_solid = !gp.surf;
-        if (!srf_prim_exec(kind, p0, prm, gp.cmode, geo_level, geo_color, cam_msg, sizeof cam_msg)) { srf_prim_solid = 0; break; }
+        if (!srf_prim_exec(kind, p0, prm, gp.cmode, geo_level, geo_color, cam_msg, sizeof cam_msg)) {
+            if (srf_prim_solid) cui_message("Error Processing Solid", "%s", cam_msg);   /* ps_create_*: message_box_ok(id, 0xc9 = sld 201 caption, 3) */
+            srf_prim_solid = 0; break; }
         srf_prim_solid = 0;
         doc_dirty = 1; break; }
     case G_SLOFT:                                        /* CreateLoftOrRuledSurface (cui_surf.c srf_loft_exec) */
@@ -3572,8 +3578,33 @@ static void geo_let_apply(void) {
     if (wm_let_take_cancelled()) geo_end();              /* FUN_18006d450: a cancelled width prompt ends the loop */
     overlay_dirty = 1;
 }
+/* Edit Parameters of a Solids > Simple feature (sld_modify_primitive -> modify_sld_block / cylinder / sphere / cone / torus, decomp/solidprim2/modify.c):
+   the panel loop in modify mode with the op's values (sizes, angles; the cone in Top radius mode when the top radius > tol), its origin as the base
+   point and its frame; a new base point may be picked; OK rebuilds the op (FUN_18000abf0 writes the values back). The block's anchor is its
+   centre (the origin is the base face's centre). Not decoded: what else modify mode changes in the panels (their enables) - shown as in create mode */
+void geo_prim_edit(int fi) {
+    if (fi < 0 || fi >= nfeats || feats[fi].prim < 100 || feats[fi].prim > 104) return;
+    static const char *const NM[5] = { "Block", "Cylinder", "Sphere", "Cone", "Torus" };
+    const double *pv = feats[fi].pv, *d = pv + 9; int kind = feats[fi].prim - 100;
+    if (!geo_start(NM[kind])) return;
+    geo_set_solid(1);
+    if (kind == 0) { gp.v_len = d[0]; gp.v_w = d[1]; gp.v_h = d[2]; gp.rot = 0; gp.mode = 5; gp.dir = 0; }
+    else if (kind == 1) { gp.v_r = d[0]; gp.v_h = d[1]; gp.sa = d[2]; gp.ea = d[3]; gp.dir = 0; }
+    else if (kind == 2) { gp.v_r = d[0]; gp.sa = d[1]; gp.ea = d[2]; }
+    else if (kind == 3) { gp.v_r = d[0]; gp.v_w = d[1]; gp.v_h = d[2]; gp.sa = d[3]; gp.ea = d[4]; gp.dir = 0; gp.method = d[1] > mc_systol.tol ? 1 : 0; }   /* modify_sld_cone: +0x2a = top radius > tol */
+    else { gp.v_r = d[0]; gp.v_w = d[1]; gp.sa = d[2]; gp.ea = d[3]; }
+    double C[3] = { pv[4] * pv[8] - pv[5] * pv[7], pv[5] * pv[6] - pv[3] * pv[8], pv[3] * pv[7] - pv[4] * pv[6] };
+    if (pv[14] < 0) for (int k = 0; k < 3; k++) C[k] = -C[k];
+    memcpy(srf_prim_ovr, pv + 3, 24); memcpy(srf_prim_ovr + 3, pv + 6, 24); memcpy(srf_prim_ovr + 6, C, 24);
+    srf_prim_ovr_axis = gp.cmode; srf_prim_edit_idx = fi; srf_prim_edit_base.x = pv[0]; srf_prim_edit_base.y = pv[1]; srf_prim_edit_base.z = pv[2];
+    overlay_dirty = 1;
+}
 void geo_panel_button(int code) {
-    if (ds_running()) return;                           /* AfxSuspendThisWindow while dyno_surf runs (FUN_180282390) */
+    if (ds_running()) return;
+    if (srf_prim_edit_idx >= 0 && geo_cmd >= G_SBLOCK && geo_cmd <= G_STOR) {   /* Edit Parameters: OK rebuilds the op from the panel, Cancel leaves it */
+        if (code == 0 || code == 1) { geo_reset_picks(); geo_pick[0] = srf_prim_edit_base; geo_pick_ac[0] = 1; geo_npick = 1; geo_rebuilding = 1; geo_run(); geo_rebuilding = 0; geo_reset_picks(); }
+        srf_prim_edit_idx = -1; srf_prim_ovr_axis = -1; geo_end(); return;
+    }                           /* AfxSuspendThisWindow while dyno_surf runs (FUN_180282390) */
     if ((geo_cmd == G_CDYN || geo_cmd == G_CCONST || geo_cmd == G_CFLOW) && (code == 0 || code == 1)) cd_built = 0;
     if (geo_cmd == G_CEDGE1 && (code == 0 || code == 1)) ce_prompt1 = ce_ba_on = 0;
     if (geo_cmd == G_CEDGEA && code == 4) { if (geo_live && geo_live_valid()) geo_live_drop(); ce_built = 0; sel_clear(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; return; }   /* FUN_1802c3f10 code 4: ReselectAllCommand: UndoTransTerminate of the last build (0x1802c4508 in the disassembly), then select_ents again */   /* FUN_180282390 codes 1 / 0: prompt 0x1750 again */
@@ -3886,7 +3917,7 @@ int cui_geo_script(const char *st, const char *arg_in) {
     else if (!strcmp(st, "geoapply") && pln_cmd(geo_cmd)) geo_panel_button(1);   /* its Apply (code 1) */
     else if (!strcmp(st, "geoenter") && pln_cmd(geo_cmd)) pln_enter_key();
     else if (!strcmp(st, "plset") && arg) pln_script(arg);   /* tests: Curve Parting Line (cui_partline.c) */
-    else if (!strcmp(st, "geodone")) { if (geo_cmd == G_BBOX || xf_cmd(geo_cmd) || dr_cmd(geo_cmd) || do_cmd(geo_cmd) || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd) || geo_cmd == G_OFFSETC || geo_cmd == G_XROLL) geo_panel_button(0);   /* Offset Chains / Roll: the OK
+    else if (!strcmp(st, "geodone")) { if (geo_cmd == G_BBOX || srf_prim_edit_idx >= 0 || xf_cmd(geo_cmd) || dr_cmd(geo_cmd) || do_cmd(geo_cmd) || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd) || geo_cmd == G_OFFSETC || geo_cmd == G_XROLL) geo_panel_button(0);   /* Offset Chains / Roll: the OK
                                                                   path (0x65 with +0x5090 clear = 100, geo_chain_button) */ else { if (!geo_steps()[0] && !geo_applied) geo_apply(); geo_end(); } }   /* the panel's OK (code 0) */
     else if (!strcmp(st, "geomove") && arg) { double r[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &r[0], &r[1], &r[2]) >= 2) geo_cursor_update(r, 0, 0); }   /* tests: a mouse move at a world point (geo_cursor_update, the AutoCursor runs) */
     else if (!strcmp(st, "dsclickw") && arg) { double r[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &r[0], &r[1], &r[2]) >= 2) geo_click(0, 0, r, 0); }   /* tests: a left click at a world point while dyno_surf runs (geo_click) */

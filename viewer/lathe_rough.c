@@ -1,13 +1,15 @@
 /* lathe_rough.c - Mastercam 2017 Lathe Rough (opcode 60 = 0x3c): CLRoughTp::bnci_lrough 0x180126a80 and what it calls, for the target case of
  * formats/lathe_rough_geometry.md / lathe_rough_passes.md / lathe_rough_rest.md: OD or ID (prm +0 = 0 / 1), one way, equal steps + overlap, no tilt,
- * no semi finish / chip break / tool inspection / pinch turn, cutter compensation off (op +0x568 = 4), a part chain and an optional stock chain of lines
- * and arcs, no entry / exit points, rough angle 0. Every rule names its function. UNVERIFIED against Mastercam output (no lathe part with stored NCI
- * on this machine): tools/tests/lathe_rough_test.sh checks the rules against themselves only.
+ * no semi finish / chip break / tool inspection / pinch turn, cutter compensation off (op +0x568 = 4) or in the computer (0, since 2026-11-27:
+ * lathe_toolcomp.c), a part chain and an optional stock chain of lines and arcs, no entry / exit points, rough angle 0. Every rule names its function.
+ * Checked against stored NCI (tools/tests/lathe_oracle.py, formats/lathe_oracle.md): lathe.mcam_8 ops 1 / 2 and millturn.mcam_8 op 2 (all compensation in
+ * the computer) give the stored cut moves (max deviation 1e-12); only the start / end-of-operation rapids differ (not made here). Compensation off has no
+ * stored op to compare with.
  *
  * Frames: the op's view (Top): contour x = lathe Z, y = lathe X (radius). Passes are cut in the "cut frame" (the contour rotated by -a, a = SetAbsRoughingAngle:
  * 0 or pi here): horizontal lines y = depth stepped downwards; the pass buffer and the NCI moves are in the world frame.
  * Refused (message): everything the notes list as NOT DECODED, a part that is not unimodal in y after the plunge step (section bridges), a stock that is not unimodal in y: remove_stock_undercuts, formats/lathe_rough_rest.md 9). apply_maximum_plunge_angle runs on the part
- * (lathe_plunge.c, 2026-11-26). ASSUMED (warning): the end-of-op "no part defined" rapid and SendLToolHome write nothing (PartDefined / the home point not read). */
+ * (lathe_plunge.c, 2026-11-26). Not made (warning): the start / end-of-operation rapids (formats/lathe_nci_records.md 4). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +17,7 @@
 #include "lathe_finish.h"
 #include "lathe_plunge.h"
 #include "lathe_nci.h"
+#include "lathe_toolcomp.h"
 
 #define OPB 0x68
 static double rdd(const uint8_t *r, uint32_t o) { double v; memcpy(&v, r + OPB + o, 8); return v; }
@@ -25,14 +28,14 @@ static int rda16(const uint8_t *r, uint32_t o) { int16_t v; memcpy(&v, r + o, 2)
 #define PI 3.14159265358979323846
 
 /* ------------------------------------------------------------------------------------------------------------------------------ ctour (1-based records) */
-typedef struct { double x, y, cx, cy; char t; int cw; } Rec;       /* rec 1 = the start point; rec i >= 2 = the segment from rec i-1 to this end point */
-typedef struct { Rec *r; int n, cap; } Ct;
+typedef LtcRec Rec;                                                 /* rec 1 = the start point; rec i >= 2 = the segment from rec i-1 to this end point */
+typedef LtcCt Ct;                                                   /* (lathe_toolcomp.h: the same records, so lthcc0 / lthcc2_rough work on them) */
 static void ct_init(Ct *c, int cap) { c->cap = cap < 8 ? 8 : cap; c->r = calloc((size_t)c->cap + 2, sizeof(Rec)); c->n = 0; }
 static void ct_free(Ct *c) { free(c->r); c->r = NULL; c->n = c->cap = 0; }
 static void ct_add(Ct *c, Rec r) { if (c->n + 1 >= c->cap) { c->cap *= 2; c->r = realloc(c->r, ((size_t)c->cap + 2) * sizeof(Rec)); } c->r[++c->n] = r; }
 static void ct_copy(Ct *d, const Ct *s) { ct_init(d, s->n + 8); memcpy(d->r, s->r, ((size_t)s->n + 1) * sizeof(Rec)); d->n = s->n; }
 static void ct_del(Ct *c, int i) { memmove(c->r + i, c->r + i + 1, (size_t)(c->n - i) * sizeof(Rec)); c->n--; }
-static void ct_ins(Ct *c, int i, Rec r) { ct_add(c, r); memmove(c->r + i + 1, c->r + i, (size_t)(c->n - i) * sizeof(Rec)); c->r[i] = r; }
+static __attribute__((unused)) void ct_ins(Ct *c, int i, Rec r) { ct_add(c, r); memmove(c->r + i + 1, c->r + i, (size_t)(c->n - i) * sizeof(Rec)); c->r[i] = r; }
 static double dist(double ax, double ay, double bx, double by) { return hypot(ax - bx, ay - by); }
 static void ct_rot(Ct *c, double cs, double sn) {                     /* rotate_lctour */
     for (int i = 1; i <= c->n; i++) {
@@ -62,7 +65,7 @@ static double arc_sweep(double sx, double sy, double ex, double ey, double cx, d
     else { while (d >= -1e-12) d -= 2 * PI; while (d < -2 * PI - 1e-12) d += 2 * PI; }
     return d;
 }
-static void ct_to_ents(const Ct *c, McceEnt **out, int *n) {
+static __attribute__((unused)) void ct_to_ents(const Ct *c, McceEnt **out, int *n) {
     McceEnt *e = calloc((size_t)c->n + 1, sizeof *e);
     for (int i = 2; i <= c->n; i++) {
         const Rec *a = &c->r[i - 1], *b = &c->r[i]; McceEnt *x = &e[i - 2];
@@ -75,26 +78,11 @@ static void ct_to_ents(const Ct *c, McceEnt **out, int *n) {
     }
     *out = e; *n = c->n - 1;
 }
-/* break_ctour_arcs_q / break_arc_q (pi/2): every arc cut at the quadrant points of the current frame */
-static void ct_break_q(Ct *c) {
-    for (int i = 2; i <= c->n; i++) {
-        Rec b = c->r[i]; if (b.t != 'A') continue;
-        const Rec *a = &c->r[i - 1]; double sw = arc_sweep(a->x, a->y, b.x, b.y, b.cx, b.cy, b.cw), sa = atan2(a->y - b.cy, a->x - b.cx), rr = dist(a->x, a->y, b.cx, b.cy);
-        double pts[4]; int np = 0;
-        for (int k = -8; k <= 8; k++) {
-            double ang = k * PI / 2, t = b.cw ? sa - ang : ang - sa;      /* angle travelled along the sweep to reach ang */
-            if (b.cw) { while (t < 0) t += 2 * PI; } else { while (t < 0) t += 2 * PI; }
-            while (t >= 2 * PI) t -= 2 * PI;
-            if (t > 1e-9 && t < fabs(sw) - 1e-9) { int dup = 0; for (int j = 0; j < np; j++) if (fabs(pts[j] - t) < 1e-9) dup = 1; if (!dup && np < 4) pts[np++] = t; }
-        }
-        for (int p = 0; p < np; p++) for (int q = p + 1; q < np; q++) if (pts[q] < pts[p]) { double t = pts[p]; pts[p] = pts[q]; pts[q] = t; }
-        for (int p = np - 1; p >= 0; p--) {
-            double ang = b.cw ? sa - pts[p] : sa + pts[p]; Rec nr = b; nr.x = b.cx + rr * cos(ang); nr.y = b.cy + rr * sin(ang);
-            ct_ins(c, i, nr);
-        }
-        i += np;
-    }
-}
+/* break_ctour_arcs_q 0x180016970 = break_arcs_into_q 0x180016760 (lathe_toolcomp.c; exact since 2026-11-27: reconstruct + break_arc_q (pi/2, a quadrant
+   angle within tol of the start skipped) + filter_points (nc_tol)). The earlier stand-in here cut at every quadrant angle more than 1e-9 inside the arc,
+   which left a 2e-9 piece on millturn.mcam_8 op 2 that Mastercam does not make. Tolerances: set by lathe_rough_gen. */
+static double g_brk_tol = 5e-5, g_brk_nc = 0.0001;
+static void ct_break_q(Ct *c) { ltc_break_arcs_into_q(c, g_brk_tol, g_brk_nc); }
 static void ct_range(const Ct *c, double *xmax, double *xmin, double *ymax, double *ymin) {   /* find_ctour_range 0x180017b00 */
     Ct t; ct_copy(&t, c); ct_break_q(&t);
     *xmax = *xmin = t.r[1].x; *ymax = *ymin = t.r[1].y;
@@ -333,17 +321,12 @@ static void buf_along_ent(R *r, int i, double x, double y) {                    
         double sx = r->pb[r->npb - 1].x, sy = r->pb[r->npb - 1].y, cwx, cwy; toworld(r, b->cx, b->cy, &cwx, &cwy);
         if (dist(sx, sy, wx, wy) >= r->nc) {
             double feed = find_feed(r, sx, sy, wx, wy);
-            double sw = arc_sweep(sx, sy, wx, wy, cwx, cwy, b->cw), sa = atan2(sy - cwy, sx - cwx), rr = dist(sx, sy, cwx, cwy);
-            double pts[5]; int np = 0;
-            for (int k = -8; k <= 8; k++) {
-                double ang = k * PI / 2, t = b->cw ? sa - ang : ang - sa; while (t < 0) t += 2 * PI; while (t >= 2 * PI) t -= 2 * PI;
-                if (t > 1e-9 && t < fabs(sw) - 1e-9) { int dup = 0; for (int j = 0; j < np; j++) if (fabs(pts[j] - t) < 1e-9) dup = 1; if (!dup && np < 4) pts[np++] = t; }
-            }
-            for (int p = 0; p < np; p++) for (int q = p + 1; q < np; q++) if (pts[q] < pts[p]) { double t = pts[p]; pts[p] = pts[q]; pts[q] = t; }
-            pts[np++] = fabs(sw);
-            for (int p = 0; p < np; p++) {
-                double ang = b->cw ? sa - pts[p] : sa + pts[p], ex = cwx + rr * cos(ang), ey = cwy + rr * sin(ang);
-                if (p == np - 1) { ex = wx; ey = wy; }
+            /* constr_arc_new(last buffered point, P, centre, cw) + break_arc_q(pi/2) (lathe_toolcomp.c, exact since 2026-11-27; the stand-in cut at
+               every quadrant angle more than 1e-9 inside the arc) */
+            double pq[64][2], s2[2] = { sx, sy }, e2[2] = { wx, wy }, c2[2] = { cwx, cwy };
+            int npq = ltc_break_arc_q(s2, e2, c2, b->cw, tol, r->nc, pq, 64);
+            for (int p = 1; p < npq; p++) {
+                double ex = pq[p][0], ey = pq[p][1];
                 PB pp = { 'A', ex, ey, cwx, cwy, b->cw, feed, r->fw }; pb_add(r, pp); r->fw = 0;
                 r->lx = r->ac * ex - r->as * ey; r->ly = r->as * ex + r->ac * ey;   /* as read: rotated by +a again (5.2), harmless for a = 0 / pi */
             }
@@ -541,6 +524,10 @@ static int one_pass(R *r, int k, int n, double E, double D, double X, int s, con
         if (!entryF && r->sec[s].maxy - tol < E && r->sec[s].maxy - tol < start->y) { entry = *start; entryF = 1; }
     }
     if (k != n) { if (!find_inters(r, D, &L)) FAILH(D); cutF = find_cut_points(r, s, &L, &cs, &ce); }   /* 3.2 */
+    if (cutF && k != n && ltc_cc_in_computer(rd16(r->rec, 0x568)) && (cs.t == 'C' || ce.t == 'C')) {
+        snprintf(err, errn, "Lathe Rough: a cut that starts / ends on the stock with compensation in the computer (FindCutPoints: the 'C' end replaced by the raw-stock hit 'S') is NOT PORTED");
+        ok = 0; goto done;
+    }
     else cutF = 1;
     if (fabs(X - D) >= 1e-12 || k == n) {                                                    /* 3.3 exit */
         if (!find_inters(r, X, &L)) FAILH(X);
@@ -592,9 +579,25 @@ done:
 }
 
 /* BufferPass 0x1801f1100 + WriteCutList 0x1801f6c60 (one way, cc off) + enter_contour / exit_contour (vectors in mode 0, no arc) */
+static int write_pass_body(R *r, char *err, size_t errn);
 static int write_pass(R *r, char *err, size_t errn) {
     const double tol = r->tol; const uint8_t *R_ = r->rec;
     if (r->ncl <= 1) return 1;                                                               /* nothing is written */
+    /* WriteCutList 0x1801f6c60: cc_in_computer ((op +0x568 & 0xfffc) == 0 && != 1): every cut-list point and the part contour moved by
+       -(ltool +0x30, +0x38) rotated into the cut frame (rotate_pt with this +0x170 / +0x178); the part is moved back at the end */
+    double shx = 0, shy = 0;
+    if (ltc_cc_in_computer(rd16(R_, 0x568))) {
+        tocut(r, -rdd(R_, 0x4e8), -rdd(R_, 0x4f0), &shx, &shy);
+        for (int i = 1; i <= r->ncl; i++) { r->cl[i].x += shx; r->cl[i].y += shy; }
+        for (int i = 1; i <= r->P.n; i++) { r->P.r[i].x += shx; r->P.r[i].y += shy; r->P.r[i].cx += shx; r->P.r[i].cy += shy; }
+    }
+    int rc_ = write_pass_body(r, err, errn);
+    if (shx != 0 || shy != 0)
+        for (int i = 1; i <= r->P.n; i++) { r->P.r[i].x -= shx; r->P.r[i].y -= shy; r->P.r[i].cx -= shx; r->P.r[i].cy -= shy; }
+    return rc_;
+}
+static int write_pass_body(R *r, char *err, size_t errn) {
+    const double tol = r->tol; const uint8_t *R_ = r->rec;
     r->npb = 0;
     double wx, wy; toworld(r, r->cl[1].x, r->cl[1].y, &wx, &wy);
     PB p0 = { 'L', wx, wy, 0, 0, 0, r->ofeed, 0 }; pb_add(r, p0);
@@ -656,26 +659,6 @@ static int monotone_or_unimodal(const Ct *c, double tol) {            /* y non-d
         if (dy > tol) { if (phase == 1) return 0; }
         else if (dy < -tol) phase = 1;
     }
-    return 1;
-}
-static int offset_ct(Ct *c, double dist_, int left, double fil_deg, double tol, char *err, size_t errn) {   /* lthcc0 'R': |r| + min(stock), side L / R (formats/lathe_toolcomp.md) */
-    if (dist_ <= 1e-12) return 1;
-    McceEnt *e; int ne; ct_to_ents(c, &e, &ne);
-    McceShape sh = { e, ne, 0, 0 };
-    McceResult res = mcce_contour_offset(&sh, 1, left ? dist_ : -dist_, 0x40027, fil_deg, tol, tol, 0.75 * tol);
-    free(e);
-    if (res.refused) { snprintf(err, errn, "Lathe Rough: the stock-to-leave offset (mcce_contour_offset) refused: %s", res.refused); return 0; }
-    if (res.n < 1 || res.s[0].n < 1) { snprintf(err, errn, "Lathe Rough: the stock-to-leave offset of the contour is empty (lthcc0 failed)"); mcce_shapes_free(&res); return 0; }
-    Ct o; ct_init(&o, res.s[0].n + 8);
-    for (int i = 0; i < res.s[0].n; i++) {
-        const McceEnt *x = &res.s[0].e[i]; Rec rr; memset(&rr, 0, sizeof rr);
-        if (i == 0) { Rec s0 = { 0 }; s0.t = 'L'; if (x->id == 'L') { s0.x = x->a[0]; s0.y = x->a[1]; } else { s0.x = x->a[0] + x->a[2] * cos(x->a[3]); s0.y = x->a[1] + x->a[2] * sin(x->a[3]); } ct_add(&o, s0); }
-        if (x->id == 'L') { rr.x = x->a[2]; rr.y = x->a[3]; rr.t = 'L'; }
-        else { rr.x = x->a[0] + x->a[2] * cos(x->a[3] + x->a[4]); rr.y = x->a[1] + x->a[2] * sin(x->a[3] + x->a[4]); rr.cx = x->a[0]; rr.cy = x->a[1]; rr.t = 'A'; rr.cw = x->a[4] < 0; }
-        ct_add(&o, rr);
-    }
-    mcce_shapes_free(&res);
-    free(c->r); *c = o;
     return 1;
 }
 static void trim_start_down(Ct *c, double h, double tol) {            /* TrimCtourStartDownToHeight */
@@ -750,9 +733,12 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
     if (rd16(Rc, 4) != 0x3c) REF("Lathe Rough: not a Lathe Rough record (opcode %d)", rd16(Rc, 4));
     if (in->npart < 1) REF("Lathe Rough: the operation has no part chain");
     r.dir = rd16(Rc, 0x11c0); r.doc = rdd(Rc, 0x11c8); r.ov = rdd(Rc, 0x11d8); r.minc = rdd(Rc, 0x1390); r.pfeed = rdd(Rc, 0x1210); r.ofeed = rdd(Rc, 0x310);
-    r.side = rdb(Rc, 0x56a); r.noplunge = rdb(Rc, 0x1378); r.rec = Rc; r.tol = tol; r.nc = in->nc_tol; r.nose = rdd(Rc, 0x4c0);
+    r.side = rdb(Rc, 0x56a); r.noplunge = rdb(Rc, 0x1378); r.rec = Rc; r.tol = tol; r.nc = in->nc_tol; r.nose = rdd(Rc, 0x4c0); g_brk_tol = tol; g_brk_nc = in->nc_tol;
     if (r.dir != 0 && r.dir != 1) REF("Lathe Rough: direction %d (face roughing, the cut frame rotated by +-pi/2) is NOT PORTED", r.dir);
-    if (rd16(Rc, 0x568) != 4) REF("Lathe Rough: compensation type %d (computer: lthcc2_rough / lthcc1; in control: G41 / G42 words) is NOT PORTED; only off (4)", rd16(Rc, 0x568));
+    int cc = rd16(Rc, 0x568), comp = ltc_cc_in_computer(cc);
+    /* ported 2026-11-27: off (4) and in the computer (0: the lthcc1 test, lthcc0 'R' through OffsetCtourInfo, lthcc2_rough, the tool-tip shift of
+       WriteCutList; formats/lathe_toolcomp.md 16). Not: in control (1: G41 / G42 words, enter_contour's cc arguments), wear / reverse wear (2 / 3) */
+    if (cc != 4 && cc != 0) REF("Lathe Rough: compensation type %d (1 in control: G41 / G42 words; 2 / 3 wear / reverse wear) is NOT PORTED; ported: computer (0), off (4)", cc);
     if (rdb(Rc, 0x11f0)) REF("Lathe Rough: zigzag / cut method %d (InvertCutList, GetSectionCriticalDepthsZigZag) is NOT PORTED", rdb(Rc, 0x11f0));
     if (fabs(rdd(Rc, 0x14a0)) > 1e-12) REF("Lathe Rough: pass tilt (prm +0x2e0: RotateAllBoundaries) is NOT PORTED");
     if (rdb(Rc, 0x14a9)) REF("Lathe Rough: variable depth of cut (prm +0x2e9: SetPecksBetweenDepths) is NOT PORTED");
@@ -760,18 +746,20 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
     if (rdb(Rc, 0x13d0)) REF("Lathe Rough: tool inspection (prm +0x210) is NOT DECODED");
     if (rdb(Rc, 0x13b8)) REF("Lathe Rough: pinch turn (prm +0x1f8: PinchTurnStartOfPass) is NOT DECODED");
     if (rdb(Rc, 0x14d8)) REF("Lathe Rough: chip break (prm +0x318: RoughChipBreak) is NOT DECODED");
-    if (rdb(Rc, 0xb68) == 1 && rdb(Rc, 0x14a8) == 1) REF("Lathe Rough: remaining stock mode (FindOverlapAreas) is NOT DECODED");
+    if (rdb(Rc, 0xb68) == 1 && rdb(Rc, 0x14a8) == 1) REF("Lathe Rough: remaining stock mode (FindOverlapAreas: decoded, formats/lathe_rough_rest.md 12) is NOT PORTED");
     if (rdb(Rc, 0x14d0)) REF("Lathe Rough: cutting boundaries (prm +0x310: ShortenBufferedPass clipping) are NOT DECODED");
     if (rdd(Rc, 0x1478) > tol) REF("Lathe Rough: pass end extension (prm +0x2b8: ExtendBufferedPassEnd) is NOT PORTED");
     if (rdb(Rc, 0x1379)) REF("Lathe Rough: the overlap angle option (prm +0x1b9: set_overlap_angle) is NOT PORTED");
     if (rdb(Rc, 0x1369) && (rdb(Rc, 0x1368) == 1 || rdb(Rc, 0x1368) == 2)) REF("Lathe Rough: the implied stock boundary option (prm +0x1a9: HandleImpliedStockBoundaries enable) is NOT PORTED");
     if (rdb(Rc, 0x11d0) != 1 || rdb(Rc, 0x11e0) != 1) REF("Lathe Rough: only equal steps with overlap are ported (prm +0x10 / +0x20); the critical-depth lists of the other modes need remove_stock_undercuts_*");
     if (fabs(rdd(Rc, 0x11e8)) > 1e-12) REF("Lathe Rough: a rough angle other than 0 is NOT PORTED");
-    if (fabs(rdd(Rc, 0x11f8) - rdd(Rc, 0x1200)) >= tol || rdd(Rc, 0x11f8) < 0) REF("Lathe Rough: stock to leave X %g / Z %g (unequal: ShiftCtourInfo; negative) is NOT PORTED", rdd(Rc, 0x11f8), rdd(Rc, 0x1200));
+    /* unequal stock X / Z: LatheCutterComp0 runs ShiftCtourInfo (lathe_toolcomp.c, ported 2026-11-27) */
+    if (rdd(Rc, 0x11f8) < 0 || rdd(Rc, 0x1200) < 0) REF("Lathe Rough: a negative stock to leave (X %g / Z %g) is NOT PORTED", rdd(Rc, 0x11f8), rdd(Rc, 0x1200));
     if (rdb(Rc, 0x32e) || rdb(Rc, 0x32f)) REF("Lathe Rough: surface-speed feed (op +0x32e / +0x32f: feedrate_from_surface_finish) is NOT DECODED");
     if (rdb(Rc, 0x292)) REF("Lathe Rough: the return to the reference point (op +0x292: SendLToolHome calc_lathe_ref_pt) is NOT DECODED");
-    if (rdb(Rc, 0x56c)) REF("Lathe Rough: optimise compensation in control is NOT DECODED");
-    if (rdb(Rc, 0xb68) == 1 && in->nstock < 2) REF("Lathe Rough: the stock from the op's stock polygon (OuterBdryCtour: CalcEEAngle / AdjustStockBdry) is NOT DECODED; chain a stock, or turn the stock off");
+    /* op +0x56c "optimise compensation in control": CompPart 0x1801ebd30 / CompBoundaries 0x1801fa550 call OptimizeCompInControl only when cc_in_control
+       (types 1 .. 3) and it acts for type 1 only (formats/lathe_plunge_lthcc1.md 7): no effect for the ported types 0 / 4 */
+    if (rdb(Rc, 0xb68) == 1 && in->nstock < 2) REF("Lathe Rough: the stock from the op's stock polygon (OuterBdryCtour, decoded in formats/lathe_rough_rest.md 13) is NOT PORTED; chain a stock, or turn the stock off");
     if (rdb(Rc, 0x888)) {
         for (int b = 0; b < 2; b++) { uint32_t base = b ? 0x12b8 : 0x1218;
             if (rdb(Rc, base + 0x39) || rdb(Rc, base + 0x48) || rdb(Rc, base + 0x4a) || rdb(Rc, base + 0x59)) REF("Lathe Rough: the %s vector is an arc / extended / tangent / perpendicular / automatic (CalcEEPoints, calc_arc_pts): NOT DECODED", b ? "lead-out" : "lead-in");
@@ -799,7 +787,9 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
         McceEnt *E = NULL;
         int En = lathe_plunge_remove(in->part, in->npart, Rc + 0x68, 0x1358, rdd(Rc, 0x1480), rdb(Rc, 0x1488), r.dir, tol, &E);
         if (En < 1) { free(E); REF("Lathe Rough: nothing of the part chain is left after the plunge / undercut removal"); }
+        /* then lthcc1(part, n, tool, op +0x568, op +0x56a, 'R', 0.0) (CompPart l.347359; lathe_toolcomp.c ltc_lthcc1) */
         ct_from_ents(&Pc, E, En); free(E);
+        if (ltc_lthcc1(&Pc, Rc + 0x68, 'R', 0.0, tol, in->nc_tol, err, errn) < 0) goto fail;
     }
     if (Sraw.n >= 2) ct_copy(&Sc, &Sraw); else ct_init(&Sc, 8);
     if (Sc.n >= 2) { ct_rot(&Sc, r.ac, -r.as); ct_break_q(&Sc); ct_rot(&Sc, r.ac, r.as); }
@@ -821,12 +811,43 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
         ct_free(&r.K); ct_copy(&r.K, &r.S);
     }
     if (r.K.n > 0) { ct_rot(&r.K, r.ac, -r.as); adjust_stock_ct(&r.K, tol); ct_rot(&r.K, r.ac, r.as); }
-    double sl = fmin(rdd(Rc, 0x11f8), rdd(Rc, 0x1200));
-    if (!offset_ct(&r.P, sl, r.side == 0, fil, tol, err, errn)) goto fail;
-    if (r.K.n > 0 && !offset_ct(&r.K, sl, r.side == 0, fil, tol, err, errn)) goto fail;
+    /* CompBoundaries 0x1801fa550 (formats/lathe_rough_geometry.md 3.2; cc in the computer: formats/lathe_toolcomp.md 16):
+       1. r = ltool +8 (op +0x4c0) when cc_in_computer, else 0; 2. the first / last element types of P before the offset */
+    double rcomp = comp ? r.nose : 0.0;
+    int firstArc = r.P.n >= 2 && r.P.r[2].t == 'A', lastArc = r.P.r[r.P.n].t == 'A';
+    /* 4. the stock copy K: AdjustStockCtour (above), lthcc1(K, ..., op +0x568, op +0x56a, 'R', prm +0 < 2 ? -1.0 : 1.0) (CompBoundaries l.357591) */
+    if (r.K.n > 0 && ltc_lthcc1(&r.K, Rc + 0x68, 'R', r.dir < 2 ? -1.0 : 1.0, tol, in->nc_tol, err, errn) < 0) goto fail;
+    /* 6. lthcc0(op, 'R', P, 1, n, arcs, r, prm +0x38, prm +0x40, op +0x56a, 0, 1, m > 0, -a, (0, 0)); then for K the same with (0, 0, 0). The angle
+       -a = -(this +0x108), a = SetAbsRoughingAngle's (0 or pi here). Since 2026-11-27 for cc off too: the earlier stand-in (offset_ct, the mccore
+       engine ccomp_pock that LatheCutterComp0 tries only after OffsetCtourInfo fails in mode 'R') is no longer used */
+    {
+        double sX = rdd(Rc, 0x11f8), sZ = rdd(Rc, 0x1200), ang = r.ac < 0 ? -PI : -0.0;
+        int k = ltc_lthcc0(&r.P, Rc + 0x68, 'R', rcomp, sX, sZ, r.side, 1, r.S.n > 0, ang, tol, r.nc, NULL, NULL, err, errn);
+        if (k < 0) goto fail;
+        if (k == 0) REF("Lathe Rough: the part offset failed (lthcc0 ok = 0: CompBoundaries fails, assert 0x286)");
+        if (r.K.n > 0) {
+            k = ltc_lthcc0(&r.K, Rc + 0x68, 'R', rcomp, sX, sZ, r.side, 0, 0, ang, tol, r.nc, NULL, NULL, err, errn);
+            if (k < 0) goto fail;
+            if (k == 0) REF("Lathe Rough: the stock offset failed (lthcc0 ok = 0)");
+        }
+    }
+    (void)fil;
+    /* 7. lthcc2_rough(P, n, op, tool, this[0x112] = 'D' / 'U', rawStart, rawEnd, first element an arc, last element an arc) */
+    { double ls[2] = { rawSx, rawSy }, le[2] = { rawEx, rawEy }; ltc_lthcc2_rough(&r.P, Rc + 0x68, r.sidec, ls, le, firstArc, lastArc, tol); }
+    /* 8. the trims to max(raw start / end y in the cut frame, top) + r */
     { ct_rot(&r.P, r.ac, -r.as); double sx, sy; tocut(&r, rawSx, rawSy, &sx, &sy); double ex_, ey_; tocut(&r, rawEx, rawEy, &ex_, &ey_);
-      trim_start_down(&r.P, fmax(sy, toph), tol); trim_end_down(&r.P, fmax(ey_, toph), tol); ct_rot(&r.P, r.ac, r.as); (void)sx; (void)ex_; }
+      trim_start_down(&r.P, fmax(sy, toph) + rcomp, tol); trim_end_down(&r.P, fmax(ey_, toph) + rcomp, tol); ct_rot(&r.P, r.ac, r.as); (void)sx; (void)ex_; }
+    /* 9. the raw stock S moved by r across the axis (xlate_lctour): dir 0 (0, +r) when the comp part lies above the axis (|ymin| < |ymax|; flat: ymax > 0),
+       else (0, -r); dir 1 the opposite */
+    if (r.S.n > 0 && rcomp != 0.0) {
+        double xa, xi, ya, yi; ct_range(&r.P, &xa, &xi, &ya, &yi);
+        int above = fabs(ya - yi) >= 1e-12 ? fabs(yi) < fabs(ya) : ya > 0;
+        double vy = (r.dir == 0) == above ? rcomp : -rcomp;
+        for (int i = 1; i <= r.S.n; i++) { r.S.r[i].y += vy; r.S.r[i].cy += vy; }
+    }
     if (r.P.n < 2) REF("Lathe Rough: the trimmed part has fewer than two records (CompBoundaries assert 0x2f2)");
+    if (getenv("LATHE_ROUGH_DEBUG"))                                   /* ours (debug): the compensated, trimmed part */
+        for (int i = 1; i <= r.P.n; i++) fprintf(stderr, "P %d %c %.9f %.9f c %.9f %.9f cw %d\n", i, r.P.r[i].t, r.P.r[i].x, r.P.r[i].y, r.P.r[i].cx, r.P.r[i].cy, r.P.r[i].cw);
     /* the implied boundary: HandleImpliedStockBoundaries 0x1801fb050, enable = 0 */
     { int startRun = rawSx <= rawEx; double ax = startRun ? wxi : wxa, ay = r.P.r[1].y, ax_c, ay_c, bx_c, by_c; tocut(&r, ax, ay, &ax_c, &ay_c); tocut(&r, r.P.r[r.P.n].x, r.P.r[r.P.n].y, &bx_c, &by_c);
       int startRun2 = ax_c <= bx_c; r.Ax = startRun2 ? ax_c - r.nose : ax_c + r.nose; r.Bx = bx_c; }
@@ -848,7 +869,8 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
     }
     /* add_end_cut_position: bit 2 on the last written move */
     if (r.w.n > 0) r.w.m[r.w.n - 1].ctf |= 2;
-    if (warnn) snprintf(warn, warnn, "Lathe Rough: unverified against Mastercam; assumed: no end-of-op rapid / home move (PartDefined, SendLToolHome not read)");
+    /* formats/lathe_oracle.md (2026-11-27): the cut moves of 3 stored ops match; the start / end-of-operation rapids are not made */
+    if (warnn) snprintf(warn, warnn, "Lathe Rough: the start / end-of-operation rapids are not made (add_rapid_from_prev_pt from the previous operation's end; WriteHomePosPts / SendLToolHome with components: NOT DECODED)");
     *out = r.w.m; *nout = r.w.n; r.w.m = NULL; rc = 1;
 fail:
     ct_free(&Praw); ct_free(&Sraw); ct_free(&Pc); ct_free(&Sc); ct_free(&r.P); ct_free(&r.S); ct_free(&r.K);

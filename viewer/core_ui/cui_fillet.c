@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_ui.h"
+#include "../mcsrfcrv.h"
+#include "../mcsurf.h"
 
 /* ---- session (sec. 0 / 1.4): SLD_FILLET_PARAMS DAT_1803e9660 (static default DAT_1803b9708: radius 0.1, overflow 0, mitered 0,
    propagate 1), radius RegisterVariable(&DAT_1803e9668, 1.0, 0.1) -> metric 1.0; written on OK / OK-New only */
@@ -20,6 +22,15 @@ FilSess ch_sess = { 2.0, 0, 0, 1, 2.0 };   /* Chamfer: DAT_1803e9640 / 48 Regist
 FilSess bl_sess = { 0, 0, 0, 0, 0 };   /* Boolean: SLD_BOOL_OP type (Add default: name sld 930), keep original target / tool off [defaults NOT DECODED] */
 int bl_target = -1, bl_stage;          /* the target body; stage 0: pick it, 1: pick the tools */
 FilSess sh_sess = { 2.0, 0, 0, 1, 2.0 };   /* Shell: SLD_SHELL_PARAMS (formats/solid_shell.md 1): thickness 1 / 2 DAT_1803e8ff8 / e9000 RegisterVariable(2.0, 0.1), direction (in .overflow) 0 */
+/* Variable Fillet (formats/solid_fillet.md 12.1): the session block DAT_1803e96c8 = the static block DAT_1803b9708 (the constant fillet's: radius 0.1,
+   overflow 0, mitered 0, propagate 1; CRT initializer FUN_180004e80), P+0 0 -> 1 (Linear) by the ctor FUN_1801c1720, radius RegisterVariable(&DAT_1803e96d0,
+   5.0, 0.1): metric 5.0; written on OK / OK-New (FUN_1801c26b0) */
+FilSess vr_sess = { 5.0, 0, 0, 1, 0 }; static int vr_sess_flow = 0;
+/* Face to Face Fillet (13.1): DAT_1803e9688 = the static block DAT_1803b9740 (CRT initializer FUN_180004da0): Radius type, Single side, radius 0.1, width 0.1,
+   ratio 1.0, propagate 0, continuous curvature 0; radius RegisterVariable(&DAT_1803e9690, 5.0, 0.1) (the width is not registered); written on OK (FUN_1801be4c0) */
+static struct { int type, hold; double radius, width, ratio; int propagate, curv; } fx_sess = { 0, 0, 5.0, 0.1, 1.0, 0, 0 };
+int fx_stage, fx_help, fx_type, fx_hold, fx_curv; double fx_hp[3], fx_width = 0.1, fx_ratio = 1.0;
+char fl_np_txt[300];
 int fl_cham, fl_flip;
 static int fl_sess_metric = 1;
 int fl_selbtn[3] = { 1, 1, 1 };         /* DAT_1803bac30 / 31 / 32: the Solid Selection dialog's Body / Face / Edge (1 in the image) */
@@ -47,14 +58,37 @@ unsigned char fl_lsel[3][FL_MAXPICK];    /* the selection list's selected entrie
 void fl_units(void) {                    /* RegisterVariable(&radius, 1.0, 0.1): converted when the units change (cui_extrude.c ex_units) */
     int m = mcam_is_metric(&F);
     if (m == fl_sess_metric) return;
+    if (m) { vr_sess.radius *= 50.0; fx_sess.radius *= 50.0; } else { vr_sess.radius /= 50.0; fx_sess.radius /= 50.0; }   /* RegisterVariable(5.0, 0.1) */
     if (m) { fl_sess.radius *= 10.0; ch_sess.radius *= 20.0; ch_sess.d2 *= 20.0; sh_sess.radius *= 20.0; sh_sess.d2 *= 20.0; } else { fl_sess.radius /= 10.0; ch_sess.radius /= 20.0; ch_sess.d2 /= 20.0; sh_sess.radius /= 20.0; sh_sess.d2 /= 20.0; }   /* chamfer 2.0 / 0.1 */
     fl_sess_metric = m;
 }
 /* Draft Faces: the Reference Face is its own selector (solidsdrafttofacemanagerview.baml "_Reference Face" > Select, SelectFaceCommand); FilFeat.frec[0] keeps it */
 static FlPick dr_ref; static int dr_have_ref, dr_pickref;
 int fl_draft_ref_set(void) { return dr_have_ref; }
+/* Trim to Surface/Sheet (sld_newTrimToSurfSheet 0x180111a10, SolidsTrimApp ctor FUN_18019e100) and the Draft modes (sld_newDraftFace(1..3) 0x1801147e0, SolidsDraftApp
+   ctor FUN_1801c8d80); formats/solid_trim_plane.md, solid_draft.md */
+int fl_sub;                               /* Trim: P.type 1 plane / 2 surface / 3 sheet (DAT_1803b9be0 = 1 / 2 by the command); Draft: 0 face .. 3 extrude (DAT_1803b9b60 = param_1) */
+#define TR_SHEET 0x40000000               /* tr_ent: a sheet body (P.type 3), else the surface's F.ents index */
+static int tr_ent = -1, tr_stage;         /* tr_stage 1: the surface / sheet pick (FUN_1801a05d0: select_ent mask 0x10100, prompt sld 453) */
+int tr_parent;                            /* P+0x41 "Use parent surface for trim" (sld_trim sets it after the yes / no sld 807) */
+/* the Trim session (FUN_18019e5d0 on OK): "Split solid" app+0x2c00 = DAT_1803e92c2 and the u64 at P+0x40 (flip, parent, associative) - zero in the image */
+static int tr_sess_split, tr_sess_flip, tr_sess_parent;
+double dr_dpl[12];                        /* the draft's P+0x10 direction, +0x28 plane origin, +0x40 normal, +0x58 x axis */
+static int dr_stage;                      /* Draft to Edge (FUN_1801cb6d0): 0 a face (sld 445), 1 its edge (sld 434), 2 the direction (FUN_1801cbba0, sld 435) */
+/* the Draft session P DAT_1803e96f0 (zero in the image; the angle RegisterVariable(&DAT_1803e96f8, 5.0, 5.0)): kept by FUN_1801c9270 on OK - the angle, the direction and
+   x axis, the +0x70.. flags (propagate, reverse, associative); the plane's origin / normal zeroed */
+static FilSess dr_sess = { 5.0, 0, 0, 0, 0 }; static int dr_sess_rev; static double dr_sess_dpl[12];
+int fl_trim_surf_ent(void) { return tr_ent; }
+int fl_draft_stage(void) { return dr_stage; }
 static void fl_prompt(void) {
-    if (fl_phase == 0 && fl_cham == FL_DRAFT) snprintf(cam_msg, sizeof cam_msg, "%s", dr_pickref ? "Select planar face specifying draft plane" : "Select faces to draft");   /* sld 436 / 445 */
+    if (fl_cham == FL_FXF && fl_phase == 0) { snprintf(cam_msg, sizeof cam_msg, "%s", fx_stage == 0 ? "Select first face / set of faces for face-face fillet" : fx_stage == 1 ? "Select second face / set of faces for face-face fillet"
+                                                                              : "Select entities to fillet"); return; }   /* sld 490 / 491 (FUN_1801bf560); Add / Reselect: sld 438 (FUN_1801bfa20) */
+    if (fl_cham == FL_VAR && fl_phase == 0) { snprintf(cam_msg, sizeof cam_msg, "%s", "Select entities to fillet"); return; }   /* sld 438 (0x1b6, FUN_1801c6230) */
+    if ((fl_cham == FL_VAR || fl_cham == FL_FXF) && fl_phase == 1) { if (fl_edit_idx >= 0) cam_msg[0] = 0; else snprintf(cam_msg, sizeof cam_msg, "%s", "Use dialog to modify fillet settings"); return; }   /* sld 504 (0x1f8, FUN_1801c3500 / FUN_1801beb70) */
+    if (fl_phase == 0 && fl_cham == FL_DRAFT && fl_sub == 2 && dr_stage) snprintf(cam_msg, sizeof cam_msg, "%s", dr_stage == 1 ? "Select reference edges for highlighted face" : "Select edge or face to specify draft direction");   /* sld 434 / 435 (FUN_1801cb6d0 / FUN_1801cbba0) */
+    else if (fl_phase == 0 && fl_cham == FL_TRIM) snprintf(cam_msg, sizeof cam_msg, "%s", tr_stage ? "Select surface or sheet to trim to" : "Select body to trim");   /* sld 453 / 447 (FUN_1801a0420: MOV EDX,0x1bf) */
+    else if (fl_phase == 1 && fl_cham == FL_TRIM && fl_edit_idx < 0) snprintf(cam_msg, sizeof cam_msg, "%s", "Use dialog to modify trim settings.");   /* sld 937 (FUN_18019ef60) */
+    else if (fl_phase == 0 && fl_cham == FL_DRAFT) snprintf(cam_msg, sizeof cam_msg, "%s", dr_pickref ? "Select planar face specifying draft plane" : "Select faces to draft");   /* sld 436 / 445 */
     else if (fl_phase == 1 && fl_cham == FL_DRAFT && fl_edit_idx < 0) snprintf(cam_msg, sizeof cam_msg, "%s", "Use dialog to modify draft settings");   /* sld 920 */
     else if (fl_phase == 0) snprintf(cam_msg, sizeof cam_msg, "%s", FL_S438);           /* sld 438 (0x1b6) */
     else if (fl_edit_idx >= 0) cam_msg[0] = 0;                                     /* FUN_1801bcb10: empty in edit mode */
@@ -68,9 +102,13 @@ FilFeat *filfeat_dup(const FilFeat *f) {
     r->fpt = malloc(sizeof *r->fpt * (f->nf + 1)); r->ept = malloc(sizeof *r->ept * (f->ne + 1));
     if (f->nf) { memcpy(r->frec, f->frec, sizeof(int) * f->nf); memcpy(r->fpt, f->fpt, sizeof *r->fpt * f->nf); }
     if (f->ne) { memcpy(r->erec, f->erec, sizeof(int) * f->ne); memcpy(r->ept, f->ept, sizeof *r->ept * f->ne); }
+    r->vrk = NULL; r->vrs = r->vrr = NULL;
+    if (f->vrk) { int t = 0; for (int i = 0; i < f->ne; i++) t += f->vrk[i];
+        r->vrk = malloc(sizeof(int) * (f->ne + 1)); memcpy(r->vrk, f->vrk, sizeof(int) * f->ne);
+        r->vrs = malloc(sizeof(double) * (t + 1)); r->vrr = malloc(sizeof(double) * (t + 1)); memcpy(r->vrs, f->vrs, sizeof(double) * t); memcpy(r->vrr, f->vrr, sizeof(double) * t); }
     return r;
 }
-void filfeat_free(FilFeat *f) { if (!f) return; free(f->frec); free(f->erec); free(f->fpt); free(f->ept); free(f); }
+void filfeat_free(FilFeat *f) { if (!f) return; free(f->frec); free(f->erec); free(f->fpt); free(f->ept); free(f->vrk); free(f->vrs); free(f->vrr); free(f); }
 
 /* ---- the feature on its body (sec. 3 / 5; replay = SldFilletOp slot 25 FUN_180281450) */
 static int same_pt(const double *a, const double *b) { double d = 0; for (int k = 0; k < 3; k++) d += (a[k] - b[k]) * (a[k] - b[k]); return d <= EX_TOL * EX_TOL * 100; }
@@ -83,10 +121,110 @@ static int fil_resolve(const OcsBody *ob, int kind, int rec, const double *pt) {
         double c[3]; if (ocs_sub_center(ob, kind, i, c) && same_pt(c, pt)) return i; }
     return -1;
 }
+/* Draft to Extrude (sld_draftface type 3): the first face's record, through split pieces (kind 0x33 -> ref1; 0x3e / 0x44 followed too, a Boolean Remove op on the
+   way negating - such records are not made here), names the op that made the face; it must be an Extrude Cut / Boss / Extrude (McOperation+0x30 < 3), else no draft.
+   Direction = that op's P vector (FUN_18027b1a0: P+0x20) negated by P+0x44, by P+0x39 (Reverse) and for a Cut (type 0); the plane = the chain data's plane of the chain
+   holding the record's entity (FUN_18027b1f0; default the Top plane) - here the Top plane, as cui_sldsave.c writes every chain's. sld 679 when the faces come from
+   different ops [its check is in the app, NOT DECODED: the message's text is the rule] */
+static int draft_op_of_face(const OcsBody *ob, int fi) {
+    int r = ocs_face_rec(ob, fi), guard = 0;
+    while (r >= 0 && guard++ < 10000) { const OcsRec *x = ocs_rec(ob, r); uint32_t k = x->kind & 0x7ffffff;
+        if ((k == 0x33 || k == 0x3e || k == 0x44) && x->r1t == OCS_REF_REC) { r = (int)x->r1; continue; }
+        return x->op; }
+    return -1;
+}
+static int draft_extrude_ref(const OcsBody *ob, const int *Fi, int n, OcsDraftP *p, ExErr *e) {
+    int op = draft_op_of_face(ob, Fi[0]);
+    for (int k = 1; k < n; k++) if (draft_op_of_face(ob, Fi[k]) != op) { e->id = 679; e->caption = -1; return 0; }
+    int t = op >= 0 ? ocs_op_tag(ob, op) : -1;
+    const ExFeat *g = t >= 0 && t < nfeats ? &feats[t] : NULL;
+    if (!g || g->fl || g->prim || g->p.rev || g->p.loft || g->p.sweep || sld_optype(g) > 2) { e->id = 555; e->caption = 201; return 0; }
+    double s = g->nch && g->cdir && g->cdir[0] < 0 ? -1 : 1;        /* P+0x20 = the first chain's direction (cui_sldsave.c build_op) */
+    if (g->p.draft_rev) s = -s;
+    if (g->p.reverse) s = -s;
+    if (sld_optype(g) == 0) s = -s;
+    p->dir[0] = 0; p->dir[1] = 0; p->dir[2] = s; p->org[0] = p->org[1] = p->org[2] = 0; p->nrm[0] = 0; p->nrm[1] = 0; p->nrm[2] = 1;
+    return 1;
+}
+/* Draft to Plane / Edge / Extrude (sld_draftface types 1 / 2 / 3; SldDraftFaceOp regen FUN_18027a460: the faces of list A and, type 2, the edges of list B by their
+   records (FUN_180269310); one that does not resolve: sld 303) */
+static OcsBody *fil_draft_mode(OcsBody *ob, const FilFeat *q, ExErr *e) {
+    int n = q->nf, *Fi = malloc(sizeof(int) * (n + 1)), *Ei = malloc(sizeof(int) * (n + 1)), missing = 0;
+    for (int k = 0; k < n; k++) {
+        Fi[k] = fil_resolve(ob, 0, q->frec[k], q->fpt[k]); if (Fi[k] < 0) missing = 1;
+        Ei[k] = -1; if (q->sub == 2) { Ei[k] = k < q->ne ? fil_resolve(ob, 1, q->erec[k], q->ept[k]) : -1; if (Ei[k] < 0) missing = 1; }
+    }
+    if (missing || n < 1) { free(Fi); free(Ei); e->id = 303; e->caption = 201; return NULL; }   /* sld 303 "Draft input edge(s)/face(s) not found." (0x12f, FUN_18027a460) */
+    OcsDraftP p; memset(&p, 0, sizeof p); p.mode = q->sub; p.ref_edges = Ei;
+    for (int k = 0; k < 3; k++) { p.dir[k] = q->dpl[k]; p.org[k] = q->dpl[3 + k]; p.nrm[k] = q->dpl[6 + k]; }
+    p.rev = q->sub == 1 && q->flip;      /* sld_draftface: P+0x71 negates the direction for types 0 / 1; Edge's Reverse negated P+0x10, Extrude's the angle (FUN_1801cb260) */
+    if (q->sub == 3 && !draft_extrude_ref(ob, Fi, n, &p, e)) { free(Fi); free(Ei); return NULL; }
+    OcsBody *out = NULL; char err[300] = "";
+    int ok = ocs_draft2(ob, &p, Fi, n, q->radius * M_PI / 180.0, &out, err, sizeof err);
+    free(Fi); free(Ei);
+    if (!ok) { ex_log("draft kernel: %s", err); e->id = 555; e->caption = 201; return NULL; }     /* sld 555 "Failure drafting faces." */
+    return out;
+}
+/* Trim to Surface / Sheet (sld_trim types 2 / 3; regen FUN_180291b80: the surface gone -> sld 305 "Invalid or missing surface"; a sheet that is the body itself -> 305).
+   Type 2: the surface as a sheet - an untrimmed NURBS (kind 0) as it is; a trimmed one (kind 10) with "Use parent surface" (+0x41) its base (ps_surf_untrimmed_to_ps_sheet)
+   when that is a NURBS. NOT PORTED, refused: "Use trimmed surface" on a trimmed surface (ps_surf_to_ps_sheet needs the true trim curves, as decision N9-28) and other
+   kinds (FUN_1800f3150's conversion NOT DECODED). Type 3: a sheet body made here (none can be made yet). */
+static int fil_trim_surf(Body *bs, int nb, int bi, const FilFeat *q, OcsBody **out, int *nout, ExErr *e) {
+    OcsBody *ob = bs[bi].occ; char err[300] = ""; int eid = 0, ok;
+    if (q->sub == 3) {
+        int si = q->tent & ~TR_SHEET;
+        if (!(q->tent & TR_SHEET) || si < 0 || si >= nb || si == bi || !bs[si].occ) { e->id = 305; e->caption = 201; return 0; }
+        ok = ocs_trim_sheet(ob, NULL, bs[si].occ, q->mitered, q->flip, out, nout, &eid, err, sizeof err);
+    } else {
+        if (q->tent < 0 || q->tent >= F.nents || F.ents[q->tent].type != E_SURF || F.surfs[F.ents[q->tent].srf].off) { e->id = 305; e->caption = 201; return 0; }
+        const Surf *s = &F.surfs[F.ents[q->tent].srf];
+        if (s->kind == 10) {
+            if (!q->parent) { e->id = FL_ERR_NOTPORTED; snprintf(fl_np_txt, sizeof fl_np_txt, "Trim to a trimmed surface: \"Use trimmed surface for trim\" is not ported (the true trim curves are needed); use the parent surface."); return 0; }
+            s = s->n >= 0x108 ? mcs_surf(&F, (int64_t)((uint64_t)s->rec[0x100] | (uint64_t)s->rec[0x101] << 8 | (uint64_t)s->rec[0x102] << 16 | (uint64_t)s->rec[0x103] << 24 | (uint64_t)s->rec[0x104] << 32 | (uint64_t)s->rec[0x105] << 40 | (uint64_t)s->rec[0x106] << 48 | (uint64_t)s->rec[0x107] << 56)) : NULL;   /* the base (ent +0x100, mcsrfdl.c) */
+            if (!s) { e->id = 305; e->caption = 201; return 0; }
+        }
+        int nu, nv, du, dv, nku, nkv; const double *ku, *kv; double *cp = NULL;
+        if (!mcsc_open_surf(&F, s, &nu, &nv, &du, &dv, &nku, &nkv, &ku, &kv, &cp)) { e->id = FL_ERR_NOTPORTED; snprintf(fl_np_txt, sizeof fl_np_txt, "Trim to a surface of kind %d is not ported (only NURBS surfaces become sheets here).", s->kind); return 0; }
+        OcsNurbs N = { nu, nv, du, dv, nku, nkv, ku, kv, cp };
+        ok = ocs_trim_sheet(ob, &N, NULL, q->mitered, q->flip, out, nout, &eid, err, sizeof err);
+        free(cp);
+    }
+    if (!ok) { ex_log("trim kernel: %s", err); e->id = eid == 674 ? 674 : eid ? eid : 552; e->caption = eid == 674 || eid == 552 || !eid ? 552 : 201; return 0; }   /* ps_trim_to_sheet: 673 (caption 201), 674 (caption 552) */
+    return 1;
+}
+/* ours: the Face to Face cases OpenCASCADE does not make (formats/solid_fillet.md 13.6); the reason in fl_np_txt, 0 = none */
+static int fx_np_reason(int type, int curv, int help) {
+    fl_np_txt[0] = 0;
+    if (type == 1) snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: Face to Face Fillet of type Width (a constant chordal width, PK_FACE_make_blend's width / ratio): OpenCASCADE has no such blend.");
+    else if (type == 2) snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: Face to Face Fillet of type Hold line (PK_FACE_make_blend's hold-line limit data): OpenCASCADE has no such blend.");
+    else if (curv) snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: Continuous curvature (a curvature-continuous blend section, xs_shape 0x56ba): OpenCASCADE's MakeFillet makes circular sections only.");
+    else if (help) snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: a help point (PK_FACE_make_blend's help_point chooses among several blends): the OpenCASCADE edge blend has one solution only.");
+    return fl_np_txt[0] != 0;
+}
 int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     e->id = 0; e->caption = -1;
     const FilFeat *q = f->fl; int bi = f->p.target;
     if (!q || bi < 0 || bi >= *nb || !(*bs)[bi].occ) { e->id = 291; e->caption = 201; return 0; }
+    if (q->cham == FL_FXF) {             /* sld_face_face_fillet (formats/solid_fillet.md 13): selection 1 / 2 faces -> ps_face_face_fillet; built only as OCCT's edge blend of the common edges */
+        OcsBody *ob2 = (*bs)[bi].occ;
+        if (fx_np_reason(q->vtype, q->curv, q->help)) { e->id = FL_ERR_NOTPORTED; e->caption = 201; return 0; }
+        int *F1 = malloc(sizeof(int) * (q->nf + 1)), *F2 = malloc(sizeof(int) * (q->nf + 1)), n1 = 0, n2 = 0, miss = 0;
+        for (int k = 0; k < q->nf; k++) { int fi = fil_resolve(ob2, 0, q->frec[k], q->fpt[k]); if (fi < 0) { miss = 1; continue; } if (k < q->n1) F1[n1++] = fi; else F2[n2++] = fi; }
+        if (miss || !n1 || !n2) { free(F1); free(F2); e->id = 291; e->caption = 201; return 0; }     /* FUN_180282810: sld 291 (0x123) */
+        OcsBody *out = NULL; char err[300] = ""; int why = 0;
+        int ok = ocs_fxf(ob2, F1, n1, F2, n2, q->radius, q->propagate, &out, &why, err, sizeof err); free(F1); free(F2);
+        if (!ok) {
+            ex_log("face-face fillet kernel: %s (%d)", err, why);
+            if (why == 1) { snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: the two face sets do not meet along an edge - a blend between separate faces (PK_FACE_make_blend) is not made on OpenCASCADE."); e->id = FL_ERR_NOTPORTED; e->caption = 201; return 0; }
+            if (why == 2) { snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: \"Propagate along tangencies\" is off and a common edge continues tangentially beyond the face sets: OpenCASCADE's blend always follows the tangent edges (as SOL-F1)."); e->id = FL_ERR_NOTPORTED; e->caption = 201; return 0; }
+            e->id = 568; e->caption = 568; return 0;                                              /* FUN_18004f490(1, err, 0x238); ours: no PK code (question in TODO.md) */
+        }
+        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
+        Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
+        body_free(t); *t = body_of_occ(out, nm);
+        return 1;
+    }
     if (!q->propagate && !FL_BL(q->cham) && q->cham != FL_TRIM && q->cham != FL_DRAFT) { e->id = FL_ERR_REFUSE; e->caption = 201; return 0; }        /* SOL-F1 (a Boolean's propagate = keep original tool) */
     OcsBody *ob = (*bs)[bi].occ;
     if (FL_IS_PAT(q->cham)) {            /* sld_pattern (body boss / cut): the source bodies moved to every instance, united to / cut from the target in one go; the sources become tool bodies */
@@ -138,6 +276,23 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         if (!keepo) for (int k = 0; k < nT; k++) { Body *t = &(*bs)[ti[k]]; t->tool = 1; free(t->xt); t->xt = NULL; t->xt_n = 0; }   /* sld_solid_is_tool: a hidden tool solid */
         return 1;
     }
+    if (q->cham == FL_DRAFT && q->sub) {
+        OcsBody *out = fil_draft_mode(ob, q, e); if (!out) return 0;
+        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
+        Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name); body_free(t); *t = body_of_occ(out, nm);
+        return 1;
+    }
+    if (q->cham == FL_TRIM && q->sub >= 2) {   /* sld_trim types 2 / 3: the body is replaced by its front part; Split solid adds the other side's pieces as new bodies */
+        OcsBody *out[8]; int no = 0;
+        if (!fil_trim_surf(*bs, *nb, bi, q, out, &no, e)) return 0;
+        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        for (int k = 0; k < no; k++) ocs_op_set_tag(out[k], ocs_nops(out[k]) - 1, tag);
+        Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
+        body_free(t); *t = body_of_occ(out[0], nm);
+        for (int k = 1; k < no; k++) { Body *nbs = realloc(*bs, sizeof(Body) * (*nb + 1)); if (!nbs) { ocs_unref(out[k]); continue; } *bs = nbs; (*bs)[(*nb)++] = body_of_occ(out[k], nm); }
+        return 1;
+    }
     if (q->cham == FL_DRAFT) {          /* sld_draftface: frec[0] the reference face, the others drafted by radius degrees */
         int *Fi = malloc(sizeof(int) * (q->nf + 1)), n = 0, missing = 0;
         for (int k = 0; k < q->nf; k++) { int fi = fil_resolve(ob, 0, q->frec[k], q->fpt[k]); if (fi < 0) missing = 1; else Fi[n++] = fi; }
@@ -172,6 +327,23 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         OcsShellP sp = { q->overflow, q->radius, q->d2 }; OcsBody *out = NULL; char err[300] = "";
         int ok = ocs_shell(ob, Fi, nfo, &sp, &out, err, sizeof err); free(Fi);
         if (!ok) { ex_log("shell kernel: %s", err); e->id = strstr(err, "all faces open") ? 338 : 169; e->caption = strstr(err, "all faces open") ? -1 : 201; return 0; }   /* sld 338 / 169 "Error shelling solid." */
+        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
+        Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
+        body_free(t); *t = body_of_occ(out, nm);
+        return 1;
+    }
+    if (q->cham == FL_VAR) {             /* sld_var_fillet (formats/solid_fillet.md 12): list B's edges with their radius points; no smooth-edge drop (FUN_18003a820 blends every edge) */
+        int *E = malloc(sizeof(int) * (q->ne + 1)), *K = malloc(sizeof(int) * (q->ne + 1)), miss = 0, o = 0;
+        const double **S = malloc(sizeof(double *) * (q->ne + 1)), **R = malloc(sizeof(double *) * (q->ne + 1));
+        for (int k = 0; k < q->ne; k++) { int ei = fil_resolve(ob, 1, q->erec[k], q->ept[k]); if (ei < 0) miss = 1; E[k] = ei; K[k] = q->vrk ? q->vrk[k] : 0; S[k] = q->vrk ? q->vrs + o : NULL; R[k] = q->vrk ? q->vrr + o : NULL; o += K[k]; }
+        if (miss || !q->vrk) { free(E); free(K); free(S); free(R); e->id = 291; e->caption = 201; return 0; }   /* FUN_180281450: sld 291 */
+        OcsBody *out = NULL; char err[300] = "";
+        int ok = ocs_var_fillet(ob, E, q->ne, K, S, R, q->vtype == 1, &out, err, sizeof err);
+        free(E); free(K); free(S); free(R);
+        if (!ok) { ex_log("variable fillet kernel: %s", err);
+            if (strstr(err, "NOT PORTED")) { snprintf(fl_np_txt, sizeof fl_np_txt, "%s", err); e->id = FL_ERR_NOTPORTED; e->caption = 201; return 0; }
+            e->id = 665; e->caption = 538; return 0; }                                           /* SOL-F4's box for every OCCT failure (question in TODO.md) */
         int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
@@ -232,11 +404,21 @@ static void fl_begin(int cham) {
     fl_units();
     fl_cham = cham; fl_flip = 0;
     if (cham == FL_BOOL) { fl_p = bl_sess; bl_target = -1; bl_stage = 0; static const char *bn[3] = { "Boolean Add", "Boolean Remove", "Boolean Common" }; snprintf(fl_name, sizeof fl_name, "%s", bn[fl_p.overflow]); }   /* sld 930 / 931 / 932 */
-    else if (cham == FL_TRIM) { memset(&fl_p, 0, sizeof fl_p); fl_p.propagate = 1; fl_flip = 0; double dp[6] = { 0, 0, 0, 0, 0, 1 }; memcpy(fl_plane, dp, sizeof dp); snprintf(fl_name, sizeof fl_name, "Trim by Plane"); }   /* name ours (sld 2064-2066 are its validator texts) */
+    else if (cham == FL_TRIM) { memset(&fl_p, 0, sizeof fl_p); fl_p.propagate = 1; fl_flip = 0; double dp[6] = { 0, 0, 0, 0, 0, 1 }; memcpy(fl_plane, dp, sizeof dp);
+        /* FUN_18019e100: the name sld 943 "Trim by Plane" (P.type 1) / 951 "Trim to surface/sheet"; Split solid = DAT_1803e92c2; the surface mode's P+0x40 / +0x41 from the session */
+        snprintf(fl_name, sizeof fl_name, "%s", fl_sub == 1 ? "Trim by Plane" : "Trim to surface/sheet"); fl_p.mitered = tr_sess_split; tr_ent = -1; tr_stage = 0;
+        tr_parent = fl_sub == 1 ? 0 : tr_sess_parent; if (fl_sub != 1) fl_flip = tr_sess_flip; }
     else if (FL_IS_PAT(cham)) { memset(&fl_p, 0, sizeof fl_p); fl_p.propagate = 1; bl_target = -1; bl_stage = 0; double dr[8] = { 2, 10, 0, 1, 10, 90, 0, 0 }, dc[8] = { 4, 0, 0, 90, 1, 0, 0, 0 }; memcpy(fl_pat, cham == FL_PATR ? dr : dc, sizeof fl_pat);   /* the initial values and names are ours */
         snprintf(fl_name, sizeof fl_name, "%s", cham == FL_PATR ? "Rectangular Pattern" : "Circular Pattern"); }
-    else if (cham == FL_DRAFT) { memset(&fl_p, 0, sizeof fl_p); fl_p.propagate = 1; fl_p.radius = 5.0; dr_have_ref = 0; dr_pickref = 0; snprintf(fl_name, sizeof fl_name, "Draft to Face"); }   /* the name = sld 945; the initial angle and Propagate on are ours */
-    else if (cham == FL_SHELL) { fl_p = sh_sess; snprintf(fl_name, sizeof fl_name, "Shell"); }   /* FUN_180167590: P = the session block, name sld 721; sld_do_shell */
+    else if (cham == FL_DRAFT) { static const char *dn[4] = { "Draft to Face", "Draft to Plane", "Draft to Edge", "Draft to Extrude" };   /* FUN_1801c8d80: sld 945 .. 948 */
+        memset(&fl_p, 0, sizeof fl_p); fl_p.radius = dr_sess.radius; fl_p.propagate = dr_sess.propagate; fl_flip = dr_sess_rev; memcpy(dr_dpl, dr_sess_dpl, sizeof dr_dpl);   /* P = the session block DAT_1803e96f0 */
+        dr_have_ref = 0; dr_pickref = 0; dr_stage = 0; snprintf(fl_name, sizeof fl_name, "%s", dn[fl_sub & 3]); }
+    else if (cham == FL_SHELL) { fl_p = sh_sess; snprintf(fl_name, sizeof fl_name, "Shell"); }
+    else if (cham == FL_VAR) { fl_p = vr_sess; vr_flow = vr_sess_flow; snprintf(fl_name, sizeof fl_name, "Variable Radius Fillet"); vr_reset(); }   /* ctor FUN_1801c1720: P = the session block, name sld 821 (0x335) */
+    else if (cham == FL_FXF) {   /* ctor FUN_1801be0e0: P = the session block, name sld 723 (0x2d3); no help point */
+        memset(&fl_p, 0, sizeof fl_p); fl_p.radius = fx_sess.radius; fl_p.propagate = fx_sess.propagate; fx_type = fx_sess.type; fx_hold = fx_sess.hold;
+        fx_width = fx_sess.width; fx_ratio = fx_sess.ratio; fx_curv = fx_sess.curv; fx_help = 0; memset(fx_hp, 0, sizeof fx_hp); fx_stage = 0;
+        snprintf(fl_name, sizeof fl_name, "Face to Face Fillet"); }   /* FUN_180167590: P = the session block, name sld 721; sld_do_shell */
     else if (cham) {   /* FUN_1801b9b50: P = the session block with the type; type 2: the angle DAT_1803bac28 (45); name sld 912 / 913 / 914 */
         static const char *nm[3] = { "One Distance Chamfer", "Two Distance Chamfer", "Distance and Angle Chamfer" };
         fl_p = ch_sess; if (cham == 3) fl_p.d2 = 45.0; snprintf(fl_name, sizeof fl_name, "%s", nm[cham - 1]);
@@ -251,8 +433,29 @@ static void fl_begin(int cham) {
 void fl_start(void) { fl_begin(0); }
 void fl_start_shell(void) { fl_begin(FL_SHELL); }
 void fl_start_bool(void) { fl_begin(FL_BOOL); }
-void fl_start_trim(void) { fl_begin(FL_TRIM); }
-void fl_start_draft(void) { fl_begin(FL_DRAFT); }
+void fl_start_trim(void) { fl_sub = 1; fl_begin(FL_TRIM); }                    /* sld_newTrimByPlane: DAT_1803b9be0 = 1 */
+void fl_start_trim_surf(void) { fl_sub = 2; fl_begin(FL_TRIM); }               /* sld_newTrimToSurfSheet: DAT_1803b9be0 = 2 (3 once a sheet solid is picked, FUN_1801a0af0) */
+void fl_start_draft(void) { fl_sub = 0; fl_begin(FL_DRAFT); }
+void fl_start_draft_mode(int mode) { fl_sub = mode >= 0 && mode <= 3 ? mode : 0; fl_begin(FL_DRAFT); }   /* sld_newDraftFace(param_1): DAT_1803b9b60 = param_1 */
+/* Reverse (0x322, FUN_1801cb260): +0x71 toggled; Draft to Edge also negates the direction (P+0x10), Draft to Extrude the angle */
+void fl_draft_reverse(void) { fl_flip ^= 1; if (fl_sub == 2) for (int k = 0; k < 3; k++) dr_dpl[k] = -dr_dpl[k]; if (fl_sub == 3) fl_p.radius = -fl_p.radius; }
+/* Trim to Surface/Sheet: re-pick the surface (0x325, FUN_18019fe80: a good pick resets P+0x40 to 0) */
+static int tr_reselect;
+void fl_trim_select_surf(void) { if (fl_mode && fl_cham == FL_TRIM && fl_sub != 1 && fl_phase == 1) { tr_stage = 1; tr_reselect = 1; fl_phase = 0; fl_prompt(); overlay_dirty = 1; } }
+/* Draft to Edge: re-pick the direction (0x323) */
+void fl_draft_select_dir(void) { if (fl_mode && fl_cham == FL_DRAFT && fl_sub == 2 && fl_phase == 1) { dr_stage = 2; fl_phase = 0; fl_prompt(); overlay_dirty = 1; } }
+/* the surface / sheet of a Trim to Surface/Sheet (FUN_1801a0af0): a surface -> P.type 2; a sheet body -> 3, unless it is one of the targets (sld 899, caption 900) */
+void fl_trim_set_surf(int ent) {
+    if (!fl_mode || fl_cham != FL_TRIM || fl_sub == 1) return;
+    if (ent & TR_SHEET) { int si = ent & ~TR_SHEET; for (int i = 0; i < fl_npk[0]; i++) if (fl_pk[0][i].body == si) { cui_message("Trim tool", "%s", "The sheet solid trim tool cannot be the same as one of the bodies to be trimmed."); return; }
+        fl_sub = 3; }
+    else { if (ent < 0 || ent >= F.nents || F.ents[ent].type != E_SURF) return; fl_sub = 2; }
+    if (tr_reselect) fl_flip = 0;   /* FUN_18019fe80: P+0x40 = 0 after a good reselect */
+    tr_reselect = 0;
+    tr_ent = ent; tr_stage = 0; fl_phase = 1; fl_prev_hash = 0; fl_prompt(); overlay_dirty = 1;
+}
+void fl_start_var(void) { fl_begin(FL_VAR); }        /* FT sld_do_variable_fillet 0x1800e36f0 (SolidsVariableFilletApp) */
+void fl_start_fxf(void) { fl_begin(FL_FXF); }        /* FT sld_do_face_face_fillet 0x1800e35f0 (SolidsFaceFaceFilletApp) */
 void fl_draft_select_ref(void) { if (fl_mode && fl_cham == FL_DRAFT && fl_phase == 1) { dr_pickref = 1; fl_phase = 0; fl_prompt(); overlay_dirty = 1; } }
 void fl_start_pattern(int circ) { fl_begin(circ ? FL_PATC : FL_PATR); }
 int bl_optype(int ovf) { return ovf == 1 ? 11 : ovf == 2 ? 12 : 13; }
@@ -266,9 +469,13 @@ void fl_edit(int fi) {
     if (fi < 0 || fi >= nfeats || !feats[fi].fl || fl_mode || ex_mode || !loaded) return;
     geo_end(); cam_mode = 0; show_params = 0; cam_clear_selection();
     const ExFeat *f = &feats[fi]; const FilFeat *q = f->fl;
-    if (q->cham == FL_TRIM) memcpy(fl_plane, q->pl, sizeof fl_plane);
+    if (q->cham == FL_TRIM) { memcpy(fl_plane, q->pl, sizeof fl_plane); tr_ent = q->tent; tr_parent = q->parent; tr_stage = 0; }
+    if (q->cham == FL_DRAFT) { memcpy(dr_dpl, q->dpl, sizeof dr_dpl); dr_stage = 0; }
+    if (q->cham == FL_TRIM || q->cham == FL_DRAFT) fl_sub = q->sub;
     fl_edit_idx = fi; fl_cham = q->cham; fl_flip = q->flip; fl_p.d2 = q->d2; bl_target = FL_BL(q->cham) ? f->p.target : -1; bl_stage = 1;
     if (FL_IS_PAT(q->cham)) memcpy(fl_pat, q->pat, sizeof fl_pat);
+    if (q->cham == FL_VAR) vr_flow = q->vtype == 2 ? 1 : 0;
+    if (q->cham == FL_FXF) { fx_type = q->vtype; fx_hold = q->hold; fx_width = q->d2; fx_ratio = q->ratio; fx_curv = q->curv; fx_help = q->help; memcpy(fx_hp, q->hp, sizeof fx_hp); fx_stage = 0; }
     fl_p.radius = q->radius; fl_p.overflow = q->overflow; fl_p.mitered = q->mitered; fl_p.propagate = q->propagate;
     snprintf(fl_name, sizeof fl_name, "%s", f->name);
     fl_prev = ex_autoprev; fl_prev_req = 0; fl_prev_hash = 0; fl_tab = 0; fl_adding = 0; fl_sel_changed = 0; fl_warn[0] = 0;
@@ -280,7 +487,10 @@ void fl_edit(int fi) {
     else if (q->whole && fl_npk[0] < FL_MAXPICK) { FlPick *p = &fl_pk[0][fl_npk[0]++]; memset(p, 0, sizeof *p); p->body = bi; p->idx = -1; p->rec = -1; }
     dr_have_ref = 0; dr_pickref = 0;
     if (q->cham == FL_DRAFT && q->nf) { memset(&dr_ref, 0, sizeof dr_ref); dr_ref.body = bi; dr_ref.rec = q->frec[0]; memcpy(dr_ref.pt, q->fpt[0], sizeof dr_ref.pt); dr_ref.idx = bi < nt && tmp[bi].occ ? fil_resolve(tmp[bi].occ, 0, dr_ref.rec, dr_ref.pt) : -1; dr_have_ref = dr_ref.idx >= 0; }
-    for (int k = q->cham == FL_DRAFT ? 1 : 0; k < q->nf && fl_npk[1] < FL_MAXPICK && !FL_BL(q->cham); k++) {
+    for (int k = q->cham == FL_DRAFT && !q->sub ? 1 : 0; k < q->nf && fl_npk[1] < FL_MAXPICK && !FL_BL(q->cham); k++) {
+        int L = q->cham == FL_FXF && k >= q->n1 ? 0 : 1;      /* Face to Face: selection 2 kept in fl_pk[0] (as faces) */
+        if (L == 0) { FlPick *p = &fl_pk[0][fl_npk[0]]; p->body = bi; p->rec = q->frec[k]; memcpy(p->pt, q->fpt[k], sizeof p->pt);
+            p->idx = bi < nt && tmp[bi].occ ? fil_resolve(tmp[bi].occ, 0, p->rec, p->pt) : -1; if (p->idx >= 0) fl_npk[0]++; continue; }
         FlPick *p = &fl_pk[1][fl_npk[1]]; p->body = bi; p->rec = q->frec[k]; memcpy(p->pt, q->fpt[k], sizeof p->pt);
         p->idx = bi < nt && tmp[bi].occ ? fil_resolve(tmp[bi].occ, 0, p->rec, p->pt) : -1;
         if (p->idx >= 0) fl_npk[1]++;                       /* FUN_180276390: entries that do not resolve are dropped */
@@ -290,18 +500,30 @@ void fl_edit(int fi) {
         p->idx = bi < nt && tmp[bi].occ ? fil_resolve(tmp[bi].occ, 1, p->rec, p->pt) : -1;
         if (p->idx >= 0) fl_npk[2]++;
     }
+    if (q->cham == FL_VAR) {              /* SolidVariableFilletWithUI: the op's items (FUN_1801c77e0), one per list-B edge */
+        vr_reset(); int o = 0;
+        for (int k = 0; k < q->ne; k++) { int kk = q->vrk ? q->vrk[k] : 0;
+            int idx = bi < nt && tmp[bi].occ ? fil_resolve(tmp[bi].occ, 1, q->erec[k], q->ept[k]) : -1;
+            if (idx >= 0 && vr_nit < FL_MAXPICK && kk > 0) { VrItem *it = &vr_it[vr_nit++]; it->body = bi; it->idx = idx; it->k = kk;
+                it->s = malloc(sizeof(double) * kk); it->r = malloc(sizeof(double) * kk); memcpy(it->s, q->vrs + o, sizeof(double) * kk); memcpy(it->r, q->vrr + o, sizeof(double) * kk); }
+            o += kk; }
+    }
     bodies_free(&tmp, &nt);
     fl_mode = 1; fl_phase = 1; fl_prompt(); overlay_dirty = 1;
 }
 
 /* the bodies the picks are made on: the bodies as they are (new op), or before the edited op (edit; sld_array_pick_in_body) */
+static int pick_cache = -2;              /* the edit's bodies are made once per edit (ours: the variable fillet's markers keep pointers into them) */
 static Body *pick_bodies(int *nt) {
     if (fl_edit_idx < 0) { *nt = nsbodies; return sbodies; }
     static Body *tmp; static int ntmp;
+    if (pick_cache == fl_edit_idx && tmp) { *nt = ntmp; return tmp; }
     bodies_free(&tmp, &ntmp); ExErr e;
     for (int i = 0; i < fl_edit_idx; i++) feat_apply(&tmp, &ntmp, &feats[i], &e);
+    pick_cache = fl_edit_idx;
     *nt = ntmp; return tmp;
 }
+Body *fl_pick_bodies(int *nt) { return pick_bodies(nt); }
 /* Boolean's pick (FUN_1801a1980: the target first - sld 442 -, then the tool bodies - sld 935; a picked tool leaves the list when picked again) */
 static int find_pick(int kind, int body, int idx);
 static void del_pick(int kind, int i);
@@ -330,6 +552,20 @@ static void fl_draft_pick(const Body *bs, int bb, int bf) {
         dr_have_ref = 1; dr_pickref = 0; fl_prev_hash = 0; fl_phase = 1; fl_prompt(); overlay_dirty = 1; return; }
     int j = find_pick(1, bb, bf); if (j >= 0) del_pick(1, j); else add_pick(1, bs, bb, bf); overlay_dirty = 1;
 }
+/* a Draft to Plane / Edge / Extrude pick: faces of one body (FUN_1801cb6d0 / FUN_1801cab30 with the one-body flag for types 0 / 3; Plane: ours, one op per body
+   NOT PORTED); Edge: a face, then its hinge edge on the same body (sld_pick_one_ent 4, FUN_1800c2af0(body, 2)), in turn; then the direction (FUN_1801cbba0): a planar face's
+   normal or a line edge's direction, anything else beeps */
+static void fl_draft_pick2(const Body *bs, int bb, int bf, int be) {
+    if (fl_sub == 2 && dr_stage == 2) {
+        double d[3]; if ((be >= 0 && ocs_sub_dir(bs[bb].occ, 1, be, d)) || (bf >= 0 && ocs_sub_dir(bs[bb].occ, 0, bf, d))) { memcpy(dr_dpl, d, sizeof d); dr_stage = 0; fl_phase = 1; fl_prev_hash = 0; fl_prompt(); }
+        overlay_dirty = 1; return;
+    }
+    if ((fl_npk[1] && fl_pk[1][0].body != bb)) return;
+    if (fl_sub == 2 && dr_stage == 1) { if (be < 0) return; add_pick(2, bs, bb, be); dr_stage = 0; fl_prompt(); overlay_dirty = 1; return; }
+    if (bf < 0) return;
+    if (fl_sub == 2) { add_pick(1, bs, bb, bf); dr_stage = 1; fl_prompt(); overlay_dirty = 1; return; }
+    int j = find_pick(1, bb, bf); if (j >= 0) del_pick(1, j); else add_pick(1, bs, bb, bf); overlay_dirty = 1;
+}
 /* ours (not ported, question back to the user): a fillet on a solid read from the part. Its faces / edges carry no names after the load (the
    McEptr links are rebuilt only by Mastercam's history replay, formats/solid_history.md 3.3), so the op's lists A / B, the 0x2e refs and the
    consumed list (solid_fillet.md 6) could not be written as decoded */
@@ -337,6 +573,7 @@ void fl_part_solid_msg(void) {
     ex_log("fillet: a part solid was picked - not ported");
     cui_message("Constant Radius Fillet", "%s", "A solid read from the part cannot be filleted here yet: its faces and edges have no Mastercam names until its history is replayed, so the fillet's history record could not be written as Mastercam writes it (not ported).");
 }
+static void fl_pick_kind(const Body *bs, int bb, int idx, int shift);
 /* one click of the pick (sld_array_pick: sld_pick_one_ent mask 7 less the buttons that are off, FUN_1800a92f0 toggles; Shift + edge / face:
    the tangent edges / faces, sld_add_tangent_edge_sel / sld_add_tangent_face_sel). The hit rule (formats/ui.md, sld_identify_from_cursor):
    an edge needs the Edge button, else it becomes its body (Body on); a face needs Face, else its body */
@@ -355,10 +592,17 @@ void fl_click(float mx, float my, int shift) {
         int fi, ei; double t;
         if (ocs_pick(bs[i].occ, o, d, ap, &fi, &ei, &t) && t < bt) { bt = t; bb = i; bf = fi; be = ei; }
     }
+    if (fl_cham == FL_TRIM && tr_stage) {                         /* select_ent mask 0x10100: a surface, or a sheet solid */
+        if (bb >= 0 && !ocs_is_solid(bs[bb].occ)) { fl_trim_set_surf(TR_SHEET | bb); return; }
+        int ei = pick_entity_surf(mx, my); if (ei >= 0) fl_trim_set_surf(ei);
+        return;
+    }
     if (bb < 0) { if (st_pick_solid_at(mx, my) >= 0) fl_part_solid_msg(); return; }
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
+    if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, bf, be); return; }
     if (fl_cham == FL_DRAFT) { fl_draft_pick(bs, bb, bf); return; }
     if (fl_cham == FL_TRIM) { int j = find_pick(0, bb, -1); if (j >= 0) del_pick(0, j); else add_pick(0, bs, bb, -1); overlay_dirty = 1; return; }   /* a Trim takes whole bodies */
+    if (fl_cham == FL_VAR || fl_cham == FL_FXF) { fl_pick_kind(bs, bb, fl_cham == FL_FXF && fx_stage != 2 ? bf : be, shift); return; }
     int kind = -1, idx = -1;
     if (be >= 0 && fl_selbtn[2] && fl_cham != FL_SHELL) { kind = 2; idx = be; }   /* a shell takes bodies and faces only */
     else if (bf >= 0 && fl_selbtn[1] && !(be >= 0 && !fl_selbtn[1])) { kind = 1; idx = bf; }
@@ -376,6 +620,26 @@ void fl_click(float mx, float my, int shift) {
     ex_log("fillet: pick body %d %s %d -> bodies %d faces %d edges %d", bb, kind == 0 ? "body" : kind == 1 ? "face" : "edge", idx, fl_npk[0], fl_npk[1], fl_npk[2]);
     overlay_dirty = 1;
 }
+/* Variable Fillet: sld_array_pick(NULL, NULL, edges) - edges only (FUN_1801c6230); Face to Face: sld_array_pick(NULL, faces, NULL) per selection, the hold lines
+   (NULL, NULL, edges) (FUN_1801bf560 / FUN_1801bfa20). The list: selection 1 = fl_pk[1], selection 2 = fl_pk[0] (faces), edges = fl_pk[2] */
+static void fx_add_pick(int L, const Body *bs, int body, int idx) {
+    if (fl_npk[L] >= FL_MAXPICK) return;
+    FlPick *p = &fl_pk[L][fl_npk[L]]; memset(p, 0, sizeof *p); p->body = body; p->idx = idx;
+    int kind = L == 2 ? 1 : 0; p->rec = kind ? ocs_edge_rec(bs[body].occ, idx) : ocs_face_rec(bs[body].occ, idx); ocs_sub_center(bs[body].occ, kind, idx, p->pt);
+    fl_lsel[L][fl_npk[L]] = 0; fl_npk[L]++;
+}
+static void fl_pick_kind(const Body *bs, int bb, int idx, int shift) {
+    if (idx < 0) return;
+    int L = fl_cham == FL_VAR || fx_stage == 2 ? 2 : (fx_stage == 0 || fx_stage == 3) ? 1 : 0, face = L != 2;
+    if (shift) {   /* sld_add_tangent_edge_sel / sld_add_tangent_face_sel */
+        int *v = NULL, m = face ? ocs_tangent_faces(bs[bb].occ, idx, &v) : ocs_tangent_edges(bs[bb].occ, idx, &v);
+        int on = find_pick(L, bb, idx) >= 0;
+        for (int i = 0; i < m; i++) { int j = find_pick(L, bb, v[i]); if (on && j >= 0) del_pick(L, j); else if (!on && j < 0) fx_add_pick(L, bs, bb, v[i]); }
+        free(v);
+    } else { int j = find_pick(L, bb, idx); if (j >= 0) del_pick(L, j); else fx_add_pick(L, bs, bb, idx); }
+    ex_log("%s: pick body %d %s %d -> lists %d/%d/%d", fl_cham == FL_VAR ? "variable fillet" : "face-face fillet", bb, face ? "face" : "edge", idx, fl_npk[1], fl_npk[0], fl_npk[2]);
+    overlay_dirty = 1;
+}
 void fl_unselect_all(void) { if (fl_mode && fl_phase == 0) { fl_clear_sel(); overlay_dirty = 1; } }   /* "UnSelect All" (2961) */
 void fl_end(int accepted, int restart);
 /* End Selection / the Solid Selection dialog's OK (or Enter): FUN_1801bd610 - nothing picked ends the command; FUN_1801bd2d0 back to the
@@ -383,9 +647,22 @@ void fl_end(int accepted, int restart);
 void fl_sel_done(void) {
     if (!fl_mode || fl_phase != 0) return;
     if (dr_pickref) { dr_pickref = 0; fl_phase = 1; fl_prompt(); overlay_dirty = 1; return; }
-    if (fl_adding) { fl_adding = 0; fl_sel_changed = 1; fl_phase = 1; fl_prompt(); overlay_dirty = 1; return; }
+    if (fl_cham == FL_TRIM && tr_stage) { tr_stage = 0; if (tr_reselect || tr_ent >= 0) { tr_reselect = 0; fl_phase = 1; fl_prompt(); overlay_dirty = 1; } else fl_end(0, 0); return; }   /* the surface pick cancelled: FUN_1801a05d0 fails, the command ends (a reselect keeps the old one) */
+    if (fl_cham == FL_DRAFT && fl_sub == 2 && dr_stage == 2) { dr_stage = 0; if (fl_edit_idx >= 0 || fl_adding) { fl_phase = 1; fl_prompt(); overlay_dirty = 1; } else fl_end(0, 0); return; }
+    if (fl_cham == FL_DRAFT && fl_sub == 2 && dr_stage == 1) { fl_end(0, 0); return; }   /* the edge pick cancelled: the selection aborts (FUN_1801cb6d0) */
+    if (fl_cham == FL_TRIM && fl_sub != 1 && !fl_adding && fl_npk[0] && tr_ent < 0) { tr_stage = 1; fl_prompt(); overlay_dirty = 1; return; }   /* FUN_18019edc0: the bodies, then the surface */
+    if (fl_cham == FL_DRAFT && fl_sub == 2 && !fl_adding && fl_npk[1]) { dr_stage = 2; fl_prompt(); overlay_dirty = 1; return; }   /* FUN_1801cbba0: the direction after the faces / edges */
+    if (fl_adding) { fl_adding = 0; fl_sel_changed = 1; fl_phase = 1; if (fl_cham == FL_VAR) vr_sync(); fl_prompt(); overlay_dirty = 1; return; }
+    if (fl_cham == FL_FXF) {              /* FUN_1801bf560: selection 1 (sld 490), selection 2 (sld 491); nothing picked / Esc ends the command */
+        if (fx_stage == 0) { if (!fl_npk[1]) { fl_end(0, 0); return; } fx_stage = 1; fl_prompt(); overlay_dirty = 1; return; }
+        if (!fl_npk[0]) { fl_end(0, 0); return; }
+        for (int i = 0; i < fl_npk[1]; i++) { int b = fl_pk[1][i].body, in2 = 0; for (int j = 0; j < fl_npk[0]; j++) if (fl_pk[0][j].body == b) in2 = 1;
+            if (!in2) { cui_message(ex_sld(201), "%s", ex_sld(492)); fl_end(0, 0); return; } }   /* a body of selection 1 without a face in selection 2: sld 492, caption 201 */
+        fl_phase = 1; fl_prompt(); overlay_dirty = 1; ex_log("face-face fillet: panel up (%d / %d faces)", fl_npk[1], fl_npk[0]); return;
+    }
     if (FL_BL(fl_cham)) { if (bl_target < 0) { fl_end(0, 0); return; } fl_phase = 1; fl_prompt(); overlay_dirty = 1; return; }   /* no tool: the panel's validator says so (sld 2037) */
     if (!fl_npk[0] && !fl_npk[1] && !fl_npk[2]) { fl_end(0, 0); return; }
+    if (fl_cham == FL_VAR) vr_sync();     /* FUN_1801c6230: one item per edge, [0, 1] / [R, R] */
     fl_phase = 1; fl_prompt(); overlay_dirty = 1;
     ex_log("fillet: panel up (bodies %d faces %d edges %d)", fl_npk[0], fl_npk[1], fl_npk[2]);
 }
@@ -396,8 +673,18 @@ void fl_add_sel(int all) {                     /* 0x322: Add Selection (0) / Res
     if (FL_BL(fl_cham)) bl_stage = 1;
     fl_adding = all ? 2 : 1; fl_phase = 0; fl_prompt(); overlay_dirty = 1;
 }
+/* Face to Face: Add Selection / Reselect All of one list (FUN_1801bfa20: messages 0x325 .. 0x327 with lParam 0 / 1; sld 438; Esc restores the list) */
+void fx_add(int list, int all) {
+    if (!fl_mode || fl_phase != 1 || fl_cham != FL_FXF || list < 0 || list > 2) return;
+    memcpy(fl_save, fl_pk, sizeof fl_save); memcpy(fl_nsave, fl_npk, sizeof fl_nsave);
+    int L = list == 0 ? 1 : list == 1 ? 0 : 2;
+    if (all) { fl_npk[L] = 0; memset(fl_lsel[L], 0, sizeof fl_lsel[L]); }
+    fx_stage = list == 0 ? 3 : list == 1 ? 4 : 2;
+    fl_adding = all ? 2 : 1; fl_phase = 0; fl_prompt(); overlay_dirty = 1;
+}
 void fl_escape(void) {
     if (!fl_mode) return;
+    if ((fl_cham == FL_VAR || fl_cham == FL_FXF) && vr_escape()) return;   /* a Vertices / Radius pick ends (its get_event Esc) */
     if (fl_phase == 0 && fl_adding) {            /* Esc in the pick from the panel: the arrays as they were */
         memcpy(fl_pk, fl_save, sizeof fl_pk); memcpy(fl_npk, fl_nsave, sizeof fl_npk); memset(fl_lsel, 0, sizeof fl_lsel);
         fl_adding = 0; fl_phase = 1; fl_prompt(); overlay_dirty = 1; return;
@@ -409,12 +696,13 @@ int fl_list_n(void) { return fl_npk[0] + fl_npk[1] + fl_npk[2]; }
 void fl_list_item(int i, char *out, size_t n, int *kind, int *k) {
     static const char *nm[3] = { "Body", "Face", "Edge" };      /* sld 686 / 687 / 688 (Boolean: the tool bodies listed by name) */
     int t = 0; while (t < 2 && i >= fl_npk[t]) { i -= fl_npk[t]; t++; }
-    snprintf(out, n, "%s %d", nm[t], i + 1); *kind = t; *k = i;
+    snprintf(out, n, "%s %d", fl_cham == FL_FXF && t == 0 ? "Face" : nm[t], i + 1); *kind = t; *k = i;
 }
 void fl_list_select(int i, int on) { int t, k; char b[32]; if (i < 0 || i >= fl_list_n()) return; fl_list_item(i, b, sizeof b, &t, &k); fl_lsel[t][k] = on ? 1 : 0; overlay_dirty = 1; }
 int fl_list_selected(int i) { int t, k; char b[32]; if (i < 0 || i >= fl_list_n()) return 0; fl_list_item(i, b, sizeof b, &t, &k); return fl_lsel[t][k]; }
 void fl_remove_sel(void) {                     /* 0x323 per selected entry (FUN_1801bd110) */
     for (int t = 0; t < 3; t++) for (int i = fl_npk[t] - 1; i >= 0; i--) if (fl_lsel[t][i]) { del_pick(t, i); fl_sel_changed = 1; }
+    if (fl_cham == FL_VAR) vr_sync();     /* FUN_1801c42d0: the edge's item and markers go with it */
     overlay_dirty = 1;
 }
 /* validator FUN_180216e00 */
@@ -433,15 +721,41 @@ void fl_validate(const char **e) {
         if (!fl_list_n()) e[FLV_LIST] = "Boolean requires at least one tool body";
         return;
     }
+    if (fl_cham == FL_DRAFT && fl_sub) {   /* the managers' validators: Plane FUN_18020b400, Edge FUN_180206c40, Extrude FUN_180209020 */
+        static const char *ln[4] = { "", "Draft to plane requires at least one face to draft", "Draft to edge requires at least one face to draft", "Draft to extrude requires at least one face to draft" };   /* sld 2013 / 2009 / 2010 */
+        if (!fl_npk[1]) e[FLV_LIST] = ln[fl_sub];
+        if (fl_sub == 1 && hypot(dr_dpl[6], hypot(dr_dpl[7], dr_dpl[8])) < EX_TOL) e[FLV_D2] = "Plane required for draft to plane";   /* sld 2012: the plane name is "(None)" (sld 858) */
+        if (fl_sub == 3 ? !(fl_p.radius >= -90 && fl_p.radius <= 90) : !(fl_p.radius >= 0 && fl_p.radius <= 90))
+            e[FLV_RADIUS] = fl_sub == 3 ? "Draft angle must be between -90 and 90 degrees" : "Draft angle must be between 0 and 90 degrees";   /* sld 2011 (FUN_180209350) / 2008 (FUN_18020b840, FUN_180206f70) */
+        return;
+    }
     if (fl_cham == FL_DRAFT) {   /* sld 2006 .. 2008 */
         if (!fl_npk[1]) e[FLV_LIST] = "Draft faces requires at least one face to draft";
         else if (!dr_have_ref) e[FLV_LIST] = "Reference face required for draft faces";
         if (!(fl_p.radius > 1e-9 && fl_p.radius < 90)) e[FLV_RADIUS] = "Draft angle must be between 0 and 90 degrees";
         return;
     }
+    if (fl_cham == FL_TRIM && fl_sub != 1) {    /* FUN_1802361c0: sld 2064; no check of the surface (the pick and the regen's sld 305 enforce it) */
+        if (!fl_list_n()) e[FLV_LIST] = "Trim to surface / sheet requires at least one target body";
+        return;
+    }
     if (fl_cham == FL_TRIM) {    /* sld 2065 / 2066 */
         if (!fl_list_n()) e[FLV_LIST] = "Trim by plane requires at least one target body";
         if (hypot(fl_plane[3], hypot(fl_plane[4], fl_plane[5])) < EX_TOL) e[FLV_RADIUS] = "Plane required for trim to plane";
+        return;
+    }
+    if (fl_cham == FL_VAR) {     /* validator FUN_180214a20: sld 2001, 2027 (0x7eb), 2028 (0x7ec: FUN_180214d50, radius < tol) */
+        if (!fl_npk[2]) e[FLV_LIST] = "Variable radius fillet requires at least one solid edge";
+        if (fl_p.radius < EX_TOL) e[FLV_RADIUS] = "Default radius must be greater than 0";
+        return;
+    }
+    if (fl_cham == FL_FXF) {     /* validator FUN_1802124b0: 2001, 2021 / 2022 (the lists), type 0: 2024 radius, 1: 2025 width / 2026 ratio, 2: 2023 edges (FUN_180212970: < tol) */
+        if (!fl_npk[1]) e[FLV_LIST] = "Face-to-face fillet requires at least one solid face for selection 1";
+        if (!fl_npk[0]) e[FLV_LIST2] = "Face-to-face fillet requires at least one solid face for selection 2";
+        if (fx_type == 0 && fl_p.radius < EX_TOL) e[FLV_RADIUS] = "Radius must be greater than 0";
+        if (fx_type == 1 && fx_width < EX_TOL) e[FLV_D2] = "Width must be greater than 0";
+        if (fx_type == 1 && fx_ratio < EX_TOL) e[FLV_RATIO] = "Ratio must be greater than 0";
+        if (fx_type == 2 && !fl_npk[2]) e[FLV_LIST3] = "Face-to-face fillet requires at least one solid edge for a hold line";
         return;
     }
     if (fl_cham == FL_SHELL) {   /* sld 2061 .. 2063 (the per-direction rule of 2062 / 2063 is [inferred]) */
@@ -477,12 +791,14 @@ static int fl_make_feats(ExFeat **out) {
         if (fl_edit_idx >= 0 && fl_edit_idx < nfeats) { f->level = feats[fl_edit_idx].level; f->color = feats[fl_edit_idx].color; } else { f->level = geo_level; f->color = cfg_solid_color; }
         *out = fs; return 1;
     }
-    if (fl_cham == FL_DRAFT) {           /* one op: the reference face first, then the faces to draft */
+    if (fl_cham == FL_DRAFT) {           /* one op: the reference face first, then the faces to draft (Face); Plane / Edge / Extrude: the faces, Edge their hinge edges */
         ExFeat *fs = calloc(2, sizeof(ExFeat)); FilFeat q; memset(&q, 0, sizeof q);
-        int nf = fl_npk[1] + (dr_have_ref ? 1 : 0), k = 0;
-        q.cham = FL_DRAFT; q.radius = fl_p.radius; q.propagate = fl_p.propagate; q.flip = fl_flip;
-        q.frec = calloc(nf + 1, sizeof(int)); q.fpt = calloc(nf + 1, sizeof *q.fpt); q.erec = calloc(1, sizeof(int)); q.ept = calloc(1, sizeof *q.ept);
-        if (dr_have_ref) { q.frec[k] = dr_ref.rec; memcpy(q.fpt[k], dr_ref.pt, sizeof q.fpt[0]); k++; }
+        int nf = fl_npk[1] + (dr_have_ref && !fl_sub ? 1 : 0), k = 0;
+        q.cham = FL_DRAFT; q.radius = fl_p.radius; q.propagate = fl_p.propagate; q.flip = fl_flip; q.sub = fl_sub; memcpy(q.dpl, dr_dpl, sizeof q.dpl);
+        int ne = fl_sub == 2 ? fl_npk[2] : 0;
+        q.frec = calloc(nf + 1, sizeof(int)); q.fpt = calloc(nf + 1, sizeof *q.fpt); q.erec = calloc(ne + 1, sizeof(int)); q.ept = calloc(ne + 1, sizeof *q.ept);
+        for (int i = 0; i < ne; i++) { q.erec[i] = fl_pk[2][i].rec; memcpy(q.ept[i], fl_pk[2][i].pt, sizeof q.ept[0]); } q.ne = ne;
+        if (dr_have_ref && !fl_sub) { q.frec[k] = dr_ref.rec; memcpy(q.fpt[k], dr_ref.pt, sizeof q.fpt[0]); k++; }
         for (int i = 0; i < fl_npk[1]; i++) { q.frec[k] = fl_pk[1][i].rec; memcpy(q.fpt[k], fl_pk[1][i].pt, sizeof q.fpt[0]); k++; }
         q.nf = k;
         ExFeat *f = &fs[0]; f->p.type = EX_CUT; f->p.target = fl_npk[1] ? fl_pk[1][0].body : -1; snprintf(f->name, sizeof f->name, "%s", fl_name);
@@ -490,21 +806,49 @@ static int fl_make_feats(ExFeat **out) {
         if (fl_edit_idx >= 0 && fl_edit_idx < nfeats) { f->level = feats[fl_edit_idx].level; f->color = feats[fl_edit_idx].color; } else { f->level = geo_level; f->color = cfg_solid_color; }
         *out = fs; return 1;
     }
+    if (fl_cham == FL_FXF) {              /* sld_face_face_fillet: one op per body of selection 1 that has selection-2 faces (GenerateBodyFaceStructArray, walked from the last) */
+        int order[1024], no = 0;
+        for (int i = 0; i < fl_npk[1]; i++) { int b = fl_pk[1][i].body, s2 = 0; for (int j = 0; j < no; j++) if (order[j] == b) s2 = 1; if (!s2 && no < 1024) order[no++] = b; }
+        ExFeat *fs = calloc(no + 1, sizeof(ExFeat)); int nf = 0;
+        for (int j = no - 1; j >= 0; j--) {
+            int b = order[j], c1 = 0, c2 = 0, ce = 0; for (int i = 0; i < fl_npk[1]; i++) c1 += fl_pk[1][i].body == b; for (int i = 0; i < fl_npk[0]; i++) c2 += fl_pk[0][i].body == b;
+            for (int i = 0; i < fl_npk[2]; i++) ce += fl_pk[2][i].body == b;
+            if (!c2) continue;
+            FilFeat q; memset(&q, 0, sizeof q); q.cham = FL_FXF; q.radius = fl_p.radius; q.propagate = fl_p.propagate; q.vtype = fx_type; q.hold = fx_hold; q.d2 = fx_width; q.ratio = fx_ratio;
+            q.curv = fx_curv; q.help = fx_help; memcpy(q.hp, fx_hp, sizeof q.hp);
+            q.frec = calloc(c1 + c2 + 1, sizeof(int)); q.fpt = calloc(c1 + c2 + 1, sizeof *q.fpt); q.erec = calloc(ce + 1, sizeof(int)); q.ept = calloc(ce + 1, sizeof *q.ept);
+            for (int L = 1; L >= 0; L--) for (int i = 0; i < fl_npk[L]; i++) if (fl_pk[L][i].body == b) { q.frec[q.nf] = fl_pk[L][i].rec; memcpy(q.fpt[q.nf], fl_pk[L][i].pt, sizeof q.fpt[0]); q.nf++; }
+            q.n1 = c1;
+            if (fx_type == 2) for (int i = 0; i < fl_npk[2]; i++) if (fl_pk[2][i].body == b) { q.erec[q.ne] = fl_pk[2][i].rec; memcpy(q.ept[q.ne], fl_pk[2][i].pt, sizeof q.ept[0]); q.ne++; }   /* list B only for Hold line (sld_face_face_fillet: *P == 2) */
+            ExFeat *f = &fs[nf++]; memset(f, 0, sizeof *f); f->p.type = EX_CUT; f->p.target = b; snprintf(f->name, sizeof f->name, "%s", fl_name);
+            f->fl = filfeat_dup(&q); free(q.frec); free(q.fpt); free(q.erec); free(q.ept);
+            if (fl_edit_idx >= 0 && fl_edit_idx < nfeats) { f->level = feats[fl_edit_idx].level; f->color = feats[fl_edit_idx].color; } else { f->level = geo_level; f->color = cfg_solid_color; }
+        }
+        *out = fs; return nf;
+    }
     int order[1024], no = 0;
     for (int t = 0; t < 3; t++) for (int i = 0; i < fl_npk[t]; i++) { int b = fl_pk[t][i].body, s = 0; for (int j = 0; j < no; j++) if (order[j] == b) s = 1; if (!s && no < 1024) order[no++] = b; }
     ExFeat *fs = calloc(no + 1, sizeof(ExFeat)); int nf = 0;
     for (int j = no - 1; j >= 0; j--) {
         int b = order[j]; FilFeat q; memset(&q, 0, sizeof q);
         q.radius = fl_p.radius; q.overflow = fl_p.overflow; q.mitered = fl_p.mitered; q.propagate = fl_p.propagate; q.cham = fl_cham; q.flip = fl_flip; q.d2 = fl_p.d2;
-        if (fl_cham == FL_TRIM) memcpy(q.pl, fl_plane, sizeof q.pl);
+        if (fl_cham == FL_TRIM) { memcpy(q.pl, fl_plane, sizeof q.pl); q.sub = fl_sub; q.tent = tr_ent; q.parent = tr_parent; }
         for (int i = 0; i < fl_npk[0]; i++) if (fl_pk[0][i].body == b) q.whole = 1;
         int cf = 0, ce = 0; for (int i = 0; i < fl_npk[1]; i++) cf += fl_pk[1][i].body == b; for (int i = 0; i < fl_npk[2]; i++) ce += fl_pk[2][i].body == b;
         q.frec = calloc(cf + 1, sizeof(int)); q.fpt = calloc(cf + 1, sizeof *q.fpt); q.erec = calloc(ce + 1, sizeof(int)); q.ept = calloc(ce + 1, sizeof *q.ept);
         for (int i = 0; i < fl_npk[1]; i++) if (fl_pk[1][i].body == b) { q.frec[q.nf] = fl_pk[1][i].rec; memcpy(q.fpt[q.nf], fl_pk[1][i].pt, sizeof q.fpt[0]); q.nf++; }
         for (int i = 0; i < fl_npk[2]; i++) if (fl_pk[2][i].body == b) { q.erec[q.ne] = fl_pk[2][i].rec; memcpy(q.ept[q.ne], fl_pk[2][i].pt, sizeof q.ept[0]); q.ne++; }
+        if (fl_cham == FL_VAR) {          /* sld_var_fillet: P+0 = FlowType + 1 (FUN_18013d120); the items of the body's edges in list-B order (FUN_180281880) */
+            q.vtype = vr_flow + 1; q.mitered = 0;
+            int tot = 0; for (int i = 0; i < fl_npk[2]; i++) if (fl_pk[2][i].body == b) for (int m = 0; m < vr_nit; m++) if (vr_it[m].body == b && vr_it[m].idx == fl_pk[2][i].idx) tot += vr_it[m].k;
+            q.vrk = calloc(q.ne + 1, sizeof(int)); q.vrs = calloc(tot + 1, sizeof(double)); q.vrr = calloc(tot + 1, sizeof(double));
+            int e2 = 0, o = 0;
+            for (int i = 0; i < fl_npk[2]; i++) if (fl_pk[2][i].body == b) { for (int m = 0; m < vr_nit; m++) if (vr_it[m].body == b && vr_it[m].idx == fl_pk[2][i].idx) {
+                q.vrk[e2] = vr_it[m].k; memcpy(q.vrs + o, vr_it[m].s, sizeof(double) * vr_it[m].k); memcpy(q.vrr + o, vr_it[m].r, sizeof(double) * vr_it[m].k); o += vr_it[m].k; break; } e2++; }
+        }
         ExFeat *f = &fs[nf++]; memset(f, 0, sizeof *f);
         f->p.type = EX_CUT; f->p.target = b; snprintf(f->name, sizeof f->name, "%s", fl_name);
-        f->fl = filfeat_dup(&q); free(q.frec); free(q.fpt); free(q.erec); free(q.ept);
+        f->fl = filfeat_dup(&q); free(q.frec); free(q.fpt); free(q.erec); free(q.ept); free(q.vrk); free(q.vrs); free(q.vrr);
         if (fl_edit_idx >= 0 && fl_edit_idx < nfeats) { f->level = feats[fl_edit_idx].level; f->color = feats[fl_edit_idx].color; }
         else { f->level = geo_level; f->color = cfg_solid_color; }
     }
@@ -521,8 +865,15 @@ void fl_preview(void) {
     h = (h ^ (unsigned)fl_prev) * 16777619u; h = (h ^ (unsigned)(fl_edit_idx + 2)) * 16777619u;
     if (fl_cham == FL_DRAFT) h = (h ^ (unsigned)(dr_have_ref ? dr_ref.idx + 1 : 0) ^ (unsigned)(fl_flip << 20) ^ (unsigned)(fl_p.propagate << 21)) * 16777619u;
     if (FL_IS_PAT(fl_cham)) { const unsigned char *pq = (const unsigned char *)fl_pat; for (size_t i = 0; i < sizeof fl_pat; i++) h = (h ^ pq[i]) * 16777619u; h = (h ^ (unsigned)bl_target) * 16777619u; }
+    if (fl_cham == FL_VAR) { h = (h ^ (unsigned)vr_flow) * 16777619u; for (int m = 0; m < vr_nit; m++) { h = (h ^ (unsigned)(vr_it[m].k * 131 + vr_it[m].idx)) * 16777619u;
+                              for (int j = 0; j < vr_it[m].k; j++) { const unsigned char *pq = (const unsigned char *)&vr_it[m].s[j]; for (int b = 0; b < 8; b++) h = (h ^ pq[b]) * 16777619u; pq = (const unsigned char *)&vr_it[m].r[j]; for (int b = 0; b < 8; b++) h = (h ^ pq[b]) * 16777619u; } } }
+    if (fl_cham == FL_FXF) { double v[5] = { fx_width, fx_ratio, fx_hp[0], fx_hp[1], fx_hp[2] }; const unsigned char *pq = (const unsigned char *)v; for (size_t i = 0; i < sizeof v; i++) h = (h ^ pq[i]) * 16777619u;
+                             h = (h ^ (unsigned)(fx_type * 7 + fx_hold * 31 + fx_curv * 131 + fx_help * 523)) * 16777619u; }
     if (fl_cham == FL_TRIM) { const unsigned char *pq = (const unsigned char *)fl_plane; for (size_t i = 0; i < sizeof fl_plane; i++) h = (h ^ pq[i]) * 16777619u; h = (h ^ (unsigned)fl_flip) * 16777619u; }
+    if (fl_cham == FL_TRIM) h = (h ^ (unsigned)(tr_ent + 7) ^ (unsigned)(tr_parent << 24) ^ (unsigned)(fl_sub << 26)) * 16777619u;
+    if (fl_cham == FL_DRAFT) { const unsigned char *pq = (const unsigned char *)dr_dpl; for (size_t i = 0; i < sizeof dr_dpl; i++) h = (h ^ pq[i]) * 16777619u; h = (h ^ (unsigned)fl_flip) * 16777619u; }
     int changed = h != fl_prev_hash; fl_prev_hash = h;
+    if (fl_cham == FL_TRIM && fl_p.mitered) { if (fl_prev_req || changed) bodies_show(sbodies, nsbodies); fl_prev_req = 0; return; }   /* the app previews only without Split solid (0x18019ec41) */
     if (!fl_prev_req && !(fl_prev && changed)) return;
     fl_prev_req = 0; fl_warn[0] = 0;
     ExFeat *fs = NULL; int nf = fl_make_feats(&fs);
@@ -546,11 +897,17 @@ void fl_panel_frame(void) { if (fl_mode && fl_phase == 1) fl_preview(); }
 /* end (slot 5 FUN_1801bc4a0) */
 void fl_end(int accepted, int restart) {
     ex_log("fillet: end, accepted %d restart %d", accepted, restart);
-    if (accepted) { if (fl_cham == FL_BOOL) { bl_sess.overflow = fl_p.overflow; bl_sess.mitered = fl_p.mitered; bl_sess.propagate = fl_p.propagate; } else if (fl_cham == FL_SHELL) { sh_sess.radius = fl_p.radius; sh_sess.d2 = fl_p.d2; sh_sess.overflow = fl_p.overflow; } else if (fl_cham) { ch_sess.radius = fl_p.radius; if (fl_cham == 2) ch_sess.d2 = fl_p.d2; ch_sess.mitered = fl_p.mitered; ch_sess.propagate = fl_p.propagate; } else fl_sess = fl_p; }   /* P -> DAT_1803e9660 */
+    if (accepted) { if (fl_cham == FL_BOOL) { bl_sess.overflow = fl_p.overflow; bl_sess.mitered = fl_p.mitered; bl_sess.propagate = fl_p.propagate; } else if (fl_cham == FL_VAR) { vr_sess = fl_p; vr_sess_flow = vr_flow; }   /* FUN_1801c26b0: P (0x18 bytes) -> DAT_1803e96c8 */
+                    else if (fl_cham == FL_FXF) { fx_sess.type = fx_type; fx_sess.hold = fx_hold; fx_sess.radius = fl_p.radius; fx_sess.width = fx_width; fx_sess.ratio = fx_ratio; fx_sess.propagate = fl_p.propagate; fx_sess.curv = fx_curv; }   /* FUN_1801be4c0: 0x28 bytes -> DAT_1803e9688 */
+                    else if (fl_cham == FL_SHELL) { sh_sess.radius = fl_p.radius; sh_sess.d2 = fl_p.d2; sh_sess.overflow = fl_p.overflow; }
+        else if (fl_cham == FL_TRIM) { tr_sess_split = fl_p.mitered; if (fl_sub != 1) { tr_sess_flip = fl_flip; tr_sess_parent = tr_parent; } }   /* FUN_18019e5d0 */
+        else if (fl_cham == FL_DRAFT) { dr_sess.radius = fl_p.radius; dr_sess.propagate = fl_p.propagate; dr_sess_rev = fl_flip; memcpy(dr_sess_dpl, dr_dpl, sizeof dr_sess_dpl); for (int k = 3; k < 9; k++) dr_sess_dpl[k] = 0; }   /* FUN_1801c9270 */
+        else if (FL_IS_PAT(fl_cham)) ;
+        else if (fl_cham) { ch_sess.radius = fl_p.radius; if (fl_cham == 2) ch_sess.d2 = fl_p.d2; ch_sess.mitered = fl_p.mitered; ch_sess.propagate = fl_p.propagate; } else fl_sess = fl_p; }   /* P -> DAT_1803e9660 */
     ex_autoprev = fl_prev;                                        /* the Preview flag -> DAT_1803bac10 (also on Cancel) */
-    fl_mode = 0; fl_phase = 0; fl_adding = 0; fl_edit_idx = -1; fl_clear_sel(); fl_warn[0] = 0;
+    fl_mode = 0; fl_phase = 0; fl_adding = 0; fl_edit_idx = -1; fl_clear_sel(); fl_warn[0] = 0; vr_mode = 0; vr_reset(); fx_stage = 0; pick_cache = -2;
     cam_clear_selection(); bodies_show(sbodies, nsbodies); cam_msg[0] = 0; overlay_dirty = 1;
-    { int c = fl_cham; fl_cham = 0; bl_target = -1; bl_stage = 0; if (accepted && restart) { if (c == FL_BOOL) fl_start_bool(); else if (c == FL_TRIM) fl_start_trim(); else if (c == FL_DRAFT) fl_start_draft(); else if (c == FL_PATR) fl_start_pattern(0); else if (c == FL_PATC) fl_start_pattern(1); else if (c == FL_SHELL) fl_start_shell(); else if (c) fl_start_cham(c - 1); else fl_start(); } }   /* OK-New: post_FT_command(the same FT) */
+    { int c = fl_cham; fl_cham = 0; bl_target = -1; bl_stage = 0; if (accepted && restart) { if (c == FL_BOOL) fl_start_bool(); else if (c == FL_VAR) fl_start_var(); else if (c == FL_FXF) fl_start_fxf(); else if (c == FL_TRIM) { if (fl_sub == 1) fl_start_trim(); else fl_start_trim_surf(); } else if (c == FL_DRAFT) fl_start_draft_mode(fl_sub); else if (c == FL_PATR) fl_start_pattern(0); else if (c == FL_PATC) fl_start_pattern(1); else if (c == FL_SHELL) fl_start_shell(); else if (c) fl_start_cham(c - 1); else fl_start(); } }   /* OK-New: post_FT_command(the same FT) */
 }
 void fl_cancel(void) { fl_end(0, 0); }
 /* OK (0x2bd) / OK-New (0x2c0): new op -> sld_fillet(final) per body; each body its own op, a failing body does not stop the others; the loop
@@ -558,11 +915,14 @@ void fl_cancel(void) { fl_end(0, 0); }
 void fl_accept(int apply) {
     if (!fl_mode || fl_phase != 1) return;
     if (fl_has_error()) return;                                   /* the FunctionPanel's error state (the buttons are disabled) */
-    if (!fl_p.propagate && !FL_BL(fl_cham) && fl_cham != FL_TRIM && fl_cham != FL_DRAFT) { cui_message("Error Processing Solid", "%s", fl_cham ? "The chamfer is not built: \"Propagate along tangencies\" is off, and the OpenCASCADE kernel always chamfers along the tangent edges (as the fillet, user decision SOL-F1)." : FL_REFUSE); return; }   /* SOL-F1: not built, the panel stays */
+    if (!fl_p.propagate && !FL_BL(fl_cham) && fl_cham != FL_TRIM && fl_cham != FL_DRAFT && fl_cham != FL_FXF) { cui_message("Error Processing Solid", "%s", fl_cham && fl_cham != FL_VAR ? "The chamfer is not built: \"Propagate along tangencies\" is off, and the OpenCASCADE kernel always chamfers along the tangent edges (as the fillet, user decision SOL-F1)." : FL_REFUSE); return; }   /* SOL-F1: not built, the panel stays */
+    if (fl_cham == FL_FXF && fx_np_reason(fx_type, fx_curv, fx_help)) { cui_message(ex_sld(201), "%s", fl_np_txt); return; }   /* ours: not built, the panel stays (as SOL-F1) */
     ExFeat *fs = NULL; int nf = fl_make_feats(&fs);
     if (fl_edit_idx >= 0) {
         const FilFeat *o = feats[fl_edit_idx].fl;
         int same = o && (!FL_IS_PAT(fl_cham) || !memcmp(o->pat, fl_pat, sizeof o->pat)) && (fl_cham != FL_TRIM || !memcmp(o->pl, fl_plane, sizeof o->pl)) && fabs(o->radius - fl_p.radius) < EX_TOL && o->overflow == fl_p.overflow && o->mitered == fl_p.mitered && o->propagate == fl_p.propagate && fabs(o->d2 - fl_p.d2) < EX_TOL && o->flip == fl_flip;   /* FUN_1801290f0 */
+        if (same && fl_cham == FL_VAR) same = 0;                  /* Variable: any OK with the panel's items rebuilds (the items' change test NOT DECODED) */
+        if (same && fl_cham == FL_FXF) same = o->vtype == fx_type && o->hold == fx_hold && fabs(o->d2 - fx_width) < EX_TOL && fabs(o->ratio - fx_ratio) < EX_TOL && o->curv == fx_curv && o->help == fx_help;   /* FUN_1802823b0's fields */
         if (same && !fl_sel_changed) { snprintf(feats[fl_edit_idx].name, sizeof feats[fl_edit_idx].name, "%s", fl_name); for (int i = 0; i < nf; i++) feat_free(&fs[i]); free(fs); fl_end(1, 0); return; }
         if (nf != 1) { for (int i = 0; i < nf; i++) feat_free(&fs[i]); free(fs); return; }   /* the pick is limited to the op's body */
         ExFeat old = feats[fl_edit_idx]; feats[fl_edit_idx] = fs[0];
@@ -577,6 +937,11 @@ void fl_accept(int apply) {
     int nt; Body *tmp = bodies_dup(&nt); ExErr e;
     ExFeat *good = calloc(nf + 1, sizeof(ExFeat)); int ng = 0;
     for (int i = 0; i < nf; i++) {
+        if (fs[i].fl && fs[i].fl->cham == FL_TRIM && fs[i].fl->sub == 2 && !fs[i].fl->parent) {
+            int n0 = nt; Body *t2 = bodies_dup(&n0); ExErr e2; int ok2 = feat_apply(&t2, &n0, &fs[i], &e2); bodies_free(&t2, &n0);
+            if (!ok2 && e2.id == 674 && (!cui_hooks.ask_yes_no || cui_hooks.ask_yes_no(ex_sld(552), ex_sld(807)))) fs[i].fl->parent = 1;   /* message_box_yes_no(0x327, 0x228): P[0x41] = 1, retried */
+            else if (!ok2 && e2.id == 674) { feat_free(&fs[i]); continue; }   /* No: nothing more */
+        }
         if (feat_apply(&tmp, &nt, &fs[i], &e)) good[ng++] = fs[i];
         else { ex_report(&e); feat_free(&fs[i]); }               /* the failed body's op is deleted, its mark restored (sec. 7) */
     }
@@ -604,17 +969,22 @@ void fl_ov(float **pv, int *pn, int *pcap) {
     for (int t = 0; t < 3; t++) for (int i = 0; i < fl_npk[t]; i++) {
         const FlPick *p = &fl_pk[t][i]; if (p->body < 0 || p->body >= nt || !bs[p->body].occ) continue;
         float *l = NULL; int n;
-        if (t == 0) n = ocs_edges(bs[p->body].occ, 0, &l); else n = ocs_sub_lines(bs[p->body].occ, t == 1 ? 0 : 1, p->idx, 0, &l);
+        if (t == 0 && fl_cham != FL_FXF) n = ocs_edges(bs[p->body].occ, 0, &l); else n = ocs_sub_lines(bs[p->body].occ, t == 2 ? 1 : 0, p->idx, 0, &l);   /* Face to Face: fl_pk[0] = selection 2 faces */
         float g = fl_lsel[t][i] ? 0.5f : 1.0f;
         for (int k = 0; k < n; k++) { V3 a = { l[6 * k], l[6 * k + 1], l[6 * k + 2] }, b = { l[6 * k + 3], l[6 * k + 4], l[6 * k + 5] };
             ov_pt(pv, pn, pcap, a, 1, g, 0); ov_pt(pv, pn, pcap, b, 1, g, 0); }
         free(l);
     }
+    if (fl_cham == FL_VAR) vr_ov(pv, pn, pcap);
 }
 
 /* MCAMUI_EXDUMP / the fl dump step (tests): the command's state */
 void fl_dump(void) {
     if (fl_cham == FL_BOOL) printf("    fl bool target %d stage %d type %d keep target %d keep tool %d nonassoc %d tools %d\n", bl_target, bl_stage, fl_p.overflow, fl_p.mitered, fl_p.propagate, fl_flip, fl_npk[0]);
+    else if (fl_cham == FL_TRIM || fl_cham == FL_DRAFT) printf("    fl cham %d flip %d d2 %.6g sub %d %s %d parent %d stage %d dir %.6g %.6g %.6g plane %.6g %.6g %.6g / %.6g %.6g %.6g\n", fl_cham, fl_flip, fl_p.d2, fl_sub,
+                                                              fl_cham == FL_TRIM ? "tool" : "dstage", fl_cham == FL_TRIM ? tr_ent : dr_stage, tr_parent, tr_stage, dr_dpl[0], dr_dpl[1], dr_dpl[2], dr_dpl[3], dr_dpl[4], dr_dpl[5], dr_dpl[6], dr_dpl[7], dr_dpl[8]);
+    else if (fl_cham == FL_VAR) vr_dump();
+    else if (fl_cham == FL_FXF) printf("    fl fxf stage %d type %d hold %d width %.6g ratio %.6g curv %d help %d %.6g,%.6g,%.6g sel1 %d sel2 %d edges %d\n", fx_stage, fx_type, fx_hold, fx_width, fx_ratio, fx_curv, fx_help, fx_hp[0], fx_hp[1], fx_hp[2], fl_npk[1], fl_npk[0], fl_npk[2]);
     else if (fl_cham) printf("    fl cham %d flip %d d2 %.6g\n", fl_cham, fl_flip, fl_p.d2);   /* chamfer only: the fillet's golden lines stay as they were */
     printf("    fl mode %d phase %d edit %d adding %d name '%s' radius %.6g overflow %d mitered %d propagate %d prev %d selbtn %d%d%d picks %d/%d/%d warn '%s'\n",
            fl_mode, fl_phase, fl_edit_idx, fl_adding, fl_name, fl_p.radius, fl_p.overflow, fl_p.mitered, fl_p.propagate, fl_prev,
@@ -646,7 +1016,9 @@ static void fl_pick_at(int kind, const double w[3], int shift) {
     }
     if (bb < 0) { if (F.nsolids > 0) fl_part_solid_msg(); return; }   /* only part solids there (the script's pick: by the part having them) */
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
+    if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, kind == 1 ? bi : -1, kind == 2 ? bi : -1); return; }
     if (fl_cham == FL_DRAFT) { if (kind == 1) fl_draft_pick(bs, bb, bi); return; }
+    if (fl_cham == FL_VAR || fl_cham == FL_FXF) { int want = fl_cham == FL_VAR || fx_stage == 2 ? 2 : 1; if (kind == want) fl_pick_kind(bs, bb, bi, shift); return; }
     if (shift && kind != 0) {
         int *v = NULL, m = kind == 2 ? ocs_tangent_edges(bs[bb].occ, bi, &v) : ocs_tangent_faces(bs[bb].occ, bi, &v);
         int on = find_pick(kind, bb, bi) >= 0;
@@ -662,9 +1034,14 @@ int cui_fillet_script(const char *st, const char *arg) {
     if (!strcmp(st, "draftref")) { fl_draft_select_ref(); fl_dump(); return 1; }   /* ours: the Reference Face selector */
     if (!strcmp(st, "draftfaces")) { fl_start_draft(); fl_dump(); return 1; }   /* ours: Draft Faces */
     if (!strcmp(st, "trim")) { fl_start_trim(); fl_dump(); return 1; }   /* ours: Trim by Plane */
+    if (!strcmp(st, "trimsurf")) { fl_start_trim_surf(); fl_dump(); return 1; }   /* ours: Trim to Surface/Sheet */
+    if (!strcmp(st, "draft") && arg) { fl_start_draft_mode(atoi(arg)); fl_dump(); return 1; }   /* ours: draft:MODE 0 face / 1 plane / 2 edge / 3 extrude */
     if (!strcmp(st, "boolean")) { fl_start_bool(); fl_dump(); return 1; }   /* ours: boolean */
     if (!strcmp(st, "shell")) { fl_start_shell(); fl_dump(); return 1; }   /* ours: shell */
     if (!strcmp(st, "chamfer")) { fl_start_cham(arg ? atoi(arg) : 0); fl_dump(); return 1; }   /* ours: chamfer[:TYPE] 0 one distance / 1 two / 2 distance + angle */
+    if (!strcmp(st, "varfillet")) { fl_start_var(); fl_dump(); return 1; }   /* ours: Solids > Modify > Variable Fillet */
+    if (!strcmp(st, "fxfillet")) { fl_start_fxf(); fl_dump(); return 1; }    /* ours: Solids > Modify > Face to Face Fillet */
+    if (vr_script(st, arg)) return 1;
     if (!strcmp(st, "fldump")) { fl_dump(); return 1; }
     if (!strcmp(st, "fldone")) { fl_sel_done(); fl_dump(); return 1; }
     if (!strcmp(st, "fledit") && arg) { fl_edit(atoi(arg)); fl_dump(); return 1; }
@@ -685,6 +1062,11 @@ int cui_fillet_script(const char *st, const char *arg) {
         else if (!strncmp(k, "pat", 3) && k[3] >= '0' && k[3] <= '7') fl_set_pat(k[3] - '0', x);
         else if (!strcmp(k, "plane") && eq) sscanf(eq + 1, "%lf,%lf,%lf,%lf,%lf,%lf", &fl_plane[0], &fl_plane[1], &fl_plane[2], &fl_plane[3], &fl_plane[4], &fl_plane[5]);
         else if (!strcmp(k, "split")) fl_set_check(1, (int)x); else if (!strcmp(k, "keep")) fl_flip = (int)x;
+        else if (!strcmp(k, "surf")) fl_trim_set_surf((int)x); else if (!strcmp(k, "sheet")) fl_trim_set_surf(TR_SHEET | (int)x); else if (!strcmp(k, "parent")) tr_parent = (int)x; else if (!strcmp(k, "resurf")) fl_trim_select_surf();
+        else if (!strcmp(k, "reverse")) fl_draft_reverse(); else if (!strcmp(k, "redir")) fl_draft_select_dir();
+        else if (!strcmp(k, "ddir") && eq) { sscanf(eq + 1, "%lf,%lf,%lf", &dr_dpl[0], &dr_dpl[1], &dr_dpl[2]); fl_prev_hash = 0; }
+        else if (!strcmp(k, "dplane") && eq) { double v[9] = { 0 }; int nv = sscanf(eq + 1, "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]);
+            if (nv >= 6) { memcpy(dr_dpl + 3, v, sizeof(double) * 6); memcpy(dr_dpl, v + 3, sizeof(double) * 3); if (nv == 9) memcpy(dr_dpl + 9, v + 6, sizeof(double) * 3); fl_prev_hash = 0; } }   /* FUN_1801cb330: +0x28 origin, +0x40 normal, +0x10 = the normal, +0x58 x axis */
         else if (!strcmp(k, "propagate")) fl_set_check(0, (int)x); else if (!strcmp(k, "mitered")) fl_set_check(1, (int)x);
         else if (!strcmp(k, "preview")) fl_set_check(2, (int)x); else if (!strcmp(k, "name") && eq) snprintf(fl_name, sizeof fl_name, "%s", eq + 1);
         else if (!strcmp(k, "lsel")) fl_list_select((int)x, 1); else if (!strcmp(k, "remove")) fl_remove_sel();

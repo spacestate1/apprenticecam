@@ -176,7 +176,14 @@ void camops_attach(void);
    it modifies its body); NULL = not a fillet. The picks are kept as Mastercam keeps them (McSldEntOp lists A / B): the face's / edge's
    record (its name, -1 none) + its bbox centre (ps_get_bbox_center, part units); whole = a body pick (op+0x90) */
 typedef struct FilFeat { int whole; int nf, ne; int *frec, *erec; double (*fpt)[3], (*ept)[3]; double radius; int overflow, mitered, propagate;
-                         int cham, flip; double d2; double pl[6], pat[8]; } FilFeat;   /* cham: 0 fillet, else Chamfer type + 1 (radius = distance 1, d2 = distance 2 / the angle in degrees); flip: Switch All Reference Faces */
+                         int cham, flip; double d2; double pl[6], pat[8];
+                         int vtype;                     /* FL_VAR: SLD_FILLET_PARAMS P+0 (1 Linear, 2 Smooth); FL_FXF: SLD_FXF_FILLET_PARAMS +0 (0 Radius, 1 Width, 2 Hold line) */
+                         int *vrk; double *vrs, *vrr;   /* FL_VAR: per edge of erec (list B) vrk[i] radius points, flat: s (normalized edge parameter) / radius (formats/solid_fillet.md 12) */
+                         int n1, hold, curv, help; double ratio, hp[3];   /* FL_FXF (solid_fillet.md 13): frec = selection 1 (n1) then selection 2; erec = the hold lines;
+                                                           hold = +4, d2 = width +0x10, ratio +0x18, curv +0x21, help = op+0x11c, hp = op+0x120 */
+                         int sub, tent, parent; double dpl[12];   /* sub: Trim 1 plane / 2 surface / 3 sheet solid (SLD_TRIM_PARAMS +0), Draft 0 face / 1 plane / 2 edge / 3 extrude (SLD_DRAFTFACE_PARAMS +0);
+                         tent: Trim to surface = the surface's F.ents index, sheet = its body; parent: +0x41 Use parent surface; dpl (Draft): direction, plane origin, normal, x axis (+0x10 / +0x28 / +0x40 / +0x58) */
+                       } FilFeat;   /* cham: 0 fillet, else Chamfer type + 1 (radius = distance 1, d2 = distance 2 / the angle in degrees); flip: Switch All Reference Faces */
 typedef struct { ExtrudeParams p; int nch; Chain *ch; int *cdir; char name[64]; int single; int prim; double pv[16]; int level, color; FilFeat *fl; Chain path; } ExFeat;   /* prim >= 100: Solids > Simple in a frame (prim - 100 = 0 block .. 4 torus): pv = org[3], axis[3], ref[3], d[5] */
 FilFeat *filfeat_dup(const FilFeat *f);
 void filfeat_free(FilFeat *f);
@@ -959,6 +966,10 @@ int cui_chain_script(const char *st, const char *arg);
 /* the command (SolidsExtrudeApp, formats/extrude.md): session globals (sec. 2.4), the running command's P and state */
 void fl_start_pattern(int circ); extern double fl_pat[8]; void fl_set_pat(int i, double v);
 void fl_start_draft(void); void fl_draft_select_ref(void); int fl_draft_ref_set(void); void fl_start_trim(void); extern double fl_plane[6];   /* Trim by Plane (cui_fillet.c) */
+/* Trim to Surface/Sheet (sld_newTrimToSurfSheet) and Draft to Plane / Edge / Extrude (sld_newDraftFace(1..3)): formats/solid_trim_plane.md, solid_draft.md (cui_fillet.c) */
+void fl_start_trim_surf(void); void fl_start_draft_mode(int mode); extern int fl_sub;
+void fl_trim_select_surf(void); int fl_trim_surf_ent(void); extern int tr_parent; void fl_trim_set_surf(int ent);
+extern double dr_dpl[12]; void fl_draft_select_dir(void); int fl_draft_stage(void); void fl_draft_reverse(void);
 void ex_start_loft(void); void ex_start_sweep(void); void ex_btn_along_chain(void); extern Chain ex_path; extern int ex_path_phase;   /* Solids > Sweep (cui_extrude.c) */
 int ex_chain_plane(const Chain *c, double n[3], double *d);   /* the plane holding a chain's lines / arcs (cui_feat.c) */
 void ex_start_revolve(void); int ex_rev_axis_ok(void); void ex_btn_select_axis(void); void ex_reverse_axis(void);   /* Solids > Revolve (cui_extrude.c) */
@@ -978,9 +989,11 @@ void ex_err_text(const ExErr *e, char *out, size_t n);   /* the box's text in on
 /* ---- Solids > Modify > Constant Fillet (cui_fillet.c; formats/solid_fillet.md) */
 #define FL_MAXPICK 4096
 #define FL_ERR_REFUSE (-1001)                    /* ours: SOL-F1, Propagate along tangencies off is not built */
+#define FL_ERR_NOTPORTED (-1002)                 /* ours: a case not built on OpenCASCADE (Variable / Face to Face Fillet) or not ported (Trim / Draft): the reason in fl_np_txt */
+extern char fl_np_txt[300];
 typedef struct { double radius; int overflow, mitered, propagate; double d2; } FilSess;   /* d2: Chamfer's distance 2 / angle */   /* SLD_FILLET_PARAMS fields (P+0x08 / +0x10 / +0x14 / +0x15) */
 typedef struct { int body, idx, rec; double pt[3]; } FlPick;                   /* a pick: body, face / edge index (-1 body), its record, bbox centre */
-enum { FLV_NAME, FLV_LIST, FLV_RADIUS, FLV_D2, FLV_N };
+enum { FLV_NAME, FLV_LIST, FLV_RADIUS, FLV_D2, FLV_LIST2, FLV_LIST3, FLV_RATIO, FLV_N };   /* LIST2 / LIST3 / RATIO: Face to Face (Selection 2, Edges, Ratio) */
 extern FilSess fl_sess, fl_p; extern int fl_selbtn[3], fl_mode, fl_phase, fl_edit_idx, fl_prev, fl_prev_req, fl_tab, fl_adding, fl_sel_changed;
 extern char fl_name[64], fl_warn[300]; extern FlPick fl_pk[3][FL_MAXPICK]; extern int fl_npk[3]; extern unsigned char fl_lsel[3][FL_MAXPICK];
 void fl_units(void);
@@ -997,6 +1010,8 @@ int bl_optype(int ovf);                          /* the op type (opmanres 27601 
 #define FL_DRAFT 7                                /* Solids > Modify > Draft Faces (formats/solid_draft.md): FilFeat.frec[0] = the reference face, the rest the faces to draft, radius = the angle in degrees */
 #define FL_PATR 8                                 /* Solids > Create > Rectangular / Circular Pattern (formats/solid_pattern.md): the picks as a Boolean's (target, then the source bodies), overflow 0 boss / 1 cut; */
 #define FL_PATC 9                                 /* FilFeat.pat: rect = n1, d1, a1 (deg from +X), n2, d2, a2; circ = n, cx, cy, angle (deg), full circle */
+#define FL_VAR 20                                 /* Solids > Modify > Variable Fillet (sld_do_variable_fillet; formats/solid_fillet.md 12): SldFilletOp with P+0 = 1 / 2 and the radius points */
+#define FL_FXF 21                                 /* Solids > Modify > Face to Face Fillet (sld_do_face_face_fillet; formats/solid_fillet.md 13): SldFXFOp (type 0x1e) */
 #define FL_BL(c) ((c) == FL_BOOL || (c) == FL_PATR || (c) == FL_PATC)
 #define FL_IS_PAT(c) ((c) == FL_PATR || (c) == FL_PATC)
 #define FL_IS_CHAM(c) ((c) >= 1 && (c) <= 3)                    /* Solids > Modify > Chamfer (sldChamferOneDist / TwoDist / DistAngle: 0 / 1 / 2; formats/solid_chamfer.md) */
@@ -1028,6 +1043,31 @@ void fl_ov(float **pv, int *pn, int *pcap);
 void fl_dump(void);
 void fl_part_solid_msg(void);                      /* ours: a part solid picked (not ported) */
 int cui_fillet_script(const char *st, const char *arg);   /* the fillet / fl* MCAMUI_SCRIPT steps (cui_extrude_script calls it) */
+/* ---- Variable Fillet / Face to Face Fillet (cui_fillet.c + cui_varfil.c; formats/solid_fillet.md 12 / 13) */
+void fl_start_var(void);
+void fl_start_fxf(void);
+extern int vr_flow;                              /* FlowType: 0 Linear, 1 Smooth (P+0 = FlowType + 1, FUN_18013d120) */
+extern int vr_mode;                              /* the Vertices / Radius buttons' graphics pick: 0 none, 1 Midpoint, 5 Remove Vertex, 6 Single Vertex Radius, 7 the Face to Face help point (Dynamic / Position: NOT DECODED, refused) */
+extern int vr_hot_edge, vr_hot_k;                /* the marker being edited (Position / Cycle), -1 */
+typedef struct { int body, idx, k; double *s, *r; } VrItem;   /* a picked edge's radius points (SLD_FILLET_VRDATA: item+0x08 params, +0x30 radii) */
+extern VrItem vr_it[FL_MAXPICK]; extern int vr_nit;
+void vr_reset(void);
+void vr_sync(void);                              /* the items follow the picked edges (fl_pk[2]): a new edge gets [0, 1] / [R, R] (FUN_1801c6230) */
+void vr_btn(int which);                          /* 0 Midpoint, 1 Dynamic, 2 Position, 3 Remove Vertex, 4 Set all, 5 Cycle, 6 Single Vertex Radius (messages 0x325 .. 0x32a / 0x324) */
+void vr_click(float mx, float my);               /* a graphics click while vr_mode is on */
+int vr_escape(void);                             /* Esc while vr_mode is on: 1 = taken */
+void vr_ov(float **pv, int *pn, int *pcap);      /* the radius markers (store_point mask 0x40) */
+void vr_dump(void);
+int vr_script(const char *st, const char *arg);
+extern int fx_stage;                             /* Face to Face: the pick: 0 selection 1, 1 selection 2, 2 hold lines (Add edges), 3 Add to selection 1, 4 Add to selection 2 */
+extern int fx_help; extern double fx_hp[3];      /* op+0x11c / +0x120: the help point */
+extern double fx_width, fx_ratio; extern int fx_type, fx_hold, fx_curv;
+void fx_set_type(int t);
+void fx_set_hold(int h);
+void fx_add(int list, int all);                  /* Add Selection (0) / Reselect All (1) of list 0 Selection 1, 1 Selection 2, 2 Edges (0x325 .. 0x327) */
+void fx_help_pick(void);                         /* the Help point button (0x328): point_proc, sld 495 */
+void fx_help_point(const double p[3], int ok);   /* the point (ok 0: cancelled -> no help point) */
+Body *fl_pick_bodies(int *nt);                   /* the bodies the picks are made on (cui_fillet.c pick_bodies) */
 void ex_prompt_panel(void);
 void ex_chaining(void);
 void ex_start(void);
@@ -1092,6 +1132,9 @@ const char *sm_psolid_text(int i);
 const char *sm_pop_text(int i, int k);
 int sm_pop_editable(int i, int k);
 int prim_sldtype(int prim);                      /* the op type (opmanres 27601 + type) of a primitive feature: 15 block, 17 cylinder; prim >= 100: 15 / 17 / 18 / 16 / 19 */
+extern int srf_prim_ovr_axis; extern double srf_prim_ovr[9]; extern V3 srf_prim_edit_base;   /* its frame (A, ref, C) while the axis radio is the loaded one, its base point */
+extern int srf_prim_edit_idx;                    /* Edit Parameters of a Solids > Simple feature (cui_surf.c / cui_geo.c geo_prim_edit), -1 none */
+void geo_prim_edit(int fi);                       /* sld_modify_primitive -> modify_sld_*: the feature's panel in modify mode */
 extern int srf_prim_solid;                       /* the primitive panels' Solids radio: srf_prim_exec makes a solid feature */
 void geo_set_solid(int on);
 void sm_pop_icon(int i, int k, int sel, char *key, size_t n);
@@ -1180,7 +1223,8 @@ void fs_from_source(CamParams *p, const Tool *t);
 /* the Toolpaths manager right-click menu (OPMANRES.DLL menu 780, formats/opmanager_menu.md) */
 enum { CM_NA = 0, CM_OP, CM_EDIT, CM_DELETE, CM_UNDO, CM_EXPAND, CM_COLLAPSE, CM_TOOLLIST, CM_CUT, CM_COPY, CM_PASTE, CM_UNDELETE, CM_REVERSE, CM_RECALC, CM_SEP,
        CM_MILLPOP, CM_ALIAS, CM_HIDE, CM_CTRL, CM_NEEDOPS, CM_NEEDSEL, CM_DOCFILE, CM_RENUMTOOLS, CM_GRP_NEW, CM_GRP_RENAME, CM_GRP_DELETE, CM_GRP_DELEMPTY,
-       CM_LATHEPOP, CM_LFACE,
+       CM_LATHEPOP, CM_LFACE, CM_LFINISH, CM_LDRILL,
+       CM_LROUGH, CM_LCUTOFF, CM_LTHREAD,
        CM_OP_RENAME };   /* not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
 typedef struct { int depth; const char *text; int act; const char *arg; } CMItem;
 extern const CMItem cm_items[]; extern const int cm_nitems;
@@ -1803,9 +1847,50 @@ int cui_ecp_script(const char *st, const char *arg);
 /* the new Lathe Face command + its dialog (cui_lface.c; mclathe lathe_face 0x1801a3290, templates 3911 / 5361; formats/lathe.md 8) */
 enum { LFR_STATIC = 1, LFR_GROUP, LFR_LIST, LFR_NA, LFR_NA_CHECK, LFR_NA_RADIO, LFR_NA_COMBO, LFR_I32, LFR_I16, LFR_F64, LFR_FEED, LFR_FEEDU,
        LFR_FFEEDU, LFR_RPM, LFR_CSS, LFR_RPMR, LFR_CHECK, LFR_COMMENT, LFR_SRCRADIO, LFR_BTN, LFR_FINZ, LFR_ROUGH, LFR_FINISH, LFR_AWAY,
-       LFR_COMBO_DIR, LFR_COMBO_ROLL };
+       LFR_COMBO_DIR, LFR_COMBO_ROLL,
+       /* the Finish sheet (formats/finish_dialog_fields.tsv): signed reals, the finish direction / 3-item comp direction combos, a sub-dialog
+          button, a greyed long edit, the Plunge Cut Parameters dialog's controls (page 2) */
+       LFR_F64N, LFR_COMBO_FDIR, LFR_COMBO_DIR3, LFR_SUB, LFR_NA_I32, LFR_PLG_MODE, LFR_PLG_START, LFR_PLG_FCHK, LFR_PLG_BCHK, LFR_PLG_FANG,
+       LFR_PLG_BANG, LFR_PLG_OK, LFR_PLG_CANCEL,
+       /* the Drill sheet (formats/drill_dialog_fields.tsv): the Drill page 2453 (page 1: its edits, abs / inc radios, checks, the cycle combo,
+          the labels / pick buttons whose text is the post text of the cycle) and the custom parameters page 2471 (page 2: check + 10 edits) */
+       LFR_DRL_EDIT, LFR_DRL_RADIO, LFR_DRL_CHECK, LFR_DRL_COMBO, LFR_DRL_TEXT, LFR_DRL_PICK, LFR_DCU_CHECK, LFR_DCU_EDIT, LFR_DCU_TEXT,
+       /* the Rough sheet (formats/rough_dialog_fields.tsv): a static whose text the page sets (UpdateDialogText), a real edit with its MCReal
+          range by control id, the depth cuts radios, the cutting method / rough direction combos, the rough angle (degrees), the tool page's
+          plunge feed row (check, edit, unit radios) */
+       LFR_DSTATIC, LFR_RREAL, LFR_DEPTHRB, LFR_COMBO_METHOD, LFR_COMBO_RDIR, LFR_ANGLE, LFR_PFEEDCHK, LFR_PFEED, LFR_PFEEDU,
+       /* the Cutoff sheet (formats/cutoff_dialog_fields.tsv): the Cutoff Properties page 2462's edits, checks, radio groups, combos (comp
+          direction / roll) and its greyed buttons (point picks / sub-dialogs NOT DECODED or NOT PORTED) */
+       LFR_CUT_EDIT, LFR_CUT_CHECK, LFR_CUT_RADIO, LFR_CUT_COMBO, LFR_CUT_BTN,
+       /* the Thread sheet (formats/thread_dialog_fields.tsv): the Thread shape page 2457 (page 1) and the Thread cut page 2458 (page 2): real / int
+          edits, checks, radio groups, combos, buttons (a picture / sub-dialog / pick: greyed) and statics whose text the page sets */
+       LFR_THR_EDIT, LFR_THR_INT, LFR_THR_CHECK, LFR_THR_RADIO, LFR_THR_COMBO, LFR_THR_BTN, LFR_THR_TEXT };
 typedef struct { int page; unsigned id; int role; uint32_t off; int x, y, w, h; const char *text; } LfCtl;   /* page 0 tool (3911), 1 Face (5361) */
-extern const LfCtl LF_CTLS[];
+extern const LfCtl LF_CTLS[], LF_CTLS_FIN[], LF_CTLS_RGH[];   /* Face (3911 / 5361); Finish (2452 / 2454 / 2456 as page 2); Rough (2505 / 2455 / 2456) */
+void lrough_open(void);                           /* the Rough command: lathe_rough 0x1801a3d80 (checks, the lathe chaining type 1, then the sheet) */
+int lrough_can_start(char *why, size_t n);
+int lface_ctl_visible(const LfCtl *c);            /* 0 = the control is hidden (ShowWindow SW_HIDE / not WS_VISIBLE) */
+void lface_cancel_btn(void);                      /* the sheet's Cancel / close box (lface_cancel + lrough's "Error making toolpath.") */
+void lop_prompt(void);                            /* the lathe chaining's prompt by its state (RunLatheChainDlg; Rough) into chain_prompt */
+extern int lface_opcode, lface_sub;               /* the op the sheet makes (0x42 / 0x3d); 2 = the Plunge Cut Parameters dialog is up */
+const LfCtl *lface_ctls(void);                    /* the table of lface_opcode */
+const LfCtl *lface_ctls_of(int opcode);           /* the table of OPCODE (0x42 / 0x3d / 0x40) */
+void lcutoff_open(void);                          /* the Cutoff command: lathe_cutoff 0x1801a2a20 (checks, InitOperation, CLCutoffTp::lcutoff: the cut point pick, the sheet) */
+int lcutoff_can_start(char *why, size_t n);
+extern int lco_pick;                              /* 1 = the Cutoff command waits for its cut point (get_cutoff_boundary: point_proc_assoc, prompt 4712) */
+void lco_click(double x, double y, double z);     /* a click while lco_pick (the world point; the AutoCursor runs here) */
+void lco_escape(void);                            /* Esc while lco_pick: no point -> no op (lcutoff's *ok = 0) */
+void lthread_open(void);                          /* the Thread command: lathe_thread 0x1801a44d0 (checks, InitOperation, CLThreadTp::lthread: the sheet) */
+int lthread_can_start(char *why, size_t n);
+void ldrill_open(void);                           /* the Drill command: lathe_drill 0x1801a2b70 (checks, InitOperation, CLDrillTp::ldrill: the sheet) */
+int ldrill_can_start(char *why, size_t n);
+int lface_npages(void);                           /* the sheet's tabs (2, Drill 3) */
+void lface_tab_text(int pg, char *t, size_t n);   /* tab PG's text (the Drill sheet's follow the cycle: CLTpSheet::InitTabPages / OnSelchangeCycleCombo) */
+void lfinish_open(void);                          /* the Finish command: lathe_finish 0x1801a33e0 (checks, the lathe chaining, then the sheet) */
+int lfinish_can_start(char *why, size_t n);
+extern int lop_chaining;                          /* the lathe chaining runs (geo_chaining with this set): the opcode */
+void lop_chains_done(void);                       /* the Chaining dialog's OK while lop_chaining (from geo_chains_done) */
+void lop_chain_end(void);                         /* chain_it cancelled while lop_chaining (from geo_end) */
 extern int show_lface, lface_page;
 int lface_can_start(char *why, size_t n);
 void lface_open(void); void lface_cancel(void); int lface_ok(void); void lface_set_page(int pg); void lface_pick_tool(int row);

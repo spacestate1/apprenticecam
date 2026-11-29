@@ -50,4 +50,9 @@ int la_lathe_rpm_limits(const McamFile *f, int32_t machine_group_id, int32_t com
 int la_combo_spindle(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *spindle, char *err, size_t errn);
 /* the machine's feed limits lim[mode] = {min, max} (mode 0 per rev, 1 per minute, 2 none): ToolPrmBase::GetFeedMin / GetFeedMax */
 int la_machine_feed_limits(const McamFile *f, int32_t machine_group_id, int metric, double lim[3][2], char *err, size_t errn);
+/* TurningOpUsesBAxis 0x1801780f0 for an op of combination COMBO_ID: *b = 1 when it has a rotary axis 3 / 9. 1 = ok */
+int la_combo_b_axis(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *b, char *err, size_t errn);
+/* CCNCMachine::GetToolChgPos(op, out, 2, NULL) 0x180069b20 for an op of combination COMBO_ID: the tool change position in the op's
+   view before AddWCSOriginToPt3D (lathe view: x = Z, y = X). 1 = out set; 0 = err */
+int la_tool_chg_pos(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int metric, double out[3], char *err, size_t errn);
 #endif

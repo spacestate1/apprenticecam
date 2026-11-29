@@ -29,7 +29,7 @@ int lfn_build(const McamFile *f, int ltl, const LfnPlanes *active, const CamPara
    The fields are the record's: rpm |op +0x328| (mode 1 RPM when op +0x32d == 0, else 0 CSS), max op +0x548, feed |op +0x310| (mode
    2 when op +0x32e, else 0 per rev for a negative feed, 1 per minute), finish feed op +0x13a0 (mode: the page's radio index),
    finish rpm op +0x13ac (mode 1 when op +0x13b0 != 1). The page state CLToolPropBase / ToolPgPrm keeps: */
-enum { LFS_FEED = 1, LFS_FFEED = 2, LFS_RPM = 4, LFS_FRPM = 8, LFS_MAX = 16 };   /* the fields shown in italics (WM_SETFONT +0x2b780 / ToolPrmBase +0x48) */
+enum { LFS_FEED = 1, LFS_FFEED = 2, LFS_RPM = 4, LFS_FRPM = 8, LFS_MAX = 16, LFS_PFEED = 32 };   /* the fields shown in italics (WM_SETFONT +0x2b780 / ToolPrmBase +0x48) */
 typedef struct {
     long prm34;          /* ToolPgPrm +0x34 (MaxSpindleSpeed): the max UpdateToolFeedInfo checks the tool's rpm against */
     int ffeed_mode;      /* page +0x26e30: the finish feed radio index (0 per rev, 1 per minute, 2 micro-in) */
@@ -61,7 +61,34 @@ int lfn_ltl_of_slot(const McamFile *f, int32_t slot);
    range; 0 + ERR when there is no stock ("Use stock" greyed, SetRestCtrls) */
 int lfn_finish_z(const McamFile *f, const uint8_t *rec, double *z, double *lo, double *hi, char *err, size_t errn);
 
+/* ---- the shared base for any new lathe op (formats/lathe.md 12 / 13): OPCODE 0x42 Face, 0x3d Finish, 0x3c Rough */
+int lnop_supported(int opcode);
+/* Rough's plunge feed field (tool page 2505, CLToolPropBase::MapToDlg 0x180261ba0 / MapToOp 0x1802624a0 case 0x3c): its mode (0 per rev,
+   1 per minute, 2 micro-in) and the write of value V in MODE (op +0x1210 signed, op +0x32f). OP = the op struct (record + LFN_OP) */
+int lnop_pfeed_mode(const uint8_t *op);
+void lnop_pfeed_set(uint8_t *op, int mode, double v);
+/* the command's checks for OPCODE (lfn_can_start = 0x42) */
+int lnop_can_start(const McamFile *f, int opcode, const CamOp *const *camops, int ncamops, char *why, size_t whyn);
+/* InitOperation's source: *SRC = the stored op list_op_get_prev copies (config 17028 = y), 0 = the defaults file's op; 0 = refused */
+int lnop_source(const McamFile *f, int opcode, const CamOp *const *camops, int ncamops, int32_t *src, char *why, size_t whyn);
+/* InitLTool's default tool for a new op (FUN_1801c9700): the slot of the last op of the op's class, -1 none */
+int32_t lnop_prev_tool_slot(const McamFile *f, int opcode, const CamOp *const *camops, int ncamops);
+/* lfn_build_st for OPCODE from source SRC_ID (lnop_source) */
+int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const LfnPlanes *active, const CamParams *p, uint8_t **rec, int *tplane,
+                  LfnSpeedSt *st, int checks, char *err, size_t errn);
+
 /* calc_lathe_op_fs (Recalculate feeds/speeds of a lathe op): see lathe_newop.c. OP = the op struct (record + LFN_OP) */
 int lfn_recalc_fs(const McamFile *f, uint8_t *op, int opcode, char *err, size_t errn);
 
+/* Lathe Drill (formats/lathe.md 14): the planes the drill code takes (lathe_drill_gen's measured ones), 1 = yes; PolygonDefined for the Drill page:
+   1 / 0, -1 = refused (ERR) */
+int lnop_drill_planes_ok(const uint8_t *rec);
+int lnop_stock_defined(const McamFile *f, const uint8_t *rec, char *err, size_t errn);
+/* Lathe Cutoff (formats/lathe.md 15): CutoffPgPrm::ValidateFeedrate 0x1801b7760 / ValidateSpindleSpeed 0x1801b79b0 on the page's secondary feed
+   (FMODE 0 per rev, 1 per minute) and spindle speed (RMODE 0 CSS, 1 RPM) - ToolPrmBase::ValidateFeedrate / ValidateSpindleSpeed with MAX =
+   the CutoffPgPrm +0x34; *changed when one was clamped. 0 = refused (ERR) */
+int lnop_cutoff_validate(const McamFile *f, const uint8_t *rec, long max, double *feed, int fmode, int *rpm, int rmode, int *changed, char *err, size_t errn);
+/* CLCutoffProp::InitializeXTangent 0x18001cc40 for a new op with its cut point (world X, Y): 1 = done (*set: op +0x11c0 to write, *xt its
+   value), 0 = refused (ERR) */
+int lnop_cutoff_xtangent(const McamFile *f, const uint8_t *rec, double px, double py, int *set, double *xt, char *err, size_t errn);
 #endif

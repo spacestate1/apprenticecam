@@ -829,8 +829,13 @@ static void cplane_vec(const double v[3], double w[3]) {
    ee50: X / +Y / Z): X = the Cplane's X made perpendicular (FUN_1800150a0). The others (radios FUN_180027bc0 / 27c50 / 27ce0
    cylinder, FUN_180009e80.. sphere, FUN_18002c440.. torus, FUN_180030cb0.. cone - decomp/surfcreate/prim_axis.c): X axis (1,0,0) ref
    (0,1,0); Y axis (0,-1,0) ref (1,0,0); Z axis (0,0,1) ref (1,0,0), in the Cplane */
+/* Edit Parameters of a Solids > Simple feature (SldPrimitiveOp slot 27 FUN_1802878a0 -> sld_modify_primitive -> mccad modify_sld_*: the same panel
+   loop in modify mode, started from the op's values and its own frame - origin, axis, ref and C, FUN_18000abf0 writes them back): the feature
+   index, the frame kept until another axis radio is chosen (the panel's axis events FUN_180014ba0 set a new frame), the base point */
+int srf_prim_edit_idx = -1, srf_prim_ovr_axis = -1; double srf_prim_ovr[9]; V3 srf_prim_edit_base;
 void srf_prim_frame(int kind, int axis, double A[3], double X[3], double Y[3]) {
     double tol = mc_systol_units(mcam_is_metric(&F))->tol;
+    if (srf_prim_edit_idx >= 0 && axis == srf_prim_ovr_axis) { memcpy(A, srf_prim_ovr, 24); memcpy(X, srf_prim_ovr + 3, 24); memcpy(Y, srf_prim_ovr + 6, 24); return; }
     if (axis < 0 || axis > 2) axis = 2;
     if (kind == 0) { cplane_dir(axis, A); cplane_dir(axis == 0 ? 1 : 0, X); perp_x(A, X, tol); }
     else { static const double av[3][3] = { { 1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 } }, rv[3][3] = { { 0, 1, 0 }, { 1, 0, 0 }, { 1, 0, 0 } };
@@ -876,7 +881,9 @@ int cad_make_surfaces(McamFile *f, const OpFace *faces, int n, int level, int co
 int srf_prim_exec(int kind, V3 base, const double p[6], int axis, int level, int color, char *msg, size_t msgn) {
     double tol = mc_systol_units(mcam_is_metric(&F))->tol;
     double A[3], X[3], Yf[3]; srf_prim_frame(kind, axis, A, X, Yf);
-    int flip = (int)p[5]; double org[3] = { base.x, base.y, base.z }, d[6] = { 0 }, ref[3];
+    int flip = (int)p[5], negA = 0; double org[3] = { base.x, base.y, base.z }, d[6] = { 0 }, ref[3];
+    /* the Solids radio: ps_create_cylinder / cone / sphere / torus's own checks and message (mcgeomsldres 327 / 325 / 297 / 329, caption 201 "Error Processing Solid") */
+    const int sol = srf_prim_solid;
     if (kind == 0) {
         double L = p[0], W = p[1], H = p[2], rot = p[3]; int an = (int)p[4]; if (an < 1 || an > 9) an = 1;   /* the height signed
                                                              (FUN_18000efd0 state 1 makes it -|height| in the panel) */
@@ -900,28 +907,28 @@ int srf_prim_exec(int kind, V3 base, const double p[6], int axis, int level, int
         double H = kind == 1 ? p[1] : p[2];
         memcpy(ref, X, sizeof ref);
         if (flip == 2) { for (int k = 0; k < 3; k++) org[k] -= H * A[k]; H *= 2; }
-        if (H < 0) { H = -H; for (int k = 0; k < 3; k++) A[k] = -A[k]; }
+        if (H < 0) { H = -H; negA = 1; for (int k = 0; k < 3; k++) A[k] = -A[k]; }
         if (kind == 1) {
             double r = p[0], a0 = p[2], a1 = p[3];
-            if (r < tol || H < tol || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360) { snprintf(msg, msgn, "Enter the radius and height (angles 0 .. 360)"); return 0; }   /* ps_create_cylinder's checks */
+            if (r < tol || H < tol || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360) { snprintf(msg, msgn, "%s", sol ? "Invalid geometry, failed to create to cylinder primitive." : "Enter the radius and height (angles 0 .. 360)"); return 0; }   /* ps_create_cylinder's checks (sld 327) */
             d[0] = r; d[1] = H; d[2] = a0; d[3] = a1;
         } else {
             double r0 = p[0], r1 = p[1], a0 = p[3], a1 = p[4];
             if (r1 < 0 && r1 > -tol) r1 = 0;             /* the taper's top radius at the largest angle (FUN_1800340d0: atan2(r, h)) rounds to
                                                             about -1e-15; ours: 0 (OCCT refuses a negative radius) */
-            if (!((tol < r0 || tol < r1) && tol <= r0 && tol <= H) || r1 < 0 || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360) {   /* ps_create_cone */
-                snprintf(msg, msgn, "Enter the base radius and height (angles 0 .. 360)"); return 0; }
+            if (!((tol < r0 || tol < r1) && tol <= r0 && tol <= H) || (!sol && r1 < 0) || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360) {   /* ps_create_cone (sld 325) */
+                snprintf(msg, msgn, "%s", sol ? "Invalid geometry, failed to create to cone primitive." : "Enter the base radius and height (angles 0 .. 360)"); return 0; }
             d[0] = r0; d[1] = r1; d[2] = H; d[3] = a0; d[4] = a1;
         }
     } else if (kind == 2) {                              /* FUN_18000abf0 -> ps_create_sphere (radius >= tol) */
         memcpy(ref, X, sizeof ref);
         double r = p[0], a0 = p[1], a1 = p[2];
-        if (r < tol || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360) { snprintf(msg, msgn, "Enter the radius (angles 0 .. 360)"); return 0; }
+        if (sol ? r < tol : (r < tol || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360)) { snprintf(msg, msgn, "%s", sol ? "Invalid geometry, failed to create to sphere primitive." : "Enter the radius (angles 0 .. 360)"); return 0; }   /* ps_create_sphere: the radius only (sld 297) */
         d[0] = r; d[1] = a0; d[2] = a1;
     } else {                                             /* FUN_18002d8f0 -> ps_create_torus (tol <= minor <= major) */
         memcpy(ref, X, sizeof ref);
         double R = p[0], r = p[1], a0 = p[2], a1 = p[3];
-        if (R < tol || r < tol || r > R || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360) { snprintf(msg, msgn, "Enter the radius and the minor radius (minor <= radius, angles 0 .. 360)"); return 0; }
+        if (sol ? (R < tol || r < tol || r > R) : (R < tol || r < tol || r > R || a0 < 0 || a0 > 360 || a1 < 0 || a1 > 360)) { snprintf(msg, msgn, "%s", sol ? "Invalid geometry, failed to create to torus primitive." : "Enter the radius and the minor radius (minor <= radius, angles 0 .. 360)"); return 0; }   /* ps_create_torus: no angle check (sld 329) */
         d[0] = R; d[1] = r; d[2] = a0; d[3] = a1;
     }
     if (srf_prim_solid) {                                /* the Solids radio (sld_basic_primitive): a primitive feature in this frame, one undo step; no base point entity [ASSUMED] */
@@ -929,7 +936,20 @@ int srf_prim_exec(int kind, V3 base, const double p[6], int axis, int level, int
         ExFeat f; memset(&f, 0, sizeof f); f.prim = 100 + pk[kind]; f.level = level; f.color = cfg_solid_color;
         for (int k = 0; k < 3; k++) { f.pv[k] = org[k]; f.pv[3 + k] = A[k]; f.pv[6 + k] = ref[k]; }
         for (int k = 0; k < 5; k++) f.pv[9 + k] = d[k];
-        Body t; if (!prim_body(f.prim, f.pv, "", &t)) { snprintf(msg, msgn, "The solid cannot be made from these sizes"); return 0; }
+        f.pv[14] = negA ? -1 : 0;                         /* the axis negated for a negative height: C keeps the frame's (cui_sldsave.c build_prim_op) */
+        if (srf_prim_edit_idx >= 0 && srf_prim_edit_idx < nfeats && feats[srf_prim_edit_idx].prim == f.prim) {   /* Edit Parameters: the op replaced, one undo step */
+            int ix = srf_prim_edit_idx; ExFeat old = feats[ix];
+            if (srf_prim_ovr_axis == axis && old.pv[14] < 0 && !negA) f.pv[14] = -1;   /* the stored frame already holds the negated axis */
+            snprintf(f.name, sizeof f.name, "%s", old.name); f.level = old.level; f.color = old.color;
+            Body t2; if (!prim_body(f.prim, f.pv, "", &t2)) { static const char *const PM2[5] = { "The solid cannot be made from these sizes", "Invalid geometry, failed to create to cylinder primitive.", "Invalid geometry, failed to create to sphere primitive.", "Invalid geometry, failed to create to cone primitive.", "Invalid geometry, failed to create to torus primitive." }; snprintf(msg, msgn, "%s", PM2[kind]); return 0; }
+            body_free(&t2); feats[ix] = f;
+            FeatPack *k2 = malloc(sizeof *k2); if (k2) { k2->n = 1; k2->f = malloc(sizeof(ExFeat)); if (k2->f) k2->f[0] = old; else { free(k2); k2 = NULL; } }
+            if (k2) { URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k2; r.idx = 2; r.nd = ix; undo_push(r); }
+            doc_dirty = 1; solids_rebuild(); return 1;
+        }
+        Body t; if (!prim_body(f.prim, f.pv, "", &t)) {   /* ours: OpenCASCADE refused the shape - the type's ps_create_* message */
+            static const char *const PM[5] = { "The solid cannot be made from these sizes", "Invalid geometry, failed to create to cylinder primitive.", "Invalid geometry, failed to create to sphere primitive.", "Invalid geometry, failed to create to cone primitive.", "Invalid geometry, failed to create to torus primitive." };
+            snprintf(msg, msgn, "%s", PM[kind]); return 0; }
         body_free(&t); feat_push(&f);
         FeatPack *k = malloc(sizeof *k);
         if (k) { k->n = 1; k->f = malloc(sizeof(ExFeat)); if (k->f) k->f[0] = feat_dup(&feats[nfeats - 1]); else { free(k); k = NULL; } }

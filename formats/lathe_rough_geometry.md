@@ -97,14 +97,14 @@ NOT DECODED.
   `rotate_lctour` to the cut frame, `break_ctour_arcs_q` (arcs split at the quadrant points of that frame), rotate back.
 - **FindRemainingStock**: `delete_ctour_coincident_pts(comp part, tol)` and the same for the comp stock (coincident consecutive points removed).
   param_4 == 0: ONE area {1, n part, 1, n stock} (= part and stock whole; the area list of 5.1 then has one element). param_4 != 0: `FindOverlapAreas`
-  (0x1801ecff0 ... FindFirstOverlapArea / FindNextOverlapArea / RemoveAreasOfAir / RemoveAreasOfNoStock: NOT DECODED, outside the target).
+  (0x1801ecff0 ... FindFirstOverlapArea / FindNextOverlapArea / RemoveAreasOfAir / RemoveAreasOfNoStock: decoded 2026-11-28, lathe_rough_rest.md 12).
 
 ### 2.5 DefineStockCtour 0x1801ec090 (only when this[0x120] != 0 and stock n < 2; remaining-stock mode, NOT target, decoded fully)
 Part (raw, +0x30) rotated to the cut frame; range (xmax, xmin, ymax, ymin); first record (x1, y1) and last record (xn, yn) read in the cut frame; part rotated back.
 If |ymax - ymin| >= tol and |xmax - xmin| >= tol: stock = (x1, y1) 'L'; if |y1 - ymax| > tol: add (x1, ymax); add (xn, ymax); if |yn - ymax| > tol: add (xn, yn) (all 'L'); stock n must be >= 2 else n = 0; then rotated to the world.
 I.e. a one-sided "step" envelope at the part's top between its first and last x.
 
-### 2.6 Stock polygon -> stock ctour: OuterBdryCtour 0x1800381a0 -> `CAppBdry::OpOuterBdryCtour 0x180037a50` (partly decoded)
+### 2.6 Stock polygon -> stock ctour: OuterBdryCtour 0x1800381a0 -> `CAppBdry::OpOuterBdryCtour 0x180037a50` (partly decoded; 2026-11-28: decoded in full with corrections, lathe_rough_rest.md 13)
 - `InitVars 0x1800366c0` (op type 0x3c / 0x47 / 0xca / 0xce / 0xd2 / 0xd5: chains -> `build_lctour` again, so the part ctour is rebuilt; types 0x3d / 0x48 / 0xd3 use a given ctour). Needs the lathe stock: spindle `OpActiveSpindle`, polygon
   index `bdryIndex` = 0x1b (left spindle) or 0x1d (right); +1 when `YStatus(bdryIndex)` is -1 with the turret on top, or +1 with the turret at the bottom (the same mirror rule as lathe.md 7.2); no polygon -> fail.
   `odOp` from the op's direction (prm+0 for 0x3c family, +0x2628 field for 0x3d / 0xca) else from the tool; `rhOp` from the tool orientation (1, 4, 5, 8).
@@ -150,6 +150,8 @@ I.e. a one-sided "step" envelope at the part's top between its first and last x.
 13. `break_ctour_arcs_q` on P, and when kn > 0 on S and K; then (kn > 0) `trim_ctour_start(P rec 1, K, &kn)` and `trim_ctour_end(P rec n, K, &kn)` (clip K to the part's end points; NOT DECODED beyond the names).
 14. cc in control and op+0x56c: `OptimizeCompInControl(P, ...)` (NOT DECODED).
 Result: P, S, K in the **cut frame**; P compensated + trimmed; S = stock shifted by r; K = stock offset by lthcc1 / lthcc0 (the stock the cuts intersect, 8); F in the world frame.
+2026-11-27: re-read in full for compensation in the computer and ported (viewer/lathe_rough.c + viewer/lathe_toolcomp.c): formats/lathe_toolcomp.md 16.4;
+checked on lathe.mcam_8 ops 1 / 2 and millturn.mcam_8 op 2 (formats/lathe_oracle.md).
 
 ## 4. FindCtourSections 0x1801f21e0 (decoded; P in the cut frame, arcs already broken at quadrants)
 Section 1 starts with min = max = rec 1.y; map[1] = 1; sec = 1; dirCur = 0. For i = 2 .. n:

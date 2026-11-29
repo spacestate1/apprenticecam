@@ -385,8 +385,7 @@ good op).
 - `FUN_1801264b0`'s exact radius-change rule (compare with `tol`).
 - Preview drawing of the fillet body (assumed as Extrude's).
 - App+0x132 (edit-mode "rebuild anyway" flag) - who sets it.
-- Variable-radius item contents (k x 8 bytes at item+0x08 / +0x30): only that `FUN_180281450` passes them to
-  `sld_var_fillet` (Variable Fillet, S17).
+- (decoded 2026-11-28, sec. 12.5: the variable-radius items are the normalized edge parameters (item+0x08) and the radii (item+0x30))
 - Base op bytes op+0xb / +0xc / +0x10 / +0x40 / +0x41 (also open in solid_history.md); McEptr x28 = 1 in 35 records.
 - What `FUN_18004f490(3, fault)` shows for fix_blends faults outside the BLCC* range.
 
@@ -434,7 +433,7 @@ always shown; the selection highlight colour; the preview's failure text shown i
 Refused: Propagate along tangencies off (SOL-F1: message, not built; the panel stays). **Not ported: a fillet on a solid read from the
 part** (a message says so): its faces / edges have no McEptr names after the load (solid_history.md 3.3), so lists A / B, the 0x2e refs
 and the consumed list could not be written as decoded - it needs the part's history replayed with names first (question to the user).
-Variable-radius ops (P+0 != 0) are read / written byte for byte but not built here.
+Variable-radius ops (P+0 != 0): the Variable Fillet command, sec. 12 (2026-11-28).
 
 Tests: tools/tests/sld_ops_test.sh - **858 / 858 corpus fillet ops re-serialise byte for byte** (and every ops block holding them);
 tools/tests/solid_scenes.txt fl_* / sv_fillet_* scenes (edge / face / body picks, Shift tangent chain on and off, mitered, overflow,
@@ -444,3 +443,239 @@ project round trip, a fillet on a cut body, the base Extrude edited under a fill
 (`*.sldhist`, tools/sld_hist.py) and tools/sld_fillet.py on them follow every corpus rule of 6.3 (lists A / B / consumed ids = earlier
 records, 0x2e ref1 = the replaced edge's record and consumed, 0x17 refs = own 0x2e faces or earlier records, whole-body <=> empty lists,
 type 0 <=> n_vr 0, P padding 0, +0x40 / +0x41 = 0 / 12).
+
+## 12. Solids > Modify > Variable Fillet (decoded and ported 2026-11-28, S17)
+
+Sources (work files, not in the repo, `~/mastercam-re/work/occt/fillet2/`): `v1.c` (DecompAt: sld_do_variable_fillet, SolidVariableFilletWithUI,
+the app's vtable slots, the manager's slots, the dialog, the validator, FUN_180281880), `vapp.c` (DumpRange 0x1801c1600..0x1801c7900: the whole
+SolidsVariableFilletApp), `vdlg.c` (0x18013cc00..0x18013d900, the dialog), `vval.c` (0x180214200..0x180214e00, the validator), `misc.c`
+(FUN_180280da0, FUN_18003a820), `mem.txt` (MemDump 0x1803b9700 / 0x1803bac30), `dis.txt` (0x1801c6230..0x1801c6360), `dis2.txt` (the CRT
+initializers 0x180004da0 / 0x180004e80), `SolidsVariableFilletManagerViewModel.cs` (ilspycmd on mcgeomsld.interop.dll), `lawtest.cpp` (the OCCT law
+check of 12.7); the BAML `solids/fillet/solidsvariablefilletmanagerview.baml` and `MCGeomSld.UI.Solids.Fillet.SolidsVariableFilletManagerViewToolTips.resx`
+(tools/baml_panel.py, baml_dump.py on `~/mastercam-re/dotnet/mcgeomsld.ui`); `~/mastercam-re/work/occt/plan/sld_light.c` (sld_var_fillet,
+ps_var_rad_fillet, FUN_18003a820); the help page `mcsolids/Solids_functions/Variable_Radius_Fillet.htm` (the command's purpose only). "sld N" =
+mcgeomsldres string N (decomp/extrude/sldres_str.tsv).
+
+### 12.1 Classes, entry, session
+| object | where | role |
+|---|---|---|
+| `sld_do_variable_fillet` 0x1800e36f0 | FT; ribbon Solids > Modify > Constant Fillet split button, 53597 "Variable Fillet" (viewer/ui/layout.txt) | `sld_solids_ok(1)`, app ctor `FUN_1801c1720(app, 0)`, run `FUN_180165170`, dtor `FUN_1801c1a90`; 3 without a panel when sld_solids_ok fails |
+| `SolidsVariableFilletApp` | vtable 0x1802f9a38: [3] start `FUN_1801c2c50`, [4] loop `FUN_1801c27e0`, [5] end `FUN_1801c26b0`, [6] panel -> P `FUN_1801c36b0` (dialog `FUN_18013d120`), [7] P -> panel `FUN_1801c7480` (`FUN_18013d560`), [8] `FUN_1801c3260` (sld_dirty of the picked edges' bodies) | the command |
+| `SolidsVariableFilletManager` | vtable 0x1802e29d0 | the model the WPF view binds (12.2) |
+| `SolidsVariableFilletManagerValidator` | `FUN_180214a20` | 12.2 |
+| `SolidVariableFilletWithUI` 0x1800e1a30 | the edit entry (SldFilletOp slot 27 `FUN_180280ab0` when P+0 != 0) | the app with the op: P `FUN_1801c74b0`, edges `FUN_1801c74a0`, items `FUN_1801c77e0`, name; after OK P / edges / items back (`FUN_1801c3710` / `FUN_1801c36d0` / `FUN_1801c3730`), n_vr = the item count |
+| `SldFilletOp` | the constant fillet's op (type 9, 6.1) | P+0 = 1 / 2 and the radius items |
+
+P = SLD_FILLET_PARAMS (sec. 0) at app+0x228. The dialog writes **P+0 = FlowType + 1** (`FUN_18013d120`: `*P = model.FlowType() + 1`; `FUN_18013d560`:
+`FlowType = *P - 1`): Linear = 1, Smooth = 2; P+8 the **Default** radius; P+0x10 Overflow; P+0x15 Propagate along tangencies; **P+0x14 (Mitered) is never
+written** (the session block's value). The session block DAT_1803e96c8 (0x18 bytes) is a copy of the constant fillet's static block DAT_1803b9708 (CRT
+initializer `FUN_180004e80`, dis2.txt 0x180004ec0..0x180004ed6: type 0, radius 0.1, overflow 0, mitered 0, propagate 1). The ctor: `if (P+0 == 0) P+0 = 1`,
+`RegisterVariable(&DAT_1803e96d0, 5.0, 0.1)` (metric 5.0, inch 0.1), P copied from the session block, name sld 821 (0x335) "Variable Radius Fillet",
+FT name "sld_do_variable_fillet", `set_clr_sel_bits` / `ps_reset_all_hilights`. End `FUN_1801c26b0`: accepted -> P (0x18 bytes) to the session
+block; `ClosePrompt`, `delete_all_by_mask(0x40)` (the markers), the Preview flag stored, `post_FT_command` for OK-New. So the defaults are:
+**Linear, Default radius 5.0 mm / 0.1 in, Overflow Default, Propagate on**.
+
+### 12.2 The panel (`SolidsVariableFilletManagerView`, title sld 821)
+FunctionPanel OK / Cancel / Help / OK-New (!ModifyParams) / OK-Regen (ModifyParams); HasError = NameTextBox, SolidEntitiesListBox, RadiusEvaluatorBox.
+
+| control (BAML) | binding | VM -> manager offset | notes |
+|---|---|---|---|
+| Operation: "_Name:" NameTextBox | Name | 72 / 80 | sld 2001 when blank |
+| "_Propagate along tangencies" | PropagateAlongTangencies | 120 / 128 | tooltip: "For variable radius fillets, you cannot vary the radius on edges that are selected automatically with this option; you must select them manually by pressing and holding the Shift key." |
+| "Flow:" "_Linear" / "_Smooth" (group grpFlow) | FlowType (EqualityToBoolean), SetFlowTypeCommand with CommandParameter FlowTypeLinear = 0 / FlowTypeSmooth = 1 | 104 / 112 | tooltips: Linear "Results in a linear end condition at non-tangent edges."; Smooth "Results in a smooth end condition at non-tangent edges by forcing the ends to be parallel with the original edge." |
+| "_Overflow:" Default / Maintain blend / Maintain edges | Overflow | 136 / 144 | as the constant fillet's |
+| Selection: SolidEntitiesListBox | SolidEntityReferences | 152 | Remove (0x323 per selected entity) / Add (0x322, 0) / Reselect all (0x322, 1) as the constant fillet's; sld 2027 when empty |
+| Vertices: Midpoint / Dynamic / Position / Remove Vertex (icon buttons) | Midpoint 256, Dynamic 264, Position 272, RemoveVertex 280 | manager slots 32..35 post 0x8028 with 0x325 / 0x326 / 0x327 / 0x329 | 12.4 |
+| Radius: "_Default:" RadiusEvaluatorBox | Radius (TwoWay, PropertyChanged) | 88 / 96 | sld 2028 "Default radius must be greater than 0" (`FUN_180214d50`: < tol) |
+| "Set _all", "_Cycle", Single Vertex Radius (icon) | SetAll 288, Cycle 296, Radius 304 | 0x32a / 0x324 / 0x328 | 12.4 |
+| Advanced: "_Automatically preview results" / "_Preview" | Preview 56 / 64, PreviewCommand 168 | | as the constant fillet's |
+
+The dialog's observer (`FUN_18013d320`) rebuilds (dialog +0x390) on Preview, Overflow, FlowType, PropagateAlongTangencies only - **not on Radius**
+(the Default radius only feeds new points). Validator `FUN_180214a20`: sld 2001 (0x7d1), 2027 (0x7eb) "Variable radius fillet requires at least one
+solid edge", 2028 (0x7ec). The message dispatch `FUN_1801c4700`: 0x321 undo the preview, 0x322 `FUN_1801c5490` (Add / Reselect: the kept edges keep
+their items), 0x323 `FUN_1801c42d0` (Remove: the edge's item and markers go), 0x324 Cycle `FUN_1801c3cc0`, 0x325 Midpoint `FUN_1801c4810`, 0x326
+Dynamic `FUN_1801c4680`, 0x327 Position `FUN_1801c4890`, 0x328 Single Vertex Radius `FUN_1801c4dc0`, 0x329 Remove Vertex `FUN_1801c52e0`, 0x32a Set
+all `FUN_1801c6160`. Each sets the "changed" flag and asks for a preview (+0x390).
+
+### 12.3 Selection and the radius items
+`FUN_1801c6230` (new op): the Solid Selection dialog `FUN_1801332b0(dlg, 0, 0, 1, &DAT_1803e96b0, &DAT_1803e96b1, &DAT_1803bac34, 1, mainframe)`
+(dis.txt 0x1801c628f..0x1801c62be; the constant fillet passes 1, 1, 1), prompt sld 438 (0x1b6, dis.txt 0x1801c632b) "Select entities to fillet",
+`sld_array_pick(NULL, NULL, edges app+0x240, ...)`: **edges only** (Shift = the tangent chain as for the constant fillet). Esc or no edge: the
+command ends. Then one **item** (SLD_FILLET_VRDATA, 0x78 bytes: CArray<double> params at +0x00 (data +0x08, n +0x10), CArray<double> radii at
++0x28 (data +0x30, n +0x38), CArray of marker eptrs at +0x50) per edge: params **[0, 1]**, radii **[P+8, P+8]** (`FUN_180076c90` with 0, 1.0 and
+app+0x230). Ring edges (`ps_is_ring_edge`) get a vertex (`ps_insert_point_on_ring_edge`). Every edge's two vertices (`ps_get_edge_vertices`) are
+kept per item (app+0x2b0). Markers (`FUN_1801c2d30`): a temporary point (store_point, mask 0x40, the main colour / level) per interior entry, and one
+per **distinct vertex** for the end entries (an end entry points at its vertex's marker; edges sharing a vertex share the marker).
+
+### 12.4 The Vertices / Radius commands (the panel suspended, graphics picks, Esc ends)
+- **Edge position** (`FUN_1801c6aa0`): a screen point (`FUN_1801c6870`), the view ray, `PK_BODY_pick_topols` on the picked edges' bodies with
+  max distance `(10 / get_x_scr_scl()) / units-per-metre` (10 pixels); the hit must be one of the picked edges (else MessageBeep and again);
+  `PK_TOPOL_range_vector` gives its parameter (a circle's parameter wrapped into the edge interval).
+- **Midpoint / Dynamic** (`FUN_1801c2070(app, 1 / 0)`, a loop until Esc): prompt sld 467 "Select the target edge. Press Escape to exit.", the
+  edge position; Dynamic: `FUN_180042bb0(edge, 1, t, &t)` slides a marker along the edge; s = (t - t0) / (t1 - t0); Midpoint: the first entry
+  above s (from entry 1) and s = the middle of it and the entry before. A temporary point at s, then `get_b_real_pos(sld 693 "Enter the radius",
+  tol, 1e38, point, &P+8, &ok)` - **the answer becomes the Default radius** - and the entry goes in at its sorted place (params, radii, markers).
+- **Position** (`FUN_1801c4890`): a marker (`FUN_1801c71b0(app, 0, ...)`: `select_ent` mask 0x40, prompt sld 468 "Select a radius marker. Press
+  Escape to exit.", **interior markers only**), the slide `FUN_180042bb0` from its place, the new s, then the interior entries sorted again (radii and
+  markers moved with them).
+- **Remove Vertex** (`FUN_1801c52e0`): an interior marker; its entry (param, radius, marker) is removed.
+- **Single Vertex Radius** (`FUN_1801c4dc0`): any marker (`FUN_1801c71b0(app, 1, ...)`), its radius drawn beside it ("%9.*f"), prompt sld 855
+  "Enter the new radius.  Press Enter to exit.", `get_b_real_pos(sld 693, min, 1e38, ...)` with **min = -tol at the edge's ends, tol inside**; an end's
+  radius goes to every item whose edge starts / ends at that vertex (`FUN_1801c78c0`).
+- **Set all** (`FUN_1801c6160`): every radius of every item = the Default radius.
+- **Cycle** (`FUN_1801c3cc0`): every marker in item / entry order, a vertex marker once: highlighted, prompt sld 852 "Enter the new radius.  Press
+  Enter to move to the next radius marker.", `get_b_real_pos` (its title's string id is dropped by the decompiler: **NOT DECODED**, [inferred] sld
+  693) with the marker's radius, min as Single Vertex Radius; a change > tol is stored (an end: `FUN_1801c78c0`); Cancel ends the cycle.
+
+### 12.5 The record and the replay
+The op is the constant fillet's SldFilletOp (type 9, 6.1) with **P+0 = 1 (Linear) / 2 (Smooth)** and **n_vr = the number of list-B edges**, one item
+per edge in list-B order (`FUN_180281880` copies the app's arrays): i32 k, k doubles = the params (normalized on the edge interval, item+0x08), k
+doubles = the radii (part units, item+0x30). List A is empty, the whole-body byte 0. The in-memory op+0x118 / +0x120 (per list-B edge: the record and
+bbox centre of its first fin's face, `FUN_180280da0`) is **not written**; with it a replay (DAT_1803da901 set, no xform active) flips an edge's
+params (s -> 1 - s) when its first fin's face changed (the edge reversed). Replay `FUN_180281450` (P+0 != 0): list B -> tags (sld 291 when one does
+not resolve), ring edges get their vertex again, `sld_var_fillet(edges, k[], params[], radii[], P, NULL, op, op version, false)`.
+
+Corpus (tools/sld_fillet.py, `~/mastercam-re/work/occt/fillet/corpus_fillet_ops.txt`): **18 ops, all P+0 = 1 (Linear)**, op version 8: "CUT PATTERN
+BOX" (2017 / X9), 8 edges, items [0, 0.5, 1] / [0.8, 1.5, 0.8] (2) and [0, 1] / [0.8, 0.8] (6) with P+8 = 0.4 (the Default radius is not the items'
+radius); the airfoil parts (DRILL ENTITY POINTS, DRILL TIP CONTROL PROJECTED POINT, Z AXIS LIMITS, AIRFOIL FLOW 5 AXIS; 2017 and X9) ops 6 / 7:
+[0, 1] / [0.015, 0.01137] and [0, 1] / [0.011, 0.011]. **All 18 re-serialise byte for byte** (viewer/sld_ops.c; tools/tests/sld_ops_test census
+"variable fillet ops 18, byte-identical 18" on the 10 parts, their ops blocks too).
+
+### 12.6 What reaches Parasolid (`sld_var_fillet` 0x1800e2ef0 -> `ps_var_rad_fillet` 0x180057ed0 -> `FUN_18003a820`)
+Per body (the psBodyEdgeStruct list as the constant fillet's sec. 3; a new op on the body's ops file, list B = the edges, `FUN_180281880`),
+`ps_var_rad_fillet(op, body, P+0 == 1, P+0x10, P+0x15, n, edges, k, params, radii, version)`. `FUN_18003a820` sets the KI blend options
+**0x3e84 = the tolerance 1e-5** (an option real: FUN_18004cfa0(0x2712), FUN_18003e000), **0x3e83 when Propagate**, **0x3e85 when P+0 == 1 (Linear)**,
+Overflow 1 -> 0x3e8d, 2 -> 0x3e8c + 0x3e8e + 0x3e8a + 0x3e8b, 0 -> 0x3e86; then per edge the points `ps_get_edge_point(t0 + s (t1 - t0))` and the
+radius triples (r, r, 0), all in metres (/ 1000 or / 39.37007874015748), and **`BLECVR`** (the KI "blend edge create variable radius") with them;
+an error -> `FUN_18004f490(0, err, sld 565 "Failure generating variable radius blend.")`. The blended edges then go through `FUN_180036580` (the
+constant fillet's PK_BODY_fix_blends + names, 5.2 / 5.3) and `FUN_18004b9b0`. **No smooth-edge drop** (that is FUN_180036310, the constant path
+only). The KI token names (0x3e83..0x3e8e) and BLECVR's own law between the points are **NOT DECODED** (no KI headers): what Linear / Smooth do to the
+law is known only from the tooltips (12.2).
+
+### 12.7 Port (cui_fillet.c FL_VAR + cui_varfil.c, occt_solid.cpp ocs_var_fillet, sld_ops.c, cui_sldsave.c)
+| piece | where |
+|---|---|
+| the command (pick edges only, panel, Flow, Overflow, Propagate, Default radius, the items, the seven buttons, preview, OK / OK-New / OK-Regen / Cancel, edit, session, sld 2001 / 2027 / 2028) | cui_fillet.c (`fl_cham == FL_VAR`), cui_varfil.c (`vr_*`) |
+| the kernel: one MakeFillet with every edge, `SetRadius(UandR, contour, 1)` per contour, U = the point's arc length along the contour / its length | occt_solid.cpp `ocs_var_fillet`, `var_laws` |
+| the record: P+0 = FlowType + 1, list B, the items (FUN_180281880), names as the constant fillet's | cui_sldsave.c `build_op` |
+| project lines `XVAR` / `XVRI` (ours) | cui_feat.c |
+| the panel (Flow radios, Vertices buttons, Set all / Cycle / Single Vertex Radius), the ribbon (FT sld_do_variable_fillet), the buttons' graphics picks | viewer-qt/src/filpanel.cpp, mainwindow.cpp |
+
+Ours (marked in the code; questions V-1..V-5 in formats/TODO.md "Day run 2026-11-28: Solids"): the law between the points - OCCT interpolates UandR
+(Law_Interpol): **Smooth = OCCT's interpolation through the points, Linear = the straight lines between them sampled 16 times per segment** (with two
+points both are exactly linear; on a 100 mm box edge the law 2-4-2 gives a volume within 0.11 mm^3 of the closed form of the piecewise-linear law,
+`lawtest.cpp`; `SetLaw` cannot be used before the spine is built); **Dynamic and Position are refused "NOT DECODED"** (greyed in the panel: their marker slide FUN_180042bb0 is not decoded); the marker pick
+aperture (10 px) and drawing (a small cross); a radius 0 at an edge end (Mastercam allows >= 0 there) is refused "NOT PORTED" (OCCT needs r > 0); a
+variable fillet whose OCCT contour runs over an edge without points (Propagate along tangencies onto an unpicked tangent edge) is refused "NOT PORTED";
+an OCCT failure shows SOL-F4's box (sld 538 + 665); a value below `get_b_real_pos`'s minimum is not taken (the dialog's own range rule is NOT
+DECODED); ring edges get no extra vertex (an OCCT closed edge has one); an edit's OK always rebuilds (the items' change test is NOT DECODED); the
+edge-reversal flip of FUN_180280da0 is not needed (the edges keep their orientation in a session). Propagate along tangencies off: refused as SOL-F1.
+The edit's picks resolve on the body before the op, made once per edit (cui_fillet.c pick_bodies: the markers keep pointers into it).
+
+Tests: tools/tests/solid_scenes.txt **vf_*** (create + Set all + Midpoint + save + reopen, the linear law 2 -> 4 by Single Vertex Radius at the end
+marker, Smooth (Dynamic refused NOT DECODED), Position refused and Remove Vertex, the shared vertex (Single Vertex Radius at the vertex of two edges, then Cycle), Cancel of the
+radius dialog, the validator, the SOL-F1 refusal, the 538 + 665 failure, edit + undo / redo, the session, the project round trip, the ribbon). The
+saved part's op through tools/sld_hist.py / sld_fillet.py follows 6.3's rules (list B id = an earlier record, 0x2e ref1 = it and consumed, n_vr = 1,
+P+0 = 1, padding 0).
+
+## 13. Solids > Modify > Face to Face Fillet (decoded; ported for the radius case 2026-11-28, S17)
+
+Sources: `~/mastercam-re/work/occt/fillet2/x1.c` (sld_do_face_face_fillet, SolidFaceFaceFilletWithUI, sld_new_face_face_fillet, the app's / manager's /
+validator's slots, the SldFXFOp class 0x1802822b0..0x180282c70), `xapp.c` (0x1801be000..0x1801c1600), `xdlg.c` (0x1801a7800..0x1801a8800), `xval.c`
+(0x180211c00..0x180212b00), `mem.txt`, `dis2.txt`, `SolidsFaceFaceFilletManagerViewModel.cs`; the BAML `solids/fillet/solidsfacefacefilletmanagerview.baml`
++ its ToolTips resx; `~/mastercam-re/work/occt/plan/sld_light.c` (sld_face_face_fillet 0x1800e1e60, ps_face_face_fillet 0x180044fc0, FUN_180035800);
+pskernel.dll's strings (`PK_FACE_make_blend`'s argument names); the help page `Face-Face_Fillet.htm` ("If there are multiple faces in a set, the faces
+must share an edge with each other or only the first selected face will be filleted.").
+
+### 13.1 Classes, parameters, session
+`sld_do_face_face_fillet` 0x1800e35f0 (ribbon 53596 "Face to Face Fillet"): app ctor `FUN_1801be0e0`; `SolidsFaceFaceFilletApp` vtable 0x1802f92b8
+([3] start `FUN_1801be920`, [4] loop `FUN_1801be5f0`, [5] end `FUN_1801be4c0`, [6] panel -> P `FUN_1801becf0` (dialog `FUN_1801a79d0`), [7] P ->
+panel `FUN_1801bfd40` (`FUN_1801a84f0`), [8] `FUN_1801be990`); `SolidsFaceFaceFilletManager` vtable 0x1802f3c10; validator `FUN_1802124b0`;
+`SolidFaceFaceFilletWithUI` 0x1800e18c0 (edit, from SldFXFOp slot 27 `FUN_180282450`); `SldFXFOp` (ctor `FUN_1802822b0`, 0x138 bytes, vtable
+0x18030b758, type **0x1e**, opmanres 27657 "Face-Face Fillet", solid_history.md 1).
+
+SLD_FXF_FILLET_PARAMS (0x28 bytes; app+0x228, op+0xf0; the dialog's `FUN_1801a79d0` / `FUN_1801a84f0` with the manager's getters / setters):
+| P+ | type | field | manager getter (VM offsets) |
+|---|---|---|---|
+| 0x00 | int | **OperationType**: 0 Radius, 1 Width, 2 Hold line (BAML OperationTypeRadius / Width / HoldLine = 0 / 1 / 2) | 0x58 (88 / 96) |
+| 0x04 | int | **HoldLineType**: 0 Single side, 1 Double sided (HoldLineTypeSingleSide / DoubleSide) | 0x98 (152 / 160) |
+| 0x08 | double | Radius | 0x68 (104 / 112) |
+| 0x10 | double | Width | 0x78 (120 / 128) |
+| 0x18 | double | Ratio | 0x88 (136 / 144) |
+| 0x20 | byte | Propagate along tangencies | 0xa8 (168 / 176) |
+| 0x21 | byte | Continuous curvature | 0xb8 (184 / 192) |
+| 0x22..0x27 | | padding (0 in the static block and in every corpus op) | |
+
+Defaults: the static block DAT_1803b9740 (mem.txt: type 0, hold 0, radius 0.1, width 0.1, ratio 1.0, propagate 0, curvature 0) is copied to the session
+block DAT_1803e9688 by the CRT initializer `FUN_180004da0` (dis2.txt 0x180004de0..0x180004e04) and into every new SldFXFOp; the ctor registers only the
+radius (`RegisterVariable(&DAT_1803e9690, 5.0, 0.1)`), name sld 723 (0x2d3) "Face to Face Fillet", FT name "sld_do_face_face_fillet", no help point
+(app+0x2c8 = 0). End `FUN_1801be4c0`: accepted -> P (0x28 bytes) to the session block. So: **Radius, radius 5.0 mm / 0.1 in, width 0.1, ratio 1.0,
+Propagate off, Continuous curvature off, Single side**.
+
+### 13.2 The record (SldFXFOp; read `FUN_180282720`, write `FUN_180282b70`, size `FUN_180282390` = McSldEntOp + 0x45)
+McSldEntOp (6.1: whole-body byte, list A, list B, ...) then **P 0x28 bytes, i32 op+0x118, u8 op+0x11c, 3 doubles op+0x120**. List A = the selection-1
+faces then the selection-2 faces (`FUN_180282ac0`), **op+0x118 = the count of selection-1 faces** (replay `FUN_180282810` splits list A there and fails
+sld 291 when it is >= the resolved count or an id does not resolve); list B = the hold-line edges (given only when P+0 == 2, `sld_face_face_fillet`);
+op+0x11c / +0x120 = the help point flag and point (`FUN_180282b60` / `FUN_180282b40`). xform `FUN_180282c70` scales P+8 / P+0x10 and moves the point;
+`FUN_1802823b0` compares P+8 / +0x10 / +0x18 within tol and P+0x20. Names (`FUN_180035800`): a blend face = **kind 0x53**, ref1 = the record of its
+selection-1 wall face, ref2 = its selection-2 wall face (PK's topols pair); edges without a record 0x8000017 with their two faces (as 5.3); the split
+pieces by `FUN_18004b9b0` (0x33 / 0x2d); the consumed list as `FUN_18004a4b0`.
+Corpus (a scan of <cad-files>, ~/mastercam-re/files, the netx set): **21 ops** in 7 parts (Benchmark 3_0 for 2017; HORIZONTAL / RASTER of the
+2017 / 2018 / X9 Handbook Volume 2), all the same model's ops 17-19: "Face-Face Fillet", op version 10, type 0 (Radius) radius 0.05, width 0.1,
+ratio 1.0, propagate 0, **continuous curvature 1**, n1 1, list A 2 faces, no list B, no help point; records 0x53 (ref1 = list A's first, ref2 = its
+second) + three 0x17; consumed 4. **All 21 re-serialise byte for byte** (sld_ops.c SLD_CLS_FXF; sld_ops_test census "face-face fillet ops 21,
+byte-identical 21", the 6 of solid version 0x1f too; tools/sld_hist.py reads them, rd_fxf).
+
+### 13.3 The panel (`SolidsFaceFaceFilletManagerView`, title sld 723)
+Basic tab: Operation: "_Name:", "Type:" _Radius / _Width / H_old line (SetOperationTypeCommand); "Selection _1" (Selection1ListBox, Add Selection /
+Reselect All), "Selection _2" (Selection2ListBox, its own Add / Reselect All); "Radi_us" (RadiusEvaluatorBox; **IsContentEnabled = Type Radius**);
+"Width" (Wid_th, R_atio (StepValue 0.1); IsContentEnabled = Type Width); "Hold Line": "_Edges:" EdgesListBox + Add / Reselect All, "Contain:"
+_Single side / _Double sided (all **enabled for Hold line only**), "_Propagate along tangencies", "_Continuous curvature", "_Help point" button.
+Advanced: Preview. HasError = Name, Selection1, Selection2, Radius, Width, Ratio, Edges. Validator `FUN_1802124b0`: sld 2001; 2021 / 2022
+"Face-to-face fillet requires at least one solid face for selection 1 / 2"; Type 0: 2024 "Radius must be greater than 0"; Type 1: 2025 "Width must be
+greater than 0", 2026 "Ratio must be greater than 0"; Type 2: 2023 "Face-to-face fillet requires at least one solid edge for a hold line"
+(`FUN_180212970`: < tol). Rebuilds (`FUN_1801a8170`): Preview, Radius, Width, Ratio, PropagateAlongTangencies, ContinuousCurvature, OperationType,
+HoldLineType. Messages (`FUN_1801bf250`): 0x322 / 0x323 / 0x324 remove from selection 1 / 2 / edges (`FUN_1801bf0e0`), 0x325 / 0x326 / 0x327 add to
+them (`FUN_1801bfa20`: prompt sld 438, faces `sld_array_pick(NULL, faces, NULL)` / edges `(NULL, NULL, edges)`, Reselect empties the list first, Esc
+restores it), 0x328 Help point (`FUN_1801bf3a0`: `point_proc(sld 495 "Select Help Point")`; cancelled -> flag 0 and point 0, else `clean_pt` and flag 1).
+Tooltips (meaning): Radius "the radius remains constant ... while the width may vary"; Width "the chordal width remains constant ... while the radius
+may vary"; Ratio "how the ... chordal width is distributed between the first and second face ... 1.0 (the default) ... symmetrical"; Hold line "hold
+lines (edge boundaries) for either one set of faces (Single side) or both sets of faces (Double sided)"; Continuous curvature "the same curvature as each
+face at the point where the fillet touches it ... normally forms a spline rather than an arc"; Help point "when multiple solutions exist ... closest to
+the Help Point".
+
+### 13.4 Command flow (`FUN_1801bf560`, new op)
+The Solid Selection dialog with faces only (`FUN_1801332b0(dlg, 0, 1, 0, &DAT_1803e9680, &DAT_1803e9681, &DAT_1803bac33, ...)`), prompt sld 490 "Select
+first face / set of faces for face-face fillet", `sld_array_pick(NULL, sel1, NULL)`; then sld 491 "Select second face / set of faces for face-face
+fillet" for selection 2. Esc or an empty selection ends the command. Then every body of selection 1 must have a face in selection 2: else
+`message_box_ok(sld 492 "Both sets of faces must include faces from solid ", caption 201)` and the command ends. No hold lines are picked at the start
+(the Edges list's Add). The panel loop as the constant fillet's (prompt sld 504).
+
+### 13.5 What reaches Parasolid
+`sld_face_face_fillet` -> per body of selection 1 (`GenerateBodyFaceStructArray`, the body's faces of both selections; the hold lines through
+`FUN_180096530`; a new op when the body has an ops file) `ps_face_face_fillet(op, body, n1, faces1, n2, faces2, P+0, P+0x20, P+8, P+0x10, P+0x18, P+0x21,
+P+4, n_hold, hold, help flag, help point, version)` -> `FUN_180035800` -> `PK_FACE_make_blend(n_left_wall_faces, left_faces, n_right_wall_faces,
+right_faces, left_sense, right_sense, &options, ...)` (pskernel's argument names): first with both senses false; when it returns error 900 or fault
+0x4439, again with both senses true. The options (o_t_version 0x19, offsets from the structure's start): the radius in metres at +0x18 (Radius type);
+Width type (P+0 == 1): +0x18 = 0, +0xd8 = the width in metres, +0xe0 = the ratio; Hold line (P+0 == 2): +0x18 = +0xd8 = 0 and the hold-line edges
+(array, count) at +0x1a8 / +0x1b0 (Single side, P+4 == 0) or +0x1b8 / +0x1c0; Propagate -> +0x264 = 0x47eb (else 0x47ea, the constant fillet's
+`propagate` tokens); Continuous curvature -> +0xe8 = 0x56ba (else 0x56b8; the constant fillet's xs_shape is 0x56b9); a help point -> +0x240 = 1 and
+the point in metres at +0x248; +0x238 = 1e-5; +0x278 = an `update` token by the op version (0x5250 for >= 0x1c ... 0x5253 below 0xb). The option
+fields' names are **NOT DECODED** (pskernel's PK_FACE_make_blend option printer was not traced; the meanings come from the panel fields that set them).
+Failure: `FUN_18004f490(1, err, sld 568 "Failed to create the face-face blend")` / `FUN_18004f490(8, fault, 568)`.
+
+### 13.6 Port (cui_fillet.c FL_FXF + cui_varfil.c fx_*, occt_solid.cpp ocs_fxf)
+OpenCASCADE has no face-face blend in its API (BRepFilletAPI_MakeFillet blends edges, MakeFillet2d planar wires; ChFi3d / BRepBlend's face-face
+machinery is internal to the edge filleting). What it makes **exactly** is the case where the two selections **meet along common edges**: the
+rolling-ball blend of radius r tangent to both walls along their common edge - the surface PK_FACE_make_blend makes there with both senses equal (its
+first / second try above). So: **Type Radius, faces that share edges** -> `BRepFilletAPI_MakeFillet` on those edges (smooth edges between the sets
+skipped), the blend faces renamed 0x53 with ref1 / ref2 = the selection-1 / selection-2 wall ([inferred] equivalence; question F-1). Everything else is
+refused with a "NOT PORTED" message (ours): Type **Width**, Type **Hold line**, **Continuous curvature**, a **help point** (these four before the build;
+the panel stays, as SOL-F1), **faces that do not meet** (the kernel finds no common edge; the command ends as after a failure), **Propagate off when a
+common edge continues tangentially beyond the sets** (OCCT's blend always follows the tangent chain; as SOL-F1). An OCCT failure: the box captioned
+sld 568 with sld 568 (no PK code; question F-2). A blend face OCCT makes at a vertex (no common edge under it) keeps no refs (F-3). The panel, the three
+lists, the session, the validator, the record (13.2), the project line `XFXF` (ours), edit / undo / OK-New are as decoded. The corpus's only Mastercam
+op has Continuous curvature on: it re-serialises byte for byte, but its rebuild here would be refused.
+Tests: solid_scenes **fx_*** (create + save + reopen with the names: 0x53 ref1 = the top face 0x38, ref2 = the front face 0x1f, the edge consumed; the
+four refusals and the help point pick / Esc; faces that do not meet; sld 492 with two bodies; the validator texts; edit + undo; Esc at the first pick and
+an empty second pick; the project round trip).

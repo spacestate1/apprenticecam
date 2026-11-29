@@ -22,15 +22,17 @@ typedef struct {
     const LfinChain *ch; int nch;
     const double (*exitp)[2]; int nexit;   /* the point entities after the last chain */
     double tol;                        /* the system tolerance (tol_exref) */
+    double nc_tol;                     /* the NC tolerance (nc_tol_exref: lthcc1) */
 } LfinIn;
 
 /* 1 = moves made (*out malloc'd, *nout; warn = a note the caller should show, "" none), 0 = refused / failed with err filled */
 int lathe_finish_gen(const LfinIn *in, LfinMove **out, int *nout, char *err, size_t errn, char *warn, size_t warnn);
 
 
-/* Lathe Cutoff (opcode 67 = 0x43, CLCutoffTp::bnci_lcutoff 0x180020560): the plain cutoff of formats/lathe_groove_cutoff.md 2.7 - one cut point (world x = Z,
-   y = X), no end shape / clearance cut / peck / retract / canned text / feed change, cutter compensation in computer. Same move type; UNVERIFIED. */
-typedef struct { const uint8_t *rec; uint32_t rn; double px, py; double tol; } LcoIn;
+/* Lathe Cutoff (opcode 67 = 0x43, CLCutoffTp::bnci_lcutoff 0x180020560 / make_cutoff_toolpath, formats/lathe_groove_cutoff.md 2.9, lathe.md 15.6): one cut
+   point (world x = Z, y = X); the end shapes, lead in / out vectors, the retract; no clearance cut / peck / canned text / feed change (refused), cutter
+   compensation in computer. The plain cut checked against TUTORIAL #1 TURNING TOOLPATHS.mcam op 16 (lathe_cutoff_test.sh); the end shapes UNVERIFIED. */
+typedef struct { const uint8_t *rec; uint32_t rn; double px, py; double tol, nc_tol; } LcoIn;
 int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size_t errn);
 
 

@@ -334,7 +334,7 @@ Builds: `make -C viewer -j4 all`, `make -C viewer/mp`, Qt (viewer-qt/build, the 
 - Schema 28002's layout does not read them: BODY already has two more pointer fields before res_size (measured: res_size 1000.0 /
   res_linear 1e-8 sit 4 bytes later), so the parse stops at the first node after BODY. Reconstructing 28101 field by field from the data
   would be invented - not done.
-- A local Mastercam 2018 installer (Data1.cab /
+- The Mastercam 2018 install in ~/Downloads (mastercam2018.iso -> Mastercam/data/mastercam/Mastercam_Installer.msi -> Data1.cab /
   Data11.cab, listed / extracted to a scratch dir only, nothing run, deleted afterwards) ships sch_*.s_t up to **sch_28002** only - no
   28101. Parasolid needs schema files only to read *older* versions, so the 2018 install (Parasolid 29.1 writes 28101 itself) has no
   reason to ship it; a later install (Mastercam 2019+, Parasolid >= 30) should. <windows> has no Mastercam program install (only

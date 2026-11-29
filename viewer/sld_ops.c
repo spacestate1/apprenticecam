@@ -69,7 +69,7 @@ static void r_chain(Rd *rr, SldOp *o) {
 int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char *err, size_t errn) {
     memset(o, 0, sizeof *o); o->type = type; o->fver = ver;
     if (ver < 0x19) { snprintf(err, errn, "ops version 0x%x: only >= 0x19 (64-bit) is handled", ver); return 0; }
-    if (type != SLD_OP_EXTRUDE_CUT && type != SLD_OP_EXTRUDE_BOSS && type != SLD_OP_EXTRUDE && type != SLD_OP_FILLET && type != SLD_OP_CHAMFER && type != SLD_OP_SHELL && type != SLD_OP_BODY && type != SLD_OP_PRIM_BLOCK && type != SLD_OP_PRIM_CYL && type != SLD_OP_PRIM_CONE && type != SLD_OP_PRIM_SPHERE && type != SLD_OP_PRIM_TORUS && !(type >= SLD_OP_REVOLVE_CUT && type <= SLD_OP_SWEEP) && !(type >= SLD_OP_BOOL_REMOVE && type <= SLD_OP_BOOL_ADD)) {
+    if (type != SLD_OP_EXTRUDE_CUT && type != SLD_OP_EXTRUDE_BOSS && type != SLD_OP_EXTRUDE && type != SLD_OP_FILLET && type != SLD_OP_CHAMFER && type != SLD_OP_SHELL && type != SLD_OP_BODY && type != SLD_OP_PRIM_BLOCK && type != SLD_OP_PRIM_CYL && type != SLD_OP_PRIM_CONE && type != SLD_OP_PRIM_SPHERE && type != SLD_OP_PRIM_TORUS && type != SLD_OP_THICKEN && type != SLD_OP_FXF && !(type >= SLD_OP_REVOLVE_CUT && type <= SLD_OP_SWEEP) && !(type >= SLD_OP_BOOL_REMOVE && type <= SLD_OP_BOOL_ADD) && type != SLD_OP_TRIM && type != SLD_OP_DRAFT) {
         o->cls = SLD_CLS_RAW; o->raw = malloc(n ? n : 1); memcpy(o->raw, body, n); o->nraw = n; return 1;
     }
     Rd r = { body, body + n, 0 };
@@ -80,6 +80,14 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
             uint32_t k = g32(&r);
             if (!r.bad && (size_t)k * 8 == (size_t)(r.e - r.q)) { o->ntool = (int)k; o->tool = calloc(k ? k : 1, 8); for (uint32_t i = 0; i < k; i++) o->tool[i] = g64(&r); return 1; }
         }
+        sld_op_free(o); memset(o, 0, sizeof *o); o->type = type; o->fver = ver;
+        o->cls = SLD_CLS_RAW; o->raw = malloc(n ? n : 1); memcpy(o->raw, body, n); o->nraw = n; return 1;
+    }
+    if (type == SLD_OP_THICKEN) {
+        /* SldThickenOp::Read FUN_18028c300: the base, SLD_THICKEN_PARAMS 0x20 bytes raw (the packed 0x16-byte form only for a file version 1 .. 9;
+           FUN_18028c150 = base + 0x20); anything else stays raw. The ops-version < 0x14 fold of P+0x18 into the direction is not needed here (>= 0x19) */
+        o->cls = SLD_CLS_THICKEN;
+        if (r_base(&r, type, o, err, errn) && need(&r, 0x20) && (size_t)(r.e - r.q) == 0x20) { memcpy(o->FP, r.q, 0x20); return 1; }
         sld_op_free(o); memset(o, 0, sizeof *o); o->type = type; o->fver = ver;
         o->cls = SLD_CLS_RAW; o->raw = malloc(n ? n : 1); memcpy(o->raw, body, n); o->nraw = n; return 1;
     }
@@ -115,8 +123,8 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
         o->bxt = malloc(k ? k : 1); memcpy(o->bxt, r.q, k); o->nbxt = k;
         return 1;
     }
-    if (type == SLD_OP_FILLET || type == SLD_OP_CHAMFER || type == SLD_OP_SHELL) {
-        int cham = type == SLD_OP_CHAMFER || type == SLD_OP_SHELL; o->cls = type == SLD_OP_SHELL ? SLD_CLS_SHELL : cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;
+    if (type == SLD_OP_FILLET || type == SLD_OP_CHAMFER || type == SLD_OP_SHELL || type == SLD_OP_FXF || type == SLD_OP_TRIM || type == SLD_OP_DRAFT) {
+        int cham = type == SLD_OP_CHAMFER || type == SLD_OP_SHELL; o->cls = type == SLD_OP_FXF ? SLD_CLS_FXF : type == SLD_OP_TRIM ? SLD_CLS_TRIM : type == SLD_OP_DRAFT ? SLD_CLS_DRAFT : type == SLD_OP_SHELL ? SLD_CLS_SHELL : cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;
         if (!r_base(&r, type, o, err, errn)) { sld_op_free(o); return 0; }
         /* McSldEntOp::Read FUN_180274c80 */
         o->ex90 = g8(&r);
@@ -130,6 +138,22 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
         if (o->nb > 0 && o->exc0 && need(&r, (size_t)o->nb)) { memcpy(o->bfl, r.q, (size_t)o->nb); r.q += o->nb; }
         o->n48 = gcount(&r, 0x48); o->r48 = malloc((size_t)o->n48 * 0x48 + 1); if (o->n48) { memcpy(o->r48, r.q, (size_t)o->n48 * 0x48); r.q += (size_t)o->n48 * 0x48; }
         o->n60 = gcount(&r, 0x60); o->r60 = malloc((size_t)o->n60 * 0x60 + 1); if (o->n60) { memcpy(o->r60, r.q, (size_t)o->n60 * 0x60); r.q += (size_t)o->n60 * 0x60; }
+        /* SldTrimOp::Read FUN_180291860 / SldDraftFaceOp::Read FUN_18027a270: the params raw, 0x48 / 0x78 bytes (file ops version > 0x14, 64-bit), nothing after them */
+        if (o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT) {
+            size_t k = o->cls == SLD_CLS_TRIM ? 0x48 : 0x78;
+            if (need(&r, k)) { memcpy(o->TP, r.q, k); r.q += k; }
+            if (r.bad) { snprintf(err, errn, "%s op truncated", o->cls == SLD_CLS_TRIM ? "trim" : "draft"); sld_op_free(o); return 0; }
+            if (r.q != r.e) { snprintf(err, errn, "%s op: %zu bytes left (Mastercam: sld 259 size mismatch)", o->cls == SLD_CLS_TRIM ? "trim" : "draft", (size_t)(r.e - r.q)); sld_op_free(o); return 0; }
+            return 1;
+        }
+        if (type == SLD_OP_FXF) {   /* SldFXFOp::Read FUN_180282720: P 0x28, i32 op+0x118, u8 op+0x11c, 0x18 bytes op+0x120 */
+            if (need(&r, 0x28)) { memcpy(o->XP, r.q, 0x28); r.q += 0x28; }
+            o->xn1 = (int32_t)g32(&r); o->xhelp = g8(&r);
+            for (int k = 0; k < 3; k++) if (need(&r, 8)) { o->xhp[k] = rdd(r.q); r.q += 8; }
+            if (r.bad) { snprintf(err, errn, "face-face fillet op truncated"); sld_op_free(o); return 0; }
+            if (r.q != r.e) { snprintf(err, errn, "face-face fillet op: %zu bytes left (Mastercam: sld 259 size mismatch)", (size_t)(r.e - r.q)); sld_op_free(o); return 0; }
+            return 1;
+        }
         /* SldFilletOp::Read FUN_180281170: P 0x18 (SysFile version > 9), i32 n_vr, the items */
         if (cham) {   /* SldChamferOp::Read FUN_180277f10: P 0x20 (SysFile version > 9), nothing after it */
             if (need(&r, 0x20)) { memcpy(o->FP, r.q, 0x20); r.q += 0x20; }
@@ -212,11 +236,12 @@ static void w_chain(Wb *w, const SldOp *o) {
 uint8_t *sld_op_write(const SldOp *o, size_t *n) {
     *n = 0;
     if (o->cls == SLD_CLS_RAW) { uint8_t *b = malloc(o->nraw ? o->nraw : 1); memcpy(b, o->raw, o->nraw); *n = o->nraw; return b; }
-    if ((o->cls != SLD_CLS_PRIM && o->cls != SLD_CLS_BOOL && o->cls != SLD_CLS_EXTRUDE && o->cls != SLD_CLS_FILLET && o->cls != SLD_CLS_CHAMFER && o->cls != SLD_CLS_SHELL && o->cls != SLD_CLS_BODY && o->cls != SLD_CLS_REVOLVE && o->cls != SLD_CLS_SWEEP) || o->fver < 0x19) return NULL;
+    if ((o->cls != SLD_CLS_PRIM && o->cls != SLD_CLS_THICKEN && o->cls != SLD_CLS_FXF && o->cls != SLD_CLS_BOOL && o->cls != SLD_CLS_EXTRUDE && o->cls != SLD_CLS_FILLET && o->cls != SLD_CLS_CHAMFER && o->cls != SLD_CLS_SHELL && o->cls != SLD_CLS_BODY && o->cls != SLD_CLS_REVOLVE && o->cls != SLD_CLS_SWEEP && o->cls != SLD_CLS_TRIM && o->cls != SLD_CLS_DRAFT) || o->fver < 0x19) return NULL;
     Wb w = { 0 };
     w_base(&w, o);
     if (o->cls == SLD_CLS_BOOL) { p32(&w, (uint32_t)o->ntool); for (int i = 0; i < o->ntool; i++) p64(&w, o->tool[i]); *n = w.n; return w.b; }   /* SldBooleanOp write FUN_180277930 (version >= 0x11) */
-    if (o->cls == SLD_CLS_PRIM) { wput(&w, o->PP, 0x90); *n = w.n; return w.b; }   /* SldPrimitiveOp write FUN_180287b00 (version >= 11) */
+    if (o->cls == SLD_CLS_PRIM) { wput(&w, o->PP, 0x90); *n = w.n; return w.b; }
+    if (o->cls == SLD_CLS_THICKEN) { wput(&w, o->FP, 0x20); *n = w.n; return w.b; }   /* SldThickenOp write FUN_18028c4c0 (0x20 bytes raw) */   /* SldPrimitiveOp write FUN_180287b00 (version >= 11) */
     if (o->cls == SLD_CLS_REVOLVE) { w_chain(&w, o); wput(&w, o->RP, 0x58); *n = w.n; return w.b; }   /* SldRevolveOp write FUN_1802895b0 (ops version >= 0x11) */
     if (o->cls == SLD_CLS_SWEEP) {              /* SldSweepOpV8 write FUN_18028bbe0 */
         w_chain(&w, o); p32(&w, (uint32_t)o->npath); for (int i = 0; i < o->npath; i++) p64(&w, o->path[i]); p32(&w, (uint32_t)o->path0); wput(&w, o->RP, 0x10);
@@ -226,7 +251,7 @@ uint8_t *sld_op_write(const SldOp *o, size_t *n) {
         p32(&w, (uint32_t)o->nbxt); wput(&w, o->bxt, o->nbxt);
         *n = w.n; return w.b;
     }
-    if (o->cls == SLD_CLS_FILLET || o->cls == SLD_CLS_CHAMFER || o->cls == SLD_CLS_SHELL) {
+    if (o->cls == SLD_CLS_FILLET || o->cls == SLD_CLS_CHAMFER || o->cls == SLD_CLS_SHELL || o->cls == SLD_CLS_FXF || o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT) {
         /* McSldEntOp (the inverse of FUN_180274c80) + SldFilletOp write FUN_180281c70 */
         p8(&w, o->ex90);
         p32(&w, (uint32_t)o->na); for (int i = 0; i < o->na; i++) p64(&w, o->ida[i]);
@@ -237,6 +262,11 @@ uint8_t *sld_op_write(const SldOp *o, size_t *n) {
         p32(&w, (uint32_t)o->n48); if (o->n48) wput(&w, o->r48, (size_t)o->n48 * 0x48);
         p32(&w, (uint32_t)o->n60); if (o->n60) wput(&w, o->r60, (size_t)o->n60 * 0x60);
         if (o->cls == SLD_CLS_CHAMFER || o->cls == SLD_CLS_SHELL) { wput(&w, o->FP, 0x20); *n = w.n; return w.b; }   /* SldChamferOp write FUN_1802783d0 */
+        if (o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT) { wput(&w, o->TP, o->cls == SLD_CLS_TRIM ? 0x48 : 0x78); *n = w.n; return w.b; }   /* SldTrimOp write FUN_1802921e0 / SldDraftFaceOp write FUN_18027a7d0 (version >= 0x15: the params raw) */
+        if (o->cls == SLD_CLS_FXF) {   /* SldFXFOp write FUN_180282b70 */
+            wput(&w, o->XP, 0x28); p32(&w, (uint32_t)o->xn1); p8(&w, o->xhelp); for (int k = 0; k < 3; k++) pd(&w, o->xhp[k]);
+            *n = w.n; return w.b;
+        }
         wput(&w, o->FP, 0x18);
         p32(&w, (uint32_t)o->nvr);
         for (int i = 0; i < o->nvr; i++) { p32(&w, (uint32_t)o->vrk[i]); for (int j = 0; j < o->vrk[i]; j++) p64(&w, o->vra[i][j]); for (int j = 0; j < o->vrk[i]; j++) p64(&w, o->vrb[i][j]); }
@@ -287,6 +317,13 @@ void sld_filp_put(uint8_t *P, const SldFilP *p) {
     w32(P, (uint32_t)p->type); wdd(P + 8, p->radius); w32(P + 0x10, (uint32_t)p->overflow); P[0x14] = (uint8_t)p->mitered; P[0x15] = (uint8_t)p->propagate;
 }
 
+void sld_fxfp_get(const uint8_t *P, SldFxfP *p) {
+    p->type = (int32_t)rd32(P); p->hold = (int32_t)rd32(P + 4); p->radius = rdd(P + 8); p->width = rdd(P + 0x10); p->ratio = rdd(P + 0x18); p->propagate = P[0x20]; p->curv = P[0x21];
+}
+void sld_fxfp_put(uint8_t *P, const SldFxfP *p) {
+    w32(P, (uint32_t)p->type); w32(P + 4, (uint32_t)p->hold); wdd(P + 8, p->radius); wdd(P + 0x10, p->width); wdd(P + 0x18, p->ratio); P[0x20] = (uint8_t)p->propagate; P[0x21] = (uint8_t)p->curv;
+}
+
 void sld_new_free(SldNew *s, int n) {
     for (int i = 0; i < n; i++) { for (int k = 0; k < s[i].nops; k++) sld_op_free(&s[i].ops[k]); free(s[i].ops); }
     free(s);
@@ -302,4 +339,28 @@ void sld_champ_put(uint8_t *P, const SldChamP *p) {
 void sld_shellp_get(const uint8_t *P, SldShellP *p) { p->x0 = (int32_t)rd32(P); p->b8 = P[8]; p->dir = (int32_t)rd32(P + 0xc); p->t1 = rdd(P + 0x10); p->t2 = rdd(P + 0x18); }
 void sld_shellp_put(uint8_t *P, const SldShellP *p) {
     uint32_t a = (uint32_t)p->x0, d = (uint32_t)p->dir; memcpy(P, &a, 4); P[8] = (uint8_t)p->b8; memcpy(P + 0xc, &d, 4); memcpy(P + 0x10, &p->t1, 8); memcpy(P + 0x18, &p->t2, 8);
+}
+
+/* ---------------------------------------------------------------- SLD_TRIM_PARAMS / SLD_DRAFTFACE_PARAMS (sld_ops.h) */
+void sld_trimp_get(const uint8_t *P, SldTrimP *p) {
+    p->type = (int32_t)rd32(P); p->plane_id = (int32_t)rd32(P + 4);
+    for (int k = 0; k < 3; k++) { p->pt[k] = rdd(P + 8 + 8 * k); p->nrm[k] = rdd(P + 0x20 + 8 * k); }
+    p->ent = rd64(P + 0x38); p->flip = P[0x40]; p->parent = P[0x41]; p->assoc = P[0x42];
+}
+void sld_trimp_put(uint8_t *P, const SldTrimP *p) {
+    memset(P, 0, 0x48);
+    w32(P, (uint32_t)p->type); w32(P + 4, (uint32_t)p->plane_id);
+    for (int k = 0; k < 3; k++) { wdd(P + 8 + 8 * k, p->pt[k]); wdd(P + 0x20 + 8 * k, p->nrm[k]); }
+    w64(P + 0x38, p->ent); P[0x40] = (uint8_t)p->flip; P[0x41] = (uint8_t)p->parent; P[0x42] = (uint8_t)p->assoc;
+}
+void sld_draftp_get(const uint8_t *P, SldDraftP *p) {
+    p->type = (int32_t)rd32(P); p->plane_id = (int32_t)rd32(P + 4); p->angle = rdd(P + 8);
+    for (int k = 0; k < 3; k++) { p->dir[k] = rdd(P + 0x10 + 8 * k); p->org[k] = rdd(P + 0x28 + 8 * k); p->nrm[k] = rdd(P + 0x40 + 8 * k); p->xax[k] = rdd(P + 0x58 + 8 * k); }
+    p->propagate = P[0x70]; p->reverse = P[0x71]; p->assoc = P[0x72];
+}
+void sld_draftp_put(uint8_t *P, const SldDraftP *p) {
+    memset(P, 0, 0x78);
+    w32(P, (uint32_t)p->type); w32(P + 4, (uint32_t)p->plane_id); wdd(P + 8, p->angle);
+    for (int k = 0; k < 3; k++) { wdd(P + 0x10 + 8 * k, p->dir[k]); wdd(P + 0x28 + 8 * k, p->org[k]); wdd(P + 0x40 + 8 * k, p->nrm[k]); wdd(P + 0x58 + 8 * k, p->xax[k]); }
+    P[0x70] = (uint8_t)p->propagate; P[0x71] = (uint8_t)p->reverse; P[0x72] = (uint8_t)p->assoc;
 }

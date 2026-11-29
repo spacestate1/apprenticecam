@@ -51,7 +51,13 @@ int lt_face_default_cc(const uint8_t *body, uint32_t n, const LtCtx *cx, int awa
 /* IntelliSetEEVector on V (WHICH 0: op +0x1218, 1: op +0x1288); 1 = done (V may be unchanged), 0 = refused (custom tool / groove ops) */
 int lt_intelli_ee_vector(const uint8_t *body, uint32_t n, const LtCtx *cx, int opcode, int which, double v[2]);
 
+/* LATHETOOLCLASS::IDTool / ToolPrmBase::DefaultCCFromCutDir / ToolType (lathe_tool.c): 1 = *OUT written, 0 = refused (custom tool) */
+int lt_id_tool(const uint8_t *body, uint32_t n, const LtCtx *cx, int param, int *out);
+int lt_default_cc_from_cutdir(const uint8_t *body, uint32_t n, const LtCtx *cx, int cutdir, int *out);
+int lt_tool_type(const uint8_t *body, uint32_t n);
+
 /* LATHETOOLCLASS::CalcFeedSpeed (group Feed Calculation "From material"): edits the tool body in place; see lathe_tool.c */
 int lt_calc_feed_speed(uint8_t *body, uint32_t n, const uint8_t *mat, uint32_t mat_n, int opcode, double tol, char *err, size_t errn);
 
+int lt_orient_top(const uint8_t *b, uint32_t n, const LtCtx *cx, int *orient, int *top);   /* Orient(1, 1, 0), TopTurret (ThreadShapePgPrm) */
 #endif

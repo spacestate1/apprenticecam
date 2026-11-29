@@ -515,6 +515,7 @@ void feats_write(FILE *f) {
             fprintf(f, feats[i].prim >= 100 ? "PRIM2 %d" : "PRIM %d", feats[i].prim);   /* PRIM2: the 16 values of a primitive in a frame */
             for (int k = 0; k < (feats[i].prim >= 100 ? 14 : 8); k++) fprintf(f, " %.17g", feats[i].pv[k]);
             fprintf(f, " %s\n", feats[i].name);
+            if (feats[i].prim >= 100 && feats[i].pv[14] < 0) fprintf(f, "XPRIMC -1\n");   /* ours: the axis was negated (build_prim_op's C), after PRIM2 */
             if (feats[i].level || feats[i].color) fprintf(f, "XATTR %d %d\n", feats[i].level, feats[i].color);
             continue;
         }
@@ -526,6 +527,13 @@ void feats_write(FILE *f) {
             for (int k = 0; k < q->ne; k++) fprintf(f, "EREC %d %.17g %.17g %.17g\n", q->erec[k], q->ept[k][0], q->ept[k][1], q->ept[k][2]);
             if (FL_IS_PAT(q->cham)) fprintf(f, "XPAT %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", q->pat[0], q->pat[1], q->pat[2], q->pat[3], q->pat[4], q->pat[5], q->pat[6], q->pat[7]);
             if (q->cham == FL_TRIM) fprintf(f, "XPLANE %.17g %.17g %.17g %.17g %.17g %.17g\n", q->pl[0], q->pl[1], q->pl[2], q->pl[3], q->pl[4], q->pl[5]);
+            if (q->cham == FL_TRIM && q->sub >= 2) fprintf(f, "XTRIM %d %d %d\n", q->sub, q->tent, q->parent);   /* ours: Trim to Surface/Sheet's type, tool, Use parent surface */
+            if (q->cham == FL_DRAFT && q->sub) { fprintf(f, "XDRAFT %d", q->sub); for (int k = 0; k < 12; k++) fprintf(f, " %.17g", q->dpl[k]); fprintf(f, "\n"); }   /* ours: the Draft mode, direction and plane */
+            if (q->cham == FL_VAR) {                     /* Variable Fillet (ours): XVAR type, then per edge XVRI k s r s r ... (formats/solid_fillet.md 12) */
+                fprintf(f, "XVAR %d\n", q->vtype); int o = 0;
+                for (int k = 0; k < q->ne && q->vrk; k++) { fprintf(f, "XVRI %d", q->vrk[k]); for (int j = 0; j < q->vrk[k]; j++) fprintf(f, " %.17g %.17g", q->vrs[o + j], q->vrr[o + j]); fprintf(f, "\n"); o += q->vrk[k]; }
+            }
+            if (q->cham == FL_FXF) fprintf(f, "XFXF %d %d %d %.17g %d %d %.17g %.17g %.17g\n", q->vtype, q->hold, q->n1, q->ratio, q->curv, q->help, q->hp[0], q->hp[1], q->hp[2]);   /* Face to Face (ours; the width in d2) */
             if (feats[i].level || feats[i].color) fprintf(f, "XATTR %d %d\n", feats[i].level, feats[i].color);
             continue;
         }
@@ -612,13 +620,33 @@ void feats_read(FILE *f) {
                     else if (!strncmp(line, "EREC ", 5) && q->ne < ner) { sscanf(line + 5, "%d %lf %lf %lf", &q->erec[q->ne], &q->ept[q->ne][0], &q->ept[q->ne][1], &q->ept[q->ne][2]); q->ne++; }
                     else break;
                 }
+                if (q->cham == FL_TRIM && !q->sub) q->sub = 1;   /* a Trim by Plane (no XTRIM line) */
                 ff.p.type = EX_CUT; ff.fl = q; feat_push(&ff);
             }
             filfeat_free(q);
         } else if (!strncmp(line, "XPAT ", 5) && nfeats > 0 && feats[nfeats - 1].fl) {   /* a Pattern's parameters */
             FilFeat *q = feats[nfeats - 1].fl; sscanf(line + 5, "%lf %lf %lf %lf %lf %lf %lf %lf", &q->pat[0], &q->pat[1], &q->pat[2], &q->pat[3], &q->pat[4], &q->pat[5], &q->pat[6], &q->pat[7]);
+        } else if (!strncmp(line, "XVAR ", 5) && nfeats > 0 && feats[nfeats - 1].fl) {     /* a Variable Fillet's type; its XVRI lines follow, one per edge */
+            FilFeat *q = feats[nfeats - 1].fl; sscanf(line + 5, "%d", &q->vtype);
+            free(q->vrk); free(q->vrs); free(q->vrr); q->vrk = calloc(q->ne + 1, sizeof(int)); q->vrs = calloc(1, sizeof(double)); q->vrr = calloc(1, sizeof(double)); q->n1 = 0;   /* n1 counts the XVRI lines read */
+        } else if (!strncmp(line, "XVRI ", 5) && nfeats > 0 && feats[nfeats - 1].fl && feats[nfeats - 1].fl->vrk) {
+            FilFeat *q = feats[nfeats - 1].fl; char *p = line + 5, *e2; int k = (int)strtol(p, &e2, 10); p = e2;
+            if (q->n1 < q->ne && k > 0 && k < 100000) {
+                int tot = 0; for (int i = 0; i < q->n1; i++) tot += q->vrk[i];
+                q->vrs = realloc(q->vrs, sizeof(double) * (tot + k + 1)); q->vrr = realloc(q->vrr, sizeof(double) * (tot + k + 1));
+                for (int j = 0; j < k; j++) { q->vrs[tot + j] = strtod(p, &e2); p = e2; q->vrr[tot + j] = strtod(p, &e2); p = e2; }
+                q->vrk[q->n1++] = k;
+            }
+        } else if (!strncmp(line, "XFXF ", 5) && nfeats > 0 && feats[nfeats - 1].fl) {     /* a Face to Face Fillet's fields */
+            FilFeat *q = feats[nfeats - 1].fl; sscanf(line + 5, "%d %d %d %lf %d %d %lf %lf %lf", &q->vtype, &q->hold, &q->n1, &q->ratio, &q->curv, &q->help, &q->hp[0], &q->hp[1], &q->hp[2]);
         } else if (!strncmp(line, "XPLANE ", 7) && nfeats > 0 && feats[nfeats - 1].fl) {   /* a Trim by Plane's plane */
             FilFeat *q = feats[nfeats - 1].fl; sscanf(line + 7, "%lf %lf %lf %lf %lf %lf", &q->pl[0], &q->pl[1], &q->pl[2], &q->pl[3], &q->pl[4], &q->pl[5]);
+        } else if (!strncmp(line, "XTRIM ", 6) && nfeats > 0 && feats[nfeats - 1].fl) {   /* a Trim to Surface/Sheet's tool */
+            FilFeat *q = feats[nfeats - 1].fl; sscanf(line + 6, "%d %d %d", &q->sub, &q->tent, &q->parent);
+        } else if (!strncmp(line, "XDRAFT ", 7) && nfeats > 0 && feats[nfeats - 1].fl) {   /* a Draft to Plane / Edge / Extrude */
+            FilFeat *q = feats[nfeats - 1].fl; char *r = line + 7; q->sub = (int)strtol(r, &r, 10); for (int k = 0; k < 12; k++) q->dpl[k] = strtod(r, &r);
+        } else if (!strncmp(line, "XPRIMC ", 7) && nfeats > 0 && feats[nfeats - 1].prim >= 100) {   /* feats_write: a primitive whose axis was negated */
+            feats[nfeats - 1].pv[14] = atof(line + 7);
         } else if (!strncmp(line, "XATTR ", 6) && nfeats > 0) {   /* the last complete feature's level / colour (SOL-5d) */
             sscanf(line + 6, "%d %d", &feats[nfeats - 1].level, &feats[nfeats - 1].color);
         } else if (!strncmp(line, "XREV ", 5) && want > 0) {                       /* a Revolve's axis and angles (feats_write) */

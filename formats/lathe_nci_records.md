@@ -218,6 +218,10 @@ Requires fmt+0x2938 != -1 and the record there to be gcode 1000 .. 1002; reads i
 - `get_lhome_pos_sys 0x1800bf540(op, machine, p_3d &out)` [D]: out.xy := op+0x870 / +0x878 first; by `op[0x868]`: **1** -> `world_to_view(op+0x870 as p_3d, view op+0x6d2)` (a point the op stores); **2** -> the tool's home: `LATHETOOLCLASS::GetHomePos(IsMetric)` of the tool in slot op+0x544 (the tool record is swapped in with `SetInfo` and restored), `V2ToV3`, `AddWCSOriginToPt3D(view op+0x6d0)`; **other (0)** -> `CCNCMachine::GetToolChgPos(machine of the op, op, out, 2, NULL)` (the machine definition's tool change position; machine = `OMgetOpMachine`).
 - `get_lhome_pos_nci 0x1800bf4d0` = `wcs_to_lathe(home_sys, A = op+0x6d0, B = op+0x570)` -> the +0x70 .. field of the 1002 and of the 1003.
 - `init_prev_lathe_prms 0x1800bfcb0(op id, machine, char swap)`: fmt+0x292b := op[0x150]; walks back in the main op list for the previous op (skipping lathe misc ops without tool; opcode 0xec compares the axis combinations' tool groups): if that op is in the **same machine group**: prev tool number / tool offset / op id / turret (op+0x540) := its values and, when the tool number is the same but turret / side op[0x541] or op[0x540] differs: tool number := -1, tool offset := -1, previous op id := 0x7fffffff, **`prev_nc_pt := home`**; otherwise (a different tool or no tool change needed) `prev_nc_pt` is left as written by that op's last move (`FUN_1801140f0` restores it when the tool change is not needed and the previous op is a lathe op). No previous op in the group, or a different group: tool := -1 / -1, op id := 0x7fffffff, **prev_nc_pt := home** (`get_lhome_pos_sys`).
+- (2026-11-27) `FUN_1801140f0 0x1801140f0(op id, p_2d &pt)` [D]: pt := `world_to_view(op +0x870)` (that op's home point); if the NCI file is open and
+  op[0x94] == 0: seek to the op's section (op +0x80), `bnci_read_sos`, then read records to the -3 (a 0x410 ends via `bnci_read_ignore_end`): each 0 / 1
+  record -> pt := `lathe_to_XY(point)`, 2 / 3 -> the same after undoing the (X, Z, -Y) permutation, 81 -> its second point; 200 / 201 (thread) have their
+  own lines (not transcribed). So the previous operation's end point is read from its **stored** NCI, not regenerated.
 - `TOOLPATHOPCLASS::WriteHomePosPts 0x1801e0f90(op, write, home p_2d &, from p_2d &, ok)`: needs an active lathe group; **returns 1 immediately when `GetCurBoundaries() == 0` or `op[0xb3c] == 0`** (no components defined / not checked: nothing written); otherwise computes the rapid detour points (`CalcHomePosPts` / `GetClearInitPoint` loop, count in this+0x240, points in this+0x1c0..) and, when `write != 0`, writes each as `gr_lin_move(0, pt, feed 0, flags 0x800 (to home: 0x1000 when the first point flag says OD / ...))` in order or reversed. `CalcHomePosPts`, `GetClearInitPoint`, the boundary polygon tests: [N] (only matter with components).
 
 ### 4.5 End of operation: `SendLToolHome 0x180114f90(op, machine, char x)` (global wrapper `send_ltool_home 0x180115db0(op, prev p_2d)`) [D]
@@ -231,7 +235,179 @@ Requires fmt+0x2938 != -1 and the record there to be gcode 1000 .. 1002; reads i
 ### 4.6 `add_rapid_pts 0x1800be1a0(op, from, to, ok)` and `BreakRapidMove` (no components)
 `*ok = 1`; nothing when fmt+0x292c or either coordinate of `from` is 1e38 (the "no previous point" sentinel). Both points have the WCS origin removed, `TOOLPATHOPCLASS::CalcRapidPts(from, to, out1, out2)`; points + WCS origin; n > 0: `gr_lin_move(0, out1, RapidFeedrate, flags 0x200)`, n > 1: `gr_lin_move(0, out2, ...)`. (n == -1 = component collision handling `FUN_1801147c0`, [N].)
 `CalcRapidPts 0x1801d8dd0` with **no components** -> `TOOLPATHOPCLASS::BreakRapidMove 0x1801d7a80(op, from, to, out)`: returns 0 (no extra point) when |dy| < tol or |dx| < tol (a pure axis move), or `p2Equal(from, to, this+0x1b8)`, or |dx| < 2 * this+0x1b8; otherwise 1 with the **corner** out := either **A = (to.x, from.y)** (Z first) or **B = (from.x, to.y)** (X first), chosen by `d = GetPlungeDirection(op, from.y, to.y)`:
-d == 0: `to.y <= from.y` -> B else A; d == 1: `from.y < to.y` -> B else A; d == 2: `to.x <= from.x` -> B else A; d == 3: `from.x < to.x` -> B else A; any other d (-1 / 4): with `top = is_turret_top(op[0x540])`, `ot = LATHEPROJECTCLASS::OpType(false)`: when `to.y <= from.y`: A if (top and ot == 0) or (not top and ot == 1) ... as read: `to.y <= from.y`: **(top && ot == 0) || (!top && ot == 1) -> A, else B**; `to.y > from.y`: **(top && ot == 0) || (!top && ot == 1) -> B, else A**. (`this+0x1b8` = a rapid tolerance of the TOOLPATHOPCLASS: value [N].)
+d == 0: `to.y <= from.y` -> B else A; d == 1: `from.y < to.y` -> B else A; d == 2: `to.x <= from.x` -> B else A; d == 3: `from.x < to.x` -> B else A; any other d (-1 / 4): with `top = is_turret_top(op[0x540])`, `ot = LATHEPROJECTCLASS::OpType(false)`: when `to.y <= from.y`: A if (top and ot == 0) or (not top and ot == 1) ... as read: `to.y <= from.y`: **(top && ot == 0) || (!top && ot == 1) -> A, else B**; `to.y > from.y`: **(top && ot == 0) || (!top && ot == 1) -> B, else A**. (`this+0x1b8` = 1e-4 in / 0.001 mm: InitTolerances, 4.7.)
+### 4.7 The 0x200 start rapid: what decides it (2026-11-28, user decision Q-LRC1) [D unless marked]
+- **`TOOLPATHOPCLASS +0x1b8`** = `TOOLPATHOPCLASS::InitTolerances 0x1801dd700`: 1e-4 (0x3f1a36e2eb1c432d) in inch, 0.001 (0x3f50624dd2f1a9fc) in metric.
+- **`init_prev_lathe_prms 0x1800bfcb0`** in full: fmt+0x292b := op[0x150]; walk back from the op's index in the main op list: an op of opcode 0xec stops
+  the walk when its axis combination's tool group (`CCNCMachine::AxisCombinationFromID(op +0x11bc)` -> `ToolGroup`) equals the op's; a lathe misc op
+  without tool (`op_is_lathe_misc_no_tool`) or opcodes 0xe6 / 0xe8 / 0xeb (mask 0x29 on opcode - 0xe6) set TOOLPATHOPCLASS +0x251 = 1 and are
+  skipped; any other op with a tool (`op_is_notool(.., 1) == 0`) stops the walk (no-tool ops are skipped). If the op found is in the same machine
+  group (`OMgetOpMachineGroup`): prev tool number := its op +0x2e0, prev tool offset := +0x30c, previous op id := its id, prev turret := +0x540; same
+  tool number but a different op[0x541] or op[0x540] -> tool -1 / offset -1 / op id 0x7fffffff and **prev_nc_pt := home**; then (+0x251 := 0
+  unless the same tool and turret / spindle); prev_ltool_pos; **if `lwr_tc(op) == 0` and the previous op is a lathe op: prev_nc_pt :=
+  FUN_1801140f0(previous op id)** (its stored NCI end point, 4.4), else prev_nc_pt := home (`get_lhome_pos_sys`). Not found / another group:
+  -1 / -1 / 0x7fffffff and home.
+- **`CLNciFmt::lwr_tc 0x1800c0cb0`**: a tool change iff prev tool number != op +0x2e0, or op[0x289] != 0, or prev turret != op[0x540].
+  Local parts: millturn ops 2 (tool 1 after op 1's tool 1), 5 (2 after 2) and 8 (44 after 44) have no tool change -> their 0x200 corner starts from
+  the previous op's stored end point (measured: millturn op 2's corner (Z 1.082, X 0.79072) = (op 1's last Z, op 2's first X)). lathe.mcam_8 op 2
+  (tool 2 after tool 1) has one -> prev = home -> the at-home branch of 4.1 (flag 0x1000, WriteHomePosPts): not a 0x200 case.
+- **`LATHEPROJECTCLASS::ComponentsDefined 0x18010c570`**: 1 when any of the project's boundary polygons `bCompBdrys[0 .. 5]` is defined; the table is
+  {0, 2, 4, 6, 8, 10} (initialiser `FUN_1800c8da0 0x1800c8da0`, also bGrCompBdrys {0x1b, 0x1d, .., 0x25}). Polygon 0 / 2 = the left / right stock
+  (lathe.md 7.2, StockDefined), 4 / 6 the chucks: **a machine group with a stock makes it 1** [U: from the polygon roles; the run-time load is
+  GetComponentsFromDb]. Both local parts define a left stock (lathe.mcam_8 LBDRY 75, millturn 1816).
+- **`TOOLPATHOPCLASS::CalcRapidPts 0x1801d8dd0`**: ComponentsDefined 0 -> `BreakRapidMove` (4.6). Else: with the top turret the TOOLPATHOPCLASS
+  polygons 0xc / 0xe / 0x10 (bottom: 0xd / 0xf / 0x11) must all be defined (else 0 points); then, unless `p2Equal(from, to, +0x1b8)` or (the move is
+  shorter than 2 * +0x1b8 in x or y and `CheckMoveNoCut`), `CalcRapidPtsOdId 0x1801d8fa0` (OpType < 2) or `CalcRapidPtsRhLh`. `CalcRapidPtsOdId`:
+  `QuickTestRapidMove` for the op type and the other type - both pass -> BreakRapidMove's corner, returning `|dy| >= tol` as the count; otherwise
+  tool-orientation variants (orient 1 / 4 / 5 / 8 -> type 2, else 3), `GetYCoord`, `CheckRapidMove` and the turret / direction corner rules.
+- **NOT DECODED (why the start rapid is not ported, 2026-11-28)**: `QuickTestRapidMoveOdId 0x1801de230` / `RhLh` (they translate and stretch the
+  tool polygons 0x12 / 0x13 - `BOUNDARYCLASS::Translate` / `Stretch` in mcmachinedef.dll - and test them against the component polygons),
+  `GetYCoord 0x1801dd3a0`, `CheckRapidMove 0x1801d9d40`, `CheckMoveNoCut 0x1801d9a70`, and where the TOOLPATHOPCLASS polygons 0xc .. 0x13 are built.
+  With a stock defined every local op goes through them, so writing BreakRapidMove's corner would be a guess.
+  -> 2026-11-28 (branch lathe-rapids): decoded and ported, 4.8.
+
+### 4.8 The component branch of the start / end rapids (2026-11-28, branch lathe-rapids; port viewer/lathe_rapid.c, lathe_bdry.c, lathe_toolgeo.c) [D unless marked]
+Sources: decomp/mclathe_all.c (TOOLPATHOPCLASS, TpOpClass.cpp), decomp/mdef_bdry_deep.c + mdef_boundaryclass.c (mcmachinedef BOUNDARYCLASS,
+Ghidra `~/mastercam-re/ghidra_mdef` program `mdef`, DumpDecomp depth 6), decomp/mdef_lrapid.c (OpActiveSpindle, RemoveWCSOriginFromPt,
+lathe_to_XY, RapidFeedrate), decomp/mdef_toolchgpos.c (GetToolChgPos), decomp/mccore_lrapid.c (op_is_lathe / op_is_notool / op_is_oldnci /
+is_turret_top). Polygon numbers are BOUNDARYCLASS polygon indices (0x4b polygons, 0x68 bytes each, the class pvBdryMgr shared by
+TOOLPATHOPCLASS +8, LATHETOOLCLASS +0xa50 and LATHEPROJECTCLASS +0: the InitClassPtrs of each). The polygons are in **scaled** units
+(MathScale = BOUNDARYCLASS +0x18 = 1000, InitTolerances 0x180037620): every caller multiplies its p_2d by MathScale before Translate / Stretch.
+
+**Polygons**
+- 0 / 2 / 4 / 6 / 8 / 10 = the components (bCompBdrys, FUN_1800c8da0): `GetComponentsFromDb 0x18010d120` loads component k (k = 0 left stock,
+  1 right stock, 2 left chuck, 3 right chuck, 4 tailstock, 5 steady rest: by use of GetCurBoundaries / TailstockDefined / the group fields)
+  from the lathe_bdry entity whose id is the op's +0xb40 / +0xb44 / +0xb48 / +0xb4c / +0xb50 / +0xb84 (an op's) or the machine group's
+  +0x16ac / +0x16b4 / +0x16bc / +0x16c4 / +0x16cc / +0x16d4: GetFrom_lbdry(2k), EndptsOK, StartBdryAtXYLimit(2k, 0, 1), Mirror(2k -> 2k + 1)
+  (the mirrored half: 1 / 3 / 5 .. "\x01\x03\x05\a\t\v"), Scale(2k -> 2k + 0x1b, 1 / MathScale) and Mirror(2k + 0x1b -> 2k + 1 + 0x1b) (the
+  graphics copies), Valid -> Validate / Invalidate. Which op's: `GetPrvOpBdrys 0x18010dc40` -> `GetPrvOpBdrysOpIdn 0x18010deb0` = the last op
+  before this one in the active lathe group with lathe boundaries (+0xb40 / +0xb44), else the group's. Called by lathe_toolpaths_start
+  0x18019fe10 (every regeneration) and the CTpLatheClearance passes.
+- 0xc / 0xd (top / bottom turret) = the tool outline, 0xe / 0xf = it offset by LATHETOOLCLASS +0xb78, 0x10 / 0x11 = offset by +0xb80
+  (`LATHETOOLCLASS::DefineToolBoundary 0x18017ca50`: GetFromBdryEnts(0x16, the tool's entities +0xb08 / +0xb60, Orient(0,1,0)),
+  Scale(0x16 -> 0xc, MathScale), QuadrantArcs, EndptsOK, the clearances raised to >= 0.001 in / 0.02 mm, OffsetCtour(0xc -> 0xe, S * b78),
+  OffsetCtour(0xc -> 0x10, S * b80)). Built by `LATHETOOLCLASS::MakeGeo 0x180184c70` -> MakeGTBToolGeo / MakeLToolEnts / PositionGeo /
+  MakeInsertnHolderTPEnts (the insert + holder outline; lathe_toolgeo.c), called by `TOOLPATHOPCLASS::CheckToolChange 0x1801da1b0` in lwr_sof
+  (3.1 step 2), WriteHomePosPts and Cnc::Tool::MakeLToolGeo 0x1801c1400. The clearances b78 / b80 = the machine group's +0x1698 / +0x16a0
+  (`SetToolClearanceValues(op_group *) 0x18015ad40`; no group: 0.05 / 0.01 in, 1.25 / 0.25 mm), kept only when >= 0.001 in / 0.02 mm - 1e-12
+  (`SetToolClearanceValues(double, double) 0x18015acd0`).
+- 0x12 = a translated copy of one tool polygon, 0x13 = 0x12 swept along a vector (`Stretch 0x18003c960`: the entities and their translated
+  copies, FUN_180155ea0 / FUN_180156090 join them, `FindOuterBoundary 0x180157a00`; a vector shorter than BOUNDARYCLASS +0x28 = 0.001 in /
+  0.025 mm is a plain Translate). 0x16 = scratch (the extent box of MakeExtentBdry).
+
+**Tests**
+- `RapidPointClear 0x1801df0c0` = 1 when `B2InB1(k, 0x13)` is 0 for k = 0 .. 11 (B2InB1 0x18002f630: the extents overlap
+  (B2RectInB1Rect) and a vertex / an intersection midpoint of one lies inside the other (TestPoint == 2)).
+- `ToolIntersectsComponent 0x1801e0c40(p)`: Translate(0xc + !top, 0x12, S * (p - WCS origin)); the first k in 0 .. 9 with B2InB1(0x12, k), else -2.
+- `CheckMoveNoCut 0x1801d9a70(a, b)`: p2Equal(a, b, +0x1b8) -> 1; else the outline 0xc / 0xd at a swept to b, RapidPointClear.
+
+**`CalcRapidPts 0x1801d8dd0(from, to, type, out1, out2)`** (the 4-argument overload 0x1801d8d60 uses type = OpType(true)): ComponentsDefined 0
+-> BreakRapidMove (4.6). Else 0 when polygon 0xc / 0xe / 0x10 (top; bottom 0xd / 0xf / 0x11) is not defined, when p2Equal(from, to, +0x1b8), or
+when the move is shorter than 2 * +0x1b8 in x or in y and CheckMoveNoCut says it is clear. Then type < 2 -> `CalcRapidPtsOdId 0x1801d8fa0`, else
+CalcRapidPtsRhLh 0x1801d94c0 (-1 -> CalcRapidPtsOdId with OpType(false)) [N: RhLh not ported].
+**`CalcRapidPtsOdId`**: out1 = out2 = 1e30. If `QuickTestRapidMove(type)` and `QuickTestRapidMove(type == 0)` (the other of OD / ID) both pass:
+**BreakRapidMove's corner** (4.6; returns its 0 when it gives none, else |dy| >= tol). Only the first passes: its corner, count |dy| >= tol. The first
+fails: with |dy| >= tol and type == OpType(true) the other type's QuickTest passing gives its corner; otherwise the tool-orientation type
+(Orient 1 / 4 / 5 / 8 -> 2, else 3) QuickTest - QuickTestRapidMove sends types 2 / 3 to QuickTestRapidMoveRhLh [N: not ported, refused], then
+the same with +0x250 = 0, then GetYCoord (type / the other) -> up to two points at the found X and CheckRapidMove on each leg [D, ported, not reached].
+**`QuickTestRapidMoveOdId 0x1801de230(type, from, to, &corner)`**: false when |dx| < 2 * +0x1b8. The polygon for the Z legs: +0x250 == 0 or |dx|
+< 2 * b80 -> the outline 0xc (offset 0); |dx| >= 2 * b78 -> 0xe (offset b78); else 0x10 (offset b80). |dy| < tol: one Z leg from (from.x +- off,
+from.y) to (to.x -+ off, to.y) (the offset shortens the leg at both ends). Else X first when (type 2: to.x <= from.x; type 3: from.x < to.x;
+types 0 / 1 moving away from the axis (from.y < to.y): top and type 0 or bottom and type 1; moving in: the opposite): the X leg is the outline
+0xc at (from.x -+ +0x1b8) from from.y to to.y, then the Z leg at to.y -> corner (from.x, to.y); Z first: the Z leg at from.y, then the outline 0xc
+at (to.x +- +0x1b8) from from.y to to.y -> corner (to.x, from.y). Each leg = Translate(poly, 0x12, S * start), Stretch(0x12, 0x13, S * end -
+S * start), RapidPointClear.
+`GetYCoord 0x1801dd3a0` / `GetODYCoord 0x1801dc4e0` / `GetIDYCoord 0x1801dbb40` (the X of a Z leg above / below every component between the
+two Z: GetMinY / GetMaxY of the components over [min x + d, max x - d], d = +0x1b8 (or |dx| / 3), minus the swept 0xf / 0xe outline's extent and
++0x160 = 0.002 in / 0.05 mm (InitTolerances)) and `CheckRapidMove 0x1801d9d40` (the outline 0x10 / 0x11 from a + (b - a) * (b80 + +0x1b8) / |b - a|
+swept by b - a: the decompile re-stores the full vector after subtracting the shift, l.336285) are ported but only reached after RhLh.
+
+**Start of the op (add_rapid_from_prev_pt, 4.1) with components**: not at home -> add_rapid_pts -> CalcRapidPts as above (n == -1 ->
+FUN_1801147c0's detour [N]); at home -> ToolIntersectsComponent(first point) must be -2 (else warnings 0x194a .. 0x194d, op fails), then
+`WriteHomePosPts 0x1801e0f90(op, 1, home, first point, &fmt+0x293c = 1)`: GetCurBoundaries 0 or op[0xb3c] == 0 -> 1, nothing; MakeGeo;
++0x168 := 0xc + !top; `GetClearInitPoint 0x1801db500(first point, 1)` = the outline +0x168 translated to the point (polygon 0x13),
+RapidPointClear: clear -> 0x464 and the point kept (not clear: the user is asked for a point, FUN_18000b3c0 / point_proc_2d [interactive, refused]);
+`CalcHomePosPts(home, first point)`; the points this+0x1c0.. (count +0x240) written **last to first** as G0 with flag 0x1000; -1 -> the
+dialog loop again [refused].
+**End of the op (`SendLToolHome 0x180114f90`, 4.5) with components**: `WriteHomePosPts(op, 0, home, prev_nc_pt, &0)` -> CalcHomePosPts(home, last
+point) (no GetClearInitPoint), failure -> FUN_180113f20's dialog [refused]; then each point first to last as G0 flag 0x800 (param_3 = 0 from
+every bnci_* caller, e.g. CLRoughTp::bnci_lrough l.202184). No move to the home position itself (the tool change is the post's).
+**`CalcHomePosPts 0x1801d84f0(home, target)`**: count := 0; a = home, e = target (WCS origin removed); +0x168 / +0x169 = 0xc / 0xe (+ !top);
++0x16d = OpType(false); -1 when 0xc or 0xe is undefined; `GetCurBoundaries 0x1801dba50` 0 -> 0 (it picks +0x16a = the stock of the op's
+spindle: left 0 / 1 (by YStatus) when OpActiveSpindle == 0 and polygon 0 is defined, else 2 / 3; +0x16b the chuck 4 / 5 or 6 / 7); the stock
+half on the tool's side (top: YStatus 1) is mirrored in when needed (asserts 0x1371 / 0x1376); `MakeExtentBdry 0x1801dd9b0`: polygon 0x16 =
+the box (min x - c, -(max y + c)) .. (max x + c, max y + c) over +0x16a / +0x16b / +0x16c, c = S * b78; the outline 0xc at the target swept to
+the home position: when it meets the box (B2InB1(0x16, 0x13)) the corner points come from `GetVirtualPoint 0x1801dcd20` (param 1 = home, 2 = target;
+OD: y = max (bottom turret) / min (top) of the two y; x = the home's, or when it is outside the box (scaled) the box edge on its side minus the
+outline 0xc's opposite extent; ID: ComputeWeirdIDCase [N, refused];
+a tailstock moves y [N, refused]) and CalcRapidPts(target, virtual point) with the fall-backs of l.335390-335440 (the other op type, the box's
+end, OpType(false / true) from the target to home), the corner rule of l.335445 (OD, 2 points: the second dropped unless it is beyond the home
+y on the tool's side); then `RapidAroundOtherSpindle 0x1801deee0` (only when the other spindle's stock / chuck or the tailstock exists).
+
+**Previous point, home**: `init_prev_lathe_prms` and `lwr_tc` as 4.7; `FUN_1801140f0` as 4.4 (records 0 / 1: (X, Y, Z) at +0x20 -> (Z, X); 2 / 3:
++0x20 / +0x28 / +0x30 = (X, Z, -Y) -> (Z = +0x28, X = +0x20); 81: the point at +0x88; 1000 .. 1002: the op's +0x870 / +0x878; 200 / 201 / 902:
+own lines [refused]). `get_lhome_pos_sys` op[0x868] == 0 -> `CCNCMachine::GetToolChgPos 0x180069b20(op, out, 2, NULL)`: the op's axis
+combination's ToolChgPos (CAxisCombination::GetToolChgPos 0x1800143b0: MachinePosition this +0x1ec8 + 0x308 * metric, axes 1 / 2 / 3 at +0x100 /
++0x120 / +0x140), built by the CAxisCombination ctor 0x1800109e0 from the machine_position structs at this +0x80 / +0x370 = record body +0x78 /
++0x368: **axes = body +0x170 / +0x190 / +0x1b0 (inch), +0x460 / +0x480 / +0x4a0 (metric)** [D; measured: lathe.mcam_8 combination 42: 10 / 5 = the
+stored 1002 home field X 5 Z 10], plus the view origin (AddWCSOriginToPt3D).
+`OpActiveSpindle 0x1800f7b50` (mcmachinedef) = `CCNCMachine::ActiveSpindle(PartGroup of the op's combination op +0x11bc) != 0` (0xff "none"
+counts as 1). `LATHEPROJECTCLASS::OpType 0x18010f9c0` (+0x1c = 0: the registry value "Use X4 lathe tool collision method" under
+...\Configurations\Variables\Toolpaths, read by InitClassPtrs 0x18010e710, is absent from the user's hive -> 0): Rough 0x3c by op +0x11c0, Finish
+0x3d by op +0x1348 (`OpTypeFromCutDir 0x18010fcc0`: 0 OD, 1 ID, 2 / 3 face directions (with param false: by turret and Orient)), Drill 0x40 -> 1,
+Face 0x42 -> op[0x1210] != 0.
+**Post passes**: `AdjustLatheClearanceMoves 0x180208b90` (before backplot / verify / post / setup sheet, mccore_msg17.c / opman) rewrites the
+approach / retract of the ops with op[0xe8] != 0 or op[0x95] == 0 (CTpLatheClearance: from home / from the previous op / suppressed by op[0xb92],
+the same CalcRapidPts / CalcHomePosPts); every op of the two local parts has op[0xe8] = 0, op[0x95] = 1, so their stored NCI is the generation's.
+`AdjustHomeClearanceMoves 0x180113a90` is called by the op regeneration FUN_1801047d0 (mccore, decomp/xformop/xform_assoc.c l.25240): for the previous lathe op of the group (FUN_180114690) it strips (same tool, FUN_1801154a0) or rewrites (FUN_180113580) that op's home clearance moves [N: not ported].
+**The stock is cut while the op is written** [D]: every `gr_lin_move` runs `CLNciFmt::update_boundaries_linear 0x1800c14d0` (components defined
+and op[0xb3c]): `TOOLPATHOPCLASS::ToolDiffRapid` (G0, the start point moved 0.002 in / 0.05 mm along the move) or `ToolDiffLin(1, ..)` (feed)
+subtract the swept tool from the stock polygon (`ToolDiffLinArc 0x1801e03a0`: Stretch / ArcStretch, B2CutB1, DiffB1B2) and a hit on another
+component -> `PostToolCrashPrompt`. So SendLToolHome works on the stock as cut by the op. `CLatheOpsToBdrys::ProcMove 0x1800d4970` replays a stored
+NCI section through the same ToolDiffRapid / ToolDiffLin (the op's after-stock boundaries). (2026-11-28, user decision Q-LR1: ported.)
+The switch is `update_lbdrys_for_op` (mccore): the op regeneration FUN_1801047d0 (decomp/xformop/xform_assoc.c l.25235-25252) runs
+`AdjustHomeClearanceMoves(op)`, `GetPrvOpBdrys(op)`, `MakeLToolGeo(op)`, then `update_lbdrys_for_op = op[0xb3c]` (param_1 + 0xbcc, the op at
+param_1 + 0x90); when 0 it loads `GetCurOpBdrys(op)` (the op's own stored boundaries, 0x18010d770) and ToolDiffLinArc returns -1 at once
+[not ported: refused]. Every local lathe op has op[0xb3c] = 1. `ToolDiffLinArc` [D, ported]: the tool outline 0xc / 0xd at the move's start,
+Stretch (line; a component of the vector below tol * 0.1 / MathScale is zeroed) or ArcStretch (arc, the arc scaled) -> 0x13, kept in 0x14; for
+each component pair k = 0, 2 .. 10 that is defined: the half on the tool's side (YStatus / TopTurret) is aligned (StartBdryAtXYLimit, with
+cur_op +0x541 swapped for the op's own spindle's stock when +0x242 says so), DiffB1B2(half, 0x13), 0x13 restored, the half mirrored to the other,
+DiffB1B2(other, 0x13); a cut is legitimate only for the op's own stock (feed moves: the spindle's stock halves are struck off the crash list, and for
+an ID op whose tool is not type 4 the half on the tool side is put back - l.340409-340450); the graphics copies +0x1b rescaled. Result -2 nothing,
+-1 the stock cut, >= 0 a crash (PostToolCrashPrompt: interactive, refused). ToolDiffRapid: ToolDiffLin(0, ..) then, when nothing was met and
++0x250, ToolTouchesComponent(end). `SetCutoffState 0x1801df290`: +0x242 = 1; feed moves of 0x3d / 0x3e / 0x43 / 0x44 / 0xdd: op[0xb80]; Face 0x42
+by LHTool [refused].
+Check (entity counts): after replaying the generated moves, the cut stock polygon has as many entities as the op's own stored after-stock
+lathe_bdry record (op +0xb40): lathe.mcam_8 op 1 11 (170), op 2 right stock 5 (175); millturn op 2 14 (2122), 4 23 (2126), 5 21 (2128),
+8 33 (2132). (Only the counts were compared, not the geometry.)
+The tool lookup behind op +0x544 [D, user decision Q-LR4]: SetInfo(NULL, slot) -> GetInternalToolSystem() vtable +0x20 = ToolSystem
+FUN_180a9b440 (mccore vftable 0x180e600b8) -> vtable +0x210 FUN_180a9b8a0 -> the part's TlMgr (+0x1c8) `TlMgr::LatheIDBySlot 0x1807427d0`:
+the first lathe tool whose `TlObject::GetSlot` equals the slot, its TlID; FUN_180a93840 takes that id from the tool map only as a TlToolLathe
+(decomp/mccore_toolsys_get.c, mccore_toolsys_id.c, mccore_tlmgr_slot.c). The lathe colours of MakeEntList [D, Q-LR2]: config 5014 / 5016 / 5018
+(mccore FUN_1801d3400), defaults 116 / 138 / 14 (FUN_1803ba970). cutter_comp_2d's hint `&v_z` [D, Q-LR3] = mccore 0x181371c98 = (0, 0): past the
+raw size of .data (zero-filled), never stored to.
+`CLNciFmt::GetPlungeDirection` for opcode 0x40 (Drill): `(op[0x541] != 0) + 2` [D].
+`QuickTestRapidMoveRhLh 0x1801de890` (types 2 / 3) [D, ported]: |dy| < 2 * +0x1b8 -> false; polygon for the X legs: +0x250 == 0, or |dx| < 2 * b80,
+or |dy| < 2 * b80 -> 0xc (offset 0); 2 * b78 <= |dy| -> 0xe (b78); else 0x10 (b80). |dx| < tol: one X leg shortened by the offset at both ends. Type 3:
+from.x < to.x -> X first at from.x + +0x1b8; from.x > to.x -> Z first. Type 2: from.x < to.x -> Z first; from.x > to.x -> X first at from.x - +0x1b8.
+X first: the X leg (that polygon) from from.y to to.y, then the outline 0xc at to.y +- +0x1b8 (type 3: + when from.y <= to.y; type 2: - when
+from.y < to.y) from from.x to to.x -> corner (from.x, to.y). Z first: the outline 0xc at from.y from from.x to to.x shortened by the X-leg
+polygon's offset, then that polygon at to.x from from.y to to.y (shortened) -> corner (to.x, from.y).
+
+**Port (2026-11-28, viewer/lathe_rapid.c + lathe_bdry.c + lathe_ccomp2d.c + lathe_toolgeo.c; cam2d.c gen_lathe_rough / finish / drill / face)**
+Ported: everything above marked [D, ported] plus CalcRapidPts / OdId / QuickTest OdId and RhLh / CheckMoveNoCut / RapidPointClear /
+ToolIntersectsComponent / BreakRapidMove / GetPlungeDirection (0x3c / 0x3d / 0x47 / 0x48 / 0xd2 / 0xd3 / 0x40) / CalcHomePosPts / GetVirtualPoint
+(OD) / MakeExtentBdry / GetCurBoundaries / RapidAroundOtherSpindle / GetClearInitPoint (first pass) / WriteHomePosPts / SendLToolHome /
+add_rapid_from_prev_pt / add_rapid_pts / init_prev_lathe_prms / lwr_tc / FUN_1801140f0 / get_lhome_pos_sys (868 = 0 / 1) / GetPrvOpBdrys /
+GetComponentsFromDb / OpType / OpActiveSpindle / TurningOpUsesBAxis; the BOUNDARYCLASS methods (lathe_bdry.h), cutter_comp_2d 0x180167d50 +
+OffsetCtourRec 0x1800e8640 (lathe_ccomp2d.c), the GTB tool outline (lathe_toolgeo.c: types 0 / 3, inserts C / D / E / M / V, the standard holders,
+the B-axis SetOpAngles branch), the stock cutting above. Not ported (each refused with a message; the cut moves are kept and the message is the
+op's warning): op[0xb3c] = 0 (GetCurOpBdrys); a crash into a component; Face feed moves (SetCutoffState's LHTool); GetVirtualPoint for ID moves (ComputeWeirdIDCase) and
+with a tailstock; the interactive prompts (GetClearInitPoint's second pass, SendLToolHome's FUN_180113f20); FUN_1801147c0 (CalcRapidPts -1);
+a start / end reference point (op +0x150 / +0x292); grooving / threading / drilling / custom tool outlines (drill ops keep their moves: no start
+rapid); FixBdry's fillet repair (mccadutil simple_fillet_gt - an exact fillet passes); views other than Top. Debug: LATHE_RAPID_DEBUG=1 / 2
+prints the QuickTest legs / CalcHomePosPts decisions and the stock entity counts before / after the replay (3: the cut stock) (ours).
+
 `CLNciFmt::GetPlungeDirection 0x1800bcb30(op, y_from, y_to)` (static; per opcode): opcodes 0x3c / 0x3d / 0x47 / 0x48 / 0xca / 0xd2 / 0xd3: s = op+0x11c0 (0x3c, 0xd2, 0x47, 0x48), op+0x11c2 (0xca) or op+0x1348 (0x3d, 0xd3); s == 2 -> 2, s == 3 -> 3; s == 0 / 1 with tool type op+0x4b8 in {1, 2} -> 1; with type >= 5 or 0: compares |y| after `RemoveWCSOriginFromY`: if |y_from| <= |y_to|: s == 0 -> `y_to > 0`, s == 1 -> `y_to <= 0`; else the same with y_from; otherwise (types 3 / 4) -> 0. Opcodes 0x3e / 0x44 / 0xd0 / 0xd4: groove angle op+0x11f0 (deg, tol): -90 -> 0, 90 -> 1, 0 -> 2, 180 -> 3, else by tool type (the tail of the function: 1 / 2 -> 1, 3 / 4 -> ... [N], function read to this point); opcode 0x42 (formats/lathe.md 6.5): stock face != -1 ? 3 : 2. Other opcodes: the remaining cases of the switch [N].
 
 ## 5 What a port can write exactly now / open

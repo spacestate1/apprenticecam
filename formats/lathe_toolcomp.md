@@ -2,7 +2,7 @@
 
 Scope: the tool-nose-radius compensation shared by all Mastercam 2017 lathe toolpaths (mclathe.dll). Source dump
 `decomp/mclathe_all.c` (local only). Addresses are mclathe image addresses. Labels: **decoded** = read in the dump;
-**by use** = inferred from how a value is used; **NOT DECODED** = not read. No code was changed; nothing here is ported yet.
+**by use** = inferred from how a value is used; **NOT DECODED** = not read. Ported 2026-11-27 for the Rough path: section 16 (viewer/lathe_toolcomp.c).
 Companion docs: `formats/lathe.md` (5.3, 6.4: callers), `formats/mcce_ctour_offset.md` (the mccore offset engine that
 `ccomp_pock` ends in), `formats/mcmill_2d_engines.md`.
 
@@ -249,7 +249,7 @@ lthcc1(this, ctour, long* n, ltool_rec* tool, short compType (op+0x568), u8 side
 ```
 Decoded skeleton: returns at once unless `cc_in_computer(compType)` and `tool[0x60]` (front edge defined). `break_arcs_tool_a(ctour, n, tool+0x40 vector's angle)` and, if `tool[0x61]`, again with the back-edge vector `tool+0x50`. `d = rec n end - rec 1` ; `proj = d . (orientation < 5 ? tool+0x40 : tool+0x48 swapped)` (decompile: for `tool[0] < 5` the pair is (0, front.x) else (front.y, 0); the dot is `d.y * v1 + d.x * v0`); if `|proj| >= tol^2` then `reverse = proj < 0` else `reverse = (side != 1)`, inverted again when orientation in {2,4,5,7} (mask 0xb4); `reverse` -> `lreverse_ctour(ctour, n)`. `dirFlag` from side, `reverse` and the 0x14a mask. Per segment (j = 2..n) `test_if_backside(tool, rec j, rec j-1, dirFlag, &front_j, &back_j)` into a 2-byte-per-record table; if n == 2 and neither flag is set: only the re-reversal, free, return. Else `make_subloops(tool, ctour, n, table, mode, extra, &flagA, &reverseTail)`, `find_inters_subloops(ctour, n, table)`; if `flagA` the first record is dropped (records shifted down, n--); if `reverseTail` n--; the contour is re-reversed if it was reversed.
 - **test_if_backside(tool, A, B, dirFlag, &frontHit, &backHit)** decoded: `v = dirFlag ? B - A : A - B` (components with |c| < tol zeroed); `c1 = v.y * tool[0x40] - v.x * tool[0x48]` (cross with the front-edge vector); if `|c1| >= 1e-12`: `frontHit = (c1 > 1e-12)`, inverted (`c1 <= 1e-12`) for orientation in {2,4,5,7}; else 0. If `tool[0x61] == 0` `backHit = 0` return. Else same with `tool+0x50 / +0x58` for `backHit`. If both set: if `tool angle +0x28 > pi/2` `frontHit = 0`; else compute `ang = atan2(v)` in [0, 2pi) (0 for a null vector) and clear `backHit` when the direction lies inside a per-orientation window built from `tool+0x20` (orientations 2..8, constants pi, 3pi/2, pi/2, 2pi - tol and `tool+0x20`; read: lines `LAB_1800b6702` ff.) : exact windows **not transcribed**.
-- **make_subloops** (442 lines) and **find_inters_subloops** (178 lines, a state machine with states 0xb..0x17 / 0x1f..0x21 over the 2-byte table, calling `intersect_sub_loop` and shifting records) were READ ONLY in outline: for each record flagged back/front they `insert_line` and `move_ctour_pt` by the tool front (`tool+0x40`) or back (`tool+0x50`) edge vector, carry the +0x28..+0x38 attributes, and for mode 'R' handle the first record specially (`tool+0x68`/`+0x28` equal pi/2 within 1e-6). Full rules: **NOT DECODED**.
+- **make_subloops** (442 lines) and **find_inters_subloops** (178 lines, a state machine with states 0xb..0x17 / 0x1f..0x21 over the 2-byte table, calling `intersect_sub_loop` and shifting records) were READ ONLY in outline: for each record flagged back/front they `insert_line` and `move_ctour_pt` by the tool front (`tool+0x40`) or back (`tool+0x50`) edge vector, carry the +0x28..+0x38 attributes, and for mode 'R' handle the first record specially (`tool+0x68`/`+0x28` equal pi/2 within 1e-6). Full rules: decoded 2026-11-28, section 17.
 
 ## 10. lthcc2_* and the end adjusts
 
@@ -283,6 +283,7 @@ All run only when `cc_in_computer(op+0x568)` and only act on the already offset 
 (the double-call pattern in finish: first `lthcc0(r = tool r + something, stock 0, 0)`; second `lthcc0(r = 0, stockX, stockZ)` when a stock is negative, then `lthcc2_finish`.)
 
 ## 12. NOT DECODED / unread (checklist)
+(2026-11-27: item 1 for the primitives listed in 16.1, item 3 (flag unused), item 7 TranslateCtourInfo and item 9 (SetSize(100) zero-fills) are closed: section 16.)
 
 1. mccore: `ofs_gt` (element offset), `construct_fillet` (corner arc / mitre decision and its flag outputs `filOk`, `cornerFlag`), `ents_adjacent`, `ints_gt`, `compute_tv`, `TrimEnt`, `get_angle_between_gt`, `get_ep` (a copy of get_ep is in decomp/mccore_pock.c, flag convention not verified for lathe use), `constr_ns_arc` (decomp/mccore_filter.c, not read), `pt_on_gt2`, `ints_gt2`, `arc_endpoints`, `break_arcs_into_q`, `unbreak_ctour_arcs`, `delete_ctour_coincident_pts` (names and uses known).
 2. `ccomp_pock_from_ctour` / `ccomp_pock`: wrapper contract above is decoded; ccomp_pock's full behaviour is only partly decoded (`mcce_ctour_offset.md`).
@@ -318,3 +319,170 @@ Check with the numbers of the millturn op 1 face line in lathe.md 6.4.
 ## 15. Summary: ready to port vs blocking
 - **Ready (decoded fully enough to port from these notes)**: LatheCutterComp0 control flow, OffsetCtourInfo, the OffsetLatheCtour element loop and the start / end ray construction, GetCutAngle, GetCtourDirStartEnd, MakeExtraTrimLines, init_nxt_prv / find_subloop / intersect_cc_info / find_lowest_index / SetLatheCtourInfo / trim_link_cc_info (structure), ShiftCloseGaps, lthcc2_rough with AdjustRoughCtourStart / End, stock_to_leave_shift, set_min_fil_angle, move_ctour_pt.
 - **Blocks exactness**: mccore `ofs_gt`, `construct_fillet`, `ents_adjacent`, `ints_gt` / `TrimEnt` (the geometric primitives; they are standard 2D line / arc offset, intersection and trimming but the tolerances and the filleting decision are in mccore); `ccomp_pock` full behaviour (mode 'F' primary engine) beyond `mcce_ctour_offset.md`; the unread `lthcc1` internals (`make_subloops`, `find_inters_subloops`, `test_if_backside` windows) and `TranslateCtourInfo` bookkeeping (needed only for stockX != stockZ, `lthcc1` only for tools with a back edge / compensation in computer).
+
+## 16. Rough path: decoded and ported 2026-11-27 (viewer/lathe_toolcomp.c, viewer/lathe_rough.c)
+
+Labels as above: [D] read in code, [U] by use, [N] not decoded. New dumps (local only, `decomp/` is git-ignored): `decomp/mccore_lathecc.c` (mccore:
+`compute_tv`, `construct_fillet`, `ents_adjacent`, `ofs_gt`, `get_ep`, `constr_ns_arc`, `compute_fillet_ep`, `l_offset`, `constr_arc_new`,
+`FUN_18000f270`, `pt_on_gt`, `pt_on_gt_new`, `cc_in_computer`, `set_min_fil_angle`, `Equal`, `rotate_pt`, `dist_to_finite_line`, `pt_on_line2`,
+`pt_on_line`) and `decomp/systypes_ints.c` (systypes.dll: `ints_gt` and its callees `l_ints_tol`, `la_ints_new`, `aa_ints_new`, `pt_on_arc`,
+`pt_on_gt_tol`, `pt_on_line_tol`, `t_on_line_tol`, `l_hv_ints`, `arc_endpoints`). Command: `flock ~/mastercam-re/ghidra.lock analyzeHeadless
+~/mastercam-re/ghidra_core mccore -process mccore.dll -noanalysis -readOnly -scriptPath tools/ghidra_scripts -postScript DumpDecomp.java OUT 'REGEX' 60 0`
+(`ints_gt` is imported by mccore from SYSTYPES.DLL: project `~/mastercam-re/ghidra_systypes`). The JVM needs `ulimit -v 8000000` (4 GB is too
+little for its address-space reservation) with `GHIDRA_HEADLESS_MAXMEM=2G`.
+
+### 16.1 The mccore / systypes primitives (section 12 item 1 closed for these) [D]
+- `ofs_gt 0x180169a90`: a line is moved by `d` towards the point `start + s (dy, -dx)` (`l_offset 0x1804b3980`: unit vector from the foot of the
+  perpendicular `proj_pt_ln` [U: not dumped, used as its name says] to that point; nothing moved when `Equal` (tol) - a degenerate line); **ok = 1 for
+  every line** (ofs_gt overwrites l_offset's flag). An arc: `r += d s`, negated for a CW arc (sweep < 0); ok = `r >= nc_tol`. So s = +1 is the right of
+  the travel direction.
+- `construct_fillet 0x180167bd0(g1, g2, P, d, s, cosLimit, fil, ok, corner)`: `t1` = g1's end tangent, `t2` = g2's start tangent (`compute_tv`); only
+  when `cross(t1, t2) * s >= tol` (the turn goes away from the offset side, i.e. the corner is convex on that side): `dot(t1, t2) <= cosLimit` -> the arc
+  about P from `P + d s (t1.y, -t1.x)` to `P + d s (t2.y, -t2.x)` (`compute_fillet_ep`), CW when s < 0 (`constr_ns_arc`, nc_tol), `ok = 1`; else
+  `corner = 1`. **A concave corner gets neither** (ok = corner = 0): the two offsets are left overlapping and the loop removal (7) cuts them
+  (intersect_subloops -> trim_link_cc_info). Section 14's "concave corner: trimmed at the intersection" happens there, not in the element loop.
+- `compute_tv 0x180167ae0` (flag 0 = end, 1 = start; arcs `(-sin a, cos a)`, negated for CW, normalised); `get_ep 0x1804b3370` (flag 0 = end,
+  1 = start); `constr_arc_new 0x1804b5830` (CCW from p1 to p2 about c - swapped for cw -, radius |start - c|, fails when the two radii differ by more
+  than the tolerance argument; chord < tol: full circle; sweep normalised to (1e-8, 2 pi]); `constr_ns_arc 0x1804b5c00` (then for cw: start + sweep,
+  -sweep); `ents_adjacent 0x180168170` (end of g1 / start of g2 within nc_tol in x and y); `ints_gt` (systypes 0x180001670: line-line one point -
+  `l_ints_tol` with the axis-parallel cases `l_hv_ints` and the near-parallel midpoint rule -, line-arc / arc-arc two, the nearer to the hint first).
+- `CLToolComp::TrimEnts 0x1800baf00`: two lines with a common end point (tol) are left alone **and the caller's flag stays uninitialised**
+  (`trim_cc_info`'s local) [D]; the port reads it as 0 - only OffsetLatheCtour's line / arc retry reads that flag, and two lines never get there [U].
+
+### 16.2 OffsetLatheCtour / GetCtourDirStartEnd details (5, 5.4) [D]
+- `GetCtourDirStartEnd`: startDown is decided by the first element ending at rec 2 .. n-1 (never the last element) of length >= 2 tol; endUp by the
+  first, from the end, of the elements ending at rec n .. 3 (never the first element). A one-element contour has neither.
+- The end ray `Le` (end point -> + (1e6, 0) rotated by cutAngle) is appended, offset and trimmed **whatever endUp says** (endUp only gates the arc
+  case `Le2`); then dropped. The start ray is inserted only with startDown. For Rough (opcode 0x3c) the start ray stays in `out` and OffsetCtourInfo
+  deletes ctour rec 1 after SetLatheCtourInfo.
+- 4.1 confirmed in the element loop: OffsetLatheCtour never reads its `flag` argument.
+
+### 16.3 ShiftCtourInfo (8) - decoded in full [D]
+`ShiftCtourInfo 0x1800b9740`: delete_ctour_coincident_pts (1e-12); sign by side; `diff = max - min` of the two stocks, nothing unless `diff > tol`;
+`axis = stockZ < stockX` (1 = y = lathe X: the larger X stock is the extra shift); `break_arcs_into_q`; `OffsetLatheCtour(dist 0, hasCut 0)` (the
+contour as elements, no fillets since dist < tol); `TranslateCtourInfo`; `ShiftCloseGaps`; the loop removal and `SetLatheCtourInfo` of 4 (without
+OffsetCtourInfo's iteration limit). The arcs stay broken at the quadrants (no unbreak).
+`TranslateCtourInfo 0x1800b9ac0(arr, n, axis, dist, sign, angle)`, with `v` the current move vector, `run` = the first element not yet moved (0 at the
+start) and `next` = the element after the last moved one:
+- per element i: a line of length >= 1e-5 whose normal `nr = (sign dy, -sign dx)` is not parallel to the other axis (for axis 0: angle(nr) within
+  1e-6 of pi/2 or 1e-5 of 3 pi/2, or |nr.x| < 1e-5 with |nr.y| > 0.001; axis 1 the same about 0 / pi / 2 pi) and whose normalised component on the axis
+  exceeds 1e-6 is **moved**: `v[axis] = sgn(component) dist`; every arc is moved by `sgn` of its chord normal's component (0 when it is 0). A moved
+  element: `TranslateCtourInfoEnt(i, v, start, end)`, mark (+0x40) = sgn(v[axis]), and the pending run `run .. i-1` goes with the same `v`: element 1
+  with its start kept, the run's first element (when > 1) moved whole and trimmed to the element before it (`trim_cc_info(k-1, k)`), the others moved
+  whole; `run = next = i + 1`.
+- after the loop, the elements `next .. n` go with the last `v` (element 1 start kept, element n end kept, the first of them trimmed to the one before);
+  when nothing moved at all: all elements by `+dist` (angle 0 / 2 pi / pi/2 within 1e-5) or `-dist` (pi / 3 pi/2), else MCAssert 0x6f8.
+- `TranslateCtourInfoEnt 0x1800ba9d0`: an arc's centre moves; a line's start / end move as asked, both when a partial move is asked but |v| exceeds the
+  line's length.
+`ShiftCloseGaps 0x1800b92d0`: for neighbours i, i+1 with marks (-1, +1) or (+1, -1): no change when `ints_gt` (hint (0, 0), tol) finds a point on one
+of them (`pt_on_gt2`); else, when |`get_angle_between_gt(e_i, e_i+1, sign)`| < pi (0x1800bb550: the two END tangents' angle difference, signed by
+`sign`, 0 when both are horizontal-ish) and the gap end(e_i) -> start(e_i+1) exceeds tol: a line is **inserted at i+1** (MCAssert 0x89a when the gap is
+not axis-parallel; the port refuses that case). The inserted record's mark copies an unset stack slot [U: read as 0].
+`break_arcs_into_q 0x180016760` (and `break_ctour_arcs_q 0x180016970`, the same code: 16 bytes before `build_lctour`): `reconstruct` (constr_arc_new,
+nc_tol), `break_arc_q 0x180016500` (start, `k pi/2` for `k = floor(sa / (pi/2) + 1)` - skipped when within tol of the start -, then every pi/2 while
+`ang - end <= -1e-6`, the end; reversed for CW; a point closer than nc_tol to its neighbour dropped: the first pair drops its second point, a later pair
+its first), `filter_points 0x180017690` (nc_tol), the record replaced by copies with the piece end points. `BufferCutAlongEnt` uses
+`constr_arc_new` + `break_arc_q` the same way on the world-frame arc.
+
+### 16.4 The Rough callers (formats/lathe_rough_geometry.md 3.2, cc in the computer) [D]
+- `CompPart`: `lthcc1(part, 'R', 0.0)` - ported as its identity test (`lathe_backside`, lathe_plunge_lthcc1.md 5.4): a flagged segment is refused.
+- `CompBoundaries 0x1801fa550` (read again in full): `r = ltool +8` when `cc_in_computer`; the first / last element types of P are taken before the
+  offset; K: `lthcc1(K, 'R', -1.0)` (identity test again); `lthcc0(P, 'R', r, prm +0x38, prm +0x40, side, -, 1, m > 0, -this+0x108)` and for K
+  `(..., 0, 0, ...)`; `lthcc2_rough(P, this[0x112], rawStart, rawEnd, firstIsArc, lastIsArc)` (rawStart / rawEnd are only read); trims at
+  `max(raw y, top) + r`; S translated by `(0, +-r)` (the sign table of 3.2 step 9); OptimizeCompInControl only for `cc_in_control` and op +0x56c.
+- `WriteCutList 0x1801f6c60`: for `cc_in_computer` every cut-list point and the part contour are moved by `-(ltool +0x30, +0x38)` rotated into the cut
+  frame (`rotate_pt` with this+0x170 / +0x178); the part is moved back after the pass.
+- Not decoded (refused): `FindCutPoints`' cc-computer replacement of a 'C' (stock) cut end by the farthest raw-stock hit `'S'` (lathe_rough_passes.md 3.2,
+  only reached with a stock chain whose cut ends on the stock).
+
+### 16.5 Port and check
+`viewer/lathe_toolcomp.c` ports sections 3 - 8 for modes other than 'F' (LatheCutterComp0 with OffsetCtourInfo, the loop removal 7 including
+`intersect_subloops` / `ints_on_gt2` / `LineLineIntersect`, ShiftCtourInfo) and lthcc2_rough with AdjustRoughCtourStart / End (10). Refused (message):
+mode 'F' (ccomp_pock_from_ctour first), OffsetCtourInfo failing (the ccomp_pock fallback), a one-arc contour (break / unbreak), GetCutAngle for other
+opcodes, a non-axis-parallel ShiftCloseGaps gap. Since 2026-11-27 Rough with compensation off goes through the same lthcc0 (r = 0) instead of the
+earlier ccomp_pock stand-in (`offset_ct`, removed); kept by user decision Q-LRC3 (2026-11-28).
+Result (tools/tests/lathe_oracle.py, formats/lathe_oracle.md): lathe.mcam_8 ops 1 / 2 (stock 0.01 / 0.01) and millturn.mcam_8 op 2 (stock X 0.01 /
+Z 0.005: ShiftCtourInfo) give the stored NCI's cut moves, max deviation 1e-12; their start / end-of-operation rapids are not made
+(lathe_nci_records.md 4: `add_rapid_from_prev_pt` from the previous operation's end - decoded but not ported; `WriteHomePosPts` / `SendLToolHome` with
+components - NOT DECODED).
+
+## 17. lthcc1: make_subloops and its helpers - decoded and ported 2026-11-28 (viewer/lathe_toolcomp.c `ltc_lthcc1`)
+
+Closes section 9 / 12 item 6 and formats/lathe_plunge_lthcc1.md 5.3 for the parts listed. Labels [D] / [U] / [N] as in 16.
+
+### 17.1 lthcc1 0x1800b5480 [D] (corrections to 9 / lathe_plunge_lthcc1.md 5.1)
+- The flag table is `calloc(4 n, 2)` (8 n bytes, 2 bytes per record, room for the records make_subloops adds): **[2 j] = back flag, [2 j + 1] = front
+  flag** of the element ending at record j (`test_if_backside(.., &front, &back)` -> table[2 j + 1] = front, table[2 j] = back); record 1's pair is 0.
+- With n < 2 the test loop is skipped and make_subloops runs at once. The identity case is n == 2 with both flags of element 2 at 0.
+- After `make_subloops(tool, c, n, table, mode, extra, &flagA, &flagB)` and `find_inters_subloops(c, n, table)`: flagA -> records 2 .. n shift down by one
+  (record 1 dropped), n - 1; flagB -> n - 1; then the re-reversal. (The variable that holds "reversed" is saved before make_subloops reuses its slot.)
+- The side argument: bnci_lfinish passes the chain's side byte (OneChain +0x18), which it also copies to op +0x56a (l.64905 / 64919); CompPart
+  (l.347359) and CompBoundaries (l.357591) pass op +0x56a; the stock copy K gets `extra = (prm +0 < 2) ? -1.0 : +1.0`.
+
+### 17.2 break_arcs_tool_a 0x1800b4750 / break_arc_angles 0x1800b4580 / CheckAngleBetweenAngles 0x1800b3ef0 [D]
+`theta = FUN_180015a70(edge vector)` (angle in [0, 2 pi), 0 for |v|^2 < 1e-12). Per arc record i: `reconstruct` (constr_arc_new, nc_tol: CCW a_2d);
+`break_arc_angles(a, theta - pi/2, theta + pi/2, cw)`: points = start; `theta - pi/2` if `CheckAngleBetweenAngles` holds, else `theta + pi/2` if it holds;
+end (start + sweep) - each through `insert_pt` (centre + r (cos, sin)), the list reversed for CW. `CheckAngleBetweenAngles(ang, arc, lo, hi, tl)`: ang
+reduced while > hi, raised while < lo (2 pi steps), true when `tl < (ang - lo) r` and `tl < (hi - ang) r`; the call passes lo = start, hi = start +
+sweep, tl = tol_exref (disassembly 0x1800b4603 .. 0x1800b463b: stack slots 0x20 / 0x28). Three points -> the record becomes two copies with the end
+points pts[1], pts[2] (the second end recomputed from its angle). A failed reconstruct leaves the gt uninitialised [N]: refused.
+
+### 17.3 insert_line 0x1800b4c30 [D]
+`n += 1`; records m - 1 .. n - 1 move up by one **including record m - 1 itself** (the copy loop stops after `rec[m] = rec[m - 1]`), the table pairs
+with them; `rec[m].type = 'L'`. So the new record m is a zero-length line at record m - 1's point (it keeps that record's centre / direction bytes).
+
+### 17.4 make_subloops 0x1800b5890 [D] (transcribed in `make_subloops`, labels in the comments)
+Loop `i = 1; do { j = i + 1; ... } while (i < n)` with the flags of element j (b, f), of j - 1 (pb, pf; only j >= 3) and j + 1 (nb, nf; only j < n), read
+before any insert. `cur = b || f`, `prev`, `next` likewise; `S = !prev || (b != pb && f != pf)`.
+- `cur && S` (a run starts): for modes 'F' / 'G' with j == 2: flagA = 1; mode 'R' with j == 2: `b14 = 1` when (table back(3) == 0 or |tool +0x68 -
+  pi/2| >= 1e-6) and |tool +0x28 - pi/2| < 1e-6, or when back(3) != 0 and |tool +0x68 - pi/2| < 1e-6. `insert_line(j)`, record j moved by the back vector
+  (tool +0x50) when back(j + 1) != 0 else the front vector (+0x40) (`move_ctour_pt`), table(j) = table(j + 1), i = j + 1; then, if prev, the end block.
+- `!cur`: i = j; if prev the end block.
+- end block at m = i (when `!cur || S`): `insert_line(m)`, record m - 1 moved by back / front by back(m - 1), record m 'L', i = m + 1.
+- then for `cur`: if next: when (b && nb) or (f && nf) and i < n: record i moved (vector by back(i)); when b != nb and f != nf and i < n: `insert_line(i + 1)`,
+  record i moved (vector by back(i + 1)), table(i) = table(i + 1), table(i + 1) = 0, i += 1. If i == n: a copy of record n appended ('L'); back(i) == 0 ->
+  record i moved by the front vector and front(n) = 1, else by the back vector; i = n.
+- (the attribute copies +0x28 / +0x30 / +0x38 between the records: not carried in the port, their meaning [N]; not geometry.)
+Net effect: each run of flagged elements is translated by the tool's edge vector and joined to the unmoved contour by lines along that vector.
+After the loop: `k` = the first element of length >= tol. Branch A when `tool +0x28 <= pi/2` or `>= pi` or back(k) == 0: the first flagged record k; if
+`3 < n`, `k < n`, back(k) != 0: `insert_line(1)` (copies the unused record 0), record 1 = record 2 (the start) with type 'L', then moved by the back
+edge across one axis: y +- back.y when extra == 1.0 or (extra != -1.0 and orientation > 4) (+ when tool +0x28 <= pi/2), else x: extra == -1.0: + when
++0x28 <= pi/2 else -; extra 0: + when +0x28 > pi/2 else -; flagA = 1. Otherwise flagA = 0 unless the mode is 'F' / 'G', and flagA = 1 when b14.
+Branch B (+0x28 in (pi/2, pi) and back(k) != 0): `insert_line(1)` leaves record 1 a copy of the unused **record 0**, of which only one coordinate is then
+set (from record k / 3): **[N] (refused)** - the caller's record 0 contents are not known.
+Tail: `tool +0x20` in [0, pi/2) and front(n): a copy of record n appended, flags 0, with y (extra == 1.0, or extra != -1.0 and orientation > 4) or x set to
+record n - 2's; flagB = 1. Else when (+0x20 <= -pi/2 or >= 0 or front(n) == 0): mode 'G': n > 3 and record n unflagged -> v = front(n - 1); other modes:
+m = the last flagged record, n > 3, 1 < m < n -> v = front(m); v != 0: a copy of record n appended, flags 0, x += front.x (orientation < 5) or y +=
+front.y; flagB = 1; else flagB = 0. Else (+0x20 in (-pi/2, 0) with front(n)): flagB = 1.
+
+### 17.5 find_inters_subloops 0x1800b4960 / intersect_sub_loop 0x1800b4cc0 [D]
+State: 0xb when front(2), else 0xc when back(2), else 0xd; `idx = 2 .. n` (n re-read in the loop test, cached for the `idx == n` tests and refreshed after
+each cut). In 0xb / 0xc / 0xd (and idx != n): the run goes on while element idx + 1 is of the same kind (0xb: front, 0xc: back, 0xd: unflagged); when it
+changes: i = idx, j = idx + 1, state 0x15 (idx + 1 front), 0x16 (back only) or 0x17 (unflagged). In 0x15 / 0x16 / 0x17 the run of that kind goes on likewise;
+when it ends (or idx == n): k = idx, state + 10 and at once: `intersect_sub_loop(c, 2, i, j, k, &P, &a, &b, &found)`. Found: record a's point = P,
+records a + 1 .. b - 1 deleted (n -= b - a - 1, the table with them), i = a, j = a + 1, idx = a. Not found: i = k, j = k + 1. Then state 0x15 / 0x16 /
+0x17 by element idx + 1 when idx < n, else state - 10.
+`intersect_sub_loop`: for b = j .. k (element b reconstructed), a = i, i - 1, .. down to lo = 2 (the test `a <= lo` comes before the decrement), skipping
+a = b - 1 and b + 1: `ints_on_gt2(' ', element a, element b, v_z, nc_tol)`; the first point found is P; if P lies within tol of record
+b and b < k, b += 1. (When ints_gt2 fails, ints_on_gt2 does not write its count: the stale count is read as 0 [U].)
+
+### 17.6 test_if_backside 0x1800b64c0 [D]
+As lathe_plunge_lthcc1.md 5.2 (re-read: the windows match; the default case covers orientation 1 and any other value: clear back when `a <= ang`).
+`lreverse_ctour 0x180018a50` [D]: each record k < n takes record k + 1's type / CW / centre (an arc's CW inverted), record n becomes 'L', then the order is
+reversed.
+
+### 17.7 Check
+`tools/tests/lathe_oracle.py`: millturn.mcam_8 op 4 (Finish, tool orientation 1 with both edges, a chain whose second arc lies behind the back edge)
+now regenerates its stored NCI move for move (7 moves, max dev 9e-16): the run is moved by the back vector (-0.0602, -1.1496), the loop cut where the
+moved run meets the offset arc. Every other local op unchanged (formats/lathe_oracle.md "2026-11-28"). Rough calls the same lthcc1 for the part and the
+stock copy (no local Rough op has a flagged segment).
+
+## 18. Finish (mode 'F') through lathe_toolcomp.c - 2026-11-28 [D]
+Call path: `CLFinishTp::CutOneChain 0x180054340` -> `OffsetContour 0x180057d10` (l.62552 / 62574) -> `lthcc0 'F'` -> `LatheCutterComp0 0x1800b74e0`:
+`ccomp_pock_from_ctour` first, `OffsetCtourInfo` (flag 0) only when it fails, then `unbreak_ctour_arcs` (a one-arc contour was split by
+break_arcs_into_q) and `ShiftCtourInfo` for |stock X - stock Z| > tol. So the ported OffsetCtourInfo is Finish's **fallback**, not its engine; the
+primary engine stays the mcce substitute (`lathe_finish.c fin_pock` -> `mcce_contour_offset`, passed to `ltc_lthcc0` as the `pock` callback).
+OffsetContour [D]: `d = m * step + r` (m = N - k for step >= 0); one `lthcc0('F', d, stock X, stock Z, side)` when (stock X >= 0 or -stock X <= d) and
+(stock Z >= 0 or -stock Z <= d); else `lthcc0('F', d, 0, 0, side)` then `lthcc0('F', 0, -stock X, -stock Z, side')` with side' = 0 for side 1, 1 for side
+0 (another side: 0 without negating); then lthcc2_finish. Ported in lathe_finish.c; unequal and negative stocks are no longer refused (no stored op with
+either: unverified). `unbreak_ctour_arcs 0x180019a60` [D]: records i, i + 1 both arcs with the same CW byte and centres within 1e-12: record i deleted.

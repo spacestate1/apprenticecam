@@ -416,10 +416,10 @@ int geo_cursor_on_plane(const V3 *p) {
    decomp/mccore_tp_select_depth.c), Analyze's new position (5342), the Stock Setup origin / corner picks (FUN_1801f16f0 /
    FUN_1801f1840 point_proc), the Extrude panel's AutoCursor / direction picks (sld 905 / 485, mask 0x4003). Before, the
    marker was drawn only for the wireframe commands, so these picks showed no snap (ours: the same geo_snap as the click) */
-int cui_point_pick_active(void) { return lk_pick || az_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4 || ex_pick == 5 || ex_pick == 6)); }
+int cui_point_pick_active(void) { return lk_pick || az_pick || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4 || ex_pick == 5 || ex_pick == 6)); }
 static V3 pp_cur; static int pp_on, pp_snapped; static long pp_key_seen;
 /* which pick is armed (a new / re-armed pick must not show the last pick's marker before the next mouse move) */
-static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) : 0; }
+static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) + 65536L * lco_pick : 0; }
 static int pp_live(void) { if (pp_on && pp_key() != pp_key_seen) pp_on = 0; return pp_on && pp_key(); }
 void pp_hover(const double world[3]) {
     if (cui_view_drag) return;

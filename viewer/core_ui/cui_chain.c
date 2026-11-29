@@ -67,6 +67,7 @@ void chain_prompt_upd(void) {
        4270 "Select the first entity" / 4271 "Select the last entity" */
     if (sld_mode) { sld_prompt(); return; }          /* Solids mode: the solid selection's prompt (cui_sldchain.c) */
     if (plg_picking()) { snprintf(cam_msg, sizeof cam_msg, "%s", ms_pt_prompt()); return; }   /* the 3D ops' point picks after the op dialog (msurf flow below) */
+    if (lop_chaining) lop_prompt();                  /* the lathe chaining: RunLatheChainDlg's prompt by its state (cui_lface.c) */
     if (!chain_prompt[0]) { cam_msg[0] = 0; return; }
     if (chain_single == 4) { snprintf(cam_msg, sizeof cam_msg, "Select area"); return; }
     if (chain_single == 2 && partial_waiting) { snprintf(cam_msg, sizeof cam_msg, "Branch point reached.  Select next branch."); return; }   /* state 3: 4269 */

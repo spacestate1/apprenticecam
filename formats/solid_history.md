@@ -106,16 +106,16 @@ types (`mc_opType_is_toolpath`) are not written (`FUN_18026a110`).
 | 0xa | Chamfer | SldChamferOp (FUN_180277a60) | 0 |
 | 0xb / 0xc / 0xd | Boolean Remove / Common / Add | SldBooleanOp (FUN_180276ac0, 0xa0) | 0 |
 | 0xe | Body (a "brick", imported / history removed) | SldBodyOp (FUN_18026e130, 0x198) | 0 |
-| 0xf..0x13 | Block / Cone / Cylinder / Sphere / Torus | SldPrimitiveOp (FUN_180285cd0) | 0 |
+| 0xf..0x13 | Block / Cone / Cylinder / Sphere / Torus | SldPrimitiveOp (FUN_180285cd0; formats/solid_primitive_save.md) | 0 |
 | 0x14 | Shell | SldShellOp (FUN_180289bc0) | 0 |
 | 0x15..0x17 | Loft Cut / Boss / Loft | SldLoftOp (FUN_180282db0) | 0 |
 | 0x18 | Toolpath (solid chain of a toolpath) | SldToolPOp (FUN_18028c700, 0x170) | 8 (BRACKET4 x2 copies, buckle-*) |
-| 0x19 | Draft Face | SldDraftFaceOp (FUN_180279b00) | 0 |
-| 0x1a | Trim to surface/sheet | SldTrimOp (FUN_180290ba0) | 0 |
+| 0x19 | Draft Face | SldDraftFaceOp (FUN_180279b00; decoded 2026-11-28, formats/solid_draft.md) | 0 |
+| 0x1a | Trim to surface/sheet | SldTrimOp (FUN_180290ba0; decoded 2026-11-28, formats/solid_trim_plane.md) | 0 |
 | 0x1b | FBM Drill | SldFeatureDrillOp (FUN_18027d320) | 0 |
 | 0x1c | Lathe Toolpath | SldFeatureLatheOp (FUN_18027ec90) | 0 |
-| 0x1d | Thicken | SldThickenOp (FUN_18028c0b0) | 0 |
-| 0x1e / 0x1f | (no opmanres name) | [inferred from vtable address order] SldFXFOp (FUN_1802822b0) / SldPatternOp (FUN_180283970) | 0 |
+| 0x1d | Thicken | SldThickenOp (FUN_18028c0b0; formats/solid_thicken.md) | 0 |
+| 0x1e / 0x1f | (no opmanres name) | SldFXFOp (FUN_1802822b0 writes type 0x1e; read / write formats/solid_fillet.md 13.2) / [inferred from vtable address order] SldPatternOp (FUN_180283970) | 0 |
 Other types: sld 278 "Unknown operation." Class hierarchy: McOperation <- McChainOp (Extrude, [inferred] Revolve /
 Sweep / Loft) and McSldEntOp (ToolP, [inferred] Fillet / Chamfer / Boolean ...), SldBodyOp directly on McOperation.
 
@@ -408,7 +408,7 @@ save (File > Save As part, `qc_save_part`): SOLID_ID with the geometry, SOLIDXMT
 | chain data | direction + the Top plane (0,0,0 / 0,0,1 / 1,0,0); a -Z direction as -(0,0,1) = (-0.0, -0.0, -1.0) | 311 / 311 user chain records; test-cube's -0.0 |
 
 **Refused** (the save writes the part without the solid and says why): bodies whose op names are NOT DECODED - Both directions, Draft,
-Thin wall (their sweep / boolean / thicken naming was not traced), primitives (SldPrimitiveOp NOT DECODED), and any later op on such a body.
+Thin wall (their sweep / boolean / thicken naming was not traced), primitives with a start / end angle (formats/solid_primitive_save.md 2; full primitives are written since 2026-11-28), and any later op on such a body.
 Solids of the part itself are written as stored (no op of this program changes them yet: Cut / Boss target bodies made here only).
 
 **Proofs** (all against Mastercam-written data; Mastercam itself cannot run here, so no written file has been opened in Mastercam):

@@ -9,8 +9,13 @@
  * HOLDERCLASS at this+0xb00 (HOLDERCLASS::InfoPtr 0x180150190 = +8). Units: the record holds inches; the getters' metric
  * argument (IsMetric(): the part's units) multiplies lengths by 25.4.
  *
- * Refused (NOT DECODED): custom tools (type 5: CUSTOMLTOOLCLASS), thread tools (type 1: THDINSERTCLASS), drills (type 4:
- * LDRILLTOOLCLASS), B-axis ops (TurningOpUsesBAxis: the machine definition's axis combination). */
+ * Drills (type 4, LDRILLTOOLCLASS at this+0xaf8): Make_op_tool's drill branch (2026-11-28, branch lathe-new-drill; formats/lathe.md
+ * 14.4); taps (DrillType > 6: Pitch / NumThreads) refused.
+ * Thread tools (type 1, THDINSERTCLASS at this+0xae0, 2026-11-28, branch lathe-thread): Orient's type-1 rule, CalcToolCenter's type-1 branch
+ * (ThdType 5 / 6: -FlatWidth / 2) and Make_op_tool's +0x18 pitch (IsMetric ? Pitch : 1 / Pitch = threads per inch); THDINSERT = INSERTCLASS::ThdPtr
+ * 0x18015cb90 = INSERTCLASS +0x158 (SetInfo case 1 copies body +0xa8 to INSERTCLASS +8: body +0x1f8, B_THD below).
+ * Refused (NOT DECODED): custom tools (type 5: CUSTOMLTOOLCLASS), B-axis ops
+ * (TurningOpUsesBAxis: the machine definition's axis combination). */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -59,6 +64,16 @@ static void ws(uint8_t *o, uint32_t at, int16_t v) { memcpy(o + at, &v, 2); }
 #define B_H 0x828           /* Height 0x14fcb0 */
 #define B_COMP 0x840        /* this+0x848: CompStatus 0x14dc90 (0 -> 2), CenterComp 1, TwoPtComp 3, LTipComp 4, SharpCornerComp (v & ~2) == 0 */
 #define B_STATION 0x9d8     /* ToolStation 0x18015cd10 */
+/* LDRILLTOOL (LDRILLTOOLCLASS +0x998 = INSERTCLASS::DrillPtr 0x18014e0f0 = INSERTCLASS +0x158; SetInfo 0x180158390 case 4 copies body
+   +0xa8 to INSERTCLASS +8, so LDRILLTOOL = body +0xa8 + 0x150): +0 DrillType 0x18014e100 (u8), +8 Diameter 0x18014e090 (x 25.4 for
+   IsMetric), +0x18 TipAngle 0x18015cc00 (degrees), +0x38 NumFlutes 0x180153500 (i32), +0x60 Pitch / NumThreads (taps, not ported).
+   Measured: millturn.mcam_8 slot 310 DrillType 5 dia 0.656 tip 118, slot 40 DrillType 3 dia 0.75 tip 90 (its ops 3 / 14: op +0x2e8 / +0x300) */
+#define B_DRL (B_INS + 0x150)
+/* THDINSERT (THDINSERTCLASS +0x998 = INSERTCLASS::ThdPtr 0x18015cb90 = INSERTCLASS +0x158, the same body bytes as LDRILLTOOL): +4 ThdType 0x18015cba0
+   (i32), +8 External 0x18014e1a0 (i32), +0x10 Pitch 0x1801542d0 (inch; x 25.4 for the metric argument; < tol -> 1.0), +0x28 FlatWidth 0x18014e570,
+   +0x30 FirstDOC 0x18014e520, +0x38 LastDOC 0x180150cb0, +0x40 FinPassAllowance 0x18014e290, +0x48 Pulloff 0x180154400 (lengths inch, x 25.4 for
+   the metric argument; the no-argument forms by INSERTCLASS::Metric), +0x50 NSpringCuts 0x180153390 (i16) */
+#define B_THD B_DRL
 
 /* op_tool_info offsets (Make_op_tool) */
 #define T_LT 0x1d8          /* the ltool_rec */
@@ -89,6 +104,9 @@ static const short tbl_sp[9] = { 1, 2, 1, 4, 3, 6, 5, 8, 7 };      /* DAT_18030f
 static int orient(const uint8_t *b, const LtCtx *cx, int p1, int p2) {
     int ty = tool_type(b), H = b[B_HLD + 1 + bi(b, B_HLD_SHAPEI)], L = bi(b, B_HLD_L) != 0, V = bi(b, B_HLD_V) != 0, o = 1;
     int grooveIF = (H == 'I' || H == 'F');
+    /* Orient 0x180153db0 case 1 (thread): ((char)H + 0xbf) & 0xd7 == 0 and H != 'a' (H = 'A' / 'I' / 'i') -> the groove I / F branch, else type 0's */
+    int thdA = ty == 1 && ((((unsigned)(int8_t)H + 0xbfu) & 0xd7u) == 0) && H != 'a';
+    if (ty == 1) { ty = thdA ? 2 : 0; grooveIF = thdA; }
     if (!turret_top(b[B_TURRET])) {
         if (ty == 2 && grooveIF) o = V ? 6 - L : L + 1;                  /* LAB_180153f90 */
         else if (ty == 0 || ty == 2) o = V ? 4 - L : L + 7;
@@ -134,6 +152,12 @@ static int calc_tool_center(const uint8_t *b, const LtCtx *cx, P2 *c, char *err,
         if (comp != 4) a = cr;
         else { snprintf(err, errn, "lathe tool: groove tool with lead-tip compensation (CalcToolCenter 0x18014d0f0) NOT PORTED"); return 0; }
         rr = cr;
+    } else if (ty == 1) {                                  /* THDINSERTCLASS::ThdType 5 / 6: FlatWidth() * -0.5, else 0; rr = CornerRad() */
+        int tt = bi(b, B_THD + 4);
+        a = (tt == 5 || tt == 6) ? bd(b, B_THD + 0x28) * (bi(b, B_INS_MET) ? 25.4 : 1.0) * -0.5 : 0.0;
+        rr = cr;
+    } else if (ty == 4) {
+        a = 0; rr = 0;                                     /* CalcToolCenter: no branch for type 4 - the centre offsets stay 0 */
     } else { snprintf(err, errn, "lathe tool: tool type %d (CalcToolCenter 0x18014d0f0) NOT DECODED", ty); return 0; }
     switch (orient(b, cx, 1, 1)) {
     case 1: c->x = a; c->y = rr; break;
@@ -177,7 +201,8 @@ static int get_ltool_rec(const uint8_t *b, const LtCtx *cx, Ltr *t, char *err, s
     double m = cx->metric ? 25.4 : 1.0; int ty = tool_type(b);
     memset(t, 0, sizeof *t);
     t->orient = orient(b, cx, ty != 3, 1);
-    t->r = bd(b, B_INS_CR) * m;                            /* INSERTCLASS::CornerRad(IsMetric()) (types 0 / 2 / 3) */
+    t->r = ty == 4 ? bd(b, B_DRL + 8) * m * 0.5            /* type 4: LDRILLTOOLCLASS::Diameter(IsMetric()) * 0.5 */
+                   : bd(b, B_INS_CR) * m;                  /* INSERTCLASS::CornerRad(IsMetric()) (types 0 / 2 / 3) */
     t->w = bd(b, B_W) * m; t->h = bd(b, B_H) * m;
     t->a1 = bd(b, B_A1) * DEG; t->a2 = bd(b, B_A2) * DEG;
     P2 c; if (!calc_tool_center(b, cx, &c, err, errn)) return 0;
@@ -240,9 +265,8 @@ int lt_make_op_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, uint8_t *o, c
     if (cx->b_axis) { snprintf(err, errn, "lathe tool: a B-axis turning op (TurningOpUsesBAxis 0x1801780f0; SetOpAngles' B-axis branch) NOT DECODED"); return 0; }
     int ty = tool_type(b);
     if (ty == 5) { snprintf(err, errn, "lathe tool: custom tool (CUSTOMLTOOLCLASS) NOT DECODED"); return 0; }
-    if (ty == 1) { snprintf(err, errn, "lathe tool: thread tool (THDINSERTCLASS) NOT DECODED"); return 0; }
-    if (ty == 4) { snprintf(err, errn, "lathe tool: drill / tap / reamer (LDRILLTOOLCLASS) NOT DECODED"); return 0; }
-    if (ty != 0 && ty != 2 && ty != 3) { snprintf(err, errn, "lathe tool: tool type %d unknown", ty); return 0; }
+    if (ty == 4 && b[B_DRL] > 6) { snprintf(err, errn, "lathe tool: a tap (DrillType %d > 6: Make_op_tool's Pitch / NumThreads branch) is NOT PORTED", b[B_DRL]); return 0; }
+    if (ty != 0 && ty != 1 && ty != 4 && ty != 2 && ty != 3) { snprintf(err, errn, "lathe tool: tool type %d unknown", ty); return 0; }
     int met = cx->metric != 0; double m = met ? 25.4 : 1.0;
     memset(o, 0, LT_OPTOOL_SIZE); wi(o, 0x268, (int32_t)cx->keep_268);       /* memset 0x288, +0x268 kept */
     ws(o, 4, (int16_t)ty);                                 /* ToolType(0, 1): not custom -> body +0x1f0 */
@@ -268,7 +292,21 @@ int lt_make_op_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, uint8_t *o, c
     if (t.fa) { wd(L, 0x40, t.pa.x); wd(L, 0x48, t.pa.y); }
     if (t.fb) { wd(L, 0x50, t.pb.x); wd(L, 0x58, t.pb.y); }
     L[0x60] = (uint8_t)t.fa; L[0x61] = (uint8_t)t.fb;
-    wd(o, 0x10, t.r);                                      /* ToolType(1, 0) != 4: +0x10 = the ltool_rec's radius (+0x1e0) */
+    if (ty != 4) {                                         /* ToolType(1, 0) != 4: +0x10 = the ltool_rec's radius (+0x1e0) */
+        wd(o, 0x10, t.r);
+        if (ty == 1) {                                     /* thread: +0x18 = IsMetric ? Pitch(1) : 1 / Pitch(0) (Pitch < tol -> 1.0) */
+            double pi = bd(b, B_THD + 0x10) * m; if (pi < cx->tol) pi = 1.0;
+            wd(o, 0x18, met ? pi : 1.0 / pi);
+        }
+        return 1;
+    }
+    /* Make_op_tool 0x180152060, ToolType(1, 0) == 4: +8 = Diameter(IsMetric()); +0x10 = DrillType 5 ? INSERTCLASS::CornerRad(IsMetric()) of
+       the drill's INSERTCLASS : 0; +6 = |+0x10| < tol ? 0 : |+0x10 - dia / 2| < tol ? 2 : 1; +0x52 = NumFlutes; +0x20 = TipAngle(0) (deg) */
+    double dia = bd(b, B_DRL + 8) * m, r10 = b[B_DRL] == 5 ? bd(b, B_INS_CR) * m : 0.0;
+    wd(o, 8, dia); wd(o, 0x10, r10);
+    ws(o, 6, (int16_t)(fabs(r10 - 0.0) < fabs(cx->tol) ? 0 : fabs(r10 - dia * 0.5) < fabs(cx->tol) ? 2 : 1));
+    ws(o, 0x52, (int16_t)bi(b, B_DRL + 0x38));
+    wd(o, 0x20, bd(b, B_DRL + 0x18));
     return 1;
 }
 
@@ -313,6 +351,37 @@ int lt_face_default_cc(const uint8_t *b, uint32_t n, const LtCtx *cx, int away_f
     *cur_index = v; *op56a = v;
     return 1;
 }
+
+/* LATHETOOLCLASS::IDTool 0x18014ffb0 (PARAM = its char argument): ToolType(1, 0) 4 (drill) -> 1; bottom turret: Orient(1, 1, 0) 1 / 2, or
+   with PARAM Orient(0, 1, 0) 5 / 6; top turret: Orient(1, 1, 0) 3 / 4, or with PARAM Orient(0, 1, 0) 7 / 8. Custom tools: 0 = refused */
+int lt_id_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, int param, int *out) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;      /* Orient of a custom tool: CUSTOMLTOOLCLASS NOT DECODED */
+    if (tool_type(b) == 4) { *out = 1; return 1; }
+    int o = orient(b, cx, 1, 1), o2 = orient(b, cx, 0, 1);
+    if (!turret_top(b[B_TURRET])) *out = o == 1 || o == 2 || (param && (o2 == 5 || o2 == 6));
+    else *out = o == 3 || o == 4 || (param && (o2 == 7 || o2 == 8));
+    return 1;
+}
+/* ToolPrmBase::DefaultCCFromCutDir 0x1801b34b0 (CUTDIR = the finish direction index, op +0x1348): o = Orient(1, 1, 0); cutdir 0 / 1 ->
+   1 for o 1 / 3 / 5 / 7, 0 for 2 / 4 / 6 / 8; cutdir 2 -> ((o - 1) & ~5) != 0; cutdir 3 -> ((o - 1) & ~5) == 0; anything else 4.
+   0 = refused (custom tool) */
+int lt_default_cc_from_cutdir(const uint8_t *b, uint32_t n, const LtCtx *cx, int cutdir, int *out) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
+    int o = orient(b, cx, 1, 1);
+    *out = 4;
+    if (cutdir >= 0 && cutdir < 2) { if (o >= 1 && o <= 8) *out = (o & 1) ? 1 : 0; }
+    else if (cutdir == 2) *out = (((unsigned)(o - 1)) & ~5u) != 0;
+    else if (cutdir == 3) *out = (((unsigned)(o - 1)) & ~5u) == 0;
+    return 1;
+}
+/* Orient(1, 1, 0) and TopTurret (ThreadShapePgPrm::UpdateCtrlData 0x1801b6250). 0 = refused (custom tool) */
+int lt_orient_top(const uint8_t *b, uint32_t n, const LtCtx *cx, int *o, int *top) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
+    *o = orient(b, cx, 1, 1); *top = turret_top(b[B_TURRET]);
+    return 1;
+}
+/* ToolType() as EnableControls / UpdateCutParams read it (5 = custom, else body +0x1f0) */
+int lt_tool_type(const uint8_t *b, uint32_t n) { return (!b || n < LT_BODY_SIZE) ? -1 : tool_type(b); }
 
 /* IntelliSetEEVector 0x1801b4860 (ToolPrmBase::SetEEVectors 0x1801b56e0: WHICH 0 = op +0x1218, 1 = op +0x1288; skipped when the op
    is canned (OpIsCanned) or OKToUpdate 0x1801b5140 fails: op +0x531 != 0). |V| < tol -> unchanged. Opcodes 0x3e / 0xd0 / 0x44 / 0xd4

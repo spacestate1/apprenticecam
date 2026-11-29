@@ -39,9 +39,14 @@ static int build_op(const Body *bd, int k, const ExFeat *f, int grp, SldOp *o, c
         for (int i = 0; i < o->ntool; i++) o->tool[i] = SLD_TOOL_TOKEN(f->fl->frec[i]);   /* the tool bodies' indexes = their SldNew indexes */
         goto names;
     }
+    if (f->fl && (f->fl->cham == FL_TRIM || f->fl->cham == FL_DRAFT)) {   /* SldTrimOp 0x1a / SldDraftFaceOp 0x19 (formats/solid_trim_plane.md, solid_draft.md): +0x40 / +0x41 = 0 / 12 in the 9 corpus ops */
+        o->cls = f->fl->cham == FL_TRIM ? SLD_CLS_TRIM : SLD_CLS_DRAFT; o->type = f->fl->cham == FL_TRIM ? SLD_OP_TRIM : SLD_OP_DRAFT;
+        if (f->fl->cham == FL_TRIM && f->fl->sub == 3) { snprintf(why, wn, "a Trim to a sheet solid (its tool solid's eptr is not written)"); return 0; }
+        goto names;
+    }
     if (f->fl) {                                             /* SldFilletOp (formats/solid_fillet.md 6): +0x40 / +0x41 = 0 / 12 in all 589 ops */
-        o->cls = f->fl->cham == FL_SHELL ? SLD_CLS_SHELL : f->fl->cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;
-        snprintf(o->name, sizeof o->name, "%s", f->name[0] ? f->name : f->fl->cham == FL_SHELL ? "Shell" : f->fl->cham ? (f->fl->cham == 1 ? "One Distance Chamfer" : f->fl->cham == 2 ? "Two Distance Chamfer" : "Distance and Angle Chamfer") : "Constant Radius Fillet");
+        o->cls = f->fl->cham == FL_FXF ? SLD_CLS_FXF : f->fl->cham == FL_VAR ? SLD_CLS_FILLET : f->fl->cham == FL_SHELL ? SLD_CLS_SHELL : f->fl->cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;   /* Variable = SldFilletOp, Face to Face = SldFXFOp (formats/solid_fillet.md 12.4 / 13.2) */
+        snprintf(o->name, sizeof o->name, "%s", f->name[0] ? f->name : f->fl->cham == FL_FXF ? "Face to Face Fillet" : f->fl->cham == FL_VAR ? "Variable Radius Fillet" : f->fl->cham == FL_SHELL ? "Shell" : f->fl->cham ? (f->fl->cham == 1 ? "One Distance Chamfer" : f->fl->cham == 2 ? "Two Distance Chamfer" : "Distance and Angle Chamfer") : "Constant Radius Fillet");
         goto names;                                          /* the McSldEntOp lists and P after the names (they need the record ids) */
     }
     /* the chains */
@@ -96,13 +101,40 @@ names:;
         for (int i = 0; i < n; i++) {
             const OcsRec *r = ocs_rec(bd->occ, x[i]);
             e[i].id = rec_id(k, l, i); e[i].kind = r->kind; e[i].op = (uint32_t)r->op;
-            e[i].ref1 = r->r1t == OCS_REF_ENT ? MCAM_EPTR_TOKEN(r->r1) : r->r1t == OCS_REF_REC ? id[r->r1] : 0;
-            e[i].ref2 = r->r2t == OCS_REF_ENT ? MCAM_EPTR_TOKEN(r->r2) : r->r2t == OCS_REF_REC ? id[r->r2] : 0;
+            e[i].ref1 = r->r1t == OCS_REF_ENT ? MCAM_EPTR_TOKEN(r->r1) : r->r1t == OCS_REF_REC ? id[r->r1] : r->r1t == OCS_REF_VAL ? (uint64_t)r->r1 : 0;
+            e[i].ref2 = r->r2t == OCS_REF_ENT ? MCAM_EPTR_TOKEN(r->r2) : r->r2t == OCS_REF_REC ? id[r->r2] : r->r2t == OCS_REF_VAL ? (uint64_t)r->r2 : 0;
             if ((r->r1t == OCS_REF_REC && !e[i].ref1) || (r->r2t == OCS_REF_REC && !e[i].ref2)) ok = 0;
         }
         if (l == 0) { o->n1 = n; o->e1 = e; } else { o->n2 = n; o->e2 = e; }
     }
-    if (f->fl && f->fl->cham != FL_BOOL) {
+    if (f->fl && (f->fl->cham == FL_TRIM || f->fl->cham == FL_DRAFT)) {
+        /* McSldEntOp: op+0x90 0, list A / B, op+0xc0 0, no 0x48 / 0x60 items (the 9 corpus ops). Trim: both lists empty (sld_trim makes the op with none). Draft
+           (sld_draftface, FUN_180275970 / FUN_1802757d0): list A = the faces to draft (type 0: the reference face appended last), list B = type 2's hinge edges; each
+           the record id + its bbox centre (ps_get_bbox_center) */
+        const FilFeat *q = f->fl; int dr = q->cham == FL_DRAFT, ref0 = dr && !q->sub;
+        o->ex90 = 0;
+        int na = dr ? q->nf : 0, nb = dr && q->sub == 2 ? q->ne : 0;
+        o->na = na; o->ida = calloc(na + 1, 8); o->pta = calloc(na + 1, sizeof *o->pta);
+        o->nb = nb; o->idb = calloc(nb + 1, 8); o->ptb = calloc(nb + 1, sizeof *o->ptb); o->bfl = calloc(nb + 1, 1);
+        for (int i = 0; i < na; i++) { int k = ref0 ? (i + 1) % na : i;     /* frec[0] is the reference face: last */
+            o->ida[i] = q->frec[k] >= 0 && q->frec[k] < nrec ? id[q->frec[k]] : 0; memcpy(o->pta[i], q->fpt[k], sizeof o->pta[i]); }
+        for (int i = 0; i < nb; i++) { o->idb[i] = q->erec[i] >= 0 && q->erec[i] < nrec ? id[q->erec[i]] : 0; memcpy(o->ptb[i], q->ept[i], sizeof o->ptb[i]); }
+        o->r48 = calloc(1, 1); o->r60 = calloc(1, 1);
+        if (!dr) {   /* SLD_TRIM_PARAMS: type, plane id 0 (no named plane is made here), the plane's point / normal - negated for a flipped body (sld_trim: the per-body flip
+                        vector negates P+0x20 before the op copies P; the corpus' -0.0 components), the surface (MCAM_EPTR_TOKEN, resolved by the save), +0x40 flip
+                        (types 2 / 3), +0x41 Use parent surface, +0x42 associative 0 (not ported) */
+            SldTrimP tp; memset(&tp, 0, sizeof tp); tp.type = q->sub ? q->sub : 1;
+            if (tp.type == 1) for (int k = 0; k < 3; k++) { tp.pt[k] = q->pl[k]; tp.nrm[k] = q->flip ? -q->pl[3 + k] : q->pl[3 + k]; }
+            else { tp.ent = MCAM_EPTR_TOKEN(q->tent); tp.flip = q->flip; tp.parent = q->parent; }
+            sld_trimp_put(o->TP, &tp);
+        } else {     /* SLD_DRAFTFACE_PARAMS: type, plane id 0, angle (degrees), direction, plane, +0x70 propagate, +0x71 reverse, +0x72 associative 0 (not ported) */
+            SldDraftP dp; memset(&dp, 0, sizeof dp); dp.type = q->sub; dp.angle = q->radius;
+            for (int k = 0; k < 3; k++) { dp.dir[k] = q->dpl[k]; dp.org[k] = q->dpl[3 + k]; dp.nrm[k] = q->dpl[6 + k]; dp.xax[k] = q->dpl[9 + k]; }
+            dp.propagate = q->propagate; dp.reverse = q->flip;
+            sld_draftp_put(o->TP, &dp);
+        }
+    }
+    else if (f->fl && f->fl->cham != FL_BOOL) {
         /* McSldEntOp (sld_fillet's new-op path, formats/solid_fillet.md 6.2): whole body -> op+0x90 = 1 and both lists empty; else list A =
            the picked faces, list B = the picked edges: the record id of each (mcEptrPtr; 0 = none, 33 corpus edges) + its bbox centre */
         const FilFeat *q = f->fl;
@@ -116,11 +148,22 @@ names:;
         /* SLD_FILLET_PARAMS: type 0 constant (FUN_180129160 writes 0), the panel's values; padding 0 as in the 2017 op of the corpus */
         memset(o->FP, 0, sizeof o->FP);
         if (q->cham == FL_SHELL) { SldShellP sp = { 0, 1, q->overflow, q->radius, q->d2 }; sld_shellp_put(o->FP, &sp); }   /* SLD_SHELL_PARAMS (solid_shell.md 1): P+8 = 1 as the app sets it */
-        else if (q->cham) {   /* SLD_CHAMFER_PARAMS (solid_chamfer.md 1; sld_champ_put): type, d1, d2 / angle, +0x18 mitered, +0x19 propagate [ASSUMED mapping]; the per-edge side bytes (SetInputEdgeRefs) */
+        else if (q->cham && q->cham != FL_VAR && q->cham != FL_FXF) {   /* SLD_CHAMFER_PARAMS (solid_chamfer.md 1; sld_champ_put): type, d1, d2 / angle, +0x18 mitered, +0x19 propagate [ASSUMED mapping]; the per-edge side bytes (SetInputEdgeRefs) */
             SldChamP cp = { q->cham - 1, q->radius, q->d2, q->mitered, q->propagate }; sld_champ_put(o->FP, &cp);
             if (nb > 0) { o->exc0 = 1; for (int i = 0; i < nb; i++) o->bfl[i] = q->flip ? 1 : 0; }
-        } else { SldFilP fp = { 0, q->radius, q->overflow, q->mitered, q->propagate }; sld_filp_put(o->FP, &fp); }
+        } else if (q->cham == FL_FXF) {   /* SldFXFOp (sld_face_face_fillet's new-op path, formats/solid_fillet.md 13.2): list A = selection 1 then 2, op+0x118 = selection 1's
+                                             count (FUN_180282ac0), list B = the hold lines (type 2 only), P 0x28 bytes (padding 0), op+0x11c / +0x120 the help point */
+            SldFxfP xp = { q->vtype, q->hold, q->radius, q->d2, q->ratio, q->propagate, q->curv }; memset(o->XP, 0, sizeof o->XP); sld_fxfp_put(o->XP, &xp);
+            o->xn1 = q->n1; o->xhelp = q->help ? 1 : 0; memcpy(o->xhp, q->hp, sizeof o->xhp);
+        } else { SldFilP fp = { q->cham == FL_VAR ? q->vtype : 0, q->radius, q->overflow, q->mitered, q->propagate }; sld_filp_put(o->FP, &fp); }   /* Variable: P+0 = FlowType + 1 */
         o->nvr = 0; o->vrk = calloc(1, sizeof(int)); o->vra = calloc(1, sizeof(uint64_t *)); o->vrb = calloc(1, sizeof(uint64_t *));
+        if (q->cham == FL_VAR && q->vrk && nb > 0) {   /* FUN_180281880: one item per list-B edge: i32 k, k params (item+0x08), k radii (item+0x30) */
+            free(o->vrk); free(o->vra); free(o->vrb);
+            o->nvr = nb; o->vrk = calloc(nb, sizeof(int)); o->vra = calloc(nb, sizeof(uint64_t *)); o->vrb = calloc(nb, sizeof(uint64_t *));
+            int off = 0;
+            for (int i = 0; i < nb; i++) { int k = q->vrk[i]; o->vrk[i] = k; o->vra[i] = calloc(k ? k : 1, 8); o->vrb[i] = calloc(k ? k : 1, 8);
+                for (int j = 0; j < k; j++) { memcpy(&o->vra[i][j], &q->vrs[off + j], 8); memcpy(&o->vrb[i][j], &q->vrr[off + j], 8); } off += k; }
+        }
     }
     free(id);
     o->trim = calloc(1, 8); o->trim_data = calloc(1, 0x18);
@@ -154,16 +197,21 @@ static int build_prim_op(const ExFeat *f, SldOp *o) {
     o->type = type; o->cls = SLD_CLS_PRIM; o->x40 = 0; o->x41 = 12;     /* +0x40 / +0x41 as every op of the corpus (NOT DECODED) */
     snprintf(o->name, sizeof o->name, "%s", f->name[0] ? f->name : type == SLD_OP_PRIM_BLOCK ? "Block" : type == SLD_OP_PRIM_CYL ? "Cylinder" : type == SLD_OP_PRIM_CONE ? "Cone" : type == SLD_OP_PRIM_SPHERE ? "Sphere" : "Torus");
     C[0] = A[1] * B[2] - A[2] * B[1]; C[1] = A[2] * B[0] - A[0] * B[2]; C[2] = A[0] * B[1] - A[1] * B[0];
+    /* C = the frame's third axis, unit (FUN_180286600 / FUN_180008f80: A x B normalised). A cylinder / cone whose axis was negated for a negative height keeps
+       the C of its frame (MSURF CUT PATTERN SURFACE's cylinder: A (-0, 1, -0), ref (1, 0, 0), C (0, 0, 1)): pv[14] < 0 marks such a negated axis */
+    if (f->prim >= 100 && pv[14] < 0) { double A0[3] = { -A[0], -A[1], -A[2] };   /* the frame's axis before the negation: C = A0 x B (MSURF's +0.0 components) */
+        C[0] = A0[1] * B[2] - A0[2] * B[1]; C[1] = A0[2] * B[0] - A0[0] * B[2]; C[2] = A0[0] * B[1] - A0[1] * B[0]; }
+    { double l = sqrt(C[0] * C[0] + C[1] * C[1] + C[2] * C[2]); if (l > 0) for (int i = 0; i < 3; i++) C[i] = C[i] / l; }
     uint8_t *P = o->PP; memset(P, 0, 0x90); *(int32_t *)P = type;
     pp_vec(P, 0x08, org);
     /* the per-type struct starts at p + 8 (sld_primitive_tag: ps_create_block(p + 8) ...): origin, then 3 vectors at +0x18 / +0x30 / +0x48 (axis, ref, C), then the numbers at +0x60:
        block sizes x3; cylinder r, h, a0, a1; cone r0, r1, h, a0, a1; torus R, r, a0, a1 (ps_create_cone / torus read these offsets); a sphere has its radius at +0x18 and its vectors after it
-       (ps_create_sphere / FUN_180034720). Cone / sphere / torus are inferred from those readers (ASSUMED: no real file has them). */
+       (ps_create_sphere / FUN_180034720). Confirmed on Mastercam-saved parts and by FUN_180286600 / sld_modify_primitive (formats/solid_primitive_save.md 1). */
     if (type == SLD_OP_PRIM_SPHERE) {
         memcpy(P + 0x20, &d[0], 8); pp_vec(P, 0x28, A); pp_vec(P, 0x40, B); pp_vec(P, 0x58, C); memcpy(P + 0x70, &d[1], 8); memcpy(P + 0x78, &d[2], 8);
         return 1;
     }
-    pp_vec(P, 0x20, A); pp_vec(P, 0x38, B); if (type != SLD_OP_PRIM_CYL) pp_vec(P, 0x50, C);   /* the cylinder reads no third vector (bbox_toolplane.md C) */
+    pp_vec(P, 0x20, A); pp_vec(P, 0x38, B); pp_vec(P, 0x50, C);   /* every type has C (TUTORIAL 3 / MSURF cylinders; sld_modify_primitive compares it) */
     int nd = type == SLD_OP_PRIM_BLOCK ? 3 : type == SLD_OP_PRIM_CYL || type == SLD_OP_PRIM_TORUS ? 4 : 5;
     for (int i = 0; i < nd; i++) memcpy(P + 0x68 + 8 * i, &d[i], 8);
     return 1;
@@ -267,7 +315,12 @@ void sld_new_dump(void) {
             if (ok && r.cls == SLD_CLS_CHAMFER) { SldChamP p; sld_champ_get(r.FP, &p);
                 printf(" chamfer type %d d1 %.6g d2 %.6g b18 %d b19 %d faces %d edges %d sides", p.type, p.d1, p.d2, p.b18, p.b19, r.na, r.nb); for (int j = 0; r.exc0 && j < r.nb; j++) printf(" %d", r.bfl[j]); }
             if (ok && r.cls == SLD_CLS_SHELL) { SldShellP p; sld_shellp_get(r.FP, &p); printf(" shell dir %d t1 %.6g t2 %.6g b8 %d faces %d", p.dir, p.t1, p.t2, p.b8, r.na); }
-            if (ok && r.cls == SLD_CLS_FILLET) { SldFilP p; sld_filp_get(r.FP, &p); printf(" fillet radius %.6g", p.radius); }
+            if (ok && r.cls == SLD_CLS_FILLET) { SldFilP p; sld_filp_get(r.FP, &p); printf(" fillet radius %.6g", p.radius);
+                if (p.type) { printf(" type %d items", p.type); for (int j = 0; j < r.nvr; j++) { printf(" ["); for (int q = 0; q < r.vrk[j]; q++) { double a, b; memcpy(&a, &r.vra[j][q], 8); memcpy(&b, &r.vrb[j][q], 8); printf("%s%.6g:%.6g", q ? " " : "", a, b); } printf("]"); } } }
+            if (ok && r.cls == SLD_CLS_FXF) { SldFxfP p; sld_fxfp_get(r.XP, &p); printf(" fxf type %d hold %d radius %.6g width %.6g ratio %.6g propagate %d curv %d n1 %d faces %d edges %d help %d", p.type, p.hold, p.radius, p.width, p.ratio, p.propagate, p.curv, r.xn1, r.na, r.nb, r.xhelp); }
+            if (ok && r.cls == SLD_CLS_TRIM) { SldTrimP p; sld_trimp_get(r.TP, &p); printf(" trim type %d pt %.6g %.6g %.6g nrm %.6g %.6g %.6g ent %s flip %d parent %d", p.type, p.pt[0], p.pt[1], p.pt[2], p.nrm[0], p.nrm[1], p.nrm[2], p.ent ? "set" : "0", p.flip, p.parent); }
+            if (ok && r.cls == SLD_CLS_DRAFT) { SldDraftP p; sld_draftp_get(r.TP, &p); printf(" draft type %d angle %.6g dir %.6g %.6g %.6g propagate %d reverse %d faces %d edges %d", p.type, p.angle, p.dir[0], p.dir[1], p.dir[2], p.propagate, p.reverse, r.na, r.nb); }
+            if (ok && (r.cls == SLD_CLS_TRIM || r.cls == SLD_CLS_DRAFT)) { printf(" names"); for (int j = 0; j < r.n1; j++) printf(" %x", r.e1[j].kind); printf(" gone %d", r.n3); }
             printf("\n"); if (ok) sld_op_free(&r); free(w);
         }
     }

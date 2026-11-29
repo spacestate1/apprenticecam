@@ -680,6 +680,7 @@ static void resolve_machine(McamFile *f) {
             if (p >= 0 && p < 12 && !pg[p]) { pg[p] = mcr[i].r; pgn[p] = mcr[i].n; f->ctl_pgfb |= 1 << p; }
         }
     }
+    if (pg[10] && pgn[10] >= 0x3a6 + 0x25) { f->ctl_lcyc_ok = 1; memcpy(f->ctl_lcyc, pg[10] + 0x3a6, 0x25); }   /* page 10: the lathe canned cycles */
     if (pg[9] && pgn[9] >= 0x29e + 0xd) {                    /* control page 9 (NC path): the mill tool registers */
         f->ctl_found = 1; f->ctl_addreg = rd16(pg[9] + 0x29e); f->ctl_lofs = (int16_t)rd16(pg[9] + 0x29e + 4); f->ctl_dofs = (int16_t)rd16(pg[9] + 0x29e + 6); f->ctl_head = pg[9][0x29e + 0xc];
     } else if (!have_ctl)

@@ -481,10 +481,17 @@ bool MainWindow::localRun(const QString &t, bool probe) {
     if (rlFtSet_ && (rlFt_ == "sld_pattern_rect" || rlFt_ == "sld_pattern_circ")) { if (!probe) { bool c = rlFt_ == "sld_pattern_circ"; view_->withGL([c] { fl_start_pattern(c); }); refreshAll(); } return true; }
     /* Solids > Modify > Draft Faces (53604 / 53605) = FT sld_newDraftFace_0 (formats/solid_draft.md; core_ui fl_start_draft) */
     if (rlFtSet_ && rlFt_ == "sld_newDraftFace_0") { if (!probe) { view_->withGL([] { fl_start_draft(); }); refreshAll(); } return true; }
+    /* Solids > Modify > Draft Plane / Edge / Extrude = FT sld_newDraftFace_1 / _2 / _3 (sld_newDraftFace(param_1); formats/solid_draft.md; core_ui fl_start_draft_mode) */
+    if (rlFtSet_ && (rlFt_ == "sld_newDraftFace_1" || rlFt_ == "sld_newDraftFace_2" || rlFt_ == "sld_newDraftFace_3")) { if (!probe) { int m = rlFt_.back().digitValue(); view_->withGL([m] { fl_start_draft_mode(m); }); refreshAll(); } return true; }
+    /* Solids > Modify > Trim to Surface/Sheet = FT sld_newTrimToSurfSheet (formats/solid_trim_plane.md; core_ui fl_start_trim_surf) */
+    if (rlFtSet_ && rlFt_ == "sld_newTrimToSurfSheet") { if (!probe) { view_->withGL([] { fl_start_trim_surf(); }); refreshAll(); } return true; }
     /* Solids > Modify > Trim by Plane (53609) = FT sld_newTrimByPlane (formats/solid_trim_plane.md; core_ui fl_start_trim) */
     if (rlFtSet_ && rlFt_ == "sld_newTrimByPlane") { if (!probe) { view_->withGL([] { fl_start_trim(); }); refreshAll(); } return true; }
     /* Solids > Modify > Constant Fillet (53594 / 53595) = FT sld_do_fillet (formats/solid_fillet.md 0; core_ui cui_fillet.c) */
     if ((rlFtSet_ && rlFt_ == "sld_do_fillet") || (same(t, "Constant Fillet") && (!rlFtSet_ || rlFt_.isEmpty()))) { if (!probe) { view_->withGL([] { fl_start(); }); refreshAll(); } return true; }
+    /* Solids > Modify > Variable Fillet (53597) = FT sld_do_variable_fillet, Face to Face Fillet (53596) = FT sld_do_face_face_fillet (formats/solid_fillet.md 12 / 13; core_ui cui_fillet.c) */
+    if ((rlFtSet_ && rlFt_ == "sld_do_variable_fillet") || (same(t, "Variable Fillet") && (!rlFtSet_ || rlFt_.isEmpty()))) { if (!probe) { view_->withGL([] { fl_start_var(); }); refreshAll(); } return true; }
+    if ((rlFtSet_ && rlFt_ == "sld_do_face_face_fillet") || (same(t, "Face to Face Fillet") && (!rlFtSet_ || rlFt_.isEmpty()))) { if (!probe) { view_->withGL([] { fl_start_fxf(); }); refreshAll(); } return true; }
     /* Solids > Modify > Chamfer (53598-53601) = FT sldChamferOneDist / sldChamferTwoDist / sldChamferDistAngle (formats/solid_chamfer.md; core_ui cui_fillet.c fl_start_cham) */
     { int ct = (rlFtSet_ && rlFt_ == "sldChamferOneDist") ? 0 : (rlFtSet_ && rlFt_ == "sldChamferTwoDist") ? 1 : (rlFtSet_ && rlFt_ == "sldChamferDistAngle") ? 2 :
                same(t, "One Distance Chamfer") ? 0 : same(t, "Two Distance Chamfer") ? 1 : same(t, "Distance and Angle Chamfer") ? 2 : -1;
@@ -733,11 +740,18 @@ void MainWindow::buildRibbon() {
                         int gt = cam_type_from_gallery(e.gname.toUtf8().constData(), nm.toUtf8().constData(), occ);
                         /* the Turning tab's Face (General Lathe Turning gallery, cmd_labels "lathe_face" = menu 3680's FT lathe_face
                            0x1801a3290): the new Lathe Face (core_ui cui_lface.c); the gallery's other lathe items stay greyed */
-                        if (e.gname.contains("Lathe Turning") && nm == "Face" && occ == 1) {
+                        /* and its Finish (cmd_labels "lathe_finish" = menu 3677's FT lathe_finish 0x1801a33e0): the new Lathe Finish (cui_lface.c
+                           lfinish_open: the lathe chaining, then the sheet) */
+                        /* and its Rough (cmd_labels "lathe_rough" = menu 3676's FT lathe_rough 0x1801a3d80): the new Lathe Rough (cui_lface.c lrough_open);
+                           its Drill (cmd_labels "lathe_drill" = menu 3682's FT lathe_drill 0x1801a2b70): the new Lathe Drill (cui_lface.c ldrill_open);
+                           its Cutoff (cmd_labels "lathe_cutoff" = menu 3681's FT lathe_cutoff 0x1801a2a20): the new Lathe Cutoff (cui_lcutoff.inc);
+                           its Thread (cmd_labels "lathe_thread" = menu 3678's FT lathe_thread 0x1801a44d0): the new Lathe Thread (cui_lthread.inc) */
+                        if (e.gname.contains("Lathe Turning") && (nm == "Face" || nm == "Finish" || nm == "Rough" || nm == "Drill" || nm == "Cutoff" || nm == "Thread") && occ == 1) {
                             QIcon gi2 = Icons::icon(key, e.iw > 0 ? e.iw : 32, e.ih > 0 ? e.ih : 32);
                             QAction *a = new QAction(gi2, nm, this);
                             a->setToolTip(galleryTip(key, nm));
-                            connect(a, &QAction::triggered, this, [this] { view_->withGL([] { lface_open(); }); refreshAll(); syncMisc(); });
+                            int which = nm == "Finish" ? 1 : nm == "Rough" ? 2 : nm == "Drill" ? 3 : nm == "Cutoff" ? 4 : nm == "Thread" ? 5 : 0;
+                            connect(a, &QAction::triggered, this, [this, which] { view_->withGL([which] { if (which == 1) lfinish_open(); else if (which == 2) lrough_open(); else if (which == 3) ldrill_open(); else if (which == 4) lcutoff_open(); else if (which == 5) lthread_open(); else lface_open(); }); refreshAll(); syncMisc(); });
                             galActs_ << qMakePair(a, nm); galKeys_ << (t.name + (t.context.isEmpty() ? QString() : "@" + t.context) + "|" + key); items << a; continue;
                         }
                         bool ok = gt != 0;
@@ -1273,6 +1287,8 @@ void MainWindow::syncFillet() {
         else flDock_->toggleView(false);
     }
     if (!up) return;
+    if (fl_cham == FL_VAR || fl_cham == FL_FXF) flDock_->setWindowTitle(fl_cham == FL_VAR ? "Variable Radius Fillet" : "Face to Face Fillet");   /* sld 821 / 723 */
+    else if (flDock_->windowTitle() != "Constant Radius Fillet") flDock_->setWindowTitle("Constant Radius Fillet");
     if (!g_qt_scripting) view_->withGL([] { fl_panel_frame(); });
     fl_->refresh();
 }
@@ -1329,12 +1345,18 @@ void MainWindow::viewClickIn(float x, float y) {
         ciX_[ciN_] = (int)x; ciY_[ciN_] = (int)y; if (++ciN_ == 2) copyImage(false); return; }
     if (zd_picking()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);   /* Z depth: the AutoCursor point (3D) */
                         view_->withGL([&] { zd_click(p.x, p.y, p.z); }); syncHome(); refreshAll(); return; }
+    if (lco_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w);   /* the Cutoff command's cut point (core_ui lco_click runs the AutoCursor) */
+                    view_->withGL([&] { lco_click(w[0], w[1], w[2]); }); refreshAll(); syncMisc(); return; }
     if (plg_picking()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);   /* a 3D op's point picks after its dialog (core_ui plg_click) */
                          view_->withGL([&] { plg_click(p.x, p.y, p.z); }); refreshAll(); syncOps(); return; }
     if (analyze_pick) { int e2 = pick_entity(x, y); view_->withGL([e2] { analyze_pick_ent(e2); }); refreshAll(); return; }   /* core_ui cui_analyze.c */
     if (fl_mode) {                                        /* Constant Fillet: the pick (sld_array_pick, Shift = tangents; core_ui fl_click); the panel takes no pick */
         bool sh = (QApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
         if (fl_phase == 0) view_->withGL([&] { fl_click(x, y, sh); });
+        else if (vr_mode == 7) {                         /* Face to Face's Help point: point_proc (the AutoCursor point; core_ui fx_help_point) */
+            double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);
+            double q[3] = { p.x, p.y, p.z }; view_->withGL([&] { fx_help_point(q, 1); }); }
+        else if (vr_mode) view_->withGL([&] { vr_click(x, y); });   /* Variable Fillet's Vertices / Radius picks (core_ui cui_varfil.c) */
         refreshAll(); return;
     }
     if (ex_mode) { int pe_ = pick_entity(x, y); ex_log("graphics click at %.0f,%.0f (%s), %d chain(s) so far, entity under the cursor: %s%d", x, y, ex_phase ? "panel up" : "chaining", ncchains, pe_ < 0 ? "none " : "", pe_); }
@@ -1777,6 +1799,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text0 && copyImagePick_ && k->key() == Qt::Key_Escape) { copyImage(true); return true; }   /* <Esc>: the entire screen (opmanres 3288) */
         if (!text0 && ns_deleting && k->key() == Qt::Key_Escape) { view_->withGL([] { ns_del_end(); }); refreshAll(); return true; }   /* Nesting Results Delete: get_event returns 0 (core_ui cui_nest.c) */
         if (!text0 && psel_open && k->key() == Qt::Key_Escape) { view_->withGL([] { psel_esc(); }); refreshAll(); return true; }   /* get_plane_info: get_event returns 1 */
+        if (!text0 && lco_pick && k->key() == Qt::Key_Escape) { view_->withGL([] { lco_escape(); }); refreshAll(); return true; }
         if (!text0 && zd_picking() && k->key() == Qt::Key_Escape) { view_->withGL([] { zd_pick = 0; cam_msg[0] = 0; }); refreshAll(); return true; }
         if (!text0 && selrun_kind && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Escape)) {   /* select_ents' End Selection / Esc */
             bool ok = k->key() != Qt::Key_Escape; view_->withGL([ok] { selrun_end(ok ? 1 : 0); }); refreshAll(); return true; }
@@ -1859,7 +1882,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
 bool MainWindow::escIdle(QWidget *aw) const {
     if (g_regen_busy || (aw && aw != this)) return false;
     if (bp_on || vf_on || drv_pick || xdyn_on() || ds_running() || bb_selecting() || bb_dragging() || srf_solid_selecting() || chain_sketching() || wm_rg_wait
-        || plg_picking() || zd_picking() || tb_pick || st_pick || show_stock_setup || geo_cmd || srf_cmd || ex_mode || fl_mode || ex_drag || show_params || cam_mode
+        || plg_picking() || lco_pick || zd_picking() || tb_pick || st_pick || show_stock_setup || geo_cmd || srf_cmd || ex_mode || fl_mode || ex_drag || show_params || cam_mode
         || show_chain_opts || show_tm || tedit_index > -2 || cool.open || selrun_kind || paste_pending || ns_deleting || zoom_window || analyze_pick
         || lk_pick || pp_hide_on || az_i >= 0 || show_gridset || show_help || copyImagePick_ || rotposPick_ || stack_->currentWidget() == backstage_) return false;
     return true;
@@ -1936,7 +1959,15 @@ void MainWindow::syncMisc() {
     if (show_ecp) { bool f = !ecpDlg_->isVisible() || ecp_new; ecpDlg_->refresh(); if (f) { centre(ecpDlg_); ecpDlg_->show(); ecp_new = 0; } } else if (ecpDlg_->isVisible()) ecpDlg_->hide();
     /* the new Lathe Face sheet (core_ui cui_lface.c: lathe_face 0x1801a3290 -> edit_lathe_operation) */
     if (!lfDlg_) { lfDlg_ = new LfaceDialog(this); lfDlg_->hide(); reg(lfDlg_); connect(lfDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lfDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
-    if (show_lface) { bool f = !lfDlg_->isVisible(); lfDlg_->refresh(); if (f) { centre(lfDlg_); lfDlg_->show(); } lfDlg_->raise(); } else if (lfDlg_->isVisible()) lfDlg_->hide();
+    if (!lfinDlg_) { lfinDlg_ = new LfaceDialog(this, 0x3d); lfinDlg_->hide(); reg(lfinDlg_); connect(lfinDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lfinDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!lrghDlg_) { lrghDlg_ = new LfaceDialog(this, 0x3c); lrghDlg_->hide(); reg(lrghDlg_); connect(lrghDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lrghDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!ldrlDlg_) { ldrlDlg_ = new LfaceDialog(this, 0x40); ldrlDlg_->hide(); reg(ldrlDlg_); connect(ldrlDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); ldrlDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!lcutDlg_) { lcutDlg_ = new LfaceDialog(this, 0x43); lcutDlg_->hide(); reg(lcutDlg_); connect(lcutDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lcutDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!lthrDlg_) { lthrDlg_ = new LfaceDialog(this, 0x3f); lthrDlg_->hide(); reg(lthrDlg_); connect(lthrDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lthrDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    /* the sheet of the op being made: Face (lfDlg_), Finish (lfinDlg_, core_ui lface_opcode 0x3d), Rough (lrghDlg_, 0x3c) or Drill (ldrlDlg_, 0x40) */
+    for (LfaceDialog *d : { lfDlg_, lfinDlg_, lrghDlg_, ldrlDlg_, lcutDlg_, lthrDlg_ }) {   /* (lcutDlg_: the new Cutoff, 0x43; lthrDlg_: the new Thread, 0x3f) */
+        if (show_lface && lface_opcode == d->opcode()) { bool f = !d->isVisible(); d->refresh(); if (f) { centre(d); d->show(); } d->raise(); } else if (d->isVisible()) d->hide();
+    }
     /* opmanres dialog 977 (core_ui cui_dirty.c): shown while a Post / Backplot / Verify waits for it (Mastercam: DoModal) */
     if (dop_pending) { bool f = !dopDlg_->isVisible(); dopDlg_->refresh(); if (f) { centre(dopDlg_); dopDlg_->show(); } dopDlg_->raise(); }
     else if (dopDlg_->isVisible()) dopDlg_->hide();

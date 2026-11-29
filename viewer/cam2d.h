@@ -269,6 +269,9 @@ typedef struct {
                                 its dialog's Face page was not opened (no CLFaceProp::OnOK: the bnci path makes the face points), 2 = it
                                 was (OnOK 0x180042c40 made them from Finish Z); lf_slot = the part lathe tool picked (LTL_ID body +0 Slot).
                                 0 = not such an op (a stored op, or cam_cli's `lface -` test path from the defaults record) */
+    int lf_opcode, lf_src;   /* with lf_new: the lathe opcode made (0 = 0x42 Face, 0x3d Finish: lathe_newop.c lnop_*) and the stored op InitOperation
+                                copied (list_op_get_prev with config 17028 = y; 0 = the defaults file's op). Project lines `P lf_opcode` / `P lf_src`
+                                (written only when not 0) */
     /* dynamic family */
     int dyn_outside;         /* 1 = material can be entered from outside the chains (open edges) */
     double min_rad_pct;      /* min toolpath radius, % of D */
@@ -372,12 +375,16 @@ typedef struct CamOp_ {
     int gen_units;                    /* the units its moves were computed in (cam_generate_op: IsMetric() + 1 = 1 inch / 2 mm; 0 = not computed).
                                          Mastercam writes IsMetric() into the NCI (1016 +0x44) when it makes the toolpath; a units change
                                          (cui_units_set) converts no operation - the post refuses moves in the other units (formats/units.md) */
+    int lthr;                         /* a Lathe Thread (opcode 63): 1 = lthr_rec holds the records 200 / 201 written after the G0 in m (lathe_thread.c;
+                                         formats/lathe_nci_records.md 2.3): [0..7] = 200's fields, [8..20] = 201's, in the writers' argument order */
+    double lthr_rec[21];
 } CamOp;
 int cam_engrave_dwarn(const McamFile *f, const CamOp *op, double *dmax);   /* Engrave: 1 when generating OP asks the depth warning 1808
                                                                              (cam2d_engrave.c; engrave.dll FUN_18001bb30), *dmax its value */
 /* CamOp.name is the op comment (op +6 = record 0x6e; the Toolpaths manager row's " - comment", COpMgrTree::InitTvOpText
    @1800c3350, shown only when not empty). Our messages name an op by it, else by its type (ours) */
-static inline const char *cam_op_label(const CamOp *op) { return op->name[0] ? op->name : cam_type_label(op->p.type); }
+const char *cam_op_type_label(const CamParams *p);   /* the op's type name: cam_type_label, "Lathe Finish" for a new Finish (CAM_LFACE, lf_opcode 0x3d) */
+static inline const char *cam_op_label(const CamOp *op) { return op->name[0] ? op->name : cam_op_type_label(&op->p); }
 enum { CAM_DIRTY_PARAMS = 1, CAM_DIRTY_TOOL = 2 };
 
 void cam_contour_engrave_compat(CamParams *p);   /* contour_type 2 (ours) -> Compensation Off + Lead In/Out off (cam2d.c) */

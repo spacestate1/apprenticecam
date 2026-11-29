@@ -4,6 +4,332 @@ The work queue in one place. Details live in the linked docs. The user's answers
 When an item is done, mark it done here (with the commit) and record it in the doc it links to.
 
 
+## Day run 2026-11-28: Solids
+### Sphere / Cone / Torus + Thicken (branch solid-prim-thicken; formats/solid_primitive_save.md, formats/solid_thicken.md)
+- DONE (not merged): SldPrimitiveOp decoded and checked on every Mastercam-saved part here with these ops (CUT PATTERN BOX, DRILL OUTPUT FORMAT, TUTORIAL 3,
+  MSURF CUT PATTERN SURFACE, CURVE 5 AXIS, Elephant): P layout per type, C for every type, the names (faces 0x3c + index, edges 0x1e + their faces) -
+  the earlier writer's kind 0 / 0x34 names and the cylinder's missing C were wrong and are fixed; ps_create_* checks / messages on the Solids path;
+  Edit Parameters of a Simple primitive (modify_sld_*). SldThickenOp + ps_thicken_sheet_op decoded (WORM GEAR), the kernel on OCCT with the names,
+  the record read / written.
+- Q-SPT1 (question): Solids > Thicken needs a sheet solid, and this program has none to offer - its own solids are closed, part solids are not modified
+  here (as Constant Fillet's part-solid refusal), From Surfaces / sheet import are not ported. Options: (a) port Solids > From Surfaces first (makes
+  sheets as Mastercam does); (b) allow Thicken on a part's sheet solid whose history is one SldBodyOp brick (WORM GEAR's shape: the part solid becomes
+  brick + Thicken, written back in place) - needs the part solid to become editable here, i.e. a general "modify a part solid" path; (c) leave the
+  command greyed. Until then the ribbon button stays unhandled; the kernel, names and record are in and tested (sld_primthk_test.sh).
+- Q-SPT2 (question): a Simple primitive with a start / end angle other than 0 / 360, or a pointed cone, is built but its face / edge names are NOT
+  DECODED (ps_swing_sheet naming; MSURF's half cylinder shows faces 1..4 plus a 0x35 face) - the save keeps such a body as a brick (SldBodyOp), as
+  for the other unnamed ops. OK, or decode the swept builders (FUN_180033e60 / FUN_180032e30 / FUN_180034720 / FUN_180035190) next?
+- Q-SPT3 (question): in Edit Parameters, what Mastercam's modify mode disables in the Simple panels is NOT DECODED; the panels show as in create
+  mode (the Solids / Surfaces radios included - switching to Surfaces while editing makes surfaces, not an edit). Decode FUN_18000ac90 / the
+  dialogs' modify state, or grey the radios?
+### Trim to Surface/Sheet, Draft Plane / Edge / Extrude (branch solid-trim-draft2, from master 2f60141; not merged)
+- DONE: SldTrimOp / SldDraftFaceOp records (9 / 9 corpus ops byte-identical), the Trim / Draft names (0x40 / 0x3f, 0x41 / 0x42 / 0x1b), Trim by Plane and Draft
+  to Face now saved with their history, Trim to Surface/Sheet and Draft Plane / Edge / Extrude ported (formats/solid_trim_plane.md, solid_draft.md "2026-11-28").
+- Questions for the user (nothing below depends on an answer; each is refused / left as it was until decided):
+  - TD-1 Trim to Surface: which side of a Mastercam surface is the sheet's front (FUN_1800f3150 -> StitchSurfaces / ps_surf_to_ps_sheet is NOT DECODED)?
+    Ours keeps the side the NURBS's du x dv points to and ignores the surface's normal flag. Decode the conversion, or accept?
+  - TD-2 Trim to Surface: surfaces other than NURBS (kinds 1 / 2 / 4 / 6 / 7 / 8) and "Use trimmed surface for trim" on a trimmed surface are refused (NOT
+    PORTED, as N9-28). Port the conversion (mcsurf_tonurbs.c covers most kinds; the trimmed sheet needs the true trim curves) or keep refusing?
+  - TD-3 The other side of a Split solid (Trim): PK_ENTITY_copy'd pieces become new solids whose history Mastercam builds in code not traced; saved here as a
+    brick (SldBodyOp). Decode further, or accept the brick?
+  - TD-4 Draft to Plane / Trim by Plane: the plane is typed (origin / normal) instead of get_plane_info's plane by line / by entities / named plane, and
+    Make associative to plane (CreateNamedPlane, P+0x04 / +0x42 / +0x72) is not ported. Wire cui_plsel.c's psel_begin (cmd 0 only; the per-button cmd
+    is not in psel_begin) or port the three pickers?
+  - TD-5 Draft to Edge: OCCT's DraftAngle needs a neutral plane, so a hinge edge must lie in a plane at right angles to the draft direction (PK's isocline
+    takes any edge); others are refused. Accept, or find another OCCT construction?
+  - TD-6 Draft to Plane on faces of several bodies (Mastercam: one op per body): one body only here. Port the per-body ops?
+  - TD-7 Draft to Face's start state now follows the decoded session (Propagate off, the angle / Reverse / direction kept from the last Draft of any mode),
+    replacing the earlier "Propagate on (ours)". OK?
+
+## 2026-11-28: lathe start / end-of-operation rapids with components (branch lathe-rapids, from master bb7d79c; not merged)
+- DONE (not merged): Q-LRC1 continued. Decoded (formats/lathe_nci_records.md 4.8) and ported the component branch: TOOLPATHOPCLASS CalcRapidPts /
+  CalcRapidPtsOdId / QuickTestRapidMoveOdId / QuickTestRapidMoveRhLh / CheckMoveNoCut / RapidPointClear / CalcHomePosPts / WriteHomePosPts /
+  GetVirtualPoint (OD) / RapidAroundOtherSpindle, SendLToolHome, add_rapid_from_prev_pt / add_rapid_pts, init_prev_lathe_prms / lwr_tc /
+  FUN_1801140f0 (viewer/lathe_rapid.c); mcmachinedef BOUNDARYCLASS (viewer/lathe_bdry.c), mccore cutter_comp_2d + OffsetCtourRec
+  (viewer/lathe_ccomp2d.c), the lathe tool outline MakeLToolGeo -> MakeGeo -> DefineToolBoundary for GTB tools incl. the B-axis SetOpAngles branch
+  (viewer/lathe_toolgeo.c), GetToolChgPos / TurningOpUsesBAxis (lathe_axis.c). Wired into cam2d.c gen_lathe_rough / finish / drill / face (cam_cli
+  fileop and the app's regenerate share it). New decompiles in decomp/: mdef_boundaryclass.c, mdef_bdry_deep.c, mdef_bdry_core.c, mdef_bdry_sys.c,
+  mdef_bdry_cadutil.c, mdef_ccomp2d.c, mdef_lrapid.c, mdef_toolchgpos.c, mccore_lrapid.c (+ asm notes).
+  Oracle (lathe_oracle.md "2026-11-28"): lathe.mcam_8 ops 1 / 2 and millturn ops 2 / 5 / 8 MATCH (were CUT-MATCH); Face 1, Drill 3 / 14 still MATCH;
+  4 / 7 still refused. lathe_axis / lathe_face / lathe_tool tests OK.
+- Q-LR1..4 answered 2026-11-28 (formats/user_decisions.md) and DONE (commit 5045740): the stock cutting while the op is written is ported
+  (update_boundaries_linear / _arc -> ToolDiffLinArc, DiffB1B2 / ArcStretch / B2CutB1 / B2TouchesB1), the lathe colours come from the
+  configuration (defaults FUN_1803ba970), v_z = (0, 0) and the op's tool lookup (TlMgr::LatheIDBySlot) are decoded. End moves now from the rule:
+  lathe.mcam_8 op 1 (the stored X 5.0 retract), millturn 2 / 4 / 5 (none, as stored). lathe_oracle.md "2026-11-28 later".
+- Open: (1) lathe.mcam_8 op 2: the rule writes one end G0 (Z 3.76439, X 4.032; the same corner as its stored start move) where the stored op has
+  none - not explained (the cut right stock has the stored after-stock's entity count; SendLToolHome is unconditional in bnci_lrough; the clearance
+  pass does not apply: op[0xe8] = 0, op[0x95] = 1; AdjustHomeClearanceMoves only adjusts the op before the regenerated one). The oracle shows
+  DIFFERS for it (it showed MATCH while the end moves were refused); (2) GetVirtualPoint for ID (ComputeWeirdIDCase 0x1801da260; millturn 8's
+  end) and with a tailstock; (3) tool outlines of drill / groove / thread / custom tools (Drill ops keep their moves without rapids); (4)
+  SetCutoffState for Face feed moves (LATHETOOLCLASS::LHTool) - Face ops keep their moves without rapids; (5) FixBdry's fillet repair (mccadutil
+  simple_fillet_gt); (6) FUN_1801147c0 (CalcRapidPts -1 detour), the interactive prompts (GetClearInitPoint / FUN_180113f20 /
+  PostToolCrashPrompt), start / end reference points, op[0xb3c] = 0 (GetCurOpBdrys); (7) AdjustHomeClearanceMoves (the regeneration of op N
+  strips / rewrites op N-1's home clearance moves) is not run by fileop.
+- Q-LR5 answered (user_decisions.md): keep the computed end move; DIFFERS until the cause is found. Investigation 2026-11-28, ruled out:
+  (a) the stock: after replaying op 2's moves the cut right stock (polygon 2) equals op 2's stored after-stock lathe_bdry 175 entity by entity
+      (5 lines, endpoints equal to 1e-6 in); the start stock = op 1's 171 (the 4-line rectangle Z 4..8, X 0.5..2). Its mirror (3) likewise.
+  (b) last op: CLRoughTp::bnci_lrough calls SendLToolHome unconditionally after the exit moves (l.202184; no last-op test); the clearance
+      post-pass (AdjustLatheClearanceMoves) skips the op (op[0xe8] = 0, op[0x95] = 1) and would add, not strip, a last op's retract (mode 4,
+      or strip only with op[0xb92] = 1: it is 0); AdjustHomeClearanceMoves (the regeneration of op N) only changes op N-1; FUN_1801154a0
+      (the strip) has no other caller; no last-op / end-of-file function found in mclathe (names searched: Last / Next / Eof). The mccore
+      regeneration FUN_1801047d0 after generation was read only in part (bnci_wr_sos / GetOperation / SetOperation; no home-move code seen).
+  (c) home / clearances: op 2's home = (Z 10, X 5) both from op +0x870 (868 = 0 so unused) and from its combination 48's ToolChgPos, equal to
+      its stored 1002 home field; the clearances b78 / b80 = 0.03 / 0.015 in both lathe groups (1 and its child 2); the tool (B-axis, quadrant 2,
+      orient 2) gives the stored start move (the same CalcHomePosPts corner X 4.032), so its outline and clearances agree at the start.
+  The end point comes from CalcHomePosPts' GetYCoord over the right chuck (polygon 6: X 4.0 + b78 0.03 + t160 0.002 = 4.032). Not checked yet:
+  whether the stored lathe.mcam_8 was regenerated with an older stock / chuck state or another Mastercam version (no evidence in the file read).
+
+## 2026-11-28: lthcc1 make_subloops, Finish mode 'F', Rough remaining stock (branch lathe-subloops, from master bb7d79c; not merged)
+- DONE: lthcc1 decoded in full and ported (formats/lathe_toolcomp.md 17; viewer/lathe_toolcomp.c ltc_lthcc1: break_arcs_tool_a, test_if_backside,
+  make_subloops, insert_line, find_inters_subloops, intersect_sub_loop). Finish ('F', 0.0) and Rough (part 'R' 0.0; stock copy 'R' -1 / +1) call it;
+  lathe_plunge.c lathe_backside (the identity test that refused) removed. millturn.mcam_8 op 4 Finish: MATCH (7 moves, max dev 9e-16).
+  Only make_subloops' record-0 branch (tool angle +0x28 in (pi/2, pi) with the first flagged element back-flagged) is refused [N].
+- DONE (goal 3): Mastercam's Finish offset is OffsetContour 0x180057d10 -> lthcc0 'F' -> LatheCutterComp0 0x1800b74e0, which tries
+  ccomp_pock_from_ctour FIRST and OffsetCtourInfo only when it fails (lathe_toolcomp.md 18). So the ported OffsetCtourInfo is Finish's fallback, not
+  its engine: lathe_finish.c now calls ltc_lthcc0('F') with the mcce substitute as the ccomp_pock callback (unchanged primary engine), the fallback,
+  ShiftCtourInfo (stock X != Z) and OffsetContour's second lthcc0 for a negative stock; unbreak_ctour_arcs ported (a one-arc contour is no longer
+  refused). Ops 5 / 8 still CUT-MATCH (same max dev). Unequal / negative Finish stock is no longer refused - no stored op has either (unverified).
+- DECODED, NOT PORTED (goal 2): Rough remaining-stock mode (FindRemainingStock / FindOverlapAreas / FindFirst / NextOverlapArea / CheckCompDirection /
+  RemoveAreasOfAir / RemoveAreasOfNoStock / FindAllSurfaceAreas / IntersectionCtourCtour, every this[0x120] reader) -> formats/lathe_rough_rest.md 12;
+  the stock from the op's stock polygon (OuterBdryCtour / OpOuterBdryCtour / AdjustStockBdry / MakeOuterBdryCtour / SetLeadInOutLines; with
+  corrections to lathe_rough_geometry.md 2.6) -> lathe_rough_rest.md 13. millturn.mcam_8 op 7 stays REFUSED. Still needed before a port can be
+  checked on op 7: (1) read the MCMachineDef primitives already dumped in ~/mastercam-re/work/lathe/mdef/mdef_all.c (C3dLine::LineIntersect,
+  line_arc_ints, arc_arc_ints, ln_ln_ints2, RotatePt, PtsTo2DArc, CheckPointOnBoundary) and decompile mccore arc_2d_to_3d / restrict_angle /
+  is_turret_top / IsMetric; (2) CompStock in this mode always runs OptimizeCompInControl(type 1) -> ccomp_pock_from_ctour (Rough has no engine for
+  it: only the Finish mcce substitute); (3) the multi-section rough (op 7's part has 3 sections; lathe_rough.c refuses > 1: section bridge,
+  remove_stock_undercuts on the part remainder); (4) CLChainAndCtour::AdjustCtourRec 0x180010bd0 (part ends extended to the stock) read only in part.
+- Question for the user (Q-LSL1): for (2), may Rough's OptimizeCompInControl on the stock use the same mcce_contour_offset substitute that Finish uses
+  for ccomp_pock_from_ctour (a substitute, not Mastercam's engine), or should it stay refused until ccomp_pock is ported?
+
+## Day run 2026-11-28 (user away; no input needed)
+- Running: three Solids agents from master 2f60141 (brief <scratch>):
+  solid-prim-thicken (Sphere / Cone / Torus solids + Thicken), solid-fillets2 (Variable + Face to Face Fillet, S17),
+  solid-trim-draft2 (Trim to Surface/Sheet + Draft Edge / Plane / Extrude). Questions go to "Day run 2026-11-28: Solids".
+- Queued for when they finish (user 2026-11-28, "add that to today's plan"): lathe NEW-op commands un-greyed on the Turning tab
+  and the Toolpaths manager's Lathe toolpaths menu, Face (cui_lface.c / lathe_newop.c) as the model: per op the command entry
+  (mclathe lrough / lfinish / ... -> init_operation -> chaining / point pick -> edit_lathe_operation), the new-op record from
+  LATHE_INCH / LATHE_MM.mcam-defaults, the parameter page (template + control -> op byte map + CL*Prop init / validation / OK;
+  undecoded sub-dialogs greyed), the engine on default settings, save / reopen / regenerate. Order: Finish -> Rough -> Drill
+  (Finish first builds the shared lathe chaining + lathe_newop generalisation), then Cutoff; Groove / Thread need their engines
+  ported first (lathe_groove_cutoff.md, lathe_thread_drill.md: decode only). Check: rebuild stored ops (lathe.mcam_8,
+  millturn.mcam_8) through the new dialog and compare with lathe_oracle.py.
+
+- DONE (branch lathe-new-finish, not merged): Lathe **Finish** as a NEW op (formats/lathe.md 12, formats/finish_dialog_fields.tsv): Toolpaths
+  manager Lathe toolpaths > Finish (3677) and the Turning gallery's Finish -> the lathe chaining (lfinish / get_valid_chain / analyze_lchains
+  type 3 / check_chains_3d_view, default mode Partial = chain_mode_default_lathe 7, the messages and the chaining loop) -> the sheet (tool page
+  2452, Finish page 2454, Plunge Cut Parameters 2456 ported) -> lathe_finish.c; save / project / reopen / regenerate. The shared base for Rough /
+  Drill: lathe_newop.c `lnop_*` (any opcode: InitOperation's source incl. the list_op_get_prev copy branch, reset_lathe_op_prm_defaults per opcode -
+  0x42 / 0x3d done, the default tool of FUN_1801c9700, the tool page's opcode cases), cui_lface.c (one sheet per opcode table, the lathe
+  chaining), lfacedlg.cpp (one instance per opcode). Next op = a table + its reset_lathe block + its page.
+  Oracle (tools/tests/lathe_newop_oracle.py --save; millturn.mcam_8 rebuilt through the command): op 4 MATCH, ops 5 / 8 CUT-MATCH (the stored
+  start G0 from the previous op is not made for a new op), the same after export / reopen / regenerate. op_compare (full): 122/706 differ = the 114 of rg_lr2 at master 2f60141 minus lface_new / lface_mclamp (re-blessed on master since) plus the 10 new lfin_* goldens before blessing - no scene that passes on master differs; lfin_* blessed (9 scenes, 10 files). lathe_oracle.py (stored ops) unchanged: all MATCH but millturn op 7 (refused, as before).
+- Questions for the user (Day run 2026-11-28; nothing waits on them):
+  - Q-LNF1: a new **Face** after an earlier Face is no longer refused: with config 17028 = y it copies that Face (InitOperation's list_op_get_prev
+    branch, decoded now - lathe.md 12.2), as Mastercam. OK to keep (no golden scene covers it)?
+  - Q-LNF2: entry / exit **point chains** of a new Finish generate (lathe_finish.c takes them) but the save refuses the op: mccore save_chain_op is
+    not decompiled, so how it stores a point chain (TP kind 1 with or without a kind 6 header, its op +0x8c / +0xd4 counts) is NOT DECODED. Decompile
+    save_chain_op (Ghidra, mccore) next?
+  - Q-LNF3: the sheet shows the Finish Direction combo's four bitmap items as "[0]".."[3]" and the Plunge Cut Parameters bitmaps as their
+    tooltip texts (4040..4043) - the pictures are Mastercam's (not in the repo). Keep, or extract them from the user's mclatheres.dll at run time
+    like the ribbon icons?
+  - Q-LNF4: the Plunge Cut Parameters dialog is drawn as a modal page 2 over the sheet's page area (tabs / OK / Cancel disabled while it is up),
+    not a separate window. Keep?
+  - Q-LNF5: millturn.mcam_8's machine group uses Feed Calculation "From material" with an X9 material record, so every new lathe op there is
+    refused (L-16); the oracle sets the group to From tool first and types the stored feed. Anything to change in L-16 now that Finish needs it?
+  - Q-LNF6: a stored lathe op regenerated here is listed in the tree as "Lathe Face" (the label of the lathe op type CAM_LFACE; pre-existing).
+    Name it by its opcode (mcam_opcode_name) as the unregenerated row does?
+
+- DONE (branch lathe-new-rough, from lathe-new-finish, not merged): Lathe **Rough** as a NEW op (formats/lathe.md 13, formats/rough_dialog_fields.tsv):
+  Toolpaths manager Lathe toolpaths > Rough (3676) and the Turning gallery's Rough -> lathe_rough 0x1801a3d80 / CLRoughTp::lrough -> the lathe
+  chaining type 1 (part chain + optional stock chain; analyze_lchains' state machine for both types, 2157 / 2159; RunLatheChainDlg's state prompts
+  2151 / 2152 / 2153 / 2154 / 2150) -> the sheet (tool page 2505 with the plunge feed row, Rough page 2455 CLRoughProp, Plunge Cut Parameters on
+  Rough's fields) -> lathe_rough.c; save / project / reopen / regenerate. reset_lathe_op_prm_defaults case 0x3c (block 0x1804b2f10 -> op +0x1218);
+  RoughPgPrm::UpdateCtrlData. Greyed NOT DECODED: Overlap..., Angle..., comp type items, Semi Finish..., Lead In/Out..., Filter..., Tool Inspection,
+  Chip Break..., Stock Recognition / Adjust Stock / Shorten pass (CAppBdry::InitVars). Refused: stock recognition other than "Disable" at OK, the
+  engine's refusals (13.6; remaining stock per Q-LSL1), the save of entry / exit points and of a part + stock chain.
+  Oracle (tools/tests/lathe_newop_oracle.py --save): lathe.mcam_8 op 1 CUT-MATCH, after reopen + regenerate MATCH; op 2 CUT-MATCH (after reopen only
+  the start G0 differs: context, lathe.md 13.8); millturn.mcam_8 op 2 CUT-MATCH (feed workaround: group set to From tool, stored feeds typed), the
+  same after reopen. Finish cases and lathe_oracle.py (stored ops) unchanged. op_compare (full): 112/717 differ = exactly the 112/706 of lathe-new-finish 7ec014c
+  (the same scene files; no scene that passes there differs), the 11 new lrgh_* files pass (blessed).
+- Questions for the user (Day run 2026-11-28, Rough; nothing waits on them):
+  - Q-LNR1: OK in the Chaining dialog with no chain does nothing in the shared chaining (cui_chain.c case 1), but Mastercam's RunLatheChainDlg returns
+    and lrough then posts 4737 "Error making toolpath." and deletes the op. Make the lathe chaining end there too (only the lathe commands)?
+  - Q-LNR2: a Rough with a part + stock chain generates, but the save refuses it: the op's second chain count (op +0x90 = record +0xf8) for two
+    chains is not measured (every stored Rough op has one chain; the mill ops' save writes the chain count there, "NOT DECODED"). Make a part +
+    stock Rough in Mastercam to measure, or write the chain count as the mill save does?
+  - Q-LNR3: lrough posts 4737 "Error making toolpath." on every failure, including Esc in the chaining and Cancel on the sheet (as decoded:
+    lrough l.202376). Ported so - keep?
+  - Q-LNR4: the rough direction combo shows its four bitmap items as "[0]".."[3]" and the page's pictures 822 / 941 are left out (as Q-LNF3).
+  - Note (not a question): the shared lathe new-op files are edited by the Drill branch too (core_ui.h CM_* enum, cui_ops.c menu, mainwindow.cpp gallery,
+    lathe_newop.c opname / lnop_supported, cam2d.c, mcam_saveops.c): expect small merge conflicts when both are merged - resolve by keeping both
+    opcodes' cases.
+- DONE (branch lathe-new-drill on lathe-new-finish, not merged): Lathe **Drill** as a NEW op (formats/lathe.md 14, formats/drill_dialog_fields.tsv):
+  Toolpaths manager Lathe toolpaths > Drill (3682) and the Turning gallery's Drill -> InitOperation(0x40) + CLDrillTp::ldrill (no chaining, no
+  point pick: the point is the Drill page's X / Z, made by its OnOK) -> the sheet (tool page 2452, Drill page 2453, custom parameters page 2471)
+  -> lathe_drill_gen; save (with its point + TP record) / project / reopen / regenerate. Make_op_tool's drill branch ported (lathe_tool.c).
+  Oracle (lathe_newop_oracle.py --save, the From tool feed workaround): op 3 MATCH (with T0303: the slot-310 tool's pick is refused, Q-LND2),
+  op 14 MATCH, both also saved + regenerated; the copy case refused (Tplane, as Finish's). op_compare (full): 112/715 differ = the same
+  112 files as on lathe-new-finish (112/706, run with its own build): every normalised output of the 706 identical, the 9 new ldrl_* files
+  (8 scenes) blessed and passing. lathe_oracle.py (stored ops) and lathe_tool_test.sh: OK (millturn ops 3 / 14 now through Make_op_tool).
+- Questions for the user (Lathe Drill, Day run 2026-11-28; nothing waits on them):
+  - Q-LND1: the Drill page's cycle names, labels, tab texts and the post's enables come from the post text (CPostText pages 0x28 / 0x2b / 0x2e).
+    The part's own post / control text is NOT DECODED (millturn.mcam_8: NONE.pst, DEFAULT.control-9), so the sheet shows the texts the code gives
+    with no post text (mccoreres 7645.. / 8045.. / 8485..: "Drill/Counterbore", "First peck", "Simple drill - no peck", ..) and every control
+    enabled. Keep, or decode the control file's post text first (the mill drill page has the same gap: nc_post.c's Generic Fanuc table)?
+  - Q-LND2: millturn's T2020 (slot 310, op 3's drill, bottom turret) cannot be picked: its axis combination 1805 has no lathe Tplane in the part and
+    LatheACTplanes::GenerateDefaultLatheTplane 0x1802b36d0 is NOT DECODED (the stored op 3 holds combination 1802). Decode it next?
+  - Q-LND3: a new Drill on a part with stock gets both "From stock" checks on (FUN_18002a640, first activation) and its default retract is
+    incremental, so bnci_ldrill would measure R from the stock face (GetMaxX / GetMinX of the stock polygon in the drill's band, YStatus) - NOT
+    PORTED: the op is refused until 1376 is unchecked or R made absolute. Port the stock face search next?
+  - Q-LND4: the point picks (Drill Point... = point_proc_assoc with its associated entity; Depth... / Clearance... / Retract Plane... =
+    point_proc_2d + XY_to_lathe) and the Depth Calculator (CsinkDepthDlg) are greyed. Port the picks (the Face page's Finish Z... has the same
+    gap)?
+  - Q-LND5: OK without opening the Drill page: Mastercam makes no point and bnci_ldrill returns before writing NCI; whether the op is then kept
+    with an empty toolpath or deleted (tp_get_all's ok with no TP record, then bnci_section's) is NOT DECODED - here OK is refused with the
+    reason. Keep?
+  - Q-LND6: op +0xf4 (the page the sheet reopens on) is set by the pages' OnSetPageFocus from their second activation (Drill page 1, custom page 2);
+    the tool page's setter is not found and Face / Finish do not port it either - not ported for Drill. Port it for all three once the tool
+    page's is found?
+- DONE (branch lathe-new-cutoff on lathe-new-drill, not merged): Lathe **Cutoff** as a NEW op (formats/lathe.md 15, formats/cutoff_dialog_fields.tsv):
+  Toolpaths manager Lathe toolpaths > Cutoff (3681) and the Turning gallery's Cutoff -> InitOperation(0x43) + CLCutoffTp::lcutoff: the cut point
+  pick (get_cutoff_boundary: point_proc_assoc, prompt 4712 "Select cutoff boundary point:"; a point entity -> a new point 'P') -> the sheet (tool page
+  2452, Cutoff page 2462 CLCutoffProp with InitializeXTangent / InitSecondaryFeedSpeed / MapToOp / the 4710 notice) -> lathe_cutoff_gen, now with
+  make_final_cutoff_ctour in full (the end shapes, lthcc1 'G' / lthcc0 'C' / lthcc2_groove_rough, the lead in amount) and the retract; save (point +
+  TP record) / project / reopen / regenerate. reset_lathe_op_prm_defaults case 0x43 (block 0x1804b3690 -> op +0x1270), CutoffPgPrm::UpdateCtrlData.
+  Oracle: the only stored Cutoff on this machine is TUTORIAL #1 TURNING TOOLPATHS.mcam op 16 (emastercam 2017 Mill-Turn). The engine gives its cut
+  moves bit for bit once the op's planes' origin, reference point return and stock mode are record-patched (tools/tests/lathe_cutoff_test.sh);
+  unpatched it is refused (those three are NOT DECODED). Rebuilding it through the new command (lathe_newop_oracle.py case cut16) is refused: the
+  part's machine group is not a lathe group. **The new-op path is UNVERIFIED against Mastercam.** Finish / Rough / Drill oracle cases and
+  lathe_oracle.py unchanged. op_compare (full, 2026-11-28): 112/735 differ = exactly the 112 files that differ on lathe-new-drill (its merge run, 112/726); the 9 new lcut_* files (8 scenes) blessed and passing. lathe_axis / face / tool / cutoff tests OK.
+- Questions for the user (Lathe Cutoff, Day run 2026-11-28; nothing waits on them):
+  - Q-LNC1: the cut point pick takes only a point entity (point_proc_assoc then makes a new point 'P', as the stored op 16). Picking a line end, a
+    centre, an intersection etc. is refused: point_proc_ap's type char for those and the TP association with the picked line / arc are NOT DECODED.
+    Decode point_proc_ap next (the Drill Point... pick needs it too, Q-LND4)?
+  - Q-LNC2: the only stored Cutoff (tutorial op 16) is in a machine group with op_group +0x19e8 = 0 (the Mill-Turn tutorial), on planes with an
+    origin (-1.5434, 0, 0), with the reference point return and stock mode 2. The engine was checked by record-patching those bytes. Accept that as the
+    oracle, or decode the mill-turn group / XY_to_lathe with an origin / SendLToolHome's reference point / stock mode 2 to check it unpatched?
+    (A Cutoff made in Mastercam on lathe.mcam_8 or millturn.mcam_8 would check the new-op path directly.)
+  - Q-LNC3: InitializeXTangent (the X tangent of a new op from the stock's minimum radius at the cut) is ported for the left stock (lathe_op_stock,
+    YStatus / GetMinY); a part with a right-spindle stock (e.g. lathe.mcam_8) refuses the Cutoff page (StockDefined(1): NOT PORTED). OK?
+  - Q-LNC4: the secondary spindle speed is validated against the CutoffPgPrm's +0x34, taken as the tool page's (both MaxLatheSpindleRPM(cur_op) when
+    the sheet is made; NOT TRACED whether either changes later). Keep?
+  - Q-LNC5: greyed: X Tangent Point... (point_proc_2d), Back Face Stock (the group's stock margins), Parameters... (Cutoff Chamfer 2465),
+    Clearance Cut... (2479), Peck..., Canned text..., Lead In/Out... (2425), Filter... (2513), the From stock checks. As on the Drill sheet a greyed
+    control answers "the control is greyed", not the NOT DECODED reason. Show the reason instead (all lathe sheets)?
+  - Q-LNC6: the Cutoff engine refuses the toolpath filter (op +0x2d2, CLTpFilter not ported); the Face / Finish / Rough engines ignore it. Make them
+    refuse it too?
+  - Q-LNC7: Make_op_tool (lathe_tool.c) on the tutorial part's tools of ops 1 / 3 / 16 gives orientation 8 where Mastercam stored 1 (ops 2 / 4 match) -
+    pre-existing, not cutoff code; investigate (the tool's user-defined quadrant / the machine's turret setup)?
+  - Q-LNC8: the 4710 notice ("Retract moves are currently disabled ...") is shown at OK; when the generation then fails, only the failure message
+    remains visible (cui_message keeps the last). Minor - keep?
+- DONE (branch lathe-thread on lathe-new-cutoff, not merged): Lathe **Thread** (opcode 63). Stage A - the engine viewer/lathe_thread.c
+  (formats/lathe_thread_drill.md 7): bnci_lthread / find_first_cut_from_ncuts / find_thread_rapid_pt / quad / thdarea / wr_thread_cycle -> the one G0
+  to the thread start and the records 200 / 201 (layouts lathe_nci_records.md 2.3), hooked into cam2d.c for stored ops (cam_cli --lthread; lathe_oracle.py
+  compares 200 / 201); the thread tool in Make_op_tool (lathe_tool.c: checked on the defaults files' Thread ops). Stage B - the NEW Thread op
+  (formats/lathe.md 17, thread_dialog_fields.tsv): Lathe toolpaths > Thread (3678) / the gallery's Thread, the tool page, the Thread shape page 2457 and
+  the Thread cut page 2458 (EnableControls from the control's page 10 lathe canned cycles flags, now read by mcam_load.c), save / project / reopen /
+  regenerate, lthr_* scenes. **UNVERIFIED against Mastercam: no Thread op with stored NCI exists on this machine** (all parts searched; only the
+  defaults files hold Thread records, without NCI). tools/tests/lathe_thread_test.sh (closed form: the defaults op by hand + 21 record edits + refusals).
+  lathe_oracle.py, lathe_newop_oracle.py (existing cases), lathe_*_test.sh unchanged. op_compare (full, 2026-11-28): 112/743 differ = exactly the 112 files that differ on lathe-new-cutoff (its run 112/735); the 8 lthr_* files (7 scenes) blessed and passing.
+- Questions for the user (Lathe Thread, Day run 2026-11-28; nothing waits on them):
+  - Q-LNT1: there is no stored Thread with NCI here, so neither the engine nor the new op is checked against Mastercam. A Thread op made in Mastercam on
+    lathe.mcam_8 or millturn.mcam_8 (saved with its toolpath; OD and ID, Canned and Longhand, one with a taper and one multi-start) would check both
+    (lathe_oracle.py compares the G0 and every field of 200 / 201). Can you make one?
+  - Q-LNT2: the thread passes are the post's (G32 / G76 from 200 / 201); Mastercam also draws the zigzag of calc_thd_pts (graphics / stock update only,
+    no NCI). Here the toolpath shows the G0 alone. Port calc_thd_pts for the display (decoded in full) - it is not NCI?
+  - Q-LNT3: lathe posting is out (decision P4) and the MP engine's rd200 / rd201 / pthread0$ (CPostThread::ProcessThread) are NOT DECODED, so a Thread
+    would post nothing. Since 2026-11-28 (coordinator, safety) every post path refuses a Thread with that reason (lathe.md 17.9) instead of
+    posting a program without it. Decode them when lathe posts are taken up?
+  - Q-LNT4: UpdateFeedrate takes the tool page's spindle speed (CLTpSheet::SpindleSpeed = vfunc +0x18 of the tool page's PgPrm, its target not traced);
+    here |op +0x328| (matches both defaults files: 200 / 20 TPI = 10, 2188 x 0.8 mm = 1750.4). Keep?
+  - Q-LNT5: greyed: Select from table... (CLThreadTable: which thread table file it reads is in get_thread_table, not traced), Compute from formula...
+    (CLThreadFml), Draw Thread..., the point picks, the allowance table (CAllowanceClass) and Multi Start... (FUN_180138ea0). Which first?
+  - Q-LNT6: the stored Thread's start / end-of-operation rapids are refused (LATHEPROJECTCLASS::OpType / the threading tool's outline THDINSERTCLASS
+    MakeGeo: NOT PORTED) - the op keeps its G0 with a warning. Decode them next?
+  - Q-LNT7: the cut page's first cut when op +0x1240 < tol is 0.25 for inch and 0.01 for mm parts as decompiled (0x3fd0000000000000 / 0x3f847ae147ae147b
+    by IsMetric) - the inch / mm values look swapped but are kept as read. OK?
+  - Q-LNT8: lathe.mcam_8 / millturn.mcam_8 hold no thread tool, so the scenes pick their other lathe tools for the Thread (the tool page lists every
+    lathe tool here; whether Mastercam's lists only thread tools for a Thread op is NOT CHECKED). Check / decode the list filter?
+
+- DONE (branch lathe-groove from lathe-new-cutoff, not merged): the Lathe **Groove (Chain)** engine, opcode 68 with one chain (viewer/lathe_groove.c,
+  formats/lathe_groove_cutoff.md 4): bnci_plunge_rough_single with the stock line it makes when there is no stock, groove_nc and the plunge-line code
+  (cut table, centre-out / one-way order, wall lines, depth bands, pecks, backoff, retract, collision avoidance), and the finish (finish_chain_grv:
+  OffsetChainGrooveCtour, SplitGrvCtour, tangent / perpendicular leads, BreakRapidMove, GrooveFinishRetract with its backoff test); lthcc0 mode 'G' with
+  its hint, GetCutAngle for the groove opcodes, B2TouchesB1, ToolTouchesComponent (LrTouch) for lathe groups. Hooked into cam2d.c (gen_lathe_groove)
+  with lathe_rapid.c's start / end rapids. Oracle: TUTORIAL #1 op 4 (the only stored Groove with NCI here) gives all 58 stored moves with the view
+  origin and op +0xb68 record-patched and the components taken as none (tools/tests/lathe_groove_test.sh); unpatched it is refused. **Opcode 62 (1 point /
+  2 points / 3 lines) is NOT ported** (no stored op to check; CGrooveShape's virtual slots are anonymous). **Stage B (the new Groove command) NOT started.**
+  op_compare (full, 2026-11-28, with the PARTS link in the worktree): 112/735 differ - the same count as lathe-new-cutoff (112/735); none of the
+  lface_* / lfin_* / lrgh_* / ldrl_* / lcut_* files is among them (the file list of the lathe-new-cutoff run was not kept, so the sets were compared by
+  count only). lathe_oracle.py, lathe_newop_oracle.py --save and the lathe_*_test.sh tests unchanged / OK.
+- Questions for the user (Lathe Groove, Day run 2026-11-28; nothing waits on them):
+  - Q-LGR1: the oracle for op 4 needs three stand-ins: the view origin patched to 0, the stock flag op +0xb68 (3) patched to 0 (the stock line from the
+    chain's top instead of GrvOuterBdryCtour - the chain ends lie on the stock radius there) and "no components" (the tutorial's machine group is a
+    mill-turn group; the stored moves show no component split). Accept that as the check, or decode GrvOuterBdryCtour / OpOuterBdryCtour for the groove
+    types (InitVars, SetGrvLeadInOutLines) and the mill-turn group's components next?
+  - Q-LGR2: a lower-turret op (op 4's tool plane: X = -world y) is written in the NCI frame, so on screen its toolpath is mirrored against the geometry
+    (the other lathe engines only take the upper plane, where both agree). Draw lathe moves in the view frame instead (the NCI frame then only for the
+    oracle / post)?
+  - Q-LGR3: a user-direction lead vector (prm_lathe_ee_vec +0x4a = 0) with a lower-turret tool: calc_manual_ee_vector 0x18003f5d0 takes the stored
+    vector as is, the Face / Finish ports mirror its X (measured on the stored ops, lathe_finish.c lnw_ee_vec). The groove refuses that case. Which
+    applies needs a stored op with such a lead - keep refusing?
+  - Q-LGR4: opcode 62 (1 point / 2 points / 3 lines): no stored op with NCI on this machine (only the defaults' op 55). Port CGrooveShape (make_groove,
+    groove_struct_to_ctour, trim_grv_bottom, the vtable slots +0x30 / +0x40 by disassembly), rough_one_groove_without_stock and finish_one_groove
+    UNVERIFIED, or wait for a Groove made in Mastercam on lathe.mcam_8 / millturn.mcam_8?
+  - Q-LGR5: stage B (Lathe toolpaths > Groove: CLGrooveTp::lgroove 0x18007e900, the definition dialog CLGrooveOpt, the picks per definition, the
+    Groove shape / rough / finish pages) is not started. Next run, starting with the chain definition (the only checked engine)?
+  - Q-LGR6: the oracle switch LATHE_GROOVE_TOUCH_NONE=1 (ToolTouchesComponent = -2 without loading the components) is an environment variable read by
+    cam2d.c gen_lathe_groove, used only by lathe_groove_test.sh. Keep it there, or make it a cam_cli option?
+  - Q-LGR7: the finish refuses compensation other than computer, a single-half pass (its retract point uses LATHETOOLCLASS +0xb80, the tool outline's
+    clearance) and the backoff amount without op +0x15b8 (also +0xb80). Port the tool outline's clearance from lathe_toolgeo.c (ltg_make) next?
+## Overnight 2026-11-27 -> 11-28: Lathe Rough with compensation in the computer (branch lathe-rough-cc, from gh-sync)
+- Start: gh-sync = master + SH-1 (3d575ce) + the GitHub tree 0986728 (a05ab19; work of 11-20..11-26 done in another checkout:
+  its tests lathe_oracle.py / sld_oracle_replay.sh / loft_scene.sh / export_scene.sh / lathe_plunge_test.sh, webparts, schema_2017 and
+  its user_decisions entries are NOT here). Build clean.
+- Baseline: every local stored Rough op refuses "compensation type 0 ... NOT PORTED": lathe.mcam_8 ops 1 / 2, millturn.mcam_8 ops 2 / 7
+  (~/mastercam-re/files). lathe_oracle.md open item 2 (26 of 32 web ops).
+- Plan: (1) a stored-vs-regenerated lathe compare script (lathe_oracle.py again, local parts); (2) decode lthcc0 / lthcc1 / lthcc2_rough
+  (+ make_subloops if a chain needs it) from decomp/mclathe_all.c into formats/lathe_toolcomp.md; (3) port into lathe_rough.c; (4) match
+  the 4 ops move for move against their stored NCI; (5) then compensation in control (G41 / G42) if time. Not merged until regress3.
+- DONE same night: gh-sync merged into master (405a3d5) after regress3 rg_ghsync: 3D oracles + 205 fileop outputs identical to
+  rg_pcr4; 16 goldens re-blessed (ea15d58), each traced to a synced decoded change (Solids radio, tree overlays, draft direction,
+  Draft saved, solid Delete, recalc marks dirty). Known stale goldens unchanged (misc 5, stockplanes 18, op 109, wf 1). Rebuilt.
+- DONE (not merged, branch lathe-rough-cc): `tools/tests/lathe_oracle.py OUT PART|DIR ...` rewritten (stored NCI vs `cam_cli fileop --moves-full`,
+  new cam_cli option; results MATCH / CUT-MATCH / DIFFERS / REFUSED; formats/lathe_oracle.md "2026-11-27"). Compensation in the computer for Rough:
+  `viewer/lathe_toolcomp.c` (lthcc0 'R' -> LatheCutterComp0 -> OffsetCtourInfo / OffsetLatheCtour with the start / end rays, fillets and the loop
+  removal; ShiftCtourInfo for stock X != Z; lthcc2_rough; break_arcs_into_q / break_arc_q) with the mccore / systypes primitives decompiled tonight
+  (decomp/mccore_lathecc.c, decomp/systypes_ints.c), lathe_rough.c CompBoundaries / WriteCutList for cc 0; decode in formats/lathe_toolcomp.md 16.
+  Result: lathe.mcam_8 ops 1 / 2 and millturn.mcam_8 op 2 give the stored cut moves (max dev 1e-12), CUT-MATCH: only the start / end-of-operation
+  rapid differs (lathe_oracle.md open item 6). millturn.mcam_8 op 7 stays refused (remaining-stock mode + stock from the op's stock polygon: NOT
+  DECODED, not compensation). Face / Drill (3 ops) still MATCH, Finish 5 / 8 still CUT-MATCH (the same start rapid), Finish 4 still refused (lthcc1).
+  lathe_axis_test.sh / lathe_tool_test.sh OK; lathe_face_test.sh fails case 3 "entryexit: not refused" on gh-sync already (lathe_face.c ports the
+  vectors since 11-26). No lathe_rough_test.sh / lathe_finish_test.sh / lathe_plunge_test.sh in this checkout.
+- Changed behaviour (towards Mastercam, no stored op to check): Rough with compensation off now offsets through the same lthcc0 / OffsetCtourInfo
+  (r = 0) instead of the ccomp_pock stand-in (offset_ct, removed), and its quadrant breaking uses the exact break_arc_q.
+- Open: (1) the start / end-of-operation rapids (flag 0x200 add_rapid_pts corner from the previous op's end: decoded, not ported; 0x1000 / 0x800 /
+  0x400 home-position moves with components: CalcHomePosPts / GetClearInitPoint NOT DECODED); (2) compensation in control (G41 / G42) for Rough - not
+  started: no local stored Rough op uses it, so nothing to compare with; (3) [DONE 2026-11-28, section above] lthcc1's make_subloops (Finish 4 and any Rough whose chain has a segment
+  behind the tool's edges); (4) FindCutPoints' cc-computer 'S' replacement of a stock cut end (refused); (5) [DONE 2026-11-28: Finish through ltc_lthcc0 'F'] lathe mode 'F' still uses the mcce
+  substitute in lathe_finish.c (ccomp_pock_from_ctour first, OffsetCtourInfo as fallback - the fallback could now come from lathe_toolcomp.c).
+- Questions for the user (not decided tonight): Q-LRC1: should `cam_cli fileop` (and the app's regenerate) take the previous operation's last NCI point
+  to write the 0x200 start rapid as Mastercam does, or is CUT-MATCH the target for now? (Read tonight [D]: FUN_1801140f0 (called from
+  init_prev_lathe_prms) seeks the NCI file to the previous op's section (op +0x80), bnci_read_sos, and walks its records to the -3, keeping the
+  last 0 / 1 / 2 / 3 / 81 point through lathe_to_XY - so Mastercam takes the previous op's STORED last point; it starts from the op's home point
+  op +0x870. Still missing for an exact port: the rest of init_prev_lathe_prms' conditions, ComponentsDefined, and BreakRapidMove's tolerance
+  TOOLPATHOPCLASS +0x1b8 (value NOT DECODED).) Q-LRC2: update lathe_face_test.sh case 3 to expect the ported entry / exit vectors instead
+  of a refusal? Q-LRC3: keep the cc-off Rough change above (it follows Mastercam's code path, but no stored cc-off op exists to confirm it)?
+- 2026-11-28 user answers (formats/user_decisions.md Q-LRC1..3): Q-LRC1 port the 0x200 start rapid; Q-LRC2 update the test; Q-LRC3 keep.
+  - Q-LRC2 DONE: lathe_face_test.sh case 3 now checks the entry / exit vector moves (LATHE FACE TEST OK). Q-LRC3: kept, nothing to do.
+  - Q-LRC1 STOPPED at a decode gap, nothing ported (lathe_nci_records.md 4.7): decoded tonight - TOOLPATHOPCLASS +0x1b8 = 1e-4 in / 0.001 mm
+    (InitTolerances 0x1801dd700), init_prev_lathe_prms in full (the previous op's stored end point only when lwr_tc says no tool change: millturn
+    ops 2 / 5 / 8 yes; lathe.mcam_8 op 2 changes tool -> prev = home -> the 0x1000 home branch, so it is not a 0x200 case at all), lwr_tc,
+    ComponentsDefined (polygons {0, 2, 4, 6, 8, 10} = stocks / chucks / ..: 1 on both local parts, which define a stock). Missing: with
+    components defined, CalcRapidPts goes to CalcRapidPtsOdId, whose QuickTestRapidMoveOdId / GetYCoord / CheckRapidMove / CheckMoveNoCut test
+    the tool's polygons 0x12 / 0x13 (BOUNDARYCLASS::Translate / Stretch, mcmachinedef.dll) against the TOOLPATHOPCLASS polygons 0xc .. 0x11
+    (builder not found) - NOT DECODED, so the corner point cannot be written without guessing. Next step if wanted: decode those (mclathe
+    0x1801de230, 0x1801dd3a0, 0x1801d9d40, 0x1801d9a70; mcmachinedef BOUNDARYCLASS::Translate / Stretch / the polygon tests) and the
+    TOOLPATHOPCLASS polygon builder.
+
 ## Create Letters live until OK (2026-11-19, branch letters-live, not merged; user decision LET-1)
 - DONE (not merged): click / arc pick / Top of Chain build the letters live; Apply rebuilds at the same placement with the panel's
   settings; another click / chain moves them; OK (Enter) commits one undo step; Esc / Cancel drops them. Letter geometry unchanged:
@@ -127,7 +453,7 @@ When an item is done, mark it done here (with the commit) and record it in the d
   replayed (solid_history.md 3.3) - port the replay with names first, or write the op with id 0 records (a deviation)?
 - Open (user): SOL-F5 (smooth-edge test at OCCT's default angle) was decided by the main session - confirm.
 - Left: mitered fillets name some rebuilt faces 0x34 (OCCT rebuilds a previous blend face without history; no corpus op is mitered);
-  Variable / Face-to-Face Fillet (S17).
+  Variable / Face-to-Face Fillet (S17): done 2026-11-28, see "Day run 2026-11-28: Solids".
 
 ## Shaded face highlight (2026-11-18, branch worktree-agent-afdd857f29b50aa2a, not merged)
 - DONE (not merged): decoded gafgr's GAF stipple highlight (GrOGLPipe stipple lists, InitStippleData masks / passes, the draw items'
@@ -1767,3 +2093,28 @@ Still waiting on the user:
   which is what mcce.dll's own engine gives on the same input). mcce.dll's engine on our input now agrees record for record much further
   (v12 10 / 17 / 23: first difference record 0 -> 443 / 262 / 540). Question: keep it on by default (it is what Mastercam computes; the
   remaining gaps are downstream, e.g. v12 10 after record 443), or keep the old sets until no op is worse at p95?
+
+## Day run 2026-11-28: Solids
+
+### S17 Variable Fillet / Face to Face Fillet (branch solid-fillets2; formats/solid_fillet.md 12 / 13)
+- DONE: Variable Fillet decoded (panel, the radius items, the seven Vertices / Radius commands, record, sld_var_fillet -> BLECVR options) and ported
+  (create / edit / save / reopen / undo; scenes vf_*); the 18 corpus variable fillet ops re-serialise byte for byte.
+- DONE: Face to Face Fillet decoded (panel, the two selections, the hold lines, SldFXFOp type 0x1e record, PK_FACE_make_blend's inputs) and ported for
+  Type Radius between faces that share edges (scenes fx_*); the 21 corpus SldFXFOp ops re-serialise byte for byte.
+- Open (user) V-1: the law between the radius points. Parasolid's (BLECVR with option 0x3e85 for Linear, without for Smooth) is NOT DECODED; the port
+  builds Linear = straight lines between the points (sampled into OCCT's UandR), Smooth = OCCT's smooth interpolation through the points. Accept, or
+  another rule? (The tooltips speak of the "end condition at non-tangent edges", not of the law.)
+- Open (user) V-2: an OCCT variable fillet failure shows SOL-F4's box (sld 538 + 665); Mastercam would show sld 565 for a BLECVR error or 538 (+665)
+  for a fix_blends fault. Keep SOL-F4's box?
+- Open (user) V-3: a radius 0 at an edge's end (Mastercam's dialog allows >= 0 there, min -tol) cannot be built by OCCT: refused "NOT PORTED". OK?
+- Open (user) V-4: decode the marker slide (mcgeomsld FUN_180042bb0, used by Dynamic FUN_1801c2070(app, 0) and Position FUN_1801c4890) to enable
+  Dynamic / Position; until then both are greyed in the panel and refused "NOT DECODED" by the core.
+- Open (user) V-5: a variable fillet whose OCCT contour runs onto an unpicked tangent edge (Propagate along tangencies) is refused "NOT PORTED" (no
+  radius points there; what Parasolid puts there is NOT DECODED). OK?
+- Open (user) F-1: Face to Face Fillet is built only where the two selections meet along edges, as OpenCASCADE's edge blend of the common edges
+  (the same rolling-ball surface, [inferred]); faces that do not meet, Width, Hold line, Continuous curvature and a help point are refused "NOT PORTED".
+  Accept this subset? (Note: the only Mastercam op in the corpus has Continuous curvature on.)
+- Open (user) F-2: an OCCT face-face failure shows a box captioned and worded sld 568 "Failed to create the face-face blend" (Mastercam adds the
+  Parasolid error code / text, which OCCT has not). OK?
+- Open (user) F-3: a blend face OCCT makes at a vertex where common edges meet gets kind 0x53 without refs (Parasolid's topols pair has no
+  equivalent there). OK?

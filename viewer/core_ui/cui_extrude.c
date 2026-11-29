@@ -86,6 +86,16 @@ const char *ex_sld(int id) {
     case 291: return "Fillet input edge(s)/face(s) not found.";               /* Constant Fillet (formats/solid_fillet.md 7) */
     case 538: return "Blend creation failed.";
     case 665: return "Probable cause: Blend overflow removes adjacent face or edge.";
+    case 305: return "Invalid or missing surface";                            /* Trim to Surface/Sheet / Draft (formats/solid_trim_plane.md, solid_draft.md; mcgeomsldres strings) */
+    case 552: return "Solid trim operation failed";
+    case 673: return "Solid trim operation would destroy solid.";
+    case 674: return "Probable cause: surface does not completely bisect solids";
+    case 679: return "Draft Face - Extrude:\nAll faces must originate from a single extrude op.\nReverting to original selection.";
+    case 807: return "Unable to trim solid to selected surface.\nWould you like to try trimming to the un-trimmed parent surface?";
+    case 899: return "The sheet solid trim tool cannot be the same as one of the bodies to be trimmed.";
+    case 900: return "Trim tool";
+    case 492: return "Both sets of faces must include faces from solid ";      /* Face to Face Fillet (formats/solid_fillet.md 13) */
+    case 568: return "Failed to create the face-face blend";
     }
     return NULL;
 }
@@ -93,6 +103,7 @@ const char *ex_sld(int id) {
 static const char *FL_REFUSE_TXT = "The fillet is not built: \"Propagate along tangencies\" is off, and the OpenCASCADE kernel always fillets along the tangent edges (user decision SOL-F1).";
 void ex_err_text(const ExErr *e, char *out, size_t n) {
     if (e->id == FL_ERR_REFUSE) snprintf(out, n, "%s", FL_REFUSE_TXT);
+    else if (e->id == FL_ERR_NOTPORTED) snprintf(out, n, "%s", fl_np_txt);
     else if (e->id == 665 && e->caption == 538) snprintf(out, n, "%s %s", ex_sld(538), ex_sld(665));
     else snprintf(out, n, "%s", ex_sld(e->id) ? ex_sld(e->id) : "");
 }
@@ -103,8 +114,10 @@ void ex_log(const char *fmt, ...) {
 }
 void ex_report(const ExErr *e) {
     if (e->id == FL_ERR_REFUSE) { ex_log("error box (ours, SOL-F1): %s", FL_REFUSE_TXT); cui_message(ex_sld(201), "%s", FL_REFUSE_TXT); return; }
+    if (e->id == FL_ERR_NOTPORTED) { ex_log("error box (ours, NOT PORTED): %s", fl_np_txt); cui_message(ex_sld(201), "%s", fl_np_txt); return; }
     /* FUN_180036580: fault 0x3ec1 / error 330 -> message_box_ok_str(sld 538, 538 + "\n" + 665); SOL-F4: every OCCT fillet failure */
     if (e->id == 665 && e->caption == 538) { ex_log("error box sld 538 + 665"); cui_message(ex_sld(538), "%s\n%s", ex_sld(538), ex_sld(665)); return; }
+    if (e->id == 674 && e->caption == 552) { ex_log("error box sld 674 (caption 552)"); cui_message(ex_sld(552), "%s", ex_sld(674)); return; }   /* ps_trim_to_sheet: message_box_ok(0x2a2, 0x228) */
     const char *t = ex_sld(e->id);
     ex_log("error box sld %d (caption %d): %s", e->id, e->caption, t ? t : "(no text)");
     if (!t) return;
@@ -883,7 +896,7 @@ const int SLD_OPBMP[32] = { 730, 736, 733, 745, 743, 740, 730, 736, 733, 738, 71
     730, 736, 733, 755, 727, 758, 755, 755, 753, 738, 4173 };                     /* 0x18087e520 types 0 .. 31 */
 unsigned char sm_body_open[512] = { 0 }; int sm_body_init;
 int sm_sel_kind, sm_sel_idx = -1;                 /* selected row: 1 solid (body), 2 op (feature), 3 a part solid */
-int sld_optype(const ExFeat *f) { if (f->p.loft) return f->p.type == EX_CUT ? 21 : f->p.type == EX_BOSS ? 22 : 23; /* SldLoftOp */ if (f->p.sweep) return f->p.type == EX_CUT ? 6 : f->p.type == EX_BOSS ? 7 : 8; /* SldSweepOpV8: Sweep Cut / Boss / Sweep */ if (f->p.rev) return f->p.type == EX_CUT ? 3 : f->p.type == EX_BOSS ? 4 : 5; /* SldRevolveOp: Revolve Cut / Boss / Revolve */ if (f->fl) return f->fl->cham == FL_BOOL ? bl_optype(f->fl->overflow) : f->fl->cham == FL_TRIM ? 26 : f->fl->cham == FL_DRAFT ? 25 : FL_IS_PAT(f->fl->cham) ? 31 : f->fl->cham == FL_SHELL ? 20 : f->fl->cham ? 10 : 9; /* SldFilletOp (formats/solid_fillet.md 6) */ return f->p.type == EX_CUT ? 0 : f->p.type == EX_BOSS ? 1 : 2; }
+int sld_optype(const ExFeat *f) { if (f->p.loft) return f->p.type == EX_CUT ? 21 : f->p.type == EX_BOSS ? 22 : 23; /* SldLoftOp */ if (f->p.sweep) return f->p.type == EX_CUT ? 6 : f->p.type == EX_BOSS ? 7 : 8; /* SldSweepOpV8: Sweep Cut / Boss / Sweep */ if (f->p.rev) return f->p.type == EX_CUT ? 3 : f->p.type == EX_BOSS ? 4 : 5; /* SldRevolveOp: Revolve Cut / Boss / Revolve */ if (f->fl) return f->fl->cham == FL_BOOL ? bl_optype(f->fl->overflow) : f->fl->cham == FL_TRIM ? 26 : f->fl->cham == FL_DRAFT ? 25 : FL_IS_PAT(f->fl->cham) ? 31 : f->fl->cham == FL_SHELL ? 20 : f->fl->cham == FL_FXF ? 0x1e : f->fl->cham == FL_VAR ? 9 : f->fl->cham ? 10 : 9; /* SldFilletOp (formats/solid_fillet.md 6; Variable Fillet = type 9 with P+0 != 0), SldFXFOp 0x1e */ return f->p.type == EX_CUT ? 0 : f->p.type == EX_BOSS ? 1 : 2; }
 void sm_init(void) { if (!sm_body_init) { memset(sm_body_open, 1, sizeof sm_body_open); sm_body_init = 1; } }
 /* a Block / Cylinder (ExFeat.prim, the Bounding Box panel's Solids): op types 15 / 17 -> opmanres 27616 "Block" / 27618
    "Cylinder", bitmaps 709 / 724 (the table at 0x18087e520, decomp/mastercam_sldop_bmp_table.txt) */
@@ -966,7 +979,7 @@ int sm_menu(int row_kind, int row_feat, SmItem *it, int cap) {
     ADD("Regen Solid", SM_NONE, 0); ADD("Regen All Solids", nfeats ? SM_REGEN_ALL : SM_NONE, 0); ADD("Expand all", SM_EXPAND, 0);
     ADD("Collapse all", SM_COLLAPSE, 0); ADD("Auto-Highlight", SM_NONE, 0);
     if (row_kind == 4) ADD("Edit Parameters", SM_NONE, 0);
-    if (row_kind == 2) ADD("Edit Parameters", row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim ? SM_NONE : SM_EDITP, 0);   /* a Block / Cylinder: its function panel is NOT PORTED */
+    if (row_kind == 2) ADD("Edit Parameters", row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim && feats[row_feat].prim < 100 ? SM_NONE : SM_EDITP, 0);   /* a Bounding Box Block / Cylinder: its panel's modify mode is NOT PORTED; Solids > Simple: geo_prim_edit */
     ADD("Recreate trimmed bodies", SM_NONE, 0);
 #undef ADD
     return n;
@@ -983,6 +996,7 @@ void sm_menu_act(int act, int row_feat) {
     if (act == SM_PATR) fl_start_pattern(0);
     if (act == SM_PATC) fl_start_pattern(1);
     else if (act == SM_EDITP) { if (row_feat >= 0 && row_feat < nfeats && feats[row_feat].fl) fl_edit(row_feat);          /* a fillet op: SolidConstantFilletWithUI */
+                                else if (row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim >= 100) geo_prim_edit(row_feat);   /* SldPrimitiveOp slot 27: sld_modify_primitive */
                                 else if (row_feat >= 0 && row_feat < nfeats && !feats[row_feat].prim) ex_edit(row_feat); }           /* Edit Parameters (33048): the op loaded into the command (sec. 1.7) */
     else if (act == SM_DELETE) feat_delete_last();
     else if (act == SM_REGEN_ALL) solids_rebuild();
@@ -1010,13 +1024,19 @@ void ex_dump(void) {
     }
     for (int i = 0; i < nfeats; i++) {
         const ExFeat *f = &feats[i];
-        if (f->fl) { printf("    feat %d '%s' body %d %s whole %d radius %.6g overflow %d mitered %d propagate %d faces", i, f->name, i < 4096 ? feat_body[i] : -1, f->fl->cham == FL_BOOL ? "boolean" : f->fl->cham == FL_SHELL ? "shell" : f->fl->cham ? "chamfer" : "fillet",
+        if (f->fl) { printf("    feat %d '%s' body %d %s whole %d radius %.6g overflow %d mitered %d propagate %d faces", i, f->name, i < 4096 ? feat_body[i] : -1, f->fl->cham == FL_BOOL ? "boolean" : f->fl->cham == FL_SHELL ? "shell" : f->fl->cham == FL_VAR ? "varfillet" : f->fl->cham == FL_FXF ? "fxfillet" : f->fl->cham ? "chamfer" : "fillet",
                             f->fl->whole, f->fl->radius, f->fl->overflow, f->fl->mitered, f->fl->propagate);
                      for (int k = 0; k < f->fl->nf; k++) printf(" %d", f->fl->frec[k]);
                      printf(" edges"); for (int k = 0; k < f->fl->ne; k++) printf(" %d", f->fl->erec[k]);
+                     if (f->fl->cham == FL_VAR && f->fl->vrk) { printf(" type %d points", f->fl->vtype); int o = 0;   /* formats/solid_fillet.md 12 */
+                         for (int k = 0; k < f->fl->ne; k++) { printf(" ["); for (int j = 0; j < f->fl->vrk[k]; j++) printf("%s%.6g:%.6g", j ? " " : "", f->fl->vrs[o + j], f->fl->vrr[o + j]); printf("]"); o += f->fl->vrk[k]; } }
+                     if (f->fl->cham == FL_FXF) printf(" type %d hold %d n1 %d width %.6g ratio %.6g curv %d help %d", f->fl->vtype, f->fl->hold, f->fl->n1, f->fl->d2, f->fl->ratio, f->fl->curv, f->fl->help);   /* solid_fillet.md 13 */
                      printf("\n"); continue; }
-        if (f->prim) { printf("    feat %d '%s' body %d prim %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", i, f->name, i < 4096 ? feat_body[i] : -1, f->prim,
-                              f->pv[0], f->pv[1], f->pv[2], f->pv[3], f->pv[4], f->pv[5], f->pv[6], f->pv[7]); continue; }
+        if (f->prim) { printf("    feat %d '%s' body %d prim %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", i, f->name, i < 4096 ? feat_body[i] : -1, f->prim,
+                              f->pv[0], f->pv[1], f->pv[2], f->pv[3], f->pv[4], f->pv[5], f->pv[6], f->pv[7]);
+                       if (f->prim >= 100) printf(" %.4f d %.4f %.4f %.4f %.4f %.4f flip %.0f", f->pv[8], f->pv[9], f->pv[10], f->pv[11], f->pv[12], f->pv[13], f->pv[14]);   /* Solids > Simple: the rest of pv */
+                       printf("\n");
+                       continue; }
         printf("    feat %d '%s' body %d type %d method %d dist %.4f both %d rev %d draft %d/%.4f thin %d/%d %.4f %.4f single %d chains", i, f->name, i < 4096 ? feat_body[i] : -1, f->p.type,
                f->p.method, f->p.dist, f->p.both, f->p.reverse, f->p.draft, f->p.draft_ang, f->p.thin, f->p.thin_dir, f->p.thick, f->p.thick2, f->single);
         for (int k = 0; k < f->nch; k++) printf(" %d:%d%s", f->ch[k].n ? f->ch[k].ent[0] : -1, f->cdir[k], f->ch[k].closed ? "c" : "o");
