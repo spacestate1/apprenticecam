@@ -4,6 +4,225 @@ The work queue in one place. Details live in the linked docs. The user's answers
 When an item is done, mark it done here (with the commit) and record it in the doc it links to.
 
 
+## 2026-11-30: from sld-save (int-m6)
+- A Revolve Cut whose profile seam lies on a face of the target (e.g. drawn on the block's bottom face) fails in the XT writer with a
+  non-manifold edge (int-m6 the same); rv_cut_save avoids that geometry. Find where the seam edge is shared and fix the writer / the cut.
+- DONE SPE-5 (sld-rev-axis): the Revolve panel's mapping decoded and ported (section "sld-rev-axis" below); SPE-8: the two-point axis removed.
+## 2026-11-30: save-path items SPE-4 / SPE-6 / SLD-N5 (branch sld-save, on int-m6; formats/solid_history.md 10.8 - 10.10)
+- DONE SPE-4 (0991d781): the XT writer's revolve failures - OpenCASCADE took near-axial profile lines for tolerant cylinders where Parasolid
+  keeps cones (kernel: exact cones); apple / lemon tori written (ref p.58); closed B-curves in periodic form (ref p.35). Every replayable 2017
+  corpus revolve round-trips (CAMSHAFT, WORM GEAR, CUSTOM APPLICATION PORT EXPERT, FLOW TOOL AXIS CONTROL SURFACE); pe_rev_camshaft /
+  pe_rev_boss_xt now save and reopen. The read-back guard stays.
+- DONE SPE-6 (7178f2c3): revolves made here saved as SldRevolveOp (layout from the 185 corpus ops); scenes rv_save, rv_cut_save, rv_axis_points.
+- DONE SLD-N5 (534e6c58): Solids > Boolean names and saves the decoded 0x3d / 0x3e / 0x43 / 0x44; scene bl_save_reopen.
+- Left (NOT DECODED): reversed revolve axes in SldRevolveOp (SPE-5, done on sld-rev-axis; two points removed, SPE-8); writing INTERSECTION curves; thin revolve.
+## 2026-11-30: SLD-N3 boolean face splits in the history replay (branch sld-bool-splits; formats/surface_selection.md 7.14 - 7.17)
+- DONE: Parasolid's merge of imprinted topology in the Cut / Boss replay (7.14, inferred rules), Boolean ops decoded (ps_handle_imprinted_entities,
+  FUN_18004be00, FUN_18004b550; decomp/solid_history/h23_imprint.c) and replayed (7.15), Both directions as two named sweeps united (7.16).
+  sld_names_test: replayed 570 -> 654, names differ 203 -> 134.
+- Left (NOT DECODED): Parasolid's merge choice of coincident edges / which record survives (FUN_18004b550 compares Parasolid tags) - the 134
+  remaining n1 differences (tool start edges split by OCCT, target / tool lateral edges overlapping); the 18 Both ops whose side faces stay
+  unmerged; a second Boolean op in one history, Boolean tools made by Booleans, tool solids that do not replay (primitives, sweeps).
+- Follow-up: the Solids > Boolean command's save still writes the ASSUMED tool names (0x34 / 0x18, solid_boolean_save.md 2); the decoded
+  0x3d / 0x3e / 0x43 / 0x44 refer to the tool solid's records - writing them needs the tool's record ids in the save (not started).
+- Questions for the user: see the branch report (merge rules inferred from data).
+## 2026-11-30: the rest of the Chaining dialog (branch chain-rest; formats/chaining.md)
+- DONE (1): Chain Feature 9990 + Chain Feature Options 9436 + config 6800-6814 (formats/chaining.md "Chain Feature"); scenes cf_* (chain suite).
+  Left: splines / NURBS (FUN_1801f5890), a partial reference chain (FUN_1801f4ac0 / FUN_1801f2f30 / FUN_1801f3900), the candidates' ent +0x60
+  test, CAttribs::GetValsFromEnt's switches, the stored sel bits 4 / 0x40 (taken as "already chained": ASSUMED).
+- Next: (2) the entity / colour / level mask dialogs (CEntMaskDlg 6466; config 6018 / 6019 / 6025), (3) Break entities in Dynamic
+  (FUN_1801e25e0 / 28e0, prompt 4230), (4) sync modes (FUN_180214c00 / FUN_180215cc0, config 6008), (5) Shift-click partial-chain state
+  DAT_1813fb410 and Shift on empty space (FUN_1804e8920), sel_shift_chain's colour / level filters from the general selection mask
+  (~/mastercam-re/work/sld_actsel/).
+## 2026-11-30: SPE-3 item 4 - editing other op kinds of part solids (branch sld-part-edit4; formats/solid_history.md 10.7)
+- DONE: stored Revolve / Revolve Cut / Revolve Boss: angles and Cut <-> Boss (pe_rv_patch), replay + 10.2 rewrite, undo / toolpaths / save /
+  project; scenes pe_rev_*. Extrude Both directions / Draft edits run (no code change needed after sld-names2); scenes pe_draft_angle,
+  pe_both_dist. Revolve / Sweep / Loft panels: no AutoOpType checkbox (BAML). Guard: an edit whose written XT does not read back is refused.
+- NOT DECODED (refused): a revolve's new / reversed axis (the Revolve app's panel -> SLD_REVOLVE_PARAMS +0x10 / +0x18 / +0x30 mapping), its chain
+  data (new chains / a reversed chain), the +0x30..+0x3f flags; the Revolve view model's EnableCutBoss / EnableSelectTargetBody (ours: the
+  Extrude rules); editing a SldBodyOp.
+- XT writer (occt_xt, not this branch): replayed revolves of CAMSHAFT / WORM GEAR / CUSTOM APPLICATION PORT EXPERT are written with an edge curve
+  off its surface (5.4e-4 / 1.5e-4 / 1.1e-4 > tol 3.9e-5) even unedited; FLOW TOOL AXIS CONTROL SURFACE's revolve cuts need the lemon torus. Their
+  edits are refused until the writer handles them.
+- WAITING for a replay: Sweep, Loft, Shell, Thicken, Draft faces, Boolean, Trim, Pattern, the Simple primitives (refused with pe_can_edit's message).
+- DONE 2026-11-30 (2) (branch chain-masks): the Entity / Color / Level mask dialogs (6466 / 1066 / 6459) and the masks' effects - the
+  chaining entity mask (joints, picks, Window / Area), the colour / level masks on picks (ent_matches_mask via get_current_sel_mask) and
+  in Window / Area (FUN_1801f9e90); formats/chaining.md "Entity / colour / level masks"; chain scenes cm_*.
+- DONE 2026-11-30 (5) (branch chain-masks): Shift + click's partial-chain state DAT_1813fb410 (always on), Shift on empty space
+  (FUN_1804e8920), the filters from the general selection's mask (cleared: not ported); formats/chaining.md "Shift + click in the general
+  selection"; wf scenes xf_shift_partial_* / _pending_reset / _empty_*; xf_shift_chain_toggle re-blessed (partial cut, as decoded).
+  Left: a Shift click on a point entity (still a plain toggle); the messages 0x8029 / 0x802a / 0x802f that also end the pending state;
+  the general selection's own masks (Selection Bar hard / maintained / one-time) - not ported, so their filters are always off.
+- Suites on chain-masks vs master 338488ef (2026-11-30): chain 0/111 (master 0/101; the 101 shared outputs identical), wf 1/545
+  (bbox_cyl_pushpull, the same output as master's 1/538; branch vs master differ only in the re-blessed xf_shift_chain_toggle), op 91/780
+  (the same DIFF set as master, every output identical).
+- (DONE 2026-11-30 on chain-dyn, see "CH-3 items 3 / 4" below) Next: (3) Break entities in Dynamic (FUN_1801e25e0 / 28e0, prompt 4230): Ghidra's decompile drops the loop's exit as "unreachable"
+  (FUN_1801e79a0's out flags), decode from the disassembly (decomp/chain_masks/dynbreak_e25e0.asm: after the drag, with DAT_1813c4ca1 set
+  FUN_18001e8b0(4230, Yes / No) -> FUN_1801fa290 breaks the entity at t; then the nodes past it lose bit 4 (FUN_1801ea020) and CHAIN
+  +0x30 = t, FUN_1801e1eb0) - needs FUN_1801e79a0 / FUN_1801fa290 / FUN_1801e1eb0 and the global behind DAT_1813c4ca1 confirmed as
+  chain_dynamic_break; (4) sync modes (FUN_180214c00 / FUN_180215cc0, config 6008).
+## 2026-11-30: CH-3 items 3 / 4 - Break entities in Dynamic, sync modes (branch chain-dyn; formats/chaining.md "Break entities in Dynamic", "Sync modes")
+- DONE (3): FUN_1801e25e0 (end) / FUN_1801e28e0 (start) / FUN_1801e2be0 (closed) decoded from the disassembly (decomp/chain_dyn/): with
+  config 6007 the 4230 Yes / No, FUN_1801fa290 breaks the picked line / arc at t (the record keeps the part along the chain, a new
+  entity the rest; closed: appended to the chain); cam_chain_dynamic's refusals and the end / start choice (<=) as decoded. Scenes cdb_*.
+- DONE (4): sync modes 1 / 3 / 4 / 5 / 6 for chain_it_sync (Surfaces > Ruled/Lofted): the nodes on the chains (Chain.mark), the manual
+  merge / End chain / density, the "section S of" prompt; the loft's sections (counts, sampling, filter, spans), 5621 / 5622. Scenes
+  chain csy_*, srf srf_loft_sync_*.
+- DONE (CH-4, same day): Sync by Branch (FUN_180214ce0, scenes csb_*, srf_loft_sync_branch*); the Dynamic break's undo decoded: none
+  (ported: no undo record). Left / NOT PORTED: FUN_180215810 (mode 3
+  spline split; no spline chains in Ruled/Lofted here); chain_sync_max; Start / End / Dynamic on a chain with sync nodes (refused);
+  the broken entity's sel bits; undoing the step that made a broken entity leaves its rewritten piece here (index, not eptr).
+- Suites after CH-4 (2026-11-30): chain 0/129 (3 csb_* new), srf 0/122 (3 new; srf_from_solid passes with the screenshots link), wf 1/545 (bbox_cyl_pushpull, as int-m6).
+- Suites vs int-m6 cf132eeb (2026-11-30, before CH-4): chain 15/126 = the 15 new scenes only (int-m6 0/111; the 111 shared outputs identical), wf 1/545
+  (bbox_cyl_pushpull, as int-m6), op 197/780 (int-m6 197/780, every output identical), srf 1/116 old (srf_from_solid, as int-m6) + 4 new.
+- Question (report): a reversed end node broken in Dynamic gets CHAIN +0x30 = 1.0 (as decoded: the chain ends where that node begins).
+## 2026-11-30: part-solid edits - what is left (branch sld-part-edit3; formats/solid_history.md 10 - 10.6)
+- DONE on sld-part-edit3: SPE-3 (1) picks / chains / chain direction / Cut <-> Boss (87b35c99), (2) Variable / Face to Face Fillet edits
+  (43365786), (3) an edit that removes a toolpath-picked face (sld 307, pick id 0, op+9 / +0xa = 1 / 0).
+- (SPE-3 item 4: Revolve + Extrude Both / Draft DONE on sld-part-edit4, see the section above; the rest still waits for replays) WAITING: editing ops of other kinds of part solids - Revolve, Sweep, Loft, Shell, Draft, Boolean, Trim, Pattern, the
+  Simple primitives. Each needs its stored-history replay in viewer/sld_names.cpp first; branch sld-names2 (another agent) is adding those
+  replays and the shared-name face order - do not write a second replay. Once it lands: the edit hooks follow cui_pedit.c (load the stored op
+  into the session command's panel in edit mode, write the panel back into the op - P in place or sld_op_write + pe_splice_op -, replay with
+  the 10.2 rewrite, undo / toolpaths / save / project as 10).
+- STILL REFUSED (not decoded / not ported): Create <-> Cut / Boss in an Extrude edit (Create greyed in edit mode, extrude.md 1.7); a stored
+  chain not in the Top plane (this kernel extrudes along Z); a picked face / edge whose name is shared (Parasolid's order, SS-5 - sld-names2);
+  the variable fillet's Dynamic radius placement; a chain toolpath (kinds 1 / 2) losing an entity in an edit; Mastercam's regeneration of a
+  toolpath op whose face entry was set to 0.
+- NOT CHECKED against Mastercam itself: no part written by these edits has been opened in Mastercam (none runs here).
+## 2026-11-30: 3D / spline chaining gaps (CS-9 / 10 / 11 / 13; branch chain-3d; formats/chaining.md "CS-9 / CS-10 / CS-11 / CS-13 decoded")
+- DONE: CS-11 the pick's parameter on arcs / splines / NURBS = select_ent_univ's display-list pick (store_curve_pl + FUN_18013ca40); a chain
+  holding a tilted arc is oriented by the click. CS-9 (part) a flat spline chain in a 2D Contour (chain_to_ctour_array_break splines_ok = 1,
+  tol record 0x1228). CS-13 Pocket on a 3D chain: check_chains_3d's warning 0x2309 (the engines' own test). CS-10 Area takes curves
+  outside the C-plane with the 3D radio, bounds projected into the view (break_and_append_ent).
+- Left: Contour with a spline first entity + entry at its midpoint, tabs on spline chains, Dynamic start / end in a spline (the records
+  Mastercam reads vs our entities); Pocket on flat spline chains (break_and_append_ent at **pock_prm: decoded, the pocket engines read
+  entities - not ported); Extrude / the wireframe chain functions with 3D / spline chains (CS-9 rest, not looked at); select_ent_univ's
+  dist_to_* branches (no display-list node / UnBlanking); the exact break points of a tilted arc in Area's bounds (NURBS + brk_spline_const_err;
+  ours: chords); no Mastercam-made Contour op on a spline chain here to check the generated path against (rt_ctour2d_nurbs_nolead UNVERIFIED).
+
+
+## 2026-11-29: solid faces in the selection (SF-1; branch sld-activate-sel; formats/ui.md "Solid faces in the general selection")
+- DONE: decoded that Mastercam 2017's idle general selection always takes whole solids (FUN_1804e4550's face branch needs
+  SelectEntsOrdered's mask; the Selection Bar's solid buttons / Activate solid selection are enabled only inside solid selection prompts).
+  Ported Shift + face in the 3D drive / check solid selection = the tangent faces (sld_add_tangent_face_sel / FUN_1800a8570, smooth at
+  1e-5), part solids (XT order via xt_occt), imported solids and solids made here. Scenes op sf_shift_body / sf_shift_part /
+  sf_shift_events (real Shift + click).
+- SF-2 ANSWERED 2026-11-30: keep Mastercam (whole solid on a click in the general selection).
+- SF-3 DONE 2026-11-30 (user: fix to Mastercam): the solid feature pickers' Shift rule and 1e-5 face tolerance as decoded (cui_fillet.c
+  fl_shift_set), Draft faces take Shift. ps_edge_find_tangents decoded 2026-11-30 (branch sld-edge-tangent): one PK_EDGE_find_g1_edges call (tolerance 1e-6 part units); the
+  walk is Parasolid's. SF-4 (question): decode pskernel.dll's PK_EDGE_find_g1_edges (the project has kept Parasolid third-party / NOT
+  DECODED so far), or keep the OpenCASCADE stand-in?
+## 2026-11-29: Editing ops of part solids (SPE-1, branch sld-part-edit; formats/solid_history.md 10)
+- DONE (stored Extrude / Cut / Boss): Edit Parameters + double-click load the op into the Extrude panel; preview / OK replay the stored history
+  with the edited P (names must stay as stored), undo / redo, .mcam save (XT + ops + SOLID_ID box), project SOLIDHIST, reopen. Scenes solid `pe_*`.
+- DONE (SPE-2 item 1): stored Constant Fillet / Chamfer ops of part solids (solid_history.md 10.3); pick changes and Variable / Face to Face Fillets refused.
+- DONE (SPE-2 item 2): edits that change the records (FUN_18026b6b0 / FUN_1802645c0 matching, solid_history.md 10.2). DONE (SPE-3 item 1, solid_history.md 10.4): pick changes, chains, chain direction, Cut <-> Boss. DONE (SPE-3 item 2, 10.5): Variable / Face to Face Fillet edits. DONE (SPE-3 item 3, 10.6): an edit that removes a toolpath-picked face (pick id 0, op+9 / +0xa = 1 / 0, sld 307); chain toolpaths refused; a 0 entry's regeneration in Mastercam NOT DECODED. NOT PORTED (refused): Create <-> Cut / Boss, a non-Top chain plane; (was refused before SPE-3: the op type, its chains or a
+  chain's direction; solids whose history does not replay here.
+- DONE (SPE-2 item 3): toolpaths using an edited solid are marked dirty (SldToolPOp regen -> list_op_check_ent, solid_history.md 10.1).
+
+## 2026-11-29: Solids manager double-click (branch sld-tree-dblclick; formats/solid_history.md 9)
+- DONE: decoded (mastercam.dll history tree message map: WM_LBUTTONDBLCLK -> FUN_1802304c0 -> FUN_18022d2b0 -> FUN_18022d320 = Edit
+  Parameters) and ported: a double-click on an editable op row made here opens its edit (Extrude / Revolve / Sweep / Loft, the
+  fillet-panel ops, Simple primitives); a solid row expands / collapses only. Scenes solid `sm_dblclk_*`.
+- (Ops of a part's solid: since SPE-1, branch sld-part-edit - stored Extrude / Cut / Boss; see the section above.)
+- NOT PORTED: the Bounding Box panel's Block / Cylinder modify mode.
+- Fixed on the way (ours): QTreeWidget::itemDoubleClicked never fired in the Solids manager (the first click's itemClicked rebuilds the
+  tree, dropping the view's pressed index), so the tree's own expand-on-double-click did not work either; both now from the viewport's
+  double-click event.
+
+## 2026-11-29: SS-5 follow-up - Fillet / Chamfer replay (branch sld-ss5; surface_selection.md 7.9.1)
+- DONE: blends in the history replay (constant / variable fillet, chamfer, face to face), names checked; 251 / 889 solids replay (was 230),
+  2458 faces uniquely named (was 2097).
+- Open: a whole-body Raster on Thread Milling.mcam (inch) regenerates to fewer moves after save + reopen (139486 -> 133824; master the same) -
+  find which written op field differs (not SS-5). One OCCT fillet failure in the corpus.
+
+## 2026-11-29: SS-5 - face names of part solids (branch sld-ss5 from int-dimsld f754ffc9; formats/surface_selection.md 7.9)
+- DONE: replay-based face names (viewer/sld_names.cpp), checked against Mastercam's stored pick points (22 exact); stored face picks regenerate
+  (ours and Mastercam's, when the solid replays or is a brick); face picks on part solids saved for faces with unique names; save + reopen +
+  regenerate = the same moves.
+- Open (NOT DECODED): Parasolid's face / edge order (shared names: an Extrude's caps, bricks' faces cannot be SAVED); non-Extrude ops in the
+  replay (revolve, loft, fillet, chamfer, body ...); OCCT boolean splits that differ from Parasolid's (NAMES_DIFF); the corpus' stored face picks
+  (revolve / loft / 2018 brick) stay unresolved.
+
+## 2026-11-29: N13-6 follow-up - picked solid faces for 3D ops (branch sld-select-session; formats/surface_selection.md 7.8)
+- DONE: generation from picked faces (part and session solids), project round trip, part save of a session solid's face picks (SldToolPOp
+  face list; the writer rewrites all 30 corpus SldToolPOps byte for byte).
+- Still refused (NOT DECODED, SS-5): saving a PART solid's face pick (which McEptr record names an XT face), regenerating a reopened face pick
+  (record -> face needs the Parasolid replay), a body picked whole and by faces in one op, faces of imported solids.
+
+## 2026-11-29: solids made in the session in the 3D drive / check selection (SS-4, branch sld-select-session; not merged)
+- DONE: picks (body / face / check), hover, the reference (CamRef.sbody, project REF ... B<n>), generation (McamFile.ub -> occt_mesh_xt),
+  part save (kind 4 record + a new SldToolPOp in the new solid's history; reopen + regenerate = the same moves), project save / reopen, Delete
+  (SS-3 dirty). formats/solid_delete.md 14; tests op_scenes sx4_*.
+- Open: single solid faces stay refused for generation (as part solids, N13-6); cam_cli cannot read session solids.
+
+## 2026-11-29: solids made in the session selectable / deletable (branch sld-select-session, from master 39fe375; not merged)
+User: "I also cannot select solids still" (the solids made in the app). formats/solid_delete.md 9.
+- DONE (not merged): a solid made here (Extrude / Revolve / ... / Solids > Simple bodies) is picked in the general selection like a part solid
+  (select_ent_univ -> FUN_180207a70), hover-highlighted, selected / unselected by a click (FUN_1804e8d50), cleared by Esc, selected by Select All
+  (SelectAllMask 0x1f1fff), deleted by Delete / Home > Delete Entities (sld_delete) with one undo step shared with the entities, not written to the part
+  afterwards; the project keeps the deletion (DELBODY line). Tests: solid_scenes.txt sx_*.
+- 2026-11-29 answered (user_decisions.md SS-1..3) and DONE on the same branch: SS-1 per-face hover (solid_delete.md 10), SS-2 a deleted Boolean
+  target's tool solids written as tool solids with sel bits 0x85 off (11), SS-3 toolpaths of a deleted solid marked dirty, not deleted (12) - this
+  REPLACES master's part-solid op deletion (SD-1: sld_delete's first loop is the Boolean-tool case, the earlier reading was wrong).
+  Analyze of a session solid: NOT PORTED (13). Open: the reader shows a part's tool solids (flag 4); regenerating an op whose chain's solid is
+  deleted (NOT DECODED); deleting a tool solid (sld_delete step 1: not reachable here).
+- Questions for the user (answered, kept for the record):
+  - SS-1: with config 4037 "Solids by faces?" on (the default), Mastercam's hover lights the solid's front FACE; for a solid made here this program
+    lights the whole body (the scene draws a session body as one triangle run). Port per-face ranges for session bodies (scene.c / bodies_show), or accept?
+  - SS-2: a Boolean's target solid deleted - its hidden tool solids are not written either. Mastercam's handling of the tool solids is NOT DECODED
+    (sld_delete's mc_delete_opsfile path). Decode, or accept?
+  - SS-3: operations chained on a solid's edges are not deleted with the solid (sld_delete's first loop: FUN_18026b260 on the op's chains is NOT DECODED
+    for solid-edge chains). Decode next?
+- Open (not asked; recorded): Analyze of a session solid (Solid properties dialog) NOT PORTED; a Sphere (faces with no LINE / CIRCLE edges) is not
+  picked, part or session (xt_brep_topo gives its face no triangles); wireframe display picks no solid: select_ent_univ's solid branch needs
+  render_cfg 3 / 4 (mastercam_seluniv.c l.843) and an edge pick of solids with shading off is NOT DECODED.
+
+
+## Dimensions selectable / deletable (2026-11-29, branch dim-select-delete, not merged; formats/drafting/dimensions.md)
+- DONE (not merged): part D_ID records and the dimensions made here are entities (E_DIM): click pick in the general selection (select_ent_univ's
+  D_ID case, dp_distance), hover / selection highlight, Ctrl+A, Delete key / Home > Delete (delete_all_by_mask 0x1f1fff includes 0x40; delete_ent has
+  no drafting step), undo / redo, the save (a deleted part record left out; a deleted made-here one not written), PROJECT-FORMAT 3 (DIM lines in
+  entity order; older projects remapped). Blanked part dimensions (sel bit 0x100) are no longer drawn (draw_ent rule). tools/tests/dim_compare.sh.
+- Questions for the user (nothing depends on an answer; each is left as it was):
+  - DM-1 (answered 2026-11-29: decode and port): DONE - dialog 448 / config 15004, delete / de-associate / ignore (dimensions.md 4). Left: the other commands
+    that delete entities, dialog 448's Help. Notes as dependents: DONE 2026-11-29 (DM-4, branch dim-dm3b).
+  - DM-2 (answered 2026-11-29: hide them): DONE - not drawn / picked / in Ctrl+A on a hidden level (draw_ent's LevelData::isVisible).
+  - DM-3 (answered 2026-11-29: all four in order, as far as decoded): (1) Home > Attributes DONE (colour / level / width / point style; not line style). (2) Hide / Unhide DONE. (3) window selection: DONE 2026-11-29 (branch dim-dm3b, dimensions.md 6.1). (4) Transform DONE 2026-11-29 (branch dim-xform, dimensions.md 6.2; Move keeps the id, children re-pointed (DM-6);
+    a Move of geometry re-points / regenerates its dimensions (DM-7 1, dimensions.md 6.4; ordinates DM-7 2; open there: perp / tangent, aPoint kinds A I O R U, notes); views
+    a new view by AddMCView (mcam_add_view, DM-6 (c)). Copy / Paste (DM-7 3, NOT STARTED beyond leads - session ended 2026-11-30): leads found so far: Paste = runPaste ->
+    merge_db2(file, ..) whose reader is FUN_1802a0a90 (not get_db's FUN_1802d5c80); FUN_18028f810 (+0x7ca = 99) is called by all three
+    readers (FUN_1802d5c80, FUN_1802a0a90, FUN_1802b19a0); draw_dimension (the only +0x7ca test besides DimIsAssoc) has direct callers
+    GetDraftWireframe / save_draft_as_geo and indirect ones - next: decompile FUN_1802a0a90 / FUN_1802b19a0 and the indirect draw_dimension
+    callers (is the 99 ever seen by the display path), then the merge's eptr re-mapping of aPoint slots. EntFormat = a masked save_db part (6.3); still NOT DECODED: the post-merge clearing of +0x7ca = 99 / aPoint re-attachment and FUN_18029e4c0 for aPoints to unsaved geometry.
+    Analyze, AutoCursor points, Fit extents stay NOT PORTED.
+## 2026-11-29: Rectangle panel edits / OK-New (branch rect-apply-fix; formats/wireframe.md "Rectangle")
+- DONE (not merged): user report "change the dimensions again and hit Apply: nothing". Decoded (sketcher_rect.c + asm): OK-New finalises
+  the live rectangle (FUN_1801e34a0 zeroes the live flag) - later box changes do not resize it in Mastercam either; ported what deviated:
+  the drawn size written into the boxes, a box change rebuilds from the boxes' values (one size alone works), OK-New with nothing live
+  keeps typed sizes' locks, the prompt kept, the w x h rubber band at the cursor once both sizes are typed. Scenes misc rect_panel_edits /
+  rect_sizes_first (real clicks / keys: new event steps activate / type / focus, the click focus in testhooks sendMouse).
+- RA-1 DONE (2026-11-29, branch ra1-evalbox; user: "Install .NET + decode"): EvaluatorBox decoded with ilspycmd (formats/ui.md
+  "EvaluatorBox focus"): SelectAll on every keyboard focus, and a left press on an unfocused box only focuses it (Handled) - so a first click
+  then typing replaces the value. Ported (viewer-qt/src/evalbox.h) to the function-panel number boxes (geopanel.cpp), Solid Extrude / Revolve
+  (expanel.cpp: distance, draft angle, thin-wall directions, revolve angles) and Fillet / Chamfer (filpanel.cpp: radius, distance 2, width,
+  ratio). Not applied: the Pattern fields (pat_: instances / centre mixed, the views' EvaluatorBoxes not mapped index by index), the
+  typed Trim / Draft plane fields (ours), Name / vector boxes (TextBox / MaskedTextBox in Mastercam), the MFC op dialogs. Mouse wheel /
+  spinner step (ValueTextBoxOnMouseWheel, Increment / Decrement RepeatButtons, StepValue) also decoded there, NOT PORTED.
+- RA-2 answered (2026-11-29): keep Mastercam's finalise-on-Apply (formats/user_decisions.md RA-2).
+
+
+## 2026-11-29: Translate / selection (branch xf-translate-fix; formats/solid_delete.md 5, user_decisions.md XF-1 / XF-2)
+- DONE: "translate -30 only moves one line" = Shift + click ignored (the chain selection FUN_1804e8d30 -> FUN_1804e7400 ported, sel_shift_chain).
+- DONE: Ctrl + drag window in Transform's selection prompt (select_ents runs the general selection's pump); plain-drag window (XF-2, ours);
+  Translate step arrows (XF-1, ours); -/+ Step buttons beside the Delta X / Y / Z boxes (XF-1 amendment, branch xf-panel-arrows).
+- Open: (DONE 2026-11-30 on chain-masks: the partial-chain state DAT_1813fb410 and its switch, Shift + click on empty space, the colour /
+  level masks DAT_1813c4cb1 / cb2 = the general selection's mask) Shift + click on a point; the window in the other select_ents prompts (selrun_kind, the wireframe commands' sel_list prompts) - only
+  Transform's is wired.
+- Open (XF-1): step arrows for Rotate / Scale / the other Transform commands were not asked for; the Z arrows are hidden in a view that
+  looks along Z.
+
+
 ## Day run 2026-11-28: Solids
 ### Sphere / Cone / Torus + Thicken (branch solid-prim-thicken; formats/solid_primitive_save.md, formats/solid_thicken.md)
 - DONE (not merged): SldPrimitiveOp decoded and checked on every Mastercam-saved part here with these ops (CUT PATTERN BOX, DRILL OUTPUT FORMAT, TUTORIAL 3,
@@ -473,7 +692,7 @@ When an item is done, mark it done here (with the commit) and record it in the d
 - DONE (same branch, coordinator answer Q1): a click with no command running selects / unselects the whole solid (FUN_1804dff70 ->
   FUN_1804e8d50); look = the existing select look (decision: the GrSolid prop set 2 look stays NOT DECODED); Esc clears it; Analyze opens
   a single selected solid. Left: Delete of a selected solid (part writer, mcam_saveops.c), Select All with solids, Transform of solids,
-  window selection in the general selection (none here), faces of solids made in this session.
+  window selection in the general selection (none here), faces of solids made in this session (2026-11-29: whole session solids are picked / selected / deleted, branch sld-select-session; their faces still not - SS-1).
 - Queued (coordinator answer Q2): Mastercam's per-solid / per-face colours in the solid display (MaintainGrSolid's entity colour,
   CreateNewGrSolid's SldGetFaceColor per face, FUN_18023a290) - needs the GrSolid / GrFace prop sets decoded; config 5052 stays until then.
 
@@ -1320,7 +1539,7 @@ Ghidra only under `flock ~/mastercam-re/ghidra.lock`, builds only under `flock ~
   pick, delete, undo, attributes, byte-exact save, memory-table writer), Drafting > Note Single / Multiple, the creation API
   `viewer/draft_note.h` (`mcam_note_create`; Geometry Nesting's sheet-name note uses it, its part labels are not ported). Next: labels and leader-only notes (CalcLabel's leader branch, add_a_leader,
   df_adjust_ldrs; FUN_18003caa0 / FUN_1800408f0); editing a note (dialog with DAT_18142cb14, FUN_1800457f0 drag-edit); window
-  selection / Transform / Copy-Paste / Analyze of drafting entities; dimensions as entities (selection / delete of part D_ID records);
+  selection / Transform / Copy-Paste / Analyze of drafting entities; dimensions as entities (selection / delete of part D_ID records: DONE 2026-11-29, branch dim-select-delete, formats/drafting/dimensions.md);
   Load File / Add Symbol / Properties of dialog 452; which FunctionPanel button posts ids 23 / 24 / 25 (the panel is greyed during Note meanwhile, NT-2; notes.md 5.4).
 - Geometry Nesting (2026-11-05, formats/nesting_addin.md §12): the property sheet / Configuration / Results, Add rectangular /
   chained parts and sheets, both engines (bit-exact ports), the write-back with undo, Optimized pairs, the sheet-name note,
@@ -1898,7 +2117,7 @@ Ghidra only under `flock ~/mastercam-re/ghidra.lock`, builds only under `flock ~
   first): Smart Dimension (its state machine branches), Note (FUN_18003d410: dialog 452, DfCreateLabel / CalcLabel + the memory
   table writer), the panel keys / Font / Edit text / Height / Options / Update / witness Both-Right-Left enum, the '~' formatting
   pick, AutoCursor kinds other than P / 1 / 2 as associative aPoints (t of arcs / midpoints / centres), the corner tie rule
-  (display-list order), body+0x766 = 0x21 writer, selecting / deleting / drag-editing a dimension made here.
+  (display-list order), body+0x766 = 0x21 writer, drag-editing a dimension made here (selecting / deleting one: DONE 2026-11-29, branch dim-select-delete, formats/drafting/dimensions.md).
 - Drafting > Ordinate (2026-10-27, branch draftord; create.md 8 / 9): Horizontal / Vertical / Parallel / Add To Existing / Align live
   (cui_draft_ord.c, draft_ord.c, the drafting pick draft_pick.c / cui_draft_pick.c). Left: Window (dialog 2533 controls / defaults,
   get_window, FUN_18003bdd0 / FUN_18003aaa0 / FUN_18003ae40, align_ordinate_quiet); the Mode event 0x10000000's sender; the '~' key
@@ -2118,3 +2337,27 @@ Still waiting on the user:
   Parasolid error code / text, which OCCT has not). OK?
 - Open (user) F-3: a blend face OCCT makes at a vertex where common edges meet gets kind 0x53 without refs (Parasolid's topols pair has no
   equivalent there). OK?
+
+## sld-names2 (2026-11-30, formats/surface_selection.md 7.10-7.12) - open
+- Shared names of an op before the last (Parasolid reorders a body's faces through later ops: 56 / 279 earlier ops out of order) - NOT DECODED.
+- Shared EDGE names by order (no edge <-> XT matching yet).
+- Boolean split / imprint naming (203 solids "names differ", e.g. BRACKET4, CURVE 5 AXIS op 1), Boolean ops (kind 0x3d tool copies), Thicken / Pattern /
+  primitives after other ops / Sweep / Loft / Shell / Trim in the replay.
+- Revolve reverse / thin flags (+0x30..+0x3f): which byte is which. DONE 2026-11-30 (sld-rev-axis, SPE-5): +0x30 reverse, +0x38 thin wall, +0x3c direction.
+- Item 3: the corpus' SldToolPOp face picks (CURVE 5 AXIS, DRILL TIP) still do not replay (7.12).
+- NEXT (user SLD-N3): Boolean face splits - first look and steps in formats/surface_selection.md 7.13 (BRACKET4 op 1: the replay has 8 extra records; hypothesis: Parasolid merges tool faces flush with target faces, named_boolean does not unify same-domain faces).
+
+## sld-rev-axis (2026-11-30, SPE-5; formats/solid_revolve.md "Axis, Reverse Axis, flags", solid_history.md 10.11)
+- DONE: the Revolve panel's axis decoded (mcgeomsld.interop ilspy + mcgeomsld SolidsRevolveApp / Dialog): +0x10 / +0x18 = the picked line and its
+  pick parameter, Reverse Axis = +0x18 <= 0.5 ? 1.0 : 0.0, +0x30 reverse byte (no panel field), +0x38 Thin Wall, +0x3c direction, +0x40 / +0x48
+  thicknesses, defaults (0 / 360, 0.1 / 0.1). Ported: Reverse Axis / Select Axis in part-solid Revolve edits, Reverse Axis revolves saved with
+  history, the +0x30 replay. Scenes rv_revaxis_save, pe_rev_pinch_revaxis, pe_rev_selaxis, pe_rev_axis_refused.
+- DONE SPE-8 (user: remove it): the two-point axis mode is gone from the Revolve command / panel (core + Qt): Select Axis takes a line only
+  (FUN_180151660), Reverse Axis does nothing without one (FUN_180151030), the validator (sld 2060) wants a line; scene rv_axis_points dropped,
+  pe_rev_axis_refused without its two-point step. A project written earlier with a two-point revolve still loads and regenerates; its save
+  stays a brick. Thin-wall thicknesses: 0.1 / 0.1 in both units, from the stored data (SPE-8).
+- Open: the axis selection before the panel when no axis is held (FUN_180151ce0 -> FUN_180150490: get_event right after the chaining) - here
+  the panel opens with "(None)" and Select Axis.
+- Open: thin-wall revolve (ps_swing_wire; replay and names NOT PORTED); the angles' session carry-over (FUN_18014ea80); the pick parameter as
+  t_on_line unclamped (ours clamps to 0 .. 1); an axis line that belongs to the chain (FUN_180111cb0 projects it to the active plane:
+  FUN_18000d480 / FUN_18000b300) - not ported; a part-solid revolve edit whose new axis line was drawn after opening (ours: refused).

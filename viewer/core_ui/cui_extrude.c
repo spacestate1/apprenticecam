@@ -55,6 +55,7 @@ static void ex_path_clear(void) { if (ex_path.n) cam_chain_free(&ex_path); memse
 const char *ex_sld(int id) {
     switch (id) {
     case 201: return "Error Processing Solid";
+    case 307: return "Toolpath input edge(s)/face(s) not found.";       /* SldToolPOp regen FUN_18028f030 (formats/solid_history.md 10.6) */
     case 303: return "Draft input edge(s)/face(s) not found.";
     case 243: return "Problem in path curves";                           /* Sweep (formats/solid_sweep.md) */
     case 250: return "Problem creating swept surface";
@@ -164,12 +165,14 @@ void ex_start(void) {
     ex_log("start: chaining dialog up, %d visible bodies", ex_nvis());
 }
 /* Solids > Revolve (FT sld_newRevolve; formats/solid_revolve.md): the Extrude command with the chains swung about an axis: the same chaining, Operation, Chains and Preview parts of the
-   panel; Axis of Rotation (Select Axis: a line, or two points) and Start / End angle instead of Distance / Trim / Draft / Thin Wall / Plane Orientation. Defaults 0 / 360 are ours (the
-   panel's initial angles are NOT DECODED, sld_ops 2000 limits them to -360 .. 360). */
+   panel; Axis of Rotation (Select Axis: a line only, FUN_180151660 / SPE-8) and Start / End angle instead of Distance / Trim / Draft / Thin Wall / Plane Orientation. Defaults 0 / 360:
+   SPE-5, decoded - the session SLD_REVOLVE_PARAMS DAT_1803e8f60.. is set at load by FUN_1800036f0 (+0x40) from the image at 0x1803b96b0: +0x20 0, +0x28 2 pi,
+   +0x40 / +0x48 0.1, the rest 0 (formats/solid_revolve.md); NOT PORTED: the app keeps the last OK's values for the next Revolve (FUN_18014ea80 copies P back, the
+   axis +0x10 / +0x18 cleared), here every Revolve starts at 0 / 360 (sld 2000 limits the angles to -360 .. 360). */
 void ex_start_revolve(void) {
     ex_start();
     if (!ex_mode) return;
-    ex_p.rev = 1; memset(ex_p.rax, 0, sizeof ex_p.rax); ex_p.ra0 = 0; ex_p.ra1 = 360; ex_p.thin = 0;
+    ex_p.rev = 1; memset(ex_p.rax, 0, sizeof ex_p.rax); ex_p.raxl = 0; ex_p.raxt = 0; ex_p.ra0 = 0; ex_p.ra1 = 360; ex_p.thin = 0;
     if (ex_is_defname(ex_name)) snprintf(ex_name, sizeof ex_name, "%s", ex_defname(ex_p.type));
     ex_chaining();                                       /* the chaining's prompt is the Revolve's */
     snprintf(cam_msg, sizeof cam_msg, "Select chain(s) to revolved");   /* sld 473 */
@@ -207,23 +210,53 @@ static void ex_path_done(void) {
     }
     overlay_dirty = 1;
 }
-int ex_rev_axis_ok(void) { double d[3] = { ex_p.rax[3] - ex_p.rax[0], ex_p.rax[4] - ex_p.rax[1], ex_p.rax[5] - ex_p.rax[2] }; return hypot(d[0], hypot(d[1], d[2])) > EX_TOL; }
+/* sld 2060 "Axis of rotation required for revolve": the axis is a picked line (SLD_REVOLVE_PARAMS +0x10, FUN_180151660 / SPE-8) */
+int ex_rev_axis_ok(void) { if (ex_p.raxl <= 0 || ex_p.raxl > F.nents || F.ents[ex_p.raxl - 1].type != E_LINE) return 0; double d[3] = { ex_p.rax[3] - ex_p.rax[0], ex_p.rax[4] - ex_p.rax[1], ex_p.rax[5] - ex_p.rax[2] }; return hypot(d[0], hypot(d[1], d[2])) > EX_TOL; }
 /* FUN_180111cb0(line, pick parameter): the axis starts at the line's end nearest the pick (parameter >= 0.5: the second end) and points to the other */
 static void ex_axis_from_line(const Ent *en, V3 p) {
     double da = (p.x - en->a.x) * (p.x - en->a.x) + (p.y - en->a.y) * (p.y - en->a.y) + (p.z - en->a.z) * (p.z - en->a.z), db = (p.x - en->b.x) * (p.x - en->b.x) + (p.y - en->b.y) * (p.y - en->b.y) + (p.z - en->b.z) * (p.z - en->b.z);
     V3 s0 = db <= da ? en->b : en->a, s1 = db <= da ? en->a : en->b;
     ex_p.rax[0] = s0.x; ex_p.rax[1] = s0.y; ex_p.rax[2] = s0.z; ex_p.rax[3] = s1.x; ex_p.rax[4] = s1.y; ex_p.rax[5] = s1.z;
+    /* SPE-6: what the op stores (SLD_REVOLVE_PARAMS +0x10 the line, +0x18 the pick parameter, which sld_revolve hands FUN_180111cb0 with the line,
+       ~/mastercam-re/work/occt/plan/sld_core.c l.1283): ours, the pick point's parameter on the line (its projection, 0 at a, 1 at b) - the
+       side of 0.5 is FUN_180111cb0's choice above (nearest end: the same side for a projected point); the 185 corpus ops hold 0.05 .. 0.87 */
+    double L2 = (en->b.x - en->a.x) * (en->b.x - en->a.x) + (en->b.y - en->a.y) * (en->b.y - en->a.y) + (en->b.z - en->a.z) * (en->b.z - en->a.z);
+    double t = L2 > 0 ? ((p.x - en->a.x) * (en->b.x - en->a.x) + (p.y - en->a.y) * (en->b.y - en->a.y) + (p.z - en->a.z) * (en->b.z - en->a.z)) / L2 : 0;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    ex_p.raxl = (int)(en - F.ents) + 1; ex_p.raxt = t;
 }
-void ex_reverse_axis(void) { for (int k = 0; k < 3; k++) { double t = ex_p.rax[k]; ex_p.rax[k] = ex_p.rax[3 + k]; ex_p.rax[3 + k] = t; } }   /* "Reverse Axis" (ReverseAxisCommand) */
-void ex_btn_select_axis(void) { ex_pick = 5; snprintf(cam_msg, sizeof cam_msg, "Select axis of rotation (edge, face, line, arc, or spline)"); }   /* sld 917; ours: a line or two points */
+/* "Reverse Axis" (ReverseAxisCommand). SPE-5, decoded (formats/solid_revolve.md "Axis, Reverse Axis, flags"): the WPF command calls the model's
+   slot 59 (mcgeomsld.interop SolidsRevolveManagerViewModel.OnReverseAxisCommand, vtable +472 -> SolidsRevolveManager FUN_180136420), which posts
+   0x8028 / 0x322; the app's handler FUN_180151030 (dispatch FUN_180150ed0 case 0x322) sets the pick parameter SLD_REVOLVE_PARAMS +0x18 to 1.0
+   when it is <= 0.5, else 0.0, and keeps the line (+0x10) - FUN_180111cb0 then starts the axis at the other end (>= 0.5: the second end). No
+   flag is set (+0x30 is not touched by the app). Nothing happens without a line axis (+0x10 0; the axis is a line only, SPE-8). */
+void ex_reverse_axis(void) {
+    if (ex_p.raxl > 0 && ex_p.raxl <= F.nents && F.ents[ex_p.raxl - 1].type == E_LINE) {
+        const Ent *en = &F.ents[ex_p.raxl - 1];
+        ex_p.raxt = ex_p.raxt <= 0.5 ? 1.0 : 0.0;
+        V3 s0 = ex_p.raxt >= 0.5 ? en->b : en->a, s1 = ex_p.raxt >= 0.5 ? en->a : en->b;   /* FUN_180111cb0 */
+        ex_p.rax[0] = s0.x; ex_p.rax[1] = s0.y; ex_p.rax[2] = s0.z; ex_p.rax[3] = s1.x; ex_p.rax[4] = s1.y; ex_p.rax[5] = s1.z;
+    }
+}
+/* Select Axis (SelectAxisCommand -> model slot 62 FUN_180136440 -> 0x8028 / 0x324 -> FUN_180151660): get_event(sld 456 "Select line to be used as
+   axis of rotation", ev, 2, type mask 2 = lines, 1) - the event's entity is +0x10, its pick parameter +0x18 (FUN_1801392f0). sld 917 (".. edge,
+   face, line, arc, or spline") is used by no code of mcgeomsld (no instruction loads 0x395). The axis is a line only (user decision SPE-8: the
+   two-point mode this port had is removed) */
+void ex_btn_select_axis(void) { ex_pick = 5; snprintf(cam_msg, sizeof cam_msg, "Select line to be used as axis of rotation"); }   /* sld 456 */
 /* sec. 1.7: editing an existing extrude (ctor with an op, app+0x20 = 1; slot 1 FUN_1800dec40 loads it: the op's
    params, chains and chain data; for Cut / Boss the target comes from the op, Create clears it) */
 void ex_edit(int fi) {
     if (fi < 0 || fi >= nfeats || ex_mode) return;
-    if (!loaded) return;
+    ex_edit_feat_load(&feats[fi], fi);
+}
+/* the op being edited: a feature made here, or an op of a part solid (ex_edit_idx == EX_PE_IDX, cui_pedit.c) */
+const ExFeat *ex_edit_feat(void) { return ex_edit_idx == EX_PE_IDX ? &ex_pe_f : ex_edit_idx >= 0 && ex_edit_idx < nfeats ? &feats[ex_edit_idx] : NULL; }
+/* the op F loaded into the command in edit mode (FUN_1800dec40); IDX = its feature index or EX_PE_IDX */
+void ex_edit_feat_load(const ExFeat *f, int idx) {
+    if (ex_mode || !loaded) return;
     geo_end(); cam_mode = 0; show_params = 0; cam_clear_selection();
-    const ExFeat *f = &feats[fi];
-    ex_edit_idx = fi;
+    ex_edit_idx = idx;
     ex_p = f->p; ex_p.legacy = 0; ex_single = f->single; ex_prev = ex_autoprev;
     ex_path_clear(); if (f->path.n) chain_copy_into(&ex_path, &f->path);
     cam_chain_space = f->p.sweep || f->p.loft;
@@ -239,8 +272,7 @@ void ex_edit(int fi) {
 /* the panel values unchanged since the op was loaded (FUN_180130490 compares P, the vectors and thin wall):
    OK then does not rebuild (0x1800d8866) */
 int ex_unchanged(void) {
-    if (ex_edit_idx < 0) return 0;
-    const ExFeat *f = &feats[ex_edit_idx];
+    const ExFeat *f = ex_edit_feat(); if (!f) return 0;
     const ExtrudeParams *a = &ex_p, *b = &f->p;
     if (a->type != b->type || a->target != b->target || a->method != b->method || a->dist != b->dist
         || a->trim != b->trim || a->reverse != b->reverse || a->both != b->both || a->split != b->split
@@ -248,7 +280,7 @@ int ex_unchanged(void) {
         || a->thin != b->thin || a->thin_dir != b->thin_dir || a->thick != b->thick || a->thick2 != b->thick2
         || a->draft_ends != b->draft_ends || ncchains != f->nch) return 0;
     /* a Revolve's axis / angles and a Sweep's path (until 2026-11-26 the Revolve values were not compared: OK after changing only them did not rebuild) */
-    if (a->rev != b->rev || a->ra0 != b->ra0 || a->ra1 != b->ra1 || memcmp(a->rax, b->rax, sizeof a->rax) || a->sweep != b->sweep || a->loft != b->loft || a->ruled != b->ruled || ex_path.n != f->path.n || ex_path.closed != f->path.closed) return 0;
+    if (a->rev != b->rev || a->ra0 != b->ra0 || a->ra1 != b->ra1 || memcmp(a->rax, b->rax, sizeof a->rax) || a->raxl != b->raxl || a->raxt != b->raxt || a->sweep != b->sweep || a->loft != b->loft || a->ruled != b->ruled || ex_path.n != f->path.n || ex_path.closed != f->path.closed) return 0;
     for (int k = 0; k < ex_path.n; k++) if (ex_path.ent[k] != f->path.ent[k] || ex_path.rev[k] != f->path.rev[k]) return 0;
     for (int i = 0; i < ncchains; i++) {
         if (ex_cdir[i] != f->cdir[i] || cchains[i].n != f->ch[i].n || cchains[i].closed != f->ch[i].closed) return 0;
@@ -258,7 +290,8 @@ int ex_unchanged(void) {
 }
 /* panel -> P tail (FUN_1801308a0 / FUN_180132310): with no visible solid or no target the type is Create */
 void ex_force(void) {
-    if (ex_p.target >= ex_nvis()) ex_p.target = -1;
+    if (ex_edit_idx == EX_PE_IDX) return;                /* ours: a part solid's op - its target is the solid itself (cui_pedit.c), not a body made here */
+    if (ex_p.target >= nsbodies || (ex_p.target >= 0 && sbodies[ex_p.target].deleted)) ex_p.target = -1;   /* (a deleted solid: ours) */
     if (ex_nvis() < 1 || ex_p.target < 0) ex_p.type = EX_CREATE;
 }
 /* SetParams (FUN_180132310): DistanceMethod = 0 if > 1, Trim to faces on, or Through all with type != Cut;
@@ -291,7 +324,7 @@ static void ex_target_search(void) {
     if (!feat_ocs_groups(&f, &in, &e)) return;
     int ng = in.ng, *flip = calloc(ng ? ng : 1, sizeof(int));
     OcsBody **bs = calloc(nsbodies ? nsbodies : 1, sizeof(OcsBody *)); int *bi = calloc(nsbodies ? nsbodies : 1, sizeof(int)), nb = 0;
-    for (int i = 0; i < nsbodies; i++) if (sbodies[i].occ && !sbodies[i].tool) { bs[nb] = sbodies[i].occ; bi[nb++] = i; }
+    for (int i = 0; i < nsbodies; i++) if (sbodies[i].occ && !BODY_GONE(&sbodies[i])) { bs[nb] = sbodies[i].occ; bi[nb++] = i; }
     OcsParams p; ocs_params_of(&f.p, f.single, &p);
     int t = ocs_target_search(bs, nb, in.g, ng, &p, EX_TOL, mcam_is_metric(&F), flip);   /* SOL-3: on OpenCASCADE (occt_solid.cpp) */
     if (t >= 0) {
@@ -411,6 +444,7 @@ void ex_end(int accepted, int restart) {
         ex_sess = s; ex_sess_single = ex_single;
     }
     ex_autoprev = ex_prev;                               /* the panel's Preview flag -> DAT_1803bac10 (also on Cancel) */
+    if (ex_edit_idx == EX_PE_IDX) { pe_preview_end(); ex_pe_si = ex_pe_op = -1; restart = 0; }   /* ours: Apply ends it as OK (Regen in edit mode) */
     ex_mode = 0; ex_phase = 0; ex_panel = 0; ex_pick = 0; scene_force_mesh = 0; ex_drag = 0; ex_edit_idx = -1;
     cam_clear_selection(); bodies_show(sbodies, nsbodies); cam_msg[0] = 0; overlay_dirty = 1;   /* chains freed, ClosePrompt */
     ex_path_clear(); cam_chain_space = 0;
@@ -445,6 +479,10 @@ void ex_preview(void) {
     ex_prev_req = 0;
     if (ex_below_min()) return;                      /* sec. 3: not rebuilt when the min-distance check fails */
     int nt; Body *tmp; ExErr e;
+    if (ex_edit_idx == EX_PE_IDX) {                      /* a part solid's op (cui_pedit.c): its stored history replayed with the panel's P */
+        char w[400] = ""; if (!pe_preview(&f, w, sizeof w)) { pe_preview_end(); ex_log("preview: %s", w); }
+        return;
+    }
     if (ex_edit_idx >= 0) {
         /* edit: the preview is the history replayed with the op replaced by the panel's values (the original's
            edit-mode regeneration pipeline is NOT DECODED, sec. 1.7 - ours) */
@@ -469,6 +507,11 @@ void ex_accept(int apply) {
            panel's values and the history replayed. The original's regen messages are NOT DECODED: a failing replay
            reports its error and the edit is kept open. */
         if (ex_unchanged()) { ex_end(1, 0); return; }
+        if (ex_edit_idx == EX_PE_IDX) {                  /* a part solid's op (cui_pedit.c): a failure keeps the edit open with its reason */
+            ExFeat cur = ex_cur_feat(); char w[400] = "";
+            if (!pe_accept(&cur, w, sizeof w)) { cui_message("Edit Parameters", w); return; }
+            ex_end(1, apply); return;
+        }
         if (ncchains) {
             ExFeat cur = ex_cur_feat();
             ExFeat newf = feat_dup(&cur), old = feats[ex_edit_idx];
@@ -578,14 +621,11 @@ void ex_click(float mx, float my, const double w[3]) {   /* w = the world point 
     V3 p = { w[0], w[1], w[2] };
     if (ex_pick == 1) { geo_snap(&p, NULL, -1, 0); ex_autocursor(p); return; }
     if (ex_pick == 2) { int b = ex_pick_body(mx, my); if (b >= 0) { ex_set_target(b); ex_pick = 0; ex_prompt_panel(); } return; }
-    if (ex_pick == 5) {                                  /* the axis of rotation: a line, or the first of two points */
+    if (ex_pick == 5) {                                  /* the axis of rotation: a line only (FUN_180151660: get_event type mask 2; SPE-8, the two-point mode removed) */
         int e = pick_entity(mx, my);
-        if (e >= 0 && F.ents[e].type == E_LINE) { ex_axis_from_line(&F.ents[e], p); ex_pick = 0; ex_prompt_panel(); return; }
-        if (!geo_snap(&p, NULL, -1, 0) && !geo_cursor_on_plane(&p)) { snprintf(cam_msg, sizeof cam_msg, "No point: pick a snapped point in this view"); return; }
-        ex_pick_p0 = p; ex_pick = 6; snprintf(cam_msg, sizeof cam_msg, "Select the second point of the axis of rotation"); return;
+        if (e >= 0 && F.ents[e].type == E_LINE) { ex_axis_from_line(&F.ents[e], p); ex_pick = 0; ex_prompt_panel(); }
+        return;                                          /* anything else: get_event delivers no event for it - the prompt stays */
     }
-    if (ex_pick == 6) { if (!geo_snap(&p, &ex_pick_p0, 0, 0) && !geo_cursor_on_plane(&p)) { snprintf(cam_msg, sizeof cam_msg, "No point: pick a snapped point in this view"); return; }
-        ex_p.rax[0] = ex_pick_p0.x; ex_p.rax[1] = ex_pick_p0.y; ex_p.rax[2] = ex_pick_p0.z; ex_p.rax[3] = p.x; ex_p.rax[4] = p.y; ex_p.rax[5] = p.z; ex_pick = 0; ex_prompt_panel(); return; }
     if (ex_pick == 3) {                                  /* sld 905: a line, or the first of two points (mask 0x4003) */
         int e = pick_entity(mx, my);
         if (e >= 0 && F.ents[e].type == E_LINE) { const Ent *en = &F.ents[e]; double v[3] = { en->b.x - en->a.x, en->b.y - en->a.y, en->b.z - en->a.z };
@@ -978,7 +1018,7 @@ int sm_menu(int row_kind, int row_feat, SmItem *it, int cap) {
     }
     ADD("Regen Solid", SM_NONE, 0); ADD("Regen All Solids", nfeats ? SM_REGEN_ALL : SM_NONE, 0); ADD("Expand all", SM_EXPAND, 0);
     ADD("Collapse all", SM_COLLAPSE, 0); ADD("Auto-Highlight", SM_NONE, 0);
-    if (row_kind == 4) ADD("Edit Parameters", SM_NONE, 0);
+    if (row_kind == 4) ADD("Edit Parameters", pe_can_edit(row_feat >> 10, row_feat & 1023, NULL, 0) ? SM_PEDIT : SM_NONE, 0);   /* cui_pedit.c: a stored Extrude / Cut / Boss of a solid that replays here */
     if (row_kind == 2) ADD("Edit Parameters", row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim && feats[row_feat].prim < 100 ? SM_NONE : SM_EDITP, 0);   /* a Bounding Box Block / Cylinder: its panel's modify mode is NOT PORTED; Solids > Simple: geo_prim_edit */
     ADD("Recreate trimmed bodies", SM_NONE, 0);
 #undef ADD
@@ -998,10 +1038,34 @@ void sm_menu_act(int act, int row_feat) {
     else if (act == SM_EDITP) { if (row_feat >= 0 && row_feat < nfeats && feats[row_feat].fl) fl_edit(row_feat);          /* a fillet op: SolidConstantFilletWithUI */
                                 else if (row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim >= 100) geo_prim_edit(row_feat);   /* SldPrimitiveOp slot 27: sld_modify_primitive */
                                 else if (row_feat >= 0 && row_feat < nfeats && !feats[row_feat].prim) ex_edit(row_feat); }           /* Edit Parameters (33048): the op loaded into the command (sec. 1.7) */
+    else if (act == SM_PEDIT) pe_start(row_feat >> 10, row_feat & 1023);   /* mc_op_modifyOpParams on a stored op (cui_pedit.c) */
     else if (act == SM_DELETE) feat_delete_last();
     else if (act == SM_REGEN_ALL) solids_rebuild();
     else if (act == SM_EXPAND) { memset(sm_body_open, 1, sizeof sm_body_open); memset(sm_psolid_open, 1, sizeof sm_psolid_open); }
     else if (act == SM_COLLAPSE) { memset(sm_body_open, 0, sizeof sm_body_open); memset(sm_psolid_open, 0, sizeof sm_psolid_open); }
+}
+/* a double click on a row (formats/solid_history.md "Double-click in the Solids manager"): mastercam.dll's history tree message map
+   (.rdata 0x1805f5d20: WM_LBUTTONDBLCLK 0x203 -> FUN_1802304c0) runs the tree control's default handling first (Ordinal_3662; a row
+   with children expands / collapses - the Qt tree does that by itself) and then FUN_18022d2b0: the item under the cursor
+   (CTreeCtrl::HitTest), its item data kind (1 solid, 2 op, 3 Stop Op); an op row whose op is editable (mc_op_isEditable) ->
+   FUN_18022d320, the routine of the Edit Parameters command (0x8118 -> FUN_18022fea0 calls the same FUN_18022d320:
+   ps_reset_all_hilights, mc_op_modifyOpParams(solid, op index), the row images FUN_18022db10, update_graphics), gated by
+   FUN_180234030(1) (no tree drag pending, sld_solids_ok). Solid and Stop Op rows: nothing more (decomp/sldtree/sldmgr_dbl.c).
+   Here: row kind 2 (a feature made here) = the menu's Edit Parameters when the menu enables it; row kind 4 (an op of a part's
+   solid): its edit when cui_pedit.c can do it (stored Extrude / Cut / Boss of a solid that replays), else the reason. 1 = the edit opened */
+int sm_dblclk(int row_kind, int row_feat) {
+    if (row_kind == 4) {                                 /* an op of a part solid (cui_pedit.c): editable here or the reason */
+        int was = ex_mode || fl_mode || geo_cmd;
+        pe_start(row_feat >> 10, row_feat & 1023);
+        return !was && (ex_mode || fl_mode);            /* (a fillet / chamfer op: the fillet command, SPE-2 item 1) */
+    }
+    if (row_kind != 2) return 0;
+    SmItem it[24]; int n = sm_menu(2, row_feat, it, 24), ok = 0;
+    for (int i = 0; i < n; i++) if (it[i].act == SM_EDITP) ok = 1;
+    if (!ok) return 0;
+    int was = ex_mode || fl_mode || geo_cmd;
+    sm_menu_act(SM_EDITP, row_feat);
+    return !was && (ex_mode || fl_mode || geo_cmd);
 }
 
 /* ------------------------------------------------------------------------------------------------ tests */
@@ -1042,10 +1106,10 @@ void ex_dump(void) {
         for (int k = 0; k < f->nch; k++) printf(" %d:%d%s", f->ch[k].n ? f->ch[k].ent[0] : -1, f->cdir[k], f->ch[k].closed ? "c" : "o");
         printf("\n");
     }
-    for (int i = 0; i < nsbodies; i++) printf("    xbody %d %s%s: %d face(s), volume %.4f\n", i, sbodies[i].name, sbodies[i].tool ? " (tool)" : "", sbodies[i].occ ? ocs_nfaces(sbodies[i].occ) : sbodies[i].n, body_volume(&sbodies[i]));
+    for (int i = 0; i < nsbodies; i++) printf("    xbody %d %s%s: %d face(s), volume %.4f\n", i, sbodies[i].name, sbodies[i].tool ? " (tool)" : sbodies[i].deleted ? " (deleted)" : "", sbodies[i].occ ? ocs_nfaces(sbodies[i].occ) : sbodies[i].n, body_volume(&sbodies[i]));
 }
 static void ex_print_bodies(const char *ind) {
-    for (int i = 0; i < nsbodies; i++) printf("%sbody %d %s%s: %d face(s), volume %.3f\n", ind, i, sbodies[i].name, sbodies[i].tool ? " (tool)" : "", sbodies[i].occ ? ocs_nfaces(sbodies[i].occ) : sbodies[i].n, body_volume(&sbodies[i]));
+    for (int i = 0; i < nsbodies; i++) printf("%sbody %d %s%s: %d face(s), volume %.3f\n", ind, i, sbodies[i].name, sbodies[i].tool ? " (tool)" : sbodies[i].deleted ? " (deleted)" : "", sbodies[i].occ ? ocs_nfaces(sbodies[i].occ) : sbodies[i].n, body_volume(&sbodies[i]));
 }
 /* the show: steps of mcamui.c run_script: show:extrude, show:exedit:N (Edit Parameters of feature N), show:exchain:E
    (a chain from entity E during the Extrude chaining), show:exchainok (the chaining's OK) */
@@ -1087,20 +1151,23 @@ int cui_extrude_script(const char *st, const char *arg) {
         if (ex_mode) ex_end(0, 0);
         return 1;
     }
-    if (!strcmp(st, "revolve") && arg) {              /* revolve:type,ax0,ay0,az0,ax1,ay1,az1,a0,a1,target|seed,seed... (chains, panel, OK) - tests */
+    if (!strcmp(st, "revolve") && arg) {              /* revolve:L,type,line,px,py,pz,a0,a1,target|seed,seed... (chains, panel, OK) - tests; the axis a line only (SPE-8) */
         char a3[512]; snprintf(a3, sizeof a3, "%s", arg); char *bar = strchr(a3, '|'); if (bar) *bar++ = 0;
-        ex_start_revolve(); double v[10] = { 0, 0, 0, 0, 0, 1, 0, 0, 360, 0 }; int nv = 0;
-        for (char *q = a3; *q && nv < 10; ) { v[nv++] = strtod(q, &q); if (*q == ',') q++; else break; }
+        ex_start_revolve();
         for (char *q = bar; q && *q; ) { int en = (int)strtol(q, &q, 10);
             if (en >= 0 && en < F.nents && ncchains < 256 && cam_chain(&F, en, cfg_chain_tol, &cchains[ncchains])) ncchains++;
             if (*q == ',') q++; else break; }
         if (ncchains) ex_chains_done();
-        if (ex_mode && ex_phase) {
-            for (int i = 0; i < 6; i++) ex_p.rax[i] = v[1 + i]; ex_p.ra0 = v[7]; ex_p.ra1 = v[8];
-            if ((int)v[0] != EX_CREATE) ex_set_target((int)v[9]);
-            ex_set_type((int)v[0]); ex_force();
+        if (ex_mode && ex_phase && a3[0] == 'L') {     /* revolve:L,type,line,px,py,pz,a0,a1,target|seeds - the axis picked as a line at (px, py, pz) (Select Axis on a line; SPE-6 tests) */
+            double w[8] = { 0, -1, 0, 0, 0, 0, 360, 0 }; int nw = 0;
+            for (char *q = a3 + 2; *q && nw < 8; ) { w[nw++] = strtod(q, &q); if (*q == ',') q++; else break; }
+            int en = (int)w[1]; V3 pp = { w[2], w[3], w[4] };
+            if (en >= 0 && en < F.nents && F.ents[en].type == E_LINE) ex_axis_from_line(&F.ents[en], pp);
+            ex_p.ra0 = w[5]; ex_p.ra1 = w[6];
+            if ((int)w[0] != EX_CREATE) ex_set_target((int)w[7]);
+            ex_set_type((int)w[0]); ex_force();
             ex_accept(0);
-        } else ex_end(0, 0);
+        } else { if (ex_mode && ex_phase) printf("    (revolve: the axis is a line only - revolve:L,... (SPE-8))\n"); ex_end(0, 0); }
         if (cui_hooks.msg_open && cui_hooks.msg_open(&mt, &mx)) { printf("    (revolve: %s%s%s)\n", mt, mt[0] ? ": " : "", mx); if (cui_hooks.msg_close) cui_hooks.msg_close(); }
         ex_print_bodies("    ");
         if (ex_mode) ex_end(0, 0);
@@ -1174,7 +1241,6 @@ int cui_extrude_script(const char *st, const char *arg) {
         else if (!strcmp(k, "tab")) ex_tab = (int)x; else if (!strcmp(k, "expand") && x >= 0 && x < 11) ex_exp[(int)x] = 1;
         else if (!strcmp(k, "ok")) ex_accept(0); else if (!strcmp(k, "apply")) ex_accept(1); else if (!strcmp(k, "cancel")) ex_cancel();
         else if (!strcmp(k, "remove")) ex_remove_sel(); else if (!strcmp(k, "add")) ex_add_chains(0); else if (!strcmp(k, "rechain")) ex_add_chains(1);
-        else if (!strcmp(k, "axis") && eq) { sscanf(eq + 1, "%lf,%lf,%lf,%lf,%lf,%lf", &ex_p.rax[0], &ex_p.rax[1], &ex_p.rax[2], &ex_p.rax[3], &ex_p.rax[4], &ex_p.rax[5]); }
         else if (!strcmp(k, "revaxis")) ex_reverse_axis();
         else if (!strcmp(k, "axisline") && eq) { int en = -1; V3 q = { 0, 0, 0 }; double a = 0, b = 0, c = 0; if (sscanf(eq + 1, "%d,%lf,%lf,%lf", &en, &a, &b, &c) == 4 && en >= 0 && en < F.nents && F.ents[en].type == E_LINE) { q.x = a; q.y = b; q.z = c; ex_axis_from_line(&F.ents[en], q); printf("    revaxis from line %d (%g %g %g)-(%g %g %g): (%g %g %g) -> (%g %g %g)\n", en, F.ents[en].a.x, F.ents[en].a.y, F.ents[en].a.z, F.ents[en].b.x, F.ents[en].b.y, F.ents[en].b.z, ex_p.rax[0], ex_p.rax[1], ex_p.rax[2], ex_p.rax[3], ex_p.rax[4], ex_p.rax[5]); } }
         else if (!strcmp(k, "ruled")) ex_p.ruled = (int)x;
@@ -1222,6 +1288,16 @@ int cui_extrude_script(const char *st, const char *arg) {
             SolidOp *o = &F.solids[a].ops[b]; o->f9 = (uint8_t)d; o->f10 = (uint8_t)v; o->f12 = (uint8_t)u; }
         return 1;
     }
+    if (!strcmp(st, "pedump")) { pe_dump(); return 1; }
+    if (!strcmp(st, "pefaces") && arg) {            /* ours (tests): pefaces:SOLID - each face of a part solid and its centre (sld_part_face_pt) */
+        int si = atoi(arg), n = sld_part_nface(si);
+        for (int f = 0; f < n; f++) { float c[3] = { 0, 0, 0 }; if (sld_part_face_pt(si, f, c)) printf("    pefaces %d face %d at (%.3f,%.3f,%.3f)\n", si, f, c[0], c[1], c[2]); }
+        return 1;
+    }
+    if (!strcmp(st, "smdbl") && arg) {               /* ours (tests): smdbl:KIND,INDEX - a double-click on a Solids manager row (sm_dblclk; kind 4: INDEX = solid * 1024 + op) */
+        int k = 0, ix = 0; if (sscanf(arg, "%d,%d", &k, &ix) == 2) printf("    (smdbl %d,%d: %s)\n", k, ix, sm_dblclk(k, ix) ? "edit opened" : "no edit");
+        return 1;
+    }   /* ours (tests): part solids' edited histories (cui_pedit.c) */
     if (!strcmp(st, "sldnew")) { extern void sld_new_dump(void); sld_new_dump(); return 1; }   /* ours (tests): the history ops the save would write */
     if (!strcmp(st, "smrows")) {                     /* ours: the Solids manager rows */
         sm_init();
@@ -1231,6 +1307,7 @@ int cui_extrude_script(const char *st, const char *arg) {
                 printf("      row pop %d '%s' %s overlay %d%s%s\n", k, sm_pop_text(i, k), key, ov, ov ? " " : "", ov ? ok : ""); }
         }
         for (int b = 0; b < nsbodies; b++) {
+            if (sbodies[b].deleted) continue;            /* a deleted solid is not listed (managers.cpp) */
             printf("    row solid %d 'Solid' %s\n", b, b < 512 && !sm_body_open[b] ? "closed" : "open");
             for (int i = 0; i < nfeats && i < 4096; i++) if (feat_body[i] == b) { char key[64]; sm_feat_icon(i, sm_sel_kind == 2 && sm_sel_idx == i, key, sizeof key); printf("      row op %d '%s' %s\n", i, sm_feat_text(i), key); }
         }

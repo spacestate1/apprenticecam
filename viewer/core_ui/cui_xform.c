@@ -244,12 +244,35 @@ static int xf_arc_views(const Ent *en, const XM *M, int *view, double vm[9], dou
     *view = q.view; memcpy(vm, q.R, sizeof q.R); *a0 = q.a0; *sw = q.sw;
     return 1;
 }
+/* a dimension through M (user decision DM-5; xform_ent -> FUN_1808d6c80 -> FUN_1808d67d0, core_ui cui_dim.c dim_xform_rec): a copy of its
+   record transformed and regenerated, stored as a new dimension (xform_store_ent: XfApplyColorLevelToResult's level / colour); -1 = not
+   made (xf_dim_refused, the reason in xf_dim_why) */
+static int xf_dim_refused; static const char *xf_dim_why;
+static int xf_dim(int e, const XM *M, int lv, int co, int move) {
+    const unsigned char *E0 = dim_rec(e); if (!E0) return -1;
+    unsigned char E[0x810]; memcpy(E, E0, 0x810);
+    const char *why = NULL;
+    if (!dim_xform_rec(E, e, M->m, M->t, xf_xtype(M), xf_fac, &why)) { xf_dim_refused++; xf_dim_why = why; if (getenv("DIMXF_DEBUG")) printf("    (dimension %d not transformed: %s)\n", e, why); return -1; }
+    memset(E + 0x20, 0, 8); memset(E + 0x34, 0, 4);      /* a new record: its eptr from the save (FUN_1808d1df0's store_ent) */
+    if (move) { int32_t id = F.ents[e].idn; memcpy(E + 0x34, &id, 4); }   /* a Move: xform_swap_idn - the original's id (DM-6; the save keeps it
+                                                         while the original is deleted, mcam_saveops.c mv_old) */
+    E[6] = (unsigned char)co; memcpy(E + 8, &lv, 4);
+    F.dnew = realloc(F.dnew, sizeof *F.dnew * (size_t)(F.ndnew + 1)); struct DraftNew *d = &F.dnew[F.ndnew];
+    memcpy(d->E, E, 0x810); d->ent[0] = d->ent[1] = -1; d->on = 1; d->eid = -1;
+    int k = F.ndnew++;
+    int r = mcam_new_dim_ent(&F, k);
+    dims_refresh(1);
+    return r;
+}
 /* entity e through M as a new entity with level lv / colour co; -1 = not made */
-static int xf_ent(int e, const XM *M, int lv, int co) {
+static int xf_ent_m(int e, const XM *M, int lv, int co, int move);
+static int xf_ent(int e, const XM *M, int lv, int co) { return xf_ent_m(e, M, lv, co, 0); }
+static int xf_ent_m(int e, const XM *M, int lv, int co, int move) {
     const Ent *en = &F.ents[e]; int k = -1; V3 z0 = { 0, 0, 0 };
     const int ln_style = en->ln_style, pt_style = en->pt_style;   /* (copied: mcam_new_curve / mcam_new_ent grow F.ents, en is stale after them) */
     if (en->type == E_SURF) return xf_surf(e, M, lv, co);
-    if (en->type == E_NOTE) return -1;                       /* notes: the transform of a drafting entity is NOT PORTED */
+    if (en->type == E_DIM) return xf_dim(e, M, lv, co, move);   /* dimensions (DM-5) */
+    if (ENT_DRAFTING(en->type)) return -1;                   /* notes: the transform of a drafting entity is NOT PORTED */
     if (en->type == E_MESH) { xf_refused++; return -1; }      /* meshes: the transform of a PMESH_ID (its matrix +0x78) is NOT PORTED */
     if (en->type == E_SPLINE) {                           /* xform_store_ent cases 8 / 0x80 */
         if (en->crv < 0 || en->crv >= F.ncrvs) { xf_refused++; return -1; }
@@ -348,7 +371,8 @@ enum { XP_SEL = 1, XP_DLG, XP_PICK, XP_DYN };
 /* toggle codes (ours: the dialog buttons that start a pick, posted through geo_panel_button) */
 enum { XB_FROM = 10, XB_LINE = 11, XB_TO = 12, XB_REGEN = 13, XB_RESEL = 15, XB_RCTR = 20, XB_MX = 30, XB_MY = 31, XB_MP = 32,
        XB_MLINE = 33, XB_M2P = 34, XB_SORG = 40, XB_DORG = 41, XB_SREF = 60, XB_DVEC = 70, XB_DOFF = 71, XB_RMITEM = 80, XB_RSITEMS = 81,
-       XB_RMEND = 82, XB_CALC = 90, XB_CSELB = 94, XB_CSELR = 95, XB_COK = 96, XB_CCANCEL = 97 };
+       XB_RMEND = 82, XB_CALC = 90, XB_CSELB = 94, XB_CSELR = 95, XB_COK = 96, XB_CCANCEL = 97,
+       XB_PSTEP = 200 /* .. 205: ours, the Translate panel's -/+ Step buttons = the view arrows +X -X +Y -Y +Z -Z (XF-1 amendment) */ };
    /* XP_DYN: Dynamic's gnomon rounds (placement / idle / drags) */
 static int xf_c, xf_phase, xf_pickfor, xf_pickstep;   /* running command (geo_cmd), phase, what a pick is for */
 static int *xf_l, xf_n;                                /* the originals (the selection select_ents returned) */
@@ -357,6 +381,10 @@ static int xf_last_from;                               /* first entity of the pr
 int xf_cmd(int c) { return c >= G_XTRANS && c <= G_XSCALE; }
 int xf_on(void) { return xf_c != 0; }
 int xf_selecting(void) { return xf_c && xf_phase == XP_SEL; }
+/* select_ents (mccore @180611c70, decomp 2026-11-29 ~/mastercam-re/work/xf_shift/xf_selents.c) runs the general selection's pump
+   (FUN_1804e50a0, as PumpPreSelection) - so its prompt takes the same click / window as the idle selection (FUN_1804e4550: Ctrl + drag
+   window). Stretch's selection is its own window (dbselwin_stretching, below) */
+int xf_window_ok(void) { return xf_selecting() && xf_c != G_XSTRETCH; }
 
 static const char *xf_sel_prompt(void) {
     switch (xf_c) {
@@ -687,8 +715,9 @@ static void xf_make(void) {
     if (!nxi) { scene_reupload(); overlay_dirty = 1; return; }
     int mode, ua, incr, lv, co; xf_attrs(&mode, &ua, &incr, &lv, &co);
     int mlv = lv < 1 ? geo_level : lv, mco = co < 0 ? geo_color : co;   /* FUN_180045f00: < 1 main level, < 0 main colour */
-    xf_marks_clear();
+    xf_marks_clear(); xf_dim_refused = 0;
     int nu = nundo; xf_last_from = F.nents;
+    int *mv_o = NULL, *mv_m = NULL, nmv = 0;                 /* a Move's (original, moved) pairs: the dimensions follow (cui_dim.c dim_follow_move) */
     mod_begin();
     for (int k = 0; k < nxi; k++) {
         if (xf_removed(&xi[k])) continue;                   /* FUN_1808eb340: a removed copy is skipped */
@@ -705,8 +734,9 @@ static void xf_make(void) {
                 if (v_len((V3){ b.x - a.x, b.y - a.y, b.z - a.z }) < XF_TOL) { if (mode == 0) mod_del(e); continue; }
                 r = mcam_new_ent(&F, E_LINE, a, b, z0, 0, 0, 0, elv, eco);
                 if (r >= 0) F.ents[r].ln_style = F.ents[e].ln_style;
-            } else r = xf_ent(e, &xi[k].M, elv, eco);
+            } else r = xf_ent_m(e, &xi[k].M, elv, eco, mode == 0 && k == 0);   /* Move: the first copy is the moved original */
             if (mode == 0 && k == 0 && r >= 0) mod_pair(e, r);    /* Move: the first copy is the moved original (move && copy 1) */
+            if (mode == 0 && k == 0 && r >= 0) { mv_o = realloc(mv_o, sizeof(int) * (size_t)(nmv + 1)); mv_m = realloc(mv_m, sizeof(int) * (size_t)(nmv + 1)); mv_o[nmv] = e; mv_m[nmv++] = r; }
             if (mode == 0 && k == 0 && r >= 0 && F.ents[e].type == E_SURF) srf_drop_base(e);   /* delete_ent's rule: the moved trimmed surface's old base */
             xf_mark(r, 8); xf_set_part(r, k + 1);
             /* FUN_1808e48b0: the join lines in the main colour (cVar7 = main_color; its other branch's flag is NOT DECODED);
@@ -716,9 +746,19 @@ static void xf_make(void) {
     }
     for (int q = 0; q < xf_n; q++) { int e = xf_l[q]; if (e < 0 || e >= F.nents || !F.ents[e].type) continue;
         if (mode == 0) mod_del(e); else xf_mark(e, 2); }
+    int dreg = 0, dref = 0; const char *dwhy = NULL;
+    if (nmv) {                                               /* df_change_eptr + DfRegenerateAsap (xform_store_ent / FUN_1808d8820 l.3008): in this undo step */
+        cui_draft_edit_begin();
+        dreg = dim_follow_move(mv_o, mv_m, nmv, &dref, &dwhy);
+        int t = cui_draft_edit_end(); if (t >= 0) mod_rec.dtx = t + 1;
+        if (t >= 0) { scene_draft_rebuild(); dr_scene(); }
+    }
+    free(mv_o); free(mv_m); (void)dreg;
     mod_end();
     if (nundo != nu) { xf_prev = 1; xf_prev_nu = nundo; xf_prev_rec[0] = undo_st[nundo - 1].ents; xf_prev_rec[1] = undo_st[nundo - 1].dents; }
     if (xf_refused) snprintf(cam_msg, sizeof cam_msg, "%d arc(s) not transformed: the result is not an arc in the XY plane or a system view (NOT PORTED)", xf_refused);
+    else if (xf_dim_refused) snprintf(cam_msg, sizeof cam_msg, "%d dimension(s) not transformed: %s", xf_dim_refused, xf_dim_why ? xf_dim_why : "refused");
+    else if (dref) snprintf(cam_msg, sizeof cam_msg, "%d dimension(s) not regenerated: %s", dref, dwhy ? dwhy : "refused");
     doc_dirty = 1; scene_reupload(); overlay_dirty = 1;
 }
 static void xf_rebuild(void) { if (cfg_xf_preview) xf_make(); else xf_drop(); }   /* 0x66 */
@@ -728,6 +768,7 @@ static void xf_commit(void) {                          /* 0x65: XfDoFinalAction 
 }
 
 /* ---------------------------------------------------------------- start / selection / end */
+static void xt_centre(void);
 static void xf_take_selection(void) {
     free(xf_l); xf_l = NULL; xf_n = 0;
     int *l, n = sel_list(&l, 0), k = 0;
@@ -738,6 +779,7 @@ static void xf_take_selection(void) {
         free(ls);
     }
     xf_l = l; xf_n = k;
+    xt_centre();                                         /* ours: Translate's step arrows (XF-1) */
 }
 static void xf_begin_selection(void) { xf_drop(); sel_clear(); xf_phase = XP_SEL; overlay_dirty = 1; xf_msg(); }
 static void xf_snap(void);
@@ -757,7 +799,7 @@ static void xf_dialog(void) {
     xf_mod = xf_round2 || xf_c == G_XDIST;               /* Distribute: FUN_1800129c0 posts 0x66 once the vector is in (MX l.2807) */
     xf_round2 = 0;
     if (xf_mod) xf_rebuild(); else xf_drop();            /* the first round: no 0x66 posted, no preview until the dialog is used */
-    xf_snap(); xf_msg();
+    xf_snap(); xf_msg(); overlay_dirty = 1;               /* (ours: Translate's step arrows, XF-1) */
 }
 static void xf_close(void);
 static void xdy_close(void);
@@ -772,7 +814,7 @@ static void xst_window(V3 a, V3 b) {
     unsigned char *c = calloc(F.nents + 1, 1); if (!c) return;
     if (xst_code) memcpy(c, xst_code, xst_win_n); free(xst_code); xst_code = c; xst_win_n = F.nents;
     for (int e = 0; e < F.nents; e++) {
-        const Ent *en = &F.ents[e]; if (!en->type || en->gen || en->type == E_SPLINE || en->type == E_SURF || en->type == E_NOTE) continue;   /* spline curves / surfaces / notes: not transformed here (NOT PORTED) */
+        const Ent *en = &F.ents[e]; if (!en->type || en->gen || en->type == E_SPLINE || en->type == E_SURF || ENT_DRAFTING(en->type)) continue;   /* spline curves / surfaces / notes: not transformed here (NOT PORTED) */
         int all = 1;
         for (int pi = en->first_poly; pi < en->first_poly + en->npoly && all; pi++)
             for (int k = 0; k < F.polys[pi].count && all; k++) all = in_box(F.pts[F.polys[pi].first + k], x0, y0, x1, y1);
@@ -1307,8 +1349,13 @@ void xf_panel_body(const CuiPanelOps *ops, void *u) {
             ops->inum(u, "#", "copies", &p->copies, NULL, 1, 1, 30000);      /* 1375 */
             ops->radio(u, "Distance between", &p->bytotal, 0, en); ops->radio(u, "Total distance", &p->bytotal, 1, en);   /* 1396 / 1399 */
             END; }
-        if (E("Delta")) { ops->num(u, "Delta X", "dx", &p->dx, NULL, 1, -1e9, 1e9); ops->num(u, "Delta Y", "dy", &p->dy, NULL, 1, -1e9, 1e9);
-            ops->num(u, "Delta Z", "dz", &p->dz, NULL, 1, -1e9, 1e9); END; }   /* 2485 / 2488 / 2492 */
+        if (E("Delta")) {   /* 2485 / 2488 / 2492; Translate: -/+ Step buttons beside each (ours, XF-1 amendment) */
+            int st = xf_c == G_XTRANS && ops->nstep;
+            ops->num(u, "Delta X", "dx", &p->dx, NULL, 1, -1e9, 1e9); if (st) ops->nstep(u, XB_PSTEP + 1, XB_PSTEP + 0, 1);
+            ops->num(u, "Delta Y", "dy", &p->dy, NULL, 1, -1e9, 1e9); if (st) ops->nstep(u, XB_PSTEP + 3, XB_PSTEP + 2, 1);
+            ops->num(u, "Delta Z", "dz", &p->dz, NULL, 1, -1e9, 1e9); if (st) ops->nstep(u, XB_PSTEP + 5, XB_PSTEP + 4, 1);
+            END; }
+        if (xf_c == G_XTRANS && E("Step arrows")) { ops->num(u, "Step", "step", &xt_step, NULL, 1, 0, 1e9); END; }   /* ours, user decision XF-1 (below) */
         if (E("From / To")) { ops->toggle(u, "Select FROM point", 1, xf_c == G_XTRANS ? XB_FROM : XB_FROM);
             ops->toggle(u, "Select line", 1, XB_LINE); ops->toggle(u, "Select TO point", 1, XB_TO); END; }   /* 1469 / 1472 / 1476 */
         if (E("Polar")) { ops->num(u, "Angle", "pang", &p->pang, NULL, 1, -360, 360); ops->num(u, "Length", "plen", &p->plen, NULL, 1, 0, 1e9); END; }   /* 1540 / 1581 */
@@ -1555,6 +1602,7 @@ int xf_button(int code) {
         else if (code == XB_RMEND) { xf_phase = XP_DLG; xf_pickfor = 0; xf_snap(); xf_msg(); }
         return 1; }
     if (xf_phase == XP_PICK) { if (code == 2) { if (xf_c == G_XORIGIN || (xf_c == G_XDIST && xd.novec)) { xf_close(); geo_end(); } else xf_back(); } return 1; }   /* Distribute: FUN_180012b80 failing ends it */   /* Esc: the pick ends (Move to Origin: point_proc's Esc ends the command) */
+    if (code >= XB_PSTEP && code < XB_PSTEP + 6) { xf_step_click(code - XB_PSTEP); return 1; }   /* ours: the panel's -/+ Step buttons (XF-1 amendment) */
     if (code >= 10) xf_mod = 1;                           /* a button: BN_CLICKED -> FUN_18000b900 sets +0x5090 */
     switch (code) {
     case 0:                                              /* OK (0x65): Cancel (100) while +0x5090 is clear */
@@ -1702,7 +1750,7 @@ int xf_scale_all(double s, int *skipped) {
     for (int e = 0; e < n0; e++) {
         int ty = F.ents[e].type;
         if (!ty || F.ents[e].gen || (base && base[e])) continue;
-        int r = xf_ent(e, &M, F.ents[e].level, F.ents[e].color);
+        int r = xf_ent_m(e, &M, F.ents[e].level, F.ents[e].color, 1);   /* moved: ids kept (mod_pair) */
         if (r < 0) { ns++; continue; }
         mod_pair(e, r);
         if (F.ents[e].type == E_SURF) srf_drop_base(e);   /* delete_ent's rule: the old base goes */
@@ -1714,4 +1762,81 @@ int xf_scale_all(double s, int *skipped) {
     if (skipped) *skipped = ns;
     if (nd) { doc_dirty = 1; scene_reupload(); overlay_dirty = 1; }
     return nd;
+}
+
+/* ---------------------------------------------------------------- Translate's step arrows (ours, user decision XF-1, 2026-11-29)
+   APPROVED DEVIATION (formats/user_decisions.md XF-1; the user: clickable arrows in the graphics view to move the selection
+   incrementally): Mastercam's Translate has no such arrows - its only on-screen handles are Transform > Dynamic's gnomon (cui_xdyn.c:
+   drag along an axis with the ruler snap, typed values; no click-to-step in the decoded GD / GS / RC). While Translate's dialog is up
+   (XP_DLG, entities taken) six arrows +-X / +-Y / +-Z are drawn from the centre of the selection's extents moved by the current Delta
+   (where the preview / result is), one tenth of the view height long, in the view triad's axis colours. A click on one adds +-Step to
+   that Delta value, then the dialog's own edit rules and preview run (xf_poll: as a typed Delta - the polar values follow, a Z step
+   clears X / Y without 3D construction). Nothing is committed per click: OK / Apply commit the move as one undo step, as for a typed
+   Delta (so Move / Copy / Join and the copies count apply unchanged). Step: the panel's Step box, 1.0 in the part's units at start. */
+double xt_step = 1.0;
+static int xt_arrows_on(void) { return xf_c == G_XTRANS && xf_phase == XP_DLG && xf_n > 0; }
+static void xt_ext(double lo[3], double hi[3], double x, double y, double z) {
+    double v[3] = { x, y, z }; for (int a = 0; a < 3; a++) { if (v[a] < lo[a]) lo[a] = v[a]; if (v[a] > hi[a]) hi[a] = v[a]; }
+}
+/* the selection's extents centre, taken when the selection is taken (xf_take_selection): a Move preview removes the originals */
+static double xt_ctr[3]; static int xt_ctr_ok;
+static void xt_centre(void) {
+    double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 }; int any = 0;
+    for (int k = 0; k < xf_n; k++) {
+        const Ent *en = &F.ents[xf_l[k]]; if (!en->type) continue;
+        for (int pi = en->first_poly; pi < en->first_poly + en->npoly; pi++)
+            for (int j = 0; j < F.polys[pi].count; j++) { V3 p = F.pts[F.polys[pi].first + j]; xt_ext(lo, hi, p.x, p.y, p.z); any = 1; }
+        if (!en->npoly) { xt_ext(lo, hi, en->a.x, en->a.y, en->a.z); xt_ext(lo, hi, en->b.x, en->b.y, en->b.z); any = 1; }
+    }
+    xt_ctr_ok = any; for (int a = 0; a < 3; a++) xt_ctr[a] = any ? (lo[a] + hi[a]) * 0.5 : 0;
+}
+static int xt_base(double b[3]) {                       /* that centre + Delta */
+    if (!xt_ctr_ok) return 0;
+    double d[3] = { xt.dx, xt.dy, xt.dz };
+    for (int a = 0; a < 3; a++) b[a] = xt_ctr[a] + d[a];
+    return 1;
+}
+static const float XT_RGB[3][3] = { { 0.9f, 0.1f, 0.1f }, { 0.1f, 0.7f, 0.1f }, { 0.1f, 0.2f, 0.9f } };
+void xf_step_overlay(float **pv, int *pn, int *pcap) {
+    double b[3]; if (!xt_arrows_on() || !xt_base(b)) return;
+    double L = scene_view_height() * 0.1, h = L * 0.2;
+    for (int k = 0; k < 6; k++) {
+        int ax = k / 2; double d[3] = { 0, 0, 0 }; d[ax] = k % 2 ? -1 : 1;
+        double e[3] = { 0, 0, 0 }; e[ax == 0 ? 1 : 0] = 1;   /* the head's side direction: an axis other than its own */
+        V3 a = { b[0], b[1], b[2] }, t = { b[0] + d[0] * L, b[1] + d[1] * L, b[2] + d[2] * L };
+        V3 h1 = { t.x - d[0] * h + e[0] * h * 0.4, t.y - d[1] * h + e[1] * h * 0.4, t.z - d[2] * h + e[2] * h * 0.4 };
+        V3 h2 = { t.x - d[0] * h - e[0] * h * 0.4, t.y - d[1] * h - e[1] * h * 0.4, t.z - d[2] * h - e[2] * h * 0.4 };
+        const float *c = XT_RGB[ax];
+        ov_pt(pv, pn, pcap, a, c[0], c[1], c[2]); ov_pt(pv, pn, pcap, t, c[0], c[1], c[2]);
+        ov_pt(pv, pn, pcap, t, c[0], c[1], c[2]); ov_pt(pv, pn, pcap, h1, c[0], c[1], c[2]);
+        ov_pt(pv, pn, pcap, t, c[0], c[1], c[2]); ov_pt(pv, pn, pcap, h2, c[0], c[1], c[2]);
+    }
+}
+static double xt_seg_dist(double px, double py, double ax, double ay, double bx, double by) {
+    double ux = bx - ax, uy = by - ay, l2 = ux * ux + uy * uy, t = l2 > 0 ? ((px - ax) * ux + (py - ay) * uy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t; return hypot(ax + t * ux - px, ay + t * uy - py);
+}
+/* the arrow under window point (mx, my): 0..5 = +X -X +Y -Y +Z -Z, -1 none (an arrow seen end-on, under 6 px on screen, is not taken;
+   only its outer three quarters count, so the centre stays a plain click) */
+int xf_step_hit(float mx, float my) {
+    double b[3]; if (!xt_arrows_on() || !xt_base(b)) return -1;
+    double L = scene_view_height() * 0.1; float x0, y0;
+    if (!scene_to_screen(vp_w, vp_h, b[0], b[1], b[2], &x0, &y0)) return -1;
+    int best = -1; double bd = 8;                        /* px aperture (as the Extrude arrows') */
+    for (int k = 0; k < 6; k++) {
+        int ax = k / 2; double d[3] = { 0, 0, 0 }; d[ax] = k % 2 ? -1 : 1; float x1, y1;
+        if (!scene_to_screen(vp_w, vp_h, b[0] + d[0] * L, b[1] + d[1] * L, b[2] + d[2] * L, &x1, &y1)) continue;
+        if (hypot(x1 - x0, y1 - y0) < 6) continue;
+        double dd = xt_seg_dist(mx - vp_x, my - vp_y, x0 + (x1 - x0) * 0.25, y0 + (y1 - y0) * 0.25, x1, y1);
+        if (dd < bd) { bd = dd; best = k; }
+    }
+    return best;
+}
+/* a click on arrow K: Delta +-= Step on its axis, then the dialog's edit rules and the preview (xf_poll) */
+int xf_step_click(int k) {
+    if (!xt_arrows_on() || k < 0 || k > 5 || !(xt_step > 0)) return 0;
+    double s = (k % 2 ? -1 : 1) * xt_step;
+    if (k / 2 == 0) xt.dx += s; else if (k / 2 == 1) xt.dy += s; else xt.dz += s;
+    xf_poll(); overlay_dirty = 1;
+    return 1;
 }

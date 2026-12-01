@@ -4,6 +4,8 @@ Specs (2026-10-26, from mccore decompiles in decomp/draft/): `records.md` (the D
 table), `draw.md` (GetDraftWireframe: the stored witness / leader records replayed, arrowheads, text placement, the value format),
 `text.md` (the stroke fonts fontN.fnt, font_attr, layout). Readers: `tools/draft_dump.py` (records), `tools/mcfont_dump.py` (fonts).
 
+Dimensions as entities (select / delete / undo / save, 2026-11-29): `dimensions.md`. Notes as entities: `notes.md`.
+
 ## Phase 1 - display (DONE 2026-10-26, branch ncidrill)
 - `viewer/draft.{h,c}`: reads the drafting records + memory table of a part and draws them as draw_dimension / draw_note do (the
   stored layout; nothing is recomputed): witness / leader polylines and arcs (kinds 0 / 1 / 2, the arrow-end shortening, fold-backs),

@@ -144,7 +144,14 @@ typedef struct {            /* a cutting tool: from the part (TL_ID record) or a
    (mcstl.dll DoImport -> mccore StoreSTLFileAsSTLMesh 0x1805ccac0) or read from a part; msh = its F.meshes index. No polylines (npoly 0:
    drawn by the scene, scene.c mesh layer); picked, selected, deleted, undone and saved like a surface (core_ui); never chained,
    transformed, snapped to or analyzed (NOT PORTED for meshes). */
-enum { E_POINT = 1, E_LINE = 2, E_ARC = 4, E_SPLINE = 8, E_NOTE = 0x10, E_SURF = 0x100, E_SCRV = 0x400, E_MESH = 0x100000 };
+/* E_DIM (2026-11-29, formats/drafting/dimensions.md): a dimension (D_ID 0x40 record, v8_dimension body, 0x810 bytes). dm = its record:
+   >= 0 F.dims (a part dimension: the record as read; one the session rewrote is drawn / picked from its replacement, McamFile.dnew with
+   the part record's eptr at +0x20), <= -2 F.dnew[-2 - dm] (a dimension made here; that DraftNew's eid is this Ent). No polylines (drawn by
+   the drafting layer, scene.c draft_build / scene_draft_session); picked (draft_pick.c dp_distance), selected, deleted, undone and saved
+   like the notes (core_ui cui_dim.c); never chained, transformed, snapped to, analyzed, copied or given attributes (NOT PORTED for
+   dimensions). A deleted Ent (type 0) is a deleted dimension: not drawn, not picked, not written */
+enum { E_POINT = 1, E_LINE = 2, E_ARC = 4, E_SPLINE = 8, E_NOTE = 0x10, E_DIM = 0x40, E_SURF = 0x100, E_SCRV = 0x400, E_MESH = 0x100000 };
+#define ENT_DRAFTING(t) ((t) == E_NOTE || (t) == E_DIM)   /* ours: the drafting entities (EntIsDraft: class 0x40 / 0x10 / 0x20, core_draftwf.c:461) */
 typedef struct {            /* exact wireframe entity (for selection / chaining / CAM) */
     int type;               /* E_POINT / E_LINE / E_ARC / E_SPLINE */
     V3 a, b;                /* start / end (point: a = b) */
@@ -159,6 +166,8 @@ typedef struct {            /* exact wireframe entity (for selection / chaining 
     int srf;                /* E_SURF: index of its record in F.surfs (Surf), else unused */
     int nt;                 /* E_NOTE: index of its record in F.notes (Note), else unused */
     int msh;                /* E_MESH: index of its record in F.meshes (McMesh), else unused */
+    int dm;                 /* E_DIM: >= 0 index of its record in F.dims (part), <= -2 F.dnew[-2 - dm] (made here), else unused */
+    int dm_repl;            /* E_DIM of the part, deleted (ours): the replacement (F.dnew index) its delete switched off, -1 none (cui_undo.c) */
     int64_t septr;          /* made here: its session eptr (references between new records; mcam_saveops.c surf_remap_refs), 0 = none */
     int created;            /* drawn in this program (written as new geometry); type 0 = deleted */
     int pt_style;           /* points: ent +0x1c point style 1..8 (mastercam.dll draw_3d_point_style); new points 1 */
@@ -218,6 +227,9 @@ typedef struct {            /* embedded Parasolid solid (binary XT), see xt_*.c 
     /* Delete (ours, formats/solid_delete.md): sld_delete drops the solid; here it is hidden - xt / brep move to the *_bak fields (nothing
        reads a solid without geometry), Undo moves them back, the writer drops the solid's records */
     int deleted; uint8_t *xt_bak; size_t xt_size_bak; uint8_t *brep_bak; size_t brep_n_bak;
+    int hedit;              /* ours (cui_pedit.c): an op of its history edited here - xt / ops_raw hold the replayed solid and the edited history;
+                               the save rewrites its SOLIDXMT tail (the XT, the ops) and its SOLID_ID box (hbox: lo[3], hi[3] in part units) */
+    double hbox[6];
 } Solid;
 
 typedef struct {            /* a surface entity: SURF_ID (class 0x100) record, formats/mcam.md "NURBS surface" / "Surfaces" */
@@ -267,6 +279,8 @@ typedef struct {            /* a note / label / leader (E_NOTE): N_ID 0x10 / W_I
                                when wl +0x19), the chained leaders (wl +0x84), recursively. Ids unique in the McamFile (part: the
                                file's; made here: McamFile.mt_next) - the save gives new notes file ids of their own */
     int ent;                /* its Ent (E_NOTE) in F.ents */
+    int edited;             /* a part note whose record body / leader entries were rewritten here (a Delete's de-association, core_ui
+                               cui_dim.c): the save writes them over the file's (mcam_saveops.c) */
 } Note;
 
 typedef struct {            /* a curve entity's record (point 1, line 2, arc 4, parametric spline 8, NURBS curve 0x80) by its eptr:
@@ -394,11 +408,19 @@ typedef struct {
     /* drafting entities made here (core_ui cui_draft.c): the D_ID record image (ent 0x68 header + 0x7a8 body) as Mastercam's
        calc_linear_dimension leaves its drag entity; ent[k] = the entity aPoint k references (index into ents, -1 none: the eptr is
        written at save time, mcam_saveops.c); on = 0 after an Undo */
-    struct DraftNew { uint8_t E[0x810]; int ent[2]; int on; } *dnew; int ndnew;
+    struct DraftNew { uint8_t E[0x810]; int ent[2]; int on; int eid; } *dnew; int ndnew;   /* eid: the E_DIM Ent of a dimension made here
+                               (-1: a part record's replacement, +0x20 = its eptr; it belongs to the part's Ent). on = 0 after an Undo or a
+                               Delete of the dimension (mirrors its Ent's type, core_ui cui_dim.c) */
+    /* the part's dimensions (E_DIM; formats/drafting/dimensions.md): every D_ID record of 0x810 bytes as read; ent = its Ent */
+    struct McDim { uint8_t E[0x810]; int ent; } *dims; int ndims;
     /* notes / labels / leaders (E_NOTE; formats/drafting/notes.md): the part's N_ID / W_ID records with their memory-table
        entries, then the ones made here (draft_note.h mcam_note_add). mt_next = the next memory-table id for a note made here
        (above every id of the part's table) */
     Note *notes; int nnotes; int32_t mt_next;
+    /* ours (SS-4, formats/solid_delete.md 14): the solids made in this session as the toolpath engines see them - body b's XT (part units
+       per metre `scale`; core_ui cui_feat.c keeps it after every replay), gone = deleted / a Boolean's tool. Owned by core_ui; NULL / 0 in
+       cam_cli (a drive on such a solid is refused there) */
+    struct McUBody { const uint8_t *xt; size_t n; double scale; int gone; } *ub; int nub;
     /* the level table (mastercam.dll LevelData, decomp/levels/mastercam_leveldata.c): nodes in creation order - level, name
        (" " = no name, as LevelNode's ctor), visible. Built at load from the system record DB_ID 0x200 subtype 0x15 (mccore
        FUN_1802d5220, decomp/levels/core_levels.c: +0x7c visible count, +0x80 named count, then the visible levels (i32) and the
@@ -523,7 +545,9 @@ int mc_systol_held(void);                     /* the units the values were read 
 int mcam_new_ent(McamFile *f, int type, V3 a, V3 b, V3 c, double r, double a0, double sw, int level, int color);   /* returns index */
 int mcam_surf_ref_offsets(const uint8_t *rec, uint32_t n, uint32_t *offs);   /* the eptr fields referencing other entities (<= 8) */
 int64_t mcam_session_eptr(void);                     /* a stand-in eptr for an entity made here (Ent.septr) */
-int mcam_new_note_ent(McamFile *f, int k);           /* the E_NOTE Ent of F.notes[k] made here (draft_note.c); returns the Ent index */
+int mcam_new_note_ent(McamFile *f, int k);
+void mcam_solid_reindex(Solid *s, int ver);          /* Solid.ops from Solid.ops_raw again (an edited history, cui_pedit.c) */           /* the E_NOTE Ent of F.notes[k] made here (draft_note.c); returns the Ent index */
+int mcam_new_dim_ent(McamFile *f, int k);            /* the E_DIM Ent of F.dnew[k] made here (core_ui cui_draft*.c); sets its eid, returns the Ent index */
 int mcam_new_surf(McamFile *f, const uint8_t *rec, uint32_t n, int level, int color);
 /* the surface a reference names now: tp_substitute_ent's target while it is in force (TpRef.subst1), else -1 */
 static inline int tp_ref_subst(const McamFile *f, const TpRef *t) {
@@ -535,7 +559,9 @@ static inline int tp_ref_subst(const McamFile *f, const TpRef *t) {
 }   /* a new E_SURF from a SURF_ID record; returns the Ent index */
 /* a new E_MESH (StoreSTLFileAsSTLMesh): REC = the 0x130-byte record, P = its NP triangles (taken over). Returns the Ent index. */
 int mcam_new_mesh(McamFile *f, const uint8_t *rec, StlPoly *p, int np, int mixed, int level, int color);
-int mcam_add_view(McamFile *f, const double M[9], double tol);   /* AddMCView: the number of the view with this matrix, a new one when none matches */
+int mcam_add_view(McamFile *f, const double M[9], double tol);
+extern const McamFile *mcam_views_src;                   /* the part whose views mcam_view_any knows (scene.c: the open part) */
+int mcam_view_any(int n, double m[9]);                   /* the built-in views 1..18, then mcam_views_src's own; 0 = unknown */   /* AddMCView: the number of the view with this matrix, a new one when none matches */
 int mcam_new_curve(McamFile *f, const uint8_t *rec, uint32_t n, int level, int color);   /* a new E_SPLINE from a class 8 / 0x80 record; -1 bad */
 /* a new surface curve (E_SCRV, Curve Surface): body = the CONS body (0x88 bytes, viewer/mccsurf.c CsResult), its uv points (the order-2
    parameter curve's control points), the surface it lies on (an E_SURF Ent: a trimmed surface's base is referenced); -1 bad */

@@ -15,13 +15,14 @@ const char *ex_defname(int type) { if (ex_mode && ex_p.loft) return type == EX_C
     if (ex_mode && ex_p.rev) return type == EX_CUT ? "Revolve Cut" : type == EX_BOSS ? "Revolve Boss" : "Revolve"; /* sld 713 / 712 / the Create name ours */ return type == EX_CUT ? "Extrude Cut" : type == EX_BOSS ? "Extrude Boss" : "Extrude"; }
 int ex_is_defname(const char *n) { return !strcmp(n, "Loft") || !strcmp(n, "Loft Cut") || !strcmp(n, "Loft Boss") || !strcmp(n, "Sweep") || !strcmp(n, "Sweep Cut") || !strcmp(n, "Sweep Boss") || !strcmp(n, "Revolve") || !strcmp(n, "Revolve Cut") || !strcmp(n, "Revolve Boss") || !strcmp(n, "Extrude") || !strcmp(n, "Extrude Cut") || !strcmp(n, "Extrude Boss"); }
 /* sld_get_num_solids_visible: the bodies made here (solids read from the part file cannot be changed by this kernel) */
-int ex_nvis(void) { return nsbodies; }
+int ex_nvis(void) { int n = 0; for (int i = 0; i < nsbodies; i++) n += !sbodies[i].deleted; return n; }   /* a deleted solid is no solid (sld_delete) */
 
 void chain_copy_into(Chain *d, const Chain *s) {
     memset(d, 0, sizeof *d);     /* fix 2026-10-21: cut0 / cut1 (read by cam_chain_polyline) were left uninitialised */
     d->n = s->n; d->closed = s->closed;
     d->ent = malloc(sizeof(int) * (s->n ? s->n : 1)); d->rev = malloc(sizeof(int) * (s->n ? s->n : 1));
     memcpy(d->ent, s->ent, sizeof(int) * s->n); memcpy(d->rev, s->rev, sizeof(int) * s->n);
+    for (int m = 0; m < s->nmark; m++) cam_chain_add_mark(d, s->mark[m].at, s->mark[m].type, s->mark[m].v, 0);
 }
 ExFeat feat_dup(const ExFeat *f) {
     ExFeat r = *f; r.ch = malloc(sizeof(Chain) * (f->nch ? f->nch : 1)); r.cdir = malloc(sizeof(int) * (f->nch ? f->nch : 1));
@@ -387,6 +388,12 @@ void ocs_params_of(const ExtrudeParams *ep, int single, OcsParams *p) {
 }
 int feat_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     e->id = 0; e->caption = -1;
+    if (f->delb) {                                       /* ours: a solid made here deleted (sld_delete, formats/solid_delete.md 9) - the body keeps its
+                                                            index (later features name bodies by index), marked deleted */
+        if (f->p.target < 0 || f->p.target >= *nb || BODY_GONE(&(*bs)[f->p.target])) return 0;
+        (*bs)[f->p.target].deleted = 1; return 1;
+    }
+    if (f->fl && f->p.target >= 0 && f->p.target < *nb && (*bs)[f->p.target].deleted) return 0;   /* ours: its body was deleted */
     if (f->fl) return fil_apply(bs, nb, f, e);           /* a Constant Fillet op (cui_fillet.c) */
     if (f->prim) {                                       /* a Block / Cylinder: a new body */
         Body b;
@@ -413,7 +420,7 @@ int feat_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     OcsParams p; ocs_params_of(&f->p, f->single, &p); p.path = &in.path;
     const OcsBody *tgt = NULL;
     if (f->p.type != EX_CREATE) {
-        if (f->p.target < 0 || f->p.target >= *nb || !(*bs)[f->p.target].occ) { ocsin_free(&in); return 0; }   /* the panel forces Create without a target (2.1) */
+        if (f->p.target < 0 || f->p.target >= *nb || !(*bs)[f->p.target].occ || (*bs)[f->p.target].deleted) { ocsin_free(&in); return 0; }   /* the panel forces Create without a target (2.1) */
         tgt = (*bs)[f->p.target].occ;
     }
     OcsBody **out = NULL; int nout = 0; char err[300] = "";
@@ -443,11 +450,14 @@ Body *bodies_dup(int *nt) {
     *nt = nsbodies; return t;
 }
 void bodies_show(const Body *bs, int nb) {
-    float *all = NULL; int nt = 0, *bn = malloc(sizeof(int) * (nb ? nb : 1));
-    for (int i = 0; i < nb; i++) { float *t; int k = body_mesh(&bs[i], &t);
-        all = realloc(all, sizeof(float) * 18 * (nt + k + 1)); memcpy(all + 18 * nt, t, sizeof(float) * 18 * k); nt += k; free(t); if (bn) bn[i] = k; }
+    float *all = NULL; int nt = 0, *bn = malloc(sizeof(int) * (nb ? nb : 1)), *bf = calloc(nb ? nb : 1, sizeof(int)), *fn = NULL, nfn = 0;
+    for (int i = 0; i < nb; i++) { float *t; int *ft = NULL, nf = 0, k = body_mesh_faces(&bs[i], &t, &ft, &nf);
+        all = realloc(all, sizeof(float) * 18 * (nt + k + 1)); memcpy(all + 18 * nt, t, sizeof(float) * 18 * k); nt += k; free(t); if (bn) bn[i] = k;
+        if (ft && nf > 0 && bf) { int *q = realloc(fn, sizeof(int) * (size_t)(nfn + nf)); if (q) { fn = q; memcpy(fn + nfn, ft, sizeof(int) * (size_t)nf); nfn += nf; bf[i] = nf; } }
+        free(ft); }
     scene_set_user_solids(all, nt); free(all);
     scene_set_user_bodies(bn, bn ? nb : 0); free(bn);       /* each body's triangles (the GAF body highlight, scene.c draw_solid_mesh) */
+    scene_set_user_body_faces(fn, bf, bf ? nb : 0); free(fn); free(bf);   /* and its faces' (SS-1: the face highlight, formats/solid_delete.md 10) */
     float *eg = NULL; int ne = 0;                        /* the edges (sld_draw_solid_wire): solid25.c body_edges */
     for (int i = 0; i < nb; i++) { float *s; int k = body_edges(&bs[i], &s);
         if (k > 0) { eg = realloc(eg, sizeof(float) * 6 * (ne + k)); memcpy(eg + 6 * ne, s, sizeof(float) * 6 * k); ne += k; } free(s); }
@@ -476,6 +486,14 @@ void bodies_show_with(const Body *bs, int nb, const Body *extra) {
 /* replay the feature list; a feature that fails is skipped (Mastercam's regeneration and its messages are NOT
    DECODED, sec. 1.7, so nothing is reported) */
 int feat_body[4096];                              /* the body each feature is listed under in the Solids manager */
+/* SS-4 (formats/solid_delete.md 14): the solids made here as the toolpath engines read them (McamFile.ub): each body's XT, as a part solid's */
+static struct McUBody *ubs; static int nubs;
+void ub_sync(void) {
+    free(ubs); ubs = NULL; nubs = 0;
+    if (nsbodies > 0 && (ubs = calloc((size_t)nsbodies, sizeof *ubs)))
+        for (int b = 0; b < nsbodies; b++) { ubs[b].xt = sbodies[b].xt; ubs[b].n = sbodies[b].xt_n; ubs[b].scale = sbodies[b].xt_scale; ubs[b].gone = BODY_GONE(&sbodies[b]); }
+    nubs = ubs ? nsbodies : 0; F.ub = ubs; F.nub = nubs;
+}
 void solids_rebuild(void) {
     bodies_free(&sbodies, &nsbodies); ExErr e;
     for (int i = 0; i < nfeats; i++) {
@@ -483,11 +501,12 @@ void solids_rebuild(void) {
         if (i < 4096) feat_body[i] = nsbodies > nb0 ? nb0 : feats[i].p.target;   /* a new body, else the cut / boss target */
     }
     bodies_show(sbodies, nsbodies);
+    ub_sync();
 }
 void solids_clear(void) {
     for (int i = 0; i < nfeats; i++) feat_free(&feats[i]);
     free(feats); feats = NULL; nfeats = 0;
-    bodies_free(&sbodies, &nsbodies); scene_set_user_solids(NULL, 0); scene_set_user_edges(NULL, 0); ac_solids_set(NULL, 0);
+    bodies_free(&sbodies, &nsbodies); scene_set_user_solids(NULL, 0); scene_set_user_edges(NULL, 0); ac_solids_set(NULL, 0); ub_sync();
     if (cui_hooks.solids_cleared) cui_hooks.solids_cleared();   /* mcamui: ex_mode = 0 */
 }
 void feat_push(const ExFeat *f) { feats = realloc(feats, sizeof(ExFeat) * (nfeats + 1)); feats[nfeats++] = feat_dup(f); }
@@ -511,6 +530,7 @@ void feat_undo(URec *r, int undo) {
    single, then the name (rest of the line). XCHAIN appends the chain's direction (+1 / -1). */
 void feats_write(FILE *f) {
     for (int i = 0; i < nfeats; i++) {
+        if (feats[i].delb) { fprintf(f, "DELBODY %d\n", feats[i].p.target); continue; }   /* ours: a solid made here deleted (formats/solid_delete.md 9) */
         if (feats[i].prim) {                             /* PRIM type v0..v7 name (ours: a Bounding Box Block / Cylinder) */
             fprintf(f, feats[i].prim >= 100 ? "PRIM2 %d" : "PRIM %d", feats[i].prim);   /* PRIM2: the 16 values of a primitive in a frame */
             for (int k = 0; k < (feats[i].prim >= 100 ? 14 : 8); k++) fprintf(f, " %.17g", feats[i].pv[k]);
@@ -541,7 +561,9 @@ void feats_write(FILE *f) {
         fprintf(f, "EXTRUDE %d %.17g %d %d %.17g %d %d %.17g %d %d %d %.17g %d %d %d %.17g %d %d %d %d %s\n", p->type, p->dist, p->both, p->reverse, p->draft ? p->draft_ang : 0.0,
                 !p->draft_rev, p->thin, p->thick, p->thin_dir, p->target, feats[i].nch, p->thick2,
                 p->method, p->split, p->draft, p->draft_ang, p->draft_rev, p->draft_ends, p->trim, feats[i].single, feats[i].name);
-        if (p->rev) fprintf(f, "XREV %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", p->rax[0], p->rax[1], p->rax[2], p->rax[3], p->rax[4], p->rax[5], p->ra0, p->ra1);   /* a Revolve: the axis and the angles */
+        if (p->rev) { fprintf(f, "XREV %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g", p->rax[0], p->rax[1], p->rax[2], p->rax[3], p->rax[4], p->rax[5], p->ra0, p->ra1);   /* a Revolve: the axis and the angles */
+                      if (p->raxl > 0) fprintf(f, " %d %.17g", p->raxl - 1, p->raxt);   /* SPE-6: + the axis line (entity index) and its pick parameter */
+                      fprintf(f, "\n"); }
         if (p->loft) fprintf(f, "XLOFT %d\n", p->ruled);   /* a Loft: Create as ruled */
         if (p->sweep) {                                  /* a Sweep's path chain */
             fprintf(f, "XSWEEP %d %d", feats[i].path.closed, feats[i].path.n);
@@ -562,7 +584,12 @@ void feats_read(FILE *f) {
     memset(&cur, 0, sizeof cur);
     rewind(f);
     while (fgets(line, sizeof line, f)) {
-        if (!strncmp(line, "PRIM2 ", 6)) {
+        if (!strncmp(line, "DELBODY ", 8)) {               /* ours (feats_write) */
+            if (want == 0 && cur.nch) { feat_push(&cur); feat_free(&cur); }
+            ExFeat df; memset(&df, 0, sizeof df); df.delb = 1; df.p.target = atoi(line + 8);
+            feat_push(&df);
+            want = 0; feat_free(&cur); memset(&cur, 0, sizeof cur);
+        } else if (!strncmp(line, "PRIM2 ", 6)) {
             if (want == 0 && cur.nch) { feat_push(&cur); feat_free(&cur); }
             ExFeat pf; memset(&pf, 0, sizeof pf); int pos = 0, off = 6, ok = 1, t = 0;
             if (sscanf(line + off, "%d%n", &t, &pos) == 1) { pf.prim = t; off += pos; } else ok = 0;
@@ -651,7 +678,10 @@ void feats_read(FILE *f) {
             sscanf(line + 6, "%d %d", &feats[nfeats - 1].level, &feats[nfeats - 1].color);
         } else if (!strncmp(line, "XREV ", 5) && want > 0) {                       /* a Revolve's axis and angles (feats_write) */
             ExtrudeParams *p = &cur.p;
-            if (sscanf(line + 5, "%lf %lf %lf %lf %lf %lf %lf %lf", &p->rax[0], &p->rax[1], &p->rax[2], &p->rax[3], &p->rax[4], &p->rax[5], &p->ra0, &p->ra1) == 8) p->rev = 1;
+            int axl = -1; double axt = 0;
+            int nr = sscanf(line + 5, "%lf %lf %lf %lf %lf %lf %lf %lf %d %lf", &p->rax[0], &p->rax[1], &p->rax[2], &p->rax[3], &p->rax[4], &p->rax[5], &p->ra0, &p->ra1, &axl, &axt);
+            if (nr >= 8) p->rev = 1;
+            p->raxl = 0; if (nr == 10 && axl >= 0) { int e = cam_load_ent_remap(axl); if (e >= 0 && e < F.nents && F.ents[e].type == E_LINE) { p->raxl = e + 1; p->raxt = axt; } }
         } else if (!strncmp(line, "XLOFT ", 6) && want > 0) { cur.p.loft = 1; cur.p.ruled = atoi(line + 6) != 0;
         } else if (!strncmp(line, "XSWEEP ", 7) && want > 0 && !cur.path.n) {      /* a Sweep's path (feats_write) */
             char *q = line + 7; Chain c; memset(&c, 0, sizeof c);

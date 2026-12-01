@@ -537,7 +537,14 @@ static uint8_t *hst_record(const McamFile *f, const CamParams *p, const Op **fo_
     }
     for (int k = 0; k < p->nrpatch; k++) {
         int o = p->rpatch[k].off, m = p->rpatch[k].n;
-        if (!p->rpatch[k].height && hst_patch_off(o) && (uint32_t)(o + m) <= rn) memcpy(rec + o, p->rpatch[k].v, m);
+        /* a 3D op (reopen-moves, 2026-11-29): every patch the save writes over the record (mcam_saveops.c applies all rpatch entries), heights
+           included - the Linking page's clearance / retract / feed plane (0x170 / 0x178 / 0x179, 0x180 / 0x188 / 0x189, 0x190 / 0x198) as the
+           dialog seeded them (InitOperation's "override with modal values", cui_grpprops.c grp_modal_record: the previous op's values) or the
+           user edited them. The 3D engines read them (cam3d_finish.c LinkZClearance 0x170 / 0x179, LinkRampHeightOffset 0x190 ...), so a new
+           op is now computed from the record its saved copy regenerates from (formats/mcam_write.md 12). Before, it cut with the defaults
+           library's heights and its reopened copy with the op's own (Thread Milling.mcam Raster: 139486 -> 133824 moves) */
+        int all = cam_type_is_3d(p->type);
+        if ((all || (!p->rpatch[k].height && hst_patch_off(o))) && (uint32_t)(o + m) <= rn) memcpy(rec + o, p->rpatch[k].v, m);
     }
     if (!fo && !cam_type_is_3d(p->type)) {   /* srough: not ops 10 / 5 either (their 0x1228 is the surface block) */   /* op 134 only (op 132's 0x1228 is the stepdown) */
         rec[0x1228] = p->type == CAM_DYNCONTOUR ? 2 : p->type == CAM_PEEL ? 3 : p->type == CAM_AREA ? 1 : 0;

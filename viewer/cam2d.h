@@ -20,12 +20,43 @@ typedef struct {
     int32_t solid_idn;   /* > 0: a "Solid Chain" of that solid (its entities are generated, not file geometry) */
     int partial, branch; /* Chaining dialog flags: a partial chain (CHAIN +10), stopped at a branch point (CHAIN +9) */
     double cut0, cut1;   /* Dynamic: fraction of the first / last entity (as traversed) left out at the start / end */
+    double pick_t;       /* CHAIN +0x28: the pick's parameter on the entity the chain was picked at (add_chain's t; FUN_1801e69f0 zeroes
+                            it when a closed chain's start moves) - Chain Feature chains its candidates with the reference chain's
+                            (core_ui cui_chainfeat.c) */
     int sld;             /* a chain picked on a solid (the Chaining dialog's Solids mode, formats/chaining.md "Solid chaining"):
                             its entities are Ent.gen curves of the solid's edges; 2 = still in the solid selection (not ended) */
+    int src_solid;       /* ours (SS-3, formats/solid_delete.md 12): the solid a solid chain was picked on - F.solids index + 1, or -(body + 1) of a
+                            solid made here; 0 none. Mastercam's TP records reference the solid entity (ent +0x38 counts them: ent_is_assoc) */
+    /* sync chaining (chain_it_sync -> run_chain_dlg param_4; formats/chaining.md "Sync modes"): the CHAIN_ENT nodes that are not
+       curves, in list order - type 2 a sync (a section boundary), 3 the end of the first chain's sections (FUN_180215c30), 4 a
+       density (FUN_1802167e0, v = the value) - each before the curve at index `at` (at = n: after the last curve). NULL / 0: none */
+    struct ChainMark { int at, type; double v; } *mark; int nmark;
 } Chain;
+void cam_chain_marks_reverse(Chain *c);                    /* reverse_chain's turn of the non-curve nodes */
+int cam_chain_nsections(const Chain *c, int *end_mark);   /* number_of_syncs (mccore 0x1801e6ad0) */
+void cam_chain_add_mark(Chain *c, int at, int type, double v, int front);   /* a node before curve AT (front: before the other nodes there) */
+void cam_chain_set_closed(const McamFile *f, Chain *c, double tol);         /* set_chain_closed (mccore 0x1801e8590) */
+int cam_point_at(const McamFile *f, int ce, V3 p, double tol);              /* FUN_1801e5180: a point entity at p (chain_start_at_point's test) */
 
 /* chain through connected entity endpoints starting at `seed` (in its own direction); stops at branches */
 extern int cam_chain_color_filter, cam_chain_level_filter;   /* Options Mask Color / Level (config 6018 / 6019) */
+/* mccore struct sel_mask_type (400 bytes + LevelMask at +400): the fields the chaining masks read / write (formats/chaining.md "Entity /
+   colour / level masks"; layout from ent_matches_mask 0x1802c0390, FUN_1806577c0, sel_mask_type::Clear 0x1803cfab0 = memset 400 +
+   LevelMask::RemoveAll). on = +0 (the type mask is on), col_on = +1, lev_on = +2, inv = +10 (level list inverted), types = +0xc,
+   sub = +0x10..+0x1f (surface / drafting sub-type bytes), col = +0x20..+0x11f (one byte per colour), lev = the LevelMask's levels.
+   The other fields (+3 style, +4 width, +5 point style, +6..+9 arc / line / depth tests) are never set by the chaining dialogs: not here. */
+#define CAM_SELMASK_NLEV 1024    /* ours: LevelMask is a growing array; the levels kept here are capped */
+typedef struct { unsigned char on, col_on, lev_on, inv; unsigned types; unsigned char sub[16]; unsigned char col[256]; int nlev; int lev[CAM_SELMASK_NLEV]; } CamSelMask;
+/* chain_sel_mask (mccore 0x1813c4cb0; its +0xc is DAT_1813c4cbc, the chaining entity mask). The image's dynamic initializer FUN_180ce1d70
+   constructs it cleared; every chaining sets +0xc before it is read (run_chain_dlg l.17719 = 0x8f, the Shift chain selection FUN_1804e7440,
+   chain_from_file): here it starts with types 0x8f so that the chaining entry points that do not go through the dialog read the same */
+extern CamSelMask cam_chain_sel_mask;
+void cam_selmask_clear(CamSelMask *m);                   /* sel_mask_type::Clear */
+int cam_selmask_has_lev(const CamSelMask *m, int lev);
+void cam_selmask_add_lev(CamSelMask *m, int lev);       /* LevelMask::Add */
+unsigned cam_ent_type_bit(const Ent *e);                 /* the entity's type word (ent +0): point 1, line 2, arc 4, parametric spline 8, NURBS 0x80 */
+int cam_ent_matches_mask(const Ent *e, CamSelMask *m);   /* ent_matches_mask 0x1802c0390 (the fields above) */
+int cam_chain_mask_pick_ok(const Ent *e, int type_test); /* a chaining pick: get_current_sel_mask (in_chaining) + the get_event entity mask */
 extern int cam_chain_plane_filter, cam_chain_ignore_depths, cam_chain_start_pt;   /* C-plane radio, Options 2466 / 2468 */
 extern double cam_chain_plane_z;                         /* the C-plane depth */
 #define cam_chain_plane_tol (mc_systol.chain_plane_tol)   /* chain_plane_tol: config 1002 planar chaining tolerance (McSysTol) */
@@ -51,10 +82,14 @@ int cam_chain_dynamic(const McamFile *f, Chain *c, int at_end, int pick, double 
 int cam_chain_end_move(const McamFile *f, Chain *c, int at_end, int forward, double tol);   /* Start / End Back / Forward */
 int cam_chain_vector(const McamFile *f, const char *crossed, const double *cross_xy, double sx, double sy, double tol,
                      int dir_ccw, int zigzag, int keep_open, int keep_closed, Chain *out, int max);   /* Vector chaining */
-void cam_chain_orient(const McamFile *f, Chain *c, int seed, double px, double py);   /* cursor-position direction */
+void cam_chain_orient(const McamFile *f, Chain *c, int seed, double px, double py);
+void cam_chain_orient_t(const McamFile *f, Chain *c, int seed, double t);   /* the same from the pick's parameter t (ep_n_from_t_sel: t >= 0.5) */
+double cam_ent_pick_t(const McamFile *f, int e, double px, double py);       /* the pick's parameter on entity e (0..1) */
+double cam_ent_length(const McamFile *f, const Ent *e);                       /* length_ent (0x180016e60) */   /* cursor-position direction */
 void cam_chain_free(Chain *c);
 /* the chain as an XY polyline (arcs sampled to chordal tolerance); returns point count, z of the chain in *z */
 int cam_chain_polyline(const McamFile *f, const Chain *c, double tol, double **xy, double *z);
+extern __thread double cam_chain_spl_tol;   /* the spline breaking's tol when not the tol argument (Contour: record 0x1228; Area: 2 / x_scr_scl); 0 = tol */
 int cam_chain_3d(const McamFile *f, const Chain *c);   /* a chain not flat in world Z (cam2d.c) */
 /* CS-7 (formats/chaining.md "Curves outside the C-plane, splines and NURBS"): Mastercam's chain entity mask (lines, arcs, splines, NURBS in
    any plane) while cam_chain_all is set (an operation's chaining); cam_ent_chainable = the current rule, cam_ent_chainable_any = Mastercam's */
@@ -64,6 +99,9 @@ int cam_ent_chainable(const Ent *e);
 int cam_ent_tilted(const Ent *e);   /* a line / spline not parallel to XY, an arc of a tilted view */
 int cam_ent_cplane(const McamFile *f, const Ent *e, double tol, double *depth);   /* FUN_1801fa6e0: parallel to the C-plane (Top) */
 extern int cam_chain_pick_view; extern double cam_chain_pick_vm[6], cam_chain_pick_pk[2];   /* a click's view rows / cursor (view x / y) */
+/* select_ent_univ's pick parameter of an arc / spline / NURBS entity on its display-list node (FUN_18013ca40; set by core_ui cui_srfdl.c):
+   1 = *t found (the eval_curve parameter: arcs 0 .. 1, splines / NURBS curve_t1t2's range) */
+extern int (*cam_chain_curve_t)(int ent, const double vm[6], const double pk[2], double *t);
 int cam_spline_samples(const McamFile *f, const Ent *e, double tol, double **ts, double **xyz);   /* E_SPLINE break points (malloc'd) */
 
 enum { CAM_CONTOUR = 1, CAM_POCKET = 2, CAM_DRILL = 3, CAM_FACE = 4, CAM_SLOT = 5, CAM_HELIX = 6, CAM_CIRCLE = 7,
@@ -334,6 +372,7 @@ typedef struct {
     int32_t idn;        /* the entity's idn (TP +0x6c) */
     unsigned flags;     /* TP +0x98: 0x4 check, 0x20 gouge, 0x1 / 0x2 (tp_ref_role) */
     int link;           /* a solid's SldToolPOp link id (TP +0x9a; 0 = none, an op made here) */
+    int sbody;          /* ours (SS-4): body + 1 of a solid made in this session (index -1, idn 0 until the part save names it); 0 = none */
 } CamRef;
 #define CAM_REF_MAX 1024   /* ours (a fixed list in the op; the corpus' largest op has 420 references) */
 /* S4 (formats/surface_selection.md 6 "S4", 1.5): a solid FACE picked here for a 3D op (mcgeomsld's face list with its type,
@@ -439,9 +478,14 @@ int cam_save_ops(const char *path, CamOp **ops, int nops);
 int cam_set_param(CamParams *p, const char *key, double v);               /* by sidecar key name; 0 if unknown */
 int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf);
 /* an entity index written by an older project (ours): indices >= FROM move up by BY (part notes became entities after the surfaces -
-   core_ui cui_doc.c doc_read sets them while it reads such a project; BY 0 = as written) */
-extern int cam_load_remap_from, cam_load_remap_by;
-static inline int cam_load_ent_remap(int i) { return cam_load_remap_by && i >= cam_load_remap_from ? i + cam_load_remap_by : i; }
+   core_ui cui_doc.c doc_read sets them while it reads such a project; BY 0 = as written); then indices >= FROM2 move up by BY2 (part
+   dimensions became entities after the meshes, PROJECT-FORMAT 3) */
+extern int cam_load_remap_from, cam_load_remap_by, cam_load_remap_from2, cam_load_remap_by2;
+static inline int cam_load_ent_remap(int i) {
+    if (cam_load_remap_by && i >= cam_load_remap_from) i += cam_load_remap_by;
+    if (cam_load_remap_by2 && i >= cam_load_remap_from2) i += cam_load_remap_by2;
+    return i;
+}
 int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord);   /* + each op's position in the file */                        /* the OP..END blocks only */
 void cam_op_free(CamOp *op);                                                 /* frees a heap CamOp and its arrays */
 int cam_load_ops(const char *path, McamFile *f, CamOp ***ops_out);    /* F: solid chains add their edges to F.ents */   /* returns count; ops are generated */

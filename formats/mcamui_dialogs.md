@@ -468,10 +468,11 @@ Break entities in Dynamic 702, Closed chains CW 2496 / CCW 2501 radio + Use curs
 way 2508 / Zigzag 2510, Sorting combo 2901 (mccoreres 5132-5136), Infinite nesting 2512, Reverse inner chains 2536,
 Sync mode combo 2447 (mccoreres 4200-4206), Chaining tolerance 2350 and Plane tolerance 2359 (MCReal, minimum = system
 tolerance). With an effect here: masks, Closed / Open, Ignore depths, Start chain at point, directions, Zigzag,
-Sorting (not the optimise passes), Infinite nesting, Reverse inner chains, both tolerances. Stored without an effect:
-Entity mask (no mask dialog), Section angle (surface edges only), Allow surface edges, Break closest entity (lathe),
-Break entities in Dynamic (NOT PORTED), Sync mode. Greyed: the Entity / Color / Level buttons (CEntMaskDlg 6466 and the
-colour / level mask dialogs, not ported), Help.
+Sorting (not the optimise passes), Infinite nesting, Reverse inner chains, both tolerances, and (2026-11-30, branch
+chain-masks) the Entity / Color / Level buttons with their dialogs (Entity Mask 6466, Color Mask 1066, Level Mask 6459:
+viewer-qt ChainMaskDialog, core_ui cui_chainmask.c; rules and effects in formats/chaining.md "Entity / colour / level masks").
+Stored without an effect: Section angle (surface edges only), Allow surface edges, Break closest entity (lathe),
+Break entities in Dynamic (NOT PORTED), Sync mode. Greyed: Help.
 
 **Drill Point Selection, mcmillres dialog 2300** (152 x 434 du; `drill_sel_body`): the CDrillPtSelection dialog that
 mcmill tp_pt_mgr (decomp/mcmill_all.c @18007a6c0) runs while picking points for Drill / Helix Bore / Circle Mill /

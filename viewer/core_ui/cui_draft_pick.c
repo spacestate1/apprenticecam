@@ -35,10 +35,12 @@ int cui_draft_pick(const double w[3], int mask, CuiDraftHit *hit) {
     DpRec *R = malloc(sizeof *R * (size_t)(nf + F.ndnew + 1)); int *src = malloc(sizeof(int) * (size_t)(nf + F.ndnew + 1));
     for (int i = 0; i < nf; i++) {
         uint32_t len; const uint8_t *E = draft_record(dd, i, &len); if (!E) continue;
+        if (len >= 0x810 && I32_(E, 0) == 0x40 && dim_part_hidden(E)) continue;   /* a part dimension deleted / blanked here: not drawn, not
+                                                                      picked (cui_dim.c) */
         const uint8_t *M = len >= 0x810 ? cui_draft_mod(E) : NULL;   /* edited here: the edited bytes */
         R[n] = (DpRec){ M ? M : E, len, dd }; src[n++] = i;
     }
-    for (int i = 0; i < F.ndnew; i++) if (F.dnew[i].on && !cui_draft_is_repl(i)) { R[n] = (DpRec){ F.dnew[i].E, 0x810, NULL }; src[n++] = -2 - i; }
+    for (int i = 0; i < F.ndnew; i++) if (dim_dnew_drawn(i) && !cui_draft_is_repl(i)) { R[n] = (DpRec){ F.dnew[i].E, 0x810, NULL }; src[n++] = -2 - i; }
     DpView V; memcpy(V.gm, vmat, sizeof V.gm); V.gview = view_number(vmat);
     { char cv[64]; mcam_config_value(mcam_is_metric(&F), 15007, cv, sizeof cv); V.iso = !(cv[0] == 'n' || cv[0] == 'N'); }   /* startup value 1 (scene.c) */
     double C[2] = { vmat[0] * w[0] + vmat[1] * w[1] + vmat[2] * w[2], vmat[3] * w[0] + vmat[4] * w[1] + vmat[5] * w[2] };
@@ -72,36 +74,46 @@ static int skip_rec(const uint8_t *E, uint32_t n) {
     if (n == 0x1c8 && (I32_(E, 0) == 0x10 || I32_(E, 0) == 0x20) && loaded && F.nnotes) return 1;   /* a note: drawn from F.notes (E_NOTE,
                                                                       mcam_load.c reads every N_ID / W_ID record of this size; scene.c draft_build) */
     if (n < 0x810 || I32_(E, 0) != 0x40) return 0;
+    if (dim_part_hidden(E)) return 1;                        /* its entity (E_DIM) deleted / blanked here (cui_dim.c) */
     uint64_t ep; memcpy(&ep, E + 0x20, 8); for (int i = 0; i < nhid; i++) if (hid[i] == ep) return 1;
     return cui_draft_mod(E) != NULL;
 }
 __attribute__((constructor)) static void skip_install(void) { draft_set_skip(skip_rec); }   /* ours: from the start (a project's replacements) */
 int cui_draft_is_repl(int k) { uint64_t m; memcpy(&m, F.dnew[k].E + 0x20, 8); return m != 0; }   /* a part record's replacement */
-typedef struct { int idx, made; uint8_t E[0x810]; } EdRec;
+typedef struct { int idx, made; uint8_t E[0x810]; int ent[2]; } EdRec;   /* ent: the record's F.dnew ent[] before (a rewrite that changes them) */
 typedef struct { EdRec *r; int n; } EdTx;
 static EdTx *ed_tx; static int ned_tx;                    /* every transaction (U_DRAFTEDIT idx) */
 static EdTx ed_cur; static int ed_open;
 void cui_draft_edit_begin(void) { ed_cur.r = NULL; ed_cur.n = 0; ed_open = 1; draft_set_skip(skip_rec); }
-int cui_draft_edit_rec(const CuiDraftHit *src, const unsigned char newE[0x810]) {   /* SRC: the record as picked (file / dnew) */
+int cui_draft_edit_rec(const CuiDraftHit *src, const unsigned char newE[0x810]) { return cui_draft_edit_rec_ents(src, newE, NULL); }
+int cui_draft_edit_rec_ents(const CuiDraftHit *src, const unsigned char newE[0x810], const int *newent) {   /* SRC: the record as picked (file / dnew);
+                                                         NEWENT: a dimension made here's new ent[] (NULL: kept) */
     if (!ed_open) return -1;
     int k = src->dnew;
     if (k < 0 && src->file >= 0) { uint64_t ep; memcpy(&ep, src->E + 0x20, 8); k = dnew_of_eptr(ep); }
     ed_cur.r = realloc(ed_cur.r, sizeof *ed_cur.r * (size_t)(ed_cur.n + 1)); EdRec *e = &ed_cur.r[ed_cur.n++];
     if (k >= 0) { e->idx = k; e->made = 0; memcpy(e->E, F.dnew[k].E, 0x810); uint64_t mk; memcpy(&mk, F.dnew[k].E + 0x20, 8);
+                  e->ent[0] = F.dnew[k].ent[0]; e->ent[1] = F.dnew[k].ent[1];
+                  if (newent) { F.dnew[k].ent[0] = newent[0]; F.dnew[k].ent[1] = newent[1]; }
                   memcpy(F.dnew[k].E, newE, 0x810); memcpy(F.dnew[k].E + 0x20, &mk, 8); }   /* (a replacement keeps its part record's eptr) */
     else {                                                   /* the first edit of a part record: its replacement */
         F.dnew = realloc(F.dnew, sizeof *F.dnew * (size_t)(F.ndnew + 1)); struct DraftNew *d = &F.dnew[F.ndnew];
-        memcpy(d->E, newE, 0x810); memcpy(d->E + 0x20, src->E + 0x20, 8); d->ent[0] = d->ent[1] = -1; d->on = 1;
-        k = F.ndnew++; e->idx = k; e->made = 1; memset(e->E, 0, 0x810);
+        memcpy(d->E, newE, 0x810); memcpy(d->E + 0x20, src->E + 0x20, 8); d->ent[0] = d->ent[1] = -1; d->on = 1; d->eid = -1;   /* the part's Ent stays its entity */
+        k = F.ndnew++; e->idx = k; e->made = 1; memset(e->E, 0, 0x810); e->ent[0] = e->ent[1] = -1;
     }
     return k;
 }
 void cui_draft_edit_commit(void) {
-    if (!ed_open) return; ed_open = 0;
-    if (!ed_cur.n) return;
-    ed_tx = realloc(ed_tx, sizeof *ed_tx * (size_t)(ned_tx + 1)); ed_tx[ned_tx] = ed_cur;
-    URec r; memset(&r, 0, sizeof r); r.kind = U_DRAFTEDIT; r.idx = ned_tx++; undo_push(r);
+    int t = cui_draft_edit_end(); if (t < 0) return;
+    URec r; memset(&r, 0, sizeof r); r.kind = U_DRAFTEDIT; r.idx = t; undo_push(r);
     doc_dirty = 1; scene_draft_rebuild();
+}
+int cui_draft_edit_end(void) {                            /* the transaction closed without its own undo step (another URec carries it,
+                                                             URec.dtx: a Delete's de-associated dimensions, cui_dim.c); its index, -1 none */
+    if (!ed_open) return -1; ed_open = 0;
+    if (!ed_cur.n) return -1;
+    ed_tx = realloc(ed_tx, sizeof *ed_tx * (size_t)(ned_tx + 1)); ed_tx[ned_tx] = ed_cur;
+    return ned_tx++;
 }
 void dr_edit_undo(int tx, int undo) {                     /* U_DRAFTEDIT (cui_undo.c): swap / switch, the last record first on undo */
     if (tx < 0 || tx >= ned_tx) return;
@@ -110,7 +122,8 @@ void dr_edit_undo(int tx, int undo) {                     /* U_DRAFTEDIT (cui_un
         EdRec *e = &t->r[undo ? t->n - 1 - j : j];
         if (e->idx < 0 || e->idx >= F.ndnew) continue;
         if (e->made) F.dnew[e->idx].on = !undo;
-        else { uint8_t tmp[0x810]; memcpy(tmp, F.dnew[e->idx].E, 0x810); memcpy(F.dnew[e->idx].E, e->E, 0x810); memcpy(e->E, tmp, 0x810); }
+        else { uint8_t tmp[0x810]; memcpy(tmp, F.dnew[e->idx].E, 0x810); memcpy(F.dnew[e->idx].E, e->E, 0x810); memcpy(e->E, tmp, 0x810);
+               int t0 = F.dnew[e->idx].ent[0], t1 = F.dnew[e->idx].ent[1]; F.dnew[e->idx].ent[0] = e->ent[0]; F.dnew[e->idx].ent[1] = e->ent[1]; e->ent[0] = t0; e->ent[1] = t1; }
     }
     draft_set_skip(skip_rec); scene_draft_rebuild(); dr_scene();
 }

@@ -51,9 +51,11 @@ public:
     void viewPush();                                       // set_prev_gview (mcamui.c view_push)
     bool viewPop();
     int holdAxis = 0;                                      // test events: F:hold:N = Ctrl/X/Y/Z held (1-4)
+    Qt::KeyboardModifiers clickMods;                       // the keys held at the last clicked() (its press: FUN_1804e4550's GetAsyncKeyState)
     // Window chaining: the selection window being dragged (mcamui zw_active 2) and the cursor (polygon / vector band)
     bool selWin = false; bool winDrag = false; QPoint winA, winB, cursor;
     bool nsWin = false;                                    // Nesting Results Delete: a left drag = get_event's window (0x20), a click = the pick (2)
+    bool pendWin = false;                                  // a plain left press on empty space: the selection window once it moves 4 px (ours, user decision XF-2)
     bool zoomDrag = false; QPoint zoomA, zoomB;            // OnScreenZoom's rectangle being dragged (mcamui zw_active 1)
 signals:
     void cursorWorld(double x, double y, double z, bool inView, bool snapped);

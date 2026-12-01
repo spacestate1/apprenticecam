@@ -1044,3 +1044,136 @@ int sdl_dist_trimmed(const McamFile *f, const Surf *s, const double ax[6], const
     }
     return found;
 }
+
+/* ================================================================================================ curves (CS-11, 2026-11-30)
+ * store_curve_pl (mastercam.dll FUN_180137ec0 = DisplayList::store_curve_pl, decomp/chain_srfedge_dl_mastercam.c) for an arc (class 4),
+ * a parametric spline (8) and a NURBS curve (0x80): 0x14-byte records {x y z float (FUN_18013b210), t float (+0x0c, the eval_curve
+ * parameter), flag (+0x10: 0 the first, 1 after; 2 a corner)}; node +0x10 built = 1 once the last parameter is reached; +0x80 =
+ * get_y_scr_scl at the store (store_ent_dl).
+ *  - arc: t = 0 .. 1 by 1 / n, n = (short)round(|sweep| / sqrt(3.2 / (y_scr * r))) + 1, at least 2; every sample kept;
+ *  - spline: t1 .. t2 (ent +0x98 / +0xa0) by 1 (ent +0xa8 <= tol) or 1 / ceil(1 / sqrt(3.2 / (y_scr * ent +0xa8))); a step that crosses
+ *    a patch boundary (patch = floor(t) + 1 clamped to 1 .. ent +0xb0) stops at the boundary (integer t);
+ *  - NURBS: ent +0xa8 <= tol: by (t2 - t1) / ((ent +0xcc - 1) * ent +0xd0), else 1 / max(4, ceil(1 / sqrt(3.2 / (y_scr * ent +0xa8))));
+ *    a step that crosses the next knot (nurb_interval + 1) stops at that knot unless the knot lies within 1e-6 of the last sample;
+ *  - splines / NURBS: from the third record, a corner at the last one (FUN_180137d20) flags it 2; the new sample replaces the last
+ *    record when FUN_1801323a0 (dist_ok, view +0x770 = y_scr) says the three are colinear enough and the last is not a corner.
+ * The end: the sample at t >= t2 - 1e-6 is taken at t2. */
+static int crv_eval(const Ent *e, const CurveRec *cr, double t, double P[3]) {
+    if (e->type == E_ARC) { V3 q = mcam_arc_pt(e, e->a0 + e->sw * t); P[0] = q.x; P[1] = q.y; P[2] = q.z; return 0; }   /* eval_curve of an arc */
+    double o[3][3]; if (!cr || mcs_spline_eval_d(cr, t, 0, o)) return -1;
+    P[0] = o[0][0]; P[1] = o[0][1]; P[2] = o[0][2]; return 0;
+}
+static const CurveRec *ent_crv_(const McamFile *f, const Ent *e) { return e->type == E_SPLINE && e->crv >= 0 && e->crv < f->ncrvs ? &f->crvs[e->crv] : NULL; }
+int cdl_build(const McamFile *f, const Ent *e, const SdlView *v, SdlNode *o, const char **why) {
+    o->n = 0; o->built = 0; o->nloop = 0; o->scl = (float)v->y_scr;
+    const CurveRec *cr = ent_crv_(f, e);
+    double t1 = 0, t2 = 1, step = 1; int drop = 0, cls = e->type == E_ARC ? 4 : cr ? (int)cr->cls : 0, patch = 0, np = 0, nk = 0, deg = 0;
+    const double *K = NULL;
+    if (cls == 4) {
+        double s = sqrt(3.2 / (v->y_scr * e->r)), n = fabs(e->sw) / s;
+        n = n >= 0 ? floor(n + 0.5) : ceil(n - 0.5);
+        n = (double)((short)(int)n + 1); if (n < 2.0) n = 2.0;
+        step = 1.0 / n;
+    } else if (cls == 8 || cls == 0x80) {
+        if (cr->n < 0xb8) { if (why) *why = "spline record too short"; return -1; }
+        mcs_spline_t1t2(cr, &t1, &t2);
+        double a8 = rdd(cr->rec + 0xa8); drop = 1;
+        if (cls == 8) {
+            np = rd32(cr->rec + 0xb0);
+            if (a8 <= v->tol) step = 1.0; else step = 1.0 / ceil(1.0 / sqrt(3.2 / (v->y_scr * a8)));
+            int p = (int)floor(t1) + 1; patch = p <= np ? (p < 1 ? 1 : p) : np;
+        } else {
+            nk = rd32(cr->rec + 0xc8); deg = cr->rec[0xd0];
+            if (nk < 1 || cr->n < 0xd8 + 8 * (uint32_t)nk) { if (why) *why = "NURBS record too short"; return -1; }
+            K = (const double *)(cr->rec + 0xd8);
+            if (a8 <= v->tol) step = (t2 - t1) / (double)((rd32(cr->rec + 0xcc) - 1) * deg);
+            else { double n = ceil(1.0 / sqrt(3.2 / (v->y_scr * a8))); if (n < 4.0) n = 4.0; step = 1.0 / n; }
+            patch = nurb_interval(t1, K, nk, deg) + 1;
+        }
+        if (!(step > 0)) { if (why) *why = "zero parameter step"; return -1; }
+    } else { if (why) *why = "not a curve"; return -1; }
+    double t = t1; int end = 0, flag = 0;
+    for (int guard = 0; !end && guard < 1000000; guard++) {
+        double ts = t;
+        if (t2 - 1e-6 <= t) { ts = t2; end = 1; }
+        double P[3]; if (crv_eval(e, cr, ts, P)) { if (why) *why = "the curve cannot be evaluated here"; return -1; }
+        float nf[3]; b210(nf, P);
+        if (!grow(o)) { if (why) *why = "out of memory"; return -1; }
+        SdlRec *w;
+        if (drop && o->n > 1) {
+            SdlRec *L = &o->r[o->n - 1];
+            if (corner(L[-1].p, L->p, nf, v->tol)) L->flag = 2;
+            if (!dist_ok(L[-1].p, L->p, P, v->tol, v->y_scr) || L->flag == 2) w = &o->r[o->n++]; else w = L;
+        } else w = &o->r[o->n++];
+        memcpy(w->p, nf, sizeof nf); w->n[0] = w->n[1] = w->n[2] = 0.0f;
+        w->uv[0] = (float)ts; w->uv[1] = 0.0f; w->flag = (uint8_t)flag;
+        flag = 1;
+        if (end) break;
+        t = ts + step;
+        if (cls == 8) {   /* the patch boundary: the new t's patch past the current one -> t = the current patch's end (integer) */
+            int p = (int)floor(t) + 1, q = p <= np ? (p < 1 ? 1 : p) : np;
+            if (patch < q) { t = (double)patch; int p2 = (int)floor(t) + 1; q = p2 <= np ? (p2 < 1 ? 1 : p2) : np; }
+            patch = q;
+        } else if (cls == 0x80) {   /* the next knot */
+            int q = nurb_interval(t, K, nk, deg) + 1;
+            if (patch < q && patch >= 0 && patch < nk) {
+                double prev = t - step, kn = K[patch];
+                if (kn < prev + 1e-6) { patch = q; continue; }
+                t = kn; q = nurb_interval(kn, K, nk, deg) + 1;
+            }
+            patch = q;
+        }
+    }
+    o->built = 1;
+    return 0;
+}
+/* FUN_18013ca40 (decomp/mastercam_dlsearch_tpn.c; call site and arguments: decomp/cs11_pick.asm 18020fa70.. / 18020fae2..): select_ent_univ's
+   pick of an arc / spline / NURBS on its node (shading off: UnBlanking() false and the node built; the t lands where dist_to_arc /
+   dist_to_spline / dist_to_nurbs would put it). The node walked by FUN_18013e680 (decomp/cs11_pick.c) - each record projected
+   (FUN_18013b4a0), its clip outcode (FUN_18013b530), its t - with FUN_18013ef90's density (mode DAT_180869ed4 = 1 in the image,
+   decomp/cs11_mem.txt): r = get_y_scr_scl now / node +0x80; r > 3: floor(r / 3) (at most 15) points inserted before each record but
+   the first (FUN_18013b5f0: eval_curve at the parameters between the two records' float t, only when the two outcodes share no bit);
+   r < 0.8: the walk moves floor(1 / (1.4 r)) (at most 3) records at a time, stopping at a corner (flag 2); the last record always
+   taken. Every segment whose outcodes share no bit: FUN_18013b2a0 strictly below the best -> *dist, t = t[i-1] + (t[i] - t[i-1]) u. */
+int cdl_pick(const SdlNode *nd, const McamFile *f, const Ent *e, double y_scr_now, const double vm[6], const double clip[4], const double cur[2],
+             double best, double *dist, double *tout) {
+    if (!nd->built || nd->n < 1) return 0;
+    const CurveRec *cr = ent_crv_(f, e);
+    int ins = 0, skip = 0;
+    double r = y_scr_now / (double)nd->scl;
+    if (r <= 3.0) { if (r < 0.8) { skip = (int)floor(1.0 / (r * 1.4)); if (skip > 3) skip = 3; } }
+    else { ins = (int)floor(r / 3.0); if (ins > 15) ins = 15; }
+    int cap = nd->n * (ins + 1) + 4, k = 0, found = 0, at = 0;
+    double (*P)[2] = malloc(sizeof *P * (size_t)cap), *T = malloc(sizeof *T * (size_t)cap); uint8_t *C = malloc((size_t)cap);
+    if (!P || !T || !C) { free(P); free(T); free(C); return 0; }
+    for (;;) {
+        int last = 0;
+        if (nd->n <= at + 1) { at = nd->n - 1; last = 1; }
+        const SdlRec *rc = &nd->r[at];
+        proj(rc->p, vm, P[k]); C[k] = outcode(P[k], clip); T[k] = (double)rc->uv[0];
+        if (skip < 1) {
+            if (ins > 0 && k > 0 && !(C[k] & C[k - 1])) {   /* FUN_18013b5f0(t of the previous record, t of this one) */
+                float ta = nd->r[at - 1].uv[0], tb = rc->uv[0]; double tt = (double)ta;
+                P[k + ins][0] = P[k][0]; P[k + ins][1] = P[k][1]; C[k + ins] = C[k]; T[k + ins] = T[k];
+                for (int j = 0; j < ins; j++) {
+                    tt = tt + (double)(tb - ta) / (double)(ins + 1);
+                    double Q[3]; if (crv_eval(e, cr, tt, Q)) { Q[0] = rc->p[0]; Q[1] = rc->p[1]; Q[2] = rc->p[2]; }
+                    P[k][0] = vm[0] * Q[0] + vm[1] * Q[1] + vm[2] * Q[2]; P[k][1] = vm[3] * Q[0] + vm[4] * Q[1] + vm[5] * Q[2];   /* proj_iso_pt */
+                    C[k] = outcode(P[k], clip); T[k] = tt; k++;
+                }
+            }
+            at++;
+        } else {
+            for (int s = 0; s < skip; ) { if (nd->n <= at + 1) break; s++; if (nd->r[at + 1].flag == 2) s = skip; at++; }
+        }
+        k++;
+        if (last) break;
+    }
+    for (int i = 1; i < k; i++) {
+        if (C[i] & C[i - 1]) continue;
+        double u, d = segdist(cur, P[i - 1], P[i], &u);
+        if (d < best) { best = d; *dist = d; *tout = (T[i] - T[i - 1]) * u + T[i - 1]; found = 1; }
+    }
+    free(P); free(T); free(C);
+    return found;
+}

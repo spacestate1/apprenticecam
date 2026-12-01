@@ -25,12 +25,12 @@ OCC_INC ?= /usr/include/opencascade
 HAVE_OCCT := $(shell test -f $(OCC_INC)/BRepMesh_IncrementalMesh.hxx && echo 1)
 ifeq ($(HAVE_OCCT),1)
 OCCT_FLAGS = -DHAVE_OCCT -I$(OCC_INC)
-OCCT_OBJS = occt_mesh.o occt_prim.o occt_cad.o occt_edges.o xt_occt.o occt_xt.o occt_solid.o
+OCCT_OBJS = occt_mesh.o occt_prim.o occt_cad.o occt_edges.o xt_occt.o occt_xt.o occt_solid.o sld_names.o
 # OCCT >= 7.8: STEP / IGES in TKDESTEP / TKDEIGES; 7.6 / 7.7 (Debian 12, Ubuntu 22.04 / 24.04): TKSTEP* / TKIGES
 OCCT_DE := $(if $(filter /%,$(shell $(CXX) -print-file-name=libTKDESTEP.so)),-lTKDESTEP -lTKDEIGES,-lTKSTEP -lTKSTEP209 -lTKSTEPAttr -lTKSTEPBase -lTKIGES)
 OCCT_LIBS = $(OCCT_DE) -lTKXSBase -lTKOffset -lTKFillet -lTKBO -lTKBool -lTKMesh -lTKShHealing -lTKPrim -lTKTopAlgo -lTKGeomAlgo -lTKBRep -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel
 else
-OCCT_OBJS = occt_mesh.o occt_prim.o occt_cad.o occt_edges.o occt_solid.o
+OCCT_OBJS = occt_mesh.o occt_prim.o occt_cad.o occt_edges.o occt_solid.o sld_names.o
 endif
 occt_mesh.o: occt_mesh.cpp occt_mesh.h occt/xt_occt.h xt_mesh.h
 	$(CXX) -O2 -g -std=c++17 $(OCCT_FLAGS) -I. -c occt_mesh.cpp -o $@
@@ -48,13 +48,16 @@ occt_xt.o: occt/occt_xt.cpp occt/occt_xt.h occt/xt_refgeom.h occt/xt_occt.h
 	$(CXX) -O2 -g -std=c++17 $(OCCT_FLAGS) -c occt/occt_xt.cpp -o $@
 occt_solid.o: occt_solid.cpp occt_solid.h occt/occt_xt.h occt/xt_occt.h xt_mesh.h
 	$(CXX) -O2 -g -std=c++17 $(OCCT_FLAGS) -I. -c occt_solid.cpp -o $@
+# SS-5: a part solid's face / edge names through an OCCT replay of its history (formats/surface_selection.md 7.9)
+sld_names.o: sld_names.cpp sld_names.h occt_solid.h occt_solid_ent.h sld_ops.h mcam_load.h occt_mesh.h
+	$(CXX) -O2 -g -std=c++17 $(OCCT_FLAGS) -I. -c sld_names.cpp -o $@
 
 # the core sources (viewer-qt/CMakeLists.txt CORE_C / CORE_UI_C)
 CORE_C = hmm_voronoi.c hmm_pipethin.c stockmodel.c cad_import.c stl_mesh.c dxf_read.c rpx.c scene.c mcam_load.c mcsurf.c mcsrfdl.c mcglhit.c mcsurf_build.c mcsrfint.c mcpartline.c mcpartline_mesh.c cam3d_mmodel.c mcsrfcrv.c mccsurf.c mcsurf_nrm.c mcspline.c mcspline_fit.c mcspline_simplify.c mcspline_chain.c mcspline_refit.c mcbiarc.c mcfilter.c mcfillet.c mcfillet_ent.c mcsurf_tonurbs.c part_tools.c xt_mesh.c cam2d.c cam2d_remach.c mcce_ctour.c mcce_dyn.c toollib.c toolprofile.c toolwiz.c feedspeed.c \
          backplot.c mcam_write.c mcam_saveops.c sld_ops.c geo2d.c solid25.c cam_fileop.c nc_post.c nci_reverse.c cam_postvals.c area_mill.c verify.c nci_write.c sldtoolp.c
-CORE_UI = cui_srfdl cui_srfedit cui_cedge cui_slice cui_plsel cui_srfint cui_csurf cui_partline cui_dsurf cui_spline cui_surf cui_attr cui_doc cui_geo cui_wfmisc cui_xform cui_xdyn cui_xroll cui_feat cui_sldsave cui_sel cui_snap cui_overlay cui_undo cui_chain cui_sldchain cui_extrude cui_fillet cui_varfil cui_ops cui_opdlg \
+CORE_UI = cui_srfdl cui_srfedit cui_cedge cui_slice cui_plsel cui_srfint cui_csurf cui_partline cui_dsurf cui_spline cui_surf cui_attr cui_doc cui_geo cui_wfmisc cui_xform cui_xdyn cui_xroll cui_feat cui_sldsave cui_sel cui_snap cui_overlay cui_undo cui_chain cui_chainfeat cui_chainmask cui_sldchain cui_extrude cui_pedit cui_fillet cui_varfil cui_ops cui_opdlg \
           cui_toolpage cui_optree cui_toolmgr cui_toolwiz cui_backplot cui_verify cui_analyze cui_ecp cui_lface cui_misc cui_stock cui_bbox cui_planes cui_grpprops \
-          cui_dirty cui_defaults cui_preview cui_draft cui_draft_ord cui_draft_pick cui_draft_dim cui_draft_ang cui_draft_base cui_draft_tan cui_draft_pt cui_draft_note cui_note cui_nest
+          cui_dirty cui_defaults cui_preview cui_draft cui_draft_ord cui_draft_pick cui_draft_dim cui_draft_ang cui_draft_base cui_draft_tan cui_draft_pt cui_draft_note cui_note cui_dim cui_nest
 CORE_C += bnci_update.c draft.c draft_create.c draft_create_circ.c draft_create_ang.c draft_create_tan.c draft_create_pt.c draft_ord.c draft_pick.c draft_note.c engrave.c lathe_face.c lathe_finish.c lathe_plunge.c lathe_toolcomp.c lathe_bdry.c lathe_ccomp2d.c lathe_toolgeo.c lathe_rapid.c lathe_rough.c lathe_thread.c lathe_stock.c lathe_tool.c lathe_axis.c lathe_newop.c lathe_groove.c   # lathe_groove: Lathe Groove engine (cam2d.c gen_lathe_groove); lathe_newop: a new Lathe Face (menu / ribbon); lathe_axis: lathe axis combinations + default Tplane; lathe_tool: lathe tools (Make_op_tool); lathe_face: Lathe Face engine (cam2d.c gen_lathe_face); lathe_stock: lathe stock boundaries (Face from stock); draft_note: notes (record, creation API); draft_create*: the Drafting tab's dimension creation (linear, circular, angular, tangent / perpendicular, point); draft_ord: ordinate; draft_pick: picking drafting entities; engrave: Engrave engine (cam2d_engrave.c); D2 (BnciUpdate NCI patch), drafting display
 CORE_C += mcsrfext.c   # Surfaces > Extend: extend_surf's NURBS extension (formats/surfaces_tab_plan.md "E. Extend")
 CORE_C += mcsrftrim.c   # Surfaces > Trim: the face trimming core (MaFace::TrimToLoopsNew, MaTrimSurfToPlane), formats/surfaces_trim_decode.md

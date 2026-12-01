@@ -1478,7 +1478,7 @@ static bool build_impl(const Model &m, double S, Result &r);
 bool build(const Model &m, double S, Result &r) {
     g_timed_out = false;
     bool ok = false;
-    try { ok = build_impl(m, S, r); } catch (...) { ok = false; if (r.error.empty()) r.error = "OCCT exception"; }
+    try { ok = build_impl(m, S, r); } catch (Standard_Failure &e) { ok = false; if (r.error.empty()) r.error = std::string("OCCT exception: ") + (e.DynamicType() ? e.DynamicType()->Name() : "") + " " + (e.GetMessageString() ? e.GetMessageString() : ""); } catch (...) { ok = false; if (r.error.empty()) r.error = "OCCT exception"; }
     if (g_prof) for (auto &kv : g_prof_t) fprintf(stderr, "prof %-60s calls %8ld  %.2f s\n", kv.first.c_str(), kv.second.first, kv.second.second);
     if (g_timed_out) {
         r.error = "time limit exceeded fitting the blend / intersection geometry (XTOCC_TIME_LIMIT, default 120 s)";
@@ -1808,7 +1808,10 @@ static bool build_impl(const Model &m, double S, Result &r) {
             sff.Init(F);
             sff.SetContext(reshape);
             sff.SetPrecision(c.tol);
-            if (sff.FixMissingSeam()) {
+            /* SPE-4 (ours): ShapeFix throws "Bnd_Box is void" on a cylinder bounded by two periodic B-curve rings (our writer's FLOW TOOL AXIS
+               CONTROL SURFACE sld_7); caught - the face stays without the seam as when the fix fails (the body read back valid, same volume) */
+            bool fixed = false; try { fixed = sff.FixMissingSeam(); } catch (Standard_Failure &e) { if (getenv("XTOCC_DEBUG")) fprintf(stderr, "face %d: FixMissingSeam: %s\n", fi, e.GetMessageString()); }
+            if (fixed) {
                 r.seams_added++;
                 r.notes.push_back("face " + std::to_string(fi) + ": seam added by ShapeFix_Face::FixMissingSeam");
                 F = sff.Face();

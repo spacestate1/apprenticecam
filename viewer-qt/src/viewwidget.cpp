@@ -169,6 +169,12 @@ void ViewInput::press(QMouseEvent *e, bool dbl) {
     if (e->button() == Qt::LeftButton && loaded && (e->modifiers() & Qt::ControlModifier) && !(e->modifiers() & Qt::ShiftModifier) && sel_window_idle()) {   /* the general selection's window (FUN_1804e7890) */
         selWin = true; winA = winB = down_; ov_->update(); return;
     }
+    pendWin = false;
+    if (e->button() == Qt::LeftButton && loaded && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)) && sel_window_idle()) {
+        /* ours, user decision XF-2 (APPROVED DEVIATION): a plain drag from empty space draws the same window (Mastercam: Ctrl only,
+           FUN_1804e4550); decided once the mouse has moved 4 px (move), a click stays a pick */
+        int psol = -1; if (pick_entity_gs((float)down_.x(), (float)down_.y(), &psol) < 0 && psol < 0) pendWin = true;
+    }
     if (e->button() == Qt::LeftButton && loaded && ns_deleting) { nsWin = true; winA = winB = down_; }   /* get_event mask 0x122: a drag
                                                            draws the window (FUN_1804e3b90 -> FUN_1804e6520), a click picks; the drag / click
                                                            threshold is mcamui's < 4 px test (Mastercam's: NOT DECODED) */
@@ -189,6 +195,10 @@ void ViewInput::press(QMouseEvent *e, bool dbl) {
            panel's Advanced tab) */
         drag_ = 0; view_wheel_run_end(); ov_->update(); emit chainChanged(); return;
     }
+    if (e->button() == Qt::LeftButton && geo_cmd == G_XTRANS && loaded) {   /* Translate's step arrows (ours, user decision XF-1; core_ui cui_xform.c) */
+        int k = xf_step_hit((float)down_.x(), (float)down_.y());
+        if (k >= 0) { api_->withGL([k] { xf_step_click(k); }); drag_ = 0; view_wheel_run_end(); ov_->update(); emit chainChanged(); return; }
+    }
     if (e->button() == Qt::LeftButton && geo_cmd == G_BBOX && loaded && bb_arrow_hit((float)down_.x(), (float)down_.y())) {   /* the push-pull arrow grabbed (0x400000, cui_bbox.c) */
         bb_drag_start(); drag_ = 0; view_wheel_run_end(); emit extrudeChanged(); return;
     }
@@ -207,6 +217,7 @@ void ViewInput::press(QMouseEvent *e, bool dbl) {
 
 void ViewInput::release(QMouseEvent *e) {
     QPoint p = e->position().toPoint();
+    if (e->button() == Qt::LeftButton) pendWin = false;
     if (bb_dragging() && e->button() == Qt::LeftButton) { setViewport(); bb_drag_end(0); drag_ = 0; emit extrudeChanged(); return; }   /* the push-pull commit (FUN_180346a60) */
     if (loaded && xdyn_on() && e->button() == Qt::LeftButton) {   /* Dynamic: the placement / a drag ends (core_ui xdyn_release) */
         setViewport(); float x = (float)p.x(), y = (float)p.y();
@@ -240,7 +251,7 @@ void ViewInput::release(QMouseEvent *e) {
        (OnLButtonDown FUN_1801ca2c0 posts 0x8030 with the press point, decomp/mastercam_viewmouse.c; mcamui.c main loop);
        everything else keeps the < 4 px click test */
     bool pp = pressPick && pressPick();
-    if (drag_ == 1 && e->button() == Qt::LeftButton && (pp || still) && loaded) { setViewport(); QPoint c = pp ? down_ : p; last_clicks = dbl_ ? 2 : 1; emit clicked((float)c.x(), (float)c.y()); }
+    if (drag_ == 1 && e->button() == Qt::LeftButton && (pp || still) && loaded) { setViewport(); QPoint c = pp ? down_ : p; last_clicks = dbl_ ? 2 : 1; clickMods = e->modifiers(); emit clicked((float)c.x(), (float)c.y()); }
     if (drag_ == 3 && e->button() == Qt::RightButton && still) emit contextMenu(w_->mapToGlobal(p));   /* default.mtb right mouse button menu */
     drag_ = 0; cui_view_drag = 0;
 }
@@ -249,6 +260,9 @@ void ViewInput::move(QMouseEvent *e) {
     QPoint p = e->position().toPoint();
     int dx = p.x() - last_.x(), dy = p.y() - last_.y(); last_ = p;
     cursor = p;
+    if (pendWin && (e->buttons() & Qt::LeftButton) && (abs(p.x() - down_.x()) >= 4 || abs(p.y() - down_.y()) >= 4)) {   /* XF-2: the window starts */
+        pendWin = false; selWin = true; winA = down_; drag_ = 0;
+    }
     if (winDrag || nsWin || selWin) { winB = p; ov_->update(); }
     if (zoomDrag) { zoomB = p; ov_->update(); }
     if (ex_drag) { setViewport(); ex_drag_move((float)p.x(), (float)p.y()); emit extrudeChanged(); }

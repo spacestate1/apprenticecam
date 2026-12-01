@@ -10,6 +10,7 @@
 #include "chaindlg.h"
 #include "core_ui/cui_opfields.h"
 #include <QVector>
+#include <QPointer>
 #include <functional>
 
 class QTreeWidget; class QTableWidget; class QLabel; class QPushButton; class QToolButton; class QVBoxLayout; class QHBoxLayout;
@@ -60,6 +61,7 @@ private:
     void ndMark(QWidget *w, const PfShown &k);   /* UI-2 */
     QTreeWidget *tree_ = nullptr; QTableWidget *qv_ = nullptr; QLabel *status_ = nullptr; QWidget *page_ = nullptr;
     QPushButton *btn_[4] = {};
+    QPointer<QWidget> linkDiag_;                       // ours (LP-3): the Linking page's drawn diagram with no asset pack
     QList<QToolButton *> tb_;
     QToolButton *dflBtn_ = nullptr;                    // Q19 (ours): Reset defaults file to original / Restore a dated backup
     bool filling_ = false, busy_ = false;

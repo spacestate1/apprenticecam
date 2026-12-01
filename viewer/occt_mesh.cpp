@@ -16,6 +16,9 @@ extern "C" {
 
 #ifdef HAVE_OCCT
 #include "occt/xt_occt.h"
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRep_Tool.hxx>
@@ -94,6 +97,89 @@ extern "C" int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double de
         memcpy(*tri, out.data(), sizeof(double) * out.size());
         return nt;
     } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); free(*tri); *tri = nullptr; return -1; }
+}
+static bool face_tris(const TopoDS_Face &F, std::vector<double> &out);
+/* N13-6: only the given XT FACE nodes (the picked faces), meshed as occt_mesh_xt meshes the body (the whole shape at the same deflection, so a
+   face's triangles are the ones the body's mesh has) */
+extern "C" int occt_mesh_xt_faces(const uint8_t *xb, size_t n, double scale, double deflection, const int *nodes, int nnodes, double **tri, char *err, size_t errn) {
+    *tri = nullptr;
+    char path[2200] = "";
+    if (!xt_schema_find(xb, n, path, sizeof path) || !path[0]) { snprintf(err, errn, "no Parasolid schema file for this solid"); return -1; }
+    static std::map<std::string, std::shared_ptr<xtocc::Schema>> cache;
+    auto it = cache.find(path);
+    std::shared_ptr<xtocc::Schema> sch = it != cache.end() ? it->second : (cache[path] = xtocc::load_schema(path));
+    if (!sch) { snprintf(err, errn, "cannot read the schema %s", path); return -1; }
+    xtocc::Model m; std::string e;
+    if (!xtocc::parse(*sch, xb, n, m, e)) { snprintf(err, errn, "XT: %s", e.c_str()); return -1; }
+    xtocc::Result res;
+    try {
+        if (!xtocc::build(m, scale, res)) { snprintf(err, errn, "solid not translated (%s)", res.error.c_str()); return -1; }
+        if (!(deflection > 0)) deflection = 0.01;
+        BRepMesh_IncrementalMesh mesh(res.shape, deflection, Standard_False, 0.5, Standard_False);
+        std::vector<double> out;
+        for (int i = 0; i < nnodes; i++) {
+            auto f = res.face_of.find(nodes[i]);
+            if (f == res.face_of.end()) { snprintf(err, errn, "XT face node %d is not in the translated body", nodes[i]); return -1; }
+            if (!face_tris(f->second, out)) {                 /* a face the body's mesh does not hold (rebuilt by a fix): meshed alone */
+                BRepMesh_IncrementalMesh fm(f->second, deflection, Standard_False, 0.5, Standard_False);
+                if (!face_tris(f->second, out)) { snprintf(err, errn, "BRepMesh left XT face node %d without triangles", nodes[i]); return -1; }
+            }
+        }
+        *tri = (double *)malloc(sizeof(double) * (out.size() ? out.size() : 1));
+        if (!*tri) { snprintf(err, errn, "out of memory"); return -1; }
+        memcpy(*tri, out.data(), sizeof(double) * out.size());
+        return (int)(out.size() / 9);
+    } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); free(*tri); *tri = nullptr; return -1; }
+}
+/* SS-5: the box centres (ps_get_bbox_center's port: BRepBndLib::Add, the box's middle - as ocs_sub_center) of an XT's faces (kind 0) / edges (1) in XT
+   node index order; returns the count, *c malloc'd 3 per entity (a node the translator left out: NaN) */
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+extern "C" int occt_xt_centres(const uint8_t *xb, size_t n, double scale, int kind, double **c, char *err, size_t errn) {
+    *c = nullptr;
+    char path[2200] = "";
+    if (!xt_schema_find(xb, n, path, sizeof path) || !path[0]) { snprintf(err, errn, "no Parasolid schema file for this solid"); return -1; }
+    static std::map<std::string, std::shared_ptr<xtocc::Schema>> cache;
+    auto it = cache.find(path);
+    std::shared_ptr<xtocc::Schema> sch = it != cache.end() ? it->second : (cache[path] = xtocc::load_schema(path));
+    if (!sch) { snprintf(err, errn, "cannot read the schema %s", path); return -1; }
+    xtocc::Model m; std::string e;
+    if (!xtocc::parse(*sch, xb, n, m, e)) { snprintf(err, errn, "XT: %s", e.c_str()); return -1; }
+    xtocc::Result res;
+    try {
+        if (!xtocc::build(m, scale, res)) { snprintf(err, errn, "solid not translated (%s)", res.error.c_str()); return -1; }
+        std::vector<std::pair<int, TopoDS_Shape>> v;
+        if (kind) for (auto &q : res.edge_of) v.push_back({ q.first, q.second }); else for (auto &q : res.face_of) v.push_back({ q.first, q.second });
+        double *o = (double *)malloc(sizeof(double) * 3 * (v.size() + 1));
+        for (size_t i = 0; i < v.size(); i++) { Bnd_Box bb; BRepBndLib::Add(v[i].second, bb, false); double lo[3], hi[3];
+            if (bb.IsVoid()) { o[3 * i] = o[3 * i + 1] = o[3 * i + 2] = NAN; continue; }
+            bb.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]); for (int k = 0; k < 3; k++) o[3 * i + k] = (lo[k] + hi[k]) / 2; }
+        *c = o; return (int)v.size();
+    } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); return -1; }
+}
+/* SS-5: the stored XT's faces' fingerprints (as ocs_face_props) per FACE node given (xt_faces' node order); *props malloc'd 5 x nnodes */
+extern "C" int occt_xt_face_props(const uint8_t *xb, size_t n, double scale, const int *nodes, int nnodes, double **props, char *err, size_t errn) {
+    *props = nullptr;
+    char path[2200] = "";
+    if (!xt_schema_find(xb, n, path, sizeof path) || !path[0]) { snprintf(err, errn, "no Parasolid schema file for this solid"); return -1; }
+    static std::map<std::string, std::shared_ptr<xtocc::Schema>> cache;
+    auto it = cache.find(path);
+    std::shared_ptr<xtocc::Schema> sch = it != cache.end() ? it->second : (cache[path] = xtocc::load_schema(path));
+    if (!sch) { snprintf(err, errn, "cannot read the schema %s", path); return -1; }
+    xtocc::Model m; std::string e;
+    if (!xtocc::parse(*sch, xb, n, m, e)) { snprintf(err, errn, "XT: %s", e.c_str()); return -1; }
+    xtocc::Result res;
+    try {
+        if (!xtocc::build(m, scale, res)) { snprintf(err, errn, "solid not translated (%s)", res.error.c_str()); return -1; }
+        double *p = (double *)calloc(5 * (size_t)(nnodes > 0 ? nnodes : 1), sizeof(double));
+        for (int i = 0; i < nnodes; i++) {
+            auto f = res.face_of.find(nodes[i]);
+            if (f == res.face_of.end()) { p[5 * i] = -1; continue; }
+            BRepAdaptor_Surface su(f->second, Standard_False); GProp_GProps g; BRepGProp::SurfaceProperties(f->second, g); gp_Pnt c = g.CentreOfMass();
+            p[5 * i] = (double)su.GetType(); p[5 * i + 1] = g.Mass(); p[5 * i + 2] = c.X(); p[5 * i + 3] = c.Y(); p[5 * i + 4] = c.Z();
+        }
+        *props = p; return nnodes;
+    } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); return -1; }
 }
 /* the face's triangles -> out (9 doubles each), its orientation kept */
 static bool face_tris(const TopoDS_Face &F, std::vector<double> &out) {
@@ -373,4 +459,7 @@ extern "C" int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double de
     snprintf(err, errn, "built without OpenCASCADE (the 3D toolpaths need it: viewer/Makefile OCC_INC, formats/hst3d_port_plan.md 6)");
     return -1;
 }
+extern "C" int occt_mesh_xt_faces(const uint8_t *, size_t, double, double, const int *, int, double **tri, char *err, size_t errn) { *tri = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
+extern "C" int occt_xt_face_props(const uint8_t *, size_t, double, const int *, int, double **props, char *err, size_t errn) { *props = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
+extern "C" int occt_xt_centres(const uint8_t *, size_t, double, int, double **c, char *err, size_t errn) { *c = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 #endif

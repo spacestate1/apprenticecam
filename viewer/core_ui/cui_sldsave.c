@@ -13,8 +13,29 @@
 
 /* a record's id: Mastercam writes the record's own address at save time (FUN_18026c690: +0x20 = this), consecutive at 0x30 inside one list
    (one block, malloc(n * 0x38)): 2,391 / 2,391 corpus ops. Any unique values are equivalent (the reader only matches ids, FUN_18026a240);
-   these are ours: one block per op and list */
-static uint64_t rec_id(int op, int list, int i) { return 0x10000000ull + ((uint64_t)op << 22) + ((uint64_t)list << 21) + 0x30ull * (uint64_t)i; }
+   these are ours: one block per op and list. SLD-N5: a Boolean's target names records of its tool solids (0x3d / 0x3e ref1), so ids must be unique
+   across solids (Mastercam's are addresses): a tool body's ids are offset by (its index + 1) << 32 (ours; the other solids keep the old ids) */
+static uint64_t body_base(const Body *bd) { int b = (int)(bd - sbodies); return b >= 0 && b < nsbodies && sbodies[b].tool ? ((uint64_t)(b + 1) << 32) : 0; }
+static uint64_t rec_id(uint64_t base, int op, int list, int i) { return base + 0x10000000ull + ((uint64_t)op << 22) + ((uint64_t)list << 21) + 0x30ull * (uint64_t)i; }
+/* SLD-N5: the id tool body TB's save gives its record J (as build_op numbers its lists); 0 = in no list */
+static uint64_t tool_rec_id(int tb, int j) {
+    if (tb < 0 || tb >= nsbodies || !sbodies[tb].occ) return 0;
+    const OcsBody *ob = sbodies[tb].occ; uint64_t id = 0, base = body_base(&sbodies[tb]);
+    for (int kk = 0; kk < ocs_nops(ob); kk++) for (int l = 0; l < 2; l++) {
+        const int *x; int n = ocs_op_list(ob, kk, l, &x);
+        for (int i = 0; i < n; i++) if (x[i] == j) id = rec_id(base, kk, l, i);
+    }
+    return id;
+}
+/* SLD-N5: record R of body OB a copy of a Boolean tool's record (ocs_boolean_replay: op = OCS_FOREIGN_OP - (the tool's op) - OCS_FOREIGN_TOOL x
+   (tool i), tool i's records copied in order, one block per tool): the id its tool solid writes for it (F = the Boolean's feature), else 0 */
+static uint64_t foreign_id(const OcsBody *ob, int r, const ExFeat *f) {
+    const OcsRec *c = ocs_rec(ob, r); if (!c || c->op > OCS_FOREIGN_OP || !f || !f->fl || f->fl->cham != FL_BOOL) return 0;
+    int ti = (OCS_FOREIGN_OP - c->op) / OCS_FOREIGN_TOOL, s0 = r;
+    while (s0 > 0) { const OcsRec *p = ocs_rec(ob, s0 - 1); if (!p || p->op > OCS_FOREIGN_OP || (OCS_FOREIGN_OP - p->op) / OCS_FOREIGN_TOOL != ti) break; s0--; }
+    if (ti < 0 || ti >= f->fl->nf) return 0;
+    return tool_rec_id(f->fl->frec[ti], r - s0);
+}
 
 /* -0.0 where Mastercam negates: the direction of a -Z chain is -(0, 0, 1) = (-0.0, -0.0, -1.0) in every stored op (test-cube: P+0x20 and the
    chain data), so a direction is made the same way */
@@ -73,6 +94,34 @@ static int build_op(const Body *bd, int k, const ExFeat *f, int grp, SldOp *o, c
         double cd[12] = { d[0], d[1], d[2], 0, 0, 0, 0, 0, 1, 1, 0, 0 };
         memcpy(o->cdata[c], cd, sizeof cd);
     }
+    if (f->p.rev) {
+        /* SPE-6 (formats/solid_history.md 10.9): a SldRevolveOp. sld_revolve (0x1800e8fc0, ~/mastercam-re/work/occt/plan/sld_core.c l.1360-1375)
+           makes it as the Extrude its op: FUN_1802881d0 (ctor), FUN_1802654e0 (op id), FUN_180289450 (copies SLD_REVOLVE_PARAMS from the app),
+           FUN_180265610 (the name), vfunc 0x1c8 (the group's chains, the McChainOp as an Extrude's), FUN_1802656b0 (n1). The McChainOp has no
+           chain data (FUN_1802895b0 writes McChainOp + 0x58 bytes, sld_ops.c). Measured on the 185 corpus revolve ops (scratch census,
+           sld_op_read): 1 chain each, op+0xa0 = the first entity's reversed flag 185 / 185, op+0xc0 / +0xa8 0, x90 0, +0x40 / +0x41 = 0 / 12;
+           P+0 type (0 / 1 as op 5 / 3), P+4..7 0, +8 target (0 in 77 Create ops, 0x7fffffff in 7; a Cut's = the solid, the save's), +0x10 the
+           axis line's eptr (a line in 185 / 185), +0x18 its pick parameter, +0x20 / +0x28 the start / end angle in radians, +0x30..+0x3f 0,
+           +0x40 / +0x48 = 0.1 / 0.1 in 185 / 185 (the thin-wall thicknesses: thin revolve is not ported), +0x50..+0x57 0.
+           SPE-5 (formats/solid_revolve.md "Axis, Reverse Axis, flags"): +0x10 / +0x18 = the dialog's line and pick parameter (GetParams
+           FUN_1801388b0); after Reverse Axis (FUN_180151030) the parameter is 1.0 / 0.0 (ex_reverse_axis) - saved with the history like any line
+           pick. +0x30 (the reverse byte of FUN_180039730) is set by no code of the app (the static default image 0x1803b96b0 has 0, FUN_18014ea80
+           only keeps it): 0. +0x38 Thin Wall 0, +0x3c its direction 0 (no thin revolve here), +0x40 / +0x48 0.1 / 0.1 in both units - from the stored
+           data (SPE-8): 185 / 185 corpus ops, the 5 metric parts included, and the image 0x1803b96b0; the ctor's RegisterVariable(1.0 metric, 0.1
+           inch) would suggest 1.0 in metric, which no stored op shows. The axis is a line only (FUN_180151660, SPE-8); a feature without one (a
+           project written before SPE-8 with a two-point axis) is refused - the solid is saved as a brick */
+        if (f->p.raxl <= 0 || f->p.raxl > F.nents || F.ents[f->p.raxl - 1].type != E_LINE) {
+            free(ix); snprintf(why, wn, "a Revolve whose axis is not a picked line (SLD_REVOLVE_PARAMS +0x10 is a line; an old project's two-point axis cannot be stored)"); return 0; }
+        o->cls = SLD_CLS_REVOLVE; o->type = sld_optype(f); o->x90 = 0;
+        snprintf(o->name, sizeof o->name, "%s", f->name[0] ? f->name : SLD_OPNAME[o->type]);
+        memset(o->RP, 0, sizeof o->RP);
+        int32_t ty = f->p.type; uint64_t ax = MCAM_EPTR_TOKEN(f->p.raxl - 1);
+        double pk = f->p.raxt, a0 = f->p.ra0 * 0.01745329251994329, a1 = f->p.ra1 * 0.01745329251994329, th = 0.1;   /* degrees on the panel, radians in P (as pe_rv_patch) */
+        memcpy(o->RP, &ty, 4); memcpy(o->RP + 0x10, &ax, 8); memcpy(o->RP + 0x18, &pk, 8); memcpy(o->RP + 0x20, &a0, 8); memcpy(o->RP + 0x28, &a1, 8);
+        memcpy(o->RP + 0x40, &th, 8); memcpy(o->RP + 0x48, &th, 8);
+        free(ix);
+        goto names;
+    }
     /* SLD_EXTRUDE_PARAMS (formats/extrude.md sec. 0); the vector = the first chain's direction (4.1); the target is the save's */
     SldExtP P; memset(&P, 0, sizeof P);
     P.type = f->p.type; P.method = f->p.method; P.dist = f->p.dist; zdir(nix && f->cdir && f->cdir[ix[0]] < 0 ? -1 : 1, P.vec);
@@ -83,12 +132,13 @@ static int build_op(const Body *bd, int k, const ExFeat *f, int grp, SldOp *o, c
     free(ix);
 names:;
     /* the names (McOperation +0x44 / +0x60 / +0x80) */
-    int nrec = ocs_nrecs(bd->occ);
+    int nrec = ocs_nrecs(bd->occ); uint64_t base = body_base(bd);
     uint64_t *id = calloc(nrec ? nrec : 1, sizeof(uint64_t));
     for (int kk = 0; kk < ocs_nops(bd->occ); kk++) for (int l = 0; l < 2; l++) {
         const int *x; int n = ocs_op_list(bd->occ, kk, l, &x);
-        for (int i = 0; i < n; i++) if (x[i] >= 0 && x[i] < nrec) id[x[i]] = rec_id(kk, l, i);
+        for (int i = 0; i < n; i++) if (x[i] >= 0 && x[i] < nrec) id[x[i]] = rec_id(base, kk, l, i);
     }
+    for (int r = 0; r < nrec; r++) if (!id[r]) id[r] = foreign_id(bd->occ, r, f);   /* SLD-N5: refs to a tool solid's records */
     int ok = 1;
     for (int l = 0; l < 3 && ok; l++) {
         const int *x; int n = ocs_op_list(bd->occ, k, l, &x);
@@ -100,7 +150,7 @@ names:;
         SldEptr *e = calloc(n ? n : 1, sizeof *e);
         for (int i = 0; i < n; i++) {
             const OcsRec *r = ocs_rec(bd->occ, x[i]);
-            e[i].id = rec_id(k, l, i); e[i].kind = r->kind; e[i].op = (uint32_t)r->op;
+            e[i].id = rec_id(base, k, l, i); e[i].kind = r->kind; e[i].op = (uint32_t)r->op;
             e[i].ref1 = r->r1t == OCS_REF_ENT ? MCAM_EPTR_TOKEN(r->r1) : r->r1t == OCS_REF_REC ? id[r->r1] : r->r1t == OCS_REF_VAL ? (uint64_t)r->r1 : 0;
             e[i].ref2 = r->r2t == OCS_REF_ENT ? MCAM_EPTR_TOKEN(r->r2) : r->r2t == OCS_REF_REC ? id[r->r2] : r->r2t == OCS_REF_VAL ? (uint64_t)r->r2 : 0;
             if ((r->r1t == OCS_REF_REC && !e[i].ref1) || (r->r2t == OCS_REF_REC && !e[i].ref2)) ok = 0;
@@ -233,6 +283,21 @@ static int add_imported(SldNew *n, const Solid *S) {
     return 1;
 }
 
+/* N13-6: the face ids / centres of body bd for an SldToolPOp face list (FUN_1800b8880 -> FUN_180275980: per picked face its mcEptrPtr record
+   and ps_get_bbox_center); the ids as build_op gives the records (rec_id of the record's last list, the one the reader's last-op-first search
+   FUN_18026a240 finds first) */
+static void face_ids(const Body *bd, SldNew *n) {
+    if (!bd->occ) return;
+    int nrec = ocs_nrecs(bd->occ), nf = ocs_nfaces(bd->occ); uint64_t base = body_base(bd);
+    uint64_t *id = calloc(nrec ? nrec : 1, sizeof(uint64_t));
+    for (int kk = 0; kk < ocs_nops(bd->occ); kk++) for (int l = 0; l < 2; l++) {
+        const int *x; int m = ocs_op_list(bd->occ, kk, l, &x);
+        for (int i = 0; i < m; i++) if (x[i] >= 0 && x[i] < nrec) id[x[i]] = rec_id(base, kk, l, i);
+    }
+    n->fid = calloc(nf ? nf : 1, sizeof *n->fid); n->fpt = calloc(nf ? nf : 1, sizeof *n->fpt); n->nfid = nf;
+    for (int f = 0; f < nf; f++) { int r = ocs_face_rec(bd->occ, f); n->fid[f] = r >= 0 && r < nrec ? id[r] : 0; ocs_sub_center(bd->occ, 0, f, n->fpt[f]); }
+    free(id);
+}
 void sld_new_drop(SldNew *s, int n) {
     for (int i = 0; s && i < n; i++) if (s[i].imported && s[i].body) { ocs_unref(s[i].body); s[i].body = NULL; }
     sld_new_free(s, n);
@@ -270,6 +335,7 @@ int sld_new_build(SldNew **out) {
           n->color = t0 >= 0 && t0 < nfeats && feats[t0].color ? feats[t0].color : cfg_solid_color; }
         n->expanded = (uint8_t)(b < 512 && sm_body_init ? sm_body_open[b] != 0 : 1);
         if (!bd->occ) { snprintf(n->why, sizeof n->why, "not an OpenCASCADE body"); continue; }
+        if (bd->deleted) { n->hidden = 1; continue; }        /* ours: a deleted solid (sld_delete) is not written, nor its history */
         if (bd->tool) n->hidden = 1;                          /* a Boolean's tool solid: hidden unless a written Boolean op names it (below): then it is a solid of its own, flagged as a tool */
         n->body = bd->occ;
         int no = ocs_nops(bd->occ);
@@ -281,14 +347,24 @@ int sld_new_build(SldNew **out) {
             if (t >= 0 && t < nfeats && feats[t].fl && feats[t].fl->cham == FL_BOOL && feats[t].fl->flip) { snprintf(n->why, sizeof n->why, "op %d: a Non-associative Boolean (its Keep original options are not written)", k + 1); break; }
             if (t >= 0 && t < nfeats && feats[t].p.loft) { snprintf(n->why, sizeof n->why, "op %d: a Loft (writing SldLoftOp is not ported)", k + 1); break; }
             if (t >= 0 && t < nfeats && feats[t].p.sweep) { snprintf(n->why, sizeof n->why, "op %d: a Sweep (writing SldSweepOpV8 is not ported)", k + 1); break; }
-            if (t >= 0 && t < nfeats && feats[t].p.rev) { snprintf(n->why, sizeof n->why, "op %d: a Revolve (SldRevolveOp is NOT DECODED)", k + 1); break; }
             if (t < 0 || t >= nfeats || (feats[t].prim && k > 0)) { snprintf(n->why, sizeof n->why, "op %d: %s", k + 1, t >= 0 && t < nfeats ? "a primitive after another op" : "no feature"); break; }
             if (!build_op(bd, k, &feats[t], ocs_op_group(bd->occ, k), &n->ops[k], w, sizeof w)) { snprintf(n->why, sizeof n->why, "op %d: %s", k + 1, w); n->nops = k + 1; break; }
             n->nops = k + 1;
         }
         if (n->why[0]) flatten(n, bd);
+        else face_ids(bd, n);                                 /* N13-6 (a flattened brick keeps one SldBodyOp: its records are FUN_1802656b0's, not mapped here) */
     }
-    /* a Boolean's tools: each is a solid of its own (SOLID_ID flag 4) named by the op's list; a target whose tool cannot be written is flattened (its tools stay hidden) */
+    /* SS-2 (formats/solid_delete.md 11): a deleted target's Boolean tool solids. delete_ent -> sld_del_blank_solid (mcgeomsld 0x1800b28a0, not a blank) ->
+       mc_del_blank_tools 0x18002b7c0 -> FUN_180267e70: every op of the target's history, vtable +0x120; SldBooleanOp's = FUN_180276c80: per tool solid
+       its display list deleted, sel bits 0x80 / 1 / 4 off (write_ent_sel), mc_del_blank_tools on it, HistDlg_removeSolid - the tool solids are NOT deleted:
+       they stay SOLID_ID entities (flag 4) of the part, so the save writes them; then sld_delete drops only the target's history (mc_delete_opsfile). */
+    for (int b = 0; b < nsbodies; b++) if (sbodies[b].deleted)
+        for (int i = 0; i < nfeats && i < 4096; i++) if (feats[i].fl && feats[i].fl->cham == FL_BOOL && feats[i].p.target == b && !feats[i].fl->flip)
+            for (int q = 0; q < feats[i].fl->nf; q++) { int ti = feats[i].fl->frec[q];
+                if (ti >= 0 && ti < nb && !sbodies[ti].deleted && sbodies[ti].tool && s[ti].body) { s[ti].tool = 1; s[ti].hidden = 0; s[ti].orphan = 1; } }
+    /* a Boolean's tools: each is a solid of its own (SOLID_ID flag 4) named by the op's list; a target whose tool cannot be written is flattened (its tools stay hidden).
+       Repeated until nothing changes: an orphaned tool solid's own Booleans name tools of their own (ours: the order of the bodies is not the order of the ops) */
+    for (int again = 1, pass = 0; again && pass < 64; pass++) { again = 0;
     for (int b = 0; b < nb; b++) {
         SldNew *n = &s[b];
         if (n->hidden || n->why[0] || n->imported || !n->nops) continue;
@@ -297,7 +373,8 @@ int sld_new_build(SldNew **out) {
             for (int q = 0; q < o->ntool && ok; q++) { int ti = (int)(o->tool[q] & 0xffffffff);
                 if (ti < 0 || ti >= nb || ti == b || s[ti].why[0] || !s[ti].body || !s[ti].nops) ok = 0; } }
         if (!ok) { snprintf(n->why, sizeof n->why, "a Boolean's tool solid has no writable history"); flatten(n, &sbodies[b]); continue; }
-        for (int k = 0; k < n->nops; k++) { SldOp *o = &n->ops[k]; if (o->cls == SLD_CLS_BOOL) for (int q = 0; q < o->ntool; q++) { SldNew *t = &s[(int)(o->tool[q] & 0xffffffff)]; t->tool = 1; t->hidden = 0; } }
+        for (int k = 0; k < n->nops; k++) { SldOp *o = &n->ops[k]; if (o->cls == SLD_CLS_BOOL) for (int q = 0; q < o->ntool; q++) { SldNew *t = &s[(int)(o->tool[q] & 0xffffffff)]; if (t->hidden) again = 1; t->tool = 1; t->hidden = 0; } }
+    }
     }
     *out = s;
     return nb + nimp;

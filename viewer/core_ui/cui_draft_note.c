@@ -129,7 +129,7 @@ static void dn_position(const double w[3]) {
     if (!dn_valid()) return;
     Note *nt = &F.notes[F.ents[dn_ent].nt]; uint8_t *E = nt->E;
     int view = (int16_t)(E[0x88] | E[0x89] << 8); double m[9], v[3];
-    if (!mcam_std_view(view ? view : 1, m)) return;
+    if (!mcam_view_any(view ? view : 1, m)) return;
     double p[3] = { w[0], w[1], grid_z() };            /* proj_pt_cp: the construction plane (Top at the construction depth here) */
     for (int i = 0; i < 3; i++) v[i] = m[3 * i] * p[0] + m[3 * i + 1] * p[1] + m[3 * i + 2] * p[2];
     memcpy(E + 0x70, v, 24);

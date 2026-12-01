@@ -22,6 +22,8 @@ public:
     void dump() const;
     bool testSet(int k, const QString &v, bool lock);
     bool testFocus(int k);                             // tests: control k gets the keyboard focus (nothing typed)
+    QWidget *testEdit(int k) const;                    // tests: the line edit of box k (nullptr: none)
+    QWidget *testStep(int k, bool plus) const;         // tests: box k's "-" / "+" step button (ours, XF-1 amendment; nullptr: none)
     std::function<void(const std::function<void()> &)> withGL;   // run with the view's GL context (live rebuilds upload)
 signals:
     void changed();                                    // a value changed (the model and the live result are updated)

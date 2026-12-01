@@ -17,6 +17,10 @@
 #include <QToolTip>
 #include <QHelpEvent>
 #include <QFontMetrics>
+#include <QFileDialog>
+#include <QListWidget>
+#include <QApplication>
+#include "homedlg.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -293,10 +297,11 @@ void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(n
    g_chain_sync_mode 6008, > 6 -> 0); edits 2350 Chaining tolerance (MCReal tol .. 1e38, chain_tol) and 2359 Plane
    tolerance (MCReal tol .. 1e38, chain_plane_tol 1002). The Entity / Color / Level buttons (596 / 25114 / 25261, enabled
    by their checks, FUN_1801f9940) open CEntMaskDlg (dialog 6466, FUN_1801f8b80) and the colour / level mask dialogs
-   (FUN_18064d9d0 / FUN_18065b670): NOT PORTED, greyed - the colour / level masks act as "same colour / level as the
-   chained entity" (FUN_1801e3de0), the entity mask sets nothing. Kept without an effect here: Section angle (surface
-   edges only), Break closest entity (lathe thread points), Break entities in Dynamic
-   (FUN_1801e25e0 / 28e0 prompt 4230: NOT PORTED), Sync mode (no operation here syncs chains), Entity mask. Help greyed.
+   (FUN_18064d9d0 / FUN_18065b670): ported 2026-11-30 (ChainMaskDialog below; the masks' effects: formats/chaining.md "Entity /
+   colour / level masks"). Kept without an effect here: Section angle (surface
+   edges only), Break closest entity (lathe thread points). Break entities in Dynamic (FUN_1801e25e0 / 28e0 / 2be0, prompt 4230)
+   and the Sync mode (chain_it_sync: Surfaces > Ruled/Lofted) work since 2026-11-30 (core_ui cui_chain.c dyn_break / chain_sync_step;
+   formats/chaining.md "Break entities in Dynamic", "Sync modes"). Help greyed.
    The model: core_ui chain_opts_init / chain_opts_exclusive / chain_opts_ok (cui_chain.c); mcamui chain_opts_draw. */
 ChainOptsDialog::ChainOptsDialog(QWidget *parent) : QDialog(parent) {
     setWindowTitle("Chaining Options");
@@ -311,9 +316,18 @@ ChainOptsDialog::ChainOptsDialog(QWidget *parent) : QDialog(parent) {
     auto stat = [&](int x, int y, int w, int h, const char *t) { auto *l = new QLabel(t, this); l->setGeometry(R(x, y, w, h)); };
     auto real = [&](int x, int y, int w, int h, double v) { auto *e = new QLineEdit(QString::asprintf("%g", v), this); e->setGeometry(R(x, y, w, h)); return e; };
     group(7, 6, 130, 125, "Mask");
-    check(12, 23, 10, 10, "", &o_.ent); grey(29, 17, 52, 18, "Entity");
-    check(12, 45, 10, 10, "", &o_.col); grey(29, 40, 52, 18, "Color");
-    check(12, 67, 10, 10, "", &o_.lev); grey(29, 63, 52, 18, "Level");
+    /* 2026-11-30 (branch chain-masks): the buttons open the mask dialogs (ChainMaskDialog, core_ui cui_chainmask.c); each is enabled by its
+       check (FUN_1801f9940 on OnShowWindow FUN_1801f98c0 and on every check's BN_CLICKED -> FUN_1801f9100 = UpdateData + FUN_1801f9940:
+       message map 0x180d2a110, read from mccore.dll) */
+    auto btn = [&](int x, int y, int w, int h, const char *t) { auto *p = new QPushButton(t, this); p->setGeometry(R(x, y, w, h)); return p; };
+    entC_ = check(12, 23, 10, 10, "", &o_.ent); entB_ = btn(29, 17, 52, 18, "Entity");
+    colC_ = check(12, 45, 10, 10, "", &o_.col); colB_ = btn(29, 40, 52, 18, "Color");
+    levC_ = check(12, 67, 10, 10, "", &o_.lev); levB_ = btn(29, 63, 52, 18, "Level");
+    for (QCheckBox *c : { entC_, colC_, levC_ }) connect(c, &QCheckBox::clicked, this, [this] { enables(); });
+    connect(entB_, &QPushButton::clicked, this, [this] { openMask(CMASK_ENT); });
+    connect(colB_, &QPushButton::clicked, this, [this] { openMask(CMASK_COL); });
+    connect(levB_, &QPushButton::clicked, this, [this] { openMask(CMASK_LEV); });
+    enables();
     check(12, 86, 87, 10, "Closed chains", &o_.closed); check(12, 99, 87, 10, "Open chains", &o_.open);
     QCheckBox *sect = check(12, 112, 77, 10, "Section angle", &o_.sect); ang_ = real(91, 110, 40, 14, o_.ang); ang_->setEnabled(o_.sect != 0);
     connect(sect, &QCheckBox::toggled, ang_, &QWidget::setEnabled);   /* FUN_1801f9870: 407 enabled by 547 */
@@ -364,4 +378,305 @@ void ChainOptsDialog::dump() const {
     for (auto &c : checks_) printf(" %s=%d", c.first->text().isEmpty() ? "mask" : c.first->text().toUtf8().constData(), c.first->isChecked());
     printf(" ccw=%d zig=%d sort=%d sync=%d tol=%s ptol=%s ang=%s\n", ccw_->isChecked(), zig_->isChecked(), sort_->currentIndex(), sync_->currentIndex(),
            tol_->text().toUtf8().constData(), ptol_->text().toUtf8().constData(), ang_->text().toUtf8().constData());
+    printf("    chain opts mask: buttons %d %d %d types %#x col_on %d lev_on %d inv %d cols", entB_->isEnabled(), colB_->isEnabled(), levB_->isEnabled(),
+           o_.mask.types, o_.mask.col_on, o_.mask.lev_on, o_.mask.inv);
+    for (int c = 0; c < 256; c++) if (o_.mask.col[c]) printf(" %d", c);
+    printf(" levs"); for (int i = 0; i < o_.mask.nlev; i++) printf(" %d", o_.mask.lev[i]);
+    printf("\n");
+    if (mask_) mask_->dump();
+}
+void ChainOptsDialog::enables() {                        /* FUN_1801f9940: 596 / 25114 / 25261 enabled by 2469 / 1893 / 2461 */
+    entB_->setEnabled(entC_->isChecked()); colB_->setEnabled(colC_->isChecked()); levB_->setEnabled(levC_->isChecked());
+}
+void ChainOptsDialog::openMask(int kind) {
+    if (mask_) return;
+    for (auto &c : checks_) *c.second = c.first->isChecked();   /* (the checks as UpdateData(1) would have them) */
+    mask_ = new ChainMaskDialog(this, kind, &o_); mask_->setAttribute(Qt::WA_DeleteOnClose);
+    connect(mask_, &QObject::destroyed, this, [this] { mask_ = nullptr; });
+    mask_->move(x() + 20, y() + 20);
+    mask_->open();                                       /* DoModal over the options */
+}
+/* the mask dialog's DoModal returned: IDOK -> its result is already in o_.mask (cmask_ok), then UpdateData(0) (Ordinal_13906(this, 0)) */
+void ChainOptsDialog::maskDone(bool ok) { (void)ok; enables(); }
+/* tests: codlgset:ID=V - 2469 / 1893 / 2461 the mask checks (0 / 1), 596 / 25114 / 25261 the buttons, 1 OK, 2 Cancel */
+bool ChainOptsDialog::testSet(const QString &key, const QString &v) {
+    int id = key.toInt(); bool on = v.toInt() != 0;
+    auto clickCheck = [&](QCheckBox *b) { if (b->isChecked() != on) b->click(); return true; };
+    auto clickBtn = [&](QPushButton *b) { if (!b->isEnabled()) return false; b->click(); return true; };
+    switch (id) {
+    case 2469: return clickCheck(entC_); case 1893: return clickCheck(colC_); case 2461: return clickCheck(levC_);
+    case 596: return clickBtn(entB_); case 25114: return clickBtn(colB_); case 25261: return clickBtn(levB_);
+    case 1: accept(); return true;
+    case 2: reject(); return true;
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------------------------------------ Entity / Color / Level Mask (6466 / 1066 / 6459) */
+/* mccoreres dialogs 6466 "Entity Mask" (136 x 303 du), 1066 "Color Mask" (136 x 327), 6459 "Level Mask" (176 x 362), laid out from their
+   templates (exports/mccoreres_dialogs.tsv); the model is core_ui cui_chainmask.c (formats/chaining.md "Entity / colour / level masks").
+   The list is a CBitmapListBox (owner-drawn, FUN_180659110): the check image mccoreres bitmap 3200 (checked) / 3201 (not) - CreateMappedBitmap
+   silver -> green when the item is present (+0x100), red -> grey when not (FUN_180657f10; neither colour occurs in the pack's images, so they
+   are drawn as they are) - then the item's own bitmap (CColorListBox FUN_18065b1e0: bitmap 218 with silver -> the colour, Wd_colors; the
+   entity / level lists have none, FUN_18065b2f0 / FUN_18065b300 return 0), then the text in COLOR_BTNTEXT when present, else 0xc0c0c0.
+   Clicks: LBN_SELCHANGE FUN_180659600 (core_ui cmask_click). The templates have no Cancel: Esc / the close box end DoModal with IDCANCEL.
+   Help (9) greyed. */
+ChainMaskDialog *ChainMaskDialog::picking;
+ChainMaskDialog::ChainMaskDialog(ChainOptsDialog *parent, int kind, ChainOpts *opts) : QDialog(parent), opts_(parent), o_(opts) {
+    cmask_open(&d_, kind, opts);
+    dlg_font(this);
+    auto R = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    auto btn = [&](int x, int y, int w, int h, const char *t) { auto *p = new QPushButton(t, this); p->setGeometry(R(x, y, w, h)); return p; };
+    auto group = [&](int x, int y, int w, int h, const char *t) { auto *g = new QGroupBox(t, this); g->setGeometry(R(x, y, w, h)); };
+    list_ = new QListWidget(this); list_->setSelectionMode(QAbstractItemView::NoSelection); list_->setIconSize(QSize(16, 16));
+    QPushButton *all, *clr, *ok, *help, *same = nullptr;
+    if (kind == CMASK_ENT) {
+        setWindowTitle("Entity Mask"); setFixedSize(R(0, 0, 136, 303).size());
+        group(7, 7, 118, 269, "Entity"); list_->setGeometry(R(17, 20, 99, 226));
+        all = btn(15, 255, 50, 14, "Select All"); clr = btn(67, 255, 50, 14, "Clear All");   /* 4172 / 4173 */
+        ok = btn(53, 278, 36, 18, "OK"); help = btn(93, 278, 36, 18, "Help");
+    } else if (kind == CMASK_COL) {
+        setWindowTitle("Color Mask"); setFixedSize(R(0, 0, 136, 327).size());
+        same = btn(75, 5, 50, 14, "Same as ...");                                             /* 739 */
+        group(8, 25, 118, 269, "Color"); list_->setGeometry(R(17, 39, 99, 230)); list_->setIconSize(QSize(16 + 96 + 2, 16));
+        all = btn(15, 273, 50, 14, "Select All"); clr = btn(68, 273, 50, 14, "Clear All");    /* 745 / 749 */
+        ok = btn(53, 302, 36, 18, "OK"); help = btn(93, 302, 36, 18, "Help");
+    } else {
+        setWindowTitle("Level Mask"); setFixedSize(R(0, 0, 176, 362).size());
+        same = btn(117, 6, 50, 14, "Same as ...");                                            /* 737 */
+        group(8, 25, 160, 307, "Level"); list_->setGeometry(R(17, 39, 141, 266));
+        all = btn(23, 308, 50, 14, "Select All"); clr = btn(99, 308, 50, 14, "Clear All");    /* 730 / 733 */
+        inv_ = new QPushButton(this); inv_->setGeometry(R(8, 339, 30, 16));                     /* 742: bitmap 5743 + mask +10 (FUN_18065bce0) */
+        ok = btn(92, 337, 36, 18, "OK"); help = btn(133, 337, 36, 18, "Help");
+        connect(inv_, &QPushButton::clicked, this, [this] { cmask_invert(&d_); refresh(); });
+    }
+    list_->raise(); ok->setDefault(true); help->setEnabled(false);
+    connect(all, &QPushButton::clicked, this, [this] { cmask_all(&d_, 1); refresh(); });
+    connect(clr, &QPushButton::clicked, this, [this] { cmask_all(&d_, 0); refresh(); });
+    connect(ok, &QPushButton::clicked, this, &QDialog::accept);
+    if (same) connect(same, &QPushButton::clicked, this, [this] { startPick(); });
+    connect(list_, &QListWidget::itemPressed, this, [this](QListWidgetItem *it) {
+        Qt::KeyboardModifiers m = QApplication::keyboardModifiers();
+        itemClick(list_->row(it), m & Qt::ControlModifier, m & Qt::ShiftModifier); });
+    dlg_font(this);
+    refresh();
+}
+ChainMaskDialog::~ChainMaskDialog() { if (picking == this) picking = nullptr; cmask_free(&d_); }
+void ChainMaskDialog::refresh() {
+    auto img = [](const char *nm) { return Icons::image(QString("#file:mccoreres_BMP_%1.png").arg(nm)).toImage().convertToFormat(QImage::Format_ARGB32); };
+    QImage on = img("3200"), off = img("3201"), sw = img("218");
+    list_->clear();
+    for (int i = 0; i < d_.n; i++) {
+        char t[400]; cmask_text(&d_, i, t, sizeof t);
+        QImage ck = d_.chk[i] ? on : off;
+        QImage pic(ck.isNull() ? 16 : ck.width(), 16, QImage::Format_ARGB32); pic.fill(Qt::white);
+        if (d_.kind == CMASK_COL && !sw.isNull()) {          /* the swatch after the check image (FUN_18065b1e0: silver -> Wd_colors[c]) */
+            float rgb[3] = { 0, 0, 0 }; mc_rgb((unsigned char)d_.val[i], rgb);
+            QImage s = sw.copy(); QRgb from = qRgb(192, 192, 192), to = qRgb((int)(rgb[0] * 255), (int)(rgb[1] * 255), (int)(rgb[2] * 255));
+            for (int y = 0; y < s.height(); y++) for (int x = 0; x < s.width(); x++) if ((s.pixel(x, y) & 0xffffff) == (from & 0xffffff)) s.setPixel(x, y, to);
+            QImage both(pic.width() + 2 + s.width(), 16, QImage::Format_ARGB32); both.fill(Qt::white);
+            QPainter p(&both); if (!ck.isNull()) p.drawImage(0, 0, ck); p.drawImage(pic.width() + 2, 0, s); p.end(); pic = both;
+        } else if (!ck.isNull()) { QPainter p(&pic); p.drawImage(0, 0, ck); }
+        auto *it = new QListWidgetItem(QIcon(QPixmap::fromImage(pic)), QString::fromUtf8(t).replace('\t', "    "), list_);
+        it->setForeground(d_.en[i] ? palette().color(QPalette::ButtonText) : QColor(0xc0, 0xc0, 0xc0));
+    }
+    if (inv_) { QString nm = QString("#file:mccoreres_BMP_%1.png").arg(5743 + (d_.m.inv ? 1 : 0));
+        if (Icons::hasImage(nm)) { inv_->setIcon(Icons::icon(nm, 39, 20)); inv_->setIconSize(QSize(39, 20)); inv_->setText(QString()); }
+        else inv_->setText(d_.m.inv ? "-" : "+"); }
+}
+void ChainMaskDialog::itemClick(int row, bool ctrl, bool shift) { cmask_click(&d_, row, ctrl, shift); refresh(); }
+void ChainMaskDialog::startPick() {                       /* FUN_18064dfb0 / FUN_18065bb80: AfxSuspendWindow, select_ent, AfxResumeWindow */
+    picking = this; hide(); opts_->hide();
+    snprintf(cam_msg, sizeof cam_msg, "%s", "");          /* select_ent's prompt: an empty CString (Ordinal_310) */
+    if (parentWidget() && parentWidget()->parentWidget()) parentWidget()->parentWidget()->update();
+}
+void ChainMaskDialog::picked(int e) {
+    picking = nullptr;
+    if (e >= 0) cmask_same(&d_, e);
+    opts_->show(); show(); raise(); refresh();
+}
+void ChainMaskDialog::accept() { cmask_ok(&d_, o_); cmask_dlg = nullptr; QDialog::accept(); opts_->maskDone(true); }
+void ChainMaskDialog::reject() { cmask_dlg = nullptr; QDialog::reject(); opts_->maskDone(false); }
+void ChainMaskDialog::dump() const {
+    printf("    chain mask %s on %d types %#x inv %d items %d:", d_.kind == CMASK_ENT ? "entity" : d_.kind == CMASK_COL ? "color" : "level", d_.m.on, d_.m.types, d_.m.inv, d_.n);
+    for (int i = 0; i < d_.n; i++) { char t[400]; cmask_text(&d_, i, t, sizeof t); for (char *q = t; *q; q++) if (*q == '\t') *q = '|';
+        printf(" [%s%s%s]", d_.chk[i] ? "x" : " ", d_.en[i] ? "" : "~", t); }
+    printf("\n");
+}
+/* tests: cmdlgset:item=I[,ctrl|,shift] (a click on row I), 4172 / 745 / 730 Select All, 4173 / 749 / 733 Clear All, 742 the level invert,
+   739 / 737 Same as ... (then a view click picks), 1 OK, 2 close (IDCANCEL) */
+bool ChainMaskDialog::testSet(const QString &key, const QString &v) {
+    if (key == "item") { int r = v.section(',', 0, 0).toInt(); QString m = v.section(',', 1, 1);
+        if (r < 0 || r >= d_.n) return false; itemClick(r, m == "ctrl", m == "shift"); return true; }
+    int id = key.toInt();
+    if (id == 4172 || id == 745 || id == 730) { cmask_all(&d_, 1); refresh(); return true; }
+    if (id == 4173 || id == 749 || id == 733) { cmask_all(&d_, 0); refresh(); return true; }
+    if (id == 742 && inv_) { inv_->click(); return true; }
+    if ((id == 739 && d_.kind == CMASK_COL) || (id == 737 && d_.kind == CMASK_LEV)) { startPick(); return true; }
+    if (id == 1) { accept(); return true; }
+    if (id == 2) { reject(); return true; }
+    return false;
+}
+
+/* ------------------------------------------------------------------------------------------------ Chain Feature Options (9436) */
+/* mccoreres dialog 9436 "Chain Feature" (201 x 337 du), ChainFeatureDlg (mccore ctor FUN_1801f6590, DoDataExchange FUN_1801f68a0,
+   OnInitDialog FUN_1801f7340, message map 0x1812d37e0): the controls at the template positions; every check box / radio and the two
+   combos' CBN_SELCHANGE run FUN_1801f6f40 (the style / width combo picked -> its value and switch, then FUN_1801f79c0); Select All
+   10105 FUN_1801f7270, Deselect All 10106 FUN_1801f7020, Select Color 10093 FUN_1801f6e40 (sel_color_dialog), Select Level 10104
+   FUN_1801f6ec0 (sel_level_dialog), Same as... 10107 / Color / Level / Style / Width Ent 10111-10114 FUN_1801f7530 (select_ent 280),
+   Load 10108 FUN_1801f7060 / Save 10109 FUN_1801f7170 (*.Chain, ChainFeatureOptions::Serialize), Apply 12321 = vfunc 0x388
+   (FUN_1801f6e00), OK = the same + OnOK; the colour swatch 1281 is owner-drawn in the colour (FUN_1801f72e0). Button bitmaps
+   (FUN_1801f6c20): mccoreres 0x61d2 / 0x481 / 0x49b / 0x15a8 / 0x15a7 / 0x496 / 0x495; the template's tooltip text where the
+   pack has no image */
+ChainFeatDialog *ChainFeatDialog::current;
+static QPushButton *bmpButton(QWidget *p, const QRect &r, int bmp, const char *tip) {
+    auto *b = new QPushButton(p); b->setGeometry(r); b->setToolTip(tip);
+    QString nm = QString("#file:mccoreres_BMP_%1.png").arg(bmp);
+    if (Icons::hasImage(nm)) { b->setIcon(Icons::icon(nm, r.width() - 4, r.height() - 4)); b->setIconSize(QSize(r.width() - 4, r.height() - 4)); }
+    else b->setText(QString(tip).left(r.width() > 30 ? 6 : 2));
+    return b;
+}
+ChainFeatDialog::ChainFeatDialog(QWidget *parent) : QDialog(parent) {
+    current = this;
+    setWindowTitle("Chain Feature");
+    dlg_font(this);
+    cf_opts_dialog_open(&o_);                            /* FUN_1801ec710: DAT_1812d3081 -> the configuration's options, then DAT_1813c4c40 */
+    setFixedSize(chainDu(this, 0, 0, 201, 337).size());
+    auto R = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    auto group = [&](int x, int y, int w, int h, const char *t) { auto *g = new QGroupBox(t, this); g->setGeometry(R(x, y, w, h)); };
+    auto check = [&](int x, int y, int w, int h, const char *t) { auto *c = new QCheckBox(t, this); c->setGeometry(R(x, y, w, h));
+        connect(c, &QCheckBox::clicked, this, [this] { fromCtl(); toCtl(); }); return c; };
+    group(16, 17, 170, 123, "Feature Precision");
+    ident_ = new QRadioButton("Identical", this); ident_->setGeometry(R(28, 34, 43, 10));
+    shape_ = new QRadioButton("Shape Match", this); shape_->setGeometry(R(27, 48, 57, 10));
+    { auto *g = new QButtonGroup(this); g->addButton(ident_); g->addButton(shape_); }
+    for (auto *rb : { ident_, shape_ }) connect(rb, &QRadioButton::clicked, this, [this] { fromCtl(); toCtl(); });
+    perim_ = check(37, 65, 112, 10, "Shape Perimeter filter");
+    perimCmb_ = new QComboBox(this); perimCmb_->setGeometry(R(49, 82, 47, 12));
+    perimCmb_->addItem("All", 0); perimCmb_->addItem(">=", 1); perimCmb_->addItem("<=", 2);   /* OnInitDialog: 4587 "All", ">=", "<=" */
+    scaled_ = check(37, 98, 100, 10, "Scaled Shapes");
+    mirror_ = check(31, 116, 147, 10, "Recognize mirrored shapes");
+    group(16, 146, 171, 137, " ");
+    attr_ = check(20, 146, 125, 10, "Attribute Matching");
+    auto *all = bmpButton(this, R(153, 145, 14, 14), 0x496, "Select All");
+    auto *none = bmpButton(this, R(169, 145, 14, 14), 0x495, "Deselect All");
+    col_ = check(28, 166, 67, 10, "Color");
+    colSel_ = bmpButton(this, R(95, 160, 20, 19), 0x61d2, "Select Color");
+    colSw_ = new QPushButton(this); colSw_->setGeometry(R(120, 162, 20, 14)); colSw_->setFlat(true);
+    colEnt_ = bmpButton(this, R(148, 161, 20, 19), 0x49b, "Color Ent");
+    lev_ = check(28, 184, 67, 10, "Level");
+    levSel_ = bmpButton(this, R(95, 180, 20, 19), 0x481, "Select Level");
+    levEd_ = new QLineEdit(this); levEd_->setGeometry(R(120, 183, 20, 14));
+    levEnt_ = bmpButton(this, R(148, 183, 20, 19), 0x49b, "Level Ent");
+    sty_ = check(28, 202, 65, 10, "Style");
+    styCmb_ = makeAttrCombo(this, 0); styCmb_->setGeometry(R(96, 202, 45, 12));
+    styEnt_ = bmpButton(this, R(148, 201, 20, 19), 0x49b, "Style Ent");
+    wid_ = check(28, 220, 63, 10, "Width");
+    widCmb_ = makeAttrCombo(this, 1); widCmb_->setGeometry(R(96, 220, 45, 14));
+    widEnt_ = bmpButton(this, R(148, 222, 20, 19), 0x49b, "Width Ent");
+    view_ = check(28, 238, 64, 10, "View");
+    auto *same = new QPushButton("Same as...", this); same->setGeometry(R(77, 258, 50, 14));
+    auto *save = bmpButton(this, R(62, 291, 36, 18), 0x15a8, "Save");
+    auto *load = bmpButton(this, R(100, 291, 36, 18), 0x15a7, "Load");
+    auto *ok = new QPushButton("OK", this); ok->setGeometry(R(44, 312, 36, 18)); ok->setDefault(true);
+    auto *applyB = new QPushButton("Apply", this); applyB->setGeometry(R(82, 312, 36, 18));
+    auto *help = new QPushButton("Help", this); help->setGeometry(R(120, 312, 36, 18)); help->setEnabled(false);   /* the help file: not here */
+    for (auto *c : { perimCmb_, styCmb_, widCmb_ }) connect(c, &QComboBox::activated, this, [this] { fromCtl(); toCtl(); });
+    connect(levEd_, &QLineEdit::editingFinished, this, [this] { fromCtl(); toCtl(); });
+    connect(all, &QPushButton::clicked, this, [this] { fromCtl(); o_.attr = 1; o_.col_on = o_.lev_on = o_.sty_on = o_.wid_on = 1; o_.view_on = 1; toCtl(); });   /* FUN_1801f7270 */
+    connect(none, &QPushButton::clicked, this, [this] { fromCtl(); o_.attr = 0; o_.view_on = 0; o_.col_on = o_.lev_on = o_.sty_on = o_.wid_on = 0; toCtl(); });   /* FUN_1801f7020 */
+    connect(colSel_, &QPushButton::clicked, this, [this] { fromCtl();   /* FUN_1801f6e40: sel_color_dialog; a new colour turns the switch on */
+        color_dialog(o_.col, 1, [](int c) { if (current && c != current->o_.col) { current->o_.col = c; current->o_.col_on = 1; current->toCtl(); } }); });
+    connect(levSel_, &QPushButton::clicked, this, [this] { fromCtl();   /* FUN_1801f6ec0: sel_level_dialog */
+        level_dialog(o_.lev, [](int lv) { if (current && lv != current->o_.lev) { current->o_.lev = lv; current->o_.lev_on = 1; current->toCtl(); } }); });
+    connect(same, &QPushButton::clicked, this, [this] { startPick(0); });
+    connect(colEnt_, &QPushButton::clicked, this, [this] { startPick(1); });
+    connect(levEnt_, &QPushButton::clicked, this, [this] { startPick(2); });
+    connect(styEnt_, &QPushButton::clicked, this, [this] { startPick(3); });
+    connect(widEnt_, &QPushButton::clicked, this, [this] { startPick(4); });
+    connect(load, &QPushButton::clicked, this, [this] {      /* FUN_1801f7060: CFileDialog(open, "Chain", "*.Chain") */
+        QString f = QFileDialog::getOpenFileName(this, "Load", QString(), "Chain Feature Options Files (*.Chain)");
+        if (!f.isEmpty()) { fromCtl(); if (cf_opts_load(f.toUtf8().constData(), &o_)) toCtl(); } });
+    connect(save, &QPushButton::clicked, this, [this] {      /* FUN_1801f7170: CFileDialog(save, "Chain", "*.Chain") */
+        QString f = QFileDialog::getSaveFileName(this, "Save", QString(), "Chain Feature Options Files (*.Chain)");
+        if (!f.isEmpty()) { fromCtl(); toCtl(); cf_opts_save(f.toUtf8().constData(), &o_); } });
+    connect(applyB, &QPushButton::clicked, this, [this] { apply(); });
+    connect(ok, &QPushButton::clicked, this, [this] { apply(); accept(); });
+    filling_ = true; toCtl(); filling_ = false;
+    dlg_font(this);
+}
+void ChainFeatDialog::toCtl() {                          /* UpdateData(FALSE) after FUN_1801f79c0 */
+    int en[16] = { 0 }; cf_dlg_enable(&o_, en);
+    filling_ = true;
+    ident_->setChecked(o_.mode == 0); shape_->setChecked(o_.mode != 0);
+    perim_->setChecked(o_.perim); scaled_->setChecked(o_.scaled); mirror_->setChecked(o_.mirror); attr_->setChecked(o_.attr);
+    col_->setChecked(o_.col_on); lev_->setChecked(o_.lev_on); sty_->setChecked(o_.sty_on); wid_->setChecked(o_.wid_on); view_->setChecked(o_.view_on);
+    { int i = perimCmb_->findData(o_.perim_cmp); perimCmb_->setCurrentIndex(i < 0 ? 0 : i); }
+    setAttrCombo(styCmb_, o_.sty); setAttrCombo(widCmb_, o_.wid);
+    levEd_->setText(QString::number(o_.lev));
+    { float rgb[3] = { 0, 0, 0 }; mc_rgb(o_.col, rgb); colSw_->setStyleSheet(QString("background-color: rgb(%1,%2,%3); border: 1px solid #808080;")
+          .arg(int(rgb[0] * 255)).arg(int(rgb[1] * 255)).arg(int(rgb[2] * 255))); }
+    for (auto *w : std::initializer_list<QWidget *>{ col_, lev_, sty_, wid_, view_ }) w->setEnabled(en[CFE_ATTRS]);
+    for (auto *w : std::initializer_list<QWidget *>{ colSel_, colSw_, colEnt_ }) w->setEnabled(en[CFE_COL]);
+    for (auto *w : std::initializer_list<QWidget *>{ levSel_, levEd_, levEnt_ }) w->setEnabled(en[CFE_LEV]);
+    for (auto *w : std::initializer_list<QWidget *>{ static_cast<QWidget *>(styCmb_), styEnt_ }) w->setEnabled(en[CFE_STY]);
+    for (auto *w : std::initializer_list<QWidget *>{ static_cast<QWidget *>(widCmb_), widEnt_ }) w->setEnabled(en[CFE_WID]);
+    perim_->setEnabled(en[CFE_SHAPE]); scaled_->setEnabled(en[CFE_SHAPE]); perimCmb_->setEnabled(en[CFE_PERIM_CMB]);
+    filling_ = false;
+}
+void ChainFeatDialog::fromCtl() {                        /* UpdateData(TRUE); FUN_1801f6f40: a style / width picked in its combo -> value + switch */
+    if (filling_) return;
+    o_.mode = shape_->isChecked() ? 1 : 0;
+    o_.perim = perim_->isChecked(); o_.scaled = scaled_->isChecked(); o_.mirror = mirror_->isChecked(); o_.attr = attr_->isChecked();
+    o_.col_on = col_->isChecked(); o_.lev_on = lev_->isChecked(); o_.sty_on = sty_->isChecked(); o_.wid_on = wid_->isChecked(); o_.view_on = view_->isChecked();
+    o_.perim_cmp = perimCmb_->currentData().toInt();
+    bool okn; int lv = levEd_->text().toInt(&okn); if (okn) o_.lev = lv;
+    int s = styCmb_->currentData().toInt(), w = widCmb_->currentData().toInt();
+    if (s > 0 && s != o_.sty) { o_.sty_on = 1; o_.sty = s; }
+    else if (w > 0 && w != o_.wid) { o_.wid_on = 1; o_.wid = w; }
+}
+void ChainFeatDialog::apply() { fromCtl(); toCtl(); cf_opts_dialog_ok(&o_); }   /* FUN_1801f6e00 (combo 10110's data -> +0x40) */
+static void cf_picked_cb(int ok, const ChainFeatOpts *p) { if (ChainFeatDialog::current) ChainFeatDialog::current->picked(ok, p); }
+void ChainFeatDialog::startPick(int what) {              /* FUN_1801f7530: AfxSuspendWindow, select_ent, AfxResumeWindow */
+    fromCtl(); hide(); cf_pick_start(what, cf_picked_cb); emit pickRequested();
+}
+void ChainFeatDialog::picked(int ok, const ChainFeatOpts *p) {
+    if (ok && p) {
+        switch (p->mode) {
+        case 0: o_.col = p->col; o_.lev = p->lev; o_.sty = p->sty; o_.wid = p->wid; break;   /* CAttribs::GetValsFromEnt */
+        case 1: o_.col = p->col; break; case 2: o_.lev = p->lev; break; case 3: o_.sty = p->sty; break; case 4: o_.wid = p->wid; break;
+        }
+    }
+    toCtl(); show(); raise();
+}
+void ChainFeatDialog::dump() const {
+    printf("    chain feat mode %d perim %d/%d scaled %d mirror %d attr %d col %d/%d lev %d/%d sty %d/%d wid %d/%d view %d | en perim %d scaled %d cmb %d col %d lev %d sty %d wid %d\n",
+           o_.mode, o_.perim, o_.perim_cmp, o_.scaled, o_.mirror, o_.attr, o_.col_on, o_.col, o_.lev_on, o_.lev, o_.sty_on, o_.sty, o_.wid_on, o_.wid, o_.view_on,
+           perim_->isEnabled(), scaled_->isEnabled(), perimCmb_->isEnabled(), colSel_->isEnabled(), levEd_->isEnabled(), styCmb_->isEnabled(), widCmb_->isEnabled());
+}
+/* tests: KEY = a control id (9430 / 9431 radios, check boxes 9437 10115 10203 9432 9445 9433 9435 10102 9434: 0 / 1, combos 10110 8990
+   10103: the value, 9443: the level text, buttons 10105 10106 12321 1 2: click) through its widget */
+bool ChainFeatDialog::testSet(const QString &key, const QString &v) {
+    int id = key.toInt(); bool on = v.toInt() != 0;
+    auto clickCheck = [&](QAbstractButton *b) { if (!b->isEnabled()) return false; if (b->isChecked() != on) b->click(); return true; };
+    auto pickCombo = [&](QComboBox *c) { if (!c->isEnabled()) return false; int i = c->findData(v.toInt()); if (i < 0) return false; c->setCurrentIndex(i); emit c->activated(i); return true; };
+    switch (id) {
+    case 9430: if (on) ident_->click(); return true;
+    case 9431: if (on) shape_->click(); return true;
+    case 9437: return clickCheck(perim_); case 10115: return clickCheck(scaled_); case 10203: return clickCheck(mirror_);
+    case 9432: return clickCheck(attr_); case 9445: return clickCheck(col_); case 9433: return clickCheck(lev_);
+    case 9435: return clickCheck(sty_); case 10102: return clickCheck(wid_); case 9434: return clickCheck(view_);
+    case 10110: return pickCombo(perimCmb_); case 8990: return pickCombo(styCmb_); case 10103: return pickCombo(widCmb_);
+    case 9443: if (!levEd_->isEnabled()) return false; levEd_->setText(v); emit levEd_->editingFinished(); return true;
+    case 10105: case 10106: case 12321: case 1: {
+        for (auto *b : findChildren<QPushButton *>()) {
+            QString t = b->toolTip().isEmpty() ? b->text() : b->toolTip();
+            if ((id == 10105 && t == "Select All") || (id == 10106 && t == "Deselect All") || (id == 12321 && t == "Apply") || (id == 1 && t == "OK")) { b->click(); return true; }
+        }
+        return false; }
+    case 2: reject(); return true;
+    case 10109: fromCtl(); toCtl(); return cf_opts_save(v.toUtf8().constData(), &o_);   /* Save / Load with the file name given (no file dialog) */
+    case 10108: { fromCtl(); bool r = cf_opts_load(v.toUtf8().constData(), &o_); toCtl(); return r; }
+    }
+    return false;
 }

@@ -416,7 +416,7 @@ int geo_cursor_on_plane(const V3 *p) {
    decomp/mccore_tp_select_depth.c), Analyze's new position (5342), the Stock Setup origin / corner picks (FUN_1801f16f0 /
    FUN_1801f1840 point_proc), the Extrude panel's AutoCursor / direction picks (sld 905 / 485, mask 0x4003). Before, the
    marker was drawn only for the wireframe commands, so these picks showed no snap (ours: the same geo_snap as the click) */
-int cui_point_pick_active(void) { return lk_pick || az_pick || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4 || ex_pick == 5 || ex_pick == 6)); }
+int cui_point_pick_active(void) { return lk_pick || az_pick || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
 static V3 pp_cur; static int pp_on, pp_snapped; static long pp_key_seen;
 /* which pick is armed (a new / re-armed pick must not show the last pick's marker before the next mouse move) */
 static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) + 65536L * lco_pick : 0; }
@@ -425,7 +425,7 @@ void pp_hover(const double world[3]) {
     if (cui_view_drag) return;
     if (!cui_point_pick_active()) { if (pp_on) { pp_on = 0; overlay_dirty = 1; } return; }
     V3 p = { world[0], world[1], world[2] };
-    int four = ex_mode && (ex_pick == 4 || ex_pick == 6), was_snapped = pp_live() && pp_snapped;
+    int four = ex_mode && ex_pick == 4, was_snapped = pp_live() && pp_snapped;
     geo_snap_ptr(cui_ptr_x, cui_ptr_y);
     pp_snapped = geo_snap(&p, four ? &ex_pick_p0 : NULL, four ? 0 : -1, 0);
     geo_snap_ptr_off();
@@ -520,7 +520,7 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
     int fe_i = -1, fe_k = -1; V3 fe_p = { 0, 0, 0 };
     for (int i = 0; i < F.nents; i++) {
         const Ent *en = &F.ents[i]; if (!en->type || en->blanked || !ENT_LV_SHOWN(en)) continue;   /* blanked / a hidden level: not in the display list dl_search reads */
-        if (en->type == E_NOTE) continue;                   /* notes: their AutoCursor points are NOT PORTED (dl_search_fast's drafting cases) */
+        if (ENT_DRAFTING(en->type)) continue;               /* notes / dimensions: their AutoCursor points are NOT PORTED (dl_search_fast's drafting cases) */
         if (en->type == E_MESH) continue;                   /* meshes: their AutoCursor points are NOT PORTED */
         if (en->type == E_SURF) continue;                   /* surfaces: no AutoCursor candidates - dl_search_fast has no class 0x100 case (decomp/mastercam_dlsearch.c) */
         if (en->type == E_SPLINE) continue;                 /* spline curves: their AutoCursor points are NOT PORTED (no candidates, as
@@ -760,7 +760,7 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
            quadrant points here - ours) */
         double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300, z0 = 1e300, z1 = -1e300; int nb = 0;
         for (int i = 0; i < F.nents; i++) {
-            const Ent *en = &F.ents[i]; if (!en->type || en->type == E_SPLINE || en->type == E_NOTE || en->type == E_MESH || (en->type == E_SURF && en->blanked)) continue;   /* splines / notes: EntityMinMax NOT PORTED; a blanked surface (a base) is not displayed */
+            const Ent *en = &F.ents[i]; if (!en->type || en->type == E_SPLINE || ENT_DRAFTING(en->type) || en->type == E_MESH || (en->type == E_SURF && en->blanked)) continue;   /* splines / notes: EntityMinMax NOT PORTED; a blanked surface (a base) is not displayed */
             V3 ex[8]; int nex = 0;
             if (en->type == E_SURF) {                       /* ExamineEntity_XYZ -> FUN_180151060: the 8 corners of the stored box (ent +0x90 / +0xa8) */
                 const Surf *sf = &F.surfs[en->srf]; if (sf->off || sf->n < 0xc0) continue;

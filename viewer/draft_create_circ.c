@@ -405,3 +405,24 @@ DcResult dc_calc_circular(uint8_t E[0x810], const DcCircInput *in, const DcSetti
     { double th, tw; if (!get_ext(F, (const char *)E + 0x650, E + 0x5d8, &th, &tw)) { R.text_w = tw; R.text_h = th; } }
     return R;
 }
+
+/* DfResetEnt's circular regeneration FUN_180246a90 (decomp/dimassoc/reset_dim.c): the quadrant style (+0x100 = 0): DfHvpAngle = the angle
+   of the leader line (+0x4c8 -> +0x560) through df_calc_orient_ang, the arc (DfGetCircularArc, core_draft_rec.c 228-252 - the record's own
+   arc when not associative: centre world_to_view(+0x70) at depth +0x320, radius +0x118, start +0x120, sweep +0x128; an associative arc
+   entity NOT PORTED here: the transform turns the associations off first), determine_cl at the leader starts' midpoint with the
+   diameter flag +0x101 (not 0 -> message 0x6a7c, refused), +0x108 = DfHvpAngle, +0x110 = the code; then FUN_18023d590 */
+int dc_reset_circ(uint8_t *E, const DcFonts *F, const double vm[9]) {
+    if (E[0x100] == 0) {
+        double l0[3] = { D(E, 0x4c8), D(E, 0x4d0), D(E, 0x4d8) }, l1[3] = { D(E, 0x560), D(E, 0x568), D(E, 0x570) };
+        double mid[3] = { (l1[0] + l0[0]) * 0.5, (l1[1] + l0[1]) * 0.5, (l1[2] + l0[2]) * 0.5 };
+        int o; double hvp = dc_calc_orient_ang(ang_rads(l0[0], l0[1], l1[0], l1[1]) * DEG, &o);
+        DcCircInput in; memset(&in, 0, sizeof in);
+        P3 c; w2v(vm, (const double *)(const void *)(E + 0x70), &c);
+        in.centre[0] = c.x; in.centre[1] = c.y; in.centre[2] = D(E, 0x320);
+        in.r = D(E, 0x118); in.start = D(E, 0x120); in.sweep = D(E, 0x128); in.arc_view = I16(E, 0x328);
+        int quad = 0;
+        if (dc_determine_cl(&in, mid, hvp, E[0x101], &quad) != 0) return 0;
+        PD(E, 0x108, hvp); E[0x110] = (uint8_t)quad;
+    }
+    return dc_reset_offsets(E, F, vm) == 1;
+}

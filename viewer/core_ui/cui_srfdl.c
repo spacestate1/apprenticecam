@@ -82,13 +82,55 @@ static void repaint_sync(void) {
         if (any) { rebuild_unbuilt(); dl_level = lv; }
     }
 }
-static void hook_upload(void) { store_sync(1); }
+/* ---- the curves' nodes (CS-11, 2026-11-30): store_ent_dl -> FUN_180138b70 -> store_curve_pl (FUN_180137ec0) for an arc / spline /
+   NURBS curve when it is stored, and FUN_18032d870 at a file open (before fit) - at the view of that moment (+0x80 = get_y_scr_scl then).
+   FUN_180130520 (the refine / render-mode clears) only clears type 8 (surface) nodes (decomp/chain_srfedge_dl3.c: node +4 == 8), so a
+   curve's node keeps its build view; the pick compensates by its density rule (mcsrfdl.c cdl_pick). Here: built in the upload hook (a
+   load before its fit, a new / changed entity) at the view then. */
+typedef struct { SdlNode nd; int tried, fail, made; uint64_t h; SdlView v; } CNode;   /* v: the view at the store; made: the points built (ours:
+                                                                                          lazily, at the first pick - the same points) */
+static CNode *cnodes; static int ncnodes, cpart_gen = -1;
+static int cnode_ok(int i) { return i >= 0 && i < F.nents && (F.ents[i].type == E_ARC || F.ents[i].type == E_SPLINE) && !F.ents[i].gen; }
+static uint64_t chash(const Ent *e) {
+    uint64_t h = fnv((const uint8_t *)&e->type, sizeof e->type);
+    const double v[] = { e->a.x, e->a.y, e->a.z, e->b.x, e->b.y, e->b.z, e->c.x, e->c.y, e->c.z, e->r, e->a0, e->sw };
+    h ^= fnv((const uint8_t *)v, sizeof v); h *= 1099511628211ull;
+    h ^= fnv((const uint8_t *)e->vm, sizeof e->vm); h *= 1099511628211ull; h ^= (uint64_t)(e->vw + 7) * 2654435761u;
+    if (e->type == E_SPLINE && e->crv >= 0 && e->crv < F.ncrvs) { h ^= fnv(F.crvs[e->crv].rec, F.crvs[e->crv].n); h *= 1099511628211ull; }
+    return h;
+}
+static void cstore_sync(int chk) {
+    if (cpart_gen != scene_part_gen) { for (int i = 0; i < ncnodes; i++) sdl_free(&cnodes[i].nd); free(cnodes); cnodes = NULL; ncnodes = 0; cpart_gen = scene_part_gen; }
+    if (ncnodes < F.nents) { cnodes = realloc(cnodes, sizeof *cnodes * (size_t)F.nents); memset(cnodes + ncnodes, 0, sizeof *cnodes * (size_t)(F.nents - ncnodes)); ncnodes = F.nents; }
+    for (int i = 0; i < F.nents; i++) {
+        CNode *q = &cnodes[i];
+        if (!cnode_ok(i)) { if (q->tried) { sdl_free(&q->nd); memset(q, 0, sizeof *q); } continue; }
+        uint64_t h = (!q->tried || chk) ? chash(&F.ents[i]) : q->h;
+        if (!q->tried || h != q->h) { q->tried = 1; q->h = h; q->made = 0; q->fail = 0; view_now(&q->v); }
+    }
+}
+static void cnode_make(CNode *q, int i) {
+    if (q->made) return;
+    const char *why = NULL; q->made = 1; q->fail = cdl_build(&F, &F.ents[i], &q->v, &q->nd, &why) < 0;
+}
+/* cam2d.c ent_pick_t's view pick of an arc / spline / NURBS (select_ent_univ: FUN_18013ca40 on the built node): 1 = t found */
+static int curve_pick_t(int i, const double vm[6], const double pk[2], double *t) {
+    if (!loaded) return 0;
+    cstore_sync(0);
+    if (i < 0 || i >= ncnodes || !cnode_ok(i) || !cnodes[i].tried) return 0;
+    cnode_make(&cnodes[i], i);
+    if (cnodes[i].fail || !cnodes[i].nd.built) return 0;
+    double W = view_h > 0 ? vht * view_w / view_h : vht, clip[4] = { vcx - W * 0.5, vcx + W * 0.5, vcy - vht * 0.5, vcy + vht * 0.5 }, d = 0;
+    double ys = view_h > 0 && vht > 0 ? view_h / vht : 1.0;   /* get_y_scr_scl now */
+    return cdl_pick(&cnodes[i].nd, &F, &F.ents[i], ys, vm, clip, pk, 1e38, &d, t);
+}
+static void hook_upload(void) { store_sync(1); cstore_sync(1); }
 static void hook_draw(void) { if (loaded) repaint_sync(); }
 static int hook_pts(int i, const void **rec) {   /* surface i's built node (FUN_18031f620 draws it when +0x10 is set) */
     if (i < 0 || i >= nnodes || !node_ok(i) || !nodes[i].tried || nodes[i].fail || !nodes[i].nd.built) return 0;
     *rec = nodes[i].nd.r; return nodes[i].nd.n;
 }
-__attribute__((constructor)) static void srfdl_hooks(void) { scene_upload_hook = hook_upload; scene_draw_hook = hook_draw; scene_srfdl_pts = hook_pts; }
+__attribute__((constructor)) static void srfdl_hooks(void) { scene_upload_hook = hook_upload; scene_draw_hook = hook_draw; scene_srfdl_pts = hook_pts; cam_chain_curve_t = curve_pick_t; }
 
 /* the shading-off pick of surface F.surfs[i] at the cursor (view x / y): 1 = the node is built and a segment is nearer than best (*d,
    uv); 0 = built, nothing nearer; -1 = no built node (select_ent_univ then takes dist_to_surf); -2 = this program cannot evaluate the

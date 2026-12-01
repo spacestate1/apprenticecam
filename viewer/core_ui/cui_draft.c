@@ -110,10 +110,12 @@ static void w2v(const double w[3], double v[3]) { for (int i = 0; i < 3; i++) v[
 void dr_scene(void) {
     if (dr_live >= F.ndnew) dr_live = -1;               /* another document */
     int n = 0;
-    for (int i = 0; i < F.ndnew; i++) n += F.dnew[i].on;
+    for (int i = 0; i < F.ndnew; i++) n += dim_dnew_drawn(i);   /* on, its entity shown (cui_dim.c: blanked / hidden level not drawn) */
+    int na = dim_attr_extra(NULL, 0);                    /* part records with attributes changed here (cui_dim.c) */
     int drag = geo_cmd && dr_cmd(geo_cmd) && !dn_cmd(geo_cmd) && dr_placing && dr_drag_ok;
-    uint8_t *b = n + drag ? malloc((size_t)(n + drag) * 0x810) : NULL; int k = 0;
-    for (int i = 0; i < F.ndnew; i++) if (F.dnew[i].on) { memcpy(b + (size_t)k * 0x810, F.dnew[i].E, 0x810); if (i == dr_live) b[(size_t)k * 0x810 + 6] = (uint8_t)cfg_live_color; k++; }
+    uint8_t *b = n + na + drag ? malloc((size_t)(n + na + drag) * 0x810) : NULL; int k = 0;
+    k += dim_attr_extra(b, na);
+    for (int i = 0; i < F.ndnew; i++) if (dim_dnew_drawn(i)) { memcpy(b + (size_t)k * 0x810, F.dnew[i].E, 0x810); if (i == dr_live) b[(size_t)k * 0x810 + 6] = (uint8_t)cfg_live_color; k++; }
     if (drag) memcpy(b + (size_t)k++ * 0x810, dr_drag, 0x810);
     scene_draft_session(b, k, 0x810);
     free(b); overlay_dirty = 1;
@@ -148,7 +150,7 @@ void dr_commit_live(void) {
 }
 
 int dr_begin(int c) {
-    mcam_std_view(dr_view_no(), dr_view);
+    mcam_view_any(dr_view_no(), dr_view);
     if (!dr_fonts_get()) {                              /* the text extents need the stroke fonts (calc_linear_dimension -> get_ext) */
         cui_message("Drafting", "The drafting commands need Mastercam's stroke fonts (font0.fnt ..) from the user's install: run tools/setup_from_install.py or set \"fonts\" in paths.conf.");
         return 0;
@@ -247,12 +249,13 @@ void dr_store(void) {
     if (!dr_drag_ok) return;
     F.dnew = realloc(F.dnew, sizeof *F.dnew * (size_t)(F.ndnew + 1));
     struct DraftNew *d = &F.dnew[F.ndnew];
-    memcpy(d->E, dr_drag, 0x810); d->ent[0] = dr_Pent[0]; d->ent[1] = dr_Pent[1]; d->on = 1;
+    memcpy(d->E, dr_drag, 0x810); d->ent[0] = dr_Pent[0]; d->ent[1] = dr_Pent[1]; d->on = 1; d->eid = -1;
     /* df_save_drag_ent (core_create.c:548): not associative (FUN_1802efd70) -> DfTurnOffApAssoc + DfRemoveMTID: NOT DECODED -
        the aPoints are written as made (create.md 6) */
     URec r; memset(&r, 0, sizeof r); r.kind = U_DRAFT; r.idx = F.ndnew; undo_push(r);
     dr_live = F.ndnew; dr_live_in = dr_in;
     F.ndnew++; doc_dirty = 1;
+    mcam_new_dim_ent(&F, F.ndnew - 1);                  /* store_ent: the new dimension is an entity (E_DIM, cui_dim.c) */
 }
 
 /* ------------------------------------------------------------------------------------------------ picks */
@@ -416,20 +419,42 @@ void dr_panel_sync(void) {
 }
 
 /* ------------------------------------------------------------------------------------------------ undo, project file */
+static uint64_t rd64_(const uint8_t *b) { uint64_t v; memcpy(&v, b, 8); return v; }
 void dr_undo(int idx, int undo) {                       /* U_DRAFT: the dimension store_ent made (one UndoTrans) */
     if (idx < 0 || idx >= F.ndnew) return;
     F.dnew[idx].on = !undo;
+    { int e = F.dnew[idx].eid; if (e >= 0 && e < F.nents) { if (undo && e < ent_sel_n && ent_sel[e]) { ent_sel[e] = 0; nselected--; } F.ents[e].type = undo ? 0 : E_DIM; } }   /* its entity
+                                                         (E_DIM) goes / comes back with it */
     if (undo && idx == dr_live) dr_live = -1;
     dr_scene();
 }
-/* ours: the project file keeps the session's drafting entities - DIM ENT0 ENT1 HEX(record) */
-void dr_write(FILE *f) {
-    for (int i = 0; loaded && i < F.ndnew; i++) {
-        if (!F.dnew[i].on) continue;
-        fprintf(f, "DIM %d %d ", F.dnew[i].ent[0], F.dnew[i].ent[1]);
-        for (int k = 0; k < 0x810; k++) fprintf(f, "%02x", F.dnew[i].E[k]);
-        fputc('\n', f);
+/* ours: the project file keeps the session's drafting entities - DIM ENT0 ENT1 HEX(record). A dimension made here (an entity, E_DIM)
+   is written in entity order among the GEO lines (cui_doc.c doc_write -> dr_write_ent), so its entity gets its index back when the
+   project is read; a part record's replacement after them (dr_write). An ordinate's base (ENT1 = -2 - the base's F.dnew index) is
+   renumbered to the base's place among the DIM lines written (-1: the base is not written - DfTurnOffOrdAssoc's orphan) */
+static int dr_written(int i) { return i >= 0 && i < F.ndnew && F.dnew[i].on && (F.dnew[i].eid >= 0 || rd64_(F.dnew[i].E + 0x20)); }
+static int dr_write_rank(int k) {                           /* the F.dnew index the DIM line of record K gets when the project is read */
+    if (!dr_written(k)) return -1;
+    int fresh = F.dnew[k].eid >= 0, r = 0;
+    for (int i = 0; i < F.ndnew; i++) {
+        if (!dr_written(i)) continue;
+        int fi = F.dnew[i].eid >= 0;
+        if (fresh ? (fi && F.dnew[i].eid < F.dnew[k].eid) : (fi || i < k)) r++;
     }
+    return r;
+}
+static void dr_line(FILE *f, int i) {
+    int e1 = F.dnew[i].ent[1]; if (e1 <= -2) { int b = dr_write_rank(-2 - e1); e1 = b >= 0 ? -2 - b : -1; }
+    fprintf(f, "DIM %d %d ", F.dnew[i].ent[0], e1);
+    for (int k = 0; k < 0x810; k++) fprintf(f, "%02x", F.dnew[i].E[k]);
+    fputc('\n', f);
+}
+void dr_write_ent(FILE *f, int e) {                         /* the dimension entity E made here (doc_write's entity loop) */
+    const Ent *en = &F.ents[e]; int k = -2 - en->dm;
+    if (en->type == E_DIM && k >= 0 && k < F.ndnew && F.dnew[k].eid == e && dr_written(k)) dr_line(f, k);
+}
+void dr_write(FILE *f) {                                    /* the part records' replacements */
+    for (int i = 0; loaded && i < F.ndnew; i++) if (dr_written(i) && F.dnew[i].eid < 0) dr_line(f, i);
 }
 int dr_read_line(const char *ln) {
     if (strncmp(ln, "DIM ", 4)) return 0;
@@ -441,7 +466,9 @@ int dr_read_line(const char *ln) {
     F.dnew = realloc(F.dnew, sizeof *F.dnew * (size_t)(F.ndnew + 1));
     struct DraftNew *d = &F.dnew[F.ndnew++];
     for (int k = 0; k < 0x810; k++) { unsigned v = 0; sscanf(h + 2 * k, "%2x", &v); d->E[k] = (uint8_t)v; }
-    d->ent[0] = e0 < F.nents ? e0 : -1; d->ent[1] = e1 < F.nents ? e1 : -1; d->on = 1;
+    d->ent[0] = e0 < F.nents ? e0 : -1; d->ent[1] = e1 < F.nents ? e1 : -1; d->on = 1; d->eid = -1;
+    if (!rd64_(d->E + 0x20)) mcam_new_dim_ent(&F, F.ndnew - 1);   /* a dimension made here: its entity (E_DIM); a replacement (+0x20 = the part
+                                                         record's eptr) belongs to the part's */
     return 1;
 }
 
@@ -544,6 +571,22 @@ int dr_script(const char *st, const char *arg) {
     if (dn_script(st, arg)) return 1;                   /* cui_draft_note.c: note* steps */
     if (!strcmp(st, "dimdrag") && arg) { double x = 0, y = 0; sscanf(arg, "%lf,%lf", &x, &y); double w[3] = { x, y, 0 }; if (!dr_move(w, 0)) printf("    (no placement)\n"); return 1; }
     if (!strcmp(st, "dimdump")) { dr_dump(); return 1; }
+    if (!strcmp(st, "diments")) { dim_ent_dump(); return 1; }
+    if (!strcmp(st, "dimbox") && arg) { dim_box_dump(atoi(arg)); return 1; }
+    if (!strcmp(st, "selwinw") && arg) {                 /* tests: the general selection's window between two world points (x0,y0,x1,y1 at z 0), in the view's
+                                                            own coordinates as the drag gives them (sel_window_done) */
+        double a, b, c, d; if (sscanf(arg, "%lf,%lf,%lf,%lf", &a, &b, &c, &d) == 4) {
+            if (cui_hooks.view_port) cui_hooks.view_port();
+            float x0, y0, x1, y1;
+            if (scene_to_screen(vp_w, vp_h, a, b, 0, &x0, &y0) && scene_to_screen(vp_w, vp_h, c, d, 0, &x1, &y1) && sel_window_idle()) sel_window_done(x0 + vp_x, y0 + vp_y, x1 + vp_x, y1 + vp_y); }
+        return 1; }   /* the text boxes of a dimension entity (cui_dim.c) */   /* the dimension entities (E_DIM, cui_dim.c) */
+    if (!strcmp(st, "dfwarn") && arg) {                  /* dialog 448's scripted answer: dfwarn:ENT,DRW (radio indices) / dfwarn:cancel; dfwarn:setting=N
+                                                            sets DfDeleteDrwSetting itself */
+        if (!strcmp(arg, "cancel")) cui_script_dfwarn_ok = 0;
+        else if (!strncmp(arg, "setting=", 8)) df_delete_drw_setting = atoi(arg + 8);
+        else { cui_script_dfwarn_ok = 1; sscanf(arg, "%d,%d", &cui_script_dfwarn_ent, &cui_script_dfwarn_drw); }
+        return 1;
+    }
     if (!strcmp(st, "dimfile")) { if (loaded && F.path[0]) dump_file(F.path); else printf("    (no part file)\n"); return 1; }
     if (!strcmp(st, "dimglobals") && arg) { DraftDoc *dd = loaded && F.path[0] ? draft_load(F.path) : NULL; const uint8_t *E = file_lin(dd, atoi(arg), NULL);
         if (E) { dr_globals_load(); dr_globals_from(E); } else printf("    (no linear dimension %s)\n", arg); draft_free(dd); return 1; }
@@ -553,7 +596,7 @@ int dr_script(const char *st, const char *arg) {
         DraftDoc *dd = loaded && F.path[0] ? draft_load(F.path) : NULL; const uint8_t *Es = file_lin(dd, atoi(arg), NULL);
         if (!Es || !dr_placing) printf("    (dimredo: %s)\n", Es ? "no placement" : "no such dimension");
         else {
-            double vm[9]; mcam_std_view(I16_(Es, 0x328) ? I16_(Es, 0x328) : 1, vm);
+            double vm[9]; mcam_view_any(I16_(Es, 0x328) ? I16_(Es, 0x328) : 1, vm);
             double a = dc_linear_angle(Es + 0x70, Es + 0x108, vm, Es[0x68], D8(Es, 0x1a0)) * 0.01745329251994329, o[2] = { D8(Es, 0x360), D8(Es, 0x368) }, ro[2];
             if (fabs(a) >= 5e-5 * 0.01745329251994329) { ro[0] = o[0] * cos(a) - o[1] * sin(a); ro[1] = o[1] * cos(a) + o[0] * sin(a); } else { ro[0] = o[0]; ro[1] = o[1]; }
             const uint8_t *ap = Es[0x1a8] != 1 ? Es + 0x108 : Es + 0x70; double w[3], av[3], cv[3], cw[3]; memcpy(w, ap + 8, 24);

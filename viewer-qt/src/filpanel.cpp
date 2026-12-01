@@ -1,4 +1,5 @@
 #include "filpanel.h"
+#include "evalbox.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
@@ -105,15 +106,15 @@ FilletPanel::FilletPanel(QWidget *parent) : QWidget(parent) {
       for (int i = 0; i < 4; i++) { vrBtn_[vb[i]] = new QPushButton(vn[i]); h->addWidget(vrBtn_[vb[i]]); int w = vb[i]; connect(vrBtn_[w], &QPushButton::clicked, this, [this, w] { vr_btn(w); edited(); }); } }
     bv->addWidget(vertGroup_);
     auto *rg = radGroup_ = new QGroupBox("Radius"); auto *rl = new QGridLayout(rg);
-    radLab_ = new QLabel("Radius"); radius_ = new QLineEdit; rl->addWidget(radLab_, 0, 0); rl->addWidget(radius_, 0, 1);
-    d2Lab_ = new QLabel("Distance 2:"); d2_ = new QLineEdit; rl->addWidget(d2Lab_, 1, 0); rl->addWidget(d2_, 1, 1);          /* Chamfer: Distance 2 / Angle (formats/solid_chamfer.md) */
+    radLab_ = new QLabel("Radius"); radius_ = new QLineEdit; evalBoxFocus(radius_); rl->addWidget(radLab_, 0, 0); rl->addWidget(radius_, 0, 1);
+    d2Lab_ = new QLabel("Distance 2:"); d2_ = new QLineEdit; evalBoxFocus(d2_); rl->addWidget(d2Lab_, 1, 0); rl->addWidget(d2_, 1, 1);          /* Chamfer: Distance 2 / Angle (formats/solid_chamfer.md) */
     switch_ = new QPushButton("Switch All Reference Faces"); rl->addWidget(switch_, 2, 0, 1, 2);
     /* Variable: the "Radius" expander's Set _all / _Cycle / Single Vertex Radius (SetAllCommand 0x32a, CycleCommand 0x324, RadiusCommand 0x328) */
     { static const char *rn[3] = { "Set all", "Cycle", "Single Vertex Radius" }; static const int rb[3] = { 4, 5, 6 };
       for (int i = 0; i < 3; i++) { vrBtn_[rb[i]] = new QPushButton(rn[i]); rl->addWidget(vrBtn_[rb[i]], 3 + i, 0, 1, 2); int w = rb[i]; connect(vrBtn_[w], &QPushButton::clicked, this, [this, w] { vr_btn(w); edited(); }); } }
     /* Face to Face: "Width" expander (Wid_th, R_atio; IsContentEnabled = Width type) and "Hold Line" (Edges list, Contain: Single side / Double sided, both enabled for Hold line only;
        Propagate along tangencies, Continuous curvature, Help point) */
-    widthGroup_ = new QGroupBox("Width"); { auto *g = new QGridLayout(widthGroup_); widthLab_ = new QLabel("Width:"); width_ = new QLineEdit; ratioLab_ = new QLabel("Ratio:"); ratio_ = new QLineEdit;
+    widthGroup_ = new QGroupBox("Width"); { auto *g = new QGridLayout(widthGroup_); widthLab_ = new QLabel("Width:"); width_ = new QLineEdit; evalBoxFocus(width_); ratioLab_ = new QLabel("Ratio:"); ratio_ = new QLineEdit; evalBoxFocus(ratio_);
       g->addWidget(widthLab_, 0, 0); g->addWidget(width_, 0, 1); g->addWidget(ratioLab_, 1, 0); g->addWidget(ratio_, 1, 1); }
     connect(width_, &QLineEdit::textEdited, this, [this](const QString &t) { bool ok; double v = t.toDouble(&ok); fx_width = ok ? v : 0; edited(); });
     connect(ratio_, &QLineEdit::textEdited, this, [this](const QString &t) { bool ok; double v = t.toDouble(&ok); fx_ratio = ok ? v : 0; edited(); });

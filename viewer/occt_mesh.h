@@ -17,6 +17,10 @@ extern "C" {
    (model units), angular deflection 0.5 rad. Returns the triangle count (>= 0) or -1 with err filled. *tri malloc'd. */
 int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double deflection, double **tri, char *err, size_t errn);
 int occt_mesh_available(void);
+/* N13-6: the same for the XT FACE nodes given (node indices, xt_faces()) only - a solid's picked faces */
+int occt_xt_centres(const uint8_t *xb, size_t n, double scale, int kind, double **c, char *err, size_t errn);   /* SS-5: faces / edges' box centres, node order */
+int occt_xt_face_props(const uint8_t *xb, size_t n, double scale, const int *nodes, int nnodes, double **props, char *err, size_t errn);   /* SS-5 */
+int occt_mesh_xt_faces(const uint8_t *xb, size_t n, double scale, double deflection, const int *nodes, int nnodes, double **tri, char *err, size_t errn);
 /* a surface entity's record (SURF_ID, class 0x100; kinds 0 NURBS and 10 trimmed on a NURBS base: base / base_n = the base
    surface's record, the one whose eptr is ent +0x100) -> triangles in model units, as occt_mesh_xt; with seg / nseg (may be
    NULL) also its boundary edges as segments (6 doubles each, malloc'd) */

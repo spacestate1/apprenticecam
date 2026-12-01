@@ -11,7 +11,7 @@
 class SARibbonCategory; class SARibbonContextCategory; class QAction; class QLabel; class QToolButton; class QStackedWidget;
 class ViewApi; class Backstage; class OpDialog; class ToolListDialog; class PlanesDialog; class ToolManagerDialog; class ToolFilterDialog; class ReportWindow; class RenumberDialog;
 class ToolWizardDialog; class CoolantDialog; class GeoPanel; class BackplotDialog; class BpVcrBar; class BpOptionsDialog; class BpStopsDialog; class SimulatorWindow;
-class AnalyzeDialog; class ColorPicker; class LevelPicker; class EcpDialog; class GridDialog; class DirtyOpsDialog; class StockSetupDialog; class NestDialog; class AboutWindow; class KeysWindow; class QTimer; class ExtrudePanel; class ChainDialog; class DrillDialog; class ChainOptsDialog; class RefFaceDialog;
+class AnalyzeDialog; class ColorPicker; class LevelPicker; class EcpDialog; class GridDialog; class DirtyOpsDialog; class StockSetupDialog; class NestDialog; class AboutWindow; class KeysWindow; class QTimer; class ExtrudePanel; class ChainDialog; class DrillDialog; class ChainOptsDialog; class ChainFeatDialog; class RefFaceDialog;
 namespace ads { class CDockManager; class CDockWidget; class CDockAreaWidget; }
 
 class MainWindow : public SARibbonMainWindow {
@@ -125,6 +125,7 @@ public:
     bool msgShown(const char **t, const char **x) const { *t = msgT_.constData(); *x = msgX_.constData(); return msgShown_; }
     ChainDialog *chainDialog() { return chainDlg_; }
     ChainOptsDialog *chainOptsDialog() { return optsDlg_; }
+    ChainFeatDialog *chainFeatDialog() { return featDlg_; }
     GeoPanel *geoPanel() { return geo_; }
     // state for tests / scripts
     ViewApi *view() { return view_; }
@@ -191,7 +192,7 @@ private:
     bool opSuspended_ = false;                          /* hidden for a Linking "..." pick (AfxSuspendWindow) */
     ToolManagerDialog *tmDlg_ = nullptr; ToolFilterDialog *tfDlg_ = nullptr; ReportWindow *tlrWin_ = nullptr; RenumberDialog *rnDlg_ = nullptr;
     ToolWizardDialog *twDlg_ = nullptr; CoolantDialog *coolDlg_ = nullptr; int tlrShown_ = 0;
-    ChainDialog *chainDlg_ = nullptr; DrillDialog *drillDlg_ = nullptr; RefFaceDialog *refDlg_ = nullptr; ChainOptsDialog *optsDlg_ = nullptr; int chainLastN_ = -1;
+    ChainDialog *chainDlg_ = nullptr; DrillDialog *drillDlg_ = nullptr; RefFaceDialog *refDlg_ = nullptr; ChainOptsDialog *optsDlg_ = nullptr; ChainFeatDialog *featDlg_ = nullptr; int chainLastN_ = -1;
     QList<QPair<QAction *, QString>> galActs_;
     QStringList galKeys_;                              // tests: each gallery action's "Tab@Context|Gallery|Item[#n]" (invokeGalleryItem)
     QList<QPair<QString, class SARibbonGallery *>> gals_;   // tab (context/name) -> its galleries

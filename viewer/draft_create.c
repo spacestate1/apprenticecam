@@ -575,6 +575,70 @@ void offsets(const Ctx *X, uint8_t *E, const P3 *P, double ang) {
     PD(E, 0x360, pl[0] < P->x ? -dx : dx); PD(E, 0x368, pl[1] < P->y ? -dy : dy); PD(E, 0x370, D(E, 0x320));
 }
 
+/* FUN_180251290 (core_calcdim.c 5640-5700): the two leader starts (+0x4c8 / +0x560) apart and P1 / P2 (+0x78 / +0x110 in the view)
+   apart, else 0; the orientation +0x68 / angle +0x1a0 re-derived from the dimension line (find_orient_angle, df_angle_hv,
+   df_calc_orient_ang) - the end of calc_linear_dimension and DfResetEnt's linear regeneration FUN_180246d70 */
+int dc_f251290(uint8_t *E, const double vm[9]) {
+    double l1x = D(E, 0x4c8), l1y = D(E, 0x4d0), l1z = D(E, 0x4d8), l2x = D(E, 0x560), l2y = D(E, 0x568), l2z = D(E, 0x570);
+    if (sqrt((l2y - l1y) * (l2y - l1y) + (l2x - l1x) * (l2x - l1x) + (l2z - l1z) * (l2z - l1z)) < TOL) return 0;
+    P3 q1, q2; w2v(vm, (const double *)(const void *)(E + 0x78), &q1); w2v(vm, (const double *)(const void *)(E + 0x110), &q2);
+    if (sqrt((q2.y - q1.y) * (q2.y - q1.y) + (q2.x - q1.x) * (q2.x - q1.x) + 0.0) < TOL) return 0;
+    double a1 = ang_rads(l1x, l1y, l2x, l2y), a2 = ang_rads(q1.x, q1.y, q2.x, q2.y), d = a1 <= a2 ? a2 - a1 : a1 - a2;
+    if (3.141592653589793 < d) d -= TWOPI;                     /* FUN_180241810 */
+    d = fabs(d) * DEG;                                         /* df_angle_between_lines */
+    if (fabs(d - 180.0) < ANGTOL || fabs(d) < ANGTOL) { E[0x68] = 2; PD(E, 0x1a0, 0); }
+    else {
+        double la = ang_rads(l1x, l1y, l2x, l2y) * DEG; int hv;   /* find_orient_angle -> df_angle_of_line, df_angle_hv */
+        if (abs_same(la, 270.0, 1)) hv = 1; else if (abs_same(la, 180.0, 1)) hv = 0; else if (abs_same(la, 90.0, 1)) hv = 1; else if (abs_same(la, 0.0, 1)) hv = 0; else hv = -1;
+        if (hv < 0) {                                          /* df_calc_orient_ang (core_createport.c 510) */
+            double v = la;
+            while (v <= -360.0) v += 360.0;
+            while (360.0 <= v) v -= 360.0;
+            if (180.0 <= v) v -= 180.0;
+            if (90.0 < v) v -= 180.0;
+            if (abs_same(v, 90.0, 1)) v = 0.0;
+            else if (fabs(v) >= ANGTOL) {                      /* DfCheckAngle (core_create2.c 3) */
+                double o = v;
+                if (abs_same(o, 360.0, 1)) o = v < 0 ? -360.0 : 360.0;
+                if (abs_same(o, 270.0, 1)) o = v < 0 ? -270.0 : 270.0;
+                if (abs_same(o, 180.0, 1)) o = v < 0 ? -180.0 : 180.0;
+                if (abs_same(o, 90.0, 1)) o = v < 0 ? -90.0 : 90.0;
+                v = fabs(o) >= ANGTOL ? o : 0.0;
+            } else v = 0.0;
+            PD(E, 0x1a0, v); E[0x68] = 0;
+        } else { E[0x68] = (uint8_t)hv; PD(E, 0x1a0, 0); }
+    }
+    return 1;
+}
+/* FUN_18023d590 (core_calcdim.c 3618-3820) on record E, types 0 - 4: the placement (FUN_18023dad0 -> +0x310), then the text offsets
+   (FUN_18023e0b0 -> +0x360 / +0x368 / +0x370) from the type's definition point - linear: P1 / P2 (+0x78 / +0x110) with the angle +0x1a0,
+   the nearer one by the orientation's measure (|x| / |y| / hypot) as the anchor +0x1a8; angular: the vertex +0x2c8 at angle 0; circular:
+   the centre +0x70 with the angle +0x108; ordinate / point: the aPoint +0x70 at angle 0. 1 ok, 0 = the placement failed (get_ext),
+   -1 = types 5 / 6 (draft_create_tan.c) */
+int dc_reset_offsets(uint8_t *E, const DcFonts *F, const double vm[9]) {
+    DcInput in; memset(&in, 0, sizeof in); memcpy(in.vm, vm, sizeof in.vm);
+    Ctx X; memset(&X, 0, sizeof X); X.F = F; X.in = &in;
+    int ty = E[0x308]; if (ty > 4) return -1;
+    double pl[3]; if (!placement(&X, E, pl)) return 0;
+    PD(E, 0x310, pl[0]); PD(E, 0x318, pl[1]); PD(E, 0x320, pl[2]);
+    if (ty == 0) {
+        P3 v1, v2; w2v(vm, (const double *)(const void *)(E + 0x78), &v1); w2v(vm, (const double *)(const void *)(E + 0x110), &v2);
+        double ha = D(E, 0x1a0), d1, d2;
+        offsets(&X, E, &v1, ha);
+        d1 = E[0x68] == 0 ? fabs(D(E, 0x360)) : E[0x68] == 1 ? fabs(D(E, 0x368)) : E[0x68] == 2 ? sqrt(D(E, 0x360) * D(E, 0x360) + D(E, 0x368) * D(E, 0x368)) : 0.0;
+        E[0x1a8] = 1;
+        offsets(&X, E, &v2, ha);
+        d2 = E[0x68] == 0 ? fabs(D(E, 0x360)) : E[0x68] == 1 ? fabs(D(E, 0x368)) : E[0x68] == 2 ? sqrt(D(E, 0x360) * D(E, 0x360) + D(E, 0x368) * D(E, 0x368)) : 0.0;
+        E[0x1a8] = 2;
+        if (d1 <= d2) { offsets(&X, E, &v1, ha); E[0x1a8] = 1; }
+    } else if (ty == 1) { P3 P = { D(E, 0x2c8), D(E, 0x2d0), D(E, 0x2d8) }; offsets(&X, E, &P, 0.0); }
+    else { P3 P; w2v(vm, (const double *)(const void *)(E + 0x70), &P); offsets(&X, E, &P, ty == 2 ? D(E, 0x108) : 0.0); }
+    return 1;
+}
+/* DfResetEnt's linear regeneration FUN_180246d70 (decomp/dimassoc/reset_dim.c): FUN_180251290, then FUN_18023d590; 0 = refused
+   (Mastercam: message 0x6a79 / the offsets not set) */
+int dc_reset_linear(uint8_t *E, const DcFonts *F, const double vm[9]) { return dc_f251290(E, vm) && dc_reset_offsets(E, F, vm) == 1; }
+
 DcResult dc_calc_linear(uint8_t E[0x810], const DcInput *in, const DcSettings *S, const DcFonts *F) {
     DcResult R; memset(&R, 0, sizeof R); R.orient = in->orient;
     Ctx X; memset(&X, 0, sizeof X); X.S = S; X.F = F; X.in = in; memcpy(X.fa, S->fa, 0x60);
@@ -679,35 +743,7 @@ DcResult dc_calc_linear(uint8_t E[0x810], const DcInput *in, const DcSettings *S
         if (r < 0) { R.not_ported = 1; R.why = X.why; return R; }
         if (r == 0) { R.why = "get_ext failed (fonts)"; goto done; }
         /* FUN_180251290 (core_calcdim.c 5640): leader starts apart, P1 P2 apart; orientation re-derived from the dimension line */
-        double l1x = D(E, 0x4c8), l1y = D(E, 0x4d0), l1z = D(E, 0x4d8), l2x = D(E, 0x560), l2y = D(E, 0x568), l2z = D(E, 0x570);
-        if (sqrt((l2y - l1y) * (l2y - l1y) + (l2x - l1x) * (l2x - l1x) + (l2z - l1z) * (l2z - l1z)) < TOL) goto done;
-        P3 q1, q2; w2v(in->vm, (const double *)(const void *)(E + 0x78), &q1); w2v(in->vm, (const double *)(const void *)(E + 0x110), &q2);
-        if (sqrt((q2.y - q1.y) * (q2.y - q1.y) + (q2.x - q1.x) * (q2.x - q1.x) + 0.0) < TOL) goto done;
-        double a1 = ang_rads(l1x, l1y, l2x, l2y), a2 = ang_rads(q1.x, q1.y, q2.x, q2.y), d = a1 <= a2 ? a2 - a1 : a1 - a2;
-        if (3.141592653589793 < d) d -= TWOPI;                     /* FUN_180241810 */
-        d = fabs(d) * DEG;                                         /* df_angle_between_lines */
-        if (fabs(d - 180.0) < ANGTOL || fabs(d) < ANGTOL) { E[0x68] = 2; PD(E, 0x1a0, 0); }
-        else {
-            double la = ang_rads(l1x, l1y, l2x, l2y) * DEG; int hv;   /* find_orient_angle -> df_angle_of_line, df_angle_hv */
-            if (abs_same(la, 270.0, 1)) hv = 1; else if (abs_same(la, 180.0, 1)) hv = 0; else if (abs_same(la, 90.0, 1)) hv = 1; else if (abs_same(la, 0.0, 1)) hv = 0; else hv = -1;
-            if (hv < 0) {                                          /* df_calc_orient_ang (core_createport.c 510) */
-                double v = la;
-                while (v <= -360.0) v += 360.0;
-                while (360.0 <= v) v -= 360.0;
-                if (180.0 <= v) v -= 180.0;
-                if (90.0 < v) v -= 180.0;
-                if (abs_same(v, 90.0, 1)) v = 0.0;
-                else if (fabs(v) >= ANGTOL) {                      /* DfCheckAngle (core_create2.c 3) */
-                    double o = v;
-                    if (abs_same(o, 360.0, 1)) o = v < 0 ? -360.0 : 360.0;
-                    if (abs_same(o, 270.0, 1)) o = v < 0 ? -270.0 : 270.0;
-                    if (abs_same(o, 180.0, 1)) o = v < 0 ? -180.0 : 180.0;
-                    if (abs_same(o, 90.0, 1)) o = v < 0 ? -90.0 : 90.0;
-                    v = fabs(o) >= ANGTOL ? o : 0.0;
-                } else v = 0.0;
-                PD(E, 0x1a0, v); E[0x68] = 0;
-            } else { E[0x68] = (uint8_t)hv; PD(E, 0x1a0, 0); }
-        }
+        if (!dc_f251290(E, in->vm)) goto done;
         /* FUN_18023d590 case 0 (core_calcdim.c 3637-3672): placement point, text offsets from the nearer definition point, anchor */
         double pl[3];
         if (!placement(&X, E, pl)) goto done;
@@ -802,6 +838,104 @@ int dc_line_hv(const double p1v[3], const double p2v[3], double hvp) {
 /* ------------------------------------------------------------------------------------------------ shared with draft_ord.c */
 /* the helpers above, for the ORDINATE port (viewer/draft_ord.c: calc_ordinate_dimension calls the same mccore functions) */
 int dc_text_ext(const DcFonts *F, const char *s, const uint8_t fa[0x60], double *h, double *w) { return get_ext(F, s, fa, h, w); }
+
+/* ------------------------------------------------------------------------------------------------ the text box (get_ext's corners) */
+/* get_ext @18031d040 -> FUN_180316750 (decomp/draft/text1.c 238-449), stroke fonts, after the extents above: the box corners (param_9,
+   8 doubles: p0 left-bottom, p1 right-bottom, p2 left-top, p3 right-top, text.md 3.5). Used by the window / polygon selection of a
+   dimension (mastercam.dll FUN_1802098e0, decomp/dimassoc/winsel_dim.c; user decision DM-3b). */
+typedef struct { double s98, sa0, sb0, sb8, sc0, s78, s80, s88, s90; } TbState;   /* the CDrawString fields FUN_18031de00 sets (+0x98..+0xc0, +0x78..+0x90) */
+/* FUN_18031ef90 (text1.c 6503): a cell point (x, y) through the slant (and the character rotation about (128, 104)); out[0] */
+static double tb_ef90(const TbState *T, double x, double y, double slant, double crot, double aspect, unsigned fl) {
+    if (fl & 2) x = 255.0 - x;
+    if (fl & 1) y = 255.0 - y;
+    double u = slant < 0.0 ? 255.0 : 0.0;
+    double o0 = u + x;
+    o0 = (T->sa0 * o0 - ((1.0 / aspect) * 255.0 / 208.0) * (y - 47.0) * T->s98) * T->sb0 - u;
+    if (TOL < fabs(crot)) { double a = x - 128.0, b = y - 104.0; o0 = a * T->sc0 - b * T->sb8 + 128.0; }
+    return o0;
+}
+/* FUN_18031de00 (text1.c): the slant / rotation terms and the four corner offsets (the (x, y) arguments 0 / 0, 255 / 0, 0 / 255,
+   255 / 255 read from the disassembly 0x18031deed-0x18031dff0: XMM1 / XMM2 - Ghidra drops them) */
+static void tb_de00(TbState *T, double slant, double crot, double aspect, unsigned fl) {
+    if (fl) { slant = -slant; crot = -crot; }
+    if (1.570796326794896 <= fabs(slant)) slant = 0.0;
+    T->s98 = sin(-slant); T->sa0 = cos(-slant); T->sb0 = 1.0 / T->sa0; T->sc0 = cos(crot); T->sb8 = sin(crot);
+    double m = (fl & 2) ? 1.0 : 0.0;
+    T->s78 = tb_ef90(T, 0, 0, slant, crot, aspect, fl) / 255.0 - m;
+    T->s80 = (tb_ef90(T, 255, 0, slant, crot, aspect, fl) - 255.0) / 255.0 + m;
+    T->s88 = tb_ef90(T, 0, 255, slant, crot, aspect, fl) / 255.0 - m;
+    T->s90 = (tb_ef90(T, 255, 255, slant, crot, aspect, fl) - 255.0) / 255.0 + m;
+}
+static void tb_rot(double s, double c, double cx, double cy, double *x, double *y) {   /* FUN_18031e760: (x, y) rotated about (cx, cy) */
+    double a = *x, b = *y; *x = cx + ((a - cx) * c - (b - cy) * s); *y = cy + ((b - cy) * c + (a - cx) * s);
+}
+static void tb_arc(const double rel[2], double *p, double len) {       /* FUN_18031e2b0: P moved along the circle about REL by LEN */
+    double dx = p[0] - rel[0], dy = p[1] - rel[1], r = sqrt(dx * dx + dy * dy);
+    tb_rot(sin(len / r), cos(len / r), rel[0], rel[1], &p[0], &p[1]);
+}
+/* FUN_18031cb80 (text1.c 2782): the unrotated box from the position, the block height H / width W, the cell */
+static void tb_cb80(const double pos[2], double H, double W, const uint8_t *fa, double *c, double cell, unsigned fl) {
+    double x0 = pos[0], y0 = pos[1]; uint16_t f58 = U16(fa, 0x58);
+    double d9 = 1.0, rel[2] = { D(fa, 0) - x0, D(fa, 8) - y0 }, d11 = 0.0, d10 = cell, d1 = W;
+    unsigned path = f58 >> 13;
+    if (path == 2 || path == 3) {
+        d1 = D(fa, 0x30) * D(fa, 0x28); unsigned hj = f58 >> 8 & 3;
+        d11 = (d1 * D(fa, 0x38) + d1) * -1.0; double s13 = 1.0;
+        if (hj == 0) { s13 = -1.0; d11 = d1; if (fl & 2) { s13 = 1.0; d11 = 0.0; } }
+        d10 = H; d9 = s13;
+        if (hj == 2) { if (!(fl & 2)) { d11 = 0.0; d9 = s13; } else { d11 = d1; d9 = s13 * -1.0; } }
+    }
+    unsigned mir = U16(fa, 0x5a) >> 2 & 1; double s13 = 1.0, add = 0.0;
+    if (mir) { s13 = -1.0; add = H; }
+    unsigned vj = f58 >> 10 & 7; int done = 0;
+    if (vj == 0) y0 += add;
+    else if (vj == 1) { y0 += path == 2 ? (d10 - (cell - cell * 0.24313725490196078)) * s13 : cell * 0.24313725490196078 * s13; y0 += add; }
+    else if (vj == 2) { c[7] = (H - (cell - D(fa, 0x28))) * 0.5 * s13 + y0 + add; done = 1; }
+    else if (vj == 3) { y0 -= cell * 0.1843137254901961 * s13; c[7] = (path == 2 ? d10 * s13 : s13 * cell) + y0 + add; done = 1; }
+    else if (mir == 0) { c[7] = d10 + y0; done = 1; }
+    if (!done) c[7] = y0;
+    double s16 = 1.0;
+    if ((f58 & 0xe000) == 0x4000) { s16 = -1.0; c[7] -= H; }
+    c[5] = c[7]; c[1] = c[3] = c[7] - s16 * H;
+    int nonarc = path != 7 && path != 6;
+    if (fl & 2) d9 = -d9;
+    unsigned hj = f58 >> 8 & 3;
+    if (hj == 0) {
+        double x = x0 + d11; c[4] = c[0] = c[2] = x;
+        if (nonarc) { c[6] = c[2] = d9 * W + x; } else { tb_arc(rel, c + 2, d9 * W); c[6] = c[2]; }
+    } else if (hj == 1) {
+        if (nonarc) { double d = (W - d1) * 0.5, a = (W * 0.5 + x0) - d, b = (x0 - W * 0.5) - d; c[4] = c[0] = a; c[6] = c[2] = b; }
+        else { c[0] = c[2] = x0 + d11; tb_arc(rel, c, W * -0.5 * d9); c[4] = c[0]; tb_arc(rel, c + 2, W * 0.5 * d9); c[6] = c[2]; }
+    } else if (hj == 2) {
+        double x = x0 + d11; c[6] = c[2] = c[0] = x;
+        if (nonarc) { c[4] = c[0] = x - d9 * W; } else { tb_arc(rel, c, -(d9 * W)); c[4] = c[0]; }
+    }
+    if (c[2] < c[0]) { double t = c[2]; c[2] = c[0]; c[0] = t; t = c[6]; c[6] = c[4]; c[4] = t; }
+    if (c[5] < c[1]) { double t = c[5]; c[5] = c[1]; c[1] = t; t = c[7]; c[7] = c[3]; c[3] = t; }
+}
+/* get_ext's box: 0 ok (C = the four corners, x / y in the text's view plane), 1 failed (no fonts / TrueType: FUN_180316d40 NOT PORTED) */
+int dc_text_box(const DcFonts *F, const char *s, const uint8_t fa[0x60], const double pos[2], double C[8]) {
+    double H, W; if (get_ext(F, s, fa, &H, &W)) return 1;
+    unsigned fl = U16(fa, 0x5a) >> 2 & 3, path = U16(fa, 0x58) >> 13;
+    TbState T; tb_de00(&T, D(fa, 0x18), D(fa, 0x20), D(fa, 0x30), fl);
+    int nl = 0; size_t len = strlen(s);
+    for (const char *p = strchr(s, '\n'); p; p = strchr(p + 1, '\n')) nl++;
+    if (!len || s[len - 1] != '\n') nl++;
+    double cell = D(fa, 0x28) / 0.8156862745098039;
+    tb_cb80(pos, H, W, fa, C, cell, fl);
+    if (nl > 1 || path == 3 || path == 2) {
+        double a = T.s78 <= T.s88 ? T.s78 : T.s88; T.s78 = T.s88 = a;   /* (the min of +0x78 / +0x88, the max of +0x80 / +0x90) */
+        double b = T.s80 <= T.s90 ? T.s90 : T.s80; T.s80 = T.s90 = b;
+    }
+    double k = D(fa, 0x30) * D(fa, 0x28);
+    C[0] += T.s78 * k; C[2] += T.s80 * k; C[4] += T.s88 * k; C[6] += T.s90 * k;
+    /* FUN_18031e380 (text1.c 3043) with param_10 = 1, param_11 = 0: the mirror swap (flags bit 0) and the rotation by the text angle
+       (+0x10) about the position */
+    if (fl & 1) { double t = C[5]; C[5] = C[1]; C[1] = t; t = C[7]; C[7] = C[3]; C[3] = t; }
+    double ang = D(fa, 0x10), sn = sin(ang), cs = cos(ang);
+    for (int i = 0; i < 4; i++) tb_rot(sn, cs, pos[0], pos[1], &C[2 * i], &C[2 * i + 1]);
+    return 0;
+}
 int dc_value_text(const DcSettings *S, const DcFonts *F, int kind, int sym, double value, const char *tmpl, char text[0x387],
                   double ws[3], double hs[3], double *W, double *H, int *nstr, const char **why) {
     DcInput in; memset(&in, 0, sizeof in); in.tmpl = tmpl;

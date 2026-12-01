@@ -22,6 +22,7 @@ void ent_off(int i) {                                         /* delete (type 0)
     for (int k = 0; k < en->npoly; k++) { int pi = en->first_poly + k; if (pi < F.npolys) { if (F.polys[pi].count) poly_stash[pi] = F.polys[pi].count; F.polys[pi].count = 0; } }
     if (en->type == E_SURF && en->srf >= 0 && en->srf < F.nsurfs) { F.surfs[en->srf].off = 1; scene_surfs_update(0); }   /* not drawn / picked */
     if (en->type == E_MESH && en->msh >= 0 && en->msh < F.nmeshes) { F.meshes[en->msh].off = 1; scene_meshes_changed(); }
+    if (en->type == E_DIM) dim_ent_off(i);                   /* its record not drawn / picked / written (cui_dim.c) */
     en->type = 0;
 }
 void ent_on(int i, int type) {
@@ -29,6 +30,7 @@ void ent_on(int i, int type) {
     for (int k = 0; k < en->npoly; k++) { int pi = en->first_poly + k; if (pi < F.npolys && poly_stash[pi] > 0) F.polys[pi].count = poly_stash[pi]; }
     if (type == E_SURF && en->srf >= 0 && en->srf < F.nsurfs) { F.surfs[en->srf].off = 0; scene_surfs_update(0); }
     if (type == E_MESH && en->msh >= 0 && en->msh < F.nmeshes) { F.meshes[en->msh].off = 0; scene_meshes_changed(); }
+    if (type == E_DIM) dim_ent_on(i);
     en->type = type;
 }
 void undo_clear(void) {
@@ -80,6 +82,12 @@ void mod_pair(int orig, int moved) {
     F.ents[moved].idn = F.ents[orig].idn;                    /* xform_swap_idn: the moved entity keeps the original's id */
     chains_repoint(orig, moved);
     dirty_ent_users(moved);                                  /* tp_change_eptr(.., 1, 1): op +0x94 = 1, +0xf2 = 1, +0x97 = 0 */
+}
+/* rewrite_ent outside any undo transaction (the Chaining dialog's Dynamic break, cui_chain.c dyn_break): MOVED takes ORIG's id and its
+   users as mod_pair does, nothing recorded for undo */
+void mod_pair_noundo(int orig, int moved) {
+    if (orig < 0 || moved < 0 || orig >= F.nents || moved >= F.nents) return;
+    F.ents[moved].idn = F.ents[orig].idn; chains_repoint(orig, moved); dirty_ent_users(moved);
 }
 /* the edit being collected is dropped: the chains mod_pair moved go back */
 void mod_unpair(void) { for (int q = nmpair - 1; q >= 0; q--) chains_repoint(mpair_m[q], mpair_o[q]); nmpair = 0; }
@@ -136,12 +144,21 @@ void undo_apply(URec *r, int undo) {
         int off = (r->kind == U_ENTS_ADD) == undo;
         for (int i = 0; i < r->n; i++) { if (off) ent_off(r->ents[i]); else ent_on(r->ents[i], r->types[i]); }
         for (int i = 0; i < r->nsl; i++) sld_part_delete(r->sl[i], !undo);   /* the part solids the same Delete took (cui_sel.c) */
+        if (r->dtx > 0) dr_edit_undo(r->dtx - 1, undo);   /* the dimensions the same Delete de-associated (cui_dim.c, FUN_1802f05a0) */
+        if (r->ntx > 0) note_tx_undo(r->ntx - 1, undo);   /* the notes it de-associated (FUN_1802f22f0) */
+        if (r->feat) {                                    /* the solids made here the same Delete took: their delete features (cui_sel.c sld_body_delete_selected),
+                                                             always the last features while this record is on the stack */
+            FeatPack *k = r->feat;
+            for (int i = 0; i < k->n; i++) { if (undo) feat_pop(); else feat_push(&k->f[i]); }
+            solids_rebuild();
+        }
         break; }
     case U_ENTS_MOD:
         for (int i = 0; i < r->n; i++) { if (undo) ent_off(r->ents[i]); else if (r->types[i]) ent_on(r->ents[i], r->types[i]); }   /* type 0: made and deleted inside the edit (the nesting Results Delete) - stays off */
         for (int i = 0; i < r->nd; i++) { if (undo) ent_on(r->dents[i], r->dtypes[i]); else ent_off(r->dents[i]); }
         for (int i = 0; i < r->nb; i++) mcam_ent_blank(&F, r->bents[i], !undo);   /* mod_blank */
         if (r->sx) srf_edits_apply(r->sx, undo);          /* surface records rewritten in the same edit (Untrim's base: cui_srfedit.c) */
+        if (r->dtx > 0) dr_edit_undo(r->dtx - 1, undo);   /* the dimensions a Move re-pointed / regenerated (cui_dim.c dim_follow_move) */
         for (int i = 0; r->pairs && i < r->n; i++) if (r->pairs[i] >= 0) {   /* a Move: the chains follow (validate_toolpath re-marks dirty) */
             int m = r->ents[i], o = r->pairs[i] < r->nd ? r->dents[r->pairs[i]] : r->bents[r->pairs[i] - r->nd];
             if (undo) chains_repoint(m, o); else chains_repoint(o, m);
@@ -151,7 +168,8 @@ void undo_apply(URec *r, int undo) {
     case U_FEAT: feat_undo(r, undo); break;
     case U_SLDDEL: for (int i = 0; i < r->n; i++) sld_part_delete(r->ents[i], !undo); break;   /* part solids deleted (cui_sel.c) */
     case U_DRAFT: dr_undo(r->idx, undo); break;          /* a drafting entity made here (cui_draft.c) */
-    case U_DRAFTEDIT: dr_edit_undo(r->idx, undo); break;   /* drafting rewritten here (cui_draft_pick.c) */
+    case U_DRAFTEDIT: dr_edit_undo(r->idx, undo); break;
+    case U_PEDIT: pe_undo(r->idx, undo); break;          /* a part solid's op edited (cui_pedit.c) */   /* drafting rewritten here (cui_draft_pick.c) */
     case U_SURFEDIT: srf_edits_apply(r->sx, undo); break;  /* surface records rewritten here (cui_surf.c) */
     case U_ATTR: attr_undo_apply(r->ax, undo); break;      /* attributes changed in place (cui_attr.c) */
     case U_OP_ADD: case U_OP_DEL: {
@@ -168,6 +186,7 @@ void undo_apply(URec *r, int undo) {
         camops_attach();
         break; }
     }
+    dims_refresh(0);                                     /* a dimension deleted / restored: the drafting layer drawn again (cui_dim.c) */
     srf_tp_subst_sync();                                 /* tp_substitute_ent's re-pointed op references follow the entities (cui_srfedit.c) */
     sel = -1; msel_owner = -9; sim = -1; doc_dirty = 1; scene_reupload(); overlay_dirty = 1;
     if (cui_hooks.ops_changed) cui_hooks.ops_changed();

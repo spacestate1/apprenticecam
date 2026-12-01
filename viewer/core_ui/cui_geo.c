@@ -352,7 +352,7 @@ static int geo_chain_append;                        /* Flat Boundary's Add (FUN_
 static int geo_xmod, geo_xround2;
 static void geo_chain_begin(void) {
     if (!geo_chain_append) geo_chains_free(); geo_chaining = 1;
-    chain_begin_geo(geo_cmd == G_SPLCURV ? "Select chain" : geo_cmd == G_XROLL ? "Roll: select chains" : geo_cmd == G_OFFSETC ? "Offset: select chain" : geo_cmd == G_SREV ? "Select profile curve(s)" : geo_cmd == G_SDRAFT ? "Select line, arc, or spline" /* chain_it(0x1663) mccadres 5731 */ : geo_cmd == G_SEXTR ? "Select Chain of Lines and Arcs or one closed spline" /* chain_1(0x1d11) mccoreres 7441 */ : geo_cmd == G_SFLAT ? "Select chains to define flat boundary" : geo_cmd == G_SLOFT ? (gp.mode ? "Ruled surface: define contour" : "Lofted surface: define contour") : "Select chain");   /* G_SLOFT: chain_it_sync(ruled_title / loft_title: mccoreres 4868 / 4866 + 4867 + n; chain_sync_msg NOT DECODED: left out) */   /* G_SFLAT: chain_it(0x1cff) 7423 */   /* G_SREV: chain_it(0x1cfa) mccadres 7418 */
+    chain_begin_geo(geo_cmd == G_SPLCURV ? "Select chain" : geo_cmd == G_XROLL ? "Roll: select chains" : geo_cmd == G_OFFSETC ? "Offset: select chain" : geo_cmd == G_SREV ? "Select profile curve(s)" : geo_cmd == G_SDRAFT ? "Select line, arc, or spline" /* chain_it(0x1663) mccadres 5731 */ : geo_cmd == G_SEXTR ? "Select Chain of Lines and Arcs or one closed spline" /* chain_1(0x1d11) mccoreres 7441 */ : geo_cmd == G_SFLAT ? "Select chains to define flat boundary" : geo_cmd == G_SLOFT ? (gp.mode ? "Ruled surface: define contour" : "Lofted surface: define contour") : "Select chain");   /* G_SLOFT: chain_it_sync(ruled_title / loft_title: mccoreres 4868 / 4866 + 4867 + n; chain_sync_msg in the manual sync modes: cui_chain.c sync_prompt) */   /* G_SFLAT: chain_it(0x1cff) 7423 */   /* G_SREV: chain_it(0x1cfa) mccadres 7418 */
 }
 /* Create Letters: Top of Chain switched on the panel: into chain_it, off: out of it (cui_wfmisc.c) */
 void geo_let_chain_changed(void) { if (geo_cmd != G_LETTERS) return; if (wm_let_chain() && !geo_chaining) geo_chain_begin(); else if (!wm_let_chain() && geo_chaining) { chain_dlg_done(); cam_clear_selection(); geo_chaining = 0; geo_chains_free(); } snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; }
@@ -1068,7 +1068,11 @@ static void geo_soft_clear_at(int w) {
         if ((w == SC_NEXT || w == SC_APPLY || w == SC_FAIL) && !g->lk_r) g->v_r = 0;
         SOFT_OFF(g->lk_r); break;
     case G_ATAN: if (mr) SOFT_OFF(g->lk_r); break;
-    case G_RECT: if (w == SC_NEXT || w == SC_APPLY) { SOFT_OFF(g->lk_w); SOFT_OFF(g->lk_h); } break;
+    case G_RECT:                                         /* FUN_1801e34a0 (-> FUN_1801e3c30) runs on code 0 / 1 only with a live rectangle
+                                                           (sketcher_rect.c :783 "if (bVar8 && local_704 == 0)", asm 1801e49fb-1801e4a5f: byte
+                                                           [rsp+0x41] = the live flag): OK-New with nothing live keeps the typed sizes' locks
+                                                           (before 2026-11-29 cleared here as well) */
+        if (w == SC_NEXT || (w == SC_APPLY && geo_live)) { SOFT_OFF(g->lk_w); SOFT_OFF(g->lk_h); } break;
     case G_LPAR: case G_PT_DYN: if (mr && !(g->lk_dist & GEO_LK_HARD)) g->lk_dist = 0; break;   /* Point Dynamic: FUN_18034ae30 (sketcher_point_2.c:850)
                                                            after every point and the code 4 rebuild */
     case G_LPERP: if (w == SC_REBUILD) SOFT_OFF(g->lk_len); break;
@@ -1361,7 +1365,14 @@ void geo_sext_plane_done(int e) {
     geo_reset_picks(); geo_ent[0] = e; geo_nent = 1; cam_msg[0] = 0;
     geo_run(); geo_reset_picks(); overlay_dirty = 1;
 }
-void geo_live_update(void) {                   /* a panel value changed: rebuild the live result from the same picks */
+/* Rectangle: the prompt stays through a panel edit and OK-New (sketcher_rect.c FUN_1801e3ca0: the prompt string local_6b8 is set
+   only by Ordinal_8010 - :257 / :524 / :556 / :619-627 / :646-660 / :746-750 / :771-775 / :841-845 - and shown again at every
+   get_event (:388 Ordinal_1634); the codes 8 / 9 rebuild (:690-707) and code 1's commit (:783-798, FUN_1801e34a0) leave it).
+   Here the live step's undo (geo_live_drop -> cui_undo.c) and the commit cleared cam_msg (before 2026-11-29: an empty prompt) */
+static void geo_rect_prompt(void) { if (geo_cmd == G_RECT) { snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; } }
+static void geo_live_update1(void);
+void geo_live_update(void) { geo_live_update1(); geo_rect_prompt(); }
+static void geo_live_update1(void) {           /* a panel value changed: rebuild the live result from the same picks */
     if (geo_cmd == G_LETTERS && geo_live) return;        /* ours, LET-1: live letters are rebuilt by Apply only (geo_let_apply) */
     if (geo_cmd == G_SEXT) {                           /* code 6 into To plane: get_plane_info again before the build (apps.c l.22430-22462) */
         if (gps[G_SEXT].mode != geo_sext_mode && gps[G_SEXT].mode == 1) srf_ext_plane_forget();
@@ -2047,7 +2058,29 @@ void geo_exec(void) {
     /* ---- shapes */
     case G_RECT: {
         V3 a = p0, c = p1;
-        if (geo_rw > 1e-9 && geo_rh > 1e-9) { if (gp.anchor_ctr) { a.x -= geo_rw / 2; a.y -= geo_rh / 2; } c = (V3){ a.x + geo_rw, a.y + geo_rh, a.z }; }
+        /* sketcher_rect.c FUN_1801e3ca0 (mccad.dll):
+           - a panel edit of the live rectangle (codes 8 / 9, :698-707): FUN_1801e3af0 = create_rectangle1(the first corner) with
+             FUN_1801e37f0's rect_width / rect_height = the panel's width and height as they are, locked or not (FUN_1800e1a40);
+           - the second corner (:526-560 with a size locked or Anchor to center, :561-588 without): rect_width_and_height_two_way
+             (mccore 0x180270f10: second - first, signed; onept_rect_type 5 (centre) |d| * 2) written into the panel with
+             FUN_1800e1fa0(.., 0) = SetValue(v, false), which changes a box only while it is unlocked, then read back; the
+             rectangle is create_rectangle1(first corner) with those values (a locked box keeps its typed size), or with no lock
+             create_rectangle2(first, second) - the same corners. A size <= tol makes nothing (:550-551, :588 -> LAB_1801e5200).
+           Before 2026-11-29 the drawn size was not written into the boxes and a rebuild needed both boxes locked: changing one
+           size of a drawn rectangle did nothing. */
+        double tl = mc_systol.tol, rw = geo_rw, rh = geo_rh;
+        if (geo_rebuilding) { rw = gp.v_w; rh = gp.v_h; }
+        else if (geo_npick >= 2 && !(geo_rw > 1e-9 && geo_rh > 1e-9)) {
+            double dw = p1.x - p0.x, dh = p1.y - p0.y;
+            if (gp.anchor_ctr) { dw = fabs(dw) * 2; dh = fabs(dh) * 2; }
+            if (!gp.lk_w) gp.v_w = dw;
+            if (!gp.lk_h) gp.v_h = dh;
+            rw = gp.v_w; rh = gp.v_h;
+            if (!gp.lk_w && !gp.lk_h && !gp.anchor_ctr) { rw = rh = 0; }   /* create_rectangle2(first, second): the corners as picked */
+            else if (fabs(rw) <= tl || fabs(rh) <= tl) break;
+        }
+        if (fabs(rw) > 1e-9 && fabs(rh) > 1e-9) { if (gp.anchor_ctr) { a.x -= rw / 2; a.y -= rh / 2; } c = (V3){ a.x + rw, a.y + rh, a.z }; }
+        else if (geo_rebuilding) break;
         else if (gp.anchor_ctr) { a = (V3){ 2 * p0.x - p1.x, 2 * p0.y - p1.y, p0.z }; }
         /* FUN_180272040 / FUN_18026e060 (decomp/wfacc/core_kernels.c:2002, |width|, |height| about the centre): top left -> top right -> bottom right -> bottom left -> top left */
         double x0 = fmin(a.x, c.x), x1 = fmax(a.x, c.x), y0 = fmin(a.y, c.y), y1 = fmax(a.y, c.y); V3 TL = { x0, y1, a.z }, TR = { x1, y1, a.z }, BR = { x1, y0, a.z }, BL = { x0, y0, a.z };
@@ -3669,6 +3702,7 @@ void geo_panel_button(int code) {
                                                            Ellipse :302, Simple Apply */
     if (code == 1) {                                    /* code 1: commit, the command goes on */
         if (!st[0]) geo_apply(); else if (geo_live) geo_live_commit(); else { geo_reset_picks(); overlay_dirty = 1; }
+        geo_rect_prompt();
     } else if (code == 0) {                             /* code 0 */
         if (!st[0] && !geo_applied) geo_apply();        /* Mastercam commits its live / preview result on OK - it does not run the creation twice */
         geo_end();
@@ -3694,6 +3728,16 @@ void geo_ov_extra(float **pv, int *pn, int *pcap) {
         for (int i = 0; i < geo_npick; i++) { V3 p = geo_pick[i], a = p, b = p; a.x -= ext * .006f; b.x += ext * .006f; OV(a, 0, .5f, 0); OV(b, 0, .5f, 0); a = p; b = p; a.y -= ext * .006f; b.y += ext * .006f; OV(a, 0, .5f, 0); OV(b, 0, .5f, 0); }
         { V3 ra, rb; if (geo_line_rb_seg(c, &ra, &rb)) { OV(ra, .9f, .3f, 0); OV(rb, .9f, .3f, 0); } }   /* Line Endpoints (geo_line_rb_seg) */
         if (geo_npick && geo_cmd == G_ARC3) { OV(geo_pick[geo_npick - 1], .9f, .3f, 0); OV(c, .9f, .3f, 0); }
+        /* both sizes set and no corner picked (sketcher_rect.c :337-348: width and height locked and > tol, no live rectangle, no
+           first corner - also right after OK-New / Apply, which ends the live rectangle, FUN_1801e34a0 clearing its flag [rsp+0x41]):
+           init_rubber_band(1, {width, height, 0}) - a width x height rectangle with the cursor at its base point (onept_rect_type 1,
+           5 with Anchor to center: FUN_1801e37f0). Drawn here as the rectangle the click would make (create_rectangle1 at the
+           cursor); the GrTemp rubber band's own drawing is NOT DECODED (as the other rubber bands, ours) */
+        if (!geo_npick && geo_cmd == G_RECT && geo_rw > 1e-9 && geo_rh > 1e-9) {
+            V3 a = c; if (gp.anchor_ctr) { a.x -= geo_rw / 2; a.y -= geo_rh / 2; }
+            V3 b = { a.x + geo_rw, a.y, a.z }, d = { a.x + geo_rw, a.y + geo_rh, a.z }, e = { a.x, a.y + geo_rh, a.z };
+            OV(a, .9f, .3f, 0); OV(b, .9f, .3f, 0); OV(b, .9f, .3f, 0); OV(d, .9f, .3f, 0); OV(d, .9f, .3f, 0); OV(e, .9f, .3f, 0); OV(e, .9f, .3f, 0); OV(a, .9f, .3f, 0);
+        }
         if (geo_npick && geo_cmd == G_RECT) { V3 a = geo_pick[0], c1 = { c.x, a.y, 0 }, c3 = { a.x, c.y, 0 }; OV(a, .9f, .3f, 0); OV(c1, .9f, .3f, 0); OV(c1, .9f, .3f, 0); OV(c, .9f, .3f, 0); OV(c, .9f, .3f, 0); OV(c3, .9f, .3f, 0); OV(c3, .9f, .3f, 0); OV(a, .9f, .3f, 0); }
         if (geo_npick && geo_cmd == G_CIRCLE) { double r = hypot(c.x - geo_pick[0].x, c.y - geo_pick[0].y);
             for (int i = 0; i < 72; i++) { V3 a = { geo_pick[0].x + r * cos(i * M_PI / 36), geo_pick[0].y + r * sin(i * M_PI / 36), 0 }, b = { geo_pick[0].x + r * cos((i + 1) * M_PI / 36), geo_pick[0].y + r * sin((i + 1) * M_PI / 36), 0 }; OV(a, .9f, .3f, 0); OV(b, .9f, .3f, 0); } }

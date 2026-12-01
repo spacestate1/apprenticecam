@@ -141,7 +141,7 @@ DoResult do_calc_ordinate(uint8_t E[0x810], DoInput *in, const DoSettings *O, co
         if (!B || B[0x308] != 3) return R;                         /* -> LAB_18024eae5 */
         memcpy(wl, B + 0x4a8, 0x98);
         view = I16(B, 0x328); depth = D(B, 0x648);
-        if (!mcam_std_view(view ? view : 1, vm)) { R.not_ported = 1; R.why = "base view >= 9 (NOT PORTED)"; return R; }
+        if (!mcam_view_any(view ? view : 1, vm)) { R.not_ported = 1; R.why = "base view >= 9 (NOT PORTED)"; return R; }
         int nb = I16(B, 0x7b8) + 1, tm = I16(B, 0x7b6);
         L.a = (P2){ D(B, 0x4c8), D(B, 0x4d0) }; L.b = (P2){ D(B, 0x4e0), D(B, 0x4e8) };
         const uint8_t *bfa = B + 0x5d8;
@@ -360,7 +360,7 @@ static int text_box(const uint8_t *E, const DcFonts *F, double *h0, double *w0, 
 
 int do_move_ordinate(uint8_t E[0x810], int code, double p4[3], double p5[3], double p6[3], const DcFonts *F) {
     double vm[9]; int16_t vv = I16(E, 0x328);
-    if (!mcam_std_view(vv ? vv : 1, vm)) return 0;
+    if (!mcam_view_any(vv ? vv : 1, vm)) return 0;
     double depth = D(E, 0x320), half = D(E, 0x600) * 0.5;
     P2 A = p2plane(vm, (const double *)(const void *)(E + 0x70), depth);
     double r = D(E, 0x600) * D(E, 0x608) + D(E, 0x600) * D(E, 0x618);

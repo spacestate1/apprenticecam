@@ -11,6 +11,8 @@
 #include <QHeaderView>
 #include <algorithm>
 #include <QTimer>
+#include <QMouseEvent>
+#include <functional>
 #include <QStyle>
 #include <QCursor>
 #include <QTableWidget>
@@ -283,14 +285,44 @@ SolidsManager::SolidsManager(QWidget *p) : QWidget(p) {
         if (filling_ || (kind != 1 && kind != 3) || b < 0 || b >= 512) return;
         if (kind == 1) sm_body_open[b] = on; else sm_psolid_open[b] = on;
     };
+    /* a double click (core_ui sm_dblclk: mastercam.dll WM_LBUTTONDBLCLK -> FUN_1802304c0 -> FUN_18022d2b0): the tree control's own
+       handling first (a row with children expands / collapses: the Windows tree's default), then an editable op row opens Edit
+       Parameters. Ours: taken from the viewport's double-click event - QTreeWidget::itemDoubleClicked never comes here, because the
+       first click's itemClicked rebuilds the tree (refresh) and the view's pressed index is gone by the double click */
+    struct DblFilter : QObject {
+        SolidsManager *m; QTreeWidget *t; std::function<void(QTreeWidgetItem *)> f;
+        DblFilter(SolidsManager *m_, QTreeWidget *t_, std::function<void(QTreeWidgetItem *)> f_) : QObject(m_), m(m_), t(t_), f(std::move(f_)) {}
+        bool eventFilter(QObject *, QEvent *e) override {
+            if (e->type() != QEvent::MouseButtonDblClick) return false;
+            auto *me = static_cast<QMouseEvent *>(e); if (me->button() != Qt::LeftButton) return false;
+            QTreeWidgetItem *it = t->itemAt(me->position().toPoint()); if (!it) return false;
+            if (it->childCount()) it->setExpanded(!it->isExpanded());
+            f(it); return true;
+        }
+    };
+    tree_->viewport()->installEventFilter(new DblFilter(this, tree_, [this](QTreeWidgetItem *it) {
+        if (filling_ || !it) return;
+        int kind = it->data(0, ROLE_SMK).toInt(), idx = it->data(0, ROLE_SMI).toInt(), done = 0;
+        sm_sel_kind = kind; sm_sel_idx = idx;
+        auto fn = [kind, idx, &done] { done = sm_dblclk(kind, idx); };
+        if (withGL) withGL(fn); else fn();
+        if (done) QMetaObject::invokeMethod(this, [this] { refresh(); emit acted(); }, Qt::QueuedConnection);   /* ours: the rebuild after the event (refresh deletes the items) */
+    }));
     connect(tree_, &QTreeWidget::itemExpanded, this, [openFlag](QTreeWidgetItem *it) { openFlag(it, true); });
     connect(tree_, &QTreeWidget::itemCollapsed, this, [openFlag](QTreeWidgetItem *it) { openFlag(it, false); });
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pt) {
         QTreeWidgetItem *it = tree_->itemAt(pt);
         int k = it ? it->data(0, ROLE_SMK).toInt() : 0;   /* row kinds: 1 body made here, 2 its feature, 3 part solid, 4 its op, 5 its Stop Op */
-        QMenu *m = popupMenu(k == 5 ? 3 : k, k == 2 ? it->data(0, ROLE_SMI).toInt() : -1, tree_->viewport()->mapToGlobal(pt));
+        QMenu *m = popupMenu(k == 5 ? 3 : k, k == 2 || k == 4 ? it->data(0, ROLE_SMI).toInt() : -1, tree_->viewport()->mapToGlobal(pt));
         (void)m;
     });
+}
+void SolidsManager::dumpRowPos(QWidget *top) const {
+    for (QTreeWidgetItemIterator i(tree_); *i; ++i) {
+        QTreeWidgetItem *it = *i; QRect r = tree_->visualItemRect(it); if (!r.isValid() || r.isEmpty()) continue;
+        QPoint c = tree_->viewport()->mapTo(top, r.center());
+        printf("    smrow kind %d idx %d '%s' at %d,%d\n", it->data(0, ROLE_SMK).toInt(), it->data(0, ROLE_SMI).toInt(), it->text(0).toUtf8().constData(), c.x(), c.y());
+    }
 }
 QMenu *SolidsManager::popupMenu(int rowKind, int rowFeat, const QPoint &global) {
     QMenu *m = new QMenu(this); m->setAttribute(Qt::WA_DeleteOnClose);
@@ -347,7 +379,7 @@ void SolidsManager::refresh() {
         it->setExpanded(i < 512 && sm_psolid_open[i]);
     }
     for (int b = 0; b < nsbodies; b++) {                      /* bodies made here */
-        if (sbodies[b].tool) continue;                        /* a Boolean's tool solid: hidden (sld_solid_is_tool) */
+        if (BODY_GONE(&sbodies[b])) continue;                 /* a Boolean's tool solid: hidden (sld_solid_is_tool); a deleted solid (sld_delete) */
         auto *it = new QTreeWidgetItem(tree_, QStringList("Solid")); it->setIcon(0, solid);
         it->setData(0, ROLE_SMK, 1); it->setData(0, ROLE_SMI, b);
         if (sm_sel_kind == 1 && sm_sel_idx == b) it->setSelected(true);

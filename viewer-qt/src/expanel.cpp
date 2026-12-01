@@ -4,6 +4,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include "evalbox.h"
 #include <QRadioButton>
 #include <QCheckBox>
 #include <QPushButton>
@@ -51,6 +52,7 @@ QLineEdit *ExtrudePanel::value(QVBoxLayout *box, const char *label, QLabel **lab
     QWidget *row = new QWidget; auto *hl = new QHBoxLayout(row); hl->setContentsMargins(0, 0, 0, 0); hl->setSpacing(4);
     *lab = new QLabel(label); (*lab)->setFixedWidth(110); hl->addWidget(*lab);
     auto *le = new QLineEdit; hl->addWidget(le, 1);
+    evalBoxFocus(le);                                   /* EvaluatorBox (Draft angle, Direction 1 / 2, Revolve angles): evalbox.h */
     connect(le, &QLineEdit::editingFinished, this, [this, le, lo, hi, var] {
         if (filling_ || !le->isModified()) return;
         le->setModified(false);
@@ -135,7 +137,7 @@ ExtrudePanel::ExtrudePanel(QWidget *parent) : QWidget(parent) {
        Both directions */
     e = expander(pg[0], "Distance", 2, false);
     { QHBoxLayout *h = line(bl(e)); mDist_ = new QRadioButton("Distance"); mDist_->setAutoExclusive(false); mDist_->setFixedWidth(90); h->addWidget(mDist_);
-      dist_ = new QLineEdit; h->addWidget(dist_, 1); autoCur_ = new QPushButton("AutoCursor"); autoCur_->setFixedWidth(90); h->addWidget(autoCur_); }
+      dist_ = new QLineEdit; evalBoxFocus(dist_); h->addWidget(dist_, 1); autoCur_ = new QPushButton("AutoCursor"); autoCur_->setFixedWidth(90); h->addWidget(autoCur_); }
     connect(mDist_, &QRadioButton::clicked, this, [this] { ex_p.method = EXM_DISTANCE; edited(); });
     connect(dist_, &QLineEdit::editingFinished, this, [this] {
         if (filling_ || !dist_->isModified()) return; dist_->setModified(false);
@@ -255,7 +257,9 @@ void ExtrudePanel::refresh() {
     revAll_->setText(ex_p.rev ? "Reverse Axis" : "Reverse All");
     revAll_->setVisible(!ex_p.sweep && !ex_p.loft);    /* the Sweep and Loft panels have Add Chains / Rechain All only */
     ruled_->setVisible(ex_p.loft != 0); { QSignalBlocker k(ruled_); ruled_->setChecked(ex_p.ruled != 0); }
-    single_->setVisible(!ex_p.loft); autoOp_->setVisible(!ex_p.loft);
+    /* "Automatically determine operation type" (AutoOpTypeChecked) is in the Extrude panel only: the Revolve / Sweep / Loft views have no such
+       control (BAML solidsrevolvemanagerview / solidssweepmanagerview / solidsloftmanagerview, tools/baml_dump.py: no AutoOpType binding) */
+    single_->setVisible(!ex_p.loft); autoOp_->setVisible(!ex_p.loft && !ex_p.rev && !ex_p.sweep);
     if (ex_p.sweep) { along_->setText(ex_path.n ? QString("Chain  (%1 %2)").arg(ex_path.n).arg(ex_path.n == 1 ? "entity" : "entities") : QString("(None)")); setErr(along_, err[EXV_DIST]); }
     /* Revolve */
     if (ex_p.rev) {

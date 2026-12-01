@@ -34,6 +34,7 @@
 #include "mcsurf.h"
 #include "xt_mesh.h"
 #include "sldtoolp.h"
+#include "sld_names.h"   /* SS-5: stored face picks -> XT faces */
 #include "cam3d_mmodel.h"   /* mm_hst_surface: the HST drive mesh (MCAM_HST_MESH) */
 
 /* ---------------------------------------------------------------------------------------------- the drive mesh */
@@ -137,6 +138,29 @@ static _Thread_local int g_c3_chk_kernel;
 static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3Mesh *m, char *err, size_t errn);
 static int c3_mesh_op(const McamFile *f, CamOp *op, double defl, C3Mesh *m, char *err, size_t errn) { return c3_mesh_refs(f, op, defl, TP_REF_DRIVE, m, err, errn); }
 /* want = TP_REF_DRIVE: the drive model (with the checks by c3_check_rule); TP_REF_CHECK: the check references alone (none: m->n = 0, no error) */
+/* N13-6 (formats/surface_selection.md 7.8): a solid reference with picked faces (CamOp.rface, made here): GetToolPSurfSelections gives the
+   face tags with their own types (and the body tag with +0x148 when it was picked whole too: a face entry -1) - each face is drive / check by its
+   type (sld_num_of_surfaces_in_toolp's rule). TP_REF_FACES marks such a reference; c3_face_mesh meshes its faces of role WANT */
+#define TP_REF_FACES 100
+static int c3_ref_has_faces(const CamRefFace *RF, int nRF, int d) { for (int i = 0; i < nRF; i++) if (RF[i].ref == d) return 1; return 0; }
+static int c3_face_mesh(const McamFile *f, const CamRef *r, const CamRefFace *RF, int nRF, int d, int want, double defl, double **t, int *whole, char *e, size_t en) {
+    *t = NULL; *whole = 0;
+    int nsel = 0, *sel = malloc(sizeof(int) * ((size_t)nRF + 1));
+    for (int i = 0; i < nRF; i++) if (RF[i].ref == d && tp_ref_role((unsigned)RF[i].type) == want) {
+        if (RF[i].face < 0) *whole = 1; else sel[nsel++] = RF[i].face; }
+    if (*whole || !nsel) { free(sel); return 0; }
+    const uint8_t *xt = NULL; size_t xn = 0; double scale = !mcam_is_metric(f) ? 1000.0 / 25.4 : 1000.0;
+    if (r->sbody > 0) { int b = r->sbody - 1; if (b >= f->nub || !f->ub || !f->ub[b].xt || f->ub[b].gone) { snprintf(e, en, "its solid made here (body %d) is not available", b + 1); free(sel); return -1; }
+                        xt = f->ub[b].xt; xn = f->ub[b].n; scale = f->ub[b].scale; }
+    else if (r->index >= 0 && r->index < f->nsolids && f->solids[r->index].xt) { xt = f->solids[r->index].xt; xn = f->solids[r->index].xt_size; }
+    else { snprintf(e, en, "picked faces of %s are NOT PORTED", r->index >= 0 && r->index < f->nsolids && f->solids[r->index].brep ? "an imported solid" : "this solid"); free(sel); return -1; }
+    XtSchema *sc = xt_schema_for(xt, xn); int *nodes = NULL;
+    int nf = sc ? xt_faces(sc, xt, xn, &nodes, e) : -1;
+    if (nf < 0) { if (!sc) snprintf(e, en, "no Parasolid schema for this solid"); free(sel); return -1; }
+    for (int i = 0; i < nsel; i++) { if (sel[i] >= nf) { snprintf(e, en, "picked face %d is not in the solid (%d faces)", sel[i], nf); free(nodes); free(sel); return -1; } sel[i] = nodes[sel[i]]; }   /* ordinal -> FACE node */
+    int nt = occt_mesh_xt_faces(xt, xn, scale, defl, sel, nsel, t, e, en);
+    free(nodes); free(sel); return nt;
+}
 static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3Mesh *m, char *err, size_t errn) {
     memset(m, 0, sizeof *m);
     int chk_kernel = g_c3_chk_kernel; if (want == TP_REF_DRIVE) g_c3_chk_kernel = 0;
@@ -161,30 +185,58 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
         if (nr < 0) { free(own); return 0; }
         R = own;
     }
-    int ndrv = 0, nchk = 0; unsigned char *role = malloc((size_t)nr + 1);
+    int ndrv = 0, nchk = 0, merge_faces = 0; unsigned char *role = malloc((size_t)nr + 1);
+    /* the faces of the solid references: picked here (CamOp.rface) or, SS-5, a stored op's SldToolPOp face picks resolved to the XT's faces
+       (sld_face_of_pick: the record's face through the replayed names / FUN_180269310's box centre rule) */
+    CamRefFace *SF = NULL; int nSF = 0; const CamRefFace *RF = R == op->ref ? op->rface : NULL; int nRF = R == op->ref ? op->nrface : 0;
+    if (R != op->ref) for (int d = 0; d < nr; d++) {
+        if (R[d].cls != TP_ECLS_SOLID || R[d].link <= 0 || R[d].index < 0 || R[d].index >= f->nsolids) continue;
+        const Solid *so = &f->solids[R[d].index]; SldToolP tp; char e_[128] = "";
+        if (sldtoolp_get(so, R[d].link, &tp, e_) != 1) continue;            /* c3_solid_role reports it */
+        if (tp.whole && !tp.nfaces) { sldtoolp_free(&tp); continue; }
+        if (!tp.body_at_op) { snprintf(err, errn, "solid %d: its toolpath selection sees the body at an earlier op (a replay to that op is not ported for face picks)", R[d].index + 1); sldtoolp_free(&tp); free(SF); free(role); free(own); return 0; }
+        SF = realloc(SF, sizeof *SF * (size_t)(nSF + tp.nfaces + 2));
+        if (tp.whole) { SF[nSF].ref = d; SF[nSF].face = -1; SF[nSF].type = tp.body_type; nSF++; }
+        for (int i = 0; i < tp.nfaces; i++) {
+            char w[300] = ""; int x = sld_face_of_pick(f, so, tp.faces[i].id, tp.faces[i].pt, w, sizeof w);
+            if (x < 0) { snprintf(err, errn, "solid %d: picked face %d: %s", R[d].index + 1, i + 1, w); sldtoolp_free(&tp); free(SF); free(role); free(own); return 0; }
+            SF[nSF].ref = d; SF[nSF].face = x; SF[nSF].type = tp.faces[i].type < 0 ? 0 : tp.faces[i].type; nSF++;
+        }
+        sldtoolp_free(&tp);
+    }
+    if (R != op->ref) { RF = SF; nRF = nSF; }
     for (int d = 0; d < nr; d++) {
         role[d] = (unsigned char)tp_ref_role(R[d].flags);
-        if (role[d] == TP_REF_FLAG1) { snprintf(err, errn, "a reference with flag 0x1 without 0x2 (msurf_ent_count: not a drive; its meaning NOT DECODED)"); free(role); free(own); return 0; }
-        if (role[d] == TP_REF_DRIVE && R[d].cls == TP_ECLS_SOLID) {   /* msurf_ent_count l.16419-16437: a solid's faces by their own types */
+        if (R[d].cls == TP_ECLS_SOLID && c3_ref_has_faces(RF, nRF, d)) {   /* N13-6 / SS-5: picked faces, each by its own type */
+            role[d] = TP_REF_FACES;
+            for (int i = 0; i < nRF; i++) if (RF[i].ref == d) { int fr = tp_ref_role((unsigned)RF[i].type);
+                if (fr == TP_REF_GOUGE || fr == TP_REF_FLAG1) { snprintf(err, errn, "a picked solid face of type 0x%x: its use by a 3D surface operation is NOT DECODED", RF[i].type); free(SF); free(role); free(own); return 0; }
+                if (fr == TP_REF_DRIVE) ndrv++; else if (fr == TP_REF_CHECK) nchk++; }
+            continue;
+        }
+        if (role[d] == TP_REF_FLAG1) { snprintf(err, errn, "a reference with flag 0x1 without 0x2 (msurf_ent_count: not a drive; its meaning NOT DECODED)"); free(SF); free(role); free(own); return 0; }
+        if (role[d] == TP_REF_DRIVE && R[d].cls == TP_ECLS_SOLID && R[d].sbody > 0) {}   /* SS-4: a solid made here, picked here (link 0): c3_solid_role's link-0 rule */
+        else if (role[d] == TP_REF_DRIVE && R[d].cls == TP_ECLS_SOLID) {   /* msurf_ent_count l.16419-16437: a solid's faces by their own types */
             int si = R[d].index; char why[200];
-            if (si < 0 || si >= f->nsolids) { snprintf(err, errn, "drive solid %d is not in the part", si >= 0 ? si + 1 : R[d].idn); free(role); free(own); return 0; }
+            if (si < 0 || si >= f->nsolids) { snprintf(err, errn, "drive solid %d is not in the part", si >= 0 ? si + 1 : R[d].idn); free(SF); free(role); free(own); return 0; }
             int sr = c3_solid_role(&f->solids[si], R[d].link, why, sizeof why);
-            if (sr < 0) { snprintf(err, errn, "solid %d: %s", si + 1, why); free(role); free(own); return 0; }
+            if (sr < 0) { snprintf(err, errn, "solid %d: %s", si + 1, why); free(SF); free(role); free(own); return 0; }
             role[d] = (unsigned char)sr;
         }
-        if (role[d] == TP_REF_GOUGE) { snprintf(err, errn, "a gouge reference (flag 0x20, multiaxis): its use by a 3D surface operation is NOT DECODED"); free(role); free(own); return 0; }
+        if (role[d] == TP_REF_GOUGE) { snprintf(err, errn, "a gouge reference (flag 0x20, multiaxis): its use by a 3D surface operation is NOT DECODED"); free(SF); free(role); free(own); return 0; }
         if (role[d] == TP_REF_DRIVE) ndrv++;
         if (role[d] == TP_REF_CHECK) nchk++;
     }
-    if (want == TP_REF_CHECK) { if (!nchk) { free(role); free(own); return 1; } goto mesh; }
+    if (want == TP_REF_CHECK) { if (!nchk) { free(SF); free(role); free(own); return 1; } goto mesh; }
     /* bnci_surface l.12272-12278: no drive (none, or every selected surface is a check) -> mcmsurfres 241 (0xf1), no toolpath */
-    if (ndrv <= 0) { snprintf(err, errn, nchk ? "Surface operation does not contain any drive surfaces" : "no drive solid or surface selected"); free(role); free(own); return 0; }
-    if (nchk && !(chk_kernel && c3_check_rule(op->p.type) == C3_CHK_KERNEL) && c3_check_refuse(op->p.type, err, errn)) { free(role); free(own); return 0; }
+    if (ndrv <= 0) { snprintf(err, errn, nchk ? "Surface operation does not contain any drive surfaces" : "no drive solid or surface selected"); free(SF); free(role); free(own); return 0; }
+    if (nchk && !(chk_kernel && c3_check_rule(op->p.type) == C3_CHK_KERNEL) && c3_check_refuse(op->p.type, err, errn)) { free(SF); free(role); free(own); return 0; }
     if (nchk && !chk_kernel) {   /* C3_CHK_MERGE: the checks join the drive model (FUN_180258310(2, ..)); FUN_1800202d0's warning */
         int t = op->p.type;   /* FUN_1800202d0: 282 for styles 0 / 1, 287 for 3 / 4 / 6; none for the method-0 styles (l.23118: style - 3 < 4 and != 5) */
         if (t == CAM_AREAROUGH || t == CAM_OPTIROUGH) snprintf(op->warning, sizeof op->warning, "Check geometry in HST/Roughing operation will be treated as drive geometry");   /* mcmsurfres 282 */
         else if (t == CAM_SCALLOP || t == CAM_HORIZAREA || t == CAM_PENCIL) snprintf(op->warning, sizeof op->warning, "Check geometry in this HST/Finishing operation will be treated as drive geometry");   /* mcmsurfres 287 */
         for (int d = 0; d < nr; d++) if (role[d] == TP_REF_CHECK) role[d] = TP_REF_DRIVE;
+        merge_faces = 1;                                  /* N13-6: a picked face of type check joins the drive the same way */
     }
   mesh:;
     const char *rw = want == TP_REF_CHECK ? "check" : "drive";
@@ -206,11 +258,11 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
        solids, mcs_mesh for its surfaces). Mastercam meshes a solid for mchmm with Parasolid's faceter (make_stl_model_from_sld_face ->
        PK_TOPOL_render_facet, mcmsurf FUN_180229ba0 ms l.363767), a third-party kernel the port cannot run (NOT DECODED, hst_linker.md 27.4), so
        such a drive is NOT Mastercam's mesh; the whole drive keeps the old mesh rather than mixing the two (no mixed mesh, cf. the =2 diagnostic). */
-    if (hstm) for (int d = 0; d < nr; d++) if (role[d] == want && R[d].cls == TP_ECLS_SOLID) { hstm = 0; break; }
+    if (hstm) for (int d = 0; d < nr; d++) if ((role[d] == want || role[d] == TP_REF_FACES) && R[d].cls == TP_ECLS_SOLID) { hstm = 0; break; }
     double h_chord = 0, h_sxy = 0, h_sz = 0, h_zlo = 0, h_zhi = 0; int h_style4 = 0, h_first = 1, h_ids = 1; unsigned short h_id = 0, h_attr = 0;
     if (hstm) {
         CamParams q = op->p; uint32_t hrn = 0; uint8_t *hr = hst_record(f, &q, NULL, &hrn);
-        if (!hr || hrn < 0x16c0) { free(hr); snprintf(err, errn, "HST drive mesh: no op record"); free(role); free(own); return 0; }
+        if (!hr || hrn < 0x16c0) { free(hr); snprintf(err, errn, "HST drive mesh: no op record"); free(SF); free(role); free(own); return 0; }
         memcpy(&h_chord, hr + 0x12a0, 8); memcpy(&h_sxy, hr + 0x13c0, 8); memcpy(&h_sz, hr + 0x13c8, 8); h_style4 = hr[0x16bc] == 4;
         /* the frame's view (formats/hst_linker.md 21.5): GetActiveViewNo(Planes, 0) = the active Cplane, which bnci_surface (mcmsurf l.11916)
            sets from the op's Cplane op_view (op +0x620 = record 0x688: +8 the matrix, +0x68 the plane id) through ActivePlaneSaveRestore;
@@ -219,12 +271,12 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
         /* process_3rd_party_algorithm FUN_1800199d0 (mcmsurf l.18200-18230): with op +0x15fa (record 0x1662) != 0 the drive STL may come
            from the interfacial model (ConvertBinIFFToStlFile, when FUN_1803b2750 / FUN_1803accc0 hold) instead of FUN_180258310 */
         { int16_t iff; memcpy(&iff, hr + 0x1662, 2);
-          if (iff) { free(hr); snprintf(err, errn, "HST drive mesh: record 0x1662 set - the IFF drive path (ConvertBinIFFToStlFile, FUN_1800199d0) NOT DECODED"); free(role); free(own); return 0; } }
+          if (iff) { free(hr); snprintf(err, errn, "HST drive mesh: record 0x1662 set - the IFF drive path (ConvertBinIFFToStlFile, FUN_1800199d0) NOT DECODED"); free(SF); free(role); free(own); return 0; } }
         { int16_t pid; double V[9]; memcpy(&pid, hr + 0x6f0, 2); memcpy(V, hr + 0x690, sizeof V);
           static const double TOP[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
           if (pid != 0 && memcmp(V, TOP, sizeof V)) {
               free(hr); snprintf(err, errn, "HST drive mesh in a Cplane other than Top (plane %d): FUN_180258310 writes the mesh in that view's frame, which the port's HST engine does not take - NOT PORTED", pid);
-              free(role); free(own); return 0;
+              free(SF); free(role); free(own); return 0;
           } }
         /* FUN_180258310 l.395613-395637: style 5 (op +0x1654) with a contact angle (op +0x11e0 / +0x11e8 = record 0x1248 / 0x1250) strictly inside
            (tol, pi / 2 - tol) writes no surface ids (local_2fa6 = 0); tol = the system tolerance */
@@ -237,46 +289,60 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
     }
     for (int d = 0; d < nr; d++) {
         const CamRef *r = &R[d];
+        if (role[d] == TP_REF_FACES) {                    /* N13-6: this reference's faces of role WANT (with merged checks: drive and check faces) */
+            double *t = NULL; char e[200] = ""; int wh = 0, nt = c3_face_mesh(f, r, RF, nRF, d, want, defl, &t, &wh, e, sizeof e);
+            if (nt >= 0 && merge_faces && want == TP_REF_DRIVE) { double *t2 = NULL; int wh2 = 0, n2 = c3_face_mesh(f, r, RF, nRF, d, TP_REF_CHECK, defl, &t2, &wh2, e, sizeof e);
+                if (n2 < 0) nt = -1; else if (n2 > 0) { t = realloc(t, sizeof(double) * 9 * (size_t)(nt + n2 + 1)); memcpy(t + 9 * nt, t2, sizeof(double) * 9 * n2); nt += n2; } free(t2); wh |= wh2; }
+            if (nt < 0) { snprintf(err, errn, "solid %d: %s", r->sbody ? r->sbody : r->index + 1, e); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
+            if (wh) { free(t); snprintf(err, errn, "a solid picked whole and by faces in one operation: NOT PORTED"); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
+            if (nt > 0) { m->t = realloc(m->t, sizeof(double) * 9 * (m->n + nt + 1)); memcpy(m->t + 9 * m->n, t, sizeof(double) * 9 * nt); m->n += nt; }
+            free(t); continue;
+        }
         if (role[d] != want) continue;
         double *t = NULL; char e[200] = ""; int nt;
         if (hstm && r->cls == TP_ECLS_SURF) {
             int sk = r->index; const char *w = NULL;
-            if (sk < 0 || sk >= f->nsurfs) { snprintf(err, errn, "%s surface %d is not in the part", rw, sk >= 0 ? sk + 1 : r->idn); c3_mesh_free(m); free(role); free(own); return 0; }
+            if (sk < 0 || sk >= f->nsurfs) { snprintf(err, errn, "%s surface %d is not in the part", rw, sk >= 0 ? sk + 1 : r->idn); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
             nt = mm_hst_surface(f, &f->surfs[sk], h_chord, mcam_is_metric(f), h_style4, h_sxy, h_sz, &t, NULL, &h_zlo, &h_zhi, &h_first, &w);   /* Top (checked above) */
             if (nt < 0 && hmv == 2) {   /* diagnostic only (ours): a surface the port refuses keeps mcs_mesh - a mixed mesh, not Mastercam's */
                 fprintf(stderr, "MCAM_HST_MESH=2: surface %d (kind %d) keeps mcs_mesh: %s\n", sk + 1, f->surfs[sk].kind, w ? w : "?");
                 nt = mcs_mesh(f, &f->surfs[sk], defl, &t, NULL, NULL, e, sizeof e);
                 if (nt >= 0) for (int i = 0; i < 3 * nt; i++) { double z = t[3 * i + 2]; if (h_first) { h_zlo = h_zhi = z; h_first = 0; } if (z < h_zlo) h_zlo = z; if (z > h_zhi) h_zhi = z; }
             }
-            if (nt < 0) { snprintf(err, errn, "surface %d: %s", sk + 1, w ? w : "HST drive mesh refused"); c3_mesh_free(m); free(role); free(own); return 0; }
+            if (nt < 0) { snprintf(err, errn, "surface %d: %s", sk + 1, w ? w : "HST drive mesh refused"); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
             /* the attribute (l.395948-395957): at a surface's first triangle, with ids, the counter + 1 (0x7fff wraps to 0 first) | 0x8000 */
             if (nt > 0 && h_ids) { if (h_id == 0x7fff) h_id = 0; h_id++; h_attr = (unsigned short)(h_id | 0x8000); }
             m->attr = realloc(m->attr, sizeof(unsigned short) * (m->n + nt + 1));
             for (int i = 0; i < nt; i++) m->attr[m->n + i] = h_attr;
             nsurf++;
+        } else if (r->cls == TP_ECLS_SOLID && r->sbody > 0) {   /* SS-4: a solid made in this session - its XT as a part solid's (occt_mesh_xt) */
+            int b = r->sbody - 1;
+            if (b >= f->nub || !f->ub || !f->ub[b].xt || f->ub[b].gone) { snprintf(err, errn, "%s solid made in this session (body %d) %s", rw, b + 1, b < f->nub && f->ub && f->ub[b].gone ? "was deleted" : "is not available here"); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
+            nt = occt_mesh_xt(f->ub[b].xt, f->ub[b].n, f->ub[b].scale, defl, &t, e, sizeof e);
+            if (nt < 0) { snprintf(err, errn, "solid made here %d: %s", b + 1, e); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
         } else if (r->cls == TP_ECLS_SOLID) {
             int si = r->index;
-            if (si < 0 || si >= f->nsolids) { snprintf(err, errn, "%s solid %d is not in the part", rw, si >= 0 ? si + 1 : r->idn); c3_mesh_free(m); free(role); free(own); return 0; }
+            if (si < 0 || si >= f->nsolids) { snprintf(err, errn, "%s solid %d is not in the part", rw, si >= 0 ? si + 1 : r->idn); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
             nt = f->solids[si].brep ? occt_brep_drive(f->solids[si].brep, f->solids[si].brep_n, defl, &t, e, sizeof e)   /* an imported solid: model units */
                                     : occt_mesh_xt(f->solids[si].xt, f->solids[si].xt_size, scale, defl, &t, e, sizeof e);
-            if (nt < 0) { snprintf(err, errn, "solid %d: %s", si + 1, e); c3_mesh_free(m); free(role); free(own); return 0; }
+            if (nt < 0) { snprintf(err, errn, "solid %d: %s", si + 1, e); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
         } else if (r->cls == TP_ECLS_SURF) {   /* surfaces are in model units */
             int sk = r->index;
-            if (sk < 0 || sk >= f->nsurfs) { snprintf(err, errn, "%s surface %d is not in the part", rw, sk >= 0 ? sk + 1 : r->idn); c3_mesh_free(m); free(role); free(own); return 0; }
+            if (sk < 0 || sk >= f->nsurfs) { snprintf(err, errn, "%s surface %d is not in the part", rw, sk >= 0 ? sk + 1 : r->idn); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
             nt = mcs_mesh(f, &f->surfs[sk], defl, &t, NULL, NULL, e, sizeof e);
-            if (nt < 0) { snprintf(err, errn, "surface %d: %s", sk + 1, e); c3_mesh_free(m); free(role); free(own); return 0; }
+            if (nt < 0) { snprintf(err, errn, "surface %d: %s", sk + 1, e); c3_mesh_free(m); free(SF); free(role); free(own); return 0; }
             { const char *dp = getenv("MCAM_3D_DUMPMESH");   /* ours (testing): "s INDEX ENTITY" + one line per triangle "x y z x y z x y z" */
               if (dp) { FILE *fp = fopen(dp, nsurf ? "a" : "w"); if (fp) { fprintf(fp, "s %d %d\n", sk, f->surfs[sk].idn);
                   for (int i = 0; i < nt; i++) { for (int k = 0; k < 9; k++) fprintf(fp, "%.6f ", t[9 * i + k]); fputc('\n', fp); } fclose(fp); } } }
             nsurf++;
         } else {
             snprintf(err, errn, "a %s %s reference is NOT PORTED", rw, r->cls == TP_ECLS_MESH ? "mesh (PMESH_ID)" : r->cls == TP_ECLS_FILE ? "CAD file" : "entity of an unknown class");
-            c3_mesh_free(m); free(role); free(own); return 0;
+            c3_mesh_free(m); free(SF); free(role); free(own); return 0;
         }
         m->t = realloc(m->t, sizeof(double) * 9 * (m->n + nt + 1));
         memcpy(m->t + 9 * m->n, t, sizeof(double) * 9 * nt); m->n += nt; free(t);
     }
-    free(role); free(own);
+    free(SF); free(role); free(own);
     if (m->n <= 0) { if (want == TP_REF_CHECK) return 1; snprintf(err, errn, "the drive gave no triangles"); return 0; }
     c3_mesh_box(m);
     if (hstm && !h_first) { m->lo[2] = h_zlo; m->hi[2] = h_zhi; }   /* hstJobIdDat +0x28 / +0x30: FUN_180258310's vertex range before the float STL */

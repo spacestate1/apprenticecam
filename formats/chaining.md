@@ -64,7 +64,7 @@ the code comments' statements.
 | `cam_chain_partial`, `cam_chain_partial_more` | FUN_1801db3f0 states 1-3, find_path_between_ents_normal FUN_1801e54a0 | walk from the first pick's far end to the last picked entity; no path -> mccoreres 4171 |
 | `cam_chain_move_start` | FUN_1801e6980 / FUN_1801e69f0 | Start Back / Forward on closed chains |
 | `cam_chain_extend` | FUN_1801e3850 | continue at a branch (prompt 4269); the pick must touch the chain end (else 4175) |
-| `cam_chain_dynamic` | FUN_1801ec820 -> FUN_1801e25e0 / 28e0 / 2be0 | Dynamic start / end anywhere on an entity (cut0 / cut1); Break entities in Dynamic (config 6007) not done |
+| `cam_chain_dynamic` | FUN_1801ec820 -> FUN_1801e25e0 (end) / 28e0 (start) / 2be0 (closed) | Dynamic start / end anywhere on an entity (cut0 / cut1); Break entities in Dynamic (config 6007): core_ui `dyn_break`, section "Break entities in Dynamic" |
 | `cam_chain_end_move` | FUN_1801e7740 / 7890 / 7500 / 75d0 | Start / End Back / Forward on open chains |
 | `cam_chain_polyline` | (ours); splines: chain_to_ctour_array FUN_180282bd0 | chain as an XY polyline, arcs sampled to the given chord tolerance, `cut0` / `cut1` applied, duplicate closing point dropped; spline curves (E_SPLINE) broken into lines as chain_to_ctour_array does (formats/spline_chain.md) |
 
@@ -102,14 +102,227 @@ chain_surface_edges_in_single_mode, 6027-6030 lathe solids / arrow size / transl
 | Reverse inner chains | FUN_1801e83c0 (after sorting) | chains at odd nesting levels reversed (`cam_chain_reverse_inner`) |
 
 NOT PORTED / NOT DECODED: (Solids selection: decoded and ported 2026-10-22, see "Solid chaining" below; the lathe
-template 6519 is not), Chain Feature (CFChain search FUN_1801f54b0, ChainFeatureDlg dialog 9436, config 6800-6814), the entity mask
-dialog CEntMaskDlg (6466) and colour / level mask dialogs, Break entities in Dynamic (FUN_1801e25e0 / 28e0, prompt
-4230), sync modes (FUN_180214c00 / FUN_180215cc0), section angle (surface edges of trimmed surfaces only; see "Surfaces in the
+template 6519 is not; Chain Feature: ported 2026-11-30, see "Chain Feature" below; the entity / colour / level mask dialogs:
+ported 2026-11-30, see "Entity / colour / level masks" below; Break entities in Dynamic and the sync modes: ported 2026-11-30,
+see "Break entities in Dynamic" / "Sync modes" below), section angle (surface edges of trimmed surfaces only; see "Surfaces in the
 Chaining dialog" below), lathe-only paths
 (GetProdEnableBits & 0x10: thread points, chain_sort_options_assoc), the nested-order optimisers.
 
 UI state machine (dialog modes, picks, Window / Polygon / Vector / Area / Point / Partial / Dynamic, Last, Options 405,
 Drill Point Selection 2300, arrows): viewer/core_ui/cui_chain.c (moved from mcamui.c / chaindlg_ui.inc, qt_port_plan.md phase 4).
+
+## Chain Feature (2026-11-30) — buttons 9990 / 9991
+Decompiles: `decomp/mccore_chain_feat_opts.c` (ChainFeature.cpp / ChainFeatureOptions.cpp: ChainFeature, CFChain, CandidateChain,
+ChainFeatureOptions, ChainFeatureDlg), `decomp/mccore_chain_range.c` (FUN_1801ec6d0 / FUN_1801ec710, run_chain_dlg message 10
+l.16500-16512), `decomp/mccore_chain_cfg.c` l.186-213 (config 6800-6814). Arguments Ghidra lost were read from the disassembly (objdump of
+mccore.dll): the candidate scale (FUN_1801f40f0: xmm6 = 1.0 at .rdata 0x180cf3af8, or FUN_1801f4df0's ratio), the candidate chaining call
+(FUN_1801f54b0 -> FUN_1801ddfb0(eptr, ref CHAIN +0x28, hash, 0, 1, &list, 0)), the ctor's arguments (last chain, the dialog's hash,
+&DAT_1813c4c40). The dialog's message map was read from the binary at 0x1812d37e0. Code: `viewer/core_ui/cui_chainfeat.c`, the dialog
+`viewer-qt/src/chaindlg.cpp` ChainFeatDialog; `Chain.pick_t` (= CHAIN +0x28, set by the pick: cam2d.c cam_chain_orient_t).
+
+| item | source | rule (port) |
+|---|---|---|
+| options | ChainFeatureOptions +8..+0x40; DAT_1813c4bf0 (config), DAT_1813c4c40 (session), DAT_1812d3081 (.data 1) | 6800 Identical 0 / Shape Match 1, 6801 Shape Perimeter filter, 6802 Scaled Shapes, 6803 Attribute Matching, 6804-6808 Color / Level / View / Style / Width switches, 6809-6812 the values, 6813 Recognize mirrored shapes, 6814 the perimeter combo (0 All, 1 ">=", 2 "<="). While DAT_1812d3081 is set, Chain Feature copies the config options over the session's (FUN_1801ec6d0); Chain Feature Options clears it after copying (FUN_1801ec710) |
+| reference | run_chain_dlg msg 10 | the last chain of the dialog (get_last_chain); none: nothing |
+| candidates | FUN_1801f40f0 | get_ent(.., 1, 0x8f) in database order but the reference's first entity, of its type, passing FUN_1801f3c20 against it (scale 1, or len(cand) / len(ref first) with Shape Match) |
+| entity test | FUN_1801f3c20 / FUN_1801f3100 | same type; Attribute Matching: colour / level / style / width = the dialog's values (not the reference's), an arc's view = the reference's first arc's view; then with Identical or Scaled: line length = ref x scale, arc radius = ref x scale and \|sweep\| equal (within tol); points always; Shape Match without Scaled: no size test |
+| search | FUN_1801f54b0 | each candidate not marked (stored sel bits 4 / 0x40) is chained in Chain mode at the reference's t; kept when FUN_1801f2ff0 (same count; entity by entity, from any start and either direction for closed chains) and the perimeter filter (FUN_1801f4cd0) pass, its entities then leave the candidate list (FUN_1801f3b30); else unlinked |
+| shape | FUN_1801f3630 / FUN_1801f44b0 | per entity pair: the entity test, then the chords of it and its successor (unit vectors): equal dot products, cross products equal (kind 2) or opposite (kind 1, mirrored); both last: kind 3. The first pair's kind is the chain's, later ones must share a bit; mirrored kinds count only with Recognize mirrored |
+| orientation | FUN_1801f4990 / FUN_1801f4f10 / FUN_1801f43b0 | a closed result that also matches reversed: the direction whose normal (CalculateNormal FUN_1801f3170) is nearer the reference's; a symmetric closed result (several matching starts): the start whose first chord is nearest the reference's first chord; with Recognize mirrored a mirrored result is reversed; CHAIN +0x28 / +0x30 copied from the reference (FUN_1801f5830) |
+| result | append_chains | the found chains after the dialog's chains |
+| dialog 9436 | FUN_1801f6590 .. FUN_1801f7dc0, map 0x1812d37e0 | as the template; check boxes / radios / style + width combos -> FUN_1801f6f40 (a combo pick sets its value and switch); FUN_1801f79c0 enables (Attribute Matching off clears and greys the five switches; Identical clears and greys Perimeter / Scaled; each value group follows its switch); Select / Deselect All; Select Color / Level (colour / level dialogs: a new value turns its switch on); Same as... / Ent buttons = select_ent 280 "Select entity to use attributes of" (dialog hidden); Load / Save *.Chain = Serialize (store version 6: +8 +0xc +0x14 .. +0x38 +0x40 +0x10 +0x3c; loads versions 0-6); Apply / OK store the session options; Cancel nothing |
+
+**ours / not ported**: candidates' stored selection bits 4 / 0x40 = an entity already in a chain of the dialog (ASSUMED: the bits' meaning is
+not traced); the candidate's ent +0x60 pointer test (`*ptr == 1` skipped) is NOT DECODED and not applied; splines / NURBS (FUN_1801f5890,
+100 samples of both curves): NOT PORTED (no match; a spline reference is refused with a message); a partial reference chain (CHAIN +10 /
++0xb: FUN_1801f4ac0 / FUN_1801f2f30 / FUN_1801f3900): NOT PORTED (refused with a message); CalculateNormal of a single spline (eval_curve):
+not ported (no spline chains); "Same as..." takes the four values (CAttribs::GetValsFromEnt's effect on the switches is NOT DECODED); the
+dialog's place (left of the Chaining dialog, as Options) and the Load / Save file dialogs' strings are ours; Help is greyed.
+
+## Entity / colour / level masks (2026-11-30, branch chain-masks) — Chaining Options 596 / 25114 / 25261
+Decompiles (new, decomp/chain_masks/): `range_64d_65c.c` (mccore DumpRange 0x18064d900-0x18065c800: CSelMaskColorDlg, CBitmapListBox /
+CEntityListBox / CColorListBox / CLevelListBox, CSelMaskLevelDlg, get_current_sel_mask, FUN_1806577c0), `ddx_ent.c` (FUN_180659de0, the
+entity list's DDX), `dis1.txt` (get_current_sel_mask's in_chaining call and FUN_1801f8e10's arguments, disassembly), `handlers.asm` (the
+one-line Select All / Clear All / invert handlers, objdump of mccore.dll), `maps.txt` / `maps2.txt` (message maps: CEntMaskDlg
+0x180d2a430, CSelMaskColorDlg 0x180d8ee70, CSelMaskLevelDlg 0x180d94f00, CBitmapListBox 0x180d94870; the derived lists' maps chain to it
+and add nothing), `refs1.txt` / `symw.txt` (who writes chain_sel_mask and its fields), `vt1.txt` (vtables). CEntMaskDlg itself:
+decomp/mccore_chain_feat_opts.c l.4581-5008 (FUN_1801f8b80 ctor, FUN_1801f8e10, FUN_1801f9120, FUN_1801f9500, FUN_1801f9650, FUN_1801f99d0,
+FUN_1801f9e00) and the CChainOptions handlers FUN_1801f9290 / FUN_1801f9390 / FUN_1801f9540; CChainOptions' map 0x180d2a110 read from
+the binary (596 / 25114 / 25261 -> those three; 2469 / 1893 / 2461 and the other checks -> FUN_1801f9100 = UpdateData + FUN_1801f9940).
+Templates mccoreres 6466 / 1066 / 6459 (exports/mccoreres_dialogs.tsv), the entity names mccoreres strings 4116-4139. Code:
+`viewer/cam2d.c` (CamSelMask, cam_chain_sel_mask, cam_ent_matches_mask, cam_chain_mask_pick_ok, chainable's type test, plane_ok =
+FUN_1801f9e90), `viewer/core_ui/cui_chainmask.c` (the three dialogs' model), cui_chain.c (chain_opts_init / chain_opts_ok, chain_dlg_init,
+chain_mask_picking), cui_sel.c (pick_entity's filter), `viewer-qt/src/chaindlg.cpp` ChainMaskDialog + ChainOptsDialog's buttons.
+
+**sel_mask_type** (400 bytes + LevelMask at +400; ent_matches_mask 0x1802c0390, FUN_1806577c0, Clear = memset 400 + RemoveAll): +0 type
+mask on, +1 colour on, +2 level on, +3 style, +4 width, +5 point style, +6 .. +9 arc diameter / sweep / line length / depth tests, +10
+level list inverted, +0xc type word, +0x10 .. +0x18 surface kinds, +0x19 .. +0x1f drafting kinds, +0x20 .. +0x11f one byte per colour,
++0x120 styles, +0x130 widths, +0x136 point styles, +0x140 .. the ranges. **chain_sel_mask** = 0x1813c4cb0 (its +0xc is DAT_1813c4cbc, the
+chaining entity mask; +1 / +2 = DAT_1813c4cb1 / cb2, +10 = DAT_1813c4cba, +0x20 = DAT_1813c4cd0, the LevelMask DAT_1813c4e40); the image's
+dynamic initializer FUN_180ce1d70 constructs it cleared.
+
+| item | source | rule (port) |
+|---|---|---|
+| entity mask word | run_chain_dlg l.17719; set_chain_options (decomp/mccore_chain_cfg.c l.285-287) | every chaining starts with DAT_1813c4cbc = 0x8f (`chain_dlg_init`); after the Options dialog, Entity mask off -> 0x8f again; on -> the dialog's +0xc |
+| what it limits | FUN_1801e3de0 (decomp/mccore_chaining_next.c l.149), run_chain_dlg's get_event (l.16400-16441), the window / area rewinds | the joint candidates, the picks and Window / Area take only entities whose type bit is in it (`chainable`, `cam_chain_mask_pick_ok`); points are never joint candidates (`type != 1`) |
+| picks | get_current_sel_mask 0x180657590 (dis1.txt: in_chaining and no solid selection -> FUN_1806577c0(out, &chain_sel_mask, hard_ent_sel_mask)), select_ent_univ l.376 / l.889 ent_matches_mask | +2 cleared first when the level list is empty; with the Selection Bar's hard mask clear (not ported) the result is chain_sel_mask: a candidate fails on +1 with its colour byte clear, on +2 when its level (> 0) is not in the list (inverted by +10). `pick_entity` skips such candidates while chaining (`chain_mask_picking`: not in Solids mode / drive / plunge prompts) |
+| Window / Area | FUN_1801f9e90 (decomp/mccore_chain_feat_opts.c l.5300-5359) | chain_color_filter and the colour byte clear -> out; chain_level_filter and +2 and not +10 and the level not listed -> out (with +10 the level loop is skipped: every level passes, as decoded); the plane test as before (`plane_ok`, now also run for Area when only a colour / level filter is on) |
+| joints | FUN_1801e3de0 | unchanged: chain_color_filter / chain_level_filter = the current entity's colour / level (cam2d.c chain_next) |
+| Options init / OK | FUN_1801f9a20 l.5192-5196, FUN_1801f9680 l.5030-5034, FUN_1801f9da0 | the dialog's mask = chain_sel_mask; OK: mask +1 / +2 = the Color / Level checks, chain_sel_mask = the mask, the filters = the checks |
+| buttons | FUN_1801f9940, map 0x180d2a110 | Entity / Color / Level enabled by their checks, updated on every check click |
+| Entity Mask 6466 | FUN_1801f9390, FUN_1801f8e10, FUN_180658690, FUN_180659de0, FUN_1801f9120 | 22 items (4116 Points .. 4139 Copious, 4129 / 4132 absent) all drawn "not present" (FUN_1801f8e10 passes a cleared mask as the second: grey text, dis1.txt confirms the argument order); checks: Points 1, Lines 2, Arcs 4, Solids 0x10000, Parametric Splines 8, NURBS Curves 0x80 from / to +0xc; the surface kinds +0x10 .. +0x18 (a check ORs 0x100 into +0xc), Notes +0x1c / Labels +0x1b (0x10), Witness Lines +0x19 / Leaders +0x1a (0x20), Dimensions +0x1d (0x40), Hatches +0x1e (0x1000), Copious +0x1f (0x800) - those group bits are never cleared; IDOK copies +0xc only into the options' mask; Select All 4172 / Clear All 4173 = FUN_180659a60(1 / 0) |
+| Color Mask 1066 | FUN_1801f9290, FUN_18064db60, FUN_180659ca0, FUN_18064dfb0, FUN_18064dde0 | the colours the database holds (get_ent 0x1f1fff, each once, ascending), "%d" with the swatch bitmap 218 (silver -> the colour); checks = colour bytes; Same as ... 739 = select_ent (empty prompt, in_chaining cleared around it): the colours cleared and the picked entity's colour flipped; Select All 745 / Clear All 749; IDOK copies the 256 colour bytes |
+| Level Mask 6459 | FUN_1801f9540, FUN_18065b780, FUN_18065acf0, FUN_18065bb80, FUN_18065bb60, FUN_18065b9d0 | the levels the database holds, "%d\t%s" (get_levname); checks = in the LevelMask; Same as ... 737 (in_chaining kept: the chaining masks filter that pick); 742 flips +10, bitmap 5743 + it; IDOK copies +10 and the level list |
+| list clicks | FUN_180659600 = CBitmapListBox ON_CONTROL_REFLECT(LBN_SELCHANGE) | plain: the item flips, every other clears; Ctrl: the item flips; Shift with an anchor (DAT_181305304, .data -1, one for all lists): the anchor .. item range = 0 if all set, 1 if all clear, else the anchor's state; the anchor = the item |
+
+**ours / not ported**: the mask dialogs are modal over the Options dialog here too, but non-native (Qt); Same as ... hides both dialogs
+while the pick runs (AfxSuspendWindow on the mask dialog only in Mastercam); select_ent's 0x1f1fff mask is this program's general pick
+(wireframe; surfaces / solids are not offered there); the Help buttons are greyed; the level cap of 1024 levels per mask (LevelMask
+grows). The bitmaps' CreateMappedBitmap colours (silver -> green, red -> grey) do not occur in the pack's images, so they are drawn as
+they are. NOT DECODED: set_clr_sel_bits' argument meaning (used only in the Shift paths below), the general selection's own masks
+(hard / maintained / one-time; get_current_sel_mask outside chaining) - not ported, taken as cleared.
+
+### Shift + click in the general selection (2026-11-30, branch chain-masks) — decomp/chain_masks/shiftchain.c, e7440.asm, e1860.c, emptyshift.c, shift2.c
+- **The masks**: FUN_1804e7440 / FUN_1804e8920 replace chain_sel_mask by get_current_sel_mask() taken before in_chaining is set (the
+  general selection's mask) and set chain_color_filter / chain_level_filter = its +1 / +2, DAT_1813c4cbc = 0x8f (its +0 clear) or
+  +0xc & 0x8f - pushed and restored after (CPushSM / CPushBool). The general selection's masks are not ported: no filter, mask 0x8f
+  (before: the Chaining Options' filters were used - wrong).
+- **The partial-chain state DAT_1813fb410**: byte 0 = 1 from the static initializer FUN_1804de6c0 and never written (refs2.txt), so the
+  "switch" is always on. FUN_1801ddfb0 is called with param_5 = 1 (e7440.asm: [rsp+0x20] = 1, the chain list, param_7 = 1). First
+  Shift click: the chain (add_chain + FUN_1801e8960) gets bit 4 set / cleared and is recorded (FUN_1804e8860: entity, t, chain, the
+  set / clear, each chain entity's bit 0x200 = 0). Next Shift click on another entity of that chain (FUN_1804e2b70, not the first
+  entity): FUN_1801e8e80 sets the partial start, FUN_1801e1860 cuts the chain (open: between the two, reversed when the second comes
+  first; closed: from the chain's first entity to the second), FUN_1804e6fc0 gives the cut part the first click's set / clear and every
+  other recorded entity its recorded bit (0: cleared); the state ends. Any other click ends it (FUN_1804e4d20: 0x8030 sets byte 1 while
+  pending; FUN_1804e2f20 at the pump's end resets when byte 1 is still set; a Shift chain click clears it through FUN_1804e0710), and
+  Esc (FUN_1804e6250 0x8104). Port: core_ui cui_sel.c `sel_shift_chain(e, wx, wy)`, `sel_shift_click_begin / _end`, `sel_shift_reset`.
+- **Shift on empty space** (FUN_1804e8920): chain_area at the point (`cam_chain_area`); over the found chains' entities: all selected ->
+  all unselected, else all selected (FUN_1804e80e0(chains, state != 1)); none found: nothing. Port `sel_shift_area`.
+- ours / not decoded: set_clr_sel_bits(0x200, 0, 0, 5, ..) read as "mark the selected entities" (argument meaning NOT DECODED, bit 1 of the
+  5 not traced); a point entity is still toggled as a plain click; the messages 0x8029 / 0x802a / 0x802f that also end the state are not
+  mapped (only view clicks and Esc here); FUN_1801e1860's -2 path (a partial last chain) cannot occur from these clicks.
+
+## Break entities in Dynamic (2026-11-30, branch chain-dyn; user decision CH-3 item 3) — decomp/chain_dyn/
+Dumps (decomp/ is untracked): `dyn_e25e0_e2be0.asm` (objdump of FUN_1801e25e0 / FUN_1801e28e0 / FUN_1801e2be0 - Ghidra's
+decompile, decomp/mccore_chain_range.c l.7677-7900, drops their exits as "unreachable": FUN_1801e79a0 writes the loop's flags through
+pointers), `dyn_ec820.asm` (FUN_1801ec820), `brk_fa290.asm` (FUN_1801fa290), `cfg_b8270.asm` (the config setter).
+- **Which function**: FUN_1801ec820 (Dynamic 556) on an open chain asks for the arrow (point_proc 4229) and runs FUN_1801e25e0 when
+  the click's distance to the chain's end is <= its distance to the start (0x1801eca16), else FUN_1801e28e0; a closed chain runs
+  FUN_1801e2be0. FUN_1801e25e0 moves the **end** (it writes CHAIN +0x30, 0x1801e2887; the old notes had start / end swapped), FUN_1801e28e0
+  the start (+0x28, 0x1801e2b8a), FUN_1801e2be0 the closed chain's start (+0x28, 0x1801e2db2).
+- **The loop**: FUN_1801e79a0(chain, .., &node, &t, &picked, &done) per mouse event: a move tracks (done 0), a click ends (done 1) with
+  picked = the nearest chain curve within sel_dist (proj_2d_pt_to_curve: its raw parameter t), Esc / nothing: picked 0. FUN_1801e25e0
+  refuses (picked = 0) a pick on the first curve when +0x28 > 1e-12 and t lies before it (d = t - +0x28, negated for a reversed node,
+  d < 0; equal is taken); FUN_1801e28e0 the same on the last curve against +0x30 (d = +0x30 - t). An ending click with picked 0 (or no
+  arrow ever drawn) restores the arrows and changes nothing.
+- **The exit (accepted)**: with chain_dynamic_break (config 6007, Options 702, DAT_1813c4ca1 - FUN_1801b8270 0x1801b82cb) set,
+  message_box_yes_no(4230 "Do you want to break the entity at this position?", title 0 = "", flags 2); on Yes
+  FUN_1801fa290(ent, &new, &t, param_4, param_5 = node reversed) (chn_break_ent_at_t, decomp/mccore_chain_feat_opts.c l.5459):
+  - the entity is copied; a line: the copy starts at P(t), the entity ends at P(t); an arc (type 4): the copy (a0 + sw t, sw (1 - t)),
+    the entity sw t; a spline / NURBS (8 / 0x80): the copy's +0x98 = t, the entity's +0xa0 = t (not reached here: Dynamic refuses a cut
+    inside a spline);
+  - the two swapped when param_4 != param_5 (0x1801fa44f-0x1801fa462); then t = param_5 ? 1.0 : 0.0 for lines / arcs (splines: the
+    entity's +0xa0 / +0x98), rewrite_ent(entity) (the record keeps its eptr: still the chain node), store_ent(copy) with the entity's
+    attributes (a new entity, not in the chain);
+  - param_4: 0 from FUN_1801e25e0 (end), 1 from FUN_1801e28e0 / FUN_1801e2be0. So the record keeps the part along the chain - end move:
+    [0, t] forward / [t, 1] reversed; start move: [t, 1] forward / [0, t] reversed - and the new entity the rest.
+  - then (with or without the break) FUN_1801e25e0: every node after the picked one loses sel bit 4 (FUN_1801ea020(node, 4, 1)), the
+    picked node's next = 0, CHAIN +0x30 = t; FUN_1801e28e0: the nodes before it lose bit 4, it becomes the head, +0x28 = t;
+    FUN_1801e2be0: FUN_1801e8230 rotates the chain to start at the node, +0x28 = t, and after a break the new entity is appended
+    (add_curve_to_chain(&new, node +0x18, append, sel bit 4, ..)) with the node's direction - the closed chain stays whole.
+  - **as decoded, a reversed end node**: the end move stores +0x30 = 1.0 on the reversed record [t, 1] - the raw parameter of its
+    traversed start; the chain's end arrow (FUN_1801e20d0 -> FUN_1801e1f90 eval_curve at +0x30) and every reader taking +0x30 as the
+    end parameter end the chain where that node begins (a zero-length last piece). The start move's 1.0 on a reversed record is its
+    traversed start, i.e. no cut. Ported as decoded (question for the user: CH-3 report).
+- **Port**: cam2d.c `cam_chain_dynamic` (the refusals above; Chain.cut0 / cut1 are fractions along the chain, raw parameter = rev ?
+  1 - f : f at the start, rev ? f : 1 - f at the end); core_ui cui_chain.c `dyn_break` (after an accepted Dynamic pick: the question,
+  the pieces - the record's piece a new record taking the id and users, `mod_pair_noundo` -, the chain's references moved to it, the
+  cut as above, the closed chain's appended piece); dyn_end = end distance <= start distance. Scenes chain_scenes cdb_*.
+- **Undo (decoded, user CH-4 item 3)**: none. FUN_1801e25e0 / 28e0 / 2be0 call no undo function (their calls, by the import table:
+  EraseArrows, GrTemp_Remove, update_graphics, disp_curve_pt_tan_coord, message_box_yes_no, FUN_1801fa290, FUN_1801ea020, FUN_1801e8230,
+  add_curve_to_chain, draw_chain_direction); FUN_1801fa290 calls rewrite_ent (0x1802c5800 -> write_ent 0x1802c7aa0 -> FUN_1802c7ce0:
+  no put_special_undo - the commands that want one call it themselves, e.g. formats/analyze.md) and store_ent (-> FUN_1802c4010 ->
+  FUN_1802c7ce0, see "Cancel and undo" below). A new entity joins an undo step only as one made after an open transaction's
+  UndoTransStart, and the chaining runs outside any: an op's chaining (no UndoTransStart in run_chain_dlg / mcmill), Surfaces >
+  Ruled/Lofted (mccad FUN_1802b2190 chains with FUN_18008b7a0 before FUN_18008bee0's UndoTransStart; Reselect ends the live
+  transaction first with FUN_18008c430 - decomp/surfcreate/create_cmds.c l.3455-3480, 7222-7290, 7937). So Ctrl+Z keeps the break.
+  Port: no undo record (ent_off + new entities + mod_pair_noundo, doc changed). What stays different: the rewritten record is a new
+  entity here (an index, not an eptr), so undoing the earlier step that made the entity does not take the rewritten piece away as
+  Mastercam's would; a wireframe command chaining inside its own open transaction (not traced) would collect the new entity B in it.
+- Not ported: the new entity's selection bits (a copy of the picked entity's, sel bit 4 among them) - display only.
+
+## Sync modes (2026-11-30, branch chain-dyn; user decision CH-3 item 4) — decomp/chain_dyn/sync_range.c (ChainSyn.cpp 0x180214000-0x180217900)
+- **Who syncs**: chain_it_sync (0x180215fc0) = run_chain_dlg(prompt, chains, title callback, param_4 = 1, 0, 0, 1). Callers:
+  Surfaces > Ruled/Lofted (surfcreate FUN_18008b7a0 with ruled_title / loft_title), mill Coons (FUN_18004c110), Loft (FUN_180194ff0),
+  Blend (FUN_1801ba400) and FUN_180202f90 / FUN_18022f9d0 toolpaths (not in this program). Here: G_SLOFT only.
+- **The mode**: g_chain_sync_mode (0x1813c4c9c, short) = config 6008 (FUN_1801b8270 case 0x1778) = Chaining Options combo 2447
+  (4200-4206: None, by Entity, by Branch, by Node, by Point, Manual, Manual/density; > 6 -> 0 in the dialog).
+- **Nodes**: a CHAIN_ENT of type 2 is a sync (a section boundary), 3 ends the first chain's sections (manual modes), 4 holds a density
+  (+0x20 the value; FUN_1802167e0 puts it at the chain's head). number_of_syncs (0x1801e6ad0) = the runs of curves separated by type 2
+  nodes (= the sections); its flag = a type 3 node is in the chain.
+- **run_chain_dlg** (decomp/mccore_chain_range.c, disassembly 0x1801f0df5-0x1801f0e34 / 0x1801f19bb-0x1801f1a4e / 0x1801f1acf-0x1801f1ae0):
+  at the loop's top (sync only): the title callback (prompt); chain_sync_max (0x1812d4520 = -1: off) reached -> end; modes 5 / 6
+  FUN_180215cc0 then done = the chain count, other modes FUN_180214c00(chains, hash, &done); before = the chain count, done =
+  min(done, before). After a pick: mode 6, fewer than 3 chains, more than before and not the End chain command (wParam 4):
+  get_b_real(4212 "Enter density", tol .. 1e38, DAT_1812d37d8 = 1.0 at load, kept) -> FUN_1802167e0(last chain); modes != 5 / 6
+  FUN_180214c00; (OK: out of the loop) modes 5 / 6 FUN_180215cc0. After the loop: mode 2 FUN_180214ce0.
+- **FUN_180214c00**: chains from index done on, not stopped at a branch (CHAIN +9): mode 1 FUN_180215300 (add_syncs_at_ent: the chain
+  rebuilt from its curves with a type 2 node between every two), 3 FUN_180215430 (add_syncs_at_node: the same, but a parametric
+  spline (type 8) of more than one segment is split by FUN_180215810 into one new entity per segment (store_ent), syncs between), 4
+  FUN_1802155f0 (add_syncs_at_point: a sync after a curve that has a next curve when FUN_1801e5180 finds a point entity at the curve's
+  traversed end within chain_tol); the rebuilds keep only the curves (replace_chain). Every processed chain counts when the mode is
+  not 0 (2 included); done += count.
+- **FUN_180215cc0** (manual): s1 = number_of_syncs(first chain) + its type 3 flag; the last chain joins the one before it when the flag
+  is clear or that chain has fewer sections than s1: chain_endpoint distances (3D) from the previous chain's end to the last chain's
+  start / end both > chain_tol -> post_warning 4210 "Selected section is not adjacent to previous section" and unlink_chain(last);
+  the end nearer -> reverse_chain(last); a type 2 node appended to the previous chain unless its last node is one; the last chain's
+  nodes appended; set_chain_closed(previous, chain_tol) in every case.
+- **End chain** (12321, FUN_1801ecb70) with sync and a manual mode: FUN_180215c30 (one chain, no type 3 node: append one), then
+  set_chain_closed on every chain and command 4 (for chain_it_sync, param_5 = 0, nothing more). So: pick the first contour's sections
+  one by one (each pick joins the first chain), End chain, then each further contour's sections (a new chain is started once the
+  previous one has as many sections as the first).
+- **Prompt**: loft_title / ruled_title (decomp/surfloft/titles.c) "%s%s%s%d" = 4866 "Lofted surface: define " / 4868 "Ruled surface:
+  define ", chain_sync_msg's text, 4867 "contour ", count + 1. chain_sync_msg (0x1802160b0, disassembly 0x18021618c-0x180216235): only
+  modes 5 / 6: "section S of " (4207 / 4208); count = the chain count; with a last chain: when (count < 2 or its sections s2 < s1) and
+  it has no type 3 node: S = s2 + 1 and count - 1, else S = 1; no chain: S = 1, count - 1 (not below 0).
+- **The consumer** (loft_ruled_maker, formats/surfaces_loft_decode.md): all_chains_alike needs number_of_syncs(first chain) < 2;
+  break_ctour_smart / FUN_1806ff040 count and sample per section (a type 2 node closes a section: its count = its length / the
+  step - the smallest entity length / point count above tol, restarted per section; the largest over the chains; a chain with another
+  number of sections: 5621 "Warning - inconsistent number of syncs", no surface); FUN_1806ff6d0 flags a sharp corner (end / start
+  tangents dot < 0.99) only inside a section (its length so far > tol) -> 5622 "Sharp corners in the Curve geometry will be ignored
+  unless sync-ed!" and the surface is made; filter_ctour_dat per section; FUN_180702860 spans section by section (the next section's
+  first point - the same position, its own tangent - starts the next span). Type 3 / 4 nodes are not read by it.
+- **Port**: cam2d.h Chain.mark / nmark (the non-curve nodes, each before a curve index, kept through reverse_chain, Last, copies);
+  core_ui cui_chain.c `chain_sync_step` (after every dialog action, the after-pick + loop-top steps), `sync_auto` (modes 1 / 3 / 4;
+  mode 3 = mode 1 here: Ruled/Lofted chains lines and arcs only, CS-9), `sync_manual_merge`, `sync_end_chain`, `sync_prompt`; chain_dump
+  prints `| nodes sync@k end@k dV@k`. cui_surf.c lf_general: sections (counts, sampling, filter, spans), the 5621 / 5622 messages;
+  srf_loft_exec: the alike paths only with fewer than 2 sections in the first chain. Scenes chain_scenes csy_*, srf_scenes srf_loft_sync*.
+- **Sync by Branch** (mode 2, user CH-4 item 4; decomp/chain_dyn/sync_range.c, sync_162a0.asm, sync_16850.asm): FUN_180214ce0 after
+  the dialog's loop (not lathe: one round):
+  - FUN_180215230 for the first chain against the second and every later chain against the one before it: every curve node but the
+    last, k = FUN_1802162a0(node, side 1, other chain, mode -1), k >= 1 -> FUN_180216850(node, 1, k, -1).
+  - FUN_1802162a0: p = the node's end (side turned for a reversed node, FUN_1802167a0); each hash entry (build_hash_table: every drawn
+    point / curve, curves with two entries - start flag 0, end flag 1 - keyed by hash_endpoint = x + y + z, sorted; the lookups scan
+    |key - key(p)| <= 3 chain_tol, which holds every end within chain_tol) of a curve E other than the node's, the previous and the next
+    curve (wrap on a closed chain) whose end lies within chain_tol of p (3D) is a branch; q = E's other end (0x180216539 / 0x180216583);
+    E counts once when an entry of another curve F has its end within chain_tol of q (FUN_1801dddb0) and F is a curve node m of the
+    other chain - mode -1 any m, mode 0 / 1 only when FUN_180215f00(m, mode) (no curve - points do not count - after a sync from m
+    towards the head / end: m in the first / last section).
+  - FUN_180216850(node, side, k, mode): with k > 1, or k == 1 and mode != -1, a point entity at the node's end on that side
+    (store_ent_nodraw with the node entity's level and attributes, sel 0) and a curve node for it; k times: mode 0 the point node; a
+    sync; mode 1, or mode -1 but the last time, the point node - inserted before the node (side 0) or after it, moving on (side 1).
+  - the ends (FUN_1802150a0): a measuring round over the same pairs - the first curve's start (mode 0) and the last curve's end (mode 1)
+    counted, minima / maxima over all; when they differ, an applying round adds count - minimum syncs (with point nodes) at each end.
+  - the loft (FUN_1806ff040 / FUN_1806ff5f0 / FUN_1807002a0 / FUN_1806fe0f0): a point node is a curve of length 0 and 1 point; a section
+    holding only it gives every point there with the tangent v_z_3d (0, 0, 1).
+  Port: cui_chain.c `sync_branch` (at OK, before the sorting, as run_chain_dlg l.18157 / l.18214) over the chains as node lists (SyL);
+  the hash's scan as a direct test of every end (the same set); cui_surf.c lf_general takes point nodes and point sections. Scenes
+  chain_scenes csb_joint / csb_pad / csb_none (3D rungs: not chained in C-plane mode, but in the hash), srf_scenes srf_loft_sync_branch*.
+  Ours: the point entity is drawn at once (store_ent_nodraw only skips the immediate draw); a section mixing a point node and curves
+  (not produced by these steps) is refused; FUN_1806ff6d0's tangent of a point node NOT DECODED (never compared: alone in its section).
+- **Not ported**: FUN_180215810 (a parametric spline split per segment, mode 3): not reachable (no spline chains in Ruled/Lofted here). chain_sync_max
+  (no caller here sets it). Start / End Back / Forward and Dynamic on a chain that has nodes: refused (ours; Mastercam edits the node
+  list with them - not carried). resync_chains / resync_op_chains (operations' stored syncs): no synced operation here.
 
 ## Solid chaining (2026-10-22) — the Chaining dialog's Solids mode
 Decompiles: `decomp/mccore_chain_range.c` (CChainDlg, run_chain_dlg), new `decomp/mcgeomsld_solidchain.c` (mcgeomsld:
@@ -475,6 +688,53 @@ curves outside the C-plane; Dynamic / Partial / branch picks on tilted curves; a
 - CS-13 Pocket (and every non-Contour op) on a chain of tilted lines was generated before (projected to XY by the polyline) and is now
   refused (Mastercam's projection there is not decoded): rt_pocket3d_line. Accept the refusal, or decode chains_to_pock_bounds'
   projection next?
+
+### CS-9 / CS-10 / CS-11 / CS-13 decoded and ported (2026-11-30, branch chain-3d; user: "decode and port the 3D / spline chaining gaps")
+Dumps: decomp/cs11_dist.c (dist_to_arc / _by_pieces / _nurbs / _spline, dist_to_polyline, t_on_line, dist_to_finite_line), decomp/cs11_pick.c +
+cs11_pick.asm + cs11_mem.txt (select_ent_univ's display-list pick, the node walk), decomp/chain_srfedge_dl_mastercam.c (store_curve_pl
+FUN_180137ec0), decomp/cs10_chain_area.c (chain_area, FUN_1801f9e90, chain_to_ctour_array_break, chain_to_pock_bound), decomp/
+cs10_break_append.c (FUN_1805d3f70 -> break_and_append_ent 0x1805d3960).
+
+**CS-11, the pick's parameter on an arc / spline / NURBS.** select_ent_univ (mastercam.dll, decomp/mastercam_seluniv.c l.403-475) calls
+dist_to_arc / dist_to_spline / dist_to_nurbs only when `UnBlanking()` is true or the entity's display-list node is not built; otherwise
+(the normal case) `FUN_18013ca40` on the node's points (asm 18020fa70..18020fb30: its t argument is the same variable the dist_to_
+function would fill, so ep_n_from_t_sel reads it). The node: store_curve_pl (FUN_180137ec0) when the entity is stored / at a file open
+(FUN_18032d870, before fit), +0x80 = get_y_scr_scl then - arcs t 0..1 by 1 / (round(|sweep| / sqrt(3.2 / (y_scr r))) + 1) (min 2 steps),
+every sample; splines t1..t2 by 1 or 1 / ceil(1 / sqrt(3.2 / (y_scr ent +0xa8))), stopping at patch boundaries; NURBS by (t2 - t1) /
+((ncp - 1) deg) or 1 / max(4, ceil(..)), stopping at knots; splines / NURBS drop colinear records (FUN_180137d20 corner, FUN_1801323a0
+dist_ok) as the surface nodes. FUN_180130520 clears only surface (type 8) nodes, so a curve's node keeps its build scale. The pick walks
+the node (FUN_18013e680 with FUN_18013ef90's density, mode DAT_180869ed4 = 1 in the image: r = y_scr now / node scale; r > 3 ->
+floor(r / 3) (<= 15) eval_curve points inserted between records whose clip outcodes share no bit; r < 0.8 -> floor(1 / (1.4 r)) (<= 3)
+records per step, stopping at corners) and takes the segment strictly nearer than the best: t = t[i-1] + (t[i] - t[i-1]) u. Port:
+mcsrfdl.c cdl_build / cdl_pick, core_ui cui_srfdl.c (the curve nodes built in the upload hook - a load before its fit, a new / changed
+entity - at that view; cam2d.c cam_chain_curve_t), cam2d.c ent_pick_t for every arc / spline / NURBS of a click (any plane: the planar
+ones too, where the XY atan2 / break-point rule was ours). A chain holding a tilted arc is now oriented by the click (cui_chain.c; before:
+"the pick side not measured", the seed kept as stored). The view pick inputs (cam_chain_pick_view) now last for the click only.
+Not ported: the dist_to_* branches (no node / UnBlanking: a curve this program cannot evaluate keeps the earlier rule).
+
+**CS-9, Contour on a flat spline chain.** bnci_ctour calls chain_to_ctour_array_break(.., splines_ok = **1**, tol = **ctour_prm = record
+0x1228 (CamParams.ct_rec_tol), ..) (decomp/mcmill_ctour.c l.1422 / l.2052): the earlier note "Contour: splines_ok = 0" was wrong. The spline
+becomes the line records FUN_180282bd0 breaks it into (formats/spline_chain.md), so the contour runs on lines. Port: cam2d.c gen_contour lets a
+flat spline chain through, cam_chain_polyline breaks it at ct_rec_tol (cam_chain_spl_tol; arcs keep their own sampling). Still refused (this
+program reads the chain ENTITY where Mastercam reads the records): the entry at the first entity's midpoint when it is a spline, tabs on such a
+chain, a Dynamic start / end inside a spline; ct_rec_tol 0 (not set). Other operation families' spline handling: Pocket's chains_to_pock_bounds
+-> break_and_append_ent breaks a spline at the pocket's own tol (**pock_prm) - decoded, not ported here (the pocket engines read entities,
+cam2d_pock.c pk_chain_gl); Extrude / the wireframe chain functions: not looked at.
+
+**CS-13, Pocket on a chain that is not flat.** GeneratePocketToolpath runs check_chains_3d before chains_to_pock_bounds (decomp/mcmill_all.c
+l.313530-313541): a 3D chain -> post_pock_warning 0x2309 ("Warning - the boundary does not lie in the construction plane", 0x270b for an
+MC-extensions machine) and no toolpath. The pocket engines already make that test (cam2d_pock.c pk_isl_zs etc.); cam_generate no longer refuses
+a Pocket first with its "NOT DECODED" message (rt_pocket3d_line), and a Pocket chain with a tilted arc gets the 0x2309 text.
+
+**CS-10, Area with curves outside the C-plane.** chain_area: FUN_1801f9e90(0x200) keeps every entity of mask 0x8f with the 3D radio (the
+C-plane radio: FUN_1801fa6e0 + |depth - constr_depth| < chain_plane_tol), add_chain chains them, chain_to_pock_bound(chain, 2 /
+get_x_scr_scl, .., 0 = active view) makes the bounds the nesting tests use: break_and_append_ent world_to_view's line ends into the view
+(the depth dropped), maps an arc of a parallel view (map_arc_to_parallel_view) and turns a tilted one into a NURBS (convert_arc_to_nb),
+breaks splines / NURBS with brk_spline_const_err at that tol (records within tol skipped, the last piece merged into the last record).
+Port: cui_chain.c Area keeps the caller's cam_chain_all (the old-rule override removed) and sets the spline tol 2 / x_scr_scl; cam2d.c
+cam_chain_polyline samples a tilted arc through its world points (mcam_arc_pt) projected to XY (the active view is Top here) - the
+chords are ours (Mastercam breaks the NURBS). Tests: chain ch_cs10_area3d (closed chain of tilted lines found with the 3D radio),
+ch_cs10_area_cplane (none with the C-plane radio), ch_cs11_varc_end / _start (a Front-view arc chained from the clicked end).
 
 ### The node buffer (CS-5, 2026-11-17) — viewer/mcpartline.c csn_nodes1 / csn_reset
 CSplineNodeMgr's spline nodes 1 (DAT_1813c8008, p_3d records) is one buffer for the session: `CSplineNodeMgr::AllocateMem` (mccore

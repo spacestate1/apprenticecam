@@ -62,6 +62,7 @@ void cam_clear_selection(void) {
     ncchains = 0; ncholes = 0; overlay_dirty = 1;
 }
 
+static int sync_prompt(char *buf, size_t n, const char *prompt); static void chain_sync_reset(void);
 void chain_prompt_upd(void) {
     /* run_chain_dlg: "%s %d" (prompt, chain number); per mode: Area 4234 "Select area"; Polygon appends 9904; Partial
        4270 "Select the first entity" / 4271 "Select the last entity" */
@@ -76,6 +77,8 @@ void chain_prompt_upd(void) {
     if (dyn_state) { snprintf(cam_msg, sizeof cam_msg, "Select a chain arrow to move"); return; }   /* FUN_1801ec820 point_proc 0x1085 */
     if (chain_single == 0 && ncchains && cchains[ncchains - 1].branch) { snprintf(cam_msg, sizeof cam_msg, "Branch point reached.  Select next branch."); return; }   /* 4269 */
     int nwf = 0; for (int i = 0; i < ncchains; i++) if (!cchains[i].sld) nwf++;   /* number_of_chains: the dialog's CHAINs (solid chains come after chain_it) */
+    char sp[300];                                    /* chain_it_sync's title callback in a manual sync mode (chain_sync_msg) */
+    if (sync_prompt(sp, sizeof sp, chain_prompt)) { snprintf(cam_msg, sizeof cam_msg, "%s%s", sp, chain_single == 5 ? "\nSketch polygon for selection\nDouble-click or Enter to end polygon" : ""); return; }
     snprintf(cam_msg, sizeof cam_msg, "%s %d%s", chain_prompt, nwf + 1, chain_single == 5 ? "\nSketch polygon for selection\nDouble-click or Enter to end polygon" : "");
 }
 /* CChainDlg constructor (FUN_1801ead40, decomp/mccore_chain_range.c l.14466-14503): the mode = DAT_1813c4bb4 when config
@@ -86,8 +89,9 @@ void chain_dlg_init(void) {
     int m = chain_last_mode && cfg_chain_last_mode ? chain_last_mode : cfg_chain_mode;
     chain_single = m >= 0 && m < 10 ? m2o[m] : 0;
     if (!cfg_chain_last_mode) { cam_chain_plane_filter = cfg_chain_plane_def; chain_wait = cfg_chain_wait_def; }
-    win_group_n = 0; poly_n = 0;
-    sld_reset();                                     /* run_chain_dlg: +0x17f8 from DAT_1813c4bb2 when solids may be chained */
+    win_group_n = 0; poly_n = 0; chain_sync_reset();
+    cam_chain_sel_mask.types = 0x8f;                 /* run_chain_dlg l.17719: DAT_1813c4cbc (chain_sel_mask +0xc) = 0x8f for every chaining */
+    sld_reset();                                    /* run_chain_dlg: +0x17f8 from DAT_1813c4bb2 when solids may be chained */
 }
 /* run_chain_dlg end (l.18160-18186): the mode kept in DAT_1813c4bb4 for the next dialog */
 void chain_dlg_done(void) {
@@ -127,7 +131,10 @@ static CamParams ms_seed; static int ms_seed_tool;              /* the op as its
 /* mcgeomsld's solid selection (sld_init_solid_surfs_selection S:404 clears it): the body list DAT_1803e81d8 / types 0x1803e8318
    and the face list DAT_1803e8200 / types 0x1803e8340 - here one list, face -1 = a body; the type of new picks
    (sld_set_toolp_srf_type S:1010, DAT_1803e80e0: 0 drive, 4 check); the solids' selection bit 4 (rewrite_ent of SOLID_ID) */
-typedef struct { int s, f, type; } MsPick;
+typedef struct { int s, f, type; } MsPick;   /* s: F.solids index, or (SS-4, ours) -(b + 2) for body b of the solids made here */
+#define MS_SB(b) (-(b) - 2)
+#define MS_ISSB(s) ((s) <= -2)
+#define MS_B(s) (-(s) - 2)
 static MsPick *ms_pk; static int ms_npk, ms_pkcap, ms_ptype;
 static unsigned char *ms_bsel; static int ms_nbsel;
 
@@ -157,13 +164,23 @@ static void ms_bits(void) { if (ms_nbsel != F.nsolids || !ms_bsel) { free(ms_bse
    (cui_sel.c sel_click_solid), Esc / clear (set_clr_sel_bits_all with 0x1f1fff includes SOLID_ID) */
 int sld_sel_is(int si) { return ms_bsel && si >= 0 && si < ms_nbsel && ms_nbsel == F.nsolids && ms_bsel[si]; }
 void sld_sel_toggle(int si) { if (si < 0 || si >= F.nsolids) return; ms_bits(); ms_bsel[si] = !ms_bsel[si]; overlay_dirty = 1; }
-void sld_sel_clear(void) { if (ms_bsel) memset(ms_bsel, 0, ms_nbsel); overlay_dirty = 1; }
-int sld_sel_count(void) { int n = 0; for (int i = 0; ms_bsel && ms_nbsel == F.nsolids && i < ms_nbsel; i++) n += ms_bsel[i] != 0; return n; }
+/* the solids made here (sbodies, cui_feat.c) are SOLID_ID entities in Mastercam like the part's: the same selection bit 4 (formats/solid_delete.md 9).
+   Kept per body index (ours: the bodies are rebuilt from the features, their indices stay) */
+static unsigned char *sb_sel; static int sb_nsel;
+int sld_bsel_is(int b) { return sb_sel && b >= 0 && b < sb_nsel && b < nsbodies && !BODY_GONE(&sbodies[b]) && sb_sel[b]; }
+void sld_bsel_toggle(int b) {
+    if (b < 0 || b >= nsbodies) return;
+    if (b >= sb_nsel) { unsigned char *n = realloc(sb_sel, (size_t)nsbodies); if (!n) return; memset(n + sb_nsel, 0, (size_t)(nsbodies - sb_nsel)); sb_sel = n; sb_nsel = nsbodies; }
+    sb_sel[b] = !sld_bsel_is(b) && !BODY_GONE(&sbodies[b]); overlay_dirty = 1;
+}
+void sld_sel_clear(void) { if (ms_bsel) memset(ms_bsel, 0, ms_nbsel); if (sb_sel) memset(sb_sel, 0, (size_t)sb_nsel); overlay_dirty = 1; }
+int sld_sel_count(void) { int n = 0; for (int i = 0; ms_bsel && ms_nbsel == F.nsolids && i < ms_nbsel; i++) n += ms_bsel[i] != 0;
+    for (int b = 0; b < sb_nsel; b++) n += sld_bsel_is(b); return n; }   /* part solids + solids made here */
 /* set_clr_sel_bits_all(0, 4, 0, 4, 0x1f1fff, ..): every selection bit 4 off - the surfaces' (the general selection, ent_sel) and the solids' */
 static void ms_clear_sel(void) {
     if (ent_sel) memset(ent_sel, 0, ent_sel_n);
     nselected = 0;
-    ms_bits(); memset(ms_bsel, 0, ms_nbsel);
+    ms_bits(); memset(ms_bsel, 0, ms_nbsel); if (sb_sel) memset(sb_sel, 0, (size_t)sb_nsel);
     overlay_dirty = 1;
 }
 static int ms_pk_find(int s, int f) { for (int i = 0; i < ms_npk; i++) if (ms_pk[i].s == s && ms_pk[i].f == f) return i; return -1; }
@@ -185,13 +202,35 @@ static int ms_solid_visible(int s) { return s >= 0 && s < F.nsolids && (F.solids
 /* one solid pick (sld_sel_solid_surfs S:914): the current type's entries are taken out (FUN_1800cd8a0), the pick toggles the entry in them
    (FUN_1800a92f0 I:1098: an entry already there is removed, else appended), the solids of the remaining bodies get selection bit 4,
    everything is merged back (FUN_1800af580). Shift + face (the tangent faces, sld_array_pick A:687) NOT PORTED */
+static void ms_bsel_sync(void);
 static void ms_pick_solid(int s, int f) {
     ms_bits();
     int k = ms_pk_find(s, f);
     if (k >= 0 && ms_of_type(ms_pk[k].type, ms_ptype)) { memmove(ms_pk + k, ms_pk + k + 1, sizeof *ms_pk * (ms_npk - k - 1)); ms_npk--; }
     else ms_merge(s, f, ms_ptype, 0);
+    ms_bsel_sync();
+}
+/* Shift + a face (sld_array_pick @1800a8e90: GetAsyncKeyState(VK_SHIFT) < 0 and ps_is_face -> sld_add_tangent_face_sel @1800a8390 with
+   the faces array; decomp in ~/mastercam-re/work/sld_actsel/tangent.c): the face and the faces joined to it over smooth edges (FUN_1800a8570:
+   PK_FACE_ask_edges, PK_EDGE_is_smooth(edge, 1e-5), PK_EDGE_ask_faces, recursively); when one of them is not in the current type's list
+   all the missing ones are added, else all of them are removed (ps_hilight_edges / ps_unhilight_edges, then ps_redraw_hilights) */
+static void ms_pick_faces(int s, const int *fv, int n) {
+    ms_bits();
+    int missing = 0;
+    for (int i = 0; i < n && !missing; i++) { int k = ms_pk_find(s, fv[i]); if (k < 0 || !ms_of_type(ms_pk[k].type, ms_ptype)) missing = 1; }
+    for (int i = 0; i < n; i++) {
+        int k = ms_pk_find(s, fv[i]);
+        if (missing) { if (k < 0 || !ms_of_type(ms_pk[k].type, ms_ptype)) ms_merge(s, fv[i], ms_ptype, 0); }
+        else if (k >= 0) { memmove(ms_pk + k, ms_pk + k + 1, sizeof *ms_pk * (ms_npk - k - 1)); ms_npk--; }
+    }
+    ms_bsel_sync();
+}
+static void ms_bsel_sync(void) {
     memset(ms_bsel, 0, ms_nbsel);                  /* set_clr_sel_bits_all(.., 0x10000, ..), then bit 4 on the current type's bodies */
-    for (int i = 0; i < ms_npk; i++) if (ms_pk[i].f < 0 && ms_of_type(ms_pk[i].type, ms_ptype) && ms_pk[i].s < ms_nbsel) ms_bsel[ms_pk[i].s] = 1;
+    for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b)) sld_bsel_toggle(b);   /* (the solids made here: SOLID_ID too, SS-4) */
+    for (int i = 0; i < ms_npk; i++) if (ms_pk[i].f < 0 && ms_of_type(ms_pk[i].type, ms_ptype)) {
+        if (MS_ISSB(ms_pk[i].s)) { if (!sld_bsel_is(MS_B(ms_pk[i].s))) sld_bsel_toggle(MS_B(ms_pk[i].s)); }
+        else if (ms_pk[i].s >= 0 && ms_pk[i].s < ms_nbsel) ms_bsel[ms_pk[i].s] = 1; }
     overlay_dirty = 1;
 }
 static void ms_prompt(void);
@@ -201,12 +240,37 @@ void drv_toggle_face(int si, int f) {
     if (f >= sld_part_nface(si)) { snprintf(cam_msg, sizeof cam_msg, "solid %d has no face %d", si + 1, f); return; }
     ms_pick_solid(si, f); ms_prompt();
 }
+/* SS-4 (formats/solid_delete.md 14): a solid made here in the drive / check prompt - the same picks as a part solid's (select_ents mask 0x110100
+   has SOLID_ID; the solids made here are SOLID_ID entities in Mastercam) */
+static int ms_body_visible(int b) { return b >= 0 && b < nsbodies && !BODY_GONE(&sbodies[b]); }
+void drv_toggle_body(int b) { if (drv_pick && ms_live() && ms_body_visible(b)) { ms_pick_solid(MS_SB(b), -1); ms_prompt(); } }
+void drv_toggle_body_face(int b, int f) {
+    if (!drv_pick || !ms_live() || !ms_body_visible(b) || f < 0) return;
+    if (f >= sld_body_nface(b)) { snprintf(cam_msg, sizeof cam_msg, "solid %d has no face %d", b + 1, f); return; }
+    ms_pick_solid(MS_SB(b), f); ms_prompt();
+}
 void drv_toggle_surf(int k) {                     /* select_ents: the surface's selection bit 4 (the general selection) */
     if (!drv_pick || !ms_live() || k < 0 || k >= F.nsurfs) return;
     int e = F.surfs[k].ent; if (e < 0 || e >= F.nents || F.ents[e].type != E_SURF) return;
     sel_toggle(e); ms_prompt();
 }
-void drv_click(float mx, float my) {
+/* the tangent faces of face F of a part solid (S >= 0) or of a solid made here (MS_SB(b)), F included; malloc'd, the count (0: none known) */
+#define MS_TAN_TOL 1e-5                           /* PK_EDGE_is_smooth's tolerance in FUN_1800a8570 (.rdata 0x1802ccba0) */
+static int ms_tangent_faces(int s, int f, int **out) {
+    *out = NULL;
+    if (MS_ISSB(s)) { int b = MS_B(s); if (b < 0 || b >= nsbodies || !sbodies[b].occ) return 0; return ocs_tangent_faces_tol(sbodies[b].occ, f, MS_TAN_TOL, out); }
+    if (s < 0 || s >= F.nsolids) return 0;
+    const Solid *so = &F.solids[s];
+    if (so->brep) { OcsBody *ob = ocs_from_brep(so->brep, so->brep_n); if (!ob) return 0; int n = ocs_tangent_faces_tol(ob, f, MS_TAN_TOL, out); ocs_unref(ob); return n; }
+    return so->xt ? ocs_xt_tangent_faces(so->xt, so->xt_size, solid_scale, f, MS_TAN_TOL, out) : 0;
+}
+static void ms_shift_face(int s, int f) {
+    int *v = NULL, n = ms_tangent_faces(s, f, &v);
+    if (n <= 0) { free(v); ms_pick_solid(s, f); return; }   /* ours: no tangency known (no B-rep here) - the face alone */
+    ms_pick_faces(s, v, n); free(v);
+}
+void drv_click(float mx, float my) { drv_click_mod(mx, my, 0); }
+void drv_click_mod(float mx, float my, int shift) {
     if (!drv_pick || !ms_live()) return;
     /* ours: select_ents' order between the general selection and the solid selection is NOT DECODED - a surface within the
        aperture first (select_ent_univ's rule, cui_sel.c), else a part solid under the cursor */
@@ -218,12 +282,14 @@ void drv_click(float mx, float my) {
     if (!ms_sld_body && !ms_sld_faces) return;
     if (ms_sld_faces) {                           /* a face: OUR hit test (N13-3), the ray's front face of this program's XT face tessellation */
         int si, fi; double hp[3]; int k = sld_pick_part_face(mx, my, &si, &fi, hp);
-        if (k == 2) { snprintf(cam_msg, sizeof cam_msg, "A solid made in this session: its faces are NOT PORTED (only the part's solids)"); return; }
-        if (k == 1) drv_toggle_face(si, fi);
+        if (k == 2) { int kd, b, f2; if (sld_pick_gs_face_front(mx, my, 1, -1, &kd, &b, &f2, hp) == 1) {   /* SS-4: a solid made here */
+                if (shift && ms_body_visible(b) && f2 >= 0 && f2 < sld_body_nface(b)) { ms_shift_face(MS_SB(b), f2); ms_prompt(); } else drv_toggle_body_face(b, f2); } return; }
+        if (k == 1) { if (shift && si >= 0 && si < F.nsolids && fi >= 0 && fi < sld_part_nface(si)) { ms_shift_face(si, fi); ms_prompt(); } else drv_toggle_face(si, fi); }
         return;
     }
     int si = sld_pick_part_solid(mx, my);         /* a body: the same ray (ours) */
-    if (si >= 0) drv_toggle(si);
+    if (si >= 0) { drv_toggle(si); return; }
+    { int kd, b, f2; double hp[3]; if (sld_pick_gs_face_front(mx, my, 1, -1, &kd, &b, &f2, hp) == 1) drv_toggle_body(b); }   /* SS-4: a solid made here */
 }
 /* sld_sel_selected_solid_surfs(true, false) (S:832): the current type's bodies taken out and dropped, every visible solid with
    selection bit 4 added as a body, the faces kept, merged back */
@@ -236,6 +302,7 @@ static void ms_sel_selected_solids(void) {
     }
     ms_npk = n;
     for (int s = 0; s < ms_nbsel; s++) if (ms_bsel[s] && ms_solid_visible(s)) ms_merge(s, -1, ms_ptype, 0);
+    for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b)) ms_merge(MS_SB(b), -1, ms_ptype, 0);   /* SS-4 */
     for (int i = 0; i < nk; i++) ms_merge(keep[i].s, keep[i].f, ms_ptype, 0);
     free(keep);
 }
@@ -247,7 +314,8 @@ static void ms_sel_all_surfs(void) {
         if (!ent_sel[e]) { ent_sel[e] = 1; nselected++; } }
 }
 /* sld_sel_all_solid_surfs (S:528): every visible solid as a body of the current type */
-static void ms_sel_all_solids(void) { for (int s = 0; s < F.nsolids; s++) if (ms_solid_visible(s)) ms_merge(s, -1, ms_ptype, 0); }
+static void ms_sel_all_solids(void) { for (int s = 0; s < F.nsolids; s++) if (ms_solid_visible(s)) ms_merge(s, -1, ms_ptype, 0);
+    for (int b = 0; b < nsbodies; b++) if (ms_body_visible(b)) ms_merge(MS_SB(b), -1, ms_ptype, 0); }   /* SS-4 */
 /* sld_sel_all_unselected_solid_surfs (S:597): of the bodies with picked faces, the faces not picked; every visible solid that is in
    neither list; merged with the current type */
 static void ms_sel_unselected_solids(void) {
@@ -257,6 +325,12 @@ static void ms_sel_unselected_solids(void) {
         for (int i = 0; i < n0; i++) if (ms_pk[i].s == s) { if (ms_pk[i].f >= 0) hasf = 1; else hasb = 1; }
         if (hasf) { int nf = sld_part_nface(s); for (int f = 0; f < nf; f++) if (ms_pk_find(s, f) < 0) ms_merge(s, f, ms_ptype, 0); }
         else if (!hasb && ms_solid_visible(s)) ms_merge(s, -1, ms_ptype, 0);
+    }
+    for (int b = 0; b < nsbodies; b++) {                 /* SS-4: the solids made here the same way */
+        int s = MS_SB(b), hasf = 0, hasb = 0;
+        for (int i = 0; i < n0; i++) if (ms_pk[i].s == s) { if (ms_pk[i].f >= 0) hasf = 1; else hasb = 1; }
+        if (hasf) { int nf = sld_body_nface(b); for (int f = 0; f < nf; f++) if (ms_pk_find(s, f) < 0) ms_merge(s, f, ms_ptype, 0); }
+        else if (!hasb && ms_body_visible(b)) ms_merge(s, -1, ms_ptype, 0);
     }
 }
 /* tp_surf_list (l.22410): a selected surface's record - in database order (get_raw_ent: F.ents order here), its own bits 4 / 0x20
@@ -301,6 +375,19 @@ static void ms_check_end(void) {
        SldToolPOp is not written (stage S6, decision N13-6); flags = the solid's own bits 4 / 0x20: which code sets them is NOT
        DECODED - set to the body type / the faces' common type, as every corpus record has them (surface_selection.md 7.3; mixed: 0) */
     ms_nrface = 0;
+    for (int s = MS_SB(nsbodies - 1); MS_ISSB(s) && s <= MS_SB(0); s++) {   /* SS-4: the solids made here (made after the part's, so later in sld_assign_toolp's list) */
+        int any = 0, whole = -1, ft = -1, mixed = 0;
+        for (int i = 0; i < ms_npk; i++) if (ms_pk[i].s == s) { any = 1; if (ms_pk[i].f < 0) whole = ms_pk[i].type; else { if (ft >= 0 && ft != ms_pk[i].type) mixed = 1; ft = ms_pk[i].type; } }
+        if (!any || ms_nref >= CAM_REF_MAX) continue;
+        CamRef *r = &ms_ref[ms_nref]; memset(r, 0, sizeof *r);
+        r->cls = TP_ECLS_SOLID; r->index = -1; r->idn = 0; r->link = 0; r->sbody = MS_B(s) + 1;
+        r->flags = (unsigned)(whole >= 0 ? whole : mixed ? 0 : ft) & 0x24;
+        for (int i = 0; i < ms_npk; i++) if (ms_pk[i].s == s && ms_pk[i].f >= 0 && ms_nrface < CAM_REF_FACE_MAX) {
+            CamRefFace *q = &ms_rface[ms_nrface++]; q->ref = ms_nref; q->face = ms_pk[i].f; q->type = ms_pk[i].type; }
+        if (whole >= 0 && (ft >= 0 || mixed) && ms_nrface < CAM_REF_FACE_MAX) {   /* N13-6: picked whole AND by faces - FUN_1800b8880's +0x90 / +0x148 beside the list */
+            CamRefFace *q = &ms_rface[ms_nrface++]; q->ref = ms_nref; q->face = -1; q->type = whole; }
+        ms_nref++;
+    }
     for (int s = F.nsolids - 1; s >= 0; s--) {
         int any = 0, whole = -1, ft = -1, mixed = 0;
         for (int i = 0; i < ms_npk; i++) if (ms_pk[i].s == s) { any = 1; if (ms_pk[i].f < 0) whole = ms_pk[i].type; else { if (ft >= 0 && ft != ms_pk[i].type) mixed = 1; ft = ms_pk[i].type; } }
@@ -310,6 +397,8 @@ static void ms_check_end(void) {
         r->flags = (unsigned)(whole >= 0 ? whole : mixed ? 0 : ft) & 0x24;
         for (int i = 0; i < ms_npk; i++) if (ms_pk[i].s == s && ms_pk[i].f >= 0 && ms_nrface < CAM_REF_FACE_MAX) {
             CamRefFace *q = &ms_rface[ms_nrface++]; q->ref = ms_nref; q->face = ms_pk[i].f; q->type = ms_pk[i].type; }
+        if (whole >= 0 && (ft >= 0 || mixed) && ms_nrface < CAM_REF_FACE_MAX) {   /* N13-6: picked whole AND by faces - FUN_1800b8880's +0x90 / +0x148 beside the list */
+            CamRefFace *q = &ms_rface[ms_nrface++]; q->ref = ms_nref; q->face = -1; q->type = whole; }
         ms_nref++;
     }
     ms_clear_sel(); drv_pick = 0;
@@ -320,8 +409,10 @@ static int ms_ref_count(const CamRef *R, int nr, const CamRefFace *Q, int nq) {
     int n = 0;
     for (int d = 0; d < nr; d++) {
         if (R[d].cls != TP_ECLS_SOLID) { n++; continue; }
-        int whole = 1; for (int i = 0; i < nq; i++) if (Q[i].ref == d) { n++; whole = 0; }
-        if (whole && R[d].index >= 0 && R[d].index < F.nsolids) { int nf = sld_part_nface(R[d].index); n += nf > 0 ? nf : 1; }
+        int whole = 1; for (int i = 0; i < nq; i++) if (Q[i].ref == d && Q[i].face >= 0) { n++; whole = 0; }
+        for (int i = 0; i < nq; i++) if (Q[i].ref == d && Q[i].face < 0) whole = 1;   /* N13-6: picked whole too */
+        if (whole && R[d].sbody > 0) { int nf = sld_body_nface(R[d].sbody - 1); n += nf > 0 ? nf : 1; }   /* SS-4 */
+        else if (whole && R[d].index >= 0 && R[d].index < F.nsolids) { int nf = sld_part_nface(R[d].index); n += nf > 0 ? nf : 1; }
     }
     return n;
 }
@@ -512,6 +603,7 @@ int ms_face_picked(int si, int f) {
     for (int i = 0; i < ms_npk; i++) if (ms_pk[i].s == si && ms_pk[i].f == f) return 1;
     return 0;
 }
+int ms_body_face_picked(int b, int f) { return ms_face_picked(MS_SB(b), f); }   /* SS-4: a face of a solid made here */
 void ms_selbar_toggle(int face) {
     if (!ms_selbar_enabled()) return;
     if (face) ms_sld_faces = !ms_sld_faces; else ms_sld_body = !ms_sld_body;
@@ -599,9 +691,10 @@ static void ms_begin(int t) {
 void ms_dump(void) {
     printf("    srfsel phase %d prompt %d faces %d cfg %d/%d/%d/%d boss %d npick %d nref %d nrface %d pt %d\n", ms_live() ? ms_phase : 0, drv_pick, ms_sld_faces,
            cfg_ms_all_geom, cfg_ms_toolcont, cfg_ms_mach_stl, cfg_ms_show_dlg, ms_boss, ms_npk, ms_nref, ms_nrface, plg_pick);
-    for (int i = 0; i < ms_npk; i++) printf("    srfsel pick solid %d %s %d type %d\n", ms_pk[i].s + 1, ms_pk[i].f < 0 ? "body" : "face", ms_pk[i].f < 0 ? 0 : ms_pk[i].f, ms_pk[i].type);
+    for (int i = 0; i < ms_npk; i++) printf("    srfsel pick %s %d %s %d type %d\n", MS_ISSB(ms_pk[i].s) ? "made-here solid" : "solid", MS_ISSB(ms_pk[i].s) ? MS_B(ms_pk[i].s) + 1 : ms_pk[i].s + 1, ms_pk[i].f < 0 ? "body" : "face", ms_pk[i].f < 0 ? 0 : ms_pk[i].f, ms_pk[i].type);
     for (int e = 0; ent_sel && e < ent_sel_n && e < F.nents; e++) if (ent_sel[e] && F.ents[e].type == E_SURF) printf("    srfsel selected surface %d\n", F.ents[e].srf + 1);
     for (int s = 0; ms_bsel && s < ms_nbsel; s++) if (ms_bsel[s]) printf("    srfsel selected solid %d\n", s + 1);
+    for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b)) printf("    srfsel selected made-here solid %d\n", b + 1);   /* SS-4 */
     const CamOp *ops[MAX_CAMOPS + 1]; int no = 0;
     if (ms_live() && ms_phase >= MS_DLG) ops[no++] = &pending;
     for (int j = 0; j < ncamops; j++) if (cam_type_is_3d(camops[j]->p.type)) ops[no++] = camops[j];
@@ -611,7 +704,7 @@ void ms_dump(void) {
         printf("    srfsel %s %s: %d ref, %d face, chains %d (role 2: %d, role 3: %d), points %d, moves %d, dirty %d\n", o == &pending ? "pending" : "op", o->name, o->nref, o->nrface,
                o->nchains, n2, n3, o->nholes, o->nm, o->dirty);
         for (int d = 0; d < o->nref; d++) printf("    srfsel   ref %d: %s %d idn %d flags 0x%x link %d\n", d, o->ref[d].cls == TP_ECLS_SOLID ? "solid" : o->ref[d].cls == TP_ECLS_SURF ? "surface" : "other",
-                                                 o->ref[d].index + 1, o->ref[d].idn, o->ref[d].flags, o->ref[d].link);
+                                                 o->ref[d].sbody ? -o->ref[d].sbody : o->ref[d].index + 1, o->ref[d].idn, o->ref[d].flags, o->ref[d].link);   /* SS-4: a made-here solid as -(body + 1) */
         for (int d = 0; d < o->nrface; d++) printf("    srfsel   face: ref %d face %d type 0x%x\n", o->rface[d].ref, o->rface[d].face, o->rface[d].type);
         for (int h = 0; h < o->nholes; h++) printf("    srfsel   point %.4f,%.4f\n", o->holes[h].x, o->holes[h].y);
     }
@@ -686,7 +779,8 @@ void chain_keep_last(void) {
     nlast_chains = 0;
     for (int i = 0; i < ncchains; i++) { if (cchains[i].sld) continue;   /* the dialog's CHAINs only (solid chains come after chain_it) */
         Chain *d = &last_chains[nlast_chains++]; *d = cchains[i];
-        d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, cchains[i].ent, d->n * sizeof(int)); memcpy(d->rev, cchains[i].rev, d->n * sizeof(int)); }
+        d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, cchains[i].ent, d->n * sizeof(int)); memcpy(d->rev, cchains[i].rev, d->n * sizeof(int));
+        d->mark = NULL; d->nmark = 0; for (int m = 0; m < cchains[i].nmark; m++) cam_chain_add_mark(d, cchains[i].mark[m].at, cchains[i].mark[m].type, cchains[i].mark[m].v, 0); }   /* lastchn.tmp keeps every CHAIN_ENT (FUN_1801e7be0: 0x40-byte records) */
 }
 
 /* ------------------------------------------------------------------------------------------------ Window / Polygon / Vector */
@@ -699,10 +793,259 @@ int cui_spline_chaining(void) { return cam_mode == CAM_ENGRAVE && !ex_mode && !g
    generator refuses what it does not take (cam_generate). Extrude and the wireframe chain functions keep the old rule (planar lines /
    arcs): their handling of such curves is not checked here (a pick on one says so, chain_off_consumer) */
 int cui_all_chaining(void) { return cam_mode && !ex_mode && !geo_chaining && !sld_mode; }
+/* ------------------------------------------------------------------------------------------------ sync chaining */
+/* chain_it_sync (mccore 0x180215fc0) = run_chain_dlg(.., param_4 = 1): here Surfaces > Ruled/Lofted only (surfcreate FUN_18008b7a0,
+   decomp/surfcreate/create_cmds.c l.6873; the mill Coons / Loft / Blend toolpaths that also call it are not in this program). The
+   sync mode g_chain_sync_mode = config 6008 / Chaining Options 2447 (0 None, 1 by Entity, 2 by Branch, 3 by Node, 4 by Point, 5 Manual,
+   6 Manual/density: mccoreres 4200-4206). run_chain_dlg's sync steps (decomp/mccore_chain_range.c l.17810-17825 at the loop's top,
+   l.18114-18141 after a pick, l.18157 at the end; decomp/chain_dyn/sync_range.c = ChainSyn.cpp 0x180214000-0x180217900):
+     loop top: modes 5 / 6 FUN_180215cc0 (the manual merge) and done = the chain count, other modes FUN_180214c00(&done); then
+       before = the chain count, done = min(done, before) (local_d370 / local_d366);
+     after a pick: mode 6 with fewer than 3 chains, more than before and not the End chain command (wParam 4): get_b_real(4212
+       "Enter density", tol .. 1e38, DAT_1812d37d8 = 1.0 at start) -> FUN_1802167e0 a type 4 node at the last chain's head; modes
+       other than 5 / 6 FUN_180214c00, modes 5 / 6 FUN_180215cc0;
+     at the end: mode 2 FUN_180214ce0 (add_syncs_at_branch: sync_branch below, run at OK).
+   chain_sync_max (0x1812d4520 = -1: no limit; set by no caller here) is not ported. Here the steps run after every dialog action
+   (the wrappers below, cfl_off): the loop top's steps repeat the after-pick ones without effect. */
+static int sync_done, sync_before; static double sync_density = 1.0;   /* local_d370, local_d366, DAT_1812d37d8 (.data 1.0) */
+static int chain_sync_on(void) { return geo_chaining && geo_cmd == G_SLOFT && !sld_mode; }
+static int sync_manual(void) { return cfg_sync_mode == 5 || cfg_sync_mode == 6; }   /* (ushort)(g_chain_sync_mode - 5) < 2 */
+static void chain_sync_reset(void) { sync_done = 0; sync_before = 0; }   /* run_chain_dlg: local_d370 = local_d366 = 0 */
+static V3 sync_end_pt(const Chain *c, int end) {         /* chain_endpoint (0x1801dde80) of the first / last curve */
+    const Ent *e = &F.ents[c->ent[end ? c->n - 1 : 0]]; int r = c->rev[end ? c->n - 1 : 0];
+    return end ? (r ? e->a : e->b) : (r ? e->b : e->a);
+}
+/* FUN_180214c00: every chain from index `done` on that is not stopped at a branch (CHAIN +9) gets its syncs - mode 1 FUN_180215300
+   (add_syncs_at_ent: a type 2 node between every two curves), 3 FUN_180215430 (add_syncs_at_node: the same, a parametric spline of
+   several segments split into one entity per segment by FUN_180215810 - splines are not chained by Ruled/Lofted here (CS-9), so
+   never reached), 4 FUN_1802155f0 (add_syncs_at_point: after a curve that has a next curve, a sync when FUN_1801e5180 finds a point
+   entity at the curve's traversed end within chain_tol); each rebuilds the chain from its curves only (replace_chain: earlier
+   nodes of other types are gone); every processed chain counts when the mode is not 0 (mode 2 too), done += the count */
+static void sync_auto(void) {
+    int cnt = 0;
+    for (int i = 0; i < ncchains; i++) {
+        Chain *c = &cchains[i];
+        if (i < sync_done || c->branch || c->sld) continue;
+        if (cfg_sync_mode == 1 || cfg_sync_mode == 3 || cfg_sync_mode == 4) {
+            free(c->mark); c->mark = NULL; c->nmark = 0;
+            for (int k = 0; k + 1 < c->n; k++) {
+                if (cfg_sync_mode == 4) { const Ent *e = &F.ents[c->ent[k]]; if (!cam_point_at(&F, c->ent[k], c->rev[k] ? e->a : e->b, cfg_chain_tol)) continue; }
+                cam_chain_add_mark(c, k + 1, 2, 0, 0);
+            }
+        }
+        if (cfg_sync_mode != 0) cnt++;
+    }
+    sync_done += cnt;
+}
+/* FUN_180215cc0 (the manual modes): with s1 = number_of_syncs(first chain) and the type 3 flag of the first chain, the last chain
+   joins the one before it while that one has fewer sections than the first chain or the first chain is not ended: the last chain
+   must touch the previous chain's end (chain_endpoint distances, 3D, both > chain_tol: post_warning 4210 "Selected section is not
+   adjacent to previous section" and the last chain is unlinked), turned round when its end is the nearer (reverse_chain), a type 2
+   node appended to the previous chain unless its last node is one, then all the last chain's nodes; set_chain_closed(previous,
+   chain_tol) either way */
+static void sync_manual_merge(void) {
+    if (ncchains < 2) return;
+    int fl1; int s1 = cam_chain_nsections(&cchains[0], &fl1);
+    Chain *last = &cchains[ncchains - 1], *prev = &cchains[ncchains - 2];
+    int fl2; int s2 = cam_chain_nsections(prev, &fl2);
+    if ((!fl1 || s2 < s1) && last->n > 0 && prev->n > 0) {
+        V3 pe = sync_end_pt(prev, 1), ls = sync_end_pt(last, 0), le = sync_end_pt(last, 1);
+        double d1 = sqrt((ls.x - pe.x) * (ls.x - pe.x) + (ls.y - pe.y) * (ls.y - pe.y) + (ls.z - pe.z) * (ls.z - pe.z));
+        double d2 = sqrt((le.x - pe.x) * (le.x - pe.x) + (le.y - pe.y) * (le.y - pe.y) + (le.z - pe.z) * (le.z - pe.z));
+        if (cfg_chain_tol < d1 && cfg_chain_tol < d2) {
+            cui_message("apprenticeCAM", "Selected section is not adjacent to previous section");   /* mccoreres 4210 */
+            cam_chain_free(last); ncchains--; overlay_dirty = 1; return;   /* unlink_chain(.., 4, 1, 1, 1) */
+        }
+        if (d2 < d1) chain_reverse(last);
+        if (!(prev->nmark && prev->mark[prev->nmark - 1].at == prev->n && prev->mark[prev->nmark - 1].type == 2)) cam_chain_add_mark(prev, prev->n, 2, 0, 0);
+        int base = prev->n;
+        prev->ent = realloc(prev->ent, sizeof(int) * (size_t)(prev->n + last->n)); prev->rev = realloc(prev->rev, sizeof(int) * (size_t)(prev->n + last->n));
+        memcpy(prev->ent + base, last->ent, sizeof(int) * (size_t)last->n); memcpy(prev->rev + base, last->rev, sizeof(int) * (size_t)last->n); prev->n += last->n;
+        for (int m = 0; m < last->nmark; m++) cam_chain_add_mark(prev, base + last->mark[m].at, last->mark[m].type, last->mark[m].v, 0);
+        cam_chain_free(last); ncchains--; overlay_dirty = 1;
+        prev = &cchains[ncchains - 1];
+    }
+    cam_chain_set_closed(&F, prev, cfg_chain_tol);
+}
+static void chain_sync_step(int end_chain) {
+    if (!chain_sync_on()) return;
+    if (cfg_sync_mode == 6 && ncchains < 3 && sync_before < ncchains && !end_chain) {   /* l.18116-18127 */
+        double v = sync_density;
+        int ok = cui_hooks.ask_real ? cui_hooks.ask_real("Enter density", &v) : (cui_script_real_ok ? (v = cui_script_real, 1) : 0);
+        if (ok) { sync_density = v; cam_chain_add_mark(&cchains[ncchains - 1], 0, 4, v, 1); }   /* FUN_1802167e0: the new head node */
+    }
+    for (int pass = 0; pass < 2; pass++) {               /* after the pick, then the loop's top */
+        if (sync_manual()) { sync_manual_merge(); if (pass) sync_done = ncchains; } else sync_auto();
+    }
+    sync_before = ncchains; if (sync_done > sync_before) sync_done = sync_before;
+    if (chain_prompt[0] && sync_manual()) chain_prompt_upd();   /* the title callback at the loop's top sees the merged list */
+}
+/* ---- Sync by Branch (mode 2): FUN_180214ce0 add_syncs_at_branch after the dialog's loop (decomp/chain_dyn/sync_range.c; disassembly
+   decomp/chain_dyn/sync_162a0.asm, sync_16850.asm). The chains as CHAIN_ENT lists: SyN = one node (type 0 a curve - or a point node
+   made here -, 2 sync, 3 end, 4 density). */
+typedef struct { int type, ent, rev; double v; } SyN;
+typedef struct { SyN *n; int len, closed; } SyL;
+static void syl_from(const Chain *c, SyL *L) {
+    L->n = malloc(sizeof(SyN) * (size_t)(c->n + c->nmark + 1)); L->len = 0; L->closed = c->closed;
+    for (int k = 0, m = 0; k <= c->n; k++) {
+        for (; m < c->nmark && c->mark[m].at == k; m++) L->n[L->len++] = (SyN){ c->mark[m].type, -1, 0, c->mark[m].v };
+        if (k < c->n) L->n[L->len++] = (SyN){ 0, c->ent[k], c->rev[k], 0 };
+    }
+}
+static void syl_to(const SyL *L, Chain *c) {
+    int nc = 0; for (int i = 0; i < L->len; i++) nc += L->n[i].type == 0;
+    c->ent = realloc(c->ent, sizeof(int) * (size_t)(nc ? nc : 1)); c->rev = realloc(c->rev, sizeof(int) * (size_t)(nc ? nc : 1));
+    free(c->mark); c->mark = NULL; c->nmark = 0; c->n = 0;
+    for (int i = 0; i < L->len; i++) {
+        if (L->n[i].type == 0) { c->ent[c->n] = L->n[i].ent; c->rev[c->n] = L->n[i].rev; c->n++; }
+        else cam_chain_add_mark(c, c->n, L->n[i].type, L->n[i].v, 0);
+    }
+}
+static void syl_insert(SyL *L, int pos, SyN x) {           /* insert_chain_ent's link: x becomes node pos */
+    L->n = realloc(L->n, sizeof(SyN) * (size_t)(L->len + 1)); memmove(L->n + pos + 1, L->n + pos, sizeof(SyN) * (size_t)(L->len - pos));
+    L->n[pos] = x; L->len++;
+}
+/* first_chain_curve / last_chain_curve / next_chain_curve / prev_chain_curve (0x1801e5b10 / 0x1801e6690 / 0x1801e6a70 / 0x1801e7960):
+   the type 0 nodes; with WRAP on a closed chain the walk goes round */
+static int syl_next(const SyL *L, int i, int wrap) { for (int j = i + 1; j < L->len; j++) if (!L->n[j].type) return j;
+    if (wrap && L->closed) for (int j = 0; j < L->len; j++) if (!L->n[j].type) return j; return -1; }
+static int syl_prev(const SyL *L, int i, int wrap) { for (int j = i - 1; j >= 0; j--) if (!L->n[j].type) return j;
+    if (wrap && L->closed) for (int j = L->len - 1; j >= 0; j--) if (!L->n[j].type) return j; return -1; }
+static int syl_first(const SyL *L) { return syl_next(L, -1, 0); }
+static int syl_last(const SyL *L) { int r = -1; for (int j = 0; j < L->len; j++) if (!L->n[j].type) r = j; return r; }
+/* the hash table's entities (build_hash_table: rewind_dl_db(1, 0x8f) - the drawn points / curves) that the lookups keep ((byte)type &
+   0x8e: lines, arcs, splines / NURBS); ours: the drawn curves of the part */
+static int syb_curve(int j) { const Ent *e = &F.ents[j]; return (e->type == E_LINE || e->type == E_ARC || e->type == E_SPLINE) && !e->blanked && !e->gen; }
+static V3 syb_endpt(int j, int flag) { const Ent *e = &F.ents[j]; return e->type == E_POINT || !flag ? e->a : e->b; }   /* FUN_1802167a0 */
+static double syb_d3(V3 a, V3 b) { return sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+static double syb_dd(V3 a, V3 b) { return cam_chain_ignore_depths ? hypot(a.x - b.x, a.y - b.y) : syb_d3(a, b); }   /* FUN_1801dddb0 */
+/* FUN_180215f00(node, dir): from the node towards the list's head (0) / end (1): a curve node (not a point) after at least one sync -> 0;
+   the list's end -> 1 (the node lies in the first / last section) */
+static int syb_f00(const SyL *L, int i, int dir) {
+    int s = 0;
+    for (int j = i; j >= 0 && j < L->len; j += dir ? 1 : -1) {
+        if (!L->n[j].type && s > 0) { int t = F.ents[L->n[j].ent].type; if (t == E_LINE || t == E_ARC || t == E_SPLINE) return 0; }   /* (byte)type & 0x8e */
+        else if (L->n[j].type == 2) s++;
+    }
+    return 1;
+}
+/* FUN_1802162a0(hash, C, node, side, O, mode, &count): p = the node's end on SIDE (side turned for a reversed node); every hash entry
+   (an entity end) not of the node's entity nor of the previous / next curve (wrap 1) whose end lies within chain_tol of p (3D,
+   0x1802164f2-0x18021657d) is a branch E; q = E's other end; E counts once when some other entry F (not E) with its end within
+   chain_tol of q (FUN_1801dddb0) belongs to a curve node m of chain O (the same entity) - mode -1: any such m, mode 0 / 1:
+   FUN_180215f00(m, mode) (m in O's first / last section). The hash's window (|x + y + z - h| <= 3 chain_tol around the lookup's
+   own entry, hash_endpoint 0x1801faab0) holds every end within chain_tol, so the ends are tested directly here */
+static int syb_count(const SyL *C, int i, int side, const SyL *O, int mode, double tol) {
+    const SyN *n = &C->n[i]; if (n->rev) side = !side;
+    V3 p = syb_endpt(n->ent, side);
+    int pv = syl_prev(C, i, 1), nx = syl_next(C, i, 1), cnt = 0;
+    for (int e = 0; e < F.nents; e++) for (int fl = 0; fl < 2; fl++) {
+        if (!syb_curve(e) || e == n->ent || (pv >= 0 && e == C->n[pv].ent) || (nx >= 0 && e == C->n[nx].ent)) continue;
+        if (!(syb_d3(p, syb_endpt(e, fl)) < tol)) continue;
+        V3 q = syb_endpt(e, !fl); int hit = 0;
+        for (int g = 0; g < F.nents && !hit; g++) for (int fl2 = 0; fl2 < 2 && !hit; fl2++) {
+            if (g == e || !syb_curve(g)) continue;
+            for (int m = syl_first(O); m >= 0 && !hit; m = syl_next(O, m, 0)) {
+                if (O->n[m].ent != g || !(syb_dd(syb_endpt(g, fl2), q) < tol)) continue;
+                if (mode == -1 || ((mode == 0 || mode == 1) && syb_f00(O, m, mode))) hit = 1;
+            }
+        }
+        cnt += hit;
+    }
+    return cnt;
+}
+/* FUN_180216850(C, node, side, k, mode): with k > 1, or k == 1 and mode != -1, a point entity at the node's end on SIDE
+   (store_ent_nodraw with the node entity's level and attributes, sel word 0; 0x1802168ed-0x180216992) and a type 0 node for it;
+   then k times (insert_chain_ent: side 0 before the node, side 1 after it and the node moves on): mode 0 the point node; a sync;
+   mode 1, or mode -1 except the last time, the point node. Returns the nodes inserted */
+static int syb_insert(SyL *C, int *pi, int side, int k, int mode) {
+    int i = *pi, pe = -1, added = 0;
+    if (k > 1 || (k == 1 && mode != -1)) {
+        const Ent *ne = &F.ents[C->n[i].ent]; int fl = C->n[i].rev; if (side == 1) fl = !fl;
+        V3 p = syb_endpt(C->n[i].ent, fl), z0 = { 0, 0, 0 };
+        Ent src = *ne; pe = mcam_new_ent(&F, E_POINT, p, p, z0, 0, 0, 0, src.level, src.color);
+        if (pe >= 0) { F.ents[pe].ln_style = src.ln_style >= 1 ? src.ln_style : 1; F.ents[pe].pt_style = src.pt_style >= 1 ? src.pt_style : 1; F.ents[pe].width = src.width >= 1 ? src.width : 1; doc_dirty = 1; }
+    }
+    for (int s = 0; s < k; s++) {
+        SyN pt = { 0, pe, 0, 0 }, sy = { 2, -1, 0, 0 };
+        #define SYB_INS(X) do { if (side == 0) { syl_insert(C, i, X); i++; } else { syl_insert(C, i + 1, X); i++; } added++; } while (0)
+        if (mode == 0 && pe >= 0) SYB_INS(pt);
+        SYB_INS(sy);
+        if (pe >= 0 && (mode == 1 || (mode == -1 && s < k - 1))) SYB_INS(pt);
+        #undef SYB_INS
+    }
+    *pi = i; return added;
+}
+/* FUN_180215230(hash, C, O): every curve node of C but the last (the next taken before the node is worked): count at its end (side 1)
+   against O in mode -1, k >= 1 -> FUN_180216850(C, node, 1, k, -1) */
+static void syb_joints(SyL *C, const SyL *O, double tol) {
+    int last = syl_last(C);
+    for (int i = syl_first(C); i >= 0; ) {
+        int nx = syl_next(C, i, 0);
+        if (i != last) { int k = syb_count(C, i, 1, O, -1, tol); if (k >= 1) { int j = i, a = syb_insert(C, &j, 1, k, -1); if (nx >= 0) nx += a; last += a; } }
+        i = nx;
+    }
+}
+/* FUN_1802150a0(hash, C, O, apply, ns, ne, &minS, &maxS, &minE, &maxE): the first curve's start (side 0, mode 0) and the last curve's
+   end (side 1, mode 1) counted against O; measuring: the minima / maxima; applying: count - ns / count - ne > 0 -> FUN_180216850 */
+static int syb_ends(SyL *C, const SyL *O, int apply, int ns, int ne, int *mins, int *maxs, int *mine, int *maxe, double tol) {
+    int f = syl_first(C), l = syl_last(C); if (f < 0) return -2;
+    int k = syb_count(C, f, 0, O, 0, tol);
+    if (!apply) { if (k < *mins) *mins = k; if (k > *maxs) *maxs = k; }
+    else if (k - ns > 0) { int j = f, a = syb_insert(C, &j, 0, k - ns, 0); l += a; }
+    k = syb_count(C, l, 1, O, 1, tol);
+    if (!apply) { if (k < *mine) *mine = k; if (k > *maxe) *maxe = k; }
+    else if (k - ne > 0) { int j = l; syb_insert(C, &j, 1, k - ne, 1); }
+    return 0;
+}
+/* FUN_180214ce0 (not lathe: GetProdEnableBits & 0x10 clear -> one round): (1) for each chain and the next: the first chain against the
+   second (FUN_180215230(hash, A, B)), every next chain against the one before it (FUN_180215230(hash, B, A)); (2) the ends - a measuring
+   round (minima 0x7fff, maxima 0) over the same pairs (FUN_1802150a0), done when both minima equal the maxima, else an applying round
+   with ns / ne = the minima. Its return value is not read (run_chain_dlg l.18157) */
+static void sync_branch(void) {
+    int n = 0; for (int i = 0; i < ncchains; i++) if (!cchains[i].sld) n++;
+    if (n < 1) return;
+    double tol = cfg_chain_tol;
+    SyL *L = calloc((size_t)ncchains, sizeof *L); for (int i = 0; i < ncchains; i++) syl_from(&cchains[i], &L[i]);
+    for (int i = 0; i + 1 < ncchains; i++) { if (i == 0) syb_joints(&L[0], &L[1], tol); syb_joints(&L[i + 1], &L[i], tol); }
+    int mins = 0x7fff, maxs = 0, mine = 0x7fff, maxe = 0, ok = 1;
+    for (int pass = 0; pass < 2 && ok; pass++) {
+        int ns = 0, ne = 0;
+        if (pass) { if (mins == maxs && mine == maxe) break; ns = mins; ne = mine; }
+        for (int i = 0; i + 1 < ncchains && ok; i++) {
+            if (i == 0 && syb_ends(&L[0], &L[1], pass, ns, ne, &mins, &maxs, &mine, &maxe, tol)) ok = 0;
+            if (ok && syb_ends(&L[i + 1], &L[i], pass, ns, ne, &mins, &maxs, &mine, &maxe, tol)) ok = 0;
+        }
+    }
+    for (int i = 0; i < ncchains; i++) { syl_to(&L[i], &cchains[i]); free(L[i].n); }
+    free(L); overlay_dirty = 1; scene_reupload();
+}
+/* FUN_1801ecb70 (End chain 12321) in a manual sync mode: FUN_180215c30 - one chain without a type 3 node gets one appended (its
+   sections are complete) - then set_chain_closed on every chain and command 4 (nothing else for chain_it_sync, param_5 = 0) */
+static int sync_end_chain(void) {
+    if (!chain_sync_on() || !sync_manual()) return 0;
+    int fl; if (ncchains == 1 && (cam_chain_nsections(&cchains[0], &fl), !fl)) cam_chain_add_mark(&cchains[0], cchains[0].n, 3, 0, 0);
+    for (int i = 0; i < ncchains; i++) cam_chain_set_closed(&F, &cchains[i], cfg_chain_tol);
+    overlay_dirty = 1; return 1;
+}
+/* chain_sync_msg (0x1802160b0, decomp/chain_dyn/sync_range.c; disassembly 0x18021618c-0x180216235): the manual modes' "section S of "
+   (mccoreres 4207 / 4208, "%s %d %s ") and the contour number count + 1 for loft_title / ruled_title ("%s%s%s%d": 4866 / 4868, the
+   message, 4867 "contour ", count + 1); count = the chain count, S = 1; with a last chain whose sections (s2) - with fewer than 2
+   chains or fewer than the first chain's (s1) - and no type 3 node: S = s2 + 1, count - 1; no chain: count - 1 (not below 0) */
+static int sync_prompt(char *buf, size_t n, const char *prompt) {
+    if (!chain_sync_on() || !sync_manual()) return 0;
+    const char *p = strstr(prompt, "contour"); if (!p) return 0;
+    int count = ncchains, S = 1, fl;
+    int s1 = ncchains ? cam_chain_nsections(&cchains[0], &fl) : 0;
+    if (!ncchains) { if (count > 0) count--; }
+    else { int s2 = cam_chain_nsections(&cchains[ncchains - 1], &fl); if ((count < 2 || s2 < s1) && !fl) { S = s2 + 1; count--; } }
+    snprintf(buf, n, "%.*ssection %d of contour %d", (int)(p - prompt), prompt, S, count + 1);
+    return 1;
+}
 static void vector_end_(void); static void window_chains_(double sx, double sy); static int chain_click_pre_(float mx, float my);
 static int chain_pick_at_(int e, double wx, double wy); static void chain_act_(int id);
 static void cfl_on(void) { cam_chain_splines = cui_spline_chaining(); cam_chain_all = cui_all_chaining(); }
-static void cfl_off(void) { cam_chain_splines = 0; cam_chain_all = 0; cam_chain_pick_view = 0; }
+static void cfl_off(void) { cam_chain_splines = 0; cam_chain_all = 0; cam_chain_pick_view = 0; chain_sync_step(0); }
 void vector_end(void) { cfl_on(); vector_end_(); cfl_off(); }
 void window_chains(double sx, double sy) { cfl_on(); window_chains_(sx, sy); cfl_off(); }
 int chain_click_pre(float mx, float my) { cfl_on(); int r = chain_click_pre_(mx, my); cfl_off(); return r; }
@@ -781,10 +1124,13 @@ static int chain_click_pre_(float mx, float my) {
         double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, mx, my - vp_y, w);
         Chain tmp[256]; int room = 256 - ncchains;
         cam_chain_plane_z = grid_z();
-        /* CS-7: chain_area with curves outside the C-plane (its nesting / boundary tests of such chains) is NOT PORTED: Area keeps the old rule */
-        int all = cam_chain_all; cam_chain_all = 0;
+        /* CS-10 (2026-11-30): chain_area (decomp c3d_pockbnd.c, formats/chaining.md) takes what FUN_1801f9e90(0x200) leaves - every entity
+           of mask 0x8f with the 3D radio, the C-plane test with the C-plane radio (plane_ok) - and tests nesting on chain_to_pock_bound(chain,
+           2 / get_x_scr_scl, .., active view): break_and_append_ent world_to_view's each record into the view (Top here: XY), splines
+           broken at that tol (cam_chain_spl_tol) */
+        cam_chain_spl_tol = view_h > 0 && vht > 0 ? 2.0 / (view_h / vht) : 0;
         int n = cam_chain_area(&F, w[0], w[1], cfg_chain_tol, cfg_chain_dir == 1, cfg_chain_open, cfg_chain_infinite, tmp, room > 0 ? room : 0);
-        cam_chain_all = all;
+        cam_chain_spl_tol = 0;
         for (int i = 0; i < n; i++) cchains[ncchains++] = tmp[i];
         win_group_n = 0; overlay_dirty = 1; chain_prompt_upd(); return 1;
     }
@@ -878,6 +1224,12 @@ static int chain_off_consumer(const Ent *en) {
 int chain_srf_pick(void) {
     int chaining = (cam_mode && !show_params && !cam_type_uses_holes(cam_mode)) || geo_chaining || (ex_mode && !ex_phase);
     return chaining && chain_single == 1 && cfg_surf_single && !sld_mode && !dyn_state && !win_pending && !plg_picking() && !drv_pick;
+}
+/* the picks of the Chaining dialog (run_chain_dlg's get_event): get_current_sel_mask returns chain_sel_mask while in_chaining
+   (cam2d.c cam_chain_mask_pick_ok) - the Solids mode (GetSolidSelectionActive) and the drill point / drive / plunge prompts excepted */
+int chain_mask_picking(void) {
+    int chaining = (cam_mode && !show_params && !cam_type_uses_holes(cam_mode)) || geo_chaining || (ex_mode && !ex_phase);
+    return chaining && !sld_mode && !plg_picking() && !drv_pick && !cmask_pick_nomask;
 }
 /* msf_nurbs_splines (mccore 0x1813fb8f2): 0 at start (the image: MemDump 2026-11-17); the mccad curve-from-surface commands set it to
    cfg_createNurbs (or restore a saved value) and leave it - those writers are not mirrored here yet (formats/TODO.md): it stays 0 */
@@ -1051,10 +1403,74 @@ int chain_click_ent(int e, float mx, float my) {
         memcpy(cam_chain_pick_vm, vmat, sizeof cam_chain_pick_vm);
         cam_chain_pick_pk[0] = vmat[0] * wp[0] + vmat[1] * wp[1] + vmat[2] * wp[2]; cam_chain_pick_pk[1] = vmat[3] * wp[0] + vmat[4] * wp[1] + vmat[5] * wp[2];
         cam_chain_pick_view = 1;
-        return chain_pick_at(e, wp[0], wp[1]);
+        int r = chain_pick_at(e, wp[0], wp[1]);
+        cam_chain_pick_view = 0;   /* ours: the view rows / cursor belong to this click only (a later script pick or Partial's second pick measures as before) */
+        return r;
     } else return 0;
     overlay_dirty = 1;
     return 1;
+}
+/* Break entities in Dynamic (Chaining Options 702, chain_dynamic_break = config 6007 = DAT_1813c4ca1: the setter FUN_1801b8270
+   0x1801b82cb, decomp/chain_dyn/cfg_b8270.asm). After Dynamic took the new position - the loop of FUN_1801e25e0 (end) /
+   FUN_1801e28e0 (start) / FUN_1801e2be0 (closed) ends on a click whose last FUN_1801e79a0 found a chain curve (disassembly
+   decomp/chain_dyn/dyn_e25e0_e2be0.asm 0x1801e27ca-0x1801e28b4 / 0x1801e2ac7-0x1801e2bb4 / 0x1801e2d1c-0x1801e2e23; Ghidra drops
+   this exit as unreachable) - with DAT_1813c4ca1 set message_box_yes_no(mccoreres 4230 "Do you want to break the entity at this
+   position?", title 0 = "", flags 2) and on Yes FUN_1801fa290 (chn_break_ent_at_t, decomp/mccore_chain_feat_opts.c l.5459;
+   decomp/chain_dyn/brk_fa290.asm) breaks the picked entity at the click's parameter t:
+     a line: [a, P(t)] and [P(t), b]; an arc: (a0, sw t) and (a0 + sw t, sw (1 - t)) (splines / NURBS: their range, not reached
+     here - Dynamic refuses a cut inside a spline);
+     piece A = the part before t, piece B = the rest; param_4 = 0 for the end move, 1 for the start / closed move, param_5 = the
+     chain node reversed (+0x18 == 1); A stays the entity's record (rewrite_ent) and B is a new entity (store_ent with its
+     attributes), the two swapped when param_4 != param_5 (0x1801fa44f-0x1801fa462);
+     the chain's cut becomes param_5 ? 1.0 : 0.0 (0x1801fa5fe-0x1801fa616) - stored as CHAIN +0x30 by FUN_1801e25e0 (0x1801e2887),
+     +0x28 by FUN_1801e28e0 (0x1801e2b8a) / FUN_1801e2be0 (0x1801e2db2): as fractions here (cam2d.h Chain.cut0 / cut1) the start's
+     raw 0 / 1 is no cut either way, the end's raw 1.0 on a reversed node is cut1 = 1 (the chain ends at that piece's start, as
+     decoded: see formats/chaining.md "Break entities in Dynamic");
+     closed (FUN_1801e2be0 0x1801e2dd4-0x1801e2e16): the new entity B is appended to the chain's end (add_curve_to_chain(&B,
+     node +0x18, 1, 4, ..)) with the picked node's direction.
+   The open moves' dropping of the nodes past the pick (FUN_1801ea020 bit 4) is cam_chain_dynamic's.
+   Undo (decoded): no record. Neither FUN_1801e25e0 / 28e0 / 2be0 (their calls: EraseArrows, GrTemp_Remove, update_graphics,
+   disp_curve_pt_tan_coord, FUN_18001e8b0, FUN_1801fa290, FUN_1801ea020, FUN_1801e8230, add_curve_to_chain, FUN_1801e1eb0 - the import
+   table, decomp/chain_dyn/dyn_e25e0_e2be0.asm) nor FUN_1801fa290 (rewrite_ent 0x1802c5800 -> write_ent -> FUN_1802c7ce0; store_ent ->
+   FUN_1802c4010 -> FUN_1802c7ce0; decomp/chain_srfedge_store.c, decomp/surfedit/core_flip.c) calls put_special_undo / UndoTrans*, and the
+   chaining runs outside every transaction: an op's chaining (run_chain_dlg / mcmill: no UndoTransStart, formats/chaining.md "Cancel and
+   undo"), Surfaces > Ruled/Lofted (mccad FUN_1802b2190: FUN_18008b7a0 chains before FUN_18008bee0's UndoTransStart, and Reselect
+   terminates the live transaction first - FUN_18008c430 -, decomp/surfcreate/create_cmds.c l.3455-3480, 7222-7290, 7937). So Ctrl+Z
+   keeps the break. Ours: the record's rewrite is a new entity
+   taking the id and users (mod_pair_noundo; the earlier step that made the entity still names the old index - Mastercam's keeps the
+   eptr, so undoing that step would remove the rewritten piece: not mirrored); other wireframe commands chaining inside their own open
+   transaction (not traced, formats/chaining.md) would collect the new entity B in it. The new entity's selection bits (a copy of the
+   picked entity's) are not kept. CASE: 0 start, 1 end, 2 closed. */
+static void dyn_break(Chain *c, int kase, int e, double t, int rev) {
+    int yes = cui_hooks.ask_yes_no ? cui_hooks.ask_yes_no("", "Do you want to break the entity at this position?") : cui_script_yes;
+    if (!yes || e < 0 || e >= F.nents) return;
+    Ent en = F.ents[e];
+    if (en.type != E_LINE && en.type != E_ARC) return;            /* chn_break_ent_at_t: lines, arcs, splines; Dynamic stops splines before */
+    int p4 = kase != 1, p5 = rev != 0, swap = p4 != p5;
+    V3 pt = { en.a.x + (en.b.x - en.a.x) * t, en.a.y + (en.b.y - en.a.y) * t, en.a.z + (en.b.z - en.a.z) * t };
+    V3 pa[2] = { en.a, pt }, pb[2] = { pt, en.b };                  /* line: A, B */
+    double aa0[2] = { en.a0, en.a0 + en.sw * t }, asw[2] = { en.sw * t, en.sw * (1.0 - t) };   /* arc: A, B */
+    int piece[2] = { swap ? 1 : 0, swap ? 0 : 1 }, made[2] = { -1, -1 };   /* [0] the record's piece, [1] the new entity */
+    ent_off(e);                                                     /* no undo record (see above) */
+    for (int q = 0; q < 2; q++) {
+        int s = piece[q];
+        made[q] = en.type == E_LINE ? mcam_new_ent(&F, E_LINE, pa[s], pb[s], en.c, 0, 0, 0, en.level, en.color)
+                                    : mcam_new_ent(&F, E_ARC, en.a, en.b, en.c, en.r, aa0[s], asw[s], en.level, en.color);
+        if (made[q] < 0) continue;
+        Ent *k = &F.ents[made[q]]; k->ln_style = en.ln_style >= 1 ? en.ln_style : 1; k->pt_style = en.pt_style; k->width = en.width >= 1 ? en.width : 1;
+        for (int p = k->first_poly; p < k->first_poly + k->npoly && p < F.npolys; p++) { F.polys[p].ln_style = (uint8_t)k->ln_style; F.polys[p].width = (uint8_t)k->width; }
+        if (q == 0) mod_pair_noundo(e, made[0]);                    /* rewrite_ent: the record keeps its id and its users */
+    }
+    doc_dirty = 1;                                                  /* write_ent -> db_has_changed */
+    if (made[0] < 0) return;
+    for (int i = 0; i < ncchains; i++) for (int k = 0; k < cchains[i].n; k++) if (cchains[i].ent[k] == e) cchains[i].ent[k] = made[0];   /* the same eptr */
+    if (kase == 1) c->cut1 = p5 ? 1.0 : 0.0;                         /* raw +0x30 = 1.0 / 0.0 as a fraction of the reversed / forward node */
+    else c->cut0 = 0.0;                                              /* raw +0x28 = 1.0 (reversed) / 0.0: the node's own start either way */
+    if (kase == 2 && made[1] >= 0) {                                 /* add_curve_to_chain(B, node direction, append) */
+        c->ent = realloc(c->ent, sizeof(int) * (c->n + 1)); c->rev = realloc(c->rev, sizeof(int) * (c->n + 1));
+        c->ent[c->n] = made[1]; c->rev[c->n] = rev; c->n++;
+    }
+    scene_reupload(); overlay_dirty = 1;
 }
 /* run_chain_dlg: a pick adds a chain - Chain mode FUN_1801ddfb0 / Single mode FUN_1801df0b0; entities already in a
    chain can be picked again (the 0x40 bits are cleared per chain); removing is Unselect / Unselect All. (wx, wy) = the
@@ -1079,9 +1495,15 @@ static int chain_pick_at_(int e, double wx, double wy) {
             if (dyn_state == 1) {                         /* the arrow: the nearer chain end (help: click the start or end point) */
                 double *xy, z; int n = cam_chain_polyline(&F, c, 0.01, &xy, &z);
                 double ds = hypot(xy[0] - wp[0], xy[1] - wp[1]), de = hypot(xy[2 * n - 2] - wp[0], xy[2 * n - 1] - wp[1]); free(xy);
-                dyn_end = de < ds; dyn_state = 2; return 1;
+                dyn_end = de <= ds; dyn_state = 2; return 1;   /* FUN_1801ec820 0x1801eca16: end distance <= start distance -> FUN_1801e25e0 (the end) */
             }
-            if (cam_chain_dynamic(&F, c, dyn_end, e, wp[0], wp[1])) { c->branch = 0; overlay_dirty = 1; }   /* then FUN_1801ecb70 */
+            int k0 = -1; for (int i = 0; i < c->n; i++) if (c->ent[i] == e) { k0 = i; break; }
+            int rv0 = k0 >= 0 ? c->rev[k0] : 0, closed0 = c->closed;
+            double tb = cam_ent_pick_t(&F, e, wp[0], wp[1]); if (tb < 0) tb = 0; if (tb > 1) tb = 1;   /* as cam_chain_dynamic */
+            if (cam_chain_dynamic(&F, c, dyn_end, e, wp[0], wp[1])) {
+                c->branch = 0; overlay_dirty = 1;
+                if (cfg_dyn_break) dyn_break(c, closed0 ? 2 : dyn_end, e, tb, rv0);   /* chain_dynamic_break (config 6007) */
+            }   /* then FUN_1801ecb70 */
             dyn_state = 0; chain_prompt_upd(); return 1;
         }
         if (chain_single == 2 && partial_waiting && ncchains) {   /* Partial + Wait: further picks extend the chain */
@@ -1110,17 +1532,18 @@ static int chain_pick_at_(int e, double wx, double wy) {
             chain_prompt_upd(); return 1;
         }
         /* ours: for an operation (not Extrude / the wireframe chain functions) arcs in another plane (Ent.vw) can be chained;
-           chain_walk takes the seed as stored (rev 0: it starts at the seed's start point and runs in its stored sweep
-           direction; cam2d.c ent_pick_t gives 0 for a view arc, so the pick side does not choose the end) and grows from
-           its end; cam_chain_orient (the pick side, add_chain's ep_n_from_t_sel) / set_dir (CW / CCW in the C-plane) /
-           start at point measure in the C-plane (XY) and are skipped for such a chain - the pick side's rule for an
-           entity outside the C-plane is NOT DECODED */
+           chain_walk takes the seed as stored and grows from its end; for a click the pick side then orients the chain
+           (CS-11 below); start at point is skipped for such a chain (FUN_1801e8be0's point search with a tilted arc: not checked) */
         if (chain_off_consumer(en)) return 1;
         cam_chain_views = cam_mode && !ex_mode && !geo_chaining;
         int ok = ncchains < 256 && (chain_single ? cam_chain_single(&F, e, cfg_chain_tol, &cchains[ncchains])
                                                  : cam_chain(&F, e, cfg_chain_tol, &cchains[ncchains]));
         cam_chain_views = 0;
-        if (ok && chain_has_view_arc(&cchains[ncchains])) {   /* the pick side not measured (above); FUN_1801e8660 is every kind's (CS-7) */
+        if (ok && chain_has_view_arc(&cchains[ncchains])) {   /* FUN_1801e8660 is every kind's (CS-7) */
+            /* CS-11 (2026-11-30): a click measures the pick on any arc in the view (select_ent_univ's FUN_18013ca40 on the arc's display-list
+               node, cam2d.c ent_pick_t), so add_chain's ep_n_from_t_sel picks the end for a chain holding a tilted arc too; a script's pick
+               (no view: cam_chain_pick_view 0) keeps the seed as stored */
+            if (cam_chain_pick_view) cam_chain_orient(&F, &cchains[ncchains], e, wp[0], wp[1]);
             if (!cfg_chain_cursor) cam_chain_set_dir(&F, &cchains[ncchains], cfg_chain_dir == 1);
             ncchains++; }
         else if (ok) {
@@ -1131,6 +1554,22 @@ static int chain_pick_at_(int e, double wx, double wy) {
         else cam_msg[0] = 0;
     }
     overlay_dirty = 1;
+    return 1;
+}
+/* Chain Feature's candidate chain (FUN_1801f54b0 -> FUN_1801ddfb0(eptr, the reference's CHAIN +0x28, hash, 0, 1, list, 0)): Chain mode at
+   entity e from the pick parameter t - add_chain (orientation by ep_n_from_t_sel) then FUN_1801e8960 as for a pick (direction unless
+   cursor position, Start chain at point); the plane filter as FUN_1801ddfb0 (no warning: param_7 = 0) */
+static int cf_make_chain(int e, double t, Chain *out) {
+    const Ent *en = &F.ents[e]; double dep;
+    if (cam_chain_plane_filter && cam_ent_chainable(en) && !cam_ent_cplane(&F, en, cam_chain_plane_tol, &dep)) return 0;
+    if (chain_off_consumer(en)) return 0;
+    cam_chain_views = cam_mode && !ex_mode && !geo_chaining;
+    int ok = cam_chain(&F, e, cfg_chain_tol, out);
+    cam_chain_views = 0;
+    if (!ok) return 0;
+    if (!chain_has_view_arc(out)) cam_chain_orient_t(&F, out, e, t);
+    if (!cfg_chain_cursor) cam_chain_set_dir(&F, out, cfg_chain_dir == 1);
+    if (cam_chain_start_pt && !chain_has_view_arc(out)) cam_chain_start_at_point(&F, out, cfg_chain_tol);
     return 1;
 }
 /* build_overlay: an entity in a chain of the chaining (draw_chain_sel) */
@@ -1217,10 +1656,9 @@ int chain_arrows(ChainArrow *out, int cap) {
  * FUN_1801eda80, 358 expand FUN_1801ece50, 538 combo FUN_1801edd10, OK FUN_1801ed940; enabling FUN_1801f00d0.
  * Solids 351 (FUN_1801edde0 -> template 6518, the solid selection of mcgeomsld OnSolidsSelect* / sld_array_pick_loops):
  * core_ui cui_sldchain.c (formats/chaining.md "Solid chaining"); live as FUN_1801f00d0 (solid chaining allowed and
- * sld_get_num_solids_visible() >= 1). Not implemented (greyed): Chain Feature 9990 (FUN_1801ec6d0 -> run_chain_dlg msg 10:
- * CFChain feature search FUN_1801f2860 / FUN_1801f54b0 / FUN_1801f4050, decomp/mccore_chain_feat_opts.c: NOT PORTED),
- * Chain Feature Options 9991 (FUN_1801ec710: ChainFeatureDlg, mccoreres dialog 9436, config 6800-6814: NOT PORTED),
- * Help 9 (Mastercam's help file).
+ * sld_get_num_solids_visible() >= 1). Chain Feature 9990 (FUN_1801ec6d0 -> run_chain_dlg msg 10: the CFChain search FUN_1801f2860 /
+ * FUN_1801f54b0 / FUN_1801f4050) and Chain Feature Options 9991 (FUN_1801ec710: ChainFeatureDlg, mccoreres dialog 9436, config 6800-6814):
+ * cui_chainfeat.c. Not implemented (greyed): Help 9 (Mastercam's help file).
  * bmp: > 0 the mccoreres bitmap, 0 a text button, -1 radio, -2 the Window / Polygon mode combo, -3 a group box, -4 a
  * check box. */
 const ChCtl CH_1058[] = {
@@ -1298,6 +1736,9 @@ static void chain_act_(int id) {
     /* handlers that post WM 0x8028 come back to run_chain_dlg as a 0x200 event, which clears +0x1f0ac (the Window /
        Polygon group Unselect removes); Wait, Reverse (not Partial), Start / End Back / Forward and the radios post nothing */
     if (id != 540 && id != 25381 && id != 542 && id != 561 && id != 543 && id != 545 && id != 1482 && id != 1499 && id != 541 && id != 358) win_group_n = 0;
+    if ((id == 542 || id == 561 || id == 543 || id == 545 || id == 556) && lc && lc->nmark) {   /* ours: Mastercam edits the node list with the sync /
+                                                        density nodes in it (FUN_1801ede80 .. FUN_1801ec820): not carried here */
+        cui_message("apprenticeCAM", "Start / End / Dynamic on a chain with sync nodes is NOT PORTED"); return; }
     switch (id) {
     /* mode buttons: Chain (FUN_1801ec690), Single (FUN_1801edd90), Partial (FUN_1801edb60), Window (FUN_1801ee260 mode 5),
        Area (FUN_1801ec590 mode 4), Polygon (FUN_1801edc00 mode 6), Vector (FUN_1801ee1e0 mode 8), Point (FUN_1801edbb0 mode 9) */
@@ -1313,9 +1754,11 @@ static void chain_act_(int id) {
     case 525:                                            /* Last (FUN_1801ed6b0): warning 4211 when Last was used and chains are selected */
         if (last_used && ncchains) { cui_message("apprenticeCAM", "The last chain was already selected"); break; }
         for (int i = 0; i < nlast_chains && ncchains < 256; i++) { Chain *d = &cchains[ncchains++]; *d = last_chains[i];
-            d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, last_chains[i].ent, d->n * sizeof(int)); memcpy(d->rev, last_chains[i].rev, d->n * sizeof(int)); }
+            d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, last_chains[i].ent, d->n * sizeof(int)); memcpy(d->rev, last_chains[i].rev, d->n * sizeof(int));
+            d->mark = NULL; d->nmark = 0; for (int m = 0; m < last_chains[i].nmark; m++) cam_chain_add_mark(d, last_chains[i].mark[m].at, last_chains[i].mark[m].type, last_chains[i].mark[m].v, 0); }
         last_used = 1; overlay_dirty = 1; break;
     case 12321:                                          /* End chain (FUN_1801ecb70) */
+        if (sync_end_chain()) { chain_prompt_upd(); break; }   /* a manual sync mode: FUN_180215c30 */
         if (partial_waiting) partial_waiting = 0;
         else if (ncchains && cchains[ncchains - 1].branch) {
             cchains[ncchains - 1].branch = 0;
@@ -1342,11 +1785,16 @@ static void chain_act_(int id) {
     case 545: if (lc) { cam_chain_end_move(&F, lc, 1, 1, ctol); overlay_dirty = 1; } break;
     case 556: if (lc) { if (lc->closed) { dyn_state = 2; dyn_end = 0; } else dyn_state = 1; chain_prompt_upd(); } break;   /* FUN_1801ec820 */
     case 550: show_chain_opts = 1; break;                /* FUN_1801eda80 -> set_chain_options (dialog 405) */
+    case 9990:                                           /* Chain Feature (FUN_1801ec6d0 -> run_chain_dlg message 10, l.16500-16512) */
+        if (lc) { cam_chain_plane_z = grid_z(); if (cf_search(lc, cf_make_chain) > 0) overlay_dirty = 1; chain_prompt_upd(); }
+        break;
+    case 9991: show_chain_feat = 1; break;              /* Chain Feature Options (FUN_1801ec710: ChainFeatureDlg 9436, modal) */
     case 1:
         if (ncchains || (cam_mode == CAM_FACE && F.stock[0] > 5e-05 && F.stock[1] > 5e-05)) {   /* Facing: OK with no chain = the defined stock (facing_op_uses_stock) */
             /* run_chain_dlg end (l.18214-18229): nested_chain_sort_mode 1 / 3 sort_inside_to_outside, 2 / 4
                sort_outside_to_inside (all chains closed, else 4221), then Reverse inner chains (DAT_1813c4ca8 ->
                FUN_1801e83c0); nesting polygons at 2 screen pixels (chain_to_pock_bound(2.0 / get_x_scr_scl())) */
+            if (chain_sync_on() && cfg_sync_mode == 2) sync_branch();   /* run_chain_dlg after its loop (l.18155-18158): FUN_180214ce0 */
             double ptol = chain_px_world(2);
             int anysld = 0; for (int i = 0; i < ncchains; i++) if (cchains[i].sld) anysld = 1;
             if (anysld) sort_wf_then_solids(ptol);
@@ -1367,6 +1815,7 @@ void chain_reverse(Chain *lc) {
     for (int a = 0, z = lc->n - 1; a < z; a++, z--) { int te = lc->ent[a]; lc->ent[a] = lc->ent[z]; lc->ent[z] = te; int tr = lc->rev[a]; lc->rev[a] = lc->rev[z]; lc->rev[z] = tr; }
     for (int a = 0; a < lc->n; a++) lc->rev[a] = !lc->rev[a];
     { double t = lc->cut0; lc->cut0 = lc->cut1; lc->cut1 = t; }
+    cam_chain_marks_reverse(lc);                         /* the whole node list turns round (0x1801e8290) */
 }
 /* Unselect All's Yes (run_chain_dlg msg 0xb -> FUN_1801eff00: all chains unselected) */
 void chain_unselect_all(void) {
@@ -1387,6 +1836,7 @@ int chain_ctl_live(int id) {
     case 351: return sld_allowed();                  /* +0x1f0b9 && allow_solid_chains && sld_get_num_solids_visible() >= 1 */
     case 537: case 527: case 529: case 535: case 25496: case 531: case 534: case 25481: case 549: case 1482: case 1499:
     case 538: case 540: case 525: case 12321: case 541: case 10204: case 25381: case 550: case 1: return 1;
+    case 9990: case 9991: return 1;                  /* not in FUN_1801f00d0: always enabled */
     case 556: return lc != NULL;
     case 542: case 561: return lc && (lc->closed || lc->partial || lc->branch);
     case 543: return lc && (lc->partial || lc->branch);
@@ -1422,11 +1872,17 @@ void chain_opts_init(ChainOpts *o) {             /* FUN_1801f9a20 */
     o->sort = cfg_sort_mode >= 0 && cfg_sort_mode <= 4 ? cfg_sort_mode : 0; o->inf = cfg_chain_infinite; o->rinv = cfg_rev_inner;
     o->sync = cfg_sync_mode >= 0 && cfg_sync_mode <= 6 ? cfg_sync_mode : 0;
     o->tol = cfg_chain_tol; o->ptol = cam_chain_plane_tol;
+    o->mask = cam_chain_sel_mask;                  /* l.5193-5194: sel_mask_type::Clear(+0x4138), then = chain_sel_mask */
 }
 /* 2468 Start chain at point and 2520 Break closest entity to thread point exclude each other (FUN_1801f98f0 /
    FUN_1801f9230): the one switched on (which = 0 / 1) clears the other */
 void chain_opts_exclusive(ChainOpts *o, int which) { if (which == 0 && o->spt) o->brk = 0; if (which == 1 && o->brk) o->spt = 0; }
-void chain_opts_ok(const ChainOpts *o) {         /* FUN_1801f9680 */
+void chain_opts_ok(ChainOpts *o) {               /* FUN_1801f9680 */
+    /* FUN_1801f9da0(this, 1) (l.5257-5265): the mask's +1 / +2 = the Color / Level checks; then chain_sel_mask = the dialog's mask (l.5032) */
+    o->mask.col_on = (unsigned char)(o->col != 0); o->mask.lev_on = (unsigned char)(o->lev != 0);
+    cam_chain_sel_mask = o->mask;
+    /* set_chain_options (decomp/mccore_chain_cfg.c l.285-287): with the Entity mask off the entity mask is 0x8f again */
+    if (!o->ent) cam_chain_sel_mask.types = 0x8f;
     cfg_ent_mask = o->ent; cam_chain_color_filter = o->col; cam_chain_level_filter = o->lev; cam_chain_ignore_depths = o->ign; cam_chain_start_pt = o->spt;
     cfg_break_thread = o->brk; cfg_dyn_break = o->dbrk; cfg_chain_closed = o->closed; cfg_chain_open = o->open; cfg_sect_ang = o->ang; cfg_sect_on = o->sect;
     cfg_chain_dir = o->ccw; cfg_chain_cursor = o->cur; cfg_chain_zigzag = o->zig; cfg_chain_infinite = o->inf; cfg_surf_single = o->surf; cfg_rev_inner = o->rinv;
@@ -1467,6 +1923,7 @@ void cui_chain_config_item(int key, const char *val) {
     else if (key == 6017) cfg_sect_on = yn == 'y';                  /* chain_section_stop_angle_on */
     else if (key == 6025) cfg_ent_mask = yn == 'y';                 /* chain_use_ent_mask */
     else if (key == 6026) cfg_surf_single = yn == 'y';              /* chain_surface_edges_in_single_mode */
+    if (key >= 6800 && key <= 6814) cf_config_item(key, val);   /* Chain Feature options (DAT_1813c4bf0, cui_chainfeat.c) */
     if (key == 17017) cfg_ms_mach_stl = yn == 'y';                 /* msurf_mach_stl ("CAD file?") */
     if (sscanf(val, "%d", &v) != 1) return;
     if (key == 17018) cfg_ms_toolcont = v;                          /* msurf_toolcont ("Containment?") */
@@ -1496,6 +1953,7 @@ void chain_dump(void) {
             free(p3);
         } else if (n > 0) printf(" | start %.3f,%.3f end %.3f,%.3f", xy[0], xy[1], xy[2 * n - 2], xy[2 * n - 1]);
         printf(" | cut %.3f / %.3f", c->cut0, c->cut1);
+        if (c->nmark) { printf(" | nodes"); for (int m = 0; m < c->nmark; m++) { if (c->mark[m].type == 4) printf(" d%g@%d", c->mark[m].v, c->mark[m].at); else printf(" %s@%d", c->mark[m].type == 2 ? "sync" : "end", c->mark[m].at); } }   /* sync chaining's nodes */
         if (c->sld && c->n) { const Ent *a = &F.ents[c->ent[0]]; printf(" | sld%d z %.3f", c->sld, c->rev[0] ? a->b.z : a->a.z);
             for (int k = 0; k < c->n; k++) { const Ent *e = &F.ents[c->ent[k]]; V3 p = c->rev[k] ? e->b : e->a, q = c->rev[k] ? e->a : e->b;
                 printf(" %s(%.3f,%.3f,%.3f>%.3f,%.3f,%.3f%s)", e->type == E_ARC ? "A" : "L", p.x, p.y, p.z, q.x, q.y, q.z, e->type == E_ARC ? (e->sw * (c->rev[k] ? -1 : 1) > 0 ? " ccw" : " cw") : ""); } }
@@ -1503,6 +1961,11 @@ void chain_dump(void) {
         free(xy);
     }
     for (int i = 0; i < ncholes; i++) printf("    cd hole %d: %.4f,%.4f d %.4f\n", i, choles[i].x, choles[i].y, choles[i].d);
+    { const CamSelMask *m = &cam_chain_sel_mask;      /* the chaining masks when not the default (chain_sel_mask, chain_color_filter / chain_level_filter) */
+      if (m->types != 0x8f || m->col_on || m->lev_on || m->inv || m->nlev || cam_chain_color_filter || cam_chain_level_filter) {
+          printf("    cd mask types %#x filters %d/%d col_on %d lev_on %d inv %d cols", m->types, cam_chain_color_filter, cam_chain_level_filter, m->col_on, m->lev_on, m->inv);
+          for (int c = 0; c < 256; c++) if (m->col[c]) printf(" %d", c);
+          printf(" levs"); for (int i = 0; i < m->nlev; i++) printf(" %d", m->lev[i]); printf("\n"); } }
     if (chain_srf_pick()) printf("    cd srf mask on, hover %d%s\n", hover_ent, hover_ent >= 0 && hover_ent < F.nents && F.ents[hover_ent].type == E_SURF ? " (surface)" : "");   /* Single + config 6026 */
     sld_dump();
 }
@@ -1518,6 +1981,13 @@ int cui_chain_script(const char *st, const char *arg) {
     else if (!strcmp(st, "chaindyn")) { if (ncchains) { if (cchains[ncchains - 1].closed) { dyn_state = 2; dyn_end = 0; } else dyn_state = 1; chain_prompt_upd(); } }   /* the Dynamic button */
     else if (!strcmp(st, "chains")) { for (int i = 0; i < ncchains; i++) { printf("    chain %d: %s,", i, cchains[i].closed ? "closed" : "open"); for (int k = 0; k < cchains[i].n; k++) printf(" %d%s", cchains[i].ent[k], cchains[i].rev[k] ? "r" : ""); printf("\n"); } }
     else if (!strcmp(st, "chaindump")) chain_dump();
+    else if (!strcmp(st, "chainsyncdump")) {         /* ours (tests): the chains a wireframe / surface command took over (geo_chains), with their nodes */
+        for (int i = 0; i < geo_nchains; i++) { const Chain *c = &geo_chains[i];
+            printf("    cd geo chain %d: %s,", i, c->closed ? "closed" : "open");
+            for (int k = 0; k < c->n; k++) printf(" %d%s%s", c->ent[k], F.ents[c->ent[k]].type == E_POINT ? "p" : "", c->rev[k] ? "r" : "");
+            if (c->nmark) { printf(" | nodes"); for (int m = 0; m < c->nmark; m++) { if (c->mark[m].type == 4) printf(" d%g@%d", c->mark[m].v, c->mark[m].at); else printf(" %s@%d", c->mark[m].type == 2 ? "sync" : "end", c->mark[m].at); } }
+            printf("\n"); }
+    }
     else if (!strcmp(st, "chainyes")) { if (ncchains) chain_unselect_all(); }
     else if (!strcmp(st, "chainwinmode") && arg) { int m = atoi(arg); if (m >= 1 && m <= 5) win_sel_mode = m; }   /* chainwinmode:1..5 - combo 538 */
     else if (!strcmp(st, "drillun")) drill_unselect();
@@ -1531,17 +2001,34 @@ int cui_chain_script(const char *st, const char *arg) {
     else if (!strcmp(st, "drvface") && arg) { int a = 0, b = 0; sscanf(arg, "%d,%d", &a, &b); drv_toggle_face(a - 1, b); }
     else if (!strcmp(st, "drvsurf") && arg) drv_toggle_surf(atoi(arg) - 1);
     else if (!strcmp(st, "drvdone")) drv_done();
-    else if (!strcmp(st, "drvclick") && arg) {       /* drvclick:X,Y,Z - a click at the screen position of a world point (drv_click: the real pick path) */
-        double x = 0, y = 0, z = 0; sscanf(arg, "%lf,%lf,%lf", &x, &y, &z); float sx, sy; vp_main();
-        if (scene_to_screen(vp_w, vp_h, x, y, z, &sx, &sy)) drv_click(sx + vp_x, sy + vp_y);
+    else if (!strcmp(st, "drvclick") && arg) {       /* drvclick:X,Y,Z[,1] - a click at the screen position of a world point (drv_click: the real pick path);
+                                                        ,1 = Shift held (drv_click_mod) */
+        double x = 0, y = 0, z = 0; int sh = 0; sscanf(arg, "%lf,%lf,%lf,%d", &x, &y, &z, &sh); float sx, sy; vp_main();
+        if (scene_to_screen(vp_w, vp_h, x, y, z, &sx, &sy)) drv_click_mod(sx + vp_x, sy + vp_y, sh);
     }
-    else if (!strcmp(st, "drvclickface") && arg) {   /* drvclickface:N,F - a click on face F of part solid N (its largest triangle's centre) */
-        int a = 0, b = 0; sscanf(arg, "%d,%d", &a, &b); float c[3], sx, sy; vp_main();
+    else if (!strcmp(st, "drvtan") && arg) {         /* ours (tests): drvtan:N or drvtan:bB - for every face of part solid N / body B of the solids made here,
+                                                        its tangent faces (sld_add_tangent_face_sel's set, ms_tangent_faces) */
+        int body = arg[0] == 'b', n = atoi(arg + body) - 1, s = body ? MS_SB(n) : n;
+        int nf = body ? sld_body_nface(n) : sld_part_nface(n);
+        printf("    tangent faces of %s %d (%d faces):\n", body ? "body" : "solid", n + 1, nf);
+        for (int f = 0; f < nf; f++) { int *v = NULL, c = ms_tangent_faces(s, f, &v); if (c > 1) { printf("      face %d:", f); for (int i = 0; i < c; i++) printf(" %d", v[i]); printf("\n"); } free(v); }
+    }
+    else if (!strcmp(st, "drvclickface") && arg) {   /* drvclickface:N,F[,1] - a click on face F of part solid N (its largest triangle's centre); ,1 = Shift */
+        int a = 0, b = 0, sh = 0; sscanf(arg, "%d,%d,%d", &a, &b, &sh); float c[3], sx, sy; vp_main();
         if (sld_part_face_pt(a - 1, b, c) && scene_to_screen(vp_w, vp_h, c[0], c[1], c[2], &sx, &sy)) {
             int hs = -1, hf = -1; double hp[3]; int k = sld_pick_part_face(sx + vp_x, sy + vp_y, &hs, &hf, hp);
             printf("    srfsel click on solid %d face %d: the ray hits %s %d face %d\n", a, b, k == 1 ? "solid" : "nothing", hs + 1, hf);
-            drv_click(sx + vp_x, sy + vp_y);
+            drv_click_mod(sx + vp_x, sy + vp_y, sh);
         } else printf("    srfsel click on solid %d face %d: not on the screen\n", a, b);
+    }
+    else if (!strcmp(st, "drvbody") && arg) drv_toggle_body(atoi(arg) - 1);   /* ours (tests, SS-4): body N of the solids made here, as drvsolid */
+    else if (!strcmp(st, "drvclickbface") && arg) {  /* drvclickbface:B,F[,1] - a click on face F of body B of the solids made here (SS-4); ,1 = Shift */
+        int a = 0, b = 0, sh = 0; sscanf(arg, "%d,%d,%d", &a, &b, &sh); float c[3], sx, sy; vp_main();
+        if (sld_body_face_pt(a - 1, b, c) && scene_to_screen(vp_w, vp_h, c[0], c[1], c[2], &sx, &sy)) {
+            int k, hs = -1, hf = -1; double hp[3]; int r = sld_pick_gs_face_front(sx + vp_x, sy + vp_y, -1, -1, &k, &hs, &hf, hp);
+            printf("    srfsel click on body %d face %d: the ray hits %s %d face %d\n", a, b, r != 1 ? "nothing" : k ? "body" : "solid", hs + 1, hf);
+            drv_click_mod(sx + vp_x, sy + vp_y, sh);
+        } else printf("    srfsel click on body %d face %d: not on the screen\n", a, b);
     }
     else if (!strcmp(st, "drvesc")) chain_cancel();
     else if (!strcmp(st, "drvfacemode") && arg) ms_sld_faces = atoi(arg) != 0;

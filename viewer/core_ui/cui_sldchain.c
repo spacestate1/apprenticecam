@@ -188,6 +188,7 @@ static int make_chain(int b, const int *e, const int *al, int n, Chain *c) {
     V3 s = c->rev[0] ? a->b : a->a, t = c->rev[c->n - 1] ? z->a : z->b;
     c->closed = sqrt((s.x - t.x) * (s.x - t.x) + (s.y - t.y) * (s.y - t.y) + (s.z - t.z) * (s.z - t.z)) < nc_tol();
     c->sld = 2;
+    { int nb = ac_solid_nbodies(); c->src_solid = b < nb ? (nb == nsbodies ? -(b + 1) : 0) : b - nb < F.nsolids ? b - nb + 1 : 0; }   /* SS-3 */
     return 1;
 }
 /* sld_loop_to_chain(loop, SLD_LOOP_INP): the fins from the start fin, backward (each against its fin) when +5 (rev) is
@@ -636,8 +637,12 @@ int sld_pick_part_face(float mx, float my, int *solid, int *face, double hp[3]) 
 }
 /* tests (ours, cui_wfmisc.c lnfacechk): the mesh faces of a part solid: their number; a face's largest triangle's centre */
 int sld_part_nface(int si) { const BTopo *T = topo(ac_solid_nbodies() + si); return T ? T->nface : 0; }
-int sld_part_face_pt(int si, int f, float c[3]) {
-    const BTopo *T = topo(ac_solid_nbodies() + si); if (!T || f < 0 || f >= T->nface || !T->face[f].ntri) return 0;
+int sld_body_nface(int b) { const BTopo *T = b >= 0 && b < ac_solid_nbodies() ? topo(b) : NULL; return T ? T->nface : 0; }   /* tests: a solid made here */
+static int set_face_pt(int set, int f, float c[3]);
+int sld_part_face_pt(int si, int f, float c[3]) { return set_face_pt(ac_solid_nbodies() + si, f, c); }
+int sld_body_face_pt(int b, int f, float c[3]) { return b >= 0 && b < ac_solid_nbodies() ? set_face_pt(b, f, c) : 0; }   /* tests: a solid made here */
+static int set_face_pt(int set, int f, float c[3]) {
+    const BTopo *T = topo(set); if (!T || f < 0 || f >= T->nface || !T->face[f].ntri) return 0;
     double best = -1;
     for (int k = 0; k < T->face[f].ntri; k++) { const float *A = T->face[f].tri + 9 * k, *B = A + 3, *C = A + 6; double e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
         double nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0], a = nx * nx + ny * ny + nz * nz;
@@ -662,6 +667,26 @@ int sld_pick_part_face_front(float mx, float my, int si_only, int *solid, int *f
 /* a face item of the solid chaining (kind 4) on part solid si, face f: ps_hilight_edges keeps it in the highlight list, and
    ps_redraw_hilights -> FUN_180036fc0 -> FUN_1800bc970(face, select_color, 0, 0) -> FUN_18025b140(face, 2, 1) sets the face's GAF
    Selected flag (shaded render_cfg 3 / 4; scene.c draw_solid_mesh: stipple list 1) */
+/* the general selection's solid under the cursor (select_ent_univ -> FUN_180207a70 -> sld_pick_solid_from_cursor with SOLID_ID in the mask):
+   a part solid (*kind 0, *solid = F.solids index) or a solid made here (*kind 1, *solid = sbodies index) - both are SOLID_ID entities in
+   Mastercam (formats/solid_delete.md 9). The bodies' edge sets are the ones shown (bodies_show); a solid made here counts only while they
+   are sbodies (ours: not a preview's) and the body is live. kind_only: -1 either, 0 part solids only, 1 solids made here only (with si_only:
+   that solid alone). Returns 1 on a hit, else 0 */
+int sld_pick_gs_face_front(float mx, float my, int kind_only, int si_only, int *kind, int *solid, int *face, double hp[3]) {
+    int b, ix, back = sld_b_back, nb = ac_solid_nbodies(); double p[3];
+    int set = si_only < 0 ? -1 : kind_only == 1 ? si_only : nb + si_only;
+    sld_b_back = 0;
+    int k = pick(mx, my, 4, set, &b, &ix, p);
+    sld_b_back = back;
+    if (k != 4) return 0;
+    if (b < nb) {
+        if (kind_only == 0 || nb != nsbodies || b >= nsbodies || BODY_GONE(&sbodies[b])) return 0;
+        *kind = 1; *solid = b;
+    } else if (kind_only != 1 && b - nb < F.nsolids) { *kind = 0; *solid = b - nb; }
+    else return 0;
+    *face = ix; memcpy(hp, p, sizeof p);
+    return 1;
+}
 int sld_face_picked(int si, int f) {
     if (!sld_mode) return 0;
     int b = ac_solid_nbodies() + si;

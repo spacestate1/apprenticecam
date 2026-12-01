@@ -79,6 +79,31 @@ void dirty_ent_users(int ent) {
         for (int k = 0; k < F.ntp; k++) if (F.tp[k].ent == F.ents[ent].idn)
             for (int q = 0; q < F.nops; q++) if (F.ops[q].id == F.tp[k].op_id && camop_of(q) < 0) F.ops[q].regen = 1;
 }
+/* SS-3 (formats/solid_delete.md 12): the operations that use a solid - kind 0 part solid F.solids[idx], 1 the solid made here sbodies[idx]: a
+   stored op with a TP record of the solid (kind 4, TP_ECLS_SOLID), an op made / taken over here with a drive / check reference to it or a chain
+   picked on it (Chain.solid_idn, Chain.src_solid). Mastercam: the solid entity is ent_is_assoc (ent +0x38 counts its TP records), so delete_ent
+   sets perform_tp_cleanup and validate_toolpath marks every op whose TP record went stale dirty (op +0x94) - never deleted (formats/align_geo.md
+   1.1 / 1.3). The count; MARK: dirty them as dirty_ent_users does */
+int dirty_solid_users(int kind, int idx, int mark) {
+    int n = 0; int32_t idn = kind == 0 && idx >= 0 && idx < F.nsolids ? F.solids[idx].idn : 0;
+    int src = kind == 0 ? idx + 1 : -(idx + 1);
+    char *got = calloc(ncamops ? ncamops : 1, 1);
+    for (int j = 0; j < ncamops; j++) {
+        const CamOp *o = camops[j]; int hit = 0;
+        for (int q = 0; q < o->nref && !hit; q++) if (o->ref[q].cls == TP_ECLS_SOLID && (kind == 0 ? !o->ref[q].sbody && o->ref[q].index == idx : o->ref[q].sbody == idx + 1)) hit = 1;   /* SS-4: a drive / check on a solid made here */
+        for (int c = 0; c < o->nchains && !hit; c++) if (o->chains[c].src_solid == src || (idn > 0 && o->chains[c].solid_idn == idn)) hit = 1;
+        if (hit) { n++; got[j] = 1; if (mark) camops[j]->dirty |= CAM_DIRTY_PARAMS; }
+    }
+    /* the part's TP records of the solid (GetOperationsByGeometry reads the TP records, decomp/dirty/core_regen.c 1863-2060): a stored op, or one
+       taken over here whose own references do not name the solid (2026-11-29: a regenerated face-pick op kept no CamRef of it) */
+    if (idn > 0) for (int q = 0; q < F.nops; q++) {
+        int j = camop_of(q); if (j >= 0 && j < ncamops && got[j]) continue;   /* taken over and counted above */
+        int hit = 0; for (int k = 0; k < F.ntp && !hit; k++) if (F.tp[k].ecls == TP_ECLS_SOLID && F.tp[k].ent == idn && F.tp[k].op_id == F.ops[q].id) hit = 1;
+        if (hit) { n++; if (mark) { if (j >= 0 && j < ncamops) camops[j]->dirty |= CAM_DIRTY_PARAMS; else F.ops[q].regen = 1; } }
+    }
+    free(got);
+    return n;
+}
 void dirty_clear_doc(void) {
     op_buffers_reset();                                  /* the Toolpaths manager delete / cut / copy buffers (cui_ops.c) */
     for (int k = 0; k < nsed; k++) cam_op_free(sed[k].op);

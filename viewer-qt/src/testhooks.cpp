@@ -34,6 +34,7 @@
 #include <QElapsedTimer>
 #include <QMenu>
 #include <QLineEdit>
+#include <QWindow>
 extern "C" {
 #include "scene.h"
 }
@@ -47,7 +48,7 @@ namespace TestHooks {
 
 /* mcamui.c dump_state: one line per step */
 void dumpState(MainWindow *w, const char *step) {
-    int live = 0; for (int i = 0; loaded && i < F.nents; i++) live += F.ents[i].type != 0 && F.ents[i].type != E_SURF && F.ents[i].type != E_NOTE && F.ents[i].type != E_MESH;   /* the wireframe (surfaces: srfdump, notes: notedump) */
+    int live = 0; for (int i = 0; loaded && i < F.nents; i++) live += F.ents[i].type != 0 && F.ents[i].type != E_SURF && !ENT_DRAFTING(F.ents[i].type) && F.ents[i].type != E_MESH;   /* the wireframe (surfaces: srfdump, notes: notedump) */
     printf("[%s] ents=%d loaded=%d part=%s doc=%s dirty=%d ops=%d camops=%d tools=%d solids=%d tab=%s view=%d shade=%d sel=%d hover=%d undo=%d redo=%d prompt=\"%s\" msg=\"%s\"\n", step, live, loaded,
            loaded && F.path[0] ? F.path : "-", doc_path[0] ? doc_path : "-", doc_dirty, loaded ? F.nops : 0, ncamops, loaded ? F.ntools : 0, loaded ? F.nsolids : 0,
            w->currentTabName().toUtf8().constData(), view_number(vmat), solid_mode, nselected, hover_ent, nundo, nredo, cam_msg, w->lastMessage().toUtf8().constData());
@@ -147,7 +148,22 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "chainclick" && !arg.isEmpty()) {                                             /* ours: chainclick:ID - the control through its widget */
             w->syncChain(); if (!w->chainDialog() || !w->chainDialog()->testClick(arg.toInt())) printf("    (chaining control %s not clickable)\n", arg.toUtf8().constData());
         }
-        else if (st == "chaindlg") { w->syncChain(); if (w->chainDialog() && w->chainDialog()->isVisible()) w->chainDialog()->dump(); if (w->chainOptsDialog()) w->chainOptsDialog()->dump(); }   /* ours: the dialogs' controls */
+        else if (st == "chaindlg") { w->syncChain(); if (w->chainDialog() && w->chainDialog()->isVisible()) w->chainDialog()->dump(); if (w->chainOptsDialog()) w->chainOptsDialog()->dump(); if (w->chainFeatDialog()) w->chainFeatDialog()->dump(); }   /* ours: the dialogs' controls */
+        else if ((st == "codlgset" || st == "cmdlgset") && arg.contains('=')) {                   /* ours (tests): codlgset:ID=V - a Chaining Options (405) control,
+                                                                                                     cmdlgset:ID=V - the open Entity / Color / Level Mask dialog's (chaindlg.cpp testSet) */
+            w->syncChain(); bool ok = false;
+            if (ChainOptsDialog *o = w->chainOptsDialog()) {
+                if (st == "codlgset") ok = o->testSet(arg.section('=', 0, 0), arg.section('=', 1));
+                else if (ChainMaskDialog *m = o->maskDialog()) ok = m->testSet(arg.section('=', 0, 0), arg.section('=', 1));
+            }
+            if (!ok) printf("    (%s control %s not settable)\n", st == "codlgset" ? "chaining options" : "chain mask", arg.toUtf8().constData());
+            w->syncChain();
+        }
+        else if (st == "cfdlgset" && arg.contains('=')) {                                          /* ours (tests): cfdlgset:ID=V - a Chain Feature Options control through its widget */
+            w->syncChain(); bool ok = w->chainFeatDialog() && w->chainFeatDialog()->testSet(arg.section('=', 0, 0), arg.section('=', 1));
+            if (!ok) printf("    (chain feature control %s not settable)\n", arg.toUtf8().constData());
+            w->syncChain();
+        }
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8();   /* chainmode / chainopt / chainopts / chaindyn / chains / chaindump ... (core_ui cui_chain.c, as mcamui) */
                        w->view()->withGL([&] { h = cui_chain_script(sb.constData(), c < 0 ? nullptr : ab.constData()); });
                        if (h) w->refreshAll(); return h != 0; }()) { }
@@ -304,6 +320,40 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "panelfocus") {                                                                /* ours: panelfocus:K - control K gets the focus, nothing typed */
             if (!w->geoPanel() || !w->geoPanel()->testFocus(arg.toInt())) printf("    (panel control %s not focusable)\n", arg.toUtf8().constData());
         }
+        else if (st == "paneltype" && arg.contains('=')) {                                         /* ours (tests): paneltype:K=TEXT - box K gets the real focus, its
+                                                                      text selected, TEXT typed as key events through the application (the app's event
+                                                                      filter, the edit, then its parents if ignored); '~' = Return, '^' = Tab */
+            QWidget *le = w->geoPanel() ? w->geoPanel()->testEdit(arg.section('=', 0, 0).toInt()) : nullptr;
+            if (!le || !le->isEnabled()) printf("    (panel control %s not typable)\n", arg.toUtf8().constData());
+            else {
+                w->activateWindow(); le->setFocus(Qt::MouseFocusReason); QApplication::processEvents();
+                /* the focus settles first (offscreen activation can deliver the FocusIn later) and its queued EvaluatorBox SelectAll
+                   (evalbox.h) runs before the first key - else a late SelectAll would swallow the keys typed so far */
+                for (int i = 0; i < 20 && !le->hasFocus(); i++) QApplication::processEvents();
+                QApplication::processEvents();
+                if (auto *e = qobject_cast<QLineEdit *>(le)) e->selectAll();
+                for (QChar ch : arg.section('=', 1)) {
+                    int key = ch == '~' ? Qt::Key_Return : ch == '^' ? Qt::Key_Tab : ch.toUpper().unicode();
+                    QString tx = ch == '~' ? QString("\r") : ch == '^' ? QString("\t") : QString(ch);
+                    QWidget *tw = QApplication::focusWidget() ? QApplication::focusWidget() : le;
+                    QKeyEvent d(QEvent::KeyPress, key, Qt::NoModifier, tx), u(QEvent::KeyRelease, key, Qt::NoModifier, tx);
+                    QApplication::sendEvent(tw, &d); QApplication::sendEvent(tw, &u); QApplication::processEvents();
+                }
+                printf("    (paneltype focus %s)\n", QApplication::focusWidget() ? QApplication::focusWidget()->metaObject()->className() : "none");
+            }
+        }
+        else if (st == "panelstep" && arg.contains('=')) {                                         /* ours (tests): panelstep:K=+|- - box K's step button clicked by
+                                                                      mouse press / release events (QApplication::notify gives it the click focus) */
+            QWidget *b = w->geoPanel() ? w->geoPanel()->testStep(arg.section('=', 0, 0).toInt(), arg.section('=', 1) == "+") : nullptr;
+            if (!b || !b->isEnabled()) printf("    (panel step %s not clickable)\n", arg.toUtf8().constData());
+            else {
+                w->activateWindow(); QPoint c = b->rect().center();
+                QMouseEvent d(QEvent::MouseButtonPress, QPointF(c), QPointF(b->mapToGlobal(c)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent r(QEvent::MouseButtonRelease, QPointF(c), QPointF(b->mapToGlobal(c)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(b, &d); QApplication::sendEvent(b, &r); QApplication::processEvents();
+                printf("    (panelstep focus %s)\n", QApplication::focusWidget() ? QApplication::focusWidget()->metaObject()->className() : "none");
+            }
+        }
         else if ((st == "panelset" || st == "panellock") && arg.contains('=')) {                     /* ours: panelset:K=V - control K changed through its widget */
             bool ok = w->geoPanel() && w->geoPanel()->testSet(arg.section('=', 0, 0).toInt(), arg.section('=', 1), st == "panellock");
             if (!ok) printf("    (panel control %s not settable)\n", arg.toUtf8().constData());
@@ -353,12 +403,17 @@ void runScript(MainWindow *w, const QString &script) {
         }
         else if (st == "azdump") az_dump();                                                         /* ours (tests): the Analyze dialog's state */
         else if (st == "selwin" && arg.count(',') == 3) { auto v = arg.split(','); if (sel_window_idle()) sel_window_done(v[0].toFloat(), v[1].toFloat(), v[2].toFloat(), v[3].toFloat()); }   /* ours (tests): the general selection's window, window coordinates */
-        else if (st == "sldsel" && !arg.isEmpty()) { sld_sel_toggle(arg.toInt()); }   /* ours (tests): select / unselect part solid N as a whole-solid click does */
+        else if (st == "sldsel" && !arg.isEmpty()) { sld_sel_toggle(arg.toInt()); }
+        else if (st == "sldbsel" && !arg.isEmpty()) { sld_bsel_toggle(arg.toInt()); }   /* ours (tests): select / unselect body N of the solids made here as a click does */   /* ours (tests): select / unselect part solid N as a whole-solid click does */
         else if (st == "sldcolor" && arg.contains(',')) { int si = arg.section(',', 0, 0).toInt(); if (si >= 0 && si < F.nsolids) F.solids[si].color = arg.section(',', 1, 1).toInt(); }   /* ours (tests): part solid N's entity colour */
         else if (st == "sldmsg") { printf("    %s\n", scene_solid_msg()); }   /* ours (tests): the solid mesher's status line */
         else if (st == "sldstate") {                                                                  /* ours (tests): every part solid: selected, deleted, geometry, users */
             for (int i = 0; loaded && i < F.nsolids; i++) {
                 printf("    sld %d '%s' sel=%d deleted=%d geom=%d users=%d\n", i, F.solids[i].name, sld_sel_is(i), F.solids[i].deleted, (F.solids[i].xt || F.solids[i].brep) ? 1 : 0, sld_part_users(i)); if (getenv("SLDSTATE_COLOR")) printf("    sld %d color=%d level=%d\n", i, F.solids[i].color, F.solids[i].level); }
+            for (int b = 0; b < nsbodies; b++) printf("    sbody %d '%s' sel=%d deleted=%d tool=%d\n", b, sbodies[b].name, sld_bsel_is(b), sbodies[b].deleted, sbodies[b].tool);   /* the solids made here */
+            printf("    sld selcount %d\n", sld_sel_count());
+            for (int j = 0; j < ncamops; j++) printf("    sldop %d dirty %d\n", camops[j]->op_index, camops[j]->dirty);   /* SS-3: the ops a deleted solid leaves dirty */
+            for (int q = 0; loaded && q < F.nops; q++) if (F.ops[q].regen) printf("    sldop stored %d regen 1\n", q);
         }
         else if (st == "sldhl") {                                                                    /* ours (tests): the GAF highlight of the solids' faces (scene.c draw_solid_mesh, cui_overlay.c cui_sld_hl) */
             static const char *lk[] = { "none", "autohl", "selected", "autohl-selected" };
@@ -369,10 +424,15 @@ void runScript(MainWindow *w, const QString &script) {
                 for (int f = 0; f < n; f++) { int l = scene_sld_hl(0, i, f) & 3; c[l]++; if (f1[l] < 0) f1[l] = f; }
                 for (int l = 1; l < 4; l++) if (c[l]) printf("      sld hl solid %d faces %d/%d look %s first %d\n", i, c[l], n, lk[l], f1[l]); }
             for (int i = 0; i < F.nsolids; i++) if (sld_sel_is(i)) printf("      sld hl selected solid %d\n", i);
-            for (int b = 0; b < nsbodies && scene_sld_hl; b++) { int l = scene_sld_hl(1, b, -1) & 3; if (l) printf("      sld hl body %d look %s\n", b, lk[l]); }
+            for (int b = 0; b < nsbodies && scene_sld_hl; b++) { int n = sld_body_nface(b);
+                if (n > 0) { int c[4] = { 0, 0, 0, 0 }, f1[4] = { -1, -1, -1, -1 };   /* per face (SS-1) */
+                    for (int f = 0; f < n; f++) { int l = scene_sld_hl(1, b, f) & 3; c[l]++; if (f1[l] < 0) f1[l] = f; }
+                    for (int l = 1; l < 4; l++) if (c[l]) printf("      sld hl body %d faces %d/%d look %s first %d\n", b, c[l], n, lk[l], f1[l]); }
+                else { int l = scene_sld_hl(1, b, -1) & 3; if (l) printf("      sld hl body %d look %s\n", b, lk[l]); } }
+            for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b)) printf("      sld hl selected body %d\n", b);
         }
         else if (st == "ents") {                                                                     /* the live geometry (mcamui) */
-            for (int i = 0; i < F.nents; i++) { const Ent *E = &F.ents[i]; if (!E->type || E->type == E_SURF || E->type == E_NOTE || E->type == E_MESH) continue;   /* surfaces: srfdump, notes: notedump, meshes: meshdump */
+            for (int i = 0; i < F.nents; i++) { const Ent *E = &F.ents[i]; if (!E->type || E->type == E_SURF || ENT_DRAFTING(E->type) || E->type == E_MESH) continue;   /* surfaces: srfdump, notes: notedump, meshes: meshdump */
                 if (E->type == E_POINT) printf("      %d point (%.4f,%.4f,%.4f)\n", i, E->a.x, E->a.y, E->a.z);
                 else if (E->type == E_LINE) printf("      %d line (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f) style %d\n", i, E->a.x, E->a.y, E->a.z, E->b.x, E->b.y, E->b.z, E->ln_style);
                 else if (E->type == E_SPLINE) printf("      %d spline class 0x%x (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f) style %d\n", i, E->cls, E->a.x, E->a.y, E->a.z, E->b.x, E->b.y, E->b.z, E->ln_style);
@@ -435,6 +495,7 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "fit") { view_fit(0); w->view()->redraw(); }
         else if (st == "tab" && !arg.isEmpty()) w->setTabByName(arg);                                 /* ours: tab:View raises a ribbon tab */
         else if (st == "mgr" && !arg.isEmpty()) w->setManagerTab(arg.toInt());                       /* ours: mgr:0..4 = Toolpaths .. Recent Functions */
+        else if (st == "smrowpos") { w->setManagerTab(1); QApplication::processEvents(); w->solidsManager()->dumpRowPos(w); }   /* ours (tests): the Solids manager rows and their centres (window pixels, for EV dblclick) */
         else if (st == "selop" && !arg.isEmpty()) w->selectOp(arg.toInt() - 1);                       /* selop:N - select tree operation N */
         else if (st == "tpmprops" && !arg.isEmpty()) {                                                 /* ours: tpmprops:K - a click on the Properties child K (0 Files, 1 Tool settings, 2 Stock setup) */
             if (!w->toolpathsManager() || !w->toolpathsManager()->clickPropsRow(arg.toInt())) printf("    (no properties row %s)\n", arg.toUtf8().constData());
@@ -493,14 +554,22 @@ int lastTick(const QString &events) {
 
 static QPointer<QWidget> g_grab;                       /* the widget a pressed button sends its moves / release to */
 static Qt::MouseButtons g_buttons;
+static Qt::KeyboardModifiers g_mods;                   /* test events F:mods:shift|ctrl|alt|none - the keys the mouse events carry (offscreen: no keyboard) */
 static void sendMouse(MainWindow *w, QEvent::Type type, int x, int y, Qt::MouseButton b) {
     QPoint wp(x, y);
     QWidget *target = (g_grab && type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick) ? g_grab.data() : w->childAt(wp);
     if (!target) target = w;
     QPoint lp = target->mapFrom(w, wp), gp = w->mapToGlobal(wp);
     if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) { g_buttons |= b; g_grab = target; }
+    if (type == QEvent::MouseButtonPress) {             /* ours (tests): the click focus Qt gives a spontaneous press only
+                                                           (QApplicationPrivate::giveFocusAccordingToFocusPolicy): the first widget up the parent
+                                                           chain that takes ClickFocus gets it (a box clicked into, Apply after a box) - takes effect
+                                                           only in an active window (F:activate) */
+        for (QWidget *fw = target; fw; fw = fw->isWindow() ? nullptr : fw->parentWidget())
+            if (fw->isEnabled() && (fw->focusPolicy() & Qt::ClickFocus)) { if (fw != QApplication::focusWidget()) fw->setFocus(Qt::MouseFocusReason); break; }
+    }
     Qt::MouseButtons btns = type == QEvent::MouseButtonRelease ? (g_buttons & ~b) : g_buttons;
-    QMouseEvent e(type, QPointF(lp), QPointF(gp), type == QEvent::MouseMove ? Qt::NoButton : b, btns, QApplication::keyboardModifiers());
+    QMouseEvent e(type, QPointF(lp), QPointF(gp), type == QEvent::MouseMove ? Qt::NoButton : b, btns, QApplication::keyboardModifiers() | g_mods);
     QApplication::sendEvent(target, &e);
     if (type == QEvent::MouseButtonRelease) { g_buttons &= ~b; if (!g_buttons) g_grab = nullptr; }
 }
@@ -536,6 +605,10 @@ void pushEvents(MainWindow *w, const QString &events, int tick) {
         }
         if (f != tick) continue;
         if (a == "hold") { if (ViewInput *in = viewInput(w->view())) in->holdAxis = b.toInt(); }
+        else if (a == "mods") {                           /* F:mods:shift[+ctrl][+alt] / none */
+            g_mods = Qt::KeyboardModifiers();
+            if (b.contains("shift")) g_mods |= Qt::ShiftModifier; if (b.contains("ctrl")) g_mods |= Qt::ControlModifier; if (b.contains("alt")) g_mods |= Qt::AltModifier;
+        }
         else if (a == "move") sendMouse(w, QEvent::MouseMove, x, y, btn);
         else if (a == "down") { sendMouse(w, QEvent::MouseMove, x, y, btn); sendMouse(w, QEvent::MouseButtonPress, x, y, btn); }
         else if (a == "up") sendMouse(w, QEvent::MouseButtonRelease, x, y, btn);
@@ -558,6 +631,33 @@ void pushEvents(MainWindow *w, const QString &events, int tick) {
             QWidget *target = QApplication::focusWidget() ? QApplication::focusWidget() : w->view()->widget();
             QKeyEvent d(QEvent::KeyPress, kc.key(), kc.keyboardModifiers()), u(QEvent::KeyRelease, kc.key(), kc.keyboardModifiers());
             QApplication::sendEvent(target, &d); QApplication::sendEvent(target, &u);
+        } else if (a == "type" && !b.isEmpty()) {         /* ours (tests): F:type:TEXT - each character as a key press + release with its text
+                                                             to the focused widget (a panel field the previous click focused), as typed */
+            for (QChar ch : b) {
+                QWidget *target = QApplication::focusWidget() ? QApplication::focusWidget() : w->view()->widget();
+                int key = ch.toUpper().unicode(); QString tx(ch);
+                QKeyEvent d(QEvent::KeyPress, key, Qt::NoModifier, tx), u(QEvent::KeyRelease, key, Qt::NoModifier, tx);
+                QApplication::sendEvent(target, &d); QApplication::sendEvent(target, &u);
+            }
+        } else if (a == "activate") {                    /* ours (tests): F:activate - the main window made the active one, as on a desktop (the
+                                                             offscreen platform starts it inactive: no focus widget, so clicks into boxes give
+                                                             no focus / FocusIn / editingFinished and typed keys reach no box) */
+            w->activateWindow(); QApplication::processEvents();
+            if (QApplication::activeWindow() != w) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
+                QApplication::setActiveWindow(w);
+#else
+                if (QWindow *wh = w->windowHandle()) wh->requestActivate();
+#endif
+                QApplication::processEvents();
+            }
+        } else if (a == "focus") {                       /* ours (tests): F:focus - the focused widget's class / text (where typed keys go) */
+            QWidget *fw = QApplication::focusWidget();
+            auto *le = qobject_cast<QLineEdit *>(fw);
+            printf("    focus %s%s%s active %d", fw ? fw->metaObject()->className() : "(none)", le ? " text " : "", le ? le->text().toUtf8().constData() : "",
+                   QApplication::activeWindow() == w ? 1 : 0);
+            if (le) printf(" sel '%s' caret %d", le->selectedText().toUtf8().constData(), le->cursorPosition());   /* the EvaluatorBox SelectAll (evalbox.h) */
+            printf("\n");
         }
     }
 }

@@ -741,3 +741,163 @@ searched. Reuse the other agent's surface-pick (u, v) decode. P-5: port the soli
   ToolSystem FUN_180a9b440 -> TlMgr::LatheIDBySlot 0x1807427d0, the first lathe tool with that slot).
 - Q-LR5 (2026-11-28): keep the computed end move of lathe.mcam_8 op 2 (one G0 to Z 3.76439, X 4.032) although the stored op has none; the
   oracle shows DIFFERS until the cause is found. Investigation continues (formats/TODO.md "lathe rapids").
+
+## 2026-11-29: Dimensions as entities (branch dim-select-delete, formats/drafting/dimensions.md, formats/TODO.md "Dimensions selectable / deletable")
+- DM-1 (2026-11-29): decode DfDbGet / DimIsAssoc (and whatever the association list holds) so a session dimension whose geometry was deleted
+  is kept / dropped / de-associated exactly as Mastercam does; port it, replacing the current "dropped on save" rule.
+- DM-2 (2026-11-29): dimensions on a hidden level are not drawn and not picked, per Mastercam's level rule (cited; notes / wireframe use
+  ENT_LV_SHOWN / mcam_level_visible).
+- DM-3 (2026-11-29): all four, in this order, each only as far as decoded (undecoded parts left out and recorded): (1) Home > Attributes on
+  dimensions (the attribute kinds that apply to D_ID per the decoded masks, as cui_attr.c does for notes), (2) Hide / Unhide (Alt+E),
+  (3) window / polygon selection of dimensions (mark_window_sm / window_select's drafting test), (4) Transform and Copy / Paste of
+  dimensions. One commit per item, tests in dim_compare.sh.
+
+- SS-1 (2026-11-29): per-face hover for solids made in the session - draw them per face so the auto-highlight lights the front face as
+  auto_highlight_solid_faces (config 4037) does for part solids (formats/solid_delete.md 9).
+- SS-2 (2026-11-29): decode Mastercam's handling of a Boolean's hidden tool solids when the target solid is deleted (sld_delete and the
+  history-referenced bodies), then port it.
+- SS-3 (2026-11-29): decode sld_delete's operation check for operations chained on the solid's edges (solid chains / edge references), then
+  port it - those operations deleted / handled as Mastercam does, with Undelete as for the existing solid-op deletion.
+- (same day, coordinator) Analyze of a single selected session solid if cheap and decoded.
+- SD-1 note (2026-11-29): the ASSUMED SD-1 port (operations referencing a deleted part solid deleted, Undelete) rested on a misreading of
+  sld_delete's first loop (it walks the solids array for a deleted Boolean tool solid). Per the "follow Mastercam" rule it is replaced by the
+  decoded behaviour: the operations are marked dirty, never deleted (formats/solid_delete.md 12).
+- N13-6 follow-up (2026-11-29): "Decode it" - decode how Mastercam stores a solid-FACE drive / check reference of a 3D op (SldToolPOp face
+  list, McEptr ids, the face mapping), check it against corpus ops that reference single faces, then generate from picked faces (part and
+  session solids) and save / reopen them as Mastercam does; what stays undecoded stays refused and recorded.
+
+- XF-1 (2026-11-29), APPROVED DEVIATION: Translate gets clickable step arrows in the graphics view. The user asked for arrows in the view
+  to move the selection incrementally (chosen over spin arrows in the panel). Mastercam has none (its on-screen handles are Transform >
+  Dynamic's gnomon: drag along an axis, ruler snap, typed values; no click-to-step). Ours (cui_xform.c xf_step_*): six arrows +-X / +-Y /
+  +-Z at the selection's extents centre moved by Delta, in the view triad's colours; a click adds +-Step to that Delta and the preview
+  follows; OK / Apply commit as for a typed Delta (one undo step per OK / Apply, not per click). Panel group "Step arrows", Step 1.0 at start.
+  - XF-1 amendment (2026-11-29): "in the Translate put the move arrows in the dialog next to the X, Y or Z coordinate entries". Ours: a "-"
+    and a "+" button beside each of Translate's Delta X / Y / Z boxes (panel op nstep, codes 200-205 = the view arrows' -/+ per axis): a
+    click adds -/+ Step to that Delta with the same edit rules and live preview as the view arrows; OK / Apply commit as before. The view
+    arrows stay. The buttons take the click focus (a value being typed in a box is committed first, as a click on OK does); they never focus
+    a box, so the EvaluatorBox SelectAll-on-focus (branch ra1-evalbox) is unaffected.
+- XF-2 (2026-11-29), APPROVED DEVIATION: "also click, hold and drag to select multiple things" - asked whether a plain drag should draw the
+  selection window too, the user answered "Yes, plain drag too". Mastercam starts the general selection's window only with Ctrl held
+  (mccore FUN_1804e4550 -> FUN_1804e7890; formats/solid_delete.md 5). Ours: a plain left drag (no modifier) that starts on empty space
+  (no entity / solid under the press) draws the same window (same modes as Ctrl + drag) once the mouse moves 4 px; a click still picks;
+  Ctrl + drag unchanged. Wherever the Ctrl + drag window applies (the general selection, a Transform's selection prompt).
+
+- RA-1 (2026-11-29): the panel number boxes' focus behaviour - "Install .NET + decode": a .NET 8 runtime was installed user-locally
+  (<scratch>, DOTNET_ROOT for ~/.dotnet/tools/ilspycmd), cncsoftware.controls.dll decompiled
+  (~/mastercam-re/dotnet/cncsoftware.controls), EvaluatorBox ported as decoded (formats/ui.md "EvaluatorBox focus"): select-all on
+  focus, the first click only focuses.
+- RA-2 (2026-11-29): Rectangle - keep Mastercam's behaviour: Apply finalises the live rectangle; later Width / Height edits go to the next
+  rectangle (no deviation).
+- SS-5 (2026-11-29): "Yes, start decoding" - decode which McEptr / history record names a given face of a part solid (XT face <-> the
+  solid's op records), the record order within a kind, and the history replay that maps a stored face id back to a face (OpenCASCADE replay
+  naming faces as Parasolid would); then save face picks on part solids and regenerate reopened face picks, verified on corpus parts. What
+  stays undecoded stays refused and recorded. (Branch sld-ss5 from int-dimsld f754ffc9.)
+- SS-5 next step (2026-11-29): "Replay Fillet/Chamfer" - add Fillet (constant / variable / face-to-face as decoded) and Chamfer to the
+  history replay of sld_names.cpp with the new-solid ports, names checked against the stored records as for Extrude (a mismatch refuses
+  the solid). Parasolid face order for shared names stays open.
+- SS-5 replay rule (2026-11-29, user: "Keep it"): APPROVED replay-only rule - a stored fillet / chamfer with Propagate along tangencies off is
+  replayed on OpenCASCADE (which always follows tangent edges) and accepted only when the replayed names equal the stored ones; the Fillet /
+  Chamfer commands keep refusing Propagate off (SOL-F1).
+- DM-3b (2026-11-29, answer to the DM-3 (3) / (4) report): "Yes, both" - decode and port window / polygon selection of dimensions
+  (get_ext's box corners, FUN_1800ebef0), then Transform and Copy / Paste of dimensions (DumpDecomp FUN_1808d3250 / FUN_1808dbe80 /
+  FUN_1808d6680 / DfXformEptrs / DfResetEnt, the drafting clipboard format). Branch dim-dm3b from int-dimsld f754ffc9.
+- DM-4 (2026-11-29): notes / leaders as dependents on Delete: "Yes" - notes and leaders attached to deleted geometry follow Mastercam's
+  rule (DfDraftDependentOnEnt's note list FUN_1802f11a0, de-association FUN_1802f22f0), ported in DM-1's path.
+- SF-1 (2026-11-29): the user: "when I select a solid face it highlights the whole thing in yellow - should I be able to select individual
+  faces and highlight them in yellow, or hold Shift and select multiple at once?" Told: the idle general selection takes the whole solid
+  (decoded, as Mastercam); single faces only while a solid selection is active. Answer: "Decode + port" the Selection Bar's 'Activate solid
+  selection' with Body / Face / Edge / Loop in the general selection. Decoded result (formats/ui.md "Solid faces in the general selection"):
+  Mastercam 2017 has no face selection in the idle general selection - its face branch needs SelectEntsOrdered's solid mask (set only
+  inside SelectEntsOrdered) and the Selection Bar's solid buttons / Activate are enabled only while a solid selection prompt runs. Ported
+  instead: Shift + face in the 3D drive / check solid selection = the tangent faces (sld_add_tangent_face_sel). Face picking in the idle
+  general selection would be a deviation: asked back (SF-2).
+- SPE-1 (2026-11-29, user: "Yes, start"): editing the operations of solids that come with an opened Mastercam part - Edit Parameters and the
+  Solids manager double-click on a stored op row, as decoded (mc_op_modifyOpParams). Start with stored Extrude / Cut / Boss (load the op into
+  the Extrude panel, OK replays the history with the changed op, undo, save writes the changed op + the rebuilt solid, reopen), then Fillet /
+  Chamfer; solids that do not replay keep Edit Parameters greyed with the reason. Branch sld-part-edit (from sld-tree-dblclick e8c0d850 + sld-ss5;
+  formats/solid_history.md 10).
+- DM-5 (2026-11-29, answer to the DM-3b report): "Transform, then Copy/Paste" - decompile and port DfResetEnt's seven per-type regenerations
+  (FUN_180251290 ..) and wire Transform (Translate / Rotate / Mirror / Scale ... as decoded) for dimensions, then decode the "EntFormat"
+  clipboard and port Copy / Paste of drafting entities. Branch dim-xform from dim-dm3b d60c0f74.
+- DM-6 (2026-11-29, answer to the DM-5 report): (1) Move of a dimension: "Fix to Mastercam" - Move rewrites the dimension in place keeping
+  its ent_idn / eptr (as Mastercam's xform with move does), not new + delete; undo / save / project accordingly; first. (2) Then all three,
+  one commit each on dim-xform: (a) decode the Copy / Paste re-linking (what clears the pasted +0x7ca = 99 mark and re-links / unlinks the
+  aPoints to pasted geometry, FUN_18029e4c0's target, what is saved for an aPoint whose geometry is not copied) and port Copy / Paste of
+  dimensions; (b) the 20 stored dimensions (11 linear, 9 angular) that draft_reset_test.sh does not regenerate equal: each cause found
+  (our bug vs Mastercam's stale record), ours fixed; (c) port the view table so a transform adds a view as Mastercam does (AddMCView, the
+  view record in the .mcam), then remove the refusal.
+- SPE-2 (2026-11-29, user: do all three): (1) Fillet / Chamfer edits of part solids (the fillet panel on the replayed body, stored record
+  ids -> faces / edges); (2) decode + port FUN_180265240 (how Mastercam renames the records when an edit changes the faces, so e.g. a
+  Through all -> 3 mm Cut works and saves as Mastercam would); (3) decode + port the toolpath dirty marking after a solid edit / regen.
+  Branch sld-part-edit2 from sld-part-edit 625157ce (+ master 598ae7f6); one commit per item.
+- SF-2 (2026-11-30): face picking in the idle general selection: "No, keep Mastercam" - a click in the general selection takes the whole
+  solid (FUN_1804e4550 -> FUN_1804dff70 / FUN_1804e8d50), as before; single faces only in the solid selections of commands.
+- SF-3 (2026-11-30): "Fix to Mastercam" - the Constant Fillet / Chamfer / Draft / Shell / Variable / Face to Face pickers' Shift rule as
+  sld_add_tangent_face_sel / sld_add_tangent_edge_sel: the set is removed only when every face / edge of it is already picked, else the
+  missing ones are added; faces' smoothness at 1e-5 (FUN_1800a8570's PK_EDGE_is_smooth, .rdata 0x1802ccba0), replacing 1e-10 there (the
+  Draft's Propagate along tangencies keeps SOL-F5's 1e-10). Draft's face picks (draftapp.c FUN_1801cab30 / FUN_1801cb6d0 call
+  sld_array_pick too) take Shift as well.
+- SLD-N2 (2026-11-30, user: "Keep it"): APPROVED inferred rule - an Extrude with Draft (one direction, not thin) is named as the plain prism and its
+  names carried through the draft (formats/surface_selection.md 7.12; the 34 corpus Draft ops store plain prism names); a Draft extrude made here is
+  saved with its history on that basis. The guard is the corpus names check (sld_names_test). Both directions: the same inferred model (one prism).
+- SLD-N3 (2026-11-30, user): next on sld-names2 = "Boolean face splits" only - decode how Mastercam / Parasolid name faces split by a boolean
+  (Boolean / Boss / Cut) so the 203 "names differ" solids replay; if OpenCASCADE's split topology differs from Parasolid's, find a deterministic
+  mapping or record it as undecidable here. Not started beyond a first look (formats/surface_selection.md 7.13, TODO.md sld-names2).
+- DM-7 (2026-11-30): "let's work on the still open" - branch dim-open from master 00d7dde9, in order: (1) moving / transforming geometry
+  that dimensions reference: what Mastercam does to the associated dimensions (df_change_eptr, DfRegenerateAsap / the per-type
+  regenerations) ported with undo / save; (2) the dirtied ordinate children regenerated after a base moves; (3) Copy / Paste of
+  dimensions, second attempt (where 0x7ca is tested, the post-load / post-merge passes, whether a merge goes through the open's fix-up);
+  ported if it resolves, else stop and report exactly what is missing.
+
+## 2026-11-30 (part-solid edits, branch sld-part-edit4; formats/solid_history.md 10.7)
+- SPE-4 (user: "Fix the XT writer"): the XT writer (occt_xt) bug that makes our own reader reject the written XT of CAMSHAFT / WORM GEAR /
+  CUSTOM APPLICATION PORT EXPERT (an edge curve 1.1e-4 .. 5.4e-4 off its surface, tolerance 3.9e-5) is to be fixed, so those revolves save and
+  become editable; the edit's read-back refusal stays until then.
+- SPE-5 (user: "Decode it"): decode the Revolve app's panel-to-parameters mapping (axis pick, Reverse Axis, the +0x30 flag bytes) and port
+  axis / Reverse Axis edits.
+- SPE-6 (user: "Yes, follow-up"): revolves made here are to be saved with their history (SldRevolveOp), from the parameter layout known from the
+  corpus, so they reopen editable.
+- SLD-N4 (2026-11-30, user: "Accept all four"; branch sld-bool-splits, formats/surface_selection.md 7.14-7.17): APPROVED inferred rules, kept
+  labelled as inferred and guarded by sld_names_test against Mastercam's stored names: (1) boolean option byte +0x20 = Parasolid "merge
+  imprinted"; (2) faces / edges merge only part + tool or pieces of one original, the merged face keeping the part's record; (3) OCCT pieces
+  meeting only at a closed edge's seam vertex are one entity; (4) Both directions: the second half swept from the far end, the first half's
+  record wins.
+- SLD-N5 (2026-11-30, user: "Yes, switch"): Solids > Boolean saves the decoded tool kinds 0x3d / 0x3e (ref1 the tool solid's record, ref2 the
+  tool solid) instead of the assumed 0x34 / 0x18.
+- CH-3 (2026-11-30, user: "Yes, both"; branch chain-masks): continue the Chaining dialog with (3) Break entities in Dynamic (decoded from the
+  disassembly of FUN_1801e25e0 / FUN_1801e28e0) and (4) the sync modes. The mask behaviours the agent kept as decoded (an empty colour table
+  with config 6018 / 6019 on drops everything from Window / Area; the Entity Mask list all grey) follow Mastercam (the default rule).
+- CH-4 (2026-11-30, branch chain-dyn): Break entities in Dynamic - (1) a reversed last entity broken at the end keeps Mastercam's decoded
+  result (the chain ends where that piece begins; default rule); (2) Start / End / Dynamic on chains with sync markers stay refused until
+  decoded (no improvisation); (3, user: "Decode it") Mastercam's undo for the split is to be decoded - until then the one undo step stays,
+  labelled ours; (4, user: "Yes") Sync by Branch is to be decoded and ported.
+
+## 2026-11-30 (Linking page picture, branch linking-photo)
+- LP-1 With no asset pack, the Linking Parameters page shows the user's own photo of a BT30 holder with an end mill
+  (viewer-qt/images/linking_holder.png: the user's crop, black background made transparent) instead of the blank frame. Ours (not
+  Mastercam's picture). LP-2 (user: "Yes, publish it"): the photo goes into the public GitHub export (tools/export_public.sh skips
+  viewer-qt/images/ in its binary / .png checks).
+- LP-3 (user: "it has lines drawn on the image and a work piece ... I'd like that here too"; then "make sure the lines and everything
+  are generated", "make them look noticeably different", "1 px diagram lines and arrows that are fine drawn"): the no-pack Linking
+  picture is drawn live by the dialog (LinkDiagram in viewer-qt/src/opdlg.cpp) in this program's own style, nothing taken from
+  Mastercam's picture (not its pixels, not its positions): the user's holder photo as the tool over a hatched, shaded section of a
+  pocketed block; dotted levels; dashed orange rapid / green feed moves with fine chevron heads; 1 px leaders with rounded corners
+  to lettered tags (C / R / F / T / D) beside each field's own row, following the live layout.
+- LP-4 (2026-11-30, user: all four groups - 2D cut pages, Pocket + Face, Drilling, Slot + Helix Bore - "live values", "like depth cuts, lead
+  in / out etc"): with no asset pack every toolpath-dialog picture is a diagram drawn by viewer-qt/src/opdiagram.cpp in the LP-3 style
+  from the op's LIVE values (the shown page's controls via pf_shown_value, else the op's): Linking (mill / drill), Depth Cuts (rough /
+  finish cut count, taper), Lead In/Out (entry / exit line, arc, sweep, perpendicular / tangent), Multi Passes, Tabs, stock to leave,
+  compensation side, climb / conventional, Pocket trochoidal loops and thin-wall finishing, Face styles (stepover, overlaps, angle),
+  Drill cycles (pecks from the peck), Tip Comp, Slot, Helix Bore. Which diagram goes where follows the pack picture the page asks for
+  (its id); the drawing is ours. Ours, beyond Mastercam (whose pictures are static).
+- SPE-7 (2026-11-30, branch sld-save; formats/solid_history.md 10.8-10.10): APPROVED, ours (not decoded): (a) a revolve profile line within
+  1e-8 m (Parasolid's resolution) of the axis direction is rebuilt as the exact cone Parasolid stores instead of OCCT's cylinder; (b) a closed
+  B-curve is written periodic when that stays within 1e-8 m, else refused; (c) SldRevolveOp's pick parameter = the pick point projected onto
+  the axis line; (d, user: "Use 0") a Create revolve's target is written 0 (77 of 84 stored Create revolves; 7 store 0x7fffffff - rule NOT
+  DECODED); (e, user: "OK") tool solids' record ids start at a separate offset so a Boolean's target can refer to them (Mastercam's ids are
+  memory addresses).
+- SPE-8 (2026-11-30, branch sld-rev-axis; formats/solid_revolve.md "Axis, Reverse Axis, flags"): (a, user: "Remove it") the Revolve axis is a
+  line only, as Mastercam's Select Axis (FUN_180151660, get_event type mask 2): our two-point axis mode is removed; (b, user: "Follow the data")
+  thin-wall thicknesses are saved 0.1 / 0.1 in both units, as all 185 stored revolves (incl. the 5 metric ones) store, although the registered
+  defaults are 1.0 metric / 0.1 inch.
+

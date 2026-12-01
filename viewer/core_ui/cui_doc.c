@@ -112,7 +112,8 @@ static void surf_write(FILE *f, const char *tag, int e, int a, int b) {
     free(r);
 }
 static uint8_t *cv_buf; static uint32_t cv_n, cv_at; static int cv_lv, cv_co;   /* the CURVE being read (its SH lines) */
-static size_t bh_at; static int bh_i = -1;                                       /* the OCCSOLID being read (its BH lines) */
+static size_t bh_at; static int bh_i = -1;
+static uint8_t *oh_buf; static size_t oh_n, oh_at; static int oh_i = -1;                 /* the SOLIDHIST being read (its OH lines) */                                       /* the OCCSOLID being read (its BH lines) */
 static uint8_t *sr_buf; static uint32_t sr_n, sr_at; static int sr_a, sr_b, sr_edit;   /* the surface record being read */
 static uint8_t *mh_buf; static size_t mh_n, mh_at; static int mh_lv, mh_co, mh_np, mh_mixed;   /* the mesh being read (MESH / MH) */
 static void surf_read_done(void) {
@@ -127,10 +128,12 @@ static void surf_read_done(void) {
     }
     free(sr_buf); sr_buf = NULL; sr_n = sr_at = 0;
 }
-/* the project's format (ours: the PROJECT-FORMAT line): 2 = entity indices with the part's notes as entities after its surfaces (E_NOTE,
-   mcam_load.c; 2026-11-05); 1 / no line = written before, when the entities made here came right after the part's surfaces - read with
-   the indices from there on moved up by the part's note count (cam2d.h cam_load_remap_*) */
-#define DOC_FORMAT 2
+/* the project's format (ours: the PROJECT-FORMAT line): 3 = entity indices with the part's dimensions as entities after its meshes
+   (E_DIM, mcam_load.c; 2026-11-29) and the dimensions made here as entities (their DIM lines among the GEO lines); 2 = the part's notes
+   as entities after its surfaces (E_NOTE, mcam_load.c; 2026-11-05) - read with the indices from the first part dimension on moved up by
+   the part's dimension count; 1 / no line = written before, when the entities made here came right after the part's surfaces - read
+   with the indices from there on moved up by the part's note count too (cam2d.h cam_load_remap_*) */
+#define DOC_FORMAT 3
 /* write the project atomically: <path>.tmp, then the old file becomes <path>.bak and the new one replaces it */
 int doc_write(const char *path) {
     if (is_part_file(path)) { cui_message("Save", "Refusing to write %s: part files are never overwritten. Save the project as a .mcamui file.", path); return 0; }
@@ -144,6 +147,10 @@ int doc_write(const char *path) {
     /* the system units when they are not the ones opening the part gives (the header's; a new part: the program's metric start):
        ours, the project line of a units change (cui_units_set; formats/units.md) */
     if (loaded && mcam_is_metric(&F) != (part_file_units == 0 || part_file_units == 1 ? part_file_units : 1)) fprintf(f, "UNITS %d\n", mcam_is_metric(&F));
+    /* ours: the views made here (mcam_add_view, F.fviews isnew - a transformed dimension's, a view arc's): VIEW number + matrix rows, before
+       the entities that use them; the save writes them as Mastercam's new view records */
+    for (int i = 0; loaded && i < F.nfviews; i++) if (F.fviews[i].isnew) {
+        fprintf(f, "VIEW %d", F.fviews[i].n); for (int k = 0; k < 9; k++) fprintf(f, " %.17g", F.fviews[i].m[k]); fputc('\n', f); }
     for (int i = 0; loaded && i < F.nents; i++) {          /* geometry drawn here (in order) and part geometry deleted here */
         const Ent *en = &F.ents[i];
         if (en->created && en->cls == 0x100000 && en->msh >= 0 && en->msh < F.nmeshes) {   /* a mesh made here (STL import; ours: MESH level colour
@@ -162,6 +169,7 @@ int doc_write(const char *path) {
             continue;
         }
         if (en->created && en->type == E_NOTE) { dn_write_ent(f, i); continue; }   /* a note made here (cui_draft_note.c: NOTE line) */
+        if (en->created && en->type == E_DIM) { dr_write_ent(f, i); continue; }    /* a dimension made here (cui_draft.c: DIM line; deleted: GEO 0 below) */
         if (en->created && en->type == E_SPLINE && en->crv >= 0 && en->crv < F.ncrvs) {   /* a spline made here (ours: CURVE + SH hex lines; Transform copies and imported splines) */
             const CurveRec *c = &F.crvs[en->crv];
             fprintf(f, "CURVE %d %d %u\n", en->level, en->color, c->n);
@@ -205,7 +213,13 @@ int doc_write(const char *path) {
             fprintf(f, "OCCSOLID %s %d %d %zu %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].brep_n, F.solids[i].desc);
             for (size_t o = 0; o < F.solids[i].brep_n; o += 400) { fputs("BH ", f); for (size_t k = o; k < F.solids[i].brep_n && k < o + 400; k++) fprintf(f, "%02x", F.solids[i].brep[k]); fputc('\n', f); }
         } else if (F.solids[i].deleted) { if (F.solids[i].xt_bak) fprintf(f, "SOLIDDEL %s\n", F.solids[i].name);   /* a deleted part solid (ours; imported ones are simply not written) */
-        } else if (F.solids[i].edited) fprintf(f, "SOLIDATTR %s %d %d %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].desc);
+        } else {
+            if (F.solids[i].edited) fprintf(f, "SOLIDATTR %s %d %d %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].desc);
+            if (F.solids[i].hedit && F.solids[i].ops_raw) {   /* an op of its history edited here (cui_pedit.c; ours): the edited McOpsFile in hex - the reader replays it */
+                fprintf(f, "SOLIDHIST %s %zu\n", F.solids[i].name, F.solids[i].ops_n);
+                for (size_t o = 0; o < F.solids[i].ops_n; o += 400) { fputs("OH ", f); for (size_t k = o; k < F.solids[i].ops_n && k < o + 400; k++) fprintf(f, "%02x", F.solids[i].ops_raw[k]); fputc('\n', f); }
+            }
+        }
     gp_write_project(f);                                     /* Files / Tool Settings changed here (cui_grpprops.c; ours: the project lines) */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].regen) fprintf(f, "REGEN %d\n", F.ops[i].id);   /* Mark2dHSTOpsRefMachStockDef4Regen marks (ours: the project line) */
     fprintf(f, "MACHINE %s\n", machine);
@@ -278,12 +292,14 @@ int doc_read(const char *proj, const char *part_override) {
     {   /* PROJECT-FORMAT (ours): an older project's entity indices on a part with notes (DOC_FORMAT above) */
         int fmt = 1; rewind(f);
         while (fgets(line, sizeof line, f)) if (!strncmp(line, "PROJECT-FORMAT ", 15)) fmt = atoi(line + 15);
-        cam_load_remap_from = cam_load_remap_by = 0;
+        cam_load_remap_from = cam_load_remap_by = cam_load_remap_from2 = cam_load_remap_by2 = 0;
         if (fmt < 2) {
             int first = -1, nn = 0;
             for (int i = 0; i < F.nents; i++) if (F.ents[i].type == E_NOTE && !F.ents[i].created) { if (first < 0) first = i; nn++; }
             if (nn) { cam_load_remap_from = first; cam_load_remap_by = nn; }
         }
+        if (fmt < 3 && F.ndims && F.dims[0].ent >= 0) { cam_load_remap_from2 = F.dims[0].ent; cam_load_remap_by2 = F.ndims; }   /* the part's dimensions
+                                                              (E_DIM) are the last part entities, F.dims[0] the first of them */
     }
     {   /* UNITS: the units change made before the project was saved (doc_write), before any geometry / operation is replayed */
         int u = -1; rewind(f);
@@ -296,7 +312,15 @@ int doc_read(const char *proj, const char *part_override) {
     {   /* geometry drawn / deleted here, applied in order so the chains' entity indices match */
         rewind(f); int ng = 0;
         while (fgets(line, sizeof line, f)) {
-            if (!strncmp(line, "GEO ", 4)) {
+            if (!strncmp(line, "VIEW ", 5)) {                 /* a view made here (doc_write) */
+                int n = 0, pos = 0; double M[9];
+                if (sscanf(line + 5, "%d%n", &n, &pos) == 1 && n > 18) {
+                    const char *q = line + 5 + pos; char *e2; int nm;
+                    for (nm = 0; nm < 9; nm++) { M[nm] = strtod(q, &e2); if (e2 == q) break; q = e2; }
+                    int have = 0; for (int i = 0; i < F.nfviews; i++) if (F.fviews[i].n == n) have = 1;
+                    if (nm == 9 && !have) { F.fviews = realloc(F.fviews, sizeof F.fviews[0] * (size_t)(F.nfviews + 1)); F.fviews[F.nfviews].n = n; memcpy(F.fviews[F.nfviews].m, M, sizeof M); F.fviews[F.nfviews].isnew = 1; F.nfviews++; }
+                }
+            } else if (!strncmp(line, "GEO ", 4)) {
                 int ty, lv, co, vw = 0, pos = 0; V3 a, b, c; double r, a0, sw, M[9];
                 if (sscanf(line + 4, "%d %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %d %d%n %d%n", &ty, &a.x, &a.y, &a.z, &b.x, &b.y, &b.z, &c.x, &c.y, &c.z, &r, &a0, &sw, &lv, &co, &pos, &vw, &pos) >= 15) {
                     int k, nm = 0;
@@ -386,6 +410,12 @@ int doc_read(const char *proj, const char *part_override) {
                     snprintf(S->name, sizeof S->name, "%s", nm); S->level = lv; S->color = co; S->brep_n = nb; S->brep = malloc(nb + 1); bh_at = 0; bh_i = F.nsolids - 1;
                     const char *d = line + 9 + pos; while (*d == ' ') d++; snprintf(S->desc, sizeof S->desc, "%s", d); S->desc[strcspn(S->desc, "\r\n")] = 0;
                 }
+            } else if (!strncmp(line, "SOLIDHIST ", 10)) {     /* SOLIDHIST sld_N bytes (ours): a part solid's history with an op edited here */
+                char nm[64]; size_t nb; free(oh_buf); oh_buf = NULL; oh_i = -1;
+                if (sscanf(line + 10, "%63s %zu", nm, &nb) == 2 && nb > 0) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { oh_i = i; oh_buf = malloc(nb); oh_n = nb; oh_at = 0; break; }
+            } else if (!strncmp(line, "OH ", 3)) {
+                if (oh_i >= 0 && oh_buf) { const char *h = line + 3; for (; h[0] && h[0] != '\n' && h[0] != '\r' && oh_at < oh_n; h += 2) { int v; sscanf(h, "%2x", &v); oh_buf[oh_at++] = (uint8_t)v; }
+                    if (oh_at == oh_n) { char w[400] = ""; if (!pe_load_ops(oh_i, oh_buf, oh_n, w, sizeof w)) { printf("project: solid %s: its edited history is not replayed (%s)\n", F.solids[oh_i].name, w); free(oh_buf); } oh_buf = NULL; oh_i = -1; } }
             } else if (!strncmp(line, "BH ", 3)) {
                 if (bh_i >= 0 && bh_i < F.nsolids) { const char *h = line + 3; Solid *S = &F.solids[bh_i]; for (; h[0] && h[0] != '\n' && h[0] != '\r' && bh_at < S->brep_n; h += 2) { int v; sscanf(h, "%2x", &v); S->brep[bh_at++] = (uint8_t)v; } }
             } else if (!strncmp(line, "GEOATTR ", 8)) {         /* the entity just read */
@@ -397,7 +427,7 @@ int doc_read(const char *proj, const char *part_override) {
             }
         }
         if (ng || newpart) { mcam_update_extents(&F); scene_reupload(); }
-        if (F.ndnew) dr_scene();
+        if (F.ndnew || F.ndims) dims_refresh(1);         /* the session's dimensions and the part's (DEL lines) drawn as read (cui_dim.c) */
         feats_read(f);
         if (nfeats) solids_rebuild();
     }
@@ -465,7 +495,7 @@ int doc_read(const char *proj, const char *part_override) {
         dirty_read_project(proj, dirty_camop_of_k, &dc);   /* DIRTY C<k> / S<id> + their D: blocks (cui_dirty.c) */
         free(ord);
     }
-    cam_load_remap_from = cam_load_remap_by = 0;
+    cam_load_remap_from = cam_load_remap_by = cam_load_remap_from2 = cam_load_remap_by2 = 0;
     scene_reupload();
     if (n < nop_lines) cui_message("Open", "%d of %d operation(s) could not be regenerated (the part geometry changed?) and were dropped.", nop_lines - n, nop_lines);
     { int anyb = 0; for (int i = 0; i < F.nsolids; i++) if (F.solids[i].brep) anyb = 1; if (anyb) { scene_remesh_solids(); scene_reupload(); view_fit(0); } }   /* imported solids read from the project */
@@ -529,7 +559,7 @@ int open_part(const char *p) {
     if (!ok) return 0;                                    /* the previous document is untouched */
     planes_restore_view();                                /* the construction depth, Gview and window of the part's view record (cui_planes.c) */
     doc_dirty = 0; overlay_dirty = 1;                     /* (mcamui also leaves the backstage: its caller) */
-    sm_psolids_load();                                    /* the Solids manager's solid rows: expanded as stored (ops header +0x0e) */
+    pe_reset(); sm_psolids_load();                        /* (cui_pedit.c: the edit records of the previous part go) the Solids manager's solid rows: expanded as stored (ops header +0x0e) */
     recent_add(path);
     return 1;
 }
@@ -593,7 +623,7 @@ int cui_cad_export(const char *path, char *msg, size_t nmsg) {
     int cap = nsbodies + (loaded ? F.nsolids : 0), n = 0, bad = 0;
     OccOut *out = calloc(cap ? cap : 1, sizeof *out); uint8_t **own = calloc(cap ? cap : 1, sizeof *own);
     for (int i = 0; i < nsbodies; i++) {
-        if (sbodies[i].tool) continue;
+        if (BODY_GONE(&sbodies[i])) continue;           /* tool / deleted */
         size_t bn = 0; uint8_t *b = sbodies[i].occ ? ocs_brep(sbodies[i].occ, &bn) : NULL;
         if (!b) { bad++; continue; }
         own[n] = b; out[n].brep = b; out[n++].n = bn;

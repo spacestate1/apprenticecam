@@ -716,7 +716,13 @@ int mcam_error_code(void) { return load_code; }
    SOLIDXMT +0x49 value, 0x1a in the user's X9 parts, 0x1c in 2017 files); older files keep only the raw bytes. */
 static void solid_history(Solid *s, const uint8_t *b, size_t n, int ver) {
     s->ops_raw = xmalloc(n ? n : 1); memcpy(s->ops_raw, b, n); s->ops_n = n;
-    if (n < 22 || ver < 0x18) return;
+    mcam_solid_reindex(s, ver);
+}
+/* the op index (Solid.ops) of S's ops block S->ops_raw, again (an edited history: core_ui cui_pedit.c) */
+void mcam_solid_reindex(Solid *s, int ver) {
+    free(s->ops); s->ops = NULL; s->nops = 0; s->hist_ok = 0;
+    const uint8_t *b = s->ops_raw; size_t n = s->ops_n;
+    if (!b || n < 22 || ver < 0x18) return;
     s->regen = b[0]; s->expanded = b[1]; s->pos = (int32_t)rd32(b + 6);
     uint32_t cnt = rd32(b + 18);
     size_t o = 22;
@@ -749,6 +755,7 @@ static void solid_history(Solid *s, const uint8_t *b, size_t n, int ver) {
 typedef struct { int32_t id; const uint8_t *p; uint32_t n; } LdMt;
 static LdMt *ld_mt; static int nld_mt;
 static const uint8_t **ld_note; static int nld_note;
+static const uint8_t **ld_dim; static int nld_dim;        /* D_ID records (E_DIM; formats/drafting/dimensions.md), copied into F.dims */
 static const LdMt *ld_mt_find(int32_t id) { for (int i = 0; id && i < nld_mt; i++) if (ld_mt[i].id == id) return &ld_mt[i]; return NULL; }
 static void note_add_mt(Note *nt, const LdMt *m) {
     for (int i = 0; i < nt->nmt; i++) if (nt->mt[i].id == m->id) return;
@@ -874,7 +881,7 @@ static int mcam_load_(McamFile *f, const char *path) {
     mcam_mt_hdr = f->major >= MCAM_REFUSE_MAJOR ? 0x30 : 0x28;
     mcam_grp_rec = f->major >= MCAM_REFUSE_MAJOR ? MCAM_GRP_REC_2020 : MCAM_GRP_REC;   /* 2019+ parts (MCAM_OPEN_NEWER): the larger op_group record */                                   /* header +0x6a: 0x12 X9 (.mcx-9), 0x13 2017 (.mcam) */
     size_t off = 0;
-    ntlmgr = 0; nmcr = 0; nld_mt = 0; nld_note = 0;
+    ntlmgr = 0; nmcr = 0; nld_mt = 0; nld_note = 0; nld_dim = 0;
     while (off + 4 <= len) {
         uint32_t n = rd32(d + off);
         if (n == 0 || off + 4 + n > len) { f->nci_off = off; nci(f, d, len, off); break; }
@@ -883,6 +890,8 @@ static int mcam_load_(McamFile *f, const char *path) {
         if (n >= 0x98 && rd32(rec) == 0x200 && rd16(rec + 0x68) == 0x15) lvl_record(f, rec, n);
         if (n == 0x1c8 && (rd32(rec) == 0x10 || rd32(rec) == 0x20)) {   /* N_ID / W_ID: v8_note, fixed 0x160 body (records.md 0) */
             ld_note = xrealloc(ld_note, sizeof *ld_note * (size_t)(nld_note + 1)); ld_note[nld_note++] = rec; }
+        if (n == 0x810 && rd32(rec) == 0x40) {             /* D_ID: v8_dimension, fixed 0x7a8 body (records.md 0; corpus: every D_ID is 0x810) */
+            ld_dim = xrealloc(ld_dim, sizeof *ld_dim * (size_t)(nld_dim + 1)); ld_dim[nld_dim++] = rec; }
         off += 4 + n;
         if (n >= 0x6a && rd32(rec) == 0x200) {
             uint16_t sub = rd16(rec + 0x68);
@@ -1035,8 +1044,13 @@ static int mcam_load_(McamFile *f, const char *path) {
         f->notes = xcalloc((size_t)nld_note, sizeof *f->notes);
         for (int i = 0; i < nld_note; i++) { Note *nt = &f->notes[f->nnotes++]; memcpy(nt->E, ld_note[i], 0x1c8); nt->ent = -1; note_collect(nt); }
     }
+    if (nld_dim) {                                         /* dimensions: the records copied (no memory-table entries: corpus 1181 D_ID records,
+                                                              none with a leader array / chain in the table - wl +0x19 / +0x84 all 0) */
+        f->dims = xcalloc((size_t)nld_dim, sizeof *f->dims);
+        for (int i = 0; i < nld_dim; i++) { memcpy(f->dims[f->ndims].E, ld_dim[i], 0x810); f->dims[f->ndims++].ent = -1; }
+    }
     if (f->mt_next < 1) f->mt_next = 1;
-    free(ld_mt); ld_mt = NULL; nld_mt = 0; free(ld_note); ld_note = NULL; nld_note = 0;
+    free(ld_mt); ld_mt = NULL; nld_mt = 0; free(ld_note); ld_note = NULL; nld_note = 0; free(ld_dim); ld_dim = NULL; nld_dim = 0;
     free(d);
     for (int i = 0; i < f->nsolids; i++)
         for (int k = 0; k < f->nsld_ids; k++) {
@@ -1065,6 +1079,15 @@ static int mcam_load_(McamFile *f, const char *path) {
         cur_rec = f->meshes[i].rec;
         Ent *en = add_ent(f, E_MESH, f->meshes[i].level, f->meshes[i].color);
         en->msh = i; en->planar = 0; en->npoly = 0; en->ln_style = 1; f->meshes[i].ent = f->nents - 1;
+    }
+    /* the dimensions as entities (E_DIM), after the meshes (the earlier entities keep their indices; projects before PROJECT-FORMAT 3 are
+       read with the indices from here on moved up, core_ui cui_doc.c) */
+    for (int i = 0; i < f->ndims; i++) {
+        cur_rec = f->dims[i].E;
+        Ent *en = add_ent(f, E_DIM, (int32_t)rd32(cur_rec + 8), cur_rec[6]);
+        en->dm = i; en->dm_repl = -1; en->planar = 0; en->npoly = 0; en->ln_style = (int16_t)rd16(cur_rec + 0x18); en->pt_style = (int16_t)rd16(cur_rec + 0x1c);
+        memcpy(&en->width, cur_rec + 0x10, 8);
+        f->dims[i].ent = f->nents - 1;
     }
     cur_rec = NULL;
     V3 lo = { 1e300, 1e300, 1e300 }, hi = { -1e300, -1e300, -1e300 };
@@ -1125,7 +1148,7 @@ void mcam_free(McamFile *f) {
     free(f->crvs); free(f->fviews); free(f->planes_list);
     free(f->solids); free(f->surfs); free(f->sld_ids); free(f->grp_names); free(f->dnew);
     for (int i = 0; i < f->nnotes; i++) { for (int k = 0; k < f->notes[i].nmt; k++) free(f->notes[i].mt[k].p); free(f->notes[i].mt); }
-    free(f->notes); free(f->lvls);
+    free(f->notes); free(f->dims); free(f->lvls);
     for (int i = 0; i < f->nlbdry; i++) free(f->lbdry[i].rec);
     free(f->lbdry); free(f->lgrp);
     for (int i = 0; i < f->nltl; i++) free(f->ltl[i].body);
@@ -1300,6 +1323,19 @@ int mcam_new_note_ent(McamFile *f, int k) {
     en->ln_style = (int16_t)rd16(E + 0x18); en->pt_style = (int16_t)rd16(E + 0x1c); memcpy(&en->width, E + 0x10, 8);
     en->septr = mcam_session_eptr();
     f->notes[k].ent = f->nents - 1;
+    return f->nents - 1;
+}
+
+/* the Ent of a dimension made here (core_ui cui_draft*.c: F.dnew[k], not a part record's replacement): E_DIM, created, no polylines */
+int mcam_new_dim_ent(McamFile *f, int k) {
+    const uint8_t *E = f->dnew[k].E;
+    cur_rec = NULL;
+    Ent *en = add_ent(f, E_DIM, (int32_t)rd32(E + 8), E[6]);
+    en->created = 1; en->cls = 0x40; en->planar = 0; en->npoly = 0; en->dm = -2 - k; en->dm_repl = -1;
+    en->ln_style = (int16_t)rd16(E + 0x18); en->pt_style = (int16_t)rd16(E + 0x1c); memcpy(&en->width, E + 0x10, 8);
+    en->septr = mcam_session_eptr();
+    { int32_t id = (int32_t)rd32(E + 0x34); if (id > 0) en->idn = id; }   /* a Move's dimension: the original's id (core_ui cui_xform.c xf_dim) */
+    f->dnew[k].eid = f->nents - 1;
     return f->nents - 1;
 }
 
@@ -1535,6 +1571,15 @@ void mcam_op_set_nci(McamFile *f, int index, uint8_t *sec, size_t n) {
 
 /* AddMCView (mastercam.dll 0x18031df40; find_view_k calls it with tol 2e-7): the first view whose matrix matches within tol element by element (mx33_match) is reused; else a new view numbered n_views + 1 (the highest view number in use:
    the 18 built in (n_views 18, decomp/mastercam_stdviews_init.c:28) and the part's own: stored numbers are not positions: the corpus stores gaps and out of order numbers in 89 of 1053 parts with views; reading goes through DbProcess::ProcessAssocViews -> MastercamPlanes::CheckViewEnt (decomp/mastercam_planes_serialize_mccore.c:186-205, the callee not read), so that a number here is free of the built-in ones is what is kept). LeftHandView (0x180322230) is only called to record the handedness: the matrix is kept. The record is written by the save (mcam_saveops.c, DB_ID 0x200 subtype 0). */
+/* any view's matrix: the built-in 1..18, else a view of the part (stored or made since: mcam_add_view) of mcam_views_src - the open part
+   (scene.c), for the drafting code that has no McamFile at hand (draft.c, draft_*.c, core_ui) */
+const McamFile *mcam_views_src;
+int mcam_view_any(int n, double m[9]) {
+    if (mcam_std_view(n, m)) return 1;
+    const McamFile *f = mcam_views_src;
+    for (int i = 0; f && i < f->nfviews; i++) if (f->fviews[i].n == n) { memcpy(m, f->fviews[i].m, sizeof f->fviews[i].m); return 1; }
+    return 0;
+}
 int mcam_add_view(McamFile *f, const double M[9], double tol) {
     int hi = 18;
     for (int v = 1; v <= 18; v++) { double T[9]; if (!mcam_std_view(v, T)) continue; int ok = 1; for (int k = 0; k < 9; k++) if (fabs(T[k] - M[k]) > tol) ok = 0; if (ok) return v; }

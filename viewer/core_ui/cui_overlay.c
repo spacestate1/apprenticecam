@@ -64,11 +64,13 @@ int stipple_px(void) { int xps = view_w / 90, f = (int)(xps / 2.9 + 0.5); return
    px (the stipple is screen-space), stipple_px() per bit. */
 void ov_entity_pat(float **pv, int *pn, int *pcap, const Ent *en, unsigned short pat, const float rgb[3]) {
     double pos = 0; int dbg0 = *pn; double px = stipple_px();
-    if (en->type == E_SURF || en->type == E_NOTE || en->type == E_MESH) {   /* a surface: its drawn wireframe (scene_surf_wire = the iso lines dist_to_surf
+    if (en->type == E_SURF || ENT_DRAFTING(en->type) || en->type == E_MESH) {   /* a surface: its drawn wireframe (scene_surf_wire = the iso lines dist_to_surf
                                                        picks), the pattern run per segment; a note: its drawn strokes (cui_note.c note_segs); a mesh: its
                                                        triangles' outlines (FUN_180216c90 draws the three edges of each, draw_line_style) */
-        float *nsg = NULL; const float *sg; int ns = en->type == E_NOTE ? note_segs((int)(en - F.ents), &nsg) : en->type == E_MESH ? scene_mesh_wire(en->msh, &sg) : scene_surf_wire(en->srf, &sg);
-        if (en->type == E_NOTE) sg = nsg;
+        float *nsg = NULL; const float *sg; int ns = en->type == E_NOTE ? note_segs((int)(en - F.ents), &nsg) : en->type == E_DIM ? dim_segs((int)(en - F.ents), &nsg)   /* a dimension: its
+                                                       drawn strokes (cui_dim.c) */
+                                                     : en->type == E_MESH ? scene_mesh_wire(en->msh, &sg) : scene_surf_wire(en->srf, &sg);
+        if (ENT_DRAFTING(en->type)) sg = nsg;
         for (int k = 0; k < ns; k++) {
             const float *a = sg + 12 * k, *b = a + 6; float ax, ay, bx, by;
             if (!scene_to_screen(view_w, view_h, a[0], a[1], a[2], &ax, &ay) || !scene_to_screen(view_w, view_h, b[0], b[1], b[2], &bx, &by)) continue;
@@ -180,6 +182,8 @@ static int cui_sld_hl(int kind, int i, int f) {
        prop sets, AddGrPropSets via FUN_18023a290 - their line colour; no face flag found); decision (coordinator, 2026-11-19): the
        existing select look - every face Selected (stipple list 1) */
     if (kind == 0 && sld_sel_is(i)) b |= 2;
+    if (kind == 1 && sld_bsel_is(i)) b |= 2;
+    if (kind == 1 && f >= 0 && ms_body_face_picked(i, f)) b |= 2;   /* SS-4: a face of a solid made here picked in the drive / check prompt */          /* a solid made here with its selection bit 4 (formats/solid_delete.md 9): the same look */
     return b;
 }
 void build_overlay(void) {
@@ -232,6 +236,16 @@ void build_overlay(void) {
         }
         free(sg);
     }
+    if (hover_sld >= 0 && hover_sld_tag && hover_sld_kind == 1 && hover_sld_face < 0 && hover_sld < nsbodies && sld_hover_body < 0) {
+        /* SS-4: a solid made here as the body tag (the drive / check prompt): its edges in select_color, as a part solid's below */
+        float rgb[3] = { 1, 1, 0 }; mc_rgb(cfg_select_color, rgb);
+        float *sg; int ns = body_edges(&sbodies[hover_sld], &sg);
+        for (int i = 0; i < ns; i++) {
+            V3 a = { sg[6 * i], sg[6 * i + 1], sg[6 * i + 2] }, b = { sg[6 * i + 3], sg[6 * i + 4], sg[6 * i + 5] };
+            ov_pt(&v, &n, &cap, a, rgb[0], rgb[1], rgb[2]); ov_pt(&v, &n, &cap, b, rgb[0], rgb[1], rgb[2]);
+        }
+        free(sg);
+    }
     if (hover_sld >= 0 && hover_sld_tag && hover_sld_kind == 0 && hover_sld_face < 0 && hover_sld < F.nsolids) {
         /* a part solid as mcgeomsld's highlighted body tag (the drive / check prompt's solid selection): FUN_180098b20 -> FUN_180042a00,
            its edges as wire in select_color (config 5033) - as the Select Target Body's above; the edges = this program's B-rep edges
@@ -246,6 +260,7 @@ void build_overlay(void) {
     sp_overlay(&v, &n, &cap);                           /* the Manual / Automatic spline's nodes (cui_spline.c) */
     sld_overlay(&v, &n, &cap);                          /* the solid selection's highlights (cui_sldchain.c) */
     ds_overlay(&v, &n, &cap);                           /* dyno_surf's arrow on the surface (cui_dsurf.c) */
+    xf_step_overlay(&v, &n, &cap);                      /* Translate's step arrows (ours, XF-1, cui_xform.c) */
     psel_overlay(&v, &n, &cap);                         /* the Plane Selection's plane (draw_plane, cui_plsel.c) */
     srf_ov(&v, &n, &cap);                               /* a Surfaces command's normal arrow (cui_surf.c) */
     tb_overlay(&v, &n, &cap);                           /* Contour Tabs Position... (cui_opdlg.c draw_tabs) */

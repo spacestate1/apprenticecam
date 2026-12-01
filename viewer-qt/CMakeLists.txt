@@ -52,13 +52,13 @@ list(APPEND CORE_C mcsrfext.c)   # Surfaces > Extend: extend_surf's NURBS extens
 list(APPEND CORE_C mcsrftrim.c)   # Surfaces > Trim: the face trimming core (MaFace::TrimToLoopsNew, MaTrimSurfToPlane), formats/surfaces_trim_decode.md
 list(TRANSFORM CORE_C PREPEND ${CORE}/)
 # viewer/core_ui: the UI behaviour moved out of the removed mcamui.c (document, selection, picking, AutoCursor, overlay, undo; phase 2; wireframe commands + panel model, phase 3; chaining, phase 4; Extrude, phase 5; operations + toolpath dialog, phase 6)
-set(CORE_UI_C cui_srfdl.c cui_srfedit.c cui_cedge.c cui_slice.c cui_plsel.c cui_srfint.c cui_csurf.c cui_partline.c cui_dsurf.c cui_spline.c cui_surf.c cui_attr.c cui_doc.c cui_feat.c cui_sldsave.c cui_geo.c cui_wfmisc.c cui_xform.c cui_xdyn.c cui_xroll.c cui_sel.c cui_snap.c cui_overlay.c cui_undo.c cui_chain.c cui_sldchain.c cui_extrude.c cui_fillet.c cui_varfil.c
+set(CORE_UI_C cui_srfdl.c cui_srfedit.c cui_cedge.c cui_slice.c cui_plsel.c cui_srfint.c cui_csurf.c cui_partline.c cui_dsurf.c cui_spline.c cui_surf.c cui_attr.c cui_doc.c cui_feat.c cui_sldsave.c cui_geo.c cui_wfmisc.c cui_xform.c cui_xdyn.c cui_xroll.c cui_sel.c cui_snap.c cui_overlay.c cui_undo.c cui_chain.c cui_chainfeat.c cui_chainmask.c cui_sldchain.c cui_extrude.c cui_pedit.c cui_fillet.c cui_varfil.c
               cui_ops.c cui_opdlg.c cui_toolpage.c cui_optree.c cui_toolmgr.c cui_toolwiz.c
               cui_backplot.c cui_verify.c cui_analyze.c cui_ecp.c cui_lface.c cui_misc.c   # phase 8
               cui_stock.c cui_bbox.c cui_planes.c cui_grpprops.c         # Stock Setup, Bounding Box panel, planes, Files / Tool Settings
               cui_dirty.c                                                # dirty operations (Regenerate, dialog 977)
               cui_defaults.c cui_preview.c                               # Q19 Save parameters to defaults file, Q20 Preview toolpath
-              cui_draft.c cui_draft_ord.c cui_draft_pick.c cui_draft_dim.c cui_draft_ang.c cui_draft_base.c cui_draft_tan.c cui_draft_pt.c cui_draft_note.c cui_note.c   # notes (E_NOTE); the Drafting tab's dimensions / ordinates
+              cui_draft.c cui_draft_ord.c cui_draft_pick.c cui_draft_dim.c cui_draft_ang.c cui_draft_base.c cui_draft_tan.c cui_draft_pt.c cui_draft_note.c cui_note.c cui_dim.c   # notes (E_NOTE), dimensions (E_DIM); the Drafting tab's dimensions / ordinates
               cui_nest.c)                                                # Transform > Geometry Nesting (NESTING.DLL's geometry flow)
 list(APPEND CORE_UI_C cui_srftrim.c)   # Surfaces > Modify: Extend (Trim / Extend Trimmed Edges decoded, greyed)
 list(TRANSFORM CORE_UI_C PREPEND ${CORE}/core_ui/)
@@ -113,10 +113,10 @@ target_link_libraries(mcamcore PUBLIC GLEW::GLEW OpenGL::GL ${SQLITE_LIB} m)
 # formats/hst3d_port_plan.md 6). With OCCT's headers found: HAVE_OCCT and its toolkits; without them occt_mesh.cpp is a stub and the
 # 3D ops refuse ("built without OpenCASCADE"). viewer/Makefile does the same detection.
 find_path(OCCT_INCLUDE_DIR BRepMesh_IncrementalMesh.hxx PATHS /usr/include/opencascade /usr/local/include/opencascade)
-target_sources(mcamcore PRIVATE ${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp)   # occt_solid: SOL-3, the Extrude kernel on OCCT   # occt_prim: Surfaces > Simple (decision S-1)
+target_sources(mcamcore PRIVATE ${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/sld_names.cpp)   # occt_solid: SOL-3, the Extrude kernel on OCCT   # occt_prim: Surfaces > Simple (decision S-1)
 if (OCCT_INCLUDE_DIR)
   target_sources(mcamcore PRIVATE ${CORE}/occt/xt_occt.cpp ${CORE}/occt/occt_xt.cpp)   # occt_xt: SOL-1, the OCCT -> Parasolid XT writer (formats/occt_xt.md)
-  set_source_files_properties(${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/occt/xt_occt.cpp ${CORE}/occt/occt_xt.cpp PROPERTIES COMPILE_OPTIONS "-std=c++17")
+  set_source_files_properties(${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/sld_names.cpp ${CORE}/occt/xt_occt.cpp ${CORE}/occt/occt_xt.cpp PROPERTIES COMPILE_OPTIONS "-std=c++17")
   target_compile_definitions(mcamcore PRIVATE HAVE_OCCT)
   target_include_directories(mcamcore PRIVATE ${OCCT_INCLUDE_DIR})
   # OCCT >= 7.8 has the STEP / IGES readers in TKDESTEP / TKDEIGES; 7.6 / 7.7 (Debian 12, Ubuntu 22.04 / 24.04) in TKSTEP* / TKIGES
@@ -134,8 +134,8 @@ add_executable(apprenticecam
   src/main.cpp src/mainwindow.cpp src/mainwindow.h src/uilayout.cpp src/uilayout.h src/icons.cpp src/icons.h
   src/viewwidget.cpp src/viewwidget.h src/managers.cpp src/managers.h src/backstage.cpp src/backstage.h
   src/testhooks.cpp src/testhooks.h src/core_bridge.c src/core_bridge.h
-  src/geopanel.cpp src/geopanel.h src/acsettings.cpp src/acsettings.h src/chaindlg.cpp src/chaindlg.h src/expanel.cpp src/expanel.h src/filpanel.cpp src/filpanel.h
-  src/opdlg.cpp src/opdlg.h src/toolmgr.cpp src/toolmgr.h src/toolwiz.cpp src/toolwiz.h
+  src/geopanel.cpp src/geopanel.h src/evalbox.h src/acsettings.cpp src/acsettings.h src/chaindlg.cpp src/chaindlg.h src/expanel.cpp src/expanel.h src/filpanel.cpp src/filpanel.h
+  src/opdlg.cpp src/opdlg.h src/opdiagram.cpp src/opdiagram.h src/toolmgr.cpp src/toolmgr.h src/toolwiz.cpp src/toolwiz.h
   src/bpdlg.cpp src/bpdlg.h src/simwin.cpp src/simwin.h src/dialogs8.cpp src/dialogs8.h src/homedlg.cpp src/homedlg.h src/stockdlg.cpp src/stockdlg.h src/nestdlg.cpp src/nestdlg.h src/lfacedlg.cpp src/lfacedlg.h src/plseldlg.cpp src/plseldlg.h)
 target_sources(apprenticecam PRIVATE src/textfit.cpp src/textfit.h)   # ours: text fit fixes + the MCAMUI_TEXTCHECK checker
 set_source_files_properties(src/core_bridge.c PROPERTIES COMPILE_OPTIONS
@@ -152,3 +152,9 @@ add_custom_command(TARGET apprenticecam POST_BUILD
 # the fallback icons (ours, user decision I-1: FreeCAD's LGPL icons, tools/oss_icons.py) as <exe dir>/icons_oss
 add_custom_command(TARGET apprenticecam POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/icons_oss $<TARGET_FILE_DIR:apprenticecam>/icons_oss)
+# this program's own photos (ours: the user's photo of a BT30 holder + end mill, the Linking page's picture with no asset pack)
+# as <exe dir>/images
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/images)   # optional: without it the page shows its blank frame
+  add_custom_command(TARGET apprenticecam POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/images $<TARGET_FILE_DIR:apprenticecam>/images)
+endif()

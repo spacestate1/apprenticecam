@@ -697,6 +697,32 @@ Modes (enum read from code; names from the .NET tooltip list, which uses the sam
 - FUN_1801e37f0 pushes it to the MCCore rectangle globals [code]: `rotate_rect=0, rect_rotate_angle=0, make_rect_fillets=0, rect_fillet_rad=0, rect_type=0 (plain rectangle), make_rect_center_pt=0, make_rect_surfs=createSurface (forced 0 if GetProdEnableBits()&2), rect_surf_type = cfg_createNurbs?2:1, onept_rect_type = anchorToCenter ? 5 : 1, rect_width/height`. So the simple Rectangle has no fillets/rotation/center point.
 - Inputs [code]: two clicks = opposite corners, signed width/height via `rect_width_and_height_two_way` (mccore @180270f10: w=x2-x1, h=y2-y1 in view coords; if anchor==5 then w=2|dx|, h=2|dy|, i.e. 1st click is the centre). If both width and height are locked (>tol) one click places it (`create_rectangle1(base)`), otherwise rubber band; two-point path calls `create_rectangle2(p1,p2,...)`.
 - Output: 4 lines (rect_type 0, see Rectangular Shapes) + optional planar surface [code].
+- Panel edits and OK-New (2026-11-29, user report "change the dimensions again and hit Apply: nothing"; sketcher_rect.c + asm
+  of mccad.dll 0x1801e3ca0..0x1801e5440) [code]:
+  - The two flags of the loop: byte [rsp+0x41] = a live rectangle exists (bVar8; set 1 at 0x1801e495a / 0x1801e4dd4 / 0x1801e4f6a
+    where a rectangle is made), dword [rsp+0x44] = the Points button mode (local_704). FUN_1801e34a0 (the commit: main colour,
+    `rect_free_rents`, FUN_1801e3c30 = both size locks 0 written back, FUN_1801e3bc0 = mode 0) gets their addresses (r9 / stack, call
+    sites 0x1801e4a5f / 0x1801e4b72 / 0x1801e4c47) and zeroes both.
+  - Second corner: the signed `rect_width_and_height_two_way` sizes are written into the boxes with FUN_1800e1fa0(.., 0) =
+    SetValue(v, false), i.e. only into an unlocked box (:526-560, :561-588); with a size locked (or Anchor to center) the rectangle is
+    `create_rectangle1(first corner)` with the boxes' values, else `create_rectangle2(first, second)`.
+  - Codes 8 / 9 (a box changed) with the live rectangle: FUN_1801e3af0 = delete + UndoTransTerminate + `create_rectangle1(first
+    corner)` with the boxes' values as they are, locked or not (FUN_1801e37f0) - so every change of either box resizes it, any number
+    of times. Without a live rectangle but with the first corner and both sizes > tol: made at once (:753-803); otherwise nothing.
+  - Codes 0 / 1 (OK / OK-New): FUN_1801e34a0 only "if (bVar8 && local_704 == 0)" (asm 0x1801e49fb-0x1801e4a5f). OK-New therefore
+    FINALISES the rectangle (main colour, list freed, live flag 0): later box changes do not touch it. With nothing live OK-New does
+    nothing at all (the locks of typed sizes stay).
+  - With both sizes locked and > tol and no live rectangle / first corner (e.g. sizes typed after OK-New), the loop top shows
+    `init_rubber_band(1, {w, h, 0})` (:337-348): a w x h rectangle at the cursor; one click places it (`create_rectangle1`), OK-New
+    commits it. The prompt string (local_6b8) changes only through Ordinal_8010 (0x16cf "Select position of first corner", 0x16d4
+    with Anchor to center, ...) - panel edits and OK-New leave it.
+  - Ported (cui_geo.c G_RECT): the size write-back, the box-value rebuild, the soft locks kept on OK-New with nothing live, the prompt
+    kept through rebuilds / OK-New, the both-sizes preview at the cursor (its GrTemp drawing NOT DECODED: drawn as the rectangle a
+    click there makes). Before: the boxes kept 0 / the previous values after drawing, a rebuild needed both boxes locked (changing one
+    size did nothing), OK-New cleared typed sizes' locks with nothing live, the prompt went empty after a rebuild.
+  - Not decoded: whether the EvaluatorBox selects its text when it gets the focus (cncsoftware.controls.dll EvaluatorBox has
+    `ValueTextBoxOnGotKeyboardFocus` and references `SelectAll`; its IL was not read - the .NET runtime for ilspycmd is missing here).
+    Here a click into a box puts the cursor at the click, so typing "24" after "0.00" gives 0.0024 (shown as 0.00).
 
 ## Rectangular Shapes (create_rectangle @1800830d0; dialog CRectShapes FUN_18007fad0, res 0x190e/0x190c)
 

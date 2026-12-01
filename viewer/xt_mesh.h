@@ -28,6 +28,12 @@ void xt_mesh_free(XtMesh *m);
 /* the body's FACE nodes in XT node index order (= xt_mesh's face order, = xt_occt's face_of keys): returns the count (-1 when the
    blob does not parse: err gets the reason, 128 bytes); *node_idx (may be NULL) = malloc'd node indices, the caller frees it */
 int xt_faces(const XtSchema *s, const uint8_t *xb, size_t n, int **node_idx, char *err);
+/* the body's edges / faces in PK_BODY_ask_edges / PK_BODY_ask_faces order (the body's linked lists; an op's McEptr records follow it,
+   FUN_18004a8f0): node-order ordinals (faces as xt_faces numbers them, edges among the EDGE nodes); 1 = ok, arrays malloc'd */
+int xt_body_order(const XtSchema *s, const uint8_t *xb, size_t n, int **edges, int *ne, int **faces, int *nf, char *err);
+int xt_body_order_nodes(const XtSchema *s, const uint8_t *xb, size_t n, int nodes, int **edges, int *ne, int **faces, int *nf, char *err);   /* nodes: node indices */
+/* each FACE node's node_id in node order (Parasolid's id of the face in its body, the same in every transmit of the body); count, -1 */
+int xt_face_node_ids(const XtSchema *s, const uint8_t *xb, size_t n, int **ids, char *err);
 
 typedef struct {     /* one edge of a loop, mm: type 2 line a->b, 4 arc (XY plane: centre c, radius r, start angle a0, sweep sw) */
     int type; double a[3], b[3], c[3], r, a0, sw;

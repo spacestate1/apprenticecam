@@ -92,10 +92,10 @@ static void do_from_dim(const uint8_t *E) {             /* DraftGlobalsFromDim i
 /* the scene: the session's drafting entities, the dragged one as the drag entity (FUN_180046920 erases it and draws drag_ent) */
 static void do_scene(void) {
     int n = 0;
-    for (int i = 0; i < F.ndnew; i++) n += F.dnew[i].on && i != do_dragk;
-    int drag = do_dragk >= 0 && do_drag_ok;
-    uint8_t *b = n + drag ? malloc((size_t)(n + drag) * 0x810) : NULL; int k = 0;
-    for (int i = 0; i < F.ndnew; i++) if (F.dnew[i].on && i != do_dragk) memcpy(b + (size_t)k++ * 0x810, F.dnew[i].E, 0x810);
+    for (int i = 0; i < F.ndnew; i++) n += dim_dnew_drawn(i) && i != do_dragk;
+    int drag = do_dragk >= 0 && do_drag_ok, na = dim_attr_extra(NULL, 0);   /* (+ the attribute-changed part records, cui_dim.c) */
+    uint8_t *b = n + na + drag ? malloc((size_t)(n + na + drag) * 0x810) : NULL; int k = dim_attr_extra(b, na);
+    for (int i = 0; i < F.ndnew; i++) if (dim_dnew_drawn(i) && i != do_dragk) memcpy(b + (size_t)k++ * 0x810, F.dnew[i].E, 0x810);
     if (drag) memcpy(b + (size_t)k++ * 0x810, do_drag, 0x810);
     scene_draft_session(b, k, 0x810);
     free(b); overlay_dirty = 1;
@@ -122,7 +122,7 @@ static void do_restart(void) {
 }
 int do_begin(int c) {
     (void)c;
-    if (!mcam_std_view(1, do_vm)) return 0;
+    if (!mcam_view_any(1, do_vm)) return 0;
     if (!dr_stroke_fonts()) {
         cui_message("Drafting", "The drafting commands need Mastercam's stroke fonts (font0.fnt ..) from the user's install: run tools/setup_from_install.py or set \"fonts\" in paths.conf.");
         return 0;
@@ -185,7 +185,7 @@ static void do_drag_setup(int k) {
     do_globals_from_dim(do_drag, &do_dO);
     if (do_din.type == 1) do_dO.S.auto_align = 0;
     memcpy(do_din.ap, E + 0x68, 0x98);
-    { int16_t vv; memcpy(&vv, E + 0x328, 2); do_din.view = vv; } if (!mcam_std_view(do_din.view ? do_din.view : 1, do_din.vm)) memcpy(do_din.vm, do_vm, sizeof do_vm);
+    { int16_t vv; memcpy(&vv, E + 0x328, 2); do_din.view = vv; } if (!mcam_view_any(do_din.view ? do_din.view : 1, do_din.vm)) memcpy(do_din.vm, do_vm, sizeof do_vm);
     do_din.depth = D_(E, 0x320);
     double v[3];
     v[0] = D_(E, 0x4c8); v[1] = D_(E, 0x4d0); v[2] = D_(E, 0x4d8); v2w(do_din.vm, v, do_din.p4);
@@ -214,6 +214,7 @@ static void do_drag_accept(void) {
     int k = do_dragk; if (k < 0) return;
     memcpy(F.dnew[k].E, do_drag, 0x810);
     do_dragk = -1; do_drag_ok = 0;
+    if (F.dnew[k].eid < 0) mcam_new_dim_ent(&F, k);     /* its entity (E_DIM, cui_dim.c; ours: made when the store's transaction commits) */
     URec r; memset(&r, 0, sizeof r); r.kind = U_DRAFT; r.idx = k; undo_push(r);
     doc_dirty = 1;
     do_from_dim(F.dnew[k].E);
@@ -259,7 +260,7 @@ static int do_create(void) {
     if (!dr_assoc_on()) { memset(E + 0x108, 0, 8); E[0x123] = 0; parent = -1; }   /* DfTurnOffOrdAssoc (decomp/draft/ord_core_helpers.c 1443-1463) */
     F.dnew = realloc(F.dnew, sizeof *F.dnew * (size_t)(F.ndnew + 1));
     struct DraftNew *d = &F.dnew[F.ndnew];
-    memcpy(d->E, E, 0x810); d->ent[0] = do_apent; d->ent[1] = parent >= 0 ? -2 - parent : -1; d->on = 1;
+    memcpy(d->E, E, 0x810); d->ent[0] = do_apent; d->ent[1] = parent >= 0 ? -2 - parent : -1; d->on = 1; d->eid = -1;
     int k = F.ndnew++;
     if (do_zero) do_base = k;                            /* get_ent_from_eptr(the new eptr, base): BL = 1 */
     do_drag_setup(k);
@@ -286,7 +287,7 @@ static void do_take_base(const CuiDraftHit *h) {
     }
     if (h->dnew >= 0) { do_base = h->dnew; do_fb = 0; } else { do_fb = 1; memcpy(do_fbase, B, 0x810); do_base = -1; }
     do_zero = 0;
-    int16_t vv; memcpy(&vv, B + 0x328, 2); do_view = vv ? vv : 1; if (!mcam_std_view(do_view, do_vm)) mcam_std_view(1, do_vm);
+    int16_t vv; memcpy(&vv, B + 0x328, 2); do_view = vv ? vv : 1; if (!mcam_view_any(do_view, do_vm)) mcam_view_any(1, do_vm);
     memcpy(&do_depth, B + 0x320, 8);
     do_prompt(); do_scene();
 }
@@ -311,7 +312,7 @@ int do_click(float mx, float my, const double w[3], int ctrl) {
     }
     /* state 1 -> 2 (asm 0x18003f323-0x18003f433): a zero ordinate takes the active view (Top) and the construction depth (the view z of
        the sketched point: the cursor on the construction plane); the aPoint, local_8288 = +0x110, p4 = p5 = p6 = the aPoint's point */
-    if (do_zero) { do_view = 1; mcam_std_view(1, do_vm); double q[3] = { w[0], w[1], grid_z() }, v[3]; w2v(do_vm, q, v); do_depth = v[2]; }
+    if (do_zero) { do_view = 1; mcam_view_any(1, do_vm); double q[3] = { w[0], w[1], grid_z() }, v[3]; w2v(do_vm, q, v); do_depth = v[2]; }
     memcpy(do_ap, ap, 0x98); do_apent = ent; memcpy(do_cp, cp, sizeof do_cp);
     for (int i = 0; i < 3; i++) do_p4[i] = do_p5[i] = do_p6[i] = D_(ap, 8 + 8 * i);
     if (do_zero && do_orient == 2) { do_phase = 2; do_prompt(); do_scene(); return 1; }   /* rubber band from p4 (init_rubber_band(0): not drawn here) */
@@ -429,7 +430,7 @@ int do_script(const char *st, const char *arg) {
         DraftDoc *dd = loaded && F.path[0] ? draft_load(F.path) : NULL; const uint8_t *Es = file_ord(dd, atoi(arg));
         if (!Es || do_phase != 4) printf("    (ordredo: %s)\n", Es ? "no drag" : "no such ordinate");
         else {
-            double vm[9]; int16_t vv; memcpy(&vv, Es + 0x328, 2); mcam_std_view(vv ? vv : 1, vm);
+            double vm[9]; int16_t vv; memcpy(&vv, Es + 0x328, 2); mcam_view_any(vv ? vv : 1, vm);
             double aw[3], av[3], T[3], b4[3], af[3], cw[3]; memcpy(aw, Es + 0x70, 24); w2v(vm, aw, av);
             T[0] = av[0] + D_(Es, 0x360); T[1] = av[1] + D_(Es, 0x368); T[2] = D_(Es, 0x370);
             if (Es[0x122] != 1) { do_text_ends(Es, dr_stroke_fonts(), T, b4, af); memcpy(T, Es[0x122] == 0 ? b4 : af, sizeof T); }
@@ -506,11 +507,11 @@ static int al_child_of(int c, int p) {                    /* +0x108 = the parent
 static int al_parent(int c) { for (int i = 0; i < al_nall; i++) if (i != c && al_child_of(c, i)) return i; return -1; }
 static void al_scene(void) {                              /* the dragged one and the oc entries drawn from their copies */
     uint64_t *hide = malloc(sizeof(uint64_t) * (size_t)(al_n + 2)); int nh = 0;
-    int nd = 0; uint8_t *b = malloc((size_t)(F.ndnew + al_n + 1) * 0x810);
+    int na = dim_attr_extra(NULL, 0); uint8_t *b = malloc((size_t)(F.ndnew + al_n + na + 1) * 0x810); int nd = dim_attr_extra(b, na);   /* (cui_dim.c) */
     int skipd[1024]; int ns = 0;
     if (al_drag >= 0) { if (al_all[al_drag].h.dnew >= 0) skipd[ns++] = al_all[al_drag].h.dnew; else memcpy(&hide[nh++], al_all[al_drag].E + 0x20, 8); }
     for (int j = 0; j < al_n && ns < 1024; j++) { const OrdRef *r = &al_all[al_ocsrc[j]]; if (r->h.dnew >= 0) skipd[ns++] = r->h.dnew; else memcpy(&hide[nh++], r->E + 0x20, 8); }
-    for (int i = 0; i < F.ndnew; i++) { if (!F.dnew[i].on) continue; int sk = 0; for (int q = 0; q < ns; q++) sk |= skipd[q] == i;
+    for (int i = 0; i < F.ndnew; i++) { if (!dim_dnew_drawn(i)) continue; int sk = 0; for (int q = 0; q < ns; q++) sk |= skipd[q] == i;
         uint64_t m; memcpy(&m, F.dnew[i].E + 0x20, 8); for (int q = 0; q < nh && m; q++) sk |= hide[q] == m;
         if (!sk) memcpy(b + (size_t)nd++ * 0x810, F.dnew[i].E, 0x810); }
     if (al_drag >= 0 && do_drag_ok) memcpy(b + (size_t)nd++ * 0x810, do_drag, 0x810);
@@ -543,7 +544,7 @@ static void al_pick(const double w[3]) {
     if (ocon) { do_dO.S.auto_align = 0; do_dO.h_aln = 1; }
     if (do_din.type == 1) do_dO.S.auto_align = 0;
     memcpy(do_din.ap, do_drag + 0x68, 0x98);
-    { int16_t vv; memcpy(&vv, do_drag + 0x328, 2); do_din.view = vv ? vv : 1; } if (!mcam_std_view(do_din.view, do_din.vm)) return;
+    { int16_t vv; memcpy(&vv, do_drag + 0x328, 2); do_din.view = vv ? vv : 1; } if (!mcam_view_any(do_din.view, do_din.vm)) return;
     do_din.depth = D_(do_drag, 0x320);
     double v[3];
     v[0] = D_(do_drag, 0x4c8); v[1] = D_(do_drag, 0x4d0); v[2] = D_(do_drag, 0x4d8); v2w(do_din.vm, v, do_din.p4);

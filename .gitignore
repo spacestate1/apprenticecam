@@ -76,3 +76,4 @@ hs_err_pid*.log
 /tools/spint_port
 
 /iso/
+tools/tests/draft_reset_test

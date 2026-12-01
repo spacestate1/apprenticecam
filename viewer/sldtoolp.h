@@ -68,6 +68,13 @@ const Solid *sldtoolp_solid_by_eptr(const McamFile *f, int64_t eptr);
    FUN_18026a5c0); 1 = found, 0 = none, -1 = the op does not parse (err, 128 bytes). sldtoolp_free releases out. */
 int sldtoolp_get(const Solid *s, int link, SldToolP *out, char *err);
 void sldtoolp_free(SldToolP *t);
+/* N13-6 (2026-11-29, formats/surface_selection.md 7.8): an SldToolPOp's body (after the u32 type / u32 size) as Mastercam writes it - slot 21
+   FUN_1802907e0 -> McSldEntOp FUN_180276400 -> McOperation FUN_180266560 (ops version >= 0x19): the base with no names and an empty name
+   (as sld_surfs_to_toolp_op's new op), the flags f9 / f10 / f11 / f12 / x10 given, then +0x90 whole, the face list (n ids, n box centres),
+   no edges, kind 0, the link, the empty +0xf8 / +0x108 / +0x118 / +0x130, +0x148 body type, the n face types, no +0x158 objects.
+   Returns the size, 97 + 34 n (out may be NULL: size only) */
+size_t sldtoolp_write(uint8_t *out, int64_t solid_eptr, int op_id, int ver, const uint8_t flags5[5], int link, int whole, int body_type,
+                      int n, const uint64_t *ids, const double *pts, const int *types);
 /* op k of s read as an SldToolPOp whatever its link / kind: 1 = ok, 0 = not type 0x18, -1 = does not parse (err) */
 int sldtoolp_at(const Solid *s, int k, SldToolP *out, char *err);
 /* sld_num_of_surfaces_in_toolp's counts; returns c->nops */

@@ -679,6 +679,244 @@ sld_num_of_surfaces_in_toolp) calls Parasolid (PK_BODY_ask_faces / ask_edges, PK
   So S6 can write whole-body references; face picks depend on SS-5 and on emitting McEptr records for our own solids.
 
 ---------------------------------------------------------------------------------------------------------------------------------
+### 7.8 N13-6 follow-up (user 2026-11-29 "Decode it"): solid faces picked for a 3D op - generated, saved where decoded
+What a face pick IS in the file (7.1-7.3, unchanged): the solid's SldToolPOp lists per face the id of the McEptr record naming it (the
+record's save-time address, FUN_18026c690) and the face's box centre (FUN_180275980 ps_get_bbox_center), the type per face (+0x150), and
++0x90 / +0x148 when the body is picked whole too; the TP kind 4 record names the solid and the link only. Reading it back needs the face whose
+CNC/mcEptrPtr attribute is that record (FUN_180274280), i.e. the history replayed by Parasolid.
+- **Writer** (viewer/sldtoolp.c `sldtoolp_write`, the 7.7 chain FUN_1802907e0 -> FUN_180276400 -> FUN_180266560): checked against the corpus -
+  every one of the 30 SldToolPOps (22 whole bodies 97 bytes, 6 one-face 131, 2 two-face 165; 2017 / X9 / 2018) is rewritten **byte for byte**
+  from its parsed fields (tools/tests/sldtoolp_test.sh "rewrite", SUMMARY "rewritten 30 / 30 identical").
+- **Generation** (cam3d_rough.c c3_mesh_refs / c3_face_mesh): a solid reference with picked faces gives the drive / check model from those
+  faces only, each by its own type (sld_num_of_surfaces_in_toolp / GetToolPSurfSelections: the face tags with their types); the faces are
+  meshed from the solid's XT (occt_mesh_xt_faces: the XT FACE nodes of the picked ordinals, meshed with the whole body at the same deflection).
+  Part and session solids alike (the face identity of a pick made here is OUR hit test, N13-3). With checks merged into the drive (C3_CHK_MERGE)
+  check faces join the drive as check surfaces do. Refused: a solid picked whole AND by faces in one op (the two lists together: NOT PORTED),
+  faces of an imported (STEP) solid, face types other than drive / check.
+- **Project**: RFACE lines (face -1 = the body picked whole too).
+- **Part save, solid made in this session**: the face's McEptr record is ours (the save writes the history): per face the id of the record
+  `ocs_face_rec` gives (cui_sldsave.c face_ids, the same ids build_op writes; the reader's last-op-first search FUN_18026a240 finds it) and the
+  box centre `ocs_sub_center` (the ps_get_bbox_center port the fillet / draft pick lists use) [ASSUMED: OCCT's box centre for Parasolid's
+  PK_TOPOL_find_box - used by Mastercam only as the tie-breaker FUN_180269310]; written with sldtoolp_write (op version 0x1c / 0x1a by the
+  file). Checked: the saved id resolves to the face's record (sldtoolp_test on the saved part: "1 resolve to an McEptr record", kind 0x1f
+  ref1 = the side's chain entity for a side face).
+- **Part save, part solid**: refused - which McEptr record names a given XT face of a solid Mastercam made is NOT DECODED (7.4, SS-5).
+- **Reopening a saved face pick** (ours or Mastercam's): the stored face ids resolve to their records, but record -> XT face is 7.4's
+  replay (NOT DECODED): the op is listed and kept; regenerating it is refused (c3_solid_role) - the n136_sess_face_mcam_reopen scene.
+- Tests: op_scenes n136_* (session face drive, drive + check faces, whole + face refused, project round trip 3117 / 3117, part save +
+  reopen refused, part-solid face generated and its save refused) and sx4_gen_face (formerly sx4_gen_face_refused).
+
+
+### 7.9 SS-5 (user 2026-11-29 "Yes, start decoding"): which record names which face of a PART solid (viewer/sld_names.cpp)
+**The rule (decoded, 7.2-7.4, solid_history.md 3.2-3.3):** a face's name is the McEptr record its CNC/mcEptrPtr attribute points at; the
+link is made only by a history replay (FUN_18026b6b0: each op's regen + FUN_1802656b0), whose new records are matched to the stored ones BY
+CONTENT (FUN_1802645c0 / FUN_18002abd0: kind, op, refs; two-ref kinds in either order). A stored face id -> its stored record (FUN_18026a240)
+-> the face carrying it (FUN_180274280), and when the record carries no face, FUN_180269310: among the faces / edges with the record's name,
+the one whose box centre (ps_get_bbox_center) is nearest the stored point.
+
+**The port:**
+- `sld_names_make(F, S, upto)`: the stored ops replayed on OpenCASCADE (Extrude / Cut / Boss: ocs_extrude, chains from the part's entities,
+  as sld_replay_test); every replayed op's lists n1 / n2 must have the stored ones' contents (else refused); a name's content = kind, op id,
+  ref1 / ref2 (an entity's eptr; another record's content, recursively), the refs unordered.
+- A face / edge has a stored id when its name is unique on both sides; a stored id with a shared name goes through FUN_180269310's box
+  centre rule (sld_names_of_id_pt). Replayed faces <-> the stored XT's faces: geometry (ours: same surface type, area and centroid within
+  1e-6 of the size, one candidate each way).
+- **Bricks** (op 0 an SldBodyOp, the rest toolpath ops; FUN_1802656b0 leaves every record unnamed, kind 0x34 / 0): a stored face pick =
+  FUN_180269310's rule over every XT face (nearest box centre).
+- **Use:** a stored op's face picks (Mastercam's or ours) regenerate - cam3d_rough.c resolves each through `sld_face_of_pick` (needs the
+  toolpath op to see the stored body, body_at_op); a face picked here on a part solid is saved when its name is unique (`sld_pick_of_face`:
+  the stored record's id + the face's box centre, sldtoolp_write into a new SldToolPOp appended to the solid's history).
+
+**Checked against Mastercam's data** (tools/tests/sld_names_test.sh; the user's parts + the 2017 / X9 corpus, 889 solids):
+- the stored McSldEntOp pick lists (fillet / chamfer / draft picks: per face / edge the record id and Mastercam's box centre at pick time):
+  every pick on a replayable prefix with a real stored point resolves to an entity whose box centre equals Mastercam's to 1e-15 (22 picks
+  in the 2017 and X9 copies of SERVO HOUSING (a face), TOMBSTONE, SOLID_CHAMFER (edges) and DRAWING3 (6 edges)); the exceptions are stored points that are not
+  box centres (Thread Milling: (0, -523, 0) for every edge; SOLID DRAWING2: uninitialised doubles) and a solid moved after its chains were
+  drawn (SOLID_CHAMFER sld_166/168: d = 1, the replay at the chains' position - such a prefix has no XT to check against; the toolpath use
+  requires the full replay to match the stored XT, so it is not affected);
+- 230 of 889 solids replay with names as stored: 2097 of their 2515 final faces have a unique name, 2442 match an XT face, round trips 0
+  failures; the rest is refused: names that differ from the kernel's (OCCT splits faces / edges differently from Parasolid in some booleans:
+  the known NAMES_DIFF ops), ops not replayed here (bricks 14, revolve 5, chamfer 10, fillet 9, ...), chains not lines / arcs;
+- **brick record order is NOT the XT node order** (a fillet pick on a brick: record 18 = XT edge 10, exact box centre) - Parasolid's
+  PK_BODY_ask_edges / ask_faces order stays NOT DECODED; FUN_180269310's centre rule finds the entity;
+- the saved picks (part side faces, a session solid's face) resolve to the same face with the same box centre (d 0) on reopen, and
+  regenerate to the same moves (test-cube faces 1 / 2: 1117 / 1059 moves before and after).
+
+**Still refused (recorded):** saving a pick on a face whose name is shared (an Extrude's two caps 0x38 / 0 / 0; brick faces): which of the
+shared records Parasolid gives the face is its face order, NOT DECODED; solids whose history does not replay here (above); a toolpath op that
+sees an earlier body (body_at_op 0); the corpus' own SldToolPOp face picks (CURVE 5 AXIS: a Revolve; DRILL TIP: a Loft Boss; the 2018
+Propeller: a brick whose XT schema 28101 is not on this machine) - not replayable here, so their faces stay unresolved.
+
+#### 7.9.1 Fillet / Chamfer in the replay (user 2026-11-29 "Replay Fillet/Chamfer")
+- sld_names.cpp replay_blend: SldFilletOp (constant; variable with its radius items), SldChamferOp and SldFXFOp from the stored op as
+  cui_sldsave.c writes them (McSldEntOp +0x90 whole body, list A faces, list B edges + the chamfer's side bytes; SLD_FILLET_PARAMS /
+  SLD_CHAMFER_PARAMS [+0x18 / +0x19 ASSUMED as the writer] / SLD_FXF_FILLET_PARAMS), the edge set as fil_apply builds it (FUN_180096570, smooth edges
+  dropped), on ocs_fillet / ocs_var_fillet / ocs_chamfer / ocs_fxf. Each pick resolves on the replayed body as Mastercam's regen does:
+  the record's entity (content match), several with the name -> FUN_180269310's nearest stored box centre; id 0 -> the unnamed entity at the
+  stored centre. The op's names are then checked against the stored lists like an Extrude's (a mismatch refuses the solid).
+- Propagate along tangencies off (191 / 589 corpus fillets): OpenCASCADE always follows tangent edges (SOL-F1), so the replay agrees only
+  when no picked edge continues tangentially - otherwise extra blend faces / names appear and the names check refuses the solid. Replayed
+  under that guard (ours; the stored names are the check). Face to Face of type Width / Hold line, continuous curvature or a help point:
+  refused (as the command).
+- Result (sld_names_test, 889 solids): **251 replay** (230 before), final faces 2944, **2458 named uniquely** (2097), 2871 XT-matched,
+  round trips 0 failures; Mastercam's stored pick centres equal ours in 24 picks (22 before). The remaining blend failure: one OCCT
+  fillet kernel failure ("BRepFilletAPI_MakeFillet: not done").
+- Scenes: ss5_blend_face (Thread Milling, Extrude + Boss + One-Distance Chamfer, inch: a face picked, saved, reopened - the reopened pick
+  resolves to the same XT face with the same box centre), ss5_blend_shared (a cap: refused, shared name), ss5_blend_whole (the same op on the
+  whole body). The regenerated move count after save + reopen differs on this inch part for the whole body too (139486 -> 133824, the same
+  with master's build): a round-trip difference of this part's op that predates SS-5 (TODO.md).
+
+### 7.10 sld-names2 (2026-11-30): Parasolid's face order for shared names, bricks (viewer/sld_names.cpp, xt_mesh.c xt_body_order)
+**Decoded:** every op names its body through FUN_18004a8f0 (decomp/solid_history/h21_bodyop2.c) -> FUN_1802656b0: the tag list is
+PK_BODY_ask_edges then PK_BODY_ask_faces of the op's result body, so an op's records follow the body's edge / face lists. On a reload
+FUN_1802645c0 pairs the k-th stored record of a content with the k-th new one, so records of identical content (an Extrude's two caps,
+a brick's faces) are told apart only by that order.
+**The lists in the XT [inferred, measured]:** PK_BODY_ask_edges = BODY.edge -> EDGE.next; PK_BODY_ask_faces = BODY.region -> REGION.next ->
+REGION.shell -> SHELL.next -> SHELL.face -> FACE.next (xt_body_order). Checked: (a) the brick pick of TUTORIAL #7 (record 18) is the edge list's
+18th edge = XT node 10, the edge whose box centre Mastercam stored (d 1e-15; the XT node order gave edge 18, d 2.61); WORM GEAR's 32 brick
+picks name the entity nearest their stored centre (B-curve boxes 0.004 apart); (b) the last op's stored face records follow the stored XT's
+face list in **191 / 191** corpus ops (sld_names_test ORDER line); (c) 283 bricks: the records by the replay's face list and by the body
+copy's list through Parasolid's node ids agree on all 3454 faces both give.
+**Ported:**
+- Shared face names given by the LAST geometry op: the k-th stored record <-> the k-th face in the stored XT's face list (sld_names_by_order
+  tells such faces). An earlier op's order is not kept by later ops (56 of 279 earlier ops' records are out of the final XT's order), so
+  their shared names stay refused (Parasolid's reordering NOT DECODED) - e.g. test-cube's caps (an Extrude, then a Cut).
+- Bricks (SldBodyOp, type 0xe): the op's own body copy (op +0x190, sld_N_bo) named as FUN_1802656b0 does - edges kind 0 then faces 0x34 in
+  its list order (ocs_brick_from_xt); a pure brick's face <-> record goes through the copy's face list and Parasolid's node ids (both
+  transmits of one body keep FACE.node_id; xt_face_node_ids) with no geometry matching (brick_faces) - both directions, save and reopen.
+  A brick followed by other ops is replayed from the copy (the body op must be op 0).
+- Shared EDGE names: not resolved by order (no edge <-> XT matching here); edge picks keep FUN_180269310's centre rule.
+**Result (sld_names_test, 889 solids):** replayed 251 -> 527 (bricks), final faces named uniquely 2458 -> 6122 (3664 by the list order),
+round trips 0 failures. Scenes: sn2_cap_reopen / sn2_cap_other (buckle1: an Extrude cylinder's two caps, saved, reopened, the same face and
+box centre, 945 / 945 moves); ss5_part_cap_refused / ss5_blend_shared now say why (a shared name of an earlier op).
+
+### 7.11 Revolve in the replay (sld-names2; occt_solid.cpp name_revol, sld_names.cpp replay_revolve)
+- Names (FUN_180039730 mode 1 = ps_swing_sheet, decomp/solid_history/h12_cut_tracking.c): per profile edge its swept face 0x22 (ref1 = the
+  entity; profile kinds 2 / 3 / 0x10 -> 0x23 / 0x24 / 0x2c not made here); the profile edge renamed 7; a full turn deletes the profile edges
+  (PK_TOPOL_delete_redundant - OpenCASCADE's seams); the swept faces' unnamed edges 0x8000014 (refs its two faces); a partial turn's start cap
+  0x35 and [measured on the corpus' partial revolves] the end of the turn keeps the sheet's names (edges 1, face 0x38); the rest FUN_1802656b0's
+  0x34 / 0. An entity on the axis sweeps no face.
+- SLD_REVOLVE_PARAMS as stored [measured on the corpus' 30 revolves]: +0x10 the axis line's eptr, +0x18 the pick parameter on it (>= 0.5:
+  the axis runs from the second end, FUN_180111cb0), +0x20 / +0x28 start / end angle in radians, +0x40 / +0x48 thin thicknesses; +0x30..+0x3f
+  0 in all (reverse / thin flags: which is which NOT DECODED, refused when set). Ops 5 / 3 / 4 = Create / Cut / Boss.
+- Ours: OpenCASCADE's history misses the faces next to an edge on the axis - found through the profile edge's midpoint.
+
+### 7.12 Extrude Both directions / Draft names (sld-names2; occt_solid.cpp group_tool) - Both: superseded by 7.16
+- The corpus' Both-direction ops (53) and Draft ops (34) store a plain prism's names (0x13 / 4 / 1 / 0x1f / 2 x 0x38). Both: two sweeps united
+  (decomp/extrude/b2.c l.2478-2530) - replayed as the profile moved d2 back and swept d1 + d2, start edges (1) at the d2 end [inferred: the only
+  placement leaving both edge sets after the union]. Draft (one direction): ps_draft_extrude_faces only installs isocline surfaces, the faces
+  keep their names - the prism named, then drafted, the names moved by the draft's history. Both + Draft and Thin wall stay unnamed.
+- The same kernel serves the Extrude command: a Draft extrude made here is now saved with its history (was saved as a brick: solid scene
+  sv_refused_draft re-blessed), a Both-directions body is one prism (6 faces where the two fused halves had 10: ex_session re-blessed).
+
+**Coverage after 7.10-7.12:** 570 / 889 solids replay (251 before), 6633 faces named uniquely, stored blend picks resolved 93 (62), their
+box centres equal Mastercam's in 30 (24). Still refused (counts of the first failing op): names that differ from OpenCASCADE's booleans 203
+(the BRACKET4-type face splits: Parasolid's split / imprint naming NOT DECODED), Boolean ops 24 (their tool records are kind 0x3d / 0x2d
+copies - FUN_18004be00 / ps_handle_imprinted_entities NOT DECODED), Thicken (0x1d) 16, Pattern (0x1f) 6, primitives 24 (a primitive followed by other
+ops), sweep 6, loft, shell, trim, chains with splines 15.
+
+**Item 3 (the corpus' own SldToolPOp face picks):** CURVE 5 AXIS now replays its Revolve and its Draft Boss's tool names, but the Boss's
+boolean splits differ from OpenCASCADE's (names check refuses op 1); DRILL TIP's op 0 is a Loft Boss producing several bodies here. Neither
+reaches the toolpath op, so their byte-identical write-back (sld_names_test "written back as stored": a resolved pick of a toolpath op that sees the final body is written again by
+sld_pick_of_face and compared with the stored id and centre bytes) is not reached: 0 / 0.
+
+### 7.13 Boolean face splits - first look (sld-names2, 2026-11-30; NOT DONE, user decision SLD-N3)
+- 203 corpus solids stop at a Cut / Boss / Boolean whose replayed names differ from the stored ones (sld_names_test "names differ").
+- BRACKET4 op 1 (an Extrude Cut, SLDNAMES_DEBUG=1): every stored record is in the replay; the replay has 8 MORE - for two of the tool's chain
+  entities a side face 1f/1, an edge 1/1 and a lateral edge 13/1 (the tool's names copied into n1 as surviving tool entities), and two split
+  edges 2d/1 of the target's lateral edges. Reading [hypothesis, not checked]: those two tool side faces lie on target faces (a cut flush with
+  the part's side), Parasolid merges them into the target faces (no new face, no split edge), OpenCASCADE keeps them as separate faces.
+  named_boolean (the Extrude Cut / Boss namer, occt_solid.cpp) does not unify same-domain faces; ocs_boolean (Solids > Boolean) does
+  (ShapeUpgrade_UnifySameDomain with history).
+- Next steps: (1) unify same-domain faces / edges after the boolean in named_boolean, carrying the history, the merged face keeping the target
+  face's record - re-run sld_names_test and see how many of the 203 match; (2) for the rest, compare per op the stored n1 / n3 lists with the
+  replay's (kinds 0x2d / 0x33 split pieces, 0x18 new edges) to find the split rule (FUN_18004be00 / ps_handle_imprinted_entities ->
+  FUN_18004a4b0, decomp/solid_history/h12_cut_tracking.c; split pieces named by FUN_18004b9b0); (3) Boolean ops (types 0xb-0xd): the tool
+  entities' records are kind 0x3d (ref1 = the tool's record, ref2 = the tool solid) and 0x2d - decode before replaying them.
+- Done on branch sld-bool-splits: 7.14 - 7.16.
+
+### 7.14 SLD-N3 step 1: Parasolid's merge of imprinted topology in the Cut / Boss replay (sld-bool-splits, 2026-11-30; occt_solid.cpp merge_imprinted / named_boolean)
+**Decoded:** FUN_18003e630 (the boolean behind ps_boolean_cut / _union / _isect) fills PK_BODY_boolean_2's options with byte +0x20 = 1 in
+both the body and the face branch (decomp/solid_history/h13_boolean_naming.c l.162 / l.222 `local_118 = 1`) and switches a bulletin board on
+for faces and edges (FUN_1800524b0: classes 0x138c / 0x138a). After the boolean the Extrude Cut / Boss path (FUN_1800d2c80 / FUN_1800d38f0,
+h17 / h18) runs FUN_18004b900 (h13 l.741: FUN_18004b550 over every edge and face, decompiled now in decomp/solid_history/h23_imprint.c) and
+FUN_18004b9b0 (split pieces 0x2d / 0x33). **FUN_18004b550 is the merge handler**: it reads the board's events of type 0x3845 (FUN_18004dc70:
+PK_BB_output_events, pairs (survivor, merged entity) per event group) and for every entity left with more than one attribute of a class
+(mcEptrPtr DAT_1803daa88, the entinfo DAT_1803daa8c, the tool mark DAT_1803daa90, DAT_1803daa84) keeps one and deletes the others (h23
+l.340-401; which one is chosen by comparing Parasolid tags - [our reading of the decompile] the smallest attribute tag when no merged partner
+has a smaller entity tag than the survivor, else the largest; Parasolid's tag numbering is not known here, so this is not ported); it also redirects an entinfo's refs
+(kinds 0x13 - 0x1e, 0x3f, 0x42, 0x53, 0x54 both refs; 0x2d - 0x33, 0x41 ref1) from a merged-away entity to its survivor.
+**Not decoded:** which redundant topology PK_BODY_boolean_2 merges and which entity survives (Parasolid internals; option byte +0x20 read as
+"merge imprinted" from the documented option order [inferred, no Parasolid header here]).
+**Ported, inferred from the corpus' stored lists (questions for the user, below):**
+- after the OpenCASCADE boolean, ShapeUpgrade_UnifySameDomain with its history, restricted (KeepShape) so that two faces (edges) merge only
+  when they come from different input bodies (target / tool) or are pieces of one input entity; entities of one body with different records,
+  and entities with no input record, stay apart. A merged entity keeps the target's record (the target survives in every stored case seen:
+  no tool copy appears in n1 for a merged face). Two target records on one merged entity: the op is left unnamed (not seen in the corpus).
+- Parasolid's closed edges have no seam vertex (formats/occt_xt.md 2: a ring edge, or one vertex): OpenCASCADE pieces of one input edge (or new
+  0x18 edges between the same two faces) that meet only at a vertex where no other Parasolid edge ends are one entity - one record; a split
+  piece 0x2d per remaining group. Seen in BRACKET4 op 3 (a tool circle cut by the part's side: OCCT's seam vertex split the arc in two).
+- MCAM_OCS_NO_UNIFY=1 turns the merge off (comparison).
+**Result (sld_names_test, 889 solids, master 338488ef -> this step):** replayed 570 -> 589, "names differ" 203 -> 182, no solid that replayed
+before is lost; 30 of the remaining ops now pass n1 and stop at n2 (all Both-direction tools: 7.16).
+
+### 7.15 SLD-N3 step 3: Boolean ops (types 0xb Remove / 0xc Common / 0xd Add) decoded and replayed (occt_solid.cpp ocs_boolean_replay, sld_names.cpp)
+**Decoded** (sld_boolean ~/mastercam-re/work/occt/plan/sld_core.c l.2734-2960; h12_cut_tracking.c; h23_imprint.c, dumped 2026-11-30 from
+mcgeomsld.dll: FUN_18004be00, FUN_18004ac70, FUN_18004ad20, FUN_180041ba0, FUN_180049510, FUN_18004b550, FUN_18004dc70, ps_sel_tool_body,
+FUN_180050bd0, FUN_180050f00):
+1. ps_sel_tool_body (h23 l.675): every edge and face of each tool body gets the tool mark attribute DAT_1803daa90 = the tool solid's
+   DB_LIST_ENT (FUN_180050f00); FUN_18004a8f0 snapshots the target (edges, faces, their records).
+2. ONE ps_boolean_cut / _isect / _union (FUN_18003e630) with all the tools: every result edge with neither entinfo nor record gets 0x8000018
+   (refs = its two faces), FUN_18004b900 (merges, 7.14), FUN_18004b9b0 (split pieces 0x2d / 0x33, ref1 = the record the entity carried; a piece's
+   tool mark is re-set from the original's, h13 l.617-627).
+3. FUN_18004be00 (h23 l.499): a split piece of THIS op whose old record's entity (record +0x18) is in the target snapshot loses its tool
+   mark; then every snapshot entity loses it (sld_core.c l.2929-2940, FUN_180041ba0).
+4. ps_handle_imprinted_entities(op, body) (h12 l.2215-2316): every edge (pass 0) / face (pass 1) still carrying a tool mark x:
+   with a record r (FUN_180049740): entinfo **0x3d (edge) / 0x3e (face), ref1 = r (the tool solid's own record), ref2 = x (the tool solid)**,
+   the record pointer deleted; without one but with an entinfo 0x2d / 0x33 of this op: **0x43 / 0x44, ref1 = the entinfo's ref1, ref2 = x**.
+5. FUN_18004a4b0 + FUN_180265420 / FUN_1802656b0: n3 / n1 as an Extrude Cut's; **no n2** (FUN_1802655b0 is not called; formats/solid_boolean_save.md 1).
+**Checked against the corpus** (scratch census of the 58 Boolean ops in 28 part files): n1 kinds 0x3d 2086, 0x3e 983, 0x43 136, 0x44 100, 0x2d
+122, 0x33 32, 0x18 348; every 0x3d / 0x3e / 0x43 / 0x44 (3305) has ref2 = one of the op's tool solids and ref1 = a record of that solid's own
+ops (kinds 0, 0x34, 0x13 - 0x18, 0x1f, 0x2d, 0x2e, 0x33, ...); every 0x2d / 0x33 ref1 and 0x18 ref is a record of the target's ops; n2 empty in
+58 / 58; n3 holds only the target's records (157 / 157).
+**Replay (sld_names.cpp, SLD_CLS_BOOL):** each tool solid (found by its ops-header eptr) is replayed from its own history first; its records
+are copied into the result (op = OCS_FOREIGN_OP - op index - OCS_FOREIGN_TOOL x tool, so a record's content - kind, the TOOL solid's op id,
+refs - stays comparable); named_boolean in Boolean mode names the tool entities 0x3d / 0x3e / 0x43 / 0x44 (ref2 = VAL the tool's eptr) and
+writes no n2; a stored ref1 that names another solid's record is read through that tool's replay (sig_entry). Refused: a tool solid that does
+not replay, a tool made by another Boolean, a second Boolean op in one history (the record copies number the tools of one op).
+**Not decoded:** which entity survives a merge (7.14) and Parasolid's tag order (FUN_18004b550's choice), as for the Cut / Boss.
+**Not changed:** the Solids > Boolean command (ocs_boolean) and its save keep their ASSUMED names (tools 0x34 / 0x18, solid_boolean_save.md 2):
+the decoded kinds above refer to another solid's records, which the save does not write yet - a follow-up (TODO.md). **Done 2026-11-30 (SLD-N5,
+formats/solid_history.md 10.10):** the command uses ocs_boolean_replay and the save writes the tool records' ids / the tool solid's eptr.
+
+### 7.16 Both directions: two named sweeps united (replaces 7.12's single prism; occt_solid.cpp group_tool)
+- b2.c l.2478-2530 (the Extrude regen): the profile sheet is copied (PK_ENTITY_copy), the sheet swept d1 and the copy swept d2 the other way, each
+  by ps_sweep_sheet (h10 l.294-383: per chain entity a side face 0x1f and the far edge 4, the sheet's own edges keep kind 1, every other edge
+  0x8000013 with its two faces), then ps_boolean_union (FUN_18003e630 with the merge of 7.14).
+- The stored names: a census of every corpus Both op without draft / thin wall (521): **501** store per chain entity one 0x1f, one 0x13 (lines)
+  and two 4 (both far ends) - no start edge 1 -, plus two caps 0x38; 18 store 1 x 1, 2 x 0x1f, 2 x 4 (side faces not merged: NOT DECODED why),
+  2 other (ROTARY ADVANCED, arcs + lines). 7.12's "single prism" reading (start edges 1 at the d2 end) matches none of them; its replay passed
+  the names check only where n1 / n2 were not reached. The census had no Both op with draft or thin wall.
+- Port: the two halves swept and named as ps_sweep_sheet (name_prism; the second half swept from the far end towards the profile, flip: OCCT
+  merges two side faces only when their surfaces run the same way - ours), united, merge_imprinted (7.14); every result entity takes its
+  record from the first half, else the second (the first half is the union's target); the profile's edges and both sheets' caps end inside.
+  A split or a new entity in the union: the tool is left unnamed.
+- The Extrude command uses the same kernel: a Both-directions body made here gets these names on save (scenes, below).
+
+### 7.17 Coverage after 7.14 - 7.16 (sld_names_test, 889 solids; master 338488ef -> sld-bool-splits)
+- Replayed **570 -> 654**; "names differ" **203 -> 134**; final faces named uniquely 6633 -> 7760; stored blend picks resolved 93 -> 157 (box
+  centre equal to Mastercam's 30 -> 70); round trips 0 failures; no solid that replayed on master is lost.
+- Boolean ops: of the 26 solids whose replay reaches a Boolean (24 on master, 2 more after 7.14), 2 replay fully, 14 now stop at the Boolean's n1 (the split / merge differences
+  below), 7 at a tool solid that does not replay (primitives / sweeps), 3 at an OpenCASCADE boolean failure.
+- The remaining 134 all differ in n1. Largest groups (SLDNAMES_DEBUG multiset differences): a tool start edge (1) that OpenCASCADE splits into
+  pieces (0x2d) where Parasolid keeps it whole, and target lateral edges (0x13) split in two where Parasolid keeps the tool's lateral edge
+  instead (an edge of the target and one of the tool overlapping along a line) - Parasolid's merge of coincident edges / which record the merged
+  edge keeps is NOT DECODED (FUN_18004b550's tag choice, 7.14).
+- Suites vs master: srf_compare 1/116 on both (srf_from_solid, the same output on master); solid_compare 2/297 on master (ex_save /
+  ex_save_edit .mcamui) -> those 2 plus 8 re-blessed for the merge (the same kernel serves the Extrude command): ex_boss / ex_save /
+  ss_boss_merged (a Boss flush with the body: 7 -> 6, 8 -> 7, 14 -> 9 faces - the coplanar faces merged as Parasolid does), pe_cube_type_boss /
+  pe_cube_reverse_chain (test-cube's edited op: the tool's imprints on the cube's faces merged away, fewer records), pe_bracket_refused
+  (BRACKET4 now replays, so its ops open for editing - the scene's name is out of date).
 
 ## 8. S7: the engines use check surfaces and containment (2026-11-12; viewer/cam3d_rough.c c3_check_rule / c3_containment)
 

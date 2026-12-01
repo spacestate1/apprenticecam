@@ -86,20 +86,80 @@ private:
     QAbstractButton *un_ = nullptr, *unall_ = nullptr, *ok_ = nullptr;
 };
 
+// Chain Feature Options: mccoreres dialog 9436 (ChainFeatureDlg, mccore FUN_1801f6590 ..; core_ui cui_chainfeat.c)
+class ChainFeatDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit ChainFeatDialog(QWidget *parent);
+    void dump() const;
+    bool testSet(const QString &key, const QString &v);   // tests: a control by its id through its widget
+    void picked(int ok, const ChainFeatOpts *p);           // the entity pick's result (cf_pick_start)
+    static ChainFeatDialog *current;
+signals:
+    void pickRequested();                                   // the dialog suspended for the graphics pick
+private:
+    void fromCtl();                                         // DDX load + FUN_1801f6f40's combo rule
+    void toCtl();                                           // DDX store + FUN_1801f79c0
+    void apply();                                           // Apply / OK: FUN_1801f6e00
+    void startPick(int what);
+    ChainFeatOpts o_;
+    QRadioButton *ident_ = nullptr, *shape_ = nullptr;
+    QCheckBox *perim_ = nullptr, *scaled_ = nullptr, *mirror_ = nullptr, *attr_ = nullptr, *col_ = nullptr, *lev_ = nullptr, *sty_ = nullptr, *wid_ = nullptr, *view_ = nullptr;
+    QComboBox *perimCmb_ = nullptr, *styCmb_ = nullptr, *widCmb_ = nullptr;
+    QPushButton *colSel_ = nullptr, *colSw_ = nullptr, *colEnt_ = nullptr, *levSel_ = nullptr, *levEnt_ = nullptr, *styEnt_ = nullptr, *widEnt_ = nullptr;
+    QLineEdit *levEd_ = nullptr;
+    bool filling_ = false;
+};
+
+class ChainMaskDialog;
 class ChainOptsDialog : public QDialog {
     Q_OBJECT
 public:
     explicit ChainOptsDialog(QWidget *parent);
     void dump() const;
+    bool testSet(const QString &key, const QString &v);     // tests: codlgset:ID=V
+    ChainMaskDialog *maskDialog() const { return mask_; }
+    void maskDone(bool ok);                                 // the mask dialog closed (OK: its result is in o_)
 protected:
     void accept() override;
     void reject() override;
 private:
+    void openMask(int kind);                                // 596 / 25114 / 25261 (FUN_1801f9390 / FUN_1801f9290 / FUN_1801f9540)
+    void enables();                                         // FUN_1801f9940
     ChainOpts o_;
+    ChainMaskDialog *mask_ = nullptr;
+    QPushButton *entB_ = nullptr, *colB_ = nullptr, *levB_ = nullptr;
+    QCheckBox *entC_ = nullptr, *colC_ = nullptr, *levC_ = nullptr;
     QVector<QPair<QCheckBox *, int *>> checks_;
     QRadioButton *cw_ = nullptr, *ccw_ = nullptr, *oneway_ = nullptr, *zig_ = nullptr;
     QComboBox *sort_ = nullptr, *sync_ = nullptr;
     QLineEdit *ang_ = nullptr, *tol_ = nullptr, *ptol_ = nullptr;
+};
+
+// mccoreres 6466 "Entity Mask" (CEntMaskDlg) / 1066 "Color Mask" (CSelMaskColorDlg) / 6459 "Level Mask" (CSelMaskLevelDlg); model core_ui cui_chainmask.c
+class QListWidget; class QListWidgetItem;
+class ChainMaskDialog : public QDialog {
+    Q_OBJECT
+public:
+    ChainMaskDialog(ChainOptsDialog *parent, int kind, ChainOpts *opts);
+    ~ChainMaskDialog() override;
+    void dump() const;
+    bool testSet(const QString &key, const QString &v);     // tests: cmdlgset:ID=V (item=I[,ctrl|,shift], the buttons by id)
+    void picked(int e);                                     // Same as ...: the entity picked (-1 none)
+    static ChainMaskDialog *picking;                        // a Same as ... pick is under way
+    int kind() const { return d_.kind; }
+protected:
+    void accept() override;
+    void reject() override;
+private:
+    void refresh();
+    void itemClick(int row, bool ctrl, bool shift);
+    void startPick();
+    ChainOptsDialog *opts_;
+    ChainOpts *o_;
+    ChainMaskDlg d_;
+    QListWidget *list_ = nullptr;
+    QPushButton *inv_ = nullptr;
 };
 
 // dialog units -> px with this widget's font (Windows MapDialogRect: average char width / 4, height / 8)

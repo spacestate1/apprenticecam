@@ -151,14 +151,14 @@ int dp_distance(const DpRec *r, const DraftFonts *F, const DpView *V, const doub
     DraftOut o = { &A, text_poly };
     if (cls == 0x40 && r->n >= 0x810) {
         A.view = I16(E, 0x328) ? I16(E, 0x328) : 1;
-        if (!mcam_std_view(A.view, A.vm)) return 0;
+        if (!mcam_view_any(A.view, A.vm)) return 0;
         A.depth = D(E, 0x320);
         if (E[0x5d8 + 0x5c] < 8) draft_render_text(r->doc, E, r->n, F, &o);   /* FUN_18020b380 (TrueType FUN_18020ae80: NOT PORTED) */
         static const int slot[4] = { 0x378, 0x410, 0x4a8, 0x540 };
         for (int k = 0; k < 4; k++) if (E[slot[k]]) chain_dist(&A, E + slot[k], r);
     } else if ((cls == 0x10 || cls == 0x20) && r->n >= 0x1c8) {
         A.view = I16(E, 0x88) ? I16(E, 0x88) : 1;
-        if (!mcam_std_view(A.view, A.vm)) return 0;
+        if (!mcam_view_any(A.view, A.vm)) return 0;
         A.depth = D(E, 0x80);
         if (E[0x68] > 1 && cls == 0x10 && E[0x98 + 0x5c] < 8) draft_render_text(r->doc, E, r->n, F, &o);
         if (E[0x68] < 3 && E[0x100]) chain_dist(&A, E + 0x100, r);

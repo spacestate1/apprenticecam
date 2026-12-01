@@ -92,6 +92,21 @@ DcResult dc_calc_linear(uint8_t E[0x810], const DcInput *in, const DcSettings *S
    style, value, the template; returns 1, 0 = get_ext failed, -1 = NOT PORTED with *why); box_limits @18024b680; make_wl_single
    @180254950 on a v8_wit_ldr image (its points at +0x20 are normalised in place); FUN_180252790's slot font */
 int dc_text_ext(const DcFonts *F, const char *s, const uint8_t fa[0x60], double *h, double *w);
+/* get_ext's box corners (FUN_180316750 -> FUN_18031de00 / FUN_18031cb80 / FUN_18031e380): C = p0 left-bottom, p1 right-bottom, p2 left-top,
+   p3 right-top (x, y in the text's view plane) of S at POS with font FA; 0 ok, 1 failed (as get_ext) */
+/* DfResetEnt pieces (decomp/dimassoc/reset_dim.c): FUN_180251290 (the linear orientation re-derived; 0 = degenerate), FUN_18023d590 for
+   types 0 - 4 (placement + text offsets; 1 ok, 0 failed, -1 other types) and the linear regeneration FUN_180246d70 */
+int dc_f251290(uint8_t *E, const double vm[9]);
+int dc_reset_offsets(uint8_t *E, const DcFonts *F, const double vm[9]);
+int dc_reset_linear(uint8_t *E, const DcFonts *F, const double vm[9]);
+double dc_calc_orient_ang(double a, int *orient);   /* df_calc_orient_ang @180242d60 (draft_create_tan.c) */
+/* DfResetEnt's angular / circular regenerations (FUN_180246960, draft_create_ang.c; FUN_180246a90, draft_create_circ.c); 0 = refused */
+int dc_reset_ang(uint8_t *E, const DcFonts *F, const double vm[9]);
+int dc_reset_circ(uint8_t *E, const DcFonts *F, const double vm[9]);
+/* the perpendicular / tangent regenerations FUN_180246e60 / FUN_180247230 (draft_create_tan.c) */
+int dc_reset_perp(uint8_t *E, const DcFonts *F, const double vm[9]);
+int dc_reset_tan(uint8_t *E, const DcFonts *F, const double vm[9]);
+int dc_text_box(const DcFonts *F, const char *s, const uint8_t fa[0x60], const double pos[2], double C[8]);
 int dc_value_text(const DcSettings *S, const DcFonts *F, int kind, int sym, double value, const char *tmpl, char text[0x387],
                   double ws[3], double hs[3], double *W, double *H, int *nstr, const char **why);
 void dc_box_limits(int mode, int nstr, double pad, const double *hs, const double *ws, double *bx, double *by);

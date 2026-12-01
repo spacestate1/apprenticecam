@@ -41,6 +41,7 @@ static void attr_put(const AttrVal *v) {
             uint16_t ln = (uint16_t)v->ln, pt = (uint16_t)v->pt; memcpy(s->rec + 0x18, &ln, 2); memcpy(s->rec + 0x1c, &pt, 2); }
         s->edited = 1;
     }
+    if (e->type == E_DIM) dim_attr_put((int)(e - F.ents));  /* the D_ID record's header (cui_dim.c) */
 }
 void attr_undo_apply(void *p, int undo) {
     AttrUndo *u = p; if (!u) return;
@@ -53,7 +54,7 @@ void attr_undo_free(void *p) { AttrUndo *u = p; if (!u) return; free(u->a); free
 typedef int (*AttrSet)(Ent *e, AttrVal *v, int val, double dval);
 static int set_color(Ent *e, AttrVal *v, int c, double d) { (void)e; (void)d; if (v->color == c) return 0; v->color = c; return 1; }
 static int set_level(Ent *e, AttrVal *v, int l, double d) { (void)e; (void)d; if (v->level == l) return 0; v->level = l; return 1; }
-static int set_lstyle(Ent *e, AttrVal *v, int s, double d) { (void)d; if (e->type == E_POINT || e->type == E_NOTE) return 0; if (v->ln == s) return 0; v->ln = v->pt = s; return 1; }   /* kind 1: compares +0x18, writes +0x18 and +0x1c; mask 0x1f078e has no points / notes (0x10 / 0x20) */
+static int set_lstyle(Ent *e, AttrVal *v, int s, double d) { (void)d; if (e->type == E_POINT || ENT_DRAFTING(e->type)) return 0; if (v->ln == s) return 0; v->ln = v->pt = s; return 1; }   /* kind 1: compares +0x18, writes +0x18 and +0x1c; mask 0x1f078e has no points / notes (0x10 / 0x20) */
 static int set_pstyle(Ent *e, AttrVal *v, int s, double d) { (void)e; (void)d; if (v->pt == s) return 0; v->pt = v->ln = s; return 1; }   /* kind 3: compares +0x1c, writes both (FUN_18046a420, as decoded) */
 static int set_width(Ent *e, AttrVal *v, int w, double d) { (void)e; (void)d; if ((int)v->w == w) return 0; v->w = w; return 1; }   /* kind 2: (int) compare, (double) store */
 
@@ -67,7 +68,7 @@ static int attr_apply_sel(AttrSet fn, int val, double dval) {
         u->a = realloc(u->a, sizeof(AttrVal) * (u->n + 1)); u->b = realloc(u->b, sizeof(AttrVal) * (u->n + 1));
         u->a[u->n] = a; u->b[u->n] = b; u->n++; attr_put(&b); n++;
     }
-    if (n) { URec r; memset(&r, 0, sizeof r); r.kind = U_ATTR; r.ax = u; undo_push(r); doc_dirty = 1; scene_reupload(); scene_surfs_update(0); }
+    if (n) { URec r; memset(&r, 0, sizeof r); r.kind = U_ATTR; r.ax = u; undo_push(r); doc_dirty = 1; scene_reupload(); scene_surfs_update(0); dims_refresh(0); }
     else attr_undo_free(u);
     if (nsel) sel_clear();                                 /* set_clr_sel_bits(0, 0xe, ..) */
     overlay_dirty = 1;
@@ -101,12 +102,12 @@ int attr_set_all(int use_color, int color, int use_ln, int ln, int use_pt, int p
         if (use_level) ch |= set_level(e, &b, level, 0);
         if (use_pt && e->type == E_POINT && (b.pt != pt || b.ln != pt)) { b.pt = b.ln = pt; ch = 1; }
         if (use_w && e->type != E_POINT && (int)b.w != w) { b.w = w; ch = 1; }
-        if (use_ln && e->type != E_POINT && b.ln != ln) { b.ln = ln; ch = 1; }
+        if (use_ln && e->type != E_POINT && !ENT_DRAFTING(e->type) && b.ln != ln) { b.ln = ln; ch = 1; }   /* (mask 0x1f078e: no 0x10 / 0x20 / 0x40) */
         if (!ch) continue;
         u->a = realloc(u->a, sizeof(AttrVal) * (u->n + 1)); u->b = realloc(u->b, sizeof(AttrVal) * (u->n + 1));
         u->a[u->n] = a; u->b[u->n] = b; u->n++; attr_put(&b); n++;
     }
-    if (n) { URec r; memset(&r, 0, sizeof r); r.kind = U_ATTR; r.ax = u; undo_push(r); doc_dirty = 1; scene_reupload(); scene_surfs_update(0); }
+    if (n) { URec r; memset(&r, 0, sizeof r); r.kind = U_ATTR; r.ax = u; undo_push(r); doc_dirty = 1; scene_reupload(); scene_surfs_update(0); dims_refresh(0); }
     else attr_undo_free(u);
     if (nsel) sel_clear();
     overlay_dirty = 1;
@@ -219,6 +220,7 @@ int cui_attr_script(const char *st, const char *arg) {
     if (IS("chlevelok") && arg) { int cp = 0, lv = 0; if (sscanf(arg, "%d,%d", &cp, &lv) == 2) attr_change_level(cp, lv); return 1; }
     if (IS("setallok") && arg) { int v[5] = { -1, -1, -1, -1, -1 }; sscanf(arg, "%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4]);
         attr_set_all(v[0] >= 0, v[0], v[1] >= 1, v[1], v[2] >= 1, v[2], v[3] >= 1, v[3], v[4] >= 1, v[4]); return 1; }
+    if (IS("mainlevel") && arg) { int v = atoi(arg); if (v >= 1) geo_level = v; return 1; }   /* tests: the Home ribbon's level field typed (mainwindow.cpp 53424) */
     if (IS("zdepth") && arg) { zd_set(atof(arg)); return 1; }
     if (IS("zdpick")) { zd_start(); return 1; }
     if (IS("zdpt") && arg) { double x = 0, y = 0, z = 0; sscanf(arg, "%lf,%lf,%lf", &x, &y, &z); if (zd_pick) zd_click(x, y, z); return 1; }
@@ -226,7 +228,7 @@ int cui_attr_script(const char *st, const char *arg) {
     if (IS("attrdump")) {
         printf("    main: color %d level %d lstyle %d width %g pstyle %d | surf %d solid %d | depth %.4f %s\n", geo_color, geo_level, cfg_ln_style, cfg_ln_width,
                cfg_pt_style, srf_front_color, cfg_solid_color, constr_depth, cfg_constr_3d ? "3D" : "2D");
-        for (int i = 0; i < F.nents; i++) { const Ent *e = &F.ents[i]; if (!e->type || e->gen || e->type == E_NOTE) continue;   /* notes: notedump */
+        for (int i = 0; i < F.nents; i++) { const Ent *e = &F.ents[i]; if (!e->type || e->gen || ENT_DRAFTING(e->type)) continue;   /* notes: notedump; dimensions: diments */
             printf("      ent %d type %d color %d level %d lstyle %d pstyle %d width %g z %.3f%s\n", i, e->type, e->color, e->level, e->ln_style, e->pt_style, e->width, e->a.z, e->attr_edited ? " edited" : ""); }
         return 1; }
     return 0;

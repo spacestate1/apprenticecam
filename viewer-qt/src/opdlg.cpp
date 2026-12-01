@@ -5,7 +5,11 @@
 #include "cp1252.h"
 #include "contrast.h"
 #include "icons.h"
+#include "opdiagram.h"
 #include <QPainter>
+#include <QCoreApplication>
+#include <QPainterPath>
+#include <QLinearGradient>
 #include <QTreeWidget>
 #include <QTableWidget>
 #include <QHeaderView>
@@ -57,9 +61,11 @@ template <class T> static T *mk(QWidget *parent, const QRect &r) { T *w = new T(
 /* a picture at its own size with its top left at r (MCUIBitmap / UIPNGImage statics are sized to the bitmap); no image
    in the pack: a blank frame of the rectangle (mcamui pp_pic) */
 /* no pack: a picture with a LABEL (the legend's "Edited" / "Disabled") shows that label's pictogram (Icons::fallback), any other a frame with a small image glyph */
-static QLabel *picLabel(QWidget *parent, const QRect &r, const QString &file, const QString &label = QString()) {
-    auto *l = new QLabel(parent);
+static QWidget *picLabel(QWidget *parent, const QRect &r, const QString &file, const QString &label = QString()) {
     QPixmap pm = Icons::image("#file:" + file);
+    if (pm.isNull() && !Icons::packLoaded() && label.isEmpty())   /* ours (LP-4): with no pack, a diagram drawn from the op's values */
+        if (QWidget *d = OpDiagram::make(parent, r, file)) return d;
+    auto *l = new QLabel(parent);
     if (pm.isNull() && !Icons::packLoaded() ) {
         int sz = qMin(qMin(r.width(), r.height()), label.isEmpty() ? 20 : 16);
         QPixmap fb = Icons::fallback(label.isEmpty() ? QString("image") : label, sz, sz);
@@ -318,6 +324,7 @@ void OpDialog::testInput(QWidget *prog) {
 }
 
 void OpDialog::refresh() {
+    OpDiagram::updateAll();                              /* ours (LP-4): the no-pack diagrams follow the edited values */
     if (!show_params) return;
     filling_ = true;
     pp_frame_begin();
@@ -496,7 +503,8 @@ void OpDialog::buildPage() {
     int pg = pp_page_shown(), px, py, pw, ph; char pf[64];
     QWidget *box = new QWidget(page_);
     if (!pf_active(pg) && pp_page_pic(&pending.p, pg, &px, &py, &pw, &ph, pf, sizeof pf)) {
-        picLabel(page_, du(px, py, pw, ph), QString::fromUtf8(pf));
+        QWidget *pic = picLabel(page_, du(px, py, pw, ph), QString::fromUtf8(pf));
+        linkDiag_ = pg == PG_LINK && !Icons::packLoaded() ? pic : nullptr;   /* ours (LP-3): its leaders go to the rows */
         PpRect g = pp_wrap_rect(px, py, pw, ph); box->setGeometry(du(g.x, g.y, g.w, g.h));
     } else box->setGeometry(0, 0, page_->width(), page_->height());
     box->show();
@@ -529,6 +537,7 @@ void OpDialog::buildLink(QWidget *box) {
             ctls_.append({ 2, QString("lk:%1,0").arg(id), c, 0, 1 }); }
         else { auto *s = new QWidget; s->setFixedWidth(22); hl->addWidget(s); }
         auto *b = new QPushButton(QString::fromUtf8(row.btn)); dlgFont(b); b->setFixedWidth(100); b->setEnabled(row.live != 0); hl->addWidget(b);
+        if (linkDiag_ && id >= 1 && id <= 5) OpDiagram::setRow(linkDiag_, id - 1, b);   /* the tag beside this row (LP-3) */
         connect(b, &QPushButton::clicked, this, [change, id] { change([id] { lk_set(id, LK_PICK, 0); }); });   /* arms lk_pick, prompt 5321 */
         ctls_.append({ 6, QString("lk:%1,3").arg(id), b, 0, 0 });
         if (row.live) { auto *le = new QLineEdit(QString::asprintf("%.2f", row.shown)); dlgFont(le); le->setFixedWidth(120); hl->addWidget(le);
@@ -656,7 +665,7 @@ void OpDialog::buildTemplate(QWidget *box) {
         case PFK_PIC: picLabel(box, r, QString::fromUtf8(k.pic)); break;
         case PFK_GROUP: if (pageDlg == 999 && id == 915) {   /* owner-drawn button: CMsRPocPg OnDrawItem FUN_1800dbc40 l.143243-310 draws
                                                                     mcmsurfres bitmap 165 (UI-5) */
-            QLabel *pl = picLabel(box, r, "mcmsurfres_BMP_165.png"); pl->setProperty("coreText", QString::fromUtf8(k.text)); break; }
+            QWidget *pl = picLabel(box, r, "mcmsurfres_BMP_165.png"); pl->setProperty("coreText", QString::fromUtf8(k.text)); break; }
             [[fallthrough]];
         case PFK_CGROUP: { auto *g = mk<QGroupBox>(box, r); g->setTitle(QString::fromUtf8(k.text));
             if (k.kind == PFK_CGROUP) { g->setCheckable(true); g->setChecked(k.on != 0); g->setEnabled(k.live != 0);

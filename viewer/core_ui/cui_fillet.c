@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_ui.h"
+#include "sld_names.h"
+#include "sld_ops.h"
+int pe_fl_apply_cb(int commit, int (*fill)(SldOp *op, char *why, size_t wn), char *why, size_t wn);   /* cui_pedit.c */
+int pe_read_stored_op(int si, int k, SldOp *op, char *why, size_t wn);
 #include "../mcsrfcrv.h"
 #include "../mcsurf.h"
 
@@ -266,6 +270,16 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         if (!ok) { e->id = 442; e->caption = 201; return 0; }
         OcsBody *out = NULL; char err[300] = "";
         if (!ocs_boolean(ob, tl, nT, bl_optype(q->overflow), &out, &eid, err, sizeof err)) { ex_log("boolean kernel: %s", err); e->id = eid ? eid : 559; e->caption = 201; return 0; }   /* sld 559 general */
+        {   /* SLD-N5 (user decision 2026-11-30; formats/surface_selection.md 7.15, solid_history.md 10.10): the body and names as sld_boolean makes
+               them - ONE boolean with all the tools, the tool entities named 0x3d / 0x3e (ref1 = the tool solid's record, ref2 = the tool solid) or
+               0x43 / 0x44 (split pieces), no n2 (ocs_boolean_replay, the replay's kernel). ref2 = SLD_TOOL_TOKEN(tool body), resolved to the tool
+               solid's eptr by the save (mcam_saveops.c). ocs_boolean above keeps the command's checks and message ids (658 / 668 / 671 / 672,
+               539 / 553 / 554); when the decoded boolean fails where it did not, its result is kept with the op unnamed (saved as a brick) */
+            int64_t te[256]; for (int k = 0; k < nT; k++) te[k] = (int64_t)SLD_TOOL_TOKEN(ti[k]);
+            OcsBody *o2 = NULL; char e2[300] = "";
+            if (ocs_boolean_replay(ob, tl, te, nT, bl_optype(q->overflow), &o2, e2, sizeof e2)) { ocs_unref(out); out = o2; }
+            else { ex_log("boolean (decoded names): %s", e2); char w[360]; snprintf(w, sizeof w, "the Boolean's decoded names (ocs_boolean_replay: %s)", e2); ocs_op_unname(out, ocs_nops(out) - 1, w); }
+        }
         int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         int keept = q->flip && q->mitered, keepo = q->flip && q->propagate;   /* the Keep original options belong to the Non-associative boolean */
@@ -512,9 +526,112 @@ void fl_edit(int fi) {
     fl_mode = 1; fl_phase = 1; fl_prompt(); overlay_dirty = 1;
 }
 
+/* SPE-2 item 1 (formats/solid_history.md 10.3): Edit Parameters / double-click on a stored Constant Fillet / Chamfer op of part solid SI - as
+   fl_edit (SldFilletOp / SldChamferOp slot 27 -> SolidConstantFilletWithUI / the chamfer command): the op's P and name, its picks resolved on
+   the body before the op (here: the stored history replayed up to it, cui_pedit.c pe_body_before) from the stored record ids + box centres
+   (FUN_180269310 = sld_names_of_id_pt; entries that do not resolve are dropped, FUN_180276390) */
+static FilSess pe_fl_o; static int pe_fl_cham; static struct SldNames *pe_N;   /* the replay before the op (names / box centres of new picks, SPE-3) */
+static Body *pe_bodies; static int npe_bodies;        /* a part solid's op (fl_edit_part): its body before the op */
+static Body *pe_bodies_set(OcsBody *b);
+static int pe_fl_picks(int *whole, int *na, uint64_t *ida, double (*pta)[3], int *nb, uint64_t *idb, double (*ptb)[3], char *why, size_t wn);
+/* SPE-3 (2): the panel's values (and picks / items when they changed) into the stored op (pe_fl_apply_cb) - the fields sld_fillet / sld_chamfer /
+   sld_face_face_fillet store (formats/solid_fillet.md 6 / 12 / 13, solid_chamfer.md 1; cui_sldsave.c writes the same for a new op) */
+static int pe_fill(SldOp *op, char *why, size_t wn) {
+    int newpk = fl_sel_changed;
+    if (op->cls == SLD_CLS_CHAMFER) { SldChamP cp; sld_champ_get(op->FP, &cp); cp.type = fl_cham - 1; cp.d1 = fl_p.radius; cp.d2 = fl_p.d2; cp.b18 = fl_p.mitered; cp.b19 = fl_p.propagate; sld_champ_put(op->FP, &cp); }
+    else if (op->cls == SLD_CLS_FXF) { SldFxfP xp; sld_fxfp_get(op->XP, &xp); xp.type = fx_type; xp.hold = fx_hold; xp.radius = fl_p.radius; xp.width = fx_width; xp.ratio = fx_ratio;
+        xp.propagate = fl_p.propagate; xp.curv = fx_curv; sld_fxfp_put(op->XP, &xp); op->xhelp = fx_help ? 1 : 0; memcpy(op->xhp, fx_hp, sizeof op->xhp); }
+    else { SldFilP fp; sld_filp_get(op->FP, &fp); if (fl_cham == FL_VAR) fp.type = vr_flow ? 2 : 1; fp.radius = fl_p.radius; fp.overflow = fl_p.overflow; fp.mitered = fl_p.mitered; fp.propagate = fl_p.propagate; sld_filp_put(op->FP, &fp); }
+    if (newpk) {
+        int whole, na, nb; uint64_t ida[2 * FL_MAXPICK], idb[FL_MAXPICK]; double pta[2 * FL_MAXPICK][3], ptb[FL_MAXPICK][3];
+        if (!pe_fl_picks(&whole, &na, ida, pta, &nb, idb, ptb, why, wn)) return 0;
+        if (op->cls == SLD_CLS_FXF) {                    /* list A = selection 1 then selection 2 (fl_pk[0] faces), op+0x118 = selection 1's count */
+            for (int i = 0; i < fl_npk[0]; i++) { const FlPick *q = &fl_pk[0][i]; if (q->idx < 0) continue; char w[300] = "";
+                uint64_t id = sld_names_id(pe_N, 0, q->idx, w, sizeof w); if (!id) { snprintf(why, wn, "a picked face has no name of its own: %s", w); return 0; }
+                ida[na] = id; sld_names_center(pe_N, 0, q->idx, pta[na]); na++; }
+            op->xn1 = fl_npk[1]; whole = 0;
+        }
+        free(op->ida); free(op->pta); free(op->idb); free(op->ptb); free(op->bfl);
+        op->ex90 = whole ? 1 : 0;
+        op->na = whole ? 0 : na; op->ida = calloc(op->na + 1, 8); op->pta = calloc(op->na + 1, sizeof *op->pta);
+        op->nb = whole ? 0 : nb; op->idb = calloc(op->nb + 1, 8); op->ptb = calloc(op->nb + 1, sizeof *op->ptb); op->bfl = calloc(op->nb + 1, 1);
+        for (int i = 0; i < op->na; i++) { op->ida[i] = ida[i]; memcpy(op->pta[i], pta[i], sizeof op->pta[i]); }
+        for (int i = 0; i < op->nb; i++) { op->idb[i] = idb[i]; memcpy(op->ptb[i], ptb[i], sizeof op->ptb[i]); }
+        if (op->cls == SLD_CLS_CHAMFER) { op->exc0 = op->nb > 0; for (int i = 0; i < op->nb; i++) op->bfl[i] = fl_flip ? 1 : 0; }
+    }
+    if (fl_cham == FL_VAR) {                              /* FUN_180281880: one item per list-B edge (its resolved edge's radius points); an edge with none keeps the stored item */
+        for (int i = 0; i < op->nvr; i++) { free(op->vra[i]); free(op->vrb[i]); }
+        int nvr = op->nb; int *vrk = calloc(nvr + 1, sizeof(int)); uint64_t **vra = calloc(nvr + 1, sizeof(uint64_t *)), **vrb = calloc(nvr + 1, sizeof(uint64_t *));
+        for (int i = 0; i < nvr; i++) { int kind = -1, x = sld_names_of_id_pt(pe_N, op->idb[i], op->ptb[i], &kind, why, wn); const VrItem *it = NULL;
+            for (int m = 0; m < vr_nit && x >= 0 && kind == 1; m++) if (vr_it[m].idx == x) it = &vr_it[m];
+            if (!it) { snprintf(why, wn, "an edge of the variable fillet has no radius points"); free(vrk); free(vra); free(vrb); op->nvr = 0; return 0; }
+            vrk[i] = it->k; vra[i] = calloc(it->k + 1, 8); vrb[i] = calloc(it->k + 1, 8); memcpy(vra[i], it->s, 8 * it->k); memcpy(vrb[i], it->r, 8 * it->k); }
+        free(op->vrk); free(op->vra); free(op->vrb); op->nvr = nvr; op->vrk = vrk; op->vra = vra; op->vrb = vrb;
+    }
+    return 1;
+}
+/* SPE-3 (1): the panel's picks on the body before the op as Mastercam stores them - McSldEntOp list A (faces) / B (edges): the record naming the
+   entity (its mcEptrPtr: here the stored record of the same name on the replayed body, sld_names_id - a name shared by several entities is
+   refused, its record order is Parasolid's, NOT DECODED, SS-5) and its box centre (ps_get_bbox_center, FUN_180275980 = sld_names_center);
+   a body pick = op+0x90 (whole) */
+static int pe_fl_picks(int *whole, int *na, uint64_t *ida, double (*pta)[3], int *nb, uint64_t *idb, double (*ptb)[3], char *why, size_t wn) {
+    *whole = fl_npk[0] > 0; *na = *nb = 0;
+    if (!pe_N) { snprintf(why, wn, "no replay of the body before the op"); return 0; }
+    for (int t = 0; t < 2; t++) for (int i = 0; i < fl_npk[t + 1]; i++) {
+        const FlPick *p = &fl_pk[t + 1][i]; char w[300] = "";
+        uint64_t id = sld_names_id(pe_N, t, p->idx, w, sizeof w);
+        if (!id) { snprintf(why, wn, "a picked %s has no name of its own: %s", t ? "edge" : "face", w); return 0; }
+        double c[3] = { 0, 0, 0 }; sld_names_center(pe_N, t, p->idx, c);
+        if (t == 0) { ida[*na] = id; memcpy(pta[*na], c, sizeof c); (*na)++; } else { idb[*nb] = id; memcpy(ptb[*nb], c, sizeof c); (*nb)++; }
+    }
+    return 1;
+}
+int fl_edit_part(int si, int k, char *why, size_t wn) {
+    if (fl_mode || ex_mode || !loaded) return 0;
+    int cham, overflow, mitered, propagate, whole, na, nb; double radius, d2; char name[64]; uint64_t *ida, *idb; double (*pta)[3], (*ptb)[3];
+    if (!pe_fl_read(si, k, &cham, &radius, &d2, &overflow, &mitered, &propagate, name, sizeof name, &whole, &na, &ida, &pta, &nb, &idb, &ptb, why, wn)) return 0;
+    struct SldNames *N = NULL; OcsBody *b = pe_body_before(si, k, &N, why, wn);
+    if (!b) { free(ida); free(pta); free(idb); free(ptb); return 0; }
+    geo_end(); cam_mode = 0; show_params = 0; cam_clear_selection();
+    bodies_free(&pe_bodies, &npe_bodies); pe_bodies_set(b);
+    fl_edit_idx = FL_PE_IDX; fl_cham = cham; fl_flip = 0; bl_target = -1; bl_stage = 1; fl_sub = 0;
+    fl_p.radius = radius; fl_p.d2 = d2; fl_p.overflow = overflow; fl_p.mitered = mitered; fl_p.propagate = propagate;
+    pe_fl_o = fl_p; pe_fl_cham = cham;
+    snprintf(fl_name, sizeof fl_name, "%s", name);
+    fl_prev = ex_autoprev; fl_prev_req = 0; fl_prev_hash = 0; fl_tab = 0; fl_adding = 0; fl_sel_changed = 0; fl_warn[0] = 0;
+    fl_clear_sel();
+    /* SPE-3 (2): a Variable Fillet (SldFilletOp, P+0 = FlowType + 1) / Face to Face Fillet (SldFxfOp) - as fl_edit loads them (the variable
+       items per list-B edge, FUN_1801c77e0; Face to Face: list A = selection 1 (op+0x118 of them) then selection 2 kept in fl_pk[0] as faces, list B
+       the hold lines, P 0x28 + the help point, formats/solid_fillet.md 12 / 13) */
+    SldOp sop; int have = pe_read_stored_op(si, k, &sop, why, wn);
+    if (!have) { free(ida); free(pta); free(idb); free(ptb); sld_names_free(N); return 0; }
+    int fxf = sop.cls == SLD_CLS_FXF, var = 0;
+    if (fxf) { SldFxfP xp; sld_fxfp_get(sop.XP, &xp); fl_cham = FL_FXF; fx_type = xp.type; fx_hold = xp.hold; fl_p.radius = xp.radius; fx_width = xp.width; fx_ratio = xp.ratio;
+               fl_p.propagate = xp.propagate; fx_curv = xp.curv; fx_help = sop.xhelp; memcpy(fx_hp, sop.xhp, sizeof fx_hp); fx_stage = 0; pe_fl_o = fl_p; pe_fl_cham = FL_FXF; }
+    else if (sop.cls == SLD_CLS_FILLET) { SldFilP fp; sld_filp_get(sop.FP, &fp); if (fp.type != 0) { var = 1; fl_cham = FL_VAR; vr_flow = fp.type == 2 ? 1 : 0; pe_fl_cham = FL_VAR; } }
+    if (var) vr_reset();
+    if (whole && fl_npk[0] < FL_MAXPICK) { FlPick *p = &fl_pk[0][fl_npk[0]++]; memset(p, 0, sizeof *p); p->body = 0; p->idx = -1; p->rec = -1; }
+    for (int t = 0; t < 2; t++) { int n = t ? nb : na; uint64_t *id = t ? idb : ida; double (*pt)[3] = t ? ptb : pta;
+        for (int i = 0; i < n; i++) { int kind = -1; char w[200];
+            int x = sld_names_of_id_pt(N, id[i], pt[i], &kind, w, sizeof w);
+            if (x < 0 || kind != t) continue;                  /* FUN_180276390: an entry that does not resolve is dropped */
+            int L = fxf && t == 0 && i >= sop.xn1 ? 0 : t + 1; /* Face to Face: selection 2 in fl_pk[0] (as faces) */
+            if (fl_npk[L] >= FL_MAXPICK) continue;
+            FlPick *p = &fl_pk[L][fl_npk[L]++]; memset(p, 0, sizeof *p); p->body = 0; p->idx = x; p->rec = -1; memcpy(p->pt, pt[i], sizeof p->pt);
+            if (var && t == 1 && i < sop.nvr && sop.vrk[i] > 0 && vr_nit < FL_MAXPICK) {   /* its radius points (item+0x08 params, +0x30 radii) */
+                VrItem *it = &vr_it[vr_nit++]; int kk = sop.vrk[i]; it->body = 0; it->idx = x; it->k = kk;
+                it->s = malloc(sizeof(double) * kk); it->r = malloc(sizeof(double) * kk); memcpy(it->s, sop.vra[i], sizeof(double) * kk); memcpy(it->r, sop.vrb[i], sizeof(double) * kk); }
+        } }
+    sld_op_free(&sop);
+    sld_names_free(pe_N); pe_N = N; free(ida); free(pta); free(idb); free(ptb);
+    fl_mode = 1; fl_phase = 1; fl_prompt(); overlay_dirty = 1;
+    return 1;
+}
+
 /* the bodies the picks are made on: the bodies as they are (new op), or before the edited op (edit; sld_array_pick_in_body) */
 static int pick_cache = -2;              /* the edit's bodies are made once per edit (ours: the variable fillet's markers keep pointers into them) */
 static Body *pick_bodies(int *nt) {
+    if (fl_edit_idx == FL_PE_IDX) { *nt = npe_bodies; return pe_bodies; }
     if (fl_edit_idx < 0) { *nt = nsbodies; return sbodies; }
     static Body *tmp; static int ntmp;
     if (pick_cache == fl_edit_idx && tmp) { *nt = ntmp; return tmp; }
@@ -524,10 +641,24 @@ static Body *pick_bodies(int *nt) {
     *nt = ntmp; return tmp;
 }
 Body *fl_pick_bodies(int *nt) { return pick_bodies(nt); }
+static Body *pe_bodies_set(OcsBody *b) { pe_bodies = calloc(1, sizeof(Body)); pe_bodies[0] = body_of_occ(b, "Solid"); npe_bodies = 1; return pe_bodies; }
 /* Boolean's pick (FUN_1801a1980: the target first - sld 442 -, then the tool bodies - sld 935; a picked tool leaves the list when picked again) */
 static int find_pick(int kind, int body, int idx);
 static void del_pick(int kind, int i);
 static void add_pick(int kind, const Body *bs, int body, int idx);
+/* Shift + face / edge (sld_array_pick @1800a8e90: GetAsyncKeyState(VK_SHIFT) < 0): sld_add_tangent_face_sel @1800a8390 / sld_add_tangent_edge_sel
+   @1800a8090 (~/mastercam-re/work/sld_actsel/tangent.c, formats/ui.md "Solid faces in the general selection"): the tangent set (faces: FUN_1800a8570,
+   PK_EDGE_is_smooth at 1e-5 (.rdata 0x1802ccba0); edges: ps_edge_find_tangents, NOT DECODED - ocs_tangent_edges' 1e-6 test, ours); when one of
+   the set is not in list L all the missing ones are added, else all of them are removed (SF-3, user 2026-11-30: before, the set was removed
+   whenever the clicked one was picked and the faces were tested at 1e-10) */
+#define FL_TAN_TOL 1e-5
+static void fl_shift_set(int L, int edges, const Body *bs, int bb, int idx, void (*add)(int, const Body *, int, int)) {
+    int *v = NULL, m = edges ? ocs_tangent_edges(bs[bb].occ, idx, &v) : ocs_tangent_faces_tol(bs[bb].occ, idx, FL_TAN_TOL, &v);
+    int missing = 0;
+    for (int i = 0; i < m && !missing; i++) if (find_pick(L, bb, v[i]) < 0) missing = 1;
+    for (int i = 0; i < m; i++) { int j = find_pick(L, bb, v[i]); if (missing) { if (j < 0) add(L, bs, bb, v[i]); } else if (j >= 0) del_pick(L, j); }
+    free(v);
+}
 void bl_pick_body(int b) {
     if (!bl_stage) { bl_target = b; bl_stage = 1; fl_clear_sel(); fl_prompt(); overlay_dirty = 1; ex_log("boolean: target body %d", b); return; }
     if (b == bl_target) return;                                                  /* the target is no tool of itself */
@@ -545,17 +676,18 @@ static void add_pick(int kind, const Body *bs, int body, int idx) {
     fl_lsel[kind][fl_npk[kind]] = 0; fl_npk[kind]++;
 }
 /* a Draft Faces pick: faces of one body; the Reference Face by its own selector */
-static void fl_draft_pick(const Body *bs, int bb, int bf) {
+static void fl_draft_pick(const Body *bs, int bb, int bf, int shift) {
     if (bf < 0 || (fl_npk[1] && fl_pk[1][0].body != bb)) return;
     if (dr_pickref) {
         memset(&dr_ref, 0, sizeof dr_ref); dr_ref.body = bb; dr_ref.idx = bf; dr_ref.rec = ocs_face_rec(bs[bb].occ, bf); ocs_sub_center(bs[bb].occ, 0, bf, dr_ref.pt);
         dr_have_ref = 1; dr_pickref = 0; fl_prev_hash = 0; fl_phase = 1; fl_prompt(); overlay_dirty = 1; return; }
+    if (shift) { fl_shift_set(1, 0, bs, bb, bf, add_pick); overlay_dirty = 1; return; }   /* draftapp.c FUN_1801cb6d0: sld_array_pick(NULL, faces, NULL, ..) */
     int j = find_pick(1, bb, bf); if (j >= 0) del_pick(1, j); else add_pick(1, bs, bb, bf); overlay_dirty = 1;
 }
 /* a Draft to Plane / Edge / Extrude pick: faces of one body (FUN_1801cb6d0 / FUN_1801cab30 with the one-body flag for types 0 / 3; Plane: ours, one op per body
    NOT PORTED); Edge: a face, then its hinge edge on the same body (sld_pick_one_ent 4, FUN_1800c2af0(body, 2)), in turn; then the direction (FUN_1801cbba0): a planar face's
    normal or a line edge's direction, anything else beeps */
-static void fl_draft_pick2(const Body *bs, int bb, int bf, int be) {
+static void fl_draft_pick2(const Body *bs, int bb, int bf, int be, int shift) {
     if (fl_sub == 2 && dr_stage == 2) {
         double d[3]; if ((be >= 0 && ocs_sub_dir(bs[bb].occ, 1, be, d)) || (bf >= 0 && ocs_sub_dir(bs[bb].occ, 0, bf, d))) { memcpy(dr_dpl, d, sizeof d); dr_stage = 0; fl_phase = 1; fl_prev_hash = 0; fl_prompt(); }
         overlay_dirty = 1; return;
@@ -564,6 +696,7 @@ static void fl_draft_pick2(const Body *bs, int bb, int bf, int be) {
     if (fl_sub == 2 && dr_stage == 1) { if (be < 0) return; add_pick(2, bs, bb, be); dr_stage = 0; fl_prompt(); overlay_dirty = 1; return; }
     if (bf < 0) return;
     if (fl_sub == 2) { add_pick(1, bs, bb, bf); dr_stage = 1; fl_prompt(); overlay_dirty = 1; return; }
+    if (shift) { fl_shift_set(1, 0, bs, bb, bf, add_pick); overlay_dirty = 1; return; }   /* draftapp.c FUN_1801cab30 / FUN_1801cb6d0: sld_array_pick(NULL, faces, NULL, ..) */
     int j = find_pick(1, bb, bf); if (j >= 0) del_pick(1, j); else add_pick(1, bs, bb, bf); overlay_dirty = 1;
 }
 /* ours (not ported, question back to the user): a fillet on a solid read from the part. Its faces / edges carry no names after the load (the
@@ -587,8 +720,8 @@ void fl_click(float mx, float my, int shift) {
     int nt; Body *bs = pick_bodies(&nt);
     int bb = -1, bf = -1, be = -1; double bt = 1e300;
     for (int i = 0; i < nt; i++) {
-        if (!bs[i].occ || bs[i].tool) continue;
-        if (!FL_BL(fl_cham) && fl_edit_idx >= 0 && i != feats[fl_edit_idx].p.target) continue;    /* sld_array_pick_in_body */
+        if (!bs[i].occ || BODY_GONE(&bs[i])) continue;
+        if (!FL_BL(fl_cham) && fl_edit_idx >= 0 && i != (fl_edit_idx == FL_PE_IDX ? 0 : feats[fl_edit_idx].p.target)) continue;    /* sld_array_pick_in_body (a part solid's op: its one body) */
         int fi, ei; double t;
         if (ocs_pick(bs[i].occ, o, d, ap, &fi, &ei, &t) && t < bt) { bt = t; bb = i; bf = fi; be = ei; }
     }
@@ -599,8 +732,8 @@ void fl_click(float mx, float my, int shift) {
     }
     if (bb < 0) { if (st_pick_solid_at(mx, my) >= 0) fl_part_solid_msg(); return; }
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
-    if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, bf, be); return; }
-    if (fl_cham == FL_DRAFT) { fl_draft_pick(bs, bb, bf); return; }
+    if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, bf, be, shift); return; }
+    if (fl_cham == FL_DRAFT) { fl_draft_pick(bs, bb, bf, shift); return; }
     if (fl_cham == FL_TRIM) { int j = find_pick(0, bb, -1); if (j >= 0) del_pick(0, j); else add_pick(0, bs, bb, -1); overlay_dirty = 1; return; }   /* a Trim takes whole bodies */
     if (fl_cham == FL_VAR || fl_cham == FL_FXF) { fl_pick_kind(bs, bb, fl_cham == FL_FXF && fx_stage != 2 ? bf : be, shift); return; }
     int kind = -1, idx = -1;
@@ -608,12 +741,8 @@ void fl_click(float mx, float my, int shift) {
     else if (bf >= 0 && fl_selbtn[1] && !(be >= 0 && !fl_selbtn[1])) { kind = 1; idx = bf; }
     else if (fl_selbtn[0]) { kind = 0; idx = -1; }
     if (kind < 0) return;
-    if (shift && kind != 0) {
-        int *v = NULL, m = kind == 2 ? ocs_tangent_edges(bs[bb].occ, idx, &v) : ocs_tangent_faces(bs[bb].occ, idx, &v);
-        int on = find_pick(kind, bb, idx) >= 0;
-        for (int i = 0; i < m; i++) { int j = find_pick(kind, bb, v[i]); if (on && j >= 0) del_pick(kind, j); else if (!on && j < 0) add_pick(kind, bs, bb, v[i]); }
-        free(v);
-    } else {
+    if (shift && kind != 0) fl_shift_set(kind, kind == 2, bs, bb, idx, add_pick);
+    else {
         int j = find_pick(kind, bb, idx);
         if (j >= 0) del_pick(kind, j); else add_pick(kind, bs, bb, idx);
     }
@@ -631,12 +760,8 @@ static void fx_add_pick(int L, const Body *bs, int body, int idx) {
 static void fl_pick_kind(const Body *bs, int bb, int idx, int shift) {
     if (idx < 0) return;
     int L = fl_cham == FL_VAR || fx_stage == 2 ? 2 : (fx_stage == 0 || fx_stage == 3) ? 1 : 0, face = L != 2;
-    if (shift) {   /* sld_add_tangent_edge_sel / sld_add_tangent_face_sel */
-        int *v = NULL, m = face ? ocs_tangent_faces(bs[bb].occ, idx, &v) : ocs_tangent_edges(bs[bb].occ, idx, &v);
-        int on = find_pick(L, bb, idx) >= 0;
-        for (int i = 0; i < m; i++) { int j = find_pick(L, bb, v[i]); if (on && j >= 0) del_pick(L, j); else if (!on && j < 0) fx_add_pick(L, bs, bb, v[i]); }
-        free(v);
-    } else { int j = find_pick(L, bb, idx); if (j >= 0) del_pick(L, j); else fx_add_pick(L, bs, bb, idx); }
+    if (shift) fl_shift_set(L, !face, bs, bb, idx, fx_add_pick);   /* sld_add_tangent_edge_sel / sld_add_tangent_face_sel */
+    else { int j = find_pick(L, bb, idx); if (j >= 0) del_pick(L, j); else fx_add_pick(L, bs, bb, idx); }
     ex_log("%s: pick body %d %s %d -> lists %d/%d/%d", fl_cham == FL_VAR ? "variable fillet" : "face-face fillet", bb, face ? "face" : "edge", idx, fl_npk[1], fl_npk[0], fl_npk[2]);
     overlay_dirty = 1;
 }
@@ -876,6 +1001,11 @@ void fl_preview(void) {
     if (fl_cham == FL_TRIM && fl_p.mitered) { if (fl_prev_req || changed) bodies_show(sbodies, nsbodies); fl_prev_req = 0; return; }   /* the app previews only without Split solid (0x18019ec41) */
     if (!fl_prev_req && !(fl_prev && changed)) return;
     fl_prev_req = 0; fl_warn[0] = 0;
+    if (fl_edit_idx == FL_PE_IDX) {                      /* a part solid's op (cui_pedit.c): its stored history replayed with the panel's values (pe_fill) */
+        int r = pe_fl_apply_cb(0, pe_fill, fl_warn, sizeof fl_warn);
+        if (r == 2) pe_preview_end(); else if (!r) { pe_preview_end(); ex_log("fillet: preview warning: %s", fl_warn); }
+        return;
+    }
     ExFeat *fs = NULL; int nf = fl_make_feats(&fs);
     Body *tmp = NULL; int nt = 0; ExErr e;
     if (fl_edit_idx >= 0) {
@@ -905,6 +1035,7 @@ void fl_end(int accepted, int restart) {
         else if (FL_IS_PAT(fl_cham)) ;
         else if (fl_cham) { ch_sess.radius = fl_p.radius; if (fl_cham == 2) ch_sess.d2 = fl_p.d2; ch_sess.mitered = fl_p.mitered; ch_sess.propagate = fl_p.propagate; } else fl_sess = fl_p; }   /* P -> DAT_1803e9660 */
     ex_autoprev = fl_prev;                                        /* the Preview flag -> DAT_1803bac10 (also on Cancel) */
+    if (fl_edit_idx == FL_PE_IDX) { pe_preview_end(); ex_pe_si = ex_pe_op = -1; bodies_free(&pe_bodies, &npe_bodies); sld_names_free(pe_N); pe_N = NULL; restart = 0; }   /* ours: OK-Regen ends the edit as OK */
     fl_mode = 0; fl_phase = 0; fl_adding = 0; fl_edit_idx = -1; fl_clear_sel(); fl_warn[0] = 0; vr_mode = 0; vr_reset(); fx_stage = 0; pick_cache = -2;
     cam_clear_selection(); bodies_show(sbodies, nsbodies); cam_msg[0] = 0; overlay_dirty = 1;
     { int c = fl_cham; fl_cham = 0; bl_target = -1; bl_stage = 0; if (accepted && restart) { if (c == FL_BOOL) fl_start_bool(); else if (c == FL_VAR) fl_start_var(); else if (c == FL_FXF) fl_start_fxf(); else if (c == FL_TRIM) { if (fl_sub == 1) fl_start_trim(); else fl_start_trim_surf(); } else if (c == FL_DRAFT) fl_start_draft_mode(fl_sub); else if (c == FL_PATR) fl_start_pattern(0); else if (c == FL_PATC) fl_start_pattern(1); else if (c == FL_SHELL) fl_start_shell(); else if (c) fl_start_cham(c - 1); else fl_start(); } }   /* OK-New: post_FT_command(the same FT) */
@@ -915,6 +1046,14 @@ void fl_cancel(void) { fl_end(0, 0); }
 void fl_accept(int apply) {
     if (!fl_mode || fl_phase != 1) return;
     if (fl_has_error()) return;                                   /* the FunctionPanel's error state (the buttons are disabled) */
+    if (fl_edit_idx == FL_PE_IDX) {                      /* a part solid's op (cui_pedit.c; formats/solid_history.md 10.3): the replay-only rule of SS-5 (Propagate off accepted
+                                                            when the replayed names equal the stored ones) instead of SOL-F1; the picks are the stored ones */
+        /* the panel's values / items / picks into the stored op (pe_fill: SPE-3 (1) picks, (2) Variable items / Face to Face fields); an op that comes
+           out byte for byte as stored is not rebuilt (FUN_1801290f0: unchanged -> no rebuild) */
+        char w[400] = ""; int r = pe_fl_apply_cb(1, pe_fill, w, sizeof w);
+        if (!r) { cui_message("Edit Parameters", "%s", w); return; }
+        fl_end(1, r == 2 ? 0 : apply); return;
+    }
     if (!fl_p.propagate && !FL_BL(fl_cham) && fl_cham != FL_TRIM && fl_cham != FL_DRAFT && fl_cham != FL_FXF) { cui_message("Error Processing Solid", "%s", fl_cham && fl_cham != FL_VAR ? "The chamfer is not built: \"Propagate along tangencies\" is off, and the OpenCASCADE kernel always chamfers along the tangent edges (as the fillet, user decision SOL-F1)." : FL_REFUSE); return; }   /* SOL-F1: not built, the panel stays */
     if (fl_cham == FL_FXF && fx_np_reason(fx_type, fx_curv, fx_help)) { cui_message(ex_sld(201), "%s", fl_np_txt); return; }   /* ours: not built, the panel stays (as SOL-F1) */
     ExFeat *fs = NULL; int nf = fl_make_feats(&fs);
@@ -1003,8 +1142,8 @@ static void fl_pick_at(int kind, const double w[3], int shift) {
     int nt; Body *bs = pick_bodies(&nt);
     int bb = -1, bi = -1; double bd = 1e300;
     for (int i = 0; i < nt; i++) {
-        if (!bs[i].occ || bs[i].tool) continue;
-        if (!FL_BL(fl_cham) && fl_edit_idx >= 0 && i != feats[fl_edit_idx].p.target) continue;
+        if (!bs[i].occ || BODY_GONE(&bs[i])) continue;
+        if (!FL_BL(fl_cham) && fl_edit_idx >= 0 && i != (fl_edit_idx == FL_PE_IDX ? 0 : feats[fl_edit_idx].p.target)) continue;
         if (FL_BL(fl_cham)) kind = 0;
         if (kind == 0) { double lo[3], hi[3]; if (!ocs_bbox(bs[i].occ, lo, hi)) continue; double d = 0;
             for (int k = 0; k < 3; k++) { double c = (lo[k] + hi[k]) / 2; d += (c - w[k]) * (c - w[k]); } if (d < bd) { bd = d; bb = i; } continue; }
@@ -1016,15 +1155,11 @@ static void fl_pick_at(int kind, const double w[3], int shift) {
     }
     if (bb < 0) { if (F.nsolids > 0) fl_part_solid_msg(); return; }   /* only part solids there (the script's pick: by the part having them) */
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
-    if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, kind == 1 ? bi : -1, kind == 2 ? bi : -1); return; }
-    if (fl_cham == FL_DRAFT) { if (kind == 1) fl_draft_pick(bs, bb, bi); return; }
+    if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, kind == 1 ? bi : -1, kind == 2 ? bi : -1, shift); return; }
+    if (fl_cham == FL_DRAFT) { if (kind == 1) fl_draft_pick(bs, bb, bi, shift); return; }
     if (fl_cham == FL_VAR || fl_cham == FL_FXF) { int want = fl_cham == FL_VAR || fx_stage == 2 ? 2 : 1; if (kind == want) fl_pick_kind(bs, bb, bi, shift); return; }
-    if (shift && kind != 0) {
-        int *v = NULL, m = kind == 2 ? ocs_tangent_edges(bs[bb].occ, bi, &v) : ocs_tangent_faces(bs[bb].occ, bi, &v);
-        int on = find_pick(kind, bb, bi) >= 0;
-        for (int i = 0; i < m; i++) { int j = find_pick(kind, bb, v[i]); if (on && j >= 0) del_pick(kind, j); else if (!on && j < 0) add_pick(kind, bs, bb, v[i]); }
-        free(v);
-    } else { int j = find_pick(kind, bb, bi); if (j >= 0) del_pick(kind, j); else add_pick(kind, bs, bb, bi); }
+    if (shift && kind != 0) fl_shift_set(kind, kind == 2, bs, bb, bi, add_pick);
+    else { int j = find_pick(kind, bb, bi); if (j >= 0) del_pick(kind, j); else add_pick(kind, bs, bb, bi); }
     overlay_dirty = 1;
 }
 int cui_fillet_script(const char *st, const char *arg) {

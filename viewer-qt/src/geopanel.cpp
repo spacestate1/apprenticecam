@@ -1,4 +1,5 @@
 #include "retire.h"
+#include "evalbox.h"
 #include "geopanel.h"
 #include "icons.h"
 #include <QGridLayout>
@@ -163,6 +164,7 @@ static void numRow(GeoPanel *p, int k, GeoPanel::Item *it, const char *label, bo
     if (label) { auto *l = new QLabel(fpTxt(label)); cur(p)->addWidget(l); }
     QWidget *row = new QWidget; auto *hl = new QHBoxLayout(row); hl->setContentsMargins(0, 0, 0, 0); hl->setSpacing(4);
     auto *le = new QLineEdit; hl->addWidget(le, 84);
+    evalBoxFocus(le);                                   /* EvaluatorBox: SelectAll on focus, the first click only focuses (evalbox.h) */
     QObject::connect(le, &QLineEdit::editingFinished, le, [p, k, le, it, isint] {
         if (!le->isModified()) return;                  /* focus left without typing: the shown (rounded) text is not a value */
         le->setModified(false);
@@ -245,7 +247,28 @@ static void op_text(void *u, const char *label, const char *, char *buf, int n, 
         le->setEnabled(en != 0);
     }
 }
-static const CuiPanelOps QT_PANEL = { op_exp, op_end, op_label, op_radio, op_check, op_toggle, op_num, op_inum, op_combo, op_tab, op_text, op_tbtn };
+/* ours (user decision XF-1 amendment): "-" / "+" buttons appended to the row of the number box walked just before; a click posts its
+   panel code (as op_toggle's buttons). Not an item (k_ unchanged); the buttons keep Qt's default click focus, so a value being typed in
+   the box is committed (editingFinished) before the step is added - as a click on OK / Apply does */
+static void op_nstep(void *u, int cminus, int cplus, int en) {
+    GeoPanel *p = P(u);
+    if (p->items_.isEmpty() || (p->items_.last()->kind != IT_NUM && p->items_.last()->kind != IT_INUM)) return;
+    QWidget *row = p->items_.last()->w->parentWidget(); auto *hl = row ? qobject_cast<QHBoxLayout *>(row->layout()) : nullptr;
+    if (!hl) return;
+    if (p->mode_ == 0) {
+        const char *t[2] = { "-", "+" }; int code[2] = { cminus, cplus };
+        for (int i = 0; i < 2; i++) {
+            auto *b = new QPushButton(t[i]); b->setFixedSize(22, 22); b->setProperty("nstep", code[i]);
+            int c = code[i];
+            QObject::connect(b, &QPushButton::clicked, p, [p, c, b] {
+                b->setFocus(Qt::MouseFocusReason);       /* as a mouse click gives it: a box being typed in loses the focus and commits first */
+                emit p->button(c); });
+            hl->addWidget(b);
+        }
+    }
+    for (QPushButton *b : row->findChildren<QPushButton *>()) if (b->property("nstep").isValid()) b->setEnabled(en != 0);
+}
+static const CuiPanelOps QT_PANEL = { op_exp, op_end, op_label, op_radio, op_check, op_toggle, op_num, op_inum, op_combo, op_tab, op_text, op_tbtn, op_nstep };
 
 GeoPanel::GeoPanel(QWidget *parent) : QWidget(parent) {
     auto *v = new QVBoxLayout(this); v->setContentsMargins(4, 4, 4, 4); v->setSpacing(4);
@@ -341,6 +364,15 @@ void GeoPanel::dump() const {
 bool GeoPanel::testFocus(int k) {                       /* the user clicks into box k and leaves it without typing (its soft lock) */
     if (k < 0 || k >= items_.size() || (items_[k]->kind != IT_NUM && items_[k]->kind != IT_INUM) || !items_[k]->w->isEnabled()) return false;
     QFocusEvent fe(QEvent::FocusIn, Qt::MouseFocusReason); QCoreApplication::sendEvent(items_[k]->w, &fe); return true;
+}
+QWidget *GeoPanel::testEdit(int k) const {
+    if (k < 0 || k >= items_.size() || (items_[k]->kind != IT_NUM && items_[k]->kind != IT_INUM && items_[k]->kind != IT_TEXT)) return nullptr;
+    return items_[k]->w;
+}
+QWidget *GeoPanel::testStep(int k, bool plus) const {
+    QWidget *le = testEdit(k); if (!le || !le->parentWidget()) return nullptr;
+    for (QPushButton *b : le->parentWidget()->findChildren<QPushButton *>()) if (b->property("nstep").isValid() && b->text() == (plus ? "+" : "-")) return b;
+    return nullptr;
 }
 bool GeoPanel::testSet(int k, const QString &v, bool lock) {
     if (k < 0 || k >= items_.size()) return false;

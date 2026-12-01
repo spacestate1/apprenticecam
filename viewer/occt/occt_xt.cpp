@@ -316,12 +316,25 @@ struct Writer {
             node = st.add("SPHERE");
             st.setv(node, "centre", xs.p); st.set(node, "radius", xs.r); st.setv(node, "axis", xs.a); st.setv(node, "x_axis", xs.x);
         } else if (auto to = Handle(Geom_ToroidalSurface)::DownCast(s)) {
+            double maj = to->MajorRadius();
             if (!(to->MajorRadius() > to->MinorRadius())) {
-                r.unmapped.push_back("torus with major <= minor radius (Parasolid apple / lemon split NOT DECODED)"); return 0;
+                /* SPE-4: a self-intersecting torus (ref p.58: R(u, v) = C + (X cos u + Y sin u)(a + b cos v) + b A sin v; "Apple - the outer part
+                   (a <= b, a > 0), Lemon - the inner part (a < 0, |a| < b)"). OCCT's torus (major R <= minor r) has the formula with a = R over all
+                   (u, v): the face's points with R + r cos v >= 0 are the apple's, those with R + r cos v <= 0 the lemon's - the same point set as
+                   a = -R at (u + pi, pi - v). Mastercam writes both forms (WORM GEAR .mcam sld_163: TORUS major -2.1268 minor 2.1649 and
+                   -0.8481 / 0.8861, lemons of its revolved arcs). The face's side is read from its v range (sampled); a face on both parts, or a
+                   lemon of an osculating torus (a = b), is refused */
+                double u0, u1, v0, v1; BRepTools::UVBounds(F, u0, u1, v0, v1);
+                double R = to->MajorRadius(), rr = to->MinorRadius(), lo = 1e300, hi = -1e300;
+                for (int k = 0; k <= 64; k++) { double f = R + rr * cos(v0 + (v1 - v0) * k / 64); lo = std::min(lo, f); hi = std::max(hi, f); }
+                double eps = 1e-9 * rr;
+                if (lo >= -eps) maj = R;                                   /* apple */
+                else if (hi <= eps && R < rr) maj = -R;                    /* lemon */
+                else { r.unmapped.push_back("torus face on both the apple and the lemon part (or an osculating lemon)"); return 0; }
             }
             gp_Ax3 A = to->Position();
             xs.kind = xtref::Surface::TORUS; xs.p = m(A.Location().XYZ()); xs.a = A.Direction().XYZ();
-            xs.x = A.XDirection().XYZ(); xs.r = to->MajorRadius() * S; xs.r2 = to->MinorRadius() * S;
+            xs.x = A.XDirection().XYZ(); xs.r = maj * S; xs.r2 = to->MinorRadius() * S;
             node = st.add("TORUS");
             st.setv(node, "centre", xs.p); st.setv(node, "axis", xs.a); st.set(node, "major_radius", xs.r);
             st.set(node, "minor_radius", xs.r2); st.setv(node, "x_axis", xs.x);
@@ -595,6 +608,22 @@ bool Writer::run(const TopoDS_Shape &shape) {
         double f, l;
         Handle(Geom_Curve) gc = BRep_Tool::Curve(kv.second, f, l);
         if (gc.IsNull()) { r.unmapped.push_back("edge without a 3D curve"); continue; }
+        {   /* SPE-4: ref p.35 "CLOSED B-CURVES ... closed non-periodic curves are not able to be attached to topology" - a periodic B-curve
+               needs at least tangent continuity at the closure (ref p.35 "PERIODIC B-CURVES"). OpenCASCADE's closed intersection curves (e.g. a
+               revolve cut's cylinder / cylinder loops, FLOW TOOL AXIS CONTROL SURFACE: Parasolid has INTERSECTION curves there, ring edges) are
+               closed non-periodic B-splines: written in the periodic form when that form (Geom_BSplineCurve::SetPeriodic) stays within
+               Parasolid's resolution (BODY.res_linear 1e-8 m) of the edge's curve, else refused (writing INTERSECTION curves: NOT PORTED) */
+            Handle(Geom_Curve) b0 = gc; while (auto t = Handle(Geom_TrimmedCurve)::DownCast(b0)) b0 = t->BasisCurve();
+            Handle(Geom_BSplineCurve) bc = Handle(Geom_BSplineCurve)::DownCast(b0);
+            if (!bc.IsNull() && !bc->IsPeriodic() && bc->StartPoint().Distance(bc->EndPoint()) * S <= 1e-8) {
+                Handle(Geom_BSplineCurve) pc = Handle(Geom_BSplineCurve)::DownCast(bc->Copy());
+                double dev = 1e300;
+                try { pc->SetPeriodic(); dev = 0;
+                      for (int k = 0; k <= 256; k++) { double t = f + (l - f) * k / 256; dev = std::max(dev, pc->Value(t).Distance(bc->Value(t)) * S); } } catch (Standard_Failure &) { dev = 1e300; }
+                if (dev <= 1e-8) gc = pc;
+                else { r.unmapped.push_back("closed non-periodic B-curve not periodic within 1e-8 m (" + std::to_string(dev) + " m; ref p.35: cannot be attached to topology; INTERSECTION curves NOT PORTED)"); continue; }
+            }
+        }
         xtref::Curve xc;
         int c = curve(gc, f, l, xc);
         if (!c) continue;

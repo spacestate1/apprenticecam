@@ -69,6 +69,7 @@
 #include <QPlainTextEdit>
 #include <QRadioButton>
 #include <QGroupBox>
+#include <QButtonGroup>
 #include <QPushButton>
 #include "cp1252.h"
 #include <QAbstractSpinBox>
@@ -275,6 +276,34 @@ static int hook_radio_dialog(int dlg, const char *title, const char **labels, in
     for (int i = 0; i < n && i < 3; i++) if (rb[i]->isChecked()) *sel = i;
     return 1;
 }
+/* mccoreres 448 "Warning" (CDfWarn; core_ui cui_hooks.dfwarn_dialog, cui_dim.c): the template's controls at their dialog-unit positions
+   (tools/pe_dialogs.py); DDX_Radio groups 3576.. (this entity) and 3582.. (the entire drawing), OnInitDialog FUN_1802fb630 sets them
+   from the caller's values, OK FUN_1802fbcf0 hands them back. Help (9): NOT PORTED (no help system) */
+static int hook_dfwarn_dialog(int *ent, int *drw) {
+    if (g_qt_scripting || !g_mw) {
+        int ok = cui_script_dfwarn_ok; if (ok) { if (cui_script_dfwarn_ent >= 0) *ent = cui_script_dfwarn_ent; if (cui_script_dfwarn_drw >= 0) *drw = cui_script_dfwarn_drw; }
+        if (ok) printf("    (dialog \"Warning\" 448: entity %d drawing %d)\n", *ent, *drw); else printf("    (dialog \"Warning\" 448: Cancel)\n");
+        return ok;
+    }
+    QDialog d(g_mw); d.setWindowTitle("Warning"); d.setFixedSize(chainDu(&d, 0, 0, 264, 170).size());
+    auto *st = new QLabel("This entity has an associated drafting entity.", &d); st->setGeometry(chainDu(&d, 7, 7, 250, 8));
+    auto *g1 = new QGroupBox("For this entity:", &d); g1->setGeometry(chainDu(&d, 7, 20, 250, 50));
+    auto *g2 = new QGroupBox("For the entire drawing:", &d); g2->setGeometry(chainDu(&d, 7, 76, 250, 63));
+    static const char *E[3] = { "Delete associated drafting entity.", "Keep drafting entity, delete association.", "Ignore associated drafting entity." };
+    static const char *D[4] = { "Always notify if deleting entity with associated drafting entity.", "Delete all associated drafting entities when entity is deleted.",
+                                "Keep all drafting entities, delete associations.", "Ignore all associated drafting entities." };
+    QRadioButton *re[3], *rd[4]; auto *b1 = new QButtonGroup(&d), *b2 = new QButtonGroup(&d);
+    for (int i = 0; i < 3; i++) { re[i] = new QRadioButton(E[i], &d); re[i]->setGeometry(chainDu(&d, 11, 32 + 12 * i, 241, 10)); b1->addButton(re[i], i); re[i]->setChecked(i == *ent); }
+    for (int i = 0; i < 4; i++) { rd[i] = new QRadioButton(D[i], &d); rd[i]->setGeometry(chainDu(&d, 11, 88 + 12 * i, 241, 10)); b2->addButton(rd[i], i); rd[i]->setChecked(i == *drw); }
+    auto *ok = new QPushButton("&OK", &d); ok->setGeometry(chainDu(&d, 149, 147, 36, 18)); ok->setDefault(true);
+    auto *cn = new QPushButton("&Cancel", &d); cn->setGeometry(chainDu(&d, 187, 147, 36, 18));
+    auto *hp = new QPushButton("&Help", &d); hp->setGeometry(chainDu(&d, 225, 147, 36, 18)); hp->setEnabled(false);
+    QObject::connect(ok, &QPushButton::clicked, &d, &QDialog::accept); QObject::connect(cn, &QPushButton::clicked, &d, &QDialog::reject);
+    if (d.exec() != QDialog::Accepted) return 0;
+    if (b1->checkedId() >= 0) *ent = b1->checkedId();
+    if (b2->checkedId() >= 0) *drw = b2->checkedId();
+    return 1;
+}
 static int hook_note_dialog(char *text, size_t n, int *radio) {
     if (g_qt_scripting || !g_mw) {
         printf("    (note dialog: %s)\n", cui_script_note_ok ? QByteArray::number(cui_script_note_radio).constData() : "Cancel");
@@ -341,6 +370,7 @@ MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(paren
     cui_hooks.key_press = hook_key_press; cui_hooks.key_press_end = hook_key_press_end;
     cui_hooks.ask_real = hook_ask_real;                 /* get_angle / get_real (cui_draft_dim.c) */
     cui_hooks.note_dialog = hook_note_dialog;           /* Drafting > Note (cui_draft_note.c) */
+    cui_hooks.dfwarn_dialog = hook_dfwarn_dialog;       /* DM-1: dialog 448 when the Delete takes geometry a dimension references (cui_dim.c) */
     cui_hooks.radio_dialog = hook_radio_dialog;         /* S4: dialog 100 Select Boss/Cavity (cui_chain.c) */
     cui_hooks.gen_queued = hook_gen_queued;             /* N13-9: the generation after a new 3D op's picks on the worker thread (cui_chain.c) */
     cui_hooks.solids_cleared = hook_solids_cleared; cui_hooks.msg_open = hook_msg_open; cui_hooks.msg_close = hook_msg_close;   /* core_ui cui_extrude.c (phase 5) */
@@ -1310,7 +1340,9 @@ void MainWindow::showAcSettings() {
    entity under the cursor flips its selection (select_ent_univ: the nearest within the aperture) */
 void MainWindow::viewClick(float x, float y) {
     geo_snap_ptr(x, y);                                  /* every snap of this click searches around the click (core_ui cui_snap.c) */
+    sel_shift_click_begin();                             /* the Shift chain's pending state: ended by any click but a Shift chain click */
     viewClickIn(x, y);
+    sel_shift_click_end();
     geo_snap_ptr_off();
 }
 void MainWindow::viewClickIn(float x, float y) {
@@ -1328,6 +1360,11 @@ void MainWindow::viewClickIn(float x, float y) {
        (5342, AutoCursor-snapped), then the Linking page, the analyze pick (6333) */
     if (ns_deleting) { int e2 = pick_entity(x, y); view_->withGL([e2] { ns_del_pick(e2); }); refreshAll(); return; }   /* Nesting Results Delete: get_event event 2 (core_ui cui_nest.c) */
     if (srf_cmd) { view_->withGL([x, y] { srf_click(x, y); }); refreshAll(); return; }   /* a Surfaces command's pick (core_ui cui_surf.c) */
+    if (cf_picking) { int e2 = pick_entity(x, y); if (e2 >= 0) cf_pick_ent(e2); refreshAll(); return; }   /* Chain Feature Options entity pick (select_ent 280, core_ui cui_chainfeat.c) */
+    if (ChainMaskDialog::picking) {                    /* Color / Level Mask "Same as ..." (select_ent, mask 0x1f1fff): the Color one clears in_chaining
+                                                          around it (FUN_18064dfb0), the Level one keeps it (FUN_18065bb80: the chaining masks filter the pick) */
+        cmask_pick_nomask = ChainMaskDialog::picking->kind() == CMASK_COL; int e2 = pick_entity(x, y); cmask_pick_nomask = 0;
+        if (e2 >= 0) ChainMaskDialog::picking->picked(e2); refreshAll(); return; }
     if (cdlg_picking) { color_dialog_pick_ent(pick_entity(x, y)); refreshAll(); return; }
     if (ldlg_picking) { level_dialog_pick_ent(pick_entity(x, y)); refreshAll(); return; }
     if (az_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);
@@ -1340,7 +1377,10 @@ void MainWindow::viewClickIn(float x, float y) {
     if (lk_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); lk_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* a miss = the construction depth, as mcamui */
     if (st_point_pick()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); st_pick_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* Stock Setup picks (core_ui cui_stock.c) */
     if (st_pick == ST_PICK_SOLID) { st_solid_click(x, y); refreshAll(); return; }   /* Stock Setup 528: the solid pick (core_ui cui_stock.c) */
-    if (drv_pick && !show_params) { view_->withGL([x, y] { drv_click(x, y); }); refreshAll(); return; }   /* a 3D op's drive / check prompt (core_ui cui_chain.c drv_click) */
+    if (drv_pick && !show_params) {                       /* a 3D op's drive / check prompt (core_ui cui_chain.c drv_click); Shift = sld_array_pick's
+                                                             GetAsyncKeyState(VK_SHIFT): a face's tangent faces */
+        int sh = viewInput(view_) && (viewInput(view_)->clickMods & Qt::ShiftModifier) ? 1 : 0;
+        view_->withGL([x, y, sh] { drv_click_mod(x, y, sh); }); refreshAll(); return; }
     if (copyImagePick_) {                                 /* Copy Image: get_window_corners - two corners of the area (ToClipboard @1802732d0) */
         ciX_[ciN_] = (int)x; ciY_[ciN_] = (int)y; if (++ciN_ == 2) copyImage(false); return; }
     if (zd_picking()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);   /* Z depth: the AutoCursor point (3D) */
@@ -1351,7 +1391,8 @@ void MainWindow::viewClickIn(float x, float y) {
                          view_->withGL([&] { plg_click(p.x, p.y, p.z); }); refreshAll(); syncOps(); return; }
     if (analyze_pick) { int e2 = pick_entity(x, y); view_->withGL([e2] { analyze_pick_ent(e2); }); refreshAll(); return; }   /* core_ui cui_analyze.c */
     if (fl_mode) {                                        /* Constant Fillet: the pick (sld_array_pick, Shift = tangents; core_ui fl_click); the panel takes no pick */
-        bool sh = (QApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
+        bool sh = (QApplication::keyboardModifiers() & Qt::ShiftModifier) != 0 || (viewInput(view_) && (viewInput(view_)->clickMods & Qt::ShiftModifier));   /* the press's own
+                                                             modifiers too (ours: test events carry Shift on the mouse event; GetAsyncKeyState = the keyboard state) */
         if (fl_phase == 0) view_->withGL([&] { fl_click(x, y, sh); });
         else if (vr_mode == 7) {                         /* Face to Face's Help point: point_proc (the AutoCursor point; core_ui fx_help_point) */
             double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);
@@ -1380,13 +1421,28 @@ void MainWindow::viewClickIn(float x, float y) {
     /* a double-click with no command running: the properties dialog of the entity / part solid under the cursor (core_ui
        analyze_dblclick; user report 2026-10-24) */
     if (last_clicks >= 2 && !cam_mode && !geo_cmd && !show_params && !drv_pick && !st_pick) {
-        int sol = e < 0 ? (psol >= 0 ? psol : st_pick_solid_at(x, y)) : -1;
+        int sol = e < 0 ? (psol >= 0 && !gs_sld_kind ? psol : psol >= 0 ? -1 : st_pick_solid_at(x, y)) : -1;   /* a solid made here: its Analyze dialog NOT PORTED */
         if (e >= 0 || sol >= 0) { view_->withGL([e, sol] { analyze_dblclick(e, sol); }); refreshAll(); return; }
     }
-    if (e < 0 && psol >= 0) { sld_sel_toggle(psol); geo_applied = 0; redrawView(); return; }   /* a solid: its selection bit 4 flips (FUN_1804e8d50) */
-    if (e < 0) { view_->withGL([] { pick_noport_msg(); }); return; }   /* CS-20: shaded picks not decoded say so */
+    if (e < 0 && psol >= 0) { sld_sel_toggle_gs(psol); geo_applied = 0; redrawView(); return; }   /* a solid (the part's or made here): its selection bit 4 flips (FUN_1804e8d50) */
+    if (e < 0) {   /* Shift on empty space (Ctrl / Alt up): the Area chains at the point (core_ui sel_shift_area: FUN_1804e4550 -> map_cursor_to_3d -> FUN_1804e8920) */
+        Qt::KeyboardModifiers km = viewInput(view_) ? viewInput(view_)->clickMods : Qt::KeyboardModifiers();
+        if ((km & Qt::ShiftModifier) && !(km & (Qt::ControlModifier | Qt::AltModifier)) && !cam_mode && !ex_mode && !geo_chaining && !drv_pick && !st_pick) {   /* the general selection pump only */
+            double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); int n = -1;
+            view_->withGL([&] { n = sel_shift_area(w[0], w[1]); });
+            if (n >= 0) { geo_applied = 0; redrawView(); return; }
+        }
+        view_->withGL([] { pick_noport_msg(); }); return; }   /* CS-20: shaded picks not decoded say so */
     view_->withGL([&] { taken = chain_click_ent(e, x, y) != 0; });   /* drill points / run_chain_dlg picks (core_ui) */
     if (taken) { redrawView(); return; }
+    {   /* Shift (Ctrl / Alt up) = the chain through the entity (core_ui sel_shift_chain: mccore FUN_1804e4550 -> FUN_1804e8d30) */
+        Qt::KeyboardModifiers km = viewInput(view_) ? viewInput(view_)->clickMods : Qt::KeyboardModifiers();
+        if ((km & Qt::ShiftModifier) && !(km & (Qt::ControlModifier | Qt::AltModifier))) {
+            double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w);   /* the pick position (add_chain's orientation) */
+            int n = -1; view_->withGL([&] { n = sel_shift_chain(e, w[0], w[1]); });
+            if (n >= 0) { geo_applied = 0; redrawView(); return; }
+        }
+    }
     sel_toggle(e); geo_applied = 0;                     /* a new selection: a selection command's OK may apply again */
     redrawView();
 }
@@ -1450,6 +1506,16 @@ void MainWindow::syncChain() {
             optsDlg_->open();
         }
     } else if (optsDlg_) { optsDlg_->close(); }
+    if (shown && show_chain_feat && !pts) {              /* Chain Feature Options (dialog 9436, FUN_1801ec710 DoModal): placed as the Options dialog (ours) */
+        if (!featDlg_) {
+            featDlg_ = new ChainFeatDialog(this); featDlg_->setAttribute(Qt::WA_DeleteOnClose);
+            connect(featDlg_, &QObject::destroyed, this, [this] { featDlg_ = nullptr; ChainFeatDialog::current = nullptr; });
+            connect(featDlg_, &QDialog::finished, this, [this] { show_chain_feat = 0; cf_pick_cancel(); redrawView(); });
+            connect(featDlg_, &ChainFeatDialog::pickRequested, this, [this] { refreshAll(); });
+            featDlg_->move(chainDlg_->x() - featDlg_->width() - 10, chainDlg_->y());
+            featDlg_->open();
+        }
+    } else if (featDlg_) { featDlg_->close(); }
 }
 void MainWindow::chainAct(int id) {
     view_->withGL([id] { chain_act(id); });              /* Point mode / Last / OK may change the part or the op state */
@@ -1817,6 +1883,8 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text && k->key() == Qt::Key_Escape && pp_hide_on && !zoom_window) { pp_hide_end(); syncOps(); redrawView(); return true; }   /* batch 12: "Press <ESC> when done" */
         if (!text && k->key() == Qt::Key_Escape && (zoom_window || analyze_pick || rotposPick_ || lk_pick)) {   /* mcamui's Esc chain */
             zoom_window = analyze_pick = 0; zw_active = 0; rotposPick_ = false; lk_pick = 0; cam_msg[0] = 0; if (ViewInput *in = viewInput(view_)) in->zoomDrag = false; redrawView(); return true; }
+        if (!text && k->key() == Qt::Key_Escape && cf_picking) { cf_pick_cancel(); refreshAll(); return true; }   /* select_ent 280 cancelled: the dialog comes back unchanged */
+        if (!text && k->key() == Qt::Key_Escape && ChainMaskDialog::picking) { ChainMaskDialog::picking->picked(-1); refreshAll(); return true; }   /* select_ent cancelled: the mask dialog comes back */
         if (!text && k->key() == Qt::Key_Escape && show_help) { show_help = 0; syncMisc(); return true; }
         if (!text && k->key() == Qt::Key_Escape && az_i >= 0) { view_->withGL([] { az_close(1); }); refreshAll(); return true; }   /* Esc commits (slot 112) */
         if (!text && k->key() == Qt::Key_Escape && stack_->currentWidget() == backstage_) { showBackstage(false); return true; }

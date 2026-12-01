@@ -605,7 +605,7 @@ static void bb_compute(int recompute, int final) {
 static void bb_select_all_shown(void) {      /* set_clr_sel_bits(4, 0, 4, 1, 0x1905ff): bit 4 on every shown entity (+ the solids) */
     sel_grow(); nselected = 0;
     for (int i = 0; i < F.nents; i++) {
-        int on = F.ents[i].type && !F.ents[i].gen && F.ents[i].type != E_SURF && F.ents[i].type != E_NOTE && F.ents[i].type != E_MESH && !(ent_hidden && i < nent_hidden && ent_hidden[i]);   /* surfaces (mask 0x100) / notes: their extents NOT PORTED */
+        int on = F.ents[i].type && !F.ents[i].gen && F.ents[i].type != E_SURF && !ENT_DRAFTING(F.ents[i].type) && F.ents[i].type != E_MESH && !(ent_hidden && i < nent_hidden && ent_hidden[i]);   /* surfaces (mask 0x100) / notes: their extents NOT PORTED */
         ent_sel[i] = (unsigned char)on; nselected += on;
     }
     bb_pick_all = 1; overlay_dirty = 1;

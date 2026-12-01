@@ -241,6 +241,7 @@ static int *solid_tfirst, *solid_tn, solid_nmeshed;   /* per F.solids[i] at the 
    highlight of a solid face (scene_sld_hl) */
 static int *solid_f0, *solid_nf, *sf_first, *sf_n, sf_tot;
 static int *ubody_n, ubody_cnt;                         /* the solids made here: each body's triangles in user_tri, in order (scene_set_user_bodies) */
+static int *ubf_n, *ubf_nf;                              /* their faces' triangle counts (scene_set_user_body_faces; ubf_nf[b] 0 = none) */
 /* the surface entities' display mesh (mesh_surfs below) */
 static float *surf_tri, *surf_seg; static int surf_ntri, surf_nseg, *surf_tfirst, *surf_tn, surf_nmeshed, surf_nskip;
 static GLuint svao, svbo, sevao, sevbo; static int surf_up;
@@ -396,6 +397,19 @@ void scene_set_user_solids(const float *tri, int ntri) {
 void scene_set_user_bodies(const int *n, int nb) {
     free(ubody_n); ubody_n = NULL; ubody_cnt = 0;
     if (nb > 0 && n && (ubody_n = malloc(sizeof(int) * (size_t)nb))) { memcpy(ubody_n, n, sizeof(int) * (size_t)nb); ubody_cnt = nb; }
+    free(ubf_n); ubf_n = NULL; free(ubf_nf); ubf_nf = NULL;
+}
+/* SS-1 (formats/solid_delete.md 10): the faces of the solids made here - body b has nf[b] faces whose triangle counts follow in fn (body after
+   body, the topology's face order); set after scene_set_user_bodies. A body whose counts do not add up to its triangles keeps the whole-body
+   look (f -1) */
+void scene_set_user_body_faces(const int *fn, const int *nf, int nb) {
+    free(ubf_n); ubf_n = NULL; free(ubf_nf); ubf_nf = NULL;
+    if (nb != ubody_cnt || nb <= 0 || !nf) return;
+    int tot = 0; for (int b = 0; b < nb; b++) tot += nf[b] > 0 ? nf[b] : 0;
+    if (!(ubf_nf = calloc((size_t)nb, sizeof(int))) || !(ubf_n = malloc(sizeof(int) * (size_t)(tot ? tot : 1)))) { free(ubf_nf); ubf_nf = NULL; return; }
+    for (int b = 0, o = 0; b < nb; b++) { int s = 0; for (int f = 0; f < nf[b]; f++) s += fn[o + f];
+        if (nf[b] > 0 && s == ubody_n[b]) { ubf_nf[b] = nf[b]; memcpy(ubf_n + o, fn + o, sizeof(int) * (size_t)nf[b]); }
+        o += nf[b] > 0 ? nf[b] : 0; }
 }
 int scene_part_tris(const float **tri) { *tri = solid_tri; return solid_ntri; }   /* the part solids' mesh (model units) */
 int scene_user_tris(const float **tri) { *tri = user_tri; return user_ntri; }    /* the solids made here (model units) */
@@ -592,7 +606,15 @@ static void draw_solid_mesh(void) {
                 if (nr == cap) { cap = cap ? cap * 2 : 16; HlRange *q = realloc(r, sizeof *r * (size_t)cap); if (!q) break; r = q; }
                 r[nr].first = sf_first[k]; r[nr].n = sf_n[k]; r[nr].look = look; nr++;
             }
-        for (int b = 0, t = solid_ntri; b < ubody_cnt; t += ubody_n[b], b++) {
+        for (int b = 0, t = solid_ntri, o = 0; b < ubody_cnt; t += ubody_n[b], o += ubf_nf ? ubf_nf[b] : 0, b++) {
+            if (ubf_nf && ubf_nf[b] && t + ubody_n[b] <= solid_ntri + user_ntri) {   /* per face (SS-1), as a part solid's */
+                for (int f = 0, ft = t; f < ubf_nf[b]; ft += ubf_n[o + f], f++) {
+                    int look = ubf_n[o + f] ? scene_sld_look(1, b, f) : 0; if (!look) continue;
+                    if (nr == cap) { cap = cap ? cap * 2 : 16; HlRange *q = realloc(r, sizeof *r * (size_t)cap); if (!q) break; r = q; }
+                    r[nr].first = ft; r[nr].n = ubf_n[o + f]; r[nr].look = look; nr++;
+                }
+                continue;
+            }
             int look = ubody_n[b] ? scene_sld_look(1, b, -1) : 0; if (!look || t + ubody_n[b] > solid_ntri + user_ntri) continue;
             if (nr == cap) { cap = cap ? cap * 2 : 16; HlRange *q = realloc(r, sizeof *r * (size_t)cap); if (!q) break; r = q; }
             r[nr].first = t; r[nr].n = ubody_n[b]; r[nr].look = look; nr++;
@@ -938,7 +960,7 @@ int load_file(const char *p) {
     lock_ctr = 0;
     if (loaded && scene_part_closing) scene_part_closing();
     if (loaded) mcam_free(&F);
-    F = nf; loaded = 1; scene_part_gen++;
+    F = nf; loaded = 1; scene_part_gen++; mcam_views_src = &F;
     if (csn_reset) csn_reset();                    /* dbinit -> CSplineNodeMgr::AllocateMem (mccore 0x1802c4770) */
     /* ProcessVersionEntity (mccore FUN_1802d5f60): header units < 2 that differ from IsMetric() -> ChangeConfiguration(units):
        the system units follow the part (formats/units.md 2); unknown / mixed (-1 / 2) keep the current ones */
@@ -962,7 +984,7 @@ int load_file(const char *p) {
 void new_file(void) {                     /* an empty part (File > New), ready for geometry */
     if (loaded && scene_part_closing) scene_part_closing();
     if (loaded) mcam_free(&F);
-    mcam_new_empty(&F); lock_ctr = 0; scene_part_gen++;
+    mcam_new_empty(&F); lock_ctr = 0; scene_part_gen++; mcam_views_src = &F;
     if (csn_reset) csn_reset();           /* init_db -> CSplineNodeMgr::AllocateMem (mastercam.dll 0x18033ae30) */
     F.metric = mc_units_metric;           /* init_db keeps the system units: the new part is IsMetric() (formats/units.md 3) */
     part_file_units = -1;

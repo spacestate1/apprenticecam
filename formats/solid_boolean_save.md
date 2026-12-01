@@ -16,7 +16,8 @@ sld_boolean: snapshot of the target's records (FUN_18004a8f0) -> ps_boolean_* (F
 0x33) -> FUN_18004be00 / ps_handle_imprinted_entities -> FUN_18004a4b0 (n3) -> FUN_180265420 (n3) / FUN_1802656b0 (n1): the same pipeline as an Extrude Cut / Boss (solid_history.md 3.2.1) without the tool-name list.
 Port (`ocs_boolean`, occt_solid.cpp): BRepAlgoAPI Fuse / Cut / Common one tool at a time with the history carried (`carry_hist`: Modified / IsDeleted, then UnifySameDomain's History), the target's records follow
 their entities, `name_result` (mode 2) makes n1 (split pieces 0x2d / 0x33, new edges **0x18** with their faces' records, unnamed faces 0x34) and n3 (target records gone).
-**ASSUMED**: the tools' own faces / edges that survive in the result get no copy of the tool solid's record (Mastercam would keep the tool solid's record pointer; a ref to another solid's record would not
+**Superseded 2026-11-30 (SLD-N5, formats/solid_history.md 10.10, surface_selection.md 7.15): the command and the save use the decoded 0x3d / 0x3e /
+0x43 / 0x44 (ref1 = the tool solid's record, ref2 = the tool solid).** Before that: **ASSUMED**: the tools' own faces / edges that survive in the result get no copy of the tool solid's record (Mastercam would keep the tool solid's record pointer; a ref to another solid's record would not
 resolve inside this solid's ops - the load turns refs into pointers by searching this solid's ops) - they are 0x34 / 0x18 here.
 
 ## 3. Writing

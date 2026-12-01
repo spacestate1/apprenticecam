@@ -55,6 +55,7 @@ public:
     explicit SolidsManager(QWidget *p = nullptr);
     void refresh();
     QMenu *popupMenu(int rowKind, int rowFeat, const QPoint &global);   // the right-click menu (tests: smpopup)
+    void dumpRowPos(QWidget *top) const;              // tests (smrowpos): each visible row's kind, index, text and centre in TOP's pixels
     std::function<void(const std::function<void()> &)> withGL;          // run with the view's GL context (bodies upload)
 signals:
     void acted();                                      // a menu action ran (the main window refreshes)

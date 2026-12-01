@@ -1002,6 +1002,8 @@ static double pf_rv(int off, int type) {
         case PFT_S16: { int16_t s; memcpy(&s, b, 2); return s; } case PFT_S32: { int32_t s; memcpy(&s, b, 4); return s; } }
     return 0;
 }
+/* ours: a record byte as the dialog holds it (its edits, the op's patches, the record) - the Qt diagrams (opdiagram.cpp) */
+int pf_rec_u8(int off) { return (int)pf_rv(off, PFT_U8); }
 /* an edit of record field OFF: kept for pf_apply, and poked into the engine's record block when it has one */
 static void pf_put(int off, int type, double v) {
     uint8_t b[8]; int n = pf_tsize(type); if (off < 0 || !n) return;
@@ -2877,6 +2879,9 @@ static double pf_value_of(const PfDef *d) {
     int off = pf_off(d); if (off >= 0 && d->val != PFV_NONE) v = pf_rv(off, d->type);
     return pf_rad(d) ? v * 180 / M_PI : v;
 }
+/* ours: the value control ID of the shown page holds (pf_value_of: angles in degrees), for the Qt diagrams (opdiagram.cpp);
+   0 when the page shows no such control */
+int pf_shown_value(int id, double *v) { const PfDef *d = pf_def_shown(id); if (!d) return 0; *v = pf_value_of(d); return 1; }
 /* Contour Lead In/Out 3013 copy buttons: "->" 25502 FUN_180172f40 / "<-" 25504 FUN_180172d70 (decomp/mcmill_all.c; the page's message
    map is built at run time, l.256848 / l.256850): with the source side's group on, the other group is switched on and the side's
    values copied over - the Perpendicular / Tangent radio, line length % / absolute, ramp height, arc radius % / absolute, sweep, helix

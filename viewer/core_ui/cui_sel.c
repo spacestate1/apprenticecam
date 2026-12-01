@@ -55,7 +55,7 @@ static int dl_skip(const Ent *en) {
 int gs_containment;
 int get_window_select_mode(void) { static const int m[5] = { 1, 5, 2, 4, 3 }; return gs_containment >= 0 && gs_containment <= 4 ? m[gs_containment] : 1; }
 /* window / polygon selection: surfaces have their own tests (surf_win, the polygon branch) */
-static int win_skip(const Ent *en) { return dl_skip(en) || en->type == E_SURF || en->type == E_NOTE || en->type == E_MESH; }   /* meshes: ent_in_polygon_view /
+static int win_skip(const Ent *en) { return dl_skip(en) || en->type == E_SURF || ENT_DRAFTING(en->type) || en->type == E_MESH; }   /* meshes: ent_in_polygon_view /
                                                                       ent_intersect_polygon's PMESH_ID tests (mastercam.dll FUN_1802075b0 / FUN_180207860) NOT PORTED */   /* notes (E_NOTE): the window /
                                                                       polygon test of a drafting entity is NOT DECODED - not window-selected */
 /* surfaces (E_SURF): picked unless blanked / deleted / hidden here (Surf.off) */
@@ -152,10 +152,10 @@ int pick_entity_surf(float mx, float my) { pick_only_surf = 1; int e = pick_enti
    entity and the hit point), which replaces the surface only when its point is nearer the viewer (world_to_view z: surface z <
    solid z: "if (local_29b0 < local_29c8)" after the two world_to_view calls). That shaded candidate then meets the wireframe ones as the surface's did
    (pick_surf_shaded's rule below). Here: the part solids (XT / imported) along the cursor ray, this program's face tessellation
-   (N13-3); the solids made in this session are not entities here (their faces have no display ranges: not picked). The caller
+   (N13-3), and since 2026-11-29 the solids made in this session (sld_pick_gs_face_front kind 1, formats/solid_delete.md 9). The caller
    sets pick_sld_on where its mask takes solids (the general selection, the drive / check prompt's 0x110100); the opaque shaded
    display only (the translucent one picks solids after the wireframe, select_ent_univ l.842-866: not ported) */
-int pick_sld_on, pick_sld_si = -1, pick_sld_f = -1;
+int pick_sld_on, pick_sld_si = -1, pick_sld_f = -1, pick_sld_kind;   /* kind: 0 part solid, 1 a solid made here (formats/solid_delete.md 9) */
 /* ours, user decision SH-1 (2026-11-20): APPROVED DEVIATION - on hover (the auto-highlight, cui_hover_update) a wireframe candidate
    beats the solid face under the cursor only within SLD_HOVER_WIRE_PX, not the whole 17.4 px aperture (select_ent_univ's rule, kept
    for clicks): on a face covered with wireframe (the PCR rack's hole circles) Mastercam's rule left almost no face highlight */
@@ -163,15 +163,17 @@ int pick_sld_on, pick_sld_si = -1, pick_sld_f = -1;
 int pick_sld_hover;
 int pick_entity(float mx, float my) {
     int best = -1; double bd = SEL_APERTURE_PX; V3 bp = { 0 };
-    pick_noport_under = -1; pick_sld_si = pick_sld_f = -1;
+    pick_noport_under = -1; pick_sld_si = pick_sld_f = -1; pick_sld_kind = 0;
     int shaded = solid_mode != 0, surfs = (F.nsurfs || F.nmeshes) && pick_surfs_ok();
     /* the Chaining dialog in Single mode with config 6026 "Allow surface edges in single mode" (run_chain_dlg case 2: get_event's mask
        DAT_1813c4cbc | 0x100, decomp/mccore_chain_range.c l.17843-17850): SURF_ID joins the wireframe mask - surfaces only (no PMESH_ID / notes) */
     int csrf = !surfs && F.nsurfs && chain_srf_pick();
     double cur[2] = { 0, 0 }; int have_cur = 0;   /* the cursor in view x / y (proj_iso_pt of a point on its ray) */
     if (!shaded && (surfs || csrf)) scene_surf_wire_build();
+    int cmask = chain_mask_picking();                 /* the chaining masks (cam2d.c cam_chain_mask_pick_ok: ent_matches_mask + get_event's mask) */
     for (int e = 0; e < F.nents; e++) {
         const Ent *en = &F.ents[e]; if (dl_skip(en)) continue;
+        if (cmask && !cam_chain_mask_pick_ok(en, 1)) continue;
         if (pick_only_surf && en->type != E_SURF) continue;
         if (en->type == E_MESH) {                         /* FUN_180205380 (shading off): the box first, then each triangle's three edges
                                                              projected (FUN_180204f40: dist_to_finite_line), the nearest */
@@ -218,7 +220,9 @@ int pick_entity(float mx, float my) {
     /* notes (E_NOTE): candidates where surfaces are (the general selection; the commands keep their masks) - select_ent_univ's N_ID / W_ID
        distance (cui_note.c note_pick), the nearest wins (strictly nearer than the wireframe's) */
     if (pick_surfs_ok() && F.nnotes && !pick_only_surf) { double nd, nw[3]; int ne = note_pick(mx, my, &nd, nw); if (ne >= 0 && nd < bd) { bd = nd; best = ne; bp = (V3){ nw[0], nw[1], nw[2] }; } }
-    int sldp = pick_sld_on && solid_mode == 1 && !pick_only_surf && F.nsolids > 0;
+    /* dimensions (E_DIM, cui_dim.c): the same - select_ent_univ's D_ID case (dp_distance), where surfaces and notes are candidates */
+    if (pick_surfs_ok() && !pick_only_surf) { double dd, dw[3]; int de = dim_pick(mx, my, &dd, dw); if (de >= 0 && dd < bd) { bd = dd; best = de; bp = (V3){ dw[0], dw[1], dw[2] }; } }
+    int sldp = pick_sld_on && solid_mode == 1 && !pick_only_surf && (F.nsolids > 0 || ex_nvis() > 0);   /* + the solids made here */
     if (shaded && (surfs || csrf || sldp)) {
         double sz = -1e300, hz = -1e300, nz = -1e300; int s = -1, np = -1;
         if (surfs || csrf) {
@@ -226,8 +230,8 @@ int pick_entity(float mx, float my) {
             np = noport_under(mx, my, &nz);
             if (np >= 0 && (s < 0 || nz > hz)) { s = -1; pick_srf_uv_ok = 0; }   /* CS-20: in front, not decoded */
         }
-        int ssi = -1, sfi = -1; double hp[3], solz = -1e300;
-        if (sldp && sld_pick_part_face_front(mx, my, -1, &ssi, &sfi, hp) == 1) {
+        int ssi = -1, sfi = -1, skd = 0; double hp[3], solz = -1e300;
+        if (sldp && sld_pick_gs_face_front(mx, my, -1, -1, &skd, &ssi, &sfi, hp) == 1) {
             solz = vmat[6] * hp[0] + vmat[7] * hp[1] + vmat[8] * hp[2];
             if (np >= 0 && nz > solz) ssi = -1;        /* a surface / mesh whose pick is not decoded in front: hidden as the surface hit is */
         } else ssi = -1;
@@ -238,7 +242,7 @@ int pick_entity(float mx, float my) {
                sld_pos_visible). With a shaded candidate select_ent_univ lists the wireframe candidates (FUN_18020f2f0) and resolves them
                (FUN_180203a70 = std::sort of the 0x30-byte candidates, decomp/mastercam_selpre.c:140) and takes the first visible one: a line on a face stays pickable, a line behind
                the solid does not */
-            if (best < 0 || (pick_sld_hover && bd > SLD_HOVER_WIRE_PX) || !sld_pos_visible(bp.x, bp.y, bp.z)) { best = -1; pick_sld_si = ssi; pick_sld_f = sfi; }
+            if (best < 0 || (pick_sld_hover && bd > SLD_HOVER_WIRE_PX) || !sld_pos_visible(bp.x, bp.y, bp.z)) { best = -1; pick_sld_si = ssi; pick_sld_f = sfi; pick_sld_kind = skd; }
         }
         else if (s >= 0 && (best < 0 || vmat[6] * bp.x + vmat[7] * bp.y + vmat[8] * bp.z < sz)) best = s;
         if (best < 0 && pick_sld_si < 0) pick_noport_under = np;
@@ -278,9 +282,9 @@ int is_sel(int i) { return ent_sel && i < ent_sel_n && ent_sel[i] && F.ents[i].t
 /* the selected entities, or every visible one if none is selected (all_if_none) */
 int sel_list(int **out, int all_if_none) {   /* the wireframe commands' list: surfaces (E_SURF) are never in it (sel_list_surfs) */
     int n = 0, *l = malloc(sizeof(int) * (F.nents ? F.nents : 1));
-    for (int i = 0; i < F.nents; i++) if (is_sel(i) && F.ents[i].type != E_SURF && F.ents[i].type != E_NOTE && F.ents[i].type != E_MESH && (F.ents[i].type != E_SPLINE || xf_on() || geo_cmd == G_BREAKN || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd))) l[n++] = i;   /* splines: a Transform's and Break Many's (select_ents mask 0x8e) only; notes: never (the
+    for (int i = 0; i < F.nents; i++) if (is_sel(i) && F.ents[i].type != E_SURF && (!ENT_DRAFTING(F.ents[i].type) || (F.ents[i].type == E_DIM && xf_on())) && F.ents[i].type != E_MESH && (F.ents[i].type != E_SPLINE || xf_on() || geo_cmd == G_BREAKN || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd))) l[n++] = i;   /* splines: a Transform's and Break Many's (select_ents mask 0x8e) only; notes: never (the
                                                                       wireframe commands do not take drafting) */
-    if (!n && all_if_none) for (int i = 0; i < F.nents; i++) if (F.ents[i].type && (F.ents[i].type != E_SPLINE || geo_cmd == G_BREAKN || geo_cmd == G_CSLICE) && F.ents[i].type != E_SURF && F.ents[i].type != E_NOTE && F.ents[i].type != E_MESH) l[n++] = i;
+    if (!n && all_if_none) for (int i = 0; i < F.nents; i++) if (F.ents[i].type && (F.ents[i].type != E_SPLINE || geo_cmd == G_BREAKN || geo_cmd == G_CSLICE) && F.ents[i].type != E_SURF && !ENT_DRAFTING(F.ents[i].type) && F.ents[i].type != E_MESH) l[n++] = i;
     *out = l; return n;
 }
 int sel_list_surfs(int **out) {               /* the selected surfaces (Ent indices) */
@@ -302,6 +306,7 @@ void sel_clear(void) { if (ent_sel) memset(ent_sel, 0, ent_sel_n); nselected = 0
    has no counterpart (nothing held); the entity selection is cleared and the overlay redrawn. Returns 1 when it acted. */
 int sel_escape_idle(void) {
     if (!cfg_presel) return 0;                   /* allow_preselection off: PumpPreSelection is not called, Esc does nothing */
+    sel_shift_reset();                           /* FUN_1804e0710(&DAT_1813fb410): the Shift chain's pending state (decomp/chain_masks/shiftchain.c FUN_1804e6250) */
     sel_clear(); overlay_dirty = 1;
     return 1;
 }
@@ -312,28 +317,173 @@ void sel_toggle(int e) {
     ent_sel[e] = !ent_sel[e]; nselected += ent_sel[e] ? 1 : -1;
     overlay_dirty = 1;
 }
+/* Shift + click in the general selection (and in select_ents' prompts, which run the same click: Transform's selection) = chain selection.
+   mccore FUN_1804e4550 (decomp/sldhl/mccore_gs.c): GetAsyncKeyState(VK_SHIFT) held, Ctrl and Alt up, selection lock mode 0, no window
+   under way: FUN_1804dff70 picks the entity under the cursor, then FUN_1804e8d30 (decomp/sldhl/mccore_click.c) -> FUN_1804e7400(ent, t,
+   !selected) -> FUN_1804e7440 (decomp/chain_masks/shiftchain.c, e7440.asm; 2026-11-30 branch chain-masks, formats/chaining.md "Shift + click"):
+   only an entity of type mask 0x8f; chain_plane_filter = ces_plane_filter (config 6015), chain_ignore_depths = ces_ignore_depths (6016),
+   in_chaining; chain_sel_mask = get_current_sel_mask() taken BEFORE in_chaining is set - the general selection's mask - and the colour /
+   level filters = its +1 / +2 (DAT_1813c4cb1 / cb2), the entity mask = 0x8f when its +0 is clear, else its +0xc & 0x8f. The general
+   selection's masks (the Selection Bar's hard / maintained / one-time masks) are not ported (cui_plsel.c): that mask is the cleared one, so
+   no colour / level filter and the entity mask 0x8f (before 2026-11-30 the Chaining Options' filters were taken here: wrong).
+   The pending partial-chain state DAT_1813fb410 (its switch, byte 0, is set to 1 by the image's static initializer FUN_1804de6c0 and never
+   written again - decomp/chain_masks/refs2.txt - so it is always on): FUN_1801ddfb0(eptr, t, hash, 0, 1, &chain, 1) (the arguments from
+   e7440.asm) = Chain mode with param_5 = 1, which cuts the last chain between the partial start DAT_1813c4ae8 (FUN_1801e8e80, set from
+   the pending state) and this entity (FUN_1801e1860, decomp/chain_masks/e1860.c), else add_chain. So:
+   - nothing pending: the chain through the entity (add_chain + FUN_1801e8960, as a Chain mode click) gets selection bit 4 set (the
+     entity was not selected) or cleared (FUN_1804e80e0), and becomes the pending chain (FUN_1804e8860: the entity, its pick, the chain,
+     the set / clear, each chain entity with its bit 0x200 - clear at this point: 0);
+   - pending and the entity is one of the pending chain's but not the first pick (FUN_1804e2b70): the pending chain is cut to the part from
+     the first pick's entity to this one (open: either order, the chain reversed when this one comes first; closed: from the chain's first
+     entity to this one, FUN_1801e1860), and FUN_1804e6fc0: that part's entities get the first click's set / clear, every other entity
+     of the pending chain its recorded bit 0x200 (here 0: not selected); the state ends;
+   - pending, another entity (or the first one again): the state ends (FUN_1804e0710) and the click is a first click.
+   The state ends too at any other click: every view click (0x8030) sets its byte 1 (FUN_1804e4d20) and the pump's end FUN_1804e2f20
+   resets the state when that byte is still set - a Shift chain click clears it (FUN_1804e0710 in FUN_1804e8860 / FUN_1804e6fc0)
+   (sel_shift_click_begin / _end); and at Esc (FUN_1804e6250 0x8104). Ours: the set_clr_sel_bits(0x200, 0, 0, 5, ..) marks taken as "bit 4
+   set" (its argument meaning is NOT DECODED; bit 1 of the 5 is not traced); a point entity is toggled as a plain click (add_chain on a
+   point: not ported here). Returns the number of entities whose bit changed; -1 = not a chain (the caller toggles E). */
+static struct { int pend, held, e0, on, n, closed, *ents; unsigned char *saved; Chain c; } ssp;   /* DAT_1813fb410: +2 pend, +1 held */
+static void ssp_reset(void) {                    /* FUN_1804e0710 */
+    ssp.pend = 0; ssp.held = 0; free(ssp.ents); free(ssp.saved); ssp.ents = NULL; ssp.saved = NULL; ssp.n = 0;
+    if (ssp.c.ent) cam_chain_free(&ssp.c);
+    memset(&ssp.c, 0, sizeof ssp.c);
+}
+void sel_shift_click_begin(void) { if (ssp.pend) ssp.held = 1; }   /* FUN_1804e4d20: message 0x8030 with the state pending */
+void sel_shift_click_end(void) { if (ssp.held) ssp_reset(); }      /* FUN_1804e2f20 */
+void sel_shift_reset(void) { ssp_reset(); }
+static void ssp_record(int e, const Chain *c, int on, const unsigned char *marks) {   /* FUN_1804e8860 */
+    if (ssp.c.ent && ssp.c.ent != c->ent) cam_chain_free(&ssp.c);
+    Chain keep = *c; free(ssp.ents); free(ssp.saved); memset(&ssp, 0, sizeof ssp);
+    ssp.pend = 1; ssp.e0 = e; ssp.on = on; ssp.c = keep; ssp.closed = keep.closed;
+    ssp.ents = malloc((keep.n ? keep.n : 1) * sizeof(int)); ssp.saved = malloc(keep.n ? keep.n : 1);
+    for (int i = 0; i < keep.n; i++) { ssp.ents[i] = keep.ent[i]; ssp.saved[i] = marks && keep.ent[i] >= 0 && keep.ent[i] < F.nents ? marks[keep.ent[i]] : 0; }
+    ssp.n = keep.n;
+}
+static int ssp_has(int e) { for (int i = 0; i < ssp.n; i++) if (ssp.ents[i] == e) return 1; return 0; }   /* FUN_1804e2b70 */
+/* the chaining globals FUN_1804e7440 / FUN_1804e8920 push (CPushBool / CPushSM) */
+typedef struct { int pf, ig, all, cf, lf; CamSelMask m; } SspPush;
+static void ssp_push(SspPush *p) {
+    int metric = mcam_is_metric(&F); char v[64];
+    p->pf = cam_chain_plane_filter; p->ig = cam_chain_ignore_depths; p->all = cam_chain_all; p->cf = cam_chain_color_filter; p->lf = cam_chain_level_filter;
+    p->m = cam_chain_sel_mask;
+    mcam_config_value(metric, 6015, v, sizeof v); cam_chain_plane_filter = v[0] == 'y' || v[0] == 'Y';   /* ces_plane_filter */
+    mcam_config_value(metric, 6016, v, sizeof v); cam_chain_ignore_depths = v[0] == 'y' || v[0] == 'Y';  /* ces_ignore_depths */
+    cam_chain_all = 1;                                   /* in_chaining with the selection mask's curve types (not an operation's 2D rule) */
+    cam_selmask_clear(&cam_chain_sel_mask);              /* chain_sel_mask = get_current_sel_mask() of the general selection: cleared here */
+    cam_chain_color_filter = cam_chain_sel_mask.col_on; cam_chain_level_filter = cam_chain_sel_mask.lev_on;   /* DAT_1813c4cb1 / cb2 */
+    cam_chain_sel_mask.types = cam_chain_sel_mask.on ? cam_chain_sel_mask.types & 0x8f : 0x8f;
+}
+static void ssp_pop(const SspPush *p) {
+    cam_chain_plane_filter = p->pf; cam_chain_ignore_depths = p->ig; cam_chain_all = p->all; cam_chain_color_filter = p->cf; cam_chain_level_filter = p->lf;
+    cam_chain_sel_mask = p->m;
+}
+int sel_shift_chain(int e, double wx, double wy) {
+    if (e < 0 || e >= F.nents) return -1;
+    const Ent *en = &F.ents[e];
+    if (!(en->type == E_LINE || en->type == E_ARC || en->type == E_SPLINE) || en->gen) return -1;   /* type mask 0x8f (points: see above) */
+    sel_grow();
+    int on = !ent_sel[e], n = 0, metric = mcam_is_metric(&F);   /* FUN_1804e8d30: bit 4 clear -> set the chain, set -> clear it */
+    SspPush P; ssp_push(&P);
+    unsigned char *marks = NULL;                         /* set_clr_sel_bits(0x200, 0, 0, 5, ..): bit 0x200 on the selected entities */
+    int partial = 0;
+    if (ssp.pend) {
+        if (ssp_has(e) && e != ssp.e0) partial = 1;    /* the pending chain becomes the list, FUN_1801e8e80(first eptr, first t) */
+        else ssp_reset();
+        marks = malloc(F.nents ? F.nents : 1); for (int i = 0; i < F.nents; i++) marks[i] = i < ent_sel_n && ent_sel[i];
+    }
+    Chain c; memset(&c, 0, sizeof c); int have = 0, plane_bad = 0; double dep;
+    if (cam_chain_plane_filter && !cam_ent_cplane(&F, en, cam_chain_plane_tol, &dep)) {   /* FUN_1801ddfb0: post_warning 0x1075 (param_7 = 1) */
+        cui_message("apprenticeCAM", "The selected entity is not parallel to the Cplane (plane mask is enabled)"); plane_bad = 1;
+    } else if (!partial) {                               /* add_chain (Chain mode) + FUN_1801e8960, as a click in the Chaining dialog */
+        if (cam_chain(&F, e, cam_chain_tol(metric), &c) && c.n > 0) {
+            have = 1;
+            cam_chain_orient(&F, &c, e, wx, wy);
+            if (!cfg_chain_cursor) cam_chain_set_dir(&F, &c, cfg_chain_dir == 1);
+            if (cam_chain_start_pt) cam_chain_start_at_point(&F, &c, cam_chain_tol(metric));
+        } else cam_chain_free(&c);
+    }
+    int apply = 1;
+    if (!ssp.pend) {                                     /* s[2] clear (also after the reset above) */
+        if (have) ssp_record(e, &c, on, NULL);           /* the marks were not set on this path: 0 */
+        else ssp_reset();
+    } else if (plane_bad) {                              /* the pending chain stays the list, not cut: recorded again for this pick */
+        Chain pc = ssp.c; ssp_record(e, &pc, on, marks); c = ssp.c; have = 1;
+    } else {                                             /* FUN_1801e1860 cut the pending chain, then FUN_1804e6fc0 */
+        int ia = -1, ib = -1;
+        for (int i = 0; i < ssp.n; i++) { if (ssp.ents[i] == ssp.e0) ia = i; if (ssp.ents[i] == e) ib = i; }
+        int lo = ssp.closed ? 0 : (ia < ib ? ia : ib), hi = ssp.closed ? ib : (ia < ib ? ib : ia);
+        for (int i = lo; i <= hi && i >= 0; i++) ssp.saved[i] = (unsigned char)ssp.on;
+        for (int i = ssp.n - 1; i >= 0; i--) { int k = ssp.ents[i]; if (k < 0 || k >= F.nents || !F.ents[k].type) continue;
+            if (ent_sel[k] != ssp.saved[i]) { ent_sel[k] = ssp.saved[i]; nselected += ssp.saved[i] ? 1 : -1; n++; } }
+        ssp_reset(); apply = 0;
+    }
+    if (apply && have) {                                 /* FUN_1804e80e0 = set_clr_sel_bits_chains_sm(chain, on ? 4 : 0, on ? 0 : 4, ..) */
+        const Chain *s = ssp.pend ? &ssp.c : &c;
+        for (int i = 0; i < s->n; i++) { int k = s->ent[i]; if (k < 0 || k >= F.nents || !F.ents[k].type) continue;
+            if (ent_sel[k] != on) { ent_sel[k] = (unsigned char)on; nselected += on ? 1 : -1; n++; } }
+    }
+    if (have && !(ssp.pend && ssp.c.ent == c.ent)) cam_chain_free(&c);   /* FUN_1804e7400: freed unless it is the pending chain */
+    free(marks);
+    ssp_pop(&P);
+    overlay_dirty = 1;
+    if (!have && !partial && !plane_bad) return -1;
+    return n;
+}
+/* Shift + click on empty space (FUN_1804e4550: map_cursor_to_3d -> FUN_1804e8920, decomp/chain_masks/emptyshift.c): the same pushes as
+   FUN_1804e7440, then set_clr_sel_bits(0x400, 0, 0, 5, ..) marks the selected entities, init_chaining and chain_area(point, hash, &chains,
+   0, ..) - the Area chaining at the point (cam2d.c cam_chain_area); when it found chains: over their entities that match the current mask
+   (the general one: all), 1 = all marked, 2 = none, 3 = mixed; FUN_1804e80e0(chains, state != 1): every chain entity selected unless all
+   were, then all unselected. No chains: nothing. Returns the number of entities whose bit changed, -1 when Area found no chain. */
+int sel_shift_area(double wx, double wy) {
+    if (!loaded) return -1;
+    sel_grow();
+    SspPush P; ssp_push(&P);
+    cam_chain_plane_z = grid_z();
+    cam_chain_spl_tol = view_h > 0 && vht > 0 ? 2.0 / (view_h / vht) : 0;   /* chain_area's break tol 2 / get_x_scr_scl (cui_chain.c Area) */
+    Chain tmp[256];
+    int nc = cam_chain_area(&F, wx, wy, cam_chain_tol(mcam_is_metric(&F)), cfg_chain_dir == 1, cfg_chain_open, cfg_chain_infinite, tmp, 256);
+    cam_chain_spl_tol = 0;
+    int st = 0, n = 0;
+    for (int i = 0; i < nc; i++) for (int k = 0; k < tmp[i].n && st != 3; k++) { int q = tmp[i].ent[k]; if (q < 0 || q >= F.nents) continue;
+        int s = 2 - (ent_sel[q] != 0); if (!st) st = s; else if (s != st) st = 3; }
+    int on = st != 1;
+    for (int i = 0; i < nc; i++) { for (int k = 0; k < tmp[i].n; k++) { int q = tmp[i].ent[k]; if (q < 0 || q >= F.nents || !F.ents[q].type) continue;
+        if (ent_sel[q] != on) { ent_sel[q] = (unsigned char)on; nselected += on ? 1 : -1; n++; } }
+        cam_chain_free(&tmp[i]); }
+    ssp_pop(&P); overlay_dirty = 1;
+    return nc > 0 ? n : -1;
+}
 /* SelectAllMask (Ctrl+A, mastercam.kmp): every visible entity (mcamui.c run_mc_function) */
 /* General selection's window (formats/solid_delete.md 5): Ctrl held (FUN_1804e4550) -> no pick, FUN_1804e7890 starts the window; the release FUN_1804e6750(p1, p2)
    clears the temporary bit 0x400, mark_window_sm(p1, p2, 0x400, .., mask, .., GetWindowSelectMode()) marks the entities by the window mode (Inside / In + Intrs /
    Intersect / Out + Intrs / Outside, win_sel_mode - the chaining window's) and SetSelectedEntitiesBIT(0x400) turns the marks into selected entities. Here: the
    entities window_select accepts are added to the selection. NOT PORTED: part solids in the window (mark_window_sm's solid test), the Ctrl + Shift / Alt (polygon) variants. */
-int sel_window_idle(void) {
-    return loaded && !cam_mode && !geo_cmd && !show_params && !drv_pick && !st_pick && !ex_mode && !fl_mode && !analyze_pick;
+int xf_window_ok(void);
+int sel_window_idle(void) {   /* + a Transform's select_ents prompt (cui_xform.c xf_window_ok: select_ents runs this pump) */
+    return loaded && !cam_mode && (!geo_cmd || xf_window_ok()) && !show_params && !drv_pick && !st_pick && !ex_mode && !fl_mode && !analyze_pick;
 }
 void sel_window_done(float x0, float y0, float x1, float y1) {
     if (!loaded || fabsf(x1 - x0) <= 3 || fabsf(y1 - y0) <= 3) return;
     if (cui_hooks.view_port) cui_hooks.view_port();
     char *w = window_select(x0, y0, x1, y1, win_sel_mode); if (!w) return;
+    for (int e = 0; e < F.nents; e++) if (F.ents[e].type == E_DIM) {   /* dimensions (DM-3b): mark_window_sm's D_ID tests (cui_dim.c dim_win_rect) */
+        int in, any; if (!dim_win_rect(e, x0, y0, x1, y1, &in, &any)) continue;
+        int m = win_sel_mode; w[e] = (char)(m == 1 ? in : m == 2 ? any : m == 3 ? any && !in : m == 4 ? !in : !any);
+    }
     sel_grow();
     for (int i = 0; i < F.nents && i < ent_sel_n; i++) if (w[i] && F.ents[i].type && !ent_sel[i]) { ent_sel[i] = 1; nselected++; }
     free(w); overlay_dirty = 1;
 }
 void sel_all(void) { sel_grow(); nselected = 0; for (int i = 0; i < F.nents; i++) { ent_sel[i] = F.ents[i].type != 0 && (F.ents[i].type != E_SPLINE || !spl_skip(&F.ents[i])) && (F.ents[i].type != E_SURF || surf_pickable(&F.ents[i]))
-        && (F.ents[i].type != E_MESH || mesh_pickable(&F.ents[i])) && !(F.ents[i].type == E_NOTE && F.ents[i].blanked); nselected += ent_sel[i]; }
+        && (F.ents[i].type != E_MESH || mesh_pickable(&F.ents[i])) && !(ENT_DRAFTING(F.ents[i].type) && F.ents[i].blanked) && (F.ents[i].type != E_DIM || dim_vis(i)); nselected += ent_sel[i]; }   /* a dimension
+                                                                  on a hidden level: not in the display list (DM-2) */
     /* solids: SelectAllMask (mccore @1804ebd10) = FUN_1804e8520 -> set_clr_sel_bits_sm(4, 0, .. mask) over every entity ent_matches_mask accepts;
        the mask's type bits are 0x1f1fff (get_current_sel_mask @180657590), which includes the SOLID type 0x10000: every visible part solid is selected
        whole (formats/solid_delete.md 4) */
     for (int si = 0; si < F.nsolids; si++) { int want = (F.solids[si].xt || F.solids[si].brep) && mcam_level_visible(&F, F.solids[si].level); if (want != sld_sel_is(si)) sld_sel_toggle(si); }
+    for (int b = 0; b < nsbodies; b++) if (!BODY_GONE(&sbodies[b]) && !sld_bsel_is(b)) sld_bsel_toggle(b);   /* the solids made here (SOLID_ID too; their level is not
+                                                                      tested: this program draws them on every level - ours, formats/solid_delete.md 9) */
     overlay_dirty = 1; }   /* a blanked note (sel bit 0x100) is not
                                                                   drawn, so not visible / selectable - as a blanked surface (surf_pickable) */
 /* the test scripts' sel:3,4,5 (sel:none clears) */
@@ -412,21 +562,44 @@ int sld_part_ops(int si, int *out, int cap) {
     return n;
 }
 int sld_part_users(int si) { int tmp[256]; return sld_part_ops(si, tmp, 256); }
-static int sld_delete_selected(int *idx) {            /* the selected part solids (idx[64]) are deleted with the operations that reference them; returns how many solids went */
+/* the selected part solids deleted (idx[64]); their operations are NOT deleted: Mastercam's sld_delete first loop walks the other SOLIDS' histories
+   (DAT_1803e8130 is the solids array - its third step erases the solid from it) for the Boolean op naming a deleted TOOL solid (SS-2); the
+   toolpaths go through the generic path - the solid is ent_is_assoc, delete_ent sets perform_tp_cleanup and validate_toolpath marks the ops dirty
+   (SS-3, formats/solid_delete.md 12; until 2026-11-29 they were deleted here, a misreading of that loop). SKIP: "Delete only non-associative
+   entities" (FUN_180293220 skips ent_is_assoc entities). Returns how many solids went */
+static int sld_delete_selected(int *idx, int skip) {
     int n = 0;
-    for (int si = 0; si < F.nsolids && n < 64; si++) if (sld_sel_is(si) && (F.solids[si].xt || F.solids[si].brep)) idx[n++] = si;
-    if (!n) return 0;
-    int ops[256], nops = 0;
-    for (int i = 0; i < n; i++) { int tmp[256], m = sld_part_ops(idx[i], tmp, 256);
-        for (int k = 0; k < m; k++) { int dup = 0; for (int z = 0; z < nops; z++) if (ops[z] == tmp[k]) dup = 1; if (!dup && nops < 256) ops[nops++] = tmp[k]; } }
-    for (int a = 0; a < nops; a++) for (int b = a + 1; b < nops; b++) if (ops[b] < ops[a]) { int t = ops[a]; ops[a] = ops[b]; ops[b] = t; }
+    for (int si = 0; si < F.nsolids && n < 64; si++) if (sld_sel_is(si) && (F.solids[si].xt || F.solids[si].brep)) {
+        if (dirty_solid_users(0, si, 0) > 0) { if (skip) continue; dirty_solid_users(0, si, 1); }
+        idx[n++] = si;
+    }
     for (int i = 0; i < n; i++) sld_part_delete(idx[i], 1);
-    ops_delete_list(ops, nops);
     return n;
 }
+/* the selected solids made here deleted (sld_delete @1800b2d50 for a SOLID_ID entity, as for a part solid - formats/solid_delete.md 9): one delete
+   feature per solid (ExFeat.delb, ours: the bodies are replayed from the features, so the deletion is one too - the body keeps its index, is not
+   drawn, picked, listed or written; Undo pops the features). Its toolpaths (chains picked on it) are marked dirty as a part solid's (SS-3);
+   SKIP as sld_delete_selected. Returns the pack, NULL = none */
+static FeatPack *sld_body_delete_selected(int skip) {
+    int n = 0; for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b) && !(skip && dirty_solid_users(1, b, 0) > 0)) n++;
+    if (!n) return NULL;
+    FeatPack *k = calloc(1, sizeof *k); if (!k) return NULL;
+    k->f = calloc((size_t)n, sizeof(ExFeat)); if (!k->f) { free(k); return NULL; }
+    for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b) && !(skip && dirty_solid_users(1, b, 0) > 0)) {
+        dirty_solid_users(1, b, 1);
+        ExFeat *f = &k->f[k->n++]; f->delb = 1; f->p.target = b; f->p.type = EX_CUT;
+        sld_bsel_toggle(b);
+    }
+    for (int i = 0; i < k->n; i++) feat_push(&k->f[i]);
+    solids_rebuild();
+    return k;
+}
 void delete_selected_ents(void) {
-    int sidx[64], nsld = sld_delete_selected(sidx);   /* delete_all_by_mask's mask 0x1f1fff includes the solid type 0x10000 */
+    int sidx[64], nsld = 0;                              /* delete_all_by_mask's mask 0x1f1fff includes the solid type 0x10000 */
     int nassoc = 0;
+    for (int si = 0; si < F.nsolids; si++) if (sld_sel_is(si) && (F.solids[si].xt || F.solids[si].brep)) nassoc += dirty_solid_users(0, si, 0) > 0;   /* a solid is
+                                                                      ent_is_assoc when toolpaths use it (SS-3) */
+    for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b)) nassoc += dirty_solid_users(1, b, 0) > 0;
     for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) if (ent_sel[i] && F.ents[i].type) { char who[8]; nassoc += ent_users(i, who, sizeof who) > 0; }
     int skip_assoc = 0;
     if (nassoc) {
@@ -437,15 +610,22 @@ void delete_selected_ents(void) {
             int c = cui_hooks.ask_choice ? cui_hooks.ask_choice("Deleting a referenced entity!",
                 "Some of the geometry selected is associated to a Toolpath, Solid, or a Plane.  Deleting this geometry will permanently alter those operations.\n\nWould you like to",
                 B, 3) : cui_script_choice;
-            if (c == 2 || c < 0) { for (int i = 0; i < nsld; i++) sld_part_delete(sidx[i], 0); cam_msg[0] = 0; return; }   /* Cancel: nothing goes */
+            if (c == 2 || c < 0) { cam_msg[0] = 0; return; }   /* Cancel: nothing goes */
             skip_assoc = c == 1;
         }
     }
     int n = 0; URec r = { U_ENTS_DEL, NULL, NULL, 0, NULL, NULL, 0 };
+    nsld = sld_delete_selected(sidx, skip_assoc);
+    r.feat = sld_body_delete_selected(skip_assoc);       /* the solids made here (delete_all_by_mask's mask 0x1f1fff: SOLID_ID) - the same undo step */
     if (nsld) { r.sl = malloc(sizeof(int) * (size_t)nsld); memcpy(r.sl, sidx, sizeof(int) * (size_t)nsld); r.nsl = nsld; }   /* one command = one undo step */
+    cui_draft_edit_begin(); note_tx_begin();              /* dimensions / notes de-associated by this Delete (cui_dim.c): in the same undo step (r.dtx / r.ntx) */
     for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) if (ent_sel[i] && F.ents[i].type) {
         char who[8]; int used = ent_users(i, who, sizeof who) > 0;
         if (used && skip_assoc) continue;
+        int nb = r.n;
+        if (!dim_assoc_before_delete(i, &r)) continue;    /* delete_ent -> FUN_1802f03b0: the drafting that references it (Cancel: it stays) */
+        n += r.n - nb;
+        if (!F.ents[i].type) continue;                    /* (taken as another one's dependent) */
         if (used) dirty_ent_users(i);                     /* validate_toolpath: the users get op +0x94 = 1 */
         r.ents = realloc(r.ents, sizeof(int) * (r.n + 1)); r.types = realloc(r.types, sizeof(int) * (r.n + 1));
         r.ents[r.n] = i; r.types[r.n] = F.ents[i].type; r.n++;
@@ -464,9 +644,10 @@ void delete_selected_ents(void) {
         r.ents = realloc(r.ents, sizeof(int) * (r.n + 1)); r.types = realloc(r.types, sizeof(int) * (r.n + 1));
         r.ents[r.n] = b; r.types[r.n] = E_SURF; r.n++; ent_off(b);
     }
+    { int t = cui_draft_edit_end(); r.dtx = t + 1; if (t >= 0) n++; t = note_tx_end(); r.ntx = t + 1; if (t >= 0) n++; }
     nselected = 0; for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) nselected += ent_sel[i] && F.ents[i].type;
-    if (n || nsld) { undo_push(r); doc_dirty = 1; scene_reupload(); overlay_dirty = 1; cam_msg[0] = 0; if (cui_hooks.ops_changed) cui_hooks.ops_changed(); }
-    else { free(r.ents); free(r.types); free(r.sl); if (!nsld) cam_msg[0] = 0; }
+    if (n || nsld || r.feat) { undo_push(r); doc_dirty = 1; scene_reupload(); dims_refresh(0); overlay_dirty = 1; cam_msg[0] = 0; if (cui_hooks.ops_changed) cui_hooks.ops_changed(); }
+    else { free(r.ents); free(r.types); free(r.sl); if (!nsld) cam_msg[0] = 0; }   /* (r.feat is NULL here) */
 }
 
 /* window selection of entities for Window chaining, in screen space (the window is drawn on the screen); modes
@@ -692,17 +873,22 @@ static int sld_in_mask(void) {
    auto-highlighted entity - GetAutoHighlightEntity - else find_an_entity with the same mask; then FUN_1804e8d50 flips its selection
    bit 4, decomp/sldhl/mccore_click.c): with solids in the mask a SOLID_ID entity is picked as the hover picks it (pick_entity,
    pick_sld_on) - the whole solid, whatever face config 4037 highlights */
+int gs_sld_kind;                                   /* the kind of the solid pick_entity_gs returned last (0 part, 1 made here) */
 int pick_entity_gs(float mx, float my, int *solid) {
     pick_sld_on = sld_in_mask(); int e = pick_entity(mx, my); pick_sld_on = 0;
     *solid = e < 0 ? pick_sld_si : -1;
+    gs_sld_kind = e < 0 ? pick_sld_kind : 0;
     return e;
 }
+/* FUN_1804e8d50 on the solid pick_entity_gs returned: its selection bit 4 flips - a part solid or a solid made here (gs_sld_kind) */
+void sld_sel_toggle_gs(int s) { if (gs_sld_kind == 1) sld_bsel_toggle(s); else sld_sel_toggle(s); }
 int hover_sld = -1, hover_sld_face = -1, hover_sld_kind, hover_sld_tag;
 int cfg_sld_by_faces = 1;
-static int sld_tag_hover(int pm, float mx, float my, int *si, int *f) {   /* sld_identify_from_cursor's tag: 1 = a part solid's face / body */
-    int s, fc; double hp[3];
-    if (!pm || sld_pick_part_face_front(mx, my, -1, &s, &fc, hp) != 1) return 0;
-    *si = s; *f = pm & 4 ? fc : -1;                    /* LAB_1800bd1c3: a face hit without mask bit 4 becomes its body */
+static int sld_tag_hover(int pm, float mx, float my, int *si, int *f, int *kind) {   /* sld_identify_from_cursor's tag: 1 = a solid's face / body -
+                                                                      a part solid's (kind 0) or, SS-4, one made here (kind 1) */
+    int s, fc, k; double hp[3];
+    if (!pm || sld_pick_gs_face_front(mx, my, -1, -1, &k, &s, &fc, hp) != 1) return 0;
+    *si = s; *f = pm & 4 ? fc : -1; *kind = k;         /* LAB_1800bd1c3: a face hit without mask bit 4 becomes its body */
     return 1;
 }
 int cui_hover_update(float mx, float my, int active) {
@@ -716,18 +902,19 @@ int cui_hover_update(float mx, float my, int active) {
     if (sb >= 0) { hs = sb; hk = 1; ht = 1; }          /* Select Target Body: the body tag (FUN_180099aa0 type 1) */
     else if (active && !sld_mode) {                    /* no wireframe pick in the solid chaining */
         int pm = solid_mode == 1 ? ms_sld_pick_mask() : 0, done = 0;
-        if (pm && scene_render_cfg() == 3 && sld_tag_hover(pm, mx, my, &hs, &hf)) { done = 1; ht = 1; }   /* (b) */
+        if (pm && scene_render_cfg() == 3 && sld_tag_hover(pm, mx, my, &hs, &hf, &hk)) { done = 1; ht = 1; }   /* (b) */
         if (!done) {
             pick_sld_on = sld_in_mask(); pick_sld_hover = 1;   /* SH-1 */
             he = pick_entity(mx, my); pick_sld_on = 0; pick_sld_hover = 0;   /* (c) */
             if (he < 0 && pick_sld_si >= 0) {
-                hs = pick_sld_si; hf = -1;
-                if (cfg_sld_by_faces) {                /* the body's front face (sld_get_highlight_face_on_body_from_cursor) */
-                    int s2, f2; double hp[3];
-                    if (sld_pick_part_face_front(mx, my, pick_sld_si, &s2, &f2, hp) == 1) hf = f2; else hs = -1;
+                hs = pick_sld_si; hf = -1; hk = pick_sld_kind;
+                if (cfg_sld_by_faces) {                /* the body's front face (sld_get_highlight_face_on_body_from_cursor) - a part solid's or, since
+                                                          SS-1, a solid made here (its faces drawn per face, scene_set_user_body_faces) */
+                    int s2, f2, k2; double hp[3];
+                    if (sld_pick_gs_face_front(mx, my, hk, pick_sld_si, &k2, &s2, &f2, hp) == 1) hf = f2; else hs = -1;
                 }
             }
-            else if (he < 0 && sld_tag_hover(pm, mx, my, &hs, &hf)) ht = 1;
+            else if (he < 0 && sld_tag_hover(pm, mx, my, &hs, &hf, &hk)) ht = 1;
         }
     }
     if (hs != hover_sld || hf != hover_sld_face || hk != hover_sld_kind || ht != hover_sld_tag) {
@@ -879,16 +1066,20 @@ int rmb_find(int idx) { for (int i = 0; i < nrmb_drop; i++) if (rmb_drop[i].idx 
 
 void hide_toggle(void) {                         /* Alt+E: show only the selected entities / show all again */
     if (any_hidden) {
-        for (int i = 0; i < F.nents && i < nent_hidden; i++) if (ent_hidden[i] && F.ents[i].type) ent_on(i, F.ents[i].type);
-        any_hidden = 0; scene_reupload(); overlay_dirty = 1; cam_msg[0] = 0; return;
+        for (int i = 0; i < F.nents && i < nent_hidden; i++) if (ent_hidden[i] && F.ents[i].type && F.ents[i].type != E_DIM) ent_on(i, F.ents[i].type);
+        any_hidden = 0; scene_reupload(); overlay_dirty = 1; cam_msg[0] = 0;
+        if (F.ndims || F.ndnew) dims_refresh(1);          /* the dimensions shown again (FUN_1801356d0: a node on a hidden level stays off - dim_vis) */
+        return;
     }
     if (!nselected) { snprintf(cam_msg, sizeof cam_msg, "Select entities to keep on screen"); return; }
     ent_hidden = realloc(ent_hidden, F.nents ? F.nents : 1); nent_hidden = F.nents;
     for (int i = 0; i < F.nents; i++) {
-        ent_hidden[i] = F.ents[i].type && !(ent_sel && i < ent_sel_n && ent_sel[i]);
-        if (ent_hidden[i]) { int t = F.ents[i].type; ent_off(i); F.ents[i].type = t; }   /* off screen, not deleted */
+        ent_hidden[i] = F.ents[i].type && !(ent_sel && i < ent_sel_n && ent_sel[i]);   /* FUN_180132b20: every display-list node not selected */
+        if (ent_hidden[i] && F.ents[i].type != E_DIM) { int t = F.ents[i].type; ent_off(i); F.ents[i].type = t; }   /* off screen, not deleted;
+                                                                      a dimension: not drawn / picked while hidden (cui_dim.c dim_vis) */
     }
     any_hidden = 1; scene_reupload(); overlay_dirty = 1; cam_msg[0] = 0;
+    if (F.ndims || F.ndnew) dims_refresh(1);
 }
 
 /* ------------------------------------------------------------------------------------------------ config items */

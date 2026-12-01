@@ -142,7 +142,7 @@ static void w2v(const G *g, const double w[3], double v[3]) {
 }
 static int set_view(G *g, int view) {
     g->view = view ? view : 1;
-    g->vok = mcam_std_view(g->view, g->vm);
+    g->vok = mcam_view_any(g->view, g->vm);
     return g->vok;
 }
 /* emit a polyline given in VIEW coordinates (x, y) at the depth */
@@ -403,7 +403,7 @@ static int pt_value(const uint8_t *E, char *out, size_t on, int force_trail) {
     double vm[9], w[3], v[3];
     memcpy(w, E + 0x70, 24);
     if (E[0x102]) memcpy(v, w, 24);
-    else { if (!mcam_std_view(I16(E, 0x328) ? I16(E, 0x328) : 1, vm)) return 0;
+    else { if (!mcam_view_any(I16(E, 0x328) ? I16(E, 0x328) : 1, vm)) return 0;
         for (int i = 0; i < 3; i++) v[i] = vm[3 * i] * w[0] + vm[3 * i + 1] * w[1] + vm[3 * i + 2] * w[2]; }
     int fmt = I16(E, 0x7c0), digits = E[0x7cd], lead = digits ? E[0x7cc] : 1, trail = digits && !force_trail ? E[0x7cf] : 1;
     int label = (int8_t)E[0x101], last = (E[0x100] != 0) + 1;
@@ -453,9 +453,16 @@ static void replace_v(const char *t, const char *v, char *out, size_t on) {
 
 /* ------------------------------------------------------------------------------------------------ entities */
 static void cstrn(char *dst, size_t dn, const uint8_t *src, size_t n) { size_t k = 0; while (k < n && k + 1 < dn && src[k]) { dst[k] = (char)src[k]; k++; } dst[k] = 0; }
+/* the dimension text as drawn (DfCheckForTokens: %v replaced when E[0x7a0]); 0 = a %v value in a format NOT PORTED (ours: for the
+   window selection's text box, mastercam.dll FUN_1802098e0) */
+int draft_dim_text(const uint8_t *E, char *out, size_t on) {
+    char t[0x60]; cstrn(t, sizeof t, E + 0x650, 0x58);
+    if (E[0x7a0] && strstr(t, "%v")) { char v[300]; if (!dim_value(E, v, sizeof v)) return 0; replace_v(t, v, out, on); return 1; }
+    snprintf(out, on, "%s", t); return 1;
+}
 static void draw_dim(G *g, const uint8_t *E, uint32_t n) {         /* draw_dimension (draw.md 1.2) */
     if (n < 0x810 || E[0x7ca] == 0x63) return;
-    if (!set_view(g, I16(E, 0x328))) { g->st->skipped++; nd(g, "a dimension in a view other than the reserved 1..8 (view table NOT PORTED)"); return; }
+    if (!set_view(g, I16(E, 0x328))) { g->st->skipped++; nd(g, "a dimension in a view the part does not have"); return; }
     g->depth = D(E, 0x320); g->color = E[6];
     int force = E[0x4a8] && E[0x308] == 3 && E[0x125] == 0;        /* ordinate: leader 1 without its arrow */
     wl_chain(g, E + 0x378, n - 0x378, 0);
@@ -480,7 +487,7 @@ static void draw_note(G *g, const uint8_t *E, uint32_t n) {        /* draw_note 
     if (n < 0x1c8 || E[0x1a0] == 0x63) return;
     int kind = E[0x68];
     if (kind >= 2 && I32(E, 0xf8) == 0) return;
-    if (!set_view(g, I16(E, 0x88))) { g->st->skipped++; nd(g, "a note in a view other than the reserved 1..8 (view table NOT PORTED)"); return; }
+    if (!set_view(g, I16(E, 0x88))) { g->st->skipped++; nd(g, "a note in a view the part does not have"); return; }
     g->depth = D(E, 0x80); g->color = E[6];
     if (kind > 1) {
         const MT *m = mt_find(g->d, I32(E, 0xf8));

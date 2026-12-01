@@ -116,7 +116,7 @@ static Clip *clip; int nclip;
 static void clip_free(void) { for (int i = 0; i < nclip; i++) { free(clip[i].srec); free(clip[i].brec); } nclip = 0; }
 int copy_selected(void) {
     clip_free();
-    for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) if (ent_sel[i] && F.ents[i].type && F.ents[i].type != E_NOTE && F.ents[i].type != E_MESH) {   /* notes: copy / paste
+    for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) if (ent_sel[i] && F.ents[i].type && !ENT_DRAFTING(F.ents[i].type) && F.ents[i].type != E_MESH) {   /* notes: copy / paste
                                                              of drafting NOT PORTED; meshes: NOT PORTED */
         const Ent *e = &F.ents[i]; Clip *nc = realloc(clip, sizeof(Clip) * (nclip + 1));
         if (!nc) { cui_message("apprenticeCAM", "Not enough memory for the clipboard."); clip_free(); return 0; }   /* ours */

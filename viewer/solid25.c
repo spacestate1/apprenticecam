@@ -314,7 +314,7 @@ static int reg_inside(const CPaths *r, double x, double y) {
     return w != 0;
 }
 int body_hit(const Body *b, const double o[3], const double d[3], double *tout) {
-    if (b->tool) return 0;
+    if (BODY_GONE(b)) return 0;
     if (b->occ) return ocs_hit(b->occ, o, d, tout);
     double best = 1e300;
     for (int i = 0; i < b->n; i++) {
@@ -460,8 +460,15 @@ static void walls(TB *b, const CPaths *reg, double z0, double z1) {
 
 /* ours: the display tessellation of an OpenCASCADE body (0.02 mm / 0.001 in, as the imported solids' occt_brep_mesh, scene.c) */
 static double occ_defl(const Body *bd) { return bd->xt_scale > 100 ? 0.02 : 0.001; }
+/* the same, with each face's triangle count in the body's topology order (body_brep_topo: XT FACE order) for an OpenCASCADE body; *fntri NULL
+   for the slab bodies (no faces) */
+int body_mesh_faces(const Body *bd, float **out, int **fntri, int *nface) {
+    *fntri = NULL; *nface = 0;
+    if (!BODY_GONE(bd) && bd->occ) return ocs_mesh_faces(bd->occ, occ_defl(bd), out, fntri, nface);
+    return body_mesh(bd, out);
+}
 int body_mesh(const Body *bd, float **out) {
-    if (bd->tool) { *out = malloc(1); return 0; }
+    if (BODY_GONE(bd)) { *out = malloc(1); return 0; }
     if (bd->occ) return ocs_mesh(bd->occ, occ_defl(bd), out);
     TB b = { 0 };
     CPaths none = cp_empty();
@@ -496,7 +503,7 @@ static int medge_cmp(const void *x, const void *y) {
 }
 static int vless(const float *u, const float *v) { for (int k = 0; k < 3; k++) if (u[k] != v[k]) return u[k] < v[k]; return 0; }
 int body_edges(const Body *bd, float **out) {
-    if (bd->tool) { *out = NULL; return 0; }
+    if (BODY_GONE(bd)) { *out = NULL; return 0; }
     if (bd->occ) return ocs_edges(bd->occ, occ_defl(bd), out);   /* the B-rep edges (sld_draw_solid_wire) */
     float *t; int nt = body_mesh(bd, &t);
     *out = NULL;
@@ -619,7 +626,7 @@ static int occ_brep_edges(const Body *bd, BEdge **out) {
     xt_bedges_free(x, n);
     return n > 0 ? n : 0;
 }
-int body_brep_edges(const Body *bd, BEdge **out) { if (bd->occ) return occ_brep_edges(bd, out); return brep_edges_core(bd, out, NULL); }
+int body_brep_edges(const Body *bd, BEdge **out) { if (bd->deleted) { *out = NULL; return 0; } if (bd->occ) return occ_brep_edges(bd, out); return brep_edges_core(bd, out, NULL); }
 static int brep_edges_core(const Body *bd, BEdge **out, BrepCx *cx) {
     RSeg *s = NULL; int ns = 0, cap = 0;
     CPaths none = cp_empty();
@@ -920,6 +927,7 @@ static int side_splits(const ZPts *zp, double ax, double ay, double bx, double b
 }
 int body_brep_topo(const Body *bd, BTopo *t) {
     memset(t, 0, sizeof *t);
+    if (bd->deleted) return 0;                             /* ours: a deleted solid has no faces to pick */
     if (bd->occ) { XtSchema *sc = bd->xt ? xt_schema_for(bd->xt, bd->xt_n) : NULL; return sc ? xt_brep_topo(sc, bd->xt, bd->xt_n, bd->xt_scale, t) : 0; }
     BrepCx cx; memset(&cx, 0, sizeof cx);
     BEdge *E = NULL; int ne = brep_edges_core(bd, &E, &cx); bedges_free(E, ne);

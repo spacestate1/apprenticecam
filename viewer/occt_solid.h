@@ -53,6 +53,7 @@ double ocs_volume(const OcsBody *b);
 int ocs_bbox(const OcsBody *b, double lo[3], double hi[3]);      /* the tight box (BRepBndLib::AddOptimal); 0 = empty */
 /* triangles (3 vertices x (x y z nx ny nz) per triangle, outward), deflection in part units; returns the count, *out malloc'd */
 int ocs_mesh(const OcsBody *b, double defl, float **out);
+int ocs_mesh_faces(const OcsBody *b, double defl, float **out, int **fntri, int *nface);   /* + each face's triangle count (TopExp = XT FACE order) */
 /* the B-rep edges as line segments (x y z x y z each) for display; returns the count */
 int ocs_edges(const OcsBody *b, double defl, float **out);
 int ocs_hit(const OcsBody *b, const double o[3], const double d[3], double *t);   /* the nearest face hit t >= 0 along o + t d */
@@ -90,6 +91,7 @@ int ocs_op_tag(const OcsBody *b, int op);
 void ocs_op_set_tag(OcsBody *b, int op, int tag);
 /* the record on a face / edge of the body (index in TopExp::MapShapes order of faces / edges), -1 none */
 int ocs_face_rec(const OcsBody *b, int face);
+int ocs_face_props(const OcsBody *b, int face, double p[5]);   /* SS-5: surface type, area, centroid (matching two bodies' faces) */
 int ocs_edge_rec(const OcsBody *b, int edge);
 
 /* ---- Constant Fillet (formats/solid_fillet.md; sld_fillet 0x1800e2540 -> ps_fillet 0x180046d30). Sub-shape indices are 0-based in
@@ -140,6 +142,7 @@ int ocs_shell(const OcsBody *b, const int *faces, int nf, const OcsShellP *p, Oc
 /* ---- Thicken (formats/solid_thicken.md; sld_thicken -> ps_thicken_sheet_op -> PK_BODY_thicken_3): b a sheet; dir 0 Direction 1 (t1, against the face normal),
    1 Direction 2 (t2, along it), 2 Both. The result carries one more op with the 0x2f / 0x31 / 0x1a / 0x19 names (Both: unnamed). err = sld 567 / 875 text */
 int ocs_thicken(const OcsBody *b, int dir, double t1, double t2, OcsBody **out, char *err, size_t errn);
+OcsBody *ocs_brick_from_xt(const uint8_t *xb, size_t n, double scale, const int *enodes, int ne, const int *fnodes, int nf, char *err, size_t errn);   /* a SldBodyOp's body named in list order (7.10) */
 OcsBody *ocs_brick_from_brep(const uint8_t *s, size_t n);   /* a shape named as an imported brick (op 0: edges kind 0, faces 0x34) */
 /* ---- Trim by Plane (formats/solid_trim_plane.md): the part of b on the normal side of the plane (flip: the other side) is kept; split: the other side is returned as a second body.
    out[0] = the kept part (the body's history + an unnamed op), out[1] = the rest (split only). 0 on failure with err. */
@@ -161,14 +164,29 @@ OcsBody *ocs_moved(const OcsBody *b, const double m[12]);
 void ocs_op_unname(OcsBody *b, int op, const char *why);
 /* ---- Boolean (formats/solid_boolean.md): type 11 Remove, 12 Common, 13 Add; the tools in turn. 0 on failure with *eid = the mcgeomsldres message (658, 668 / 671 / 672, 539 / 553 / 554). */
 int ocs_boolean(const OcsBody *target, OcsBody *const *tools, int nt, int type, OcsBody **out, int *eid, char *err, size_t errn);
+/* SLD-N3 (formats/surface_selection.md 7.15): a stored Boolean op replayed with Mastercam's names (sld_names.cpp): all tools in one boolean, the tool
+   entities named 0x3d / 0x3e / 0x43 / 0x44 (ref1 = the tool record, ref2 = VAL the tool solid's eptr TEPTR[i]). The tools' records are copied into
+   the result with op = OCS_FOREIGN_OP - (the record's op index in tool i's body) - OCS_FOREIGN_TOOL * i. 0 on failure. */
+enum { OCS_FOREIGN_OP = -1000000, OCS_FOREIGN_TOOL = 10000 };
+int ocs_boolean_replay(const OcsBody *target, OcsBody *const *tools, const int64_t *teptr, int nt, int type, OcsBody **out, char *err, size_t errn);
 int ocs_edge_smooth(const OcsBody *b, int edge);
 int ocs_face_edges(const OcsBody *b, int face, int **out);        /* PK_FACE_ask_edges (no seams / degenerated edges); malloc'd */
 int ocs_edge_faces(const OcsBody *b, int edge, int f[2]);         /* ps_get_edge_faces: the count (0..2) */
 /* Shift + click (sld_add_tangent_edge_sel -> ps_edge_find_tangents / sld_add_tangent_face_sel): the edges joined to `edge` at their vertices
-   with tangent continuity / the faces joined to `face` over smooth edges, incl. the start; malloc'd. The tangency test is ours (angle 1e-6
-   rad between the edge tangents at the shared vertex; ps_edge_find_tangents is NOT DECODED) */
+   with tangent continuity / the faces joined to `face` over smooth edges, incl. the start; malloc'd. ps_edge_find_tangents @1800432e0
+   (decoded 2026-11-30, ~/mastercam-re/work/sld_actsel/edgetan.c) is one Parasolid call: PK_EDGE_find_g1_edges(edge, 1e-6 / (1000 metric |
+   39.37007874015748 inch), options NULL) - a tolerance of 1e-6 part units in Parasolid's metres - whose edges are appended without
+   duplicates. The walk itself (the G1 test, branching vertices, closed loops, whether the start edge is returned) is inside pskernel.dll
+   (third-party, NOT DECODED, as the faceter): ours - edges sharing a vertex whose tangents there are parallel within 1e-6 rad, every
+   such edge followed (branches and closed loops included), the start edge included */
 int ocs_tangent_edges(const OcsBody *b, int edge, int **out);
 int ocs_tangent_faces(const OcsBody *b, int face, int **out);
+/* the same with the smoothness tolerance given (PK_EDGE_is_smooth's angle, rad; ocs_tangent_faces: 1e-10, SOL-F5). sld_add_tangent_face_sel's
+   walk (mcgeomsld FUN_1800a8570 @1800a8570) calls PK_EDGE_is_smooth with 1e-5 (.rdata 0x1802ccba0); BRepLib::ContinuityOfFaces stands in */
+int ocs_edge_smooth_tol(const OcsBody *b, int edge, double tol);
+int ocs_tangent_faces_tol(const OcsBody *b, int face, double tol, int **out);
+/* a part solid's XT: FACE in XT node index order (xt_brep_topo's order), the tangent faces in that order; malloc'd */
+int ocs_xt_tangent_faces(const uint8_t *xb, size_t n, double scale, int face, double tol, int **out);
 int ocs_sub_center(const OcsBody *b, int kind, int idx, double c[3]);
 int ocs_is_solid(const OcsBody *b);                                   /* the body has a solid (0: a sheet; Trim to Sheet's is_solid_a_sheet) */
 int ocs_sub_dir(const OcsBody *b, int kind, int idx, double d[3]);       /* Draft to Edge's direction: a planar face's outward normal (kind 0) / a line edge's direction (1); 0 = neither */   /* ps_get_bbox_center: kind 0 face, 1 edge */

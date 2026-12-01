@@ -322,6 +322,7 @@ void open_params(void) {
     for (int i = 0; i < ncchains; i++) {                /* deep copy (selection keeps its own) */
         pending.chains[i].n = cchains[i].n; pending.chains[i].closed = cchains[i].closed; pending.chains[i].cut0 = cchains[i].cut0; pending.chains[i].cut1 = cchains[i].cut1;
         pending.chains[i].sld = cchains[i].sld ? 1 : 0;   /* a solid chain (its curves are Ent.gen entities) */
+        pending.chains[i].src_solid = cchains[i].src_solid;   /* the solid it was picked on (SS-3) */
         pending.chains[i].ent = malloc(cchains[i].n * sizeof(int)); pending.chains[i].rev = malloc(cchains[i].n * sizeof(int));
         memcpy(pending.chains[i].ent, cchains[i].ent, cchains[i].n * sizeof(int)); memcpy(pending.chains[i].rev, cchains[i].rev, cchains[i].n * sizeof(int));
     }

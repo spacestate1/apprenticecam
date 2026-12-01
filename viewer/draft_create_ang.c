@@ -606,3 +606,17 @@ DcResult dc_calc_ang(uint8_t E[0x810], const DcAngInput *in, const DcSettings *S
     { double th, tw; if (!get_ext(F, (const char *)E + 0x650, E + 0x5d8, &th, &tw)) { R.text_w = tw; R.text_h = th; } }
     return R;
 }
+
+/* DfResetEnt's angular regeneration FUN_180246960 (decomp/dimassoc/reset_dim.c): df_angular_set_ep_angles of the record's four aPoints in its
+   view (0 -> message 0x6a7a, refused), FUN_18023d590 (placement + offsets from the vertex), FUN_180020470 with the placement +0x310 as
+   the cursor (quadrant code +0x2ea, ratio +0x2f0), df_ang_vlines_off */
+int dc_reset_ang(uint8_t *E, const DcFonts *F, const double vm[9]) {
+    DcAngInput in; memset(&in, 0, sizeof in);
+    for (int i = 0; i < 4; i++) memcpy(in.ap[i], E + 0x68 + 0x98 * i, 0x98);
+    double v[3] = { 0, 0, 0 }, a[4]; short c[4];
+    if (!dc_ang_set_ep((const uint8_t (*)[0x98])in.ap, vm, in.lines, v, a, c, &in.vl)) return 0;
+    if (dc_reset_offsets(E, F, vm) != 1) return 0;
+    double cur[3] = { D(E, 0x310), D(E, 0x318), D(E, 0x320) };
+    f0470(E, &in, cur, v);
+    return 1;
+}

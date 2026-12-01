@@ -118,6 +118,34 @@ static int parse_tp(const Solid *s, int k, SldToolP *t, char *err) {
 void sldtoolp_free(SldToolP *t) { free(t->faces); memset(t, 0, sizeof *t); }
 
 /* sld_get_toolp_surf_tags: FUN_18026a5c0 (the op index for a link) then the op's slot-41 query must give kind 0 and that link */
+static void w16_(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void w32_(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static void w64_(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+size_t sldtoolp_write(uint8_t *b, int64_t solid_eptr, int op_id, int ver, const uint8_t flags5[5], int link, int whole, int body_type,
+                      int n, const uint64_t *ids, const double *pts, const int *types) {
+    size_t sz = 97 + 34 * (size_t)(n > 0 ? n : 0);
+    if (!b) return sz;
+    memset(b, 0, sz);
+    /* McOperation base (FUN_180266560): i32 n1 = 0, i32 n2 = 0, i32 n3 = 0, u16 1 + "" (the name's NUL), u8 +9 / +0xa / +0xb / +0xc, u32 +0x10,
+       u64 +0x18 the solid's eptr, u32 +0x34 op id, u32 +0x30 type 0x18, u32 +0x3c version, u8 +0x40, u8 +0x41 = 0x0c */
+    w16_(b + 0x0c, 1);
+    if (flags5) { b[0x0f] = flags5[0]; b[0x10] = flags5[1]; b[0x11] = flags5[2]; b[0x12] = flags5[3]; w32_(b + 0x13, flags5[4]); }
+    w64_(b + 0x17, (uint64_t)solid_eptr); w32_(b + 0x1f, (uint32_t)op_id); w32_(b + 0x23, 0x18); w32_(b + 0x27, (uint32_t)ver); b[0x2c] = 0x0c;
+    /* McSldEntOp (FUN_180276400): u8 +0x90, i32 n + n u64 + n x 0x18, i32 0 edges, u8 +0xc0 0, i32 +0xd0 0, i32 +0xe0 0 */
+    size_t o = 0x2d; b[o++] = (uint8_t)(whole != 0);
+    w32_(b + o, (uint32_t)n); o += 4;
+    for (int i = 0; i < n; i++) { w64_(b + o, ids[i]); o += 8; }
+    for (int i = 0; i < n; i++) for (int k = 0; k < 3; k++) { uint64_t u; memcpy(&u, &pts[3 * i + k], 8); w64_(b + o, u); o += 8; }
+    o += 4 + 1 + 4 + 4;
+    /* SldToolPOp (FUN_1802907e0): u32 +0xf0 kind 0, u32 +0xf4 link, three empty lists, the empty +0x130, u16 +0x148, i32 n + n i16 types, i32 0 */
+    w32_(b + o, 0); w32_(b + o + 4, (uint32_t)link); o += 8;
+    o += 4 + 4 + 4 + 4;
+    w16_(b + o, (uint16_t)body_type); o += 2;
+    w32_(b + o, (uint32_t)n); o += 4;
+    for (int i = 0; i < n; i++) { w16_(b + o, (uint16_t)types[i]); o += 2; }
+    o += 4;
+    return o == sz ? sz : 0;
+}
 int sldtoolp_at(const Solid *s, int k, SldToolP *out, char *err) {
     char e[128] = "";
     memset(out, 0, sizeof *out);

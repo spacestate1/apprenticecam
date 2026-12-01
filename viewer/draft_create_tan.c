@@ -63,6 +63,7 @@ static double calc_orient_ang(double a, int *orient) {
     if (fabs(a) >= ANGTOL) return check_angle(a);
     return 0.0;
 }
+double dc_calc_orient_ang(double a, int *orient) { return calc_orient_ang(a, orient); }
 /* find_orient_angle @180251ee0 (core_createport.c 158-180): an H / V line -> 0, else df_calc_orient_ang of its angle */
 static double find_orient_angle(const double a[3], const double b[3]) {
     double d = angle_of_line(a, b); int h = angle_hv(d), o;
@@ -462,4 +463,87 @@ DcResult dc_regen_perp(uint8_t Eo[0x810], const uint8_t Es[0x810], const double 
     char tmpl[0x60];
     if (Es[0x7a0]) { memcpy(tmpl, Es + 0x650, 0x58); tmpl[0x58] = 0; in.tmpl = tmpl; }
     return dc_calc_perp(Eo, &in, S, F);
+}
+
+/* ------------------------------------------------------------------------------------------------ DfResetEnt (types 5 / 6) */
+/* FUN_18023d590 case 5 / 6 (core_calcdim.c 3618-3820) on record E: the placement (FUN_18023dad0 -> +0x310), the text offsets from the two
+   candidate points (type 5: the aPoints +0x2d0 / +0x2d1 at the angle +0x2d8, orientation +0x2d2, anchor +0x2e0; type 6: FUN_18023f890's two
+   tangent points at the angle +0x240, orientation +0x238, anchor +0x249), the nearer one as the anchor. FUN_18023e0b0's angle 0 ->
+   FUN_18023de60 (de60, non-associative here: ent_of NULL). 0 = the placement failed */
+static int reset_offsets56(uint8_t *E, const DcFonts *F, const double vm[9]) {
+    DcInput lin; memset(&lin, 0, sizeof lin); memcpy(lin.vm, vm, sizeof lin.vm);
+    Ctx X; memset(&X, 0, sizeof X); X.F = F; X.in = &lin;
+    double pl[3]; if (!placement(&X, E, pl)) return 0;
+    PD(E, 0x310, pl[0]); PD(E, 0x318, pl[1]); PD(E, 0x320, pl[2]);
+    double v0[3], v1[3], w0[3], w1[3], ang; int ori, an;
+    if (E[0x308] == 5) {
+        APW(E + 0x70 + 0x98 * E[0x2d0], w0); APW(E + 0x70 + 0x98 * E[0x2d1], w1); ang = D(E, 0x2d8); ori = (int8_t)E[0x2d2]; an = 0x2e0;
+    } else {
+        DtArc arc[2]; memset(arc, 0, sizeof arc);                  /* FUN_18023f890: DfGetTangentArc + calc_tangent_eps of the record */
+        dc_tan_get_arc(E, 0, vm, NULL, NULL, &arc[0]); if (E[0x68] == 1) dc_tan_get_arc(E, 1, vm, NULL, NULL, &arc[1]);
+        uint8_t slot[3][0x98], o1[4][0x98], o2[4][0x98], res[2][0x98]; memset(o1, 0, sizeof o1); memset(o2, 0, sizeof o2);
+        memcpy(slot, E + 0x70, sizeof slot);
+        int sides[2] = { E[0x24a], E[0x24b] }; double h = D(E, 0x240);
+        dc_tan_eps(E[0x68], arc, (const uint8_t (*)[0x98])slot, E[0x238], sides, 1, o1, o2, res, &h, 0);
+        APW(res[0], w0); APW(res[1], w1); ang = D(E, 0x240); ori = E[0x238]; an = 0x249;
+    }
+    W2V(vm, w0, v0); W2V(vm, w1, v1);
+    offs(&X, E, v0, ang, NULL, NULL, 0); double d1 = off_len(E, ori); E[an] = 1;
+    offs(&X, E, v1, ang, NULL, NULL, 0); double d2 = off_len(E, ori); E[an] = 2;
+    if (d1 <= d2) { offs(&X, E, v0, ang, NULL, NULL, 0); E[an] = 1; }
+    return 1;
+}
+static double angle_between(const double a0[2], const double a1[2], const double b0[2], const double b1[2]) {   /* df_angle_between_lines */
+    double x = ang_rads(a0[0], a0[1], a1[0], a1[1]), y = ang_rads(b0[0], b0[1], b1[0], b1[1]), d = x <= y ? y - x : x - y;
+    if (3.141592653589793 < d) d -= TWOPI;                         /* FUN_180241810 */
+    return fabs(d) * DEG;
+}
+/* DfResetEnt's perpendicular regeneration FUN_180246e60 (decomp/dimassoc/reset_dim.c): the line P1 -> P2 (+0x78 / +0x110 in the view)
+   through df_calc_orient_ang -> DfHvpAngle, its angle to the leader line (+0x4c8 -> +0x560) through df_angle_hv (< 2: always for its
+   -1 / 0 / 1) -> +0x2d2, +0x2d8 = DfHvpAngle, then FUN_18023d590 case 5 */
+int dc_reset_perp(uint8_t *E, const DcFonts *F, const double vm[9]) {
+    double w0[3], w1[3], v0[3], v1[3]; APW(E + 0x70, w0); APW(E + 0x108, w1); W2V(vm, w0, v0); W2V(vm, w1, v1);
+    int o; double hvp = calc_orient_ang(angle_of_line(v0, v1), &o);
+    double l0[2] = { D(E, 0x4c8), D(E, 0x4d0) }, l1[2] = { D(E, 0x560), D(E, 0x568) };
+    int hv = angle_hv(angle_between(v0, v1, l0, l1));
+    PD(E, 0x2d8, hvp); E[0x2d2] = (uint8_t)(int8_t)hv;
+    return reset_offsets56(E, F, vm);
+}
+/* DfResetEnt's tangent regeneration FUN_180247230 (decomp/dimassoc/reset_dim.c): +0x240 = DfHvpAngle = the leader line's angle
+   (df_calc_orient_ang), +0x238 = 0; DfMaintainTang (+0x248): the tangent line's angle (mode 1: the arcs' points, 2: arc 1 and the aPoint
+   +0x108, 3 / 4: the aPoints +0x108 / +0x1a0 + 90) through df_calc_orient_ang, AbsAngleTheSame with DfHvpAngle or DfTurnOffApAssoc +
+   message 0x6a7f - the transform has turned the associations off already, so that branch changes nothing in the record here (its
+   message is left out); the two
+   witness bases (wit1 +0x398 and wit2 +0x430 moved back by the gap +0x350 along their lines); the four side choices +0x24a / +0x24b
+   (0 / 0, 0xb4 / 0, 0xb4 / 0, 0xb4 / 0xb4 in the loop's order) until FUN_18023f890's two tangent points (aPoint2Plane) equal the bases in
+   either order, else the sides restored; then FUN_18023d590 case 6 */
+int dc_reset_tan(uint8_t *E, const DcFonts *F, const double vm[9]) {
+    double l0[3] = { D(E, 0x4c8), D(E, 0x4d0), D(E, 0x4d8) }, l1[3] = { D(E, 0x560), D(E, 0x568), D(E, 0x570) };
+    int o; double hvp = calc_orient_ang(angle_of_line(l0, l1), &o);
+    PD(E, 0x240, hvp); E[0x238] = 0;
+    double depth = D(E, 0x320);
+    double b1[2], b2[2];
+    {   double x0 = D(E, 0x398), y0 = D(E, 0x3a0), dx = D(E, 0x3b0) - x0, dy = D(E, 0x3b8) - y0, L = sqrt(dx * dx + dy * dy), g = D(E, 0x350);
+        if (L == 0.0) { dx = dy = 0.0; } else { dx /= L; dy /= L; }
+        b1[0] = x0 - g * dx; b1[1] = y0 - g * dy;
+        x0 = D(E, 0x430); y0 = D(E, 0x438); dx = D(E, 0x448) - x0; dy = D(E, 0x450) - y0; L = sqrt(dx * dx + dy * dy);
+        if (L == 0.0) { dx = dy = 0.0; } else { dx /= L; dy /= L; }
+        b2[0] = x0 - g * dx; b2[1] = y0 - g * dy; }
+    int s0 = E[0x24a], s1 = E[0x24b], found = 0; E[0x24a] = E[0x24b] = 0;
+    for (int k = 1; k < 5; k++) {
+        DtArc arc[2]; memset(arc, 0, sizeof arc);
+        dc_tan_get_arc(E, 0, vm, NULL, NULL, &arc[0]); if (E[0x68] == 1) dc_tan_get_arc(E, 1, vm, NULL, NULL, &arc[1]);
+        uint8_t slot[3][0x98], o1[4][0x98], o2[4][0x98], res[2][0x98]; memset(o1, 0, sizeof o1); memset(o2, 0, sizeof o2);
+        memcpy(slot, E + 0x70, sizeof slot);
+        int sides[2] = { E[0x24a], E[0x24b] }; double h = D(E, 0x240);
+        if (dc_tan_eps(E[0x68], arc, (const uint8_t (*)[0x98])slot, E[0x238], sides, 1, o1, o2, res, &h, 0)) {
+            double w[3], p[3], q[3]; APW(res[0], w); W2V(vm, w, p); p[2] = depth; APW(res[1], w); W2V(vm, w, q); q[2] = depth;
+            #define PEQ(a, b) (fabs((a)[0] - (b)[0]) < TOL && fabs((a)[1] - (b)[1]) < TOL)
+            if ((PEQ(p, b1) && PEQ(q, b2)) || (PEQ(p, b2) && PEQ(q, b1))) { found = 1; break; }
+            #undef PEQ
+        }
+        if (k == 1) E[0x24a] = 0xb4; else if (k == 3) E[0x24b] = 0xb4;
+    }
+    if (!found) { E[0x24a] = (uint8_t)s0; E[0x24b] = (uint8_t)s1; }
+    return reset_offsets56(E, F, vm);
 }

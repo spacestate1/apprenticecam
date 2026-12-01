@@ -24,6 +24,7 @@ typedef struct {
 
 DraftDoc *draft_load(const char *path);                 /* NULL: unreadable; a part without drafting gives an empty doc */
 void draft_free(DraftDoc *d);
+int draft_dim_text(const uint8_t *E, char *out, size_t on);   /* a D_ID's text as drawn (%v replaced); 0 = format NOT PORTED */
 int draft_count(const DraftDoc *d);                     /* drafting entities in the part */
 const uint8_t *draft_record(const DraftDoc *d, int i, uint32_t *n);   /* drafting record I (file order; ent bytes), NULL past the end */
 /* fonts from DIR (fontN.fnt / FONTN.FNT, N = 0..7, as mccore FUN_180365a90 probes "font%d.fnt"); NULL dir or no font: NULL */

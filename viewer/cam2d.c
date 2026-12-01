@@ -50,8 +50,51 @@ int cam_chain_splines;
    (planar lines / arcs; ours) and say so on a pick of such a curve. Arcs of a view (Ent.vw) are taken; an arc whose stored XY data does
    not match its end points (vw 0, planar 0: arc_fixups) is not (its curve is not known here). */
 int cam_chain_all;
+/* ---- the chaining masks (formats/chaining.md "Entity / colour / level masks"; decomp/chain_masks/) ---- */
+CamSelMask cam_chain_sel_mask = { .types = 0x8f };
+void cam_selmask_clear(CamSelMask *m) { memset(m, 0, sizeof *m); }   /* sel_mask_type::Clear: memset(this, 0, 400) + LevelMask::RemoveAll */
+int cam_selmask_has_lev(const CamSelMask *m, int lev) { for (int i = 0; i < m->nlev; i++) if (m->lev[i] == lev) return 1; return 0; }
+void cam_selmask_add_lev(CamSelMask *m, int lev) { if (m->nlev < CAM_SELMASK_NLEV) m->lev[m->nlev++] = lev; }   /* LevelMask::Add (the cap is ours) */
+/* ent +0 (the type word of the record): Ent.cls for curves (1 point, 2 line, 4 arc, 8 parametric spline, 0x80 NURBS curve) */
+unsigned cam_ent_type_bit(const Ent *e) {
+    if (e->type == E_POINT) return 1; if (e->type == E_LINE) return 2; if (e->type == E_ARC) return 4;
+    if (e->type == E_SPLINE) return e->cls == 0x80 ? 0x80 : 8;
+    return (unsigned)e->type;                    /* E_NOTE 0x10, E_DIM 0x40, E_SURF 0x100 ... are the record classes themselves */
+}
+/* ent_matches_mask (mccore 0x1802c0390, decomp/surftrim/trim_crv_closure.c l.65634-65947) for the fields CamSelMask keeps: +0 on and the
+   entity's type not in +0xc -> no; +1 on and +0x20[colour] clear -> no; +2 on and the level > 0: in the level list, inverted by +10 ->
+   else no; then +0xc = 0x1f1fff -> any type in it; else with +0 on: the sub-type bytes (surfaces +0x10..+0x18 by surface kind, drafting
+   +0x19..+0x1f) - NOT PORTED (+0 is never set by the chaining dialogs here: chain_sel_mask starts cleared, the dialogs write +0xc only,
+   and the general selection's masks are not ported, cui_plsel.c) */
+int cam_ent_matches_mask(const Ent *e, CamSelMask *m) {
+    unsigned t = cam_ent_type_bit(e);
+    if (m->on && !(t & m->types)) return 0;
+    if (m->col_on && !m->col[(unsigned char)e->color]) return 0;   /* param_1[6]: the colour byte */
+    if (m->lev_on && e->level > 0) {
+        int in = cam_selmask_has_lev(m, e->level);
+        if (m->inv) in = !in;
+        if (!in) return 0;
+    }
+    if (m->types == 0x1f1fff) return (t & 0x1f1fff) != 0;
+    return 1;
+}
+/* a pick while chaining: get_current_sel_mask (0x180657590, decomp/chain_masks/dis1.txt) with in_chaining and no solid selection clears
+   chain_sel_mask +2 when its level list is empty, then returns FUN_1806577c0(&chain_sel_mask, hard_ent_sel_mask) - with the Selection
+   Bar's hard mask clear (not ported: cui_plsel.c) that is chain_sel_mask's +0 / +1 / +2 / +10 / colours / levels as they are
+   (decomp/chain_masks/range_64d_65c.c l.6328-6570); select_ent_univ tests each candidate with ent_matches_mask (decomp/mastercam_seluniv.c
+   l.376 / l.889). get_event's entity mask (run_chain_dlg: DAT_1813c4cbc = chain_sel_mask +0xc, l.16400-16441) limits the types
+   (type_test: not for Point mode's mask 1) */
+int cam_chain_mask_pick_ok(const Ent *e, int type_test) {
+    if (cam_chain_sel_mask.lev_on && cam_chain_sel_mask.nlev == 0) cam_chain_sel_mask.lev_on = 0;
+    if (type_test && (e->type == E_POINT || e->type == E_LINE || e->type == E_ARC || e->type == E_SPLINE) && !(cam_ent_type_bit(e) & cam_chain_sel_mask.types)) return 0;
+    return cam_ent_matches_mask(e, &cam_chain_sel_mask);
+}
 int cam_ent_chainable_any(const Ent *e) { return (e->type == E_LINE || (e->type == E_ARC && (e->planar || e->vw)) || e->type == E_SPLINE) && !e->gen && !e->blanked; }
 static int chainable(const Ent *e) {
+    /* the chaining entity mask DAT_1813c4cbc (chain_sel_mask +0xc): FUN_1801e3de0's candidates (decomp/mccore_chaining_next.c l.149:
+       DAT_1813c4cbc & the type), the picks (get_event mask), the window / area rewinds (rewind_dl_db(0x200, DAT_1813c4cbc ..)); 0x8f by
+       default (lines, arcs, splines, NURBS; points are never chained as curves) - the Chaining Options' Entity mask (CEntMaskDlg) changes it */
+    if ((e->type == E_LINE || e->type == E_ARC || e->type == E_SPLINE) && !(cam_ent_type_bit(e) & cam_chain_sel_mask.types)) return 0;
     if (cam_chain_all) return cam_ent_chainable_any(e);
     if (cam_chain_space && (e->type == E_LINE || e->type == E_ARC)) return !e->gen && !e->blanked;
     return (((e->type == E_LINE || e->type == E_ARC) && (e->planar || (cam_chain_views && e->type == E_ARC && e->vw))) || (cam_chain_splines && e->type == E_SPLINE && e->planar)) && !e->gen && !e->blanked;   /* gen: a solid chain's curve (not wireframe); blanked: hidden (Ent.blanked) */
@@ -134,7 +177,15 @@ static double jd2(V3 a, V3 b) { return cam_chain_ignore_depths ? (a.x - b.x) * (
 /* FUN_1801f9e90 (called by chain_area, chain_all_selected, the window FUN_1801dfae0): with the plane filter on, entities
    not parallel to the C-plane (FUN_1801fa6e0) or not at its depth (|depth - constr_depth| >= chain_plane_tol) are
    taken out of the selection */
-static int plane_ok(const McamFile *f, const Ent *e) { double d; return !cam_chain_plane_filter || (cam_ent_cplane(f, e, cam_chain_plane_tol, &d) && fabs(d - cam_chain_plane_z) < cam_chain_plane_tol); }
+/* 2026-11-30 (branch chain-masks): FUN_1801f9e90 also takes out (decomp/mccore_chain_feat_opts.c l.5321-5348) - with chain_color_filter
+   on - an entity whose colour byte is clear in chain_sel_mask's colour table (DAT_1813c4cd0 = +0x20), and - with chain_level_filter and
+   chain_sel_mask +2 (DAT_1813c4cb2) on - one whose level is not in its level list (DAT_1813c4e40); with +10 (DAT_1813c4cba, inverted)
+   on the loop is skipped and every level passes (bVar4 starts true), as decoded */
+static int plane_ok(const McamFile *f, const Ent *e) {
+    const CamSelMask *m = &cam_chain_sel_mask;
+    if (cam_chain_color_filter && !m->col[(unsigned char)e->color]) return 0;
+    if (cam_chain_level_filter && m->lev_on && !m->inv && !cam_selmask_has_lev(m, e->level)) return 0;
+    double d; return !cam_chain_plane_filter || (cam_ent_cplane(f, e, cam_chain_plane_tol, &d) && fabs(d - cam_chain_plane_z) < cam_chain_plane_tol); }
 static _Thread_local int chain_brk;   /* set by chain_next when it stops at a branch point (FUN_1801e3de0 param_8), not a dead end */
 static int chain_next(const McamFile *f, const char *used, const char *allow, int cur, V3 tip, double tol, int *found, int *tend) {
     chain_brk = 0;
@@ -219,15 +270,45 @@ static int chain_walk(const McamFile *f, int seed, double tol, const char *allow
 }
 int cam_chain(const McamFile *f, int seed, double tol, Chain *out) { return chain_walk(f, seed, tol, NULL, NULL, out); }
 
+/* reverse_chain (mccore 0x1801e8290) turns the whole node list round, the sync / density nodes with the curves */
+void cam_chain_marks_reverse(Chain *c) {
+    for (int i = 0, j = c->nmark - 1; i < j; i++, j--) { struct ChainMark t = c->mark[i]; c->mark[i] = c->mark[j]; c->mark[j] = t; }
+    for (int i = 0; i < c->nmark; i++) c->mark[i].at = c->n - c->mark[i].at;
+}
 static void chain_reverse(Chain *c) {
     { double t = c->cut0; c->cut0 = c->cut1; c->cut1 = t; }
     for (int i = 0, j = c->n - 1; i < j; i++, j--) { int te = c->ent[i]; c->ent[i] = c->ent[j]; c->ent[j] = te; int tr = c->rev[i]; c->rev[i] = c->rev[j]; c->rev[j] = tr; }
     for (int i = 0; i < c->n; i++) c->rev[i] = !c->rev[i];
+    cam_chain_marks_reverse(c);
 }
 static V3 chain_end_pt(const McamFile *f, const Chain *c, int end) {   /* chain_endpoint: 0 start, 1 end */
     const Ent *e = &f->ents[c->ent[end ? c->n - 1 : 0]];
     int r = c->rev[end ? c->n - 1 : 0];
     return end ? (r ? e->a : e->b) : (r ? e->b : e->a);
+}
+/* number_of_syncs (mccore 0x1801e6ad0, decomp/mccore_chain_range.c): the runs of curves between type 2 nodes (a curve after a
+   sync or at the list's start opens one); END_MARK = a type 3 node is in the list */
+int cam_chain_nsections(const Chain *c, int *end_mark) {
+    int n = 0, open = 1, m = 0; if (end_mark) *end_mark = 0;
+    for (int k = 0; k <= c->n; k++) {
+        for (; m < c->nmark && c->mark[m].at == k; m++) { if (c->mark[m].type == 2) open = 1; else if (c->mark[m].type == 3 && end_mark) *end_mark = 1; }
+        if (k < c->n) { if (open) n++; open = 0; }
+    }
+    return n;
+}
+void cam_chain_add_mark(Chain *c, int at, int type, double v, int front) {
+    int pos = c->nmark;                                  /* append_chain_ent / insert at the head (FUN_1802167e0) */
+    if (front) { pos = 0; while (pos < c->nmark && c->mark[pos].at < at) pos++; }
+    else while (pos > 0 && c->mark[pos - 1].at > at) pos--;
+    c->mark = realloc(c->mark, sizeof *c->mark * (size_t)(c->nmark + 1));
+    memmove(c->mark + pos + 1, c->mark + pos, sizeof *c->mark * (size_t)(c->nmark - pos));
+    c->mark[pos].at = at; c->mark[pos].type = type; c->mark[pos].v = v; c->nmark++;
+}
+/* set_chain_closed (mccore 0x1801e8590): closed = the chain_endpoint distance (FUN_1801dddb0) below tol */
+void cam_chain_set_closed(const McamFile *f, Chain *c, double tol) {
+    if (c->n < 1) return;
+    V3 a = chain_end_pt(f, c, 0), b = chain_end_pt(f, c, 1);
+    c->closed = (cam_chain_ignore_depths ? (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) : d2(a, b)) < tol * tol;
 }
 
 /* Window chaining (mccore FUN_1801dfae0, decomp in formats/chaining.md): every window-selected entity not yet used
@@ -347,7 +428,20 @@ static double pv_near(const double *P, const double *T, int n) {
    view, a spline not parallel to XY (mcam_load spline_planar) */
 int cam_ent_tilted(const Ent *e) { return (e->type == E_LINE && !(fabs(e->a.z - e->b.z) < 1e-6)) || (e->type == E_ARC && e->vw) || (e->type == E_SPLINE && !e->planar); }
 static int ent_off_cplane(const Ent *e) { return cam_ent_tilted(e); }
+int (*cam_chain_curve_t)(int ent, const double vm[6], const double pk[2], double *t);
 static double ent_pick_t(const McamFile *f, const Ent *e, double px, double py) {   /* the pick's parameter on the entity, 0..1 */
+    /* a click on an arc / spline / NURBS (any plane): select_ent_univ takes the parameter from the entity's display-list node
+       (FUN_18013ca40 on store_curve_pl's points, decomp/cs11_pick.asm: the t lands in the variable dist_to_arc / dist_to_spline /
+       dist_to_nurbs would fill; those three run only without a built node or while unblanking - formats/chaining.md CS-11); the end rule
+       ep_n_from_t_sel: arcs t >= 0.5, splines / NURBS |t - t2| <= |t - t1| = the fraction of t1 .. t2 >= 0.5 */
+    if (cam_chain_pick_view && cam_chain_curve_t && (e->type == E_ARC || e->type == E_SPLINE)) {
+        double t;
+        if (cam_chain_curve_t((int)(e - f->ents), cam_chain_pick_vm, cam_chain_pick_pk, &t)) {
+            if (e->type == E_ARC) return t;
+            const CurveRec *cr = ent_crv(f, e); double t1 = 0, t2 = 1; if (cr) mcs_spline_t1t2(cr, &t1, &t2);
+            return fabs(t - t2) <= fabs(t - t1) ? 1.0 : 0.0;
+        }
+    }
     if (cam_chain_pick_view && ent_off_cplane(e)) {
         if (e->type == E_LINE) {   /* select_ent_univ case 2: proj_iso_pt of both ends, t_on_line (0x1804b48a0) of the cursor */
             double A[3] = { e->a.x, e->a.y, e->a.z }, B[3] = { e->b.x, e->b.y, e->b.z }, a[2], b[2]; cpv(A, a); cpv(B, b);
@@ -393,10 +487,16 @@ static double ent_pick_t(const McamFile *f, const Ent *e, double px, double py) 
     return 0;
 }
 void cam_chain_orient(const McamFile *f, Chain *c, int seed, double px, double py) {
+    if (seed < 0 || seed >= f->nents) return;
+    cam_chain_orient_t(f, c, seed, ent_pick_t(f, &f->ents[seed], px, py));
+}
+double cam_ent_pick_t(const McamFile *f, int e, double px, double py) { return e >= 0 && e < f->nents ? ent_pick_t(f, &f->ents[e], px, py) : 0; }
+double cam_ent_length(const McamFile *f, const Ent *e) { return e->type == E_POINT ? 0 : ent_len(f, e); }
+void cam_chain_orient_t(const McamFile *f, Chain *c, int seed, double t) {
     int k = -1; for (int i = 0; i < c->n; i++) if (c->ent[i] == seed) { k = i; break; }
     if (k < 0) return;
-    const Ent *e = &f->ents[seed];
-    int ep_n = ent_pick_t(f, e, px, py) >= 0.5;                          /* ep_n_from_t_sel: 1 = start at e->b */
+    c->pick_t = t;
+    int ep_n = t >= 0.5;                                                 /* ep_n_from_t_sel: 1 = start at e->b */
     int forward = c->rev[k] == ep_n;                                   /* the chain already enters the seed at end ep_n */
     if (!forward) {                                                     /* reverse the chain */
         for (int i = 0, j = c->n - 1; i < j; i++, j--) { int te = c->ent[i]; c->ent[i] = c->ent[j]; c->ent[j] = te; int tr = c->rev[i]; c->rev[i] = c->rev[j]; c->rev[j] = tr; }
@@ -474,7 +574,7 @@ static int poly_touch(const double *a, int na, int ca, const double *b, int nb) 
 int cam_chain_area(const McamFile *f, double px, double py, double tol, int dir_ccw, int keep_open, int infinite,
                    Chain *out, int max) {
     char *used = calloc(f->nents ? f->nents : 1, 1), *allow = NULL;
-    if (cam_chain_plane_filter) { allow = malloc(f->nents ? f->nents : 1); for (int i = 0; i < f->nents; i++) allow[i] = plane_ok(f, &f->ents[i]); }   /* FUN_1801f9e90(0x200) */
+    if (cam_chain_plane_filter || cam_chain_color_filter || cam_chain_level_filter) { allow = malloc(f->nents ? f->nents : 1); for (int i = 0; i < f->nents; i++) allow[i] = plane_ok(f, &f->ents[i]); }   /* FUN_1801f9e90(0x200): any of its three filters on */
     int cap = 64, nc = 0; Chain *cs = malloc(cap * sizeof(Chain)); double **pl = malloc(cap * sizeof(double *)); int *pn = malloc(cap * sizeof(int));
     for (int i = 0; i < f->nents; i++) {
         if (used[i] || !chainable(&f->ents[i]) || (allow && !allow[i])) continue;
@@ -598,11 +698,13 @@ int cam_chain_partial_more(const McamFile *f, Chain *c, int pick, double tol) {
     return ok;
 }
 
-/* Dynamic (mccore FUN_1801ec820 -> FUN_1801e25e0 start / FUN_1801e28e0 end / FUN_1801e2be0 closed; help
-   Dynamic_move_start_end): the start or end moves to the picked position on one of the chain's entities, not limited to
-   endpoints (the cut is kept on the chain, CHAIN +0x28 / +0x30; Break entities in Dynamic, config 6007, is not done).
-   Open chains drop the entities before the new start / after the new end; a closed chain is rotated to start on that
-   entity. 0 = the entity is not in the chain. */
+/* Dynamic (mccore FUN_1801ec820 -> FUN_1801e25e0 end / FUN_1801e28e0 start / FUN_1801e2be0 closed - FUN_1801ec820 runs
+   FUN_1801e25e0 when the click is no farther from the chain's end than from its start, and FUN_1801e25e0 stores CHAIN +0x30,
+   the end (decomp/chain_dyn/dyn_e25e0_e2be0.asm 0x1801e2887); help Dynamic_move_start_end): the start or end moves to the
+   picked position on one of the chain's entities, not limited to endpoints (the cut is kept on the chain, CHAIN +0x28 / +0x30;
+   Break entities in Dynamic, config 6007: core_ui cui_chain.c dyn_break after this). Open chains drop the entities before the
+   new start / after the new end; a closed chain is rotated to start on that entity. 0 = the entity is not in the chain or the
+   position is refused. */
 int cam_chain_dynamic(const McamFile *f, Chain *c, int at_end, int pick, double px, double py) {
     int k = -1; for (int i = 0; i < c->n; i++) if (c->ent[i] == pick) { k = i; break; }
     if (k < 0) return 0;
@@ -615,13 +717,18 @@ int cam_chain_dynamic(const McamFile *f, Chain *c, int at_end, int pick, double 
         for (int r = 0; r < k; r++) { int e = c->ent[0], rv = c->rev[0]; memmove(c->ent, c->ent + 1, (c->n - 1) * sizeof(int)); memmove(c->rev, c->rev + 1, (c->n - 1) * sizeof(int)); c->ent[c->n - 1] = e; c->rev[c->n - 1] = rv; }
         c->cut0 = u; c->cut1 = 0; return 1;
     }
+    /* the refusal (FUN_1801e28e0 0x1801e2a03-0x1801e2a34 / FUN_1801e25e0 0x1801e2703-0x1801e273a): the picked node is the last
+       (start move) / first (end move) chain curve, the other end's raw parameter CHAIN +0x30 / +0x28 is > 1e-12, and the new
+       position lies past it along the chain (d = end - t / t - start, negated for a reversed node, d < 0); equal is taken.
+       Raw parameter of a cut kept here as a fraction: cut > 1e-12 ? (rev ? 1 - f : f) for the start, (rev ? f : 1 - f) the end. */
     if (!at_end) {
-        if (k == c->n - 1 && u >= 1 - c->cut1) return 0;
+        double raw1 = c->cut1 > 1e-12 ? (c->rev[c->n - 1] ? c->cut1 : 1 - c->cut1) : 0;
+        if (k == c->n - 1 && 1e-12 < raw1 && u > 1 - c->cut1) return 0;
         memmove(c->ent, c->ent + k, (c->n - k) * sizeof(int)); memmove(c->rev, c->rev + k, (c->n - k) * sizeof(int)); c->n -= k;
         c->cut0 = u;
     } else {
-        if (k == 0 && 1 - u <= 0) return 0;
-        if (k == 0 && u <= c->cut0) return 0;
+        double raw0 = c->cut0 > 1e-12 ? (c->rev[0] ? 1 - c->cut0 : c->cut0) : 0;
+        if (k == 0 && 1e-12 < raw0 && u < c->cut0) return 0;
         c->n = k + 1; c->cut1 = 1 - u;
     }
     return 1;
@@ -660,7 +767,7 @@ int cam_chain_single(const McamFile *f, int seed, double tol, Chain *out) {
     return 1;
 }
 
-void cam_chain_free(Chain *c) { free(c->ent); free(c->rev); memset(c, 0, sizeof *c); }
+void cam_chain_free(Chain *c) { free(c->ent); free(c->rev); free(c->mark); memset(c, 0, sizeof *c); }
 
 /* Point mode (mccore chain_append_point @0x1801dcc10): a chain of one point entity (CHAIN_ENT type 4 via
    add_curve_to_chain); picking the point that already is the last chain does nothing (the loop over the chains at its
@@ -687,6 +794,7 @@ static int point_at(const McamFile *f, const Ent *ce, V3 p, double tol) {
     }
     return 0;
 }
+int cam_point_at(const McamFile *f, int ce, V3 p, double tol) { return ce >= 0 && ce < f->nents && point_at(f, &f->ents[ce], p, tol); }
 /* Start chain at point (Options 2468, config 6009; mccore FUN_1801e8be0, run by add_chain after the direction):
    open chain - a point entity at its end reverses it (the start is checked first and only keeps its point);
    closed chain - the first entity (in chain order) whose start has a point entity becomes the first. Point chains
@@ -775,8 +883,13 @@ int cam_chain_3d(const McamFile *f, const Chain *c) {
     }
     return 0;
 }
+/* the spline breaking's tolerance when the caller's differs from its arc sampling tolerance (ours): Contour passes chain_to_ctour_array_break
+   tol = **ctour_prm (record 0x1228, bnci_ctour decomp/mcmill_ctour.c l.1422 / l.2052) while its arcs stay records (sampled here at p->tol);
+   0 = the tol argument; per thread: the op dialog generates in a worker */
+__thread double cam_chain_spl_tol;
 int cam_chain_polyline(const McamFile *f, const Chain *c, double tol, double **xy, double *z) {
     int cap = 256, n = 0;
+    const double btol = cam_chain_spl_tol > 0 ? cam_chain_spl_tol : tol;
     double *p = malloc(cap * 2 * sizeof(double));
 #define PUSH(X, Y) do { if (n == cap) { cap *= 2; p = realloc(p, cap * 2 * sizeof(double)); } \
                         if (!n || fabs(p[2 * n - 2] - (X)) > 1e-9 || fabs(p[2 * n - 1] - (Y)) > 1e-9) { p[2 * n] = (X); p[2 * n + 1] = (Y); n++; } } while (0)
@@ -807,7 +920,7 @@ int cam_chain_polyline(const McamFile *f, const Chain *c, double tol, double **x
                 double t = r ? t2 : t1, Pp[3];
                 mcs_spline_eval_d(cr, t, 0, o); memcpy(Pp, o[0], sizeof Pp);
                 for (int it = 0; it < 1000000; it++) {
-                    mcs_brk_spline_const_err(cr, spl_min_step(f), spl_max_step(f), tol, r, st, &t);
+                    mcs_brk_spline_const_err(cr, spl_min_step(f), spl_max_step(f), btol, r, st, &t);
                     mcs_spline_eval_d(cr, t, 0, o);
                     const double *P = o[0];
                     if (st <= sqrt((P[1] - Pp[1]) * (P[1] - Pp[1]) + (P[0] - Pp[0]) * (P[0] - Pp[0]) + (P[2] - Pp[2]) * (P[2] - Pp[2]))) {
@@ -830,7 +943,11 @@ int cam_chain_polyline(const McamFile *f, const Chain *c, double tol, double **x
             for (int j = 0; j <= k; j++) {
                 double tt = u0 + (u1 - u0) * j / k, t = r ? 1.0 - tt : tt;
                 double a = e->a0 + e->sw * t;
-                PUSH(e->c.x + e->r * cos(a), e->c.y + e->r * sin(a));
+                /* an arc of a tilted view (Ent.vw: a0 / sw are its view angles): its world points projected to XY - break_and_append_ent
+                   world_to_view's every record into the active view (Top here; a tilted arc there becomes a NURBS broken at the bound's
+                   tol, decomp c3d_pockbnd2 / formats/chaining.md CS-10; the break points are ours: these chords) */
+                if (e->vw) { V3 q = mcam_arc_pt(e, a); PUSH(q.x, q.y); }
+                else PUSH(e->c.x + e->r * cos(a), e->c.y + e->r * sin(a));
             }
         }
     }
@@ -3539,7 +3656,25 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
             snprintf(op->error, sizeof op->error, "a 3D chain with %s: Mastercam's 3D contour through connect_3d_moves needs the offset records' chain entity / parameter (ccomp_pock_from_ctour), not kept here - NOT PORTED",
                      !p->dep_inc ? "absolute depth" : p->side != SIDE_ON ? "compensation" : p->lead_on ? "Lead In/Out" : "wall stock");
             return 0; }
-        if (spl) { snprintf(op->error, sizeof op->error, "this operation type does not take spline curves here (NOT PORTED; Engrave does, and the 3D contour)"); return 0; }
+        /* a flat spline chain (CS-9, 2026-11-30): bnci_ctour converts every chain with chain_to_ctour_array_break(.., splines_ok = 1, tol =
+           **ctour_prm = record 0x1228, ..) (decomp/mcmill_ctour.c l.1422 / l.2052 - not splines_ok = 0 as formats/chaining.md said): the
+           spline becomes the line records FUN_180282bd0 breaks it into (formats/spline_chain.md; cam_chain_polyline with cam_chain_spl_tol),
+           and the contour runs on lines. What this program takes from the chain ENTITY instead of those records stays refused: the entry at
+           the first entity's midpoint (lead_mid), tabs, a Dynamic start / end inside the spline */
+        if (spl) {
+            const char *why = !(pr.ct_rec_tol > 0) ? "a spline curve in a 2D Contour needs the operation's chain conversion tolerance (record 0x1228), not set here"
+                            : pr.tabs > 0 ? "tabs on a chain with a spline curve: placing them on its line records is NOT PORTED"
+                            : NULL;
+            for (int ci = 0; !why && ci < op->nchains; ci++) {
+                const Chain *ch = &op->chains[ci];
+                if (!ch->n) continue;
+                if ((f->ents[ch->ent[0]].type == E_SPLINE && ch->cut0 > 1e-12) || (f->ents[ch->ent[ch->n - 1]].type == E_SPLINE && ch->cut1 > 1e-12))
+                    why = "a Dynamic chain start / end inside a spline curve - not supported here (NOT PORTED)";
+                else if (ch->closed && pr.lead_mid && lead_any(&pr) && f->ents[ch->ent[0]].type == E_SPLINE)
+                    why = "the entry at the first entity's midpoint when that entity is a spline curve (which line record Mastercam takes) is NOT DECODED";
+            }
+            if (why) { snprintf(op->error, sizeof op->error, "%s", why); return 0; }
+        }
     }
     if ((pr.ct_rtype == 1 || pr.ct_rtype == 3) && (pr.tabs > 0 || (pr.lead_on && (pr.mc_lead_dz[0] > 0 || pr.mc_lead_dz[1] > 0 || pr.mc_lead_dz[2] > 0 || pr.mc_lead_dz[3] > 0)))) {
         snprintf(op->error, sizeof op->error, "contour type 3D / 3D chamfer on flat chains with tabs or lead heights: the link height test of 3D types (FUN_180045770 l.6672) is not ported"); return 0; }
@@ -4163,7 +4298,7 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
     cl_error_take();                                      /* offset.cpp: invalid input / Clipper failure since here */
     switch (op->p.type) {
     case CAM_CONTOUR:
-        g_nolook_refused = 0; ok = gen_contour(f, op, &b);
+        g_nolook_refused = 0; cam_chain_spl_tol = op->p.ct_rec_tol; ok = gen_contour(f, op, &b); cam_chain_spl_tol = 0;
         if (ok && g_nolook_refused) { snprintf(op->error, sizeof op->error, "Infinite look ahead off: only chains the MCCECalcContourOffset port handles are generated; this op has a chain with a refused path (NOT PORTED)"); ok = 0; }
         break;
     case CAM_POCKET: ok = gen_pocket(f, op, &b); break;
@@ -4754,7 +4889,7 @@ int cam_generate(const McamFile *f, CamOp *op) {
     /* S4 (formats/surface_selection.md 6): solid faces picked one by one (CamOp.rface) - the 3D engines here take whole bodies only
        (cam3d_rough.c c3_mesh_op: a solid picked here = its whole body); single faces wait for stage S7: refused, never machined as
        the whole body */
-    if (cam_type_is_3d(p->type) && op->nrface > 0) {
+    if (0 && cam_type_is_3d(p->type) && op->nrface > 0) {   /* N13-6 (2026-11-29): picked faces are meshed by c3_mesh_refs (cam3d_rough.c c3_face_mesh) */
         snprintf(op->error, sizeof op->error, "solid faces picked one by one (%d): machining single solid faces is NOT PORTED yet (only whole bodies)", op->nrface);
         free(op->m); op->m = NULL; op->nm = 0; return 0;
     }
@@ -4777,7 +4912,12 @@ int cam_generate(const McamFile *f, CamOp *op) {
        (check_chains_3d -> the 3D contour: gen_contour, its own refusals); what the other operations do with one (Pocket / Facing / Slot /
        ...: chains_to_pock_bounds / chain_to_pock_bound's projection, the 3D engines' boundaries, Engrave's chain_to_ctour_array depth) is
        NOT DECODED: refused */
-    if (p->type != CAM_CONTOUR && cam_op_top(p))   /* (splines / tilted view arcs: refused above / below with their own messages) */
+    /* Pocket (CS-13, 2026-11-30): GeneratePocketToolpath runs check_chains_3d on its chains before chains_to_pock_bounds (decomp/
+       mcmill_all.c l.313530-313541): a chain not flat -> post_pock_warning 0x2309 and no toolpath - the engine's own test (cam2d_pock.c
+       pk_isl_zs, cam2d_pock_open.c, cam2d_pock_rem.c), so the pocket is not refused here with a NOT DECODED message any more. (The
+       projection chain_to_pock_bound -> break_and_append_ent makes - world_to_view of the ends, a tilted arc to a NURBS broken at the
+       given tol - is decoded, decomp c3d_pockbnd2 in formats/chaining.md; Pocket never reaches it with such a chain.) */
+    if (p->type != CAM_CONTOUR && p->type != CAM_POCKET && cam_op_top(p))   /* (splines / tilted view arcs: refused above / below with their own messages) */
         for (int c = 0; c < op->nchains; c++) if (!op->chains[c].solid_idn && op->chains[c].n && cam_chain_3d(f, &op->chains[c]) && chain_has_tilted_line(f, &op->chains[c])) {
             snprintf(op->error, sizeof op->error, "a chain that is not flat in the tool plane (chain %d): this operation's handling of 3D chains is NOT DECODED here (Contour takes them)", c + 1);
             free(op->m); op->m = NULL; op->nm = 0; return 0; }
@@ -4785,7 +4925,11 @@ int cam_generate(const McamFile *f, CamOp *op) {
         for (int c = 0; c < op->nchains; c++) for (int k = 0; k < op->chains[c].n; k++) {
             int ei = op->chains[c].ent[k];
             if (p->type == CAM_CONTOUR && ei >= 0 && ei < f->nents && f->ents[ei].type == E_ARC && f->ents[ei].vw && fabs(fabs(f->ents[ei].vm[8]) - 1) > 1e-9) continue;   /* a tilted arc: a 3D chain (gen_contour3d, else refused there) */
-            if (ei >= 0 && ei < f->nents && f->ents[ei].type == E_ARC && f->ents[ei].vw) { snprintf(op->error, sizeof op->error, "an arc that is not in the tool plane - not supported here"); free(op->m); op->m = NULL; op->nm = 0; return 0; }
+            if (ei >= 0 && ei < f->nents && f->ents[ei].type == E_ARC && f->ents[ei].vw) {
+                /* Pocket: check_chains_3d's warning for a chain holding a tilted arc (CS-13; an arc of a parallel view stays refused here) */
+                int tilted = fabs(fabs(f->ents[ei].vm[8]) - 1) > 1e-9;
+                snprintf(op->error, sizeof op->error, "%s", p->type == CAM_POCKET && tilted ? "Warning - the boundary does not lie in the construction plane" : "an arc that is not in the tool plane - not supported here");
+                free(op->m); op->m = NULL; op->nm = 0; return 0; }
         }
         return cam_generate_op(f, op);
     }
@@ -5168,6 +5312,7 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             if (op->chains[c].solid_idn > 0) fprintf(f, " S%d", op->chains[c].solid_idn);   /* its edges are rebuilt on load */
             else if (op->chains[c].sld && mf) {               /* solid chaining's curves (Ent.gen): their geometry */
                 fprintf(f, " L");
+                if (op->chains[c].src_solid) fprintf(f, " Q%d", op->chains[c].src_solid);   /* ours (SS-3): the solid it was picked on */
                 for (int e = 0; e < op->chains[c].n; e++) { int ei = op->chains[c].ent[e]; if (ei < 0 || ei >= mf->nents) continue; const Ent *en = &mf->ents[ei];
                     fprintf(f, " G%d,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.12g,%.12g:%d", en->type, en->a.x, en->a.y, en->a.z, en->b.x, en->b.y, en->b.z,
                             en->c.x, en->c.y, en->c.z, en->r, en->a0, en->sw, op->chains[c].rev[e]); }
@@ -5184,7 +5329,8 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             const CamRef *r = &op->ref[d]; int32_t idn = r->idn;
             if (mf && r->cls == TP_ECLS_SOLID && r->index >= 0 && r->index < mf->nsolids) idn = mf->solids[r->index].idn;
             if (mf && r->cls == TP_ECLS_SURF && r->index >= 0 && r->index < mf->nsurfs) idn = mf->surfs[r->index].idn;
-            fprintf(f, "REF %x %d %d %x %d\n", (unsigned)r->cls, r->index, idn, r->flags, r->link);
+            if (r->sbody > 0) fprintf(f, "REF %x %d %d %x %d B%d\n", (unsigned)r->cls, -1, 0, r->flags, r->link, r->sbody - 1);   /* ours (SS-4): a solid made here */
+            else fprintf(f, "REF %x %d %d %x %d\n", (unsigned)r->cls, r->index, idn, r->flags, r->link);
         }
         for (int d = 0; d < op->nrface; d++)   /* S4: a solid face picked here: RFACE <index into the REF lines> <face ordinal> <type hex> */
             fprintf(f, "RFACE %d %d %x\n", op->rface[d].ref, op->rface[d].face, (unsigned)op->rface[d].type);
@@ -5205,7 +5351,7 @@ static int ent_matches(const McamFile *mf, int k, int ty, const double *g) {
     const Ent *en = &mf->ents[k];
     return en->type == ty && fabs(en->a.x - g[0]) < 1e-5 && fabs(en->a.y - g[1]) < 1e-5 && fabs(en->b.x - g[2]) < 1e-5 && fabs(en->b.y - g[3]) < 1e-5;
 }
-int cam_load_remap_from, cam_load_remap_by;
+int cam_load_remap_from, cam_load_remap_by, cam_load_remap_from2, cam_load_remap_by2;
 int cam_load_ops(const char *path, McamFile *mf, CamOp ***ops_out) { return cam_load_ops_ord(path, mf, ops_out, NULL); }
 /* ORD (optional): for each op returned, its position among the OP blocks of the file (ops that fail are skipped) */
 int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord) {
@@ -5240,6 +5386,7 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
                 if (*p == 'A') { c->avoid = 1; c->role = 4; p++; continue; }
                 if (*p == 'R') { c->role = (int)strtol(p + 1, &p, 10); continue; }
                 if (*p == 'L') { c->sld = 1; p++; continue; }
+                if (*p == 'Q') { c->src_solid = (int)strtol(p + 1, &p, 10); continue; }   /* ours (SS-3) */
                 if (*p == 'G') {                               /* a solid chain's curve: appended as an Ent.gen entity */
                     double g[13] = { 0 }; int ty = (int)strtol(p + 1, &p, 10), r = 0;
                     for (int k = 0; k < 13 && *p == ','; k++) g[k] = strtod(p + 1, &p);
@@ -5294,20 +5441,22 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
             Hole *h = &cur->holes[cur->nholes]; h->d = 0;
             if (sscanf(line + 5, "%lf %lf %lf", &h->x, &h->y, &h->d) >= 2) cur->nholes++;
         } else if (cur && !strncmp(line, "REF ", 4)) {           /* a 3D reference (cam_write_ops); solids / surfaces by idn when the part has it, else the index */
-            unsigned cls = 0, fl = 0; int ix = -1, idn = 0, link = 0;
-            if (sscanf(line + 4, "%x %d %d %x %d", &cls, &ix, &idn, &fl, &link) == 5) {
+            unsigned cls = 0, fl = 0; int ix = -1, idn = 0, link = 0, sb = -1, pos = 0;
+            if (sscanf(line + 4, "%x %d %d %x %d%n", &cls, &ix, &idn, &fl, &link, &pos) == 5) {
+                if (sscanf(line + 4 + pos, " B%d", &sb) != 1) sb = -1;   /* ours (SS-4): a solid made in this session */
                 if (cur->nref >= CAM_REF_MAX) bad = 1;
+                else if (cls == TP_ECLS_SOLID && sb >= 0) { CamRef *r = &cur->ref[cur->nref++]; memset(r, 0, sizeof *r); r->cls = cls; r->index = -1; r->flags = fl; r->link = link; r->sbody = sb + 1; }
                 else {
                     if (cls == TP_ECLS_SOLID) { if (idn > 0) for (int s = 0; s < mf->nsolids; s++) if (mf->solids[s].idn == idn) { ix = s; break; }
                                                 if (ix < 0 || ix >= mf->nsolids) bad = 1; }
                     else if (cls == TP_ECLS_SURF) { if (idn != 0) for (int s = 0; s < mf->nsurfs; s++) if (mf->surfs[s].idn == idn) { ix = s; break; }
                                                     if (ix < 0 || ix >= mf->nsurfs) bad = 1; }
-                    CamRef *r = &cur->ref[cur->nref++]; r->cls = cls; r->index = ix; r->idn = idn; r->flags = fl; r->link = link;
+                    CamRef *r = &cur->ref[cur->nref++]; r->cls = cls; r->index = ix; r->idn = idn; r->flags = fl; r->link = link; r->sbody = 0;
                 }
             } else bad = 1;
         } else if (cur && !strncmp(line, "RFACE ", 6)) {         /* S4: a picked solid face of the REF line given (cam_write_ops) */
             int rf = -1, fc = -1; unsigned ty = 0;
-            if (sscanf(line + 6, "%d %d %x", &rf, &fc, &ty) == 3 && rf >= 0 && rf < cur->nref && cur->ref[rf].cls == TP_ECLS_SOLID && fc >= 0 && cur->nrface < CAM_REF_FACE_MAX) {
+            if (sscanf(line + 6, "%d %d %x", &rf, &fc, &ty) == 3 && rf >= 0 && rf < cur->nref && cur->ref[rf].cls == TP_ECLS_SOLID && fc >= -1 && cur->nrface < CAM_REF_FACE_MAX) {   /* -1: the body picked whole too (N13-6) */
                 CamRefFace *q = &cur->rface[cur->nrface++]; q->ref = rf; q->face = fc; q->type = (int)ty;
             } else bad = 1;
         } else if (cur && !strncmp(line, "DRIVE ", 6)) {         /* older files: a drive solid; by idn when the part has it, else the index */

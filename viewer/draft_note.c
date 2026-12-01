@@ -110,7 +110,7 @@ int mcam_note_add(McamFile *f, const uint8_t E[0x1c8], const char *text) {
 }
 int mcam_note_create(McamFile *f, const DnGlobals *g, int view, const double pos_world[3], const char *text) {
     double m[9], v[3];
-    if (!mcam_std_view(view ? view : 1, m)) return -1;             /* world_to_view: the reserved views only (the view table: NOT PORTED) */
+    if (!mcam_view_any(view ? view : 1, m)) return -1;             /* world_to_view: the built-in views and the part's (mcam_view_any) */
     for (int i = 0; i < 3; i++) v[i] = m[3 * i] * pos_world[0] + m[3 * i + 1] * pos_world[1] + m[3 * i + 2] * pos_world[2];
     uint8_t E[0x1c8]; dn_calc_note(E, g, view, v);
     return mcam_note_add(f, E, text);

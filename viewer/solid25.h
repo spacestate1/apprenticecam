@@ -21,7 +21,9 @@ typedef struct { double cx, cy, r, a0, sw, tol; int cw; } BArc;   /* cw: the ent
    (xt_mesh.c xt_brep_edges / xt_brep_topo). The slab kernel below stays for builds without OpenCASCADE only (then Extrude refuses). */
 struct OcsBody;
 typedef struct { Slab *s; int n; char name[64]; BArc *arc; int narc; struct OcsBody *occ; uint8_t *xt; size_t xt_n; double xt_scale;
-               int tool; } Body;   /* tool: a Boolean's tool body kept as a hidden tool solid (formats/solid_boolean.md): not drawn, picked or snapped */
+               int tool; int deleted; } Body;   /* tool: a Boolean's tool body kept as a hidden tool solid (formats/solid_boolean.md): not drawn, picked or snapped;
+                                                    deleted: the solid was deleted (an ExFeat delb replayed, formats/solid_delete.md 9): as a tool body, and not written */
+#define BODY_GONE(b) ((b)->tool || (b)->deleted)   /* ours: not drawn, picked, snapped, listed or written */
 
 enum { EX_CREATE = 0, EX_CUT = 1, EX_BOSS = 2 };              /* P+0x00 (BAML OperationTypeCreateBody/Cut/Boss) */
 enum { EXM_DISTANCE = 0, EXM_THROUGH_ALL = 1 };                /* P+0x10 (BAML DistanceMethodDistance/ThroughAll) */
@@ -47,6 +49,8 @@ typedef struct {
     int legacy;             /* ours: read from an old project line, direction still to convert (mcamui feats_read) */
     int rev;                /* ours: a Revolve (Solids > Revolve, formats/solid_revolve.md): the chains are swung about rax (two world points) from ra0 to ra1 degrees instead of swept by dist */
     double rax[6], ra0, ra1;
+    int raxl; double raxt;  /* SPE-6: the axis picked as a line - its entity index + 1 (0: none / not known; since SPE-8 the axis is a line only) and the pick parameter on it
+                               (0 at its first end, 1 at its second; SLD_REVOLVE_PARAMS +0x10 / +0x18, formats/solid_history.md 10.9) */
     int loft, ruled;        /* ours: a Loft (Solids > Loft, formats/solid_loft.md): the chains are the sections in order; SLD_LOFT_PARAMS +0x10 = Create as ruled */
     int sweep;              /* ours: a Sweep (Solids > Sweep, formats/solid_sweep.md): the chains are carried along ExFeat.path; SLD_SWEEP_PARAMS_V8 holds only type + target */
 } ExtrudeParams;
@@ -71,6 +75,7 @@ void body_free(Body *b);
 Body body_copy(const Body *b);
 /* triangles (x y z nx ny nz per vertex) for display; returns the triangle count, *out is malloc'd */
 int body_mesh(const Body *b, float **out);
+int body_mesh_faces(const Body *b, float **out, int **fntri, int *nface);   /* + per face triangle counts (topology order), NULL without faces */
 /* the body's edges as line segments (x y z x y z each) for display - sld_draw_solid_wire; returns the count */
 int body_edges(const Body *b, float **out);
 double body_volume(const Body *b);

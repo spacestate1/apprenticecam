@@ -156,12 +156,12 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
         }
         /* SldFilletOp::Read FUN_180281170: P 0x18 (SysFile version > 9), i32 n_vr, the items */
         if (cham) {   /* SldChamferOp::Read FUN_180277f10: P 0x20 (SysFile version > 9), nothing after it */
-            if (need(&r, 0x20)) { memcpy(o->FP, r.q, 0x20); r.q += 0x20; }
+            if (need(&r, 0x20)) { o->p_off = (size_t)(r.q - body); memcpy(o->FP, r.q, 0x20); r.q += 0x20; }
             if (r.bad) { snprintf(err, errn, "chamfer op truncated"); sld_op_free(o); return 0; }
             if (r.q != r.e) { snprintf(err, errn, "chamfer op: %zu bytes left (Mastercam: sld 259 size mismatch)", (size_t)(r.e - r.q)); sld_op_free(o); return 0; }
             return 1;
         }
-        if (need(&r, 0x18)) { memcpy(o->FP, r.q, 0x18); r.q += 0x18; }
+        if (need(&r, 0x18)) { o->p_off = (size_t)(r.q - body); memcpy(o->FP, r.q, 0x18); r.q += 0x18; }
         o->nvr = gcount(&r, 4); o->vrk = calloc(o->nvr ? o->nvr : 1, sizeof(int));
         o->vra = calloc(o->nvr ? o->nvr : 1, sizeof(uint64_t *)); o->vrb = calloc(o->nvr ? o->nvr : 1, sizeof(uint64_t *));
         for (int i = 0; i < o->nvr && !r.bad; i++) {
@@ -177,7 +177,7 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
     if (!r_base(&r, type, o, err, errn)) { sld_op_free(o); return 0; }
     r_chain(&r, o);
     /* SldExtrudeOp::Read FUN_18027bbe0 */
-    if (need(&r, 0x70)) { memcpy(o->P, r.q, 0x70); r.q += 0x70; }
+    if (need(&r, 0x70)) { o->p_off = (size_t)(r.q - body); memcpy(o->P, r.q, 0x70); r.q += 0x70; }
     o->ntrim = gcount(&r, 8 + 0x18);
     o->trim = calloc(o->ntrim ? o->ntrim : 1, 8); for (int i = 0; i < o->ntrim; i++) o->trim[i] = g64(&r);
     o->trim_data = calloc(o->ntrim ? o->ntrim : 1, 0x18); if (o->ntrim && need(&r, (size_t)o->ntrim * 0x18)) { memcpy(o->trim_data, r.q, (size_t)o->ntrim * 0x18); r.q += (size_t)o->ntrim * 0x18; }
@@ -325,7 +325,7 @@ void sld_fxfp_put(uint8_t *P, const SldFxfP *p) {
 }
 
 void sld_new_free(SldNew *s, int n) {
-    for (int i = 0; i < n; i++) { for (int k = 0; k < s[i].nops; k++) sld_op_free(&s[i].ops[k]); free(s[i].ops); }
+    for (int i = 0; i < n; i++) { for (int k = 0; k < s[i].nops; k++) sld_op_free(&s[i].ops[k]); free(s[i].ops); free(s[i].fid); free(s[i].fpt); }
     free(s);
 }
 

@@ -475,6 +475,58 @@ int xt_faces(const XtSchema *s, const uint8_t *xb, size_t n, int **node_idx, cha
     return nf;
 }
 
+/* sld-names2 (formats/surface_selection.md 7.10): the body's edges and faces in the order PK_BODY_ask_edges / PK_BODY_ask_faces return them -
+   the order FUN_18004a8f0 (decomp/solid_history/h21_bodyop2.c) hands FUN_1802656b0, i.e. the order of an op's McEptr records. [inferred from
+   the XT's own lists, checked against Mastercam's stored records: formats/surface_selection.md 7.10] edges = the body's edge list (BODY.edge,
+   EDGE.next), faces = regions (BODY.region, REGION.next) -> shells (REGION.shell, SHELL.next) -> faces (SHELL.face, FACE.next). Each entry =
+   the entity's ordinal in node index order (faces: xt_faces' numbering; edges: among the EDGE nodes). Returns 1, the arrays malloc'd */
+int xt_body_order_nodes(const XtSchema *s, const uint8_t *xb, size_t n, int nodes, int **edges, int *ne, int **faces, int *nf, char *err);
+int xt_body_order(const XtSchema *s, const uint8_t *xb, size_t n, int **edges, int *ne, int **faces, int *nf, char *err) { return xt_body_order_nodes(s, xb, n, 0, edges, ne, faces, nf, err); }
+/* NODES: the entries are node indices instead of ordinals */
+int xt_body_order_nodes(const XtSchema *s, const uint8_t *xb, size_t n, int nodes, int **edges, int *ne, int **faces, int *nf, char *err) {
+    char e[128] = ""; Model m = { s, NULL, 0 };
+    *edges = *faces = NULL; *ne = *nf = 0;
+    if (!s) { if (err) snprintf(err, 128, "no schema"); return 0; }
+    if (!parse(&m, xb, n, e)) { free(m.by_idx); if (err) snprintf(err, 128, "%s", e); return 0; }
+    int *eo = xcalloc((size_t)m.maxidx + 2, sizeof *eo), *fo = xcalloc((size_t)m.maxidx + 2, sizeof *fo), ke = 0, kf = 0;
+    const Node *body = NULL;
+    for (int i = 2; i <= m.maxidx; i++) { const Node *x = node(&m, i); if (!x) continue;
+        if (is(&m, x, "EDGE")) eo[i] = ++ke; else if (is(&m, x, "FACE")) fo[i] = ++kf; else if (!body && is(&m, x, "BODY")) body = x; }
+    int *E = xcalloc((size_t)ke + 1, sizeof *E), *Fc = xcalloc((size_t)kf + 1, sizeof *Fc), cE = 0, cF = 0, ok = body != NULL;
+    char *seen = xcalloc((size_t)m.maxidx + 2, 1);
+    if (body) {
+        for (int p = fptr(&m, body, "edge"); node(&m, p) && is(&m, node(&m, p), "EDGE") && !seen[p] && cE < ke; p = fptr(&m, node(&m, p), "next")) { seen[p] = 1; E[cE++] = nodes ? p : eo[p] - 1; }
+        for (int r = fptr(&m, body, "region"); node(&m, r) && is(&m, node(&m, r), "REGION") && !seen[r]; r = fptr(&m, node(&m, r), "next")) { seen[r] = 1;
+            for (int sh = fptr(&m, node(&m, r), "shell"); node(&m, sh) && is(&m, node(&m, sh), "SHELL") && !seen[sh]; sh = fptr(&m, node(&m, sh), "next")) { seen[sh] = 1;
+                for (int f = fptr(&m, node(&m, sh), "face"); node(&m, f) && is(&m, node(&m, f), "FACE") && !seen[f] && cF < kf; f = fptr(&m, node(&m, f), "next")) { seen[f] = 1; Fc[cF++] = nodes ? f : fo[f] - 1; } } }
+    }
+    if (cE != ke || cF != kf) { ok = 0; if (err) snprintf(err, 128, "the body's lists reach %d / %d edges, %d / %d faces", cE, ke, cF, kf); }
+    free(seen); free(eo); free(fo); free(m.by_idx);
+    if (!ok) { free(E); free(Fc); if (err && !err[0]) snprintf(err, 128, "no BODY node"); return 0; }
+    *edges = E; *ne = cE; *faces = Fc; *nf = cF;
+    return 1;
+}
+
+/* the node_id of every FACE node in node order (xt_faces' numbering): Parasolid's identifier of the face within its body, kept by every transmit
+   of that body (the solid's XT and a SldBodyOp's own copy of it number their nodes apart, measured: TUTORIAL #7, HOUSING COVER) */
+int xt_face_node_ids(const XtSchema *s, const uint8_t *xb, size_t n, int **ids, char *err) {
+    char e[128] = ""; Model m = { s, NULL, 0 };
+    *ids = NULL;
+    if (!s) { if (err) snprintf(err, 128, "no schema"); return -1; }
+    if (!parse(&m, xb, n, e)) { free(m.by_idx); if (err) snprintf(err, 128, "%s", e); return -1; }
+    int nf = 0, cap = 0, *ix = NULL;
+    for (int i = 2; i <= m.maxidx; i++) {
+        const Node *f = node(&m, i);
+        if (!f || !is(&m, f, "FACE")) continue;
+        const uint8_t *q = fld(&m, f, "node_id"); int32_t v = 0; if (q) memcpy(&v, q, 4);
+        if (nf == cap) { cap = cap ? cap * 2 : 64; ix = xrealloc(ix, sizeof *ix * (size_t)cap); }
+        ix[nf++] = v;
+    }
+    free(m.by_idx);
+    *ids = ix;
+    return nf;
+}
+
 /* ------------------------------------------------------------------------------------------------ solid chains */
 /* the edges of one loop (from its first halfedge, forward) appended to *out (mm, XY arcs) */
 static void loop_edges(Model *mp, const Node *lp, XtEdge **out, int *ne, int *cap) {

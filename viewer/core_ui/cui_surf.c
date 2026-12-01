@@ -1308,36 +1308,95 @@ static int lf_sample(const FbEnt *E, int n, int N, LfPt *out) {
 typedef struct { double a[4][3]; } LfSeg;
 static uint8_t *lf_lofted(LfSeg **S, int nch, int M, int shaded, double tol, uint32_t *rn, const char **why);
 static void lf_span_seg(const LfPt *a, const LfPt *b, double tol, LfSeg *s);
+/* Sections (sync chaining, formats/chaining.md "Sync modes"): FUN_1806ff040 (decomp/surfloft/loft2.c l.1775) walks each chain's nodes -
+   a curve adds its length to the section and its length / point count (FUN_1806ff5f0) to the step minimum (above tol), a type 2 node
+   closes the section: count = section length / step (1 when the length is not above tol), the section's count the largest over the
+   chains, the step starts again at 1e38; the chain's end closes its last section; a chain with another number of sections than the
+   first: post_warning 5621 "Warning - inconsistent number of syncs" and no surface. Before a curve's length is added, while no
+   corner was found yet, FUN_1806ff6d0 (loft3.c l.164): with the section's length so far above tol, the unit tangent at the curve's
+   traversed start against the last curve's traversed end tangent, dot < 0.99 = a sharp corner; break_ctour_smart then posts
+   5622 "Sharp corners in the Curve geometry will be ignored unless sync-ed!" (param_7 = 1: and goes on). break_ctour_smart
+   (loft.c l.993) samples every section on its own (FUN_1807002a0 + FUN_1806fe0f0: count points, the section's length / (count - 1)
+   apart, the end exact), filter_ctour_dat (l.2430) drops interior points per section, and FUN_180702860 (loft3.c l.336) fits the
+   spans section by section: at a section's end the next section's first point (the same position, its own tangent) starts the next
+   span - spans = the kept points less one per section */
 static uint8_t *lf_general(const Chain *ch, int nch, int lofted, int shaded, uint32_t *rn, const char **why) {
     const McSysTol *st = mc_systol_units(mcam_is_metric(&F)); double tol = st->tol, dev = st->surf_step_chord_dev;
-    FbEnt **E = calloc(nch, sizeof *E); int *ne = calloc(nch, sizeof *ne), N = 0;
-    for (int c = 0; c < nch; c++) {                    /* FUN_1806ff040: the section's counts */
-        E[c] = malloc(sizeof(FbEnt) * 4096); ne[c] = fb_chain_ents(&ch[c], E[c], 4096);
-        double L = 0, step = 1e38;
-        for (int i = 0; i < ne[c]; i++) { double l = fb_len(E[c][i].e); int k = lf_npts(E[c][i].e, dev, tol); double s = l / k; if (tol < s && s < step) step = s; L += l; }
-        int cnt = tol < L ? (int)(short)(int)(L / step) : 1; if (cnt > N) N = cnt;
+    FbEnt **E = calloc(nch, sizeof *E); int *ne = calloc(nch, sizeof *ne), **sec = calloc(nch, sizeof *sec), nsec = 0, cntcap = 16;
+    int *cnt = calloc(cntcap, sizeof *cnt), corner = 0; double prevt[3] = { 0, 0, 0 };
+    LfPt **P = calloc(nch, sizeof *P); char *drop = NULL; int *sa = NULL, *sb = NULL, N = 0, segs = 0;
+    for (int c = 0; c < nch; c++) {                    /* FUN_1806ff040: the sections' counts */
+        E[c] = malloc(sizeof(FbEnt) * 4096); ne[c] = 0; sec[c] = malloc(sizeof(int) * 4096);
+        int s = 0, m = 0; double L = 0, step = 1e38;
+        for (int k = 0; k <= ch[c].n; k++) {
+            for (; m < ch[c].nmark && ch[c].mark[m].at == k; m++) {
+                if (ch[c].mark[m].type != 2) continue;  /* only type 2 nodes close a section */
+                int q = tol < L ? (int)(short)(int)(L / step) : 1;
+                if (s >= cntcap) { cntcap *= 2; cnt = realloc(cnt, sizeof *cnt * cntcap); }
+                if (c == 0) cnt[s] = 0;
+                if (cnt[s] < q) cnt[s] = q;
+                s++; L = 0; step = 1e38;
+            }
+            if (k == ch[c].n) break;
+            int e = ch[c].ent[k]; if (e < 0 || e >= F.nents || !F.ents[e].type || ne[c] >= 4096) continue;
+            int ispt = F.ents[e].type == E_POINT;          /* a point node (Sync by Branch's FUN_180216850) */
+            if (!ispt && !fb_curve(&F.ents[e])) continue;  /* fb_chain_ents */
+            FbEnt *fe = &E[c][ne[c]]; fe->e = &F.ents[e]; fe->rev = ch[c].rev ? ch[c].rev[k] : 0; sec[c][ne[c]++] = s;
+            if (ispt) continue;                            /* FUN_1806ff5f0: 1 point, length_ent 0: no step, no length; its FUN_1806ff6d0 tangent: NOT DECODED
+                                                              (a point node is alone in its section: never checked against) */
+            double l = fb_len(fe->e); int kk = lf_npts(fe->e, dev, tol); double sp = l / kk; if (tol < sp && sp < step) step = sp;
+            if (!corner) {                                 /* FUN_1806ff6d0 */
+                double t1, t2, ts[3], te[3]; fb_t1t2(fe->e, &t1, &t2);
+                if (tol < L) { lf_tan(fe->e, fe->rev ? t2 : t1, fe->rev, ts); if (ts[0] * prevt[0] + ts[1] * prevt[1] + ts[2] * prevt[2] < 0.99) corner = 1; }
+                if (!corner) { lf_tan(fe->e, fe->rev ? t1 : t2, fe->rev, te); memcpy(prevt, te, sizeof te); }
+            }
+            L += l;
+        }
+        int q = tol < L ? (int)(short)(int)(L / step) : 1;   /* the chain's end closes its last section */
+        if (s >= cntcap) { cntcap *= 2; cnt = realloc(cnt, sizeof *cnt * cntcap); }
+        if (c == 0) cnt[s] = 0;
+        if (cnt[s] < q) cnt[s] = q;
+        if (c == 0) nsec = s + 1;
+        else if (nsec != s + 1) { cui_message("apprenticeCAM", "Warning - inconsistent number of syncs"); *why = "inconsistent number of syncs"; goto fail; }   /* 5621 */
     }
-    N += 1; if (N < (lofted ? 3 : 2)) N = lofted ? 3 : 2;   /* FUN_1806ff040: at least 2 (3 with param_12) */
-    LfPt **P = calloc(nch, sizeof *P);
-    for (int c = 0; c < nch; c++) { P[c] = malloc(sizeof(LfPt) * N); if (lf_sample(E[c], ne[c], N, P[c])) { *why = "a chain could not be followed"; goto fail; } }
-    /* filter_ctour_dat: the interior points every chain can drop */
-    char *drop = calloc(N, 1); int run = 0;
-    for (int j = 1; j <= N - 2; j++) {
-        int a = j - 1 - run, ok = 1;
-        for (int c = 0; c < nch && ok; c++) { double bz[4][3]; lf_span(&P[c][a], &P[c][j + 1], tol, bz); for (int q = a + 1; q <= j && ok; q++) if (!(lf_proj(bz, P[c][q].p) < dev)) ok = 0; }
-        drop[j] = (char)ok; run = ok ? run + 1 : 0;
+    for (int s = 0; s < nsec; s++) { cnt[s] += 1; if (cnt[s] < (lofted ? 3 : 2)) cnt[s] = lofted ? 3 : 2; N += cnt[s]; }   /* at least 2 (3 with param_12) */
+    if (corner) cui_message("apprenticeCAM", "Sharp corners in the Curve geometry will be ignored unless sync-ed!");   /* break_ctour_smart: 5622, then on */
+    for (int c = 0; c < nch; c++) {                    /* break_ctour_smart: every section sampled on its own */
+        P[c] = malloc(sizeof(LfPt) * N);
+        for (int s = 0, o = 0, i0 = 0; s < nsec; o += cnt[s], s++) {
+            int i1 = i0, npt = 0; while (i1 < ne[c] && sec[c][i1] == s) { npt += E[c][i1].e->type == E_POINT; i1++; }
+            if (npt && i1 - i0 == 1) {                     /* a point section: FUN_1807002a0 / FUN_1806fe0f0 creep on the point - every point there,
+                                                              the tangent v_z_3d (0, 0, 1) (no curve: & 0x8e clear) */
+                for (int j = 0; j < cnt[s]; j++) { const Ent *pe = E[c][i0].e; LfPt *q = &P[c][o + j]; q->p[0] = pe->a.x; q->p[1] = pe->a.y; q->p[2] = pe->a.z; q->t[0] = 0; q->t[1] = 0; q->t[2] = 1; }
+                i0 = i1; continue;
+            }
+            if (npt) { *why = "a section with a point and curves (NOT DECODED)"; goto fail; }
+            if (i1 == i0 || lf_sample(E[c] + i0, i1 - i0, cnt[s], P[c] + o)) { *why = "a chain could not be followed"; goto fail; }
+            i0 = i1;
+        }
     }
-    int *keep = malloc(sizeof(int) * N), M = 0; for (int j = 0; j < N; j++) if (!drop[j]) keep[M++] = j;
-    free(drop);
+    /* filter_ctour_dat: per section, the interior points every chain can drop */
+    drop = calloc(N, 1);
+    for (int s = 0, o = 0; s < nsec; o += cnt[s], s++) {
+        int run = 0;
+        for (int j = 1; j <= cnt[s] - 2; j++) {
+            int a = j - 1 - run, ok = 1;
+            for (int c = 0; c < nch && ok; c++) { double bz[4][3]; lf_span(&P[c][o + a], &P[c][o + j + 1], tol, bz); for (int q = a + 1; q <= j && ok; q++) if (!(lf_proj(bz, P[c][o + q].p) < dev)) ok = 0; }
+            drop[o + j] = (char)ok; run = ok ? run + 1 : 0;
+        }
+    }
+    sa = malloc(sizeof(int) * N); sb = malloc(sizeof(int) * N);   /* FUN_180702860: the spans, section by section */
+    for (int s = 0, o = 0; s < nsec; o += cnt[s], s++) { int prev = o; for (int j = o + 1; j < o + cnt[s]; j++) if (!drop[j]) { sa[segs] = prev; sb[segs] = j; segs++; prev = j; } }
+    free(drop); drop = NULL;
     if (lofted) {                                        /* FUN_180702fc0's lofted branch: the chains' Hermite spans through the kept points */
         LfSeg **SG = calloc(nch, sizeof *SG);
-        for (int c = 0; c < nch; c++) { SG[c] = malloc(sizeof(LfSeg) * (M - 1)); for (int s2 = 0; s2 < M - 1; s2++) lf_span_seg(&P[c][keep[s2]], &P[c][keep[s2 + 1]], tol, &SG[c][s2]); }
-        uint8_t *R = lf_lofted(SG, nch, M - 1, shaded, tol, rn, why);
-        for (int c = 0; c < nch; c++) free(SG[c]); free(SG); free(keep);
-        for (int c = 0; c < nch; c++) { free(E[c]); free(P[c]); } free(E); free(ne); free(P);
+        for (int c = 0; c < nch; c++) { SG[c] = malloc(sizeof(LfSeg) * segs); for (int s2 = 0; s2 < segs; s2++) lf_span_seg(&P[c][sa[s2]], &P[c][sb[s2]], tol, &SG[c][s2]); }
+        uint8_t *R = lf_lofted(SG, nch, segs, shaded, tol, rn, why);
+        for (int c = 0; c < nch; c++) free(SG[c]); free(SG); free(sa); free(sb);
+        for (int c = 0; c < nch; c++) { free(E[c]); free(P[c]); free(sec[c]); } free(E); free(ne); free(P); free(sec); free(cnt);
         return R;
     }
-    int segs = M - 1, ncu = 3 * segs + 1, ncv = nch, nku = (segs + 1) * 3 + 2, nkv = (nch - 1 + 1) * 1 + 2;
+    int ncu = 3 * segs + 1, ncv = nch, nku = (segs + 1) * 3 + 2, nkv = (nch - 1 + 1) * 1 + 2;
     *rn = 0x118 + 8 * (uint32_t)(nku + nkv + 3 * ncu * ncv);
     uint8_t *R = calloc(1, *rn); uint32_t cls = 0x100; memcpy(R, &cls, 4);
     memcpy(R + 0x100, &nku, 4); memcpy(R + 0x104, &nkv, 4); memcpy(R + 0x108, &ncu, 4); memcpy(R + 0x10c, &ncv, 4);
@@ -1347,7 +1406,7 @@ static uint8_t *lf_general(const Chain *ch, int nch, int lofted, int shaded, uin
     K[k++] = 0; for (int i = 0; i <= nch - 1; i++) K[k++] = i; K[k++] = nch - 1;
     double *C = K + nku + nkv;
     for (int c = 0; c < nch; c++) for (int s = 0; s < segs; s++) {
-        double bz[4][3]; lf_span(&P[c][keep[s]], &P[c][keep[s + 1]], tol, bz);
+        double bz[4][3]; lf_span(&P[c][sa[s]], &P[c][sb[s]], tol, bz);
         for (int r = 0; r < 4; r++) { int iu = 3 * s + r; for (int q = 0; q < 3; q++) C[3 * ((size_t)c * ncu + iu) + q] = bz[r][q]; }
     }
     uint8_t *S = R + 0x68; S[0] = 0; wdd_(S + 8, 0); wdd_(S + 0x10, segs); wdd_(S + 0x18, 0); wdd_(S + 0x20, nch - 1);
@@ -1356,18 +1415,19 @@ static uint8_t *lf_general(const Chain *ch, int nch, int lofted, int shaded, uin
         double su[3], sv[3], N3[3], cz[3]; int sm = segs / 2, cm = (nch - 1) / 2; double uf = segs * 0.5 - sm, vf = (nch - 1) * 0.5 - cm;
         if (sm >= segs) { sm = segs - 1; uf = 1; } if (cm >= nch - 1) { cm = nch - 2; vf = 1; }
         double b0[4][3], b1[4][3], p0[3], p1[3], q0[3], q1[3], h = 1e-6;
-        lf_span(&P[cm][keep[sm]], &P[cm][keep[sm + 1]], tol, b0); lf_span(&P[cm + 1][keep[sm]], &P[cm + 1][keep[sm + 1]], tol, b1);
+        lf_span(&P[cm][sa[sm]], &P[cm][sb[sm]], tol, b0); lf_span(&P[cm + 1][sa[sm]], &P[cm + 1][sb[sm]], tol, b1);
         lf_bez(b0, uf - h < 0 ? 0 : uf - h, p0); lf_bez(b0, uf + h > 1 ? 1 : uf + h, p1); lf_bez(b1, uf - h < 0 ? 0 : uf - h, q0); lf_bez(b1, uf + h > 1 ? 1 : uf + h, q1);
         for (int q = 0; q < 3; q++) { su[q] = (1 - vf) * (p1[q] - p0[q]) + vf * (q1[q] - q0[q]); double a[3], bb[3]; lf_bez(b0, uf, a); lf_bez(b1, uf, bb); sv[q] = bb[q] - a[q]; }
         cross(su, sv, N3); cplane_dir(2, cz); if (fb_dot(N3, cz) < 0) fl |= 4;
     }
     w16_(S + 6, fl);
-    free(keep);
-    for (int c = 0; c < nch; c++) { free(E[c]); free(P[c]); } free(E); free(ne); free(P);
+    free(sa); free(sb);
+    for (int c = 0; c < nch; c++) { free(E[c]); free(P[c]); free(sec[c]); } free(E); free(ne); free(P); free(sec); free(cnt);
     if (mcsb_finish(&F, R, *rn, shaded, tol)) { free(R); *why = "a parameter range below 1e-12"; return NULL; }
     return R;
 fail:
-    for (int c = 0; c < nch; c++) { free(E[c]); free(P[c]); } free(E); free(ne); free(P);
+    free(drop); free(sa); free(sb);
+    for (int c = 0; c < nch; c++) { free(E[c]); free(P[c]); free(sec[c]); } free(E); free(ne); free(P); free(sec); free(cnt);
     return NULL;
 }
 static int lf_alike_lofted(const Ent *const *E, const int *rv, const int *ne, int nch);
@@ -1382,7 +1442,9 @@ int srf_loft_exec(Chain *ch, int nch, int ruled, int level, int color, char *msg
     for (int c = 0; c < nch; c++) { ne[c] = fb_chain_ents(&ch[c], tmp, 4096); for (int i = 0; i < ne[c]; i++) { E[c * 4096 + i] = tmp[i].e; rv[c * 4096 + i] = tmp[i].rev; } }
     free(tmp);
     if (srf_surface_type() != 2) { snprintf(msg, msgn, "Loft: surface type %d (configuration 10014) is NOT PORTED", srf_surface_type()); free(E); free(rv); free(ne); return 0; }
-    if (ruled) {                                         /* all_chains_alike (ruled, NURBS) -> FUN_180701c20 */
+    int alike_ok = cam_chain_nsections(&ch[0], NULL) < 2;   /* all_chains_alike: number_of_syncs(the first chain) < 2 (decomp/surfloft/loft.c l.368) */
+    if (!alike_ok) ;
+    else if (ruled) {                                    /* all_chains_alike (ruled, NURBS) -> FUN_180701c20 */
         int d, rat;
         if (mcsb_loft_alike(&F, E, rv, ne, nch, tol, &d, &rat)) { tried = 1; R = mcsb_loft_alike_ruled(&F, E, rv, ne, nch, d, rat, cz, solid_mode != 0, tol, &n); if (!R) why = "the chains could not be converted"; }
     } else if (lf_alike_lofted(E, rv, ne, nch)) {        /* all_chains_alike (lofted) -> FUN_1807012f0 */

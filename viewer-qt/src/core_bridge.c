@@ -101,7 +101,7 @@ void qc_load_config(void) {
 /* the system units changed (core_ui cui_units_set -> cui_hooks.config_reload): ChangeConfiguration reads the new current configuration
    (ReadCfgFile) - its items again, the grid from its [GRID SETTINGS] over set_default_grid(IsMetric) */
 void qc_reload_config(void) {
-    note_pick_config_changed();
+    note_pick_config_changed(); dim_pick_config_changed();
     screen_colors_load();
     grid_defaults(mc_units_metric);
     load_view_factors();
@@ -192,6 +192,7 @@ void qc_level_vis_click(int level) {
     if (level == geo_level && mc_main_level_vis) nv = 1;
     mcam_level_set(&F, level, nv); F.lvl_dirty = 1;
     scene_reupload(); overlay_dirty = 1;
+    if (F.ndims || F.ndnew) dims_refresh(1);           /* dimensions on the level drawn / hidden (core_ui cui_dim.c, DM-2) */
 }
 void qc_level_counts(int counts[256]) {                  /* levels_ui.inc: entities, not polylines */
     memset(counts, 0, 256 * sizeof(int));

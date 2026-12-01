@@ -363,7 +363,7 @@ void az_step(int dir) {                                     /* Previous / Next: 
 }
 void az_start(int picked) {                                 /* AnalyzeStart: the pre-selection, else the picked entity */
     az_n = 0;
-    for (int i = 0; ent_sel && i < ent_sel_n && az_n < 512; i++) if (ent_sel[i] && F.ents[i].type && F.ents[i].type != E_NOTE && F.ents[i].type != E_MESH && (F.ents[i].type != E_SURF || az_surf_ok(i))) az_list[az_n++] = i;   /* notes: Analyze's
+    for (int i = 0; ent_sel && i < ent_sel_n && az_n < 512; i++) if (ent_sel[i] && F.ents[i].type && !ENT_DRAFTING(F.ents[i].type) && F.ents[i].type != E_MESH && (F.ents[i].type != E_SURF || az_surf_ok(i))) az_list[az_n++] = i;   /* notes: Analyze's
                                                                       drafting dialog NOT PORTED */   /* surfaces: the ported dialogs only (az_surf_ok) */
     if (!az_n && picked >= 0) az_list[az_n++] = picked;
     if (!az_n) return;

@@ -424,3 +424,291 @@ Solids of the part itself are written as stored (no op of this program changes t
 - solid_compare scenes `sv_*`: a new part with a solid (2017), a solid added to a copy of test-cube-10mm (X9), an edited op regenerated and
   saved, a refused draft; each written part is read back by tools/sld_hist.py (golden *.sldhist), reopened in the app (part solid +
   history rows), and its history replays to the stored XT (sld_replay_test).
+
+## 9. Double-click in the Solids manager (2026-11-29; user: "when I double-click a solid that has been extruded I should be able to modify the properties of the extrude")
+Source: mastercam.dll, the history tree's MFC message map at .rdata 0x1805f5d20 (read from the image: 32-byte AFX_MSGMAP_ENTRY records,
+`WM_LBUTTONDBLCLK` 0x203 -> `FUN_1802304c0`; there is no reflected `NM_DBLCLK`); decompiles decomp/sldtree/sldmgr_dbl.c (headless Ghidra
+mc2017, FUN_18022d2b0 / FUN_18022fea0 / FUN_18022d320 / FUN_18022cf20 and callees) and decomp/mastercam_solidsmgr.c (FUN_1802304c0,
+FUN_180234030, the item kinds of FUN_180232f40 / FUN_1802326e0 / FUN_180232d00).
+- `FUN_1802304c0`: clears the drag flag (+0x408), calls `Ordinal_3662` with the message (the tree control's own handling first: a row
+  with children expands / collapses - the Qt tree does this by itself, expandsOnDoubleClick), then `FUN_18022d2b0(this, point)`.
+- `FUN_18022d2b0`: the item under the point (CTreeCtrl::HitTest, Ordinal_7490) and its item data (Ordinal_5493); item kind 1 = solid,
+  2 = op, 3 = "Stop Op". Kinds 1 and 3: nothing. Kind 2: only when `mc_op_isEditable(solid, op index)` -> `FUN_18022d320`.
+- `FUN_18022d320` = the routine of the menu's Edit Parameters (command 0x8118 -> `FUN_18022fea0` -> the same `FUN_18022d320` on the
+  selected op row): `FUN_180234030(1)` (no tree drag pending at +0x420, `sld_solids_ok(1)`), `ps_reset_all_hilights`,
+  `mc_op_modifyOpParams(solid, op index)`, `FUN_18022db10(1)` (row images), `update_graphics(1, 1)`.
+So a double-click on an editable op row is Edit Parameters, for every op type mc_op_modifyOpParams handles.
+Ported (core_ui `sm_dblclk`, Qt managers.cpp SolidsManager itemDoubleClicked): a feature row made here (row kind 2) runs the menu's
+Edit Parameters when the menu enables it - Extrude / Revolve / Sweep / Loft (ex_edit), the fillet-panel ops (fl_edit: Constant /
+Variable / Face to Face Fillet, Chamfers, Boolean, Trim, Draft, Pattern, Shell) and the Solids > Simple primitives (geo_prim_edit).
+An op of a part's solid (row kind 4): section 10 (stored Extrude / Cut / Boss). NOT PORTED:
+the Bounding Box panel's Block / Cylinder (its modify mode), ps_reset_all_hilights' own effect (the edits clear their selections).
+Test: solid_scenes.txt `sm_dblclk_*` (real double-click events on the rows, positions printed by the `smrowpos` step).
+
+## 10. Editing an op of a part solid (2026-11-29, user decision SPE-1; core_ui cui_pedit.c, mcam_saveops.c)
+Mastercam: section 9's double-click and the menu's Edit Parameters both call `mc_op_modifyOpParams(solid, op index)`; a stored op is the
+solid's McOperation as any other, so for an SldExtrudeOp it is the Extrude command in edit mode (SolidsExtrudeApp with the op, app+0x20 = 1,
+slot 1 FUN_1800dec40 loads P, the chains and the chain data - formats/extrude.md 1.7). After the edit the history is replayed
+(`FUN_18026b6b0`, section 4: each op's regenerate, the replayed records matched to the stored ones by content) and the save writes the solid
+as every solid (`sld_save_solids` -> `FUN_1800c6d20`: SOLIDXMT, the XT of the current body, u32 N + the name, the McOpsFile; header +0x0c
+stays 0). The record ids are save-time tokens (3.2.1 "Ids"; resolved by value, FUN_18026a240), so when the replay gives the same names the
+stored records are written as they are.
+Ported (stored Extrude / Cut / Boss):
+- Edit Parameters (row kind 4, greyed unless the op can be edited here) and the double-click load the stored op into the Extrude panel
+  (`pe_feat`: P -> the panel values, draft angle radians -> degrees as FUN_1801308a0; the chains from the op's entity eptrs + reversed flags;
+  per chain its direction from SLD_EXT_CHAIN_DATA +0). The command runs in edit mode (ex_edit_idx = EX_PE_IDX).
+- Preview / OK: the stored history replayed on OpenCASCADE (viewer/sld_names.cpp, SS-5) with the edited op's P bytes patched in the ops
+  block (only the fields of SLD_EXTRUDE_PARAMS; padding and target as stored). Accepted only when every replayed op's names equal the stored
+  ones - n1, n2 and the removed-records list n3 (`sld_names_make_raw` strict). Then the solid's XT = the replayed body's (occt_xt, key = the
+  solid's name, Parasolid 27 / 28 by the solid version 0x1a / 0x1c) and its ops block = the patched one; one undo step (U_PEDIT). OK with
+  unchanged values does not rebuild (FUN_180130490, as for a new op). Apply ends the edit like OK (ours: no new op on a part solid).
+- Save (`mcam_saveops.c`): the SOLIDXMT record's +0x168 = the new XT size, the tail = the new XT + the stored trailer (N, name) + the edited
+  ops block; the SOLID_ID record's box (+0x78 / +0x90) = the replayed body's box (as for a solid made here). Everything else as stored.
+  A whole-body SldToolPOp appended by the same save (SS-4) is appended to the rebuilt tail.
+- Project (.mcamui, ours): SOLIDHIST sld_N bytes + OH hex lines = the edited ops block; the reader replays it (pe_load_ops).
+Refused with the reason (the edit stays open / the item greyed; NOT PORTED):
+- a solid whose stored history does not replay here with the stored names (formats/surface_selection.md 7.9) - e.g. BRACKET4;
+- (since SPE-2 item 2, 10.2: an edit that changes the records is written as the replay makes them; refused only when a toolpath face pick names a removed record);
+- changing the op's type, its chains or a chain's direction (the op type, the chain records and SLD_EXT_CHAIN_DATA would change);
+- ops other than Extrude / Cut / Boss, Constant Fillet and Chamfer (10.3); solid versions other than 0x1a / 0x1c.
+Toolpaths that use the edited solid: 10.1. Tests: solid_scenes.txt `pe_*`
+(test-cube-10mm: Extrude 6 -> 20 saved and reopened,
+undo / redo, unchanged OK, project round trip, a real double-click; refusals: the Cut to a Distance, a type change, BRACKET4).
+
+### 10.1 Toolpaths after an edit (SPE-2 item 3; decomp/sld_regen/regen_rename.c, decomp/dirty/core_tooldirty.c)
+The replay FUN_18026b6b0 regenerates every active op (vfunc 0x118 active, then vfunc 200). An SldToolPOp's regenerate (FUN_18028f030) re-resolves
+its stored face lists through FUN_180269310 - one that does not resolve sets op +9 / +0xa and shows sld 307 - and then, with op +0x16c set (its
+ctor FUN_18028c700 sets 1), calls mccore `list_op_check_ent(solid entity, its eptr, op +0xf4)`. For a SOLID_ID that function skips the
+geometry compare and takes every op with a TP record of the solid (CAssocUtils::GetOperationsByGeometry -> GetToolpathEntitiesByGeometry; the op
+id argument only matters for -2), setting op +0x94 = 1 (+0x97 = 0, +0xac4 = 1) on each op not dirty yet. The replay ends with
+`list_op_check_ent(solid, eptr, -2)`, whose -2 branch only takes FBM ops, and `list_op_check_ent_md_solid_stock_components`.
+`sld_regen_solid` additionally runs FUN_18029f5a0 (stock-model ops 0x8b: mark_stockmodel_dirty + mark_op_dependents) when an op is dirty.
+Ported (cui_pedit.c pe_dirty_toolpaths after an OK): a history with an active toolpath op dirties every op using the solid (cui_dirty.c
+dirty_solid_users; it now also takes an op taken over here whose own references do not name the solid but whose stored TP records do, as
+GetOperationsByGeometry reads the TP records). NOT PORTED: the opcode 0x88 / FBM / 0x8b special cases, the -2 FBM pass, the stock-model
+pass. Test: op_scenes.txt `pe_toolpath_dirty` (test-cube with a Raster on a side face, saved, reopened, regenerated: no op dirty; Extrude
+6 -> 12: op 5 dirty; regenerated again: clean).
+
+### 10.2 An edit that changes the records (SPE-2 item 2; decomp/sld_regen/regen_rename.c)
+`FUN_180265240` is not a renaming: after an op's regenerate it resolves the op's bit-27 records (kinds 0x13-0x1e / 0x3f / 0x53 / 0x54: both refs,
+0x2f-0x32 / 0x55: ref1) from Parasolid tags to the records on those entities (FUN_180030a10 -> FUN_180049740) and clears the bit. The records
+change in the replay itself: `FUN_18026b6b0` (the replay) runs, per active op, vfunc 200 (the op's regenerate makes its lists anew with its
+own naming, 3.2 / 3.2.1), then FUN_180265240, then `FUN_1802645c0`: per list (the stored n1 against the new n1, the stored n2 against the new
+n2) each stored record not gone takes the FIRST new record not yet taken whose content equals it - `FUN_18002abd0`: same kind and op id;
+entity kinds (1-0x12, 0x1f-0x27, 0x2b, 0x2c) by ref1's value; two-ref kinds (0x13-0x1e, 0x28-0x2a, 0x3f, 0x42, 0x53, 0x54) recursively, the
+refs in either order; split pieces (0x2d-0x33, 0x3d, 0x3e, 0x41, 0x43, 0x44) by their parent record recursively; 0x3b / 0x3c by ref1's value;
+0x55 ref1 recursively + ref2's value; every other kind (0x34, 0x38 ...) by kind and op only - and the two are linked (+0x20 both ways); a
+stored record with no match gets +0x28 |= 2 (gone). The op keeps the new lists. The replay ends with FUN_18026d920 / FUN_18026df90 /
+FUN_18026bc40 (not read) and the list_op_check_ent calls of 10.1. The record ids written are their save-time addresses (3.2.1), so a writer
+only needs unique ids consistent with the refs.
+Ported (viewer/sld_names.cpp sld_names_rewrite, used by cui_pedit.c when the strict replay of an edit fails): the edited history replayed
+without the name check; per replayed op the stored records matched to the replayed ones as FUN_1802645c0 does (our content compare = the
+signature of 9 / SS-5: kind, op id, refs recursively, two-ref kinds unordered - the same classes as FUN_18002abd0); a matched record keeps its
+stored id, a new one gets an id above every stored id (ours, 0x30 apart); refs to records -> those ids, to entities -> eptrs; n3 from the
+replay. An op whose replayed lists equal its stored ones keeps them as stored (order included: Parasolid's order within a list is NOT DECODED,
+so ours would only differ by it). The rewritten block must then replay strictly with its own names; the solid takes it (op index rebuilt,
+mcam_solid_reindex). Refused (NOT PORTED): a toolpath op's face pick (SldToolPOp face list) naming a gone record - Mastercam's SldToolPOp
+regen marks that op invalid with sld 307 (FUN_18028f030); how its list is written afterwards is not traced. Test: solid `pe_cube_cut_dist`
+(test-cube's Through all Cut -> Distance 3: op 0 written as stored, op 1's n1 = [1, 4, 31, 56] - the floor face and its edge new ids, the
+through-cut's kind-24 edge gone - saved, reopened, replays).
+
+### 10.3 A stored Constant Fillet / Chamfer op (SPE-2 item 1; core_ui cui_fillet.c fl_edit_part, cui_pedit.c)
+Mastercam: mc_op_modifyOpParams on an SldFilletOp / SldChamferOp = its slot 27 (FUN_180280ab0 -> SolidConstantFilletWithUI / the chamfer command)
+with the op: the op's P and name, its McSldEntOp picks (list A faces, list B edges: record ids + box centres; op+0x90 the whole body) resolved
+on the body as it is before the op (sld_array_pick_in_body; FUN_180269310 by name, ties by the nearest box centre; entries that do not resolve
+are dropped, FUN_180276390) - as for an op made in the session (fl_edit, formats/solid_fillet.md).
+Ported: Edit Parameters / the double-click on a stored Constant Fillet (SLD_FILLET_PARAMS P+0 = 0) or Chamfer op of a part solid that replays
+open the fillet / chamfer panel in edit mode (fl_edit_idx = FL_PE_IDX): the P values (fillet radius / overflow / mitered / propagate; chamfer
+type / d1 / d2 / +0x18 / +0x19 - the last two as cui_sldsave.c's [ASSUMED] mitered / propagate), the name, the picks resolved on the body
+before the op (the stored history replayed up to it, pe_body_before + sld_names_of_id_pt) and drawn there. Preview / OK patch the op's P
+bytes in place (SldOp.p_off; the padding as stored) and replay the whole history (10, with 10.2's rewrite when the names change); one undo
+step; the toolpaths as 10.1; save / project / reopen as 10. OK with unchanged values does not rebuild (FUN_1801290f0). The SOL-F1 refusal
+(Propagate off) does not apply: the edit is a replay, under the SS-5 replay-only rule (accepted only when the replayed names equal the stored
+ones / the rewrite replays with its own).
+Refused (NOT PORTED): changing the picks (Add / Reselect: the McSldEntOp lists would change), Variable / Face to Face Fillet ops.
+Tests (solid_scenes.txt): `pe_cham_d3` (DRAWING3 2017 One-Distance Chamfer 0.025 -> 0.05, saved, reopened), `pe_cham_tm` (Thread Milling
+chamfer 0.375 -> 0.2, undo / redo, saved, reopened), `pe_fillet_own` (a part this program wrote with a Constant Fillet, reopened: 2 -> 4,
+saved, reopened - no Mastercam-written part here has a replayable fillet: the corpus solids that replay with picks are DRAWING3, SOLID_CHAMFER,
+SOLID DRAWING2 and Thread Milling, all chamfers), `pe_fillet_pick_refused` (Add an edge, OK: refused, the solid unchanged).
+
+### 10.4 Pick, chain, direction and type changes (SPE-3 item 1; core_ui cui_pedit.c pe_patch / pe_fl_patch2, cui_fillet.c pe_fl_picks)
+- Fillet / Chamfer: Add / Reselect on the body before the op (the replay, 10.3). The new McSldEntOp lists are written as sld_fillet stores
+  picks: per picked face (list A) / edge (list B) the record naming it - its mcEptrPtr; here the stored record whose name equals the replayed
+  entity's (sld_names_id; a name shared by several entities is refused, Parasolid's order NOT DECODED, SS-5) - and its box centre
+  (ps_get_bbox_center, FUN_180275980 = sld_names_center); a body pick sets op+0x90 with empty lists; a chamfer's per-edge side byte = Switch All
+  Reference Faces (as cui_sldsave.c writes a new chamfer). The op is written with sld_op_write and spliced into the block (pe_splice_op); the
+  history then replays through 10.2's rewrite (the op's own lists n1 / n2 change).
+- Extrude: Rechain / a chain's direction / Cut <-> Boss. The op written as sld_extrude writes one (cui_sldsave.c build_op): per chain the
+  entities' eptrs and reversed flags, op+0xa0 = the first entity's flag, op+0xc0 / +0xa8 as stored for a chain stored as it is (0 otherwise, as a
+  new op), SLD_EXT_CHAIN_DATA = the direction then the Top plane; P's vector = the first chain's direction; op type Cut 0 / Boss 1 (factory
+  FUN_180267440). Create <-> Cut / Boss stays refused: in edit mode the Create button is greyed (extrude.md 1.7). A stored chain whose data is
+  not the Top plane is refused (this kernel extrudes along Z).
+Tests: solid `pe_fillet_pick_add` (a second edge added to a stored fillet: list B 2 entries, saved, reopened), `pe_cube_type_boss` (test-cube's
+Cut -> Boss, saved, reopened), `pe_cube_reverse_chain` (op 0's chain reversed: the cube goes to z 0..6, chain data / vector +Z, saved,
+reopened). Rechain (new chains) runs the same op writer; no scene picks new chains yet.
+
+### 10.5 Variable and Face to Face Fillet edits (SPE-3 item 2; core_ui cui_fillet.c fl_edit_part / pe_fill, cui_pedit.c pe_fl_apply_cb)
+As fl_edit loads them for an op made in the session (formats/solid_fillet.md 12 / 13): a Variable Fillet (SldFilletOp with SLD_FILLET_PARAMS
+P+0 = FlowType + 1) gets the panel's FlowType and, per list-B edge, its radius points from the op's items (FUN_1801c77e0: item+0x08 params,
++0x30 radii; i32 k each, FUN_180281880); a Face to Face Fillet (SldFxfOp) gets type / hold / radius / width / ratio / propagate / curvature
+from its P (0x28 bytes), the help point (op+0x11c / +0x120), selection 1 = the first op+0x118 entries of list A, selection 2 = the rest (kept in
+fl_pk[0] as faces), the hold lines = list B. OK / preview write the panel back into the stored op (pe_fill: P, the items per list-B edge in the
+list's order, the help point; with changed picks the lists as 10.4, Face to Face list A = selection 1 then 2 and op+0x118 = selection 1's count),
+the op is written with sld_op_write and spliced; an op that comes out byte for byte as stored is not rebuilt (FUN_1801290f0's "unchanged").
+The variable fillet's Dynamic radius placement stays refused as in the session command (NOT DECODED). Tests: solid `pe_varfillet` (a variable
+fillet written here, reopened, Set All: the radius points 2 / 4 / 2 -> 4 / 4 / 4, saved, reopened), `pe_fxfillet` (a face-face fillet written
+here, reopened, radius 2 -> 3, saved, reopened). No Mastercam-written part here has a replayable Variable / Face to Face fillet.
+
+### 10.6 An edit that removes a face a toolpath picked (SPE-3 item 3; viewer/sld_names.cpp sld_names_rewrite, cui_pedit.c)
+Decoded (decomp/sld_regen/extrude_regen.c, regen_rename.c, entop_write.c, entop_write2.c, pick_redirect.c):
+- An op's regenerate keeps the records it had: SldExtrudeOp's (FUN_18027c0c0 -> sld_extrude) lists are stored by FUN_1802656b0 (n1) /
+  FUN_1802655b0 (n2), which move the current list to the previous one (op+0x44 / +0x48 -> +0x50 / +0x58, op+0x60 / +0x68 -> +0x70 / +0x78)
+  without freeing it (the block of two regens ago is freed, or reused when its count is the new one's). So the stored records stay alive and
+  FUN_1802645c0 links them to the new ones (+0x20) or flags them gone (+0x28 |= 2).
+- Before each active op regenerates the replay calls its vfunc 1 with mode 2 (FUN_18026b6b0); for a McSldEntOp that is FUN_180275f30 ->
+  FUN_18026a010 on every pick: a gone record -> NULL, a record of the replay's own list (+0x28 bit 0) as it is, any other -> its +0x20 link
+  (the new record). Mode 1 (FUN_180269d90) is the plain +0x20 link; mode 0 the load's id -> pointer (FUN_18026a240).
+- The SldToolPOp's regenerate (FUN_18028f030) resolves its picks (FUN_180269310: the pointed-to record's +0x18 tag); an entry that does not
+  resolve (the NULL) sets op+0xa, and at the end message_box_ok(0x133 = sld 307 "Toolpath input edge(s)/face(s) not found.", caption 0xc9 =
+  201) and a u16 write of 1 at op+9 - op+9 (dirty) = 1, op+0xa = 0.
+- Its writer (FUN_1802907e0 -> McSldEntOp FUN_180276400) writes the picks as their 8-byte pointer values: a NULL pick is written as id 0
+  (on the next open: no record, no face, sldtoolp.c rec_op -1); a redirected pick is the new record's address = its id (FUN_18026c690).
+Ported: the rewrite (10.2) sets, in each toolpath op (kept raw), every face / edge id naming a gone record to 0 and op+9 / +0xa to 1 / 0;
+the OK shows sld 307 (caption 201) once; matched picks keep their stored ids, which the rewrite gave the new records. The toolpaths are
+dirtied as 10.1. Refused (NOT PORTED): a chain toolpath (kinds 1 / 2, the op+0xd0 list) losing an edge / face.
+Open: what a toolpath op regenerates with a face list entry 0 is the engine's - ours (cam3d) regenerates as with no picked face (the
+pe_toolpath_face_gone scene's Raster: 1879 moves); Mastercam's behaviour for it is NOT DECODED.
+Test: op_scenes.txt `pe_toolpath_face_gone` (test-cube: Cut -> 3 mm, saved; a Raster on its floor face, saved, reopened, regenerated; the
+Cut back to Through all: sld 307, op 5 dirty, saved: the toolpath op's face id 0, op+9 / +0xa = 1 / 0; reopened).
+
+### 10.7 Revolve edits, Extrude Both / Draft edits, the other op kinds (SPE-3 item 4, 2026-11-30; branch sld-part-edit4; core_ui cui_pedit.c)
+Mastercam: mc_op_modifyOpParams on a SldRevolveOp is the Revolve command on the op in modify mode, as for an Extrude (10); the panel is
+`SolidsRevolveManagerView`. Its modify-mode bindings (BAML, `tools/baml_dump.py` on mcgeomsld.ui `solids/revolve/solidsrevolvemanagerview.baml`):
+FunctionPanel OK-Regen instead of OK-New (`HasOKNewButton = !ModifyParams`, `HasOKRegenButton = ModifyParams`), "_Create body" radio and
+"Create a single _operation" `IsEnabled = !ModifyParams` (BooleanNegationConverter), Cut / Boss `IsEnabled = EnableCutBoss`, the target button
+`EnableSelectTargetBody` - the same bindings as the Extrude view's (extrude.md 1.7). The Revolve view has no AutoOpType checkbox (nor have the
+Sweep / Loft views). How the Revolve app's view model computes EnableCutBoss / EnableSelectTargetBody is NOT DECODED (ours: the Extrude rules,
+cui_extrude.c ex_enables, as for a session revolve).
+Ported (stored Revolve / Revolve Cut / Revolve Boss, op types 5 / 3 / 4):
+- Edit Parameters / the double-click open the Revolve panel in edit mode (pe_feat): the type from the op type, the axis from SLD_REVOLVE_PARAMS
+  +0x10 (the line's eptr) / +0x18 (the pick parameter) by FUN_180111cb0's rule (from the end nearest the pick, >= 0.5 = the second end; sld_revolve
+  0x1800e8fc0 passes both to it, ~/mastercam-re/work/occt/plan/sld_core.c l.1283), start / end angle +0x20 / +0x28 radians -> degrees, the chains
+  from the McChainOp.
+- OK / preview (pe_rv_patch): +0x20 / +0x28 = the panel's angles in radians; Cut <-> Boss = op type 3 <-> 4 (op header and the McOperation base's
+  type) and P+0 = 1 <-> 2 (measured: P+0 = 0 / 1 in every corpus op 5 / 3); the op written again with sld_op_write (the same writer as 10.2's
+  rewrite) and spliced; then 10's replay / 10.2's rewrite (a partial turn adds the start cap 0x35 and the end names of surface_selection.md
+  7.11), undo, toolpaths (10.1), save, project as 10. OK with unchanged values does not rebuild (ex_unchanged compares the axis and angles).
+- Panel (Qt expanel.cpp): AutoOpType hidden in the Revolve / Sweep / Loft panels (BAML above). Create body / single operation greyed and
+  "Regen" were already ex_enables' (edit mode), now also on a part solid's revolve.
+Refused (NOT DECODED / NOT PORTED; the edit stays open with the reason):
+- Create <-> Cut / Boss (the Create body radio is greyed in modify mode, BAML);
+- a new axis (Select Axis) or Reverse Axis: how the Revolve app writes the panel's axis into +0x10 / +0x18, and whether Reverse Axis changes the
+  pick parameter or sets a +0x30 flag, are NOT DECODED (the app's panel <-> P mapping, occt_3d_plan.md S6 "To decode") - **decoded and ported since 10.11** (SPE-5);
+- new chains / a reversed chain: the revolve's McChainOp chain data is NOT DECODED;
+- the reverse / thin bytes +0x30..+0x3f (which is which NOT DECODED, 7.11; the replay refuses them - set in no corpus op) - since 10.11: +0x30 reverse (replayed), +0x38 thin wall (refused);
+- (ours, a guard in pe_regen) a replayed body whose written XT does not read back here (xt_occt): occt_xt writes some replayed revolves with an edge
+  curve off its face's surface by more than the edge tolerance - CAMSHAFT 5.4e-4, WORM GEAR 1.5e-4, CUSTOM APPLICATION PORT EXPERT 1.1e-4 (all even
+  at the stored 0 .. 360) - and cannot write the FLOW TOOL AXIS CONTROL SURFACE revolve cuts' lemon tori; such an edit would save a part that does
+  not reopen. Replayed revolves whose XT round-trips: TUTORIAL #4 PINCH TURN, IMPELLER WITH TILTED CURVE. **Since 10.8 (SPE-4) also CAMSHAFT, WORM
+  GEAR, CUSTOM APPLICATION PORT EXPERT and FLOW TOOL AXIS CONTROL SURFACE** - the guard stays (it refuses only an XT that does not read back).
+Extrude Both directions / Draft (item 2): nothing was refused by the edit itself - an Extrude edit patches P and replays; since sld-names2 (7.12)
+these ops replay, so their edits run. Still refused through the replay: Both + Draft and Thin wall (their names are NOT DECODED, 7.12). No
+corpus solid with a Both-directions op replays (its later ops: boolean splits / spline chains / other op kinds), so the Both edit is tested on a
+part written here.
+The other op kinds (item 3): the replay (sld_names.cpp) covers Extrude / Cut / Boss, Revolve, the blends (10.3 / 10.5) and SldBodyOp; editing a
+SldBodyOp (a brick: its own XT copy, no parameters) is NOT DECODED and stays refused, as do Sweep, Loft, Shell, Thicken, Draft faces, Boolean,
+Trim, Pattern and the Simple primitives (no replay; pe_can_edit's message).
+Tests (solid_scenes.txt): `pe_rev_pinch` (TUTORIAL #4 PINCH TURN.mcam: Revolve 0 .. 360 -> 0 .. 180, undo / redo, saved, reopened: replays with its
+own names), `pe_rev_project` (start 90, project round trip, saved), `pe_rev_refused` (Reverse Axis, Create -> Cut, a reversed chain: refused),
+`pe_rev_boss_xt` (FLOW TOOL AXIS CONTROL SURFACE solid 4: Revolve Cut -> Boss: the written op is read back as a Boss and replays, then
+the edit is refused by the XT writer's lemon torus - no corpus Revolve Cut / Boss here has an XT that round-trips, so Cut <-> Boss is not shown
+saved; since 10.8 it is saved and reopened), `pe_rev_xt_refused` (CAMSHAFT 0 .. 180: the read-back guard; since 10.8 `pe_rev_camshaft`, saved
+and reopened), `pe_draft_angle` (EXTRUDE.mcam, a Mastercam Draft extrude: 5 -> 10 degrees,
+Reverse, saved, reopened), `pe_both_dist` (a Both-directions extrude written here: 10 -> 15, saved, reopened; Draft / Thin wall on it refused).
+
+### 10.8 The XT writer on replayed revolves (SPE-4, 2026-11-30; branch sld-save; occt_solid.cpp revol_*, occt/occt_xt.cpp)
+Cause (measured): CAMSHAFT's stored XT has 5 CONE + 2 CYLINDER faces, the replay had 2 CONE + 5 CYLINDER. OpenCASCADE's BRepSweep_Rotation takes a
+profile line that is nearly parallel (or perpendicular) to the axis for an exact cylinder (plane) and widens the edge tolerances to cover the gap
+(scratch test: a line 2 long whose ends differ by 5.5e-4 in radius -> Geom_CylindricalSurface, edge tolerance 8.2e-4; 1e-3 -> a cone). Parasolid's
+spin keeps the cone: the corpus XT holds CONE faces with sin_half_angle 2.6e-7 .. 4.6e-4 (CAMSHAFT), 9.6e-6 .. 2.8e-4 (WORM GEAR sld_163). The writer
+writes every edge accurate (formats/occt_xt.md 2), so the circles at the cylinder's ends were written up to 5.4e-4 in off their surface and our
+reader (xt_occt) refused the part. Fixed:
+- Kernel (ours): after the revolve, a profile line whose face OpenCASCADE made a cylinder / plane although its ends differ by more than Parasolid's
+  linear resolution (BODY.res_linear 1e-8 m) is revolved again as a degree-1 B-spline with arc-length parameter (Geom_SurfaceOfRevolution, exact),
+  and that face's surface is replaced by the exact cone with the same parametrisation (u the turn, v the line's arc length; the pcurves shifted by
+  the reference point's v only). CAMSHAFT's written XT now has the stored geometry: 5 CONE (same half angles) + 2 CYLINDER.
+- Writer, tori (ref p.58: "Apple - the outer part of a self-intersecting torus (a <= b, a > 0), Lemon - the inner part (a < 0, |a| < b)"): an OCCT
+  torus with major <= minor is written as Parasolid's apple (major R) when the face lies where R + r cos v >= 0, else as the lemon (major -R; the
+  same point set at (u + pi, pi - v)); a face on both parts is refused. Mastercam writes lemons (WORM GEAR sld_163: major -2.1268 / minor 2.1649 and
+  -0.8481 / 0.8861). Our reader already read them (xtfix2).
+- Writer, closed curves (ref p.35: "closed non-periodic curves are not able to be attached to topology"): an edge's closed non-periodic B-spline
+  (OpenCASCADE's closed intersection curves, e.g. FLOW TOOL AXIS CONTROL SURFACE's cylinder / cylinder loops - Parasolid has INTERSECTION curves
+  there) is written in periodic form when Geom_BSplineCurve::SetPeriodic stays within 1e-8 m of it, else refused (INTERSECTION curves are NOT
+  PORTED in the writer).
+- Reader (ours): ShapeFix_Face::FixMissingSeam throwing ("Bnd_Box is void", a cylinder bounded by two periodic B-curve rings) is caught; the face
+  stays without the seam as when the fix fails (the body reads back valid, same volume).
+Verified (replay -> occt_xt -> xt_occt, scratch harness): every replayable revolve solid of the 2017 corpus parts round-trips - TUTORIAL #4 PINCH
+TURN, CAMSHAFT, IMPELLER WITH TILTED CURVE sld_9, WORM GEAR sld_163, CUSTOM APPLICATION PORT EXPERT sld_17 .. 25 / 38, FLOW TOOL AXIS CONTROL
+SURFACE sld_7 .. 15: valid, volume equal to 2.5e-7 relative (the lemon solids sld_8 .. 11 to 2.1e-6: the reader builds a lemon as a surface of revolution).
+The read-back guard of 10.7 stays as a safety net. Scenes: `pe_rev_camshaft` (was pe_rev_xt_refused: CAMSHAFT 0 .. 180 saved and reopened),
+`pe_rev_boss_xt` (FLOW TOOL AXIS CONTROL SURFACE Revolve Cut -> Boss, now saved and reopened).
+Suites: sld_names_test 654 / 889 replayed as before, XT-matched faces 10461 -> 10484 (the revolve faces now cones as stored: CAMSHAFT 11 -> 14,
+WORM GEAR sld_163 25 -> 31, CUSTOM APPLICATION PORT EXPERT sld_38 15 -> 16; re-blessed); xt_roundtrip (corpus XT read -> written -> read): only
+WRITE_FAIL -> OK (IMPELLER WITH TILTED CURVE sld_9 x3) or WRITE_FAIL -> MISMATCH (the FLOW TOOL lemon solids, CONNECTING ROD sld_5: written now, the
+re-read volume off by more than the harness' 1e-9 - their INTERSECTION curves come back as fitted B-curves); summary re-blessed.
+NOT DECODED / NOT PORTED: writing INTERSECTION curves (the writer's B-curves are OCCT's fits); which OCCT tolerance rule Parasolid's spin replaces
+(ours: the 1e-8 m test); a revolved arc whose centre is off the axis by a tolerance (not seen).
+
+### 10.9 Revolves made here saved with their history (SPE-6, 2026-11-30; core_ui cui_sldsave.c build_op, mcam_saveops.c)
+Mastercam: sld_revolve (0x1800e8fc0, ~/mastercam-re/work/occt/plan/sld_core.c l.1360-1375) makes the op as sld_extrude: FUN_1802881d0 (ctor),
+FUN_1802654e0 (op id), FUN_180289450 (SLD_REVOLVE_PARAMS from the app), FUN_180265610 (name), vfunc 0x1c8 (the group's chains), FUN_1802656b0 (n1).
+Written by FUN_1802895b0: McChainOp (no chain data) + 0x58 bytes (sld_ops.c). Layout measured on the 185 corpus revolve ops (scratch census over
+sld_op_read): 1 chain each; op+0xa0 = the chain's first entity's reversed flag (185 / 185); op+0xc0 / +0xa8 0; +0x90 0; +0x40 / +0x41 = 0 / 12;
+P+0 type 0 Create / 1 Cut (op 5 / 3; no Boss op in the corpus, ours 2 as the Extrude's); P+4..7 0; P+8 target: Create 0 (77; 0x7fffffff in 7), Cut
+= the solid itself (101 / 101); +0x10 the axis line's eptr (a line 185 / 185); +0x18 the pick parameter; +0x20 / +0x28 start / end angle in
+radians; +0x30..+0x3f 0; +0x40 / +0x48 = 0.1 / 0.1 (185 / 185: the thin-wall thicknesses); +0x50..+0x57 0. Names: the kernel's (7.11).
+Ported: the Revolve feature keeps the line its axis was picked on (ExtrudeParams.raxl = entity + 1, raxt = the pick point's parameter on the line,
+0 .. 1; FUN_180111cb0's side of 0.5 = the nearest end, as ex_axis_from_line; project line `XREV ... line t`); the save writes the SldRevolveOp
+above (name = the feature's, else opmanres "Revolve" / "Revolve Cut" / "Revolve Boss"), the axis token and a Cut / Boss target resolved by
+mcam_saveops.c. Reopened, the op is the stored revolve of 10.7 (editable, replays with its names).
+Refused (the solid is saved as a brick, as before; the message names it): an axis from two points or after Reverse Axis - how the Revolve app
+stores them in +0x10 / +0x18 / +0x30 is NOT DECODED (SPE-5). Thin revolve is not ported. Since 10.11: after Reverse Axis saved with the history; two points removed (SPE-8)
+(Mastercam's axis is always a line).
+Tests (solid_scenes.txt): `rv_save` (a rectangle about a line: saved with its history, reopened, 0 .. 360 -> 0 .. 180 edited, saved, reopened),
+`rv_cut_save` (a Revolve Cut of a block, saved, reopened, Cut -> Boss, saved, reopened), `rv_axis_points` (two-point axis: a brick, the reason; dropped with the two-point mode, SPE-8);
+the written ops compared with the corpus' (same field values as above; sld_names_test replays them strictly).
+
+### 10.10 Solids > Boolean with the decoded tool names (SLD-N5, 2026-11-30; core_ui cui_fillet.c, cui_sldsave.c, mcam_saveops.c)
+The command's result and names now come from the replay's kernel ocs_boolean_replay (formats/surface_selection.md 7.15: one boolean with all the
+tools, ps_handle_imprinted_entities' 0x3d / 0x3e - ref1 the tool solid's own record, ref2 the tool solid - and 0x43 / 0x44 for split pieces, no
+n2); ocs_boolean still runs first for the command's checks and message ids, and when the decoded boolean fails where it did not, its result is
+kept with the op unnamed (a brick save). The save writes ref1 = the id the tool solid's own save gives that record and ref2 = the tool solid's
+eptr (SLD_TOOL_TOKEN resolved by mcam_saveops.c). Record ids are save-time addresses in Mastercam (3.2.1), unique in the file; ours were unique
+per solid only, so a tool body's ids are now offset by (its index + 1) << 32 (ours; the other solids keep their ids).
+Checked: sx_bool_save / bl_save_reopen (two extrudes, Boolean Add): the op's n1 kinds 0x2d x 4, 0x3d x 11, 0x18 x 5, 0x33 x 2, 0x3e x 5 - the
+kinds of the corpus census (7.15), every 0x3d / 0x3e ref1 a record id of the tool solid's op, ref2 = its eptr, n2 empty; reopened, both solids
+replay strictly with their names (sld_names_test). Replaces solid_boolean_save.md 2's ASSUMED 0x34 / 0x18.
+
+
+### 10.11 Revolve axis, Reverse Axis and the flag bytes decoded (SPE-5, 2026-11-30; branch sld-rev-axis; formats/solid_revolve.md "Axis, Reverse Axis, flags")
+Decoded from the C++/CLI bridge (mcgeomsld.interop.dll, ilspycmd: SolidsRevolveManagerViewModel -> native model slots) and mcgeomsld.dll
+(SolidsRevolveApp / SolidsRevolveManagerDialog; decomp/revolve/):
+- +0x10 / +0x18 are the dialog's axis line and pick parameter (GetParams FUN_1801388b0 from dialog +0x16c0 / +0x16c8). Select Axis (FUN_180151660)
+  picks a **line only** (get_event type mask 2, prompt sld 456): a Mastercam 2017 revolve has no two-point axis (sld 917 is unused code-wise).
+- Reverse Axis (FUN_180151030) = `+0x18 = (+0x18 <= 0.5) ? 1.0 : 0.0` (no flag). Corpus: one op holds exactly 0.0 (Drill 5 axis.mcam sld_19,
+  0 .. 180) - the trace of a Reverse Axis; the other 184 hold pick values 0.029 .. 0.894.
+- +0x30 = the reverse byte FUN_180039730 reads (sweep start - end, start rotation negated); no app code writes it (only C-Hook callers can).
+  +0x38 = Thin Wall (byte), +0x3c its direction (int), +0x40 / +0x48 Direction 1 / 2; +0x31..+0x37 / +0x39..+0x3b padding. Defaults: the image
+  0x1803b96b0 (end 2 pi, thicknesses 0.1, the rest 0). Corpus: +0x30..+0x3f and +0x50..+0x57 zero in 185 / 185; +0x40 / +0x48 0.1 in 185 / 185
+  (also in the 5 metric parts).
+Ported: Reverse Axis / Select Axis (a line) in Revolve edits of part solids (pe_rv_patch writes +0x10 / +0x18, then 10.7's replay / save); a
+revolve made here after Reverse Axis is saved with its history; the replay takes +0x30 (angles negated - verified on the corpus by a scratch
+harness: every replayable revolve op with +0x30 = 1 and its angles negated replays to the stored names and volume) and refuses +0x38 (thin wall,
+NOT PORTED). Still refused: a line made after a part was opened as a part solid's new
+axis (ours: no eptr before save).
+Scenes (solid_scenes.txt): `rv_revaxis_save` (a revolve made here, Reverse Axis, saved with history: +0x18 0.0, reopened, Reverse Axis again: 1.0,
+saved, reopened), `pe_rev_pinch_revaxis` (TUTORIAL #4 PINCH TURN: 0 .. 180, then Reverse Axis: the half turn on the other side, saved,
+reopened), `pe_rev_selaxis` (a second line picked as the axis of a part solid's revolve: +0x10 the new line, undo / redo, saved, reopened),
+`pe_rev_axis_refused` (a line drawn after opening: refused with the reason); `pe_rev_refused` no longer contains Reverse Axis.
+SPE-8 (user, 2026-11-30): the two-point axis mode is removed - the Revolve axis is a line only, as FUN_180151660; `rv_axis_points` dropped. The
+thin-wall thicknesses are written 0.1 / 0.1 in both units, from the stored data.

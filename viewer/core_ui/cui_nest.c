@@ -1631,7 +1631,7 @@ static void ns_delete_begin(void) {
     ent_color_set(e, grp ? cfg_group_color : cfg_result_color);
     ent_level_set(e, ns_free_lv);
   }
-  scene_reupload(); overlay_dirty = 1;
+  scene_reupload(); overlay_dirty = 1; if (F.ndims || F.ndnew) dims_refresh(1);   /* dimensions follow the levels (cui_dim.c, DM-2) */
   view_fit(0);                                                              /* the fit walks the display list: the free level */
   /* FUN_180087fb0 L90774: no PPI at all (DAT_180140d60 < 1) -> nothing; else (geometry mode) the prompt 0x340a = 13322 and
      get_event(mask 0x122) until it returns 0 */
@@ -1738,7 +1738,7 @@ static void ns_del_restore(void) {
   for (int i = 0; i < F.nlvls && i < niso_vis; i++) F.lvls[i].vis = iso_vis[i];   /* restore_vis_level */
   cam_msg[0] = 0;                                                           /* ClosePrompt */
   ns_deleting = 0; pick_req_bits = 0;
-  scene_reupload(); overlay_dirty = 1;
+  scene_reupload(); overlay_dirty = 1; if (F.ndims || F.ndnew) dims_refresh(1);   /* dimensions follow the levels (cui_dim.c, DM-2) */
 }
 void ns_del_end(void) { if (ns_deleting) ns_del_restore(); }
 

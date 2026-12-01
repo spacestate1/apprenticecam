@@ -66,6 +66,7 @@ typedef struct {
     uint8_t **rev;          /* per chain per entity: 1 = traversed end -> start */
     /* SldExtrudeOp (2.5) */
     uint8_t P[0x70];        /* SLD_EXTRUDE_PARAMS, raw (formats/extrude.md sec. 0) */
+    size_t p_off;           /* ours: where P (an extrude's) or FP (a fillet's / chamfer's) starts in the op body read (sld_op_read; an edit of a part solid's op patches it in place, cui_pedit.c) */
     int ntrim; uint64_t *trim; uint8_t *trim_data;   /* trim-to faces: ntrim u64 + ntrim x 0x18 bytes (NOT DECODED, 0 in all) */
     double (*cdata)[12];    /* per chain SLD_EXT_CHAIN_DATA: direction (3), PLANE_sf (origin, normal, x axis) */
     /* McSldEntOp (read FUN_180274c80, size FUN_180274ad0; formats/solid_fillet.md 6.1): op+0x90, list A (faces: record id + bbox centre),
@@ -181,6 +182,11 @@ typedef struct SldNew {
     int tool;                           /* a Boolean's tool solid, written as a solid of its own with the SOLID_ID flag 4 (sld_solid_is_tool) */
     int64_t S;                          /* the solid's eptr (the save assigns it before it writes any op) */
     int hidden;                         /* a Boolean's tool solid (Body.tool): not a solid of its own, not written */
+    int orphan;                         /* a tool solid whose Boolean target was deleted (SS-2, FUN_180276c80): written with sel bits 0x80 / 1 / 4 off */
+    int32_t idn_pre;                    /* SS-4: its idn, given early when an operation of this save names it (its kind 4 record); 0 = none */
+    int ntp;                            /* SS-4: whole-body SldToolPOps this save appended to its history (their links 1 .. ntp) */
+    int nfid; uint64_t *fid; double (*fpt)[3];   /* N13-6: per face (topology order) the id of the McEptr record naming it in the written history
+                                           (0 = none) and its box centre (ps_get_bbox_center = ocs_sub_center) - an SldToolPOp's face list */
 } SldNew;
 void sld_new_free(SldNew *s, int n);
 

@@ -56,7 +56,9 @@ Face sense: XT natural normal from the reference formula (`xt_refgeom.h`, centra
 outward normal at a regular point of the face; `+` iff they agree (ref p.78: face orientation = face sense x
 surface sense). A point that the XT form does not reproduce (e.g. a cone face on the other nappe) is refused.
 
-Refused (named in `Report::unmapped`): torus with major <= minor (Parasolid's apple / lemon split NOT DECODED),
+Refused (named in `Report::unmapped`): (until 2026-11-30: torus with major <= minor - since SPE-4 written as Parasolid's apple / lemon by the
+face's side, ref p.58, formats/solid_history.md 10.8; a face on both parts is refused), a closed non-periodic B-curve that is not periodic within
+1e-8 m (ref p.35; written in periodic form otherwise, 10.8),
 offset curves / surfaces, edges without a 3D curve, sheet / wire bodies, non-manifold edges. OCCT tolerances are
 not written: every edge / vertex is written "accurate" (null tolerance = half of 1e-8 m); `Report::max_occ_tolerance`
 reports what OCCT had (1e-5 mm max on the user round trip; up to 1.1e-4 mm on replayed chains with gaps, sec. 5).

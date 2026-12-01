@@ -787,6 +787,69 @@ PreTranslateMessage, GSUnSelectAll / OnUpdateGSUnSelectAll / FUN_1801a7d70; mcco
   `keyev:KEY` = the key through the window's whole key path, `presel:0|1`).
 
 
+## EvaluatorBox focus (decoded 2026-11-29, RA-1)
+The number box of the WPF function panels (Rectangle Width / Height, Solid Extrude Distance / Draft angle / Direction 1 / 2, Revolve
+Start / End angle, Fillet Radius, Chamfer Distance / Angle, Pattern distances / angles ...) is `CNCSoftware.Controls.EvaluatorBox`
+(cncsoftware.controls.dll; the views declare `internal EvaluatorBox ...EvaluatorBox`, e.g. mcgeomsld.ui SolidsExtrudeManagerView.cs l.25-39,
+mccad.ui WireframeRectangleManagerView.cs). Decompiled with ilspycmd 9.1 on .NET 8 into ~/mastercam-re/dotnet/cncsoftware.controls;
+`CNCSoftware.Controls/EvaluatorBox.cs`:
+* OnApplyTemplate (l.397-453): the template's "ValueTextBox" gets GotKeyboardFocus, PreviewMouseLeftButtonDown, PreviewKeyDown, KeyDown,
+  MouseWheel, PreviewTextInput (isTyping), PreviewLostKeyboardFocus, TextChanged handlers; the box's own GotFocus moves the keyboard focus
+  into the text box.
+* ValueTextBoxOnGotKeyboardFocus (l.541-544): `valueTextBox.SelectAll()` - every keyboard focus (click, Tab, code).
+* ValueTextBoxOnPreviewLeftMouseButtonDown (l.546-553): when the text box is not keyboard-focused the press is `Handled` (the TextBox does
+  not place a caret or start a drag selection) and `Focus()` is called - the first click leaves the whole value selected; a click in a
+  focused box is the TextBox's own (caret).
+* ValueTextBoxOnLostKeyboardFocus (l.532-539): EvaluateValue (the value is taken on focus loss, as our editingFinished); KeyDown Enter
+  (l.563-586): EvaluateValue, then the EnterKeyCommand unless Ctrl is held.
+* ValueTextBoxOnMouseWheel (l.602-609): with the spinner visible, Value +- StepValue; Increment / Decrement RepeatButtons likewise -
+  NOT PORTED.
+Port: viewer-qt/src/evalbox.h (EvalBoxFocus: the press on an unfocused box consumed + setFocus, FocusIn -> selectAll queued after
+QLineEdit's own focusInEvent), on geopanel.cpp numRow, expanel.cpp value() + Distance, filpanel.cpp Radius / Distance 2 / Width / Ratio.
+Test: misc scene rect_evalbox_click (real clicks / keys: first click selects all, typing 24 replaces "40.09"; a second click puts the
+caret and typing appends).
+
+## Solid faces in the general selection (decoded 2026-11-29, SF-1)
+User question: can single faces of a solid be selected (yellow), several at once with Shift? Decoded answer, Mastercam 2017:
+- **Idle general selection = whole solids.** The click handler (mccore FUN_1804e4550, decomp/sldhl/mccore_gs.c l.715-760) takes the
+  face / body pick FUN_1804e0390 (sld_identify_from_cursor / sld_select with the pick mask, then ps_hilight_edges on the hit) only when
+  BOTH GetSolidSelectionPickMask() and SelectEntsOrderedSldMask() are non-zero; otherwise FUN_1804dff70 + FUN_1804e8d50 toggle the whole
+  SOLID_ID entity (already ported). SelectEntsOrderedSldMask returns DAT_18143017c, which only SelectEntsOrdered @180610b30 sets (a scoped
+  0x4000 for its own run, FUN_18060ff30; RefsTo: no other writer, ~/mastercam-re/work/sld_actsel/refs_selmask.txt); its callers are
+  Project / mcmill edge picks. So in the idle general selection that branch never runs: a click always takes the body.
+- **The Selection Bar's solid buttons** (mcgeomsld OnSolidsSelectBody / Face / Edge / Loop / Partial, decomp/mcgeomsld_hover.c l.382-500;
+  OnUpdateSolidsSelect* l.500-620) are enabled only while GetSolidSelectionActive (a solid selection: sld_pick_one_ent sets it,
+  FUN_1800a44c0 l.807) or get_event runs with the mode bits 0x1000 / 0x2000 / 0x4000 (FUN_1804e1340, ...EnabledInGetEvent). **Activate
+  solid selection** (OnSolidsSelectActivate @1800d10c0, OnUpdateSolidsSelectActivate @1800d1550) is enabled only while
+  allow_solid_surfaces / allow_solid_surfaces_assoc is set (the 3D surface selection, decomp/surfsel) and runs sld_sel_solid_surfs /
+  sld_sel_solid_chains for that prompt - it is not an idle mode. Nothing in the idle general selection selects single faces.
+- **Where faces are selected**: the solid selections of commands - the 3D toolpaths' drive / check prompt (sld_sel_solid_surfs ->
+  sld_array_pick with the faces array; ported N13-6 / N13-8, the Body / Face buttons in the status bar), the Constant Fillet / Chamfer /
+  Draft / Shell picks (cui_fillet.c). There a click toggles the face (FUN_1800a92f0), a picked face is drawn Selected (yellow).
+- **Shift + face** (sld_array_pick @1800a8e90, decomp/surfsel/mcgeomsld_surfsel_assign.c l.687; GetAsyncKeyState(VK_SHIFT) < 0 and
+  ps_is_face): sld_add_tangent_face_sel @1800a8390 (~/mastercam-re/work/sld_actsel/tangent.c): the tangent set = FUN_1800a8570
+  @1800a8570: the face, then for each of its edges (PK_FACE_ask_edges) not seen yet, PK_EDGE_is_smooth(edge, 1e-5) (tolerance .rdata
+  0x1802ccba0 = 1e-5, disassembly 1800a8609 / 1800a8698) and, when smooth, every face of the edge (PK_EDGE_ask_faces) other than this
+  one, recursively. If any face of the set is not in the faces array, all the missing ones are added (ps_hilight_edges), else all of
+  them are removed (ps_unhilight_edges); with a body restriction (sld_array_pick's param_4, 0 in the drive / check prompt) only faces
+  of that body. Shift + edge: sld_add_tangent_edge_sel (the Fillet's edges; already ported in cui_fillet.c).
+- **Ported (2026-11-29)**: Shift + face in the drive / check prompt (core_ui cui_chain.c drv_click_mod / ms_shift_face / ms_pick_faces;
+  Qt mainwindow.cpp passes the click's Shift). The smooth test is OpenCASCADE's BRepLib::ContinuityOfFaces >= G1 at 1e-5 rad standing in
+  for PK_EDGE_is_smooth (ours: occt_solid.cpp ocs_tangent_faces_tol); part solids from their XT through xt_occt with the faces mapped back
+  to XT FACE order (ocs_xt_tangent_faces), imported (STEP) part solids from their BRep, solids made here from their body.
+- **SF-2 (2026-11-30)**: face picking in the idle general selection stays out ("keep Mastercam").
+- **SF-3 (2026-11-30, ported)**: the solid feature pickers (cui_fillet.c: Constant Fillet, Chamfer, Draft, Shell, Variable Fillet, Face to
+  Face) use the same rule through fl_shift_set: add the missing ones, remove only when all are picked; faces at 1e-5 (FL_TAN_TOL). Before,
+  the set was removed whenever the clicked face / edge was picked, at 1e-10. Shift + edge: the add / remove rule is sld_add_tangent_edge_sel's
+  (decoded); which edges are tangent: ps_edge_find_tangents @1800432e0 (decoded 2026-11-30, ~/mastercam-re/work/sld_actsel/edgetan.c) is a
+  single Parasolid call, PK_EDGE_find_g1_edges(edge, 1e-6 / (1000 metric | 39.37007874015748 inch) = 1e-6 part units in metres, options
+  NULL), its edges appended to the list without duplicates. The G1 walk is inside pskernel.dll (third-party, NOT DECODED - question SF-4):
+  ocs_tangent_edges stands in (ours: tangents at the shared vertex parallel within 1e-6 rad, all such edges followed, branches and closed
+  loops included, the start edge included). Scenes solid sf4_slot_edges (a slot's top loop: 4 edges, real Shift clicks), sf4_round_block
+  (four rounded corners: the top loop 8 edges, then the bottom loop 16). Draft's face picks take Shift too (draftapp.c FUN_1801cab30 / FUN_1801cb6d0 call sld_array_pick). The Qt
+  click reads the press's own Shift as well as the keyboard state (test events). Scenes solid sf3_fillet_faces (real Shift clicks),
+  sf3_fillet_edges, sf3_chamfer_faces, sf3_draft_faces, sf3_shell_faces.
+
 ## Code: viewer/scene.c / scene.h (the graphics view)
 Shared 3D view of mcamui (and mcamgl), OpenGL 3.3. Holds the loaded part `F`, its centre / extent (vertices are stored
 relative to the centre), the Mastercam view state and the drawing.

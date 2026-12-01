@@ -34,6 +34,13 @@ int sdl_dist_trimmed(const McamFile *f, const Surf *s, const double ax[6], const
 /* surf_screen_box (mastercam.dll 0x180340810) of the entity image r (ent +0x90 / +0xa8 the box, +0xc0 the centre) in the view rows vm:
    x min, y min, x max, y max */
 void sdl_screen_box(const uint8_t *r, const double vm[6], double o[4]);
+/* a curve's display-list points (store_curve_pl FUN_180137ec0: arcs, parametric splines, NURBS curves; uv[0] = the eval_curve t) at the
+   view v; o->scl = v->y_scr (node +0x80). 0, -1 when the curve cannot be evaluated here (*why) */
+int cdl_build(const McamFile *f, const Ent *e, const SdlView *v, SdlNode *o, const char **why);
+/* FUN_18013ca40: the pick on a curve's built node (y_scr_now = get_y_scr_scl at the pick; vm / clip / cur / best as sdl_pick). 1 = found:
+   *dist, *t (the curve's eval_curve parameter: arcs 0 .. 1, splines / NURBS their own) */
+int cdl_pick(const SdlNode *nd, const McamFile *f, const Ent *e, double y_scr_now, const double vm[6], const double clip[4], const double cur[2],
+             double best, double *dist, double *t);
 #ifdef __cplusplus
 }
 #endif

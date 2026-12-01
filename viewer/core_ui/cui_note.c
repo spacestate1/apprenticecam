@@ -46,7 +46,7 @@ int note_pick(float mx, float my, double *dpx, double wpt[3]) {
     if (best >= 0 && wpt) {                                   /* view_to_world of the anchor (the depth pick_entity compares with a shaded surface) */
         const uint8_t *E = F.notes[F.ents[best].nt].E; int view = (int16_t)(E[0x88] | E[0x89] << 8); double m[9], v[3];
         memcpy(v, E + 0x70, 24);
-        if (!mcam_std_view(view ? view : 1, m)) { wpt[0] = v[0]; wpt[1] = v[1]; wpt[2] = v[2]; }
+        if (!mcam_view_any(view ? view : 1, m)) { wpt[0] = v[0]; wpt[1] = v[1]; wpt[2] = v[2]; }
         else for (int i = 0; i < 3; i++) wpt[i] = m[i] * v[0] + m[3 + i] * v[1] + m[6 + i] * v[2];
     }
     return best;
