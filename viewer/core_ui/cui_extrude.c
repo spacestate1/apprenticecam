@@ -21,6 +21,18 @@
    thickness 1 / 0.1 (set to the inch values at the first start in an inch part); draft 5 deg, Reverse off; Direction 1 */
 ExtrudeParams ex_sess = { .type = EX_CREATE, .target = -1, .method = EXM_DISTANCE, .dist = 50, .draft_ang = 5, .thin_dir = THIN_DIR1, .thick = 1, .thick2 = 1 };
 int ex_sess_single = 1, ex_auto_op = 0, ex_min_dist = 1, ex_autoprev = 1;
+/* the Revolve's own session values (formats/solid_revolve.md "Session values"): the session SLD_REVOLVE_PARAMS DAT_1803e8f60.. is set at
+   load by FUN_1800036f0 from the image at 0x1803b96b0 (decomp/revolve/init.s, defp.txt: +0x00 type 0, +0x20 start 0, +0x28 end 2 pi);
+   the ctor FUN_18014e490 copies it into P (+0x00 forced to 0 Create, in the session too, when sld_get_num_solids_visible() < 1; the
+   axis +0x10 / +0x18 cleared); FUN_18014ea80 (slot 5, the command's end) copies P back when the op was accepted (app+0x130 =
+   FUN_1801650d0, set by FUN_18014ecf0 from the loop's accept flag - FUN_18014fc40 LAB_18015002e after FUN_180151370) and clears the
+   target and the axis. "Create a single operation" = DAT_1803bab71 (app+0x2b0: GetParams FUN_1801388b0 param_4 = model slot 0x98 =
+   CreateASingleOperation, SolidsRevolveManagerViewModel.cs l.417), 1 at load (MemDump 0x1803bab71), saved by FUN_18014ea80 too.
+   These are not the Extrude's (DAT_1803e89b0.. / DAT_1803bab19): a Revolve leaves the Extrude's session alone. The thin-wall bytes
+   (+0x38 .., cleared when Thin Wall came on by itself, app+0x2d48) are not carried here: thin-wall revolve is NOT PORTED. */
+static int rv_sess_type = EX_CREATE, rv_sess_single = 1;
+static double rv_sess_a0 = 0, rv_sess_a1 = 360;      /* degrees (the session holds radians; the panel shows x 57.29577951308233, FUN_1801394c0) */
+int ex_axis_wait;                /* Revolve: the axis prompt between the chaining and the panel (FUN_180151ce0 -> FUN_180150490) */
 /* the running command (SolidsExtrudeApp) */
 ExtrudeParams ex_p;              /* P (app+0x2a8) */
 char ex_name[64];                /* operation name (app+0x61) */
@@ -167,12 +179,15 @@ void ex_start(void) {
 /* Solids > Revolve (FT sld_newRevolve; formats/solid_revolve.md): the Extrude command with the chains swung about an axis: the same chaining, Operation, Chains and Preview parts of the
    panel; Axis of Rotation (Select Axis: a line only, FUN_180151660 / SPE-8) and Start / End angle instead of Distance / Trim / Draft / Thin Wall / Plane Orientation. Defaults 0 / 360:
    SPE-5, decoded - the session SLD_REVOLVE_PARAMS DAT_1803e8f60.. is set at load by FUN_1800036f0 (+0x40) from the image at 0x1803b96b0: +0x20 0, +0x28 2 pi,
-   +0x40 / +0x48 0.1, the rest 0 (formats/solid_revolve.md); NOT PORTED: the app keeps the last OK's values for the next Revolve (FUN_18014ea80 copies P back, the
-   axis +0x10 / +0x18 cleared), here every Revolve starts at 0 / 360 (sld 2000 limits the angles to -360 .. 360). */
+   +0x40 / +0x48 0.1, the rest 0 (formats/solid_revolve.md); the app keeps the last accepted op's type / angles / single-op flag for the next
+   Revolve (FUN_18014ea80 copies P back, the target and the axis +0x10 / +0x18 cleared; the ctor FUN_18014e490 copies them in: rv_sess_* above). */
 void ex_start_revolve(void) {
     ex_start();
     if (!ex_mode) return;
-    ex_p.rev = 1; memset(ex_p.rax, 0, sizeof ex_p.rax); ex_p.raxl = 0; ex_p.raxt = 0; ex_p.ra0 = 0; ex_p.ra1 = 360; ex_p.thin = 0;
+    if (ex_nvis() < 1) rv_sess_type = EX_CREATE;         /* FUN_18014e490: no visible solid -> DAT_1803e8f60 = 0 (the session too) */
+    ex_p.type = rv_sess_type; ex_single = rv_sess_single; ex_axis_wait = 0;
+    snprintf(ex_name, sizeof ex_name, "%s", ex_defname(ex_p.type));
+    ex_p.rev = 1; memset(ex_p.rax, 0, sizeof ex_p.rax); ex_p.raxl = 0; ex_p.raxt = 0; ex_p.ra0 = rv_sess_a0; ex_p.ra1 = rv_sess_a1; ex_p.thin = 0;
     if (ex_is_defname(ex_name)) snprintf(ex_name, sizeof ex_name, "%s", ex_defname(ex_p.type));
     ex_chaining();                                       /* the chaining's prompt is the Revolve's */
     snprintf(cam_msg, sizeof cam_msg, "Select chain(s) to revolved");   /* sld 473 */
@@ -225,6 +240,16 @@ static void ex_axis_from_line(const Ent *en, V3 p) {
     if (t < 0) t = 0;
     if (t > 1) t = 1;
     ex_p.raxl = (int)(en - F.ents) + 1; ex_p.raxt = t;
+}
+/* a line picked for the axis: Select Axis in the panel, or the prompt right after the first chaining (FUN_180151ce0 -> FUN_180150490: the
+   event's entity -> P+0x10, its pick parameter -> P+0x18). After that prompt Mastercam goes on to the panel (FUN_18014f0c0: FUN_180164f40
+   BeginProcess, FUN_1801507b0 the panel, FUN_180157140 the chain data / target): here the rest of ex_chains_done. */
+void ex_chains_done(void);
+void ex_rev_axis_pick(const Ent *en, V3 p) {
+    ex_axis_from_line(en, p);
+    ex_pick = 0;
+    if (ex_axis_wait) { ex_axis_wait = 0; ex_phase = 0; ex_chains_done(); return; }
+    ex_prompt_panel();
 }
 /* "Reverse Axis" (ReverseAxisCommand). SPE-5, decoded (formats/solid_revolve.md "Axis, Reverse Axis, flags"): the WPF command calls the model's
    slot 59 (mcgeomsld.interop SolidsRevolveManagerViewModel.OnReverseAxisCommand, vtable +472 -> SolidsRevolveManager FUN_180136420), which posts
@@ -392,6 +417,15 @@ void ex_chains_done(void) {
         ex_cdir[i] = 1; ex_cid[i] = cchains[i].ent[0]; ex_chsel[i] = 0;
         if (!cchains[i].closed) any_open = 1;
     }
+    /* Revolve, the first selection with no axis held (always, for a new op: the session clears it): FUN_18014f0c0 -> FUN_180151ce0 ->
+       FUN_180150490 = get_event(sld 456 "Select line to be used as axis of rotation", ev, 2, type mask 2 = lines, 1) before the panel
+       exists (decomp/revolve/app.c l.208, app2.c l.427). The pick goes on in ex_rev_axis_pick; Esc ends the command (ex_escape). */
+    if (ex_p.rev && !ex_panel && ncchains > 0 && !ex_p.raxl) {
+        ex_axis_wait = 1; ex_pick = 5; ex_phase = 1;      /* ex_phase: the graphics clicks go to ex_click; the panel stays hidden (ex_axis_wait) */
+        snprintf(cam_msg, sizeof cam_msg, "Select line to be used as axis of rotation");   /* sld 456 */
+        ex_log("revolve: axis prompt (sld 456), %d chain(s)", ncchains);
+        overlay_dirty = 1; return;
+    }
     ex_ninit = ncchains;
     if (!ex_panel) {        /* 1.1 step 5 (FUN_180157140): not every chain closed -> Thin Wall on (app+0x2e78 = 1 when it was off);
            FUN_180157090: exactly one visible solid -> it is the target, else none. Step 6, the target search
@@ -421,6 +455,10 @@ int ex_below_min(void) {
 void ex_escape(void) {
     ex_log("escape (Esc, right click or the Chaining window closed): drag %d pick %d phase %d panel %d", ex_drag, ex_pick, ex_phase, ex_panel);
     if (ex_drag) { ex_drag_end(1); return; }             /* during an arrow drag: cancel it, restore the values (FUN_1800dd1d0) */
+    if (ex_axis_wait) {                                  /* FUN_180151ce0: the axis prompt cancelled -> P+0x10 = 0, the chains unselected and freed, Init
+                                                            fails (FUN_18014f0c0 returns before the panel): the command ends, nothing kept */
+        ex_axis_wait = 0; ex_pick = 0; ex_end(0, 0); return;
+    }
     if (ex_pick) { ex_pick = 0; ex_prompt_panel(); return; }
     if (!ex_phase && ex_panel) {                         /* chain_it cancelled from the panel (1.5): back to the panel */
         ex_path_phase = 0;
@@ -434,7 +472,10 @@ void ex_escape(void) {
 void ex_end(int accepted, int restart) {
     int wasrev = ex_p.rev, wassweep = ex_p.sweep, wasloft = ex_p.loft;
     ex_log("end: accepted %d restart %d, %d chain(s), %d feature(s), %d bod(ies)", accepted, restart, ncchains, nfeats, nsbodies);
-    if (accepted) {
+    if (accepted && wasrev) {
+        /* Revolve: FUN_18014ea80 - P -> its own session (rv_sess_*, above): type, angles, Create a single operation; target / axis cleared */
+        rv_sess_type = ex_p.type; rv_sess_a0 = ex_p.ra0; rv_sess_a1 = ex_p.ra1; rv_sess_single = ex_single;
+    } else if (accepted) {
         /* P -> session globals, except: Thin Wall switched on automatically and never touched is stored off; the
            vector = the first chain's direction; the target is cleared. Single op -> DAT_1803bab19. */
         ExtrudeParams s = ex_p;
@@ -445,7 +486,7 @@ void ex_end(int accepted, int restart) {
     }
     ex_autoprev = ex_prev;                               /* the panel's Preview flag -> DAT_1803bac10 (also on Cancel) */
     if (ex_edit_idx == EX_PE_IDX) { pe_preview_end(); ex_pe_si = ex_pe_op = -1; restart = 0; }   /* ours: Apply ends it as OK (Regen in edit mode) */
-    ex_mode = 0; ex_phase = 0; ex_panel = 0; ex_pick = 0; scene_force_mesh = 0; ex_drag = 0; ex_edit_idx = -1;
+    ex_mode = 0; ex_phase = 0; ex_panel = 0; ex_pick = 0; ex_axis_wait = 0; scene_force_mesh = 0; ex_drag = 0; ex_edit_idx = -1;
     cam_clear_selection(); bodies_show(sbodies, nsbodies); cam_msg[0] = 0; overlay_dirty = 1;   /* chains freed, ClosePrompt */
     ex_path_clear(); cam_chain_space = 0;
     if (accepted && restart) { if (wasloft) ex_start_loft(); else if (wassweep) ex_start_sweep(); else if (wasrev) ex_start_revolve(); else ex_start(); }   /* Apply: post_FT_command("sld_newExtrude" / "sld_newRevolve" / "sld_newSweepV8") */
@@ -623,7 +664,7 @@ void ex_click(float mx, float my, const double w[3]) {   /* w = the world point 
     if (ex_pick == 2) { int b = ex_pick_body(mx, my); if (b >= 0) { ex_set_target(b); ex_pick = 0; ex_prompt_panel(); } return; }
     if (ex_pick == 5) {                                  /* the axis of rotation: a line only (FUN_180151660: get_event type mask 2; SPE-8, the two-point mode removed) */
         int e = pick_entity(mx, my);
-        if (e >= 0 && F.ents[e].type == E_LINE) { ex_axis_from_line(&F.ents[e], p); ex_pick = 0; ex_prompt_panel(); }
+        if (e >= 0 && F.ents[e].type == E_LINE) ex_rev_axis_pick(&F.ents[e], p);
         return;                                          /* anything else: get_event delivers no event for it - the prompt stays */
     }
     if (ex_pick == 3) {                                  /* sld 905: a line, or the first of two points (mask 0x4003) */
@@ -1162,7 +1203,7 @@ int cui_extrude_script(const char *st, const char *arg) {
             double w[8] = { 0, -1, 0, 0, 0, 0, 360, 0 }; int nw = 0;
             for (char *q = a3 + 2; *q && nw < 8; ) { w[nw++] = strtod(q, &q); if (*q == ',') q++; else break; }
             int en = (int)w[1]; V3 pp = { w[2], w[3], w[4] };
-            if (en >= 0 && en < F.nents && F.ents[en].type == E_LINE) ex_axis_from_line(&F.ents[en], pp);
+            if (en >= 0 && en < F.nents && F.ents[en].type == E_LINE) ex_rev_axis_pick(&F.ents[en], pp);
             ex_p.ra0 = w[5]; ex_p.ra1 = w[6];
             if ((int)w[0] != EX_CREATE) ex_set_target((int)w[7]);
             ex_set_type((int)w[0]); ex_force();
@@ -1242,7 +1283,7 @@ int cui_extrude_script(const char *st, const char *arg) {
         else if (!strcmp(k, "ok")) ex_accept(0); else if (!strcmp(k, "apply")) ex_accept(1); else if (!strcmp(k, "cancel")) ex_cancel();
         else if (!strcmp(k, "remove")) ex_remove_sel(); else if (!strcmp(k, "add")) ex_add_chains(0); else if (!strcmp(k, "rechain")) ex_add_chains(1);
         else if (!strcmp(k, "revaxis")) ex_reverse_axis();
-        else if (!strcmp(k, "axisline") && eq) { int en = -1; V3 q = { 0, 0, 0 }; double a = 0, b = 0, c = 0; if (sscanf(eq + 1, "%d,%lf,%lf,%lf", &en, &a, &b, &c) == 4 && en >= 0 && en < F.nents && F.ents[en].type == E_LINE) { q.x = a; q.y = b; q.z = c; ex_axis_from_line(&F.ents[en], q); printf("    revaxis from line %d (%g %g %g)-(%g %g %g): (%g %g %g) -> (%g %g %g)\n", en, F.ents[en].a.x, F.ents[en].a.y, F.ents[en].a.z, F.ents[en].b.x, F.ents[en].b.y, F.ents[en].b.z, ex_p.rax[0], ex_p.rax[1], ex_p.rax[2], ex_p.rax[3], ex_p.rax[4], ex_p.rax[5]); } }
+        else if (!strcmp(k, "axisline") && eq) { int en = -1; V3 q = { 0, 0, 0 }; double a = 0, b = 0, c = 0; if (sscanf(eq + 1, "%d,%lf,%lf,%lf", &en, &a, &b, &c) == 4 && en >= 0 && en < F.nents && F.ents[en].type == E_LINE) { q.x = a; q.y = b; q.z = c; ex_rev_axis_pick(&F.ents[en], q); printf("    revaxis from line %d (%g %g %g)-(%g %g %g): (%g %g %g) -> (%g %g %g)\n", en, F.ents[en].a.x, F.ents[en].a.y, F.ents[en].a.z, F.ents[en].b.x, F.ents[en].b.y, F.ents[en].b.z, ex_p.rax[0], ex_p.rax[1], ex_p.rax[2], ex_p.rax[3], ex_p.rax[4], ex_p.rax[5]); } }
         else if (!strcmp(k, "ruled")) ex_p.ruled = (int)x;
         else if (!strcmp(k, "ra0")) ex_p.ra0 = x; else if (!strcmp(k, "ra1")) ex_p.ra1 = x;
         else if (!strcmp(k, "pick")) ex_pick = (int)x;    /* 1 AutoCursor, 2 target body, 3 vector (the next MCAMUI_EVENTS click) */
@@ -1314,5 +1355,9 @@ int cui_extrude_script(const char *st, const char *arg) {
         return 1;
     }
     if (!strcmp(st, "exdump")) { ex_dump(); return 1; }
+    if (!strcmp(st, "revdump")) {                    /* tests: the Revolve values (axis prompt, axis, angles, session carry-over) */
+        printf("    exrev mode %d wait %d phase %d panel %d pick %d axis %d t %.4f angles %.4f %.4f type %d single %d name '%s' prompt '%s'\n", ex_mode, ex_axis_wait, ex_phase, ex_panel, ex_pick, ex_p.raxl, ex_p.raxt, ex_p.ra0, ex_p.ra1, ex_p.type, ex_single, ex_name, cam_msg);
+        return 1;
+    }
     return 0;
 }

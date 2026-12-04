@@ -80,7 +80,7 @@ int pg_has(const CamParams *p, int s) {
     case PG_TOOL: case PG_CUT: case PG_ROUGH: return 1;
     default: return 0;
     }
-    if (t == CAM_SFCONTOUR || t == CAM_SRPROJECT || t == CAM_BLEND || t == CAM_SRPLUNGE || t == CAM_SFRADIAL || t == CAM_SFPROJECT || t == CAM_SFPENCIL) switch (s) {   /* Surface Finish Pencil: Tool, Surface parameters 999, Finish pencil parameters 240 (sheet case 0x27 ms l.450342-450354: CMsPnclPg, tab string 131) */   /* Blend: Tool, Surface parameters 999, Finish blend parameters 1040 (sheet case 0x6d, surf_classic3.md 3.3) */   /* Surface Finish Contour: Tool parameters, Surface parameters 999, Contour parameters 180 (formats/surf_classic2.md 3.2) */
+    if (t == CAM_SFCONTOUR || t == CAM_SRPROJECT || t == CAM_BLEND || t == CAM_SRPLUNGE || t == CAM_SFRADIAL || t == CAM_SFPROJECT || t == CAM_SFPENCIL || t == CAM_SFFLOW) switch (s) {   /* Surface Finish Flowline: Tool, Surface parameters 999, Finish flowline parameters 1041 (sheet case 0xe ms l.450308-450321: CMsFlowFinishPg, tab string 117) */   /* Surface Finish Pencil: Tool, Surface parameters 999, Finish pencil parameters 240 (sheet case 0x27 ms l.450342-450354: CMsPnclPg, tab string 131) */   /* Blend: Tool, Surface parameters 999, Finish blend parameters 1040 (sheet case 0x6d, surf_classic3.md 3.3) */   /* Surface Finish Contour: Tool parameters, Surface parameters 999, Contour parameters 180 (formats/surf_classic2.md 3.2) */
     case PG_TOOL: case PG_CUT: case PG_ROUGH: return 1;
     default: return 0;
     }
@@ -598,6 +598,7 @@ void pp_title(char *out, size_t n) {
     else if (t == CAM_SRPLUNGE) snprintf(out, n, "Surface Rough Plunge");          /* mccoreres 4365 */
     else if (t == CAM_SFRADIAL) snprintf(out, n, "Surface Finish Radial");         /* mccoreres 4337 */
     else if (t == CAM_SFPENCIL) snprintf(out, n, "Surface Finish Pencil");        /* mccoreres 4360 */
+    else if (t == CAM_SFFLOW) snprintf(out, n, "Surface Finish Flowline");        /* mccoreres 4339 */
     else if (t == CAM_SFPROJECT) snprintf(out, n, "Surface Finish Project");       /* mccoreres 4338 */  /* mccoreres 4330 */
     else if (t == CAM_SFCONTOUR) snprintf(out, n, "Surface Finish Contour");   /* mccoreres 4340 */
     else if (t == CAM_SRPROJECT) snprintf(out, n, "Surface Rough Project");    /* mccoreres 4332 */
@@ -636,6 +637,7 @@ int pp_tree_rows(PpTreeRow *out, int cap) {
             out[n].title = s == PG_TOOL ? "Tool parameters" : s == PG_CUT ? "Surface parameters" : s == PG_ROUGH ? (p->type == CAM_SRPOCKET || p->type == CAM_SRMPOCKET ? "Rough parameters" : "Rough parallel parameters")
                          : s == PG_FINISH ? "Pocket parameters" : PG_TITLE[s];
         if (p->type == CAM_SFPENCIL) out[n].title = s == PG_TOOL ? "Tool parameters" : s == PG_CUT ? "Surface parameters" : s == PG_ROUGH ? "Finish pencil parameters" : PG_TITLE[s];   /* tab string 131 */
+        if (p->type == CAM_SFFLOW) out[n].title = s == PG_TOOL ? "Tool parameters" : s == PG_CUT ? "Surface parameters" : s == PG_ROUGH ? "Finish flowline parameters" : PG_TITLE[s];   /* tab string 117 */
         if (p->type == CAM_SFPROJECT) out[n].title = s == PG_TOOL ? "Tool parameters" : s == PG_CUT ? "Surface parameters" : s == PG_ROUGH ? "Project parameters" : PG_TITLE[s];
         if (p->type == CAM_SFRADIAL) out[n].title = s == PG_TOOL ? "Tool parameters" : s == PG_CUT ? "Surface parameters" : s == PG_ROUGH ? "Radial parameters" : PG_TITLE[s];   /* the template's title */
         if (p->type == CAM_SRPLUNGE) out[n].title = s == PG_TOOL ? "Tool parameters" : s == PG_CUT ? "Surface parameters" : s == PG_ROUGH ? "Rough plunge parameters" : PG_TITLE[s];   /* tab string 125 */
@@ -918,7 +920,7 @@ static int pf_tsize(int t) { return t == PFT_F64 ? 8 : t == PFT_U8 ? 1 : t == PF
 static int pf_dlg(const CamParams *p, int s) {
     int t = p->type, hst = pp_hst(p);
     switch (s) {
-    case PG_CUT: return t == CAM_ENGRAVE ? 1802 : t == CAM_SRPOCKET || t == CAM_SRMPOCKET || t == CAM_SRPARALLEL || t == CAM_SFCONTOUR || t == CAM_SRPROJECT || t == CAM_BLEND || t == CAM_SRPLUNGE || t == CAM_SFRADIAL || t == CAM_SFPROJECT || t == CAM_SFPENCIL ? 999 : t == CAM_WATERLINE ? 1324 : t == CAM_RASTER ? 1330 : t == CAM_AREAROUGH ? 1326 : t == CAM_SPIRAL ? 1338 : t == CAM_RADIAL ? 1339 : t == CAM_SCALLOP ? 1328 : t == CAM_PENCIL ? 1329 : t == CAM_HORIZAREA ? 1327 : t == CAM_HSTPROJECT ? 1517 : t == CAM_OPTIROUGH ? 1465 : t == CAM_CONTOUR && p->ct_cutoff_op ? 3025 : t == CAM_CONTOUR ? 2938 : t == CAM_POCKET ? 2940 : t == CAM_FACE ? 2942 : t == CAM_SLOT ? 2944
+    case PG_CUT: return t == CAM_ENGRAVE ? 1802 : t == CAM_SRPOCKET || t == CAM_SRMPOCKET || t == CAM_SRPARALLEL || t == CAM_SFCONTOUR || t == CAM_SRPROJECT || t == CAM_BLEND || t == CAM_SRPLUNGE || t == CAM_SFRADIAL || t == CAM_SFPROJECT || t == CAM_SFPENCIL || t == CAM_SFFLOW ? 999 : t == CAM_WATERLINE ? 1324 : t == CAM_RASTER ? 1330 : t == CAM_AREAROUGH ? 1326 : t == CAM_SPIRAL ? 1338 : t == CAM_RADIAL ? 1339 : t == CAM_SCALLOP ? 1328 : t == CAM_PENCIL ? 1329 : t == CAM_HORIZAREA ? 1327 : t == CAM_HSTPROJECT ? 1517 : t == CAM_OPTIROUGH ? 1465 : t == CAM_CONTOUR && p->ct_cutoff_op ? 3025 : t == CAM_CONTOUR ? 2938 : t == CAM_POCKET ? 2940 : t == CAM_FACE ? 2942 : t == CAM_SLOT ? 2944
         : t == CAM_DRILL ? 25595 : t == CAM_CIRCLE || t == CAM_HELIX ? 25592 : t == CAM_THREAD ? 2824
         : t == CAM_AREA ? 379 : t == CAM_PEEL ? 2784 : hst ? 3205 : 0;   /* 379 HSTCoreRoughPage, 2784 HSTPeelTrochoidalPage, 3205 styles 0 / 2 */
     case PG_DEPTH: return t == CAM_POCKET ? 3030 : hst ? 25602 : 25598;
@@ -933,7 +935,7 @@ static int pf_dlg(const CamParams *p, int s) {
     case PG_TIP: return 25594;
     case PG_TABS: return 2834;
     case PG_TABCUT: return 3022;
-    case PG_ROUGH: return t == CAM_ENGRAVE ? 1803 : t == CAM_SFPENCIL ? 240 : t == CAM_SRPROJECT ? 1037 : t == CAM_BLEND ? 1040 : t == CAM_SRPLUNGE ? 1038 : t == CAM_SFRADIAL ? 1036 : t == CAM_SFPROJECT ? 1002 : t == CAM_SFCONTOUR ? 180 : t == CAM_SCALLOP ? 1342 : t == CAM_SRPOCKET || t == CAM_SRMPOCKET ? 1310 : t == CAM_SRPARALLEL ? 1039 : t == CAM_CIRCLE ? 25597 : 3003;   /* srough: 1310 / 1039 */
+    case PG_ROUGH: return t == CAM_ENGRAVE ? 1803 : t == CAM_SFPENCIL ? 240 : t == CAM_SFFLOW ? 1041 : t == CAM_SRPROJECT ? 1037 : t == CAM_BLEND ? 1040 : t == CAM_SRPLUNGE ? 1038 : t == CAM_SFRADIAL ? 1036 : t == CAM_SFPROJECT ? 1002 : t == CAM_SFCONTOUR ? 180 : t == CAM_SCALLOP ? 1342 : t == CAM_SRPOCKET || t == CAM_SRMPOCKET ? 1310 : t == CAM_SRPARALLEL ? 1039 : t == CAM_CIRCLE ? 25597 : 3003;   /* srough: 1310 / 1039 */
     case PG_FINISH: return t == CAM_SRPOCKET ? 242 : t == CAM_SRMPOCKET ? 1312 : t == CAM_CIRCLE ? 3270 : 3004;   /* srough: 242 Pocket parameters */
     case PG_ROUGHFIN: return t == CAM_HELIX ? 2823 : 3020;
     case PG_ENTRY: return t == CAM_POCKET ? 3005 : 3219;
@@ -1271,6 +1273,7 @@ static int pf_honoured(int off) {
     /* Surface Finish Pencil (cam3d_pencil.c gen_sfpencil, page 240 CMsPnclPg): tolerance 0x1240, Machining direction 0x1320 / Climb 0x1304, start
        point 0x1305 (refused), Allow negative / positive Z 0x1300 / 0x1301, Parallel passes 0x1324 / number 0x1322 / stepover 0x1328 (refused unless
        None), Cut method 0x1326, Bitangency 0x1338, Overthickness 0x1340 (refused), depth limits 0x12e8 (refused), stock 0x2e0 */
+    static const uint16_t SFFL[] = { 0x1240, 0x1300, 0x1302, 0x1308, 0x1310, 0x1318, 0x1320, 0x1328, 0x1340, 0x1342, 0x1348, 0x1350, 0x1358, 0x1360, 0x1362, 0x1368, 0x12e8, 0x2e0, 0x1239, 0x1288, 0x1290, 0x1298, 0x12a0, 0 };   /* cam3d_sflow.c reads */
     static const uint16_t SFPN[] = { 0x1240, 0x1320, 0x1304, 0x1305, 0x1300, 0x1301, 0x1324, 0x1322, 0x1328, 0x1326, 0x1338, 0x1340, 0x12e8, 0x12f0, 0x12f8, 0x2e0, 0 };
     static const uint16_t PRJF[] = { 0x1240, 0x1300, 0x1418, 0x1402, 0x1439, 0x12e8, 0x12f0, 0x12f8, 0x2e0, 0x1239, 0x1288, 0x1290, 0x1298, 0 };   /* Finish Project (gen_project_x finish) */
     static const uint16_t RADL[] = { 0x1230, 0x16bd, 0x16d5, 0x16d4, 0x16bf, 0x13f0, 0x13f8, 0x1400, 0x1408, 0x16e3, 0x1410, 0x1418, 0x12a0, 0 };
@@ -1284,7 +1287,7 @@ static int pf_honoured(int off) {
         case CAM_FACE: s = FACE; break;
         case CAM_CIRCLE: s = CIRC; break; case CAM_THREAD: s = THRD; break;
         case CAM_DYNAMIC: s = DYN; break; case CAM_AREA: s = p->am_ok && p->am_mode == 1 ? AREA : NULL; break;
-        case CAM_DYNCONTOUR: s = DCT; break; case CAM_PEEL: s = PEEL; break; case CAM_OPTIROUGH: s = OPTI; break; case CAM_SRPOCKET: case CAM_SRMPOCKET: s = SRPK; break; case CAM_SRPARALLEL: s = SRPL; break; case CAM_WATERLINE: s = WATR; break; case CAM_RASTER: s = RAST; break; case CAM_AREAROUGH: s = AREAR; break; case CAM_SPIRAL: s = SPIR; break; case CAM_RADIAL: s = RADL; break; case CAM_SCALLOP: s = SCAL; break; case CAM_PENCIL: s = PENC; break; case CAM_HORIZAREA: s = HZAR; break; case CAM_BLEND: s = BLND; break; case CAM_SRPLUNGE: s = PLNG; break; case CAM_SFRADIAL: s = RADF; break; case CAM_SFPENCIL: s = SFPN; break; case CAM_SFPROJECT: s = PRJF; break; case CAM_SFCONTOUR: s = SFCT; break; case CAM_HSTPROJECT: s = PROJ; break; case CAM_SRPROJECT: s = SRPJ; break; case CAM_ENGRAVE: s = ENGR; break; }
+        case CAM_DYNCONTOUR: s = DCT; break; case CAM_PEEL: s = PEEL; break; case CAM_OPTIROUGH: s = OPTI; break; case CAM_SRPOCKET: case CAM_SRMPOCKET: s = SRPK; break; case CAM_SRPARALLEL: s = SRPL; break; case CAM_WATERLINE: s = WATR; break; case CAM_RASTER: s = RAST; break; case CAM_AREAROUGH: s = AREAR; break; case CAM_SPIRAL: s = SPIR; break; case CAM_RADIAL: s = RADL; break; case CAM_SCALLOP: s = SCAL; break; case CAM_PENCIL: s = PENC; break; case CAM_HORIZAREA: s = HZAR; break; case CAM_BLEND: s = BLND; break; case CAM_SRPLUNGE: s = PLNG; break; case CAM_SFRADIAL: s = RADF; break; case CAM_SFPENCIL: s = SFPN; break; case CAM_SFFLOW: s = SFFL; break; case CAM_SFPROJECT: s = PRJF; break; case CAM_SFCONTOUR: s = SFCT; break; case CAM_HSTPROJECT: s = PROJ; break; case CAM_SRPROJECT: s = SRPJ; break; case CAM_ENGRAVE: s = ENGR; break; }
     if (p->type != CAM_POCKET && p->type != CAM_DYNAMIC && p->type != CAM_AREA && p->type != CAM_DYNCONTOUR && p->type != CAM_PEEL && p->type != CAM_OPTIROUGH && p->type != CAM_SRPOCKET && p->type != CAM_SRMPOCKET && p->type != CAM_SRPARALLEL && p->type != CAM_WATERLINE && p->type != CAM_RASTER && p->type != CAM_AREAROUGH && p->type != CAM_SPIRAL && p->type != CAM_RADIAL && p->type != CAM_SCALLOP && p->type != CAM_PENCIL && p->type != CAM_HORIZAREA && p->type != CAM_BLEND && p->type != CAM_SRPLUNGE && p->type != CAM_SFRADIAL && p->type != CAM_SFPROJECT && p->type != CAM_SFPENCIL && p->type != CAM_SFCONTOUR && p->type != CAM_HSTPROJECT && p->type != CAM_SRPROJECT && p->type != CAM_ENGRAVE && !p->mc_ok) s = NULL;
     for (; s && *s; s++) if (*s == off) return 1;
     return 0;
@@ -2023,6 +2026,12 @@ static int pf_custom(const PfDef *d, double *v, int *live) {
     case 997: { int id = (int)pf_rv(0x157c, PFT_S32), ok = 0; for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) ok = 1;
         *v = ok ? id : 0; *live = 1; return 1; }   /* not an op of this part -> none (the OK's GetOperationPtr test) */
     }
+    if (d->dlg == 1041 && p->type == CAM_SFFLOW) switch (d->id) {   /* Finish Flowline page 1041 (CMsFlowFinishPg init FUN_1800e0980 ms l.145898-145942) */
+    case 833: { int m = (int)pf_rv(0x1300, PFT_S16); *v = m > 2 ? m - 3 : m; *live = 1; return 1; }   /* CB_SETCURSEL(stored, minus 3 when > 2) l.145930-145934 */
+    case 691: *v = pf_rv(0x1368, PFT_F64) * 100.0; *live = 1; return 1;   /* x 100 (l.145939) */
+    case 760: *v = fabs(pf_rv(0x1308, PFT_F64)); *live = 1; return 1;   /* |stored| (l.145905) */
+    case 767: *v = fabs(pf_rv(0x1318, PFT_F64)); *live = 1; return 1;   /* |stored| (l.145923) */
+    }
     if (d->dlg == 240 && p->type == CAM_SFPENCIL) switch (d->id) {   /* Finish Pencil page 240 (CMsPnclPg init FUN_1800ebaa0 ms l.152240-152340) */
     case 530: { int k = ((int)pf_rv(0x1322, PFT_S16) - 1) / 2; *v = k < 1 ? 1 : k; *live = 1; return 1; }   /* (stored - 1) / 2, at least 1 */
     case 634: { double a = pf_rv(0x1338, PFT_F64); *v = a < mc_systol.tol ? 165.0 : a; *live = 1; return 1; }   /* below tol_exref: 165 */
@@ -2086,6 +2095,12 @@ static void pf_custom_set(const PfDef *d, double v) {
     if (d->dlg == 1517 && pending.p.type == CAM_HSTPROJECT) {
         if (d->id == 1489) pf_put(0x1558, PFT_S32, v < 1 ? 0 : (int)v - 1);
         if (d->id == 997) pf_put(0x157c, PFT_S32, (int)v);
+        return; }
+    if (d->dlg == 1041 && pending.p.type == CAM_SFFLOW) {   /* Finish Flowline page 1041: OK FUN_1800e1f20 ms l.146649-146693 */
+        if (d->id == 833) { int i = (int)v; pf_put(0x1300, PFT_S16, i == 2 ? 5 : i); }   /* CB_GETCURSEL, 2 -> 5 (l.146681-146685) */
+        if (d->id == 691) pf_put(0x1368, PFT_F64, v * 0.01);   /* l.146692 */
+        if (d->id == 760) pf_put(0x1308, PFT_F64, v);
+        if (d->id == 767) pf_put(0x1318, PFT_F64, v);
         return; }
     if (d->dlg == 240 && pending.p.type == CAM_SFPENCIL) {   /* Finish Pencil page 240: OK FUN_1800ec2c0 ms l.152485-152540 */
         if (d->id == 530) pf_put(0x1322, PFT_S16, 2 * (int)v + 1);

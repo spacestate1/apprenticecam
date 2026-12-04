@@ -210,6 +210,13 @@ struct MpRun {
                                  (transform / lathe-canned subprogram copies; OutputToNcOnEob @1800dc620) */
     double opinfo_last[3];    /* +0x13e8 / +0x13f0 / +0x13f8: op_id$ / xform_op_id$ / nesting_op_id$ last read by
                                  CallReadOpInfo (zeroed by the ctor and at each wrtt pass) */
+    /* probing (Renishaw stage 1, formats/probe_post1.md; mp_nciloop_probe.c) */
+    short out_nc_probe;       /* CPostRunComponents +0x13de (SetOutputNcProbe @18011b240): > 0 = NC lines suppressed
+                                 (OutputToNcOnEob @1800dc620) */
+    unsigned probe_opt;       /* +0x1150 (UnAssembleProbeOption @18011b3f0; 0 = PostSupportsProbe() false) */
+    unsigned probe_1154;      /* +0x1154 (UnAssembleProbeOption / BuildEnhancedToolTable flags; read by CPostRun::Run) */
+    short mcam_ret_mode;      /* CPostComponents +0xe4 (Get/SetMcamPostReturnMode @18004cb10 / @180051520) */
+    short tt_38e;             /* CPostRunComponents +0x38e (BuildEnhancedToolTable 0; CheckPreventStartOfFile -1) */
 };
 
 /* ---- mp_parse.c ---- */

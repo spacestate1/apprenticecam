@@ -29,6 +29,8 @@ int ls_get_min_y(const LsBdry *b, double x1, double x2, double lim, double tol, 
    -> GetComponentsFromDb 0x18010d120: the left-spindle stock (component 0) the op OP_ID sees - that of the last op before it in
    the active lathe machine group that has lathe boundaries (op +0xb40 / +0xb44), else the group's own (+0x16ac). OP_ID 0 = a new op
    appended to the group. *src = the op id it came from (0x7fffffff = the group). 0 = refused (err) */
+/* GetActiveLatheGroup 0x1801c4000: the current machine group when it is a lathe (1) or mill-turn (6) group; NULL = none (err) */
+const struct McGrpLathe *lathe_active_group(const McamFile *f, char *err, size_t errn);
 int lathe_op_stock(const McamFile *f, int op_id, double tol, LsBdry *b, int *src, char *err, size_t errn);
 #endif
 #endif

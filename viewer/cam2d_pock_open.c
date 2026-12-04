@@ -19,10 +19,11 @@
 typedef struct { PV a, b; } PkoLine;
 
 /* An open chain as a list of entities in its own direction (chain_to_pock_bound; cf. pk_chain_gl, without the closure test) */
-static int pko_chain_gl(const McamFile *f, const Chain *ch, Gl *out) {
-    memset(out, 0, sizeof *out);
+static int pko_chain_gl(const McamFile *f, const Chain *ch, double stol, Gl *out) {
+    memset(out, 0, sizeof *out); g_pk_spl_ngap = 0;
     for (int i = 0; i < ch->n; i++) {
         const Ent *e = &f->ents[ch->ent[i]]; Gt g;
+        if (e->type == E_SPLINE) { if (!pk_spl_recs(f, e, ch->rev && ch->rev[i], stol, out)) { gl_free(out); return 0; } continue; }   /* break_and_append_ent: cam2d_pock.c pk_spl_recs */
         if (e->type == E_LINE) g = gt_line(pv(e->a.x, e->a.y), pv(e->b.x, e->b.y));
         else if (e->type == E_ARC) { if (!e->planar) { gl_free(out); return 0; } g = gt_arc(pv(e->c.x, e->c.y), e->r, e->a0, e->sw); }
         else continue;
@@ -32,6 +33,7 @@ static int pko_chain_gl(const McamFile *f, const Chain *ch, Gl *out) {
     }
     for (int i = 0; i + 1 < out->n; i++) {                   /* snap the lines' ends onto their neighbours, as pk_chain_gl */
         Gt *g = &out->e[i], *h = &out->e[i + 1];
+        if (pk_spl_gap(i + 1)) continue;                         /* a step back's start (pk_spl_recs, PS-1): kept as Mastercam has it */
         PV pe = gt_end(g), ps = gt_start(h);
         if (h->t == 'L') h->a = pe; else if (g->t == 'L') g->b = ps;
     }
@@ -554,7 +556,7 @@ static int pko_gl_open(const Gl *g, double chtol) {
 static int pko_has_open(const McamFile *f, const CamOp *op, double chtol) {
     for (int i = 0; i < op->nchains; i++) {
         if (op->chains[i].avoid) continue;
-        Gl g; if (!pko_chain_gl(f, &op->chains[i], &g)) continue;
+        Gl g; if (!pko_chain_gl(f, &op->chains[i], pk_spl_tol(&op->p), &g)) continue;
         int o = pko_gl_open(&g, chtol); gl_free(&g);
         if (o) return 1;
     }
@@ -575,7 +577,7 @@ static int pko_open(const McamFile *f, CamOp *op, MB *b, double minfil, double c
     for (int i = 0; i < op->nchains; i++) {
         const Chain *ch = &op->chains[i];
         if (ch->avoid) continue;
-        if (!pko_chain_gl(f, ch, &g[nl])) { snprintf(op->error, sizeof op->error, "pocket needs planar line / arc chains"); goto done; }
+        if (!pko_chain_gl(f, ch, pk_spl_tol(&op->p), &g[nl])) { snprintf(op->error, sizeof op->error, "pocket needs planar line / arc chains"); goto done; }
         cid[nl] = i; isop[nl] = pko_gl_open(&g[nl], chtol); nopen += isop[nl]; nl++;
     }
     { double *zc = malloc(sizeof(double) * (size_t)(op->nchains + 1)); int nc = 0, fl = pk_isl_zs(f, op, zc, op->nchains, &nc, 1); free(zc);

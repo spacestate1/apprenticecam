@@ -77,6 +77,8 @@ typedef struct {            /* strt_nci (0xc00 bytes in mcpost) - the fields thi
     int par;                /* +0xbf8 first attached parameter or -1 */
     int raw;                /* ours: index in the raw record stream (stands for the file position +0xbd4) */
     int tl;                 /* ours: tool-list index of a tool change (PPostToolList map +0xa8), -1 */
+    int prb;                /* +0xbf0 first probe comment (index into the probe list, mp_nciloop_probe.c) or -1 */
+    int g0;                 /* +0x2f0 the gcode as read (before the tool table rectifies +0x000) */
 } NRec;
 
 typedef struct {            /* ours: one NCI record pair in file order, as CPostRunNciUtil::ReadNciGcodeParamString
@@ -157,6 +159,22 @@ typedef struct {
     double tt_p2;                   /* CPostRunComponents +0x390 = force_tlchg$ when the tool table was built */
     MpFs st0;                       /* CPostComponents::FindStatement(0): the internal format statement whose decimals
                                        CPostMath::SetMtolerance @1800c1290 derives from mtol$ / met_mtol$ */
+    struct {                        /* probing (formats/probe_post1.md; mp_nciloop_probe.c). Offsets: CPostRunComponents unless
+                                       noted (ReadNci = CPostReadNci) */
+        char c1148, c1149, c114a;   /* +0x1148 in a probe block, +0x1149 block start pending, +0x114a block end pending */
+        char c1158, c1159, c115a;   /* +0x1158 lookahead in-probe, +0x1159 tool change in a probe block, +0x115a (read time) */
+        short t114c;                /* +0x114c the probe block's op type (999 type) */
+        short act394;               /* +0x394 GetProbeActiveOutputOption(0) at the 1042 (init -1) */
+        short op24d4, op24d2;       /* ReadNci +0x24d4 (last non-probe or 0x96 op type) / +0x24d2 */
+        NCom *lst; int nlst, clst;  /* +0x88 probe comment list (1056) */
+        NCom *head; int nhead, chead;   /* +0x50 head list (999 type 0x98 blocks, with 0x1150 & 0x40) */
+        NCom *tail; int ntail, ctail;   /* +0xc0 tail list (type 0x99) */
+        unsigned pend54; int p78;   /* ReadNci +0x54 pending flags / +0x78 first pending probe comment */
+        int l80, l88;               /* ReadNci +0x80 / +0x88 counted probe comments (first / last), -1 */
+        int need_bett;              /* ours: the first 1042 ran ValidatedProbeOn1042 in read_all (BuildEnhancedToolTable
+                                       does it in mcpost, before ReadNciData); build_tool_table finishes its case 0x412 */
+        char f8;                    /* PPostToolList (+0x210) +0xf8: in a probe block while the tool table is built */
+    } pr;
 } Nci;
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -882,12 +900,14 @@ static void push_com(NCom **a, int *n, int *c, int g, const char *t, double line
     (*n)++;
 }
 
+#include "mp_nciloop_probe.c"   /* probing: CaptureCommentParameter's 1056 part, ReadContinue, probe comment lists ... */
+
 /* CaptureCommentParameter: returns 1 when the record is a comment / parameter (it does not get a slot) */
 static int capture(Nci *N, int g, const char *text, double line)
 {
     if ((unsigned short)(g + 0xd8f0) < 22000) {           /* 10000 .. 31999: parameters */
-        if (N->probe_on) return 1;                        /* (PostSupportsProbe: NOT DECODED - no probing) */
-        unsigned fl = (~(N->pend >> 9) & 0x10000);
+        if (N->probe_on && (!prb_on(N) || (N->r->probe_opt & 1))) return 1;   /* in a probe block: dropped */
+        unsigned fl = (~(N->pend >> 9) & 0x10000) | (N->probe_on ? 0x8000u : 0u);
         push_com(&N->par, &N->npar, &N->cpar, g, text, line, fl);
         if (!(N->pend & RF_PARAM)) N->pend_par = N->npar - 1;
         N->last_par = N->npar - 1;
@@ -896,7 +916,7 @@ static int capture(Nci *N, int g, const char *text, double line)
     }
     if (!is_comment_code(g)) return 0;
     unsigned fl = N->probe_on ? 0x8000 : 0;
-    if (g == 0x420) return 1;                             /* probe comments (1056): NOT DECODED */
+    if (g == 0x420 && prb_capture_1056(N, &g, text, line, &fl)) return 1;   /* probe comments (1056) */
     if (is_commvar(N, text, 0)) fl |= 0x100;              /* (+0x1160 == 0) */
     if (text[0] == '~' && g != 0x3ef && g != 0x402) fl |= 0x200;
     fl |= (~(N->pend >> 7) & 0x10000);
@@ -907,9 +927,10 @@ static int capture(Nci *N, int g, const char *text, double line)
     return 1;
 }
 
-/* MarkNciCommentParameterTrigger(rec, 0) */
-static void mark_trigger(Nci *N, NRec *rc)
+/* MarkNciCommentParameterTrigger(rec, IN_PROBE = +0x393) */
+static void mark_trigger(Nci *N, NRec *rc, int in_probe)
 {
+    if (!prb_mark54(N, rc, in_probe)) return;
     unsigned u = (unsigned)(rc->g - 0x3f3);
     if (N->pend != 0 && 0x31 < (unsigned short)(rc->g - 0x3b6) && (0x15 < u || ((0x3fc1ffU >> (u & 0x1f)) & 1) == 0)) {
         rc->fl |= N->pend;
@@ -918,6 +939,7 @@ static void mark_trigger(Nci *N, NRec *rc)
             rc->com = N->pend_com;
             N->prev_grp = N->pend_com;
         }
+        prb_mark50(N, rc, in_probe);
         if (N->pend & RF_PARAM) {
             N->par[N->last_par].fl |= 0x20000;
             rc->par = N->pend_par;
@@ -932,6 +954,7 @@ static void add_rec(Nci *N, int g, char *prm, double line, int end)
     NRec *rc = &N->rec[N->nrec];
     memset(rc, 0, sizeof *rc);
     rc->g = g; rc->prm = prm; rc->line = line; rc->pos = N->nrec; rc->end = end; rc->com = -1; rc->par = -1; rc->raw = N->nraw - 1; rc->tl = -1;
+    rc->prb = -1; rc->g0 = g;
     N->nrec++;
 }
 
@@ -960,13 +983,15 @@ static void read_all(Nci *N, FILE *f)
         if (N->probe_on) rc->fl |= RF_PROBE;
         if ((unsigned short)(ug - 0x410) < 4) {           /* 1040..1043 probe markers */
             rc->fl |= RF_SKIP;
-            if (ug == 0x412) N->probe_on = 1;
-            else if (ug == 0x413) N->probe_on = 0;
+            prb_read_marker(N, ug);
+            if (N->probe_on && !prb_on(N)) rc->fl |= RF_SKIP;
             continue;
         }
         if (g == 999) {
             int op = 0; sscanf(pl, "%d", &op); N->tool_op_rd = op;   /* rd999_tool_op @180110a60 */
+            N->pr.c115a = !(N->probe_on && op == 0x96);
         } else if (999 < g && g < 0x3eb) {
+            N->pr.c115a = 1;
             unsigned short t = (unsigned short)N->tool_op_rd;
             if (((unsigned short)(t - 2) < 0x3f && ((0x60e0000004000001ULL >> ((t - 2) & 0x3f)) & 1)) ||
                 t == 0x68 || t == 0x88 || t == 0x132)
@@ -988,14 +1013,18 @@ static void read_all(Nci *N, FILE *f)
                 N->blk = 0; N->blk_rec = -1;
             }
         }
-        mark_trigger(N, rc);
+        mark_trigger(N, rc, N->probe_on);
+        if (N->probe_on && !prb_on(N)) rc->fl |= RF_SKIP;  /* ReadNciData's end: probe block without PostSupportsProbe */
     }
     add_rec(N, -1, strdup(""), line, 1);                 /* past the end: +0xbd4 == -2 */
     N->rec[N->nrec - 1].raw = N->nraw;
-    if (N->pend) {                                        /* comments after the last record ride on it */
+    if (N->pend || N->pr.pend54) {                        /* comments after the last record ride on it (ReadLoop LAB_1801023d6:
+                                                             +0x392 = 0, MarkNciCommentParameterTrigger(rec, 0)) */
         NRec *rc = &N->rec[N->nrec - 1];
         rc->g = 0x3eb;
-        mark_trigger(N, rc);
+        int keep = N->rd_eof; N->rd_eof = 0;
+        mark_trigger(N, rc, 0);
+        N->rd_eof = keep;
         rc->g = -1;
     }
 }
@@ -1047,7 +1076,7 @@ static int comment_post_call(Nci *N, NCom *c)
             AR(N, (double)strlen(buf + i), "commlng$");
         }
     }
-    ok = BC(N->r, (c->fl & 4) ? "pcomment_probe$" : "pcomment$");
+    ok = BC(N->r, ((c->fl & 4) && !(N->r->probe_opt & 0x600)) ? "pcomment_probe$" : "pcomment$");   /* 0x1150 bits 9 / 10 */
 done:
     SSET(N->r, "scomm$", "");
     V("gcode$") = sg;
@@ -1068,6 +1097,8 @@ static int comment_output(Nci *N, int param)
     if (!((param || N->comm_mode < 2) && (N->out_com >= 0 || N->comm_mode == 3))) return 1;
     if (V("comm_cnt$") <= 0.0) return 1;
     int any = 0, okall = 1, cnt = 0;
+    short sv_probe = N->r->out_nc_probe;                  /* GetOutputNcProbe: 0 unless 0x1150 & 2 (and not 0x8000000) */
+    if (!(N->r->probe_opt & 2) || (N->r->probe_opt & 0x8000000)) prb_set_out(N, 0);
     if (N->out_com >= 0) {
         V("comm_call$") += 1.0;
         if (N->comm_mode == 3) {
@@ -1096,11 +1127,13 @@ static int comment_output(Nci *N, int param)
     N->out_com = -1;
     V("comm_cnt$") = 0.0;
     *VR(N->r, "comm_cnt$", 2) = 0.0;
+    prb_set_out(N, sv_probe);
     if (!okall) return 0;
     return (short)(any + 1);
 }
 
-/* CPostReadNci::CommentBufferCallOnPath @1800fd250 (+ CommentsBufferCallOnPath @1800fe3b0; probe part: NOT DECODED) */
+/* CPostReadNci::CommentBufferCallOnPath @1800fd250 + CommentsBufferCallOnPath @1800fe3b0 (ReadNci +0x24da != 1: the comment
+   buffer, then ProbeCommentBufferCallOnPath) */
 static int comments_on_path(Nci *N)
 {
     if (N->comm_mode != 0 && N->tlkind == 0) {            /* CommentBufferCallOnPathFilter @1800fd2a0 */
@@ -1108,7 +1141,7 @@ static int comments_on_path(Nci *N)
         if (comment_output(N, 0) == 0) return 0;
         N->comm_state &= ~4u;
     }
-    return 1;
+    return prb_buffer_on_path(N);
 }
 
 /* CPostReadNci::ReadLoopCommentFilter @180105110 */
@@ -1128,8 +1161,14 @@ static int rl_comment_output(Nci *N, NRec *rc)
         *VR(N->r, "comm_cnt$", 2) = 0.0;
     }
     double sg = V("gcode$"), sl = V("nci_line$");
+    short sv_probe = N->r->out_nc_probe;                  /* GetOutputNcProbe, restored at the end */
     for (int i = rc->com; i < N->ncom; i++) {
         NCom *c = &N->com[i];
+        if (!prb_continue_on(N, N->pr.c1148) && !(c->fl & 4) && !(c->fl & 0x8000)) {   /* ReadContinueOnProbe(+0x1148) */
+            c->fl |= 0x4000;
+            goto next;
+        }
+        prb_set_out(N, 0);
         AR(N, (double)c->g, "gnci$");
         AR(N, (double)c->g, "gcode$");
         N->gcode = c->g;
@@ -1198,6 +1237,7 @@ out:
     }
     V("gcode$") = sg;
     *VR(N->r, "nci_line$", 2) = sl;
+    prb_set_out(N, sv_probe);
     return ok;
 }
 
@@ -1207,6 +1247,8 @@ static int rl_param_output(Nci *N, NRec *rc)
     if (rc->par < 0 || !(rc->fl & RF_PARAM) || (N->par[rc->par].fl & 0x2000)) return 1;
     double sg = V("gcode$"), sl = V("nci_line$"), pr = V("param_read$");
     int ok = 1;
+    short sv_probe = N->r->out_nc_probe;
+    if (sv_probe == 2) prb_set_out(N, 0);
     for (int i = rc->par; i < N->npar; i++) {
         NCom *c = &N->par[i];
         c->fl |= 0x3000;
@@ -1239,23 +1281,20 @@ static int rl_param_output(Nci *N, NRec *rc)
     }
     V("gcode$") = sg;
     *VR(N->r, "nci_line$", 2) = sl;
+    prb_set_out(N, sv_probe);
     return ok;
 }
 
-/* CPostReadNci::ReadLoopCommentsParametersOutput @180106510 (probe comments: NOT DECODED) */
+/* CPostReadNci::ReadLoopCommentsParametersOutput @180106510 (GetProcessMode() == -2 -> nothing: runtime, not used here) */
 static int rl_comments_params(Nci *N, NRec *rc)
 {
     switch (N->comm_order) {
-    case 1: case 2: case 4:
-        if (N->comm_order == 4) { if (!rl_param_output(N, rc)) return 0; return rl_comment_output(N, rc); }
-        if (!rl_comment_output(N, rc)) return 0;
-        return rl_param_output(N, rc);
-    case 3: case 5:
-        if (!rl_param_output(N, rc)) return 0;
-        return rl_comment_output(N, rc);
-    default:
-        if (!rl_comment_output(N, rc)) return 0;
-        return rl_param_output(N, rc);
+    case 1: return rl_comment_output(N, rc) && rl_param_output(N, rc) && prb_rl_output(N, rc);
+    case 2: return prb_rl_output(N, rc) && rl_comment_output(N, rc) && rl_param_output(N, rc);
+    case 3: return prb_rl_output(N, rc) && rl_param_output(N, rc) && rl_comment_output(N, rc);
+    case 4: return rl_param_output(N, rc) && rl_comment_output(N, rc) && prb_rl_output(N, rc);
+    case 5: return rl_param_output(N, rc) && prb_rl_output(N, rc) && rl_comment_output(N, rc);
+    default: return rl_comment_output(N, rc) && prb_rl_output(N, rc) && rl_param_output(N, rc);
     }
 }
 
@@ -1267,7 +1306,8 @@ static int get_next_next(Nci *N, int from)
     for (int i = from; i < N->nrec; i++) {
         NRec *rc = &N->rec[i];
         if (rc->end) return -1;
-        if (rc->fl & RF_SKIP) continue;            /* ReadContinue @1801017c0: skipped records */
+        if (rc->fl & RF_SKIP) { prb_lookahead_marker(N, rc); continue; }   /* ReadContinue @1801017c0: skipped records */
+        if (!prb_continue_on(N, N->pr.c1158)) continue;                   /* ReadContinueOnProbe(+0x1158) */
         if (rc->g == 0x3f3) return -1;             /* stops at 1011 */
         if (rc->fl & RF_MOTION) return i;
     }
@@ -2745,6 +2785,7 @@ static int get_end_gcode(Nci *N)
 static int do_toolchange(Nci *N, int g)
 {
     NRec *rc = &N->rec[N->cur];
+    prb_force_tlchg(N, rc);                               /* ProbeForceToolChange @1801012b0 */
     double seqno = 0, seqinc = 0;
     int ttc = 0;                                          /* tooltable$ units digit */
     if (g == 0x3e9) {
@@ -2821,7 +2862,18 @@ static int do_eof(Nci *N)
         if (!BC_tlchg(N)) { if (4 < STATUS(N->r)) return -1; set_tl_done(N, 1); }
         if (!toolchange_end_call(N) && 4 < STATUS(N->r)) return -1;
     }
-    /* (+0x1159 probe checks: NOT DECODED) */
+    /* ReadLoop case 0x3eb: with +0x1159 and 0x1150 bit 13 / 14, and GetOutputNcProbe() == 0 or +0x24dc == 1, the end of
+       file postblocks are skipped (+0x115c = 0, +0x382 = 0, then +0x39b = 1) */
+    unsigned po = N->r->probe_opt;
+    if (N->pr.c1159 && (po & 0x6000) && !(N->r->out_nc_probe != 0 && N->eof_synth != 1)) {
+        N->comm_mode = 0;
+        set_tlkind(N, 0);
+        if (!comments_on_path(N)) return 0;
+        zero_after_output(N);
+        N->eof_done = 1;
+        set_tlkind(N, 0);
+        return 1;
+    }
     set_tlkind(N, 4);
     if (!comments_on_path(N)) return 0;
     if (N->eof_synth < 1) rd1003(N, N->rec[N->cur].prm);
@@ -3082,18 +3134,37 @@ static int read_loop(Nci *N)
             /* past the end: a 1003 is synthesised (LAB_1801023d6) */
             rc->g = 0x3eb;
             rc->fl &= ~5u;
-            if (N->eof_done) { N->eof_synth = 0; if (rc->com >= 0 && !rl_comments_params(N, rc)) return 0; continue; }
+            if (N->eof_done) {
+                N->eof_synth = 0;
+                if (rc->prb >= 0) {                       /* (+0x50 || +0x54) with +0x39b: 115c = 0, 39a = 1, 398 = 1,
+                                                             0x1150 |= 0x20, probe_active$ = 0 (only with probe comments
+                                                             here, see formats/probe_post1.md 5) */
+                    N->comm_mode = 0; N->tl_seen = 1;
+                    N->r->probe_opt |= 0x20;
+                    V("probe_active$") = 0.0;
+                }
+                if ((rc->com >= 0 || rc->prb >= 0) && !rl_comments_params(N, rc)) return 0;
+                continue;
+            }
             N->eof_synth = 1;
         }
         if ((rc->fl & RF_RPD) && V("rpd_typ_v7$") != 0.0) { rc->fl |= RF_SKIP; continue; }
         if (rc->g == 999) {
+            /* IsManualEntryOp @1801275a0 (types 0x11, 0x45, 0x4d); IsProbeType @1801276d0 */
+            int t = N->tool_op;
+            if (!(t == 0x11 || t == 0x45 || t == 0x4d)) {
+                N->pr.op24d2 = (short)t;
+                if (!prb_type(t, 0) || t == 0x96) N->pr.op24d4 = (short)t;
+            }
             int op = 0; sscanf(rc->prm, "%d", &op);
             N->tool_op = op;                              /* rd999_tool_op (operation ID: NOT DECODED) */
         }
-        if (rc->fl & RF_SKIP) continue;                   /* ReadContinue @1801017c0 */
+        if (rc->fl & RF_SKIP) { prb_read_continue(N, rc); continue; }   /* ReadContinue @1801017c0 */
+        prb_section(N, rc);                               /* ProbeSectionProcess @1801014c0 */
         if (!rl_comments_params(N, rc)) return 0;
         int tl = ((unsigned short)(rc->g - 1000) < 3) || N->tlkind != 0;
-        scan_for_next_move(N, tl, (int)V("getnextop$"));
+        if (!prb_on(N) || N->r->out_nc_probe != 2)        /* (PostSupportsProbe && GetOutputNcProbe == 2: no scan) */
+            scan_for_next_move(N, tl, (int)V("getnextop$"));
         int d = dispatch(N);
         if (d < 0) return 0;
         if (d == 0) { if (4 < STATUS(r)) return 0; }
@@ -3127,8 +3198,9 @@ static int nci_cmd_hook(MpRun *r, int var)
         if (!wrtt(N, 1)) r->status = 6;
         return 1;
     }
-    if (var == vi(r, "comment_probe$") || var == vi(r, "x_tooltable$") || var == vi(r, "c_rcc_setup$")) {
-        return 1;      /* NOT DECODED: CommentProbeOutput / ProcessToolTableCall / prcc_setup$ */
+    if (prb_cmd(N, var)) return 1;                        /* comment_probe$, probe_head$, (un)inhibit_probe$ ... */
+    if (var == vi(r, "x_tooltable$") || var == vi(r, "c_rcc_setup$")) {
+        return 1;      /* NOT DECODED: ProcessToolTableCall / prcc_setup$ */
     }
     return 0;
 }
@@ -3202,6 +3274,7 @@ int mp_run_nci(MpRun *r, FILE *nci)
     N->zidx = mp_var_find(r, "z$");
     N->next = -1; N->out_com = -1; N->out_end = -1; N->pend_com = -1; N->pend_par = -1; N->prev_grp = -1;
     N->blk_rec = -1;
+    N->pr.act394 = -1; N->pr.l80 = N->pr.l88 = -1; N->pr.p78 = -1;   /* +0x394 = -1 (BuildEnhancedToolTable) */
     N->posttype = r->env.product < 0 ? 0 : r->env.product;    /* InitReadLoop: CPostRunNciUtil::GetPosttypeToolOp - NOT DECODED */
     r->nci = N;
     r->cmd_hook = nci_cmd_hook;
@@ -3248,6 +3321,9 @@ int mp_run_nci(MpRun *r, FILE *nci)
         if (STATUS(r) != 6) BC(r, "ppost$");
         ok = 1;
     }
+    /* CPostRun::Run @180111a50 after the run: !PostSupportsProbe -> pst_return_mode$ = 0; +0x1154 & 0x10000000 -> message 0x2711 */
+    if (!prb_on(N)) V("pst_return_mode$") = 0.0;
+    if (r->probe_1154 & 0x10000000) prb_msg(N, 0x2711, "probe option with bldnxtool$");
 done:
     r->cmd_hook = NULL;
     r->nci = NULL;
@@ -3258,6 +3334,7 @@ done:
     free(N->raw); free(N->tl.tool); free(N->tl.fl); free(N->tl.dist);
     free(N->rec); free(N->com); free(N->par);
     sub_free(N);
+    prb_free(N);
     free(N);
     return ok;
 }

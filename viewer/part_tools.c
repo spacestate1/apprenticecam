@@ -26,14 +26,14 @@ enum {                                      /* level classes (spec 2 table) */
     L_TlToolBoring, L_TlToolCenterDrill, L_TlToolCounterBore, L_TlToolSlotMill, L_TlToolReamer, L_TlToolFeedMill,
     L_TlToolBarrelMill, L_TlHolder, L_TlAssembly, L_TlProfile, L_TlProfileSegment, L_TlProfileLineSegment,
     L_TlProfileArcSegment, L_TlOpParams, L_TlMillingOpParams, L_TlHolemakingOpParams, L_TlCoolant, L_TlManufacturer,
-    L_TlToolGrade, NLEV
+    L_TlToolGrade, L_TlLocator, L_TlGraphicsFileCollection, L_TlAccessoryCollection, NLEV
 };
 static const char *const LEV[NLEV] = {
     "TlMgr", "TlObject", "TlAssemblyItem", "TlTool", "TlToolMill", "TlToolEndmill", "TlToolDrill", "TlToolThreading",
     "TlToolBoring", "TlToolCenterDrill", "TlToolCounterBore", "TlToolSlotMill", "TlToolReamer", "TlToolFeedMill",
     "TlToolBarrelMill", "TlHolder", "TlAssembly", "TlProfile", "TlProfileSegment", "TlProfileLineSegment",
     "TlProfileArcSegment", "TlOpParams", "TlMillingOpParams", "TlHolemakingOpParams", "TlCoolant", "TlManufacturer",
-    "TlToolGrade"
+    "TlToolGrade", "TlLocator", "TlGraphicsFileCollection", "TlAccessoryCollection"   /* the last three: 2018 parts only (spec 12) */
 };
 enum { K_ASSY = 1, K_HOLDER, K_TOOL, K_SEG, K_OPP, K_EMB, K_OTHER };    /* object kinds */
 
@@ -58,16 +58,21 @@ static const struct { int kind; signed char lv[7]; } CHAIN[] = {
     { K_SEG,    { OB, L_TlProfileSegment, L_TlProfileArcSegment, -1 } },
     { K_OPP,    { OB, L_TlOpParams, L_TlMillingOpParams, -1 } },
     { K_OPP,    { OB, L_TlOpParams, L_TlHolemakingOpParams, -1 } },
+    { K_OPP,    { OB, L_TlOpParams, -1 } },                 /* a plain TlOpParams (2018 parts KCD_ Door / 3D Door Machined, spec 12) */
     /* the 2017 writer's optional objects (tlcore Serialize: TlObject::Serialize, then the class level):
        TlAssemblyItem v9 +0xf0 TlManufacturer (0x18000a0b0), TlToolMill v12 +0x8a8 TlToolGrade (0x18000fc6d) */
     { K_OTHER,  { OB, L_TlManufacturer, -1 } },
     { K_OTHER,  { OB, L_TlToolGrade, -1 } },
     { K_EMB,    { OB, L_TlProfile, -1 } },              /* embedded members: Serialize only, no object index */
     { K_EMB,    { OB, L_TlCoolant, -1 } },
+    /* 2018 parts (spec 12, measured): embedded members of TlAssemblyItem v12 / TlTool v17 / TlHolder v7 / TlAssembly v12 */
+    { K_EMB,    { OB, L_TlLocator, -1 } },
+    { K_EMB,    { OB, L_TlGraphicsFileCollection, -1 } },
+    { K_EMB,    { OB, L_TlAccessoryCollection, -1 } },
 };
 #undef OB
 #undef TM
-enum { CH_PROFILE = 19, CH_COOLANT = 20 };
+enum { CH_PROFILE = 20, CH_COOLANT = 21, CH_LOCATOR = 22, CH_GFILES = 23, CH_ACCESS = 24 };
 static int chain_of(int leaf) {                 /* the chain whose last level is LEAF (embedded ones excluded) */
     for (int i = 0; i < CH_PROFILE; i++) {
         int k = 0; while (CHAIN[i].lv[k + 1] >= 0) k++;
@@ -194,6 +199,14 @@ static void stored_profile(Ar *a, Obj *o) {
     free(o->prof); o->prof = p.prof; o->nprof = p.nprof; o->prof_arc = p.prof_arc;
 }
 
+/* an embedded member of chain CH (Serialize only, no map index): its levels into a scratch object (2018 parts, spec 12) */
+static void embedded(Ar *a, int ch) {
+    Obj e; memset(&e, 0, sizeof e); e.slot = -1;
+    if (a->depth >= MAX_DEPTH) { a->err = 1; return; }
+    a->depth++; serialize(a, &e, ch); a->depth--;
+    free(e.prof);
+}
+
 /* ---- levels (spec 3); every schema not seen in the files (or written by the 2017 writer) is rejected ---- */
 static void lev(Ar *a, Obj *o, int l, int v) {
     switch (l) {
@@ -203,6 +216,16 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         if (v == 2) o->slot = i32(a);                                       /* GetSlot */
         return;
     case L_TlAssemblyItem:      /* 3.2 v7 DeserializeV7 0x1800027f2 (-> V2); v9 writer TlAssemblyItem::Serialize 0x18000d8aa */
+        if (v == 12) {          /* 2018 parts, measured (spec 12): 3 CStrings (the third = v9's fourth), +0x80, +0x84 IsMetric, 2 GUIDs, the list,
+                                   +0x85, +0x86, the gauge f64 x 2 (v9's +0xb8 GUID and model data: not stored), the stored profile, the
+                                   manufacturer, embedded TlLocator, TlGraphicsFileCollection, u8 (NOT DECODED) */
+            for (int k = 0; k < 3; k++) cstr(a, NULL, 0);
+            i32(a); o->is_metric = u8(a); raw(a, NULL, 32); guid_list(a);
+            u8(a); u8(a); f64(a); f64(a);
+            stored_profile(a, o); if (u8(a)) read_object(a);
+            embedded(a, CH_LOCATOR); embedded(a, CH_GFILES); u8(a);
+            return;
+        }
         if (v != 7 && v != 9) break;
         for (int k = 0; k < 4; k++) cstr(a, NULL, 0);                     /* catalog id, location, image, geometry file */
         i32(a); o->is_metric = u8(a);                                       /* +0x80 quantity, +0x84 IsMetric */
@@ -212,17 +235,19 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         { int32_t k = i32(a); if (k > 0) raw(a, NULL, (size_t)k); }         /* +0x68 model data */
         if (v == 9) { stored_profile(a, o); if (u8(a)) read_object(a); }   /* +0xe0 stored profile, +0xf0 manufacturer */
         return;
-    case L_TlTool:              /* 3.3 v13 TlTool::DeserializeV13 0x1807511b0; v15 writer 0x1807547b0 */
-        if (v != 13 && v != 15) break;
+    case L_TlTool:              /* 3.3 v13 TlTool::DeserializeV13 0x1807511b0; v15 writer 0x1807547b0; v17 (2018, spec 12) = v15 + embedded TlAccessoryCollection */
+        if (v != 13 && v != 15 && v != 17) break;
         if (v == 13) stored_profile(a, o);
         if (need(a, LEGACY_N)) o->legacy = a->b + a->p;
         raw(a, NULL, LEGACY_N);
         if (v == 13) o->slot = i32(a);                                      /* TlObject::SetSlot */
         o->num = i32(a); o->station = i32(a); i32(a);                       /* +0x130 ToolNumber, +0x134 ToolStation, +0x138 */
         cstr(a, o->mfg, sizeof o->mfg); u8(a); i32(a);                      /* +0x140 MfgToolCode, +0x148 IsCustom, +0x150 */
-        if (v == 15) i32(a);                                                /* +0x14c GeometryLevel */
+        if (v >= 15) i32(a);                                                /* +0x14c GeometryLevel */
+        if (v == 17) embedded(a, CH_ACCESS);
         return;
-    case L_TlToolMill:          /* 3.4 v10 TlToolMill::DeserializeV10 0x1808351b0; v12 writer 0x1808410f0 */
+    case L_TlToolMill:          /* 3.4 v10 TlToolMill::DeserializeV10 0x1808351b0; v12 writer 0x1808410f0; v13 (2018, spec 12): the v12 layout */
+        if (v == 13) v = 12;
         if (v != 10 && v != 12) break;
         o->op = read_object(a);                                             /* +0x888 */
         if (o->op && o->op->kind != K_OPP) { a->err = 1; return; }
@@ -282,22 +307,25 @@ static void lev(Ar *a, Obj *o, int l, int v) {
     case L_TlToolBarrelMill:    /* writer 0x180a3a3f0 */
         if (v != 1) break;
         o->barrel_len = f64(a); o->profile_r = f64(a); o->corner_r = f64(a); return;   /* +0x968 +0x970 +0x978 */
-    case L_TlHolder:            /* 3.6 v4 TlHolder::DeserializeV4 0x1807281f0; v5 writer 0x18072add0 */
-        if (v != 4 && v != 5) break;
+    case L_TlHolder:            /* 3.6 v4 TlHolder::DeserializeV4 0x1807281f0; v5 writer 0x18072add0; v7 (2018, spec 12) = v5 + embedded TlAccessoryCollection */
+        if (v != 4 && v != 5 && v != 7) break;
         if (v == 4) stored_profile(a, o);                                   /* the holder outline */
         cstr(a, NULL, 0); i32(a); cstr(a, NULL, 0); cstr(a, NULL, 0);       /* +0x130 library, +0x138, +0x140, +0x150 */
         i32(a); i32(a);                                                     /* +0x148 / +0x158 connection types */
         if (v == 4) { raw(a, NULL, 8); cstr(a, NULL, 0); }                  /* discarded 8 bytes, SetGeometryFile */
+        if (v == 7) embedded(a, CH_ACCESS);
         return;
-    case L_TlAssembly:          /* 3.9 v8 TlAssembly::DeserializeV8 0x180714060; v9 writer 0x1807179d0 */
-        if (v != 8 && v != 9) break;
+    case L_TlAssembly:          /* 3.9 v8 TlAssembly::DeserializeV8 0x180714060; v9 writer 0x1807179d0; v12 (2018, spec 12) = v9 + u8 (NOT
+                                   DECODED) + embedded TlAccessoryCollection, TlGraphicsFileCollection */
+        if (v != 8 && v != 9 && v != 12) break;
         u32(a); raw(a, o->holder_id, 16); raw(a, o->tool_id, 16);           /* +0x48, +0x78 MainHolderID, +0x60 MainToolID */
         u32(a); u32(a); u32(a); o->stickout = f64(a); u8(a);                /* +0x4c +0x50 +0x54, +0x90 Stickout, +0x58 */
         if (v == 8) o->slot = i32(a);
         f64(a);                                                             /* +0xa0 MaxRamp */
+        if (v == 12) { u8(a); embedded(a, CH_ACCESS); embedded(a, CH_GFILES); }
         return;
-    case L_TlProfile: {         /* 3.7 tlcore DeserializeV2 0x1800027d9: u32 n, n x ReadObject(TlProfileSegment) */
-        if (v != 2) break;
+    case L_TlProfile: {         /* 3.7 tlcore DeserializeV2 0x1800027d9: u32 n, n x ReadObject(TlProfileSegment); v3 (2018, spec 12): the same */
+        if (v != 2 && v != 3) break;
         uint32_t k = u32(a);
         if (k > (a->n - a->p) / 2) { a->err = 1; return; }
         for (uint32_t i = 0; i < k && !a->err; i++) {
@@ -331,17 +359,26 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         if (v != 1) break;
         for (int k = 0; k < 5; k++) o->seg[k] = f64(a);
         return;
-    case L_TlOpParams: {        /* 3.8 0x18000d797: embedded TlCoolant, +0x48 +0x50 +0x58 +0x68 +0x60, long +0x70 */
-        if (v != 1) break;
+    case L_TlOpParams: {        /* 3.8 0x18000d797: embedded TlCoolant, +0x48 +0x50 +0x58 +0x68 +0x60, long +0x70; v2 (2018, spec 12): + u8 (NOT DECODED) */
+        if (v != 1 && v != 2) break;
         Obj c; memset(&c, 0, sizeof c);
         if (a->depth >= MAX_DEPTH) { a->err = 1; return; }
         a->depth++; serialize(a, &c, CH_COOLANT); a->depth--;
         o->sfm_adj = f64(a); o->fpt_adj = f64(a); f64(a); f64(a); f64(a); i32(a);   /* feeds / rpm: = TL_ID (spec 7 check 2) */
+        if (v == 2) u8(a);
         return;
     }
     case L_TlManufacturer:      /* tlcore DeserializeV1 0x180008b4d: no fields of its own */
         if (v != 1) break;
         return;
+    case L_TlLocator:           /* 2018 (spec 12): u8, 12 x f64 (an identity 3 x 3 and a zero point in every file; NOT DECODED) */
+        if (v != 1) break;
+        u8(a); raw(a, NULL, 12 * 8); return;
+    case L_TlGraphicsFileCollection: case L_TlAccessoryCollection: {   /* 2018 (spec 12): i32 count - 0 in every file; the items NOT DECODED */
+        if (v != 1) break;
+        if (i32(a) != 0) a->err = 1;
+        return;
+    }
     case L_TlToolGrade:         /* tlcore DeserializeV1 0x180006244 / Serialize 0x18000fc6d: GUID +0x48 */
         if (v != 1) break;
         raw(a, NULL, 16); return;
@@ -486,13 +523,23 @@ static void fill(Tool *t, const Obj *T, const Obj *H, const Obj *A) {
     t->has_extras = 1;
 }
 
-int part_tools_apply(Tool *tools, int ntools, const uint8_t *const *tl_body, const uint8_t *rec, size_t n) {
+/* the TL_ID body vs the TlTool block. Exact (spec 1.1), but in a Mastercam 2018 part (user decision Y18-3 2026-12-03 "Ignore path +
+   slack bytes", formats/mcam_2018.md 9.1): equal apart from the stored path (op_tool_info +0xce GeometryFile, 0x105 bytes) and the
+   bytes after the NUL of each name (+0x56, 0x78 bytes; formats/mcam_write.md "op_tool_info from a tool") - 23 of 306 TL_ID records of
+   the 2018 parts differ from their TlMgr block only there */
+static int legacy_eq(const uint8_t *a, const uint8_t *b, int y18) {
+    if (!y18) return !memcmp(a, b, LEGACY_N);
+    if (memcmp(a, b, 0x56) || memcmp(a + 0xce + 0x105, b + 0xce + 0x105, LEGACY_N - 0xce - 0x105)) return 0;
+    return strncmp((const char *)a + 0x56, (const char *)b + 0x56, 0x78) == 0;
+}
+
+int part_tools_apply(Tool *tools, int ntools, const uint8_t *const *tl_body, const uint8_t *rec, size_t n, int y18) {
     Ar a; int filled = 0;
     if (parse(&a, rec, n)) { ar_free(&a); return -1; }
     for (int i = 0; i < ntools; i++) {
         const Obj *T, *H, *A;
         if (tools[i].slot < 0 || !tl_body[i] || !resolve(&a, tools[i].slot, &T, &H, &A)) continue;
-        if (memcmp(T->legacy, tl_body[i], LEGACY_N)) continue;          /* spec 1.1: the TlTool block = the TL_ID body */
+        if (!legacy_eq(T->legacy, tl_body[i], y18)) continue;           /* spec 1.1: the TlTool block = the TL_ID body */
         fill(&tools[i], T, H, A); filled++;
     }
     ar_free(&a);

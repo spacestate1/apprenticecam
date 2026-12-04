@@ -81,7 +81,7 @@ enum { PLANE_XY = 0, PLANE_YZ = 1, PLANE_XZ = 2 };
 #define COORD_LIMIT 1e6         /* larger coordinates / feeds are refused as invalid */
 
 /* ------------------------------------------------------------------------------------------------ events */
-enum { EV_RAPID = 0, EV_FEED = 1, EV_CW = 2, EV_CCW = 3, EV_DRILL_END = 80, EV_DRILL = 81, EV_TOOL = 1000 };
+enum { EV_RAPID = 0, EV_FEED = 1, EV_CW = 2, EV_CCW = 3, EV_5AX = 11, EV_DRILL_END = 80, EV_DRILL = 81, EV_TOOL = 1000 };
 
 /* One event of the program: a tool change, a rapid / feed move, an arc, a drill point or a drill cycle end. */
 typedef struct {
@@ -103,6 +103,8 @@ typedef struct {
     double s[3], rdist;
     int cc, ccst, dnum;      /* cutter compensation code on this move (41 / 42 start, 140 end; Move.cc / the NCI cc
                                 field), from a stored NCI (ccst), the D word (dnum: the tool number, dec2 Q30) */
+    double ax[3];            /* EV_5AX (a stored g 11 record, formats/mx_display.md): p = the tool tip, ax = the tool-axis
+                                point (+0x30), both world (mcam_nci_view_to_world); never posted (decision M-3) */
 } Ev;
 
 /* The op's compensation type, decisions batch dec2 (Q29): 0 Computer, 1 Control, 2 Wear, 3 Reverse wear, 4 Off.
@@ -433,6 +435,8 @@ static void stored_events(const uint8_t *d, size_t len, size_t off, int op_id, E
     char tname[TOOL_NAME_LEN] = "";
     double drill_pz = 0;                                     /* the drill cycle's point z (from its 81 record) */
     double cur[3] = { 0, 0, 0 };
+    McamNciView nv;                                          /* g 11: the 1013 / 1014 tool plane (mcam_load.h) */
+    mcam_nci_view_reset(&nv);
     while (off + 2 <= len) {
         uint16_t sz = (uint16_t)(d[off] | d[off + 1] << 8);  /* record size */
         if (sz == 0 || sz > NCI_REC_MAX || off + 2 + sz > len)
@@ -443,6 +447,7 @@ static void stored_events(const uint8_t *d, size_t len, size_t off, int op_id, E
         int g = rd_h(buf, 0);                                /* the record code */
         if (g == NCI_OP_START) {
             in_op = rd_i(buf, 0x1c) == op_id;
+            mcam_nci_view_reset(&nv);
             continue;
         }
         if (!in_op)
@@ -477,6 +482,16 @@ static void stored_events(const uint8_t *d, size_t len, size_t off, int op_id, E
                 snprintf(tnames[*ntn], TOOL_NAME_LEN, "%s", tname);
                 (*ntn)++;
             }
+            ev_push(out, e);
+        } else if (g == 1013 || g == 1014) {
+            mcam_nci_view_rec(&nv, g, buf);
+        } else if (g == 11) {                                /* a 5-axis move (formats/mx_display.md 3): tip, axis point, feed */
+            e.kind = EV_5AX;
+            e.feed = rd_d(buf, 0x48);
+            V3 t = mcam_nci_view_to_world(&nv, (V3){ rd_d(buf, 0x18), rd_d(buf, 0x20), rd_d(buf, 0x28) });
+            V3 a = mcam_nci_view_to_world(&nv, (V3){ rd_d(buf, 0x30), rd_d(buf, 0x38), rd_d(buf, 0x40) });
+            e.p[0] = cur[0] = t.x; e.p[1] = cur[1] = t.y; e.p[2] = cur[2] = t.z;
+            e.ax[0] = a.x; e.ax[1] = a.y; e.ax[2] = a.z;
             ev_push(out, e);
         } else if (g == 0 || g == 1) {                       /* G0 / G1 (feed < 0: rapid) */
             double feed = rd_d(buf, 0x38);
@@ -1012,6 +1027,8 @@ static uint8_t *post_read_part(const McamFile *f, size_t *len) {
             d = xmalloc(n ? n : 1);
             if (fread(d, 1, n, in) != n)
                 n = 0;
+            else
+                n = mcam_nci_norm(f->major, d, n, f->nci_off);   /* a 2018 part's records in the 2017 layout (formats/mx_display.md 6) */
             fclose(in);
         }
     }
@@ -1087,6 +1104,14 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
             stored_events(f->ops[i].nci, f->ops[i].nci_n, 0, f->ops[i].id, ev, tnames, tnums, ntn, material, mn);
         else if (d)
             stored_events(d, len, f->nci_off, f->ops[i].id, ev, tnames, tnums, ntn, material, mn);
+        for (int k = before; k < ev->n; k++)
+            if (ev->e[k].kind == EV_5AX) {                 /* decision M-3: toolpath + backplot only, no 4 / 5-axis post
+                                                              (before: the op came out as its tool change only) */
+                free(ev->e);
+                snprintf(err, errn, "operation %d is a multiaxis operation (5-axis moves): there is no 4 / 5-axis post "
+                         "(decision M-3) - leave it out of the post", i + 1);
+                return 0;
+            }
         if (ev->n > before)
             nposted++;
         else {
@@ -1768,7 +1793,8 @@ int nc_post_part(FILE *out, McamFile *f, CamOp **camops, int ncamops, const NcPo
 /* ------------------------------------------------------------------------------------------------ backplot motions */
 
 /* The whole part file (the stored NCI is read from it at f->nci_off), *LEN bytes; NULL (*LEN = 0) when the part has
-   no stored NCI or the file cannot be read. */
+   no stored NCI or the file cannot be read. A Mastercam 2018 part's records come in the 2017 layout (mcam_nci_norm,
+   formats/mx_display.md 6). */
 static uint8_t *read_part_nci(const McamFile *f, size_t *len) {
     uint8_t *d = NULL;
     *len = 0;
@@ -1785,7 +1811,8 @@ static uint8_t *read_part_nci(const McamFile *f, size_t *len) {
                     free(d);
                     d = NULL;
                     *len = 0;
-                }
+                } else
+                    *len = mcam_nci_norm(f->major, d, *len, f->nci_off);
             }
             fclose(in);
         }
@@ -1885,6 +1912,14 @@ int nc_motions(const McamFile *f, CamOp **camops, int ncamops, const char *only,
                 q->kind = e->kind == EV_CW ? NCM_CW : NCM_CCW;
                 q->plane = e->plane;
                 memcpy(q->c, e->c, sizeof q->c);
+            } else if (e->kind == EV_5AX) {               /* backplotbnci E_nci_mill_11 (formats/mx_display.md 3): a line
+                                                              to the tip, rapid when feed < -1.0 (FUN_67dc4fc0's RapidFlag) */
+                if (f->major > 0x14)                         /* a newer part's record layout: NOT DECODED (2018: mcam_nci_norm
+                                                              in read_part_nci) - left out */
+                    continue;
+                q->kind = e->feed < -1.0 ? NCM_RAPID : NCM_LINE;
+                q->has_ax = 1;
+                memcpy(q->ax, e->ax, sizeof q->ax);
             } else if (e->kind == EV_DRILL) {
                 q->kind = NCM_DRILL;
                 q->rplane = e->rplane;

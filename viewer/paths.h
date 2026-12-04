@@ -9,6 +9,9 @@
      posts    folder with posted programs (file dialog shortcut)
      drive_c, drive_d ...  (Linux) where a Windows drive is mounted, so "C:\Users\..." paths inside Mastercam's own
               files open (host_path)
+     program  optional: Mastercam's install folder (the registry Directory, e.g. C:\Program Files\mcam2017\), Windows style or a
+              host folder under a drive_x mount. Set: the machine / control writers expand and tokenise the post-exe / chook paths
+              with it and build its defaults as Mastercam does; unset: those stored paths are kept (user decision MD-4a)
    Lists are separated by ';' (or ':' on Linux, never splitting a "C:" drive). Linux paths are native here. */
 #ifndef PATHS_H
 #define PATHS_H
@@ -133,6 +136,94 @@ static inline const char *site_file(char *out, size_t n, const char *key, const 
     if (!b[0]) { out[0] = 0; return out; }
     char t[2048]; path_join(t, sizeof t, b, rel);
     return host_path(t, out, n);
+}
+/* ---- Linux paths in the UI (ours: user decision LP-PATH-1, 2026-12-02, formats/user_decisions.md "Show Linux paths, save
+   Windows form"; formats/ui.md "Linux paths (LP-PATH-1)"). In the Linux build the UI shows and accepts Linux paths while the
+   saved .mcam keeps Mastercam's Windows strings (real Mastercam still opens it). The Windows build is unchanged. ---- */
+/* the shared folder's roots on this host: paths.conf shared, then the imported copy <config dir>/shared when it exists
+   (host_path's "<APP_DIR_SHARED>" order); returns the count (0..2) */
+static inline int path_shared_roots(char r[2][1100]) {
+    int k = 0; struct stat st;
+    if (site_path("shared")[0]) snprintf(r[k++], 1100, "%s", site_path("shared"));
+    char imp[1100]; config_file(imp, sizeof imp, "shared");
+    if (stat(imp, &st) == 0 && (!k || strcmp(imp, r[0]))) snprintf(r[k++], 1100, "%s", imp);
+    return k;
+}
+/* the path STORED (as Mastercam writes it: "C:\\...", "%MCAMDIR%...", "<APP_DIR_SHARED>...", or a Linux path) as the UI shows
+   it: a drive path whose drive has a paths.conf drive_x, and a %MCAMDIR% / <APP_DIR_SHARED> path when a shared folder is known,
+   become the host path host_path() gives (case-matched to the disk where the folders exist; mapped as written where they do not
+   - no stat requirement); a trailing separator is kept. Anything that cannot be mapped (drive not configured, no shared folder,
+   "\\\\server\\share", a relative Windows name) and every Linux path is shown unchanged. */
+static inline char *path_for_display(const char *in, char *out, size_t n) {
+    if (!in) in = "";
+#ifndef _WIN32
+    int tok = path_is_mcamdir(in) || !strncmp(in, "<APP_DIR_SHARED>", 16);
+    int drv = isalpha((unsigned char)in[0]) && in[1] == ':' && (in[2] == '\\' || in[2] == '/' || !in[2]);
+    char r[2][1100], key[16];
+    if (drv) snprintf(key, sizeof key, "drive_%c", tolower((unsigned char)in[0]));
+    if ((tok && path_shared_roots(r)) || (drv && site_path(key)[0])) {
+        char h[2048]; host_path(in, h, sizeof h);
+        size_t L = strlen(in), hl = strlen(h);
+        if (L && (in[L - 1] == '\\' || in[L - 1] == '/') && hl && h[hl - 1] != '/' && hl + 1 < sizeof h) { h[hl] = '/'; h[hl + 1] = 0; }
+        snprintf(out, n, "%s", h);
+        return out;
+    }
+#endif
+    snprintf(out, n, "%s", in);
+    return out;
+}
+/* REST of a Linux path below ROOT ("" when it is ROOT itself), or NULL when P is not under ROOT (whole components) */
+static inline const char *path_under(const char *p, const char *root) {
+    size_t L = strlen(root);
+    while (L > 1 && root[L - 1] == '/') L--;
+    if (!L || strncmp(p, root, L) || (p[L] && p[L] != '/' && !(L == 1 && root[0] == '/'))) return NULL;
+    p += L; while (*p == '/') p++;
+    return p;
+}
+/* a path the user TYPED (or picked) for a field whose stored value was ORIGINAL -> the string to store. The text shown for
+   ORIGINAL (path_for_display) given back unchanged -> ORIGINAL itself (an untouched field keeps its bytes). A Linux absolute
+   path -> Mastercam's form when it maps: below the shared folder -> ORIGINAL's token ("%MCAMDIR%" as ORIGINAL spells it, or
+   "<APP_DIR_SHARED>") when ORIGINAL used one; else below a paths.conf drive_x mount (the deepest) -> "X:\\" + the rest with
+   '\\' (the letter as ORIGINAL spells it when it is the same drive, else upper case); the user folder has no token of its own
+   here and maps through its drive. Anything else (no mapping, a relative name, a Windows path typed) is stored as typed. */
+static inline char *path_from_user(const char *typed, const char *orig, char *out, size_t n) {
+    if (!typed) typed = "";
+    if (!orig) orig = "";
+#ifndef _WIN32
+    char d[2048];
+    if (orig[0] && !strcmp(typed, path_for_display(orig, d, sizeof d))) { snprintf(out, n, "%s", orig); return out; }
+    if (typed[0] == '/') {
+        char t[2048]; const char *rest = NULL; t[0] = 0;
+        int mcd = path_is_mcamdir(orig), app = !strncmp(orig, "<APP_DIR_SHARED>", 16);
+        if (mcd || app) {
+            char r[2][1100]; int k = path_shared_roots(r);
+            for (int i = 0; i < k && !rest; i++) rest = path_under(typed, r[i]);
+            if (rest) snprintf(t, sizeof t, "%.*s%s", mcd ? 9 : 16, orig, rest);
+        }
+        if (!rest) {
+            size_t best = 0; char letter = 0;
+            for (char c = 'a'; c <= 'z'; c++) {
+                char key[16]; snprintf(key, sizeof key, "drive_%c", c);
+                const char *m = site_path(key), *q;
+                if (m[0] == '/' && (q = path_under(typed, m)) && strlen(m) > best) { best = strlen(m); letter = c; rest = q; }
+            }
+            if (letter) {
+                char L = (char)toupper((unsigned char)letter);
+                if (tolower((unsigned char)orig[0]) == letter && orig[1] == ':') L = orig[0];
+                snprintf(t, sizeof t, "%c:\\%s", L, rest);
+            }
+        }
+        if (rest) {
+            for (char *q = t; *q; q++) if (*q == '/') *q = '\\';
+            snprintf(out, n, "%s", t);
+            return out;
+        }
+    }
+#else
+    (void)orig;
+#endif
+    snprintf(out, n, "%s", typed);
+    return out;
 }
 /* ours (Q19 "Save parameters to defaults file", user decision "make sure default can easily be reset", formats/user_decisions.md):
    Mastercam writes the machine group's operation defaults file in its shared folder (WriteOperationToDefaultsFile). This program

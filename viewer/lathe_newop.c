@@ -23,8 +23,19 @@ static double rdd(const uint8_t *p) { double v; memcpy(&v, p, 8); return v; }
 static void wdd(uint8_t *p, double v) { memcpy(p, &v, 8); }
 #define OP(r, o) ((r) + LFN_OP + (o))
 
-static const char *opname(int opcode) { return opcode == 0x3c ? "Lathe Rough" : opcode == 0x3d ? "Lathe Finish" : opcode == 0x42 ? "Lathe Face" : opcode == 0x40 ? "Lathe Drill" : opcode == 0x43 ? "Lathe Cutoff" : opcode == 0x3f ? "Lathe Thread" : "Lathe operation"; }
-int lnop_supported(int opcode) { return opcode == 0x42 || opcode == 0x3d || opcode == 0x3c || opcode == 0x40 || opcode == 0x43 || opcode == 0x3f; }
+static const char *opname(int opcode) { return opcode == 0x3c ? "Lathe Rough" : opcode == 0x3d ? "Lathe Finish" : opcode == 0x42 ? "Lathe Face" : opcode == 0x40 ? "Lathe Drill" : opcode == 0x43 ? "Lathe Cutoff" : opcode == 0x3f ? "Lathe Thread" : opcode == 0x44 ? "Lathe Groove" : "Lathe operation"; }
+int lnop_supported(int opcode) { return opcode == 0x42 || opcode == 0x3d || opcode == 0x3c || opcode == 0x40 || opcode == 0x43 || opcode == 0x3f || opcode == 0x44; }
+/* the opcode InitOperation makes the op with: a Groove is made as 0x3e (lathe_groove 0x1801a3530: IsLatheOpSupported(1, 0x3e), init_operation(op,
+   0x3e)) and becomes 0x44 when its definition is a chain (CGrooveShape::get_groove_geometry 0x180085070, radio 4: 0x3e -> 0x44; formats/
+   lathe_groove_new.md 1) - the only definition made here; every other new op keeps its opcode */
+int lnop_init_opcode(int opcode) { return opcode == 0x44 ? 0x3e : opcode; }
+/* the tool page's finish feed / finish spindle fields (template 3911; CLToolPropBase::MapToDlg 0x180261ba0 / MapToOp 0x1802624a0): case 0x42 op
+   +0x139a check, +0x13a0 feed, +0x13a8 'R' / 'M', +0x13a9 check, +0x13ac rpm, +0x13b0 CSS flag; cases 0x3e / 0x44 / 0xd0 the same at op +0x15d0 /
+   +0x15d8 / +0x15e0 / +0x15e1 / +0x15e4 / +0x15e8 (decomp l.434292-434313 / l.434584-434595). 0 = the op has no such row */
+const LnopFF *lnop_ffeed(int opcode) {
+    static const LnopFF FACE = { 0x139a, 0x13a0, 0x13a8, 0x13a9, 0x13ac, 0x13b0 }, GRV = { 0x15d0, 0x15d8, 0x15e0, 0x15e1, 0x15e4, 0x15e8 };
+    return opcode == 0x42 ? &FACE : opcode == 0x44 ? &GRV : NULL;
+}
 
 /* config item 17028 "Get defaults from previous operation?" (ReadCfgFile item 0x4284 -> set_init_op_use_prev_op_same_type, the switch
    DAT_1812aceb0 InitOperation reads; not in the file: the image's static 1): as core_ui cui_ops.c cfg_prev_op_same_type.
@@ -50,13 +61,13 @@ int lnop_source(const McamFile *f, int opcode, const CamOp *const *camops, int n
     const struct McGrpLathe *g = lfn_lathe_group(f, why, whyn);
     if (!g) return 0;
     if (!cfg_17028(mcam_is_metric(f))) return 1;                   /* 17028 = n: local_d7c7 = 0 -> default_ops_get (l.1397-1416) */
-    for (int i = 0; i < ncamops; i++) if (op_class_new(camops[i], opcode)) {
+    for (int i = 0; i < ncamops; i++) if (op_class_new(camops[i], lnop_init_opcode(opcode))) {
         snprintf(why, whyn, "%s: a new op after one of its type made here takes that op's parameters (InitOperation list_op_get_prev, config 17028 = y); "
                  "the record of an op made here is not kept for that (NOT PORTED)", opname(opcode)); return 0; }
     int best = -1;
     for (int i = 0; i < f->nops; i++) {
         const Op *o = &f->ops[i];
-        if (o->opcode != opcode || !o->raw || o->raw_n != LFN_REC) continue;
+        if (o->opcode != lnop_init_opcode(opcode) || !o->raw || o->raw_n != LFN_REC) continue;   /* (a Groove: list_op_get_prev(.., 0x3e, ..) - a chain groove 0x44 is not one) */
         if (la_machine_group_of(f, r32(o->raw + LFN_OP + 0x28c)) != g->id) continue;   /* RetrieveRootMachineGroup(op +0x28c) */
         if (best < 0 || f->ops[best].id < o->id) best = i;             /* *(int *)param_1 < *piVar11: the greater op id */
     }
@@ -65,7 +76,8 @@ int lnop_source(const McamFile *f, int opcode, const CamOp *const *camops, int n
 }
 static int prev_class_ok(int opcode, int oc) {
     if (opcode == 0x42 || opcode == 0x40 || opcode == 0x3f) return oc == opcode;   /* FUN_1801c9700 case 0x3f / 0x40 / 0x42: the same opcode */
-    if (opcode == 0x43) return 0;                                /* FUN_1801c9700 has no case 0x43: no op (InitLTool -> LAB_1801abf63, row 0) */
+    if (opcode == 0x43 || opcode == 0x44) return 0;             /* FUN_1801c9700 has no case 0x43 / 0x44 (a chain groove is 0x44 when the sheet
+                                                                    opens - get_groove_geometry changed it): no op (InitLTool -> LAB_1801abf63, row 0) */
     return (unsigned)(oc - 0x3c) < 2 || ((unsigned)(oc - 0xc9) < 0xb && ((0x623u >> (oc - 0xc9)) & 1));
 }
 /* CLtlPgCmn::InitLTool 0x1801abdc0 for a new op: FUN_1801c9700 = of the main op list before the new op (appended: all of it), the LAST lathe op
@@ -88,11 +100,20 @@ int32_t lnop_prev_tool_slot(const McamFile *f, int opcode, const CamOp *const *c
 }
 
 const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t whyn) {
-    /* GetActiveLatheGroup (reset_lathe_op_prm_defaults 0x1801d3170): the active machine group = the last machine group
-       (COpMgrTree::LoadTree; mcam_load.c stock_grp) when its type op_group +0x19e8 is 1 (lathe) */
-    for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == f->stock_grp) {
+    /* GetActiveLatheGroup (reset_lathe_op_prm_defaults 0x1801d3170): the active machine group = the last top-level machine group
+       (op_group +0x134 == 1; COpMgrTree::LoadTree / COperationsArray::InitGroups; mcam_load.c stock_grp) when its type op_group +0x19e8
+       is 1 (lathe) */
+    /* LATHE_NEWOP_TEST_MILLTURN=1 (TESTS ONLY - tools/tests/lathe_groove_new_test.sh; user decision PENDING LGN-2): the first top-level Mill-Turn
+       group (type 6) accepted as the active lathe group, so that a new op can be made on the one part with a stored chain Groove (TUTORIAL #1
+       TURNING TOOLPATHS.mcam, Q-LGR1). Since mdef-ui4 (2026-12-03) its group 1 'Integrex' (Mill-Turn, ops 1..21) is the active group
+       without the switch too (its group 3 has +0x134 = 0: not a machine group, InitGroups leaves it out); what the switch still adds
+       is taking a type-6 group here, where GetActiveLatheGroup wants type 1 - not Mastercam's behaviour as decoded */
+    int stock_grp = f->stock_grp, mt = 0;   /* mt: the switch chose a type-6 group (it may be the active one itself since mdef-ui4) */
+    { const char *t = getenv("LATHE_NEWOP_TEST_MILLTURN");
+      if (t && t[0] == '1') for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].parent == 0 && f->lgrp[k].gtype == 6) { stock_grp = f->lgrp[k].id; mt = 1; break; } }
+    for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == stock_grp) {
         const struct McGrpLathe *g = &f->lgrp[k];
-        if (g->gtype == 1) {
+        if (g->gtype == 1 || (g->gtype == 6 && mt)) {
             /* the group's Feed Calculation (+0x119c) and its user values (+0x11a0 feed / +0x11b0 rpm) as they are now: the
                Group Properties' Tool Settings page edits them in F's grp_* fields (core_ui/cui_grpprops.c) for the group grp_id */
             if (!f->have_grp || f->grp_id != g->id) return g;
@@ -156,8 +177,8 @@ int lnop_can_start(const McamFile *f, int opcode, const CamOp *const *camops, in
     if (g->g119c == 1) { const uint8_t *m; uint32_t mn; if (!lfn_material(f, &m, &mn, why, whyn)) { char t[300]; snprintf(t, sizeof t, "%s: feed calculation From material: %s", on, why); snprintf(why, whyn, "%s", t); return 0; } }
     else if (g->g119c != 0 && g->g119c != 2 && g->g119c != 3) { snprintf(why, whyn, "%s: the machine group takes the tool page's feeds and speeds from an unknown source (group +0x119c = %d, ToolPrmBase::GetToolFeedInfo 0x1801b37b0)", on, g->g119c); return 0; }
     uint32_t n = 0;
-    if (!cam_lathe_default_record(opcode, mcam_is_metric(f), &n) || n != LFN_REC) {
-        snprintf(why, whyn, "%s: no lathe operation defaults file with a %s op (lathe/Ops/LATHE_%s.mcam-defaults; InitOperation default_ops_get)", on, opcode == 0x3c ? "Rough" : opcode == 0x3d ? "Finish" : opcode == 0x40 ? "Drill" : opcode == 0x43 ? "Cutoff" : opcode == 0x3f ? "Thread" : "Face", mcam_is_metric(f) ? "MM" : "INCH"); return 0; }
+    if (!cam_lathe_default_record(lnop_init_opcode(opcode), mcam_is_metric(f), &n) || n != LFN_REC) {
+        snprintf(why, whyn, "%s: no lathe operation defaults file with a %s op (lathe/Ops/LATHE_%s.mcam-defaults; InitOperation default_ops_get)", on, opcode == 0x3c ? "Rough" : opcode == 0x3d ? "Finish" : opcode == 0x40 ? "Drill" : opcode == 0x43 ? "Cutoff" : opcode == 0x3f ? "Thread" : opcode == 0x44 ? "Groove" : "Face", mcam_is_metric(f) ? "MM" : "INCH"); return 0; }
     return 1;
 }
 
@@ -195,6 +216,21 @@ static void rough_ee_defaults(uint8_t *op, int metric) { finish_ee_defaults(op +
    init_lathe_op_prm_defaults fills at 0x1804b3690 (2 x 0x80, then the common 0x40 tail): disassembly 0x1801d2b74 .. 0x1801d2c43 - memset 0x140,
    +0x38 = 1, +0x00 = +0x08 = -0.0707106781 in / -1.41421356237 mm (0x18031b718 / 0x18031b728), +0x58 'S', +0x60 0.02 in / 0.5 mm, +0xd8 = 1,
    +0xa0 = 0 (xmm15), +0xa8 = 0.1 in (0x1802e4b98) / 2.0 mm, +0xf8 'S', +0x100 0.02 / 0.5 */
+/* reset_lathe_op_prm_defaults 0x1801d3170 case 0x3e (not 0x44: a new Groove is made as 0x3e): op +0x1468 .. +0x15a7 := the block
+   init_lathe_op_prm_defaults fills at 0x1804b37d0 (disassembly 0x1801d2c43 .. 0x1801d2d29): memset 0x140, +0x38 = 1, +0x4a = 1, +0x00 = +0x08 =
+   -0.0707106781 in (xmm9 = 0x18031b718) / -1.41421356237 mm (xmm8 = 0x18031b728, loaded at 0x1801d2b8d / 0x1801d2b96), +0x58 'S', +0x60 0.02 in
+   (xmm6 0x18030ae70) / 0.5 mm (xmm7 0x1802e2bb0), +0xd8 = 1, +0xea = 1, +0xa0 = 0.0707106781 in (xmm12 0x18031b6e8) / 1.41421356237 mm (xmm10
+   0x18031b6f8), +0xa8 = -0.0707106781 / -1.41421356237, +0xf8 'S', +0x100 0.02 / 0.5 - the lead-in block op +0x1468 / lead-out op +0x1508
+   (build_lctour's ee, formats/lathe_groove_cutoff.md 4.2); +0x4a / +0xea = calc_manual_ee_vector's mode 1 */
+static void groove_ee_defaults(uint8_t *op, int metric) {
+    uint8_t *b = op + 0x1468;
+    double v = metric ? 1.41421356237 : 0.0707106781, w = metric ? 0.5 : 0.02;
+    memset(b, 0, 0x140);
+    wdd(b + 0x00, -v); wdd(b + 0x08, -v);
+    b[0x38] = 1; b[0x4a] = 1; b[0x58] = 'S'; wdd(b + 0x60, w);
+    wdd(b + 0xa0, v); wdd(b + 0xa8, -v);
+    b[0xd8] = 1; b[0xea] = 1; b[0xf8] = 'S'; wdd(b + 0x100, w);
+}
 static void cutoff_ee_defaults(uint8_t *op, int metric) {
     uint8_t *b = op + 0x1270;
     memset(b, 0, 0x140);
@@ -221,7 +257,10 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
     if (!lt_make_op_tool(body, bn, &cx, op + 0x2e0, err, errn)) return 0;          /* Make_op_tool(op +0x2e0) */
     /* op +0x520 / +0x528 / +0x530 / +0x531 = pclsLTool +0xbc8 / +0xbd0 / +0xbd8 / +0xbd9: SetOpAngles, not B axis -> 0 */
     memset(op + 0x520, 0, 0x10); op[0x530] = 0; op[0x531] = 0;
-    if (r32(body) != r32(prev + 0x264)) {      /* Slot(pclsLTool) != PrvTool +0x264: the axis combination of the tool */
+    /* (LATHE_NEWOP_TEST_MILLTURN=1, TESTS ONLY, PENDING LGN-2: on the Mill-Turn group the machine comes from MC extensions, whose axis
+       combination / Tplane branches are NOT DECODED - skipped, the op keeps the defaults file's combination, planes and spindle / turret) */
+    if (g->gtype == 6) { /* only reached with the test stand-in (lfn_lathe_group) */ }
+    else if (r32(body) != r32(prev + 0x264)) {      /* Slot(pclsLTool) != PrvTool +0x264: the axis combination of the tool */
         /* FromMCExtensions of the group's machine: 0 for a lathe group here (set only by InitFromMCExtensionsFile 0x180058790, the
            Mill-Turn import; mill-turn groups are refused, lfn_lathe_group) -> AxisComboFromLatheToolInfo */
         LaCombo c;
@@ -307,6 +346,28 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
             }
         }
     }
+    /* a chain Groove (0x44; formats/lathe_groove_new.md 4): the sheet's three PgPrms (CLTpSheet ctor 0x1801e13b0: shape +0x8ae0, rough +0xbd10,
+       finish +0x9738), each gated by OKToUpdate (op +0x531 == 0):
+       GrooveShapePgPrm::UpdateCtrlData 0x1801b5fb0 -> SetLToolAngles, CalcGrooveAngle 0x1801b32b0 (every pick, no ToolOrientChanged): Orient(1, 1,
+       0) 1 / 2 -> 90, 3 / 4 -> -90, 5 / 8 -> 0, 6 / 7 -> 180, other unchanged; + TurretAngle(0, 1) (degrees: +0x768, the +0xbc8 / OffsetAngle
+       terms 0 as lathe_tool.c turret_angle) unless OpIsEasy (0xd2..0xd4) / OpIsCanned (mccore op_is_lathe_canned 0x1800c6080: 0xc9..0xd1); wrapped to (-180, 180] -> the page value and op +0x11f0.
+       GrooveFinishPgPrm::UpdateCtrlData 0x1801b5ec0 -> ToolOrientChanged -> SetEEVectors(op +0x1468, op +0x1508) = IntelliSetEEVector's groove
+       branch (op +0x1431). GrooveRoughPgPrm::UpdateCtrlData 0x1801b5f70 / the finish's UpdateCutParams: CutParamToolType -1 for a lathe group
+       (group +0x11c0 == 0) -> page members only; their rapid-retract rule (op +0x11c0) is applied with the pages (core_ui cui_lgroove.inc) */
+    if (op[0x531] == 0 && opcode == 0x44) {
+        double a = rdd(op + 0x11f0);
+        if (!lt_groove_angle(body, bn, &cx, 1, &a)) { snprintf(err, errn, "Lathe Groove: CalcGrooveAngle of a custom tool (CUSTOMLTOOLCLASS) is NOT DECODED"); return 0; }
+        wdd(op + 0x11f0, a);
+        cx.grv_dir = op[0x1431] != 0;
+        int ch = lt_orient_changed(prev, body, bn, &cx, 1, err, errn);
+        if (ch < 0) return 0;
+        if (ch) for (int w = 0; w < 2; w++) {
+            uint32_t at = w ? 0x1508 : 0x1468;
+            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
+            if (!lt_intelli_ee_vector(body, bn, &cx, 0x44, w, vv)) { snprintf(err, errn, "Lathe Groove: IntelliSetEEVector refused this tool (custom tool: NOT DECODED)"); return 0; }
+            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
+        }
+    }
     return 1;
 }
 
@@ -321,7 +382,7 @@ static void rpm_set(uint8_t *op, int v) { int32_t s = r32(op + 0x328) < 0 ? -v :
 static int rpm_mode(const uint8_t *op) { return op[0x32d] == 0; }
 static int feed_mode(const uint8_t *op) { double v = rdd(op + 0x310); return op[0x32e] ? 2 : (v > 0 || v == 0); }
 static void feed_set(uint8_t *op, double v) { wdd(op + 0x310, feed_mode(op) == 0 ? -fabs(v) : fabs(v)); }   /* MapToOp: mode 0 -> negative */
-static int frpm_mode(const uint8_t *op) { return op[0x13b0] != 1; }
+static int frpm_mode(const uint8_t *op, const LnopFF *ff) { return op[ff->css] != 1; }
 /* Rough's plunge feed (tool page 2505, row 1302..1306): CLToolPropBase::MapToDlg 0x180261ba0 case 0x3c - MCReal +0x1d260 = |op +0x1210|, its
    mode +0x22368 = 2 when op +0x32f, else (op +0x1210 >= 0); MapToOp 0x1802624a0 case 0x3c: op +0x1210 = the value with its sign bit flipped in
    mode 0, op +0x32f = (mode == 2) */
@@ -371,10 +432,11 @@ static int vss(Chk *k, int force, int reset, int main_rpm) {
     else if (reset) ital(k, LFS_MAX, 0);
     if (main_rpm) { int v = rpm_get(k->op); if (!vsp(k, &v, rpm_mode(k->op), max, reset, LFS_RPM)) return 0; rpm_set(k->op, v); }
     else k->st->prm34 = max;
-    if (chk_opcode(k) != 0x42) return 1;                  /* the finish rpm: switch case 0x3e / 0x42 / 0x44 / 0xd0 only (0x266830) */
-    int fv = r32(k->op + 0x13ac);
-    if (!vsp(k, &fv, frpm_mode(k->op), max, reset, LFS_FRPM)) return 0;
-    memcpy(k->op + 0x13ac, &fv, 4);
+    const LnopFF *ff = lnop_ffeed(chk_opcode(k));
+    if (!ff) return 1;                                    /* the finish rpm: switch case 0x3e / 0x42 / 0x44 / 0xd0 only (0x266830) */
+    int fv = r32(k->op + ff->rpm);
+    if (!vsp(k, &fv, frpm_mode(k->op, ff), max, reset, LFS_FRPM)) return 0;
+    memcpy(k->op + ff->rpm, &fv, 4);
     return 1;
 }
 /* CLToolPropBase::ValidateFeedrates 0x1802665e0: the feed (mode +0x22360) and, case 0x42, the finish feed (mode +0x26e30) */
@@ -388,10 +450,11 @@ static int vfeeds(Chk *k) {
         lnop_pfeed_set(k->op, pm, p);
         return 1;
     }
-    if (chk_opcode(k) != 0x42) return 1;                  /* the finish feed: case 0x3e / 0x42 / 0x44 / 0xd0 only (0x2665e0) */
-    double w = rdd(k->op + 0x13a0);
+    const LnopFF *ff = lnop_ffeed(chk_opcode(k));
+    if (!ff) return 1;                                    /* the finish feed: case 0x3e / 0x42 / 0x44 / 0xd0 only (0x2665e0) */
+    double w = rdd(k->op + ff->val);
     if (!vfr(k, &w, k->st->ffeed_mode, LFS_FFEED)) return 0;
-    wdd(k->op + 0x13a0, w);
+    wdd(k->op + ff->val, w);
     return 1;
 }
 /* ToolPgPrm::UpdateToolFeedInfo 0x1801b76b0 (vfunc +0x10, run by ToolPgPrm::UpdateCtrlData 0x1801b6320 from the sheet's UpdateCtrlData
@@ -441,8 +504,10 @@ int lfn_repick_checks(const McamFile *f, const uint8_t *old, uint8_t *rec, LfnSp
     if (!g) return 0;
     uint8_t *op = rec + LFN_OP; const uint8_t *oop = old + LFN_OP;
     /* the page members the pick does not write keep the dialog's values: max, finish feed, finish rpm (and their radios) */
-    memcpy(op + 0x548, oop + 0x548, 4); memcpy(op + 0x13a0, oop + 0x13a0, 8); memcpy(op + 0x13ac, oop + 0x13ac, 4);
-    op[0x13a8] = oop[0x13a8]; op[0x13b0] = oop[0x13b0];
+    memcpy(op + 0x548, oop + 0x548, 4);
+    { int16_t oc; memcpy(&oc, op + 4, 2); const LnopFF *ff = lnop_ffeed(oc);   /* (the Face / Groove rows; CLToolPropBase::MapToDlg) */
+      if (!ff) ff = lnop_ffeed(0x42);                                            /* (the other ops: the bytes as before) */
+      memcpy(op + ff->val, oop + ff->val, 8); memcpy(op + ff->rpm, oop + ff->rpm, 4); op[ff->mode] = oop[ff->mode]; op[ff->css] = oop[ff->css]; }
     /* ToolPgPrm::UpdateCtrlData 0x1801b6320: UpdateToolFeedInfo runs unless the lock (+0x2928) is on and the speeds were edited
        (+0x2929): then the rpm / feed fields keep the dialog's values (MapToOp: the rpm with the new tool's sign rules) */
     int keep = st->lock && st->edited;
@@ -460,7 +525,7 @@ int lfn_repick_checks(const McamFile *f, const uint8_t *old, uint8_t *rec, LfnSp
     }
     /* the sheet's UpdateCtrlData -> UpdateToolFeedInfo (the new tool's rpm / feed), then OnClickToolbmpsLb 0x180263460:
        UpdateData(FALSE), SetFeedrateFromSS (thread ops only), ValidateFeedrates (no warning) */
-    uint32_t dn = 0; const uint8_t *dflt = cam_lathe_default_record(chk_opcode(&k), mcam_is_metric(f), &dn);
+    uint32_t dn = 0; const uint8_t *dflt = cam_lathe_default_record(lnop_init_opcode(chk_opcode(&k)), mcam_is_metric(f), &dn);
     if (!dflt || dn != LFN_REC) { snprintf(err, errn, "%s: no lathe operation defaults file with its op (default_ops_get)", opname(chk_opcode(&k))); return 0; }
     if ((!keep && !tool_feed_info(&k, dflt + LFN_OP, feed_mode(oop))) || !vfeeds(&k)) return 0;
     return 1;
@@ -491,12 +556,12 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
     if (g->g119c == 1) { char e2[300]; if (!lfn_material(f, &mat, &matn, e2, sizeof e2)) { snprintf(err, errn, "%s: feed calculation From material: %s", on, e2); return 0; } }
     else if (g->g119c != 0 && g->g119c != 2 && g->g119c != 3) { snprintf(err, errn, "%s: the machine group takes the tool page's feeds and speeds from an unknown source (group +0x119c = %d)", on, g->g119c); return 0; }
     int metric = mcam_is_metric(f);
-    uint32_t n = 0; const uint8_t *src = cam_lathe_default_record(opcode, metric, &n);    /* default_ops_get(opcode): also ToolPgPrm's mode 2 */
+    uint32_t n = 0; const uint8_t *src = cam_lathe_default_record(lnop_init_opcode(opcode), metric, &n);    /* default_ops_get(opcode): also ToolPgPrm's mode 2 */
     if (!src || n != LFN_REC) { snprintf(err, errn, "%s: no lathe operation defaults file with its op (InitOperation default_ops_get)", on); return 0; }
     const uint8_t *from = src;
     if (src_id > 0) {                                           /* list_op_get_prev's op (lnop_source) */
         from = NULL;
-        for (int i = 0; i < f->nops; i++) if (f->ops[i].id == src_id && f->ops[i].opcode == opcode && f->ops[i].raw && f->ops[i].raw_n == LFN_REC) from = f->ops[i].raw;
+        for (int i = 0; i < f->nops; i++) if (f->ops[i].id == src_id && f->ops[i].opcode == lnop_init_opcode(opcode) && f->ops[i].raw && f->ops[i].raw_n == LFN_REC) from = f->ops[i].raw;
         if (!from) { snprintf(err, errn, "%s: the operation it was made from (op %d, InitOperation list_op_get_prev) is not in the part", on, src_id); return 0; }
     }
     uint8_t *r = malloc(LFN_REC); memcpy(r, from, LFN_REC);
@@ -522,6 +587,14 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
     else if (opcode == 0x3c) rough_ee_defaults(op, metric);
     else if (opcode == 0x3d) finish_ee_defaults(op, metric);
     else if (opcode == 0x43) cutoff_ee_defaults(op, metric);
+    else if (opcode == 0x44) groove_ee_defaults(op, metric);   /* (reset_lathe_op_prm_defaults runs in init_operation with the op still 0x3e) */
+    if (opcode == 0x44) {
+        /* CGrooveShape::get_groove_geometry 0x180085070 (CLGrooveTp::lgroove 0x18007e900 -> this +0x40e8 vfunc +0x48, vtable 0x1802f5f78 slot +0x48 =
+           0x180085070), a new op (param_2 0): op +0x11d8 := 3 before the Grooving Options dialog (its radio = op +0x11d8 + 1 - 1); the chain
+           definition (radio 4, DAT_1804aaf84 == 4): op +0x11d8 = 3, get_valid_chain(.., 0x44, 1, ..), opcode 0x3e -> 0x44, op +0x8c = 0 and
+           save_chain_op (the TP records: written by the save, mcam_saveops.c) */
+        int16_t oc = 0x44, def = 3; memcpy(op + 4, &oc, 2); memcpy(op + 0x11d8, &def, 2); memset(op + 0x8c, 0, 4);
+    }
     /* 0x40 / 0x3f: the switch's default case - nothing (reset_lathe_op_prm_defaults 0x1801d3170); CLThreadTp::lthread 0x18013f980 calls
        edit_lathe_operation directly (no TP records: a thread op has no geometry) */
     if (opcode == 0x40) {
@@ -552,7 +625,7 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
        MapToDlg 0x180261ba0: opcode 0x42 only - 0x3e / 0x44 / 0xd0 read op +0x15d0.., 0x3c / 0xd8 the plunge feed, the others none),
        max = op +0x548, 0 or above GetSpeedMax -> GetSpeedMax. Its closing RunMachineDefChecks is skipped (page +0x2b790 is still 1
        inside OnInitDialog). */
-    st->ffeed_mode = op[0x13a8] != 'R';
+    st->ffeed_mode = op[(lnop_ffeed(opcode) ? lnop_ffeed(opcode) : lnop_ffeed(0x42))->mode] != 'R';   /* page +0x26e30 (0x3e / 0x44: op +0x15e0) */
     Chk ck = { f, g, op, st, 0, err, errn };
     if (checks) {
         long mn = 0, mx = 0; double lim[3][2];
@@ -568,11 +641,12 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
             if (lim[pm][1] < w) w = lim[pm][1];
             lnop_pfeed_set(op, pm, w);
         }
-        if (opcode == 0x42) {
-            double w = rdd(op + 0x13a0);
+        if (lnop_ffeed(opcode)) {                              /* MapToDlg case 0x42 / 0x3e / 0x44 / 0xd0: the finish feed likewise */
+            const LnopFF *ff = lnop_ffeed(opcode);
+            double w = rdd(op + ff->val);
             if (w < lim[st->ffeed_mode][0]) w = lim[st->ffeed_mode][0];
             if (lim[st->ffeed_mode][1] < w) w = lim[st->ffeed_mode][1];
-            wdd(op + 0x13a0, w);
+            wdd(op + ff->val, w);
         }
         int32_t max = r32(op + 0x548);
         if (max == 0 || mx < max) { max = (int32_t)mx; memcpy(op + 0x548, &max, 4); }

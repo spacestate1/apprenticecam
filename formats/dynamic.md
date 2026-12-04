@@ -395,6 +395,8 @@ mill style byte.
 `InitVariables`: the short at 0x1228 is the cut direction (0 → 0, 1 → −π, 2 → −π/2, 3 → +π/2). The byte at
 0x13c8 enables the stock-shape options, with a double at 0x1450.
 Not validated: there are no lathe Dynamic Rough samples.
+(2026-12-02: the whole lathe op - command, record, dialog, geometry, output - is decoded in `formats/lathe_dynrough.md`; its 6.3 corrects
+this table: flag 0x40 is CE_START_FACING, record 0x13c8 / 0x1450 are tool inspection on / interval, the two vectors are the lead in / out.)
 
 ## Reference model vs Mastercam output (`tools/dyn_ref.py`, `tools/dyn_svg.py`)
 `dyn_ref.py` is a numpy-only raster re-implementation of the *constraint* the engine enforces:

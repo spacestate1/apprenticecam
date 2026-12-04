@@ -18,6 +18,9 @@ $(OBJ)/%.o: %.c
 $(OBJ)/v_%.o: ../%.c
 	@mkdir -p $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
+# McamFile's layout (viewer/mcam_load.h) is shared by every object that reads a part: a field added there rebuilds them all
+# (2026-12-02: stale objects with the old layout gave mp_cli "the part file changed on disk")
+$(OBJ)/v_mcam_load.o $(OBJ)/v_mcspline.o $(OBJ)/v_part_tools.o $(OBJ)/nci_ascii.o $(OBJ)/mp_nciloop.o $(OBJ)/mp_run_prm.o $(OBJ)/mp_prm.o $(OBJ)/mp_cli.o $(OBJ)/mp_post.o $(OBJ)/nci_dump.o: ../mcam_load.h
 
 # ---- module targets (append below; add each binary to BINS and to all:) ----
 
@@ -54,7 +57,8 @@ nci_dump: $(OBJ)/nci_dump.o $(OBJ)/nci_ascii.o $(OBJ)/v_mcam_load.o $(OBJ)/v_mcs
 # interpreter objects depend on the private header (interpreter agent)
 $(OBJ)/mp_parse.o $(OBJ)/mp_parse_tables.o $(OBJ)/mp_run.o $(OBJ)/mp_run_prm.o $(OBJ)/mp_eval.o $(OBJ)/mp_eval_fn.o $(OBJ)/mp_eval_fnstub.o $(OBJ)/mp_out.o $(OBJ)/mp_cli.o $(OBJ)/mp_parsecheck.o $(OBJ)/mp_nciloop.o: mp_int.h mp.h mp_fmt.h mp_parse_tables.h
 $(OBJ)/mp_nciloop.o: mp_nciloop_tt.c
-$(OBJ)/mp_nciloop.o: mp_nciloop_sub.c
+$(OBJ)/mp_nciloop.o: mp_nciloop_sub.c mp_nciloop_probe.c
+$(OBJ)/nci_ascii.o: nci_ascii_probe.c
 
 # ---- mp_post: the app's chain (core_ui post_ops; built into the Qt app by viewer-qt/CMakeLists.txt MP_C) - compile check ----
 all: $(OBJ)/mp_post.o

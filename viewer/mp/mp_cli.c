@@ -21,7 +21,7 @@ static int ends_with(const char *s, const char *e) { size_t a = strlen(s), b = s
 int main(int argc, char **argv)
 {
     const char *in = NULL, *pst = NULL, *out = NULL, *ops = NULL, *nci_out = NULL, *calls = NULL;
-    const char *sets[64]; int nsets = 0, trace = 0; const char *partopt = NULL;
+    const char *sets[64]; int nsets = 0, trace = 0, probe1 = 0; const char *partopt = NULL;
     MpEnv env; memset(&env, 0, sizeof env);
     time_t now = time(NULL); struct tm *lt = localtime(&now);
     env.day = lt->tm_mday; env.mon = lt->tm_mon + 1; env.year = lt->tm_year + 1900; env.hour = lt->tm_hour; env.min = lt->tm_min; env.sec = lt->tm_sec;
@@ -35,6 +35,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--date") && i + 1 < argc) sscanf(argv[++i], "%d-%d-%d", &env.year, &env.mon, &env.day);
         else if (!strcmp(a, "--time") && i + 1 < argc) { env.sec = 0; sscanf(argv[++i], "%d:%d:%d", &env.hour, &env.min, &env.sec); }
         else if (!strcmp(a, "--trace")) trace = 1;
+        else if (!strcmp(a, "--probe-stage1")) probe1 = 1;   /* TEST-ONLY (formats/probe_post1.md, PRB-8) */
         else if (!strcmp(a, "--eol") && i + 1 < argc) {
             const char *e = argv[++i];
             if (!strcmp(e, "lf")) env.eol = "\n"; else if (!strcmp(e, "crlf")) env.eol = NULL;
@@ -50,6 +51,7 @@ int main(int argc, char **argv)
     if (!pst || !out || (!in && !calls)) {
         fprintf(stderr, "usage: mp_cli PART.mcx-9|PART.mcam|FILE.nci POST.pst OUT.nc [--ops N,..] [--nci-out F] [--metric 0|1]\n"
                         "              [--product 0..3] [--date Y-M-D] [--time H:M[:S]] [--trace] [--set var=val] [--eol crlf|lf]\n"
+                        "              [--probe-stage1]   (TEST-ONLY: write + post probe ops, formats/probe_post1.md)\n"
                         "       mp_cli POST.pst OUT.nc --call BLOCK[,BLOCK...]   (engine test)\n");
         return 2;
     }
@@ -79,7 +81,8 @@ int main(int argc, char **argv)
         FILE *f = fopen(nci_out, "w");
         if (!f) { perror(nci_out); return 1; }
         char e2[512] = "";
-        if (!mp_nci_write_part(&mf, opl, nop, f, e2, sizeof e2)) { fprintf(stderr, "mp_cli: NCI: %s\n", e2); return 1; }
+        MpNciEnv ne; mp_nci_env_default(&ne, &mf); ne.probe_stage1 = probe1;
+        if (!mp_nci_write_part_env(&mf, &ne, opl, nop, f, NULL, stderr, e2, sizeof e2)) { fprintf(stderr, "mp_cli: NCI: %s\n", e2); return 1; }
         fclose(f);
         env.part_path = in;
         env.prm_ctx = &mf;   /* mp_prm (MD/CD/op parameters) */

@@ -133,18 +133,23 @@ FUN_1800518b0's 18):
 - tab start: "Use feed plane for full height tabs" (0x13b9) -> to the feed plane (init_depth) at the cut feed, a rapid with
   rapid retract (op +0x141 = 0x1a9); else mccore retract_move (decomp/mccore_moves.c l.201-270: feed to the feed plane without
   rapid retract, then a rapid to the retract height if 0x189, else the clearance height if 0x179, else the feed plane);
-- tab end (mcmill.dll 0x180059a40-0x180059b51): without leads (op +0x888 off, or +0x890 and +0x8d8 off) a rapid at the raised
-  height to the end point, down to the cut depth (the cut's motion type and feed); with them FUN_18005ab70(file, end point,
-  ctour record, t, sVar26, NStack_12b84 motion type, uVar46 flags, param_6 arc mode, the entity, feed, cut depth dStack_12b78,
-  raised height dStack_12af0, ...): the path = [end point, the entity at t + 0.06] (no +0.06 on a full circle), FUN_180051990
-  through the thunk FUN_1800518b0 (0x1800518b0: rcx / rdx = the record array, flags param_8 = param_10 = 1 -> the entry always,
-  also with "first depth cut only"; param_9 = (global 0x180303310 == 1), param_11 = 1; overlap off), then a rapid at the raised
-  height to the entry's start, down to the cut depth, the entry's lines / arcs at the cut depth, onto the end point;
+- tab end - corrected 2026-12-02 (branch ctour-tab-rapid): in a contour pass (param_14 != 2) the end is l.9226-9246 (mcmill.dll
+  0x18005a2b4-0x18005a2fb): a rapid at the raised height dStack_12af0 to the end point, then mccore plunge_move (0x18089ed00,
+  decomp/mccore_moves.c l.84-196) with the tool-down flag acStack_12b90 and param_5 = 0. retract_move at the tab's start clears the
+  flag (l.276), the feed plane option leaves it set (l.9031). Flag clear: a rapid down to init_depth (the feed plane; to the depth itself
+  when that is not below it by more than tol), then the plunge feed (op +0x318) to the depth. Flag set: the plunge feed straight down.
+  The block read before as the tab end (0x180059a40-0x180059b51: a rapid to the end point or FUN_18005ab70's entry lead, then down at
+  the cut's motion) is the Tab Cutoff pass's (bVar50 = [rsp+0x71] = param_14 == 2, set at 0x180056e8c-0x180056e9a; 0x180058bf5 loads
+  it, 0x180059a26 `test al,al; je 0x180059d45` sends a contour pass to the rise at l.9010-9055). A contour pass has no lead at a tab's
+  end. Partial vertical tabs: the descent is the same plunge_move with the flag set (l.9193): the plunge feed (was the cut feed);
+- checked: Router.mcam (router.mcam_8, SST Samples, X9, inch) op 2, Full, 4 tabs, no feed plane option: 37 / 37 NCI records, kind
+  + XYZ + feed (tools/tests/tab_nci_cmp.py --dedup: zero-length moves left out, the NCI has none);
 - (Full with Ramp moves: the writer's ramp branch, ported 2026-11-04 - see "Ramp tab moves" below) refused: a Full tab over the path's
   start (what the writer does there is NOT DECODED); adjusted paths with tabs stay refused (as before);
 - dialog: Full / Partial and the feed plane check live (the Tabs group's enable; FUN_180190d80 does not touch them);
-- unverified: no stored op with Full tabs in the corpora (scan 2026-11-04: the two hits are 2018 records this reader does not
-  parse). Scenes rt_tabs_full / rt_tabs_full_fp.
+- the corpus scan 2026-12-02 (1363 sample parts .mcam / .mcx-9 / .mcx-8 + the 17 user parts + router.mcam_8: 69 stored Contour ops with tabs) has one Full tab
+  op, router.mcam_8 op 2 (above); none with the feed plane option or a Vertical Partial tab (68 are Ramp). Scenes rt_tabs_full /
+  rt_tabs_full_fp.
 
 **Ported 2026-11-04 (4): the TP_ID 30 write** (mcam_saveops.c): a new op's tabs (Manual or Automatic) are saved as Mastercam's
 save_chain saves them (BRACKET4 op 15 as the reference): after the chain header and before its entities, one TP kind 30 record
@@ -266,6 +271,14 @@ l.9256-9640, the tests read from the disassembly mcmill.dll 0x180058d81-0x18005a
 - checked: the contour oracle is identical for all 149 stored ops (the 90 stored partial-ramp tabs, 39 ops, of BRACKET4 / bracket4-dashed /
   NAKTO / buckle-v6..v12 at 45 deg; the measured ramps before gave the same moves at the final depth). Full + Ramp: no stored
   op (unverified against Mastercam); scenes rt_tabs_full_ramp / _fp / _30.
+- measured along the ctour's entities (2026-12-02, branch ctour-ramp-fix): the writer's span, run, entity ends and tab positions are
+  arc lengths of the ctour's lines / arcs, and a move on an arc entity is one arc record (a helix while it rises / falls). The pass
+  polyline keeps arcs as chords, so cam2d.c seg_tlen / seg_tpt measure a chord on an offset arc (NS-3 ring arc) by the arc's length and
+  put its points on the arc (path_at, path_tlen, tab_centres, the Vertical / Full / Ramp moves, Tab Cutoff); ct_tag_arcs tags helical
+  runs, one record per constant dz / angle. Checked: NAKTO op 5 (a ramp 10.5 past two rolled 45 deg corners: NCI 3.9617, chords gave
+  3.9618), buckle-v6 / v7 / v8 op 16 / 30 and buckle-v11 / v12 op 13 / 19 (ramps on arcs: G3 at the top, G3 down, G3 at the depth).
+  With the offset input of 2026-12-02 (formats/mcce_ctour_offset.md 4.1) all 69 stored tab contours (68 Ramp + router.mcam_8 op 2
+  Full) match their NCI record for record, kind + XYZ + feed (tools/tests/tab_nci_cmp.py --dedup).
 
 **Tab Cutoff (2026-11-04)** (page 3022 HSTTabSettingsPage; cam2d.c cut_tab_cutoff / ct_cutoff, cui_opdlg.c K(3022, ..)):
 - record 0x13f2 (ctour_prm +0x1ca): 0 off, 1 After all contour chains, 2 After each contour chain, 3 Separate operation; 0x13f4 (+0x1cc)
@@ -282,7 +295,7 @@ l.9256-9640, the tests read from the disassembly mcmill.dll 0x180058d81-0x18005a
   local_125d = 0 - the finish passes cut through the tabs and no cutoff follows for this or any later chain.
 - the writer with param_14 = 2 (bVar50, l.9081-9220): every tab (no Partial / depth test), only the spans: at the start a rapid at
   dStack_12af0 (retract 0x189 / clearance 0x179 / feed plane = tab_rise_z) then down at the feed, or with leads (op +0x888 and +0x890
-  or +0x8d8) FUN_18005ab70 (as at a Full tab's end); the span at the cut depth; at the end retract_move, or with the exit (+0x888 and
+  or +0x8d8) FUN_18005ab70 (the entry lead; this block, 0x180059a40-0x180059b51, was read as a Full tab's end before 2026-12-02); the span at the cut depth; at the end retract_move, or with the exit (+0x888 and
   +0x8d8) FUN_18005afc0 (0x18005afc0, read 2026-11-04: the lead application on [the entity at t - 0.06 forced to a line, the end] with
   FUN_18005ab70's flags 0x7fff / 1 / (0x180303310 == 1) / 1 / 1 / 0, the exit pieces at the depth, retract_move from the last; no piece:
   no retract). Ours: the exit direction only where the tab ends on the offset of a chain line (else refused); by depth with several
@@ -385,6 +398,31 @@ used by almost no stored op - Wear compensation 12 ops (cut already: computer pa
 2 ops (TOOL AXIS CONTROL sample: computer compensation + leads on a rotary tool plane), Infinite look ahead off 4 ops; none with Multi
 Passes spindle override, Subprogram, Tab Cutoff, opcode 0x82 or Remachining. So everything below is ported from the decompile only.
 
+**Heights at chain changes and the op's end; per-chain depths (2026-12-03, branch ctour-samples).** From FUN_180045770 / bnci_ctour
+(decomp/mcmill_ctour.c) and measured on the 2017 / X9 handbook samples:
+- the op's end (l.6983-6996): set_heights(depth, top), then init_depth = the last depth + the feed plane (not below the depth) when the
+  feed plane is incremental (op +0x130) and clearance or retract is on (+0x111 / +0x121); clear_move feeds up to it and rises to the
+  clearance (set_heights: clearance on ? clearance : retract on ? retract : feed plane). cam2d.c pass_retract (hz_opend),
+  CamParams.ht_cr_on. CHGREC_EX1_REV-A op 1 (G1 up to -0.15), CONTROL HORN op 1 (G0 straight to the clearance 1.0).
+- between chains: clear_move to that clearance - the contour reader now sets mc_clr_on (0x179) / mc_clr_end (0x319), which ht_rel's
+  clearance reads; the next chain's approach from above the retract height goes across there and down to the feed plane
+  (rapid_xy_move 0x18089f250 + plunge_move), no stop at the retract height. CLEARANCE PLANE op 1 (204 / 204 records).
+- set_depths per chain (l.1470 / 1483, l.2089 / 2101): an incremental top / depth on each chain's own z (its first entity's, as the
+  reader's cz); gen_contour's 2D loop moves the chain's top / final Z and the incremental heights on the top, recomputes its levels
+  (another level count, Tab Cutoff, or a 2D chamfer whose top and depth move differently: refused). MULTI LEVEL POCKETS op 1.
+
+**Lead arc records and the gouge band (2026-12-03, branch ctour-ramp-fix).** The lead pieces FUN_180051990 builds (FUN_1801c24a0,
+decomp/mcmill_all.c l.311657) are true lines / arcs and the NCI holds a lead arc as one arc record (G2 / G3; a helix with the ramp heights);
+cam2d.c lead_in / lead_out tag their chords as that arc (mb_tag_arc; before only Smoothing's ps_arc_rec knew it): BRACKET4 / bracket4-dashed
+op 2 / 5, buckle-v9-back / v10-back op 1 now NCI-exact, sample parts BLOCK op 1 / 2. The gouge check's band (lead_gouge_side, dVar6 = 1 %
+of D) is an offset of the true path: path_dist measures a chord on a ring arc to the arc (pd_arcs_set while the check runs) - BRACKET4 op 9
+lead line cut at x 8.9352 as the NCI (the chords, 0.0005 inside the r 3.6 offset circle, gave 8.9342).
+
+**2D chamfer: incremental heights (2026-12-02, branch ctour-ramp-fix).** cam_fileop.c moves a 2D chamfer op's top to the final Z and its
+feed plane up by the difference (ours, for chamfer_geometry); the incremental retract / clearance / feed plane are the record's values
+on the record's top, so ht_rel (Mastercam's set_heights(depth just cut) at a pass end) adds them to the cut depth with CamParams.ht_dtop
+undoing the shift. BRACKET4 / bracket4-dashed op 21 (retract 25 incremental, chamfer tip -5.5): NCI 19.5 between chains (was 24).
+
 **2D chamfer with Control / Wear / Reverse wear (done).** FUN_18005b340 (decomp/mcmill_ctour.c l.1643-1655): the pass offset is
 (cc_in_computer ? D/2 : 0) + dVar39, plus the chamfer's dVar39 when FUN_180053480 (type 2 / 3), dVar39 = tip offset x tan(half angle) +
 tip diameter / 2 - D/2 (l.1101-1115) = chamfer_geometry's R - D/2. Wear / Reverse wear keep R (computer path + G41 / G42), Control cuts at
@@ -480,3 +518,20 @@ the spindle override and Subprogram labels, the new scenes) and pre-existing one
 **Remachining decode (2026-11-08):** driver, page 2999, mccore helpers and pbmap engine decoded, not ported (still refused) - formats/contour_remachining.md.
 2026-11-08: 3D contour (FUN_18005ef90 case), Tab Cutoff op 0x82, tab edge cases - see formats/contour_3d_tabcutoff.md.
 **Smoothing / Infinite look ahead (2026-11-08):** see formats/contour_smoothing.md (Smoothing ported for Contour, look-ahead off read, NOT DECODED for our offset).
+
+**Tool planes of the part, approach heights between passes, keep tool down (2026-12-03, ctour-tplane).** A view whose plane id is one
+of the part's planes (> 7) is that plane (ProcessAssocOperation, mccore_tooladd.c l.326-327); the engine and NCI frame is wpt_to_op
+(Tplane rows . (p - Tplane origin)), whatever the WCS. After the retract between passes of a chain FUN_180045770 sets the heights for
+the next pass from its depth record: set_heights(depth, the depth's top = the depth cut above, the op's top for the first depth)
+(l.6113-6131, l.6610-6616). Keep tool down (FUN_18005b340 l.1685-1700): the link from the last NCI point to the next pass's first
+offset record (before its leads) must not cross that pass's path (FUN_180053e70; with cc_in_computer the +- D/2 lines); with the
+depth copies (no taper / per-depth leads / tabs) only multi-pass keep-down (op +0x860) links passes of one depth. WCS_EX-0_PROGRAMMED
+op 1 / 3 exact.
+
+**A chain in another tool plane: flatness and projection (2026-12-03, ctour-flat).** check_chains_3d_view in the op's view (end Z
+within chain_plane_tol of the first; arcs need views_parallel |dot| > 0.9999996; curves sampled) decides ctour_3d.
+chain_to_ctour_array_break projects in the tool view: world_to_2d of line ends and spline break points (broken in 3D); an arc of a
+parallel view stays an arc (projected ends and centre, sense by the sweep and the views' z dot); with ctour_3d any other arc is broken
+by FUN_180282870 (n = round(|sweep| / sqrt(8 x record 0x1228 / r)) points at equal arc length). With ctour_3d and absolute depth the
+2D contour loop runs on these records (no 3D type, no connect_3d_moves). AEROSPACE / SWARF op 1 (arcs 0.1-0.2 deg off, absolute
+depth) exact. Formats/TODO.md 2026-12-03 "a chain nearly in the tool plane".

@@ -177,13 +177,28 @@ static int cmp_seq(const void *a, const void *b) {
     return x->seq != y->seq ? (x->seq < y->seq ? -1 : 1) : (x < y ? -1 : x > y);
 }
 
+const struct McGrpLathe *lathe_active_group(const McamFile *f, char *err, size_t errn) {
+    /* GetActiveLatheGroup 0x1801c4000 (mclathe): OMgetCurrentGroup() when its op_group +0x19e8 is 1 (lathe) or 6 (mill-turn). The current group =
+       the active machine group as mcam_load.c finds it (stock_grp: the last top-level machine group, op_group +0x134 == 1 - COpMgrTree::
+       LoadTree's insert arrow over the groups COperationsArray::InitGroups keeps). LATHE_NEWOP_TEST_MILLTURN=1 (TESTS ONLY, user decision
+       PENDING LGN-2; lathe_newop.c lfn_lathe_group): the first top-level type-6 group taken as the current one (TUTORIAL #1: its Mill-Turn
+       group 1 - since mdef-ui4 the active group without the switch as well) */
+    int32_t cur = f->stock_grp;
+    { const char *t = getenv("LATHE_NEWOP_TEST_MILLTURN");
+      if (t && t[0] == '1') for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].parent == 0 && f->lgrp[k].gtype == 6) { cur = f->lgrp[k].id; break; } }
+    for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == cur) {
+        if (f->lgrp[k].gtype == 1 || f->lgrp[k].gtype == 6) return &f->lgrp[k];
+        snprintf(err, errn, "current group not lathe / mill-turn (+0x19e8 = %d)", f->lgrp[k].gtype);
+        return NULL;
+    }
+    snprintf(err, errn, "the part has no active machine group");
+    return NULL;
+}
 int lathe_op_stock(const McamFile *f, int op_id, double tol, LsBdry *b, int *src, char *err, size_t errn) {
     memset(b, 0, sizeof *b); *src = 0;
-    /* GetActiveLatheGroup: the active machine group (the last machine group, mcam_load.c stock_grp) when it is a lathe group */
-    const struct McGrpLathe *g = NULL;
-    for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == f->stock_grp) g = &f->lgrp[k];
-    if (!g) { snprintf(err, errn, "lathe stock: the part has no active machine group"); return 0; }
-    if (g->gtype != 1) { snprintf(err, errn, "lathe stock: the active machine group is not a lathe group (op_group +0x19e8 = %d; mill-turn 6 NOT DECODED)", g->gtype); return 0; }
+    char ge[200];
+    const struct McGrpLathe *g = lathe_active_group(f, ge, sizeof ge);
+    if (!g) { snprintf(err, errn, "lathe stock: %s", ge); return 0; }
     /* GetPrvOpBdrysOpIdn 0x18010deb0: the group's ops from the last to the first; after the op itself (a new op: appended, so from the
        start) the first op with lathe boundaries (OpHasLatheBoundaries 0x18010f890: op +0xb40 / +0xb44) - stock model ops with lathe
        stock (opcode 0x8b, IsStockModelOpWithLatheStock) are NOT PORTED */

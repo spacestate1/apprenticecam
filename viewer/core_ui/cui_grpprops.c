@@ -35,12 +35,17 @@
  * part_add_tool is kept). */
 #include "core_ui.h"
 #include "../mcam_saveops.h"
+#include "../mdef_read.h"
+#include "../ctrl_write.h"
+#include <time.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
 #include "../paths.h"
+#include <unistd.h>
 
 #define NEG1 4294901759u                                  /* the templates' -1 (0xFFFEFFFF) statics / group boxes */
 /* ours (user decision P2, formats/user_decisions.md "Post engine"): the machine group's "Post with Mastercam post (.pst)" switch
@@ -212,22 +217,18 @@ static void lib_host(const char *m, int dflt, char *out, size_t n) {
     if (path_is_windows(p) && isalpha((unsigned char)p[0]) && p[1] == ':') { host_path(p, out, n); return; }
     const char *q = p; if (!strncasecmp(q, "%MCAMDIR%", 9)) q += 9;
     char t[1200]; snprintf(t, sizeof t, "<APP_DIR_SHARED>%s", q); host_path(t, out, n);
-    /* ours: a relative name that is not under the shared folder itself ("Ops\Mill_MM.mcam-defaults", the defaults library's
-       control) is tried under its mill product folder - where Mastercam's own shared files are (how Mastercam resolves it:
-       NOT DECODED, see grp_defaults_file) */
-    if (!file_exists(out) && !(path_is_windows(p) && isalpha((unsigned char)p[0]) && p[1] == ':')) {
-        char o2[1200]; snprintf(t, sizeof t, "<APP_DIR_SHARED>mill\\%s", q); host_path(t, o2, sizeof o2);
-        if (file_exists(o2)) snprintf(out, n, "%s", o2);
-    }
+    /* (removed 2026-12-02: an earlier "mill\" retry for a relative name. That name ("Ops\Mill_MM.mcam-defaults") was mcam_load reading the
+       control's file_ctrl 0xe bytes late in 2017 files; read at GetControlFiles' ent +0x80, every stored name is a %MCAMDIR% / drive path) */
 }
 /* Q19: OMgetGrpDefaultsFile(0) (mastercam.dll 0x180322fe0, ~/mastercam-re/work/defs_decode/mc_grpdefaults.c): the active
    machine group's OpDfltsFile (0x18015cb70 -> FUN_180157980: the machine's control, by IsMetric) when it is not empty, else none.
    Here: the part's control (its machine group), else the defaults library's (a new part, as gp_open), on this host by lib_host
    (ours: the %MCAMDIR% / old-suffix rule above). CCNCMachine::OpDfltsFile (mcmachinedef 0x180077340,
    ~/mastercam-re/work/defs_decode/mdef_opdflts.c) returns the control's string as stored (file_ctrl +0x61e inch / +0x722 metric);
-   how file_exists(path, 1) / Mastercam resolve a relative one ("Ops\Mill_MM.mcam-defaults", the defaults library's own control) is
-   NOT DECODED: when the string does not name an existing file here, ours = the file this program takes new operations from
+   read at GetControlFiles' ent +0x80 (mcam_load) it is a %MCAMDIR% or drive path in every measured part and library. When it does
+   not name an existing file on this host (a drive path from another PC), ours = the file this program takes new operations from
    (cui_ops.c default_op: shared mill/Ops/Mill_MM or Mill_Inch.mcam-defaults by the units). "" = none. */
+static int mg_active_type(void);
 void grp_defaults_file(char *out, size_t n) {
     out[0] = 0;
     const McamFile *s = F.ctl_ok ? &F : tl6410_mach();
@@ -235,6 +236,9 @@ void grp_defaults_file(char *out, size_t n) {
     const char *v = s->ctl_opdef[tp_metric()];
     if (!v[0]) return;                                  /* OMgetGrpDefaultsFile: an empty OpDfltsFile -> none */
     lib_host(v, 1, out, n);
+    /* a router group: the mill fallback below (ours, its question open in the to-do list) is not extended to router without the
+       user's approval (RMG-1, formats/user_decisions.md): "" = none */
+    if (!file_exists(out) && mg_active_type() == 5) { out[0] = 0; return; }
     if (!file_exists(out)) site_file(out, n, "shared", tp_metric() ? "mill/Ops/Mill_MM.mcam-defaults" : "mill/Ops/Mill_Inch.mcam-defaults");
 }
 /* FUN_1801e2f70 (Files page, run by PrmToDlg FUN_1801e61b0 when the page is set up and by OnOK FUN_1801e5590), its message
@@ -247,9 +251,9 @@ static void files_check(void) {
     if (!gpp.name[0]) { cui_message("apprenticeCAM", "Invalid group name\n\n%s", gpp.name); return; }
     if (!gp_src) return;
     char h[1200];
-    if (gpp.opdef[0]) { lib_host(gpp.opdef, 1, h, sizeof h); if (!file_exists(h)) { cui_message("apprenticeCAM", "Invalid file name\n\n%s", gpp.opdef); return; } }
+    if (gpp.opdef[0]) { lib_host(gpp.opdef, 1, h, sizeof h); if (!file_exists(h)) { cui_message("apprenticeCAM", "Invalid file name\n\n%s", ui_path(gpp.opdef)); return; } }
     if (gp_src->mach_ok && gp_src->mach_type == 5) return;
-    if (gpp.toollib[0]) { lib_host(gpp.toollib, 0, h, sizeof h); if (!file_exists(h)) cui_message("apprenticeCAM", "Invalid file name\n\n%s", gpp.toollib); }
+    if (gpp.toollib[0]) { lib_host(gpp.toollib, 0, h, sizeof h); if (!file_exists(h)) cui_message("apprenticeCAM", "Invalid file name\n\n%s", ui_path(gpp.toollib)); }   /* LP-PATH-1: shown as a host path */
 }
 void gp_visit(int page) {
     if (page < 0 || page > 2) return;
@@ -316,9 +320,11 @@ int gp_checked(int page, unsigned id) {
 }
 char *gp_text(int page, unsigned id) {
     if (page == 0) switch (id) {
-        case 292: return gpp.name; case 25126: return gpp.cmt_lf; case 296: return gpp.ncdir;
-        case 601: return gpp.desc; case 607: return gpp.from; case 602: return gpp.ctrl; case 604: return gpp.post;
-        case 625: return gpp.toollib; case 627: return gpp.oplib; case 623: return gpp.opdef;
+        case 292: return gpp.name; case 25126: return gpp.cmt_lf;
+        case 601: return gpp.desc; case 607: return gpp.from; case 602: return gpp.ctrl;
+        /* the paths as the UI shows them (ours: user decision LP-PATH-1, ui_path; read-only fields, the stored text is gpp's) */
+        case 296: return (char *)ui_path(gpp.ncdir); case 604: return (char *)ui_path(gpp.post);
+        case 625: return (char *)ui_path(gpp.toollib); case 627: return (char *)ui_path(gpp.oplib); case 623: return (char *)ui_path(gpp.opdef);
     }
     if (page == 1) switch (id) {
         case 293: return gpp.prog_t; case 312: return gpp.rpm_t; case 311: return gpp.feed_t; case 314: return gpp.ret_t; case 316: return gpp.plg_t;
@@ -407,6 +413,17 @@ static int grp_ensure(void) {
 void grp_name_sync(void) {
     const McamFile *s = F.grp_rec ? &F : loaded ? tl6410_mach() : NULL;
     snprintf(mach_grp_name, sizeof mach_grp_name, "%s", s && s->grp_rec ? s->grp_name : "Machine Group-1");
+    /* a machine group made here on a part with one (machine_group.md 6): the active group's first toolpath group (the tree's row -1);
+       another part after it: the label as before ("Toolpath Group-1"). An opened part with several groups keeps the label as before
+       (its tree rows take the names from the part, cui_mg_rows) */
+    static int tp_multi;
+    int tp = -1, nm = 0;
+    for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) {
+        if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) nm++;
+        if (tp < 0 && F.grp_rec && F.lgrp[i].tpg && F.lgrp[i].parent == F.grp_id && i < F.ngrp_names) tp = i;
+    }
+    if (nm >= 2 && tp >= 0 && F.nmga) { tp_multi = 1; snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[tp]); }
+    else if (tp_multi) { tp_multi = 0; snprintf(tp_grp_name, sizeof tp_grp_name, "Toolpath Group-1"); }
 }
 __attribute__((constructor)) static void grp_hook(void) { scene_part_changed = grp_name_sync; }
 /* the Toolpaths manager's Rename of the machine group (cui_misc.c ask_ok, after its OnEndlabeledit rules): the group's name */
@@ -462,7 +479,14 @@ void gp_ok(void) {
     int ch = strcmp(name, s->grp_name) || strcmp(comment, s->grp_comment) || prog != s->grp_prog || fs != s->grp_fs_mode
              || rpm != s->grp_rpm || feed != s->grp_feed || ret != s->grp_retract || plg != s->grp_plunge;
     for (int k = 0; k < 4; k++) ch |= ovr[k] != s->grp_ovr[k] || tcfg[k] != s->grp_tcfg[k];
-    if (!ch) return;                                           /* nothing changed: the part saves byte-identically */
+    if (!ch) {
+        /* MD-3a (user decision 2026-12-03, follow Mastercam): CGroupPg0::OnOK rewrites the machine and its control on every OK
+           (machine_def.md 7), so the save patches the group even when no field changed. Whether Mastercam then marks the
+           document modified is NOT DECODED (rewrite_ent_assoc @1800347e0 sets no such flag): doc_dirty is left as it was. A part
+           without its own group (the library's, s != &F) has nothing to rewrite */
+        if (s == &F) F.grp_dirty = 1;
+        return;
+    }
     if (s != &F && !grp_ensure()) return;                    /* a new part: the group the save starts from (new_base) */
     for (int k = 0; renamed && k < F.ngrp_names; k++) if (!strcmp(F.grp_names[k], F.grp_name)) { snprintf(F.grp_names[k], 0x105, "%s", name); break; }
     snprintf(F.grp_name, sizeof F.grp_name, "%s", name); snprintf(F.grp_comment, sizeof F.grp_comment, "%s", comment);
@@ -526,7 +550,295 @@ const uint8_t *grp_modal_record(const uint8_t *base, uint32_t n, int new_opcode)
 }
 
 /* ---- the project file (ours: the GRPSET / GRPNAME / GRPCMT lines, as the STOCK line of cui_doc.c) */
+/* ---- a new machine group (formats/machine_group.md; the lathe sections are formats/lathe_machine_group.md). Mastercam: the ribbon's
+   Machine > Mill / Lathe > Default (mastercam.dll FUN_18026b210 mill branch: SetValue(&machDefFile, path, 0, 1), FUN_180260fb0(8),
+   FUN_18026d430(0); lathe branch: type 1, FUN_180260fb0(0x20), FUN_18026d430(1); decomp/lathe_mgroup/mc_machmenu3.c) -> FUN_18026d430
+   "UpdateToolpathGroup" (mc_machmenu4.c l.331-400: OMcreateGroup(NULL, type, 0, 0, 1) = the machine group with no dialog, OMsetPostText,
+   SetAbandonedToolsToMachineGroup, SetWCSToLatheDefault, then OMcreateGroup(NULL, type, mgid, 0, 1) = its toolpath group) and the
+   Toolpaths manager's Groups > New Machine group > Mill / Lathe (COpMgrTree::OnRclick 0xe22 / 0xe23 = menu ids 3618 / 3619,
+   decomp/opman_onrclick.c l.1576-1627: CreateGroup(this, type, 0, 0, NULL, 1) - the machine group, then the toolpath group, then
+   EditGroup(id, 0) = the Machine Group Properties sheet). Both build the groups with CreateGroup (@1803949e0) / InitGroup (@1803718e0):
+   here the part's group state is read from the base the save starts from (mcam_saveops.c new_base). Not undoable: CreateGroup records
+   no undo (decoded: no undo call in CreateGroup / InitGroup). Ported only for a part with no machine group record and no operations
+   (a new part); a second machine group (Mastercam adds one to an open part, whatever its type) is NOT PORTED (user decision LMG-7:
+   refused, one message for every type). MENU = 1 from the manager's menu: CreateGroup's EditGroup(id, 0) (opman_handlers_d1.c EditGroup
+   @180378ca0, page 0 = Files) opens the Machine Group Properties sheet; a mill group's sheet has its Stock Setup page (CGroupPg3, 1590,
+   ported), a lathe group's lathe Stock Setup page is NOT PORTED and left out (cui_stock.c st_stock_page_shown; user decision LMG-6 (b),
+   2026-12-02). Mill specifics: no SetWCSToLatheDefault on the manager path (0xe22 has no VTL / SetWCSToLatheDefault, l.1576-1596); the
+   ribbon's FUN_18026d430 calls it for every type - what it does to a mill machine (DefaultLatheWCS of a mill machine) is NOT DECODED
+   and not ported (as for the lathe: formats/lathe_machine_group.md 8); SetAbandonedToolsToMachineGroup (@180257f10,
+   decomp/opman_helpers.c l.142-330) gives the tools whose machine group is gone (op_tool_info +0x274 < 1 after CheckToolsMachineGroup)
+   to the new group when its machine is CCNCMachine::Type 1 / 3 or control type 4 - this program's part tools carry no machine group
+   in memory: a tool is written with its op's machine group (mcam_saveops.c, op_tool_info +0x274 = op +0x5bc), which is this group's.
+   Returns 1 when made. */
+static const char *mg_type_name(int type) { return type == 1 ? "lathe" : type == 5 ? "router" : "mill"; }
+/* the active machine group's type (op_group +0x19e8 of the group holding the insert arrow, mcam_load stock_gtype): 5 = router. The
+   operation defaults readers ask it (mcam_saveops.c mcam_defaults_group_hook): a router group's new operations take the file its
+   control names (default_ops_get -> OpDfltsFile(group) = CCNCMachine::OpDfltsFile(units): the control's file_ctrl +0x61e inch / +0x722
+   metric, mcam_load ctl_opdef; formats/router_machine_group.md 1.4), on this host by lib_host; "" when it does not exist (RMG-1: the mill
+   fallback of grp_defaults_file is not extended to router). 0 without a group */
+static int mg_active_type(void) { return loaded && F.stock_rec ? F.stock_gtype : 0; }
+static int mg_defaults_hook(int metric, char *path, size_t n) {
+    int t = mg_active_type();
+    if (path && n) {
+        path[0] = 0;
+        if (t == 5 && F.ctl_ok && F.ctl_opdef[metric ? 1 : 0][0]) { lib_host(F.ctl_opdef[metric ? 1 : 0], 1, path, n); if (!file_exists(path)) path[0] = 0; }
+    }
+    return t;
+}
+/* MD-3: CGroupPg0::OnOK's machine half over the saved part (mcam_saveops.c grp_patch -> mdef_rewrite, machine_def.md 7). A machine
+   the reader does not follow (2018 parts: the ClassEnt components are ASSOC 42, formats/mcam_2018.md - unknown) is left as stored */
+/* MD-3: SaveControlToDb @18005ae70 -> WriteControlToDB over the stored control (ctrl_rewrite_db): the in-memory control is the part's
+   own (InitCtrlFromDb -> ReadControlTypePostFromDB reads the pages from the part), the post list the machine's control definition
+   file (OpenControlRead + GetInternalPostListFromFile; not found -> none); records rewritten in place (same lengths) */
+static int ctl_rewrite(uint8_t *d, size_t n, int32_t mach) {
+    CtrlDef *pd = ctrl_open_mem(d, n); if (!pd) return 0;
+    int ok = 0;
+    for (int i = 0; i < pd->nmach; i++) {
+        if (pd->mach[i].id != mach) continue;
+        CtrlView old; if (ctrl_select_db(pd, pd->mach[i].ctl_id, &old) != 12) break;
+        static McamHostEnv h; mcam_ctrl_host_env(&h); const CtrlWriteEnv env = h.ctl;   /* mcam_saveops.c: the host (MD-4a) */
+        CtrlDef *fd = NULL;
+        if (pd->mach[i].ctrl_file[0]) { char h[2048], err[256]; host_path(pd->mach[i].ctrl_file, h, sizeof h); fd = ctrl_open(h, err, sizeof err); }
+        CtrlOutRec out[13];
+        if (ctrl_rewrite_db(&old, &old, fd, old.ctype, pd->mach[i].post, &env, out, NULL, 0) == 13) {
+            for (int k = 0; k < 13; k++) {
+                const CtrlRec *r = k ? old.pg[k - 1] : old.ctl;
+                size_t off = (size_t)(r->r - pd->buf);
+                if (r->n == out[k].len && off + r->n <= n) memcpy(d + off, out[k].ent, r->n);
+            }
+            ok = 1;
+            ctrl_out_free(out, 13);
+        }
+        if (fd) ctrl_free(fd);
+        break;
+    }
+    ctrl_free(pd);
+    return ok;
+}
+static int mg_rewrite(uint8_t *d, size_t n, int32_t mach) {
+    ctl_rewrite(d, n, mach);                                  /* CGroupPg0::OnOK: SaveControlToDb first */
+    mdef_file f; char err[256];
+    if (!mdef_mem_load(&f, d, n, err, sizeof err)) return 0;
+    mdef_machine *m = calloc(1, sizeof *m); int ok = 0;
+    if (m && f.major <= 0x13 && mdef_machine_read(m, &f, mach)) {
+        mdef_rewrite_opts o = { (uint32_t)time(NULL), 0, NULL, NULL }; mdef_saved out;
+        if (mdef_rewrite(m, &o, &out, NULL, 0)) {
+            ok = 1;
+            for (int i = 0; i < out.n; i++) { const mdef_rec *r = &f.rec[out.rec[i].ref]; if (r->len == out.rec[i].len && r->off + 4 + r->len <= n) memcpy(d + r->off + 4, out.rec[i].ent, r->len); }
+        }
+        mdef_saved_free(&out);
+    }
+    free(m); mdef_file_free(&f);
+    return ok;
+}
+void mg_install_hooks(void) { mcam_defaults_group_hook(mg_defaults_hook); mcam_machine_rewrite_hook(mg_rewrite); }
+/* a machine group made on a part that already has one (formats/machine_group.md 6; user decision LMG-7 changed 2026-12-03): Mastercam's
+   CreateGroup makes another root group and its toolpath group, and the insert arrow moves into the new toolpath group (MoveInsertItem,
+   decomp/opman_handlers_d1.c l.2493 / l.2845), so it is the active group: the ops made from now on are in it (InitOperation ->
+   SetDefaultOperationGroup: the insert arrow's group) and its machine / control / Stock Setup are the ones the operations and the
+   dialogs read. The group is built as the first one (the same base, mcam_mgroup_base_write, read with mcam_load), then added to the
+   part with its own ids, names and machine records (mcam_saveops.c mcam_mgroup_add); F's active-group fields become the new group's
+   (mcam_take_mgroup_add). The ops and their selection stay as they are: what the tree's ReallySelectItem of the new group item
+   (l.2495) does to the op selection is NOT DECODED. */
+static int mg_add(int type, int menu) {
+    char tmp[1100], msg[600]; const char *td = getenv("TMPDIR");
+    snprintf(tmp, sizeof tmp, "%s/apprenticecam-mgroup-add-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+    if (!mcam_mgroup_base_write(type, mcam_is_metric(&F), tmp, msg, sizeof msg)) { cui_message("Machine group", "The %s machine group cannot be made: %s", mg_type_name(type), msg); return 0; }
+    McamFile T; memset(&T, 0, sizeof T);
+    int ok = mcam_load(&T, tmp);
+    if (!ok || !T.grp_rec) { if (ok) mcam_free(&T); remove(tmp); cui_message("Machine group", "The %s machine group cannot be made: its base does not read back", mg_type_name(type)); return 0; }
+    if (!mcam_mgroup_add(&F, type, tmp, msg, sizeof msg)) { mcam_free(&T); remove(tmp); cui_message("Machine group", "The %s machine group cannot be made: %s", mg_type_name(type), msg); return 0; }
+    remove(tmp);
+    const struct McMgAdd *a = &F.mga[F.nmga - 1];
+    mcam_take_mgroup_add(&F, &T, a); mcam_free(&T);
+    snprintf(tp_grp_name, sizeof tp_grp_name, "%s", a->tname);
+    snprintf(machine, sizeof machine, "%s", type == 1 ? "Lathe" : type == 5 ? "Router" : "Mill");   /* the ribbon context of the active group */
+    grp_name_sync();
+    if (msg[0]) snprintf(cam_msg, sizeof cam_msg, "%s", msg);
+    doc_dirty = 1;
+    if (menu) st_open(0);                                      /* EditGroup(id, 0): the sheet on its Files page */
+    return 1;
+}
+/* the active machine group's toolpath group when it is one made here (CamParams.mg_tp of a new op: cui_ops.c gen_commit), else 0 */
+int mg_active_tp(void) {
+    for (int a = 0; loaded && a < F.nmga; a++) if (F.mga[a].mid == F.grp_id) return F.mga[a].tid;
+    return 0;
+}
+/* the Toolpaths manager of a part with two or more machine groups (COpMgrTree::LoadTree / AddGroup: every root group of the Toolpaths
+   manager, +0x134 == 1 and no parent, with its toolpath groups under it, in the group list's order; each op under its toolpath group,
+   record +0x2f4). One machine group: 0, the tree as before (one machine group, one toolpath group, every op). OUT[k]: depth 0 a machine
+   group, 1 a toolpath group (a nested one is listed under its machine group); active = the group F's fields are (the insert arrow's).
+   Only groups with op_group +0x134 == 1 are tree items (COperationsArray::InitGroups @18030a8c0, decomp/opman_opsarray.c). On open
+   the active one is the last top-level such group (LoadTree @18037e0c0 / RetrieveInsertLocationGroupIndex @180901090, branch
+   mdef-ui4, mcam_load.c); a group made here is appended last with +0x134 = 1 (mga_apply), so after save / reopen it is still the
+   active one, as right after it is made (MoveInsertItem). */
+static int32_t mg_root(int32_t id) {
+    for (int hop = 0; hop < 32; hop++) {
+        int k = -1; for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].id == id) k = i;
+        if (k < 0) return 0;
+        if (F.lgrp[k].parent == 0) return id;
+        id = F.lgrp[k].parent;
+    }
+    return 0;
+}
+int cui_mg_rows(CuiMgRow *out, int max) {
+    if (!loaded || !F.lgrp) return 0;
+    int nm = 0; for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) nm++;
+    if (nm < 2) return 0;
+    int n = 0;
+    for (int i = 0; i < F.nlgrp && n < max; i++) {
+        if (!F.lgrp[i].tpg || F.lgrp[i].parent != 0) continue;
+        CuiMgRow *r = &out[n++]; memset(r, 0, sizeof *r);
+        r->id = F.lgrp[i].id; r->depth = 0; r->active = r->id == F.grp_id;
+        snprintf(r->name, sizeof r->name, "%s", i < F.ngrp_names ? F.grp_names[i] : "");
+        /* the Properties row: opmanres 3825 "Properties - " + the group's CCNCMachine::Comment (AppendGroupMachineDescription @180394980):
+           the active group's as before, another's from its machine record (+0x1170 -> ASSOC 22, +0xdc5) */
+        if (r->active) snprintf(r->props, sizeof r->props, "%s", grp_props_label());
+        else {
+            const char *c = NULL;
+            for (int k = 0; F.lgrp_mach && k < F.nmdrec && !c; k++) if (F.mdrec[k].sub == 22 && F.mdrec[k].idn == F.lgrp_mach[i] && F.mdrec[k].n > 0xdc5 - 0x68) c = (const char *)F.mdrec[k].body + 0xdc5 - 0x68;
+            char cm[0xd0] = ""; if (c) snprintf(cm, sizeof cm, "%.*s", 0xcf, c);
+            snprintf(r->props, sizeof r->props, "Properties - %s", cm[0] ? cm : "Mill Default");
+        }
+        for (int j = 0; j < F.nlgrp && n < max; j++) {
+            if (!F.lgrp[j].tpg || F.lgrp[j].parent == 0 || mg_root(F.lgrp[j].id) != F.lgrp[i].id) continue;
+            CuiMgRow *t = &out[n++]; memset(t, 0, sizeof *t);
+            t->id = F.lgrp[j].id; t->depth = 1; t->active = r->active && F.lgrp[j].id == (mg_active_tp() ? mg_active_tp() : t->id);
+            snprintf(t->name, sizeof t->name, "%s", t->active && mg_active_tp() ? tp_grp_name : j < F.ngrp_names ? F.grp_names[j] : "");
+        }
+    }
+    return n;
+}
+/* the toolpath group op I is shown under (its id; 0 = none known): a stored op's record +0x2f4 (as read, McamFile.opgrp, also for one
+   taken over here), an op made in a group made here its CamParams.mg_tp, any other op made here the part's default group - the one the
+   save writes (mcam_saveops.c my_group: the part's first op's group, else its first toolpath group) */
+int cui_mg_op_group(int i) {
+    if (!loaded || i < 0 || i >= F.nops) return 0;
+    for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) {
+        if (camops[j]->p.mg_tp > 0) return camops[j]->p.mg_tp;
+        if (camops[j]->p.file_op_id > 0) for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == camops[j]->p.file_op_id) return F.opgrp[k].tp;
+        if (F.nopgrp) return F.opgrp[0].tp;
+        for (int k = 0; k < F.nlgrp; k++) if (F.lgrp[k].parent != 0) return F.lgrp[k].id;
+        return 0;
+    }
+    for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == F.ops[i].id) return F.opgrp[k].tp;
+    return 0;
+}
+/* tests: the tree of a part with two or more machine groups (step mgtree) */
+void mg_tree_dump(void) {
+    CuiMgRow r[64]; int n = cui_mg_rows(r, 64);
+    if (!n) { printf("    mgtree: one machine group\n"); return; }
+    for (int k = 0; k < n; k++) {
+        printf("    mgtree %s%s %d '%s'%s", r[k].depth ? "  toolpath group" : "machine group", r[k].active ? " (active)" : "", r[k].id, r[k].name, r[k].depth ? ":" : "");
+        if (!r[k].depth) printf(" | %s", r[k].props);
+        else for (int i = 0; i < F.nops; i++) if (cui_mg_op_group(i) == r[k].id) printf(" %d", i + 1);
+        putchar('\n');
+    }
+    for (int a = 0; a < F.nmga; a++) printf("    mgtree made here: type %d groups %d / %d machine %d control %d records %zu bytes\n", F.mga[a].type, F.mga[a].mid, F.mga[a].tid, F.mga[a].mach, F.mga[a].ctl, F.mga[a].recsn);
+}
+int mg_create(int type, int menu) {
+    if (!loaded && cui_hooks.new_part) { cui_hooks.new_part(); if (F.new_mgroup == 1 + type) return 1; }   /* File > New made it (16017) */
+    if (F.path[0] && !F.grp_rec && !F.new_mgroup) {
+        cui_message("Machine group", "The %s machine group is not made here: this part was opened without a machine group (Mastercam adds one to it; NOT PORTED).", mg_type_name(type));
+        return 0;
+    }
+    if (F.new_mgroup || F.path[0] || F.grp_rec || F.nops > 0) return mg_add(type, menu);   /* a part with a machine group: another one */
+    char tmp[1100], msg[600]; const char *td = getenv("TMPDIR");
+    snprintf(tmp, sizeof tmp, "%s/apprenticecam-mgroup-base-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+    int metric = mcam_is_metric(&F);
+    if (!mcam_mgroup_base_write(type, metric, tmp, msg, sizeof msg)) { cui_message("Machine group", "The %s machine group cannot be made: %s", mg_type_name(type), msg); return 0; }
+    McamFile T; memset(&T, 0, sizeof T);
+    int ok = mcam_load(&T, tmp);
+    remove(tmp);
+    if (!ok || !T.grp_rec) { if (ok) mcam_free(&T); cui_message("Machine group", "The %s machine group cannot be made: its base does not read back", mg_type_name(type)); return 0; }
+    mcam_take_mgroup(&F, &T); mcam_free(&T);
+    F.new_mgroup = 1 + type;
+    snprintf(machine, sizeof machine, "%s", type == 1 ? "Lathe" : type == 5 ? "Router" : "Mill");
+    grp_name_sync();
+    if (msg[0]) snprintf(cam_msg, sizeof cam_msg, "%s", msg);
+    if (menu) st_open(0);                                      /* EditGroup(id, 0): the sheet on its Files page */
+    return 1;
+}
+int lmg_create(int menu) { return mg_create(1, menu); }
+/* the first toolpath of a part without a machine group (formats/machine_group.md "First toolpath"): InitOperation (mccore @180046660,
+   decomp/mccore_ops.c l.224) starts with TpGrpList::SetDefaultOperationGroup(0) (@180901440, decomp/xformop/xform_assoc.c l.15759), which
+   calls OMgetActiveGroup(1) (mastercam.dll @180322e40, decomp/mill_mgroup/mc_newgrp.c): an empty group list -> OMcreateGroup(NULL,
+   product_number(), 0, 0, 0) (the machine group, no dialog, no message) and OMcreateGroup(NULL, type, its id, 0, 1) (its toolpath group).
+   product_number (mccore @1808c4d20) = the active product: 0 mill here (core_ui machine "Mill", the context a new part starts in). The
+   group is made as Machine > Mill makes it (mg_create; OMcreateGroup = COpMgrTree::CreateGroup @180395600 -> @1803949e0 in both). Only
+   for a part without a machine group record and without operations (the group list is empty); a part in another context (Router,
+   Wire: their groups are NOT PORTED) keeps the defaults library's groups as before. Called where a new operation is initialised
+   (cui_ops.c open_params). Returns 1 when a group was made. */
+/* ---- the active product (Mastercam's product enable bits; formats/machine_group.md "Startup product").
+   File > New (and the session start, which runs it) is OnNewDocument (mastercam.dll FUN_1802a0040, decomp/mill_mgroup/mc_newgrp.c):
+   CMastercamApp::LoadStartupProduct (@18028fb60, decomp/mill_mgroup/mc_startprod.c) maps the StartupProduct global - config 16017
+   "Startup product" (mccore FUN_1801d7920 l.29, decomp/mill_mgroup/core_cfg16017.c) - 0 -> bits 8 (mill), 1 -> 0x20 (lathe),
+   2 -> 0x10 (wire), 5 -> 0x40 (router), 6 -> 0x100 (mill-turn), 3 -> 0 (Design). Bits 0 or 0x100 become bits 4, type 3 (no machine);
+   FUN_180260fb0(bits) sets the ribbon context (8 -> context 0, 0x20 -> 1, 0x10 -> 2, 0x40 -> 5, 0x100 -> 6, else 3 = Design: the
+   ribbon resource has no context tabs for it, viewer/ui/layout.txt); a type other than 3 gets OMcreateGroup(NULL, type, 0, 0, 1) +
+   its toolpath group at once. With the Design product: COpMgrTree::OnRclick shows no menu when no group was clicked
+   ((GetProdEnableBits() & 6) != 0, decomp/opman_onrclick.c l.737-741) and InitOperation returns at once (decomp/mccore_ops.c
+   l.201-202): no toolpath until Machine > Mill / Lathe makes a group. Values 2 / 5 (a wire / router group: NOT PORTED) give that
+   context without a group; a value LoadStartupProduct does not map (4, 7.., or no 16017 in the config) leaves the caller's bits -
+   NOT DECODED: the Mill context without a group, as before. machine[] holds the product: "Mill", "Lathe", "Wire", "Router",
+   "Design". */
+static int startup_product(void) {
+    char v[32] = ""; mcam_config_value(loaded ? mcam_is_metric(&F) : 1, 16017, v, sizeof v);
+    return v[0] ? atoi(v) : -1;
+}
+const char *mg_startup_machine(void) {
+    switch (startup_product()) {
+    case 0: return "Mill"; case 1: return "Lathe"; case 2: return "Wire"; case 5: return "Router";
+    case 3: case 6: return "Design";                             /* bits 0 / 0x100 -> 4: no machine */
+    default: return "Mill";                                      /* NOT DECODED (see above) */
+    }
+}
+void mg_new_part(void) {
+    int sp = startup_product();
+    snprintf(machine, sizeof machine, "%s", mg_startup_machine());
+    if (sp == 0) mg_create(0, 0);                                /* OMcreateGroup(NULL, 0, 0, 0, 1) + the toolpath group */
+    if (sp == 1) mg_create(1, 0);
+    if (sp == 5) mg_create(5, 0);                                /* router (router-mgroup): OMcreateGroup(NULL, 5, ...) + its toolpath group */
+}
+int prod_design(void) { return !strcmp(machine, "Design"); }
+/* after File > Open (FUN_1802a07c0, decomp/mill_mgroup/mc_newgrp.c l.217-290): the first root machine group (+0x134 == 1,
+   +0x10c == 0) whose machine definition (+0x355) names a known kind (MCMDFileExtension::Version for kinds 1 .mcam-mmd / 2 .mcam-lmd /
+   5 .mcam-rmd / 3 .mcam-wmd) sets machDefFile of that kind, product 8 / 0x20 / 0x40 / 0x10. Here: the part's machine group record
+   (mcam_load: grp_mdef); older versions' "mmd-9" / "lmd-9" counted as the kinds (MCMDFileExtension::Version's version rule is
+   NOT DECODED). No such group: FUN_180260fb0 is called with arguments the decompile lost - NOT DECODED: the product stays. */
+void mg_product_after_open(void) {
+    if (!loaded || !F.grp_rec || !F.grp_mdef[0]) return;
+    const char *d = strrchr(F.grp_mdef, '.'); if (!d) return;
+    char e[32]; snprintf(e, sizeof e, "%s", d + 1); for (char *c = e; *c; c++) *c = (char)tolower((unsigned char)*c);
+    const char *m = strstr(e, "mmd") ? "Mill" : strstr(e, "lmd") ? "Lathe" : strstr(e, "rmd") ? "Router" : strstr(e, "wmd") ? "Wire" : NULL;
+    if (m) snprintf(machine, sizeof machine, "%s", m);
+}
+int mg_first_op(void) {
+    /* product_number() (mccore @1808c4d20, decomp/router_mgroup/core_prodcode.c): bits 0x40 -> 5 (router), else 0 here (mill) */
+    int type = !strcmp(machine, "Mill") ? 0 : !strcmp(machine, "Router") ? 5 : -1;
+    if (!loaded || F.new_mgroup || F.path[0] || F.grp_rec || F.nops > 0 || ncamops > 0 || type < 0) return 0;
+    /* not when the part's group state was already edited here (Stock Setup / the group sheet on the library group): in Mastercam that
+       state lives in a machine group, which a part without one cannot have, so no decoded order covers it; making the group now would
+       drop the edits (open question MMG-3, formats/user_decisions.md) */
+    if (F.stock_dirty || F.stock_plane_dirty || F.grp_dirty) return 0;
+    return mg_create(type, 0);
+}
+/* the machine group's Properties row: opmanres 3825 "Properties" + " - " + CCNCMachine::Comment (COpMgrTree::AppendGroupMachineDescription
+   @180394980, decomp/opman_tree_all.c l.36613): the active group's machine (F.mach_comment, the machine record +0xdc5), a new part's
+   = the defaults library's (tl6410_mach, the group the save starts from). No machine read: the label this program showed before */
+const char *grp_props_label(void) {
+    static char b[300];
+    const McamFile *s = F.mach_ok ? &F : loaded ? tl6410_mach() : NULL;
+    if (s && s->mach_ok && s->mach_comment[0]) snprintf(b, sizeof b, "Properties - %s", s->mach_comment);
+    else snprintf(b, sizeof b, "Properties - Mill Default");
+    return b;
+}
+
 void gp_write_project(FILE *f) {
+    if (F.new_mgroup) fprintf(f, "MGROUP %s\n", F.new_mgroup == 2 ? "LATHE" : F.new_mgroup == 6 ? "ROUTER" : "MILL");   /* ours: the machine group made here (mg_create) */
+    for (int a = 0; a < F.nmga; a++)                           /* ours: the machine groups added after it, in order (mg_add; machine_group.md 6) */
+        fprintf(f, "MGROUP2 %s\n", F.mga[a].type == 1 ? "LATHE" : F.mga[a].type == 5 ? "ROUTER" : "MILL");
     if (F.grp_mppost) fprintf(f, "GRPMPPOST 1\n");           /* ours (GP_MPPOST): only when on, so older projects read the same */
     if (!F.grp_dirty) return;
     fprintf(f, "GRPSET %d %d %.17g %.17g %.17g %.17g %d %d %d %d %d %d %d %d\n", F.grp_prog, F.grp_fs_mode, F.grp_rpm, F.grp_feed, F.grp_retract, F.grp_plunge,
@@ -537,6 +849,7 @@ void gp_write_project(FILE *f) {
     fputc('\n', f);
 }
 int gp_read_project_line(const char *line) {
+    if (!strncmp(line, "MGROUP ", 7) || !strncmp(line, "MGROUP2 ", 8)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c) */
     if (!strncmp(line, "GRPMPPOST ", 10)) { F.grp_mppost = atoi(line + 10) != 0; return 1; }
     if (!strncmp(line, "GRPSET ", 7)) {
         int a[10]; double v[4];

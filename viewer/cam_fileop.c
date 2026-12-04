@@ -9,7 +9,9 @@
 #include "paths.h"
 #include "cam2d.h"
 #include "cam_fileop.h"
+#include "mcam_saveops.h"
 #include "area_mill.h"
+#include "mx_rotary4.h"
 
 /* the op's tool: by its slot (op +0x5ac = the TL_ID +0x2cc slot, formats/part_tools.md 1.1) - tool numbers can repeat
    (BRACKET4 has two T8s) - else the first tool with its number */
@@ -50,6 +52,7 @@ int cam_fileop_type(const Op *o) {
     case 64: return CAM_LFACE;      /* Lathe Drill (CLDrillTp, viewer/lathe_finish.c lathe_drill_gen; formats/lathe_thread_drill.md 2) */
     case 60: return CAM_LFACE;      /* Lathe Rough (CLRoughTp, viewer/lathe_rough.c; formats/lathe_rough_*.md) */
     case 61: return CAM_LFACE;      /* Lathe Finish (CLFinishTp, viewer/lathe_finish.c; formats/lathe_finish.md): regenerated under the lathe op type, gen_lathe_face dispatches on the record's opcode */
+    case 65: return CAM_LFACE;      /* Lathe Point (CLPointTp::bnci_lpoint, cam2d.c gen_lathe_point; formats/lathe_thread_drill.md 3) */
     case 63: return CAM_LFACE;      /* Lathe Thread (CLThreadTp, viewer/lathe_thread.c; formats/lathe_thread_drill.md 1) */
     case 67: return CAM_LFACE;      /* Lathe Cutoff (CLCutoffTp, viewer/lathe_finish.c lathe_cutoff_gen; formats/lathe_groove_cutoff.md 2) */
     case 68: return CAM_LFACE;      /* Lathe Groove (Chain) (CLGrooveTp::bnci_lplunge_rough, viewer/lathe_groove.c; formats/lathe_groove_cutoff.md 1 / 4) */
@@ -239,6 +242,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     p->ht_inc = (B(0x178) ? 1 : 0) | (B(0x188) ? 2 : 0) | (B(0x198) ? 4 : 0);
     double ret = D(0x180) + (B(0x188) ? top : 0), clr = D(0x170) + (B(0x178) ? top : 0);
     if (B(0x189)) p->retract_z = ret;
+    p->ht_cr_on = B(0x179) || B(0x189);
     p->clearance = B(0x179) ? clr : (B(0x189) ? ret : top + p->feed_plane);
     if (D(0x378) > 0) p->feed = D(0x378);
     if (D(0x380) > 0) p->plunge_feed = D(0x380);
@@ -290,6 +294,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
         /* XY multipasses (cam2d.c gen_contour): on 0x8a8, rough count S16 0x8aa / spacing 0x8b0, finish at every
            depth 0x1230 (mcmill contour loop, decomp/mcmill_ctour.c l.1506-1700) */
         p->feed_retract = !B(0x1a9); p->mc_rrate = D(0x388);
+        p->mc_clr_on = B(0x179); p->mc_clr_end = B(0x319);   /* clearance on / only at start and end: clear_move between chains (cam2d.c ht_rel zc) */
         p->mc_mp_kd = B(0x8c8); p->mc_keep_down = B(0x891);
         p->lead_fin_on = B(0x1358); p->lead_fin_v = D(0x1350); p->lead_fout_on = B(0x1368); p->lead_fout_v = D(0x1360);
         p->mp_ff_on = B(0x1464); p->mp_ff_v = D(0x1458); p->mp_fin_rpm = B(0x1465);      /* keep tool down: multipasses / depth cuts (cam2d.c pass, kd_link_ok) */
@@ -321,6 +326,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
            gen_contour where it can act; 3D chains are refused there */
         if (S16(0x1308) == 2 || S16(0x1308) == 3) {           /* 2D chamfer: tip at depth - width - tip offset */
             p->contour_type = 1;
+            p->ht_dtop = p->top_z - p->final_z;            /* the incremental heights stay on the record's top (cam2d.c ht_rel) */
             p->feed_plane += p->top_z - p->final_z; p->top_z = p->final_z;
         }
         /* compensation side per chain from its own direction when the chain records give directions */
@@ -675,7 +681,7 @@ int cam_fileop_type3d(const Op *o) {
     int st = o->opcode == 132 && o->raw_n > 0x16bc ? o->raw[0x16bc] : -1;
     if (o->opcode == 132) { if (st == 1) return CAM_OPTIROUGH; for (int t = 1; t < CAM_NTYPES; t++) if (t != CAM_OPTIROUGH && cam_hst_style(t) >= 0 && cam_hst_style(t) == st) return t; return 0; }
     static const int oc3[][2] = { { 5, CAM_SRPARALLEL }, { 7, CAM_SRPROJECT }, { 10, CAM_SRPOCKET }, { 11, CAM_SFPARALLEL }, { 12, CAM_SFRADIAL },
-                                  { 13, CAM_SFPROJECT }, { 15, CAM_SFCONTOUR }, { 39, CAM_SFPENCIL }, { 44, CAM_SRPLUNGE }, { 109, CAM_BLEND }, { 131, CAM_SRMPOCKET } };
+                                  { 13, CAM_SFPROJECT }, { 14, CAM_SFFLOW }, { 15, CAM_SFCONTOUR }, { 39, CAM_SFPENCIL }, { 44, CAM_SRPLUNGE }, { 109, CAM_BLEND }, { 131, CAM_SRMPOCKET } };
     for (size_t k = 0; k < sizeof oc3 / sizeof oc3[0]; k++) if (o->opcode == oc3[k][0]) return oc3[k][1];
     return 0;
 }
@@ -688,7 +694,7 @@ static int op_from_file_3d(McamFile *f, const Op *o, int op_index, int type, Cam
     cam_params_from_raw(f, o->raw, o->raw_n, type, op);
     op->p.type = type; op->p.file_op_id = o->id;
     snprintf(op->name, sizeof op->name, "%s", o->comment);   /* op +6, none = none (L-5) */
-    { char why[200] = ""; if (!cam_planes_from_record(o->raw, o->raw_n, &op->p, why, sizeof why)) { snprintf(err, errn, "operation %d: %s; it stays as stored", op_index + 1, why); return 0; } }
+    { char why[200] = ""; if (!cam_planes_from_record_f(f, o->raw, o->raw_n, &op->p, why, sizeof why)) { snprintf(err, errn, "operation %d: %s; it stays as stored", op_index + 1, why); return 0; } }
     int32_t *ids = xmalloc(sizeof(int32_t) * (size_t)(f->ntp + 1)); int *rv = xmalloc(sizeof(int) * (size_t)(f->ntp + 1)); int nid = 0, role = 0, lost = 0;
     for (int k = 0; k <= f->ntp; k++) {
         const TpRef *t = k < f->ntp ? &f->tp[k] : NULL;
@@ -718,6 +724,9 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
        tool / STL model (mcmsurf FUN_18013b2f0 / FUN_1802d9780; formats/stock_model.md 3, 5). */
     if (o->opcode == 0x8b) { snprintf(err, errn, "%s: the Stock Model sweep (ifsweep.dll, formats/stock_model.md) is not ported; the operation stays as stored", o->type); return 0; }
     if (o->opcode == 0x6b) { snprintf(err, errn, "%s: the rest material engine (formats/stock_model.md) is not ported; the operation stays as stored", o->type); return 0; }
+    /* Op 46 Rotary 4-Axis (mcmultiax bnci_rotary4ax -> mcmsurf bnci_surface): the cut points' engines are NOT PORTED; mx_r4_regen says which
+       (formats/mx_rotary4.md; the NCI writer after the axial engine is ported and checked: tools/tests/mx_rotary4_test.sh) */
+    if (o->opcode == MX_R4_OPCODE && r) { char e2[600]; mx_r4_regen(r, rn, e2, sizeof e2); snprintf(err, errn, "%s; the operation stays as stored", e2); return 0; }
     if (!type && cam_fileop_type3d(o)) return op_from_file_3d(f, o, op_index, cam_fileop_type3d(o), op, err, errn);   /* B2: the 3D ports */
     if (!type) { snprintf(err, errn, "%s operations can't be regenerated here yet", o->type[0] ? o->type : "this kind of"); return 0; }
     if (rn < 0x1600) { snprintf(err, errn, "operation record too short (0x%x bytes)", rn); return 0; }
@@ -821,7 +830,7 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
     /* the op's planes (op_view x3, cam2d.c cam_planes_from_record: system planes only, by id + matrix + origin) */
     {
         char why[200];
-        if (!cam_planes_from_record(r, rn, p, why, sizeof why)) {
+        if (!cam_planes_from_record_f(f, r, rn, p, why, sizeof why)) {
             for (int c = 0; c < op->nchains; c++) cam_chain_free(&op->chains[c]);
             free(op->chains); op->chains = NULL; op->nchains = 0; free(op->holes); op->holes = NULL; op->nholes = 0;
             snprintf(err, errn, "operation %d: %s; it stays as stored", op_index + 1, why);
@@ -856,22 +865,31 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
    (the file Mastercam fills a new operation's parameters from), mapped like a stored op. The tool stays the caller's
    (p->tool_*); rpm / feeds come from the caller's tool when it has them, else from the default operation. Returns 1 if
    a default operation was found. */
-static McamFile cdf[2]; static int cdf_tried[2], cdf_ok[2];
+static McamFile cdf[4]; static int cdf_tried[4], cdf_ok[4]; static char cdf_path[4][1100];   /* [router * 2 + inch]; a router slot's file */
 /* ours: the Qt op dialog generates in a worker thread (viewer-qt opdlg.cpp runJob) while the main thread repaints the dialog; both
    reach this file - loaded once under the lock (a second caller used to see "tried" before the load finished: no default op) */
 static pthread_mutex_t cdf_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t *msp_rec[2]; static uint32_t msp_n[2];   /* Multisurface Pocket's default record, un-shifted (cam_default_op_record) */
+static uint8_t *msp_rec[4]; static uint32_t msp_n[4];   /* Multisurface Pocket's default record, un-shifted (cam_default_op_record) */
 void cam_defaults_reset(void) {   /* Q19 (ours): the defaults file was saved - read again */
     pthread_mutex_lock(&cdf_lock);
-    for (int k = 0; k < 2; k++) { if (cdf_ok[k]) mcam_free(&cdf[k]); cdf_tried[k] = cdf_ok[k] = 0; free(msp_rec[k]); msp_rec[k] = NULL; msp_n[k] = 0; }
+    for (int k = 0; k < 4; k++) { cdf_path[k][0] = 0; if (cdf_ok[k]) mcam_free(&cdf[k]); cdf_tried[k] = cdf_ok[k] = 0; free(msp_rec[k]); msp_rec[k] = NULL; msp_n[k] = 0; }
     pthread_mutex_unlock(&cdf_lock);
 }
 static McamFile *defaults_file(int metric) {
     McamFile *df = cdf; int *tried = cdf_tried, *ok = cdf_ok;
-    int k = metric == 0 ? 1 : 0;
+    /* a router group's operations: the file its control names (default_ops_get reads the active group's OpDfltsFile; mcam_saveops.c
+       mcam_defaults_library, formats/router_machine_group.md 1.4), reloaded when that file changes */
+    int router = mcam_defaults_group_type() == 5;
+    int k = (metric == 0 ? 1 : 0) + 2 * router;
+    char rp[1100] = "";
+    if (router) { const McwFile *rl = mcam_defaults_library(metric != 0); if (rl) snprintf(rp, sizeof rp, "%s", rl->path); }   /* outside cdf_lock (its own lock) */
     pthread_mutex_lock(&cdf_lock);
-    if (!tried[k]) { char path[1100], rd[1100]; site_file(path, sizeof path, "shared", k ? "mill/Ops/Mill_Inch.mcam-defaults" : "mill/Ops/Mill_MM.mcam-defaults");
-        ok[k] = mcam_load(&df[k], defaults_read(path, rd, sizeof rd)); tried[k] = 1; }   /* Q19: the program's saved copy when there is one (paths.h) */
+    if (router && tried[k] && strcmp(cdf_path[k], rp)) { if (ok[k]) mcam_free(&df[k]); tried[k] = ok[k] = 0; free(msp_rec[k]); msp_rec[k] = NULL; msp_n[k] = 0; }
+    if (!tried[k]) { char path[1100], rd[1100];
+        if (router) { snprintf(cdf_path[k], sizeof cdf_path[k], "%s", rp); ok[k] = rp[0] && mcam_load(&df[k], rp); }   /* its saved copy when there is one (the opened path) */
+        else { site_file(path, sizeof path, "shared", (k & 1) ? "mill/Ops/Mill_Inch.mcam-defaults" : "mill/Ops/Mill_MM.mcam-defaults");
+        ok[k] = mcam_load(&df[k], defaults_read(path, rd, sizeof rd)); }
+        tried[k] = 1; }   /* Q19: the program's saved copy when there is one (paths.h) */
     McamFile *r = ok[k] ? &df[k] : NULL;
     pthread_mutex_unlock(&cdf_lock);
     return r;
@@ -886,7 +904,7 @@ static const Op *default_op(McamFile *f, int type) {
        defaults; stored ops of these codes keep cam_fileop_type 0 = not regenerated) */
     if (cam_hst_style(type) >= 0) { int st = cam_hst_style(type); for (int i = 0; f && i < f->nops; i++) { const Op *o = &f->ops[i];   /* the first op 132 with style 0x16bc = cam_hst_style */
         if (o->opcode == 132 && o->raw && o->raw_n > 0x1760 && o->raw[0x16bc] == st) return o; } return NULL; }
-    if (type == CAM_SRPOCKET || type == CAM_SRPARALLEL || type == CAM_SFPARALLEL || type == CAM_SFCONTOUR || type == CAM_SRPROJECT || type == CAM_BLEND || type == CAM_SRMPOCKET || type == CAM_SRPLUNGE || type == CAM_SFRADIAL || type == CAM_SFPROJECT || type == CAM_SFPENCIL) { int oc = type == CAM_SFPENCIL ? 39 : type == CAM_SFPROJECT ? 13 : type == CAM_SRPOCKET ? 10 : type == CAM_SRPLUNGE ? 44 : type == CAM_SFRADIAL ? 12 : type == CAM_SFPARALLEL ? 11 : type == CAM_SFCONTOUR ? 15 : type == CAM_SRPROJECT ? 7 : type == CAM_BLEND ? 109 : type == CAM_SRMPOCKET ? 131 : 5;
+    if (type == CAM_SRPOCKET || type == CAM_SRPARALLEL || type == CAM_SFPARALLEL || type == CAM_SFCONTOUR || type == CAM_SRPROJECT || type == CAM_BLEND || type == CAM_SRMPOCKET || type == CAM_SRPLUNGE || type == CAM_SFRADIAL || type == CAM_SFPROJECT || type == CAM_SFPENCIL || type == CAM_SFFLOW) { int oc = type == CAM_SFFLOW ? 14 : type == CAM_SFPENCIL ? 39 : type == CAM_SFPROJECT ? 13 : type == CAM_SRPOCKET ? 10 : type == CAM_SRPLUNGE ? 44 : type == CAM_SFRADIAL ? 12 : type == CAM_SFPARALLEL ? 11 : type == CAM_SFCONTOUR ? 15 : type == CAM_SRPROJECT ? 7 : type == CAM_BLEND ? 109 : type == CAM_SRMPOCKET ? 131 : 5;
         for (int i = 0; f && i < f->nops; i++) { const Op *o = &f->ops[i]; if (o->opcode == oc && o->raw && o->raw_n >= 0x1700) return o; } return NULL; }
     for (int i = 0; f && i < f->nops; i++) {
         const Op *o = &f->ops[i];
@@ -904,7 +922,7 @@ const uint8_t *cam_default_op_record(int type, int metric, uint32_t *n) {
            moved up by 8 - the file's own values at the offsets the code reads (ours). Then the 1312 page's init forcing (FUN_1800f1170
            l.155015-155021, surf_classic2.md 1.2): finish passes 0x147a = 1, quick zigzag 0x1420 = 0, thin wall 0x1656 = 0, spring passes
            0x1640 = 0, minimise burial 0x1479 = 1, rough 0x1458 = 1, finish spacing 0x1480 = 0 */
-        int k = metric == 0 ? 1 : 0;
+        int k = (metric == 0 ? 1 : 0) + 2 * (mcam_defaults_group_type() == 5);   /* the library default_op read (router: config 2403) */
         pthread_mutex_lock(&cdf_lock);
         if (!msp_rec[k] && o->raw_n >= 0x1670) {
             uint8_t *r = malloc(o->raw_n); memcpy(r, o->raw, o->raw_n);
@@ -993,6 +1011,7 @@ static void rpatch_set(CamParams *p, int off, const void *v, int n, int height) 
     p->rpatch[k].off = (uint16_t)off; p->rpatch[k].n = (uint8_t)n; p->rpatch[k].height = (uint8_t)height;
     memcpy(p->rpatch[k].v, v, n);
 }
+void cam_rpatch_set(CamParams *p, int off, const void *v, int n) { rpatch_set(p, off, v, n, 0); }
 static int rpatch_byte(const CamParams *p, int off, int dflt) {
     for (int k = 0; k < p->nrpatch; k++) if (p->rpatch[k].off == off) return p->rpatch[k].v[0];
     return dflt;

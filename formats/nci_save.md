@@ -191,6 +191,24 @@ Dynamic engine's motion (mcce port), not the links. No section regenerates move 
   corner): Mastercam starts at the ring's own first entity (measured 19.684441, 19.104364 = the port's ring[0] start), ours at the
   chain start pushed out along its normal (0.01 away). Starting every closed ring at ring[0] fixes these 3 but breaks 19 others (130 /
   149), starting at the corner arc's start breaks 22 (127 / 149): the rule Mastercam uses is neither; not changed.
+  2026-12-02 (branch ctour-ramp-fix): buckle-v11 / v12 op 18 (and op 12) now start where Mastercam does - the cause was the offset's
+  input, not the start rule: Mastercam offsets its ctour (formats/mcce_ctour_offset.md 4.1), whose arcs on a chain with gaps differ from
+  the chain's; buckle-v10 op 12 still differs (115 of 99 / 115 records).
+  2026-12-03: buckle-v10 op 12 matches (99 / 99). Its start is a corner (a 0.003 line closes the chain between two arcs); concave_start
+  intersects the offsets of the chain's arcs, r 7.0935 / 0.15, which are within 1e-4 of tangent and miss each other (Mastercam's ctour
+  radii, 8.593433, cross twice 2e-4 apart); the NCI start 19.684441, 19.104364 is the port's ring vertex between them. When the start is
+  such a corner, chain_offset now takes the start of the ring entity the chain's first entity offsets to (McceEnt.src_ent 0, within
+  0.05 d + 1e-3 of the pushed-out start). And the ring's closing joint is open (6.7e-5): Mastercam's pass ends at the ring's last entity
+  (G2 to 19.684464, 19.104427), the stay-down link (FUN_180045770 l.6162) writes a G1 at the cut feed to the start before the plunge, and
+  the last depth retracts from the ring's end. ctoff_port records such joints (ct_gap_at); the pass leaves the closing chord out
+  (ct_gap_drop; not with a lead out / exit point - unmeasured) and the link crosses it, a record only where ct_lin_mill writes one (x or
+  y beyond tol 5e-5: buckle-v11 / v12 op 14's 1e-7 joint is not).
+- Pass oracle 2026-12-03 (tools/tests/nci_save_oracle.py, the 149 user contour ops, ctour-ramp-fix 2346021e): **149 / 149 same moves**
+  (140 at master 4d10a615).
+- 2026-12-02 (branch ctour-ramp-fix): the tag's sweep test allows the radial test's closeness (1e-7 x max(1, r)) along the arc too (the
+  ring's next entity starts a few 1e-9 past an arc's computed end: buckle-v10 op 13's last chord went out as a G1); runs may change
+  height at a constant dz / angle (a ramp tab on an arc is one helical record, contour_100_plan.md "measured along the ctour's
+  entities"); the first chord of an arc from a joint MCCE leaves open is that arc's (mcce_ctour_offset.md 4.1).
 
 ### 7.3 2D High Speed (Dynamic): the engine input as true lines / arcs (branch hs-dynamic, 2026-11-19)
 - Finding: the port of MCCECalcDynPock equals Mastercam's own mcce.dll on the same input (tools/tests/mcce_dll_oracle.sh: buckle-v6 op 33

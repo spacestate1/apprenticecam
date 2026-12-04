@@ -161,9 +161,10 @@ void lface_tab_text(int pg, char *t, size_t n) {
     if (lface_opcode == 0x40 && lf_rec) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : pg == 1 ? LD_TAB[ld_cyc()] : LD_CTAB[ld_cyc()]); return; }
     if (lface_opcode == 0x43) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : "Cutoff parameters"); return; }   /* CLTpSheet case 0x43: mclatheres 0x836 = 2102 */
     if (lface_opcode == 0x3f) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : pg == 1 ? "Thread shape parameters" : "Thread cut parameters"); return; }   /* CLTpSheet case 0x3f: 2105 / 2107 */
+    if (lface_opcode == 0x44) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : pg == 1 ? "Groove shape parameters" : pg == 2 ? "Groove rough parameters" : "Groove finish parameters"); return; }   /* CLTpSheet case 0x3e / 0x44: 2109 / 2113 / 2116 */
     snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : lface_opcode == 0x3d ? "Finish Parameters" : "Face Parameters");
 }
-int lface_npages(void) { return lface_opcode == 0x40 || lface_opcode == 0x3f ? 3 : 2; }
+int lface_npages(void) { return lface_opcode == 0x44 ? 4 : lface_opcode == 0x40 || lface_opcode == 0x3f ? 3 : 2; }
 
 static int ld_enabled(const LfCtl *c) {
     if (c->page == 2) return c->role == LFR_DCU_CHECK ? 1 : *OPB(0x1268) != 0;   /* OnCustomDrillCb / SetDialogText: with the check (the post's enable: 1) */

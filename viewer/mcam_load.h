@@ -4,6 +4,7 @@
 #define MCAM_LOAD_H
 #include <stddef.h>
 #include <stdint.h>
+#include "ctrl_read.h"
 
 typedef struct { double x, y, z; } V3;
 
@@ -37,10 +38,15 @@ typedef struct {
     int slot;               /* TlMgr slot of its tool: OP_ID +0x5ac (formats/part_tools.md 1.1); -1 = not read */
     uint8_t *nci; size_t nci_n;   /* its NCI section (-2 .. -3 records, file format) rewritten here (Reverse toolpath); NULL = as stored */
     int nrev;               /* times Reverse toolpath ran on it here (the project file replays them) */
+    int nci_inplace;        /* a stored Router Block Drill (opcode 0x132) regenerated here (cui_dirty.c): its record and tp records stay as stored, the save
+                               writes its NCI section anew (nci_write.c blockdrill_section; mcam_saveops.c, Mastercam's bnci_section) */
+    int nci_regen;          /* nci is a regeneration (a Probe op, core_ui cui_dirty.c probe_regen_index; formats/probe.md 15), not an NCI edit:
+                               the save leaves the record's NCI-edited / dirty bytes (+0x148 / +0xfc) as they are */
     int cmt_edited;         /* its comment (raw 0x6e) was changed here by the Toolpaths manager's label edit (core_ui cui_misc.c op_set_comment,
                                OnEndlabeledit @180361440): the save writes it into the record, the project file replays it (OPCOMMENT) */
     int postv, postv_groups; /* batch 11: its post values (coolant / canned text / misc values, cam_postvals.c) were edited here: raw holds
                                them and nci their NCI records (pv_nci_rewrite); groups = PVG_* (the project file replays them) */
+    long n5ax;              /* its stored g 11 (5-axis move) records read (formats/mx_display.md); their tips are in its toolpath polylines */
 } Op;
 
 typedef struct {            /* a TP_ID record: an operation's reference to geometry (kinds: 4 surface / solid / mesh / CAD file, 6 chain
@@ -65,6 +71,8 @@ typedef struct {            /* a TP_ID record: an operation's reference to geome
     int tab_full, tab_ramp, tab_ed;
     int subst1;             /* ours (session): tp_substitute_ent re-pointed this reference to F.surfs[subst1 - 1] (Untrim / Remove Boundary,
                                core_ui cui_srfedit.c); in force while the surface it names (ent) is deleted and that one lives; 0 = none */
+    double pt_code;         /* kind 1: +0xd8 (double) - Lathe Point's motion code (short)(int) of it: -1 first position, 0 rapid, 1 feed
+                               (CLPointTp::bnci_lpoint 0x180108290, formats/lathe_thread_drill.md 3.2) */
     int pmode;              /* kinds 1 / 27: point mode byte +0xb0 (ent_tp +0xb0: 0x43 'C' = the arc's centre - bnci_threadmill
                                0x180234c80 / FUN_180192050 take the arc's diameter only then; 0x50 'P' a point) */
 } TpRef;
@@ -309,6 +317,8 @@ typedef struct {
                                the UI sets it to the system units after a units change (cui_units_set) - read it through mcam_is_metric */
     int nci_metric;         /* the stored NCI's units (1016 +0x44 met_tool, written with IsMetric() when Mastercam made it): 1 / 0, 2 mixed, -1 none */
     long nlines, narcs, npoints, nmoves, nnciarcs, ndrill, arc_fixups;
+    long n5ax, n5ax_left;   /* stored g 11 records read / left out of the display (an op on a rotary axis: NOT DECODED, formats/mx_display.md 2) */
+    long nci_left;          /* stored 3-axis / drill records left out of the display: their tool plane is NOT DECODED (formats/mx_display.md 7) */
     V3 lo, hi;              /* extents (all points) */
     double stock[3];        /* the active (last) machine group's stock size: op_group +0x1230 / +0x1238 / +0x1240 (0 = none) */
     double stock_org[3];    /* Stock Setup origin point: op_group +0x1248 / +0x1250 / +0x1258 */
@@ -365,13 +375,16 @@ typedef struct {
        one whose ent id (+0x34) is the active group's +0x1170 (CGroupPg0::UpdateGroupAndDialogMachines; measured), its control
        the CNC_CONTROL_ID record (ASSOC sub 23) whose ent id is the machine record's +0xe94 (CCNCMachine::Ctrl_ent_idn =
        machine +0xf04, mdef_grpprops_accessors.c), the control's pages the sub 24 records with ent id = control id + 1 + page
-       and page number +0x68 = page (measured; the stored page -> control link field is NOT DECODED). matlib / toollib /
+       and page number +0x68 = page (measured; the chain control +0x70 -> page +0x74 -> ... agrees in all 1525 part controls of the
+       corpus: formats/control_def.md 2). matlib / toollib /
        mach_type and ctl_* above come from that chain (mcam_load.c resolve_machine); with no group record or no match: the
        first machine record / the first control page 9 in the file (ours, the loader's earlier rule). */
     int mach_id;            /* the machine record's ent id (0 none) */
     char mach_comment[0xd0], mach_ctrl[0x105], mach_post[0x105];   /* CCNCMachine::Comment / CtrlDefFile / PostProcFile: record +0xdc5 / +0x8ac / +0x9b1 */
     float mach_minarc[2];   /* Dynamics +0x30 / +0x34 (inch / metric) = record +0xf8 / +0xfc: MinArcFeedRate (FUN_1801ec2d0) */
     int ctl_id, ctl_ok;     /* the control's ent id; 1 = its pages 2 / 8 / 9 were read */
+    CtrlParams ctl_prm;     /* the same control's decoded values (ctrl_read.h ctrl_params: tool registers, comp, linear, NC output;
+                               formats/control_def.md); ctl_prm.ok / ncout_ok 0 = page 9 / 8 missing */
     /* batch 11: the machine's coolant definition (CCNCMachine::Coolant() = object +0x298 = record +0x228, record = object - 0x70 by
        CCNCMachine::Type +0xd8 = record +0x68; mcmachinedef.dll CoolantBaseTxt / CoolantOnTxt / CoolantOffTxt / CoolantButtonTxt /
        UseCoolantFromPost, ~/mastercam-re/work/b11/mdef_cool.c): 10 base texts of 0x50 (+0), on texts of 0x28 (+0x320), off texts of
@@ -380,9 +393,9 @@ typedef struct {
     int mach_cool_ok, mach_cool_frompost;
     char mach_cool_base[10][0x51], mach_cool_on[10][0x29], mach_cool_off[10][0x29], mach_cool_btn[0x29];
     int ctl_pgfb;           /* bit p: page p found only by the file-order fallback (resolve_machine; reported by gpdump) */
-    char ctl_ncpath[0x105], ctl_oplib[2][0x105], ctl_opdef[2][0x105];   /* page 2 (file_ctrl): NC path ent +0x94, OpLibFile +0x4a4 / +0x5a8, OpDfltsFile +0x6ac / +0x7b0 */
-    char ctl_ncsuffix[0x105]; /* page 2 file_ctrl +0xc36 = ent +0xcc4: CCNCMachine::NCSuffix (mcmachinedef @180077080, file_ctrl = ent +0x8e as
-                                 NCPrefix +6 = ent +0x94 / OpDfltsFile +0x61e = ent +0x6ac show); "" = not read (nci_write.c, Q24 naming) */
+    char ctl_ncpath[0x105], ctl_oplib[2][0x105], ctl_opdef[2][0x105];   /* page 2 (file_ctrl = ent +0x80 in 2017 / 2018 files, +0x8e in X9: mcam_load.c):
+                                 NC path file_ctrl +6, OpLibFile +0x416 / +0x51a, OpDfltsFile +0x61e / +0x722 */
+    char ctl_ncsuffix[0x105]; /* page 2 file_ctrl +0xc36: CCNCMachine::NCSuffix (mcmachinedef @180077080); "" = not read (nci_write.c, Q24 naming) */
     double ctl_seq[3];      /* page 8 nc_output_ctrl (ent +0x80): +0 StartSeqNum, +8 SeqNumInc, +0x10 the maximum */
     int ctl_ncout[4];       /* nc_output_ctrl +0x129 op comments, +0x12a group comments, +0x12b group name, +0x12d machine name */
     int ctl_arcfeed;        /* page 9 ent +0xa35: the mill NC path feed ctrl +0xd (AdjustArcFeedrates(1)) */
@@ -438,6 +451,8 @@ typedef struct {
     struct McGrpLathe { int32_t id, parent; int gtype; int32_t comp[6]; uint8_t g1698[8], g16a0[8]; int32_t g11c0;
                         int32_t g119c;   /* op_group +0x119c: the tool page's feed / speed source (ToolPrmBase::GetToolFeedInfo 0x1801b37b0: 0 the tool, 1 material, 2 defaults, 3 user defined) */
                         double g11a0, g11b0;   /* op_group +0x11a0 feed / +0x11b0 spindle speed ("User defined", formats/grpprops_tabs.md) */
+                        int tpg;         /* op_group +0x134 == 1: a group of the Toolpaths manager (InitGroup param_5, list_grp_add_empty(.., 1, 1, ..)
+                                            in CreateGroup; the parts' other groups hold 0 - formats/machine_group.md 6) */
                       } *lgrp; int nlgrp;
     int32_t *lgrp_mach;     /* lgrp[k]'s op_group +0x1170: its machine record's ent id (lathe_axis.c: OMgetOpMachine) */
     /* the part's lathe tools (LTL_ID: ASSOC subtype 8, LATHETOOL body = ent +0x68, 0xa48 bytes; LATHETOOLCLASS::SetInfo 0x180158390
@@ -446,6 +461,24 @@ typedef struct {
     /* machine-definition records (lathe_axis.c, formats/lathe.md 8) and the part's materials (sub 4, body 0x3a0; lathe.md 11): ASSOC subtypes 12 component, 13 component group, 15 id list,
        21 component-group params, 22 machine, 26 axis combination; body = ent +0x68, in file order */
     struct McMdRec { int sub; int32_t idn; uint8_t *body; uint32_t n; } *mdrec; int nmdrec;
+    int new_mgroup;         /* ours: a new part whose machine group is the one made here, 1 + its type (1 mill, 2 lathe; formats/machine_group.md:
+                               Machine > Mill / Lathe, New Machine group > Mill / Lathe, the first toolpath's group): the save starts from that
+                               group's base (mcam_saveops.c new_base) */
+    /* ours: the machine groups made here on a part that already had one (formats/machine_group.md 6: Machine > Mill / Lathe / Router, Groups >
+       New Machine group > ... add a new root machine group and its toolpath group). Each holds the two op_group records (machine group, toolpath
+       group, 0x1ae0 bytes each) and the machine / control records CCNCMachine::SaveToDb gives its machine (mcam_saveops.c mcam_mgroup_add), with
+       their final ids; the save (mcam_saveops.c mga_apply) appends them to the base it starts from. mgov: a group's record as it was when another
+       group became the active one (its Stock Setup / Files edits, which F's fields - the active group's - no longer hold) */
+    struct McMgAdd { int type; int32_t mid, tid, mach, ctl; char mname[0x105], tname[0x105]; uint8_t grec[2 * 0x1ae0];
+                     uint8_t *recs; size_t recsn; } *mga; int nmga;
+    struct McMgOv { int32_t id; uint8_t rec[0x1ae0]; } *mgov; int nmgov;
+    /* every stored op's groups as read (OP_ID record +0x2f4 toolpath group, +0x5bc machine group; 2017 layout), in file order: the
+       Toolpaths manager's rows of a part with two or more machine groups (core_ui cui_grpprops.c cui_mg_rows) */
+    struct McOpGrp { int32_t id, tp, mg; } *opgrp; int nopgrp;
+    /* the Probe ops' Renishaw programs: the PROBE_DATA_ID record (ASSOC subtype 34; mcprobe CProbeInterface::Serialize 0x180017fe0),
+       body = ent +0x68 as stored; parsed by probe_data.c prb_archive_parse (formats/probe.md 3.1, 14). NULL = none (first one kept) */
+    uint8_t *probe_body; uint32_t probe_n; int32_t probe_idn;
+    int probe_edited;       /* probe_body was rewritten here (core_ui cui_probe.c: an edited Probe op); the save writes it (formats/probe.md 15) */
     char path[1024];
 } McamFile;
 
@@ -479,7 +512,13 @@ typedef struct McamPlaneInfo { int cls, id, is_plane, b360; char name[0x80], s35
     int wofs, disp, coord, ptype; int b118; } McamPlaneInfo;   /* b118: PlaneBase +0x118 bool (formats/planes_archive.md; LatheACTplanes::ACSupportsToolplane skips a plane with it set) */
 /* Plane +0x330 work offset, +0x334 Display, +0x348 Coordinate, +0x368 PlaneType (Plane::Serialize 0x1803ddb80, PlanesMgrBar::SetPlanesListIcons 0x180412640) */
 int mcam_planes_list(const uint8_t *archive, size_t n, McamPlaneInfo *out, int max);
+int mcam_spline_planar(const CurveRec *c, double z);   /* the record's points at z (mcam_load.c spline_planar) */
+uint8_t *mcam_spline_rec_xf(const CurveRec *c, const double M[9], const double org[3]);   /* the record in the frame M (w - org); NULL = 2D / no memory */
 void mcam_free(McamFile *f);
+/* ours: SRC's machine group state (the group / stock / machine / control fields, the lathe groups, tools, boundaries and machine records)
+   moved into DST, DST's old ones freed; the rest of DST (geometry, ops, planes, levels, views) kept */
+void mcam_take_mgroup(McamFile *dst, McamFile *src);
+void mcam_take_mgroup_add(McamFile *dst, McamFile *src, const struct McMgAdd *a);   /* a second machine group made here becomes the active one */
 double mcam_tool_dia(const McamFile *f, int num);
 const char *mcam_error(void);                          /* why the last mcam_load failed */
 enum { MCAM_ERR_NONE, MCAM_ERR_OTHER, MCAM_ERR_NEWER };
@@ -574,11 +613,38 @@ int mcam_new_arc_view(McamFile *f, int view, const double M[9], V3 cv, double r,
 int mcam_new_arc_view_w(McamFile *f, int view, const double M[9], V3 cw, double r, double a0, double sw, int level, int color);   /* cw = world centre */
 V3 mcam_arc_pt(const Ent *e, double ang);                   /* the world point of an arc at angle ang (its own frame) */
 int mcam_std_view(int n, double m[9]);                       /* reserved view n (1 Top .. 8 Axonometric) rows; 0 if none */
+/* the stored NCI's tool plane as Mastercam's toolpath display reads it (formats/mx_display.md 2 / 7): mccore plot_bnci case 1013
+   (mill: bp_nci_view = +0x32 when < 9, else the scratch view whose matrix the following 1014's +0x18 holds; lathe (+0x50 in
+   100..199, bp_lathe_op): +0x32 itself; origin +0x38) and plot_to_3d_pt_wcs's view_to_world. LATHE = a lathe op's 1013;
+   BAD = a lathe view above 18 (the part's own view by number: NOT DECODED). */
+typedef struct { int view; double m[9]; V3 org; int lathe, bad; } McamNciView;
+uint32_t mcam_op_rec(int major, const uint8_t *src, uint32_t n, uint8_t *dst);   /* an OP_ID record in the 2017 layout (Op.raw; 2018: -8 bytes) */
+/* the writer's inverses (formats/mcam_2018.md): a 2017-layout OP_ID record (N >= 0xf0 bytes) as Mastercam 2018 stores it - u32 +0xe8 /
+   +0xec zero-extended to u64 +0xe8 / +0xf0, every field from 2017 +0xf0 on 8 bytes later; DST holds N + 8 bytes, returns N + 8.
+   A TP_ID record (ASSOC 2): 2017 0x388 bytes <-> 2018 0x398, 16 bytes at 2018 +0x98..+0xa7 (written 0), every field from 2017
+   +0x98 on 0x10 later. mcam_tp_rec: to the 2017 layout (a 0x388-byte record of any version copied); returns the size written. */
+uint32_t mcam_op_rec_2018(const uint8_t *src, uint32_t n, uint8_t *dst);
+uint32_t mcam_tp_rec(const uint8_t *src, uint32_t n, uint8_t *dst);
+uint32_t mcam_tp_rec_2018(const uint8_t *src, uint32_t n, uint8_t *dst);
+void mcam_nci_view_reset(McamNciView *v);                    /* Top, origin 0 (an op section's start) */
+void mcam_nci_view_rec(McamNciView *v, int g, const uint8_t *rec);   /* a 1013 / 1014 record (rec = the record payload, >= 0x60 bytes) */
+V3 mcam_nci_view_to_world(const McamNciView *v, V3 p);       /* (p + origin) through view_to_world (rows of m = the view's axes) */
+int mcam_nci_view_ident(const McamNciView *v);               /* 1 = view_to_world is the identity (view < 2) and the origin is 0 */
+/* the binary NCI record layout by file version (formats/mx_display.md 6): a Mastercam 2018 part (file major 0x14) stores every
+   record with the 2017 header's u32 +0x10 (file position) / u32 +0x14 (bnci_bytes) widened to u64 +0x10 / u64 +0x18, so every
+   field from 2017 +0x18 on lies 8 bytes later (g 11 also has three doubles more at its end, 2018 +0x78: kept at 2017 +0x70, a normalized g 11 is 0x88 bytes; their meaning NOT DECODED, formats/mcam_2018.md 5). Measured, no 2018 DLLs
+   at hand. mcam_nci_rec copies the record SRC (SZ bytes, after its u16 size) into BUF (BUFN bytes, zero-filled first, as
+   bnci_read_from_disk's 0x370-byte nci_bin) in the 2017 layout; returns its 2017 size. mcam_nci_norm rewrites, in place, the
+   [u16 size][record] run of D from OFF on into the 2017 layout (shorter or equal) and returns the new length of D. Other
+   versions: copied / left as they are. */
+size_t mcam_nci_rec(int major, const uint8_t *src, size_t sz, uint8_t *buf, size_t bufn);
+size_t mcam_nci_norm(int major, uint8_t *d, size_t len, size_t off);
+uint8_t *mcam_nci_widen(const uint8_t *sec, size_t n, size_t *outn, const char **why);   /* 2017 -> 2018 layout (malloc; NULL: a g 11 record without its 2018 tail) */
 void mcam_delete_ent(McamFile *f, int i);                   /* type 0, its polylines emptied */
 void mcam_update_extents(McamFile *f);               /* removes F.ops[index] and its polylines */
 int mcam_add_op(McamFile *f, const char *type, const char *comment, int tool, const Move *m, int n);
 /* replace F.ops[index]'s NCI section (takes SEC, malloc'd) and rebuild its toolpath polylines from it */
-int mcam_op_nci_section(const McamFile *f, int index, uint8_t **sec, size_t *n);   /* the stored op's binary NCI section (malloc); 1 = ok */
+int mcam_op_nci_section(const McamFile *f, int index, uint8_t **sec, size_t *n);   /* the stored op's binary NCI section (malloc, 2017 record layout: mcam_nci_norm); 1 = ok */
 void mcam_op_set_nci(McamFile *f, int index, uint8_t *sec, size_t n);
 /* the X9 (file major 0x12) -> 2017 op record update Mastercam applies as it reads an X9 part (mcprvverfile.dll FUN_18005e7f0) on
    E (an ASSOC 1 record, 0x2938 bytes: ent + op); METRIC = the part's units. 0 = not decoded for this opcode (nothing changed) */

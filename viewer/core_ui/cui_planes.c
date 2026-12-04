@@ -135,7 +135,7 @@ const double *plane_active_origin(int type) {
       FUN_1801d0d70 / FUN_1801d0420 record the plane; a file without the archive (+0x3c21 clear) is the view_ent route: NOT DECODED here, as today).
    Not restored here: the Previous planes (SystemPlanes +0x130 / +0x470, GetPreviousMatrix / GetPreviousOrigin: nothing here reads them); viewports (+0xd0 count, 1 in every corpus part). */
 void planes_restore_part(void) {
-    if (!F.planes_ok) return;                             /* MastercamPlanes schema other than 4 (2018 and later) or an archive that did not parse to its end: as before, Top (NOT DECODED) */
+    if (!F.planes_ok) return;                             /* MastercamPlanes schema other than 4 / 5 (2019 and later: SystemPlanes 6) or an archive that did not parse to its end: as before, Top (NOT DECODED) */
     for (int i = 0; i < F.nplanes_list; i++) {
         const McamPlaneInfo *q = &F.planes_list[i];
         if (q->cls != 2 || !q->is_plane || q->id <= 7 || nuplanes >= UPLANE_MAX) continue;   /* ids 1..7: the system planes (ReservedPlanes, cui_sys_plane; names and matrices equal in all 959 corpus parts) */
@@ -218,6 +218,18 @@ void planes_mgr_row(int i, char *cells[8], char *buf, int bufn) {
     CELL(7, "%s", coord >= 0 && coord < 3 ? CD[coord] : "");
 #undef CELL
 }
+/* MastercamPlanes::SearchPlanePtr(Matrix33) @1803fd2a0 (decomp/mastercam_viewanim.c l.227; machine_def_ui.md 4.3): from
+   SearchFirstNamedPlanePtr @1803fc9f0 (the first class-2 plane in PlaneID order = the planes manager's rows) the first plane whose
+   find_if predicate FUN_1803f9ae0 holds (mastercam.dll, Ghidra 2026-12-03: a named plane, its +0x120 clear - the hidden flag, not
+   stored: 0 here - and Matrix33::operator== @180427ee0 = IsEqual(m, 0) @1804296d0: tol = GetTol = the rows' P3D tol, 2e-7 from
+   P3D::P3D(p_3d) @18042f700; every element |a - b| < tol, and the two +200 "invalid" flags equal: the plane's matrix valid, M taken
+   as valid when it is within the tol of one - IsValid's IsLeftHand / CheckDotProduct not followed). 0 = none */
+int plane_search_matrix(const double m[9]) {
+    int a[UPLANE_MAX + 7], n = pmgr_row_ids(a, UPLANE_MAX + 7);
+    for (int i = 0; i < n; i++) { const double *p = cam_plane_matrix(a[i]); int k = 0; while (k < 9 && fabs(p[k] - m[k]) < 2e-7) k++; if (k == 9) return a[i]; }
+    return 0;
+}
+int plane_exists(int id) { return (id >= 1 && id <= 7) || uplane(id) != NULL; }   /* MastercamPlanes::GetPlanePtrByID found */
 const char *plane_name(int id) {   /* GetPlaneName; mccoreres 4974 when not found */
     if (id <= 0) id = 1;
     if (id <= 7) return cui_sys_plane(id - 1);

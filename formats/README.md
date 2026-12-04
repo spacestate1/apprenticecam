@@ -20,6 +20,7 @@ dated record (read the newest entries first).
 | `toollib_net.md` | tool-library data layer from the .NET code: types, schema mapping, write, profiles, assemblies, feeds / coolant, units | partial (native ToolLibrarySystem parts NOT DECODED) |
 | `tool_profiles.md` | parametric tool / holder side profiles (tlcore TlProfileBuilderParametric); viewer/toolprofile.c | complete (buttress threads, dove mill with corner radius NOT DECODED) |
 | `toolmanager_ui.md` | Tool Manager dialog 1099 and the Define Tool wizard; viewer/toolmgr_ui.inc, toolwiz.c | partial (NOT DECODED list 1.5.11; wizard extras) |
+| `machine_def_ui.md` | Machine Definition Manager dialog 1177 + component sheet 1178 (mcmachinedef): controls, toolbar, menus, unused groups, posts, tree, component types; viewer/core_ui/cui_mdef.c, viewer/mdef_view.h, viewer-qt/src/mdefdlg.cpp (read-only) | partial (component pages NOT DECODED; MDU-1..4 PENDING) |
 | `renumber_tools.md` | Renumber tools dialog 805 | complete |
 | `feeds_speeds.md` | material library, calc_op_fs, Recalculate; viewer/feedspeed.c | complete (spindle clamp not done) |
 | `dynamic.md` | 2D High Speed (Dynamic) toolpaths: pipeline, op -> engine parameters, depth cuts, measurements, glue code (cam2d_dyn.c), test scripts | complete for Dynamic Mill, partial for Dynamic Contour / Peel |

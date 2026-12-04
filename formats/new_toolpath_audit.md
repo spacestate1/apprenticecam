@@ -84,7 +84,7 @@ function), invoke returns at l.501.
 | Utilities | Stock Model > Export as STL | off | REFUSED | greyed. Mastercam: no op (live only on a Stock Model op, opmanager_menu.md l.55) |
 | Utilities | Stock Model > Convert to PMesh | off | REFUSED | greyed. Mastercam: no op (as above) |
 | Utilities | Stock Model > Viewer (stock_model_compare_dialog) | off | REFUSED | greyed. Mastercam: no op (as above) |
-| Utilities | Probe (probe_interface) | off | REFUSED | greyed. Mastercam: creates a Probe op (0x96, opmanager_menu.md l.98) |
+| Utilities | Probe (probe_interface) | off | REFUSED | greyed. Mastercam: creates a Probe op (0x96, opmanager_menu.md l.98). 2026-12-02 (probe-ui): stored Probe ops regenerate / edit (probe.md 15); the new op stays greyed - its defaults are NOT DECODED (probe.md 15.4) |
 | Utilities | Multiaxis Linking (safelink_toolpath_dialog) | off | REFUSED | greyed. Mastercam: opcodes.tsv 154 "Multiaxis Link"; whether this button makes it: NOT CHECKED |
 | Utilities | Toolpath Transform (xform_toolpath_dialog) | off | REFUSED | greyed. Mastercam: creates a Transform op (opcode 4, opmanager_menu.md l.96) |
 | Utilities | Convert to 5-axis (ConvertTo5axToolpathEntry) | off | REFUSED | greyed. Mastercam: NOT CHECKED |

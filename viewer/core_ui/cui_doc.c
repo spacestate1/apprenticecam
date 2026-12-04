@@ -307,6 +307,21 @@ int doc_read(const char *proj, const char *part_override) {
         if (u == 0 || u == 1) cui_units_set(u, 0);
         else if (newpart && !mcam_is_metric(&F)) cui_units_set(1, 0);   /* a new part's project without UNITS: metric */
     }
+    {   /* MGROUP: the machine group made here (cui_grpprops.c gp_write_project), made again before the lines below - the group's base
+           carries its Stock Setup (mcam_take_mgroup), so it must not overwrite the project's STOCK line, which is written before it */
+        rewind(f);
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, "MGROUP LATHE", 12)) mg_create(1, 0);
+            else if (!strncmp(line, "MGROUP MILL", 11)) mg_create(0, 0);
+            else if (!strncmp(line, "MGROUP ROUTER", 13)) mg_create(5, 0);
+        }
+        rewind(f);                                              /* MGROUP2: the machine groups added after it (machine_group.md 6) */
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, "MGROUP2 LATHE", 13)) mg_create(1, 0);
+            else if (!strncmp(line, "MGROUP2 MILL", 12)) mg_create(0, 0);
+            else if (!strncmp(line, "MGROUP2 ROUTER", 14)) mg_create(5, 0);
+        }
+    }
     doc_clear_ops();
     planes_restore_part();                                /* before the project's own UPLANE / ACTPLANE lines below (cui_planes.c) */
     {   /* geometry drawn / deleted here, applied in order so the chains' entity indices match */
@@ -551,6 +566,7 @@ int open_part(const char *p) {
         if (file_exists(side)) { ok = doc_read(side, path); if (ok) CP(doc_path, side); }
         else {
             if ((ok = load_file(path))) { doc_clear_ops(); planes_restore_part(); doc_path[0] = 0; cam_msg[0] = 0; geo_level = F.main_level;   /* set_main_level (FUN_1802d5220 L83) */
+                mg_product_after_open();                  /* FUN_1802a07c0: the product of the part's machine group (cui_grpprops.c) */
                 scene_reupload(); view_fit(0); }          /* load_file uploaded (and fitted) the scene before doc_clear_ops dropped the previous
                                                              document's solids (an extruded solid stayed drawn over the new part) */
             else cui_message("Open failed", "%s", status);

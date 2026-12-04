@@ -1,0 +1,591 @@
+# machine_def_pages.tsv - the Machine Component Manager pages (sheet 1178): per control, what the page fill shows (formats/machine_def_ui.md 4.3).
+# Decoded 2026-12-03 (branch mdef-ui3) from mcmachinedef_all.c (l.N = its lines; machine_def_ui.md sources) and the DLL vtables / RTTI
+# (read-only); string texts from mcmachinedefres.dll. Params offset = ent - 0x68. Ported: viewer/core_ui/cui_mdef_pages.c.
+# Columns: IDD, control, shows, source, record offset, format / transform, enable / visible rule, citation.
+# Group A: per-control values of the Machine Component Manager pages (mcmachinedef.dll, Mastercam 2017). Source: ~/mastercam-re/work/mp/prm/mcmachinedef_all.c (l.N = line there).
+# Columns: IDD	ctl	shows	source	record	format/transform	enable/visible	citation
+# Record convention: component object offset X -> ASSOC 12 ent+X+0x48; Params(this)=this+0x20 (CMachineComponent::Params @18008dcf0 l.109756); UParams(class)=Params+0x4a0 = ent+0x508 for every class used here (CStockComponent::UParams @1800bc270 l.151718, CMultiHead l.137837, CMultiHeadPiggy l.138758, CDrillBlock l.121318, CAggregate l.102219, CATC l.103260, CToolSpindle l.164337, CLinearAxis l.134729, CRotaryAxis l.141275).
+# Accessors: RefPt this+0xa8 (l.109923) ent+0xf0; AnchorPt this+0xc0 (@180087cf0 l.104587) ent+0x108; InitPt this+0xd8 (l.109022) ent+0x120; InitXform this+0xf0 (@18008d280 l.109099) ent+0x138; Color byte this+0xa0 (@1800884a0 l.105000) ent+0xe8; Transparency byte this+0x1a0 (@18008fdc0 l.111726) ent+0x1e8; ChordTol Params+0x178 ent+0x1e0, raised to *tol when smaller and written back (@180088430 l.104964); GeoType Params+0x248 ent+0x2b0 (l.107627).
+# Page dispatch: every page's OnInitDialog (vtable +0x2f8) runs base FUN_1800bc690 (l.151935: MCDialog::OnInitDialog + CComponentTabDlg::MapToDlg asserts FUN_1800bc600 l.151911) and then vtable +0x380 = the page's MapToDlg; DoDataExchange = vtable +0x210; +0x388 = MapToComponent (OK). Vtables found through RTTI in mcmachinedef.dll; slots checked on CPosnOrientDlg vtable 0x18021e480: +0x210 = FUN_18015b0b0, +0x2f8 = FUN_18015ba50, +0x380 = FUN_18015b610 (FUN_18015ba50 l.268889 calls +0x380).
+# Ordinals: 3548 DDX_Control (binds a UI object, no value), 3547 DDX_Check (int), 3544 DDX_CBIndex (int), 3545 DDX_CBString (CString), 3627 DDX_Radio (int, first radio of the group), 3646 DDX_Text (CString), 13906 UpdateData, 4282 EnableWindow, 5128 GetDlgItem, 13643 ShowWindow (formats/renumber_tools.md, formats/backplot.md). 3544 / 3545 / 3627 are inferred from MFC's alphabetical ordinal order (3544 < 3545 < 3547 Check < 3548 Control) and from their use on combos / radios with int / CString members; not checked against the mfc140 export table.
+# MCReal SetValue = member vfunc +0x348 (value, min, max, n). Where the decompile prints only 0x2a16a1b1 (a low dword) the constant is +1e38: the 1224 disassembly at 18015b801 loads 0x1801f1ac8 (= 1e+38) and 0x1801f1ad0 (= -1e+38); the stock (180166960) and rotary (180160000) MapToDlg functions reference the same two constants. MCShort / MCLong / MCByte::Init(value, min, max).
+# Global DAT_1803683b5 lives in .bss (0 at load) and is written only by the 1224 / 1277 OK handlers (l.268696, l.275797), so it lasts for the session only.
+# Template flag 1 = hidden in the dialog resource (cui_mdef_tmpl.inc). No ShowWindow was found for those controls unless a line says otherwise.
+#
+# 1224 "Position Orientation Page": class CPosnOrientDlg, ctor FUN_18015ae80 (l.268491) via CMachineComponent::CreatePosnOrientDlg @180088d10 (l.105484); vtable 0x18021e480; DoDataExchange FUN_18015b0b0 (l.268557); OnInitDialog FUN_18015ba50 (l.268889); MapToDlg FUN_18015b610 (l.268718); MapToComponent FUN_18015b550 (l.268685); enable FUN_18015b210 -> FUN_18015b380 (l.268626) / FUN_18015b240 (l.268594) / FUN_18015b490 (l.268654). Component ptr page+0x1550. page+0xaaa0 = the 829 check.
+# 1277 "Stock Position Page": class CStockPosnDlg, ctor FUN_180166110 (l.275580) via CStockComponent::CreatePosnOrientDlg @1800b9970 (l.149457); vtable 0x180223a08; DoDataExchange FUN_1801663f0 (l.275660); OnInitDialog FUN_180166da0 (l.275938); MapToDlg FUN_180166960 (l.275817); MapToComponent FUN_180166890 (l.275786); enable FUN_1801665f0 (l.275694) -> FUN_180166760 (l.275749) / FUN_180166670 (l.275716). Component page+0x1550, stock cast page+0xdcb8. page+0xdca8 = 829, page+0xdcd8 = "constrained".
+# 1273 (router spindle 203): class CMultiHeadPositionOrientationDlg, ctor FUN_1801535d0 (l.263189) via CMultiHeadComponent::CreatePosnOrientDlg @1800abbe0 (l.137121); vtable 0x18021db88; DoDataExchange FUN_180153710 (l.263235); OnInitDialog FUN_180153900 (l.263305); MapToDlg FUN_180153800 (l.263277); MapToComponent FUN_1801537a0 (l.263259). Component page+0x3f50.
+# 1275 (router piggyback 204): class CMultiHeadPiggyPositionOrientationDlg, ctor FUN_180153260 (l.263062) via CMultiHeadPiggyComponent::CreatePosnOrientDlg @1800ac8d0 (l.138022); vtable 0x18021d6b8; DoDataExchange FUN_1801533a0 (l.263108); OnInitDialog FUN_180153590 (l.263178); MapToDlg FUN_180153490 (l.263150); MapToComponent FUN_180153430 (l.263132). Component page+0x3f50.
+# 1271 (drill block 305): class CDrillBlockPositionOrientationDlg, ctor FUN_1800de160 (l.179170) via CDrillBlockComponent::CreatePosnOrientDlg @18009a9f0 (l.120421); vtable 0x180209580; DoDataExchange FUN_1800de2d0 (l.179219); OnInitDialog FUN_1800de680 (l.179351); MapToDlg FUN_1800de4c0 (l.179292); MapToComponent FUN_1800de370 (l.179242, rewrites the ASSOC 17 record). Component page+0x41a0.
+# 1272 (aggregate 304): class CAggregatePositionOrientationDlg, ctor FUN_18000f690 (l.10783) via CAggregateComponent::CreatePosnOrientDlg @180083ea0 (l.101122); vtable 0x1801f1618; DoDataExchange FUN_18000f800 (l.10832); OnInitDialog FUN_18000fb30 (l.10948); MapToDlg FUN_18000f9b0 (l.10898); MapToComponent FUN_18000f8a0 (l.10855, rewrites the ASSOC 16 record). Component page+0x41a0.
+# 1260 "No Geometry Dialog": class CNoGeoDlg, ctor FUN_180153940 (l.263316; template id DAT_18032b818 = 0x4ec set by the sheet ctor FUN_1800982c0 l.118839), shown for GeoType 0 by FUN_180099790 (sheet +0x19b0, l.119693); vtable 0x18021dfb8. DoDataExchange slot = thunk 0x1801539b0 (jmp) -> CComponentGeoDlg FUN_180082cc0 (l.100326); OnInitDialog FUN_1801539e0 (l.263349) -> FUN_180083550 (l.100669) = FUN_1800bc690 + FUN_180083250; MapToDlg (+0x380) FUN_180083250 (l.100549); MapToComponent FUN_1800831b0 (l.100525). Combo filler CCompGeoCombo::FillComboBox FUN_180082d80 (l.100354).
+# 1219 "LinAxis Comp Page": class CLinAxisCompPg, ctor FUN_1800f0180 (l.191470) via CLinearAxisComponent::CreateParamsDlg @1800a7ba0 (l.133069); vtable 0x18020d340; DoDataExchange FUN_1800f0560 (l.191576); OnInitDialog FUN_1800f1af0 (l.192369); MapToDlg FUN_1800f1460 (l.192109); MapToComponent FUN_1800f1330 (l.192074). Component page+0x14ef0.
+#   Linear accessors (U = ent+0x508): Common(p) = U+p*0x90 (l.133003; p 0 physical, 1 programmed); WCSAxis(p) = int Common(p)+0 (l.134889); TravelLimits(u,p) = Common(p)+0x18+u*0x10, min +0 / max +8 (l.134699, l.133985, l.133957); InitAxisPos(u,p) = Common(p)+0x38+u*8 (l.133536); AxisLabel(i) = U+0x120+i*0x3c (l.132875); MachineAxis = int U+0x198 (l.133843); DiameterOutput = byte U+0x19c (l.133100); MaxFeedrate(u) = U+0x1a0+u*8 (l.133942); DisableEventFr = byte U+0x1b0 (l.133124). u 0 = inch, 1 = mm (the Convert buttons FUN_1800f18b0 / FUN_1800f19a0 l.192310-192354 divide / multiply by 25.4).
+#   MapToDlg calls FUN_1800f0e20(page, 0) (edx = 0 at 1800f1559), so the physical set is shown at open; the radios swap sets through FUN_1800f16d0 / FUN_1800f1720 (l.192199-192227).
+# 1220 "Rotation Axis Comp Page": class CRotAxisCompPg, ctor FUN_18015ef30 (l.270884) via CRotaryAxisComponent::CreateParamsDlg @1800ae220 (l.139700); vtable 0x180221148; DoDataExchange FUN_18015f300 (l.270979); OnInitDialog FUN_180160980 (l.271770; also runs FUN_18015f590 and FUN_18015f7e0); MapToDlg FUN_180160000 (l.271449); MapToComponent FUN_18015fd60 (l.271365). Component page+0x141f8 (base page+0x1550 for AnchorPt).
+#   Rotary accessors (U = ent+0x508): AxisLabel(i) = U+i*0x3c (l.139562); MachineAxis U+0x78 (l.140500); WCSAxis U+0x7c (l.141462); ZeroDegAxis U+0x80 (l.141509); CWAxis byte U+0x84 (l.139622); ReposAngle(i) U+0x98+i*8 (l.140683); IndexingAxis byte U+0xa8 (l.140250); IndexAngle U+0xb0 (@1800ae9f0 l.140217); AxisOutputType int U+0xb8 (l.139577); BreakRotaryMoves U+0xbc (l.139592); BreakWithChordal U+0xbd (l.139607); MaxAngularMove U+0xc0 (l.140599); MaxFeedrate U+0xc8 (l.140614); TravelLimits U+0x108 min / U+0x110 max (l.141246, l.140656, l.140629); InitAngle U+0x118 (l.140265); DisableEventFr U+0x128 (l.139731). Angles are stored in degrees; the page reads them with the degrees flag '\x01' (no conversion).
+# 1225 "ATC Comp Page": class CATCCompPg, ctor FUN_1800101a0 (l.11208) via CATCComponent::CreateParamsDlg @180085350 (l.102338); vtable 0x1801f1ff0; DoDataExchange FUN_180010310 (l.11258); OnInitDialog FUN_180010680 (l.11414); MapToDlg FUN_180010480 (l.11323); MapToComponent FUN_1800103c0 (l.11284). Component page+0x4ef8.
+# 1226 "Tool Spindle Comp Page": class CToolSpindleCompPg, ctor FUN_180170c60 (l.282734) via CToolSpindleComponent::CreateParamsDlg @1800c8f00 (l.162755; used unless CCNCMachine::FromMCExtensions); vtable 0x1802286b8; DoDataExchange FUN_180171280 (l.282942); OnInitDialog FUN_180172340 (l.283586); MapToDlg FUN_180171c90 (l.283316); MapToComponent FUN_180171980 (l.283209). Component page+0x9908, Turret() page+0x9910 (ctor l.282756).
+#   Tool spindle accessors (U = ent+0x508): MinRPM long U+0 (l.163721); MaxRPM long U+4 (l.163694); TurretFaceNumber short U+0x20, set to 1 when there is no turret (l.164282); ToolXform U+0x28 (l.164207); ToolXformID short U+0x70 (l.164222); ATC(true) (l.162639: the ATC whose id is at object +0xc78 (runtime member), else the first type-400 ATC, then SetATC); Turret() = parent of type 303 / 307 (l.164237); CTurretComponent::NumFaces short turret U+0x10 (l.167854).
+# 2378 (0x94a, Mastercam Extensions, spindle under an ATC): class CATCToolSpindleCompPg, ctor FUN_180170be0 (l.282718) on base CToolSpindleCompPgBase FUN_180170d70 (l.282762); vtable 0x180229180; DoDataExchange FUN_1801711e0 (l.282926) -> base FUN_1801713a0 (l.282966); OnInitDialog FUN_1801722b0 (l.283554) -> FUN_180172480 (l.283629); MapToDlg FUN_180171bc0 (l.283294) -> base FUN_180171e80 (l.283374). Component page+0x7b60.
+# 2379 (0x94b, Mastercam Extensions, spindle under a turret): class CTurretToolSpindleCompPg, ctor FUN_180170e30 (l.282782); vtable 0x180228de8; DoDataExchange FUN_180171470 (l.282986); OnInitDialog FUN_1801725b0 (l.283671); MapToDlg FUN_180171fb0 (l.283408). Component page+0x7b60, Turret() page+0x7c60.
+# Strings (mcmachinedefres.dll string table): 1790-1795 X Y Z U V W; 1796-1798 A B C; 1799 Macro; 1859 STL entity; 1865 No geometry; 1866 Parametric; 1867 Solid entity; 1868 Block; 1869 Cylinder; 1870 Extrude; 1871 Revolve; 2108-2111 ATC index methods; 2228 constrained warning; 2372 Physical Motion; 2373 Programmed Motion.
+#
+1224	829	check	DefinedInMachinePosition(): InitPt == RefPt (p3Equal, tol) and InitXform[0], [4], [8] within tol of 1.0 (CMachineComponent::DefinedInMachinePosition @180088dd0 l.105554)	ent+0xf0..0x100, ent+0x120..0x130, ent+0x138 / +0x158 / +0x178	page+0xaaa0 (DDX_Check). When GeoType() == 0 MapToDlg first writes RefPt = InitPt = (0,0,0) and InitXform = the mcViews[1] matrix into the component, so the box then reads checked	disabled (EnableWindow 0) when GeoType() == 0; no other rule	FUN_18015b610@18015b610 l.268754-268789, l.268797-268798; DDX FUN_18015b0b0 l.268568
+1224	346	check	global DAT_1803683b5 ("View machine")	-	page+0xaaa4 (DDX_Check); 0 at program start, stored back on OK (FUN_18015b550 l.268696)	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268799; DDX l.268569; FUN_18015b240 l.268606
+1224	940	real	RefPt.x = this+0xa8	ent+0xf0	MCReal +0x64c8 SetValue(v, -1e38, 1e38, 10); 0 when GeoType == 0	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268803-268805; FUN_18015b380 l.268640
+1224	942	real	RefPt.y = this+0xb0	ent+0xf8	MCReal +0x80b8 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268806-268808; FUN_18015b380 l.268644
+1224	944	real	RefPt.z = this+0xb8	ent+0x100	MCReal +0x9ca8 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268809-268812; FUN_18015b380 l.268648
+1224	762	real	InitPt.x = this+0xd8	ent+0x120	MCReal +0x56d0 SetValue(v, -1e38, 1e38, 10); 0 when GeoType == 0	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268813-268815; FUN_18015b240 l.268611
+1224	763	real	InitPt.y = this+0xe0	ent+0x128	MCReal +0x72c0 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268816-268818; FUN_18015b240 l.268615
+1224	764	real	InitPt.z = this+0xe8	ent+0x130	MCReal +0x8eb0 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268819-268822; FUN_18015b240 l.268619
+1224	134	static-text	CMachineComponent::SetViewStr (@18008fc00 l.111627): PlaneBase::GetName of MastercamPlanes::SearchPlanePtr(InitXform)	ent+0x138..0x17f (InitXform 3x3)	page+0x56c8 CString (DDX_Text l.268567); the ctor sets "" (l.268511, DAT_1801f05c0 is empty), so the template's "TOP" is replaced; unchanged when no plane matches. SearchPlanePtr(Matrix33) @1803fd2a0 (mastercam.dll): from SearchFirstNamedPlanePtr @1803fc9f0 (PlaneID(1,2): the first class-2 plane) the first plane for which find_if's predicate FUN_1803f9ae0 holds = a named plane, +0x120 clear, Matrix33::operator== @180427ee0 = IsEqual(m, 0) @1804296d0 (each element within GetTol = the rows' P3D tol, 2e-7 from P3D::P3D @18042f700, and the +200 invalid flags equal). Ported (mdef-ui4): the part's planes in id order (cui_planes.c plane_search_matrix); after the GeoType-0 reset InitXform = Top	enabled iff 829 unchecked	FUN_18015b610@18015b610 l.268800-268802; FUN_18015b490@18015b490 l.268654-268668
+1224	827	static-text	bitmap 0x62a (UIBitmap +0x1568, transparent 0x00ff00)	-	picture	none	FUN_18015b610@18015b610 l.268791-268793
+1224	828	static-text	bitmap 0x629 (UIBitmap +0x17b8, transparent 0x00ff00)	-	picture	none	FUN_18015b610@18015b610 l.268794-268796
+1224	831	enable-only	group "Position on Component"; the same rule for labels 836 / 837 / 835 and button 125	-	-	enabled iff 829 unchecked	FUN_18015b380@18015b380 l.268626-268650
+1224	832	enable-only	group "Position on Machine"; the same rule for labels 838 / 839 / 840 and buttons 765 / 500	-	-	enabled iff 829 unchecked	FUN_18015b240@18015b240 l.268594-268623
+1224	834	enable-only	group "Orientation on Machine"; the same rule for button 129, label 841 and static 134	-	-	enabled iff 829 unchecked	FUN_18015b490@18015b490 l.268654-268668
+1277	829	check	DefinedInMachinePosition() (as 1224)	as 1224	page+0xdca8 (DDX_Check, bound twice l.275676-275677); this page has no GeoType == 0 reset	enabled iff not constrained (page+0xdcd8): it is constrained when the machine has more than one stock (FindComponentsByType 1) or any type 107 (chuck jaws) / 402 (lathe center) component	FUN_180166960@180166960 l.275855-275856, l.275893-275907
+1277	346	check	global DAT_1803683b5	-	page+0xdcac (DDX_Check)	enabled iff 829 unchecked and not constrained	FUN_180166960@180166960 l.275859; FUN_180166670 l.275724-275733
+1277	940	real	RefPt.x	ent+0xf0	MCReal +0x88d8 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_180166960@180166960 l.275860-275862; FUN_180166760 l.275763
+1277	942	real	RefPt.y	ent+0xf8	MCReal +0xa4c8 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_180166960@180166960 l.275863-275866; FUN_180166760 l.275767
+1277	944	real	RefPt.z	ent+0x100	MCReal +0xc0b8 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked	FUN_180166960@180166960 l.275867-275870; FUN_180166760 l.275771
+1277	762	real	InitPt.x	ent+0x120	MCReal +0x7ae0 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked and not constrained	FUN_180166960@180166960 l.275871-275873; FUN_180166670 l.275736
+1277	763	real	InitPt.y	ent+0x128	MCReal +0x96d0 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked and not constrained	FUN_180166960@180166960 l.275874-275877; FUN_180166670 l.275739
+1277	764	real	InitPt.z	ent+0x130	MCReal +0xb2c0 SetValue(v, -1e38, 1e38, 10)	enabled iff 829 unchecked and not constrained	FUN_180166960@180166960 l.275878-275881; FUN_180166670 l.275742
+1277	985	static-text	string 2228 "The position on the machine is constrained by another machine component." when constrained, else ""	-	page+0x7ad8 CString (DDX_Text l.275675); the ctor sets "" (l.275599)	none	FUN_180166960@180166960 l.275908-275910
+1277	920	check	CStockComponent::IsMaster() = byte UParams+0 (@1800baf60 l.150673)	ent+0x508	page+0xdcb0 (DDX_Check l.275679)	template-hidden (flag 1); disabled when the machine has fewer than 2 stocks	FUN_180166960@180166960 l.275857-275858; FUN_1801665f0 l.275707-275710
+1277	1119	none	MCReal +0xceb0, never SetValue'd by this page	-	template-hidden (flag 1); value NOT DECODED (only the MCReal default)	hidden	DDX FUN_1801663f0@1801663f0 l.275689
+1277	1110	none	page+0xdcb4 (DDX_Check), set by neither the ctor nor MapToDlg	-	template-hidden (flag 1); value NOT DECODED (uninitialised member)	hidden	DDX FUN_1801663f0@1801663f0 l.275680
+1277	827	static-text	bitmap 0x62a	-	picture	none	FUN_180166960@180166960 l.275849-275851
+1277	828	static-text	bitmap 0x629	-	picture	none	FUN_180166960@180166960 l.275852-275854
+1277	831	enable-only	group; the same rule for labels 836 / 837 / 835 and button 125	-	-	enabled iff 829 unchecked	FUN_180166760@180166760 l.275749-275773
+1277	832	enable-only	group; the same rule for labels 838 / 839 / 840 and buttons 765 / 500	-	-	enabled iff 829 unchecked and not constrained	FUN_180166670@180166670 l.275716-275745
+1273	1087	real	UParams+0x08 (multi_head_component_type)	ent+0x510	MCReal +0x1568 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180153800@180153800 l.263287-263290; DDX FUN_180153710 l.263241
+1273	1088	real	UParams+0x10	ent+0x518	MCReal +0x2360 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180153800@180153800 l.263291-263294
+1273	1089	real	UParams+0x18	ent+0x520	MCReal +0x3158 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180153800@180153800 l.263295-263298
+1275	1087	real	UParams+0x08 (mh_piggyback_component_type)	ent+0x510	MCReal +0x1568 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180153490@180153490 l.263160-263163; DDX FUN_1801533a0 l.263114
+1275	1088	real	UParams+0x10	ent+0x518	MCReal +0x2360 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180153490@180153490 l.263164-263167
+1275	1089	real	UParams+0x18	ent+0x520	MCReal +0x3158 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180153490@180153490 l.263168-263171
+1271	25154	real	ASSOC 17 record +0xf0. Chain: id = int UParams+0 -> get_assoc_ent_ent_idn(0x10) ASSOC 16 record -> its int +0x168 -> get_assoc_ent_ent_idn(0x11) ASSOC 17 record	ent+0x508 -> ASSOC16 ent+0x168 -> ASSOC17 ent+0xf0	MCReal +0x1568 SetValue(v, -1e38, 1e38, 0xffff); not set when the id is 0 or a lookup fails (MCReal default, NOT DECODED: left empty). Ported mdef-ui4	none	FUN_1800de4c0@1800de4c0 l.179322-179333; DDX FUN_1800de2d0 l.179225
+1271	25155	real	ASSOC 17 record +0xf8 (same chain)	ASSOC17 ent+0xf8	MCReal +0x2360 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_1800de4c0@1800de4c0 l.179334-179337
+1271	25156	real	ASSOC 17 record +0x100 (same chain)	ASSOC17 ent+0x100	MCReal +0x3158 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_1800de4c0@1800de4c0 l.179338-179341
+1271	181	static-text	bitmap 0x641 (UIBitmap +0x3f50)	-	picture	none	FUN_1800de680@1800de680 l.179374; DDX l.179228
+1272	201	real	ASSOC 16 record +0xe8; id = int UParams+0 (get_assoc_ent_ent_idn 0x10)	ent+0x508 -> ASSOC16 ent+0xe8	MCReal +0x1568 SetValue(v, -1e38, 1e38, 0xffff); not set when the id is 0 or the lookup fails	none	FUN_18000f9b0@18000f9b0 l.10925-10933; DDX FUN_18000f800 l.10838
+1272	203	real	ASSOC 16 record +0xf0	ASSOC16 ent+0xf0	MCReal +0x2360 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_18000f9b0@18000f9b0 l.10934-10936
+1272	205	real	ASSOC 16 record +0xf8	ASSOC16 ent+0xf8	MCReal +0x3158 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_18000f9b0@18000f9b0 l.10937-10939
+1272	181	static-text	bitmap 0x44f (UIBitmap +0x3f50)	-	picture	none	FUN_18000fb30@18000fb30 l.10973; DDX l.10841
+1260	137	combo-items	one item per entry of the component's geo-type list (object +0xc48 array: data +0xc50, count +0xc58; filled by the class's InitGeoTypes at runtime, not stored in the record), in list order. Text by type: 0 1865 "No geometry", 1 1866 "Parametric", 2 1867 "Solid entity", 7 1859 "STL entity", 3 1868 "Block", 4 1869 "Cylinder", 5 1870 "Extrude", 6 1871 "Revolve". Item data = type	-	lists: base CMachineComponent::InitGeoTypes (@18008cfc0 l.108950) 0 1 2 7 3 4 5 6; CStock (l.150576) 0 2 3 4 5 6; CFixture (l.121852) 2 7 3 4 5 6; MTTurret (l.324520) 0 2 7 5; CChuckJaws / CTailstock / CTool 1; Aggregate, ATC, DrillBlock, GangTool, GuideBushing, LinearAxis, LowerGuide, MachineBase, Misc, MultiHead, MultiHeadPiggy, RectTable, RotaryAxis, SteadyRest, ToolSpindle, UpperGuide, WireTable, MdToolLocator 0 2 7 3 4 5 6; CLatheCenter (l.131521) not read	none	FUN_180082d80@180082d80 l.100406-100460
+1260	137	combo-sel	GeoType = Params+0x248	ent+0x2b0	CB_SETCURSEL(first index whose item data == GeoType); when nothing matches the index sent is the item count (no selection). The page is shown only for GeoType 0, so "No geometry" wherever the class list has 0	none	FUN_180082d80@180082d80 l.100461-100477
+1260	843	real	ChordTol = Params+0x178	ent+0x1e0	MCReal +0x2658 SetValue(v, *tol, 1e38, 0xffff)	template-hidden (flag 1); no ShowWindow in CNoGeoDlg or the CComponentGeoDlg code (l.100100-100800)	FUN_180083250@180083250 l.100578-100581; DDX FUN_180082cc0 l.100334
+1260	239	int	Color = byte this+0xa0	ent+0xe8	MCByte +0x3450 Init(v, 0, 255); the swatch (ctl 0xfb = 251) is painted with Wd_colors[page+0x352c] (FUN_1800834f0 l.100650)	template-hidden	FUN_180083250@180083250 l.100582-100583; DDX l.100335
+1260	846	int	Transparency = byte this+0x1a0	ent+0x1e8	trackbar +0x1650: Ordinal_13318(0, 255, 0) (SetRange, inferred), then TBM_SETPOS (0x405, redraw 1, value)	template-hidden	FUN_180083250@180083250 l.100606-100608
+1260	236	static-text	bitmap button 0x61d2 from the core resource DLL (transparent 0xc0c0c0)	-	picture	template-hidden	FUN_180083250@180083250 l.100599-100601
+1219	955	combo-items	machine coordinate: when CCNCMachine::Type (@18007bb20) is 5 or 0: X Y Z U V Macro (strings 1790 1791 1792 1793 1794 1799, item data 1 2 3 13 14 -1); otherwise X Y Z Macro (1790 1791 1792 1799, data 1 2 3 -1)	-	-	none	FUN_1800f10b0@1800f10b0 l.191989-192053
+1219	955	combo-sel	MachineAxis = int UParams+0x198	ent+0x6a0	page+0xc328 (DDX_CBIndex) = the index whose item data == MachineAxis; stays 0 (ctor l.191491) when nothing matches	none	FUN_1800f10b0@1800f10b0 l.192054-192056
+1219	538	combo-items	X Y Z U V W (strings 1790-1795)	-	-	none	FUN_1800f0c20@1800f0c20 l.191833-191861
+1219	538	combo-sel	AxisLabel(0) = char[0x3c] at UParams+0x120	ent+0x628	page+0xc318 CString (DDX_CBString) = the label text; CB_SETCURSEL to the item whose text equals it exactly (no CB_SETCURSEL when none does)	none	FUN_1800f0c20@1800f0c20 l.191852-191871
+1219	541	combo-items	X Y Z U V W (strings 1790-1795)	-	-	none	FUN_1800f0c20@1800f0c20 l.191833-191861
+1219	541	combo-sel	AxisLabel(1) = char[0x3c] at UParams+0x15c	ent+0x664	page+0xc320 CString (DDX_CBString), same matching	none	FUN_1800f0c20@1800f0c20 l.191852-191871
+1219	453	check	DiameterOutput = byte UParams+0x19c (forced 0 when MachineAxis is not 1 or 2)	ent+0x6a4	page+0xc334	enabled iff the machine's Type == 2 and the selected 955 item's data is neither -1 nor 3; otherwise unchecked and disabled	FUN_1800f1460@1800f1460 l.192142-192144; FUN_1800f0810 l.191643-191653
+1219	455	check	!DisableEventFr; DisableEventFr = byte UParams+0x1b0 (forced 0 when MachineAxis != -1)	ent+0x6b8	page+0xc330 = (DisableEventFr == 0)	enabled iff the selected 955 item's data == -1 (Macro); otherwise unchecked and disabled	FUN_1800f1460@1800f1460 l.192139-192141; FUN_1800f07b0 l.191622-191628
+1219	1850	check	CLinearAxisComponent::ProgrammedDirEqualsPhysicalDir (@1800a8b60 l.134047): Common(1) vs Common(0): ints +0, +8, byte +4, doubles +0x10 +0x18 +0x30 +0x38 +0x40 +0x48 within tol	ent+0x508..0x597 vs ent+0x598..0x627	page+0xc338 (ctor 1)	none	FUN_1800f1460@1800f1460 l.192145-192148
+1219	1852	radio	page+0xc32c = 0 at open (ctor l.191491): "Physical axis" selected (1854 Programmed = 1)	-	DDX_Radio, first id 1852	1852, 1854 and label 1856 enabled iff 1850 unchecked	DDX FUN_1800f0560 l.191600; FUN_1800f0a70 l.191724-191726
+1219	1863	static-text	string 2372 "Physical Motion" (2373 "Programmed Motion" when the programmed set is shown), bold, red (0xff)	-	UILabel +0x2ab0	none	FUN_1800f2120@1800f2120 l.192663-192680 (called from FUN_1800f0e20 l.191937 with 0)
+1219	450	int	axis picker (custom control +0x1568, value at +0x2498) = FUN_1800f0b40(WCSAxis(0)); WCSAxis(0) = int UParams+0	ent+0x508	when CCNCMachine::VTL (@18007bce0) is set: 1->3, 3->2, 7->9, 8->7, 9->8, any other value -> 1; otherwise unchanged. All six slots shown; the picker draws (CAxisPickerCtrl DrawItem FUN_1800216f0 l.24298, mdef-ui4): white rectangle, black 1-px frame; six slots k = 0..5 at angles pi/6, pi/2, 5pi/6, 7pi/6, 3pi/2, -pi/6 with codes 2, 3, 7, 8, 9, 1 and captions 1967 "+Y", 1969 "+Z", 1966 "-X", 1968 "-Y", 1970 "-Z", 1965 "+X"; a line from the centre to centre + round(cos a, -sin a) * min(w, h) * 0.28 per shown slot (flags picker +0xf34..+0xf39, all 1 from the ctor), red 2 px for the selected code (+0xf30), blue 0xc00000 1 px otherwise; caption Tahoma 12, white background, red / black, at the line end + (4,-10) (-7,-16) (-14,-10) (-14,-2) (-6,4) (4,-2)	none	FUN_1800f0e20@1800f0e20 l.191938-191940; FUN_1800f0b40 l.191758-191786
+1219	857	static-text	bitmap 0x62c (transparent 0x00ff00)	-	picture	none	FUN_1800f1460@1800f1460 l.192134-192136
+1219	790	real	MinTravelLimit(inch, physical) = Common(0)+0x18	ent+0x520	MCReal +0x11710 SetValue(v, -1e38, InitAxisPos(0,0), 0xffff)	none	FUN_1800f0e20@1800f0e20 l.191897-191902
+1219	792	real	MaxTravelLimit(inch, physical) = Common(0)+0x20	ent+0x528	MCReal +0xdf30 SetValue(v, InitAxisPos(0,0), 1e38, 0xffff)	none	FUN_1800f0e20@1800f0e20 l.191903-191908
+1219	960	real	MinTravelLimit(mm, physical) = Common(0)+0x28	ent+0x530	MCReal +0x12508 SetValue(v, -1e38, InitAxisPos(1,0), 0xffff)	none	FUN_1800f0e20@1800f0e20 l.191909-191914
+1219	965	real	MaxTravelLimit(mm, physical) = Common(0)+0x30	ent+0x538	MCReal +0xed28 SetValue(v, InitAxisPos(1,0), 1e38, 0xffff)	none	FUN_1800f0e20@1800f0e20 l.191915-191920
+1219	795	real	InitAxisPos(inch, physical) = Common(0)+0x38 ("Defined position")	ent+0x540	MCReal +0x13300 SetValue(v, Min(inch), Max(inch), 0xffff)	none	FUN_1800f0e20@1800f0e20 l.191921-191928
+1219	969	real	InitAxisPos(mm, physical) = Common(0)+0x40	ent+0x548	MCReal +0x140f8 SetValue(v, Min(mm), Max(mm), 0xffff)	none	FUN_1800f0e20@1800f0e20 l.191929-191936
+1219	335	real	MaxFeedrate(inch) = UParams+0x1a0 (in./min.); replaced by CCNCMachine::MaxLinearFeedrate(machine, 0) (@180076ac0) when CCNCMachine::UseMaxLinearFeedrate (@18007bcb0) is set	ent+0x6a8 (or the machine value)	MCReal +0xc340 SetValue(v, 0, 1e38, 0xffff); the machine override writes the value member +0xcf40 directly	disabled when UseMaxLinearFeedrate	FUN_1800f1460@1800f1460 l.192150-192152; FUN_1800f0890 l.191680-191706; FUN_1800f0ad0 l.191739-191741
+1219	458	real	MaxFeedrate(mm) = UParams+0x1a8 (mm/min.); replaced by MaxLinearFeedrate(machine, 1) when UseMaxLinearFeedrate	ent+0x6b0 (or the machine value)	MCReal +0xd138 SetValue(v, 0, 1e38, 0xffff); the override writes +0xdd38	disabled when UseMaxLinearFeedrate	FUN_1800f1460@1800f1460 l.192153-192155; FUN_1800f0ad0 l.191742-191744
+1219	627	static-text	"Set from machine general parameters" (template text)	-	UILabel +0x27d8: ShowWindow(SW_HIDE) when !UseMaxLinearFeedrate (1800f0a2a); otherwise bold, red	visible iff UseMaxLinearFeedrate; then 593, 665, 666, 335, 458, 638 and 640 are disabled (640 = 0x280 from the disassembly at 1800f0a01; the decompile drops the id)	FUN_1800f0890@1800f0890 l.191680-191710
+1220	955	combo-items	A B C Macro (strings 1796 1797 1798 1799; item data 4 5 6 -1)	-	-	none	FUN_18015fbd0@18015fbd0 l.271329-271346
+1220	955	combo-sel	MachineAxis = int UParams+0x78	ent+0x580	page+0xa848 (DDX_CBIndex) = the index whose data == MachineAxis; stays 0 (ctor l.270920) when nothing matches	none	FUN_18015fbd0@18015fbd0 l.271347-271349
+1220	538	combo-items	A B C (strings 1796-1798)	-	-	none	FUN_18015f9e0@18015f9e0 l.271240-271264
+1220	538	combo-sel	AxisLabel(0) = char[0x3c] at UParams+0	ent+0x508	page+0xa1c0 CString (DDX_CBString); CB_SETCURSEL to the exact text match	none	FUN_18015f9e0@18015f9e0 l.271251-271275
+1220	541	combo-items	A B C (strings 1796-1798)	-	-	none	FUN_18015f9e0@18015f9e0 l.271240-271264
+1220	541	combo-sel	AxisLabel(1) = char[0x3c] at UParams+0x3c	ent+0x544	page+0xa1c8 CString (DDX_CBString); exact text match	none	FUN_18015f9e0@18015f9e0 l.271251-271275
+1220	455	check	!DisableEventFr; DisableEventFr = byte UParams+0x128 (forced 0 when MachineAxis != -1)	ent+0x630	page+0xa830 = (DisableEventFr == 0)	enabled iff the selected 955 item's data == -1; otherwise unchecked and disabled	FUN_180160000@180160000 l.271497-271499; FUN_18015f610 l.271047-271053
+1220	336	int	axis-of-rotation picker (+0x1568, value at +0x2498) = FUN_18015f900(WCSAxis); WCSAxis = int UParams+0x7c	ent+0x584	VTL remap as 1219 (FUN_18015f900 l.271163); all slots shown; drawing as 1219 450	none	FUN_180160000@180160000 l.271491-271493
+1220	340	int	0-degree-position picker (+0x2588, value at +0x34b8) = FUN_18015f900(ZeroDegAxis); ZeroDegAxis = int UParams+0x80	ent+0x588	VTL remap as 1219. After picker 336 is drawn (OnDrawItem FUN_1801608e0 -> FUN_180160d10 l.271936): rotation code 1/7 -> a zero-degree 1/7 becomes 2, slots 5 and 2 hidden; 2/8 -> a 2/8 becomes 1, slots 3 and 0 hidden; 3/9 -> a 3/9 becomes 1, slots 4 and 1 hidden. Drawing as 1219 450	none	FUN_180160000@180160000 l.271494-271496
+1220	527	radio	CWAxis = byte UParams+0x84	ent+0x58c	page+0xa844 = (CWAxis != 0): 0 -> 527 CCW, 1 -> 529 CW	none	FUN_180160000@180160000 l.271500-271501; DDX FUN_18015f300 l.270998
+1220	313	static-text	bitmap 0x53d (transparent 0xc0c0c0)	-	picture	none	FUN_180160000@180160000 l.271480-271482
+1220	315	static-text	bitmap 0x53c (transparent 0xc0c0c0)	-	picture	none	FUN_180160000@180160000 l.271483-271485
+1220	858	static-text	bitmap 0x62d (transparent 0x00ff00)	-	picture	none	FUN_180160000@180160000 l.271486-271488
+1220	902	real	InitAngle (deg) = UParams+0x118; clamped into [MinTravel, MaxTravel] first and written back (SetInitAngle)	ent+0x620	MCReal +0xb648 SetValue(v, MinTravel, MaxTravel, 0xffff)	none	FUN_180160000@180160000 l.271502-271518
+1220	950	real	MinTravelLimit = UParams+0x108	ent+0x610	MCReal +0xe030 SetValue(v, -1e38, InitAngle, 0xffff)	none	FUN_180160000@180160000 l.271519-271522
+1220	859	real	MaxTravelLimit = UParams+0x110	ent+0x618	MCReal +0xc440 SetValue(v, InitAngle, 1e38, 0xffff)	none	FUN_180160000@180160000 l.271523-271526
+1220	959	real	ReposAngle(0) (deg) = UParams+0x98; raised to MinTravel first when below it (written back)	ent+0x5a0	MCReal +0xee28 SetValue(v, MinTravel, ReposAngle(1), 0xffff)	none	FUN_180160000@180160000 l.271527-271533, l.271541-271545
+1220	964	real	ReposAngle(1) (deg) = UParams+0xa0; lowered to MaxTravel first when above it (written back)	ent+0x5a8	MCReal +0xd238 SetValue(v, ReposAngle(0), MaxTravel, 0xffff)	none	FUN_180160000@180160000 l.271534-271540, l.271546-271550
+1220	477	check	BreakRotaryMoves = byte UParams+0xbc	ent+0x5c4	page+0xa834	none	FUN_180160000@180160000 l.271551-271552
+1220	485	check	BreakWithChordal = byte UParams+0xbd	ent+0x5c5	page+0xa838	enabled iff 477 checked (the same rule for 545, 483 and 526)	FUN_180160000@180160000 l.271553-271554; FUN_18015f590 l.271028-271035
+1220	483	real	MaxAngularMove = UParams+0xc0 (deg)	ent+0x5c8	MCReal +0x10a18 SetValue(v, *tol, 1e38, 0xffff)	enabled iff 477 checked	FUN_180160000@180160000 l.271555-271557; FUN_18015f590 l.271032-271033
+1220	459	radio	IndexingAxis = byte UParams+0xa8	ent+0x5b0	page+0xa83c = (IndexingAxis == 0): 0 -> 459 fixed angles only, 1 -> 464 continuous	468 and 546 enabled iff 459; 547, 472, 476 and 479 enabled iff 464	FUN_180160000@180160000 l.271559-271560; FUN_18015f7e0 l.271118-271131
+1220	468	real	IndexAngle (deg) = UParams+0xb0; 0 when not IndexingAxis or |v| < tol; when fmod(360, v) >= tol the stored value is replaced by 360 / int(360 / v)	ent+0x5b8	MCReal +0xfc20 SetValue(v, -1e38, 1e38, 0xffff)	enabled iff 459 selected	FUN_180160000@180160000 l.271561-271563; CRotaryAxisComponent::IndexAngle l.140217-140246
+1220	472	radio	AxisOutputType = int UParams+0xb8	ent+0x5c0	page+0xa840: 0 -> 472 Signed continuous, 1 -> 476, any other value -> 2 (479)	enabled iff 464 selected	FUN_180160000@180160000 l.271564-271573
+1220	491	real	MaxFeedrate = UParams+0xc8 (deg/min); replaced by CCNCMachine::MaxRotaryFeedrate (@180076ae0) when CCNCMachine::UseMaxRotaryFeedrate (@18007bcc0) is set	ent+0x5d0 (or the machine value)	MCReal +0xa850 SetValue(v, 0, 1e38, 0xffff); the override writes +0xb450	disabled when UseMaxRotaryFeedrate	FUN_180160000@180160000 l.271574-271576; FUN_18015f670 l.271080-271100; FUN_18015f8a0 l.271144-271148
+1220	627	static-text	"Set from machine general parameters"	-	CColorStaticST +0xa1d0: ShowWindow(SW_HIDE) when !UseMaxRotaryFeedrate; otherwise bold, red	visible iff UseMaxRotaryFeedrate; then 593, 491 and 636 are disabled	FUN_18015f670@18015f670 l.271080-271102
+1220	1035	real	AnchorPt.x = this+0xc0 (center of rotation)	ent+0x108	MCReal +0x11810 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180160000@180160000 l.271577-271580
+1220	1036	real	AnchorPt.y	ent+0x110	MCReal +0x12608 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180160000@180160000 l.271581-271584
+1220	1037	real	AnchorPt.z	ent+0x118	MCReal +0x13400 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180160000@180160000 l.271585-271588
+1225	489	real	TimeToChange = UParams+0x08 (sec)	ent+0x510	MCReal +0x3308 SetValue(v, 0, 1e38, 0xffff)	none	FUN_180010480@180010480 l.11368-11371; DDX FUN_180010310 l.11267
+1225	498	real	IndexTime = UParams+0x308 (sec)	ent+0x810	MCReal +0x4100 SetValue(v, 0, 1e38, 0xffff)	none	FUN_180010480@180010480 l.11372-11375; DDX l.11270
+1225	492	int	MaxTools = short UParams+0x10	ent+0x518	MCShort +0x3218 Init(v, 0, 32000)	none	FUN_180010480@180010480 l.11366-11367; DDX l.11266
+1225	486	combo-items	strings 2108 "No indexing / pre-stage tool", 2109 "Minimize index time", 2110 "Index in positive direction only", 2111 "Index in negative direction only"	-	-	none	FUN_180010480@180010480 l.11376-11389
+1225	486	combo-sel	IndexMethod = int Params+0x4a0 (CATCComponent::IndexMethod @1800855c0 l.102533)	ent+0x508	page+0x3210 (DDX_CBIndex) = 1, 2 or 3 as stored, any other value 0	none	FUN_180010480@180010480 l.11390-11403
+1226	496	int	MinRPM = long UParams+0	ent+0x508	MCLong +0x7d48 Init(v, 0, MaxRPM)	none	FUN_180171c90@180171c90 l.283351-283353; DDX FUN_180171280 l.282957
+1226	968	int	MaxRPM = long UParams+4	ent+0x50c	MCLong +0x8ab0 Init(v, MinRPM, 0x7fffffff)	none	FUN_180171c90@180171c90 l.283354-283356
+1226	423	real	AnchorPt.x = this+0xc0 (tool reference position)	ent+0x108	MCReal +0x5360 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171c90@180171c90 l.283336-283339
+1226	430	real	AnchorPt.y	ent+0x110	MCReal +0x6158 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171c90@180171c90 l.283340-283343
+1226	1106	real	AnchorPt.z	ent+0x118	MCReal +0x6f50 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171c90@180171c90 l.283344-283347
+1226	924	static-text	CToolSpindleComponent::SetToolOrientViewStr (@1800ca560 l.164028): name of GetPlanePtrByID(ToolXformID) when ToolXformID != 0, else of SearchPlanePtr(ToolXform)	ToolXformID ent+0x578 (short), ToolXform ent+0x530..0x577	page+0x5358 CString (DDX_Text l.282952), ctor "" (l.282747); unchanged when no plane is found. GetPlanePtrByID = the part's plane with that id; SearchPlanePtr as 1224 134 (ported mdef-ui4)	none	FUN_180171c90@180171c90 l.283348-283350
+1226	879	combo-items	CMachineComponent::Name of every type-400 (ATC) component of the machine, in FindComponentsByType order; item data = the component pointer	-	-	with no ATC on the machine: 889 and 879 disabled	FUN_180171650@180171650 l.283083-283124
+1226	879	combo-sel	ATC(true): the ATC whose MdComponentId (Params +0x218, 16 bytes; FindComponentByID / UidEquals) equals the id held at object +0xc78 = UParams+8 (Params +0x4a8, ctor l.162568), else the first ATC (then SetATC)	ent+0x510 (16 bytes)	page+0x5350 (DDX_CBIndex): -1 from the ctor (l.282755); 0 when ATCs exist; then the index of the matching ATC	none	FUN_180171650@180171650 l.283088-283107; CToolSpindleComponent::ATC l.162639-162700
+1226	876	int	TurretFaceNumber = short UParams+0x20 (set to 1 when the spindle has no parent turret 303 / 307)	ent+0x528	MCShort +0x9818 Init(v, 1, Turret.NumFaces or 32000); side effect: the value is copied into the turret object +0xc78	876 and 878 enabled iff Turret() != null	FUN_180171c90@180171c90 l.283332-283335, l.283357-283368
+1226	901	static-text	bitmap 0x562 (transparent 0xc0c0c0)	-	picture	none	FUN_180172340@180172340 l.283613-283614
+1226	1098	static-text	bitmap button 0x561 (transparent 0xc0c0c0)	-	picture	none	FUN_180172340@180172340 l.283611-283612
+1226	999	enable-only	"Update Tools in this Spindle..."	-	-	enabled iff CMachineComponent::FindComponentsByType(spindle, 201 tools, -1, 0, 1) finds any	FUN_180172340@180172340 l.283616-283618
+2378	496	int	MinRPM	ent+0x508	MCLong +0x6090 Init(v, 0, MaxRPM)	none	FUN_180171e80@180171e80 l.283396-283398
+2378	968	int	MaxRPM	ent+0x50c	MCLong +0x6df8 Init(v, MinRPM, 0x7fffffff)	none	FUN_180171e80@180171e80 l.283399-283403
+2378	423	real	AnchorPt.x	ent+0x108	MCReal +0x36a8 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171e80@180171e80 l.283384-283387
+2378	430	real	AnchorPt.y	ent+0x110	MCReal +0x44a0 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171e80@180171e80 l.283388-283391
+2378	1106	real	AnchorPt.z	ent+0x118	MCReal +0x5298 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171e80@180171e80 l.283392-283395
+2378	2410	radio	ToolXform element 6 = UParams+0x58	ent+0x560	page+0x9f04: 1 (+Z, 2411) when |v - 1| < tol, 2 (-Z, 2412) when |v + 1| < tol, otherwise 0 (+X, 2410)	none	FUN_180172800@180172800 l.283781-283791; DDX FUN_1801711e0 l.282937
+2378	2413	static-text	bitmap 0x958 (2414: 0x957, 2415: 0x956; transparent 0x00ff00)	-	pictures	none	FUN_180171bc0@180171bc0 l.283300-283308
+2378	879	combo-items	names of the type-400 ATCs (as 1226)	-	-	with no ATC: 889 and 879 disabled	FUN_1801714c0@1801714c0 l.283018-283059
+2378	879	combo-sel	ATC(true) (as 1226)	-	page+0x9f00 (DDX_CBIndex), -1 from the ctor (l.282729)	none	FUN_1801714c0@1801714c0 l.283022-283042
+2378	901	static-text	bitmap 0x562	-	picture	none	FUN_180172480@180172480 l.283656-283657
+2378	1098	static-text	bitmap button 0x561	-	picture	none	FUN_180172480@180172480 l.283654-283655
+2378	999	enable-only	"Update Tools in this Spindle..."	-	-	enabled iff tools (201) are found under the spindle	FUN_180172480@180172480 l.283659-283661
+2379	496	int	MinRPM	ent+0x508	MCLong +0x6090 Init(v, 0, MaxRPM)	none	FUN_180171e80@180171e80 l.283396-283398 (called by FUN_180171fb0 l.283419)
+2379	968	int	MaxRPM	ent+0x50c	MCLong +0x6df8 Init(v, MinRPM, 0x7fffffff)	none	FUN_180171e80@180171e80 l.283399-283403
+2379	423	real	AnchorPt.x	ent+0x108	MCReal +0x36a8 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171e80@180171e80 l.283384-283387
+2379	430	real	AnchorPt.y	ent+0x110	MCReal +0x44a0 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171e80@180171e80 l.283388-283391
+2379	1106	real	AnchorPt.z	ent+0x118	MCReal +0x5298 SetValue(v, -1e38, 1e38, 0xffff)	none	FUN_180171e80@180171e80 l.283392-283395
+2379	924	static-text	SetToolOrientViewStr (as 1226)	ent+0x578 / ent+0x530..0x577	page+0x7b68 CString (DDX_Text l.282992)	none	FUN_180171fb0@180171fb0 l.283424-283426
+2379	876	int	TurretFaceNumber = short UParams+0x20	ent+0x528	MCShort +0x7b70 Init(v, 1, Turret.NumFaces or 32000); copies the value into the turret object +0xc78	876 and 878 enabled iff Turret() != null	FUN_180171fb0@180171fb0 l.283420-283438
+2379	901	static-text	bitmap 0x562	-	picture	none	FUN_180172480@180172480 l.283656-283657
+2379	1098	static-text	bitmap button 0x561	-	picture	none	FUN_180172480@180172480 l.283654-283655
+2379	999	enable-only	"Update Tools in this Spindle..."	-	-	enabled iff tools (201) are found under the spindle	FUN_180172480@180172480 l.283659-283661
+# Group B (lathe side) - control -> component value at page open. Decompile = ~/mastercam-re/work/mp/prm/mcmachinedef_all.c (l.N = line).
+# Page vtables were read from the RTTI in ~/mastercam-re/files/mcmachinedef.dll (CompleteObjectLocator -> vtable), not from the decompile.
+# Slots, checked against CPosnOrientDlg (1224) vt 0x18021e480: +0x210 = DoDataExchange (18015b0b0), +0x2f8 = OnInitDialog (FUN_1800bc690 l.151937 calls MCDialog::OnInitDialog),
+#   +0x380 = the class MapToDlg (1224: 18015b610; it calls FUN_1800bc600 l.151911 "CComponentTabDlg::MapToDlg"), +0x388 = MapFromDlg (1224: 18015b550).
+#   The base OnInitDialog of the geometry pages (CComponentGeoDlg 0x2f8 = FUN_180083550 l.100669) runs FUN_1800bc690 + the shared geometry fill FUN_180083250 l.100549; each class then calls its vfunc +0x380.
+# Template choice: the page window is created through the page's vfunc +0x2d0 with the component's ParamsIDD (FUN_180099bc0 l.119828) / GeoIDD (FUN_180099cc0 l.119870, FUN_180098af0 l.119122);
+#   the template id handed to the page ctor (e.g. 0x4a5 for CLatheCenterGeoDlg) is not the one shown.
+# Record offsets: Params(this) = this+0x20 (l.109766) = ent+0x68, so Params+P = ent+0x68+P; object offset X (0x20<=X<0xa30) = ent+X+0x48.
+# Ordinals as used here (meaning inferred from use): 3548 DDX_Control, 3547 int bound to a check box (0/1), 3627 DDX_Radio (int index of the first radio of a group), 3544 int index bound to a combo (DDX_CBIndex-like),
+#   3646 DDX_Text CString, 4282 EnableWindow(ctl, bool), 13643 ShowWindow(ctl, 0|5), 13906 UpdateData(bool), 13548 SetWindowText, 8010 CString::LoadString(id), 5128 GetDlgItem.
+# MCReal SetValue = vfunc +0x348(value, min, max, n). Constants: 0x47d2ced32a16a1b1 = 1e38, 0xc7d2ced32a16a1b1 = -1e38, 0x3f50624dd2f1a9fc = 0.001, 0x3ff0000000000000 = 1.0, 0x4066800000000000 = 180.0,
+#   0x4056800000000000 = 90.0, 0xc056800000000000 = -90.0. "0x2a16a1b1" = a limit the decompile prints truncated (as in the 1224 example); its full value is not visible -> written as printed.
+#
+# Shared geometry-page block (CComponentGeoDlg; ctor FUN_1800829d0 l.100191; DDX FUN_180082cc0 l.100326; fill FUN_180083250 l.100549; MapFromDlg FUN_1800831b0) applies to 1187 1188 1189 1197 1199 (lines "GEO-BASE" below repeated per page).
+#
+# 1180 Turret Comp Page / 2519 MT turret (same class): CTurretComponentPg vt 0x180229e98; ctor FUN_180172d10 l.283942 (template passed in: CTurretComponent::CreateParamsDlg @1800cd770 l.166594: type 0x133(307) -> 0x9d7=2519 else 0x49c=1180; ParamsIDD @1800ceb50 l.167869 same rule);
+#   DoDataExchange FUN_180173050 l.284027; OnInitDialog FUN_180173c20 l.284438; MapToDlg FUN_180173700 l.284263; component ptr = page+0x10c70. MT turret's vtable (0x1802313a0) uses the same CreateParamsDlg (slot 0x228 = 1800cd770).
+# 1187 Turret Geometry: CTurretGeo vt 0x1802299c8; ctor FUN_1801728d0 l.283796; DDX FUN_180172a40 l.283843; OnInitDialog FUN_180172cb0 l.283931; MapToDlg FUN_180172b50 l.283885; component = page+0x6450.
+# 1181 Chuck Comp Page: CChuckComponentPg vt 0x1801f8330; ctor FUN_18004c2d0 l.54964 (template 0x49d); DDX FUN_18004c450 l.55016; OnInitDialog FUN_18004ca30 l.55208 (FUN_1800bc690 + vfunc 0x380); MapToDlg FUN_18004c650 l.55081; MapFromDlg FUN_18004c550 l.55046; component = page+0x6ba8.
+# 1188 Chuck Geometry: CChuckGeo vt 0x1801f76b0; ctor FUN_1800496c0 l.53303; DDX FUN_180049840 l.53354; OnInitDialog FUN_180049e00 l.53554; MapToDlg FUN_180049a90 l.53443; MapFromDlg FUN_180049930 l.53381; component = page+0xa9f8.
+# 1182 Tailstock Comp Page: CTailstockComponentPg vt 0x180226338; ctor FUN_18016b8c0 l.279561 (template 0x49e); DDX FUN_18016bae0 l.279623; OnInitDialog FUN_18016c2d0 l.279865; MapToDlg FUN_18016bec0 l.279734; component = page+0x7bf0 (also base page+0x1550).
+# 1189 Tailstock Geometry: CTailstockGeo vt 0x180225de8; ctor FUN_18016b210 l.279375; DDX FUN_18016b3c0 l.279428; OnInitDialog FUN_18016b820 l.279550; MapToDlg FUN_18016b5a0 l.279484; component = page+0xab88.
+# 1197 Lathe center geometry: CLatheCenterGeoDlg vt 0x18020c280; ctor FUN_1800ece50 l.188978; DDX FUN_1800ecfb0 l.189029; OnInitDialog FUN_1800ed330 l.189159; MapToDlg FUN_1800ed100 l.189078; component = page+0x8e80. GeoIDD @1800a5930 = 0x4ad (l.131087).
+# 1198 Steady rest params: CSteadyRestCompPg vt 0x180222b48; ctor FUN_180164e60 l.274850 (template 0x4ae); DDX FUN_180164fd0 l.274901; OnInitDialog FUN_180165310 l.275029; MapToDlg FUN_180165100 l.274950; component = page+0x1550.
+# 1199 Chuck jaws geometry: CChuckJawsGeoDlg vt 0x1801f7c88; ctor FUN_180049fd0 l.53639 (template 0x4af); DDX FUN_18004a2f0 l.53724; OnInitDialog FUN_18004b760 l.54452; MapToDlg FUN_18004aed0 l.54171; component = page+0xe100, its chuck (CChuckJawsComponent::Chuck = parent of type 0x6a) = page+0xe108.
+# 2394 Turret Positions Page: CTurretPositionsPg vt 0x18022a6f8; ctor FUN_180175030 l.285302 (template 0x95a; created by MTTurretComponent::CreateAdditionalParamsDlg l.324322 with GetTurretIndexPositionInfo(this)); DDX FUN_180175610 l.285522; OnInitDialog FUN_1801763d0 l.286143; MapToDlg FUN_180175760 l.285564;
+#   TurretIndexPositionInfo* = page+0x3508 = MT turret object +0xc98 (GetTurretIndexPositionInfo @1801a8600 l.324431) -> OUTSIDE the ASSOC 12 body (>= 0xa30); how it is stored in the file is NOT DECODED here.
+# 2396 Multi-Station Tool Location Comp Page: MdToolLocCompPg vt 0x180230848; ctor FUN_1801a2d70 l.320360 (template 0x95c; created by MdToolLocator::CreateParamsDlg @18018a2e0 l.301569 with a MdToolLocatorViewModel); DDX FUN_1801a3ee0 l.321001; OnInitDialog FUN_1801a5770 l.321957; MapToDlg FUN_1801a4e70 l.321586;
+#   view model = page+0xa6b0; its +0x10 = the IMdToolLocator interface (RTDynamicCast l.329659) = MdToolLocator subobject at +0xc70 (RTTI COL offset 3184), current station = vm+0x18 (FUN_1801ae940 l.329737). Station values come from station-interface vfuncs (FUN_1801b03xx l.331185-331320); the class behind them and its record layout are NOT DECODED.
+#
+#IDD	ctl	shows	source	record	format/transform	enable/visible	citation
+1180	296	int	CTurretComponent::UParams+0x10 (short) [UParams = Params+0x4a0, l.168761]	ent+0x518	MCShort::Init(v, 1, 32000); bound and filled only when !CCNCMachine::FromMCExtensions(machine)	-	FUN_180173050@180173050 l.284050; FUN_180173700@180173700 l.284287
+1180	1002	real	UParams+0x8	ent+0x510	SetValue(v, 0, 1e38, 0xffff); seconds (label 2445 "sec.")	-	FUN_180173050 l.284059; FUN_180173700 l.284309
+1180	946	check	UParams+0xa8 (byte, (char) -> int)	ent+0x5b0	only when !FromMCExtensions	-	FUN_180173050 l.284052; FUN_180173700 l.284290
+1180	911	real	UParams+0x98	ent+0x5a0	SetValue(v, 0, 1e38, 0xffff); only when !FromMCExtensions	enabled iff 946 checked (l.284294)	FUN_180173050 l.284053; FUN_180173700 l.284292
+1180	949	check	UParams+0xa9 (byte)	ent+0x5b1	only when !FromMCExtensions	-	FUN_180173050 l.284055; FUN_180173700 l.284297
+1180	912	real	UParams+0xa0	ent+0x5a8	SetValue(v, 0, 1e38, 0xffff); only when !FromMCExtensions	enabled iff 949 checked (l.284301)	FUN_180173050 l.284056; FUN_180173700 l.284299
+1180	915	real	UParams+0xb0	ent+0x5b8	SetValue(v, 0, 1e38, 0xffff); only when !FromMCExtensions	-	FUN_180173050 l.284057; FUN_180173700 l.284304
+1180	906	real	CTurretComponent::SlantAngle(comp,1) = UParams+0x90 raw (SlantAngle(0) would x 0.0174533, so the stored value is degrees) [@1800cf8b0 l.168548]	ent+0x598	SetValue(v, -90, 90, 0xffff); degrees	-	FUN_180173050 l.284063; FUN_180173700 l.284331
+1180	496	int	CTurretComponent::MinLiveToolRPM = UParams+0x80 (long) [@1800ceb10 l.167839]	ent+0x588	MCLong::Init(min, 0, max)	-	FUN_180173050 l.284064; FUN_180173700 l.284313
+1180	968	int	CTurretComponent::MaxLiveToolRPM = UParams+0x84 (long) [@1800ceae0 l.167812]	ent+0x58c	MCLong::Init(max, min, 0x7fffffff)	-	FUN_180173050 l.284067; FUN_180173700 l.284316
+1180	306	radio	UParams+0x14 (int): 2 -> index 1, 3 -> index 2, other -> index 0	ent+0x51c	DDX_Radio int page+0x80d8; index 0 = 306 "Minimize index time"	-	FUN_180173050 l.284046; FUN_180173700 l.284333-284341
+1180	307	radio	same group: checked when UParams+0x14 == 2	ent+0x51c	"Index CCW only"	-	FUN_180173700 l.284333
+1180	309	radio	same group: checked when UParams+0x14 == 3	ent+0x51c	"Index CW only"	-	FUN_180173700 l.284336
+1180	423	real	CMachineComponent::AnchorPt x = this+0xc0 [@180087cf0 l.104591]	ent+0x108	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180173050 l.284060; FUN_180173700 l.284318
+1180	430	real	AnchorPt y = this+0xc8	ent+0x110	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180173050 l.284061; FUN_180173700 l.284322
+1180	1106	real	AnchorPt z = this+0xd0	ent+0x118	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180173050 l.284062; FUN_180173700 l.284326
+1180	336	int	CTurretComponent::RotaryAxis = Params+0x4a0 (int) [@1800ceb80 l.167893] -> page+0x6fc8 = CAxisPickerCtrl(+0x6098)+0xf30	ent+0x508	axis picker (CAxisPickerCtrl ctor FUN_180020e10 l.23922: axis codes 1,2,3,7,8,9, captions strings 0x7ad-0x7b2 = 1965-1970 "+X".."-Z"); all slots shown; drawing as 1219 450	-	FUN_180173050 l.284036; FUN_180173700 l.284280-284281
+1180	338	int	derived indexed-tool-axis code page+0x7fe8 (picker +0x70b8 +0xf30) from RotaryAxis and CTurretComponent::IndexedToolAxis = UParams+0x4 [@1800cdf30 l.167155]	ent+0x50c (input)	FUN_1801732c0: first normalises IndexedToolAxis in the component (RotaryAxis in {2,8}: keep 1|7 else set 7; otherwise keep 2|8 else set 8); then VTL(machine): RotaryAxis not in {2,8} -> (ITA==2 ? 1 : 7), else (ITA==1 ? 3 : 9); not VTL: RotaryAxis not in {2,8} -> (ITA==2 ? 2 : 8), else (ITA==1 ? 1 : 7). After picker 336 is drawn (OnDrawItem FUN_180173bc0 -> FUN_180174030 l.284580, flags +0x7fec..): not VTL and RotaryAxis not 2/8: slots 0, 3 only, the code 2/8 else 8; VTL and RotaryAxis 1/7: slots 1, 4 only, the code 3/9 else 3; otherwise slots 2, 5 only, the code 1/7 else 7	-	FUN_180173050 l.284037; FUN_1801732c0@1801732c0 l.284083-284157
+1180	318	none	bitmap chosen from [0x633,0x634,0x63b,0x63c,0x637,0x638,0x639,0x63a,0x636,0x635,0x63d,0x63e] at index (code338-1 < 2 ? 1 : 0) + (VTL*3 + r)*2, r = 0 if RotaryAxis in {1,7}, 1 if in {2,8}, else 2	-	image only	-	FUN_180173050 l.284043; FUN_180173e70@180173e70 l.284526-284556
+1180	312	none	bitmap 0x53e	-	image	-	FUN_180173c20 l.284463
+1180	313	none	bitmap 0x53d	-	image	-	FUN_180173c20 l.284464
+1180	315	none	bitmap 0x53c	-	image	-	FUN_180173c20 l.284465
+1180	769	none	bitmap 0x5c9	-	image (UIBitmap)	-	FUN_180173c20 l.284466
+1180	770	none	bitmap 0x5c8	-	image (UIBitmap)	-	FUN_180173c20 l.284467
+1180	1098	none	bitmap button 0x561	-	transparency 0xc0c0c0	-	FUN_180173c20 l.284468-284469
+1180	999	enable-only	-	-	"Update Tools in this Turret..."	enabled iff the turret has descendants of type 0xc9 (201 tool) or 0xcf (207 tool locator) (FindComponentsByType)	FUN_180173c20 l.284471-284475
+2519	906	real	as 1180/906	ent+0x598	SetValue(v, -90, 90, 0xffff)	-	FUN_180173700 l.284331
+2519	496	int	as 1180/496	ent+0x588	MCLong::Init(min, 0, max)	-	FUN_180173700 l.284313
+2519	968	int	as 1180/968	ent+0x58c	MCLong::Init(max, min, 0x7fffffff)	-	FUN_180173700 l.284316
+2519	306	radio	as 1180/306	ent+0x51c	index from UParams+0x14 (2->1, 3->2, else 0)	-	FUN_180173700 l.284333
+2519	307	radio	as 1180/307	ent+0x51c	-	-	FUN_180173700 l.284333
+2519	309	radio	as 1180/309	ent+0x51c	-	-	FUN_180173700 l.284336
+2519	423	real	AnchorPt x	ent+0x108	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180173700 l.284318
+2519	430	real	AnchorPt y	ent+0x110	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180173700 l.284322
+2519	1106	real	AnchorPt z	ent+0x118	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180173700 l.284326
+2519	336	int	as 1180/336 (RotaryAxis)	ent+0x508	axis picker	-	FUN_180173700 l.284280
+2519	338	int	as 1180/338 (derived code)	ent+0x50c (input)	axis picker	-	FUN_1801732c0 l.284083
+2519	318	none	as 1180/318	-	image	-	FUN_180173e70 l.284526
+2519	312	none	bitmap 0x53e	-	image	-	FUN_180173c20 l.284463
+2519	313	none	bitmap 0x53d	-	image	-	FUN_180173c20 l.284464
+2519	315	none	bitmap 0x53c	-	image	-	FUN_180173c20 l.284465
+2519	769	none	bitmap 0x5c9	-	image	-	FUN_180173c20 l.284466
+2519	770	none	bitmap 0x5c8	-	image	-	FUN_180173c20 l.284467
+2519	1098	none	bitmap button 0x561	-	-	-	FUN_180173c20 l.284468
+2519	999	enable-only	-	-	-	enabled iff tool (201) / tool locator (207) children exist	FUN_180173c20 l.284475
+2519	1002	real	as 1180/1002 UParams+0x8	ent+0x510	SetValue(v, 0, 1e38, 0xffff); seconds	-	FUN_180173700 l.284309
+2519	-	none	NOTE: DDX binds 296/946/911/949/912/915 only when !FromMCExtensions; 2519 has none of them and is used for type 307 (made when the machine is FromMCExtensions, sec. 3.1) - with FromMCExtensions false the DDX would address absent controls (not decoded what MFC does then)	-	-	-	FUN_180173050 l.284047-284058
+1187	137	combo-items	GEO-BASE: items for each geometry type in the component's list this+0xc50 (count this+0xc58): 0->1865 "No geometry", 1->1866 "Parametric", 2->1867 "Solid entity", 7->1859 "STL entity", 3->1868 "Block", 4->1869 "Cylinder", 5->1870 "Extrude", 6->1871 "Revolve"; item data = type	- (object +0xc50, outside body; built at run time by InitGeoTypes)	string ids from mcmachinedefres	-	FUN_180082d80@180082d80 l.100354-100460
+1187	137	combo-sel	GEO-BASE: item whose data == CMachineComponent::GeoType = Params+0x248 [l.107631]	ent+0x2b0	no match -> item 0	-	FUN_180082d80 l.100461-100477
+1187	843	real	GEO-BASE: CMachineComponent::ChordTol = Params+0x178, raised to tol_exref when smaller (written back) [@180088430 l.104968]	ent+0x1e0	SetValue(v, tol_exref, 1e38, 0xffff)	-	FUN_180082cc0 l.100334; FUN_180083250 l.100579-100581
+1187	239	int	GEO-BASE: CMachineComponent::Color = this+0xa0 (byte) [@1800884a0 l.105004]	ent+0xe8	MCByte::Init(v, 0, 255)	-	FUN_180082cc0 l.100335; FUN_180083250 l.100582-100583
+1187	846	int	GEO-BASE: CMachineComponent::Transparency = this+0x1a0 (byte) [@18008fdc0 l.111730]	ent+0x1e8	trackbar range 0..255 (Ordinal_13318), TBM_SETPOS(0x405) = value	-	FUN_180082cc0 l.100333; FUN_180083250 l.100606-100608
+1187	236	none	GEO-BASE: bitmap button 0x61d2 (core resource)	-	-	-	FUN_180083250 l.100599-100601
+1187	304	int	CTurretComponent::GeoParams+0x10 (short) [GeoParams = Params+0x4b8, @1800cdd00 l.166914]	ent+0x530	MCShort::Init(v, 3, 1000); number of sides	-	FUN_180172a40 l.283851; FUN_180172b50 l.283912
+1187	1123	real	GeoParams+0x8	ent+0x528	SetValue(v, 0.001, 1e38, 0xffff); thickness	-	FUN_180172a40 l.283849; FUN_180172b50 l.283915
+1187	218	real	GeoParams+0x0	ent+0x520	SetValue(v, 0.001, 1e38, 0xffff); width across flats	-	FUN_180172a40 l.283850; FUN_180172b50 l.283920
+1187	321	none	bitmap 0x53f	-	image	-	FUN_180172a40 l.283852; FUN_180172b50 l.283910
+1181	496	int	CChuckComponent::MinSpindleSpeed = UParams+0x0 (long) [UParams = Params+0x4a0 @180092f20 l.114393; l.114021]	ent+0x508	MCLong::Init(min, 0, max)	disabled (with label 630) when CCNCMachine::Type(machine) is neither 2 nor 0	FUN_18004c450 l.55025; FUN_18004c650 l.55113, l.55118-55128
+1181	968	int	CChuckComponent::MaxSpindleSpeed = UParams+0x4 (long) [l.113994]	ent+0x50c	MCLong::Init(max, min, 0x7fffffff)	disabled (with label 631) when machine type not 2 and not 0	FUN_18004c450 l.55026; FUN_18004c650 l.55116, l.55118-55128
+1181	981	check	UParams+0x40 (byte)	ent+0x548	when GeoType != 1 the component byte is first set to 0 (written back) and the button disabled	disabled when GeoType != 1	FUN_18004c450 l.55023-55024; FUN_18004c650 l.55133-55140
+1181	813	real	UParams+0x10	ent+0x518	SetValue(v, -1e38, 1e38, 0xffff)	enabled iff 981 unchecked	FUN_18004c450 l.55027; FUN_18004c650 l.55143-55146
+1181	982	check	UParams+0x41 (byte)	ent+0x549	-	-	FUN_18004c450 l.55028; FUN_18004c650 l.55148
+1181	815	real	UParams+0x50	ent+0x558	SetValue(v, 0, 1e38, 0xffff); maximum clearance	hidden (with label 633) unless the machine exists and CCNCMachine::FromMCExtensions	FUN_18004c450 l.55029; FUN_18004c650 l.55151, l.55160-55168
+1181	814	real	UParams+0x48	ent+0x550	SetValue(v, 0, 1e38, 0xffff); default clearance	hidden (with label 632) unless FromMCExtensions	FUN_18004c450 l.55032; FUN_18004c650 l.55155, l.55160-55172
+1181	978	none	bitmap 0x645 (transparency 0xff00)	-	image	-	FUN_18004c450 l.55022; FUN_18004c650 l.55131
+1188	137	combo-items	GEO-BASE (see 1187/137)	-	-	-	FUN_180082d80 l.100354
+1188	137	combo-sel	GEO-BASE: GeoType	ent+0x2b0	-	-	FUN_180082d80 l.100466-100477
+1188	843	real	GEO-BASE: ChordTol	ent+0x1e0	SetValue(v, tol_exref, 1e38, 0xffff)	-	FUN_180083250 l.100579
+1188	239	int	GEO-BASE: Color	ent+0xe8	MCByte::Init(v, 0, 255)	-	FUN_180083250 l.100583
+1188	846	int	GEO-BASE: Transparency	ent+0x1e8	trackbar 0..255	-	FUN_180083250 l.100606-100608
+1188	236	none	GEO-BASE: bitmap button 0x61d2	-	-	-	FUN_180083250 l.100601
+1188	258	combo-items	strings 0x70a..0x70e = 1802 "Collet", 1803 "2 Jaw", 1804 "3 Jaw", 1805 "4 Jaw", 1806 "6 Jaw"	-	CB_ADDSTRING in that order	-	FUN_180049a90@180049a90 l.53482-53487
+1188	258	combo-sel	CChuckComponent::UParams+0x8 (short): 2->1, 3->2, 4->3, 6->4, other->0 (Collet)	ent+0x510	int page+0xa9f0 bound by Ordinal_3544	-	FUN_180049840 l.53361; FUN_180049a90 l.53488-53504
+1188	257	real	CChuckComponent::GeoParams+0x0 [GeoParams = Params+0x4b8 @180091520 l.112964]; if <= 0.001 it is first set to 1.0 (written back)	ent+0x520	SetValue(v, GeoParams+8 + 0.001, 1e38, 0xffff); OD	-	FUN_180049840 l.53365; FUN_180049a90 l.53505-53509, l.53520-53525
+1188	256	real	GeoParams+0x8	ent+0x528	SetValue(v, 0, GeoParams+0 - 0.001, 0xffff); ID	-	FUN_180049840 l.53364; FUN_180049a90 l.53515-53519
+1188	255	real	GeoParams+0x10; if <= 0.001 first set to 1.0 (written back)	ent+0x530	SetValue(v, GeoParams+0x20 + 0.001, 1e38, 0xffff); thickness	-	FUN_180049840 l.53366; FUN_180049a90 l.53510-53514, l.53536-53542
+1188	260	real	GeoParams+0x18	ent+0x538	SetValue(v, 0, 1e38, 0xffff); channel width	enabled (with label 820) iff 258 index != 0 (not Collet)	FUN_180049840 l.53362; FUN_180049a90 l.53532-53535; FUN_180049f60 l.53620-53635
+1188	254	real	GeoParams+0x20	ent+0x540	SetValue(v, 0, GeoParams+0x10 - 0.001, 0xffff); channel depth	enabled (with label 815) iff 258 index != 0	FUN_180049840 l.53363; FUN_180049a90 l.53526-53531; FUN_180049f60 l.53632-53634
+1188	767	none	bitmap 0x586	-	image	-	FUN_180049840 l.53367; FUN_180049a90 l.53480
+1182	480	check	CTailstockComponent::ProgrammableQuill = UParams+0x20 (byte) [UParams = Params+0x4a0 @1800be6e0 l.153874; @1800be380 l.153587: forced to 0 in the component when GeoType != 1]	ent+0x528	-	disabled (and value 0) when GeoType != 1	FUN_18016bae0 l.279631; FUN_18016bec0 l.279783-279784; FUN_18016bc00 l.279647-279657
+1182	950	real	CTailstockComponent::RetractedPos = UParams+0x0 [@1800be420 l.153645]	ent+0x508	SetValue(v, 0x2a16a1b1 (as printed), AdvancedPos, 0xffff); retracted position	enabled iff 480 checked	FUN_18016bae0 l.279633; FUN_18016bec0 l.279769-279772; FUN_18016bc00 l.279663
+1182	859	real	CTailstockComponent::AdvancedPos = UParams+0x8 [@1800bcab0 l.152147]	ent+0x510	SetValue(v, RetractedPos, 0x2a16a1b1 (as printed), 0xffff); maximum advanced position	enabled iff 480 checked	FUN_18016bae0 l.279632; FUN_18016bec0 l.279773-279776; FUN_18016bc00 l.279669
+1182	335	real	CTailstockComponent::QuillFeedrate(0) = UParams+0x10 [@1800be3c0 l.153608-153620]	ent+0x518	SetValue(v, 0, 0x2a16a1b1, 0xffff). Box labelled 638 "in./min."; note QuillFeedrate(-1) picks index (IsMetric()==0), i.e. +0x10 when metric - the label/slot pairing is as the code has it	enabled iff 480 checked	FUN_18016bae0 l.279634; FUN_18016bec0 l.279777-279779; FUN_18016bc00 l.279675
+1182	458	real	QuillFeedrate(1) = UParams+0x18	ent+0x520	SetValue(v, 0, 0x2a16a1b1, 0xffff); box labelled 640 "mm/min."	enabled iff 480 checked	FUN_18016bae0 l.279635; FUN_18016bec0 l.279780-279782; FUN_18016bc00 l.279679
+1182	1012	static-text	string 0x733 + IsMetric() = 1843 "in" / 1844 "mm"	-	DDX_Text CString page+0x1a08	enabled iff 480 checked	FUN_18016bae0 l.279629; FUN_18016c370 l.279901-279902; FUN_18016bc00 l.279665
+1182	1014	static-text	same: 1843 "in" / 1844 "mm"	-	CString page+0x1a10	enabled iff 480 checked	FUN_18016bae0 l.279630; FUN_18016c370 l.279903; FUN_18016bc00 l.279671
+1182	1035	real	AnchorPt x (this+0xc0)	ent+0x108	SetValue(v, 0x2a16a1b1, 0x2a16a1b1, 0xffff) (limits printed truncated)	-	FUN_18016bae0 l.279636; FUN_18016bec0 l.279785-279787
+1182	1036	real	AnchorPt y	ent+0x110	same	-	FUN_18016bae0 l.279637; FUN_18016bec0 l.279788-279790
+1182	1037	real	AnchorPt z	ent+0x118	same	-	FUN_18016bae0 l.279638; FUN_18016bec0 l.279792-279794
+1182	794	none	bitmap 0x626	-	image	-	FUN_18016bae0 l.279639; FUN_18016bec0 l.279764
+1182	797	none	bitmap 0x625	-	image	-	FUN_18016bae0 l.279640; FUN_18016bec0 l.279767
+1182	760	enable-only	-	-	"--->"	enabled iff 480 checked (0x2f8)	FUN_18016bc00 l.279683
+1182	761	enable-only	-	-	"<---"	enabled iff 480 checked (0x2f9)	FUN_18016bc00 l.279685
+1182	311	enable-only	-	-	group; also labels 308, 310, 638, 640 and group 623	enabled iff 480 checked (0x137,0x134,0x136,0x26f,0x27e,0x280)	FUN_18016bc00 l.279659-279681
+1189	137	combo-items	GEO-BASE (hidden in the template)	-	-	-	FUN_180082d80 l.100354
+1189	137	combo-sel	GEO-BASE: GeoType	ent+0x2b0	-	-	FUN_180082d80 l.100466-100477
+1189	843	real	GEO-BASE: ChordTol	ent+0x1e0	SetValue(v, tol_exref, 1e38, 0xffff)	-	FUN_180083250 l.100579
+1189	239	int	GEO-BASE: Color	ent+0xe8	MCByte::Init(v, 0, 255)	-	FUN_180083250 l.100583
+1189	846	int	GEO-BASE: Transparency	ent+0x1e8	trackbar 0..255	-	FUN_180083250 l.100606-100608
+1189	236	none	GEO-BASE: bitmap button 0x61d2	-	-	-	FUN_180083250 l.100601
+1189	272	real	CTailstockComponent::GeoParams+0x18 [GeoParams = Params+0x4c8 @1800bd6f0 l.152777]	ent+0x548	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); quill extension	-	FUN_18016b3c0 l.279437; FUN_18016b5a0 l.279529-279532
+1189	271	real	GeoParams+0x10	ent+0x540	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); quill height	-	FUN_18016b3c0 l.279438; FUN_18016b5a0 l.279525-279528
+1189	268	real	GeoParams+0x28	ent+0x558	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); block width	-	FUN_18016b3c0 l.279434; FUN_18016b5a0 l.279513-279516
+1189	269	real	GeoParams+0x30	ent+0x560	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); block height	-	FUN_18016b3c0 l.279435; FUN_18016b5a0 l.279517-279520
+1189	270	real	GeoParams+0x20	ent+0x550	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); block length	-	FUN_18016b3c0 l.279436; FUN_18016b5a0 l.279521-279524
+1189	274	real	GeoParams+0x0	ent+0x530	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); quill diameter	-	FUN_18016b3c0 l.279439; FUN_18016b5a0 l.279533-279536
+1189	276	real	GeoParams+0x8	ent+0x538	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); quill length	-	FUN_18016b3c0 l.279440; FUN_18016b5a0 l.279537-279540
+1189	281	none	bitmap 0x537	-	image	-	FUN_18016b3c0 l.279441; FUN_18016b5a0 l.279509
+1189	282	none	bitmap 0x539	-	image	-	FUN_18016b3c0 l.279442; FUN_18016b5a0 l.279512
+1197	137	combo-items	GEO-BASE	-	-	-	FUN_180082d80 l.100354
+1197	137	combo-sel	GEO-BASE: GeoType	ent+0x2b0	-	-	FUN_180082d80 l.100466-100477
+1197	843	real	GEO-BASE: ChordTol	ent+0x1e0	SetValue(v, tol_exref, 1e38, 0xffff)	-	FUN_180083250 l.100579
+1197	239	int	GEO-BASE: Color	ent+0xe8	MCByte::Init(v, 0, 255)	-	FUN_180083250 l.100583
+1197	846	int	GEO-BASE: Transparency	ent+0x1e8	trackbar 0..255	-	FUN_180083250 l.100606-100608
+1197	236	none	GEO-BASE: bitmap button 0x61d2	-	-	-	FUN_180083250 l.100601
+1197	273	real	CLatheCenterComponent::GeoParams+0x8 [GeoParams = Params+0x4a0 @1800a5940 l.131100]	ent+0x510	SetValue(v, 0.001, 1e38, 0xffff); center diameter	-	FUN_1800ecfb0 l.189038; FUN_1800ed100 l.189109-189113
+1197	279	real	GeoParams+0x10	ent+0x518	SetValue(v, 1.0, 180.0, 0xffff); point angle, shown as stored (no conversion in the page)	-	FUN_1800ecfb0 l.189040; FUN_1800ed100 l.189119-189123
+1197	277	real	GeoParams+0x18	ent+0x520	SetValue(v, 0.001, 1e38, 0xffff); center length	-	FUN_1800ecfb0 l.189039; FUN_1800ed100 l.189114-189118
+1197	1106	real	GeoParams+0x0	ent+0x508	SetValue(v, -1e38, 1e38, 0xffff); position along axis	-	FUN_1800ecfb0 l.189043; FUN_1800ed100 l.189124-189127
+1197	1111	enable-only	CLatheCenterComponent::CalcAxisPosFromStock(comp, &d) result	-	"From Stock..."	enabled iff CalcAxisPosFromStock returns true	FUN_1800ecfb0 l.189036; FUN_1800ed100 l.189106-189108
+1197	133	none	bitmap 0x53a	-	image	-	FUN_1800ecfb0 l.189035; FUN_1800ed100 l.189105
+1197	25345	enable-only	FUN_180083110: component type in {1, 0x6b, 0x192} and CCNCMachine::Type == 2 and TpGroup != 0	-	"Preview Lathe Boundaries..." (hidden in template)	shown (ShowWindow 5) when the rule is true	FUN_1800ed330 l.189167-189170; FUN_180083110 l.100498
+1198	1035	real	AnchorPt x (this+0xc0)	ent+0x108	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180164fd0 l.274910; FUN_180165100 l.274976-274979
+1198	1036	real	AnchorPt y	ent+0x110	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180164fd0 l.274911; FUN_180165100 l.274980-274983
+1198	1037	real	AnchorPt z	ent+0x118	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_180164fd0 l.274914; FUN_180165100 l.274984-274987
+1198	918	static-text	global: LATHEPROJECTCLASS::SteadyRestDefined(*pvProjectMgr_exref) ? 0x677 = 1655 "Lathe Collision Avoidance Boundary (defined)" : 0x679 = 1657 "... (not defined)"	-	group caption set by SetWindowText	disabled when CCNCMachine::TpGroup(machine) == 0	FUN_180164fd0 l.274908; FUN_180165430@180165430 l.275110-275117; FUN_180165100 l.274989-274994
+1198	919	none	bitmap 0x58b	-	image	disabled when TpGroup == 0	FUN_180164fd0 l.274907; FUN_180165100 l.274988, l.274993
+1198	131	enable-only	-	-	"Select..."	disabled when TpGroup == 0	FUN_180164fd0 l.274909; FUN_180165100 l.274994
+1199	137	combo-items	GEO-BASE (hidden in the template)	-	-	-	FUN_180082d80 l.100354
+1199	137	combo-sel	GEO-BASE: GeoType	ent+0x2b0	-	-	FUN_180082d80 l.100466-100477
+1199	843	real	GEO-BASE: ChordTol	ent+0x1e0	SetValue(v, tol_exref, 1e38, 0xffff)	-	FUN_180083250 l.100579
+1199	239	int	GEO-BASE: Color	ent+0xe8	MCByte::Init(v, 0, 255)	-	FUN_180083250 l.100583
+1199	846	int	GEO-BASE: Transparency	ent+0x1e8	trackbar 0..255	-	FUN_180083250 l.100606-100608
+1199	236	none	GEO-BASE: bitmap button 0x61d2	-	-	-	FUN_180083250 l.100601
+1199	802	radio	CChuckJawsComponent::GeoParams+0x20 (byte; index 0 = 802 "Parameters", 1 = 804) [GeoParams = Params+0x538 @180095070 l.116001]	ent+0x5c0	DDX_Radio int page+0x7128	-	FUN_18004a2f0 l.53734; FUN_18004aed0 l.54210-54211
+1199	804	radio	same group: checked when GeoParams+0x20 == 1	ent+0x5c0	-	-	FUN_18004aed0 l.54211
+1199	807	enable-only	-	-	"Chain..."	enabled iff radio index != 0 (0x327)	FUN_18004a4e0 l.53779-53780
+1199	809	enable-only	-	-	group "Position"	enabled iff radio index == 0 (0x329)	FUN_18004a4e0 l.53781-53783
+1199	225	combo-items	list items 0x718..0x71e = 1816 "OD #1", 1817 "OD #2", 1818 "OD #3", 1819 "OD #4", 1820 "ID #1", 1821 "ID #2", 1822 "ID #3"; image i (image list page+0xe0f8; its bitmaps NOT DECODED, built by FUN_18004a920)	-	list view (InsertItem mask 3)	enabled iff radio index == 0	FUN_18004aaf0@18004aaf0 l.54060-54086; FUN_18004a700 l.53880
+1199	225	combo-sel	CChuckJawsComponent::UParams+0x90 (byte; > 7 -> 6) [UParams = Params+0x4a0 @180098200 l.118747]	ent+0x598	selected + EnsureVisible	-	FUN_18004aaf0 l.54087-54093
+1199	1114	real	GeoParams+0x0	ent+0x5a0	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); jaw width	enabled (with label 819) iff radio == 0	FUN_18004a2f0 l.53741; FUN_18004aed0 l.54252-54255; FUN_18004a700 l.53883-53885
+1199	1115	real	GeoParams+0x10	ent+0x5b0	SetValue(v, 0, 0x2a16a1b1, 0xffff); width step	enabled (with label 822) iff radio == 0	FUN_18004a2f0 l.53738; FUN_18004aed0 l.54242-54244; FUN_18004a700 l.53887-53889
+1199	1118	real	GeoParams+0x28	ent+0x5c8	SetValue(v, 0, 0x2a16a1b1, 0xffff); thickness	disabled (with label 823) when the parent chuck's UParams+0x8 == 1 (Collet)	FUN_18004a2f0 l.53743; FUN_18004aed0 l.54220-54226, l.54256-54258
+1199	1116	real	GeoParams+0x8	ent+0x5a8	SetValue(v, 0.001, 0x2a16a1b1, 0xffff); jaw height	enabled (with label 824) iff radio == 0	FUN_18004a2f0 l.53739; FUN_18004aed0 l.54245-54248; FUN_18004a700 l.53891-53893
+1199	1117	real	GeoParams+0x18	ent+0x5b8	SetValue(v, 0, 0x2a16a1b1, 0xffff); height step	enabled (with label 825) iff radio == 0	FUN_18004a2f0 l.53740; FUN_18004aed0 l.54249-54251; FUN_18004a700 l.53895-53897
+1199	1062	enable-only	-	-	"Make from 2 points..."	enabled iff radio == 0	FUN_18004a700 l.53881
+1199	1110	check	UParams+0x92 (byte != 0); set to 0 in the component first when CChuckJawsComponent::Stock() finds no stock (type 1) component	ent+0x59a	FUN_18004a4e0 also forces it to 0 when radio != 0	enabled iff page+0xe128 (= CChuckJawsComponent::CalcJawPos result when radio == 0, else 0)	FUN_18004a2f0 l.53735; FUN_18004aed0 l.54212-54218; FUN_18004a4e0 l.53784-53795
+1199	1122	check	UParams+0x93 (byte != 0)	ent+0x59b	-	enabled iff 1110 checked and list selection (225) < 4 (OD #1..#4)	FUN_18004a2f0 l.53737; FUN_18004aed0 l.54229-54230; FUN_18004a5a0 l.53815-53823
+1199	1119	real	UParams+0x78	ent+0x580	SetValue(v, 0, 0x2a16a1b1, 0xffff); grip length	enabled (with label 1120) iff 1110 checked	FUN_18004a2f0 l.53742; FUN_18004aed0 l.54231-54233; FUN_18004a5a0 l.53812-53814
+1199	25500	real	|UParams+0x88| * 2	ent+0x590	SetValue(2|v|, 0, 0x2a16a1b1, 0xffff); diameter (radius stored)	enabled (with label 245) iff radio == 0 and 1110 unchecked	FUN_18004a2f0 l.53744; FUN_18004aed0 l.54234-54237; FUN_18004a5a0 l.53826-53828
+1199	25511	real	UParams+0x80	ent+0x588	SetValue(v, -1e38, 0x2a16a1b1, 0xffff); Z	enabled (with label 249) iff radio == 0 and 1110 unchecked	FUN_18004a2f0 l.53745; FUN_18004aed0 l.54238-54241; FUN_18004a5a0 l.53831-53833
+1199	1099	check	page+0xe128 (char) = CChuckJawsComponent::CalcJawPos(comp, &p2d) result when radio == 0, else 0 - not a record field	-	labelled "Z only" in the template; value is what the code assigns	enabled iff radio == 0 and 1110 unchecked	FUN_18004a2f0 l.53736; FUN_18004a4e0 l.53784-53790; FUN_18004aed0 l.54228; FUN_18004a5a0 l.53840-53841
+1199	1098	enable-only	-	-	"Select..."	enabled iff radio == 0 and 1110 unchecked (0x44a)	FUN_18004a5a0 l.53836-53837
+1199	2376	enable-only	-	-	"From Machine"	hidden when !MultiTaskingIsValid(); enabled iff radio == 0, the chuck has an EventAxis, and the machine has a type 0x6b component other than this one	FUN_18004a700 l.53860-53879; FUN_18004aed0 l.54259-54262
+1199	1121	none	bitmap 0x501	-	image	-	FUN_18004a2f0 l.53747; FUN_18004aed0 l.54203
+1199	1112	none	bitmap 0x585	-	image	-	FUN_18004a2f0 l.53748; FUN_18004aed0 l.54206
+1199	1113	none	UIBitmap; transparency set but no SetBitmap in the open path	-	bitmap NOT DECODED (set elsewhere, if at all)	-	FUN_18004a2f0 l.53749; FUN_18004aed0 l.54207-54208
+1199	25345	enable-only	FUN_180083110 (type 1/0x6b/0x192, machine type 2, TpGroup)	-	hidden in template	shown when true	FUN_18004b760 l.54460-54463
+2394	296	int	TurretIndexPositionInfo::GetNumberOfPositions = (vec end - vec begin) >> 5 at info+0x8/+0x10 [@1801ab7e0 l.327158]	- (MT turret object +0xca0/+0xca8, outside body)	MCShort::Init(n, 0, 0x7fff)	-	FUN_180175610 l.285538; FUN_180175760 l.285596-285598
+2394	2437	check	GetEquallySpaced = info+0x20 (bool) [l.327110]	- (object +0xcb8, outside body)	-	-	FUN_180175610 l.285534; FUN_180175760 l.285580-285582
+2394	2438	check	GetToolNumberEqualsIndex = info+0x21 [l.327207]	- (object +0xcb9)	-	-	FUN_180175610 l.285535; FUN_180175760 l.285583-285585
+2394	2439	check	GetHalfIndex = info+0x28 [l.327125]	- (object +0xcc0)	-	enabled iff 2437 checked and the number of positions (296) is even	FUN_180175610 l.285536; FUN_180175760 l.285590-285592, l.285600-285610
+2394	2440	check	StationIdentifiedByToolNumbers = info+0x29 [l.327706]	- (object +0xcc1)	-	enabled iff 2438 unchecked	FUN_180175610 l.285537; FUN_180175760 l.285593-285595, l.285611
+2394	297	int	GetMaxToolNumber = info+0x24 (int) [l.327141]	- (object +0xcbc)	MCInt::Init(v, 0, 0x7fffffff)	enabled iff 2438 != 1	FUN_180175610 l.285541; FUN_180175760 l.285586-285589
+2394	2422	none	TurretIndexPositionListCtrl::Initialize(name "Turret Position Turret Index List", info) then ::Fill	-	rows/columns NOT DECODED (custom list class not followed)	-	FUN_180175610 l.285529; FUN_1801763d0 l.286168-286171; FUN_180175760 l.285578
+2394	2423	none	ToolLocatorAttachmentPositionListCtrl::Initialize(MTTurretComponent::GetToolLocatorAttachmentPositionInfo = object +0xc80 [l.324396]), then its vfunc +0x338	- (outside body)	rows/columns NOT DECODED	-	FUN_180175610 l.285528; FUN_1801763d0 l.286172-286175; FUN_180175760 l.285599
+2394	2452	enable-only	-	-	"Update"	always disabled at open	FUN_1801763d0 l.286177-286178
+2396	2430	combo-items	list of the view model's stations (vm+0x20..+0x28); item text = station vfunc +0x8 (name); item data = station	NOT DECODED (station interface)	list view	always enabled	FUN_1801a3ee0 l.321009; FUN_1801a5be0 l.322211-322231; FUN_1801b0380 l.331219
+2396	2430	combo-sel	item (station vfunc +0x80) - 1 selected; current station = vm+0x18 made visible	NOT DECODED	-	-	FUN_1801a4ad0 l.321568-321569; FUN_1801a5be0 l.322232-322233
+2396	2432	text	component GetDescription via the +0x18 subobject vfunc +0x20 = CMachineComponent::GetDescription @180007600 (returns Ordinal_300 = an empty CString, base not overridden in MdToolLocator's +0x18 vtable)	-	SetWindowText; "empty" relies on Ordinal_300 being the CString default ctor (unsure)	enabled iff accessibility flag 2 (context 1)	FUN_1801a4ff0 l.321645-321648; l.4637-4644; FUN_1801a5e50 l.322284-322285
+2396	2433	combo-items	view-model map vm+0x38: text = node+0x28 (CString), data = node+0x20 (attachment id)	NOT DECODED	-	enabled iff flag 2	FUN_1801a4260 l.321118-321156; FUN_1801ae6d0 l.329607
+2396	2433	combo-sel	entry whose id == MdToolLocator::GetSelectedAttachmentPositionId = IMdToolLocator(+0xc70)+0x38 (int) [@18018aa50 l.302098]; none matched and exactly one entry -> entry 0 (FUN_1801a50d0)	- (object +0xca8, outside body)	-	-	FUN_1801a4260 l.321127-321165; FUN_1801ae930 l.329725
+2396	2435	int	MdToolLocator::GetTurretIndex = IMdToolLocator+0x30 [@18018ada0 l.302394]	- (object +0xca0, outside body)	MCInt (no Init in the open path)	enabled iff flag 2	FUN_1801a3ee0 l.321022; FUN_1801a4ff0 l.321653-321654; FUN_1801aeb30 l.329854
+2396	2437	text	FUN_1801ae830(vm, selected attachment id) (vm entry FUN_1801ae6a0, text FUN_1801ae390 of entry+0x38)	NOT DECODED	DDX_Text CString page+0x6dc0	-	FUN_1801a3ee0 l.321029; FUN_1801a4260 l.321165-321167; FUN_1801ae830 l.329680
+2396	2438	int	MdToolLocator::GetToolNumberToMatch = IMdToolLocator+0x34 [@18018ad30 l.302332]	- (object +0xca4, outside body)	MCInt	enabled iff !TurretIndexPositionInfo::GetToolNumberEqualsIndex and !StationIdentifiedByToolNumbers of the parent MT turret	FUN_1801a3ee0 l.321023; FUN_1801a4ff0 l.321655-321667; FUN_1801af220 l.330277; FUN_1801af280 l.330302
+2396	2436	text	if parent turret's ToolNumberEqualsIndex and selected attachment id > 0: FUN_1801ae830(vm, id), else empty	NOT DECODED	DDX_Text CString page+0x6dc8	-	FUN_1801a3ee0 l.321030; FUN_1801a4ff0 l.321650-321651; FUN_1801ae960 l.329758-329783
+2396	2427	text	current station vfunc +0x8 (name)	NOT DECODED	DDX_Text CString page+0xa6a0	enabled iff flag 2	FUN_1801a3ee0 l.321031; FUN_1801a4ad0 l.321474-321477
+2396	2428	text	current station vfunc +0x18 (comment)	NOT DECODED	SetWindowText	enabled iff flag 2	FUN_1801a4ad0 l.321479-321481; FUN_1801b0340 l.331197
+2396	2431	int	current station vfunc +0x28 (tool number)	NOT DECODED	MCInt value page+0x79c8	enabled iff FUN_1801af220 == false	FUN_1801a3ee0 l.321021; FUN_1801a4ad0 l.321483-321488
+2396	2424	combo-items	bitmap combo: bitmaps 0x960-0x963 with texts 101 "Cross Tools\nUpper", 102 "Cross Tools\nLower", 103 "Face Tools\nLeft Side", 104 "Face Tools\nRight Side"; item data 0,1,3,2	-	-	enabled iff flag 2	FUN_1801a4410@1801a4410 l.321207-321224
+2396	2424	combo-sel	item whose data == current station vfunc +0x50	NOT DECODED	-	-	FUN_1801a4ad0 l.321489-321502; FUN_1801b03f0 l.331277
+2396	932	check	(station vfunc +0x90 bitmask) & 4	NOT DECODED	BM_SETCHECK; bit map from ctor (4->932, 8->936, 0x20->995, 0x10->933)	enabled iff flag 2	FUN_1801a2d70 l.320468-320479; FUN_1801a60d0 l.322340-322345; FUN_1801b0330 l.331185
+2396	936	check	(station vfunc +0x90) & 8	NOT DECODED	-	enabled iff flag 2	FUN_1801a2d70 l.320471-320473; FUN_1801a60d0 l.322343
+2396	995	check	(station vfunc +0x90) & 0x20	NOT DECODED	-	enabled iff flag 2	FUN_1801a2d70 l.320474-320476; FUN_1801a60d0 l.322343
+2396	933	check	(station vfunc +0x90) & 0x10	NOT DECODED	-	enabled iff flag 2	FUN_1801a2d70 l.320477-320479; FUN_1801a60d0 l.322343
+2396	973	radio	index k whose map value == current station vfunc +0x40; map (ctor) 0->1, 1->5, 2->0, 3->7, 4->3; no match -> 0	NOT DECODED	DDX_Radio int page+0xa6e0; group order 973 "1", 984 "2", 971 "5", 990 "3", 977 "4"	enabled iff flag 2 (0x3cd)	FUN_1801a2d70 l.320480-320495; FUN_1801a4ad0 l.321511-321547; FUN_1801a3dd0 l.320930; FUN_1801b03d0 l.331253
+2396	984	radio	same group, index 1 (value 5)	NOT DECODED	-	enabled iff flag 2 (0x3d8)	FUN_1801a4ad0 l.321547; FUN_1801a5e50 l.322316
+2396	971	radio	same group, index 2 (value 0)	NOT DECODED	-	enabled iff flag 2 (0x3cb)	FUN_1801a5e50 l.322318
+2396	990	radio	same group, index 3 (value 7)	NOT DECODED	-	enabled iff flag 2 (0x3de)	FUN_1801a5e50 l.322320
+2396	977	radio	same group, index 4 (value 3)	NOT DECODED	-	enabled iff flag 2 (0x3d1)	FUN_1801a5e50 l.322322
+2396	423	real	current station vfunc +0xc0 -> p_3d x	NOT DECODED	MapToDlg first SetValue(0, -1e38, 1e38, 0xffff), then value page+0x4ca8 = x	enabled iff flag 2	FUN_1801a4e70 l.321616-321617; FUN_1801a4ad0 l.321548-321554; FUN_1801b0400 l.331289
+2396	430	real	station vfunc +0xc0 -> y	NOT DECODED	value page+0x5aa0	enabled iff flag 2	FUN_1801a4e70 l.321618; FUN_1801a4ad0 l.321553
+2396	1106	real	station vfunc +0xc0 -> z	NOT DECODED	value page+0x6898	enabled iff flag 2	FUN_1801a4e70 l.321620; FUN_1801a4ad0 l.321554
+2396	957	check	current station vfunc +0x60 (bool)	NOT DECODED	BM_SETCHECK	enabled iff accessibility flag 1	FUN_1801a4ad0 l.321504-321505; FUN_1801a5e50 l.322280-322281
+2396	1109	text	current station vfunc +0x70 formatted "%g" (DAT_180230dc4)	NOT DECODED	DDX_Text CString page+0xa6e8	window enabled iff 957's value (l.321508-321510); also flag 1 in FUN_1801a5e50 (called before MapToDlg)	FUN_1801a3ee0 l.321028; FUN_1801a4ad0 l.321506-321510; FUN_1801a5e50 l.322282-322283
+2396	2429	combo-items	static map: -1 -> 128 "Primary Minus", 0 -> 129 "Primary", 1 -> 130 "Primary Plus" (text = string id, data = key); default selection index 1	-	-	enabled iff flag 2	FUN_1801a4630@1801a4630 l.321292-321344
+2396	2429	combo-sel	item whose data == current station vfunc +0xd8	NOT DECODED	-	-	FUN_1801a4ad0 l.321557-321567; FUN_1801b03b0 l.331229
+2396	962	none	bitmap 0x644 (transparency 0xff00)	-	image	-	FUN_1801a3ee0 l.321018; FUN_1801a4e70 l.321612-321613
+2396	1098	enable-only	bitmap button	-	-	enabled iff flag 2	FUN_1801a3ee0 l.321020; FUN_1801a5e50 l.322300-322301
+2396	-	none	accessibility flags: MdToolLocatorViewModel::GetControlsAccessability: GetContextOfMachineTreeDisplay == 1 -> flag1 = flag2 = 1; == 2 or 3 -> flag1 = 1, flag2 = 0	-	-	-	FUN_1801ae770@1801ae770 l.329637-329676; FUN_1801a5e50 l.322276-322277
+# Group C: router / mill / wire / generic geometry pages. Source: ~/mastercam-re/work/mp/prm/mcmachinedef_all.c (l.N = line in that file).
+# Columns: IDD	ctl	shows	source	record	transform	enable/visible	citation
+# Record offsets: component this+X -> ent+X+0x48; Params+P -> ent+P+0x68 (Params = this+0x20).
+# Vtable slots were read from the RTTI vtables in mcmachinedef.dll (read-only Python parse of .rdata; COL->vtable), the same way for the 1224 page CPosnOrientDlg (vtable 0x18021e480: +0x210 = FUN_18015b0b0 DoDataExchange, +0x2f8 = FUN_18015ba50 OnInitDialog which calls +0x380 = FUN_18015b610 MapToDlg, +0x388 = FUN_18015b550 MapToComponent).
+# So in every row below "DDX" = vtable +0x210, "OnInit" = +0x2f8, "MapToDlg" = +0x380 (the fill), "MapToComp" = +0x388 (write-back, not used by a read-only port).
+# The sheet creates the page window with the component's ParamsIDD / GeoIDD (vtable +0x2d0 Create(IDD) in FUN_180099bc0@180099bc0 l.119812), not the IDD the page ctor passes: e.g. the piggyback ctors pass 0x4d0/0x4d1 (1232/1233) but the page is created from 1248/1249.
+# Message maps (AFX_MSGMAP_ENTRY arrays) were also read from the DLL for 1228 (entries 0x1801f1080), 1231 (0x180209250), 1232 (0x18021d580), 1248 (0x18021cd10).
+# Strings: mcmachinedefres.dll string table (tools/pe_strings.py). "core" strings: GetCoreResourceHandle / GetCoreString; looked up in files/mccoreres.dll (assumed to be the core resource DLL; the ids fit: 8910 None, 8911 Right Angle, 8912 Compound Angle ...).
+# Ordinals (inferred from use, not from an import table): 3548 = DDX_Control (subclass, no value); 3646 = DDX_Text(CString); 3547 = DDX_Check (used only on BS_AUTOCHECKBOX ids 756, 1072, 1100); 3627 = DDX_Radio (used only on the first radio of a group: 160, 209); 3634 = DDX_Text(int) (used on edit 173 with an int member); 3544 = DDX_CBIndex (used on DROPDOWNLIST 955 with an int member); 13906 = UpdateData(bSave) (18015e4f0 = xor edx,edx; jmp -> UpdateData(FALSE)); 8010 = CString::LoadString; 4604 = CString::Format; 4282 = EnableWindow; 13643 = ShowWindow; 5128 = GetDlgItem; 13318 = CSliderCtrl::SetRange.
+# MC edit members: value lives at member+0xc00 (MCReal), +0xbf8 (MCLong/MCInt), +0xdc (MCShort/MCByte) - checked against each page's MapToComponent read-back. MCReal vfunc +0x348 = SetValue(value, min, max, n); MCLong/MCShort/MCByte::Init(value, min, max) (arg order consistent with every use: min-RPM Init(MinRPM,0,MaxRPM), max-RPM Init(MaxRPM,MinRPM,0x7fffffff)).
+# Where the decompiler shows a SetValue min/max as 0x2a16a1b1 it dropped the high dword: the disassembly of the Block fill (18002d919: movsd 0x1801f1ac8 -> xmm3) loads 1e38; 0x47d2ced32a16a1b1 = 1e38, 0xc7d2ced32a16a1b1 = -1e38, 0x3f50624dd2f1a9fc = 0.001, 0x3f60.. = 0.002, 0x3f70.. = 0.004, 0xc0568.. = -90.0, 0x40568.. = 90.0.
+#
+# Shared geometry base CComponentGeoDlg (vtable 0x1801fdd48): ctor FUN_1800829d0 l.100191 (component ptr at page+0x1550), DDX FUN_180082cc0 l.100326, OnInit FUN_180083550 l.100669 (MCDialog init + calls FUN_180083250 directly), MapToDlg FUN_180083250 l.100549, MapToComp FUN_1800831b0 l.100525, combo filler CCompGeoCombo::FillComboBox FUN_180082d80 l.100354, OnDrawItem FUN_1800834f0 l.100648.
+# 1232 Router spindle params: CMultiHeadComponentPg vtable 0x18021d1e8; created by CMultiHeadComponent::CreateParamsDlg @1800abb60 l.137090; ctor FUN_180152be0 l.262836 (component at page+0x3e78); DDX FUN_180152d50 l.262886; OnInit FUN_180152fa0 l.262969; MapToDlg FUN_180152e90 l.262935; MapToComp FUN_180152df0 l.262911.
+# 1233 Router spindle geometry: CMultiHeadGeoDlg vtable 0x18021cda8; CMultiHeadComponent::CreateGeoDlg @1800abae0 l.137059; ctor FUN_180152b40 l.262803; DDX slot 180152bb0 = jmp FUN_180082cc0; OnInit/MapToDlg/MapToComp = base (180083550 / 180083250 / 1800831b0).
+# 1248 Router piggyback params: CMultiHeadPiggyComponentPg vtable 0x18021c930; CMultiHeadPiggyComponent::CreateParamsDlg @1800ac850 l.137991; ctor FUN_1801524d0 l.262576 (component at +0x3e78); DDX FUN_180152660 l.262627; OnInit FUN_180152890 l.262705; MapToDlg FUN_1801527b0 l.262677; MapToComp FUN_180152700 l.262652.
+# 1249 Router piggyback geometry: CMultiHeadPiggyGeoDlg vtable 0x18021c4c8; CreateGeoDlg @1800ac7d0 l.137960; ctor FUN_180152430 l.262543; DDX slot 1801524a0 = jmp FUN_180082cc0; rest = base.
+# 1253 Upper wire guide params: CUpperGuideCompPg vtable 0x18022ad90; CUpperGuideComponent::CreateParamsDlg @1800d04c0 l.169164; ctor FUN_1801778e0 l.287289 (component at +0x2368); DDX FUN_1801779e0 l.287330; OnInit FUN_180177b20 l.287390; MapToDlg FUN_180177aa0 l.287370; MapToComp FUN_180177a50.
+# 1267 Tool params: CToolCompPg vtable 0x180226958; CToolComponent::CreateParamsDlg @1800c16c0 l.156256; ctor FUN_18016c450 l.279927 (component +0xe3c8, ATC +0xe3d0, Turret (vfunc +0x150 = CMachineComponent::Turret @18008fe20) +0xe3d8, GangTool (vfunc +0x158 = CMachineComponent::GangTool @18008b6d0 l.107559) +0xe3e0); DDX FUN_18016ca00 l.280083; OnInit FUN_18016d5f0 l.280577; MapToDlg FUN_18016d0c0 l.280319; MapToComp FUN_18016d020 l.280293.
+# 1269 Tool geometry: CToolGeoDlg vtable 0x180226ff0; CToolComponent::CreateGeoDlg @1800c0cd0 l.155816; ctor FUN_18016ded0 l.280953 (CToolComponent* at +0x55c8); DDX FUN_18016dfe0 l.280998; OnInit FUN_18016e290 l.281137 (base OnInit then +0x380); MapToDlg FUN_18016e090 l.281036; MapToComp FUN_18016e050.
+# 1228 Aggregate params: CAggregateComponentPg vtable 0x1801f0ce8; CAggregateComponent::CreateParamsDlg @180083e20 l.101091; ctor FUN_180008f10 l.6263 (component +0x8028); DDX FUN_18000af10 l.7787; OnInit FUN_18000d540 l.9415; MapToDlg FUN_18000cb40 l.9031; MapToComp FUN_18000cae0 l.9013; TVN_SELCHANGED(192) FUN_18000de60 l.9704; type-combo helper FUN_180009e20 l.7018; tree builder FUN_18000c2e0 l.8660.
+# 1229 Aggregate geometry: CAggregateGeoDlg vtable 0x1801efeb8; CreateGeoDlg @180083da0 l.101060; ctor FUN_1800041f0 l.1116; DDX slot 180007540 = jmp FUN_180082cc0; rest = base.
+# 1231 Drill block params: CDrillBlockComponentPg vtable 0x180208ec0; CDrillBlockComponent::CreateParamsDlg @18009a970 l.120390; ctor FUN_1800d9210 l.175132 (component +0x7ca8); DDX FUN_1800da270 l.175976; OnInit FUN_1800dce40 l.178185; MapToDlg FUN_1800dbdc0 l.177525; MapToComp FUN_1800db5f0 l.177166; TVN_SELCHANGED(25476) FUN_1800dd1f0 l.178361; station->dlg FUN_1800ddb20 l.178885; tree builder FUN_1800db260 l.176940.
+# 1230 Drill block geometry: CDrillBlockGeoDlg vtable 0x180208878; CreateGeoDlg @18009a8f0 l.120359; ctor FUN_1800d9030 l.175039; DDX slot 1800d9160 = jmp FUN_180082cc0; OnInit FUN_1800d91c0 l.175109 (base OnInit then +0x380); MapToDlg FUN_1800d91a0 l.175100 and MapToComp FUN_1800d9190 l.175091 are empty (ret).
+# 1268 Gang tool params: CGangToolCompPg vtable 0x18020b268; CGangToolComponent::CreateParamsDlg @18009d160 l.122819; ctor FUN_1800e6cd0 l.184752 (component +0x4e50, Turret() via vfunc +0x150 at +0x4e58); DDX FUN_1800e6e20 l.184803; OnInit FUN_1800e7110 l.184908; MapToDlg FUN_1800e6f60 l.184850; MapToComp FUN_1800e6ed0.
+# 1184 Block: CBlockGeoDlg vtable 0x1801f5d00; ctor FUN_18002d5a0 l.33587; DDX FUN_18002d740 l.33636; OnInit FUN_18002dcd0 l.33806; MapToDlg FUN_18002d8e0 l.33690; MapToComp FUN_18002d830.
+# 1266 Cylinder: CCylinderGeoDlg vtable 0x1802069e0; ctor FUN_1800d1590 l.170428 (+0x15030 = machine Type()==2, +0x15031 = VTL, +0x15032 = component Type()==1); DDX FUN_1800d1a70 l.170572; OnInit FUN_1800d3060 l.171316; MapToDlg FUN_1800d2720 l.170969; MapToComp FUN_1800d24d0.
+# 1183 Solid: CSolidGeoDlg vtable 0x180222240; ctor FUN_180163780 l.273749; DDX FUN_180163860 l.273787; OnInit FUN_180163a20 l.273873; MapToDlg slot 1801638f0 = jmp FUN_180163cf0 l.273986; MapToComp FUN_1801638d0.
+# 1185 Extrude: CExtrudedGeoDlg vtable 0x18020a3a0; ctor FUN_1800def20 l.179705; DDX FUN_1800df020 l.179745; OnInit FUN_1800df230 l.179841; MapToDlg FUN_1800df0e0 l.179784; MapToComp FUN_1800df0a0 l.179769.
+# 1186 Revolved: CRevolvedGeoDlg vtable 0x1802206f0; ctor FUN_18015e390 l.270391; DDX FUN_18015e470 l.270428; OnInit FUN_18015e5d0 l.270498; MapToDlg FUN_18015e4f0 l.270449 (= UpdateData(FALSE) only).
+# 1205 STL: CSTLGeoDlg vtable 0x180223538; ctor FUN_180165bf0 l.275349; DDX FUN_180165c60 l.275373; OnInit FUN_180165dc0 l.275440; MapToDlg slot 180165ce0 = jmp FUN_180165fb0 l.275515.
+#
+# ---- shared geometry-base rows (apply to 1233, 1249, 1229, 1230, 1269, 1183, 1184, 1185, 1186, 1205, 1266; listed once per page below as "GEO-BASE") ----
+GEO-BASE	137	combo-items	component geo-type list (CArray at this+0xc48: data this+0xc50, count this+0xc58; filled by the class's InitGeoTypes)	- (object member outside the record)	one item per list entry, text by type: 0 -> 1865 "No geometry", 1 -> 1866 "Parametric", 2 -> 1867 "Solid entity", 7 -> 1859 "STL entity", 3 -> 1868 "Block", 4 -> 1869 "Cylinder", 5 -> 1870 "Extrude", 6 -> 1871 "Revolve"; item data = the type number (CB_SETITEMDATA). Lists: CMachineComponent::InitGeoTypes @l.108950 = 0,1,2,7,3,4,5,6; CMultiHead l.137429 / CMultiHeadPiggy l.138330 / CAggregate l.101655 / CDrillBlock l.120944 = 0,2,7,3,4,5,6 (no 1); CToolComponent l.157677 = 1 only	-	FUN_180082d80@180082d80 l.100413 (table), l.100448 (SETITEMDATA)
+GEO-BASE	137	combo-sel	CMachineComponent::GeoType() = Params+0x248	ent+0x2b0	selects the item whose data == GeoType; if none matches the index = item count, i.e. CB_SETCURSEL out of range -> no selection (happens on the class pages 1233/1249/1229/1230 whose lists lack type 1, the GeoType that shows them)	-	FUN_180082d80@180082d80 l.100477; GeoType @18008b7c0 l.107627
+GEO-BASE	843	real	CMachineComponent::ChordTol() = Params+0x178	ent+0x1e0	SetValue(ChordTol, min = global tol (tol_exref), max = 1e38, 0xffff)	-	FUN_180083250@180083250 l.100580; ChordTol @180088430 l.104964
+GEO-BASE	239	int	CMachineComponent::Color() = this+0xa0 (byte)	ent+0xe8	MCByte::Init(color, 0, 255); Mastercam color number	-	FUN_180083250@180083250 l.100583; Color @1800884a0 l.105000
+GEO-BASE	251	none	owner-drawn swatch: FillRect with Wd_colors[page color byte (+0x352c = MCByte value)]	ent+0xe8 (via 239)	colour of the palette entry	-	FUN_1800834f0@1800834f0 l.100648
+GEO-BASE	236	none	UIBitmapButton bitmap 0x61d2 (core resources); colour picker button	-	-	-	FUN_180083250@180083250 l.100549
+GEO-BASE	846	int	CMachineComponent::Transparency() = this+0x1a0 (byte)	ent+0x1e8	trackbar range 0..255 (SetRange(0,0xff)), TBM_SETPOS(Transparency)	-	FUN_180083250@180083250 l.100606, l.100608; Transparency @18008fdc0 l.111726
+GEO-BASE	25345	enable-only	FUN_180083110 (component Type 1/107/402 and machine Type()==2 and machine has a toolpath group)	-	Preview Lathe Boundaries button (template hidden) shown (SW_SHOW) only then; never for group-C classes	visible iff FUN_180083110	FUN_180083110@180083110 l.100498; e.g. FUN_180163a20@180163a20 l.273873
+#
+# ---- 1232 Router spindle params (CMultiHeadComponent; UParams = Params+0x4a0, @1800ac5f0 l.137837) ----
+1232	1083	combo-items	string table	-	OnInit adds 1826 "Top", 1828 "Front", 1830 "Back", 1831 "Bottom", 1827 "Right side", 1829 "Left side" (ids 0x722,0x724,0x726,0x727,0x723,0x725, in that order; combo has no CBS_SORT, style 0x50210002 CBS_DROPDOWN) then CB_SETCURSEL 0	-	FUN_180152fa0@180152fa0 l.262995
+1232	1083	combo-sel	UParams[0x2c] (byte) = Params+0x4cc	ent+0x534	CB_SETCURSEL(byte) only when byte != 0 (else stays 0 = Top)	-	FUN_180152e90@180152e90 l.262956
+1232	1090	int	UParams+0x24 (int) = Params+0x4c4	ent+0x52c	MCLong (DDX_ProcessEditLong 0x442); value written straight into the MCLong value (+0x2238), no Init range	-	FUN_180152e90@180152e90 l.262952; DDX FUN_180152d50 l.262886
+1232	496	int	CMultiHeadComponent::MinRPM() = UParams+0 (long) = Params+0x4a0	ent+0x508	MCLong::Init(MinRPM, 0, MaxRPM)	-	FUN_180152e90@180152e90 l.262947; MinRPM @1800ac380 l.137604
+1232	968	int	CMultiHeadComponent::MaxRPM() = UParams+4 (long) = Params+0x4a4	ent+0x50c	MCLong::Init(MaxRPM, MinRPM, 0x7fffffff)	-	FUN_180152e90@180152e90 l.262950; MaxRPM @1800ac350 l.137577
+1232	1085	none	no DDX, no message-map entry (map 0x18021d580 has only EN_KILLFOCUS 1090/496/968)	-	"Select" button	disabled in template (WS_DISABLED); nothing enables it	msgmap 0x18021d580; DDX FUN_180152d50 l.262886
+1232	-	none	UParams+0x28 (int) = Params+0x4c8	ent+0x530	copied to page+0x67c0 and back, bound to no control	-	FUN_180152e90@180152e90 l.262958-262962
+# ---- 1233 Router spindle geometry ---- (GEO-BASE rows 137/843/239/251/236/846; combo list 0,2,7,3,4,5,6)
+1233	137/843/239/251/236/846	see GEO-BASE	GEO-BASE	GEO-BASE	CMultiHeadComponent::InitGeoTypes l.137429 has no type 1, so when this page shows (GeoType 1) combo 137 has no selection	-	DDX 180152bb0 -> FUN_180082cc0 l.100326; OnInit FUN_180083550 l.100669
+#
+# ---- 1248 Router piggyback params (CMultiHeadPiggyComponent; UParams = Params+0x4a0 @1800ad350 l.138758) ----
+1248	1083	combo-items	string table	-	same six views as 1232: 1826 Top, 1828 Front, 1830 Back, 1831 Bottom, 1827 Right side, 1829 Left side; then CB_SETCURSEL 0	-	FUN_180152890@180152890 l.262705
+1248	1083	combo-sel	UParams[0x24] (byte) = Params+0x4c4	ent+0x52c	CB_SETCURSEL(byte) only when != 0	-	FUN_1801527b0@1801527b0 l.262698
+1248	1090	int	UParams+0x20 (int) = Params+0x4c0	ent+0x528	MCLong value, no Init	-	FUN_1801527b0@1801527b0 l.262694
+1248	496	int	MinRPM = UParams+0 = Params+0x4a0	ent+0x508	MCLong::Init(MinRPM, 0, MaxRPM)	-	FUN_1801527b0@1801527b0 l.262689; MinRPM l.138505
+1248	968	int	MaxRPM = UParams+4 = Params+0x4a4	ent+0x50c	MCLong::Init(MaxRPM, MinRPM, 0x7fffffff)	-	FUN_1801527b0@1801527b0 l.262692; MaxRPM l.138478
+1248	1085	none	no DDX / handler (map 0x18021cd10)	-	"Select"	disabled in template	msgmap 0x18021cd10
+# ---- 1249 Router piggyback geometry ---- (GEO-BASE; list 0,2,7,3,4,5,6 @l.138330 -> no selection when GeoType 1)
+1249	137/843/239/251/236/846	see GEO-BASE	GEO-BASE	GEO-BASE	as 1233	-	DDX 1801524a0 -> FUN_180082cc0 l.100326
+#
+# ---- 1253 Upper wire guide (CUpperGuideComponent; UParams = Params+0x4a0 @1800d0dd0 l.169838) ----
+1253	755	real	CUpperGuideComponent::ThreadTime() = UParams+0 (double) = Params+0x4a0	ent+0x508	SetValue(ThreadTime, 0, 1e38, 0xffff)	-	FUN_180177aa0@180177aa0 l.287382; ThreadTime @1800d0d80 l.169806
+1253	756	check	CUpperGuideComponent::AlignWithLower() = UParams+8 (char) = Params+0x4a8	ent+0x510	DDX_Check int = (int)char	-	FUN_180177aa0@180177aa0 l.287384; AlignWithLower @1800d0440 l.169128
+#
+# ---- 1268 Gang tool (CGangToolComponent; UParams = Params+0x4a0 @18009e140 l.123902) ----
+1268	496	int	CGangToolComponent::MinRPM() = UParams+0 = Params+0x4a0	ent+0x508	MCLong::Init(MinRPM, 0, MaxRPM)	-	FUN_1800e6f60@1800e6f60 l.184876; MinRPM l.123361
+1268	968	int	MaxRPM() = UParams+4 = Params+0x4a4	ent+0x50c	MCLong::Init(MaxRPM, MinRPM, 0x7fffffff)	-	FUN_1800e6f60@1800e6f60 l.184879; MaxRPM l.123334
+1268	906	real	SlantAngle('\x01') = UParams+8 (double) = Params+0x4a8	ent+0x510	stored in degrees (SlantAngle(0) multiplies by pi/180); SetValue(deg, -90, 90, 0xffff)	-	FUN_1800e6f60@1800e6f60 l.184872; SlantAngle @18009e050 l.123825
+1268	876	int	TurretFaceNumber() = UParams+0x10 (short) = Params+0x4b0	ent+0x518	MCShort::Init(face, 1, max) with max = parent turret's NumFaces (turret Params+0x4b0 = turret ent+0x518) or 32000 when no turret; side effect: writes the value into turret object +0xc78	enabled (876 and label 878) iff Turret() (vfunc +0x150 -> CMachineComponent::Turret) != null	FUN_1800e6f60@1800e6f60 l.184868-184869, l.184888; TurretFaceNumber @18009e080 l.123844; NumFaces l.167854
+1268	999	enable-only	children of type 201 (tool) or 207 found by FindComponentsByType	-	"Update Tools in this Gang..."	enabled iff any such child	FUN_1800e7110@1800e7110 l.184922
+#
+# ---- 1267 Tool params (CToolComponent) ----
+1267	119	text	CCNCMachine::ToolLibFile(machine, IsMetric()) path	- (machine object)	UILabel text = tool library file of the machine (metric or inch per IsMetric); data tip on	enabled iff global inMDM	FUN_18016d0c0@18016d0c0 l.280344; FUN_18016cf90@18016cf90 l.280267
+1267	861	text	tool entity found by Tool_ent_idn() = Params+0x4a0 (long idn; GetToolEnt -> get_assoc_ent_ent_idn(0, idn), must be ent type 0x4000 with sub-type 3 mill or 8 lathe)	ent+0x508 (idn only; text from the referenced tool entity)	mill (sub 3): tl_make_description(tool ent+0x68); lathe (sub 8): ltl_make_description(ent+0x68, ent+0x7d8); neither: string 1836 "Undefined"	861 / label 860 enabled iff GetToolEnt succeeds	FUN_18016dd10@18016dd10 l.280921, l.280926, l.280933; GetToolEnt @1800c2350 l.157101; Tool_ent_idn @1800c83a0 l.162011
+1267	867	text	tool entity sub-type + CCNCMachine::Type()	ent+0x508 (via tool entity)	no tool: 1836 "Undefined"; mill tool: 1838 "Live" if machine Type()==2 else 1837 "Mill"; lathe tool: 1839 "Fixed"	867 / label 865 enabled iff GetToolEnt succeeds	FUN_18016dd10@18016dd10 l.280944; FUN_18016cdf0@18016cdf0 l.280192
+1267	886	text	ATC() = ancestor ATC of the parent tool spindle (type 301) -> CMachineComponent::Name() (this+0x20)	ATC record ent+0x68 (name)	group-box text = Format("(%s)", ATC name) or 1936 "ATC - Not Defined" (set in ctor, shown by DDX_Text)	886, label 880 (0x370) enabled iff ATC	FUN_18016c450@18016c450 l.280004, l.280008; FUN_18016cc20@18016cc20 l.280118
+1267	881	int	ATCPocket('\x01') = ToolLoc+0x60 = Params+0x508 (short)	ent+0x570	MCShort::Init(pocket, min = (ATC != null), max = ATC MaxTools (ATC Params+0x4b0) or 1); ATCPocket(1) may rewrite the pocket (SetATCPocket(0) / MaxTools) when out of range	enabled iff ATC	FUN_18016d0c0@18016d0c0 l.280354; ATCPocket @1800bf0e0 l.154481; MaxTools l.102752
+1267	887	enable-only	CATCComponent::FindOpenPocket	-	Next Available	enabled iff ATC and FindOpenPocket() >= 1	FUN_18016cc20@18016cc20 l.280118
+1267	888	enable-only	tool number (tool ent+0x68 for mill, ent+0x7d4 for lathe)	-	= Tool Number	enabled iff tool entity and ATC and 0 < number <= MaxTools	FUN_18016cdf0@18016cdf0 l.280192
+1267	890	text	Turret() (vfunc +0x150) -> Name()	turret record name	Format("(%s)") or 1937 "Turret - Not Defined"	890, label 878 enabled iff turret	FUN_18016c450@18016c450 l.280011, l.280015
+1267	876	int	TurretFaceNumber() = ToolLoc+0x62 = Params+0x50a (short)	ent+0x572	MCShort::Init(face, min, max): turret: min 1, max turret NumFaces; no turret: SetTurretFaceNumber(0) first, min 0, max 1; side effect turret+0xc78 = value	enabled iff turret	FUN_18016d0c0@18016d0c0 l.280370; TurretFaceNumber @1800c83b0 l.162026
+1267	892	enable-only	CTurretComponent::FindOpenFace	-	Next Available	enabled iff turret and FindOpenFace() > 0	FUN_18016cc20@18016cc20 l.280118
+1267	894	enable-only	tool number	-	= Tool Number	enabled iff tool entity and turret and 0 < number <= NumFaces	FUN_18016cdf0@18016cdf0 l.280192
+1267	896	text	GangTool() (vfunc +0x158) -> Name()	gang record name	Format("(%s)") or 1938 "Gang Tool - Not Defined"	896, label 882 enabled iff gang	FUN_18016c450@18016c450 l.280018, l.280022
+1267	883	int	GangToolPos() = ToolLoc+0x64 = Params+0x50c (short)	ent+0x574	MCShort::Init(pos, 1, 32000) with gang; without gang SetGangToolPos(0) and Init(pos, 0, 1)	enabled iff gang (898 too)	FUN_18016d0c0@18016d0c0 l.280386; GangToolPos @1800c1c80 l.156646
+1267	900	enable-only	tool number	-	= Tool Number	enabled iff tool entity and gang and number > 0	FUN_18016cdf0@18016cdf0 l.280192
+1267	556	none	UIBitmapButton bitmap 0x5b2	-	library browse button	enabled iff inMDM	FUN_18016d5f0@18016d5f0 l.280577; FUN_18016cf90 l.280267
+1267	870	enable-only	global inMDM	-	Select Mill Tool... (tool library)	enabled iff inMDM	FUN_18016cf90@18016cf90 l.280267
+1267	872	enable-only	global inMDM	-	Select Lathe Tool... (tool library)	enabled iff inMDM (120 group too)	FUN_18016cf90@18016cf90 l.280267
+1267	884	enable-only	inMDM and machine TpGroup()	-	Select Mill Tool... (machine group)	enabled iff inMDM and the machine has a toolpath group (122 group too)	FUN_18016cd80@18016cd80 l.280170
+1267	885	enable-only	inMDM and machine TpGroup()	-	Select Lathe Tool... (machine group)	same as 884	FUN_18016cd80@18016cd80 l.280170
+1267	869	none	DDX_Control only	-	Edit Tool...	no enable rule found	DDX FUN_18016ca00 l.280083
+1267	874	none	DDX_Control only	-	Set Component Name To Tool Name	no enable rule found	DDX FUN_18016ca00 l.280083
+# ---- 1269 Tool geometry ---- (GEO-BASE 843/239/251/236/846; 137 + "Geometry:" label are hidden in the template, list = {1 Parametric})
+1269	137	combo-sel	GEO-BASE	ent+0x2b0	only item "Parametric" (CToolComponent::InitGeoTypes l.157677)	hidden (style 0x40210003, no WS_VISIBLE)	FUN_180082d80@180082d80 l.100354
+1269	843/239/251/236/846	see GEO-BASE	GEO-BASE	GEO-BASE	239 is labelled "Tool color:" = CMachineComponent::Color (ent+0xe8)	-	FUN_180083250 l.100549
+1269	241	int	CToolComponent::HolderColor() = UParams+0xb8 = Params+0x558 (byte)	ent+0x5c0	MCByte::Init(holder colour, 0, 255)	-	FUN_18016e090@18016e090 l.281083; HolderColor @1800c2610 l.157264
+1269	253	none	owner-drawn swatch Wd_colors[holder colour byte (+0x55bc)]	ent+0x5c0 (via 241)	-	-	FUN_18016e1c0@18016e1c0 l.281093
+1269	244	none	UIBitmapButton bitmap 0x61d2 (core)	-	holder colour picker	-	FUN_18016e090@18016e090 l.281036
+#
+# ---- 1228 Aggregate params (CAggregateComponent; UParams = Params+0x4a0 @180085190 l.102219). The page edits ASSOC 16 (aggregate) / 17 (station) / 3 (tool) entities, not the component body; ent+ offsets of those entities are given as "A16 ent+" / "A17 ent+". ----
+1228	162	combo-items	core strings	-	8910 None, 8911 Right Angle, 8912 Compound Angle, 8914 UST Head, 994 Vertical, 8916 Type 6, 8917 Type 7, 8918 Type 8, 8919 Type 9 (ids 0x22ce,0x22cf,0x22d0,0x22d2,0x3e2,0x22d4..0x22d7); OnInit CB_SETCURSEL 1	-	FUN_18000d540@18000d540 l.9492, l.9519
+1228	162	combo-sel	A16 ent+0xe1 (byte) of the aggregate selected in tree 192 (root at open; for a station: its parent A16)	A16 ent+0xe1	CB_SETCURSEL(byte) directly (FUN_18000efe0 maps the same byte to the label string 0x22ce+map)	-	FUN_18000de60@18000de60 l.9774, l.9784
+1228	192	text	tree: root = ASSOC 16 with idn UParams+0 (Params+0x4a0); children = ASSOC 17 stations (chain from A16 ent+0x168, next = A17 ent+0x130); grandchild = ASSOC 3 tool (A17 ent+0x138)	ent+0x508 (idn of the A16)	labels: A16 "%3d - <Rotary(core 5462)|Fixed(core 5463) by ent+0xe3> - <core 0x22ce+map(ent+0xe1)> - <name ent+0x68>" (FUN_18000f430 l.10723); A17 "%5.2f / %5.2f - %s" of ent+0x140, ent+0x148, name ent+0x68 (FUN_18000f5c0 l.10771); tool tl_make_description(ent+0x68). If no A16 exists the fill CREATES one in the database (store_ent_assoc, name string 2304 "Main Aggregate") and writes its idn back - not read-only. Root is selected (TVGN_CARET) at the end	-	FUN_18000c2e0@18000c2e0 l.8732, l.8740, l.8746, l.8774, l.8783; FUN_18000bdb0@18000bdb0 l.8346; MapToDlg FUN_18000cb40 l.9047
+1228	206	int	A16 ent+0x188 (int) (selected aggregate, or the station's parent)	A16 ent+0x188	MCInt value (+0x23e8) set directly; OnInit default 1	-	FUN_18000de60@18000de60 l.9776, l.9792; FUN_18000d540 l.9521
+1228	160	radio	A16 ent+0xe3 (byte): 0 Fixed (160), 1 Rotary (285)	A16 ent+0xe3	DDX_Radio int (+0x7930); OnInit 0	-	FUN_18000de60@18000de60 l.9777, l.9789
+1228	209	radio	A16 ent+0x18c (byte): 0 Automatic (209), 1 None (210), 2 Manual (211)	A16 ent+0x18c	DDX_Radio int (+0x4f40); OnInit 0	-	FUN_18000de60@18000de60 l.9775, l.9787
+1228	195	real	A17 ent+0xf0 (double) X offset of the selected station	A17 ent+0xf0	value written directly (no SetValue)	enabled only when a station is selected (disabled for aggregate root or tool)	FUN_18000de60@18000de60 l.9785
+1228	171	real	A17 ent+0xf8 Y offset	A17 ent+0xf8	direct	as 195	FUN_18000de60@18000de60 l.9786
+1228	172	real	A17 ent+0x100 Z offset	A17 ent+0x100	direct	as 195	FUN_18000de60@18000de60 l.9788
+1228	193	real	A17 ent+0x140 machine view angle	A17 ent+0x140	direct	as 195	FUN_18000de60@18000de60 l.9790
+1228	194	real	A17 ent+0x148 tilt angle	A17 ent+0x148	direct; FUN_180009e20 sets the value to 90.0 when combo 162 sel == 1 (Right Angle)	enabled iff a station is selected and combo 162 sel == 2 (Compound Angle); FUN_180009e20 enables it only for sel 2	FUN_18000de60@18000de60 l.9791; FUN_180009e20@180009e20 l.7097
+1228	196	real	A17 ent+0x120 tool axis length	A17 ent+0x120	direct	as 195	FUN_18000de60@18000de60 l.9793
+1228	173	int	A17 ent+0xe4 (int) work offset	A17 ent+0xe4	DDX_Text int (+0x4f44); OnInit default 1	as 195	FUN_18000de60@18000de60 l.9794; FUN_18000d540 l.9522
+1228	188	combo-items	string table	-	1826 Top, 1828 Front, 1830 Back, 1831 Bottom, 1827 Right side, 1829 Left side, 1832 "Number view"	hidden (template style 0x40210003; label 189 hidden too)	FUN_18000d540@18000d540 l.9468, l.9471
+1228	188	combo-sel	A17 ent+0x15a (byte) of the selected station; at MapToDlg: (prm-file "aggregat" short, default 1) - 1, or 7 when >= 7	A17 ent+0x15a	CB_SETCURSEL	hidden	FUN_18000de60@18000de60 l.9795; FUN_18000cb40@18000cb40 l.9059; FUN_18000b6d0 l.8145
+1228	177	none	-	-	"Add to Tool Length"	disabled and hidden in OnInit	FUN_18000d540@18000d540 l.9472-9475
+1228	159	none	bitmap by combo 162 sel: [0x4d7,0x1a2,0x196,0x4d6,0x1a7,0x4d7...] (core resources)	-	picture	-	FUN_180009e20@180009e20 l.7090
+1228	184	none	bitmap 0x452 (core)	-	picture	-	FUN_18000d540@18000d540 l.9527
+1228	186	none	bitmap 0x451 (core)	-	picture	-	FUN_18000d540@18000d540 l.9526
+# ---- 1229 Aggregate geometry ---- (GEO-BASE; list 0,2,7,3,4,5,6 @l.101655 -> no selection when GeoType 1)
+1229	137/843/239/251/236/846	see GEO-BASE	GEO-BASE	GEO-BASE	as 1233	-	DDX 180007540 -> FUN_180082cc0 l.100326
+#
+# ---- 1231 Drill block params (CDrillBlockComponent; UParams = Params+0x4a0 @18009b920 l.121318). The page shows a temporary tool library ("_tmp" + ToolPrefix "tools-9") built from the htl tool list of idn UParams+0; values are tool (tp_tool) records, not the component body. ----
+1231	25476	text	tree of the tool list: root = block tool (tp_tool+4 == 0x14), stations = the other tools (parent via tp_tool+0x264)	ent+0x508 (idn = UParams+0)	labels by FUN_1800dae00: NOT DECODED (not read). If idn == 0 the page builds a new block tool in the temp library (or post_warning 2124 under Design/Draft); if the list cannot be read post_warning 1853 - side effects (temp file write, warnings). Root selected (TVGN_CARET) at the end	-	FUN_1800dbdc0@1800dbdc0 l.177595, l.177588, l.177604, l.177644; FUN_1800db260@1800db260 l.177053
+1231	1081	int	block tool tp_tool+0x25c (block number); default 1 (new block)	- (tool record)	MCShort value (+0x7c8c)	enabled iff the selected tree item is the block (tp_tool+4 == 0x14)	FUN_1800dbdc0@1800dbdc0 l.177670; FUN_1800dd1f0@1800dd1f0 l.178500, l.178505
+1231	1050	real	selected tool tp_tool+0x420 X offset	- (tool record)	value written directly; zeroed at MapToDlg before the tree selection fills it	enabled iff selected item is a station (not the block)	FUN_1800ddb20@1800ddb20 l.178957; FUN_1800dbdc0 l.177724
+1231	1051	real	tp_tool+0x428 Y offset	- (tool record)	direct	as 1050	FUN_1800ddb20@1800ddb20 l.178885
+1231	1052	real	tp_tool+0x430 Z offset	- (tool record)	direct	enabled iff station	FUN_1800ddb20@1800ddb20 l.178885; FUN_1800dd1f0 l.178509
+1231	25486	int	tp_tool+0x3d4 (short) work offset	- (tool record)	MCShort value (+0x43bc)	-	FUN_1800ddb20@1800ddb20 l.178956
+1231	924	text	plane name of plane id tp_tool+0x440 (selected item; at MapToDlg: first list node +0x448), id 0 treated as 1	- (tool record)	PlaneBase::GetName, or 2153 "Undefined" if no plane	-	FUN_1800dd1f0@1800dd1f0 l.178492; FUN_1800dbdc0@1800dbdc0 l.177525
+1231	25197	none	owner-drawn picture button (redrawn on selection)	-	-	-	FUN_1800dd1f0@1800dd1f0 l.178361
+1231	1066	none	"Select" -> SelectPlaneFromList (handler FUN_1800dc500)	-	-	-	msgmap 0x180209250
+# ---- 1230 Drill block geometry ---- (GEO-BASE; list 0,2,7,3,4,5,6 @l.120944)
+1230	137/843/239/251/236/846	see GEO-BASE	GEO-BASE	GEO-BASE	as 1233	-	OnInit FUN_1800d91c0 l.175109 -> FUN_180083550
+1230	909	none	not bound (DDX is the base one) and not filled (MapToDlg FUN_1800d91a0 = ret); three MCReals built in the ctor are unused	-	Block width	hidden in template	FUN_1800d91a0@1800d91a0 l.175100; ctor FUN_1800d9030 l.175039
+1230	910	none	as 909	-	Block height	hidden in template	FUN_1800d91a0@1800d91a0 l.175100
+#
+# ---- 1184 Block (CMachineComponent::Block() = this+0x270 @1800b0eb0 l.142234 -> ent+0x2b8) ---- (+ GEO-BASE)
+1184	190	real	Block()+0x00 (double)	ent+0x2b8	SetValue(v, 0.001, 1e38, 0xffff); X extent ("Make from 2 points" writes |dx| here)	-	FUN_18002d8e0@18002d8e0 l.33690; FUN_18002da80 (2-point) l.33731
+1184	218	real	Block()+0x08	ent+0x2c0	SetValue(v, 0.001, 1e38, 0xffff); Y extent ("Width")	-	FUN_18002d8e0@18002d8e0 l.33690
+1184	242	real	Block()+0x10	ent+0x2c8	SetValue(v, 0.001, 1e38, 0xffff); Z extent ("Height"); gets focus	-	FUN_18002d8e0@18002d8e0 l.33690
+1184	762	real	Block()+0x18 base point X	ent+0x2d0	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_18002d8e0@18002d8e0 l.33690
+1184	763	real	Block()+0x20 base point Y	ent+0x2d8	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_18002d8e0@18002d8e0 l.33690
+1184	764	real	Block()+0x28 base point Z	ent+0x2e0	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_18002d8e0@18002d8e0 l.33690
+1184	1441	none	UIBitmap 0x581	-	picture	-	FUN_18002dcd0@18002dcd0 l.33806
+1184	25451/25077/219/220/221/222	enable-only	component Type()==1 (stock)	-	shown (SW_SHOW) only for stock; hidden in template	visible iff Type()==1	FUN_18002dcd0@18002dcd0 l.33806
+#
+# ---- 1266 Cylinder (CMachineComponent::Cylinder() = this+0x270 @1800b1130 l.142374 -> ent+0x2b8) ---- (+ GEO-BASE)
+1266	955	combo-items	string table	-	1965 +X, 1966 -X, 1967 +Y, 1968 -Y, 1969 +Z, 1970 -Z (0x7ad..0x7b2); starts at index 4 (+Z,-Z only) when FUN_180083110 and lathe machine, else all six	-	FUN_1800d2720@1800d2720 l.171019
+1266	955	combo-sel	axis vector Cylinder()+0x10/+0x18/+0x20 (x,y,z)	ent+0x2c8/ent+0x2d0/ent+0x2d8	DDX_CBIndex: x<0 -> 1 (-X); else y>0 -> 2 (+Y); y<0 -> 3 (-Y); z>0 -> 4 (+Z); z<0 -> 5 (-Z); otherwise 0 (+X)	-	FUN_1800d2720@1800d2720 l.171039-171065
+1266	1063	real	Cylinder()+0x00 radius	ent+0x2b8	shows |2*r| (diameter); 0.004 if |2r| < tol; SetValue(d, 0.004, 1e38, 0xffff)	-	FUN_1800d2720@1800d2720 l.171092
+1266	1100	check	Cylinder()+0x40 inner radius	ent+0x2f8	checked iff r_in > 0	-	FUN_1800d2720@1800d2720 l.171082
+1266	1064	real	Cylinder()+0x40 inner radius	ent+0x2f8	shows min(|2*r_in|, OD-0.002); SetValue(v, 0, OD-0.002, 0xffff)	enabled iff 1100 checked	FUN_1800d2720@1800d2720 l.171095; FUN_1800d1d10@1800d1d10 l.170615
+1266	1065	real	Cylinder()+0x08 length	ent+0x2c0	if length < 0.002 the fill WRITES 2.0 into the component first; SetValue(len, 0.002, 1e38, 0xffff)	-	FUN_1800d2720@1800d2720 l.171090, l.171101
+1266	762	real	Cylinder()+0x28 base X	ent+0x2e0	SetValue(v, -1e38, 1e38, 0xffff)	-	FUN_1800d2720@1800d2720 l.171121
+1266	763	real	Cylinder()+0x30 base Y	ent+0x2e8	SetValue(v, -1e38, 1e38, 0xffff)	hidden (with label 839) and value zeroed only in the lathe case (FUN_180083110 && lathe)	FUN_1800d2720@1800d2720 l.171126, l.171115
+1266	764	real	Cylinder()+0x38 base Z	ent+0x2f0	SetValue(v, -1e38, 1e38, 0xffff)	hidden (with label 840) only in the lathe case	FUN_1800d2720@1800d2720 l.171131, l.171117
+1266	974	text	string table	-	1824 "Base Point" (lathe case: 1823 "Position Along Axis")	-	FUN_1800d2720@1800d2720 l.171104
+1266	838	text	string table	-	2065 "X:" (lathe case: 1942 "Z:")	-	FUN_1800d2720@1800d2720 l.171105
+1266	1072	check	stock manager (page+0x4508, set only for Type()==1 stock) byte +0x469	- (stock manager)	0 when no stock manager (all group-C classes)	hidden in template; shown only with a stock manager	FUN_1800d2720@1800d2720 l.171134-171135
+1266	1067/1069/1076/1078	real	stock manager +0x470/+0x478/+0x480/+0x488 (abs)	- (stock manager)	only for stock; otherwise not filled	hidden by FUN_1800d1de0 when 1072 unchecked (always for group C), labels 1074/1080/1082/1084 too	FUN_1800d2720@1800d2720 l.171134; FUN_1800d1de0@1800d1de0 l.170643
+1266	261/263/1093	enable-only	FUN_180083110 && lathe machine	-	Select... buttons	hidden unless that	FUN_1800d3060@1800d3060 l.171316
+1266	916	none	UIBitmap chosen from a 24-entry table (0x646..0x65d) by axis index, 1072, 1100	-	picture	-	FUN_1800d3c20@1800d3c20 l.171798
+#
+# ---- 1183 Solid (CMachineComponent::MCSolid() = this+0x270 @1800b4960 l.145007 -> ent+0x2b8) ---- (+ GEO-BASE)
+1183	986	text	solid entity idn MCSolid()+0 (int)	ent+0x2b8	idn < 1: 1650 "No Solid"; else sld_get_description(solid ent) or 1651 "Solid has no name." when empty. If find_ent_idn fails or the entity is not 0x10000 (solid) the fill WRITES idn = 0	-	FUN_180163cf0@180163cf0 l.273986
+1183	759	enable-only	idn >= 1	ent+0x2b8	Set Component Color From Solid	enabled iff solid idn >= 1	FUN_180163cf0@180163cf0 l.273986
+1183	758	enable-only	solid description non-empty	ent+0x2b8	Set Component Name From Solid	enabled iff description non-empty	FUN_180163cf0@180163cf0 l.273986
+1183	958	none	Select Entity... (no enable rule in the fill)	-	-	-	FUN_180163860@180163860 l.273787
+#
+# ---- 1185 Extrude (CMachineComponent::Extrusion() = this+0x270 @1800b1ab0 l.142922) ---- (+ GEO-BASE)
+1185	136	real	Extrusion()+0x20 distance	ent+0x2d8	SetValue(d, 0.001, 1e38, 0xffff)	-	FUN_1800df0e0@1800df0e0 l.179784
+1185	771	none	UIBitmap 0x583	-	picture	-	FUN_1800df230@1800df230 l.179841
+1185	229	none	Profile... (no value)	-	-	-	FUN_1800df020@1800df020 l.179745
+1185	-	NOT DECODED	the extrusion profile (rest of extruded_component_def) has no control on the page	-	-	-	FUN_1800df020@1800df020 l.179745
+#
+# ---- 1186 Revolved ---- (+ GEO-BASE)
+1186	772	none	UIBitmap 0x584	-	picture	-	FUN_18015e5d0@18015e5d0 l.270498
+1186	229	none	Select Geometry (no value); MapToDlg is UpdateData(FALSE) only	-	-	-	FUN_18015e4f0@18015e4f0 l.270449
+#
+# ---- 1205 STL (CMachineComponent::STL() = this+0x270 @1800b6b80 l.146838) ---- (+ GEO-BASE)
+1205	759	enable-only	STL entity idn STL()+0 (int)	ent+0x2b8	if find_ent_idn fails or entity type != 0x100000 the fill WRITES idn = 0	Set Component Color From Entity enabled iff idn > 0	FUN_180165fb0@180165fb0 l.275515
+1205	958	none	Select Entity... (no rule)	-	-	-	FUN_180165c60@180165c60 l.275373

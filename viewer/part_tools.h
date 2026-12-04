@@ -6,9 +6,10 @@
 
 /* REC / N = one ASSOC_ID record with subtype 33 (ent +0x2c) and ent +0x56 != 0 (spec 1). For each TOOLS[i] whose
    slot (TL_ID +0x2cc) names an assembly in the archive and whose TL_ID body TL_BODY[i] (ent +0x68, 0x288 bytes;
-   NULL = record too short) equals that tool's legacy block (spec 1.1), fill the TlMgr fields (spec 4) and set
+   NULL = record too short) equals that tool's legacy block (spec 1.1; Y18 != 0: equal apart from the library path and the bytes
+   after the names' NULs, user decisions Y18-3 / Y18-5 - mcam_load passes 1 for every year), fill the TlMgr fields (spec 4) and set
    has_extras. Returns the number of tools filled, or -1 when the archive does not parse (nothing is changed). */
-int part_tools_apply(Tool *tools, int ntools, const uint8_t *const *tl_body, const uint8_t *rec, size_t n);
+int part_tools_apply(Tool *tools, int ntools, const uint8_t *const *tl_body, const uint8_t *rec, size_t n, int y18);
 
 /* every slot-table entry of the archive as a Tool (num / dia / type / name from TlTool / TlToolMill / TlObject,
    the rest as part_tools_apply). *OUT is xmalloc'd (free each holder_rz, then *OUT). Returns the count, -1 on error. */

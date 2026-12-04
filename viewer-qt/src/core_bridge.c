@@ -132,7 +132,7 @@ const char *qc_newer_dialog_msg(void) { return MCAM_NEWER_MSG "\n" MCAM_NEWER_SE
 void qc_new(void) {                                      /* mcamui do_action ACT_NEW = Mastercam's init_db: empty part, Top view, level 1, depth 0 */
     doc_close(); new_file();
     view_std(1);                                         /* init_db: SetGrView(Top) */
-    snprintf(machine, sizeof machine, "Mill");
+    mg_new_part();                                       /* OnNewDocument: config 16017's product and, for a mill / lathe one, its machine group (core_ui cui_grpprops.c) */
     cam_msg[0] = 0;                                      /* File > New shows no message */
 }
 void qc_close(void) { doc_close(); }

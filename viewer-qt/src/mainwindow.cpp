@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "stockdlg.h"
 #include "nestdlg.h"
+#include "mdefdlg.h"
 #include "icons.h"
 #include "viewwidget.h"
 #include "backstage.h"
@@ -16,8 +17,10 @@
 #include "simwin.h"
 #include "dialogs8.h"
 #include "lfacedlg.h"
+#include "probedlg.h"
 #include "plseldlg.h"
 #include "homedlg.h"
+#include "flowdlg.h"
 #include <QClipboard>
 #include <QScreen>
 #include <QTimer>
@@ -181,6 +184,11 @@ static void hook_selrun(int kind) { if (g_mw) g_mw->openSelrun(kind); }
 /* a core Yes / No question (core_ui cui_hooks.ask_yes_no; MCMessageBox MB_YESNO | MB_ICONQUESTION, Yes the default button);
    a script step answers with cui_script_yes (askyes:0 / askyes:1) */
 extern bool g_qt_scripting;
+/* the Flowline data dialog 141 (cui_hooks.flow_data; flowdlg.cpp); a script answers with the step flowdata:F,G,E / cancel (-1 here) */
+static int hook_flow_data(int *F, int *G, double *E, int ndrive) {
+    if (g_qt_scripting || !g_mw) { printf("    (Flowline data F %d G %d tol %g drives %d: %s)\n", *F, *G, *E, ndrive, cui_script_flow[0] ? cui_script_flow : "OK"); return -1; }
+    return g_mw->flowData(F, G, E, ndrive);
+}
 static int hook_ask_yes_no(const char *cap, const char *text) {
     if (g_qt_scripting || !g_mw) { printf("    (asked \"%s\": %s)\n", cap, cui_script_yes ? "Yes" : "No"); return cui_script_yes; }
     return QMessageBox::question(g_mw, QString::fromUtf8(cap), QString::fromUtf8(text), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes;
@@ -361,12 +369,13 @@ static const QColor CONTEXT_GREEN(66, 165, 82), CONTEXT_TEXT(32, 120, 50), CONTE
 MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(parent), ui_(ui) {
     g_mw = this;
     cui_hooks.message = hook_message; cui_hooks.ops_changed = hook_ops_changed;
+    mg_install_hooks();                                    /* the defaults readers' active group type (router-mgroup) */
     cui_hooks.new_part = hook_new_part; cui_hooks.geo_started = hook_geo_started;   /* core_ui cui_geo.c (phase 3) */
     cui_hooks.ov_picked = geo_ov_picked; cui_hooks.ov_extra = hook_ov_extra;
     cui_hooks.ov_chained = ov_chained; cui_hooks.clear_ops = hook_clear_ops;       /* core_ui cui_chain.c (phase 4) */
     cui_hooks.view_port = hook_view_port; cui_hooks.chain_ok = hook_chain_ok; cui_hooks.chain_ask_unselect_all = hook_chain_ask;
     cui_hooks.selrun_dialog = hook_selrun;                /* Home > Change Level / Set All (core_ui cui_attr.c) */
-    cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file;
+    cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.flow_data = hook_flow_data; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file;
     cui_hooks.key_press = hook_key_press; cui_hooks.key_press_end = hook_key_press_end;
     cui_hooks.ask_real = hook_ask_real;                 /* get_angle / get_real (cui_draft_dim.c) */
     cui_hooks.note_dialog = hook_note_dialog;           /* Drafting > Note (cui_draft_note.c) */
@@ -444,8 +453,23 @@ bool MainWindow::localRun(const QString &t, bool probe) {
     if (same(t, "Show Grid") || same(t, "Grid")) RL(show_grid = !show_grid);
     if (same(t, "Snap to Grid")) RL(grid.snap = !grid.snap);
     if (has(t, "Grid Settings") || has(t, "Screen Grid")) RL(show_gridset = 1; syncMisc());   /* mccoreres 1589 (core_ui cui_misc.c) */
-    if (same(t, "Mill") || same(t, "Lathe") || same(t, "Router") || same(t, "Wire") || same(t, "Mill-Turn"))
-        RL(machine_ = t; updateContexts());
+    /* Machine > Lathe > Default (mastercam.dll FUN_18026b210 -> FUN_18026d430): a new lathe machine group and its toolpath group, no
+       dialog (core_ui cui_grpprops.c lmg_create; formats/lathe_machine_group.md); then the lathe ribbon context (FUN_180260fb0(0x20)) */
+    if (same(t, "Lathe")) RL(snprintf(machine, sizeof machine, "Lathe"); lmg_create(0); machine_ = t; updateContexts(); refreshAll());
+    /* Machine > Mill > Default: FUN_18026b210's mill branch -> FUN_180260fb0(8) (the mill ribbon context) and FUN_18026d430(0): a new mill
+       machine group and its toolpath group, no dialog (cui_grpprops.c mg_create; formats/machine_group.md) */
+    if (same(t, "Mill")) RL(snprintf(machine, sizeof machine, "Mill"); mg_create(0, 0); machine_ = t; updateContexts(); refreshAll());
+    /* Machine > Router > Default: FUN_18026b210's router branch (SetValue(&machDefFile, path, 5, 1) = config 25002, FUN_180260fb0(0x40),
+       FUN_18026d430(5); decomp/lathe_mgroup/mc_machmenu3.c): a new router machine group and its toolpath group, no dialog (cui_grpprops.c
+       mg_create; formats/router_machine_group.md); its operations take config 2403's defaults */
+    if (same(t, "Router")) RL(snprintf(machine, sizeof machine, "Router"); mg_create(5, 0); machine_ = t; updateContexts(); refreshAll());
+    /* Wire: the wire group is NOT PORTED - the context only */
+    if (same(t, "Wire"))
+        RL(snprintf(machine, sizeof machine, "%s", t.toUtf8().constData()); machine_ = t; updateContexts(); refreshAll());
+    /* Machine > Design (MTDesign: FUN_18026b210's last branch -> FUN_180260fb0(4)): the Design product - no context tabs, no toolpaths
+       (cui_grpprops.c prod_design) */
+    if (same(t, "Design")) RL(snprintf(machine, sizeof machine, "Design"); machine_ = t; updateContexts(); refreshAll());
+    if (same(t, "Mill-Turn")) RL(machine_ = t; updateContexts());   /* FUN_18026b7c0: NOT DECODED, the context only */
     if (same(t, "Select all operations")) RL(sel = -1; tpm_->refresh());
     /* toolbar 800 dirty operations (core_ui cui_dirty.c): OMselectDirtyOperations / OMregenSelectedOperations / OMregenDirtyOperations,
        always enabled (COpMgrToolBar::OnUpdateOMToolbarButtons enables every button while the cursor is over the bar) */
@@ -536,6 +560,13 @@ bool MainWindow::localRun(const QString &t, bool probe) {
     /* the Tool Manager (RunMillToolManager / RunLatheToolManager: "Tool Manager", "Mill Tool Manager", "Lathe Tool Manager" -
        mcamui.c run_local_x matches the label; core_ui cui_toolmgr.c, phase 7) */
     if (has(t, "Tool Manager")) RL(show_tm = 1; syncTools());
+    /* Machine > Machine Definition (53728, FT RunMachineDefinitionManager -> MachineDefinitionMgr mode 1, formats/machine_def_ui.md 1):
+       read-only, enabled only when the active machine group's definition file opens (core_ui cui_mdef_file.c md_ribbon_ok; MDU-4) */
+    if (rlFtSet_ && rlFt_ == "RunMachineDefinitionManager") {
+        if (probe) return md_ribbon_ok() != 0;
+        char m[600]; if (!md_run_ribbon(m, sizeof m)) cui_message("Machine Definition Manager", "%s", m);
+        refreshAll(); return true;
+    }
     return false;
 #undef RL
 }
@@ -775,13 +806,14 @@ void MainWindow::buildRibbon() {
                         /* and its Rough (cmd_labels "lathe_rough" = menu 3676's FT lathe_rough 0x1801a3d80): the new Lathe Rough (cui_lface.c lrough_open);
                            its Drill (cmd_labels "lathe_drill" = menu 3682's FT lathe_drill 0x1801a2b70): the new Lathe Drill (cui_lface.c ldrill_open);
                            its Cutoff (cmd_labels "lathe_cutoff" = menu 3681's FT lathe_cutoff 0x1801a2a20): the new Lathe Cutoff (cui_lcutoff.inc);
-                           its Thread (cmd_labels "lathe_thread" = menu 3678's FT lathe_thread 0x1801a44d0): the new Lathe Thread (cui_lthread.inc) */
-                        if (e.gname.contains("Lathe Turning") && (nm == "Face" || nm == "Finish" || nm == "Rough" || nm == "Drill" || nm == "Cutoff" || nm == "Thread") && occ == 1) {
+                           its Thread (cmd_labels "lathe_thread" = menu 3678's FT lathe_thread 0x1801a44d0): the new Lathe Thread (cui_lthread.inc);
+                           its Groove (cmd_labels "lathe_groove" = menu 3679's FT lathe_groove 0x1801a3530): the new Lathe Groove (cui_lgroove.inc) */
+                        if (e.gname.contains("Lathe Turning") && (nm == "Face" || nm == "Finish" || nm == "Rough" || nm == "Drill" || nm == "Cutoff" || nm == "Thread" || nm == "Groove") && occ == 1) {
                             QIcon gi2 = Icons::icon(key, e.iw > 0 ? e.iw : 32, e.ih > 0 ? e.ih : 32);
                             QAction *a = new QAction(gi2, nm, this);
                             a->setToolTip(galleryTip(key, nm));
-                            int which = nm == "Finish" ? 1 : nm == "Rough" ? 2 : nm == "Drill" ? 3 : nm == "Cutoff" ? 4 : nm == "Thread" ? 5 : 0;
-                            connect(a, &QAction::triggered, this, [this, which] { view_->withGL([which] { if (which == 1) lfinish_open(); else if (which == 2) lrough_open(); else if (which == 3) ldrill_open(); else if (which == 4) lcutoff_open(); else if (which == 5) lthread_open(); else lface_open(); }); refreshAll(); syncMisc(); });
+                            int which = nm == "Finish" ? 1 : nm == "Rough" ? 2 : nm == "Drill" ? 3 : nm == "Cutoff" ? 4 : nm == "Thread" ? 5 : nm == "Groove" ? 6 : 0;
+                            connect(a, &QAction::triggered, this, [this, which] { view_->withGL([which] { if (which == 1) lfinish_open(); else if (which == 2) lrough_open(); else if (which == 3) ldrill_open(); else if (which == 4) lcutoff_open(); else if (which == 5) lthread_open(); else if (which == 6) lgroove_open(); else lface_open(); }); refreshAll(); syncMisc(); });
                             galActs_ << qMakePair(a, nm); galKeys_ << (t.name + (t.context.isEmpty() ? QString() : "@" + t.context) + "|" + key); items << a; continue;
                         }
                         bool ok = gt != 0;
@@ -817,6 +849,8 @@ void MainWindow::buildRibbon() {
     }
     rb->setContextCategoryColorHighLight([](const QColor &) { return CONTEXT_GREEN; });
     rb->setContextCategoryTitleTextColor(CONTEXT_TEXT);
+    snprintf(machine, sizeof machine, "%s", mg_startup_machine());   /* the session starts with OnNewDocument's product (config 16017, cui_grpprops.c) */
+    machine_ = QString::fromUtf8(machine);
     updateContexts();
 }
 
@@ -1125,6 +1159,10 @@ void MainWindow::syncPlaneSel() {
     else if (pselDlg_->isVisible()) pselDlg_->hide();
 }
 /* cui_hooks.selrun_dialog: the command's dialog for the selection (Change Levels / Attributes; centred - their position NOT DECODED) */
+int MainWindow::flowData(int *F, int *G, double *E, int ndrive) {
+    if (!flowDlg_) { flowDlg_ = new FlowDataDlg(this); flowDlg_->redraw = [this] { overlay_dirty = 1; view_->redraw(); if (ViewInput *in = viewInput(view_)) in->overlay()->update(); }; }
+    return flowDlg_->run(F, G, E, ndrive);
+}
 void MainWindow::openSelrun(int kind) {
     if (!clDlg_) return;
     FloatDlg *d = kind == SR_LEVEL ? (FloatDlg *)clDlg_ : (FloatDlg *)atDlg_;
@@ -1216,7 +1254,7 @@ void MainWindow::openPath(const QString &p) {
 void MainWindow::newPart() {
     view_->withGL([] { qc_new(); });
     msg_.clear();                                      /* File > New shows no message */
-    machine_ = "Mill"; updateContexts();               /* init_db: machine group none -> Mill here (mcamui do_action ACT_NEW) */
+    machine_ = QString::fromUtf8(machine); updateContexts();   /* OnNewDocument's product (config 16017; core_ui cui_grpprops.c mg_new_part) */
     showBackstage(false);
     setTabByName("Wireframe");                         /* back to the graphics window, on the Wireframe tab */
     refreshAll();
@@ -1295,7 +1333,7 @@ void MainWindow::geoButton(int code) {
    (mcamui runs its script before the first frame, so the preview never runs between steps there) */
 void MainWindow::syncExtrude() {
     if (!ex_ || !exDock_) return;
-    bool up = ex_mode && ex_phase;
+    bool up = ex_mode && ex_phase && !ex_axis_wait;   /* not during the Revolve axis prompt before the panel (FUN_180151ce0: the panel is made after it, FUN_1801507b0) */
     if (up != shownEx_) {
         shownEx_ = up;
         if (up) { if (exDock_->isClosed()) exDock_->toggleView(true); exDock_->setAsCurrentTab(); }
@@ -2032,10 +2070,19 @@ void MainWindow::syncMisc() {
     if (!ldrlDlg_) { ldrlDlg_ = new LfaceDialog(this, 0x40); ldrlDlg_->hide(); reg(ldrlDlg_); connect(ldrlDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); ldrlDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (!lcutDlg_) { lcutDlg_ = new LfaceDialog(this, 0x43); lcutDlg_->hide(); reg(lcutDlg_); connect(lcutDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lcutDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (!lthrDlg_) { lthrDlg_ = new LfaceDialog(this, 0x3f); lthrDlg_->hide(); reg(lthrDlg_); connect(lthrDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lthrDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!lgrvDlg_) { lgrvDlg_ = new LfaceDialog(this, 0x44); lgrvDlg_->hide(); reg(lgrvDlg_); connect(lgrvDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lgrvDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    /* the new Lathe Groove's Grooving Options dialog 2476 (core_ui cui_lgroove.inc, CLGrooveOpt: modal before the chaining) */
+    if (!lgoDlg_) { lgoDlg_ = new LfaceDialog(this, LfaceDialog::LGRVOPT); lgoDlg_->hide(); reg(lgoDlg_); connect(lgoDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lgoDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (lgo_show) { bool f = !lgoDlg_->isVisible(); lgoDlg_->refresh(); if (f) { centre(lgoDlg_); lgoDlg_->show(); } lgoDlg_->raise(); } else if (lgoDlg_->isVisible()) lgoDlg_->hide();
     /* the sheet of the op being made: Face (lfDlg_), Finish (lfinDlg_, core_ui lface_opcode 0x3d), Rough (lrghDlg_, 0x3c) or Drill (ldrlDlg_, 0x40) */
-    for (LfaceDialog *d : { lfDlg_, lfinDlg_, lrghDlg_, ldrlDlg_, lcutDlg_, lthrDlg_ }) {   /* (lcutDlg_: the new Cutoff, 0x43; lthrDlg_: the new Thread, 0x3f) */
+    for (LfaceDialog *d : { lfDlg_, lfinDlg_, lrghDlg_, ldrlDlg_, lcutDlg_, lthrDlg_, lgrvDlg_ }) {   /* (lcutDlg_: the new Cutoff, 0x43; lthrDlg_: the new Thread, 0x3f; lgrvDlg_: the new Groove, 0x44) */
         if (show_lface && lface_opcode == d->opcode()) { bool f = !d->isVisible(); d->refresh(); if (f) { centre(d); d->show(); } d->raise(); } else if (d->isVisible()) d->hide();
     }
+    /* the Probing dialog of a Probe op (core_ui cui_probe.c, mcproberes 101; Mastercam: DoModal) */
+    if (!probeDlg_) { probeDlg_ = new ProbeDialog(this); probeDlg_->hide(); reg(probeDlg_); connect(probeDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                      probeDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_probedlg) { bool f = !probeDlg_->isVisible(); if (f) { probeDlg_->refresh(); centre(probeDlg_); probeDlg_->show(); } probeDlg_->raise(); }
+    else if (probeDlg_->isVisible()) { probeDlg_->hide(); syncOps(); refreshAll(); }
     /* opmanres dialog 977 (core_ui cui_dirty.c): shown while a Post / Backplot / Verify waits for it (Mastercam: DoModal) */
     if (dop_pending) { bool f = !dopDlg_->isVisible(); dopDlg_->refresh(); if (f) { centre(dopDlg_); dopDlg_->show(); } dopDlg_->raise(); }
     else if (dopDlg_->isVisible()) dopDlg_->hide();
@@ -2054,6 +2101,18 @@ void MainWindow::syncMisc() {
             connect(nestDlg_[k], &NestDialog::changed, this, [this] { syncMisc(); syncChain(); refreshAll(); });
         }
     }
+    /* Machine > Machine Definition (core_ui cui_mdef.c, read-only): the manager and its component sheet over it (DoModal) */
+    if ((md_open || md_props_open) && !mdefDlg_) {
+        mdefDlg_ = new MdefDialog(this); mdefDlg_->hide(); mdefPropsDlg_ = new MdefPropsDialog(this); mdefPropsDlg_->hide();
+        connect(mdefDlg_, &MdefDialog::changed, this, [this] { syncMisc(); });
+        connect(mdefPropsDlg_, &MdefPropsDialog::changed, this, [this] { syncMisc(); });
+    }
+    if (mdefDlg_) {
+        if (md_open) { bool f = !mdefDlg_->isVisible(); mdefDlg_->refresh(); if (f) { centre(mdefDlg_); mdefDlg_->show(); } if (!md_props_open) mdefDlg_->raise(); }
+        else if (mdefDlg_->isVisible()) mdefDlg_->hide();
+        if (md_open && md_props_open) { bool f = !mdefPropsDlg_->isVisible(); mdefPropsDlg_->refresh(); if (f) { centre(mdefPropsDlg_); mdefPropsDlg_->show(); } mdefPropsDlg_->raise(); }
+        else if (mdefPropsDlg_->isVisible()) mdefPropsDlg_->hide();
+    }
     {
         const int on[3] = { ns_open, ns_cfg_open, ns_res_open && !ns_deleting };   /* Results Delete suspends the dialog (AfxSuspendWindow) */
         for (int k = 0; k < 3; k++) {
@@ -2064,7 +2123,7 @@ void MainWindow::syncMisc() {
     if (st_browse && !stlBrowse_ && !g_qt_scripting) {     /* 1253: FUN_1801ef850 PromptForFileToOpen(path, "rb", ".stl") */
         stlBrowse_ = true;
         QTimer::singleShot(0, this, [this] {
-            QString cur = QString::fromUtf8(stp.file), dir = cur.isEmpty() ? QString() : QFileInfo(cur).absolutePath();   /* the default folder (stl_prefix): NOT DECODED */
+            QString cur = QString::fromUtf8(ui_path(stp.file)), dir = cur.isEmpty() ? QString() : QFileInfo(cur).absolutePath();   /* the default folder (stl_prefix): NOT DECODED; the file as a host path (LP-PATH-1) */
             QString p = QFileDialog::getOpenFileName(this, "Open", dir, "STL Files (*.stl);;All Files (*.*)");
             stlBrowse_ = false;
             if (p.isEmpty()) st_browse_done(nullptr); else st_browse_done(p.toUtf8().constData());

@@ -483,6 +483,12 @@ the op building, depths, the child op writer, the dialog pages except the milled
   tools from this program's tool library; children as CAM_DRILL ops (opcode 2 from the defaults file), spot / pre-drill / chamfer /
   drill kinds in Mastercam's order; the milled kinds (circle mill 18, helix bore 106, block drill 306) NOT PORTED at first.
 
+## 2. Probing (op 150)
+Surveyed 2026-11-19 (branch probe-survey): **formats/probe.md** - component map (mcprobe.dll + Renishaw Productivity+ 2.1.0.26 COM
+DLLs), part / data file formats, data flow op -> NCI -> MP post (PRB_PST) -> Renishaw post -> NC, the stored ops (the "12" = 6 ops of
+Probing Example 2_MM counted twice; with Probing Example 1_MM 11 distinct ops, Mastercam sample parts), oracle strategy, phased plan and
+the user questions (encrypted .RenPP post rules = Q1). User decision PRB-1 (user_decisions.md).
+
 ## 3. Stock Model
 Toolpaths > Stock Model = mcmill stock_model_dialog (layout.txt 53842 / 53915 / 53992). The stock model computation is probably the
 verify engine (mcverify / the Simulator); not surveyed yet. No stored Stock Model op in the scans.

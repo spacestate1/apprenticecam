@@ -22,7 +22,8 @@ lines), `cui_doc.c` (PROJECT-FORMAT 3), `mcam_saveops.c` (a deleted part record 
 | deleting what a dimension references (DM-1) | dialog 448 / config 15004: the dependent dimensions deleted, de-associated or left (section 4) |
 | window selection (DM-3b) | the general selection's window takes dimensions by Mastercam's inside / touching tests (section 6.1) |
 | Transform (DM-5 / DM-6) | Translate / Mirror / Scale / Rotate / Move to Origin of dimensions; a new view added as AddMCView does (section 6.2) |
-| NOT PORTED | polygon selection, Copy / Paste, Analyze, AutoCursor points, Bounding Box / Fit extents, |
+| Copy / Paste (DM-7 3) | dimensions on the clipboard; pasted ones re-associated to the pasted geometry, 'K' for the rest (section 6.3) |
+| NOT PORTED | polygon selection, notes on the clipboard, Analyze, AutoCursor points, Bounding Box / Fit extents, |
 
 ## 2. The entity (E_DIM = 0x40)
 
@@ -229,7 +230,7 @@ database):
   labels / leaders.
 Test steps: DIMXF_DEBUG=1 prints each refused dimension (ours).
 
-### 6.3 Copy / Paste (DM-5): decoded in part, NOT PORTED
+### 6.3 Copy / Paste (DM-5, DM-7 3): decoded, ported 2026-12-02 (branch dim-copy-regen)
 * The "EntFormat" clipboard (mastercam.dll OnEditCopy / OnEditCut, decomp/align/mc_keys2.c 232-300): the selection written as a part
   file - a temp MCFile, save_db(file, .., with mask: set_save_with_mask(1), DAT_1809a6808 = 1) - whose bytes are the clipboard data; a
   Cut then deletes the selection (delete_all_by_mask(4, 0x1f1fff)). Paste (FUN_180267ca0, mc_keys2.c 330-460): the bytes back into a temp
@@ -247,15 +248,38 @@ Test steps: DIMXF_DEBUG=1 prints each refused dimension (ours).
   (FUN_1802e5da0: the four slots' views, a bad view -> 1), the aPoints' plane ids through GetDbPlaneIdMap (FUN_1802f13e0 / FUN_1802f1f80
   -> FUN_1802f25c0 / FUN_1802f2bc0, decomp/paste/planeids.c), FUN_18029e4c0's id registration, store_ent; duplicate ids renumbered after
   the read (+0x3b98, FUN_1802d1b60 l.1687).
-* NOT DECODED (DM-6 (a), why Copy / Paste is not ported): what clears the 99. An instruction search of mccore.dll and mastercam.dll
-  (tools/ghidra_scripts/FindDispIns.java, every operand "+ 0x7ca]" / "+ 0x762]" (the body offset)) finds the D_ID's 99 written only by
-  FUN_18028f810 and +0x7ca written otherwise only by the creators (calc_linear / ordinate / point / angular dimension, FUN_180022d40,
-  FUN_18024f3c0, FUN_180252e50, FUN_180253540, FUN_1802f99e0) and the de-association FUN_1802f20a0 - none on the read / merge path
-  (FUN_1802d1b60's callees, decomp/paste/postload.c). So the clearing goes through a whole-record copy or a path not found yet (a
-  stored part's dimensions are drawn after File > Open, so it does happen); until it is found, whether a pasted dimension is drawn,
-  associative, or re-linked to the pasted geometry cannot be said, and dimensions stay out of this program's clipboard (cui_misc.c
-  copy_selected). Next: a debugger / trace of a real Mastercam Open or Paste, or the DB layer (store_ent / get_ent - whether the 99
-  reaches the stored record).
+* What clears the 99 (decoded 2026-12-02; the earlier search missed it because the pass reads the record into a local copy): FUN_180290aa0
+  (mccore, decomp/mccore_dbread.c 6479-6885). File > Open runs it (FUN_1802d1b60 l.1773) and so does the Paste merge (FUN_1802a0a90,
+  decomp/paste/merge_read.c 1515-1518: FUN_180290aa0(1, the old / new file, the first merged entity)). Found with
+  tools/ghidra_scripts/FindDispCover.java (any memory operand covering body +0x762 / ent +0x7ca: only the creators, FUN_18028f810 and
+  InitDIM's word write at body +0x761), then by reading the callers of the merge. From the first merged drafting record on (DfDbStart /
+  DfDbGet), each record's references go through the (old eptr, new eptr) pairs the merge wrote (wr_old_new_eptrs; lookup FUN_180290910 /
+  FUN_180290960: a value that is not an old eptr -> 0, 0x7fffffff -> 0; FUN_180292260 sets it and a dirty flag); then +0x7ca = 0 and
+  write_ent when dirty. For a D_ID (l.6693-6830): the values +0x400 +0x498 +0x530 +0x5c8 +0x790 (0 in all 1717 corpus records), then by
+  type both slots (+0x28 / +0x40) of the aPoints - 0: +0x70 +0x108; 1: +0x68 +0x100 +0x198 +0x230; 2 / 4: +0x68; 3: +0x68 and the base
+  +0x108; 5: +0x70 +0x108 +0x1a0 +0x238; 6: +0x70 +0x108 +0x1a0.
+* Then FUN_1802f2480 over every live drafting entity: FUN_1802f4080(D, &changed, 1) runs FUN_1802f3ff0(ap, 1, 1, view +0x328, depth
+  +0x320) on each counted aPoint. aPointTestForSolid: an aPoint on a solid -> 'K', slots cleared. FUN_1800250b0 decides if the aPoint is
+  alive: kinds 1 2 A C E M P R U need slot 0 alive (CheckEptrAlive); I needs both; K O V are always alive; other kinds are not. A dead
+  aPoint -> FUN_1802f1fb0(ap, view, depth, 0): 'K' at the point moved to the view plane (aPoint2Plane). Every counted aPoint dead ->
+  DfTurnOffApAssoc (FUN_1802f20a0(D, 0): +0x7ca = 0, each 'K'; FUN_18028ee40, an association cache). A changed record is rewritten
+  (write_ent). Notes go through FUN_1802f43d0. If anything changed or a dimension was partly dead, or FUN_1802f0480 finds a dirty zero
+  ordinate (DirtyOrdChildren), DfCheckForRegen(false) -> DfRegenDatabase. This is not gated by DfRegenAuto.
+* Result: a pasted dimension stays associative with the PASTED copies of the geometry copied with it. A reference to geometry that was
+  not copied becomes 'K' (a fixed point); with none left the dimension is not associative. The source dimensions and geometry are
+  untouched. The pasted dimension is drawn where the original is (the merge does not move records). The Paste panel's attribute
+  overrides stay off for dimensions, as for geometry (cui_misc.c: the panel's options are NOT DECODED).
+* Ours: core_ui cui_misc.c copy_selected (dimensions now go to the clipboard: the record and its references by entity, cui_dim.c
+  dim_clip_refs), paste_clip (the source -> pasted entity map; dimensions made by dim_paste_make, then dim_paste_fix = FUN_180290aa0's
+  D_ID case + FUN_1802f2480 + DfCheckForRegen; one undo step U_ENTS_ADD with the drafting transaction). A pasted reference is the pasted
+  entity's session token (the save resolves it, as for any dimension made here); an ordinate's base, if pasted too, is the pasted base.
+  Cut = Copy + Delete as before (dialog 448 for the dimensions that stay on the cut geometry).
+* NOT PORTED: notes / leaders / labels on the clipboard (copy_selected leaves them out; FUN_1802f43d0); aPointTestForSolid (no aPoint
+  here references a solid); FUN_18028ee40 (ours has no association cache: dim_refs scans the records).
+Scenes (dim_compare.sh): dim_paste_alone (one GUSSET dimension pasted alone: every aPoint 'K', refs none, written), dim_paste_geo (a line
+and two of its dimensions: the pasted ones reference the pasted line - one of them also a line that was not copied, now 'K'; the pasted
+line moved: they follow (6.4); undo / redo; written and reopened: the written records reference the written copy), dim_cut_paste (Cut:
+dialog 448 for the dimensions left on the line, Paste, undo of both).
 
 ### 6.4 Dimensions following moved geometry (DM-7 1; ported 2026-11-30, branch dim-open)
 A Move (Transform with Move, the first copy) of geometry that dimensions reference: xform_store_ent (decomp/xform/mccore_xform.c 1316-1440)
@@ -278,7 +302,19 @@ FUN_180024870 aPointUpdateWithEnt, decomp/dimregen/apupdate.c, dataentr.c) and c
   aPoint or the arc (view, radius 1e-10, start / sweep 1e-6) changed; the cursor by the offsets' angle + hvp normalised (FUN_180306330,
   decomp/dimregen/misc.c) at the radius adjusted by the change; calc_circular_dimension; a changed style is not valid - DfRegenDatabase's
   param 1 = 0 means no question), point FUN_180305b40 (core_ui cui_draft_pt.c dp_regen_point), ordinate (DM-7 2, below).
-  Perpendicular / tangent (FUN_1803056d0 / FUN_180305ca0): refused when dirty.
+  perpendicular FUN_1803056d0 and tangent FUN_180305ca0 (ported 2026-12-02, below).
+* perpendicular (FUN_1803056d0, decomp/dimregen/regen2.c ~1256-1360): the (mode != 1) + 3 aPoints refreshed (FUN_180303a80); none
+  changed -> nothing; mode > 1 with two lines that intersect -> not valid (DAT_1813d8ce4 = 0x6991); else DfHvpAngle = the first line's
+  orientation angle, the cursor from the anchor + offsets, calc_perp_dimension (viewer/draft_create_tan.c dc_regen_perp_aps).
+* tangent (FUN_180305ca0): DfGetTangentArc of the record BEFORE the refresh (the associative arc of a parallel view, else rebuilt from
+  the record); the (mode > 2) + 2 aPoints refreshed; regenerated when an aPoint changed or the arc differs from the record (radius 1e-10,
+  start / sweep 1e-6, view: arc 1 +0x250 / +0x260 / +0x270, arc 2 (mode 1) +0x258 / +0x268 / +0x278, +0x328); DfMaintainTang, then
+  calc_tangent_eps and calc_tangent_dimension (dc_regen_tangent_aps). DfRegenEnt passes param 3 = 0: the cursor is the regeneration's
+  (DAT_1813d8cd2 = 0), not the placement.
+  Checked: the parts written after the moves regenerate fully equal through tools/tests/draft_tan_test (the tangent / perpendicular
+  oracle; perpendicular equal as the oracle's "Ctrl held" case before a move, as at creation). OFFSET.mcam's tangent dimension (an
+  older record: trailing zeroes off, text '.250' stored) is written '.2' / '.3' after the moves - the record's own format (3 digits,
+  trailing zeroes off), as draft_tan_test's "equal with trailing zeroes on" shows for the unmoved record.
 * ordinates (DM-7 2; FUN_1803042b0 case 3, FUN_1803053a0, FUN_180305130, DraftIsDirty / FUN_1802ef500, decomp/dimregen/regen.c,
   regen2.c): DraftIsDirty of a zero ordinate (DfOrdType 1) whose aPoint moved runs DirtyOrdChildren (its children +0x123 = 1); a dirty
   child regenerates through its base - FUN_1803053a0 computes only for a record with +0x123 set and never for a zero ordinate, then
@@ -303,7 +339,8 @@ local_2b07, NOT DECODED: no regeneration for it); notes / leaders on moved geome
 regeneration FUN_180304c80) NOT PORTED; other editing commands that call DfRegenerateAsap (trim, drag ...) not wired.
 Scenes: dim_geo_move (GUSSET's line under 4 dimensions moved: undo / redo, part written, project reopened and written again - equal),
 dim_geo_move_all, dim_geo_copy (a copy: nothing follows), dim_geo_move_ord (ordinates: refused, message), dim_geo_move_ang (ROTATE's
-angular dimension).
+angular dimension), dim_tan_move (OFFSET.mcam's tangent dimension: each arc moved, written), dim_tanperp_made (two tangent and one
+perpendicular dimension made here, an arc and a line moved, undo / redo, written).
 
 ## 5. Tests (2026-11-29)
 `tools/tests/dim_compare.sh OUTDIR` (dim_scenes.txt, 9 scenes, golden tools/tests/golden/dim): load, pick + delete + undo / redo + export +
@@ -328,6 +365,9 @@ Ctrl+A - and shown again), dim_level_made (a dimension made here on a level then
 DM-3 1 scenes (2026-11-29): dim_attr_part (GUSSET PLATE: colour, width, line style refused, point style, Change Level; undo / redo; written
 and reopened), dim_attr_made (a made dimension's colour / width through the project and the part), dim_attr_level_hidden (Change Level
 to a level then hidden: not drawn, not picked). The parts dump adds each record's width and styles.
+
+DM-7 3 / perp-tangent scenes (2026-12-02): dim_paste_alone, dim_paste_geo, dim_cut_paste (6.3), dim_tan_move, dim_tanperp_made (6.4).
+Other suites: see formats/TODO.md 2026-12-02.
 
 DM-3 2 scene (2026-11-29): dim_hide (GUSSET PLATE: one dimension and a line kept, the other nine dimensions hidden - not drawn, not picked
 - and shown again).

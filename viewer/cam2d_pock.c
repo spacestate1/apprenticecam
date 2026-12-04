@@ -16,6 +16,9 @@
 static double pkd(const CamParams *p, int rec) { double v; memcpy(&v, p->pk_p + (rec - 0x1228), 8); return v; }
 static int pks(const CamParams *p, int rec) { int16_t v; memcpy(&v, p->pk_p + (rec - 0x1228), 2); return v; }
 static int pkb(const CamParams *p, int rec) { return p->pk_p[rec - 0x1228]; }
+/* chains_to_pock_bounds' tol for Pocket: **pock_prm = record 0x1228 (GeneratePocketToolpath, decomp/mcmill_all.c l.313542); 0 = the
+   op has no record block (a spline chain is then refused by cam_generate) */
+static double pk_spl_tol(const CamParams *p) { return p->pk_ok ? pkd(p, 0x1228) : 0; }
 
 /* ------------------------------------------------------------------------------------------------ emission */
 static void pk_arc_moves(MB *b, const Gt *e, double z0, double z1, double feed, double tol) {
@@ -39,11 +42,113 @@ static void pk_gt(MB *b, const Gt *e, double z, double feed, double tol) {
 static void pk_loop(MB *b, const Gl *l, double z, double feed, double tol) { for (int i = 0; i < l->n; i++) pk_gt(b, &l->e[i], z, feed, tol); }
 
 /* ------------------------------------------------------------------------------------------------ region */
-/* a closed chain as an exact loop in its own direction */
-static int pk_chain_gl(const McamFile *f, const Chain *ch, Gl *out) {
-    memset(out, 0, sizeof *out);
+/* A spline / NURBS curve of a pocket boundary as its line records (2026-12-02, formats/chaining.md "Pocket / Facing on a flat spline
+   chain"): chains_to_pock_bounds (mccore 0x1805d43c0, decomp/mccore_pock.c l.3-99) -> chain_to_pock_bound (0x1805d40f0, decomp/
+   cs10_chain_area.c l.1885-2016) -> FUN_1805d4060 / FUN_1805d3f70 (get_ent_from_eptr) -> break_and_append_ent (0x1805d3960, decomp/
+   cs10_break_append.c l.35-330, cls 8 / 0x80 branch) with param_2 = the chain entity's reversal (CHAIN_ENT +0x18), param_3 = the
+   caller's tol (Pocket: **pock_prm = record 0x1228, GeneratePocketToolpath decomp/mcmill_all.c l.313542; Facing: record 0x1230 or
+   tol, bnci_face l.102171) and the active view (Top here: world_to_2d = x, y):
+   - curve_t1t2; from t1 (t2 when reversed) towards the other end, the start point eval_curve(t) in the view;
+   - while not done: |t - end| >= 2e-7 -> t = brk_spline_const_err(curve_min_step, curve_max_step, tol, reversed) from t; else done,
+     t = end, the record count steps back one (when > 0) and the previous point becomes that record's start (+0x18): the last piece
+     is merged into the record before; a t past the end by more than 2e-7 (in the direction of travel) -> t = end, done;
+     the point eval_curve(t) is skipped while within the global tol (config 1000) of the previous point and not done;
+   - else a line record (0x4c) from the previous point to it.
+   The records go into the chain's one record array (*param_5 counts them across the chain), so the step back can take the record
+   of the entity before (a spline shorter than tol: no record of its own yet). User decision PS-1 (b), 2026-12-02: reproduced as
+   Mastercam does it (cs10_break_append.c l.249-260): the new start is that record's +0x18 - a line's start (the line and the spline
+   become one line), an arc's centre (0x41 record +0x18 = ent +0x98 / +0xa0, l.200-205: the arc is replaced by a line from its
+   centre), a point's position (0x50, l.185-187); with no record before (*param_5 == 0: no decrement, l.252) record 0 itself, which
+   the writing pass has not written yet: the bound's records are calloc'd (RecordBoundaries_Add_PockBnd -> FUN_1805dd4c0
+   @ 0x1805dd4c0, decompiled 2026-12-02: calloc(n * 0x88 + 0x68, 1); chain_to_pock_bound decomp/cs10_chain_area.c l.1951-1952) -> the
+   start is (0, 0). chain_to_pock_bound has no closure test (l.1941-1990), so such a record's start does not meet the record
+   before it: pk_spl_gap lists these records, and the callers' snapping / closure test (ours) leaves those joins as they are. */
+static _Thread_local int g_pk_spl_gap[64], g_pk_spl_ngap;   /* record indices (of the Gl being built) whose start is a step back's arc centre / (0, 0) */
+static int pk_spl_gap(int i) { for (int k = 0; k < g_pk_spl_ngap; k++) if (g_pk_spl_gap[k] == i) return 1; return 0; }
+static int pk_spl_recs(const McamFile *f, const Ent *e, int rev, double stol, Gl *out) {
+    const CurveRec *cr = ent_crv(f, e);
+    if (!cr || !(stol > 0)) return 0;
+    double t1, t2, o[3][3]; mcs_spline_t1t2(cr, &t1, &t2);
+    const double te = rev ? t1 : t2, sg = rev ? -1.0 : 1.0;
+    double t = rev ? t2 : t1;
+    if (mcs_spline_eval_d(cr, t, 0, o)) return 0;
+    PV prev = pv(o[0][0], o[0][1]);
+    int done = 0;
+    for (int it = 0; !done; it++) {
+        if (it > 1000000) return 0;                                   /* ours: a guard against a curve that does not advance */
+        PV q; double d;
+        do {
+            double dt = t - te;
+            if (2e-7 < fabs(dt) || fabs(dt) == 2e-7) mcs_brk_spline_const_err(cr, spl_min_step(f), spl_max_step(f), stol, rev, CAM_SYS_TOL, &t);
+            else {
+                done = 1; t = te;
+                if (out->n > 0) {                                    /* l.252-258: the record before; its +0x18 */
+                    out->n--; const Gt *g = &out->e[out->n];
+                    prev = g->t == 'A' ? g->c : g->a;
+                    if (g->t != 'L' && g_pk_spl_ngap < 64) g_pk_spl_gap[g_pk_spl_ngap++] = out->n;
+                } else {                                             /* l.252: no decrement; record 0, calloc'd: (0, 0) */
+                    prev = pv(0, 0);
+                    if (g_pk_spl_ngap < 64) g_pk_spl_gap[g_pk_spl_ngap++] = 0;
+                }
+            }
+            if (2e-7 < (t - te) * sg) { t = te; done = 1; }
+            if (mcs_spline_eval_d(cr, t, 0, o)) return 0;
+            q = pv(o[0][0], o[0][1]);
+            d = sqrt((q.y - prev.y) * (q.y - prev.y) + (q.x - prev.x) * (q.x - prev.x));
+        } while (d <= CAM_SYS_TOL && !done);
+        gl_push(out, gt_line(prev, q));
+        prev = q;
+    }
+    return 1;
+}
+/* Area chaining's nesting polyline of a chain holding a spline / NURBS curve (PS-3 (a), 2026-12-02, the Mastercam-default rule):
+   chain_area tests nesting on chain_to_pock_bound(chain, 2 / get_x_scr_scl, .., active view) (formats/chaining.md CS-10; decomp/
+   cs10_chain_area.c l.1885-2016), whose curve records are break_and_append_ent's (pk_spl_recs above) - not chain_to_ctour_array's
+   (cam_chain_polyline). Break tol = cam_chain_spl_tol (the callers' 2 / x_scr_scl), else tol. Lines by their ends, arcs sampled at
+   cam_chain_polyline's step (ours, as there); a step back's start (arc centre / (0, 0)) stays where Mastercam has it. 0 = not taken
+   here (no spline; an arc of a tilted view or not planar, a point: those stay on cam_chain_polyline); *xy malloc'd. */
+static int pk_area_polyline(const McamFile *f, const Chain *c, double tol, double **xy) {
+    int spl = 0;
+    for (int i = 0; i < c->n; i++) {
+        const Ent *e = &f->ents[c->ent[i]];
+        if (e->type == E_SPLINE) spl = 1;
+        else if (e->type == E_ARC ? e->vw || !e->planar : e->type != E_LINE) return 0;
+    }
+    if (!spl || c->cut0 > 1e-12 || c->cut1 > 1e-12) return 0;
+    const double btol = cam_chain_spl_tol > 0 ? cam_chain_spl_tol : tol;
+    Gl g; memset(&g, 0, sizeof g); g_pk_spl_ngap = 0;
+    for (int i = 0; i < c->n; i++) {
+        const Ent *e = &f->ents[c->ent[i]]; int r = c->rev && c->rev[i]; Gt t;
+        if (e->type == E_SPLINE) { if (!pk_spl_recs(f, e, r, btol, &g)) { gl_free(&g); return 0; } continue; }
+        t = e->type == E_LINE ? gt_line(pv(e->a.x, e->a.y), pv(e->b.x, e->b.y)) : gt_arc(pv(e->c.x, e->c.y), e->r, e->a0, e->sw);
+        if (r) t = gt_rev(&t);
+        gl_push(&g, t);
+    }
+    int cap = 256, n = 0; double *p = malloc(cap * 2 * sizeof(double));
+#define PPUSH(Q) do { PV q_ = (Q); if (n == cap) { cap *= 2; p = realloc(p, cap * 2 * sizeof(double)); } \
+                      if (!n || fabs(p[2 * n - 2] - q_.x) > 1e-9 || fabs(p[2 * n - 1] - q_.y) > 1e-9) { p[2 * n] = q_.x; p[2 * n + 1] = q_.y; n++; } } while (0)
+    for (int i = 0; i < g.n; i++) {
+        const Gt *t = &g.e[i];
+        if (t->t != 'A') { PPUSH(t->a); PPUSH(t->b); continue; }
+        double step = t->r > tol ? 2 * acos(1 - tol / t->r) : M_PI / 8;   /* cam_chain_polyline's arc step */
+        if (step > M_PI / 18) step = M_PI / 18;
+        int k = (int)ceil(fabs(t->sw) / step); if (k < 2) k = 2;
+        for (int j = 0; j <= k; j++) PPUSH(gt_pt(t, (double)j / k));
+    }
+#undef PPUSH
+    gl_free(&g);
+    if (c->closed && n > 1 && fabs(p[0] - p[2 * n - 2]) < 1e-6 && fabs(p[1] - p[2 * n - 1]) < 1e-6) n--;   /* drop duplicate close */
+    if (n < 1) { free(p); return 0; }
+    *xy = p;
+    return n;
+}
+/* a closed chain as an exact loop in its own direction; stol = the tol chains_to_pock_bounds breaks a spline / NURBS curve at
+   (pk_spl_recs; <= 0: a chain holding one fails) */
+static int pk_chain_gl(const McamFile *f, const Chain *ch, double stol, Gl *out) {
+    memset(out, 0, sizeof *out); g_pk_spl_ngap = 0;
     for (int i = 0; i < ch->n; i++) {
         const Ent *e = &f->ents[ch->ent[i]]; Gt g;
+        if (e->type == E_SPLINE) { if (!pk_spl_recs(f, e, ch->rev && ch->rev[i], stol, out)) { gl_free(out); return 0; } continue; }
         if (e->type == E_LINE) g = gt_line(pv(e->a.x, e->a.y), pv(e->b.x, e->b.y));
         else if (e->type == E_ARC) { if (!e->planar) { gl_free(out); return 0; } g = gt_arc(pv(e->c.x, e->c.y), e->r, e->a0, e->sw); }
         else continue;
@@ -54,6 +159,7 @@ static int pk_chain_gl(const McamFile *f, const Chain *ch, Gl *out) {
     if (out->n == 0) return 0;
     for (int i = 0; i < out->n; i++) {                       /* snap the lines' ends onto their neighbours */
         Gt *g = &out->e[i], *h = &out->e[(i + 1) % out->n];
+        if (pk_spl_gap((i + 1) % out->n)) continue;              /* a step back's start (pk_spl_recs, PS-1): kept as Mastercam has it */
         PV pe = gt_end(g), ps = gt_start(h);
         if (hypot(pe.x - ps.x, pe.y - ps.y) > 1e-3 * (1 + gl_len(out))) { gl_free(out); return 0; }   /* not closed */
         if (h->t == 'L') h->a = pe; else if (g->t == 'L') g->b = ps;
@@ -67,7 +173,7 @@ static int pk_region(const McamFile *f, const CamOp *op, Gls *reg, PV *first_mid
     for (int i = 0; i < op->nchains; i++) {
         const Chain *ch = &op->chains[i];
         if (!ch->closed || ch->avoid) continue;
-        Gl l; if (!pk_chain_gl(f, ch, &l)) continue;
+        Gl l; if (!pk_chain_gl(f, ch, pk_spl_tol(&op->p), &l)) continue;
         if (!got) { *first_mid = gt_pt(&l.e[0], 0.5); got = 1; }
         gls_push(reg, l);
     }
@@ -1002,7 +1108,7 @@ static int gen_pocket_v2(const McamFile *f, CamOp *op, MB *b) {
     else if (!pk_region(f, op, &reg, &mid, tol)) { snprintf(op->error, sizeof op->error, "pocket needs closed planar chains"); return 0; }
     for (int i = 0; i < op->nchains && !fe.ok; i++) {      /* the first closed chain, in its own direction (pk_region's first) */
         const Chain *ch = &op->chains[i]; if (!ch->closed || ch->avoid) continue;
-        Gl l; if (!pk_chain_gl(f, ch, &l)) continue;
+        Gl l; if (!pk_chain_gl(f, ch, pk_spl_tol(p), &l)) continue;
         fe.a = gt_start(&l.e[0]); fe.b = gt_end(&l.e[0]); fe.ccw = gl_area(&l) > 0; fe.ok = 1; gl_free(&l);
     }
     /* pockets: each outer loop with the islands inside it */

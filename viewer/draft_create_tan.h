@@ -75,6 +75,10 @@ void dc_tan_get_arc(const uint8_t E[0x810], int idx, const double vm[9], DtEntOf
 int dc_tan_regen_cursor(const uint8_t Es[0x810], const DtArc arc[2], const uint8_t slot[3][0x98], int assoc, double cw[3]);
 DcResult dc_regen_tangent(uint8_t Eo[0x810], const uint8_t Es[0x810], const double vm[9], DtEntOf ent_of, void *u,
                           const DcSettings *S, const DcFonts *F, int ctrl, int use_placement, int assoc);
+/* the same from ARC = what DfGetTangentArc gave for the record before FUN_180303a80's refresh and APS = the refreshed aPoints (3; NULL =
+   as stored): DfRegenEnt's case 6 (core_ui cui_dim.c rg_dim) */
+DcResult dc_regen_tangent_aps(uint8_t Eo[0x810], const uint8_t Es[0x810], const DtArc arc[2], const uint8_t (*aps)[0x98], DtEntOf ent_of, void *u,
+                              const DcSettings *S, const DcFonts *F, int ctrl, int use_placement, int assoc);
 
 /* ---- perpendicular */
 typedef struct {
@@ -108,4 +112,6 @@ int dc_angle_hv_rel(double a, double b);
 /* FUN_1803056d0's cursor (WORLD) and DfHvpAngle for the record ES over the aPoints APS; 0 = the two lines intersect (invalid) */
 int dc_perp_regen_cursor(const uint8_t Es[0x810], const uint8_t aps[4][0x98], const double vm[9], double *hvp, double cw[3]);
 DcResult dc_regen_perp(uint8_t Eo[0x810], const uint8_t Es[0x810], const double vm[9], const DcSettings *S, const DcFonts *F, int ctrl, int use_placement);
+/* the same over APS = the aPoints FUN_180303a80 refreshed (4; NULL = as stored): DfRegenEnt's case 5 (core_ui cui_dim.c rg_dim) */
+DcResult dc_regen_perp_aps(uint8_t Eo[0x810], const uint8_t Es[0x810], const uint8_t (*aps)[0x98], const double vm[9], const DcSettings *S, const DcFonts *F, int ctrl, int use_placement);
 #endif

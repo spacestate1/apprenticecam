@@ -2,6 +2,7 @@
 
 Goals: (1) file formats, (2) post processor / MP engine, (3) toolpath & geometry algorithms, (5) general Ghidra study.
 Out of scope for this repository: licensing checks, product activation and protected or encrypted files; it holds no code for any of them.
+Probe toolpath (Renishaw Productivity+) scope: formats/user_decisions.md PRB-1..PRB-6, formats/probe.md.
 
 ## Current state (2026-10-16) - start here
 The reimplementation is **apprenticeCAM** (the Qt app `viewer-qt/build/apprenticecam` + the C core in `viewer/`; the

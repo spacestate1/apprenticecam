@@ -299,7 +299,7 @@ static void planes_now(LfnPlanes *p) {    /* InitOperationViewsToActivePlanes: t
     p->wcs = plane_active[3] == 1 ? 0 : plane_active[3]; memcpy(p->worg, plane_active_origin(3), sizeof p->worg);
 }
 
-static const char *ttl(void) { return lface_opcode == 0x3c ? "Lathe Rough" : lface_opcode == 0x3d ? "Lathe Finish" : lface_opcode == 0x40 ? "Lathe Drill" : lface_opcode == 0x43 ? "Lathe Cutoff" : lface_opcode == 0x3f ? "Lathe Thread" : "Lathe Face"; }
+static const char *ttl(void) { return lface_opcode == 0x3c ? "Lathe Rough" : lface_opcode == 0x3d ? "Lathe Finish" : lface_opcode == 0x40 ? "Lathe Drill" : lface_opcode == 0x43 ? "Lathe Cutoff" : lface_opcode == 0x3f ? "Lathe Thread" : lface_opcode == 0x44 ? "Lathe Groove" : "Lathe Face"; }
 static LtCtx tool_ctx(void) {
     LtCtx cx; memset(&cx, 0, sizeof cx); cx.metric = mcam_is_metric(&F); cx.op_flip = *OPB(0x2b3); cx.op_axis_combo = r32(OPB(0x11bc));
     cx.tol = mc_systol_units(cx.metric)->tol;
@@ -348,6 +348,7 @@ static int rgh_page_tool_update(const uint8_t *old_tool, char *err, size_t errn)
 }
 static int cut_page_tool_update(const uint8_t *old_tool, char *err, size_t errn);   /* cui_lcutoff.inc */
 static int thr_page_tool_update(const uint8_t *old_tool, char *err, size_t errn);   /* cui_lthread.inc */
+static void lg_sheet_opened(void);                                                   /* cui_lgroove.inc */
 /* GetToolProperty for list row ROW: the record made again with that tool (lnop_build_st), the dialog's edits so far kept (as Mastercam's
    page members keep them: only the fields the pick writes change) */
 static int pick_row(int row, int keep_edits) {
@@ -363,6 +364,7 @@ static int pick_row(int row, int keep_edits) {
         /* the user's edits (bytes that differ from the previous pick's record) carried over */
         for (int k = 0; k < LFN_REC; k++) if (lf_rec[k] != lf_base[k] && !(k >= LFN_OP + 0x2e0 && k < LFN_OP + 0x2e0 + 0x288)) r[k] = lf_rec[k];
         LfnSpeedSt s = lf_st;
+        if (lface_opcode == 0x44) memcpy(r + LFN_OP + 0x11f0, b + LFN_OP + 0x11f0, 8);   /* CalcGrooveAngle writes op +0x11f0 at every pick (lathe_newop.c) */
         if (!lfn_repick_checks(&F, lf_rec, r, &s, err, sizeof err)) { free(r); free(b); cui_message(ttl(), "%s", err); return 0; }
         if (lface_opcode == 0x43 || lface_opcode == 0x3f) {   /* the Cutoff page's comp direction member (cui_lcutoff.inc) / the Thread shape page's
                                                               orientation and Negative X (cui_lthread.inc) */
@@ -493,6 +495,11 @@ static int lop_prompt_state(void) {
     return s;
 }
 void lop_prompt(void) {
+    if (lop_chaining == 0x44) {   /* GetLatheChainPrompts case 0x44, mode != 2 (get_valid_chain type 1): 2151, 2151, 5223 x 3 (formats/lathe_groove_new.md 2) */
+        snprintf(chain_prompt, sizeof chain_prompt, "%s", lop_prompt_state() < 2 ? "Select the entry point or chain the inner boundary"
+                 : "Select the inner boundary or select the retraction point or select done");
+        return;
+    }
     if (lop_chaining != 0x3c) return;
     static const char *P[5] = { "Select the entry point or chain the inner boundary", "Chain the inner boundary",
                                 "Select the outer boundary or select the retraction point or select done", "Select the retraction point or select done",
@@ -506,7 +513,7 @@ static void lop_chain_begin(void) {
     lop_chaining = lface_opcode;
     geo_chaining = 1;                        /* the shared chaining (cui_chain.c chain_begin_geo); cui_geo.c hands the OK / Esc back */
     int keep = cfg_chain_mode; cfg_chain_mode = lop_chain_mode;
-    chain_begin_geo(lface_opcode == 0x3c ? "Select the entry point or chain the inner boundary" : "Select point or chain contour");
+    chain_begin_geo(lface_opcode == 0x3c || lface_opcode == 0x44 ? "Select the entry point or chain the inner boundary" : "Select point or chain contour");
     cfg_chain_mode = keep;
 }
 void lfinish_open(void) {
@@ -602,8 +609,10 @@ void lop_chains_done(void) {                 /* geo_chains_done while lop_chaini
         cam_clear_selection(); geo_chaining = 0; lop_chaining = 0; overlay_dirty = 1;
         cui_message(ttl(), "Error making toolpath."); return;
     }
+    /* Groove: get_valid_chain without chains -> *ok = 0 -> get_groove_geometry fails -> lgroove DeleteListAndDB, lathe_groove error_return: no message */
+    if (lface_opcode == 0x44 && ncchains == 0) { cam_clear_selection(); geo_chaining = 0; lop_chaining = 0; overlay_dirty = 1; return; }
     char msg[300];
-    if (analyze_lchains(cchains, ncchains, lface_opcode == 0x3c ? 1 : 3, msg, sizeof msg)) {   /* post_warning, then get_valid_chain's loop: the chaining again */
+    if (analyze_lchains(cchains, ncchains, lface_opcode == 0x3c || lface_opcode == 0x44 ? 1 : 3, msg, sizeof msg)) {   /* post_warning, then get_valid_chain's loop: the chaining again */
         cam_clear_selection(); geo_chaining = 0;
         cui_message(ttl(), "%s", msg);
         lop_chain_begin(); return;
@@ -622,18 +631,21 @@ void lop_chains_done(void) {                 /* geo_chains_done while lop_chaini
        +0x8c = 1); whether a point chain counts is NOT DECODED: when that decides op +0x8c > 1 (CLFinishProp::OnInitDialog) it is -1 (refused at OK) */
     lf_8c = (npt && nch <= 1 && nch + npt > 1) ? -1 : nch;
     sheet_open();
+    if (lface_opcode == 0x44) lg_sheet_opened();                          /* InitTabPages: the page op +0xf4 names */
 }
 void lop_chain_end(void) {                   /* chain_it returned without chains: *ok = 0, DeleteListAndDB */
     int op = lop_chaining; lop_chaining = 0;
     if (op == 0x3c) cui_message("Lathe Rough", "Error making toolpath.");   /* lrough: post_warning(0x1281), mclatheres 4737 */
 }
 static void fmt_d(char *t, size_t n, double v);
+
 #include "cui_ldrill.inc"                    /* the new Lathe Drill (opcode 0x40): its pages and handlers (formats/lathe.md 14) */
 static int lf_warn_off; extern int cui_script_check;
 #include "cui_lcutoff.inc"                   /* the new Lathe Cutoff (opcode 0x43): the cut point pick, its page and handlers (formats/lathe.md 15) */
 #include "cui_lthread.inc"                   /* the new Lathe Thread (opcode 0x3f): its two pages and handlers (formats/lathe.md 17) */
-const LfCtl *lface_ctls_of(int opcode) { return opcode == 0x3c ? LF_CTLS_RGH : opcode == 0x3d ? LF_CTLS_FIN : opcode == 0x40 ? ld_ctls() : opcode == 0x43 ? lc_ctls() : opcode == 0x3f ? lt_ctls() : LF_CTLS; }
-void lface_cancel(void) { show_lface = 0; lface_sub = 0; free(lf_rec); free(lf_base); lf_rec = lf_base = NULL; if (lface_opcode == 0x3d || lface_opcode == 0x3c) lchains_free(); }   /* DeleteListAndDB */
+#include "cui_lgroove.inc"                   /* the new Lathe Groove, chain definition (0x3e -> 0x44): Grooving Options, the chaining, its three pages (formats/lathe_groove_new.md) */
+const LfCtl *lface_ctls_of(int opcode) { return opcode == 0x3c ? LF_CTLS_RGH : opcode == 0x3d ? LF_CTLS_FIN : opcode == 0x40 ? ld_ctls() : opcode == 0x43 ? lc_ctls() : opcode == 0x3f ? lt_ctls() : opcode == 0x44 ? lg_ctls() : LF_CTLS; }
+void lface_cancel(void) { show_lface = 0; lface_sub = 0; free(lf_rec); free(lf_base); lf_rec = lf_base = NULL; if (lface_opcode == 0x3d || lface_opcode == 0x3c || lface_opcode == 0x44) lchains_free(); }   /* DeleteListAndDB */
 /* the sheet's Cancel (and its close box): edit_lathe_operation leaves *ok = 0 - lrough then posts 0x1281 "Error making toolpath." (l.202350) */
 void lface_cancel_btn(void) {
     int rough = show_lface && lface_opcode == 0x3c;
@@ -645,6 +657,7 @@ void lface_set_page(int pg) {
     if (lface_opcode == 0x40) { ld_set_page(pg); return; }
     if (lface_opcode == 0x43) { lc_set_page(pg); return; }
     if (lface_opcode == 0x3f) { lt_set_page(pg); return; }
+    if (lface_opcode == 0x44) { lg_set_page(pg); return; }
     lface_page = pg ? 1 : 0;
     if (lface_page == 1 && lface_opcode == 0x42 && !lf_face_seen) { lf_face_seen = 1; finish_z_init(); }   /* the page made on first activation */
     if (lface_page == 1 && lface_opcode == 0x3d && !lf_fin_seen) { lf_fin_seen = 1; finish_page_init(); }
@@ -674,6 +687,7 @@ int lface_ctl_enabled(const LfCtl *c) {
     if (lface_opcode == 0x40 && c->page > 0) return ld_enabled(c);         /* (the Drill sheet: page 2 is its custom page) */
     if (lface_opcode == 0x43 && c->page > 0) return c->role == LFR_NA_COMBO ? 0 : lc_enabled(c);
     if (lface_opcode == 0x3f && c->page > 0) return lt_enabled(c);
+    if (lface_opcode == 0x44 && c->page > 0) return lg_enabled(c);
     if (c->page == 2) return lface_sub == 2 && plg_enabled(c);
     if (lface_sub) return 0;                                                /* the Plunge Cut Parameters dialog is modal */
     if (lface_opcode == 0x3c) {
@@ -712,14 +726,14 @@ int lface_ctl_enabled(const LfCtl *c) {
     case LFR_FINZ: return *OPB(0xb68) != 0;                                 /* 1342 / 1343 with Use stock */
     case LFR_BTN: return c->id == 1338 ? *OPB(0xb68) == 0 : *OPB(0xb68) != 0;   /* 1338 Select Points with "Select points" (OnSelptRb) */
     case LFR_F64: case LFR_I16:
+        if (c->id == 5191 && lnop_ffeed(lface_opcode)) return *OPB(lnop_ffeed(lface_opcode)->chk) != 0;   /* the finish feed row (Face / Groove) */
         if (lface_opcode != 0x42) return 1;
         if (c->id == 787) return *OPB(0x11c0) != 0;                         /* EnableRoughStep 0x180041b50 */
         if (c->id == 796 || c->id == 793) return *OPB(0x11d0) != 0;         /* EnableFinishStep 0x180041ae0 */
-        if (c->id == 5191) return *OPB(0x139a) != 0;
         return 1;
-    case LFR_I32: if (c->id == 232) return *OPB(0x13a9) != 0; return 1;
-    case LFR_FFEEDU: return *OPB(0x139a) != 0;
-    case LFR_CSS: case LFR_RPMR: if (c->off == 0x13b0) return *OPB(0x13a9) != 0; return 1;
+    case LFR_I32: if (c->id == 232 && lnop_ffeed(lface_opcode)) return *OPB(lnop_ffeed(lface_opcode)->rchk) != 0; return 1;
+    case LFR_FFEEDU: return lnop_ffeed(lface_opcode) && *OPB(lnop_ffeed(lface_opcode)->chk) != 0;
+    case LFR_CSS: case LFR_RPMR: if ((c->id == 5210 || c->id == 423) && lnop_ffeed(lface_opcode)) return *OPB(lnop_ffeed(lface_opcode)->rchk) != 0; return 1;
     default: return 1;
     }
 }
@@ -728,6 +742,7 @@ int lface_ctl_checked(const LfCtl *c) {
     if (lface_opcode == 0x40 && c->page > 0) return ld_checked(c);
     if (lface_opcode == 0x43 && c->page > 0) return lc_checked(c);
     if (lface_opcode == 0x3f && c->page > 0) return lt_checked(c);
+    if (lface_opcode == 0x44 && c->page > 0) return lg_checked(c);
     switch (c->role) {
     case LFR_CHECK: case LFR_ROUGH: case LFR_FINISH: case LFR_AWAY: return *OPB(c->off) != 0;
     case LFR_NA_CHECK: return c->off ? *OPB(c->off) != 0 : 0;               /* the value it shows (greyed) */
@@ -752,6 +767,7 @@ void lface_ctl_text(const LfCtl *c, char *t, size_t n) {
     if (lface_opcode == 0x40 && c->page > 0 && c->role != LFR_STATIC) { ld_text(c, t, n); return; }
     if (lface_opcode == 0x43 && c->page > 0 && c->role != LFR_STATIC) { lc_text(c, t, n); return; }
     if (lface_opcode == 0x3f && c->page > 0 && c->role != LFR_STATIC) { lt_text(c, t, n); return; }
+    if (lface_opcode == 0x44 && c->page > 0) { lg_text(c, t, n); return; }
     switch (c->role) {
     case LFR_I32: snprintf(t, n, "%d", r32(OPB(c->off))); break;
     case LFR_I16: snprintf(t, n, "%d", r16(OPB(c->off))); break;
@@ -789,6 +805,7 @@ int lface_combo(const LfCtl *c, const char *const **items) {
        (UIBitmapCombobox, LoadDirectionComboBox 0x1801208c0: bitmaps by VTL / TopTurret / Orient - pictures only, NOT shown here; the index
        clamp(op +0x11c0, 0, 3) of OnInitDialog) */
     static const char *METHOD[] = { "One way", "Zig zag straight", "Zig zag downward" };
+    if (c->role == LFR_GRV_COMBO) return lg_combo(c, items);              /* cui_lgroove.inc */
     if (c->role == LFR_COMBO_METHOD) { *items = METHOD; return 3; }
     if (c->role == LFR_THR_COMBO) { if (c->id == 826) { *items = LT_ORIENT; return 3; } *items = LT_NCFMT; return 4; }   /* cui_lthread.inc */
     if (c->role == LFR_CUT_COMBO) { if (c->id == 846) { *items = DIR; return 2; } *items = ROLL; return 3; }   /* CLCutoffProp::SetDialogText: 788 / 791; 813 / 814 / 815 */
@@ -803,6 +820,7 @@ int lface_combo(const LfCtl *c, const char *const **items) {
 int lface_combo_index(const LfCtl *c) {
     if (!lf_rec) return 0;
     if (c->role == LFR_COMBO_DIR) return *OPB(0x56a) != 0;                  /* init = (op +0x56a != 0) */
+    if (c->role == LFR_GRV_COMBO) return lg_combo_index(c);
     if (c->role == LFR_CUT_COMBO) return c->id == 846 ? (lc.seen ? lc.cdir : *OPB(0x56a) != 0) : (lc.seen ? lc.roll : (*OPB(0x56b) < 2 ? *OPB(0x56b) : 2));
     if (c->role == LFR_DRL_COMBO) return ld.seen ? ld.cyc : ld_cyc();
     if (c->role == LFR_THR_COMBO) { if (c->id == 826) return lt.seen ? lt.type : r16(OPB(0x11c8)); return lt.cut_seen ? lt.nc : r16(OPB(0x1238)); }
@@ -829,6 +847,7 @@ static int ctl_set(const LfCtl *c, const char *val) {
     if (lface_opcode == 0x40 && c->page > 0) return ld_set(c, val);
     if (lface_opcode == 0x43 && c->page > 0) return lc_set(c, val);
     if (lface_opcode == 0x3f && c->page > 0) return lt_set(c, val);
+    if (lface_opcode == 0x44 && c->page > 0) return lg_set(c, val);
     double d = atof(val); int i = atoi(val);
     switch (c->role) {
     case LFR_F64N: wdd(OPB(c->off), d); return 1;                          /* MCReal -1e30 .. 1e30 (OnInitDialog's vfunc +0x348, 0x18004ea05..) */
@@ -924,7 +943,8 @@ static int ctl_set(const LfCtl *c, const char *val) {
         if (c->off == 2) { *OPB(0x32e) = 1; wdd(OPB(0x310), f); }
         else { *OPB(0x32e) = 0; wdd(OPB(0x310), c->off == 0 ? -f : f); }
         return 1; }
-    case LFR_FFEEDU: lf_st.ffeed_mode = (int)c->off; *OPB(0x13a8) = c->off == 0 ? 'R' : 'M'; return 1;   /* MapToOp: index 0 -> 'R', otherwise 'M' */
+    case LFR_FFEEDU: if (!lnop_ffeed(lface_opcode)) return 0;
+        lf_st.ffeed_mode = (int)c->off; *OPB(lnop_ffeed(lface_opcode)->mode) = c->off == 0 ? 'R' : 'M'; return 1;   /* MapToOp: index 0 -> 'R', otherwise 'M' (Face +0x13a8, Groove +0x15e0) */
     case LFR_CSS: *OPB(c->off) = 1; return 1;
     case LFR_RPMR: *OPB(c->off) = 0; return 1;
     case LFR_COMBO_DIR: *OPB(0x56a) = (uint8_t)(i != 0); return 1;
@@ -945,8 +965,8 @@ static int ctl_set(const LfCtl *c, const char *val) {
 static int runs_checks(const LfCtl *c) {
     switch (c->id) {
     case 224: case 405: case 416: case 419: case 5191: case 5192: case 5193: case 5194: case 231: case 420: case 421: case 232: case 5210: case 423: case 237: return 1;
-    case 5190: return *OPB(0x139a) != 0;
-    case 5195: return *OPB(0x13a9) != 0;
+    case 5190: return lnop_ffeed(lface_opcode) && *OPB(lnop_ffeed(lface_opcode)->chk) != 0;
+    case 5195: return lnop_ffeed(lface_opcode) && *OPB(lnop_ffeed(lface_opcode)->rchk) != 0;
     /* Rough's plunge feed row (tool page 2505): OnKillfocusPlungeFREd 0x180264230 (1302), OnPlungeInRevRb / InMinRb / SurfaceFinishRb (1304..1306),
        OnPlungeFeedrateCb 0x1802648a0 (1303, when checked) */
     case 1302: case 1304: case 1305: case 1306: return lface_opcode == 0x3c;
@@ -991,6 +1011,7 @@ int lface_ctl_italic(const LfCtl *c) {
 /* the controls a page hides: Rough's depth fields by the Incremental radio (CLRoughProp::EnableControls: ShowWindow 5 / 0 on 112 / 200 and 821 / 823) */
 int lface_ctl_visible(const LfCtl *c) {
     if (lf_rec && lface_opcode == 0x3f) return lthread_ctl_visible(c);
+    if (lf_rec && lface_opcode == 0x44) return lgroove_ctl_visible(c);
     if (!lf_rec || lface_opcode != 0x3c || c->page != 1) return 1;
     if (c->id == 112 || c->id == 200) return !*OPB(0x14a9);
     if (c->id == 821 || c->id == 823) return *OPB(0x14a9) != 0;
@@ -1011,6 +1032,7 @@ int lface_ok(void) {
     if (lface_opcode == 0x43) { char e[300]; if (!lco_pt.have) { cui_message(ttl(), "Lathe Cutoff: no cut point"); return 0; }
                                 if (!lc_ok(e, sizeof e)) { cui_message(ttl(), "%s", e); return 0; } }   /* CLCutoffProp OnOK / MapToOp */
     if (lface_opcode == 0x3f) { char e[300]; if (!lt_ok(e, sizeof e)) { cui_message(ttl(), "%s", e); return 0; } }   /* CLThreadShape / CLThreadCut OnOK */
+    if (lface_opcode == 0x44) { char e[300]; if (!lg_ok(e, sizeof e)) { cui_message(ttl(), "%s", e); return 0; } }   /* CLGrooveShape / Rgh / Fin OnOK (MapToOp) */
     if (lface_opcode == 0x3c && lf_rgh_seen) {
         /* CLRoughProp::OnOK 0x180121f30 -> MapToOp 0x180120b80 (the record holds the page's controls): op +0x11e1 = 0; the stock recognition index
            (rgh_stock_index) other than 3 runs CAppBdry::InitVars (NOT DECODED) - refused; index 3 -> op +0xb68 = 0, +0x14a8 = 0; with Incremental
@@ -1021,10 +1043,10 @@ int lface_ok(void) {
     }
     CamOp *op = calloc(1, sizeof *op);
     op->p.type = CAM_LFACE; op->p.file_op_id = 0;
-    op->p.lf_new = (lface_opcode == 0x3c ? lf_rgh_seen : lface_opcode == 0x3d ? lf_fin_seen : lface_opcode == 0x40 ? ld.seen : lface_opcode == 0x43 ? lc.seen : lface_opcode == 0x3f ? (lt.seen || lt.cut_seen) : lf_face_seen) ? 2 : 1;   /* Drill: 2 = its page made the point */
+    op->p.lf_new = (lface_opcode == 0x3c ? lf_rgh_seen : lface_opcode == 0x3d ? lf_fin_seen : lface_opcode == 0x40 ? ld.seen : lface_opcode == 0x43 ? lc.seen : lface_opcode == 0x3f ? (lt.seen || lt.cut_seen) : lface_opcode == 0x44 ? (lg.shape_seen || lg.rgh_seen || lg.fin_seen) : lf_face_seen) ? 2 : 1;   /* Drill: 2 = its page made the point */
     if (lface_opcode != 0x42) op->p.lf_opcode = lface_opcode;            /* 0 = Face (the projects written before lf_opcode) */
     op->p.lf_src = lf_src;
-    if ((lface_opcode == 0x3d || lface_opcode == 0x3c) && lf_nch) {      /* the chains save_chain_op stored with the op */
+    if ((lface_opcode == 0x3d || lface_opcode == 0x3c || lface_opcode == 0x44) && lf_nch) {   /* the chains save_chain_op stored with the op */
         op->chains = calloc((size_t)lf_nch, sizeof *op->chains); op->nchains = lf_nch;
         for (int i = 0; i < lf_nch; i++) {
             Chain *d = &op->chains[i]; *d = lf_ch[i];
@@ -1066,11 +1088,12 @@ int lface_ok(void) {
 }
 
 void lface_dump(void) {
-    const char *dn = lface_opcode == 0x3c ? "lrough" : lface_opcode == 0x3d ? "lfinish" : lface_opcode == 0x40 ? "ldrill" : lface_opcode == 0x43 ? "lcutoff" : lface_opcode == 0x3f ? "lthread" : "lface";
+    const char *dn = lface_opcode == 0x3c ? "lrough" : lface_opcode == 0x3d ? "lfinish" : lface_opcode == 0x40 ? "ldrill" : lface_opcode == 0x43 ? "lcutoff" : lface_opcode == 0x3f ? "lthread" : lface_opcode == 0x44 ? "lgroove" : "lface";
     if (!show_lface) { printf("    opdlg %s closed%s\n", dn, lface_opcode == 0x43 && lco_pick ? " (picking the cut point)" : ""); return; }
     if (lface_opcode == 0x40) ld_dump_head();
     else if (lface_opcode == 0x43) lc_dump_head();
     else if (lface_opcode == 0x3f) lt_dump_head();
+    else if (lface_opcode == 0x44) lg_dump_head();
     else if (lface_opcode == 0x3d || lface_opcode == 0x3c) {
         if (lface_opcode == 0x3c) printf("    opdlg lrough page %d sub %d row %d/%d tplane %d src %d chains %d\n", lface_page, lface_sub, lf_row, lf_nltl, lf_tplane, lf_src, lf_nch);
         else printf("    opdlg lfinish page %d sub %d row %d/%d tplane %d src %d chains %d op8c %d\n", lface_page, lface_sub, lf_row, lf_nltl, lf_tplane, lf_src, lf_nch, lf_8c);
@@ -1090,7 +1113,7 @@ void lface_dump(void) {
         if (c->role == LFR_CHECK || c->role == LFR_ROUGH || c->role == LFR_FINISH || c->role == LFR_AWAY || c->role == LFR_SRCRADIO || c->role == LFR_FEEDU
             || c->role == LFR_FFEEDU || c->role == LFR_CSS || c->role == LFR_RPMR || c->role == LFR_DEPTHRB || c->role == LFR_PFEEDCHK || c->role == LFR_PFEEDU
             || c->role == LFR_DRL_CHECK || c->role == LFR_DRL_RADIO || c->role == LFR_DCU_CHECK || c->role == LFR_CUT_CHECK || c->role == LFR_CUT_RADIO
-            || c->role == LFR_THR_CHECK || c->role == LFR_THR_RADIO
+            || c->role == LFR_THR_CHECK || c->role == LFR_THR_RADIO || c->role == LFR_GRV_CHECK || c->role == LFR_GRV_RADIO
             || ((lface_opcode == 0x3d || lface_opcode == 0x3c) && (c->role == LFR_NA_CHECK || c->role == LFR_PLG_MODE || c->role == LFR_PLG_START || c->role == LFR_PLG_FCHK || c->role == LFR_PLG_BCHK)))
             printf(" [%d]", lface_ctl_checked(c));
         printf("\n");
@@ -1110,20 +1133,29 @@ int cui_lface_script(const char *st, const char *arg) {
     if (!strcmp(st, "lcoesc")) { lco_escape(); printf("    opdlg lcutoff pick %d sheet %d\n", lco_pick, show_lface); return 1; }
     if (!strcmp(st, "lfinish")) { lfinish_open(); printf("    opdlg lfinish chaining %d prompt \"%s\"\n", lop_chaining, lop_chaining ? chain_prompt : ""); return 1; }
     if (!strcmp(st, "lrough")) { lrough_open(); printf("    opdlg lrough chaining %d prompt \"%s\"\n", lop_chaining, lop_chaining ? chain_prompt : ""); return 1; }
+    if (!strcmp(st, "lgroove")) { lgroove_open(); printf("    opdlg lgroove options %d\n", lgo_show); return 1; }
+    if (!strcmp(st, "lgo") && arg) {            /* lgo:ID - a click on the Grooving Options dialog's control ID (1 OK, 2 Cancel) */
+        unsigned id = (unsigned)strtoul(arg, NULL, 10); const LfCtl *c = NULL;
+        for (const LfCtl *k = LF_GRVOPT; k->text; k++) if (k->id == id) c = k;
+        if (!c || !lgo_set(c, "1")) printf("    (grooving options control %u refused: %s)\n", id, cam_msg);
+        printf("    opdlg lgrvopt %d chaining %d prompt \"%s\"\n", lgo_show, lop_chaining, lop_chaining ? chain_prompt : "");
+        return 1; }
+    if (!strcmp(st, "lgodump")) { lgo_dump(); return 1; }
     if (!strcmp(st, "lfprompt")) { printf("    opdlg lop prompt \"%s\" (%s)\n", lop_chaining ? chain_prompt : "", cam_msg); return 1; }   /* ours, tests: the chaining's prompt now */
     if (!strcmp(st, "lfpage") && arg) { lface_set_page(atoi(arg)); return 1; }
     if (!strcmp(st, "lftool") && arg) { lface_pick_tool(atoi(arg)); return 1; }
     if (!strcmp(st, "lfset") && arg) {
         const char *eq = strchr(arg, '='); if (!eq) return 1;
         unsigned id = (unsigned)strtoul(arg, NULL, 10); const LfCtl *c = (lface_sub || lface_opcode == 0x40 || lface_opcode == 0x3f) ? ctl_by_id(2, id) : NULL;
-        if (lface_opcode == 0x43) c = ctl_by_id(lface_page, id);   /* (Cutoff: ids 224 / 231 / 405 / 416 / 420 / 421 are on both pages - the page shown first) */   /* (Drill: its custom page 2) */ if (!c) c = ctl_by_id(1, id); if (!c) c = ctl_by_id(0, id);
+        if (lface_opcode == 0x43 || lface_opcode == 0x44) c = ctl_by_id(lface_page, id);   /* (Groove: ids 1124..1129 / 963.. / 1413 on two pages - the page shown) */
+        if (!c && lface_opcode == 0x44) for (int pg = 1; pg <= 3 && !c; pg++) c = ctl_by_id(pg, id);   /* (Cutoff: ids 224 / 231 / 405 / 416 / 420 / 421 are on both pages - the page shown first) */   /* (Drill: its custom page 2) */ if (!c) c = ctl_by_id(1, id); if (!c) c = ctl_by_id(0, id);
         if (!c) { printf("    (no control %u)\n", id); return 1; }
-        if ((lface_opcode == 0x40 || lface_opcode == 0x3f) ? (c->page > 0 && c->page != lface_page) : c->page == 1) lface_set_page(c->page);
+        if ((lface_opcode == 0x40 || lface_opcode == 0x3f || lface_opcode == 0x44) ? (c->page > 0 && c->page != lface_page) : c->page == 1) lface_set_page(c->page);
         if (!lface_ctl_set(c, eq + 1)) printf("    (op control %u refused: %s)\n", id, cam_msg);
         return 1;
     }
     if (!strcmp(st, "lfwarncheck") && arg) { cui_script_check = atoi(arg); return 1; }   /* the 3275 check box state a script answers with */
-    if (!strcmp(st, "lfok")) { const char *dn = lface_opcode == 0x3c ? "lrough" : lface_opcode == 0x3d ? "lfinish" : lface_opcode == 0x40 ? "ldrill" : lface_opcode == 0x43 ? "lcutoff" : lface_opcode == 0x3f ? "lthread" : "lface"; int ok = lface_ok(); printf("    opdlg %s ok %d %s\n", dn, ok, cam_msg); return 1; }
+    if (!strcmp(st, "lfok")) { const char *dn = lface_opcode == 0x3c ? "lrough" : lface_opcode == 0x3d ? "lfinish" : lface_opcode == 0x40 ? "ldrill" : lface_opcode == 0x43 ? "lcutoff" : lface_opcode == 0x3f ? "lthread" : lface_opcode == 0x44 ? "lgroove" : "lface"; int ok = lface_ok(); printf("    opdlg %s ok %d %s\n", dn, ok, cam_msg); return 1; }
     if (!strcmp(st, "lfcancel")) { lface_cancel_btn(); return 1; }
     if (!strcmp(st, "lfdump")) { lface_dump(); return 1; }
     if (!strcmp(st, "lftoolslot") && arg) {     /* lftoolslot:SLOT (ours, tests) - the list row of the part tool with that slot (LTL body +0) picked */

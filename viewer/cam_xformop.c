@@ -504,6 +504,7 @@ int xfop_from_part(McamFile *f, int index, const XfOpts *o, uint8_t **out, size_
     FILE *in = fopen(f->path, "rb");
     if (in) { fseek(in, 0, SEEK_END); long L = ftell(in); fseek(in, 0, SEEK_SET); if (L > 0) { len = (size_t)L; d = malloc(len); if (fread(d, 1, len, in) != len) { free(d); d = NULL; } } fclose(in); }
     if (!d || !f->nci_off) { snprintf(err, errn, "the part has no stored NCI"); goto done; }
+    len = mcam_nci_norm(f->major, d, len, f->nci_off);   /* a 2018 part: the 2017 record layout (mcam_nci_norm, formats/mx_display.md 6) */
     for (int s = 0; s < ns; s++) if (!read_section(d, len, f->nci_off, S[s].id, &S[s])) { snprintf(err, errn, "source op %d has no NCI in the part", S[s].id); goto done; }
     XfViews V; xf_views_init(&V, f);
     ok = xfop_section(X->raw + 0x68, X->raw_n - 0x68, S, ns, &V, o, out, outn, st, err, errn);

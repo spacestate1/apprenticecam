@@ -25004,7 +25004,7 @@ static void load(const McamFile *f) {
     if (ci >= 0) {
         C.ctl = c23[ci];
         /* pages: ent id = control id + 1 + page and +0x68 = page; else the page records following the control record
-           (resolve_machine; the stored link field is NOT DECODED) */
+           (resolve_machine; the stored chain control +0x70 -> page +0x74 agrees with it in every part: formats/control_def.md 2) */
         for (int i = 0; i < n24; i++) {
             int p = (int32_t)rd32(p24[i].p + 0x68), id = (int32_t)rd32(p24[i].p + 0x34);
             if (p >= 0 && p < 12 && id == ctl_id + 1 + p && !C.pg[p].p) C.pg[p] = p24[i];

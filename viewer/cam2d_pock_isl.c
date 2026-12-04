@@ -27,18 +27,73 @@ static double pk_isl_vz(const CamParams *p, V3 q) {                             
     if (cam_op_top(p)) return q.z;
     double w[3] = { q.x, q.y, q.z }, v[3]; cam_plane_w2v(p->tplane, p->torg, w, v); return v[2];
 }
+/* check_chains_3d_view's spline / NURBS branches (decomp/mccore_chain_range.c l.6234-6334, the Top view: world_to_view keeps z), for
+   one entity of a chain whose first Z is *z0 (*got = 0: none yet - this curve's first point sets it, as bVar3 does): a parametric spline
+   (cls 8) is evaluated at n = round(|t2 - t1|) + 1 parameters (3 .. 7; one more when the step's fraction is below 2e-7) from t1 = ent +0x98
+   in steps of |t2 - t1| / (n - 1); a NURBS curve (0x80) at its control points (divided by w when rational: flag +0xd2 bit 4 clear and 4
+   values per point); any of them farther than tol (chain_plane_tol, config 1002) from *z0 -> not flat (0). The bound's Z is set apart
+   (pk_chain_flat: the curve's chained start, PS-2). */
+static int pk_spl_flat(const McamFile *f, const Ent *e, int *got, double *z0, double tol) {
+    const CurveRec *cr = ent_crv(f, e);
+    if (!cr) return 0;
+    const uint8_t *r = cr->rec;
+    if (cr->cls == 0x8) {
+        double t1, t2, o[3][3]; memcpy(&t1, r + 0x98, 8); memcpy(&t2, r + 0xa0, 8);
+        double dt = fabs(t2 - t1), rn = floor(dt + 0.5);
+        int n = (int)rn + 1; if (n < 3) n = 3; else if (n > 7) n = 7;
+        double st = dt / (n - 1);
+        if (st - floor(st) < 2e-7) { n++; st = dt / (n - 1); }
+        double t = t1;
+        for (int k = 0; k < n; k++, t += st) {
+            if (mcs_spline_eval_d(cr, t, 0, o)) return 0;
+            if (!*got) { *z0 = o[0][2]; *got = 1; }
+            else if (tol < fabs(*z0 - o[0][2])) return 0;
+        }
+        return 1;
+    }
+    int nk, nc; memcpy(&nk, r + 0xc8, 4); memcpy(&nc, r + 0xcc, 4);
+    int vpp = r[0xd1], rat = !(r[0xd2] & 4);
+    if ((size_t)(0xd8 + 8 * (size_t)nk + 8 * (size_t)vpp * nc) > (size_t)cr->n) return 0;
+    const uint8_t *C = r + 0xd8 + 8 * (size_t)nk;
+    for (int i = 0; i < nc; i++) {
+        double q[4] = { 0, 0, 0, 0 }; memcpy(q, C + 8 * (size_t)vpp * i, 8 * (vpp < 4 ? vpp : 4));
+        double z = rat ? (vpp == 4 ? q[3] / q[0] : q[3]) : q[2];
+        if (!*got) { *z0 = z; *got = 1; }
+        else if (tol < fabs(*z0 - z)) return 0;
+    }
+    return 1;
+}
+int cam_spl_flat(const McamFile *f, const Ent *e, int *got, double *z0, double tol) { return pk_spl_flat(f, e, got, z0, tol); }
+/* one chain's check_chains_3d_view test (above) and its first Z (*pz0); 0 = not flat */
+static int pk_chain_flat(const McamFile *f, const CamParams *p, const Chain *ch, double *pz0) {
+    int flat = 1; double t = cam_chain_plane_tol;
+    int got = 0; double z0 = 0;
+    for (int j = 0; j < ch->n; j++) {
+        const Ent *e = &f->ents[ch->ent[j]];
+        if (e->type == E_LINE) { double za = pk_isl_vz(p, e->a), zb = pk_isl_vz(p, e->b); if (!got) { z0 = za; got = 1; } if (fabs(za - z0) > t || fabs(zb - z0) > t) flat = 0; }
+        else if (e->type == E_ARC) { double zc = pk_isl_vz(p, e->c); if (!got) { z0 = zc; got = 1; } if (fabs(zc - z0) > t || (cam_op_top(p) && !e->planar)) flat = 0; }
+        /* a spline / NURBS curve (2026-12-02): check_chains_3d_view's curve branches (pk_spl_flat) against the chain's first Z */
+        else if (e->type == E_SPLINE) { if (!pk_spl_flat(f, e, &got, &z0, t)) flat = 0; }
+    }
+    /* the bound's Z (pock_bound +0x18) is chain_to_pock_bound's *param_6 of the chain's first entity (decomp/cs10_chain_area.c
+       l.1942-1947 -> l.1957): a line's +0x68 z, an arc's centre z (as z0 above); a spline / NURBS curve's eval_curve at its chained
+       start (t1, t2 when reversed) in the view (break_and_append_ent cs10_break_append.c l.223-237) - not check_chains_3d_view's
+       first sample. User decision PS-2, 2026-12-02: as Mastercam (the Mastercam-default rule). */
+    if (ch->n > 0 && f->ents[ch->ent[0]].type == E_SPLINE) {
+        const CurveRec *cr = ent_crv(f, &f->ents[ch->ent[0]]);
+        double t1, t2, o[3][3];
+        if (cr) { mcs_spline_t1t2(cr, &t1, &t2); if (!mcs_spline_eval_d(cr, ch->rev && ch->rev[0] ? t2 : t1, 0, o)) z0 = o[0][2]; }
+    }
+    *pz0 = z0;
+    return flat;
+}
 static int pk_isl_zs(const McamFile *f, const CamOp *op, double *zs, int cap, int *nzs, int all) {   /* all: the open chains too (check_chains_3d l.313530 runs for types 3 / 4 on every chain, l.313523-313527); a closed chain pk_region drops is not counted, so that zs follow its list */
-    int m = 0, flat = 1; double t = cam_chain_plane_tol; const CamParams *p = &op->p;
+    int m = 0, flat = 1; const CamParams *p = &op->p;
     for (int i = 0; i < op->nchains; i++) {
         const Chain *ch = &op->chains[i];
         if ((!ch->closed && !all) || ch->avoid) continue;
-        if (ch->closed) { Gl t; if (!pk_chain_gl(f, ch, &t)) continue; gl_free(&t); }
-        int got = 0; double z0 = 0;
-        for (int j = 0; j < ch->n; j++) {
-            const Ent *e = &f->ents[ch->ent[j]];
-            if (e->type == E_LINE) { double za = pk_isl_vz(p, e->a), zb = pk_isl_vz(p, e->b); if (!got) { z0 = za; got = 1; } if (fabs(za - z0) > t || fabs(zb - z0) > t) flat = 0; }
-            else if (e->type == E_ARC) { double zc = pk_isl_vz(p, e->c); if (!got) { z0 = zc; got = 1; } if (fabs(zc - z0) > t || (cam_op_top(p) && !e->planar)) flat = 0; }
-        }
+        if (ch->closed) { Gl t; if (!pk_chain_gl(f, ch, pk_spl_tol(p), &t)) continue; gl_free(&t); }
+        double z0 = 0; if (!pk_chain_flat(f, p, ch, &z0)) flat = 0;
         if (m < cap) zs[m] = z0;
         m++;
     }

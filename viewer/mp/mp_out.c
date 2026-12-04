@@ -190,8 +190,8 @@ int mp_out_eob(MpRun *r, int forced)
 {
     int nonc = (int)getv(r, "no_nc_out$");
     /* OutputToNcOnEob @1800dc620: no_nc_out$ == -1, or 0 with GetOutputNcProbe < 1 and GetOutputNcSubs < 1
-       (probe: NOT DECODED, taken as 0) */
-    int ok = nonc == -1 || (nonc == 0 && r->out_nc_subs < 1);
+       (GetOutputNcProbe = MpRun.out_nc_probe, mp_nciloop_probe.c) */
+    int ok = nonc == -1 || (nonc == 0 && r->out_nc_probe < 1 && r->out_nc_subs < 1);
     int wrote = 0;
     if ((r->linelen != 0 || forced) && r->writecount != 0) {
         if (ok) {

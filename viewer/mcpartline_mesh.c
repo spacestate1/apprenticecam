@@ -35,6 +35,10 @@ typedef struct {
     int use_off; double off; /* make_surf_model (plm_model): the kind 8 copy's distance is not 0 - ev8 runs FUN_180460cd0 in full (ev8_off) */
     int base_eval;           /* plm_model's FUN_18057dd40 / FUN_1805858b0 / FUN_180589880: eval_surf of the surface itself (plm_eval) */
     const Surf *hdr;         /* the vertex pass of a trimmed surface: the kind 10 surface calc_surf_unit_norm is given (plm_unit_norm_h) */
+    int umode, vmode;        /* make_raw_flowlines (plm_raw_flowlines): FUN_180581f00's param_6 / param_7 - 0 chord tolerance, 1 distance, 2 scallop
+                                (formats/surf_flowline.md 3); 0 / 0 for every other caller */
+    double scD, scMin;       /* FUN_18059c680: cur_op +0x2e8 (D, mccore 0x181377cf8) and cur_op +0x11d8 (the total tolerance, 0x181378be8) */
+    int scType, scCls; double scR;   /* FUN_18059c680: cur_op +0x2e4 tool type, +0x2e6 shape class, +0x2f0 corner radius (0 / 0 / 0: the ball) */
 } Ctx;
 static int ev8_off(Ctx *c, int order, double u, double v, double D[][3]);
 typedef struct { int nu, nv, ou, ov; const uint8_t *c; } PpRec;   /* a kind 1 record (pp_open, below) */
@@ -485,6 +489,85 @@ static int on_lines(const Ctx *c, double t, const double p2[3], const double p3[
  * 18057b444 with CL = 1, XMM1 = 0.0 (the offset), R8 = the ent, XMM3 = [0x20] = step, words 0, 0, nsu, nsv, the u / v knots (or NULL),
  * the box u0 u1 v0 v1 (XMM8..XMM11 = the base surf +8..+0x20, 18057ae69), Su, Sv, Lu, Lv (filled 1.0 / 0.0 at 18057b20b..18057b3a0).
  * param_6 = param_7 = 0: the FUN_18059c680 branches are not taken. */
+/* FUN_18059c680 (decomp/partline/core_tess.c l.9771-9866) for the flowline stepover: mode 2 (scallop) the ball's width w = 2 sqrt(R^2 - (R - h)^2)
+ * (else D) at most D, mode 1 the distance; w at least cur_op +0x11d8 (mccore DAT_181378be8 = cur_op 0x181377a10 + 0x11d8: the total tolerance).
+ * L = max(chord, |S_k| x span / 0.9); the ratio L / w kept in *best when larger. Only the ball branch (shape class 2, tool type != 0xe) is ported:
+ * plm_raw_flowlines refuses the others (FUN_18023a2c0's angles NOT DECODED). */
+/* FUN_18023a2c0 (mccore_filter.c l.3924): the angle between two vectors, acos of the clamped cosine */
+static double sc_angle(const double *a, const double *b) {
+    double la = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    double c = la > 0 && lb > 0 ? (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb) : 1.0;
+    if (c > 1) c = 1;
+    if (c < -1) c = -1;
+    return acos(c);
+}
+/* mode 2, every branch (asm mccore 18059c680..18059c9e0; formats/surf_flowline.md M 1.3): w0 = the ball width with R = D / 2 (class 0: 0);
+ * class != 2 or type 0xe: the angle terms of e1 (the corner's edge chord along k) and e2 (the other one) against the tool axis A (Top:
+ * (0, 0, 1)), and for class 1 (or type 0xe class 2) the blend min(w0, wt) + r |w0 - wt| / R; at most D */
+static void sc_step(Ctx *c, double D[][3], double span, int k, double step, double chord, const double *e1, const double *e2,
+                    double *best, double *S, double *L)
+{
+    double w = step;
+    int mode = k ? c->vmode : c->umode;
+    if (mode == 2) {
+        static const double A[3] = { 0, 0, 1 };
+        double Dt = c->scD, R = Dt * 0.5, h = step, w0 = 0, q, tol = c->tol;
+        if (c->scCls != 0) w0 = h < R && (q = R * R - (R - h) * (R - h), 0.0 < q) ? sqrt(q) * 2.0 : Dt;   /* 18059c76e..18059c7ac */
+        double wt = w0;
+        if (c->scCls != 2 || c->scType == 0xe) {
+            double a = sc_angle(e1, A);
+            if (fabs(cos(a)) < tol || fabs(sin(a)) < tol) wt = Dt;
+            else { double t = fabs(tan(a)); wt = (t * t + 1) * (h / t); }
+            double b = sc_angle(e2, A), cb = fabs(cos(b));
+            if (cb >= tol) { double h2 = h / cb; if (h2 < R && (q = R * R - (R - h2) * (R - h2)) > 0 && 2 * sqrt(q) < wt) wt = 2 * sqrt(q); }
+            if (c->scCls == 1 || (c->scType == 0xe && c->scCls == 2)) {
+                double d = fabs(w0 - wt);
+                if (d > tol) { double e = c->scR * d / R; wt = (w0 > wt ? wt : w0) + e; }
+            }
+        }
+        w = wt; if (Dt < w) w = Dt;
+    }
+    if (w < c->scMin) w = c->scMin;
+    const double *D1 = D[k + 1];
+    double lc = (sqrt(D1[0] * D1[0] + D1[1] * D1[1] + D1[2] * D1[2]) * span) / 0.9;
+    if (chord < lc) chord = lc;
+    double r = chord / w;
+    if (*best <= r && r != *best) { *best = r; *S = w; *L = chord; }
+}
+
+/* FUN_1805851e0 (asm mccore 1805851e0..180585850): per cell of the box, the middle third: P0 = eval at (ucur + du / 3, vcur + dv / 3),
+ * chords c1 / c2 to (+du / 3, 0) / (0, +dv / 3), FUN_180585d10 along u and along v with the same step; L x 3; a span's L / S only raised */
+static int pass_5851e0(Ctx *c, double step, int nsu, int nsv, const double *uk, int nuk, const double *vk, int nvk,
+                       double u0b, double u1b, double v0b, double v1b, double *Su, double *Sv, double *Lu, double *Lv)
+{
+    const uint8_t *r = c->s->rec;
+    double U0 = rdd(r + 0x70), U1 = rdd(r + 0x78), V0 = rdd(r + 0x80), V1 = rdd(r + 0x88);
+    double du = (U1 - U0) / (double)nsu, dv = (V1 - V0) / (double)nsv, ucur = U0;
+    for (int i = 0; i < nsu; i++) {
+        if (uk && span_of(U0, U1, uk, nuk, i, &ucur, &du)) { c->err = "Flowline: FUN_18058aa60 ran out of u knots NOT DECODED"; return -1; }
+        double vcur = V0;
+        for (int j = 0; j < nsv; j++) {
+            if (vk && span_of(V0, V1, vk, nvk, j, &vcur, &dv)) { c->err = "Flowline: FUN_18058aa60 ran out of v knots NOT DECODED"; return -1; }
+            if (u1b < ucur || ucur + du < u0b || v1b < vcur || vcur + dv < v0b) { vcur += dv; continue; }
+            double a = du / 3.0, b = dv / 3.0, uc = ucur + a, vc = vcur + b;
+            double P0[10][3], P1[10][3], P2[10][3];
+            if (ev8(c, 2, uc, vc, P0) || ev8(c, 0, uc + a, vc, P1) || ev8(c, 0, uc, vc + b, P2)) return -1;
+            double c1 = dist3(P1[0], P0[0]), c2 = dist3(P2[0], P0[0]);
+            double best = 0, S = 1.0, L = 0, dir[2] = { 1.0, 0.0 };
+            corner_len(c, P0, dir, a, 0, step, c1, uc, vc, &best, &S, &L); if (c->err) return -1;
+            double LU = 3 * L, rU = LU / S, SU = S;
+            best = 0; L = 0; S = 1.0; dir[0] = 0.0; dir[1] = 1.0;
+            corner_len(c, P0, dir, b, 1, step, c2, uc, vc, &best, &S, &L); if (c->err) return -1;
+            double LV = 3 * L;
+            if (LV / S > Lv[j] / Sv[j]) { Sv[j] = S; Lv[j] = LV; }
+            if (rU > Lu[i] / Su[i]) { Su[i] = SU; Lu[i] = LU; }
+            vcur += dv;
+        }
+        ucur += du;
+    }
+    return 0;
+}
+
 static int steps_581f00(Ctx *c, double stepu, double stepv, int nsu, int nsv, const double *uk, int nuk, const double *vk, int nvk,
                         double u0b, double u1b, double v0b, double v1b, double *Su, double *Sv, double *Lu, double *Lv)
 {
@@ -506,44 +589,64 @@ static int steps_581f00(Ctx *c, double stepu, double stepv, int nsu, int nsv, co
             if (lu > 1e-06) eu = stepu / lu;
             if (9.999999999999999e-06 > eu) eu = 9.999999999999999e-06;
             if (eu > du / 3.0) eu = du / 3.0;
+            if (c->umode) eu = du * 0.05;                                     /* flow_core.c l.1348: a mode != 0 direction is inset by 5 % of the span */
             double lv = sqrt((Cn[2][0] * Cn[2][0] + Cn[2][1] * Cn[2][1]) + Cn[2][2] * Cn[2][2]), ev = lv;
             if (lv > 1e-06) ev = stepv / lv;
             if (9.999999999999999e-06 > ev) ev = 9.999999999999999e-06;
             if (ev > dv / 3.0) ev = dv / 3.0;
+            if (c->vmode) ev = dv * 0.05;
             double uA = eu + ucur, vA = ev + vcur, uB = (ucur + du) - eu, vC = (vcur + dv) - ev;
             double A[10][3], B[10][3], C[10][3], D[10][3];
             if (ev8(c, 2, uA, vA, A) || ev8(c, 2, uB, vA, B) || ev8(c, 2, uA, vC, C) || ev8(c, 2, uB, vC, D)) return -1;   /* 18058254c..1805825f2 */
             /* 180582628..1805826ca: calc_surf_unit_norm at the corners -> [RBP+0x228] .. read only by FUN_18059c680 (param_6 / param_7 != 0): skipped */
             double dAB = dist3(B[0], A[0]), dCD = dist3(D[0], C[0]), dAC = dist3(C[0], A[0]), dBD = dist3(D[0], B[0]);
+            double vAB[3], vCD[3], vAC[3], vBD[3];   /* the edge chord vectors A - B, C - D, A - C, B - D (FUN_18059c680's e1 / e2) */
+            for (int m = 0; m < 3; m++) { vAB[m] = A[0][m] - B[0][m]; vCD[m] = C[0][m] - D[0][m]; vAC[m] = A[0][m] - C[0][m]; vBD[m] = B[0][m] - D[0][m]; }
             double bestU = 0.0, SU = 1.0, LU = 0.0, bestV = 0.0, SV = 1.0, LV = 0.0;
             double dir[2] = { 1.0, 0.0 };
             double spu = du - eu * 2.0, spv = dv - ev * 2.0;                  /* 18058299e, 180582dbf */
+            if (c->umode) {                                                   /* 180582b8e..180582d31: FUN_18059c680 at A, C, B, D (chords |AB|, |CD|) */
+                /* e1 / e2 per corner (tess_asm.txt 180582b8e..180582d31): A (AB, AC), C (CD, AC), B (AB, BD), D (CD, BD) */
+                sc_step(c, A, spu, 0, stepu, dAB, vAB, vAC, &bestU, &SU, &LU); sc_step(c, C, spu, 0, stepu, dCD, vCD, vAC, &bestU, &SU, &LU);
+                sc_step(c, B, spu, 0, stepu, dAB, vAB, vBD, &bestU, &SU, &LU); sc_step(c, D, spu, 0, stepu, dCD, vCD, vBD, &bestU, &SU, &LU);
+            } else {
             corner_len(c, A, dir, spu, 0, stepu, dAB, uA, vA, &bestU, &SU, &LU);
             corner_len(c, C, dir, spu, 0, stepu, dCD, uA, vC, &bestU, &SU, &LU);
             dir[0] = -dir[0];
             corner_len(c, B, dir, spu, 0, stepu, dAB, uB, vA, &bestU, &SU, &LU);
             corner_len(c, D, dir, spu, 0, stepu, dCD, uB, vC, &bestU, &SU, &LU);
+            }
             dir[0] = 0.0; dir[1] = 1.0;                                       /* 180582d74 */
+            if (c->vmode) {                                                   /* 180582fee..180583141: A, B, C, D (chords |AC|, |BD|) */
+                /* 180582f99..180583141: A (AC, AB), B (BD, AB), C (AC, CD), D (BD, CD) */
+                sc_step(c, A, spv, 1, stepv, dAC, vAC, vAB, &bestV, &SV, &LV); sc_step(c, B, spv, 1, stepv, dBD, vBD, vAB, &bestV, &SV, &LV);
+                sc_step(c, C, spv, 1, stepv, dAC, vAC, vCD, &bestV, &SV, &LV); sc_step(c, D, spv, 1, stepv, dBD, vBD, vCD, &bestV, &SV, &LV);
+            } else {
             corner_len(c, A, dir, spv, 1, stepv, dAC, uA, vA, &bestV, &SV, &LV);
             corner_len(c, B, dir, spv, 1, stepv, dBD, uB, vA, &bestV, &SV, &LV);
             dir[1] = -dir[1];
             corner_len(c, C, dir, spv, 1, stepv, dAC, uA, vC, &bestV, &SV, &LV);
             corner_len(c, D, dir, spv, 1, stepv, dBD, uB, vC, &bestV, &SV, &LV);
+            }
             if (c->err) return -1;
+            if (!c->umode && !c->vmode)                                       /* flow_core.c l.1493: FUN_180585fd0 only with both modes 0 */
             diag_len(c, A, B, C, D, spu, spv, stepu, dist3(D[0], A[0]), dist3(C[0], B[0]), uA, vA, &bestU, &SU, &LU, &bestV, &SV, &LV);   /* 180583287 */
             if (c->err) return -1;
             if (bestV > Lv[j] / Sv[j]) { Sv[j] = SV; Lv[j] = LV; }            /* 18058328c */
             if (bestU > Lu[i] / Su[i]) { Su[i] = SU; Lu[i] = LU; }
             short nU = (short)cvtt(ceil(Lu[i] / Su[i])), nV = (short)cvtt(ceil(Lv[j] / Sv[j]));   /* 1805832ef: FUN_18058f140 = ceil */
             short nU2 = nU, nV2 = nV;
+            if (!c->umode && !c->vmode) {                                     /* flow_core.c l.1521: FUN_18059a450 only with both modes 0 */
             if (flat_cells(c, stepu, uA, spu, vA, spv, &nU2, &nV2)) return -1;   /* 18058335e */
             if (nU < nU2) Su[i] = Lu[i] / (double)(int)nU2 + stepu;          /* 180583367 */
             if (nV < nV2) Sv[j] = Lv[j] / (double)(int)nV2 + stepv;          /* 18058338f */
+            }
             vcur += dv;                                                       /* 180583444 */
         }
         ucur += du;                                                           /* 18058348a */
     }
 
+    if (c->umode || c->vmode) return 0;                                       /* the totals and the strip merges: both modes 0 only (flow_core.c l.1640) */
     /* 1805834ad..1805836c2: the totals over the spans in the box: ceil(sum L / max S) (max S below 1e-5: 1.0) */
     double w = (U1 - U0) / (double)nsu, st = U0, sumL = 0.0, maxS = 0.0;
     for (int i = 0; i < nsu; i++) {
@@ -1998,4 +2101,108 @@ int plm_ridge(const McamFile *f, const Surf *s, double deg_angle)
     }
     free(K);
     return found;
+}
+
+/* make_raw_flowlines (mccore 0x18058bf80, ~/mastercam-re/work/sc3/flow_core.c l.19-595; formats/surf_flowline.md 3) for one direction of one surface:
+ * find_base_surface; the parameter box (kind 10: the trim loops' boxes FUN_180591650, else the surface's +8..+0x20); get_evaluation_grid of the
+ * base; L = 0, S = 1; FUN_180581f00 on the kind 8 copy of the base at (side ? +(p3 + p4) : -(p3 + p4)) + the base's offset; counts = ceil(L / S)
+ * (sum < 1: S[0] = max(S[0], tol), L[0] = S[0]); mode != 1: FUN_18058e2a0 (start = the surface's own +8 / +0x18) and FUN_18057e440. Mode 1
+ * (FUN_18057e630) is not ported. k = 0: the u list, 1: the v list; out (malloc) holds *n + 1 parameters. 0 ok, -1 not ported (why) */
+int plm_raw_flowlines(const McamFile *f, const Surf *s, const PlFlowIn *in, int k, double **out, int *n, PlFlowSpans *sp, const char **why)
+{
+    *out = NULL; *n = 0; if (why) *why = NULL; if (sp) memset(sp, 0, sizeof *sp);
+    int mode = k ? in->vmode : in->umode;
+    if (mode == 1) { if (why) *why = "Flowline: stepover by distance (make_raw_flowlines mode 1, FUN_18057e630) NOT PORTED"; return -1; }
+    double off0 = 0.0;
+    const Surf *bs = s && s->rec ? base_of(f, s, &off0) : NULL;
+    if (!bs || !bs->rec || bs->kind != 0 || !model_kind(bs)) { if (why) *why = "Flowline: a surface whose base is not a NURBS surface (kind 0) NOT PORTED"; return -1; }
+    const uint8_t *r = s->rec;
+    double u0b = rdd(r + 0x70), u1b = rdd(r + 0x78), v0b = rdd(r + 0x80), v1b = rdd(r + 0x88);
+    Ctx c; memset(&c, 0, sizeof c); c.f = f; c.s = bs; c.tol = mc_systol.tol;
+    if (s->kind == 10) {
+        PltTrim T; const char *w = NULL;
+        int kk = plt_read(&c, s, 0.0, &T, &w);                                /* FUN_180591650(p11 = 0.0, ..) (mrf 18058c242) */
+        if (kk <= 0) { if (why) *why = w ? w : "Flowline: a trimmed surface without trim loops NOT PORTED"; plt_free(&T); return -1; }
+        u0b = T.ub[0]; u1b = T.ub[1]; v0b = T.vb[0]; v1b = T.vb[1];          /* flow_core.c l.120-145: the min / max over the loops' boxes */
+        for (int l = 1; l < T.nl; l++) {
+            if (T.ub[2 * l] < u0b) u0b = T.ub[2 * l];
+            if (u1b < T.ub[2 * l + 1]) u1b = T.ub[2 * l + 1];
+            if (T.vb[2 * l] < v0b) v0b = T.vb[2 * l];
+            if (v1b < T.vb[2 * l + 1]) v1b = T.vb[2 * l + 1];
+        }
+        plt_free(&T);
+    }
+    double U0 = rdd(bs->rec + 0x70), U1 = rdd(bs->rec + 0x78), V0 = rdd(bs->rec + 0x80), V1 = rdd(bs->rec + 0x88);
+    double *KU = NULL, *KV = NULL; const double *uk = NULL, *vk = NULL; int nku = 0, nkv = 0, nsu = 0, nsv = 0;
+    if (eval_grid(bs, &KU, &KV, &nku, &nkv, &uk, &vk, &nsu, &nsv)) { if (why) *why = "Flowline: get_evaluation_grid on a bad record"; return -1; }
+    double *A = malloc(sizeof(double) * 2 * ((size_t)nsu + nsv));
+    double *Lu = A, *Su = A + nsu, *Lv = A + 2 * nsu, *Sv = Lv + nsv;
+    for (int i = 0; i < nsu; i++) { Lu[i] = 0.0; Su[i] = 1.0; }
+    for (int j = 0; j < nsv; j++) { Lv[j] = 0.0; Sv[j] = 1.0; }
+    c.use_off = 1; c.off = (in->side ? in->p3 + in->p4 : -(in->p3 + in->p4)) + off0;
+    c.umode = in->umode; c.vmode = in->vmode; c.scD = in->D; c.scMin = in->tol_total;
+    c.scType = in->ball ? 11 : in->ttype; c.scCls = in->ball ? 2 : in->tcls; c.scR = in->rc;
+    int rc = -1;
+    if (steps_581f00(&c, in->ustep, in->vstep, nsu, nsv, uk, nku, vk, nkv, u0b, u1b, v0b, v1b, Su, Sv, Lu, Lv)) { if (why) *why = c.err; goto done; }
+    if (in->p4 > in->ustep * 2.0) {   /* asm 18058c7df..18058c88c: FUN_1805851e0 on the +-r offset, step = ustep (formats/surf_flowline.md M 1.2) */
+        c.off = (in->side ? in->p3 : -in->p3) + off0; c.umode = c.vmode = 0;
+        if (pass_5851e0(&c, in->ustep, nsu, nsv, uk, nku, vk, nkv, u0b, u1b, v0b, v1b, Su, Sv, Lu, Lv)) { if (why) *why = c.err; goto done; }
+    }
+    {
+        int ns = k ? nsv : nsu; double *L = k ? Lv : Lu, *S = k ? Sv : Su; const double *kn = k ? vk : uk; int nk = k ? nkv : nku;
+        double lo = k ? V0 : U0, hi = k ? V1 : U1, blo = k ? v0b : u0b, bhi = k ? v1b : u1b, st = k ? rdd(r + 0x80) : rdd(r + 0x70);
+        short *cnt = malloc(sizeof(short) * (size_t)ns);
+        for (int i = 0; i < ns; i++) cnt[i] = (short)cvtt(ceil(L[i] / S[i]));
+        int sum = 0; for (int i = 0; i < ns; i++) sum += cnt[i];
+        if (sum < 1) { if (c.tol > S[0]) S[0] = c.tol; L[0] = S[0]; for (int i = 0; i < ns; i++) cnt[i] = (short)cvtt(ceil(L[i] / S[i])); }
+        merge_counts(cnt, L, S, ns, kn, nk, hi, lo, st, blo, bhi);           /* mrf 18058c98b..18058c9ce */
+        int tot = 0; for (int i = 0; i < ns; i++) tot += cnt[i];
+        if (tot < 1) { free(cnt); if (why) *why = "Flowline: no segments (make_raw_flowlines posts core string 0x17a9)"; goto done; }
+        *out = malloc(sizeof(double) * ((size_t)tot + 2));
+        params_of(ns, kn, nk, cnt, lo, hi, blo, bhi, tot, *out);             /* mrf 18058cca4..18058ccde: FUN_18057e440, no dedup */
+        if (sp) {   /* the spans and their counts (zone_break_data +0x18 / +0x20 span list, +0x30 counts: what FUN_180054120 builds its zones from) */
+            double x = lo, w = (hi - lo) / (double)ns;
+            for (int i = 0; i < ns && sp->n < PLFLOW_MAXSPAN; i++) { if (kn) span_of(lo, hi, kn, nk, i, &x, &w); else x = lo + w * i;
+                sp->lo[sp->n] = x; sp->hi[sp->n] = x + w; sp->cnt[sp->n] = cnt[i]; sp->n++; }
+            sp->blo = blo; sp->bhi = bhi;
+        }
+        *n = tot; free(cnt); rc = 0;
+    }
+done:
+    free(A); free(KU); free(KV);
+    return rc;
+}
+
+/* FUN_180040870 (l.43313-43412): the boundary-pass grid of a surface - get_evaluation_grid of its base, N = max(15, count) equal values over
+   the surface's own +0x70 / +0x78 (k 0) or +0x80 / +0x88 (k 1) range; out (malloc) holds *n + 1 values (*n = N - 1). 0 ok, -1 not ported */
+int plm_flow_grid(const McamFile *f, const Surf *s, int k, double **out, int *n)
+{
+    *out = NULL; *n = 0;
+    double off0 = 0.0; const Surf *bs = s && s->rec ? base_of(f, s, &off0) : NULL;
+    if (!bs || !bs->rec || bs->kind != 0) return -1;
+    double *KU = NULL, *KV = NULL; const double *uk = NULL, *vk = NULL; int nku = 0, nkv = 0, nsu = 0, nsv = 0;
+    if (eval_grid(bs, &KU, &KV, &nku, &nkv, &uk, &vk, &nsu, &nsv)) return -1;
+    free(KU); free(KV);
+    int N = k ? nsv : nsu; if (N < 15) N = 15;
+    double lo = rdd(s->rec + (k ? 0x80 : 0x70)), hi = rdd(s->rec + (k ? 0x88 : 0x78));
+    *out = malloc(sizeof(double) * (size_t)N);
+    for (int i = 0; i < N; i++) (*out)[i] = lo + i * (hi - lo) / (N - 1);
+    *n = N - 1;
+    return 0;
+}
+
+/* plm_trim_loops: the trim loops make_raw_flowlines reads (FUN_180591650 with tol 0, plt_read) handed out for the Flowline line cut
+   (cam3d_sflow.c; the cut itself is ours, formats/surf_flowline.md) */
+int plm_trim_loops(const McamFile *f, const Surf *s, double **uv, int **tb, int *nl)
+{
+    *uv = NULL; *tb = NULL; *nl = 0;
+    if (!s || s->kind != 10 || !s->rec) return -1;
+    double off0 = 0.0; const Surf *bs = base_of(f, s, &off0);
+    if (!bs || !bs->rec) return -1;
+    Ctx c; memset(&c, 0, sizeof c); c.f = f; c.s = bs; c.tol = mc_systol.tol;
+    PltTrim T; const char *w = NULL;
+    if (plt_read(&c, s, 0.0, &T, &w) <= 0 || T.nl < 1) { plt_free(&T); return -1; }
+    *uv = T.p; *tb = T.tb; *nl = T.nl; T.p = NULL; T.tb = NULL;
+    plt_free(&T);
+    return 0;
 }

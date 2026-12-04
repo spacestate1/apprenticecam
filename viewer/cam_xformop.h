@@ -26,8 +26,9 @@ typedef struct {
 } XfSrc;
 
 typedef struct {
-    int output_op_comment;               /* the control's CCNCMachine::OutputOpComment (where it is stored: NOT DECODED;
-                                            the caller supplies it): writes the 1008 op comment before each copy's 1020 */
+    int output_op_comment;               /* the control's CCNCMachine::OutputOpComment @180077910 = nc_output_ctrl +0x129
+                                            (control page 8 ent +0x1a9; McamFile.ctl_prm.op_comment, 0 without the page):
+                                            writes the 1008 op comment before each copy's 1020 */
     long base;                           /* file offset of the section (the records' +0x10 positions) */
 } XfOpts;
 

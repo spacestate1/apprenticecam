@@ -479,11 +479,19 @@ bool Writer::run(const TopoDS_Shape &shape) {
     std::map<const void *, TopoDS_Edge> edge_of;
     for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) {
         TopoDS_Face F = TopoDS::Face(fx.Current());
+        /* a seam = an edge the face itself uses twice, once each way (OCCT's closure of a periodic surface; Parasolid has none, ref 20-22).
+           BRep_Tool::IsClosed(E, F) alone is not enough: after a Boolean OpenCASCADE keeps both pcurves of a tool face's seam on a piece of
+           that face that only lies on one side of it (a Revolve Cut whose profile lies on a face of the target: the seam of the swept
+           face is then the boundary between the cut face and the target's face, used once by each). Parasolid's edge there is an ordinary
+           manifold edge with two fins, one in each face (ref p.25 "every edge has exactly two fins" for a manifold solid body, p.21-22). */
+        std::map<const void *, int> ways;                /* bit 1 forward, bit 2 reversed use in F */
+        for (TopExp_Explorer ex(F, TopAbs_EDGE); ex.More(); ex.Next())
+            ways[key(ex.Current())] |= ex.Current().Orientation() == TopAbs_FORWARD ? 1 : ex.Current().Orientation() == TopAbs_REVERSED ? 2 : 0;
         for (TopExp_Explorer ex(F, TopAbs_EDGE); ex.More(); ex.Next()) {
             TopoDS_Edge E = TopoDS::Edge(ex.Current());
             r.max_occ_tolerance = std::max(r.max_occ_tolerance, BRep_Tool::Tolerance(E));
             if (BRep_Tool::Degenerated(E)) { r.degenerate_dropped++; continue; }
-            if (BRep_Tool::IsClosed(E, F)) { r.seams_dropped++; continue; }
+            if (BRep_Tool::IsClosed(E, F) && ways[key(E)] == 3) { r.seams_dropped++; continue; }
             uses[key(E)].push_back({F, E.Orientation()});
             edge_of[key(E)] = TopoDS::Edge(E.Oriented(TopAbs_FORWARD));
         }

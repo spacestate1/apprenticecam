@@ -113,14 +113,21 @@ void op_set_comment(int i, const char *s) {
 /* ------------------------------------------------------------------------------------------------ clipboard */
 /* clipboard (Ctrl+X / Ctrl+C / Ctrl+V): entity definitions; Paste puts copies in the same place, selected */
 static Clip *clip; int nclip;
-static void clip_free(void) { for (int i = 0; i < nclip; i++) { free(clip[i].srec); free(clip[i].brec); } nclip = 0; }
+static void clip_free(void) { for (int i = 0; i < nclip; i++) { free(clip[i].srec); free(clip[i].brec); free(clip[i].drec); } nclip = 0; }
 int copy_selected(void) {
     clip_free();
-    for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) if (ent_sel[i] && F.ents[i].type && !ENT_DRAFTING(F.ents[i].type) && F.ents[i].type != E_MESH) {   /* notes: copy / paste
-                                                             of drafting NOT PORTED; meshes: NOT PORTED */
+    for (int i = 0; ent_sel && i < ent_sel_n && i < F.nents; i++) if (ent_sel[i] && F.ents[i].type && (!ENT_DRAFTING(F.ents[i].type) || F.ents[i].type == E_DIM) && F.ents[i].type != E_MESH) {
+                                                          /* notes: copy / paste NOT PORTED; meshes: NOT PORTED; dimensions (DM-7 3): save_db's
+                                                             get_raw_ent mask 0x3f1fff holds D_ID 0x40 - the record as it is (cui_dim.c) */
         const Ent *e = &F.ents[i]; Clip *nc = realloc(clip, sizeof(Clip) * (nclip + 1));
         if (!nc) { cui_message("apprenticeCAM", "Not enough memory for the clipboard."); clip_free(); return 0; }   /* ours */
-        clip = nc; Clip c = { e->type, e->level, e->color, e->a, e->b, e->c, e->r, e->a0, e->sw, e->type == E_ARC ? e->vw : 0, { 0 }, NULL, NULL, 0, 0, 0, 0 };
+        clip = nc; Clip c = { e->type, e->level, e->color, e->a, e->b, e->c, e->r, e->a0, e->sw, e->type == E_ARC ? e->vw : 0, { 0 }, NULL, NULL, 0, 0, 0, 0, i, NULL, { { 0 } }, -1 };
+        if (e->type == E_DIM) {
+            const unsigned char *E = dim_rec(i); if (!E) continue;
+            c.drec = malloc(0x810); if (!c.drec) continue; memcpy(c.drec, E, 0x810);
+            dim_clip_refs(i, c.dslot, &c.dbase);
+            clip[nclip++] = c; continue;
+        }
         if (e->type == E_SURF) {                          /* the record as stored, and a trimmed (D+0) / offset (D+0x20) surface's base: merge_db2
                                                              brings the referenced records along (ours: the record copy is the clipboard part) */
             const Surf *sf = &F.surfs[e->srf]; c.srec = malloc(sf->n); memcpy(c.srec, sf->rec, sf->n); c.sn = sf->n;
@@ -146,8 +153,22 @@ int paste_pending;
 void paste_clip(void) {
     if (!nclip) { cam_msg[0] = 0; return; }
     paste_pending = 0;
-    int from = F.nents;
+    int from = F.nents, nmap = 0;
+    for (int i = 0; i < nclip; i++) if (clip[i].src + 1 > nmap) nmap = clip[i].src + 1;
+    int *map = calloc((size_t)nmap + 1, sizeof *map), *nd = calloc((size_t)nclip + 1, sizeof *nd), ndn = 0;   /* the old / new pairs
+                                                             (wr_old_new_eptrs: copied entity -> pasted entity) */
+    int (*dsl)[4][2] = calloc((size_t)nclip + 1, sizeof *dsl), *dba = calloc((size_t)nclip + 1, sizeof *dba);
+    if (!map || !nd || !dsl || !dba) { free(map); free(nd); free(dsl); free(dba); cui_message("apprenticeCAM", "Not enough memory for the paste."); return; }   /* ours */
+    for (int q = 0; q < nmap; q++) map[q] = -1;
     for (int i = 0; i < nclip; i++) {
+        int k0 = F.nents;
+        if (clip[i].type == E_DIM) {                      /* the record merged as it is; its references translated after the merge (cui_dim.c
+                                                             dim_paste_fix: FUN_180290aa0 / FUN_1802f2480) */
+            int k = clip[i].drec ? dim_paste_make(clip[i].drec) : -1;
+            if (k >= 0) { nd[ndn] = k; memcpy(dsl[ndn], clip[i].dslot, sizeof dsl[ndn]); dba[ndn] = clip[i].dbase; ndn++; }
+            if (k >= 0 && clip[i].src >= 0) map[clip[i].src] = k;
+            continue;
+        }
         if (clip[i].type == E_SURF) {
             uint8_t *r = malloc(clip[i].sn); memcpy(r, clip[i].srec, clip[i].sn);
             if (clip[i].brec) {                           /* the base first (blanked, as stored), the surface pointing at it */
@@ -156,17 +177,24 @@ void paste_clip(void) {
                 int64_t be = F.ents[bk].septr; memcpy(r + (r[0x68] == 8 ? 0x120 : 0x100), &be, 8);
             }
             mcam_new_surf(&F, r, clip[i].sn, clip[i].level, clip[i].color); free(r);
-            continue;
-        }
-        if (clip[i].type == E_SPLINE) {                   /* the curve record again (mcam_new_curve: the class 8 / 0x80 record, its polyline) */
+        } else if (clip[i].type == E_SPLINE) {            /* the curve record again (mcam_new_curve: the class 8 / 0x80 record, its polyline) */
             if (clip[i].srec) mcam_new_curve(&F, clip[i].srec, clip[i].sn, clip[i].level, clip[i].color);
-            continue;
-        }
-        if (clip[i].type == E_ARC && clip[i].vw) mcam_new_arc_view_w(&F, clip[i].vw, clip[i].vm, clip[i].c, clip[i].r, clip[i].a0, clip[i].sw, clip[i].level, clip[i].color);
+        } else if (clip[i].type == E_ARC && clip[i].vw) mcam_new_arc_view_w(&F, clip[i].vw, clip[i].vm, clip[i].c, clip[i].r, clip[i].a0, clip[i].sw, clip[i].level, clip[i].color);
         else mcam_new_ent(&F, clip[i].type, clip[i].a, clip[i].b, clip[i].c, clip[i].r, clip[i].a0, clip[i].sw, clip[i].level, clip[i].color);
+        if (F.nents > k0 && clip[i].src >= 0) map[clip[i].src] = F.nents - 1;   /* the record stored last (a surface after its base) */
     }
-    undo_ents_added(from); doc_dirty = 1; scene_surfs_update(0); scene_reupload(); overlay_dirty = 1;
+    int dtx = -1, dref = 0; const char *dwhy = NULL;
+    if (ndn) dtx = dim_paste_fix(nd, (const int (*)[4][2])dsl, dba, ndn, map, nmap, &dref, &dwhy);
+    free(map); free(nd); free(dsl); free(dba);
+    if (F.nents > from) {                                 /* undo_ents_added, with the dimensions the paste's FUN_1802f2480 / regeneration changed */
+        URec r = { U_ENTS_ADD, malloc(sizeof(int) * (F.nents - from)), malloc(sizeof(int) * (F.nents - from)), F.nents - from, NULL, NULL, 0 };
+        for (int i = from; i < F.nents; i++) { r.ents[i - from] = i; r.types[i - from] = F.ents[i].type; }
+        r.dtx = dtx + 1; undo_push(r);
+    }
+    if (ndn) { scene_draft_rebuild(); dr_scene(); }
+    doc_dirty = 1; scene_surfs_update(0); scene_reupload(); overlay_dirty = 1;
     cam_msg[0] = 0;
+    if (dref) snprintf(cam_msg, sizeof cam_msg, "%d dimension(s) not regenerated: %s", dref, dwhy ? dwhy : "refused");   /* (as the Move's) */
 }
 void edit_copy(void) { copy_selected(); cam_msg[0] = 0; }                                   /* OnEditCopy */
 void edit_cut(void) { if (copy_selected()) delete_selected_ents(); else cam_msg[0] = 0; }   /* OnEditCut */
@@ -471,4 +499,17 @@ void units_dump(void) {
     CamParams p; memset(&p, 0, sizeof p); cam_defaults(&p, CAM_CONTOUR, &F);
     printf("    defaults op contour %s: clearance %.4f retract %.4f feed plane %.4f depth %.4f feed %.4f stepdown %.4f\n", d ? "found" : "MISSING",
            p.clearance, p.retract_z, p.feed_plane, p.final_z, p.feed, p.stepdown);
+}
+
+/* a stored path as the UI shows it (ours: user decision LP-PATH-1, paths.h path_for_display; the Windows build: unchanged). The
+   texts are kept (the last 64 distinct paths) so a front end's refresh does not walk the disk each time; the pointer stays valid
+   until 64 other paths have been asked for. */
+const char *ui_path(const char *stored) {
+    static struct { char in[1100], out[2048]; } c[64]; static int nc, next;
+    if (!stored || !stored[0]) return "";
+    for (int i = 0; i < nc; i++) if (!strcmp(c[i].in, stored)) return c[i].out;
+    int k = nc < 64 ? nc++ : next; next = (k + 1) % 64;
+    snprintf(c[k].in, sizeof c[k].in, "%s", stored);
+    path_for_display(stored, c[k].out, sizeof c[k].out);
+    return c[k].out;
 }

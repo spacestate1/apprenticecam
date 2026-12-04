@@ -19,6 +19,7 @@
 #include "draft_create_ang.h"
 #include "draft_create_circ.h"
 #include "draft_ord.h"
+#include "draft_create_tan.h"
 
 const DraftFonts *cui_draft_fonts(void);                     /* cui_draft_pick.c */
 const unsigned char *cui_draft_mod(const unsigned char *fileE);
@@ -740,6 +741,17 @@ static int rg_slot_ent(const uint8_t *E, const int *ne, int apo, int s) {
     return ent_of_ep(U64_(E + apo + 0x28 + 0x18 * s));
 }
 static uint64_t rg_ref(int t) { return F.ents[t].eptr ? (uint64_t)F.ents[t].eptr : MCAM_EPTR_TOKEN((uint64_t)t); }   /* ours: a session token for an entity made here */
+/* get_ent_from_eptr / CheckEptrAlive for DfGetTangentArc (draft_create_tan.h DtEntOf): 0 = no live entity, 1 = not an arc, 4 = an arc - the
+   in-memory A_ID as the tangent code reads it (+0x68 / +0x80 the world ends, +0x98 the view centre, +0xb0 r, +0xb8 / +0xc0 start / sweep,
+   +0xc8 view; rg_geo) */
+static int rg_dt_ent_of(void *u, uint64_t eptr, DtArc *a) {
+    (void)u; int t = ent_of_ep(eptr); RgGeo g;
+    if (t < 0 || !F.ents[t].type) return 0;
+    if (rg_geo(t, &g) != 1 || g.cls != 4) return 1;
+    if (a) { memset(a, 0, sizeof *a); rg_eval(&g, 0.0, a->ep0); rg_eval(&g, 1.0, a->ep1); memcpy(a->c, g.vc, sizeof a->c);
+             a->r = g.r; a->start = g.st; a->sweep = g.sw; a->view = g.view; memcpy(a->vm, g.vm, sizeof a->vm); a->eptr = rg_ref(t); }
+    return 4;
+}
 /* aPointSaveEntSel(ap, slot, ent, t): slot eptr = the entity's (kept when the slot names it already), +0x30 / +0x48 t, +0x38 / +0x50 0 */
 static void rg_save_sel(uint8_t *ap, int s, int t, double tt) {
     uint64_t v = U64_(ap + 0x28 + 0x18 * s);
@@ -950,11 +962,29 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         }
         if (OR.not_ported) { *why = OR.why ? OR.why : "a branch of the ordinate calculation NOT PORTED"; return -1; }
         R.valid = OR.valid;
-    } else {                                                         /* DraftIsDirty (FUN_1802eedb0 on the counted aPoints): clean -> nothing */
-        int any = 0, na = dim_nap(E);
-        for (int i = 0; i < na; i++) { uint8_t ap[0x98]; int c = 0; if (rg_ap_update(E, nn, dim_aps[ty][i], ap, &c) < 0) { *why = RG_NP; return -1; } if (c) any = 1; }
+    } else if (ty == 5) {                                            /* FUN_1803056d0 (regen2.c 1256-1360): the (mode != 1) + 3 aPoints refreshed
+                                                                        (FUN_180303a80, l.1288-1300; the 4th of a mode-1 record kept as stored -
+                                                                        calc_perp_dimension does not read it), nothing unless one changed (bVar7) */
+        uint8_t aps[4][0x98]; memcpy(aps, E + 0x70, sizeof aps); int any = 0, n = (E[0x68] != 1) + 3;
+        for (int i = 0; i < n; i++) { int c = 0; if (rg_ap_update(E, nn, 0x70 + 0x98 * i, aps[i], &c) < 0) { *why = RG_NP; return -1; } if (c) any = 1; }
         if (!any) return 0;
-        *why = "the regeneration of perpendicular / tangent dimensions (FUN_1803056d0 / FUN_180305ca0) is NOT PORTED"; return -1; }
+        DcSettings S; rg_settings(E, &S, 5);                         /* DraftGlobalsFromDim (FUN_1803042b0 l.749) */
+        R = dc_regen_perp_aps(C, E, (const uint8_t (*)[0x98])aps, vm, &S, Fn, 0, 0);   /* DAT_1813d8cd2 = DfRegenEnt's param_3 = 0 (regen.c 748):
+                                                                        the cursor from the anchor + offsets, not the placement; ctrl 0 */
+    } else if (ty == 6) {                                            /* FUN_180305ca0 (regen2.c 1440-1620) */
+        DtArc arc[2]; memset(arc, 0, sizeof arc);                    /* DfGetTangentArc on the record before the refresh (l.1517-1520) */
+        dc_tan_get_arc(E, 0, vm, rg_dt_ent_of, NULL, &arc[0]); if (E[0x68] == 1) dc_tan_get_arc(E, 1, vm, rg_dt_ent_of, NULL, &arc[1]);
+        uint8_t aps[3][0x98]; memcpy(aps, E + 0x70, sizeof aps); int any = 0, n = (E[0x68] > 2) + 2;
+        for (int i = 0; i < n; i++) { int c = 0; if (rg_ap_update(E, nn, 0x70 + 0x98 * i, aps[i], &c) < 0) { *why = RG_NP; return -1; } if (c) any = 1; }
+        /* l.1545-1574: nothing to do unless an aPoint changed, or arc 1's radius (1e-10) / start / sweep (1e-6) / view differ from the record's
+           +0x250 / +0x260 / +0x270 / +0x328 (mode 1: arc 2's against +0x258 / +0x268 / +0x278 too) */
+        for (int i = 0; i < (E[0x68] == 1 ? 2 : 1); i++)
+            if (!(fabs(arc[i].r - D8_(E + 0x250 + 8 * i)) <= 1e-10) || !(fabs(arc[i].start - D8_(E + 0x260 + 8 * i)) <= 1e-6) ||
+                !(fabs(arc[i].sweep - D8_(E + 0x270 + 8 * i)) <= 1e-6) || arc[i].view != view) any = 1;
+        if (!any) return 0;
+        DcSettings S; rg_settings(E, &S, 6);
+        R = dc_regen_tangent_aps(C, E, arc, (const uint8_t (*)[0x98])aps, rg_dt_ent_of, NULL, &S, Fn, 0, 0, dr_assoc);   /* DfAssoc: config 15003 */
+    } else return 0;
     if (R.not_ported) { *why = R.why ? R.why : "a branch of the dimension's calculation NOT PORTED"; return -1; }
     if (!R.valid) { *why = "its regeneration failed"; return -2; }   /* FUN_1803047d0: still dirty -> FUN_1803046c0 (the caller) */
     memcpy(E + 0x68, C + 0x68, 0x810 - 0x68);                        /* FUN_1803047c0: the body; the header stays */
@@ -985,10 +1015,16 @@ static int rg_refs_any(const int *o, int n) {                 /* FUN_1802f4e80 f
     }
     return 0;
 }
+static int rg_pass(const int *o, const int *m, int n, int run, int *nref, const char **why);
 int dim_follow_move(const int *o, const int *m, int n, int *nref, const char **why) {
-    int nreg = 0; *nref = 0;
+    *nref = 0;
     if (!rg_refs_any(o, n)) return 0;
-    int run = rg_auto();
+    return rg_pass(o, m, n, rg_auto(), nref, why);
+}
+/* df_change_eptr for the pairs O -> M (none: N = 0) and, RUN set, DfRegenDatabase(0, ..) over every live dimension (DfRegenEnt: the dirty ones
+   regenerate) */
+static int rg_pass(const int *o, const int *m, int n, int run, int *nref, const char **why) {
+    int nreg = 0;
     free(rg_base_dirty); rg_base_dirty = calloc((size_t)F.nents + 1, 1);   /* the zero ordinates whose own aPoint moved (DraftIsDirty: DirtyOrdChildren) */
     for (int d = 0; rg_base_dirty && d < F.nents; d++) if (F.ents[d].type == E_DIM && dim_ord_type(d, 0) == 1) {
         const uint8_t *E = dim_rec(d); const struct DraftNew *dn = dim_dnew(d); int ne[2] = { dn ? dn->ent[0] : -1, dn ? dn->ent[1] : -1 };
@@ -1032,4 +1068,126 @@ int dim_follow_move(const int *o, const int *m, int n, int *nref, const char **w
         cui_draft_edit_rec_ents(&h, E, dn ? ne : NULL);
     }
     return nreg;
+}
+
+/* ================================================================================================================================
+   Copy / Paste of dimensions (user decision DM-7 3; formats/drafting/dimensions.md 6.3). The clipboard is a part file of the selection
+   (OnEditCopy: save_db with the mask, the records as they are - a dimension with the slot eptrs it holds); Paste merges it (runPaste ->
+   merge_db2 -> FUN_1802a0a90, decomp/paste/merge_read.c): every record stored anew, each (old eptr, new eptr) pair written to the
+   old / new file (wr_old_new_eptrs), then (l.1515-1518) FUN_180290aa0(1, file, the first merged entity) (mccore 0x180290aa0; decompiled
+   2026-12-02 with DbProcess's FUN_1802d1b60 path, the same pass File > Open runs - decomp/mccore_dbread.c 6479-6885): every drafting record
+   from the first merged one on has its references translated through the old / new pairs (FUN_180290910 / FUN_180290960: a value not
+   among the old eptrs becomes 0, 0x7fffffff becomes 0) and +0x7ca = 0 (the 99 the reader's FUN_18028f810 set is cleared HERE - the open
+   question of 6.3), rewritten (write_ent) when a value changed or +0x7ca was set. For a D_ID (l.6693-6830): the four witness / leader
+   +0x88 values (+0x400 +0x498 +0x530 +0x5c8) and +0x790 (none in a dimension: 0 in all 1717 corpus records), then by type +0x308 both
+   entity slots (+0x28 / +0x40) of the aPoints - 0: +0x70 +0x108; 1: +0x68 +0x100 +0x198 +0x230; 2 / 4: +0x68; 3: +0x68 and the base
+   +0x108; 5: +0x70 +0x108 +0x1a0 +0x238; 6: +0x70 +0x108 +0x1a0 (dim_aps). So a pasted dimension stays associative with the PASTED copies
+   of what it referenced when they were copied with it, and loses the reference (0) to anything that was not. Then FUN_1802f2480 (every
+   live drafting entity in the database): FUN_1802f4080(D, &changed, 1) per counted aPoint FUN_1802f3ff0(ap, 1, 1, view +0x328, depth
+   +0x320): aPointTestForSolid (a solid referenced -> 'K', slots cleared: NOT PORTED - no aPoint here names a solid), FUN_1800250b0(ap, 1)
+   (kinds 1 2 A C E M P R U: slot 0 alive - CheckEptrAlive: get_ent_from_eptr + live bit; I: both slots alive; K O V: yes; others no),
+   a dead one -> FUN_1802f1fb0(ap, view, depth, 0): 'K' at aPoint2Plane (world_to_view, z = depth, view_to_world); every counted aPoint
+   dead -> DfTurnOffApAssoc (FUN_1802f20a0(D, 0): +0x7ca = 0, each 'K' again; FUN_18028ee40 = the association cache: ours none); a changed
+   record rewritten (write_ent + draw_ent); notes (FUN_1802f43d0): NOT PORTED. Then, when a record changed or one was partly dead, or a
+   zero ordinate is dirty (FUN_1802f0480 -> DirtyOrdChildren), DfCheckForRegen(false) -> DfRegenDatabase(0, ..) (regen.c: not gated by
+   DfRegenAuto) - rg_pass with RUN set.
+   -------------------------------------------------------------------------------------------------------------------------------- */
+void dim_clip_refs(int d, int slot[4][2], int *base) {
+    for (int j = 0; j < 4; j++) slot[j][0] = slot[j][1] = -1;
+    *base = -1;
+    const uint8_t *E = dim_rec(d); if (!E) return;
+    const struct DraftNew *dn = dim_dnew(d); int ne[2] = { dn ? dn->ent[0] : -1, dn ? dn->ent[1] : -1 }, ty = E[0x308];
+    for (int j = 0; ty < 7 && j < 4 && dim_aps[ty][j]; j++) for (int s = 0; s < 2; s++) slot[j][s] = rg_slot_ent(E, dn ? ne : NULL, dim_aps[ty][j], s);
+    if (ty == 3) { int b = dim_base(d); if (b >= 0 && b != d) *base = b; }
+}
+int dim_paste_make(const unsigned char E0[0x810]) {
+    F.dnew = realloc(F.dnew, sizeof *F.dnew * (size_t)(F.ndnew + 1)); struct DraftNew *d = &F.dnew[F.ndnew];
+    memcpy(d->E, E0, 0x810); memset(d->E + 0x20, 0, 8); memset(d->E + 0x34, 0, 4);   /* a new record: its eptr / id from the save (store_ent; the
+                                                         merge renumbers ids that repeat, FUN_1802d1b60 +0x3b98 - here a new id) */
+    d->ent[0] = d->ent[1] = -1; d->on = 1; d->eid = -1;
+    int k = F.ndnew++;
+    return mcam_new_dim_ent(&F, k);
+}
+/* FUN_1800250b0(ap, 1): the aPoint at APO of E is alive (D's ent[] for a dimension made here) */
+static int ap_alive_merge(const uint8_t *E, const struct DraftNew *dn, int apo) {
+    int k = E[apo], de = dn_ent_of_ap(dn, apo);
+    int t0 = de >= 0 ? de : ent_of_ep(U64_(E + apo + 0x28)), t1 = ent_of_ep(U64_(E + apo + 0x40));
+    int a0 = t0 >= 0 && F.ents[t0].type, a1 = t1 >= 0 && F.ents[t1].type;
+    switch (k) {
+    case '1': case '2': case 'A': case 'C': case 'E': case 'M': case 'P': case 'R': case 'U': return a0;
+    case 'I': return a0 && a1;
+    case 'K': case 'O': case 'V': return 1;
+    default: return 0;
+    }
+}
+/* FUN_1802f4080(E, &changed, 1) on record E of dimension D (NE its ent[] when made here): 1 = changed */
+static int ap_check_merge(uint8_t E[0x810], int d, int *ne, int *partial) {
+    const struct DraftNew *dn0 = d >= 0 ? dim_dnew(d) : NULL; struct DraftNew tmp; const struct DraftNew *dn = NULL;
+    if (dn0) { tmp = *dn0; memcpy(tmp.E, E, 0x810); tmp.ent[0] = ne[0]; tmp.ent[1] = ne[1]; dn = &tmp; }
+    int ty = E[0x308], n = ty == 0 ? 2 : ty == 1 ? 4 : ty >= 2 && ty <= 4 ? 1 : ty == 5 ? (E[0x68] > 1) + 3 : ty == 6 ? (E[0x68] > 2) + 2 : 0;
+    int view = I16_(E, 0x328), changed = 0, dead = 0; double depth = D8_(E + 0x320), m[9];
+    if (!mcam_view_any(view ? view : 1, m)) for (int k = 0; k < 9; k++) m[k] = k % 4 == 0;
+    for (int i = 0; i < n; i++) {
+        int apo = ty == 0 ? (i ? 0x108 : 0x70) : ty == 5 || ty == 6 ? 0x70 + 0x98 * i : 0x68 + 0x98 * i;
+        if (ap_alive_merge(E, dn, apo)) continue;
+        dead++;
+        uint8_t old[0x98]; memcpy(old, E + apo, 0x98);              /* FUN_1802f1fb0(ap, view, depth, 0) */
+        const uint8_t *w = E + apo + 8; double v[3], p[3];
+        for (int r = 0; r < 3; r++) v[r] = m[3 * r] * D8_(w) + m[3 * r + 1] * D8_(w + 8) + m[3 * r + 2] * D8_(w + 16);
+        v[2] = depth;
+        for (int r = 0; r < 3; r++) p[r] = m[r] * v[0] + m[3 + r] * v[1] + m[6 + r] * v[2];
+        ap_init_world_k(E + apo, p);
+        int de = dn_ent_of_ap(dn, apo);
+        if (de >= 0) { if (ty == 0) ne[apo == 0x70 ? 0 : 1] = -1; else ne[0] = -1; if (dn) { tmp.ent[0] = ne[0]; tmp.ent[1] = ne[1]; } changed = 1; }
+        if (memcmp(old, E + apo, 0x98)) changed = 1;                /* aPointsEqual: the kind / point / slots */
+    }
+    if (n && dead == n) E[0x7ca] = 0;                                /* DfTurnOffApAssoc -> FUN_1802f20a0(E, 0): every aPoint 'K' (already) */
+    *partial = dead && dead < n;
+    return changed;
+}
+int dim_paste_fix(const int *nd, const int (*slot)[4][2], const int *base, int n, const int *map, int nmap, int *nref, const char **why) {
+    *nref = 0;
+    if (n <= 0) return -1;
+    #define MAPPED(s) ((s) >= 0 && (s) < nmap && map[s] >= 0 && map[s] < F.nents && F.ents[map[s]].type ? map[s] : -1)
+    for (int i = 0; i < n; i++) {                                    /* FUN_180290aa0 on the pasted records (new: written in place) */
+        int d = nd[i]; if (d < 0 || d >= F.nents || F.ents[d].dm > -2) continue;
+        struct DraftNew *dn = &F.dnew[-2 - F.ents[d].dm]; uint8_t *E = dn->E; int ty = E[0x308];
+        static const int ml[5] = { 0x400, 0x498, 0x530, 0x5c8, 0x790 };
+        for (int q = 0; q < 5; q++) memset(E + ml[q], 0, 8);        /* not among the old eptrs (no memory-table data in a dimension) -> 0 */
+        for (int j = 0; ty < 7 && j < 4 && dim_aps[ty][j]; j++) for (int s = 0; s < 2; s++) {
+            int t = MAPPED(slot[i][j][s]); uint64_t v = t >= 0 ? rg_ref(t) : 0;
+            memcpy(E + dim_aps[ty][j] + 0x28 + 0x18 * s, &v, 8);
+        }
+        if (ty == 3) {                                               /* the base +0x108: the pasted base (ent[1] = -2 - its F.dnew index, the save
+                                                                        writes its eptr), else 0 */
+            int b = MAPPED(base[i]); memset(E + 0x108, 0, 8);
+            if (b >= 0 && F.ents[b].type == E_DIM && F.ents[b].dm <= -2) dn->ent[1] = F.ents[b].dm;
+        }
+        E[0x7ca] = 0;
+    }
+    #undef MAPPED
+    /* FUN_1802f2480: every live dimension; the pasted ones in place, the others through the drafting edit transaction (the Paste's undo step) */
+    cui_draft_edit_begin();
+    int any = 0;
+    for (int d = 0; d < F.nents; d++) {
+        if (F.ents[d].type != E_DIM) continue;
+        const uint8_t *E0 = dim_rec(d); if (!E0) continue;
+        const struct DraftNew *dn = dim_dnew(d); int ne[2] = { dn ? dn->ent[0] : -1, dn ? dn->ent[1] : -1 }, part = 0;
+        uint8_t E[0x810]; memcpy(E, E0, 0x810);
+        int ch = ap_check_merge(E, d, ne, &part);
+        if (ch || part) any = 1;
+        if (!ch) continue;
+        int pasted = 0; for (int i = 0; i < n; i++) if (nd[i] == d) pasted = 1;
+        if (pasted && dn) { struct DraftNew *w = &F.dnew[-2 - F.ents[d].dm]; memcpy(w->E, E, 0x810); w->ent[0] = ne[0]; w->ent[1] = ne[1]; continue; }
+        CuiDraftHit h; memset(&h, 0, sizeof h);
+        if (dn) { h.E = E0; h.dnew = -2 - F.ents[d].dm; h.file = -1; } else { h.E = F.dims[F.ents[d].dm].E; h.dnew = -1; h.file = F.ents[d].dm; }
+        cui_draft_edit_rec_ents(&h, E, dn ? ne : NULL);
+    }
+    for (int d = 0; !any && d < F.nents; d++) if (F.ents[d].type == E_DIM && dim_ord_type(d, 0) == 1) {   /* FUN_1802f0480: a dirty zero ordinate */
+        const uint8_t *E = dim_rec(d); const struct DraftNew *dn = dim_dnew(d); int ne[2] = { dn ? dn->ent[0] : -1, dn ? dn->ent[1] : -1 };
+        uint8_t ap[0x98]; int c = 0; if (E && dim_is_assoc(E, d) && rg_ap_update(E, dn ? ne : NULL, 0x68, ap, &c) > 0 && c) any = 1;
+    }
+    if (any) rg_pass(NULL, NULL, 0, 1, nref, why);                   /* DfCheckForRegen(false) */
+    dims_refresh(1);
+    return cui_draft_edit_end();
 }

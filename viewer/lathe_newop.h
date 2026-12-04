@@ -61,8 +61,14 @@ int lfn_ltl_of_slot(const McamFile *f, int32_t slot);
    range; 0 + ERR when there is no stock ("Use stock" greyed, SetRestCtrls) */
 int lfn_finish_z(const McamFile *f, const uint8_t *rec, double *z, double *lo, double *hi, char *err, size_t errn);
 
-/* ---- the shared base for any new lathe op (formats/lathe.md 12 / 13): OPCODE 0x42 Face, 0x3d Finish, 0x3c Rough */
+/* ---- the shared base for any new lathe op (formats/lathe.md 12 / 13): OPCODE 0x42 Face, 0x3d Finish, 0x3c Rough, 0x40 Drill, 0x43 Cutoff,
+   0x3f Thread, 0x44 Groove (chain definition; made as 0x3e - lnop_init_opcode - formats/lathe_groove_new.md) */
 int lnop_supported(int opcode);
+int lnop_init_opcode(int opcode);
+/* the tool page's finish feed / finish spindle row (template 3911): the op offsets of the check, the feed, its 'R' / 'M', the rpm check, the rpm
+   and the CSS flag - Face (0x42) and Groove (0x3e / 0x44); NULL = the op's tool page has no such row */
+typedef struct { uint32_t chk, val, mode, rchk, rpm, css; } LnopFF;
+const LnopFF *lnop_ffeed(int opcode);
 /* Rough's plunge feed field (tool page 2505, CLToolPropBase::MapToDlg 0x180261ba0 / MapToOp 0x1802624a0 case 0x3c): its mode (0 per rev,
    1 per minute, 2 micro-in) and the write of value V in MODE (op +0x1210 signed, op +0x32f). OP = the op struct (record + LFN_OP) */
 int lnop_pfeed_mode(const uint8_t *op);

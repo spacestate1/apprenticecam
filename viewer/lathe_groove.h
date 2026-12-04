@@ -18,9 +18,17 @@ typedef struct {
     int (*touch)(void *ctx, double x, double y);   /* TOOLPATHOPCLASS::ToolTouchesComponent at a view point: -2 = none, -3 = refused;
                                                        NULL = no components defined (ComponentsDefined 0: never touches) */
     void *tctx;
+    int (*rapid)(void *ctx, double fx, double fy, double tx, double ty, double o[2][2], char *err, size_t errn);   /* add_rapid_pts' CalcRapidPts with
+                                                       components (lathe_touch_rapid_pts; NULL with touch NULL) */
+    int (*backoff)(void *ctx, double px, double py, double ang, double d);   /* check_backoff_collision's component test (1 = clear) */
+    int (*backoff_move)(void *ctx, double x, double y);                     /* CheckGrooveBackoffMove (1 = clear) */
     const char *touch_err;             /* the components could not be loaded (why): refused where they are needed */
     double tol, nc_tol, chord_dev;     /* tol_exref / nc_tol_exref / curve_chord_dev (BOUNDARYCLASS InitTolerances) */
     int metric;                        /* IsMetric (add_collision_avoidance_moves' minimum step) */
+    /* "Use stock for outer boundary" (op +0xb68: GrvOuterBdryCtour, lathe_appbdry.c): the component polygons the op sees (GetPrvOpBdrys) and the
+       tool / machine facts CAppBdry::InitVars reads; bdry NULL = they could not be loaded (bdry_err: why) - refused when op +0xb68 is set */
+    struct LbClass *bdry; const char *bdry_err;
+    int spindle, top, orient, od_tool; /* OpActiveSpindle != 0, is_turret_top(ActiveTurret), Orient(0, 1, 0), ODTool(1) */
 } LgrIn;
 
 /* 1 = moves made (*out malloc'd, *nout, NCI frame), 0 = refused / failed (err) */

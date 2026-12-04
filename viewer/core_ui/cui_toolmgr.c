@@ -730,7 +730,7 @@ void tm_report(int L, int detailed) {
     char rel[700], path[800];
     snprintf(rel, sizeof rel, "%sMSC\\%s.rpx", cfg_rpt_dir, name);
     if (!name[0] || !cfg_rpt_dir[0] || !ci_path(rel, path, sizeof path)) {   /* FUN_1806405a0 fails: the text report of FUN_180875590 (NOT DONE) */
-        snprintf(cam_msg, sizeof cam_msg, "Tool Manager report: no template %s", rel); return; }
+        snprintf(cam_msg, sizeof cam_msg, "Tool Manager report: no template %s", ui_path(rel)); return; }   /* LP-PATH-1: as a host path */
     RNode *root = rnode_new(NULL, "TOOLS", NULL);
     report_root_nodes(root, L == 0 ? F.path : tlib.path, tm_factive[L]);
     int multi = rpx_binds(path, "TOOL-M") || rpx_binds(path, "TOOL-L") || rpx_binds(path, "TOOL-B") || rpx_binds(path, "TOOL-R");

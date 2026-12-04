@@ -747,7 +747,12 @@ MpPost *mp_post_load(const char *pst_path, char *err, size_t errn)
     predefine(p);
     /* strip comments in place; remember raw first char */
     char *first = xrealloc(NULL, src.n + 1);
-    for (int i = 0; i < src.n; i++) { first[i] = src.l[i].s[0]; strip_comment(src.l[i].s); }
+    for (int i = 0; i < src.n; i++) {
+        /* the [POST_VERSION] line keeps its '#' part (its V / P / E / W / T / M / I / O fields follow the "#...#" text;
+           CPostVersion +0x38 = O, read by the probing code, mp_nciloop_probe.c) */
+        if (!p->version_line && !strncmp(src.l[i].s, "[POST_VERSION]", 14)) p->version_line = xstrdup(src.l[i].s);
+        first[i] = src.l[i].s[0]; strip_comment(src.l[i].s);
+    }
 
     /* ---- pass 1 (CPostFindVars::Process): column-0 lines declare symbols in file order ---- */
     enum { K_NONE, K_BLOCK, K_TABLE, K_TEXT };
@@ -780,7 +785,7 @@ MpPost *mp_post_load(const char *pst_path, char *err, size_t errn)
         }
         if (s[0] == '[') {
             if (!strncmp(s, "[CTRL_", 6)) ctrl_text = 1;
-            else if (!strncmp(s, "[POST_VERSION]", 14)) p->version_line = xstrdup(s);
+            else if (!strncmp(s, "[POST_VERSION]", 14) && !p->version_line) p->version_line = xstrdup(s);
             mode = K_NONE; continue;
         }
         if (isdigit((unsigned char)s[0])) continue;      /* numbered question (pass 2) */

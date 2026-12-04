@@ -276,7 +276,7 @@ int bnciu_apply(McamFile *f, int index, const uint8_t *newrec, uint32_t newn, do
         if (in) { fseek(in, 0, SEEK_END); long Lf = ftell(in); fseek(in, 0, SEEK_SET);
             if (Lf > 0) { len = (size_t)Lf; d = malloc(len); if (fread(d, 1, len, in) != len) { free(d); d = NULL; } } fclose(in); }
         if (!d) { snprintf(msg, msgn, "cannot read %s", f->path); return 0; }
-        off = f->nci_off;
+        off = f->nci_off; len = mcam_nci_norm(f->major, d, len, off);   /* a 2018 part: the 2017 record layout (mcam_nci_norm, formats/mx_display.md 6) */
     }
     size_t s0 = 0, s1 = 0; int in = 0, found = 0;
     while (off + 2 <= len) {

@@ -355,12 +355,20 @@ int dc_tan_regen_cursor(const uint8_t Es[0x810], const DtArc arc[2], const uint8
 }
 DcResult dc_regen_tangent(uint8_t Eo[0x810], const uint8_t Es[0x810], const double vm[9], DtEntOf ent_of, void *u,
                           const DcSettings *S, const DcFonts *F, int ctrl, int use_placement, int assoc) {
-    DcResult R; memset(&R, 0, sizeof R);
-    memcpy(Eo, Es, 0x810);
     DtArc arc[2]; memset(arc, 0, sizeof arc);
     dc_tan_get_arc(Es, 0, vm, ent_of, u, &arc[0]);
     if (Es[0x68] == 1) dc_tan_get_arc(Es, 1, vm, ent_of, u, &arc[1]);
-    uint8_t slot[3][0x98]; memcpy(slot, Es + 0x70, sizeof slot);   /* the aPoints as stored (FUN_180303a80's refresh not done) */
+    return dc_regen_tangent_aps(Eo, Es, arc, NULL, ent_of, u, S, F, ctrl, use_placement, assoc);   /* the aPoints as stored */
+}
+/* FUN_180305ca0 (decomp/dimregen/regen2.c, from l.1530 on): ARC = what DfGetTangentArc gave for the record BEFORE the refresh (local_52d8 /
+   local_29a0, l.1517-1520), APS = the aPoints FUN_180303a80 refreshed (local_5b28; NULL = as stored) - the calc_tangent_eps / cursor /
+   calc_tangent_dimension part. The "anything changed" test before it (l.1545-1574) is the caller's (core_ui cui_dim.c rg_dim) */
+DcResult dc_regen_tangent_aps(uint8_t Eo[0x810], const uint8_t Es[0x810], const DtArc arc_in[2], const uint8_t (*aps)[0x98], DtEntOf ent_of, void *u,
+                              const DcSettings *S, const DcFonts *F, int ctrl, int use_placement, int assoc) {
+    DcResult R; memset(&R, 0, sizeof R);
+    memcpy(Eo, Es, 0x810);
+    DtArc arc[2]; arc[0] = arc_in[0]; arc[1] = arc_in[1];
+    uint8_t slot[3][0x98]; if (aps) memcpy(slot, aps, sizeof slot); else memcpy(slot, Es + 0x70, sizeof slot);
     DtTanInput in; double cw[3];
     if (!regen_in(Es, arc, (const uint8_t (*)[0x98])slot, assoc, &in, cw)) return R;
     if (use_placement) { double cv[3] = { D(Es, 0x310), D(Es, 0x318), D(Es, 0x320) }; V2W(arc[0].vm, cv, cw); }   /* DAT_1813d8cd2 */
@@ -450,11 +458,17 @@ int dc_perp_regen_cursor(const uint8_t Es[0x810], const uint8_t aps[4][0x98], co
     return 1;
 }
 DcResult dc_regen_perp(uint8_t Eo[0x810], const uint8_t Es[0x810], const double vm[9], const DcSettings *S, const DcFonts *F, int ctrl, int use_placement) {
+    return dc_regen_perp_aps(Eo, Es, NULL, vm, S, F, ctrl, use_placement);
+}
+/* FUN_1803056d0 (decomp/dimregen/regen2.c 1256-1360) over APS = the aPoints FUN_180303a80 refreshed (local_2c8, l.1289-1300; NULL = as
+   stored): calc_perp_dimension's param_7 is that array, its param_2 / param_3 the entries +0x2d0 / +0x2d1 of it (l.1326-1329). The
+   "any aPoint changed" test (bVar7, l.1301) is the caller's (core_ui cui_dim.c rg_dim) */
+DcResult dc_regen_perp_aps(uint8_t Eo[0x810], const uint8_t Es[0x810], const uint8_t (*aps)[0x98], const double vm[9], const DcSettings *S, const DcFonts *F, int ctrl, int use_placement) {
     DcResult R; memset(&R, 0, sizeof R);
     memcpy(Eo, Es, 0x810);
     DtPerpInput in; memset(&in, 0, sizeof in);
     in.mode = Es[0x68]; in.view = I16(Es, 0x328); memcpy(in.vm, vm, sizeof in.vm);
-    memcpy(in.aps, Es + 0x70, 4 * 0x98);                           /* (the 4th of a mode-1 record is not read by calc_perp_dimension) */
+    if (aps) memcpy(in.aps, aps, 4 * 0x98); else memcpy(in.aps, Es + 0x70, 4 * 0x98);   /* (the 4th of a mode-1 record is not read by calc_perp_dimension) */
     in.idx[0] = Es[0x2d0]; in.idx[1] = Es[0x2d1]; in.orient = Es[0x2d2];
     if (!dc_perp_regen_cursor(Es, (const uint8_t (*)[0x98])in.aps, vm, &in.hvp, in.cursor)) return R;
     if (use_placement) { double cv[3] = { D(Es, 0x310), D(Es, 0x318), D(Es, 0x320) }; V2W(vm, cv, in.cursor); }   /* DAT_1813d8cd2 */

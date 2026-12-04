@@ -1821,8 +1821,8 @@ static void ns_details(void) {
   char rel[700], path[800];
   snprintf(rel, sizeof rel, "%sNST\\%s.rpx", cfg_rpt_dir, "default nesting report");
   if (!cfg_rpt_dir[0] || !ci_path(rel, path, sizeof path)) {
-    char up[700]; snprintf(up, sizeof up, "%s", rel); for (char *q = up; *q; q++) *q = (char)toupper((unsigned char)*q);
-    cui_message("Warning", "%s\n(file not found)", up);                   /* the viewer's FileNotFound */
+    /* the viewer's FileNotFound upper-cases its path; ours (user decision LP-PATH-4, 2026-12-02): the host path (LP-PATH-1) as is */
+    cui_message("Warning", "%s\n(file not found)", ui_path(rel));
     return;
   }
   int *done = calloc((size_t)(nR ? nR : 1), sizeof(int));

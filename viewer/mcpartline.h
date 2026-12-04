@@ -70,6 +70,20 @@ void plm_model_free(PlModel *m);
 /* check_for_ridge(ent, deg) (mccore 0x18047b940; surf_classic3.md 12.9): 1 a normal break above deg across an internal knot line of full
    multiplicity, 0 none, -1 not ported (kinds other than 0) */
 int plm_ridge(const McamFile *f, const Surf *s, double deg_angle);
+/* make_raw_flowlines (mccore 0x18058bf80; formats/surf_flowline.md 3): one parameter list of a surface (k 0 u, 1 v). p3 / p4 = the call's
+   offsets (the offset surface sits at side ? +(p3 + p4) : -(p3 + p4)), ustep / vstep / umode / vmode = its steps and modes (0 chord tolerance,
+   2 scallop; 1 distance NOT PORTED), D the tool diameter (FUN_18059c680), ball = the tool's shape class is 2 and its type not 0xe,
+   tol_total = cur_op +0x11d8. *out: *n + 1 parameters (malloc). 0 ok, -1 not ported (why) */
+typedef struct { int side; double p3, p4, ustep, vstep; int umode, vmode; double D; int ball; double tol_total;
+                 int ttype, tcls; double rc; } PlFlowIn;   /* ttype / tcls: correct_mill_type's tool type and shape class (2 ball, 1 bull, 0 flat;
+                                                             FUN_18059c680 cur_op +0x2e4 / +0x2e6), rc the corner radius (+0x2f0) */
+#define PLFLOW_MAXSPAN 256
+typedef struct { int n; double lo[PLFLOW_MAXSPAN], hi[PLFLOW_MAXSPAN]; int cnt[PLFLOW_MAXSPAN]; double blo, bhi; } PlFlowSpans;   /* knot spans + counts; the box */
+int plm_raw_flowlines(const McamFile *f, const Surf *s, const PlFlowIn *in, int k, double **out, int *n, PlFlowSpans *sp, const char **why);
+/* a kind 10 surface's trim loops in uv (FUN_180591650 at tol 0, as make_raw_flowlines reads them): *uv pairs, tb[2 l] start / tb[2 l + 1]
+   count per loop (closed back to the start). 0 ok (malloc'd; free both), -1 none */
+int plm_trim_loops(const McamFile *f, const Surf *s, double **uv, int **tb, int *nl);
+int plm_flow_grid(const McamFile *f, const Surf *s, int k, double **out, int *n);   /* FUN_180040870: the boundary-pass grid */
 int plm_unit_norm(const McamFile *f, const Surf *s, const double Su[3], const double Sv[3], double u, double v, double N[3]);
 /* calc_surf_unit_norm(h, ..) of a trimmed surface h over the base s (h's domain / size, s's derivatives) */
 int plm_unit_norm_h(const McamFile *f, const Surf *h, const Surf *s, const double Su[3], const double Sv[3], double u, double v, double N[3]);

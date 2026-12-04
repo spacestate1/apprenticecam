@@ -7,12 +7,12 @@
  * groove. Moves are written in the view frame (CLNciFmt::wr_lin_move's prev_nc_pt is a view-frame point: output_groove_peck_move turns it
  * back by -a) and turned into the NCI frame (x = lathe Z, y = lathe X) at the end by XY_to_lathe (formats/lathe_nci_records.md 1.1).
  *
- * Refused (NOT DECODED / NOT PORTED, with a message): the stock boundary (op +0xb68: GrvOuterBdryCtour / CAppBdry::OpOuterBdryCtour for the
- * groove types), a chained stock / entry / exit points, the contour extensions (op +0x888 for 0x44 from op +0x14b0 / +0x14f8 / +0x1550 /
+ * The stock boundary (op +0xb68): GrvOuterBdryCtour, lathe_appbdry.c (formats/lathe_groove_bdry.md).
+ * Refused (NOT DECODED / NOT PORTED, with a message): a chained stock / entry / exit points, the contour extensions (op +0x888 for 0x44 from op +0x14b0 / +0x14f8 / +0x1550 /
  * +0x1598: AdjustCtourRec), the multi-chain variant (op +0x11d8 = 4), undercuts (remove_ctour_undercuts with a rising element), arcs met by
  * the line / contour intersections, face grooves with several cuts (ProcessCutDepths, angle 0 / 180), stair-step cleanup (remove_step),
  * tool inspection, dwell (wr_dwell_ss), components (ToolTouchesComponent), a G0 that changes both axes (GetPlungeDirection for the groove
- * opcodes), planes other than the Top view at the origin, a nose radius below tol (ModifyLToolRecForRoughing's FUN_1801c2290 / 20e0). */
+ * opcodes), views other than Top, a tool plane origin other than 0, a nose radius below tol (ModifyLToolRecForRoughing's FUN_1801c2290 / 20e0). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +21,8 @@
 #include "lathe_nci.h"
 #include "lathe_toolcomp.h"
 #include "lathe_bdry.h"
+#include "lathe_appbdry.h"
+#include "lathe_ccomp2d.h"
 
 #define OPB 0x68
 #define DEG 0.01745329251994329
@@ -42,6 +44,7 @@ typedef struct {
     V plunge[1002]; int np;     /* this+0x240.. (1-based, by y), this+0x40c0 */
     int firstband, anycut;      /* this+0x40c2, this+0x40c3 */
     int skipA, skipB;           /* this+0x40ca, this+0x40cb */
+    int e40c8, e40c9;           /* this+0x40c8 / +0x40c9: GrvOuterBdryCtour's AngleValid(entryAngle / exitAngle) (0 without the stock contour) */
     int t228;                   /* this+0x228 = op +0x135a (the peck type) */
     LbClass *bc;                /* BOUNDARYCLASS for TestPointWRTCtour (polygon 0x18) */
     char err[400]; int bad;
@@ -189,6 +192,65 @@ static int pt_on_line(const G *g, V p, V a, V b) {
     if (dot / (lb * la) + 1.0 <= g->tol) { if (dot <= g->tol) return 1; if (dot == 0.0) return la < g->tol; }
     return 0;
 }
+/* constr_arc_new mccore 0x1804b5830 (as lathe_bdry.c / lathe_toolcomp.c): the arc about C from P1 to P2 (CCW; cw: the two points swapped), radius
+   |start - C|; ok only when the two radii agree within RTOL; a chord below tol -> a full circle. A = { cx, cy, r, sa, sw } */
+static int arc_new(const G *g, V p1, V p2, V c, int cw, double rtol, double A[5]) {
+    V s = cw ? p2 : p1, e = cw ? p1 : p2;
+    double d1 = s.x - c.x, d2 = s.y - c.y, ex = e.x - c.x, ey = e.y - c.y, ss = d1 * d1 + d2 * d2, ee = ex * ex + ey * ey, r1 = sqrt(ss), r2 = sqrt(ee);
+    if (!(fabs(r1 - r2) < rtol || fabs(r1 - r2) == rtol)) return 0;
+    double sa = 0.0, sw;
+    if (g->tol <= hypot(e.x - s.x, e.y - s.y)) {
+        if (1e-12 <= ss) { sa = atan2(d2, d1); if (sa < 0.0) sa += 6.283185307179586; }
+        double ea = 0.0; if (1e-12 <= ee) { ea = atan2(ey, ex); if (ea < 0.0) ea += 6.283185307179586; }
+        for (sw = ea - sa; sw <= 1e-08; sw += 6.283185307179586) {}
+    } else sw = 6.283185307179586;
+    A[0] = c.x; A[1] = c.y; A[2] = r1; A[3] = sa; A[4] = sw;
+    return 1;
+}
+/* la_ints mccore 0x1804b6d90 (decomp/pocket_b6/zigzag_decomp_zz_core2.c l.169): F = the foot of the centre on the line L0 L1; h^2 = r^2 - |F - c|^2;
+   none when h^2 < -2 r tol; else F +- h u (u the line's unit vector; h = 0 for h^2 < 0). 1 = the two points */
+static int la_ints_(const G *g, V l0, V l1, const double A[5], V *p1, V *p2) {
+    double dx = l1.x - l0.x, dy = l1.y - l0.y, L2 = dx * dx + dy * dy;
+    if (L2 <= 0.0) return 0;                                   /* proj_pt_ln's flag: a degenerate line */
+    double t = ((A[0] - l0.x) * dx + (A[1] - l0.y) * dy) / L2;
+    V f = { l0.x + dx * t, l0.y + dy * t };
+    double h2 = A[2] * A[2] - ((f.y - A[1]) * (f.y - A[1]) + (f.x - A[0]) * (f.x - A[0]));
+    if (!(-(A[2] * 2.0 * g->tol) <= h2)) return 0;
+    double h = 0.0 <= h2 ? sqrt(h2) : 0.0, L = sqrt(L2), ux = dx / L, uy = dy / L;
+    p1->x = ux * h + f.x; p1->y = uy * h + f.y; p2->x = ux * -h + f.x; p2->y = uy * -h + f.y;
+    return 1;
+}
+/* pt_on_arc systypes 0x1800014e0 (as lathe_bdry.c): within TL of the circle and of the sweep (TL / r in angle) */
+static int pt_on_arc_(V p, const double A[5], double tl) {
+    double r = A[2];
+    if (!(fabs(hypot(A[0] - p.x, A[1] - p.y) - r) <= tl)) return 0;
+    double x = p.x - A[0], y = p.y - A[1], ang = 0.0;
+    if (1e-12 <= y * y + x * x) { ang = atan2(y, x); if (ang < 0.0) ang += 6.283185307179586; }
+    double e = 1e-12 < r ? tl / r : 0.0, sw = A[4], lo, hi;
+    if (sw <= 0.0) { hi = A[3]; lo = hi + sw; } else { lo = A[3]; hi = lo + sw; }
+    while (hi + e < ang) ang -= 6.283185307179586;
+    while (ang < lo - e) ang += 6.283185307179586;
+    return !(ang < lo - e || hi + e < ang);
+}
+/* the arc record I of C (from record I - 1) as intersect_hline_ctour / line_ctour_intersect build it: constr_arc_new(rec i - 1, rec i, its centre,
+   its direction, nc_tol). Their flag is not tested there (la_ints overwrites it): a failed arc would use the a_2d left on the stack - refused */
+static int ctour_arc(G *g, const LtcCt *c, int i, double A[5]) {
+    if (!arc_new(g, (V){ c->r[i - 1].x, c->r[i - 1].y }, (V){ c->r[i].x, c->r[i].y }, (V){ c->r[i].cx, c->r[i].cy }, c->r[i].cw, g->nc, A))
+        FAIL("Lathe Groove: an arc record whose two radii differ by more than nc_tol (constr_arc_new fails; the a_2d then used is undefined): NOT DECODED");
+    return 1;
+}
+/* the arc branch of intersect_hline_ctour: la_ints(hline, arc) and both points, each kept when pt_on_arc(nc_tol). la_ints' flag is not tested
+   either: no intersection leaves the points of the previous record - refused. Returns the count of points on the arc in CAND (-1 = refused) */
+static int hline_arc_hits(G *g, const LtcCt *c, int i, double Y, V cand[2]) {
+    double A[5];
+    if (!ctour_arc(g, c, i, A)) return -1;
+    V p1, p2;
+    if (!la_ints_(g, (V){ -10000.0, Y }, (V){ 10000.0, Y }, A, &p1, &p2)) { g->bad = 1; snprintf(g->err, sizeof g->err, "Lathe Groove: a plunge line near an arc of the groove contour that does not meet its circle (la_ints fails; intersect_hline_ctour then tests the previous points): NOT DECODED"); return -1; }
+    int n = 0;
+    if (pt_on_arc_(p1, A, g->nc)) cand[n++] = p1;
+    if (pt_on_arc_(p2, A, g->nc)) cand[n++] = p2;
+    return n;
+}
 /* CLGrooveTp::intersect_hline_ctour 0x18007e510: the line y = Y ((-10000, Y) - (10000, Y)) against the contour: of the hits the one with the
    smallest x (a record whose element lies along the line gives both its ends); none -> Y += tol, at most 10 tries. 1 = found (*p) */
 static int intersect_hline_ctour(G *g, const LtcCt *c, double Y, V *p) {
@@ -199,9 +261,9 @@ static int intersect_hline_ctour(G *g, const LtcCt *c, double Y, V *p) {
             V pr = { c->r[i - 1].x, c->r[i - 1].y }, cu = { c->r[i].x, c->r[i].y };
             double d16 = Y - cu.y, d17 = Y - pr.y;
             if (!(d16 * d17 <= 0.0 || fabs(d17) < g->tol || fabs(d16) < g->tol)) continue;
-            if (c->r[i].t != 'L') FAIL("Lathe Groove: an arc in a groove contour met by a plunge line (intersect_hline_ctour la_ints / pt_on_arc): NOT PORTED");
             V cand[2]; int nc = 0;
-            if (g->tol <= fabs(pr.y - cu.y)) {
+            if (c->r[i].t != 'L') { nc = hline_arc_hits(g, c, i, Y, cand); if (nc < 0) return 0; }   /* the arc branch (0x18007e510: constr_arc_new, la_ints, pt_on_arc x 2) */
+            else if (g->tol <= fabs(pr.y - cu.y)) {
                 double ta, tb;   /* l_ints(hline, (rec i, rec i - 1)): the hline is horizontal -> l_hv_ints(1, ...) */
                 if (!l_hv(1, h0, h1, cu, pr, &cand[0], &ta, &tb)) continue;
                 nc = 1;
@@ -217,7 +279,18 @@ static int intersect_hline_ctour(G *g, const LtcCt *c, double Y, V *p) {
 static int line_ctour_intersect(G *g, const LtcCt *c, int ign0, int ign1, V l0, V l1) {
     for (int i = 2; i <= c->n; i++) {
         V pr = { c->r[i - 1].x, c->r[i - 1].y }, cu = { c->r[i].x, c->r[i].y }, p; int coll;
-        if (c->r[i].t != 'L') FAIL("Lathe Groove: an arc in a groove contour met by a move (line_ctour_intersect la_ints): NOT PORTED");
+        if (c->r[i].t != 'L') {
+            /* the arc branch: constr_arc_new, la_ints(line, arc); the first point on the arc (nc_tol) and on the line, else the second; only that
+               point meets the ignore tests */
+            double A[5]; V q1, q2;
+            if (!ctour_arc(g, c, i, A)) return 0;
+            if (!la_ints_(g, l0, l1, A, &q1, &q2)) continue;
+            if (pt_on_arc_(q1, A, g->nc) && pt_on_line(g, q1, l0, l1)) p = q1;
+            else if (pt_on_arc_(q2, A, g->nc) && pt_on_line(g, q2, l0, l1)) p = q2;
+            else continue;
+            if ((!ign0 || g->tol <= hypot(p.x - l0.x, p.y - l0.y)) && (!ign1 || g->tol <= hypot(p.x - l1.x, p.y - l1.y))) return 1;
+            continue;
+        }
         if (!l_ints(g, l0, l1, cu, pr, &p, &coll)) { if (coll) FAIL("Lathe Groove: a move collinear with a groove contour element (l_ints' collinear case): NOT PORTED"); continue; }
         if (!pt_on_line(g, p, cu, pr) || !pt_on_line(g, p, l0, l1)) continue;
         if ((!ign0 || g->tol <= hypot(p.x - l0.x, p.y - l0.y)) && (!ign1 || g->tol <= hypot(p.x - l1.x, p.y - l1.y))) return 1;
@@ -544,7 +617,7 @@ static int groove_nc(G *g, const LtcCt *c1, const LtcCt *c2, int dir) {
         }
     }
     if ((O[0xb68] == 0 && 0.0 < rdd(P, 0x30)) || P[0xb0]) { g->skipA = g->skipB = 0; }
-    else { g->skipA = 1; g->skipB = 1; }   /* !this+0x40c8 / !this+0x40c9: set only by GrvOuterBdryCtour (the stock: refused) */
+    else { g->skipA = !g->e40c8; g->skipB = !g->e40c9; }   /* this+0x40ca / 0x40cb (groove_nc, decomp l.88493) */
     g->firstband = 1;
     V prev = { 0, 0 }; int have = 0; double retx = BIG;
     if (nb == 1) {
@@ -629,8 +702,20 @@ static int groove_plunge_dir(G *g) {
 static int add_rapid_from_prev(G *g, V Tp) {
     if (!g->w.have_prev) FAIL("Lathe Groove: a finish pass with no previous NCI point (add_rapid_from_prev_pt's start-of-operation branch) is NOT PORTED here");
     if (g->in->touch_err) FAIL("Lathe Groove: the rapid to a finish pass (CalcRapidPts) needs the machine group's components: %s", g->in->touch_err);
-    if (g->in->touch) FAIL("Lathe Groove: the rapid to a finish pass with components defined (CalcRapidPtsOdId / RhLh for the groove) is NOT PORTED");
     V f = { g->w.prev.x, g->w.prev.y }; double t1b8 = g->in->metric ? 0.001 : 1e-4;
+    if (g->in->touch) {
+        /* components defined: add_rapid_pts -> CalcRapidPts (lathe_rapid.c CalcRapidPtsOdId; RhLh refused there); n == -1 -> FUN_1801147c0
+           (NOT DECODED); n > 0 / n > 1: gr_lin_move G0 to out1 / out2 (flag 0x200). UNVERIFIED: no stored groove with components and a
+           non-grooving tool (a grooving tool's outline, MakeGroovingToolGeo, is NOT PORTED) */
+        if (!g->in->rapid) FAIL("Lathe Groove: the rapid to a finish pass with components: CalcRapidPts not available");
+        double o[2][2]; char e3[300];
+        int n = g->in->rapid(g->in->tctx, f.x, f.y, Tp.x, Tp.y, o, e3, sizeof e3);
+        if (n == -3) FAIL("Lathe Groove: %s", e3);
+        if (n == -1) FAIL("Lathe Groove: the rapid to a finish pass found no clear corner (CalcRapidPts -1): add_rapid_pts' FUN_1801147c0 detour NOT DECODED");
+        if (n > 0) lnw_wr_lin(&g->w, 0, (P2){ o[0][0], o[0][1] }, 0, 0);
+        if (n > 1) lnw_wr_lin(&g->w, 0, (P2){ o[1][0], o[1][1] }, 0, 0);
+        return 1;
+    }
     if (fabs(f.y - Tp.y) < fabs(g->tol) || fabs(f.x - Tp.x) < fabs(g->tol) || (fabs(f.x - Tp.x) <= t1b8 && fabs(f.y - Tp.y) <= t1b8) || fabs(f.x - Tp.x) < fabs(t1b8 * 2.0)) return 1;
     int d = groove_plunge_dir(g); if (g->bad) return 0;
     int b = d == 0 ? (Tp.y < f.y || Tp.y == f.y) : d == 1 ? f.y < Tp.y : d == 2 ? (Tp.x < f.x || Tp.x == f.x) : f.x < Tp.x;
@@ -731,9 +816,9 @@ static int trunc_ctour_at_y(G *g, LtcCt *c, double Y) {
             V pr = { c->r[i - 1].x, c->r[i - 1].y }, cu = { c->r[i].x, c->r[i].y };
             double d16 = Y - cu.y, d17 = Y - pr.y;
             if (!(d16 * d17 <= 0.0 || fabs(d17) < g->tol || fabs(d16) < g->tol)) continue;
-            if (c->r[i].t != 'L') FAIL("Lathe Groove: an arc in a groove finish pass met by the split (intersect_hline_ctour la_ints): NOT PORTED");
             V cand[2]; int nc = 0; double ta, tb;
-            if (g->tol <= fabs(pr.y - cu.y)) { if (!l_hv(1, (V){ -10000.0, Y }, (V){ 10000.0, Y }, cu, pr, &cand[0], &ta, &tb)) continue; nc = 1; }
+            if (c->r[i].t != 'L') { nc = hline_arc_hits(g, c, i, Y, cand); if (nc < 0) return 0; }
+            else if (g->tol <= fabs(pr.y - cu.y)) { if (!l_hv(1, (V){ -10000.0, Y }, (V){ 10000.0, Y }, cu, pr, &cand[0], &ta, &tb)) continue; nc = 1; }
             else { cand[0] = pr; cand[1] = cu; nc = 2; }
             for (int k = 0; k < nc; k++) if (cand[k].x < best) { best = cand[k].x; p = cand[k]; idx = i; }
         }
@@ -784,12 +869,20 @@ static int split_grv_ctour(G *g, const LtcCt *c, LtcCt *h1, LtcCt *h2) {
 /* CLatheToolpath::TestPointWRTCtour 0x1801cdc50(p, c, n, 1): the contour closed by a line from its end to its start (AdjustCtour 0x18003efd0 with record
    0 at 1e30), as polygon 0x18 (CtourRecsToBdryEnts 0x180031f90), BOUNDARYCLASS::TestPoint: 2 = inside */
 static int test_point_wrt_ctour(G *g, V p, const LtcCt *c) {
-    for (int i = 2; i <= c->n; i++) if (c->r[i].t != 'L') FAIL("Lathe Groove: TestPointWRTCtour on a contour with arcs (CtourRecs2BdryEnts' PtsTo2DArc) is NOT PORTED");
+    /* the records as BOUNDARYCLASS::CtourRecsToBdryEnts 0x180031f90 takes them (lathe_bdry.c: CtourRecs2BdryEnts, an arc through PtsTo2DArc;
+       +6 = 3 for polygon 0x18; scale 0 not set): record 0 = the end (the closing line from it to record 1) unless the contour is closed */
     int n = c->n, closed = hypot(c->r[n].x - c->r[1].x, c->r[n].y - c->r[1].y) <= g->tol;
-    int ne = closed ? n - 1 : n;
-    LbEnt *e = calloc((size_t)ne + 1, sizeof *e); int k = 0;
-    if (!closed) { e[k].type = 2; e[k].f04[2] = 3; e[k].s[0] = c->r[n].x; e[k].s[1] = c->r[n].y; e[k].e[0] = c->r[1].x; e[k].e[1] = c->r[1].y; k++; }
-    for (int i = 2; i <= n; i++, k++) { e[k].type = 2; e[k].f04[2] = 3; e[k].s[0] = c->r[i - 1].x; e[k].s[1] = c->r[i - 1].y; e[k].e[0] = c->r[i].x; e[k].e[1] = c->r[i].y; }
+    Cc2CtourRec *cr = calloc((size_t)n + 2, sizeof *cr); int m = 0;
+    if (!closed) { cr[m].p[0] = c->r[n].x; cr[m].p[1] = c->r[n].y; cr[m].type = 'L'; m++; }
+    for (int i = 1; i <= n; i++, m++) {
+        cr[m].p[0] = c->r[i].x; cr[m].p[1] = c->r[i].y; cr[m].c[0] = c->r[i].cx; cr[m].c[1] = c->r[i].cy;
+        cr[m].type = (i == 1) ? 'L' : c->r[i].t; cr[m].cw = (char)(c->r[i].cw != 0);
+    }
+    if (m < 3) { free(cr); return -1; }   /* CtourRecsToBdryEnts: fewer than 3 records -> 0 -> TestPointWRTCtour -1 */
+    int32_t ne = 0;
+    LbEnt *e = lb_ctour_recs_to_bdry_ents(g->bc, cr, m, 0, 3, &ne);
+    free(cr);
+    if (!e || ne < 1) { free(e); FAIL("Lathe Groove: TestPointWRTCtour: CtourRecsToBdryEnts made no entities"); }
     lb_dealloc(g->bc, 0x18);
     g->bc->p[0x18].e = e; g->bc->p[0x18].n = ne;
     lb_set_extents(g->bc, 0x18);
@@ -821,10 +914,19 @@ static int check_groove_finish_backoff(G *g, const LtcCt *c, int k1, V P, int b1
     int i2 = test_point_wrt_ctour(g, q2, c); if (g->bad) return 0;
     int b9 = i1 == 2, b10 = i2 == 2;
     if (g->in->touch_err) FAIL("Lathe Groove: the finish backoff (check_backoff_collision) needs the machine group's components: %s", g->in->touch_err);
-    if (g->in->touch) FAIL("Lathe Groove: the finish backoff with components defined (check_backoff_collision's Stretch / B2TouchesB1, CheckGrooveBackoffMove) is NOT PORTED");
-    if (b9) { if (b10) return 0; *B = q1; return 1; }
+    /* the component test (ComponentsDefined: bVar11 = clear; 1 without components); param_9 = 0 here (b11 refused above) */
+    int clear = 1;
+    if (g->in->touch) {
+        if (!g->in->backoff || !g->in->backoff_move) FAIL("Lathe Groove: the finish backoff with components: not available");
+        clear = g->in->backoff(g->in->tctx, P.x, P.y, g->a, d);
+    }
+    if (b9) { if (b10 && clear) return 0; if (b10) { *B = q2; goto moved; } *B = q1; goto moved; }
     if (!b10) return 0;
-    *B = q2; return 1;
+    *B = q2;
+moved:
+    /* RotatePt(B, ang) -> CheckGrooveBackoffMove (components defined), else 1 */
+    if (g->in->touch) { V v = rotp(*B, g->a); return g->in->backoff_move(g->in->tctx, v.x, v.y); }
+    return 1;
 }
 /* CLGrooveTp::GrooveFinishRetract 0x180063210 (c = the whole pass, cut = this cut, ht = FindRetrHt) */
 static int groove_finish_retract(G *g, const LtcCt *c, const LtcCt *cut, double ht, int k, int b11) {
@@ -856,7 +958,8 @@ static int finish_one_cut(G *g, const LtcCt *c, const LtcCt *cut, int k, int pas
     double feed = rdd(O, 0x310);
     if (O[0x15d0]) { if (O[0x15e0] == 'M') feed = rdd(O, 0x15d8); else if (O[0x15e0] == 'R') feed = -rdd(O, 0x15d8); else { snprintf(g->err, sizeof g->err, "Lathe Groove: finish feed type %d (op +0x15e0)", O[0x15e0]); g->bad = 1; goto out; } }
     for (int i = 1; i <= cut->n; i++) {
-        if (cut->r[i].t != 'L') { snprintf(g->err, sizeof g->err, "Lathe Groove: an arc in a groove finish pass (wr_arc_move) is NOT PORTED"); g->bad = 1; goto out; }
+        /* an arc record: CLNciFmt::wr_arc_move(its point, its centre, the feed, its direction) (wr_contour_groove_finish 0x1801d0e00) */
+        if (cut->r[i].t != 'L') { lnw_wr_arc(&g->w, (P2){ cut->r[i].x, cut->r[i].y }, (P2){ cut->r[i].cx, cut->r[i].cy }, cut->r[i].cw, feed, 0); continue; }
         if (!wrv(g, 1, (V){ cut->r[i].x, cut->r[i].y }, feed)) goto out;
     }
     /* CLGrooveTp::FindRetrHt 0x180063150: max of the groove-frame x of the cut's start and of E */
@@ -939,7 +1042,6 @@ int lathe_groove_gen(const LgrIn *in, LfinMove **out, int *nout, char *err, size
 #undef REF
 #define REF(...) do { snprintf(g->err, sizeof g->err, __VA_ARGS__); free(R); goto done; } while (0)
     if (rd16(O, 0x11d8) == 4) REF("Lathe Groove: several chains (op +0x11d8 = 4: bnci_plunge_rough_multi / rough_all_grooves_multi_chain) are NOT DECODED");
-    if (O[0xb68]) REF("Lathe Groove: the stock boundary (op +0xb68: GrvOuterBdryCtour / CAppBdry::OpOuterBdryCtour for the groove types) is NOT PORTED");
     if (O[0x14b0] || O[0x14f8] || O[0x1550] || O[0x1598]) REF("Lathe Groove: extending / shortening the groove chain (op +0x14b0 / +0x14f8 / +0x1550 / +0x1598: AdjustCtourRec) is NOT PORTED");
     if (O[0x1610]) REF("Lathe Groove: tool inspection (op +0x1610) is NOT DECODED");
     if (O[0x1310] && g->P[0xb0]) REF("Lathe Groove: stair-step cleanup (prm +0xb0: remove_step) is NOT DECODED");
@@ -951,24 +1053,39 @@ int lathe_groove_gen(const LgrIn *in, LfinMove **out, int *nout, char *err, size
     static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     double B[9];
     for (int k = 0; k < 9; k++) { if (rdd(R, 0x738 + 8 + 8 * k) != ID[k]) REF("Lathe Groove: the op's view is not Top (world_to_view / XY_to_lathe for other views NOT DECODED)"); B[k] = rdd(R, 0x5d8 + 8 + 8 * k); }
-    for (int k = 0; k < 3; k++) if (rdd(R, 0x738 + 0x50 + 8 * k) != 0 || rdd(R, 0x5d8 + 0x50 + 8 * k) != 0)
-        REF("Lathe Groove: a view / tool plane origin other than 0 (RemoveWCSOriginFromPt / XY_to_lathe with an origin): NOT PORTED");
+    /* the view origin (op +0x720) is read only by RemoveWCSOriginFromPt / AddWCSOriginToPt in CAppBdry (lathe_appbdry.c) and in
+       ToolTouchesComponent (lathe_rapid.c rem_org) on this path (formats/lathe_groove_bdry.md 5); the tool plane's origin enters XY_to_lathe */
+    for (int k = 0; k < 3; k++) if (rdd(R, 0x5d8 + 0x50 + 8 * k) != 0)
+        REF("Lathe Groove: a tool plane origin other than 0 (XY_to_lathe with an origin): NOT PORTED");
     if (B[3] != 0 || B[4] != 0 || fabs(B[5]) != 1) REF("Lathe Groove: a tool plane whose Y axis is not the view's normal (XY_to_lathe would give a lathe Y): NOT PORTED");
     if (!in->e || in->ne < 1) REF("Lathe Groove: the operation has no groove chain");
     g->tol = in->tol; g->t228 = rd16(O, 0x135a);
     g->w.tol = in->tol; g->w.rec = R; g->w.dir = 0; g->w.ttype = rd16(O, 0x4b8);
     double r = rdd(O, 0x4c0), a = g->a;
     char e1[300];
-    /* build_lctour 0x180016980 -> lchain_to_ctour_array: the chain's records (the view frame); no stock chain, no entry / exit points (cam2d) */
-    ltc_from_ents(&c1, in->e, in->ne);
-    /* no stock ctour: two records in the groove frame at x = xmax + prm +0x30 from y(rec 1) to y(rec n), turned back by +a */
-    ct_rotd(&c1, -a);
-    double xmax = ct_maxmin_x(g, &c1, 1);
-    c2.cap = 8; c2.r = calloc((size_t)c2.cap + 2, sizeof(LtcRec)); c2.n = 2;
-    c2.r[1].t = 'L'; c2.r[1].x = rdd(g->P, 0x30) + xmax; c2.r[1].y = c1.r[1].y;
-    c2.r[2].t = 'L'; c2.r[2].x = rdd(g->P, 0x30) + xmax; c2.r[2].y = c1.r[c1.n].y;
-    ct_rotd(&c2, a);
-    ct_rotd(&c1, a);
+    /* bnci_plunge_rough_single 0x180079df0: op +0xb68 -> GrvOuterBdryCtour(op id, op, op +0x1468, op +0x11e0, NULL, 0, &n, this+0x40c8,
+       this+0x40c9) (lathe_appbdry.c) before build_lctour; NULL -> op +0xb68 := 0 in the bnci's copy (bVar7 false, l.86283) */
+    LabLines ll = { -1.0, 0.0, -1.0, 0.0 };
+    ltc_from_ents(&c1, in->e, in->ne);   /* build_lctour 0x180016980 -> lchain_to_ctour_array: the chain's records (the view frame); no stock chain,
+                                            no entry / exit points (cam2d); its AdjustCtourRec under ResetEELinePrm's -1 adds nothing (four flags 0) */
+    if (O[0xb68]) {
+        if (!in->bdry) REF("Groove stock (op +0xb68 = %d) not loaded: %s", O[0xb68], in->bdry_err ? in->bdry_err : "?");
+        LabIn bi = { in->bdry, O, in->spindle, in->top, in->orient, in->od_tool, { rdd(O, 0x720), rdd(O, 0x728) }, in->tol };
+        int rb = lab_grv_outer_bdry(&bi, &c1, &c2, &g->e40c8, &g->e40c9, &ll, e1, sizeof e1);
+        if (rb < 0) REF("Lathe Groove: %s", e1);
+        if (rb == 0) O[0xb68] = 0;
+    }
+    lab_adjust_ctour_rec(&c1, &ll, g->tol);   /* build_lctour's AdjustCtourRec 0x180010bd0 with the bdry* lead lines, then ResetEELinePrm */
+    if (!c2.r) {
+        /* no stock ctour: two records in the groove frame at x = xmax + prm +0x30 from y(rec 1) to y(rec n), turned back by +a */
+        ct_rotd(&c1, -a);
+        double xmax = ct_maxmin_x(g, &c1, 1);
+        c2.cap = 8; c2.r = calloc((size_t)c2.cap + 2, sizeof(LtcRec)); c2.n = 2;
+        c2.r[1].t = 'L'; c2.r[1].x = rdd(g->P, 0x30) + xmax; c2.r[1].y = c1.r[1].y;
+        c2.r[2].t = 'L'; c2.r[2].x = rdd(g->P, 0x30) + xmax; c2.r[2].y = c1.r[c1.n].y;
+        ct_rotd(&c2, a);
+        ct_rotd(&c1, a);
+    }
     int rev = 0;
     set_groove_ctour_dir(&c2, a, &rev);
     set_groove_ctour_dir(&c1, a, &rev);

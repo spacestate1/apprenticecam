@@ -143,6 +143,149 @@ static const double STDV2[10][9] = {
     { 0, -0.70710678118655, 0.70710678118655, 0.70710678118655, -0.5, -0.5, 0.70710678118655, 0.5, 0.5 },
     { 1, 0, 0, 0, -1, 0, 0, 0, -1 }, { -1, 0, 0, 0, -1, 0, 0, 0, 1 } };
 int mcam_std_view(int n, double m[9]) { if (n >= 9 && n <= 18) { memcpy(m, STDV2[n - 9], sizeof STDV2[0]); return 1; } if (n < 1 || n > 8) return 0; memcpy(m, STDV[n], sizeof STDV[n]); return 1; }
+/* the stored NCI's tool plane (mcam_load.h McamNciView; formats/mx_display.md 2 / 7): mccore plot_bnci @1805c8fb0 case 1013
+   (~/mastercam-re/work/mxd/core_draw.c l.3224-3268): bp_lathe_op = +0x50 in 100..199 (l.3225-3226). Mill (l.3238-3266):
+   bp_nci_view = +0x32 when < 9, else bp_scratch_view, and bp_t_origin = +0x38 / +0x40 / +0x48 (bp_origin_on when a component's
+   |value| > tol - ours: always added, a smaller origin moves a point by less than tol); case 1014 (l.3269-3301) copies +0x18 ..
+   +0x5f (the 3 x 3 rows) into bp_scratch_view's matrix when bp_nci_view > 8 (LeftHandView only records the handedness, see
+   AddMCView below). Lathe (l.3227-3237): bp_nci_view = +0x32 as it is, the origin always on; a view above 18 is the part's own
+   view by its in-memory number (the stored numbers are not positions, mcam_add_view): NOT DECODED (bad; the corpus' lathe ops use
+   views 5 and 13). view_to_world (mastercam.dll @180341520, ~/mastercam-re/work/ncifix/mc_wcs.c): views < 2 identity, else world
+   = M^T p (mcam_new_arc_view). Measured: the first record's world point = the tool change's +0x50 in SWARF OUTPUT FORMAT 4 AXIS
+   HORIZONTAL (view 2) and LIMITS (views 5 / 19). */
+void mcam_nci_view_reset(McamNciView *v) {
+    memset(v, 0, sizeof *v); v->view = 1; v->m[0] = v->m[4] = v->m[8] = 1;
+}
+void mcam_nci_view_rec(McamNciView *v, int g, const uint8_t *rec) {
+    if (g == 1013) {
+        v->view = (int16_t)rd16(rec + 0x32); v->org = rdv(rec + 0x38);
+        v->lathe = (uint16_t)(rd16(rec + 0x50) - 100) < 100; v->bad = 0;
+        if (v->view < 9 || v->lathe) {
+            if (v->view < 2 || !mcam_std_view(v->view, v->m)) { memset(v->m, 0, sizeof v->m); v->m[0] = v->m[4] = v->m[8] = 1; }
+            if (v->lathe && v->view > 18) v->bad = 1;
+        }
+    } else if (g == 1014 && v->view > 8 && !v->lathe) {
+        for (int k = 0; k < 9; k++) v->m[k] = rdd(rec + 0x18 + 8 * k);
+    }
+}
+static V3 nv_v2w(const McamNciView *v, V3 p) {             /* view_to_world (the matrix only) */
+    const double *M = v->m;
+    return (V3){ p.x * M[0] + p.y * M[3] + p.z * M[6], p.x * M[1] + p.y * M[4] + p.z * M[7], p.x * M[2] + p.y * M[5] + p.z * M[8] };
+}
+static V3 nv_w2v(const McamNciView *v, V3 p) {             /* world_to_view: rows . p */
+    const double *M = v->m;
+    return (V3){ p.x * M[0] + p.y * M[1] + p.z * M[2], p.x * M[3] + p.y * M[4] + p.z * M[5], p.x * M[6] + p.y * M[7] + p.z * M[8] };
+}
+V3 mcam_nci_view_to_world(const McamNciView *v, V3 p) {
+    p.x += v->org.x; p.y += v->org.y; p.z += v->org.z;
+    return nv_v2w(v, p);
+}
+int mcam_nci_view_ident(const McamNciView *v) {
+    return v->view < 2 && v->org.x == 0 && v->org.y == 0 && v->org.z == 0;
+}
+/* the record layout by file version (mcam_load.h; formats/mx_display.md 6). Measured 2026-12-02 on the 75 parts of the corpus
+   saved by both Mastercam 2017 and 2018 (emastercam-training 2017 / 2018 folders): every 2018 record is 8 bytes longer (g 11: 0x20),
+   its u64 +0x10 = the 2017 u32 +0x10 (file position) and u64 +0x18 = size + 2 (2017 u32 +0x14, bnci_bytes); with those two
+   narrowed, 1,388,060 of 1,389,744 records of the 111 op sections (of 140 matched by op id) that hold the same record sequence are byte for byte the 2017
+   records from +0x18 on (the rest: regenerated ops). */
+size_t mcam_nci_rec(int major, const uint8_t *src, size_t sz, uint8_t *buf, size_t bufn) {
+    memset(buf, 0, bufn);
+    if (major != 0x14 || sz < 0x20) { memcpy(buf, src, sz < bufn ? sz : bufn); return sz; }
+    memcpy(buf, src, 0x14 < bufn ? 0x14 : bufn);
+    if (bufn >= 0x18) memcpy(buf + 0x14, src + 0x18, 4);
+    if (bufn > 0x18) memcpy(buf + 0x18, src + 0x20, sz - 0x20 < bufn - 0x18 ? sz - 0x20 : bufn - 0x18);
+    return sz - 8;
+}
+/* an OP_ID record (ASSOC sub 1) in the 2017 layout (mcam_load.h; formats/mx_display.md 11): a Mastercam 2018 record (file major 0x14)
+   holds op +0x80 / +0x84 (record +0xe8 / +0xec, the -2 / -3 NCI positions, u32 in 2017) as u64 +0xe8 / +0xf0, so every field from
+   2017 +0xf0 on lies 8 bytes later; +0x00 .. +0xe7 (comment +0x6e, Operations Manager order +0xe6) are where they are in 2017.
+   Measured 2026-12-02 on the 112 op pairs (matched by op id) of the 262 parts saved by both 2017 and 2018 (emastercam-training 2017 /
+   2018 folders, same file name) whose records differ by 8 bytes: +0x40 .. +0xe7 equal but the version stamp +0x48 / +0x49 (18,535 /
+   18,816 bytes), 2017 +0xf0.. = 2018 +0xf8.. in 1,093,695 / 1,155,024 bytes (the rest: parameters of regenerated ops), the u64 high
+   halves 0 in all 112; every 2018 op's slot +0x5ac (2017 layout) gives the tool its NCI names (118 / 118 twins, all 2018 parts:
+   nci_display_test). The 7 others differ by 7 bytes: opcode 0x84 (+0x6c) records with a variable tail (formats/mcam_write.md 3: the
+   pointer +0x1570), whose tail - a path string - is NUL-terminated in 2017 and stored without the NUL in 2018 (measured: the 7 twin ops
+   hold the same string, 7 / 7 2017 tails end with NUL, 8 / 8 0x84 tails of all 2018 parts have none; formats/mcam_2018.md 3): the NUL
+   is put back. The other tails (opcode 10, +0x12f8: 4 twin ops) are the same bytes in both. DST holds N bytes; returns the 2017 size. */
+#define OP_FIXED_2017 0x2938
+static int op_tail_nul(const uint8_t *r, uint32_t n, uint32_t fixed) { return n > fixed && n >= 0x6e && rd16(r + 0x6c) == 0x84; }
+uint32_t mcam_op_rec(int major, const uint8_t *src, uint32_t n, uint8_t *dst) {
+    if (major != 0x14 || n < 0xf8) { memcpy(dst, src, n); return n; }
+    memcpy(dst, src, 0xe8);
+    memcpy(dst + 0xe8, src + 0xe8, 4); memcpy(dst + 0xec, src + 0xf0, 4);   /* the u64s' low halves */
+    memcpy(dst + 0xf0, src + 0xf8, n - 0xf8);
+    if (op_tail_nul(src, n, OP_FIXED_2017 + 8) && src[n - 1]) { dst[n - 8] = 0; return n - 7; }   /* the 0x84 tail's NUL (DST holds N >= n - 7) */
+    return n - 8;
+}
+/* the inverse (formats/mcam_2018.md 3): the -2 / -3 positions zero-extended (the high halves are 0 in all 252 position fields of the
+   126 OP_ID records of the 2018 twins, low halves 0 in 50) */
+uint32_t mcam_op_rec_2018(const uint8_t *src, uint32_t n, uint8_t *dst) {
+    if (n < 0xf0) { memcpy(dst, src, n); return n; }
+    memcpy(dst, src, 0xe8);
+    memcpy(dst + 0xe8, src + 0xe8, 4); memset(dst + 0xec, 0, 4);
+    memcpy(dst + 0xf0, src + 0xec, 4); memset(dst + 0xf4, 0, 4);
+    memcpy(dst + 0xf8, src + 0xf0, n - 0xf0);
+    if (op_tail_nul(src, n, OP_FIXED_2017) && !src[n - 1]) return n + 7;   /* opcode 0x84: the tail string without its NUL (mcam_op_rec) */
+    return n + 8;
+}
+/* TP_ID records (formats/mcam_2018.md 4; formats/surface_selection.md 2.1): measured on the 2,701 TP records of the 2018 twins matched
+   to their 2017 records (idn + op id + kind: kinds 1 / 4 / 6 / 7 / 8): 2018 = 2017 +0x00..+0x97, 16 bytes, 2017 +0x98..+0x387. The 16
+   bytes: +0x98..+0xa4 are 0 in all 2,701; +0xa5..+0xa7 are the 2017 record's own bytes +0xa5..+0xa7 in all 2,701 (left over from the
+   2017 record Mastercam 2018 converted on load: zero in the 1,478 kind 7 records, the point's y high bytes in kind 1): a record made by
+   Mastercam 2018 itself is not at hand - NOT DECODED, written 0 here. */
+uint32_t mcam_tp_rec(const uint8_t *src, uint32_t n, uint8_t *dst) {
+    if (n != 0x398) { memcpy(dst, src, n); return n; }
+    memcpy(dst, src, 0x98); memcpy(dst + 0x98, src + 0xa8, 0x398 - 0xa8);
+    return 0x388;
+}
+uint32_t mcam_tp_rec_2018(const uint8_t *src, uint32_t n, uint8_t *dst) {
+    if (n != 0x388) { memcpy(dst, src, n); return n; }
+    memcpy(dst, src, 0x98); memset(dst + 0x98, 0, 0x10); memcpy(dst + 0xa8, src + 0x98, 0x388 - 0x98);
+    return 0x398;
+}
+size_t mcam_nci_norm(int major, uint8_t *d, size_t len, size_t off) {
+    if (major != 0x14) return len;
+    size_t w = off;
+    static uint8_t rec[0x6e0];
+    while (off + 2 <= len) {
+        uint16_t sz = rd16(d + off);
+        if (sz == 0 || sz > 0x6e0 || off + 2 + sz > len) break;
+        size_t n = mcam_nci_rec(major, d + off + 2, sz, rec, sz);
+        off += 2u + sz;
+        d[w] = (uint8_t)n; d[w + 1] = (uint8_t)(n >> 8); memcpy(d + w + 2, rec, n); w += 2 + n;
+    }
+    if (off < len) { memmove(d + w, d + off, len - off); w += len - off; }   /* whatever follows the records, as it is */
+    return w;
+}
+/* the inverse for a writer (formats/mx_display.md 6 / 11): the [u16 size][record] run SEC (2017 layout) as a Mastercam 2018 part stores
+   it - u32 +0x10 -> u64 +0x10, u64 +0x18 = the 2018 size + 2, every field from 2017 +0x18 on 8 bytes later (the measured rule of
+   mcam_nci_rec). A g 11 record read from a 2018 part (0x88 bytes: its 2018 tail kept at 2017 +0x70 by mcam_nci_rec) gets its tail
+   back at 2018 +0x78; a g 11 record without it (0x70 bytes): NULL (*WHY set). Returns a malloc'd run, *OUTN bytes. */
+uint8_t *mcam_nci_widen(const uint8_t *sec, size_t n, size_t *outn, const char **why) {
+    size_t cap = n + n / 2 + 64, w = 0, off = 0; uint8_t *o = malloc(cap);
+    *why = NULL;
+    while (off + 2 <= n) {
+        uint16_t sz = rd16(sec + off);
+        if (sz == 0 || off + 2 + sz > n) break;
+        const uint8_t *r = sec + off + 2; off += 2u + sz;
+        /* g 11: 0x70 bytes in 2017, 0x90 in 2018 - the 2017 fields (+8) and three doubles at 2018 +0x78 (formats/mcam_2018.md 5). A 2018
+           record read through mcam_nci_rec keeps them at 2017 +0x70 (0x88 bytes): written back in place. A 0x70-byte g 11 (no tail:
+           made in the 2017 layout) - what Mastercam 2018 would put in the three doubles is NOT DECODED: refused */
+        if (sz >= 2 && (int16_t)rd16(r) == 11 && sz != 0x88) { free(o); *why = "a 5-axis (g 11) record without its Mastercam 2018 tail (+0x78, three doubles: NOT DECODED for a record made here)"; return NULL; }
+        size_t nz = sz < 0x18 ? sz : (size_t)sz + 8;
+        if (nz > 0xffff) { free(o); *why = "a record too long"; return NULL; }
+        if (w + 2 + nz > cap) { cap = 2 * (w + 2 + nz); o = realloc(o, cap); }
+        o[w] = (uint8_t)nz; o[w + 1] = (uint8_t)(nz >> 8);
+        uint8_t *q = o + w + 2; w += 2 + nz;
+        if (sz < 0x18) { memcpy(q, r, sz); continue; }
+        memcpy(q, r, 0x14); memset(q + 0x14, 0, 0xc);
+        uint32_t b2 = (uint32_t)nz + 2; memcpy(q + 0x18, &b2, 4);
+        memcpy(q + 0x20, r + 0x18, sz - 0x18);
+    }
+    if (off < n) { if (w + n - off > cap) { cap = w + n - off; o = realloc(o, cap); } memcpy(o + w, sec + off, n - off); w += n - off; }
+    *outn = w;
+    return o;
+}
 V3 mcam_arc_pt(const Ent *e, double a) {
     if (!e->vw) return (V3){ e->c.x + e->r * cos(a), e->c.y + e->r * sin(a), e->c.z };
     double ca = e->r * cos(a), sa = e->r * sin(a); const double *m = e->vm;
@@ -282,7 +425,11 @@ static int planes_archive_x(McamFile *f, const uint8_t *b, size_t n, McamPlaneIn
     PAr *a = calloc(1, sizeof *a); if (!a) return 0;
     a->b = b; a->n = n;
     int v = par_level(a, "MastercamPlanes"), sv = par_level(a, "SystemPlanes"), maxcls = 0, hi2 = 0, np = 0;
-    if (v != 4 || sv < 1 || sv > 4) a->bad = 1;
+    /* schema 5 (Mastercam 2018 parts, file major 0x14): the schema-4 grammar - measured, no 2018 DLL at hand: all 397 0x14 parts of
+       <cad-files> (262 2017 / 2018 twins among them) parse with it exactly to the record end, every other class at the
+       2017 schemas (SystemPlanes 4, Plane 4, PlaneBase 4, PlaneID 1, PlanePoint / Matrix33 / P3D 2); formats/mcam_2018.md 8.
+       2019+ parts (SystemPlanes 6) are not read. */
+    if ((v != 4 && v != 5) || sv < 1 || sv > 4) a->bad = 1;
     if (!a->bad) {
         if (sv < 4) par_skip(a, 6);
         double um[9] = { 0 }, uo[3] = { 0 };
@@ -325,6 +472,34 @@ static int planes_archive_x(McamFile *f, const uint8_t *b, size_t n, McamPlaneIn
 /* a spline curve (E_SPLINE) lies in a plane parallel to XY when every control point (NURBS: z / w of the homogeneous points) or
    the z polynomial of every segment (parametric: constant term at z, no higher terms) stays at the start's z - ours, the
    counterpart of the lines' test (ends within 1e-6 in z); dimension 2: z = 0 */
+static int spline_planar(const CurveRec *c, double z);
+int mcam_spline_planar(const CurveRec *c, double z) { return spline_planar(c, z); }
+/* the record with its points in the frame v = M (w - org) (M rows = the frame's axes in world coordinates): parametric (class 8, 3D):
+   each segment's constant term as a point, its higher terms as vectors; NURBS (class 0x80, 3D): the control points (rational:
+   homogeneous w, wx, wy, wz - the point x / w moved, times w again). A new record (malloc) or NULL (2D record / out of memory) */
+uint8_t *mcam_spline_rec_xf(const CurveRec *c, const double M[9], const double org[3]) {
+    uint8_t *r = malloc(c->n ? c->n : 1); if (!r) return NULL; memcpy(r, c->rec, c->n);
+    if (c->cls == 0x8) {
+        int ns = (int32_t)rd32(r + 0xb0), ord = r[0xb4], dim = r[0xb5];
+        if (dim != 3 || 0xc0 + 8 * (size_t)ns * ord * dim > c->n) { free(r); return NULL; }
+        for (int i = 0; i < ns; i++) for (int k = 0; k < ord; k++) {
+            uint8_t *q = r + 0xc0 + 8 * ((size_t)ord * dim * i + (size_t)k * dim); double v[3], o[3];
+            for (int d = 0; d < 3; d++) v[d] = rdd(q + 8 * d) - (k ? 0 : org[d]);
+            for (int d = 0; d < 3; d++) { o[d] = M[3 * d] * v[0] + M[3 * d + 1] * v[1] + M[3 * d + 2] * v[2]; memcpy(q + 8 * d, &o[d], 8); }
+        }
+        return r;
+    }
+    int nk = (int32_t)rd32(r + 0xc8), nc = (int32_t)rd32(r + 0xcc), vpp = r[0xd1], rat = !((r[0xd2] >> 2) & 1), dim = vpp - rat;
+    if (dim != 3 || 0xd8 + 8 * (size_t)nk + 8 * (size_t)vpp * nc > c->n) { free(r); return NULL; }
+    uint8_t *C = r + 0xd8 + 8 * (size_t)nk;
+    for (int i = 0; i < nc; i++) {
+        uint8_t *q = C + 8 * (size_t)vpp * i; double w = rat ? rdd(q) : 1.0, v[3], o[3];
+        if (!(fabs(w) > 1e-300)) { free(r); return NULL; }
+        for (int d = 0; d < 3; d++) v[d] = rdd(q + 8 * (rat + d)) / w - org[d];
+        for (int d = 0; d < 3; d++) { o[d] = (M[3 * d] * v[0] + M[3 * d + 1] * v[1] + M[3 * d + 2] * v[2]) * w; memcpy(q + 8 * (rat + d), &o[d], 8); }
+    }
+    return r;
+}
 static int spline_planar(const CurveRec *c, double z) {
     const uint8_t *r = c->rec;
     if (c->cls == 0x8) {
@@ -478,6 +653,10 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
             struct McMdRec *d = &f->mdrec[f->nmdrec++];
             d->sub = sub; d->idn = (int32_t)rd32(rec + 0x34); d->n = n - 0x68; d->body = xmalloc(d->n); memcpy(d->body, rec + 0x68, d->n);
         }
+        if (sub == 34 && n > 0x68 && !f->probe_body) {                       /* PROBE_DATA_ID (mcam_load.h probe_body) */
+            f->probe_n = n - 0x68; f->probe_body = xmalloc(f->probe_n); memcpy(f->probe_body, rec + 0x68, f->probe_n);
+            f->probe_idn = (int32_t)rd32(rec + 0x34);
+        }
         if (sub == 10 && n >= 0x68 + 0x90) {                                  /* LBDRY_ID (lathe boundary; mcam_load.h) */
             f->lbdry = xrealloc(f->lbdry, sizeof *f->lbdry * (size_t)(f->nlbdry + 1));
             struct McLbdry *b = &f->lbdry[f->nlbdry++];
@@ -535,77 +714,214 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
             t->rev = (int32_t)rd32(q + 0xa8); t->role = q[0xe0];
             t->xyz[0] = rdd(q + 0x98); t->xyz[1] = rdd(q + 0xa0); t->xyz[2] = rdd(q + 0xa8); t->t = rdd(q + 0xc8);
             t->pmode = q[0xb0];
+            if (t->kind == 1 && n >= 0xe0 + tp_sh) t->pt_code = rdd(q + 0xd8);   /* Lathe Point: the motion code (CLPointTp::bnci_lpoint 0x180108290) */
             if (t->kind == 30 && n > 0x110 + tp_sh) { t->tab_w = rdd(q + 0xd0); t->tab_h = rdd(q + 0xd8); t->tab_full = q[0xe0];
                 t->tab_ramp = (int16_t)rd16(q + 0xe4); t->tab_ang = rdd(q + 0xf8); t->tab_ed = q[0x110]; }
         } else if (sub == 1 && n >= 0xe8) {                                    /* OP_ID */
             Op *o = find_op(f, (int32_t)rd32(rec + 0x68), 1);
-            free(o->raw); o->raw = xmalloc(n); memcpy(o->raw, rec, n); o->raw_n = n;
+            free(o->raw); o->raw = xmalloc(n); o->raw_n = mcam_op_rec(f->major, rec, n, o->raw);   /* Op.raw: the 2017 layout */
             o->opcode = rd16(rec + 0x6c);
             o->seq = rd16(rec + 0xe6);
+            rec = o->raw; n = o->raw_n;
             o->slot = n >= 0x5ac + 4 ? (int32_t)rd32(rec + 0x5ac) : -1;                 /* part_tools.md 1.1 */
             o->regen = n > 0xfc && rec[0xfc] != 0;   /* op +0x94 dirty as saved (record +0xfc; InitTvItem's X image, DirtyOperationWarning) */
             { size_t k = 0; for (; k + 1 < sizeof o->comment && k < 0x78 && rec[0x6e + k]; k++) o->comment[k] = rec[0x6e + k] >= 32 ? (char)rec[0x6e + k] : '?';
               o->comment[k] = 0; }   /* op +6, 0x78 bytes of ANSI (Windows-1252) text as stored: bytes >= 0x80 kept (the front end shows them, cp1252.h) */
             snprintf(o->type, sizeof o->type, "%s", mcam_opcode_name(o->opcode));
+            if (n >= 0x5c0) {                                               /* mcam_load.h opgrp */
+                f->opgrp = xrealloc(f->opgrp, sizeof *f->opgrp * (size_t)(f->nopgrp + 1));
+                f->opgrp[f->nopgrp++] = (struct McOpGrp){ o->id, (int32_t)rd32(rec + 0x2f4), (int32_t)rd32(rec + 0x5bc) };
+            }
         }
     }
 }
 
-static void nci(McamFile *f, const uint8_t *d, size_t len, size_t off) {
+/* the toolpath display's plot state (formats/mx_display.md 7 / 10): mastercam.dll plot_prev_3d_pt / plot_prev_pt_valid (init_plot_vars
+   @18044ab50 clears both), the current polyline, and bp_rot_axis (mccore rotary_axis_bnci_to_params @1805fee00, core_draw.c l.5269-5383,
+   from the tool change's +0x80 / +0x88; lathe: 0, plot_bnci l.3219-3221). rtype = rot_axis_rec +0 (1: +0x80 = 1 / 2 / -1 / -2,
+   2: 0x15 / 0x16 / 0x17, 3: 0xb / 0xc / 0xd, else 0); rdiam = rot_axis_rec +0x10 = +0x88. */
+typedef struct { V3 cur; int prev_ok, line, linekind, rtype; double rdiam; int op, tool; } NciPlot;
+static void nci_init_plot(NciPlot *s) { s->cur = (V3){ 0, 0, 0 }; s->prev_ok = 0; s->line = -1; }
+static int nci_rot_type(int code) {
+    switch (code) { case 1: case 2: case -1: case -2: return 1; case 0x15: case 0x16: case 0x17: return 2; case 0xb: case 0xc: case 0xd: return 3; }
+    return 0;
+}
+/* plot_to_3d_pt_wcs @18044cd20 (~/mastercam-re/work/mxd/mc_plotwcs.c): a line from plot_prev_3d_pt to the world point P when
+   plot_prev_pt_valid, then prev = P, valid = 1. GK = its NCI_GCODE argument (0 rapid, 1 feed), RT = bp_rot_axis' type. The line is
+   draw_rotary_line_wcs when RT == 3 and GK == 0, draw_wrapped_line_wcs when RT == 1 with the diameter > tol on a mill op, else
+   drw_3d_line. Those two (mccore @1805fb0d0 / @1805fc9e0, ~/mastercam-re/work/ncifix2/core_rot.c) are NOT PORTED: the rotary rapid's
+   frame comes from plot_bnci's DAT_18142cf68 / DAT_18142cf50 (writers not read), Plane / find_view_k / GetShortViewNo, and its
+   segment count from the screen scale (get_x_scr_scl); the move is left out (F.nci_left), prev still moves to P. Returns 0 then. */
+static int nci_plot(McamFile *f, NciPlot *s, int lathe, int gk, int rt, int kind, V3 p) {
+    if (!lathe && s->prev_ok && ((rt == 3 && gk == 0) || (rt == 1 && s->rdiam > mc_systol.tol))) {
+        f->nci_left++; s->cur = p; s->line = -1; return 0;
+    }
+    if (s->line < 0 || s->linekind != kind) { s->line = newpoly(f, kind, s->op, s->tool, 0, 0); s->linekind = kind; if (s->prev_ok) polypt(f, s->line, s->cur); }
+    polypt(f, s->line, p);
+    s->cur = p; s->prev_ok = 1;
+    return 1;
+}
+/* set_bp_pos @18044d460 (mc_plot.c l.66-93): plot_prev_3d_pt = P, nothing drawn (plot_prev_pt_valid unchanged) */
+static void nci_set_pos(NciPlot *s, V3 p) { s->cur = p; s->line = -1; }
+
+/* a G2 / G3 record (formats/mx_display.md 7.2): mccore plot_bnci case 2 / 3 (~/mastercam-re/work/mxd/core_draw.c l.2934-2968) adds
+   the origin by the arc plane +0x18 (0: x, y / z; 1: y, z / x; 2: x, z / minus y) and calls mastercam.dll plot_to_3d_arc_wcs
+   @18044c0a0 (~/mastercam-re/work/ncifix/mc_wcs.c): the start = world_to_view(plot_prev_3d_pt, bp_nci_view); plane 0 (u, v, n) =
+   (x, y, z) of the view, the cw flag = G2; plane 1 = (y, z, x), cw = G2; plane 2 = (x, z, -y), cw = G3 (its matrix rows +0x50 /
+   +0x60 / -(+0x58), local_2b17 = param_9 == 0); the arc (centre +0x38 / +0x40, end +0x20 / +0x28) from the start's depth along n
+   to +0x30; afterwards plot_prev_3d_pt = view_to_world of (end u, end v, depth: +0x30 in plane 0, the start's in planes 1 / 2). No
+   arc when |end - centre| < nc_tol (l.386: constr_arc_new not called; prev still moves, l.630-650), nor on a mill op with
+   bp_rot_axis type 1 and a diameter > tol (draw_wrapped_arc_wcs, l.581-609: NOT PORTED, left out). The polyline: add_arc's chord
+   rule. CUR = world (in / out). Every tool plane, Top included (decision ND-1: Mastercam's rule). */
+static void nci_arc_tp(McamFile *f, const McamNciView *nv, int g, const uint8_t *buf, NciPlot *s) {
+    static const int UVD[3][3] = { { 0, 1, 2 }, { 1, 2, 0 }, { 0, 2, 1 } };
+    int pl = (int16_t)rd16(buf + 0x18);
+    if (pl < 0 || pl > 2) return;                            /* plot_to_3d_arc_wcs: a message (0xc57), nothing drawn, prev kept */
+    int u = UVD[pl][0], v = UVD[pl][1], dd = UVD[pl][2];
+    double ds = pl == 2 ? -1 : 1, o[3] = { nv->org.x, nv->org.y, nv->org.z };
+    double eu = rdd(buf + 0x20) + o[u], ev = rdd(buf + 0x28) + o[v], cu = rdd(buf + 0x38) + o[u], cvv = rdd(buf + 0x40) + o[v];
+    double zp = rdd(buf + 0x30) + ds * o[dd];
+    V3 s3 = nv_w2v(nv, s->cur); double st[3] = { s3.x, s3.y, s3.z };
+    int draw = hypot(eu - cu, ev - cvv) >= mc_systol.nc_tol;
+    if (draw && !nv->lathe && s->rtype == 1 && s->rdiam > mc_systol.tol) { f->nci_left++; draw = 0; }
+    if (draw) {
+        int cw = pl == 2 ? g == 3 : g == 2;
+        double r = hypot(st[u] - cu, st[v] - cvv);
+        double a0 = atan2(st[v] - cvv, st[u] - cu), a1 = atan2(ev - cvv, eu - cu);
+        double sw = !cw ? fmod(a1 - a0 + 4 * M_PI, 2 * M_PI) : -fmod(a0 - a1 + 4 * M_PI, 2 * M_PI);
+        if (fabs(sw) < 1e-9) sw = !cw ? 2 * M_PI : -2 * M_PI;
+        if (!isfinite(sw)) sw = 0;                               /* damaged record (add_arc's rule) */
+        int n = (int)(fabs(sw) * 180 / M_PI / 3) + 2;
+        if (n > 720) n = 720;
+        double d0 = st[dd], d1 = ds * zp;
+        int pi = newpoly(f, K_CUT, s->op, s->tool, 0, 0);
+        for (int i = 0; i <= n; i++) {
+            double ang = a0 + sw * i / n, q[3];
+            q[u] = cu + r * cos(ang); q[v] = cvv + r * sin(ang); q[dd] = d0 + (d1 - d0) * i / n;
+            polypt(f, pi, nv_v2w(nv, (V3){ q[0], q[1], q[2] }));
+        }
+    }
+    double e3[3]; e3[u] = eu; e3[v] = ev; e3[dd] = pl == 0 ? zp : st[dd];
+    s->cur = nv_v2w(nv, (V3){ e3[0], e3[1], e3[2] });
+    s->line = -1; s->prev_ok = 1;
+}
+
+/* a drill point (formats/mx_display.md 10.3): mastercam.dll plot_drill_move_wcs @18044bb10 (~/mastercam-re/work/ncifix/mc_wcs.c
+   l.96-176). X, Y, Z = the hole point, TOP = the start point (param_7), P8 = the start height, P9 = the R height, all tool-plane
+   coordinates with the origin added by plot_bnci. Mill, when TOP is not above the point on the tool axis (|TOP.x - X| > tol or
+   |TOP.y - Y| > tol or TOP.z < Z): plot_5ax_drill_move_wcs @18044b400 (~/mastercam-re/work/ncifix2/mc_rot.c): rapid to TOP (with
+   bp_rot_axis type 2 drawn as type 3, l.98-108), rapid to TOP + unit(TOP - point) * (P9 - P8) when |P8 - P9| > tol (TOP when
+   |TOP - point| <= tol), feed to the point, position = TOP. Otherwise: rapid to (X, Y, P8), rapid to (X, Y, P9) when |P8 - P9| > tol,
+   feed to (X, Y, Z), position = (X, Y, P8) (set_bp_pos: no line back up). Every point through view_to_world(bp_nci_view). */
+static void nci_drill(McamFile *f, const McamNciView *nv, NciPlot *s, double x, double y, double z, V3 top, double p8, double p9) {
+    double tol = mc_systol.tol;
+    int lathe = nv->lathe;
+    if (!lathe && (fabs(top.x - x) > tol || fabs(top.y - y) > tol || top.z < z)) {
+        V3 d = { top.x - x, top.y - y, top.z - z }, r = top;
+        double L = sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (L > tol) { double k = (p9 - p8) / L; r = (V3){ top.x + d.x * k, top.y + d.y * k, top.z + d.z * k }; }
+        nci_plot(f, s, lathe, 0, s->rtype == 2 ? 3 : s->rtype, K_RAPID, nv_v2w(nv, top));
+        if (fabs(p8 - p9) > tol) nci_plot(f, s, lathe, 0, s->rtype, K_RAPID, nv_v2w(nv, r));
+        nci_plot(f, s, lathe, 1, s->rtype, K_CUT, nv_v2w(nv, (V3){ x, y, z }));
+        nci_set_pos(s, nv_v2w(nv, top));
+        return;
+    }
+    nci_plot(f, s, lathe, 0, s->rtype, K_RAPID, nv_v2w(nv, (V3){ x, y, p8 }));
+    if (fabs(p8 - p9) > tol) nci_plot(f, s, lathe, 0, s->rtype, K_RAPID, nv_v2w(nv, (V3){ x, y, p9 }));
+    nci_plot(f, s, lathe, 1, s->rtype, K_CUT, nv_v2w(nv, (V3){ x, y, z }));
+    nci_set_pos(s, nv_v2w(nv, (V3){ x, y, p8 }));
+}
+
+/* the binary NCI records from OFF on, in the record layout of file major LAYOUT (mcam_nci_rec), as the toolpath display draws them
+   (formats/mx_display.md 2 / 7 / 10): every op's records through its tool plane (1013 / 1014, McamNciView; Top = the identity) as
+   mccore plot_bnci / mastercam.dll plot_to_3d_pt_wcs do, with init_plot_vars' first-point rule (no line into the first point after
+   a tool change) and the rotary-axis rules of plot_to_3d_pt_wcs (nci_plot). */
+static void nci(McamFile *f, const uint8_t *d, size_t len, size_t off, int layout) {
     static uint8_t buf[0x370];
-    V3 cur = { 0, 0, 0 };
-    int op = 0, tool = 0, line = -1, linekind = -1;
+    NciPlot s; memset(&s, 0, sizeof s); nci_init_plot(&s);
+    McamNciView nv; mcam_nci_view_reset(&nv);
+    int last_view = -1, lathe_view = 0;   /* plot_bnci 1013: DAT_1812f9f00 (the last 1013's +0x32), DAT_18142d010 (set by a lathe 1013) */
     while (off + 2 <= len) {
         uint16_t sz = rd16(d + off);
         if (sz == 0 || sz > 0x6e0 || off + 2 + sz > len) break;
-        memset(buf, 0, sizeof buf);
-        memcpy(buf, d + off + 2, sz < sizeof buf ? sz : sizeof buf);
+        mcam_nci_rec(layout, d + off + 2, sz, buf, sizeof buf);
         off += 2 + sz;
         int16_t g = (int16_t)rd16(buf);
         if (g == -2) {
-            op = (int32_t)rd32(buf + 0x1c);
-            find_op(f, op, 1);
-            line = -1;
+            s.op = (int32_t)rd32(buf + 0x1c);
+            find_op(f, s.op, 1);
+            s.line = -1; s.prev_ok = 0; mcam_nci_view_reset(&nv);
+        } else if (g == 1013 || g == 1014) {
+            mcam_nci_view_rec(&nv, g, buf);
+            if (g == 1013) {   /* plot_bnci l.3238-3252: a mill 1013 whose view differs from the last one -> init_plot_vars, unless a
+                                  lathe 1013 came last (l.3226-3238) */
+                int v = (int16_t)rd16(buf + 0x32);
+                if (!nv.lathe && last_view >= 0 && v != last_view && !lathe_view) nci_init_plot(&s);
+                last_view = v; lathe_view = nv.lathe;
+            }
         } else if (g == 1016) {                     /* misc assoc: +0x40 cc code, +0x42 work offset, +0x44 met_tool */
             int mt = (int16_t)rd16(buf + 0x44);
             if (mt == 0 || mt == 1) { if (f->metric < 0) f->metric = mt; else if (f->metric != mt) f->metric = 2;
                                       if (f->nci_metric < 0) f->nci_metric = mt; else if (f->nci_metric != mt) f->nci_metric = 2; }
         } else if (g >= 1000 && g <= 1002) {
-            tool = (int32_t)rd32(buf + 0x24);
-            Op *o = find_op(f, op, 1); if (!o->tool) o->tool = tool;
-            cur = rdv(buf + 0x50);
-            line = -1;
+            s.tool = (int32_t)rd32(buf + 0x24);
+            Op *o = find_op(f, s.op, 1); if (!o->tool) o->tool = s.tool;
+            /* draw_bnci case 1002 -> init_plot_vars (formats/mx_display.md 2; decision ND-2: Top as every plane): plot_prev_3d_pt = 0,
+               not valid; plot_bnci case 1000-1003 (l.3203-3222): mill -> rotary_axis_bnci_to_params(+0x80, +0x88, ..), lathe ->
+               bp_rot_axis = 0 */
+            nci_init_plot(&s);
+            if (nv.lathe) { s.rtype = 0; s.rdiam = 0; }
+            else { s.rtype = nci_rot_type((int16_t)rd16(buf + 0x80)); s.rdiam = rdd(buf + 0x88); }
+        } else if (g == 11) {
+            /* a 5-axis move (formats/mx_rotary4.md 4.1 layout; display: formats/mx_display.md 2): mccore draw_bnci @18009e1e0
+               -> plot_bnci @1805c8fb0 case 0xb: plot_to_3d_pt(1, tip) - a line from the previous plotted point to the tip
+               (+0x18, view_to_world of the 1013 tool plane), in the rapid colour when the feed +0x48 == -2.0, else the
+               linear (feed) colour; the tool-axis point +0x30 is not drawn (DAT_18142cf48 = 0: .bss, never written).
+               plot_to_3d_pt (mc_plot.c l.229-283) wraps the line (draw_wrapped_line) when bp_simul_rot != 0 and bp_rot_axis type 1:
+               bp_simul_rot's value NOT DECODED, so a g 11 record under type 1 is left out; types 0 / 2 / 3 draw the line */
+            Op *o = find_op(f, s.op, 1); if (!o->tool) o->tool = s.tool;
+            o->n5ax++; f->n5ax++; f->nmoves++;
+            if (s.rtype == 1) { f->n5ax_left++; continue; }
+            if (layout > 0x14) { f->n5ax_left++; continue; }   /* a newer part's record layout: NOT DECODED (2018: mcam_nci_rec) */
+            if (nv.lathe) { f->n5ax_left++; continue; }   /* plot_bnci case 0xb draws only when bp_lathe_op is 0 (l.2969) */
+            V3 p = mcam_nci_view_to_world(&nv, rdv(buf + 0x18));
+            int kind = rdd(buf + 0x48) == -2.0 ? K_RAPID : K_CUT;
+            nci_plot(f, &s, 0, 1, 0, kind, p);
         } else if (g == 0 || g == 1) {
-            V3 p = rdv(buf + 0x20);
+            /* plot_bnci case 0 / 1 (core_draw.c l.2913-2933): the point +0x20 plus the origin -> plot_to_3d_pt_wcs (mc_plotwcs.c):
+               view_to_world(p, bp_nci_view), a line from plot_prev_3d_pt when plot_prev_pt_valid. A lathe record with +0x40 bit
+               0x200 / 0x1000 / 0x800 is not drawn: init_plot_vars (l.2924-2931) */
+            f->nmoves++;
+            if (nv.lathe && (rd16(buf + 0x40) & 0x1a00)) { nci_init_plot(&s); continue; }
+            if (nv.bad) { f->nci_left++; continue; }
+            V3 p = mcam_nci_view_to_world(&nv, rdv(buf + 0x20));
             int kind = rdd(buf + 0x38) < 0 ? K_RAPID : K_CUT;
-            if (line < 0 || linekind != kind) { line = newpoly(f, kind, op, tool, 0, 0); linekind = kind; polypt(f, line, cur); }
-            polypt(f, line, p);
-            cur = p; f->nmoves++;
+            nci_plot(f, &s, nv.lathe, g, s.rtype, kind, p);
         } else if (g == 2 || g == 3) {
-            static const int AX[3][2] = { { 0, 1 }, { 1, 2 }, { 0, 2 } };
-            int pl = (int16_t)rd16(buf + 0x18);
-            if (pl < 0 || pl > 2) pl = 0;
-            int au = AX[pl][0], av = AX[pl][1], ad = 3 - au - av;
-            V3 e = rdv(buf + 0x20), c = rdv(buf + 0x38);
-            double end[3], cen[3], st[3] = { cur.x, cur.y, cur.z };
-            end[au] = e.x; end[av] = e.y; end[ad] = e.z;
-            cen[au] = c.x; cen[av] = c.y; cen[ad] = st[ad];
-            double r = hypot(st[au] - cen[au], st[av] - cen[av]);
-            double a0 = atan2(st[av] - cen[av], st[au] - cen[au]), a1 = atan2(end[av] - cen[av], end[au] - cen[au]);
-            double sw = g == 3 ? fmod(a1 - a0 + 4 * M_PI, 2 * M_PI) : -fmod(a0 - a1 + 4 * M_PI, 2 * M_PI);
-            if (fabs(sw) < 1e-9) sw = g == 3 ? 2 * M_PI : -2 * M_PI;
-            V3 cv = { cen[0], cen[1], cen[2] };
-            add_arc(f, K_CUT, op, tool, 0, 0, cv, r, a0, sw, au, av, ad, st[ad], end[ad]);
-            cur.x = end[0]; cur.y = end[1]; cur.z = end[2];
-            line = -1; f->nnciarcs++; f->nmoves++;
-        } else if (g == 81) {
-            double x = rdd(buf + 0x20), y = rdd(buf + 0x28), z = rdd(buf + 0x30), rp = rdd(buf + 0x68);
-            int r1 = newpoly(f, K_RAPID, op, tool, 0, 0);
-            V3 a = { x, y, cur.z }, b = { x, y, rp }, c = { x, y, z };
-            polypt(f, r1, cur); polypt(f, r1, a); polypt(f, r1, b);
-            int p = newpoly(f, K_CUT, op, tool, 0, 0);
-            polypt(f, p, b); polypt(f, p, c); polypt(f, p, b);
-            cur = b; line = -1; f->ndrill++;
+            f->nnciarcs++; f->nmoves++;
+            if (nv.bad) { f->nci_left++; continue; }
+            nci_arc_tp(f, &nv, g, buf, &s);
+        } else if (g == 81 || g == 100) {
+            /* plot_bnci case 0x51 (core_draw.c l.3031-3158): point +0x20 / +0x28 / +0x30, start point +0x88 / +0x90 / +0x98, P8 = +0x98,
+               P9 = mill: +0x98 - +0x68 + +0x70; lathe: +0x98 - s1 * +0x68 + s2 * +0x70 (s1 = -1 when (+0x98 - +0x30) * +0x68 <= 1e-12,
+               else 1; s2 likewise with +0x70); case 100 (l.3159-3184, mill only): point +0x20.., start point +0x58 / +0x60 / +0x68, P8 =
+               +0x68, P9 = +0x68 - +0x38 + +0x40. The origin (x, y, z) is added to the point, the start point and z to P8 / P9 */
+            f->ndrill++;
+            if (g == 100 && nv.lathe) continue;
+            if (nv.bad) { f->nci_left++; continue; }
+            double x = rdd(buf + 0x20), y = rdd(buf + 0x28), z = rdd(buf + 0x30), p8, p9;
+            V3 top;
+            if (g == 81) {
+                top = rdv(buf + 0x88); p8 = rdd(buf + 0x98);
+                double b = rdd(buf + 0x68), r = rdd(buf + 0x70);
+                if (!nv.lathe) p9 = p8 - b + r;
+                else p9 = p8 - ((p8 - z) * b <= 1e-12 ? -1.0 : 1.0) * b + ((p8 - z) * r <= 1e-12 ? -1.0 : 1.0) * r;
+            } else {
+                top = rdv(buf + 0x58); p8 = rdd(buf + 0x68); p9 = p8 - rdd(buf + 0x38) + rdd(buf + 0x40);
+            }
+            x += nv.org.x; y += nv.org.y; z += nv.org.z; p8 += nv.org.z; p9 += nv.org.z;
+            top.x += nv.org.x; top.y += nv.org.y; top.z += nv.org.z;
+            nci_drill(f, &nv, &s, x, y, z, top, p8, p9);
         }
     }
 }
@@ -674,11 +990,17 @@ static void resolve_machine(McamFile *f) {
             if (p >= 0 && p < 12 && id == f->ctl_id + 1 + p && !pg[p]) { pg[p] = mcr[i].r; pgn[p] = mcr[i].n; }
         }
         /* a page the id rule does not find: the page records that follow the control record in the file, up to the next
-           machine / control record, by their page number +0x68 (ours: the order every part shows; the link field NOT DECODED) */
+           machine / control record, by their page number +0x68 (ours: the order every part shows; the stored chain control
+           +0x70 / page +0x74 (formats/control_def.md 2) agrees with the id rule in every part of the corpus) */
         for (int i = ci + 1; i < nmcr && mcr[i].sub == 24; i++) {
             int p = (int32_t)rd32(mcr[i].r + 0x68);
             if (p >= 0 && p < 12 && !pg[p]) { pg[p] = mcr[i].r; pgn[p] = mcr[i].n; f->ctl_pgfb |= 1 << p; }
         }
+    }
+    {   /* the decoded values the ops / post read (ctrl_read.c ctrl_params) */
+        CtrlRec cr[CTRL_NPAGES]; CtrlView cv; memset(&cv, 0, sizeof cv); memset(cr, 0, sizeof cr);
+        for (int p = 0; p < CTRL_NPAGES; p++) if (pg[p]) { cr[p].r = pg[p]; cr[p].n = pgn[p]; cr[p].page = p; cv.pg[p] = &cr[p]; }
+        ctrl_params(&cv, &f->ctl_prm);
     }
     if (pg[10] && pgn[10] >= 0x3a6 + 0x25) { f->ctl_lcyc_ok = 1; memcpy(f->ctl_lcyc, pg[10] + 0x3a6, 0x25); }   /* page 10: the lathe canned cycles */
     if (pg[9] && pgn[9] >= 0x29e + 0xd) {                    /* control page 9 (NC path): the mill tool registers */
@@ -691,11 +1013,19 @@ static void resolve_machine(McamFile *f) {
             }
     if (pg[2] && pg[8] && pg[9] && pgn[2] >= 0x7b0 + 0x104 && pgn[8] >= 0x1ae && pgn[9] >= 0xa36) {
         f->ctl_ok = 1;
-        cstr(f->ctl_ncpath, sizeof f->ctl_ncpath, pg[2] + 0x94, 0x104);
-        if (pgn[2] >= 0xcc4 + 0x104) cstr(f->ctl_ncsuffix, sizeof f->ctl_ncsuffix, pg[2] + 0xcc4, 0x104);   /* file_ctrl +0xc36 (NCSuffix) */
+        /* page 2 = the control's file_ctrl: CControlInterface::GetControlFiles (mccontrol @180049ec0, ~/mastercam-re/work/mp/prm/mccontrol_all.c
+           l.49627-49700) reads the page's ent and returns ent +0x80 (local_28d8 = local_2958 + 0x80); CCNCMachine::OpDfltsFile (mcmachinedef
+           @180077340) takes file_ctrl +0x61e inch / +0x722 metric. Measured (2026-12-02, 1691 page-2 records: tools/tests/screenshots/PARTS,
+           ~/mastercam-re/files, the 2017 shared folder, <cad-files>): a 2017 / 2018 file (header +0x6a 0x13 / 0x14) holds the
+           strings at ent +0x80 + offset (+0x86 NC path, +0x69e / +0x7a2 OpDfltsFile, +0xcb6 NCSuffix: 1334 records, every one a %MCAMDIR% or
+           drive path or empty); an X9 file (0x12) 0xe bytes later (+0x8e base: 356 records), as read so far. lib_read_ent converts an older
+           record on read; ours: the base by version */
+        size_t fc = f->major >= 0x13 ? 0x80 : 0x8e;
+        cstr(f->ctl_ncpath, sizeof f->ctl_ncpath, pg[2] + fc + 6, 0x104);                                   /* NCPrefix: file_ctrl +6 */
+        if (pgn[2] >= fc + 0xc36 + 0x104) cstr(f->ctl_ncsuffix, sizeof f->ctl_ncsuffix, pg[2] + fc + 0xc36, 0x104);   /* file_ctrl +0xc36 (NCSuffix) */
         if (f->major == 0x13 && pgn[2] >= 0xdc9 + 15) { f->ctl_post_ok = 1; memcpy(f->ctl_post, pg[2] + 0xdc9, 15); }   /* post_dlg_settings (mc-test01.mcam) */
-        cstr(f->ctl_oplib[0], sizeof f->ctl_oplib[0], pg[2] + 0x4a4, 0x104); cstr(f->ctl_oplib[1], sizeof f->ctl_oplib[1], pg[2] + 0x5a8, 0x104);
-        cstr(f->ctl_opdef[0], sizeof f->ctl_opdef[0], pg[2] + 0x6ac, 0x104); cstr(f->ctl_opdef[1], sizeof f->ctl_opdef[1], pg[2] + 0x7b0, 0x104);
+        cstr(f->ctl_oplib[0], sizeof f->ctl_oplib[0], pg[2] + fc + 0x416, 0x104); cstr(f->ctl_oplib[1], sizeof f->ctl_oplib[1], pg[2] + fc + 0x51a, 0x104);
+        cstr(f->ctl_opdef[0], sizeof f->ctl_opdef[0], pg[2] + fc + 0x61e, 0x104); cstr(f->ctl_opdef[1], sizeof f->ctl_opdef[1], pg[2] + fc + 0x722, 0x104);
         for (int k = 0; k < 3; k++) f->ctl_seq[k] = rdd(pg[8] + 0x80 + 8 * k);
         f->ctl_ncout[0] = pg[8][0x1a9]; f->ctl_ncout[1] = pg[8][0x1aa]; f->ctl_ncout[2] = pg[8][0x1ab]; f->ctl_ncout[3] = pg[8][0x1ad];
         f->ctl_arcfeed = pg[9][0xa35];
@@ -884,7 +1214,7 @@ static int mcam_load_(McamFile *f, const char *path) {
     ntlmgr = 0; nmcr = 0; nld_mt = 0; nld_note = 0; nld_dim = 0;
     while (off + 4 <= len) {
         uint32_t n = rd32(d + off);
-        if (n == 0 || off + 4 + n > len) { f->nci_off = off; nci(f, d, len, off); break; }
+        if (n == 0 || off + 4 + n > len) { f->nci_off = off; nci(f, d, len, off, f->major); break; }
         const uint8_t *rec = d + off + 4;
         entity(f, rec, n);
         if (n >= 0x98 && rd32(rec) == 0x200 && rd16(rec + 0x68) == 0x15) lvl_record(f, rec, n);
@@ -901,10 +1231,18 @@ static int mcam_load_(McamFile *f, const char *path) {
                 if (gl && ng > 0) { mcam_grp_block(d + off, len - off, gr, 256, &ng); if (ng > 256) ng = 256; } else ng = 0;
                 if (ng && f->major < MCAM_REFUSE_MAJOR) {   /* (2019+ records: the stock / group offsets below are the 2017 layout - not read) */
                     /* the active machine group (OMgetActiveMachineGroup -> RetrieveActiveGroup = the group holding the insert
-                       arrow): on load COpMgrTree::LoadTree (mastercam.dll, decomp/opman_tree_all.c) puts the arrow after the
-                       last op / group item of the tree, i.e. in the LAST machine group (parent id +0x10c = 0) of the list */
-                    const uint8_t *g = gr[0];
+                       arrow, TpGrpList::RetrieveInsertLocationGroupIndex @180901090, decomp/mccore_activegroup.c): on load
+                       COpMgrTree::LoadTree @18037e0c0 (decomp/opman_tree_all.c l.30751-30814, param_1 0) puts the arrow after the last
+                       op / group item of the tree in display order (BuildAllItems @1800bd6b0 l.80-104 walks GetNextItemInTree), i.e.
+                       in the LAST top-level group (parent id +0x10c = 0) of the tree. The tree holds only the groups of type
+                       op_group +0x134 == 1 (COperationsArray::InitGroups @18030a8c0, decomp/opman_opsarray.c: AddGroup only when
+                       *(short *)(grp + 0x134) == 1; types 0 / 5 - nesting / level-named groups - are not in the tree). Before
+                       mdef-ui4 the type was not checked (the 53 corpus parts whose last top-level group is not type 1). No
+                       type-1 top-level group: the last top-level group as before (RetrieveActiveGroupIndex would create one) */
+                    const uint8_t *g = gr[0], *g1 = NULL;
                     for (int k = 1; k < ng; k++) if (rd32(gr[k] + 0x10c) == 0) g = gr[k];
+                    for (int k = 0; k < ng; k++) if (rd32(gr[k] + 0x10c) == 0 && rd16(gr[k] + 0x134) == 1) g1 = gr[k];
+                    if (g1) g = g1;
                     for (int k = 0; k < 3; k++) f->stock[k] = rdd(g + 0x1230 + 8 * k);
                     for (int k = 0; k < 3; k++) f->stock_org[k] = rdd(g + 0x1248 + 8 * k);
                     f->stock_sel = rd16(g + 0x1690);                                /* origin corner selector */
@@ -925,6 +1263,7 @@ static int mcam_load_(McamFile *f, const char *path) {
                         for (int k = 0; k < ng; k++) {
                             struct McGrpLathe *q = &f->lgrp[f->nlgrp++];
                             q->id = (int32_t)rd32(gr[k]); q->parent = (int32_t)rd32(gr[k] + 0x10c); q->gtype = gr[k][0x19e8];
+                            q->tpg = (int16_t)rd16(gr[k] + 0x134) == 1;
                             for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(gr[k] + 0x16ac + 8 * c);
                             f->lgrp_mach[f->nlgrp - 1] = (int32_t)rd32(gr[k] + 0x1170);
                             memcpy(q->g1698, gr[k] + 0x1698, 8); memcpy(q->g16a0, gr[k] + 0x16a0, 8); q->g11c0 = (int32_t)rd32(gr[k] + 0x11c0); q->g119c = (int32_t)rd32(gr[k] + 0x119c); q->g11a0 = rdd(gr[k] + 0x11a0); q->g11b0 = rdd(gr[k] + 0x11b0);   /* reset_lathe_op_prm_defaults 0x1801d3170: op +0xb70 / +0xb78 */
@@ -1030,7 +1369,9 @@ static int mcam_load_(McamFile *f, const char *path) {
         mcam_ent_blank(f, i, 1);
         for (int k = 0; k < f->ents[i].npoly; k++) if (f->ents[i].first_poly + k < f->npolys) f->polys[f->ents[i].first_poly + k].count = 0;
     }
-    for (int i = 0; i < ntlmgr; i++) part_tools_apply(f->tools, f->ntools, tl_body, tlmgr_rec[i], tlmgr_n[i]);
+    /* the masked TL_ID / TlMgr match (path + bytes after the names' NULs ignored) in every year: user decisions Y18-3 (2018) and Y18-5
+       (2026-12-03 "yes on all": 2017 / X9 parts too) */
+    for (int i = 0; i < ntlmgr; i++) part_tools_apply(f->tools, f->ntools, tl_body, tlmgr_rec[i], tlmgr_n[i], 1);
     if (!f->ntools && ntlmgr) {                  /* a 2017 part keeps its tools only in the TlMgr (no TL_ID records) */
         Tool *t; int k = part_tools_list(tlmgr_rec[0], tlmgr_n[0], &t);
         for (int i = 0; i < k && f->ntools < 256; i++) f->tools[f->ntools++] = t[i];
@@ -1153,10 +1494,80 @@ void mcam_free(McamFile *f) {
     free(f->lbdry); free(f->lgrp);
     for (int i = 0; i < f->nltl; i++) free(f->ltl[i].body);
     for (int i = 0; i < f->nmdrec; i++) free(f->mdrec[i].body);
-    free(f->ltl); free(f->mdrec); free(f->lgrp_mach);
+    free(f->ltl); free(f->mdrec); free(f->lgrp_mach); free(f->probe_body);
+    for (int i = 0; i < f->nmga; i++) free(f->mga[i].recs);
+    free(f->mga); free(f->mgov); free(f->opgrp);
     for (int i = 0; i < f->nmeshes; i++) free(f->meshes[i].p);
     free(f->meshes);
     memset(f, 0, sizeof *f);
+}
+
+void mcam_take_mgroup(McamFile *d, McamFile *s) {
+#define CP_(x) memcpy(&d->x, &s->x, sizeof d->x)
+    CP_(stock); CP_(stock_org); CP_(stock_sel); CP_(stock_grp); CP_(stock_rec); CP_(stock_fit); CP_(stock_disp); CP_(stock_shaded); CP_(stock_shape);
+    CP_(stock_solid); CP_(stock_axis); CP_(stock_center); CP_(stock_mtree); CP_(stock_dirty); CP_(stock_file); CP_(stock_vid); CP_(stock_vno);
+    CP_(stock_vm); CP_(stock_vo); CP_(stock_plane_dirty); CP_(stock_gtype); CP_(stock_lines); CP_(stock_arc); CP_(stock_arc_r); CP_(stock_arc_view);
+    CP_(ctl_found); CP_(ctl_lofs); CP_(ctl_dofs); CP_(ctl_head); CP_(ctl_addreg);
+    CP_(grp_fs_mode); CP_(grp_material); CP_(grp_plunge); CP_(grp_retract); CP_(grp_feed); CP_(grp_rpm); CP_(have_grp); CP_(matlib);
+    CP_(toollib); CP_(mach_type); CP_(mach_ok); CP_(mach_id); CP_(mach_comment); CP_(mach_ctrl); CP_(mach_post); CP_(mach_minarc);
+    CP_(ctl_id); CP_(ctl_ok); CP_(mach_cool_ok); CP_(mach_cool_frompost); CP_(mach_cool_base); CP_(mach_cool_on); CP_(mach_cool_off);
+    CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
+    CP_(ctl_arcfeed); CP_(ctl_prm); CP_(ctl_lcyc_ok); CP_(ctl_lcyc); CP_(ctl_post_ok); CP_(ctl_post);
+    CP_(grp_rec); CP_(grp_dirty); CP_(grp_id); CP_(grp_mach); CP_(grp_name); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
+#undef CP_
+    free(d->grp_names); d->grp_names = s->grp_names; d->ngrp_names = s->ngrp_names; s->grp_names = NULL; s->ngrp_names = 0;
+    for (int i = 0; i < d->nlbdry; i++) free(d->lbdry[i].rec);
+    free(d->lbdry); d->lbdry = s->lbdry; d->nlbdry = s->nlbdry; s->lbdry = NULL; s->nlbdry = 0;
+    free(d->lgrp); free(d->lgrp_mach); d->lgrp = s->lgrp; d->nlgrp = s->nlgrp; d->lgrp_mach = s->lgrp_mach; s->lgrp = NULL; s->lgrp_mach = NULL; s->nlgrp = 0;
+    for (int i = 0; i < d->nltl; i++) free(d->ltl[i].body);
+    free(d->ltl); d->ltl = s->ltl; d->nltl = s->nltl; s->ltl = NULL; s->nltl = 0;
+    for (int i = 0; i < d->nmdrec; i++) free(d->mdrec[i].body);
+    free(d->mdrec); d->mdrec = s->mdrec; d->nmdrec = s->nmdrec; s->mdrec = NULL; s->nmdrec = 0;
+}
+
+/* ours: a machine group made here on a part that already has one (mcam_load.h mga; formats/machine_group.md 6) becomes the active one:
+   SRC (the group's base, read as the first group's is: core_ui cui_grpprops.c mg_create) gives the active group's fields as
+   mcam_take_mgroup does, with the ids A holds (SRC's are the library's); the part keeps its other groups, tools and boundaries:
+   the group list, its names and the machine records get A's groups / records added */
+void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
+#define CP_(x) memcpy(&d->x, &s->x, sizeof d->x)
+    CP_(stock); CP_(stock_org); CP_(stock_sel); CP_(stock_rec); CP_(stock_fit); CP_(stock_disp); CP_(stock_shaded); CP_(stock_shape);
+    CP_(stock_solid); CP_(stock_axis); CP_(stock_center); CP_(stock_mtree); CP_(stock_dirty); CP_(stock_file); CP_(stock_vid); CP_(stock_vno);
+    CP_(stock_vm); CP_(stock_vo); CP_(stock_plane_dirty); CP_(stock_gtype); CP_(stock_lines); CP_(stock_arc); CP_(stock_arc_r); CP_(stock_arc_view);
+    CP_(ctl_found); CP_(ctl_lofs); CP_(ctl_dofs); CP_(ctl_head); CP_(ctl_addreg);
+    CP_(grp_fs_mode); CP_(grp_material); CP_(grp_plunge); CP_(grp_retract); CP_(grp_feed); CP_(grp_rpm); CP_(have_grp); CP_(matlib);
+    CP_(toollib); CP_(mach_type); CP_(mach_ok); CP_(mach_comment); CP_(mach_ctrl); CP_(mach_post); CP_(mach_minarc);
+    CP_(ctl_ok); CP_(mach_cool_ok); CP_(mach_cool_frompost); CP_(mach_cool_base); CP_(mach_cool_on); CP_(mach_cool_off);
+    CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
+    CP_(ctl_arcfeed); CP_(ctl_prm); CP_(ctl_lcyc_ok); CP_(ctl_lcyc); CP_(ctl_post_ok); CP_(ctl_post);
+    CP_(grp_rec); CP_(grp_dirty); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
+#undef CP_
+    d->stock_grp = d->grp_id = a->mid; d->grp_mach = d->mach_id = a->mach; d->ctl_id = a->ctl;
+    snprintf(d->grp_name, sizeof d->grp_name, "%s", a->mname);
+    /* the group list (TpGrpList, file order: the new groups after the others) and its names */
+    d->grp_names = xrealloc(d->grp_names, sizeof *d->grp_names * (size_t)(d->ngrp_names + 2));
+    snprintf(d->grp_names[d->ngrp_names++], 0x105, "%s", a->mname); snprintf(d->grp_names[d->ngrp_names++], 0x105, "%s", a->tname);
+    d->lgrp = xrealloc(d->lgrp, sizeof *d->lgrp * (size_t)(d->nlgrp + 2)); d->lgrp_mach = xrealloc(d->lgrp_mach, sizeof *d->lgrp_mach * (size_t)(d->nlgrp + 2));
+    for (int k = 0; k < 2; k++) {
+        const uint8_t *g = a->grec + 0x1ae0 * k;
+        struct McGrpLathe *q = &d->lgrp[d->nlgrp]; memset(q, 0, sizeof *q);
+        q->id = (int32_t)rd32(g); q->parent = (int32_t)rd32(g + 0x10c); q->gtype = g[0x19e8]; q->tpg = (int16_t)rd16(g + 0x134) == 1;
+        for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(g + 0x16ac + 8 * c);
+        memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0);
+        d->lgrp_mach[d->nlgrp++] = (int32_t)rd32(g + 0x1170);
+    }
+    /* the machine records (mdrec's subtypes, as the loader keeps them) */
+    for (size_t o = 0; o + 4 <= a->recsn; ) {
+        uint32_t n = rd32(a->recs + o); const uint8_t *rec = a->recs + o + 4;
+        if (!n || o + 4 + n > a->recsn) break;
+        int sub = n >= 0x38 ? (int32_t)rd32(rec + 0x2c) : -1;
+        if ((sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26) && n > 0x68) {
+            d->mdrec = xrealloc(d->mdrec, sizeof *d->mdrec * (size_t)(d->nmdrec + 1));
+            struct McMdRec *r = &d->mdrec[d->nmdrec++];
+            r->sub = sub; r->idn = (int32_t)rd32(rec + 0x34); r->n = n - 0x68; r->body = xmalloc(r->n); memcpy(r->body, rec + 0x68, r->n);
+        }
+        o += 4 + n;
+    }
 }
 
 const Surf *mcam_surf_ref(const McamFile *f, int64_t e) {
@@ -1539,6 +1950,7 @@ int mcam_op_nci_section(const McamFile *f, int index, uint8_t **sec, size_t *n) 
     if (len <= 0 || (size_t)len <= f->nci_off) { fclose(fp); return 0; }
     uint8_t *d = malloc((size_t)len); size_t got = fread(d, 1, (size_t)len, fp); fclose(fp);
     if (got != (size_t)len) { free(d); return 0; }
+    got = mcam_nci_norm(f->major, d, got, f->nci_off);      /* a 2018 part's records in the 2017 layout (mcam_nci_rec) */
     size_t off = f->nci_off, start = 0, end = 0; int found = 0;
     while (off + 2 <= got) {
         uint16_t sz = (uint16_t)(d[off] | d[off + 1] << 8);
@@ -1563,9 +1975,10 @@ void mcam_op_set_nci(McamFile *f, int index, uint8_t *sec, size_t n) {
     for (int i = 0; i < f->npolys; i++)                      /* its old polylines go (their points stay unused) */
         if (f->polys[i].kind == K_GEOM || f->polys[i].op != id) f->polys[k++] = f->polys[i];
     f->npolys = k;
-    int metric = f->metric, ncim = f->nci_metric; long nm = f->nmoves, na = f->nnciarcs, nd = f->ndrill;
-    nci(f, sec, n, 0);                                       /* appended at the end: contiguous */
-    f->metric = metric; f->nci_metric = ncim; f->nmoves = nm; f->nnciarcs = na; f->ndrill = nd;
+    int metric = f->metric, ncim = f->nci_metric; long nm = f->nmoves, na = f->nnciarcs, nd = f->ndrill, n5 = f->n5ax, n5l = f->n5ax_left;
+    f->ops[index].n5ax = 0;
+    nci(f, sec, n, 0, 0x13);                                 /* appended at the end: contiguous (sections are in the 2017 layout) */
+    f->metric = metric; f->nci_metric = ncim; f->nmoves = nm; f->nnciarcs = na; f->ndrill = nd; f->n5ax = n5; f->n5ax_left = n5l;
     refind_polys(f);
 }
 

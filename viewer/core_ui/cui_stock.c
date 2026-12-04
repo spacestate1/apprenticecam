@@ -45,6 +45,13 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <strings.h>
+#include "../paths.h"
+/* the group's STL file (+0x1271) is Mastercam's text ("C:\\..." in its parts; user decision LP-PATH-1: a Linux path the user
+   picks is stored in that form too, st_browse_done): opened through host_path (paths.h, the rule for Mastercam's own paths;
+   a Linux path is used as written) and shown as ui_path gives it */
+static const char *stk_host(const char *p) { static char b[2][2048]; static int k; k ^= 1; return host_path(p, b[k], sizeof b[k]); }
+static const char *stk_name(const char *p) { const char *d = ui_path(p), *fb = strrchr(d, '/'); return fb ? fb + 1 : d; }   /* the shown file name */
 
 /* ---- opmanres dialog 1590 (exports/opmanres_dialogs.tsv), in template order; role from the handlers / DDX above */
 const StCtl ST_1590[] = {
@@ -179,8 +186,8 @@ int stock_ok(void) {
     case 1: return F.stock[0] >= tol && F.stock[1] >= tol;
     case 2: return F.stock_solid > 0;
     case 3:
-        if (file_exists(F.stock_file)) return 1;
-        cui_message("Stock setup", "File does not exist.\n\n%s", F.stock_file);
+        if (file_exists(stk_host(F.stock_file))) return 1;
+        cui_message("Stock setup", "File does not exist.\n\n%s", ui_path(F.stock_file));
         F.stock_disp = 0; F.stock_shape = 0; F.stock_dirty = 1; overlay_dirty = 1;
         return 0;
     }
@@ -325,14 +332,14 @@ static void sm_build(void) {
         if (nt > 0 && !sm_alloc(3 * (size_t)nt, (size_t)nt)) { cui_message("Stock Setup", "Not enough memory for the solid's stock model (%d triangles): no stock model.", nt); return; }   /* ours, as above */
         for (int k = 0; k < nt; k++) { double t[3][3]; for (int v = 0; v < 3; v++) for (int c = 0; c < 3; c++) t[v][c] = tr[18 * k + 6 * v + c]; sm_add_view_tri(t); }
     } else if (F.stock_shape == 3) {                           /* the triangles counted first (the first read loop), then read again */
-        long st[3], st2[3]; long nt = stl_read(F.stock_file, NULL, st);
-        const char *fb = strrchr(F.stock_file, '/'); fb = fb ? fb + 1 : F.stock_file;
+        long st[3], st2[3]; long nt = stl_read(stk_host(F.stock_file), NULL, st);
+        const char *fb = stk_name(F.stock_file);
         /* Mastercam shows nothing when the model cannot be made (CreateShadedStockModel only _MCAsserts and returns; its caller
            stock_calc_geom ignores the result): these messages are ours (caption opmanres 3855 "Stock Setup") */
         if (st[0]) { cui_message("Stock Setup", "The stock file %s could not be read: no stock model.", fb); return; }
         if (nt <= 0) { cui_message("Stock Setup", "The stock file %s holds no triangles%s: no stock model.", fb, st[2] ? " with valid coordinates" : ""); return; }
         if (!sm_alloc(3 * (size_t)nt, (size_t)nt)) { cui_message("Stock Setup", "Not enough memory for the stock model of %s (%ld triangles): no stock model.", fb, nt); return; }
-        stl_read(F.stock_file, sm_add_view_tri, st2);
+        stl_read(stk_host(F.stock_file), sm_add_view_tri, st2);
         if (st[1] || st[2]) cui_message("Stock Setup", "The stock file %s: %s%s%s.", fb, st[1] ? "the last triangle record is incomplete and was left out" : "",
                                         st[1] && st[2] ? "; " : "", st[2] ? "triangles with invalid (NaN / infinite) coordinates were left out" : "");
     }
@@ -344,7 +351,7 @@ static void sm_sync(void) {
     k.shape = F.stock_shape; k.sel = F.stock_sel; k.axis = F.stock_axis; k.solid = F.stock_solid; k.vno = F.stock_vno;
     for (int c = 0; c < 3; c++) { k.s[c] = F.stock[c]; k.o[c] = F.stock_org[c]; }
     if (F.stock_shape == 2) { const float *t; int si = solid_index(F.stock_solid); k.solid_tris = si >= 0 ? scene_part_solid_tris(si, &t) : -1; }
-    if (F.stock_shape == 3) { snprintf(k.file, sizeof k.file, "%s", F.stock_file); struct stat st; if (stat(F.stock_file, &st) == 0) { k.fsz = st.st_size; k.fmt = (long long)st.st_mtime; } }
+    if (F.stock_shape == 3) { snprintf(k.file, sizeof k.file, "%s", F.stock_file); struct stat st; if (stat(stk_host(F.stock_file), &st) == 0) { k.fsz = st.st_size; k.fmt = (long long)st.st_mtime; } }
     if (sm_built && !memcmp(&k, &sm_key, sizeof k)) return;
     sm_key = k; sm_built = 1; sm_build();
 }
@@ -782,7 +789,12 @@ static int stl_suffix_ok(const char *p) {                  /* VerifyFileSuffix(p
     if (!d || (sl && sl > d) || (bs && bs > d) || !d[1]) return 0;
     return !strcasecmp(d, ".stl");
 }
+/* the sheet's Stock Setup page: CGroupPg0's ctor FUN_1801df8d0 (decomp/mastercam_grpsheet.c) builds the mill page CGroupPg3 (1590) for a mill
+   group; a lathe / mill-turn group (op_group +0x19e8 = 1 / 6) gets the lathe stock / chuck / tailstock page, which is NOT PORTED: it is left
+   out (user decision LMG-6, 2026-12-02), the sheet keeps Files and Tool Settings */
+int st_stock_page_shown(void) { return F.stock_gtype != 1 && F.stock_gtype != 6; }
 void st_open(int page) {
+    if (!st_stock_page_shown() && page == 2) page = 0;
     memset(&stp, 0, sizeof stp);
     stp.disp = F.stock_rec ? F.stock_disp : 1; stp.fit = F.stock_rec ? F.stock_fit : 1;
     stp.shaded = F.stock_shaded != 0; stp.shape = F.stock_shape; stp.axis = F.stock_axis; stp.center = F.stock_center;
@@ -794,7 +806,7 @@ void st_open(int page) {
     plane_text(stp.plane, sizeof stp.plane);
     if (stp.shape == 2 && solid_index(stp.solid) < 0) stp.shape = 0;
     else if (stp.shape == 3) {
-        if (!file_exists(stp.file)) { cui_message("Stock Setup", "Cannot open file: %s\nFile not found", stp.file); stp.shape = 0; }
+        if (!file_exists(stk_host(stp.file))) { cui_message("Stock Setup", "Cannot open file: %s\nFile not found", ui_path(stp.file)); stp.shape = 0; }
         else if (!stl_suffix_ok(stp.file)) stp.shape = 0;
     }
     fill_texts();
@@ -804,7 +816,7 @@ void st_open(int page) {
     show_stock_setup = 1; st_page = page >= 0 && page < 3 ? page : 2; st_pick = 0; st_q2d = 0; st_browse = 0;
     gp_open(); gp_visit(st_page);                          /* Files / Tool Settings (cui_grpprops.c); EditGroup's page (FUN_1801e1950) */
 }
-void st_set_page(int page) { if (!show_stock_setup || page < 0 || page > 2) return; st_page = page; gp_visit(page); }
+void st_set_page(int page) { if (!show_stock_setup || page < 0 || page > 2 || (page == 2 && !st_stock_page_shown())) return; st_page = page; gp_visit(page); }
 /* FUN_1801e1a20 (decomp/mastercam_stockchanged.c): changed = the shape (or < 0), the stock plane's view number, the origin
    (1e-10), then by shape: 0 / 1 sizes X, Y (+ Z for 0, the axis for 1), 2 the solid id, 3 the file name; corner, display
    flags and the rest are not compared */
@@ -866,7 +878,7 @@ void st_ok(void) {
         for (int k = 0; k < 3; k++) { F.stock_org[k] = stp.org[k]; F.stock[k] = stp.size[k]; }
         F.stock_sel = (int16_t)stp.corner;
         if (F.stock_shape == 1) F.stock[2] = 0;               /* cylindrical: +0x1240 = 0 */
-        else if (F.stock_shape == 3 && (!file_exists(F.stock_file) || !stl_suffix_ok(F.stock_file))) F.stock_shape = 0;
+        else if (F.stock_shape == 3 && (!file_exists(stk_host(F.stock_file)) || !stl_suffix_ok(F.stock_file))) F.stock_shape = 0;
         F.stock_mtree = stp.mtree;
         if (!F.stock_rec) { F.stock_rec = 1; F.stock_vid = 1; F.stock_vno = 1; for (int k = 0; k < 9; k++) F.stock_vm[k] = k % 4 == 0; }
         F.stock_dirty = 1; doc_dirty = 1;
@@ -930,7 +942,7 @@ char *st_text(unsigned id) {
     case 1215: return stp.org_t[0]; case 1230: return stp.org_t[1]; case 1231: return stp.org_t[2];
     case 1219: return stp.size_t_[0]; case 1221: return stp.size_t_[1]; case 1223: return stp.size_t_[2];
     case 307: return stp.plane;
-    case 364: return stp.file;                             /* the CFileComboBox's file (its list: NOT DECODED, the one file) */
+    case 364: return (char *)ui_path(stp.file);            /* the CFileComboBox's file (its list: NOT DECODED, the one file); shown as a host path (LP-PATH-1) */
     }
     return NULL;
 }
@@ -1115,7 +1127,9 @@ void st_corner(int k) { if (k >= 0 && k <= 8 && stp.shape == 0) stp.corner = k; 
 void st_browse_done(const char *path) {
     if (!st_browse) return;                                /* no browse open (a late dialog result) */
     st_browse = 0;
-    if (path && stl_suffix_ok(path) && file_exists(path)) snprintf(stp.file, sizeof stp.file, "%s", path);
+    if (path && stl_suffix_ok(path) && file_exists(path)) path_from_user(path, F.stock_file, stp.file, sizeof stp.file);   /* ours, LP-PATH-1: a Linux path
+                                                              below a paths.conf drive mount is stored as Mastercam's "C:\\..." (the group's file before: the
+                                                              same file -> its stored text) */
 }
 /* FUN_1801f1d70 after SelectPlaneFromList: GetPlanePtrByID(the chosen id); a plane -> Plane::Convert into the group's
    group_view (+0x105f0 points at the group's +0x8a8: the group changes at once, OK or Cancel): zeroed 0x68 bytes, +0 the
@@ -1240,20 +1254,22 @@ void st_dump(void) {
                                     F.stock[0], F.stock[1], F.stock[2], F.stock_org[0], F.stock_org[1], F.stock_org[2], F.stock_sel, F.stock_disp, F.stock_shaded, F.stock_shape, F.stock_fit, F.stock_dirty); st_dump_more(); return; }
     printf("    stocksetup page %d shape %d disp %d fit %d shaded %d corner %d org '%s' '%s' '%s' size '%s' '%s' '%s' plane '%s' pick %d q2d %d bmp %d\n",
            st_page, stp.shape, stp.disp, stp.fit, stp.shaded, stp.corner, stp.org_t[0], stp.org_t[1], stp.org_t[2], stp.size_t_[0], stp.size_t_[1], stp.size_t_[2], stp.plane, st_pick, st_q2d, st_picture_bmp());
+    if (!st_stock_page_shown()) printf("    stocksetup stock page not shown (lathe group, LMG-6)\n");
     printf("    stocksetup enabled:");
     for (const StCtl *c = ST_1590; c->text; c++) if (st_enabled(c->id)) printf(" %u", c->id);
     printf("\n");
     if (st_page < 2) gp_dump();                            /* Files / Tool Settings */
-    { const char *fb = strrchr(stp.file, '/'); printf("    stocksetup page+ solid %d file '%s' browse %d\n", stp.solid, fb ? fb + 1 : stp.file, st_browse); }
+    printf("    stocksetup page+ solid %d file '%s' browse %d\n", stp.solid, stk_name(stp.file), st_browse);
 }
 /* the rest of the model (both apps): the plane, solid id, file, the model's triangle count, what is drawn, the regen marks */
 static void st_dump_more(void) {
     double L[12][6]; const float *v; const int *t; int nr = 0;
     for (int i = 0; i < F.nops; i++) nr += F.ops[i].regen;
     int nl = stock_display_lines(L), sh = stock_display_shaded(); long nf = stock_fit_points(); int nt = stock_model(&v, &t);
-    const char *fb = strrchr(F.stock_file, '/'); fb = fb ? fb + 1 : F.stock_file;   /* the file's name (the work folders differ) */
+    const char *fb = stk_name(F.stock_file);              /* the file's name as shown (the work folders differ) */
     printf("    stocksetup model plane %d vno %d solid %d file '%s' tris %d lines %d shaded %d fitpts %ld regen %d\n",
            F.stock_vid, F.stock_vno, F.stock_solid, fb, nt, nl, sh, nf, nr);
+    if (strcmp(ui_path(F.stock_file), F.stock_file)) printf("    stocksetup file stored '%s'\n", F.stock_file);   /* LP-PATH-1: the record's text when it is not the one shown */
     if (nt > 0) {                                          /* the model's extents (world) */
         double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 };
         for (int i = 0; i < 3 * nt; i++) for (int k = 0; k < 3; k++) { double q = v[3 * t[i] + k]; if (q < lo[k]) lo[k] = q; if (q > hi[k]) hi[k] = q; }
@@ -1273,6 +1289,7 @@ int cui_stock_script(const char *st, const char *arg) {
     if (IS("stedit") && arg) { const char *eq = strchr(arg, '='); if (eq) sh_edit(st_page, (unsigned)atoi(arg), eq + 1); return 1; }
     if (IS("stpage") && arg) { st_set_page(atoi(arg)); return 1; }   /* a tab of the sheet */
     if (IS("gpdump")) { gp_dump(); return 1; }             /* the active group's Files / Tool Settings fields (+ the page when open) */
+    if (IS("mgtree")) { mg_tree_dump(); return 1; }        /* ours: the machine groups of the Toolpaths manager (formats/machine_group.md 6) */
     if (IS("stcorner") && arg) { st_corner(atoi(arg)); return 1; }
     if (IS("stpick") && arg) { double x = 0, y = 0, z = 0; sscanf(arg, "%lf,%lf,%lf", &x, &y, &z); if (st_pick) st_pick_click(x, y, z); else printf("    (no stock pick armed)\n"); return 1; }
     if (IS("stesc")) { st_pick_escape(); return 1; }

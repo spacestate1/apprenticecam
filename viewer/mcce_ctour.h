@@ -28,6 +28,9 @@ McceResult mcce_contour_offset(const McceShape *in, int nin, double d, unsigned 
 /* the same on a CVe<CSh*> list made in the engine: each shape's dir is kept (0 = open), as AppendByCopy in the export */
 McceResult mcce_contour_offset_sh(const McceShape *in, int nin, double d, unsigned flags, double ang_deg, double gap, double t1, double t2);
 void mcce_shapes_free(McceResult *r);
+/* a result ring read back as ccomp_pock_from_ctour reads a ctour (pock_bound_to_ctour 0x1805d6350 -> ctour_to_pock_bound): the elements
+   rebuilt from the records' points; RTOL = max(nc_tol, chain_tol) (constr_ns_arc), SYSTOL = tol_exref. OUT holds N; returns the count. */
+int mcce_ctour_reread(const McceEnt *in, int n, McceEnt *out, double rtol, double systol);
 /* PtInSh (MCCEPtInBnd flags 6): 1 on the boundary, 2 inside, 4 outside (decomp/mcce_all.c l.33-170, 13851-13888) */
 int mcce_pt_in_shape(double x, double y, const McceShape *s, double tol);
 /* PtInSh with the caller's stored entity boxes (McceEnt.box) and shape box (CSh +0x30), as the DLL reads them; e[k].ce is work space */

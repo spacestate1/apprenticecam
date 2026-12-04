@@ -2178,3 +2178,9 @@ Still waiting on the user: Q31 (T5 at 7 mm), and three checks on Windows (the so
 - 2026-10-28 (formats/surfaces_tab_plan.md): Surfaces > Create > Offset (OffsetSurfaces) set to `off` in tools/tests/golden/parity/
   mcamui_commands.tsv by hand - mcamui enabled it only because its label matched the wireframe Offset (it ran the wireframe command, a
   bug); the Surfaces-tab FT routing greys it until OffsetSurfaces is ported.
+
+- 2026-12-03 (branch mdef-ui, formats/machine_def_ui.md): five new misc scenes blessed (BLESS=mdef_mill,mdef_mill_group,
+  mdef_mill_props,mdef_lathe_ext,mdef_library): the read-only Machine Definition Manager on TEST STUB fixtures
+  (tools/tests/data/mdef); misc_compare.sh copies the fixtures into the work folder and keeps the `mdef` dump lines. No other
+  golden file changed. Later the same day (after merging mdef-read): six mdef_disc_* scenes (definition files on <windows>
+  through mdefopen:) blessed, and the four fixture scenes re-blessed (tree rows now in display order).

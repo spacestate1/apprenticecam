@@ -10,7 +10,8 @@ class QTabBar; class QTableWidget;
 class LfaceDialog : public FloatDlg {
     Q_OBJECT
 public:
-    explicit LfaceDialog(QWidget *parent, int opcode = 0x42);
+    explicit LfaceDialog(QWidget *parent, int opcode = 0x42);   /* LGRVOPT: the Grooving Options dialog 2476 (core_ui LF_GRVOPT) */
+    enum { LGRVOPT = 0x144 };
     int opcode() const { return opcode_; }
     void refresh();
     std::function<void(const std::function<void()> &)> withGL;
@@ -19,6 +20,6 @@ signals:
 private:
     struct Ctl { const LfCtl *c; QWidget *w; };
     void run(const std::function<void()> &fn);
-    QVector<Ctl> ctls_; QWidget *page_[3] = {}; QTabBar *tabs_ = nullptr; QTableWidget *list_ = nullptr; bool filling_ = false;
+    QVector<Ctl> ctls_; QWidget *page_[4] = {}; QTabBar *tabs_ = nullptr; QTableWidget *list_ = nullptr; bool filling_ = false;
     int opcode_ = 0x42; QWidget *okBtn_ = nullptr, *cancelBtn_ = nullptr;
 };

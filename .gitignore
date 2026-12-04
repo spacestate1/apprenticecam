@@ -24,7 +24,9 @@
 /viewer/*.o
 /viewer/core_obj/
 /viewer/cam_cli
+/viewer/ctrl_dump
 /viewer/tool_cli
+/viewer/mdef_dump
 /viewer/ifk_cli
 /viewer/ifk_stl_port
 /viewer/msm_port
@@ -62,6 +64,7 @@ hs_err_pid*.log
 /-o/
 /.claude/*.lock
 /tools/tests/bnciu_test
+/tools/tests/probe_data_test
 /tools/tests/draft_create_test
 /tools/tests/draft_svg
 /tools/tests/draft_ord_test
@@ -77,3 +80,6 @@ hs_err_pid*.log
 
 /iso/
 tools/tests/draft_reset_test
+
+# local-only material (tools/export_public.sh guard list local/secrets.txt; never committed)
+/local/

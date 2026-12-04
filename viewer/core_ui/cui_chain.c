@@ -145,7 +145,7 @@ static int ms_opcode(int t) {
     switch (t) {
     case CAM_SRPARALLEL: return 5; case CAM_SRPROJECT: return 7; case CAM_SRPOCKET: return 10; case CAM_SFPARALLEL: return 0xb;
     case CAM_SFRADIAL: return 0xc; case CAM_SFPROJECT: return 0xd; case CAM_SFCONTOUR: return 0xf; case CAM_SRPLUNGE: return 0x2c;
-    case CAM_BLEND: return 0x6d; case CAM_SRMPOCKET: return 0x83; case CAM_SFPENCIL: return 0x27;
+    case CAM_BLEND: return 0x6d; case CAM_SRMPOCKET: return 0x83; case CAM_SFPENCIL: return 0x27; case CAM_SFFLOW: return 0xe;
     }
     return t == CAM_OPTIROUGH || cam_hst_style(t) >= 0 ? 0x84 : 0;
 }
@@ -481,6 +481,106 @@ static void ms_post_chain(const char *prompt) {
     snprintf(chain_prompt, sizeof chain_prompt, "%s", prompt);
     chain_prompt_upd();
 }
+/* set_flow_surf (@18001d270 l.20915-21146) + FUN_180045b20 (l.45780-45896) for op 0xe (formats/surf_flowline.md K 2): total = the drive +
+   check references, nchk = the check ones (surf_sel_bits, ref flag bit 4); no drive -> nothing. E0 = FUN_180047e00 (rec 0x1348 when
+   tol_exref < it, else rec 0x1240). The dialog edits copies of F (0x1342) / G (0x1340) / E; OK -> F / G written back, 0x1348 = E only
+   when |E - E0| > 1e-6 - and then (several surfaces: FUN_1800666b0's again loop) the analysis and the dialog run again; Cancel -> the
+   op unchanged. The new engine's analysis failing (FUN_180056e50 / FUN_180058390: no dialog, op unchanged) is not checked here
+   (ours, FL-4: the engine refuses at generation). The classic engine's rules (Single row only: G forced 0, warning 283 on Cut
+   direction) and the arrows / Plot edges are the front end's (cui_hooks.flow_data) */
+/* the Flowline data dialog's display (FUN_180037b90 / FUN_180037470; formats/surf_flowline.md N): the boundary-pass file f of the
+   pending op's drive surfaces (generated with the op's record F, as FUN_180058390 runs before the dialog), drawn as colour 8 lines
+   (make_spline_from_pts colour 8: ours lines, not stored entities), and per surface the long (0.1) / short (0.05) arrows of G in colour
+   0x56 (4 on backgrounds 2 / 10; ours 0x56). The arrow length is screen-relative in Mastercam (get_x_scr_scl x len x view +0x760); ours
+   0.1 / 0.05 of the view height. f < 0 clears. Returns the point count, -1 when the analysis fails (cui_flow_err) */
+static double *fl_pts, *fl_ap, *fl_sg, *fl_pp; static int *fl_al, fl_np, fl_na, *fl_sc, fl_ns, fl_npp;
+char cui_flow_err[200];
+int cui_flow_preview(int f, int G) {
+    free(fl_pts); free(fl_ap); free(fl_al); fl_pts = fl_ap = NULL; fl_al = NULL; fl_np = fl_na = 0; cui_flow_err[0] = 0;
+    free(fl_sg); free(fl_sc); free(fl_pp); fl_sg = fl_pp = NULL; fl_sc = NULL; fl_ns = fl_npp = 0;
+    overlay_dirty = 1;
+    if (f < 0) return 0;
+    static CamOp t; memcpy(&t, &pending, sizeof t);
+    if (tool_choice >= 0 && tool_choice < F.ntools) t.p.tool_dia = F.tools[tool_choice].dia;
+    pf_apply(&t.p); t.error[0] = 0;
+    int n = cam_sflow_preview(&F, &t, f, G, &fl_pts, &fl_ap, &fl_al, &fl_na);
+    if (n < 0) { snprintf(cui_flow_err, sizeof cui_flow_err, "%s", t.error); return -1; }
+    fl_np = n; return n;
+}
+int cui_flow_arrows(void) { return fl_na; }
+/* Plot edges (FUN_180066a30 -> FUN_180057d50; N 3.1): ours, overlay segments instead of stored line / point entities (Mastercam stores
+   them inside the dialog's undo transaction; removed at the next toggle - inferred). The edge tolerance typed in the dialog is not
+   re-analysed here (Mastercam re-runs FUN_180056e50 when it changed): the op's stored 0x1348 is used until OK */
+int cui_flow_plot(void) {
+    free(fl_sg); free(fl_sc); free(fl_pp); fl_sg = fl_pp = NULL; fl_sc = NULL; fl_ns = fl_npp = 0; cui_flow_err[0] = 0;
+    static CamOp t; memcpy(&t, &pending, sizeof t);
+    if (tool_choice >= 0 && tool_choice < F.ntools) t.p.tool_dia = F.tools[tool_choice].dia;
+    pf_apply(&t.p); t.error[0] = 0;
+    int n = cam_sflow_plot_edges(&F, &t, &fl_sg, &fl_sc, &fl_pp, &fl_npp);
+    overlay_dirty = 1;
+    if (n < 0) { snprintf(cui_flow_err, sizeof cui_flow_err, "%s", t.error); return -1; }
+    fl_ns = n; return n;
+}
+void fl_overlay(float **pv, int *pn, int *pcap) {
+    for (int i = 0; i < fl_ns; i++) { const unsigned char *c = MC_PALETTE[fl_sc[i]]; const double *s = fl_sg + 6 * i;
+        V3 A = { s[0], s[1], s[2] }, B = { s[3], s[4], s[5] };
+        ov_pt(pv, pn, pcap, A, c[0] / 255.f, c[1] / 255.f, c[2] / 255.f); ov_pt(pv, pn, pcap, B, c[0] / 255.f, c[1] / 255.f, c[2] / 255.f); }
+    for (int i = 0; i < fl_npp; i++) { const unsigned char *c = MC_PALETTE[9]; const double *s = fl_pp + 3 * i; double h = vht * 0.005;   /* a point: a small cross (ours) */
+        for (int k = 0; k < 2; k++) { V3 A = { s[0] - (k ? 0 : h), s[1] - (k ? h : 0), s[2] }, B = { s[0] + (k ? 0 : h), s[1] + (k ? h : 0), s[2] };
+            ov_pt(pv, pn, pcap, A, c[0] / 255.f, c[1] / 255.f, c[2] / 255.f); ov_pt(pv, pn, pcap, B, c[0] / 255.f, c[1] / 255.f, c[2] / 255.f); } }
+    if (!fl_np) return;
+    const unsigned char *c8 = MC_PALETTE[8], *ca = MC_PALETTE[0x56];
+    for (int i = 0; i + 1 < fl_np; i++) {
+        const double *a = fl_pts + 3 * i, *b = a + 3;
+        if (isnan(a[0]) || isnan(b[0])) continue;
+        V3 A = { a[0], a[1], a[2] }, B = { b[0], b[1], b[2] };
+        ov_pt(pv, pn, pcap, A, c8[0] / 255.f, c8[1] / 255.f, c8[2] / 255.f); ov_pt(pv, pn, pcap, B, c8[0] / 255.f, c8[1] / 255.f, c8[2] / 255.f);
+    }
+    for (int k = 0; k < fl_na; k++) {
+        const double *P = fl_ap + 6 * k, *d = P + 3; double L = vht * (fl_al[k] ? 0.1 : 0.05), hl = L * 0.25;
+        V3 A = { P[0], P[1], P[2] }, T = { P[0] + L * d[0], P[1] + L * d[1], P[2] + L * d[2] };
+        float r = ca[0] / 255.f, g = ca[1] / 255.f, bb = ca[2] / 255.f;
+        ov_pt(pv, pn, pcap, A, r, g, bb); ov_pt(pv, pn, pcap, T, r, g, bb);
+        double up[3] = { 0, 0, 1 }, p1[3];
+        if (fabs(d[2]) > 0.9) { up[0] = 1; up[2] = 0; }
+        p1[0] = d[1] * up[2] - d[2] * up[1]; p1[1] = d[2] * up[0] - d[0] * up[2]; p1[2] = d[0] * up[1] - d[1] * up[0];
+        double l = sqrt(p1[0] * p1[0] + p1[1] * p1[1] + p1[2] * p1[2]); if (l < 1e-12) continue;
+        for (int s = -1; s <= 1; s += 2) {
+            V3 H = { T.x - d[0] * hl + s * p1[0] / l * hl * .4, T.y - d[1] * hl + s * p1[1] / l * hl * .4, T.z - d[2] * hl + s * p1[2] / l * hl * .4 };
+            ov_pt(pv, pn, pcap, T, r, g, bb); ov_pt(pv, pn, pcap, H, r, g, bb);
+        }
+    }
+}
+static void ms_flow_data(void) {
+    int total = 0, nchk = 0;
+    for (int i = 0; i < pending.nref; i++) if (pending.ref[i].cls == TP_ECLS_SURF) { total++; if (pending.ref[i].flags & 4) nchk++; }
+    total += pending.nrface;
+    if (total - nchk < 1) return;                  /* l.21037 */
+    for (int again = 1, guard = 0; again && guard < 20; guard++) {
+        again = 0;
+        double tol = mc_systol.tol, e48 = pf_field_get(0x1348, 1), E0 = tol < e48 ? e48 : pf_field_get(0x1240, 1);
+        int F = ms_rs16(0x1342), G = ms_rs16(0x1340), F0 = F, G0 = G; double E = E0;
+        if ((int)pf_field_get(0x1350, 2)) { G = 0; }   /* FUN_180045b20 l.45812-45820: the classic engine (Single row only) forces G = 0 */
+        int ok;
+        ok = cui_hooks.flow_data ? cui_hooks.flow_data(&F, &G, &E, total - nchk) : -1;   /* -1: scripted */
+        if (ok >= 0) ;
+        else if (!strcmp(cui_script_flow, "cancel")) ok = 0;
+        else { ok = 1;
+            if (cui_script_flow[0]) { int f, g; double e; int n = sscanf(cui_script_flow, "%d,%d,%lf", &f, &g, &e);
+                if (n >= 2) { F = f; G = g; } if (n >= 3) E = e; }
+            if (getenv("MCAMUI_FLOW_DUMP")) {   /* scripted: the display with the answer's f / G, and Plot edges, as text (ours) */
+                int n = cui_flow_preview(F & 3, G); printf("(Flowline data display f %d G %d: %d points, %d arrows%s%s)\n", F & 3, G, n, fl_na, n < 0 ? ": " : "", n < 0 ? cui_flow_err : "");
+                for (int k = 0; k < fl_na; k++) printf("  arrow %s at %.4f %.4f %.4f dir %.4f %.4f %.4f\n", fl_al[k] ? "long" : "short", fl_ap[6 * k], fl_ap[6 * k + 1], fl_ap[6 * k + 2], fl_ap[6 * k + 3], fl_ap[6 * k + 4], fl_ap[6 * k + 5]);
+                int ne = cui_flow_plot(), n12 = 0; for (int k = 0; k < fl_ns; k++) n12 += fl_sc[k] == 12;
+                printf("(Plot edges: %d edges, %d in connections (colour 12), %d connection end points%s%s)\n", ne, n12, fl_npp, ne < 0 ? ": " : "", ne < 0 ? cui_flow_err : "");
+                cui_flow_preview(-1, 0); } }
+        cui_flow_preview(-1, 0);                   /* FUN_180037110: undo_go_back + EraseArrows */
+        if (!ok) return;                           /* FUN_180037130 skipped: the op as it was */
+        if (F != F0) pf_field_set(0x1342, 3, F);
+        if (G != G0) pf_field_set(0x1340, 3, G);
+        if (fabs(E - E0) > 1e-6) { pf_field_set(0x1348, 1, E); again = total - nchk >= 2; }   /* l.45855-45883; FUN_1800666b0 */
+    }
+}
 static void ms_post_next(void) {
     int oc = ms_opcode(ms_cam);
     ms_phase = MS_POST; plg_pick = 0;
@@ -518,8 +618,13 @@ static void ms_post_next(void) {
             ms_post_chain("Blend: define chain");
             return;
         }
-        /* step 3: flowline ops (surf_sel_bits + set_flow_surf): no port type. Step 4: the CAD file (msurf_mach_stl, op 0x6b, HST rest
-           material) -> FUN_18001b8a0: NOT DECODED, left out */
+        if (step == 3) {                           /* the flowline step (l.16164-16187): op_is_flowline (8, 0xe, 0x2d, 0x6e, 0x70) and the
+                                                      guard DAT_1804e3750 clear - only op 0xe is a port type */
+            if (oc != 0xe) continue;
+            ms_flow_data();
+            continue;
+        }
+        /* step 4: the CAD file (msurf_mach_stl, op 0x6b, HST rest material) -> FUN_18001b8a0: NOT DECODED, left out */
         ms_generate();
         return;
     }
@@ -712,6 +817,8 @@ void ms_dump(void) {
 int gallery_pick(const char *name) {             /* gallery items this program can generate */
     int t = cam_type_from_label(name);
     if (!t || !loaded) return 0;
+    if (prod_design()) return 0;                     /* the Design product: no toolpath command (no Toolpaths tab; InitOperation returns at once,
+                                                        decomp/mccore_ops.c l.201-202; cui_grpprops.c prod_design) */
     if (geo_chaining) geo_end();                     /* a wireframe chain command's chaining ends (it shares the chain list) */
     cam_clear_selection();
     ms_off();
@@ -1933,6 +2040,7 @@ void cui_chain_config_item(int key, const char *val) {
     if (key == 6014) cfg_chain_mode = v < 1 ? 1 : v;               /* chain_mode_default, < 1 -> 1 */
     if (key == 6006) cfg_sort_mode = v; if (key == 6008) cfg_sync_mode = v;   /* nested_chain_sort_mode, g_chain_sync_mode */
     if (key == 6011) { if (sscanf(val, "%lf", &tv) == 1) cfg_sect_ang = tv; }   /* chain_section_stop_angle (deg) */
+    if (key == 1001) { if (sscanf(val, "%lf", &tv) == 1 && tv > 0) cfg_chain_tol = tv; }   /* chain_tol (core_ui.h; tests: rt_pocket_spl_stepback_*) */
 }
 
 /* ------------------------------------------------------------------------------------------------ script steps */
@@ -1974,7 +2082,7 @@ void chain_dump(void) {
    Unselect All), chainwinmode:1..5 (combo 538), drillun / drillunall / drillok (Drill Point Selection). chainat:X,Y
    needs the UI's click path and stays in each front end. */
 int cui_chain_script(const char *st, const char *arg) {
-    if (!strcmp(st, "chainmode") && arg) { if (!gallery_pick(arg)) printf("    (unknown op %s)\n", arg); }   /* chainmode:Contour - start chaining like the gallery */
+    if (!strcmp(st, "chainmode") && arg) { if (!gallery_pick(arg)) printf(prod_design() ? "    (no toolpath %s: the Design product)\n" : "    (unknown op %s)\n", arg); }   /* chainmode:Contour - start chaining like the gallery */
     else if (!strcmp(st, "chainopt") && arg) { chain_single = atoi(arg); partial_e1 = -1; }   /* chainopt:0|1|2 = Chain / Single / Partial */
     else if (!strcmp(st, "chainopts")) show_chain_opts = 1;   /* open the Chaining Options dialog (screenshots) */
     else if (!strcmp(st, "chainact") && arg) chain_act(atoi(arg));   /* chainact:ID - a Chaining dialog control (chain_act: 549 Point, 1482 C-plane, 358 expand ...) */

@@ -153,7 +153,7 @@ int pv_nci_rewrite(McamFile *f, int index, int groups, char *msg, size_t msgn) {
         if (in) { fseek(in, 0, SEEK_END); long L = ftell(in); fseek(in, 0, SEEK_SET);
             if (L > 0) { len = (size_t)L; d = malloc(len); if (fread(d, 1, len, in) != len) { free(d); d = NULL; } } fclose(in); }
         if (!d) { snprintf(msg, msgn, "cannot read %s", f->path); return 0; }
-        off = f->nci_off;
+        off = f->nci_off; len = mcam_nci_norm(f->major, d, len, off);   /* a 2018 part: the 2017 record layout (mcam_nci_norm, formats/mx_display.md 6) */
     }
     size_t s0 = 0, s1 = 0; int in = 0, found = 0;               /* the -2 .. -3 records of the op (nci_reverse.c find_section) */
     while (off + 2 <= len) {

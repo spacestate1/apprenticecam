@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lathe_rapid.h"
+#define LATHE_STOCK_MCAM
+#include "lathe_stock.h"   /* lathe_active_group (GetActiveLatheGroup 0x1801c4000) */
 #include "lathe_bdry.h"
 #include "lathe_toolgeo.h"
 #include "lathe_axis.h"
@@ -94,6 +96,19 @@ static int optype_from_cut_dir(Lr *r, int p1, int16_t d) {
     if (!r->top) return o == 2 ? 1 : o == 3 ? 0 : o == 6 ? 1 : 0;
     return o == 2 ? 0 : o == 3 ? 1 : o == 6 ? 0 : o - 7 == 0;
 }
+/* LATHEPROJECTCLASS::OpTypeFromGrooveAngle 0x18010fdf0 (A = the groove angle, degrees): outside (-135, -45) by tol: A in [45, 135] (tol) ->
+   TopTurret == 0; else P1: -45 < A < 45 -> 2, else 3; !P1: top -> Orient(0, 1, 0) in {1, 2, 5, 6} ? 0 : 1, bottom -> the opposite.
+   Inside (-135, -45): TopTurret != 0 */
+static int optype_from_groove_angle(const Lr *r, int p1, double a) {
+    double t = fabs(r->tol);
+    if ((t <= fabs(a - -135.0) && a <= -135.0) || (t <= fabs(a - -45.0) && -45.0 <= a)) {
+        if ((fabs(a - 45.0) < t || 45.0 < a) && (fabs(a - 135.0) < t || a < 135.0)) return r->top == 0;
+        if (p1) return (-45.0 < a && a < 45.0) ? 2 : 3;
+        int o = r->orient, in1256 = o == 1 || o == 2 || o == 5 || o == 6;
+        return r->top ? !in1256 : in1256;
+    }
+    return r->top != 0;
+}
 static int optype(Lr *r, int p1) {
     if (r->x4) { refuse(r, "lathe rapids: the X4 lathe tool collision method (registry, LATHEPROJECTCLASS +0x1c) - OpType's tool branch NOT PORTED"); return 0; }
     switch (r->opcode) {
@@ -102,6 +117,8 @@ static int optype(Lr *r, int p1) {
     case 0x40: return 1;
     case 0x42: return r->op[0x1210] != 0;
     case 0x43: return 0;
+    case 0x3e: case 0x44: case 0xd0: case 0xd4: { double a; memcpy(&a, r->op + 0x11f0, 8); return optype_from_groove_angle(r, p1, a); }
+    case 0xe0: case 0xe1: { double a; memcpy(&a, r->op + 0x11d8, 8); return optype_from_groove_angle(r, p1, a); }
     default: break;
     }
     refuse(r, "lathe rapids: LATHEPROJECTCLASS::OpType for this opcode (groove angle / thread / the tool-orientation default) NOT PORTED");
@@ -127,6 +144,15 @@ static int plunge_dir(Lr *r, double y0, double y1) {
         if (s == 3) return 3;
         refuse(r, "lathe rapids: GetPlungeDirection: cut direction out of range (assert 0xac1)"); return -1;
     case 0x40: return (op[0x541] != 0) + 2;
+    case 0x3e: case 0x44: case 0xd0: case 0xd4: {   /* the groove angle op +0x11f0, then the tool orientation (as lathe_groove.c groove_plunge_dir) */
+        double a; memcpy(&a, op + 0x11f0, 8); double t = r->tol;
+        if (fabs(a - -90.0) < t) return 0;
+        if (fabs(a - 90.0) < t) return 1;
+        if (fabs(a) < t) return 2;
+        if (fabs(a - 180.0) < t) return 3;
+        switch (tt) { case 1: case 2: return 1; case 3: case 4: return 0; case 5: case 8: return 2; case 6: case 7: return 3; default: break; }
+        refuse(r, "lathe rapids: GetPlungeDirection: tool orientation out of range (assert 0xb00)"); return -1;
+    }
     default: break;
     }
     refuse(r, "lathe rapids: GetPlungeDirection for this opcode (face: CFaceTpGeometry::GetOpStockFace; groove / thread / cutoff) NOT PORTED");
@@ -865,7 +891,7 @@ static const struct McLbdry *lbdry_by_id(const McamFile *f, int32_t idn) {
 static int load_components(Lr *r, const McamFile *f, const Ops *L, int32_t grp_comp[6]) {
     /* the active lathe group's ops from the last to the first: after the op itself, the first with lathe boundaries
        (OpHasLatheBoundaries 0x18010f890: op +0xb40 / +0xb44); a Stock Model op with lathe stock (0x8b) is refused */
-    int passed = 0; const uint8_t *src = NULL;
+    int passed = L->idx >= L->nl; const uint8_t *src = NULL;   /* (a new op, idx = nl: every op of the list is before it) */
     for (int i = L->nl - 1; i >= 0 && !src; i--) {
         const Op *o = L->list[i]; const uint8_t *op = opr(o);
         if (i == L->idx) { passed = 1; continue; }
@@ -1053,7 +1079,39 @@ static void update_boundaries_arc(Lr *r, int gcode, P a, P b, P c) {
 
 /* ---------------------------------------------------------------------------------------------------------------------------------
  * lathe_rapid_apply */
+/* the moves' frame: the generators hand over NCI-frame moves (x = lathe Z, y = lathe X: XY_to_lathe with the op's tool plane, rows op +0x570
+   +8 .. ; lathe_groove.c's last step), while CLNciFmt's add_rapid_from_prev_pt / update_boundaries_* / SendLToolHome work on prev_nc_pt, a
+   view-frame point (the NCI writer turns each record by XY_to_lathe). For the measured upper-turret plane (rows (0,1,0) (0,0,1) (1,0,0)) both
+   frames agree; a lower-turret plane (row 1 = (0,-1,0): lathe X = -view y, TUTORIAL #1 op 4) does not. NCI = M view with M = ((B6 B7) (B0 B1));
+   M a signed permutation (else refused), so view = M^T NCI. DIR 0: NCI -> view, 1: view -> NCI. (2026-12-02: found when the grooving tool's
+   outline made the component tests reachable - the tool at the NCI point +1.275 met the stock, at the view point -1.275 it does not.) */
+static int lr_plane(const uint8_t *op, double M[4]) {
+    double B[9]; for (int k = 0; k < 9; k++) B[k] = rdd(op + 0x570 + 8 + 8 * k);
+    M[0] = B[6]; M[1] = B[7]; M[2] = B[0]; M[3] = B[1];
+    if (B[3] != 0 || B[4] != 0 || fabs(B[5]) != 1 || B[2] != 0 || B[8] != 0) return 0;
+    for (int k = 0; k < 4; k++) if (M[k] != 0 && fabs(M[k]) != 1) return 0;
+    return fabs(M[0] * M[3] - M[1] * M[2]) == 1;
+}
+static void lr_frame(const double M[4], LfinMove *m, int n, int dir) {
+    int flip = M[0] * M[3] - M[1] * M[2] < 0;
+    for (int i = 0; i < n; i++) {
+        double x = m[i].x, y = m[i].y, cx = m[i].cx, cy = m[i].cy;
+        if (dir == 0) { m[i].x = M[0] * x + M[2] * y; m[i].y = M[1] * x + M[3] * y; m[i].cx = M[0] * cx + M[2] * cy; m[i].cy = M[1] * cx + M[3] * cy; }
+        else { m[i].x = M[0] * x + M[1] * y; m[i].y = M[2] * x + M[3] * y; m[i].cx = M[0] * cx + M[1] * cy; m[i].cy = M[2] * cx + M[3] * cy; }
+        if (m[i].arc && flip) m[i].cw = !m[i].cw;
+    }
+}
+static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn);
 int lathe_rapid_apply(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn) {
+    double M[4];
+    if (n < 0x2938 || *nm < 1) { snprintf(err, errn, "lathe rapids: no moves / short record"); return 0; }
+    if (!lr_plane(rec + 0x68, M)) { snprintf(err, errn, "lathe rapids: the op's tool plane is not a lathe plane with signed unit axes (XY_to_lathe / lathe_to_XY for it NOT PORTED)"); return 0; }
+    lr_frame(M, *m, *nm, 0);
+    int rc = lathe_rapid_apply_view(f, fo, rec, n, m, nm, err, errn);
+    lr_frame(M, *m, *nm, 1);
+    return rc;
+}
+static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn) {
     Lr *r = calloc(1, sizeof *r); int rc = 0;
     Ops L = { f, NULL, 0, -1, 0 };
     if (errn) err[0] = 0;
@@ -1073,10 +1131,10 @@ int lathe_rapid_apply(const McamFile *f, const Op *fo, const uint8_t *rec, uint3
       r->bc.nc_tol = st->nc_tol; r->bc.min_arc_length = st->min_arc_length;   /* mccore nc_tol / min_arc_length (config 1008 / 1003) */
       r->bc.cur_op_541 = op[0x541];                                             /* cur_op +0x541 */
       r->bc.wcs_x = 0; r->bc.wcs_y = 0; }                                        /* BOUNDARYCLASS +0x1340 / +0x1348: InitData's 0 */
-    /* the active lathe machine group (lathe_stock.c lathe_op_stock: f->stock_grp, gtype 1) */
-    const struct McGrpLathe *g = NULL;
-    for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == f->stock_grp) g = &f->lgrp[k];
-    if (!g || g->gtype != 1) { snprintf(err, errn, "lathe rapids: the active machine group is not a lathe group"); goto done; }
+    /* the active lathe machine group (lathe_stock.c lathe_active_group: GetActiveLatheGroup 0x1801c4000, types 1 / 6) */
+    char ge[200];
+    const struct McGrpLathe *g = lathe_active_group(f, ge, sizeof ge);
+    if (!g) { snprintf(err, errn, "lathe rapids: %s", ge); goto done; }
     L.grp = g->id;
     /* the main op list in Operations Manager order */
     L.list = malloc(sizeof *L.list * (size_t)(f->nops + 1));
@@ -1188,6 +1246,9 @@ int lathe_rapid_apply(const McamFile *f, const Op *fo, const uint8_t *rec, uint3
                 xlate(r, (r->top == 0) + 0xc, 0x12, e.x * s, s * e.y);
                 int hit = -2;
                 for (int u = 0; u < 10 && hit == -2; u++) if (lb_b2_in_b1(&r->bc, 0x12, u)) hit = u;
+                if (getenv("LATHE_RAPID_DEBUG") && getenv("LATHE_RAPID_DEBUG")[0] == '3')   /* ours (debug) */
+                    for (int k = 0; k < 0x13; k += (k == 0 ? 0x12 : 1)) for (int i = 0; i < r->bc.p[k].n; i++)
+                        fprintf(stderr, "  first pt (%.4f %.4f) poly %#x %d t%d (%.4f %.4f)-(%.4f %.4f)\n", e.x, e.y, k, i, r->bc.p[k].e[i].type, r->bc.p[k].e[i].s[0], r->bc.p[k].e[i].s[1], r->bc.p[k].e[i].e[0], r->bc.p[k].e[i].e[1]);
                 if (bad(r)) { snprintf(err, errn, "%s", r->err); goto done; }
                 if (hit != -2) { snprintf(err, errn, "lathe rapids: the tool at the first point intersects component polygon %d (Mastercam warns 0x194a .. 0x194d and stops)", hit); goto done; }
             }
@@ -1257,8 +1318,8 @@ done:
 }
 
 /* the groove's ToolTouchesComponent (lathe_rapid.h LrTouch): the components and the tool outline as lathe_rapid_apply loads them */
-struct LrTouch { Lr r; int comps; };
-LrTouch *lathe_touch_open(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, char *err, size_t errn) {
+struct LrTouch { Lr r; int comps; int32_t grp; };
+LrTouch *lathe_touch_open(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, int want_tool, char *err, size_t errn) {
     LrTouch *T = calloc(1, sizeof *T); Lr *r = &T->r; int ok = 0;
     Ops L = { f, NULL, 0, -1, 0 };
     const uint8_t *op = rec + 0x68;
@@ -1271,18 +1332,22 @@ LrTouch *lathe_touch_open(const McamFile *f, const Op *fo, const uint8_t *rec, u
       r->bc.nc_tol = st->nc_tol; r->bc.min_arc_length = st->min_arc_length; r->bc.cur_op_541 = op[0x541]; r->bc.wcs_x = 0; r->bc.wcs_y = 0; }
     if (rd16(op + 0x6d2) != 1) { snprintf(err, errn, "the op's view is not Top"); goto out; }
     r->org = (P){ rdd(op + 0x6d0 + 0x50), rdd(op + 0x6d0 + 0x58) };
-    const struct McGrpLathe *g = NULL;
-    for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == f->stock_grp) g = &f->lgrp[k];
-    if (!g || g->gtype != 1) { snprintf(err, errn, "the active machine group is not a lathe group"); goto out; }
-    L.grp = g->id;
+    char ge[200];
+    const struct McGrpLathe *g = lathe_active_group(f, ge, sizeof ge);   /* GetActiveLatheGroup 0x1801c4000 (types 1 / 6) */
+    if (!g) { snprintf(err, errn, "%s", ge); goto out; }
+    L.grp = g->id; T->grp = g->id;
+    { int sp = 0; char e2[200];   /* OpActiveSpindle(NULL) 0x1800f7b50 (as lathe_rapid_apply) */
+      if (!la_combo_spindle(f, g->id, rd32(op + 0x11bc), &sp, e2, sizeof e2)) { snprintf(err, errn, "OpActiveSpindle: %s", e2); goto out; }
+      r->spindle = sp != 0; }
     L.list = malloc(sizeof *L.list * (size_t)(f->nops + 1));
     for (int i = 0; i < f->nops; i++) if (opr(&f->ops[i])) L.list[L.nl++] = &f->ops[i];
     qsort(L.list, (size_t)L.nl, sizeof *L.list, cmp_seq);
-    for (int i = 0; i < L.nl; i++) if (L.list[i] == fo) L.idx = i;
+    if (!fo) L.idx = L.nl;                                     /* a new op (FO NULL): appended after every stored op (as lathe_op_stock(f, 0, ..)) */
+    else for (int i = 0; i < L.nl; i++) if (L.list[i] == fo) L.idx = i;
     if (L.idx < 0) { snprintf(err, errn, "the op is not in the op list"); goto out; }
     if (!load_components(r, f, &L, (int32_t *)g->comp)) { snprintf(err, errn, "%s", r->err); goto out; }
     for (int k = 0; k < 6; k++) if (lb_polygon_defined(&r->bc, bCompBdrys[k])) T->comps = 1;   /* ComponentsDefined 0x18010c570 */
-    if (T->comps) {   /* the tool outline (polygons 0xc / 0xd), as lathe_rapid_apply */
+    if (T->comps && want_tool) {   /* the tool outline (polygons 0xc / 0xd), as lathe_rapid_apply (WANT_TOOL 0: the components only, CAppBdry) */
         const struct McLtl *tl = NULL;
         for (int i = 0; i < f->nltl; i++) if (f->ltl[i].n >= 4 && rd32(f->ltl[i].body) == rd32(op + 0x544)) { tl = &f->ltl[i]; break; }
         if (!tl) { snprintf(err, errn, "the op's tool (slot %d) is not in the part", rd32(op + 0x544)); goto out; }
@@ -1298,7 +1363,7 @@ LrTouch *lathe_touch_open(const McamFile *f, const Op *fo, const uint8_t *rec, u
         LtgTool t; memset(&t, 0, sizeof t);
         if (!ltg_make(&in, &t)) { snprintf(err, errn, "the tool outline: %s", t.err); ltg_free(&t); goto out; }
         if (!ltg_define_boundary(&r->bc, &t) || r->bc.not_ported) { snprintf(err, errn, "DefineToolBoundary failed%s%s", r->bc.not_ported ? ": " : "", r->bc.not_ported ? r->bc.not_ported : ""); ltg_free(&t); goto out; }
-        r->top = t.top; r->orient = t.orient; ltg_free(&t);
+        r->top = t.top; r->orient = t.orient; r->b78 = t.clear1; r->b80 = t.clear2; r->ttype = t.type; ltg_free(&t);   /* (as lathe_rapid_apply) */
     }
     ok = 1;
 out:
@@ -1307,6 +1372,8 @@ out:
     return T;
 }
 int lathe_touch_comps(const LrTouch *T) { return T->comps; }
+LbClass *lathe_touch_bdry(LrTouch *T) { return &T->r.bc; }
+int32_t lathe_touch_group(const LrTouch *T) { return T->grp; }
 /* TOOLPATHOPCLASS::ToolTouchesComponent 0x1801e0d60(p): the tool polygon ((TopTurret == 0) + 0xc) translated to RemoveWCSOriginFromPt(p) * MathScale
    as polygon 0x12, then B2TouchesB1(0x12, bCompBdrys2[k]) for k = 0 .. 9: the first that touches, else -2 */
 int lathe_touch_test(LrTouch *T, double x, double y) {
@@ -1315,6 +1382,46 @@ int lathe_touch_test(LrTouch *T, double x, double y) {
     xlate(r, (r->top == 0) + 0xc, 0x12, e.x * s, s * e.y);
     for (int u = 0; u < 10; u++) if (lb_b2_touches_b1(&r->bc, 0x12, u)) return u;
     return bad(r) ? -3 : -2;
+}
+/* CLNciFmt::add_rapid_pts 0x1800be1a0's CalcRapidPts step (formats/lathe_nci_records.md 4.6): RemoveWCSOriginFromPt on both points,
+   TOOLPATHOPCLASS::CalcRapidPts 0x1801d8dd0 (OpType(1); CalcRapidPtsOdId with components, BreakRapidMove without), AddWCSOriginToPt on the two
+   outputs. Returns the count (0 / 1 / 2; -1 = no clear corner: the caller's FUN_1801147c0 detour), -3 = refused (ERR) */
+int lathe_touch_rapid_pts(LrTouch *T, double fx, double fy, double tx, double ty, double o[2][2], char *err, size_t errn) {
+    Lr *r = &T->r;
+    if (!T->comps || !lb_polygon_defined(&r->bc, (r->top == 0) + 0xc)) { snprintf(err, errn, "lathe rapids: CalcRapidPts with components needs the tool outline (not loaded)"); return -3; }
+    P a = rem_org(r, (P){ fx, fy }), b = rem_org(r, (P){ tx, ty }), o1 = { 0, 0 }, o2 = { 0, 0 };
+    int s = calc_rapid_pts4(r, a, b, &o1, &o2);
+    if (bad(r)) { snprintf(err, errn, "%s", r->err); return -3; }
+    o1 = add_org(r, o1); o2 = add_org(r, o2);
+    o[0][0] = o1.x; o[0][1] = o1.y; o[1][0] = o2.x; o[1][1] = o2.y;
+    return s;
+}
+/* CLatheToolpath::check_backoff_collision 0x1801ce1e0, its components part (ComponentsDefined != 0): the tool polygon (TopTurret == 0) + 0xc and
+   the stock polygon u4 = spindle 0: (YStatus(0) == 1) ^ !top ... (top: YStatus(0) != 1, bottom: == 1), spindle 1: 2 + the same with polygon 2; either
+   undefined -> 1 (clear). Else P (the groove frame) turned by ANG degrees (RotatePt about 0), RemoveWCSOriginFromPt, * MathScale, + RThetaToXY(2 tol,
+   ang) * MathScale -> Translate(tool, 0x12); Stretch(0x12, 0x13, RThetaToXY(D, ang) * MathScale, 1); 1 = clear (B2TouchesB1(0x13, u4) == 0) */
+int lathe_touch_backoff_clear(LrTouch *T, double px, double py, double ang, double d) {
+    Lr *r = &T->r;
+    if (!T->comps) return 1;
+    int u8 = (r->top == 0) + 0xc, u4;
+    if (r->spindle == 0) u4 = r->top == 0 ? lb_ystatus(&r->bc, 0) == 1 : lb_ystatus(&r->bc, 0) != 1;
+    else u4 = (r->top == 0 ? lb_ystatus(&r->bc, 2) == 1 : lb_ystatus(&r->bc, 2) != 1) + 2;
+    if (!lb_polygon_defined(&r->bc, u8) || !lb_polygon_defined(&r->bc, u4)) return 1;
+    double a = ang * 0.01745329251994329, c = cos(a), sn = sin(a);
+    P v = rem_org(r, (P){ px * c - py * sn, px * sn + py * c });
+    double s = S(r), t2 = r->tol * 2.0;
+    xlate(r, u8, 0x12, v.x * s + t2 * c * s, v.y * s + t2 * sn * s);
+    stretch(r, 0x12, 0x13, d * c * s, d * sn * s);
+    return !lb_b2_touches_b1(&r->bc, 0x13, u4);
+}
+/* CLatheToolpath::CheckGrooveBackoffMove 0x1801cbde0(p): ComponentsDefined 0 -> 1; else Translate(the tool polygon, 0x13, p * MathScale) - p as
+   given (the view frame; no RemoveWCSOriginFromPt there) - and TOOLPATHOPCLASS::RapidPointClear */
+int lathe_touch_backoff_move_clear(LrTouch *T, double x, double y) {
+    Lr *r = &T->r;
+    if (!T->comps) return 1;
+    double s = S(r);
+    xlate(r, (r->top == 0) + 0xc, 0x13, s * x, s * y);
+    return rapid_point_clear(r);
 }
 void lathe_touch_close(LrTouch *T) { if (!T) return; lb_free(&T->r.bc); free(T); }
 

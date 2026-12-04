@@ -206,8 +206,10 @@ static int face_bounds(const McamFile *f, CamOp *op, Gls *out, double lintol) {
         if (ch->avoid) continue;
         if (!ch->closed) { snprintf(op->error, sizeof op->error, "Facing: an open chain - chains_to_pock_bounds' handling of open chains is NOT DECODED"); gls_free(out); return 0; }
         Gl l; int other = 0;
-        for (int k = 0; k < ch->n; k++) { int ty = f->ents[ch->ent[k]].type; if (ty != E_LINE && ty != E_ARC) other = 1; }
-        if (!other) { if (!pk_chain_gl(f, ch, &l)) { snprintf(op->error, sizeof op->error, "Facing: a chain is not planar / not closed (Mastercam warning 0x2309)"); gls_free(out); return 0; } }
+        /* a spline / NURBS curve: break_and_append_ent's line records at chains_to_pock_bounds' tol = record 0x1230 or tol (bnci_face
+           decomp/mcmill_all.c l.102171; cam2d_pock.c pk_spl_recs, 2026-12-02) */
+        for (int k = 0; k < ch->n; k++) { int ty = f->ents[ch->ent[k]].type; if (ty != E_LINE && ty != E_ARC && ty != E_SPLINE) other = 1; }
+        if (!other) { if (!pk_chain_gl(f, ch, lintol, &l)) { snprintf(op->error, sizeof op->error, "Facing: a chain is not planar / not closed (Mastercam warning 0x2309)"); gls_free(out); return 0; } }
         else {   /* ours: chords at the linearization tolerance 0x1230 */
             double *xy, z; int n = cam_chain_polyline(f, ch, lintol, &xy, &z);
             memset(&l, 0, sizeof l);

@@ -16,6 +16,9 @@
  *      [--tab-ramp DEG | --tab-vertical]
  *        cam_cli PART.mcx-9 list [--ids]   (--ids: each chain's entity ids as an ids: spec)
  *        cam_cli PART.mcx-9 ents           (every entity: id, type, geometry, chain index)
+ *        cam_cli PART.mcx-9 probe [--props] (the Probe ops' stored Renishaw programs: statement trees, probe_data.c)
+ *        cam_cli PART.mcx-9 probe-nci ID|all [OUT] [--archive F] (a Probe op's NCI section regenerated, vs the stored one)
+ *        cam_cli PART.mcx-9 probe-edit OUT.archive [--op ID ...] [--set OP:STMT:PROPHEX=VALUE ...] (the probe program with edits)
  *
  * Subcommands (each is one cmd_* function below, its options described there; main picks it):
  *   without a part:  sobool A B, sooff A B, chktrim-test, nci-filter IN OUT ...
@@ -38,6 +41,8 @@
 #include "cam_fileop.h"
 #include "nc_post.h"
 #include "backplot.h"
+#include "probe_data.h"
+#include "probe_regen.h"
 #include "verify.h"
 #include "nci_reverse.h"
 #include "area_mill.h"
@@ -175,6 +180,22 @@ static void write_moves_full(const char *path, const CamOp *op) {
     for (int k = 0; o && k < op->nm; k++)
         fprintf(o, "%.17g %.17g %.17g %d %d %d %.17g %.17g %.17g\n", op->m[k].p.x, op->m[k].p.y, op->m[k].p.z, op->m[k].rapid,
                 op->m[k].arc, op->m[k].cw, op->m[k].cx, op->m[k].cy, op->m[k].feed);
+    if (o)
+        fclose(o);
+}
+
+/* --moves-rec (ours, tools/tests/tab_nci_cmp.py): as --moves-full plus what the NCI writer's record rules read (nci_write.c, ct_lin_mill):
+   sof (a section-start block before the move), apl (the arc's plane), cc, then the point in the op's tool plane (wpt_to_op: the NCI's
+   line records hold tool-plane coordinates) and 1 when that plane is not Top at the origin */
+static void write_moves_rec(const char *path, const CamOp *op) {
+    FILE *o = fopen(path, "w");
+    int top = cam_op_top(&op->p);
+    for (int k = 0; o && k < op->nm; k++) {
+        double w[3] = { op->m[k].p.x, op->m[k].p.y, op->m[k].p.z }, v[3] = { w[0], w[1], w[2] };
+        if (!top) cam_plane_w2v(op->p.tplane, op->p.torg, w, v);
+        fprintf(o, "%.17g %.17g %.17g %d %d %d %.17g %.17g %.17g %d %d %d %.17g %.17g %.17g %d\n", op->m[k].p.x, op->m[k].p.y, op->m[k].p.z, op->m[k].rapid,
+                op->m[k].arc, op->m[k].cw, op->m[k].cx, op->m[k].cy, op->m[k].feed, (int)op->m[k].sof, (int)op->m[k].apl, (int)op->m[k].cc, v[0], v[1], v[2], !top);
+    }
     if (o)
         fclose(o);
 }
@@ -1021,6 +1042,8 @@ static int cmd_nciw(McamFile *f, int argc, char **argv) {
     int ok = 1;
     if (sofonly) {
         nciw_sof(P, &no, first, &b, &st);
+    } else if (f->ops[idx].opcode == 0x132) {   /* Router Block Drill: bnci_multi_drill from the op's points and head (no cam2d moves) */
+        ok = nciw_section(P, &no, NULL, 0, &b, &st, err, sizeof err);
     } else {
         CamOp op;
         if (!cam_op_from_file(f, idx, &op, err, sizeof err)) {
@@ -1121,6 +1144,9 @@ static int cmd_fileop(McamFile *f, int argc, char **argv) {
     for (int i = 4; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--moves-full"))
             write_moves_full(argv[++i], &op);
+    for (int i = 4; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--moves-rec"))
+            write_moves_rec(argv[++i], &op);
     /* --lthread F (ours, tools/tests/lathe_oracle.py): a Lathe Thread's cycle records, "200" + its 8 fields, "201" + its 13 (17 digits) */
     for (int i = 4; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--lthread")) {
@@ -1234,7 +1260,7 @@ static int saveref_port_type(const Op *o, int *st_out) {
     }
     static const int oc3[][2] = {
         { 5, CAM_SRPARALLEL }, { 7, CAM_SRPROJECT }, { 10, CAM_SRPOCKET }, { 11, CAM_SFPARALLEL },
-        { 12, CAM_SFRADIAL }, { 13, CAM_SFPROJECT }, { 15, CAM_SFCONTOUR }, { 39, CAM_SFPENCIL },
+        { 12, CAM_SFRADIAL }, { 13, CAM_SFPROJECT }, { 14, CAM_SFFLOW }, { 15, CAM_SFCONTOUR }, { 39, CAM_SFPENCIL },
         { 44, CAM_SRPLUNGE }, { 109, CAM_BLEND }, { 131, CAM_SRMPOCKET }
     };
     for (size_t k = 0; k < sizeof oc3 / sizeof oc3[0] && !type; k++)
@@ -1302,7 +1328,7 @@ static CamOp *saveref_take_op(McamFile *f, int i, const char *out, int gen) {
     {
         char why[200] = "";
         /* "-": the records only (2018 test copies: their plane ids are not read here) */
-        if (!cam_planes_from_record(o->raw, o->raw_n, &op->p, why, sizeof why) && strcmp(out, "-")) {
+        if (!cam_planes_from_record_f(f, o->raw, o->raw_n, &op->p, why, sizeof why) && strcmp(out, "-")) {
             printf("op %d code %d: planes: %s\n", o->id, o->opcode, why);
             free(op);
             return NULL;
@@ -1417,6 +1443,156 @@ static int cmd_saveref(McamFile *f, int argc, char **argv) {
     if (!ok)
         rc = 1;
     return rc;
+}
+
+/* probe [--props]: ours (test tooling): the PROBE_DATA record (formats/probe.md 3.1, 14) - every Probe op's statement tree
+   (prb_dump_op), --props with every property (names from the local PP_resResources_EN strings when present, prb_names_load),
+   and whether the record rebuilds byte-identical from the tree. Returns the exit code (1: no record / not parsed / rebuild differs). */
+static int cmd_probe(McamFile *f, int argc, char **argv) {
+    int props = argc > 3 && !strcmp(argv[3], "--props");
+    if (!f->probe_body) { printf("no PROBE_DATA record\n"); return 1; }
+    if (props) prb_names_load(NULL);
+    PrbArchive a; char err[256] = "";
+    int rc = prb_archive_parse(f->probe_body, f->probe_n, &a, err, sizeof err);
+    printf("PROBE_DATA record %d: %u bytes, %d ops, probe database %u bytes%s%s\n", f->probe_idn, f->probe_n, a.nops, a.ndb,
+           rc ? ", parse: " : "", rc ? err : "");
+    for (int i = 0; i < a.nops; i++) {
+        const char *cm = "";
+        for (int k = 0; k < f->nops; k++) if (f->ops[k].id == a.ops[i].op_id) cm = f->ops[k].comment;
+        printf("op %d \"%s\"\n", a.ops[i].op_id, cm);
+        prb_dump_op(stdout, &a.ops[i], props);
+    }
+    size_t n; uint8_t *b = prb_archive_build(&a, &n);
+    int same = n == f->probe_n && !memcmp(b, f->probe_body, n);
+    printf("rebuild from the tree: %s\n", same ? "identical" : "DIFFERS");
+    free(b); prb_archive_free(&a);
+    return rc || !same;
+}
+
+/* probe-edit OUT [--op ID ...] [--set OP:STMT:PROPHEX=VALUE ...]: ours (test tooling, formats/probe.md 15.3): the part's PROBE_DATA
+   archive with property edits made as the Probing dialog port makes them (probe_data.c prb_prop_set, the same code as core_ui
+   cui_probe.c pd_set_prop), written as the record body (prb_archive_build). --op keeps only those ops (as tools/probe_wine/make_input.py)
+   so the Wine oracle runs on exactly this file. VALUE as typed in the dialog (a number, an enum value in decimal, "x;y;z"). */
+static int cmd_probe_edit(McamFile *f, int argc, char **argv) {
+    if (!f->probe_body) { printf("FAILED: no PROBE_DATA record\n"); return 1; }
+    PrbArchive a; char err[300];
+    if (prb_archive_parse(f->probe_body, f->probe_n, &a, err, sizeof err)) { printf("FAILED: %s\n", err); return 1; }
+    int keep[64], nkeep = 0, rc = 0, edited[64], nedited = 0;
+    for (int i = 4; i < argc; i++) if (!strcmp(argv[i], "--op") && i + 1 < argc && nkeep < 64) keep[nkeep++] = atoi(argv[++i]);
+    for (int i = 4; i < argc; i++) {
+        if (strcmp(argv[i], "--set") || i + 1 >= argc) continue;
+        char spec[512]; snprintf(spec, sizeof spec, "%s", argv[++i]);
+        char *eq = strchr(spec, '='), *c1 = strchr(spec, ':'), *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (!eq || !c1 || !c2 || c2 > eq) { printf("FAILED: bad --set %s\n", spec); rc = 1; continue; }
+        *eq = *c1 = *c2 = 0;
+        PrbStatement *s = prb_find_statement(&a, atoi(spec), c1 + 1);
+        uint32_t pid = (uint32_t)strtoul(c2 + 1, NULL, 16); PrbProp *p = NULL;
+        for (int k = 0; s && k < s->nprops; k++) if (s->props[k].id == pid) p = &s->props[k];
+        if (!p) { printf("FAILED: op %s statement %s property %x not found\n", spec, c1 + 1, pid); rc = 1; continue; }
+        if (prb_prop_set(p, s->type, eq + 1, err, sizeof err)) { printf("REFUSED: %s\n", err); rc = 1; continue; }
+        printf("op %s %s %x = %s\n", spec, c1 + 1, pid, p->raw);
+        int op_id = atoi(spec), seen = 0;
+        for (int j = 0; j < nedited; j++) seen |= edited[j] == op_id;
+        if (!seen && nedited < 64) edited[nedited++] = op_id;
+    }
+    for (int k = 0; k < a.nops; k++) {   /* Renishaw's load step on the edited ops (prb_op_renishaw_load, formats/probe.md 15.6) */
+        int in = 0; for (int j = 0; j < nedited; j++) in |= a.ops[k].op_id == edited[j];
+        if (in && prb_op_renishaw_load(&a.ops[k], err, sizeof err)) printf("load step: %s\n", err);
+    }
+    if (nkeep) {
+        int w = 0;
+        for (int k = 0; k < a.nops; k++) {
+            int in = 0; for (int j = 0; j < nkeep; j++) in |= a.ops[k].op_id == keep[j];
+            if (in) { PrbOp t = a.ops[w]; a.ops[w] = a.ops[k]; a.ops[k] = t; w++; }
+        }
+        PrbArchive drop = a; drop.ops = a.ops + w; drop.nops = a.nops - w; drop.db = NULL; drop.ndb = 0; drop.rest = NULL; drop.nrest = 0;
+        for (int k = 0; k < drop.nops; k++) {   /* free the dropped ops (prb_archive_free frees a->ops itself: done per op here) */
+            PrbOp *op = &drop.ops[k];
+            for (int l = 0; l < op->nlines; l++) { free(op->lines[l].text); free(op->lines[l].plain); free(op->lines[l].tail); prb_statements_free(op->lines[l].top, op->lines[l].ntop); }
+            free(op->lines); free(op->bytes);
+        }
+        a.nops = w;
+    }
+    size_t n; uint8_t *b = prb_archive_build(&a, &n);
+    FILE *o = fopen(argv[3], "wb"); if (!o || fwrite(b, 1, n, o) != n) { printf("FAILED: write %s\n", argv[3]); rc = 1; }
+    if (o) fclose(o);
+    free(b); prb_archive_free(&a);
+    return rc;
+}
+
+/* probe-nci ID|all [OUT] [--archive F]: ours (test tooling, formats/probe.md 15): the Probe op's NCI section as Mastercam's
+   regeneration writes it (probe_regen_section: make_path + nciw_probe_section), compared with the op's stored section record by record
+   (all bytes but the -3 record's _time32 +0x1c; the section is written at the stored section's file offset). OUT = the section
+   (one op). --archive F = a PROBE_DATA archive in place of the part's (tools/probe_wine/make_input.py / an edited op). */
+static int16_t pn_i16(const uint8_t *b, size_t o) { int16_t v; memcpy(&v, b + o, 2); return v; }
+static int32_t pn_i32(const uint8_t *b, size_t o) { int32_t v; memcpy(&v, b + o, 4); return v; }
+static int cmd_probe_nci(McamFile *f, const char *path, int argc, char **argv) {
+    const char *outp = NULL, *arch = NULL; int all = !strcmp(argv[3], "all"), id = atoi(argv[3]);
+    for (int i = 4; i < argc; i++) {
+        if (!strcmp(argv[i], "--archive") && i + 1 < argc) arch = argv[++i];
+        else outp = argv[i];
+    }
+    uint8_t *ab = NULL; size_t an = 0;
+    if (arch) {
+        FILE *a = fopen(arch, "rb"); if (!a) { printf("FAILED: %s\n", arch); return 1; }
+        fseek(a, 0, SEEK_END); an = (size_t)ftell(a); fseek(a, 0, SEEK_SET); ab = malloc(an ? an : 1);
+        if (fread(ab, 1, an, a) != an) an = 0; fclose(a);
+    }
+    NciwPart *P = nciw_part_load(path);
+    int nbad = 0, nok = 0;
+    for (int i = 0; i < f->nops; i++) {
+        if (f->ops[i].opcode != 150 || (!all && f->ops[i].id != id)) continue;
+        uint8_t *st = NULL; size_t sn = 0;
+        int have = mcam_op_nci_section(f, i, &st, &sn);
+        long base = have && sn >= 0x16 ? (long)pn_i32(st, 2 + 0x10) : 0;
+        uint8_t *sec = NULL; size_t secn = 0; char err[300] = "";
+        if (probe_regen_section(f, P, i, ab, an, base, &sec, &secn, err, sizeof err)) {
+            printf("op %d: REFUSED: %s\n", f->ops[i].id, err); nbad++; free(st); continue;
+        }
+        if (outp && !all) { FILE *o = fopen(outp, "wb"); if (o) { fwrite(sec, 1, secn, o); fclose(o); } }
+        /* record by record. Not compared: +0x10 (the record's file offset) beyond the offset the records ours adds shift it by, the
+           time stamps (-2 +0x24, -3 +0x1c). Records ours writes and the stored section lacks are stepped over and counted: 1040 / 1041
+           (make_path's no-path markers) and 20020 / 20021 (2017 writes them, the X8 / X9 writers did not: formats/nci_writer.md 6) */
+        size_t a = 0, b = 0; int nrec = 0, ndiff = 0, nhid = 0, n2002x = 0, nmot = 0, nmotd = 0; char first[200] = "", kinds[400] = "";
+        while (a + 2 <= secn || (have && b + 2 <= sn)) {
+            int ha = a + 2 <= secn, hb = have && b + 2 <= sn;
+            uint16_t la = ha ? (uint16_t)(sec[a] | sec[a + 1] << 8) : 0, lb = hb ? (uint16_t)(st[b] | st[b + 1] << 8) : 0;
+            int ga = ha ? pn_i16(sec, a + 2) : 99999, gb = hb ? pn_i16(st, b + 2) : 99999;
+            if (ha && ga != gb && (ga == 0x410 || ga == 0x411)) { nhid++; a += 2 + la; continue; }
+            if (ha && ga != gb && (ga == 20020 || ga == 20021)) { n2002x++; a += 2 + la; continue; }
+            int same = ha && hb && la == lb && ga == gb, nd = 0; char bytes[300] = ""; size_t bl = 0;
+            for (size_t k = 0; same && k < la; k++) {
+                if ((ga == -3 && k >= 0x1c && k < 0x20) || (ga == -2 && k >= 0x24 && k < 0x28)) continue;
+                if (k >= 0x10 && k < 0x14) {
+                    if (k == 0x10 && la >= 0x14 && (long)pn_i32(sec, a + 2 + 0x10) - (long)pn_i32(st, b + 2 + 0x10) != (long)a - (long)b) { nd++;
+                        if (bl < 250) bl += (size_t)snprintf(bytes + bl, sizeof bytes - bl, " +10(offset)"); }
+                    continue;
+                }
+                if (sec[a + 2 + k] != st[b + 2 + k]) { nd++; if (bl < 250 && nd <= 16) bl += (size_t)snprintf(bytes + bl, sizeof bytes - bl, " +%zx %02x/%02x", k, sec[a + 2 + k], st[b + 2 + k]); }
+            }
+            if (nd) same = 0;
+            nrec++;
+            if (ga == 0 || ga == 1) { nmot++; nmotd += !same; }
+            if (!same) {
+                ndiff++;
+                if (!first[0]) snprintf(first, sizeof first, "record %d: ours %d (%u bytes), stored %d (%u bytes)", nrec, ha ? ga : 0, la, hb ? gb : 0, lb);
+                char k1[16]; snprintf(k1, sizeof k1, " %d", hb ? gb : ga);
+                if (strlen(kinds) + strlen(k1) < sizeof kinds - 1) strcat(kinds, k1);
+                if (getenv("PNCI_V")) printf("  rec %d g %d/%d len %u/%u:%s\n", nrec, ga, gb, la, lb, bytes);
+            }
+            if (ha) a += 2 + la;
+            if (hb) b += 2 + lb;
+        }
+        printf("op %d: %s, %d records, motion %d/%d equal%s%s%s%s", f->ops[i].id, !have ? "no stored section" : ndiff ? "DIFF" : "IDENTICAL", nrec,
+               nmot - nmotd, nmot, nhid ? ", ours adds make_path's no-path 1040 / 1041" : "", n2002x ? ", ours adds 20020 / 20021" : "",
+               ndiff ? ", differing records:" : "", kinds);
+        printf("\n");
+        if (ndiff || !have) nbad++; else nok++;
+        free(sec); free(st);
+    }
+    nciw_part_free(P); free(ab);
+    printf("probe-nci: %d identical, %d not\n", nok, nbad);
+    return nbad ? 1 : 0;
 }
 
 /* list [--ids]: the part's chains (index, entities, z, box, area). Returns the exit code. */
@@ -1937,7 +2113,7 @@ static int cmd_operation(McamFile *f, int argc, char **argv) {
         "", "contour", "pocket", "drill", "face", "slot", "helix", "circle", "thread", "dynamic", "area", "dyncontour",
         "peel", "optirough", "srpocket", "srparallel", "waterline", "sfparallel", "raster", "arearough", "spiral",
         "radial", "scallop", "sfcontour", "hstproject", "srproject", "engrave", "pencil", "blend", "srmpocket",
-        "srplunge", "sfradial", "sfproject", "horizarea", "sfpencil", "lface"
+        "srplunge", "sfradial", "sfproject", "horizarea", "sfpencil", "lface", "sfflow"
     };
     int type = 0;
     for (int t = 1; t < CAM_NTYPES; t++)
@@ -2074,6 +2250,12 @@ int main(int argc, char **argv) {
         return cmd_list(&f, argc, argv);
     if (!strcmp(argv[2], "ents"))
         return cmd_ents(&f);
+    if (!strcmp(argv[2], "probe"))
+        return cmd_probe(&f, argc, argv);
+    if (!strcmp(argv[2], "probe-nci") && argc > 3)
+        return cmd_probe_nci(&f, argv[1], argc, argv);
+    if (!strcmp(argv[2], "probe-edit") && argc > 3)
+        return cmd_probe_edit(&f, argc, argv);
 
     /* ---- anything else: an operation type */
     return cmd_operation(&f, argc, argv);

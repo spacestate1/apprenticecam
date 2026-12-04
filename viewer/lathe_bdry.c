@@ -32,7 +32,7 @@ typedef Cc2CtourRec CR;   /* lathe_ccomp2d.h */
 typedef char cr_size_check[sizeof(CR) == 0x60 ? 1 : -1];
 /* intpt_type (0x30): +0 point, +0x10 t on the boundary entity, +0x18 t on the other entity, +0x20 / +0x24 indices, +0x28 type
    (AddIntPt 0x18003e9b0, d.11223-11229) */
-typedef struct { double p[2], t1, t2; int32_t i1, i2; uint8_t type; uint8_t pad[7]; } IPT;
+typedef LbIpt IPT;   /* lathe_bdry.h */
 typedef char ipt_size_check[sizeof(IPT) == 0x30 ? 1 : -1];
 /* the class scratch: the intersection list this+0x48 (100 entries) and its count this+0x1308 */
 typedef struct { IPT ip[100]; int32_t nip; int32_t b2cut; /* this+0x40 (B2CutB1) */ } Priv;
@@ -4214,3 +4214,34 @@ int lb_pts_to_arc_ent(LbClass *c, const double p1[2], const double p2[2], const 
     arc_2d_to_3d(out, 1, 0.0, a2);
     return 1;
 }
+
+/* ------------------------------------------------------------------------------------------------------------------------------
+ * The free boundary-entity helpers for mclathe's CAppBdry (EEBoundary.cpp; lathe_appbdry.c, formats/lathe_groove_bdry.md): the same
+ * statics as above, entered with the class C (its tolerances). Added 2026-12-02 (branch lathe-groove-bdry). */
+int16_t lb_test_point_t(LbClass *c, int k, const double p[2], double tl, double f, char raw)
+{ ENTER(c); if (kbad(k)) return -1; return TestPointT(k, p, tl, f, raw); }   /* TestPoint 0x18003ccb0 (idx, pt, tol, scale, raw) */
+void lb_intersect_line_bdry(LbClass *c, const LbEnt *bd, long n, const LbEnt *L, long iL, long max, LbIpt *ip, int32_t *nip)
+{ ENTER(c); IntersectLineBdry(bd, n, L, iL, max, ip, nip); }                   /* IntersectLineBdry 0x180045e80 */
+/* IntersectBdrys 0x180045da0 (formats/lathe_rough_rest.md 13.6.2): every entity j of B in order until the count reaches MAX: a line ->
+   IntersectLineBdry(A, na, B[j], j, ..), an arc -> IntersectArcBdry(A, na, B[j], j, ..); returns the count */
+long lb_intersect_bdrys(LbClass *c, const LbEnt *a, long na, const LbEnt *b, long nb, long max, LbIpt *ip)
+{
+    ENTER(c);
+    int32_t nip = 0;
+    for (long j = 0; j < nb && nip < max; j++) {
+        if (b[j].type == 2) IntersectLineBdry(a, na, &b[j], j, max, ip, &nip);
+        else IntersectArcBdry(a, na, &b[j], j, max, ip, &nip);
+    }
+    return nip;
+}
+void lb_ent_pt2d(LbClass *c, const LbEnt *e, double t, double p[2]) { ENTER(c); GetEntPt2d(e, t, p); }          /* GetEntPt2d 0x180044a60 */
+double lb_tan_to_bdry_ent(LbClass *c, const LbEnt *e, double t, double u[2]) { ENTER(c); return TanToBdryEnt(e, t, u); }   /* 0x180047100 */
+void lb_reverse_bdry_ent(LbClass *c, LbEnt *out, const LbEnt *e) { ENTER(c); ReverseBdryEnt(out, e); }           /* ReverseBdryEnt 0x180046600 */
+void lb_xlate_bdry_ent(LbClass *c, const LbEnt *in, const double v[3], LbEnt *out) { ENTER(c); XlateBdryEnt(in, v, out); }   /* 0x180047820 */
+/* CtourRecs2BdryEnts 0x180041ee0 (rec 0-based array as the DLL's, n = the DLL's count argument); a calloc'd list (free()), *cnt */
+LbEnt *lb_ctour_recs_to_bdry_ents(LbClass *c, const Cc2CtourRec *rec, long n, long off, uint8_t b6, int32_t *cnt)
+{ ENTER(c); return CtourRecs2BdryEnts(rec, n, off, b6, cnt); }
+int lb_import_bdry_ents(LbClass *c, int k, const LbEnt *e, long n, double scale)   /* ImportBdryEnts 0x180036fb0 (colour / +0x54: display) */
+{ ENTER(c); if (kbad(k)) return 0; return ImportBdryEnts(k, e, n, scale, 0, 1); }
+int lb_p2equal(const double a[2], const double b[2], double t) { return p2Equal(a, b, t); }   /* p2Equal (mcmachinedef) */
+int lb_p3equal(const double a[3], const double b[3], double t) { return p3Equal(a, b, t); }   /* p3Equal 0x1800ee3e0 */

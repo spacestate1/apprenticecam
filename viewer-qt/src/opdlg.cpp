@@ -906,7 +906,7 @@ ToolListDialog::ToolListDialog(QWidget *parent) : FloatDlg("Tool List", parent) 
 void ToolListDialog::refresh() {
     filling_ = true;
     tl6410_prepare();
-    const char *m = tl6410_libfile(); lib_->setText(QString::fromUtf8(m));
+    const char *m = ui_path(tl6410_libfile()); lib_->setText(QString::fromUtf8(m));   /* LP-PATH-1: the host path */
     lib_->setToolTip(m[0] ? QString::fromUtf8(tlib_ok ? tlib.path : m) : QString());   /* UILabel::EnableDataTip */
     char cnt[64]; tl6410_count_text(cnt, sizeof cnt); count_->setText(QString::fromUtf8(cnt));
     for (QRadioButton *rb : radio_) rb->setChecked(tl6410_dispmode() == rb->property("mode").toInt());   /* FUN_18086d050: its own key */

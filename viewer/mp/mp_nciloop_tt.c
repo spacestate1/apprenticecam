@@ -15,8 +15,10 @@
  *     @1800cc0f0 / CheckToolUsed @1800cc280, rd1018_wrtt @1800cd1b0, CPostRunNciUtil::SetMinMax @180129300 /
  *     InitMinMax @180127570 / UnAssembleSetGetValueHelper @180129530, BackupBufferBreak @180125f80 /
  *     RestoreBufferBreak @1801288b0.
- * Probing is not ported anywhere in this engine: CPostRunComponents +0x1150 (GetProbeOption) is taken as 0, i.e.
- * PostSupportsProbe() = 0, GetProbeActiveOutputOption() = -1, the probe tool flag (+0x210 +0xf8, +0x1148) = 0. */
+ * Probing (formats/probe_post1.md, mp_nciloop_probe.c): CPostRunComponents +0x1150 (UnAssembleProbeOption) is 0 unless the NCI
+ * has a 1042 probe block; then the validator compares probe tools (+0x30) separately and the tool table build tracks the
+ * probe block flag (PPostToolList +0xf8). NOT DECODED: the tool list's probe maps (FUN_180156ef0's probe entries,
+ * FUN_180157fa0 / tl_query probe modes) and wrtt's probe branches - taken as 0 there. */
 
 /* ---------------------------------------------------------------------------------------------------------------
  * CPostValidateToolChanges (0x60 bytes). Field = mcpost offset.
@@ -37,6 +39,7 @@ typedef struct {
     short *g;          /* +0x48 strt_nci gcode (NCI mode) / +0x50 strt_tooltable +0x162 (tool-table mode) */
     unsigned *fl;      /* strt_nci +0xbe0 / strt_tooltable +0x30 */
     char nci_mode;     /* +0x58 */
+    unsigned opt;      /* ours: CPostRunComponents +0x1150 (this +8 -> +0x1150); 0 = PostSupportsProbe() false */
 } Vtc;
 
 #define TT_FORCED 0x4000000u   /* strt_nci +0xbe0 / strt_tooltable +0x30 bit set by ProbeToolChangeForce */
@@ -57,12 +60,13 @@ static int vtc_force(Vtc *v, short code, int noflag)
     if (!noflag && v->fl) *v->fl |= TT_FORCED;
     return 1;
 }
-/* ValidateToolChange1000_1002 @1801f0fb0 (PostSupportsProbe() = 0) */
+/* ValidateToolChange1000_1002 @1801f0fb0 (with PostSupportsProbe: against the previous probe tool +0x30 when +0x28 < +0x38) */
 static int vtc_1000_1002(Vtc *v)
 {
-    short code = v->cur == v->prev ? 1000 : 0x3ea;
+    double cmp = v->opt == 0 ? v->prev : (v->nprev < v->nprevp ? v->prevp : v->prev);
+    short code = v->cur == cmp ? 1000 : 0x3ea;
     int r = vtc_force(v, code, 0);
-    if (v->fl) *v->fl &= ~TT_FORCED;      /* (+0x1c || !PostSupportsProbe) */
+    if ((v->isprobe || v->opt == 0) && v->fl) *v->fl &= ~TT_FORCED;   /* (+0x1c || !PostSupportsProbe) */
     return r;
 }
 /* FilterRedundant1001 @1801f0b40 */
@@ -77,26 +81,30 @@ static int vtc_force1002(Vtc *v)
     if (v->force) { vtc_force(v, 0x3ea, 1); return 1; }
     return 0;
 }
-/* ProcessNeedStartToolChange @1801f0c70 (+0x1150 == 0 -> the flag argument is 1) */
+/* ProcessNeedStartToolChange @1801f0c70 (the flag argument = +0x1150 == 0) */
 static int vtc_need_start(Vtc *v)
 {
-    if (v->need_start == 0 && !v->probe_in) { vtc_force(v, 0x3e9, 1); v->need_start = 1; return 1; }
+    if (v->need_start == 0 && !v->probe_in) { vtc_force(v, 0x3e9, v->opt == 0); v->need_start = 1; return 1; }
     return 0;
 }
-/* ValidateFirstToolChange @1801f0cc0: with +0x41 == 0 the first tool change becomes a 1001 (the probe branches need
-   +0x1150 != 0) */
+/* ValidateFirstToolChange @1801f0cc0 (its _MCAsserts on param_1 left out) */
 static int vtc_first(Vtc *v)
 {
     if (!v->probe_in) { vtc_force(v, 0x3e9, 1); v->need_start = 1; return 1; }
-    vtc_force(v, 0x3e9, 1);                /* NOT DECODED: probe option branches (+0x1150 bits 12/14) */
-    v->need_start = 0;
-    return 0;
+    int bits = (v->opt & 0x1000) || (v->opt & 0x4000);
+    if (v->opt == 0 || (v->probe_opt == 0 && !bits)) { vtc_force(v, 0x3e9, 1); v->need_start = 0; return 0; }
+    if (v->probe_opt == 0) { vtc_force(v, 0x3e9, 1); v->need_start = 2; return 1; }
+    if (!bits) {
+        if (v->probe_opt == 1) { vtc_force(v, 0x3e9, 0); v->need_start = 1; return 0; }
+        vtc_force(v, 0x3ea, 0); v->need_start = 0; return 0;
+    }
+    vtc_force(v, 0x3e9, 0); v->need_start = 2; return 1;
 }
 /* ValidateRectifyToolChanges @1801f0e60 (p1 = CPostRunComponents +0x38e, p2 = +0x390) */
 static int vtc_rectify(Vtc *v, short p1, short p2, double force, double tool, int probe, short popt, short *g,
                        unsigned *fl)
 {
-    (void)p1;
+    (void)p1;                              /* ValidateFirstToolChange's param_1: only its _MCAsserts read it */
     if (!g) return 0;
     v->force = force == 1.0;
     v->probe_opt = popt;
@@ -261,6 +269,8 @@ static void build_tool_table(Nci *N)
 {
     Vtc v;
     vtc_init(&v, 0);
+    v.opt = N->r->probe_opt;
+    N->pr.f8 = 0;
     short p2 = (short)(int)V("force_tlchg$");
     double force = 0.0, lstation = 0.0, combo = 0.0;
     int first = 1;
@@ -272,6 +282,17 @@ static void build_tool_table(Nci *N)
         if (rc->g == 0x3fc) { double f[13] = {0}; scan_d(rc->prm, f, 13); force = f[11]; continue; }
         if (rc->g == 0x3f8) { double f[14] = {0}; scan_d(rc->prm, f, 14); lstation = f[13]; continue; }
         if (rc->g == 950) { double f[4] = {0}; scan_d(rc->prm, f, 4); combo = f[3]; continue; }   /* CPostGcode950 +0x38 */
+        if (rc->g == 0x412) {                    /* FUN_180157120 (+0xf8 = 1), ValidatedProbeOn1042 (ours: done by read_all) */
+            N->pr.f8 = 1;
+            if (N->pr.need_bett == 1) {
+                N->pr.need_bett = 2;
+                prb_check_prevent_sof(N, N->tl.f9);
+                unsigned o = N->r->probe_opt;
+                if (((o & 0x100000) || (o & 0x400000)) && V("bldnxtool$") != 0.0) N->r->probe_1154 |= 0x10000000;
+            }
+            continue;
+        }
+        if (rc->g == 0x413) { N->pr.f8 = 0; continue; }   /* FUN_180157130 */
         if (!(999 < rc->g && rc->g < 0x3eb)) continue;
         double f[4] = {0};
         scan_d(rc->prm, f, 4);
@@ -279,7 +300,7 @@ static void build_tool_table(Nci *N)
         tl_add(N, use_l ? 0.0 : f[3], i);
         if (first) { N->r->axcombo = (int)combo; first = 0; }    /* strt_tooltable +0x38 of the first record */
         short g = (short)rc->g;
-        vtc_rectify(&v, 0, p2, force, use_l ? lstation : f[3], 0, -1, &g, &rc->fl);
+        vtc_rectify(&v, N->r->tt_38e, p2, force, use_l ? lstation : f[3], N->pr.f8, prb_active_opt(N, 0), &g, &rc->fl);
         rc->g = g;
     }
     tl_finish(N);

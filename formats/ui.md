@@ -877,3 +877,56 @@ relative to the centre), the Mastercam view state and the drawing.
 Ours / not from Mastercam: shader lighting of solids (headlight), the 48-segment simulation tool, the solid unit
 guess, the corner view indicator letters. The fixed "+-0.5 cross" point marker of mcam_load.c is gone (point
 polylines are the bare point).
+
+## Linux paths (LP-PATH-1)
+
+User decision LP-PATH-1 (2026-12-02, formats/user_decisions.md): the Linux build shows and accepts Linux paths; the saved .mcam keeps
+Mastercam's Windows strings. The Windows build (viewer/platform.h `_WIN32`) is unchanged. An approved deviation from Mastercam's display.
+
+Helpers (viewer/paths.h; tested by tools/tests/lp_path_test.sh, a fake Windows disk in a temporary folder):
+- `path_for_display(stored)`: "X:\..." whose drive has a paths.conf `drive_x`, and "%MCAMDIR%..." / "<APP_DIR_SHARED>..." when a shared
+  folder is known (paths.conf `shared`, else the imported copy <config dir>/shared) -> the host path `host_path()` gives (names
+  case-matched to the disk where they exist, as written where they do not; a trailing separator kept). Not mappable (drive not
+  configured, "\\server\...", a relative Windows name such as "Ops\Mill_MM.mcam-defaults") and Linux paths: shown unchanged.
+- `path_from_user(typed, stored)`: the shown text given back unchanged -> the stored bytes. A Linux absolute path -> below the shared
+  folder: the stored field's own token ("%MCAMDIR%" spelled as stored, or "<APP_DIR_SHARED>") when the field used one; else below a
+  `drive_x` mount (the deepest) -> "X:\..." (the stored letter when it is the same drive, else upper case); the user folder has no token
+  here and maps through its drive. Otherwise (no mount, relative, a Windows path typed) stored as typed.
+- core_ui `ui_path(stored)` (cui_misc.c): `path_for_display` with a 64-entry cache, for the core texts and the Qt widgets.
+
+Survey (2026-12-02; 22 places looked at). Shown through `ui_path` / stored through `path_from_user` (15):
+1. Machine Group Properties > Files 296 Toolpath directory (control NCPrefix, e.g. "C:\Users\admin1\Documents\gcode-posts\") - gp_text
+2. Files 604 Post (CCNCMachine::PostProcFile, "%MCAMDIR%mill\Posts\MPFAN.PST")
+3. Files 625 Tool Library (ToolLibFile)
+4. Files 627 Operation Library (OpLibFile)
+5. Files 623 Operation Defaults (OpDfltsFile)
+6. Files page check FUN_1801e2f70: "Invalid file name\n\n<OpDfltsFile / ToolLibFile>" (files_check)
+7. Tool page > Select library tool (dialog 6410): the library label (opdlg.cpp ToolListDialog) and its test dump (tl6410)
+8. Post with Mastercam post: "Not posted: the post ... was not found" (cui_ops.c post_ops_mp)
+9. Tool Manager Report: "Tool Manager report: no template ..." (cui_toolmgr.c tm_report; config 31020 + "MSC\...rpx")
+10. Nesting Results details: "<REPORT>\n(file not found)" (cui_nest.c ns_details; not upper-cased as Mastercam does - user decision LP-PATH-4)
+11. Stock Setup 364 STL file combo (the file name of the shown path) and the browse dialog's start folder (mainwindow.cpp)
+12. Stock Setup "Cannot open file: %s\nFile not found" (st_open)
+13. Stock "File does not exist.\n\n%s" (stock_ok)
+14. Stock model messages / dumps naming the STL file (stk_name)
+15. Input: Stock Setup STL browse 1253 (st_browse_done): a picked Linux path below a drive mount is stored "C:\..." (LP-PATH-2: keep);
+    the stored STL file is opened through host_path (LP-PATH-3: keep)
+Looked at, nothing to change (7): Files 607 From file / 602 Control and the gpdump machine line (file names only, PathFindFileName);
+the Tool Manager library path, its tooltip, report LIBNAME and messages (tlib.path is already a host path); window title, recent files,
+backstage, File > Open / Save dialogs (the part's own Linux path); posted NC file names and Post messages (built from the part's folder);
+Save parameters to defaults file messages (cui_defaults.c: host paths from lib_host); Create Letters folder (typed Linux); Toolpaths
+manager labels / tooltips (names, no paths).
+Not covered: messages from the Mastercam post engine (viewer/mp: the .pst's own include / output names); the Files page and the
+material / holder files are not edited here, so they have no input side.
+
+Read-only today: every path on the Files page is a machine / control value the save cannot write (CCNCMachine::SaveControlToDb is not
+ported), so a typed Files-page path cannot be stored yet; when those fields become editable, take the text with `path_from_user(text,
+<the stored value>)`. The only saved path field of the sheet is Stock Setup's STL file.
+
+Tests: the suites copy the user's paths.conf, so the shown paths depend on the machine. tools/tests/golden_lib.sh `gold_put` turns the
+paths.conf roots in the text outputs into tokens, the deepest first (shared -> `<SHARED>`, user -> `<USER>`, drive_x -> `<DRIVE_X>`;
+MCAMUI_<KEY> overrides as the app takes them), so a golden reads e.g. `604='<SHARED>/mill/Posts/MPFAN.pst'` on any machine whose
+paths.conf points at a copy of the shared folder. Scenes (stockplanes): lp_stl_drive (MCAMUI_DRIVE_C = the work folder: the picked
+@D@/box_bin.stl is shown as box_bin.stl, stored and saved as "C:\box_bin.stl" - `stocksetup file stored` line, the saved part reopened;
+an untouched second save is byte-identical), lp_stl_nodrive (a path under no mount: stored as typed), lp_files_nodrive (MCAMUI_DRIVE_C
+empty: the toolpath directory stays "C:\...", the %MCAMDIR% paths still map).

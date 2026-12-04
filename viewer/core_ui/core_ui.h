@@ -47,6 +47,10 @@ typedef struct {
     int (*ask_yes_no)(const char *caption, const char *text);   /* a Yes / No question (Yes the default button); 1 = Yes. NULL = Yes */
     int (*ask_choice)(const char *caption, const char *text, const char **buttons, int n);   /* a dialog of N push buttons: the index pressed
                                                                 (the last = Cancel / closed); NULL = cui_script_choice */
+    /* the Flowline data dialog 141 (CEditFlow, formats/surf_flowline.md K 2.5): F = record 0x1342 (bit 0 Cut direction, bit 1 Offset),
+       G = 0x1340 (bit 0 Start, bit 1 Step direction), E = the edge tolerance (518), NDRIVE the drive surface count; 1 = OK (the values
+       written back), 0 = Cancel, -1 (or NULL) = cui_script_flow */
+    int (*flow_data)(int *F, int *G, double *E, int ndrive);
     int (*ask_save_path)(char *path, size_t n, const char *suffix);   /* a Save As file dialog on PATH (the platform's overwrite question);
                                                                 1 = OK (PATH = the chosen file), 0 = Cancel */
     /* build_overlay: entities drawn in the select colour besides the selection (chained, picked by a command) and the
@@ -437,6 +441,11 @@ void dim_box_dump(int e);
 int dp_reset_point(unsigned char E[0x810]);
 int dp_regen_point(unsigned char E[0x810], const unsigned char ap[0x98]);   /* FUN_180305b40 with the updated aPoint (cui_draft_pt.c) */
 int dim_follow_move(const int *o, const int *m, int n, int *nref, const char **why);   /* the dimensions following a Move's geometry (cui_dim.c) */
+void dim_clip_refs(int d, int slot[4][2], int *base);   /* Copy: the entities dimension D's aPoint slots / ordinate base name (-1 none; cui_dim.c) */
+int dim_paste_make(const unsigned char E[0x810]);      /* Paste: a dimension made from a clipboard record (its slots fixed by dim_paste_fix) */
+int dim_paste_fix(const int *nd, const int (*slot)[4][2], const int *base, int n, const int *map, int nmap, int *nref, const char **why);
+                                                     /* Paste: FUN_180290aa0 / FUN_1802f2480 on the N pasted dimensions ND (MAP: copied entity -> pasted
+                                                        entity); the drafting edit transaction of the other dimensions it changed, -1 none */
 int dim_xform_rec(unsigned char E[0x810], int d, const double m[9], const double t[3], int kind, double scale, const char **why);   /* a copy of dimension D's record through the transform (cui_dim.c) */          /* DfResetEnt's point regeneration (cui_draft_pt.c) */                           /* tests: dimbox:E */
 int dim_win_rect(int e, float x0, float y0, float x1, float y1, int *in, int *any);   /* the window test of dimension E (screen rectangle); 0 = not tested */                                 /* dimension entity E shown: level visible, not blanked, not hidden (Alt+E) */
 void dim_attr_put(int e);                           /* Home > Attributes: the record copies' header from the Ent */
@@ -1077,6 +1086,7 @@ extern double dr_dpl[12]; void fl_draft_select_dir(void); int fl_draft_stage(voi
 void ex_start_loft(void); void ex_start_sweep(void); void ex_btn_along_chain(void); extern Chain ex_path; extern int ex_path_phase;   /* Solids > Sweep (cui_extrude.c) */
 int ex_chain_plane(const Chain *c, double n[3], double *d);   /* the plane holding a chain's lines / arcs (cui_feat.c) */
 void ex_start_revolve(void); int ex_rev_axis_ok(void); void ex_btn_select_axis(void); void ex_reverse_axis(void);   /* Solids > Revolve (cui_extrude.c) */
+extern int ex_axis_wait;                         /* Revolve: the axis prompt (sld 456) after the first chaining, before the panel (FUN_180151ce0) */
 extern ExtrudeParams ex_sess, ex_p; extern int ex_sess_single, ex_auto_op, ex_min_dist, ex_autoprev;
 extern char ex_name[64];
 extern int ex_single, ex_prev, ex_cdir[256], ex_cid[256], ex_ninit, ex_thin_auto, ex_panel, ex_edit_idx, ex_tab;
@@ -1333,6 +1343,10 @@ void op_buffers_purge(int mask);                 /* DeleteBufferedOperations: 1 
 void op_buffers_reset(void);                     /* a new / opened part */
 extern int op_del_prompt;
 extern int cui_script_yes;
+extern char cui_script_flow[64];
+int cui_flow_preview(int f, int G);              /* the Flowline data dialog's lines / arrows (cui_chain.c); f < 0 clears */
+int cui_flow_arrows(void); int cui_flow_plot(void);   /* Plot edges: added to the display until the next toggle */ extern char cui_flow_err[200];
+void fl_overlay(float **pv, int *pn, int *pcap);   /* the Flowline data dialog's scripted answer: "F,G,E" (OK with these), "cancel", "" = OK unchanged */
 extern int cui_script_radio;                    /* tests: the radio_dialog answer (step bosscav:N; -1 = Cancel) */
 extern double cui_script_real; extern int cui_script_real_ok;   /* tests: the value / OK scripted ask_real dialogs get (cui_draft_dim.c step dimreal:V | dimreal:cancel) */
 extern int cui_script_choice;                   /* tests: the button scripted ask_choice dialogs get (step askchoice:N; default 0) */
@@ -1353,8 +1367,8 @@ void fs_from_source(CamParams *p, const Tool *t);
 enum { CM_NA = 0, CM_OP, CM_EDIT, CM_DELETE, CM_UNDO, CM_EXPAND, CM_COLLAPSE, CM_TOOLLIST, CM_CUT, CM_COPY, CM_PASTE, CM_UNDELETE, CM_REVERSE, CM_RECALC, CM_SEP,
        CM_MILLPOP, CM_ALIAS, CM_HIDE, CM_CTRL, CM_NEEDOPS, CM_NEEDSEL, CM_DOCFILE, CM_RENUMTOOLS, CM_GRP_NEW, CM_GRP_RENAME, CM_GRP_DELETE, CM_GRP_DELEMPTY,
        CM_LATHEPOP, CM_LFACE, CM_LFINISH, CM_LDRILL,
-       CM_LROUGH, CM_LCUTOFF, CM_LTHREAD,
-       CM_OP_RENAME };   /* not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
+       CM_LROUGH, CM_LCUTOFF, CM_LTHREAD, CM_LGROOVE,
+       CM_OP_RENAME, CM_MGRP_LATHE, CM_MGRP_MILL, CM_MGRP_ROUTER };   /* CM_MGRP_LATHE / CM_MGRP_MILL: Groups > New Machine group > Lathe / Mill (mg_create). CM_OP_RENAME: not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
 typedef struct { int depth; const char *text; int act; const char *arg; } CMItem;
 extern const CMItem cm_items[]; extern const int cm_nitems;
 #define CM_N cm_nitems
@@ -1363,6 +1377,7 @@ int cm_shown(int i);
 int cm_has_kids(int i);
 int cm_router(void);
 int cm_leaf_ok(int act);
+int cm_menu_shown(void);                  /* the Toolpaths manager right-click shows a menu (OnRclick: none in Design without a group) */
 int cm_usable(int i);
 void cm_run(int i);
 void op_doc_file(void);                          /* Doc file (cui_optree.c) */
@@ -1384,6 +1399,7 @@ void dirty_clear_doc(void);
 void dirty_forget_stored(int id);                /* a stored op left the list */
 int op_regen_selected(void);                     /* toolbar 800 "Regenerate all selected operations" (OMregenSelectedOperations) */
 void op_select_dirty(void);                      /* "Select all dirty operations" (OMselectDirtyOperations) */
+int probe_regen_index(int i, char *err, size_t errn);   /* a stored Probe op regenerated (cui_dirty.c; formats/probe.md 15) */
 int op_regen_dirty(void);                        /* "Regenerate all dirty operations" (OMregenDirtyOperations) */
 enum { DOP_NONE, DOP_POST, DOP_BACKPLOT, DOP_VERIFY };
 extern int dop_pending, dop_choice;              /* dialog 977 open (the held command), its radio 0 Regenerate / 1 Do not regenerate */
@@ -1417,6 +1433,15 @@ void pv_overlay(float **v, int *n, int *cap);
 void pp_pv_snapshot(void); void pp_pv_forget(void); int pp_pv_unchanged(void);
 int cui_preview_script(const char *st, const char *arg);
 void op_dump(void);                              /* MCAMUI_OPDUMP=1 */
+/* the Probing dialog of a Probe op (cui_probe.c; formats/probe.md 15) */
+extern int show_probedlg, pd_op, pd_sel, pd_changed;
+int probedlg_open(int op_index); void probedlg_cancel(void); int probedlg_ok(void); void probedlg_dump(void);
+int pd_row_count(void); int pd_row_depth(int r); void pd_row_text(int r, char *t, size_t n); void pd_select(int r);
+int pd_prop_count(void); uint32_t pd_prop_id(int k); int pd_prop_editable(int k); int pd_prop_is_enum(int k);
+void pd_prop_name(int k, char *t, size_t n); void pd_prop_group(int k, char *t, size_t n); void pd_prop_value(int k, char *t, size_t n);
+int pd_enum_count(int k); void pd_enum_item(int k, int e, int *value, char *t, size_t n);
+int pd_set_prop(uint32_t pid, const char *text);
+void probe_dump(int props);                       /* step probedump[:props] (formats/probe.md 14) */
 void op_ctl_dump(void);                          /* opctl: the shown page's controls */
 
 /* ------------------------------------------------------------------------------------------------ toolpath dialog (cui_opdlg.c) */
@@ -1554,6 +1579,7 @@ const McamFile *tl6410_mach(void);
 void tl6410_mach_reset(void);
 void grp_defaults_file(char *out, size_t n);     /* Q19: the machine group's operation defaults file on this host ("" = none) */                    /* Q19 (ours) */
 const char *tl6410_libfile(void);
+const char *ui_path(const char *stored);              /* a stored path as the UI shows it (LP-PATH-1: paths.h path_for_display; cui_misc.c) */
 void tl6410_machine_lib(char *out, size_t n);
 void pp_tp_record(const uint8_t *r, uint32_t n);
 void pp_tp_op(const CamOp *op);
@@ -1995,7 +2021,10 @@ enum { LFR_STATIC = 1, LFR_GROUP, LFR_LIST, LFR_NA, LFR_NA_CHECK, LFR_NA_RADIO, 
        LFR_CUT_EDIT, LFR_CUT_CHECK, LFR_CUT_RADIO, LFR_CUT_COMBO, LFR_CUT_BTN,
        /* the Thread sheet (formats/thread_dialog_fields.tsv): the Thread shape page 2457 (page 1) and the Thread cut page 2458 (page 2): real / int
           edits, checks, radio groups, combos, buttons (a picture / sub-dialog / pick: greyed) and statics whose text the page sets */
-       LFR_THR_EDIT, LFR_THR_INT, LFR_THR_CHECK, LFR_THR_RADIO, LFR_THR_COMBO, LFR_THR_BTN, LFR_THR_TEXT };
+       LFR_THR_EDIT, LFR_THR_INT, LFR_THR_CHECK, LFR_THR_RADIO, LFR_THR_COMBO, LFR_THR_BTN, LFR_THR_TEXT,
+       /* the Groove sheet (formats/groove_{shape,rough,finish}_dialog_fields.tsv; pages 1 / 2 / 3) and the Grooving Options dialog (LF_GRVOPT):
+          real / short / long edits, checks, radio groups, combos, buttons, a group box whose text the page sets */
+       LFR_GRV_EDIT, LFR_GRV_SHORT, LFR_GRV_LONG, LFR_GRV_CHECK, LFR_GRV_RADIO, LFR_GRV_COMBO, LFR_GRV_BTN, LFR_GRV_TEXT };
 typedef struct { int page; unsigned id; int role; uint32_t off; int x, y, w, h; const char *text; } LfCtl;   /* page 0 tool (3911), 1 Face (5361) */
 extern const LfCtl LF_CTLS[], LF_CTLS_FIN[], LF_CTLS_RGH[];   /* Face (3911 / 5361); Finish (2452 / 2454 / 2456 as page 2); Rough (2505 / 2455 / 2456) */
 void lrough_open(void);                           /* the Rough command: lathe_rough 0x1801a3d80 (checks, the lathe chaining type 1, then the sheet) */
@@ -2011,6 +2040,11 @@ int lcutoff_can_start(char *why, size_t n);
 extern int lco_pick;                              /* 1 = the Cutoff command waits for its cut point (get_cutoff_boundary: point_proc_assoc, prompt 4712) */
 void lco_click(double x, double y, double z);     /* a click while lco_pick (the world point; the AutoCursor runs here) */
 void lco_escape(void);                            /* Esc while lco_pick: no point -> no op (lcutoff's *ok = 0) */
+void lgroove_open(void);                          /* the Groove command: lathe_groove 0x1801a3530 (checks, InitOperation, Grooving Options, the chaining, the sheet) */
+int lgroove_can_start(char *why, size_t n);
+extern int lgo_show;                              /* the Grooving Options dialog (2476) is up */
+extern const LfCtl LF_GRVOPT[];                   /* its controls (page 0) */
+int lgo_enabled(const LfCtl *c); int lgo_checked(const LfCtl *c); int lgo_set(const LfCtl *c, const char *val); void lgo_close(void); void lgo_dump(void);
 void lthread_open(void);                          /* the Thread command: lathe_thread 0x1801a44d0 (checks, InitOperation, CLThreadTp::lthread: the sheet) */
 int lthread_can_start(char *why, size_t n);
 void ldrill_open(void);                           /* the Drill command: lathe_drill 0x1801a2b70 (checks, InitOperation, CLDrillTp::ldrill: the sheet) */
@@ -2052,7 +2086,10 @@ int op_rename_begin(int i);                      /* the label edit of op I start
 int op_renaming(void);                           /* the op being renamed, -1 = none */
 void op_set_comment(int i, const char *s);       /* OnEndlabeledit: the op's comment (record 0x6e, at most 0x77 bytes), part modified */
 typedef struct { int type, level, color; V3 a, b, c; double r, a0, sw; int vw; double vm[9];
-                 uint8_t *srec, *brec; uint32_t sn, bn; int blevel, bcolor; } Clip;   /* vw / vm: a view arc's view (Ent.vw); srec: a surface's record, brec: its base's (trimmed / offset) */
+                 uint8_t *srec, *brec; uint32_t sn, bn; int blevel, bcolor;
+                 int src; uint8_t *drec; int dslot[4][2], dbase; } Clip;   /* vw / vm: a view arc's view (Ent.vw); srec: a surface's record, brec: its base's (trimmed / offset);
+                                                     src: the entity copied (the old eptr of the paste's old -> new map, ours: an index); drec: a dimension's
+                                                     record (0x810), dslot / dbase: the entities its aPoint slots / ordinate base name (-1 none; cui_dim.c) */
 extern int nclip, paste_pending;
 int copy_selected(void);
 void paste_clip(void);
@@ -2123,6 +2160,7 @@ void st_solid_select(int i);
 void st_solid_click(float mx, float my);                 /* the solid pick's graphics click (window coordinates) */
 void st_from_box_world(const double a[3], const double b[3]);
 void st_open(int page);
+int st_stock_page_shown(void);           /* 0: a lathe / mill-turn group (its stock page is NOT PORTED, LMG-6; cui_stock.c) */
 void st_ok(void);
 void st_cancel(void);
 int st_page_live(void);
@@ -2160,6 +2198,21 @@ int sh_bitmap(int page, unsigned id);                    /* the UIBitmapButton's
 /* ---- Machine Group Properties > Files / Tool Settings (cui_grpprops.c) */
 extern const StCtl GP_815[], GP_1589[];
 void gp_open(void);
+const char *grp_props_label(void);       /* the Toolpaths manager Properties row (cui_grpprops.c) */
+int lmg_create(int menu);                 /* a new lathe machine group (cui_grpprops.c; formats/lathe_machine_group.md) */
+int mg_create(int type, int menu);        /* a new machine group, TYPE 0 mill / 1 lathe / 5 router (cui_grpprops.c; formats/machine_group.md) */
+int mg_active_tp(void);                   /* the active group's toolpath group when the group was made here on a part with one (machine_group.md 6), else 0 */
+/* the Toolpaths manager rows of a part with two or more machine groups (cui_grpprops.c; formats/machine_group.md 6); 0 = one machine group */
+typedef struct { int32_t id; int depth, active; char name[0x105], props[300]; } CuiMgRow;
+int cui_mg_rows(CuiMgRow *out, int max);
+int cui_mg_op_group(int i);               /* the toolpath group id op I is shown under (0 = not known) */
+void mg_tree_dump(void);                  /* tests: step mgtree */
+void mg_install_hooks(void);              /* the defaults readers' active group type (router: config 2403; formats/router_machine_group.md) */
+int mg_first_op(void);                    /* the first toolpath of a part without a machine group: OMgetActiveGroup(1) (cui_grpprops.c) */
+const char *mg_startup_machine(void);     /* config 16017 "Startup product" -> the product File > New starts in (cui_grpprops.c) */
+void mg_new_part(void);                   /* File > New: OnNewDocument's product and machine group (cui_grpprops.c) */
+int prod_design(void);                    /* the Design product: no toolpaths, no manager menu without a group (cui_grpprops.c) */
+void mg_product_after_open(void);         /* File > Open: the product of the part's machine group (cui_grpprops.c) */
 void gp_visit(int page);
 int gp_visited(int page);
 const StCtl *gp_table(int page);
@@ -2182,6 +2235,8 @@ int gp_read_project_line(const char *line);
 
 /* ------------------------------------------------------------------------------------------------ planes (cui_planes.c) */
 const char *plane_name(int id);
+int plane_search_matrix(const double m[9]);   /* MastercamPlanes::SearchPlanePtr(Matrix33): the plane id, 0 none */
+int plane_exists(int id);
 /* planes made here (Bounding Box Create Tool Plane; cui_planes.c) and the active planes (index = PlaneType 0 Cplane, 1 Tplane,
    2 Gview, 3 WCS; plane ids, 1 = Top) */
 #define UPLANE_MAX 256
@@ -2291,6 +2346,73 @@ void ns_chains_done(void);                        /* the Chaining dialog's OK wh
 void ns_chain_end(void);                          /* chain_it cancelled while ns_chaining (from geo_end) */
 void ns_dump(void);                               /* tests: the session (sheets, parts, results) */
 int cui_ns_script(const char *st, const char *arg);   /* ours: the nest* script steps (cui_nest.c), 0 = not one */
+
+/* ---- cui_mdef.c: the Machine Definition Manager (dialog 1177) + component sheet 1178, read-only (formats/machine_def_ui.md) */
+enum { MDK_STATIC, MDK_ETCH, MDK_PICTURE, MDK_EDIT, MDK_BUTTON, MDK_BMPBTN, MDK_CHECK, MDK_RADIO, MDK_GROUP, MDK_COMBO,
+       MDK_LISTVIEW, MDK_TREE, MDK_TAB, MDK_LISTBOX, MDK_UPDOWN, MDK_TRACKBAR, MDK_OTHER };
+typedef struct { unsigned id; int kind, flags, x, y, w, h; const char *text; } MdCtl;   /* flags: 1 hidden, 2 disabled, 4 BS_MULTILINE, 8 SS_PATHELLIPSIS (template) */
+typedef struct { int id, w, h; const char *title; const MdCtl *ctl; int n; } MdTmpl;
+typedef struct { int depth, cmd; const char *text; } MdMenuItem;   /* depth 1 = the popup's items; cmd 0 = separator / submenu; depth -1 ends */
+typedef struct { int id; const MdMenuItem *items; } MdMenu;
+typedef struct { int node, parent, state, mapped, image; char text[200]; } MdRow;   /* a tree row: MdefView node, parent row, state image
+                                                   1 / 2, image = ImageIndex into the tree's lists (-1 none) */
+typedef struct { int cmd, bmp; const char *tip; } MdTb;                     /* cmd 0 = separator */
+extern int md_open, md_props_open, md_props_tab;
+/* the current component page's values (cui_mdef_pages.c, MDU-6): MDPV_TEXT text (edits / statics), MDPV_CHECK state (check boxes,
+   radios), MDPV_COMBO state = the selected item (-1 none) and md_page_items the items; MDPV_NONE = not filled (left empty) */
+enum { MDPV_NONE = 0, MDPV_TEXT = 1, MDPV_CHECK = 2, MDPV_COMBO = 3 };
+int md_page_value(unsigned ctl, char *text, int n, int *state);
+int md_page_items(unsigned ctl, const char **items, int max);
+int md_page_enabled(unsigned ctl);                 /* -1 no rule */
+int md_page_visible(unsigned ctl);                 /* -1 no rule */
+/* the axis pickers (CAxisPickerCtrl): 1 when CTL on the current page is one; CODE the selected axis code, SHOWN bit k = slot k
+   drawn. md_axis_slot: slot k's code, angle (radians), caption offset and caption (the control's DrawItem, cui_mdef_pages.c) */
+int md_page_axis(unsigned ctl, int *code, int *shown);
+void md_axis_slot(int k, int *code, double *angle, int *dx, int *dy, const char **caption);
+/* a tree control's items in display order (label, depth 0 = root); 0 = none / not filled */
+int md_page_tree(unsigned ctl, char (*label)[160], int *depth, int max);
+const MdTmpl *md_tmpl(int id);                    /* 1177 / 1178 */
+const MdMenuItem *md_menu(int id);                /* 2340 / 2341 / 2345 / 2347 */
+const char *md_title(void);
+int md_group_mode(void);
+int md_compact(void);                             /* FUN_18010a0d0: the control / post block hidden, 2407 / 917 moved up */
+int md_shown(unsigned id);
+int md_enabled(unsigned id);
+int md_checked(unsigned id);
+const char *md_text(unsigned id);
+int md_items(unsigned id, const char ***items);
+const char *md_item_sub(unsigned id, int i);      /* 124's Type column */
+int md_cursel(unsigned id);
+const MdTb *md_tb(int i);                         /* the toolbar's i-th entry (the group mode's), NULL past the end */
+int md_tb_count(void);
+int md_tb_enabled(int cmd);
+int md_tree_n(void);
+const MdRow *md_tree_row(int i);
+int md_ribbon_ok(void);                            /* Machine > Machine Definition: enabled (cui_mdef_file.c) */
+int md_run_ribbon(char *msg, int msgn);            /* ... run (mode 1): 0 + MSG when it does not open */
+int md_type_image(int type);                      /* a component type's ImageIndex (-1 NOT DECODED) */
+int md_tree_small(void);                           /* the tree's image size: 0 = 32 px (start), 1 = 16 px */
+void md_tree_size(int small);                      /* menu 32847 Large icons (0) / 32848 Small icons (1) */
+int md_tree_bitmap(int image);                     /* the mcmachinedefres BITMAP id of tree image IMAGE (0 none) */
+int md_state_bitmap(int state);                    /* the mcmachinedefres BITMAP id of state image STATE 0..2 */
+int md_tree_sel(void);
+void md_tree_select(int row);
+int md_row_menu(int row);                         /* the right-click menu id of a row (-1: the empty area) */
+int md_menu_enabled(int menu, int cmd, int row);
+const char *md_type_str(int type, int variant);   /* TypeStrID */
+const char *md_type_class(int type);
+int md_type_pages(int type, int *pages, int max); /* InitDialogIDs */
+int md_type_tabs(int type, const char **titles, int max);   /* InitTabIDs */
+int md_props(int row);                            /* EditComponent: opens 1178 for a component row; 0 = not a component */
+void md_props_close(void);
+const char *md_props_name(void);
+int md_props_tabs(const char **titles, int max);
+int md_props_tab_page(int k);                     /* tab K's page template */
+int md_props_page(void);                          /* the current tab's page template (-1 NOT DECODED, 0 none; machine_def_ui.md 4.1) */
+int md_type_tab_page(int type, int geo, int ext, int k);
+void md_end(int ok);                              /* OK / Cancel: closes (read-only: nothing written) */
+void md_dump(void);
+int cui_md_script(const char *st, const char *arg);   /* ours: the mdef* script steps (cui_mdef.c), 0 = not one */
 
 #ifdef __cplusplus
 }

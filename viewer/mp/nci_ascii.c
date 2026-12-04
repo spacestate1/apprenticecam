@@ -48,6 +48,8 @@ struct MpNciConv {
     MpNciStats st;
     FILE *warn;
     struct PRec *pr; int npr;   /* ours: the part's 0x4000 (ASSOC) records, for the machine definition lookups */
+    int flag_55a3;          /* mccore DAT_1813755a3: set after a probe op's section (FUN_180083560), cleared by bnci_to_nci
+                               after a non-probe op with NCI; makes the next 1020 write +0x70 (force_tlchg) = 1 */
 };
 
 static void warnf(MpNciConv *c, const char *fmt, ...) {          /* ours */
@@ -709,6 +711,8 @@ static void wr_text(Ctx *x, int gcode, const char *t, size_t maxn, int opcode) {
     wr(x, r, opcode, 1);
 }
 
+#include "nci_ascii_probe.c"   /* probing stage 1: mcprobe CProbeInterface writers (TEST-ONLY, MpNciEnv.probe_stage1) */
+
 /* the comments a tool change / 1011 writes once per op ([C] case 1000-1002 and 0x3f3) */
 typedef struct { int m43, m46, m45, m47; } Once;
 static void comments(Ctx *x, const Op *o, Once *on, int opcode) {
@@ -1101,7 +1105,7 @@ static int wo_planes(const MpNciConv *c, WoPlane **out) {
     WoAr *a = calloc(1, sizeof *a); a->b = pr->r + 0x68; a->n = pr->n - 0x68;
     int np = 0; WoPlane *pl = NULL;
     int v = war_level(a, "MastercamPlanes"), sv = war_level(a, "SystemPlanes");
-    if (v != 4 || sv < 1 || sv > 4) a->bad = 1;
+    if ((v != 4 && v != 5) || sv < 1 || sv > 4) a->bad = 1;      /* schema 5 (2018 parts) = the v4 grammar (mcam_load.c planes_archive_x) */
     if (!a->bad) {
         if (sv < 4) war_skip(a, 6);
         war_m33(a, NULL, NULL); war_p3d(a, NULL, NULL); if (sv < 3) war_skip(a, 4);
@@ -1273,9 +1277,11 @@ static int convert_section(Ctx *x, const Op *o) {
     if (!found) { warnf(c, "op %d: %s", o->id, stale ? "its -2 record has +0x18 = 0 (Mastercam regenerates it first)" : "no NCI section"); return 0; }
     int opcode = U16(sos, 0x20);                                  /* local_5738 = the -2 record's +0x20 (TP_OPCODE) */
     int optype = o->opcode;                                       /* op +4 */
-    if (optype == 0x96) { warnf(c, "op %d: probe op (GetProbe() writers)", o->id); return 0; }
+    int probe = optype == 0x96;
+    if (probe && !c->env.probe_stage1) { warnf(c, "op %d: probe op (GetProbe() writers; TEST-ONLY: MpNciEnv.probe_stage1)", o->id); return 0; }
     if (op_is_wire(opcode)) warnf(c, "op %d: wire op (its tool change gcodes 1001 / 1002 and Wire records are not ported)", o->id);
     /* machine +0x10: CCNCMachine::WriteComponentUIDsToNCI / WriteAxisCombinationsToNCI: NOT DECODED (ours: off) */
+    if (probe) probe_write_op_start(x);                           /* ProbeThunk +0x60 (FUN_180083560 l.973) */
 
     if (!op_is_xform(optype)) {                                   /* 999: op id, op type (0x96 -> 0x97), op +0x11b8 byte */
         uint8_t r[NB + 1]; memset(r, 0, sizeof r); W16(r, 0, 999);
@@ -1292,6 +1298,8 @@ static int convert_section(Ctx *x, const Op *o) {
         if (t[0]) wr_text(x, 0x3f0, t, 0x78, opcode);
         on.m47 = 1;
     }
+    int first_rec = 0;                                            /* local_6d34 */
+    if (probe) { probe_write_op(x, o->id); first_rec = 1; c->flag_55a3 = 1; }   /* ProbeThunk +0x58 (l.1031-1053) */
     if (optype == 0x11 || optype == 0x4d) {                       /* FUN_180083130: an external NCI file (op +0x9b9) */
         const uint8_t *a = opf(o, 0x14b0, 4);
         if (a && I16(a, 0) && I16(a, 2)) { warnf(c, "op %d: its NCI comes from the file at op +0x9b9 (FUN_180083130)", o->id); return 0; }
@@ -1310,9 +1318,22 @@ static int convert_section(Ctx *x, const Op *o) {
         for (int k = 0; k < x->nwo; k++) if (x->wo[k].rec == recp) { W16(R, 0x42, x->wo[k].w); break; }   /* RenumberWorkOffsets' SetAt */
         c->st.records++;
         int g = I16(R, 0);
+        if (first_rec) {                                          /* FUN_180083560 l.1061-1078: 1042 "" (+ 999 type 0x96) */
+            wr_text(x, 0x412, "", 0x78, opcode);
+            if (g != 0x410) {
+                uint8_t r9[NB + 1]; memset(r9, 0, sizeof r9); W16(r9, 0, 999);
+                const uint8_t *b = opf(o, 0x11b8, 1);
+                W32(r9, 0x18, o->id); W16(r9, 0x1c, 0x96); W16(r9, 0x1e, b ? *b : 0);
+                wr(x, r9, opcode, 1);
+            }
+            first_rec = 0;
+        }
         if (g == 0x410) in1040 = 1; else if (g == 0x411) in1040 = 0;
         /* GetProdEnableBits() & 1 demo limit of 10 / 50 motion records: ours = a full product (bit clear) */
-        if (g == -3) return 1;
+        if (g == -3) {                                            /* LAB_180084f54 (l.2025): 1043 "" ends a probe op */
+            if (probe && !first_rec) wr_text(x, 0x413, "", 0x78, opcode);
+            return 1;
+        }
         /* lathe products (bits 0x120) with 1016 +0x1e in {203, 205, 207} skip 1040 blocks (bnci_read_ignore_end):
            ours = a mill / router product */
         if (g < 200) {
@@ -1382,6 +1403,7 @@ static int convert_section(Ctx *x, const Op *o) {
         case 1016: memcpy(s1016, R, NB); wr(x, s1016, opcode, 1); continue;   /* written from the saved copy local_6518 (its 1016 fix-ups stay there) */
         case 1018: case 1019: warnf(c, "op %d: subprogram record %d (FUN_180085a80 decides whether it is written)", o->id, g); continue;
         case 1020:
+            if (c->flag_55a3 && !probe) { W32(R, 0x70, 1); c->flag_55a3 = 0; }   /* l.1933: local_6818 = DAT_1813755a3 */
             wr(x, R, opcode, 1);
             /* DAT_1812ab00b ("write the op's parameters", FUN_180083300 / bnci_op_prm): ours = off */
             continue;
@@ -1459,6 +1481,7 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
         if (!in) { snprintf(err, errn, "cannot open %s", f->path); return 0; }
         data = malloc((size_t)st.st_size ? (size_t)st.st_size : 1);
         X.len = fread(data, 1, (size_t)st.st_size, in); fclose(in); X.d = data;
+        X.len = mcam_nci_norm(f->major, data, X.len, f->nci_off);   /* a 2018 part: the 2017 record layout (mcam_nci_norm, formats/mx_display.md 6) */
     }
     if (data) part_index(&C, data, X.len);
     char *sel = calloc((size_t)f->nops + 1, 1);
@@ -1472,6 +1495,12 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
     renumber_work_offsets(&X, sel);
     const Op *prev = NULL; int open = 0;
     C.st.skipped_op = -1;
+    int probing = 0;                                              /* bVar7 (l.250-266): a selected, enabled op of opcode 0x96 */
+    if (C.env.probe_stage1)
+        for (int i = 0; i < f->nops && !probing; i++) {
+            const uint8_t *e = opf(&f->ops[i], 0xe8, 1);
+            if (sel[i] && f->ops[i].opcode == 0x96 && !(e && *e)) probing = 1;
+        }
 #define SKIP_OP(i) do { C.st.skipped++; if (C.st.skipped_op < 0) C.st.skipped_op = (i); } while (0)   /* ours (MpNciStats.skipped) */
     for (int i = 0; i < f->nops; i++) {                           /* Operations Manager order (SortOperations(6)) */
         const Op *o = &f->ops[i];
@@ -1492,13 +1521,17 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
             if (open) warnf(&C, "op %d switches to NC file \"%s\" (mode %s): written to the same stream", o->id, name, first ? "wt" : "at");
             memset(&X.fs, 0, sizeof X.fs); X.fs.p4 = X.fs.p5 = X.fs.p6 = X.fs.p7 = INT32_MIN;   /* 0x80000000 */
             if (first) { header_1050(&X); C.st.files++; }
+            if (probing) probe_write_header(&X);                  /* ProbeThunk +0x48 after every open (l.326-331) */
             open = 1;
         }
         const uint8_t *se = opf(o, 0x80, 8);                      /* -1 < op +0x80 < op +0x84 */
         if (!se || !(I32(se, 0) > -1 && I32(se, 0) < I32(se, 4))) { warnf(&C, "op %d: no NCI positions", o->id); SKIP_OP(i); continue; }
         prev = o;                                                 /* plVar29 = plVar27 only for converted ops */
         /* FUN_1800a0c80(op) resets p4 (the previous tool number) for non-lathe products: it only matters for wire */
-        if (convert_section(&X, o)) C.st.ops++; else SKIP_OP(i);
+        if (convert_section(&X, o)) {
+            C.st.ops++;
+            if (o->opcode != 0x96 && !op_is_no_nci(o->opcode)) C.flag_55a3 = 0;   /* l.375-378 */
+        } else SKIP_OP(i);
         int later = 0;                                            /* a later selected op writing to the same file? */
         for (int j = i + 1; j < f->nops && !later; j++) if (sel[j] && f->ops[j].raw && strcasecmp(op_ncname(&f->ops[j]), name) == 0) later = 1;
         if (later) continue;
@@ -1513,6 +1546,7 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
             int keep = C.p5; C.p5 = 1; b2s(&C, r, q->opcode, 1); C.p5 = keep;
             break;
         }
+        if (probing) probe_write_footer(&X);                      /* ProbeThunk +0x50 after the 1003 (l.643-646) */
     }
 #undef SKIP_OP
     free(sel); free(data); free(C.pr); free(X.tc); free(X.wo);

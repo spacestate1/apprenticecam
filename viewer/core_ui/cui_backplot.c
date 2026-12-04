@@ -128,6 +128,18 @@ void bp_build_lines(void) {
             q[6] = (float)p1[0]; q[7] = (float)p1[1]; q[8] = (float)p1[2]; q[9] = col[0]; q[10] = col[1]; q[11] = col[2];
             *n += 2;
         }
+        if (m->has_ax && bp_opt.vec_on) {           /* a stored 5-axis move's tool vector [tip, axis point] (formats/mx_display.md 3:
+                                                       backplotbnci E_nci_mill_11 FUN_67dc4fc0 emits it; FUN_66da4ba0 colours it
+                                                       bp_5axisvector_color for a feed move with colour codes on, else the rapid
+                                                       colour; "Display vectors" 3320 = bp_5axisvector_on; width 2, Length /
+                                                       Connect top / bottom / Shade NOT DECODED - drawn as a plain line) */
+            float vc[3]; mc_col(!rap && bpl.flags[0] ? bp_opt.vec_color : bp_opt.rapid_color, vc);
+            if (*n + 2 > *cap) { *cap = *cap ? *cap * 2 : 4096; *v = xrealloc(*v, (size_t)*cap * 24); }
+            float *q = *v + *n * 6;
+            q[0] = (float)m->b[0]; q[1] = (float)m->b[1]; q[2] = (float)m->b[2]; q[3] = vc[0]; q[4] = vc[1]; q[5] = vc[2];
+            q[6] = (float)m->ax[0]; q[7] = (float)m->ax[1]; q[8] = (float)m->ax[2]; q[9] = vc[0]; q[10] = vc[1]; q[11] = vc[2];
+            *n += 2;
+        }
         bp_fend[i + 1] = nf; bp_rend[i + 1] = nr;
     }
 }
@@ -260,7 +272,8 @@ void bpo_update(void) {        /* update-controls FUN_180707280: the rules that 
 }
 void bp_options_open(void) {
     /* backplot.dll FUN_66d19c90 first sets bp_cc_in_control_enabled / _radius from the first multiaxis operation (a wire
-       operation first: disabled); there are no multiaxis operations here, so it stays disabled */
+       operation first: disabled); stored multiaxis operations are now backplotted (formats/mx_display.md 3) but which
+       operation FUN_66d19c90 reads (the list's first / the one at the position) is not read yet: stays disabled (TODO) */
     bp_opt.cc_in_control_enabled = 0;
     if (bp_opt.cleanup_op) bp_opt.cleanup_tl = 1;                                   /* OnInitDialog FUN_180705ab0 (globals) */
     if (bp_opt.tool_material < 0 || bp_opt.tool_material >= bpo_mat_count) bp_opt.tool_material = 0;

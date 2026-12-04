@@ -94,6 +94,25 @@ pass (orientation, start point rule, leads) is unchanged.
 
 **Default since 2026-11-08 (user decisions D-4, D-5): on; `MCCE_CTOFF=0` switches it off. Infinite look ahead off (flag 0x20000): closed and, since this round, open chains through the port; a chain the port refuses refuses the op (`g_nolook_refused`, `viewer/cam2d.c`).**
 
+### 4.1 The input as Mastercam builds it (2026-12-02, branch ctour-ramp-fix)
+
+`ccomp_pock_from_ctour` offsets the op's ctour, not the chain: `chain_to_ctour_array_break` (mccore 0x180283120, decomp/mccore_spline_brk.c)
+keeps one point per record - record 1 the chain's start, then each entity's end - and `ctour_to_pock_bound` (mccore 0x1805d6020,
+~/mastercam-re/work/ct3full/pc.c l.950-1000) rebuilds element i between record i-1's point and record i's: a line between the two points, an
+arc by `constr_ns_arc` (0x1804b5c00, as cam_filter.c `ff_arc_c`: the radius from the centre to the start - the end for CW -, the angles of
+the two points; an arc whose two radii differ by more than max(nc_tol, chain_tol) is left out), a full circle (record +0x48) by
+`constr_circle`. `ctoff_port` now passes that (`ct_mcce_input`; `MCCE_CTOFF_DUMP` writes the same, so the DLL oracle sees what the port
+sees). Without gaps nothing changes; on a chain with gaps the arcs change radius: buckle-v6 op 28 NCI arc radii 7.093433 / 0.149933 =
+the chain arcs' 8.5935 / 1.65 measured to the previous entity's end (gaps 6.7e-5 / 2.2e-4) - 1.5, exact to 1e-15.
+
+The pass polyline (`ctoff_port`'s tessellation) holds the ring's start and then each entity's END (before: each entity's start): a
+Mastercam record ends at its own entity's end and starts where the last one ended, and MCCE leaves the joint of two such arcs open (one
+angle, radii 0.149933 / 0.15: `FUN_18012b390` snaps no ends of two arcs). `xy_seg_arc` tags the first chord of an arc from such a joint
+as that arc (its start within chain_tol of the arc's start, its end past it).
+Result: buckle-v6 / v7 / v8 / v9 op 28, buckle-v11 / v12 op 12 / 18 match their NCI record for record; the 149 user-part contour ops
+135 / 149 NCI-exact (tools/tests/tab_nci_cmp.py --dedup), none worse. The DLL oracle (tools/tests/mcce_coff_oracle.sh) on these inputs: corpus 781 / 781
+exact (the table above: 778 + 3 refused, an older run), var 4800 / 4800, syn 18000 / 18000.
+
 **Open chains (2026-11-08)**: `chain_offset`'s open branch asks `ctoff_port` and falls back to `offset_open` only for a refused chain (with look-ahead off that refuses the op, as above). The pass: `ccomp_pock_from_ctour` (decomp/mccore_ccomp_pock.c l.58-63) makes only the **first** result bound the contour (`pock_bound_to_ctour`, count +1), the head of `ccomp_pock`'s list, i.e. the first shape of the result (`CopyShArToPockBnds` l.2905-: built last to first): for an open chain the piece with the lowest source entity (`FUN_1800cead0`), a one-way open path along the chain's direction (forward halves, `RevSh` undone). `ctoff_port` therefore keeps `res.s[0]` only and appends the last end point. An empty result (nothing kept) is empty loops, what `FUN_180051990` l.56154 does with the failed flag.
 
 Contour oracle (`ORACLE_FILEOP=1 ORACLE_STEP=0.01 tools/oracle.py --type contour`, all 149 ops, fresh cam_cli):

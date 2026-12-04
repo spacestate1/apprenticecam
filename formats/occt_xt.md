@@ -46,7 +46,7 @@ Entities written (fields from the schema; constants from the user-solid survey `
 | BODY | res_size 1000.0000000000001, res_linear 1e-8, state 1, body_type 1 (solid), nom_geom_state 1, shell = first solid-region shell, region = the void region, chains of edges / vertices / points / curves / surfaces, highest_node_id = max, lowest 0, index_map_offset 0 |
 | REGION / SHELL | one void region (`V`, first) + one solid region (`S`) per OCCT solid; a cavity shell -> its own void region (ref p.19-20; not in any data, unverified); solid-region shells body = BODY, void shells body = null; back faces chained by FACE.next, front faces by next_front |
 | FACE | sense from the natural normal (below); surface sense always `+`; tolerance null-double; one surface per face |
-| LOOP / HALFEDGE | fins in BRepTools_WireExplorer order; OCCT seams + degenerated edges dropped; a wire that falls apart after that is split into loops nose-to-tail; fin.vertex = forward vertex, EDGE.halfedge = the `+` fin, VERTEX.halfedge + next_at_vx = fins ending there (ref p.21, 92-93; data survey3.py: 3365/3365 edge fins `+`, 6730/6730 nose-to-tail) |
+| LOOP / HALFEDGE | fins in BRepTools_WireExplorer order; OCCT seams (an edge its face uses both ways - since 2026-12-02 not every edge closed on the face, sec. 11) + degenerated edges dropped; a wire that falls apart after that is split into loops nose-to-tail; fin.vertex = forward vertex, EDGE.halfedge = the `+` fin, VERTEX.halfedge + next_at_vx = fins ending there (ref p.21, 92-93; data survey3.py: 3365/3365 edge fins `+`, 6730/6730 nose-to-tail) |
 | EDGE / VERTEX / POINT | tolerance null-double (accurate); a closed edge whose vertex has no other edge -> ring edge (no vertex, as Parasolid; 284 rings in the user solids); one curve per edge |
 | curves | LINE, CIRCLE, ELLIPSE native; B_CURVE + NURBS_CURVE + BSPLINE_VERTICES + KNOT_MULT + KNOT_SET + CURVE_DATA (self_int 1, as 163 Parasolid ones); Bezier / parabola / hyperbola -> exact B-spline; periodic OCCT B-splines in Parasolid's periodic form (n_knots = n_vertices + degree + 1, wrap-round vertices; checked by evaluation); knot_type / curve_form 1 (unset) |
 | surfaces | PLANE (normal = X x Y), CYLINDER, CONE, SPHERE, TORUS native; B_SURFACE + NURBS_SURF (u-major vertices, periodic form as curves, SURFACE_DATA not written - optional, ref p.68); Bezier / revolution / extrusion surfaces -> exact rational B-surface of the patch the face uses |
@@ -247,3 +247,12 @@ shown to be a writer error, but also **not a proof**: the FACE.sense / curve con
 remain proven only against the reference formulas (4.1 synth) and by OCCT round trips, not against Mastercam-written data. The geometry the
 Extrude kernel makes (planes, cylinders, lines, circles) is proven on the user parts (106 / 108 canonically equal, the 2 others only
 BODY.highest_node_id) and in the corpus (PLANE / CYLINDER / LINE / CIRCLE solids above). Cones (drafted arcs) 7 solids.
+
+## 11. Seams kept as edges (2026-12-02, branch sld-rev-fix)
+- Until 2026-12-02 the writer dropped every edge that `BRep_Tool::IsClosed(E, F)` reports closed on its face. After a Boolean, OpenCASCADE can
+  keep a tool face's seam with both pcurves on a piece of that face lying on one side of it only (the face uses the edge once); the other use is
+  in a face of the other body. Seen with a Revolve Cut whose profile lies on a face of the target (formats/solid_revolve.md, last section):
+  the edge kept one fin -> "edge ... with 1 fins / equal senses (not a manifold solid edge, ref 25)", the solid was not written.
+- Now a seam is an edge the face uses both ways (FORWARD and REVERSED); an edge closed on F but used once is written as an ordinary edge, one
+  fin in each face (ref p.25: every edge of a solid body has exactly two fins of opposite senses; ref p.20-22: no seams in XT). Scene
+  rv_cut_face_save (solid suite).

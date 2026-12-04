@@ -625,6 +625,7 @@ int nci_reverse_op(McamFile *f, int index, char *msg, size_t msgn) {
         if (in) { fseek(in, 0, SEEK_END); long L = ftell(in); fseek(in, 0, SEEK_SET);
             if (L > 0) { len = (size_t)L; d = malloc(len); if (fread(d, 1, len, in) != len) { free(d); d = NULL; } } fclose(in); }
         if (!d) { snprintf(msg, msgn, "cannot read %s", f->path); return 0; }
+        len = mcam_nci_norm(f->major, d, len, f->nci_off);   /* a 2018 part: the 2017 record layout (mcam_nci_norm, formats/mx_display.md 6) */
     }
     if (!find_section(d, len, o->nci ? 0 : f->nci_off, o->id, &s0, &s1)) { free(d); snprintf(msg, msgn, "operation %d has no NCI in the part", index + 1); return 0; }
     size_t p = s0 + 2 + (d[s0] | d[s0 + 1] << 8), span = 0;   /* after the -2 record */

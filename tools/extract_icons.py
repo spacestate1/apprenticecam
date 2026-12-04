@@ -22,6 +22,8 @@ Images produced (names = what viewer-qt/src/icons.cpp (formerly viewer/mcamui.c)
                dialog images, the toolpath parameter dialog's page pictures and the like); for the bitmaps Mastercam draws
                with transparency colour 192,192,192 (UIBitmap::SetTransparencyColor 0xc0c0c0, ImageList_AddMasked
                0xc0c0c0) also <dll>_BMPK_<ID>.png with that colour clear
+  mcmachinedefres  every BITMAP; the Machine Definition Manager's toolbar / button images also as _BMPK_ (192,192,192 clear)
+               and its tree images as mcmachinedefres_BMPW_<ID>.png (255,255,255 clear)
   mcmillres    every PNG resource as mcmillres_PNG_<ID>.png (UIPNGImage pictures, e.g. the Lead In/Out page)
   uictrls      GROUP_ICON 7021 / 7022 as uictrls_ICO_<ID>.png (UIVertDialog title-bar expand / contract icon)
   ubvs.dll     the Simulator's WPF icons (UBVS.g.resources "resources/icons/*", tools/dotnet_resources.py) as
@@ -54,6 +56,23 @@ KEYED = {'mccoreres': {'1477', '1509', '1498', '5699', '9430', '9431', '9433', '
          'uictrls': None,
          'mcmillres': {str(i) for i in [25782, 25744, 25745, 25746, 25747, 25947, 25948, 25949] + list(range(25704, 25712))
                        + [25909, 25910, 25739, 25740, 25758, 25764, 25769, 25775, 25817, 25838, 25839]}}
+
+# mcmachinedefres (the Machine Definition Manager, formats/machine_def_ui.md 2.1 / 3): the toolbar images (FUN_18010bb50,
+# ImageList_AddMasked 0xc0c0c0) and the bitmap buttons' 0x5c3 (SetTransparencyColor 0xc0c0c0)
+KEYED['mcmachinedefres'] = {str(i) for i in [0x5b1, 0x5b2, 0x5b3, 0x5ab, 0x59f, 0x5b4, 0x5b5, 0x5b6, 0x5ba, 0x5ac, 0x5bb, 0x5ca,
+                                             0x61c, 0x9e8, 0x663, 0x61f, 0x620, 0x5c3]}
+# bitmaps drawn with white transparent (-> <dll>_BMPW_<ID>.png): the machine tree's image lists (CMachineTreeCtrl::BuildTVImageLists
+# @18012b590: the 78 bitmaps of mcmachinedef.dll @0x1803195b0 (32 px) / @0x1803196f0 (16 px), ImageList_AddMasked 0xffffff) and its
+# state images (CMDMMachineTreeCtrl::BuildStateImageLists @180151320: 0x5bf-0x5c1 32 x 16, 0x611-0x613 24 x 12, 0xffffff)
+MDEF_TREE_32 = [1296, 1297, 1298, 1299, 1300, 1301, 1302, 1303, 1304, 1306, 1305, 1307, 1308, 1309, 1310, 1311, 1312, 1313, 1427, 1314,
+                1420, 1421, 1422, 1424, 1423, 1425, 1426, 1379, 1380, 1381, 1382, 1383, 1384, 1385, 1386, 1388, 1387, 1389, 1390, 1391,
+                1392, 1393, 1636, 1637, 1638, 1640, 1639, 1641, 1642, 1522, 1492, 1493, 1494, 1495, 1496, 1502, 1510, 1511, 1513, 1517,
+                1519, 1514, 1515, 1516, 1516, 1498, 1520, 1521, 1503, 1518, 1523, 1524, 1505, 1499, 2512, 2514, 2527, 2539]
+MDEF_TREE_16 = [1315, 1316, 1317, 1318, 1319, 1320, 1321, 1322, 1323, 1325, 1324, 1326, 1327, 1328, 1329, 1330, 1331, 1332, 1333, 1428,
+                1429, 1430, 1432, 1431, 1433, 1434, 1435, 1394, 1395, 1396, 1397, 1398, 1399, 1400, 1401, 1403, 1402, 1404, 1405, 1406,
+                1407, 1408, 1643, 1644, 1645, 1647, 1646, 1648, 1649, 1576, 1525, 1526, 1527, 1528, 1529, 1535, 1543, 1544, 1546, 1550,
+                1552, 1547, 1548, 1549, 1549, 1531, 1569, 1570, 1536, 1551, 1582, 1583, 1538, 1532, 2513, 2515, 2531, 2538]
+KEYED_WHITE = {'mcmachinedefres': {str(i) for i in MDEF_TREE_32 + MDEF_TREE_16 + [0x5bf, 0x5c0, 0x5c1, 0x611, 0x612, 0x613]}}
 
 
 def find_dll(root, name):
@@ -141,7 +160,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         dlls = {}
         for n in ('ribbonuires.dll', 'opmanres.dll', 'mccoreres.dll', 'mccadutilres.dll', 'mccadres.dll', 'backplotres.dll', 'mcmillres.dll', 'mcmsurfres.dll',
-                  'uictrls.dll'):
+                  'uictrls.dll', 'mcmachinedefres.dll'):
             p = find_dll(root, n)
             if not p:
                 print('not found:', n, '(its images are left out)'); continue
@@ -167,7 +186,8 @@ def main():
             toolbars(dlls['backplotres.dll'], 'backplotres', images)
 
         for n, prefix in (('mccoreres.dll', 'mccoreres'), ('mccadutilres.dll', 'mccadutilres'), ('mccadres.dll', 'mccadres'), ('opmanres.dll', 'opmanres'),
-                          ('backplotres.dll', 'backplotres'), ('mcmillres.dll', 'mcmillres'), ('mcmsurfres.dll', 'mcmsurfres'), ('uictrls.dll', 'uictrls')):
+                          ('backplotres.dll', 'backplotres'), ('mcmillres.dll', 'mcmillres'), ('mcmsurfres.dll', 'mcmsurfres'), ('uictrls.dll', 'uictrls'),
+                          ('mcmachinedefres.dll', 'mcmachinedefres')):
             if n not in dlls:
                 continue
             bdir = os.path.join(dlls[n], 'BITMAP')
@@ -178,6 +198,8 @@ def main():
                     images['%s_BMP_%s.png' % (prefix, f)] = png_bytes(im)
                     if keyed is None or f in keyed:
                         images['%s_BMPK_%s.png' % (prefix, f)] = png_bytes(key_out(im.copy(), (192, 192, 192)))
+                    if f in KEYED_WHITE.get(prefix, ()):
+                        images['%s_BMPW_%s.png' % (prefix, f)] = png_bytes(key_out(im.copy(), (255, 255, 255)))
                 except Exception as e:
                     print('skip', n, f, e)
         if 'uictrls.dll' in dlls:                     # UIVertDialog expand / contract title icons (LoadIconA 0x1b6d / 0x1b6e)

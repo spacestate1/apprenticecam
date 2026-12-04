@@ -36,11 +36,19 @@ typedef struct {
 
 /* Writes the whole section of one op: -2 (bnci_wr_sos), the section-start block (bnci_wr_sof: 1011 .. 1002), one record per
    move (bnci_wr_lin / bnci_wr_arc, 1004 after a cutter-comp end), -3 (bnci_wr_eos). M[0] is the first position (the tool
-   change's +0x50 and the first rapid). Moves in op coordinates. Returns 1 ok, 0 refused (err). */
+   change's +0x50 and the first rapid). Moves in op coordinates. Returns 1 ok, 0 refused (err). A Router Block Drill op (opcode
+   0x132, op_is_router) is written from its points and head alone (mcmill bnci_multi_drill; M / NM not used, may be NULL / 0). */
 int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, NciwBuf *out, NciwStats *st, char *err, size_t errn);
 
 /* the -2 record and the section-start records alone (bnci_wr_sos + bnci_wr_sof(op, first, ..)), for the oracle (tools/tests/nciw_oracle.sh) */
 void nciw_sof(const NciwPart *P, const NciwOp *o, const double first[3], NciwBuf *out, NciwStats *st);
+
+/* a Probe op's (opcode 150) section from mcprobe make_path's points (viewer/probe_moves.c): g 0 / 1, x y z, the "feed" field
+   (mcprobe's move code -2 / 10 / 11 / 12). NOPATH = make_path's no-path branch (M[0] = the home rapid): 1040, sof, rapid, 1041.
+   1 ok, 0 refused (err). formats/probe.md 15 */
+typedef struct { int g; double xyz[3]; double feed; } NciwPt;
+int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int nm, int nopath, NciwBuf *out, NciwStats *st,
+                       char *err, size_t errn);
 
 /* Mastercam's record size of a gcode (bnci_bytes @18003a800, includes the u16), 0 = unknown */
 size_t nciw_bytes(int gcode);

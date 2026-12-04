@@ -218,7 +218,7 @@ ExtrudePanel::ExtrudePanel(QWidget *parent) : QWidget(parent) {
 void ExtrudePanel::edited() { refresh(); emit changed(); }
 
 void ExtrudePanel::refresh() {
-    if (!ex_mode || !ex_phase) return;
+    if (!ex_mode || !ex_phase || ex_axis_wait) return;
     filling_ = true;
     ExEn en; ex_enables(&en);
     const char *err[EXV_N]; ex_validate(err);

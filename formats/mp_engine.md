@@ -444,7 +444,7 @@ decodes (1002 sequence fields kept as stored, 1020 empty, 1051-1053 left out); t
 +0xd (FUN_18013ad30: 1054 lines of the part's file descriptor, get_descr_info, after the 1050 header) and +0xb
 (FUN_180083300 / bnci_op_prm @180086b70 / write_prm_to_nci @180601c90: the op's parameter records after its 1020) - both
 static 0 and off here; the overwrite prompt of FUN_1800a1800 (ours: overwrite); machine +0x10 component / axis-combination
-writers; probe ops (0x96); RenumberWorkOffsets: Mastercam's session view table beyond the reserved views 1..8 (GetViewNo's FindView: the 1014 matrix itself is used), Plane +0x120 (GetPlanes filter, taken 0), IsLeftHand's cross-product operand (taken row 0 x row 1); external-NCI ops (FUN_180083130); 1018 / 1019 (FUN_180085a80 gate, FUN_1808ccaf0 / cca70
+writers; probe ops (0x96: written only with MpNciEnv.probe_stage1, TEST-ONLY - formats/probe_post1.md); RenumberWorkOffsets: Mastercam's session view table beyond the reserved views 1..8 (GetViewNo's FindView: the 1014 matrix itself is used), Plane +0x120 (GetPlanes filter, taken 0), IsLeftHand's cross-product operand (taken row 0 x row 1); external-NCI ops (FUN_180083130); 1018 / 1019 (FUN_180085a80 gate, FUN_1808ccaf0 / cca70
 call-site arguments); 20701; 926 (MdComponentId::ToString); the lathe-only (flag 1) formatters 200 / 201 / 900-905 /
 20100-20112 and the lathe tool change; all Wire / Agie records (flag 2); home of lathe ops (CLNciFmt::get_lhome_pos_nci),
 transform ops and non-reserved views; bnci_read_from_disk's version fix-ups; MSVCR120 printf rounding taken as C99's.
@@ -631,15 +631,17 @@ CPostPostTable::ProcessPostBlockArgument @1800f24a0, run CPostRunPostTable::Tran
 RemoveBlockNonArguments @18012b1b0: definition items 0x3f0..0x3f3, call items 0x3ef / 0x3f1 / 0x3f3 / formulas
 0x7d6/0x7d7 copied into the definition's variables, read-only bits 4/8 respected; no stock post uses them),
 string formats (`fmt` on a string), linked variables (linklvar$ ...), LegacyUpdateOnXr, incremental companion variables
-(+0x58, OutputVariableIncremental), TranslateNcString (transchr$), comment buffer mode (+0x115e bits 1/2), probe /
-transform-subprogram output suppression, CommandVariableOutput for c_msng$/c_mmlt$/rd_*/db_*/probe commands, fstrsel
+(+0x58, OutputVariableIncremental), TranslateNcString (transchr$), comment buffer mode (+0x115e bits 1/2),
+transform-subprogram output suppression (probe output suppression: ported 2026-12-02, formats/probe_post1.md), CommandVariableOutput for c_msng$/c_mmlt$/rd_*/db_* (probe commands: ported, comment_probe$'s value output excepted), fstrsel
 modes 4/8 (sub string / formula chains) and the underflow walk, setseloffs's SelectStringValue (strings get no numeric
 value from fstrsel yet), flktbl string first column, pop/push with mode -1 (fstack <-> fbuf), exact line-continuation
 rules of CPostFindVars, creation point of undeclared labels. NCI loop: BreakLines for gnci$ 11 (BreakLinesPostCallUVW @1800ab8b0) and the breaks() function (param_5 0/1, pbreaks_in$ /
 pbreaks_out$, BreakLinesOperationPostCall @1800ab5a0, xresult$/t1$/t2$), CPostRunFiveAxis (setmap/toolpl/load_matm/
 fiveax), SetArcMinMax's quadrant points in wrtt (GetQuadCount / MapToCompatibleArcPlane; only the XY end point is used),
-wire branches of wrtt (rd1w/rd2w) and rd1020, probing (+0x1150 taken as 0 everywhere: PostSupportsProbe = 0),
-GetMcamPostReturnMode (taken as 0), uselstation$ in the tool list (FUN_1801570b0), the rest of the enhanced tool table
+wire branches of wrtt (rd1w/rd2w) and rd1020, probing (2026-12-02, branch probe-post1, formats/probe_post1.md: +0x1150 from
+UnAssembleProbeOption at the first 1042, the probe read / output paths and command variables ported; still NOT DECODED: the tool
+list's probe maps, wrtt's probe branches, comment_probe$'s value output; without a 1042 +0x1150 stays 0 = the old behaviour),
+GetMcamPostReturnMode (0 until a 1042, then 1), uselstation$ in the tool list (FUN_1801570b0), the rest of the enhanced tool table
 (stream info, lathe canned data, CPostToolTable queries for opinfo/opchng...), pdump$ reads of op parameters (no caller found),
 listtpr$/listrad$ (FUN_180157b50 / FUN_180159590: the wire taper / radius list comes from MCPost::GetRunPostOperations()
 +0x48, a Mastercam-side map not decoded), subprograms of the transform modes 3/4 (psub_*_tt$ posts): per-level sub

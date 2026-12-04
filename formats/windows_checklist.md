@@ -236,3 +236,25 @@ Wanted, in Mastercam 2017 on Windows:
 - regenerate all ops, save each as .mcam, post all ops;
 - keep the NC file **as the MP post wrote it** (with the `(PRB_PST ...)` lines; copy it before pressing Process in the Probing Post
   Tool) and the **final** NC after Process; copy the .mcam files, both NC files and the post log over.
+
+## 16. Lathe oracle part: Dynamic Rough, Contour Rough, Plunge Turn, Part Handling (L-18 (a), formats/lathe_dynrough.md, lathe_plunge_contour.md, lathe_part_handling.md)
+None of these ops has Mastercam-made NCI on this machine (1588 sample files scanned), so none is ported (L-1 / L-2 / L-18).
+Wanted, in Mastercam 2017 on Windows:
+- a new part, Machine > Lathe > Default (LATHE DEFAULT.mcam-lmd), inch; a simple turned profile (a stepped shaft with a groove and a chamfer)
+  and a stock / chuck set in the machine group's Stock Setup (stock, chuck, tailstock, steady rest all defined);
+- toolpaths, each regenerated: Dynamic Rough, Contour Rough, Plunge Turn, then Stock Advance, Stock Flip, Stock Transfer, Chuck, Tailstock,
+  Steady Rest (Part Handling gallery), defaults unless a page refuses them;
+- save as .mcam (with the NCI, the default) and copy it over; a second copy in mm (Lathe Default MM) if it is quick.
+
+## 17. Probe ops edited and made in Mastercam 2017 (PRB-12 / PRB-13 / phase C, formats/probe.md 15; branch probe-ui)
+The X9 sample sections were written by an older Mastercam (probe.md 15.2), so there is no Mastercam 2017 oracle for a regenerated,
+edited or new Probe op, nor for the PROBE_DATA record written after an edit. Wanted, in Mastercam 2017 on Windows (machine and
+Probe Configuration as in 15):
+- open `Probing Example 1_MM.MCX-9`, Regenerate all ops, **Save As** `ex1_regen.mcam` (with NCI, the default) - unedited reference;
+- in the same part edit the Probe op `Cycle1` (op id 7): in the Probing dialog select `Point1`, change one property (e.g. one coordinate of its feature
+  position), OK; then open `Probing Example 2_MM.MCX-9`, edit the Probe op `Cycle4` (op id 13), statement `Circle1`: change one property (e.g.
+  Inside / Outside, or the number of points), OK; regenerate; Save As `ex1_edit.mcam` / `ex2_edit.mcam`;
+- in ex1: Toolpaths > Utilities > Probe (a new Probe op): accept the default probe tool, insert one **Point** statement with its
+  default values only (note which values the dialog shows), OK; regenerate; Save As `ex1_newpoint.mcam`;
+- copy the four .mcam files over, plus a screenshot of the Probing dialog with the new Point selected (its property grid), and
+  write down the exact edits made.

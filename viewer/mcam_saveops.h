@@ -9,6 +9,19 @@
    eptr in its place (drafting records made by core_ui cui_draft_*.c) */
 #define MCAM_EPTR_TOKEN(i) ((1ull << 62) | (uint64_t)(i))
 int mcam_save_part(const char *src, const char *dst, McamFile *F, CamOp **ops, int nops, char *msg, size_t msgn);
+/* the host for the machine / control writers (mcam_saveops.c mcam_ctrl_host_env: paths.conf shared / user in their Windows form, the
+   user's configs, exists() on this host) */
+#ifndef __cplusplus   /* C only (sld_import_test.cpp includes this header) */
+#include "ctrl_write.h"
+typedef struct { CtrlWriteEnv ctl; CtrlCfgStore cfg; mdef_env md; char dirs[3][1100], s[9][1100], cat[2][2][600], note[600]; } McamHostEnv;
+void mcam_ctrl_host_env(McamHostEnv *h);
+#endif
+int mcam_mgroup_base_write(int type, int metric, const char *path, char *msg, size_t msgn);   /* a new part's machine group base, TYPE 0 mill / 1 lathe / 5 router (formats/machine_group.md, router_machine_group.md) */
+/* a machine group of TYPE added to F, which already has one (formats/machine_group.md 6): GBASE = that type's group base
+   (mcam_mgroup_base_write); appends F->mga (the group records and the machine / control records with their ids). F's active-group
+   fields are the caller's (mcam_take_mgroup_add). 1 ok, else 0 and MSG says why */
+int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn);
+int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of a toolpath group made here (F->mga), -1 none */
 /* a 2017 part's content (major >= 0x13) under a .mcx-9 name (user decision 2026-11-19, formats/user_decisions.md; ours, no Mastercam
    source): mcam_save_part appends mcam_ext_warning() to its message and still saves */
 int mcam_ext_mismatch(const char *dst, int major);
@@ -22,7 +35,13 @@ int mcam_op_records(const char *src, McamFile *F, CamOp **ops, int nops, uint8_t
 int mcam_op_records_tp(const char *src, McamFile *F, CamOp **ops, int nops, uint8_t **rec, uint32_t *recn, uint8_t **tl, uint32_t *tln,
                        uint8_t **tp, uint32_t *tpn, char *msg, size_t msgn);
 int mcam_save_with_ops(const char *src, const char *dst, const McamFile *F, CamOp **ops, int nops, char *msg, size_t msgn);
-const McwFile *mcam_defaults_library(int metric);   /* config 2303 (its saved copy, paths.h defaults_read) */
+const McwFile *mcam_defaults_library(int metric);   /* config 2303 (its saved copy, paths.h defaults_read); a router group: its control's OpDfltsFile (hook below) */
+const McwFile *mcam_router_library(int metric);     /* config 2403 "Router Defaults Library" (formats/router_machine_group.md) */
+void mcam_defaults_group_hook(int (*fn)(int metric, char *path, size_t n));   /* the UI's active machine group: its type (op_group +0x19e8) and, for a router (5), its control's OpDfltsFile on this host */
+int mcam_defaults_group_type(void);                 /* the hook's value, 0 without one */
+/* MD-3: CGroupPg0::OnOK's machine half (mdef_read.c mdef_rewrite) run over the saved part D (N bytes) for the machine MACH of the group
+   whose properties were changed; installed by the UI (core_ui cui_grpprops.c) so the save itself does not need the machine reader */
+void mcam_machine_rewrite_hook(int (*fn)(uint8_t *d, size_t n, int32_t mach));
 void mcam_defaults_library_reset(void);          /* Q19 (ours) */
 int mcam_template_parts(McwFile *out, int max, const char *src);   /* parts to copy operation settings from */
 const char *mcam_part_ext(int major);

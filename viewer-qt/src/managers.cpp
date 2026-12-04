@@ -8,6 +8,7 @@
 #include "cp1252.h"
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QHash>
 #include <QHeaderView>
 #include <algorithm>
 #include <QTimer>
@@ -34,7 +35,15 @@ extern "C" {
 }
 
 static QIcon tvIcon(int n) { return Icons::icon(QString("#file:OPMANRES_TREE_%1.png").arg(n)); }
-enum { ROLE_OP = Qt::UserRole + 1 };   // op index, -1 toolpath group, -2 other rows
+enum { ROLE_OP = Qt::UserRole + 1, ROLE_KEY = Qt::UserRole + 3 };   // op index, -1 toolpath group, -2 other rows; -30.. a machine group
+                                                                      // that is not the active one (machine_group.md 6): -30 its row, -31 its
+                                                                      // Properties, -33 a Properties page, -32 its toolpath group. KEY: the
+                                                                      // row's expansion key (refresh keeps it)
+/* the item with role R anywhere in the tree (-2: the active machine group's row, a top-level one) */
+static QTreeWidgetItem *findRole(QTreeWidget *t, int r) {
+    for (QTreeWidgetItemIterator it(t); *it; ++it) if ((*it)->data(0, ROLE_OP).toInt() == r && (r != -2 || !(*it)->parent())) return *it;
+    return nullptr;
+}
 
 /* ------------------------------------------------------------------------------------------------ Toolpaths */
 ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget *parent) : QWidget(parent), sink_(sink) {
@@ -68,6 +77,7 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
            held, takes ops (lParam = op id > 0: the comment) and groups (lParam -1: the group's name, then OnEndlabeledit's group rules) */
         Qt::KeyboardModifiers km = QApplication::keyboardModifiers();
         bool ctrl = (km & Qt::ControlModifier) != 0, shift = (km & Qt::ShiftModifier) != 0;
+        if (op <= -30) return;                          /* another machine group's rows: making it the active one (the insert arrow) is NOT PORTED */
         int key = op >= 0 ? op : op == -1 ? -1 : !it->parent() ? -100 : -999;   /* -100: the machine group row */
         bool slow = !ctrl && !shift && key != -999 && (op >= 0 ? sel == op : key == prevClick_) && onLabel(it);
         prevClick_ = key;
@@ -100,6 +110,7 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
         cm_group = 0;
         if (it && op >= 0) { if (op_selected(op)) msel_owner = op; else msel_owner = -9; sel = op; sim = -1; refresh(); emit selectionChanged(); }
         else if (it && op == -1) cm_group = 1;
+        else if (it && op <= -30) cm_group = 0;         /* another machine group's rows: its Groups items are NOT PORTED (the active group's are) */
         else if (it && !it->parent()) cm_group = 2;
         cm_ctrl = (QApplication::keyboardModifiers() & Qt::ControlModifier) != 0;
         popupMenu(tree_->viewport()->mapToGlobal(pt));
@@ -116,9 +127,7 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
 }
 /* 3585 Rename = TVM_EDITLABEL on the clicked group (formats/opmanager_menu.md; mcamui tree_rename_row) */
 void ToolpathsManager::beginRename(int group) {
-    if (!tree_->topLevelItemCount()) return;
-    QTreeWidgetItem *m = tree_->topLevelItem(0), *it = group == 2 ? m : nullptr;
-    for (int c = 0; !it && c < m->childCount(); c++) if (m->child(c)->data(0, ROLE_OP).toInt() == -1) it = m->child(c);
+    QTreeWidgetItem *it = findRole(tree_, group == 2 ? -2 : -1);   /* the active machine group's row / its toolpath group */
     if (!it) return;
     filling_ = true; it->setFlags(it->flags() | Qt::ItemIsEditable); it->setText(0, cm_group == 2 ? Cp1252::toQ(ask.v[0]) : QString::fromUtf8(ask.v[0])); filling_ = false;
     tree_->setFocus(); tree_->editItem(it, 0);
@@ -126,10 +135,8 @@ void ToolpathsManager::beginRename(int group) {
 /* an op's label edit (core_ui op_rename_begin = OnBeginlabeledit: the edit holds the op's comment, not the row text); its end is
    the closeEditor handler above (OnEndlabeledit: core_ui ask_end -> op_set_comment), then the row is rebuilt (renamed -> refresh) */
 void ToolpathsManager::beginOpRename(int op) {
-    if (!tree_->topLevelItemCount() || op < 0) return;
-    QTreeWidgetItem *m = tree_->topLevelItem(0), *it = nullptr;
-    for (int c = 0; !it && c < m->childCount(); c++) if (m->child(c)->data(0, ROLE_OP).toInt() == -1)
-        for (int o = 0; !it && o < m->child(c)->childCount(); o++) if (m->child(c)->child(o)->data(0, ROLE_OP).toInt() == op) it = m->child(c)->child(o);
+    if (op < 0) return;
+    QTreeWidgetItem *it = findRole(tree_, op);
     if (!it) return;
     filling_ = true; it->setFlags(it->flags() | Qt::ItemIsEditable); it->setText(0, Cp1252::toQ(ask.v[0])); filling_ = false;
     tree_->setFocus(); tree_->editItem(it, 0);
@@ -151,19 +158,17 @@ bool ToolpathsManager::onLabel(QTreeWidgetItem *it) const {
 }
 void ToolpathsManager::slowClick(int op) { if (op_rename_begin(op)) emit renameBegun(); }
 void ToolpathsManager::expandAll(bool on) {
-    if (!tree_->topLevelItemCount()) return;
-    QTreeWidgetItem *m = tree_->topLevelItem(0);
-    if (on) m->setExpanded(true);                       /* CM_EXPAND: mach_open = grp_open = 1, every op open; CM_COLLAPSE: the ops */
-    for (int c = 0; c < m->childCount(); c++) {
-        QTreeWidgetItem *k = m->child(c);
-        if (k->data(0, ROLE_OP).toInt() != -1) continue;
-        if (on) k->setExpanded(true);
-        for (int o = 0; o < k->childCount(); o++) k->child(o)->setExpanded(on);
+    /* CM_EXPAND: mach_open = grp_open = 1, every op open; CM_COLLAPSE: the ops (every machine group's) */
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        int r = (*it)->data(0, ROLE_OP).toInt();
+        if (r >= 0) (*it)->setExpanded(on);
+        else if (on && (r == -1 || r == -32 || r == -30 || (r == -2 && !(*it)->parent()))) (*it)->setExpanded(true);
     }
 }
 /* OPMANRES menu 780 as core_ui's cm_items (cascade by depth, CM_ALIAS shows another item's children, CM_HIDE / CM_CTRL
    rules, cm_usable): leaves run core_ui cm_run; items whose dialog this front end does not have yet are greyed */
 QMenu *ToolpathsManager::popupMenu(const QPoint &global) {
+    if (!cm_menu_shown()) return nullptr;              /* OnRclick: the Design product without a group shows no menu (core_ui cui_ops.c) */
     std::function<bool(int)> qtUsable = [&](int i) -> bool {
         const CMItem &m = cm_items[i];
         if (m.act == CM_SEP) return false;
@@ -209,37 +214,62 @@ void ToolpathsManager::fillOp(QTreeWidgetItem *opIt, int i) {
 
 void ToolpathsManager::refresh() {
     filling_ = true;
-    QSet<int> open; bool machOpen = true, propsOpen = false, grpOpen = true;   /* mcamui: mach_open 1, props_open 0, grp_open 1 */
-    if (tree_->topLevelItemCount()) {
-        QTreeWidgetItem *m = tree_->topLevelItem(0); machOpen = m->isExpanded();
-        for (int c = 0; c < m->childCount(); c++) {
-            QTreeWidgetItem *k = m->child(c);
-            if (k->data(0, ROLE_OP).toInt() == -1) { grpOpen = k->isExpanded(); for (int o = 0; o < k->childCount(); o++) if (k->child(o)->isExpanded()) open.insert(k->child(o)->data(0, ROLE_OP).toInt()); }
-            else if (c == 0) propsOpen = k->isExpanded();
-        }
-    }
+    /* the rows' expansion, kept by key (mcamui: mach_open 1, props_open 0, grp_open 1, the ops closed) */
+    QHash<QString, bool> was;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) { QString k = (*it)->data(0, ROLE_KEY).toString(); if (!k.isEmpty()) was.insert(k, (*it)->isExpanded()); }
+    auto keep = [&](QTreeWidgetItem *it, const QString &k, bool dflt) { it->setData(0, ROLE_KEY, k); it->setExpanded(was.value(k, dflt)); };
     tree_->clear();
     if (!qc_loaded()) { filling_ = false; return; }
-    auto *mach = new QTreeWidgetItem(tree_, QStringList(Cp1252::toQ(mach_grp_name))   /* the group's ANSI name (cp1252.h) */); mach->setIcon(0, tvIcon(49)); mach->setData(0, ROLE_OP, -2);   /* InitTvItem -1: machine group 0x31 */
-    auto *props = new QTreeWidgetItem(mach, QStringList("Properties - Mill Default")); props->setIcon(0, tvIcon(51)); props->setData(0, ROLE_OP, -2);   /* -0xf Properties: 0x33 */
-    /* Properties children: opmanres 3829 / 3826 / 3827, images 0x34-0x36 (InitTvItem -0x10..-0x12). A mill group has no 4th
-       child: -0x13 "Safety zone" (3828) is built only for a wire group with an Agie machine and gated by RunningSafetyZone()
-       = false (decomp/opman_tree_all.c l.29239-29262, decomp/mastercam_safetyzone_editgroup.c) */
     static const char *pk[3] = { "Files", "Tool settings", "Stock setup" };
-    for (int k = 0; k < 3; k++) { auto *c = new QTreeWidgetItem(props, QStringList(pk[k])); c->setIcon(0, tvIcon(52 + k)); c->setData(0, ROLE_OP, -10 - k); }   /* -10..-13: page k */
-    auto *grp = new QTreeWidgetItem(mach, QStringList(QString::fromUtf8(tp_grp_name))); grp->setIcon(0, tvIcon(16)); grp->setData(0, ROLE_OP, -1);   /* -1 toolpath group: 0x10 */
-    if (sel < 0) grp->setSelected(true);
-    for (int i = 0; i < qc_nops(); i++) {
-        char t[256]; qc_op_row(i, t, sizeof t);        /* optree_text.inc (InitTvOpText) */
-        bool s = op_selected(i) != 0;                   /* the multi-selection (core_ui op_selected) */
-        auto *it = new QTreeWidgetItem(grp, QStringList(Cp1252::toQ(t)));   /* the row's comment is ANSI (op +6, cp1252.h); the rest ASCII */
-        it->setIcon(0, tvIcon(qc_op_stale(i) ? (s ? 24 : 19) : s ? 5 : 4));   /* -2 op: 4, selected 5; dirty (op+0x94) 0x13 / selected 0x18 */
-        it->setData(0, ROLE_OP, i);
-        fillOp(it, i);
-        if (s) it->setSelected(true);
-        it->setExpanded(open.contains(i));
+    QList<QPair<QTreeWidgetItem *, int>> ops;
+    auto addOps = [&](QTreeWidgetItem *grp, int gid) {   /* the ops of a toolpath group (gid 0: every op, one machine group) */
+        for (int i = 0; i < qc_nops(); i++) {
+            if (gid && cui_mg_op_group(i) != gid) continue;
+            char t[256]; qc_op_row(i, t, sizeof t);        /* optree_text.inc (InitTvOpText) */
+            bool s = op_selected(i) != 0;                   /* the multi-selection (core_ui op_selected) */
+            auto *it = new QTreeWidgetItem(grp, QStringList(Cp1252::toQ(t)));   /* the row's comment is ANSI (op +6, cp1252.h); the rest ASCII */
+            it->setIcon(0, tvIcon(qc_op_stale(i) ? (s ? 24 : 19) : s ? 5 : 4));   /* -2 op: 4, selected 5; dirty (op+0x94) 0x13 / selected 0x18 */
+            it->setData(0, ROLE_OP, i);
+            fillOp(it, i);
+            if (s) it->setSelected(true);
+            ops.append(qMakePair(it, i));
+        }
+    };
+    CuiMgRow rows[64]; int nr = cui_mg_rows(rows, 64);
+    if (!nr) {   /* one machine group: its row, Properties, the toolpath group with every op */
+        auto *mach = new QTreeWidgetItem(tree_, QStringList(Cp1252::toQ(mach_grp_name))   /* the group's ANSI name (cp1252.h) */); mach->setIcon(0, tvIcon(49)); mach->setData(0, ROLE_OP, -2);   /* InitTvItem -1: machine group 0x31 */
+        auto *props = new QTreeWidgetItem(mach, QStringList(QString::fromLatin1(grp_props_label()))); props->setIcon(0, tvIcon(51)); props->setData(0, ROLE_OP, -2);   /* -0xf Properties: 0x33 */
+        /* Properties children: opmanres 3829 / 3826 / 3827, images 0x34-0x36 (InitTvItem -0x10..-0x12). A mill group has no 4th
+           child: -0x13 "Safety zone" (3828) is built only for a wire group with an Agie machine and gated by RunningSafetyZone()
+           = false (decomp/opman_tree_all.c l.29239-29262, decomp/mastercam_safetyzone_editgroup.c) */
+        for (int k = 0; k < 3; k++) { auto *c = new QTreeWidgetItem(props, QStringList(pk[k])); c->setIcon(0, tvIcon(52 + k)); c->setData(0, ROLE_OP, -10 - k); }   /* -10..-13: page k */
+        auto *grp = new QTreeWidgetItem(mach, QStringList(QString::fromUtf8(tp_grp_name))); grp->setIcon(0, tvIcon(16)); grp->setData(0, ROLE_OP, -1);   /* -1 toolpath group: 0x10 */
+        if (sel < 0) grp->setSelected(true);
+        addOps(grp, 0);
+        keep(mach, "m", true); keep(props, "p", false); keep(grp, "g", true);
+    } else {
+        /* two or more machine groups (formats/machine_group.md 6; COpMgrTree::LoadTree / AddGroup): each root group in the list's order
+           with its Properties and its toolpath groups, each op under its own toolpath group. The active group (the insert arrow's) has
+           the rows that act (its Properties pages, Rename, the toolpath group row); another group's rows show only (-30..-33) */
+        QTreeWidgetItem *mach = nullptr; bool act = false;
+        for (int r = 0; r < nr; r++) {
+            const CuiMgRow &R = rows[r];
+            QString id = QString::number(R.id);
+            if (!R.depth) {
+                act = R.active;
+                mach = new QTreeWidgetItem(tree_, QStringList(Cp1252::toQ(R.name))); mach->setIcon(0, tvIcon(49)); mach->setData(0, ROLE_OP, act ? -2 : -30);
+                auto *props = new QTreeWidgetItem(mach, QStringList(QString::fromLatin1(R.props))); props->setIcon(0, tvIcon(51)); props->setData(0, ROLE_OP, act ? -2 : -31);
+                for (int k = 0; k < 3; k++) { auto *c = new QTreeWidgetItem(props, QStringList(pk[k])); c->setIcon(0, tvIcon(52 + k)); c->setData(0, ROLE_OP, act ? -10 - k : -33); }
+                keep(mach, "m" + id, true); keep(props, "p" + id, false);
+            } else if (mach) {
+                auto *grp = new QTreeWidgetItem(mach, QStringList(Cp1252::toQ(R.name))); grp->setIcon(0, tvIcon(16)); grp->setData(0, ROLE_OP, R.active ? -1 : -32);
+                if (R.active && sel < 0) grp->setSelected(true);
+                addOps(grp, R.id);
+                keep(grp, "g" + id, true);
+            }
+        }
     }
-    mach->setExpanded(machOpen); props->setExpanded(propsOpen); grp->setExpanded(grpOpen);
+    for (auto &o : ops) keep(o.first, "o" + QString::number(o.second), false);
     filling_ = false;
     updateEnabled();
 }
@@ -251,12 +281,8 @@ bool ToolpathsManager::clickPropsRow(int page) {   /* tests (ours): the tree row
 }
 
 void ToolpathsManager::setOpExpanded(int op, bool on) {
-    if (!tree_->topLevelItemCount()) return;
-    QTreeWidgetItem *m = tree_->topLevelItem(0);
-    for (int c = 0; c < m->childCount(); c++) {
-        QTreeWidgetItem *k = m->child(c);
-        if (k->data(0, ROLE_OP).toInt() == -1 && op >= 0 && op < k->childCount()) k->child(op)->setExpanded(on);
-    }
+    if (op < 0) return;
+    if (QTreeWidgetItem *it = findRole(tree_, op)) it->setExpanded(on);
 }
 
 /* ------------------------------------------------------------------------------------------------ Solids */

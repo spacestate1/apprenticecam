@@ -718,8 +718,8 @@ becomes the line records FUN_180282bd0 breaks it into (formats/spline_chain.md),
 flat spline chain through, cam_chain_polyline breaks it at ct_rec_tol (cam_chain_spl_tol; arcs keep their own sampling). Still refused (this
 program reads the chain ENTITY where Mastercam reads the records): the entry at the first entity's midpoint when it is a spline, tabs on such a
 chain, a Dynamic start / end inside a spline; ct_rec_tol 0 (not set). Other operation families' spline handling: Pocket's chains_to_pock_bounds
--> break_and_append_ent breaks a spline at the pocket's own tol (**pock_prm) - decoded, not ported here (the pocket engines read entities,
-cam2d_pock.c pk_chain_gl); Extrude / the wireframe chain functions: not looked at.
+-> break_and_append_ent breaks a spline at the pocket's own tol (**pock_prm) - ported 2026-12-02 (section "Pocket / Facing on a flat spline
+chain" below); Extrude / the wireframe chain functions: not looked at.
 
 **CS-13, Pocket on a chain that is not flat.** GeneratePocketToolpath runs check_chains_3d before chains_to_pock_bounds (decomp/mcmill_all.c
 l.313530-313541): a 3D chain -> post_pock_warning 0x2309 ("Warning - the boundary does not lie in the construction plane", 0x270b for an
@@ -733,8 +733,62 @@ get_x_scr_scl, .., 0 = active view) makes the bounds the nesting tests use: brea
 breaks splines / NURBS with brk_spline_const_err at that tol (records within tol skipped, the last piece merged into the last record).
 Port: cui_chain.c Area keeps the caller's cam_chain_all (the old-rule override removed) and sets the spline tol 2 / x_scr_scl; cam2d.c
 cam_chain_polyline samples a tilted arc through its world points (mcam_arc_pt) projected to XY (the active view is Top here) - the
-chords are ours (Mastercam breaks the NURBS). Tests: chain ch_cs10_area3d (closed chain of tilted lines found with the 3D radio),
+chords are ours (Mastercam breaks the NURBS). A chain holding a spline / NURBS (2026-12-02, PS-3 (a)): its nesting polyline comes
+from break_and_append_ent's records (cam2d_pock.c pk_area_polyline -> pk_spl_recs at 2 / x_scr_scl; lines by their ends, arcs at
+cam_chain_polyline's step) instead of cam_chain_polyline's chain_to_ctour_array rule. Tests: chain ch_cs10_area3d (closed chain of tilted lines found with the 3D radio),
 ch_cs10_area_cplane (none with the C-plane radio), ch_cs11_varc_end / _start (a Front-view arc chained from the clicked end).
+
+### Pocket / Facing on a flat spline chain (2026-12-02, branch pock-spline)
+Mastercam: GeneratePocketToolpath (decomp/mcmill_all.c l.313530-313546) runs check_chains_3d, then chains_to_pock_bounds(chains, 0, 0, 1,
+tol = **pock_prm = record 0x1228, ..); bnci_face (l.102167-102171) the same with tol = record 0x1230 (< 1e-12 -> tol). chains_to_pock_bounds
+(mccore 0x1805d43c0, decomp/mccore_pock.c l.3-99) makes one bound per chain with chain_to_pock_bound (0x1805d40f0, decomp/cs10_chain_area.c
+l.1885-2016: a counting pass and a filling pass, both through FUN_1805d4060 -> FUN_1805d3f70 -> break_and_append_ent 0x1805d3960, decomp/
+cs10_break_append.c l.35-330). A spline / NURBS (ent +0 = 8 / 0x80) becomes LINE records (0x4c), in the view (Top here: x, y):
+- curve_t1t2; t from t1 towards t2 (t2 towards t1 when the chain entity is reversed, CHAIN_ENT +0x18); the first point = eval_curve(t), and
+  the bound's depth (*param_6) its view z;
+- each step: when |t - end| >= 2e-7, t = brk_spline_const_err(curve_min_step, curve_max_step, tol, reversed) from t; otherwise the curve is
+  done, t = end, and the record count steps BACK one (when > 0) with the previous point = that record's start (+0x18) - the last piece is
+  merged into the record before; a t past the end by more than 2e-7 (in the direction of travel) is set to the end (done);
+- the point eval_curve(t) is skipped while within the global tol (config 1000, 5e-5) of the previous point and the curve is not done;
+  else a line record previous point -> it.
+The record count runs over the whole chain, so the step back can take the record of the entity before (a spline shorter than tol); when that
+record is an arc, Mastercam reads its centre (+0x18) as the start point, and with no record yet it reads record 0 before it is written.
+The flatness test before (check_chains_3d_view, decomp/mccore_chain_range.c l.6234-6334): a parametric spline is evaluated at round(|t2 - t1|)
++ 1 parameters (3 .. 7, one more when the step's fraction is below 2e-7), a NURBS at its control points (divided by w when rational); any
+view z farther than chain_plane_tol (config 1002) from the chain's first z -> warning 0x2309 ("Warning - the boundary does not lie in the
+construction plane").
+
+Port: cam2d_pock.c `pk_spl_recs` (break_and_append_ent's curve branch, appending to the chain's record list `Gl`) called by `pk_chain_gl` /
+cam2d_pock_open.c `pko_chain_gl` with the caller's tol (`pk_spl_tol` = record 0x1228 for Pocket; cam2d_face.c face_bounds passes record 0x1230
+or tol); cam2d_pock_isl.c `pk_spl_flat` / `pk_chain_flat` (the flatness test; pk_isl_zs uses it, so a Pocket chain with a spline off the plane
+gets 0x2309 from the engine); cam2d.c cam_generate lets Pocket and the decoded Facing (face_decoded) through with splines in the Top plane
+(Facing: pk_chain_flat there, as cam2d_face.c has no check_chains_3d of its own). Islands are chains like any other (the same function);
+open pockets (type 4) read the same records (pko_chain_gl). The step back onto an arc / onto no record (above) is reproduced (user
+decision PS-1 (b)): the start is the record before's +0x18 - a line's start, an arc's centre (the arc record becomes a line from its
+centre) - and with no record before, record 0 as allocated: RecordBoundaries_Add_PockBnd -> FUN_1805dd4c0 (0x1805dd4c0, decompiled
+2026-12-02) is calloc(n * 0x88 + 0x68, 1), so (0, 0). chain_to_pock_bound has no closure test, so the join before such a record keeps
+its gap (pk_spl_gap: pk_chain_gl / pko_chain_gl neither snap nor refuse it). Scenes: rt_pocket_spl_stepback_arc (a 4e-5 spline after
+an arc: the bound degenerates to the line and a line from the arc centre - "tool does not fit"), rt_pocket_spl_stepback_first (the
+spline first: record 0 from (0, 0) - a zero-width spike the pocket offset drops, the half-disk is cut); both need chaining tol 1e-5
+(cfgitem:1001), else the chain leaves the tiny spline out. What Mastercam's pocket engine makes of such a bound: not verified (no stored
+op). The bound's depth (pock_bound +0x18) when a chain starts with a spline: eval_curve's view z at the chained start (PS-2, the
+Mastercam-default rule; pk_chain_flat), lines their +0x68 z, arcs their centre z. Still refused: a spline with a tool
+plane other than Top (the records are not mapped through the plane here), a Dynamic chain start / end inside a spline, a Pocket op without
+its record block (no tol), the measured Facing engine (FACE_DECODED=0); HST 2D (opcode 134: CHST2DProcess::ReplaceSingleRegionChains calls
+chains_to_pock_bounds with record 0x1288, the main path converts chains through MCCE) and the other operation families: not decoded here.
+
+Oracle (tools/oracle.py, ORACLE_FILEOP=1; corpus scan: the only stored Pocket ops on spline chains are the Handbook Volume 2 parts, 2017 /
+2018 / X9 copies): PROJECTLETTERS.mcam op 2 (122 NURBS letter outlines + lines, tol 0.001 in, Parallel Spiral + 1 finish pass): ref->ours
+p95 0.002 / max 0.008 in, ours->ref p95 0.004 / max 0.011 in; every finish pass's LINE moves (the records offset by R) within 5e-5 in of
+Mastercam's except one straight line entity's run-in (sections 13 / 34, a line, not a spline: up to 0.005) - the remaining deviation is the
+arc moves (rolled corners, written as chords here) and the roughing passes; the section order differs (sort_pock_bounds NOT DECODED).
+ROUGHPROJNCI.mcam op 1 (outer boundary of 23 lines + 2 NURBS, island = one closed 126-point NURBS; its NURBS lie within 2.6e-4 in of flat -
+mcam_load's planar flag 0, Mastercam's chain_plane_tol test passes): generated now; the bounds match (Mastercam's cutting points lie within
+0.05 in of ours except at links), but ours adds loops around the island (~4-5 in out) that Mastercam's Parallel Spiral does not cut:
+ref->ours p95 0.012 in, ours->ref p95 0.336 in, cut length 1037 vs 1402 in - the pocket engine's offset / merge on this geometry
+(cam2d_pock_pspiral.c, the ccomp_pock substitute), not the spline records; open.
+Tests (op suite): rt_pocket_spl_letters, rt_pocket_spl_roughproj (the two parts regenerated and posted), rt_pocket2d_nurbs_cap /
+rt_face2d_nurbs_cap (the Cylinder's flat cap NURBS in a new Pocket / Facing op).
 
 ### The node buffer (CS-5, 2026-11-17) — viewer/mcpartline.c csn_nodes1 / csn_reset
 CSplineNodeMgr's spline nodes 1 (DAT_1813c8008, p_3d records) is one buffer for the session: `CSplineNodeMgr::AllocateMem` (mccore

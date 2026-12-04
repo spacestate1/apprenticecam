@@ -20,6 +20,7 @@ typedef struct {
     int op_flip;                /* op +0x2b3 -> LATHETOOLCLASS +0xbe0 (SetOpAngles, not B axis) */
     int32_t op_axis_combo;      /* op +0x11bc -> LATHETOOLCLASS +0xbdc (SetOpAngles) */
     uint32_t keep_268;          /* op_tool_info +0x268, kept by Make_op_tool (the op's own value) */
+    int grv_dir;                /* cur_op +0x1431 (the groove finish's first-pass direction): IntelliSetEEVector's groove branch */
     double tol;                 /* tol_exref (the system tolerance) */
 } LtCtx;
 
@@ -49,12 +50,16 @@ int lt_orient_changed(const uint8_t *prev, const uint8_t *body, uint32_t n, cons
 /* SetDefaultCC: AWAY = op +0x1210; *CUR_INDEX = the comp direction combo's index (op +0x56a); 1 = *CUR_INDEX / *OP56A written */
 int lt_face_default_cc(const uint8_t *body, uint32_t n, const LtCtx *cx, int away_from_center, int *cur_index, int *op56a);
 /* IntelliSetEEVector on V (WHICH 0: op +0x1218, 1: op +0x1288); 1 = done (V may be unchanged), 0 = refused (custom tool / groove ops) */
+int lt_groove_angle(const uint8_t *b, uint32_t n, const LtCtx *cx, int add_turret, double *a);   /* CalcGrooveAngle 0x1801b32b0 */
 int lt_intelli_ee_vector(const uint8_t *body, uint32_t n, const LtCtx *cx, int opcode, int which, double v[2]);
 
 /* LATHETOOLCLASS::IDTool / ToolPrmBase::DefaultCCFromCutDir / ToolType (lathe_tool.c): 1 = *OUT written, 0 = refused (custom tool) */
 int lt_id_tool(const uint8_t *body, uint32_t n, const LtCtx *cx, int param, int *out);
 int lt_default_cc_from_cutdir(const uint8_t *body, uint32_t n, const LtCtx *cx, int cutdir, int *out);
 int lt_tool_type(const uint8_t *body, uint32_t n);
+int lt_od_tool(const uint8_t *body, uint32_t n, const LtCtx *cx, int param, int *out);   /* ODTool 0x180153810 */
+int lt_orient(const uint8_t *body, uint32_t n, const LtCtx *cx, int p1, int *o);       /* Orient(P1, 1, 0) 0x180153db0 */
+int lt_turret_top(const uint8_t *body, uint32_t n);                                     /* is_turret_top(ActiveTurret) */
 
 /* LATHETOOLCLASS::CalcFeedSpeed (group Feed Calculation "From material"): edits the tool body in place; see lathe_tool.c */
 int lt_calc_feed_speed(uint8_t *body, uint32_t n, const uint8_t *mat, uint32_t mat_n, int opcode, double tol, char *err, size_t errn);

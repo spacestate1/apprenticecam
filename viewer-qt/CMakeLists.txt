@@ -20,6 +20,7 @@ find_package(Qt6 6.6 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets S
 find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
 find_package(GLEW REQUIRED)
 find_package(SQLite3 REQUIRED)
+find_package(ZLIB REQUIRED)   # probe_data.c: the Probe ops' RENCDS programs (zlib streams, formats/probe.md 3.1)
 
 # ------------------------------------------------------------------ third party (pinned commits)
 include(FetchContent)
@@ -46,8 +47,12 @@ FetchContent_MakeAvailable(saribbon qtads)
 set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../viewer)
 set(CORE_C hmm_voronoi.c hmm_pipethin.c stockmodel.c cad_import.c stl_mesh.c dxf_read.c rpx.c scene.c mcam_load.c mcsurf.c mcsrfdl.c mcglhit.c mcsurf_build.c mcsrfint.c mcpartline.c mcpartline_mesh.c cam3d_mmodel.c mcsrfcrv.c mccsurf.c mcsurf_nrm.c mcspline.c mcspline_fit.c mcspline_simplify.c mcspline_chain.c mcspline_refit.c mcbiarc.c mcfilter.c mcfillet.c mcfillet_ent.c mcsurf_tonurbs.c part_tools.c xt_mesh.c cam2d.c cam2d_remach.c mcce_ctour.c mcce_dyn.c toollib.c toolprofile.c toolwiz.c
            feedspeed.c backplot.c mcam_write.c mcam_saveops.c geo2d.c solid25.c cam_fileop.c nc_post.c nci_reverse.c cam_postvals.c
-           area_mill.c verify.c nci_write.c bnci_update.c draft.c draft_create.c draft_create_circ.c draft_create_ang.c draft_create_tan.c draft_create_pt.c draft_ord.c draft_pick.c draft_note.c engrave.c lathe_face.c lathe_finish.c lathe_plunge.c lathe_toolcomp.c lathe_bdry.c lathe_ccomp2d.c lathe_toolgeo.c lathe_rapid.c lathe_rough.c lathe_thread.c lathe_stock.c lathe_tool.c lathe_axis.c lathe_newop.c lathe_groove.c sldtoolp.c)
+           area_mill.c verify.c nci_write.c bnci_update.c draft.c draft_create.c draft_create_circ.c draft_create_ang.c draft_create_tan.c draft_create_pt.c draft_ord.c draft_pick.c draft_note.c engrave.c lathe_face.c lathe_finish.c lathe_plunge.c lathe_toolcomp.c lathe_bdry.c lathe_ccomp2d.c lathe_toolgeo.c lathe_rapid.c lathe_rough.c lathe_thread.c lathe_stock.c lathe_tool.c lathe_axis.c lathe_newop.c lathe_groove.c mx_rotary4.c lathe_appbdry.c sldtoolp.c probe_data.c probe_moves.c probe_regen.c probe_nci.c)
 list(APPEND CORE_C sld_ops.c)   # SOL-1: the solid history (McOpsFile) records, formats/solid_history.md
+list(APPEND CORE_C ctrl_read.c)   # control definitions (.mcam-control), formats/control_def.md
+list(APPEND CORE_C mdef_read.c)   # machine definitions + the machine group rewrite (MD-3), formats/machine_def.md
+list(APPEND CORE_C ctrl_write.c)  # the stored control written / rewritten (WriteControlToDB), formats/control_def.md 6
+list(APPEND CORE_C ctrl_mdef.c)  # the control type from a machine definition (MachTypeToCtrlType + NumRotaryAxes), formats/control_def.md 2
 list(APPEND CORE_C mcsrfext.c)   # Surfaces > Extend: extend_surf's NURBS extension
 list(APPEND CORE_C mcsrftrim.c)   # Surfaces > Trim: the face trimming core (MaFace::TrimToLoopsNew, MaTrimSurfToPlane), formats/surfaces_trim_decode.md
 list(TRANSFORM CORE_C PREPEND ${CORE}/)
@@ -59,8 +64,9 @@ set(CORE_UI_C cui_srfdl.c cui_srfedit.c cui_cedge.c cui_slice.c cui_plsel.c cui_
               cui_dirty.c                                                # dirty operations (Regenerate, dialog 977)
               cui_defaults.c cui_preview.c                               # Q19 Save parameters to defaults file, Q20 Preview toolpath
               cui_draft.c cui_draft_ord.c cui_draft_pick.c cui_draft_dim.c cui_draft_ang.c cui_draft_base.c cui_draft_tan.c cui_draft_pt.c cui_draft_note.c cui_note.c cui_dim.c   # notes (E_NOTE), dimensions (E_DIM); the Drafting tab's dimensions / ordinates
-              cui_nest.c)                                                # Transform > Geometry Nesting (NESTING.DLL's geometry flow)
+              cui_nest.c cui_probe.c)                                                # Transform > Geometry Nesting (NESTING.DLL's geometry flow)
 list(APPEND CORE_UI_C cui_srftrim.c)   # Surfaces > Modify: Extend (Trim / Extend Trimmed Edges decoded, greyed)
+list(APPEND CORE_UI_C cui_mdef.c cui_mdef_stub.c cui_mdef_file.c cui_mdef_pages.c)   # Machine > Machine Definition (formats/machine_def_ui.md, read-only); cui_mdef_stub.c: TEST STUB (fixtures)
 list(TRANSFORM CORE_UI_C PREPEND ${CORE}/core_ui/)
 list(APPEND CORE_C ${CORE_UI_C})
 # viewer/mp: the MP post engine (Mastercam .pst posts; formats/mp_engine.md), used by the Post when the machine group's
@@ -108,7 +114,7 @@ else()
   set(SQLITE_LIB ${SQLite3_LIBRARIES})
   target_include_directories(mcamcore PUBLIC ${SQLite3_INCLUDE_DIRS})
 endif()
-target_link_libraries(mcamcore PUBLIC GLEW::GLEW OpenGL::GL ${SQLITE_LIB} m)
+target_link_libraries(mcamcore PUBLIC GLEW::GLEW OpenGL::GL ${SQLITE_LIB} ZLIB::ZLIB m)
 # 3drough (2026-10-24): the 3D toolpaths' drive mesh (viewer/occt_mesh.cpp: XT -> OpenCASCADE (viewer/occt/xt_occt.cpp) -> BRepMesh,
 # formats/hst3d_port_plan.md 6). With OCCT's headers found: HAVE_OCCT and its toolkits; without them occt_mesh.cpp is a stub and the
 # 3D ops refuse ("built without OpenCASCADE"). viewer/Makefile does the same detection.
@@ -136,7 +142,7 @@ add_executable(apprenticecam
   src/testhooks.cpp src/testhooks.h src/core_bridge.c src/core_bridge.h
   src/geopanel.cpp src/geopanel.h src/evalbox.h src/acsettings.cpp src/acsettings.h src/chaindlg.cpp src/chaindlg.h src/expanel.cpp src/expanel.h src/filpanel.cpp src/filpanel.h
   src/opdlg.cpp src/opdlg.h src/opdiagram.cpp src/opdiagram.h src/toolmgr.cpp src/toolmgr.h src/toolwiz.cpp src/toolwiz.h
-  src/bpdlg.cpp src/bpdlg.h src/simwin.cpp src/simwin.h src/dialogs8.cpp src/dialogs8.h src/homedlg.cpp src/homedlg.h src/stockdlg.cpp src/stockdlg.h src/nestdlg.cpp src/nestdlg.h src/lfacedlg.cpp src/lfacedlg.h src/plseldlg.cpp src/plseldlg.h)
+  src/bpdlg.cpp src/bpdlg.h src/simwin.cpp src/simwin.h src/dialogs8.cpp src/dialogs8.h src/homedlg.cpp src/homedlg.h src/flowdlg.cpp src/flowdlg.h src/stockdlg.cpp src/stockdlg.h src/nestdlg.cpp src/nestdlg.h src/lfacedlg.cpp src/lfacedlg.h src/probedlg.cpp src/probedlg.h src/plseldlg.cpp src/plseldlg.h src/mdefdlg.cpp src/mdefdlg.h)
 target_sources(apprenticecam PRIVATE src/textfit.cpp src/textfit.h)   # ours: text fit fixes + the MCAMUI_TEXTCHECK checker
 set_source_files_properties(src/core_bridge.c PROPERTIES COMPILE_OPTIONS
   "-Wall;-Wextra;-Wno-unused-parameter;-Wno-sign-compare;-Wno-unused-function;-Wno-format-truncation")

@@ -3,7 +3,8 @@
 Status: survey (1-4), Lathe Rough decoded (5), Lathe Face decoded and ported (6, 2026-11-16: viewer/lathe_face.c), a new
 Face op (7, L-6 stage 1: decode + engine - the face from the stock, the lathe stock: viewer/lathe_stock.c). Decision
 P4 ("Lathe / wire: skip for now", user_decisions.md): lathe posts still skipped (the LinuxCNC post refuses lathe ops).
-Stage 2 (the UI: menu, Face dialog, lathe tool pick, saving) is on branch worktree-agent-ae2f66970f48c6949 / int-l3, under
+2026-12-02 (lathe-decode2): Dynamic Rough -> lathe_dynrough.md, Part Handling ops -> lathe_part_handling.md, Contour Rough /
+Plunge Turn -> lathe_plunge_contour.md (decode only; no NCI oracles). Stage 2 (the UI: menu, Face dialog, lathe tool pick, saving) is on branch worktree-agent-ae2f66970f48c6949 / int-l3, under
 regress3 on 2026-11-17 (its section 8 arrives with that merge). Session status: formats/TODO.md "Where we are (2026-11-17)".
 
 ## 1 turnkernel.dll is NOT Mastercam's lathe engine
@@ -1441,3 +1442,12 @@ message, worded and ordered as the LinuxCNC post's ("operation N is a lathe oper
 P4) - leave it out of the post"), an "(ERROR: ...)" line + FAILED on stderr, no G-code. lathe_thread_test.sh: --nc on millturn.mcam_8 op 1 (Face)
 and lathe.mcam_8 op 1 (Rough) refused. post_identity.sh against the binaries saved just before: 8645 / 8645 NC files, 10105 / 10105 runs
 identical; misc_compare the same 5 / 126; op_compare 112/744 = the same 112.
+
+## 18 New Lathe Groove, chain definition (opcode 62 = 0x3e made, 68 = 0x44 after the chain) (2026-12-02, branch lathe-groove-new)
+
+See formats/lathe_groove_new.md: Lathe toolpaths > Groove (lathe_groove 0x1801a3530 -> CLGrooveTp::lgroove 0x18007e900 -> get_groove_geometry
+0x180085070), the Grooving Options dialog 2476 (Chain only; the other definitions refused, PENDING LGN-1), the lathe chaining type 1 as Rough,
+the 0x3e defaults op, the tool pick (CalcGrooveAngle, IntelliSetEEVector's groove branch, the groove's finish feed fields op +0x15d0..), the
+three pages 2467 / 2468 / 2469 (formats/groove_*_dialog_fields.tsv), gen_lathe_groove_new and the save. Oracle: a new Groove on TUTORIAL #1
+TURNING TOOLPATHS.mcam with op 4's chain, tool and overlap = op 4's 58 stored moves (tools/tests/lathe_groove_new_test.sh, with test-only
+stand-ins: the Mill-Turn group PENDING LGN-2, op 4's tool plane made active, the view origin 0, no components).

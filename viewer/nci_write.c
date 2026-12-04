@@ -449,14 +449,48 @@ static void wr_1027(W *w) {                                         /* @18008fad
     WD(r, 0x60, ov[0]); WD(r, 0x68, ov[1]); WD(r, 0x70, ov[2]);
     put(w, r);
 }
-static void wr_1028(W *w) {                                         /* @18008fd30: the defaults (no head / axis combination ents) */
+static void view_to_world(W *w, int vno, const double p[3], double out[3], int moff);
+static void wr_1028(W *w) {                                         /* @18008fd30 (decomp/b11/core_b11b.c) */
     uint8_t r[NB]; rec0(w, r, 0x404); W32(r, 8, w->opid);
-    if (oi(w, 0xa0) || oi(w, 0xb0)) ND("1028 / 1029 head and axis-combination components (get_assoc_ent_ent_idn 0x12 / 0x10)");
-    WD(r, 0x30, 1.0); WD(r, 0x48, 1.0);                             /* local_7f78 / local_7f60 = 1.0 */
+    if (oi(w, 0xa0)) ND("1028 / 1029 axis-combination component (get_assoc_ent_ent_idn 0x12)");
+    double z[3] = { 0, 0, 1 }, d[3] = { 0, 0, 1 };                  /* local_7f88.. / local_7f70.. (1.0 defaults) */
+    const PRec *h = oi(w, 0xb0) ? prec(w->P, 0x10, oi(w, 0xb0)) : NULL;   /* the head (op +0xb0, ASSOC 0x10): router Block Drill */
+    if (oi(w, 0xb0) && !h) ND("1028 head record (op +0xb0) not in the part");
+    if (h && h->n >= 0x190) {
+        int kind = h->r[0xe1];
+        W32(r, 0x18, kind);                                         /* local_7f90 lo = head +0xe1 */
+        W32(r, 0x50, I32(h->r, 0x188));                             /* local_7f58 = head +0x188 */
+        W16(r, 0x5c, h->r[0x18c]);                                  /* local_7f4c = head +0x18c (byte) */
+        const PRec *L = I32(h->r, 0x168) > 0 ? prec(w->P, 0x11, I32(h->r, 0x168)) : NULL;   /* the first link (head +0x168) */
+        if (I32(h->r, 0x168) > 0 && (!L || L->n < 0x160)) ND("1028 head's first link not in the part");
+        if (L && L->n >= 0x160) {
+            W32(r, 0x1c, I32(L->r, 0xe4));                          /* local_7f90 hi = link +0xe4 */
+            double ct = cos(D(L->r, 0x148) * 0.01745329251994329), st = sqrt(1.0 - ct * ct);   /* tilt +0x148, rotation +0x140 */
+            double cr = cos(D(L->r, 0x140) * 0.01745329251994329), sr = sin(D(L->r, 0x140) * 0.01745329251994329);
+            d[0] = cr * st; d[1] = sr * st; d[2] = ct;
+            if (kind == 3) {                                        /* view_to_world(.., GetActiveViewNo(1)): ours Top (RBD-1) */
+                double t[3]; view_to_world(w, 1, d, t, 0x578); memcpy(d, t, sizeof t);
+                view_to_world(w, 1, (double[3]){ 0, 0, 1 }, z, 0x578);
+            }
+            W32(r, 0x54, L->r[0x15b]);                              /* local_7f54 lo = link +0x15b (byte) */
+        }
+    }
+    WD(r, 0x20, z[0]); WD(r, 0x28, z[1]); WD(r, 0x30, z[2]);
+    WD(r, 0x38, d[0]); WD(r, 0x40, d[1]); WD(r, 0x48, d[2]);
     put(w, r);
 }
-static void wr_1029(W *w) {                                         /* @1800900f0: the defaults */
+static void wr_1029(W *w) {                                         /* @1800900f0 (decomp/b11/core_b11b.c) */
     uint8_t r[NB]; rec0(w, r, 0x405); W32(r, 8, w->opid);
+    if (oi(w, 0xa0)) ND("1029 axis-combination shifts (get_assoc_ent_ent_idn 0x12 / 0xc)");
+    const PRec *h = oi(w, 0xb0) ? prec(w->P, 0x10, oi(w, 0xb0)) : NULL;   /* the Block Drill head (op +0xb0) */
+    if (h && h->n >= 0x16c && I32(h->r, 0x168) > 0) {               /* get_assoc_ent_ent_idn(0x10) ok and its first link > 0 */
+        const PRec *L = prec(w->P, 0x11, I32(h->r, 0x168));
+        if (!L || L->n < 0x108) ND("1029 head's first link not in the part (link fields 0)");
+        memcpy(r + 0x30, h->r + 0xe8, 24);                          /* local_7f38.. = head +0xe8 (3 doubles) */
+        if (L && L->n >= 0x108) memcpy(r + 0x48, L->r + 0xf0, 24);  /* local_7f20.. = link +0xf0 */
+        memcpy(r + 0x60, h->r + 0x148, 2);                          /* local_7f08 = head +0x148 (short) */
+        W16(r, 0x62, h->r[0xe3]);                                   /* local_7f06 = head +0xe3 (byte) */
+    }
     put(w, r);
 }
 static void wr_1020(W *w) {                                         /* @18008f6a0 */
@@ -590,6 +624,65 @@ static void wr_0(W *w, const double p[3]) {
     uint8_t r[NB]; rec0(w, r, 0); WD(r, 0x20, p[0]); WD(r, 0x28, p[1]); WD(r, 0x30, p[2]); WD(r, 0x38, -2.0); put(w, r);
 }
 
+/* ------------------------------------------------------------------------------------------------ the block drill head (htl_list) */
+/* mccore get_htl_list_ent_idn @18003be60 (decomp/nciw/core_wr.c l.4815-4990): from the op's head entity (op +0xb0, ASSOC sub 0x10:
+   +0x168 the first link, +0x190 the diameter tolerance bnci_multi_drill keeps in DAT_18047afb0) along the links (ASSOC sub 0x11:
+   +0x130 next, +0x138 the tool's ent idn, +0xe4 -> htl +0x6dc, +0xf0 -> htl +0x698, +0x108 the spindle offset -> htl +0x6b0); a link
+   whose tool record (ASSOC sub 3) has the selection bit 1 off is skipped; a missing link / tool ends the list. htl +0 .. +0x697 = the
+   tool (ent +0x68); htl +0x6c8 the running number of the tools that are not type 0x14 (the block itself). formats/router_blockdrill.md 1.3 */
+typedef struct {
+    const uint8_t *t;                                               /* the tool record image (tool = t + 0x68) */
+    double off[3];                                                  /* htl +0x6b0 (link +0x108) */
+    int16_t idx;                                                    /* htl +0x6c8 */
+    int32_t e6dc;                                                   /* htl +0x6dc (link +0xe4) */
+    int32_t v440;                                                   /* htl +0x440 (tool +0x440): bnci_multi_drill zeroes it when every entry has the first's */
+} BdHtl;
+static int16_t bh_type(const BdHtl *h) { return I16(h->t, 0x68 + 4); }
+static double bh_dia(const BdHtl *h) { return D(h->t, 0x68 + 8); }
+static int bd_htl(const NciwPart *P, int32_t head, BdHtl **out, double *dtol) {
+    *out = NULL; if (dtol) *dtol = 0;
+    if (!head) return 0;
+    const PRec *h = prec(P, 0x10, head);
+    if (!h || h->n < 0x198) return 0;
+    if (dtol) *dtol = D(h->r, 0x190);
+    int n = 0; int16_t seq = 0;
+    for (int32_t link = I32(h->r, 0x168), hop = 0; link && hop < 4096; hop++) {
+        const PRec *L = prec(P, 0x11, link);
+        if (!L || L->n < 0x13c) break;
+        const PRec *T = prec(P, 3, I32(L->r, 0x138));
+        if (!T || T->n < 0x700) break;
+        int32_t next = I32(L->r, 0x130);
+        if ((I16(T->r, 4) & 1) && I32(T->r, 0) == 0x4000 && T->sub == 3) {   /* sel_bit_is_on(ent, 1), ASSOC sub 3 */
+            *out = realloc(*out, sizeof **out * (size_t)(n + 1));
+            BdHtl *e = &(*out)[n++]; memset(e, 0, sizeof *e);
+            e->t = T->r;
+            for (int k = 0; k < 3; k++) e->off[k] = D(L->r, 0x108 + 8 * k);
+            e->e6dc = I32(L->r, 0xe4); e->v440 = I32(T->r, 0x68 + 0x440);
+            if (bh_type(e) != 0x14) e->idx = seq++;
+        }
+        link = next;
+    }
+    return n;
+}
+/* _mbsnbcpy_s(dst, size, src, count) as the stored 20300 / 1013 records show it: the text, its NUL, then 0xFE to the buffer's end
+   (measured: router.mcam_8 op 1 20300 +0x68 .. +0x11c) */
+static void mbcpy_fe(uint8_t *dst, size_t size, const char *src, size_t count) {
+    size_t n = 0; while (n < count && n + 1 < size && src[n]) { dst[n] = (uint8_t)src[n]; n++; }
+    dst[n++] = 0; while (n < size) dst[n++] = 0xfe;
+}
+/* bnci_wr_20300 @180090a20 (decomp/nciw/core_wr.c l.1262-1305; bnci_wr_sof for op_is_router): when op +0xb0 > 0, "%f " (@0x180d00a4c,
+   read from mccore.dll) of every head tool's diameter (htl +8) but type 0x14, in list order; +4 / +8 the op id */
+static void wr_20300(W *w) {
+    if (oi(w, 0xb0) <= 0) return;
+    uint8_t r[NB]; memset(r, 0, NB); W16(r, 0, 0x4f4c); W32(r, 4, w->opid); W32(r, 8, w->opid);
+    BdHtl *h = NULL; int n = bd_htl(w->P, oi(w, 0xb0), &h, NULL);
+    char s[0x1000] = ""; size_t L = 0;
+    for (int i = 0; i < n && L + 64 < sizeof s; i++) if (bh_type(&h[i]) != 0x14) L += (size_t)snprintf(s + L, sizeof s - L, "%f ", bh_dia(&h[i]));
+    free(h);
+    mbcpy_fe(r + 0x18, 0x105, s, 0x104);
+    put(w, r);
+}
+
 /* FUN_1800a1ea0(opcode) @1800a1ea0 (decomp/nciw/core_misc.c): the byte table @0x1800a20f4 (opcode - 1, 0x132 entries, read from
    mccore.dll) through the switch's values; the opcodes not listed give 0 */
 static int16_t fn_a1ea0(int op) {
@@ -613,7 +706,7 @@ static void sof(W *w, const double first[3]) {                     /* bnci_wr_so
     wr_1020(w);
     if (!op_is_lathe(w->opcode) && !op_is_wire(w->opcode)) wr_tool(w);
     wr_views(w);
-    if (op_is_router(w->opcode)) ND("20300 block drill tool info (router ops)");
+    if (op_is_router(w->opcode)) wr_20300(w);
     wr_20800(w);
     wr_1002(w, first);
     if (op_is_drill(w->opcode) && !op_is_multiax(w->opcode) && !ob(w, 0x150)) wr_0(w, first);
@@ -706,7 +799,7 @@ static void wr_0_ent(W *w, const uint8_t *tp, const double p[3]) {
     WD(r, 0x20, p[0]); WD(r, 0x28, p[1]); WD(r, 0x30, p[2]); WD(r, 0x38, -2.0); put(w, r);
 }
 /* bnci_wr_81(ent, p, q, idn, B, R, top, pz, custom, tp +0x150, tp +0x158, tp +0x160, tp[0x162], tp[0x163], ..): 82 first, then 81 */
-static void wr_81(W *w, const uint8_t *tp, const double p[3], const double q[3], double B, double R, double top, double pz) {
+static void wr_81(W *w, const uint8_t *tp, const double p[3], const double q[3], double B, double R, double top, double pz, double dia) {
     double cust[10];
     if (ob(w, 0x1258)) for (int k = 0; k < 10; k++) cust[k] = od(w, 0x1208 + 8 * k);   /* ent[0x12c0] ? ent +0x1270 : zeros */
     pt_text_before(w, tp);                                          /* core_wr.c l.1680-1683 */
@@ -722,12 +815,12 @@ static void wr_81(W *w, const uint8_t *tp, const double p[3], const double q[3],
     ocp(w, r, 0x80, 0x11f0, 8);                                     /* ent +0x1258 */
     WD(r, 0x88, q[0]); WD(r, 0x90, q[1]); WD(r, 0x98, q[2]);
     int16_t f = I16(tp, 0x160); W16(r, 0xa0, (int16_t)(f != -1 ? (f | 0x4001) : 0x4001));
-    WD(r, 0xa8, 0.0);
+    WD(r, 0xa8, dia);                                               /* param_18: bnci_drill 0, bnci_multi_drill the hole's diameter */
     put(w, r);
     pt_text_after(w, tp);                                           /* core_wr.c l.1717-1723 */
 }
 /* bnci_wr_100(ent, p, q, p.z, B, R, pz, tp +0x150, tp +0x158, tp +0x160, tp[0x162], tp[0x163], .., idn, last, top, Tplane matrix, 0) */
-static void wr_100(W *w, const uint8_t *tp, const double p[3], const double q[3], double B, double R, double pz, int16_t last, double top) {
+static void wr_100(W *w, const uint8_t *tp, const double p[3], const double q[3], double B, double R, double pz, int16_t last, double top, double dia) {
     pt_text_before(w, tp);                                          /* core_wr.c l.807-810 */
     uint8_t r[NB]; memset(r, 0, NB); W16(r, 0, 100); W32(r, 4, w->opid); W32(r, 8, rec_idn(tp));
     WD(r, 0x20, p[0]); WD(r, 0x28, p[1]); WD(r, 0x30, p[2]);
@@ -742,7 +835,7 @@ static void wr_100(W *w, const uint8_t *tp, const double p[3], const double q[3]
     WD(r, 0x78, top - pz);
     double m[9]; for (int k = 0; k < 9; k++) m[k] = od(w, 0x578 + 8 * k);   /* ent +0x5e0: the Tplane matrix */
     for (int k = 0; k < 9; k++) { if (fabs(m[k]) < 5e-5) m[k] = 0; WD(r, 0x80 + 8 * k, m[k]); }   /* make_reals_0(matrix) [ND tol: as make_reals_0] */
-    WD(r, 0xc8, 0.0);
+    WD(r, 0xc8, dia);                                               /* the last real: bnci_drill 0, bnci_multi_drill the hole's diameter */
     put(w, r);
     pt_text_after(w, tp);                                           /* core_wr.c l.851-854 */
 }
@@ -910,7 +1003,7 @@ static int drill_section(W *w, char *err, size_t errn) {
             int16_t lastf = last <= (int16_t)i ? (int16_t)-0x7ffe : 0;
             q[0] = cur[0]; q[1] = cur[1];
             if (up || down) q[2] = B; else { q[2] = A; B = A; }
-            wr_100(w, tp, cur, q, B, R, pz, lastf, top);
+            wr_100(w, tp, cur, q, B, R, pz, lastf, top, 0.0);
         } else {                                                    /* LAB_1800686a9: a new cycle */
             if (!c48) {
                 c48 = 1; q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
@@ -936,7 +1029,7 @@ static int drill_section(W *w, char *err, size_t errn) {
                 } else { q[0] = cur[0]; q[1] = cur[1]; q[2] = A; B = A; }
             }
             if (cann) wr_1025_pt(w, tp);
-            wr_81(w, tp, cur, q, B, R, top, pz);
+            wr_81(w, tp, cur, q, B, R, top, pz, 0.0);
         }
         if (up || down) {                                           /* l.70157-70193: back up at this point, over to the next */
             wr_80(w);
@@ -967,10 +1060,276 @@ refuse:
     return 0;
 }
 
+/* ------------------------------------------------------------------------------------------------ router block drill (opcode 0x132) */
+/* Port of mcmill bnci_multi_drill @18019d680 (decomp/mcmill_all.c l.287066-288650), its head placement FUN_18019fbd0 @18019fbd0
+   (l.288658-289520), FUN_1801a0ae0 / FUN_1801a0c40 (l.289522-289857: the spindle mask / the +0x6dc value), FUN_18019d610 (l.287046:
+   the tolerance compare); mccore bnci_wr_83 @180091600 (Ghidra 2026-12-02, ~/mastercam-re/work/blockdrill/core_wr83.c). The ent
+   offsets of bnci_multi_drill are the op's + 0x68 (written here as op offsets). formats/router_blockdrill.md 1-2. */
+static const uint8_t *ent_by_eptr(const NciwPart *P, int64_t e) {   /* get_ent_from_eptr: the part record whose ent +0x20 is E */
+    if (!e) return NULL;
+    for (int i = 0; i < P->nent; i++) { int64_t q; memcpy(&q, P->ent[i] + 0x20, 8); if (q == e) return P->ent[i]; }
+    return NULL;
+}
+static int bd_teq(double a, double b, double t, int metric) {       /* FUN_18019d610: t < 1e-4 -> 1e-4 inch / 0.002 mm; |a - b| < t */
+    if (t < 0.0001) t = metric ? 0.002 : 0.0001;
+    return fabs(a - b) <= t && t != fabs(a - b);
+}
+static int lt_tol(double d) { return fabs(d) <= fabs(DTOL) && fabs(DTOL) != fabs(d); }   /* ABS(d) <= ABS(tol) && != */
+typedef struct { double c[3], r; int32_t idn; } BdPt;              /* FUN_18019fbd0's point: the arc ent (+0x98 centre, +0xb0 radius) + the tp idn */
+typedef struct { int *sp, nsp; BdPt *pt; int npt; int cnt, sum; double dx, dy; } BdBlk;   /* the 0x70 candidate / block (+8 spindles,
+                                                                       +0x30 points, +0x58 count, +0x5c index sum, +0x60 / +0x68 dx / dy) */
+static void bd_free(BdBlk *b, int n) { for (int i = 0; i < n; i++) { free(b[i].sp); free(b[i].pt); } free(b); }
+/* FUN_18019fbd0(op, htl): the head positions. PTS = the op's arcs in tp order (in the active view's 2D coordinates: ours requires
+   view 1 = the active view, see the caller), H the head list. Returns the blocks in drilling order; *warn = 1 when a point is left
+   (no candidate drills a hole: post_warning 0x95d and break) */
+static BdBlk *bd_place(BdPt *pts, int npt, const BdHtl *H, int nh, int first, double dtol, int metric, int av,
+                       int32_t op53c, int bv13, double zst, int *nblk, int *warn) {
+    BdBlk *blk = NULL; int nb = 0; *warn = 0;
+    double prev[2] = { 0, 0 };                                      /* local_ff70 */
+    while (npt > 0) {                                               /* do { ... } while (0 < lVar27) */
+        const BdPt p0 = pts[0];                                     /* local_f7f8 / local_52f8: the first point left */
+        BdBlk *cand = NULL; int nc = 0;
+        for (int a = first; a >= 0 && a < nh; a++) {                /* the anchor spindle: from the first non-0x14 entry on (+0x6e8 next) */
+            double ref[2] = { p0.c[0] - H[a].off[0], p0.c[1] - H[a].off[1] };   /* local_ffb0 */
+            BdBlk c; memset(&c, 0, sizeof c);
+            for (int s = first; s < nh; s++) {                      /* every spindle (puVar24 from local_ffc8) */
+                if (!(H[s].v440 == av || H[s].v440 == 0)) continue;
+                for (int j = 0; j < npt; j++) {
+                    const BdPt *q = &pts[j];
+                    if (!H[s].t[0x68 + 0x43c] || !bd_teq(bh_dia(&H[s]), q->r * 2.0, dtol, metric)) continue;
+                    if (!bd_teq(ref[0] + H[s].off[0], q->c[0], dtol, metric)) continue;
+                    if (!bd_teq(ref[1] + H[s].off[1], q->c[1], dtol, metric)) continue;
+                    if (!lt_tol(p0.c[2] - q->c[2])) continue;       /* the same z as the first point */
+                    if (bv13 && ((q->c[2] <= zst && bh_type(&H[s]) != 3) || (zst < q->c[2] && bh_type(&H[s]) != 0x16))) continue;
+                    c.pt = realloc(c.pt, sizeof *c.pt * (size_t)(c.npt + 1)); c.pt[c.npt++] = *q;
+                    c.sp = realloc(c.sp, sizeof *c.sp * (size_t)(c.nsp + 1)); c.sp[c.nsp++] = s;
+                    c.cnt++; c.sum += j;                            /* local_ffe0 += the point's index */
+                    break;                                          /* LAB_1801a0513: the next spindle */
+                }
+            }
+            c.dx = prev[0] - ref[0]; c.dy = prev[1] - ref[1];
+            cand = realloc(cand, sizeof *cand * (size_t)(nc + 1)); cand[nc++] = c;
+        }
+        (void)op53c;
+        int best = -1;                                              /* the pick (l.289230-289260) */
+        for (int i = 0; i < nc; i++) {
+            if (i == 0) best = 0;
+            BdBlk *c = &cand[i], *b = &cand[best];
+            if (c->cnt == b->cnt) {
+                if (fabs(c->dx) <= fabs(b->dx) && fabs(b->dx) != fabs(c->dx)) { best = i; b = c; }
+                if (fabs(c->dy) <= fabs(b->dy) && fabs(b->dy) != fabs(c->dy)) { best = i; b = c; }
+                if (c->cnt == b->cnt && c->sum < b->sum) best = i;
+            } else if (b->cnt <= c->cnt) best = i;
+        }
+        if (best < 0 || cand[best].cnt == 0) { *warn = 1; bd_free(cand, nc); break; }
+        BdBlk B = cand[best]; cand[best].sp = NULL; cand[best].pt = NULL;
+        prev[0] = B.pt[0].c[0] - H[B.sp[0]].off[0]; prev[1] = B.pt[0].c[1] - H[B.sp[0]].off[1];
+        for (int k = 0; k < B.npt; k++)                             /* the drilled points leave the list (FUN_18019c920) */
+            for (int j = 0; j < npt; j++)
+                if (lt_tol(B.pt[k].c[0] - pts[j].c[0]) && lt_tol(B.pt[k].c[1] - pts[j].c[1]) && lt_tol(B.pt[k].c[2] - pts[j].c[2])) {
+                    memmove(pts + j, pts + j + 1, sizeof *pts * (size_t)(npt - j - 1)); npt--; break;
+                }
+        blk = realloc(blk, sizeof *blk * (size_t)(nb + 1)); blk[nb++] = B;
+        bd_free(cand, nc);
+    }
+    *nblk = nb;
+    return blk;
+}
+/* bnci_wr_83(ent, p, q, off, mask, s, s2) @180091600: +4 op id, +8 ent +0x34, +0x18 p - off, +0x30 q - off, +0x48 off, +0x60 mask,
+   +0x64 s (the spindle tool's +0x25c), +0x68 (int) s2 (FUN_1801a0c40) */
+static void wr_83(W *w, const double p[3], const double q[3], const double off[3], int32_t mask, int16_t s, int16_t s2) {
+    uint8_t r[NB]; memset(r, 0, NB); W16(r, 0, 0x53); W32(r, 4, w->opid); W32(r, 8, rec_idn(w->o->rec));
+    for (int k = 0; k < 3; k++) { WD(r, 0x18 + 8 * k, p[k] - off[k]); WD(r, 0x30 + 8 * k, q[k] - off[k]); WD(r, 0x48 + 8 * k, off[k]); }
+    W32(r, 0x60, mask); W16(r, 0x64, s); W32(r, 0x68, (int32_t)s2);
+    put(w, r);
+}
+static int blockdrill_section(W *w, char *err, size_t errn) {
+    const int metric = w->o->metric;
+    /* refusals (the paths bnci_multi_drill shares with bnci_drill that are not ported there either, formats/nci_writer.md 10) */
+    if (ob(w, 0x958)) { snprintf(err, errn, "block drill with a rotary axis: NOT DECODED (bnci_multi_drill unroll / views)"); return 0; }
+    if (ob(w, 0x1298)) { snprintf(err, errn, "block drill subprogram: NOT DECODED (bnci_multi_drill 1018 / 1019)"); return 0; }
+    if (ob(w, 0x28b)) { snprintf(err, errn, "block drill points from another operation (op_is_opid): NOT DECODED"); return 0; }
+    BdHtl *H = NULL; double dtol = 0; int nh = bd_htl(w->P, oi(w, 0xb0), &H, &dtol);
+    if (!nh) { snprintf(err, errn, "block drill: the op has no block drill head (op +0xb0 %d: no ASSOC 0x10 / 0x11 head list) - Mastercam's post_warning 0x96d", oi(w, 0xb0)); return 0; }
+    int bv8 = 0; for (int i = 0; i < nh; i++) if ((int)(int16_t)H[0].v440 != H[i].v440) bv8 = 1;   /* l.358-369 */
+    if (!bv8) for (int i = 0; i < nh; i++) H[i].v440 = 0;
+    /* the active view (FUN_18019fbd0 GetActiveViewNo(1), the session's) - ours: 1 (Top); every hole arc must be in view 1 (with the
+       active view 1 FUN_18019fbd0 converts nothing) and the op's Tplane Top (get_drill_direction: the op's view) - RBD-1 PENDING */
+    const int av = 1;
+    if (oh(w, 0x572) != 1) { snprintf(err, errn, "block drill: a Tplane other than Top - the drill direction / view conversions are NOT DECODED here"); free(H); return 0; }
+    /* the op's tp list (the part's records whose +0x68 is the op id, file order; or the save's) */
+    const uint8_t **tps = NULL; int ntp = 0;
+    if (w->o->tp) {
+        for (uint32_t off = 0; off + 4 <= w->o->tpn; ) {
+            uint32_t n = (uint32_t)I32(w->o->tp, (int)off); if (!n || off + 4 + n > w->o->tpn) break;
+            const uint8_t *e = w->o->tp + off + 4;
+            if (n >= 0x388 && I32(e, 0) == 0x4000 && I32(e, 0x2c) == 2 && I32(e, 0x68) == w->opid) { tps = realloc(tps, sizeof *tps * (size_t)(ntp + 1)); tps[ntp++] = e; }
+            off += 4 + n;
+        }
+    } else for (int i = 0; i < w->P->npr; i++) {
+        const PRec *q = &w->P->pr[i];
+        if (q->n >= 0x388 && q->sub == 2 && I32(q->r, 0x68) == w->opid) { tps = realloc(tps, sizeof *tps * (size_t)(ntp + 1)); tps[ntp++] = q->r; }
+    }
+    /* l.373-417: a tp whose entity no head spindle drills is deleted from the op (delete_ent_assoc); full circles (A_ID 4) of a spindle's
+       diameter (FUN_18019d610 with the head's tolerance), op +0x53c == the tool's +0x25c, active (+0x43c), the tool's +0x440 the arc's
+       view or 0. Solid entities (0x10000) are refused */
+    BdPt *pts = NULL; int npt = 0, ndel = 0;
+    int first = -1; for (int i = 0; i < nh; i++) if (bh_type(&H[i]) != 0x14) { first = i; break; }
+    for (int i = 0; i < ntp; i++) {
+        int64_t ep; memcpy(&ep, tps[i] + 0x80, 8);
+        const uint8_t *e = ent_by_eptr(w->P, ep);
+        if (!e) { snprintf(err, errn, "block drill: tp %d's entity is not in the part file (get_ent_from_eptr)", I32(tps[i], 0x34)); goto refuse; }
+        if (I32(e, 0) == 0x10000) { snprintf(err, errn, "block drill: a solid hole (0x10000 entity): NOT DECODED"); goto refuse; }
+        int keep = 0;
+        if (I32(e, 0) == 4) {
+            for (int s = 0; s < nh && !keep; s++) {
+                if (oi(w, 0x53c) != I32(H[s].t, 0x68 + 0x25c) || bh_type(&H[s]) == 0x14 || !H[s].t[0x68 + 0x43c]) continue;
+                if (!lt_tol(fabs(D(e, 0xc0)) - 6.283185307179586)) continue;
+                if (!bd_teq(bh_dia(&H[s]), D(e, 0xb0) * 2.0, dtol, metric)) continue;
+                if (H[s].v440 == I16(e, 0xc8) || H[s].v440 == 0) keep = 1;
+            }
+        }
+        if (!keep) { ndel++; continue; }
+        if (I16(e, 0xc8) != av) { snprintf(err, errn, "block drill: a hole arc in view %d (FUN_18019fbd0 converts it to the session's active view: NOT DECODED here)", I16(e, 0xc8)); goto refuse; }
+        pts = realloc(pts, sizeof *pts * (size_t)(npt + 1));
+        BdPt *p = &pts[npt++]; for (int k = 0; k < 3; k++) p->c[k] = D(e, 0x98 + 8 * k);
+        p->r = D(e, 0xb0); p->idn = I32(tps[i], 0x34);
+    }
+    if (!npt) { snprintf(err, errn, "block drill: no hole the head can drill (Mastercam: post_warning 0x95d)"); goto refuse; }
+    if (ndel) ND("block drill: holes no spindle drills (Mastercam deletes them from the op: delete_ent_assoc)");
+    if (first < 0) { snprintf(err, errn, "block drill: the head has no drill (every tool of type 0x14)"); goto refuse; }
+    /* FUN_18019fbd0's stock test (l.288738-288746): the machine group's +0x1264 == 0, its stock +0x1230 / +0x1238 / +0x1240 > tol and
+       DAT_1804f1840 > 0 (not decoded) */
+    {
+        const uint8_t *mg = machine_group_of(w->P, oi(w, 0x28c));
+        if (mg && I32(mg, 0x1264) == 0 && D(mg, 0x1230) > DTOL && D(mg, 0x1238) > DTOL && D(mg, 0x1240) > DTOL) {
+            snprintf(err, errn, "block drill: a machine group with stock (FUN_18019fbd0's stock-depth test with DAT_1804f1840: NOT DECODED)"); goto refuse; }
+        if (!mg) ND("block drill: the op's machine group (stock test) not found");
+    }
+    int nb = 0, warn = 0;
+    BdBlk *blk = bd_place(pts, npt, H, nh, first, dtol, metric, av, oi(w, 0x53c), 0, 0.0, &nb, &warn);
+    if (warn) ND("block drill: holes left that no head position drills (post_warning 0x95d)");
+
+    /* bnci_multi_drill's loop (l.287495-288620): cnt local_b5b8, sofd local_b5b4, up / down local_b5cf / local_b5cb, A dVar9 (start
+       height), B dVar10 (the head's height), C dVar2, R dVar6, top dVar7, pz the point's z; cur local_b568, q local_b588, prev local_b4b0 */
+    int cnt = 0, sofd = 0, up = 0, down = 0;
+    double A = 0, B = 0, C = 0, R = 0;
+    double cur[3] = { 0, 0, 0 }, q[3] = { 0, 0, 0 }, prev[3] = { 0, 0, 0 };
+    for (int b = 0; b < nb; b++) {
+        BdBlk *k = &blk[b];
+        int m = 0;                                                  /* the master: the first spindle without an x / y offset, else 0 */
+        for (int s = 0; s < k->nsp; s++) if (lt_tol(H[k->sp[s]].off[0]) && lt_tol(H[k->sp[s]].off[1])) { m = s; break; }
+        int32_t mask = 0; for (int s = 0; s < k->nsp; s++) mask += (int32_t)pow(2.0, (double)H[k->sp[s]].idx);   /* FUN_1801a0ae0 */
+        int32_t c40 = H[k->sp[0]].e6dc;                             /* FUN_1801a0c40 (l.289641-289770): the first entry's +0x6dc, replaced when an entry's |off| + tol < the first's (x and y); the value taken then is the decompile's reused uVar6 - read as the entry's +0x6dc, UNVERIFIED (0 in every sample entry) */
+        for (int s = 1; s < k->nsp; s++) {
+            const BdHtl *f0 = &H[k->sp[0]], *x = &H[k->sp[s]];
+            if (fabs(x->off[0]) + DTOL < f0->off[0] && fabs(x->off[1]) + DTOL < f0->off[1]) c40 = x->e6dc;
+        }
+        int si = m, pi = m;                                         /* the copies local_6188 (spindle) / local_b458 (point) */
+        double off[3];
+        for (int i = 0; i < k->npt; i++) {
+            if (i > 0 && i != m) { si = i; pi = i; }               /* i == m: the copies are kept (as the decompile) */
+            const int master = i == 0;
+            if (i == 0 || i != m) for (int j = 0; j < 3; j++) off[j] = H[k->sp[si]].off[j];
+            const BdPt *pt = &k->pt[pi];
+            int ti = -1;                                            /* the tp of the point's idn (l.287878-287896) */
+            for (int t = 0; t < ntp; t++) {
+                int amb = 0;
+                if (tp_kind_control(I16(tps[t], 0x90))) continue;
+                int vd = viewdep1(w, tps[t], &amb);
+                if (vd && tps[t][0xec]) continue;
+                if (I32(tps[t], 0x34) == pt->idn) { ti = t; break; }
+            }
+            if (ti < 0) { snprintf(err, errn, "block drill: the tp of hole %d not found", pt->idn); bd_free(blk, nb); goto refuse; }
+            const uint8_t *tp = tps[ti];
+            double dia = 0;
+            { int64_t ep; memcpy(&ep, tp + 0x80, 8); const uint8_t *e = ent_by_eptr(w->P, ep); if (e) dia = D(e, 0xb0) * 2.0; }
+            cnt++;
+            const int cann = tp[0xed] != 0;
+            memcpy(prev, cur, sizeof prev);
+            int nd2 = 0; world_to_op(w, tp, cur, &nd2);             /* b5b0 == 0 (no rotary): world_to_op(op, tp_entity, cur) */
+            if (nd2) { snprintf(err, errn, "block drill: world_to_op of this point kind: NOT DECODED"); bd_free(blk, nb); goto refuse; }
+            double pz = cur[2];
+            double top = od(w, 0x280); if (d_unset(top, -1e38)) top = 0;
+            if (ob(w, 0x288)) top += pz;
+            R = D(tp, 0x148); if (R == -1e38) R = od(w, 0x128);
+            if (ob(w, 0x130)) R += top;
+            C = R;
+            if (ob(w, 0x111)) { C = D(tp, 0x140); if (C == -1e38) C = od(w, 0x108); if (ob(w, 0x110)) C += top; }
+            cur[2] = drill_depth(w, tp, 0);                          /* bnci_drill_depth(op, tp_entity, top, &depth) */
+            A = D(tp, 0xd8);
+            if (d_unset(A, -1e38)) { A = R; if (ob(w, 0x111) && (!ob(w, 0x2b1) || cnt == 1)) A = C; }
+            int newc;
+            if (cnt == 1) { memcpy(prev, cur, sizeof prev); newc = 1; B = A; up = down = 0; }
+            else {
+                up = down = 0;
+                if (!dne(B, A)) newc = 0;
+                else { up = B <= A; down = !up; newc = 1; }
+            }
+            if (!newc) {                                            /* LAB_18019f4cd: the next point of the cycle */
+                if (cann) wr_1025_pt(w, tp);
+                q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
+                world_to_view(w, av, off, off, 0x578);
+                if (master) wr_83(w, cur, q, off, mask, (int16_t)I32(H[k->sp[si]].t, 0x68 + 0x25c), (int16_t)c40);
+                wr_100(w, tp, cur, q, A, R, pz, 2, top, dia);       /* sVar16 = 2: local_b53e (-1) < the count */
+                B = A;
+                continue;
+            }
+            /* LAB_18019e9d4: a new cycle */
+            if (!sofd) {
+                sofd = 1; q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
+                sof(w, q);
+                B = A;
+                if (!dne(C, A)) { B = C; if ((!ob(w, 0x111) || ob(w, 0x2b1)) && dne(R, C)) { q[2] = R; wr_rapid(w, q); B = R; } }
+            }
+            if (cnt > 1) {                                          /* LAB_18019ec4b */
+                wr_80(w);
+                if (!up) {
+                    q[0] = cur[0]; q[1] = cur[1];
+                    if (down) { q[2] = B; wr_rapid(w, q); q[2] = A; wr_rapid(w, q); }
+                    else q[2] = A;
+                } else {
+                    q[0] = prev[0]; q[1] = prev[1]; q[2] = A; wr_rapid(w, q);
+                    q[0] = cur[0]; q[1] = cur[1]; q[2] = A; wr_rapid(w, q);
+                }
+                B = A;
+            }
+            /* LAB_18019f251 */
+            if (cann) wr_1025_pt(w, tp);
+            world_to_view(w, av, off, off, 0x578);
+            if (master) wr_83(w, cur, q, off, mask, (int16_t)I32(H[k->sp[si]].t, 0x68 + 0x25c), (int16_t)c40);
+            wr_81(w, tp, cur, q, B, R, top, pz, dia);
+        }
+    }
+    if (cnt) {                                                      /* l.288585-288618 */
+        wr_80(w);
+        if ((ob(w, 0x111) && ob(w, 0x2b1)) || up) {
+            q[0] = cur[0]; q[1] = cur[1]; q[2] = C;
+            if (ob(w, 0x111) && ob(w, 0x2b1) && A < C) { wr_rapid(w, q); B = C; }
+            if (up && dne(B, A)) { q[0] = cur[0]; q[1] = cur[1]; q[2] = A; wr_rapid(w, q); }
+        }
+    }
+    bd_free(blk, nb);
+    free(tps); free(pts); free(H);
+    return 1;
+refuse:
+    free(tps); free(pts); free(H);
+    return 0;
+}
+
 /* ------------------------------------------------------------------------------------------------ the section */
+/* the -3 record's _time32 (bnci_wr_eos @180092820 writes _time32()). MCAMUI_TEST_TIME (tests only: golden_lib.sh) fixes it so two saves
+   of the same scene compare byte for byte - the value Mastercam writes is the save time either way */
+static int32_t nciw_eos_time(void) { const char *t = getenv("MCAMUI_TEST_TIME"); return t && *t ? (int32_t)strtol(t, NULL, 10) : (int32_t)time(NULL); }
 int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, NciwBuf *out, NciwStats *st, char *err, size_t errn) {
     W ww, *w = &ww; w_init(w, P, o, out, st);
     if (!w->op || w->opn < 0x1588) { snprintf(err, errn, "no operation record"); return 0; }
+    if (op_is_router(w->opcode)) {                                  /* mcmill bnci_multi_drill: 83 + the canned-cycle records, from the
+                                                                       op's points and head (M not used) */
+        sos(w);
+        if (!blockdrill_section(w, err, errn)) return 0;
+        goto eos;
+    }
     if (nm < 1) { snprintf(err, errn, "no toolpath"); return 0; }
     if (op_is_lathe(w->opcode) || op_is_wire(w->opcode)) { snprintf(err, errn, "lathe / wire operations are not written (P4)"); return 0; }
     uint8_t r[NB];
@@ -1038,7 +1397,52 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
 eos:                                                                /* bnci_wr_eos @180092820 */
     st->eos_off = (long)out->n;
     memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
-    W32(r, 0x1c, (int32_t)time(NULL));                              /* _time32 */
+    W32(r, 0x1c, nciw_eos_time());                              /* _time32 */
+    put(w, r);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------------------------------ Probe ops (opcode 150) */
+/* A Probe op's section as mcprobe writes it inside mccore's regeneration frame (formats/probe.md 15):
+   -2 bnci_wr_sos, then mcprobe CProbeInterface::make_path @18001c400 (~/mastercam-re/work/probe/dump/mcprobe_all.c l.18974):
+   - with moves: AddToolpathToMastercam @180012bc0 (l.12801) calls WriteOpHeader @18001ad10 (l.18006) before its first point =
+     bnci_wr_sof(op, SToolGenInfo point) once (the flag is cleared), then each point through mccore wr_nci_3d_pt @1808ce600 ->
+     ll_lin_move @1808ca690 -> bnci_wr_lin(gcode, zeroed ent, cc 0, feed, p, 0) (output_binary_nci set; the queued
+     section-start block FUN_1808cd860 is the 1002 nciw's sof writes). The first point = the SToolGenInfo point = M[0].
+   - no path (SToolGenInfo first still set, l.19080-19087): bnci_wr_1005(op, 0x410, "") -> one 1040 record, WriteOpHeader
+     (bnci_wr_sof at the home point op +0x870), bnci_wr_lin(0, zeroed ent, 0, -2.0, home, 0), bnci_wr_1005(op, 0x411, "").
+   Then -3 bnci_wr_eos. No tolerance filter (that is ct_lin_mill's, not wr_nci_3d_pt's): every point is a record. */
+int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int nm, int nopath, NciwBuf *out, NciwStats *st,
+                       char *err, size_t errn) {
+    W ww, *w = &ww; w_init(w, P, o, out, st);
+    if (!w->op || w->opn < 0x1588) { snprintf(err, errn, "no operation record"); return 0; }
+    if (w->opcode != 150) { snprintf(err, errn, "not a Probe operation"); return 0; }
+    if (nm < 1) { snprintf(err, errn, "no point"); return 0; }
+    uint8_t r[NB];
+    sos(w);
+    if (nopath) {
+        static const uint8_t empty[1] = { 0 };
+        wr_1005(w, 0x410, empty, 0);
+        double h[3] = { m[0].xyz[0], m[0].xyz[1], m[0].xyz[2] };
+        sof(w, h);
+        memset(r, 0, NB); W16(r, 0, 0); W32(r, 4, w->opid); r[0xc] = (uint8_t)rec_flag(w->opcode);
+        WD(r, 0x20, h[0]); WD(r, 0x28, h[1]); WD(r, 0x30, h[2]); WD(r, 0x38, -2.0); put(w, r);
+        wr_1005(w, 0x411, empty, 0);
+    } else {
+        double first[3] = { m[0].xyz[0], m[0].xyz[1], m[0].xyz[2] };
+        sof(w, first);
+        for (int k = 0; k < nm; k++) {                              /* bnci_wr_lin @180094e50 */
+            memset(r, 0, NB); W16(r, 0, m[k].g ? 1 : 0); W32(r, 4, w->opid); r[0xc] = (uint8_t)rec_flag(w->opcode);
+            WD(r, 0x20, m[k].xyz[0]); WD(r, 0x28, m[k].xyz[1]); WD(r, 0x30, m[k].xyz[2]);
+            double f = m[k].feed;
+            if (!m[k].g && fabs(f + 2.0) >= fabs(mc_systol.tol) && fabs(f + 3.0) >= fabs(mc_systol.tol) && fabs(f + 4.0) >= fabs(mc_systol.tol)) f = -2.0;
+            WD(r, 0x38, f);
+            put(w, r);
+        }
+    }
+    st->eos_off = (long)out->n;                                     /* bnci_wr_eos @180092820 */
+    memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
+    W32(r, 0x1c, nciw_eos_time());
     put(w, r);
     return 1;
 }
@@ -1134,3 +1538,4 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
     if (!ok) { if (!err[0]) snprintf(err, errn, "%s", msg); nciw_view_free(v); return 0; }
     return 1;
 }
+

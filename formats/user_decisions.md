@@ -662,6 +662,74 @@ searched. Reuse the other agent's surface-pick (u, v) decode. P-5: port the soli
   NCI gate stays CLOSED until a part with stored Mastercam Dynamic Contour NCI exists (formats/windows_checklist.md 13). Order of the
   2D HS work: (1) the link sets on true-arc input, (4) buckle-v9 op 46, (2) solid-chain regions, (3) region / entry selection, (5) this.
 
+## 2026-11-19 (Probe toolpath: formats/probe.md, branch probe-survey)
+- PRB-1 Decode and port Mastercam 2017's Probe toolpath (opcode 150) EXACTLY as Mastercam does, including the Renishaw Productivity+
+  engine and its macro output. No LinuxCNC / Probe Basic output. First round = survey + plan only (formats/probe.md); the user decides
+  the scope from its questions Q1-Q7 (open: the encrypted .RenPP post rules vs the "no decrypting posts" rule, the NC oracle, Wine).
+- PRB-2 Scope: port up to stage-1 output - Mastercam's Probe op, the Renishaw cycle moves, the stage-1 NC with the PRB_PST lines from the
+  Haas posts. The final Renishaw macro output (encrypted .RenPP) stays out of scope (no post decryption). (probe.md Q1 (a), Q2.)
+- PRB-3 Renishaw's own DLLs may be decompiled like Mastercam's (the user's call on Renishaw's licence text, recorded as such). Still no
+  licensing / activation work: never port or copy activation / licence checks or the hard-coded OEM key; reimplement behaviour only. (Q7.)
+- PRB-4 Oracles: (a) formats/windows_checklist.md 15 - post the two probing example parts in Mastercam 2017 (Generic Haas 4X Mill + Haas
+  Macro Mode metric), keep stage-1 and final NC; (b) Wine allowed for this as TEST ONLY (extends EG-2): a harness driving the Renishaw COM
+  objects as mcprobe does, the licence key read at run time from the user's own mcprobe.dll and never written to git, logs or docs;
+  headless, memory-capped, never on DISPLAY :1. (Q3, Q4.)
+- PRB-6 (numbered PRB-5 in commit 3a2f88d; renumbered when the user's PRB-5 below arrived) Reference post generic_haas_4x_mill.pst (Q5); prob2spl a separate small item after phase 2 (Q6). Work order: phase 0 -> 1 -> 2 ->
+  4, then 3 for the cycles the sample ops use, then UI; branch probe-port, one commit per phase with measurements.
+- PRB-5 (2026-11-19, user: "can we get that key out of the dll, no longer out of scope") Decrypting Renishaw's .RenPP post files is IN
+  SCOPE; this widens PRB-2: the port may go past stage 1 to the final Renishaw macro output. Mastercam's own encrypted .psb posts stay
+  out of scope. Guardrails (the GitHub repo is public): the key / key-derivation inputs, any decrypted .RenPP content and the decryption
+  routine stay LOCAL ONLY (gitignored `local/`, ~/mastercam-re/work/probe/), never committed, never printed in reports / logs / docs;
+  tools/export_public.sh refuses them; the ported post engine reads the user's installed .RenPP at run time and decrypts them through
+  that local-only module; the public build compiles without it and reports the Renishaw final post as unavailable. Still no licence /
+  activation porting.
+- PRB-7 PENDING (asked 2026-12-02, branch probe-props; formats/probe.md 3.1.2): may Renishaw's PP_resResources_EN strings (the
+  statement / property / enum item names, e.g. "Safety Plane Height (d)") be quoted in git - formats/probe.md 3.1.2's per-statement
+  tables quote the names of the properties the 11 sample ops store (~170 strings), as the docs quote Mastercam's UI strings? The C
+  code carries none (ids only; viewer/probe_data.c loads the names at run time from the user's DLL strings, like the icon / text
+  packs), and tools/probe_props.py's full table stays local. If not: the tables keep ids + PPres ids only (tools/probe_props_md.py
+  prints the named version locally). Meanwhile the tables are in probe.md on the unmerged branch.
+## 2026-12-02 (Probe stage-1 post, branch probe-post1; formats/probe_post1.md) - OPEN QUESTIONS
+- PRB-8 PENDING: enable probe ops on the app's posting path? Now they are posted only by `mp_cli --probe-stage1` (MpNciEnv.probe_stage1;
+  the app still refuses a program with a probe op, as before). Nothing in PRB-2 / the posting rules says the app may post them, and
+  the output is UNVERIFIED (no oracle). Recommendation: keep TEST-ONLY until windows_checklist 15 gives a Mastercam stage-1 NC.
+- PRB-9 PENDING (a deviation while it lasts): the op data lines. Mastercam writes IprgProgram::SaveOperation's text (re-serialised by
+  PP_prgProgram, "v26"); the port writes the part's stored text ("v25"), because the re-serialisation is NOT DECODED. Options: (a) keep
+  the stored text, marked, until decoded (current); (b) decode SaveOperation in PP_prgProgram (phase 1 follow-up) before any use.
+  2026-12-02: oracle - SaveOperation of the whole loaded program == the stored text with "v25" -> "v26" for all 11 ops (probe.md 15.7);
+  the PRB-13 record writer (flag) writes that.
+- PRB-10 PENDING (left out, NOT DECODED): the header's IprgCSManager::Save lines (work coordinate systems; not stored in the part,
+  Renishaw builds them from Mastercam's WCS at post time). Left out with a warning. Decoding needs PP_prgProgram's CS manager + the
+  UpdateWcs path of mcprobe.
+- PRB-11 PENDING (UNVERIFIED): the probe database lines are the part's embedded database file (saved with SaveAsDatabase), Mastercam
+  writes IpdbProbeDatabase::SaveToStream's text; and Renishaw's IrenStream::ReadString line splitting (ours: CR LF, nothing after a
+  final line end). Both to be confirmed by the oracle (PRB-4).
+## 2026-12-02 (Probe in the app, branch probe-ui; formats/probe.md 15) - OPEN QUESTIONS
+- PRB-12 PENDING (deviation from the stored sections while it lasts): Regenerate of a Probe op writes the 2017 code's section
+  (make_path's no-path 1040 / 1041 markers, 20020 / 20021, the 2017 1016 / 20004 / 20006 / 20007 layout, Renishaw 2017's circle-point
+  bits); the stored X9 sample sections were written by an older Mastercam (probe.md 15.2) and lack the 1040 / 1041. Options: (a) keep the
+  2017 code's section (current; Wine oracle bit-identical for every Renishaw point); (b) leave out 1040 / 1041 for no-path ops to match
+  the samples - no decoded code does that. Recommendation (a). Also: the Probing dialog lets only LINEAR / DOUBLE / ANGLE / LONG / ENUM /
+  POSITION values be edited (TOLERANCE / strings read-only, their editors NOT DECODED), and Renishaw's dialog-time handlers that unlock
+  dependent properties (slot 55) are NOT DECODED - such properties stay read-only. OK while it lasts?
+- PRB-13 PENDING (deviation): saving a part after a Probe op's program was edited is refused ("writing its PROBE_DATA record is NOT
+  DECODED"), Mastercam saves it. Options: (a) keep refusing until the record's length rule (bytes_per_ent of ASSOC 34) is decoded and a
+  2017 probing part (windows_checklist 15) confirms a written record; (b) write the record as read with the new body and the u32 length
+  only, UNVERIFIED. Recommendation (a). A regeneration alone (no edit) saves normally.
+  2026-12-02 oracle: our edited op text vs Renishaw's SaveOperation text of the same edit (Wine, probe.md 15.3): 7 / 22 identical,
+  15 differ in properties Renishaw's slot-55 handlers update after the edit (visibility bits, two derived values) - so even with the
+  record's length rule decoded, (a) stays: the text itself is not yet what Mastercam would write.
+  2026-12-02 later: Renishaw's load step ported (probe.md 15.6) -> 22 / 22 edited programs IDENTICAL to Renishaw's own SaveOperation
+  text (the oracle is Renishaw's code writing the same edit). The remaining blocker is the record write only (length rule, (a) /
+  (b) above); still PENDING the user's choice - the save stays refused.
+  2026-12-02 night: the record writer is decoded (probe.md 15.7: CProbeInterface::Serialize store branch, bytes_per_ent ASSOC 0x22
+  = 0x68 + body, no padding) and checked: written records of the unedited parts == stored with v25 -> v26; 22 whole-part edits ==
+  Renishaw's SaveOperation text byte for byte; 4 app saves reopen and round-trip through Renishaw. Implemented behind
+  MCAMUI_PRB13_WRITE=1 (off by default). Decision now: enable it by default ((b), now with oracle evidence) or keep (a). Recommendation:
+  enable. Note: it writes every Probe op's first line as "v26" (what Mastercam 2017 writes, PRB-9).
+  2026-12-03 ANSWERED "On by default" (see 2026-12-03 answers): implemented (branch dec-1203) - the writer runs whenever a Probe
+  program was edited, MCAMUI_PRB13_WRITE removed (no opt-out), the refusal gone; scene prb_edit saves.
+
 ## 2026-11-19 (Engrave engine core, branch engrave-core; formats/engrave_engine.md 3.7, 6, 10)
 - EG-1 Zigzag roughing, the uninitialised `e` of FUN_0051064c (a word gdi32 SetROP2 leaves on the stack): keep e = s/4, documented
   as measured on the coaster (engrave_engine.md 6 "NOT DECODED / not ported").
@@ -901,3 +969,595 @@ searched. Reuse the other agent's surface-pick (u, v) decode. P-5: port the soli
   thin-wall thicknesses are saved 0.1 / 0.1 in both units, as all 185 stored revolves (incl. the 5 metric ones) store, although the registered
   defaults are 1.0 metric / 0.1 inch.
 
+
+## 2026-12-02 (lathe machine group, branch lathe-mgroup; formats/lathe_machine_group.md) - ANSWERED (user 2026-12-02)
+- LMG-1 ANSWERED (user 2026-12-02: (a) library records now; the SaveToDb port later, formats/TODO.md): the new lathe group's machine and control records come from the lathe defaults library (config 2353), as the mill new part takes
+  the mill library's (formats/mcam_write.md 9). Mastercam writes them with CCNCMachine::SaveToDb from the config 25001 .mcam-lmd and its control
+  file; that write is not ported. Group +0x1170 is the library's machine record.
+- LMG-2 ANSWERED (user 2026-12-02: (a) keep the library copy until the reset step is decoded): the group's lathe block (+0x1698..+0x189f) and its tool settings are the library group's, which is InitGroup's decoded copy.
+  Mastercam 2017's own new lathe groups (courseware CHAMFER / CREATE_ARC / TRIM) carry InitGroup's hard-coded defaults there. The step that
+  resets them after the copy is NOT DECODED.
+- LMG-3 ANSWERED (user 2026-12-02: keep): +0x148 (the defaults file path, which GetExternalGroups writes) is saved "" as in the measured 2017 parts.
+- LMG-4 ANSWERED (user 2026-12-02: keep): the group colour is 12 and +0x13c is 0, as in the measured parts. The config key of default_to_groups_color is NOT DECODED.
+- LMG-5 ANSWERED (user 2026-12-02: keep): +0x45a (NCIPrefix, NOT DECODED) is the group name with its blanks replaced by '_', as measured ("Machine_Group_1").
+- LMG-6 ANSWERED (user 2026-12-02: (b) open the sheet as EditGroup(id, 0) does, without the unported lathe Stock Setup tab - implemented): Groups > New Machine group > Lathe does not open the Machine Group Properties sheet that EditGroup(id, 0) opens, because the sheet's
+  lathe Stock Setup page is not ported.
+- LMG-7 ANSWERED (user 2026-12-02: (a) keep refusing with a message): a second machine group is refused with a message. Mastercam adds one to any part.
+## 2026-12-02 (greyed lathe toolpaths, branch lathe-decode2; answered by the user 2026-12-02)
+- L-17 ANSWERED (a) keep them out for now (user 2026-12-02, the recommendation): the Mill-Turn misc ops (Pickoff / Pull / Cutoff wizard, opcodes 232 / 233 / 234 / 236; RunMiscOpMgr 0x18022c2e0 needs the
+  Mill-Turn product bit GetProdEnableBits() & 0x100, which this program does not take - as the new lathe ops' tool page). Options: (a) keep
+  them out (stored ops listed, not regenerated); (b) regenerate the stored ops only (their NCI records already MATCH, lathe_misc_oracle.py);
+  (c) take the Mill-Turn product and port the wizard. Recommendation: (a) now, (b) once a lathe port needs them.
+- L-18 ANSWERED (a) wait for oracle parts made in Mastercam (user 2026-12-02, the recommendation; windows_checklist.md 16): Dynamic Rough, Contour Rough, Plunge Turn and the Part Handling ops have no Mastercam-made NCI anywhere in our samples. Options:
+  (a) wait for oracle parts made in Mastercam (Windows) before porting (L-1 / L-2 as written); (b) port the decoded pieces now unchecked,
+  labelled unverified. Recommendation: (a).
+
+## 2026-12-02 (Pocket / Facing on flat spline chains, branch pock-spline; formats/chaining.md "Pocket / Facing on a flat spline chain") - ANSWERED 2026-12-02
+- PS-1 ANSWERED (b) (user, 2026-12-02: reproduce Mastercam exactly) break_and_append_ent's step back when a spline is shorter than tol (5e-5): Mastercam takes the previous record's +0x18 as the
+  start - an arc's CENTRE when that record is an arc, an unwritten record 0 when the spline is first. Ours: the op is refused with a message.
+  Options: (a) keep the refusal (recommended: a degenerate case, the Mastercam result is a stray line from an arc centre); (b) reproduce it.
+- PS-2 RESOLVED (b) per the Mastercam-default rule (2026-12-02) the bound's depth when a chain starts with a spline: ours the curve's first sampled / control point z (check_chains_3d_view's
+  first z), Mastercam's chain_to_pock_bound the view z of eval_curve at the chained start (t2 when reversed) - equal within chain_plane_tol
+  on any chain that passes the flatness test. Options: (a) keep (recommended); (b) evaluate at the chained start.
+- PS-3 RESOLVED (a) per the Mastercam-default rule (2026-12-02) Area chaining (CS-10) breaks splines with the chain_to_ctour_array rule (cam_chain_polyline: stored start, x / y tol test)
+  where chain_area's chain_to_pock_bound uses break_and_append_ent (eval start, distance test, last piece merged; now ported as pk_spl_recs).
+  Options: (a) switch Area to pk_spl_recs (recommended: decoded); (b) keep.
+- Done (2026-12-02, branch pock-spline): PS-1 pk_spl_recs takes the record before's +0x18 (line start / arc centre) and (0, 0) with no
+  record (the bound's records are calloc'd: FUN_1805dd4c0 decompiled), no closure snapping at such a join (pk_spl_gap); scenes
+  rt_pocket_spl_stepback_arc / _first. PS-2 pk_chain_flat: the bound Z of a chain starting with a curve = eval at its chained start.
+  PS-3 cam2d_pock.c pk_area_polyline: cam_chain_area's nesting polylines of chains with a spline from pk_spl_recs.
+
+
+## 2026-12-02 (mill machine group, branch mill-mgroup; formats/machine_group.md) - ANSWERED (user 2026-12-02)
+- MMG-1 ANSWERED (user 2026-12-02: (a) follow config 16017 exactly - implemented, see formats/machine_group.md "Startup product"): File > New and config 16017 "Startup product". Mastercam's OnNewDocument (FUN_1802a0040 -> LoadStartupProduct @18028fb60)
+  reads 16017. The user's config has 3 (Design): a new part has no machine group, the Design ribbon, and no toolpath menu
+  (OnRclick l.737-741, InitOperation l.201-202 return early on product bits 6). Before a toolpath can be made, Machine > Mill / Lathe must make a group.
+  This program starts every new part in the Mill context (qc_new: machine "Mill"; ours, a deviation).
+  Implemented here: (c).
+  Options:
+  (a) Faithful: read 16017. With 3, a new part has no group and no toolpaths until Machine > Mill / Lathe. Many existing test scenes then need a
+      cmd:Mill first.
+  (b) Read 16017, but make the group at File > New as OnNewDocument does for 0 / 1 / 2 / 5. With the user's 3, (b) behaves as (a).
+  (c) Implemented: keep the Mill start, and make the mill group silently at the first toolpath, as OMgetActiveGroup(1) does when a
+      product is active and the group list is empty.
+  (d) As before (the defaults library's 10 groups are saved).
+  Recommendation: (c) now, with (a) as a later step once Design-context behaviour (no Toolpaths menu) is ported.
+- MMG-2 ANSWERED (user 2026-12-02: keep colour 12 / +0x13c 0 until the config setting is decoded; formats/TODO.md): the colour and +0x13c of a new mill group. LMG-4 (colour 12, +0x13c 0) is applied to mill too.
+  Measured: Mastercam 2017's own mill groups named "Machine Group-1" (hyphen rule; the Mill Advanced / Multiaxis training parts) carry the
+  main colour (10, 138, ...) and +0x13c = 1. The "Machine Group 1" ones carry 12 / 0. The rule (default_to_groups_color's config key) is NOT DECODED.
+  Options: (a) keep 12 / 0 for both types (implemented); (b) decode the config key first. Recommendation: (a), then (b) as a TODO.
+- MMG-3 ANSWERED (user 2026-12-02: (a) keep - no auto-create after Stock Setup; with MMG-1 (a) the Design start refuses every toolpath until Machine > Mill, which makes the group before any Stock Setup, so the case is reachable only with a 16017 value this program does not decode): the first toolpath on a new part whose library group was already edited, through Stock Setup or the group sheet (sx4_gen_arearough
+  sets the stock first). Mastercam has no such state: stock and group settings live in a machine group, and with the user's Design
+  start there is no group to edit until Machine > Mill. Making the group at the first toolpath would drop the edits: the stock top
+  went 40 -> 0, and the op asked "Toolpath/surface".
+  Options:
+  (a) Implemented: no auto-create then. The part keeps the library's groups, as before.
+  (b) Make the group when Stock Setup or the group sheet is first opened on a new part. Mastercam's code for that entry is NOT DECODED.
+  (c) Make the group and carry the edits into it (ours).
+  Recommendation: (a) until MMG-1 is settled. With MMG-1 (a) / (b), the group exists before any edit and the case goes away.
+
+## 2026-12-02 (Linux paths in the UI, branch linux-paths; formats/ui.md "Linux paths (LP-PATH-1)")
+- LP-PATH-1 ANSWERED (user 2026-12-02: (a) Show Linux paths, save Windows form; "let's try and remove the windows names from the linux
+  builds - like C drives"): in the Linux build the UI shows and accepts Linux paths; the saved .mcam files keep Mastercam's Windows strings so
+  real Mastercam still opens them. A stored "C:\..." (drive with a paths.conf drive_x), "%MCAMDIR%..." / "<APP_DIR_SHARED>..." (a shared folder
+  known) is shown as the host path (paths.h path_for_display); a path that cannot be mapped (drive not configured, "\\server\...", a relative
+  Windows name) is shown unchanged. A Linux path the user enters is stored in Mastercam's form when it maps (paths.h path_from_user: below the
+  shared folder -> the field's own %MCAMDIR% / <APP_DIR_SHARED> token when the field used one; below a drive mount -> "C:\..."; the user folder
+  through its drive), else as typed; the shown text given back unchanged keeps the stored bytes. The Windows build is unchanged. An approved
+  deviation from Mastercam's display.
+- LP-PATH-2 ANSWERED (user 2026-12-02: (a) keep - picked files are stored in Windows form like typed ones): a file picked in a file dialog (Stock Setup's STL browse 1253, the only path field of the sheet the
+  save writes) is treated as "typed": a pick below a drive mount is stored "C:\...". Keep, or store picked files as picked (Linux)?
+- LP-PATH-3 ANSWERED (user 2026-12-02: keep the mapping): the STL stock file (+0x1271) stored in Mastercam's Windows form is now opened through host_path (the
+  rule for Mastercam's own paths) - before, a "C:\...stl" from a Mastercam part was "File does not exist" and the stock fell back to shape 0.
+  Needed for LP-PATH-1's round trip. Keep?
+- LP-PATH-4 ANSWERED (user 2026-12-02: show the host path as is, no upper-casing - implemented, cui_nest.c ns_details): the nesting report's "file not found" message upper-cases its path (the viewer's FileNotFound, as
+  Mastercam): with LP-PATH-1 that is an upper-cased Linux path, which is not a path on Linux. Keep Mastercam's upper-casing, or show the host
+  path as is?
+
+## 2026-12-02 (Rotary 4-Axis, branch mx-rotary4; formats/mx_rotary4.md) - PENDING
+- M-4 PENDING: Rotary 4-Axis is not a mcmultiax engine: mcmultiax bnci_rotary4ax hands the op to mcmsurf bnci_surface, and the cut points
+  come from (a) the "axial" engine FUN_1802c86a0 (XSurfPly.cpp, ~10k decompiled lines + the tmpmm2 machine model, not ported) or (b) the
+  classic z-level engine shared with Surface Rough Pocket (~150k lines of closure). Only the NCI layers are ported and MATCH (formats/mx_rotary4.md
+  4, 6); all 13 stored ops are refused. Which next? (a) port the axial engine + tmpmm2 (1 corpus op in 2 files to check); (b) port the
+  around engine (11 corpus ops; large, shares work with an exact Surface Rough Pocket); (c) switch the first multiaxis op to one whose engine
+  is in mcmultiax.dll itself (e.g. Drill 5-Axis, closure ~22.5k lines; Curve 5-Axis ~37k) and leave Rotary refused.
+- M-5 PENDING: the stored multiaxis NCI (g 11 records) is not displayed in the app (mcam_load.c nci() skips g 11), so opened parts with
+  multiaxis ops show no path. Display the stored records (tip line + tool-axis vectors, decoded layout formats/mx_rotary4.md 4.1) before any
+  regeneration is ported? (M-3 gates backplot on a MATCH; this would be display of stored data only.)
+  -> Implemented on branch mx-display (2026-12-02, task brief; formats/mx_display.md): the stored g 11 tips are drawn as Mastercam's
+  toolpath display draws them, Backplot plays them (vectors with 19019 on), the post refuses the op. Status left PENDING for the user.
+
+## 2026-12-02 (stored multiaxis display, branch mx-display; formats/mx_display.md) - PENDING
+- M-6 PENDING: Backplot of a stored 5-axis move (g 11): how backplot.dll tilts the tool along the move's axis is NOT DECODED
+  (FUN_66d78a00's matrix path not read), so the tool is drawn upright at the tip as for a 3-axis move; and the backplot's own transform
+  of the g 11 records (backplotbnci) is not read - the display's (1013 / 1014 tool plane, mccore plot_bnci) is used so both paths lie
+  together. Keep these two (ours) until decoded, or hide the tool on 5-axis moves?
+## 2026-12-02 (new Lathe Groove, branch lathe-groove-new; formats/lathe_groove_new.md) - PENDING
+- LGN-1 PENDING: the Grooving Options dialog (CLGrooveOpt 2476) greys none of its definitions for the Groove (OnInitDialog 0x180072cf0 greys 1144 /
+  5211 only for opcode 0xd0), but only Chain is ported. Now: 1 Point / 2 Points / 3 Lines / Multiple chains are shown enabled and refused at OK with
+  a message naming the unported function ("... is NOT PORTED - only Chain is"), no op made. Options: (a) keep that (recommended: the dialog looks as
+  Mastercam's); (b) grey the four radios (a deviation: Mastercam never greys them); (c) port them first (no stored op with NCI for 0x3e; the
+  multiple-chain engine is NOT DECODED, Q-LGR4).
+- LGN-2 PENDING: the one part with a stored chain Groove (TUTORIAL #1 TURNING TOOLPATHS.mcam op 4) is on a Mill-Turn machine group (type 6) whose
+  machine comes from MC extensions (axis combinations / SetOpDefaultTplane NOT DECODED), so the new Groove is greyed there, as every new lathe op.
+  The oracle test uses an environment switch LATHE_NEWOP_TEST_MILLTURN=1 (tests only: the first top-level Mill-Turn group taken as the active lathe
+  group, the tool pick's axis-combination branch skipped) plus the active Tplane set to op 4's ("Integrex.Turning.Left.Lower 1"). Options: (a) keep
+  the switch in the test only (recommended, like LATHE_GROOVE_TOUCH_NONE, Q-LGR6); (b) remove it and leave the new Groove UNVERIFIED until a
+  Groove is made in Mastercam on a lathe group (windows_checklist); (c) decode Mill-Turn groups (L-17).
+
+## 2026-12-02 (NCI display fix: 2018 layout + tool planes, branch nci-display-fix; formats/mx_display.md 6-8) - PENDING
+- ND-1 RESOLVED by the Mastercam-default rule (no deviation; branch nci-display-fix2, 2026-12-02, formats/mx_display.md 8) - was PENDING: Top-plane (identity) arcs in plane 2 (x, z) are drawn with +0x30 as depth y and G2 = clockwise; Mastercam's
+  plot_to_3d_arc_wcs (mastercam.dll @18044c0a0, l.329 / l.482 of ~/mastercam-re/work/ncifix/mc_wcs.c) takes -y and G3 = clockwise
+  there; all 7,820 corpus Top plane-2 arc records hold +0x30 = -y (e.g. STEEPSHALLOW), so they are drawn on the wrong side. Kept
+  because Top-plane output had to stay byte-identical. Fix it (re-bless the scenes with plane-2 arcs)? Backplot already does it right.
+- ND-2 RESOLVED by the Mastercam-default rule (no deviation; branch nci-display-fix2, 2026-12-02, formats/mx_display.md 8) - was PENDING: Top-plane ops still draw a line from the tool change's +0x50 to the first point; Mastercam starts unconnected
+  (init_plot_vars). Length 0 in every corpus op whose first move is G0 / G1; non-zero only before a g 11 first move. Drop it (re-bless)?
+- ND-3 RESOLVED by the Mastercam-default rule (no deviation; branch nci-display-fix2, 2026-12-02, formats/mx_display.md 8) - was PENDING: drill (81) is drawn with our shape, not plot_drill_move_wcs's (rapid to (x, y, start), rapid to R, feed to depth,
+  back to start); the same shape is used in tool planes. Port Mastercam's (changes Top-plane drill scenes)?
+- ND-4 PENDING (ours): the tool-plane origin is always added; Mastercam adds a component only when |value| > tol (tol NOT DECODED).
+  A smaller origin moves a point by less than tol. Keep?
+- ND-5 PENDING (partly done, branch nci-display-fix2, formats/mx_display.md 10): rotary_axis_bnci_to_params is ported - type 2
+  (+0x80 = 0x15..0x17: your millturn.mcam_8 ops 9 / 10 / 11 / 13) draws as any op, in the place Mastercam's setup sheet
+  (millturn.pdf) shows; type 3 (+0x80 = 0xb..0xd: TOOL AXIS CONTROL ops 5 / 6 / 8) draws its feeds and arcs. Still left out:
+  type-3 rapids (draw_rotary_line_wcs: the writers of DAT_18142cf68 / DAT_18142cf50, Plane / find_view_k / GetShortViewNo not read,
+  segment count from the screen scale), type-1 wrapping (draw_wrapped_line_wcs / arc dumped, no op to check against), g 11 under
+  type 1 (bp_simul_rot NOT DECODED). No decision needed unless you want these drawn by our own rule. Was (ours): a mill op with a rotary axis (+0x80 != 0) in a non-identity tool plane: its 3-axis records are now left out
+  (as its g 11 records already were; draw_wrapped_line_wcs NOT DECODED). Affected: TOOL AXIS CONTROL -RELITIVE TO DIRECTION-1
+  LINE.mcx-9 ops 5 / 6 / 8 and **your millturn.mcam_8** (~/mastercam-re/files): ops 9 / 10 / 11 (C-Axis Drill / Cross Drill, views
+  19 / 21 / 3) and op 13 (Contour on Bottom, view 4) - before drawn untransformed in the wrong place, now not drawn. Keep left out, or
+  decode the wrapping (rotary_axis_bnci_to_params is in the dump, core_draw.c l.5269; draw_wrapped_line_wcs is not) next?
+- LGR-8 PENDING (2026-12-02, branch lathe-grvtool): when a lathe rapid between two points cannot go round the components (CalcRapidPts -1), Mastercam's
+  FUN_1801147c0 shows the tool, asks in a message box and lets the user PICK an intermediate point (point_proc_2d prompt 0x2c1), then tries again
+  (formats/lathe_groove_bdry.md 9.3). Today we refuse that op with a NOT PORTED message. Options: (a) keep refusing (recommended until the dialog's
+  strings 0x2c1 / 0x127e and FUN_18000b3c0's buttons are read); (b) add the prompt to the Qt app's regeneration (cam_cli would still refuse).
+## 2026-12-02 (router machine group, branch router-mgroup; formats/router_machine_group.md) - PENDING
+- RMG-1 PENDING: the defaults file of a router group whose control's OpDfltsFile does not exist on this machine. Mastercam's
+  default_ops_get (decomp/mccore_grpsettings.c l.4255+) checks file_exists and then has no library, so the op starts without defaults.
+  For mill, this program falls back to the shared Mill_MM / Mill_Inch (pre-existing, ours, already an open question in formats/TODO.md).
+  That fallback was NOT extended to router: a router group with a missing file gets no defaults library (cui_grpprops.c
+  grp_defaults_file, mcam_saveops.c mcam_defaults_library). Options: (a) keep, Mastercam's behaviour (implemented); (b) fall back to
+  config 2403's library; (c) fall back to the mill library as for mill groups. Recommendation: (a), and settle the mill fallback the same way.
+- RMG-2 PENDING: the user's lathe / mill decisions applied to router unchanged: LMG-1 (the library's machine 751 and control 738
+  records), LMG-2 (the library group's values), LMG-3 (+0x148 ""), LMG-4 / MMG-2 (colour 12, +0x13c 0; Router_MM's group 1 and the
+  sample Router.mcam carry 10 / 1), LMG-5 ("Machine_Group-1"), LMG-7 (refuse a second group). Options: (a) keep, as for mill
+  (implemented); (b) treat router differently (say which). Recommendation: (a).
+
+## 2026-12-02 (saving into Mastercam 2018 parts, branch y2018-save; formats/mcam_2018.md) - PENDING
+- Y18-1 RESOLVED 2026-12-02 by the Mastercam-default rule (branch y2018-archives, option (c)): the 2018 MastercamPlanes archive (schema 5)
+  is the schema-4 grammar (measured: all 397 2018 parts parse to the record end, formats/mcam_2018.md 8), so the NCI writer reads the
+  plane names and writes 20010-20015 as Mastercam does; twins: 162 / 162 new-op sections carry them, 153 byte-equal to the converted 2017
+  ones (9: only the op id differs - those twins hold different op counts). Was: a new / regenerated op's NCI section in a 2018 part lacks the six view records 20010-20015 (tool / construction
+  / WCS plane names) that the same save writes into the 2017 twin: the 2018 MastercamPlanes archive (ASSOC 36, schema 5; 2017: 4) is
+  NOT DECODED, so nciw_part_load reads no plane names. Every other record of the section equals the 2017 one converted (twin check,
+  mcam_2018.md 6.1). Options: (a) keep writing the section without them (now; the part reopens with the toolpath, mp_cli posts it);
+  (b) write no NCI for new ops in 2018 parts (red X until regenerated in Mastercam); (c) decode the v5 planes archive next (recommended).
+- Y18-2 PENDING (ours): TP_ID 2018 +0x98..+0xa7 (16 inserted bytes) are written 0. In all 2,701 measured 2018 records +0x98..+0xa4 are 0
+  and +0xa5..+0xa7 hold leftovers of the converted 2017 record; what Mastercam 2018 writes for a record it makes itself is not measured
+  (no such record at hand). Keep 0?
+## 2026-12-02 (Router Block Drilling, branch router-blockdrill; formats/router_blockdrill.md) - PENDING
+- RBD-1 PENDING: bnci_multi_drill's head placement (FUN_18019fbd0) uses GetActiveViewNo(1), the session's active view: hole arcs in
+  another view are converted to it and a spindle's +0x440 view is compared with it. That is not stored in the op. Ours: Top (1), and
+  holes in another view / a Tplane other than Top are refused. Options: (a) keep Top + refuse (implemented); (b) take the part's
+  stored active view (header) - would need decoding where Mastercam keeps it; (c) the op's Tplane. Recommendation: (a) until a sample
+  with a non-Top block drill exists.
+- RBD-2 PENDING: Mastercam deletes from the op the hole points no head spindle can drill (delete_ent_assoc in bnci_multi_drill,
+  mcmill_all.c l.373-417) when the toolpath is regenerated. Ours leaves the op's points unchanged and only skips them (counted as a
+  stand-in). Options: (a) keep, the op is not edited by a regenerate (implemented); (b) delete them as Mastercam does (needs the save
+  path to drop tp records). Recommendation: (b) later, when new Block Drill ops can be made.
+- RBD-3 PENDING: after Regenerate of a stored Block Drill op the app keeps showing the stored toolpath until the part is reopened (the new
+  NCI section is written by the save; Mastercam redraws it at once). The same when nothing changed (router.mcam_8: 204 / 204 records);
+  different only after the hole geometry or the head changed. Options: (a) keep (implemented); (b) rebuild the display from the new
+  section at Regenerate. Recommendation: (b) in a follow-up.
+
+## 2026-12-02 (branch y2018-archives; formats/mcam_2018.md 8-10) - PENDING
+- Y18-3 PENDING (ours, both years): part_tools_apply gives a TL_ID tool its TlMgr fields (holder, lengths, op params) only when its 0x288
+  body equals the TlMgr tool's block byte for byte (part_tools.md 1.1, a check of ours; Mastercam links by the slot alone). In the 2018
+  parts 23 of 306 TL_ID records differ - only in the library path 0xd1..0x10e (e.g. ARRAY.mcam: "C:\MCAMX\...FLATMILL.MCX" vs
+  "...SHARED MCAMX6\...FLATMILL.MCX-6") or in bytes after the name's NUL 0x69..0x6b (CAMSHAFT) - so 12 of 129 tools of the 2018 twins
+  get no TlMgr fields (their 2017 twins do). Options: (a) keep the exact check (now); (b) link by slot as Mastercam does, the check
+  kept as a note; (c) compare with the path and the bytes after the NULs masked.
+  2026-12-03 ANSWERED (c) "Ignore path + slack bytes": implemented for 2018 parts (branch dec-1203, part_tools.c legacy_eq):
+  129 / 129 2018 twin tools get their TlMgr fields (was 117). Correction: 11 of the 12 had no fields in their 2017 twin either
+  (same path mismatch in the 2017 TL_ID records) - see Y18-5.
+- Y18-4 PENDING (ours): an op the save writes without its toolpath (types the NCI writer does not take, e.g. the 3D ops now saved into
+  2018 parts, mcam_2018.md 10) gets -2 / -3 positions -1 (0xffffffff) in 2017; in a 2018 part mcam_op_rec_2018 zero-extends them to the
+  u64 0x00000000ffffffff. No 2018 record with such a value exists to measure (all 210 OP_ID records of the 2018 corpus: +0xe8 = 0 or a
+  position, +0xf0 a position); Mastercam's own dirty ops hold 0 / a position in both years. Options: (a) keep 0x00000000ffffffff (now);
+  (b) sign-extend (all 0xff: -1 as an i64); (c) write 0 as Mastercam's stored dirty ops show.
+  2026-12-03 ANSWERED (c) "Write 0": implemented (branch dec-1203, mcam_saveops.c buf_2018).
+## 2026-12-03 (3D Flowline, classic op 14, branch srf-flowline; formats/surf_flowline.md 9) - PENDING
+- FL-1 PENDING: surface topology of the Flowline engine (CFlowToolPath). Mastercam finds the connections between the drive surfaces
+  (FUN_180056ef0), passes the seed's cut direction and orientation signs across them (FUN_18005cb60) and maps the rows across shared edges
+  (FUN_180061f10 / FUN_1800627a0). None of these is decoded. Ours: every surface takes the seed's signs (from record 0x1340), u maps to u,
+  all drive surfaces form one band group, and the surfaces are ordered by matching edge points (within 10 x the edge tolerance). This is
+  exact on the oracle (PROJECTBLEND op 12). Parts whose surfaces have opposite parameter directions would get wrong rows. Options:
+  (a) keep, labelled (implemented); (b) refuse whenever two surfaces' parameter directions disagree at a shared edge (we would need to
+  detect that ourselves: ours); (c) decode FUN_180056ef0 / FUN_18005cb60 / the edge map first. Recommendation: (c) before the gallery
+  item is enabled, (a) until then.
+- FL-2 PENDING: row file order. Mastercam's join (FUN_180064f90 with write_surfs_prior_to_band) writes some edge rows separately: the
+  oracle cuts the first row of three surfaces twice and the 1131 boundary rows last. Ours writes one chain per row in line order, so every
+  row is cut once (cut length 47 vs 48). Options: (a) keep (implemented); (b) decode write_surfs_prior_to_band and the band seeds A / B / C
+  (FUN_18005bda0). Appendix H of surf_flowline.md now decodes the keys and write_surfs_prior_to_band; its model predicts 5 of the oracle's
+  6 runs (not the repeated row-0 pieces of 984 / 985 / 1134). Recommendation: (b) when Flowline is next worked on.
+- FL-3 PENDING: gouge check. Mastercam slices the offset machine-model triangles with each segment's vertical plane and keeps the upper
+  envelope, with breakpoints between the line points (FUN_180078180 / FUN_180074370). Ours lifts only the line points, onto the drive
+  height field of cam3d_srough.c (ball, offset r + stock - 2.01 tol). On the oracle it changes nothing. Options: (a) keep, labelled
+  (implemented); (b) port the slice envelope (the corner terms FUN_180070d60 / FUN_180071770 still to read). Recommendation: (b) with
+  an oracle that lifts.
+
+## 2026-12-03 (3D Flowline, branch srf-flowline3: dialog 141 ported, non-ball tools; formats/surf_flowline.md 9, 11, M, N) - PENDING
+- FL-4 (update): the Flowline data step is ported with its display (the boundary-pass lines and the G arrows) and Plot edges, all
+  decoded (appendix N). Ours: overlay lines / arrows / edges instead of stored splines, GrTemp arrows and stored line / point entities
+  inside the dialog's undo transaction; the arrow length (0.1 / 0.05 view height; Mastercam's view +0x760 NOT DECODED); no arrows for a
+  one-line block (Mastercam: stale buffers); Plot edges does not re-analyse a changed edge tolerance; Help greyed. Gallery kept greyed
+  (these deviations need approval before FL-4 counts as closed). Options: (a) approve the overlay deviations and enable the gallery
+  item; (b) store real entities under an undo step first. Recommendation: (a) - the entities are temporary in Mastercam too.
+  2026-12-03 ANSWERED (a) "Accept overlay", FL-4 CLOSED: the gallery / menu item enabled (branch dec-1203) after the checks of
+  surf_flowline.md 11 (sfflow_oracle as master; new-op flow end to end, scene gen_sfflow_gal).
+- FL-5 PENDING (new): bull / flat tools in the gouge check. The stepover, the FUN_1805851e0 pass and the tip are decoded and ported
+  (appendix M); the gouge check's machine model for a non-ball tool (FUN_18007d780's flat shift) is approximated by our height field
+  with a torus (flat R - r, tube r + stock - 2.01 tol). Options: (a) keep, labelled (implemented); (b) refuse non-ball tools with the
+  gouge check on. Recommendation: (a) - no oracle with a bull exists; the Mill_MM default tool (D 10, r 4) now generates.
+- FL-6 PENDING (new): Offset (F bit 1) with the gouge check is refused (DAT_1804e6614 NOT DECODED); without it, ported (N 4).
+  Options: (a) keep the refusal (implemented); (b) ignore the side in the height field. Recommendation: (a).
+
+## 2026-12-03 (3D Flowline, branch srf-flowline2: FL-1 decoded, FL-2 / FL-3 updates, FL-4 new; formats/surf_flowline.md 4.1, 9, 11, I-L) - PENDING
+- FL-1 (update): the topology is now decoded (FUN_180063620 boundaries, FUN_180056ef0 / FUN_180053540 connections, FUN_18005cb60 flood,
+  FUN_180067260 / FUN_1800674d0 order) and ported (viewer/cam3d_sflow_topo.inc), replacing the old assumption (seed signs everywhere,
+  u -> u, order by edge points). Still ours, PENDING: the boundary step sizes (FUN_180062ec0's clamps NOT DECODED), partly shared end
+  edges dropped (FUN_1800550f0 NOT DECODED), the two sides' runs paired by 3D proximity, the edge map's last step (perpendicular foot
+  instead of FUN_1800621d0's secant search), and one band per zone carried through all the surface's connections (read off the oracle:
+  its merged rows share one key on all six surfaces). Shared edges that turn back in the row parameter are refused. Oracle unchanged
+  (pointdev max 0.0004). Options: (a) keep, labelled (implemented); (b) decode the four helpers. Recommendation: (a), (b) when a part
+  with uneven boundaries shows up.
+- FL-2 (update): the main-loop / write_surfs_prior_to_band rules are decoded further (appendix L); a simulation reproduces all 6 oracle
+  runs only if 984 / 985 / 1134 carry one extra u ~= 1 line with A == -1 after their banded u = 1 line - its origin is NOT DECODED
+  (the 2nd FUN_1800442a0 call is the debug ShowBandLines, ruled out). Ours keeps one line per row. Options as before; recommendation:
+  dump 984's +0x190 / +0x168 lists in a debugger-free way (read the zone steps) before porting.
+- FL-3 (update): the slice / envelope is decoded except the boundary edge / corner pieces (appendix J); for a ball a surface never lifts
+  its own line, so it matters only at concave joints steeper than ~10.3 deg or stacked faces (none on the oracle). Options: (a) keep the
+  height field (implemented); (b) port the slice envelope without the edge / corner pieces (ours where they matter); (c) wait for
+  FUN_18006b400 / FUN_18006d7f0 / FUN_18006d320. Recommendation: (c), with an oracle that lifts.
+- FL-4 PENDING (new): the Flowline gallery item. The new-op flow is decoded (appendix K) and the pages 999 / 1041, defaults op 14 and the
+  opcode are wired, but the Flowline data step (dialog 141) is not ported: its arrows come from the boundary-pass files whose content in
+  the new engine is NOT DECODED, and Plot edges is NOT DECODED. Kept greyed per the rule (regeneration passes, FL-1 decoded, but the
+  new-op flow is not decoded end to end). Options: (a) keep greyed (implemented); (b) port dialog 141 without arrows / Plot edges (the
+  F / G / edge tolerance controls only) and enable; (c) draw the arrows from our own rows (ours). Recommendation: (a) until the arrows
+  are decoded, then (b). Also: the Mill_MM default tool is a bull nose (D 10, r 4), which the engine refuses (non-ball scallop step NOT
+  PORTED).
+
+## 2026-12-03 answers (6 am)
+- FL-4: "Accept overlay" - the Flowline data step draws the flow lines / arrows as an overlay (not temporary entities in an undo step);
+  arrow length and the one-line case as ported. FL-4 closed: the 3D Flowline gallery item may be enabled once the new-op defaults check passes.
+- PRB-13: "On by default" - the PROBE_DATA record writer saves edited probe ops without MCAMUI_PRB13_WRITE.
+- Y18-3: "Ignore path + slack bytes" - a 2018 tool's TL_ID record and its archive entry match when equal apart from the stored path and the
+  bytes after each name's NUL.
+- Y18-4: "Write 0" - an op saved without its toolpath in a 2018 part writes 0 in its two 8-byte NCI position fields.
+- MD-1 (2026-12-03): machine definition work, in this order: (1) read .mcam-mmd / -lmd / -rmd files and build a machine group from the
+  chosen definition as Mastercam does (SaveToDb; closes LMG-1), (2) control definition (.mcam-control) read and used by the ops,
+  (3) Machine Definition Manager UI (view / edit components, save .mcam-mmd). User: all three; not the LinuxCNC router setup for now.
+
+## 2026-12-03 (branch dec-1203: the four answers implemented; formats/mcam_2018.md 9.1) - PENDING
+- Y18-5 PENDING (ours, follow-up of Y18-3): the masked TL_ID / TlMgr compare is applied to Mastercam 2018 parts only, as answered.
+  The 2017 twins show the same mismatch: 11 tools (ARRAY slot 1, FLOW TOOL AXIS CONTROL SURFACE slots 10 / 84-90, INDEX USING PLANES
+  slot 1, INDEX USING TRANSFORM TOOLPATH slot 1) differ from their TlMgr block only in the library path, so in the 2017 part they get
+  no TlMgr fields (holder, lengths, op params) while their 2018 twins now do. A scratch build with the masked compare in both years:
+  111 / 113 matched twin tools equal on every field (the 2 others are different tools). The user's 16 parts (62 tools) match exactly
+  either way. Options: (a) 2018 only (implemented); (b) the masked compare for 2017 / X9 parts too. Recommendation: (b).
+
+## 2026-12-03 answers (late morning): "yes on all"
+- Y18-5: yes - the masked TL_ID / archive match (path + bytes after the name NUL ignored) applies to 2017 / X9 parts too.
+- MD-2: yes - new machine groups are built from the chosen machine definition (mdef-read) instead of the library copy, switched on once
+  the group's control records come from mdef-control's reader (the agent's precondition); where Mastercam takes the library machine
+  instead (144 groups fit Mill_Inch.mcam-defaults better) follow whichever path InitGroup is decoded to take.
+- MD-3: yes - editing an existing machine group and saving it back (Mastercam's RewriteToDb) is to be ported.
+- CD-1 .. CD-5: yes, as recommended in each entry; CD-5 (new ops take the control's comp) switched on once open-chain optimize comp is
+  ported (mdef-control2), so nothing is refused.
+- MDU-1 .. MDU-5: yes, as recommended (MDU-1 closed by extracting Mastercam's bitmaps; MDU-2 read-only until the sheet pages are decoded;
+  MDU-4 menu greyed until the active group's machine fills the view).
+## 2026-12-03 (Machine Definition Manager UI, branch mdef-ui: MD-1 (3); formats/machine_def_ui.md) - PENDING
+- MDU-1 PENDING: images. The dialog's bitmaps (toolbar 0x59f..0x9e8, the bitmap buttons 0x5c3, the list / tree image lists
+  @0x1803195b0 / @0x1803196f0, the components' ImageIndex) are not extracted. Ours: the toolbar buttons and the two small bitmap
+  buttons show the first letter of their tooltip / text (as the Nesting dialogs), the lists and the tree have no icons. Options:
+  (a) keep (implemented); (b) extract the bitmaps from mcmachinedefres.dll and use them. Recommendation: (b) before editing is enabled.
+- MDU-2 PENDING: read-only. Until the read-only view matches Mastercam's for the definitions on <windows> (it cannot yet: no
+  reader, MD-1 (1)), every editing control is greyed: 548 Description (read-only), 1000, Browse 348, Open 381, the post combo 509,
+  every toolbar command, every context-menu command except Properties / Expand all / Collapse all, the tree's check boxes (Space =
+  SetTreeItemState), the unused groups' double click, Help. OK and Cancel only close (nothing written; Mastercam's OK = SaveToDb).
+  Properties opens sheet 1178 with the name (greyed) and the tab titles. Options: (a) keep (implemented); (b) enable editing piece by
+  piece once the reader matches. Recommendation: (a) now, (b) after MD-1 (1).
+- MDU-3 PENDING: not decoded, left out or ours: the component pages inside sheet 1178 (which page each tab shows and the pages' DDX:
+  NOT DECODED; the tab area is an empty frame), truncateFileNameString(40) in the title (the full path shown), the tree's stored
+  expanded state (ExpandTreeCtrl; ours: all expanded), the mapped groups' colour (Wd_colors[DAT_1803683bd]; left out), the MT turret
+  subtree (AddMtTurretTreeItem; type 307 left out of the tree), the list views' view mode switches (menus 2344 / 2346; LVS_ICON as the
+  templates), FileNameIsNone (the reader's answer), the toolbar's 457 (needs the mill-turn licence: left out), the controls'
+  position under the toolbar (the template positions, no offset). Options: (a) keep (implemented); (b) decode each. Recommendation: (b)
+  with the pages first (needed for editing).
+- MDU-4 PENDING: the menu item. Machine > Machine Definition (FT RunMachineDefinitionManager) and Group Properties > Edit (467) stay
+  greyed. Update after merging mdef-read (b461b43b): definition FILES now open read-only through its reader (test step mdefopen:,
+  scenes mdef_disc_*), but the current group's machine is not read from the part (mdef_part_load + the group's ASSOC 22 into
+  MdefView: not wired), the post list (the control's, mdef-control) is not read, and ClassEnt component types are NOT DECODED - so
+  the view is not yet Mastercam's for a group. Options: (a) keep greyed until the group's machine + its control's posts fill the view
+  (implemented); (b) enable now for the group's definition file (machDefFile) as Mode 1 opens it, with the gaps above shown empty.
+  Recommendation: (a).
+- MDU-5 PENDING: what a definition file's view leaves empty (cui_mdef_file.c): 509's post list (the control's; 618 shows the
+  PostProcFile folder), the type string of ClassEnt (ASSOC 38) components (e.g. the lathe turrets), the lock state, the component
+  library list (compLib), tool numbers / stations (no disc file has a tool, locator or MT turret component). HideInMW (ent +0x2ac)
+  and the chuck switch (ent +0x510) come from the decoded object offsets but are constant on the disc (0 / 3), so unverified against a
+  differing value. Options: (a) keep empty (implemented); (b) decode / wire each (posts after mdef-control). Recommendation: (b).
+
+### Update 2026-12-03 (branch mdef-ui2; formats/machine_def_ui.md 4.1 / 4.2 / 6.1)
+- MDU-1: (b) done the Mastercam way - the toolbar, the bitmap buttons and the tree draw mcmachinedefres's bitmaps (tools/extract_icons.py
+  now packs them; the tree image lists 78 + 78, the group / component ImageIndex, Large / Small icons). Without an icon pack built from
+  the user's install the letters remain (the repository ships no artwork). Left: the state images (ours: Qt check boxes, same states)
+  and the list views' item images (NOT DECODED). Closes unless the user wants the state bitmaps too.
+- MDU-3: the page of each tab is decoded and shown read-only (4.1); still open: the pages' values (MDU-6), the MT turret subtree's
+  grouping (no type 307 anywhere on the disc / corpus), the rest of the list above.
+- MDU-4 PENDING (update): Machine > Machine Definition is now ENABLED (read-only) when the active machine group's definition file is
+  found - it opens that file as Mastercam's mode 1 does; its post list comes from the control file (decoded: GetPostFilesList <-
+  GetInternalPostListFromFile, both modes). Checked on the 4 corpus groups mdef-read matched exactly (mc-test01 and three training
+  parts, all Mill Default). Group Properties > Edit (467, mode 0) stays greyed (the Group Properties dialog's button is not ported);
+  its view (the group's own records) is reachable as the test step mdefgroup. Options: (a) as implemented; (b) keep the ribbon item
+  greyed until editing works. Recommendation: (a).
+- MDU-5: posts and ClassEnt types now filled (the 54 disc ClassEnt components are all turrets, type 303). Still empty: the lock,
+  compLib, tool numbers / stations, the ClassEnt components' HideInMW / GeoType.
+- MDU-6 PENDING (new): the component pages show their controls but no values: each page's DoDataExchange binds controls to page
+  members (e.g. 1224: FUN_18015b0b0) that its MapToDlg fills from the component's params; those copies are NOT DECODED for the ~35
+  page classes. Options: (a) keep the pages empty (implemented); (b) decode page by page, starting with 1224 (position, on every
+  component) and the axis pages 1219 / 1220. Recommendation: (b), before editing.
+  2026-12-03 (mdef-ui3): (b) implemented for the decoded pages (machine_def_ui.md 4.3, machine_def_pages.tsv); fills that change the
+  component on open (1224 GeoType-0 reset, 1220 angle clamps, 1188 OD 1.0, ...) are shown as Mastercam shows them, the record is
+  not changed (MDU-2). Values left empty are listed in 4.3. Still PENDING: accept (b) as done.
+
+## 2026-12-03 (control definitions, MD-1 part 2, branch mdef-control; formats/control_def.md) - ANSWERED 2026-12-03 (all as recommended)
+- CD-1: a new op in a part WITHOUT a stored control (a new part: no machine group yet, LMG-1 / MD-1 part 1) keeps the defaults
+  library op's "Optimize cutter comp in control" (record 0x5d4). Mastercam's InitOperation copies the machine's control comp +9
+  (mccore_ops.c l.1463-1476); with no machine it leaves the op's value. Implemented: parts with a control take comp +9 (cam2d.c
+  cam_defaults); parts without keep the defaults op. Options: (a) as implemented until mdef-read builds the machine group, then
+  the chosen definition's control; (b) read default.MCAM-CONTROL's type-0 NONE set for parts without a machine (ours).
+  Recommendation: (a).
+- CD-2: a new op's home position from the control's tool +0xa (InitOperation l.1685-1693: 2 -> GetToolChgPos, 1 -> op +0x868 = 2)
+  is NOT applied: GetToolChgPos reads the machine definition (mdef-read's part). Options: (a) leave the defaults op's home
+  position until the machine definition is read (implemented); (b) apply +0x868 = 2 for value 1 only now. Recommendation: (a).
+  UPDATE 2026-12-03 (mdef-control2): CLOSED, no choice left - decoded (control_def.md 4): with tool +0xa = 0 and a defaults op
+  copied (default_ops_get's out flag) Mastercam keeps the defaults op's home position; every control in the corpus (1360) and on
+  the disc (54 sets) holds 0, so (a) is what Mastercam does. GetToolChgPos's data is decoded (A26 ent +0xe0 + 0x2f0 * metric,
+  X / Y / Z +0xf8 / +0x118 / +0x138; disc values (10, 10, 10) / (250, 250, 250) for mills) and read by lathe_axis.c for the lathe
+  rapids; the value-2 / no-defaults-op branch is not wired (no data reaches it).
+- CD-3: the oracle's normalisations (formats/control_def.md 5) are ours: page-2 paths compared by stem / last folder (the stored
+  copy holds host paths and DetermineFilePathName's suffixes), page 3 by the post's file name. Options: (a) keep; (b) port
+  ControlTokensToPaths / DetermineFilePathName and compare exact strings for this install's parts. Recommendation: (a) now, (b)
+  when mdef-read builds a part's control from a file (it then needs the exact write).
+- CD-4: lathe control type 2 vs 4 (MachTypeToCtrlType: NumRotaryAxes > 0 -> 4) - ctrl_dump picks the set by the part's stored type;
+  building a new part's control needs the machine definition's rotary axis count (mdef-read). No choice to make now: noted for MD-1 (1).
+  UPDATE 2026-12-03 (mdef-control2): CLOSED - NumRotaryAxes ported on mdef_read's machine (viewer/ctrl_mdef.c: type-5 components
+  under the machine base); 619 / 619 corpus machines give their stored control type, 92 / 92 disc definitions a type their control
+  file has sets for (2-axis lathes 2, C-axis / mill-turn 4). Used when MD-1 builds a new part's control.
+- CD-5: a new op's "Optimize cutter comp in control" (record 0x5d4 / op +0x56c). Mastercam's InitOperation reads the defaults op
+  (default_ops_get) and THEN sets +0x56c = the machine's control comp +9 (decomp/mccore_ops.c l.1400-1476). The controls on the
+  disc have comp +9 = 1; Mill_MM's defaults contour op (2017 and X9) has 0x5d4 = 0, Mill_Inch's 1. Measured: the user's 149
+  contour ops (user-parts X9 parts, controls comp +9 = 1) all hold 1. Ported (cam2d.c cam_defaults) but OFF unless
+  MCAMUI_CD5_CTRLCOMP=1, because on by default it changes 145 op-suite scenes: 122 only the 0x5d4 value / dialog check, the others
+  rt_comp_chamfer (241 -> 61 points: the optimized control-comp path), Infinite look ahead no longer grey (rt_osc_cc / rt_ramp_cc),
+  and rt_ramp_open_cc REFUSED ("optimize cutter comp on an open chain are not generated here (ours)"). Options: (a) on (Mastercam;
+  re-bless the op goldens, open-chain control comp with Optimize refuses until ported); (b) off until open-chain optimize is
+  ported, then on (implemented); (c) off for good (ours). Recommendation: (b).
+  UPDATE 2026-12-03 (mdef-control2 ecdc9819): open-chain Optimize is ported (FUN_180051990 l.56133-56148: offset d + 1.01 D/2, read
+  back as a ctour, offset 1.01 D/2 to the other side, fillet angle pi; its second offset 5258 / 5258 exact against mcce.dll). With
+  MCAMUI_CD5_CTRLCOMP=1 the op suite changes the same 145 scenes vs rg_m17 and none refuses: 122 only the 0x5d4 value / dialog
+  check, 13 project files the RP 1492 line, 3 dfl_* the defaults-file diff offset +1492, rt_comp_chamfer_opt / rt_tabcut_sep_cfgn
+  the 5d4 patch, rt_osc_cc / rt_ramp_cc / rt_ramp_open_cc "Infinite look ahead" no longer grey (rt_ramp_open_cc now generates:
+  172 pts, as without Optimize), rt_comp_chamfer (.txt / .nc) the optimized control-comp path (241 -> 61 pts: no corner arcs).
+  Nothing blocks (b)'s "then on" now: switching the default on = re-bless those 145 scenes.
+  ANSWERED 2026-12-03 ("yes on all", master 7ace2bf6): (b) -> the rule is now on by default (MCAMUI_CD5_CTRLCOMP gate removed,
+  mdef-control2); the 145 scenes re-blessed (formats/TODO.md 2026-12-03 control definitions 2).
+## 2026-12-03 mdef-read (machine definition files, MD-1 part 1; formats/machine_def.md)
+- MD-2 PENDING (new): a new machine group (Machine > Mill / Lathe / Router, File > New) still copies the defaults library's machine /
+  control records (LMG-1), it does not yet run the mdef_save port. The oracle is exact apart from the user's own later Stock component on
+  mc-test01.mcam machine 79 and on 3 corpus groups (machine_def.md 6.2): every component, group, list, axis combination, the data streams
+  record and the machine record including all paths and their stale bytes. It is not switched on because: (1) the control records
+  (ASSOC 23 / 24, the A22 +0xe94 id) are branch mdef-control's - without them the group would lose the control the library copy has;
+  (2) the insert / holder catalog defaults, the CSystemProductFile -> config item binding, PathsToTokens' project-folder pass and
+  ConvertUnits (a definition of the other units) are NOT DECODED; (3) the session colour / level and the version stamp (+0x48..+0x4c,
+  measured) come from store_ent, not decoded. Options: (a) keep the library copy until mdef-control's control port is exact, then switch
+  mill / router / lathe new groups to mdef_save with the user's config as the environment and refuse (keep the library) when the
+  definition's units differ; (b) switch now and keep the library's control records beside the port's machine records (mixed, not
+  Mastercam's); (c) keep the library copy. Recommendation: (a).
+- MD-2 update (mdef-read2, still PENDING): of reason (2), the catalog defaults, the project-token pass and ConvertUnits are now decoded
+  and ported; of (3), the version stamp and the A22 +0x1350 value. Left: (1) the control records (mdef-control), the config -> default
+  file binding (NOT FOUND: the oracle's / the user's config items stay the caller's), ForcePathToCurrentDir for a missing catalog
+  default, and the aggregate / drill block entity import (router definitions with aggregates; ASSOC 3 tools through the tool system).
+  Also measured: 144 corpus groups fit the shipped Mill_Inch.mcam-defaults machine (the library copy LMG-1 uses) better than the disc's
+  definition - the courseware was made by CNC Software's build, not from these definition files. Options and recommendation unchanged
+  ((a) once mdef-control's control port is exact; router definitions with aggregates keep the library copy until the import is ported).
+- MD-3 update (mdef-read2): the re-save on open is decoded (machine_def.md 6.3: ValidateMachineDefinitions @1800fb4c0 ->
+  OMsetGrpMachine -> SaveParamsToDb; InitFromDb @180057e30; RewriteToDb @18008e380; DefaultLatheWCS @180073730) - it explains the
+  prev 0 / machine id / +0x135c 0 / +0x6e 0 / path-tail differences of all 228 groups. Still report only; options unchanged.
+- MD-3 PENDING (new, report only): mc-test01.mcam's second machine group (machine 116) and most corpus groups carry later edits that
+  creation does not make: component machine id +0x2a8 set, DefaultLatheWCS (A22 +0x6e) 0, the data-streams link +0x135c 0, component
+  prev links 0. The code paths that rewrite a machine group after an edit (Stock component added, file re-opened) are NOT DECODED.
+  Options: (a) leave as is (creation only); (b) decode CCNCMachine::RewriteToDb and the component edit paths next. Recommendation: (b)
+  with MD-1 part 3 (Machine Definition Manager), which edits components.
+## 2026-12-03 (control definitions, MD-1 part 2, branch mdef-control; formats/control_def.md) - PENDING
+- CD-1: a new op in a part WITHOUT a stored control (a new part: no machine group yet, LMG-1 / MD-1 part 1) keeps the defaults
+  library op's "Optimize cutter comp in control" (record 0x5d4). Mastercam's InitOperation copies the machine's control comp +9
+  (mccore_ops.c l.1463-1476); with no machine it leaves the op's value. Implemented: parts with a control take comp +9 (cam2d.c
+  cam_defaults); parts without keep the defaults op. Options: (a) as implemented until mdef-read builds the machine group, then
+  the chosen definition's control; (b) read default.MCAM-CONTROL's type-0 NONE set for parts without a machine (ours).
+  Recommendation: (a).
+- CD-2: a new op's home position from the control's tool +0xa (InitOperation l.1685-1693: 2 -> GetToolChgPos, 1 -> op +0x868 = 2)
+  is NOT applied: GetToolChgPos reads the machine definition (mdef-read's part). Options: (a) leave the defaults op's home
+  position until the machine definition is read (implemented); (b) apply +0x868 = 2 for value 1 only now. Recommendation: (a).
+- CD-3: the oracle's normalisations (formats/control_def.md 5) are ours: page-2 paths compared by stem / last folder (the stored
+  copy holds host paths and DetermineFilePathName's suffixes), page 3 by the post's file name. Options: (a) keep; (b) port
+  ControlTokensToPaths / DetermineFilePathName and compare exact strings for this install's parts. Recommendation: (a) now, (b)
+  when mdef-read builds a part's control from a file (it then needs the exact write).
+- CD-4: lathe control type 2 vs 4 (MachTypeToCtrlType: NumRotaryAxes > 0 -> 4) - ctrl_dump picks the set by the part's stored type;
+  building a new part's control needs the machine definition's rotary axis count (mdef-read). No choice to make now: noted for MD-1 (1).
+- CD-5: a new op's "Optimize cutter comp in control" (record 0x5d4 / op +0x56c). Mastercam's InitOperation reads the defaults op
+  (default_ops_get) and THEN sets +0x56c = the machine's control comp +9 (decomp/mccore_ops.c l.1400-1476). The controls on the
+  disc have comp +9 = 1; Mill_MM's defaults contour op (2017 and X9) has 0x5d4 = 0, Mill_Inch's 1. Measured: the user's 149
+  contour ops (user-parts X9 parts, controls comp +9 = 1) all hold 1. Ported (cam2d.c cam_defaults) but OFF unless
+  MCAMUI_CD5_CTRLCOMP=1, because on by default it changes 145 op-suite scenes: 122 only the 0x5d4 value / dialog check, the others
+  rt_comp_chamfer (241 -> 61 points: the optimized control-comp path), Infinite look ahead no longer grey (rt_osc_cc / rt_ramp_cc),
+  and rt_ramp_open_cc REFUSED ("optimize cutter comp on an open chain are not generated here (ours)"). Options: (a) on (Mastercam;
+  re-bless the op goldens, open-chain control comp with Optimize refuses until ported); (b) off until open-chain optimize is
+  ported, then on (implemented); (c) off for good (ours). Recommendation: (b).
+
+## 2026-12-03 (branch dec-1203: the four answers implemented; formats/mcam_2018.md 9.1) - PENDING
+- Y18-5 PENDING (ours, follow-up of Y18-3): the masked TL_ID / TlMgr compare is applied to Mastercam 2018 parts only, as answered.
+  The 2017 twins show the same mismatch: 11 tools (ARRAY slot 1, FLOW TOOL AXIS CONTROL SURFACE slots 10 / 84-90, INDEX USING PLANES
+  slot 1, INDEX USING TRANSFORM TOOLPATH slot 1) differ from their TlMgr block only in the library path, so in the 2017 part they get
+  no TlMgr fields (holder, lengths, op params) while their 2018 twins now do. A scratch build with the masked compare in both years:
+  111 / 113 matched twin tools equal on every field (the 2 others are different tools). The user's 16 parts (62 tools) match exactly
+  either way. Options: (a) 2018 only (implemented); (b) the masked compare for 2017 / X9 parts too. Recommendation: (b).
+
+## 2026-12-03 (control definitions, MD-1 part 2, branch mdef-control; formats/control_def.md) - PENDING
+- CD-1: a new op in a part WITHOUT a stored control (a new part: no machine group yet, LMG-1 / MD-1 part 1) keeps the defaults
+  library op's "Optimize cutter comp in control" (record 0x5d4). Mastercam's InitOperation copies the machine's control comp +9
+  (mccore_ops.c l.1463-1476); with no machine it leaves the op's value. Implemented: parts with a control take comp +9 (cam2d.c
+  cam_defaults); parts without keep the defaults op. Options: (a) as implemented until mdef-read builds the machine group, then
+  the chosen definition's control; (b) read default.MCAM-CONTROL's type-0 NONE set for parts without a machine (ours).
+  Recommendation: (a).
+- CD-2: a new op's home position from the control's tool +0xa (InitOperation l.1685-1693: 2 -> GetToolChgPos, 1 -> op +0x868 = 2)
+  is NOT applied: GetToolChgPos reads the machine definition (mdef-read's part). Options: (a) leave the defaults op's home
+  position until the machine definition is read (implemented); (b) apply +0x868 = 2 for value 1 only now. Recommendation: (a).
+- CD-3: the oracle's normalisations (formats/control_def.md 5) are ours: page-2 paths compared by stem / last folder (the stored
+  copy holds host paths and DetermineFilePathName's suffixes), page 3 by the post's file name. Options: (a) keep; (b) port
+  ControlTokensToPaths / DetermineFilePathName and compare exact strings for this install's parts. Recommendation: (a) now, (b)
+  when mdef-read builds a part's control from a file (it then needs the exact write).
+- CD-4: lathe control type 2 vs 4 (MachTypeToCtrlType: NumRotaryAxes > 0 -> 4) - ctrl_dump picks the set by the part's stored type;
+  building a new part's control needs the machine definition's rotary axis count (mdef-read). No choice to make now: noted for MD-1 (1).
+- CD-5: a new op's "Optimize cutter comp in control" (record 0x5d4 / op +0x56c). Mastercam's InitOperation reads the defaults op
+  (default_ops_get) and THEN sets +0x56c = the machine's control comp +9 (decomp/mccore_ops.c l.1400-1476). The controls on the
+  disc have comp +9 = 1; Mill_MM's defaults contour op (2017 and X9) has 0x5d4 = 0, Mill_Inch's 1. Measured: the user's 149
+  contour ops (user-parts X9 parts, controls comp +9 = 1) all hold 1. Ported (cam2d.c cam_defaults) but OFF unless
+  MCAMUI_CD5_CTRLCOMP=1, because on by default it changes 145 op-suite scenes: 122 only the 0x5d4 value / dialog check, the others
+  rt_comp_chamfer (241 -> 61 points: the optimized control-comp path), Infinite look ahead no longer grey (rt_osc_cc / rt_ramp_cc),
+  and rt_ramp_open_cc REFUSED ("optimize cutter comp on an open chain are not generated here (ours)"). Options: (a) on (Mastercam;
+  re-bless the op goldens, open-chain control comp with Optimize refuses until ported); (b) off until open-chain optimize is
+  ported, then on (implemented); (c) off for good (ours). Recommendation: (b).
+
+
+## 2026-12-03 answers (late morning): "yes on all"
+- Y18-5: yes - the masked TL_ID / archive match (path + bytes after the name NUL ignored) applies to 2017 / X9 parts too.
+- MD-2: yes - new machine groups are built from the chosen machine definition (mdef-read) instead of the library copy, switched on once
+  the group's control records come from mdef-control's reader (the agent's precondition); where Mastercam takes the library machine
+  instead (144 groups fit Mill_Inch.mcam-defaults better) follow whichever path InitGroup is decoded to take.
+- MD-3: yes - editing an existing machine group and saving it back (Mastercam's RewriteToDb) is to be ported.
+- CD-1 .. CD-5: yes, as recommended in each entry; CD-5 (new ops take the control's comp) switched on once open-chain optimize comp is
+  ported (mdef-control2), so nothing is refused.
+- MDU-1 .. MDU-5: yes, as recommended (MDU-1 closed by extracting Mastercam's bitmaps; MDU-2 read-only until the sheet pages are decoded;
+  MDU-4 menu greyed until the active group's machine fills the view).
+  mdef-ui2 against these answers: MDU-1 closed (toolbar, bitmap buttons and tree draw mcmachinedefres's bitmaps); MDU-2 kept
+  (every page read-only); MDU-4 met - the menu is enabled only when the active group's definition file fills the view (all 4
+  EXACT corpus parts), greyed otherwise. MDU-6 (the pages' values) stays PENDING.
+- LMG-7 / MMG second group CHANGED (user 2026-12-03, after hitting the refusal in the app: "lets get this done"): Machine > Mill / Lathe /
+  Router on a part that already has a machine group adds a new machine group, as Mastercam does (no refusal).
+## 2026-12-03 (control definitions, MD-1 part 2, branch mdef-control; formats/control_def.md) - PENDING
+- CD-1: a new op in a part WITHOUT a stored control (a new part: no machine group yet, LMG-1 / MD-1 part 1) keeps the defaults
+  library op's "Optimize cutter comp in control" (record 0x5d4). Mastercam's InitOperation copies the machine's control comp +9
+  (mccore_ops.c l.1463-1476); with no machine it leaves the op's value. Implemented: parts with a control take comp +9 (cam2d.c
+  cam_defaults); parts without keep the defaults op. Options: (a) as implemented until mdef-read builds the machine group, then
+  the chosen definition's control; (b) read default.MCAM-CONTROL's type-0 NONE set for parts without a machine (ours).
+  Recommendation: (a).
+- CD-2: a new op's home position from the control's tool +0xa (InitOperation l.1685-1693: 2 -> GetToolChgPos, 1 -> op +0x868 = 2)
+  is NOT applied: GetToolChgPos reads the machine definition (mdef-read's part). Options: (a) leave the defaults op's home
+  position until the machine definition is read (implemented); (b) apply +0x868 = 2 for value 1 only now. Recommendation: (a).
+- CD-3: the oracle's normalisations (formats/control_def.md 5) are ours: page-2 paths compared by stem / last folder (the stored
+  copy holds host paths and DetermineFilePathName's suffixes), page 3 by the post's file name. Options: (a) keep; (b) port
+  ControlTokensToPaths / DetermineFilePathName and compare exact strings for this install's parts. Recommendation: (a) now, (b)
+  when mdef-read builds a part's control from a file (it then needs the exact write).
+- CD-4: lathe control type 2 vs 4 (MachTypeToCtrlType: NumRotaryAxes > 0 -> 4) - ctrl_dump picks the set by the part's stored type;
+  building a new part's control needs the machine definition's rotary axis count (mdef-read). No choice to make now: noted for MD-1 (1).
+- CD-5: a new op's "Optimize cutter comp in control" (record 0x5d4 / op +0x56c). Mastercam's InitOperation reads the defaults op
+  (default_ops_get) and THEN sets +0x56c = the machine's control comp +9 (decomp/mccore_ops.c l.1400-1476). The controls on the
+  disc have comp +9 = 1; Mill_MM's defaults contour op (2017 and X9) has 0x5d4 = 0, Mill_Inch's 1. Measured: the user's 149
+  contour ops (user-parts X9 parts, controls comp +9 = 1) all hold 1. Ported (cam2d.c cam_defaults) but OFF unless
+  MCAMUI_CD5_CTRLCOMP=1, because on by default it changes 145 op-suite scenes: 122 only the 0x5d4 value / dialog check, the others
+  rt_comp_chamfer (241 -> 61 points: the optimized control-comp path), Infinite look ahead no longer grey (rt_osc_cc / rt_ramp_cc),
+  and rt_ramp_open_cc REFUSED ("optimize cutter comp on an open chain are not generated here (ours)"). Options: (a) on (Mastercam;
+  re-bless the op goldens, open-chain control comp with Optimize refuses until ported); (b) off until open-chain optimize is
+  ported, then on (implemented); (c) off for good (ours). Recommendation: (b).
+## 2026-12-03 (mdef-read4: control writer, MD-2 switched, MD-3a / MD-3 control; branch mdef-read4; formats/control_def.md 6, machine_def.md 7-9)
+- MD-3a ANSWERED (coordinator, 2026-12-03: "follow Mastercam - rewrite on every OK"): done. An unchanged OK marks the part's group for
+  the save's patch, which rewrites the control and the machine (times, machine ids). Whether Mastercam also marks the document
+  modified is NOT DECODED (rewrite_ent_assoc sets no such flag): ours leaves doc_dirty unchanged.
+- MD-2 done (definition file + control, machine_def.md 8.1). MD-3's control rewrite done (control_def.md 6.2).
+- MD-4a ANSWERED (user, 2026-12-03, via the coordinator): "opt-in paths.conf key `program` (Mastercam's install folder; set ->
+  rewrite post-exe / chook paths as Mastercam does, byte-exact incl. the bytes after; unset -> keep stored)". Done: viewer/paths.h
+  `program` (Windows style or a host folder under drive_x); mcam_saveops.c mcam_ctrl_host_env gives it as AppDir 2 / 7, MCDir and
+  mdef_env.appdir (AppDir 1); a path under it counts as found when the folder is not on this host. Unset: as before (kept).
+  The question as asked was:
+  > - MD-4a PENDING (ours): the writers need Mastercam's folders in Windows form (AppDir 3 SharedDir, 4 UserDir, 2 / 7 the program
+  > folder) and existence checks. Ours: paths.conf `shared` / `user` mapped back through `drive_c` (the user's: `C:\Users\Public\
+  > Documents\shared Mcam2017\`, `C:\Users\<user>\Documents\my mcam2017\`, as the registry has them); no program-folder key, so the post
+  > exe / chook paths (AppDir 7 / 2) are neither expanded nor tokenised (kept; Mastercam would leave `2017\APPS\MP.DLL`-style slack
+  > after the string); a path that does not map to this host, or under a token, counts as found (kept), since a missing file would
+  > make Mastercam substitute the config default. Options: (a) keep this; (b) add a paths.conf key `program` (the Windows program
+  > folder, e.g. `C:\Program Files\mcam2017\`) so the slack matches Mastercam's byte for byte; (c) read the folders from the user's
+  > NTUSER.DAT. Recommendation: (b) - only bytes after NULs change, opt-in.
+- MD-4b ANSWERED (user, 2026-12-03, via the coordinator): "DECODE BEFORE MERGING ... (a) the hidden default machine definition
+  file's name, (b) the config items for the default NC / NCI folders and chook, (c) how a turret (ClassEnt / ASSOC 38) component
+  counts for the lathe control type". Decoded (control_def.md 6.3, machine_def.md 8.2):
+  (a) hiddenMachDefFile = InitDefaults(5): MCDir + "Mill(Read-only)" / "Lathe(Read-only)" / "Router(Read-only)" / "Wire(Read-only)"
+      (+ " mm" for hiddenMetricMachDefFile; mastercam.dll 0x180870230) + MachDefSuffix(product); GroupMachineIsHiddenDefault
+      @1800f68b0 compares only the name (_stricmp, the inch object). Ported as a test in new_machine; such a definition keeps the
+      library's machine with a note, because its library settings on the group (SetOpDfltsFile / SetOpLibFile) are not ported.
+      The user's config 25000-25003 name no such file.
+  (b) there are no config items: InitDefaultFilesAndPaths @180159350 -> CSystemProductFile::InitDefaults @180159ff0 builds them
+      from MCDir (ReadMCDirFromRegistry @180163fb0: registry Directory = the user's "C:\Program Files\mcam2017\"):
+      dfltNCPrefix = MCDir + "<Prod>\NC\", dfltNCIPrefix = MCDir + "<Prod>\NCI\", dfltMiscValsChook and dfltWireAuxRegChook =
+      MCDir + "Chooks\None.dll"; each checked with PathExists (the folder), else ForcePathToCurrentDir (the session's working
+      folder: not in any file, so the stored field is kept with a note). Ported in ctrl_write.c (needs `program`, MD-4a).
+  (c) ctrl_mdef.c (mdef-control2) reads a ClassEnt's type from its archive (field 4); FindComponentsByType @18008aca0 counts it like
+      an ASSOC 12 component. On the 22 disc lathe definitions every ClassEnt (turret) has a type other than 5: none counts, control
+      types unchanged (94 / 94 definitions have sets of their type; ctrl_mdef_test 724 / 724 corpus machines). ctrl_write.c now
+      calls ctrl_mdef_ctrl_type (one implementation).
+
+## 2026-12-03 (mdef-read3: Y18-5 / MD-2 / MD-3 after "yes on all"; branch mdef-read3; formats/machine_def.md 7-9, mcam_2018.md 9.1)
+- Y18-5 DONE: the masked TL_ID / TlMgr match in every year. Corpus 1431 parts: X9 429 -> 530 of 568 tools with TlMgr fields (17 parts
+  changed), 2017 423 -> 524 of 536 (16 parts), 2018 306 unchanged.
+- MD-3 DONE (write side): Machine Group Properties' OK = CGroupPg0::OnOK @1801e0a40 (SaveControlToDb, SaveParamsToDb,
+  SaveGroupsToDb(1), SaveComponentsToDb(base, 1), DeleteUnusedEnts) ported as mdef_rewrite; the app runs it from grp_patch.
+  Round trip of every corpus group read: 19 byte-identical, 903 differ only in the components' machine id (decoded: the OK sets it;
+  those groups were never rewritten by Mastercam), 0 other differences; 236 not read (232 of them in 2018 parts: ASSOC 42 unknown).
+  Not ported: the control part (WriteControlToDB) - the control records are kept as stored.
+- MD-3a PENDING (ours, existing): Mastercam's OK rewrites the machine (times, machine ids) and the control even when no field changed;
+  ours writes nothing then (cui_grpprops.c gp_ok "nothing changed: the part saves byte-identically", kept from 2026-10-23). Options:
+  (a) keep (an unchanged OK leaves the part as it was); (b) follow Mastercam: rewrite the machine on every OK (the part's machine
+  records get the time and the machine ids). Recommendation: (b) - the Mastercam default rule; it changes no geometry or op.
+- MD-2 still PENDING (not switched; path decided): CreateGroup -> ReplaceTpGroupMachineDef(NULL) builds the new group from the
+  definition file (config 25000 + slot), NOT from the defaults library's machine (machine_def.md 8) - so per the answer the switch
+  follows the definition file. Blocked on the control records: CCNCControl::WriteControlToDB (AddBase + AddNewData from the
+  normalised in-memory control) has no port and mdef-control's ctrl_read is read-only; the page-2 path normalisation is NOT DECODED
+  byte-exactly (CD-3 option (b) is its prerequisite). Also open: the hidden-default library settings, CreateComponentsFromMGData /
+  FromMCExtensions, the config binding (NOT FOUND), ForcePathToCurrentDir, ImportAggregateEntities. No question to the user: next
+  step is decoding / porting WriteControlToDB (with mdef-control, CD-3 (b)).
+
+## 2026-12-03 (a second machine group, branch mgroup-second; formats/machine_group.md 6) - PENDING
+LMG-7 changed (above): Machine > Mill / Lathe / Router and Groups > New Machine group add a group to a part that has one. Ported as
+Mastercam's CreateGroup does it (names, ids, order, insert arrow, records); these points deviate or are not decoded:
+- MG2-1: the new group's machine / control records are the group base's library copy (LMG-1 continued), written with SaveToDb's ids
+  and links (mdef_save + RewriteLink). When MD-2 (branch mdef-read4) builds new groups from the machine definition, the second group
+  follows (one builder). Options: (a) keep until MD-2 lands (implemented); (b) refuse a second group until then. Recommendation: (a).
+  RESOLVED by the merge into mdef-read4 (2026-12-03): the base is new_base -> new_machine, so a second group's machine and control
+  are the definition file's (MD-2); mc-test01's second group matches but for ids / links / stamps and MG2-7.
+- MG2-2: ids. The group's machine records take the ids after the part's records as the save starts from it; geometry drawn in the
+  session before Machine > X gets its ids at the save, after them (Mastercam gives ids at creation, so geometry drawn first has lower
+  ids). Measured order otherwise as mc-test01 (machine records contiguous, after the part's last machine). Options: (a) keep (ours);
+  (b) allocate ids in creation order (needs session id allocation, not modelled). Recommendation: (a).
+- MG2-3: the previous group's Stock Setup / Files / Tool Settings edits are kept in its record when the new group becomes active
+  (F.mgov), but the project file (.mcamui) keeps only the ACTIVE group's STOCK / GRPSET lines (the others are replayed as fresh
+  groups, MGROUP2). Options: (a) keep (ours: project format); (b) add per-group lines. Recommendation: (b) when needed.
+- MG2-4: another machine group's tree rows (its row, Properties, pages, toolpath group) are shown but inert: making it the active one
+  (moving the insert arrow into it), its Properties sheet and its Groups menu items are NOT PORTED. Ops in it are selectable /
+  editable as before. Options: (a) keep; (b) port MoveInsertItem / the per-group sheet next. Recommendation: (b) next.
+- MG2-5: an edited stored op keeps its own record's groups (+0x2f4 / +0x5bc, unchanged); a new op takes the active group made here
+  (CamParams.mg_tp), or the part's default group as before. What ReallySelectItem of the new group item does to the op selection is
+  NOT DECODED (ops' selection is left as it was).
+- MG2-6: a group added to a Mastercam 2018 part (header 0x14) or to an opened part without a group record is refused with a message
+  (NOT PORTED). Recommendation: keep until asked.
+- MG2-7: the measured differences of the oracle (mc-test01 vs ours, machine_group.md 6.3): the machine records' creation stamps
+  (+0x20 / +0x30: ours zero / the library's) and A22 +0x6e / +0x135c (Mastercam's second group was re-saved after a Stock edit,
+  which zeroes them, formats/machine_def.md 6.3 RESAVE; ours are as made). No choice needed unless the stamps matter.

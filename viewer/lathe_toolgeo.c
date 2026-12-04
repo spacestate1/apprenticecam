@@ -795,11 +795,197 @@ static void h_make_gtb_holder(Lt *t, Hld *h) {
         if (p2_equal(&e[0], &e[2], t->tol)) { HN(h) = 0; return; }
     }
 }
-/* HOLDERCLASS::MakeGeo 0x180184be0 (types 0 / 3) */
+/* ================================================================== grooving tools (tool type 2), ported 2026-12-02
+   GRVINSERTCLASS: the GRVINSERT info = INSERTCLASS +0x158 (GrvPtr 0x14fa90; the GRVINSERTCLASS ctor 0x14b3e0 keeps it at +0x998) = the
+   LATHETOOL body +0xa8 +0x150 (SetInfo 0x180158390's case 2 copies body +0xa8 .. +0x298 into the insert info, as for types 0 / 3) */
+static double grv_cutlgth(Ins *n, int m) { double d = D(n, 0x158); return m ? d * 25.4 : d; }   /* CutLgth(char) 0x14dd10: GRV +0 */
+static double grv_shankwd(Ins *n, int m) { double d = D(n, 0x160); return m ? d * 25.4 : d; }   /* ShankWd(char) 0x15c810: GRV +8 */
+static double grv_angle(Ins *n) { return D(n, 0x178); }                                          /* Angle 0x14c2e0: GRV +0x20 (degrees) */
+static double ins_wid(Ins *n, int m) { double d = D(n, 0x78); return m ? d * 25.4 : d; }        /* INSERTCLASS::Width(char) 0x18015d660 */
+static void ins_set_holder_init_pt(Ins *n, const double *p) { D(n, 0x970) = p[0]; D(n, 0x978) = p[1]; }   /* SetHolderInitPt 0x18018f9c0 */
+/* GRVINSERTCLASS::MakeSvk5NRGeo 0x180188f60 (shapes n / r: MakeGeo passes only "nrpu" to MakeSvkGeo 0x180189a10) */
+static int grv_make_svk5nr(Lt *t, Ins *n) {
+    double tol = t->tol;
+    int m = t->metric, ok;
+    IN_NE(n) = 0; IN_NR(n) = 0;                            /* the undefined4 write at +0x948 */
+    double L = ins_len(n, m), CL = grv_cutlgth(n, m), W = ins_wid(n, m), SW = grv_shankwd(n, m), CR = ins_cr(n, m);
+    double ang = grv_angle(n) * 0.01745329251994329;
+    double s2 = sin(0.03490658503988658), t2 = tan(0.03490658503988658);
+    double r18 = ((CL - CR) - s2 * CR) * t2;
+    double W2 = W - CR * 2.0;
+    double d11 = tan(ang) * W2;
+    double d10 = ((CL - d11) - CR) - s2 * CR;
+    double r10 = t2 * d10;
+    double r20 = cos(0.03490658503988658) * CR;
+    double d5 = ((r20 * 2.0 + W2) - r18) - r10, d13;
+    if (SW <= d5) {
+        d13 = (d5 - SW) * 0.5;
+        double c = cos(1.6057029118347825);
+        d13 = sqrt(d13 * 2.0 * d13 * (1.0 - c));
+        d13 = d13 * (sin(0.8028514559173918) / sin(1.5358897417550095));
+    } else { d13 = 0.0; SW = d5; }
+    double *P = PD(n, 0x950);
+    double q138[2] = { W2 + P[0], d11 + P[1] };
+    if (tol <= CR && CR != tol) {
+        double *a0 = IN_RAD(n, 0), *a1 = IN_RAD(n, 1);
+        a0[2] = CR; a0[3] = hexd(0x4008da7e39bae2a3ULL); a0[0] = P[0]; a0[1] = P[1]; a0[4] = ang + 1.6057029118347825;
+        a1[2] = CR; a1[0] = q138[0]; a1[1] = q138[1]; a1[4] = 1.6057029118347825 - ang; a1[3] = ang + 4.712388980384689;
+        IN_NR(n) = 2;
+    }
+    double *e = IN_EDGE(n, 0);
+    if (CR < tol || CR == tol) { e[0] = P[0]; e[1] = P[1]; }
+    else rtheta_to_xy(P, CR, ang + 4.712388980384689, &e[0]);
+    e[2] = W2 + e[0]; e[3] = d11 + e[1];
+    IN_NE(n) = IN_NE(n) + 1;
+    e = IN_EDGE(n, IN_NE(n));
+    if (CR < tol || CR == tol) { e[0] = q138[0]; e[1] = q138[1]; }
+    else rtheta_to_xy(q138, CR, 0.03490658503988658, &e[0]);
+    e[2] = e[0] - r10; e[3] = d10 + e[1];
+    IN_NE(n) = IN_NE(n) + 1;
+    e = IN_EDGE(n, IN_NE(n));
+    e[0] = IN_EDGE(n, IN_NE(n) - 1)[2]; e[1] = IN_EDGE(n, IN_NE(n) - 1)[3];
+    e[2] = (P[0] - r20) + r18; e[3] = e[1];
+    double f8[4]; memcpy(f8, e, sizeof f8);                /* local_f8 .. uStack_e0: this edge before the fillets */
+    if (tol <= d13 && d13 != tol) {
+        fillet_line_line_2d(t, IN_EDGE(n, IN_NE(n) - 1), e, IN_RAD(n, IN_NR(n)), d13, 0, 1, &ok);
+        if (ok) IN_NR(n) = IN_NR(n) + 1;
+    }
+    double q128[2] = { e[0], e[1] }, q118[2] = { e[0], (P[1] - CR) + L };
+    if (!p2_equal(q128, q118, tol)) {
+        e = IN_EDGE(n, IN_NE(n));
+        e[0] = q128[0]; e[1] = q128[1]; e[2] = q118[0]; e[3] = q118[1];
+        IN_NE(n) = IN_NE(n) + 1;
+        e = IN_EDGE(n, IN_NE(n));
+        e[0] = IN_EDGE(n, IN_NE(n) - 1)[2]; e[1] = IN_EDGE(n, IN_NE(n) - 1)[3];
+        e[2] = e[0] - SW; e[3] = (P[1] - r20) + L;
+        IN_NE(n) = IN_NE(n) + 1;
+        e = IN_EDGE(n, IN_NE(n));
+        e[0] = IN_EDGE(n, IN_NE(n) - 1)[2]; e[1] = IN_EDGE(n, IN_NE(n) - 1)[3];
+        e[3] = f8[1]; e[2] = e[0];
+    }
+    IN_NE(n) = IN_NE(n) + 1;
+    e = IN_EDGE(n, IN_NE(n));
+    e[0] = f8[2]; e[1] = f8[3];
+    if (CR < tol || CR == tol) { e[2] = P[0]; e[3] = P[1]; }
+    else rtheta_to_xy(P, CR, 3.1066860685499065, &e[2]);
+    double hp[2];
+    ok = 0;
+    if (tol <= d13 && d13 != tol) fillet_line_line_2d(t, f8, e, IN_RAD(n, IN_NR(n)), d13, 0, 1, &ok);
+    if (!ok) { hp[0] = e[0]; hp[1] = e[1]; }
+    else { IN_NR(n) = IN_NR(n) + 1; hp[0] = f8[2]; hp[1] = f8[3]; }
+    IN_NE(n) = IN_NE(n) + 1;
+    ins_set_holder_init_pt(n, hp);
+    if (t->bad) return 0;
+    for (int s = 0; s < IN_NE(n); s++) { double *x = IN_EDGE(n, s); if (p2_equal(&x[0], &x[2], tol)) return 0; }
+    for (int s = 0; s < IN_NE(n); s++) { double *x = IN_EDGE(n, s); x[0] = x[0] * -1.0; x[2] = x[2] * -1.0; }
+    for (int s = 0; s < IN_NR(n); s++) {
+        double *a = IN_RAD(n, s);
+        a[0] = a[0] * -1.0;
+        a[3] = 3.141592653589793 - a[3];
+        restrict_angle(0.0, 6.283185307179586, &a[3]);
+        a[4] = a[4] * -1.0;
+    }
+    double rx, ry;
+    if (CR < tol || CR == tol) { rx = D(n, 0x548); ry = D(n, 0x550); }
+    else { rx = D(n, 0x7e0); ry = D(n, 0x7e8); }
+    double dy = P[1] - ry, dx = P[0] - rx;
+    for (int s = 0; s < IN_NE(n); s++) { double *x = IN_EDGE(n, s); x[0] = dx + x[0]; x[1] = dy + x[1]; x[2] = dx + x[2]; x[3] = dy + x[3]; }
+    for (int s = 0; s < IN_NR(n); s++) { double *a = IN_RAD(n, s); a[0] = dx + a[0]; a[1] = dy + a[1]; }
+    return 1;
+}
+/* GRVINSERTCLASS::MakeGeo 0x180184940: shape in "nrpu" -> MakeSvkGeo 0x180189a10 (n / r: MakeSvk5NRGeo; p: MakeSvk4PGeo 0x180188950;
+   u: MakeSvk4UGeo 0x180188c00), else MakeTNGeo */
+static int grv_make_geo(Lt *t, Ins *n, const double *p) {
+    D(n, 0x950) = p[0]; D(n, 0x958) = p[1];
+    char c = ins_shape(n);
+    if (c == 'n' || c == 'r') return grv_make_svk5nr(t, n);
+    if (c == 'p' || c == 'u') { ERR(t, "lathe tool: grooving insert %c (GRVINSERTCLASS::MakeSvk4%cGeo %s) NOT PORTED", c, c == 'p' ? 'P' : 'U', c == 'p' ? "0x180188950" : "0x180188c00"); return 0; }
+    ERR(t, "lathe tool: grooving insert %c (GRVINSERTCLASS::MakeTNGeo 0x18018a1e0) NOT PORTED", c);
+    return 0;
+}
+/* HOLDERCLASS::SetGroovingPrm 0x18018f980 (+0x6b8 := +0x6d0: Hld.ins is the grooving insert already) */
+static void h_set_grooving(Lt *t, Hld *h) { SET_ENDCE(0.0); SET_CHAMFWD(0.0); SET_CHAMFHT(0.0); }
+static double h_headwd(Hld *h, int m) { double d = D(h, 0x98); return m ? d * 25.4 : d; }   /* HeadWd(char) 0x18014fc70 */
+/* HOLDERCLASS::MakeOffsetGroovingHolder 0x180187530 */
+static void h_offset_grooving(Lt *t, Hld *h) {
+    double tol = t->tol, atol = fabs(t->tol);
+    int m = t->metric;
+    Ins *n = h->ins;
+    double x0 = D(n, 0x970), y0 = D(n, 0x978);            /* INSERTCLASS::GetHolderInitPt 0x17e970 */
+    double d4 = strchr("nrpu", ins_shape(n)) ? x0 - (h_headwd(h, m) - grv_shankwd(n, m)) * 0.5 : x0;
+    double d5 = h_len(h, m) - y0;
+    if (fabs(D(h, 0x6a8) - 0.0) < atol) d5 = d5 - ins_cr(n, m);
+    double d6 = h_headlen(h, m), d24 = h_shank(h, m), d7 = h_headwd(h, m), d8 = h_sidece(h, 1), d10 = 0.0, d11, d27;
+    if (I(n, 0x58) == 5) d10 = tan(grv_angle(n) * 0.01745329251994329) * (ins_wid(n, m) - ins_cr(n, m) * 2.0);   /* ShapeIndex 5 */
+    double d9 = d8 - 1.570796326794896;
+    if (atol < fabs(d9) || atol == fabs(d9)) { d11 = d24 - d7; d27 = tan(d8) * d11; }
+    else { d27 = 1e+30; d11 = 0.0; }
+    int b12 = 1;
+    double d26 = d27 + d6, d25 = d6;
+    if (d26 < d5) d25 = d26;
+    d25 = d25 - d10;
+    double *e = HE(h, 0);
+    e[0] = d4; e[1] = y0; e[2] = d4; e[3] = d25;
+    if (atol < fabs(y0 - d6) || atol == fabs(y0 - d6)) HN(h) = HN(h) + 1;
+    else { b12 = 0; if (atol < fabs(D(h, 0x4a0) - d25) || atol == fabs(D(h, 0x4a0) - d25)) HN(h) = HN(h) + 1; }
+    d8 = d8 - 0.0;
+    e = HE(h, HN(h)); e[2] = d4; e[0] = d4; e[1] = d25; e[3] = y0 + d5;
+    HN(h) = HN(h) + 1;
+    e = HE(h, HN(h)); e[0] = HE(h, HN(h) - 1)[2]; e[1] = HE(h, HN(h) - 1)[3];
+    e[2] = d4 + d24; e[3] = y0 + d5;
+    HN(h) = HN(h) + 1;
+    e = HE(h, HN(h)); e[0] = HE(h, HN(h) - 1)[2]; e[1] = HE(h, HN(h) - 1)[3];
+    e[2] = e[0]; e[3] = d25;
+    HN(h) = HN(h) + 1;
+    if (atol < fabs(d8) || atol == fabs(d8)) {
+        e = HE(h, HN(h)); e[0] = HE(h, HN(h) - 1)[2]; e[1] = HE(h, HN(h) - 1)[3];
+        e[2] = D(h, 0x4a8); e[3] = D(h, 0x4b0);
+        HN(h) = HN(h) + 1;
+    }
+    if (d26 < d5) {
+        int st = atol < fabs(d8) || atol == fabs(d8);       /* the previous edge's start, else its end */
+        double sx = HE(h, HN(h) - 1)[st ? 0 : 2], sy = HE(h, HN(h) - 1)[st ? 1 : 3];
+        e = HE(h, HN(h)); e[0] = sx; e[1] = sy;
+        e[2] = e[0] - d11; e[3] = e[1] - d27;
+        HN(h) = HN(h) + 1;
+        d24 = d7;
+    }
+    if (fabs(d8) <= atol && atol != fabs(d8)) {
+        e = HE(h, HN(h)); e[0] = HE(h, HN(h) - 1)[2]; e[1] = HE(h, HN(h) - 1)[3];
+        e[2] = D(h, 0x4a8); e[3] = d25;
+        HN(h) = HN(h) + 1;
+    }
+    if (b12) {
+        int st = (fabs(d8) <= atol && atol != fabs(d8)) || (fabs(d9) <= atol && atol != fabs(d9));
+        double sx = HE(h, HN(h) - 1)[st ? 0 : 2], sy = HE(h, HN(h) - 1)[st ? 1 : 3];
+        e = HE(h, HN(h)); e[0] = sx; e[1] = sy;
+        if (y0 < e[1] || y0 == e[1]) { e[2] = d4 + d24; e[3] = y0 - d10; }
+        else { e[2] = d4; e[3] = e[1]; }
+        HN(h) = HN(h) + 1;
+    }
+    double px = HE(h, HN(h) - 1)[2], py = HE(h, HN(h) - 1)[3];
+    if (atol < fabs(px - d4) || atol == fabs(px - d4) || atol < fabs(py - y0) || atol == fabs(py - y0)) {
+        e = HE(h, HN(h)); e[0] = px; e[1] = py; e[2] = d4; e[3] = y0 - d10;
+        HN(h) = HN(h) + 1;
+        if (tol <= d10 && d10 != tol) {
+            e = HE(h, HN(h)); e[0] = HE(h, HN(h) - 1)[2]; e[1] = HE(h, HN(h) - 1)[3]; e[2] = d4; e[3] = y0;
+            HN(h) = HN(h) + 1;
+        }
+    }
+}
+/* HOLDERCLASS::MakeGroovingHolder 0x180185cf0 (Offset 'O' ported; Straight 'S' / ID-Face 'I' 'F' refused by ltg_make) */
+static void h_make_grooving_holder(Lt *t, Hld *h) {
+    HN(h) = 0;
+    if (h_shape(h) == 'O') h_offset_grooving(t, h);
+    for (int s = 0; s < HN(h); s++) { const double *e = HE(h, s); if (p2_equal(&e[0], &e[2], t->tol)) { HN(h) = 0; return; } }
+}
+/* HOLDERCLASS::MakeGeo 0x180184be0 (types 0 / 3: MakeGTBHolder; 2: MakeGroovingHolder; CalcInitPoint 0x18017b560 for type 2 = P,
+   LAB_18017bdb3) */
 static int h_make_geo(Lt *t, Hld *h, const double *p) {
     HN(h) = 0;
     h_calc_init_point(h, p);
-    h_make_gtb_holder(t, h);
+    if (h_type(h) == 2) h_make_grooving_holder(t, h);
+    else h_make_gtb_holder(t, h);
     return 1;
 }
 
@@ -918,7 +1104,7 @@ static void lt_get_center(Lt *t, double *p, int m) {
     if (m) { p[0] = D(t, 0x838) * 25.4; p[1] = D(t, 0x840) * 25.4; return; }
     p[0] = D(t, 0x838); p[1] = D(t, 0x840);
 }
-/* CalcToolCenter 0x18014d0f0 (types 0 / 3; +0xbd8 = 0: no quadrant re-mapping) */
+/* CalcToolCenter 0x18014d0f0 (types 0 / 2 / 3) */
 static void lt_calc_center(Lt *t) {
     double c[2] = { 0, 0 };
     int comp = I(t, 0x848);                                /* CenterComp / TwoPtComp / LTipComp read +0x848 directly */
@@ -926,14 +1112,19 @@ static void lt_calc_center(Lt *t) {
         Ins *n = t->ins;
         double a = ins_cr0(n), r = a, ic = 0.0, d5 = 0.0;
         char sh = ins_shape(n);
-        if (strchr("PHO", sh) && comp == 3) {
+        int grv = lt_type(t) == 2;
+        /* type 2 (2026-12-02): a = LTipComp ? (Shape in "RVPrpu" ? 0 : CornerRad - Width() / 2 (INSERTCLASS::Width 0x18015d680)) :
+           CornerRad; r = CornerRad; then the same orientation / quadrant switch */
+        if (grv) { if (comp == 4) a = strchr("RVPrpu", sh) ? 0.0 : ins_cr0(n) - (I(n, 0x148) ? D(n, 0x78) * 25.4 : D(n, 0x78)) * 0.5; }
+        else if (strchr("PHO", sh) && comp == 3) {
             double k = sh == 'P' ? 5.0 : sh == 'H' ? 6.0 : 8.0;
             ic = ins_ic0(n);
             if (ins_metric(n) == 0) { d5 = tan((6.283185307179586 / k) * 0.5); d5 = d5 * ic; }
             else d5 = ins_len0(n);
         }
         sh = ins_shape(n);
-        if (sh == 'P' && comp == 3) {
+        if (grv) { }
+        else if (sh == 'P' && comp == 3) {
             double s = sin(0.9424777960769376), d6 = ic * 0.5, d4 = 1.0 / s - 1.0, cc = cos(0.3141592653589792);
             a = cc * (((d4 * d6 + d6) - d4 * a) - a) + a;
         } else if (sh == 'H' && comp == 3) a = ic * 0.5;
@@ -941,7 +1132,7 @@ static void lt_calc_center(Lt *t) {
             double q = sqrt(d5 * d5 + ic * ic), s = sin(1.178097245096172);
             a = q * 0.5 - (1.0 / s - 1.0) * a;
         }
-        if (comp == 4) a = 0.0;
+        if (comp == 4 && !grv) a = 0.0;
         switch (lt_orient(t, 1, 1)) {
         case 1: c[0] = a; c[1] = r; break;
         case 2: c[0] = -a; c[1] = r; break;
@@ -1242,6 +1433,31 @@ static int lt_make_gtb_tool_geo(Lt *t) {
     return h_make_geo(t, h, p);
 }
 
+/* MakeGroovingToolGeo 0x180185db0 (type 2): the tool centre GetToolCenter(IsMetric()) mapped by Orient(1, 1, 0) (1: (x, y); 2: (-x, y);
+   3: (-x, -y); 4: (x, -y); 5: (y, x); 6: (y, -x); 7: (-y, -x); 8: (-y, x); other: as 1 - the decompile's CONCAT44 halves), then
+   HOLDERCLASS::CheckPrm / SetPrm (SetGroovingPrm), GRVINSERTCLASS::MakeGeo, RotateInsert 0x18018d520 (type 2: holder I / F ->
+   INSERTCLASS::Xform(-pi / 2), else Xform(0.0), which does nothing: |tol| <= |0 - 0| is false) and HOLDERCLASS::MakeGeo */
+static int lt_make_grooving_tool_geo(Lt *t) {
+    double c[2], p[2];
+    lt_get_center(t, c, t->metric);
+    switch (lt_orient(t, 1, 1)) {
+    case 2: p[0] = -c[0]; p[1] = c[1]; break;
+    case 3: p[0] = -c[0]; p[1] = -c[1]; break;
+    case 4: p[0] = c[0]; p[1] = -c[1]; break;
+    case 5: p[0] = c[1]; p[1] = c[0]; break;
+    case 6: p[0] = c[1]; p[1] = -c[0]; break;
+    case 7: p[0] = -c[1]; p[1] = -c[0]; break;
+    case 8: p[0] = -c[1]; p[1] = c[0]; break;
+    default: p[0] = c[0]; p[1] = c[1]; break;
+    }
+    if (t->bad) return 0;
+    Hld *h = t->hld;
+    if (!h_check_prm(t, h)) { ERR(t, "lathe tool: holder width / length below tol (HOLDERCLASS::CheckPrm 0x18017c840)"); return 0; }
+    h_set_grooving(t, h);
+    if (!grv_make_geo(t, t->ins, p)) { if (!t->bad) ERR(t, "lathe tool: grooving insert geometry failed (GRVINSERTCLASS::MakeGeo 0x180184940)"); return 0; }
+    return h_make_geo(t, h, p);
+}
+
 /* SetToolClearanceValues(double, double) 0x18015acd0 */
 static void lt_set_clear(Lt *t, double a, double b) {
     double m = t->metric ? 0.02 : 0.001;
@@ -1274,7 +1490,7 @@ int ltg_make(const LtgIn *in, LtgTool *o) {
     memcpy(t->m + 8, in->body, 0xa48);
     int ty = lt_type(t);
     o->type = ty;
-    if (ty != 0 && ty != 3) {
+    if (ty != 0 && ty != 2 && ty != 3) {
         static const char *nm[] = { "", "threading (THDINSERTCLASS)", "grooving (MakeGroovingToolGeo)", "", "drilling (MakeDrillingToolGeo)", "custom (MakeCustomToolGeo)" };
         ERR(t, "lathe tool: tool type %d %s NOT PORTED", ty, ty <= 5 ? nm[ty] : ""); goto done;
     }
@@ -1286,7 +1502,8 @@ int ltg_make(const LtgIn *in, LtgTool *o) {
         char hs = h_shape(hld), is = ins_shape(ins);
         if (ty == 0 && (hs == 'a' || hs == 'b')) { ERR(t, "lathe tool: holder %c (MakeGTOffsetHolder / MakeGTStraightHolder) NOT PORTED", hs); goto done; }
         if (ty == 3 && hs == 'X') { ERR(t, "lathe tool: back-boring holder X (MakeBackBoreHolder) NOT PORTED"); goto done; }
-        if (strchr("RPHO", is)) { ERR(t, "lathe tool: insert %c (HOLDERCLASS::CalcInitPoint 0x18017b560 R / P / H / O branch, MakeRegularPolygon) NOT PORTED", is); goto done; }
+        if (ty == 2 && hs != 'O') { ERR(t, "lathe tool: grooving holder %c (HOLDERCLASS::%s) NOT PORTED", hs, hs == 'S' ? "MakeStraightGroovingHolder 0x180188100" : (hs == 'I' || hs == 'F') ? "MakeIDFaceGroovingHolder 0x180185f50 + RotateInsert's Xform(-pi / 2)" : "MakeGroovingHolder: no holder edges"); goto done; }
+        if (ty != 2 && strchr("RPHO", is)) { ERR(t, "lathe tool: insert %c (HOLDERCLASS::CalcInitPoint 0x18017b560 R / P / H / O branch, MakeRegularPolygon) NOT PORTED", is); goto done; }
     }
     /* SetLToolAngles 0x180177e10 = SetOpAngles 0x180159950 */
     if (in->b_axis) {                                      /* TurningOpUsesBAxis */
@@ -1316,7 +1533,8 @@ int ltg_make(const LtgIn *in, LtgTool *o) {
     } else lt_set_clear(t, rd_f64(in->op, 0xb70), rd_f64(in->op, 0xb78));
     /* LATHETOOLCLASS::MakeGeo 0x180184c70 (param_1 = 0; +0xab2 = 0) */
     free(t->b08); t->b08 = NULL; I(t, 0xb60) = 0;          /* FreeToolEnts(1, 1) */
-    if (!lt_make_gtb_tool_geo(t)) { if (!t->bad) ERR(t, "lathe tool: MakeGTBToolGeo 0x1801837f0 failed"); goto done; }
+    if (ty == 2) { if (!lt_make_grooving_tool_geo(t)) { if (!t->bad) ERR(t, "lathe tool: MakeGroovingToolGeo 0x180185db0 failed"); goto done; } }
+    else if (!lt_make_gtb_tool_geo(t)) { if (!t->bad) ERR(t, "lathe tool: MakeGTBToolGeo 0x1801837f0 failed"); goto done; }
     if (!lt_make_ents(t)) goto done;
     if (I(t, 0xa64) != 0 || fabs(lt_turret_angle(t) - 0.0) < fabs(in->tol)) lt_position_geo(t);
     if (t->bad) goto done;
@@ -1330,7 +1548,7 @@ done:
     if (t) {
         o->clear1 = D(t, 0xb78); o->clear2 = D(t, 0xb80);
         o->top = lt_top(t);
-        if (o->type == 0 || o->type == 3) { o->orient = lt_orient(t, 0, 1); o->orient11 = lt_orient(t, 1, 1); }   /* ERR keeps the first message */
+        if (o->type == 0 || o->type == 2 || o->type == 3) { o->orient = lt_orient(t, 0, 1); o->orient11 = lt_orient(t, 1, 1); }   /* ERR keeps the first message */
         o->center[0] = D(t, 0x838); o->center[1] = D(t, 0x840);
         lt_get_center(t, o->center_part, in->metric);
         o->col_insert = B(t, 0xb72); o->col_holder = B(t, 0xb73);

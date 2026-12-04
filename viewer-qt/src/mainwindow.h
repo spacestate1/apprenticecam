@@ -11,7 +11,7 @@
 class SARibbonCategory; class SARibbonContextCategory; class QAction; class QLabel; class QToolButton; class QStackedWidget;
 class ViewApi; class Backstage; class OpDialog; class ToolListDialog; class PlanesDialog; class ToolManagerDialog; class ToolFilterDialog; class ReportWindow; class RenumberDialog;
 class ToolWizardDialog; class CoolantDialog; class GeoPanel; class BackplotDialog; class BpVcrBar; class BpOptionsDialog; class BpStopsDialog; class SimulatorWindow;
-class AnalyzeDialog; class ColorPicker; class LevelPicker; class EcpDialog; class GridDialog; class DirtyOpsDialog; class StockSetupDialog; class NestDialog; class AboutWindow; class KeysWindow; class QTimer; class ExtrudePanel; class ChainDialog; class DrillDialog; class ChainOptsDialog; class ChainFeatDialog; class RefFaceDialog;
+class AnalyzeDialog; class ColorPicker; class LevelPicker; class EcpDialog; class GridDialog; class DirtyOpsDialog; class StockSetupDialog; class NestDialog; class MdefDialog; class MdefPropsDialog; class AboutWindow; class KeysWindow; class QTimer; class ExtrudePanel; class ChainDialog; class DrillDialog; class ChainOptsDialog; class ChainFeatDialog; class RefFaceDialog;
 namespace ads { class CDockManager; class CDockWidget; class CDockAreaWidget; }
 
 class MainWindow : public SARibbonMainWindow {
@@ -109,6 +109,8 @@ public:
     void dopResume(int action);                        // dialog 977 answered: the held command runs (core_ui cui_dirty.c)
     StockSetupDialog *stockDialog() { return stockDlg_; }
     NestDialog *nestDialog(int k) { return nestDlg_[k]; }   // Geometry Nesting: 0 the property sheet, 1 Configuration, 2 Results
+    MdefDialog *mdefDialog() { return mdefDlg_; }           // Machine Definition Manager (core_ui cui_mdef.c), read-only
+    MdefPropsDialog *mdefPropsDialog() { return mdefPropsDlg_; }
     SimulatorWindow *verifyWindow() { return vfWin_; }
     bool printNow();                                   // OnFilePrint (INTENTIONAL: a BMP of the window next to the part)
     void showGalleryPopup();
@@ -203,6 +205,7 @@ private:
     class PlanesManager *pm_ = nullptr;
     // Home > Attributes / Organize (core_ui cui_attr.c): the dialogs, the ribbon combos, the status bar's 2D / 3D
     class ChangeLevelsDlg *clDlg_ = nullptr; class AttribsDlg *atDlg_ = nullptr;
+    class FlowDataDlg *flowDlg_ = nullptr;
     QVector<QPair<int, class QComboBox *>> homeCombos_;   // ribbon id -> combo (53409 point style, 53410 line style, 53411 width, 53422 Z, 53424 level)
     class QToolButton *d3_ = nullptr;
     void syncHome();
@@ -210,11 +213,12 @@ private:
     void copyImage(bool whole);                        // Home > Copy Image (ToClipboard)
 public:
     void openSelrun(int kind);                         // cui_hooks.selrun_dialog
+    int flowData(int *F, int *G, double *E, int ndrive);   // cui_hooks.flow_data (flowdlg.cpp)
     void copyImageTest(const QString &arg);            // tests: copyimage[:X0,Y0,X1,Y1] - Copy Image's Esc (whole) or two corners, then the clipboard image size
     bool copyImagePick_ = false; int ciX_[2] = { 0, 0 }, ciY_[2] = { 0, 0 }, ciN_ = 0;
 private:
     BackplotDialog *bpDlg_ = nullptr; BpVcrBar *vcr_ = nullptr; BpOptionsDialog *bpoDlg_ = nullptr; BpStopsDialog *csDlg_ = nullptr; SimulatorWindow *vfWin_ = nullptr;
-    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr };
+    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
     AboutWindow *aboutWin_ = nullptr; KeysWindow *keysWin_ = nullptr; QTimer *play_ = nullptr; int renameShown_ = 0; bool stlBrowse_ = false;   /* the Stock Setup's STL file dialog is up */
     bool syncingMisc_ = false;
     QToolButton *shade_[6] = {};

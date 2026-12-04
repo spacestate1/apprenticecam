@@ -84,6 +84,8 @@ static int cut_at(VF *v, const VfTool *t, double x, double y, double tipz) {
 
 int vf_cut(VF *v, const VfTool *tool, const NcMotion *m) {
     if (m->kind == NCM_TOOL) return 0;
+    if (m->has_ax) return 0;                             /* a stored 5-axis move (formats/mx_display.md 3): this z-map cuts with a
+                                                            vertical tool only - not cut (multiaxis Verify not supported) */
     int cut = 0;
     if (m->kind == NCM_DRILL) {                          /* R plane -> depth (the pecks don't change the geometry) */
         cut = cut_at(v, tool, m->b[0], m->b[1], m->b[2]);

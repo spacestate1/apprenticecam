@@ -16,8 +16,12 @@
 #include <unistd.h>
 #include "platform.h"
 #include "cam_fileop.h"
+#include "nci_write.h"   /* the Router Block Drill regeneration (nciw_section) */
 #include "core_ui.h"
 #include "mcce_dyn.h"   /* mcce_thread_release (the regeneration workers) */
+#include "nci_write.h"
+#include "probe_regen.h"
+#include <sys/stat.h>
 
 int dop_pending, dop_choice;                    /* dialog 977 open for DOP_*; its radio: 0 Regenerate (25350), 1 Do not regenerate (25351) */
 static int dop_bypass;                          /* the answered command runs once without the check */
@@ -139,13 +143,44 @@ static int uses_deleted(int i) {
 /* one op's regeneration in three steps (regen_mask): prepare (the work op, as before), generate (cam_generate only: it reads the part and
    its own op, so the Dynamic-engine ops run on worker threads - ours, pure speed-up: the results are the same as one by one, nothing is
    committed while they run), finish (commit / restore, in the original order, the op found again by its id) */
-typedef struct { int id, inplace, from_edit, ok, failed, k; CamOp *o; CamOp work; char err[300]; } RgJob;
+typedef struct { int id, inplace, from_edit, ok, failed, k, bd, probe; CamOp *o; CamOp work; char err[300]; } RgJob;   /* bd: a stored Router Block Drill */
+/* a Probe op (opcode 150; formats/probe.md 15): Mastercam's bnci_regenerate -> ProbeThunk::BNCIProbe -> mcprobe BNCIProbe @1800028c0 ->
+   CProbeInterface::make_path @18001c400 writes the op's section from its Renishaw program (probe_regen_section: probe_moves.c +
+   nci_write.c nciw_probe_section). The op record itself is not changed by make_path. Refused (stays dirty, its stored NCI kept) when a
+   statement type / branch is NOT DECODED (the message names it). 1 = done */
+int probe_regen_index(int i, char *err, size_t errn) {
+    struct stat sb; const char *src = F.path[0] && stat(F.path, &sb) == 0 ? F.path : NULL;
+    NciwPart *P = nciw_part_load(src);
+    uint8_t *sec = NULL; size_t n = 0;
+    int rc = probe_regen_section(&F, P, i, NULL, 0, 0x40000000L, &sec, &n, err, errn);   /* ours: positions from 0x40000000 (nci_writer.md 7) */
+    nciw_part_free(P);
+    if (rc) return 0;
+    mcam_op_set_nci(&F, i, sec, n);
+    F.ops[i].regen = 0; F.ops[i].stale = 0; F.ops[i].nci_regen = 1;
+    return 1;
+}
 static int regen_prep(int i, RgJob *j) {
     memset(j, 0, sizeof *j); j->id = F.ops[i].id; j->k = -1;
+    if (F.ops[i].opcode == 150 && camop_of(i) < 0) { j->probe = 1; return 1; }
     /* what Mastercam's regeneration does with a chain that lost entities (deleted geometry) is NOT DECODED (formats/align_geo.md 1.3):
        refused, the op stays dirty with its toolpath */
     if (uses_deleted(i)) { snprintf(j->err, sizeof j->err, "operation %d: its chain uses deleted geometry (regenerating it is NOT DECODED)", i + 1); j->failed = 1; return 0; }
     int k = camop_of(i);
+    if (k < 0 && F.ops[i].opcode == 0x132 && F.ops[i].raw) {   /* a stored Router Block Drill: no CamOp (its op dialog is NOT DECODED);
+                                                     regenerated as Mastercam's bnci_regenerate does it - the record and its points stay,
+                                                     the NCI section is written anew (mcmill bnci_multi_drill, nci_write.c blockdrill_section;
+                                                     the save writes it, mcam_saveops.c nci_inplace). Checked here: the writer's refusals */
+        j->bd = 1;
+        if (F.major == 0x14) { snprintf(j->err, sizeof j->err, "operation %d: a 2018 part's Block Drill section is not written here", i + 1); j->failed = 1; return 0; }
+        if (F.ops[i].stale) { snprintf(j->err, sizeof j->err, "operation %d: its tool was changed here - the Block Drill writer reads the part's stored tool records", i + 1); j->failed = 1; return 0; }
+        NciwPart *P = nciw_part_load(F.path);
+        NciwOp no = { F.ops[i].raw, F.ops[i].raw_n, NULL, 0, &F, mcam_is_metric(&F), 0, NULL, 0 };
+        NciwBuf b = { 0 }; NciwStats st; memset(&st, 0, sizeof st); char e2[260] = "";
+        int ok = nciw_section(P, &no, NULL, 0, &b, &st, e2, sizeof e2);
+        free(b.b); nciw_part_free(P);
+        if (!ok) { snprintf(j->err, sizeof j->err, "operation %d: %s", i + 1, e2); j->failed = 1; return 0; }
+        return 1;
+    }
     if (k >= 0 && !camops[k]->edit) {               /* ours, parameters unchanged: in place */
         CamOp *o = camops[k];
         if (o->dirty & CAM_DIRTY_TOOL) tool_refresh(&o->p);
@@ -164,13 +199,26 @@ static int regen_prep(int i, RgJob *j) {
 }
 int cui_prev_ops(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n);
 static void regen_gen(RgJob *j) { cam_set_prev_ops_fn(cui_prev_ops);
-    if (!j->failed) j->ok = cam_generate(&F, j->inplace ? j->o : &j->work); }
+    if (j->probe) return;                             /* done in regen_finish (it changes F) */
+    if (!j->failed && !j->bd) j->ok = cam_generate(&F, j->inplace ? j->o : &j->work); }
 static int regen_par(const RgJob *j) {               /* the Dynamic engine's ops (mcce_dyn.c / cam2d_dyn.c: thread-local state) */
     const CamParams *p = j->inplace ? &j->o->p : &j->work.p;
+    if (j->probe) return 0;
     return !j->failed && (p->type == CAM_DYNAMIC || p->type == CAM_DYNCONTOUR || p->type == CAM_PEEL || (p->type == CAM_AREA && !(p->am_ok && p->am_mode == 1)));
 }
 static int regen_finish(RgJob *j, char *err, size_t errn) {
     if (j->failed) { snprintf(err, errn, "%s", j->err); return 0; }
+    if (j->bd) {                                      /* the Block Drill: dirty cleared (+0x94), its section written by the save */
+        for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) { F.ops[q].nci_inplace = 1; F.ops[q].regen = 0; }
+        doc_dirty = 1; return 1;
+    }
+    if (j->probe) {
+        int i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) i = q;
+        if (i < 0) return 1;
+        char e[300] = "";
+        if (!probe_regen_index(i, e, sizeof e)) { snprintf(err, errn, "operation %d: %s", i + 1, e); return 0; }
+        doc_dirty = 1; return 1;
+    }
     if (j->inplace) {                                 /* camop_regen's tail */
         CamOp *o = j->o; int live = 0; for (int q = 0; q < ncamops; q++) live |= camops[q] == o;
         if (!live) return 1;                          /* a Tab Cutoff op deleted by its parent's regeneration in this batch (cutoff_children) */
@@ -226,7 +274,7 @@ static int regen_mask(const unsigned char *mask) {
     for (int a = 0; a < nm; a++) { int i = mine[a]->op_index; if (i < 0) continue; regen_prep(i, &jobs[nj++]); }
     for (int a = 0; a < ni; a++) { int i = -1; for (int j = 0; j < F.nops; j++) if (F.ops[j].id == ids[a]) i = j;
                                    if (i < 0) continue; regen_prep(i, &jobs[nj++]); }
-    for (int a = 0; a < nj; a++) if (!jobs[a].failed) pp_engrave_ask(jobs[a].inplace ? jobs[a].o : &jobs[a].work);   /* Engrave 1808 before the
+    for (int a = 0; a < nj; a++) if (!jobs[a].failed && !jobs[a].probe) pp_engrave_ask(jobs[a].inplace ? jobs[a].o : &jobs[a].work);   /* Engrave 1808 before the
                                                      computation, on this thread (E-DW1) */
     int npar = 0; for (int a = 0; a < nj; a++) npar += regen_par(&jobs[a]);
     int nt = regen_threads(npar);
@@ -251,7 +299,7 @@ static void sel_restore(const unsigned char *m, int s, int o) { memcpy(op_msel, 
 /* OMregenSelectedOperations (decomp/dirty/mc_dirty1.c @18034f800): no op list / nothing selected -> FUN_18034e400(0) posts
    mccoreres 3964; else RegenSelected, then the graphics rebuilt */
 int op_regen_selected(void) {
-    if (!loaded || !F.nops || show_params) return 0;   /* ours: the op dialog is up (Mastercam's is modal) */
+    if (!loaded || !F.nops || show_params || show_probedlg) return 0;   /* ours: the op dialog / the Probing dialog is up (Mastercam's are modal) */
     if (op_nselected() < 1) { cui_message("apprenticeCAM", "No operations were selected.  Please select at least one operation."); return 0; }
     unsigned char m[1024] = { 0 }, sm[sizeof op_msel]; int ss, so;
     for (int i = 0; i < F.nops && i < 1024; i++) m[i] = op_selected(i) != 0;

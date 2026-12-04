@@ -2628,5 +2628,47 @@ void mcce_shapes_free(McceResult *r) {
     r->s = NULL; r->n = 0;
 }
 
+/* ours (cam2d.c ct_offset, tools/coff_back.c) */
+/* an MCCE result ring as ccomp_pock_from_ctour reads it again: pock_bound_to_ctour (mccore 0x1805d6350,
+   ~/mastercam-re/work/ct3full/pc.c l.1030-1129) keeps rec 0 = the first entity's start (eval_gt_pt t = 0), then per entity its end
+   (t = 1), 'L' / 'A', the arc's centre (entity +0x18), CW = sweep < 0 (rec +0x20) and full circle = |sweep| > 6.283185107179587
+   (rec +0x48); ctour_to_pock_bound rebuilds the elements from those points as cam2d.c ct_mcce_input does (a line between the two points,
+   an arc by constr_ns_arc(previous point, point, centre, CW, max(nc_tol, chain_tol)), left out when its two radii differ by
+   more; a full circle kept). Returns the entity count. */
+int mcce_ctour_reread(const McceEnt *in, int n, McceEnt *out, double rtol, double systol) {
+    int ne = 0;
+    double px = 0, py = 0;
+    for (int i = 0; i < n; i++) {
+        const McceEnt *E = &in[i]; McceEnt *x = &out[ne];
+        double sx, sy, ex, ey;
+        if (E->id == 'L') { sx = E->a[0]; sy = E->a[1]; ex = E->a[2]; ey = E->a[3]; }
+        else { sx = E->a[0] + E->a[2] * cos(E->a[3]); sy = E->a[1] + E->a[2] * sin(E->a[3]);
+               ex = E->a[0] + E->a[2] * cos(E->a[3] + E->a[4]); ey = E->a[1] + E->a[2] * sin(E->a[3] + E->a[4]); }
+        if (i == 0) { px = sx; py = sy; }
+        memset(x, 0, sizeof *x); x->src_sh = E->src_sh; x->src_ent = E->src_ent;
+        if (E->id == 'L') { x->id = 'L'; x->a[0] = px; x->a[1] = py; x->a[2] = ex; x->a[3] = ey; ne++; }
+        else if (fabs(E->a[4]) > 6.283185107179587) { *x = *E; ne++; }
+        else {
+            int cw = E->a[4] < 0;
+            const double *s0 = (double[2]){ px, py }, *e0 = (double[2]){ ex, ey };
+            const double *q0 = cw ? e0 : s0, *q1 = cw ? s0 : e0;
+            double ux = q0[0] - E->a[0], uy = q0[1] - E->a[1], vx = q1[0] - E->a[0], vy = q1[1] - E->a[1], r1 = sqrt(ux * ux + uy * uy), r2 = sqrt(vx * vx + vy * vy);
+            if (fabs(r1 - r2) <= rtol) {
+                double sa, sw;
+                if (systol <= hypot(q1[0] - q0[0], q1[1] - q0[1])) {
+                    sa = 1e-12 <= ux * ux + uy * uy ? atan2(uy, ux) : 0; if (sa < 0) sa += 2 * M_PI;
+                    double ea = 0; if (1e-12 <= vx * vx + vy * vy && (ea = atan2(vy, vx)) < 0) ea += 2 * M_PI;
+                    for (sw = ea - sa; sw <= 1e-8; sw += 2 * M_PI) {}
+                } else { sw = 2 * M_PI; sa = 0; }
+                if (!(sw > 2 * M_PI)) {
+                    if (cw) { sa += sw; sw = -sw; }
+                    x->id = 'A'; x->a[0] = E->a[0]; x->a[1] = E->a[1]; x->a[2] = r1; x->a[3] = sa; x->a[4] = sw; ne++;
+                }
+            }
+        }
+        px = ex; py = ey;
+    }
+    return ne;
+}
 #include "mcce_sobool.inc"
 #include "mcce_offset.inc"

@@ -31,6 +31,7 @@ typedef struct {
     double a[3], b[3], c[3];          /* start, end, arc centre */
     double feed, rplane, peck;        /* feed < 0: rapid */
     double r, a0, sweep, len;         /* arcs: radius, start angle, signed sweep in the plane; length */
+    int has_ax; double ax[3];         /* a stored g 11 move: its tool-axis point (world; formats/mx_display.md 3) */
 } NcMotion;
 int nc_motions(const McamFile *f, CamOp **camops, int ncamops, const char *only, NcMotion **out);   /* ONLY: NULL or per F.ops */   /* count; *out malloc'd */
 void nc_motion_point(const NcMotion *m, double t, double *p);

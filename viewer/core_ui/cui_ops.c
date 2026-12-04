@@ -30,6 +30,7 @@
 #include "lathe_axis.h"
 #include "../lathe_newop.h"   /* lfn_lathe_group: the Lathe toolpaths popup */
 #include "cui_opfields.h"
+#include "../probe_data.h"
 
 #define CP(dst, src) snprintf(dst, sizeof dst, "%s", src)
 #define message cui_message
@@ -46,6 +47,7 @@ int cm_group, cm_ctrl;                          /* right-clicked group: 0 none, 
 CamOp *op_clip, *op_deleted; int op_deleted_at;   /* (unused since 2026-10-26: the buffers below) */
 int op_clip_cut;
 int cui_script_yes = 1, cui_script_choice = 0;
+char cui_script_flow[64];
 int op_del_prompt = 1;                            /* Display Options (opmanres 821) 4061 "Prompt for toolpath deletion" = COpMgrTree +0x75a4:
                                                      1 at start (FUN_180343d50 writes 1 at its block +0x64 = this+0x75a4, decomp/dirty/
                                                      mc_dispopt.c; block +0x74 = +0x75b4); its persistence is NOT DECODED */
@@ -65,7 +67,10 @@ const CMItem cm_items[] = {
       { 1, "Surface rough", CM_NA, NULL },
         { 2, "Parallel", CM_OP, "Surface Rough Parallel" }, { 2, "Radial", 0, 0 }, { 2, "Project", CM_OP, "Surface Rough Project" }, { 2, "Flowline", 0, 0 }, { 2, "Contour", 0, 0 }, { 2, "Restmill", 0, 0 }, { 2, "Pocket", CM_OP, "Surface Rough Pocket" }, { 2, "Plunge", 0, 0 },
       { 1, "Surface finish", CM_NA, NULL },
-        { 2, "Parallel", CM_OP, "Surface Finish Parallel" }, { 2, "Parallel steep", 0, 0 }, { 2, "Radial", CM_OP, "Surface Finish Radial" }, { 2, "Project", CM_OP, "Surface Finish Project" }, { 2, "Flowline", 0, 0 }, { 2, "Contour", CM_OP, "Surface Finish Contour" },
+        { 2, "Parallel", CM_OP, "Surface Finish Parallel" }, { 2, "Parallel steep", 0, 0 }, { 2, "Radial", CM_OP, "Surface Finish Radial" }, { 2, "Project", CM_OP, "Surface Finish Project" }, { 2, "Flowline", CM_OP, "Surface Finish Flowline" }, { 2, "Contour", CM_OP, "Surface Finish Contour" },
+        /* Flowline = classic op 14 (CAM_SFFLOW): cam3d_sflow.c, pages 999 / 1041, defaults op 14, the Flowline data step (dialog 141,
+           its arrows / Plot edges as overlay); enabled by the user's FL-4 answer "Accept overlay" (2026-12-03); the engine's labelled
+           approximations FL-1 / FL-2 / FL-3 / FL-5 / FL-6 stay as recorded (formats/surf_flowline.md 11, formats/user_decisions.md) */
         /* Pencil = classic op 39 (CAM_SFPENCIL): ported (cam3d_pencil.c gen_sfpencil, cam_cli sfpencil) but kept greyed by the user's decision
            N13-19 until the Pencil Linker 0x1442 is decoded (its pass order / links are ours, formats/surf_classic3.md 10) */
         { 2, "Shallow", 0, 0 }, { 2, "Pencil", 0, 0 }, { 2, "Leftover", 0, 0 }, { 2, "Scallop", 0, 0 }, { 2, "Blend", CM_OP, "Surface Finish Blend" },
@@ -94,7 +99,7 @@ const CMItem cm_items[] = {
        new Lathe Finish (cui_lface.c, formats/lathe.md 12); the other lathe ops are
        not made here (greyed) */
     { 0, "Lathe toolpaths", CM_NA, NULL },
-      { 1, "Rough", CM_LROUGH, NULL }, { 1, "Finish", CM_LFINISH, NULL },   /* Rough 3676 -> FT lathe_rough = the new Lathe Rough (formats/lathe.md 13) */ { 1, "Thread", CM_LTHREAD, NULL }, { 1, "Groove", 0, 0 }, { 1, "Plunge turn", 0, 0 }, { 1, "Contour rough", 0, 0 },
+      { 1, "Rough", CM_LROUGH, NULL }, { 1, "Finish", CM_LFINISH, NULL },   /* Rough 3676 -> FT lathe_rough = the new Lathe Rough (formats/lathe.md 13) */ { 1, "Thread", CM_LTHREAD, NULL }, { 1, "Groove", CM_LGROOVE, NULL },   /* 3679 -> FT lathe_groove (cui_lgroove.inc: the chain definition) */ { 1, "Plunge turn", 0, 0 }, { 1, "Contour rough", 0, 0 },
       { 1, "Dynamic rough", 0, 0 }, { 1, "Face", CM_LFACE, NULL }, { 1, "Cutoff", CM_LCUTOFF, NULL }, { 1, "Drill", CM_LDRILL, NULL }, { 1, "Point", 0, 0 }, { 1, "Transform", 0, 0 },
       { 1, "Manual entry", 0, 0 },
       { 1, "Quick", CM_NA, NULL }, { 2, "Quick rough", 0, 0 }, { 2, "Quick finish", 0, 0 }, { 2, "Quick groove", 0, 0 },
@@ -111,7 +116,8 @@ const CMItem cm_items[] = {
       { 1, "Renumber tools...", CM_RENUMTOOLS, 0 }, { 1, "Renumber work offsets...", 0, 0 }, { 1, "Reverse toolpath", CM_REVERSE, NULL }, { 1, "Recalculate feeds/speeds", CM_RECALC, 0 },   /* Reverse = ReversePath(1) -> bnci_reverse (nci_reverse.c, formats/reverse_toolpath.md); Recalculate = list_op_recalc_sf (formats/feeds_speeds.md) */
     S_(0),
     { 0, "Groups", CM_NA, NULL },
-      { 1, "New Machine group", CM_NA, NULL }, { 2, "Mill", 0, 0 }, { 2, "Lathe", 0, 0 }, { 2, "Router", 0, 0 }, { 2, "Wire", 0, 0 },
+      { 1, "New Machine group", CM_NA, NULL }, { 2, "Mill", CM_MGRP_MILL, 0 }, { 2, "Lathe", CM_MGRP_LATHE, 0 },   /* OnRclick 0xe22 / 0xe23 (cui_grpprops.c mg_create) */
+        { 2, "Router", CM_MGRP_ROUTER, 0 }, { 2, "Wire", 0, 0 },   /* OnRclick 0xe24 (opmanres 3620): CreateGroup type 5 (formats/router_machine_group.md) */
       { 1, "New Toolpath group", CM_GRP_NEW, 0 }, S_(1), { 1, "Rename", CM_GRP_RENAME, 0 }, { 1, "Delete", CM_GRP_DELETE, 0 }, { 1, "Delete all empty", CM_GRP_DELEMPTY, 0 },
     S_(0),
     { 0, "Cut", CM_CUT, NULL }, { 0, "Copy", CM_COPY, NULL }, { 0, "Paste", CM_PASTE, NULL }, { 0, "Delete", CM_DELETE, NULL }, { 0, "Undelete", CM_UNDELETE, NULL }, { 0, "Undo", CM_UNDO, NULL },
@@ -135,6 +141,9 @@ int cm_router(void) { return !strcasecmp(machine, "Router"); }
 /* Mastercam's rules (OnRclick, ../formats/opmanager_menu.md): ops < 1 greys Expand / Collapse / Doc file / Sort / Select /
    Export; no selection greys the Edit popup, Cut, Copy, Delete, Setup sheet, Tool list; Paste needs a cut or copy buffer;
    group commands need a right-clicked group */
+/* COpMgrTree::OnRclick (decomp/opman_onrclick.c l.737-741): with product bits 6 (Design) and no group clicked, no menu. Here a part
+   without a machine group in the Design product (its only groups would be ones made here) */
+int cm_menu_shown(void) { return !(prod_design() && !(loaded && (F.grp_rec || F.new_mgroup))); }
 int cm_leaf_ok(int act) {
     int ops = loaded ? F.nops : 0;
     switch (act) {
@@ -152,7 +161,7 @@ int cm_leaf_ok(int act) {
     case CM_GRP_RENAME: case CM_GRP_DELETE: return cm_group != 0;
     case CM_GRP_DELEMPTY: return loaded;
     case CM_OP: return 1;
-    case CM_LFACE: case CM_LFINISH: case CM_LROUGH: case CM_LDRILL: case CM_LCUTOFF: case CM_LTHREAD: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
+    case CM_LFACE: case CM_LFINISH: case CM_LROUGH: case CM_LDRILL: case CM_LCUTOFF: case CM_LTHREAD: case CM_LGROOVE: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
     default: return 1;
     }
 }
@@ -176,9 +185,13 @@ void cm_run(int i) {
     case CM_LROUGH: geo_end(); ex_mode = 0; lrough_open(); break;                            /* 3676 -> FT lathe_rough 0x1801a3d80 (cui_lface.c) */
     case CM_LCUTOFF: geo_end(); ex_mode = 0; lcutoff_open(); break;                          /* 3681 -> FT lathe_cutoff 0x1801a2a20 (cui_lcutoff.inc) */
     case CM_LTHREAD: geo_end(); ex_mode = 0; lthread_open(); break;                          /* 3678 -> FT lathe_thread 0x1801a44d0 (cui_lthread.inc) */
+    case CM_LGROOVE: geo_end(); ex_mode = 0; lgroove_open(); break;                          /* 3679 -> FT lathe_groove 0x1801a3530 (cui_lgroove.inc) */
     case CM_EDIT: if (op_nselected() > 0 && cui_hooks.op_menu) cui_hooks.op_menu(CM_EDIT); break;          /* RunEditCommonParams: CEditCommonDlg on the selected ops */
     case CM_DELETE: delete_selected_op(); break;            /* 3566 -> COpMgrTree::OnDeleteKey */
     case CM_UNDO: do_undo(); break;
+    case CM_MGRP_LATHE: geo_end(); ex_mode = 0; mg_create(1, 1); break;   /* OnRclick 0xe23: CreateGroup + its toolpath group (formats/lathe_machine_group.md) */
+    case CM_MGRP_MILL: geo_end(); ex_mode = 0; mg_create(0, 1); break;    /* OnRclick 0xe22 (decomp/opman_onrclick.c l.1576-1596): the same with type 0 (formats/machine_group.md) */
+    case CM_MGRP_ROUTER: geo_end(); ex_mode = 0; mg_create(5, 1); break;  /* OnRclick 0xe24 (decomp/opman_onrclick.c l.1628-1640): as 0xe22 with type 5 */
     case CM_EXPAND: case CM_COLLAPSE:                         /* the tree's open flags (mcamui mach_open / grp_open / op_open) */
     case CM_TOOLLIST:                                         /* tool_report: RunToolReportForSelectedOps */
     case CM_RENUMTOOLS:                                       /* rn_open: CRenumbTl (IDD 805) */
@@ -208,15 +221,25 @@ void cm_run(int i) {
    value). Operation offset X = record offset 0x68 + X. cam_defaults evaluates them at Z 0; this re-evaluates them at
    the first chain's (or first point's) Z with the same rule, as params_from_record does for stored ops. The active
    origin offset of set_depths (MastercamPlanes::ActiveOriginIsOn) is 0 here (Top plane, world origin). */
-static McamFile dfo[2]; static int dfo_tried[2], dfo_ok[2];
+static McamFile dfo[4]; static int dfo_tried[4], dfo_ok[4]; static char dfo_path[4][1100];   /* [router * 2 + inch] */
 void default_op_reset(void) {   /* Q19 (ours): the defaults file was saved - read again (cui_defaults.c) */
-    for (int k = 0; k < 2; k++) { if (dfo_ok[k]) mcam_free(&dfo[k]); dfo_tried[k] = dfo_ok[k] = 0; }
+    for (int k = 0; k < 4; k++) { if (dfo_ok[k]) mcam_free(&dfo[k]); dfo_tried[k] = dfo_ok[k] = 0; dfo_path[k][0] = 0; }
 }
-const Op *default_op(int type, int metric) {   /* the Mill_MM / Mill_Inch defaults file's op of this type */
+const Op *default_op(int type, int metric) {   /* the Mill_MM / Mill_Inch defaults file's op of this type; a router group's: its control's file */
     McamFile *df = dfo; int *tried = dfo_tried, *ok = dfo_ok;
-    int k = metric == 0 ? 1 : 0;
-    if (!tried[k]) { char path[1100], rd[1100]; site_file(path, sizeof path, "shared", k ? "mill/Ops/Mill_Inch.mcam-defaults" : "mill/Ops/Mill_MM.mcam-defaults");
-        tried[k] = 1; ok[k] = mcam_load(&df[k], defaults_read(path, rd, sizeof rd)); }   /* Q19: the program's saved copy when there is one (paths.h) */
+    /* a router group (router-mgroup): default_ops_get reads the active group's OpDfltsFile (mcam_saveops.c mcam_defaults_library,
+       formats/router_machine_group.md 1.4); reloaded when that file changes (another part) */
+    int router = mcam_defaults_group_type() == 5;
+    int k = (metric == 0 ? 1 : 0) + 2 * router;
+    if (router) {
+        const McwFile *rl = mcam_defaults_library(metric != 0);
+        const char *rp = rl ? rl->path : "";
+        if (tried[k] && strcmp(dfo_path[k], rp)) { if (ok[k]) mcam_free(&df[k]); tried[k] = ok[k] = 0; }
+        if (!tried[k]) { tried[k] = 1; snprintf(dfo_path[k], sizeof dfo_path[k], "%s", rp); ok[k] = rp[0] && mcam_load(&df[k], rp); }
+    }
+    if (!tried[k]) { char path[1100], rd[1100]; tried[k] = 1;
+        site_file(path, sizeof path, "shared", (k & 1) ? "mill/Ops/Mill_Inch.mcam-defaults" : "mill/Ops/Mill_MM.mcam-defaults");
+        ok[k] = mcam_load(&df[k], defaults_read(path, rd, sizeof rd)); }   /* Q19: the program's saved copy when there is one (paths.h) */
     if (!ok[k]) return NULL;
     if (type == CAM_OPTIROUGH) {   /* 3drough: the first op 132 with style 0x16bc = 1 (cam_fileop.c default_op, the same rule) */
         for (int i = 0; i < df[k].nops; i++) { const Op *o = &df[k].ops[i]; if (o->opcode == 132 && o->raw && o->raw_n > 0x1760 && o->raw[0x16bc] == 1) return o; }
@@ -227,8 +250,8 @@ const Op *default_op(int type, int metric) {   /* the Mill_MM / Mill_Inch defaul
         for (int i = 0; i < df[k].nops; i++) { const Op *o = &df[k].ops[i]; if (o->opcode == 132 && o->raw && o->raw_n > 0x1760 && o->raw[0x16bc] == st) return o; }
         return NULL;
     }
-    if (type == CAM_SRPOCKET || type == CAM_SRPARALLEL || type == CAM_SFPARALLEL || type == CAM_SFCONTOUR || type == CAM_SRPROJECT || type == CAM_BLEND || type == CAM_SRMPOCKET || type == CAM_SRPLUNGE || type == CAM_SFRADIAL || type == CAM_SFPROJECT || type == CAM_SFPENCIL) {   /* srough: the first op 10 / 5 / 11 / 15 / 7 / 109 / 131 / 44 (cam_fileop.c default_op, the same rule; 131's pocket block is un-shifted there, cam_default_op_record) */
-        int oc = type == CAM_SFPENCIL ? 39 : type == CAM_SFPROJECT ? 13 : type == CAM_SRPOCKET ? 10 : type == CAM_SRPLUNGE ? 44 : type == CAM_SFRADIAL ? 12 : type == CAM_SFPARALLEL ? 11 : type == CAM_SFCONTOUR ? 15 : type == CAM_SRPROJECT ? 7 : type == CAM_BLEND ? 109 : type == CAM_SRMPOCKET ? 131 : 5;
+    if (type == CAM_SRPOCKET || type == CAM_SRPARALLEL || type == CAM_SFPARALLEL || type == CAM_SFCONTOUR || type == CAM_SRPROJECT || type == CAM_BLEND || type == CAM_SRMPOCKET || type == CAM_SRPLUNGE || type == CAM_SFRADIAL || type == CAM_SFPROJECT || type == CAM_SFPENCIL || type == CAM_SFFLOW) {   /* srough: the first op 10 / 5 / 11 / 15 / 7 / 109 / 131 / 44 (cam_fileop.c default_op, the same rule; 131's pocket block is un-shifted there, cam_default_op_record) */
+        int oc = type == CAM_SFFLOW ? 14 : type == CAM_SFPENCIL ? 39 : type == CAM_SFPROJECT ? 13 : type == CAM_SRPOCKET ? 10 : type == CAM_SRPLUNGE ? 44 : type == CAM_SFRADIAL ? 12 : type == CAM_SFPARALLEL ? 11 : type == CAM_SFCONTOUR ? 15 : type == CAM_SRPROJECT ? 7 : type == CAM_BLEND ? 109 : type == CAM_SRMPOCKET ? 131 : 5;
         for (int i = 0; i < df[k].nops; i++) { const Op *o = &df[k].ops[i]; if (o->opcode == oc && o->raw && o->raw_n >= 0x1700) return o; }
         return NULL;
     }
@@ -328,6 +351,8 @@ void open_params(void) {
     }
     pending.nchains = ncchains;
     pending.holes = malloc((ncholes ? ncholes : 1) * sizeof(Hole)); memcpy(pending.holes, choles, ncholes * sizeof(Hole)); pending.nholes = ncholes;
+    mg_first_op();                                       /* InitOperation's SetDefaultOperationGroup -> OMgetActiveGroup(1): the first toolpath of a part
+                                                            without a machine group makes the mill group (cui_grpprops.c, formats/machine_group.md) */
     pp_seed_params();
     {   /* default tool = InitOperation: the first tool of the machine group's list that fits the op - op_is_mill(opcode)
            (mccore @1800c6150: opcode <= 0x39, 100..200, 0x1a0, multiaxis) needs Cnc::Tool::is_mill_tool, op_is_drill(opcode)
@@ -709,7 +734,8 @@ void gen_commit(void) {
     } else {
         { int at = op->p.file_op_id > 0 ? takeover_index(op->p.file_op_id) : -1;   /* taken over in place */
           if (op->p.file_op_id > 0) remove_stored_op(op->p.file_op_id);   /* edited from Mastercam's: it replaces the stored op */
-          else if (!op->p.op_seq) op_seq_assign(op);     /* a new op: OMgetNextOpId (InitOperation, decomp/mccore_ops.c l.272 / l.1698) */
+          else if (!op->p.op_seq) { op_seq_assign(op);   /* a new op: OMgetNextOpId (InitOperation, decomp/mccore_ops.c l.272 / l.1698) */
+              op->p.mg_tp = mg_active_tp(); }           /* and its group: SetDefaultOperationGroup, the insert arrow's (formats/machine_group.md 6) */
           add_op_at(op, at); }
         if (ncamops < MAX_CAMOPS) { camops[ncamops++] = op; op_buffers_purge(3); }   /* CreateNewOperation purges the buffers; ops are not on Undo's stack */
     }
@@ -743,7 +769,7 @@ static void post_ops_mp(const unsigned char *only) {
     if (F.mach_type != 1 && F.mach_type != 3)             /* CCNCMachine::Type: mill 1, router 3 (mcam_load.h); lathe / wire: P4 */
         MP_REFUSE("Not posted: the Mastercam post is used for mill and router machines only (machine type %d).", F.mach_type);
     char pst[1100]; host_path(F.mach_post, pst, sizeof pst);
-    if (!file_exists(pst)) MP_REFUSE("Not posted: the post %s was not found (%s; %%MCAMDIR%% = paths.conf shared).", F.mach_post, pst);
+    if (!file_exists(pst)) MP_REFUSE("Not posted: the post %s was not found (%%MCAMDIR%% = paths.conf shared).", ui_path(F.mach_post));   /* LP-PATH-1: the host path (was "%s (%s; ...)" with the stored text) */
     for (int i = 0; i < F.nops; i++) {
         if (only && i < 1024 && !only[i]) continue;      /* left out by dialog 977's "Do not regenerate" */
         int mine = 0; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) mine = 1;
@@ -906,6 +932,9 @@ void open_op_params(int op_index) {
     pv_clear();                                          /* Q20: a new dialog has no preview */
     int k = -1;
     for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == op_index) k = j;
+    if (k < 0 && op_index >= 0 && op_index < F.nops && F.ops[op_index].opcode == 150) {   /* Probe: mcprobe RunProbeDialog (cui_probe.c) */
+        probedlg_open(op_index); return;
+    }
     if ((k >= 0 && camops[k]->p.type == CAM_LFACE) || (k < 0 && op_index >= 0 && op_index < F.nops && cam_fileop_type(&F.ops[op_index]) == CAM_LFACE)) {
         /* Lathe Face (viewer/lathe_face.c): regenerated from its record only; its parameter pages (mclathe CLFaceProp) are not ported */
         snprintf(cam_msg, sizeof cam_msg, "operation %d: Lathe Face parameters are not editable here (the lathe pages are NOT PORTED); Regenerate only", op_index + 1);
@@ -1583,6 +1612,28 @@ void op_dump(void) {
     printf("    opdlg qv:"); for (int i = 0; i < nq; i++) printf(" %s=%s;", qn[i], qv[i]); printf("\n");
 }
 
+/* probedump (ours, both apps; formats/probe.md 14): every Probe op (opcode 150) - its Toolpaths manager row (InitTvOpText; the
+   comment there is what mcprobe RunProbeDialog @180003080 stored at the dialog's OK: CProbeInterface::GetOperationComment
+   @1800151f0 = IprgStatement::GetName of the op's first top-level statement) - and the statement tree of its stored Renishaw
+   program (PROBE_DATA record, probe_data.c); with an argument (probedump:props) every property too. The statements themselves
+   are shown by Mastercam only in the Probing dialog 101 (Renishaw's pvwProgramViewer / pvwStatementViewer ActiveX, NOT PORTED). */
+void probe_dump(int props) {
+    if (!loaded) return;
+    PrbArchive a; char err[256] = ""; int have = 0;
+    if (F.probe_body) { have = prb_archive_parse(F.probe_body, F.probe_n, &a, err, sizeof err) == 0 || a.nops > 0; }
+    if (props) prb_names_load(NULL);
+    printf("    probe record %s%s%s\n", F.probe_body ? "present" : "none", err[0] ? ", parse: " : "", err);
+    for (int i = 0; i < F.nops; i++) {
+        if (F.ops[i].opcode != 150) continue;
+        char row[512]; cui_otx_op_row(i, row, sizeof row);
+        printf("    probeop %s\n", row);
+        const PrbOp *po = have ? prb_archive_op(&a, F.ops[i].id) : NULL;
+        if (po) prb_dump_op(stdout, po, props);
+        else printf("      (no stored program for op id %d)\n", F.ops[i].id);
+    }
+    if (have) prb_archive_free(&a);
+}
+
 /* ---- tests: the walker that sets one page control (opset:LABEL=V; combo#K / check / prop / iprop by label) */
 typedef struct { const char *key; double v; int combo_k, combo_i, hit; } PpSetU;
 static double ps_prop(void *u, const char *l, double v, double lo, double hi, double st) {
@@ -1653,7 +1704,7 @@ void op_ctl_dump(void) {
 
 /* the MCAMUI_SCRIPT steps of the operations and the op dialog (moved from mcamui.c run_script: gen, libtool, usetool,
    edittool, delop, post, camops, recalc, reverse, editop, params, setdepth, regen, lkpick, lkval, menu, group, tools,
-   docfile, show:page:N; ours, both apps: opdump, opctl, oppage:SLOT (a tree click), opset:LABEL=V, pfset:ID=V (a template page control), lkset:ROW,WHAT=V,
+   docfile, show:page:N; ours, both apps: opdump, probedump[:props], opctl, oppage:SLOT (a tree click), opset:LABEL=V, pfset:ID=V (a template page control), lkset:ROW,WHAT=V,
    tpset:ID=V, tpcomment:TEXT, tppick:I, tpsort:C, tpmenu:ACT, tl6410:open|sel=I|ok|cancel|sort=C|rows, opok, opcancel, delete (the Delete key's
    rule), lkclick:X,Y,Z, snapw:X,Y,Z; dirty operations through cui_dirty_script: tpseldirty, tpregen, tpregendirty, dirtyopt:0|1,
    dirtyok, dirtycancel, dirtydump). 1 = handled. */
@@ -1667,7 +1718,7 @@ int cui_op_script(const char *st, const char *arg) {
         char lab[64]; const char *colon = strchr(arg, ':');
         snprintf(lab, sizeof lab, "%.*s", colon ? (int)(colon - arg) : (int)strlen(arg), arg);
         if (!strcmp(lab, "c")) CP(lab, "Contour"); else if (!strcmp(lab, "p")) CP(lab, "Pocket"); else if (!strcmp(lab, "d")) CP(lab, "Drill");
-        if (!gallery_pick(lab)) { printf("    (unknown op %s)\n", lab); return 1; }
+        if (!gallery_pick(lab)) { printf(prod_design() ? "    (no toolpath %s: the Design product)\n" : "    (unknown op %s)\n", lab); return 1; }
         int ty = cam_mode;
         for (const char *q = colon; q && *q; q = strchr(q + 1, ',')) {
             int en = atoi(q + 1);
@@ -1731,6 +1782,7 @@ int cui_op_script(const char *st, const char *arg) {
     }
     if (IS("group") && arg) { cm_group = atoi(arg); return 1; }     /* group:1|2|0 - the right-click was on the toolpath / machine group / an op */
     if (IS("menu") && arg) {              /* menu:Copy - a Toolpaths manager right-click command */
+        if (!cm_menu_shown()) { printf("    (no menu: the Design product and no machine group)\n"); return 1; }
         int hit = -1;                     /* the shallowest item of that name (top-level Delete before Groups > Delete) */
         for (int i = 0; i < CM_N; i++) if (!cm_has_kids(i) && cm_shown(i) && !strcasecmp(cm_items[i].text, arg) && (hit < 0 || cm_items[i].depth < cm_items[hit].depth)) hit = i;
         if (hit >= 0) { if (cm_leaf_ok(cm_items[hit].act)) cm_run(hit); else printf("    (menu %s is greyed)\n", arg); }
@@ -1739,7 +1791,12 @@ int cui_op_script(const char *st, const char *arg) {
             for (int i = li + 1; li >= 0 && i < CM_N && cm_items[i].depth > 0; i++) if (cm_items[i].depth == 1 && !strcasecmp(cm_items[i].text, g + 6)) {
                 hit = i; if (cm_leaf_ok(cm_items[i].act)) cm_run(i); else printf("    (menu %s is greyed)\n", arg); break; }
         }
-        for (const char *g = strstr(arg, "Groups>"); g; g = NULL) {          /* menu:Groups>Delete - the item inside Groups */
+        for (const char *g = strstr(arg, "New Machine group>"); g; g = NULL) {   /* menu:Groups>New Machine group>Lathe - the item inside New Machine group */
+            int mi = -1; for (int i = 0; i < CM_N; i++) if (cm_items[i].depth == 1 && !strcmp(cm_items[i].text, "New Machine group")) mi = i;
+            for (int i = mi + 1; mi >= 0 && i < CM_N && cm_items[i].depth > 1; i++) if (cm_items[i].depth == 2 && !strcasecmp(cm_items[i].text, g + 18)) {
+                hit = i; if (cm_leaf_ok(cm_items[i].act)) cm_run(i); else printf("    (menu %s is greyed)\n", arg); break; }
+        }
+        for (const char *g = hit < 0 ? strstr(arg, "Groups>") : NULL; g; g = NULL) {   /* menu:Groups>Delete - the item inside Groups */
             for (int i = 0; i < CM_N; i++) if (cm_items[i].depth == 1 && !strcasecmp(cm_items[i].text, g + 7)) {
                 int gi = i; while (gi > 0 && cm_items[gi].depth > 0) gi--;
                 if (!strcmp(cm_items[gi].text, "Groups")) { hit = i; if (cm_leaf_ok(cm_items[i].act)) cm_run(i); else printf("    (menu %s is greyed)\n", arg); break; } } }
@@ -1770,6 +1827,15 @@ int cui_op_script(const char *st, const char *arg) {
     if (IS("show") && arg && !strncmp(arg, "page:", 5)) { pp_page = atoi(arg + 5); return 1; }   /* op dialog page slot (PG_*) */
     /* ours (both apps) */
     if (IS("opdump")) { op_dump(); return 1; }
+    if (IS("probedump")) { probe_dump(arg && !strcmp(arg, "props")); return 1; }
+    /* the Probing dialog (cui_probe.c; formats/probe.md 15): probedlg:N (op N of the tree), pdsel:K (tree row), pdset:ID=V (property
+       id hex, value), pdok, pdcancel, pddump; probenci:N - op N's NCI section regenerated (probe_regen_index) */
+    if (IS("probedlg") && arg) { probedlg_open(atoi(arg) - 1); return 1; }
+    if (IS("pdsel") && arg) { pd_select(atoi(arg)); return 1; }
+    if (IS("pdset") && arg) { const char *eq = strchr(arg, '='); if (eq && !pd_set_prop((uint32_t)strtoul(arg, NULL, 16), eq + 1)) printf("    pdset refused: %s\n", cam_msg); return 1; }
+    if (IS("pdok")) { probedlg_ok(); return 1; }
+    if (IS("pdcancel")) { probedlg_cancel(); return 1; }
+    if (IS("pddump")) { probedlg_dump(); return 1; }
     if (IS("opctl")) { op_ctl_dump(); return 1; }
     if (IS("oppage") && arg) { if (show_params) { pp_frame_begin(); pp_tree_click(atoi(arg)); } return 1; }
     if (IS("opset") && arg && show_params) {   /* opset:LABEL=V (a prop / iprop / check by its label, combo#K by its order) */
@@ -1863,7 +1929,7 @@ int cui_op_script(const char *st, const char *arg) {
         else if (!strcmp(arg, "ok")) tl6410_ok(); else if (!strcmp(arg, "cancel")) tl6410_cancel();
         else if (!strncmp(arg, "sort=", 5) && tl6410_open) tl6410_sortlist(atoi(arg + 5));   /* N13-32: a click on the list's column C header */
         char b[64]; tl6410_count_text(b, sizeof b);
-        printf("    tool list 6410 open %d sel %d lib \"%s\" %s\n", tl6410_open, tl6410_sel, tl6410_libfile(), b);
+        printf("    tool list 6410 open %d sel %d lib \"%s\" %s\n", tl6410_open, tl6410_sel, ui_path(tl6410_libfile()), b);   /* as shown (LP-PATH-1) */
         if (tl6410_open && (!strncmp(arg, "sort=", 5) || !strcmp(arg, "rows"))) {   /* the shown rows in their order: list = the library tool's index */
             const TmColSet *cs = tl6410_set(); int idx[4096], nr = tl6410_rows(idx, 4096), cols[TM_COLS], wd[TM_COLS], nc = tl6410_cols(cols, wd);
             const char *sh = "-"; for (int k = 0; k < nc; k++) if (cols[k] == cs->sortcol) sh = tm_head[cols[k]];   /* the header's sort mark */
@@ -1877,6 +1943,7 @@ int cui_op_script(const char *st, const char *arg) {
     /* the Toolpaths manager's Delete / Undelete / Cut / Copy / Paste on the selected ops (selops:..), the answer to its question,
        Display Options' "Prompt for toolpath deletion" (formats/align_ops.md) */
     if (IS("askyes") && arg) { cui_script_yes = atoi(arg) != 0; return 1; }
+    if (IS("flowdata")) { snprintf(cui_script_flow, sizeof cui_script_flow, "%s", arg ? arg : ""); return 1; }   /* the Flowline data dialog's answer */
     if (IS("askchoice") && arg) { cui_script_choice = atoi(arg); return 1; }
     if (IS("delprompt") && arg) { op_del_prompt = atoi(arg) != 0; return 1; }
     if (IS("tpdel")) { delete_selected_op(); return 1; }

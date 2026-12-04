@@ -40,6 +40,11 @@ typedef struct LbPoly {
 
 #define LB_NPOLY 0x4b
 
+/* intpt_type (0x30): +0 point, +0x10 t on the boundary entity, +0x18 t on the other entity, +0x20 / +0x24 their indices (-1 none), +0x28 kind
+   1 crossing / 2 tangent / 3 overlap (AddIntPt 0x18003e9b0) */
+typedef struct { double p[2], t1, t2; int32_t i1, i2; uint8_t type; uint8_t pad[7]; } LbIpt;
+struct Cc2CtourRec;
+
 /* the BOUNDARYCLASS object: the polygons and the fields the ported methods read (InitData 0x1800372c0 / InitTolerances 0x180037620) */
 typedef struct LbClass {
     LbPoly p[LB_NPOLY];
@@ -110,5 +115,18 @@ int lb_b2_cut_b1(LbClass *c);                                         /* B2CutB1
 int lb_arc_stretch(LbClass *c, int src, int dst, const LbEnt *arc, int16_t flag);
 /* ToolDiffArc 0x1801e0220: PtsTo2DArc + arc_2d_to_3d(view 1) into a type-4 tp_ent. 1 = ok */
 int lb_pts_to_arc_ent(LbClass *c, const double p1[2], const double p2[2], const double ctr[2], char cw, LbEnt *out);
+
+/* the free helpers mclathe's CAppBdry calls (lathe_appbdry.c) */
+int16_t lb_test_point_t(LbClass *c, int k, const double p[2], double tl, double f, char raw);   /* TestPoint 0x18003ccb0 */
+void lb_intersect_line_bdry(LbClass *c, const LbEnt *bd, long n, const LbEnt *L, long iL, long max, LbIpt *ip, int32_t *nip);
+long lb_intersect_bdrys(LbClass *c, const LbEnt *a, long na, const LbEnt *b, long nb, long max, LbIpt *ip);   /* IntersectBdrys 0x180045da0 */
+void lb_ent_pt2d(LbClass *c, const LbEnt *e, double t, double p[2]);
+double lb_tan_to_bdry_ent(LbClass *c, const LbEnt *e, double t, double u[2]);
+void lb_reverse_bdry_ent(LbClass *c, LbEnt *out, const LbEnt *e);
+void lb_xlate_bdry_ent(LbClass *c, const LbEnt *in, const double v[3], LbEnt *out);
+LbEnt *lb_ctour_recs_to_bdry_ents(LbClass *c, const struct Cc2CtourRec *rec, long n, long off, uint8_t b6, int32_t *cnt);
+int lb_import_bdry_ents(LbClass *c, int k, const LbEnt *e, long n, double scale);
+int lb_p2equal(const double a[2], const double b[2], double t);
+int lb_p3equal(const double a[3], const double b[3], double t);
 
 #endif

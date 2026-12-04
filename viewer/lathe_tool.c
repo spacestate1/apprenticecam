@@ -380,19 +380,59 @@ int lt_orient_top(const uint8_t *b, uint32_t n, const LtCtx *cx, int *o, int *to
     *o = orient(b, cx, 1, 1); *top = turret_top(b[B_TURRET]);
     return 1;
 }
+/* GrooveShapePgPrm::CalcGrooveAngle 0x1801b32b0 on the angle *A (degrees): Orient(1, 1, 0) 1 / 2 -> 90, 3 / 4 -> -90, 5 / 8 -> 0, 6 / 7 -> 180,
+   other: unchanged; then (ADD_TURRET: not OpIsEasy / OpIsCanned) + TurretAngle(0, 1) = +0x768 in degrees (its +0xbc8 / OffsetAngle terms 0, as
+   turret_angle); wrapped: below -180 -> +360 until >= -180, above 180 -> -360. 0 = a custom tool (Orient not ported for it) */
+int lt_groove_angle(const uint8_t *b, uint32_t n, const LtCtx *cx, int add_turret, double *a) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
+    switch (orient(b, cx, 1, 1)) {
+    case 1: case 2: *a = 90.0; break;
+    case 3: case 4: *a = -90.0; break;
+    case 5: case 8: *a = 0.0; break;
+    case 6: case 7: *a = 180.0; break;
+    default: break;
+    }
+    if (add_turret) *a += bd(b, B_TANG);
+    if (*a <= -180.0 && *a != -180.0) do *a += 360.0; while (*a < -180.0);
+    while (180.0 < *a) *a -= 360.0;
+    return 1;
+}
 /* ToolType() as EnableControls / UpdateCutParams read it (5 = custom, else body +0x1f0) */
+/* LATHETOOLCLASS::ODTool 0x180153810 (PARAM): ToolType(1, 0) == 4 -> 0; TopTurret == 0: Orient(1, 1, 0) 3 / 4 -> 1, else (PARAM) Orient(0, 1, 0)
+   7 / 8; top: Orient(1, 1, 0) 1 / 2 -> 1, else (PARAM) Orient(0, 1, 0) 5 / 6. Also Orient(P1, 1, 0) itself. 0 = refused (custom tool) */
+int lt_od_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, int param, int *out) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
+    *out = 0;
+    if (tool_type(b) == 4) return 1;
+    int o = orient(b, cx, 1, 1), o2 = orient(b, cx, 0, 1);
+    if (!turret_top(b[B_TURRET])) *out = o == 3 || o == 4 || (param && (o2 == 7 || o2 == 8));
+    else *out = o == 1 || o == 2 || (param && (o2 == 5 || o2 == 6));
+    return 1;
+}
+int lt_orient(const uint8_t *b, uint32_t n, const LtCtx *cx, int p1, int *o) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
+    *o = orient(b, cx, p1, 1); return 1;
+}
+int lt_turret_top(const uint8_t *b, uint32_t n) { return (!b || n < LT_BODY_SIZE) ? 0 : turret_top(b[B_TURRET]); }   /* is_turret_top(ActiveTurret 0x18014c2d0) */
 int lt_tool_type(const uint8_t *b, uint32_t n) { return (!b || n < LT_BODY_SIZE) ? -1 : tool_type(b); }
 
 /* IntelliSetEEVector 0x1801b4860 (ToolPrmBase::SetEEVectors 0x1801b56e0: WHICH 0 = op +0x1218, 1 = op +0x1288; skipped when the op
    is canned (OpIsCanned) or OKToUpdate 0x1801b5140 fails: op +0x531 != 0). |V| < tol -> unchanged. Opcodes 0x3e / 0xd0 / 0x44 / 0xd4
-   (groove) remap the orientation by op +0x1431: NOT PORTED (refused, 0). Others (Face 0x42): scale = WHICH ? -1 : 1; the signs
+   (groove) remap the orientation by op +0x1431 (below; scale 1). Others (Face 0x42): scale = WHICH ? -1 : 1; the signs
    by Orient(1, 1, 0): 1 / 5 (-|x|, -|y|), 2 / 6 (|x|, -|y|), 3 / 7 (|x|, |y|), else (-|x|, |y|); times scale; |x| or |y| < tol -> 0. */
 int lt_intelli_ee_vector(const uint8_t *b, uint32_t n, const LtCtx *cx, int opcode, int which, double v[2]) {
     if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
     if (sqrt(v[0] * v[0] + v[1] * v[1]) < cx->tol) return 1;
-    if (opcode == 0x3e || opcode == 0xd0 || opcode == 0x44 || opcode == 0xd4) return 0;
-    double s = which ? -1.0 : 1.0, x = fabs(v[0]), y = fabs(v[1]);
-    switch (orient(b, cx, 1, 1)) {
+    int o = orient(b, cx, 1, 1); double s = which ? -1.0 : 1.0;
+    if (opcode == 0x3e || opcode == 0xd0 || opcode == 0x44 || opcode == 0xd4) {
+        /* the groove branch (decomp IntelliSetEEVector 0x1801b4860): k = cur_op +0x1431 (LtCtx.grv_dir) * 10 + WHICH; k 0 / 11: Orient 1 -> 2,
+           3 -> 4, 8 -> 5, 6 -> 7; k 1 / 10: 2 -> 1, 4 -> 3, 5 -> 8, 7 -> 6; scale 1 (2026-12-02, formats/lathe_groove_new.md) */
+        int k = cx->grv_dir * 10 + which; s = 1.0;
+        if (k == 0 || k == 11) o = o == 1 ? 2 : o == 3 ? 4 : o == 8 ? 5 : o == 6 ? 7 : o;
+        else if (k == 1 || k == 10) o = o == 2 ? 1 : o == 4 ? 3 : o == 5 ? 8 : o == 7 ? 6 : o;
+    }
+    double x = fabs(v[0]), y = fabs(v[1]);
+    switch (o) {
     case 1: case 5: x = -x; y = -y; break;
     case 2: case 6: y = -y; break;
     case 3: case 7: break;

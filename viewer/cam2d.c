@@ -26,6 +26,9 @@
 #include "lathe_finish.h" /* Lathe Finish (opcode 61, regenerated under CAM_LFACE, the lathe op type) */
 #include "lathe_newop.h"  /* a new Lathe Face of the menu / ribbon (CamParams.lf_new) */
 #include "lathe_rapid.h"  /* the start / end-of-operation rapids of the lathe ops */
+#include "lathe_nci.h"    /* Lathe Point: the lathe NCI move writer (lnw_wr_lin / lnw_gr_lin) */
+#include "lathe_tool.h"
+#include "lathe_axis.h"
 #include "lathe_groove.h"  /* Lathe Groove (opcode 68, regenerated under CAM_LFACE) */
 #include "lathe_thread.h" /* Lathe Thread (opcode 63): the G0 + the cycle records 200 / 201 */
 
@@ -571,6 +574,7 @@ static int poly_touch(const double *a, int na, int ca, const double *b, int nb) 
    other chains stay if open and nested in it, or closed and nested in / intersecting it; with infinite nesting off (6004)
    only first-level islands stay (each chain's parent = the boundary, or a closed chain it is nested in). Chains keep
    the database order. No containing boundary -> 0 (FUN_1801dd8c0, the open-area case, not ported). */
+static int pk_area_polyline(const McamFile *f, const Chain *c, double tol, double **xy);   /* cam2d_pock.c: a chain with a spline (PS-3) */
 int cam_chain_area(const McamFile *f, double px, double py, double tol, int dir_ccw, int keep_open, int infinite,
                    Chain *out, int max) {
     char *used = calloc(f->nents ? f->nents : 1, 1), *allow = NULL;
@@ -582,7 +586,8 @@ int cam_chain_area(const McamFile *f, double px, double py, double tol, int dir_
         if (!c.closed && !keep_open) { cam_chain_free(&c); continue; }
         if (cam_chain_start_pt) cam_chain_start_at_point(f, &c, tol);
         if (c.closed) cam_chain_set_dir(f, &c, dir_ccw);   /* FUN_1801e8660 */
-        double *xy, z; int n = cam_chain_polyline(f, &c, tol, &xy, &z);
+        double *xy, z; int n = pk_area_polyline(f, &c, tol, &xy);   /* a spline: chain_to_pock_bound's records (PS-3, 2026-12-02) */
+        if (!n) n = cam_chain_polyline(f, &c, tol, &xy, &z);
         if (nc == cap) { cap *= 2; cs = realloc(cs, cap * sizeof(Chain)); pl = realloc(pl, cap * sizeof(double *)); pn = realloc(pn, cap * sizeof(int)); }
         cs[nc] = c; pl[nc] = xy; pn[nc] = n; nc++;
     }
@@ -870,6 +875,23 @@ int cam_chain_sort_nested(const McamFile *f, Chain *cs, int n, int mode, double 
     return 0;
 }
 
+/* check_chains_3d_view (decomp/mccore_chain_range.c l.6120-6334) for a chain already in op coordinates (cam_generate's frame T, another
+   tool plane): the first line / arc's start Z (world_to_view of ent +0x68, l.6194-6200; a curve's first sample, l.6260 / l.6300) is the
+   reference; every line / arc end (+0x68 / +0x80) farther than chain_plane_tol (config 1002) from it, or a curve sample / control point
+   (cam_spl_flat), makes the chain 3D (branch CHAIN +0xc = 0, l.6203-6206; the other branch is not ported), and so does an arc whose
+   view is not parallel to the tool view (views_parallel 0.9999996, l.6214; such an arc keeps its view rows in op coordinates). 1 = 3D */
+static int ct_chain_3d_view(const McamFile *f, const Chain *c) {
+    int got = 0; double z0 = 0, t = cam_chain_plane_tol;
+    for (int i = 0; i < c->n; i++) {
+        const Ent *e = &f->ents[c->ent[i]];
+        if (e->type == E_LINE || e->type == E_ARC) {
+            if (!got) { z0 = e->a.z; got = 1; }
+            if (fabs(z0 - e->a.z) > t || fabs(z0 - e->b.z) > t) return 1;
+            if (e->type == E_ARC && e->vw && !(0.9999996 < fabs(e->vm[8]))) return 1;   /* views_parallel, l.6214 */
+        } else if (e->type == E_SPLINE) { if (!cam_spl_flat(f, e, &got, &z0, t)) return 1; }
+    }
+    return 0;
+}
 /* a chain that is not flat in world Z (Mastercam's check_chains_3d_view -> ctour_3d: the contour then follows the chain's Z; ours: the
    test is entity end / centre heights against the first within tol, and an arc in a tilted view) */
 int cam_chain_3d(const McamFile *f, const Chain *c) {
@@ -887,6 +909,11 @@ int cam_chain_3d(const McamFile *f, const Chain *c) {
    tol = **ctour_prm (record 0x1228, bnci_ctour decomp/mcmill_ctour.c l.1422 / l.2052) while its arcs stay records (sampled here at p->tol);
    0 = the tol argument; per thread: the op dialog generates in a worker */
 __thread double cam_chain_spl_tol;
+/* > 0: a view arc (Ent.vw) of a 3D chain is broken as chain_to_ctour_array_break's FUN_180282870 (mccore 0x180282870, decompiled
+   2026-12-03, formats/contour_100_plan.md): n = round(|sweep| / sqrt(8 tol / r)) points (0 -> 1; tol = **ctour_prm, record 0x1228)
+   at equal arc length from the chained start (creep_along_ent), world_to_2d into the tool view, each recorded when it differs from
+   the last record by more than tol (config 1000) in x or y. Set by gen_contour (a 3D chain in another tool plane, absolute depth) */
+__thread double g_ct_arc3d_tol;
 int cam_chain_polyline(const McamFile *f, const Chain *c, double tol, double **xy, double *z) {
     int cap = 256, n = 0;
     const double btol = cam_chain_spl_tol > 0 ? cam_chain_spl_tol : tol;
@@ -936,6 +963,14 @@ int cam_chain_polyline(const McamFile *f, const Chain *c, double tol, double **x
         if (e->type == E_LINE) {
             V3 a = r ? e->b : e->a, b = r ? e->a : e->b;
             PUSH(a.x + (b.x - a.x) * u0, a.y + (b.y - a.y) * u0); PUSH(a.x + (b.x - a.x) * u1, a.y + (b.y - a.y) * u1);
+        } else if (e->vw && g_ct_arc3d_tol > 0 && ii < c->n && u0 == 0 && u1 == 1) {
+            double d = sqrt(g_ct_arc3d_tol * 8.0 / e->r), q = d != 0 ? fabs(e->sw) / d : 0;
+            int k = d != 0 ? (int)(q >= 0 ? floor(q + 0.5) : ceil(q - 0.5)) : 0; if (k == 0) k = 1;
+            if (!n) { V3 s = mcam_arc_pt(e, r ? e->a0 + e->sw : e->a0); PUSH(s.x, s.y); }
+            for (int j = 1; j <= k; j++) {
+                double u = (double)j / k; V3 q3 = mcam_arc_pt(e, e->a0 + e->sw * (r ? 1 - u : u));
+                if (fabs(q3.x - p[2 * n - 2]) > CAM_SYS_TOL || fabs(q3.y - p[2 * n - 1]) > CAM_SYS_TOL) PUSH(q3.x, q3.y);
+            }
         } else {
             double step = e->r > tol ? 2 * acos(1 - tol / e->r) : M_PI / 8;
             if (step > M_PI / 18) step = M_PI / 18;
@@ -1148,6 +1183,20 @@ void cam_contour_engrave_compat(CamParams *p) {
 void cam_defaults(CamParams *p, int type, const McamFile *f) {
     cam_defaults_base(p, type, f);
     cam_defaults_from_file(p, type, mcam_is_metric(f), f->ntools ? &f->tools[0] : NULL);
+    /* InitOperation (mccore 0x180046660, decomp/mccore_ops.c l.1463-1476): with a machine, a new op's +0x56c (record 0x5d4,
+       Optimize cutter comp in control) = the control's nc_path_comp_ctrl +9 (CCNCMachine::CtrlToolComp @1800734d0 ->
+       CCNCControl::GetComp: control page 9 ent +0xb45; ctrl_read.h CtrlParams.comp9). +0x1309 = comp +8 only with
+       GetProdEnableBits & 0x10 (meaning NOT DECODED; off, as cam2d_remach.c). The save starts from the defaults op's record:
+       the field is patched only when the control's value differs from it. No control in the part (a new part): the defaults
+       op's value stays (the machine group of a new part: formats/user_decisions.md LMG-1 / MD-1).
+       CD-5 (formats/user_decisions.md, answered 2026-12-03: on, as Mastercam): it turns Optimize on for new contours where
+       Mill_MM's defaults op has it off; open chains go through ct_offset's open-chain Optimize port. */
+    if (f->ctl_prm.ok) {
+        uint32_t dn = 0; const uint8_t *dr = cam_default_op_record(type, mcam_is_metric(f), &dn);
+        uint8_t b = (uint8_t)f->ctl_prm.comp9;
+        if (type == CAM_CONTOUR || type == CAM_POCKET) p->ct_ccopt = b != 0;   /* the types that read 0x5d4 (cam_fileop.c params_from_record) */
+        if (!dr || dn <= 0x5d4 || dr[0x5d4] != b) cam_rpatch_set(p, 0x5d4, &b, 1);
+    }
 }
 
 static const char *TYPE_LABELS[CAM_NTYPES] = { "", "Contour", "Pocket", "Drill", "Face", "Slot Mill", "Helix Bore", "Circle Mill",
@@ -1164,7 +1213,8 @@ static const char *TYPE_LABELS[CAM_NTYPES] = { "", "Contour", "Pocket", "Drill",
                                                "Surface Finish Project",
                                                "Horizontal Area",
                                                "Surface Finish Pencil",
-                                               "Lathe Face" };   /* CAM_LFACE: opcode 66 (mcam_opcode_name) */   /* CAM_SFPENCIL: classic op 39 (mccoreres 4360; surf_classic3.md 10) */   /* CAM_SFPROJECT: op 13 (mccoreres 4338) */   /* CAM_SFRADIAL: op 12 (mccoreres 4337) */   /* CAM_SRPLUNGE: op 44 (mccoreres 4365; surf_classic2.md 2) */   /* CAM_SRMPOCKET: op 131 (mccoreres 4432), op 10's engine (surf_classic2.md 1) */   /* CAM_BLEND: classic op 109 (mcmsurfres 142 "Finish blend parameters"; formats/blend.md) */   /* CAM_PENCIL: the 3D gallery item (HST op 132 style 6, formats/pencil.md) */   /* engraveres: the gallery / menu 3628 item (opcode 416) */   /* mccoreres 4635 (the HST name block, Raster = 4619) */   /* op 11: mccoreres op description (classic finish parallel) */   /* the 3D gallery item (HST op 132 style 2) */   /* srough: the op names
+                                               "Lathe Face",
+                                               "Surface Finish Flowline" };   /* CAM_LFACE: opcode 66 (mcam_opcode_name) */   /* CAM_SFPENCIL: classic op 39 (mccoreres 4360; surf_classic3.md 10) */   /* CAM_SFPROJECT: op 13 (mccoreres 4338) */   /* CAM_SFRADIAL: op 12 (mccoreres 4337) */   /* CAM_SRPLUNGE: op 44 (mccoreres 4365; surf_classic2.md 2) */   /* CAM_SRMPOCKET: op 131 (mccoreres 4432), op 10's engine (surf_classic2.md 1) */   /* CAM_BLEND: classic op 109 (mcmsurfres 142 "Finish blend parameters"; formats/blend.md) */   /* CAM_PENCIL: the 3D gallery item (HST op 132 style 6, formats/pencil.md) */   /* engraveres: the gallery / menu 3628 item (opcode 416) */   /* mccoreres 4635 (the HST name block, Raster = 4619) */   /* op 11: mccoreres op description (classic finish parallel) */   /* the 3D gallery item (HST op 132 style 2) */   /* srough: the op names
                                                mccoreres 4335 / 4330 (Mastercam's operation description for op 10 / 5) */
 const char *cam_type_label(int t) { return t > 0 && t < CAM_NTYPES ? TYPE_LABELS[t] : "Op"; }
 /* a new lathe op made here (CamParams.lf_new) keeps CAM_LFACE (the lathe op type) - its name by its opcode (mcam_opcode_name 61 "Lathe Finish") */
@@ -1173,6 +1223,7 @@ const char *cam_op_type_label(const CamParams *p) {
     if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x40) return "Lathe Drill";   /* mcam_opcode_name 64 */
     if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3f) return "Lathe Thread";  /* mcam_opcode_name 63 */
     if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x43) return "Lathe Cutoff";  /* mcam_opcode_name 67 */
+    if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x44) return "Lathe Groove";  /* mcam_opcode_name 68 */
     return p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3d ? "Lathe Finish" : cam_type_label(p->type); }
 int cam_type_from_label(const char *s) {
     for (int t = 1; t < CAM_NTYPES; t++) if (!strcasecmp(s, TYPE_LABELS[t])) return t;
@@ -1215,6 +1266,8 @@ int cam_type_from_gallery(const char *gallery, const char *item, int occurrence)
         if (!strcasecmp(item, "Horizontal Area")) return CAM_HORIZAREA;   /* msurf_hmm_horizontal_area_toolbar (ms l.211756-211762): op 132, style 4 */
         if (mr && !strcasecmp(item, "Blend")) return CAM_BLEND;
         if (mr && !strcasecmp(item, "Multisurface Pocket")) return CAM_SRMPOCKET;   /* op 131 (surf_classic2.md 1.7) */
+        if (mr && !strcasecmp(item, "Flowline")) return CAM_SFFLOW;   /* op 14: ribbon ID 53892 msurf_flowline_toolbar -> msurf_assoc(0xe)
+                   (formats/surf_flowline.md 1.1); enabled by the user's FL-4 answer "Accept overlay" (2026-12-03) */
         if (mr && !strcasecmp(item, "Plunge")) return CAM_SRPLUNGE;   /* op 44 (surf_classic2.md 2.9) */   /* msurf_blend_toolbar -> msurf_assoc(0x6d) (surf_classic3.md 0.1) */   /* HST Pencil (style 6); the classic Pencil (op 39) is a menu item of its own */
         if (mr && !strcasecmp(item, "Project") && occurrence == 1) return CAM_SRPROJECT;   /* the Roughing group's Project: msurf_rgh_project_toolbar (surf_classic3.md 0.1) */
         if (!strcasecmp(item, "Project") && occurrence == 2) return CAM_HSTPROJECT;   /* the Finishing group's Project (the Roughing one is the classic op 7) */
@@ -1492,7 +1545,7 @@ static int carrier_isect(int a1, const double *g1, int a2, const double *g2, dou
     out[0] = L[0] + L[2] * (-b - sq); out[1] = L[1] + L[3] * (-b - sq); out[2] = L[0] + L[2] * (-b + sq); out[3] = L[1] + L[3] * (-b + sq); return 2;
 }
 static int rolls(int roll, double turn);
-static int concave_start(const McamFile *f, const Chain *ch, double d, double hx, double hy, int roll, double rtol, double *qx, double *qy) {   /* (hx, hy): the pushed-out start on the offset side */
+static int concave_start(const McamFile *f, const Chain *ch, double d, double hx, double hy, int roll, double rtol, double *qx, double *qy, int *want) {   /* (hx, hy): the pushed-out start on the offset side */
     if (!f || ch->n < 2 || d <= 0) return 0;
     /* the corner is the contour records': a line whose end is within rtol of the record before it in x and y makes no record
        (chain_to_ctour_array_break, formats/spline_chain.md; buckle-v11 op 18: a 0.003 mm line closing the chain) */
@@ -1511,6 +1564,7 @@ static int concave_start(const McamFile *f, const Chain *ch, double d, double hx
     /* convex: a corner left sharp (not rolled - roll none, or "sharp" and the turn under its limit) is the two offsets extended to
        where they meet (the mitre point; for two lines d tan(turn / 2) back along the first, as measured on buckle op 13) */
     if (!concave && (fabs(ang) < 1e-9 || roll == 2 || rolls(roll, ang))) return 0;
+    *want = 1;                                                 /* the start is that corner (the caller may take the ring's own vertex) */
     int a0, aL; double g0[4], gL[4], X[4];
     if (!ent_offset_carrier(e0, ch->rev[0], d, left, &a0, g0) || !ent_offset_carrier(eL, ch->rev[iL], d, left, &aL, gL)) return 0;
     int k = carrier_isect(aL, gL, a0, g0, X); if (!k) return 0;
@@ -1524,6 +1578,48 @@ static int concave_start(const McamFile *f, const Chain *ch, double d, double hx
 /* ours (test): MCCE_CTOFF_DUMP=FILE appends this offset request as a case of tools/peloader/mcce_coff.c's COFF 1 input (the chain's exact
    entities, the flags / angle / gap / tolerances of ccomp_pock, decomp/mccore_ccomp_pock2.c l.150-175), for the DLL unit oracle */
 static _Thread_local double g_nc_tol = 0.002;   /* cam_generate: config 1008 (defined below) */
+/* the MCCE input of a line / arc chain as Mastercam's: chain_to_ctour_array_break (mccore 0x180283120, decomp/mccore_spline_brk.c) keeps a point per record - rec 1
+       the chain's start, then each entity's end - and ctour_to_pock_bound (mccore 0x1805d6020, ~/mastercam-re/work/ct3full/pc.c l.950-1000)
+       makes element i from rec i-1's point to rec i's: a line between the two points, an arc by constr_ns_arc(previous point, point,
+       centre, CW, max(nc_tol, chain_tol)) (radius from the centre to the start - the end for CW -, an arc whose two radii differ by more
+       than that tol is left out); a full circle (rec +0x48) by constr_circle - kept as the entity here. A chain with gaps so gets
+       Mastercam's arcs: buckle-v6 op 28 NCI arc radii 7.093433 / 0.149933 (the chain arcs' 8.5935 / 1.65 measured to the previous
+       entity's end, 6.7e-5 / 2.2e-4 gaps) */
+static int ct_mcce_input(const Chain *ch, McceEnt *ents) {
+    int ne = 0;
+    double rtol = fmax(g_nc_tol, cam_chain_tol(1)), px = 0, py = 0;
+    for (int i = 0; i < ch->n; i++) {
+        const Ent *E = &ofile->ents[ch->ent[i]]; int r = ch->rev[i]; McceEnt *x = &ents[ne];
+        memset(x, 0, sizeof *x);
+        double sx, sy, ex, ey;
+        if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; sx = u.x; sy = u.y; ex = v.x; ey = v.y; }
+        else { double sa = r ? E->a0 + E->sw : E->a0, sw = r ? -E->sw : E->sw;
+               sx = E->c.x + E->r * cos(sa); sy = E->c.y + E->r * sin(sa); ex = E->c.x + E->r * cos(sa + sw); ey = E->c.y + E->r * sin(sa + sw); }
+        if (i == 0) { px = sx; py = sy; }
+        if (E->type == E_LINE) { x->id = 'L'; x->a[0] = px; x->a[1] = py; x->a[2] = ex; x->a[3] = ey; ne++; }
+        else if (fabs(E->sw) >= 2 * M_PI - 1e-9) { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; ne++; }
+        else {                                                 /* constr_arc_new 0x1804b5830 / constr_ns_arc 0x1804b5c00 (cam_filter.c ff_arc_c) */
+            int cw = r ? E->sw > 0 : E->sw < 0;
+            const double *s0 = (double[2]){ px, py }, *e0 = (double[2]){ ex, ey };
+            const double *q0 = cw ? e0 : s0, *q1 = cw ? s0 : e0;
+            double ux = q0[0] - E->c.x, uy = q0[1] - E->c.y, vx = q1[0] - E->c.x, vy = q1[1] - E->c.y, r1 = sqrt(ux * ux + uy * uy), r2 = sqrt(vx * vx + vy * vy);
+            if (fabs(r1 - r2) <= rtol) {
+                double sa, sw;
+                if (CAM_SYS_TOL <= hypot(q1[0] - q0[0], q1[1] - q0[1])) {
+                    sa = 1e-12 <= ux * ux + uy * uy ? atan2(uy, ux) : 0; if (sa < 0) sa += 2 * M_PI;
+                    double ea = 0; if (1e-12 <= vx * vx + vy * vy && (ea = atan2(vy, vx)) < 0) ea += 2 * M_PI;
+                    for (sw = ea - sa; sw <= 1e-8; sw += 2 * M_PI) {}
+                } else { sw = 2 * M_PI; sa = 0; }
+                if (!(sw > 2 * M_PI)) {
+                    if (cw) { sa += sw; sw = -sw; }
+                    x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = r1; x->a[3] = sa; x->a[4] = sw; ne++;
+                }
+            }
+        }
+        px = ex; py = ey;
+    }
+    return ne;
+}
 static void ctoff_dump(const CamParams *p, const Chain *ch, const double *xy, int n, double dist) {
     const char *path = getenv("MCCE_CTOFF_DUMP");
     if (!path || !ch->n || !ofile || p->side == SIDE_ON) return;
@@ -1543,12 +1639,14 @@ static void ctoff_dump(const CamParams *p, const Chain *ch, const double *xy, in
         fprintf(f, "sh %d 0 %d\n", a > 0 ? 1 : -1, n - 1);
         for (int i = 0; i + 1 < n; i++) fprintf(f, "L %.17g %.17g %.17g %.17g\n", xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3]);
     } else {
-        fprintf(f, "sh %d 0 %d\n", a > 0 ? 1 : -1, ch->n);
-        for (int i = 0; i < ch->n; i++) {
-            const Ent *e = &ofile->ents[ch->ent[i]]; int r = ch->rev[i];
-            if (e->type == E_LINE) { V3 u = r ? e->b : e->a, v = r ? e->a : e->b; fprintf(f, "L %.17g %.17g %.17g %.17g\n", u.x, u.y, v.x, v.y); }
-            else { double sa = r ? e->a0 + e->sw : e->a0, sw = r ? -e->sw : e->sw; fprintf(f, "A %.17g %.17g %.17g %.17g %.17g\n", e->c.x, e->c.y, e->r, sa, sw); }
+        McceEnt *ce = malloc((size_t)ch->n * sizeof(McceEnt)); int ne = ct_mcce_input(ch, ce);   /* what ctoff_port passes */
+        fprintf(f, "sh %d 0 %d\n", a > 0 ? 1 : -1, ne);
+        for (int i = 0; i < ne; i++) {
+            const McceEnt *x = &ce[i];
+            if (x->id == 'L') fprintf(f, "L %.17g %.17g %.17g %.17g\n", x->a[0], x->a[1], x->a[2], x->a[3]);
+            else fprintf(f, "A %.17g %.17g %.17g %.17g %.17g\n", x->a[0], x->a[1], x->a[2], x->a[3], x->a[4]);
         }
+        free(ce);
     }
     fclose(f);
 }
@@ -1561,35 +1659,85 @@ static _Thread_local int g_nolook_refused;
    and nci_write.c's bnci_wr_arc). Reset per op (gen_contour). */
 typedef struct { double cx, cy, r, a0, sw; } CtArc;
 static _Thread_local CtArc *g_ct_arcs; static _Thread_local int g_ct_narcs, g_ct_carcs;
-static void ct_arcs_reset(void) { g_ct_narcs = 0; }
+/* the closed rings whose last entity ends off their first one's start (MCCE leaves a joint of two arcs open, FUN_18012b390): the ring's end
+   (x0, y0) and start (x1, y1). Mastercam's pass ends at the ring's last entity (its records are the ring's entities); the start is reached
+   by the stay-down link to the next depth, not by the pass (buckle-v10 op 12: G2 to 19.684464, 19.104427 = the ring's end, then G1 at
+   the cut feed to the start 19.684441, 19.104364 and the plunge; after the last depth the retract from the ring's end) */
+typedef struct { double x0, y0, x1, y1; } CtGap;
+static _Thread_local CtGap g_ct_gaps[64]; static _Thread_local int g_ct_ngaps;
+static void ct_arcs_reset(void) { g_ct_narcs = 0; g_ct_ngaps = 0; }
+static int ct_gap_at(double ex, double ey, double sx, double sy) {   /* (ex, ey) -> (sx, sy) is a ring's open closing joint */
+    for (int i = 0; i < g_ct_ngaps; i++) if (fabs(g_ct_gaps[i].x0 - ex) < 1e-12 && fabs(g_ct_gaps[i].y0 - ey) < 1e-12 && fabs(g_ct_gaps[i].x1 - sx) < 1e-12 && fabs(g_ct_gaps[i].y1 - sy) < 1e-12) return 1;
+    return 0;
+}
 static void ct_arcs_add(const McceEnt *x) {
+    for (int i = 0; i < g_ct_narcs; i++) { const CtArc *a = &g_ct_arcs[i]; if (a->cx == x->a[0] && a->cy == x->a[1] && a->r == x->a[2] && a->a0 == x->a[3] && a->sw == x->a[4]) return; }   /* each pass adds its ring again */
     if (g_ct_narcs == g_ct_carcs) { g_ct_carcs = g_ct_carcs ? 2 * g_ct_carcs : 64; g_ct_arcs = realloc(g_ct_arcs, (size_t)g_ct_carcs * sizeof *g_ct_arcs); }
     g_ct_arcs[g_ct_narcs++] = (CtArc){ x->a[0], x->a[1], x->a[2], x->a[3], x->a[4] };
 }
 static int ct_on_arc(const CtArc *a, double x, double y) {           /* on the circle and inside the arc's sweep */
-    double d = hypot(x - a->cx, y - a->cy); if (fabs(d - a->r) > 1e-7 * fmax(1, a->r)) return 0;
+    /* the same closeness along the arc as across it: the ring's next entity starts a few 1e-9 off the arc's computed end (buckle-v10
+       op 13: 7.7e-9 past an arc's end, whose last chord went out as a line) */
+    double el = 1e-7 * fmax(1, a->r), d = hypot(x - a->cx, y - a->cy); if (fabs(d - a->r) > el) return 0;
     if (fabs(a->sw) >= 2 * M_PI - 1e-9) return 1;
-    double t = atan2(y - a->cy, x - a->cx) - a->a0;
-    if (a->sw > 0) { while (t < -1e-9) t += 2 * M_PI; while (t > 2 * M_PI - 1e-9) t -= 2 * M_PI; return t <= a->sw + 1e-9 || t >= 2 * M_PI - 1e-9; }
-    while (t > 1e-9) t -= 2 * M_PI; while (t < -2 * M_PI + 1e-9) t += 2 * M_PI; return t >= a->sw - 1e-9 || t <= -2 * M_PI + 1e-9;
+    double t = atan2(y - a->cy, x - a->cx) - a->a0, ta = a->r > 0 ? fmax(1e-9, el / a->r) : 1e-9;
+    if (a->sw > 0) { while (t < -ta) t += 2 * M_PI; while (t > 2 * M_PI - ta) t -= 2 * M_PI; return t <= a->sw + ta || t >= 2 * M_PI - ta; }
+    while (t > ta) t -= 2 * M_PI; while (t < -2 * M_PI + ta) t += 2 * M_PI; return t >= a->sw - ta || t <= -2 * M_PI + ta;
 }
-static int ct_seg_arc(const Move *u, const Move *v) {                /* the ring arc a feed move lies on, -1 = none */
-    if (v->rapid || v->arc || fabs(u->p.z - v->p.z) > 1e-9 || hypot(v->p.x - u->p.x, v->p.y - u->p.y) < 1e-12) return -1;
+static int xy_seg_arc(double ux, double uy, double vx, double vy, double *dtp) {   /* the ring arc a chord lies on (-1 none); *dtp its sweep */
+    if (hypot(vx - ux, vy - uy) < 1e-12) return -1;
     for (int i = 0; i < g_ct_narcs; i++) {
         const CtArc *a = &g_ct_arcs[i];
-        if (!ct_on_arc(a, u->p.x, u->p.y) || !ct_on_arc(a, v->p.x, v->p.y)) continue;
-        double ta = atan2(u->p.y - a->cy, u->p.x - a->cx), tb = atan2(v->p.y - a->cy, v->p.x - a->cx), dt = tb - ta;
+        if (!ct_on_arc(a, vx, vy)) continue;
+        if (!ct_on_arc(a, ux, uy)) {
+            /* the arc's first chord from the previous ring entity's end across a joint MCCE leaves open (two arcs: FUN_18012b390 snaps
+               no ends, buckle-v6 op 28 radii 0.149933 / 0.15 at one angle): Mastercam's arc record starts wherever the last one ended -
+               u within chain_tol of the arc's start, v past it */
+            double sx = a->cx + a->r * cos(a->a0), sy = a->cy + a->r * sin(a->a0);
+            if (hypot(ux - sx, uy - sy) > cam_chain_tol(1) || hypot(vx - sx, vy - sy) <= 1e-7 * fmax(1, a->r)) continue;
+            double tv = atan2(vy - a->cy, vx - a->cx) - a->a0; while (tv > M_PI) tv -= 2 * M_PI; while (tv < -M_PI) tv += 2 * M_PI;
+            if ((tv > 0) != (a->sw > 0)) continue;
+        }
+        double ta = atan2(uy - a->cy, ux - a->cx), tb = atan2(vy - a->cy, vx - a->cx), dt = tb - ta;
         while (dt > M_PI) dt -= 2 * M_PI; while (dt < -M_PI) dt += 2 * M_PI;
         if ((dt > 0) != (a->sw > 0)) continue;                         /* the move runs along the arc's sweep direction */
+        if (dtp) *dtp = dt;
         return i;
     }
     return -1;
 }
+static int ct_seg_arc(const Move *u, const Move *v) {                /* the ring arc a feed move lies on, -1 = none */
+    if (v->rapid || v->arc) return -1;
+    return xy_seg_arc(u->p.x, u->p.y, v->p.x, v->p.y, NULL);
+}
+/* the tab writer FUN_180056be0 measures along the ctour's entities (line / arc lengths, decomp/mcmill_ctour.c l.9256-9640): a path
+   chord on an offset arc (NS-3, g_ct_arcs) counts with the arc's length and its points are on the arc (NAKTO op 5: a ramp 10.5 past
+   two rolled 45 deg corners, the NCI's 3.9617 against 3.9618 with chord lengths) */
+static double seg_tlen(double x0, double y0, double x1, double y1, int *ai, double *dtp) {
+    double dt = 0; int a = xy_seg_arc(x0, y0, x1, y1, &dt);
+    if (ai) *ai = a; if (dtp) *dtp = dt;
+    return a < 0 ? hypot(x1 - x0, y1 - y0) : g_ct_arcs[a].r * fabs(dt);
+}
+static void seg_tpt(double x0, double y0, double x1, double y1, int a, double dt, double u, double *x, double *y) {
+    if (u <= 0) { *x = x0; *y = y0; return; }
+    if (u >= 1) { *x = x1; *y = y1; return; }
+    if (a < 0) { *x = x0 + (x1 - x0) * u; *y = y0 + (y1 - y0) * u; return; }
+    const CtArc *c = &g_ct_arcs[a]; double t = atan2(y0 - c->cy, x0 - c->cx) + dt * u;
+    *x = c->cx + c->r * cos(t); *y = c->cy + c->r * sin(t);
+}
+static double ct_seg_slope(const Move *u, const Move *v, int a) {   /* dz per radian along ring arc a */
+    const CtArc *c = &g_ct_arcs[a]; double ta = atan2(u->p.y - c->cy, u->p.x - c->cx), tb = atan2(v->p.y - c->cy, v->p.x - c->cx), dt = tb - ta;
+    while (dt > M_PI) dt -= 2 * M_PI; while (dt < -M_PI) dt += 2 * M_PI;
+    return fabs(dt) > 0 ? (v->p.z - u->p.z) / fabs(dt) : 0;
+}
 static void ct_tag_arcs(MB *b, int from) {                           /* moves [from, b->n): runs on one ring arc tagged as that arc */
+    /* a run at one height, or a helix: the ramp tab's moves along an arc entity are one arc record each with its own end height
+       (buckle-v6 op 16 NCI: G3 at -5.6, G3 down to -6.6, G3 at -6.6 on one offset arc) - a run ends where dz / angle changes */
     for (int k = from > 0 ? from : 1; k < b->n; ) {
         int a = ct_seg_arc(&b->m[k - 1], &b->m[k]);
         if (a < 0) { k++; continue; }
-        int j = k + 1; while (j < b->n && ct_seg_arc(&b->m[j - 1], &b->m[j]) == a) j++;
+        double sl = ct_seg_slope(&b->m[k - 1], &b->m[k], a);
+        int j = k + 1; while (j < b->n && ct_seg_arc(&b->m[j - 1], &b->m[j]) == a && fabs(ct_seg_slope(&b->m[j - 1], &b->m[j], a) - sl) <= 1e-6 * fmax(1, fabs(sl))) j++;
         int id = ++g_arc_seq; if (g_arc_seq > 1000000000) g_arc_seq = 0;
         for (int i = k; i < j; i++) { b->m[i].arc = id; b->m[i].cx = g_ct_arcs[a].cx; b->m[i].cy = g_ct_arcs[a].cy; b->m[i].cw = g_ct_arcs[a].sw < 0; }
         k = j;
@@ -1598,6 +1746,12 @@ static void ct_tag_arcs(MB *b, int from) {                           /* moves [f
 /* The contour offset through the port of MCCECalcContourOffset (mcce_ctour.c): the exact entities of the chain, the parameters of ccomp_pock
    (decomp/mccore_ccomp_pock2.c l.150-175; d > 0 = left of travel), true arcs tessellated as cam_chain_polyline does. 0 = not used (refused or switched off): the caller
    keeps the Clipper offset; 1 = *out is the offset (possibly empty). On by default (user decision D-4, 2026-11-08), MCCE_CTOFF=0 switches it off: formats/mcce_ctour_offset.md. */
+/* Optimize cutter comp in control on an open chain (FUN_180051990, decomp/mcmill_all.c l.56133-56148): after the offset by
+   d + 1.01 D/2 on the cut side, ccomp_pock_from_ctour again on its result (pock_bound_to_ctour writes the first bound back into
+   the ctour, decomp/mccore_ccomp_pock.c l.58-63) by 1.01 D/2 on the other side, minimum fillet angle pi (ccomp_pock: 179.1
+   degrees) and flag '\0' (MCCECalcContourOffset flags 0x60027, decomp/mccore_ccomp_pock2.c l.150-175). ct_offset sets
+   g_ctoff_back to 1.01 D/2 around the chain_offset call; ctoff_port does the second offset and sets g_ctoff_back_done. */
+static double g_ctoff_back; static int g_ctoff_back_done;
 static int ctoff_port(const CamParams *p, const Chain *ch, const double *xy, int n, double dist, CPaths *out, McceEnt **ring, int *nring) {
     const char *e = getenv("MCCE_CTOFF");
     if ((e && atoi(e) == 0) || !ofile || p->side == SIDE_ON) return 0;
@@ -1607,17 +1761,33 @@ static int ctoff_port(const CamParams *p, const Chain *ch, const double *xy, int
     int left = p->side == 1;
     if (ch->closed && !p->side_rel) left = (p->side == SIDE_INSIDE) == (a > 0);   /* (as ctoff_dump: an open chain's side is left / right of travel) */
     double d = left ? dist : -dist, ang = p->roll == 2 ? 0.5729577951308232 : p->roll == 1 ? 44.99999063801583 : 179.1;
-    McceEnt *ents = malloc((size_t)ch->n * sizeof(McceEnt));
-    for (int i = 0; i < ch->n; i++) {
-        const Ent *E = &ofile->ents[ch->ent[i]]; int r = ch->rev[i]; McceEnt *x = &ents[i];
-        memset(x, 0, sizeof *x);
-        if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; x->id = 'L'; x->a[0] = u.x; x->a[1] = u.y; x->a[2] = v.x; x->a[3] = v.y; }
-        else { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; }
-    }
-    McceShape in = { ents, ch->n, a > 0 ? 1 : -1, 0 };
+    McceEnt *ents = malloc((size_t)ch->n * sizeof(McceEnt)); int ne = ct_mcce_input(ch, ents);
+    McceShape in = { ents, ne, a > 0 ? 1 : -1, 0 };
     McceResult res = mcce_contour_offset(&in, 1, d, p->ct_nolook ? 0x60027 : 0x40027, ang, cam_chain_tol(1), g_nc_tol, 0.75 * g_nc_tol);
     free(ents);
     if (res.refused) { if (getenv("MCCE_DEBUG")) fprintf(stderr, "ctoff: refused: %s\n", res.refused); return 0; }
+    if (g_ctoff_back > 0 && !ch->closed) {                   /* the optimize step's second offset (above) */
+        if (res.n < 1 || res.s[0].n < 1) { mcce_shapes_free(&res); return 0; }
+        McceEnt *e2 = malloc((size_t)(res.s[0].n > 0 ? res.s[0].n : 1) * sizeof(McceEnt)); int n2 = mcce_ctour_reread(res.s[0].e, res.s[0].n, e2, fmax(g_nc_tol, cam_chain_tol(1)), CAM_SYS_TOL);
+        McceShape in2 = { e2, n2, res.s[0].dir, 0 };
+        const char *dp = getenv("MCCE_CTOFF_DUMP");          /* the DLL oracle's case for this second call (as ctoff_dump) */
+        FILE *df = dp ? fopen(dp, "a") : NULL;
+        if (df) {
+            static _Thread_local int seq2;
+            fprintf(df, "case b%d_%d 1 %.17g %x %.17g %.17g %.17g %.17g 1\n", getpid(), seq2++, left ? -g_ctoff_back : g_ctoff_back, 0x60027, 179.1, cam_chain_tol(1), g_nc_tol, 0.75 * g_nc_tol);
+            fprintf(df, "sh %d 0 %d\n", in2.dir == 1 ? 1 : -1, in2.n);
+            for (int i = 0; i < in2.n; i++) {
+                const McceEnt *x = &in2.e[i];
+                if (x->id == 'L') fprintf(df, "L %.17g %.17g %.17g %.17g\n", x->a[0], x->a[1], x->a[2], x->a[3]);
+                else fprintf(df, "A %.17g %.17g %.17g %.17g %.17g\n", x->a[0], x->a[1], x->a[2], x->a[3], x->a[4]);
+            }
+            fclose(df);
+        }
+        McceResult r2 = mcce_contour_offset(&in2, 1, left ? -g_ctoff_back : g_ctoff_back, 0x60027, 179.1, cam_chain_tol(1), g_nc_tol, 0.75 * g_nc_tol);
+        mcce_shapes_free(&res); free(e2); res = r2;
+        if (res.refused) { if (getenv("MCCE_DEBUG")) fprintf(stderr, "ctoff: optimize back offset refused: %s\n", res.refused); return 0; }
+        g_ctoff_back_done = 1;
+    }
     if (ch->closed && res.n && res.s[0].dir == 0) { if (getenv("MCCE_DEBUG")) fprintf(stderr, "ctoff: refused: a chain this program calls closed that MCCE treats as open (gap over chain_tol)\n"); mcce_shapes_free(&res); return 0; }   /* ours: a refusal only, the Clipper path as before */
     if (getenv("MCCE_DEBUG")) fprintf(stderr, "ctoff: ported\n");
     for (int i = 0; i < res.n; i++) for (int k = 0; k < res.s[i].n; k++) if (res.s[i].e[k].id == 'A') ct_arcs_add(&res.s[i].e[k]);   /* NS-3 */
@@ -1628,20 +1798,22 @@ static int ctoff_port(const CamParams *p, const Chain *ch, const double *xy, int
     for (int i = 0; i < npath; i++) {
         int cap = 256, m = 0; double *q = malloc((size_t)cap * 2 * sizeof(double));
 #define CTP(X, Y) do { if (m == cap) { cap *= 2; q = realloc(q, (size_t)cap * 2 * sizeof(double)); } q[2 * m] = (X); q[2 * m + 1] = (Y); m++; } while (0)
+        /* the ring's start, then each entity's END: Mastercam's records end at their entity's own end (pock_bound_to_ctour, the ctour's
+           point per record) and start where the last one ended - across a joint the ring leaves open (two arcs) the vertices are the ends,
+           not the next entity's start (buckle-v6 op 28) */
         for (int k = 0; k < res.s[i].n; k++) {
             McceEnt *x = &res.s[i].e[k];
-            if (x->id == 'L') CTP(x->a[0], x->a[1]);
+            if (k == 0) { if (x->id == 'L') CTP(x->a[0], x->a[1]); else CTP(x->a[0] + x->a[2] * cos(x->a[3]), x->a[1] + x->a[2] * sin(x->a[3])); }
+            if (x->id == 'L') CTP(x->a[2], x->a[3]);
             else {
                 double step = x->a[2] > p->tol ? 2 * acos(1 - p->tol / x->a[2]) : M_PI / 8; if (step > M_PI / 90) step = M_PI / 90;   /* ours: finer than cam_chain_polyline so that the start-point test of chain_offset (0.01 d + 1e-3 from the loop) holds */
                 int steps = (int)ceil(fabs(x->a[4]) / step); if (steps < 2) steps = 2;
-                for (int j = 0; j < steps; j++) { double t = x->a[3] + x->a[4] * j / steps; CTP(x->a[0] + x->a[2] * cos(t), x->a[1] + x->a[2] * sin(t)); }
+                for (int j = 1; j <= steps; j++) { double t = x->a[3] + x->a[4] * j / steps; CTP(x->a[0] + x->a[2] * cos(t), x->a[1] + x->a[2] * sin(t)); }
             }
         }
-        if ((!ch->closed || res.s[i].dir == 0) && res.s[i].n) {         /* an open pass: its last end as well (a closed ring of a chain the program calls closed ends on its first point) */
-            McceEnt *x = &res.s[i].e[res.s[i].n - 1];
-            if (x->id == 'L') CTP(x->a[2], x->a[3]);
-            else { double t = x->a[3] + x->a[4]; CTP(x->a[0] + x->a[2] * cos(t), x->a[1] + x->a[2] * sin(t)); }
-        }
+        /* a closed ring of a chain the program calls closed ends on its first point (the closing chord is the path's own) */
+        if (ch->closed && res.s[i].dir != 0 && m >= 2 && hypot(q[2 * m - 2] - q[0], q[2 * m - 1] - q[1]) < 1e-9) m--;
+        else if (ch->closed && res.s[i].dir != 0 && m >= 2 && g_ct_ngaps < 64) g_ct_gaps[g_ct_ngaps++] = (CtGap){ q[2 * m - 2], q[2 * m - 1], q[0], q[1] };
 #undef CTP
         out->p[i].n = m; out->p[i].xy = q;
     }
@@ -1763,7 +1935,21 @@ static CPaths chain_offset(const CamParams *p, const Chain *ch, const double *xy
                         }
                         if (dmin < best) { best = dmin; ex = qx; ey = qy; }
                     }
-                    if (hypot(sx - xy[0], sy - xy[1]) < 1e-9 && concave_start(ofile, ch, dist, ex, ey, p->roll, p->ct_rec_tol, &exs, &eys)) exact_start = 1;
+                    int cs_want = 0;
+                    if (hypot(sx - xy[0], sy - xy[1]) < 1e-9 && concave_start(ofile, ch, dist, ex, ey, p->roll, p->ct_rec_tol, &exs, &eys, &cs_want)) exact_start = 1;
+                    /* the corner is the port's ring vertex where the offset of the chain's first entity starts (MCCE's own trim, = mcce.dll):
+                       buckle-v10 op 12, a 0.003 line closing the chain between arcs whose offsets (r 7.0935 / 0.15) are within 1e-4 of
+                       tangent - the carriers of the chain's arcs miss each other, Mastercam's ctour radii (8.593433, ct_mcce_input) cross
+                       twice 2e-4 apart, the NCI start 19.684441, 19.104364 = the ring vertex between them */
+                    if (cs_want && ring) {
+                        for (int i = 0; i < nring; i++) {
+                            if (ring[i].src_ent != 0 || ring[(i + nring - 1) % nring].src_ent == 0) continue;
+                            const McceEnt *re = &ring[i];
+                            double vx = re->id == 'L' ? re->a[0] : re->a[0] + re->a[2] * cos(re->a[3]), vy = re->id == 'L' ? re->a[1] : re->a[1] + re->a[2] * sin(re->a[3]);
+                            if (hypot(vx - ex, vy - ey) < 0.05 * dist + 1e-3) { exs = vx; eys = vy; exact_start = 1; }
+                            break;
+                        }
+                    }
                     if (best < 0.01 * dist + 1e-3) {              /* only when that point is really on the loop */
                         int at_start = hypot(sx - xy[0], sy - xy[1]) < 1e-9;
                         sx = ex; sy = ey;
@@ -1828,7 +2014,8 @@ static CPaths chain_offset(const CamParams *p, const Chain *ch, const double *xy
      from the cut, then back by b with angle 0.01 (every corner rolled): the chain's outside corners get radius b;
    - then with an internal corner rounding radius r (+0x228 = 0x1450) > tol: offset by r + d on the cut side, back by r to the
      other side with angle 0.01: the toolpath's inside corners get radius r (failing that, the plain offset by d).
-   Closed chains here; open chains: refused (ours, the open offset of this program has no such step). Returns the loops, or
+   Closed chains here; open chains: Optimize through the contour offset port (ctoff_port, g_ctoff_back), corner rounding /
+   break refused (ours, not ported). Returns the loops, or
    n = 0 with *why set. */
 static CPaths chain_offset(const CamParams *p, const Chain *ch, const double *xy, int n, double dist, double sx, double sy, double ttx, double tty, int *free_right);
 static void loops_orient_like(CPaths *l, int ccw) { for (int i = 0; i < l->n; i++) if ((cl_area(&l->p[i]) > 0) != ccw) reverse_path(&l->p[i]); }
@@ -1840,7 +2027,15 @@ static CPaths ct_offset(const CamParams *p, const Chain *ch, const double *xy, i
     *why = NULL;
     if (!ct_corners(p) || p->side == SIDE_ON) return chain_offset(p, ch, xy, n, dist, sx, sy, ttx, tty, free_right);
     CPaths none = { 0 };
-    if (!ch->closed) { *why = "internal corner rounding / external corner break / optimize cutter comp on an open chain are not generated here (ours)"; return none; }
+    if (!ch->closed && ct_optimize(p)) {                      /* FUN_180051990 l.56133-56148 on an open chain: the port's two offsets */
+        double rr = p->tool_dia / 2 * 1.01;
+        g_ctoff_back = rr; g_ctoff_back_done = 0;
+        CPaths l = chain_offset(p, ch, xy, n, dist + rr, sx, sy, ttx, tty, free_right);
+        g_ctoff_back = 0;
+        if (!g_ctoff_back_done) { cl_free(&l); *why = "optimize cutter comp in control on an open chain: the chain is not one the contour offset port (MCCECalcContourOffset) takes (ours: refused)"; return none; }
+        return l;
+    }
+    if (!ch->closed) { *why = "internal corner rounding / external corner break on an open chain are not generated here (ours)"; return none; }
     /* which way the cut side lies (chain_offset's rule): outside = growing the loop */
     CPath one = { (double *)xy, n }; int ccw = cl_area(&one) > 0, side = p->side;
     if (p->side_rel) side = (side == 1) == ccw ? SIDE_INSIDE : SIDE_OUTSIDE;
@@ -1933,6 +2128,7 @@ static void lead_in(MB *b, const CamParams *p, const LeadS *L, double sx, double
     int k = lead_steps(r, sw, p->tol), k0 = b->n; for (int j = 1; j < k; j++) mv(b, 0, cx + r * cos(a0 + sw * j / k), cy + r * sin(a0 + sw * j / k), za + (z - za) * j / k, lf);
     mv(b, 0, sx, sy, z, lf);
     ps_arc_rec(b, k0, b->n - 1, cx, cy, sw < 0);               /* Smoothing: one arc record */
+    mb_tag_arc(b, k0, cx, cy, sw < 0);                         /* FUN_180051990's lead arc piece: one arc record in the NCI */
 }
 static void lead_out(MB *b, const CamParams *p, const LeadS *L, double ex, double ey, double tx, double ty, double z) {
     double lf = p->lead_fout_on && p->lead_fout_v > 0 && p->lead_on ? p->lead_fout_v : p->feed;   /* Override feed rate (the writer l.8139-8160) */
@@ -1946,6 +2142,7 @@ static void lead_out(MB *b, const CamParams *p, const LeadS *L, double ex, doubl
     double a0 = atan2(ey - cy, ex - cx), a1 = a0 + sw, zx = z + L->dza;
     int k = lead_steps(r, sw, p->tol), k0 = b->n; for (int j = 1; j <= k; j++) mv(b, 0, cx + r * cos(a0 + sw * j / k), cy + r * sin(a0 + sw * j / k), z + (zx - z) * j / k, lf);
     ps_arc_rec(b, k0, b->n - 1, cx, cy, sw < 0);               /* Smoothing: one arc record */
+    mb_tag_arc(b, k0, cx, cy, sw < 0);                         /* FUN_180051990's lead arc piece: one arc record in the NCI */
     if (L->len > 0) { V3 e = lastp(b);
         if (L->perp) mv(b, 0, e.x - cos(a1) * sg * sg * L->len, e.y - sin(a1) * sg * sg * L->len, zx + L->dzl, lf);   /* sg x leftnormal(u), u = (-sin a1, cos a1) sg */
         else mv(b, 0, e.x - sin(a1) * sg * L->len, e.y + cos(a1) * sg * L->len, zx + L->dzl, lf); }
@@ -1980,24 +2177,27 @@ static double tab_run(const CamParams *p, double dz) {   /* ours: the 45 deg run
     return fabs(deg - 45) < 1e-9 ? dz : dz / tan(deg * M_PI / 180);
 }
 /* Full tabs (record 0x1398 on; formats/contour_100_plan.md 2): the tab writer FUN_180056be0 (decomp/mcmill_ctour.c
-   l.8979-9165; the arguments of its calls read from the disassembly, mcmill.dll 0x180059a40-0x180059b51 and
-   0x18005ab70-0x18005ad3e) with Vertical moves (tab +0x4c = record 0x139c = 0; Ramp leaves for the writer's ramp branch,
-   cut_path_ramp_tabs). At the tab's start the tool rises: "Use feed plane for full height tabs" (0x13b9) ->
-   to the feed plane (init_depth) at the cutting feed, or a rapid with rapid retract (op +0x141 = record 0x1a9); else mccore
-   retract_move (retract_up up to tab_rise_z). At the tab's end: without leads (op +0x888 off, or entry +0x890 and exit
-   +0x8d8 off) a rapid at the raised height to the end point, then down to the cut depth (gr_lin_mill, the cut's motion
-   type); with them FUN_18005ab70: the contour lead application FUN_180051990 on the two-record path from the tab's end
-   (param_8 / param_10 = 1: the entry always, also with "first depth cut only"), a rapid at the raised height to the
-   entry's start, down to the cut depth, the entry's lines / arcs AT the cut depth (its ramp heights are not used), onto
-   the tab's end point; no entry piece -> the rapid to the end point. Full tabs apply at every depth (the writer's test:
-   tab +0x48 set, l.8981). The span is the partial tabs' (checked against Mastercam's NCI: BRACKET4 op 15, NAKTO op 5).
-   Unverified: no stored op with Full tabs exists in the part corpora (scan 2026-11-04). */
+   l.8979-9220) with Vertical moves (tab +0x4c = record 0x139c = 0; Ramp leaves for the writer's ramp branch,
+   cut_path_ramp_tabs), in a contour pass (param_14 != 2: bVar50 = [rsp+0x71] = param_14 == 2, mcmill.dll 0x180056e8c-
+   0x180056e9a, tested at 0x180058bf5 / 0x180059a26 -> 0x180059d45). At the tab's start (l.9007-9055) the tool rises:
+   "Use feed plane for full height tabs" (0x13b9) -> to the feed plane (init_depth) at the cutting feed, or a rapid with
+   rapid retract (op +0x141 = record 0x1a9); else mccore retract_move (retract_up up to tab_rise_z), which clears the
+   tool-down flag acStack_12b90 (decomp/mccore_moves.c l.276; it was set to 1 at l.9031). At the tab's end (l.9226-9246,
+   mcmill.dll 0x18005a2b4-0x18005a2fb) a rapid at the raised height dStack_12af0 to the end point, then mccore plunge_move
+   (0x18089ed00, decomp/mccore_moves.c l.84-196) with that flag and param_5 = 0: flag clear (after retract_move) -> a rapid
+   down to the feed plane (init_depth; to the depth itself when that is not below the feed plane - tol), then the plunge
+   feed (op +0x318 = record 0x380) to the depth; flag set (the feed plane option) -> the plunge feed straight down (same XY).
+   Checked: Router.mcam op 2 (SST Samples, Full, 4 tabs), 37 / 37 NCI records. The leads at a tab's end (FUN_18005ab70) are
+   the Tab Cutoff pass's (bVar50, cut_tab_cutoff), not a contour pass's. Full tabs apply at every depth (the writer's test:
+   tab +0x48 set, l.8981). The span is the partial tabs' (checked against Mastercam's NCI: BRACKET4 op 15, NAKTO op 5). */
+static double tab_feed_plane(const CamParams *p);
 static void path_at(const CPath *c, int closed, double sv, double *x, double *y, double *tx, double *ty) {
     int n = closed ? c->n + 1 : c->n; double s = 0;
     for (int i = 1; i < n; i++) {
-        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], L = hypot(x1 - x0, y1 - y0);
-        if (L <= 0) continue;
-        if (sv <= s + L || i == n - 1) { double u = (sv - s) / L; u = u < 0 ? 0 : u > 1 ? 1 : u; *x = x0 + (x1 - x0) * u; *y = y0 + (y1 - y0) * u; *tx = (x1 - x0) / L; *ty = (y1 - y0) / L; return; }
+        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], Lc = hypot(x1 - x0, y1 - y0);
+        if (Lc <= 0) continue;
+        int a; double dt, L = seg_tlen(x0, y0, x1, y1, &a, &dt);
+        if (sv <= s + L || i == n - 1) { double u = (sv - s) / L; u = u < 0 ? 0 : u > 1 ? 1 : u; seg_tpt(x0, y0, x1, y1, a, dt, u, x, y); *tx = (x1 - x0) / Lc; *ty = (y1 - y0) / Lc; return; }
         s += L;
     }
     *x = c->xy[0]; *y = c->xy[1]; *tx = 1; *ty = 0;
@@ -2013,27 +2213,23 @@ static int cut_path_full_tabs(MB *b, const CamParams *p, const CPath *c, int clo
     for (int t = 0; t < nt; t++) { if (tc[t] - H < 0 || tc[t] + H > per) { g_tab_why = 5; return -5; }   /* a span over the path's start: NOT DECODED (refused) */
         sp[2 * ns] = tc[t] - H; sp[2 * ns + 1] = tc[t] + H; ns++; }
     for (int i = 1; i < ns; i++) for (int j = i; j > 0 && sp[2 * j] < sp[2 * j - 2]; j--) { double a = sp[2 * j], bb = sp[2 * j + 1]; sp[2 * j] = sp[2 * j - 2]; sp[2 * j + 1] = sp[2 * j - 1]; sp[2 * j - 2] = a; sp[2 * j - 1] = bb; }
-    LeadS qi, qo; lead_sides(p, &qi, &qo); qi.dzl = qi.dza = 0;
-    int leads = p->lead_on && (p->lead_in_on || p->lead_out_on);
     int n = closed ? c->n + 1 : c->n, k = 0; double s = 0;
     for (int i = 1; i < n; i++) {
-        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], L = hypot(x1 - x0, y1 - y0);
+        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], dt; int sa;
+        double L = seg_tlen(x0, y0, x1, y1, &sa, &dt);
         while (k < ns && sp[2 * k] < s + L - 1e-9) {
             double ax, ay, bx, by, tx, ty, u = L > 0 ? (sp[2 * k] - s) / L : 0;
-            ax = x0 + (x1 - x0) * u; ay = y0 + (y1 - y0) * u;
+            seg_tpt(x0, y0, x1, y1, sa, dt, u, &ax, &ay);
             mv_nd(b, 0, ax, ay, z, p->feed);
-            double raised;
-            if (p->tab_fplane) { raised = p->top_z + p->feed_plane; mv_nd(b, p->feed_retract ? 0 : 1, ax, ay, raised, p->feed_retract ? p->feed : 0); }
-            else { retract_up(b, p, p->tab_rise_z); raised = lastp(b).z; }
+            double raised, zf = tab_feed_plane(p); int down;   /* down: acStack_12b90, the tool-down flag plunge_move gets */
+            if (p->tab_fplane) { raised = p->top_z + p->feed_plane; mv_nd(b, p->feed_retract ? 0 : 1, ax, ay, raised, p->feed_retract ? p->feed : 0); down = 1; }
+            else { retract_up(b, p, p->tab_rise_z); raised = lastp(b).z; down = 0; }
             path_at(c, closed, sp[2 * k + 1], &bx, &by, &tx, &ty);
-            if (leads && lead_has(&qi)) {
-                double lx, ly; lead_start(p, &qi, bx, by, tx, ty, &lx, &ly, NULL);
-                mv_nd(b, 1, lx, ly, raised, 0); mv_nd(b, 0, lx, ly, z, p->feed);
-                int m0 = b->n; lead_in(b, p, &qi, bx, by, tx, ty, z);
-                if (b->n > m0) { V3 f = b->m[m0].p; if (fabs(f.x - lx) < 1e-12 && fabs(f.y - ly) < 1e-12 && fabs(f.z - z) < 1e-12) { memmove(&b->m[m0], &b->m[m0 + 1], (b->n - m0 - 1) * sizeof(Move)); b->n--; } }
-            } else { mv_nd(b, 1, bx, by, raised, 0); mv_nd(b, 0, bx, by, z, p->feed); }
+            mv_nd(b, 1, bx, by, raised, 0);                    /* gr_lin_mill(0, the end, dStack_12af0) */
+            if (!down) mv_nd(b, 1, bx, by, z + CAM_SYS_TOL < zf ? zf : z, 0);   /* plunge_move, flag clear */
+            mv_nd(b, 0, bx, by, z, p->plunge_feed);            /* plunge_move: op +0x318 */
             /* continue from the tab's end: skip the vertices inside the span */
-            while (i < n && sp[2 * k + 1] > s + L + 1e-9) { s += L; i++; if (i >= n) break; x0 = c->xy[2 * (i - 1)]; y0 = c->xy[2 * (i - 1) + 1]; x1 = c->xy[2 * (i % c->n)]; y1 = c->xy[2 * (i % c->n) + 1]; L = hypot(x1 - x0, y1 - y0); }
+            while (i < n && sp[2 * k + 1] > s + L + 1e-9) { s += L; i++; if (i >= n) break; x0 = c->xy[2 * (i - 1)]; y0 = c->xy[2 * (i - 1) + 1]; x1 = c->xy[2 * (i % c->n)]; y1 = c->xy[2 * (i % c->n) + 1]; L = seg_tlen(x0, y0, x1, y1, NULL, NULL); }
             k++;
             if (i >= n) return 0;
         }
@@ -2283,8 +2479,9 @@ static int cut_path_ramp_tabs(MB *b, const CamParams *p, const CPath *c, int clo
     }
     int n = closed ? c->n + 1 : c->n, nv = 0;
     double *ends = malloc((size_t)n * sizeof(double)), s = 0;
-    for (int i = 1; i < n; i++) { double L = hypot(c->xy[2 * (i % c->n)] - c->xy[2 * (i - 1)], c->xy[2 * (i % c->n) + 1] - c->xy[2 * (i - 1) + 1]);
-        if (L <= 0) continue; s += L; ends[nv++] = s; }
+    for (int i = 1; i < n; i++) { if (hypot(c->xy[2 * (i % c->n)] - c->xy[2 * (i - 1)], c->xy[2 * (i % c->n) + 1] - c->xy[2 * (i - 1) + 1]) <= 0) continue;
+        double L = seg_tlen(c->xy[2 * (i - 1)], c->xy[2 * (i - 1) + 1], c->xy[2 * (i % c->n)], c->xy[2 * (i % c->n) + 1], NULL, NULL);
+        s += L; ends[nv++] = s; }
     if (!nv) { free(ends); return 0; }
     int cap = 16 * (ns + 1) + 4 * n;
     TKnot *ka = malloc((size_t)cap * sizeof(TKnot)), *kb = malloc((size_t)cap * sizeof(TKnot)); int na = 0, nb = 0;
@@ -2325,12 +2522,14 @@ emit:;
     if (bspan > 0) { b->m[b->n - 1].p.z = P.top; k = 1; }    /* record 1 at the tab's top (l.9811) */
     if (getenv("MCAM_TAB_DEBUG")) { fprintf(stderr, "ramp tabs z %g per %g bspan %g:", z, per, bspan); for (int i = 0; i < nb; i++) fprintf(stderr, " (%g %g%s)", kb[i].s, kb[i].z, kb[i].rapid ? " r" : ""); fprintf(stderr, "\n"); }   /* ours (tests) */
     for (int i = 1; i < n; i++) {
-        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], L = hypot(x1 - x0, y1 - y0);
-        if (L <= 0) continue;
+        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], dt; int sa;
+        if (hypot(x1 - x0, y1 - y0) <= 0) continue;
+        double L = seg_tlen(x0, y0, x1, y1, &sa, &dt);
         int at_end = 0;
         while (k < nb && kb[k].s <= sprev + L + 1e-9) {
-            double u = (kb[k].s - sprev) / L; u = u < 0 ? 0 : u > 1 ? 1 : u;
-            mv_nd(b, kb[k].rapid, x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, kb[k].z, kb[k].rapid ? 0 : p->feed);
+            double u = (kb[k].s - sprev) / L, qx, qy; u = u < 0 ? 0 : u > 1 ? 1 : u;
+            seg_tpt(x0, y0, x1, y1, sa, dt, u, &qx, &qy);
+            mv_nd(b, kb[k].rapid, qx, qy, kb[k].z, kb[k].rapid ? 0 : p->feed);
             if (kb[k].s >= sprev + L - 1e-9) at_end = 1;
             k++;
         }
@@ -2347,7 +2546,7 @@ emit:;
    local_1278; with control compensation, bVar22, the chain itself - refused here). It cuts only the tabs (decomp/mcmill_ctour.c
    l.9081-9120, 9160-9220): per tab, at its start - without leads (op +0x888 off, or entry +0x890 and exit +0x8d8 off) a rapid at
    dStack_12af0 (retract 0x189 -> its height, else clearance 0x179, else the feed plane: tab_rise_z) to the start, else
-   FUN_18005ab70 (the entry lead as at a Full tab's end, at the cut depth); down to the depth (the cut's motion, feed); along the
+   FUN_18005ab70 (the entry lead at the cut depth; mcmill.dll 0x180059a40-0x180059b51, bVar50 only); down to the depth (the cut's motion, feed); along the
    span at the depth; at its end - without the exit (+0x888 or +0x8d8 off) mccore retract_move, else FUN_18005afc0 (mcmill.dll
    0x18005afc0: the lead application on [the entity at t - 0.06 as a line, the end] with the flags of FUN_18005ab70, the exit
    pieces at the depth, then retract_move from the last; no piece -> no retract). A span carried over entity ends cuts the whole
@@ -2355,6 +2554,7 @@ emit:;
    chain's lines (the chord from t - 0.06 is that line); elsewhere (an arc: the chord differs from the tangent) refused. */
 static int tab_centres(const CamParams *p, const CPath *c, int closed, double per, double H, double *tc);
 static double path_len(const CPath *c, int closed);
+static double path_tlen(const CPath *c, int closed);
 static _Thread_local const Ent **g_tcl; static _Thread_local int g_tcn; static _Thread_local double g_tcoff;   /* the chain's lines and the last pass's offset */
 static int tab_line_dir(double x, double y, double tx, double ty, double *dx, double *dy) {
     for (int i = 0; i < g_tcn; i++) {
@@ -2368,7 +2568,7 @@ static int tab_line_dir(double x, double y, double tx, double ty, double *dx, do
     return 0;
 }
 static int cut_tab_cutoff(MB *b, const CamParams *p, const CPath *c, double z) {
-    double per = path_len(c, 1), tab_z = p->final_z + p->bt_eff + p->tab_h, dz = tab_z - z, H = p->tab_w / 2 + p->tool_dia / 2;
+    double per = path_tlen(c, 1), tab_z = p->final_z + p->bt_eff + p->tab_h, dz = tab_z - z, H = p->tab_w / 2 + p->tool_dia / 2;
     double rl = dz > 0 ? tab_run(p, dz) : 0, tc[CAM_TAB_MAX], sp[2 * CAM_TAB_MAX];
     if (p->tabs <= 0 || !(per > 2 * H + 2 * rl)) return 0;    /* (cut_path's test) */
     int nt = tab_centres(p, c, 1, per, H, tc), ns = 0;
@@ -2390,7 +2590,7 @@ static int cut_tab_cutoff(MB *b, const CamParams *p, const CPath *c, double z) {
         } else { if (!b->n) mv(b, 1, ax, ay, p->clearance, 0); mv_nd(b, 1, ax, ay, hz, 0); mv_nd(b, 0, ax, ay, z, p->feed); }
         double s = 0;                                          /* along the span at the depth */
         for (int i = 1; i < n; i++) {
-            double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], L = hypot(x1 - x0, y1 - y0);
+            double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], L = seg_tlen(x0, y0, x1, y1, NULL, NULL);
             if (s + L > sp[2 * k] + 1e-9 && s + L < sp[2 * k + 1] - 1e-9) mv_nd(b, 0, x1, y1, z, p->feed);
             s += L;
         }
@@ -2420,9 +2620,13 @@ static int tab_centres(const CamParams *p, const CPath *c, int closed, double pe
             for (int i = 1; i < n; i++) {
                 double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], ex = c->xy[2 * (i % c->n)] - x0, ey = c->xy[2 * (i % c->n) + 1] - y0;
                 double L = hypot(ex, ey), u = L > 0 ? ((qx - x0) * ex + (qy - y0) * ey) / (L * L) : 0; u = u < 0 ? 0 : u > 1 ? 1 : u;
-                double d = hypot(x0 + ex * u - qx, y0 + ey * u - qy);
-                if (d < best) { best = d; bs = s0 + u * L; }
-                s0 += L;
+                double d = hypot(x0 + ex * u - qx, y0 + ey * u - qy), dt; int sa;
+                double Lt = L > 0 ? seg_tlen(x0, y0, x0 + ex, y0 + ey, &sa, &dt) : 0;
+                if (d < best) { best = d; double ut = u;
+                    if (L > 0 && sa >= 0) { const CtArc *ca = &g_ct_arcs[sa]; double tq = atan2(qy - ca->cy, qx - ca->cx) - atan2(y0 - ca->cy, x0 - ca->cx);   /* on an arc: the angle's share */
+                        while (tq > M_PI) tq -= 2 * M_PI; while (tq < -M_PI) tq += 2 * M_PI; ut = tq / dt; ut = ut < 0 ? 0 : ut > 1 ? 1 : ut; }
+                    bs = s0 + ut * Lt; }
+                s0 += Lt;
             }
             if (best < H + p->tool_dia) tc[nt++] = bs;          /* only tabs that belong to this loop */
         }
@@ -2434,9 +2638,14 @@ static double path_len(const CPath *c, int closed) {
     for (int i = 1; i < n; i++) per += hypot(c->xy[2 * (i % c->n)] - c->xy[2 * (i - 1)], c->xy[2 * (i % c->n) + 1] - c->xy[2 * (i - 1) + 1]);
     return per;
 }
+static double path_tlen(const CPath *c, int closed) {          /* along the ctour's entities (seg_tlen) */
+    int n = closed ? c->n + 1 : c->n; double per = 0;
+    for (int i = 1; i < n; i++) per += seg_tlen(c->xy[2 * (i - 1)], c->xy[2 * (i - 1) + 1], c->xy[2 * (i % c->n)], c->xy[2 * (i % c->n) + 1], NULL, NULL);
+    return per;
+}
 static int cut_path(MB *b, const CamParams *p, const CPath *c, int closed, double z, int with_tabs) {
     int n = closed ? c->n + 1 : c->n;
-    double per = path_len(c, closed);
+    double per = path_tlen(c, closed);
     double tab_z = p->final_z + p->bt_eff + p->tab_h, dz = tab_z - z, H = p->tab_w / 2 + p->tool_dia / 2;
     double rl = dz > 0 ? tab_run(p, dz) : 0;
     double tc[CAM_TAB_MAX]; int nt = 0;
@@ -2451,8 +2660,8 @@ static int cut_path(MB *b, const CamParams *p, const CPath *c, int closed, doubl
     double s = 0;
     for (int i = 1; i < n; i++) {
         double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1];
-        double L = hypot(x1 - x0, y1 - y0);
-        if (!nt) { mv(b, 0, x1, y1, z, p->feed); s += L; continue; }
+        if (!nt) { mv(b, 0, x1, y1, z, p->feed); continue; }
+        double dt; int sa; double L = seg_tlen(x0, y0, x1, y1, &sa, &dt);
         double cuts[8 * CAM_TAB_MAX + 1]; int nc = 0;                     /* profile breakpoints inside this segment */
         for (int t = 0; t < nt; t++) for (int k = -1; k <= 1; k++) {
             double pts[2] = { tc[t] - H, tc[t] + H };
@@ -2462,11 +2671,13 @@ static int cut_path(MB *b, const CamParams *p, const CPath *c, int closed, doubl
         cuts[nc++] = s + L;
         for (int k = 0; k < nc; k++) {
             if (k > 0 && cuts[k] - cuts[k - 1] < 1e-9) continue;   /* a span end listed twice */
-            double u = L > 0 ? (cuts[k] - s) / L : 1, x = x0 + (x1 - x0) * u, y = y0 + (y1 - y0) * u;
+            double u = L > 0 ? (cuts[k] - s) / L : 1, x, y; seg_tpt(x0, y0, x1, y1, sa, dt, u, &x, &y);
             double za = TABZ(cuts[k], -1), zb = TABZ(cuts[k], 1);   /* vertical: arrive at the left height, then up / down */
             if (b->n && fabs(b->m[b->n - 1].p.x - x) < 1e-12 && fabs(b->m[b->n - 1].p.y - y) < 1e-12 && fabs(b->m[b->n - 1].p.z - za) < 1e-12) {}
             else mv(b, 0, x, y, za, p->feed);
-            if (fabs(zb - za) > 1e-12) mv(b, 0, x, y, zb, p->feed);
+            /* down at a span's end: the writer's mccore plunge_move with the tool-down flag set (decomp/mcmill_ctour.c l.9193 /
+               l.9226-9246): the same XY -> straight down at the plunge feed (op +0x318, decomp/mccore_moves.c l.189) */
+            if (fabs(zb - za) > 1e-12) mv(b, 0, x, y, zb, zb < za ? p->plunge_feed : p->feed);
         }
         s += L;
     }
@@ -2672,11 +2883,27 @@ static void lead_far_pt(const CamParams *p, const LeadS *L, double x, double y, 
     if (out) { MB t = { 0 }; mv(&t, 0, x, y, 0, 0); lead_out(&t, p, L, x, y, tx, ty, 0); V3 e = lastp(&t); *px = e.x; *py = e.y; free(t.m); }
     else lead_start(p, L, x, y, tx, ty, px, py, NULL);
 }
+/* the distance to the path, its chords on an offset arc (NS-3 ring arc, g_ct_arcs) measured to the arc while lead_gouge_side runs
+   (g_pd_c / g_pd_ai: each chord's ring arc, -1 none): the gouge band is an offset of Mastercam's true path (BRACKET4 op 9: a lead line
+   cut 0.03 = 1 % of D before the r 3.6 offset circle - NCI x 8.9352; the chords, 0.0005 inside the circle, gave 8.9342) */
+static _Thread_local const CPath *g_pd_c; static _Thread_local int *g_pd_ai;
 static double path_dist(const CPath *c, double x, double y) {
+    const int *ai = g_pd_c == c ? g_pd_ai : NULL;
     double bd = 1e300;
     for (int i = 0; i < c->n; i++) { double ax = c->xy[2 * i], ay = c->xy[2 * i + 1], ex = c->xy[2 * ((i + 1) % c->n)] - ax, ey = c->xy[2 * ((i + 1) % c->n) + 1] - ay;
-        double l2 = ex * ex + ey * ey, u = l2 > 0 ? ((x - ax) * ex + (y - ay) * ey) / l2 : 0; u = u < 0 ? 0 : u > 1 ? 1 : u; double d = hypot(ax + ex * u - x, ay + ey * u - y); if (d < bd) bd = d; }
+        double l2 = ex * ex + ey * ey, u = l2 > 0 ? ((x - ax) * ex + (y - ay) * ey) / l2 : 0;
+        if (ai && ai[i] >= 0 && u > 0 && u < 1) {                /* within the chord's span: to its arc */
+            const CtArc *a = &g_ct_arcs[ai[i]]; double d = fabs(hypot(x - a->cx, y - a->cy) - a->r); if (d < bd) bd = d; continue; }
+        u = u < 0 ? 0 : u > 1 ? 1 : u; double d = hypot(ax + ex * u - x, ay + ey * u - y); if (d < bd) bd = d; }
     return bd;
+}
+static void pd_arcs_set(const CPath *c) {                          /* g_pd_ai for c (the ring arc of each chord, either direction) */
+    g_pd_ai = realloc(g_pd_ai, (c->n > 0 ? c->n : 1) * sizeof *g_pd_ai); g_pd_c = c;
+    for (int i = 0; i < c->n; i++) {
+        double ax = c->xy[2 * i], ay = c->xy[2 * i + 1], bx = c->xy[2 * ((i + 1) % c->n)], by = c->xy[2 * ((i + 1) % c->n) + 1];
+        int a = xy_seg_arc(ax, ay, bx, by, NULL); if (a < 0) a = xy_seg_arc(bx, by, ax, ay, NULL);
+        g_pd_ai[i] = a;
+    }
 }
 /* a trimmed piece is kept when its middle lies in the machinable area (FUN_1801c3d70 pt_in_machinable_area(path, pt, nc_tol, tol) at
    t 0.5; its internals NOT DECODED - ours: on the free side, or on the path within nc_tol: its nc_tol / tol arguments read as the
@@ -2751,6 +2978,9 @@ static void retract_up(MB *b, const CamParams *p, double zr) {
     }
     e = lastp(b); if (e.z + CAM_SYS_TOL < zr || !p->feed_retract) mv(b, 1, e.x, e.y, zr, 0);
 }
+
+/* init_depth for a Full tab's plunge_move: the feed plane of the heights in force, as retract_up's */
+static double tab_feed_plane(const CamParams *p) { return isnan(g_hzf) ? p->top_z + p->feed_plane : g_hzf; }
 
 /* pass_chain (defined above, thread-local): the contour chain being cut (open-chain lead directions), set by gen_contour */
 /* open chain: the lead directions are the exact tangents of the end entities at the path's ends (an offset keeps the
@@ -2870,12 +3100,15 @@ static void pass_cc_tag(MB *b, const CamParams *p, int first, int last) {
 /* keep tool down between multi passes / depth cuts (Multi Passes 0x8c8 = op +0x860, Depth Cuts 0x891 = op +0x829): the contour loop
    FUN_18005b340 (decomp/mcmill_ctour.c l.1685-1700) keeps down into pass >= 2 / depth >= 2 when the next start is more than nc_tol
    away and FUN_180053e70 (decomp/mcmill_all.c l.57488) finds no crossing of the straight link (from the last NCI point to the
-   start; with computer compensation the two lines +- D / 2 beside it) with the chain, strictly inside it and farther than nc_tol
+   start; with computer compensation the two lines +- D / 2 beside it) with the next pass's path, strictly inside it and farther than nc_tol
    from its ends; bnci_wr_ctour_marker then carries "no retract". The motion (BLOCK op 1 / 2, X9 handbook): a G1 at the depth just
    cut to the next start, then down - no retract. */
 static _Thread_local int g_pass_end = -1;                 /* b->n before the last pass's retract */
 static _Thread_local double g_pass_z = NAN;               /* the last pass's depth (Move.sof placement) */
-static _Thread_local const double *g_kd_xy; static _Thread_local int g_kd_n, g_kd_closed;   /* the chain (polyline) of the current passes */
+static _Thread_local const double *g_kd_xy; static _Thread_local int g_kd_n, g_kd_closed;   /* the next pass's path: FUN_180053e70's bound is
+                                                              ctour_to_pock_bound of local_1240, the offset records whose first one is the start
+                                                              (decomp/mcmill_ctour.c l.1609-1640 copies them to local_100 + 0xc) - WCS_EX-0_PROGRAMMED op 1:
+                                                              the D/2 line at y 0.025 crosses the next rough pass's side at x 2.96, so no keep-down */
 static int kd_seg_x(double ax, double ay, double bx, double by, double cx, double cy, double dx, double dy, double *t) {
     double rx = bx - ax, ry = by - ay, sx = dx - cx, sy = dy - cy, den = rx * sy - ry * sx; if (fabs(den) < 1e-15) return 0;
     double u = ((cx - ax) * sy - (cy - ay) * sx) / den, v = ((cx - ax) * ry - (cy - ay) * rx) / den;
@@ -2884,7 +3117,7 @@ static int kd_seg_x(double ax, double ay, double bx, double by, double cx, doubl
 static int kd_link_ok(const CamParams *p, double ax, double ay, double bx, double by) {
     if (!g_kd_xy || g_kd_n < 2) return 1;
     double L = hypot(bx - ax, by - ay); if (L <= 0) return 1;
-    int cc = p->side != SIDE_ON && p->ct_comp == 0;           /* cc_in_computer: Computer (else the control offsets) */
+    int cc = p->side != SIDE_ON && p->ct_comp != 1;           /* cc_in_computer 0x18009de10: Computer, Wear, Reverse wear (formats/mcmill_2d_engines.md) */
     double nx = -(by - ay) / L * p->tool_dia / 2, ny = (bx - ax) / L * p->tool_dia / 2;
     int nl = cc ? 2 : 1;
     for (int k = 0; k < nl; k++) {
@@ -2906,19 +3139,37 @@ static int kd_link_ok(const CamParams *p, double ax, double ay, double bx, doubl
    the same chain is approached at those heights - or, when the next pass is another chain's, clear_move and set_heights(depth, top)
    again, l.6618). buckle-v12 op 13 (retract 15 / feed plane 10 incremental, depth cuts): NCI 11.333 / 6.333, 9.967 / 4.967, then
    8.6 before the next chain's approach at 12.7 / 7.7. */
-static void ht_rel(const CamParams *p, double ref, double *zf, double *zr, double *zc) {
-    double top = p->top_z, f = (p->ht_inc & 4) ? ref + p->feed_plane : top + p->feed_plane;
-    if (f < ref) f = ref;
+/* set_heights(MIN, TOP) (decomp/pocket_b6/decomp_comp_pock_bnds_more.c l.583-652): the incremental values are on TOP, the feed
+   plane not below MIN */
+static void ht_rel2(const CamParams *p, double min, double ref, double *zf, double *zr, double *zc) {
+    /* 2D chamfer: the incremental values are on the record's top (top_z + ht_dtop, the reader's shift; feed_plane holds + ht_dtop):
+       BRACKET4 op 21 (retract 25 incremental, chamfer tip -5.5): NCI retract 19.5 between chains */
+    double top = p->top_z + p->ht_dtop, f = (p->ht_inc & 4) ? ref + p->feed_plane - p->ht_dtop : p->top_z + p->feed_plane;
+    if (f < min) f = min;
     double r = p->retract_z > -1e29 ? ((p->ht_inc & 2) ? ref + (p->retract_z - top) : p->retract_z) : f;
     if (r < f) r = f;                                          /* ours (as zr = fmax(zf, retract) everywhere here) */
     *zf = f; *zr = r;
     if (zc) *zc = p->mc_clr_on ? ((p->ht_inc & 1) ? ref + (p->clearance - top) : p->clearance) : r;
 }
+static void ht_rel(const CamParams *p, double ref, double *zf, double *zr, double *zc) { ht_rel2(p, ref, ref, zf, zr, zc); }
 static void pass_retract(MB *b, const CamParams *p, double z, double zr) {
     if (!p->hz_on) { retract_up(b, p, zr); return; }
-    if (p->hz_opend) { retract_up(b, p, fmax(p->top_z + p->feed_plane, p->retract_z)); return; }   /* the op's end: its own heights */
+    if (p->hz_opend) {                                         /* the op's end: its own heights (set_heights(depth, top), l.6983-6989) - but
+                                                                  init_depth = the last depth + the feed plane (not below it) when the feed plane is
+                                                                  incremental (op +0x130) and clearance or retract on (+0x111 / +0x121), l.6990-6995:
+                                                                  CHGREC_EX1_REV-A op 1 feeds up to -0.25 + 0.1 = -0.15 */
+        if ((p->ht_inc & 4) && p->ht_cr_on) { double dz = p->feed_plane - p->ht_dtop; g_hzf = z + (dz > 0 ? dz : 0); }
+        retract_up(b, p, fmax(p->clearance, fmax(p->top_z + p->feed_plane, p->retract_z))); g_hzf = NAN; return; }   /* clear_move (l.6996): to the clearance */
     double f, r, c; ht_rel(p, z, &f, &r, &c);
     g_hzf = f; retract_up(b, p, p->hz_last ? c : r); g_hzf = NAN;
+}
+/* a closed ring's open joint (ct_gap_at) as the pass's last chord: not cut by the pass (ours: kept with a lead out / tabs, unmeasured) */
+static void ct_gap_drop(MB *b, const CamParams *p, const CPath *c, int closed, int c0, const LeadS *qo) {
+    if (!closed || c->n < 2 || lead_has(qo) || p->pt_out || b->n - c0 < 2) return;
+    const Move *l = &b->m[b->n - 1], *q = &b->m[b->n - 2];
+    if (l->rapid || q->rapid || fabs(l->p.z - q->p.z) > 1e-12) return;
+    if (l->p.x != c->xy[0] || l->p.y != c->xy[1]) return;
+    if (ct_gap_at(q->p.x, q->p.y, l->p.x, l->p.y)) b->n--;
 }
 /* one pass; returns 0 (-2: out of memory) */
 static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z, int first, int with_tabs) {
@@ -2939,19 +3190,30 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
     int chk_i = !(adj && p->adj_s && p->adj_s_ext && p->adj_s_len > g_nc_tol), chk_o = !(adj && p->adj_e && p->adj_e_ext && p->adj_e_len > g_nc_tol && !(p->lead_ovl > g_nc_tol));
     if (closed && p->lead_gouge && ((chk_i && qi.r > 0) || (chk_o && qo.r > 0))) {
         /* gouge check (0x991): lead_gouge_side, each side on its own (FUN_1801c46f0 is called per side, l.56368-56396) */
+        if (chk_i || chk_o) pd_arcs_set(c);
         if (chk_i) lead_gouge_side(p, &qi, c, x0, y0, t0x, t0y, 0);
         if (chk_o) lead_gouge_side(p, &qo, c, xe, ye, t1x, t1y, 1);
+        g_pd_c = NULL;
     }
     double sx = x0, sy = y0, lx, ly, lz, zf = p->top_z + p->feed_plane, zr = fmax(zf, p->retract_z);
-    if (p->hz_on && !isnan(p->hz_in)) ht_rel(p, p->hz_in, &zf, &zr, NULL);   /* the next pass of the same chain */
+    /* the next pass of the same chain: after its retract_move FUN_180045770 calls set_heights(dVar8, dVar9) = the next depth record's
+       depth and its top (l.6113-6131, l.6610-6616): the depth cut above it, the op's top for the first depth - WCS_EX-0_PROGRAMMED op 1
+       (retract / feed plane 0.05 incremental, depths -0.12 / -0.125): the second pass at -0.12 is approached at 0.05, those at -0.125 at -0.07 */
+    if (p->hz_on && !isnan(p->hz_in)) ht_rel2(p, p->hz_in, p->hz_top, &zf, &zr, NULL);
     lead_start(p, &qi, sx, sy, t0x, t0y, &lx, &ly, &lz);
     /* the pass starts where the last one ended (next depth of a loop, or a chain continuing the previous one):
        stay down and feed on, as Mastercam does (the depth copies' writer FUN_180045770, decomp/mcmill_ctour.c l.6162: no
        retract when the next start is within nc_tol of the last point) */
     if (!first && !lead_has(&qi) && b->n >= 2) {
         Move *up = &b->m[b->n - 1], *bot = &b->m[b->n - 2];
-        if (up->rapid && hypot(up->p.x - sx, up->p.y - sy) < 1e-6 && hypot(bot->p.x - sx, bot->p.y - sy) < 1e-6) {   /* up or down: FUN_180045770 retracts only beyond nc_tol (decomp/mcmill_ctour.c l.6650-6667), plunge_move with the tool down feeds to the new depth either way (decomp/mccore_moves.c l.188) */
+        int gap = up->rapid && hypot(up->p.x - bot->p.x, up->p.y - bot->p.y) < 1e-12 && ct_gap_at(bot->p.x, bot->p.y, sx, sy);
+        if (up->rapid && ((hypot(up->p.x - sx, up->p.y - sy) < 1e-6 && hypot(bot->p.x - sx, bot->p.y - sy) < 1e-6) || gap)) {   /* up or down: FUN_180045770 retracts only beyond nc_tol (decomp/mcmill_ctour.c l.6650-6667), plunge_move with the tool down feeds to the new depth either way (decomp/mccore_moves.c l.188) */
             b->n--;
+            if (gap) {                                         /* across the ring's open joint at the cut feed (ct_gap_at), a record only where
+                                                                  ct_lin_mill writes one (x or y beyond tol, nci_save.md 7.2: buckle-v10 op 12's
+                                                                  6.3e-5 is, buckle-v11 op 14's 1e-7 is not) */
+                double gt = mc_systol_units(ofile ? mcam_is_metric(ofile) : 1)->tol;
+                if (fabs(sx - bot->p.x) > gt || fabs(sy - bot->p.y) > gt) { mv(b, 0, sx, sy, b->m[b->n - 1].p.z, p->feed); bot = &b->m[b->n - 1]; } }
             /* the next depth while the tool stays down: its own section-start block all the same (FUN_180045770: markers -7 -5 -4 -6 for
                a new depth index at the same point, l.6170-6182, then wr_sof, l.6595-6634), the 1002 at the plunge's end (measured:
                BRACKET4 op 15 "-7 -5 -4 -6 S 1002(start, next depth) 1"); a continuation at the same depth gets none (l.6162-6166:
@@ -2960,6 +3222,7 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
             int c0 = b->n;
             if (adj) for (int i = 1; i < w.n; i++) mv(b, 0, w.xy[2 * i], w.xy[2 * i + 1], z, p->feed);
             else if (cut_path(b, p, c, closed, z, with_tabs) < 0) { free(w.xy); return -5; }
+            ct_gap_drop(b, p, c, closed, c0, &qo);
             ct_tag_arcs(b, c0);   /* NS-3: the offset's true arcs (one record per ring arc) */
             { V3 e = lastp(b); if (lead_has(&qo)) lead_out(b, p, &qo, e.x, e.y, t1x, t1y, z); }
             pass_cc_tag(b, p, c0, b->n - 1);
@@ -2970,7 +3233,9 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
     int kd = 0;
     if (!first && p->kd_ok && g_pass_end >= 1 && g_pass_end <= b->n) {
         V3 e0 = b->m[g_pass_end - 1].p;
-        if (hypot(lx - e0.x, ly - e0.y) > g_nc_tol && kd_link_ok(p, e0.x, e0.y, lx, ly)) {
+        /* to the path's own start (the first offset record, local_100 + 0xc: l.1690-1696), not the lead's - the leads are made after
+           (FUN_1800518b0, l.1752) */
+        if (hypot(sx - e0.x, sy - e0.y) > g_nc_tol && kd_link_ok(p, e0.x, e0.y, sx, sy)) {
             b->n = g_pass_end; kd = 1;                        /* the last pass's retract goes */
             mv(b, 0, lx, ly, e0.z, p->feed);
             if (e0.z > z + lz + 1e-9) mv(b, 0, lx, ly, z + lz, p->plunge_feed);
@@ -2999,6 +3264,12 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
            the approach point (measured: A001 op 1, BRACKET4 op 12 - "-7 -6 0 0 [S 1002 (next start, approach z)] 0 0 1") */
         int s0 = b->n;
         if (first) mv(b, 1, lx, ly, p->clearance, 0);
+        else if (b->n && lastp(b).z > zr + CAM_SYS_TOL) {    /* above the approach height (clear_move to the clearance between chains): across
+                                                                  there and down to the feed plane, no stop at the retract height (rapid_xy_move
+                                                                  0x18089f250 then plunge_move; CLEARANCE PLANE op 1: 2.0 across, then 0.1) */
+            s0 = b->n;
+            mv(b, 1, lx, ly, lastp(b).z, 0);
+        }
         else if (zr > zf) {                                    /* NCI (buckle-v12 op 13): up to the approach height first, then across */
             if (p->hz_on && b->n) { V3 e = lastp(b); if (e.z < zr - CAM_SYS_TOL) mv(b, 1, e.x, e.y, zr, 0); }
             s0 = b->n;
@@ -3031,6 +3302,7 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
     }
     if (adj) for (int i = 1; i < w.n; i++) mv(b, 0, w.xy[2 * i], w.xy[2 * i + 1], z, p->feed);   /* no tabs (gen_contour refuses them with an adjusted path) */
     else if (cut_path(b, p, c, closed, z, with_tabs) < 0) { free(w.xy); return -5; }
+    if (!adj) ct_gap_drop(b, p, c, closed, c0, &qo);
     ct_tag_arcs(b, c0);   /* NS-3: the offset's true arcs (one record per ring arc) */
     V3 e = lastp(b);
     if (p->pt_out && lead_has(&qo) && (p->lead_xflags & 32) && p->lead_on && p->lead_out_on) { free(w.xy); return -6; }   /* ours: not read */
@@ -3649,8 +3921,23 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
        formats/contour_3d_tabcutoff.md 1), which works on the ctour records' own chain entity / parameter (+0x28 / +0x30, from
        ccomp_pock_from_ctour) that the offset here (Clipper) does not keep - refused */
     {   int c3 = 0, spl = 0;
-        for (int ci = 0; ci < op->nchains; ci++) if (!op->chains[ci].solid_idn && cam_chain_3d(f, &op->chains[ci])) c3 = 1;
+        for (int ci = 0; ci < op->nchains; ci++) if (!op->chains[ci].solid_idn && (cam_op_top(p) ? cam_chain_3d(f, &op->chains[ci]) : ct_chain_3d_view(f, &op->chains[ci]))) c3 = 1;   /* another plane: the chain in op coordinates, check_chains_3d_view */
         for (int ci = 0; ci < op->nchains; ci++) for (int k = 0; k < op->chains[ci].n; k++) if (f->ents[op->chains[ci].ent[k]].type == E_SPLINE) spl = 1;
+        /* another tool plane, absolute depth (2026-12-03): bnci_ctour runs the contour loop FUN_18005b340 (l.413-421: the narrow case needs
+           incremental depth) without the 3D type (set_ctour_type l.354: 2D -> 3D only with incremental depth), and FUN_180051990 calls
+           connect_3d_moves only with incremental depth (formats/contour_3d_tabcutoff.md 1): the 2D contour of the chain as
+           chain_to_ctour_array_break(.., ctour_3d = 1, ..) projects it into the tool view (decomp/mccore_spline_brk.c: lines / curves
+           world_to_2d, an arc of a parallel view an arc record, any other arc FUN_180282870's points - cam_chain_polyline with
+           g_ct_arc3d_tol). The depth loop's 3D branches (FUN_18005b340 l.1870-1916: the next depth's reference from prev_gr_nci_pt, which
+           is the cut depth here; adjust_depths_3d between depths and after the chain, l.1886-1916, NOT DECODED) are left out: taken only
+           with one chain and one depth (no depth cuts) */
+        if (c3 && !cam_op_top(p) && !p->dep_inc && pr.ct_rtype != 5) {
+            int nch = 0; for (int ci = 0; ci < op->nchains; ci++) if (op->chains[ci].n) nch++;
+            if (nch != 1 || p->mc_depth_on || p->stepdown > 1e-6) { snprintf(op->error, sizeof op->error, "a 3D chain in another tool plane with absolute depth and %s: the depth loop's 3D branches (adjust_depths_3d, decomp/mcmill_ctour.c l.1886-1916) are NOT DECODED", nch != 1 ? "more than one chain" : "depth cuts"); return 0; }
+            if (!(pr.ct_rec_tol > 0)) { snprintf(op->error, sizeof op->error, "a 3D chain in another tool plane needs the operation's chain conversion tolerance (record 0x1228), not set here"); return 0; }
+            c3 = 0; g_ct_arc3d_tol = pr.ct_rec_tol;
+        }
+        if (c3 && !cam_op_top(p)) { snprintf(op->error, sizeof op->error, "a 3D chain in another tool plane with incremental depth: the 3D contour there is NOT PORTED"); return 0; }
         if (c3 && pr.ct_rtype != 5) {
             if (p->dep_inc && p->side == SIDE_ON && !p->lead_on && fabs(p->stock_xy) <= CAM_SYS_TOL) return gen_contour3d(f, op, b);
             snprintf(op->error, sizeof op->error, "a 3D chain with %s: Mastercam's 3D contour through connect_3d_moves needs the offset records' chain entity / parameter (ccomp_pock_from_ctour), not kept here - NOT PORTED",
@@ -3861,9 +4148,32 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
     int ci_last = -1;                                          /* the op's last pass: the writer's end (l.6983-6995) clears at the op's heights */
     for (int ci = 0; ci < op->nchains; ci++) if (cc[ci].n >= 2 && !cam_chain_is_point(f, &op->chains[ci])) ci_last = ci;
     double zh = pr.mc_clr_on ? pr.clearance : (pr.tab_rise_z != 0 || pr.tab_rise_rc ? pr.tab_rise_z : pr.top_z + pr.feed_plane);
+    /* the chain's own depths: bnci_ctour calls set_depths(op, the chain's z) for every chain (decomp/mcmill_ctour.c l.1470 / l.1483,
+       l.2089 / l.2101), so an incremental top / depth follows each chain's z (the reader took the first chain's, cam_fileop.c cz) -
+       MULTI LEVEL POCKETS op 1: chains at -0.5 / -1.5 / -2.5 cut at -0.5 / -1.5 / -2.5 + their feed planes -0.15 / -1.15 / -2.15.
+       The absolute heights stay; the incremental ones (on the top) move with it. zlc / pr for the chain, restored from base after it. */
+    CamParams base = pr; double zlc[200]; const double *zlp = zl; int pr_moved = 0;
     for (int o = 0; o < nouter && !err; o++) for (int in = 0; in < ninner && !err; in++) {
         int ci = bydepth ? in : o, kz = bydepth ? o : in;
         Chain *ch = &op->chains[ci]; CtChain *c = &cc[ci];
+        if (pr_moved) { pr = base; pr_moved = 0; } zlp = zl;
+        if ((base.dep_inc || base.top_inc) && cam_op_top(&base) && ch->n >= 1 && op->chains[0].n >= 1 && !cam_chain_is_point(f, ch)) {
+            /* on the first chain's z (the reader's cz, cam_fileop.c; an op made here has dep_cz 0 and its top / final on that chain too) */
+            const Ent *e0 = &f->ents[ch->ent[0]], *ef = &f->ents[op->chains[0].ent[0]];
+            double sh = (e0->type == E_ARC ? e0->c.z : e0->a.z) - (ef->type == E_ARC ? ef->c.z : ef->a.z);
+            if (fabs(sh) > 1e-9) {
+                double dt = base.top_inc ? sh : 0, df = base.dep_inc ? sh : 0;
+                pr.top_z += dt; pr.final_z += df; pr_moved = 1;
+                if (!(pr.ht_inc & 4)) pr.feed_plane -= dt;          /* an absolute feed plane stays (CamParams.feed_plane is on the top) */
+                if ((pr.ht_inc & 2) && pr.retract_z > -1e29) pr.retract_z += dt;
+                if (pr.ht_inc & 1) pr.clearance += dt;
+                int nzc;
+                if (pr.contour_type == 1) { nzc = dt == df ? 1 : -1; zlc[0] = zl[0] + df; }   /* 2D chamfer: its tip under the top the reader put at the final Z (cam_fileop.c) - only when both move alike */
+                else { int don = pr.mc_depth_on || pr.stepdown > 1e-6; nzc = pr.mc_depth_nf > 0 && don ? hst_depths(&pr, zlc, 200, NULL, NULL) : zlevels(&pr, zlc, 200); }
+                if (nzc != nz || tcut) { snprintf(op->error, sizeof op->error, "chains at different heights with an incremental top / depth giving %s (ours: not handled)", tcut ? "Tab Cutoff" : "another depth count"); err = -4; break; }
+                zlp = zlc;
+            }
+        }
         if (cam_chain_is_point(f, ch) && c->n >= 1) {
             if (bydepth) { err = -7; break; }
             if (kz != 0) continue;
@@ -3876,7 +4186,7 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
         pass_chain = ch;
         int last = kz == nz - 1, rr = nr, ff = (last || fin_all) ? nf : 0, n_pass = rr + ff;
         int ffo = nf;                                          /* remaining finish count used in the offset */
-        double stock = taper ? ct_taper_stock(p, c->z, zl[kz]) : p->stock_xy;
+        double stock = taper ? ct_taper_stock(p, c->z, zlp[kz]) : p->stock_xy;
         for (int j = 0; j < n_pass && !err; j++) {
             int fin_pass = 0;
             if (rr >= 1) rr--; else { ffo--; fin_pass = 1; }
@@ -3900,23 +4210,29 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
                 /* the overlap (FUN_180050a10) goes with the exit: local_197 holds the same (param_9 && param_11) || !0x970 test
                    (l.56019-56025) - BLOCK op 1: the rough pass ends at the start, the last pass overlaps */
                 double ovl0 = pr.lead_ovl; if (pr.lead_skip & 2) pr.lead_ovl = 0;
-                pr.kd_ok = (j >= 1 && p->mc_mp_on && p->mc_mp_kd) || (kz >= 1 && p->mc_depth_on && p->mc_keep_down);
+                /* FUN_18005b340 keeps down when (pass >= 2 && op +0x860) || (depth >= 2 && op +0x829) (l.1685-1687; sVar34 = the depth,
+                   uVar30 = the pass, l.1558-1587). Without tapered walls (FUN_180056a70), per-depth entry / exit (FUN_1801bfd20,
+                   l.10297-10306) and tabs (op +0x1318) it makes the first depth only (l.1530-1539: n_depth_cuts = 1) and the depth copies'
+                   writer FUN_180045770 repeats it, so between passes of any depth only +0x860 counts (WCS_EX-0_PROGRAMMED op 1: depth
+                   keep-down on, its passes at -0.125 retract); between depths ours as before */
+                int dcopies = !(p->dc_taper && p->dc_taper_a > CAM_SYS_TOL) && !(p->mc_depth_on && p->lead_on && ((p->lead_in_on && (p->lead_xflags & 1)) || (p->lead_out_on && (p->lead_xflags & 4)))) && !(p->tabs > 0);
+                pr.kd_ok = (j >= 1 && p->mc_mp_on && p->mc_mp_kd) || (kz >= 1 && p->mc_depth_on && p->mc_keep_down && (j == 0 || !dcopies));
                 pr.pt_in = pend && p->lead_on && p->lead_in_on && (xf & 2) && (kz == 0 || !(xf & 1));
                 pr.pt_out = pend && p->lead_on && p->lead_out_on && (xf & 8) && (kz == nz - 1 || !(xf & 4));
                 pr.pt_x = ppx; pr.pt_y = ppy; pr.pt_z = ppz;
                 pr.hz_on = (p->ht_inc & 7) != 0;               /* ht_rel: incremental heights follow the depth just cut */
-                pr.hz_in = hz_ci == ci ? hz_z : NAN;
+                pr.hz_in = hz_ci == ci ? zlp[kz] : NAN; pr.hz_top = kz ? zlp[kz - 1] : pr.top_z + pr.ht_dtop; (void)hz_z;
                 pr.hz_last = bydepth ? (j == n_pass - 1) : (kz == nz - 1 && j == n_pass - 1);
                 pr.hz_opend = kz == nz - 1 && j == n_pass - 1 && ci == ci_last;
                 pr.pass_last_depth = kz == nz - 1;
                 double feed0 = pr.feed; if (fin_pass && p->mc_mp_on && p->mp_ff_on && p->mp_ff_v > 0) pr.feed = p->mp_ff_v;   /* finish passes: the multipass feed override */
-                g_kd_xy = c->xy; g_kd_n = c->n; g_kd_closed = ch->closed; g_tch_xy = c->xy; g_tch_n = c->n;
+                g_kd_xy = pp.p[li].xy; g_kd_n = pp.p[li].n; g_kd_closed = ch->closed; g_tch_xy = c->xy; g_tch_n = c->n;
                 ps_mark();                                     /* Smoothing: bnci_wr_ctour_marker before the pass writer (l.1750) */
                 {   MB scratch = { 0 };                            /* the 0x82 op: its passes are not written (l.1753) */
                     if (p->ct_cutoff_op) { if (b->n) { scratch.m = malloc((size_t)b->n * sizeof(Move)); scratch.cap = scratch.n = b->n; if (scratch.m) memcpy(scratch.m, b->m, (size_t)b->n * sizeof(Move)); else scratch.cap = scratch.n = 0; } }
-                    err = pass(p->ct_cutoff_op ? &scratch : b, p, &pp.p[li], ch->closed, zl[kz], !any, wt); any = 1;
+                    err = pass(p->ct_cutoff_op ? &scratch : b, p, &pp.p[li], ch->closed, zlp[kz], !any, wt); any = 1;
                     free(scratch.m); }
-                hz_ci = ci; hz_z = zl[kz];
+                hz_ci = ci; hz_z = zlp[kz];
                 if (tlast && kz == nz - 1 && j == n_pass - 1 && ch->closed) {   /* the chain's last path (local_100) */
                     if (pp.n != 1) { free(tlast[ci].xy); tlast[ci].xy = NULL; tlast[ci].n = -1; }
                     else { free(tlast[ci].xy); tlast[ci].n = pp.p[0].n; tlast[ci].xy = malloc((size_t)pp.p[0].n * 2 * sizeof(double)); memcpy(tlast[ci].xy, pp.p[0].xy, (size_t)pp.p[0].n * 2 * sizeof(double)); toff[ci] = off; }
@@ -3930,6 +4246,7 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
         if (!err && tcut == 2 && t125d && kz == nz - 1 && tlast && tlast[ci].n != 0)
             err = ct_cutoff(b, &pr, f, ch, &tlast[ci], toff[ci], zl[nz - 1]);
     }
+    if (pr_moved) { pr = base; pr_moved = 0; }
     if (!err && pend && p->lead_on && (xf & 2)) mv(b, 1, ppx, ppy, zh, 0);   /* l.63699-63701 */
     if (!err && tcut == 1 && tlast) for (int ci = 0; ci < op->nchains && !err; ci++) if (tlast[ci].n != 0) {
         g_tch_xy = cc[ci].xy; g_tch_n = cc[ci].n;
@@ -4241,6 +4558,7 @@ static _Thread_local double g_min_arc = 0.02;   /* (g_nc_tol = 0.002: defined ab
 #include "cam3d_finish.c"   /* HST: Waterline, Area Roughing, Raster (needs cam3d_rough.c, cam3d_srough.c's height field) */   /* srough: classic Surface Rough Pocket / Parallel (needs cam3d_rough.c and the 2D Pocket port) */
 #include "cam3d_pencil.c"
 #include "cam3d_horiz.c"    /* HST Horizontal Area (formats/horizontal_area.md) */
+#include "cam3d_sflow.c"    /* classic Surface Finish Flowline (op 14; formats/surf_flowline.md; needs cam3d_srough.c) */
 #include "cam3d_blend.c"    /* Surface Finish Blend (op 109): the engine of formats/blend.md; gen_blend below (needs cam3d_srough.c's sr_record, cam3d_rough.c's mesh) */
 /* Surface Finish Blend (op 109): the op record (Mastercam's default op 109 with the dialog's edits, the tool's diameter / corner over its
    0x350 / 0x358), the two chains, the drive mesh -> blend_generate (cam3d_blend.c). FUN_180031990 (decomp/mcmsurf_all.c l.34169-34177): not
@@ -4298,7 +4616,7 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
     cl_error_take();                                      /* offset.cpp: invalid input / Clipper failure since here */
     switch (op->p.type) {
     case CAM_CONTOUR:
-        g_nolook_refused = 0; cam_chain_spl_tol = op->p.ct_rec_tol; ok = gen_contour(f, op, &b); cam_chain_spl_tol = 0;
+        g_nolook_refused = 0; cam_chain_spl_tol = op->p.ct_rec_tol; ok = gen_contour(f, op, &b); cam_chain_spl_tol = 0; g_ct_arc3d_tol = 0;
         if (ok && g_nolook_refused) { snprintf(op->error, sizeof op->error, "Infinite look ahead off: only chains the MCCECalcContourOffset port handles are generated; this op has a chain with a refused path (NOT PORTED)"); ok = 0; }
         break;
     case CAM_POCKET: ok = gen_pocket(f, op, &b); break;
@@ -4335,6 +4653,7 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
     case CAM_HORIZAREA: ok = gen_horizarea(f, op, &b); break;
     case CAM_SFPENCIL: ok = gen_sfpencil(f, op, &b); break;   /* classic op 39: McHmm's Pencil Pass Macro (surf_classic3.md 10) */
     case CAM_BLEND: ok = gen_blend(f, op, &b); break;
+    case CAM_SFFLOW: ok = gen_sfinish_flowline(f, op, &b); break;   /* classic op 14 (cam3d_sflow.c) */
     case CAM_ENGRAVE: ok = gen_engrave(f, op, &b); break;
     default: snprintf(op->error, sizeof op->error, "unknown operation type %d", op->p.type);
     }
@@ -4406,7 +4725,23 @@ int cam_plane_from_matrix(const double m[9]) {
    view number, +8 matrix rows, +0x50 origin, +0x68 plane id, +0x92 the view's work offset. */
 static int16_t rec16(const uint8_t *r, uint32_t o) { int16_t v; memcpy(&v, r + o, 2); return v; }
 static double recd(const uint8_t *r, uint32_t o) { double v; memcpy(&v, r + o, 8); return v; }
-int cam_planes_from_record(const uint8_t *r, uint32_t n, CamParams *p, char *why, size_t whyn) {
+/* a part plane (the MastercamPlanes archive, mcam_load.c planes_list: class 2, a Plane) of id ID, or NULL */
+static const McamPlaneInfo *cam_file_plane(const McamFile *f, int id) {
+    if (!f || !f->planes_ok) return NULL;
+    for (int i = 0; i < f->nplanes_list; i++) { const McamPlaneInfo *q = &f->planes_list[i]; if (q->cls == 2 && q->is_plane && q->id == id) return q; }
+    return NULL;
+}
+static int cam_plane_known(int id, const double **m) {
+    for (int i = 0; i < cam_nup; i++) if (CAM_UP[i].id == id) { *m = CAM_UP[i].m; return 1; }
+    return 0;
+}
+int cam_planes_from_record(const uint8_t *r, uint32_t n, CamParams *p, char *why, size_t whyn) { return cam_planes_from_record_f(NULL, r, n, p, why, whyn); }
+/* F (may be NULL): the part, whose own planes (ids > 7) a view may name - ProcessAssocOperation's GetDbPlaneIdMap::GetNewPlaneID +
+   GetPlanePtrByID (decomp/mccore_tooladd.c l.326-327): the view is the part plane of its id. Taken when the view holds exactly that
+   plane's matrix and origin (the overwrite of a differing view, ConvertNoWorkOffset, and SearchPlanePtr for a missing id: NOT PORTED);
+   the plane is registered under its id (cam_plane_register, as planes_restore_part in the app) and the op's coordinates are
+   wpt_to_op's (mccore 0x1800a5950, decomp/mccore_opview.c l.96-123): the Tplane rows . (p - the Tplane origin), whatever the WCS */
+int cam_planes_from_record_f(const McamFile *f, const uint8_t *r, uint32_t n, CamParams *p, char *why, size_t whyn) {
     static const uint32_t voff[3] = { 0x5d8, 0x688, 0x738 };
     static const char *nm[3] = { "tool plane", "construction plane", "WCS" };
     int *ids[3] = { &p->tplane, &p->cplane, &p->wcs }, *wo[3] = { &p->wofs, &p->cwofs, &p->wwofs }; double *org[3] = { p->torg, p->corg, p->worg };
@@ -4414,6 +4749,20 @@ int cam_planes_from_record(const uint8_t *r, uint32_t n, CamParams *p, char *why
     for (int v = 0; v < 3; v++) {
         double m[9], o[3]; for (int k = 0; k < 9; k++) m[k] = recd(r, voff[v] + 8 + 8 * k); for (int k = 0; k < 3; k++) o[k] = recd(r, voff[v] + 0x50 + 8 * k);
         int id = cam_plane_from_matrix(m), sid = rec16(r, voff[v] + 0x68);
+        const McamPlaneInfo *fp = sid > 7 ? cam_file_plane(f, sid) : NULL;
+        if (fp) {
+            const double *km; int same = 1;
+            for (int k = 0; k < 9; k++) if (fabs(fp->m[k] - m[k]) > 1e-9) same = 0;
+            for (int k = 0; k < 3; k++) if (fabs(fp->org[k] - o[k]) > 1e-9) same = 0;
+            if (cam_plane_known(sid, &km)) { for (int k = 0; k < 9; k++) if (fabs(km[k] - m[k]) > 1e-9) same = 0; }
+            if (!same || !cam_plane_register(sid, fp->m)) {
+                if (why) snprintf(why, whyn, "its %s (plane id %d) differs from the part's plane of that id (the view overwritten by the plane: NOT PORTED)", nm[v], sid);
+                return 0;
+            }
+            *ids[v] = sid; memcpy(org[v], fp->org, sizeof fp->org); p->part_plane = 1;
+            int w = rec16(r, voff[v] + 0x92); *wo[v] = w < -1 ? -1 : w;
+            continue;
+        }
         if (!id || sid != id || o[0] != 0 || o[1] != 0 || o[2] != 0) {
             if (why) snprintf(why, whyn, "its %s (plane id %d) is not one of the system planes at the world origin (other planes are NOT PORTED)", nm[v], sid);
             return 0;
@@ -4445,6 +4794,12 @@ int cam_op_top(const CamParams *p) { return p->tplane <= 1 && p->torg[0] == 0 &&
 int cam_arc_in_plane(const Ent *e, const double m[9]) {
     if (!e->vw) return fabs(fabs(m[8]) - 1) < 1e-9;
     return fabs(fabs(m[6] * e->vm[6] + m[7] * e->vm[7] + m[8] * e->vm[8]) - 1) < 1e-9;
+}
+/* views_parallel (decomp/xform/gaps/mc_views.c l.261-292): |z row . z row| > 0.9999996 - the arc test of check_chains_3d_view
+   (mccore_chain_range.c l.6214) */
+static int ct_arc_parallel(const Ent *e, const double m[9]) {
+    double d = e->vw ? m[6] * e->vm[6] + m[7] * e->vm[7] + m[8] * e->vm[8] : m[8];
+    return 0.9999996 < fabs(d);
 }
 static void cam_v3(int id, const double org[3], V3 *q) { double w[3] = { q->x, q->y, q->z }, v[3]; cam_plane_w2v(id, org, w, v); q->x = v[0]; q->y = v[1]; q->z = v[2]; }
 /* Lathe Face (opcode 66, CAM_LFACE): the stored op's record with the op's record patches (as Engrave) and its two face points
@@ -4707,6 +5062,30 @@ static int gen_lathe_cutoff_new(const McamFile *f, CamOp *op, const uint8_t *rec
     return 1;
 }
 static int groove_touch(void *ctx, double x, double y) { return lathe_touch_test((LrTouch *)ctx, x, y); }
+static int groove_backoff(void *ctx, double px, double py, double ang, double d) { return lathe_touch_backoff_clear((LrTouch *)ctx, px, py, ang, d); }
+static int groove_backoff_move(void *ctx, double x, double y) { return lathe_touch_backoff_move_clear((LrTouch *)ctx, x, y); }
+static int groove_rapid(void *ctx, double fx, double fy, double tx, double ty, double o[2][2], char *err, size_t errn) { return lathe_touch_rapid_pts((LrTouch *)ctx, fx, fy, tx, ty, o, err, errn); }
+/* the facts CAppBdry::InitVars 0x1800366c0 reads for "Use stock for outer boundary" (op +0xb68, lathe_appbdry.c): the components the op sees
+   (T: GetPrvOpBdrys), OpActiveSpindle(NULL) (the op's axis combination op +0x11bc -> its spindle, lathe_axis.c la_combo_spindle) and the op's
+   tool (LATHETOOLCLASS of slot op +0x544, as lathe_rapid.c's MakeLToolGeo): ActiveTurret, Orient(0, 1, 0), ODTool(1). Read only when op +0xb68
+   is set; anything missing leaves in->bdry NULL with the reason in ERR */
+static void groove_bdry_facts(const McamFile *f, const uint8_t *rec, LrTouch *T, const char *terr, LgrIn *in, char *err, size_t errn) {
+    const uint8_t *op = rec + 0x68; int32_t v;
+    in->bdry = NULL; in->bdry_err = err; err[0] = 0;
+    if (!op[0xb68]) return;
+    if (!T) { snprintf(err, errn, "%s", terr && terr[0] ? terr : "not loaded"); return; }
+    memcpy(&v, op + 0x544, 4);
+    const struct McLtl *tl = NULL;
+    for (int i = 0; i < f->nltl; i++) if (f->ltl[i].n >= 4 && memcmp(f->ltl[i].body, &v, 4) == 0) { tl = &f->ltl[i]; break; }
+    if (!tl) { snprintf(err, errn, "the op's tool (slot %d) is not in the part", v); return; }
+    LtCtx cx; memset(&cx, 0, sizeof cx);
+    cx.metric = mcam_is_metric(f); memcpy(&cx.op_axis_combo, op + 0x11bc, 4); cx.op_flip = op[0x2b3]; cx.tol = mc_systol_units(cx.metric)->tol;
+    int o = 0, od = 0, sp = 0; char e3[200];
+    if (!lt_orient(tl->body, tl->n, &cx, 0, &o) || !lt_od_tool(tl->body, tl->n, &cx, 1, &od)) { snprintf(err, errn, "the op's tool is a custom tool (LATHETOOLCLASS::Orient for it NOT DECODED)"); return; }
+    if (!la_combo_spindle(f, lathe_touch_group(T), cx.op_axis_combo, &sp, e3, sizeof e3)) { snprintf(err, errn, "OpActiveSpindle: %s", e3); return; }
+    in->spindle = sp != 0; in->top = lt_turret_top(tl->body, tl->n); in->orient = o; in->od_tool = od;
+    in->bdry = lathe_touch_bdry(T);
+}
 /* Lathe Groove (Chain) (opcode 68): the op's chain (one; point entities = entry / exit points: refused) -> lathe_groove.c (formats/lathe_groove_cutoff.md 4) */
 static int gen_lathe_groove(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
     McamFile *fm = (McamFile *)f; McceEnt *ents = NULL; int nent = 0, nch = 0, npts = 0;
@@ -4739,22 +5118,66 @@ static int gen_lathe_groove(const McamFile *f, CamOp *op, const Op *fo, const ui
     free(ids); free(revs);
     if (ok && npts) { snprintf(err, sizeof err, "Lathe Groove: the op has %d entry / exit point entities (build_lctour entry / exit lists) - NOT PORTED", npts); ok = 0; }
     char e2[300] = "";
-    /* LATHE_GROOVE_TOUCH_NONE=1 (tests only: tools/tests/lathe_groove_test.sh): ToolTouchesComponent taken as -2 everywhere, without loading the
-       components - for a stored op whose machine group is not a lathe group (mill-turn: the components are NOT DECODED there) and whose stored
-       moves show no clearance-distance split (formats/lathe_groove_cutoff.md 4) */
-    int tnone = getenv("LATHE_GROOVE_TOUCH_NONE") && getenv("LATHE_GROOVE_TOUCH_NONE")[0] == '1';
-    LrTouch *T = ok && !tnone ? lathe_touch_open(f, fo, rec, srcn, e2, sizeof e2) : NULL;
+    /* the components and the op's tool outline (grooving tools: MakeGroovingToolGeo, lathe_toolgeo.c; the test switch LATHE_GROOVE_TOUCH_NONE
+       is gone 2026-12-02) */
+    LrTouch *T = ok ? lathe_touch_open(f, fo, rec, srcn, 1, e2, sizeof e2) : NULL;
 
     LfinMove *lm = NULL; int nl = 0;
     if (ok) {
-        const McSysTol *st = mc_systol_units(mcam_is_metric(f));
-        LgrIn in = { rec, srcn, ents, nent, NULL, 0, T && lathe_touch_comps(T) ? groove_touch : NULL, T, !tnone && !T ? e2 : NULL, st->tol, st->nc_tol, st->curve_chord_dev, mcam_is_metric(f) };
+        const McSysTol *st = mc_systol_units(mcam_is_metric(f)); char e4[300];
+        LgrIn in = { rec, srcn, ents, nent, NULL, 0, T && lathe_touch_comps(T) ? groove_touch : NULL, T, T && lathe_touch_comps(T) ? groove_rapid : NULL, groove_backoff, groove_backoff_move, !T ? e2 : NULL, st->tol, st->nc_tol, st->curve_chord_dev, mcam_is_metric(f) };
+        groove_bdry_facts(f, rec, T, e2, &in, e4, sizeof e4);
         ok = lathe_groove_gen(&in, &lm, &nl, err, sizeof err);
     }
     lathe_touch_close(T);
     free(ents);
     if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
+    MB b = { 0 };
+    for (int i = 0; i < nl; i++) {
+        mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
+        if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }
+    }
+    free(lm);
+    op->m = b.m; op->nm = b.n;
+    return 1;
+}
+/* a new Lathe Groove made here (chain definition, CamParams.lf_opcode 0x44; formats/lathe_groove_new.md): its chain as picked (CGrooveShape::
+   get_groove_geometry -> get_valid_chain(.., 0x44, type 1, ..): a part chain, an optional second chain, entry / exit points) -> lathe_groove.c as
+   gen_lathe_groove gives a stored op. A second chain (build_lctour's stock contour) and point chains are refused as there. ToolTouchesComponent: the
+   components before the new op (appended after every stored op; lathe_touch_open with FO NULL). No start / end-of-operation rapids: the new op is
+   not in the stored op list (lathe_rapid.c needs it there) - as a new Finish / Rough */
+static int gen_lathe_groove_new(const McamFile *f, CamOp *op, const uint8_t *rec) {
+    McceEnt *ents = NULL; int nent = 0, nch = 0, npts = 0, ok = 1;
+    char err[400] = ""; static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    for (int c = 0; c < op->nchains && ok; c++) {
+        const Chain *C = &op->chains[c];
+        if (cam_chain_is_point(f, C)) { npts++; continue; }
+        if (nch >= 1) { snprintf(err, sizeof err, "Lathe Groove: a second chain (a chained stock: build_lctour's stock contour) is NOT PORTED"); ok = 0; break; }
+        McceEnt *me = calloc((size_t)C->n + 1, sizeof *me);
+        for (int k = 0; k < C->n && ok; k++) {
+            const Ent *E = &f->ents[C->ent[k]]; int r = C->rev[k]; McceEnt *x = &me[k];
+            if (E->type == E_LINE) { V3 u = r ? E->b : E->a, v = r ? E->a : E->b; x->id = 'L'; x->a[0] = u.x; x->a[1] = u.y; x->a[2] = v.x; x->a[3] = v.y; }
+            else if (E->type == E_ARC && cam_arc_in_plane(E, ID)) { x->id = 'A'; x->a[0] = E->c.x; x->a[1] = E->c.y; x->a[2] = E->r; x->a[3] = r ? E->a0 + E->sw : E->a0; x->a[4] = r ? -E->sw : E->sw; }
+            else { snprintf(err, sizeof err, "Lathe Groove: a chain entity is not a line or an arc in the view plane (spline / 3D: NOT PORTED)"); ok = 0; }
+        }
+        if (ok) { ents = me; nent = C->n; nch++; } else free(me);
+    }
+    if (ok && !nch) { snprintf(err, sizeof err, "Lathe Groove: the op has no chain"); ok = 0; }
+    if (ok && npts) { snprintf(err, sizeof err, "Lathe Groove: the op has %d entry / exit point entities (build_lctour entry / exit lists) - NOT PORTED", npts); ok = 0; }
+    char e2[300] = "";
+    LrTouch *T = ok ? lathe_touch_open(f, NULL, rec, LFN_REC, 1, e2, sizeof e2) : NULL;
+    LfinMove *lm = NULL; int nl = 0;
+    if (ok) {
+        const McSysTol *st = mc_systol_units(mcam_is_metric(f));
+        char e4[300];
+        LgrIn in = { rec, LFN_REC, ents, nent, NULL, 0, T && lathe_touch_comps(T) ? groove_touch : NULL, T, T && lathe_touch_comps(T) ? groove_rapid : NULL, groove_backoff, groove_backoff_move, !T ? e2 : NULL, st->tol, st->nc_tol, st->curve_chord_dev, mcam_is_metric(f) };
+        groove_bdry_facts(f, rec, T, e2, &in, e4, sizeof e4);
+        ok = lathe_groove_gen(&in, &lm, &nl, err, sizeof err);
+    }
+    lathe_touch_close(T);
+    free(ents);
+    if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     MB b = { 0 };
     for (int i = 0; i < nl; i++) {
         mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
@@ -4779,6 +5202,64 @@ static int gen_lathe_thread(const McamFile *f, CamOp *op, const Op *fo, const ui
     const double v[21] = { a.spring_n, a.spring_stock, a.pulloff, a.starts, a.clearance, a.leadin, a.eqdepth, a.ncuts,
                            b.a, b.b, b.c, b.d, b.lead, b.first, b.last, b.accel, b.a1, b.a2, b.nctype, b.face, b.e };
     memcpy(op->lthr_rec, v, sizeof v); op->lthr = 1;
+    return 1;
+}
+/* Lathe Point (opcode 65): CLPointTp::bnci_lpoint 0x180108290 (formats/lathe_thread_drill.md 3.2). The op's point references (TP kind 1, in
+   order) with their motion code (short)(int)(tp +0xd8): the first written point -> wr_lin_move(gcode -1, P, op feed +0x310) (lathe_nci.h:
+   g01 = 0, a G0); later: -1 -> [components: CalcRapidPts corners as G0] + update_boundaries_point(0) -> wr_lin_move(0, P); 0 -> without
+   components one gr_lin_move(G0, P, feed 0.0), with components ToolDiffRapid + CalcRapidPts; 1 -> update_boundaries_point(1) -> wr_lin_move(1,
+   P, op feed); another code -> no NCI. The points: world_to_view(Top) then XY_to_lathe with the tool plane rows (as lathe_groove.c). With
+   components (ComponentsDefined) every point after the first needs ToolDiffRapid / ToolDiffLin / the warning 0x2c3 (FUN_18000b8e0) -
+   lathe_touch_point (lathe_rapid.c). Then lwr_sof / SendLToolHome = lathe_start_end_rapids. */
+static int gen_lathe_point(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
+    const uint8_t *O = rec + 0x68; double B[9], org[6]; char err[400] = "";
+    for (int k = 0; k < 9; k++) memcpy(&B[k], O + 0x570 + 8 + 8 * k, 8);
+    for (int k = 0; k < 3; k++) { memcpy(&org[k], O + 0x570 + 0x50 + 8 * k, 8); memcpy(&org[3 + k], O + 0x6d0 + 0x50 + 8 * k, 8); }
+    int16_t view; memcpy(&view, O + 0x6d2, 2);
+    if (view != 1) { snprintf(op->error, sizeof op->error, "Lathe Point: the op's view is not Top (world_to_view for others NOT PORTED)"); return 0; }
+    /* world_to_view takes the view's matrix only (the view origin op +0x720 enters RemoveWCSOriginFromPt / CalcRapidPts, as for the groove:
+       formats/lathe_groove_bdry.md 5); TUTORIAL #1 op 6: view origin -1.5434, its point (0.125, 2.4) is the stored NCI (Z, X) as is */
+    for (int k = 0; k < 3; k++) if (org[k] != 0) { snprintf(op->error, sizeof op->error, "Lathe Point: a tool plane origin other than 0 (XY_to_lathe with an origin) NOT PORTED"); return 0; }
+    if (B[3] != 0 || B[4] != 0 || fabs(B[5]) != 1) { snprintf(op->error, sizeof op->error, "Lathe Point: a tool plane whose Y axis is not the view's normal (XY_to_lathe would give a lathe Y): NOT PORTED"); return 0; }
+    double feed; memcpy(&feed, O + 0x310, 8);
+    double tol = mc_systol_units(mcam_is_metric(f))->tol;
+    int npt = 0, comps = -1; char e2[300] = "";
+    W w; memset(&w, 0, sizeof w); w.tol = tol; w.rec = rec;
+    LrTouch *T = NULL;
+    for (int t = 0; t < f->ntp; t++) {
+        const TpRef *p = &f->tp[t];
+        if (p->op_id != fo->id || p->kind != 1) continue;
+        /* (short)(int)(double): cvttsd2si gives 0x80000000 for a value outside the int range (TUTORIAL #1 op 6 stores -1e38 -> 0, a rapid) */
+        double dc = p->pt_code;
+        int code = (int16_t)(dc > -2147483649.0 && dc < 2147483648.0 ? (int32_t)dc : INT32_MIN);
+        P2 v = { p->xyz[0], p->xyz[1] };                         /* world_to_view(Top) */
+        npt++;
+        if (code != -1 && code != 0 && code != 1) { snprintf(err, sizeof err, "Lathe Point: point %d has the motion code %d (bnci_lpoint: *ok = 0, no NCI)", npt, code); break; }
+        if (!w.have_prev) { lnw_wr_lin(&w, -1, v, feed, 0); continue; }   /* bVar2: the first written point */
+        if (comps < 0) {                                         /* ComponentsDefined (GetPrvOpBdrys, as the other lathe engines) */
+            T = lathe_touch_open(f, fo, rec, srcn, 1, e2, sizeof e2);
+            if (!T) { snprintf(err, sizeof err, "Lathe Point: the components: %s", e2); break; }
+            comps = lathe_touch_comps(T);
+        }
+        if (comps) { snprintf(err, sizeof err, "Lathe Point: a point after the first with components defined (CalcRapidPts / update_boundaries_point's ToolDiffRapid / ToolDiffLin and warning 0x2c3 FUN_18000b8e0) NOT PORTED"); break; }
+        /* no components: update_boundaries_point sets *ok = 1 and does nothing */
+        if (code == 0) lnw_gr_lin(&w, 0, v, 0.0, 0);
+        else {
+            if (code == -1 && fabs(w.prev.x - v.x) >= fabs(tol) && fabs(w.prev.y - v.y) >= fabs(tol)) {   /* -1: wr_lin_move(gcode 0) */
+                snprintf(err, sizeof err, "Lathe Point: a first-position point (code -1) after the first moving in both axes: wr_lin_move's corner (GetPlungeDirection for opcode 65) NOT DECODED"); break; }
+            lnw_wr_lin(&w, code == 1 ? 1 : 0, v, feed, 0);
+        }
+    }
+    lathe_touch_close(T);
+    if (!err[0] && npt == 0) snprintf(err, sizeof err, "Lathe Point: the op has no points (tp_get_all count 0: no NCI)");
+    if (err[0]) { free(w.m); snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    for (int i = 0; i < w.n; i++) { LfinMove *m = &w.m[i]; double x = m->x, y = m->y; m->x = B[6] * x + B[7] * y; m->y = B[0] * x + B[1] * y; }   /* XY_to_lathe */
+    LfinMove *lm = w.m; int nl = w.n;
+    lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);
+    MB mb = { 0 };
+    for (int i = 0; i < nl; i++) { mv(&mb, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); mb.m[mb.n - 1].ctf = lm[i].ctf; }
+    free(lm);
+    op->m = mb.m; op->nm = mb.n;
     return 1;
 }
 static double (*lf_made_out)[3]; static int *lf_nmade_out;   /* cam_lface_points: where the face points GetFaceBoundaryFromStock made go */
@@ -4809,6 +5290,8 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
             int okt = gen_lathe_thread(f, op, NULL, lfrec, LFN_REC); free(lfrec); return okt; }
         if (p->lf_opcode == 0x3c) {                      /* a new Rough (formats/lathe.md 13): the record + its chains -> lathe_rough.c */
             int okr = gen_lathe_rough_new(f, op, lfrec, LFN_REC); free(lfrec); return okr; }
+        if (p->lf_opcode == 0x44) {                      /* a new Groove, chain definition (formats/lathe_groove_new.md): the record + its chain -> lathe_groove.c */
+            int okg = gen_lathe_groove_new(f, op, lfrec); free(lfrec); return okg; }
         /* GetOpStockBoundary 0x1801e9d60: OpActiveSpindle(op) = the op's axis combination's spindle (lathe_axis.c; for a new op the
            tool pick wrote it to op +0x541, SetOpActiveSpindleFromAxisCombo): 1 = the right-spindle stock, polygon 0x1d - NOT PORTED */
         if (lfrec[0x68 + 0x541] == 1) { free(lfrec); snprintf(op->error, sizeof op->error, "Lathe Face: the tool's axis combination works on the right spindle (op +0x541 = 1): the right-spindle stock (polygon 0x1d) is NOT PORTED"); return 0; }
@@ -4831,6 +5314,7 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
     if (fo && srcn >= 0x2938 && rec[0x6c] == 0x43 && rec[0x6d] == 0) { int okf = gen_lathe_cutoff(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 67 */
     if (fo && srcn >= 0x2938 && rec[0x6c] == 0x44 && rec[0x6d] == 0) { int okf = gen_lathe_groove(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 68 */
     if (fo && srcn >= 0x2938 && rec[0x6c] == 0x3f && rec[0x6d] == 0) { int okf = gen_lathe_thread(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 63 */
+    if (fo && srcn >= 0x2938 && rec[0x6c] == 0x41 && rec[0x6d] == 0) { int okf = gen_lathe_point(f, op, fo, rec, srcn); free(rec); return okf; }   /* opcode 65 */
     double (*pts)[3] = malloc(sizeof *pts * (size_t)(f->ntp + 1)); int np = 0;
     for (int t = 0; fo && t < f->ntp; t++) if (f->tp[t].op_id == fo->id && f->tp[t].kind == 1) { memcpy(pts[np], f->tp[t].xyz, sizeof pts[np]); np++; }
     double tol = mc_systol_units(mcam_is_metric(f))->tol;
@@ -4885,6 +5369,15 @@ static int chain_has_tilted_line(const McamFile *f, const Chain *c) {
 }
 int cam_generate(const McamFile *f, CamOp *op) {
     CamParams *p = &op->p;
+    /* a view taken as one of the part's planes (db61a890): checked against Mastercam's NCI for Contour on wireframe chains only (WCS_EX-0,
+       AEROSPACE, SWARF). Other op types, and a chain of a solid (cam_chain_from_idns takes the solid's loop, not the edges Mastercam's
+       chain names - prb_ex1 op 1 / 5 / 6 came out 20 mm off), stay refused as before that commit (2026-12-03) */
+    if (p->part_plane) {
+        int sol = 0; for (int c = 0; c < op->nchains; c++) if (op->chains[c].solid_idn) sol = 1;
+        if (p->type != CAM_CONTOUR || sol) {
+            snprintf(op->error, sizeof op->error, "a view on one of the part's planes (id > 7) for %s: checked only for Contour on wireframe chains (NOT PORTED)", sol ? "a chain of a solid" : "this operation type");
+            free(op->m); op->m = NULL; op->nm = 0; return 0; }
+    }
     if (p->type == CAM_LFACE) return gen_lathe_face(f, op);
     /* S4 (formats/surface_selection.md 6): solid faces picked one by one (CamOp.rface) - the 3D engines here take whole bodies only
        (cam3d_rough.c c3_mesh_op: a solid picked here = its whole body); single faces wait for stage S7: refused, never machined as
@@ -4899,10 +5392,20 @@ int cam_generate(const McamFile *f, CamOp *op) {
     for (int c = 0; c < op->nchains; c++) for (int k = 0; k < op->chains[c].n; k++) {
         int ei = op->chains[c].ent[k];
         if (ei < 0 || ei >= f->nents || f->ents[ei].type != E_SPLINE) continue;
-        if (p->type == CAM_CONTOUR && cam_op_top(p)) continue;   /* gen_contour: the 3D contour takes them (FUN_1800601f0), else refused there */
-        const char *why = p->type != CAM_ENGRAVE ? "this operation type does not take spline curves here (NOT PORTED; Engrave does)"
+        if (p->type == CAM_CONTOUR) continue;   /* gen_contour: the 3D contour takes them (FUN_1800601f0), else refused there; another
+                                                   tool plane: the curve's record in op coordinates (below, mcam_spline_rec_xf) */
+        /* Pocket / Facing (2026-12-02, formats/chaining.md "Pocket / Facing on a flat spline chain"): chains_to_pock_bounds ->
+           break_and_append_ent breaks the spline into line records at the caller's tol (Pocket **pock_prm = record 0x1228, Facing record
+           0x1230 or tol) - cam2d_pock.c pk_spl_recs, read by pk_chain_gl / pko_chain_gl. A chain not flat: check_chains_3d's warning
+           0x2309 before (GeneratePocketToolpath decomp/mcmill_all.c l.313530-313541, bnci_face l.102167-102169) - its curve branches
+           (control points / samples within chain_plane_tol, cam2d_pock_isl.c pk_spl_flat), not mcam_load's exact planar flag; Pocket
+           tests it in the engine (pk_isl_zs), Facing here (its line / arc test is not ported in cam2d_face.c: chains holding a spline only) */
+        int pkf = p->type == CAM_POCKET || (p->type == CAM_FACE && face_decoded(p));
+        const char *why = p->type != CAM_ENGRAVE && !pkf ? "this operation type does not take spline curves here (NOT PORTED; Engrave, Contour, Pocket and Facing do)"
                         : !cam_op_top(p) ? "a spline curve with a tool plane other than Top - not supported here (NOT PORTED)"
-                        : !f->ents[ei].planar ? "a spline curve that is not parallel to XY - not supported here"
+                        : p->type == CAM_FACE && pkf && !pk_chain_flat(f, p, &op->chains[c], &(double){ 0 }) ? "Warning - the boundary does not lie in the construction plane"
+                        : !pkf && !f->ents[ei].planar ? "a spline curve that is not parallel to XY - not supported here"
+                        : p->type == CAM_POCKET && !(pk_spl_tol(p) > 0) ? "a spline curve in a Pocket needs the operation's tolerance (record 0x1228), not set here"
                         : (k == 0 && op->chains[c].cut0 > 1e-12) || (k == op->chains[c].n - 1 && op->chains[c].cut1 > 1e-12) ? "a Dynamic chain start / end inside a spline curve - not supported here (NOT PORTED)"
                         : NULL;
         if (why) { snprintf(op->error, sizeof op->error, "%s", why); free(op->m); op->m = NULL; op->nm = 0; return 0; }
@@ -4937,16 +5440,54 @@ int cam_generate(const McamFile *f, CamOp *op) {
     int xy = fabs(fabs(m[8]) - 1) < 1e-9;
     for (int c = 0; c < op->nchains; c++) for (int k = 0; k < op->chains[c].n; k++) {
         int ei = op->chains[c].ent[k];
-        if (ei >= 0 && ei < f->nents && f->ents[ei].type == E_ARC && !cam_arc_in_plane(&f->ents[ei], m)) { snprintf(op->error, sizeof op->error, "an arc that is not in the tool plane - not supported here"); free(op->m); op->m = NULL; op->nm = 0; return 0; }
+        if (ei >= 0 && ei < f->nents && f->ents[ei].type == E_ARC && !cam_arc_in_plane(&f->ents[ei], m) && p->type != CAM_CONTOUR) { snprintf(op->error, sizeof op->error, "an arc that is not in the tool plane - not supported here"); free(op->m); op->m = NULL; op->nm = 0; return 0; }
     }
     if (op->nholes && !xy) {                              /* a Hole keeps x / y only: its world Z is not known here */
         snprintf(op->error, sizeof op->error, "points / circles in a tool plane whose Z is not the world Z - not supported here (NOT PORTED)");
         free(op->m); op->m = NULL; op->nm = 0; return 0; }
     McamFile T = *f;
     T.ents = malloc((f->nents ? f->nents : 1) * sizeof(Ent)); memcpy(T.ents, f->ents, f->nents * sizeof(Ent));
+    /* the chains' spline curves (Contour): their records in op coordinates - wpt_to_op of every point of the curve, as the breaking
+       (chain_to_ctour_array_break, in the tool view) sees it; the break parameters do not depend on the frame */
+    T.crvs = NULL; int nxf = 0;
+    for (int c = 0; c < op->nchains; c++) for (int k = 0; k < op->chains[c].n; k++) {
+        int ei = op->chains[c].ent[k]; const Ent *e = ei >= 0 && ei < f->nents ? &f->ents[ei] : NULL;
+        if (!e || e->type != E_SPLINE || e->crv < 0 || e->crv >= f->ncrvs) continue;
+        if (!T.crvs) { T.crvs = malloc((f->ncrvs ? f->ncrvs : 1) * sizeof(CurveRec)); memcpy(T.crvs, f->crvs, f->ncrvs * sizeof(CurveRec)); }
+        if (T.crvs[e->crv].rec != f->crvs[e->crv].rec) continue;
+        uint8_t *r = mcam_spline_rec_xf(&f->crvs[e->crv], m, p->torg);
+        if (!r) { for (int i = 0; i < f->ncrvs; i++) if (T.crvs[i].rec != f->crvs[i].rec) free(T.crvs[i].rec); free(T.crvs); free(T.ents);
+                  snprintf(op->error, sizeof op->error, "a 2D spline record in a tool plane other than Top - NOT PORTED"); free(op->m); op->m = NULL; op->nm = 0; return 0; }
+        T.crvs[e->crv].rec = r; nxf++;
+    }
+    if (!T.crvs) T.crvs = f->crvs;
     for (int i = 0; i < f->nents; i++) { Ent *e = &T.ents[i]; if (!e->type) continue;
         cam_v3(p->tplane, p->torg, &e->a); cam_v3(p->tplane, p->torg, &e->b);
-        if (e->type == E_ARC && e->vw) {                /* a view arc: its own x axis in op coordinates, the sense by the normals */
+        if (p->type == CAM_CONTOUR && e->type == E_ARC && !cam_arc_in_plane(&f->ents[i], m) && ct_arc_parallel(&f->ents[i], m)) {
+            /* an arc whose view is parallel to the tool plane by views_parallel but not exactly (Contour): chain_to_ctour_array_break
+               (mccore 0x180283120, decomp/mccore_spline_brk.c l.453-517) keeps it an arc record ('A', its z rows' dot >= 2e-7, l.455-459)
+               whose ends are world_to_2d of the arc's end points in the tool view (l.418-419, the record's end +0x00; its start is the
+               previous record's end), whose centre is view_to_world(arc view) -> world_to_view(tool view) of the centre (l.479-483,
+               +0x10), and whose sense is the arc's (+0x20) flipped by a negative sweep (l.465-467) and by a negative dot of the two
+               views' z rows (l.496-498): here the ends and the centre in op coordinates (z dropped by the 2D engines), the start angle
+               and the sweep from them, the radius the end's distance from the centre */
+            const double *v = e->vm; double nz = e->vw ? m[6] * v[6] + m[7] * v[7] + m[8] * v[8] : m[8];
+            cam_v3(p->tplane, p->torg, &e->c);
+            int ccw = (e->sw > 0) == (nz > 0);
+            double a0 = atan2(e->a.y - e->c.y, e->a.x - e->c.x), a1 = atan2(e->b.y - e->c.y, e->b.x - e->c.x);
+            double sw = ccw ? a1 - a0 : a0 - a1;
+            while (sw <= 0) sw += 2 * M_PI;
+            while (sw > 2 * M_PI) sw -= 2 * M_PI;
+            if (fabs(f->ents[i].sw) >= 2 * M_PI - 1e-9) sw = 2 * M_PI;   /* +0x48: a full circle */
+            e->a0 = a0; e->sw = ccw ? sw : -sw; e->r = hypot(e->b.x - e->c.x, e->b.y - e->c.y); e->vw = 0;
+        } else if (p->type == CAM_CONTOUR && e->type == E_ARC && !cam_arc_in_plane(&f->ents[i], m)) {
+            /* an arc whose view is not parallel (Contour): a 3D chain (gen_contour, ct_chain_3d_view); its centre and its view's rows
+               in op coordinates, so that mcam_arc_pt gives its points there (FUN_180282870's world_to_2d drops their z) */
+            double R[9]; const double *v = e->vw ? e->vm : (const double[9]){ 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+            for (int rr = 0; rr < 3; rr++) for (int k = 0; k < 3; k++) R[3 * rr + k] = m[3 * k] * v[3 * rr] + m[3 * k + 1] * v[3 * rr + 1] + m[3 * k + 2] * v[3 * rr + 2];
+            memcpy(e->vm, R, sizeof R); if (!e->vw) e->vw = 1;
+            cam_v3(p->tplane, p->torg, &e->c);
+        } else if (e->type == E_ARC && e->vw) {                /* a view arc: its own x axis in op coordinates, the sense by the normals */
             const double *v = e->vm; double X[3], nz = m[6] * v[6] + m[7] * v[7] + m[8] * v[8];
             for (int r = 0; r < 3; r++) X[r] = m[3 * r] * v[0] + m[3 * r + 1] * v[1] + m[3 * r + 2] * v[2];
             double b = atan2(X[1], X[0]);
@@ -4954,13 +5495,15 @@ int cam_generate(const McamFile *f, CamOp *op) {
             if (nz > 0) e->a0 = b + e->a0; else { e->a0 = b - e->a0; e->sw = -e->sw; }
             e->vw = 0;
         } else if (e->type == E_ARC) { cam_v3(p->tplane, p->torg, &e->c); if (m[0] < 0) { e->a0 = M_PI - e->a0; e->sw = -e->sw; } }   /* Bottom: x mirrored */
-        e->planar = 1; }
+        e->planar = e->type == E_SPLINE ? (e->crv >= 0 && e->crv < T.ncrvs && mcam_spline_planar(&T.crvs[e->crv], e->a.z)) : 1; }
     Hole *hs = op->holes, *hv = NULL;
     if (op->nholes) { hv = malloc(op->nholes * sizeof(Hole)); memcpy(hv, hs, op->nholes * sizeof(Hole));
         for (int i = 0; i < op->nholes; i++) { V3 q = { hs[i].x, hs[i].y, 0 }; cam_v3(p->tplane, p->torg, &q); hv[i].x = q.x; hv[i].y = q.y; }
         op->holes = hv; }
     int ok = cam_generate_op(&T, op);
     op->holes = hs; free(hv); free(T.ents);
+    if (T.crvs != f->crvs) { for (int i = 0; i < f->ncrvs; i++) if (T.crvs[i].rec != f->crvs[i].rec) free(T.crvs[i].rec); free(T.crvs); }
+    (void)nxf;
     if (!ok) return 0;
     for (int i = 0; i < op->nm; i++) { Move *mv = &op->m[i]; double v[3] = { mv->p.x, mv->p.y, mv->p.z }, w[3];
         cam_plane_v2w(p->tplane, p->torg, v, w); mv->p.x = w[0]; mv->p.y = w[1]; mv->p.z = w[2]; mv->arc = 0; mv->apl = 0; }
@@ -5211,6 +5754,8 @@ static const struct { const char *k; size_t off; char t; } PKEYS_CT[] = { PI_(ct
 /* a new Lathe Face of the menu / ribbon command (lathe_newop.c): written only for such an op */
 static const struct { const char *k; size_t off; char t; } PKEYS_LF[] = { PI_(lf_new), PI_(lf_slot) };
 static const struct { const char *k; size_t off; char t; } PKEYS_LF2[] = { PI_(lf_opcode), PI_(lf_src) };   /* written when not 0 */
+/* an op made in a machine group made here (cam2d.h mg_tp; formats/machine_group.md 6): written when not 0 */
+static const struct { const char *k; size_t off; char t; } PKEYS_MG[] = { PI_(mg_tp) };
 static int planes_default(const CamParams *p) {
     if (p->tplane > 1 || p->cplane > 1 || p->wcs > 1 || p->wofs_manual || p->wwofs >= 0 || p->cwofs >= 0) return 0;
     for (int k = 0; k < 3; k++) if (p->torg[k] != 0 || p->corg[k] != 0 || p->worg[k] != 0) return 0;
@@ -5221,6 +5766,7 @@ int cam_set_param(CamParams *p, const char *key, double v) {
     for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++) if (!strcmp(PKEYS_LF[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_LF[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_LF2 / sizeof PKEYS_LF2[0]; k++) if (!strcmp(PKEYS_LF2[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_LF2[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_CT / sizeof PKEYS_CT[0]; k++) if (!strcmp(PKEYS_CT[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_CT[k].off) = (int)v; return 1; }
+    for (size_t k = 0; k < sizeof PKEYS_MG / sizeof PKEYS_MG[0]; k++) if (!strcmp(PKEYS_MG[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_MG[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_FC / sizeof PKEYS_FC[0]; k++) if (!strcmp(PKEYS_FC[k].k, key)) {
         char *base = (char *)p + PKEYS_FC[k].off;
         if (!isfinite(v) || fabs(v) > 1e9) break; if (PKEYS_FC[k].t == 'd') *(double *)base = v; else *(int *)base = (int)v;
@@ -5295,6 +5841,7 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
         }
         if (op->p.ct_cutoff_op || op->p.ct_uid || op->p.ct_parent_uid) for (size_t k = 0; k < sizeof PKEYS_CT / sizeof PKEYS_CT[0]; k++)
             fprintf(f, "P %s %d\n", PKEYS_CT[k].k, *(const int *)((const char *)&op->p + PKEYS_CT[k].off));
+        if (op->p.mg_tp) fprintf(f, "P %s %d\n", PKEYS_MG[0].k, op->p.mg_tp);
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++)
             fprintf(f, "P %s %d\n", PKEYS_LF[k].k, *(const int *)((const char *)&op->p + PKEYS_LF[k].off));
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF2 / sizeof PKEYS_LF2[0]; k++)
@@ -5429,12 +5976,14 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
             double x, y;
             if (cur->p.ntab_xy < CAM_TAB_MAX && sscanf(line + 4, "%lf %lf", &x, &y) == 2) { cur->p.tab_xy[2 * cur->p.ntab_xy] = x; cur->p.tab_xy[2 * cur->p.ntab_xy + 1] = y; cur->p.ntab_xy++; }
         } else if (cur && !strncmp(line, "RP ", 3)) {           /* Edit Common Parameters record bytes */
-            unsigned off, ht; char hx[40]; int k = cur->p.nrpatch;
-            if (k >= CAM_NRPATCH) cam_rpatch_full(-1);
-            else if (sscanf(line + 3, "%u %u %39s", &off, &ht, hx) == 3 && strlen(hx) % 2 == 0 && strlen(hx) <= 16) {
+            unsigned off, ht; char hx[40]; int k = 0;
+            if (sscanf(line + 3, "%u %u %39s", &off, &ht, hx) == 3 && strlen(hx) % 2 == 0 && strlen(hx) <= 16) {
+                /* a patch the new op already holds (cam_defaults: the control's 0x5d4, CD-5) is replaced, not added twice */
+                while (k < cur->p.nrpatch && cur->p.rpatch[k].off != off) k++;
+                if (k >= CAM_NRPATCH) { cam_rpatch_full(-1); continue; }
                 cur->p.rpatch[k].off = (uint16_t)off; cur->p.rpatch[k].height = (uint8_t)ht; cur->p.rpatch[k].n = (uint8_t)(strlen(hx) / 2);
                 for (int b = 0; b < cur->p.rpatch[k].n; b++) { unsigned v; sscanf(hx + 2 * b, "%2x", &v); cur->p.rpatch[k].v[b] = (uint8_t)v; }
-                cur->p.nrpatch++;
+                if (k == cur->p.nrpatch) cur->p.nrpatch++;
             }
         } else if (cur && !strncmp(line, "HOLE ", 5)) {
             cur->holes = realloc(cur->holes, (cur->nholes + 1) * sizeof(Hole));

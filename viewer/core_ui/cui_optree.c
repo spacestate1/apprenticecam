@@ -52,7 +52,7 @@ void op_doc_file(void) {
     if (!o) return;                                      /* SysFile::Open failure: CStringArrayToFile just returns */
     time_t now = time(NULL); char ts[96]; strftime(ts, sizeof ts, "%A, %B %d, %Y   %H:%M:%S", localtime(&now));
     snprintf(t, sizeof t, "%s    %s", F.path, ts); otx_line(o, 0, t); otx_line(o, 0, " ");
-    otx_line(o, 0, mach_grp_name); otx_line(o, 1, "Properties - Mill Default");
+    otx_line(o, 0, mach_grp_name); otx_line(o, 1, grp_props_label());
     /* the Properties children of a mill group: -0x10 / -0x11 / -0x12 (opmanres 3829 / 3826 / 3827); the 4th (-0x13 "Safety zone")
        only for a wire group with an Agie machine, its label gated by RunningSafetyZone() = false (opman_tree_all.c l.29239,
        decomp/mastercam_safetyzone_editgroup.c) */

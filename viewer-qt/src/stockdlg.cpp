@@ -139,6 +139,7 @@ void StockSetupDialog::buildPage(int pg) {
 
 void StockSetupDialog::refresh() {
     filling_ = true;
+    tabs_->setTabVisible(2, st_stock_page_shown() != 0);   /* a lathe group: no Stock Setup tab (core_ui cui_stock.c st_stock_page_shown, LMG-6) */
     int cur = st_page >= 0 && st_page < 3 ? st_page : 2;
     tabs_->setCurrentIndex(cur);
     for (int k = 0; k < 3; k++) pages_[k]->setVisible(k == cur);

@@ -2,6 +2,7 @@
 #include "testhooks.h"
 #include "stockdlg.h"
 #include "nestdlg.h"
+#include "mdefdlg.h"
 #include "mainwindow.h"
 #include "viewwidget.h"
 #include "core_bridge.h"
@@ -517,6 +518,25 @@ void runScript(MainWindow *w, const QString &script) {
             QByteArray sb = st.toUtf8(), ab = arg.toUtf8(); w->view()->withGL([&] { cui_ns_script(sb.constData(), ab.constData()); });
             g_qt_scripting = false; w->syncMisc(); w->syncChain(); w->refreshAll();
         }
+        else if (st.startsWith("mdef") && st != "mdefset" && st != "mdefdlg") {                     /* ours: the Machine Definition Manager (core_ui cui_mdef.c,
+                                                                                                         read-only): mdefstub:FIXTURE[,group] (TEST STUB view), mdef (dump), mdefsel:ROW,
+                                                                                                         mdefprops[:ROW], mdeftab:I, mdefpropsclose, mdefok, mdefcancel */
+            QByteArray sb = st.toUtf8(), ab = arg.toUtf8();
+            if (!cui_md_script(sb.constData(), ab.constData())) printf("    (no step %s)\n", sb.constData());
+            g_qt_scripting = false; w->syncMisc(); QApplication::processEvents();
+        }
+        else if (st == "mdefset" || st == "mdefdlg") {                                                 /* ours: mdefset:K=V through the widgets (917=ROW, menu=ROW,CMD, tb=CMD,
+                                                                                                         ID = a button), mdefdlg = the open windows' controls */
+            g_qt_scripting = false; w->syncMisc(); QApplication::processEvents();
+            MdefDialog *d = w->mdefDialog();
+            if (st == "mdefdlg") {
+                if (d && d->isVisible()) d->dump(); else printf("    (no machine definition manager)\n");
+                if (w->mdefPropsDialog() && w->mdefPropsDialog()->isVisible()) w->mdefPropsDialog()->dump();
+            } else for (const QString &kv : arg.split('&')) {
+                if (!d || !d->isVisible() || !d->testSet(kv.section('=', 0, 0), kv.section('=', 1))) printf("    (mdefset %s not settable)\n", kv.toUtf8().constData());
+                QApplication::processEvents(); w->syncMisc();
+            }
+        }
         else if (st == "nestset" || st == "nestdlg") {                                                 /* ours: nestset:ID=V (a control of the top Nesting window through its widget:
                                                                                                          tab=K, menu=LIST,CMD; V "#k" = a combo item), nestdlg = the open windows' controls */
             g_qt_scripting = false; w->syncMisc(); QApplication::processEvents();
@@ -672,8 +692,9 @@ bool shot(MainWindow *w, const QString &path) {
            topLevelWidgets() has no z-order */
         auto layer = [](QWidget *tl) { QString n = tl->objectName();
             /* phase 8: Backplot / Verify / Analyze / the Edit Common / grid / keymap windows over the others, Backplot Options and
-               Conditional Stops over Backplot, the Colors / Levels pickers on top (mcamui draws them last) */
-            return n == "toolManager" ? 1 : n == "toolWizard" ? 2 : (n == "coolant" || n == "toolFilter" || n == "renumber" || n == "toolReport") ? 3
+               Conditional Stops over Backplot, the Colors / Levels pickers on top (mcamui draws them last); the component sheet 1178
+               over the Machine Definition Manager (its modal child) */
+            return (n == "toolManager" || n == "mdefProps") ? 1 : n == "toolWizard" ? 2 : (n == "coolant" || n == "toolFilter" || n == "renumber" || n == "toolReport") ? 3
                  : (n == "backplot" || n == "verify" || n == "analyze" || n == "ecp" || n == "gridset" || n == "keys" || n == "about") ? 4
                  : (n == "bpOptions" || n == "bpStops") ? 5 : (n == "colors" || n == "levels") ? 6 : 0; };
         QList<QWidget *> tls = QApplication::topLevelWidgets();

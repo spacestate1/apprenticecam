@@ -106,7 +106,8 @@ int cam_spline_samples(const McamFile *f, const Ent *e, double tol, double **ts,
 
 enum { CAM_CONTOUR = 1, CAM_POCKET = 2, CAM_DRILL = 3, CAM_FACE = 4, CAM_SLOT = 5, CAM_HELIX = 6, CAM_CIRCLE = 7,
        CAM_THREAD = 8, CAM_DYNAMIC = 9, CAM_AREA = 10, CAM_DYNCONTOUR = 11, CAM_PEEL = 12, CAM_OPTIROUGH = 13, CAM_SRPOCKET = 14, CAM_SRPARALLEL = 15,
-       CAM_WATERLINE = 16, CAM_SFPARALLEL = 17, CAM_RASTER = 18, CAM_AREAROUGH = 19, CAM_SPIRAL = 20, CAM_RADIAL = 21, CAM_SCALLOP = 22, CAM_SFCONTOUR = 23, CAM_HSTPROJECT = 24, CAM_SRPROJECT = 25, CAM_ENGRAVE = 26, CAM_PENCIL = 27, CAM_BLEND = 28, CAM_SRMPOCKET = 29, CAM_SRPLUNGE = 30, CAM_SFRADIAL = 31, CAM_SFPROJECT = 32, CAM_HORIZAREA = 33, CAM_SFPENCIL = 34, CAM_LFACE = 35, CAM_NTYPES = 36 };
+       CAM_WATERLINE = 16, CAM_SFPARALLEL = 17, CAM_RASTER = 18, CAM_AREAROUGH = 19, CAM_SPIRAL = 20, CAM_RADIAL = 21, CAM_SCALLOP = 22, CAM_SFCONTOUR = 23, CAM_HSTPROJECT = 24, CAM_SRPROJECT = 25, CAM_ENGRAVE = 26, CAM_PENCIL = 27, CAM_BLEND = 28, CAM_SRMPOCKET = 29, CAM_SRPLUNGE = 30, CAM_SFRADIAL = 31, CAM_SFPROJECT = 32, CAM_HORIZAREA = 33, CAM_SFPENCIL = 34, CAM_LFACE = 35, CAM_SFFLOW = 36, CAM_NTYPES = 37 };
+/* CAM_SFFLOW (2026-12-03) = classic Surface Finish Flowline, op 14 (mccoreres 4339; viewer/cam3d_sflow.c, formats/surf_flowline.md): regenerated from a stored op, or new from the 3D gallery / Surface finish menu item (enabled 2026-12-03, user decision FL-4) */
 /* CAM_LFACE (2026-11-16) = Lathe Face, opcode 66 (mclathe.dll CLFaceTp): regenerated from a stored op's record, or new from the lathe defaults record (cam_cli lface, L-6 stage 1; viewer/lathe_face.c,
    formats/lathe.md 6 / 7); no op dialog, not written to Mastercam files, not posted (decision P4) */
 /* CAM_ENGRAVE (2026-10-26) = Engrave, opcode 416 (the engrave.dll C-hook and its EStamp7 engine, viewer/engrave.c; formats/engrave.md) */
@@ -118,7 +119,7 @@ enum { CAM_CONTOUR = 1, CAM_POCKET = 2, CAM_DRILL = 3, CAM_FACE = 4, CAM_SLOT = 
    CAM_SPIRAL / CAM_RADIAL / CAM_SCALLOP = styles 9 / 10 / 3 (2026-10-26); CAM_SFCONTOUR = classic Surface Finish Contour (op 15); CAM_HSTPROJECT = style 15 Project; CAM_SRPROJECT = classic Surface Rough Project (op 7) */
 /* the op 132 UI style byte 0x16bc of the HST types whose default op is the first op 132 of that style (-1 = not one) */
 static inline int cam_hst_style(int t) { return t == CAM_WATERLINE ? 2 : t == CAM_RASTER ? 5 : t == CAM_AREAROUGH ? 0 : t == CAM_SPIRAL ? 9 : t == CAM_RADIAL ? 10 : t == CAM_SCALLOP ? 3 : t == CAM_PENCIL ? 6 : t == CAM_HSTPROJECT ? 15 : t == CAM_HORIZAREA ? 4 : -1; }
-static inline int cam_type_is_3d(int t) { return t == CAM_OPTIROUGH || t == CAM_SRPOCKET || t == CAM_SRPARALLEL || t == CAM_WATERLINE || t == CAM_SFPARALLEL || t == CAM_RASTER || t == CAM_AREAROUGH || t == CAM_SPIRAL || t == CAM_RADIAL || t == CAM_SCALLOP || t == CAM_SFCONTOUR || t == CAM_HSTPROJECT || t == CAM_SRPROJECT || t == CAM_PENCIL || t == CAM_BLEND || t == CAM_SRMPOCKET || t == CAM_SRPLUNGE || t == CAM_SFRADIAL || t == CAM_SFPROJECT || t == CAM_HORIZAREA || t == CAM_SFPENCIL; }
+static inline int cam_type_is_3d(int t) { return t == CAM_OPTIROUGH || t == CAM_SRPOCKET || t == CAM_SRPARALLEL || t == CAM_WATERLINE || t == CAM_SFPARALLEL || t == CAM_RASTER || t == CAM_AREAROUGH || t == CAM_SPIRAL || t == CAM_RADIAL || t == CAM_SCALLOP || t == CAM_SFCONTOUR || t == CAM_HSTPROJECT || t == CAM_SRPROJECT || t == CAM_PENCIL || t == CAM_BLEND || t == CAM_SRMPOCKET || t == CAM_SRPLUNGE || t == CAM_SFRADIAL || t == CAM_SFPROJECT || t == CAM_HORIZAREA || t == CAM_SFPENCIL || t == CAM_SFFLOW; }
 int cam_type_from_gallery(const char *gallery, const char *item, int occurrence);   /* a ribbon gallery item -> type (0 = greyed) */
 const char *cam_type_label(int type);          /* "Contour", "Dynamic Mill", ... (Mastercam gallery names) */
 int cam_type_from_label(const char *label);     /* 0 if not supported */
@@ -199,7 +200,7 @@ typedef struct {
                                               before last move (Lead In/Out 3013; the pocket finish leads FUN_1801bdc00, batch 6),
                                               6 0x92a / 7 0x972 use point depth (entry / exit) */
     int pt_in, pt_out; double pt_x, pt_y, pt_z;   /* runtime (gen_contour): this pass starts / ends at the entry / exit point (cam2d.c pass) */
-    int hz_on, hz_last, hz_opend; double hz_in;     /* runtime (gen_contour): incremental heights per pass (cam2d.c ht_rel; hz_in NAN = from the top) */
+    int hz_on, hz_last, hz_opend; double hz_in, hz_top;     /* runtime (gen_contour): incremental heights per pass (cam2d.c ht_rel2; hz_in NAN = from the top; hz_top = the depth's top) */
     int adj_s, adj_s_ext, adj_e, adj_e_ext;   /* contour adjust start / end of contour: ctour_prm +0xf8 / +0xf9 / +0x110 / +0x111 =
                                                 record 0x1320 / 0x1321 (1 Extend, 0 Shorten) / 0x1338 / 0x1339 */
     double adj_s_len, adj_e_len;           /* the lengths the engine uses: record 0x1328 / 0x1340 (FUN_180054420, FUN_1800566e0) */
@@ -300,6 +301,7 @@ typedef struct {
        wwofs / cwofs = the WCS / Cplane op_views' own +0x92 (ResyncOpViews / MapToOp / SetToolPlane use them); all -1 by
        default (Plane::Init +0x330 = -1 via Plane::Convert, InitOperationViewsToActivePlanes) */
     int tplane, cplane, wcs; double torg[3], corg[3], worg[3]; int wofs_manual, wofs, wwofs, cwofs;
+    int part_plane;          /* ours: a view taken as one of the part's planes (id > 7, cam_planes_from_record_f) - generated only where oracled (cam_generate) */
     int tplane_rec_id;       /* the stored op's Tplane plane id (op_view +0x68, record 0x640) when tplane is only its matrix's system plane
                                 (CAM_LFACE: the lathe plane, id 9 on millturn op 1); 0 = tplane. The Toolpaths manager row's
                                 "[Tplane: ...]" (COpMgrTree::InitTvOpText @1800c3350: GetPlanePtrByID(op +0x5d8)) */
@@ -347,6 +349,10 @@ typedef struct {
     double mc_rrate; int mc_rapid_ret;   /* retract rate +0x388, rapid retract +0x1a9 */
     int ht_inc;              /* heights incremental (from top of stock): 1 clearance +0x178, 2 retract +0x188, 4 feed plane +0x198
                                 (Facing: mccore adjust_depths re-bases them on each pass depth, cam2d_face.c) */
+    int ht_cr_on;            /* clearance (record 0x179 = op +0x111) or retract (0x189 = op +0x121) on: the op's end feeds up to the incremental
+                                feed plane over the last depth (FUN_180045770 l.6984-6995) */
+    double ht_dtop;          /* 2D chamfer read from a record (cam_fileop.c): the reader moves top_z down to the final Z and the feed plane up by
+                                ht_dtop = the record's top - final Z; the incremental heights stay on the record's top (cam2d.c ht_rel) */
     int mc_passes0; double mc_step0;     /* thread mill: thread_passes / thread_step as mapped from the record (sidecar bookkeeping only) */
     /* 2D High Speed Area Mill run by McHmm.dll (area_mill.c, ../formats/area_mill.md 11): macro values from the op
        record (area_mill_macro), in part units */
@@ -360,6 +366,9 @@ typedef struct {
     int eg_dwarn;            /* Engrave: the answer to the depth warning dialog 1808 asked at this regeneration (engrave.dll FUN_18001bb30, the
                                 globals DAT_1806da108 / 109 / 110; not stored in the op): 0 not asked, 1 use the maximum depth, 2 return
                                 (error 14), 3 ignore (formats/engrave.md 2.4) */
+    int mg_tp;               /* ours: an op made while a machine group made here was the active one (formats/machine_group.md 6): that group's
+                                toolpath group id (InitOperation -> SetDefaultOperationGroup: the insert arrow's group), written into its
+                                record +0x2f4 / +0x5bc by the save; 0 = the part's default group (mcam_saveops.c my_group) */
 } CamParams;
 
 typedef struct { double x, y, d; } Hole;           /* d = circle diameter (0 for a point) */
@@ -460,12 +469,14 @@ void cam_plane_v2w(int id, const double org[3], const double v[3], double w[3]);
 int cam_planes_default(const CamParams *p);                /* all three planes Top at the world origin, Automatic work offset */
 int cam_plane_from_matrix(const double m[9]);              /* the system plane 1..7 with this matrix, 0 if none */
 int cam_planes_from_record(const uint8_t *r, uint32_t n, CamParams *p, char *why, size_t whyn);   /* op_views -> p; 0 = not a system plane */
+int cam_planes_from_record_f(const McamFile *f, const uint8_t *r, uint32_t n, CamParams *p, char *why, size_t whyn);   /* + the part's own planes (ids > 7) */
 void cam_planes_to_record(uint8_t *r, const CamParams *p);
 int cam_lface_points(const McamFile *f, const CamOp *op, double pts[2][3], char *err, size_t errn);   /* a new Lathe Face's two face points (the save) */  /* p's planes -> the three op_views of an OP_ID record */
 int cam_plane_register(int id, const double m[9]);           /* a plane made here (id > 7, ours registry) */
 void cam_plane_clear_user(void);
 void cam_tab_mirror(CamParams *p, int off, int n, const uint8_t *v);   /* cam_fileop.c: a Tabs record edit -> the tab fields */
 int cam_tabprm_edited(const McamFile *f, const CamParams *p);   /* cam_fileop.c: the tab block (record 0x1380..0x13f7) changed by an edit (edit_operation) */
+int cam_spl_flat(const McamFile *f, const Ent *e, int *got, double *z0, double tol);   /* check_chains_3d_view's spline / NURBS test (cam2d_pock_isl.c pk_spl_flat) */
 int cam_arc_in_plane(const Ent *e, const double m[9]);    /* the arc's normal is the plane's Z (ours) */
 extern int cam_chain_space;                                    /* the Sweep command's chaining: any line / arc (ours) */
 extern int cam_chain_views;                                 /* chaining for an operation: view arcs chainable (ours) */
@@ -495,4 +506,12 @@ int cam_refs_from_tp(const McamFile *f, int32_t op_id, CamRef *ref, int max, cha
 /* an op made here: its drive list = these solids (F.solids indices), then these surfaces (F.surfs indices), all drive (flags 0) */
 void cam_op_set_drive(CamOp *op, const McamFile *f, const int *solids, int nsolids, const int *surfs, int nsurfs);
 
+/* the Flowline data dialog's display (cam3d_sflow.c; formats/surf_flowline.md N): the boundary-pass file f (0 flowuup, 1 flowvup, 2 flowudw,
+   3 flowvdw) of the op's drive surfaces as polylines (xyz triples, a NaN triple between lines) and per surface (block) the two arrows of G
+   (FUN_180037470): arrow k at ap[6 k .. 6 k + 2], unit direction ap[6 k + 3 ..], along[k] 1 = the long (cut direction) arrow. Returns the
+   number of points (-1: the analysis failed, op->error); *na the arrows. Caller frees *pts / *ap / *along */
+int cam_sflow_preview(const McamFile *f, CamOp *op, int fsel, int G, double **pts, double **ap, int **along, int *na);
+/* Plot edges (FUN_180057d50, N 3.1): the drive surfaces' boundary edges as segments (6 doubles each) with their colour (12 inside a
+   connection, 9 free) and the connections' end points (3 doubles, colour 9). Returns the segment count, -1 on failure (op->error) */
+int cam_sflow_plot_edges(const McamFile *f, CamOp *op, double **seg, int **col, double **pt, int *npt);
 #endif

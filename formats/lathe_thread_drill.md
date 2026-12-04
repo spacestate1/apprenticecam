@@ -221,6 +221,37 @@ Drill page's controls -> these fields: formats/drill_dialog_fields.tsv; the new 
 - `SendLToolHome`. No params file section content (`bnci_wr_lpoint_prm 0x1800c70f0` writes only the common header via `FUN_1800c7960`).
 So the only decoded Point rule: **a feed-coded point (tp+0xd8 == 1) is one G1 at the op feed op+0x310**; rapid / first-position handling NOT DECODED.
 
+### 3.2 Re-read 2026-12-02 (decomp/mclathe_all.c l.179633-179960 and l.181423)
+- bVar2 = "no move written yet" (true until the first wr_lin_move / gr_lin_move). Code -1: first -> `wr_lin_move(gcode -1, P, op feed, 0, 1)`
+  (the rapid "as is", lathe_nci.h lnw_wr_lin -1); later: with components CalcRapidPts(prev_nc_pt, P) (origin removed / added) -> 0..2 `gr_lin_move`
+  G0 at feed 0.0, then `update_boundaries_point(0)`; ok -> `wr_lin_move(gcode 0, P, ..)`, not ok -> the point is skipped (RestoreComponents).
+- Code 0: first -> `wr_lin_move(-1, P)`; later: with components ToolDiffRapid(prev, P) (HideBoundaries) and, when it returns >= 0 or < -2
+  (`1 < iVar7 + 2U`), CalcRapidPts' corners + update_boundaries_point(0) -> ok: `wr_lin_move(-1, P)`; else (and always without components) **one
+  `gr_lin_move(G0, P, feed 0.0)`** - the plain rapid IS written (gr_lin_move writes the NCI record, as lnw_gr_lin). This settles 3.1's open point.
+- Code 1: update_boundaries_point(1) ok -> `wr_lin_move(1, P, op feed)`; not ok -> skipped. Other codes -> ok = 0.
+- `CLPointTp::update_boundaries_point 0x18010aa80`: *ok = 1; only when ComponentsDefined && op +0xb3c: the start moved 0.002 in / 0.05 mm towards P for a
+  rapid (none when closer); BackupGrComponents; ToolDiffRapid / ToolDiffLin(1, start, P); >= -1 -> ErasePrevBoundaries / Show; >= 0 (a component
+  hit) -> FUN_18000b8e0(.., 0x2c3) (a warning dialog, NOT DECODED) and *ok = (its answer == 0).
+- Port status: see 3.3 (ported 2026-12-02 on lathe-grvtool, components refused). Without components the rules above are complete (lwr_sof / SendLToolHome as lathe_rapid.c);
+  TUTORIAL #1 op 6 / X9 op 8 have components (mill-turn group, LGN-2) -> ToolDiffLin / ToolDiffRapid (stock-model update) would be needed.
+
+### 3.3 PORTED 2026-12-02 (branch lathe-grvtool): cam2d.c gen_lathe_point, cam_fileop.c opcode 65 -> CAM_LFACE
+- The points: the op's TP references of kind 1 in file order (mcam_load.c TpRef: xyz = tp +0x98, pt_code = the double at tp +0xd8). The code is
+  `(short)(int)` of it: cvttsd2si gives 0x80000000 outside the int range, so -> 0 (TUTORIAL #1 op 6 stores -1e38: a rapid).
+- world_to_view (op +0x6d2 = Top only, the view matrix; the view origin is not applied here - op 6's view origin is -1.5434 and its point (0.125,
+  2.4) is the stored NCI (Z, X)); XY_to_lathe with the tool plane rows (B6, B7 / B0, B1) as lathe_groove.c; a tool plane origin or a plane whose
+  Y axis is not the view normal: refused.
+- First point: `lnw_wr_lin(-1, P, op feed +0x310)` (a G0 carrying the feed). Later points without components (update_boundaries_point: *ok = 1,
+  nothing else): -1 -> wr_lin_move(gcode 0) (refused when the move would change both axes: wr_lin_move's GetPlungeDirection corner for opcode 65
+  NOT DECODED), 0 -> one gr_lin_move(G0, P, feed 0.0), 1 -> wr_lin_move(1, P, op feed). Other codes -> refused (bnci_lpoint *ok = 0). No points -> refused.
+- With components (ComponentsDefined, lathe_touch_open) any point after the first is refused: CalcRapidPts / ToolDiffRapid / ToolDiffLin in
+  update_boundaries_point and the warning 0x2c3 (FUN_18000b8e0) are NOT PORTED for this op.
+- Then lathe_start_end_rapids (lwr_sof / SendLToolHome) as the other lathe engines.
+- Oracle: TUTORIAL #1 TURNING TOOLPATHS.mcam op 6 (2017) and TUTORIAL #1 TURNING Toolpaths.mcx-9 op 8 (X9): 1 / 1 move MATCH (G0 Z0.125 X2.4 /
+  Z0.125 X5), with and without LATHE_NEWOP_TEST_MILLTURN. Without it the start / end rapids warn "current group not lathe / mill-turn"; with it
+  they warn at the cutoff tool's outline (ModifyToolOrientAutomatic with a turret / B angle NOT PORTED). Both oracles are a single first point, so
+  the later-point rules above are UNVERIFIED (no stored op has them).
+
 ## 4 Common header written to the parameter file (`FUN_1800c7960`)
 For all three: ids 1 (op +0x336), 2 (+0x2e0), 3 (+0x30c), 4 (+0x4b8 short = tool no.), 5 / 6 (+0x4c0 / +0x4c8), 7 / 8 (+0x870 / +0x878), 0x14 / 0x15
 (cc chars of op+0x568), 0x16 (+0x330), 0x1e / 0x1f (abs of feed +0x310 / +0x318), 0x20 / 0x21 ('R' if negative = per rev else 'M'), 0x22 (rpm +0x328), 0x23 ('R' + (op+0x32d != 0): spindle
