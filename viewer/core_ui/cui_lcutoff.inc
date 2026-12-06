@@ -7,14 +7,17 @@
  *   UpdateListAndDB; then edit_lathe_operation(0, op, localOp 1, ..) = the CLTpSheet: the tool page 2452 and the Cutoff page (CLCutoffProp,
  *   MCPropertyPage 0x99e = 2462 "Cutoff Properties"). OK -> DatabaseRetrieve, UpdateListAndDB, bnci_section; a failure / Cancel -> DeleteListAndDB
  *   (no message).
- * point_proc_assoc (mcmill 0x1800722f0) with create 1 / param_6 0: a picked POINT entity (or a point type tp_pt_undefined calls undefined) -> a NEW
- *   point entity there (create_point_ent), type 'P' - the layout of TUTORIAL #1 TURNING TOOLPATHS.mcam op 16 (its own point entity at op 1's point).
- *   Other AutoCursor kinds (an end point, a centre, ..) keep the picked line / arc with point_proc_ap's type char: NOT DECODED here, refused.
+ * point_proc_assoc (mcmill 0x1800722f0) with create 1 / param_6 0 (../tp_pick.c tpp_assoc, shared with the Drill Point... pick): a picked POINT
+ *   entity or a point kind tp_pt_undefined calls undefined (I K L O R V: an intersection, the origin) -> a NEW point entity there (create_point_ent),
+ *   type 'P' - the layout of TUTORIAL #1 TURNING TOOLPATHS.mcam op 16 (its own point entity at op 1's point); a line's start / end ('1' / '2', t 0 / 1)
+ *   keeps the line (init_tp_ent's type char and t, store_ent_assoc). The other AutoCursor kinds (arc ends, centres, midpoints, ..): their kind / t
+ *   are NOT DECODED, refused.
  * Spec: ../../formats/lathe.md 15, control -> op field map ../../formats/cutoff_dialog_fields.tsv. */
 
 int lco_pick;
 static int lc_set_page(int pg);
-static struct { double x, y, z; int ent; int have; } lco_pt;      /* the cut point picked (world), its point entity */
+static struct { double x, y, z; int ent; int have; char type; double t; } lco_pt;   /* the cut point picked (world), its TP (tpp_assoc): type 'P' a
+                                                                                       new point (ent -1), '1' / '2' the line ent kept (t) */
 
 /* ---- the Cutoff Properties page 2462 (461 x 259 du; exports/mclatheres_dialogs.tsv). The pictures 912 / 913 / 941 (UIBitmap: SetCutoffBitmap /
    the cut-to bitmap / SetupControlBitmap) are pictures only: left out */
@@ -52,6 +55,39 @@ static const LfCtl LF_CUT_PAGE[] = {
     { 1, 899, LFR_CUT_CHECK, 0x11f0, 374, 208, 10, 10, "" }, { 1, 900, LFR_CUT_BTN, 0, 386, 205, 72, 14, "Pec&k..." },
     { 1, 910, LFR_CUT_CHECK, 0x888, 374, 227, 10, 10, "" }, { 1, 911, LFR_CUT_BTN, 0, 386, 223, 72, 14, "&Lead In/Out..." },
     { 1, 1413, LFR_CUT_CHECK, 0x2d2, 374, 244, 10, 10, "" }, { 1, 1414, LFR_CUT_BTN, 0, 386, 241, 72, 14, "Filter..." },
+    /* page 2 = the Cutoff Chamfer dialog 2465 (CCutChamferDlg, 220 x 170 du; lface_sub 2 while it is up - modal over the sheet). The picture 1133
+       (UIBitmap 0xa9c / 0xa9b by OpActiveSpindle) is a picture only: left out */
+    { 2, 950, LFR_GROUP, 0, 105, 8, 108, 67, "Width/Height" },
+    { 2, 927, LFR_CUT_RADIO, 0, 108, 23, 55, 10, "Width:" }, { 2, 923, LFR_CUT_RADIO, 1, 108, 40, 55, 10, "Height:" },
+    { 2, 931, LFR_CUT_EDIT, 0, 167, 18, 40, 14, "" }, { 2, 944, LFR_CUT_EDIT, 0, 167, 38, 40, 14, "" },
+    { 2, 1043, LFR_CUT_BTN, 0, 112, 57, 95, 14, "&Select Chamfer Line..." },
+    { 2, 949, LFR_STATIC, 0, 108, 84, 55, 8, "Angle:" }, { 2, 935, LFR_CUT_EDIT, 0, 167, 81, 40, 14, "" },
+    { 2, 947, LFR_STATIC, 0, 108, 102, 55, 8, "Top radius:" }, { 2, 939, LFR_CUT_EDIT, 0, 167, 99, 40, 14, "" },
+    { 2, 948, LFR_STATIC, 0, 108, 120, 55, 8, "Bottom radius:" }, { 2, 937, LFR_CUT_EDIT, 0, 167, 117, 40, 14, "" },
+    { 2, 1, LFR_CUT_BTN, 0, 98, 149, 36, 18, "&OK" }, { 2, 2, LFR_CUT_BTN, 0, 138, 149, 36, 18, "&Cancel" }, { 2, 9, LFR_NA, 0, 177, 149, 36, 18, "&Help" },
+    /* page 3 = the Clearance Cut dialog 2479 (CLClearanceCut, 270 x 129; lface_sub 3). The picture 1278 (UIBitmap 0xa84): left out */
+    { 3, 1019, LFR_STATIC, 0, 104, 10, 49, 8, "Entry amount:" }, { 3, 865, LFR_CUT_EDIT, 0, 156, 7, 40, 14, "" },
+    { 3, 5297, LFR_CUT_CHECK, 0, 201, 7, 62, 17, "From stock" },
+    { 3, 945, LFR_STATIC, 0, 104, 26, 49, 8, "X increment:" }, { 3, 942, LFR_CUT_EDIT, 0, 156, 24, 40, 14, "" },
+    { 3, 946, LFR_STATIC, 0, 104, 44, 49, 8, "Z increment:" }, { 3, 943, LFR_CUT_EDIT, 0, 156, 41, 40, 14, "" },
+    { 3, 899, LFR_CUT_CHECK, 0, 133, 79, 10, 10, "" }, { 3, 940, LFR_CUT_BTN, 0, 146, 76, 50, 14, "Pec&k..." },
+    { 3, 1, LFR_CUT_BTN, 0, 82, 104, 36, 18, "&OK" }, { 3, 2, LFR_CUT_BTN, 0, 121, 104, 36, 18, "&Cancel" }, { 3, 9, LFR_NA, 0, 160, 104, 36, 18, "&Help" },
+    /* page 4 = the Peck Parameters dialog 2466 (CLathePeck, 205 x 241; lface_sub 4), from the page's Peck... or the Clearance Cut dialog's */
+    { 4, 1163, LFR_CUT_CHECK, 0, 6, 7, 130, 10, "Peck on 1st plunge only" },
+    { 4, 958, LFR_GROUP, 0, 6, 23, 192, 61, "Peck Amount" },
+    { 4, 951, LFR_CUT_RADIO, 0, 15, 34, 86, 10, "Number:" }, { 4, 953, LFR_CUT_RADIO, 1, 15, 50, 86, 10, "Depth:" },
+    { 4, 952, LFR_CUT_EDIT, 0, 106, 32, 40, 14, "" }, { 4, 954, LFR_CUT_EDIT, 0, 106, 48, 40, 14, "" },
+    { 4, 955, LFR_CUT_CHECK, 0, 27, 66, 74, 10, "Last increment:" }, { 4, 956, LFR_CUT_EDIT, 0, 106, 64, 40, 14, "" },
+    { 4, 960, LFR_GROUP, 0, 6, 89, 192, 52, "Retract Moves" },
+    { 4, 1165, LFR_CUT_CHECK, 0, 17, 100, 137, 10, "Use retract moves" },
+    { 4, 1166, LFR_DSTATIC, 0, 9, 121, 65, 8, "Retract amount:" }, { 4, 1164, LFR_CUT_EDIT, 0, 79, 119, 40, 14, "" },
+    { 4, 974, LFR_CUT_RADIO, 0, 123, 115, 67, 10, "Absolute" }, { 4, 975, LFR_CUT_RADIO, 1, 123, 128, 67, 10, "Incremental" },
+    { 4, 962, LFR_GROUP, 0, 6, 148, 192, 62, "Dwell" },
+    { 4, 963, LFR_CUT_RADIO, 0, 11, 161, 40, 10, "None" }, { 4, 965, LFR_CUT_RADIO, 1, 55, 162, 63, 10, "All pecks" },
+    { 4, 966, LFR_CUT_RADIO, 2, 122, 162, 74, 10, "Last peck only" },
+    { 4, 1167, LFR_DSTATIC, 0, 11, 188, 49, 8, "Dwell time:" }, { 4, 979, LFR_CUT_EDIT, 0, 65, 185, 40, 14, "" },
+    { 4, 971, LFR_CUT_RADIO, 0, 109, 181, 67, 10, "Seconds" }, { 4, 973, LFR_CUT_RADIO, 1, 109, 194, 67, 10, "Revolutions" },
+    { 4, 1, LFR_CUT_BTN, 0, 84, 219, 36, 18, "&OK" }, { 4, 2, LFR_CUT_BTN, 0, 123, 219, 36, 18, "&Cancel" }, { 4, 9, LFR_NA, 0, 162, 219, 36, 18, "&Help" },
     { -1, 0, 0, 0, 0, 0, 0, 0, NULL } };
 /* the Cutoff sheet's table: the tool page 2452 rows (edit_lathe_operation's toolpg_IDD default case for 0x43, as Finish / Drill) + the page above */
 static LfCtl lc_tbl[200]; static int lc_tbl_n;
@@ -77,6 +113,100 @@ static struct {
     uint8_t clr_peck[0x48], peckblk[0x48];
     int16_t view_no; double view_org[3];
 } lc;
+/* the Cutoff Chamfer dialog's members (CCutChamferDlg 0x180007020): the MCReals 935 angle (degrees) +0x1550, 944 height +0x2348, 931 width +0x3140,
+   939 top radius +0x3f38, 937 bottom radius +0x4d30; +0x5d78 the height mode (op +0x1258) */
+static struct { double ang, height, width, top, bot; int hmode, swap; } lcc;
+/* CCutChamferDlg::SwapRadius 0x180007e80 (OnInitDialog, OpActiveSpindle != 0): the top radius edit (939, +0x3f38) moves to the bottom radius edit's
+   place (937, +0x4d30) and back, the labels 947 / 948 (0x3b3 / 0x3b4) the same (LNC-4: ported). The y (dialog units) a page-2 control is shown at */
+int lcut_ctl_visible(const LfCtl *c) { return !(c->page == 4 && c->id == 1163); }   /* GetPeckParams(0, ..): 1163 hidden (ShowWindow) */
+int lcut_ctl_y(const LfCtl *c) {
+    if (lface_opcode != 0x43 || c->page != 2 || !lcc.swap) return (int)c->y;
+    switch (c->id) { case 939: return 117; case 937: return 99; case 947: return 120; case 948: return 102; }
+    return (int)c->y;
+}
+/* CCutChamferDlg::HeightFromWidth 0x180007590 / WidthFromHeight 0x180008040: ANG (degrees) <= 0 or >= 90 -> 0 */
+static double lcc_h_from_w(double w, double a) { return a <= 0.0 || a >= 90.0 ? 0.0 : w / tan(a * 0.01745329251994329); }
+static double lcc_w_from_h(double h, double a) { return a <= 0.0 || a >= 90.0 ? 0.0 : tan(a * 0.01745329251994329) * h; }
+/* CLCutoffProp::OnChamferBtn 0x18001d7e0: the page's angle (+0x18628, radians) x 57.29577951308233 -> FUN_180007280 = CCutChamferDlg DoModal with
+   (angle, +0x18630 height mode, +0x18638 size, +0x18640 top r, +0x18648 bottom r); OnInitDialog 0x1800077f0: width mode -> width = size, height =
+   HeightFromWidth(size, angle), 931 on / 944 off; height mode -> height = size, width = WidthFromHeight(size, angle), 944 on / 931 off */
+static void lcc_open(void) {
+    lcc.swap = *OPB(0x541) != 0;                                          /* OpActiveSpindle(NULL) -> SwapRadius */
+    lcc.ang = lc.ch_ang * 57.29577951308233; lcc.hmode = lc.ch_hflag != 0; lcc.top = lc.ch_top; lcc.bot = lc.ch_bot;
+    if (!lcc.hmode) { lcc.width = lc.ch_size; lcc.height = lcc_h_from_w(lc.ch_size, lcc.ang); }
+    else { lcc.height = lc.ch_size; lcc.width = lcc_w_from_h(lc.ch_size, lcc.ang); }
+    lface_sub = 2;
+}
+/* CCutChamferDlg::OnOK 0x180007c50 -> FUN_180007280 copies back on IDOK: angle, mode = IsDlgButtonChecked(923), size = the height (mode 1) or the width,
+   the radii; OnChamferBtn: angle x 0.01745329251994329 into the page. Cancel: nothing */
+static void lcc_ok(void) {
+    lc.ch_ang = lcc.ang * 0.01745329251994329; lc.ch_hflag = (uint8_t)lcc.hmode; lc.ch_size = lcc.hmode ? lcc.height : lcc.width;
+    lc.ch_top = lcc.top; lc.ch_bot = lcc.bot;
+    lface_sub = 0;
+}
+/* the Clearance Cut dialog (CLClearanceCut; FUN_18000ac40 0x18000ac40 = DoModal with the page's +0x18650 X increment (942, MCReal +0x41a8),
+   +0x18658 Z increment (943, +0x4fa0), +0x18660 entry (865, +0x33b0), all [0, 1e30]; +0x17bb8 From stock (5297, int +0x5da0); +0x185e0 its peck
+   block (0x48, prm_lathe_peck at +0x5da8); copied back on IDOK only). OnInitDialog 0x18000ae90: the peck check (899, int +0x5d98) = the block's on
+   byte, 940 enabled by it; PartDefined(OpActiveSpindle) == 0 -> 5297 off (here: greyed, PtToStockDist NOT PORTED as the page's). OnPeckCb 0x18000b030:
+   940 enabled by the check; OnPeckPb 0x18000b060: GetPeckParams(0, the block); OnOK 0x18000afd0: the block's on byte = the check */
+static struct { double x, z, in; int fs, peck; uint8_t blk[0x48]; } lcl;
+static void lcl_open(void) { lcl.x = lc.clr_x; lcl.z = lc.clr_z; lcl.in = lc.clr_in; lcl.fs = lc.clr_fs; memcpy(lcl.blk, lc.clr_peck, 0x48); lcl.peck = (int)(signed char)lcl.blk[0]; lface_sub = 3; }
+static void lcl_ok(void) { lcl.blk[0] = (uint8_t)lcl.peck; lc.clr_x = lcl.x; lc.clr_z = lcl.z; lc.clr_in = lcl.in; lc.clr_fs = (uint8_t)lcl.fs; memcpy(lc.clr_peck, lcl.blk, 0x48); lface_sub = 0; }
+/* the Peck Parameters dialog (GetPeckParams 0x1800d99e0: CLathePeck 0x1800d9530 DoModal on a copy of the 0x48-byte prm_lathe_peck, copied back on
+   IDOK; its char argument shows 1163 - 0 from the Cutoff page / the Clearance Cut dialog: hidden). The block: +0 on, +2 i16 mode (1 number, 2 depth,
+   3 depth + last increment), +4 first plunge only, +6 i16 number, +8 depth, +0x10 last increment, +0x18 i16 retract (0 none, 1 absolute, 2
+   incremental), +0x20 absolute, +0x28 incremental, +0x30 i16 dwell (0 none, 1 all, 2 last), +0x38 dwell time, +0x40 i16 seconds 0 / revolutions 1.
+   DoDataExchange 0x1800d9710: 951 radio (+0x4f08), 952 MCShort number [1, 32000], 954 depth, 956 last increment ([1e-4, 1e30]), 955 check (+0x4f00),
+   1165 check (+0x4efc), 1164 retract amount [-1e30, 1e30], 974 radio (+0x4f04), 963 radio (+0x4f0c), 979 dwell time [0, 1e30], 971 radio (+0x4f10),
+   1163 check (+0x4ef8) */
+static struct { uint8_t *dst; int ret; uint8_t blk[0x48]; int idx, last, first, ron, ridx, dwell, dunit, num; double depth, lastinc, ramt, dtime; } lcp;
+static double bd(const uint8_t *b, int o) { double v; memcpy(&v, b + o, 8); return v; }
+static void bwd(uint8_t *b, int o, double v) { memcpy(b + o, &v, 8); }
+static int bs(const uint8_t *b, int o) { int16_t v; memcpy(&v, b + o, 2); return v; }
+static void bws(uint8_t *b, int o, int v) { int16_t s = (int16_t)v; memcpy(b + o, &s, 2); }
+/* CLathePeck::OnInitDialog 0x1800d9c50 */
+static void lcp_open(uint8_t *blk, int ret) {
+    double tol = mc_systol_units(mcam_is_metric(&F))->tol;
+    lcp.dst = blk; lcp.ret = ret; memcpy(lcp.blk, blk, 0x48); uint8_t *b = lcp.blk;
+    if (bs(b, 6) < 1) bws(b, 6, 1);
+    if (bs(b, 2) == 0) bws(b, 2, 1);
+    if (bd(b, 0x10) <= 0.0001 && bd(b, 0x10) != 0.0001) bwd(b, 0x10, 0.0001);
+    lcp.lastinc = bd(b, 0x10); lcp.last = bs(b, 2) == 3; lcp.first = (int)(signed char)b[4]; lcp.num = bs(b, 6);
+    if (bd(b, 8) <= 0.0001 && bd(b, 8) != 0.0001) bwd(b, 8, 0.0001);
+    lcp.depth = bd(b, 8); lcp.idx = bs(b, 2) != 1;
+    if (lcp.idx != 1) lcp.last = 0;                                       /* EnablePeckCtrls 0x1800d98c0 */
+    int rm = bs(b, 0x18);
+    if (rm == 1) { lcp.ridx = 0; lcp.ramt = bd(b, 0x20); lcp.ron = fabs(lcp.ramt) >= fabs(tol); }
+    else if (rm == 2) { lcp.ridx = 1; lcp.ramt = bd(b, 0x28); lcp.ron = fabs(lcp.ramt) >= fabs(tol); }
+    else { lcp.ridx = 0; lcp.ramt = bd(b, 0x20); lcp.ron = 0; }
+    lcp.dtime = bd(b, 0x38); lcp.dwell = bs(b, 0x30); lcp.dunit = bs(b, 0x40);
+    lface_sub = 4;
+}
+/* CLathePeck::OnOK 0x1800d9fc0 (+ GetPeckParams' copy back); OnPeckBtn 0x18001e5e0 (from the page): afterwards the block's on byte 0 -> the page's
+   peck check off (899) and 900 greyed - also after Cancel */
+static void lcp_close(int ok) {
+    double tol = mc_systol_units(mcam_is_metric(&F))->tol;
+    if (ok) {
+        uint8_t *b = lcp.blk;
+        bws(b, 2, lcp.idx + 1 + (lcp.last != 0)); b[4] = (uint8_t)lcp.first; bwd(b, 8, lcp.depth); bws(b, 6, lcp.num); bwd(b, 0x10, lcp.lastinc);
+        bws(b, 0x18, lcp.ron ? lcp.ridx + 1 : 0);
+        b[0] = 1;
+        if (bs(b, 0x18) == 1) bwd(b, 0x20, lcp.ramt);
+        else if (bs(b, 0x18) == 2) { bwd(b, 0x28, lcp.ramt); if (fabs(lcp.depth - 0.0) < fabs(tol)) b[0] = 0; }
+        bwd(b, 0x38, lcp.dtime); bws(b, 0x30, lcp.dwell); bws(b, 0x40, lcp.dunit);
+        memcpy(lcp.dst, b, 0x48);
+    }
+    lface_sub = lcp.ret;
+    if (lcp.ret == 0 && lcp.dst[0] == 0) lc.peck = 0;
+}
+static double *lcp_member(unsigned id) {
+    switch (id) { case 954: return &lcp.depth; case 956: return &lcp.lastinc; case 1164: return &lcp.ramt; case 979: return &lcp.dtime; }
+    return NULL;
+}
+static double *lcc_member(unsigned id) {
+    switch (id) { case 935: return &lcc.ang; case 944: return &lcc.height; case 931: return &lcc.width; case 939: return &lcc.top; case 937: return &lcc.bot; }
+    return NULL;
+}
 
 int lcutoff_can_start(char *why, size_t n) { return loaded && lnop_can_start(&F, 0x43, (const CamOp *const *)camops, ncamops, why, n); }
 void lcutoff_open(void) {
@@ -91,20 +221,33 @@ void lcutoff_open(void) {
     snprintf(cam_msg, sizeof cam_msg, "Select cutoff boundary point:");       /* mclatheres 4712 (Ordinal_8010(.., 0x1268)) */
     overlay_dirty = 1;
 }
-void lco_escape(void) { lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1; }   /* point_proc_assoc's Esc: *ok = 0 -> lcutoff deletes the op */
+/* point_proc_assoc's Esc: *ok = 0 -> lcutoff deletes the op; the X Tangent Point pick's (lco_pick 2): point_proc_2d's ok 0 -> OnTangentBtn keeps the value */
+void lco_escape(void) { lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1; }
+/* CLCutoffProp::OnTangentBtn 0x18001ea00 (lco_pick 2, the sheet hidden while it runs): point_proc_2d (mclathe 0x1800267a0) with the prompt
+   mclatheres 0x874 = 2164 = point_proc(.., 'K', ..) (any AutoCursor point, its position only), clean_pt (a repaint), world_to_view(GetActiveViewNo(3) =
+   the active WCS: the rotation only); V2ToV3 (z 0); wcs_to_lathe(op +0x6d0, op +0x570) -> its X into the page's X tangent (+0x12658, 902). The op's
+   planes are the measured ones here (lc_init: lnop_drill_planes_ok) where the lathe X is the WCS view's y; a WCS other than Top: its view rotation
+   is not applied here (refused) */
+static void lco_xtan_click(double x, double y, double z) {
+    V3 p = { x, y, z };
+    geo_snap(&p, NULL, -1, 0);
+    if (plane_active[3] != 1 && plane_active[3] != 0) { snprintf(cam_msg, sizeof cam_msg, "X Tangent Point...: world_to_view with a WCS other than Top is NOT PORTED here"); return; }
+    lc.xtan = p.y;
+    lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1;
+}
 void lco_click(double x, double y, double z) {
     if (!lco_pick) return;
+    if (lco_pick == 2) { lco_xtan_click(x, y, z); return; }
     V3 p = { x, y, z };
     int sn = geo_snap(&p, NULL, -1, 0);
     int e = geo_snap_feat_ent;
-    if (!sn || geo_snap_kind != GK_POINT || e < 0 || e >= F.nents || F.ents[e].type != E_POINT) {
-        snprintf(cam_msg, sizeof cam_msg, "Select cutoff boundary point: only a point entity is taken here - the type char point_proc_ap gives "
-                 "for an end point / centre / other AutoCursor point and its association with that entity are NOT DECODED (AutoCursor kind %d%s)",
-                 sn ? geo_snap_kind : -1, sn && e >= 0 && e < F.nents ? (F.ents[e].type == E_POINT ? ", a point entity" : ", a curve") : "");
-        return;
-    }
-    /* point_proc_assoc: a point entity picked (ent class 0x10000, param_6 0) -> create_point_ent at it, type 'P' */
-    lco_pt.x = F.ents[e].a.x; lco_pt.y = F.ents[e].a.y; lco_pt.z = F.ents[e].a.z; lco_pt.ent = e; lco_pt.have = 1;
+    TppSnap s = { sn ? geo_snap_kind : GK_NONE, (sn && e >= 0 && e < F.nents) ? e : -1, (sn && e >= 0 && e < F.nents) ? F.ents[e].type : 0, geo_snap_feat,
+                  { p.x, p.y, p.z } };
+    if (s.ent >= 0 && s.ent_type == E_POINT) { s.p[0] = F.ents[e].a.x; s.p[1] = F.ents[e].a.y; s.p[2] = F.ents[e].a.z; }
+    if (s.ent >= 0 && s.ent_type == E_LINE && s.gk == GK_END) { const V3 *q = geo_snap_feat ? &F.ents[e].b : &F.ents[e].a; s.p[0] = q->x; s.p[1] = q->y; s.p[2] = q->z; }
+    TppResult r; char why[300];
+    if (!tpp_assoc(&s, &r, why, sizeof why)) { snprintf(cam_msg, sizeof cam_msg, "Select cutoff boundary point: %s (AutoCursor kind %d, entity type %d, feature %d)", why, s.gk, s.ent_type, s.feat); return; }
+    lco_pt.x = r.p[0]; lco_pt.y = r.p[1]; lco_pt.z = r.p[2]; lco_pt.ent = r.new_point ? -1 : r.ent; lco_pt.type = r.type; lco_pt.t = r.t[0]; lco_pt.have = 1;
     lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1;
     sheet_open();                                                             /* edit_lathe_operation */
     /* CLTpSheet::InitTabPages case 0x43: op +0xf4 == 1 -> the Cutoff page active, else the tool page (the defaults records hold 0) */
@@ -187,6 +330,31 @@ static int cut_page_tool_update(const uint8_t *old_tool, char *err, size_t errn)
 }
 
 static int lc_enabled(const LfCtl *c) {
+    if (c->page == 3) {                                               /* the Clearance Cut dialog (modal) */
+        if (lface_sub != 3) return 0;
+        if (c->id == 940) return lcl.peck != 0;                       /* OnInitDialog / OnPeckCb */
+        if (c->id == 5297) return 0;                                  /* PartDefined / PtToStockDist: NOT PORTED (as the page's) */
+        return 1;
+    }
+    if (c->page == 4) {                                               /* the Peck Parameters dialog (modal) */
+        if (lface_sub != 4) return 0;
+        switch (c->id) {
+        case 952: return lcp.idx != 1;                                /* EnablePeckCtrls 0x1800d98c0 */
+        case 954: case 955: return lcp.idx == 1;
+        case 956: return lcp.idx == 1 && lcp.last;                    /* OnLastIncCb 0x1800d9f90 */
+        case 1166: case 1164: case 974: case 975: return lcp.ron;     /* EnableRetrCtrls 0x1800d9950 */
+        case 1167: case 979: case 971: case 973: return lcp.dwell != 0;   /* EnableDwellCtrls 0x1800d9840 */
+        }
+        return 1;
+    }
+    if (c->page == 2) {                                               /* the Cutoff Chamfer dialog (modal) */
+        if (lface_sub != 2) return 0;
+        if (c->id == 931) return !lcc.hmode;                          /* OnWidthRb 0x180007d00 / OnHeightRb 0x180007760 / OnInitDialog */
+        if (c->id == 944) return lcc.hmode;
+        if (c->id == 1043) return 0;                                  /* OnChamflinePb 0x180007610: the line pick NOT PORTED */
+        return 1;
+    }
+    if (lface_sub) return 0;
     switch (c->id) {
     case 914: return lc.retr == 1;                                    /* OnInitDialog / OnRetract*Rb */
     case 918: return lc.retr == 2;
@@ -195,12 +363,24 @@ static int lc_enabled(const LfCtl *c) {
     case 231: case 420: case 421: return lc.use_spd;                  /* EnableSpindleSpeedCtrls 0x18001c7c0 */
     case 970: return lf_row >= 0;                                     /* fLToolDefined */
     case 5297: case 5298: return 0;                                   /* From stock: PtToStockDist / PartDefined NOT PORTED */
-    case 920: case 921: case 898: case 904: case 900: case 972: case 911: case 1414: return 0;   /* picks / sub-dialogs: NOT DECODED / NOT PORTED */
+    case 920: return 1;                                               /* X Tangent Point...: OnTangentBtn (lco_xtan_click, Q-LNC5) */
+    case 921: return 1;                                               /* Back Face Stock: OnBackStockPb (la_back_face_stock) */
+    case 898: return lc.corner == 2;                                  /* SetCornerCtrls 0x18001ef40 */
+    case 904: return lc.clr;                                          /* OnClrCutCb 0x18001d890 */
+    case 900: return lc.peck;                                         /* OnPeckCb 0x18001e640 */
+    case 972: case 911: case 1414: return 0;   /* picks / sub-dialogs: NOT DECODED / NOT PORTED */
     }
     return 1;
 }
 static int lc_checked(const LfCtl *c) {
     if (!lc.seen) return 0;
+    if (c->page == 2) return (c->id == 923) == (lcc.hmode != 0);
+    if (c->page == 3) return c->id == 899 ? lcl.peck != 0 : c->id == 5297 ? lcl.fs != 0 : 0;
+    if (c->page == 4) switch (c->id) {
+        case 1163: return lcp.first != 0; case 955: return lcp.last; case 1165: return lcp.ron;
+        case 951: case 953: return lcp.idx == (int)c->off; case 974: case 975: return lcp.ridx == (int)c->off;
+        case 963: case 965: case 966: return lcp.dwell == (int)c->off; case 971: case 973: return lcp.dunit == (int)c->off;
+        default: return 0; }
     switch (c->id) {
     case 1440: case 1441: case 25377: return lc.retr == (int)c->off;
     case 1154: case 1156: case 1157: return lc.corner == (int)c->off;
@@ -221,6 +401,9 @@ static double *lc_member(unsigned id) {
 static void lc_text(const LfCtl *c, char *t, size_t n) {
     t[0] = 0;
     if (!lc.seen) return;                                                /* the page is not made yet (its first activation runs OnInitDialog) */
+    if (c->page == 3 && c->role == LFR_CUT_EDIT) { fmt_d(t, n, c->id == 865 ? lcl.in : c->id == 942 ? lcl.x : lcl.z); return; }
+    if (c->page == 4 && c->role == LFR_CUT_EDIT) { if (c->id == 952) snprintf(t, n, "%d", lcp.num); else fmt_d(t, n, *lcp_member(c->id)); return; }
+    if (c->page == 2) { double *m = lcc_member(c->id); if (m && c->role == LFR_CUT_EDIT) fmt_d(t, n, *m); else snprintf(t, n, "%s", c->text); return; }
     if (c->role == LFR_CUT_EDIT) { if (c->id == 231) snprintf(t, n, "%d", lc.spd2); else { double *m = lc_member(c->id); if (m) fmt_d(t, n, *m); } return; }
     if (c->role == LFR_CUT_RADIO && (c->id == 405 || c->id == 416)) {   /* SetDialogText 0x18001f0a0: 744 / 745, metric 747 / 749 */
         int met = mcam_is_metric(&F);
@@ -231,6 +414,59 @@ static void lc_text(const LfCtl *c, char *t, size_t n) {
 /* a control changed: the handlers of the message map 0x1802e63f0 (formats/cutoff_dialog_fields.tsv) */
 static int lc_set(const LfCtl *c, const char *val) {
     double d = atof(val); int i = atoi(val);
+    if (c->page == 3) {                                                  /* the Clearance Cut dialog's message map */
+        if (lface_sub != 3) return 0;
+        switch (c->id) {
+        case 899: lcl.peck = i != 0; return 1;                           /* OnPeckCb */
+        case 940: lcp_open(lcl.blk, 3); return 1;                        /* OnPeckPb: GetPeckParams(0, +0x5da8) */
+        case 1: lcl_ok(); return 1;
+        case 2: lface_sub = 0; return 1;
+        case 865: case 942: case 943:
+            if (d < 0 || d > 1e30) { snprintf(cam_msg, sizeof cam_msg, "the value must be 0 .. 1e+30"); return 0; }
+            *(c->id == 865 ? &lcl.in : c->id == 942 ? &lcl.x : &lcl.z) = d; return 1;
+        }
+        return 0;
+    }
+    if (c->page == 4) {                                                  /* the Peck Parameters dialog's message map */
+        if (lface_sub != 4) return 0;
+        switch (c->id) {
+        case 1163: lcp.first = i != 0; return 1;                         /* On1stpassCb */
+        case 951: case 953: lcp.idx = (int)c->off; if (lcp.idx != 1) lcp.last = 0; return 1;   /* OnPeckNumberRb / OnPeckIncRb -> EnablePeckCtrls */
+        case 955: lcp.last = i != 0; return 1;                           /* OnLastIncCb */
+        case 1165: lcp.ron = i != 0; return 1;                           /* OnRetractCb */
+        case 974: lcp.ridx = 0; lcp.ramt = bd(lcp.blk, 0x20); return 1;  /* OnRetractAbsRb: the absolute value shown */
+        case 975: lcp.ridx = 1; lcp.ramt = bd(lcp.blk, 0x28); return 1;  /* OnRetractIncRb */
+        case 963: case 965: case 966: lcp.dwell = (int)c->off; return 1;   /* OnDwell*Rb -> EnableDwellCtrls */
+        case 971: case 973: lcp.dunit = (int)c->off; return 1;
+        case 1: lcp_close(1); return 1;
+        case 2: lcp_close(0); return 1;
+        case 952: if (i < 1 || i > 32000) { snprintf(cam_msg, sizeof cam_msg, "the value must be 1 .. 32000"); return 0; } lcp.num = i; return 1;
+        }
+        double *m = lcp_member(c->id); if (!m) return 0;
+        double lo = c->id == 1164 ? -1e30 : c->id == 979 ? 0 : 0.0001, hi = 1e30;
+        if (d < lo || d > hi) { snprintf(cam_msg, sizeof cam_msg, "the value must be %g .. %g", lo, hi); return 0; }
+        *m = d;
+        if (c->id == 1164) bwd(lcp.blk, lcp.ridx == 0 ? 0x20 : 0x28, d);   /* OnKillfocusRetractAmtEd 0x1800d9f50 */
+        return 1;
+    }
+    if (c->page == 2) {                                                  /* the Cutoff Chamfer dialog's message map */
+        if (lface_sub != 2) return 0;
+        switch (c->id) {
+        case 927: lcc.hmode = 0; lcc.width = lcc_w_from_h(lcc.height, lcc.ang); return 1;   /* OnWidthRb 0x180007d00 */
+        case 923: lcc.hmode = 1; lcc.height = lcc_h_from_w(lcc.width, lcc.ang); return 1;   /* OnHeightRb 0x180007760 */
+        case 1: lcc_ok(); return 1;
+        case 2: lface_sub = 0; return 1;
+        case 1043: snprintf(cam_msg, sizeof cam_msg, "Select Chamfer Line...: OnChamflinePb 0x180007610 (select_ent, \"Select line defining cutoff chamfer:\") is NOT PORTED"); return 0;
+        }
+        double *m = lcc_member(c->id); if (!m) return 0;
+        double hi = c->id == 935 ? 90.0 : 1e30;                          /* MCReal::Init ranges of OnInitDialog: angle [0, 90], the rest [0, 1e30] */
+        if (d < 0 || d > hi) { snprintf(cam_msg, sizeof cam_msg, "the value must be 0 .. %g", hi); return 0; }
+        *m = d;
+        if (c->id == 935) { if (!lcc.hmode) lcc.height = lcc_h_from_w(lcc.width, lcc.ang); else lcc.width = lcc_w_from_h(lcc.height, lcc.ang); }   /* OnKillfocusAngleEd 0x180007b20 */
+        else if (c->id == 944) lcc.width = lcc_w_from_h(lcc.height, lcc.ang);       /* OnKillfocusHeightEd 0x180007ba0 */
+        else if (c->id == 931) lcc.height = lcc_h_from_w(lcc.width, lcc.ang);       /* OnKillfocusWidthEd 0x180007c00 */
+        return 1;                                                        /* (top / bottom radius: UpdateData(TRUE) only) */
+    }
     switch (c->id) {
     case 1440: case 1441: case 25377: lc.retr = (int)c->off; if (c->id != 25377) lc.fs_retr = 0; return 1;   /* OnRetractNoneRb / AbsRb / IncRb */
     case 1154: case 1156: case 1157: lc.corner = (int)c->off; return 1;                                 /* OnCuCorner*Rb -> SetCornerCtrls */
@@ -270,12 +506,21 @@ static int lc_set(const LfCtl *c, const char *val) {
         return 1;
     }
     if (c->role == LFR_CUT_BTN) {
-        snprintf(cam_msg, sizeof cam_msg, c->id == 920 ? "X Tangent Point...: the point pick (OnTangentBtn: point_proc_2d, wcs_to_lathe) is NOT PORTED here; type the value"
-                 : c->id == 921 ? "Back Face Stock: SetBackFaceStock 0x18001ee40 (the machine group's stock margins +0x1709 / +0x1720 / +0x1778) is NOT PORTED here; type the value"
-                 : c->id == 898 ? "Parameters...: the Cutoff Chamfer dialog (2465, CCutChamferDlg) is NOT DECODED"
-                 : c->id == 904 ? "Clearance Cut...: the Clearance Cut dialog (2479, CLClearanceCut) is NOT DECODED"
-                 : c->id == 900 ? "Peck...: GetPeckParams (CLathePeck) is NOT DECODED"
-                 : c->id == 972 ? "Canned text...: get_cutoff_cantxt is NOT DECODED"
+        if (c->id == 920) {                                                    /* OnTangentBtn 0x18001ea00: the pick (lco_xtan_click) */
+            lco_pick = 2; snprintf(cam_msg, sizeof cam_msg, "Select tangent point.");   /* mclatheres 2164 */
+            overlay_dirty = 1; return 1;
+        }
+        if (c->id == 921) {   /* OnBackStockPb 0x18001d670: SetBackFaceStock 0x18001ee40 (lathe_axis.c la_back_face_stock), then UpdateData(FALSE);
+                                 refused -> post_warning(0xed9) = mclatheres 3801 */
+            const struct McGrpLathe *g = lfn_lathe_group(&F, NULL, 0); double v = 0; char e[300];
+            if (g && la_back_face_stock(&F, g->id, *OPB(0x541), &v, e, sizeof e)) { lc.bstock = v; return 1; }
+            cui_message(ttl(), "Unable to compute back stock amount from stock definition.\n Stock must be cylindrical with left/right margins defined.");
+            return 1;
+        }
+        if (c->id == 898) { lcc_open(); return 1; }
+        if (c->id == 904) { lcl_open(); return 1; }                       /* OnClrCutPb 0x18001d8c0 */
+        if (c->id == 900) { lcp_open(lc.peckblk, 0); return 1; }          /* OnPeckBtn 0x18001e5e0: GetPeckParams(0, +0x18598) */
+        snprintf(cam_msg, sizeof cam_msg, c->id == 972 ? "Canned text...: get_cutoff_cantxt is NOT DECODED"
                  : c->id == 911 ? "Lead In/Out...: the Lead In/Out dialog (2425, GetEEPrm / CLEEVectorDlg) is NOT DECODED"
                  : "Filter...: the Filter settings dialog (2513, CLTpFilter) is NOT DECODED");
         return 0;
@@ -327,5 +572,17 @@ static int lc_ok(char *err, size_t errn) {
 }
 static void lc_dump_head(void) {
     printf("    opdlg lcutoff page %d row %d/%d tplane %d src %d point %.4f,%.4f,%.4f ent %d cutoff page %d\n", lface_page, lf_row, lf_nltl, lf_tplane, lf_src,
-           lco_pt.x, lco_pt.y, lco_pt.z, lco_pt.have ? F.ents[lco_pt.ent].idn : 0, lc.seen);
+           lco_pt.x, lco_pt.y, lco_pt.z, lco_pt.have && lco_pt.ent >= 0 ? F.ents[lco_pt.ent].idn : 0, lc.seen);
+    if (lface_sub == 2) printf("    opdlg lcutoff chamfer dialog: angle %.6f width %.6f height %.6f top %.6f bottom %.6f height mode %d%s\n", lcc.ang, lcc.width, lcc.height, lcc.top, lcc.bot, lcc.hmode, lcc.swap ? " (radius rows swapped)" : "");
+    if (lface_sub == 3) printf("    opdlg lcutoff clearance dialog: entry %.6f x %.6f z %.6f from stock %d peck %d\n", lcl.in, lcl.x, lcl.z, lcl.fs, lcl.peck);
+    if (lface_sub == 4) printf("    opdlg lcutoff peck dialog (from %s): mode %d last %d number %d depth %.6f last inc %.6f retract %d/%d %.6f dwell %d %.6f unit %d\n",
+                               lcp.ret ? "clearance" : "page", lcp.idx, lcp.last, lcp.num, lcp.depth, lcp.lastinc, lcp.ron, lcp.ridx, lcp.ramt, lcp.dwell, lcp.dtime, lcp.dunit);
+    if (lc.seen && (lc.peck || lc.clr)) {
+        const uint8_t *bb[2] = { lc.peckblk, lc.clr_peck };
+        for (int k = 0; k < 2; k++) if (k ? lc.clr : lc.peck)
+            printf("    opdlg lcutoff %s peck block: on %d mode %d first %d number %d depth %.6f last %.6f retract %d %.6f %.6f dwell %d %.6f unit %d\n", k ? "clearance" : "page",
+                   bb[k][0], bs(bb[k], 2), bb[k][4], bs(bb[k], 6), bd(bb[k], 8), bd(bb[k], 0x10), bs(bb[k], 0x18), bd(bb[k], 0x20), bd(bb[k], 0x28), bs(bb[k], 0x30), bd(bb[k], 0x38), bs(bb[k], 0x40));
+        if (lc.clr) printf("    opdlg lcutoff clearance: entry %.6f x %.6f z %.6f from stock %d\n", lc.clr_in, lc.clr_x, lc.clr_z, lc.clr_fs);
+    }
+    if (lc.seen && lc.corner == 2) printf("    opdlg lcutoff chamfer: angle %.9f rad size %.6f height mode %d top %.6f bottom %.6f\n", lc.ch_ang, lc.ch_size, lc.ch_hflag, lc.ch_top, lc.ch_bot);
 }

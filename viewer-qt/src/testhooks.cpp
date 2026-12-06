@@ -10,6 +10,7 @@
 #include "expanel.h"
 #include "managers.h"
 #include "chaindlg.h"
+#include "drillpmdlg.h"
 #include "opdlg.h"
 #include "toolmgr.h"
 #include "toolwiz.h"
@@ -34,6 +35,10 @@
 #include <QFile>
 #include <QElapsedTimer>
 #include <QMenu>
+#include <QContextMenuEvent>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <functional>
 #include <QLineEdit>
 #include <QWindow>
 extern "C" {
@@ -96,7 +101,7 @@ void runScript(MainWindow *w, const QString &script) {
             float sx, sy; QWidget *vw = w->view()->widget();
             if (ViewInput *in = viewInput(w->view())) in->setViewport();
             last_clicks = 1;
-            if (scene_to_screen(vw->width(), vw->height(), arg.section(',', 0, 0).toDouble(), arg.section(',', 1, 1).toDouble(), 0, &sx, &sy)) w->viewClick(sx, sy);
+            if (scene_to_screen(vw->width(), vw->height(), arg.section(',', 0, 0).toDouble(), arg.section(',', 1, 1).toDouble(), arg.section(',', 2, 2).toDouble(), &sx, &sy)) w->viewClick(sx, sy);   /* ours: an optional Z */
             for (int i = 0; i < ncchains; i++) printf("    chain %d: %d ents cut %.3f / %.3f %s\n", i, cchains[i].n, cchains[i].cut0, cchains[i].cut1, cchains[i].closed ? "closed" : "open");
         }
         else if (st == "levelvis" && !arg.isEmpty()) {                                                /* ours: levelvis:N - a click on level N's Visible cell in the
@@ -138,6 +143,15 @@ void runScript(MainWindow *w, const QString &script) {
             else if (!d || !d->testSet(arg.section('=', 0, 0), arg.section('=', 1))) printf("    (plane selection control %s not settable)\n", arg.toUtf8().constData());
             g_qt_scripting = true;
         }
+        /* Fillet - Surface Options 1111 (core_ui filopt_*; the core steps filopt:ID / filopt:edit=T / filopt:close / filoptdump): ours (Qt):
+           filoptdlg = the widgets' dump, filoptdlgset:ID | edit=TEXT through the widgets */
+        else if (st == "filoptdlg" || st == "filoptdlgset") {
+            g_qt_scripting = false; w->refreshAll();
+            FilOptDialog *d = w->filOpt1111();
+            if (st == "filoptdlg") { if (d && d->isVisible()) d->dump(); else printf("    (no fillet options dialog)\n"); }
+            else if (!d || !d->testSet(arg.section('=', 0, 0), arg.section('=', 1))) printf("    (fillet options control %s not settable)\n", arg.toUtf8().constData());
+            w->refreshAll(); g_qt_scripting = true;
+        }
         else if (st == "pselclickw" && !arg.isEmpty()) {
             float sx, sy; QWidget *vw = w->view()->widget(); if (ViewInput *in = viewInput(w->view())) in->setViewport();
             if (scene_to_screen(vw->width(), vw->height(), arg.section(',', 0, 0).toDouble(), arg.section(',', 1, 1).toDouble(), arg.section(',', 2, 2).toDouble(), &sx, &sy))
@@ -149,6 +163,7 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "chainclick" && !arg.isEmpty()) {                                             /* ours: chainclick:ID - the control through its widget */
             w->syncChain(); if (!w->chainDialog() || !w->chainDialog()->testClick(arg.toInt())) printf("    (chaining control %s not clickable)\n", arg.toUtf8().constData());
         }
+        else if (st == "dpmdlg") { w->syncChain(); if (w->dpmDialog()) w->dpmDialog()->dump(); }   /* ours: the Drill Point Manager's controls */
         else if (st == "chaindlg") { w->syncChain(); if (w->chainDialog() && w->chainDialog()->isVisible()) w->chainDialog()->dump(); if (w->chainOptsDialog()) w->chainOptsDialog()->dump(); if (w->chainFeatDialog()) w->chainFeatDialog()->dump(); }   /* ours: the dialogs' controls */
         else if ((st == "codlgset" || st == "cmdlgset") && arg.contains('=')) {                   /* ours (tests): codlgset:ID=V - a Chaining Options (405) control,
                                                                                                      cmdlgset:ID=V - the open Entity / Color / Level Mask dialog's (chaindlg.cpp testSet) */
@@ -168,6 +183,9 @@ void runScript(MainWindow *w, const QString &script) {
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8();   /* chainmode / chainopt / chainopts / chaindyn / chains / chaindump ... (core_ui cui_chain.c, as mcamui) */
                        w->view()->withGL([&] { h = cui_chain_script(sb.constData(), c < 0 ? nullptr : ab.constData()); });
                        if (h) w->refreshAll(); return h != 0; }()) { }
+        else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8();   /* dpm / dpmdump / dpmup ... the Drill Point Manager (core_ui cui_drillpm.c) */
+                       w->view()->withGL([&] { h = cui_dpm_script(sb.constData(), c < 0 ? nullptr : ab.constData()); });
+                       if (h) { w->refreshAll(); w->syncChain(); } return h != 0; }()) { }
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8();   /* extrude / exset / smmenu / smact / smrows / exdump (core_ui cui_extrude.c, as mcamui) */
                        w->view()->withGL([&] { h = st == "show" ? ex_show_step(ab.constData()) : cui_extrude_script(sb.constData(), c < 0 ? nullptr : ab.constData()); });
                        if (h) w->refreshAll(); return h != 0; }()) { }
@@ -237,8 +255,8 @@ void runScript(MainWindow *w, const QString &script) {
            az / azlevel / azcolor / azok / azcancel + ours, ecp / ecpset / ecpok + ours, ask + ours (rename, gridset, zoomwin, paste) */
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8(); const char *a = c < 0 ? nullptr : ab.constData(); QWidget *vw = w->view()->widget();
                        w->view()->withGL([&] { h = cui_bp_script(sb.constData(), a) || cui_vf_script(sb.constData(), a) || cui_az_script(sb.constData(), a)
-                                                   || cui_ecp_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
-                                                   || cui_stock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
+                                                   || cui_ecp_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
+                                                   || cui_stock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a) || cui_an_script(sb.constData(), a) || cui_delhome_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
                        if (h) w->refreshAll(); return h != 0; }()) { }
         else if (st == "fsmode" && !arg.isEmpty()) { F.grp_fs_mode = arg.toInt(); F.have_grp = 1; }   /* test: machine group Feed Calculation 0-3 (mcamui) */
         /* ours: the Simulator window (simwin.cpp): simdump, simset:ID=V (a control by its UBVS id; V empty = press), simshot:PNG */
@@ -260,7 +278,7 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "show" && arg == "otpmenu") { g_qt_scripting = false; w->syncOps(); if (w->opDialog()) w->opDialog()->toolMenu(w->opDialog()->mapToGlobal(QPoint(120, 200))); g_qt_scripting = true; }   /* menu 1247 open (= oppopup) */
         else if (st == "show" && arg == "open") w->openDialogShown();                               /* the Open dialog, not modal (screenshots) */
         /* ours (Qt): the phase 8 windows through their widgets (dump / KEY=V), as a frame of mcamui would draw them */
-        else if (st == "bpdlg" || st == "bpdlgset" || st == "bpodlg" || st == "bpodlgset" || st == "azdlg" || st == "azdlgset" || st == "cdlgset" || st == "ldlgset" || st == "ecpdlg" || st == "ecpdlgset"
+        else if (st == "bpdlg" || st == "bpdlgset" || st == "bpodlg" || st == "bpodlgset" || st == "azdlg" || st == "azdlgset" || st == "andlg" || st == "andlgset" || st == "cdlgset" || st == "ldlgset" || st == "ecpdlg" || st == "ecpdlgset"
                  || st == "griddlgset" || st == "vcrclick" || st == "renameedit" || st == "renameesc" || st == "keyswin" || st == "stdlg" || st == "stdlgset") {
             g_qt_scripting = false; w->syncMisc(); QApplication::processEvents();
             QString k = arg.section('=', 0, 0), v = arg.section('=', 1); bool ok = true;
@@ -285,6 +303,8 @@ void runScript(MainWindow *w, const QString &script) {
             else if (st == "bpodlgset") ok = w->bpOptions() && w->bpOptions()->isVisible() && w->bpOptions()->testSet(k, v);
             else if (st == "azdlg") { if (w->analyzeDialog() && w->analyzeDialog()->isVisible()) w->analyzeDialog()->dump(); else printf("    (no analyze)\n"); }
             else if (st == "azdlgset") ok = w->analyzeDialog() && w->analyzeDialog()->isVisible() && w->analyzeDialog()->testSet(k, v);
+            else if (st == "andlg") { if (w->anMeasDialog() && w->anMeasDialog()->isVisible()) w->anMeasDialog()->dump(); else printf("    (no analyze distance)\n"); }   /* ours: Analyze Distance (cui_anmeas.c) */
+            else if (st == "andlgset") ok = w->anMeasDialog() && w->anMeasDialog()->isVisible() && w->anMeasDialog()->testSet(k, v);
             else if (st == "cdlgset") ok = w->colorPicker() && w->colorPicker()->isVisible() && w->colorPicker()->testSet(k, v);
             else if (st == "ldlgset") ok = w->levelPicker() && w->levelPicker()->isVisible() && w->levelPicker()->testSet(k, v);
             else if (st == "ecpdlg") { if (w->ecpDialog() && w->ecpDialog()->isVisible()) w->ecpDialog()->dump(); else printf("    (no ecp)\n"); }
@@ -318,6 +338,11 @@ void runScript(MainWindow *w, const QString &script) {
                                                                w->solidsManager()->mapToGlobal(QPoint(60, 80)));
         }
         else if (st == "panel") { if (w->geoPanel()) w->geoPanel()->dump(); }                       /* ours: the function panel's controls */
+        else if (st == "mppanel") { w->syncMpp(); if (w->mppPanel()) w->mppPanel()->dump(); }       /* ours: the From Surfaces / Thicken panel's controls (cui_sldpnl.c) */
+        else if (st == "mppanelset" && arg.contains('=')) {                                           /* ours: mppanelset:K=V - its control K changed through the widget */
+            w->syncMpp(); if (!w->mppPanel() || !w->mppPanel()->testSet(arg.section('=', 0, 0).toInt(), arg.section('=', 1), false)) printf("    (mp panel control %s not settable)\n", arg.toUtf8().constData());
+            w->syncMpp();
+        }
         else if (st == "panelfocus") {                                                                /* ours: panelfocus:K - control K gets the focus, nothing typed */
             if (!w->geoPanel() || !w->geoPanel()->testFocus(arg.toInt())) printf("    (panel control %s not focusable)\n", arg.toUtf8().constData());
         }
@@ -504,6 +529,40 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "opexpand" && !arg.isEmpty()) w->expandOp(arg.toInt());                        /* expand an op in the Toolpaths manager */
         else if (st == "mcfn" && !arg.isEmpty()) w->mcFunction(arg, false);
         else if (st == "copyimage") w->copyImageTest(arg);                                               /* ours: Home > Copy Image (Esc / two corners) */                           /* mcfn:OnViewTop - an FT function */
+        else if (st == "tprclick" && !arg.isEmpty()) {                                             /* ours: tprclick:NAME - the right-click on the tree row named NAME
+                                                                                                   (a QContextMenuEvent to the viewport, as the platform sends it), then
+                                                                                                   the menu that opens dumped ("-" = greyed), then closed */
+            QTreeWidget *t = w->toolpathsManager()->findChild<QTreeWidget *>(); QTreeWidgetItem *hit = nullptr;
+            for (QTreeWidgetItemIterator it(t); t && *it; ++it) if ((*it)->text(0) == arg) { hit = *it; break; }
+            if (!hit) printf("    (no tree row %s)\n", arg.toUtf8().constData());
+            else {
+                QPoint p = t->visualItemRect(hit).center();
+                QMouseEvent pr(QEvent::MouseButtonPress, QPointF(p), QPointF(t->viewport()->mapToGlobal(p)), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+                QApplication::sendEvent(t->viewport(), &pr);
+                QMouseEvent rl(QEvent::MouseButtonRelease, QPointF(p), QPointF(t->viewport()->mapToGlobal(p)), Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(t->viewport(), &rl);
+                QContextMenuEvent ce(QContextMenuEvent::Mouse, p, t->viewport()->mapToGlobal(p));
+                QApplication::sendEvent(t->viewport(), &ce); QApplication::processEvents();
+                QMenu *m = nullptr; for (QWidget *tw : QApplication::topLevelWidgets()) if (auto *mm = qobject_cast<QMenu *>(tw)) if (mm->isVisible()) m = mm;
+                if (!m) printf("    (no menu)\n");
+                else {
+                    std::function<void(QMenu *, int)> dump = [&](QMenu *mu, int d) {
+                        for (QAction *a : mu->actions()) { if (a->isSeparator()) continue;
+                            printf("    tprclick %*s%s%s\n", 2 * d, "", a->isEnabled() ? "" : "-", a->text().toUtf8().constData());
+                            if (a->menu() && a->text() == "Groups") dump(a->menu(), d + 1); }
+                    };
+                    dump(m, 0); m->close();
+                }
+            }
+        }
+        else if (st == "tpdelkey" && !arg.isEmpty()) {                                             /* ours: tpdelkey:NAME - the tree row named NAME made current
+                                                                                                   (a click on it), then the Delete key into the tree: the
+                                                                                                   main window's key filter -> OnDeleteKey (groupHit, align_ops.md 1.2) */
+            w->activateWindow(); QApplication::processEvents();                                   /* (a click on the row activates the window first) */
+            if (!w->toolpathsManager()->focusRow(arg)) printf("    (no tree row %s)\n", arg.toUtf8().constData());
+            else { QApplication::processEvents(); QWidget *f = QApplication::focusWidget(); if (!f) printf("    (no focus widget)\n");
+                   else { QKeyEvent ev(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier); QApplication::sendEvent(f, &ev); } QApplication::processEvents(); w->refreshAll(); }
+        }
         else if (st == "tpslowclick" && !arg.isEmpty()) {                                          /* ours: tpslowclick:N - a click on op N's row, then (it being
                                                                                                    the selected op) the slow click on its label: the label edit's model
                                                                                                    (ToolpathsManager::slowClick); renameedit:TEXT types and ends it */

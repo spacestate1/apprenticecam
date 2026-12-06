@@ -115,6 +115,10 @@ typedef struct {
     /* mccoreres 448 (CDfWarn, FUN_1802fc450): "For this entity" radio *ENT (0..2) and "For the entire drawing" *DRW (0..3) as the dialog
        opens; OK = 1 with the choices, Cancel = 0. NULL = the scripted answer (cui_script_dfwarn_*) */
     int (*dfwarn_dialog)(int *ent, int *drw);
+    /* mccoreres 2610 (CNoRegen, FUN_1802fc570 / FUN_1802fa2b0): "Cannot regenerate drafting entity" + TEXT; *CHOICE (1..4) as it opens:
+       2657 "Remove associativity from drafting entity" checked for 1 / 3, 2658 "Do not display this message again" for 3 / 4; OK = 1 with
+       *CHOICE = 2 - (2657) + 2 x (2658), Cancel = 0 (*CHOICE unchanged). NULL = the scripted answer (cui_script_noregen_*) */
+    int (*noregen_dialog)(int *choice, const char *text);
     /* N13-9: the generation at the end of a new 3D op's flow (after the picks that follow the op dialog) is queued for the front end,
        which runs it as the op dialog's OK does (worker thread + progress window): ms_gen_take, gen_run, gen_end. NULL = computed at
        once on the calling thread */
@@ -238,15 +242,16 @@ void feats_write(FILE *f);
 void feats_read(FILE *f);
 
 /* ------------------------------------------------------------------------------------------------ undo (cui_undo.c) */
-enum { U_ENTS_ADD, U_ENTS_DEL, U_OP_ADD, U_OP_DEL, U_OP_EDIT, U_ENTS_MOD, U_FEAT, U_DRAFT, U_DRAFTEDIT, U_SURFEDIT, U_ATTR, U_SLDDEL, U_PEDIT };   /* U_PEDIT: an op of a part solid edited (idx = cui_pedit.c record) */   /* U_ATTR: attributes changed in place (ax, cui_attr.c) */   /* U_SURFEDIT: surface records rewritten here (sx = SurfEdits, cui_surf.c) */   /* U_DRAFTEDIT: existing drafting rewritten (idx = cui_draft_pick.c transaction) */   /* U_DRAFT: a drafting entity made here (idx = McamFile.dnew index; cui_draft.c) */
+enum { U_ENTS_ADD, U_ENTS_DEL, U_OP_ADD, U_OP_DEL, U_OP_EDIT, U_ENTS_MOD, U_FEAT, U_DRAFT, U_DRAFTEDIT, U_SURFEDIT, U_ATTR, U_SLDDEL, U_PEDIT, U_MODELPREP, U_MPCOLOR };   /* U_MPCOLOR: face / op colours changed (cui_mpcolor.c mpc_undo: idx = its record; MP-18) */   /* U_MODELPREP: a Model Prep edit (cui_modelprep.c mp_undo: sl = part solids deleted, ents = part solids made, feat = a session body's delete) */   /* U_PEDIT: an op of a part solid edited (idx = cui_pedit.c record) */   /* U_ATTR: attributes changed in place (ax, cui_attr.c) */   /* U_SURFEDIT: surface records rewritten here (sx = SurfEdits, cui_surf.c) */   /* U_DRAFTEDIT: existing drafting rewritten (idx = cui_draft_pick.c transaction) */   /* U_DRAFT: a drafting entity made here (idx = McamFile.dnew index; cui_draft.c) */
 /* U_ENTS_MOD: an edit (trim, fillet ...): entities added (ents) and switched off (dents); U_FEAT: a solid feature (feat) */
 typedef struct { int kind; int *ents; int *types; int n; CamOp *op, *op2; int idx; int *dents, *dtypes, nd; void *feat;
-                 int *pairs; void *sx; void *ax; int *bents, nb; int *sl, nsl; int dtx; int ntx; } URec;   /* dtx: a drafting-edit transaction + 1
+                 int *pairs; void *sx; void *ax; int *bents, nb; int *ubents, nub; int *sl, nsl; int dtx; int ntx; int *xs, nxs; } URec;   /* xs: solids a Transform made (Solid.xnew, cui_sldxform.c) */   /* dtx: a drafting-edit transaction + 1
                                                                       (cui_draft_pick.c) the same step carries (a Delete's de-associated dimensions), 0 none */   /* U_ENTS_MOD of a Move: pairs[i] = the dents index ents[i] replaces (keeps its id), else -1 */
 extern URec *undo_st, *redo_st; extern int nundo, nredo, cap_undo, cap_redo, undo_limit, undo_lim_on, undo_lim_n;
 extern int *poly_stash; extern int npoly_stash;
 extern unsigned char *ent_hidden; extern int nent_hidden, any_hidden;
 void urec_free(URec *r);
+void mp_undo(URec *r, int undo);                /* a Model Prep step undone / redone (cui_modelprep.c) */
 void ust_grow(URec **st, int *cap, int n);
 void ent_off(int i);
 void ent_on(int i, int type);
@@ -257,6 +262,7 @@ extern int mod_from; extern URec mod_rec;   /* the edit being collected (Analyze
 void mod_begin(void);
 void mod_del(int i);
 void mod_blank(int i);                  /* blank a kept entity inside the edit (sel bit 0x100; Undo unblanks: Break Many's Blank) */
+void mod_unblank(int i);                /* unblank an entity inside the edit (Home > Unblank; Undo blanks it again) */
 void mod_end(void);
 void mod_pair_noundo(int orig, int moved);        /* mod_pair without an undo record (rewrite_ent with no transaction open) */
 void undo_ents_added(int from);
@@ -322,7 +328,7 @@ int dist_to_surf_uv(const Surf *s, const double pk[2], double maxd, double *uv, 
 int srfdl_dist_trimmed(int surf, const double cur[2], double best, double *d, double uv[2], const char **why);   /* dist_to_surf, kind 10: FUN_1802de180 */
 /* the Surfaces tab (cui_surf.c, formats/surfaces_tab_plan.md) */
 #define SRF_SOLIDF 0x1000                           /* srf_find_ft: the Solids tab's create_*_solid (the primitive panels' Solids radio) */
-enum { SRF_CHNORM = 1, SRF_REVOLVE, SRF_BLOCK, SRF_CYL, SRF_SPH, SRF_CONE, SRF_TOR, SRF_FLAT, SRF_SOLID, SRF_LOFT, SRF_SNSET, SRF_UNTRIM, SRF_RMBND, SRF_EXT, SRF_TRIMS, SRF_OFFSET, SRF_ORIENT };
+enum { SRF_CHNORM = 1, SRF_REVOLVE, SRF_BLOCK, SRF_CYL, SRF_SPH, SRF_CONE, SRF_TOR, SRF_FLAT, SRF_SOLID, SRF_LOFT, SRF_SNSET, SRF_UNTRIM, SRF_RMBND, SRF_EXT, SRF_TRIMS, SRF_OFFSET, SRF_ORIENT, SRF_TRIMP, SRF_FILS, SRF_FILP, SRF_TRIMC };
 extern int srf_cmd;                             /* the running Surfaces command, 0 none */
 int srf_is_ft(const char *ft);                  /* a Surfaces-tab FT function (ported or not) */
 int srf_find_ft(const char *ft);                /* its command when ported, else 0 */
@@ -382,11 +388,18 @@ void attr_new_ent(int i);
 void attr_color_cmd(int kind);
 extern double constr_depth; extern int zd_pick; int zd_picking(void); void zd_start(void); void zd_set(double z); void zd_click(double x, double y, double z);   /* Z depth */
 void constr_toggle_3d(void);
-enum { SR_NONE, SR_LEVEL, SR_ATTRIBS };
+enum { SR_NONE, SR_LEVEL, SR_ATTRIBS, SR_NONASSOC, SR_BLANK, SR_UNBLANK, SR_DFREGEN, SR_DFBREAK };   /* SR_NONASSOC / SR_BLANK / SR_UNBLANK: cui_delhome.c; SR_DFREGEN: Drafting > Regenerate > Select (cui_dim.c) */
 extern int selrun_kind;                           /* a Home command waits for its selection (Enter runs it, Esc cancels) */
 void selrun_start(int kind); void selrun_end(int ok);
 int attr_change_level(int copy, int level);       /* Change Levels' OK: Move (0) / Copy (1) the selection to LEVEL */
 int ent_duplicate(int i);
+/* Home > Delete > Duplicates / Non-Associative, Home > Display > Blank / Unblank (cui_delhome.c, formats/home_tab_plan.md) */
+long dup_delete_basic(void);                     /* delete_duplicates_basic: the summary's total (-1 nothing) */
+void home_selrun_begin(int kind);                /* SR_UNBLANK: the blanked entities shown alone while selecting (UnBlankOn) */
+void home_selrun_done(int kind, int ok);         /* the selection ended for SR_NONASSOC / SR_BLANK / SR_UNBLANK */
+int cui_delhome_script(const char *st, const char *arg);   /* deldup / delnonassoc / blank / unblank / blankdump */
+int dim_dependent_count(int t);                  /* drafting entities that depend on entity t (DfDraftDependentOnEnt; cui_dim.c) */
+void xf_marks_reset(void);                       /* set_clr_sel_bits(0, 10, ..): the group / result marks off (cui_xform.c) */
 int cui_attr_script(const char *st, const char *arg);   /* lnstyle / ptstyle / lnwidth / defcolor / chlevel / setall / zdepth ... */                         /* a copy in place (the clipboard's rules); -1 = a type not copied */                      /* Home > 2D / 3D (cfg_constr_3d)  */                     /* the Colors dialog on a default colour (0 wireframe, 1 surfaces, 3 solids) */
 void attr_undo_apply(void *p, int undo); void attr_undo_free(void *p);
 void sel_toggle(int e);                          /* a pick on an entity in general selection */
@@ -439,8 +452,20 @@ int dim_dnew_drawn(int k);                          /* F.dnew[K] is drawn / pick
 int dim_vis(int e);
 void dim_box_dump(int e);
 int dp_reset_point(unsigned char E[0x810]);
-int dp_regen_point(unsigned char E[0x810], const unsigned char ap[0x98]);   /* FUN_180305b40 with the updated aPoint (cui_draft_pt.c) */
-int dim_follow_move(const int *o, const int *m, int n, int *nref, const char **why);   /* the dimensions following a Move's geometry (cui_dim.c) */
+int dp_regen_point(unsigned char E[0x810], const unsigned char ap[0x98], int use_placement);   /* FUN_180305b40 with the updated aPoint (cui_draft_pt.c); USE_PLACEMENT: DAT_1813d8cd2 */
+int dim_follow_move(const int *o, const int *m, int n, int *nref, const char **why);
+int dim_regen_auto(void);                         /* DfRegenAuto (config 15005; cui_dim.c) */
+void dim_regen_auto_cmd(void);                    /* Drafting > Regenerate > Automatic (doDraft_REGENERATE_AUTOMATIC 0x9488; cui_dim.c) */
+int dim_regen_auto_cmd_enabled(void);             /* its update handler: enabled unless DfActive */   /* the dimensions following a Move's geometry (cui_dim.c) */
+void dim_regen_all_cmd(void);                     /* Drafting > Regenerate > All / Validate / Select (doDraft_REGENERATE_ALL / _VALIDATE / _SELECTION; cui_dim.c df_regen_db) */
+void dim_regen_validate_cmd(void);
+int dim_regen_cmd_enabled(void);
+int dim_regen_sel_any(void);
+void dim_break_run(void);                          /* Drafting > Break Into Lines after the selection (SR_DFBREAK): break_draft_XH_CD */
+int dim_break_sel_any(void); void dim_break_dump(void);
+void dim_regen_select_run(void);                  /* after the selection (SR_DFREGEN): FUN_1803039c0 */
+void dim_regen_dump(void);
+extern int cui_script_noregen_ok, cui_script_noregen_choice;
 void dim_clip_refs(int d, int slot[4][2], int *base);   /* Copy: the entities dimension D's aPoint slots / ordinate base name (-1 none; cui_dim.c) */
 int dim_paste_make(const unsigned char E[0x810]);      /* Paste: a dimension made from a clipboard record (its slots fixed by dim_paste_fix) */
 int dim_paste_fix(const int *nd, const int (*slot)[4][2], const int *base, int n, const int *map, int nmap, int *nref, const char **why);
@@ -485,6 +510,7 @@ enum { ACS_ORIGIN, ACS_CENTER, ACS_END, ACS_MID, ACS_POINT, ACS_QUAD, ACS_INT, A
 extern int ac_snap[ACS_N];
 extern double ac_ang_step;
 extern int geo_snap_kind;
+extern int geo_snap_sld; extern double geo_snap_sld_r;   /* the last geo_snap point lies on a solid edge: its edge set (-1 none); a Center hit's radius */
 extern int geo_snap_feat_ent, geo_snap_feat;     /* the last geo_snap's feature-pass winner when it won: entity, candidate (line 0 start / 1 end), else -1 */
 extern V3 ac_tmid[2]; extern int ac_tmid_ok[2];
 enum { GK_TAN, GK_POINT, GK_END, GK_MID, GK_QUAD, GK_CENTER, GK_INT, GK_ORIGIN, GK_TCTR, GK_TMID, GK_PERP, GK_GRID, GK_HV, GK_NEAR, GK_NONE = 99 };
@@ -534,7 +560,7 @@ enum { G_NONE, G_POINT, G_PT_DYN, G_PT_SEG, G_PT_END, G_PT_SMALL, G_BOLT,
        G_XROLL,   /* Transform > Roll: a chain command (cui_xroll.c) */
        G_DIMH, G_DIMV, G_DIMP,                                                                 /* Drafting tab (cui_draft.c) */
        G_ORDH, G_ORDV, G_ORDP, G_ORDE, G_ORDA,                                                               /* Drafting > Ordinate (cui_draft_ord.c) */
-       G_DIMC, G_DIMA, G_DIMB, G_DIMCH, G_DIMPT, G_DIMT, G_DIMPP, G_NOTE,                                                                      /* Drafting tab: Circular (cui_draft_dim.c), Angular (cui_draft_ang.c) */
+       G_DIMC, G_DIMA, G_DIMB, G_DIMCH, G_DIMPT, G_DIMT, G_DIMPP, G_NOTE, G_LDR, G_WIT,                                                                      /* Drafting tab: Circular (cui_draft_dim.c), Angular (cui_draft_ang.c) */
        G_SREV,                                                                                  /* Surfaces > Revolve (cui_surf.c) */
        G_SNSET, G_SNORIENT, G_SUNTRIM, G_SRMBND,                                                                /* Surfaces > Normals > Set, Untrim (cui_srfedit.c) */
        G_SBLOCK, G_SCYL, G_SSPH, G_SCONE, G_STOR, G_SFLAT, G_SSOLID, G_SLOFT, G_CCONST, G_CFLOW, G_CDYN, G_CEDGE1, G_CEDGEA, G_CSLICE, G_LNORM, G_CINT, G_CSURF,                                                                     /* Surfaces > Simple > Block / Cylinder (cui_surf.c) */
@@ -545,6 +571,11 @@ enum { G_NONE, G_POINT, G_PT_DYN, G_PT_SEG, G_PT_END, G_PT_SMALL, G_BOLT,
        G_SEXT,    /* Surfaces > Modify > Extend (cui_srftrim.c) */
        G_STRIMS,  /* Surfaces > Trim to Surfaces (cui_srftrim.c) */
        G_SOFFSET, /* Surfaces > Create > Offset (cui_srfedit.c) */
+       G_STRIMP,  /* Surfaces > Trim to Plane (cui_srftrim.c) */
+       G_TPROF, G_SILB,   /* Wireframe > Shapes > Turn Profile / Silhouette Boundary (cui_ifk.c) */
+       G_SFILS,   /* Surfaces > Fillet to Surfaces (cui_srftrim.c) */
+       G_SFILP,   /* Surfaces > Fillet to Plane (cui_srftrim.c) */
+       G_STRIMC,  /* Surfaces > Trim to Curves (cui_srftrim.c) */
        /* (keep G_NCMD last) */                                                                     /* Surfaces > Simple > Block / Cylinder (cui_surf.c) */
        G_NCMD };
 int wm_ptnodes(int e);                           /* cui_wfmisc.c */
@@ -587,6 +618,9 @@ typedef struct {
     double bb_sx, bb_sy, bb_sz, bb_r, bb_h, bb_vol;
     int bb_all, bb_shape, bb_rorg, bb_corg, bb_axis, bb_center, bb_incr, bb_both, bb_lines, bb_pts, bb_ctr, bb_solids, bb_ctp, bb_tpcur, bb_tpwcs;
     char bb_tpname[64];                          /* Create Tool Plane Name (settings +0x48 CString) */
+    /* Fillet to Surfaces (cui_srftrim.c): the panel check boxes Trim / Join / Auto preview (+0x20..+0x22), the options bytes [0..10], Original
+       Surface (+0x18: 0 Keep, 1 Delete), Trim Surface(s) (+0x1c: 0 1, 1 2, 2 Both), Join results tolerance (+0x10); the radius is v_r */
+    int sf_trim, sf_join, sf_auto, sf_opt[11], sf_del, sf_which; double sf_jtol;
 } GeoParams;
 extern GeoParams gps[G_NCMD];
 extern int geo_cmd, geo_npick, geo_nent, geo_phase, geo_applied;
@@ -668,6 +702,38 @@ typedef struct {
        codes cminus / cplus (as toggle's); not an item of its own. NULL = not provided */
     void (*nstep)(void *u, int cminus, int cplus, int en);
 } CuiPanelOps;
+/* a function panel's model for the Qt GeoPanel (ours: the walk above, for panels that are not geo_cmd's). NULL members: not provided */
+typedef struct CuiPanelSrc {
+    int (*cmd)(void);                            /* the panel shown (0 none) */
+    const char *(*name)(int c);                  /* its caption */
+    void (*body)(const CuiPanelOps *ops, void *u);
+    const char *const *(*tabs)(int *n);
+    void (*sync)(void);                          /* before the first walk */
+    void (*changed)(int c);                      /* a value was written through the walk */
+    int (*enabled)(void);                        /* the panel takes input */
+    int (*ok_enabled)(void);                     /* OK / OK-New (the FunctionPanel's validator state) */
+    int (*apply_enabled)(void);
+    int (*buttons)(void);                        /* bit 0 OK, 1 OK-New, 2 Cancel (HasOKButton / HasOKNewButton / HasCancelButton) */
+    int (*layout)(void);                         /* bumped when the rows change (rebuild) */
+} CuiPanelSrc;
+/* Solids > From Surfaces / Thicken panels (cui_sldpnl.c; formats/solid_from_surfaces.md 5, solid_thicken.md 5) */
+extern const CuiPanelSrc mpp_src;
+int mpp_on(void);                                /* a From Surfaces / Thicken panel is up */
+int mpp_blocks_click(void);                      /* graphics clicks do nothing (the panel's get_event mask 0x208) */
+void mpp_button(int code);                       /* MPP_* panel codes */
+void mpp_enter(void);                            /* the Enter key while From Surfaces / Thicken runs (mp_ok) */
+void mpp_reset(void);                            /* the command ended (mp_end) */
+int mpp_thk_pick(int part, int idx);             /* Thicken: a solid picked (mp_take_solid): the F.solids index taken, -1 refused */
+/* cui_modelprep.c's side (sld-next2) */
+extern double fs_tol, thk_t1, thk_t2; extern int fs_disp, fs_curves, fs_color, thk_dir;
+int fs_is_sheet(int si);                         /* is_solid_a_sheet */
+void fs_apply(int *sl, int ns, const int *shs, int nsh);   /* StitchSurfaces on the list (sl malloc'ed, freed) */
+int mp_load_solid(int si); int mp_cur_solid(void); void mp_drop_solid(void);
+int mpp_esc(void);                                /* Esc: 1 = handled by the panel (Select Target) */
+int mp_thk_apply(int dir, double t1, double t2, const char *name);   /* sld_new_thicken on the taken sheet; 1 = made */
+void mpp_dump(void);
+int cui_sldpnl_script(const char *st, const char *arg);
+enum { MPP_OK = 0, MPP_OKNEW = 1, MPP_CANCEL = 2, MPP_ADDSEL = 3, MPP_RESELALL = 4, MPP_COLOR = 5, MPP_SELTARGET = 6, MPP_REVERSE = 7, MPP_PREVIEW = 8 };
 void geo_panel_body(const CuiPanelOps *ops, void *u);
 void wm_rg_panel(const CuiPanelOps *ops, void *u);       /* cui_wfmisc.c */
 void wm_let_panel(const CuiPanelOps *ops, void *u);
@@ -715,8 +781,32 @@ void srf_ext_reset(void); void srf_ext_plane_forget(void); void geo_sext_plane_d
 void srf_trims_begin(void); int srf_trims_phase(void); int srf_trims_ready(int option); const char *srf_trims_prompt(int option);
 int srf_trims_enter(char *msg, size_t msgn); int srf_trims_click(int e, V3 w, int option, char *msg, size_t msgn); void srf_trims_keep(int e, double u, double v);
 void srf_trims_restart(void);
+/* Surfaces > Fillet to Surfaces (fillet_surface_1, cui_srftrim.c G_SFILS) */
+void srf_fils_begin(void); int srf_fils_phase(void); const char *srf_fils_prompt(void); void srf_fils_enter(char *msg, size_t msgn); void srf_fils_restart(int apply);
+int srf_fils_preview(void); int srf_fils_due(void); int srf_fils_apply_enabled(void); void srf_fils_changed(int autopv, int opts, int preview_btn); void srf_fils_built(void);
+void geo_fils_build(int live);                    /* the build FUN_1800a2760 with the panel's values (cui_geo.c); live 0: committed at once */
+void geo_filopt_done(int trim);                   /* the Options dialog 1111 ended (cui_geo.c): the panel's Trim = opt[7], then 0x6b */
+int srf_fils_exec(double r, int trim, int join, const int opt[11], double jtol, int level, int color, char *msg, size_t msgn);
 int srf_trims_exec(int option, int ext, int split, int keepm, int usecur, int keep, int level, int color, char *msg, size_t msgn);
-int srf_trimp_exec(const int *ents, int n, const double org[3], const double nrm[3], int delun, int split, int keepm, int usecur, int keep, int level, int color, char *msg, size_t msgn);   /* Trim to Plane's build (the command: greyed, get_plane_info) */
+int srf_trimp_exec(const int *ents, int n, const double org[3], const double nrm[3], int delun, int split, int keepm, int usecur, int keep, int level, int color, char *msg, size_t msgn);   /* Trim to Plane's build */
+/* Wireframe > Turn Profile / Silhouette Boundary (cui_ifk.c; formats/interfacial.md 14.1, 14.8) */
+void ifk_panel_body(const CuiPanelOps *ops, void *u); void ifk_offchk_file(const char *path);
+int ifk_cmd_is(int c); int ifk_phase(void); const char *ifk_prompt(void); void ifk_begin(int c); void ifk_end(void); void ifk_enter(void);
+int ifk_click(float mx, float my, const double w[3]); void ifk_axis_ent(int e, double t); int ifk_button(int code); int ifk_panel_enabled(void); int ifk_apply_enabled(void);
+/* Surfaces > Fillet to Plane (fillet_surface_3, cui_srftrim.c G_SFILP; the build from cui_geo.c geo_filp_build) */
+void srf_filp_begin(int autopv); int srf_filp_phase(void); const char *srf_filp_prompt(void); int srf_filp_preview(void); int srf_filp_due(void);
+void srf_filp_enter(void); void srf_filp_changed(int autopv, int opts_changed, int preview_btn); void srf_filp_reselect_surfs(void); void srf_filp_reselect_plane(void);
+void srf_filp_restart(void); void srf_filp_built(void); void srf_filp_end(void); void geo_filp_build(int live); void geo_panel_button(int code);
+int srf_filp_exec(double r, int trim, int join, const int opt[11], double jtol, int level, int color, char *msg, size_t msgn);
+/* Surfaces > Trim to Plane (trim_surface_3, cui_srftrim.c G_STRIMP; the build from cui_geo.c geo_trimp_build) */
+void srf_trimp_begin(void); int srf_trimp_phase(void); const char *srf_trimp_prompt(void); void srf_trimp_enter(void); void srf_trimp_restart(void);
+void srf_trimp_reselect_surfs(void); void srf_trimp_reselect_plane(void); void srf_trimp_end(void); void geo_trimp_build(void);
+int srf_trimp_run(int delun, int split, int keepm, int usecur, int keep, int level, int color, char *msg, size_t msgn);
+/* Surfaces > Trim to Curves (trim_surface_2, cui_srftrim.c G_STRIMC; chain_it / the build from cui_geo.c geo_trimc_chain / geo_trimc_build) */
+void srf_trimc_begin(void); int srf_trimc_phase(void); int srf_trimc_ready(void); const char *srf_trimc_prompt(void); int srf_trimc_enter(void);
+int srf_trimc_chains(Chain *ch, int n); int srf_trimc_click(int e, V3 w, char *msg, size_t msgn); int srf_trimc_keep(int aborted, double u, double v);
+void srf_trimc_restart(void); void srf_trimc_reselect_surfs(void); void srf_trimc_reselect_chains(void); void srf_trimc_end(void); void geo_trimc_chain(void); void geo_trimc_build(void);
+int srf_trimc_exec(int proj, int interf, int ext, int split, int keepm, int usecur, int keep, int level, int color, char *msg, size_t msgn);
 extern int srf_front_color;                     /* cui_surf.c: surfaceFrontColor */
 void geo_ce_enter(void);   /* Curve All Edges: the Enter of its selection / options */
 void geo_ds_key(int code);   /* Enter (0xb) / the Esc path of a running dyno_surf: cui_geo.c */
@@ -779,6 +869,18 @@ int dn_dlg_radio_index(unsigned id);              /* the radio index 0..7 of a C
 int dn_dlg_ported(unsigned id);                   /* the control works here (else greyed: NOT PORTED) */
 int dn_dlg_enabled(unsigned id, int radio, int text_empty);   /* CNoteDlg's enable rule while creating */
 extern char dn_last_text[10000]; extern int dn_last_radio, stay_in_create_note;
+/* ---- Drafting > Leader / Witness Line (cui_draft_note.c; formats/drafting/notes.md 11): FUN_18003caa0 / FUN_1800408f0 through the dr_* entry
+   points (geo_cmd G_LDR / G_WIT; no function panel) */
+int dl_cmd(int c);
+int dl_find_ft(const char *ft);
+int dl_begin(int c);
+void dl_end(void);
+void dl_prompt(void);
+int dl_click(float mx, float my, const double w[3], int ctrl);
+int dl_need(void);
+int dl_esc(void);
+void dl_write_ent(FILE *f, int e);                /* the project file's NOTEW line of a leader / witness made here (ours) */
+int dl_read_line(const char *ln);                 /* 1 = a NOTEW line */
 extern int cui_script_note_ok, cui_script_note_radio; extern char cui_script_note_text[4096];   /* tests: the scripted dialog answer */
 void dr_dump(void);
 int dr_script(const char *st, const char *arg);   /* dimdrag / dimdump / dimfile / dimpanel (tests) */
@@ -943,6 +1045,20 @@ int drv_done(void);                              /* End Selection (Enter) in the
 int ms_dialog_ok(void);                          /* the op dialog's OK of the new op: 1 = taken by the flow (cui_ops.c pp_ok_quick) */
 int ms_dialog_cancel(void);                      /* its Cancel: 1 = taken (the 427 question) */
 int ms_chain_ok(void);                           /* the Chaining dialog's OK in the flow (containment / blend / curves): 1 = taken */
+extern int hst_chsel;                            /* the 2D HST Chain geometry's Select chaining runs: role + 1 (cui_chain.c) */
+void hst_chsel_begin(int role);
+/* the 2D HST Chain Options dialog 25671 of a new Dynamic Mill / Area Mill / Dynamic Contour op (cui_hstchopt.c) */
+extern int hco_open;                             /* the dialog is up (FUN_1802d0b50) */
+int hco_idle(void);                              /* up and no chaining of its Select buttons running: no graphics picks, no Chaining dialog */
+int hco_newop(void);                             /* opened for a new op ("Don't show this dialog again this session" shown) */
+int hco_new_op(int type);                        /* gallery_pick: 1 = the new op's start taken (the dialog, or the op dialog at once) */
+int hco_dont_get(void); void hco_dont_set(int on);
+int hco_out_get(void); void hco_out_set(int on); /* the dialog's Machining region strategy radio (panel +0xc2c0) */
+void hco_ok(void); void hco_cancel(void);
+void hco_forget(void);                           /* open_params from elsewhere: the dialog is gone */
+void hco_dump(void);
+int cui_hco_script(const char *st, const char *arg);   /* hco:ID[=V], hcodump, hcoshow:0|1 */
+void pp_seed_heights(void);                      /* cui_ops.c: the new op's heights at its chain Z (pp_seed_params' part) */
 int ms_gen_end(int ok, int cancelled);           /* cui_ops.c gen_end: 1 = the flow took the result */
 void ms_keep_op(int applied, const CamParams *seed, int seed_tool);   /* the new op kept without a toolpath (cui_ops.c) */
 void ms_drop_op(void);                           /* the new op deleted (cui_ops.c) */
@@ -1069,6 +1185,30 @@ extern const char *const CHO_SORT[5]; extern const char *const CHO_SYNC[7];
 void drill_unselect(void);
 void drill_unselect_all(void);
 void drill_ok(void);
+int drill_sort_holes(Hole *hs, int n, int method, const CamParams *tpl);   /* TAP-1: sorted in TPL's Tplane coordinates; 0 sorted */
+extern int drill_mask_phase; extern double drill_mask_dia, drill_mask_tol;   /* Mask on Arc (cui_chain.c) */
+void drill_mask_begin(void); int drill_mask_end(void); int drill_mask_click(int e);
+/* the Drill Point Manager (dialog 2074, cui_drillpm.c; formats/drill_point_manager.md) */
+extern int dpm_op, dpm_n, dpm_arrow, dpm_sel, dpm_opm, dpm_busy, dpm_menu_up, drill_sort_last; extern Hole *dpm_h;
+extern const int DPM_MENU[];
+int dpm_open(int op_index);
+void dpm_close(int ok);                          /* 1 OK, 0 the close box */
+int dpm_rows(void); int dpm_row_is_arrow(int r); const char *dpm_row_text(int r);
+void dpm_state(char *on, int non, char *name, int nn);   /* Sort state 575 / 577 */
+void dpm_arrow_up(void); void dpm_arrow_down(void); void dpm_arrow_after(void); void dpm_arrow_show(void); void dpm_select(int r);
+void dpm_resort(void); void dpm_pick_begin(void);
+int dpm_menu_enabled(int id); const char *dpm_menu_text(int id); void dpm_menu(int id);
+int dpm_reverse(void);
+int dpm_click(float mx, float my); int dpm_escape(void); int dpm_add_done(void); void dpm_sort_done(void);
+void dpm_dump(void);
+int cui_dpm_script(const char *st, const char *arg);
+/* its Sorting... dialog (point_sort_dialog, the "2D sort" page 258; formats/drill_sort.md): the session's method (DAT_1804f1810),
+   changed by the dialog's OK; the dialog's state */
+extern int drill_sort_method, drill_sort_changed, show_drill_sort, dsd_method;
+void drill_sort_open(void);
+void drill_sort_btn(int i);                      /* BTN1..BTN17 (1-based) */
+void drill_sort_ok(int ok);                      /* 1 OK, 0 Cancel */
+int drill_pick_snap(float mx, float my);          /* a pick on a solid edge: the AutoCursor point (cui_chain.c) */
 int chain_points_dlg(void);                      /* the point ops: the Drill Point Selection dialog */
 int chain_points_ok_only(void);                  /* hole-type ops: the Chaining window's OK only */
 void cui_chain_config_item(int key, const char *val);
@@ -1154,6 +1294,57 @@ void fl_set_radius(double r);
 void fl_set_overflow(int o);
 void fl_set_check(int which, int on);           /* 0 Propagate along tangencies, 1 Mitered corners, 2 Automatically preview */
 void fl_ov(float **pv, int *pn, int *pcap);
+/* Solids > Model Prep (cui_modelprep.c, formats/model_prep.md) */
+enum { MP_PUSH = 1, MP_MOVE, MP_RMFIL, MP_RMFACE, MP_SIMPL, MP_HOLE, MP_RMHIST, MP_STITCH, MP_THICK, MP_IMPRESS };   /* MP_IMPRESS: Solids > Impression's solid pick (cui_sldimp.c) */   /* MP_STITCH: Solids > From Surfaces (sld_do_stitching; graphics clicks select as usual); MP_THICK: Solids > Modify > Thicken (sld_do_thicken; cui_pedit.c pe_thicken) */
+int pe_thicken(int si, int dir, double t1, double t2, const char *name, char *why, size_t wn);   /* a SldThickenOp appended to sheet part solid SI (cui_pedit.c) */
+int pe_brick_hist(int si, char *why, size_t wn);   /* a brick (Solid.brep) given its one-op history (SldBodyOp), as the save writes it (cui_pedit.c) */
+extern int mp_mode;                              /* the Model Prep command running, 0 none */
+void mp_start(int cmd);
+void mp_click(float mx, float my, int shift);     /* a face pick in the graphics */
+void mp_ok(void);                                /* Enter / OK */
+void mp_cancel(void);                            /* Esc */
+void mp_end(void);
+void mp_ov(float **pv, int *pn, int *pcap);      /* the picked faces' highlight */
+void mp_dump(void);
+int cui_modelprep_script(const char *st, const char *arg);
+/* Solids > Create > Impression (SldImpression, cui_sldimp.c): the chain (geo_chaining + imp_chaining), then MP_IMPRESS's pick and Enter */
+extern int imp_chaining, imp_btn_body, imp_btn_face;
+void imp_start(void); void imp_chains_done(void); void imp_chain_end(void); void imp_end(void); int imp_chains_n(void);
+uint8_t *imp_build(const uint8_t *br, size_t brn, const int *faces, int nf, const double hit[3], size_t *rn, int *msg, char *why, size_t wn);
+int cui_sldimp_script(const char *st, const char *arg);
+/* Model Prep > Color (cui_mpcolor.c, formats/model_prep.md 11): Clear All (sld_clearAllColor), Change Face (sld_changeFaceColor), Clear Feature
+   (sld_clearOpColor), Set Feature (sld_setOpColor); run in cui_modelprep.c's frame (checked before MP_EXT0's hooks) */
+enum { MP_COL0 = 60, MP_CLRALL = MP_COL0, MP_CHFACE, MP_CLRFEAT, MP_SETFEAT };
+#define MP_IS_COLOR(c) ((c) >= MP_COL0 && (c) <= MP_SETFEAT)
+void mpc_start(int cmd);
+void mpc_reset(void);                            /* mp_end: main_color / solidColor restored */
+void mpc_ray(const double o[3], const double d[3], double ap);   /* a click (mp_click's ray) */
+void mpc_ok(void);                               /* Enter */
+void mpc_ov(float **pv, int *pn, int *pcap);
+void mpc_dump(void);
+void mpc_button(int code);                       /* the Change Face panel (MPP_* codes) */
+extern const CuiPanelSrc mpc_src;
+int mpc_tree_click(int kind, int idx);           /* a Solids manager row clicked (Clear / Set Feature: an op row); 1 = taken */
+void mpc_undo(int idx, int undo);
+void mpc_carry(int si, int k);                   /* Remove History: part solid k (the new brick) gets si's face colours */
+void mpc_project_write(FILE *f);
+int mpc_project_line(const char *line);
+int cui_mpcolor_script(const char *st, const char *arg);
+/* Model Prep commands added 2026-12-05 (cui_mpedit.c + ../sld_mpedit.cpp, formats/model_prep.md 8): numbered apart from the enum above
+   (MP_EXT0 and up), run in cui_modelprep.c's frame through these hooks */
+enum { MP_EXT0 = 40, MP_SPLIT = MP_EXT0, MP_MODFIL, MP_MODFEAT };   /* Model Prep > Direct Editing > Split Solid Faces (sldSplitFace), Modify > Modify Fillet
+                                                   (sld_modify_blend), Modify Feature (sld_modify_feature) */
+extern double mpe_mf_radius; extern int mpe_mfeat_opt;   /* Modify Fillet's Radius, Modify Feature's Operation (0 Create body, 1 Remove, 2 Remove and create body) */
+extern int mpe_sp_type, mpe_sp_cplane, mpe_sp_extend, mpe_sp_flow;   /* Split: Type (0 Wireframe, 1 Flowlines), Project using construction plane, Extend to edge, U / V / Both */
+int mpe_needs_brick(int c);
+const char *mpe_name(int c);
+const char *mpe_prompt(int c, int nface);
+void mpe_start(int c);
+int mpe_click(int c, float mx, float my);         /* 1 = the click was taken (Split's wireframe curves) */
+int mpe_pick(int c, int nface, int cur, int f, const double hit[3], const uint8_t *br, size_t n);   /* 0 default face toggle, 1 taken, 2 the face replaces the picked one */
+uint8_t *mpe_apply(int c, const uint8_t *br, size_t n, const int *faces, int nf, size_t *outn, int *quiet, char *err, size_t errn);
+void mpe_dump(int c);
+int cui_mpedit_script(const char *st, const char *arg);
 void fl_dump(void);
 void fl_part_solid_msg(void);                      /* ours: a part solid picked (not ported) */
 int cui_fillet_script(const char *st, const char *arg);   /* the fillet / fl* MCAMUI_SCRIPT steps (cui_extrude_script calls it) */
@@ -1261,7 +1452,7 @@ int sld_optype(const ExFeat *f);
 void sm_init(void);
 const char *sm_feat_text(int i);
 void sm_feat_icon(int i, int sel, char *key, size_t n);
-enum { SM_SUB_PREP = -2, SM_SUB_SOLIDS = -1, SM_NONE = 0, SM_EXTRUDE, SM_REVOLVE, SM_TRIM, SM_DRAFT, SM_PATR, SM_PATC, SM_DELETE, SM_REGEN_ALL, SM_EXPAND, SM_COLLAPSE, SM_EDITP, SM_SWEEP, SM_LOFT, SM_PEDIT };
+enum { SM_SUB_PREP = -2, SM_SUB_SOLIDS = -1, SM_NONE = 0, SM_EXTRUDE, SM_REVOLVE, SM_TRIM, SM_DRAFT, SM_PATR, SM_PATC, SM_DELETE, SM_REGEN_ALL, SM_EXPAND, SM_COLLAPSE, SM_EDITP, SM_SWEEP, SM_LOFT, SM_PEDIT, SM_MPC_CLRALL = 100, SM_MPC_CHFACE, SM_MPC_CLRFEAT, SM_MPC_SETFEAT };   /* SM_MPC_*: Model Prep > Color (cui_mpcolor.c) */
 typedef struct { const char *t; int act; int sep; } SmItem;   /* act < 0 a submenu, SM_NONE greyed; sep: a separator follows */
 extern const SmItem SM_SOLIDS[], SM_PREP[]; extern const int SM_NSOLIDS, SM_NPREP;
 int sm_menu(int row_kind, int row_feat, SmItem *it, int cap);   /* row_kind 0 background, 1 solid, 2 op */
@@ -1274,6 +1465,11 @@ int pe_can_edit(int si, int k, char *why, size_t wn); /* why may be NULL */
 int pe_start(int si, int k);
 int pe_preview(const ExFeat *f, char *why, size_t wn);
 void pe_preview_end(void);
+/* sld-xform-edit (cui_sldxform.c, formats/solid_xform.md): a part solid through a Transform - a new solid (Solid.xnew); -1 + why */
+typedef int (*SxfCopyEnt)(int e, void *u);
+int sxf_solid(int si, int xtype, const double m[9], const double t[3], int keep, int lv, int co, int move, SxfCopyEnt cpy, void *u, char *why, size_t wn);
+int sxf_solid_deps(int si, int *out, int cap);
+int sxf_regen_all(void);                                 /* the project's XFSOLID solids replayed (cui_doc.c) */
 int pe_accept(const ExFeat *f, char *why, size_t wn);
 void pe_undo(int tx, int undo);
 void pe_reset(void);
@@ -1368,7 +1564,7 @@ enum { CM_NA = 0, CM_OP, CM_EDIT, CM_DELETE, CM_UNDO, CM_EXPAND, CM_COLLAPSE, CM
        CM_MILLPOP, CM_ALIAS, CM_HIDE, CM_CTRL, CM_NEEDOPS, CM_NEEDSEL, CM_DOCFILE, CM_RENUMTOOLS, CM_GRP_NEW, CM_GRP_RENAME, CM_GRP_DELETE, CM_GRP_DELEMPTY,
        CM_LATHEPOP, CM_LFACE, CM_LFINISH, CM_LDRILL,
        CM_LROUGH, CM_LCUTOFF, CM_LTHREAD, CM_LGROOVE,
-       CM_OP_RENAME, CM_MGRP_LATHE, CM_MGRP_MILL, CM_MGRP_ROUTER };   /* CM_MGRP_LATHE / CM_MGRP_MILL: Groups > New Machine group > Lathe / Mill (mg_create). CM_OP_RENAME: not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
+       CM_OP_RENAME, CM_MGRP_LATHE, CM_MGRP_MILL, CM_MGRP_ROUTER, CM_LMISC };   /* CM_MGRP_LATHE / CM_MGRP_MILL: Groups > New Machine group > Lathe / Mill (mg_create). CM_OP_RENAME: not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
 typedef struct { int depth; const char *text; int act; const char *arg; } CMItem;
 extern const CMItem cm_items[]; extern const int cm_nitems;
 #define CM_N cm_nitems
@@ -1400,6 +1596,30 @@ void dirty_forget_stored(int id);                /* a stored op left the list */
 int op_regen_selected(void);                     /* toolbar 800 "Regenerate all selected operations" (OMregenSelectedOperations) */
 void op_select_dirty(void);                      /* "Select all dirty operations" (OMselectDirtyOperations) */
 int probe_regen_index(int i, char *err, size_t errn);   /* a stored Probe op regenerated (cui_dirty.c; formats/probe.md 15) */
+int lmisc_is_stored(int opcode);                        /* a lathe / Mill-Turn misc op regenerated by lmisc_regen_index (cui_lmisc.c) */
+/* the new Lathe misc ops (cui_lmisc.c; formats/lathe_part_handling.md 9): the page's controls (templates 2525..2530, kind 'T' title, 'G' group,
+   'B' button, 'C' check / radio, 'E' edit, 'S' static; dialog units) */
+typedef struct { unsigned tpl, id; char kind; int x, y, w, h; const char *text; } LmTpl;
+extern const LmTpl LM_TPL[];
+extern int show_lmisc, lmisc_opcode;
+int lmisc_template(int opcode);
+const char *lmisc_name(int opcode);                    /* lathe_misc.c */
+int lmisc_can_start_ui(int opcode, char *why, size_t n);
+void lmisc_open(int opcode);
+void lmisc_cancel(void);
+int lmisc_ctl_enabled(const LmTpl *t);
+int lmisc_ctl_checked(const LmTpl *t);
+void lmisc_ctl_text(const LmTpl *t, char *out, size_t n);
+int lmisc_set(unsigned id, const char *value);
+int lmisc_ok(void);
+void lmisc_dump(void);
+int cui_lmisc_script(const char *st, const char *arg);
+/* Custom Parameters... (766: GetMiscOpCustomParams 0x1800ca3e0, template 2540; cui_lmisc.c): open over the page; its edits' text, a set
+   (edit VALUE; 1 OK, 2 Cancel) */
+extern int lmc_open;
+void lmc_text(const LmTpl *t, char *out, size_t n);
+int lmc_set(unsigned id, const char *value);
+int lmisc_regen_index(int i, char *err, size_t errn);   /* a stored lathe misc op's NCI section written anew (cui_lmisc.c; lathe_part_handling.md 9) */
 int op_regen_dirty(void);                        /* "Regenerate all dirty operations" (OMregenDirtyOperations) */
 enum { DOP_NONE, DOP_POST, DOP_BACKPLOT, DOP_VERIFY };
 extern int dop_pending, dop_choice;              /* dialog 977 open (the held command), its radio 0 Regenerate / 1 Do not regenerate */
@@ -1441,6 +1661,7 @@ int pd_prop_count(void); uint32_t pd_prop_id(int k); int pd_prop_editable(int k)
 void pd_prop_name(int k, char *t, size_t n); void pd_prop_group(int k, char *t, size_t n); void pd_prop_value(int k, char *t, size_t n);
 int pd_enum_count(int k); void pd_enum_item(int k, int e, int *value, char *t, size_t n);
 int pd_set_prop(uint32_t pid, const char *text);
+int pd_tol_fields(int k); void pd_tol_field(int k, int j, char *spec, size_t ns, char *label, size_t nl, char *val, size_t nv, int *ed);
 void probe_dump(int props);                       /* step probedump[:props] (formats/probe.md 14) */
 void op_ctl_dump(void);                          /* opctl: the shown page's controls */
 
@@ -1771,8 +1992,15 @@ void tw_dump(void);
 #include "verify.h"
 double cui_clock(void);                          /* seconds, monotonic (only differences are used: play, spin) */
 /* a dialog template control (ribbonuires / mccadutilres / opmanres templates): id, class (0 static, 1 button, 2 edit, 3 list
-   box, 4 up-down, 5 radio, 6 combo, 7 list view, 8 group box), x y w h in dialog units, text */
+   box, 4 up-down, 5 radio, 6 combo, 7 list view, 8 group box, 9 check box), x y w h in dialog units, text */
 typedef struct { unsigned id; int cls, x, y, w, h; const char *text; } BsCtl;
+/* Fillet to Surfaces / Plane: CFilSurfOptDlg, mccadres dialog 1111 (cui_srftrim.c), modal while filopt_open */
+extern const BsCtl FILOPT_1111[];
+extern int filopt_open, filopt_mode, filopt_upd; extern char filopt_text[64], filopt_errtip[160];
+void filopt_begin_run(void); const int *filopt_app_opt(void); double filopt_app_jtol(void);
+void filopt_show(int mode, int panel_trim); int filopt_enabled(unsigned id); int filopt_ctl_val(unsigned id);
+void filopt_click(unsigned id); void filopt_edit(const char *t); void filopt_edit_done(void); void filopt_close(void);
+void filopt_dump(void); int filopt_script(const char *arg);
 extern const BsCtl NOTE_452[];                    /* the Note dialog's template (mccoreres 452; cui_draft_note.c) */
 
 /* ------------------------------------------------------------------------------------------------ Backplot (cui_backplot.c) */
@@ -1970,6 +2198,60 @@ void az_act(int act);
 void az_dump(void);
 int cui_az_script(const char *st, const char *arg);
 
+/* ------------------------------------------------------------------------------------------------ Analyze measuring commands (cui_anmeas.c) */
+/* Home > Analyze > Distance (AnalyzeBtwnPtStart, CAnalyzeDistance dialog 6479; formats/analyze_measure.md) */
+enum { AN_DIST = 1, AN_POS, AN_AREA, AN_ANGLE };
+extern int an_cmd, an_phase, an_dlg, an_dlg_new, an_gen;
+extern int an_dist_frac_prec, an_dist_dec_prec, an_dist_units;   /* config 29000 / 29001 / 29002 */
+extern char an_txt[16][64];
+extern const BsCtl AN_6479[], AN_6478[];
+const BsCtl *an_template(const char **title, int *w, int *h);   /* the dialog of the command (6479 / 6478) */
+void an_pos_start(void);
+void an_config_item(int key, int v);
+void an_fmt_len(char *o, size_t n, double v, int p);   /* FUN_18007e840: a length (p 1) / area (p 2) in the Units combo's unit */
+void an_dist_start(void);
+void an_end(void);
+const char *an_pick(int e, double t, const double p[3]);   /* a pick: entity e (>= 0, pick parameter t) or position p; a message = refused */
+int an_slot(unsigned id);
+int an_readonly(unsigned id);
+void an_edit(unsigned id, const char *text);
+int an_combo(unsigned id, const char **items, int cap, int *sel);
+void an_combo_set(unsigned id, int sel);
+void an_ok(void);
+void an_overlay(float **v, int *n, int *cap);
+void an_dump(void);
+int cui_an_script(const char *st, const char *arg);
+const char *an_button(unsigned id);          /* a dialog button other than OK / Help: a message = refused */
+int an_button_enabled(unsigned id);
+/* Home > Analyze > 2D Area (cui_anarea.c; Analyze2dAreaStart -> mccadutil FUN_180088f00, CAnalyze2dArea dialog 6502) */
+extern int an_chaining;                          /* its chain_it runs (geo_chaining with this set) */
+extern const BsCtl AN_6502[]; extern const unsigned AN_EDITS_AREA[10];
+void an_area_start(void);
+void an_chains_done(void);                       /* geo_chains_done while an_chaining */
+void an_chain_end(void);                         /* chain_it cancelled while an_chaining (from geo_end) */
+void an_area_end(void);
+void an_area_edit(unsigned id, const char *text, int enter);
+void an_area_recompute(void);
+void an_area_cg_point(void);
+void an_area_write(FILE *o);
+void an_area_overlay(float **v, int *n, int *cap);
+int an_area_case_file(const char *in, const char *out);
+/* Home > Analyze > Angle (cui_anangle.c; AnalyzeAngleStart -> mccadutil FUN_180089010, CAnalyzeAngle dialog 6496) */
+extern const BsCtl AN_6496[]; extern const unsigned AN_EDITS_ANGLE[3];
+void an_angle_start(void);
+void an_angle_end(void);
+int an_angle_wants_pos(void);                    /* 3 Points: positions, else lines */
+int an_angle_pick(int e, double t, const double *p);   /* 1 taken, 0 refused (MessageBeep) */
+int an_angle_radio(unsigned id);
+int an_angle_checked(unsigned id);
+int an_angle_enabled(unsigned id);
+void an_angle_overlay(float **v, int *n, int *cap);
+void an_angle_dump(void);
+int an_angle_case_file(const char *in, const char *out);   /* agcase: GetMatrixFrom2lines's oracle cases */
+int an_radio(unsigned id);                       /* a dialog radio clicked (Angle's 1285 / 1286 / 1315 / 1316) */
+int an_checked(unsigned id);
+int an_enabled(unsigned id);                     /* an edit's EnableWindow */
+
 /* ------------------------------------------------------------------------------------------------ Edit Common Parameters (cui_ecp.c) */
 #include "cam_fileop.h"
 enum { EF_TOOL, EF_HEAD, EF_FEED, EF_PLUNGE, EF_LOFS, EF_DOFS, EF_RRATE, EF_RPM, EF_CLR, EF_RET, EF_FP, EF_TOP, EF_DEP, EF_N };
@@ -2061,6 +2343,7 @@ int lface_can_start(char *why, size_t n);
 void lface_open(void); void lface_cancel(void); int lface_ok(void); void lface_set_page(int pg); void lface_pick_tool(int row);
 int lface_tool_rows(void); int lface_tool_row(void); void lface_tool_cell(int row, int col, char *t, size_t n); const char *lface_tool_col_name(int col);
 int lface_ctl_enabled(const LfCtl *c); int lface_ctl_checked(const LfCtl *c); void lface_ctl_text(const LfCtl *c, char *t, size_t n);
+int lcut_ctl_y(const LfCtl *c); int lcut_ctl_visible(const LfCtl *c);   /* the Cutoff Chamfer dialog: the y (du) a control is shown at (SwapRadius on spindle 1) */
 int lface_combo(const LfCtl *c, const char *const **items); int lface_combo_index(const LfCtl *c); int lface_ctl_set(const LfCtl *c, const char *val);
 void lface_dump(void);
 int lface_ctl_italic(const LfCtl *c);
@@ -2192,6 +2475,7 @@ int sh_shown(int page, unsigned id);
 int sh_enabled(int page, unsigned id);
 int sh_checked(int page, unsigned id);
 char *sh_text(int page, unsigned id);
+int sh_path_ellipsis(int page, unsigned id);   /* the static has SS_PATHELLIPSIS (cui_stock.c) */
 void sh_edit(int page, unsigned id, const char *t);
 void sh_click(int page, unsigned id);
 int sh_bitmap(int page, unsigned id);                    /* the UIBitmapButton's opmanres bitmap (0 none) */
@@ -2206,6 +2490,25 @@ int mg_active_tp(void);                   /* the active group's toolpath group w
 typedef struct { int32_t id; int depth, active; char name[0x105], props[300]; } CuiMgRow;
 int cui_mg_rows(CuiMgRow *out, int max);
 int cui_mg_op_group(int i);               /* the toolpath group id op I is shown under (0 = not known) */
+int mg_switch(int32_t mid, int32_t tp);   /* another machine group / toolpath group made the active one (machine_group.md 7) */
+int mg_switched(void);                    /* the active group is not the one the part opens with (the last) */
+int mg_project_capture(void);             /* doc_write: another group active - its edits into its record, no STOCK / GRPSET lines (MG2-8) */
+void mg_project_replay(FILE *f);          /* doc_read: MGREC / MGH / MGACTIVE */
+extern int32_t mg_tp_cur;
+extern int32_t mg_arrow_top;              /* the machine group whose top holds the insert arrow (mg_edit_group), 0 none */
+int mg_new_op_tp(void);                   /* a new op's toolpath group (a new one under the machine group when the arrow is at its top) */
+void mg_tpgroup_replay(int32_t mid);      /* doc_read: MGTPG */
+int mg_group_delete(int32_t gid, int replay);   /* Groups > Delete of group GID (formats/machine_group.md 8); REPLAY: doc_read's MGDEL, no checks */
+void mg_group_delete_cm(void);            /* Groups > Delete on the right-clicked group row */
+extern int32_t cm_gid;                    /* the right-clicked group row's id (0: the active one) */
+int mg_edit_group(int32_t mid, int page); /* a Properties page of machine group MID (another group: made the active one, its sheet; machine_group.md 7) */
+extern int32_t cm_mgid;                   /* the right-clicked machine group (0: the active one) */
+extern int tpm_group_hit;                    /* OnDeleteKey's groupHit: the front end sets it (the tree's current row is a group, cm_group ..) before delete_selected_op */
+int mg_delete_key_group(void);              /* OnDeleteKey step 7: the cm_group row's group when it has no ops (1 deleted, 0 has ops, -1 refused) */
+const char *mg_group_name(int32_t mid);
+void mg_rename_other(int32_t mid, const char *nm);
+void mg_arrow_after_op(int i);            /* a row under op I clicked: the insert arrow after it, its group the active one */
+int32_t mg_root_k(int k);                 /* the K-th machine group's id (tests) */
 void mg_tree_dump(void);                  /* tests: step mgtree */
 void mg_install_hooks(void);              /* the defaults readers' active group type (router: config 2403; formats/router_machine_group.md) */
 int mg_first_op(void);                    /* the first toolpath of a part without a machine group: OMgetActiveGroup(1) (cui_grpprops.c) */
@@ -2237,6 +2540,8 @@ int gp_read_project_line(const char *line);
 const char *plane_name(int id);
 int plane_search_matrix(const double m[9]);   /* MastercamPlanes::SearchPlanePtr(Matrix33): the plane id, 0 none */
 int plane_exists(int id);
+int plane_search_matrix_origin(const double m[9], const double o[3]);   /* SearchPlanePtr(Matrix33, P3D) @1803fd370: the id, 0 none */
+int planes_row_ids(int *out, int max);   /* GetPlanes @1802b7530: the planes manager's rows (ids) */
 /* planes made here (Bounding Box Create Tool Plane; cui_planes.c) and the active planes (index = PlaneType 0 Cplane, 1 Tplane,
    2 Gview, 3 WCS; plane ids, 1 = Top) */
 #define UPLANE_MAX 256

@@ -24,6 +24,9 @@ public:
     void setOpExpanded(int op, bool on);
     void expandAll(bool on);                           // the menu's Expand (machine / toolpath group / every op) / Collapse (the ops)
     QMenu *popupMenu(const QPoint &global);            // the right-click menu (OPMANRES menu 780: core_ui cm_items)
+    bool setGroupOf(QTreeWidgetItem *it);              // cm_group / cm_gid / cm_mgid from a tree row (the right-click's rule)
+    bool currentIsGroup();                             // OnDeleteKey's groupHit: the current row is a group (sets cm_group ..)
+    bool focusRow(const QString &text);                 // tests: the tree row with this text made current, the keyboard focus in the tree
     std::function<bool(int act)> menuHas;              // the front end has this menu action
     void beginRename(int group);                       // 3585 Rename: TVM_EDITLABEL on the group's item (core_ui ask: 2 machine, 1 toolpath group)
     void beginOpRename(int op);                        // an op's label edit (TVS_EDITLABELS; core_ui op_rename_begin): the edit on its row, its comment
@@ -36,8 +39,10 @@ signals:
     void renameBegun();                                // an op's label edit started in the model (core_ui op_rename_begin): show its editor
     void selectionChanged();
     void paramsRow(int op);                            // the Parameters row / a double click: the op dialog (core_ui open_op_params)
-    void toolRow(int op);                              // the tool row: the Tool Manager on that tool (mcamui draw_manager, phase 7)
-    void propsRow(int page);                           // a Properties child: Machine Group Properties at that page (core_ui st_open)
+    void toolRow(int op);
+    void geomRow(int op);                              // the geometry row: EditSelectedGeometry (a drill op: the Drill Point Manager)                              // the tool row: the Tool Manager on that tool (mcamui draw_manager, phase 7)
+    void propsRow(int page, int group);                // a Properties child: Machine Group Properties at that page (core_ui mg_edit_group:
+                                                       // GROUP = another machine group's id, 0 the active one)
     void menuRun(int item);                            // a menu item (core_ui cm_run)
 private:
     void fillOp(QTreeWidgetItem *it, int i);

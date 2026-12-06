@@ -4245,3 +4245,8 @@ int lb_import_bdry_ents(LbClass *c, int k, const LbEnt *e, long n, double scale)
 { ENTER(c); if (kbad(k)) return 0; return ImportBdryEnts(k, e, n, scale, 0, 1); }
 int lb_p2equal(const double a[2], const double b[2], double t) { return p2Equal(a, b, t); }   /* p2Equal (mcmachinedef) */
 int lb_p3equal(const double a[3], const double b[3], double t) { return p3Equal(a, b, t); }   /* p3Equal 0x1800ee3e0 */
+/* (lathe-parthandling2, the misc ops' component moves: CLMiscOpsTp::TransferComponent 0x1800d0fe0) */
+Cc2CtourRec *lb_bdry_ents_to_ctour_recs(LbClass *c, int k, long *cnt)   /* BdryEntsToCtourRecs 0x18002fc70; free() the list */
+{ ENTER(c); *cnt = 0; if (kbad(k)) return NULL; return BdryEntsToCtourRecs(k, cnt); }
+int lb_ctour_recs_to_bdry_ents_k(LbClass *c, int k, const Cc2CtourRec *r, long n, double scale)   /* CtourRecsToBdryEnts 0x180031f90 */
+{ ENTER(c); if (kbad(k)) return 0; return CtourRecsToBdryEnts(k, r, n, scale); }

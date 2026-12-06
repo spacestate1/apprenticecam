@@ -35,8 +35,8 @@ extern "C" {
 }
 
 static QIcon tvIcon(int n) { return Icons::icon(QString("#file:OPMANRES_TREE_%1.png").arg(n)); }
-enum { ROLE_OP = Qt::UserRole + 1, ROLE_KEY = Qt::UserRole + 3 };   // op index, -1 toolpath group, -2 other rows; -30.. a machine group
-                                                                      // that is not the active one (machine_group.md 6): -30 its row, -31 its
+enum { ROLE_OP = Qt::UserRole + 1, ROLE_KEY = Qt::UserRole + 3, ROLE_GRP = Qt::UserRole + 4, ROLE_GEOM = Qt::UserRole + 5 };   // GEOM: the geometry row   // GRP: the machine group id of -30..-33 rows   // op index, -1 toolpath group, -2 other rows; -30.. a machine group
+                                                                      // that is not the active one (machine_group.md 6 / 7): -30 its row, -31 its
                                                                       // Properties, -33 a Properties page, -32 its toolpath group. KEY: the
                                                                       // row's expansion key (refresh keeps it)
 /* the item with role R anywhere in the tree (-2: the active machine group's row, a top-level one) */
@@ -77,7 +77,18 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
            held, takes ops (lParam = op id > 0: the comment) and groups (lParam -1: the group's name, then OnEndlabeledit's group rules) */
         Qt::KeyboardModifiers km = QApplication::keyboardModifiers();
         bool ctrl = (km & Qt::ControlModifier) != 0, shift = (km & Qt::ShiftModifier) != 0;
-        if (op <= -30) return;                          /* another machine group's rows: making it the active one (the insert arrow) is NOT PORTED */
+        /* another machine group's rows (formats/machine_group.md 7, COpMgrTree::Selchanged): a Properties page opens THAT group's sheet
+           (EditGroup with the row's group id) without moving the insert arrow; its row, Properties and toolpath group rows only select
+           (SelectGroup: NOT PORTED for another group) */
+        if (op == -33) { emit propsRow(it->parent() ? it->parent()->indexOfChild(it) : 0, it->data(0, ROLE_GRP).toInt()); return; }
+        if (op <= -30) return;
+        /* a row under an op (Parameters, tool, geometry, toolpath): MoveInsertItem(op) - the arrow after the op, its machine group the
+           active one (core_ui mg_arrow_after_op); the op row itself does not move it */
+        if ((op == -3 || op == -4 || op == -2) && it->parent() && it->parent()->data(0, ROLE_OP).toInt() >= 0) {
+            /* the geometry row: Selchanged case -5 -> EditSelectedGeometry (opman_tree_all.c l.42221 / l.15851): a drill op's Drill Point Manager */
+            if (it->data(0, ROLE_GEOM).toInt()) emit geomRow(it->parent()->data(0, ROLE_OP).toInt());
+            CuiMgRow rows[2]; if (cui_mg_rows(rows, 2)) { mg_arrow_after_op(it->parent()->data(0, ROLE_OP).toInt()); if (op == -2) { refresh(); emit selectionChanged(); return; } }
+        }
         int key = op >= 0 ? op : op == -1 ? -1 : !it->parent() ? -100 : -999;   /* -100: the machine group row */
         bool slow = !ctrl && !shift && key != -999 && (op >= 0 ? sel == op : key == prevClick_) && onLabel(it);
         prevClick_ = key;
@@ -87,8 +98,8 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
         else if (op >= 0) op_click(op, ctrl, shift);    /* COpMgrTree::Selchanged: Ctrl toggles, Shift a range (core_ui op_click) */
         else if (op == -3) { int o = it->parent() ? it->parent()->data(0, ROLE_OP).toInt() : -1;   /* the Parameters row: sel, then the op dialog (mcamui) */
             if (o >= 0) { sel = o; msel_owner = -9; sim = -1; refresh(); emit selectionChanged(); emit paramsRow(o); } return; }
-        else if (op == -4) { int o = it->parent() ? it->parent()->data(0, ROLE_OP).toInt() : -1; if (o >= 0) emit toolRow(o); return; }   /* the tool row (mcamui: show_tm, tm_part_sel) */
-        else if (op <= -10 && op >= -12) { emit propsRow(-10 - op); return; }   /* COpMgrTree::Selchanged -0x10..-0x12 -> EditGroup(page 0..2) (core_ui st_open) */
+        else if (op == -4) { int o = it->parent() ? it->parent()->data(0, ROLE_OP).toInt() : -1; if (o >= 0) emit toolRow(o); refresh(); return; }   /* the tool row (mcamui: show_tm, tm_part_sel) */
+        else if (op <= -10 && op >= -12) { emit propsRow(-10 - op, 0); return; }   /* COpMgrTree::Selchanged -0x10..-0x12 -> EditGroup(page 0..2) (core_ui st_open) */
         else return;
         sim = -1;
         refresh(); emit selectionChanged();
@@ -107,11 +118,8 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pt) {
         QTreeWidgetItem *it = tree_->itemAt(pt); int op = it ? it->data(0, ROLE_OP).toInt() : -9;
-        cm_group = 0;
+        setGroupOf(it);
         if (it && op >= 0) { if (op_selected(op)) msel_owner = op; else msel_owner = -9; sel = op; sim = -1; refresh(); emit selectionChanged(); }
-        else if (it && op == -1) cm_group = 1;
-        else if (it && op <= -30) cm_group = 0;         /* another machine group's rows: its Groups items are NOT PORTED (the active group's are) */
-        else if (it && !it->parent()) cm_group = 2;
         cm_ctrl = (QApplication::keyboardModifiers() & Qt::ControlModifier) != 0;
         popupMenu(tree_->viewport()->mapToGlobal(pt));
     });
@@ -147,7 +155,7 @@ QLineEdit *ToolpathsManager::labelEditor() const {
 }
 /* the slow click on a group row: OnBeginlabeledit lParam -1 (the item's text, this +0x3e88), the rename of 3585 from there on
    (core_ui grp_rename_begin / ask_ok: OnEndlabeledit's group rules); GROUP = 2 the machine group, 1 the toolpath group */
-void ToolpathsManager::slowClickGroup(int group) { cm_group = group; grp_rename_begin(); emit renameBegun(); }
+void ToolpathsManager::slowClickGroup(int group) { cm_group = group; cm_mgid = 0; grp_rename_begin(); emit renameBegun(); }
 /* TVHT_ONITEMLABEL: the point on the item's text, not its icon or the space after it. The text's rectangle as the item view lays
    it out (ours: QCommonStyle's item layout - icon, then the text with the focus-frame margins) */
 bool ToolpathsManager::onLabel(QTreeWidgetItem *it) const {
@@ -167,6 +175,28 @@ void ToolpathsManager::expandAll(bool on) {
 }
 /* OPMANRES menu 780 as core_ui's cm_items (cascade by depth, CM_ALIAS shows another item's children, CM_HIDE / CM_CTRL
    rules, cm_usable): leaves run core_ui cm_run; items whose dialog this front end does not have yet are greyed */
+/* the group a tree row stands for (cm_group / cm_gid / cm_mgid, as the right-click sets them; 0 for an op, a Properties row or none):
+   the rows whose lParam is -1 in COpMgrTree (InitTvItem: machine and toolpath groups) */
+bool ToolpathsManager::setGroupOf(QTreeWidgetItem *it) {
+    int op = it ? it->data(0, ROLE_OP).toInt() : -9;
+    cm_group = 0; cm_mgid = 0; cm_gid = 0;
+    if (it && op == -1) { cm_group = 1; cm_gid = it->data(0, ROLE_GRP).toInt(); }   /* the arrow's toolpath group (its id when the tree lists every group) */
+    else if (it && op == -30) { cm_group = 2; cm_mgid = it->data(0, ROLE_GRP).toInt(); }   /* another machine group: Groups > Rename / Delete act on it (OnRclick 0xe01 / 0xe02) */
+    else if (it && op == -32) { cm_group = 3; cm_gid = it->data(0, ROLE_GRP).toInt(); }   /* another machine group's toolpath group: Groups > Delete (0xe02; its Rename NOT PORTED) */
+    else if (it && op <= -30) cm_group = 0;         /* another group's Properties rows: not group items (OnRclick greys the Groups items) */
+    else if (it && op == -2 && !it->parent()) cm_group = 2;   /* the active machine group (its Properties rows are -2 too, with a parent) */
+    return cm_group != 0;
+}
+/* OnDeleteKey step 3 (formats/align_ops.md 1.2): groupHit = the tree's current item is a group */
+bool ToolpathsManager::currentIsGroup() { return setGroupOf(tree_->currentItem()); }
+bool ToolpathsManager::focusRow(const QString &text) {   /* a mouse click on the row: current item + itemClicked (its selection rules), the focus */
+    auto find = [&]() -> QTreeWidgetItem * { for (QTreeWidgetItemIterator it(tree_); *it; ++it) if ((*it)->text(0) == text) return *it; return nullptr; };
+    QTreeWidgetItem *it = find(); if (!it) return false;
+    tree_->setCurrentItem(it); emit tree_->itemClicked(it, 0);
+    if (!(it = find())) return false;                  /* (the click may rebuild the rows) */
+    tree_->setCurrentItem(it, 0, QItemSelectionModel::NoUpdate); tree_->setFocus(Qt::OtherFocusReason); editTimer_->stop(); editOp_ = -999;
+    return true;
+}
 QMenu *ToolpathsManager::popupMenu(const QPoint &global) {
     if (!cm_menu_shown()) return nullptr;              /* OnRclick: the Design product without a group shows no menu (core_ui cui_ops.c) */
     std::function<bool(int)> qtUsable = [&](int i) -> bool {
@@ -207,7 +237,7 @@ void ToolpathsManager::fillOp(QTreeWidgetItem *opIt, int i) {
     qc_tool_row(i, t, sizeof t);
     a = new QTreeWidgetItem(opIt, QStringList(QString::fromUtf8(t))); a->setIcon(0, tvIcon(8)); a->setData(0, ROLE_OP, -4);   /* -4: the tool row */
     qc_geom_row(i, t, sizeof t);
-    a = new QTreeWidgetItem(opIt, QStringList(QString::fromUtf8(t))); a->setIcon(0, tvIcon(10)); a->setData(0, ROLE_OP, -2);   /* -5 geometry: 10 */
+    a = new QTreeWidgetItem(opIt, QStringList(QString::fromUtf8(t))); a->setIcon(0, tvIcon(10)); a->setData(0, ROLE_OP, -2); a->setData(0, ROLE_GEOM, 1);   /* -5 geometry: 10 */
     qc_path_row(i, t, sizeof t);
     a = new QTreeWidgetItem(opIt, QStringList(QString::fromUtf8(t))); a->setIcon(0, tvIcon(qc_op_npts(i) ? 13 : 41)); a->setData(0, ROLE_OP, -2);
 }
@@ -257,12 +287,12 @@ void ToolpathsManager::refresh() {
             QString id = QString::number(R.id);
             if (!R.depth) {
                 act = R.active;
-                mach = new QTreeWidgetItem(tree_, QStringList(Cp1252::toQ(R.name))); mach->setIcon(0, tvIcon(49)); mach->setData(0, ROLE_OP, act ? -2 : -30);
-                auto *props = new QTreeWidgetItem(mach, QStringList(QString::fromLatin1(R.props))); props->setIcon(0, tvIcon(51)); props->setData(0, ROLE_OP, act ? -2 : -31);
-                for (int k = 0; k < 3; k++) { auto *c = new QTreeWidgetItem(props, QStringList(pk[k])); c->setIcon(0, tvIcon(52 + k)); c->setData(0, ROLE_OP, act ? -10 - k : -33); }
+                mach = new QTreeWidgetItem(tree_, QStringList(Cp1252::toQ(R.name))); mach->setIcon(0, tvIcon(49)); mach->setData(0, ROLE_OP, act ? -2 : -30); mach->setData(0, ROLE_GRP, R.id);
+                auto *props = new QTreeWidgetItem(mach, QStringList(QString::fromLatin1(R.props))); props->setIcon(0, tvIcon(51)); props->setData(0, ROLE_OP, act ? -2 : -31); props->setData(0, ROLE_GRP, R.id);
+                for (int k = 0; k < 3; k++) { auto *c = new QTreeWidgetItem(props, QStringList(pk[k])); c->setIcon(0, tvIcon(52 + k)); c->setData(0, ROLE_OP, act ? -10 - k : -33); c->setData(0, ROLE_GRP, R.id); }
                 keep(mach, "m" + id, true); keep(props, "p" + id, false);
             } else if (mach) {
-                auto *grp = new QTreeWidgetItem(mach, QStringList(Cp1252::toQ(R.name))); grp->setIcon(0, tvIcon(16)); grp->setData(0, ROLE_OP, R.active ? -1 : -32);
+                auto *grp = new QTreeWidgetItem(mach, QStringList(Cp1252::toQ(R.name))); grp->setIcon(0, tvIcon(16)); grp->setData(0, ROLE_OP, R.active ? -1 : -32); grp->setData(0, ROLE_GRP, R.id);
                 if (R.active && sel < 0) grp->setSelected(true);
                 addOps(grp, R.id);
                 keep(grp, "g" + id, true);
@@ -304,6 +334,8 @@ SolidsManager::SolidsManager(QWidget *p) : QWidget(p) {
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
         if (filling_) return;
         sm_sel_kind = it->data(0, ROLE_SMK).toInt(); sm_sel_idx = it->data(0, ROLE_SMI).toInt();
+        { int taken = 0; auto fn = [&taken] { taken = mpc_tree_click(sm_sel_kind, sm_sel_idx); }; if (withGL) withGL(fn); else fn();   /* Clear / Set Feature: an op row (core_ui cui_mpcolor.c) */
+          if (taken) { QMetaObject::invokeMethod(this, [this] { refresh(); emit acted(); }, Qt::QueuedConnection); return; } }
         refresh();
     });
     auto openFlag = [this](QTreeWidgetItem *it, bool on) {
@@ -383,6 +415,7 @@ void SolidsManager::refresh() {
     tree_->clear();
     QIcon solid = Icons::icon("#strip:opmanres_BMP_749.png:0");
     for (int i = 0; loaded && i < F.nsolids; i++) {          /* the part's solids and their history (core_ui sm_psolid_* / sm_pop_*) */
+        if (F.solids[i].deleted) continue;                   /* a deleted part solid (sld_delete drops it; here hidden until Undo: cui_sel.c / Model Prep) */
         auto *it = new QTreeWidgetItem(tree_, QStringList(QString::fromUtf8(sm_psolid_text(i)))); it->setIcon(0, solid);
         it->setData(0, ROLE_SMK, 3); it->setData(0, ROLE_SMI, i);
         if (sm_sel_kind == 3 && sm_sel_idx == i) it->setSelected(true);

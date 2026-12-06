@@ -610,7 +610,7 @@ InitOperation(0x42): the defaults file's Face (default_ops_get), op +6 cleared (
   723 Insert Info (4701 "R%s"), 724 Turret (4704 Top / 4705 Bottom); widths 56 / 135 / 62 / 44 (ReadToolPageDisplayInfo
   0x180177900 defaults, no registry key). No earlier Face -> row 0 (InitLTool 0x1801abdc0 / FUN_1801c9700).
 - Make_op_tool (lathe_tool.c; oracle: lathe.mcam_8 ops 1 / 2 byte-identical 0x288 bytes, millturn ops 1 2 4 5 7 8 equal but
-  for the tool page's later edits; tools/tests/lathe_tool_test.sh): SetOpAngles (not B axis: op +0x520 .. +0x531 = 0), Get_ltool_rec,
+  for the tool page's later edits; tools/tests/lathe_tool_test.sh): SetOpAngles (with the B axis since 2026-12-03, 15.9.1), Get_ltool_rec,
   Rotate_ltool_rec, Xlate_t_center / GetXlateVector, every getter cited in lathe_tool.c.
 - Slot changed -> `AxisComboFromLatheToolInfo 0x180066d60` (lathe_axis.c; the machine = ASSOC 22, combinations ASSOC 26 in the
   ASSOC 15 list, groups ASSOC 13 / params 21 / components 12): op +0x11bc; oracle 11 / 12 stored ops (lathe.mcam_8 ops 1 / 2:
@@ -1229,9 +1229,10 @@ instance), mainwindow.cpp (the gallery's Cutoff, the pick's click / Esc), cui_op
   op, localOp 1, ..)`; OK -> DatabaseRetrieve, UpdateListAndDB, bnci_section; failure -> DeleteListAndDB.
 - `point_proc_assoc` (mcmill 0x1800722f0) with create 1 and param_6 0: when the picked entity is a point (class 0x10000) or tp_pt_undefined(type)
   (types I / K / L / O / R / V or none), a NEW point entity is made at the point (create_point_ent) and the type is 'P'; other picks keep the picked
-  line / arc with point_proc_ap's type char. Here: a click runs the AutoCursor (geo_snap); a point entity picked (GK_POINT) -> the new point 'P'
-  (the stored op 16 of 15.8 has exactly that: its own point entity at op 1's point); **any other AutoCursor kind, or none, is refused** (point_proc_ap's
-  type char for them and the TP association with that entity: NOT DECODED). The pick is a mode of its own (lco_pick: the live AutoCursor marker, Esc).
+  line / arc with point_proc_ap's type char. Here: a click runs the AutoCursor (geo_snap) and viewer/tp_pick.c (15.9.2) decides: a point entity,
+  an intersection or the origin -> the new point 'P' (the stored op 16 of 15.8 has exactly that: its own point entity at op 1's point); a line's
+  start / end -> the line kept, '1' / '2'; the other AutoCursor kinds are refused (their kind / t: NOT DECODED). The pick is a mode of its own
+  (lco_pick: the live AutoCursor marker, Esc).
 - Here: lnop_can_start(0x43) (the lathe group and its +0x11c0 / +0x119c rules, a defaults file with the opcode), lnop_source, the pick, the sheet.
 
 ### 15.2 InitOperation and the defaults
@@ -1283,8 +1284,8 @@ lathe_tool.c on that part (Q-LNC7), not of the cutoff code.
 
 ### 15.5 InitializeXTangent, InitSecondaryFeedSpeed
 - `InitializeXTangent 0x18001cc40` (newOp): nothing unless StockDefined(0) or (1) (PolygonDefined 0 / 2, 7.2); the cut point's x; spindle 0 when
-  PartMinX(0) < x < PartMaxX(0) (the type-1 component +0x20 = the left stock: its polygon's extents), spindle 1 likewise (the right stock: refused
-  here when the group defines one), else nothing; r = `PartMinRad`(spindle, x) = COMPONENTCLASS::MinRad(x, x) 0x18000d6d0: YStatus(polygon) == 1 ->
+  PartMinX(0) < x < PartMaxX(0) (the type-1 component +0x20 = the left stock: its polygon's extents), spindle 1 likewise (the right stock, component
+  1 = op +0xb44 / group +0x16b4: lathe_stock.c lathe_op_stock_comp, 2026-12-03), else nothing; r = `PartMinRad`(spindle, x) = COMPONENTCLASS::MinRad(x, x) 0x18000d6d0: YStatus(polygon) == 1 ->
   GetMinY(x, x, -1e30) (the mirrored polygon: refused, as lathe_face.c), not found -> -1e30; ||r| - 1e30| >= tol -> op +0x11c0 = latheX_to_wcsY(r)
   (identity here). Ported with lathe_stock.c (lathe_op_stock, ls_ystatus, ls_get_min_y).
 - `InitSecondaryFeedSpeed 0x18001c8c0`: maxY = |Y| of the cut point (1e30 without); newOp and |op +0x15b0| < tol -> op +0x15b0 = |Y| / 2; above maxY ->
@@ -1315,6 +1316,182 @@ the picked point entity's) + its TP kind 1 record 'P' in op 16's layout (no name
 Stock-after copies not written (as the others). Project: the generic lf_* lines and the cut point as the op's HOLE line. Reopened, the op is a stored
 Cutoff (gen_lathe_cutoff: its TP point).
 
+### 15.9 Additions 2026-12-03 (branch lathe-cutoff2)
+#### 15.9.1 The B axis in Make_op_tool (Q-LNC7)
+- `SetOpAngles 0x180159950` (SetLToolAngles): TurningOpUsesBAxis 0x1801780f0 (the op's combination op +0x11bc has a rotary component on WCS axis 3
+  or 9) -> LATHETOOLCLASS +0xbc8 = op +0x520, +0xbd0 = op +0x528, +0xbd9 = op +0x531, +0xbd8 = op +0x531 ? op +0x530 : `QuadrantFromOrientation
+  0x180154450`(Orient(1, 1, 1)), +0xbe0 = 0; otherwise all 0 and +0xbe0 = op +0x2b3; both: +0xbdc = op +0x11bc. `Orient 0x180153db0`(p1, p2, p3) ->
+  `ModifyOrient 0x180152a50`: p3 = 1 -> `ModifyToolOrientAutomatic 0x180152a90` (the machine's axis combination, GroupByClass(2), MatchParams(2,
+  0x3e9 / 0x3eb), the angle +0xbc8 + the turret angle +0x768), else `ModifyToolOrientWithUserDefinedQuadrant 0x1801531f0` (ToolQuadrantToOrientMap
+  FUN_18028ad30); `UpdateOrientFromOrientAngle 0x18015d360` when |+0xbd0| > 90 (CanForceTurningOrient 0x18014da80). Get_ltool_rec 0x18014f920
+  recomputes +0xbd8 (bd8 != 0, !bd9); CalcToolCenter 0x18014d0f0's quadrant tail switches on +0xbd8; TurretAngle 0x18015cda0 = +0x768 + +0xbc8 +
+  OffsetAngle(Orient(1, 0, 0), +0xbd8). GetToolProperty 0x1801ab7f0 then writes op +0x520 / +0x528 / +0x530 / +0x531 from the class.
+- Cause of Q-LNC7: TUTORIAL #1 ops 1 / 3 / 6 / 16 / 21 are on combination 9081 (B Axis, WCSAxis 3) with op +0x520 = 90: the base orientation 8 is
+  turned by the automatic rule into quadrant 1 and the map gives orientation 1 (stored). Ported in lathe_tool.c (Ls state, orient_s, set_op_angles,
+  lt_op_angles) with the context from the part's machine (lathe_axis.c la_tool_auto_orient / la_lt_ctx_angles; `cam_cli PART ltoolctx OPID`); used by
+  the tool pick (lathe_newop.c lfn_tool_step: op +0x520..+0x531 from the class), the page updates (cui_lface.c tool_ctx) and the groove facts (cam2d.c).
+- Corpus (every stored lathe op with a tool, 75 ops in 992 files, scratch run): TUTORIAL #1 ops 1 2 3 4 6 16 byte-identical, op 21 differs only in
+  op_tool_info +0x261 (the spindle SetOpActiveSpindleFromAxisCombo writes after Make_op_tool); millturn ops as before (the tool page's edits);
+  lathe.mcam_8 ops 1 / 2 and the LATHE_INCH / LATHE_MM .mcam-operations ops: combination 42 has "Lathe B Axis Arm" (WCSAxis 3), so a 2017 pick writes
+  op +0x530 = the quadrant (ours 1 / 2) where those files hold 0 (files converted from older releases; their tools were not picked in 2017) - every
+  other byte as before. tools/tests/lathe_tool_test.sh: the tutorial ops (exact / edited spindle), lathe.mcam_8 as "noquad".
+#### 15.9.2 The associative point pick (Q-LNC1; viewer/tp_pick.c, shared with the Drill Point... pick of Q-LND4)
+- `point_proc_ap 0x1804eabc0` -> FUN_1804eaab0: the type char = MCEvent +0xd8, which `MCEvent::SetupPointEvent` (mastercam.dll 0x1802efad0) sets to
+  the aPoint's kind byte (aPoint +0), 'R' when aPoint +0x58 is set; the point = MCEvent +0xe0 (aPoint +8). The kind from FUN_1804e1bb0 (codes 1 'O'
+  no entity, 2 'C', 3 'E', 4 'I' two entities, 5 'M', 6 'P', 7 'L', 8 'R', 9 'U', 10 / 0x15..0x1a 'K', 0xb 'V', 0x1f '1', 0x20 '2'), with
+  aPointSaveEntSel(slot 0) unless K / O / V; decoded with t (dl_search_fast): a point 'P' t 0, a line start '1' t 0 / end '2' t 1.
+- `point_proc_assoc` (create 1, param_6 0): tp_pt_undefined(kind) (I K L O R V) or a point entity -> a new point, 'P'; otherwise the entity of the
+  event's slot 0 (get_ent_from_eptr) is kept with the kind and t = the slot's t (+0x30 / +0x38) -> init_tp_ent: TP +0xb0 = toupper(kind), +0xb8 /
+  +0xc0 = t, +0xc8 / +0xd0 the source; store_ent_assoc.
+- Here: point entity / intersection / origin -> the new point 'P' (its z = the snapped point's: CamParams.lco_z); a line end -> TP '1' / '2' on the
+  line (CamParams.lco_type / lco_src / lco_t, project lines `P lco_*`), the save writes init_tp_ent's layout on the line; arc ends, centres,
+  midpoints, quadrants, nearest, free positions: refused (kind / t NOT DECODED). Unverified against a stored TP with '1' / '2' (none in the corpus).
+#### 15.9.3 X Tangent Point... (Q-LNC5)
+- `CLCutoffProp::OnTangentBtn 0x18001ea00`: prompt mclatheres 0x874 = 2164 "Select tangent point.", `point_proc_2d` (mclathe 0x1800267a0: point_proc
+  with 'K' = any AutoCursor point, its position; clean_pt = a repaint; world_to_view(GetActiveViewNo(3) = the WCS)), V2ToV3, wcs_to_lathe(op +0x6d0,
+  op +0x570) -> its X into the page's +0x12658 (902). Here (lco_pick 2, the sheet hidden): the op's planes are the measured ones (lc_init), the WCS
+  must be Top (else refused), X = the point's y. Escape keeps the value.
+- Back Face Stock and Parameters... (2465): 15.10 (lathe-cutoff3). Clearance Cut... (2479), Peck..., Canned text..., Lead In/Out... (2425),
+  Filter... (2513), the From stock checks: still greyed (their dialogs / PtToStockDist NOT DECODED; the engine refuses their switches).
+
+### 15.10 Additions 2026-12-03 (branch lathe-cutoff3)
+#### 15.10.1 Back Face Stock (Q-LNC5; lathe_axis.c la_back_face_stock)
+- `CLCutoffProp::OnBackStockPb 0x18001d670`: `SetBackFaceStock 0x18001ee40` returns 0 -> post_warning(0xed9) = mclatheres 3801 "Unable to compute
+  back stock amount from stock definition.\n Stock must be cylindrical with left/right margins defined."; 1 -> the page's +0x16c30 (903) set.
+- SetBackFaceStock: the page's machine (+0x18588) must exist; spindle = OpActiveSpindle(NULL) (cur_op +0x541); `CCNCMachine::ActiveStock
+  0x180066470` = `ActiveComp 0x180066190`(type 1, spindle) = `FindComponentsByType 0x180069090` from the MachineBase
+  (`CMachineComponent::FindComponentsByType 0x18008aca0`: pre-order - the component, its first child (ent idns +0xc), its next sibling (+4); the
+  base's own siblings are not walked) -> the first component of Type (params +0x7c) 1 whose `ActiveSpindle(CMachineComponent) 0x1800663f0` =
+  `ActiveSpindle(CComponentGroup) 0x180066320`(its Group, +0xa80) is the spindle. The group: class 1 type 1000 / class 2 type 0x3ea / 0x3eb -> 0;
+  class 1 type 0x3e9 / class 2 type 1000 / 0x3e9 -> 1; else 0xff.
+- +0xa80 is set by `CMachineComponent::SetGroup 0x18008f410` on a group's first component and (recursively) all of its children. In the file: the
+  Machine (ASSOC 22) body +0xe30 = the base component, +0xe34 = the first group (ASSOC 13); a group's body +0x80 = its first component, +0x88 = the
+  next group; its params chain (ASSOC 21: class +0, type +4) from body +0x7c. A component that is no group's first inherits its parent's group.
+  (The component's MdComponentId +0x218 / group +0xa5 hold 1 for every record in the corpus - not the link.)
+- Then `CMachineComponent::GeoType 0x18008b7c0` (params +0x248) must be 4 (cylinder) and the active machine group (OMgetActiveMachineGroup) +0x1709
+  != 0 -> +0x1720 (spindle 0) / +0x1778 (else) (McGrpLathe g1709 / g1720 / g1778, mcam_load.c).
+- Results (tools/tests/lathe_axis_test.sh, `cam_cli PART lbackstock SPINDLE`): lathe.mcam_8 +0x1709 = 0 (refused); millturn spindle 0 +0x1709 = 0,
+  spindle 1 no stock component; TUTORIAL #1 spindle 0 -> 0.125, spindle 1 its stock component GeoType 6 (refused). No stored op holds a value made
+  by the button, so there is no oracle beyond the decode.
+#### 15.10.2 The Cutoff Chamfer dialog (2465, CCutChamferDlg; page 2 of the cutoff table, lface_sub 2)
+- `OnChamferBtn 0x18001d7e0` (enabled with corner Chamfer, SetCornerCtrls): the page's angle (radians) x 57.29577951308233 -> `FUN_180007280`
+  (DoModal; IDOK copies back angle, height-mode byte, size, top r, bottom r), then x 0.01745329251994329.
+- Controls (DoDataExchange 0x180007470): 935 angle [0, 90], 944 height, 931 width, 939 top radius, 937 bottom radius ([0, 1e30]); radios 927 Width
+  / 923 Height (+0x5d78 = op +0x1258). OnInitDialog 0x1800077f0: width mode -> width = size, height = HeightFromWidth(size, angle), 931 on / 944
+  off; height mode the other way. `HeightFromWidth 0x180007590` = w / tan(a), `WidthFromHeight 0x180008040` = tan(a) * h, both 0 for a <= 0 or
+  a >= 90. OnWidthRb 0x180007d00 / OnHeightRb 0x180007760 / OnKillfocusAngleEd 0x180007b20 / HeightEd 0x180007ba0 / WidthEd 0x180007c00 recompute
+  the other side; `OnOK 0x180007c50`: size = the height (mode 1) or the width; mode = IsDlgButtonChecked(923).
+- `SwapRadius 0x180007e80` (OpActiveSpindle != 0): the top / bottom radius edits and labels (939 / 937, 947 / 948) swap rows - ported (LNC-4
+  answered: lcut_ctl_y; the Qt sheet moves them).
+- Not ported: `OnChamflinePb 0x180007610` (Select Chamfer Line...: FUN_18003b940 = select_ent with prompt 4640 "Select line defining cutoff
+  chamfer:", the line's vector from the picked end, world_to_view(op +0x6d2), RemoveWCSOriginFromPt3D; angle = acos(|y| / |v|), width / height =
+  the components): greyed. the picture 1133 (bitmap 0xa9c / 0xa9b): left out.
+#### 15.10.3 The Clearance Cut dialog (2479, CLClearanceCut; page 3, lface_sub 3)
+- 904 enabled by the 1197 check (`OnClrCutCb 0x18001d890`); `OnClrCutPb 0x18001d8c0` -> `FUN_18000ac40`(page +0x18650 X increment, +0x18658 Z
+  increment, +0x18660 entry, +0x17bb8 From stock, +0x185e0 the 0x48-byte peck block): DoModal, copied back on IDOK only.
+- `DoDataExchange 0x18000ab70`: 865 entry, 942 X increment, 943 Z increment (MCReal [0, 1e30]), 899 the peck check (+0x5d98), 5297 From stock
+  (+0x5da0). `OnInitDialog 0x18000ae90`: the check = the block's on byte, 940 enabled by it; PartDefined(OpActiveSpindle) == 0 -> 5297 off (here
+  greyed: PtToStockDist NOT PORTED). `OnPeckCb 0x18000b030`, `OnPeckPb 0x18000b060` = GetPeckParams(0, the block), `OnOK 0x18000afd0`: the block's on
+  byte = the check. The page's MapToOp writes them to op +0x13b8 / +0x13c0 / +0x13c8 / +0x15a2 / +0x13d0 (with 1197 on).
+#### 15.10.4 The Peck Parameters dialog (2466, CLathePeck; page 4, lface_sub 4)
+- `GetPeckParams 0x1800d99e0`(show 1163, prm_lathe_peck *): DoModal on a copy, copied back on IDOK. From the page: `OnPeckBtn 0x18001e5e0`(0,
+  +0x18598), then the block's on byte 0 -> 899 off, 900 greyed (also after Cancel); 900 enabled by 899 (`OnPeckCb 0x18001e640`).
+- prm_lathe_peck (0x48): +0 on, +2 i16 mode (1 number, 2 depth, 3 depth + last increment), +4 first plunge only, +6 i16 number, +8 depth, +0x10
+  last increment, +0x18 i16 retract (0 / 1 absolute / 2 incremental), +0x20 absolute, +0x28 incremental, +0x30 i16 dwell (0 none / 1 all / 2 last),
+  +0x38 dwell time, +0x40 i16 seconds 0 / revolutions 1.
+- `DoDataExchange 0x1800d9710`, `OnInitDialog 0x1800d9c50` (number < 1 -> 1, mode 0 -> 1, depth / last increment <= 1e-4 -> 1e-4; the retract check
+  = |the shown amount| >= tol for mode 1 / 2), `EnablePeckCtrls 0x1800d98c0` / `EnableRetrCtrls 0x1800d9950` / `EnableDwellCtrls 0x1800d9840`, the
+  Abs / Inc radios show the stored amount (`OnRetractAbsRb 0x1800da170` / `OnRetractIncRb 0x1800da1d0`), `OnKillfocusRetractAmtEd 0x1800d9f50`
+  stores it, `OnOK 0x1800d9fc0` (on = 1; with incremental retract and |depth| < tol: on = 0).
+- The engine still refuses op +0x11f0 (output_peck_moves 0x180022fb0) and the clearance cut (compute_clearance_cut 0x180020700): NOT PORTED.
+
+#### 15.10.5 Stock mode 2 (Q-LNC2, part)
+- `make_cutoff_toolpath 0x1800220e0`: op +0xb80 == 2 -> BOUNDARYCLASS::CopyGeo of the stock boundaries by OpActiveSpindle / PolygonDefined and the
+  project flags +0x244..+0x247; the copies are read only by `PtToStockDist 0x1800202c0` (prm +0x3e0..+0x3e2 = the From stock switches, still
+  refused). No longer refused: TUTORIAL #1 op 16 now runs with its stored stock mode (lathe_cutoff_test: the 5 cut moves equal the stored ones).
+  Op 16 unpatched still stops at its Cplane origin (-1.5434: XY_to_lathe NOT DECODED) and op +0x292 (SendLToolHome 0x180114f90 /
+  calc_lathe_ref_pt 0x180115c10, shared by every lathe engine: NOT PORTED).
+#### 15.10.6 Decode notes for the next steps (read, NOT PORTED; handoff 2026-12-03)
+- `wr_cutoff_ctour 0x180024450`(op, prm, ctour, n, end y, canned_pt_rec[] (0x40 each: p_2d at +0, y +8, the 1025 text ids at +0x12), count,
+  ok): sign = (ctour[1].y > 0 ? 1 : -1); with peck on (prm +0x30) and the last record not an arc ('A' at rec +0x21) and |x(n) - x(n-1)| <= tol: n
+  -= 1. The canned index starts at 8 when count <= 0 (none), else 0. Per record i = 1..n: gcode = (rec +0x19 != 'L') + 1; for a line: write every
+  canned point not yet written whose sign * y >= sign * rec.y with wr_cutoff_move(G1, its text ids) - except the first canned point at prev_nc_pt
+  (within tol, and fmt +0x292e < 4): then the last NCI record is re-read (bnci_bytes / bnci_read_from_disk), its canned text written before it
+  (bnci_wr_l1025) and re-written; then wr_cutoff_move(gcode, rec). For an arc: the canned points on it first (bnci_wr_l1025 + CLNciFmt::wr_arc_move
+  to the point, centre rec +0x10, direction rec +0x18), then wr_arc_move to the record. After the loop, peck on and n reduced:
+  output_peck_moves(op, prm +0x30, 0, rec n, rec n_orig, end y, canned, count, &index, ok).
+- `wr_cutoff_move 0x1800249b0`: the secondary feed / spindle change (op +0x15b8 / +0x15b9 at radius op +0x15b0; once, flag this +0x92): a G1 that
+  crosses the radius is split there (wr_lin_move to the crossing), a spindle change writes bnci_wr_l4(0, +/- |op +0x15c8| (op +0x15cc), sign of
+  op +0x328, radius); later G1 moves use op +0x15c0 as the feed. The 1025 text ids (param_5) go out first (bnci_wr_l1025). Minimum step: 0.01 in /
+  0.25 mm.
+- `output_peck_moves 0x180022fb0`: mode != 3: find_n_peck_cuts 0x1800210b0 (mode, number, depth, y(start) - end y, sign -> count, step); each peck
+  y = (count - k) * step + end y; mode 3: y -= ((1 - t) * depth + t * last inc) * sign with t = (start.y - y) / (start.y - end y), clamped at the
+  end y. Canned points passed on the way are written; dwell 1 = every peck, 2 = only at the end (|p - end| < tol); output_one_peck_move
+  0x180022e10 (retract unless the last peck: prm +0x18 != 0). At the last peck the remaining canned points and (crossing y = 0) the end point.
+- `compute_clearance_cut 0x180020700`(prm, ltool, cc, side, P, &a, &b, &c): Up(P) (negated for side 1); with prm +0x3e2: d = PtToStockDist(P);
+  a = (P.x + up' * prm +0x200, P.y + up * prm +0x208 + d); b.x = a.x; b.y = P.y (prm +0x7a 0) / P.y - |prm +0x80| * up (1) / P.y - tan(pi/2 -
+  prm +0x90) * |prm +0xa0| * up (else, prm +0x98 0) / P.y - |prm +0xa0| * up; then b.y -= up * prm +0x1f8; computer comp: cutoff_comp_tool_width
+  0x180020a40 (test_if_backside) and cutoff_comp_tool_rad 0x180020960 (code 1 / 7 (mask 0xfffa): y - r else y + r; codes 1&side 1 / 4&side 0:
+  x -= 2r; 2&side 0 / 3&side 1: x += 2r); c = a.
+- `make_cutoff_toolpath 0x1800220e0`: stock mode 2 CopyGeo (15.10.5); P's stock distance with prm +0x3e1 (PtToStockDist 0x1800202c0); the
+  retract after the cut (prm +0x18 1 / 2) written with wr_cutoff_move G0 at op +0x378 with this+0x18 +0x250 = 0 around it.
+- Op 16 unpatched: SendLToolHome 0x180114f90 (op +0x292; Cutoff with op +0x11d8 == 0 returns at once) and calc_lathe_ref_pt 0x180115c10; the
+  Cplane origin: XY_to_lathe / RemoveWCSOriginFromPt (op +0x6d0) as used by wr_cutoff_move.
+### 15.11 The Cutoff NCI functions, ported (2026-12-03, branch lathe-cutoff4)
+- `viewer/lathe_cutoff.c` (header lathe_cutoff.h) ports, as written in mclathe.dll (CutoffTp.cpp): `wr_cutoff_ctour 0x180024450`,
+  `wr_cutoff_move 0x1800249b0`, `output_peck_moves 0x180022fb0`, `output_one_peck_move 0x180022e10`, `find_n_peck_cuts 0x1800210b0`,
+  `compute_clearance_cut 0x180020700` with `cutoff_comp_tool_width 0x180020a40` / `cutoff_comp_tool_rad 0x180020960`, and `Up 0x180020490`.
+  RemoveWCSOriginFromPt / AddWCSOriginToPt (mcmachinedef 0x1800edcc0) are ported for views 0 / 1 (world_to_view = the identity, Mastercam.dll
+  0x180341b30); other views refuse. The NCI writers are a sink (`LcoNci`: wr_lin_move, wr_arc_move, bnci_wr_l1025, bnci_wr_l4, wr_dwell_ss,
+  the 1025-before-the-last-record rewrite, prev_nc_pt, the last gcode), so the same code runs in the app and in the oracle.
+- **Oracle** `tools/tests/lathe_cutoff_dll_oracle.sh`: tools/peloader `--lcut` (tools/peloader/mclathe_cut.c) loads the real mclathe.dll
+  (+ mcmachinedef, mccore, systypes, mcce, the VC 2013 runtime), patches CLNciFmt::wr_lin_move 0x1800c27c0 / wr_arc_move 0x1800c1910 /
+  wr_dwell_ss 0x1800c1f40 and the bnci_* imports with recorders, sets tol / prev_nc_pt / cur_op / pNciBinFileClass and calls the five functions
+  by their exports on the cases of `tools/tests/lathe_cutoff_cases.py`; `tools/tests/lathe_cutoff_unit.c` runs the port on the same cases with the
+  same recorder (`lathe_cutoff_case.h`). Result: **284 cases, 310 calls, 918 writer calls: equal bit for bit** (L4 21, 1025 98, dwell 118, the
+  1025 rewrite 1, arcs 6; peck modes 0..3, dwell 1 / 2, retract types, the secondary feed / spindle crossing in both directions, metric / inch,
+  clearance with every end-shape type and computer compensation on every tool orientation / side).
+- **The engine** (lathe_finish.c lathe_cutoff_gen) now follows make_cutoff_toolpath 0x1800220e0 after the contour: the clearance cut (prm +0x1f0:
+  compute_clearance_cut; a.y / c.y raised to rec 1's y when |a.y| < |rec1.y|; G0 a, G1 b or the clearance peck block prm +0x210 (output_peck_moves,
+  index 8), G0 c), enter_contour, this +0x90 = 1, wr_cutoff_ctour (with pecking prm +0x30 and the secondary feed / spindle op +0x15b8 / +0x15b9),
+  exit_contour, the retract with wr_cutoff_move G0. The NCI records other than moves (1025 canned text, 4 spindle change, 1009 dwell) are LfinMove
+  entries with `nci` set (lathe_finish.h); the move lists of cam2d.c skip them. No longer refused: pecking, the clearance cut, the feed / spindle
+  change at a radius. Still refused: canned text (op +0x1418, load_cantxt), the From stock switches (op +0x15a0..2, PtToStockDist), lead in / out
+  other than a plain vector, a tool plane with an origin, views other than Top.
+- **The view origin**: the Cplane / WCS origin (op +0x720 = view op +0x6d0 +0x50) enters the Cutoff only through Up / wr_cutoff_move's crossing
+  radius / compute_clearance_cut (RemoveWCSOriginFromPt) - bnci_lcutoff's P is world_to_view of the point, no origin removed - so a view origin is
+  accepted now (the tool plane's origin op +0x5c0, which XY_to_lathe subtracts for the NCI, must still be 0).
+
+### 15.12 The reference points (calc_lathe_ref_pt), shared by the lathe engines (2026-12-03)
+- `calc_lathe_ref_pt 0x180115c10`(op, start, p, &out): out = p. Start (param 1, op +0x150): w = world_to_view(op +0x158); RemoveWCSOriginFromPt3D
+  (mcmachinedef 0x1800edc50) when op +0x2b0 bit 0x01; bit 0x02 sets x (+ p.x when bit 0x01... as written: the incremental flag of the start
+  point is bit 0x01), bit 0x04 sets y. End (op +0x292): op +0x298 the same way with bits 0x20 / 0x40, incremental with bit 0x10.
+- Start: `init_prev_lathe_prms 0x1800bfcb0` sets fmt +0x292b = op +0x150; `add_rapid_from_prev_pt 0x1800bdc90` (LAB_1800bdfaa) with +0x292b:
+  ref = calc_lathe_ref_pt(op, 1, target); add_rapid_pts(prev_nc_pt, ref); G0 to ref (gr_lin_move, flags 0); +0x292b = 0; then
+  add_rapid_pts(prev_nc_pt, target). From the home position (WriteHomePosPts) the home moves go to ref first.
+- End: `SendLToolHome 0x180114f90` (Cutoff with op +0x11d8 == 0 returns at once): with op +0x292, ref = calc_lathe_ref_pt(op, 0, prev_nc_pt),
+  fmt +0x2940 = 1, wr_lin_move G0 to ref; then the ComponentsDefined home path. add_rapid_from_prev_pt with +0x2940 and prev_nc_pt not at home
+  goes to LAB_1800bdfaa: add_rapid_pts(prev_nc_pt, ref) (CalcRapidPts' corners, 0x200) before the G0.
+- Ported in `viewer/lathe_rapid.c` (calc_lathe_ref_pt, add_rapid_pts, the start and end branches; checked on op 16 only) for every engine that calls
+  lathe_start_end_rapids (Face, Finish, Rough, Groove, Cutoff, Drill, the new ops); the engines' own op +0x292 refusals are gone. Refused (NOT
+  PORTED): the start reference point at prev_nc_pt (add_rapid_to_tool_change / the direct bnci_wr_llin), the end reference point from the home
+  position, and an end G0 that moves in both Z and X (wr_lin_move's GetPlungeDirection split, not modelled).
+- **Op 16 unpatched** (TUTORIAL #1 TURNING TOOLPATHS, no record patch: the Cplane origin -1.5434 and op +0x150 / +0x292 as stored): ours
+  G0 (0.125, 10), G0 (-3, 10), G0 (0.125, 10), G0 (0.125, 1.375), the 5 cut moves, G0 (0.125, 1.275), G0 (0.125, 2.4); stored G0 (-3, 10),
+  G0 (0.125, 10) [0x200], then the same. **The cut and the end reference point equal the stored NCI bit for bit; the start has one extra G0**:
+  the previous op (op 6, Lathe Point, the same tool T3: no tool change) ends at (0.125, 2.4), and our add_rapid_pts(prev, (-3, 10)) gets one
+  CalcRapidPts corner (0.125, 10) where Mastercam writes none (KNOWN, not traced: CalcRapidPts with this B-axis tool's boundary).
+  What made the rapids reach op 16:
+  - the tool outline of a B-axis tool (op +0x520 = 90): lathe_toolgeo.c's ModifyToolOrientAutomatic 0x180152a90 now takes the machine lookups
+    of lathe_tool.c / lathe_axis.c (la_lt_ctx_angles -> la_tool_auto_orient: LToolMachineGroup mccore 0x1803cb940) through LtgIn.have_ctx /
+    auto_grp, and GetXlateVector 0x18017fe80 with two-point compensation (CompStatus 3) calls lathe_tool.c's port (lt_tool_xlate_vector:
+    Get_ltool_rec, FUN_1801c20e0 / FUN_1801c2290, Rotate_ltool_rec, the box corner by Orient(1, 1, 0));
+  - the previous op's end point (FUN_1801140f0 -> lathe_to_XY 0x1800ee240 = lathe_to_wcs 0x1800ee270 with param_5 false): view_to_world(tool
+    plane) + the tool plane's origin, then world_to_view(view) - the view's origin is not read, so it no longer refuses (a tool plane origin
+    still does);
+  - GetPlungeDirection 0x1800bcb30 for the Cutoff (0x43): is_turret_top(op +0x540) != 0.
+- `cam_cli` with `LATHE_NO_RAPIDS=1` (ours, for the engine tests) leaves the start / end rapids out: lathe_cutoff_test.sh's closed-form cases
+  check the engine's moves alone.
 ### 15.8 Checks
 - Stored Cutoffs searched (over ~/mastercam-re/files, the shared Mcam2017 folder, <mastercam-samples>, tools/tests/screenshots/PARTS:
   1133 files read): opcode 67 only in LATHE_INCH / LATHE_MM (.mcam-defaults / .mcam-operations) and **TUTORIAL #1 TURNING TOOLPATHS.mcam op 16**

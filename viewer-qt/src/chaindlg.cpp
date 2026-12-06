@@ -15,12 +15,16 @@
 #include <QLabel>
 #include <QGroupBox>
 #include <QToolTip>
+#include <QStyle>
 #include <QHelpEvent>
 #include <QFontMetrics>
 #include <QFileDialog>
 #include <QListWidget>
 #include <QApplication>
 #include "homedlg.h"
+extern "C" {
+#include "drill_sort.h"
+}
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -238,14 +242,86 @@ RefFaceDialog::RefFaceDialog(QWidget *parent) : FloatDlg("Pick Reference Face", 
 }
 bool RefFaceDialog::testClick(int id) { for (auto &x : b_) if (x.first == id && x.second->isEnabled()) { x.second->click(); return true; } return false; }
 
+/* ------------------------------------------------------------------------------------------------ Fillet - Surface Options (1111) */
+/* mccadres dialog 1111 (143 x 254 dialog units; core_ui FILOPT_1111 from tools/pe_dialogs.py), CFilSurfOptDlg: every state and enable rule
+   is core_ui's (cui_srftrim.c filopt_*, with the citations); this window shows them and hands the clicks over. The close box = IDCANCEL
+   (the template has no Cancel button; its style 0x80c800c0 carries WS_SYSMENU); Help greyed (NOT PORTED). The position (DAT_1806a4850,
+   kept by OK) NOT kept here: the right-hand edge (ours, as the Plane Selection dialog). */
+FilOptDialog::FilOptDialog(QWidget *parent) : FloatDlg("Fillet - Surface Options", parent) {
+    setObjectName("filOpt1111");
+    setBodySize(chainDu(this, 0, 0, 143, 254).size());
+    QWidget *b = body();
+    for (const BsCtl *k = FILOPT_1111; k->text; k++) {
+        QRect r = chainDu(this, k->x, k->y, k->w, k->h); QString t = QString::fromUtf8(k->text); unsigned id = k->id;
+        switch (k->cls) {
+        case 8: { auto *g = new QGroupBox(t, b); g->setGeometry(r); g->lower(); g->show(); } break;
+        case 0: { auto *l = new QLabel(t, b); l->setGeometry(r); l->show(); } break;
+        case 2: {
+            edit_ = new QLineEdit(b); edit_->setGeometry(r); edit_->setObjectName(QString("filOptEdit%1").arg(id)); edit_->show();
+            connect(edit_, &QLineEdit::editingFinished, this, [this] { if (filling_ || !filopt_open) return; emit edited(edit_->text()); });   /* EN_KILLFOCUS */
+        } break;
+        case 1: case 5: case 9: {
+            QAbstractButton *w;
+            if (k->cls == 9) { auto *c = new QCheckBox(t, b); w = c; } else if (k->cls == 5) { auto *rb = new QRadioButton(t, b); rb->setAutoExclusive(false); w = rb; }
+            else { auto *p = new QPushButton(t, b); w = p; if (id == 1) p->setDefault(true); }
+            w->setGeometry(r); w->setObjectName(QString("filOptBtn%1").arg(id)); w->show();
+            if (k->cls == 9 && k->h > 10) {              /* 3029's style 0x50012003 has BS_MULTILINE: the text wraps in its 20 du; QCheckBox
+                                                            cannot, so the box keeps the indicator and a word-wrapped label (a click on it
+                                                            clicks the box) carries the text */
+                w->setText(QString()); int ind = w->style()->pixelMetric(QStyle::PM_IndicatorWidth) + w->style()->pixelMetric(QStyle::PM_CheckBoxLabelSpacing);
+                auto *l = new QLabel(t, b); l->setWordWrap(true); l->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+                l->setGeometry(r.adjusted(ind, 0, 0, 0)); l->setObjectName(QString("filOptLbl%1").arg(id)); l->show();
+                w->setGeometry(r.x(), r.y(), ind, r.height());
+                l->installEventFilter(this); lbl_.insert(l, w);
+            }
+            btn_.insert(id, w);
+            connect(w, &QAbstractButton::clicked, this, [this, id] { if (filling_) return; emit act((int)id); });
+        } break;
+        }
+    }
+    dlg_font(this);
+}
+bool FilOptDialog::eventFilter(QObject *o, QEvent *e) {
+    QAbstractButton *w = lbl_.value(o);
+    if (w && e->type() == QEvent::MouseButtonRelease && static_cast<QMouseEvent *>(e)->button() == Qt::LeftButton && w->isEnabled()) { w->click(); return true; }
+    return FloatDlg::eventFilter(o, e);
+}
+void FilOptDialog::refresh() {
+    filling_ = true;
+    for (auto it = btn_.begin(); it != btn_.end(); ++it) {
+        QAbstractButton *w = it.value(); unsigned id = it.key();
+        if (w->isCheckable()) w->setChecked(filopt_ctl_val(id) != 0);
+        w->setEnabled(filopt_enabled(id) != 0);
+    }
+    for (auto it = lbl_.begin(); it != lbl_.end(); ++it) static_cast<QWidget *>(it.key())->setEnabled(it.value()->isEnabled());
+    if (edit_ && upd_ != filopt_upd) { upd_ = filopt_upd; edit_->setText(QString::fromUtf8(filopt_text)); }
+    if (filopt_errtip[0] && edit_ && isVisible()) QToolTip::showText(edit_->mapToGlobal(QPoint(0, edit_->height())), QString::fromUtf8(filopt_errtip), edit_);   /* UIErrorTip */
+    filling_ = false;
+}
+void FilOptDialog::dump() const {
+    printf("    filoptdlg \"%s\":", windowTitle().toUtf8().constData());
+    for (const BsCtl *k = FILOPT_1111; k->text; k++) {
+        if (k->cls == 2 && edit_) printf(" %u=\"%s\"", k->id, edit_->text().toUtf8().constData());
+        QAbstractButton *w = btn_.value(k->id); if (!w) continue;
+        printf(" %u%s%s", k->id, w->isCheckable() ? (w->isChecked() ? "=1" : "=0") : "", w->isEnabled() ? "" : "(grey)");
+    }
+    printf("\n");
+}
+bool FilOptDialog::testSet(const QString &key, const QString &v) {
+    if (!isVisible()) return false;
+    if (key == "edit") { if (!edit_) return false; edit_->setText(v); emit edit_->editingFinished(); return true; }
+    QAbstractButton *w = btn_.value(key.toUInt()); if (!w || !w->isEnabled()) return false;
+    w->click(); return true;
+}
+
 /* ------------------------------------------------------------------------------------------------ Drill Point Selection (2300) */
 /* mcmillres dialog 2300 (152 x 434 dialog units), the CDrillPtSelection dialog that mcmill tp_pt_mgr (decomp/mcmill_all.c
    @18007a6c0) runs during point picking (FUN_18008b0d0: get_event with mask 0x200 and an empty prompt until OK; the
    picked points are drawn in colour 0xe, FUN_18006c980(op, 0xe), and back to the background colour after). Controls
    and texts from the template; DDX (FUN_18008b700): Mask on Arc diameter 0x175 / tolerance 0x177, the Pattern edits
    0x15d .. 0x16e. Live here: the manual picks (2954, the default: each pick adds its point - an arc gives its centre),
-   Unselect (3244, the last point), Unselect all (3245), OK. Greyed (not ported): Automatic, Entities, Window Points,
-   Mask on Arc, Subprograms..., Last, Sorting..., Edit..., Pattern / Create points, Grid, Bolt Circle and their edits,
+   Unselect (3244, the last point), Unselect all (3245), OK, Sorting..., Mask on Arc + its Tolerance (core_ui drill_mask_begin;
+   formats/drill_point_manager.md 5). Greyed (not ported): Automatic, Entities, Window Points, Subprograms..., Last, Edit..., Pattern / Create points, Grid, Bolt Circle and their edits,
    Help. The manual button's image (2954 has no caption) is NOT DECODED. (mcamui chaindlg_ui.inc drill_sel_body) */
 DrillDialog::DrillDialog(QWidget *parent) : FloatDlg("Drill Point Selection", parent) {
     setBodySize(chainDu(this, 0, 0, 152, 434).size());
@@ -259,10 +335,14 @@ DrillDialog::DrillDialog(QWidget *parent) : FloatDlg("Drill Point Selection", pa
     group(14, 78, 121, 69); group(14, 206, 121, 194);
     { auto *m = btn(42, 7, 60, 14, " ", true); m->setCheckable(true); m->setChecked(true); }   /* 2954: manual picking (active) */
     btn(42, 25, 60, 14, "Automatic", false); btn(42, 43, 60, 14, "Entities", false); btn(42, 62, 60, 14, "Window Points", false);
-    btn(42, 88, 60, 14, "Mask on Arc", false);
+    mask_ = btn(42, 88, 60, 14, "Mask on Arc", true);   /* OnMaskOnArcPb (core_ui drill_mask_begin; Enter ends the arc selection) */
+    connect(mask_, &QAbstractButton::clicked, this, [this] { drill_mask_begin(); emit changed(); });
     stat(28, 112, 45, 8, "Diameter:"); edit(78, 109, 40, 14); stat(28, 130, 45, 8, "Tolerance:"); edit(78, 127, 40, 14);
+    { auto es = b->findChildren<QLineEdit *>(); dia_ = es.value(0); tol_ = es.value(1);   /* 0x2308 / 0x3100 (MCReal; DDX FUN_18008b700) */
+      if (tol_) { tol_->setEnabled(true); connect(tol_, &QLineEdit::editingFinished, this, [this] { bool ok; double v = tol_->text().toDouble(&ok); if (ok && v >= 0) drill_mask_tol = v; refresh(); }); } }
     btn(15, 153, 60, 14, "Subprograms...", false); btn(78, 153, 60, 14, "Last", false);
-    btn(15, 170, 60, 14, "Sorting...", false); btn(78, 170, 60, 14, "Edit...", false);
+    sort_ = btn(15, 170, 60, 14, "Sorting...", false); btn(78, 170, 60, 14, "Edit...", false);
+    connect(sort_, &QAbstractButton::clicked, this, [this] { drill_sort_open(); emit changed(); });   /* 336: FUN_180073610 case 0xd */
     un_ = btn(15, 187, 60, 14, "Unselect", false); unall_ = btn(78, 187, 60, 14, "Unselect all", false);
     radio(19, 215, 48, 10, "Pattern", true); radio(73, 215, 52, 10, "Create points", false);
     radio(19, 233, 48, 10, "Grid", true); radio(72, 233, 61, 10, "Bolt Circle", false);
@@ -279,7 +359,61 @@ DrillDialog::DrillDialog(QWidget *parent) : FloatDlg("Drill Point Selection", pa
     dlg_font(this);
     refresh();
 }
-void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0); }
+void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0);
+    if (dia_) dia_->setText(QString::number(drill_mask_dia, 'g', 6)); if (tol_ && !tol_->hasFocus()) tol_->setText(QString::number(drill_mask_tol, 'g', 6));
+    mask_->setEnabled(!drill_mask_phase);
+    sort_->setEnabled(cam_mode == CAM_DRILL && !show_drill_sort); }   /* Sorting...: the Drill op (other point ops' +0x1202 not checked) */
+
+/* ------------------------------------------------------------------------------------------------ Sorting (point_sort_dialog) */
+/* mcmill point_sort_dialog @1801f7890: the CPtSortTab sheet FUN_1801f6a40 (caption 2275 "Sorting", pages 2D sort 258 / Rotary
+   sort 348 / Cross sort 393 - the third only without product bit 0x10) with OK / Cancel / Help. The 2D page (CPtSort, ctor
+   FUN_1801f3c50, DDX FUN_1801f4110, init FUN_1801f47a0) laid out from template 258 (204 x 257): group 1513 "Sort Method",
+   the bitmap check buttons BTN1..BTN18 = ids 1515..1532 (images mcmillres 0x96f.. by FUN_1801f3e90, transparent 0xc0c0c0;
+   tooltips = the method names 2227.. FUN_1801f42a0; BTN18 disabled), picture 1636 (bitmap 0x112) + "= Start point" 1606,
+   Draw path 1549, Filter out duplicates 1551, Depth filtering 574 + combo 572 (2276 Off / 2277 lowest / 2278 highest Z).
+   A click = FUN_1801f4b20 (core_ui drill_sort_btn). Greyed here: Point to Point (BTN17: its start-point pick is not ported),
+   Draw path / Filter out duplicates / Depth filtering (their effects NOT DECODED), the Rotary / Cross pages (NOT PORTED), Help.
+   Button images from the icon pack (mcmillres_BMPK_<id>), else the method name. */
+DrillSortDialog::DrillSortDialog(QWidget *parent) : QDialog(parent) {
+    setWindowTitle("Sorting");
+    dlg_font(this);
+    auto R = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    const int ox = 7, oy = 22;                           /* the page inside the sheet's tab control (ours) */
+    setFixedSize(R(0, 0, 240 + 2 * ox, 257 + oy + 38).size());
+    QStringList tabs = { "2D sort", "Rotary sort", "Cross sort" };
+    for (int i = 0; i < 3; i++) { auto *t = new QPushButton(tabs[i], this); t->setGeometry(R(ox + 2 + 50 * i, 6, 48, 14)); t->setCheckable(true); t->setChecked(i == 0); t->setEnabled(i == 0); }
+    auto *g = new QGroupBox("Sort Method", this); g->setGeometry(R(ox + 5, oy + 1, 170, 204));
+    static const int IMG[18] = { 0x985, 0x972, 0x976, 0x97a, 0x96f, 0x973, 0x978, 0x97c, 0x970, 0x974, 0x977, 0x97b, 0x971, 0x975, 0x979, 0x97d, 0x97e, 0x10f };
+    for (int i = 0; i < 18; i++) {
+        static const int ROWY[4] = { 15, 51, 88, 125 };
+        int x = i < 16 ? 10 + 41 * (i % 4) : i == 16 ? 10 : 133, y = i < 16 ? ROWY[i / 4] : 162;
+        auto *b = new QPushButton(this); b->setGeometry(R(ox + x, oy + y + 6, 37, 34)); b->setCheckable(true);
+        int m = drill_sort_button_method(i);
+        const char *nm = m > 0 ? drill_sort_name(m) : "";
+        QString key = QString("mcmillres_BMPK_%1").arg(IMG[i]);
+        if (Icons::hasImage(key)) { QPixmap px = Icons::image(key); b->setIcon(QIcon(px)); b->setIconSize(px.size()); }
+        else b->setText(QString(nm).simplified().replace("  ", " ").replace(' ', '\n'));
+        b->setToolTip(nm);
+        b->setEnabled(i < 16);                           /* BTN17 Point to Point: not ported; BTN18: disabled (FUN_1801f47a0) */
+        connect(b, &QPushButton::clicked, this, [this, i] { drill_sort_btn(i + 1); refresh(); });
+        btn_.append(b);
+    }
+    auto *st = new QLabel("= Start point", this); st->setGeometry(R(ox + 110, oy + 210, 64, 9));
+    auto *c1 = new QCheckBox("Draw path", this); c1->setGeometry(R(ox + 9, oy + 227, 90, 10)); c1->setChecked(true); c1->setEnabled(false);   /* drill_options +4 = 1 (tp_pt_mgr l.82784) */
+    auto *c2 = new QCheckBox("Filter out duplicates", this); c2->setGeometry(R(ox + 9, oy + 240, 100, 10)); c2->setEnabled(false);
+    auto *dl = new QLabel("Depth filtering", this); dl->setGeometry(R(ox + 112, oy + 226, 80, 9)); dl->setEnabled(false);
+    auto *cb = new QComboBox(this); cb->setGeometry(R(ox + 112, oy + 238, 125, 14)); cb->addItems({ "Off", "Use entity at lowest Z depth", "Use entity at highest Z depth" }); cb->setEnabled(false);
+    int by = oy + 257 + 14;
+    auto *ok = new QPushButton("OK", this); ok->setGeometry(R(60, by, 46, 16));
+    auto *ca = new QPushButton("Cancel", this); ca->setGeometry(R(110, by, 46, 16));
+    auto *he = new QPushButton("Help", this); he->setGeometry(R(160, by, 46, 16)); he->setEnabled(false);
+    connect(ok, &QPushButton::clicked, this, [this] { drill_sort_ok(1); accept(); });
+    connect(ca, &QPushButton::clicked, this, [this] { drill_sort_ok(0); reject(); });
+    refresh();
+}
+void DrillSortDialog::refresh() {
+    for (int i = 0; i < btn_.size(); i++) btn_[i]->setChecked(drill_sort_button_method(i) == dsd_method && dsd_method > 0);
+}
 
 /* ------------------------------------------------------------------------------------------------ Chaining Options (405) */
 /* mccoreres dialog 405 (143 x 403 dialog units), mccore CChainOptions (decomp/mccore_chain_feat_opts.c;

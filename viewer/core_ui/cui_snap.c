@@ -20,6 +20,7 @@ int ac_snap[ACS_N] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
 double ac_ang_step = 1.0;                        /* Angular step degrees (dialog edit 289; clamped [1e-6, 90],
                                                            mastercam_acok.c:30. The original's default is NOT DECODED - 1.0 is ours) */
 int geo_snap_feat_ent = -1, geo_snap_feat = -1;    /* the feature pass's winner: entity, candidate index (a line's 0 start / 1 end; cui_draft.c) */
+int geo_snap_sld = -1; double geo_snap_sld_r;      /* the last geo_snap hit came from a solid edge: its edge set (-1 none), a Center hit's circle radius */
 int geo_snap_kind = 99;                          /* pass kind of the last geo_snap hit (the GK_ enum at geo_snap) */
 /* captured Temporary Midpoints (mode 0x1A): two slots with the toggle / promote semantics of FUN_18001baa0
    (decomp/mccore_tempmid.c:705-765), cleared when a point-entry command ends (FUN_180708450 via
@@ -416,7 +417,7 @@ int geo_cursor_on_plane(const V3 *p) {
    decomp/mccore_tp_select_depth.c), Analyze's new position (5342), the Stock Setup origin / corner picks (FUN_1801f16f0 /
    FUN_1801f1840 point_proc), the Extrude panel's AutoCursor / direction picks (sld 905 / 485, mask 0x4003). Before, the
    marker was drawn only for the wireframe commands, so these picks showed no snap (ours: the same geo_snap as the click) */
-int cui_point_pick_active(void) { return lk_pick || az_pick || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
+int cui_point_pick_active(void) { return lk_pick || az_pick || an_cmd || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
 static V3 pp_cur; static int pp_on, pp_snapped; static long pp_key_seen;
 /* which pick is armed (a new / re-armed pick must not show the last pick's marker before the next mouse move) */
 static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) + 65536L * lco_pick : 0; }
@@ -474,6 +475,7 @@ static int scr_nearest(const Ent *en, float sx0, float sy0, V3 *q, double *dq) {
     *dq = hypot(x - sx0, y - sy0); return 1;
 }
 int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
+    geo_snap_sld = -1;
     geo_snap_feat_ent = geo_snap_feat = -1;
     float px, py, best = 1e30f; int bk = GK_NONE; V3 bp = *p;
     float sx0, sy0;
@@ -627,7 +629,7 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
        ring edge is NOT DECODED. A faceted run of unknown geometry (BEdge.curved) offers only its end vertices. The
        two front-most edges are the body's intersection candidates when it gives no feature hit (param_11,
        mastercam_dlsearch.c:230-260). */
-    int sld_feat = 0;
+    int sld_feat = 0, sld_b = -1; V3 sld_bp = { 0, 0, 0 }; double sld_r = 0;   /* the solid feature that won (geo_snap_sld) */
     part_edges_sync();
     for (int b = 0; b < es_n() && bk != GK_TAN; b++) {
         SHit *h; int nh = sld_edge_hits(b, sx0, sy0, &h); int hit = 0;
@@ -648,11 +650,11 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
                 if (d < ed && (cv[c] ? arc_visible(E, cand[c]) : pos_visible(cand[c].x, cand[c].y, cand[c].z))) { ed = d; ep = cand[c]; ek = ck[c]; }
             }
             if (getenv("MCAMUI_SNAP_DEBUG")) fprintf(stderr, "  sld b %d e %d arc %d np %d ncand %d ek %d ed %.3f dpx %.3f t %.3f..%.3f bk %d best %.3f\n", b, h[k].e, E->arc, E->np, ncand, ek, ed, h[k].dpx, E->t0, E->t1, bk, best);
-            if (ek != GK_NONE && FEAT_WIN(ed)) { best = (float)ed; bk = ek; bp = ep; hit = 1; sld_feat = 1; }
+            if (ek != GK_NONE && FEAT_WIN(ed)) { best = (float)ed; bk = ek; bp = ep; hit = 1; sld_feat = 1; sld_bp = bp; sld_b = b; sld_r = E->arc ? E->r : 0; }
             else if (E->arc && ac_snap[ACS_CENTER] && FEAT_WIN(h[k].dpx) && arc_visible(E, h[k].cp)) {
                 /* a circle edge without a feature hit: the centre when the edge's point nearest the ray is within
                    sel_dist * 0.5, nearer than the best and visible (PK_CIRCLE_ask, snap kind 2, mcgeomsld_snap.c:1557-1600) */
-                best = (float)h[k].dpx; bk = GK_CENTER; bp = (V3){ E->c[0], E->c[1], E->c[2] }; hit = 1; sld_feat = 1;
+                best = (float)h[k].dpx; bk = GK_CENTER; bp = (V3){ E->c[0], E->c[1], E->c[2] }; hit = 1; sld_feat = 1; sld_bp = bp; sld_b = b; sld_r = E->r;
             }
         }
         if (!hit && ac_snap[ACS_INT])           /* the body's two front-most edges (mastercam_dlsearch.c:230-260) */
@@ -808,6 +810,8 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
     (void)dummy_got;
     geo_snap_feat_ent = geo_snap_feat = -1;
     if (bk == GK_NONE) { geo_snap_kind = GK_NONE; return 0; }
+    geo_snap_sld = sld_feat && bk >= GK_END && bk <= GK_CENTER && bp.x == sld_bp.x && bp.y == sld_bp.y && bp.z == sld_bp.z ? sld_b : -1;   /* a point on a solid (ent 0x10000) */
+    geo_snap_sld_r = geo_snap_sld >= 0 && bk == GK_CENTER ? sld_r : 0;
     if (fe_i >= 0 && (bk == GK_POINT || bk == GK_END) && bp.x == fe_p.x && bp.y == fe_p.y && bp.z == fe_p.z) { geo_snap_feat_ent = fe_i; geo_snap_feat = fe_k; }
     *p = bp; geo_snap_kind = bk; return 1;
 }

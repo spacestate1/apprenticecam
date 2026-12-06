@@ -702,6 +702,30 @@ static void fl_draft_pick2(const Body *bs, int bb, int bf, int be, int shift) {
 /* ours (not ported, question back to the user): a fillet on a solid read from the part. Its faces / edges carry no names after the load (the
    McEptr links are rebuilt only by Mastercam's history replay, formats/solid_history.md 3.3), so the op's lists A / B, the 0x2e refs and the
    consumed list (solid_fillet.md 6) could not be written as decoded */
+/* sld-xform-edit (user request 2026-12-03 "port the missing replays ... then let the Modify commands work on them"; formats/solid_xform.md 6): a part solid
+   picked by a new Constant Fillet / Chamfer: its stored history replayed with Mastercam's names (sld_names.cpp) - the faces / edges then have their records,
+   so the picks are made on the replayed body and the op is appended to the solid's history (cui_pedit.c pe_fl_apply_cb, ex_pe_op = the op count). 0 + the
+   message when the history does not replay here */
+OcsBody *pe_body_before(int si, int k, struct SldNames **np, char *why, size_t wn);
+static int fl_new_part(int si) {
+    if (fl_edit_idx != -1 || fl_npk[0] || fl_npk[1] || fl_npk[2] || si < 0 || si >= F.nsolids) return 0;
+    const Solid *S = &F.solids[si]; char why[400] = "";
+    if (fl_cham < 0 || fl_cham > 3) { snprintf(why, sizeof why, "only a Constant Fillet or a Chamfer is added to a solid read from the part here (NOT PORTED: this command)"); }
+    else if (S->brep || S->deleted || !S->xt) snprintf(why, sizeof why, "an imported solid not saved yet (NOT PORTED)");
+    else if (S->pos != S->nops) snprintf(why, sizeof why, "its history is rolled back (the Stop Op before the last op): NOT PORTED");
+    if (!why[0]) {
+        struct SldNames *N = NULL; OcsBody *b = pe_body_before(si, S->nops, &N, why, sizeof why);
+        if (b) {
+            bodies_free(&pe_bodies, &npe_bodies); pe_bodies_set(b); sld_names_free(pe_N); pe_N = N;
+            fl_edit_idx = FL_PE_IDX; ex_pe_si = si; ex_pe_op = S->nops; pe_fl_o = fl_p; pe_fl_cham = fl_cham; fl_sel_changed = 1; pick_cache = -2;
+            ex_log("fillet: part solid %d replayed for a new op", si);
+            return 1;
+        }
+    }
+    ex_log("fillet: a part solid was picked - %s", why);
+    cui_message(fl_cham ? "Chamfer" : "Constant Radius Fillet", "This solid read from the part cannot be modified here: %s", why);
+    return -1;
+}
 void fl_part_solid_msg(void) {
     ex_log("fillet: a part solid was picked - not ported");
     cui_message("Constant Radius Fillet", "%s", "A solid read from the part cannot be filleted here yet: its faces and edges have no Mastercam names until its history is replayed, so the fillet's history record could not be written as Mastercam writes it (not ported).");
@@ -730,7 +754,7 @@ void fl_click(float mx, float my, int shift) {
         int ei = pick_entity_surf(mx, my); if (ei >= 0) fl_trim_set_surf(ei);
         return;
     }
-    if (bb < 0) { if (st_pick_solid_at(mx, my) >= 0) fl_part_solid_msg(); return; }
+    if (bb < 0) { int si = st_pick_solid_at(mx, my); if (si >= 0 && fl_new_part(si) > 0) fl_click(mx, my, shift); return; }   /* sld-xform-edit: a part solid - its history replayed (fl_new_part) */
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
     if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, bf, be, shift); return; }
     if (fl_cham == FL_DRAFT) { fl_draft_pick(bs, bb, bf, shift); return; }
@@ -1153,7 +1177,7 @@ static void fl_pick_at(int kind, const double w[3], int shift) {
             double d = (c[0] - w[0]) * (c[0] - w[0]) + (c[1] - w[1]) * (c[1] - w[1]) + (c[2] - w[2]) * (c[2] - w[2]);
             if (d < bd) { bd = d; bb = i; bi = j; } }
     }
-    if (bb < 0) { if (F.nsolids > 0) fl_part_solid_msg(); return; }   /* only part solids there (the script's pick: by the part having them) */
+    if (bb < 0) { for (int si = 0; si < F.nsolids; si++) if (F.solids[si].xt && !F.solids[si].deleted) { if (fl_new_part(si) > 0) fl_pick_at(kind, w, shift); break; } return; }   /* only part solids there: the first one (sld-xform-edit, fl_new_part) */
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
     if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, kind == 1 ? bi : -1, kind == 2 ? bi : -1, shift); return; }
     if (fl_cham == FL_DRAFT) { if (kind == 1) fl_draft_pick(bs, bb, bi, shift); return; }

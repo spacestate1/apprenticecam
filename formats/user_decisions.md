@@ -1547,10 +1547,10 @@ Mastercam's CreateGroup does it (names, ids, order, insert arrow, records); thes
   session before Machine > X gets its ids at the save, after them (Mastercam gives ids at creation, so geometry drawn first has lower
   ids). Measured order otherwise as mc-test01 (machine records contiguous, after the part's last machine). Options: (a) keep (ours);
   (b) allocate ids in creation order (needs session id allocation, not modelled). Recommendation: (a).
-- MG2-3: the previous group's Stock Setup / Files / Tool Settings edits are kept in its record when the new group becomes active
+- MG2-3 (done on mgroup-switch, MG2-8): the previous group's Stock Setup / Files / Tool Settings edits are kept in its record when the new group becomes active
   (F.mgov), but the project file (.mcamui) keeps only the ACTIVE group's STOCK / GRPSET lines (the others are replayed as fresh
   groups, MGROUP2). Options: (a) keep (ours: project format); (b) add per-group lines. Recommendation: (b) when needed.
-- MG2-4: another machine group's tree rows (its row, Properties, pages, toolpath group) are shown but inert: making it the active one
+- MG2-4 (done on mgroup-switch, MG2-9 / MG2-10): another machine group's tree rows (its row, Properties, pages, toolpath group) are shown but inert: making it the active one
   (moving the insert arrow into it), its Properties sheet and its Groups menu items are NOT PORTED. Ops in it are selectable /
   editable as before. Options: (a) keep; (b) port MoveInsertItem / the per-group sheet next. Recommendation: (b) next.
 - MG2-5: an edited stored op keeps its own record's groups (+0x2f4 / +0x5bc, unchanged); a new op takes the active group made here
@@ -1561,3 +1561,722 @@ Mastercam's CreateGroup does it (names, ids, order, insert arrow, records); thes
 - MG2-7: the measured differences of the oracle (mc-test01 vs ours, machine_group.md 6.3): the machine records' creation stamps
   (+0x20 / +0x30: ours zero / the library's) and A22 +0x6e / +0x135c (Mastercam's second group was re-saved after a Stock edit,
   which zeroes them, formats/machine_def.md 6.3 RESAVE; ours are as made). No choice needed unless the stamps matter.
+
+## 2026-12-03 (another group made the active one, branch mgroup-switch; formats/machine_group.md 7) - PENDING
+MG2-3 and MG2-4 above are done this way (Mastercam's rules decoded, 7.1); these points deviate or are not decoded:
+- MG2-8 ANSWERED (user 2026-12-03): FOLLOW MASTERCAM - on reopen (the project file too) the last group is active; the active group is
+  not restored from the project; the per-group records (MGREC + hex) stay. Done: no MGACTIVE line (an older one is ignored); with another
+  group active at the save its edits go into its MGREC record and no STOCK / GRPSET lines are written (they apply to the active group
+  on reading). A switch no longer marks the document changed (the saved records are the same whichever group is active; whether
+  Mastercam's MoveInsertItem marks the database changed is NOT DECODED).
+- MG2-9: planes PORTED (2026-12-03, machine_group.md 7.3): the group left keeps its active planes (SetGroupViews - kept for the
+  session; writing them into its record's group_views is NOT PORTED, as for the active group's own plane changes), the new group's
+  group_view plane ids become the active Cplane / Tplane / Gview / WCS (SetActivePlane). Still NOT PORTED: a slot plane the part does not
+  have (SetActivePlane by the slot's matrix / origin), the coordinate display conversion, post text (OMsetPostText), lathe boundaries
+  (ShowCurrentLatheBoundaries), SelectGroup on another group's row, the slow-click rename of another group. Options: (a) keep until
+  asked; (b) write the group_views into the records (SetGroupViews' Plane::Convert, needs the plane's group_view form). Recommendation: (a).
+- MG2-10 ANSWERED (coordinator 2026-12-03: fine as implemented, output-identical): another group's Properties page opens its sheet by making it the active group for the sheet and the previous one again
+  after (ours: the same records result); OnEditGroupDone's OMsetGroupToolbars(the edited group) - the toolbars of a non-active group -
+  is not copied. Recommendation: keep.
+
+## 2026-12-03 (model-quickwins: Turn Profile / Silhouette Boundary wired, Trim to Plane wired; formats/interfacial.md 14.8) - PENDING
+- QW-1 (measurement of N13-1): Silhouette Boundary's offset check (mcmsurf FUN_18021ff80 -> MCCECalcOffset) uses the substitute
+  mcce_dyn.c `mcce_offchk_region` = sl_offset_m on the curve's lines as one outer region (closed as ex_loops_from closes it,
+  orientation ignored). tools/tests/ifk_offchk_oracle.sh against the DLL (seed 1, 300 cases): 207 agree, 93 differ. Every closed curve
+  oriented as the DLL expects (CCW without a parent tree node, CW with one) agrees (126 + all d = 0 cases); all 93 differences are
+  curves the DLL drops and the substitute keeps: the opposite orientation (68) and open polylines (25). The kernel's closed curves
+  carry that orientation (11.9.4), so Silhouette runs should rarely see the difference. Options: (a) keep the substitute as is;
+  (b) also drop open / oppositely oriented curves (observed DLL behaviour, not decoded); (c) decode MCCECalcOffset's core
+  (formats/mcce_engines.md 6.13). Recommendation: (c) when the MCCE offset decode is done; (a) until then.
+- QW-2 (DONE 2026-12-04, see below): Turn Profile with an axis that no plane of the part carries (every axis except the X axis through the Top plane's origin
+  when the WCS and C-plane are Top): CSpinBdryArcFitter's DefineNamedView adds a named plane (MastercamPlanes::Add) and profiles
+  in its view; that plane's id / view / name are NOT DECODED (interfacial.md 14.5.2) -> the run is refused with a message.
+  Options: (a) keep; (b) decode MastercamPlanes::Add / SearchPlanePtr (Mastercam.dll) and port. Recommendation: (b).
+- QW-3 (DONE 2026-12-04 for lines / arcs, see below): Turn Profile entities whose ends lie on different sides of the axis: FUN_18006ef50 breaks them at their middle
+  (mccadutil BreakAtMidpoint; its helpers FUN_18004c400 / FUN_18004bca0 / FUN_18004c9c0 NOT DECODED) -> the whole run is
+  refused with a message (nothing stored). Options: (a) keep; (b) decode the helpers (Modify > Break Two Pieces' port may share
+  them). Recommendation: (b).
+- QW-4 (Slice DONE 2026-12-04, see below): not ported, refused with a message (each a later port): Slice (slice_sel_surfs_with_a_plane), solids / solid faces in the
+  selection (the Parasolid fitter path, the stitched solid tessellation run_mctutl_stitch), a C-plane or WCS other than Top
+  (mucbTransformStl, views >= 2 in the arc fitter and the chain builder are ported but not oracle-checked).
+- QW-5 (ours): GetTempDirectory = one folder per app process, $TMPDIR/apprenticecam-ifk-XXXXXX (Mastercam's user temp folder);
+  the work files keep Mastercam's names and stay there after the run as Mastercam leaves them.
+- QW-6 (ours): FUN_18006f6e0 stores and then deletes (delete_ent, same undo step) the profile lines lying on the axis; here they
+  are not stored at all (the part's records are the same; Mastercam's deleted records use up entity ids).
+- QW-7 (ours): FUN_180232540's chain_ignore_depths comes from the chaining configuration (config 6003, cam_chain_ignore_depths);
+  where Mastercam's run-time value comes from is NOT DECODED (interfacial.md 14.2.6). lathe_cfg_stock_color in the tp_ents is
+  0 (it does not reach the output).
+
+## 2026-12-04 (model-quickwins2: QW-2 / QW-3 / Slice ported; formats/interfacial.md 14.10) - PENDING
+QW-2 (b) and QW-3 (b) done: the profile plane (DefineNamedView 1800e1fb0, GetPlanes 1802b7530, SearchPlanePtr 1803fd370,
+MastercamPlanes::Add, SetActivePlane, ActivePlaneSaveRestore 180436200 / Restore 180436fb0) and BreakAtMidpoint (mccadutil
+18004b960, lines / arcs) are ported; Slice of QW-4 is ported (FUN_18006f2a0 -> slice_sel_surfs_with_a_plane, FUN_18006f540).
+The OK / Apply enable is decoded (FUN_180072e50 / FUN_180072d50, interfacial.md 14.10.4). Left / deviating:
+- QW-2a PENDING: the added plane is stored with `planes_add("", M, O)` (name "Plane" as Mastercam's Plane(M, P, 0)); the Plane's
+  PlaneType 0 and the Add flags (false, true) have no counterpart in our plane store. ActivePlaneSaveRestore's
+  PlaneSearchFilter::Search (1803fd460) and CreateTempPlane (1804368c0) are NOT DECODED: a run with a non-zero active origin is refused.
+  Recommendation: keep until a part with an active origin needs Turn Profile.
+- QW-3a PENDING: BreakAtMidpoint's spline helper FUN_18004c9c0 and find_view_from_ent's graphics-view fallback (a crossing line
+  that lies in no stored view) are NOT PORTED: the run is refused with a message. Turn Profile's Spin method never makes splines
+  (maxang -1), so only Slice can reach the spline case. Recommendation: decode when a part needs it.
+- QW-4a PENDING: Slice's curves are made in a scratch file, then broken / deleted and stored (Mastercam stores them, breaks in place
+  and deletes: the same surviving records, but Mastercam's deleted records use up entity ids, as QW-6). Arcs from the slice carry
+  our curve emitter's direction (counter-clockwise), which decides which half of a broken arc keeps the original record.
+  Recommendation: keep.
+- QW-4b PENDING (unchanged from QW-4): solids / solid faces in the selection and a C-plane / WCS other than Top at the start of the
+  run stay refused.
+
+## 2026-12-03 (Home > Delete Duplicates / Non-Associative, Display > Blank / Unblank; branch model-quickwins-home; core_ui cui_delhome.c, formats/home_tab_plan.md) - PENDING
+Ported from mccadutil delete_duplicates_basic_options / del_duplicate / delete_all_nonassoc / blank_entities / unblank_entities and
+mccore delete_ent (addresses in cui_delhome.c). These points deviate or are not decoded:
+- QW-H1 PENDING: Delete Duplicates compares points, lines, arcs, parametric splines and NURBS curves (check_ent_match's branches for
+  them ported). Surfaces (FUN_180069000), notes / witness (FUN_1800686e0), dimensions (FUN_180067e10), surface curves (FUN_180067870),
+  copious data (FUN_180067b20), cross hatches (FUN_180067ce0) and solids (sld_check_ent_match) are NOT PORTED: their duplicates stay
+  and their summary lines show 0. Options: (a) keep; (b) decode / port the surface and drafting matchers next. Recommendation: (a)
+  until a part with duplicate surfaces is needed.
+- QW-H2 PENDING: EntIsAssoc (@180065de0) is ported for its codes 2 (an operation references the entity: ent_users) and 4 (drafting
+  depends on it: dim_dependent_count); codes 1 (ent +0x28 reference count), 3 (is_solid_dependent_on_curve), 5 (plane references) and 6
+  (relief) are NOT PORTED, so Non-Associative and Duplicates may delete a curve Mastercam keeps for them (e.g. a solid's sketch made
+  here). Options: (a) keep; (b) refuse those commands while the part has solids / planes made from curves. Recommendation: (a).
+- QW-H3 PENDING: the Delete Duplicates summary (dialog 171 "Delete Duplicates Summary", modeless with OK) is shown as the program's
+  message box with the same lines (titled with the program name, as every message here). Options: (a) keep; (b) a Qt dialog with the
+  template's statics. Recommendation: (a).
+- QW-H4 PENDING: Blank / Unblank act on points, lines, arcs, splines and surfaces. Notes / dimensions (delete_ent's drafting view rule),
+  surface curves, meshes and solids (sld_del_blank_solid) are left as they are when selected. Options: (a) keep; (b) port the drafting
+  view rule and the solid blank next. Recommendation: (a).
+- QW-H5 PENDING: Unblank's selection (select_ents mode 0 under UnBlankOn) starts with the selection cleared: what mode 0 does with a
+  pre-selection is NOT DECODED, and the pre-selected (shown) entities are hidden while UnBlanking. Recommendation: keep.
+- QW-H6 PENDING: Delete > Duplicates > Advanced (DeleteDuplicatesAdvancedDialog 0x1030, FUN_1800660d0 / FUN_180067280) and Undelete
+  Entity (undelete_single: pop_del_stack; the delete stack is pushed by delete_ent only when FUN_1802df810 / the undo transaction's
+  +0x14 allow it - NOT DECODED, and OnUpdateUndeleteSingle not read) are NOT PORTED: both stay greyed. Recommendation: decode next.
+## 2026-12-03 (Lathe Cutoff gaps, branch lathe-cutoff2; formats/lathe.md 15.9) - PENDING
+## 2026-12-03 (Lathe Cutoff gaps, branch lathe-cutoff2; formats/lathe.md 15.9) - ANSWERED 2026-12-03
+- LNC-1: the cut point pick (tp_pick.c) takes a point entity, an intersection, the origin (all -> a new point 'P', as point_proc_assoc) and a
+  line's start / end (the line kept, TP '1' / '2', t 0 / 1). The intersection / origin are recognised by their AutoCursor kind letters (FUN_1804e1bb0
+  codes 4 'I' two entities / 1 'O' no entity) from our snap kinds GK_INT / GK_ORIGIN; arc ends / centres / midpoints / quadrants / nearest / free
+  positions are refused (kind / t NOT DECODED). The '1' / '2' TP record is init_tp_ent's layout on the line, not checked against a stored one (none in
+  the corpus). Options: (a) keep (implemented); (b) refuse line ends until a stored '1' / '2' TP is found. Recommendation: (a).
+- LNC-2: lathe.mcam_8 (and the LATHE_INCH / LATHE_MM .mcam-operations ops): their combination 42 has a B axis (WCSAxis 3), so a tool pick now
+  writes op +0x530 = the quadrant SetOpAngles / Get_ltool_rec give (1 / 2) where those files (older releases) hold 0. The new Lathe ops made on
+  lathe.mcam_8 change accordingly (op +0x530 in the saved record). Options: (a) follow the 2017 decode (implemented); (b) keep 0. Recommendation: (a).
+- LNC-3: X Tangent Point... takes the point's y as the lathe X (wcs_to_lathe on the measured planes, the WCS Top); another WCS is refused. Keep?
+
+  ANSWERED 2026-12-03: LNC-1 OK - keep decoding (the arc picks; check the line-end TP record once a stored sample exists). LNC-2: write the 2017
+  value (a). LNC-3 OK: Top WCS; other WCS refused until decoded.
+
+## 2026-12-03 (Lathe Cutoff, branch lathe-cutoff3; formats/lathe.md 15.10) - ANSWERED 2026-12-03 (follow Mastercam)
+- LNC-4: the Cutoff Chamfer dialog (2465) on spindle 1: Mastercam's SwapRadius 0x180007e80 moves the Top radius / Bottom radius edits and
+  labels (939 / 937, 947 / 948) into each other's rows; here they stay in the template's rows (the values and fields are the same; layout only).
+  Options: (a) keep (implemented); (b) swap the rows on spindle 1. Recommendation: (b) when the dialog layout code allows moving controls.
+- LNC-5: Back Face Stock walks the machine's component tree from the file's records (base component Machine body +0xe30, groups from +0xe34,
+  a group's first component and its descendants belonging to it - SetGroup 0x18008f410). Only TUTORIAL #1 in the corpus gives a value (0.125,
+  spindle 0); no stored op shows a value the button made, so nothing checks it against Mastercam. Options: (a) keep (implemented); (b) grey the
+  button until an oracle (a part saved after pressing it) exists. Recommendation: (a).
+## 2026-12-03 (Lathe Part Handling / misc ops, branch lathe-parthandling; formats/lathe_part_handling.md 9) - PENDING
+- LPH-1 PENDING: `lathe_product_level_ok(k)` (the Stock Flip / Advance command k = 1, the others 0; an mccore import whose body is in no
+  dump) is taken as passed, as CheckInsertInLockedGroup is for every new lathe op. Mastercam may refuse a misc op at a product level.
+- LPH-2 PENDING: regenerating a stored Mill-Turn misc op keeps the fields whose engine is NOT DECODED from the op's stored record (922 +0x30
+## 2026-12-03 (Lathe Part Handling / misc ops, branch lathe-parthandling; formats/lathe_part_handling.md 9) - ANSWERED 2026-12-03
+- LPH-1 ANSWERED 2026-12-03: full Lathe product, keep as is. `lathe_product_level_ok(k)` (the Stock Flip / Advance command k = 1, the others 0) - DECODED 2026-12-03
+  (lathe-parthandling2, formats/lathe_part_handling.md 10.1: mastercam.dll export 4050 @0x1801103b0 -> no_warn @0x1801105c0; ported as
+  `lmisc_product_level_ok`, with Mastercam's warning text). It reads the SIM (product bits, SIM version / type / seats, the Lathe level)
+  which the app does not have: taken as a Lathe product at the Lathe level (`LMISC_SIM` = bits 0x20, level 0), so every misc op passes.
+  Choice: keep that (recommended - the app has no licensing), or model an Entry level (Stock Transfer / Chuck / Tailstock / Steady Rest
+  refused with the SIM warning).
+- LPH-2 ANSWERED 2026-12-03: keep the stored values until decoded. regenerating a stored Mill-Turn misc op keeps the fields whose engine is NOT DECODED from the op's stored record (922 +0x30
+  ProcessChuck's chuck distance; 923 +0x28 / +0x38 FUN_1802114f0's spindle move). Mastercam computes them anew from the components and the
+  machine definition; without a stored section the op is refused.
+- LPH-3 ANSWERED 2026-12-03: keep the stored values until decoded. the 1020 stock size of a stored Mill-Turn misc op is read from the op's own saved stock copies (op +0xb40 / +0xb44) - the
+  state after its component moves (ProcessChuck / EjectPart / ProcessTransferStock, NOT DECODED), which Mastercam computes before the 1020.
+  28 / 28 stored sections match with it.
+- LPH-4 ANSWERED 2026-12-03: OK, keep decoding. the command's component check (MiscOpComponentsOK) reads the components GetPrvOpBdrys gives a new op; Mastercam reads the
+  global LATHEPROJECTCLASS as the last command left it (MiscOpComponentsOK runs before lathe_toolpaths_start; not traced).
+- LPH-5 PENDING: the new misc op's page shows only the controls whose action is decoded; Select..., Custom Parameters..., Chuck Position...,
+  Diameter only and the Tailstock Auto checks are greyed (Mastercam enables them).
+## 2026-12-03 (another group made the active one, branch mgroup-switch; formats/machine_group.md 7) - PENDING
+MG2-3 and MG2-4 above are done this way (Mastercam's rules decoded, 7.1); these points deviate or are not decoded:
+- MG2-8 ANSWERED (user 2026-12-03): FOLLOW MASTERCAM - on reopen (the project file too) the last group is active; the active group is
+  not restored from the project; the per-group records (MGREC + hex) stay. Done: no MGACTIVE line (an older one is ignored); with another
+  group active at the save its edits go into its MGREC record and no STOCK / GRPSET lines are written (they apply to the active group
+  on reading). A switch no longer marks the document changed (the saved records are the same whichever group is active; whether
+  Mastercam's MoveInsertItem marks the database changed is NOT DECODED).
+- MG2-9: planes PORTED (2026-12-03, machine_group.md 7.3): the group left keeps its active planes (SetGroupViews - kept for the
+  session; writing them into its record's group_views is NOT PORTED, as for the active group's own plane changes), the new group's
+  group_view plane ids become the active Cplane / Tplane / Gview / WCS (SetActivePlane). Still NOT PORTED: a slot plane the part does not
+  have (SetActivePlane by the slot's matrix / origin), the coordinate display conversion, post text (OMsetPostText), lathe boundaries
+  (ShowCurrentLatheBoundaries), SelectGroup on another group's row, the slow-click rename of another group. Options: (a) keep until
+  asked; (b) write the group_views into the records (SetGroupViews' Plane::Convert, needs the plane's group_view form). Recommendation: (a).
+- MG2-10 ANSWERED (coordinator 2026-12-03: fine as implemented, output-identical): another group's Properties page opens its sheet by making it the active group for the sheet and the previous one again
+  after (ours: the same records result); OnEditGroupDone's OMsetGroupToolbars(the edited group) - the toolbars of a non-active group -
+  is not copied. Recommendation: keep.
+## 2026-12-03 (tabs over the path's start, branch ctour-tab-start; formats/contour_100_plan.md "Tabs over the path's start") - PENDING
+## 2026-12-03 (tabs over the path's start, branch ctour-tab-start; formats/contour_100_plan.md "Tabs over the path's start") - ANSWERED (coordinator, 2026-12-03: Mastercam's behaviour unless the user approves a deviation; TAB-1 / 3 / 4 / 5 done on ctour-tab-start2 - see the next section; TAB-2 answered: no decision, identical records; TAB-6 still open below)
+Decoded and ported: the tab writer's tab list (FUN_180056be0 l.7754-7838: the split of a span over a closed path's start into the tab
+carried over the end and a copy from the start, its width measured to the last but one entity), the record-1 case for Partial /
+Full / Vertical / Ramp (l.9786-9822, l.9398, l.9571), and the leads being part of the writer's bound (open: no split, the span runs
+onto the leads). These points are ours:
+- TAB-1: the record-1 case is taken for a list start at 0 (the copy, or a start clamped to an open bound's start); Mastercam takes any
+  first tab on entity 2 with t < tol (a tab placed within tol x the first entity's length of the start but not at 0 would also be one).
+  Options: (a) keep; (b) test t < tol. Recommendation: (b) when a part shows it (none in the corpus).
+- TAB-2: Full + record 1: acStack_12b90 (the tool-down flag plunge_move gets) is not set on this path in the writer (stack value);
+  both values give the same records here (the tool is at init_depth already), so none is chosen. No decision needed unless an
+  NCI shows otherwise.
+- TAB-3: a pass with leads is cut on the combined path (lead in + loop + lead out) only when a tab's span reaches over the loop's
+  start; otherwise the leads are cut on their own as before (the same moves unless a tab point projects nearer to a lead than to the
+  loop, where Mastercam's proj_pt_to_pock_bounds would take the lead). Refused there (not read): leads with heights, an overridden
+  lead feed, entry / exit points, Retract before last move. Options: (a) keep; (b) always the combined path. Recommendation: (a).
+- TAB-4: overlapping Full tab spans are refused (they were cut back before; what the writer does is not read).
+- TAB-5: Tab Cutoff (the writer with param_14 = 2) with a span over the start stays refused: its record-1 branch (bVar50: record 1 at
+  z + break through + thickness, then the cut to the copy's end at the depth) and the carried tab's end (LAB_18005956d with bVar50)
+  are read but not ported - no oracle. Options: (a) port as read; (b) keep refused. Recommendation: (a) after an oracle.
+- TAB-6: no Mastercam NCI has a Vertical (Partial or Full) or Full Ramp tab over the start, nor a tab over the start with leads; those
+  paths follow the decode only (unverified). The Partial Ramp split is NCI-checked (buckle-v6/v7/v8 op 16, buckle-v11/v12 op 19).
+
+## 2026-12-03 (Groups > Delete follow-up, branch mgroup-switch3; formats/machine_group.md 8)
+- MG3-1 ANSWERED (user 2026-12-03, via the coordinator): (b) build the tool-list writer now - a separate agent (branch tool-archive-write,
+  from master) ports the part tool archive writer + DeleteByMachineGroup as `tool_archive_delete_by_mgroup(...)`; mgroup-switch3 leaves
+  TODO hooks where it is called (cui_grpprops.c mg_group_delete after the group's forget, mcam_saveops.c mga_apply's deleted-record
+  branch). Until that merge the saved part keeps the group's tools. The question as asked:
+- MG3-1: a deleted machine group's part tools. Mastercam's DeleteGroupNode calls the tool system's DeleteByMachineGroup(group)
+  (8.1 step 5): the part's tool assemblies of that machine group leave the TlMgr archive (ASSOC 33, formats/part_tools.md) and with them
+  their TL_ID records. Ours keeps them (the TlMgr archive is not rewritten anywhere in the port yet; the group is empty, so no op
+  uses them). Options: (a) keep (implemented: the saved part keeps tools whose group no longer exists); (b) port the archive rewrite
+  (drop the group's assemblies + TL_ID records). Recommendation: (b) when the TlMgr writer exists (the tool manager work needs it too).
+- LPH-5 ANSWERED 2026-12-03: OK, keep decoding (port the greyed controls). the new misc op's page shows only the controls whose action is decoded; Select..., Custom Parameters..., Chuck Position...
+  and Diameter only are greyed (Mastercam enables them). (The Tailstock Auto checks are ported since lathe-parthandling2: EnableZPosCtrls.)
+## 2026-12-03 (Home > Analyze measuring commands and Surfaces, branch srf-analyze; formats/analyze_measure.md) - PENDING
+Analyze Distance (AnalyzeBtwnPtStart -> FUN_180089c70, CAnalyzeDistance dialog 6479) is ported for points, lines and Top-view arcs
+against a point, with the dialog, Units / Precision combos and the edit-a-position path as Mastercam's code does it. Deviations:
+- SA-1: pairs whose closest_3d_curves kernel is not ported are refused with a message, and the pick starts again; Mastercam
+  measures them. These are the polyline fallback (splines, arcs outside Top, lines not flat in 3D mode) and same-centre arc pairs that
+  FUN_18022f3a0 answers from unset locals. Line-arc FUN_18022fe20 and arc-arc FUN_18022f3a0 are ported (oracle: bit-exact).
+  2026-12-03 (analyze2): the polyline method is decoded (analyze_measure.md "The polyline method"); its port needs intersect_ents'
+  tree and spline breaking, still NOT PORTED.
+  - Options: (a) keep until the polyline path is ported (implemented); (b) port the polyline path next.
+  - Recommendation: (b) next.
+- SA-2: the GrMarker3d markers 0x1b / 0x1c at P1 / P2 (FUN_18007f220) are not drawn (their shapes are NOT DECODED); the temp line
+  P1-P2 in the auto-highlight colour is. Options: (a) keep; (b) decode the marker table in mastercam.dll. Recommendation: (b) later.
+- SA-3: solid-edge / face picks (get_event 0x4000 solid events) are not taken by the Analyze Distance pick (an entity or a position
+  only). Options: (a) keep; (b) port with the solid selection. Recommendation: (a) until solids selection lands.
+- SA-4: the dialog's X, Y, Z and angle use MCRealAn as Analyze Entity does (n_places_an, trailing zeros cut, analyze.md); the
+  coordinates are shown in Top / world (ConvertPoint with the active plane Top at origin 0, as Analyze Entity). Other active planes
+  NOT PORTED. Options: (a) keep; (b) port with the planes work. Recommendation: (a).
+
+## 2026-12-04: decisions answered in the integration session (recorded at handover; branches tool-archive-write 84e59b02, lathe-parthandling4 b6927845)
+- TAW-1 ANSWERED: write 2018 tool archives with the measured layouts (as implemented on tool-archive-write).
+- TAW-2 ANSWERED: assume PartToolMgr +0x18 == 0 (the normal path) (as implemented on tool-archive-write).
+- LPH-6 ANSWERED: keep 0 in the stock copy's +0x28 (as implemented on lathe-parthandling4).
+## 2026-12-03 (tabs over the path's start, Mastercam's behaviour; branch ctour-tab-start2; formats/contour_100_plan.md "Tabs over the path's start", 2026-12-03 ctour-tab-start2 part) - PENDING
+Done as Mastercam does (TAB-1 t < tol, TAB-3 the combined path wherever a span meets a lead with its feeds / heights / points,
+TAB-4 overlapping Vertical / Full tabs as the writer walks them, TAB-5 Tab Cutoff over the start). Open:
+- TAB-7: what Mastercam does that looks wrong, ported as decoded - (a) a Partial record-1 tab whose span covers record ends is one
+  straight move from the path's start to the span's end at the tab top (uStack_12af4 still -1, l.7698): on a line it can cut across a
+  corner (ours refuses only when the end lies on an arc, g_tab_why 13); (b) a tab starting on a record the writer has already left
+  (overlapping spans over an entity end) is never met, and neither are the tabs after it - those tabs are simply not made; (c) Vertical
+  tabs are now made on open chains too (before: none). Keep as Mastercam, or deviate?
+- TAB-8: Tab Cutoff over the start - the copy cuts down from the top to its end, the carried tab's records are written at the copy's
+  record-1 height (LAB_18005956d) with no exit: read literally the tab's material between the carried tab's start and the path's start
+  stays uncut at the cut depth (rt_tabs_start_cut / rt_tabs_ovl_cut). Keep, or deviate?
+- TAB-9: the narrow refusals left (Mastercam makes something, we refuse until decoded / checked): g_tab_why 12 a tab span reaching
+  the first record with Plunge after first move or the last record with Retract before last move; 13 a back-feed or record-1 move
+  ending on an arc record (gr_circle_mill's way round not decoded); 14 a Ramp tab on a lead record with heights; 15 Full Tab Cutoff
+  over the start (dStack_12b60 never set: 0.0 from l.7701 - would cut at Z0). Leave refused?
+- TAB-6 (still open): no Mastercam NCI for any of the above. A writer oracle now exists (branch tabw-harness 6d0abc3c, not merged:
+  `peloader mccore.dll --tabw CASE`, tools/peloader/mcmill_tabw.c; NCI-identical on buckle-v6 op 16 3 / 3 passes, Router op 2, buckle-v7 /
+  v8 / v11 / v12, BRACKET4 op 15). On the rectangle with a tab moved over the start (outside ring, start 50,-5) the writer's Partial
+  Vertical / Full Vertical / Partial Ramp records have the shape ported here (record 1 at the top to the copy's end then down; Full:
+  in at the copy's end, out at the carried tab's start; the carried part at the top). Not yet compared move for move with the app
+  (the app's scenes give an inside ring and other tab places): next step once tabw-harness is merged.
+- SA-5 (branch analyze2): Analyze 2D Area's Save Data (846 -> slot 116 FUN_1800769a0) is refused with a message: its file dialog
+  FUN_1800813e0 (the path from "area_path", default area.txt, and an append check box, "append" default 1) is NOT DECODED. The file
+  body (slot 118, mccadutilres 6149-6153) is ported (script step aasave). Options: (a) keep refused; (b) decode FUN_1800813e0 and
+  port the dialog; (c) a plain save dialog of ours (deviation). Recommendation: (b).
+- SA-6 (branch analyze2): Analyze 2D Area's Chord Height (971, "ch_tol") is kept for the session, not in the registry section
+  "2DArea" (slots 113 / 114 read / write it there; the user's hive has no such key, so Mastercam starts at 0.002 too). Options:
+  (a) keep per session; (b) keep it in the app's settings. Recommendation: (b) with the other dialog settings.
+- SA-7 (branch analyze2): Analyze 2D Area's ctour record limit: alloc_nc sizes it from mccore's NC work buffer, 0x117fba0 bytes or
+  0x80000 by licence (GetProdEnableBits() & 6); the port takes the large buffer (191144 records), as N13-28 rules for that buffer.
+  A chain of more than 5460 records gives "Toolpath allocation exceeded" in a small-buffer Mastercam only. No choice needed unless
+  that licence matters.
+- SA-8 (branch analyze2): Analyze Angle's 3 Points picks: Mastercam stretches a rubber band from the last point
+  (init_rubber_band, mastercam.dll, not decoded); the port draws the temp lines only. Options: (a) leave it out; (b) decode
+  init_rubber_band and draw it as Line Endpoints' rubber band. Recommendation: (b), with the other rubber-band users.
+- SA-9 (branch analyze2): Analyze Angle's 3D mode makes the plane of the two lines a view of the part when it is new
+  (Matrix33::GetViewNo -> AddMCView, as Mastercam does); the port does the same through mcam_add_view, so the part gets the view
+  (saved with it). Options: (a) as Mastercam; (b) a temporary view not added to the part (deviation). Recommendation: (a).
+
+## 2026-12-03 (Surfaces > Fillet to Surfaces, branch srf-fillet; formats/surfaces_fillet_decode.md 4-5) - PENDING
+- SF-1 WITHDRAWN (no decision needed): the periodic bits come from MaSurface::IsUPeriodic / IsVPeriodic 0x180486b30 = GetEdgeInfo, which
+  is already ported as mcsrfint.c is_edges; the fillet record now carries them (mcsrftrim.c fil_periodic).
+- SF-2 WITHDRAWN (decoded): OK (code 100) and Apply (0x6d) both run delete_unwanted_fillets (SF-6), UndoTransCommit and
+  sktcher_main_color (apps.c l.2541-2590); Apply then selects again. The build is shown in the live colour (sktcher_live_color l.2226).
+- SF-3 PENDING: the panel shows dialog 6516 with the Options dialog 1111 as a section (not a modal dialog); the enable rules of both
+  are not read (all enabled); Select First / Second Surface, Flip Normal, Pick Pair, Analyze Max Radius, Preview and Variable fillet are
+  greyed. Options: (a) keep; (b) a modal Options dialog. Recommendation: (a).
+- SF-6 PENDING: with Fillet and Fillet Both Sides on, OK / Apply first run mccore delete_unwanted_fillets 0x18055cc10: select_ent loop
+  (mccoreres 7491 "Indicate Unwanted Fillets to Delete.  Press <Esc> when done."), a picked new fillet -> message_box_yes_no 5007 "Are
+  you sure?" -> delete_ent. The disassembly (0x18055cda0-0x18055cdee) confirms a quirk: after the picked fillet at index i it keeps
+  deleting list[i] with i + 1 after each RemoveAt, so of [a b c d e] picking b deletes b and d. Not ported: ours behaves as an immediate
+  Esc (all fillets kept). Options: (a) port it with the quirk (Mastercam's behaviour); (b) port it without the quirk (a deviation);
+  (c) keep. Recommendation: (a) next session.
+- SF-4 PENDING: the fillet oracle on the SURFACING parts: 24 / 270 cases differ beyond 1e-6 (four surface pairs: other spine node
+  counts / fillet counts - the offset / offset march takes other steps; 63 / 66 / 69 differ only in a dumped derivative at a zero-length first segment, the surfaces equal) and 15 more between 1e-9 and 1e-6. Options: (a) accept for now,
+  trace with the march oracle (TRIMSS_TRACE) later; (b) trace now. Recommendation: (a).
+- SF-5 PENDING: no Mastercam-saved record of this path to byte-compare. The corpus has fillet-shaped kind 0 records (3 rows, 4 x 3,
+  rational, middle weights < 1: ROUGHPROJNCI, TUTORIAL 2 SWARF(_METRIC), TUTORIAL 3 / 4 .mcam, 3DSPLINEEXERCISE) but they differ from what
+  the decoded path writes: u knots not normalised (0 .. ~0.01-0.05, the range the same), header flags 0x78 / 0x7c (bit 3 set), nbs +0x113
+  0x98 / 0. MaNURBSurf::InitSurfData 0x18045cdd0 normalises the knots, so those surfaces came another way (the X3 path, a conversion,
+  an older release). Options: (a) keep the decoded path; (b) make a fillet in Mastercam 2017 on Windows, save, and compare (windows
+  checklist). Recommendation: (a) now, (b) when a Windows session is available.
+## 2026-12-03 (Transform of solids, Modify on part solids, branch sld-xform-edit; formats/solid_xform.md) - PENDING
+- SXE-1: solids MADE IN THIS SESSION (the feature list, cui_feat.c) are not transformed: the command says "N solid(s) not transformed - a solid
+  made in this session ... NOT PORTED - save and reopen the part first". Mastercam transforms every solid the same way (sld_xform_solid). Options:
+  (a) keep the refusal; (b) port: write the body's history as the save would (sld_new_build) and run it through the same path as a part solid.
+  Recommendation: (b) next.
+- SXE-2 (ours): the copy's McEptr record ids. Mastercam's ids are the records' addresses at the save (unique by nature); the copy keeps the
+  original's history, so here every id (and every ref / pick / n3 entry naming one) gets + (k << 48), k = 1..255 per copy made in the session.
+  Options: (a) keep; (b) renumber all records of the saved file. Recommendation: (a) (the reader only matches ids within a solid).
+- SXE-3 [inferred]: "keep the entities' attributes" (sld_xform_solid param_4 = DAT_18143d6e8) taken as the command's "Use new attributes" off;
+  with it on, the copy and its chain entities get the command's level / colour (Mastercam: main level / colour, then XfApplyColorLevelToResult).
+  Options: (a) keep; (b) decode DAT_18143d6e8's setter. Recommendation: (b) when the attributes matter.
+- SXE-4: Join on a solid is made as Copy (no join lines between solids; xform_store_ent's join lines for a solid NOT DECODED). Recommendation: keep.
+- SXE-5: a new Constant Fillet / Chamfer on a part solid (formats/solid_xform.md 6): the new op's McEptr records are those of our replay
+  (sld_names_rewrite: their order follows OpenCASCADE's face / edge order, Mastercam's follows Parasolid's). The names' contents are Mastercam's.
+  Options: (a) keep; (b) refuse until Parasolid's order is decoded. Recommendation: (a).
+- SXE-6 (ours): the extrude replay nests a chain's loops in the chain's own plane (SLD_EXT_CHAIN_DATA normal / x axis) instead of XY, so a rotated
+  copy's history replays; for the Top plane (every stored op seen) the result is the old one. Recommendation: keep.
+- The open TODO question "solids read from a part: port the replay first, or write the op with id-0 records" (TODO.md l.1550) has no entry here;
+  the 2026-12-03 request ("port the missing replays ... then let the Modify commands work on them") is taken as "the replay first".
+- SXE-7 (oracle differences, TOMBSTONE.mcam "Copy of top vice" id 57 vs our Rotate -90 of "top vice" id 26, formats/solid_xform.md 4): every
+  op byte the same (P, chains, records, picks, targets) except (a) the name: Mastercam's copy is "Copy of top vice" (mcgeomsldres 783 "Copy of " -
+  but the decoded sld_xform_solid copies the description, and 0x30f is used only by FUN_180264130 for planes in this mcgeomsld.dll), ours "top vice";
+  (b) the chain plane (SLD_EXT_CHAIN_DATA normal / x axis): Mastercam's are the system view of the chain's plane (Right: (1,0,0) / (0,1,0)), ours
+  the rotated original ((-1,0,0) / (0,-1,0)) as the decoded slot FUN_18027cf20 does (xform_vect + unit) - the regen's refresh of the plane
+  (get_chain_plane_sf ?) is NOT DECODED. The replayed body is the same either way. Options: (a) keep the decoded behaviour until a newer DLL is
+  decoded; (b) decode the TOMBSTONE version's path (which Mastercam made the tutorial is unknown). Recommendation: (a).
+## 2026-12-03 (Solids > Model Prep, branch model-prep; formats/model_prep.md) - PENDING
+- MP-1 (ours, UI): no WPF manager panels for Model Prep. The commands pick faces in the graphics (Esc cancels, Enter applies); Push/Pull's
+  distance comes from the get_real box (ask_real) instead of the dynamic drag arrow; Move's vector, Remove Faces' Original solid and
+  Hole Axis' settings only from script steps (mpset:) with Mastercam's session defaults; Simplify commits at once and shows the
+  count (Mastercam: FUN_1801f9680 shows it and waits for Enter / Escape). Options: (a) keep; (b) port the panels (BAML in
+  ~/mastercam-re/work/occt/plan/baml). Recommendation: (b) for Push/Pull / Move first.
+- MP-2 (ours): a Model Prep result is a NEW part solid (an imported-style brick, Solid.brep) and the edited solid is deleted in the same
+  undo step; Mastercam keeps the same solid entity (FUN_1801ec0a0 replaces the Body op's body; Remove History's idnSwap). Saved parts
+  are bricks either way (one SldBodyOp, records kind 0 / 0x34); the difference: the solid's entity id / "sld_N" name / its place in the
+  Solids manager change. Options: (a) keep; (b) rewrite the solid in place (cui_pedit.c style: XT + a brick McOpsFile). Recommendation: (b).
+- MP-3 (NOT PORTED): a solid with toolpaths (SldToolPOp 0x18 ops or operations using it) is refused by every editing Model Prep
+  command and by Remove History (Mastercam: yes / no box sld 983 and FUN_1801fe830 / the PK_BB events re-point the toolpaths to the new
+  faces). Options: (a) keep refusing; (b) port the face id remap. Recommendation: (a) until asked.
+- MP-4 (NOT PORTED): Push/Pull / Move's Maintain fillet radius (change 0x5631, default on), Grow (default 3) / Step (default 1) / Repair
+  faces tokens are Parasolid's PK_FACE_change options with no OCCT equal; OCCT's BRepOffset_MakeOffset extends / trims the neighbours
+  its own way. Results can differ next to fillets and where faces would need stepping. Options: (a) keep; (b) refuse picks next to
+  fillets. Recommendation: (a).
+- MP-5 (ours, default): Remove Faces' Original solid default here = Keep; Mastercam's panel default (OriginalSolid in the app's
+  ctor FUN_1801dacf0) NOT DECODED. Blank is NOT PORTED (kept with a message). Recommendation: decode the default next.
+- MP-6 (ours): Remove Fillets removes any picked face (Mastercam checks the picks with PK_FACE_identify_blends, FUN_1801f2aa0 /
+  FUN_1801f2ca0, and offers Shift / Ctrl chains); OCCT has no blend identification. Options: (a) keep; (b) accept only cylinder /
+  torus / sphere faces between two others. Recommendation: (b).
+- MP-7 (ours): Hole Axis groups the faces on one axis with one radius into one hole (a hole split in two half faces = one axis line);
+  Join coaxial (default on) is NOT PORTED (one line per hole); the axis direction is the cylinder surface's own. Recommendation: keep
+  until a Mastercam-made oracle part with hole axes is available.
+- MP-8 (NOT PORTED, refused): Remove Faces makes sheet solids (FUN_18002ff10: PK_FACE_delete_from_sheet, each piece a new solid); the
+  kernel does it here (mpk_delete_faces_sheet, tested) but the part save cannot write sheet bodies (viewer/occt/occt_xt.cpp writes
+  solids only), so the command is refused with a message rather than making solids that vanish at the save. Options: (a) keep
+  refusing; (b) extend the XT writer to sheet bodies, then enable. Recommendation: (b).
+  ANSWERED 2026-12-03: follow Mastercam by default. LNC-4: SwapRadius is decoded -> port the spindle-1 row swap (b). LNC-5: keep Back Face Stock
+  enabled (a; Mastercam's behaviour).
+  (lathe-parthandling4: Custom Parameters... ported - formats/lathe_part_handling.md 12.4.)
+- LPH-2 / LPH-3 note 2026-12-04 (lathe-parthandling4): the engines are decoded and ported (lathe_part_handling.md 12.1); the stored values are
+  now used only when the machine definition cannot be read (0 stand-ins on the tutorial parts).
+- LPH-6 PENDING (2026-12-04, lathe-parthandling4): the scale field (+0x28 = polygon +0x10) of a stock copy that a transfer creates
+  (Mill-Turn Clamp + Transfer stock, ops 11 / 14 of the 2017 Mill-Turn tutorial; also the lathe Stock Transfer 0xd6). TransferComponent's
+  CtourRecsToBdryEnts(dst, 0.0) keeps the destination polygon's old +0x10. Mastercam's LATHEPROJECTCLASS lives across commands (LPH-4),
+  so the polygon still holds 1.0 (raw: 1000.0) from an earlier op. Ours is built per op: 0. The NCI is the same (GetFrom_lbdry reads
+  0 as MathScale); only the saved LBDRY byte differs (lbdry-check: 2 of the tutorial's 16 differences).
+  Choice: (a) keep 0 (as the decompile reads on a fresh class); (b) write MathScale (1000) when the polygon's +0x10 is 0 - what the
+  stored copies show (recommended, but not in the code: a deviation that needs approval); (c) model the persistent class (a large change).
+
+## 2026-12-03 (the part tool archive writer for every year, DeleteByMachineGroup; branch tool-archive-write; formats/part_tools.md 12) - PENDING
+- TAW-1 PENDING: the 2018 TlMgr class layouts (TlAssemblyItem 12, TlTool 17, TlToolMill 13, TlHolder 7, TlAssembly 12, TlOpParams 2, TlProfile 3,
+  TlLocator 1, the two collections) are written as the reader measured them (mcam_2018.md 9) - no 2018 dll is decompiled, so the store order is
+  not Mastercam 2018's code but its files' (393 / 394 2018 archives rewritten byte for byte). With them a tool edited here in a 2018 part is
+  written into the 2018 archive (before: refused with "the part's tool manager archive could not be read"). Options: (a) keep (implemented);
+  (b) keep refusing 2018 tool edits / group-delete archive rewrites until a 2018 mccore.dll is decompiled. Recommendation: (a).
+- TAW-2 PENDING: FUN_180ab1c90 (the TL_ID delete of DeleteByMachineGroup) does its database work only when the PartToolMgr's +0x18 byte is 0;
+  where that byte is set is NOT DECODED. The port takes 0 (the branch in which Mastercam also logs its tool-system errors, FUN_180ab3530).
+  Options: (a) keep (implemented); (b) decode the byte's writer first. Recommendation: (a).
+
+## 2026-12-04: answers to the srf-next decisions (branch srf-next ad5e6e9f; formats/surfaces_fillet_decode.md)
+- SN-2 ANSWERED: follow Mastercam - Fillet to Surfaces (like Fillet to Plane) builds nothing until Preview / OK / Apply / Enter when
+  Auto preview is off (the default; apps.c l.2199-2231). Re-bless its goldens with the change.
+- SN-1 ANSWERED (and SF-3, the same question for Fillet to Surfaces): follow Mastercam - the Options button opens the separate options
+  dialog (CFilSurfOptDlg, mccadres 1111) instead of the section inside the panel.
+- Next surfaces work (user 2026-12-04): Trim to Curves.
+
+## 2026-12-05: answers to the draft-next / sld-next decisions (user accepted every recommendation)
+- DN-1 ANSWERED: keep Regenerate All / Select / Validate greyed until the rest is decoded; when ported, the third count of the end
+  message ("%ld accessed, %ld regenerated, %ld cleaned", Mastercam passes two values) shows 0.
+- DN-2 ANSWERED: Regenerate > Automatic's checked state is added when checked ribbon buttons are ported.
+- SLN-1 ANSWERED: port the From Surfaces and Thicken panels.
+- SLN-2 ANSWERED: trimmed / non-NURBS surfaces for From Surfaces go with N9-28.
+- SLN-3 ANSWERED: keep our sheet resolution value (1000.0000000000001) until the writing path is decoded.
+- SLN-4 ANSWERED: decode how Mastercam stores an offset surface on a face (needs a part that has one), then lift the Thicken refusals.
+- SLN-5 ANSWERED: history records get the version of the file being saved (2017 for .mcam, X9 for .mcx-9).
+- SLN-6 ANSWERED: From Surfaces' Blank for a sheet input, Thicken edit from the Solids manager and Thicken "Both" - port later.
+- Next work (user 2026-12-05): Solids panels + Thicken (SLN-1, SLN-5, then Impression / Manual Pattern), the rest of Model Prep,
+  Drafting decode (Cross Hatch, Smart Dimension, Multi-Edit, Break Into Lines, Ordinate Window, Regenerate All / Select / Validate).
+## 2026-12-04 (Surfaces > Fillet to Plane, branch srf-next; formats/surfaces_fillet_decode.md 6) - PENDING
+- SN-1 PENDING: Fillet to Plane's panel (dialog 6524) shows the Options dialog 1111 as a section, as Fillet to Surfaces does (SF-3); the
+  Options button (25323 -> 0x6c, a modal dialog in Mastercam) is greyed. Here the mode-2 enable rules are applied (FUN_1800a6410 /
+  FUN_1800a62a0: Fillet Both Sides and Extend greyed, 1 / 2 / Both greyed, Keep / Delete follow Trim Yes, Delete surfaces on other side
+  enabled). The radius combo's label (control 588 is an icon in the resource) is shown as "Radius", as in Fillet to Surfaces. Options:
+  (a) keep, decided together with SF-3; (b) a modal Options dialog. Recommendation: (a).
+- SN-2 PENDING: Fillet to Plane follows Mastercam's preview flag: with Auto preview off (the default) nothing is built until Preview, OK,
+  Apply or Enter (FUN_18009f470: cVar25 = 0 -> only Apply enabled). Fillet to Surfaces' loop has the same flag (apps.c l.2199-2231:
+  cVar24 == 0 -> FUN_1800aa420(panel, 1) only; else the build + sktcher_live_color), but our Fillet to Surfaces (srf-fillet) builds live
+  at once whatever Auto preview says - a deviation found here, not changed on this branch (its goldens). Options: (a) make Fillet to
+  Surfaces follow the flag as Fillet to Plane does; (b) keep it. Recommendation: (a).
+## 2026-12-04 (Drafting: Leader / Witness Line, Regenerate; branch draft-next; formats/drafting/notes.md 11, formats/drafting/dimensions.md 7) - PENDING
+- DN-1 PENDING: Regenerate All / Select / Validate end with dbmmess box 0x2ee: caption mccoreres 27007 "Regeneration of drafting entities
+## 2026-12-04 (Drafting: Leader / Witness Line, Regenerate; branch draft-next; formats/drafting/notes.md 11, formats/drafting/dimensions.md 7) - PENDING
+- DN-1 PENDING (answered 2026-12-05 above; superseded by DN-3): Regenerate All / Select / Validate end with dbmmess box 0x2ee: caption mccoreres 27007 "Regeneration of drafting entities
+  completed." and text 27008 "%ld accessed, %ld regenerated, %ld cleaned", formatted by DfRegenDatabase (mccore 180303140) with only TWO
+  values (DAT_1813d8cd4 accessed, DAT_1813d8cd8 regenerated): Mastercam's third number is whatever the stack holds (undefined). Options:
+  (a) keep the three commands greyed (implemented: also NOT DECODED are the failure dialog FUN_1802fc570 and the note / leader
+  regeneration FUN_180304c80, without which Validate cannot run on a part with notes); (b) once those are decoded, show the third number
+  as 0; (c) show the text without "%ld cleaned". Recommendation: (a) now, (b) later.
+- DN-2 PENDING: Regenerate > Automatic is checked in Mastercam when DfRegenAuto is on (update handler, decomp/draft/cad_rundraft.c
+  269-274); this app's ribbon has no checked buttons, so the state is not shown (the command toggles it; script step regenauto prints it).
+  Options: (a) keep (implemented); (b) add checkable ribbon buttons for this one. Recommendation: (b) when other checked buttons are ported.
+
+## 2026-12-04 (Solids > From Surfaces, Thicken, sheet bodies; branch sld-next; formats/solid_from_surfaces.md, solid_thicken.md 4, occt_xt.md 12) - PENDING
+- SLN-1 (ours, UI): no WPF panels for From Surfaces (SolidsFromSurfacesManagerDialog) and Thicken (solidsfacethickenmanagerview). The
+  values come from Mastercam's defaults (From Surfaces: tolerance 0.005, Original surface Delete, curves off, colour = main; Thicken:
+  Direction 1, 2.0 metric / 0.1 inch) and script steps (mpset:fstol= / fsorig= / fscurves= / fscolor= / thkdir= / thk1= / thk2=); Enter
+  applies. Options: (a) keep; (b) port the panels (BAML in ~/mastercam-re/work/occt/plan/baml). Recommendation: (b), with MP-1's panels.
+- SLN-2 (NOT PORTED, refused): From Surfaces refuses trimmed surfaces (kind 10) and the non-NURBS kinds (ps_surf_to_ps_sheet of kinds 1 / 2 /
+  4 / 6 / 7 / 8); only untrimmed NURBS surfaces are stitched (as Only Open Edges, decision N9-28: the true trim curves are needed). Options:
+  (a) keep; (b) build trimmed faces from the trim curves (the N9-28 work). Recommendation: (b) together with N9-28.
+- SLN-3 (ours, NOT DECODED): the XT writer gives a sheet body BODY.res_size 1000.0000000000001 (as its solids); Mastercam's sheets in the
+  corpus carry 1000.0 (which code path writes which is not decoded). Options: (a) keep; (b) write 1000.0 for sheets (the corpus value,
+  not the code). Recommendation: (a) until the path is decoded (Parasolid reads both).
+- SLN-4 (NOT PORTED, refused): Thicken of (i) a sheet with more than one face - the names of an edge between two offset faces are not in
+  any corpus op (NOT DECODED), and (ii) a B-surface sheet (every From Surfaces sheet) - OCCT makes a Geom_OffsetSurface the XT writer does
+  not write (OFFSET_SURF over a basis surface with no face: owner / GEOMETRIC_OWNER layout NOT DECODED). Thicken works on one-face analytic
+  sheets (e.g. Remove Faces of a block). Options: (a) keep; (b) decode the OFFSET_SURF face layout (a Mastercam-made part with an offset face
+  is needed) and write it; (c) approximate the offset by a B-surface (a deviation from Parasolid's exact offset). Recommendation: (b).
+- SLN-5 (ours): a new part's solids made here get the template's op version (0x1a, the X9 template) even when saved as .mcam; Mastercam 2017
+  creates 0x1c ops (sld_new_thicken passes 0x1c). Both versions read in 2017. Options: (a) keep; (b) give ops made here the version of the
+  file being saved. Recommendation: (b).
+- SLN-6 (NOT PORTED): From Surfaces' Original surface = Blank on a selected sheet solid (the solid is kept with a message); Thicken's op edit
+  from the Solids manager (SolidThickenWithUI) and Direction Both (replayed unnamed: refused). Recommendation: port with SLN-1's panels.
+
+## 2026-12-05: answers to the mp-next / draft-next2 / srf-next2 / sld-next2 decisions (user accepted every recommendation)
+- DN-3 ANSWERED: Regenerate's end message shows Mastercam's real third count ("cleaned") - the disassembly passes it (replaces DN-1's 0).
+- DN-4 ANSWERED: a regenerated note keeps its memory-table ids (ours); whether Mastercam's save writes the orphaned old entries stays NOT DECODED.
+- MP-9 ANSWERED: keep - Split by Flowlines uses OCCT's U / V on session bodies.
+- MP-10 ANSWERED: keep - Split's Extend to edge, spline / solid-edge curves, non-dividing curves, Apply-and-continue and preview wait for a Mastercam-made test part.
+- MP-11 ANSWERED: keep - Modify Fillet re-fillets with OCCT; the tangent-chain pick and Ctrl (same radius) not ported.
+- MP-12 ANSWERED: Modify Feature's Create body / Remove and create body: an OCCT stand-in checked against closed-form volumes.
+- MP-13 ANSWERED: Optimize stays greyed (no OCCT equivalent).
+- MP-14 ANSWERED: Repair Small Faces stays greyed (no OCCT equivalent).
+- MP-15 ANSWERED: Find Features - decode the grouping, hole recognition and cut extrude parameters first.
+- MP-16 ANSWERED: port per-face display colours next, then the four Color commands.
+- MP-17 ANSWERED: Disassemble / Position - decode the sorting, gnomon and axis order first.
+- SN-3 ANSWERED: where dialog 1111 opens - decode later, for all modal dialogs together.
+- SN-4 ANSWERED: follow Mastercam - hide the fillet panel while surfaces are selected (Fillet to Surfaces and Fillet to Plane).
+- SLN-7 ANSWERED: decode Mastercam's WPF validation error style and show the validator texts.
+- SLN-8 ANSWERED: keep B-curves for edges on offset faces until Mastercam's intersection curves are decoded.
+- SLN-9 ANSWERED: keep - Enter in the From Surfaces panel does OK-New.
+- Next work (user 2026-12-05, after int-m30): per-face colours + Model Prep Color commands; Solids Impression + Manual Pattern;
+  Drafting Cross Hatch / Smart Dimension / Multi-Edit / Break Into Lines / Ordinate Window; dimension record accuracy (the 465
+  dimension differences of draft_regen_test). Trim to Curves continues (branch srf-trimcrv).
+
+## 2026-12-05: probe answers (user accepted every recommendation)
+- Probe menu (Toolpaths > Utilities > Probe): stays greyed until the Windows oracle (windows_checklist 17: a new Probe op made and
+  saved in Mastercam 2017) is run; agents keep decoding the remaining new-op fields meanwhile.
+- PRB-7 ANSWERED: Renishaw's PP_resResources_EN names may be quoted in the docs, as Mastercam's UI strings are (C code still carries ids only).
+- PRB-8 ANSWERED: probe ops stay TEST-ONLY on the posting path (mp_cli --probe-stage1) until a Mastercam stage-1 NC exists (windows_checklist 15).
+- PRB-9 ANSWERED: write SaveOperation's "v26" text (oracle: stored text == SaveOperation with v25 -> v26 on all 11 ops, probe.md 15.7).
+- PRB-10 ANSWERED: leave out IprgCSManager::Save's header lines, with the warning, until decoded.
+- PRB-11 ANSWERED: keep the embedded-database text form and CR LF splitting; confirm with the oracle (PRB-4).
+- PRB-12 ANSWERED: Regenerate keeps writing the 2017 code's section (option a).
+- Next probe work (after int-m31): finish the new-op record; Web-Pocket new op (Renishaw's validation pass); the Probing dialog's
+  gaps (TOLERANCE / string editors, Apply / Help, the ActiveX panes); posting (SaveOperation, CS manager lines, the app's post path).
+## 2026-12-04: answers to the srf-next decisions (branch srf-next ad5e6e9f; formats/surfaces_fillet_decode.md)
+- SN-2 ANSWERED: follow Mastercam - Fillet to Surfaces (like Fillet to Plane) builds nothing until Preview / OK / Apply / Enter when
+  Auto preview is off (the default; apps.c l.2199-2231). Re-bless its goldens with the change.
+- SN-1 ANSWERED (and SF-3, the same question for Fillet to Surfaces): follow Mastercam - the Options button opens the separate options
+  dialog (CFilSurfOptDlg, mccadres 1111) instead of the section inside the panel.
+- Next surfaces work (user 2026-12-04): Trim to Curves.
+
+## 2026-12-05: answers to the draft-next / sld-next decisions (user accepted every recommendation)
+- DN-1 ANSWERED: keep Regenerate All / Select / Validate greyed until the rest is decoded; when ported, the third count of the end
+  message ("%ld accessed, %ld regenerated, %ld cleaned", Mastercam passes two values) shows 0.
+- DN-2 ANSWERED: Regenerate > Automatic's checked state is added when checked ribbon buttons are ported.
+- SLN-1 ANSWERED: port the From Surfaces and Thicken panels.
+- SLN-2 ANSWERED: trimmed / non-NURBS surfaces for From Surfaces go with N9-28.
+- SLN-3 ANSWERED: keep our sheet resolution value (1000.0000000000001) until the writing path is decoded.
+- SLN-4 ANSWERED: decode how Mastercam stores an offset surface on a face (needs a part that has one), then lift the Thicken refusals.
+- SLN-5 ANSWERED: history records get the version of the file being saved (2017 for .mcam, X9 for .mcx-9).
+- SLN-6 ANSWERED: From Surfaces' Blank for a sheet input, Thicken edit from the Solids manager and Thicken "Both" - port later.
+- Next work (user 2026-12-05): Solids panels + Thicken (SLN-1, SLN-5, then Impression / Manual Pattern), the rest of Model Prep,
+  Drafting decode (Cross Hatch, Smart Dimension, Multi-Edit, Break Into Lines, Ordinate Window, Regenerate All / Select / Validate).
+
+## 2026-12-05 (Solids panels From Surfaces / Thicken, offset faces, op versions; branch sld-next2; formats/solid_from_surfaces.md 5, solid_thicken.md 5-6, occt_xt.md 13) - PENDING
+- SLN-7 (NOT PORTED): the panels' validator messages (sld 2001 / 2033 / 2034 / 2046 / 2047) are shown in Mastercam by the WPF error template of
+  the bound field (its look is not decoded); ours greys OK / OK-New only and shows no text. Options: (a) keep; (b) decode the error template
+  (mcgeomsld.ui styles) and show it; (c) show the text as a line under the field (ours). Recommendation: (b).
+- SLN-8 (ours): the edges of an offset face (Thicken of a B-surface sheet) are written as B-curves with a null tolerance; Mastercam writes
+  INTERSECTION curves there (WORM GEAR). Ours is checked to lie on the offset surface within 1e-8 m, else the Thicken is refused. Options:
+  (a) keep; (b) write INTERSECTION curves (their chart / start / end data: NOT DECODED). Recommendation: (a) until (b) is decoded.
+- SLN-9 (ours, inferred): From Surfaces' Enter while the panel is up = OK-New (the loop's restart flag bVar2; which get_event flag sets it on a
+  plain Enter is inferred, as Thicken's decoded Enter -> 0x3b0 -> OK-New). Options: (a) keep; (b) Enter = OK. Recommendation: (a).
+
+## 2026-12-05 (Model Prep: Split Solid Faces, Modify Fillet, Modify Feature ported; the rest decoded; branch mp-next; formats/model_prep.md 8) - PENDING
+- MP-5 RESOLVED (decoded, no decision needed): Remove Faces' Original solid default = Delete (DAT_1803bac94 = 02 00 00 00 via the app ctor
+  FUN_1801dacf0; Create curves on open edges off). The port's default is now Delete (cui_modelprep.c mp_rf_orig).
+- MP-9 (ours, kernel): Split Solid Faces > Flowlines splits at the (u, v) of the picked point on the face's OCCT surface. For a plane / cylinder
+  read from a part's XT that is Parasolid's parameterisation; on a session-made body (and its brick after Remove History) the plane's frame is
+  OCCT's own, so "U" can run along another in-plane direction than Mastercam's. Options: (a) keep; (b) refuse Flowlines on session-made bodies.
+  Recommendation: (a) (the split itself is exact; only which of the two iso directions is called U may differ).
+- MP-10 (NOT PORTED, refused with a message): Split Solid Faces' Extend to edge (PK_CURVE_project token 0x62fd), spline curves, solid edges
+  picked as curves (event 0x4000), curves that do not divide the face (Parasolid's imprint result not decoded), Apply-and-continue / the live
+  preview (no panel, MP-1). Options: (a) keep; (b) extend the projected curves to the face boundary with OCCT (an algorithm of ours).
+  Recommendation: (a) until a Mastercam-made oracle part is available.
+- MP-11 (ours, kernel): Modify Fillet changes the radius by removing the picked fillet faces (BRepAlgoAPI_Defeaturing) and re-filleting the
+  edges their tangent supports meet at the new radius (BRepFilletAPI_MakeFillet); Mastercam uses PK_FACE_change 0x5631. Exact for
+  constant-radius fillets between the same supports (mpe_kernel_test: r 2 -> 3 / 1 and a two-fillet corner equal the closed-form / directly
+  filleted volumes). A click takes the face only - the tangent chain (PK_FACE_identify_blends 0x56cc) and Ctrl = same radius (0x56ce) are not
+  ported (as MP-6); the preview is not ported. Options: (a) keep; (b) refuse fillets whose supports are not two faces. Recommendation: (a).
+- MP-12 (NOT PORTED, greyed in the option): Modify Feature's Create body (PK_FACE_make_solid_bodies, heal 0x46a3 / 0x46a1) and Remove and
+  create body (PK_FACE_remove_to_solid_bodies): the heal methods and which output list holds the removed pieces are NOT DECODED; also the
+  double-click feature recognition (FUN_1801eaac0 / FUN_1801ea8d0) and Ctrl = holes of a matching diameter (FUN_1801ec810). Remove is ported.
+  Options: (a) keep; (b) an OCCT stand-in - the feature body = the pieces of (Remove's result minus the solid) and (the solid minus Remove's
+  result). Recommendation: (b), checked on holes / bosses with closed-form volumes.
+- MP-13 (NOT PORTED, greyed): Optimize = PSB_TOPOL_optimise (Parasolid Bodyshop, tokens 0x280b / 0x2815 1e-5, 0x282b, 0x2820, 0x2850, 0x2878 -
+  meanings NOT DECODED); OCCT has no equal. Options: (a) keep greyed; (b) ShapeUpgrade_UnifySameDomain + ShapeFix as a stand-in reporting
+  sld 904 / 903 (a different algorithm). Recommendation: (a).
+- MP-14 (NOT PORTED, greyed): Repair Small Faces = PSB_BODY_remove_small_entity (panel decoded: five checks on, tolerances 0.001 mm /
+  0.0001 in, aspect ratio 4.0; formats/model_prep.md 8.4); OCCT has no equal. Options: (a) keep greyed; (b) ShapeFix_Wireframe /
+  ShapeFix_FixSmallFace with the panel's tolerances (a different algorithm; the results list sld 925-994 from its findings). Recommendation: (a).
+- MP-15 (NOT PORTED, greyed): Find Features - the fillet criteria are decoded (cylinder / torus / blend surface radius in [Minimum, Maximum],
+  less than a full turn, the 180-degree test), but the fillet grouping / dependencies (FUN_1800607f0), the hole recognition (FUN_18005ff70),
+  the blind-hole rule and the Cut extrude parameters (DAT_1803b97d0) are NOT DECODED, and Create operations needs new SldFilletOp / Extrude
+  history. Options: (a) decode the rest first; (b) port Fillets + Remove features on bricks now. Recommendation: (a).
+- MP-16 (NOT PORTED, greyed): the Color group (Change Face, Clear All, Clear Feature, Set Feature) - decoded: face colour = Parasolid
+  attribute "CNC/mcColor" (one int) + the face records' +0x2c / +0x2d bytes; op colour = op +0x40 (flag) / +0x41 (colour) (the bytes
+  solid_history.md listed as NOT DECODED); display order face attribute -> op colour -> solid colour (SldGetFaceColor). Porting needs the
+  per-face display tiers 1 / 2 (scene.c solid_tri_color ports tier 3 only), the XT reader's attributes and a part solid's XT + history rewrite.
+  Options: (a) port next (display first); (b) keep greyed. Recommendation: (a).
+- MP-17 (NOT PORTED, greyed): Disassemble / Position - decoded in part (model_prep.md 8.5): Disassemble's Sort-by-thickness packing, the
+  Ctrl+Shift mode, the X alignment details; Position's gnomon editing and sld_get_face_view's derivative order (which surface derivative is X)
+  are NOT DECODED. Options: (a) decode first; (b) port Disassemble's Automatic placement without sorting now. Recommendation: (a).
+- MP-3 (unchanged, NOT PORTED): toolpath re-pointing after an edit needs MP-2 first (the solid edited in place, keeping its idn) and the face
+  id remap (PK_ENTITY_ask_identifier / PK_PART_find_entity_by_ident in FUN_1800fa860; the PK_BB events of FUN_1801fd1e0 / FUN_1801fe5a0 /
+  FUN_1801fc1a0). Recommendation: answer MP-2 (b) first, then port MP-3 on OCCT's history (BRepTools_History) of each edit.
+- DN-2 PENDING (answered 2026-12-05 above): Regenerate > Automatic is checked in Mastercam when DfRegenAuto is on (update handler, decomp/draft/cad_rundraft.c
+  269-274); this app's ribbon has no checked buttons, so the state is not shown (the command toggles it; script step regenauto prints it).
+  Options: (a) keep (implemented); (b) add checkable ribbon buttons for this one. Recommendation: (b) when other checked buttons are ported.
+
+## 2026-12-05 (Drafting: Regenerate All / Select / Validate; branch draft-next2; formats/drafting/dimensions.md 7.3) - PENDING
+- DN-3 PENDING: DN-1's premise was wrong. The disassembly of DfRegenDatabase (mccore 1803034c7-1803034d8) pushes DAT_1813d8cdc as the
+  third value of 27008 "%ld accessed, %ld regenerated, %ld cleaned"; Ghidra's decompile dropped it. The counter is real: FUN_1803047d0
+  adds 1 for every dimension whose forced regeneration failed while it is no longer dirty (the record rewritten unchanged). Options:
+  (a) show Mastercam's real third count (implemented: DN-1 (b) asked for 0 only because the value was thought undefined); (b) show 0 as
+  DN-1 said. Recommendation: (a).
+- DN-4 PENDING: a note / label / leader that regenerates through mTableCopyNote (its leader points are an aPoint array or its leaders
+  are chained) gets NEW memory-table entries in Mastercam (FUN_1802fcff0 allocates the next free id; regen_core.c 828-1045), the record
+  then names those, and the old entries are left in the table (nothing frees them; whether save_db writes unreferenced entries is NOT
+  DECODED). The ids themselves are not reproducible here (mTableRead renumbers every id on reading). Options: (a) write the regenerated
+  arrays into the note's own entries, same ids (implemented, so that Regenerate works on labels / leaders); (b) refuse those notes until
+  save_db's table writing is decoded; (c) add new entries and keep the old ones in the saved table. Recommendation: (a).
+
+## 2026-12-05 (Model Prep > Color: face / feature colours read, shown, saved; the four Color commands; branch mp-colors; formats/model_prep.md 11) - PENDING
+- MP-18 PENDING (ours): undo of the colour commands. Mastercam's paths (SldChangeFaceColor, sld_pick_and_clear_all_color, the feature
+  commands, FUN_1800a1e90) push no undo record that was found (NOT DECODED whether Undo covers them). Implemented: each apply (Change Face
+  Enter / OK / OK+New, Clear All, one Set / Clear Feature pick) is one undo step (the solid's XT, history and colours before / after).
+  Options: (a) keep; (b) no undo for colours. Recommendation: (a).
+- MP-19 PENDING (NOT PORTED): colours through the edits made here. Mastercam keeps them by the attribute's class (6: kept on changed faces,
+  propagated on splits) and re-applies them from the records after a regen (FUN_1802662c0). Here: Remove History carries them exactly; the
+  Model Prep kernels (Push-Pull, Move, Remove Fillets / Faces, Simplify, Split, Modify Fillet / Feature) and a history edited and regenerated
+  here (cui_pedit.c) rebuild the body on OCCT without face history, so their result has no face colours. Options: (a) keep (documented);
+  (b) carry them with OCCT's per-operation history (BRepTools_History: Modified / Generated faces keep the colour; ours, by the class-6
+  rule); (c) re-apply them from the records after a regen as FUN_1802662c0 does (history solids). Recommendation: (b) for the Model Prep
+  kernels and (c) for regenerated histories.
+- MP-20 PENDING (NOT PORTED): colours on a solid made in this session (not yet a part solid: an OcsBody with its feature history, saved by
+  cui_sldsave.c). The pick refuses it with a message. Options: (a) keep (save and reopen first); (b) keep a per-face colour list on the
+  session body and write it through the save (new records' b2c / b2d and the XT attribute). Recommendation: (b).
+- MP-21 PENDING (NOT PORTED): a history solid whose face record the replay (sld_names) does not name - the corpus' Solids_6 EXERCISE
+  (op 1's chain entity), TUTORIAL #3 MULTIAXIS (op 5's names) and MULTIAXIS ROUGHING FALSE FLOOR (the Boolean). Change Face refuses such a
+  solid (its XT and records stay as one), a face pick in Clear / Set Feature is refused (a Solids manager op row works), and tier 2 of the
+  display (the op colour) is not shown on it. Options: (a) keep; (b) patch the XT only, leaving the record (Mastercam would lose the colour
+  on its next regen); (c) widen the replay. Recommendation: (a) now, (c) as the replay grows.
+- MP-22 PENDING (ours, assumed): the record a colour is put on. FUN_180050a70 marks the face's first record (FUN_180049740's chain); a brick's
+  face record is op 0's (decoded, 51 / 51 corpus faces); a history solid's is taken as the record the replay names the face with
+  (sld_names_id, the last op first). Options: (a) keep; (b) decode FUN_180049740's chain order first. Recommendation: (a) (the same record on
+  every history face Mastercam coloured in the corpus cannot be checked until MP-21's replays work).
+
+## 2026-12-05: srf-next2 (SN-1 / SN-2 / SF-3 implemented; formats/surfaces_fillet_decode.md section 7)
+- SN-3 PENDING: where the Fillet - Surface Options dialog (1111) opens. Mastercam: DoModal of a UIDialog; whether it is centred on its
+  parent or put back where it was last closed is NOT DECODED. Ours opens it beside the panel (placeRight), as the other ported modal
+  dialogs (Plane Selection, Reference Face). Options: (a) keep placeRight; (b) decode UIDialog's placement and follow it. Recommendation:
+  (b) when UIDialog is decoded for all the modal dialogs at once; (a) until then.
+- SN-4 PENDING: the Fillet to Surfaces / Fillet to Plane panels while surfaces are being selected. Mastercam hides the panel during
+  select_multi_surfs (Ordinal_13643(panel, 0), apps.c) and shows it again afterwards; ours keeps it on screen greyed (geo_panel_enabled 0),
+  as Fillet to Plane already did on srf-next. Options: (a) keep greyed; (b) hide the dock while selecting, as Mastercam. Recommendation: (b)
+  for both commands together (it changes the panel dumps of the srf_fillet_* scenes).
+
+## 2026-12-05: PRB-30..PRB-33 answered (user accepted every recommendation)
+- PRB-30 ANSWERED: keep - with an active machine the CS lines use TOP's matrix with a warning until the machine axis vectors are decoded.
+- PRB-31 ANSWERED: keep ours ("l1|k2") for an Update's axis props in stage-1 text until a Mastercam stage-1 NC exists.
+- PRB-32 ANSWERED: the Probing dialog's Help stays disabled (no CHM viewer).
+- PRB-33 ANSWERED: keep the self-drawn panes (tolerance row labels, no pickers / icons, empty help pane), marked.
+
+## 2026-12-05: tutorial videos (user)
+- YouTube tutorial videos GUIDE decoding only: they show where to look and what to expect; ported behaviour must still be cited
+  from code / resources. A video may confirm a decode, never replace one. Docs cite video id + timestamp only.
+- Downloads and extracted frames live in ~/mastercam-re/work/videos (outside git and the public export).
+## 2026-12-05 (Probe: Probing dialog gaps + posting decode; branch probe-dlgpost; formats/probe.md 16, probe_post1.md 1.6 / 5.3) - PENDING
+- PRB-30 PENDING (deviation while it lasts): the stage-1 header's CS lines come from UpdateWcs(true), which with an active machine uses
+  the machine's linear axis vectors (CLinearAxisComponent::GetAxisVec) as the base instead of TOP's matrix - NOT DECODED. Ours uses
+  TOP's rows with a warning (equal for a machine whose linear axes are X / Y / Z; the Wine oracle passes TOP's). Options: (a) keep the
+  TOP base with the warning (TEST-ONLY path, PRB-8); (b) leave the CS lines out until the machine axes are decoded. Recommendation (a).
+- PRB-31 PENDING (deviation): the op data text after a load without generation. Renishaw's stage1 (load + SaveOperation, no
+  GenerateToolPath) writes an Update's axis properties 0x10 / 0x11 hidden at 1 ("k1") when the named Point / Web-Pocket was not
+  generated in the session (slot 75 reads a run-time vector, zero at load); the stored / generated text has "l1|k2". Mastercam posts
+  after its own regeneration state, which the stage-1 path does not model. Options: (a) follow the loaded-only state (needs the load
+  step in mp_cli and knowing whether Mastercam generated the op in the session); (b) keep the stored / generated v26 text (current;
+  Ex1 op 7 and Ex2 op 1 differ from the Wine stage1 text only there). Recommendation (b) until a Mastercam stage-1 NC (PRB-8) shows
+  which one Mastercam writes.
+- PRB-32 PENDING (deviation): the Probing dialog's Help button. Mastercam opens MCProbe.chm at context 101 (Probing_Dialog_box.htm);
+  the app has no help viewer, so it is disabled (as the backplot's Help). Options: (a) keep disabled; (b) open the user's MCProbe.chm
+  from the Mastercam install with an external CHM viewer. Recommendation (a).
+- PRB-33 PENDING (deviation while it lasts): what the Probing dialog's panes show where Renishaw's drawing is NOT DECODED: the tolerance
+  editor's field rows are labelled by us ("upper" / "lower" / "value", "X upper" ...), the "..." pickers (probe database, CS selection)
+  are not ported (those rows stay read-only), the tree shows the statement name without icons, the help pane stays empty, and Default /
+  None tolerances are not editable. Options: (a) keep, marked, until decoded; (b) hide the tolerance field rows (tolerances read-only as
+  before). Recommendation (a).
+
+## 2026-12-05 (Drill point sorting; branch drill-tap; formats/drill_sort.md) - PENDING
+- TAP-1 PENDING (deviation while it lasts): the coordinates the Sorting dialog's method sorts in. Mastercam sorts in the op's
+  plane coordinates (FUN_180072200 = wpt_to_op) and measures the zigzag's distances in world 3D; ours sorts the picks' world X / Y
+  (z 0), which is the same only for a Top tool plane. Options: (a) keep, marked; (b) grey Sorting... unless the tool plane is Top
+  until the op-plane transform is wired in; (c) port the op-plane transform now. Recommendation (c) next, (b) meanwhile.
+- TAP-2 PENDING (deviation while it lasts): a drill point picked on a solid keeps only X / Y (our Hole has no Z). Mastercam keeps
+  the 3D point (the hole edge's Z) in the op's TP record, and its point Z feeds the drill depths. Ours posts the op's own Top /
+  Depth. Options: (a) keep, marked; (b) add Z to the drill points and decode how the drill depths use the point Z
+  (bnci_drill_depth); (c) refuse picks on solids whose edge Z differs from the op's Top of stock. Recommendation (b).
+- TAP-3 PENDING (not decoded): a click on a solid face (a hole's wall) away from any edge in the Drill Point Selection.
+  point_proc_ap's result without an AutoCursor feature on a solid (a free point / a face point / nothing) is NOT DECODED. Ours
+  adds no point. Options: (a) keep adding nothing until decoded; (b) decode point_proc_ap's no-snap path now. Recommendation (b)
+  when Wine/Mastercam time allows, (a) meanwhile.
+
+## 2026-12-05 (Drill Point Manager, point Z; branch drill-pmgr; formats/drill_point_manager.md, drill_sort.md 10-12) - PENDING
+- TAP-4 PENDING (deviation): the Drill Point Manager's list after Add points. Mastercam (FUN_180082e40) fills the tree with the
+  points as inserted (the arrow after them), then sorts the op's points with op +0x1202 (FUN_1800711b0) without filling the tree
+  again, so the list shows the inserted order while the op's points are sorted (the video's 6:42 "added points NOT sorted in").
+  Ours fills the list again after the sort (the list shows the order the op will drill). Options: (a) keep ours; (b) show the
+  inserted order until the next fill, as Mastercam. Recommendation (b) (Mastercam default; a display-only difference).
+- TAP-5 PENDING (not decoded): Reverse with point sorting on. FUN_180087f20 reverses the list (FUN_180077290: message 2386, the
+  options' method 0) and then calls FUN_1800711b0, which reloads the method from op +0x1202 and would sort again - whether the TP
+  list write FUN_18006cdc0 turns op +0x1202 off first is NOT DECODED. Ours refuses Reverse while the op's method is on (a message);
+  with sorting off it reverses. Options: (a) keep refusing until decoded; (b) decode FUN_18006cdc0 (Wine trace or static) now.
+  Recommendation (b) next, (a) meanwhile.
+- TAP-6 PENDING (not decoded): the names of points picked here. Mastercam's user parts carry "Point n" at TP +0x116 but
+  init_tp_ent leaves it empty and who names them is NOT DECODED; ours shows and saves "Point n" (n = the point's number, kept
+  with the point through the Drill Point Manager's moves; new points after the highest). Options: (a) keep; (b) leave new points
+  unnamed (the dialog would show "unnamed drill point N"). Recommendation (a) until the naming is decoded.
+
+## 2026-12-05: MP-18..MP-22, DN-5, DN-6, SLN-10..SLN-14 answered (user accepted every recommendation)
+- MP-18 ANSWERED: keep our undo step for the Color commands.
+- MP-19 ANSWERED: carry face colours through each Model Prep kernel's face history (OCCT per-operation history); re-apply them from the records after a history regen, as Mastercam does.
+- MP-20 ANSWERED: keep a per-face colour list on session bodies and write it on save.
+- MP-21 ANSWERED: keep refusing history solids the replay doesn't name; widen the replay later.
+- MP-22 ANSWERED: keep - a history solid's face colour goes on the record the replay names the face with.
+- DN-5 ANSWERED: keep - Break Into Lines leaves entities we can't draw yet unbroken, with a message, until those are ported.
+- DN-6 ANSWERED: port Mastercam's class mask for Break Into Lines when the selection runs get class masks.
+- SLN-10 ANSWERED: decode and port the Solid Selection dialog 1413 (Body / Face / Edge).
+- SLN-11 ANSWERED: keep - the extruded tool's start face is found geometrically.
+- SLN-12 ANSWERED: keep - ends with no message when no piece holds the help point, until Parasolid's error text is decoded.
+- SLN-13 ANSWERED: keep - the extreme point from each face's tight bounding box.
+- SLN-14 ANSWERED: port Manual Pattern next on the pattern framework.
+
+## 2026-12-05: TAP-1..TAP-3, DYN-V1, DYN-V2 answered (user accepted every recommendation)
+- TAP-1 ANSWERED: port the op-plane transform for drill sorting next; grey Sorting... for non-Top tool planes until then.
+- TAP-2 ANSWERED: add Z to drill points picked on solids and decode how Mastercam's drill depths use it.
+- TAP-3 ANSWERED: keep - a click on a hole wall away from its edges adds nothing until Mastercam's behaviour is decoded.
+- DYN-V1 ANSWERED: list all six Dynamic entry methods, as Mastercam does.
+- DYN-V2 ANSWERED: port the Chain Options dialog (25671) next; keep the current flow until then.
+- Next work (user): Drill Point Manager + TAP-1 / TAP-2 + Mask on Arc; Dynamic chains (Chain Options dialog, Chain Manager,
+  air / containment / entry and open chains in the engine).
+
+## 2026-12-05 (Drafting: Break Into Lines; branch draft-next3; formats/drafting/dimensions.md 9) - PENDING
+- DN-5 PENDING: Break Into Lines on a drafting entity whose drawing meets a case viewer/draft.c does not port (TrueType text, text
+  paths, a view the part does not define; 10 of 2466 corpus records). Mastercam breaks it (save_draft_as_geo stores whatever it draws)
+  and deletes it. Options: (a) keep the entity unbroken and name it in a message (implemented); (b) store what draft.c can draw and
+  delete it, as Mastercam, losing the parts not drawn. Recommendation: (a) until those drawing cases are ported.
+- DN-6 PENDING: Break Into Lines' selection. Mastercam's select_ents takes mask 0x1870 (only notes, leaders, dimensions, cross hatch,
+  copious data can be picked). Ours uses the app's general selection run (any entity can be picked; only drafting entities are broken,
+  as Regenerate > Select). Options: (a) keep (implemented); (b) port the select_ents class mask for both commands. Recommendation: (b)
+  when the selection runs get class masks.
+
+## 2026-12-06: TAP-4..TAP-6, DYN-V3 answered (user accepted every recommendation)
+- TAP-4 ANSWERED: after Add points the Drill Point Manager keeps showing the inserted order, as Mastercam does.
+- TAP-5 ANSWERED: decode Reverse with a sort method on (FUN_18006cdc0) next; refuse it until then.
+- TAP-6 ANSWERED: keep "Point n" names until Mastercam's naming is decoded.
+- DYN-V3 ANSWERED: keep - a one-point entry chain counts as a point chain until the chain record's +0xa2 writer is decoded.
+## 2026-12-05: sld-impat - Solids > Impression ported, Manual Pattern decoded (branch sld-impat; formats/solid_pattern.md "Impression" / "Manual Pattern") - PENDING
+- SLN-10 PENDING (NOT PORTED): Impression's Solid Selection dialog 1413 (FUN_1801332b0 with Body / Face / Edge toggles all on,
+  DAT_1803bacb7..b9 = 01 01 01). Not shown: a click takes the face under the cursor (the Face toggle's default), its body when the toggle is
+  off (script mpset:impface=0 / impbody=). Options: (a) keep; (b) port dialog 1413 (shared by other sld_array_pick callers) and use its
+  toggles. Recommendation: (b), with the other commands that open it.
+- SLN-11 PENDING (ours): the prism's start cap. Mastercam takes the face named 0x38 whose first edge is named 1 / 2 / 3 / 0x10
+  (FUN_18023cd10); ours takes the planar face whose vertices all lie in the chain plane (the Impression prism is built without the extrude's
+  names). The same face for every planar chain set with one group. Options: (a) keep; (b) build the prism through the named extrude
+  (ocs_extrude's naming) and look the face up by its names. Recommendation: (a).
+- SLN-12 PENDING (ours): the selective boolean (PK_BODY_boolean_2 with selected_topolset, target_select 0x627b, one region + one help point)
+  is done as a plain cut whose solid holding the help point is kept. When no solid holds it Mastercam shows Parasolid's error through
+  FUN_18004f490 (text NOT DECODED); ours ends the command with no message. Options: (a) keep; (b) show a NOT DECODED message box.
+  Recommendation: (a) until FUN_18004f490's text for that error is decoded.
+- SLN-13 PENDING (ours): sld_find_extreme (PK_FACE_find_extreme per face) is computed from each face's tight box
+  (BRepBndLib::AddOptimal) in a frame whose Z is the direction: exact for planes / cylinders / cones / spheres, possibly a little beyond a
+  spline face's true extreme. Options: (a) keep; (b) BRepExtrema against a far plane per face. Recommendation: (a).
+- SLN-14 PENDING: Manual Pattern stays NOT PORTED (button greyed); decoded in solid_pattern.md. Options: (a) port it on the rect / circ
+  pattern framework (body patterns, saved as a brick like them); (b) first port SldPatternOp saving for all three kinds, then Manual.
+  Recommendation: (a) next, (b) together with the feature patterns.
+## 2026-12-05 (Drill point sorting; branch drill-tap; formats/drill_sort.md) - PENDING
+- TAP-1 PENDING (deviation while it lasts): the coordinates the Sorting dialog's method sorts in. Mastercam sorts in the op's
+  plane coordinates (FUN_180072200 = wpt_to_op) and measures the zigzag's distances in world 3D; ours sorts the picks' world X / Y
+  (z 0), which is the same only for a Top tool plane. Options: (a) keep, marked; (b) grey Sorting... unless the tool plane is Top
+  until the op-plane transform is wired in; (c) port the op-plane transform now. Recommendation (c) next, (b) meanwhile.
+- TAP-2 PENDING (deviation while it lasts): a drill point picked on a solid keeps only X / Y (our Hole has no Z). Mastercam keeps
+  the 3D point (the hole edge's Z) in the op's TP record, and its point Z feeds the drill depths. Ours posts the op's own Top /
+  Depth. Options: (a) keep, marked; (b) add Z to the drill points and decode how the drill depths use the point Z
+  (bnci_drill_depth); (c) refuse picks on solids whose edge Z differs from the op's Top of stock. Recommendation (b).
+- TAP-3 PENDING (not decoded): a click on a solid face (a hole's wall) away from any edge in the Drill Point Selection.
+  point_proc_ap's result without an AutoCursor feature on a solid (a free point / a face point / nothing) is NOT DECODED. Ours
+  adds no point. Options: (a) keep adding nothing until decoded; (b) decode point_proc_ap's no-snap path now. Recommendation (b)
+  when Wine/Mastercam time allows, (a) meanwhile.
+## 2026-12-05 (Dynamic Mill vs the tutorial videos; branch dyn-video; formats/dynamic_video_compare.md) - PENDING
+- DYN-V1 PENDING (deviation): the Entry Motion page's Entry method combo (3219 / 3206). Mastercam lists six methods, the sixth
+  "Custom, use entry chain" (record 0x16bb = 5; template strings, MapToDlg FUN_180169e40). Ours lists it only when the op holds it
+  (cui_opdlg.c, batch 9), because entry chains (role 5) are refused by our engine (cam2d_dyn.c; with no entry chain Mastercam itself
+  stops with mcmillres 0x13c "Custom entry is chosen but no open/closed (Entry) chains have been selected."). Options: (a) list all
+  six as Mastercam; choosing 5 then fails at generation (Mastercam's message without an entry chain, NOT DECODED with one); (b) keep
+  it hidden until entry chains are ported. Recommendation (a) (Mastercam default rule).
+- DYN-V2 PENDING (deviation while it lasts): the new-op flow. Mastercam 2017 opens the Chain Options dialog (mcmillres 25671 with the
+  Chain geometry panel 657; FUN_1801ba400 -> FUN_1802d0b50(1), "Don't show this dialog again this session") before any chaining of a
+  2D High Speed op; ours goes straight to chaining the machining regions, and the other roles / the strategy are set afterwards on
+  the Toolpath Type page (panel 657, ported on this branch). Options: (a) keep the direct chaining until the dialog is ported
+  (TODO.md "dyn-video"); (b) port the dialog now (a modeless Qt dialog, the same panel; its OK also runs FUN_1802cdc70, the entry
+  chain -> entry method rule). Recommendation (b) next, (a) meanwhile.
+
+## 2026-12-05 (Dynamic chains: the Chain Options dialog 25671; branch dyn-chains; formats/dynamic.md "The new-op flow with dialog 25671") - PENDING
+- DYN-V3 PENDING (deviation): which entry chain counts as a "point" chain in the entry-method rule the Chain Options OK runs
+  (FUN_1802cdc70, decomp/mcmill_all.c l.488580: TP_CHN +0xa2 == 0 -> method 5 "Custom, use entry chain"; else method 0 + Center helix
+  on point). The byte +0xa2 is written by mccore's chain saving; the writer is NOT DECODED (save_chain_op 0x1802281e0 tests a chain's
+  first entity for type 1 = a point, but the +0xa2 store was not located). Ours: a chain of one point entity (cam2d.c
+  cam_chain_is_point, the test the Chaining dialog's Point mode uses). Options: (a) keep (implemented); (b) apply no rule until +0xa2
+  is decoded (the dialog's OK then leaves the entry method alone). Recommendation (a): the only way our chaining makes a point chain
+  is Point mode, and an entry point chain is what Center helix on point is for.

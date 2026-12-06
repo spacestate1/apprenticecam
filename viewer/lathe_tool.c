@@ -96,12 +96,45 @@ static P2 rotate_pt(P2 p, P2 c, double a) {
 static int turret_top(int t) { return t == 1 || t == 3 || t == 4; }
 static int tool_type(const uint8_t *b) { return b[B_CUSTOM] ? 5 : b[B_TYPE]; }
 
-/* LATHETOOLCLASS::Orient 0x180153db0 (param_3 = 0 in every call made here: ModifyOrient 0x180152a50 ->
-   ModifyToolOrientWithUserDefinedQuadrant 0x1801531f0). Tool types 0 / 2 / 3 / 4 (1 refused before, 5 never reaches here). */
-static const short tbl_inv[9] = { 1, 3, 4, 1, 2, 7, 8, 5, 6 };     /* DAT_18030fc58 */
-static const short tbl_cw[9] = { 1, 2, 1, 4, 3, 6, 5, 8, 7 };      /* DAT_18030fc70 */
-static const short tbl_sp[9] = { 1, 2, 1, 4, 3, 6, 5, 8, 7 };      /* DAT_18030fc88 */
-static int orient(const uint8_t *b, const LtCtx *cx, int p1, int p2) {
+/* the LATHETOOLCLASS fields SetOpAngles 0x180159950 writes from the op (CLtlPgCmn::GetToolProperty: SetLToolAngles before Make_op_tool):
+   +0xbc8 / +0xbd0 the B-axis angles (degrees), +0xbd8 the quadrant (byte), +0xbd9 the quadrant-was-set flag, +0xbdc the axis
+   combination, +0xbe0 the spindle flip */
+typedef struct { double bc8, bd0; int bd8, bd9, be0; int32_t bdc; } Ls;
+
+/* ToolQuadrantToOrientMap (FUN_18028a750 ctor -> FUN_18028ad30 InitMap(o), mclathe_all.c l.462823-463260): quadrant 1..4 -> { orientation
+   (GetToolOrientationByQuadrant FUN_18028abf0), offset angle in degrees (OffsetAngle FUN_18028b830) }; key 0 = { o, 0 }. InitMap clamps
+   o to 1..8, both lookups clamp the quadrant to 4 (0x4056800000000000 = 90, 0x4066800000000000 = 180, 0xc0568.. = -90, 0xc0668.. = -180;
+   o 1 key 4 = the shared tail LAB_18028af28: 90). The same table as lathe_toolgeo.c's qmap. */
+static const struct { short o; double a; } qmap[9][4] = {
+    { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } },
+    { { 1, 0.0 }, { 6, -90.0 }, { 3, 180.0 }, { 8, 90.0 } },      /* o 1 */
+    { { 5, 90.0 }, { 2, 0.0 }, { 7, -90.0 }, { 4, 180.0 } },      /* o 2 */
+    { { 1, 180.0 }, { 6, 90.0 }, { 3, 0.0 }, { 8, -90.0 } },      /* o 3 */
+    { { 5, -90.0 }, { 2, 180.0 }, { 7, 90.0 }, { 4, 0.0 } },      /* o 4 */
+    { { 5, 0.0 }, { 2, -90.0 }, { 7, -180.0 }, { 4, 90.0 } },     /* o 5 */
+    { { 1, 90.0 }, { 6, 0.0 }, { 3, -90.0 }, { 8, 180.0 } },      /* o 6 */
+    { { 5, 180.0 }, { 2, 90.0 }, { 7, 0.0 }, { 4, -90.0 } },      /* o 7 */
+    { { 1, -90.0 }, { 6, -180.0 }, { 3, 90.0 }, { 8, 0.0 } },     /* o 8 */
+};
+static int qclamp_o(int o) { return o < 1 ? 1 : 8 < o ? 8 : o; }
+static int qmap_orient(int o, int q) { o = qclamp_o(o); if (4 < q) q = 4; return q == 0 ? o : qmap[o][q - 1].o; }
+static double qmap_angle(int o, int q) { o = qclamp_o(o); if (4 < q) q = 4; return q == 0 ? 0.0 : qmap[o][q - 1].a; }
+
+/* LATHETOOLCLASS::CanForceTurningOrient 0x18014da80: thread (1) holder A / i / I, groove (2) holder I / F, boring bar (3) -> 1; others 0
+   (custom tools never reach here) */
+static int can_force_turning(const uint8_t *b) {
+    int ty = tool_type(b), H = b[B_HLD + 1 + bi(b, B_HLD_SHAPEI)];
+    if (ty == 1) return H == 'A' || H == 'i' || H == 'I';
+    if (ty == 2) return H == 'I' || H == 'F';
+    return ty == 3;
+}
+
+/* LATHETOOLCLASS::Orient 0x180153db0 (P1, P2, P3) -> ModifyOrient 0x180152a50 (o, P1, 0, P2, P3): P3 selects ModifyToolOrientAutomatic
+   0x180152a90, else ModifyToolOrientWithUserDefinedQuadrant 0x1801531f0. Tool types 0 / 1 / 2 / 3 / 4 (5 never reaches here). */
+static const short tbl_inv[9] = { 1, 3, 4, 1, 2, 7, 8, 5, 6 };     /* DAT_18030fc58 (the automatic one's local_80) */
+static const short tbl_cw[9] = { 1, 2, 1, 4, 3, 6, 5, 8, 7 };      /* DAT_18030fc70 (local_68) */
+static const short tbl_sp[9] = { 1, 2, 1, 4, 3, 6, 5, 8, 7 };      /* DAT_18030fc88 (local_98) */
+static int orient_s(const uint8_t *b, const LtCtx *cx, const Ls *s, int p1, int p2, int p3) {
     int ty = tool_type(b), H = b[B_HLD + 1 + bi(b, B_HLD_SHAPEI)], L = bi(b, B_HLD_L) != 0, V = bi(b, B_HLD_V) != 0, o = 1;
     int grooveIF = (H == 'I' || H == 'F');
     /* Orient 0x180153db0 case 1 (thread): ((char)H + 0xbf) & 0xd7 == 0 and H != 'a' (H = 'A' / 'I' / 'i') -> the groove I / F branch, else type 0's */
@@ -120,19 +153,93 @@ static int orient(const uint8_t *b, const LtCtx *cx, int p1, int p2) {
         else if (ty == 4) o = V ? 1 : 5;
         else o = 1;
     }
-    /* ModifyToolOrientWithUserDefinedQuadrant (param_2 = P1, param_3 = 0, param_4 = P2) */
+    /* both modifiers start alike: Inverted, IsCCW == 0, ActiveSpindle (the tables above) */
     if (b[B_INV]) o = tbl_inv[o];
-    if (ty != 5 && !bi(b, B_CCW)) o = tbl_cw[o];
-    if (ty != 5 && b[B_SPINDLE]) o = tbl_sp[o];
-    /* UpdateOrientFromOrientAngle 0x18015d360: only when |LATHETOOLCLASS +0xbd0| > 90 - 0 here (SetOpAngles, not B axis) */
-    if (cx->op_axis_combo != 0 && p2) {                    /* +0xbd8 = 0 (not B axis): no ToolQuadrantToOrientMap */
-        if (cx->op_flip && o >= 1 && o <= 8) o = tbl_sp[o];
+    if (!bi(b, B_CCW)) o = tbl_cw[o];
+    if (b[B_SPINDLE]) o = tbl_sp[o];
+    /* UpdateOrientFromOrientAngle 0x18015d360 (o, P1, 0): |+0xbd0| > 90 -> CanForceTurningOrient && P1 ? 1->4 2->3 3->2 4->1 5->6 6->5 7->8
+       8->7 : 1->2 2->1 3->4 4->3 5->8 6->7 7->6 8->5 */
+    if (90.0 < fabs(s->bd0) && o >= 1 && o <= 8) {
+        static const short forced[9] = { 0, 4, 3, 2, 1, 6, 5, 8, 7 }, plain[9] = { 0, 2, 1, 4, 3, 8, 7, 6, 5 };
+        o = (can_force_turning(b) && p1) ? forced[o] : plain[o];
+    }
+    if (p3) {
+        /* ModifyToolOrientAutomatic 0x180152a90: the machine group (LToolMachineGroup(+0x9e4) or OMgetActiveMachineGroup), its machine,
+           AxisCombinationFromID(+0xbdc, 0), GroupByClass(2): any missing -> o (LtCtx.auto_grp 0). a0 = +0xbc8 + +0x768 (degrees); when
+           |tol| <= |a0|: bVar2 = !(MatchParams(2, 0x3e9) || MatchParams(2, 0x3eb)), a0 in radians restricted to [0, 2 pi] and snapped to
+           0 / pi/2 / pi / 3pi/2 within tol, then the switch below; last the +0xbe0 flip (DAT_18030fc88) */
+        if (cx->auto_grp == 0) return o;
+        double a0 = s->bc8 + bd(b, B_TANG), t = fabs(cx->tol); int s8 = o, bv2 = cx->auto_grp == 2;
+        const double H1 = 1.570796326794896, H2 = 3.141592653589793, H3 = 4.71238898038469;
+        if (t <= fabs(a0 - 0.0)) {
+            a0 *= 0.01745329251994329; restrict_angle(0.0, 6.283185307179586, &a0);
+            if (fabs(a0 - 0.0) < t || fabs(a0 - 6.283185307179586) < t) a0 = 0.0;
+            else if (fabs(a0 - H1) < t) a0 = H1;
+            else if (fabs(a0 - H2) < t) a0 = H2;
+            else if (fabs(a0 - H3) < t) a0 = H3;
+            /* cases 1..4: [pi/2, pi) -> A; == pi (within tol) -> B; (pi, 3pi/2] -> C */
+            static const short A4[5] = { 0, 6, 7, 8, 5 }, B4[5] = { 0, 3, 4, 1, 2 }, C4[5] = { 0, 8, 5, 6, 7 };
+            /* cases 5..8, "first" tests: [pi/2, pi) -> P, [pi, 3pi/2) -> Q, == 3pi/2 -> R; "second" tests: == pi/2 -> P, (pi/2, pi] -> Q,
+               (pi, 3pi/2] -> R. 5 / 8 take the first with bVar2, 6 / 7 the first without */
+            static const short P8[9] = { 0, 0, 0, 0, 0, 2, 3, 4, 1 }, Q8[9] = { 0, 0, 0, 0, 0, 7, 8, 5, 6 }, R8[9] = { 0, 0, 0, 0, 0, 4, 1, 2, 3 };
+            if (o >= 1 && o <= 4) {
+                if (H1 <= a0 && a0 < H2) s8 = A4[o];
+                else if (fabs(a0 - H2) < t) s8 = B4[o];
+                else if (H2 < a0 && a0 <= H3) s8 = C4[o];
+            } else if (o >= 5 && o <= 8) {
+                int first = (o == 5 || o == 8) ? bv2 : !bv2;
+                if (first) {
+                    if (H1 <= a0 && a0 < H2) s8 = P8[o];
+                    else if (H2 <= a0 && a0 < H3) s8 = Q8[o];
+                    else if (fabs(a0 - H3) < t) s8 = R8[o];
+                } else {
+                    if (fabs(a0 - H1) < t) s8 = P8[o];
+                    else if (H1 < a0 && a0 <= H2) s8 = Q8[o];
+                    else if (H2 < a0 && a0 <= H3) s8 = R8[o];
+                }
+            }
+        }
+        if (s->be0 && s8 >= 1 && s8 <= 8) s8 = tbl_sp[s8];
+        return s8;
+    }
+    /* ModifyToolOrientWithUserDefinedQuadrant (P2 = its param_4): +0xbdc != 0 and P2 -> the quadrant +0xbd8's orientation
+       (ToolQuadrantToOrientMap(o).GetToolOrientationByQuadrant(+0xbd8); +0xbd8 0 keeps o), then the +0xbe0 flip */
+    if (s->bdc != 0 && p2) {
+        int s3 = s->bd8 ? qmap_orient(o, s->bd8) : o;
+        o = s3;
+        if (s->be0 && s3 >= 1 && s3 <= 8) o = tbl_sp[s3];
     }
     return o;
 }
+/* QuadrantFromOrientation 0x180154450: Orient(1, 1, 1) 1 / 5 -> 1, 2 / 6 -> 2, 3 / 7 -> 3, 4 / 8 -> 4 (else the assert's 0) */
+static int quadrant_from_orient(const uint8_t *b, const LtCtx *cx, const Ls *s) {
+    switch (orient_s(b, cx, s, 1, 1, 1)) {
+    case 1: case 5: return 1;
+    case 2: case 6: return 2;
+    case 3: case 7: return 3;
+    case 4: case 8: return 4;
+    default: return 0;
+    }
+}
+/* SetOpAngles 0x180159950 (operation &): TurningOpUsesBAxis (LtCtx.b_axis) -> +0xbc8 = op +0x520, +0xbd0 = op +0x528, +0xbd9 = op +0x531;
+   +0xbd9 0 -> +0xbd8 = QuadrantFromOrientation (with the +0xbe0 an earlier call left, LtCtx.prev_be0), else op +0x530; +0xbe0 = 0. Not B
+   axis: +0xbc8 = +0xbd0 = 0, the two bytes +0xbd8 / +0xbd9 = 0, +0xbe0 = op +0x2b3. Both: +0xbdc = op +0x11bc. (QuadrantFromOrientation
+   runs before +0xbdc is written, on the combination an earlier call left; Get_ltool_rec recomputes the quadrant with the op's, so the op's
+   is used for both here.) */
+static Ls set_op_angles(const uint8_t *b, const LtCtx *cx) {
+    Ls s; memset(&s, 0, sizeof s);
+    s.bdc = cx->op_axis_combo;
+    if (cx->b_axis) {
+        s.bc8 = cx->op_520; s.bd0 = cx->op_528; s.bd9 = cx->op_531; s.be0 = cx->prev_be0;
+        s.bd8 = s.bd9 == 0 ? quadrant_from_orient(b, cx, &s) : cx->op_530;
+        s.be0 = 0;
+    } else s.be0 = cx->op_flip;
+    return s;
+}
+static int orient(const uint8_t *b, const LtCtx *cx, int p1, int p2) { Ls s = set_op_angles(b, cx); return orient_s(b, cx, &s, p1, p2, 0); }
 
-/* LATHETOOLCLASS::CalcToolCenter 0x18014d0f0 (types 0 / 2 / 3; +0xbd8 = 0 -> no quadrant re-mapping); inches */
-static int calc_tool_center(const uint8_t *b, const LtCtx *cx, P2 *c, char *err, size_t errn) {
+/* LATHETOOLCLASS::CalcToolCenter 0x18014d0f0 (types 0 / 1 / 2 / 3 / 4); inches */
+static int calc_tool_center(const uint8_t *b, const LtCtx *cx, const Ls *s, P2 *c, char *err, size_t errn) {
     int comp = bi(b, B_COMP), ty = tool_type(b);
     double cr = bd(b, B_INS_CR) * (bi(b, B_INS_MET) ? 25.4 : 1.0);      /* INSERTCLASS::CornerRad() (insert units) */
     double a = 0, rr = 0;
@@ -159,7 +266,7 @@ static int calc_tool_center(const uint8_t *b, const LtCtx *cx, P2 *c, char *err,
     } else if (ty == 4) {
         a = 0; rr = 0;                                     /* CalcToolCenter: no branch for type 4 - the centre offsets stay 0 */
     } else { snprintf(err, errn, "lathe tool: tool type %d (CalcToolCenter 0x18014d0f0) NOT DECODED", ty); return 0; }
-    switch (orient(b, cx, 1, 1)) {
+    switch (orient_s(b, cx, s, 1, 1, 0)) {
     case 1: c->x = a; c->y = rr; break;
     case 2: c->x = -a; c->y = rr; break;
     case 3: c->x = -a; c->y = -rr; break;
@@ -168,6 +275,17 @@ static int calc_tool_center(const uint8_t *b, const LtCtx *cx, P2 *c, char *err,
     case 6: c->x = -rr; c->y = a; break;
     case 7: c->x = -rr; c->y = -a; break;
     default: c->x = rr; c->y = -a; break;
+    }
+    /* then the quadrant +0xbd8 (B axis) replaces it, each case by Orient(1, 1, 0) > 4 (CalcToolCenter's tail, LAB_18014d617) */
+    {
+        int o = orient_s(b, cx, s, 1, 1, 0);
+        switch (s->bd8) {
+        case 1: if (4 < o) { c->x = rr; c->y = a; } else { c->x = a; c->y = rr; } break;
+        case 2: if (4 < o) { c->x = -rr; c->y = a; } else { c->x = -a; c->y = rr; } break;
+        case 3: if (4 < o) { c->x = -rr; c->y = -a; } else { c->x = -a; c->y = -rr; } break;
+        case 4: if (4 < o) { c->x = rr; c->y = -a; } else { c->x = a; c->y = -rr; } break;
+        default: break;
+        }
     }
     /* SetToolCenter 0x18015abf0 stores c / 25.4 for a metric insert and GetToolCenter multiplies back: inches here */
     if (bi(b, B_INS_MET)) { c->x /= 25.4; c->y /= 25.4; }
@@ -196,28 +314,31 @@ static void edge_b(Ltr *t, double tol) {               /* FUN_1801c2290 */
     t->fb = 1; t->pb.y = h * -(sn / den); t->pb.x = h * -(cs / den);
 }
 
-/* Get_ltool_rec 0x18014f920 (+0xbd8 = 0: QuadrantFromOrientation not called) */
-static int get_ltool_rec(const uint8_t *b, const LtCtx *cx, Ltr *t, char *err, size_t errn) {
+/* Get_ltool_rec 0x18014f920: +0xbd8 != 0 and +0xbd9 == 0 -> +0xbd8 = QuadrantFromOrientation first (S updated) */
+static int get_ltool_rec(const uint8_t *b, const LtCtx *cx, Ls *s, Ltr *t, char *err, size_t errn) {
     double m = cx->metric ? 25.4 : 1.0; int ty = tool_type(b);
     memset(t, 0, sizeof *t);
-    t->orient = orient(b, cx, ty != 3, 1);
+    if (s->bd8 != 0 && s->bd9 == 0) s->bd8 = quadrant_from_orient(b, cx, s);
+    t->orient = orient_s(b, cx, s, ty != 3, 1, 0);
     t->r = ty == 4 ? bd(b, B_DRL + 8) * m * 0.5            /* type 4: LDRILLTOOLCLASS::Diameter(IsMetric()) * 0.5 */
                    : bd(b, B_INS_CR) * m;                  /* INSERTCLASS::CornerRad(IsMetric()) (types 0 / 2 / 3) */
     t->w = bd(b, B_W) * m; t->h = bd(b, B_H) * m;
     t->a1 = bd(b, B_A1) * DEG; t->a2 = bd(b, B_A2) * DEG;
-    P2 c; if (!calc_tool_center(b, cx, &c, err, errn)) return 0;
+    P2 c; if (!calc_tool_center(b, cx, s, &c, err, errn)) return 0;
     t->c.x = c.x * m; t->c.y = c.y * m;                     /* GetToolCenter(IsMetric()) 0x18014ef40 */
     edge_a(t, cx->tol); edge_b(t, cx->tol);
     return 1;
 }
 
-/* TurretAngle(1, 1) 0x18015cda0: (+0x768 + +0xbc8 (0) + ToolQuadrantToOrientMap::OffsetAngle(+0xbd8 = 0) = 0; FUN_18028ad30's
-   key 0 = {orient, orient, 0.0}) in radians */
-static double turret_angle(const uint8_t *b) { return bd(b, B_TANG) * DEG; }
+/* TurretAngle(1, 1) 0x18015cda0: (+0x768 + +0xbc8 + ToolQuadrantToOrientMap(Orient(1, 0, 0)).OffsetAngle(+0xbd8) (FUN_18028b830)) in
+   radians */
+static double turret_angle(const uint8_t *b, const LtCtx *cx, const Ls *s) {
+    return (bd(b, B_TANG) + s->bc8 + qmap_angle(orient_s(b, cx, s, 1, 0, 0), s->bd8)) * DEG;
+}
 
 /* Rotate_ltool_rec 0x180154c00 */
-static void rotate_ltool_rec(const uint8_t *b, Ltr *t) {
-    double ta = turret_angle(b);
+static void rotate_ltool_rec(const uint8_t *b, const LtCtx *cx, const Ls *s, Ltr *t) {
+    double ta = turret_angle(b, cx, s);
     P2 piv = { 0, 0 }, qa = { 0, 0 }, qb = { 0, 0 };
     int comp = bi(b, B_COMP);
     if ((comp & ~2) == 0) piv = t->c;                      /* SharpCornerComp 0x15c940 */
@@ -237,12 +358,12 @@ static void rotate_ltool_rec(const uint8_t *b, Ltr *t) {
 
 /* GetXlateVector 0x18017fe80: CompStatus 3 (two-point) -> minus the corner of the rotated tool's box (the centre and the two
    edge points, each grown by the radius) picked by Orient(1, 1, 0); else (0, 0) */
-static int xlate_vector(const uint8_t *b, const LtCtx *cx, P2 *v, char *err, size_t errn) {
+static int xlate_vector(const uint8_t *b, const LtCtx *cx, Ls *s, P2 *v, char *err, size_t errn) {
     v->x = v->y = 0;
     int comp = bi(b, B_COMP); if (comp == 0) comp = 2;
     if (comp != 3) return 1;
-    Ltr t; if (!get_ltool_rec(b, cx, &t, err, errn)) return 0;
-    rotate_ltool_rec(b, &t);
+    Ltr t; if (!get_ltool_rec(b, cx, s, &t, err, errn)) return 0;
+    rotate_ltool_rec(b, cx, s, &t);
     P2 p[3] = { t.c, t.fa ? (P2){ t.c.x - t.pa.x, t.c.y - t.pa.y } : t.c, t.fb ? (P2){ t.c.x - t.pb.x, t.c.y - t.pb.y } : t.c };
     double mnx = 1e30, mny = 1e30, mxx = -1e30, mxy = -1e30;
     for (int k = 0; k < 3; k++) {
@@ -251,7 +372,7 @@ static int xlate_vector(const uint8_t *b, const LtCtx *cx, P2 *v, char *err, siz
         if (p[k].y - t.r < mny) mny = p[k].y - t.r;
         if (mxy < p[k].y + t.r) mxy = p[k].y + t.r;
     }
-    switch (orient(b, cx, 1, 1)) {
+    switch (orient_s(b, cx, s, 1, 1, 0)) {
     case 2: case 6: v->x = -mxx; v->y = -mny; break;
     case 3: case 7: v->x = -mxx; v->y = -mxy; break;
     case 4: case 8: v->x = -mnx; v->y = -mxy; break;
@@ -260,9 +381,15 @@ static int xlate_vector(const uint8_t *b, const LtCtx *cx, P2 *v, char *err, siz
     return 1;
 }
 
+int lt_tool_xlate_vector(const uint8_t *b, uint32_t n, const LtCtx *cx, double v[2], char *err, size_t errn) {
+    v[0] = v[1] = 0;
+    if (!b || n < LT_BODY_SIZE) { snprintf(err, errn, "lathe tool: record shorter than 0x%x bytes", LT_BODY_SIZE); return 0; }
+    Ls s = set_op_angles(b, cx); P2 xv;
+    if (!xlate_vector(b, cx, &s, &xv, err, errn)) return 0;
+    v[0] = xv.x; v[1] = xv.y; return 1;
+}
 int lt_make_op_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, uint8_t *o, char *err, size_t errn) {
     if (!b || n < LT_BODY_SIZE) { snprintf(err, errn, "lathe tool: record shorter than 0x%x bytes", LT_BODY_SIZE); return 0; }
-    if (cx->b_axis) { snprintf(err, errn, "lathe tool: a B-axis turning op (TurningOpUsesBAxis 0x1801780f0; SetOpAngles' B-axis branch) NOT DECODED"); return 0; }
     int ty = tool_type(b);
     if (ty == 5) { snprintf(err, errn, "lathe tool: custom tool (CUSTOMLTOOLCLASS) NOT DECODED"); return 0; }
     if (ty == 4 && b[B_DRL] > 6) { snprintf(err, errn, "lathe tool: a tap (DrillType %d > 6: Make_op_tool's Pitch / NumThreads branch) is NOT PORTED", b[B_DRL]); return 0; }
@@ -282,9 +409,10 @@ int lt_make_op_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, uint8_t *o, c
     double ff = bd(b, B_FAST) * m, sf = bd(b, B_SLOW) * m;   /* GetFastFR / GetSlowFR: 'R' -> negated */
     wd(o, 0x30, b[B_FAST + 8] == 'R' ? -ff : ff); wd(o, 0x38, b[B_SLOW + 8] == 'R' ? -sf : sf);
     memcpy(o + 0x56, b + B_NAME, 0x77); o[0x56 + 0x77] = 0;  /* strcpy0(.., 0x78) */
-    Ltr t; if (!get_ltool_rec(b, cx, &t, err, errn)) return 0;
-    rotate_ltool_rec(b, &t);
-    P2 xv; if (!xlate_vector(b, cx, &xv, err, errn)) return 0;   /* Xlate_t_center 0x18015dce0 */
+    Ls s = set_op_angles(b, cx);                           /* SetLToolAngles (the caller's, before Make_op_tool) */
+    Ltr t; if (!get_ltool_rec(b, cx, &s, &t, err, errn)) return 0;
+    rotate_ltool_rec(b, cx, &s, &t);
+    P2 xv; if (!xlate_vector(b, cx, &s, &xv, err, errn)) return 0;   /* Xlate_t_center 0x18015dce0 */
     t.c.x += xv.x; t.c.y += xv.y;
     uint8_t *L = o + T_LT;
     ws(L, 0, (int16_t)t.orient); wd(L, 8, t.r); wd(L, 0x10, t.w); wd(L, 0x18, t.h); wd(L, 0x20, t.a1); wd(L, 0x28, t.a2);
@@ -324,7 +452,7 @@ int lt_info(const uint8_t *b, uint32_t n, LtInfo *o) {
    op_tool_info before the pick: ToolPrmBase::SetPrvTool in CLtlPgCmn::GetToolProperty); FIRST_CALL = this[0x30] still 0.
    prev slot (+0x264) 0 -> 1; else NEW = Make_op_tool; not the first call: (slot differs or (|prev +0x240 - LATHETOOLCLASS +0xbc8|
    < tol and |prev +0x248 - +0xbd0| < tol and prev +0x250 (0 when prev +0x251 is 0) == (+0xbd9 ? +0xbd8 : 0))) -> the ltool
-   orientations (+0x1d8) differ; otherwise 1. The first call: 1. (+0xbc8 / +0xbd0 / +0xbd8 / +0xbd9 = 0: not B axis.) */
+   orientations (+0x1d8) differ; otherwise 1. The first call: 1. (+0xbc8 .. +0xbd9: SetOpAngles' state as Make_op_tool left it, lt_op_angles.) */
 int lt_orient_changed(const uint8_t *prev, const uint8_t *b, uint32_t n, const LtCtx *cx, int first_call, char *err, size_t errn) {
     int32_t ps; memcpy(&ps, prev + 0x264, 4);
     if (ps == 0) return 1;
@@ -332,8 +460,9 @@ int lt_orient_changed(const uint8_t *prev, const uint8_t *b, uint32_t n, const L
     if (!lt_make_op_tool(b, n, cx, nw, err, errn)) return -1;
     if (first_call) return 1;
     int32_t ns; memcpy(&ns, nw + 0x264, 4);
+    double c8 = 0, d0 = 0; int q8 = 0, q9 = 0; lt_op_angles(b, n, cx, &c8, &d0, &q8, &q9);
     double a0 = bd(prev, 0x240), a1 = bd(prev, 0x248); int q = prev[0x251] ? prev[0x250] : 0;
-    if (ps != ns || (fabs(a0 - 0.0) < cx->tol && fabs(a1 - 0.0) < cx->tol && q == 0)) return bs(prev, 0x1d8) != bs(nw, 0x1d8);
+    if (ps != ns || (fabs(a0 - c8) < cx->tol && fabs(a1 - d0) < cx->tol && q == (q9 ? q8 : 0))) return bs(prev, 0x1d8) != bs(nw, 0x1d8);
     return 1;
 }
 
@@ -488,5 +617,16 @@ int lt_calc_feed_speed(uint8_t *b, uint32_t n, const uint8_t *m, uint32_t mn, in
     double sf = tool_metric ? fr / 25.4 : fr;   /* SetFastFR 0x157880 */
     if (fabs(bd(b, 0x788) - sf) >= fabs(tol)) { memcpy(b + 0x788, &sf, 8); int one = 1; memcpy(b + 0x844, &one, 4); }
     if (b[0x790] != 'R') { b[0x790] = 'R'; int one = 1; memcpy(b + 0x844, &one, 4); }
+    return 1;
+}
+
+/* CLtlPgCmn::GetToolProperty 0x1801ab7f0 after Make_op_tool: op +0x520 / +0x528 / +0x530 / +0x531 = pclsLTool +0xbc8 / +0xbd0 / +0xbd8 /
+   +0xbd9, as SetLToolAngles (SetOpAngles) and Make_op_tool's Get_ltool_rec (the quadrant recomputed) left them. (Its later RotAxComp(3 / 9)
+   test zeroes +0x520 / +0x528 / +0x530 for a combination without one - the caller's.) 0 = refused (custom tool) */
+int lt_op_angles(const uint8_t *b, uint32_t n, const LtCtx *cx, double *a520, double *a528, int *q530, int *f531) {
+    if (!b || n < LT_BODY_SIZE || tool_type(b) == 5) return 0;
+    Ls s = set_op_angles(b, cx);
+    if (s.bd8 != 0 && s.bd9 == 0) s.bd8 = quadrant_from_orient(b, cx, &s);
+    *a520 = s.bc8; *a528 = s.bd0; *q530 = s.bd8; *f531 = s.bd9;
     return 1;
 }

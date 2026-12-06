@@ -2,7 +2,7 @@
  * mccore's bnci_to_nci / bnci_convert_section call through the ProbeThunk vtable (vt @0x180cff928: +0x48 header, +0x50
  * footer, +0x58 op data, +0x60 op start). #included by nci_ascii.c (it uses Ctx / Sink / warnf). Decode and citations:
  * formats/probe_post1.md. TEST-ONLY: runs only with MpNciEnv.probe_stage1 = 1 (mp_cli --probe-stage1); the app's
- * posting path keeps refusing probe ops (formats/user_decisions.md PRB-8, PENDING).
+ * posting path keeps refusing probe ops (formats/user_decisions.md PRB-8, answered 2026-12-05: TEST-ONLY until a Mastercam stage-1 NC exists).
  *
  * The probe text comes from the part's PROBE_DATA_ID record (class 0x4000 subtype 34, formats/probe.md 3.1) through
  * the minimal reader below (probe_arc_*), kept separate so that viewer/probe_data.h (branch probe-props) can replace it.
@@ -82,6 +82,8 @@ static const uint8_t *probe_arc_db(const ProbeArc *a, uint32_t *len) {
     *len = ln; return a->b + o;
 }
 
+static int probe_cs_lines(Ctx *x);   /* nci_ascii_probecs.c (#included after wo_planes) */
+
 /* ---- the writers (SysFile::Printf "%u\n" / "%s\n") */
 static void prb_pair(Ctx *x, unsigned code, const char *s) {
     sink_printf(&x->c->out, "%u\n", code); sink_printf(&x->c->out, "%s\n", s); x->c->st.lines++;
@@ -99,7 +101,7 @@ static void prb_line(Ctx *x, const char *t, size_t len) {
 }
 static void prb_str(Ctx *x, const char *s) { prb_line(x, s, strlen(s)); }
 /* one 1056 per text line (IrenStream::ReadString +0x38 loop). The stream's line splitting is Renishaw's (NOT DECODED):
-   ours = split at CR LF / LF, no line after a final line end (UNVERIFIED, formats/probe_post1.md 2.4) */
+   ours = split at CR LF / LF, no line after a final line end (PRB-11: confirmed by the Wine stage1 oracle on Ex1 / Ex2, formats/probe_post1.md 2.4 / 5.3) */
 static void prb_lines8(Ctx *x, const uint8_t *p, size_t n) {
     size_t a = 0;
     for (size_t i = 0; i <= n; i++) {
@@ -128,12 +130,12 @@ static void probe_write_header(Ctx *x) {
     if (c->f->metric == 1) prb_str(x, "UnitMode=Metric");
     else if (c->f->metric == 0) prb_str(x, "UnitMode=Imperial");
     else warnf(c, "probe header: part units %d (UnitMode line left out)", c->f->metric);
-    /* IprgCSManager::Save (+0x40) lines: the coordinate-system manager text is not stored in the part */
-    warnf(c, "probe header: IprgCSManager::Save lines (work coordinate systems) left out");
+    /* IprgCSManager::Save (+0x40) lines after UpdateWcs(true) (nci_ascii_probecs.c; formats/probe_post1.md 1.6) */
+    probe_cs_lines(x);
     prb_str(x, "PP_END_OF_PROG_HEADER_DATA");
     prb_str(x, "PP_START_OF_PROBE_DB_DATA");
     uint32_t n = 0; const uint8_t *db = probe_arc_db(&a, &n);
-    if (db) prb_lines8(x, db, n);                                  /* UNVERIFIED: stored file = SaveToStream text */
+    if (db) prb_lines8(x, db, n);                                  /* stored file = SaveToStream text (PRB-11, Wine oracle) */
     else warnf(c, "probe header: no probe database in PROBE_DATA_ID");
     prb_str(x, "PP_END_OF_PROBE_DB_DATA");
     prb_str(x, "PP_PROBING_HEADER_PLACEHOLDER");
@@ -152,14 +154,26 @@ static void probe_write_footer(Ctx *x) {
 }
 /* CProbeInterface::WriteNCOperationStart @18001ad00 (ProbeThunk +0x60) */
 static void probe_write_op_start(Ctx *x) { prb_pair(x, 0x412, " "); }
-/* CProbeInterface::WriteProbeOperationData @18001ada0 (ProbeThunk +0x58). Mastercam writes IprgProgram::SaveOperation's
-   text (re-serialised, "v26"); ours = the op's stored text (written by the part save, "v25"): UNVERIFIED / NOT DECODED */
+/* CProbeInterface::WriteProbeOperationData @18001ada0 (ProbeThunk +0x58): IprgProgram::SaveOperation's text of the loaded op
+   (PRB-9 answered 2026-12-05: write it). SaveOperation (PP_prgProgram FUN_1800b2430 -> FUN_1800b0100) writes the version line as
+   "v26" (0x1a); the rest of a loaded op's text comes back unchanged (Wine oracle: all 11 stored ops of Ex1 / Ex2 raw-identical to the
+   stored text but that field, formats/probe.md 15.7; an op edited here is stored as Renishaw's text already, PRB-13 / 15.7). So: the
+   stored text with its first line's leading "vNN" written "v26" (as viewer/probe_data.c prb_record_body). */
 static void probe_write_op(Ctx *x, int op_id) {
     MpNciConv *c = x->c; ProbeArc a;
     prb_str(x, "PP_END_OF_NC_OP");
     prb_str(x, "PP_START_OF_PROBING_OPERATION_DATA");
     uint32_t n = 0; const uint8_t *t = probe_arc_find(x, &a) ? probe_arc_op(&a, op_id, &n) : NULL;
-    if (t) { prb_lines16(x, t, n); warnf(c, "probe op %d: the stored op text is written (Mastercam: SaveOperation's re-serialised text)", op_id); }
+    if (t) {
+        uint8_t *v = malloc(n ? n : 1); memcpy(v, t, n);
+        size_t e = 0; while (e + 1 < n && !(v[e] == ' ' && v[e + 1] == 0) && !(v[e] == '\r' && v[e + 1] == 0)) e += 2;   /* the first field */
+        if (n >= 2 && v[0] == 'v' && v[1] == 0) {
+            static const uint8_t v26[6] = { 'v', 0, '2', 0, '6', 0 };
+            uint8_t *w = malloc(n - e + 6); memcpy(w, v26, 6); memcpy(w + 6, v + e, n - e);
+            prb_lines16(x, w, n - e + 6); free(w);
+        } else { prb_lines16(x, t, n); warnf(c, "probe op %d: the op text has no version line (written as stored)", op_id); }
+        free(v);
+    }
     else warnf(c, "probe op %d: no stored op text in PROBE_DATA_ID", op_id);
     prb_str(x, "PP_END_OF_PROBING_OPERATION_DATA");
     prb_str(x, "PP_START_OF_NC_OP");

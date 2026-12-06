@@ -162,6 +162,8 @@ int probe_regen_index(int i, char *err, size_t errn) {
 static int regen_prep(int i, RgJob *j) {
     memset(j, 0, sizeof *j); j->id = F.ops[i].id; j->k = -1;
     if (F.ops[i].opcode == 150 && camop_of(i) < 0) { j->probe = 1; return 1; }
+    /* a stored lathe / Mill-Turn misc op (formats/lathe_part_handling.md 9): its section written anew as Probe's (cui_lmisc.c lmisc_regen_index) */
+    if (lmisc_is_stored(F.ops[i].opcode) && camop_of(i) < 0) { j->probe = 2; return 1; }
     /* what Mastercam's regeneration does with a chain that lost entities (deleted geometry) is NOT DECODED (formats/align_geo.md 1.3):
        refused, the op stays dirty with its toolpath */
     if (uses_deleted(i)) { snprintf(j->err, sizeof j->err, "operation %d: its chain uses deleted geometry (regenerating it is NOT DECODED)", i + 1); j->failed = 1; return 0; }
@@ -216,7 +218,7 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
         int i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) i = q;
         if (i < 0) return 1;
         char e[300] = "";
-        if (!probe_regen_index(i, e, sizeof e)) { snprintf(err, errn, "operation %d: %s", i + 1, e); return 0; }
+        if (!(j->probe == 2 ? lmisc_regen_index(i, e, sizeof e) : probe_regen_index(i, e, sizeof e))) { snprintf(err, errn, "operation %d: %s", i + 1, e); return 0; }
         doc_dirty = 1; return 1;
     }
     if (j->inplace) {                                 /* camop_regen's tail */

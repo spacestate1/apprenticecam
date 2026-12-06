@@ -1087,10 +1087,233 @@ the grid lists the visible properties only).
 - **Probing configuration**: safety plane FUN_18000b1f0 / approach distance FUN_18000afb0 (15.5) read
   `<REG_KEY>\Mastercam Probing V<ver>\Configuration\Folder-Mastercam Application\Page-General\...`. The user's NTUSER.DAT
   (copied, tools/regf.py) has **no Mastercam Probing key**, so Mastercam would keep the dialog's own +0x4dc0 / +0x4db8 values -
-  their initial values (the CMCProbeDlg constructor) are **NOT FOUND** yet. The selected probe = CProbeInterface +0x60 (the probe DB's
+  their initial values (the CMCProbeDlg constructor) are **NOT FOUND** yet. -> found: 15.10. The selected probe = CProbeInterface +0x60 (the probe DB's
   selection, above).
 - **Verdict (task 3)**: the program side checks out end to end on Ex1 (statements, names, ids, children, whole op text byte-identical
   to Renishaw's; moves: Point / Plane / Circle / Cycle have no path in Renishaw and ours, 15.5). The Mastercam side does not:
   missing (1) set_op_prm_defaults(0x96) / the op record fill, (2) the probe DB read + tool creation of ShowToolDialog, (3) the
   safety-plane / approach fallback values with no registry key, (4) a Wine or real-Mastercam oracle of the record + NCI of a new
   op, (5) Web-Pocket's child generation (15.5). **Toolpaths > Utilities > Probe stays greyed.**
+
+### 15.10 The new-op record: port + oracle against the stored Probe ops (2026-12-03, branch probe-newop)
+- **Port** (viewer/probe_newop.c / .h, not linked into the app yet): `prb_op_prm_defaults` = set_op_prm_defaults(0x96) (mccore
+  0x18004de40, work/probe/dump/mccore_set_op_prm_defaults.c l.100-147 + l.3567-3570; every opcode-gated block in between is skipped
+  for 0x96); `prb_newop_op` = InitOperation's steps for 0x96 (decomp/mccore_ops.c: l.259, the copy branch l.698-748 / l.1388-1396,
+  NC name l.1419-1424, l.1453, l.1480, the from-defaults block l.1648-1656, l.1662-1665, l.1698-1701, init_operation_db
+  core_oplib.c 0x18004c790, l.1725-1728, l.1735-1738) + probe_interface's tool step (mcprobe @180003940); `prb_db_probe` = the probe
+  DB read ShowToolDialog does (CarrouselNumber prop 3, ToolOffsetIndex prop 0x1a, GetStylusParameters props 0x12-0x17);
+  `prb_tool_block_from_probe` = ShowToolDialog's block fill (mcprobe l.17065-17150); the tool-system lookup by name (l.17180-17330:
+  a tool whose +0x56 name is the probe's -> its old-format tool copied back) is the `found_tool` input (the caller passes the
+  part's TL_ID body of that name). Every field set is listed with its source in `prb_newop_fields[]`.
+- **Oracle** (tools/tests/probe_newop_rec_test.sh -> _test.py; fails below 44 rows equal everywhere): no new-Probe-op record exists, so every stored Probe op
+  of Ex1 / Ex2 (11) is rebuilt the way it was created - the first one per part from defaults (+ ShowToolDialog, with and without
+  the part's tool = 13 rows), every later one as InitOperation's copy of the previous Probe op (17028 = y) - and compared field by
+  field with the stored op (inputs taken from the part: op id, group +0x28c, machine group +0x554, newest prior op, probe name +0x336).
+
+| op + | ours | equal | verdict |
+|---|---|---|---|
+| +0 id, +4 opcode, +0xcc, +0xdc, +0xf2, +0x141, +0x28a, +0x28c, +0x32c | InitOperation / init_operation_db / set_op_prm_defaults | 13/13 | match |
+| tool block +0x2e0 .. +0x568 (number, 0x12, 2, stylus dia / radius, offset index x2, 4, probe name, +0x538 UnitMode, +0x550, +0x554) | ShowToolDialog | 13/13 | match |
+| +0x54c (tool +0x26c display type) | 3 | 11/13 | the "new tool" rows (block from the probe alone) give 3, stored 0 = the part tool's value (the lookup rows copy it: equal) |
+| whole block +0x2e0, 0x288 bytes | found tool | 6/13 | defaults rows: only the tool file path +0x3f0 differs (19-20 bytes: the stored TL_ID keeps the X6 path, the op the X9 one - re-pathed on conversion, NOT DECODED where); copy rows: ex2 +0x540 (1 byte: op 1 has 1, its copies 0 - a later edit, NOT DECODED); "new tool" rows: 71 bytes (+0x330 = 8 and the tool file path +0x3ae: CreateNewFromOldTool, NOT PORTED) |
+| +0x568, +0x56a, +0x56b, +0x890, +0x8d8, +0x938-0x950, +0x958-0x9b0 (incl. +0x9a0 = -pi/2 bit-exact), +0xb98, +0xc1c, +0x1150, +0x11c0, +0x11c8 | set_op_prm_defaults / InitOperation | 13/13 | match |
+| +0x170 NC name | newest op's | 11/13 | ex2 op 1 is the part's first op: init_operation_nci_path (NOT PORTED) names it |
+| +0xf8 / +0xfc / +0x100 | 100 / seq / 2 | 9/13 | the 4 defaults rows: stored 0 / 100 / 10 = config seq_num / seq_num_inc (input NOT PORTED); +0xf8 = 0 vs set_op_prm_defaults' 100: NOT EXPLAINED |
+| +0x930, +0x9b8 | 1 (from defaults only) | 9/13 | defaults rows: stored 0 (copies inherit 0) - a later write NOT DECODED |
+| +0x6 comment | empty | 0/13 | probe_interface sets it after edit_operation (GetOperationComment, mcprobe l.2650-2656) - later path, expected |
+| +0x7e, +0x80, +0x94 (stored 00 01), +0xd8 | 0, -1, 1, 1 | 0-1/13 | written by the NCI regenerate / op-manager paths after creation (+0x7e = 1 / 9, +0x80 a pointer-like value, +0x95 = 1); expected to differ, the writer NOT DECODED per field |
+| +0x868 | !(Type == 2) / 2 / 1 | 4/13 | l.1662-1696 ported (inputs: machine Type = 2, the control's CtrlToolInfo +10 unknown): the defaults rows match (0); the copy rows match only if the control's +10 == 2 (consistent with all 9 stored, not read - the control definition is NOT PORTED); +0x870 = GetToolChgPos (stored 250, 250, 250) NOT PORTED |
+| +0xc17 | 1 (l.1728) | 0/13 | stored 0: a later write NOT DECODED |
+
+  Not ported (stored ops have values there our record leaves 0): CtrlToolComp +0x56c, init_operation_nci_path, the seq config,
+  FUN_18004c890 / FUN_18004b6c0 (op +0x2b8 region), GetToolChgPos (+0x868 / +0x870), init_misc_values (+0x784 / +0x7b0), the planes
+  (+0x57e .. +0x764, +0xc98), timestamps +0xcb8, version +0x11b0, CreateNewFromOldTool / tool-system add (+0x140), and the X9-vs-2017
+  code differences (the parts are X9 files, our decomp is 2017).
+- **Initial safety plane / approach distance (task 3, closes 15.9's NOT FOUND)**: the dialog (CMCProbeDlg) has no initial value of
+  its own - mcprobe writes +0x4db8 / +0x4dc0 only in FUN_18000afb0 / FUN_18000b1f0 (l.7501 / l.7623) and the edit paths. They read
+  `...\Mastercam Probing V2.1\Configuration\Folder-Mastercam Application\Page-General\Approach distance|Safety plane`, "Value"
+  (inch) / "MetricValue" (metric), which CProbeInterface::Configure_Registry (@180013860, run at every interface init l.14386)
+  creates when missing with **1.0 / 25.0** for both (.rdata 0x1800371cc / 0x1800371d0, l.13483-13501; written only on
+  REG_CREATED_NEW_KEY). The user's hive has no such key, so a first run gets 25.0 mm / 1.0 in (`prb_cfg_safety_plane_default` /
+  `prb_cfg_approach_default`). Exception: the safety plane is CProbeInterface +0x58 when +0x50 is set (exports SetHasUserSafetyPlane /
+  SetUserSafetyPlane, no caller in mcprobe - NOT DECODED who calls them).
+- **Status of the 15.9 list**: (1) op record fill - ported as far as decoded, 44 of the 60 table rows equal on all 13 rebuilds, the rest above is NOT PORTED / NOT
+  DECODED; (2) ShowToolDialog - DB read + block + lookup ported, the new-tool add (CreateNewFromOldTool) NOT PORTED; (3) safety /
+  approach - closed; (4) real-Mastercam oracle (windows_checklist 17) - open; (5) Web-Pocket child generation - unchanged (15.8:
+  ids / names ported; 15.5: the children's own properties / moves NOT DECODED); (6) inch newop oracle - open. **The Probe menu stays greyed.**
+
+### 15.11 More of the new-op record ported (2026-12-03, branch probe-newop; supersedes 15.10's rows below)
+probe_newop_rec: **44 -> 51 fields equal on all 13 rebuilds** (tools/tests/probe_newop_rec_test.sh EXPECT = 51). The test now
+reads the machine group, control pages and axis combination from the part (one control / combination in each sample part).
+
+| op + | ported from | equal | note |
+|---|---|---|---|
+| +0xf8 / +0xfc / +0x100 | OMsetOperationToMachine (mastercam.dll @1803259d0, decomp/mastercam_opsettomachine.c, called by InitOperation l.2437): program # = machine group op_group +0x1178, (int)StartSeqNum / (int)SeqNumInc = control page 8 ent +0x80 / +0x88 (100 / 10 in both parts) | 13/13 | explains the stored +0xf8 = 0 (the group's program # is 0; set_op_prm_defaults' 100 is overwritten) |
+| +0xae8 | same: the 20 coolant shorts +0xaea summed != 0 (ValidateCoolant itself NOT PORTED) | 13/13 | |
+| +0x56c | InitOperation l.1463-1477: CtrlToolComp()[9]; the control's nc_path_comp_ctrl = control +0xcf4 (mccontrol AddNcPath: control +0x238.. -> page 9 ent +0x80..) = page 9 ent +0xb3c, byte 9 = ent +0xb45 (1 in both parts) | 13/13 | |
+| +0x870 | GetToolChgPos (decomp/mdef_toolchgpos.c): the axis combination (ASSOC sub 26) body +0x368 (metric) + 0xf8 / 0x118 / 0x138 = 250 / 250 / 250 (as viewer/lathe_axis.c la_tool_chg_pos), AddWCSOriginToPt3D / view_to_world with the op's WCS view at l.1688 - before InitOperationViewsToActivePlanes (l.1773), so set_op_prm_defaults' zero view (defaults) or the copied op's | 13/13 | only an identity view (view 0 / 1, no origin) is ported; copies keep the previous op's value (the control's GetToolMT +10 = 0, page 9 ent +0x2a8) |
+| +0x330 | ShowToolDialog's new tool: CreateNewFromOldTool / AddTool -> GetOpToolInfo, ported as the app's toollib.c tool_op_info on the block (prb_new_tool_block): coolant old style 8 | 13/13 | the new-tool rebuilds now differ only in the tool number (ex1: the DB's carousel 2 vs the stored 1) and GeometryFile +0xce (the install's MILL\TOOLS\LOLLIPOP.mcx-9: NOT DECODED where it is chosen); +0x54c DisplayType: ShowToolDialog's 3 vs the stored tool's 0 (GetOpToolInfo's DisplayType NOT DECODED) |
+| +0x96 | InitOperation l.1989: FUN_1800b73e0 (decomp/xformop/xform_assoc.c) = 1 when the op list is empty or an op has +0x96 | 11/13 | ex2 op 1 (the part's first op) stores 0: a later write, NOT DECODED |
+| +0xc98 | l.1860-1862 = the Tplane origin +0x5c0 after the plane step (prb_newop_planes; the views are an input - the active planes at creation are not in the file, the test passes the stored op's) | 12/13 | ex1 op 9 stores op 7's Tplane origin while its own Tplane is at 0: its Tplane was changed after creation (+0xc98 keeps the creation value) |
+| +0x868 (copies) | l.1666-1696 with the control's GetToolMT +10 (page 9 ent +0x29e + 10) = 0 in both parts: a copy keeps l.1662's 1 | 4/13 | the 9 copies store 0: a later write NOT DECODED (or the X9 control layout differs - page 9 offsets are the 2017 ones) |
+
+**Still not ported, with the reason:**
+- **The arc filter block** op +0x2b8 .. +0x2e0 (FUN_18004c890 -> FUN_18004b6c0, decomp/mccore_filter.c l.3030): the values are the
+  globals filter_max_error / _min_radius / _max_radius / _look_ahead / _create_arcs_* / _one_way / _reduce_tol_*; their only writer in
+  mccore is FUN_18004dd30 (l.3067: an op's block -> the globals, run when an op's NCI is filtered), so a new op gets the block of the
+  last op filtered in the session - not in the file. Measured: Ex1 0.0127 / 0.12 / 2500 / look ahead 100, Ex2 0.001 / 0.005 / 100 / 100,
+  neither found in the part's control or machine records.
+- **init_misc_values** (mcmill CMiscInit::InitMiscVals 0x1801a2790): SetMiscValuesFrom = |control GetMiscIntRealFromOpDefs - 1| = 1
+  (page 9 ent +0xd60 = 0) -> InitToPostText, the post's misc values; the machine's post field reads "...\Mill\Posts\NONE.pst" (an earlier name's
+  tail "...Renishaw 4X Mill.pst" follows in the field) - no post to read: Ex1's ops store misc int 1 = 2, Ex2's 0. NOT PORTED (no post).
+- **init_operation_nci_path**: the first op's NC name = COpMgrTree::InitFileName(2, ..) (mastercam.dll, the user's naming rules) with
+  the creating user's NCI folder (Ex2 op 1: C:\Users\...\my mcamx9\Mill\NCI\PROBING EXAMPLE 2_MM.NCI); the general naming rules are
+  NOT PORTED (as mcam_saveops.c). FUN_1801df580 (the NCIPrefix rewrite of a non-empty name in OMsetOperationToMachine) NOT DECODED.
+- **The planes themselves**: InitOperationViewsToActivePlanes = the active planes (the app's cam_planes_to_record writes system planes
+  only); GetMatchingWorkOffset (BuildWorkOffsetMap) NOT DECODED.
+- **Web-Pocket with invalid values** (the default new Web-Pocket; DONE in 15.12): Renishaw writes no record for its Side / End children (newop oracle).
+  Decoded so far: Side's GenerateToolPath FUN_180133bf0 returns 0 with no record when the statement whose id is its +0x44 (set by
+  FUN_180041450) has errors (FUN_180043450 -> FUN_18003e960: the error list +0x200 .. count +0x218, appended by FUN_180048570);
+  FUN_18013bc60's failures set property errors (FUN_1800430f0 -> FUN_180043010), which FUN_18004cb40 / FUN_18004c6c0 copy into that
+  list after a validation pass (FUN_180051510: clear, vtable +0x68, collect). NOT ESTABLISHED: that +0x44 is the parent's id and that
+  the validation pass runs on the new Web-Pocket before generation - so the case stays refused (probe_moves.c), not ported.
+
+### 15.12 The new-op record, session state and the Web-Pocket error chain (2026-12-05, branch probe-newop2)
+probe_newop_rec: **51 -> 53 fields equal on all 13 rebuilds** (EXPECT = 53; commit 1ca69304). The test now also passes the op's
+PROBE_DATA body (probe_interface's steps after edit_operation) and a File > Open step. Dumps cited below are in
+~/mastercam-re/work/probe/dump/.
+
+| op + | decoded from | port / equal |
+|---|---|---|
+| +0x6 comment | mcprobe probe_interface l.2645-2660: after edit_operation(op, 1, ..) GetOperationComment (@1800151f0, l.14004: StartTransactionEx(2), SetCurrentOperationNum, GetNextStatement(-2, -1, E_ITERATE_ALL) = the first statement, its GetName = IprgStatement +0x18) -> strcpy_s into op +6 when not empty; then bnci_regenerate(op, 0, 1, 1, 1) (failure: OMdeleteOperation) | prb_newop_after_edit; 10/13 (compared as a C string: strcpy_s leaves an older comment's tail after the NUL, as Ex2 op 8 / 13 store). Ex2 op 1 x2: a user comment ("Pick-up the top of part as Z zero"); Ex2 op 15 starts with an If (stored name empty): the If's GetName NOT DECODED (refused, comment kept) |
+| +0x95 | mccore edit_operation (decomp/mccore_edit_operation.c l.3136-3138): set after OMselectOperation = selected; list_op_select / list_op_set_by_nci / LoadOperations also use it | ported, 13/13 |
+| +0x94 | init_operation_db writes the short +0x94 = 1 (dirty, +0x95 = 0); the stored ops have 0 | the write of 0 after regeneration NOT DECODED (candidates list_op_set_by_nci, FUN_180944830, FUN_180948750, FUN_1809566d0, mastercam.dll FUN_180145b50 bnci_update branch) - 0/13 |
+| +0x9b8 .. +0xae7 | op_paths_ok (mccore 0x1800d3a70, mccore_op_paths_ok.c l.510-526), run on every op at each File > Open: get_db -> FUN_1802d5c80 -> FUN_1802d1b60 (mccore_file_open_finish.c l.413) -> FUN_1802cc350 (mccore_open_ops_paths.c l.123) -> op_paths_ok(op, 0, .., 1). Non-wire op with the aux name +0x9b9 empty, or +0x9b8 == 0 and opcode not 0x11 / 0x4d -> memset(+0x9b8, 0, 0x130) | prb_newop_file_open (the creation value 1 survives only until the next open); 13/13. The NC name re-path (l.156-195: the folder does not exist -> path_exists, file-system state) NOT PORTED |
+
+**Session / UI state, documented (not comparable with a stored op):**
+- +0x7e = the Toolpaths Manager position: AddListAndInit (0x180905b70, mccore_op_slot_select.c l.240) = the insert position (1 for
+  an empty list, count + 1 when out of range); list_op_nslot (0x1800bf340, l.62-63) renumbers 1..n in main-list order and runs in
+  save_db, list_op_move and bnci_to_nci - the stored value is the position at the last save.
+- +0x96 = the tree item's expanded state: COpMgrTree::OnItemexpanded, LoadOperations, LoadTree write it; at creation FUN_1800b73e0
+  (15.11). Ex2 op 1's 0 = collapsed later.
+- +0xd8 = the toolpath display flag: init_operation_db = 1; DisplayOperationBnci, ToolpathDisplaySelectedOperations, LoadOperations
+  (cleared when not selected and this +0x7598) write it.
+- SetHasUserSafetyPlane / SetUserSafetyPlane (CProbeInterface +0x50 / +0x58; the constructor sets +0x50 = 0, mcprobe l.12501; only
+  SetHasUserSafetyPlane l.276-286 sets 1): no binary of the install names these exports (only mcprobe.dll holds the strings); mccore's
+  ProbeThunk binds ProbeWriteHeader / Footer / Operation / OperationStart, LoadProbeInterface, BNCIProbe, RunProbeDialog(- New
+  Operation), probe_tool_dialog, RunProbePostProcessDlg, CheckForProbeInfo, AttachMCProbeDll, FreeProbeResourceHandle only. So in
+  Mastercam 2017 the safety plane is always the Configure_Registry default (15.9). Closed.
+
+**NOT DECODED (searched; evidence in the dumps):**
+- +0xc17: the only 2017 writer is InitOperation l.1728 (= 1); the only reader mclathe MTPg3Params::UpdateOpTplanes (with +0xc18 =
+  a tplane id; mclathe_updateoptplanes.c). No clearing writer in mccore / mastercam / mcmill / mcprobe / mclathe / mcmsurf
+  (mccore_disp_c17_930_9b8_868.txt, mastercam_disp_*, mcmill_disp_*, mclathe_disp_c17.txt, mcmsurf_disp_c17.txt); the stored ops have 0.
+- +0x930: mastercam.dll FUN_180145b50 (multi-op Edit common parameters, mastercam_edit_common.c) copies +0x930 .. +0x958 from the
+  current op and sets +0x930 = (combo == 1); the writer of a Probe op's 0 NOT DECODED (9/13).
+- +0x868 for copies: needs CtrlToolInfo +10 == 2 (CCNCMachine::CtrlToolInfo mdef 0x1800735a0 -> GetToolMT control +0x4d1e or GetTool
+  +0x4c0a; AddNcPath snapshots control +0x456 into page 9 ent +0x29e; both parts read 0 there, mdef_ctrltoolinfo.c /
+  mccontrol_gettool.c); the copies' stored 0 unexplained (4/13).
+- +0x80, the tool's slot / GeometryFile / DisplayType (15.11), the arc filter block, init_misc_values, the NC naming and the planes:
+  as 15.11 (session globals / no post / the user's naming rules / the active planes).
+
+**Web-Pocket error chain (ported, probe_moves.c wp_errors; PP_prgProgram_all.c):**
+1. +0x44 = the parent statement's id (ESTABLISHED). Every statement class's vtable slot 99 (+0x318) = FUN_180041450 sets +0x44
+   (asserts >= 0 or -2 / -3). The insertion helper FUN_18007b780 (prgProgram.cpp 0x16df-0x171a) calls it with the parent's id for
+   E_INSERT_CHILD_FIRST / LAST (3 / 4) and the sibling's +0x44 (FUN_18003cd30) for BEFORE / AFTER (1 / 2); CreateStatement =
+   FUN_180091bb0 (factory FUN_18008a410, GetDefaultName FUN_18007c480, FUN_18007b780); the paste path FUN_1800a42e0 and the reader
+   FUN_180052f50 do the same (-2 = top level). The Web-Pocket's FUN_1801382d0 creates its 4 children with location 4.
+2. The validation pass runs before every statement's generation (ESTABLISHED). mcprobe's recursion calls IprgStatement::
+   GenerateToolPath (+0xa0) = FUN_1800c8490 (CprgStatement COM vtable 0x180313698 slot 20; prgStatement.cpp 0x166-0x19c): when the
+   statement's +0x55 is set (else nothing is generated) it runs FUN_180051510(stmt, &valid, 1) before the class's slot 9 (+0x48), in
+   both branches (the measured / calibration / profile families 0x10 / 0x14 / 0x16 first need FUN_18004deb0, else return 0). FUN_180051510: FUN_18004deb0; the error lists cleared (FUN_18003f070 / FUN_18003efe0); the class's slot 13 (+0x68) - for
+   the Web-Pocket (vtable 0x1803416c8) FUN_18013a660 = its own slot 9 FUN_18013ca70 into scratch streams, so FUN_18013bc60 sets its
+   property errors; then FUN_18004c500 + FUN_18004cb40 -> FUN_18004c6c0: every visible property (+0xe0) with an error (+0xc0 / +0xd0)
+   adds "%s : %s" to the statement's error list (FUN_180048570, list +0x200, count +0x218) or warnings (FUN_180048340). (When the
+   program's +0x1dc - 4 < 3 an invalid statement raises error 0x59e instead - a mode the paths oracle does not use.) The other caller
+   FUN_180096320 is a deferred queue from FUN_18009dcf0 (program +0x148 stream), not needed for this chain.
+3. Side (vtable 0x1803406f8) slot 9 FUN_180133bf0 and End slot 9 FUN_18011b040: FUN_180137200, then FUN_18007aec0(program, +0x44) =
+   the parent, FUN_180043450 -> FUN_18003e960 = its error count; > 0 -> return 0, no record.
+4. FUN_18013bc60's checks (all ported, in its order; precision 4 / 5 decimals, FUN_180049540): 0x84 == 2 && 0x85 == 1 && 0x12 == 2 ->
+   0x843 on 0x12 (return); P1.z != P2.z -> 0x25f on 0x21 / 0x22 (return); inside: w - 2 s <= max(standoff, backoff) + 2 tip radius
+   -> 0x2e0 / 0x83c on 0x23; outside: w <= 0 (FUN_180050970) on 0x23; ends == 2: l1 + l2 > |P2 - P1| (moved by s) -> 0x2b6 on 7 / 8;
+   l1 / l2 < 0 (FUN_180050480) on 7 / 8; inside: |P2 - P1| < that tip size -> 0x81c on 0x21 / 0x22; outside: |P2 - P1| < 0.01
+   (inch 0.01 / 25.4; FUN_1802011e0 = CMaVector(P2 - P1).Magnitude) -> FUN_180049370 on 0x21 / 0x22 (return). NOT PORTED:
+   FUN_1801381a0 (prop 3) and FUN_1800505a0 (prop 5, 2 .. 1000): a Web-Pocket failing only those generates in the port.
+   Errors only on hidden properties are not collected: the children would then generate from their own stored properties
+   (FUN_18013ca70 did not set them) - refused NOT DECODED. FUN_180136b20 failing (no cycle / tip): the reader does not run.
+Oracle (tools/tests/probe_wpvar_test.sh, Wine `paths` on Ex1 + Renishaw's default new Web-Pocket with edited values,
+~/mastercam-re/work/probe/oracle/wpvar): web_ok 34 / 34 moves, pocket_ok 23 / 23 moves (max |dxyz| 0), web_p1p2 / pocket_nar /
+web_neg7 no path = no path: **5 / 5 MATCH**; probe_newop_test.sh 4 / 5 -> **5 / 5** (the default Web-Pocket: no path, as Renishaw).
+## 16. Probing dialog gaps + posting decode (branch probe-dlgpost, 2026-12-05)
+
+### 16.1 The string and TOLERANCE property editors (PP_prpPropCollection)
+- **String rows** (CprpPropString; the row factory FUN_180002490 makes it for STRING_ANSI 5, STATEMENT 13, STRING_UNICODE 15): the
+  edit box FUN_18005be80 (control id 0x1fb, EM_LIMITTEXT 500) is made when the row is not read-only and the edit flags have bit 1
+  (value 1). Stored ops: Update 0x15 / 0x14 / 0x1d / 0x1f, Cycle 0x8 / 0xa / 0xc have edit 1; names / Feature / Probe (0x5, 0x9,
+  Label names: edit 2 / 0x402) are picked through the "..." button (probe database for Cycle 0x9, CS selection for Cycle 0x29 /
+  Update 0x1e / 0x20; those pickers are NOT PORTED - the rows stay read-only). Keys (FUN_18002d2e0): ANSI mode (STRING_ANSI) rejects a
+  character >= 0x80; the property's invalid-character list (GetInvalidCharacters +0x1e0, set by FUN_180047450) rejects
+  `!£$%^&*()+="/|<>`¬?;:'@#~[{}]` (PP_prgProgram l.303324) on Update 0x15 (init FUN_1801ef190) and Toolsetting 0xb (FUN_1800d9bf0;
+  also LatheToolUpdate 0x15, FUN_1800756f0, not a stored type). Enter / focus loss commits (FUN_18005c320: SetPropertyString +0xa0
+  only when the text changed), Esc cancels. The text is stored as typed; '~' / '|' are escaped by the token writer FUN_18004e810.
+  Port: probe_data.c prb_prop_editable (bit-4 saved edit flags & 1) / prb_string_set (characters typed one by one: a rejected one is
+  dropped; how a paste is filtered: NOT DECODED); the grid edits the value text (pd_set_prop).
+- **TOLERANCE rows** (CprpPropTolerance FUN_1800619b0, edited in the grid row): kinds 1 / 2 / 3 get the linear viewer
+  (prpLinearTolViewer, ShowNominal off: upper box 0x322, lower box 0x323; kind 3 = X / Y / Z), kinds 4 / 5 the GD&T viewer (the value;
+  type / material menus by the edit-flag bits: NOT PORTED). Box commit FUN_18002ea30: swscanf "%lg", a failed parse keeps the old
+  value. FUN_18005df90 (change code 2 / 4): upper := new when |new - old| >= DAT_180147f70, the same for lower, then lower - upper >=
+  DAT_180147f70 swaps them; DAT_180147f70 = 1 / 10^4 (static initialisers 0x1800df080 -> 0x180147f80 -> 0x1800df0c0; 1e-11 slack). GD&T
+  value FUN_180061530 case 4: unchanged when FUN_180035bb0(new, old, 1e-4). Stored by FUN_1800600c0 -> FUN_18005e170 ->
+  SetPropertyTolerance (+0xb0); the token text by the tolerance writer (prb_tolerance_build). A row marked Default (0x100) / None (0x200)
+  shows "<< %s >>" (Default Rectangular 32009 / Default True Position 32001 / Default 32007) / "<< None >>" (32008); how it leaves that
+  state: NOT DECODED, read-only here. A field whose element nEditFlags lack its bit (2 upper, 4 lower; GD&T 4 = value) is refused.
+  Port: prb_tol_set ("E:upper|lower|value=V"); the Qt grid gives an editable tolerance one child row per field (labels ours; the
+  viewers' own layout NOT DECODED).
+- **Oracle** (tools/tests/probe_dlg_cases.txt, run with `probe_edit_test.sh --run`, Wine on OUR archive; outputs copied to
+  ~/mastercam-re/work/probe/oracle/cases so the default run checks them): Update 0x15 "4", "4!5~|x" (-> "45x"), Ex2 "7"; Cycle 0x19
+  upper 0.1 / lower -0.2 / lower 0.3 (swap) / upper 0.05005 (no change), 0x1a Z upper, 0x1b lower, 0x20 GD&T value 0.3: moves MATCH
+  and SaveOperation text IDENTICAL on all 11 (Renishaw reads and re-writes our tokens unchanged; the swap / threshold rules themselves
+  are from the decode above). Point 0x4 (a Default tolerance): refused.
+
+### 16.2 Apply, Help and the panes
+- **Apply (12321)**: enabled in dialog 101's resource; no command handler for it in the message map chain (CMCProbeDlg 0x180035d10 ->
+  MCDialog -> UIDialog): clicking does nothing. Ported so (enabled, no action).
+- **Help (9)**: MCDialog OnHelp -> LaunchHelp -> get_dialog_help(26, 101) = "MCProbe.chm", HH_HELP_CONTEXT 101 (the chm's #IVB map:
+  McProbe\Probing_Dialog_box.htm). The app has no help viewer (like the backplot Help, cui_backplot.c): NOT PORTED, disabled.
+  FUN_180001370's inside: NOT DECODED.
+- **Tree pane** (pvwProgramViewer): an item's fields FUN_180089bb0 = GetNameOfStatementType (+0x158; string 0xbe9 when it fails) and
+  GetName (+0x18); icons from bitmap 104 of PP_resResources_EN by GetStatementIconIndex (Point 1, Line 2, Circle 3, Plane 4,
+  WebPocket 7, Cycle 0x10, GCodeBlock 0x11, Report 0x12, Update 0x13, If 0x1a, Else 0x1c, Goto 0x1d, Label 0x1e). How the label is
+  composed from them (the "%s: %s" / ": " concatenations at l.57737 / 79413 / 80965 / 81167 of the dump belong to other items): NOT
+  ESTABLISHED - the tree keeps the name (ours). Icons: NOT PORTED (the bitmap would come from the user's DLL at run time).
+- **Grid pane**: a row's name = the full property name, "a|b" shown "a : b" (PP_prpPropCollection l.47404 / 47462 "%s : %s"); the value
+  = the token text without units. Grid order / grouping, POSITION display: NOT DECODED (ours as before).
+- **Help pane 1003** (CprpInfoViewer): group box "Help information" (32005) + rich text + a metafile picture, the text by (state,
+  property id) registered per class (e.g. Point 4 -> 928 rectangular / 1125 GD&T, 7 -> 930, Cycle 0x1b -> 2022). The registration
+  table is not extracted and the paint is NOT DECODED: the pane stays empty.
+
+### 16.3 Load step: Update 0xb == 5 and the Plane axis flags
+- **Update 0xb == 5** (FUN_1801e9bc0 l.299931-300050, FUN_1801ebe90): 0xd := 2 (FUN_1801e6440); T = the statement prop 5 names; its
+  slot 75 gives a / b / c for 0x19 / 0x1a / 0x1b (0 when not found: Point 0, Arc 0, Web-Pocket c); SetReadOnly(0x19..0x1b, 0); a or b:
+  the CS prop 0x1d names, |GetRotationAngle| > DAT_18044af68 turns both on (GetRotationAngle = acos((X.x + Y.y + Z.z - 1) / 2) 180 / pi;
+  CS manager state: NOT PORTED - refused; only a Plane sets a / b); exactly one on: that prop SetLong 2 + SetReadOnly(1); 0x10..0x12
+  flags 0; FUN_1801e62a0 per prop (0x19..0x1b visibility only). FUN_1801ebe90 then: 0x1e SetReadOnly(-1). 0xb == 1: 0x20 read-only =
+  (original 0xd == 3), 0x1e read-only 0 (added for 0xb 1 too).
+- **Cycle copy** (FUN_1801ebe90, 0xb 1 / 5): P = the statement whose id is F +0x44 (F = the one prop 5 names; +0x44's meaning NOT
+  ESTABLISHED, cf. 15.11); when P is a Cycle and the original 0xd is 2 / 3: 0x1f := Cycle 0x28 and 0x20 := FUN_18003cd40(0x1f) (the CS
+  manager's WCS text of that name, FUN_1800f91d0; "<< %ls >>" of string 0x879 when not found); 0xb 5 with original 0xd 2 also 0x1d /
+  0x1e. Not a Cycle: a probe-database lookup (type 0x120e0000, +0x298). Ported only where it changes nothing: every Cycle of the op
+  names (0x28) what 0x1f (and 0x1d) hold; otherwise refused.
+- **Plane slot 75** (FUN_18012c650 l.179896): p = 4 + inch; |+0x98| == 0 regenerates the Plane (FUN_1801306f0: +0x428 = +0x98 = the
+  gen_plane normal; it also rewrites props 0x10 (= n), 0x11 (read-only), 0x13 and 0x24..0x27 - partly NOT DECODED); flags 0x10..0x12
+  = |n_i| > 0 at p decimals; 0x19..0x1b on when the angle between n and that axis is within [60, 120] at 4 decimals. Because the load
+  always regenerates (+0x98 is a run-time field) and the rewrites are not decoded, an Update naming a Plane stays refused (0xb 1 and 5).
+- **Oracle** (Wine, `--run`): upd_pt_b5 (Ex1 op 7 Update2 -> 5) and upd_wp_b5 (Update6, Web-Pocket: 0x1b = 2 read-only) moves MATCH,
+  SaveOperation text IDENTICAL; upd_pl_b5 (Ex2 op 8, a Plane): our load step refuses (the dialog says NOT DECODED); Renishaw's text
+  differs in 7 visibility bits (0x15..0x18, 0x1c hidden, 0x19 / 0x1a shown). The 42 earlier cases unchanged (22 / 22 MATCH, saved text
+  22 / 22).
+
+### 16.4 Posting (PRB-9 / 10 / 11)
+SaveOperation's "v26" text, the CS manager lines (UpdateWcs, fixMatrix, OrthoNormalize, CprgCSManager::Save) and the Wine stage1 oracle:
+formats/probe_post1.md 1.5 / 1.6 / 5.3; the mcpost probe items (tool list probe entries, wrtt 1056, comment_probe$ return 2, ReadNci
++0x24da, the past-the-end record): probe_post1.md 2.4 / 2.5 / 5. Posting stays TEST-ONLY (PRB-8).

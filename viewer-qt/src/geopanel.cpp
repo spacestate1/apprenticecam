@@ -72,7 +72,7 @@ static int op_exp(void *u, const char *h) {
         it->hdr->setAutoRaise(true); it->hdr->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         QFont f = it->hdr->font(); f.setBold(true); it->hdr->setFont(f);
         it->box = new QWidget; auto *bl = new QVBoxLayout(it->box); bl->setContentsMargins(14, 0, 2, 4); bl->setSpacing(2);
-        int key = geo_cmd * 64 + it->exp_ix; bool closed = g_closed.value(key, false);
+        int key = (p->src_ ? 0x10000 : 0) + p->command() * 64 + it->exp_ix; bool closed = g_closed.value(key, false);
         it->hdr->setArrowType(closed ? Qt::RightArrow : Qt::DownArrow); it->box->setVisible(!closed);
         QToolButton *hb = it->hdr; QWidget *bx = it->box;
         QObject::connect(hb, &QToolButton::clicked, hb, [hb, bx, key] {
@@ -270,7 +270,9 @@ static void op_nstep(void *u, int cminus, int cplus, int en) {
 }
 static const CuiPanelOps QT_PANEL = { op_exp, op_end, op_label, op_radio, op_check, op_toggle, op_num, op_inum, op_combo, op_tab, op_text, op_tbtn, op_nstep };
 
-GeoPanel::GeoPanel(QWidget *parent) : QWidget(parent) {
+/* the wireframe commands' panel model (core_ui cui_geo.c) as the default source; another CuiPanelSrc (cui_sldpnl.c mpp_src) gives its own */
+static int g_cmd(void) { return geo_cmd; }
+GeoPanel::GeoPanel(QWidget *parent, const CuiPanelSrc *src) : QWidget(parent), src_(src) {
     auto *v = new QVBoxLayout(this); v->setContentsMargins(4, 4, 4, 4); v->setSpacing(4);
     /* header: the pane's caption is the dock's title (the command name - the FunctionPanel caption source is NOT
        DECODED; mcamui draws it as the first row), then the FunctionPanel buttons OK / OK-New / Cancel / Help
@@ -288,27 +290,28 @@ GeoPanel::GeoPanel(QWidget *parent) : QWidget(parent) {
     v->addWidget(scroll_, 1);
 }
 
+int GeoPanel::curCmd() const { return src_ ? src_->cmd() : g_cmd(); }
 int GeoPanel::tabIndex() const { return tabs_ ? tabs_->currentIndex() : 0; }
 void GeoPanel::walk(int mode) {
-    if (!geo_cmd || geo_cmd != cmd_) return;
+    if (!curCmd() || curCmd() != cmd_) return;
     mode_ = mode; k_ = 0;
-    geo_panel_body(&QT_PANEL, this);
+    if (src_) src_->body(&QT_PANEL, this); else geo_panel_body(&QT_PANEL, this);
     mode_ = 2;
 }
 
 void GeoPanel::rebuild() {
-    cmd_ = geo_cmd;
+    cmd_ = curCmd();
     for (Item *it : items_) delete it;
     items_.clear();
-    title_->setText(QString::fromUtf8(geo_name(cmd_)));
+    title_->setText(QString::fromUtf8(src_ ? (cmd_ ? src_->name(cmd_) : "") : geo_name(cmd_)));
     tabw_.clear();
-    {   QSignalBlocker b(tabs_); int nt = 1; const char *const *tn = cmd_ ? geo_panel_tabs(&nt) : nullptr;
+    {   QSignalBlocker b(tabs_); int nt = 1; const char *const *tn = !cmd_ ? nullptr : src_ ? (src_->tabs ? src_->tabs(&nt) : nullptr) : geo_panel_tabs(&nt);
         while (tabs_->count() > 0) tabs_->removeTab(0);
         for (int t = 0; t < nt; t++) tabs_->addTab(tn ? QString::fromUtf8(tn[t]) : QString("Basic"));
         tabs_->setCurrentIndex(0); }
     body_ = new QWidget; auto *bl = new QVBoxLayout(body_); bl->setContentsMargins(0, 0, 0, 0); bl->setSpacing(2);
     stack_.clear(); stack_.append(bl);
-    if (cmd_) { geo_panel_sync(); walk(0); }
+    if (cmd_) { if (!src_) geo_panel_sync(); else if (src_->sync) src_->sync(); walk(0); }
     bl->addStretch(1);
     retireWidget(scroll_->takeWidget());               /* the previous body (retire.h; setWidget would delete it now) */
     scroll_->setWidget(body_);
@@ -319,24 +322,31 @@ void GeoPanel::rebuild() {
 /* the chain commands: the panel takes no input while chain_it runs (EnableWindow(panel, 0)), Apply follows EnableApply
    (core_ui geo_panel_enabled / geo_panel_apply_enabled) */
 void GeoPanel::syncEnabled() {
+    if (src_) {                                         /* HasOKButton / HasOKNewButton / HasCancelButton; OK / OK-New follow the validator */
+        bool en = !cmd_ || !src_->enabled || src_->enabled();
+        int bm = cmd_ && src_->buttons ? src_->buttons() : 7; bool ok = !cmd_ || !src_->ok_enabled || src_->ok_enabled();
+        for (int i = 0; i < 3; i++) if (btn_[i]) { btn_[i]->setVisible(bm >> i & 1); btn_[i]->setEnabled(en && (i == 2 || ok) && (i != 1 || !cmd_ || !src_->apply_enabled || src_->apply_enabled())); }
+        if (scroll_) scroll_->setEnabled(en);
+        return;
+    }
     bool en = !cmd_ || geo_panel_enabled();
     for (int i = 0; i < 3; i++) if (btn_[i]) btn_[i]->setEnabled(en && (i != 1 || !cmd_ || geo_panel_apply_enabled()));
     if (scroll_) scroll_->setEnabled(en);
 }
-void GeoPanel::refresh() { if (cmd_ && cmd_ == geo_cmd) walk(2); syncEnabled(); }
+void GeoPanel::refresh() { if (cmd_ && cmd_ == curCmd()) walk(2); syncEnabled(); }
 
 /* a widget changed (k = its item; -1 = only refresh): the walk writes the value through the body's pointer (its own
    post-processing runs: Diameter -> Radius, the trim-mode pick reset ...), then the model is synced, the changed keys
    stored and the live result rebuilt (mcamui geo_panel_content: sync + pk_note after the body, sync + live update
    on the next frame), and the widgets refreshed */
 void GeoPanel::edited(int k, double d, int i, int lock) {
-    if (!cmd_ || cmd_ != geo_cmd || mode_ != 2) return;
+    if (!cmd_ || cmd_ != curCmd() || mode_ != 2) return;
     if (k >= 0) {
         pend_.k = k; pend_.d = d; pend_.i = i; pend_.lock = lock;
         walk(1);
         pend_.k = -1;
-        int c = cmd_;
-        auto fn = [c] { if (geo_cmd == c) { geo_panel_sync(); pk_note(c); geo_live_update(); } };
+        int c = cmd_; const CuiPanelSrc *sr = src_;
+        auto fn = [c, sr] { if (sr) { if (sr->changed && sr->cmd() == c) sr->changed(c); } else if (geo_cmd == c) { geo_panel_sync(); pk_note(c); geo_live_update(); } };
         if (withGL) withGL(fn); else fn();
     }
     walk(2);
@@ -347,7 +357,8 @@ void GeoPanel::edited(int k, double d, int i, int lock) {
    itself (its signal runs the same path as a user's edit) */
 void GeoPanel::dump() const {
     static const char *kn[] = { "exp", "label", "radio", "check", "toggle", "num", "int", "combo", "text", "tbtn" };
-    printf("    panel '%s' %d controls\n", geo_name(cmd_), (int)items_.size());
+    printf("    %spanel '%s' %d controls\n", src_ ? "mp " : "", src_ ? (cmd_ ? src_->name(cmd_) : "") : geo_name(cmd_), (int)items_.size());
+    if (src_) { printf("      mpp buttons"); for (int i = 0; i < 3; i++) if (btn_[i] && !btn_[i]->isHidden()) printf(" [%s%s]", btn_[i]->text().toUtf8().constData(), btn_[i]->isEnabled() ? "" : " (greyed)"); printf("\n"); }
     for (int k = 0; k < items_.size(); k++) {
         const Item *it = items_[k]; QString t, v; bool en = true;
         if (it->kind == IT_EXP) { t = it->hdr->text(); v = it->box->isVisible() || !it->box->isHidden() ? "open" : "closed"; }
@@ -358,7 +369,7 @@ void GeoPanel::dump() const {
         else if (it->kind == IT_NUM || it->kind == IT_INUM) { auto *le = static_cast<QLineEdit *>(it->w); v = le->text(); en = le->isEnabled(); if (it->lock) v += it->lock->isChecked() ? " locked" : " unlocked"; if (it->soft) v += " soft"; }
         else if (it->kind == IT_COMBO) { auto *cb = static_cast<QComboBox *>(it->w); v = cb->currentText(); }
         else if (it->kind == IT_TEXT) { auto *le = static_cast<QLineEdit *>(it->w); v = le->text(); en = le->isEnabled(); }
-        printf("      %2d %-6s %-28s %s%s\n", k, kn[it->kind], t.toUtf8().constData(), v.toUtf8().constData(), en ? "" : " (greyed)");
+        printf("      %s%2d %-6s %-28s %s%s\n", src_ ? "mpp " : "", k, kn[it->kind], t.toUtf8().constData(), v.toUtf8().constData(), en ? "" : " (greyed)");
     }
 }
 bool GeoPanel::testFocus(int k) {                       /* the user clicks into box k and leaves it without typing (its soft lock) */

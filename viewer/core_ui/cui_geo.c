@@ -62,6 +62,7 @@ static const struct { const char *name, *alias; } gcmd[G_NCMD] = {
     [G_DIMT] = { "doDraft_DIMENSION_TANGENT", NULL }, [G_DIMPP] = { "doDraft_DIMENSION_PERPENDICULAR", NULL },   /* cui_draft_tan.c */
     [G_DIMPT] = { "doDraft_DIMENSION_POINT", NULL },     /* cui_draft_pt.c */
     [G_NOTE] = { "doDraft_NOTE", NULL },                 /* cui_draft_note.c */
+    [G_LDR] = { "doDraft_LEADER", NULL }, [G_WIT] = { "doDraft_WITNESS", NULL },   /* cui_draft_note.c (Leader / Witness Line) */
     [G_SREV] = { "Revolved Surfaces", NULL },
     [G_SDRAFT] = { "Draft Surface", NULL }, [G_SEXTR] = { "Extruded Surface", NULL },   /* Surfaces > Create > Draft / Extrude: started by their FTs (cui_surf.c srf_start); dialog titles mccadres 1084 / 1086 */
     [G_SPLMAN] = { "Spline Manual", NULL }, [G_SPLAUTO] = { "Spline Automatic", NULL }, [G_SPLBLEND] = { "Spline Blended", NULL }, [G_SPLCURV] = { "Spline From Curves", NULL }, [G_X2NURBS] = { "Spline Convert to NURBS", NULL }, [G_UNTRIM] = { "Untrim Spline", NULL }, [G_SIMPL] = { "Simplify Spline", NULL }, [G_MODIFYSP] = { "Modify Spline", NULL }, [G_REFIT] = { "Refit Spline", NULL },   /* cui_spline.c */
@@ -70,10 +71,16 @@ static const struct { const char *name, *alias; } gcmd[G_NCMD] = {
     [G_SNSET] = { "Set Normals", NULL }, [G_SNORIENT] = { "Orient Normals", NULL }, [G_SUNTRIM] = { "Untrim", NULL }, [G_SRMBND] = { "Remove Boundary", NULL },   /* cui_srfedit.c: started by their FTs (set_normals / UnTrimSurfaces) */
     [G_SEXT] = { "Surface Extend", NULL },   /* cui_srftrim.c: started by its FT (SurfaceExtend) */
     [G_STRIMS] = { "Trim to Surfaces", NULL },   /* cui_srftrim.c: started by its FT (trim_surface_1) */
+    [G_SFILS] = { "Fillet to Surfaces", NULL },   /* cui_srftrim.c: started by its FT (fillet_surface_1) */
+    [G_SFILP] = { "Fillet to Plane", NULL },      /* cui_srftrim.c: started by its FT (fillet_surface_3; dialog title mccadres 6524) */
     [G_SOFFSET] = { "Surface Offset", NULL },   /* cui_srfedit.c: started by its FT (OffsetSurfaces) */
+    [G_STRIMP] = { "Trim to Plane", NULL },
+    [G_STRIMC] = { "Trim to Curves", NULL },   /* cui_srftrim.c: trim_surface_2 (ribbon 53558 / 53559) */
+    [G_TPROF] = { "Turn Profile", NULL },     /* cui_ifk.c: mccad FUN_180072840 (dialog 0xc14) */
+    [G_SILB] = { "Silhouette Boundary", NULL },   /* cui_ifk.c: mccad FUN_180072540 (dialog 0xc16) */   /* cui_srftrim.c: trim_surface_3 (ribbon 53561) */
 };
 /* Wireframe commands this program does not have (they need splines, surfaces or solid edges) */
-static const char *geo_unsupported[] = { "Silhouette Boundary", "Turn Profile", "Raster to Vector", NULL };
+static const char *geo_unsupported[] = { "Raster to Vector", NULL };
 
 int geo_cmd, geo_npick, geo_nent, geo_phase;
 V3 geo_pick[4]; int geo_ent[4]; V3 geo_entpt[4];
@@ -111,8 +118,10 @@ static void geo_cand_show(void);
 static int geo_ptdyn_far;                           /* Point Dynamic: measured from the far end (+0x2990, FUN_18034d080 sketcher_point_2.c:2522) */
 static double geo_ptdyn_pv; static int geo_ptdyn_plk;   /* the Along value / hard lock the last code 4 saw */
 static unsigned long geo_pend_hash;                 /* the panel values at the last pick / pending update (a change = a posted code) */
-static unsigned long geo_param_hash(void);
+static unsigned long geo_param_hash(void); static unsigned long geo_filp_opt_hash(void);
 static int geo_rebuilding;                          /* geo_live_update's rebuild: the panel's values, not the picks (Simple's sizes) */
+static unsigned long geo_fils_hash;                 /* Fillet to Surfaces: the panel values of the last build */
+static unsigned long geo_filp_hash;                /* Fillet to Plane: the panel values last seen */
 static void geo_live_mark(int i);
 static int geo_live_valid(void);
 /* the chain commands (geo_chain_cmd): their chain list (the commands' CHAIN *local_4d0 / local_2f0), chain_it running
@@ -171,7 +180,12 @@ const char *geo_steps(void) {
     case G_CDYN: return "e";                             /* FUN_180282390: get_event mask 0x100 (a surface), then dyno_surf mode 5 (the clicks go through geo_click) */
     case G_CFLOW: return "e";                            /* FUN_180287a40: get_event mask 0x100, no dyno */
     case G_CCONST: return "e";                           /* FUN_1802980f0: get_event mask 0x100 (a surface), then dyno_surf mode 3 (the clicks go through geo_click / the geopick test path) */
+    case G_TPROF: case G_SILB: return "";             /* select_ents, then the dialog's OK / Apply (cui_ifk.c) */
+    case G_STRIMC: return "";                           /* FUN_180323340: select_ents (Enter), chain_it, the keep pick (cui_srftrim.c) */
+    case G_STRIMP: return "";                           /* FUN_1803287c0: select_ents (Enter), get_plane_info, the build (cui_srftrim.c) */
     case G_STRIMS: return "";                           /* FUN_18031ed90: select_multi_surfs (Enter), then the keep picks (geo_click: srf_trims_click) */
+    case G_SFILS: return "";                            /* FUN_1800a3860: select_multi_surfs (Enter twice), then the panel */
+    case G_SFILP: return "";                            /* FUN_18009f470: select_ents (Enter), get_plane_info, the panel loop (cui_srftrim.c) */
     case G_SEXT: return "e";                             /* FUN_180337330: get_event mask 0x100, then dyno_surf mode 3 (cui_srftrim.c) */
     case G_SBLOCK: case G_SCYL: case G_SSPH: case G_SCONE: case G_STOR:   /* the panel loops FUN_180011b50 / FUN_180029390 / FUN_18000aff0 /
                                                            FUN_180032a00 / FUN_18002dc80: base point, then each size not locked with a value */
@@ -211,7 +225,8 @@ static int prim_step(int k) { return k == 0 ? 0 : k == 1 && prim_need(1) ? 1 : 2
 static int prim_top_pick;
 static int ss_selecting;                            /* From Solid: the body selection runs (FUN_1803112e0) until Enter */
 int srf_solid_selecting(void) { return geo_cmd == G_SSOLID && ss_selecting; }
-int geo_has_panel(int c) { return c != G_SRMBND; }   /* RemoveBoundary has no function panel (decision S-5) */
+int geo_has_panel(int c) { return c != G_SRMBND && c != G_LDR && c != G_WIT; }   /* RemoveBoundary has no function panel (decision S-5); Leader /
+                                                           Witness Line create none (FUN_18003caa0 / FUN_1800408f0: point_proc_ap only) */
 #define SN_CMD() (geo_cmd == G_SNSET || geo_cmd == G_SNORIENT)
 void geo_set_solid(int on) { if (geo_cmd >= G_SBLOCK && geo_cmd <= G_STOR) gp.surf = on ? 0 : 1; }
 int srf_ned_clicks(void) { return (SN_CMD() && srf_sn_active()) || (geo_cmd == G_SUNTRIM && srf_ut_active()) || (geo_cmd == G_SOFFSET && srf_of_active()); }   /* cui_srfedit.c */
@@ -295,7 +310,12 @@ const char *geo_prompt(void) {
     case G_CDYN: return ds_running() ? "Select points. Press <Enter> when done" : cd_built ? "Set options, select a new surface, press <ENTER> or OK" : "Select a surface";   /* mccadres 5867 (write_msg_nl 0x16eb, FUN_180282390 before dyno_surf), 5969 (0x1751 after a build) / 5968 (0x1750) */
     case G_LNORM: return wm_ln_active() ? "Select locations to create normal lines. Press Enter to select another surface or face." : "Select a surface or face";   /* mccadres 6707 / 6706 (0x1a33 / 0x1a32) */
     case G_CFLOW: return cd_built ? "Set options, select a new surface, press <ENTER> or OK" : "Select a surface";   /* mccadres 5968 (0x1750), 5969 (0x1751 after a build: decomp/mccad_sketch.c:28600) */
+    case G_TPROF: case G_SILB: return ifk_prompt();     /* mccadres 0x9c58 / 0x9c59 (cui_ifk.c) */
+    case G_STRIMC: return srf_trimc_prompt();            /* mccadres 7494, 7435, 4870 / 5431, then "" (cui_srftrim.c) */
+    case G_STRIMP: return srf_trimp_prompt();            /* mccadres 7494, then "" (cui_srftrim.c) */
     case G_STRIMS: return srf_trims_prompt(gp.method);   /* mccoreres 7439 / 7440, mccadres 4870 / 5431 (cui_srftrim.c) */
+    case G_SFILS: return srf_fils_prompt();              /* mccoreres 7439 / 7440 (cui_srftrim.c) */
+    case G_SFILP: return srf_filp_prompt();              /* mccadres 7494, then "" (cui_srftrim.c) */
     case G_SEXT: return ds_running() ? "Slide arrow to edge to extend from" : "Select a surface to extend";   /* mccadres 7455 (0x1d1f) / 7454 (0x1d1e) */
     case G_CCONST: return ds_running() ? "Move to desired location" : cd_built ? "Set options, select a new surface, press <ENTER> or OK" : "Select a surface";   /* mccadres 5968 (0x1750), mccoreres 5444 (0x1544 write_msg in FUN_1802980f0, dyno_surf 3) */
     case G_SSOLID: return ss_selecting ? "Select body or face for generating surface geometry. Press Enter when done selecting." : "";   /* mccadres 462 */
@@ -366,7 +386,14 @@ void geo_let_chain_changed(void) { if (geo_cmd != G_LETTERS) return; if (wm_let_
 void geo_chains_done(void) {
     if (!geo_chaining) return;
     if (ns_chaining) { ns_chains_done(); return; }   /* Geometry Nesting's Add chained parts / sheets (cui_nest.c) */
+    if (an_chaining) { an_chains_done(); return; }   /* Analyze 2D Area's chain_it (cui_anarea.c) */
+    if (imp_chaining) { imp_chains_done(); return; } /* Solids > Impression's chain_1 (cui_sldimp.c) */
     if (lop_chaining) { lop_chains_done(); return; } /* a new lathe op's chaining (cui_lface.c: CLFinishTp::lfinish -> get_valid_chain) */
+    if (geo_cmd == G_STRIMC) {                           /* Trim to Curves' chain_it (FUN_18008ea40): no chain -> the loop ends; Reselect chains (code 5) -> the build */
+        chain_keep_last(); int n = srf_trimc_chains(cchains, ncchains); ncchains = 0; cam_clear_selection(); geo_chaining = 0;
+        if (!n) { geo_end(); return; }
+        if (srf_trimc_ready()) geo_trimc_build(); else { snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; }
+        return; }
     chain_keep_last();
     if (!geo_chain_append) geo_chains_free();
     geo_chain_append = 0;
@@ -391,12 +418,15 @@ const char *const *geo_panel_tabs(int *n) {
     if (geo_cmd == G_XDYN) { *n = 2; return two; }      /* xformdynamicmanagerview.baml: BasicTabItem / AdvancedTabItem */
     *n = 1; return one;
 }
-int geo_panel_enabled(void) { if (wm_rg_wait) return 0;   /* AfxSuspendWindow during wait_for_space */ if (xf_cmd(geo_cmd)) return xf_panel_enabled(); if (dn_cmd(geo_cmd)) return 0;   /* Note: greyed (cui_draft_note.c dn_button) */
+int geo_panel_enabled(void) { if (wm_rg_wait) return 0; if (ifk_cmd_is(geo_cmd)) return ifk_panel_enabled();   /* AfxSuspendWindow during select_ents / the axis pick */ if (geo_cmd == G_STRIMP && srf_trimp_phase() != 2) return 0; if (geo_cmd == G_STRIMC && srf_trimc_phase() != 2) return 0;   /* FUN_180323340: Ordinal_4282(panel, 0) around select_ents / chain_it */   /* FUN_1803287c0: Ordinal_4282(panel, 0) around the selection / get_plane_info */ if ((geo_cmd == G_SFILP || geo_cmd == G_SFILS) && filopt_open) return 0;   /* the Options dialog's DoModal */ if (geo_cmd == G_SFILP && srf_filp_phase() != 2) return 0;   /* FUN_18009f470: the panel hidden during select_ents (Ordinal_13643(panel, 0)), disabled during get_plane_info (Ordinal_4282) */ if (geo_cmd == G_SFILS && srf_fils_phase() != 2) return 0;   /* FUN_1800a3860: the panel shown only once both sets are in (apps.c l.2154-2190: Ordinal_13643(panel, 0) around select_multi_surfs, FUN_1800aa870 / Ordinal_13643(panel, 5) after) */   /* AfxSuspendWindow during wait_for_space */ if (xf_cmd(geo_cmd)) return xf_panel_enabled(); if (dn_cmd(geo_cmd)) return 0;   /* Note: greyed (cui_draft_note.c dn_button) */
     if (geo_cmd == G_LETTERS && geo_live) return 1;      /* ours, LET-1: live letters - the panel's Apply / OK / Cancel and settings while chain_it runs again */
     return !geo_chaining && !(geo_cmd == G_BBOX && bb_selecting()); }   /* Bounding Box: greyed while its Manual
                                                                    selection runs (ours: Mastercam suspends / does not service the panel then) */
 /* Offset Chains / Roll: Apply = FUN_18000b7d0 (geo_xmod above) */
-int geo_panel_apply_enabled(void) { if (geo_cmd == G_LNORM) return wm_ln_enable_apply();   /* EnableApply: the view model vf+0x30(1) at each line, 0 at the selection (FUN_1803584a0), the same moments as NumberSelected */ if (xf_cmd(geo_cmd)) return xf_apply_enabled(); if (dr_cmd(geo_cmd) || do_cmd(geo_cmd)) return 1; if (geo_cmd == G_BBOX) return bb_apply_enabled();
+static int geo_trimp_apply;
+static unsigned long geo_trimc_hash; static int geo_trimc_ext;   /* Trim to Curves: the values of the last build (code 7 = Extend rebuilds in any case) */
+static unsigned long geo_param_hash(void);                            /* Trim to Plane's EnableApply: vt +0x30(1) after a build that made something, (0) at the start and codes 0..2 */
+int geo_panel_apply_enabled(void) { if (ifk_cmd_is(geo_cmd)) return ifk_apply_enabled(); if (geo_cmd == G_SFILP) return srf_filp_phase() == 2; if (geo_cmd == G_SFILS) return srf_fils_apply_enabled();   /* FUN_1800aa420 (cui_srftrim.c fs_apply) */   /* FUN_18009f470: FUN_1800aa540(panel, 1) once surfaces and plane are in */ if (geo_cmd == G_STRIMP || geo_cmd == G_STRIMC) { if (geo_live) geo_trimp_apply = 1; return geo_trimp_apply; }   /* Trim to Curves: vt +0x30(1) after FUN_180090230 made something, (0) at the start and codes 0..2 */ if (geo_cmd == G_LNORM) return wm_ln_enable_apply();   /* EnableApply: the view model vf+0x30(1) at each line, 0 at the selection (FUN_1803584a0), the same moments as NumberSelected */ if (xf_cmd(geo_cmd)) return xf_apply_enabled(); if (dr_cmd(geo_cmd) || do_cmd(geo_cmd)) return 1; if (geo_cmd == G_BBOX) return bb_apply_enabled();
     if (geo_cmd == G_OFFSETC) return !geo_chaining && geo_nchains && geo_xmod;                        /* FUN_18000b030 */
     if (geo_cmd == G_XROLL) return !geo_chaining && geo_nchains && geo_xmod && fabs(xrl.dia) >= mc_systol.tol;   /* FUN_180029da0 (tol_exref: config 1000) */ return !(geo_cmd == G_FILLETC || geo_cmd == G_CHAMFC) || geo_nchains > 0; }
 int geo_find(const char *name) {
@@ -449,7 +479,18 @@ int geo_start(const char *name) {
     if (c == G_SREV) srf_rev_reset();
     if (c == G_SEXTR) { srf_extr_reset(); ex_pick_base = 0; ex_combo = gp.entmode; ex_ax[0] = 0; ex_ax[1] = 0; ex_ax[2] = 1; }   /* a new CExtrudeSurfDlg: the axis (0, 0, 1) (ctor +0x1588) */
     if (c == G_SEXT) { srf_ext_reset(); geo_sext_mode = gps[G_SEXT].mode; }   /* FUN_180337330's start: the plane local_aaa8 and its ok flag local_aba5 */
+    if (ifk_cmd_is(c)) ifk_begin(c);                     /* FUN_180073fd0 / FUN_1800722d0 first (cui_ifk.c) */
+    if (c == G_STRIMC) { geo_trimp_apply = 0; srf_trimc_begin(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); }   /* FUN_180323340: FUN_18008f150 first; EnableApply(0) (vt +0x30) */
+    if (c == G_STRIMP) { geo_trimp_apply = 0; srf_trimp_begin(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); }   /* FUN_1803287c0: FUN_18008f150 first (no selection cleared: +0x80 is 0) */
     if (c == G_STRIMS) { srf_trims_begin(); sel_clear(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); }   /* FUN_18031ed90: select_multi_surfs first */
+    if (c == G_SFILS) {                                  /* FUN_1800a3860: the options dialog built from the statics (FUN_1800a5d90 + FUN_1800a67b0), the panel
+                                                            (OnInitDialog FUN_1800a8a70: the Auto preview box cleared), select_multi_surfs first */
+        gp.sf_auto = 0; filopt_begin_run(); srf_fils_begin(); sel_clear(); geo_fils_hash = geo_param_hash(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); }
+    if (c == G_SFILP) {                                  /* FUN_18009f470: the options dialog's statics are Fillet to Surfaces' (FUN_1800a5d90(.., 2) + FUN_1800a67b0) */
+        if (geo_inited[G_SFILS] != (mcam_is_metric(&F) ? 2 : 1)) { geo_inited[G_SFILS] = mcam_is_metric(&F) ? 2 : 1; geo_defaults(G_SFILS, mcam_is_metric(&F)); }
+        gp.sf_auto = 0;                                  /* OnInitDialog FUN_1800a8d90 (dialog 6524): +0x19b0 = 0, UpdateData(FALSE) - the box starts off */
+        filopt_begin_run(); srf_filp_begin(0); sel_clear(); geo_filp_hash = geo_param_hash();   /* set_clr_sel_bits(0, 4, 0, 4, 0x100, ..) */
+        snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); }
     prim_top_pick = 0;
     if (c == G_SSOLID) { ss_selecting = 1; srf_solid_nsel = 0; }
     if (c == G_SNSET || c == G_SNORIENT) { gps[c].pts = 0; gps[c].dir = 0; srf_sn_mode(c == G_SNORIENT); srf_sn_begin(gps[c].pts); snprintf(cam_msg, sizeof cam_msg, "%s", srf_sn_prompt()); }   /* SaveRestoreLastParams FUN_1800acb90: Show normals off (cui_srfedit.c) */
@@ -601,6 +642,10 @@ static int geo_live_kind(int c) {
     case G_CEDGEA: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_1802c3f10: live after FUN_1802c4a70, options rebuild, OK / Apply commit */
     case G_CDYN: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_180282390: the same loop as Constant Parameter (sktcher_live_color; panel changes rebuild from the same points; the next pick / Apply / OK commit) */
     case G_CFLOW: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_180287870 sktcher_live_color after UndoTransStart; the same loop as Constant Parameter */
+    case G_STRIMC: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_180090230: UndoTransStart, trim_surfs_to_curves, FUN_180090020 (the shared worker slots) */
+    case G_STRIMP: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_1800900d0: UndoTransStart, the build, FUN_180090020 - the same worker slots as Trim to Surfaces */
+    case G_SFILP: return LV_LIVE | LV_REBUILD;                 /* FUN_18009f470: the preview build in UndoTransStart + sktcher_live_color; 0x6b UndoTransTerminate; OK / Apply / the loop end sktcher_main_color + UndoTransCommit (cui_srftrim.c) */
+    case G_SFILS: return LV_LIVE | LV_REBUILD;                 /* FUN_1800a3860: UndoTransStart, the build FUN_1800a2760, sktcher_live_color (apps.c l.2226); a panel change rebuilds; OK (100) / Apply (0x6d) UndoTransCommit (l.2576) */
     case G_STRIMS: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_1800903e0 (slot [2]): UndoTransStart, the build, FUN_180090020 (sktcher_live_color);
                                                             a panel change UndoTransTerminate + the build again; codes 0 / 1 / 2 and the exit (slot [6]) UndoTransCommit */
     case G_SEXT: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_180337330: the build in an open transaction (no live colour); panel
@@ -850,6 +895,8 @@ void geo_end(void) {
     if (geo_cmd == G_LETTERS) let_chs_free();            /* ours, LET-1 */
     if (geo_chaining) { chain_dlg_done(); cam_clear_selection(); geo_chaining = 0; }   /* chain_it cancelled: cancel_chaining, the mode kept (run_chain_dlg LAB_1801f1afa) */
     if (ns_chaining) ns_chain_end();                     /* Geometry Nesting's chain_it cancelled: back to its property sheet (cui_nest.c) */
+    if (an_chaining) an_chain_end();                     /* Analyze 2D Area's chain_it cancelled: the command ends (cui_anarea.c) */
+    if (imp_chaining) imp_chain_end();                   /* Impression's chain_1 cancelled: the command ends (cui_sldimp.c) */
     if (lop_chaining) lop_chain_end();                   /* a new lathe op's chaining cancelled (cui_lface.c): no op */
     geo_chains_free(); geo_panel_req = -1;               /* free_chains(&local_4d0) at the loop exit (sketcher_fillet_2.c:306-309) */
     geo_soft_strip(geo_cmd);                             /* the soft locks end with the panel (geo_soft_strip) */
@@ -857,6 +904,10 @@ void geo_end(void) {
     if (geo_cmd == G_SUNTRIM) srf_ut_end();              /* UndoTransCommit */
     if (geo_cmd == G_SRMBND) srf_rb_end();
     if (geo_cmd == G_SOFFSET) srf_of_end();              /* FUN_1802f0410 (cui_srfedit.c) */
+    if (geo_cmd == G_STRIMP) srf_trimp_end();            /* FUN_18008e550 (cui_srftrim.c) */
+    if (geo_cmd == G_STRIMC) srf_trimc_end();            /* FUN_18008e6b0: FUN_18008e550, unselect_chains, free_chains (cui_srftrim.c) */
+    if (geo_cmd == G_SFILP) srf_filp_end();              /* FUN_18009f470 LAB_1800a131e (cui_srftrim.c) */
+    if (ifk_cmd_is(geo_cmd)) ifk_end();
     if (geo_cmd == G_LNORM) wm_ln_end();
     geo_cmd = G_NONE; geo_reset_picks(); geo_phase = 0; geo_live_prefix = 0; overlay_dirty = 1; cam_msg[0] = 0; ac_tmid_clear();
     geo_xmod = geo_xround2 = 0;                          /* Offset Chains / Roll: the dialog's +0x5090 / the Apply round end with the command (the next
@@ -890,6 +941,10 @@ static void geo_ds_done(void) {
         geo_reset_picks();
         if (!srf_rb_exec(e, u, v)) { geo_end(); return; }
         if (strncmp(cam_msg, "Remove Boundary:", 16)) snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1;
+    } else if (geo_cmd == G_STRIMC) {                     /* FUN_18008ed50 -> FUN_18008eb40 (dyno_surf mode 3): the (u, v), the ent; bVar21 -> the build */
+        double u = 0, v = 0; int ab = ds_last_aborted(); if (!ab) ds_uv(&u, &v);
+        cam_msg[0] = 0; if (srf_trimc_keep(ab, u, v)) { geo_nent = 1; geo_run(); }
+        geo_reset_picks(); if (!cam_msg[0]) snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1;
     } else if (geo_cmd == G_STRIMS) {                     /* slot [5] FUN_18008eb40: dyno_surf mode 3 -> eval_surf at (u, v) = the keep point; all taken -> the build */
         if (!ds_last_aborted()) { double u, v; ds_uv(&u, &v); srf_trims_keep(geo_ent[0], u, v); }
         cam_msg[0] = 0; if (srf_trims_ready(gp.method)) { geo_nent = 1; geo_run(); }
@@ -916,10 +971,44 @@ static void ce_build(void) {
     sel_clear(); ce_built = 1; scene_reupload(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1;
 }
 static void ce_enter(void) { if (ce_built) geo_panel_button(0); else ce_build(); }
-void geo_ce_enter(void) { if (geo_cmd == G_CEDGEA) ce_enter(); else if (geo_cmd == G_STRIMS && srf_trims_phase() < 2) { srf_trims_enter(cam_msg, sizeof cam_msg); overlay_dirty = 1; } }
+/* Trim to Plane: the build with the panel's values (bVar18 in FUN_1803287c0) */
+/* Trim to Curves: chain_it (FUN_18008ea40: mccadres 7435 "Select Curves") */
+void geo_trimc_chain(void) { geo_chains_free(); geo_chaining = 1; chain_begin_geo("Select Curves"); overlay_dirty = 1; }
+/* Trim to Curves: the build (bVar21 in FUN_180323340) with the panel's values */
+void geo_trimc_build(void) { if (geo_cmd != G_STRIMC) return; cam_msg[0] = 0; geo_reset_picks(); geo_nent = 1; geo_run(); geo_reset_picks(); geo_trimc_hash = geo_param_hash(); geo_trimc_ext = gp.lines; if (!cam_msg[0]) snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; }
+void geo_trimp_build(void) { if (geo_cmd != G_STRIMP) return; cam_msg[0] = 0; geo_reset_picks(); geo_nent = 1; geo_run(); geo_reset_picks(); if (!cam_msg[0]) snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; }
+/* Fillet to Plane: the build FUN_18009eae0 with the panel's values; live 0 = OK / Apply without a preview: UndoTransStart, the build, UndoTransCommit at once */
+void geo_filp_build(int live) {
+    if (geo_cmd != G_SFILP) return;
+    cam_msg[0] = 0; geo_reset_picks(); geo_nent = 1; geo_run(); geo_reset_picks(); srf_filp_built();
+    if (!live) geo_live_commit();
+    overlay_dirty = 1;
+}
+/* Fillet to Surfaces: the build FUN_1800a2760 with the panel's values; live 0 = OK / Apply without a preview: UndoTransStart, the build,
+   UndoTransCommit at once (apps.c l.2551-2577; nothing made: UndoTransTerminate) */
+void geo_fils_build(int live) {
+    if (geo_cmd != G_SFILS) return;
+    cam_msg[0] = 0; geo_npick = 0; geo_nent = 0; geo_run(); geo_reset_picks(); srf_fils_built();
+    if (!live) geo_live_commit();
+    overlay_dirty = 1;
+}
+/* the Options dialog (1111) ended (case 0x6c after DoModal, apps.c l.2741-2752 / l.4432-4445): the panel's Trim = opt[7] (local_81a8 =
+   local_81e1), FUN_1800ab460 / FUN_1800ab580 (struct -> panel: +0x28f0 = +0x22), then 0x6b: UndoTransTerminate, a build due, the preview
+   flag read again. (The fillet object's SetOptions / deletion when Roll Over Edges or Fillet Both Sides changed: ours builds afresh.) */
+void geo_filopt_done(int trim) {
+    if (geo_cmd != G_SFILS && geo_cmd != G_SFILP) return;
+    gp.sf_trim = trim != 0;
+    if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+    if (geo_cmd == G_SFILS) { geo_fils_hash = geo_param_hash(); srf_fils_changed(gp.sf_auto, 1, 0); }
+    else { geo_filp_hash = geo_param_hash(); srf_filp_changed(gp.sf_auto, 1, 0); }
+    overlay_dirty = 1;
+}
+void geo_ce_enter(void) { if (filopt_open) return; if (ifk_cmd_is(geo_cmd)) { ifk_enter(); return; } if (geo_cmd == G_STRIMP) { srf_trimp_enter(); return; } if (geo_cmd == G_STRIMC) { if (srf_trimc_enter()) geo_trimc_chain(); return; } if (geo_cmd == G_SFILP) { srf_filp_enter(); return; } if (geo_cmd == G_CEDGEA) ce_enter(); else if (geo_cmd == G_STRIMS && srf_trims_phase() < 2) { srf_trims_enter(cam_msg, sizeof cam_msg); overlay_dirty = 1; }
+    else if (geo_cmd == G_SFILS) { srf_fils_enter(cam_msg, sizeof cam_msg); overlay_dirty = 1; } }   /* FUN_1800a3860: select_multi_surfs' Enter, then the loop's (0x6d) */
 void geo_ds_key(int code) { if (ds_running() && ds_event(code, NULL, NULL)) geo_ds_done(); }
 /* the Esc key (ours: apart from the panel's Cancel - the Transform dialogs end as OK while dlg +0x5090 is set, cui_xform.c xf_escape) */
 void geo_escape(void) {
+    if (filopt_open) { filopt_close(); return; }        /* the Options dialog 1111: Esc = IDCANCEL (no Cancel button in the template) */
     if (xf_on()) { xf_escape(); return; }
     if (geo_cmd == G_XROLL && xrl_pick) { xrl_pick = 0; geo_chain_button(2); return; }   /* 829's get_event returns 2: PostMessage 100 (Cancel) */
     if ((geo_cmd == G_OFFSETC || geo_cmd == G_XROLL) && !geo_chaining && geo_nchains) { geo_chain_button(geo_xmod ? 0 : 2); return; }   /* bVar1: 0x65 forced */
@@ -968,7 +1057,7 @@ static int geo_live_valid(void) {
 }
 void geo_live_commit(void) {                   /* sktcher_main_color + UndoTransCommit */
     if (!geo_live) return;
-    if (!(geo_cmd >= G_SBLOCK && geo_cmd <= G_SLOFT) && geo_cmd != G_SEXT && geo_cmd != G_STRIMS)     /* Simple / Flat Boundary / From Solid / Loft / Extend: the colours as built (surfaceFrontColor, the main-colour point) */
+    if (!(geo_cmd >= G_SBLOCK && geo_cmd <= G_SLOFT) && geo_cmd != G_SEXT && geo_cmd != G_STRIMS && geo_cmd != G_STRIMP && geo_cmd != G_STRIMC)     /* Simple / Flat Boundary / From Solid / Loft / Extend: the colours as built (surfaceFrontColor, the main-colour point) */
         for (int k = 0; k < geo_live_n; k++) { int i = geo_live_l[k]; if (i >= 0 && i < F.nents && F.ents[i].type) F.ents[i].color = geo_color; }
     geo_live = 0; geo_live_n = 0; scene_reupload(); overlay_dirty = 1;
 }
@@ -1382,6 +1471,14 @@ static void geo_live_update1(void) {           /* a panel value changed: rebuild
     if (SN_CMD()) { srf_sn_values(gp.pts, gp.dir); return; }   /* codes 5 / 6 (cui_srfedit.c) */
     if (geo_cmd == G_SUNTRIM) { srf_ut_values(gp.del); return; }       /* code 4 */
     if (geo_cmd == G_SOFFSET) { srf_of_values(gp.mode, gp.v_dist); geo_of_soft(); return; }   /* codes 12 / 11 (cui_srfedit.c) */
+    if (geo_cmd == G_STRIMC) {                           /* codes 6, 8, 9, 10, 0xd (FUN_18008f890 / FUN_18008fb40): the build again only when a result exists;
+                                                            7 (Extend curves to edge): in any case (FUN_180323340 `if (uVar10 == 7) bVar21 = true`) */
+        if (!srf_trimc_ready()) return;
+        unsigned long h = geo_param_hash(); if (h == geo_trimc_hash) return;
+        int ext7 = gp.lines != geo_trimc_ext; geo_trimc_hash = h; geo_trimc_ext = gp.lines;
+        if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; if (!ext7) return; }
+        geo_trimc_build(); return; }
+    if (geo_cmd == G_STRIMP && (psel_open || !geo_live)) return;   /* codes 6..10: FUN_18008f890 / FUN_18008fb40 rebuild only when a result exists (+0x40 > 0) */
     if (geo_cmd == G_BBOX) { bb_poll(); return; }        /* the Bounding Box panel's own codes 4 / 5 / 7 / 8 (cui_bbox.c) */
     if (xf_cmd(geo_cmd)) { xf_poll(); return; }          /* the Transform dialogs' edit handlers + 0x66 (cui_xform.c) */
     if (sl_cmd(geo_cmd)) { sl_panel_sync(); return; }
@@ -1402,6 +1499,21 @@ static void geo_live_update1(void) {           /* a panel value changed: rebuild
         if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
         geo_run(); geo_reset_picks();
         return;
+    }
+    if (geo_cmd == G_SFILP) {                          /* Fillet to Plane 0x6b (FUN_18009f470 caseD_6b): UndoTransTerminate, a build due, the preview flag again */
+        if (srf_filp_phase() != 2 || filopt_open) return;
+        unsigned long h = geo_param_hash(); if (h == geo_filp_hash) return;
+        geo_filp_hash = h;
+        if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+        srf_filp_changed(gp.sf_auto, 0, 0); return;
+    }
+    if (geo_cmd == G_SFILS) {                          /* Fillet to Surfaces 0x6b (FUN_1800a3860 LAB_1800a469c, apps.c l.2766-2878): UndoTransTerminate, a build
+                                                          due, the preview flag again (cui_srftrim.c srf_fils_changed) */
+        if (srf_fils_phase() != 2 || filopt_open) return;
+        unsigned long h = geo_param_hash(); if (h == geo_fils_hash) return;
+        geo_fils_hash = h;
+        if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+        srf_fils_changed(gp.sf_auto, 0, 0); return;
     }
     if (!geo_live && geo_cmd == G_LINE) { geo_line_panel_pending(); return; }
     if (geo_cmd == G_PT_DYN) { geo_ptdyn_panel(); return; }
@@ -2474,8 +2586,21 @@ void geo_exec(void) {
         cd_built = 1;                                     /* the prompt 0x1751 follows the build (FUN_180287a40) */
         if (!srf_crv_flow_exec(geo_ent[0], gp.method, gp.v_n, gp.v_h, gp.v_dist, gp.dir, gp.v_tol, geo_level, geo_color, cam_msg, sizeof cam_msg)) break;
         doc_dirty = 1; break;
+    case G_SFILS:                                        /* FUN_1800a2760 -> MaSurfSurfFillet + GenFilletSurfs + ModelFillets (cui_srftrim.c, mcsrftrim.c) */
+        geo_fils_hash = geo_param_hash();               /* the options: the app's struct (filopt_app_opt, FUN_1800a67b0's copy), not the statics */
+        if (srf_fils_exec(gp.v_r, gp.sf_trim, gp.sf_join, filopt_app_opt(), filopt_app_jtol(), geo_level, geo_color, cam_msg, sizeof cam_msg)) doc_dirty = 1;
+        break;
+    case G_SFILP:                                        /* FUN_18009eae0 -> MaPlaneSurfFillet + GenFilletSurfs + ModelFillets (cui_srftrim.c, mcsrftrim.c mi_fillet_plane) */
+        if (srf_filp_exec(gp.v_r, gp.sf_trim, gp.sf_join, filopt_app_opt(), filopt_app_jtol(), geo_level, geo_color, cam_msg, sizeof cam_msg)) doc_dirty = 1;
+        break;
     case G_STRIMS:                                       /* slot [2] FUN_1800903e0 -> trim_surfs_to_surfs (cui_srftrim.c, mcsrftrim.c) */
         if (srf_trims_exec(gp.method, gp.lines, gp.style, gp.round, gp.mode, gp.del, geo_level, geo_color, cam_msg, sizeof cam_msg)) doc_dirty = 1;
+        break;
+    case G_STRIMC:                                       /* FUN_180090230 -> trim_surfs_to_curves (cui_srftrim.c, mcsrftrim.c mi_trim_to_curves_view) */
+        if (srf_trimc_exec(gp.method, gp.trim, gp.lines, gp.style, gp.round, gp.mode, gp.del, geo_level, geo_color, cam_msg, sizeof cam_msg)) doc_dirty = 1;
+        break;
+    case G_STRIMP:                                       /* FUN_1800900d0 -> trim_surfs_to_a_plane (cui_srftrim.c) */
+        if (srf_trimp_run(gp.trim, gp.style, gp.round, gp.mode, gp.del, geo_level, geo_color, cam_msg, sizeof cam_msg)) doc_dirty = 1;
         break;
     case G_SEXT:                                         /* FUN_180337330 -> extend_surf (cui_srftrim.c, mcsrfext.c) */
         if (geo_ent[0] < 0 || geo_ent[0] >= F.nents || !F.ents[geo_ent[0]].type) break;
@@ -2759,6 +2884,15 @@ static void brkmany_run(void) {
 /* commands on the selection (Apply) */
 void geo_apply(void) {
     if (geo_cmd == G_BBOX) { bb_button(1); return; }     /* the Bounding Box panel's Apply (code 1, cui_bbox.c) */
+    if (geo_cmd == G_STRIMC) {                           /* FUN_180323340 code 1: FUN_18008f820 (commit, free_chains), surfaces and chains again */
+        if (geo_live && geo_live_valid()) geo_live_commit();
+        srf_trimc_restart(); geo_trimp_apply = 0; geo_applied = 1; return;
+    }
+    if (geo_cmd == G_STRIMP) {                           /* FUN_1803287c0 code 1: FUN_18008f800 (commit, erase_plane), surfaces and plane again */
+        if (geo_live && geo_live_valid()) geo_live_commit();
+        srf_trimp_restart(); geo_trimp_apply = 0; geo_applied = 1; return;
+    }
+    if (geo_cmd == G_SFILS || geo_cmd == G_SFILP) { geo_panel_button(1); return; }   /* their Apply (0x6d): geo_panel_button's blocks */
     if (geo_cmd == G_STRIMS) {                           /* FUN_18031ed90 code 1: commit (slot [3] FUN_18008f660, set 2 reset), then select_multi_surfs again */
         if (geo_live && geo_live_valid()) geo_live_commit();
         srf_trims_restart(); sel_clear(); snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; geo_applied = 1; return;
@@ -3053,6 +3187,16 @@ static void geo_defaults(int c, int metric) {
         g->v_ang = 30.0; g->v_tol = st > t0 ? st : t0; g->lines = 0; g->method = 0; break; }
     case G_CDYN: g->v_tol = mc_systol.surf_step_chord_dev; break;   /* FUN_18023d6c0: the panel value, below tol: surf_step_chord_dev; the value is not used by the spline fit (FUN_180282390) */
     case G_CFLOW: g->v_tol = mc_systol.surf_step_chord_dev; g->v_h = mc_systol.surf_step_chord_dev; g->v_dist = 0.1; g->v_n = 10; g->method = 0; g->dir = 0; break;   /* FUN_180237560: ChordHeightTolerance, ChordHeight = surf_step_chord_dev; Distance 0.1; Number 10 (minimum 2); Method +0x60 -> 0 Chord height; IsDirection1 true (U) */
+    case G_STRIMC: g->method = 1; g->v_dist = metric ? 2.0 : 0.1; g->trim = 1; g->lines = 0; g->style = 0; g->round = 1; g->mode = 0; g->del = 0; break;   /* the session statics .data 0x18064f478
+                                                           (surfaces_trim_decode.md 2): Construction plane, Normal distance RegisterVariable(0x18064f480, 2.0 mm, 0.1 in), Interference 1,
+                                                           Extend 0, Split 0, Keep multiple 1, Use current 0, Keep original 0 */
+    case G_STRIMP: g->trim = 1; g->style = 0; g->round = 1; g->mode = 0; g->del = 0; break;   /* the session statics .data 0x18064f490 (surfaces_trim_decode.md): Delete untrimmed 1,
+                                                            Split 0, Keep multiple 1, Use current 0, Keep original 0 (FUN_1803287c0's local_d04 = 0x10000, local_d00 = 1) */
+    case G_SFILS: g->v_r = MI(5.0, 0.25); g->sf_trim = 0; g->sf_join = 0; g->sf_auto = 0; memset(g->sf_opt, 0, sizeof g->sf_opt); g->sf_opt[0] = 1; g->sf_opt[4] = 1; g->sf_opt[8] = 1;
+        g->sf_del = 1; g->sf_which = 2; g->sf_jtol = MI(0.2, 0.01); break;   /* formats/surfaces_fillet_decode.md 2: the statics DAT_18064d1c8 (radius RegisterVariable(5.0, 0.25), the check boxes 0)
+                                                           and the options (FUN_1800a5d90: Fillet 1, Find Multiples 1, Delete on other side 1, the rest 0; Delete 1, Both 2, Join RegisterVariable(0.2, 0.01)) */
+    case G_SFILP: g->v_r = MI(5.0, 0.25); g->sf_trim = 0; g->sf_join = 0; g->sf_auto = 0; break;   /* the statics DAT_18064d210 (decomp/surffillet/mem_plane.txt):
+                                                           radius RegisterVariable(5.0, 0.25), Trim / Join / Auto preview 0; the options are Fillet to Surfaces' (G_SFILS) */
     case G_STRIMS: g->method = 0; g->lines = 0; g->style = 0; g->round = 1; g->mode = 0; g->del = 0; break;   /* Trim Both, Extend curves to edge 0, Split model 0,
                                                            Keep multiple regions 1, Use current attributes 0, Keep original surface 0 (.data 0x18064f498) */
     case G_SEXT: g->mode = 0; g->v_dist = metric ? 20.0 : 1.0; g->del = 0; g->lines = 0; break;   /* FUN_1802dad50: the statics DAT_18064f460 (.data: By distance,
@@ -3127,7 +3271,8 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
     if (dr_cmd(geo_cmd)) { dr_panel_body(ops, u); return; }   /* DraftingSmartDimensionsManager (cui_draft.c) */
     if (do_cmd(geo_cmd)) { do_panel_body(ops, u); return; }   /* the same panel for the ordinates (cui_draft_ord.c) */
     if (geo_cmd == G_LETTERS) { wm_let_panel(ops, u); return; }   /* CLetDlg 434 (cui_wfmisc.c) */
-    if (geo_cmd == G_RGROOVE) { wm_rg_panel(ops, u); return; }   /* CDINGrv (MCCADRES 2516; cui_wfmisc.c) */
+    if (geo_cmd == G_RGROOVE) { wm_rg_panel(ops, u); return; }
+    if (ifk_cmd_is(geo_cmd)) { ifk_panel_body(ops, u); return; }   /* dialogs 0xc14 / 0xc16 (cui_ifk.c) */   /* CDINGrv (MCCADRES 2516; cui_wfmisc.c) */
     switch (geo_cmd) {
     case G_SPLCURV: sp_curv_panel(ops, u); break;
     case G_POINT:
@@ -3397,6 +3542,49 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
     case G_CDYN:                                         /* WireframeCurveDynamicManager (FUN_18023d6c0): the chord height tolerance */
         if (fp_exp(ctx, "_Chord Height Tolerance")) { fp_num(ctx, "", "tol", &g->v_tol, NULL, 1, 0, 1e6); FP_END; }
         break;
+    case G_STRIMC:                                       /* surfacetrimtocurvesmanagerview.baml (tools/baml_panel.py): ReselectSurfacesCommand (code 4), ReselectCurvesCommand (5),
+                                                            ProjectToConstructionPlane (0xb), MaxDistanceToSurface (0xc, enabled with Normal), the check boxes (0xd, 7, 8, 10, 9, 6);
+                                                            Normal projection NOT PORTED (greyed); the check boxes' IsEnabled rules NOT DECODED (all enabled) */
+        if (fp_exp(ctx, "Surfaces")) { fp_toggle(ctx, "_Reselect", 1, 4); FP_END; }
+        if (fp_exp(ctx, "Chains")) { fp_toggle(ctx, "Reselec_t", 1, 5); FP_END; }
+        if (fp_exp(ctx, "Project Curves To")) { fp_radio(ctx, "_Construction plane", &g->method, 1, 1); fp_radio(ctx, "N_ormal:", &g->method, 0, 0);
+            fp_num(ctx, NULL, "dist", &g->v_dist, NULL, 0, 0, 1e38); FP_END; }   /* IsEnabled = Normal; MaTrimSurfToCurvesOnSurf NOT PORTED: greyed */
+        if (fp_exp(ctx, "Settings")) { fp_check(ctx, "_Interference check boundaries", &g->trim, 1); fp_check(ctx, "_Extend curves to edge", &g->lines, 1);
+            fp_check(ctx, "Split _model", &g->style, 1); fp_check(ctx, "Kee_p multiple regions", &g->round, 1); fp_check(ctx, "_Use current attributes", &g->mode, 1);
+            fp_check(ctx, "_Keep original surface", &g->del, 1); FP_END; }
+        break;
+    case G_STRIMP:                                       /* surfacetrimtoplanemanagerview.baml (ReselectSurfacesCommand, ReselectPlaneCommand, the check boxes;
+                                                            codes of FUN_1803287c0: 4 / 5, 6 Keep original, 7..10; the IsEnabled rules: NOT DECODED, all enabled) */
+        if (fp_exp(ctx, "Surfaces")) { fp_toggle(ctx, "_Reselect", 1, 4); FP_END; }
+        if (fp_exp(ctx, "Plane")) { fp_toggle(ctx, "Reselec_t", 1, 5); FP_END; }
+        if (fp_exp(ctx, "Settings")) { fp_check(ctx, "_Delete untrimmed surfaces", &g->trim, 1); fp_check(ctx, "Split _model", &g->style, 1);
+            fp_check(ctx, "Kee_p multiple regions", &g->round, 1); fp_check(ctx, "_Use current attributes", &g->mode, 1); fp_check(ctx, "_Keep original surface", &g->del, 1); FP_END; }
+        break;
+    case G_SFILS: {                                      /* CSurfFilDlg1 (mccadres dialog 6516; message map 0x18064d240): Options (25323 -> 0x6c) opens the modal
+                                                           CFilSurfOptDlg 1111 (cui_srftrim.c filopt_*; the front end draws FILOPT_1111); the buttons not ported greyed */
+        static int sf_varfil;                            /* Variable fillet (3666): NOT PORTED */
+        if (fp_exp(ctx, "Geometry")) { fp_toggle(ctx, "Select _First Surface", 0, -1); fp_toggle(ctx, "Select _Second Surface", 0, -1); fp_toggle(ctx, "Flip _Normal", 0, -1); FP_END; }
+        if (fp_exp(ctx, "Fillet")) { fp_num(ctx, "Radius", "r", &g->v_r, NULL, 1, 0, 1e38); fp_toggle(ctx, "Pic_k Pair", 0, -1);
+            fp_toggle(ctx, "Opt_ions", 1, 7);            /* 25323 -> 0x6c (0x1800a99c0) */
+            fp_label(ctx, "Maximum Recommended Radius"); fp_toggle(ctx, "Analy_ze Max Radius", 0, -1);
+            fp_check(ctx, "_Trim", &g->sf_trim, 1); fp_check(ctx, "_Join", &g->sf_join, 1); FP_END; }
+        if (fp_exp(ctx, "Variable fillet")) { fp_check(ctx, "Variable fillet", &sf_varfil, 0); FP_END; }
+        if (fp_exp(ctx, "Preview")) { fp_check(ctx, "_Auto_preview", &g->sf_auto, 1); fp_toggle(ctx, "Previe_w", !g->sf_auto, 6); FP_END; }   /* 25344 FUN_1800a8470: Preview
+                                                           (25324 FUN_1800a9ab0) enabled while the box is off; the template's text "&Auto_preview" */
+        break; }
+    case G_SFILP: {                                      /* CSurfFilDlg3 (mccadres dialog 6524 "Fillet to Plane", FUN_1800a7000; message map 0x18064d740); Options
+                                                           (25323 -> 0x6c) opens the modal CFilSurfOptDlg 1111 in mode 2 (cui_srftrim.c filopt_*) */
+        static int fp_varfil;
+        if (fp_exp(ctx, "Geometry")) { fp_toggle(ctx, "Select _First Surface", 1, 4); fp_toggle(ctx, "Select P_lane", 1, 5);   /* 2944 -> 0x65, 991 -> 0x68 */
+            fp_toggle(ctx, "Flip _Normal", 0, -1); FP_END; }   /* 2949 -> 0x6a: acts only in the Pick Pair mode (NOT DECODED) */
+        if (fp_exp(ctx, "Static")) { fp_num(ctx, "Radius", "r", &g->v_r, NULL, 1, 0, 1e38);   /* the group's text in dialog 6524 is "Static"; 740 the radius combo */
+            fp_toggle(ctx, "Pic_k Pair", 0, -1); fp_toggle(ctx, "Opt_ions", 1, 7);   /* 993 -> 0x69 NOT DECODED; 25323 -> 0x6c (0x1800a9a00) */
+            fp_label(ctx, "Maximum Recommended Radius"); fp_toggle(ctx, "Analy_ze Max Radius", 0, -1);   /* 994 -> 0x74 / FUN_18009d760: NOT DECODED */
+            fp_check(ctx, "_Trim", &g->sf_trim, 1); fp_check(ctx, "_Join", &g->sf_join, 1); FP_END; }   /* 2950 / 2951 -> 0x6b */
+        if (fp_exp(ctx, "Variable fillet")) { fp_check(ctx, "Variable fillet", &fp_varfil, 0); FP_END; }   /* 3666: NOT PORTED */
+        if (fp_exp(ctx, "Preview")) { fp_check(ctx, "_Auto_preview", &g->sf_auto, 1); fp_toggle(ctx, "Previe_w", !g->sf_auto, 6); FP_END; }   /* 25344 FUN_1800a8570 (Preview
+                                                           enabled while the box is off), 25324 FUN_1800a9b10 (the map 0x18064d740 read 2026-12-05) */
+        break; }
     case G_STRIMS:                                       /* surfacetrimtosurfacesmanagerview.baml (TrimOption, ReselectSet1 / 2, the check boxes) */
         if (fp_exp(ctx, "Entity")) { fp_label(ctx, "Trim:"); fp_radio(ctx, "_Both", &g->method, 0, 1); fp_radio(ctx, "_First set", &g->method, 1, 1); fp_radio(ctx, "_Second set", &g->method, 2, 1); FP_END; }
         if (fp_exp(ctx, "Surface Set 1")) { fp_toggle(ctx, "_Reselect", 0, 4); FP_END; }     /* FUN_18008fa90: NOT DECODED (greyed) */
@@ -3670,6 +3858,56 @@ void geo_panel_button(int code) {
         if (r && code == 1 && !gp.lk_dist) gp.v_dist = mcam_is_metric(&F) ? 2.0 : 0.1;   /* code 1: local_560 reset, FUN_1802ab2a0 SetValue(v, false) (unlocked only) */
         if (!r) { geo_end(); return; }
         geo_of_soft(); snprintf(cam_msg, sizeof cam_msg, "%s", srf_of_prompt()); return; }
+    if (ifk_cmd_is(geo_cmd)) { if (!ifk_button(code)) geo_end(); return; }   /* OK 0xc9 / Apply 0xcb / Cancel 0xca, Geometry, Axis (cui_ifk.c) */
+    if (geo_cmd == G_STRIMC && (code == 4 || code == 5)) {   /* FUN_180323340 code 4 FUN_18008fa40 / code 5 FUN_18008f960: UndoTransTerminate of a result */
+        if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+        geo_trimp_apply = 0;
+        if (code == 4) srf_trimc_reselect_surfs(); else { srf_trimc_reselect_chains(); geo_trimc_chain(); }
+        return; }
+    if (geo_cmd == G_STRIMP && (code == 4 || code == 5)) {   /* FUN_1803287c0 code 4 FUN_18008fa40 / code 5 FUN_18008f9b0: UndoTransTerminate of a result */
+        if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+        if (code == 4) srf_trimp_reselect_surfs(); else srf_trimp_reselect_plane();
+        return; }
+    if ((geo_cmd == G_SFILS || geo_cmd == G_SFILP) && filopt_open) return;   /* the Options dialog is modal (DoModal) */
+    if ((geo_cmd == G_SFILS || geo_cmd == G_SFILP) && code == 7) {   /* Options (25323 -> 0x6c): the modal dialog 1111 (cui_srftrim.c filopt_show); its end: geo_filopt_done */
+        if ((geo_cmd == G_SFILS ? srf_fils_phase() : srf_filp_phase()) != 2) return;
+        filopt_show(geo_cmd == G_SFILS ? 0 : 2, gp.sf_trim); overlay_dirty = 1; return;
+    }
+    if (geo_cmd == G_SFILS) {                            /* FUN_1800a3860's codes: 0 = OK (100), 1 = Apply (0x6d), 6 = Preview (25324: +0x28f0 = 1, 0x6b) */
+        if (code == 0 || code == 1) {                    /* 100 / 0x6d (apps.c l.2545-2604): preview off and a build due - UndoTransStart, FUN_1800a2760, UndoTransCommit
+                                                            (nothing made: UndoTransTerminate); preview on and fillets made - sktcher_main_color + UndoTransCommit;
+                                                            delete_unwanted_fillets with Fillet Both Sides: NOT PORTED (SF-6); the sets emptied, select_multi_surfs
+                                                            again (100: the loop ends; 0x6d: FUN_1800aa420(panel, 0)) */
+            char keep[sizeof cam_msg]; keep[0] = 0;
+            if (srf_fils_phase() == 2) { if (!srf_fils_preview()) { if (srf_fils_due()) { geo_fils_build(0); snprintf(keep, sizeof keep, "%s", cam_msg); } } else if (geo_live && geo_live_valid()) geo_live_commit(); }
+            if (code == 0) { geo_end(); if (keep[0]) snprintf(cam_msg, sizeof cam_msg, "%s", keep); return; }
+            srf_fils_restart(1); sel_clear(); geo_applied = 1; snprintf(cam_msg, sizeof cam_msg, "%s", keep[0] ? keep : geo_prompt()); overlay_dirty = 1; return;   /* ours: a refusal (NOT PORTED) stays shown */
+        }
+        if (code == 6) {                                 /* FUN_1800a9ab0 */
+            if (srf_fils_phase() != 2) return;
+            if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+            geo_fils_hash = geo_param_hash(); srf_fils_changed(gp.sf_auto, 0, 1); return;
+        }
+    }
+    if (geo_cmd == G_SFILP) {                            /* FUN_18009f470's codes: 0 = OK (100), 1 = Apply (0x6d), 4 = Select First Surface (0x65), 5 = Select Plane (0x68), 6 = Preview */
+        if (code == 0 || code == 1) {                    /* 100 / 0x6d: not previewed and due - built and committed at once; previewed - sktcher_main_color + UndoTransCommit;
+                                                            erase_plane, the surfaces and the plane again (100: the loop ends) */
+            char keep[sizeof cam_msg]; keep[0] = 0;
+            if (srf_filp_phase() == 2) { if (!srf_filp_preview()) { if (srf_filp_due()) { geo_filp_build(0); snprintf(keep, sizeof keep, "%s", cam_msg); } } else if (geo_live && geo_live_valid()) geo_live_commit(); }
+            if (code == 0) { geo_end(); if (keep[0]) snprintf(cam_msg, sizeof cam_msg, "%s", keep); return; }
+            srf_filp_restart(); geo_applied = 1; if (keep[0]) snprintf(cam_msg, sizeof cam_msg, "%s", keep); return;   /* ours: a refusal (NOT PORTED) stays shown */
+        }
+        if (code == 4 || code == 5) {                    /* UndoTransTerminate */
+            if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+            if (code == 4) srf_filp_reselect_surfs(); else srf_filp_reselect_plane();
+            return;
+        }
+        if (code == 6) {                                 /* 25324 FUN_1800a9ab0: +0x28f0 = 1, 0x6b */
+            if (srf_filp_phase() != 2) return;
+            if (geo_live && geo_live_valid()) geo_live_drop(); else { geo_live = 0; geo_live_n = 0; }
+            geo_filp_hash = geo_param_hash(); srf_filp_changed(gp.sf_auto, 0, 1); return;
+        }
+    }
     if (geo_cmd == G_SSOLID) {                           /* FUN_1803116e0's codes */
         if (code == 4) { geo_live_drop(); srf_solid_nsel = 0; ss_selecting = 1; snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; return; }   /* ReSelectAll */
         if (code == 0 || code == 1) {                    /* FUN_180310e60: the bodies deleted unless Keep original solid, UndoTransCommit */
@@ -3801,6 +4039,12 @@ int geo_click(float mx, float my, const double w[3], int ctrl) {
         geo_take(e0, q); return 1; }
     if (geo_cmd == G_CDYN) { V3 q; int e0 = geo_surface_or_face(mx, my, w, &q); if (e0 == -2) { overlay_dirty = 1; return 1; } geo_take(e0, q); return 1; }   /* FUN_180282390: the surface or solid face pick */
     if (geo_cmd == G_CFLOW) { V3 q = { w[0], w[1], w[2] }; int e = pick_entity(mx, my); if (geo_face_refused(mx, my, e)) return 1; geo_take(e, q); return 1; }
+    if (ifk_cmd_is(geo_cmd)) return ifk_click(mx, my, w);   /* select_ents (phase 0: the ordinary selection), the Axis pick (cui_ifk.c) */
+    if (geo_cmd == G_STRIMC) { if (srf_trimc_phase() != 2) return 0;   /* select_ents (the ordinary selection); chain_it has its own clicks */
+        V3 q = { w[0], w[1], w[2] }; int e0 = pick_entity(mx, my); if (srf_trimc_click(e0, q, cam_msg, sizeof cam_msg)) { geo_ent[0] = e0; geo_entpt[0] = q; } overlay_dirty = 1; return 1; }   /* get_event flags | 2: a surface (FUN_18008ed50) */
+    if (geo_cmd == G_STRIMP) return srf_trimp_phase() != 0;   /* FUN_18008f150: select_ents (the ordinary selection); the loop's get_event mask 0x100 / filter 4: a surface event has no case */
+    if (geo_cmd == G_SFILP) return srf_filp_phase() != 0;   /* select_ents (the ordinary selection), then the loop's get_event: no pick case */
+    if (geo_cmd == G_SFILS) return srf_fils_phase() < 2 ? 0 : 1;   /* select_multi_surfs (the ordinary selection, Enter ends a set), then the panel's loop: no pick */
     if (geo_cmd == G_STRIMS) { if (srf_trims_phase() < 2) return 0;   /* select_multi_surfs: the ordinary selection, Enter ends a set */
         V3 q = { w[0], w[1], w[2] }; int e0 = pick_entity(mx, my); if (srf_trims_click(e0, q, gp.method, cam_msg, sizeof cam_msg)) { geo_ent[0] = e0; geo_entpt[0] = q; } overlay_dirty = 1; return 1; }
     if (geo_cmd == G_SEXT) { V3 q; int e0 = geo_surface_or_face(mx, my, w, &q); if (e0 == -2) { overlay_dirty = 1; return 1; } geo_take(e0, q); return 1; }   /* get_event mask 0x100 (a surface; the filter is in geo_take); while the arrow runs: the click at the point on the surface, as Constant Parameter's */
@@ -3961,7 +4205,7 @@ int cui_geo_script(const char *st, const char *arg_in) {
     else if (!strcmp(st, "geoapply") && pln_cmd(geo_cmd)) geo_panel_button(1);   /* its Apply (code 1) */
     else if (!strcmp(st, "geoenter") && pln_cmd(geo_cmd)) pln_enter_key();
     else if (!strcmp(st, "plset") && arg) pln_script(arg);   /* tests: Curve Parting Line (cui_partline.c) */
-    else if (!strcmp(st, "geodone")) { if (geo_cmd == G_BBOX || srf_prim_edit_idx >= 0 || xf_cmd(geo_cmd) || dr_cmd(geo_cmd) || do_cmd(geo_cmd) || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd) || geo_cmd == G_OFFSETC || geo_cmd == G_XROLL) geo_panel_button(0);   /* Offset Chains / Roll: the OK
+    else if (!strcmp(st, "geodone")) { if (geo_cmd == G_BBOX || srf_prim_edit_idx >= 0 || xf_cmd(geo_cmd) || dr_cmd(geo_cmd) || do_cmd(geo_cmd) || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd) || geo_cmd == G_OFFSETC || geo_cmd == G_XROLL || ifk_cmd_is(geo_cmd) || geo_cmd == G_SFILS || geo_cmd == G_SFILP) geo_panel_button(0);   /* Offset Chains / Roll: the OK
                                                                   path (0x65 with +0x5090 clear = 100, geo_chain_button) */ else { if (!geo_steps()[0] && !geo_applied) geo_apply(); geo_end(); } }   /* the panel's OK (code 0) */
     else if (!strcmp(st, "geomove") && arg) { double r[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &r[0], &r[1], &r[2]) >= 2) geo_cursor_update(r, 0, 0); }   /* tests: a mouse move at a world point (geo_cursor_update, the AutoCursor runs) */
     else if (!strcmp(st, "dsclickw") && arg) { double r[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &r[0], &r[1], &r[2]) >= 2) geo_click(0, 0, r, 0); }   /* tests: a left click at a world point while dyno_surf runs (geo_click) */
@@ -3983,9 +4227,14 @@ int cui_geo_script(const char *st, const char *arg_in) {
     else if (!strcmp(st, "spset") && arg) sp_script(arg);
     else if (!strcmp(st, "siset") && arg) si_script(arg);   /* tests: Curve at Intersection (cui_srfint.c) */
     else if (!strcmp(st, "slset") && arg) sl_script(arg);   /* tests: Curve Slice plane / options (cui_slice.c) */   /* tests: the spline panels' end conditions (cui_spline.c) */
-    else if (!strcmp(st, "geoenter")) { if (ds_running()) geo_ds_key(0xb); else if (geo_cmd == G_CEDGEA || geo_cmd == G_STRIMS) geo_ce_enter(); else if (sp_cmd(geo_cmd)) sp_enter_key(); else if (sl_cmd(geo_cmd)) sl_enter_key(); else if (si_cmd(geo_cmd)) si_enter_key(); }   /* the <Enter> key of the spline commands (FUN_180260ef0 event 0x800, select_ents' End Selection) */
+    else if (!strcmp(st, "geoenter")) { if (ds_running()) geo_ds_key(0xb); else if (geo_cmd == G_CEDGEA || geo_cmd == G_STRIMS || geo_cmd == G_STRIMP || geo_cmd == G_STRIMC || geo_cmd == G_SFILS || geo_cmd == G_SFILP || ifk_cmd_is(geo_cmd)) geo_ce_enter(); else if (sp_cmd(geo_cmd)) sp_enter_key(); else if (sl_cmd(geo_cmd)) sl_enter_key(); else if (si_cmd(geo_cmd)) si_enter_key(); }   /* the <Enter> key of the spline commands (FUN_180260ef0 event 0x800, select_ents' End Selection) */
     else if (!strcmp(st, "geoesc")) geo_escape();
-    else if (!strcmp(st, "geoapply")) { if (geo_chain_cmd(geo_cmd) || geo_cmd == G_LETTERS || geo_cmd == G_BBOX || xf_cmd(geo_cmd) || dr_cmd(geo_cmd) || do_cmd(geo_cmd) || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd)) geo_panel_button(1); else if (!geo_steps()[0]) geo_apply(); else geo_live_commit(); }   /* the panel's Apply (code 1) */
+    else if (!strcmp(st, "offchk") && arg) ifk_offchk_file(arg);   /* tests: tools/tests/ifk_offchk_oracle.sh */
+    else if (!strcmp(st, "ifkaxis") && arg) { int e = -1; double t = 0; sscanf(arg, "%d,%lf", &e, &t); ifk_axis_ent(e, t); }   /* tests: ifkaxis:ENT,T - the Axis pick of a line at parameter T */
+    else if (!strcmp(st, "filopt") && arg) filopt_script(arg);   /* tests: the Fillet - Surface Options dialog 1111: filopt:ID (a click), filopt:edit=TEXT (1024 typed + its
+                                                                  EN_KILLFOCUS), filopt:close (the close box) */
+    else if (!strcmp(st, "filoptdump")) filopt_dump();
+    else if (!strcmp(st, "geoapply")) { if (geo_cmd == G_SFILS || geo_cmd == G_SFILP || geo_chain_cmd(geo_cmd) || geo_cmd == G_LETTERS || geo_cmd == G_BBOX || xf_cmd(geo_cmd) || dr_cmd(geo_cmd) || do_cmd(geo_cmd) || sp_cmd(geo_cmd) || sl_cmd(geo_cmd) || si_cmd(geo_cmd)) geo_panel_button(1); else if (!geo_steps()[0]) geo_apply(); else geo_live_commit(); }   /* the panel's Apply (code 1) */
     else if (!strcmp(st, "geobtn") && arg) geo_panel_button(atoi(arg));   /* ours: geobtn:N - panel code N (0 OK, 1 Apply, 2 Cancel, 4 Reselect) */
     else if (!strcmp(st, "geochains")) {                  /* ours: the chain command's state and chains */
         printf("    geochains cmd '%s' chaining %d n %d apply %d panel %d\n", geo_name(geo_cmd), geo_chaining, geo_nchains, geo_panel_apply_enabled(), geo_panel_enabled());
@@ -4012,6 +4261,9 @@ int cui_geo_script(const char *st, const char *arg_in) {
         if (geo_cmd == G_LNORM && (!strcmp(k, "pts") || !strcmp(k, "ctr"))) { if (k[0] == 'p') gp.pts = (int)x; else gp.ctr = (int)x; } else
         if ((SN_CMD() || geo_cmd == G_SUNTRIM) && (!strcmp(k, "pts") || !strcmp(k, "del"))) { if (k[0] == 'p') gp.pts = (int)x; else gp.del = (int)x; } else
         if (geo_cmd == G_SOFFSET && !strcmp(k, "dist")) gp.v_dist = x; else   /* typed, not locked */
+        if (geo_cmd == G_SFILP || geo_cmd == G_SFILS) {   /* Fillet to Plane / Surfaces: the panel's r, trim, join, auto (the options: the dialog 1111, steps filopt:..) */
+            if (!strcmp(k, "r")) gp.v_r = x; else if (!strcmp(k, "trim")) gp.sf_trim = (int)x; else if (!strcmp(k, "join")) gp.sf_join = (int)x; else if (!strcmp(k, "auto")) gp.sf_auto = (int)x;
+        } else
         if (geo_cmd == G_XROLL) {                         /* Roll's dialog (cui_xroll.c xrl): mode roll axisx cw dia atol ang type useattr level color */
             if (!strcmp(k, "mode")) xrl.mode = (int)x; else if (!strcmp(k, "roll")) xrl.roll = (int)x; else if (!strcmp(k, "axisx")) xrl.axisx = (int)x;
             else if (!strcmp(k, "cw")) xrl.cw = (int)x; else if (!strcmp(k, "dia")) xrl.dia = x; else if (!strcmp(k, "atol")) xrl.btol = x;
@@ -4067,6 +4319,7 @@ int cui_geo_script(const char *st, const char *arg_in) {
     else if (!strcmp(st, "trimkeep") && arg) {          /* tests: trimkeep:E,X,Y,Z - Trim to Surfaces' keep pick on entity E at that point (then dsclick accepts the arrow) */
         int en = -1; double x = 0, y = 0, z = 0; sscanf(arg, "%d,%lf,%lf,%lf", &en, &x, &y, &z); V3 q = { x, y, z };
         if (geo_cmd == G_STRIMS && srf_trims_click(en, q, gp.method, cam_msg, sizeof cam_msg)) { geo_ent[0] = en; geo_entpt[0] = q; }
+        if (geo_cmd == G_STRIMC && srf_trimc_click(en, q, cam_msg, sizeof cam_msg)) { geo_ent[0] = en; geo_entpt[0] = q; }   /* Trim to Curves' keep pick */
         snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1; }
     else if (!strcmp(st, "geopick") && arg) { int en = -1; double x = 0, y = 0, z = 0; int nv = sscanf(arg, "%d,%lf,%lf,%lf", &en, &x, &y, &z); geo_pick_ac_next = nv == 4; geo_take(en, (V3){ x, y, z });   /* geopick:E,X,Y[,Z]: with Z an AutoCursor (3D) point, else the free cursor */ }
     else if (!strcmp(st, "geochamf") && arg) {          /* geochamf:E0,X,Y,E1,X,Y[,mode,dist] - Chamfer Entities with those picks */

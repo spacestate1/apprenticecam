@@ -894,6 +894,33 @@ uint8_t *mcsb_prim_nurbs(const McamFile *f, const void *face, int shaded, double
     if (mcsb_finish(f, R, *n, shaded, tol)) { free(R); return NULL; }
     return R;
 }
+/* create_nurb_surf_new (mccore 0x180267f60) with type 4 as MaNURBSurf::Make_nbs_type 0x18045e7f0 calls it: header flags (0 | 0x70) with
+   bit 0 = u periodic, bit 1 = v periodic, bit 2 = the normal reversed (MaSurface +0x10); nbs +0x10 values per point 4 when rational else 3,
+   +0x11 / +0x12 order - 1, +0x13 bit 0 = non-rational, bits 1 / 2 = u / v periodic; the range (u0, u1, v0, v1) as given; P: 4 doubles per
+   point (MaNURBSurf +0xb8: w x, w y, w z, w) stored as (w, w x, w y, w z), u fastest; then put_surf_in_db (mcsb_finish) */
+uint8_t *mcsb_nurb_new(const McamFile *f, int rat, int uper, int vper, int ordu, int ordv, int nku, const double *KU, int nkv, const double *KV,
+                       int ncu, int ncv, const double *P, const double rng[4], int rev, int shaded, double tol, uint32_t *n) {
+    int vpp = rat ? 4 : 3;
+    *n = 0x118 + 8 * (uint32_t)(nku + nkv + vpp * ncu * ncv);
+    uint8_t *R = calloc(1, *n); uint32_t cls = 0x100; memcpy(R, &cls, 4);
+    uint8_t *S = R + 0x68; S[0] = 0;
+    w16(S + 6, (uint16_t)(0x70 | (uper & 1) | (vper & 1) << 1 | (rev & 1) << 2));
+    memcpy(R + 0x100, &nku, 4); memcpy(R + 0x104, &nkv, 4); memcpy(R + 0x108, &ncu, 4); memcpy(R + 0x10c, &ncv, 4);
+    R[0x110] = (uint8_t)vpp; R[0x111] = (uint8_t)(ordu - 1); R[0x112] = (uint8_t)(ordv - 1);
+    R[0x113] = (uint8_t)((rat ? 0 : 1) | ((vper & 1) << 1 | (uper & 1)) << 1);
+    uint8_t *T = R + 0x118;
+    for (int i = 0; i < nku; i++) wdd(T + 8 * i, KU[i]);
+    for (int j = 0; j < nkv; j++) wdd(T + 8 * (nku + j), KV[j]);
+    T += 8 * (nku + nkv);
+    for (int i = 0; i < ncu * ncv; i++) {
+        const double *p = P + 4 * i;
+        if (rat) { wdd(T, p[3]); wdd(T + 8, p[0]); wdd(T + 16, p[1]); wdd(T + 24, p[2]); T += 32; }
+        else { wdd(T, p[0]); wdd(T + 8, p[1]); wdd(T + 16, p[2]); T += 24; }
+    }
+    wdd(S + 8, rng[0]); wdd(S + 0x10, rng[1]); wdd(S + 0x18, rng[2]); wdd(S + 0x20, rng[3]);
+    if (mcsb_finish(f, R, *n, shaded, tol)) { free(R); return NULL; }
+    return R;
+}
 /* create_uv_nurb_curve (mccore 0x180262270, decomp/surfprim/storetrim.c): a class 0x80 record - +0xc8 nk, +0xcc nc, +0xd0 degree,
    +0xd1 values per point (2: u, v with +0xd2 bit 2 = non-rational; 3: w, w u, w v), +0x98 / +0xa0 the range (FUN_18003d840: the
    spcurve's interval = here the knot range), +0x68 / +0x80 the end points */

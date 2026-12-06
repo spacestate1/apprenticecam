@@ -388,3 +388,127 @@ int la_tool_chg_pos(const McamFile *f, int32_t grp, int32_t combo_id, int metric
     for (int k = 0; k < 3; k++) memcpy(&out[k], b + 0xf8 + 0x20 * k, 8);
     return 1;
 }
+
+/* LATHETOOLCLASS::ModifyToolOrientAutomatic 0x180152a90's machine lookups (formats/lathe.md 8.5): the group LToolMachineGroup(LATHETOOL +0x9dc)
+   (mccore 0x1803cb940: an id < 1 -> OMgetActiveMachineGroup(1), else OMgetGrpMachineGroup(id) = la_machine_group_of), none -> the active machine
+   group (ACTIVE_GRP); its machine (op_group +0x978); AxisCombinationFromID(COMBO_ID, 0) (combo_from_id); GroupByClass(2). Any of them missing:
+   *AUTO = 0 (the function returns the orientation unchanged, after an assert for a missing group / machine). Else 1 when MatchParams(2, 0x3e9)
+   or MatchParams(2, 0x3eb) finds a params record (bVar2 false), 2 when neither does. Always returns 1. */
+int la_tool_auto_orient(const McamFile *f, int32_t tool_grp, int32_t active_grp, int32_t combo_id, int *auto_grp) {
+    static Ac acs[AC_MAX]; int i = 0; char e[200];
+    *auto_grp = 0;
+    int32_t g = tool_grp < 1 ? active_grp : la_machine_group_of(f, tool_grp);
+    if (!g) g = active_grp;                                    /* LToolMachineGroup NULL -> OMgetActiveMachineGroup(0) */
+    if (!g) return 1;
+    const uint8_t *mach = machine_of(f, g, e, sizeof e);
+    if (!mach) return 1;
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) return 1;
+    int k = group_by_class(&acs[i], 2);
+    if (k < 0 || !acs[i].grp[k]) return 1;
+    *auto_grp = (grp_has(f, acs[i].grp[k], 2, 0x3e9) || grp_has(f, acs[i].grp[k], 2, 0x3eb)) ? 1 : 2;
+    return 1;
+}
+/* the LtCtx fields SetLToolAngles / Make_op_tool read from the op beyond the plain ones: b_axis (TurningOpUsesBAxis on the op's group GRP and
+   op +0x11bc), op +0x520 / +0x528 / +0x530 / +0x531, and ModifyToolOrientAutomatic's lookups for the tool LTL. 1 = filled; 0 = ERR */
+int la_lt_ctx_angles(const McamFile *f, int32_t grp, const uint8_t *op, const uint8_t *ltl, uint32_t ltl_n, LtCtx *cx, char *err, size_t errn) {
+    int32_t combo; memcpy(&combo, op + 0x11bc, 4);
+    int b = 0;
+    if (!la_combo_b_axis(f, grp, combo, &b, err, errn)) return 0;
+    cx->b_axis = b;
+    memcpy(&cx->op_520, op + 0x520, 8); memcpy(&cx->op_528, op + 0x528, 8); cx->op_530 = op[0x530]; cx->op_531 = op[0x531];
+    cx->prev_be0 = 0;
+    int32_t tg = 0; if (ltl && ltl_n >= 0x9e0) memcpy(&tg, ltl + 0x9dc, 4);
+    la_tool_auto_orient(f, tg, f->stock_grp, combo, &cx->auto_grp);
+    return 1;
+}
+
+
+/* ---- CLCutoffProp::SetBackFaceStock 0x18001ee40 (Q-LNC5, formats/lathe.md 15.10): the page's machine (+0x18588) ->
+   CCNCMachine::ActiveStock 0x180066470(OpActiveSpindle) = ActiveComp 0x180066190(type 1, spindle): FindComponentsByType 0x180069090 from MachineBase
+   (Machine ent +0xe98 = body +0xe30, machine_def.md 2.1; CMachineComponent::FindComponentsByType 0x18008aca0: pre-order, self, the first child (ent
+   idns +0xc), the next sibling (+4; not the base's own siblings)) -> the first component of Type (params +0x7c) 1 whose ActiveSpindle 0x1800663f0 is
+   SPINDLE: its Group (+0xa80, set by CMachineComponent::SetGroup 0x18008f410 on a group's first component (ASSOC 13 ent +0xe8 = body +0x80) and all
+   its descendants; the groups in their chain from Machine ent +0xe9c = body +0xe34, next ent +0xf0 = body +0x88, a later group winning) ->
+   ActiveSpindle(CComponentGroup) 0x180066320: class 1 type 1000 / class 2 type 0x3ea / 0x3eb -> 0; class 1 type 0x3e9 / class 2 type 1000 / 0x3e9 -> 1;
+   else 0xff. CMachineComponent::GeoType 0x18008b7c0 (params +0x248) == 4 and OMgetActiveMachineGroup -> group +0x1709 != 0 -> +0x1720 (spindle 0) /
+   +0x1778 (else) into the page's +0x16c30 (903). 1 = set (*V), 0 = not (the function's 0: post_warning(0xed9) by OnBackStockPb) */
+static const uint8_t *group_first_of(const McamFile *f, const uint8_t *mach, int32_t comp) {
+    const uint8_t *w = NULL; int32_t id = rd32(mach + 0xe34);
+    for (int hop = 0; id && hop < 256; hop++) {
+        const struct McMdRec *g = md(f, 13, id);
+        if (!g || g->n < 0x90) break;
+        if (rd32(g->body + 0x80) == comp) w = g->body;
+        id = rd32(g->body + 0x88);
+    }
+    return w;
+}
+static void stock_walk(const McamFile *f, const uint8_t *mach, int32_t id, const uint8_t *grp, int spindle, int with_sib, const uint8_t **hit, int depth) {
+    if (!id || *hit || depth > 256) return;
+    const struct McMdRec *c = md(f, 12, id);
+    if (!c || c->n < 0x250) return;
+    const uint8_t *p = c->body;
+    const uint8_t *own = group_first_of(f, mach, id);
+    const uint8_t *g = own ? own : grp;
+    if (ctype(p) == 1) {
+        int sp = !g ? 0xff : (grp_has(f, g, 1, 1000) || grp_has(f, g, 2, 0x3ea) || grp_has(f, g, 2, 0x3eb)) ? 0
+               : (grp_has(f, g, 1, 0x3e9) || grp_has(f, g, 2, 1000) || grp_has(f, g, 2, 0x3e9)) ? 1 : 0xff;
+        if (sp == spindle) { *hit = p; return; }
+    }
+    stock_walk(f, mach, rd32(p + 0x230 + 0xc), g, spindle, 1, hit, depth + 1);
+    if (with_sib) stock_walk(f, mach, rd32(p + 0x230 + 4), grp, spindle, 1, hit, depth + 1);
+}
+int la_back_face_stock(const McamFile *f, int32_t grp, int spindle, double *v, char *err, size_t errn) {
+    const uint8_t *mach = machine_of(f, grp, err, errn);
+    if (!mach) return 0;
+    const uint8_t *s = NULL;
+    stock_walk(f, mach, rd32(mach + 0xe30), NULL, spindle, 0, &s, 0);
+    if (!s) { snprintf(err, errn, "the machine has no stock component on spindle %d (ActiveStock)", spindle); return 0; }
+    if (rd32(s + 0x248) != 4) { snprintf(err, errn, "the stock component's geometry type is %d, not 4 (GeoType)", rd32(s + 0x248)); return 0; }
+    int k = -1; for (int i = 0; i < f->nlgrp; i++) if (f->lgrp[i].id == f->stock_grp) k = i;
+    if (k < 0) { snprintf(err, errn, "no active machine group"); return 0; }
+    if (!f->lgrp[k].g1709) { snprintf(err, errn, "the machine group's +0x1709 is 0"); return 0; }
+    *v = spindle == 0 ? f->lgrp[k].g1720 : f->lgrp[k].g1778;
+    return 1;
+}
+/* (lathe-parthandling2) CCNCMachine::ActiveChuckJaws 0x180066140 = ActiveComp(0x6b, spindle) 0x180066190: FindComponentsByType(0x6b)
+   in the machine's order (the component tree as CCNCMachine::InitFromFile walks it: mdef_machine_read's comp[] - mdef_view.h), the first
+   whose CCNCMachine::ActiveSpindle(CMachineComponent *) 0x1800663f0 = ActiveSpindle(CMachineComponent::Group(comp)) 0x180066320 is
+   SPINDLE: group class / type (1, 1000), (2, 0x3ea), (2, 0x3eb) -> 0; (1, 0x3e9), (2, 1000), (2, 0x3e9) -> 1; else 0xff
+   (CComponentGroup::IsClassAndType over the group's ASSOC 21 params). Group(comp): the group whose first component (group ent +0xe8) is
+   the component's top ancestor below the machine base (cui_mdef_file.c fill's derivation). The type: chuckjaws_component_type +0x90 =
+   Params +0x4a0 +0x90 (CChuckJawsComponent::UParams 0x180098200 = Params +0x4a0). */
+#include "mdef_read.h"
+int la_active_chuck_jaws(const McamFile *f, int32_t grp, int spindle, int *type, char *err, size_t errn) {
+    static uint8_t pr[MDEF_PARAMS_SIZE];
+    *type = -1;
+    int rc = la_active_comp_params(f, grp, 0x6b, spindle, pr, err, errn);
+    if (rc == 1) *type = pr[0x530];
+    return rc;
+}
+int la_active_comp_params(const McamFile *f, int32_t grp, int want, int spindle, uint8_t *params, char *err, size_t errn) {
+    static mdef_file mf; static mdef_machine m;
+    int k = -1; for (int i = 0; i < f->nlgrp; i++) if (f->lgrp[i].id == grp) k = i;
+    if (k < 0 || !f->lgrp_mach || !f->lgrp_mach[k]) return 0;  /* no machine: CalcChuckAutoUnClampDist's OMgetOpMachine NULL */
+    if (!mdef_part_load(&mf, f->path, err, errn)) return -1;
+    if (!mdef_machine_read_ro(&m, &mf, f->lgrp_mach[k])) { snprintf(err, errn, "the machine definition: %s", m.err); mdef_file_free(&mf); return -1; }
+    int rc = 0;
+    for (int c = 1; c < m.ncomp && !rc; c++) {
+        uint8_t pr[MDEF_PARAMS_SIZE];
+        if (!mdef_comp_params(&m.comp[c], pr) || rd32(pr + 0x7c) != want) continue;
+        int top = c; for (int hop = 0; hop < 256 && m.comp[top].parent > 0; hop++) top = m.comp[top].parent;
+        int g = -1; for (int j = 0; j < m.ngrp; j++) if (m.grp[j].grp->len >= 0xec && rd32(m.grp[j].grp->ent + 0xe8) == m.comp[top].r->idn) g = j;
+        int s = 0xff;
+        if (g >= 0) {
+            int has[6] = { 0 }; static const int ct[6][2] = { { 1, 1000 }, { 2, 0x3ea }, { 2, 0x3eb }, { 1, 0x3e9 }, { 2, 1000 }, { 2, 0x3e9 } };
+            for (int q = 0; q < m.grp[g].nparams; q++) {
+                const mdef_rec *pp = m.grp[g].params[q];
+                if (pp->len < 0x70) continue;
+                for (int t = 0; t < 6; t++) if (rd32(pp->ent + 0x68) == ct[t][0] && rd32(pp->ent + 0x6c) == ct[t][1]) has[t] = 1;
+            }
+            if (has[0] || has[1] || has[2]) s = 0; else if (has[3] || has[4] || has[5]) s = 1;
+        }
+        if (s == spindle) { memcpy(params, pr, MDEF_PARAMS_SIZE); rc = 1; }
+    }
+    mdef_file_free(&mf);
+    return rc;
+}

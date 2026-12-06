@@ -1041,8 +1041,8 @@ const SmItem SM_PREP[] = {
     { "Hole-Axis...", 0, 0 }, { "Push-Pull...", 0, 0 }, { "Move...", 0, 0 }, { "Split Solid Faces...", 0, 1 }, { "Modify Feature...", 0, 0 },
     { "Modify Fillet...", 0, 0 }, { "Remove Faces...", 0, 0 }, { "Remove Fillets...", 0, 0 }, { "Remove History...", 0, 1 },
     { "Simplify Solid...", 0, 0 }, { "Optimize...", 0, 0 }, { "Repair Small Faces...", 0, 0 }, { "Check Solid...", 0, 0 },
-    { "Find Features...", 0, 1 }, { "Disassemble...", 0, 0 }, { "Position...", 0, 1 }, { "Clear All", 0, 0 }, { "Change Face...", 0, 0 },
-    { "Clear Feature", 0, 0 }, { "Set Feature...", 0, 0 } };
+    { "Find Features...", 0, 1 }, { "Disassemble...", 0, 0 }, { "Position...", 0, 1 }, { "Clear All", SM_MPC_CLRALL, 0 }, { "Change Face...", SM_MPC_CHFACE, 0 },
+    { "Clear Feature", SM_MPC_CLRFEAT, 0 }, { "Set Feature...", SM_MPC_SETFEAT, 0 } };   /* mp-colors (cui_mpcolor.c) */
 const int SM_NSOLIDS = sizeof SM_SOLIDS / sizeof SM_SOLIDS[0], SM_NPREP = sizeof SM_PREP / sizeof SM_PREP[0];
 /* the menu for a right click on a row of kind row_kind (0 background, 1 solid, 2 op = feature row_feat) */
 int sm_menu(int row_kind, int row_feat, SmItem *it, int cap) {
@@ -1079,6 +1079,7 @@ void sm_menu_act(int act, int row_feat) {
     else if (act == SM_EDITP) { if (row_feat >= 0 && row_feat < nfeats && feats[row_feat].fl) fl_edit(row_feat);          /* a fillet op: SolidConstantFilletWithUI */
                                 else if (row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim >= 100) geo_prim_edit(row_feat);   /* SldPrimitiveOp slot 27: sld_modify_primitive */
                                 else if (row_feat >= 0 && row_feat < nfeats && !feats[row_feat].prim) ex_edit(row_feat); }           /* Edit Parameters (33048): the op loaded into the command (sec. 1.7) */
+    else if (act >= SM_MPC_CLRALL && act <= SM_MPC_SETFEAT) mp_start(MP_CLRALL + act - SM_MPC_CLRALL);   /* mp-colors: Model Prep > Color (cui_mpcolor.c) */
     else if (act == SM_PEDIT) pe_start(row_feat >> 10, row_feat & 1023);   /* mc_op_modifyOpParams on a stored op (cui_pedit.c) */
     else if (act == SM_DELETE) feat_delete_last();
     else if (act == SM_REGEN_ALL) solids_rebuild();
@@ -1169,7 +1170,9 @@ int ex_show_step(const char *arg) {
    smact:LABEL[,FEAT] (one of its items by label; the Solids submenu's too), smrows (the tree), exdump */
 int cui_extrude_script(const char *st, const char *arg) {
     const char *mt, *mx;
-    if (cui_fillet_script(st, arg)) return 1;       /* Constant Fillet (cui_fillet.c) */
+    if (cui_fillet_script(st, arg)) return 1;
+    if (cui_sldpnl_script(st, arg)) return 1;      /* From Surfaces / Thicken panels (cui_sldpnl.c) */
+    if (cui_modelprep_script(st, arg)) return 1;   /* Solids > Model Prep (cui_modelprep.c) */       /* Constant Fillet (cui_fillet.c) */
     if (!strcmp(st, "extrude") && arg) {             /* extrude:type,dist,both,reverse,draft,thin,thick,target|seed,seed... (chains, panel, OK) */
         char a3[512]; snprintf(a3, sizeof a3, "%s", arg); char *bar = strchr(a3, '|'); if (bar) *bar++ = 0;
         ex_start(); double v[8] = { 0, 10, 0, 0, 0, 0, 1, 0 }; int nv = 0;

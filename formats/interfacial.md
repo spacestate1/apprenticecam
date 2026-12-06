@@ -1358,6 +1358,52 @@ engine's) and the floating-point order are the disassembly's (objdump of mccore.
   byte-identical (13836 surfaces, 3,541,688 facets: the same totals as 12.6), the 6 others ROUGHPROJNCI's degenerate
   surfaces as before (12.4).
 
+### 14.10 Quick wins 2 (2026-12-04, branch model-quickwins2) [code]
+
+#### 14.10.1 The profile plane (QW-2)
+`CSpinBdryArcFitter::DefineNamedView` (mcmachinedef 1800e1fb0), per curve: the fitted plane (rows v, w, n; origin = axis start)
+is the WCS or the C-plane when their matrices match; else `MastercamPlanes::GetPlanes` (1802b7530: the named, non-hidden planes in
+map order = the planes manager rows) is searched, then `SearchPlanePtr(Matrix33, P3D)` (1803fd370; predicate FUN_1803f98f0:
+`P3D::IsEqual` 180430170 per component |d| < 2e-7 and `Matrix33::operator==`), else `Plane(M, P, 0)` + `MastercamPlanes::Add(plane,
+false, true)` (name "Plane"). The plane's view: `PlaneBase::GetShortViewNo(true)` 1803e0b30 -> `Matrix33::GetViewNo` 1804295d0 ->
+`FindView` 180428d00 (identity 1, an equal stored view, else `AddMCView`). When the plane is not the active WCS / C-plane:
+`SetActivePlane(0, ProfileView)` before `EvalIFBdry`, so the next curve sees the changed C-plane. After a good fit FUN_18020de20
+rewrites the axis (dat +0x18 / +0x30) in the profile view; FUN_18021ef60's depth is taken after the converter (the profile plane's
+origin z). mucbMakeIffSiluetBndy's `ActivePlaneSaveRestore(Planes, 0, Matrix33, P3D, bool)` (180436200) and its destructor
+(1804365c0 -> `Restore` 180436fb0) put the C-plane back at the end. Port: viewer/ifk/ifk_cmd.c (AfState; IfkCmdEnv planes_list /
+plane_get / plane_add / set_cplane), viewer/core_ui/cui_ifk.c (the callbacks; plane_search_matrix_origin, planes_row_ids in
+cui_planes.c). Scenes wf_tprof_yaxis, wf_tprof_newplane, wf_tprof_newplane_apply. With the Y axis of wf_tprof_yaxis the fit
+fails (2 tp_ents < 3) and the raw records come back through FUN_1802339f0 / FUN_1802340e0, which are not inverses (10.3): faithful.
+
+#### 14.10.2 BreakAtMidpoint (QW-3)
+mccad FUN_18006ef50 (the clean-up of 14.6): per list entry whose two ends are on different sides (FUN_180070200: the active C-plane
+origin / view, y * s), `BreakAtMidpoint` (mccadutil 18004b960): length_ent >= tol, the middle of curve_t1t2, mode 2 helpers: lines
+FUN_18004c400, arcs FUN_18004bca0, splines FUN_18004c9c0 (NOT PORTED: refused with a message). Half the length crept along gives
+P; the view is `find_view_from_ent` (mccore 1800151b0: an arc its own view; a line in 3D mode (cfg_constr_3d, default 1)
+`find_view_orth_k` 180015c80 = the first view with |z row . unit direction| < 2e-7, none -> the graphics view (NOT PORTED: refused);
+2D mode: the C-plane view); t = `t_on_line` 1804b48a0 (0 when len^2 <= tol^2) / `t_on_arc` 1804b45f0. Lines: `replace_ent` with end
+(1-t) s + t e, the new piece Q..end by `store_ent`; arcs: both pieces |sw t| r >= tol, the original sweep sw t, the new one
+start restrict_angle(sa + sw t, 0, 2 pi), sweep (1 - t) sw. The new pieces go to the database end. Port: cui_ifk.c ik_break_mid.
+Scenes wf_tprof_break_line, wf_tprof_break_arc.
+
+#### 14.10.3 Slice (QW-4)
+FUN_18006f480 (Apply / OK run) with dat +0x4e (Slice) calls FUN_18006f2a0(dat, 1, 1, list): prompt 0x9c5d "Slicing using MSF...",
+the plane = `GetActivePlane` (C-plane) world origin and its Z row, `sld_all_solid_surfs_to_temp_file(1)`,
+`slice_sel_surfs_with_a_plane(origin, Z, 0, 0, join 1, multiple 1, list, 0)` (mccore 0x18056e000; the Curve Slice port,
+viewer/core_ui/cui_slice.c `sl_slice_selected`), then on a non-empty list FUN_18006ef50(list, dat[0x4c], 1) (14.10.2) and
+FUN_18006f540(list, dat[0x4c], 1): profile 2 (Full) keeps everything, else lines / arcs / class 8 / 0x80 curves with an end on
+the wrong side are deleted (`delete_ent`); s = +1 for Upper, -1 for Lower (asm 18006f58b: 1.0 at 0x18040a698 when param_2 == 0,
+else -1.0 at 0x18040ae40; FUN_18006ef50 the mirror at 18006efa1). No Interfacial kernel, no tessellation tolerance (FUN_180072e90
+greys it), no axis line clean-up. Ours: the slice curves are made in a scratch file and stored after the break / delete
+(survivors in slice order, then the broken-off pieces); an arc's direction is our emitter's (counter-clockwise), so which half
+keeps the record follows it. Scenes wf_tprof_slice_cone (+ undo), _lower, _arc_full, _arc_upper.
+
+#### 14.10.4 OK / Apply enable [code]
+FUN_180072e50 = the dialog items 0x3021 (Apply) and 1 (OK) enabled (MFC ordinals 5128 = GetDlgItem, 4282 = EnableWindow, 1);
+FUN_180072d50 the same with 0. FUN_180073fd0 (the selection) calls d50 before `select_ents` and e50 when the selection is not
+empty (+0x1550: a get_ent hit or a solid surface in the temp file); FUN_180072840 calls d50 after Apply (event 0xcb: run
+FUN_180072510, then d50); OK (0xc9) runs and ends. cui_ifk.c `ik_ok_on` follows this (was marked inferred).
+
 ## 5. Status
 - 2026-11-12 (IF-1 / N12-1, 12): wr_stl -> surf_to_stl ported with MSVCR120's %f (ifk_surfpoly.c) on plm_mesh;
   DLL oracle tools/peloader --stl / --crtf: 1060 / 1066 corpus runs byte-identical (the rest: 4 degenerate surfaces,
@@ -1772,7 +1818,19 @@ F (the filter), T (FUN_18020c830 + FUN_18020cb90), U (FUN_18020cb90 on tp_ent im
 | ifk_tpconv_oracle.sh seeds 1 / 2 | 800 | 800 identical |
 | ifk_arcfit_oracle.sh (peloader mcmachinedef.dll --arcfit) seeds 1, 7, 11, 21-24 | 3800 | 0 DIFF; byte-identical with msvcr120's libm (14.5.7); 184 last-ulp with glibc's |
 
-### 14.8 What wiring the commands needs (not done: commands stay greyed)
+### 14.8 What wiring the commands needs (wired 2026-12-03, branch model-quickwins: viewer/ifk/ifk_cmd.c + viewer/core_ui/cui_ifk.c)
+State 2026-12-03: both commands are enabled. ifk_cmd.c `ifk_silbndy_run` = mucbMakeIffSiluetBndy (180231800) step by step on the
+ports below (temp files with Mastercam's names; FUN_18020c4f0's loop incl. the +0x15c capacity rule of FUN_18021d5d0 and its stop
+when a curve writes nothing); cui_ifk.c = the two dialogs' loops (selection kept at the start, Enter -> the panel, OK / Apply
+(selection again) / Cancel, Geometry = reselect, Axis = FUN_180073d10 line or two points), FUN_180072f00 / FUN_1800712f0's dat,
+the depth (FUN_18021ef60 / mucbConstrDepthWcsOrigin), the 14.6 clean-up, the entities (one undo step). The offset check uses the
+N13-1 substitute (mcce_dyn.c mcce_offchk_region; measured: tools/tests/ifk_offchk_oracle.sh). Refused with a message
+(formats/user_decisions.md QW-2 .. QW-4): Slice, solids / solid faces, a C-plane / WCS other than Top, an axis needing a new
+profile plane, Turn Profile pieces crossing the axis (BreakAtMidpoint). Scenes: tools/tests/wf_scenes.txt wf_tprof_* / wf_silb_*.
+2026-12-04 (model-quickwins2, 14.10): the profile plane (QW-2), BreakAtMidpoint for lines / arcs (QW-3) and Slice (QW-4) are
+ported; still refused: solids / solid faces, a C-plane / WCS other than Top at the start, a non-zero active origin, splines
+crossing the axis.
+The list below is the original plan.
 1. UI (viewer/core_ui, cui_geo.c `geo_unsupported`): two panels with the fields of 14.1 (defaults, inch / metric, session
    statics, recent values), Turn Profile's Axis pick (line: nearer end first; or two points) and Method / Profile radios;
    selection mask 0x110100 (surfaces, solids, solid faces); OK / Apply / Cancel; one undo step per run.
@@ -1798,11 +1856,11 @@ F (the filter), T (FUN_18020c830 + FUN_18020cb90), U (FUN_18020cb90 on tp_ent im
 
 ### 14.9 NOT DECODED / open (this section)
 - MCCECalcOffset's result for the offset check (14.3; question IF-2).
-- CSpinBdryArcFitter: the solid path, SearchPlanePtr / Add's plane id and view, views >= 2, the limits and unreached
-  paths of 14.5.8.
-- The Parasolid fitter path (constructor 1800e0560, EvalPsBdry) and Slice (slice_sel_surfs_with_a_plane): out of scope / not
-  ported.
-- BreakAtMidpoint's helpers (14.6); where the run-time chain_ignore_depths comes from (14.2.6).
+- CSpinBdryArcFitter: the solid path, views >= 2 other than the profile plane, the limits and unreached paths of 14.5.8
+  (SearchPlanePtr / Add / the plane's view: decoded 2026-12-04, 14.10.1).
+- The Parasolid fitter path (constructor 1800e0560, EvalPsBdry): out of scope / not ported. Slice: ported 2026-12-04 (14.10.3).
+- BreakAtMidpoint's spline helper FUN_18004c9c0 (14.10.2); where the run-time chain_ignore_depths comes from (14.2.6).
+- ActivePlaneSaveRestore's PlaneSearchFilter::Search 1803fd460 and CreateTempPlane 1804368c0 (a non-zero active origin: refused).
 - FUN_180232540's stale-node path (14.2.3); view_to_world / arc ends in views other than Top are ported but not oracle-checked.
 - make_spline_coefs_open / _closed are not bit-identical in mcspline_fit.c (coefficients within 1e-9 relative).
 

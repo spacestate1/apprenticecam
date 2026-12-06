@@ -14,7 +14,7 @@ static int32_t rd_i32(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | (uin
 
 int ctrl_mdef_comp_type(const mdef_comp *c) {
     if (c->r->sub == 12) return c->r->len >= 0xe8 ? rd_i32(c->r->ent + 0xe4) : -1;
-    if (c->r->sub == 38 && c->a38_uid >= 157) return rd_i32(c->r->ent + c->a38_uid - 153);
+    if (MDEF_CLASSENT_SUB(c->r->sub) && c->a38_uid >= 157) return rd_i32(c->r->ent + c->a38_uid - 153);
     return -1;
 }
 

@@ -48,4 +48,6 @@ int ltc_break_arc_q(const double s[2], const double e[2], const double c[2], int
 
 /* cc_in_computer (mccore 0x18009de10): compensation types 0 / 2 / 3 */
 int ltc_cc_in_computer(int cc);
+/* CLToolComp::test_if_backside 0x1800b64c0 on the ltool_rec L: P = (px, py), Q = (qx, qy); *front / *back */
+void ltc_test_if_backside(const uint8_t *L, double px, double py, double qx, double qy, int dirFlag, double tol, int *front, int *back);
 #endif

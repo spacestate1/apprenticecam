@@ -38,7 +38,9 @@
 #include "sldtoolp.h"
 #include "sld_names.h"   /* SS-5: the record naming a part solid's picked face */
 #include "lathe_newop.h"
+#include "lathe_misc.h"
 #include "sld_ops.h"
+#include "sld_color.h"   /* mp-colors */
 #include "occt_solid.h"
 #include "nci_write.h"
 #include "mdef_read.h"
@@ -223,6 +225,11 @@ static const McwFile *mill_library(int metric) {
 static int (*dfl_group)(int metric, char *path, size_t n);
 static McwFile rgl_[2]; static int rgl_ok[2]; static char rgl_path[2][1100];   /* the router group's library, by units (reopened when the path changes) */
 void mcam_defaults_group_hook(int (*fn)(int metric, char *path, size_t n)) { dfl_group = fn; }
+/* the save time Mastercam stamps into every record it stores (store_ent_assoc / rewrite_ent_assoc: ent +0x30 = _time32()). It is
+   copied into other records too: TP_ID +0x70 (the chained entity's +0x30) and the NCI section's -2 record +0x24 (bnci_wr_sos
+   @180097170 writes the op ent's +0x30; nci_write.c sos), which mcam_norm.py does not zero. MCAMUI_TEST_TIME (tests only:
+   golden_lib.sh) fixes it as nci_write.c nciw_eos_time does for the -3 record, so two saves of a scene compare byte for byte */
+static int32_t save_time(void) { const char *t = getenv("MCAMUI_TEST_TIME"); return t && *t ? (int32_t)strtol(t, NULL, 10) : (int32_t)time(NULL); }
 static int (*mach_rewrite)(uint8_t *d, size_t n, int32_t mach);
 void mcam_machine_rewrite_hook(int (*fn)(uint8_t *d, size_t n, int32_t mach)) { mach_rewrite = fn; }
 int mcam_defaults_group_type(void) { return dfl_group ? dfl_group(0, NULL, 0) : 0; }
@@ -666,7 +673,7 @@ void mcam_ctrl_host_env(McamHostEnv *h) {
         char p[1100];
         if (site_file(p, sizeof p, "user", k ? "CONFIG/mcamxm.config" : "CONFIG/mcamx.config")[0]) ctrl_cfg_load(e, &h->cfg, p, k);
     }
-    e->now = (uint32_t)time(NULL);
+    e->now = (uint32_t)save_time();                     /* (the control records' +0x30) */
 }
 /* the config value KEY with "<APP_DIR_SHARED>" -> AppDir 3 (NULL: no value, or the shared folder's Windows form not known) */
 static const char *cfg_win(const McamHostEnv *h, int metric, int key, char *out, size_t n) {
@@ -915,21 +922,97 @@ static int grp_seg(const McwFile *m) {   /* the group block's system record (sub
    Machine Group-1's machine 79 and its A33 80). The header's setup / NCI offsets move with the bytes. M is replaced. Being the last
    top-level group with +0x134 == 1, the last group made here is the one a reopen makes active (mcam_load.c: LoadTree @18037e0c0,
    RetrieveInsertLocationGroupIndex @180901090), the group that was active when the part was saved */
+/* the records a machine group's delete removes from the database (formats/machine_group.md 8): TpGrpList::DeleteGroupNode @1808fcb70
+   (mccore, Ghidra) for a root group of the Toolpaths manager (+0x10c == 0, +0x134 == 1) -> DeleteCNCMachine(&machine, 1) @1800f5af0
+   (mcmachinedef) -> CCNCMachine::DeleteMachine(1, 1) @1800552a0: DeleteCtrl(1) @180054ee0 (CCNCControl::DeleteCopyDB + the ASSOC 23
+   control record), every component group (13 and its parameter lists 21), the component tree (12 / ClassEnt 38), the reference positions
+   and machining modes (none here: mdef_machine_read refuses them), the axis combinations (26, their lists 15, the list at +0xea4),
+   CDataStreams::DeleteEnt (the ASSOC 29 at machine +0x135c) and the machine record (ASSOC 22). The machine of group record G is read from
+   the part image as mdef_machine_read reads one (the records it reaches); OFFS gets their file offsets (the u32 length). 0: not read
+   (MSG says why) */
+static int mgdel_machine(const McwFile *m, const uint8_t *g, size_t **offs, int *noffs, char *msg, size_t msgn) {
+    int32_t mach = (int32_t)rd32(g + 0x1170);
+    if (mach <= 0) return 1;                                           /* (no machine: DeleteGroupNode's machine pointer is NULL) */
+    mdef_file f; char err[256];
+    if (!mdef_mem_load(&f, m->d, m->n, err, sizeof err)) { snprintf(msg, msgn, "the part's machine records: %s", err); return 0; }
+    mdef_machine *mm = calloc(1, sizeof *mm);
+    if (!mm || !mdef_machine_read(mm, &f, mach)) { snprintf(msg, msgn, "the machine (%d) of the deleted group: %s", mach, mm ? mm->err : "no memory"); free(mm); mdef_file_free(&f); return 0; }
+    #define ADD_(r) do { const mdef_rec *r_ = (r); if (r_) { *offs = xrealloc(*offs, sizeof **offs * (size_t)(*noffs + 1)); (*offs)[(*noffs)++] = r_->off; } } while (0)
+    ADD_(mm->mach);
+    for (int k = 0; k < mm->ncomp; k++) ADD_(mm->comp[k].r);
+    for (int k = 0; k < mm->ngrp; k++) { ADD_(mm->grp[k].grp); for (int j = 0; j < mm->grp[k].nparams; j++) ADD_(mm->grp[k].params[j]); }
+    for (int k = 0; k < mm->ncombo; k++) { ADD_(mm->combo[k].combo); for (int j = 0; j < mm->combo[k].nlists; j++) ADD_(mm->combo[k].lists[j]); }
+    ADD_(mm->combo_list);
+    if (mm->mach->len >= 0x135c + 4) { int32_t ds = (int32_t)rd32(mm->mach->ent + 0x135c); if (ds > 0) ADD_(mdef_find(&f, 29, ds)); }
+    #undef ADD_
+    int32_t ctl = mm->mach->len >= 0xe94 + 4 ? (int32_t)rd32(mm->mach->ent + 0xe94) : 0;
+    free(mm); mdef_file_free(&f);
+    if (ctl > 0) {                                                     /* DeleteCtrl: the control and its pages (DeleteCopyDB) */
+        CtrlDef *pd = ctrl_open_mem(m->d, m->n); CtrlView v; memset(&v, 0, sizeof v);
+        if (pd && ctrl_select_db(pd, ctl, &v) > 0) {
+            const CtrlRec *rs[1 + CTRL_NPAGES]; int nr = 0; rs[nr++] = v.ctl; for (int k = 0; k < CTRL_NPAGES; k++) rs[nr++] = v.pg[k];
+            for (int k = 0; k < nr; k++) if (rs[k]) { *offs = xrealloc(*offs, sizeof **offs * (size_t)(*noffs + 1)); (*offs)[(*noffs)++] = (size_t)(rs[k]->r - pd->buf) - 4; }
+        }
+        if (pd) ctrl_free(pd);
+    }
+    return 1;
+}
+/* a deleted lathe root group's stock / chuck / tailstock / steady rest boundaries: DeleteGroupNode's FUN_180040190(group) (mccore @180040190,
+   Ghidra): for a root group (+0x10c == 0, +0x134 == 1) of type 1 or 6 (+0x19e8) each of the six component ids at +0x16ac / +0x16b4 /
+   +0x16bc / +0x16c4 / +0x16cc / +0x16d4 that is not 0 -> get_lbdry_ent(id) (the LBDRY_ID record, ASSOC subtype 10, with that ent idn) ->
+   delete_ent_assoc. (The LATHEPROJECTCLASS::UnDefine* calls after it clear the lathe project's memory / display only: COMPONENTCLASS::
+   UnDefine(0) @18000e320 in mclathe deletes no record with its argument 0.) */
+static void mgdel_lathe(const McwFile *m, const uint8_t *g, size_t **offs, int *noffs) {
+    if (rd32(g + 0x10c) != 0 || (int16_t)rd16(g + 0x134) != 1 || (g[0x19e8] != 1 && g[0x19e8] != 6)) return;
+    for (int c = 0; c < 6; c++) {
+        int32_t id = (int32_t)rd32(g + 0x16ac + 8 * c); if (!id) continue;
+        for (int i = 0; i < m->nseg; i++)
+            if (m->seg[i].kind == SEG_ENT && m->seg[i].cls == 0x4000 && m->seg[i].sub == 10 && m->seg[i].len >= 4 + 0x38 && (int32_t)rd32(m->d + m->seg[i].off + 4 + 0x34) == id) {
+                *offs = xrealloc(*offs, sizeof **offs * (size_t)(*noffs + 1)); (*offs)[(*noffs)++] = m->seg[i].off; break;
+            }
+    }
+}
+static int mgdel_has(const McamFile *F, int32_t id) { for (int i = 0; i < F->nmgdel; i++) if (F->mgdel[i] == id) return 1; return 0; }
 static int mga_apply(McwFile *m, const McamFile *F, char *msg, size_t msgn) {
-    if (!F->nmga && !F->nmgov) return 1;
+    if (!F->nmga && !F->nmgov && !F->nmgdel) return 1;
     int gi = grp_seg(m);
     if (gi < 0) { snprintf(msg, msgn, "the part has no group block for the machine groups made here"); return 0; }
     const McwSeg *gs = &m->seg[gi + 1];
     const uint8_t *gr[256]; int ng = 0; size_t bl = mcam_grp_block(m->d + gs->off, gs->len, gr, 256, &ng);
     if (!bl || ng > 256) { snprintf(msg, msgn, "the part's group block is not read here"); return 0; }
-    size_t add = (size_t)F->nmga * 2 * 0x1ae0, nb = gs->len + add;
-    uint8_t *blk = xmalloc(nb); memcpy(blk, m->d + gs->off, gs->len);
-    w32(blk, (uint32_t)(ng + 2 * F->nmga));
-    for (int o = 0; o < F->nmgov; o++)
-        for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == F->mgov[o].id) {   /* (+0x110, the member count, and the members stay) */
-            size_t at = (size_t)(gr[k] - (m->d + gs->off)); memcpy(blk + at, F->mgov[o].rec, 0x110); memcpy(blk + at + 0x114, F->mgov[o].rec + 0x114, 0x1ae0 - 0x114); }
-    memmove(blk + bl + add, blk + bl, gs->len - bl);                   /* (bytes after the walked block, none measured, stay after) */
-    for (int a = 0; a < F->nmga; a++) memcpy(blk + bl + (size_t)a * 2 * 0x1ae0, F->mga[a].grec, 2 * 0x1ae0);
+    int nr_add = 0; for (int a = 0; a < F->nmga; a++) nr_add += F->mga[a].ng == 1 || F->mga[a].ng == 3 ? 1 : 2;   /* (a toolpath group made here, or a
+                                                                       machine group made here whose toolpath group was deleted: one record) */
+    size_t add = (size_t)nr_add * 0x1ae0, nb = gs->len + add;
+    uint8_t *blk = xmalloc(nb);
+    /* the part's groups without the ones deleted here (F->mgdel: TpGrpList::DeleteGroupNode takes the group out of the list, so
+       WriteFileGroups no longer writes it - its record and its member entries); a deleted root group's machine records: below */
+    size_t *doffs = NULL; int ndoffs = 0, nkeep = 0; size_t w = 4;
+    {
+        const uint8_t *p = m->d + gs->off; size_t off = 4;
+        for (int k = 0; k < ng; k++) {
+            const uint8_t *g = p + off; int32_t nm = (int32_t)rd32(g + 0x110); size_t len = mcam_grp_rec + (size_t)nm * MCAM_GRP_MEMBER;
+            if (!mgdel_has(F, (int32_t)rd32(g))) { memcpy(blk + w, g, len); w += len; nkeep++; }
+            else if (rd32(g + 0x10c) == 0 && (int16_t)rd16(g + 0x134) == 1) {
+                if (!mgdel_machine(m, g, &doffs, &ndoffs, msg, msgn)) { free(blk); free(doffs); return 0; }
+                mgdel_lathe(m, g, &doffs, &ndoffs);
+            }
+            /* TODO (MG3-1 answered 2026-12-03: port it; branch tool-archive-write): DeleteByMachineGroup for every deleted group (this
+               record's id): the TlMgr archive (ASSOC 33) without that machine group's assemblies and their TL_ID records -
+               tool_archive_delete_by_mgroup(...) here once that branch is merged (formats/machine_group.md 8.1 step 5) */
+            off += len;
+        }
+    }
+    for (int a = 0; a < F->nmga; a++) { int k = F->mga[a].ng == 1 || F->mga[a].ng == 3 ? 1 : 2; memcpy(blk + w, F->mga[a].grec, (size_t)k * 0x1ae0); w += (size_t)k * 0x1ae0; }
+    size_t bl_new = w;
+    memcpy(blk + w, m->d + gs->off + bl, gs->len - bl); w += gs->len - bl;   /* (bytes after the walked block, none measured, stay after) */
+    nb = w;
+    w32(blk, (uint32_t)(nkeep + nr_add));
+    if (F->nmgov) {   /* the records of groups edited while they were the active one (+0x110, the member count, and the members stay) */
+        const uint8_t *nr[512]; int nn = 0; mcam_grp_block(blk, bl_new, nr, 512, &nn); if (nn > 512) nn = 512;
+        for (int o = 0; o < F->nmgov; o++)
+            for (int k = 0; k < nn; k++) if ((int32_t)rd32(nr[k]) == F->mgov[o].id) {
+                uint8_t *r = (uint8_t *)nr[k]; memcpy(r, F->mgov[o].rec, 0x110); memcpy(r + 0x114, F->mgov[o].rec + 0x114, 0x1ae0 - 0x114); }
+    }
     size_t rn = 0; for (int a = 0; a < F->nmga; a++) rn += F->mga[a].recsn;
     uint8_t *recs = rn ? xmalloc(rn) : NULL; rn = 0;
     for (int a = 0; a < F->nmga; a++) { memcpy(recs + rn, F->mga[a].recs, F->mga[a].recsn); rn += F->mga[a].recsn; }
@@ -939,6 +1022,9 @@ static int mga_apply(McwFile *m, const McamFile *F, char *msg, size_t msgn) {
     int before = after >= 0 ? after + 1 : m->first_nci >= 0 ? m->first_nci : m->nseg;
     if (before <= gi + 1) before = gi + 2;
     char *keep = xmalloc((size_t)m->nseg); memset(keep, 1, (size_t)m->nseg); keep[gi + 1] = 0;
+    for (int i = 0; i < m->nseg; i++)                                  /* a deleted machine group's machine / control records */
+        if (m->seg[i].kind == SEG_ENT) for (int k = 0; k < ndoffs; k++) if (doffs[k] == m->seg[i].off) keep[i] = 0;
+    free(doffs);
     McwInsert ins[2] = { { gi + 1, blk, nb }, { before, recs, rn } }; int nins = rn ? 2 : 1;
     size_t n; uint8_t *d = mcw_build(m, keep, ins, nins, &n);
     for (int i = 0; i < m->nseg; i++) if (m->seg[i].kind == SEG_ENT && m->seg[i].cls == 0x200 && m->seg[i].sub == 0x0d && m->seg[i].len >= 4 + 0x80) {
@@ -956,6 +1042,10 @@ static int mga_apply(McwFile *m, const McamFile *F, char *msg, size_t msgn) {
     char err[200];
     if (!mcw_open_mem(m, d, n, err, sizeof err)) { snprintf(msg, msgn, "%s", err); return 0; }
     snprintf(m->path, sizeof m->path, "%s", path);
+    /* a group whose Machine Group Properties was OKed while it was the active one (formats/machine_group.md 7.6): CGroupPg0::OnOK
+       (@1801e0a40) rewrote its machine and control right then (MD-3 / MD-3a), so the save rewrites them as for the active group */
+    for (int o = 0; mach_rewrite && o < F->nmgov; o++) if (F->mgov[o].rewrite && (int32_t)rd32(F->mgov[o].rec + 0x1170) > 0)
+        mach_rewrite(m->d, m->n, (int32_t)rd32(F->mgov[o].rec + 0x1170));
     return 1;
 }
 /* SaveControlToDb (@18005ae70) for the machine of the group's base: its control's records (ASSOC 23 and its pages, ASSOC 24) with the next
@@ -988,6 +1078,26 @@ static int32_t mga_control(void *ctx, const mdef_machine *mm, const char *ctrl_p
     *next_idn = cid + 1 + np;
     return cid;
 }
+/* the active group's edits (Stock Setup, Files / Tool Settings: F's fields) into its record before another group becomes the active
+   one (a group made here, mcam_mgroup_add, or one clicked, mcam_mgroup_switch): the record the save would write (stock_patch /
+   grp_patch on M, the part as the save starts from it) is kept in F->mgov with the edit flags, so the save writes it (mga_apply) and the
+   group gets its edits back when it is the active one again. M is patched in place */
+static void mga_capture(McwFile *m, McamFile *F, int gi) {
+    if (!F->stock_dirty && !F->grp_dirty) return;
+    if (F->stock_dirty) stock_patch(m, F);
+    if (F->grp_dirty) grp_patch(m, F);
+    const uint8_t *gr[256]; int ng = 0; mcam_grp_block(m->d + m->seg[gi + 1].off, m->seg[gi + 1].len, gr, 256, &ng);
+    for (int k = 0; k < ng && k < 256; k++) {
+        int32_t id = (int32_t)rd32(gr[k]);
+        if (id != F->stock_grp && !(F->grp_rec && id == F->grp_id)) continue;
+        int o = 0; while (o < F->nmgov && F->mgov[o].id != id) o++;
+        if (o == F->nmgov) { F->mgov = xrealloc(F->mgov, sizeof *F->mgov * (size_t)(F->nmgov + 1)); memset(&F->mgov[o], 0, sizeof F->mgov[o]); F->mgov[o].id = id; F->nmgov++; }
+        memcpy(F->mgov[o].rec, gr[k], 0x1ae0);
+        if (id == F->stock_grp && F->stock_dirty) { F->mgov[o].stock_dirty = 1; F->mgov[o].stock_plane_dirty |= F->stock_plane_dirty; }
+        if (F->grp_rec && id == F->grp_id && F->grp_dirty) F->mgov[o].grp_dirty = 1;
+        if (F->grp_rec && id == F->grp_id && F->grp_rewrite) F->mgov[o].rewrite = 1;
+    }
+}
 int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn) {
     msg[0] = 0;
     McwFile m; char err[300], note[400];
@@ -997,21 +1107,7 @@ int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t 
     if (!mga_apply(&m, F, msg, msgn)) { mcw_close(&m); return 0; }
     int gi = grp_seg(&m);
     if (gi < 0) { mcw_close(&m); snprintf(msg, msgn, "the part has no group block (adding one is NOT PORTED)"); return 0; }
-    /* the active group's edits (Stock Setup, Files / Tool Settings: F's fields) into its record before the new group becomes the active
-       one: the record the save would write (stock_patch / grp_patch on this image) is kept (F->mgov, or the group made here) */
-    if (F->stock_dirty || F->grp_dirty) {
-        if (F->stock_dirty) stock_patch(&m, F);
-        if (F->grp_dirty) grp_patch(&m, F);
-        const uint8_t *gr[256]; int ng = 0; mcam_grp_block(m.d + m.seg[gi + 1].off, m.seg[gi + 1].len, gr, 256, &ng);
-        for (int k = 0; k < ng && k < 256; k++) {
-            int32_t id = (int32_t)rd32(gr[k]);
-            if (id != F->stock_grp && !(F->grp_rec && id == F->grp_id)) continue;
-            int done = 0;
-            for (int a = 0; a < F->nmga && !done; a++) for (int j = 0; j < 2 && !done; j++) if ((int32_t)rd32(F->mga[a].grec + 0x1ae0 * j) == id) { memcpy(F->mga[a].grec + 0x1ae0 * j, gr[k], 0x1ae0); done = 1; }
-            for (int o = 0; o < F->nmgov && !done; o++) if (F->mgov[o].id == id) { memcpy(F->mgov[o].rec, gr[k], 0x1ae0); done = 1; }
-            if (!done) { F->mgov = xrealloc(F->mgov, sizeof *F->mgov * (size_t)(F->nmgov + 1)); F->mgov[F->nmgov].id = id; memcpy(F->mgov[F->nmgov].rec, gr[k], 0x1ae0); F->nmgov++; }
-        }
-    }
+    mga_capture(&m, F, gi);   /* the active group's edits into its record before the new group becomes the active one */
     /* ids: TpGrpList::OpenID (InitGroup l.453): the lowest id from 1 no group has, the machine group's first; names: CreateGroupName ->
        InitFileName (@18035e560, decomp/opman_handlers_d1.c l.10983-11040): the rule's string + delimiter + the counter from its start,
        the first one no group has (GetGroupPtr). The user's rules (config 22001-22005 / 22007-22011: "Machine Group" / "Toolpath Group",
@@ -1077,7 +1173,70 @@ int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t 
     (void)notes;                                                       /* (mdef_save: "paths not modelled" - the base's, a library copy) */
     return 1;
 }
-int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp) { for (int a = 0; a < F->nmga; a++) if (F->mga[a].tid == tp) return F->mga[a].mid; return -1; }
+/* a toolpath group under the existing machine group MID, made as Mastercam makes it when an operation is made with the insert arrow at
+   the machine group's top (formats/machine_group.md 7.5): TpGrpList::SetDefaultOperationGroup @180901440 (decomp/xformop/xform_assoc.c
+   l.15759: the arrow's group is a machine group, +0x10c == 0 -> OMcreateGroup(NULL, its type +0x19e8, its id, 0, 1)) = COpMgrTree::
+   CreateGroup for a toolpath group: the name CreateGroupName ("Toolpath Group" + "-" + the first unused counter, as mcam_mgroup_add),
+   the id OpenID (the lowest unused), InitGroup with the parent's bytes 0x148.. (lmg_record, l.206-247), the parent's machine
+   (+0x1170) and machine definition (+0x355), the level main_level; appended to the group list (InitGroup) and the insert arrow moved
+   into it (MoveInsertItem(-new), opman_handlers_d1.c l.2845). F->mga gets it (ng 1); *TID its id */
+int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn) {
+    msg[0] = 0;
+    McwFile m; char err[300], note[400];
+    if (F->path[0]) { if (!mcw_open(&m, F->path, err, sizeof err)) { snprintf(msg, msgn, "%s", err); return 0; } }
+    else if (!new_base(&m, mcam_is_metric(F), F->new_mgroup, msg, msgn, note, sizeof note)) return 0;
+    if (m.from_newer || m.major == 0x14) { mcw_close(&m); snprintf(msg, msgn, "a toolpath group added to a %s part is NOT PORTED", m.from_newer ? "Mastercam 2019+" : "Mastercam 2018"); return 0; }
+    if (!mga_apply(&m, F, msg, msgn)) { mcw_close(&m); return 0; }
+    int gi = grp_seg(&m);
+    if (gi < 0) { mcw_close(&m); snprintf(msg, msgn, "the part has no group block"); return 0; }
+    const uint8_t *gr[256]; int ng = 0; mcam_grp_block(m.d + m.seg[gi + 1].off, m.seg[gi + 1].len, gr, 256, &ng); if (ng > 256) ng = 256;
+    const uint8_t *par = NULL; for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == mid && rd32(gr[k] + 0x10c) == 0) par = gr[k];
+    if (!par) { mcw_close(&m); snprintf(msg, msgn, "machine group %d is not in the part", mid); return 0; }
+    int32_t v = 1; for (;;) { int used = 0; for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == v) used = 1; if (!used) break; v++; }
+    char nm[0x105];
+    for (int c = 1; c < 0x7fff; c++) {
+        snprintf(nm, sizeof nm, "Toolpath Group-%d", c);
+        int used = 0; for (int k = 0; k < ng; k++) if (!strncmp((const char *)gr[k] + 4, nm, 0x104)) used = 1;
+        if (!used) break;
+    }
+    struct McMgAdd A; memset(&A, 0, sizeof A);
+    A.ng = 1; A.type = par[0x19e8]; A.mid = mid; A.tid = v; A.mach = (int32_t)rd32(par + 0x1170); A.ctl = 0;
+    snprintf(A.tname, sizeof A.tname, "%s", nm); snprintf(A.mname, sizeof A.mname, "%.*s", 0x104, (const char *)par + 4);
+    char mdef[0x106]; memcpy(mdef, par + 0x355, 0x105); mdef[0x105] = 0;
+    lmg_record(A.grec, par[0x19e8], NULL, par, v, nm, mid, mdef, A.mach, F->main_level > 0 ? F->main_level : 1);
+    mcw_close(&m);
+    F->mga = xrealloc(F->mga, sizeof *F->mga * (size_t)(F->nmga + 1)); F->mga[F->nmga++] = A;
+    *tid = v;
+    return 1;
+}
+/* the part as the save starts from it, with the active group's edits kept (mga_capture), written to PATH: the UI reads it with
+   mcam_load_active_grp = the group to make active (another group clicked in the Toolpaths manager, formats/machine_group.md 7) */
+int mcam_mgroup_image(McamFile *F, const char *path, char *msg, size_t msgn) {
+    msg[0] = 0;
+    McwFile m; char err[300], note[400];
+    if (F->path[0]) { if (!mcw_open(&m, F->path, err, sizeof err)) { snprintf(msg, msgn, "%s", err); return 0; } }
+    else if (!new_base(&m, mcam_is_metric(F), F->new_mgroup, msg, msgn, note, sizeof note)) return 0;
+    if (m.from_newer) { mcw_close(&m); snprintf(msg, msgn, "a Mastercam 2019+ part: its groups are not switched here (NOT PORTED)"); return 0; }
+    if (!mga_apply(&m, F, msg, msgn)) { mcw_close(&m); return 0; }
+    int gi = grp_seg(&m);
+    if (gi < 0) { mcw_close(&m); snprintf(msg, msgn, "the part has no group block"); return 0; }
+    mga_capture(&m, F, gi);
+    int ok = mcw_write(&m, NULL, 0, path, err, sizeof err);
+    if (!ok) snprintf(msg, msgn, "%s", err);
+    mcw_close(&m);
+    return ok;
+}
+/* the machine group (root) of toolpath group TP: a group made here (F->mga), else the part's group list (F->lgrp parents); -1 none */
+int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp) {
+    for (int a = 0; a < F->nmga; a++) if (F->mga[a].tid == tp) return F->mga[a].mid;
+    for (int hop = 0, id = tp; hop < 32; hop++) {
+        int k = -1; for (int i = 0; i < F->nlgrp; i++) if (F->lgrp[i].id == id) k = i;
+        if (k < 0) return -1;
+        if (F->lgrp[k].parent == 0) return id == tp ? -1 : id;
+        id = F->lgrp[k].parent;
+    }
+    return -1;
+}
 
 /* ------------------------------------------------------------------------------------------------ tools */
 /* An operation names its tool by TlMgr slot (op +0x544 = record +0x5ac, part_tools.md 1.1) and carries the tool's
@@ -1186,9 +1345,10 @@ static void heights_to_record(const McamFile *F, const CamOp *op, uint8_t *e) {
     const CamParams *p = &op->p; int pts = uses_points(p->type);
         {   double cz = 0;
         if (op->nchains && op->chains[0].n) { const Ent *e0 = &F->ents[op->chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
-        else if (pts && op->nholes) for (int i = 0; i < F->nents; i++) { const Ent *en = &F->ents[i];
+        else if (pts && op->nholes) { int i; cz = op->holes[0].z;   /* TAP-2: a point with no entity (a solid pick) - its own Z */
+            for (i = 0; i < F->nents; i++) { const Ent *en = &F->ents[i];
             if (en->type == E_ARC && fabs(en->c.x - op->holes[0].x) < 1e-6 && fabs(en->c.y - op->holes[0].y) < 1e-6) { cz = en->c.z; break; }
-            if (en->type == E_POINT && fabs(en->a.x - op->holes[0].x) < 1e-6 && fabs(en->a.y - op->holes[0].y) < 1e-6) { cz = en->a.z; break; } }
+            if (en->type == E_POINT && fabs(en->a.x - op->holes[0].x) < 1e-6 && fabs(en->a.y - op->holes[0].y) < 1e-6) { cz = en->a.z; break; } } }
         #define SAME(a_, b_) (fabs((a_) - (b_)) <= 1e-9 * (1 + fabs(b_)))
         int chamfer = p->type == CAM_CONTOUR && p->contour_type == 1;
         if (p->type == CAM_THREAD) {
@@ -1298,7 +1458,7 @@ static void stock_patch(McwFile *m, const McamFile *F) {
    the SOLID_ID record's colour (+0x06) and level (+0x08) */
 static void solid_patch(McwFile *m, const McamFile *F) {
     for (int k = 0; k < F->nsolids; k++) {
-        const Solid *so = &F->solids[k]; if (!so->edited) continue;
+        const Solid *so = &F->solids[k]; if (!so->edited || so->xnew) continue;   /* (a transformed copy: written whole, below) */
         for (int i = 0; i + 1 < m->nseg; i++) {
             const McwSeg *x = &m->seg[i], *t = &m->seg[i + 1];
             if (x->kind != SEG_ENT || x->cls != 0x20000 || x->len < 4 + 0x16c || t->kind != SEG_SOLID_TAIL) continue;
@@ -1352,9 +1512,24 @@ static void grp_patch(McwFile *m, const McamFile *F) {
             /* MD-3 (user decision 2026-12-03): the OK then rewrites the group's machine in place - SaveParamsToDb, SaveGroupsToDb(1),
                SaveComponentsToDb(base, 1) (machine_def.md 7): +0x30 stamped, the components' machine id set. The control
                (SaveControlToDb -> WriteControlToDB) is NOT PORTED: its records are kept */
-            if (mach_rewrite && (int32_t)rd32(g + 0x1170) > 0) mach_rewrite(m->d, m->n, (int32_t)rd32(g + 0x1170));
+            if (F->grp_rewrite && mach_rewrite && (int32_t)rd32(g + 0x1170) > 0) mach_rewrite(m->d, m->n, (int32_t)rd32(g + 0x1170));   /* (the sheet's OK only: 7.6) */
             return;
         }
+}
+
+/* Stock Transfer's flags (CLMiscOpsTp::TransferBoundaries 0x1800d07b0 case 0xd6): the group GID's record +0x16dd (FLAGS bit 0, the left
+   spindle's part transferred) / +0x16dc (bit 1, the right's) := 1 - the in-memory op_group Mastercam's save writes back (WriteFileGroups) */
+static void grp_flag_patch(McwFile *m, int32_t gid, int flags) {
+    int i = grp_seg(m);
+    if (i < 0 || m->seg[i + 1].len < 4 + 0x1ae0) return;
+    const uint8_t *gr[256]; int ng = 0; mcam_grp_block(m->d + m->seg[i + 1].off, m->seg[i + 1].len, gr, 256, &ng);
+    for (int k = 0; k < ng && k < 256; k++) {
+        uint8_t *r = (uint8_t *)gr[k];
+        if ((int32_t)rd32(r) != gid) continue;
+        if (flags & 1) r[0x16dd] = 1;
+        if (flags & 2) r[0x16dc] = 1;
+        return;
+    }
 }
 
 /* the operation's own fields in its record E (ent bytes; RECLEN = the record's length with its u32): the heights, the XY stock,
@@ -1473,6 +1648,7 @@ static void op_fields_to_record(const McamFile *F, const CamOp *op, uint8_t *e, 
            peck clearance +0x1240: not in CamParams, the copied op's kept */
         w16(e + 0x1228, (uint16_t)p->drill_cycle); if (p->drill_cycle == 1 || p->drill_cycle == 2) wd(e + 0x1230, p->peck);   /* cam_fileop: pecks for cycles 1 / 2 */
         e[0x1268] = (uint8_t)(p->tip_comp ? 1 : 0);                /* u8 (HSTDrillTipCompPage::MapToOpEnt 0x180165720) */
+        w16(e + 0x126a, (uint16_t)p->drill_sort);                  /* the sort method, op +0x1202 (tp_pt_mgr l.82611 on OK) */
     }
     if (opcode == 134) {                                            /* 2D High Speed: style, stepover %, region */
         w16(e + 0x1228, (uint16_t)style); wd(e + 0x1580, p->stepover_pct);
@@ -1566,7 +1742,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     int tp_slot = nci_id >= 0 ? nci_id : m.first_nci >= 0 ? m.first_nci : m.nseg;
     int32_t next_idn = m.max_ent_idn + 1, next_op = m.max_op_id + 1;
     int64_t next_eptr = (max_eptr + 0x1000) & ~(int64_t)0xf;
-    int32_t now = (int32_t)time(NULL);
+    int32_t now = save_time();
     int major = m.major, minor = m.minor;
     /* a Mastercam 2018 base (file major 0x14): every record this save writes into it is built in the 2017 layout and converted to
        the 2018 one (formats/mcam_2018.md): OP_ID +8 (mcam_op_rec_2018), TP_ID +0x10 (mcam_tp_rec_2018), NCI_ID 0xba, the NCI records
@@ -1576,7 +1752,8 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     int32_t my_group = -1, my_mgroup = -1;
     for (int i = 0; i < m.nseg && my_group < 0; i++) if (m.seg[i].cls == 0x4000 && m.seg[i].sub == 1 && m.seg[i].len >= 4 + 0x5c0) {
         const uint8_t *e = m.d + m.seg[i].off + 4; uint32_t o8 = m.major == 0x14 ? 8 : 0;   /* a 2018 record: fields from +0xf0 on 8 later (mcam_op_rec) */
-        my_group = (int32_t)rd32(e + 0x2f4 + o8); my_mgroup = (int32_t)rd32(e + 0x5bc + o8); }
+        my_group = (int32_t)rd32(e + 0x2f4 + o8); my_mgroup = (int32_t)rd32(e + 0x5bc + o8);
+        if (mgdel_has(F, my_group) || mgdel_has(F, my_mgroup)) my_group = my_mgroup = -1; }   /* (a deleted op of a group deleted here) */
     /* no op: the base's first toolpath group (op_group +0x10c parent != 0) and its machine group (formats/mcam_write.md 2:
        an op in a machine group itself is moved to a new toolpath group by CheckOpsGroupAssignment) */
     for (int i = 0; i + 1 < m.nseg && my_group < 0; i++)
@@ -1909,7 +2086,15 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
         uint8_t *wl = e8 + 0x100; uint32_t avail = 0x98;
         for (int guard = 0; e8[0x68] < 3 && wl && avail >= 0x88 && wl[0] && guard < 1000; guard++) {
             int32_t nx = (int32_t)rd32(wl + 0x84);
-            if (wl[0x19]) w32(wl + 0x20, (uint32_t)NEWID((int32_t)rd32(wl + 0x20)));
+            if (wl[0x19]) {                                            /* the aPoint array: slot eptrs naming an entity made here by its session
+                                                                          token (MCAM_EPTR_TOKEN; core_ui cui_draft_note.c Leader / Witness Line)
+                                                                          get that entity's eptr, as the dimensions' (above) */
+                int32_t ai = (int32_t)rd32(wl + 0x20); int np = (int16_t)rd16(wl + 0x1a);
+                for (int q = 0; q < nt->nmt; q++) if (nt->mt[q].id == ai) for (int i = 0; i < np && (uint32_t)(i + 1) * 0x98 <= nt->mt[q].n; i++)
+                    for (int sl = 0; sl < 2; sl++) { uint8_t *s8 = data[q] + 0x98 * i + 0x28 + 0x18 * sl; uint64_t t = rd64(s8);
+                        if ((t >> 62) == 1) w64(s8, (int64_t)(t & 0xffffffffull) < F->nents ? (uint64_t)F->ents[t & 0xffffffffull].eptr : 0); }
+                w32(wl + 0x20, (uint32_t)NEWID(ai));
+            }
             w32(wl + 0x84, (uint32_t)NEWID(nx));
             uint8_t *nw = NULL; uint32_t na = 0;
             for (int q = 0; q < nt->nmt; q++) if (nx && nt->mt[q].id == nx) { nw = data[q]; na = nt->mt[q].n; }
@@ -1944,6 +2129,10 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     typedef struct { int k; size_t rec_at; uint32_t recn; uint8_t *tp; uint32_t tpn; } NciPend;
     NciPend *npend = NULL; int nnpend = 0;
     uint8_t **tlc = cap ? NULL : xcalloc((size_t)nops + 1, sizeof *tlc);
+    /* the stock-after-op copies of the last new lathe misc op this save wrote (the next one's GetPrvOpBdrys reads them); LM_BROKEN: a new
+       lathe op whose copies are not written came after it (the chain is unknown) */
+    uint8_t *lm_prev[6] = { 0 }; uint32_t lm_prevn[6] = { 0 }; int lm_have = 0, lm_broken = 0;
+    int lm_gflag = 0; int32_t lm_gid = 0;   /* Stock Transfer's group flags (bit 0: op_group +0x16dd, bit 1: +0x16dc) of the active lathe group LM_GID */
     for (int k = 0; k < nops; k++) {
         const CamOp *op = ops[k]; const CamParams *p = &op->p;
         size_t tp0 = tpb.n;                                            /* this op's tp records start here (nci_write's capture) */
@@ -1951,9 +2140,16 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             uint8_t *lr = NULL; char we[300] = "";
             if (!lfn_record(F, p, &lr, we, sizeof we)) { free(lr); skipped++; NOTE("%s%s (%s)", notes[0] ? "; " : "", cam_op_label(op), we); continue; }
             if (op->nholes != 1) { free(lr); skipped++; NOTE("%s%s (no cut point)", notes[0] ? "; " : "", cam_op_label(op)); continue; }
-            /* the cut point: point_proc_assoc picked a point entity -> create_point_ent at it (cui_lcutoff.inc); its z = the picked entity's */
-            double fp[3] = { op->holes[0].x, op->holes[0].y, 0.0 };
-            for (int i = 0; i < F->nents; i++) if (F->ents[i].type == E_POINT && fabs(F->ents[i].a.x - fp[0]) < 1e-9 && fabs(F->ents[i].a.y - fp[1]) < 1e-9) { fp[2] = F->ents[i].a.z; break; }
+            /* the cut point (point_proc_assoc, tp_pick.c tpp_assoc): a new point entity at it (create_point_ent, 'P'; z = p->lco_z, the projects written
+               before lco_z: the z of a point entity there), or the line p->lco_src kept with type '1' / '2' and t p->lco_t */
+            double fp[3] = { op->holes[0].x, op->holes[0].y, p->lco_z };
+            const Ent *lsrc = NULL;
+            if (p->lco_type == '1' || p->lco_type == '2') {
+                for (int i = 0; i < F->nents && !lsrc; i++) if (F->ents[i].idn == p->lco_src && F->ents[i].type == E_LINE) lsrc = &F->ents[i];
+                if (!lsrc) { skipped++; NOTE("%s%s (its cut point's line idn %d is gone)", notes[0] ? "; " : "", cam_op_label(op), p->lco_src); continue; }
+            } else if (p->lco_type && p->lco_type != 'P') { skipped++; NOTE("%s%s (cut point type '%c' NOT DECODED)", notes[0] ? "; " : "", cam_op_label(op), p->lco_type); continue; }
+            if (!lsrc && p->lco_z == 0)
+                for (int i = 0; i < F->nents; i++) if (F->ents[i].type == E_POINT && fabs(F->ents[i].a.x - fp[0]) < 1e-9 && fabs(F->ents[i].a.y - fp[1]) < 1e-9) { fp[2] = F->ents[i].a.z; break; }
             uint8_t *r = xmalloc(4 + LFN_REC); w32(r, LFN_REC); memcpy(r + 4, lr, LFN_REC); free(lr);
             uint8_t *e = r + 4;
             int32_t op_id = next_op++, op_idn = next_idn++; int64_t op_eptr = next_eptr; next_eptr += 0x3000;
@@ -1971,10 +2167,26 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             w32(e + 0x68 + 0x88, 1); w32(e + 0x68 + 0x8c, 0); w32(e + 0x68 + 0xd4, 1);
             op_groups(e, F, p, my_group, my_mgroup);
             NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            lm_broken = 1;
             put(&opb, r, 4 + LFN_REC);
             if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
             free(r);
-            {   /* the point entity (create_point_ent, in_assoc_mode) + its TP kind 1 record (init_tp_ent(.., 1, 1, 'P'), store_ent_assoc): the layout of
+            if (lsrc) {   /* init_tp_ent (mccore 0x18004d5a0) kind 1 on the kept line: +0x78 its class, +0xb0 '1' / '2', +0xb8 t, +0xc0 0, +0xc8 / +0xd0 its
+                             idn / eptr; the rest as the 'P' record below (init_tp_ent's defaults); store_ent_assoc -> the line is referenced */
+                uint8_t tr[4 + 0x388]; memset(tr, 0, sizeof tr); w32(tr, 0x388);
+                uint8_t *t = tr + 4;
+                head(t, 0x4000, 1, 2, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 1); next_eptr += 0x400;
+                w32(t + 0x68, (uint32_t)op_id); w32(t + 0x6c, (uint32_t)lsrc->idn); w32(t + 0xc8, (uint32_t)lsrc->idn);
+                w32(t + 0x70, (uint32_t)lsrc->ctime); w32(t + 0x74, 1); w32(t + 0x78, (uint32_t)lsrc->cls);
+                w64(t + 0x80, (uint64_t)lsrc->eptr); w64(t + 0xd0, (uint64_t)lsrc->eptr); w64(t + 0x88, (uint64_t)op_eptr);
+                w16(t + 0x90, 1);
+                wd(t + 0x98, fp[0]); wd(t + 0xa0, fp[1]); wd(t + 0xa8, fp[2]);
+                t[0xb0] = (uint8_t)p->lco_type; wd(t + 0xb8, p->lco_t); wd(t + 0xc0, 0.0);
+                wd(t + 0xd8, -1e38); wd(t + 0xe0, 1e38); wd(t + 0x140, -1e38); wd(t + 0x148, -1e38); wd(t + 0x150, -1e38); wd(t + 0x158, -1e38);
+                w16(t + 0x160, 0xffff);
+                put(&tpb, tr, sizeof tr);
+                refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = lsrc->idn;
+            } else {   /* the point entity (create_point_ent, in_assoc_mode) + its TP kind 1 record (init_tp_ent(.., 1, 1, 'P'), store_ent_assoc): the layout of
                    TUTORIAL #1 TURNING TOOLPATHS.mcam op 16's (measured: 'P', no name, +0xd8 / +0xe0 -1e38 / 1e38, +0x140..+0x158 -1e38, +0x160 i16 -1) */
                 int32_t pidn = next_idn++; int64_t pep = next_eptr; next_eptr += 0x200;
                 uint8_t pr[4 + 0x80]; memset(pr, 0, sizeof pr); w32(pr, 0x80); uint8_t *pe = pr + 4;
@@ -1996,6 +2208,70 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                 refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = pidn;
             }
             if (cap && cap->tp && tpb.n > tp0) { cap->tpn[k] = (uint32_t)(tpb.n - tp0); cap->tp[k] = xmalloc(cap->tpn[k]); memcpy(cap->tp[k], tpb.b + tp0, cap->tpn[k]); }
+            added++;
+            continue;
+        }
+        if (p->type == CAM_LFACE && p->lf_new && p->file_op_id <= 0 && lmisc_is_lathe(p->lf_opcode)) {   /* a new Lathe misc op (formats/lathe_part_handling.md 9) */
+            uint8_t *lr = NULL; char we[400] = "";
+            if (!lmisc_build(F, p->lf_opcode, p->lf_src, NULL, p, &lr, we, sizeof we)) { free(lr); skipped++; NOTE("%s%s (%s)", notes[0] ? "; " : "", cam_op_label(op), we); continue; }
+            uint8_t *r = xmalloc(4 + LFN_REC); w32(r, LFN_REC); memcpy(r + 4, lr, LFN_REC); free(lr);
+            uint8_t *e = r + 4;
+            int32_t op_id = next_op++, op_idn = next_idn++; int64_t op_eptr = next_eptr; next_eptr += 0x3000;
+            w64(e + 0x20, (uint64_t)op_eptr); w32(e + 0x30, (uint32_t)now); w32(e + 0x34, (uint32_t)op_idn);
+            e[0x48] = (uint8_t)major; e[0x49] = (uint8_t)minor; memcpy(e + 0x4b, g_vstamp + 3, 4);
+            w32(e + 0x68, (uint32_t)op_id);
+            memset(e + 0x6e, 0, 0x78); snprintf((char *)e + 0x6e, 0x78, "%s", op->name);
+            w16(e + 0xe6, (uint16_t)(++maxseq));
+            if (F->grp_rec) w32(e + 0x160, (uint32_t)F->grp_prog);   /* OMsetOperationToMachine (as the mill ops above) */
+            if (F->ctl_ok && seq_ok(F->ctl_seq[0]) && seq_ok(F->ctl_seq[1])) { w32(e + 0x164, (uint32_t)(int32_t)F->ctl_seq[0]); w32(e + 0x168, (uint32_t)(int32_t)F->ctl_seq[1]); }
+            w32(e + 0xe8, 0xffffffffu); w32(e + 0xec, 0xffffffffu);
+            /* op +0x94 = 1 (the defaults records hold 1; no NCI written, as every op saved here); no TP records (no geometry: the defaults'
+               op +0x88 / +0x8c / +0xd4 and record +0xf0..+0xf8 are 0, kept). bnci_lmiscops sets op +0xb3c = 1 (InitOperation's head already did) */
+            op_groups(e, F, p, my_group, my_mgroup);
+            /* mccore FUN_180103fb0 (decomp/mccore_filter.c l.3719-3738) runs LATHEPROJECTCLASS::SaveComponentsToDb 0x180110b60 after a lathe op:
+               the six component polygons (bCompBdrys 0, 2, 4, 6, 8, 10) after TransferBoundaries' moves (lmisc_components_after) as LBDRY
+               records (store_ent_assoc LBDRY_ID 10 of FillInDbEnt's body, lmisc_lbdry_body) -> op +0xb40 / b44 / b48 / b4c / b50 / b84 (0:
+               polygon not defined); op +0xb3b = 1 unless a written polygon's valid byte (+5) is 0 (formats/lathe_part_handling.md 11) */
+            {
+                struct LbClass *bc = NULL; int gflag = 0; char ce[300] = "";
+                w32(e + 0x68, (uint32_t)op_id);
+                if (lm_broken) {
+                    NOTE("%s%s: its stock-after-op copies are not written (an earlier new lathe op's copies are not written: the components it sees are unknown)", notes[0] ? "; " : "", cam_op_label(op));
+                    for (int s = 0; s < 6; s++) w32(e + 0x68 + (s < 5 ? 0xb40 + 4 * s : 0xb84), 0);
+                } else if (!lmisc_components_after(F, e, lm_have ? (const uint8_t *const *)lm_prev : NULL, lm_have ? lm_prevn : NULL, &bc, &gflag, ce, sizeof ce)) {
+                    NOTE("%s%s: its stock-after-op copies are not written (%s)", notes[0] ? "; " : "", cam_op_label(op), ce);
+                    lm_broken = 1;
+                }
+                else {
+                    static const int slot[6] = { 0xb40, 0xb44, 0xb48, 0xb4c, 0xb50, 0xb84 }, kk[6] = { 0, 2, 4, 6, 8, 10 };
+                    uint8_t valid = 1;
+                    for (int s = 0; s < 6; s++) {
+                        uint32_t bn = 0; uint8_t *body = lmisc_lbdry_body(bc, kk[s], op_id, &bn);
+                        w32(e + 0x68 + slot[s], 0);
+                        free(lm_prev[s]); lm_prev[s] = NULL; lm_prevn[s] = 0;
+                        if (!body) continue;
+                        if (!body[5]) valid = 0;
+                        uint32_t rl = 0x68 + bn; uint8_t *lr2 = xmalloc(4 + rl); memset(lr2, 0, 4 + rl); w32(lr2, rl);
+                        int32_t lidn = next_idn++; int64_t lep = next_eptr; next_eptr += (rl + 0xfff) & ~0xfffu;
+                        head(lr2 + 4, 0x4000, 1, 10, 0x9f, F->main_level > 0 ? F->main_level : 1, lep, now, lidn, major, minor, 0);
+                        /* measured (lathe.mcam_8, the 20 LBDRY records: +0x4a = 1 in all, i16 +0x18 = 1 in the colour-0x9f ones) */
+                        w16(lr2 + 4 + 0x18, 1); lr2[4 + 0x4a] = 1;
+                        memcpy(lr2 + 4 + 0x68, body, bn); lm_prev[s] = body; lm_prevn[s] = bn;
+                        put(&opb, lr2, 4 + rl); free(lr2);
+                        w32(e + 0x68 + slot[s], (uint32_t)lidn);
+                    }
+                    e[0x68 + 0xb3b] = valid; lm_have = 1;
+                    /* CLMiscOpsTp::TransferBoundaries 0x1800d07b0 case 0xd6 (mclathe_all.c l.143262-143290): a defined part on the source spindle ->
+                       GetActiveLatheGroup's op_group +0x16dd (spindle 0) / +0x16dc (spindle 1) := 1; written with the group (grp_flag_patch below) */
+                    if (gflag) { const struct McGrpLathe *ag = lfn_lathe_group(F, NULL, 0);
+                        if (ag) { lm_gid = ag->id; lm_gflag |= gflag; }
+                        else NOTE("%s%s: GetActiveLatheGroup failed (_MCAssert MiscOpsTp.cpp 0x%x): the group's Stock Transfer flag is not written", notes[0] ? "; " : "", cam_op_label(op), gflag == 1 ? 0x263 : 0x278); }
+                    lmisc_bc_free(bc);
+                }
+            }
+            put(&opb, r, 4 + LFN_REC);
+            if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
+            free(r);
             added++;
             continue;
         }
@@ -2021,6 +2297,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             w32(e + 0xf0, 0); w32(e + 0xf4, 0); w32(e + 0xf8, 0);
             op_groups(e, F, p, my_group, my_mgroup);
             NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            lm_broken = 1;
             put(&opb, r, 4 + LFN_REC);
             if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
             free(r);
@@ -2053,6 +2330,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             w32(e + 0xf0, (uint32_t)haspt); w32(e + 0xf4, 0); w32(e + 0xf8, 0);
             op_groups(e, F, p, my_group, my_mgroup);
             NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            lm_broken = 1;
             put(&opb, r, 4 + LFN_REC);
             if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
             free(r);
@@ -2114,6 +2392,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             w32(e + 0xf0, (uint32_t)ntp); w32(e + 0xf4, (uint32_t)op->nchains); w32(e + 0xf8, (uint32_t)op->nchains);
             op_groups(e, F, p, my_group, my_mgroup);
             NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            lm_broken = 1;
             put(&opb, r, 4 + LFN_REC);
             if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
             free(r);
@@ -2170,6 +2449,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             /* NOT DECODED: the op's stock copies (op +0xb40.. = LBDRY records of the stock after the op, LATHEPROJECTCLASS::UpdateOpStock
                0x180112400 - the stock after the op is not computed here): written as none (0) */
             NOTE("%s%s: its stock-after-op copies (op +0xb40, UpdateOpStock) are NOT DECODED - not written", notes[0] ? "; " : "", cam_op_label(op));
+            lm_broken = 1;
             put(&opb, r, 4 + LFN_REC);
             if (cap) { cap->recn[k] = LFN_REC; cap->rec[k] = xmalloc(LFN_REC); memcpy(cap->rec[k], e, LFN_REC); }
             free(r);
@@ -2399,7 +2679,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
         if (keep_seq && (pts || pl3))
             for (int i = 0; i < m.nseg; i++) if (m.seg[i].kind == SEG_ENT && m.seg[i].cls == 0x4000 && m.seg[i].sub == 2 && m.seg[i].len >= 4 + 0x100
                 && (int32_t)rd32(m.d + m.seg[i].off + 4 + 0x68) == p->file_op_id) { int k_ = (int16_t)rd16(m.d + m.seg[i].off + 4 + 0x90); if (k_ == 1 || k_ == 27) nptrec++; }
-        if (nptrec != op->nholes) nptrec = 0;                       /* holes changed here: written fresh */
+        if (nptrec != op->nholes || op->holes_edited) nptrec = 0;   /* holes changed here (or reordered: holes_edited): written fresh */
         int nnewtab = pts ? 0 : new_tab_recs(F, op, p, ntabrec); ntp += nnewtab;
         if (pts) ntp = op->nholes; else if (pl3) ntp += op->nholes;
         w32(e + 0xf0, (uint32_t)ntp); w32(e + 0xf4, (uint32_t)(pts ? 0 : op->nchains));
@@ -2516,7 +2796,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             w32(t + 0x70, (uint32_t)(se ? se->ctime : 0)); w32(t + 0x74, 1); w32(t + 0x78, se ? se->cls : 1);
             w64(t + 0x80, (uint64_t)(se ? se->eptr : 0)); w64(t + 0xd0, (uint64_t)(se ? se->eptr : 0)); w64(t + 0x88, (uint64_t)op_eptr);
             w16(t + 0x90, 1);
-            wd(t + 0x98, op->holes[h].x); wd(t + 0xa0, op->holes[h].y); wd(t + 0xa8, se ? (se->type == E_ARC ? se->c.z : se->a.z) : 0);
+            wd(t + 0x98, op->holes[h].x); wd(t + 0xa0, op->holes[h].y); wd(t + 0xa8, se ? (se->type == E_ARC ? se->c.z : se->a.z) : op->holes[h].z);   /* TAP-2: a point with no entity keeps its own Z */
             /* init_tp_ent (mccore 0x18004d5a0, decomp/mccore_tptools.c) kind 1: +0x74 = 1, +0x78 the source's class, +0xb0 the
                point-type char (toupper; 'C' in all 14 user drill points), +0xb8 / +0xc0 two values (0), +0xc8 / +0xd0 source
                idn / eptr, +0xd8 -1e38, +0xe0 1e38, +0x140..+0x158 four -1e38, +0x160 i16 -1. The name "Point n" at +0x116
@@ -2524,7 +2804,8 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             t[0xb0] = 'C';
             wd(t + 0xd8, -1e38); wd(t + 0xe0, 1e38); wd(t + 0x140, -1e38); wd(t + 0x148, -1e38); wd(t + 0x150, -1e38); wd(t + 0x158, -1e38);
             w16(t + 0x160, 0xffff);
-            snprintf((char *)t + 0x116, 0x20, "Point %d", h + 1);
+            if (op->holes[h].name[0]) snprintf((char *)t + 0x116, 0x29, "%s", op->holes[h].name);   /* the point's own name (the part's TP +0x116) */
+            else snprintf((char *)t + 0x116, 0x20, "Point %d", op->holes[h].num > 0 ? op->holes[h].num : h + 1);   /* the Drill Point Manager's name (Hole.num) */
             put(&tpb, tr, sizeof tr);
             if (se) { refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = se->idn; }
         }
@@ -2634,6 +2915,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
         }
         added++;
     }
+    for (int q = 0; q < 6; q++) free(lm_prev[q]);
     if (cap) {                                                         /* nci_write: the records only, nothing is written */
         free(pslots); free(newtl); for (int k = 0; k < nted; k++) free(ted[k].base.holder_rz);
         free(ted); mcw_close(&m); free(geob.b); free(opb.b); free(tpb.b); free(tlb.b); free(refs); free(tlm_new); free(lvl_new); free(prb_new); free(mtnew.b); free(noteb.b);
@@ -2678,7 +2960,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     if (F->nsldnew > 0) {
         int sver = major >= 0x13 ? 0x1c : 0x1a, pk = major >= 0x13 ? 28 : 27;
         double scale = mcam_is_metric(F) ? 1000.0 : 1000.0 / 25.4;   /* part units per metre (the XT is in metres) */
-        uint32_t nid = 0; for (int k = 0; k < F->nsolids; k++) if (!F->solids[k].brep && F->solids[k].sid >= nid) nid = F->solids[k].sid + 1;   /* sld_N: unused id
+        uint32_t nid = 0; for (int k = 0; k < F->nsolids; k++) if (!F->solids[k].brep && !F->solids[k].xnew && F->solids[k].sid >= nid) nid = F->solids[k].sid + 1;   /* sld_N: unused id
             (an imported solid not saved yet has no id: F.solids[].brep) -
             (DAT_1803e80cc counts up from the largest read; the reader only matches ids, solid_history.md 5.1 [inferred]) */
         for (int k = 0; k < F->nsldnew; k++) {   /* the solids' eptrs first: a Boolean op names its tool solids by them (SldBooleanOp's list, formats/solid_boolean_save.md) */
@@ -2727,6 +3009,9 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                 free(op->e1); op->n1 = ne + nf; op->e1 = calloc((size_t)op->n1 + 1, sizeof *op->e1);
                 for (int i = 0; i < op->n1; i++) { op->e1[i].id = 0x10000000ull + 0x30ull * (uint64_t)i; op->e1[i].kind = i < ne ? 0 : 0x34; }
                 op->n2 = 0; op->n3 = 0;
+                if (sn->fcol && sn->nfcol == nf && !sld_brick_colors(&xt, &xn, &op->bxt, &op->nbxt, op, ne, sn->fcol, nf, xerr, sizeof xerr)) {   /* mp-colors (cui_mpcolor.c) */
+                    if (!sldwhy[0]) snprintf(sldwhy, sizeof sldwhy, "imported solid %d: face colours: %s", k + 1, xerr);
+                    free(xt); nsldref++; continue; }
             }
             double lo[3], hi[3];
             if (!xt || !ocs_bbox(sn->body, lo, hi)) { if (!sldwhy[0]) snprintf(sldwhy, sizeof sldwhy, "solid %d: %s", k + 1, xt ? "no box" : xerr); free(xt); nsldref++; continue; }
@@ -2735,7 +3020,16 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             int64_t S = sn->S ? sn->S : (next_eptr += 0x400, next_eptr - 0x400); int32_t idn = sn->idn_pre ? sn->idn_pre : next_idn++;
             int bad = 0;
             for (int o = 0; o < sn->nops; o++) {
-                SldOp *op = &sn->ops[o]; op->fver = sver; op->ver = (uint32_t)sver; op->solid_eptr = (uint64_t)S;
+                SldOp *op = &sn->ops[o]; op->fver = sver;
+                if (sn->vfile && op->ver != (uint32_t)sver && op->cls == SLD_CLS_BODY && op->bxt) {   /* SLN-5: the body op's copy in the op version's Parasolid
+                       (FUN_18026fc80 -> ps_save_body, FUN_18026e380: 0x1a -> 27.0, 0x1c -> 28.0), re-encoded unmoved */
+                    static const double I12[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }; size_t bn = 0; int ne = 0, nf = 0; char w[300] = "";
+                    uint8_t *bx = sld_body_copy_xform(F, op->bxt, op->nbxt, I12, pk, sn->bkey, &bn, &ne, &nf, w, sizeof w);
+                    if (!bx || ne + nf != op->n1) { free(bx); if (!sldwhy[0]) snprintf(sldwhy, sizeof sldwhy, "solid %d: the body op's copy in Parasolid %d: %s", k + 1, pk, bx ? "its records differ" : w); bad = 1; }
+                    else { free(op->bxt); op->bxt = bx; op->nbxt = bn; }
+                }
+                if (!sn->owned || sn->vfile) op->ver = (uint32_t)sver;   /* SLN-5: a history made here gets the file's version (2017 sld_new_thicken: 0x1c) */   /* a transformed copy keeps its ops' versions (TOMBSTONE: the copies' ops 14 in a 0x1c file, as the originals'; sld_copy_solid clones them) */
+                op->solid_eptr = (uint64_t)S;
                 if (op->cls == SLD_CLS_EXTRUDE) { SldExtP P; sld_extp_get(op->P, &P); P.target = op->type == SLD_OP_EXTRUDE ? 0 : (uint64_t)S; sld_extp_put(op->P, &P); }   /* a Cut / Boss target (a fillet has no P target) */
                 for (int q = 0; q < op->ntool; q++) {     /* a Boolean's tool solids: SLD_TOOL_TOKEN(index of F->sldnew) -> that solid's eptr */
                     uint64_t t = op->tool[q]; int ti = (int)(t & 0xffffffff);
@@ -2796,7 +3090,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             free(xt); free(ob); nsldw++;
         }
     }
-    int anysolid = 0; for (int k = 0; k < F->nsolids; k++) if (F->solids[k].edited || F->solids[k].hedit || (F->solids[k].deleted && F->solids[k].xt_bak)) anysolid = 1;
+    int anysolid = 0; for (int k = 0; k < F->nsolids; k++) if (!F->solids[k].xnew && (F->solids[k].edited || F->solids[k].hedit || F->solids[k].cedit || (F->solids[k].deleted && F->solids[k].xt_bak))) anysolid = 1;
     int moddim = 0; for (int k = 0; k < F->ndnew; k++) if (F->dnew[k].on && rd64(F->dnew[k].E + 0x20)) moddim = 1;
     int anyattr = 0; for (int k = 0; k < F->nents; k++) if (F->ents[k].type && !F->ents[k].created && F->ents[k].attr_edited) anyattr = 1;   /* Home > Attributes (core_ui cui_attr.c) */
     int nnote_ed = 0;                                                  /* part notes de-associated by a Delete (core_ui cui_dim.c, DM-4): record + entries */
@@ -2804,7 +3098,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     if (nnote_ed) anyattr = 1;
     for (int k = 0; k < F->nsurfs; k++) if (F->surfs[k].edited) anyattr = 1;
     int nip = 0; for (int k = 0; k < F->nops; k++) nip += F->ops[k].nci_inplace && F->ops[k].raw;
-    if (!nip && !added && !newgeo && !newdim && !newnote && !moddim && !fresh && !anydel && !nrev && !ntoolw && !F->stock_dirty && !F->grp_dirty && !F->nmga && !F->nmgov && !anydirty && !anycmt && !anysolid && !anyattr && !lvl_new && !prb_new && !nsldw) { mcw_close(&m); free(prb_new); free(geob.b); free(sldb.b); free(opb.b); free(tpb.b); free(refs); free(tlm_new);
+    if (!nip && !added && !newgeo && !newdim && !newnote && !moddim && !fresh && !anydel && !nrev && !ntoolw && !F->stock_dirty && !F->grp_dirty && !F->nmga && !F->nmgov && !F->nmgdel && !anydirty && !anycmt && !anysolid && !anyattr && !lvl_new && !prb_new && !nsldw) { mcw_close(&m); free(prb_new); free(geob.b); free(sldb.b); free(opb.b); free(tpb.b); free(refs); free(tlm_new);
         free(gone); free(mtnew.b); free(noteb.b); free(npend); for (int k = 0; tlc && k < nops; k++) free(tlc[k]); free(tlc); snprintf(msg, msgn, "nothing to add%s%s%s%s", notes[0] ? ": " : "", notes, sldwhy[0] ? "; solids not written: " : "", sldwhy); return 0; }
     /* ---- records left out: part geometry deleted here; Mastercam operations replaced by an edited version (their OP,
        TP and NCI records - NCI positions are reset when Mastercam loads, formats/mcam_write.md) ---- */
@@ -2876,7 +3170,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
            (0x20000, name at +0x68) with the XT / history tail that follows go */
         if (sg->kind == SEG_ENT && (sg->cls == 0x10000 || sg->cls == 0x20000) && sg->len >= 4 + 0xac) {
             int hit = 0;
-            for (int k = 0; k < F->nsolids && !hit; k++) { const Solid *so = &F->solids[k]; if (!so->deleted) continue;
+            for (int k = 0; k < F->nsolids && !hit; k++) { const Solid *so = &F->solids[k]; if (!so->deleted || so->xnew) continue;
                 if (sg->cls == 0x10000) hit = so->idn && (int32_t)rd32(m.d + sg->off + 4 + 0x34) == so->idn;
                 else hit = sg->len >= 4 + 0x168 && !strncmp((const char *)m.d + sg->off + 4 + 0x68, so->name, 0x100); }
             if (hit) { keep[i] = 0; ndel++; continue; }
@@ -3033,7 +3327,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
        the edited op's P); the SOLID_ID record's box (+0x78 / +0x90, as for a solid made here). The rest of both records stays as stored. ---- */
     uint8_t *petail[64]; size_t petail_n[64]; int petail_seg[64], petail_ins[64], npet = 0;
     for (int k = 0; k < F->nsolids && npet < 64; k++) {
-        const Solid *so = &F->solids[k]; if (!so->hedit || so->deleted || !so->xt || !so->ops_raw) continue;
+        const Solid *so = &F->solids[k]; if ((!so->hedit && !so->cedit) || so->xnew || so->deleted || !so->xt || !so->ops_raw) continue;   /* cedit (mp-colors): colours changed, the box stays */
         for (int i = 0; i + 1 < m.nseg; i++) {
             const McwSeg *x = &m.seg[i], *t = &m.seg[i + 1];
             if (x->kind != SEG_ENT || x->cls != 0x20000 || x->len < 4 + 0x16c || t->kind != SEG_SOLID_TAIL) continue;
@@ -3053,7 +3347,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             const McwSeg *x = &m.seg[i];
             if (x->kind != SEG_ENT || x->cls != 0x10000 || x->len < 4 + 0xac) continue;
             uint8_t *e = m.d + x->off + 4;
-            if ((int32_t)rd32(e + 0x34) != so->idn) continue;
+            if ((int32_t)rd32(e + 0x34) != so->idn || !so->hedit) continue;
             for (int a = 0; a < 3; a++) { wd(e + 0x78 + 8 * a, so->hbox[a]); wd(e + 0x90 + 8 * a, so->hbox[3 + a]); }
             break;
         }
@@ -3198,6 +3492,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
 #undef DROPPED
     if (F->stock_dirty) stock_patch(&m, F);
     if (F->grp_dirty) grp_patch(&m, F);
+    if (lm_gflag) grp_flag_patch(&m, lm_gid, lm_gflag);
     if (anysolid) solid_patch(&m, F);
     size_t outn; uint8_t *out = mcw_build(&m, keep, insv, ninsv, &outn);
     {   /* every NCI record's +0x10 = its offset in the part: save_db writes each record with bnci_write_to_disk (decomp/mccore_fileio.c l.1488;

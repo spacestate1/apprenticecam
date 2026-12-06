@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
             gallery_pick(cam_type_label(ty));
             for (const char *q = strchr(t, ':'); q && *q; q = strchr(q + 1, ',')) {
                 int en = atoi(q + 1);
-                if (ty == CAM_DRILL) { if (en < F.nents) { choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; ncholes++; } }
+                if (ty == CAM_DRILL) { if (en < F.nents) { choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; choles[ncholes].z = F.ents[en].type == E_ARC ? F.ents[en].c.z : F.ents[en].a.z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; ncholes++; } }
                 else if (cam_chain(&F, en, cfg_chain_tol, &cchains[ncchains])) ncchains++;   /* chain_tol (config 1001) */
             }
             open_params(); pending.p.tool_dia = 6; tool_choice = 0; generate_pending(); post_ops();

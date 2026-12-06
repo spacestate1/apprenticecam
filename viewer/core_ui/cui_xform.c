@@ -29,8 +29,8 @@
  * fields at its start anyway - kept); the copies are new entities (new ids) and a Move replaces the originals: the first copy keeps
  * the original's id and its operations (mod_pair, formats/align_geo.md 2.2), which get dirty; the marks (group / result bits) are not
  * saved with the part; the dialog bitmaps' labels are NOT DECODED (the decoded parameter names are shown); Fit, Help,
- * the on-screen handles (SelObjHelper) and the plane dialogs are greyed. Solids (the extrude
- * features here are rebuilt from their chains; Mastercam's sld_xform_solid is not ported) and toolpaths are not
+ * the on-screen handles (SelObjHelper) and the plane dialogs are greyed. Part solids go through sld_xform_solid (cui_sldxform.c, formats/solid_xform.md: a new
+ * solid with the transformed history); solids made in this session (the feature list) and toolpaths are not
  * transformed: points, lines, arcs, spline curves (made new E_SPLINE records, mcsb_xform_curve) and surfaces of kinds 0 / 1 / 10
  * are. An arc whose transformed plane is neither XY nor one of the seven system views would need a new view (AddMCView in
  * FUN_1808d1300): refused with a message. A non-uniform scale makes a NURBS spline of an arc (convert_arc_to_nb + put_nurbs_in_db,
@@ -92,6 +92,7 @@ static void xf_set_part(int e, int k) {
     xf_part[e] = k;
 }
 static void xf_marks_clear(void) { if (xf_bits) memset(xf_bits, 0, xf_nbits); overlay_dirty = 1; }   /* XfClearBITS(0, 2, 8, ...) */
+void xf_marks_reset(void) { xf_marks_clear(); }
 void xf_clear_colors(void) { xf_marks_clear(); sel_clear(); overlay_dirty = 1; }   /* ClearColors: bits 2 / 4 / 8 off */
 void xf_reset_doc(void) { free(xf_bits); xf_bits = NULL; xf_nbits = 0; }
 /* the marked entities in the group / result colour (find_color: only while config 5044 is on) */
@@ -376,6 +377,7 @@ enum { XB_FROM = 10, XB_LINE = 11, XB_TO = 12, XB_REGEN = 13, XB_RESEL = 15, XB_
    /* XP_DYN: Dynamic's gnomon rounds (placement / idle / drags) */
 static int xf_c, xf_phase, xf_pickfor, xf_pickstep;   /* running command (geo_cmd), phase, what a pick is for */
 static int *xf_l, xf_n;                                /* the originals (the selection select_ents returned) */
+static int xf_sl[64], xf_ns, xf_nbsel;                 /* sld-xform-edit: the selected part solids (F.solids indices, cui_sldxform.c); solids made here selected */
 static int xf_prev, xf_prev_nu; static void *xf_prev_rec[2];   /* the preview (an undo step, UndoXformTransStart) */
 static int xf_last_from;                               /* first entity of the preview */
 int xf_cmd(int c) { return c >= G_XTRANS && c <= G_XSCALE; }
@@ -703,12 +705,22 @@ static void xf_join(int e, const XM *M, int lv, int co) {
         xf_mark(k, 8);
     }
 }
+/* sld-xform-edit: a chain entity of a transformed solid copied (duplicateChains' store_ent + FUN_180273750's xform_ent; its own attributes
+   when keep = op+8, else the main ones) */
+typedef struct { const XM *M; int keep, lv, co, k; } XfSldCtx;
+static int xf_sld_cpy(int e, void *u) {
+    const XfSldCtx *c = u;
+    int r = xf_ent_m(e, c->M, c->keep ? F.ents[e].level : c->lv, c->keep ? F.ents[e].color : c->co, 0);
+    if (r >= 0) { xf_mark(r, 8); xf_set_part(r, c->k + 1); }
+    return r;
+}
+static int xf_sld_refused, xf_sok[64]; static char xf_sld_why[360];
 /* XfCreatePreview -> FUN_1808d8820: every entry, every original */
 static void xf_make(void) {
     xf_drop();
-    if (!xf_n) return;
+    if (!xf_n && !xf_ns && !xf_nbsel) return;
     nxi = 0; xf_build_list();
-    xf_refused = xf_refused_nb = 0; xf_nbarcs = 0;
+    xf_refused = xf_refused_nb = 0; xf_nbarcs = 0; xf_sld_refused = 0; xf_sld_why[0] = 0; memset(xf_sok, 0, sizeof xf_sok);
     /* DAT_18143d668 starts at param_11 and is multiplied by it at each pass (FUN_1808d8820 l.2612 / l.2908): the scale's factor (Uniform:
        Scale, XYZ: Scale X - the p_3d's x, MX l.6564-6587; Percentage(s) / 100) */
     double fac1 = xf_c == G_XSCALE ? (xs.xyz ? xs.sx : xs.s) * (xs.pct ? 0.01 : 1) : 1.0; int pass = 0;
@@ -743,7 +755,29 @@ static void xf_make(void) {
                whether XfApplyColorLevelToResult reaches them is NOT DECODED - ours: they get the new attributes too */
             if (mode == 2) xf_join(e, &xi[k].M, ua ? elv : geo_level, ua ? eco : geo_color);
         }
+        /* sld-xform-edit: the solids (xform_store_ent case 0x10000 -> sld_xform_solid; cui_sldxform.c). keep (param_4) = the entities' own
+           attributes (ours: Use new attributes off, as XfApplyColorLevelToResult does for the other entities); move = the first copy of a Move */
+        for (int s = 0; s < xf_ns; s++) {
+            int si = xf_sl[s]; char w[300] = "";
+            if (si < 0 || si >= F.nsolids || F.solids[si].deleted) continue;
+            int ty = xf_xtype(&xi[k].M);
+            if (ty == 2 && xf_nonuni(&xi[k].M)) {        /* XfScaleFromMatrix: message 5317 / 5318 and the brick copy (sld_make_brick_copy) */
+                snprintf(w, sizeof w, "a non-uniform scale of a solid (the history-loss prompt 5317 / 5318 and sld_make_brick_copy): NOT PORTED");
+            } else {
+                XfSldCtx cx = { &xi[k].M, !ua, ua ? mlv + (incr ? k : 0) : 0, ua ? mco : 0, k };
+                int r = sxf_solid(si, ty, xi[k].M.m, xi[k].M.t, !ua, cx.lv, cx.co, mode == 0 && k == 0, xf_sld_cpy, &cx, w, sizeof w);
+                if (r >= 0) { mod_rec.xs = realloc(mod_rec.xs, sizeof(int) * (size_t)(mod_rec.nxs + 1)); mod_rec.xs[mod_rec.nxs++] = r; if (k == 0) xf_sok[s] = 1; continue; }
+            }
+            xf_sld_refused++; if (!xf_sld_why[0]) snprintf(xf_sld_why, sizeof xf_sld_why, "%s: %s", F.solids[si].desc[0] ? F.solids[si].desc : F.solids[si].name, w);
+        }
     }
+    /* a Move: the solids moved (their first copy made) are deleted as the other originals (sld_part_delete, one undo step) */
+    if (mode == 0) for (int s = 0; s < xf_ns; s++) {
+        int si = xf_sl[s];
+        if (!xf_sok[s] || si < 0 || si >= F.nsolids || F.solids[si].deleted) continue;
+        sld_part_delete(si, 1); mod_rec.sl = realloc(mod_rec.sl, sizeof(int) * (size_t)(mod_rec.nsl + 1)); mod_rec.sl[mod_rec.nsl++] = si;
+    }
+    if (xf_nbsel && !xf_sld_why[0]) { xf_sld_refused += xf_nbsel; snprintf(xf_sld_why, sizeof xf_sld_why, "a solid made in this session (its history is the feature list here: its transform is NOT PORTED - save and reopen the part first)"); }
     for (int q = 0; q < xf_n; q++) { int e = xf_l[q]; if (e < 0 || e >= F.nents || !F.ents[e].type) continue;
         if (mode == 0) mod_del(e); else xf_mark(e, 2); }
     int dreg = 0, dref = 0; const char *dwhy = NULL;
@@ -756,9 +790,11 @@ static void xf_make(void) {
     free(mv_o); free(mv_m); (void)dreg;
     mod_end();
     if (nundo != nu) { xf_prev = 1; xf_prev_nu = nundo; xf_prev_rec[0] = undo_st[nundo - 1].ents; xf_prev_rec[1] = undo_st[nundo - 1].dents; }
-    if (xf_refused) snprintf(cam_msg, sizeof cam_msg, "%d arc(s) not transformed: the result is not an arc in the XY plane or a system view (NOT PORTED)", xf_refused);
+    if (xf_sld_refused) snprintf(cam_msg, sizeof cam_msg, "%d solid(s) not transformed - %s", xf_sld_refused, xf_sld_why);
+    else if (xf_refused) snprintf(cam_msg, sizeof cam_msg, "%d arc(s) not transformed: the result is not an arc in the XY plane or a system view (NOT PORTED)", xf_refused);
     else if (xf_dim_refused) snprintf(cam_msg, sizeof cam_msg, "%d dimension(s) not transformed: %s", xf_dim_refused, xf_dim_why ? xf_dim_why : "refused");
     else if (dref) snprintf(cam_msg, sizeof cam_msg, "%d dimension(s) not regenerated: %s", dref, dwhy ? dwhy : "refused");
+    if (xf_ns) scene_remesh_solids();                    /* the solids made / deleted (Solid.xnew) */
     doc_dirty = 1; scene_reupload(); overlay_dirty = 1;
 }
 static void xf_rebuild(void) { if (cfg_xf_preview) xf_make(); else xf_drop(); }   /* 0x66 */
@@ -779,6 +815,18 @@ static void xf_take_selection(void) {
         free(ls);
     }
     xf_l = l; xf_n = k;
+    /* sld-xform-edit: the selected solids (select_ents mask 0x1f1fff has 0x10000; not for Stretch: lines only); a selected curve a selected solid
+       depends on is not transformed itself (xform_store_ent: is_selected_solid_dependent_on_curve(eptr, 2), mcgeomsld 0x1800a46e0) - the solid's
+       copy makes its own copy of it */
+    xf_ns = 0; xf_nbsel = 0;
+    if (xf_c != G_XSTRETCH) {
+        for (int si = 0; si < F.nsolids && xf_ns < 64; si++) if (sld_sel_is(si) && F.solids[si].xt && !F.solids[si].deleted) xf_sl[xf_ns++] = si;
+        for (int b = 0; b < nsbodies; b++) if (sld_bsel_is(b)) xf_nbsel++;
+        for (int s = 0; s < xf_ns; s++) {
+            int dep[512], nd = sxf_solid_deps(xf_sl[s], dep, 512);
+            for (int q = 0; q < xf_n; q++) for (int d = 0; d < nd; d++) if (xf_l[q] == dep[d]) { xf_l[q--] = xf_l[--xf_n]; break; }
+        }
+    }
     xt_centre();                                         /* ours: Translate's step arrows (XF-1) */
 }
 static void xf_begin_selection(void) { xf_drop(); sel_clear(); xf_phase = XP_SEL; overlay_dirty = 1; xf_msg(); }
@@ -857,7 +905,7 @@ int xf_begin(int c) {
     if (c == G_XDYN) { xdy_begin(); return 1; }          /* DynamicXform (cui_xdyn.c + below) */
     if (c == G_XORIGIN) { xf_phase = XP_PICK; xf_pickfor = 50; xf_msg(); return 1; }   /* point_proc only */
     xf_reset(c);
-    int n = 0; for (int i = 0; i < F.nents; i++) n += is_sel(i);
+    int n = sld_sel_count(); for (int i = 0; i < F.nents; i++) n += is_sel(i);   /* (solids: select_ents mask 0x1f1fff) */
     if (c == G_XSTRETCH) { free(xst_end); xst_end = NULL; xst_win_n = 0; free(xst_code); xst_code = NULL; n = 0; }   /* window selection (below) */
     if (n) { xf_take_selection(); if (c == G_XDIST) xf_pick(70); else xf_dialog(); }   /* preselected: select_ents returns at once (MC_PRESEL 2) */
     else xf_begin_selection();
@@ -866,7 +914,7 @@ int xf_begin(int c) {
 static void xf_close(void) {
     if (!xf_c) return;
     if (xf_c == G_XDYN) { gn_reset(); xdy_close(); }      /* the gnomon removed (EmRemoveSelObj, FUN_1800ee980) */
-    xf_c = 0; xf_phase = 0; xf_pickfor = 0; free(xf_l); xf_l = NULL; xf_n = 0; memset(&xsc, 0, sizeof xsc);
+    xf_c = 0; xf_phase = 0; xf_pickfor = 0; free(xf_l); xf_l = NULL; xf_n = 0; xf_ns = 0; xf_nbsel = 0; memset(&xsc, 0, sizeof xsc);
     sel_clear(); overlay_dirty = 1;
 }
 void xf_abort(void) { if (xf_c) { xf_drop(); xf_close(); } }   /* another command / the panel closed: as Cancel */
@@ -878,7 +926,7 @@ void xf_enter(void) {                                  /* the end of select_ents
     if (xf_c == G_XSTRETCH) { xst_done(); return; }
     if (xf_c == G_XDYN) { xdy_selected(); return; }
     xf_take_selection();
-    if (!xf_n) { xf_close(); geo_end(); return; }       /* nothing selected: the command ends (local_328[0] == 0) */
+    if (!xf_n && !xf_ns && !xf_nbsel) { xf_close(); geo_end(); return; }     /* nothing selected: the command ends (local_328[0] == 0) */
     if (xf_c == G_XDIST && xd.novec) { xf_pick(70); return; }   /* TransformDistribute: the fit vector next (FUN_180012b80) */
     xf_dialog();
 }
@@ -945,6 +993,7 @@ static void xdy_commit(int copy, int n, int keep) {
             int k = 0, *l = malloc(sizeof(int) * (size_t)(F.nents - from + 1));
             for (int e = from; e < F.nents && l; e++) if (F.ents[e].type && (xf_ent_mark(e) & 8)) l[k++] = e;
             if (l) { free(xf_l); xf_l = l; xf_n = k; }
+            if (nundo > 0) { const URec *r = &undo_st[nundo - 1]; xf_ns = 0; for (int i = 0; i < r->nxs && xf_ns < 64; i++) xf_sl[xf_ns++] = r->xs[i]; }   /* the solids made: the next selection too */
         }
     }
     xdy_P = xm_id(); xdy_bank = 0;
@@ -973,7 +1022,7 @@ static void xdy_round(int presel) {
 }
 static void xdy_selected(void) {                        /* select_ents returned: FUN_1800ea720 */
     xf_take_selection();
-    if (!xf_n) { xf_close(); geo_end(); return; }       /* nothing: the command ends (LAB_1800ec417) */
+    if (!xf_n && !xf_ns && !xf_nbsel) { xf_close(); geo_end(); return; }     /* nothing: the command ends (LAB_1800ec417) */
     xf_marks_clear();                                    /* set_clr_sel_bits_all(0, 10, ...): bits 2 / 8 off */
     xdy_after();
 }

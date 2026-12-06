@@ -1060,13 +1060,51 @@ static short lt_orient3(Lt *t, int p1, int p2, int p3) {
     /* UpdateOrientFromOrientAngle 0x18015d360: only when |+0xbd0| > 90 */
     if (90.0 < fabs(D(t, 0xbd0))) ERR(t, "lathe tool: UpdateOrientFromOrientAngle 0x18015d360 (|B angle| > 90) NOT PORTED");
     if (p3) {
-        /* ModifyToolOrientAutomatic: a0 = +0xbc8 + +0x768; |tol| <= |a0| uses the machine's axis combination (LToolMachineGroup,
-           AxisCombinationFromID, GroupByClass(2), MatchParams): refused. Else every path returns o, except the +0xbe0 flip, which
-           happens only when the machine group / axis combination / component group exist: refused for +0xbe0 != 0 */
+        /* ModifyToolOrientAutomatic 0x180152a90 (2026-12-03): a0 = +0xbc8 + +0x768; the machine group's axis combination +0xbdc, its tool
+           group (GroupByClass(2)): none -> o as it is (no machine group at all: the _MCAssert path, also o). Then with |tol| <= |a0|:
+           bVar2 = !(MatchParams(2, 0x3e9) || MatchParams(2, 0x3eb)); a0 in radians, restrict_angle(0, 2 pi), snapped to 0 / pi/2 / pi /
+           3pi/2 within tol; the orientation turned by the switch below. Then +0xbe0 set: the spindle table (local_98) */
         double a0 = D(t, 0xbc8) + D(t, 0x768);
-        if (fabs(t->tol) <= fabs(a0 - 0.0)) { ERR(t, "lathe tool: ModifyToolOrientAutomatic 0x180152a90 with a turret / B angle (machine axis combination) NOT PORTED"); return o; }
-        if (B(t, 0xbe0) != 0) { ERR(t, "lathe tool: ModifyToolOrientAutomatic 0x180152a90 with +0xbe0 set (machine axis combination) NOT PORTED"); return o; }
-        return o;
+        if (!t->in || !t->in->have_ctx) {
+            if (fabs(t->tol) <= fabs(a0 - 0.0)) { ERR(t, "lathe tool: ModifyToolOrientAutomatic 0x180152a90 with a turret / B angle (machine axis combination) NOT PORTED"); return o; }
+            if (B(t, 0xbe0) != 0) { ERR(t, "lathe tool: ModifyToolOrientAutomatic 0x180152a90 with +0xbe0 set (machine axis combination) NOT PORTED"); return o; }
+            return o;
+        }
+        if (t->in->auto_grp == 0) return o;                                   /* lathe_axis.c la_tool_auto_orient: 1 = matched, 2 = not */
+        int b2 = t->in->auto_grp == 2; short s8 = o;
+        if (fabs(t->tol) <= fabs(a0 - 0.0)) {
+            const double H = 1.570796326794896, PI_ = 3.141592653589793, H3 = 4.71238898038469, tl = fabs(t->tol);
+            double a = a0 * 0.01745329251994329;
+            { double d = a; if (6.283185307179586 < d) { do d += -6.283185307179586; while (6.283185307179586 < d); a = d; }   /* restrict_angle (mccore 0x1804b4440) */
+              d = a; if (d < 0.0) { do d += 6.283185307179586; while (d < 0.0); a = d; } }
+            if (fabs(a - 0.0) < tl || fabs(a - 6.283185307179586) < tl) a = 0.0;
+            else if (fabs(a - H) < tl) a = H;
+            else if (fabs(a - PI_) < tl) a = PI_;
+            else if (fabs(a - H3) < tl) a = H3;
+            /* cases 1..4: [pi/2, pi) -> A, pi (within tol) -> B, (pi, 3pi/2] -> C, else unchanged */
+            static const short A4[4][3] = { { 6, 3, 8 }, { 7, 4, 5 }, { 8, 1, 6 }, { 5, 2, 7 } };
+            /* cases 5..8: pattern 1 = [pi/2, pi) -> u, [pi, 3pi/2) -> v, 3pi/2 (within tol) -> w; pattern 2 = pi/2 (within tol) -> u,
+               (pi/2, pi] -> v, (pi, 3pi/2] -> w; pattern 1 for 5 / 8 with bVar2 and for 6 / 7 without */
+            static const short A8[4][3] = { { 2, 7, 4 }, { 3, 8, 1 }, { 4, 5, 2 }, { 1, 6, 3 } };
+            if (o >= 1 && o <= 4) {
+                const short *v = A4[o - 1];
+                if (a < H || PI_ <= a) { if (tl <= fabs(a - PI_)) { if (PI_ < a && a <= H3) s8 = v[2]; } else s8 = v[1]; }
+                else s8 = v[0];
+            } else if (o >= 5 && o <= 8) {
+                const short *v = A8[o - 5];
+                int p1 = (o == 5 || o == 8) ? b2 : !b2;
+                if (p1) {
+                    if (a < H || PI_ <= a) { if (a < PI_ || H3 <= a) { if (fabs(a - H3) < tl) s8 = v[2]; } else s8 = v[1]; }
+                    else s8 = v[0];
+                } else {
+                    if (tl <= fabs(a - H)) { if (a <= H || PI_ < a) { if (PI_ < a && a <= H3) s8 = v[2]; } else s8 = v[1]; }
+                    else s8 = v[0];
+                }
+            }
+        }
+        if (B(t, 0xbe0) == 0) return s8;
+        if (7 < (unsigned short)(s8 - 1)) { ERR(t, "lathe tool: ModifyToolOrientAutomatic 0x180152a90 assert (orientation %d not 1..8)", s8); return s8; }
+        return tbl(tbl_sp, s8, t, "ActiveSpindle");                         /* local_98 */
     }
     if (I(t, 0xbdc) != 0 && p2) {
         short s3 = o;
@@ -1181,7 +1219,13 @@ static void lt_xlate_vector(Lt *t, double *v) {
     lt_calc_center(t);
     lt_get_ltool_rec_center(t, c);
     /* Rotate_ltool_rec 0x180154c00 changes only the local rec */
-    if (lt_comp(t) == 3) { ERR(t, "lathe tool: two-point compensation (GetXlateVector 0x18017fe80 / Rotate_ltool_rec) NOT PORTED"); v[0] = v[1] = 0; return; }
+    if (lt_comp(t) == 3) {
+        /* the two-point branch: lathe_tool.c lt_xlate_vector (the same LATHETOOLCLASS functions over the op's SetOpAngles state, LtgIn.ltctx) */
+        char e2[200] = "";
+        if (!t->in || !t->in->have_ctx || !t->in->xlate) { ERR(t, "lathe tool: two-point compensation (GetXlateVector 0x18017fe80 / Rotate_ltool_rec) NOT PORTED"); v[0] = v[1] = 0; return; }
+        if (!t->in->xlate(t->in->xctx, v, e2, sizeof e2)) { ERR(t, "%s", e2); v[0] = v[1] = 0; }
+        return;
+    }
     v[1] = 0; v[0] = 0;
 }
 /* XFormTlLine 0x1801907b0 */
@@ -1579,3 +1623,6 @@ int ltg_define_boundary(LbClass *c, LtgTool *t) {
     }
     return 0;
 }
+
+/* the infinite-line intersection l_ints (mccore 0x1804b3480) for other callers (core_ui cui_anmeas.c): 1 = found */
+int mc_l_ints(const double *l1, const double *l2, double *pt, double *t1, double *t2, double tol) { int ok = 0; l_ints(l1, l2, pt, t1, t2, &ok, tol); return ok; }

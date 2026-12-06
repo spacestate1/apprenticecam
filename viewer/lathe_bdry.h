@@ -128,5 +128,8 @@ LbEnt *lb_ctour_recs_to_bdry_ents(LbClass *c, const struct Cc2CtourRec *rec, lon
 int lb_import_bdry_ents(LbClass *c, int k, const LbEnt *e, long n, double scale);
 int lb_p2equal(const double a[2], const double b[2], double t);
 int lb_p3equal(const double a[3], const double b[3], double t);
+/* (lathe-parthandling2) BdryEntsToCtourRecs 0x18002fc70 (a malloc'd list, free()) / CtourRecsToBdryEnts 0x180031f90 on polygon k */
+struct Cc2CtourRec *lb_bdry_ents_to_ctour_recs(LbClass *c, int k, long *cnt);
+int lb_ctour_recs_to_bdry_ents_k(LbClass *c, int k, const struct Cc2CtourRec *r, long n, double scale);
 
 #endif

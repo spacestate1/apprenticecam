@@ -11,7 +11,11 @@
 /* one NCI move in the contour frame of the op's view (Top here): x = lathe Z, y = lathe X (radius). rapid 1 = G0, else G1 (arc = 0) or
    G2 / G3 (arc = 1, centre cx / cy, cw = clockwise in that frame) at feed (the NCI feed: negative = per revolution); ctf = the
    contour flags (1 = the pass's 2nd record, 2 = its last) */
-typedef struct { int rapid; double x, y, feed; int ctf; int arc; double cx, cy; int cw; } LfinMove;
+typedef struct { int rapid; double x, y, feed; int ctf; int arc; double cx, cy; int cw;
+                 int nci; double v[4]; int16_t ids[20]; } LfinMove;
+/* nci != 0: not a move but another NCI record the engine writes between the moves (Lathe Cutoff, lathe_cutoff.c): 1025 = canned text (ids,
+   bnci_wr_l1025), 4 = the spindle change (bnci_wr_l4: v = 0, speed, direction, radius), 1009 = a dwell (CLNciFmt::wr_dwell_ss: v = time, unit,
+   limit, y). The lathe NCI is not written by this app (nci_write.c P4): the callers skip them when they make the toolpath's moves */
 
 /* one chain in the contour frame: lines / arcs in travel order (McceEnt: 'L' x1 y1 x2 y2, 'A' cx cy r sa sw), the point entities in front of
    it (its entry points) */
@@ -32,7 +36,7 @@ int lathe_finish_gen(const LfinIn *in, LfinMove **out, int *nout, char *err, siz
 /* Lathe Cutoff (opcode 67 = 0x43, CLCutoffTp::bnci_lcutoff 0x180020560 / make_cutoff_toolpath, formats/lathe_groove_cutoff.md 2.9, lathe.md 15.6): one cut
    point (world x = Z, y = X); the end shapes, lead in / out vectors, the retract; no clearance cut / peck / canned text / feed change (refused), cutter
    compensation in computer. The plain cut checked against TUTORIAL #1 TURNING TOOLPATHS.mcam op 16 (lathe_cutoff_test.sh); the end shapes UNVERIFIED. */
-typedef struct { const uint8_t *rec; uint32_t rn; double px, py; double tol, nc_tol; } LcoIn;
+typedef struct { const uint8_t *rec; uint32_t rn; double px, py; double tol, nc_tol; int metric; } LcoIn;   /* metric = IsMetric() */
 int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size_t errn);
 
 

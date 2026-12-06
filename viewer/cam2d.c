@@ -25,6 +25,7 @@
 #include "lathe_face.h"   /* Lathe Face (opcode 66, CAM_LFACE) */
 #include "lathe_finish.h" /* Lathe Finish (opcode 61, regenerated under CAM_LFACE, the lathe op type) */
 #include "lathe_newop.h"  /* a new Lathe Face of the menu / ribbon (CamParams.lf_new) */
+#include "lathe_misc.h"    /* a new Lathe misc op (lf_opcode 0xd6..0xdb) */
 #include "lathe_rapid.h"  /* the start / end-of-operation rapids of the lathe ops */
 #include "lathe_nci.h"    /* Lathe Point: the lathe NCI move writer (lnw_wr_lin / lnw_gr_lin) */
 #include "lathe_tool.h"
@@ -1224,6 +1225,7 @@ const char *cam_op_type_label(const CamParams *p) {
     if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3f) return "Lathe Thread";  /* mcam_opcode_name 63 */
     if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x43) return "Lathe Cutoff";  /* mcam_opcode_name 67 */
     if (p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x44) return "Lathe Groove";  /* mcam_opcode_name 68 */
+    if (p->type == CAM_LFACE && p->lf_new && lmisc_is_lathe(p->lf_opcode)) return lmisc_name(p->lf_opcode);   /* mcam_opcode_name 214..219 */
     return p->type == CAM_LFACE && p->lf_new && p->lf_opcode == 0x3d ? "Lathe Finish" : cam_type_label(p->type); }
 int cam_type_from_label(const char *s) {
     for (int t = 1; t < CAM_NTYPES; t++) if (!strcasecmp(s, TYPE_LABELS[t])) return t;
@@ -1326,6 +1328,23 @@ double cam_drill_z(const CamParams *p) {
     double t = p->drill_bt;
     if (cam_is_drill_tool(p->tool_type) && (unsigned)(p->tool_type - 6) >= 3) t += cam_tool_tip_length(p->tool_dia, p->tip_angle);
     return p->final_z - t;
+}
+void cam_drill_hole_heights(const CamParams *p, double d, double *r, double *depth, double *clr) {
+    double top = p->top_inc ? d : 0;  /* bnci_drill l.69827-69829: top (+0x280) + pz when +0x288 */
+    if (r) *r = p->r_plane + ((p->ht_inc & 4) ? top : 0);   /* l.69830: R = +0x128 (+ top when +0x130) */
+    /* l.69831-69833: C = R; with clearance on (+0x111) C = +0x108 (+ top when +0x110) */
+    if (clr) *clr = p->clearance + (p->mc_clr_on ? ((p->ht_inc & 1) ? top : 0) : ((p->ht_inc & 4) ? top : 0));
+    if (depth) *depth = cam_drill_z(p) + (p->dep_inc ? d : 0);   /* bnci_drill_depth l.70407-70421: + the point's z when +0x140 */
+}
+/* ours: the heights are resolved against the first point's Z (dz = 0 there); a reorder that puts another point first moves that base
+   by D. Every point's heights stay those of bnci_drill (top / R / clearance / depth + its own Z) */
+void cam_drill_rebase(CamParams *p, double d) {
+    if (d == 0) return;
+    double r0, dp0, c0, r1, dp1, c1;
+    cam_drill_hole_heights(p, 0, &r0, &dp0, &c0); cam_drill_hole_heights(p, d, &r1, &dp1, &c1);
+    p->r_plane += r1 - r0; p->clearance += c1 - c0; p->final_z += dp1 - dp0;
+    if (p->top_inc) p->top_z += d;
+    p->dep_cz += d;
 }
 
 /* closed_only: 1 machining chains (closed), 2 avoidance chains (closed), 0 all */
@@ -2208,35 +2227,257 @@ static void mv_nd(MB *b, int rapid, double x, double y, double z, double feed) {
     if (b->n) { V3 e = lastp(b); if (fabs(e.x - x) < 1e-12 && fabs(e.y - y) < 1e-12 && fabs(e.z - z) < 1e-12) return; }
     mv(b, rapid, x, y, z, feed);
 }
-static int cut_path_full_tabs(MB *b, const CamParams *p, const CPath *c, int closed, double z, const double *tc, int nt, double H, double per) {
-    double sp[2 * CAM_TAB_MAX]; int ns = 0;
-    for (int t = 0; t < nt; t++) { if (tc[t] - H < 0 || tc[t] + H > per) { g_tab_why = 5; return -5; }   /* a span over the path's start: NOT DECODED (refused) */
-        sp[2 * ns] = tc[t] - H; sp[2 * ns + 1] = tc[t] + H; ns++; }
-    for (int i = 1; i < ns; i++) for (int j = i; j > 0 && sp[2 * j] < sp[2 * j - 2]; j--) { double a = sp[2 * j], bb = sp[2 * j + 1]; sp[2 * j] = sp[2 * j - 2]; sp[2 * j + 1] = sp[2 * j - 1]; sp[2 * j - 2] = a; sp[2 * j - 1] = bb; }
-    int n = closed ? c->n + 1 : c->n, k = 0; double s = 0;
+/* The tab writer's tab list for one pass (FUN_180056be0, decomp/mcmill_ctour.c l.7754-7838; mcmill.dll 0x180056f00-0x180057217).
+   The pass's ctour (with its leads: FUN_180056be0 is called on local_100 after FUN_1800518b0 added them, l.1752-1754) becomes a pock
+   bound (ctour_to_pock_bound(ctour, 1, n): records 2..n, mccore 0x1805d6020); per tab (Partial ones only while z - tol <= thickness +
+   ctour_depth + break through; Full / Tab Cutoff always) the tab point on its chain entity is projected onto it (proj_pt_to_pock_bounds:
+   the nearest point, the first one found on a tie) and moved back by (D + width) / 2 (move_along_pock_bound, mccore 0x1805e5070: past
+   the bound's first entity it goes on from the last one's end when the bound is closed - FUN_1805e4cd0: its first start within 1e-4 of
+   its last end, the constant at mccore 0x1812b5b68 - else it stops at the first entity's start); that place is the tab's start (tab +4
+   = bound entity + 2, +0x30 = t). Moved on by D + width: when that ends before the start (an earlier entity, or the same one with t
+   more than tol below), the span runs over the path's start and a COPY of the tab is put first in the list (l.7790-7834): entity 2, t
+   = 0, width = width - d, d = the length from the tab's start to the end of the bound's LAST BUT ONE entity (length x (1 - t) of the
+   start entity plus the entities after it while index < count - 1, 0x18005712f-0x180057169; the last entity counts only when the start
+   lies on it). The tab itself keeps its start and its whole width: the writer carries it over the ends of the entities to the path's
+   end, where the entity loop ends. The copy starts at t = 0 on entity 2: the writer's record-1 case (l.9786-9822). An open bound (leads
+   in the ctour, an open chain) splits nothing: a start before the bound's first entity is its start (t = 0, entity 2: the record-1 case)
+   with the whole width kept.
+   Out: per tab its start and span (D + width) along the path, sorted; *wrapped: a tab carried over the path's end. -1: refused (g_tab_why).
+   Ours: the path's ctour entity ends are rt_chain_ends' (or g_tab_ends, set by the caller for a path with leads); without them a split
+   is refused. */
+typedef struct { double s0, span; } TabSp;
+static _Thread_local const double *g_tab_ends; static _Thread_local int g_tab_nends;   /* the ctour entity ends of a path with leads (pass) */
+static _Thread_local int g_tab_comb;   /* cut_path: the combined (open) path of a pass with leads (pass_tabs_leads) takes all tab kinds */
+static int rt_chain_ends(const CPath *c, int closed, const double *sv, int nv, double *out);
+static int tab_ent_ends(const CPath *c, int closed, double *out, int cap) {   /* the ctour's entity ends along the path, -1 unknown */
+    if (g_tab_ends) { if (g_tab_nends > cap) return -1; memcpy(out, g_tab_ends, (size_t)g_tab_nends * sizeof(double)); return g_tab_nends; }
+    /* the offset's lines and arcs (the ring the MCCE port makes; its arcs NS-3, g_ct_arcs): a vertex ends an entity unless the chords on
+       both sides lie on the same ring arc. (rt_chain_ends, from the chain, misses the ends of buckle-v11 op 19's last line and arc: the
+       copy's width then came out 1.19 short of the NCI's) */
+    int n = closed ? c->n + 1 : c->n, ne = 0, pa = -2; double s = 0;
     for (int i = 1; i < n; i++) {
-        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], dt; int sa;
-        double L = seg_tlen(x0, y0, x1, y1, &sa, &dt);
-        while (k < ns && sp[2 * k] < s + L - 1e-9) {
-            double ax, ay, bx, by, tx, ty, u = L > 0 ? (sp[2 * k] - s) / L : 0;
-            seg_tpt(x0, y0, x1, y1, sa, dt, u, &ax, &ay);
-            mv_nd(b, 0, ax, ay, z, p->feed);
-            double raised, zf = tab_feed_plane(p); int down;   /* down: acStack_12b90, the tool-down flag plunge_move gets */
-            if (p->tab_fplane) { raised = p->top_z + p->feed_plane; mv_nd(b, p->feed_retract ? 0 : 1, ax, ay, raised, p->feed_retract ? p->feed : 0); down = 1; }
-            else { retract_up(b, p, p->tab_rise_z); raised = lastp(b).z; down = 0; }
-            path_at(c, closed, sp[2 * k + 1], &bx, &by, &tx, &ty);
-            mv_nd(b, 1, bx, by, raised, 0);                    /* gr_lin_mill(0, the end, dStack_12af0) */
-            if (!down) mv_nd(b, 1, bx, by, z + CAM_SYS_TOL < zf ? zf : z, 0);   /* plunge_move, flag clear */
-            mv_nd(b, 0, bx, by, z, p->plunge_feed);            /* plunge_move: op +0x318 */
-            /* continue from the tab's end: skip the vertices inside the span */
-            while (i < n && sp[2 * k + 1] > s + L + 1e-9) { s += L; i++; if (i >= n) break; x0 = c->xy[2 * (i - 1)]; y0 = c->xy[2 * (i - 1) + 1]; x1 = c->xy[2 * (i % c->n)]; y1 = c->xy[2 * (i % c->n) + 1]; L = seg_tlen(x0, y0, x1, y1, NULL, NULL); }
-            k++;
-            if (i >= n) return 0;
+        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1];
+        if (hypot(x1 - x0, y1 - y0) <= 0) continue;
+        int a; double L = seg_tlen(x0, y0, x1, y1, &a, NULL);
+        if (ne && (a < 0 || a != pa)) {} else if (ne) ne--;   /* the same arc as the last chord: its end moves on */
+        if (ne >= cap) return -1;
+        s += L; out[ne++] = s; pa = a;
+    }
+
+    return ne ? ne : -1;
+}
+static int tab_ent_of(const double *ends, int ne, double s);
+static int tab_list(const CPath *c, int closed, const double *tc, int nt, double H, double per, TabSp *o, int cap, int *wrapped) {
+    int bclosed = closed || (c->n >= 2 && hypot(c->xy[0] - c->xy[2 * c->n - 2], c->xy[1] - c->xy[2 * c->n - 1]) < 1e-4);   /* FUN_1805e4cd0 */
+    int no = 0, ncp = 0; *wrapped = 0;
+    TabSp cp[CAM_TAB_MAX + 1];                                 /* the copies, in the order made */
+    double ends[4096]; int ne = tab_ent_ends(c, closed, ends, 4096);
+    for (int t = 0; t < nt; t++) {
+        double a = tc[t] - H, bb = tc[t] + H;
+        if (no + ncp >= cap - 1 || ncp >= CAM_TAB_MAX) { g_tab_why = 6; return -1; }
+        if (!bclosed) { o[no].s0 = a < 0 ? 0 : a; o[no].span = 2 * H; if (bb > per) *wrapped = 1; no++; continue; }
+        if (!(a < 0 || bb > per)) { o[no].s0 = a; o[no].span = 2 * H; no++; continue; }
+        if (a < 0) a += per;
+        if (ne < 1 || fabs(ends[ne - 1] - per) > 1e-6) { g_tab_why = 10; return -1; }
+        int e0 = 0; while (e0 < ne - 1 && ends[e0] <= a) e0++;   /* move_along_pock_bound: an entity's end is the next one's start */
+        double d = e0 < ne - 1 ? ends[ne - 2] - a : per - a;  /* 0x18005712f-0x180057169: index < count - 1 */
+        if (getenv("MCAM_TAB_DEBUG")) { fprintf(stderr, "tab_list split: start %g on entity %d / %d, d %g, ends:", a, e0, ne, d); for (int i = 0; i < ne; i++) fprintf(stderr, " %g", ends[i]); fprintf(stderr, "\n"); }   /* ours (tests) */
+        o[no].s0 = a; o[no].span = 2 * H; no++; *wrapped = 1;
+        if (2 * H - d > 1e-9) { cp[ncp].s0 = 0; cp[ncp].span = 2 * H - d; ncp++; }   /* the copy (ours: none when its width leaves no span) */
+    }
+    /* the list as the writer has it: each copy put at the head as made (*param_13 = the copy, l.7834), the tabs in their order after */
+    if (ncp) { memmove(o + ncp, o, (size_t)no * sizeof(TabSp)); for (int i = 0; i < ncp; i++) o[i] = cp[ncp - 1 - i]; no += ncp; }
+    /* mccore sort_tab_list (0x18022a0f0, decomp/mccore_tabs.c l.957-1003) with FUN_18021f110 (0x18021f110-0x18021f1aa, param_3 0):
+       a before b when a's entity +4 is lower, or the same and b's t +0x30 is greater; an element never before itself. Ported as it
+       walks the list (its insertion places, not a stable sort). Without the entity ends: by the start alone (ours). */
+    if (no > 1) {
+        int ek[2 * CAM_TAB_MAX + 2]; double tk[2 * CAM_TAB_MAX + 2]; int nx[2 * CAM_TAB_MAX + 2];
+        for (int i = 0; i < no; i++) {
+            if (ne >= 1) { int e = tab_ent_of(ends, ne, o[i].s0); double es = e ? ends[e - 1] : 0, L = ends[e] - es; ek[i] = e; tk[i] = L > 0 ? (o[i].s0 - es) / L : 0; }
+            else { ek[i] = 0; tk[i] = o[i].s0; }
+            nx[i] = i + 1 < no ? i + 1 : -1;
         }
-        mv_nd(b, 0, x1, y1, z, p->feed);
+#define TL_LT(a, b) ((a) != (b) && (ek[a] < ek[b] || (ek[a] == ek[b] && tk[b] > tk[a])))
+        int head = 0, p5 = 0, p8 = 0, *p1 = &nx[0];             /* ptVar8 head, ptVar5 the last kept, ptVar1 its next slot */
+        while (*p1 >= 0) {
+            int p9 = *p1;
+            if (!TL_LT(p9, p8)) {
+                int p6 = nx[p8], p4 = p8, p3;
+                while ((p3 = p6) >= 0 && TL_LT(p3, p9)) { p6 = nx[p3]; p4 = p3; }
+                if (p9 != p3) { *p1 = nx[p9]; nx[p9] = p3; nx[p4] = p9; p9 = p5; }
+            } else { *p1 = nx[p9]; nx[p9] = p8; p8 = p9; p9 = p5; }
+            p1 = &nx[p9]; p5 = p9;
+        }
+        head = p8;
+#undef TL_LT
+        TabSp q[2 * CAM_TAB_MAX + 2]; int k = 0;
+        for (int i = head; i >= 0 && k < no; i = nx[i]) q[k++] = o[i];
+        memcpy(o, q, (size_t)k * sizeof(TabSp));
+    }
+    return no;
+}
+/* The record-1 case (decomp/mcmill_ctour.c l.9786-9822): the list's first tab on entity 2 at t < tol (ours: a start at 0, i.e. the copy
+   of tab_list or a start clamped to an open bound's start). The pass's record 1 is the plunge to the path's start (FUN_180045770 reads
+   the writer's first record and comes down above it: local_be8 from the record, plunge_move l.6765). Our moves there: the approach's
+   rapid(s) above the start, then the plunge (and the cut to the start, a repeat) at z; or the stay-down link's plunge from the last
+   pass's end at the start (buckle-v6 op 16 at -6.6: G1 F600 to the tab's top -5.6). rec1_plunge: the index of the first of those
+   feed moves at the start (m[k - 1]: the approach's rapid or the last pass's end there), -1 when the moves before the path are not
+   that (a lead / keep-down link ends there: ours, refused). */
+static int rec1_plunge(const MB *b, const CPath *c, double z) {
+#define R1AT(m) (hypot((m)->p.x - c->xy[0], (m)->p.y - c->xy[1]) < 1e-9)
+    if (b->n < 2) return -1;
+    const Move *l = &b->m[b->n - 1];
+    if (l->rapid || !R1AT(l) || fabs(l->p.z - z) > 1e-9) return -1;
+    int k = b->n - 1;
+    if (k >= 1 && !b->m[k - 1].rapid && R1AT(&b->m[k - 1]) && fabs(b->m[k - 1].p.z - z) <= 1e-9) k--;   /* the plunge, then the cut to the start */
+    if (k < 1 || !R1AT(&b->m[k - 1])) return -1;
+    return k;
+#undef R1AT
+}
+/* Full: record 1 is not written (l.9819-9822: dStack_12af0 = init_depth only), so FUN_180045770's approach comes down above the
+   writer's first record instead - the rapid at init_depth to the tab copy's end (l.9226-9246) - and the plunge to the start goes.
+   Ours: the plunge moves dropped, the approach's rapids above the start moved to (x, y); then plunge_move's records to zt (a rapid to the
+   feed plane, the plunge feed below it; decomp/mccore_moves.c l.84-196). */
+static int rec1_full(MB *b, const CamParams *p, const CPath *c, double z, double x, double y, double zt) {
+    int k = rec1_plunge(b, c, b->n ? lastp(b).z : z); if (k < 0 || !b->m[k - 1].rapid) return -1;   /* (the plunge's z: the entry's own with lead heights) */
+    b->n = k;
+    for (int i = k - 1; i >= 0 && b->m[i].rapid && hypot(b->m[i].p.x - c->xy[0], b->m[i].p.y - c->xy[1]) < 1e-9; i--) { b->m[i].p.x = x; b->m[i].p.y = y; }
+    double zf = tab_feed_plane(p);
+    if (zt + CAM_SYS_TOL < zf) { mv_nd(b, 1, x, y, zf, 0); mv_nd(b, 0, x, y, zt, p->plunge_feed); }
+    else mv_nd(b, 1, x, y, zt, 0);
+    return 0;
+}
+/* The combined path of a pass with leads (pass_tabs_leads): per ctour entity its record feed - the entry's records (before the
+   contour's first record DAT_1804f16fc) at the entry feed ctour_prm +0x128, the exit's (after DAT_1804f1700) at the exit feed +0x138,
+   the contour's at the op's feed (decomp/mcmill_ctour.c l.8113-8160: dStack_12b40, every tab move of the record gr_lin_mill's /
+   gr_circle_mill's feed) - and its record z (leads with heights: the record's own z +0x40 is the record's depth dStack_12b78, l.7891-7899,
+   for every move written on it; a move from the tool's place to a point of the record is one gr_lin_mill / gr_circle_mill to that
+   point at the record's z, i.e. a ramp / helix from where the tool is). NULL: the op's feed / the pass's z. */
+static _Thread_local const double *g_tab_rf, *g_tab_ez;
+static int tab_ent_of(const double *ends, int ne, double s) { int e = 0; while (e < ne - 1 && ends[e] <= s + 1e-9) e++; return e; }   /* a place's entity (an end is the next one's start: move_along_pock_bound) */
+static int tab_ent_to(const double *ends, int ne, double s) { int e = 0; while (e < ne - 1 && ends[e] < s - 1e-9) e++; return e; }    /* the entity a move ending at s is written on */
+static double tab_rfeed(const CamParams *p, int e) { return g_tab_rf ? g_tab_rf[e] : p->feed; }
+static double tab_rz(double z, int e) { return g_tab_ez ? g_tab_ez[e] : z; }
+static _Thread_local double g_tab_z0;   /* the combined path's start z (record 1: the entry's start, with its height) */
+static double tab_feed_at(const CamParams *p, double s) { return g_tab_rf ? tab_rfeed(p, tab_ent_to(g_tab_ends, g_tab_nends, s)) : p->feed; }
+static double tab_path_z(double s, double z) {   /* a record cut whole: from the last record's z to its own, linear in the length */
+    if (!g_tab_ez || !g_tab_ends) return z;
+    int e = tab_ent_to(g_tab_ends, g_tab_nends, s); double es = e ? g_tab_ends[e - 1] : 0, L = g_tab_ends[e] - es, zs = e ? g_tab_ez[e - 1] : g_tab_z0;
+    return L > 0 ? zs + (g_tab_ez[e] - zs) * (s - es) / L : g_tab_ez[e];
+}
+static int seg_arc_at(const CPath *c, int closed, double sv) {   /* the chord holding sv lies on an arc entity (a ring arc, NS-3) */
+    int n = closed ? c->n + 1 : c->n; double s = 0;
+    for (int i = 1; i < n; i++) {
+        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1];
+        if (hypot(x1 - x0, y1 - y0) <= 0) continue;
+        int a; double L = seg_tlen(x0, y0, x1, y1, &a, NULL);
+        if (sv <= s + L + 1e-9) return a >= 0;
         s += L;
     }
     return 0;
+}
+/* the cut from the tool's place along the path to s_to: per entity one record (gr_lin_mill / gr_circle_mill) to its end - or to s_to -
+   at the record's z (zt: NAN) or at zt; the chord points of an arc record in between at heights linear in the length from where the
+   tool is (a helix) */
+static void tab_cut_to(MB *b, const CamParams *p, const CPath *c, int closed, double s_from, double s_to, double z, double zt, const double *ends, int ne) {
+    if (s_to <= s_from + 1e-9) return;
+    int n = closed ? c->n + 1 : c->n; double s = 0;
+    for (int e = tab_ent_of(ends, ne, s_from); ; e++) {
+        double sb = e < ne ? fmin(ends[e], s_to) : s_to, sa = s_from, za = b->n ? lastp(b).z : z, zb = isnan(zt) ? tab_rz(z, e) : zt, f = tab_rfeed(p, e);
+        s = 0; int at = 0;
+        for (int i = 1; i < n; i++) {                          /* the chord vertices in (sa, sb] */
+            double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1];
+            if (hypot(x1 - x0, y1 - y0) <= 0) continue;
+            s += seg_tlen(x0, y0, x1, y1, NULL, NULL);
+            if (s > sa + 1e-9 && s <= sb + 1e-9) { at = fabs(s - sb) <= 1e-9; mv_nd(b, 0, x1, y1, at ? zb : za + (zb - za) * (s - sa) / (sb - sa), f); }
+            if (s >= sb - 1e-9) break;
+        }
+        if (!at) { double x, y, tx, ty; path_at(c, closed, sb, &x, &y, &tx, &ty); mv_nd(b, 0, x, y, zb, f); }
+        if (sb >= s_to - 1e-9 || e >= ne - 1) break;
+        s_from = sb;
+    }
+}
+/* The record-1 test (decomp/mcmill_ctour.c l.9786-9790, mcmill.dll: the list's first tab on entity 2 - bound entity 0 - with
+   tol_exref > t, t its parameter on that entity; Tab Cutoff takes entity 1 too, which a projected tab never is) */
+static int tab_rec1(const TabSp *sp, int ns, const double *ends, int ne) {
+    return ns > 0 && ne > 0 && ends[0] > 0 && tab_ent_of(ends, ne, sp[0].s0) == 0 && sp[0].s0 / ends[0] < CAM_SYS_TOL;
+}
+/* Vertical tab moves (record 0x139c = 0), Partial and Full, in the order the writer meets them (decomp/mcmill_ctour.c l.8962-9262,
+   LAB_18005a548 / LAB_18005a55d; the list sorted by entity then t, mccore sort_tab_list 0x18022a0f0 with FUN_18021f110):
+   - the writer looks at the list's head only, on the entity it holds (l.8968: tab +4 == the record); the next tab is taken after a
+     tab's end (LAB_18005a548) and looked at again on the same entity (LAB_18005a55d) - a tab starting on an entity the writer has
+     left (it lies in an earlier tab's span, over that tab's entity ends) is never met again, and the tabs after it neither;
+   - a tab on the entity where the last one ended, starting before that end: the cut back to its start at the depth (the gr_lin_mill
+     to the tab point, l.8990-9020; on an arc entity gr_circle_mill the long way round - ours: refused, g_tab_why 13), then the rise;
+   - at a tab's start: the cut to it, then Partial: up to the top (gr_lin_mill at ctour_depth + break through + thickness, the record's
+     feed, l.9031-9040); Full: the rise of l.9041-9062 (feed plane option / retract_move);
+   - its end at start + width + D: Partial - the record ends between at the top (LAB_180059c5f, from the tab's record uStack_12af4,
+     l.9128-9156), the end at the top, plunge_move with the tool-down flag (the plunge feed straight down); Full - a rapid at the raised
+     height to the end (l.9226), plunge_move (flag clear after retract_move: a rapid to the feed plane first);
+   - carried over the path's end (LAB_18005956d, l.9646-9676): Partial cuts the records from its own to the last at the top, Full writes
+     nothing more;
+   - the record-1 case (tab_rec1; l.9786-9822, bVar20: no rise): Partial - record 1 at the top (not below the cut), then the tab's end:
+     uStack_12af4 is still -1 there (l.7698, set only at a tab's start l.9013), so the record ends between are NOT written - one move
+     from the start to the end at the top (on the end's record: a line; an arc record would be gr_circle_mill about the end entity's
+     centre from the start: ours refused, g_tab_why 13); Full - no record 1, the approach comes down above the end (rec1_full). */
+static int rec1_plunge(const MB *b, const CPath *c, double z);
+static int cut_path_vtabs(MB *b, const CamParams *p, const CPath *c, int closed, double z, const TabSp *sp, int ns, double per, double top) {
+    int full = p->tab_full, cap = (closed ? c->n + 1 : c->n) + 4;
+    double *ends = malloc((size_t)cap * sizeof(double)); int ne = tab_ent_ends(c, closed, ends, cap);
+    if (ne < 1) { free(ends); g_tab_why = 10; return -5; }
+    double pos = 0, zf = tab_feed_plane(p); int k = 0, ce = 0, r = 0;
+    if (tab_rec1(sp, ns, ends, ne)) {
+        pos = sp[0].s0 + sp[0].span; k = 1;
+        double bx, by, tx, ty; path_at(c, closed, fmin(pos, per), &bx, &by, &tx, &ty);
+        int ee = tab_ent_to(ends, ne, fmin(pos, per));
+        if (full) {
+            if (rec1_full(b, p, c, z, bx, by, zf) < 0) { g_tab_why = 11; r = -5; goto out; }
+            if (pos > per + 1e-9) goto out;
+            mv_nd(b, 0, bx, by, tab_rz(z, ee), p->plunge_feed);   /* plunge_move (l.9245) */
+        } else {
+            int k1 = rec1_plunge(b, c, b->n ? lastp(b).z : z); if (k1 < 0) { g_tab_why = 11; r = -5; goto out; }
+            double zt = top < z - CAM_SYS_TOL ? z : top;       /* l.9811-9813 */
+            for (int i = k1; i < b->n; i++) b->m[i].p.z = zt;
+            if (ee > 0 && pos > ends[0] + 1e-9) {               /* over record ends: one move (uStack_12af4 = -1) */
+                if (seg_arc_at(c, closed, fmin(pos, per))) { g_tab_why = 13; r = -5; goto out; }
+                mv_nd(b, 0, bx, by, zt, tab_rfeed(p, ee));
+            } else tab_cut_to(b, p, c, closed, 0, fmin(pos, per), z, zt, ends, ne);
+            if (pos > per + 1e-9) goto out;
+            mv_nd(b, 0, bx, by, tab_rz(z, ee), p->plunge_feed);
+        }
+        ce = tab_ent_of(ends, ne, pos);
+    }
+    for (; k < ns; k++) {
+        double s0 = sp[k].s0; int e0 = tab_ent_of(ends, ne, s0);
+        if (e0 < ce) break;                                    /* never met again (l.8968 / LAB_18005a55d) */
+        double ax, ay, tx, ty; path_at(c, closed, s0, &ax, &ay, &tx, &ty);
+        if (s0 < pos - 1e-9) {                                 /* back to its start on the same record */
+            if (seg_arc_at(c, closed, s0)) { g_tab_why = 13; r = -5; goto out; }
+            mv_nd(b, 0, ax, ay, tab_rz(z, e0), tab_rfeed(p, e0));
+        } else tab_cut_to(b, p, c, closed, pos, s0, z, NAN, ends, ne);
+        double raised = top; int down = 1;                     /* down: acStack_12b90, the tool-down flag plunge_move gets */
+        if (!full) mv_nd(b, 0, ax, ay, top, tab_rfeed(p, e0));
+        else if (p->tab_fplane) { raised = p->top_z + p->feed_plane; mv_nd(b, p->feed_retract ? 0 : 1, ax, ay, raised, p->feed_retract ? tab_rfeed(p, e0) : 0); }
+        else { retract_up(b, p, p->tab_rise_z); raised = lastp(b).z; down = 0; }
+        pos = s0 + sp[k].span;
+        if (pos > per + 1e-9) {                                /* carried over the path's end (LAB_18005956d) */
+            if (!full) tab_cut_to(b, p, c, closed, s0, per, z, top, ends, ne);
+            goto out;
+        }
+        double bx, by; path_at(c, closed, pos, &bx, &by, &tx, &ty);
+        int ee = tab_ent_to(ends, ne, pos);
+        if (!full) tab_cut_to(b, p, c, closed, s0, pos, z, top, ends, ne);
+        else {
+            mv_nd(b, 1, bx, by, raised, 0);                    /* gr_lin_mill(0, the end, dStack_12af0) */
+            if (!down) mv_nd(b, 1, bx, by, tab_rz(z, ee) + CAM_SYS_TOL < zf ? zf : tab_rz(z, ee), 0);   /* plunge_move, flag clear */
+        }
+        mv_nd(b, 0, bx, by, tab_rz(z, ee), p->plunge_feed);   /* plunge_move: op +0x318 */
+        ce = tab_ent_of(ends, ne, pos);
+    }
+    tab_cut_to(b, p, c, closed, pos, per, z, NAN, ends, ne);
+out:
+    free(ends);
+    return r;
 }
 /* Ramp tab moves (record 0x139c = 1; formats/contour_100_plan.md 2): the ramp branch of the tab writer FUN_180056be0
    (decomp/mcmill_ctour.c l.9256-9640; the comparisons read from the disassembly, mcmill.dll 0x180058d81-0x18005a5ad). Per tab,
@@ -2298,7 +2539,7 @@ rise:                                                         /* LAB_180058f8b: 
     if (!b17) goto top;
 rapid_rise:                                                   /* LAB_1800591c6 */
     if (b16) { if (run - tol <= S->w) goto top; if (d52 - tol <= S->w) goto top; }
-    if (!S->b21) {
+    if (!S->b21 && !S->b20) {                                 /* l.9398: skipped in a tab from the start (bVar20) */
         double mid = d54 + t0, re = d6 + d2, tn, h = R + F; int cross = 0, peak = 0;
         if (mid > re) { if (tol + 1.0 > re) { S->w += d7 * d2; tn = re; } else cross = 1; }
         else if (tol + 1.0 > re || 1.0 > mid) peak = 1;
@@ -2346,7 +2587,7 @@ top:                                                          /* LAB_180059386 *
    thickness, i.e. the plunge stops at the tab's top) then the entity loop with bVar20 - no rise (l.9398 / l.9571), the top to
    span - run, the descent to the span's end; its span is what is left of the tab after the start (NCI: rise 0.98, top 4.0,
    descent 0.98 for the 6.0 span of buckle-v6 op 16). bspan: that span (0: none); the last tab may carry over the end. */
-static int tr_profile(const TRampP *P, const double *ends, int ne, const double *sp, int ns, TKnot *k, int cap, int *nk, double bspan) {
+static int tr_profile(const TRampP *P, const double *ends, int ne, const double *sp, int ns, TKnot *k, int cap, int *nk, double bspan, double bs0, int carry_end) {
     TRampS S = { 0, 0, 0, k, 0, cap, 0 };
     int e = 0; double pos = 0;                                /* where the cut stands (s) */
     if (bspan > 0) {                                          /* the pass starts in a tab */
@@ -2354,7 +2595,7 @@ static int tr_profile(const TRampP *P, const double *ends, int ne, const double 
         if (bspan < P->run + P->tol) return -1;               /* ours: the top would run backwards (not in the user parts) */
         double L = ends[0]; if (L <= 0) return -1;
         S.b20 = 1; tr_emit(&S, 0, P->top, 0);
-        double tend = 0; int carry = tr_ent(&Q, &S, 0, L, 0, 0, &tend);
+        double tend = 0; int carry = tr_ent(&Q, &S, 0, L, bs0 / L, 0, &tend);   /* from the tab's t (< tol, tab_rec1) */
         while (carry && !S.bad) {
             if (++e >= ne) return -1;
             double es = ends[e - 1]; L = ends[e] - es;
@@ -2374,7 +2615,7 @@ static int tr_profile(const TRampP *P, const double *ends, int ne, const double 
         tr_emit(&S, s0, P->z, 0);                             /* the cut to the tab's start */
         double tend = 0; int carry = tr_ent(P, &S, es, L, (s0 - es) / L, 0, &tend);
         while (carry && !S.bad) {
-            if (++e >= ne) { if (t == ns - 1 && bspan > 0) { carry = 0; tend = 1; e = ne - 1; break; } return -1; }   /* over the path's end: the wrapping tab stops there */
+            if (++e >= ne) { if (t == ns - 1 && carry_end) { carry = 0; tend = 1; e = ne - 1; break; } return -1; }   /* over the path's end: the entity loop ends there */
             es = ends[e - 1]; L = ends[e] - es;
             if (L <= 0) return -1;
             carry = tr_ent(P, &S, es, L, 0, 1, &tend);
@@ -2444,57 +2685,44 @@ static int cut_path_ramp_tabs(MB *b, const CamParams *p, const CPath *c, int clo
     P.run = P.R / tan(ang); P.runfp = P.b17 ? (P.init - z) / tan(ang) : 0; P.top = P.R + F;
     if (!p->tab_full && !(z + P.tol < F + p->bt_eff + p->tab_h)) nt = 0;   /* a partial tab under the cut: none (l.8981) */
     if (nt && (P.R <= 0 || P.run <= 0)) { g_tab_why = 6; return -5; }
-    double sp[CAM_TAB_MAX], bspan = 0; int ns = 0, nwrap = 0;
-    for (int t = 0; t < nt; t++) {
-        double s0 = tc[t] - H, s1 = tc[t] + H;
-        if (s0 < 0 || s1 > per) {                            /* over the start: two pieces (tr_profile) */
-            if (p->tab_full || ++nwrap > 1 || !closed) { g_tab_why = 5; return -5; }   /* ours: an open chain's end - not seen */   /* Full: the writer's other branch (dStack_12af0) not ported */
-            if (s0 < 0) { bspan = s1; s0 += per; } else bspan = s1 - per;
-            /* the split is made on the chain: the start piece's span = H + the tab point's signed distance along the chain from its
-               start (NCI: buckle-v6 op 16 4.94 / 4.96 - the start on a line, both lengths alike; buckle-v11 op 19 2.96 / 2.96 where
-               the offset arc before the start is longer than the chain's, 1.78 with offset lengths) */
-            if (p->ntab_xy > 0 && g_tch_xy && g_tch_n >= 2) {
-                double px, py, tx, ty, best = 1e300; int qi = -1; path_at(c, closed, tc[t], &px, &py, &tx, &ty);
-                for (int q = 0; q < p->ntab_xy; q++) { double d = hypot(p->tab_xy[2 * q] - px, p->tab_xy[2 * q + 1] - py); if (d < best) { best = d; qi = q; } }
-                double qx = p->tab_xy[2 * qi], qy = p->tab_xy[2 * qi + 1], bd = 1e300, bs = 0, s0c = 0;
-                for (int i = 1; i <= g_tch_n; i++) {
-                    double x0 = g_tch_xy[2 * (i - 1)], y0 = g_tch_xy[2 * (i - 1) + 1], ex = g_tch_xy[2 * (i % g_tch_n)] - x0, ey = g_tch_xy[2 * (i % g_tch_n) + 1] - y0;
-                    double L = hypot(ex, ey), u = L > 0 ? ((qx - x0) * ex + (qy - y0) * ey) / (L * L) : 0; u = u < 0 ? 0 : u > 1 ? 1 : u;
-                    double d = hypot(x0 + ex * u - qx, y0 + ey * u - qy);
-                    if (d < bd) { bd = d; bs = s0c + u * L; }
-                    s0c += L;
-                }
-                double sc = bs > s0c / 2 ? bs - s0c : bs;
-                bspan = H + sc;
-            }
-        }
-        sp[ns++] = s0;
-    }
-    for (int i = 1; i < ns; i++) for (int j = i; j > 0 && sp[j] < sp[j - 1]; j--) { double a = sp[j]; sp[j] = sp[j - 1]; sp[j - 1] = a; }
-    if (getenv("MCAM_TAB_DEBUG")) { fprintf(stderr, "ramp tab starts (path at %g,%g, move %d) z %g per %g span %g run %g bspan %g:", c->xy[0], c->xy[1], b->n, z, per, 2 * H, P.run, bspan); for (int i = 0; i < ns; i++) fprintf(stderr, " %g", sp[i]); fprintf(stderr, "\n"); }   /* ours (tests) */
-    if (bspan > 0) {                                         /* the plunge stops at the tab's top: the pass's record 1 (no lead before it) */
-        V3 e0 = b->n ? lastp(b) : (V3){ 0, 0, 0 };
-        if (!b->n || b->m[b->n - 1].rapid || hypot(e0.x - c->xy[0], e0.y - c->xy[1]) > 1e-9 || fabs(e0.z - z) > 1e-9) { g_tab_why = 5; return -5; }
-        if (b->n >= 2 && hypot(b->m[b->n - 2].p.x - e0.x, b->m[b->n - 2].p.y - e0.y) > 1e-9) { g_tab_why = 5; return -5; }   /* a lead / link ends here */
-    }
+    /* the writer's tab list (tab_list): a span over the start is the tab carried over the path's end plus the copy from the start (the
+       record-1 case: l.9786-9817 - Partial: record 1 at ctour_depth + break through + thickness, i.e. the plunge stops at the tab's top;
+       then the entity loop with bVar20: no rise (l.9571), no rapid rise (l.9398), the top to span - run, the descent). Checked against
+       the NCI: buckle-v6/v7/v8 op 16, buckle-v11/v12 op 19 */
+    TabSp tls[2 * CAM_TAB_MAX + 2]; int wr = 0, nl = nt ? tab_list(c, closed, tc, nt, H, per, tls, 2 * CAM_TAB_MAX + 2, &wr) : 0;
+    if (nl < 0) return -5;
     int n = closed ? c->n + 1 : c->n, nv = 0;
     double *ends = malloc((size_t)n * sizeof(double)), s = 0;
     for (int i = 1; i < n; i++) { if (hypot(c->xy[2 * (i % c->n)] - c->xy[2 * (i - 1)], c->xy[2 * (i % c->n) + 1] - c->xy[2 * (i - 1) + 1]) <= 0) continue;
         double L = seg_tlen(c->xy[2 * (i - 1)], c->xy[2 * (i - 1) + 1], c->xy[2 * (i % c->n)], c->xy[2 * (i % c->n) + 1], NULL, NULL);
         s += L; ends[nv++] = s; }
     if (!nv) { free(ends); return 0; }
+    double *ee = malloc((size_t)(nv > 0 ? nv : 1) * sizeof(double)); int ne = g_tab_ends ? tab_ent_ends(c, closed, ee, nv) : rt_chain_ends(c, closed, ends, nv, ee);
+    int eok = ne >= 1 && fabs(ee[ne - 1] - per) < 1e-9;
+    /* the record-1 case (tab_rec1: t < tol on the first entity; ours: without the ctour's entity ends the first chord stands for it) */
+    double sp[2 * CAM_TAB_MAX + 2], bspan = 0, bs0 = 0; int ns = 0, r1 = tab_rec1(tls, nl, eok ? ee : ends, eok ? ne : nv);
+    for (int i = 0; i < nl; i++) { if (i == 0 && r1) { bspan = tls[i].span; bs0 = tls[i].s0; continue; } sp[ns++] = tls[i].s0; }
+    if (getenv("MCAM_TAB_DEBUG")) { fprintf(stderr, "ramp tab starts (path at %g,%g, move %d) z %g per %g span %g run %g bspan %g at %g:", c->xy[0], c->xy[1], b->n, z, per, 2 * H, P.run, bspan, bs0); for (int i = 0; i < ns; i++) fprintf(stderr, " %g", sp[i]); fprintf(stderr, "\n"); }   /* ours (tests) */
+    if (bspan > 0 && rec1_plunge(b, c, b->n ? lastp(b).z : z) < 0) { free(ends); free(ee); g_tab_why = 11; return -5; }   /* the plunge to the start is record 1 */
+    /* leads with heights on the combined path: this profile runs at the pass's z - refused where a span meets a record of another z
+       (ours: the writer's ramp heights from such a record's dStack_12b78 not worked out) */
+    if (g_tab_ez) for (int i = -1; i < ns; i++) {
+        double a = i < 0 ? bs0 : sp[i], w = i < 0 ? bspan : 2 * H;
+        if (i < 0 && bspan <= 0) continue;
+        for (int e = tab_ent_of(g_tab_ends, g_tab_nends, a); e < g_tab_nends && (e == 0 || g_tab_ends[e - 1] < a + w - 1e-9); e++)
+            if (fabs(g_tab_ez[e] - z) > 1e-9 || fabs((e ? g_tab_ez[e - 1] : g_tab_z0) - z) > 1e-9) { free(ends); free(ee); g_tab_why = 14; return -5; }
+    }
     int cap = 16 * (ns + 1) + 4 * n;
     TKnot *ka = malloc((size_t)cap * sizeof(TKnot)), *kb = malloc((size_t)cap * sizeof(TKnot)); int na = 0, nb = 0;
     double one = per;                                         /* run (b): the whole path one entity */
-    double *ee = malloc((size_t)(nv > 0 ? nv : 1) * sizeof(double)); int ne = rt_chain_ends(c, closed, ends, nv, ee);
-    if (ne >= 1 && fabs(ee[ne - 1] - per) < 1e-9) {           /* the ctour's entity ends known: one run on them */
-        int r = tr_profile(&P, ee, ne, sp, ns, kb, cap, &nb, bspan);
+    if (eok) {                                                /* the ctour's entity ends known: one run on them */
+        int r = tr_profile(&P, ee, ne, sp, ns, kb, cap, &nb, bspan, bs0, wr);
         free(ee); free(ka);
         if (r) { free(kb); free(ends); g_tab_why = 6; return -5; }
         goto emit;
     }
     free(ee);
-    int ra = tr_profile(&P, ends, nv, sp, ns, ka, cap, &na, bspan), rb = tr_profile(&P, &one, 1, sp, ns, kb, cap, &nb, bspan);
+    int ra = tr_profile(&P, ends, nv, sp, ns, ka, cap, &na, bspan, bs0, wr), rb = tr_profile(&P, &one, 1, sp, ns, kb, cap, &nb, bspan, bs0, wr);
     int ok = ra == 0 && rb == 0;
     /* the two must agree: heights at every knot and vertex, and the kind of move between them; a straight rapid of (b) must
        run along a straight piece of the path */
@@ -2519,7 +2747,13 @@ static int cut_path_ramp_tabs(MB *b, const CamParams *p, const CPath *c, int clo
     /* the moves: along the path, vertices between knots at the profile's height; a rapid straight to its knot */
 emit:;
     int k = 0; double sprev = 0;
-    if (bspan > 0) { b->m[b->n - 1].p.z = P.top; k = 1; }    /* record 1 at the tab's top (l.9811) */
+    if (bspan > 0 && !p->tab_full) { for (int i = rec1_plunge(b, c, b->n ? lastp(b).z : z); i >= 0 && i < b->n; i++) b->m[i].p.z = P.top; k = 1; }   /* record 1 at the tab's top (l.9811): the plunge stops there */
+    else if (bspan > 0) {                                      /* Full: no record 1 (l.9819-9822); the approach comes down above the first knot */
+        if (nb < 2) { free(kb); free(ends); g_tab_why = 6; return -5; }
+        double qx, qy, tx, ty; path_at(c, closed, kb[1].s, &qx, &qy, &tx, &ty);
+        if (rec1_full(b, p, c, z, qx, qy, kb[1].z) < 0) { free(kb); free(ends); g_tab_why = 11; return -5; }
+        k = 2;
+    }
     if (getenv("MCAM_TAB_DEBUG")) { fprintf(stderr, "ramp tabs z %g per %g bspan %g:", z, per, bspan); for (int i = 0; i < nb; i++) fprintf(stderr, " (%g %g%s)", kb[i].s, kb[i].z, kb[i].rapid ? " r" : ""); fprintf(stderr, "\n"); }   /* ours (tests) */
     for (int i = 1; i < n; i++) {
         double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], dt; int sa;
@@ -2529,12 +2763,12 @@ emit:;
         while (k < nb && kb[k].s <= sprev + L + 1e-9) {
             double u = (kb[k].s - sprev) / L, qx, qy; u = u < 0 ? 0 : u > 1 ? 1 : u;
             seg_tpt(x0, y0, x1, y1, sa, dt, u, &qx, &qy);
-            mv_nd(b, kb[k].rapid, qx, qy, kb[k].z, kb[k].rapid ? 0 : p->feed);
+            mv_nd(b, kb[k].rapid, qx, qy, kb[k].z, kb[k].rapid ? 0 : tab_feed_at(p, kb[k].s));
             if (kb[k].s >= sprev + L - 1e-9) at_end = 1;
             k++;
         }
-        if (!at_end) { int r; double hz = tr_zat(kb, nb, sprev + L, z, &r);
-            if (!r) mv_nd(b, 0, x1, y1, hz, p->feed); }         /* inside a straight rapid the vertex is on its line */
+        if (!at_end) { int r; double hz = tr_zat(kb, nb, sprev + L, NAN, &r); if (isnan(hz)) hz = tab_path_z(sprev + L, z);
+            if (!r) mv_nd(b, 0, x1, y1, hz, tab_feed_at(p, sprev + L)); }         /* inside a straight rapid the vertex is on its line */
         sprev += L;
     }
     free(kb); free(ends);
@@ -2567,40 +2801,71 @@ static int tab_line_dir(double x, double y, double tx, double ty, double *dx, do
     }
     return 0;
 }
+/* The writer's tab list walked as in cut_path_vtabs (the head only, on its own entity; a tab starting on an entity the writer has left
+   is never met again), with bVar50's moves per tab. Over the path's start (2026-12-03, decomp/mcmill_ctour.c):
+   - the copy at the start (tab_rec1; l.9786-9813 with bVar50): record 1 = the path's start at the cut depth dStack_12b78 + break
+     through + thickness, written by gr_lin_mill with the record's kind param_5 = 0 (a rapid: the call at mcmill.dll 0x18005d89a-
+     0x18005d89c / 0x18005ed8a stores 0 in [rsp+0x20]), dStack_12b60 = that height; then (bVar20, no start moves) the copy's end:
+     gr_lin_mill / gr_circle_mill at the depth on the end's record (l.9180-9196) - over record ends one move, uStack_12af4 being -1
+     (l.7698); then the exit (retract_move or FUN_18005afc0, l.9197-9224);
+   - the tab carried over the path's end (LAB_18005956d with bVar50, l.9652-9676): its records from its own (uStack_12af4) to the
+     last, each to its end at dStack_12b60 - the copy's record-1 height - and the writer's entity loop ends (no exit, no retract).
+   Full tabs over the start: refused (g_tab_why 15) - the record-1 branch writes nothing for them (dStack_12af0 = init_depth only,
+   l.9819-9822: the copy's end move would come from wherever the tool stands) and dStack_12b60 stays 0.0 (l.7701) for the carried tab. */
 static int cut_tab_cutoff(MB *b, const CamParams *p, const CPath *c, double z) {
     double per = path_tlen(c, 1), tab_z = p->final_z + p->bt_eff + p->tab_h, dz = tab_z - z, H = p->tab_w / 2 + p->tool_dia / 2;
-    double rl = dz > 0 ? tab_run(p, dz) : 0, tc[CAM_TAB_MAX], sp[2 * CAM_TAB_MAX];
+    double rl = dz > 0 ? tab_run(p, dz) : 0, tc[CAM_TAB_MAX];
     if (p->tabs <= 0 || !(per > 2 * H + 2 * rl)) return 0;    /* (cut_path's test) */
-    int nt = tab_centres(p, c, 1, per, H, tc), ns = 0;
-    for (int t = 0; t < nt; t++) { if (tc[t] - H < 0 || tc[t] + H > per) { g_tab_why = 5; return -5; } sp[2 * ns] = tc[t] - H; sp[2 * ns + 1] = tc[t] + H; ns++; }
-    for (int i = 1; i < ns; i++) for (int j = i; j > 0 && sp[2 * j] < sp[2 * j - 2]; j--) { double a = sp[2 * j], bb = sp[2 * j + 1]; sp[2 * j] = sp[2 * j - 2]; sp[2 * j + 1] = sp[2 * j - 1]; sp[2 * j - 2] = a; sp[2 * j - 1] = bb; }
-    for (int i = 1; i < ns; i++) if (sp[2 * i] < sp[2 * i - 1] - 1e-9) { g_tab_why = 6; return -5; }   /* overlapping (ours) */
+    int nt = tab_centres(p, c, 1, per, H, tc), wr = 0;
+    TabSp sp[2 * CAM_TAB_MAX + 2]; int ns = nt ? tab_list(c, 1, tc, nt, H, per, sp, 2 * CAM_TAB_MAX + 2, &wr) : 0;
+    if (ns <= 0) return ns < 0 ? -5 : 0;
+    int cap = c->n + 4; double *ends = malloc((size_t)cap * sizeof(double)); int ne = tab_ent_ends(c, 1, ends, cap);
+    if (ne < 1) { free(ends); g_tab_why = 10; return -5; }
     LeadS qi, qo; lead_sides(p, &qi, &qo); qi.dzl = qi.dza = qo.dzl = qo.dza = 0;
-    int ent = p->lead_on && (p->lead_in_on || p->lead_out_on), ext = p->lead_on && p->lead_out_on;
-    double hz = p->tab_rise_z;
-    int n = c->n + 1;
-    for (int k = 0; k < ns; k++) {
-        double ax, ay, tx, ty; path_at(c, 1, sp[2 * k], &ax, &ay, &tx, &ty);
-        if (ent && lead_has(&qi)) {                            /* FUN_18005ab70 */
+    int ent = p->lead_on && (p->lead_in_on || p->lead_out_on), ext = p->lead_on && p->lead_out_on, k = 0, ce = 0, r = 0;
+    double hz = p->tab_rise_z, pos = 0, top = NAN;              /* top: dStack_12b60 */
+#define TCO_EXIT(ex, ey, tx, ty) do { if (!ext) { retract_up(b, p, hz); break; } double dx_, dy_; \
+        if (!tab_line_dir(ex, ey, tx, ty, &dx_, &dy_)) { g_tab_why = 8; r = -5; goto out; } \
+        if (lead_has(&qo)) { lead_out(b, p, &qo, ex, ey, dx_, dy_, z); retract_up(b, p, hz); } } while (0)   /* FUN_18005afc0 */
+    if (tab_rec1(sp, ns, ends, ne)) {
+        if (p->tab_full) { g_tab_why = 15; r = -5; goto out; }
+        top = z + p->bt_eff + p->tab_h;
+        if (!b->n) mv(b, 1, c->xy[0], c->xy[1], p->clearance, 0);   /* the 0x82 op's first move (ours: as pass() starts an op) */
+        mv_nd(b, 1, c->xy[0], c->xy[1], top, 0);                   /* record 1 (gr_lin_mill, kind 0) */
+        pos = sp[0].s0 + sp[0].span; k = 1;
+        double ex, ey, tx, ty; path_at(c, 1, pos, &ex, &ey, &tx, &ty);
+        int ee = tab_ent_to(ends, ne, pos);
+        if (ee > 0) { if (seg_arc_at(c, 1, pos)) { g_tab_why = 13; r = -5; goto out; } mv_nd(b, 0, ex, ey, z, p->feed); }
+        else tab_cut_to(b, p, c, 1, 0, pos, z, z, ends, ne);
+        TCO_EXIT(ex, ey, tx, ty);
+        ce = tab_ent_of(ends, ne, pos);
+    }
+    for (; k < ns; k++) {
+        double s0 = sp[k].s0; int e0 = tab_ent_of(ends, ne, s0);
+        if (e0 < ce) break;                                        /* never met again (l.8968 / LAB_18005a55d) */
+        double ax, ay, tx, ty; path_at(c, 1, s0, &ax, &ay, &tx, &ty);
+        if (ent && lead_has(&qi)) {                                /* FUN_18005ab70 */
             double lx, ly; lead_start(p, &qi, ax, ay, tx, ty, &lx, &ly, NULL);
-            if (!b->n) mv(b, 1, lx, ly, p->clearance, 0);       /* the 0x82 op's first move (ours: as pass() starts an op) */
+            if (!b->n) mv(b, 1, lx, ly, p->clearance, 0);          /* the 0x82 op's first move (ours: as pass() starts an op) */
             mv_nd(b, 1, lx, ly, hz, 0); mv_nd(b, 0, lx, ly, z, p->feed);
             int m0 = b->n; lead_in(b, p, &qi, ax, ay, tx, ty, z);
             if (b->n > m0) { V3 f0 = b->m[m0].p; if (fabs(f0.x - lx) < 1e-12 && fabs(f0.y - ly) < 1e-12 && fabs(f0.z - z) < 1e-12) { memmove(&b->m[m0], &b->m[m0 + 1], (b->n - m0 - 1) * sizeof(Move)); b->n--; } }
         } else { if (!b->n) mv(b, 1, ax, ay, p->clearance, 0); mv_nd(b, 1, ax, ay, hz, 0); mv_nd(b, 0, ax, ay, z, p->feed); }
-        double s = 0;                                          /* along the span at the depth */
-        for (int i = 1; i < n; i++) {
-            double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1], L = seg_tlen(x0, y0, x1, y1, NULL, NULL);
-            if (s + L > sp[2 * k] + 1e-9 && s + L < sp[2 * k + 1] - 1e-9) mv_nd(b, 0, x1, y1, z, p->feed);
-            s += L;
+        pos = s0 + sp[k].span;
+        if (pos > per + 1e-9) {                                    /* carried over the path's end: at dStack_12b60, then the loop ends */
+            if (isnan(top)) { g_tab_why = 15; r = -5; goto out; }
+            tab_cut_to(b, p, c, 1, s0, per, z, top, ends, ne);
+            goto out;
         }
-        double ex, ey; path_at(c, 1, sp[2 * k + 1], &ex, &ey, &tx, &ty);
-        mv_nd(b, 0, ex, ey, z, p->feed);
-        if (!ext) { retract_up(b, p, hz); continue; }
-        double dx, dy; if (!tab_line_dir(ex, ey, tx, ty, &dx, &dy)) { g_tab_why = 8; return -5; }
-        if (lead_has(&qo)) { lead_out(b, p, &qo, ex, ey, dx, dy, z); retract_up(b, p, hz); }   /* FUN_18005afc0 */
+        double ex, ey; path_at(c, 1, pos, &ex, &ey, &tx, &ty);
+        tab_cut_to(b, p, c, 1, s0, pos, z, z, ends, ne);           /* along the span at the depth (l.9145-9196) */
+        TCO_EXIT(ex, ey, tx, ty);
+        ce = tab_ent_of(ends, ne, pos);
     }
-    return 0;
+#undef TCO_EXIT
+out:
+    free(ends);
+    return r;
 }
 /* the tab centres on a path (arc length): the tabs that belong to this loop projected onto it */
 static int tab_centres(const CamParams *p, const CPath *c, int closed, double per, double H, double *tc) {
@@ -2649,40 +2914,14 @@ static int cut_path(MB *b, const CamParams *p, const CPath *c, int closed, doubl
     double tab_z = p->final_z + p->bt_eff + p->tab_h, dz = tab_z - z, H = p->tab_w / 2 + p->tool_dia / 2;
     double rl = dz > 0 ? tab_run(p, dz) : 0;
     double tc[CAM_TAB_MAX]; int nt = 0;
-    if (with_tabs && (closed || p->tab_ramp) && p->tabs > 0 && (dz > 1e-9 || p->tab_full) && per > 2 * H + 2 * rl) nt = tab_centres(p, c, closed, per, H, tc);
+    /* tabs on open chains too: the writer walks the ctour's records whatever the chain (its pock bound open: tab_list) */
+    if (with_tabs && p->tabs > 0 && (dz > 1e-9 || p->tab_full) && per > 2 * H + 2 * rl) nt = tab_centres(p, c, closed, per, H, tc);
     if (nt && p->tab_ramp) return cut_path_ramp_tabs(b, p, c, closed, z, tc, nt, H, per);
-    if (nt && p->tab_full) return cut_path_full_tabs(b, p, c, closed, z, tc, nt, H, per);
-    /* Vertical moves: the height over the path at arc length sv - dz strictly inside a span (sd < 0 / > 0: the limit from the
-       left / right at a span end) */
-#define TABZ(sv, sd) ({ double zz_ = z; for (int t_ = 0; t_ < nt; t_++) { double d_ = fabs((sv) - tc[t_]); if (d_ > per / 2) d_ = per - d_; \
-                    double e_ = H - d_, h_ = e_ > 1e-9 || (fabs(e_) <= 1e-9 && (((sv) < tc[t_]) == ((sd) > 0))) ? dz : 0; \
-                    if (z + h_ > zz_) zz_ = z + h_; } zz_; })
-    double s = 0;
-    for (int i = 1; i < n; i++) {
-        double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1];
-        if (!nt) { mv(b, 0, x1, y1, z, p->feed); continue; }
-        double dt; int sa; double L = seg_tlen(x0, y0, x1, y1, &sa, &dt);
-        double cuts[8 * CAM_TAB_MAX + 1]; int nc = 0;                     /* profile breakpoints inside this segment */
-        for (int t = 0; t < nt; t++) for (int k = -1; k <= 1; k++) {
-            double pts[2] = { tc[t] - H, tc[t] + H };
-            for (int j = 0; j < 2; j++) { double v = pts[j] + k * per; if (v > s + 1e-9 && v < s + L - 1e-9 && nc < 8 * CAM_TAB_MAX) cuts[nc++] = v; }
-        }
-        for (int a2 = 0; a2 < nc; a2++) for (int b2 = a2 + 1; b2 < nc; b2++) if (cuts[b2] < cuts[a2]) { double t = cuts[a2]; cuts[a2] = cuts[b2]; cuts[b2] = t; }
-        cuts[nc++] = s + L;
-        for (int k = 0; k < nc; k++) {
-            if (k > 0 && cuts[k] - cuts[k - 1] < 1e-9) continue;   /* a span end listed twice */
-            double u = L > 0 ? (cuts[k] - s) / L : 1, x, y; seg_tpt(x0, y0, x1, y1, sa, dt, u, &x, &y);
-            double za = TABZ(cuts[k], -1), zb = TABZ(cuts[k], 1);   /* vertical: arrive at the left height, then up / down */
-            if (b->n && fabs(b->m[b->n - 1].p.x - x) < 1e-12 && fabs(b->m[b->n - 1].p.y - y) < 1e-12 && fabs(b->m[b->n - 1].p.z - za) < 1e-12) {}
-            else mv(b, 0, x, y, za, p->feed);
-            /* down at a span's end: the writer's mccore plunge_move with the tool-down flag set (decomp/mcmill_ctour.c l.9193 /
-               l.9226-9246): the same XY -> straight down at the plunge feed (op +0x318, decomp/mccore_moves.c l.189) */
-            if (fabs(zb - za) > 1e-12) mv(b, 0, x, y, zb, zb < za ? p->plunge_feed : p->feed);
-        }
-        s += L;
-    }
-#undef TABZ
-    return 0;
+    if (!nt && !g_tab_comb) { for (int i = 1; i < n; i++) mv(b, 0, c->xy[2 * (i % c->n)], c->xy[2 * (i % c->n) + 1], z, p->feed); return 0; }
+    /* Vertical moves (Partial / Full): the writer's tab list (tab_list) walked as the writer meets it (cut_path_vtabs) */
+    TabSp tsp[2 * CAM_TAB_MAX + 2]; int wr = 0, nts = nt ? tab_list(c, closed, tc, nt, H, per, tsp, 2 * CAM_TAB_MAX + 2, &wr) : 0;
+    if (nts < 0) return -5;
+    return cut_path_vtabs(b, p, c, closed, z, tsp, nts, per, z + dz);
 }
 
 /* ---- automatic tabs (formats/contour_100_plan.md 2): mcmill bnci_ctour -> mccore add_auto_tabs @18021afe0 -> FUN_180223720
@@ -3171,6 +3410,125 @@ static void ct_gap_drop(MB *b, const CamParams *p, const CPath *c, int closed, i
     if (l->p.x != c->xy[0] || l->p.y != c->xy[1]) return;
     if (ct_gap_at(q->p.x, q->p.y, l->p.x, l->p.y)) b->n--;
 }
+/* Tabs on a pass with leads (2026-12-03): the tab writer gets the ctour WITH its leads (FUN_180056be0 on local_100 after FUN_1800518b0,
+   decomp/mcmill_ctour.c l.1752-1754; DAT_1804f16fc / DAT_1804f1700 mark the contour's first record and the exit's start), and its pock
+   bound (tab_list) is records 2..n: [the entry point's line] + lead in + contour + lead out [+ the exit point's line] (FUN_180051990: Use
+   entry point moves the records up one, record 1 = the point, record 2 the line to the lead's start; Use exit point appends a record,
+   decomp/mcmill_all.c l.55990-56004 / l.56530-56640) - a tab's span runs on along the leads, the bound is open (unless its ends meet
+   within 1e-4), so nothing is split at the contour's start; a tab point is projected onto the nearest place of the whole bound
+   (proj_pt_to_pock_bounds: a lead's when nearer). Each record keeps its feed (entry / contour / exit, l.8113-8160) and its z (leads
+   with heights, l.7891-7899): g_tab_rf / g_tab_ez.
+   Cut on that combined path where a tab's span meets the leads; else the leads are cut on their own as before - the same moves (no
+   tab move on a lead record). The writer's records then pass FUN_180045770, whose lead options act on them (l.6137-6148, l.6379-6420):
+   - Plunge after first move (0x992, local_bf1): the first record (flag 0x4000) written at the approach height, plunge_move at its end
+     (as pass()'s pa) - ours refused (g_tab_why 12) when a tab's span reaches into that record (the flagged move is then a tab move);
+   - Retract before last move (0x993, local_bf2): the last record's first move (flag 0x8000) after clear_move / retract_move, at the
+     raised height (as pass()'s) - ours refused when a span reaches into the last record.
+   Returns 1 (cut), 2 (cut, the exit retracted before its last move: the pass ends), 0 (not this case), -5 refused. */
+static void ct_arcs_add_raw(double cx, double cy, double r, double a0, double sw) {
+    McceEnt x; memset(&x, 0, sizeof x); x.a[0] = cx; x.a[1] = cy; x.a[2] = r; x.a[3] = a0; x.a[4] = sw; ct_arcs_add(&x);
+}
+/* lead moves m[0..n-1] (m[0] = the piece's start) into the path's points and record ends, feeds, z (s: the length before) */
+static int lt_add(const MB *m, double *xy, int *np, double *ends, double *rf, double *ez, int *ne, double *s, int arcs) {
+    for (int j = 1; j < m->n; j++) {
+        const Move *u = &m->m[j - 1], *v = &m->m[j];
+        if (arcs && v->arc && (j == 1 || m->m[j - 1].arc != v->arc)) {   /* register the arc piece */
+            int k = j; double sw = 0; while (k < m->n && m->m[k].arc == v->arc) { double ta = atan2(m->m[k - 1].p.y - v->cy, m->m[k - 1].p.x - v->cx), tb = atan2(m->m[k].p.y - v->cy, m->m[k].p.x - v->cx), dt = tb - ta;
+                while (dt > M_PI) dt -= 2 * M_PI; while (dt < -M_PI) dt += 2 * M_PI; sw += dt; k++; }
+            ct_arcs_add_raw(v->cx, v->cy, hypot(u->p.x - v->cx, u->p.y - v->cy), atan2(u->p.y - v->cy, u->p.x - v->cx), sw);
+        }
+        if (arcs) continue;
+        if (hypot(v->p.x - u->p.x, v->p.y - u->p.y) <= 0) continue;
+        *s += seg_tlen(u->p.x, u->p.y, v->p.x, v->p.y, NULL, NULL);
+        xy[2 * *np] = v->p.x; xy[2 * *np + 1] = v->p.y; (*np)++;
+        if (!v->arc || j == m->n - 1 || m->m[j + 1].arc != v->arc) { rf[*ne] = v->feed; ez[*ne] = v->p.z; ends[(*ne)++] = *s; }
+    }
+    return 0;
+}
+static int cut_path(MB *b, const CamParams *p, const CPath *c, int closed, double z, int with_tabs);
+static int pass_tabs_leads(MB *b, const CamParams *p, const CPath *c, int closed, double z, const LeadS *qi, const LeadS *qo, double lx, double ly, double lz,
+                           double ex0, double ey0, double ez0, double t0x, double t0y, double t1x, double t1y, int with_tabs, int pa, int xr, double zf, double zr) {
+    int pin = p->pt_in && !(hypot(ex0 - lx, ey0 - ly) < g_nc_tol && fabs(ez0 - (z + lz)) < g_nc_tol);
+    if (!with_tabs || c->n < 2 || !(lead_has(qi) || lead_has(qo) || pin || p->pt_out)) return 0;
+    double tab_z = p->final_z + p->bt_eff + p->tab_h, dz = tab_z - z, H = p->tab_w / 2 + p->tool_dia / 2;   /* cut_path's test */
+    if (!(p->tabs > 0 && (dz > 1e-9 || p->tab_full))) return 0;
+    if (p->tab_ramp && !p->tab_full && !(z + CAM_SYS_TOL < tab_z)) return 0;
+    double lfi = p->lead_fin_on && p->lead_fin_v > 0 && p->lead_on ? p->lead_fin_v : p->feed, lfo = p->lead_fout_on && p->lead_fout_v > 0 && p->lead_on ? p->lead_fout_v : p->feed;
+    int n = closed ? c->n + 1 : c->n;
+    double sx = c->xy[0], sy = c->xy[1], qx = c->xy[2 * ((n - 1) % c->n)], qy = c->xy[2 * ((n - 1) % c->n) + 1];
+    MB ti = { 0 }, to = { 0 };
+    mv(&ti, 0, lx, ly, z + lz, 0);
+    if (pin) mv(&ti, 0, ex0, ey0, ez0, lfi);                   /* record 2: the line to the lead's start */
+    if (lead_has(qi)) lead_in(&ti, p, qi, sx, sy, t0x, t0y, z); else if (hypot(sx - ti.m[ti.n - 1].p.x, sy - ti.m[ti.n - 1].p.y) > 0) mv(&ti, 0, sx, sy, z, lfi);
+    mv(&to, 0, qx, qy, z, 0); if (lead_has(qo)) lead_out(&to, p, qo, qx, qy, t1x, t1y, z);
+    if (p->pt_out) { V3 q = to.m[to.n - 1].p; double zx = (p->lead_xflags & 128) ? p->pt_z : q.z;   /* (pass()'s exit record) */
+        if (!(hypot(q.x - p->pt_x, q.y - p->pt_y) < g_nc_tol && fabs(zx - q.z) < g_nc_tol)) mv(&to, 0, p->pt_x, p->pt_y, zx, lfo); }
+    int cap = ti.n + to.n + c->n + 4, np = 1, ne = 0; double s = 0;
+    CPath cc = { malloc((size_t)cap * 2 * sizeof(double)), 0 };
+    double *ends = malloc((size_t)cap * sizeof(double)), *rf = malloc((size_t)cap * sizeof(double)), *ez = malloc((size_t)cap * sizeof(double));
+    cc.xy[0] = lx; cc.xy[1] = ly;
+    lt_add(&ti, cc.xy, &np, ends, rf, ez, &ne, &s, 1); lt_add(&to, cc.xy, &np, ends, rf, ez, &ne, &s, 1);   /* the lead arcs first (their lengths) */
+    lt_add(&ti, cc.xy, &np, ends, rf, ez, &ne, &s, 0);
+    double s_in = s, s1 = 0;
+    for (int i = 1; i < n; i++) { double x0 = c->xy[2 * (i - 1)], y0 = c->xy[2 * (i - 1) + 1], x1 = c->xy[2 * (i % c->n)], y1 = c->xy[2 * (i % c->n) + 1];
+        if (hypot(x1 - x0, y1 - y0) <= 0) continue;
+        s1 += seg_tlen(x0, y0, x1, y1, NULL, NULL); cc.xy[2 * np] = x1; cc.xy[2 * np + 1] = y1; np++; }
+    double *re = malloc((size_t)(c->n + 2) * sizeof(double));
+    int nr = tab_ent_ends(c, closed, re, c->n + 2), r = 0;
+    if (nr < 1 || fabs(re[nr - 1] - s1) > 1e-6) { g_tab_why = 10; r = -5; goto done; }
+    for (int k = 0; k < nr; k++) { rf[ne] = p->feed; ez[ne] = z; ends[ne++] = s + re[k]; }
+    s += s1;
+    lt_add(&to, cc.xy, &np, ends, rf, ez, &ne, &s, 0);
+    cc.n = np;
+    {   /* the writer's tab list on the combined path: does a span meet the leads? */
+        double per = path_tlen(&cc, 0), rl = dz > 0 ? tab_run(p, dz) : 0, tc[CAM_TAB_MAX];
+        if (!(per > 2 * H + 2 * rl)) goto done;
+        g_tab_ends = ends; g_tab_nends = ne;
+        int nt = tab_centres(p, &cc, 0, per, H, tc), wr = 0, meet = 0, first = 0, last = 0;
+        TabSp tsp[2 * CAM_TAB_MAX + 2]; int nts = nt ? tab_list(&cc, 0, tc, nt, H, per, tsp, 2 * CAM_TAB_MAX + 2, &wr) : 0;
+        g_tab_ends = NULL; g_tab_nends = 0;
+        if (nts < 0) { r = -5; goto done; }
+        for (int k = 0; k < nts; k++) {
+            double a = tsp[k].s0, e = a + tsp[k].span;
+            if (a < s_in - 1e-9 || e > s_in + s1 + 1e-9) meet = 1;
+            if (a < ends[0] - 1e-9 || tab_rec1(tsp, nts, ends, ne)) first = 1;
+            if (ne >= 2 && e > ends[ne - 2] + 1e-9) last = 1;
+        }
+        if (!meet) goto done;
+        if ((pa && first) || (xr && last)) { g_tab_why = 12; r = -5; goto done; }
+    }
+    {
+        int c0 = b->n;
+        g_tab_ends = ends; g_tab_nends = ne; g_tab_comb = 1; g_tab_rf = rf; g_tab_ez = ez; g_tab_z0 = z + lz;
+        r = cut_path(b, p, &cc, 0, z, with_tabs) < 0 ? -5 : 1;
+        g_tab_ends = NULL; g_tab_nends = 0; g_tab_comb = 0; g_tab_rf = NULL; g_tab_ez = NULL;
+        if (r < 0) goto done;
+        /* the chord points of a record: the path's vertices in (start, end] */
+#define TL_NV(lo, hi) ({ int nv_ = 0; double s_ = 0; for (int i_ = 1; i_ < cc.n; i_++) { double l_ = seg_tlen(cc.xy[2 * i_ - 2], cc.xy[2 * i_ - 1], cc.xy[2 * i_], cc.xy[2 * i_ + 1], NULL, NULL); s_ += l_; if (s_ > (lo) + 1e-9 && s_ <= (hi) + 1e-9) nv_++; } nv_; })
+        if (pa) {                                              /* the first record at the approach height, then plunge_move (as pass()'s pa) */
+            int k = TL_NV(0, ends[0]);
+            if (b->n - c0 < k) { g_tab_why = 12; r = -5; goto done; }
+            V3 pe = b->m[c0 + k - 1].p;
+            for (int i = c0; i < c0 + k; i++) b->m[i].p.z = zf;
+            Move pm = b->m[c0 + k - 1]; pm.p = pe; pm.feed = p->plunge_feed; pm.rapid = 0; pm.arc = 0;
+            mv(b, 0, 0, 0, 0, 0); memmove(&b->m[c0 + k + 1], &b->m[c0 + k], (size_t)(b->n - 1 - (c0 + k)) * sizeof(Move)); b->m[c0 + k] = pm;
+        }
+        if (xr) {                                              /* the last record after the retract, at the raised height (as pass()'s) */
+            int k = TL_NV(ends[ne - 2], ends[ne - 1]);
+            if (b->n - c0 < k || k < 1) { g_tab_why = 12; r = -5; goto done; }
+            MB t = { 0 }; for (int i = b->n - k; i < b->n; i++) mv(&t, b->m[i].rapid, b->m[i].p.x, b->m[i].p.y, b->m[i].p.z, b->m[i].feed);
+            b->n -= k;
+            retract_up(b, p, p->pass_last_depth ? p->clearance : (p->tab_rise_z > 0 ? p->tab_rise_z : zr));   /* clear_move / retract_move */
+            double hz = lastp(b).z;
+            for (int i = 0; i < t.n; i++) mv(b, 0, t.m[i].p.x, t.m[i].p.y, hz, t.m[i].feed);
+            free(t.m); r = 2;
+        }
+#undef TL_NV
+    }
+done:
+    free(re); free(cc.xy); free(ends); free(rf); free(ez); free(ti.m); free(to.m);
+    return r;
+}
 /* one pass; returns 0 (-2: out of memory) */
 static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z, int first, int with_tabs) {
     if (c->n < 2) return 0;
@@ -3219,12 +3577,16 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
                BRACKET4 op 15 "-7 -5 -4 -6 S 1002(start, next depth) 1"); a continuation at the same depth gets none (l.6162-6166:
                -7 -6 only; BRACKET4 op 20) */
             if (fabs(bot->p.z - z) > 1e-9) { mv(b, 0, sx, sy, z, p->plunge_feed); b->m[b->n - 1].sof = 1; }   /* (buckle-v6 op 29: up to the next chain's depth, F = plunge) */
-            int c0 = b->n;
-            if (adj) for (int i = 1; i < w.n; i++) mv(b, 0, w.xy[2 * i], w.xy[2 * i + 1], z, p->feed);
+            int c0 = b->n, tl2 = 0;
+            if (!adj && !p->pt_in && !p->pt_out) {             /* a tab's span on the lead out: the combined path (pass_tabs_leads) */
+                tl2 = pass_tabs_leads(b, p, c, closed, z, &qi, &qo, sx, sy, 0, sx, sy, z, t0x, t0y, t1x, t1y, with_tabs, 0, 0, zf, zr);
+                if (tl2 < 0) { free(w.xy); return -5; } }
+            if (tl2) {}
+            else if (adj) for (int i = 1; i < w.n; i++) mv(b, 0, w.xy[2 * i], w.xy[2 * i + 1], z, p->feed);
             else if (cut_path(b, p, c, closed, z, with_tabs) < 0) { free(w.xy); return -5; }
             ct_gap_drop(b, p, c, closed, c0, &qo);
             ct_tag_arcs(b, c0);   /* NS-3: the offset's true arcs (one record per ring arc) */
-            { V3 e = lastp(b); if (lead_has(&qo)) lead_out(b, p, &qo, e.x, e.y, t1x, t1y, z); }
+            { V3 e = lastp(b); if (lead_has(&qo) && !tl2) lead_out(b, p, &qo, e.x, e.y, t1x, t1y, z); }
             pass_cc_tag(b, p, c0, b->n - 1);
             g_pass_end = b->n; pass_retract(b, p, z, zr);
             free(w.xy); return 0;
@@ -3285,8 +3647,14 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
         if (!first && s0 < b->n) b->m[s0].sof = 1;
         if (!pa) mv(b, 0, lx, ly, z + lz, p->plunge_feed);
     }
-    int c0 = b->n;
-    if (pa) {
+    int c0 = b->n, tl = 0;
+    /* tabs whose spans meet the leads: leads and contour cut as one path (pass_tabs_leads; with Plunge after first move / Retract
+       before last move applied to its records) */
+    int xr = lead_has(&qo) && (p->lead_xflags & 32) && p->lead_on && p->lead_out_on && !p->pt_out;
+    if (!adj) { tl = pass_tabs_leads(b, p, c, closed, z, &qi, &qo, lx, ly, lz, ex0, ey0, ez0, t0x, t0y, t1x, t1y, with_tabs, pa, xr, zf, zr);
+        if (tl < 0) { free(w.xy); return -5; } }
+    if (tl) {}
+    else if (pa) {
         MB t = { 0 }; lead_in(&t, p, &qi, sx, sy, t0x, t0y, z);   /* t.m[0] = the lead's start */
         int re = qi.len > 0 ? 1 : t.n - 1;                     /* the end of the first record */
         for (int i = 1; i <= re && i < t.n; i++) mv(b, 0, t.m[i].p.x, t.m[i].p.y, zf, t.m[i].feed);
@@ -3300,10 +3668,12 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
         }
         if (lead_has(&qi)) lead_in(b, p, &qi, sx, sy, t0x, t0y, z); else mv(b, 0, sx, sy, z, p->feed);
     }
-    if (adj) for (int i = 1; i < w.n; i++) mv(b, 0, w.xy[2 * i], w.xy[2 * i + 1], z, p->feed);   /* no tabs (gen_contour refuses them with an adjusted path) */
+    if (tl) {}                                                 /* leads and tabs cut together (pass_tabs_leads) */
+    else if (adj) for (int i = 1; i < w.n; i++) mv(b, 0, w.xy[2 * i], w.xy[2 * i + 1], z, p->feed);   /* no tabs (gen_contour refuses them with an adjusted path) */
     else if (cut_path(b, p, c, closed, z, with_tabs) < 0) { free(w.xy); return -5; }
     if (!adj) ct_gap_drop(b, p, c, closed, c0, &qo);
     ct_tag_arcs(b, c0);   /* NS-3: the offset's true arcs (one record per ring arc) */
+    if (tl == 2) { pass_cc_tag(b, p, c0, b->n - 1); g_pass_end = -1; retract_up(b, p, zr); free(w.xy); return 0; }   /* (as below) */
     V3 e = lastp(b);
     if (p->pt_out && lead_has(&qo) && (p->lead_xflags & 32) && p->lead_on && p->lead_out_on) { free(w.xy); return -6; }   /* ours: not read */
     if (lead_has(&qo) && (p->lead_xflags & 32) && p->lead_on && p->lead_out_on) {
@@ -3318,10 +3688,10 @@ static int pass(MB *b, const CamParams *p, const CPath *c, int closed, double z,
         g_pass_end = -1; retract_up(b, p, zr);                 /* (no keep-down from the air) */
         free(w.xy); return 0;
     }
-    if (lead_has(&qo)) lead_out(b, p, &qo, e.x, e.y, t1x, t1y, z);
+    if (lead_has(&qo) && !tl) lead_out(b, p, &qo, e.x, e.y, t1x, t1y, z);
     /* Use exit point (0x971; FUN_180051990 bVar21, l.55998-56004 / l.56596-56640): a record appended - a line to the point at its
        depth with "Use point depth" 0x972, else at the last record's z; dropped within nc_tol at the same z */
-    if (p->pt_out) { V3 q = lastp(b); double zx = (p->lead_xflags & 128) ? p->pt_z : q.z;
+    if (p->pt_out && !tl) { V3 q = lastp(b); double zx = (p->lead_xflags & 128) ? p->pt_z : q.z;
         if (!(hypot(q.x - p->pt_x, q.y - p->pt_y) < g_nc_tol && fabs(zx - q.z) < g_nc_tol)) {
             double lf = p->lead_fout_on && p->lead_fout_v > 0 && p->lead_on ? p->lead_fout_v : p->feed;
             mv(b, 0, p->pt_x, p->pt_y, zx, lf); } }
@@ -4267,6 +4637,12 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
     if (err == -5 && g_tab_why == 6) { snprintf(op->error, sizeof op->error, "tabs: a ramp tab over the path's end, over another tab or with an angle outside 0-90 is not generated (not decoded)"); return 0; }
     if (err == -5 && g_tab_why == 8) { snprintf(op->error, sizeof op->error, "Tab Cutoff: an exit lead at a tab ending off a chain line (FUN_18005afc0's chord from t - 0.06: the ctour entities are not kept here)"); return 0; }
     if (err == -5 && g_tab_why == 9) { snprintf(op->error, sizeof op->error, "Tab Cutoff: the chain's last pass is not one loop (ours: refused)"); return 0; }
+    if (err == -5 && g_tab_why == 10) { snprintf(op->error, sizeof op->error, "tabs: a tab over the path's start, where the contour's entity ends are not known here (the writer's split measures to its last but one entity): not generated"); return 0; }
+    if (err == -5 && g_tab_why == 11) { snprintf(op->error, sizeof op->error, "tabs: a tab from the path's start (the writer's record-1 case) after a keep-tool-down link / lead the plunge is not read for: not generated"); return 0; }
+    if (err == -5 && g_tab_why == 12) { snprintf(op->error, sizeof op->error, "tabs: a tab on the lead's first record with Plunge after first move / its last record with Retract before last move (not decoded): not generated"); return 0; }
+    if (err == -5 && g_tab_why == 13) { snprintf(op->error, sizeof op->error, "tabs: a tab starting inside the last tab's span on an arc, or a pass starting in a tab that ends on an arc record (not ported): not generated"); return 0; }
+    if (err == -5 && g_tab_why == 15) { snprintf(op->error, sizeof op->error, "Tab Cutoff: Full tabs over the path's start (the writer's record-1 branch leaves their start and height unset): not generated"); return 0; }
+    if (err == -5 && g_tab_why == 14) { snprintf(op->error, sizeof op->error, "tabs: a ramp tab on a lead with heights (the ramp's heights from such a record not worked out): not generated"); return 0; }
     if (err == -5) { snprintf(op->error, sizeof op->error, "tabs: a tab over the start of the path is not generated (what the tab writer does there is NOT DECODED)"); return 0; }
     if (!any) { snprintf(op->error, sizeof op->error, "no usable chains"); return 0; }
     if (!b->n) { snprintf(op->error, sizeof op->error, "Tab Cutoff: no tab to cut off"); return 0; }   /* the 0x82 op without a span (ours: an empty NCI) */
@@ -4534,14 +4910,22 @@ static int gen_drill(CamOp *op, MB *b) {
     /* the points in the op's order: a stored op keeps Mastercam's point records (TP kinds 1 / 27, cam_fileop.c), which
        are the order its NCI drills; a new op the order the points were picked. The Drill Point Manager sorts (tp_pt_mgr)
        are NOT DECODED, so no sort is applied here */
+    /* TAP-2: each point's own heights (cam_drill_hole_heights: the point's Z in the op frame, bnci_drill / bnci_drill_depth). Where
+       the R plane changes from one point to the next, bnci_drill ends the cycle and moves as l.69880-69899 / l.69962-70119 decode
+       (B the height so far, A the new one): up (B <= A) a rapid to A over the previous point, then over this one; down (A < B) a
+       rapid over this point at B, then down to A. With equal heights (every point at one Z) the moves are those of before */
+    double rp = 0, px = 0, py = 0, clr = p->clearance;
     for (int i = 0; i < op->nholes; i++) {
-        double x = op->holes[i].x, y = op->holes[i].y;
-        mv(b, 1, x, y, i == 0 ? p->clearance : p->r_plane, 0);
-        mv(b, 1, x, y, p->r_plane, 0);
-        mv(b, 0, x, y, cam_drill_z(p), p->plunge_feed);
-        mv(b, 1, x, y, p->r_plane, 0);
+        double x = op->holes[i].x, y = op->holes[i].y, r, z;
+        cam_drill_hole_heights(p, op->holes[i].z - op->holes[0].z, &r, &z, &clr);
+        if (i > 0 && fabs(r - rp) >= CAM_SYS_TOL) { if (rp <= r) mv(b, 1, px, py, r, 0); else mv(b, 1, x, y, rp, 0); }
+        mv(b, 1, x, y, i == 0 ? clr : r, 0);
+        mv(b, 1, x, y, r, 0);
+        mv(b, 0, x, y, z, p->plunge_feed);
+        mv(b, 1, x, y, r, 0);
+        rp = r; px = x; py = y;
     }
-    V3 e = lastp(b); mv(b, 1, e.x, e.y, p->clearance, 0);
+    V3 e = lastp(b); mv(b, 1, e.x, e.y, clr, 0);
     return 1;
 }
 
@@ -4815,6 +5199,7 @@ static void cam_v3(int id, const double org[3], V3 *q) { double w[3] = { q->x, q
    becomes the op's warning, as before */
 static void lathe_start_end_rapids(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn, LfinMove **lm, int *nl) {
     char e[400] = "";
+    if (getenv("LATHE_NO_RAPIDS")) { snprintf(op->warning, sizeof op->warning, "the start / end rapids are not made (LATHE_NO_RAPIDS: ours, for the engine tests)"); return; }
     if (lathe_rapid_apply(f, fo, rec, srcn, lm, nl, e, sizeof e)) { if (strstr(op->warning, "rapids are not made")) op->warning[0] = 0; if (e[0]) snprintf(op->warning, sizeof op->warning, "%s", e); }
     else snprintf(op->warning, sizeof op->warning, "%s", e);
 }
@@ -5032,11 +5417,14 @@ static int gen_lathe_cutoff(const McamFile *f, CamOp *op, const Op *fo, const ui
     double pt[3]; int np = 0;
     for (int t = 0; t < f->ntp; t++) if (f->tp[t].op_id == fo->id && f->tp[t].kind == 1) { if (!np) memcpy(pt, f->tp[t].xyz, sizeof pt); np++; }
     if (np != 1) { snprintf(op->error, sizeof op->error, "Lathe Cutoff: the operation has %d point entities (bnci_lcutoff needs exactly one)", np); return 0; }
-    LcoIn in = { rec, srcn, pt[0], pt[1], mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol };
+    LcoIn in = { rec, srcn, pt[0], pt[1], mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol, mcam_is_metric(f) };
     LfinMove *lm = NULL; int nl = 0; char err[400];
     if (!lathe_cutoff_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
+    { int k = 0; for (int i = 0; i < nl; i++) if (!lm[i].nci) lm[k++] = lm[i]; nl = k; }   /* the NCI records between the moves (lathe_finish.h) are not kept here */
+    lathe_start_end_rapids(f, op, fo, rec, srcn, &lm, &nl);   /* the start / end-of-operation rapids, the reference points (lathe_rapid.c) */
     MB b = { 0 };
     for (int i = 0; i < nl; i++) {
+        if (lm[i].nci) continue;   /* an NCI record between the moves (canned text, spindle change, dwell: lathe_finish.h) */
         mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
         if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }   /* the end shape's arcs */
     }
@@ -5049,11 +5437,12 @@ static int gen_lathe_cutoff(const McamFile *f, CamOp *op, const Op *fo, const ui
    not in the stored op list, as a new Finish / Drill) */
 static int gen_lathe_cutoff_new(const McamFile *f, CamOp *op, const uint8_t *rec) {
     if (op->nholes != 1) { snprintf(op->error, sizeof op->error, "Lathe Cutoff: the operation has %d cut points (bnci_lcutoff needs exactly one)", op->nholes); return 0; }
-    LcoIn in = { rec, LFN_REC, op->holes[0].x, op->holes[0].y, mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol };
+    LcoIn in = { rec, LFN_REC, op->holes[0].x, op->holes[0].y, mc_systol_units(mcam_is_metric(f))->tol, mc_systol_units(mcam_is_metric(f))->nc_tol, mcam_is_metric(f) };
     LfinMove *lm = NULL; int nl = 0; char err[400];
     if (!lathe_cutoff_gen(&in, &lm, &nl, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     MB b = { 0 };
     for (int i = 0; i < nl; i++) {
+        if (lm[i].nci) continue;
         mv(&b, lm[i].rapid, lm[i].x, lm[i].y, 0, lm[i].feed); b.m[b.n - 1].ctf = lm[i].ctf;
         if (lm[i].arc) { Move *m = &b.m[b.n - 1]; m->arc = ++g_arc_seq; m->cx = lm[i].cx; m->cy = lm[i].cy; m->cw = lm[i].cw; }   /* the end shape's arcs */
     }
@@ -5081,6 +5470,8 @@ static void groove_bdry_facts(const McamFile *f, const uint8_t *rec, LrTouch *T,
     LtCtx cx; memset(&cx, 0, sizeof cx);
     cx.metric = mcam_is_metric(f); memcpy(&cx.op_axis_combo, op + 0x11bc, 4); cx.op_flip = op[0x2b3]; cx.tol = mc_systol_units(cx.metric)->tol;
     int o = 0, od = 0, sp = 0; char e3[200];
+    /* SetLToolAngles (SetOpAngles 0x180159950): the op's B-axis context (lathe_axis.c la_lt_ctx_angles, Q-LNC7) */
+    if (!la_lt_ctx_angles(f, lathe_touch_group(T), op, tl->body, tl->n, &cx, e3, sizeof e3)) { snprintf(err, errn, "TurningOpUsesBAxis: %s", e3); return; }
     if (!lt_orient(tl->body, tl->n, &cx, 0, &o) || !lt_od_tool(tl->body, tl->n, &cx, 1, &od)) { snprintf(err, errn, "the op's tool is a custom tool (LATHETOOLCLASS::Orient for it NOT DECODED)"); return; }
     if (!la_combo_spindle(f, lathe_touch_group(T), cx.op_axis_combo, &sp, e3, sizeof e3)) { snprintf(err, errn, "OpActiveSpindle: %s", e3); return; }
     in->spindle = sp != 0; in->top = lt_turret_top(tl->body, tl->n); in->orient = o; in->od_tool = od;
@@ -5279,6 +5670,7 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
     else if (p->file_op_id <= 0 && p->lf_new) {          /* a new Face of the menu / ribbon command (lathe_newop.c, formats/lathe.md 8): its
                                                             record = InitOperation + the tool pick + its planes / dialog values */
         char e2[200];
+        if (lmisc_is_lathe(p->lf_opcode)) return lmisc_gen(f, op);   /* a new Lathe misc op (lathe_misc.c; formats/lathe_part_handling.md 9) */
         if (!lfn_record(f, p, &lfrec, e2, sizeof e2)) { snprintf(op->error, sizeof op->error, "%s", e2); return 0; }
         src = lfrec; srcn = LFN_REC;
         if (p->lf_opcode == 0x3d) {                      /* a new Finish (formats/lathe.md 12): the record + its chains -> lathe_finish.c */
@@ -5337,7 +5729,7 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
     if (!ok) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
     if (fo) {   /* the start / end-of-operation rapids of a stored Face (lathe_rapid.c), in the engines' contour frame (x = Z, y = X) */
         LfinMove *fm = malloc(sizeof *fm * (size_t)(nl > 0 ? nl : 1)); int nf = nl;
-        for (int i = 0; i < nl; i++) fm[i] = (LfinMove){ lm[i].rapid, lm[i].z, lm[i].x, lm[i].feed, lm[i].ctf, 0, 0, 0, 0 };
+        for (int i = 0; i < nl; i++) fm[i] = (LfinMove){ lm[i].rapid, lm[i].z, lm[i].x, lm[i].feed, lm[i].ctf, 0, 0, 0, 0, 0, { 0 }, { 0 } };
         if (nl > 0) lathe_start_end_rapids(f, op, fo, fo->raw, fo->raw_n, &fm, &nf);
         free(lm); lm = malloc(sizeof *lm * (size_t)(nf > 0 ? nf : 1)); nl = nf;
         for (int i = 0; i < nf; i++) lm[i] = (LfMove){ fm[i].rapid, fm[i].y, fm[i].x, fm[i].feed, fm[i].ctf };
@@ -5442,9 +5834,7 @@ int cam_generate(const McamFile *f, CamOp *op) {
         int ei = op->chains[c].ent[k];
         if (ei >= 0 && ei < f->nents && f->ents[ei].type == E_ARC && !cam_arc_in_plane(&f->ents[ei], m) && p->type != CAM_CONTOUR) { snprintf(op->error, sizeof op->error, "an arc that is not in the tool plane - not supported here"); free(op->m); op->m = NULL; op->nm = 0; return 0; }
     }
-    if (op->nholes && !xy) {                              /* a Hole keeps x / y only: its world Z is not known here */
-        snprintf(op->error, sizeof op->error, "points / circles in a tool plane whose Z is not the world Z - not supported here (NOT PORTED)");
-        free(op->m); op->m = NULL; op->nm = 0; return 0; }
+    (void)xy;                                             /* TAP-2: a Hole has its world Z now (wpt_to_op below) */
     McamFile T = *f;
     T.ents = malloc((f->nents ? f->nents : 1) * sizeof(Ent)); memcpy(T.ents, f->ents, f->nents * sizeof(Ent));
     /* the chains' spline curves (Contour): their records in op coordinates - wpt_to_op of every point of the curve, as the breaking
@@ -5498,7 +5888,7 @@ int cam_generate(const McamFile *f, CamOp *op) {
         e->planar = e->type == E_SPLINE ? (e->crv >= 0 && e->crv < T.ncrvs && mcam_spline_planar(&T.crvs[e->crv], e->a.z)) : 1; }
     Hole *hs = op->holes, *hv = NULL;
     if (op->nholes) { hv = malloc(op->nholes * sizeof(Hole)); memcpy(hv, hs, op->nholes * sizeof(Hole));
-        for (int i = 0; i < op->nholes; i++) { V3 q = { hs[i].x, hs[i].y, 0 }; cam_v3(p->tplane, p->torg, &q); hv[i].x = q.x; hv[i].y = q.y; }
+        for (int i = 0; i < op->nholes; i++) { V3 q = { hs[i].x, hs[i].y, hs[i].z }; cam_v3(p->tplane, p->torg, &q); hv[i].x = q.x; hv[i].y = q.y; hv[i].z = q.z; }
         op->holes = hv; }
     int ok = cam_generate_op(&T, op);
     op->holes = hs; free(hv); free(T.ents);
@@ -5695,17 +6085,29 @@ int cam_write_gcode(FILE *out, const McamFile *f, CamOp **ops, int nops, const c
         if (p->type == CAM_DRILL) {
             char rz[24], fz[24], ff[24], q[24];
             fmtn(rz, p->r_plane, gdec); fmtn(fz, cam_drill_z(p), gdec); fmtn(ff, p->plunge_feed, fdec); fmtn(q, p->peck, gdec); int peck_on = (p->drill_cycle == 1 || p->drill_cycle == 2) && p->peck > 0;
+            double clr = p->clearance, rp = 0; char cz[24];
             for (int h = 0; h < op->nholes; h++) {
+                double hr, hz; cam_drill_hole_heights(p, op->holes[h].z - op->holes[0].z, &hr, &hz, &clr);   /* TAP-2: the point's own heights */
+                fmtn(rz, hr, gdec); fmtn(fz, hz, gdec);
                 fmtn(t1, op->holes[h].x, gdec); fmtn(t2, op->holes[h].y, gdec);
-                if (h == 0) {
-                    V3 a = { op->holes[0].x, op->holes[0].y, p->clearance }; words(&w, 0, a, 0);
+                int restart = h > 0 && fabs(hr - rp) >= CAM_SYS_TOL;   /* the R plane changes: a new cycle (gen_drill, bnci_drill) */
+                if (restart) {
+                    blk(&w, "G80"); w.g = -1; w.x[0] = w.y[0] = w.z[0] = 0;
+                    V3 u = { rp <= hr ? op->holes[h - 1].x : op->holes[h].x, rp <= hr ? op->holes[h - 1].y : op->holes[h].y, rp <= hr ? hr : rp }; words(&w, 0, u, 0);
+                    V3 u2 = { op->holes[h].x, op->holes[h].y, hr }; words(&w, 0, u2, 0);
+                }
+                if (h == 0 || restart) {
+                    if (h == 0) { V3 a = { op->holes[0].x, op->holes[0].y, clr }; words(&w, 0, a, 0); }
                     if (peck_on) snprintf(line, sizeof line, "G99 %s X%s Y%s Z%s R%s Q%s F%s", p->drill_cycle == 2 ? "G73" : "G83", t1, t2, fz, rz, q, ff);
                     else snprintf(line, sizeof line, "G99 G81 X%s Y%s Z%s R%s F%s", t1, t2, fz, rz, ff);
-                } else snprintf(line, sizeof line, "X%s Y%s", t1, t2);
+                    strcpy(cz, fz);
+                } else if (strcmp(cz, fz)) { snprintf(line, sizeof line, "X%s Y%s Z%s", t1, t2, fz); strcpy(cz, fz); }
+                else snprintf(line, sizeof line, "X%s Y%s", t1, t2);
                 blk(&w, line);
+                rp = hr;
             }
             blk(&w, "G80");
-            V3 e = { op->holes[op->nholes - 1].x, op->holes[op->nholes - 1].y, p->clearance };
+            V3 e = { op->holes[op->nholes - 1].x, op->holes[op->nholes - 1].y, clr };
             w.g = -1; w.x[0] = w.y[0] = w.z[0] = 0;          /* after the cycle the tool is at the R plane */
             { char tz[24], l2[64]; fmtn(tz, e.z, gdec); snprintf(l2, sizeof l2, "G0 Z%s", tz); blk(&w, l2); w.g = 0; strcpy(w.z, tz);
               fmtn(w.x, e.x, gdec); fmtn(w.y, e.y, gdec); }
@@ -5754,6 +6156,7 @@ static const struct { const char *k; size_t off; char t; } PKEYS_CT[] = { PI_(ct
 /* a new Lathe Face of the menu / ribbon command (lathe_newop.c): written only for such an op */
 static const struct { const char *k; size_t off; char t; } PKEYS_LF[] = { PI_(lf_new), PI_(lf_slot) };
 static const struct { const char *k; size_t off; char t; } PKEYS_LF2[] = { PI_(lf_opcode), PI_(lf_src) };   /* written when not 0 */
+static const struct { const char *k; size_t off; char t; } PKEYS_LCO[] = { PI_(lco_type), PI_(lco_src), PD(lco_t), PD(lco_z) };   /* written when not 0 */
 /* an op made in a machine group made here (cam2d.h mg_tp; formats/machine_group.md 6): written when not 0 */
 static const struct { const char *k; size_t off; char t; } PKEYS_MG[] = { PI_(mg_tp) };
 static int planes_default(const CamParams *p) {
@@ -5766,6 +6169,10 @@ int cam_set_param(CamParams *p, const char *key, double v) {
     for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++) if (!strcmp(PKEYS_LF[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_LF[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_LF2 / sizeof PKEYS_LF2[0]; k++) if (!strcmp(PKEYS_LF2[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_LF2[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_CT / sizeof PKEYS_CT[0]; k++) if (!strcmp(PKEYS_CT[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_CT[k].off) = (int)v; return 1; }
+    for (size_t k = 0; k < sizeof PKEYS_LCO / sizeof PKEYS_LCO[0]; k++) if (!strcmp(PKEYS_LCO[k].k, key)) {
+        if (!isfinite(v) || fabs(v) > 2e9) return 0;
+        if (PKEYS_LCO[k].t == 'd') *(double *)((char *)p + PKEYS_LCO[k].off) = v; else *(int *)((char *)p + PKEYS_LCO[k].off) = (int)v;
+        return 1; }
     for (size_t k = 0; k < sizeof PKEYS_MG / sizeof PKEYS_MG[0]; k++) if (!strcmp(PKEYS_MG[k].k, key)) { if (!isfinite(v) || fabs(v) > 2e9) return 0; *(int *)((char *)p + PKEYS_MG[k].off) = (int)v; return 1; }
     for (size_t k = 0; k < sizeof PKEYS_FC / sizeof PKEYS_FC[0]; k++) if (!strcmp(PKEYS_FC[k].k, key)) {
         char *base = (char *)p + PKEYS_FC[k].off;
@@ -5844,6 +6251,11 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
         if (op->p.mg_tp) fprintf(f, "P %s %d\n", PKEYS_MG[0].k, op->p.mg_tp);
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++)
             fprintf(f, "P %s %d\n", PKEYS_LF[k].k, *(const int *)((const char *)&op->p + PKEYS_LF[k].off));
+        if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LCO / sizeof PKEYS_LCO[0]; k++) {
+            const char *b = (const char *)&op->p + PKEYS_LCO[k].off;
+            if (PKEYS_LCO[k].t == 'd') { if (*(const double *)b != 0) fprintf(f, "P %s %.17g\n", PKEYS_LCO[k].k, *(const double *)b); }
+            else if (*(const int *)b) fprintf(f, "P %s %d\n", PKEYS_LCO[k].k, *(const int *)b);
+        }
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF2 / sizeof PKEYS_LF2[0]; k++)
             if (*(const int *)((const char *)&op->p + PKEYS_LF2[k].off)) fprintf(f, "P %s %d\n", PKEYS_LF2[k].k, *(const int *)((const char *)&op->p + PKEYS_LF2[k].off));
         if (op->p.use_circ) for (size_t k = 0; k < sizeof PKEYS_FC / sizeof PKEYS_FC[0]; k++) {
@@ -5871,7 +6283,11 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             }
             fprintf(f, "\n");
         }
-        for (int h = 0; h < op->nholes; h++) fprintf(f, "HOLE %.10g %.10g %.10g\n", op->holes[h].x, op->holes[h].y, op->holes[h].d);
+        for (int h = 0; h < op->nholes; h++) {         /* TAP-2: z (and the "Point n" number) only when set: older projects read as before */
+            fprintf(f, "HOLE %.10g %.10g %.10g", op->holes[h].x, op->holes[h].y, op->holes[h].d);
+            if (op->holes[h].z != 0 || op->holes[h].num) fprintf(f, " %.10g %d", op->holes[h].z, op->holes[h].num);
+            fprintf(f, "\n");
+        }
         for (int d = 0; d < op->nref; d++) {   /* 3D references: REF <class hex> <index into F.surfs / F.solids> <idn as a check> <flags hex> <link> */
             const CamRef *r = &op->ref[d]; int32_t idn = r->idn;
             if (mf && r->cls == TP_ECLS_SOLID && r->index >= 0 && r->index < mf->nsolids) idn = mf->solids[r->index].idn;
@@ -5987,8 +6403,8 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
             }
         } else if (cur && !strncmp(line, "HOLE ", 5)) {
             cur->holes = realloc(cur->holes, (cur->nholes + 1) * sizeof(Hole));
-            Hole *h = &cur->holes[cur->nholes]; h->d = 0;
-            if (sscanf(line + 5, "%lf %lf %lf", &h->x, &h->y, &h->d) >= 2) cur->nholes++;
+            Hole *h = &cur->holes[cur->nholes]; h->d = 0; h->z = 0; h->num = 0; h->name[0] = 0;
+            if (sscanf(line + 5, "%lf %lf %lf %lf %d", &h->x, &h->y, &h->d, &h->z, &h->num) >= 2) cur->nholes++;
         } else if (cur && !strncmp(line, "REF ", 4)) {           /* a 3D reference (cam_write_ops); solids / surfaces by idn when the part has it, else the index */
             unsigned cls = 0, fl = 0; int ix = -1, idn = 0, link = 0, sb = -1, pos = 0;
             if (sscanf(line + 4, "%x %d %d %x %d%n", &cls, &ix, &idn, &fl, &link, &pos) == 5) {

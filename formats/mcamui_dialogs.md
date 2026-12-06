@@ -478,11 +478,12 @@ Break entities in Dynamic (NOT PORTED), Sync mode. Greyed: Help.
 mcmill tp_pt_mgr (decomp/mcmill_all.c @18007a6c0) runs while picking points for Drill / Helix Bore / Circle Mill /
 Thread Mill (FUN_18008b0d0: get_event mask 0x200 until OK; picked points drawn in palette colour 0xe,
 FUN_18006c980(op, 0xe)); DDX FUN_18008b700. Live: manual picks (2954, default: each pick adds its point, an arc gives
-its centre), Unselect 3244 (last point), Unselect all 3245, OK (`open_params`). Greyed: Automatic, Entities, Window
-Points, Mask on Arc (+ Diameter / Tolerance), Subprograms..., Last, Sorting..., Edit..., Pattern / Create points, Grid,
+its centre; 2026-12-05 a pick on a solid edge = the AutoCursor point, a hole edge's centre, formats/drill_sort.md 9),
+Unselect 3244 (last point), Unselect all 3245, Sorting... 336 for the Drill op (2026-12-05: the Sorting dialog's 2D page,
+formats/drill_sort.md), OK (`open_params`). Greyed: Automatic, Entities, Window
+Points, Mask on Arc (+ Diameter / Tolerance), Subprograms..., Last, Edit..., Pattern / Create points, Grid,
 Bolt Circle and their edits, Help. NOT DECODED: the manual button's image (2954 has no caption), the point marker
-shape, tp_pt_mgr's sort order (pick order kept). The tree dialog 2074 "Drill Point Manager" belongs to the Sorting /
-Edit path and is not shown.
+shape. The tree dialog 2074 "Drill Point Manager" (CDrillPtMgr) is not ported (formats/drill_sort.md 7).
 
 ## 3. Toolpaths manager texts (viewer/optree_text.inc)
 

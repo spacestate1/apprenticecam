@@ -83,6 +83,8 @@ void scene_remesh_solids(void);
 const char *scene_solid_msg(void);                  /* the mesher's status line: "solids: 1/1 meshed, ..." or why not */
 extern int (*scene_ent_hl)(int e);               /* the shaded face highlight (core_ui): bit 0 auto-highlighted, bit 1 selected */
 extern int scene_hl_colors[2], scene_hl_stipple; /* config 5000 / 5033 colours, config 4053 StippleHighlight */
+extern int (*scene_face_opcol)(int si, int nf, int *col);   /* mp-colors (core_ui cui_mpcolor.c): SldGetFaceColor's tier 2 - part solid si's faces
+                                                   without their own colour (col[f] -1, the mesh's face order) given their op's colour */
 extern int (*scene_sld_hl)(int kind, int i, int f);   /* a solid face's GAF highlight flags (core_ui): kind 0 = part solid i, face f of its
                                                    topology (the face order of cui_sldchain.c topo / sld_pick_part_face); kind 1 = body i of
                                                    the solids made here (f -1); bit 0 AutoHighlighted, bit 1 Selected */

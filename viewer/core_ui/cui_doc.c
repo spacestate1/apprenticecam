@@ -89,6 +89,7 @@ void doc_clear_ops(void) {
     xf_reset_doc();                                        /* the Transform group / result marks (cui_xform.c) */
     pv_clear();                                            /* Q20: no preview survives the document */
     if (cui_hooks.clear_ops) cui_hooks.clear_ops();        /* mcamui: vf_stop(); cam_mode = 0; show_params = 0; tool_choice = 0; cam_clear_selection() */
+    hco_forget(); hst_chsel = 0;                           /* the 2D HST Chain Options dialog (cui_hstchopt.c) with the op it was for */
     /* L-15: the new Lathe Face sheet is modal in Mastercam (edit_lathe_operation 0x1801c7480: a CLTpSheet on its stack run by MFC Ordinal_3916 = DoModal, its result used) - no part closes
        under it; here a script / the app can close the part with it up: it is cancelled as its Cancel does (lface_cancel =
        DeleteListAndDB), so nothing of the closed part stays behind it */
@@ -204,7 +205,8 @@ int doc_write(const char *path) {
     if (planes_project_active_differs())
         fprintf(f, "ACTPLANE %d %d %d %d %d %d %d\n", plane_active[0], plane_active[1], plane_active[2], plane_active[3],
                 plane_active_org[0], plane_active_org[1], plane_active_org[3]);   /* + the active origin ids of Cplane / Tplane / WCS (SystemPlanes +0x120; 2026-11-12) */
-    if (F.stock_dirty)                                       /* the Stock Setup changed here (cui_stock.c; ours: the project line) */
+    int mg_other = mg_project_capture();                    /* another machine group active: its edits in its MGREC record (MG2-8) */
+    if (F.stock_dirty && !mg_other)                          /* the Stock Setup changed here (cui_stock.c; ours: the project line) */
         fprintf(f, "STOCK %d %d %d %d %d %.17g %.17g %.17g %.17g %.17g %.17g %d %d %d %d %d %s\n", F.stock_fit, F.stock_disp, F.stock_shaded, F.stock_shape, F.stock_sel,
                 F.stock[0], F.stock[1], F.stock[2], F.stock_org[0], F.stock_org[1], F.stock_org[2], F.stock_axis, F.stock_center,
                 F.stock_plane_dirty ? F.stock_vid : 0, F.stock_solid, F.stock_mtree, F.stock_file);   /* + plane (0 = as stored), solid id, Use Machine Tree, STL file (2026-10-22) */
@@ -212,6 +214,11 @@ int doc_write(const char *path) {
         if (F.solids[i].brep) {                          /* an imported solid (STEP; no Parasolid XT): OCCSOLID + its BRep text in hex (ours) */
             fprintf(f, "OCCSOLID %s %d %d %zu %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].brep_n, F.solids[i].desc);
             for (size_t o = 0; o < F.solids[i].brep_n; o += 400) { fputs("BH ", f); for (size_t k = o; k < F.solids[i].brep_n && k < o + 400; k++) fprintf(f, "%02x", F.solids[i].brep[k]); fputc('\n', f); }
+        } else if (F.solids[i].xnew) {                   /* sld-xform-edit: a solid a Transform made (ours): XFSOLID + its history in hex (OH); the reader replays it */
+            if (F.solids[i].deleted || !F.solids[i].ops_raw) continue;
+            fprintf(f, "XFSOLID %s %d %d %d %zu %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].ver, F.solids[i].ops_n, F.solids[i].desc);
+            for (size_t o = 0; o < F.solids[i].ops_n; o += 400) { fputs("OH ", f); for (size_t k = o; k < F.solids[i].ops_n && k < o + 400; k++) fprintf(f, "%02x", F.solids[i].ops_raw[k]); fputc('\n', f); }
+            if (F.solids[i].vfile) fprintf(f, "SOLIDVFILE %s\n", F.solids[i].name);   /* SLN-5 (ours): its history made here (Solid.vfile) */
         } else if (F.solids[i].deleted) { if (F.solids[i].xt_bak) fprintf(f, "SOLIDDEL %s\n", F.solids[i].name);   /* a deleted part solid (ours; imported ones are simply not written) */
         } else {
             if (F.solids[i].edited) fprintf(f, "SOLIDATTR %s %d %d %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].desc);
@@ -220,6 +227,7 @@ int doc_write(const char *path) {
                 for (size_t o = 0; o < F.solids[i].ops_n; o += 400) { fputs("OH ", f); for (size_t k = o; k < F.solids[i].ops_n && k < o + 400; k++) fprintf(f, "%02x", F.solids[i].ops_raw[k]); fputc('\n', f); }
             }
         }
+    mpc_project_write(f);                                    /* mp-colors: face / op colours changed here (cui_mpcolor.c: SOLIDCOL / OCCCOL lines) */
     gp_write_project(f);                                     /* Files / Tool Settings changed here (cui_grpprops.c; ours: the project lines) */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].regen) fprintf(f, "REGEN %d\n", F.ops[i].id);   /* Mark2dHSTOpsRefMachStockDef4Regen marks (ours: the project line) */
     fprintf(f, "MACHINE %s\n", machine);
@@ -320,7 +328,10 @@ int doc_read(const char *proj, const char *part_override) {
             if (!strncmp(line, "MGROUP2 LATHE", 13)) mg_create(1, 0);
             else if (!strncmp(line, "MGROUP2 MILL", 12)) mg_create(0, 0);
             else if (!strncmp(line, "MGROUP2 ROUTER", 14)) mg_create(5, 0);
+            else if (!strncmp(line, "MGTPG ", 6)) mg_tpgroup_replay(atoi(line + 6));   /* a toolpath group made under a machine group (7.5) */
+            else if (!strncmp(line, "MGDEL ", 6)) mg_group_delete(atoi(line + 6), 1);   /* a group deleted (8): no checks - they passed when it was deleted */
         }
+        mg_project_replay(f);                                   /* MGREC: the groups' own edits (MG2-3; the active group: the last, MG2-8) */
     }
     doc_clear_ops();
     planes_restore_part();                                /* before the project's own UPLANE / ACTPLANE lines below (cui_planes.c) */
@@ -388,6 +399,17 @@ int doc_read(const char *proj, const char *part_override) {
                     stock_calc_store();
                     F.stock_dirty = 1;
                 }
+            } else if (!strncmp(line, "SOLIDVFILE ", 11)) {   /* SLN-5 (ours): the XFSOLID before it was made here */
+                char nm[64]; if (sscanf(line + 11, "%63s", nm) == 1) for (int i = F.nsolids - 1; i >= 0; i--) if (F.solids[i].xnew && !strcmp(F.solids[i].name, nm)) { F.solids[i].vfile = 1; break; }
+            } else if (!strncmp(line, "XFSOLID ", 8)) {    /* XFSOLID name level colour version bytes description (ours, sld-xform-edit): a transformed solid */
+                char nm[64]; int lv, co, ver, pos = 0; size_t nb; free(oh_buf); oh_buf = NULL; oh_i = -1;
+                if (sscanf(line + 8, "%63s %d %d %d %zu%n", nm, &lv, &co, &ver, &nb, &pos) == 5 && nb > 0) {
+                    Solid *ns = realloc(F.solids, (F.nsolids + 1) * sizeof(Solid));
+                    if (ns) { F.solids = ns; Solid *S = &F.solids[F.nsolids++]; memset(S, 0, sizeof *S);
+                        snprintf(S->name, sizeof S->name, "%s", nm); S->level = lv; S->color = co; S->ver = ver; S->xnew = 1;
+                        const char *d = line + 8 + pos; while (*d == ' ') d++; snprintf(S->desc, sizeof S->desc, "%s", d); S->desc[strcspn(S->desc, "\r\n")] = 0;
+                        oh_i = F.nsolids - 1; oh_buf = malloc(nb); oh_n = nb; oh_at = 0; }
+                }
             } else if (!strncmp(line, "SOLIDDEL ", 9)) {   /* SOLIDDEL sld_N (ours): the part solid was deleted */
                 char nm[64]; if (sscanf(line + 9, "%63s", nm) == 1) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { sld_part_delete(i, 1); break; }
             } else if (!strncmp(line, "SOLIDATTR ", 10)) {  /* SOLIDATTR sld_N level colour description (ours) */
@@ -425,12 +447,15 @@ int doc_read(const char *proj, const char *part_override) {
                     snprintf(S->name, sizeof S->name, "%s", nm); S->level = lv; S->color = co; S->brep_n = nb; S->brep = malloc(nb + 1); bh_at = 0; bh_i = F.nsolids - 1;
                     const char *d = line + 9 + pos; while (*d == ' ') d++; snprintf(S->desc, sizeof S->desc, "%s", d); S->desc[strcspn(S->desc, "\r\n")] = 0;
                 }
+            } else if (mpc_project_line(line)) {               /* mp-colors: SOLIDCOL + CH / OCCCOL (cui_mpcolor.c) */
             } else if (!strncmp(line, "SOLIDHIST ", 10)) {     /* SOLIDHIST sld_N bytes (ours): a part solid's history with an op edited here */
                 char nm[64]; size_t nb; free(oh_buf); oh_buf = NULL; oh_i = -1;
                 if (sscanf(line + 10, "%63s %zu", nm, &nb) == 2 && nb > 0) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { oh_i = i; oh_buf = malloc(nb); oh_n = nb; oh_at = 0; break; }
             } else if (!strncmp(line, "OH ", 3)) {
                 if (oh_i >= 0 && oh_buf) { const char *h = line + 3; for (; h[0] && h[0] != '\n' && h[0] != '\r' && oh_at < oh_n; h += 2) { int v; sscanf(h, "%2x", &v); oh_buf[oh_at++] = (uint8_t)v; }
-                    if (oh_at == oh_n) { char w[400] = ""; if (!pe_load_ops(oh_i, oh_buf, oh_n, w, sizeof w)) { printf("project: solid %s: its edited history is not replayed (%s)\n", F.solids[oh_i].name, w); free(oh_buf); } oh_buf = NULL; oh_i = -1; } }
+                    if (oh_at == oh_n && oh_i < F.nsolids && F.solids[oh_i].xnew) {   /* XFSOLID: replayed once every entity is read (sxf_regen_all below) */
+                        Solid *S = &F.solids[oh_i]; S->ops_raw = oh_buf; S->ops_n = oh_n; mcam_solid_reindex(S, S->ver); oh_buf = NULL; oh_i = -1; }
+                    else if (oh_at == oh_n) { char w[400] = ""; if (!pe_load_ops(oh_i, oh_buf, oh_n, w, sizeof w)) { printf("project: solid %s: its edited history is not replayed (%s)\n", F.solids[oh_i].name, w); free(oh_buf); } oh_buf = NULL; oh_i = -1; } }
             } else if (!strncmp(line, "BH ", 3)) {
                 if (bh_i >= 0 && bh_i < F.nsolids) { const char *h = line + 3; Solid *S = &F.solids[bh_i]; for (; h[0] && h[0] != '\n' && h[0] != '\r' && bh_at < S->brep_n; h += 2) { int v; sscanf(h, "%2x", &v); S->brep[bh_at++] = (uint8_t)v; } }
             } else if (!strncmp(line, "GEOATTR ", 8)) {         /* the entity just read */
@@ -442,6 +467,7 @@ int doc_read(const char *proj, const char *part_override) {
             }
         }
         if (ng || newpart) { mcam_update_extents(&F); scene_reupload(); }
+        if (sxf_regen_all()) { scene_remesh_solids(); scene_reupload(); }   /* sld-xform-edit: the XFSOLID histories replayed (their chain entities are read now) */
         if (F.ndnew || F.ndims) dims_refresh(1);         /* the session's dimensions and the part's (DEL lines) drawn as read (cui_dim.c) */
         feats_read(f);
         if (nfeats) solids_rebuild();
@@ -462,7 +488,7 @@ int doc_read(const char *proj, const char *part_override) {
     CamOp **ops; int *ord = NULL, base = ncamops; int n = cam_load_ops_ord(proj, &F, &ops, &ord);
     for (int i = 0; i < n; i++) if (ops[i]->p.file_op_id > 0) remove_stored_op(ops[i]->p.file_op_id);
     for (int i = 0; i < n && ncamops < MAX_CAMOPS; i++) {
-        ops[i]->op_index = mcam_add_op(&F, cam_type_label(ops[i]->p.type), ops[i]->name, ops[i]->p.tool_num, ops[i]->m, ops[i]->nm);
+        ops[i]->op_index = mcam_add_op(&F, cam_op_type_label(&ops[i]->p), ops[i]->name, ops[i]->p.tool_num, ops[i]->m, ops[i]->nm);   /* the type name as when made (cui_ops.c add_op_at: cam_op_type_label - a new lathe op by its lf_opcode, not "Lathe Face") */
         camops[ncamops++] = ops[i];
         if (!mcam_tool(&F, ops[i]->p.tool_num) && F.ntools < 256) {   /* legacy sidecar: tool only known by diameter */
             tool_new(&F.tools[F.ntools], ops[i]->p.tool_type ? ops[i]->p.tool_type : 10, ops[i]->p.tool_dia, ops[i]->p.tool_num, mcam_is_metric(&F));

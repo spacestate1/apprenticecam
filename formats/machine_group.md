@@ -306,3 +306,190 @@ Scenes (stockplanes): mg2_mill_lathe_router (new part: Mill + Contour, Lathe, Ro
 their groups), mg2_menu (Groups > New Machine group > Lathe, then Router, with the sheet), mg2_project (.mcamui round trip: MGROUP +
 MGROUP2), mg2_opened (tramming-rod.mcx-9, an X9 part with two groups: a third, saved and reopened), mg2_mctest01 (the tree of the
 user's part), mg2_oracle. lmg_second, mmg_mixed, rmg_menu and rmg_mixed were the LMG-7 refusal scenes: they now add the group.
+
+## 7. Another group made the active one; per-group edits (branch mgroup-switch, 2026-12-03; MG2-3 / MG2-4)
+
+### 7.1 What Mastercam does (decomp/opman_tree_all.c unless named)
+
+Tree items (BuildAllItems @1800bd6b0 l.99-102; InitSelectedInfo @18039b840; the kind = the item's lParam, an op id > 0 = kind -2):
+
+| Row | kind | Selchanged @18039be00 |
+|---|---|---|
+| machine group, toolpath group | -1 | SelectGroup (no arrow move) |
+| op | -2 | SelectOperation (no arrow move) |
+| Parameters / tool / geometry / toolpath | -3 / -4 / -5 / -6 | Edit...; the arrow moves (below) |
+| other op children (drive / check / multi-surface / curve / comp geometry, the -7 lathe toggle) | -7..-0xd, -0x14..-0x1c | Edit...; the arrow moves |
+| insert arrow | -0xe | |
+| Properties | -0xf | nothing |
+| Files / Tool settings / Stock setup | -0x10 / -0x11 / -0x12 | EditGroup(**(this+0x3638), page): the CLICKED row's machine group (TVI +0x68); no arrow move in Selchanged, but the sheet moves it (below) |
+
+- The arrow moves only in Selchanged l.41525-41538: kinds -0x1c..-0x14 and -0xd..-3 (rows under an op), when the selected row's group
+  differs from the previous selection's or from the arrow's (+0x430 / +0x4040 / +0x37b4): `MoveInsertItem(op id, 1)` - the arrow goes
+  right after that op in its group (MoveInsertItem @1800c3b00 -> @1800c3c50, l.4558-4611). A negative id (a group) puts it at the
+  group's top (after Properties in a machine group, l.4535-4548).
+- MoveInsertItem then calls `UpdateSystemFromGroup(this, 1, GetGroupPtr(+0x37b0))` (l.4637-4639) = the arrow's machine group becomes
+  the active one. UpdateSystemFromGroup @180368430 (l.24809): saves the planes into the previous root group (SetGroupViews), caches the
+  group (+0x3a34), CreateNewMachine if it has none, machDefFile = +0x355, the product bit of its machine type (mill 8, lathe 0x20, wire
+  0x10, router 0x40, mill-turn 0x100) via FUN_180260fb0(bit, 1) (the ribbon), menus / OMsetGroupToolbars / OMsetPostText, the planes
+  from the group's view slots (+0x708, stride 0x68: SetActivePlane), ShowCurrentLatheBoundaries, NC suffix / prefix, EnableDisable-
+  GroupsByProduct, MachineFileMap::InitFromMachineGroup, reserved planes / coordinate display. No stock call.
+- EditGroup @180378ca0 posts EditGroupPropertiesDlg @1801e1f50 (decomp/mastercam_grpprops.c), which before the sheet calls
+  OMmoveInsertItemIntoMachineGroup(the group) @180323c50 (Ghidra, mastercam.dll; not in the dumps): the group's machine group is not
+  OMgetActiveMachineGroup -> OMmoveInsertItem(-group, 1) @180323c10 -> FUN_18031a2e0 -> MoveInsertItem(-group, 1, 0, 1) @1800c3b00:
+  the arrow at the group's top and UpdateSystemFromGroup - the group becomes the active one before its sheet opens and stays active
+  after OK or Cancel (OnEditGroupDone @1803977d0: toolbars, NC suffix map, UpdateTree only).
+- So a click on another group's row, its Properties row, its toolpath group or an op row does NOT make it active; a click on one of
+  its pages (Files / Tool settings / Stock setup) or on a row under one of its ops does. The Stock Setup / Files shown after it are the active group's (they are the group record's fields).
+- Right-click (OnRclick @180361e80, decomp/opman_onrclick.c): no selection change, no arrow move; the Groups items act on the CLICKED
+  group (Rename 0xe01 l.1496: ReallySelectItem + EditLabel of that item; Delete 0xe02 l.1505; New toolpath group 0xe10 l.1511). 3711 "Make
+  machine group active" (0xe7f, l.1659: MoveInsertItem(-group)) is only in menu 952, used when GetProdEnableBits() & 6 (NOT DECODED).
+- Toolpath display: per op (record +0x140; ToolpathDisplaySelectedOperations @18039e4d0); nothing ties it to the active group.
+- DocFile (DumpItemArray): every item of the tree in display order - every machine group with its rows.
+
+### 7.2 The port
+
+| Piece | Where | What |
+|---|---|---|
+| switch | `core_ui/cui_grpprops.c` mg_switch | The active group's edits are written into its record (`mcam_saveops.c` mcam_mgroup_image -> mga_capture, kept in F.mgov with what was edited); the part image is read with the new group active (`mcam_load_active_grp`), its fields taken (`mcam_take_mgroup_switch`: machine, control, Stock Setup, Files / Tool settings, ids). The ribbon context by the group's type (+0x19e8: 0 Mill, 1 Lathe, 5 Router); the Stock shown is the new group's (stock_calc_store). |
+| arrow | mg_arrow_after_op (Qt: a click on Parameters / tool / geometry / toolpath of an op) | the op's machine group becomes active; mg_tp_cur = the op's toolpath group: new ops go there (CamParams.mg_tp, written by op_groups with that group's machine group). |
+| another group's page | mg_edit_group (Qt -33 rows) | the group made the active one (mg_switch), then its sheet; it stays active after OK or Cancel (EditGroupPropertiesDlg's OMmoveInsertItemIntoMachineGroup, 7.1). The toolpath group new ops go into with the arrow at the machine group's top (GetInsertItemInfo) is NOT DECODED: the group's first toolpath group. OnEditGroupDone's OMsetGroupToolbars is NOT PORTED. |
+| Groups > Rename | cm_mgid (Qt: right-click on another group's row) -> mg_rename_other | the clicked group's name (+4). Delete / New toolpath group on another group: as before (refusal message / NOT PORTED). |
+| save | mga_apply | F.mgov records over the group block (after the groups made here are appended); the active group's edits by stock_patch / grp_patch as before. |
+| project (MG2-3, MG2-8) | gp_write_project / mg_project_capture / mg_project_replay | `MGREC id stock grp-plane grp` + `MGH` hex lines: each group record edited while it was active. The project reopens with the last group active, as Mastercam's part (user decision MG2-8): with another group active at the save its edits go into its MGREC record and no STOCK / GRPSET lines are written. Replayed after MGROUP / MGROUP2, before STOCK / GRPSET; the active group's fields are read from its MGREC record when it has one. |
+| DocFile | `cui_optree.c` op_doc_file | two or more machine groups: each with Properties, its pages, its toolpath groups and their ops (cui_mg_rows). |
+| tests | steps `mgarrow:N`, `mgpage:K,P`, `mgcm:K` (cui_stock.c) | scenes mgs_switch, mgs_stock, mgs_active_project, mgs_mctest01, mgs_tramming, mgs_bracket4 (+ the Doc file output, `*.docfile`). |
+
+NOT PORTED (user decision MG2-9; planes: 7.3): post text, lathe boundaries,
+coordinate display on a switch; SelectGroup on another group's row; slow-click rename of another group. The reopened part / project's
+active group is the last one (Mastercam's rule, MG2-8), whatever was active at the save. A switch or another group's sheet opened and
+cancelled does not mark the document changed (7.4).
+
+Oracle (mgs_bracket4): BRACKET4's group 1 stock edited through its page (which makes group 1 the active one, 7.1), saved: group 1 +0x1230 = 123 /
+25 / 12, group 3 unchanged (55 / 27 / 13), name "First" at +4; the project and the saved part give the same on reopen. mc-test01 /
+tramming-rod: group 1's page shows its own record's stock (mc-test01: 0 / 0 / 0, group 3: 5 / 5 / 3.2 - as stored).
+
+### 7.3 Planes on a switch (MG2-9)
+
+UpdateSystemFromGroup @180368430 (decomp/opman_tree_all.c l.24809, lines +83 and +227..+278 of the function):
+1. `SetGroupViews(the group left)` @180381ec0 -> TpGrpMgr::SetGroupViews @1808f7140 (decomp/mccore_dbread.c): for each PlaneType, the
+   active plane combined with its origin (CombineActivePlaneAndOrigin) is found in the part's planes (or added) and written into the
+   group's group_view +0x708 + k * 0x68 (i16 plane id, i16 view no, +8 matrix_33, +0x50 origin).
+2. The new group: slot plane id 0 -> the active plane written into it (Plane::Convert; not for type 2), else CheckGroupView; then for
+   each slot k: plane id > 0 -> `SetActivePlane(type k, id)`; failing that (no such plane) `SetActivePlane(type, matrix, origin)`.
+   A plane of another coordinate display is first searched for with this display (SearchPlanePtr).
+
+Port (`cui_grpprops.c` mg_load): the planes active when a group is left are kept per group for the session (step 1; the record's
+group_views are not written - NOT PORTED, as for plane changes of the active group, cui_bbox.c); the new group's planes are those it
+was left with, else its slots' plane ids (McGrpLathe.view, read by mcam_load) when the part has the plane. Plane::GetTypes' order is not
+Plane::GetTypes @1803daec0 (Ghidra, mastercam.dll; not in the dumps): `types[TypeToInt(k)] = k` for k = 0..3, TypeToInt @1803dfa90
+(decomp/mastercam_planetype.c) the identity below 4 - so slot k (+0x708 + k * 0x68) is PlaneType k: 0 Cplane, 1 Tplane, 2 Gview, 3 WCS.
+The test / corpus parts' groups hold Top (1) in their slots (BRACKET4 / tramming-rod group 1: Gview slot 0). Scene mgs_planes: Cplane
+Front + WCS Right in the router group, a switch to the mill group gives Top / Top, back to the router group Front / Right again.
+
+### 7.4 The document's modified flag on a switch / another group's sheet (decoded 2026-12-03)
+
+Mastercam's "changed" state is mccore's DAT_1813cad29: has_db_changed @1802c50f0 returns it, SaveDbIfChanged @180328480
+(decomp/mastercam_filenew.c) prompts on it. Writers (Ghidra RefsTo): db_has_changed @1802c4750 (sets 1), set_db_unchanged @1802c5c70
+and FUN_1802c33a0 (dbinit). Ghidra reverse call closure from db_has_changed over mccore + mastercam.dll (direct calls), checked along
+the switch and the sheet:
+
+| Call on the path | Reaches db_has_changed | Condition |
+|---|---|---|
+| UpdateSystemFromGroup -> SetActivePlane(type, id / matrix) | SetActivePlane @1802c9cc0 -> MastercamPlanes::Add @1802ae620 | only when no existing plane matches (a new plane is added) |
+| SetGroupViews -> TpGrpMgr::SetGroupViews @1808f7140 | MastercamPlanes::Add | only when no plane of the coordinate display is found |
+| CreateNewMachine (UpdateSystemFromGroup, GetGroupMachine) | via ValidateCoordinateDisplayType -> Add | only for a group with no machine (+0x978 == 0) |
+| EditGroup -> DeleteBufferedOperations | DeleteOperationsFromDb | only with deleted operations buffered |
+| EditGroupPropertiesDlg after DoModal (OK and Cancel) | SaveComponentsToDb / UpdateStockModelLatheBoundaryReferences @1800ae6a0 / Mark2dHSTOpsRefMachStockDef4Regen @1800ac9d0 / stock_ok | lathe components changed (SetupComponentsChanged); a changed boundary pair (param[0] != [2] or [1] != [3]); FUN_1801e1a20 sees a stock change; stock_ok -> stock_calc_geom only through an STL stock file conversion |
+| MoveInsertItem / UpdateTree (InitTvItem -> subs_get_status, LoadTree) | DatabaseRetrieve -> DatabaseUpdate, read_ent_from_disk -> FUN_1802c62d0 | record repairs only (an address mismatch; an old record type 0x26 -> 0x29) |
+
+So a switch, and another group's sheet opened and cancelled, leave the document unmodified unless one of those conditions holds; the
+port marks nothing (`cui_grpprops.c` mg_load). The plane-adding case is NOT PORTED (the port does not add the plane, 7.3), so its
+marking is not either.
+
+
+### 7.5 A new operation with the insert arrow at a machine group's top (branch mgroup-switch2, 2026-12-03)
+After another group's Properties page (7.1) the arrow sits at that machine group's top, in none of its toolpath groups. The next
+operation: InitOperation's first call `TpGrpList::SetDefaultOperationGroup` @180901440 (decomp/xformop/xform_assoc.c l.15759) finds
+`OMgetActiveGroup(1)` with +0x10c == 0 (a machine group) and calls `OMcreateGroup(NULL, grp[0x19e8], grp id, 0, 1)` - a new toolpath
+group under it, no message; the arrow goes into it (MoveInsertItem(-new)) and the op and the ones after it are in it. Its record is
+InitGroup's (the parent's bytes 0x148.., OpenID = the lowest unused id, CreateGroupName = "Toolpath Group-" + the first unused counter).
+The Toolpaths manager's own toolpath menu goes through `ForceArrowIntoToolpathGroup` @18035da30 (opman_tree_all.c l.17532): the same
+CreateGroup plus opmanres 160 "Toolpath operations cannot reside in a Machine Group. A Toolpath Group has been created for you." (that
+menu is not ported). Port: core_ui `mg_new_op_tp` -> mcam_saveops.c `mcam_tpgroup_add` (F->mga entry with ng 1, saved by mga_apply;
+the project's MGTPG line). Scenes mgs_arrowtop / mgs_arrowtop_x9.
+
+### 7.6 The machine / control rewrite of a group that is no longer the active one (branch mgroup-switch3, 2026-12-03)
+MD-3 / MD-3a: Machine Group Properties' OK (CGroupPg0::OnOK @1801e0a40) rewrites the group's machine and control in the database
+right then (machine_def.md 7). The sheet only opens on the active group (another group's page makes it active first, 7.1), so a
+group edited and then left had its rewrite done while it was active: the save now rewrites the machine / control of every group
+whose sheet was OKed (F->mgov[].rewrite, from F->grp_rewrite when the group is left; mga_apply -> mach_rewrite) as it does for the
+active group. A **rename in the tree** is not that path: OnEndlabeledit @180361440 (decomp/opman_tree_all.c) only copies the name into
+the group's +4 (_mbsnbcpy_s 0x104), BuildAllItems - no machine / control write. So a rename alone (the active group's or another's,
+mg_rename_other) marks the record (grp_dirty) without the rewrite (before: every grp_dirty rewrote the machine). Projects: GRPOK 1
+(the active group) and the MGREC line's 5th field (1) keep the flag.
+
+## 8. Groups > Delete; Undelete after a group delete (branch mgroup-switch2, 2026-12-03, user bug report)
+### 8.1 What Mastercam does [code]
+* Menu: OnRclick (decomp/opman_tree_all.c l.21183) greys 3585 Rename / 3586 Delete / 3600 New Toolpath group only when no group item
+  was right-clicked (the drop-highlighted item, TVGN_DROPHILITE, with lParam -1 and a group of that name) or the item is disabled
+  (UITreeCtrl::TreeItemDisabled, not modelled). Every group row - the active machine group, another machine group, any toolpath group
+  - offers Delete. 3567 Undelete is never greyed (formats/align_ops.md 1.7).
+* 0xe02 -> `DeleteGroup(GetSelectedGroup(0) id, 0)` @180396ab0 -> `COpMgrTree::DeleteGroup(item, 0)` @180395fd0
+  (decomp/opman_handlers_d1.c l.3128):
+  1. `DeleteBufferedOperations(3)` (this[0x7428]): the ops waiting for Undelete and the cut buffer are made permanent **first**. So the
+     usual sequence "delete the group's ops, then delete the group" works (the ops no longer count), and **Undelete has nothing
+     after a group delete** - a group delete itself is never buffered (no group undelete exists).
+  2. fewer than 2 tree items, or a root group when fewer than 2 root groups (+0x134 == 1, +0x10c == 0) exist: post_warning
+     opmanres 3824 "The Toolpath Manager must contain at least one group.  Group not deleted."
+  3. `GetOpIdsFromGroup(item, ids, tree, 0)` @180397110: the ops at the first op level under the group (a machine group: its toolpath
+     groups' ops). With ops: +0x1ab8 == 0 -> opmanres 3823 "You cannot delete groups that contain operations. ..." and nothing; else
+     the Yes/No of 8.3 deleting the group's own ops for good. Then (with or without that Yes) an op in a direct child group
+     (AllGroupsDirectChildOfGroup) -> 3823.
+  4. the arrow, when its group (OMinsertInfo +0xc, GetInsertItemInfo @180379ca0: the toolpath group holding it, or the machine group
+     at whose top it is) is the deleted group or a direct child: a toolpath group's -> MoveInsertItem(its parent's item) = the machine
+     group's top; a root group's -> the last root group before it in the tree, or, when it is the first, the first root group after it
+     (disassembly @1803965ee..1803966e9, Ghidra mastercam.dll: R13 = "deleted group seen", R12 = the candidate; a root item before it
+     sets R12; the first root item after it with R12 still 0 sets R12 and leaves the loop; after it with R12 set: kept), then the
+     arrow after the last item under that group (GetItemsUnderHitem).
+  5. `TpGrpList::DeleteGroupNode` (mccore @1808fcb70) for each direct child, then the group: a root group's machine goes with
+     `DeleteCNCMachine(&m, 1)` (mcmachinedef @1800f5af0) -> `CCNCMachine::DeleteMachine(1, 1)` @1800552a0: DeleteCtrl(1) (the control 23
+     and its pages, DeleteCopyDB), the component groups (13 / 21), components (12 / 38), reference positions, machining modes, axis
+     combinations (26 / 15), CDataStreams::DeleteEnt (A29) and the machine record (A22) - all removed from the database; a lathe
+     root group (type 1 / 6): FUN_180040190(group) (mccore @180040190) deletes the LBDRY_ID records (ASSOC 10) of its six component ids
+     (+0x16ac / +0x16b4 / +0x16bc / +0x16c4 / +0x16cc / +0x16d4, get_lbdry_ent + delete_ent_assoc), then LATHEPROJECTCLASS::UnDefinePart /
+     UnDefineChuck (0 and 1) / UnDefineTailstock / UnDefineSteadyRest clear the lathe project's memory and display only
+     (COMPONENTCLASS::UnDefine(0) @18000e320, mclathe: its record delete runs only with argument 1). Then the internal tool system's
+     vtable +0x248 (ToolSystem vftable 0x180e600b8 slot 73 = FUN_180a991f0 -> its +0x28 object's +0x58; the same call is
+     Cnc::Tool::TpPartToolList::DeleteByMachineGroup(group) @1808f05e0 / TpPartLToolList::DeleteByMachineGroup @1808ee710): the part's
+     tools (assemblies) whose machine group (TlAssembly +0x4c, formats/part_tools.md 3.9) is this group are deleted.
+  6. InitFromPointers, LoadTree, UpdateSystemFromGroup(1, NULL): the arrow's machine group is the active one. No message on success.
+* The Delete key (OnDeleteKey, align_ops.md 1.2) on an empty highlighted group goes through the same DeleteGroup(id, 0).
+
+### 8.3 A group with operations: the locked group's Yes/No [code]
+The only group whose ops DeleteGroup deletes is a **locked** one, op_group +0x1ab8 != 0 (the same byte OpInLockedGroup /
+InsertArrowInLockedGroup read: such a group's ops are greyed for Delete / Cut / Sort, formats/opmanager_menu.md). Its only writers
+in the decompiled code: MtMiscOpMgr::MakeOperations @18022ee80 (mclathe, decomp/mclathe_all.c l.397695: the Mill-Turn misc ops
+generator's toolpath group, `this+0x50`, set to 1 after its ops are made) and FUN_180241900 (l.411435, cleared to 0 when that group
+is taken over again). The byte is part of the 0x1ae0 group record, so it is saved and read with the part. For a locked group
+DeleteGroup calls message_box_yes_no_str(opmanres 3902, opmanres 28049, 2) (mccore @18001f050: MCMessageBox(param_2, style, param_1),
+so the text is 28049 "Delete group and all operations in the group?" and the caption 3902 "Warning"; MB_YESNO | MB_ICONQUESTION,
+Yes the default). No: nothing. Yes: the direct-child check (3823), the arrow (4.), then every op whose group (+0x28c) is this group:
+DeleteOperation, and DeleteBufferedOperations(3) when any was deleted (for good, no Undelete), then 5. For any other group with ops
+Mastercam refuses (3823): the user moves or deletes the ops first.
+
+### 8.2 The port
+core_ui cui_grpprops.c `mg_group_delete` / `mg_group_delete_cm` (cui_ops.c CM_GRP_DELETE; the Qt tree passes the row's group: cm_group
+2 + cm_mgid a machine group, 1 / 3 + cm_gid a toolpath group of the active / another machine group). A group made here leaves F->mga
+(a made-here machine group's toolpath group alone: ng 3); a stored one goes to F->mgdel, and the save (mcam_saveops.c mga_apply) drops
+its record (+ members) from the group block and, for a root group, the machine / control records mgdel_machine finds (mdef_machine_read
++ ctrl_select_db). Projects: the MGROUP2 / MGTPG / MGDEL lines in the order they happened (replayed without the checks). After a
+delete the tree keeps the every-group layout even with one machine group left.
+The locked group (8.3): McGrpLathe.lock = the record's +0x1ab8 as read; Yes deletes its ops (ops_delete_list + the buffer purged).
+A lathe root group's six boundary records are dropped with it (mcam_saveops.c mgdel_lathe; F->lbdry too).
+NOT PORTED: the group's part tools (DeleteByMachineGroup: the TlMgr archive's assemblies of that group and their TL_ID records stay in
+the saved part - user decision MG3-1 answered: ported on branch tool-archive-write as tool_archive_delete_by_mgroup, TODO hooks in mg_group_delete / mga_apply), the next database id after a delete (ours: after the image's highest id). Scenes mgs_delete /
+mgs_delete_x9; mgs_delete_lock (the X9 Mill-Turn tutorial #1: its "Pickoff, Stock Pull, Cutoff - Upper" group 4; a scan of 49133 parts
+(266220 groups) found +0x1ab8 set only in this group of tutorial #1, X9 and 2017 editions, and copies of them: No keeps it, Yes deletes it with its 16 misc ops); mgs_delete_lathe (Lathe.mcam
+sample + a Mill group: the lathe group refused while it has ops, then deleted - its LBDRY 75..78 and lathe machine / control
+records leave the saved part, the other boundary records stay). After a delete the toolpath group names stay as they were (the label
+no longer falls back to "Toolpath Group-1" when one machine group is left).

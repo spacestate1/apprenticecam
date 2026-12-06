@@ -677,10 +677,11 @@ static void camop_events(const McamFile *f, const CamOp *op, int op_id, EvList *
         hv = malloc(op->nholes * sizeof(Hole));
         memcpy(hv, op->holes, op->nholes * sizeof(Hole));
         for (int i = 0; i < op->nholes; i++) {
-            double w[3] = { hv[i].x, hv[i].y, 0 }, v[3];
+            double w[3] = { hv[i].x, hv[i].y, hv[i].z }, v[3];   /* TAP-2: the point's Z too (wpt_to_op) */
             cam_plane_w2v(op->p.tplane, op->p.torg, w, v);
             hv[i].x = v[0];
             hv[i].y = v[1];
+            hv[i].z = v[2];
         }
         c.holes = hv;
     }
@@ -716,15 +717,38 @@ static void camop_events_at(const McamFile *f, const CamOp *op, int op_id, EvLis
 
     /* a drill op: one drill point per hole, the cycle end, a rapid to the clearance height over the last hole */
     if (p->type == CAM_DRILL) {
+        double clr = p->clearance, rp = 0;
         for (int h = 0; h < op->nholes; h++) {
+            double r, z;
+            cam_drill_hole_heights(p, op->holes[h].z - op->holes[0].z, &r, &z, &clr);   /* TAP-2: the point's own heights (cam2d.c gen_drill) */
+            if (h > 0 && fabs(r - rp) >= CAM_SYS_TOL) {   /* the R plane changes: bnci_drill ends the cycle (80) and moves up / down
+                                                             (cam2d.c gen_drill, l.69962-70119), then a new cycle (81) */
+                memset(&e, 0, sizeof e);
+                e.op = op_id;
+                e.kind = EV_DRILL_END;
+                ev_push(out, e);
+                memset(&e, 0, sizeof e);
+                e.op = op_id;
+                e.kind = EV_RAPID;
+                e.feed = -1;
+                e.p[0] = rp <= r ? op->holes[h - 1].x : op->holes[h].x;
+                e.p[1] = rp <= r ? op->holes[h - 1].y : op->holes[h].y;
+                e.p[2] = rp <= r ? r : rp;
+                ev_push(out, e);
+                e.p[0] = op->holes[h].x;
+                e.p[1] = op->holes[h].y;
+                e.p[2] = r;
+                ev_push(out, e);
+            }
+            rp = r;
             memset(&e, 0, sizeof e);
             e.op = op_id;
             e.kind = EV_DRILL;
             e.p[0] = op->holes[h].x;
             e.p[1] = op->holes[h].y;
-            e.p[2] = cam_drill_z(p);
+            e.p[2] = z;
             e.feed = p->plunge_feed;
-            e.rplane = p->r_plane;
+            e.rplane = r;
             e.peck = p->drill_cycle == CYC_PECK || p->drill_cycle == CYC_CHIP_BREAK ? p->peck : 0;
             e.cyc = p->drill_cycle;
             e.dwell = p->drill_dwell;
@@ -740,7 +764,7 @@ static void camop_events_at(const McamFile *f, const CamOp *op, int op_id, EvLis
         e.feed = -1;
         e.p[0] = op->holes[op->nholes - 1].x;
         e.p[1] = op->holes[op->nholes - 1].y;
-        e.p[2] = p->clearance;
+        e.p[2] = clr;
         ev_push(out, e);
         return;
     }
@@ -825,6 +849,7 @@ typedef struct {
     int S, have_S;                            /* the spindle speed last written */
     int cycle;                                /* a drill cycle is active */
     int tapping;                              /* a tap cycle was written: G94 again at its end */
+    char cz[24];                              /* the active drill cycle's Z word (TAP-2: a point at another depth repeats Z) */
     int dec, fdec;                            /* decimals of coordinates / of feeds */
 } W;
 
@@ -1542,8 +1567,18 @@ static void post_drill_point(Post *P, const Ev *e) {
             snprintf(line, sizeof line, "G99 G81%s Z%s R%s F%s", wds, zs, rs, fs);
         blk(w, line);
         w->cycle = 81;
-    } else if (wds[0])
-        blk(w, wds + 1);
+        strcpy(w->cz, zs);
+    } else {
+        /* TAP-2: a point of this cycle at another depth (bnci_wr_100 carries each point's depth): the Z word again, as the
+           cycle's other modal words (only when it changed - every point at one depth posts as before) */
+        if (strcmp(w->cz, zs)) {
+            strcat(wds, " Z");
+            strcat(wds, zs);
+            strcpy(w->cz, zs);
+        }
+        if (wds[0])
+            blk(w, wds + 1);
+    }
     strcpy(w->X, xs);
     strcpy(w->Y, ys);
     strcpy(w->F, fs);

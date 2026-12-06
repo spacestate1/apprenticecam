@@ -56,6 +56,7 @@ typedef struct Lr {
     P prev_nc_pt;
     int prev_tool_n, prev_tofs_n, previous_op_idn; uint8_t prev_turret;
     int last_tc;                    /* CLNciFmt +0x292e == 0x3ea .. (1000 .. 1002: the last record is the tool change) */
+    int f292b;                      /* CLNciFmt +0x292b = op +0x150 (init_prev_lathe_prms: the start reference point is still to come) */
     LfinMove *out; int nout, cap;   /* the records written (gr_lin_move) */
     char err[400]; int refused;
 } Lr;
@@ -144,6 +145,7 @@ static int plunge_dir(Lr *r, double y0, double y1) {
         if (s == 3) return 3;
         refuse(r, "lathe rapids: GetPlungeDirection: cut direction out of range (assert 0xac1)"); return -1;
     case 0x40: return (op[0x541] != 0) + 2;
+    case 0x43: { int t = op[0x540]; return t == 1 || t == 3 || t == 4; }   /* Cutoff: is_turret_top(op +0x540) (mccore 0x1800344b0: 1 / 3 / 4 top) != 0 */
     case 0x3e: case 0x44: case 0xd0: case 0xd4: {   /* the groove angle op +0x11f0, then the tool orientation (as lathe_groove.c groove_plunge_dir) */
         double a; memcpy(&a, op + 0x11f0, 8); double t = r->tol;
         if (fabs(a - -90.0) < t) return 0;
@@ -751,7 +753,7 @@ static void gr_lin(Lr *r, P p, int flags) {
     if (!r->last_tc && !(r->tol <= hypot(p.x - r->prev_nc_pt.x, p.y - r->prev_nc_pt.y))) return;
     update_boundaries_linear(r, 0, r->prev_nc_pt, p);                   /* gr_lin_move: the update before the record is written */
     if (r->nout == r->cap) { r->cap = r->cap ? 2 * r->cap : 8; r->out = realloc(r->out, (size_t)r->cap * sizeof *r->out); }
-    r->out[r->nout++] = (LfinMove){ 1, p.x, p.y, 0, 0, 0, 0, 0, 0 };
+    r->out[r->nout++] = (LfinMove){ 1, p.x, p.y, 0, 0, 0, 0, 0, 0, 0, { 0 }, { 0 } };
     r->prev_nc_pt = p; r->last_tc = 0;
 }
 
@@ -767,6 +769,41 @@ static int get_clear_init_point(Lr *r, P p) {
 }
 
 /* TOOLPATHOPCLASS::WriteHomePosPts 0x1801e0f90 (op = cur_op, write = param_2, *at_home = param_5) */
+/* calc_lathe_ref_pt 0x180115c10(op, start, p, &out): out = p; start (and op +0x150): w = world_to_view(op +0x158, view op +0x6d2), RemoveWCSOriginFromPt3D
+   (view op +0x6d0) when op +0x2b0 bit 0x01; bit 0x02 -> out.x = w.x (+ p.x with bit 0x01), bit 0x04 -> out.y = w.y (+ p.y with bit 0x01). Else (op
+   +0x292): op +0x298 the same way with bits 0x20 / 0x40, incremental with bit 0x10 (the origin removal is still bit 0x01). The view is Top
+   (checked by the caller: world_to_view = the identity). Returns whether a coordinate was set */
+static int calc_lathe_ref_pt(Lr *r, const uint8_t *op, int start, P p, P *out) {
+    *out = p;
+    uint32_t fl = (uint32_t)rd32(op + 0x2b0); int set = 0; double wx, wy;
+    if (start && op[0x150]) {
+        wx = rdd(op + 0x158); wy = rdd(op + 0x160);
+        if (op[0x2b0] & 1) { wx -= r->org.x; wy -= r->org.y; }
+        if (fl & 2) { set = 1; if (fl & 1) wx += out->x; out->x = wx; }
+        if (!(fl & 4)) return set;
+        if (fl & 1) wy += out->y;
+        out->y = wy; return 1;
+    }
+    if (!op[0x292]) return 0;
+    wx = rdd(op + 0x298); wy = rdd(op + 0x2a0);
+    if (op[0x2b0] & 1) { wx -= r->org.x; wy -= r->org.y; }
+    if (fl & 0x20) { set = 1; if (fl & 0x10) wx += out->x; out->x = wx; }
+    if (!(fl & 0x40)) return set;
+    if (fl & 0x10) wy += out->y;
+    out->y = wy; return 1;
+}
+/* CLNciFmt::add_rapid_pts 0x1800be1a0(op, from, to) as the start path below uses it: CalcRapidPts' corners with flag 0x200. 0 = refused (r->err) */
+static int add_rapid_pts(Lr *r, P from, P to) {
+    if (from.x == NOPT || from.y == NOPT) return 1;
+    P a = rem_org(r, from), b = rem_org(r, to), o1, o2;
+    int s = calc_rapid_pts4(r, a, b, &o1, &o2);
+    if (bad(r)) return 0;
+    o1 = add_org(r, o1); o2 = add_org(r, o2);
+    if (s == -1) { refuse(r, "lathe rapids: CalcRapidPts found no clear corner (-1): add_rapid_pts' FUN_1801147c0 detour NOT PORTED"); return 0; }
+    if (s > 0) gr_lin(r, o1, 0x200);
+    if (s > 1) gr_lin(r, o2, 0x200);
+    return 1;
+}
 static int write_home_pos_pts(Lr *r, int write, P *home, P *from, int *at_home) {
     int c1 = *at_home, s2 = 0, u4 = 0;
     r->npts = 0;
@@ -860,7 +897,9 @@ static int prev_op_end_pt(Lr *r, const McamFile *f, const Op *po, P *pt) {
        tool plane rows (0,1,0) (0,0,1) (1,0,0), Top view, origins 0) the NCI (X, Y, Z) -> (Z, X) */
     static const double TP[9] = { 0, 1, 0, 0, 0, 1, 1, 0, 0 };
     for (int k = 0; k < 9; k++) if (rdd(op + 0x570 + 8 + 8 * k) != TP[k]) { free(sec); refuse(r, "lathe rapids: the previous operation's tool plane is not the measured one (lathe_to_XY NOT PORTED for others)"); return 0; }
-    for (int k = 0; k < 3; k++) if (rdd(op + 0x570 + 0x50 + 8 * k) != 0 || rdd(op + 0x6d0 + 0x50 + 8 * k) != 0) { free(sec); refuse(r, "lathe rapids: a plane origin of the previous operation is not 0"); return 0; }
+    /* lathe_to_wcs 0x1800ee270 (param_5 false): view_to_world(p, tool plane) + the tool plane's origin (op +0x5c0), then world_to_view(view op
+       +0x6d2) - the view's origin (op +0x720) is not read. A tool plane origin: refused (the view_to_world of the tool plane table is not read here) */
+    for (int k = 0; k < 3; k++) if (rdd(op + 0x570 + 0x50 + 8 * k) != 0) { free(sec); refuse(r, "lathe rapids: the previous operation's tool plane origin is not 0 (lathe_to_wcs adds it: NOT PORTED)"); return 0; }
     size_t off = 0; int sos = 0, got = 0;
     while (off + 2 <= n) {
         uint16_t sz = (uint16_t)(sec[off] | sec[off + 1] << 8);
@@ -1102,6 +1141,9 @@ static void lr_frame(const double M[4], LfinMove *m, int n, int dir) {
     }
 }
 static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn);
+/* GetXlateVector for ltg_make: lathe_tool.c lt_tool_xlate_vector on the op's tool */
+typedef struct { const uint8_t *b; uint32_t n; const LtCtx *cx; } LrX;
+static int lr_xlate(void *ctx, double v[2], char *err, size_t errn) { const LrX *x = ctx; return lt_tool_xlate_vector(x->b, x->n, x->cx, v, err, errn); }
 int lathe_rapid_apply(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn) {
     double M[4];
     if (n < 0x2938 || *nm < 1) { snprintf(err, errn, "lathe rapids: no moves / short record"); return 0; }
@@ -1177,15 +1219,20 @@ static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t
               v[k] = (b[0] && e && e != b && x >= 0 && x <= 255) ? (int)x : dflt[k]; }
           in.holder_color = (uint8_t)v[0]; in.insert_down_color = (uint8_t)v[1]; in.insert_up_color = (uint8_t)v[2]; }
         g_lr_bc = &r->bc; in.find_outer_boundary = hook_outer; in.quadrant_bdry_arcs = hook_qarcs;
+        /* the tool context of lathe_tool.c (SetOpAngles from the op: la_lt_ctx_angles, as CLtlPgCmn::GetToolProperty) for ModifyToolOrientAutomatic
+           and GetXlateVector */
+        LtCtx lcx; memset(&lcx, 0, sizeof lcx); lcx.metric = metric; lcx.tol = r->tol; lcx.op_flip = op[0x2b3]; lcx.op_axis_combo = rd32(op + 0x11bc);
+        { char e4[200]; if (!la_lt_ctx_angles(f, g->id, op, tl->body, tl->n, &lcx, e4, sizeof e4)) { snprintf(err, errn, "lathe rapids: the tool context: %s", e4); goto done; } }
+        LrX xc = { tl->body, tl->n, &lcx };
+        in.have_ctx = 1; in.auto_grp = lcx.auto_grp; in.xlate = lr_xlate; in.xctx = &xc;
         LtgTool t; memset(&t, 0, sizeof t);
         int okt = ltg_make(&in, &t);
         if (!okt) { snprintf(err, errn, "lathe rapids: the tool outline: %s", t.err); ltg_free(&t); goto done; }
         if (!ltg_define_boundary(&r->bc, &t) || r->bc.not_ported) { snprintf(err, errn, "lathe rapids: DefineToolBoundary failed%s%s", r->bc.not_ported ? ": " : "", r->bc.not_ported ? r->bc.not_ported : ""); ltg_free(&t); goto done; }
         r->top = t.top; r->orient = t.orient; r->b78 = t.clear1; r->b80 = t.clear2; r->ttype = t.type; ltg_free(&t);
     }
-    /* ---- start: CLNciFmt::init_prev_lathe_prms 0x1800bfcb0 (op[0x150] = the start reference point: refused) */
-    if (op[0x150]) { snprintf(err, errn, "lathe rapids: the start reference point (op +0x150, calc_lathe_ref_pt) NOT PORTED here"); goto done; }
-    if (op[0x292]) { snprintf(err, errn, "lathe rapids: the end reference point (op +0x292) NOT PORTED here"); goto done; }
+    /* ---- start: CLNciFmt::init_prev_lathe_prms 0x1800bfcb0: fmt +0x292b = op +0x150 (the start reference point, add_rapid_from_prev_pt) */
+    r->f292b = op[0x150] != 0;
     P home; if (!home_pos(r, f, g->id, op, &home)) { snprintf(err, errn, "%s", r->err); goto done; }
     r->prev_tool_n = -1; r->prev_tofs_n = -1; r->previous_op_idn = 0x7fffffff; r->prev_turret = 0;
     {
@@ -1228,17 +1275,18 @@ static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t
         P from = r->prev_nc_pt, tgt = { (*m)[0].x, (*m)[0].y };
         int at_home = hypot(home.y - from.y, home.x - from.x) < r->tol;   /* flag 0x1000 vs 0x200 */
         if (!at_home) {
+            /* LAB_1800bdfaa: fmt +0x292b (the start reference point): ref = calc_lathe_ref_pt(op, 1, target); add_rapid_pts(prev_nc_pt, ref),
+               +0x292b = 0, gr_lin_move G0 to ref (flags 0); then add_rapid_pts(prev_nc_pt, target) */
+            if (r->f292b) {
+                P ref; calc_lathe_ref_pt(r, op, 1, tgt, &ref);
+                if (hypot(r->prev_nc_pt.y - ref.y, r->prev_nc_pt.x - ref.x) < r->tol) { snprintf(err, errn, "lathe rapids: the start reference point at the previous point (add_rapid_to_tool_change / bnci_wr_llin of add_rapid_from_prev_pt) NOT PORTED"); goto done; }
+                if (!add_rapid_pts(r, r->prev_nc_pt, ref)) { snprintf(err, errn, "%s", r->err); goto done; }
+                r->f292b = 0;
+                gr_lin(r, ref, 0);
+                from = r->prev_nc_pt;
+            }
             /* add_rapid_pts 0x1800be1a0 (from = prev_nc_pt) */
-            if (from.x == NOPT || from.y == NOPT) goto start_done;
-            P a = rem_org(r, from), b = rem_org(r, tgt), o1, o2;
-            int s = calc_rapid_pts4(r, a, b, &o1, &o2);
-            if (getenv("LATHE_RAPID_DEBUG"))   /* ours (debug) */
-                fprintf(stderr, "add_rapid_pts (%.6f %.6f) -> (%.6f %.6f): %d (%.6f %.6f) (%.6f %.6f) top %d orient %d b78 %g b80 %g\n", a.x, a.y, b.x, b.y, s, o1.x, o1.y, o2.x, o2.y, r->top, r->orient, r->b78, r->b80);
-            if (bad(r)) { snprintf(err, errn, "%s", r->err); goto done; }
-            o1 = add_org(r, o1); o2 = add_org(r, o2);
-            if (s == -1) { snprintf(err, errn, "lathe rapids: CalcRapidPts found no clear corner (-1): add_rapid_pts' FUN_1801147c0 detour NOT PORTED"); goto done; }
-            if (s > 0) gr_lin(r, o1, 0x200);
-            if (s > 1) gr_lin(r, o2, 0x200);
+            if (!add_rapid_pts(r, from, tgt)) { snprintf(err, errn, "%s", r->err); goto done; }
         } else {
             /* op[0xb3c] && ToolIntersectsComponent 0x1801e0c40 != -2 -> warning 0x194a.., ok = 0 */
             if (op[0xb3c] && r->comps) {
@@ -1253,12 +1301,18 @@ static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t
                 if (hit != -2) { snprintf(err, errn, "lathe rapids: the tool at the first point intersects component polygon %d (Mastercam warns 0x194a .. 0x194d and stops)", hit); goto done; }
             }
             int ah = 1;
-            int ok = write_home_pos_pts(r, 1, &home, &tgt, &ah);
+            /* the target of WriteHomePosPts: the start reference point (fmt +0x292b and op +0x150: calc_lathe_ref_pt(op, 1, target)), else the target */
+            P ref = tgt; if (r->f292b && op[0x150]) calc_lathe_ref_pt(r, op, 1, tgt, &ref);
+            int ok = write_home_pos_pts(r, 1, &home, &ref, &ah);
             if (bad(r) || !ok) { snprintf(err, errn, "%s", r->refused ? r->err : "lathe rapids: WriteHomePosPts failed"); goto done; }
-            /* target := R (unchanged: no reference point) */
+            /* with +0x292b: gr_lin_move G0 to ref (flags 0), +0x292b = 0, prev := ref, LAB_1800bdfaa -> add_rapid_pts(ref, target) */
+            if (r->f292b) {
+                gr_lin(r, ref, 0); r->f292b = 0;
+                if (!add_rapid_pts(r, r->prev_nc_pt, tgt)) { snprintf(err, errn, "%s", r->err); goto done; }
+            }
         }
     }
-start_done:;
+
     int nstart = r->nout;
     /* the caller's first move: gr_lin_move skips it when shorter than tol after a written start record */
     int skip0 = 0;
@@ -1290,8 +1344,21 @@ start_done:;
         const LfinMove *lm = &(*m)[*nm - 1];
         r->prev_nc_pt = (P){ lm->x, lm->y }; r->last_tc = 0;
         if (r->opcode == 0x43 && rd16(op + 0x11d8) == 0) goto end_done;
-        if (!r->comps) goto end_done;                            /* ComponentsDefined == 0 -> return 1 */
         P h2; if (!home_pos(r, f, g->id, op, &h2)) { snprintf(err, errn, "%s", r->err); r->end_refused = 1; goto end_done; }
+        if (op[0x292]) {
+            /* the end reference point: calc_lathe_ref_pt(op, 0, prev_nc_pt), fmt +0x2940 = 1, wr_lin_move G0 (flags 0). wr_lin_move: not written
+               within tol of prev_nc_pt; add_rapid_from_prev_pt with +0x2940: prev_nc_pt not at the home position (0x200) -> LAB_1800bdfaa
+               (+0x292b is 0 by now) -> add_rapid_pts(prev_nc_pt, ref); then the G0 (a G0 moving in both axes is split by GetPlungeDirection:
+               not modelled here, refused) */
+            P ref; calc_lathe_ref_pt(r, op, 0, r->prev_nc_pt, &ref);
+            if (r->last_tc || !(hypot(ref.y - r->prev_nc_pt.y, ref.x - r->prev_nc_pt.x) < r->tol)) {
+                if (hypot(h2.y - r->prev_nc_pt.y, h2.x - r->prev_nc_pt.x) < r->tol) { snprintf(err, errn, "lathe rapids: the end reference point from the home position (add_rapid_from_prev_pt's WriteHomePosPts branch at the end) NOT PORTED"); r->end_refused = 1; goto end_done; }
+                if (!add_rapid_pts(r, r->prev_nc_pt, ref)) { snprintf(err, errn, "%s (the end reference point)", r->err); r->end_refused = 1; goto end_done; }
+                if (fabs(r->prev_nc_pt.y - ref.y) >= fabs(r->tol) && fabs(r->prev_nc_pt.x - ref.x) >= fabs(r->tol)) { snprintf(err, errn, "lathe rapids: the G0 to the end reference point moves in Z and X (wr_lin_move's GetPlungeDirection corner: not modelled)"); r->end_refused = 1; goto end_done; }
+                gr_lin(r, ref, 0);
+            }
+        }
+        if (!r->comps) goto end_done;                            /* ComponentsDefined == 0 -> return 1 */
         P from = r->prev_nc_pt; int ah = 0, n0 = r->nout;
         int ok = write_home_pos_pts(r, 0, &h2, &from, &ah);
         if (bad(r)) { snprintf(err, errn, "%s (the end-of-operation moves; the start ones are made)", r->err); r->end_refused = 1; goto end_done; }

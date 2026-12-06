@@ -54,6 +54,9 @@ const mdef_rec *mdef_find(const mdef_file *f, int sub, int32_t idn);           /
 /* the machine with ent idn IDN (0: the first ASSOC 22, as import_assoc_ent_ent_idn(.., 0x16, .., 0) in InitFromFile); 1 ok, else 0
    and m->err says what is not supported (the reference positions / machining modes no definition file on the disc has, ...) */
 int  mdef_machine_read(mdef_machine *m, const mdef_file *f, int32_t idn);
+/* (lathe-parthandling4) the same for reading only (lathe_axis.c la_active_comp_params): a machine with reference positions / machining modes
+   (+0xea0 / +0xea8, NOT PORTED) is read without them instead of refused - never written back from this */
+int mdef_machine_read_ro(mdef_machine *m, const mdef_file *f, int32_t idn);
 const char *mdef_comp_name(const mdef_comp *c);   /* machine_component_type +0 (ent +0x68 / the ClassEnt's archived name) */
 
 /* ---- the records CCNCMachine::SaveToDb writes ---- */
@@ -120,6 +123,10 @@ int mdef_file_patch(const mdef_file *f, const mdef_saved *s, uint8_t **data, siz
    PARAMS (0xa10 bytes, zeroed first) gets them at those offsets, so a ClassEnt component reads like an ASSOC 12 body (ent +0x68).
    1 ok, 0 not an archive this walk reads. */
 #define MDEF_PARAMS_SIZE 0xa10
+/* (lathe-parthandling4) the component ent subtypes: ASSOC 12 and 0x25..0x28 (CCNCMachine's component-ent switches, mcmachinedef
+   mdef_all.c l.62111-62118 / l.195105-195108: case 0xc, 0x25, 0x26, 0x27, 0x28). 0x25..0x28 hold the ClassEnt archive (38 the one met
+   first; 39 measured: the Mill-Turn tutorial parts' "Lower Turret" ... components, the same CMachineComponent / MdComponent archive) */
+#define MDEF_CLASSENT_SUB(s) ((s) >= 0x25 && (s) <= 0x28)
 int mdef_a38_params(const uint8_t *ent, uint32_t len, uint8_t *params);
 /* a component's machine_component_type (CMachineComponent::Params, object +0x20): ASSOC 12 = the body at ent +0x68 (copied, the
    record's length bounded), ClassEnt = mdef_a38_params. 1 ok */

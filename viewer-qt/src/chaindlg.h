@@ -9,6 +9,7 @@
 #include <QDialog>
 #include <QVector>
 #include <QPair>
+#include <QHash>
 #include <functional>
 extern "C" {
 #include "scene.h"
@@ -83,7 +84,19 @@ signals:
     void changed();
     void ok();
 private:
-    QAbstractButton *un_ = nullptr, *unall_ = nullptr, *ok_ = nullptr;
+    QAbstractButton *un_ = nullptr, *unall_ = nullptr, *ok_ = nullptr, *sort_ = nullptr, *mask_ = nullptr;
+    QLineEdit *dia_ = nullptr, *tol_ = nullptr;          // Mask on Arc's Diameter / Tolerance
+};
+
+// Sorting: mcmill point_sort_dialog (CPtSortTab sheet, caption mcmillres 2275) - the "2D sort" page 258 (CPtSort); Rotary /
+// Cross pages greyed (not ported). core_ui drill_sort_open / drill_sort_btn / drill_sort_ok (cui_chain.c, formats/drill_sort.md)
+class DrillSortDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit DrillSortDialog(QWidget *parent);
+    void refresh();
+private:
+    QVector<QAbstractButton *> btn_;
 };
 
 // Chain Feature Options: mccoreres dialog 9436 (ChainFeatureDlg, mccore FUN_1801f6590 ..; core_ui cui_chainfeat.c)
@@ -160,6 +173,25 @@ private:
     ChainMaskDlg d_;
     QListWidget *list_ = nullptr;
     QPushButton *inv_ = nullptr;
+};
+
+// mccadres 1111 "Fillet - Surface Options" (CFilSurfOptDlg; core_ui cui_srftrim.c FILOPT_1111 / filopt_*): the modal options dialog of
+// Fillet to Surfaces / Plane, a view of core_ui's control states (shown while filopt_open)
+class FilOptDialog : public FloatDlg {
+    Q_OBJECT
+public:
+    explicit FilOptDialog(QWidget *parent);
+    void refresh();
+    void dump() const;
+    bool testSet(const QString &key, const QString &v);   // tests: ID (a click through the widget), edit=TEXT (typed + focus out)
+signals:
+    void act(int id);                                     // a click: core_ui filopt_click(id)
+    void edited(const QString &t);                        // 1024 typed and left (filopt_edit + filopt_edit_done)
+private:
+    QHash<unsigned, QAbstractButton *> btn_; QLineEdit *edit_ = nullptr; int upd_ = -1; bool filling_ = false;
+    QHash<QObject *, QAbstractButton *> lbl_;             // BS_MULTILINE check boxes: their text label -> the box
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;     // a click on such a label clicks the box
 };
 
 // dialog units -> px with this widget's font (Windows MapDialogRect: average char width / 4, height / 8)

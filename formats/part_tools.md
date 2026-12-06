@@ -684,3 +684,100 @@ Callers: `viewer/mcam_load.c` (apply / list), `viewer/mcam_saveops.c` (write). T
   block's +0x54), TlToolEndmill / Drill Initialize, SetupNewAssembly, SetFromOldTool). NOT DECODED: TlAssemblyItem() and
   the op params / coolant constructors (tlcore), the TlToolMaterial ID mapping, and no 2017 sample of the TL_ID route
   to verify against (the X9 parts differ: legacy holder data). New tools stay on the TL_ID route.
+
+## 12. The writer for every year; DeleteByMachineGroup (branch tool-archive-write, 2026-12-03; user decision MG3-1 "build the writer now")
+
+### 12.1 The writer: X9, 2017 and 2018 archives
+The store side is §10.1 (`TlMgr::Serialize` mccore 0x180744620, `PrepareObjectsForStoring` 0x180743640, `TlID::operator<` tlcore
+0x180004741, the X9 DeserializeVn / 2017 Serialize layouts of the §10.1 table). New on this branch: the 2018 class layouts
+(formats/mcam_2018.md 9: TlAssemblyItem 12, TlTool 17, TlToolMill 13 = the v12 layout, TlHolder 7, TlAssembly 12, TlOpParams 2,
+TlProfile 3, TlLocator 1, TlGraphicsFileCollection 1 / TlAccessoryCollection 1 with count 0) as `FD_*` tables in part_tools.c. No 2018 dll
+is decompiled, so these are the layouts the reader measured (an exact parse of every 2018 mill archive), written back as read: user
+decision TAW-1 PENDING. Embedded members (TlLocator, the collections) are X::Serialize called directly (W_EMB: TlObject level + the class
+level, no map index), as the 2017 stored profile / coolant. A collection with a count other than 0 refuses the archive (items NOT DECODED).
+
+**Oracle** (`tools/tests/tlmgr_roundtrip.c -q -l LIST`: every ASSOC 33 record -> `part_tools_write` without edits -> compared byte for
+byte). Corpus: 1537 files (<mastercam-samples>, the shared / sample files under <windows>/Users, the user's
+<user-parts> parts, test-exports; the Y18-5 list included); 28 do not open (as for mcam_load):
+
+| file major | files | archives | byte-identical | different | refused |
+|---|---|---|---|---|---|
+| 0x11 (X8) | 3 | 2 | 2 | 0 | 0 |
+| 0x12 (X9) | 545 | 545 | 533 | 0 | 12 |
+| 0x13 (2017) | 565 | 560 | 556 | 0 | 4 |
+| 0x14 (2018) | 395 | 394 | 393 | 0 | 1 |
+| 0x1c | 1 | 1 | 0 | 0 | 1 |
+
+Refused (the reader refuses them too): 7 lathe archives (TlToolLathe / TlInsert* / TlHolderLathe*: TUTORIAL #1 TURNING X9 / 2017,
+tien.mcam, Lathe / MillTurn X9 / 2017, LATHE_INCH / LATHE_MM .mcam-defaults), 10 with pre-X9 schemas (TlAssemblyItem 6 / 8, TlTool 12 / 14:
+Mill / Router .mcx-9 / .mcam, Probing Example 1 / 2, 8_CenterDrill X9 / 2017), Benchmark 4_0.mcam (major 0x1c: TlAssemblyItem 16, TlTool
+18). Before this branch the writer refused the 2018 archives (mcam_2018.md 9); with the layouts, a tool edited here in a 2018 part is now
+written through §10.2 as in the other years.
+
+### 12.2 DeleteByMachineGroup (decoded; Ghidra mccore.dll; the functions not in decomp/ are dumped (DecompAt.java / VtableDump.java) in ~/mastercam-re/work/tool_archive_write/mccore_mgdel.c and vt.txt)
+- Groups > Delete -> `TpGrpList::DeleteGroupNode` (formats/machine_group.md 8.1 step 5) -> the internal tool system's vtable +0x248 =
+  `FUN_180a991f0` (ToolSystem vftable 0x180e600b8 [73]): a jump to `(*(this+0x28))->vfunc +0x58`; the exports
+  `TpPartToolList::DeleteByMachineGroup(long, bool)` 0x1808f05e0 and `TpPartLToolList::DeleteByMachineGroup` 0x1808ee710 make the same call.
+- `this+0x28` is the PartToolMgr (vftable 0x180e650a0: +0x48 = FUN_180ab2a80, the tool delete of §10.4; **+0x58 = FUN_180ab2880**).
+- **FUN_180ab2880(group)**: wraps the group in a `std::function<bool()>` (lambda `02067710…`, its _Do_call = vftable 0x180e657d0 [2]
+  FUN_180ab6370 -> **FUN_180aacb90**) and calls **FUN_180ab2b90**(lambda, "Failed to delete all tools in a machine group."):
+  `TlMgr::TransactionBegin` (FUN_180aaff30); lambda true -> `TlMgr::TransactionCommit` (FUN_180ab0cd0); false -> FUN_180ab3530 =
+  LogMastercamEvent(2, the message) and `TlMgr::TransactionRollback` (FUN_180ab3d10). No message box.
+- **FUN_180aacb90**: ok = true; `TlMgr::GetAssemblies` (0x180741a10 -> FUN_180731900: the +0x50 object map walked in order, i.e. TlID
+  order, keeping the objects that dynamic_cast to TlAssembly); for each with `GetMachineGroup()` (+0x4c) == group: when ok, ok =
+  `TlMgr::Delete(GetID())` (0x18073d100: the object leaves the +0x50 map, and the +0x30 slot-map / +0x40 lathe slot-map entry whose TlID is
+  that ID) && `FUN_180ab1c90(mgr, GetSlot(), 1)`; when not ok the assembly is skipped. Then the same for `GetLatheTools` (+0x138 == group)
+  with FUN_180ab19f0 (lathe; the lathe classes refuse the archive here). Returns ok.
+- **FUN_180ab1c90(slot, 1)** (decomp/mccore_tooledit.c l.11668; with the PartToolMgr's +0x18 byte 0 - the branch that also logs; where
+  the byte is set: NOT DECODED, TAW-2): `FUN_180ab1fd0(slot, 1)` = get_ent_assoc from db_start over ASSOC type 3 (TL_ID), the first with
+  ent +0x2cc == slot (none -> 0); with the argument 1 there is no FirstOpUsingMillTool question; `list_op_by_tl(slot)` (op +0x544 = ent
+  +0x5ac == slot): each op gets ent +0xfc = 1, +0x1200..+0x1213 = 0, and with EnableFeedRateLock (config 17027) off its op_tool_info
+  (ent +0x348, 0x288 bytes) zeroed, on only ent +0x5ac = 0 (UpdateListAndDB); then `delete_ent(TL_ID)`.
+- In the archive: an assembly is stored with its main tool (+0x60) and main holder (+0x78) under their own IDs (PrepareObjectsForStoring);
+  on load `TlMgr::SetupAssemblies` (0x180744bd0, decomp/mccore_tooladd.c l.4302) clones them into the assembly and `Delete`s the separate
+  tool and holder objects, so the in-memory map holds the assembly only: with it the tool and holder leave the saved archive. (A tool or
+  holder that another kept assembly names stays: Prepare stores it for that assembly.)
+- **Rollback:** an assembly of the group without a TL_ID record makes FUN_180ab1c90 return 0: the remaining assemblies are skipped and the
+  TlMgr is rolled back (the archive as before), but the TL_ID records deleted before it and the ops patched stay (delete_ent is outside the
+  TlMgr transaction).
+- The TL_ID records are searched in file order (= the database order get_ent_assoc walks after a load).
+
+**Data** (corpus as 12.1, `tools/tests/tlmgr_mgdel_test.c`): TlAssembly +0x4c holds the id (op_group +0x0) of a root machine group of
+its part (1..7), 9999 (730 assemblies, e.g. CUBE.mcam's 20 tools, KCD_ Door's 40 of 46: no group delete removes them), 0 (3) or an
+uninitialised value (3 parts, 6 assemblies). 7 assemblies have no TL_ID record (test-exports/new-plate.mcam 4, three X9 Handbook Volume 3
+parts 1 each).
+
+### 12.3 The port: `viewer/tool_archive_write.c` / `.h`, `part_tools_delete_mgroup` (part_tools.c)
+| Function | Behaviour |
+|---|---|
+| `part_tools_delete_mgroup(rec, n, group, tl_delete, ctx, ...)` | FUN_180aacb90 on the archive model: assemblies in TlID order, +0x4c == group; per assembly the callback (= FUN_180ab1c90); 0 from it stops and returns -2 (rolled back); else the archive written (§10.1) without them, their tool / holder objects (unless a kept assembly names them) and their slot-map / lathe slot-map entries |
+| `tool_archive_delete_by_mgroup(m, groups, n, gone_ops, ngone, feedlock, &d, msg)` | DeleteByMachineGroup for each group in turn (each its own transaction) on the part image: the rebuilt record (`d.rec`, segment `d.seg`), the TL_ID records deleted (`d.drop`: McwSeg.off), the OP_ID records using a deleted tool patched in place (ops in GONE_OPS - deleted with the group - skipped; 2018 records +8 from +0xf0); 0 = archive not read (lathe classes, other schemas: the caller keeps the tools, MSG) |
+| `tool_archive_apply(m, &d, msg)` | the result applied to the image (record replaced, TL_IDs left out, header setup / NCI positions moved) |
+| `tool_archive_feedlock(F)` | EnableFeedRateLock = config 17027 of F's units, default true (FUN_1803bc8e0), as lathe_newop.c |
+| `tool_archive_forget(F, &d)` | F->tools without the deleted slots (the Tool Manager's list after the delete) |
+
+**How the group delete calls it** (branch mgroup-switch3, after both land): in `mcam_saveops.c mga_apply`, before the keep list is
+built: `TaDel d; tool_archive_delete_by_mgroup(m, F->mgdel, F->nmgdel, <ids of the ops deleted with the groups>, n,
+tool_archive_feedlock(F), &d, msg, msgn)`; a 0 return keeps the tools (the MG3-1 (a) behaviour; put MSG in the save note); else add
+`d.drop` to `doffs` and replace segment `d.seg` (keep[d.seg] = 0 plus an insert before it of u32 d.recn + d.rec) - or call
+`tool_archive_apply(m, &d, ...)` first and let mga_apply build from the new image; then `ta_del_free(&d)`. In core_ui `mg_group_delete`
+(cui_grpprops.c) the in-memory list can follow at once: the same call on an McwFile of the part image and `tool_archive_forget(F, &d)`.
+
+**Verification** (`tlmgr_mgdel_test -l LIST`, the 1537 files): every root machine group holding assemblies deleted on its own, the
+group's own ops (OP_ID +0x5bc == group) passed as gone: **413 group deletes in 406 parts (X9, 2017, 2018), 0 failures**: 1059 assemblies
+and their 1059 TL_ID records removed; 4 rolled back (new-plate.mcam group 3: its first assembly has no TL_ID; the three X9 Handbook parts:
+one TL_ID deleted, then the assembly without one - archive kept, 3 TL_IDs gone); the rebuilt archive parses with (before - deleted) slot
+entries and no assembly of the group, the TL_ID count drops by the records deleted, mcam_load reads the result and lists exactly the tools
+of the other slots; no op outside a deleted group uses a deleted tool (0 ops patched; with the group's ops not passed as gone, 1141 would
+be). No Mastercam-saved part after a group delete exists to compare bytes with (NOT VERIFIED against Mastercam's own output).
+
+### 12.4 Other tool-list edits (decode status; not ported here)
+| Edit | Status |
+|---|---|
+| A part tool edited in the Tool Manager / op dialog | DONE (§10.2); 2018 parts now too (12.1) |
+| A machine group deleted | DONE here (12.2 / 12.3); wiring by the integrator |
+| A part tool deleted (Tool Manager Delete) | DECODED (§10.4: FUN_180872b80 -> tool system +0x68 FUN_180a99210 -> PartToolMgr +0x48 FUN_180ab2a80 -> lambda FUN_180aae6a0: TlMgr::IDBySlot, TlMgr::Delete, FUN_180ab1c90(slot, 0) after the "used by operations" question FUN_180a9d400); the archive side is part_tools_delete_mgroup's machinery keyed by slot - not ported (the question / UI and the op deletes not wired) |
+| A new tool from a new op | DONE by the TL_ID route (mcam_write.md 8: Mastercam's load builds the assembly); building it in the archive is partly decoded (§10.4: TlAssemblyItem() / op params / coolant constructors NOT DECODED) |
+| A holder removed / a library holder picked | DECODED in part (§10.4); not ported |
+| Renumber tools (renumber_tools.md) | the archive side (TlAssembly ToolNumber) not traced |
+| Lathe tools (TlToolLathe / TlInsert / TlHolderLathe*) | NOT DECODED: their archives are refused (read and write) |

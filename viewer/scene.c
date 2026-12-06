@@ -17,6 +17,7 @@
 #include "draft_note.h"
 #include "mcam_saveops.h"
 #include "paths.h"
+#include "sld_color.h"   /* mp-colors: face colours */
 
 int theme;          /* 0 dark (mcamgl), 1 Mastercam-like light */
 double stock_lo[3], stock_hi[3]; int have_stock;   /* bounding box of the solids (used as stock) */
@@ -240,6 +241,7 @@ static int *solid_tfirst, *solid_tn, solid_nmeshed;   /* per F.solids[i] at the 
    solid's topology = xt_mesh / xt_brep_topo's FACE node order, occt_brep_mesh_faces / occt_brep_topo's TopExp order) - the shaded face
    highlight of a solid face (scene_sld_hl) */
 static int *solid_f0, *solid_nf, *sf_first, *sf_n, sf_tot;
+static int *sf_col, *solid_fcol;                        /* mp-colors: each face's colour (SldGetFaceColor tiers 1 / 2, -1 = the solid's); solid_fcol[i] = solid i has one */
 static int *ubody_n, ubody_cnt;                         /* the solids made here: each body's triangles in user_tri, in order (scene_set_user_bodies) */
 static int *ubf_n, *ubf_nf;                              /* their faces' triangle counts (scene_set_user_body_faces; ubf_nf[b] 0 = none) */
 /* the surface entities' display mesh (mesh_surfs below) */
@@ -578,11 +580,22 @@ static int hlr_cmp(const void *a, const void *b) { return ((const HlRange *)a)->
 /* a part solid's face colour (SldGetFaceColor mcgeomsld @18009bd00, formats/solid_delete.md 6): result 1 = the face's own Parasolid colour attribute, 2 = the colour of the
    history operation that made the face, 3 = the solid entity's colour (ent +6 = Solid.color). Only tier 3 is ported (1 / 2: the attribute and op colour NOT DECODED here);
    solids made here and user bodies keep the config colour (5052). Triangle index t -> the colour of the solid it belongs to. */
-static int solid_tri_color(int t) {
+/* mp-colors (2026-12-05): tiers 1 and 2 ported - the face's CNC/mcColor (xt_face_colors; a brep solid's Solid.fcol) and the op colour (scene_face_opcol,
+   core_ui cui_mpcolor.c) in sf_col; a face's triangles end the run at its end (fe) */
+static int solid_tri_color_run(int t, int *fe) {
     for (int si = 0; si < solid_nmeshed && si < F.nsolids; si++)
-        if (t >= solid_tfirst[si] && t < solid_tfirst[si] + solid_tn[si]) return F.solids[si].color > 0 ? F.solids[si].color : cfg_solid_color;
+        if (t >= solid_tfirst[si] && t < solid_tfirst[si] + solid_tn[si]) {
+            int own = F.solids[si].color > 0 ? F.solids[si].color : cfg_solid_color;
+            if (!solid_fcol || !solid_fcol[si] || !sf_col) return own;
+            for (int f = 0; f < solid_nf[si]; f++) {
+                int k = solid_f0[si] + f;
+                if (t >= sf_first[k] && t < sf_first[k] + sf_n[k]) { if (fe) *fe = sf_first[k] + sf_n[k]; return sf_col[k] >= 0 ? sf_col[k] : own; }
+            }
+            return own;
+        }
     return cfg_solid_color;
 }
+static int solid_tri_color(int t) { return solid_tri_color_run(t, NULL); }
 static void set_solid_col(int c) { float sc[3]; mc_col(c, sc); glUniform4f(um_color, sc[0], sc[1], sc[2], 1); }
 static void draw_tris(int first, int n) {            /* triangles [first, first + n), split at the solids' boundaries, each in its solid's colour */
     int t = first, end = first + n;
@@ -590,7 +603,7 @@ static void draw_tris(int first, int n) {            /* triangles [first, first 
         int e = end, c = cfg_solid_color;
         for (int si = 0; si < solid_nmeshed && si < F.nsolids; si++) {
             int a = solid_tfirst[si], b = a + solid_tn[si];
-            if (t >= a && t < b) { c = solid_tri_color(t); if (b < e) e = b; break; }
+            if (t >= a && t < b) { int fe = b; c = solid_tri_color_run(t, &fe); if (fe > t && fe < b) b = fe; if (b < e) e = b; break; }   /* (mp-colors: per face) */
             if (a > t && a < e) e = a;
         }
         set_solid_col(c); glDrawArrays(GL_TRIANGLES, t * 3, (e - t) * 3); t = e;
@@ -783,13 +796,25 @@ static void solid_face_ranges(int i, const int *fn, int nfc) {
     if (a) sf_first = a;
     if (!a || !b) return;
     sf_n = b;
+    int *c = realloc(sf_col, sizeof(int) * (size_t)(sf_tot + nfc)); if (!c) return; sf_col = c;
     int t = solid_ntri;
-    for (int f = 0; f < nfc; f++) { sf_first[sf_tot + f] = t; sf_n[sf_tot + f] = fn[f]; t += fn[f]; }
+    for (int f = 0; f < nfc; f++) { sf_first[sf_tot + f] = t; sf_n[sf_tot + f] = fn[f]; sf_col[sf_tot + f] = -1; t += fn[f]; }
     solid_nf[i] = nfc; sf_tot += nfc;
+    /* mp-colors: SldGetFaceColor's tier 1 (the face's CNC/mcColor: the XT's in FACE node order = this face order, a brep solid's Solid.fcol in TopExp
+       order = occt_brep_mesh_faces'), then tier 2 (the op colour, core_ui) */
+    const Solid *S = &F.solids[i]; int *xc = NULL, nx = -1, any = 0;
+    if (S->brep) { if (S->fcol && S->nfcol == nfc) for (int f = 0; f < nfc; f++) sf_col[solid_f0[i] + f] = S->fcol[f]; }
+    else if ((nx = sld_xt_colors(S->xt, S->xt_size, &xc)) == nfc) for (int f = 0; f < nfc; f++) sf_col[solid_f0[i] + f] = xc[f];
+    free(xc);
+    if (scene_face_opcol) scene_face_opcol(i, nfc, sf_col + solid_f0[i]);
+    for (int f = 0; f < nfc; f++) any |= sf_col[solid_f0[i] + f] >= 0;
+    if (solid_fcol) solid_fcol[i] = any;
 }
+int (*scene_face_opcol)(int si, int nf, int *col);
 static void mesh_solids(void) {
     free(solid_tri); solid_tri = NULL; solid_ntri = solid_faces = solid_meshed = solids_ok = 0; solid_msg[0] = 0;
     free(solid_f0); free(solid_nf); free(sf_first); free(sf_n); sf_first = sf_n = NULL; sf_tot = 0;
+    free(sf_col); free(solid_fcol); sf_col = NULL; solid_fcol = calloc(F.nsolids + 1, sizeof(int));   /* mp-colors */
     solid_f0 = calloc(F.nsolids + 1, sizeof(int)); solid_nf = calloc(F.nsolids + 1, sizeof(int));
     free(solid_tfirst); free(solid_tn); solid_tfirst = calloc(F.nsolids + 1, sizeof(int)); solid_tn = calloc(F.nsolids + 1, sizeof(int));
     solid_nmeshed = solid_tfirst && solid_tn ? F.nsolids : 0;

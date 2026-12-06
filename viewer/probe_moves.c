@@ -892,26 +892,48 @@ static int wp_derive(const PmvStmt *wp, WP *o)
     return 0;
 }
 
-/* The Web / Pocket's property reader prg FUN_18013bc60 (called by its GenerateToolPath FUN_18013ca70 before that sets the
-   children's properties; failure = FUN_18013ca70 returns there). The checks before / around the values the port reads (2026-12-02,
-   phase C oracle probe.md 15.5: Renishaw's default Web / Pocket (width 0) gives no path): props 0x84 == 2 && 0x85 == 1 && 0x12 == 2
-   -> error 0x843; P1.z != P2.z (FUN_1800408b0 mode 0) -> error 0x25f; outside (0x13 != 1): FUN_180050970(0x23, 0, width) = width <=
-   0 (FUN_18004a620 = r_le, rounded at 4 / 5 decimals for a LINEAR property) while 0x23 is visible (FUN_1800435f0 = IrenProperty::IsVisible);
-   FUN_180050480(7 / 8, clearance) = clearance < 0 (FUN_180040760) while visible. NOT ported: the inside (pocket) check against the
-   tip (FUN_18004a620(w - 2 s, ...)), FUN_1801381a0 (prop 3), FUN_1800505a0 (prop 5 range 2..1000; np < 2 is caught in gen_side). */
-static int wp_valid(const PmvStmt *wp, const PmvConfig *cfg)
+/* The Web / Pocket's property reader prg FUN_18013bc60 (work/probe/dump/PP_prgProgram_all.c; its GenerateToolPath FUN_18013ca70
+   runs FUN_180137200 and FUN_180136b20 = meas_load first, then the reader; reader failure = FUN_18013ca70 returns, no record and the
+   children's properties are not set). The checks, in the reader's order; each one that fails leaves an error on the properties named
+   (FUN_1800430f0 / FUN_180043010 / FUN_180049370(.., 0) = both; FUN_180050970 / FUN_180050480 range checks):
+   1. props 0x84 == 2 && 0x85 == 1 && 0x12 == 2 -> error 0x843 on 0x12, return 0;
+   2. P1.z != P2.z (FUN_1800408b0 mode 0) -> error 0x25f on 0x21 and 0x22, return 0;
+   3. FUN_1801381a0 (prop 3) / FUN_1800505a0 (prop 5, range 2 .. 1000): NOT PORTED (np < 2 is caught in gen_side);
+   4. inside (0x13 == 1): t = (a > c ? a : c) + 2 r (Meas [0x50] / [0x53] / [0x54], FUN_1800406b0 = r_gt); w - 2 s <= t
+      (FUN_18004a620 = r_le) -> error 0x2e0 / 0x83c on 0x23; outside: FUN_180050970(0x23, 0, w) = w <= 0 -> error on 0x23;
+   5. measure ends (0x12 == 2) with P1 / P2 moved by s (wp_derive): l1 + l2 > |P2 - P1| (FUN_1800406b0; FUN_180129d50 = the distance)
+      -> error 0x2b6 on 7 and 8 (no return); FUN_180050480(7 / 8, clearance) = clearance < 0 (FUN_180040760 = r_lt) -> error on 7 / 8;
+   6. inside: |P2 - P1| < t (FUN_1802011e0 = CMaVector(P2 - P1).Magnitude, FUN_180040760) -> error 0x81c on 0x21 and 0x22;
+      outside: |P2 - P1| < 0.01 (0x3f847ae147ae147b; GetUnitMode (FUN_18003f320) == 2, inch: 0x3f39cd34019cd341) -> FUN_180049370 on
+      0x21 and 0x22, return 0.
+   Precision p = 4 / 5 (FUN_180049540, inch). An error counts (FUN_18004c6c0) only on a VISIBLE property (+0xe0).
+   Returns 0 = no ported check fails, 1 = one fails with its error on a visible property, -1 = errors on hidden properties only
+   (not collected: NOT DECODED what the children then do), -2 = meas_load fails (the reader does not run: no error). */
+static int wp_errors(const PmvStmt *wp, const PmvStmt *cycle, const PmvConfig *cfg, int usage)
 {
-    int p = 4 + (cfg->inch != 0);
-    if (pint(wp, 0x84, 0) == 2 && pint(wp, 0x85, 0) == 1 && pint(wp, 0x12, 0) == 2) return 0;
+    int p = 4 + (cfg->inch != 0), hid = 0;
+    const PmvProp *q;
+#define WP_ERR(id) do { if ((q = pmv_prop(wp, (id))) && !q->hidden) return 1; hid = 1; } while (0)
+    Meas m;
+    if (!meas_load(&m, wp, cycle, cfg, usage)) return -2;
+    if (pint(wp, 0x84, 0) == 2 && pint(wp, 0x85, 0) == 1 && pint(wp, 0x12, 0) == 2) { WP_ERR(0x12); return -1; }
     double P1[3] = { 0, 0, 0 }, P2[3] = { 0, 0, 0 };
     ppos(wp, 0x21, P1); ppos(wp, 0x22, P2);
-    if (!r_eq(P1[2], P2[2], 0, cfg->inch)) return 0;
-    const PmvProp *q;
-    if (pint(wp, 0x13, 1) != 1 && (q = pmv_prop(wp, 0x23)) && !q->hidden && r_le(q->num, 0.0, p)) return 0;
-    for (uint32_t id = 7; id <= 8; id++)
-        if ((q = pmv_prop(wp, id)) && !q->hidden && r_lt(q->num, 0.0, p)) return 0;
-    return 1;
+    if (!r_eq(P1[2], P2[2], 0, cfg->inch)) { WP_ERR(0x21); WP_ERR(0x22); return -1; }
+    WP w; wp_derive(wp, &w);
+    double s = pint(wp, 0x1f, 1) == 2 ? pnum(wp, 0x20, 0) : 0.0, w0 = pnum(wp, 0x23, 0);
+    double t = (r_gt(m.a, m.c, p) ? m.a : m.c) + 2.0 * m.r;
+    if (w.inout == 1 ? r_le(w0 - 2.0 * s, t, p) : r_le(w0, 0.0, p)) WP_ERR(0x23);
+    double d = sqrt((w.P2[0] - w.P1[0]) * (w.P2[0] - w.P1[0]) + (w.P2[1] - w.P1[1]) * (w.P2[1] - w.P1[1]) +
+                    (w.P2[2] - w.P1[2]) * (w.P2[2] - w.P1[2]));
+    if (w.ends == 2 && r_gt(w.l1 + w.l2, d, p)) { WP_ERR(7); WP_ERR(8); }
+    if (r_lt(w.l1, 0.0, p)) WP_ERR(7);
+    if (r_lt(w.l2, 0.0, p)) WP_ERR(8);
+    if (r_lt(d, w.inout == 1 ? t : (cfg->inch ? 0x1.9cd34019cd341p-12 : 0.01), p)) { WP_ERR(0x21); WP_ERR(0x22); }
+#undef WP_ERR
+    return hid ? -1 : 0;
 }
+
 
 /* prg FUN_180135da0: measure (as FUN_180135ad0), then kind 3 to (P + (rad + a) d).xy, z = P.z + max((rad + a) d.z, hrel) */
 static void m_measure_retract(const Meas *m, PmvRecs *o, const double P[3], const double dv[3], double rad, double hrel)
@@ -1016,17 +1038,23 @@ int pmv_statement_path(const PmvStmt *st, const PmvStmt *parent, const PmvStmt *
     case 0x10040000: return gen_plane(st, cycle, cfg, usage, out, err, errn);
     case 0x10070000:
         if (st->nkids != 4) { fail(err, errn, "WebPocket %u: %d children (only 4 decoded)", st->id, st->nkids); return -1; }
-        if (!wp_valid(st, cfg)) {
-            fail(err, errn, "WebPocket %u: invalid values (Renishaw's FUN_18013bc60 fails; its children then generate from their own "
-                 "stored properties: NOT DECODED)", st->id);
+        switch (wp_errors(st, cycle, cfg, usage)) {
+        case 0: return 0;                               /* valid: the children write the moves (FUN_18013ca70 sets their properties) */
+        case -2: return 0;                              /* FUN_180136b20 fails: FUN_18013ca70 returns before the reader */
+        case 1: return 0;                               /* FUN_18013bc60 fails: FUN_18013ca70 returns, no record; the error is collected */
+        default:
+            fail(err, errn, "WebPocket %u: invalid values with the error on hidden properties only (not collected by FUN_18004c6c0: "
+                 "the children would generate from their own stored properties) NOT DECODED", st->id);
             return -1;
         }
-        return 0;
     case 0x10090000: case 0x100A0000: {
         int k = parent && parent->type == 0x10070000 && parent->nkids == 4 ? (int)(st - parent->kids) : -1;
         if (k < 0 || k > 3 || (st->type == 0x10090000) != (k < 2)) {
             fail(err, errn, "statement %u: Side / End outside a 4-child Web / Pocket NOT DECODED", st->id); return -1;
         }
+        int blk = wp_errors(parent, cycle, cfg, usage);
+        if (blk == 1) return 0;                         /* the parent's error list is not empty: FUN_180133bf0 / FUN_18011b040 return 0 */
+        if (blk == -1) { fail(err, errn, "statement %u: its Web / Pocket's invalid values are on hidden properties NOT DECODED", st->id); return -1; }
         return st->type == 0x10090000 ? gen_side(st, parent, k + 1, cycle, cfg, usage, out)
                                       : gen_end(st, parent, k - 1, cycle, cfg, usage, out);
     }

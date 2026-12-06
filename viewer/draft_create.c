@@ -794,6 +794,61 @@ void dc_apoint_world(uint8_t ap[0x98], const double p[3], int kind) {
 void dc_apoint_ent(uint8_t ap[0x98], int slot, uint64_t eptr, double t) {
     memcpy(ap + 0x28 + 0x18 * slot, &eptr, 8); PD(ap, 0x30 + 0x18 * slot, t); PD(ap, 0x38 + 0x18 * slot, 0.0);   /* not a SURF_ID: t2 = 0 */
 }
+void dc_fa_from_dim(const uint8_t *Es, uint8_t fa[0x60]) {
+    DcDimFont g; uint16_t w30 = U16(Es, 0x630), w32 = U16(Es, 0x632);   /* DraftGlobalsFromDim l.611-646 */
+    g.alt_aspect = D(Es, 0x628); g.alt_color = w30 & 0xf; g.alt_font = Es[0x635]; g.alt_h = D(Es, 0x620); g.aspect = D(Es, 0x608);
+    g.rot = D(Es, 0x5f8); g.angle = D(Es, 0x5e8); g.height = D(Es, 0x600); g.slant = D(Es, 0x5f0); g.extra_sp = D(Es, 0x610);
+    g.extra_ln_sp = D(Es, 0x618); g.fill_color = w30 >> 4 & 0xf; g.fill = w32 >> 1 & 1; g.font = Es[0x634]; g.space_sty = w32 & 1;
+    g.text_bx = Es[0x636]; g.text_path = w30 >> 13;
+    /* FUN_18030af70 (core_draftwf.c, asm 18030b4a0..): the font globals' ranges, t2 = 2 x tol, compares as decompiled (doubles signed,
+       shorts unsigned). alt_color / fill / fill_color / space_sty are bit fields of the record that cannot exceed their limits. The
+       font index check FUN_180308a70 / FUN_180308a40 (an index >= DAT_1812d9865 that FUN_180365e60 rejects -> 0) is NOT PORTED */
+    double t2 = TOL * 2.0, hp = 1.570796326794896, tp = 6.283185307179586;
+    if (g.alt_aspect < t2) g.alt_aspect = 0.5;                     /* alt_chr_exp */
+    if (g.alt_font > 199) g.alt_font = 0;
+    if (g.alt_h < t2) g.alt_h = 0.25;                              /* alt_height */
+    if (g.aspect < t2) g.aspect = 0.5;                             /* chr_exp */
+    if (TOL < fabs(fabs(g.rot) - hp)) g.rot = 0.0;                 /* chr_rot: only +-pi/2 is kept */
+    if (g.angle < -tp || tp < g.angle) g.angle = 0.0;              /* dim_text_angle */
+    if (g.height < t2) g.height = 0.25;                            /* dim_text_height */
+    if (g.slant < -hp || hp < g.slant) g.slant = 0.0;              /* dim_text_slant_angle */
+    if (g.extra_ln_sp < t2 || 10000.0 < g.extra_ln_sp) g.extra_ln_sp = 0.2157;
+    if (g.extra_sp < t2 || 10000.0 < g.extra_sp) g.extra_sp = 0.2;
+    if (g.font > 199) g.font = 0;
+    if (g.text_path > 5) g.text_path = 0;
+    memset(fa, 0, 0x60); dc_attribs_dim(fa, &g);                   /* (every bit init_attribs_dim leaves is rewritten: the old value does
+                                                                      not matter - +0x5f stays 0) */
+}
+int dc_linear_format(const uint8_t *Es) {
+    int t = Es[0x308];                                             /* (D_ID only: the callers pass dimension records) */
+    return t == 0 || t == 5 || t == 6 || (t == 2 && Es[0x100] == 0);
+}
+void dc_globals_dd(const uint8_t *Es, DcSettings *S) {
+    unsigned ao = (uint16_t)I16(Es, 0x7b0), ls = (uint16_t)I16(Es, 0x7b4), wv = 3, lv = 3;   /* _dd_global, DAT_1813d6202 (l.692-693) */
+    if (dc_linear_format(Es) || Es[0x308] == 1) { wv = (uint16_t)I16(Es, 0x7ac); lv = (uint16_t)I16(Es, 0x7ae); }   /* l.697-703 (0x30003 otherwise) */
+    if (ao > 1) ao = 0;                                            /* FUN_18030af70: 0x1813d61f8 */
+    if ((unsigned)(uint16_t)S->arrow_type > 10) S->arrow_type = 0; /* 0x1813d61fa */
+    if (wv > 3) wv = 3;                                            /* 0x1813d61fe */
+    if (lv > 3) lv = 3;                                            /* 0x1813d6200 */
+    if (ls > 1) ls = 0;                                            /* 0x1813d6202 */
+    if ((unsigned)(uint16_t)S->tol_mode > 2) S->tol_mode = 0;      /* 0x1813d6210 (0x1813d620e for the angular one) */
+    S->arrows_out = (int)ao; S->ldr_style = (int)ls; S->wit_vis = (int)wv; S->ldr_vis = (int)lv;
+    double t2 = TOL * 2.0;                                         /* FUN_18030af70's other ranges of the globals S carries */
+    if (S->scale < t2 || 1000000.0 < S->scale) S->scale = 1.0;     /* draft_scale */
+    if (S->gap < t2) S->gap = 0.25;                                /* witness_gap */
+    if (S->ext < t2) S->ext = 0.125;                               /* witness_extension */
+    if (S->tol_h < t2) S->tol_h = 0.125;                           /* tol_text_height */
+    const uint8_t *l1 = Es + 0x4a8, *l2 = Es + 0x540;              /* arrow_head_height / _width: only when DraftGlobalsFromDim set them
+                                                                      from a leader (l.651-667; else the session's value stays) */
+    if (l1[0] || l2[0]) { if (S->arrow_h < t2) S->arrow_h = 0.25; if (S->arrow_w < t2) S->arrow_w = 0.0833; }
+    if ((unsigned)(uint16_t)S->coord_fmt > 4) S->coord_fmt = 0;    /* coordinate_format */
+    if ((unsigned)(uint16_t)S->frac_units > 5) S->frac_units = 0;  /* fraction_units */
+    if ((unsigned)(uint16_t)S->diam_fmt > 3) S->diam_fmt = 0;      /* DAT_1813d5628 (+0x7b2) */
+    if ((unsigned)(uint16_t)S->radius_fmt > 2) S->radius_fmt = 0;  /* radius_format (+0x7b2) */
+    if ((unsigned)(uint16_t)S->digits > 10) S->digits = Es[0x308] == 1 ? 2 : 3;   /* num_digits_ang / num_digits (l.689 / l.680) */
+    if (S->pos_tol > 5e37) S->pos_tol = 0.0005; else if (S->pos_tol < -5e37) S->pos_tol = -0.0005;   /* l.669-680: +0x340 / +0x348 */
+    if (S->neg_tol > 5e37) S->neg_tol = 0.0005; else if (S->neg_tol < -5e37) S->neg_tol = -0.0005;
+}
 /* InitDimWL @180249e40 (core_draftwf.c 181-231) */
 static void init_wl(uint8_t *w, int kind, const DcSettings *S) {
     memset(w, 0, 0x98); w[1] = (uint8_t)kind; w[2] = 0; w[3] = 1; w[4] = 1;

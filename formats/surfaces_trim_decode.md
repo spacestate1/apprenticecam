@@ -240,7 +240,11 @@ IsEnabled rules (the managers' validators, trim_mgrs.c) NOT DECODED.
   to +0xe8) -> build.
 - Codes: 0 / 1 / 2 commit (1: surfaces and chains again), 4 Reselect surfaces, 5 Reselect chains (free_chains, chain_it, rebuild), 6
   Keep original, 7 / 8 / 9 / 10 / 0xd check boxes (7 always rebuilds), 0xb projection radio (FUN_18008f920), 0xc Normal distance (when
-  |new - old| > tol, FUN_18008f8e0); event 0x8000 code 0x15 with construction-plane projection and a result -> rebuild (Cplane change).
+  |new - old| > tol, FUN_18008f8e0) [which property posts which code (2026-12-05, srf-trimcrv): the manager ctor subscribes a lambda to each
+  property member, mccad 0x1802e1e84..0x1802e252e; each lambda's _Do_call (vtable slot 2) calls FUN_1802e3910(code) = PostMessage(0x8038, code):
+  +0x90 Construction plane -> vtable 0x1804a7a68 -> 0xb; +0xa0 distance -> 0x1804a7aa8 -> 0xc; +0xb0 Interference check -> 0x1804a7ae8 -> 0xd;
+  +0xc0 Extend curves to edge -> 0x1804a7b28 -> 7; +0xd0 Split model -> 0x1804a7b68 -> 8; +0xe0 Keep multiple regions -> 0x1804a7ba8 -> 10;
+  +0xf0 Use current attributes -> 0x1804a7be8 -> 9; +0x100 Keep original -> 0x1804a7c28 -> 6. So 7 = Extend curves to edge always rebuilds]; event 0x8000 code 0x15 with construction-plane projection and a result -> rebuild (Cplane change).
 - trim_surfs_to_curves (mccore 0x1805686b0): (surfaces, chains, count, keep (u, v), picked ent, projection, Split, Keep multiple,
   Extend, +0x82, Use current, Interference, distance, out, assoc). set_clr_sel_bits(.. 0x1f1fff ..); surfaces loaded as above; each
   chain -> MaCompositeCurve (IsCurveChain); keep point = eval_surf(picked surface, u, v); projection 0 -> MaTrimSurfToCurvesOnSurf(
@@ -754,3 +758,98 @@ convert_entity_to_nurbs on kinds 8 / 10 over non-NURBS, MaCurveOnSurface evaluat
 which of codes 4 / 5 the Distance box posts, the default Style byte (uninitialised in the decompile), MCCECalcContourOffset with flags 0x2f.
 Behaviour notes for the user: the original surface is kept (a new strip surface is made on an extended copy of the base); Cancel commits a pending
 result (literal reading of codes 0..2).
+
+## 4. Trim to Curves, projection to the construction plane (MaTrimSurfToCurvesByView) - decoded 2026-12-05 (srf-next2), PORTED 2026-12-05 (srf-trimcrv; 4.1)
+
+Sources: decomp/surftrim/trim_crv_closure.c (l.2235-2940: ctor, AnalyzeCrvForMinMaxStepSize, DoTrim, GenTabcylSrfs, TranslateDriveCurve;
+l.9608 MaTabcylSurf ctor; l.9662 MaCompositeCurve::BreakAtSlopeDiscontinuities; l.3684 GenCurveFromChain) and a new Ghidra dump of mccore
+(decomp/surftrim/trim_crv_view.c, new; the virtuals the closure does not reach: MaTabcylSurf::EvaluateSrf 0x1804b2b60, U/VMin/MaxAllowable, MaLine::
+EvaluateCrv 0x18042aeb0, MaCurve::Evaluate 0x180400b00, IsPointInView 0x180405020, IsCurveFlippingInView 0x180404110, MaMinMaxBox::
+GetMinMaxWrtVector 0x18043a5c0, MaCompositeCurve::EvaluateCrv 0x1803e6c20 / ctors / TMin/MaxAllowable, MaSurface::GetPatchBoundaryU/VList
+0x180486050 / 0x180486090), vtables (decomp/surftrim/trim_crv_vt.txt: MaTabcylSurf 0x180d60b28, MaTrimSurfToCurvesByView 0x180d62cc0); transforms / boxes / SetCurveSenses: decomp/surftrim/trim_crv_xf.c.
+
+- trim_surfs_to_curves (0x1805686b0, section 2) with projection 1: MaTrimSurfToCurvesByView(surfaces, n, keep point, curves, nc, view = the
+  third row of the Cplane's view matrix (GetActiveViewNo(0), get_view_matrix), Split, Keep multiple, Extend, !Keep original, Use current,
+  Interference); each chain is a MaCompositeCurve (GenCurveFromChain 0x1803e76a0: lines / arcs / splines through MaCurve::LoadCurve(ent, true),
+  the chain's reversed entities flagged at +0x140, then PreProcessDiscontinuousSplines, GenUList, SetContinuityLevel, SetCurveSenses).
+  ctor 0x1804c8b60: the view vector normalised (x x + y y + z z, 0 when the length is 0) at +0x198, +0x188 / +0x190 the tabcyl list (empty).
+- DoTrim 0x1804c8e90 (vtable [2]): MaSurfSurfIntersect(NULL, NULL, surf_step_chord_dev twice, 1e-4 in / 0.0025 mm, 0.5 in / 12 mm, true) (=
+  mi_surf_surf's constants); GenTabcylSrfs; per part surface i: SetPartSrf; per tabcyl j: status text (CString 299 formatted with i + 1, n,
+  j + 1, count), SetDriveSrf(tabcyl), min / max step = 1e-4 / 0.5 inch (0.0025 / 12 mm) through AnalyzeCrvForMinMaxStepSize(the tabcyl's
+  curve +0xb0) and SetMinMaxStepSize, ComputeIntersections (vtable +8), WasInterrupted -> SetInterrupted, each part loop
+  (GetIntersectionPartLoop, +0x180 count) copied into the list. After all tabcyls: a list of more than one loop goes through
+  MaLoop::ReconstituteLoops (non-zero = no trim of this surface); an untrimmed surface gets MaFace(surface); GenUVKeepPoint (vtable +0x18);
+  face +8 = Extend (+0x3c); MaFace::TrimToLoopsNew(face, loops, keep uv, true, Split +0x3a, Keep multiple +0x3b, +0x41, &n, &faces): the
+  faces into +0x70 and the count into +0xc8[i] (0 when it failed); MaFace::WasInterrupted -> return 2. Then AddNewTrimmedSrfsToDatabase.
+  The same shape as MaTrimSurfToSurf::DoTrim's part side (mcsrftrim.c mi_trim_to_surfs with trimB = 0: reusable), the drive being each
+  tabcyl in turn.
+- AnalyzeCrvForMinMaxStepSize 0x1804c8e10: L = the curve's Length (vtable +0xc0); L != 0: L / 10 caps both step sizes (<=), then the max is
+  raised to 0.005 in / 0.125 mm when below it.
+- GenTabcylSrfs 0x1804c94a0: the part surfaces' box (GetPartSrfsMinMaxBox 0x1804c71c0: MaSurface::GetMinMaxBox of each, |=) projected on the
+  view (GetMinMaxWrtVector: the 8 corners' dot products, min / max) -> [b0, b1], its extent at least 1 inch / 25 mm (the constant replaces
+  an extent below it). Per drive curve: P = Evaluate(0, TMid (vtable +0x100)); the curve's box (MaCurve::GetMinMaxBox -> GenMinMaxBox)
+  projected -> [c0, c1], extent at least 1 / 25; when c0 <= b1 the curve is translated (TranslateDriveCurve 0x1804c99c0: the matrix
+  from BuildMatrixFromPoints(1, P, P, P), Invert4X3Matrix of the target's, MultiplyTwo4X3Matrices, its translation row put into an identity
+  4x4, MaCurve::SetTransform) to P + (|c0 - b1| + 1 (25)) view; otherwise the gap c0 - b1 is used, at least 1 (25). A curve with
+  IsPointInView (linear and |unit(end - start) . view| >= 0.9999999) or IsCurveFlippingInView (vtable +0x68: the tangents' cross products
+  with the view change sign along the hunting points, or one is shorter than 1e-12) is skipped and this[0x180] set (Some Curves could not
+  be projected ..., mccoreres 489). Else length = -2 (curve extent + box extent + gap); a composite (CurveType 7) is broken at slope
+  discontinuities of 2.5 degrees (BreakAtSlopeDiscontinuities 0x1803e5c50: consecutive curves whose unit end / start derivatives' dot is
+  below cos 2.5 deg start a new piece; a piece of one curve is that curve's Copy, of several a MaCompositeCurve(list, false); the
+  composite's transform copied to every piece); each piece checked again (IsPointInView / +0x68) and made MaTabcylSurf(piece, view,
+  length); a non-composite curve: MaTabcylSurf(Copy (vtable +0x128), view, length).
+- MaTabcylSurf (ctor 0x1804b28f0; vtable [26] EvaluateSrf 0x1804b2b60): +0x90 length, +0x98 the unit vector, +0xb0 the curve;
+  SetMinMaxParams(curve +0x28, curve +0x30, 0, 1). U allowable = the curve's TMin / TMaxAllowable (vtable +0x108 / +0x110), V 0 .. 1.
+  Patch boundary lists = MaSurface's (0x180486050 / 0x180486090: the range's two ends). EvaluateSrf(order, u, v): C = MaCurve::Evaluate(
+  order, u); P = v length dir + C ((v length) dir.k + C.k); order >= 1: Su = C', Sv = dir length, N = (Sv.z Su.y - Sv.y Su.z, Sv.x Su.z -
+  Su.x Sv.z, Su.x Sv.y - Sv.x Su.y), negated when +0x10; MaSurface::VerifyNormal's retry loop (as MaNURBSurf's); order >= 2: Suu = C'',
+  Suv = Svv = 0; order 3: Suuu = C''', the rest 0.
+- MaCurve::Evaluate 0x180400b00: reversed (+0x20): t = (t0 + t1) - t; +0x110 (a periodic shift) added and wrapped by TMaxAllowable; the
+  class's EvaluateCrv (vtable +0x148); reversed -> ReverseDerivatives 0x180408780 (order 1: the derivative x -1; order >= 2: a mirror matrix
+  about the unit first derivative (MirrorMatrix4x3) applied to the derivatives); +0x22 -> TransformDerivatives 0x180409730
+  (TransformPosition4X4 0x1808ecfb0: x' = m4 y + m0 x + m8 z + m12 per row; TransformVector4X4 0x1808ed040 the same without m12).
+  ReverseDerivatives' order >= 2 path: the plane (unit D1 by FUN_18000f1d0 - not dumped -, its offset n . P) -> MirrorMatrix4x3 0x1808ec520
+  (a frame from the normal, Invert4X3Matrix, a diag(-1, 1, 1) matrix from .data 0x18143dab0.., two MultiplyTwo4X3Matrices) applied by
+  TransformVector 0x1808ed0c0 (rows m0..2, m4..6, m8..10) to D1, D2 (and D3): mathematically -D1 and D2 mirrored, with the rounding of
+  those products - a bit-exact port needs it (the march asks order 2 of the drive surface, e.g. PointMinDist). MaLine::EvaluateCrv: (P1 - P0) t + P0, D1 = P1 - P0, the
+  higher derivatives 0; T range 0 .. 1. MaCompositeCurve::EvaluateCrv: U = t U[n] + U[0] over the u list +0x148, the span found by the
+  first U[k] >= U, the sub-curve evaluated at ((U - U[k-1]) / max(U[k] - U[k-1], 1e-12)) (t1 - t0) + t0, a trimmed sub-curve's
+  derivatives scaled by (t1 - t0)^k, then all by 1 / span^k; T range 0 .. 1.
+- GenUVKeepPoint 0x1804c7fe0 (MaTrimSurfToCurves; GenKeepPtStatus 0x1804c7a70 is empty): one part surface -> MaSurface::PointMinDist(
+  hunting, the keep point, .., limit) (u, v); several: the loops' intersections with the face's outer loop (FindAllLoopIntersections,
+  UVPointRelative of the pcurves' ends / +-0.001 around each crossing, IsUVInRange) and GenUVKeepFromPCurve 0x1804c7a80 (207 lines, not
+  read), else 19 samples per pcurve tested with MaFace::IsUVActive.
+- Port plan (done 2026-12-05 except arcs / splines, see 4.1): (1) a tabcyl kind in mcsrfint.c ISrf (is_eval dispatch, du / dv_allow from the curve's allowable range,
+  patch_list = the range ends, the flow lines' sharp nodes NOT DECODED for a non-NURBS surface - MaSurface::Flowline 0x1804845f0 /
+  MaCurve::HasSharpNodes 0x180403000 to read); (2) the curve side: MaLine, MaCompositeCurve (GenUList 0x1803e7ab0, SetCurveSenses
+  0x1803eade0, EvaluateCrv, BreakAtSlopeDiscontinuities, hunting points + GenMinMaxBox), ReverseDerivatives' mirror (MirrorMatrix4x3,
+  TransformVector, FUN_18000f1d0), TransformPosition4X4 / TransformVector4X4 (decompiled: trim_crv_xf.c); arcs and splines
+  later; (3) mi_trim_to_curves_view in mcsrftrim.c on mi_trim_to_surfs' part side; (4) peloader --trimcrv: the --trim surface + chains of
+  MaLine(p_3d, p_3d) put into a MaCompositeCurve as GenCurveFromChain does (Init, +0x128 count, AllocArrays, senses +0x140, GenUList,
+  SetContinuityLevel, SetCurveSenses), MaTrimSurfToCurvesByView, DoTrim with the GenUVKeepPoint slot hooked as --trim; (5) the command
+  (trim_surface_2 FUN_180323340, section 2's prompts / codes, panel surfacetrimtocurvesmanagerview.baml) with Normal projection
+  (MaTrimSurfToCurvesOnSurf, MaSurfProjectedCurve ~9 900 lines) greyed NOT PORTED.
+
+### 4.1 Port status (2026-12-05, branch srf-trimcrv)
+- Kernel (viewer/mccrvview.c, new): MaCurve::Evaluate 0x180400b00 with ReverseDerivatives 0x180408780 (order 1: x -1; order >= 2:
+  MirrorMatrix4x3 0x1808ec520 = Invert4X3Matrix 0x1808ec440 / MultiplyTwo4X3Matrices 0x1808ec850 in the DLL's association order, the .bss
+  diag(-1, 1, 1) assumption confirmed by the oracle) and TransformDerivatives; MaLine::EvaluateCrv; MaCompositeCurve (EvaluateCrv, GenUList,
+  SetCurveSenses, BreakAtSlopeDiscontinuities, Length); the hunting points (BinaryPointsAtTol 10 deg / 5000 through mcsrfint.c mi_bin_pts), the
+  box, IsLinear / IsPointInView / IsCurveFlippingInView; AnalyzeCrvForMinMaxStepSize; GenTabcylSrfs + TranslateDriveCurve (the decompile misses
+  the jump at 0x1804c969e: a gap below 1 in / 25 mm also translates the curve); MaTabcylSurf (an ISrf with xs / xev: is_eval dispatches to it,
+  U / V allowable 0 .. 1, is_smooth 1). mcsrfint.c: ComputeIntersections(true) = BuildUnTrimmedIntersectionLoops (mi_ss_untrimmed: the hook
+  gets the march without the curve fit; the part loop is a MaParameterCurve of the march on the whole part surface). mcsrftrim.c
+  mi_trim_to_curves_view = DoTrim (one part surface: GenUVKeepPoint's PointMinDist; more than one: refused, GenUVKeepFromPCurve 0x1804c7a80
+  NOT DECODED).
+- Oracle tools/tests/srftrimcrv_oracle.sh (peloader --trimcrv / --mirror43, mccore_trimcrv.c; formats/oracle_results.md): MirrorMatrix4x3
+  2000 / 2000 identical; DoTrim 711 cases (every stored surface of the 2017 Mill Advanced PC geometry files x 4 views x 3-4 line chains x 4
+  heights): 710 within 1e-9, 706 bit-identical (4 differ in the last bit of a loop point), 111 with the curve-flip flag; 1 case (47 loops)
+  crashes both sides (the DLL in TrimToLoopsNew, ours over the 4 GB ulimit in face_split).
+- The command (viewer/core_ui/cui_srftrim.c G_STRIMC, the ribbon button trim_surface_2 ungreyed): FUN_180323340's loop (select_ents 7494 /
+  7493, chain_it 7435, the keep pick 4870 / 5431 with dyno_surf mode 3, param_4 0), the panel surfacetrimtocurvesmanagerview.baml (defaults
+  .data 0x18064f478), the codes above (4 / 5 Reselect, 6..10 / 0xd the rebuild rules, 7 always), Apply / OK / Cancel (the shared commit),
+  undo (one step per build), mccoreres 489 / 5494. Scenes srf_trimc_cmd / _apply / _reselect / _arc (tools/tests/srf_scenes.txt).
+- NOT PORTED / NOT DECODED: Normal projection (the radio and the distance box greyed); several surfaces (refused with a message); arcs /
+  splines / surface curves in a chain (GenCurveFromChain's MaCurve::LoadCurve of types 4 / 8 / 0x80 / 0x400: refused);
+  PreProcessDiscontinuousSplines; the 0x8000 status-bar codes (0x15: a Cplane change rebuilds); the toolpath substitution (as Trim to
+  Surfaces: refused when an operation uses a surface that would be replaced); the check boxes' IsEnabled rules.

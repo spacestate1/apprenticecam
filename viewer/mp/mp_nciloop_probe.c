@@ -346,7 +346,9 @@ static int prb_cmd(Nci *N, int var)
     unsigned o = r->probe_opt;
     if (var == vi(r, "comment_probe$")) {
         if (o & 0x300) prb_comment_output(N);
-        /* else CommandVariableOutput returns 2 (the variable is output as a value): NOT DECODED here (ours: nothing) */
+        /* else CommandVariableOutput returns 2: OutputVariable @1800dd320 case 900 -> caseD_389 (mcpost l.127087-127107) appends
+           local_res20 = DAT_18020d4db = "" (no text, no pad) and clears the one-shot no_spc$ (this[0x1ba] = 0) */
+        else r->nospc_once = 0;
         return 1;
     }
     if (var == vi(r, "probe_head$")) { if (prb_on(N)) prb_head_tail(N, 1, 0); return 1; }

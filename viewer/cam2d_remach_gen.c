@@ -5,6 +5,7 @@
 
 static CamPrevOpsFn g_prev_ops_fn;
 void cam_set_prev_ops_fn(CamPrevOpsFn fn) { g_prev_ops_fn = fn; }
+CamPrevOpsFn cam_get_prev_ops_fn(void) { return g_prev_ops_fn; }
 
 /* op->p.file_op_id's predecessors in F.ops: their stored NCI, Control = record 0x5d0 == 1, the +0x5d8 translation as read by verify_2d_operation (more2 l.410-418) */
 int cam_prev_op_entry(const McamFile *f, int i, CamPrevOp *e) {

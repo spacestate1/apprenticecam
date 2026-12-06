@@ -34,6 +34,11 @@ int xt_body_order(const XtSchema *s, const uint8_t *xb, size_t n, int **edges, i
 int xt_body_order_nodes(const XtSchema *s, const uint8_t *xb, size_t n, int nodes, int **edges, int *ne, int **faces, int *nf, char *err);   /* nodes: node indices */
 /* each FACE node's node_id in node order (Parasolid's id of the face in its body, the same in every transmit of the body); count, -1 */
 int xt_face_node_ids(const XtSchema *s, const uint8_t *xb, size_t n, int **ids, char *err);
+/* mp-colors: each FACE node's Mastercam colour (CNC/mcColor, FUN_1800486c0) in node order, -1 = none; count, -1 (err) */
+int xt_face_colors(const XtSchema *s, const uint8_t *xb, size_t n, int **col, char *err);
+/* the XT with face colours changed as SldSetFaceColor / SldClearFaceColor do (xt_mesh.c): want[i] per FACE node in node order, -2 = left
+   as it is, -1 = cleared, 0..255 = set; 1 = ok (*out malloc'd), 0 (err) */
+int xt_set_face_colors(const XtSchema *s, const uint8_t *xb, size_t n, const int *want, int nwant, uint8_t **out, size_t *outn, char *err);
 
 typedef struct {     /* one edge of a loop, mm: type 2 line a->b, 4 arc (XY plane: centre c, radius r, start angle a0, sweep sw) */
     int type; double a[3], b[3], c[3], r, a0, sw;

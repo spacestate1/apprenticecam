@@ -11,7 +11,7 @@
  * Refused (NOT DECODED / NOT PORTED, with a message): the stock on the right spindle / bottom turret (polygons 0x1c..0x1e),
  * entry / exit vectors (op +0x888), corner strategies (op +0x1358: RoughStrategy1..5 / FinishStrategy1..3), cutter
  * compensation in control / wear / reverse wear (op +0x568 1..3), surface-speed feeds (op +0x32e), the finish spindle
- * override (op +0x13a9), the return to reference point (op +0x292), planes other than the measured ones. */
+ * override (op +0x13a9), planes other than the measured ones. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,8 +145,10 @@ static int one_pass(W *w, const LfIn *in, const G *g, double offset, int rough, 
     r2.y -= -g->sa0 * od(in, PRM + 0x48);
     if (back) r2.y += rd(t, 0x58); else if (front) r2.y += rd(t, 0x48);
     /* OutputOnePass: computer / wear / reverse wear comp (op +0x568 & ~3 == 0, != 1): the contour moved by -(ltool_rec +0x30, +0x38)
-       (the tool's reference point), plus the view origin op +0x720 (0: checked) */
+       (the tool's reference point), plus world_to_view(the view origin op +0x720, view op +0x6d2) (Top, checked: the origin itself) - xlate_lctour
+       by the sum */
     if ((cc & 0xfffc) == 0 && cc != 1) { r1.x -= rd(t, 0x30); r1.y -= rd(t, 0x38); r2.x -= rd(t, 0x30); r2.y -= rd(t, 0x38); }
+    { double ox = rd(in->rec + OPB, 0x720), oy = rd(in->rec + OPB, 0x728); r1.x += ox; r1.y += oy; r2.x += ox; r2.y += oy; }
     /* CLEntryExit::enter_contour 0x18003f7d0: add_rapid_from_prev_pt, then wr_lin_move(gcode fmt +0x293e or
        NCI_GCODE 0 - both 0 here) to the first record.
        CORRELATED (decision L-3; matched to millturn op 1, not traced): the op's first move goes straight to the pass start - the
@@ -291,13 +293,15 @@ int lathe_face_gen(const LfIn *in, LfMove **out, int *nout, char *err, size_t er
     if (ob(in, 0x32e)) { snprintf(err, errn, "Lathe Face: surface-speed feed (op +0x32e: feedrate_from_surface_finish) is NOT DECODED"); return 0; }
     if (ob(in, PRM + 0x10) && ob(in, 0x139a) && ob(in, 0x13a8) == 0x53) { snprintf(err, errn, "Lathe Face: the finish feed override in surface feed (op +0x13a8 'S') is NOT DECODED"); return 0; }
     if (ob(in, PRM + 0x10) && ob(in, 0x13a9)) { snprintf(err, errn, "Lathe Face: the finish spindle speed override (op +0x13a9: wr_dwell_ss record) is NOT PORTED"); return 0; }
-    if (ob(in, 0x292)) { snprintf(err, errn, "Lathe Face: the return to the reference point (op +0x292: SendLToolHome calc_lathe_ref_pt) is NOT DECODED"); return 0; }
+    /* op +0x292 (the return to the end reference point): SendLToolHome 0x180114f90 after the engine - lathe_rapid.c (calc_lathe_ref_pt, 2026-12-03) */
     /* planes: the op's view (op +0x6d0, ent 0x738) Top at the origin (world_to_view = identity; op +0x720 = 0), the tool plane
        (op +0x570, ent 0x5d8) the one measured (rows (0,1,0) (0,0,1) (1,0,0) at the origin: XY_to_lathe NOT DECODED for others) */
     {
         static const double TP[9] = { 0, 1, 0, 0, 0, 1, 1, 0, 0 }, ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         int okv = r16(R, 0x738 + 2) == 1;
         for (int k = 0; k < 9; k++) { if (rd(R, 0x738 + 8 + 8 * k) != ID[k]) okv = 0; if (rd(R, 0x5d8 + 8 + 8 * k) != TP[k]) okv = 0; }
+        /* a view origin (op +0x720): OutputOnePass adds it (below), but the Face's other inputs with it are not traced - TUTORIAL #1 op 1 (origin
+           -1.5434) came out 71 moves against 11 stored with only that (2026-12-03): still refused */
         for (int k = 0; k < 3; k++) { if (rd(R, 0x738 + 0x50 + 8 * k) != 0 || rd(R, 0x5d8 + 0x50 + 8 * k) != 0) okv = 0; }
         if (!okv) { snprintf(err, errn, "Lathe Face: the op's view / tool plane are not the ones measured (Top view, lathe tool plane at the origin); XY_to_lathe for others is NOT DECODED"); return 0; }
     }

@@ -59,7 +59,8 @@ void ask_ok(void) {
         if (!t[0]) return;                                     /* empty: keeps the old name */
         if (!strcasecmp(t, "Undefined")) { cui_message("Toolpath Manager", "Naming a group 'UNDEFINED' is not allowed."); return; }
         if (!strcmp(t, cm_group == 2 ? tp_grp_name : mach_grp_name)) { cui_message("Toolpath Manager", "Group already exists with the same name."); return; }
-        if (cm_group == 2) grp_set_name(t);                    /* the machine group's record +4 (cui_grpprops.c: one source) */
+        if (cm_group == 2 && cm_mgid && cm_mgid != F.grp_id) mg_rename_other(cm_mgid, t);   /* another machine group (machine_group.md 7) */
+        else if (cm_group == 2) grp_set_name(t);               /* the machine group's record +4 (cui_grpprops.c: one source) */
         else snprintf(tp_grp_name, sizeof tp_grp_name, "%s", t);
         doc_dirty = 1;
     }
@@ -67,7 +68,7 @@ void ask_ok(void) {
 }
 /* the edit ends: Enter / focus lost = OnEndlabeledit with the text, Esc = no text (the label stays) */
 void ask_end(int commit) { if (commit) { int a = ask.act; ask_ok(); if (ask.act == a) ask.act = 0; } else ask.act = 0; }
-void grp_rename_begin(void) { ask_open(CM_GRP_RENAME, "Rename", "", cm_group == 2 ? mach_grp_name : tp_grp_name, NULL, NULL); }
+void grp_rename_begin(void) { ask_open(CM_GRP_RENAME, "Rename", "", cm_group == 2 ? (cm_mgid ? mg_group_name(cm_mgid) : mach_grp_name) : tp_grp_name, NULL, NULL); }
 int grp_renaming(int group) { return ask.act == CM_GRP_RENAME && cm_group == group; }   /* group 2 = the machine group, 1 = the toolpath group */
 
 /* ------------------------------------------------------------------------------------------------ operation rename */

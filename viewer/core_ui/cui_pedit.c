@@ -456,16 +456,124 @@ int pe_fl_apply2(int commit, int cham, double radius, double d2, int overflow, i
 }
 /* SPE-3 (2): the stored op ex_pe_op read, FILL (the fillet panel, cui_fillet.c) writes the panel's values / items / picks into it, the op spliced
    back (sld_op_write) and previewed (commit 0) / committed (commit 1). 2 = the op came out byte for byte as stored (nothing to rebuild) */
+/* sld-xform-edit (formats/solid_xform.md 6): a NEW Constant Fillet / Chamfer on a part solid (ex_pe_op == its op count). Mastercam: sld_fillet / sld_chamfer
+   with no op (the new-op path, formats/solid_fillet.md 6.2) - a new SldFilletOp / SldChamferOp appended to the solid's history (McOpsFile add, the op id the
+   next one), its picks the records naming the picked faces / edges (mcEptrPtr) + their box centres, and the solid regenerated (FUN_18026b6b0: the new op's
+   names made by its regen). Here: the op made as cui_sldsave.c makes a new one (base +0x40 / +0x41 = 0 / 12, the solid's eptr), filled by the panel (FILL),
+   appended to a copy of the block (count + 1, the position + 1 when it was at the end), and replayed by pe_commit_raw / pe_preview_raw (pe_regen: the
+   replay's own records for the new op, sld_names_rewrite) */
+extern int fl_cham;
+static int pe_new_blend(const Solid *S, SldOp *op, char *why, size_t wn) {
+    memset(op, 0, sizeof *op);
+    if (fl_cham < 0 || fl_cham > 3) { snprintf(why, wn, "only a Constant Fillet or a Chamfer is added to a part solid here (NOT PORTED: the others)"); return 0; }
+    op->type = fl_cham ? SLD_OP_CHAMFER : SLD_OP_FILLET; op->cls = fl_cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;
+    snprintf(op->name, sizeof op->name, "%s", fl_cham == 1 ? "One Distance Chamfer" : fl_cham == 2 ? "Two Distance Chamfer" : fl_cham == 3 ? "Distance and Angle Chamfer" : "Constant Radius Fillet");
+    { SldOp l; if (!S->nops || !pe_read_op(S, S->nops - 1, &l, why, wn)) return 0; op->fver = l.fver; op->ver = l.ver; sld_op_free(&l); }   /* the file / op version as the solid's last op (one McOpsFile) */
+    op->x40 = 0; op->x41 = 12;
+    uint32_t id = 0; for (int i = 0; i < S->nops; i++) if ((uint32_t)S->ops[i].id >= id) id = (uint32_t)S->ops[i].id + 1; op->id = id;
+    if (S->ops_n >= 18) memcpy(&op->solid_eptr, S->ops_raw + 10, 8);
+    op->e1 = calloc(1, sizeof *op->e1); op->e2 = calloc(1, sizeof *op->e2); op->p3 = calloc(1, 8);
+    op->ida = calloc(1, 8); op->pta = calloc(1, sizeof *op->pta); op->idb = calloc(1, 8); op->ptb = calloc(1, sizeof *op->ptb); op->bfl = calloc(1, 1);
+    op->r48 = calloc(1, 1); op->r60 = calloc(1, 1);
+    return 1;
+}
+static uint8_t *pe_append_op(const Solid *S, const SldOp *op, size_t *n, char *why, size_t wn) {
+    size_t bn = 0; uint8_t *body = sld_op_write(op, &bn);
+    if (!body) { snprintf(why, wn, "the op is not writable"); return NULL; }
+    if (S->ops_n < 22) { free(body); snprintf(why, wn, "no history block"); return NULL; }
+    *n = S->ops_n + 8 + bn; uint8_t *b = malloc(*n); memcpy(b, S->ops_raw, S->ops_n);
+    uint32_t t = (uint32_t)op->type, z = (uint32_t)bn, cnt, pos; memcpy(b + S->ops_n, &t, 4); memcpy(b + S->ops_n + 4, &z, 4); memcpy(b + S->ops_n + 8, body, bn);
+    memcpy(&cnt, b + 18, 4); memcpy(&pos, b + 6, 4); if (pos == cnt) pos++; cnt++; memcpy(b + 18, &cnt, 4); memcpy(b + 6, &pos, 4);
+    free(body); return b;
+}
 int pe_fl_apply_cb(int commit, int (*fill)(SldOp *op, char *why, size_t wn), char *why, size_t wn) {
     int si = ex_pe_si; if (si < 0) return 0;
-    const Solid *S = &F.solids[si]; SldOp op;
-    if (!pe_read_op(S, ex_pe_op, &op, why, wn)) return 0;
+    const Solid *S = &F.solids[si]; SldOp op; int app = ex_pe_op == S->nops;
+    if (app ? !pe_new_blend(S, &op, why, wn) : !pe_read_op(S, ex_pe_op, &op, why, wn)) return 0;
     if (!fill(&op, why, wn)) { sld_op_free(&op); return 0; }
-    size_t rn = 0; uint8_t *raw = pe_splice_op(S, ex_pe_op, &op, &rn, why, wn); sld_op_free(&op);
+    size_t rn = 0; uint8_t *raw = app ? pe_append_op(S, &op, &rn, why, wn) : pe_splice_op(S, ex_pe_op, &op, &rn, why, wn); sld_op_free(&op);
     if (!raw) return 0;
     if (rn == S->ops_n && !memcmp(raw, S->ops_raw, rn)) { free(raw); if (commit) pe_preview_end(); return 2; }
     if (commit) pe_preview_end();
     return commit ? pe_commit_raw(si, raw, rn, why, wn) : pe_preview_raw(si, raw, rn, why, wn);
+}
+/* ---- sld-next: Solids > Modify > Thicken on a sheet solid (formats/solid_thicken.md 4). sld_do_thicken 0x18016b540: SolidsThickenApp (ctor
+   FUN_18016bfa0) -> sld_new_thicken 0x18016b1e0 -> sld_thicken(body, P, name, NULL, 0x1c, false) 0x18016b250: PK_BODY_ask_type must be a sheet
+   (0x15e2, else nothing); the solid's McOpsFile (sld_get_opfile); ps_thicken_sheet_op(new op id FUN_180268fd0, body, front, back, 0x1c); then a new
+   SldThickenOp (FUN_18028c0b0, 0xb0 bytes) with the name (FUN_180265610), the id (FUN_1802654e0), +0x18 = the solid, P copied to op+0x90 (0x20
+   bytes), its records from the tracking (FUN_180265420 / FUN_1802656b0) and added to the history (FUN_180262b50) - the same solid entity, one op
+   more. Here: the op appended to the part solid's history block (as pe_new_blend / pe_append_op for a Fillet) and the history replayed with the
+   names (pe_commit_raw -> pe_regen: the new op's records are the replay's own, sld_names_rewrite - as SXE-5). A sheet kept as an imported-style
+   brick (Solid.brep: From Surfaces / Remove Faces / an import) is first given its brick history (pe_brick_hist), i.e. what the save writes for it. */
+
+/* an imported-style brick (Solid.brep) as the solid the save would write (mcam_saveops.c's imported path, formats/solid_import_save.md 4): one
+   SldBodyOp = the body's own XT copy with CNC/mcEntinfoPtr (FUN_18026fa70) and the records of ps_import_solid (FUN_1802656b0: one per edge, then
+   one per face, kind 0 / 0x34, ids 0x30 apart); the solid's XT = the body. The solid becomes a history solid made here (Solid.xnew: saved through
+   cui_sldsave.c add_xformed, its history replayed again) */
+int pe_brick_hist(int si, char *why, size_t wn) {
+    Solid *S = &F.solids[si];
+    if (!S->brep) return 1;
+    OcsBody *b = ocs_from_brep(S->brep, S->brep_n); if (!b) { snprintf(why, wn, "the solid's BRep cannot be read"); return 0; }
+    int ver = F.major >= 0x13 ? 0x1c : 0x1a, pk = ver >= 0x1c ? 28 : 27;   /* sld_save_solids' table (mcam_saveops.c: 0x13 -> 0x1c / Parasolid 28, X9 0x12 -> 0x1a / 27) */
+    double scale = mcam_is_metric(&F) ? 1000.0 : 1000.0 / 25.4;
+    char key[80], bkey[90], e[300] = ""; snprintf(key, sizeof key, "%s", S->name); snprintf(bkey, sizeof bkey, "%s_bo", key);
+    int ne = 0, nf = 0, ne2 = -1, nf2 = -1; size_t xn = 0, bn = 0;
+    uint8_t *xt = ocs_xt_ex(b, scale, pk, key, NULL, 0, &xn, &ne, &nf, e, sizeof e);
+    uint8_t *bx = xt ? ocs_xt_ex(b, scale, pk, bkey, NULL, 1, &bn, &ne2, &nf2, e, sizeof e) : NULL;
+    ocs_unref(b);
+    if (!bx || ne != ne2 || nf != nf2) { free(xt); free(bx); snprintf(why, wn, "the solid's XT is not written (%s)", e[0] ? e : "the body op's copy differs"); return 0; }
+    SldOp op; memset(&op, 0, sizeof op);
+    op.type = SLD_OP_BODY; op.cls = SLD_CLS_BODY; op.name[0] = 0; op.id = 0; op.x40 = 0; op.x41 = 0x0c; op.fver = ver; op.ver = ver;   /* mc_create_body_op 0x18002b610 */
+    op.bxt = bx; op.nbxt = bn;
+    op.n1 = ne + nf; op.e1 = calloc((size_t)op.n1 + 1, sizeof *op.e1);
+    for (int i = 0; i < op.n1; i++) { op.e1[i].id = 0x10000000ull + 0x30ull * (uint64_t)i; op.e1[i].kind = i < ne ? 0 : 0x34; }
+    op.e2 = calloc(1, sizeof *op.e2); op.p3 = calloc(1, 8);
+    op.ida = calloc(1, 8); op.pta = calloc(1, sizeof *op.pta); op.idb = calloc(1, 8); op.ptb = calloc(1, sizeof *op.ptb); op.bfl = calloc(1, 1);
+    op.r48 = calloc(1, 1); op.r60 = calloc(1, 1);
+    SldOpsHdr h = { 0, 1, 0, 1, 0 };
+    size_t rn = 0; uint8_t *raw = sld_opsfile_write(&h, &op, 1, &rn);
+    sld_op_free(&op);
+    if (!raw) { free(xt); snprintf(why, wn, "the brick's history is not writable"); return 0; }
+    free(S->brep); S->brep = NULL; S->brep_n = 0;
+    S->xt = xt; S->xt_size = xn; S->ops_raw = raw; S->ops_n = rn; S->ver = ver; S->xnew = 1; S->vfile = 1; S->expanded = 1;
+    mcam_solid_reindex(S, ver);
+    return 1;
+}
+/* the SLD_THICKEN_PARAMS of a new op: +0 1 (the app's ctor sets app+0x2bf0 = 1), +4 direction (0 Direction 1, 1 Direction 2, 2 Both), +8 Direction 1
+   thickness, +0x10 Direction 2 thickness, +0x18 0 (solid_thicken.md 1) */
+static int pe_thicken1(int si, int dir, double t1, double t2, const char *name, char *why, size_t wn) {
+    Solid *S = &F.solids[si];
+    if (!S->hist_ok || !S->nops) { snprintf(why, wn, "its history is not readable here (ops version 0x19 or later)"); return 0; }
+    SldOp op; memset(&op, 0, sizeof op);
+    op.type = SLD_OP_THICKEN; op.cls = SLD_CLS_THICKEN;
+    snprintf(op.name, sizeof op.name, "%s", name && name[0] ? name : "Thicken");   /* sld 722 */
+    { SldOp l; if (!pe_read_op(S, S->nops - 1, &l, why, wn)) return 0; op.fver = l.fver; op.ver = l.ver; sld_op_free(&l); }
+    op.x40 = 0; op.x41 = 12;
+    uint32_t id = 0; for (int i = 0; i < S->nops; i++) if ((uint32_t)S->ops[i].id >= id) id = (uint32_t)S->ops[i].id + 1; op.id = id;   /* FUN_180268fd0 */
+    if (S->ops_n >= 18) memcpy(&op.solid_eptr, S->ops_raw + 10, 8);
+    op.FP[0] = 1; memcpy(op.FP + 4, &dir, 4); memcpy(op.FP + 8, &t1, 8); memcpy(op.FP + 0x10, &t2, 8);
+    op.e1 = calloc(1, sizeof *op.e1); op.e2 = calloc(1, sizeof *op.e2); op.p3 = calloc(1, 8);
+    op.ida = calloc(1, 8); op.pta = calloc(1, sizeof *op.pta); op.idb = calloc(1, 8); op.ptb = calloc(1, sizeof *op.ptb); op.bfl = calloc(1, 1);
+    op.r48 = calloc(1, 1); op.r60 = calloc(1, 1);
+    size_t rn = 0; uint8_t *raw = pe_append_op(S, &op, &rn, why, wn); sld_op_free(&op);
+    if (!raw) return 0;
+    return pe_commit_raw(si, raw, rn, why, wn);
+}
+/* (ours) a brick given its history for the Thicken and then refused goes back to the brick it was (the Thicken changes nothing then); after an OK
+   the undo step (U_PEDIT) goes back to the brick's one-op history - the same solid as saved (formats/solid_thicken.md 4) */
+int pe_thicken(int si, int dir, double t1, double t2, const char *name, char *why, size_t wn) {
+    if (si < 0 || si >= F.nsolids || F.solids[si].deleted) { snprintf(why, wn, "no such solid"); return 0; }
+    Solid *S = &F.solids[si];
+    if (!S->brep && !S->xt) { snprintf(why, wn, "no such solid"); return 0; }
+    Solid old = *S; uint8_t *ob = NULL;
+    if (S->brep) { ob = malloc(S->brep_n ? S->brep_n : 1); memcpy(ob, S->brep, S->brep_n); if (!pe_brick_hist(si, why, wn)) { free(ob); return 0; } }
+    if (pe_thicken1(si, dir, t1, t2, name, why, wn)) { free(ob); return 1; }
+    if (ob) {
+        S = &F.solids[si]; free(S->xt); free(S->ops_raw); free(S->ops);
+        S->xt = NULL; S->xt_size = 0; S->ops_raw = NULL; S->ops_n = 0; S->ops = NULL; S->nops = 0; S->hist_ok = 0;
+        S->brep = ob; S->brep_n = old.brep_n; S->ver = old.ver; S->xnew = old.xnew; S->expanded = old.expanded;
+    }
+    return 0;
 }
 int pe_read_stored_op(int si, int k, SldOp *op, char *why, size_t wn) { return si >= 0 && si < F.nsolids && pe_read_op(&F.solids[si], k, op, why, wn); }
 /* the fillet panel's preview (commit 0) / OK (commit 1) of the edited op ex_pe_si / ex_pe_op */

@@ -583,10 +583,12 @@ int part_tools_list(const uint8_t *rec, size_t n, Tool **out) {
  *    2017 store branches. Bytes the readers discard (NOT DECODED) are kept as read.
  * Verified: every archive of the 16 user parts and the test exports, and 128 of 141 in Mastercam's shared / sample files
  * (the rest: lathe classes, pre-X9 schemas - refused), is rewritten
- * byte for byte (spec 10.3). */
+ * byte for byte (spec 10.3); with the 2018 layouts (spec 12.1) 1484 of the 1502 archives of the 1537-file corpus (X9 533, 2017 556,
+ * 2018 393; the 18 others refused: lathe classes, pre-X9 / 0x1c schemas). */
 
-enum { W_END, W_U8, W_I16, W_I32, W_F64, W_GUID, W_CSTR, W_RAW, W_BLOB, W_GLIST, W_OBJ, W_OPTOBJ, W_PROF, W_COOL, W_SEGS };
-enum { M_SLOT = 0xf000, M_NONE, M_COOL, M_SEGS, M_MFR };    /* pseudo members: TlObject slot, discarded bytes, the
+enum { W_END, W_U8, W_I16, W_I32, W_F64, W_GUID, W_CSTR, W_RAW, W_BLOB, W_GLIST, W_OBJ, W_OPTOBJ, W_PROF, W_COOL, W_SEGS,
+       W_EMB, W_ZCOUNT };     /* W_EMB: an embedded member of chain FD.n (2018); W_ZCOUNT: an i32 count that must be 0 (2018) */
+enum { M_SLOT = 0xf000, M_NONE, M_COOL, M_SEGS, M_MFR, M_LOC, M_GFILES, M_ACCESS };    /* pseudo members: TlObject slot, discarded bytes, the
                                                                 embedded coolant, the segment list, the manufacturer ID */
 typedef struct { unsigned char k; unsigned short off, n; } FD;       /* kind, object member (spec 3), W_RAW length */
 
@@ -675,6 +677,27 @@ static const FD FD_Coolant1[] = { { W_RAW, 0x48, 21 * 4 }, { W_END, 0, 0 } };
 /* TlManufacturer v1 (tlcore Serialize 0x18000a0b0: no fields), TlToolGrade v1 (Serialize 0x18000fc6d: GUID +0x48) */
 static const FD FD_Mfr1[] = { { W_END, 0, 0 } };
 static const FD FD_Grade1[] = { { W_GUID, 0x48, 0 }, { W_END, 0, 0 } };
+/* 2018 parts (file major 0x14): no 2018 dll is decompiled; the layouts are the ones the reader measured on the 2018 corpus
+   (formats/mcam_2018.md 9: an exact parse of all 2018 mill archives; class schemas from the files' class tags). The writer
+   writes them as read (user decision TAW-1 PENDING). Member offsets: the 2017 members where a field equals the 2017 twin's
+   (mcam_2018.md 9 tlcmp.py); M_NONE = NOT DECODED. Embedded members: X::Serialize called directly (TlObject level + X level). */
+static const FD FD_AItem12[] = {
+    { W_CSTR, M_NONE, 0 }, { W_CSTR, M_NONE, 0 }, { W_CSTR, 0x60, 0 }, { W_I32, 0x80, 0 }, { W_U8, 0x84, 0 },
+    { W_GUID, 0x88, 0 }, { W_GUID, 0xa0, 0 }, { W_GLIST, 0x100, 0 }, { W_U8, 0x85, 0 }, { W_U8, 0x86, 0 },
+    { W_F64, 0xd0, 0 }, { W_F64, 0xd8, 0 }, { W_PROF, 0xe0, 0 }, { W_OPTOBJ, 0xf0, 0 },
+    { W_EMB, M_LOC, CH_LOCATOR }, { W_EMB, M_GFILES, CH_GFILES }, { W_U8, M_NONE, 0 }, { W_END, 0, 0 } };
+static const FD FD_Tool17[] = {
+    { W_RAW, 0x158, LEGACY_N }, { W_I32, 0x130, 0 }, { W_I32, 0x134, 0 }, { W_I32, 0x138, 0 }, { W_CSTR, 0x140, 0 },
+    { W_U8, 0x148, 0 }, { W_I32, 0x150, 0 }, { W_I32, 0x14c, 0 }, { W_EMB, M_ACCESS, CH_ACCESS }, { W_END, 0, 0 } };
+static const FD FD_Holder7[] = { { W_CSTR, 0x130, 0 }, { W_I32, 0x138, 0 }, { W_CSTR, 0x140, 0 }, { W_CSTR, 0x150, 0 },
+    { W_I32, 0x148, 0 }, { W_I32, 0x158, 0 }, { W_EMB, M_ACCESS, CH_ACCESS }, { W_END, 0, 0 } };
+static const FD FD_Assy12[] = { { W_I32, 0x48, 0 }, { W_GUID, 0x78, 0 }, { W_GUID, 0x60, 0 }, { W_I32, 0x4c, 0 }, { W_I32, 0x50, 0 },
+    { W_I32, 0x54, 0 }, { W_F64, 0x90, 0 }, { W_U8, 0x58, 0 }, { W_F64, 0xa0, 0 }, { W_U8, M_NONE, 0 },
+    { W_EMB, M_ACCESS, CH_ACCESS }, { W_EMB, M_GFILES, CH_GFILES }, { W_END, 0, 0 } };
+static const FD FD_OpP2[] = { { W_COOL, M_COOL, 0 }, { W_F64, 0x48, 0 }, { W_F64, 0x50, 0 }, { W_F64, 0x58, 0 }, { W_F64, 0x68, 0 },
+    { W_F64, 0x60, 0 }, { W_I32, 0x70, 0 }, { W_U8, M_NONE, 0 }, { W_END, 0, 0 } };
+static const FD FD_Locator1[] = { { W_U8, M_NONE, 0 }, { W_RAW, M_NONE, 12 * 8 }, { W_END, 0, 0 } };
+static const FD FD_Coll1[] = { { W_ZCOUNT, M_NONE, 0 }, { W_END, 0, 0 } };   /* the items NOT DECODED: a count > 0 is refused */
 static const struct { int lev, schema; const FD *fd; } LAYOUT[] = {
     { L_TlObject, 1, FD_Object1 }, { L_TlObject, 2, FD_Object2 }, { L_TlAssemblyItem, 7, FD_AItem7 },
     { L_TlAssemblyItem, 9, FD_AItem9 }, { L_TlTool, 13, FD_Tool13 }, { L_TlTool, 15, FD_Tool15 },
@@ -687,6 +710,10 @@ static const struct { int lev, schema; const FD *fd; } LAYOUT[] = {
     { L_TlProfileArcSegment, 1, FD_Arc1 }, { L_TlOpParams, 1, FD_OpP1 }, { L_TlMillingOpParams, 1, FD_MillOpP1 },
     { L_TlHolemakingOpParams, 1, FD_HoleOpP1 }, { L_TlCoolant, 1, FD_Coolant1 }, { L_TlManufacturer, 1, FD_Mfr1 },
     { L_TlToolGrade, 1, FD_Grade1 },
+    /* 2018 */
+    { L_TlAssemblyItem, 12, FD_AItem12 }, { L_TlTool, 17, FD_Tool17 }, { L_TlToolMill, 13, FD_Mill12 }, { L_TlHolder, 7, FD_Holder7 },
+    { L_TlAssembly, 12, FD_Assy12 }, { L_TlOpParams, 2, FD_OpP2 }, { L_TlProfile, 3, FD_Profile2 }, { L_TlLocator, 1, FD_Locator1 },
+    { L_TlGraphicsFileCollection, 1, FD_Coll1 }, { L_TlAccessoryCollection, 1, FD_Coll1 },
 };
 static const FD *layout_of(int lev, int schema) {
     for (size_t i = 0; i < sizeof LAYOUT / sizeof *LAYOUT; i++) if (LAYOUT[i].lev == lev && LAYOUT[i].schema == schema) return LAYOUT[i].fd;
@@ -781,6 +808,8 @@ static void w_levels(Ar *a, WM *w, WO *o, int ch) {
             case W_OPTOBJ: { unsigned f = u8(a); it->p = xmalloc(1); it->p[0] = (uint8_t)f; it->n = 1; if (f) it->o = w_read_object(a, w); continue; }
             case W_PROF: it->o = w_embedded(a, w, CH_PROFILE); continue;
             case W_COOL: it->o = w_embedded(a, w, CH_COOLANT); continue;
+            case W_EMB: it->o = w_embedded(a, w, fd->n); continue;
+            case W_ZCOUNT: if (i32(a) != 0) a->err = 1; break;
             case W_SEGS: {
                 uint32_t n = u32(a);
                 if (n > (a->n - a->p) / 2) { a->err = 1; break; }
@@ -867,7 +896,7 @@ static void ww_levels(WW *o, WO *x) {               /* X::Serialize: Base::Seria
             case W_CSTR: ww_cstr(o, i->p, i->n); break;
             case W_OBJ: ww_object(o, i->o); break;
             case W_OPTOBJ: ww_put(o, i->p, 1); if (i->p[0]) ww_object(o, i->o); break;
-            case W_PROF: case W_COOL: ww_levels(o, i->o); break;
+            case W_PROF: case W_COOL: case W_EMB: ww_levels(o, i->o); break;
             case W_SEGS: ww_u32(o, (uint32_t)i->nv); for (int s = 0; s < i->nv; s++) ww_object(o, i->v[s]); break;
             default: ww_put(o, i->p, i->n); break;
             }
@@ -1144,4 +1173,81 @@ int part_tools_write(const uint8_t *rec, size_t n, PtEdit *ed, int ned, uint8_t 
     wm_free(&w);
     *out = o.b; *outn = o.n;
     return changed;
+}
+
+/* ---- DeleteByMachineGroup on the archive (formats/part_tools.md 12) ----
+ * TpPartToolList::DeleteByMachineGroup (mccore 0x1808f05e0) -> ToolSystem vfunc +0x248 (FUN_180a991f0) -> PartToolMgr vfunc +0x58
+ * (FUN_180ab2880): FUN_180ab2b90 = TlMgr::TransactionBegin (FUN_180aaff30), the lambda (_Do_call FUN_180ab6370 -> FUN_180aacb90), then
+ * TransactionCommit (FUN_180ab0cd0) when it returned true, else LogMastercamEvent "Failed to delete all tools in a machine group." and
+ * TransactionRollback (FUN_180ab3d10). FUN_180aacb90: ok = true; for each assembly of TlMgr::GetAssemblies (FUN_180731900: the +0x50
+ * object map in TlID order, the TlAssembly objects) whose GetMachineGroup (+0x4c) is the group, while ok: ok = TlMgr::Delete(its ID)
+ * (0x18073d100: the object and the slot-map / lathe slot-map entries naming the ID) && FUN_180ab1c90(its slot, 1) (the TL_ID record;
+ * the callback TL_DELETE here); then the lathe tools (GetLatheTools, +0x138 == group): not read here (lathe classes refuse the archive).
+ * In the archive (TlMgr::Serialize / PrepareObjectsForStoring, spec 10.1) an assembly is stored with its main tool (+0x60) and main
+ * holder (+0x78) under their own IDs; SetupAssemblies (mccore 0x180744bd0, decomp/mccore_tooladd.c l.4302) took them out of the
+ * object map into the assembly on load, so with the assembly they leave the archive - unless a kept assembly names the same ID. */
+static int wo_slot(WO *o) {
+    WI *i = w_item(o, L_TlObject, M_SLOT); if (!i) i = w_item(o, L_TlAssembly, M_SLOT);
+    int32_t s = -1; if (i && i->n == 4) memcpy(&s, i->p, 4);
+    return s;
+}
+static int32_t wo_i32(WO *o, int lev, int off) { WI *i = w_item(o, lev, off); int32_t v = 0; if (i && i->n == 4) memcpy(&v, i->p, 4); return v; }
+int part_tools_delete_mgroup(const uint8_t *rec, size_t n, int32_t mgroup, int (*tl_delete)(void *ctx, int32_t slot), void *ctx,
+                             uint8_t **out, size_t *outn, int32_t **slots, int *nslots) {
+    WM w; size_t start;
+    *out = NULL; *outn = 0; if (slots) *slots = NULL; if (nslots) *nslots = 0;
+    if (w_parse(&w, rec, n, &start)) { wm_free(&w); return -1; }
+    int nas = 0, ok = 1, ndel = 0;
+    int *ord = xmalloc(sizeof *ord * (size_t)(w.nitem + 1)), *gone = xcalloc((size_t)w.nitem + 1, sizeof *gone);
+    for (int i = 0; i < w.nitem; i++) {                     /* the assemblies in TlID order (GetAssemblies) */
+        int ch = chain_of(w.item[i].o->leaf);
+        if (ch < 0 || CHAIN[ch].kind != K_ASSY) continue;
+        int j = nas++; while (j > 0 && guid_less(w.item[i].key, w.item[ord[j - 1]].key)) { ord[j] = ord[j - 1]; j--; } ord[j] = i;
+    }
+    for (int k = 0; k < nas && ok; k++) {
+        WO *A = w.item[ord[k]].o;
+        if (wo_i32(A, L_TlAssembly, 0x4c) != mgroup) continue;
+        int32_t s = wo_slot(A);
+        gone[ord[k]] = 1; ndel++;
+        if (slots) { *slots = xrealloc(*slots, sizeof **slots * (size_t)(*nslots + 1)); (*slots)[(*nslots)++] = s; }
+        if (tl_delete && !tl_delete(ctx, s)) ok = 0;        /* FUN_180ab1c90 false: the loop stops, the transaction is rolled back */
+    }
+    free(ord);
+    if (!ok) { free(gone); wm_free(&w); return -2; }
+    if (!ndel) { free(gone); wm_free(&w); return 0; }
+    /* the removed assemblies' tool / holder objects, unless a kept assembly names them */
+    for (int i = 0; i < w.nitem; i++) if (gone[i] == 1) {
+        WO *A = w.item[i].o; WI *ti = w_item(A, L_TlAssembly, 0x60), *hi = w_item(A, L_TlAssembly, 0x78);
+        for (int c = 0; c < 2; c++) {
+            WI *id = c ? hi : ti; if (!id || id->n != 16) continue;
+            int named = 0;
+            for (int j = 0; j < w.nitem && !named; j++) {
+                if (gone[j] == 1 || j == i) continue;
+                int ch = chain_of(w.item[j].o->leaf); if (ch < 0 || CHAIN[ch].kind != K_ASSY) continue;
+                WI *x = w_item(w.item[j].o, L_TlAssembly, c ? 0x78 : 0x60);
+                if (x && x->n == 16 && !memcmp(x->p, id->p, 16)) named = 1;
+            }
+            if (!named) for (int j = 0; j < w.nitem; j++) if (!gone[j] && !memcmp(w.item[j].key, id->p, 16)) gone[j] = 2;
+        }
+    }
+    /* TlMgr::Delete: the slot-map and lathe slot-map entries whose ID is a removed assembly's */
+    for (int pass = 0; pass < 2; pass++) {
+        uint8_t *t = pass ? w.lathe : w.slots; int *nt = pass ? &w.nlathe : &w.nslots, kept = 0;
+        for (int e = 0; e < *nt; e++) {
+            int drop = 0;
+            for (int i = 0; i < w.nitem && !drop; i++) if (gone[i] == 1 && !memcmp(t + 20 * e + 4, w.item[i].key, 16)) drop = 1;
+            if (!drop) { memmove(t + 20 * kept, t + 20 * e, 20); kept++; }
+        }
+        *nt = kept;
+    }
+    int kept = 0;
+    for (int i = 0; i < w.nitem; i++) if (!gone[i]) w.item[kept++] = w.item[i];
+    w.nitem = kept;
+    free(gone);
+    WW o; memset(&o, 0, sizeof o);
+    ww_put(&o, rec, start);
+    w_emit(&w, &o);
+    wm_free(&w);
+    *out = o.b; *outn = o.n;
+    return ndel;
 }

@@ -9,6 +9,7 @@
 #include <math.h>
 #include "mcsrfint_p.h"
 #include "mcsrftrim.h"
+#include "mccrvview.h"
 #include "mcspline_refit.h"
 
 
@@ -898,12 +899,12 @@ static void gen_unioned(SsCtx *h, ICv *c, int part) {
     PArr *loops = part ? &h->parts : &h->drives;
     if (loops->n == 0) return;
     ILoop *L = loops->p[loops->n - 1]; ISrf *B = part ? h->A : h->B;
-    if (B->obase) { refuse("GenPart / GenDriveSrfUnionedLoop on an offset surface (the base's PointMinDist retry) NOT PORTED"); return; }
     if (!B->edges) is_edges(B);
     int idx[2]; double tt[2];
     for (int e = 0; e < 2; e++) {
         double P[9], out[6], dist, u = 0, v = 0; cv_eval(c, 0, e ? c->t1 : c->t0, P);
         is_pmd(B, 1, P, out, &dist, &u, &v, 1); ZQ(1, P, u, v, dist);
+        if (0x31 < mi_pmd_iters && B->obase) { is_pmd(B->obase, 1, P, out, &dist, &u, &v, 1); ZQ(1, P, u, v, dist); }   /* 0x1804a4940: PointMinDist ran out (param_8 > 49) on a MaOffsetSurf (vtable +8 == 4): again on its base (+0xa0) */
         double proj[2] = { u, v }, lp[2]; if (e) loop_endpt(L, lp); else loop_startpt(L, lp);
         if ((B->per[0] || B->per[1]) && uv_near_seam(B, proj[0], proj[1])) {
             if (B->per[0] && boundary_side(B, 0, lp) != boundary_side(B, 0, proj)) proj[0] = lp[0];
@@ -1102,6 +1103,68 @@ int mi_trim_to_surfs(MiTrimIn *A, int nA, const double keepA[3], MiTrimIn *B, co
 done:
     if (g_refused) { for (int i = 0; i < nA; i++) RA[i].refused = g_refused; RB->refused = g_refused; }
     ta_free(); g_nsface = 0;
+    return ret;
+}
+/* ======================================================================================================================================
+ * Trim to Curves by view: MaTrimSurfToCurvesByView::DoTrim 0x1804c8e90 (formats/surfaces_trim_decode.md section 4) with MaSurfSurfIntersect's
+ * ComputeIntersections(true) (ComputeIntersectionsMain 0x1804a3ad0 -> vtable +0x28 BuildUnTrimmedIntersectionLoops 0x1804a31f0)
+ * ====================================================================================================================================== */
+typedef struct { ISrf *s; PArr loops; } CrvCtx;
+/* BuildUnTrimmedIntersectionLoops 0x1804a31f0: CheckUVEndPointsClose 0x1804a3310 (both halves), BuildUnTrimmedPartLoops 0x1804a3220
+   (MaParameterCurve(the whole part surface +0xa8, P, T, UV, 0, n, chord) 0x180464390, a MaLoop of it when valid); the drive loops
+   (BuildUnTrimmedDriveLoops) are not read by DoTrim */
+static void crv_hook(ISrf *pa, ISrf *pb, MaInt *m, const MiCurve *whole, void *ctx) {
+    CrvCtx *h = ctx; (void)whole;
+    uv_ends_close(pa, m->UV, m->n); uv_ends_close_b(pb, m->UV2, m->n);
+    ICv *pc = pc_of_march(h->s, m->P, m->T, m->UV, m->n, g_chord_dev);
+    if (pc_valid(pc)) { ICv **a = ta(sizeof(ICv *)); a[0] = pc; pa_add(&h->loops, loop_new(a, 1)); }
+}
+int mi_trim_to_curves_view(MiTrimIn *A, int nA, const double keep3[3], struct MvCrv **drive, int nd, const double view[3], int split, int keepm,
+                           int extend, int interf, double chord, MiTrimRes *RA, int *flip, int *ntab, ISrf ***tabs) {
+    for (int i = 0; i < nA; i++) memset(&RA[i], 0, sizeof RA[i]);
+    g_refused = NULL; g_srf_face = NULL; g_nsface = 0; *flip = 0; if (ntab) *ntab = 0; if (tabs) *tabs = NULL;
+    int metric = A[0].s->metric, ret = 0, nt = 0; double chain = metric ? 0.002 : 0.0001;
+    g_chord_dev = chord; g_chain_tol = chain;
+    ISrf **T = NULL;
+    /* MaTrimSurfToCurves::GenUVKeepPoint 0x1804c7fe0 with more than one part surface: FindAllLoopIntersections / GenUVKeepFromPCurve 0x1804c7a80
+       (NOT DECODED) */
+    if (nA != 1) { refuse("Trim to Curves: GenUVKeepPoint with several surfaces (GenUVKeepFromPCurve 0x1804c7a80) NOT DECODED"); goto done; }
+    for (int i = 0; i < nA; i++) if (A[i].nl > 0) { MiFace *F = in_face(&A[i], chord, chain); if (!F) { if (!g_refused) refuse("the stored loops give no face"); goto done; } set_srf_face(A[i].s, F); }   /* LoadSurf(.., true, 30.0), SubsetToFace(0.05) */
+    g_chord_dev = chord; g_chain_tol = chain;
+    double v[3], l = sqrt(view[0] * view[0] + view[1] * view[1] + view[2] * view[2]);   /* the constructor 0x1804c8b60: +0x198 the unit view */
+    if (l == 0.0) { v[0] = v[1] = v[2] = 0.0; } else { v[0] = view[0] / l; v[1] = view[1] / l; v[2] = view[2] / l; }
+    { ISrf **P = malloc(sizeof(ISrf *) * nA); for (int i = 0; i < nA; i++) P[i] = A[i].s; nt = mv_gen_tabcyls(P, nA, drive, nd, v, metric, &T, flip); free(P); }
+    for (int i = 0; i < nA; i++) {
+        ISrf *sA = A[i].s; PArr list = { 0 };
+        for (int k = 0; k < nt; k++) {
+            double mn = metric ? 0.0025 : 0.0001, mx = metric ? 12.0 : 0.5;
+            mv_step_sizes(((MvTab *)T[k]->xs)->c, metric, &mn, &mx);   /* AnalyzeCrvForMinMaxStepSize, SetMinMaxStepSize */
+            CrvCtx h; memset(&h, 0, sizeof h); h.s = sA;
+            mi_ss_hook = crv_hook; mi_ss_untrimmed = 1; mi_march_ctx = &h;
+            MiCurve *cv = NULL; int ncv = mi_surf_surf(sA, T[k], chord, chord, mx, mn, 1, &cv);   /* ComputeIntersections(true) */
+            mi_ss_hook = NULL; mi_ss_untrimmed = 0; mi_march_ctx = NULL;
+            for (int q = 0; q < ncv; q++) { free(cv[q].k); free(cv[q].p); } free(cv);
+            if (g_refused) goto done;
+            for (int q = 0; q < h.loops.n; q++) pa_add(&list, loop_copy(h.loops.p[q]));   /* GetIntersectionPartLoop + MaLoop::Copy */
+        }
+        if (list.n == 0) continue;
+        if (1 < list.n && reconstitute(&list) != 0) { if (g_refused) goto done; continue; }
+        MiFace *face = srf_face(sA);
+        if (!face) { face = face_of_surf(sA); face->ext = 1; face->f9 = 0; set_srf_face(sA, face); }   /* MaFace(MaSurface *) 0x180414180 */
+        /* GenUVKeepPoint 0x1804c7fe0, one part surface: PointMinDist(hunt, the keep point, limit) and return (asm jmp 0x1804c835b) */
+        double out[6], dist, u = 0, w = 0; is_pmd(sA, 1, keep3, out, &dist, &u, &w, 1);
+        double keep[2] = { u, w };
+        RA[i].has_keep = 1; RA[i].keep[0] = u; RA[i].keep[1] = w;
+        RA[i].nin = list.n; RA[i].in = calloc(list.n, sizeof(MiPoly)); for (int j = 0; j < list.n; j++) poly_out(list.p[j], &RA[i].in[j]);
+        face->ext = extend;   /* face +8 = this[0x3c] */
+        int nf = 0; MiFace **faces = NULL;
+        if (trim_to_loops_new(face, (ILoop **)list.p, list.n, keep, 1, split, keepm, interf, &nf, &faces) == 0) res_faces(&RA[i], faces, nf);
+        if (g_refused) goto done;
+    }
+done:
+    if (g_refused) for (int i = 0; i < nA; i++) RA[i].refused = g_refused;
+    ta_free(); g_nsface = 0;
+    if (tabs) { *tabs = T; *ntab = nt; } else { for (int k = 0; k < nt; k++) mv_tab_free(T[k]); free(T); }
     return ret;
 }
 /* debug (tools/tests/srftrim_test.c TRIM_SRFLOOP): MaLoop(MaSurface *) of the untrimmed surface, each pcurve's polyline and u list */
@@ -1326,4 +1389,545 @@ queued:
     for (int i = 0; i < n; i++) flipped[i] = X.f[i].s->rev != X.f[i].rev0;
     free(Q.p); ta_free(); g_nsface = 0;
     return g_refused ? 1 : 0;
+}
+
+/* ---- Surfaces > Fillet to Surfaces: MaSurfSurfFillet (formats/surfaces_fillet_decode.md 3), the default path (constant radius, no trim, no
+   join, no corners, no roll over edges) ---- */
+/* MaOffsetSurf(MaSurface *, double) 0x1804633d0: +0x98 = r (negated when the base's normal is reversed, +0x10), +0xa0 the base, InitSurfData;
+   a base with a face (+0x11, +0x70): MaFace::Copy 0x1804150d0 + SetFace 0x1804891e0 (MaFace::SetSurface 0x180417670 -> MaLoop::SetSurface
+   0x1804346a0: every pcurve on the offset); the range = the base's (SetMinMaxParams). Its own normal flag (+0x10) is MaSurface's 0. */
+static ISrf *fil_offset(ISrf *base, double r) {
+    ISrf *o = ta(sizeof(ISrf)); *o = *base; o->gu = o->gv = o->gp = NULL; o->ngu = o->ngv = 0; o->edges = 0;
+    o->obase = base; o->odist = base->rev ? -r : r; o->rev = 0;
+    MiFace *bf = srf_face(base);
+    if (bf) {
+        MiFace *f = face_copy(bf); f->s = o;
+        for (int i = 0; i < f->outer->n; i++) f->outer->pc[i]->s = o;
+        for (int j = 0; j < f->ninner; j++) for (int i = 0; i < f->inner[j]->n; i++) f->inner[j]->pc[i]->s = o;
+        set_srf_face(o, f);
+    }
+    return o;
+}
+static void fil_dirty(ISrf *s) { free(s->gu); free(s->gv); free(s->gp); s->gu = s->gv = s->gp = NULL; s->ngu = s->ngv = 0; }   /* MaSurface::SetDirty */
+static void fil_reverse_offset(ISrf *o) { o->odist = o->odist * -1.0; fil_dirty(o); }   /* MaOffsetSurf::ReverseOffset 0x180464070 */
+/* MaCurve::IsDegenerate(tol) 0x180404570 on a MaSurfaceIsoCurve: dir 1 the constant-u line (along v), 2 the constant-v line; the derivative at
+   the middle of the line's range */
+static int fil_iso_degen(ISrf *s, int dir, double par, double tol) {
+    double E[21];
+    if (dir == 1) is_eval(s, 1, par, (s->d[2] + s->d[3]) * 0.5, E); else is_eval(s, 1, (s->d[0] + s->d[1]) * 0.5, par, E);
+    const double *T = dir == 1 ? E + 9 : E + 6; return sqrt(T[0] * T[0] + T[1] * T[1] + T[2] * T[2]) <= tol;
+}
+/* MaSurface::IsCurve 0x1804866d0 (tolerance 0.005 in / 0.125 mm; read from the disassembly 0x180486742..0x1804867f7, the decompile's loops are
+   wrong): five constant-u lines from u0 by du / 4 all degenerate -> param_2, true; else five constant-v lines from v0 by dv / 4 all degenerate
+   -> param_1, true; else false */
+static int fil_is_curve(ISrf *s) {
+    double tol = s->metric ? 0.125 : 0.005, x = s->d[0], step = s->d[4] * 0.25; int i;
+    for (i = 0; i < 5; i++) { if (!fil_iso_degen(s, 1, x, tol)) break; x = x + step; }
+    if (i == 5) return 1;
+    x = s->d[2]; step = s->d[5] * 0.25;
+    for (i = 0; i < 5; i++) { if (!fil_iso_degen(s, 2, x, tol)) return 0; x = x + step; }
+    return 1;
+}
+/* MaCubicSpline(n, P, T) 0x1803ef7c0 = BuildPtVtSpline 0x1803f1fa0 (unit tangents, MaCubicCurve::BestFitDerivs per segment, GenUList) */
+static ICv *fil_ptvt(int n, double (*P)[3], double (*T)[3], int metric) {
+    double *C = ta(sizeof(double) * 12 * (n > 1 ? n - 1 : 1)), *U = ta(sizeof(double) * (n + 1));
+    for (int i = 0; i < n - 1; i++) { double t0[3], t1[3]; memcpy(t0, T[i], 24); memcpy(t1, T[i + 1], 24); unit(t0); unit(t1); Cub Cb; best_fit(P[i], t0, P[i + 1], t1, &Cb); cub_store(C + 12 * i, &Cb); }
+    gen_ulist(C, n - 1, U);
+    return cubic_of(n - 1, C, U, metric);
+}
+static void fil_unit_d(const double *o, double *t) {   /* the derivative made unit as the DLL does (division; zero stays zero) */
+    double l = sqrt(o[3] * o[3] + o[4] * o[4] + o[5] * o[5]);
+    if (l == 0.0) { t[0] = t[1] = t[2] = 0.0; } else { t[0] = o[3] / l; t[1] = o[4] / l; t[2] = o[5] / l; }
+}
+/* MaCurve::Truncate() 0x180409950 -> Truncate(t0, t1) 0x180409990 on a MaCubicSpline (MaCubicSpline::Break 0x1803f16a0) */
+static int fil_cub_break(ICv *c, double t, int keep_first) {
+    if (t == c->tmin || t == c->tmax) return 1;
+    int ns = c->nseg; double *C = malloc(sizeof(double) * 12 * ns), *U = malloc(sizeof(double) * (ns + 1)); memcpy(C, c->C, sizeof(double) * 12 * ns); memcpy(U, c->U, sizeof(double) * (ns + 1));
+    double *C0 = C, *U0 = U; int r = mcr_cubic_break(&ns, &C, &U, t, keep_first);
+    if (r == 0) { c->nseg = ns; c->C = ta(sizeof(double) * 12 * ns); memcpy(c->C, C, sizeof(double) * 12 * ns); c->U = ta(sizeof(double) * (ns + 1)); memcpy(c->U, U, sizeof(double) * (ns + 1)); c->tmin = c->U[0]; c->tmax = c->U[ns]; free(C); free(U); }
+    free(C0); free(U0);
+    if (r == 0) { cv_dirty(c); c->ofs = 0; c->t0 = c->tmin; c->t1 = c->tmax; c->dt = c->t1 - c->t0; }
+    return r;
+}
+static void fil_cub_truncate(ICv *q) {
+    if (q->dt == q->tmax - q->tmin) return;   /* IsTrimmed 0x180405200 */
+    double a = q->t0, b = q->t1;
+    if (a - q->tmin <= 1e-12) a = q->tmin;
+    if (q->tmax - b <= 1e-12) b = q->tmax;
+    if (a < q->tmin) a = q->tmin;
+    if (q->tmax < b) b = q->tmax;
+    if (a == b) return;
+    if (b < a) { if (!cv_periodic(q)) { double t = a; a = b; b = t; } else { refuse("MaCurve::Truncate across the seam of a periodic fillet spline"); return; } }
+    if (a == q->tmin && b == q->tmax && q->dt == q->tmax - q->tmin) return;
+    if (a == q->tmin) { if (fil_cub_break(q, b, 1) != 0) return; }
+    else if (b == q->tmax) { if (fil_cub_break(q, a, 0) != 0) return; }
+    else { double tmax = q->tmax; fil_cub_break(q, a, 0); if (fil_cub_break(q, (b - a) / (tmax - a), 1) != 0) return; }
+    cv_dirty(q); q->t0 = q->tmin; q->t1 = q->tmax; q->dt = q->t1 - q->t0;
+}
+/* MaParameterCurve::GetEdgeSplineNoFit 0x180465b80, the cubic branch: MaCurveOnSurface(surface, the uv spline) evaluated (order 1) at the uv
+   spline's nodes (UList), the unit derivatives, MaCubicSpline(n, P, T); a trimmed pcurve: the ends of the curve on surface projected onto the
+   new spline (MaCurve::PointMinDist, hunting), a closed one (vtable +0x18 IsClosed(-1)) with a parameter within 1e-6 of the other end moved to
+   its own end, Trim (vtable +0x80) */
+static ICv *fil_edge_spline(ICv *q) {
+    ICv *c = q->inner;
+    if (c->kind != 0) { refuse("GetEdgeSplineNoFit of a piecewise-linear pcurve (Fillet to Surfaces, NOT PORTED)"); return NULL; }
+    ICv *cs = cv_new(3, q->s->metric); cs->inner = c; cs->s = q->s; cs->tmin = c->tmin; cs->tmax = c->tmax; cs->t0 = c->t0; cs->t1 = c->t1; cs->dt = c->dt;   /* MaCurveOnSurface 0x18040bfb0 */
+    int n = c->nseg + 1; double (*P)[3] = ta(sizeof(double[3]) * n), (*T)[3] = ta(sizeof(double[3]) * n);
+    for (int i = 0; i < n; i++) { double o[9]; cv_eval(cs, 1, c->U[i], o); memcpy(P[i], o, 24); fil_unit_d(o, T[i]); }
+    ICv *sp = fil_ptvt(n, P, T, q->s->metric);
+    if (q->dt != q->tmax - q->tmin) {   /* MaCurve::IsTrimmed */
+        double S[9], E[9], d, f[6], ta_ = 0, tb_ = 0; cv_eval(cs, 0, cs->t0, S); cv_eval(cs, 0, cs->t1, E);
+        cv_pmd(sp, 1, S, &d, f, &ta_); cv_pmd(sp, 1, E, &d, f, &tb_);
+        if (cv_closed(sp)) {
+            if (fabs(ta_ - sp->t1) <= 1e-06 && fabs(ta_ - sp->t1) != 1e-06) ta_ = sp->t0;
+            if (fabs(tb_ - sp->t0) <= 1e-06 && fabs(tb_ - sp->t0) != 1e-06) tb_ = sp->t1;
+        }
+        cv_trim(sp, ta_, tb_);
+    }
+    return sp;
+}
+/* MaSurfFillet::Refit3Splines 0x180493140 */
+static int fil_refit3(ICv **sp, ICv **ra, ICv **rb, double chord) {
+    fil_cub_truncate(*sp); fil_cub_truncate(*ra); fil_cub_truncate(*rb);
+    ICv *S = *sp, *A = *ra, *B = *rb;
+    if (S->nseg != A->nseg || S->nseg != B->nseg || A->nseg != B->nseg) {
+        int m = A->nseg < S->nseg ? A->nseg : S->nseg; if (B->nseg < m) m = B->nseg;
+        if (m < S->nseg) S->nseg = m;   /* MaCubicSpline::SetNumSegs 0x1803fc010: the count only */
+        if (m < A->nseg) A->nseg = m;
+        if (m < B->nseg) B->nseg = m;
+    }
+    int n = S->nseg + 1; double **P = ta(sizeof(double *) * n), **T = ta(sizeof(double *) * n);
+    for (int i = 0; i < n; i++) { P[i] = ta(sizeof(double) * 3); T[i] = ta(sizeof(double) * 3); double o[9]; cv_eval(S, 1, S->U[i], o); memcpy(P[i], o, 24); fil_unit_d(o, T[i]); }
+    int *kept = ta(sizeof(int) * (n + 1)), nk = 0; double *Cf = ta(sizeof(double) * 12 * n);
+    int ns = curve_fit_k(P, T, n, chord * 0.01, Cf, kept, &nk);   /* MaCubicSpline(n, tol, P, T, CArray<int> *) 0x1803ef640 = CurveFit 0x1803f3f40 */
+    double *Uf = ta(sizeof(double) * (ns + 1)); gen_ulist(Cf, ns, Uf);
+    ICv *NS = cubic_of(ns, Cf, Uf, S->metric);
+    for (int r = 0; r < 2; r++) {
+        ICv *R = r ? B : A; int cnt = 0;
+        double (*Q)[3] = ta(sizeof(double[3]) * (R->nseg + 1)), (*W)[3] = ta(sizeof(double[3]) * (R->nseg + 1));
+        for (int i = 0; i < R->nseg + 1; i++) {
+            if (0 < i && i < R->nseg) { int f = 0; for (int k = 0; k < nk; k++) if (kept[k] == i) { f = 1; break; } if (f) continue; }
+            double o[9]; cv_eval(R, 1, R->U[i], o); memcpy(Q[cnt], o, 24); fil_unit_d(o, W[cnt]); cnt++;
+        }
+        ICv *NR = fil_ptvt(cnt, Q, W, R->metric);
+        if (r) *rb = NR; else *ra = NR;
+    }
+    *sp = NS;
+    int m = NS->nseg + 1; double *U = ta(sizeof(double) * m);
+    for (int i = 0; i < m; i++) U[i] = (0.0 + NS->U[i] + (*ra)->U[i] + (*rb)->U[i]) / 3.0;
+    ICv *L[3] = { NS, *ra, *rb };
+    for (int k = 0; k < 3; k++) if (L[k]->nseg + 1 == m) memcpy(L[k]->U, U, sizeof(double) * m);   /* MaCubicSpline::SetUList 0x1803fc210: only with the same count */
+    return 0;
+}
+typedef struct { ICv *c[3]; ISrf *A, *B; double d[4]; int rev; } MiFil;   /* MaFilletSurf: +0xa8 spine, +0xb0 rail A, +0xb8 rail B, +0xc0 / +0xc8 the bases */
+/* MaFilletSurf::EvaluateSrf 0x18041f360, orders 0 and 1 (+0x90 = 0: the rail-A radius derivative term off): C the spine, A / B the rails at u;
+   ea, eb the unit directions C -> A, C -> B; ra = |A - C| (at least 1e-6); w = unit((ea x eb) x ea), flipped when on the other side of eb;
+   theta = acos(eb . ea); S = C + ra (cos(v theta) ea + sin(v theta) w); Su from the rails' and spine's derivatives, Sv = ra theta (cos w - sin ea);
+   N = Su x Sv (reversed with +0x10); MaSurface::VerifyNormal's retry */
+static void fil_eval(const MiFil *F, int order, double u, double v, double *E) {
+    ISrf box; memset(&box, 0, sizeof box); memcpy(box.d, F->d, sizeof(double) * 4); box.d[4] = F->d[1] - F->d[0]; box.d[5] = F->d[3] - F->d[2];
+    int cnt = 0;
+    for (;;) {
+        double C[9], A[9], B[9]; cv_eval(F->c[0], 1, u, C); cv_eval(F->c[1], 1, u, A); cv_eval(F->c[2], 1, u, B);
+        double a[3] = { A[0] - C[0], A[1] - C[1], A[2] - C[2] }, ra = sqrt(a[1] * a[1] + a[0] * a[0] + a[2] * a[2]), rc = ra < 1e-06 ? 1e-06 : ra, ea[3] = { 0, 0, 0 };
+        if (ra != 0.0) { ea[0] = a[0] / ra; ea[1] = a[1] / ra; ea[2] = a[2] / ra; }
+        double b[3] = { B[0] - C[0], B[1] - C[1], B[2] - C[2] }, rb = sqrt(b[1] * b[1] + b[0] * b[0] + b[2] * b[2]), eb[3] = { 0, 0, 0 };
+        if (rb != 0.0) { eb[0] = b[0] / rb; eb[1] = b[1] / rb; eb[2] = b[2] / rb; }
+        double n1[3] = { eb[2] * ea[1] - eb[1] * ea[2], eb[0] * ea[2] - eb[2] * ea[0], eb[1] * ea[0] - eb[0] * ea[1] };
+        double w[3] = { n1[1] * ea[2] - n1[2] * ea[1], n1[2] * ea[0] - n1[0] * ea[2], n1[0] * ea[1] - n1[1] * ea[0] };
+        double lw = sqrt(w[0] * w[0] + w[2] * w[2] + w[1] * w[1]), wn[3] = { 0, 0, 0 };
+        if (lw != 0.0) { wn[0] = w[0] / lw; wn[2] = w[2] / lw; wn[1] = w[1] / lw; }
+        double th = acos(eb[0] * ea[0] + eb[1] * ea[1] + eb[2] * ea[2]), vt = v * th, c = cos(vt), s = sin(vt); int flip = 0;
+        if (wn[0] * eb[0] + wn[1] * eb[1] + wn[2] * eb[2] < 0.0) { wn[0] *= -1.0; wn[1] *= -1.0; wn[2] *= -1.0; flip = 1; }
+        for (int k = 0; k < 3; k++) E[k] = (s * wn[k] + c * ea[k]) * rc + C[k];
+        if (order == 0) return;
+        double da[3] = { A[3] - C[3], A[4] - C[4], A[5] - C[5] }, db[3] = { B[3] - C[3], B[4] - C[4], B[5] - C[5] }, dra = 0.0;   /* +0x90 - 5 < 2 false */
+        double dea[3], deb[3], drb = db[1] * eb[1] + db[0] * eb[0] + db[2] * eb[2];
+        for (int k = 0; k < 3; k++) { dea[k] = (da[k] - dra * ea[k]) / rc; deb[k] = (db[k] - drb * eb[k]) / rc; }
+        double dth = (-1.0 / sin(th)) * (dea[0] * eb[0] + dea[1] * eb[1] + dea[2] * eb[2] + deb[0] * ea[0] + deb[1] * ea[1] + deb[2] * ea[2]);
+        double x1[3] = { dea[1] * eb[2] - dea[2] * eb[1], dea[2] * eb[0] - dea[0] * eb[2], dea[0] * eb[1] - dea[1] * eb[0] };
+        double x2[3] = { deb[2] * ea[1] - deb[1] * ea[2], deb[0] * ea[2] - deb[2] * ea[0], deb[1] * ea[0] - deb[0] * ea[1] };
+        double dn[3] = { x2[0] + x1[0], x2[1] + x1[1], x2[2] + x1[2] };
+        double y1[3] = { dn[1] * ea[2] - dn[2] * ea[1], dn[2] * ea[0] - dn[0] * ea[2], dn[0] * ea[1] - dn[1] * ea[0] };
+        double y2[3] = { dea[2] * n1[1] - dea[1] * n1[2], dea[0] * n1[2] - dea[2] * n1[0], dea[1] * n1[0] - dea[0] * n1[1] };
+        double dW[3] = { y2[0] + y1[0], y2[1] + y1[1], y2[2] + y1[2] }, pr = dW[1] * wn[1] + dW[0] * wn[0] + dW[2] * wn[2], dwn[3];
+        for (int k = 0; k < 3; k++) dwn[k] = (dW[k] - pr * wn[k]) / lw;
+        if (flip) for (int k = 0; k < 3; k++) dwn[k] *= -1.0;
+        double vd = v * dth;
+        for (int k = 0; k < 3; k++) {
+            E[6 + k] = ((c * dea[k] - ea[k] * s * vd) + s * dwn[k] + wn[k] * c * vd) * rc + (ea[k] * c + wn[k] * s) * dra + C[3 + k];
+            E[9 + k] = (c * wn[k] * th - s * ea[k] * th) * rc;
+        }
+        E[3] = E[11] * E[7] - E[10] * E[8]; E[4] = E[9] * E[8] - E[11] * E[6]; E[5] = E[10] * E[6] - E[9] * E[7];
+        if (F->rev == 1) { E[3] *= -1.0; E[4] *= -1.0; E[5] *= -1.0; }
+        if (!verify_normal(&box, E, &cnt, &u, &v)) return;
+    }
+}
+/* MaFilletSurf::SnapFillets 0x180426810 (MaSurfFillet::SnapFillets 0x180493e80, two fillets or more, the join tolerance): each spine end (not
+   degenerate within 1e-6 in / 2.5e-5 mm, not closed) snapped with the nearest other spine end within (0, tol] when their unit tangents are
+   parallel within 10 degrees (the angle flag kept from the previous match, as compiled): both moved to the middle (MoveStart / EndPoint,
+   vtable +0x118 / +0x120), then the same ends of rail A and of rail B */
+static void fil_move(ICv *c, int end, const double *p) { cub_move(c->C + (end ? 12 * (c->nseg - 1) : 0), p, end); cv_dirty(c); }
+static void fil_snap(MiFil **F, int n, double tol, int metric) {
+    double dtol = metric ? 2.5e-05 : 1e-06, cs = cos(0.1745329251994329); int *skip = ta(sizeof(int) * n), notpar = 0, other = -1;
+    for (int i = 0; i < n; i++) { ICv *c = F[i]->c[0]; double o[9]; cv_eval(c, 1, (c->t1 + c->t0) * 0.5, o); skip[i] = (sqrt(o[3] * o[3] + o[4] * o[4] + o[5] * o[5]) <= dtol) || cv_closed(c); }
+    for (int i = 0; i < n; i++) {
+        if (skip[i]) continue;
+        ICv *cur = F[i]->c[0];   /* local_1f8: set once per fillet; after a snap it is left at rail B (the rail loop's variable), as compiled */
+        for (int e = 0; e < 2; e++) {
+            double o[9], P[3], T[3], Q[3] = { 0, 0, 0 }, best = 1e31; int near_start = 0; cv_eval(cur, 1, e ? cur->t1 : cur->t0, o); memcpy(P, o, 24); fil_unit_d(o, T);
+            for (int j = 0; j < n; j++) {
+                if (j == i || skip[j]) continue;
+                ICv *g = F[j]->c[0]; double s[9], t[9], U[3]; cv_eval(g, 1, g->t0, s); cv_eval(g, 1, g->t1, t);
+                double d = sqrt((s[1] - P[1]) * (s[1] - P[1]) + (s[0] - P[0]) * (s[0] - P[0]) + (s[2] - P[2]) * (s[2] - P[2]));
+                if (d <= best && best != d) { near_start = 1; memcpy(Q, s, 24); fil_unit_d(s, U); notpar = fabs(T[1] * U[1] + T[0] * U[0] + T[2] * U[2]) < cs; other = j; best = d; }
+                d = sqrt((t[1] - P[1]) * (t[1] - P[1]) + (t[0] - P[0]) * (t[0] - P[0]) + (t[2] - P[2]) * (t[2] - P[2]));
+                if (d <= best && best != d) { near_start = 0; memcpy(Q, t, 24); fil_unit_d(t, U); notpar = fabs(T[1] * U[1] + T[0] * U[0] + T[2] * U[2]) < cs; other = j; best = d; }
+            }
+            if (!(0.0 <= best && best != 0.0 && best <= tol) || notpar || other < 0) continue;
+            double M[3]; for (int q = 0; q < 3; q++) M[q] = (P[q] + Q[q]) * 0.5;
+            fil_move(cur, e, M); fil_move(F[other]->c[0], !near_start, M);
+            for (int k = 1; k < 3; k++) {   /* the owners' (+0x108) rails A, B */
+                ICv *a = F[i]->c[k], *b = F[other]->c[k]; double pa[9], pb[9];
+                cv_eval(a, 0, e ? a->t1 : a->t0, pa); cv_eval(b, 0, near_start ? b->t0 : b->t1, pb);
+                for (int q = 0; q < 3; q++) M[q] = (pa[q] + pb[q]) * 0.5;
+                fil_move(a, e, M); fil_move(b, !near_start, M);
+                cur = a;
+            }
+        }
+    }
+}
+/* MaCubicSpline::ConvertToG0NURB 0x1803f37d0: the segments' Bezier vertices (GetBezierVertices: P0, P0 + D0 / 3, P1 - D1 / 3, P1; the first
+   vertex of every segment after the first dropped), knots U0 x 4, the inner nodes x 3, Un x 4 */
+static int fil_g0(const ICv *c, double **V, double **K) {
+    int ns = c->nseg, n = ns * 3 + 1, w = 0; *V = malloc(sizeof(double) * 3 * n); *K = malloc(sizeof(double) * (n + 4));
+    for (int i = 0; i < ns; i++) {
+        const double *g = c->C + 12 * i; double B[4][3];
+        for (int k = 0; k < 3; k++) { double a = g[4 * k], b = g[4 * k + 1], cc = g[4 * k + 2], d = g[4 * k + 3], P0 = d, P1 = cc + d + b + a, T0 = cc, T1 = b * 2.0 + cc + a * 3.0;
+            B[0][k] = P0; B[3][k] = P1; B[1][k] = T0 * 0.3333333333333333 + P0; B[2][k] = P1 - T1 * 0.3333333333333333; }
+        for (int k = (ns == 1 || i == 0) ? 0 : 1; k < 4; k++) { memcpy(*V + 3 * w, B[k], 24); w++; }
+    }
+    int q = 0; for (int k = 0; k < 4; k++) (*K)[q++] = c->U[0];
+    for (int i = 1; i < ns; i++) for (int k = 0; k < 3; k++) (*K)[q++] = c->U[i];
+    for (int k = 0; k < 4; k++) (*K)[q++] = c->U[ns];
+    return n;
+}
+/* MaFilletSurf::MakeNURBFilletSurf 0x180424da0: the three splines with one segment count; ncu = the spine's G0 vertices, 3 rows (orders 4 x 3,
+   rational): row 0 rail A's vertex, row 2 rail B's (weight 1), row 1 C + (1 + tan^2(t / 2)) (M - C) (C the spine's vertex, M the rails' midpoint,
+   t the angle between A - C and B - C) with the weight cos(t / 2); knots u the spine's, v 0 0 0 1 1 1. P[(row * ncu + col) * 3], W likewise */
+static int fil_make_nbs(const MiFil *F, MiFilNbs *o) {
+    if (F->c[0]->nseg != F->c[1]->nseg || F->c[0]->nseg != F->c[2]->nseg) return 1;
+    double *VS, *KS, *VA, *KA, *VB, *KB; int n = fil_g0(F->c[0], &VS, &KS); fil_g0(F->c[1], &VA, &KA); fil_g0(F->c[2], &VB, &KB);
+    o->ncu = n; o->ncv = 3; o->ou = 4; o->ov = 3; o->KU = malloc(sizeof(double) * (n + 4)); memcpy(o->KU, KS, sizeof(double) * (n + 4));
+    o->KV = malloc(sizeof(double) * 6); o->KV[0] = o->KV[1] = o->KV[2] = 0.0; o->KV[3] = o->KV[4] = o->KV[5] = 1.0;
+    o->P = malloc(sizeof(double) * 9 * n); o->W = malloc(sizeof(double) * 3 * n);
+    for (int i = 0; i < n; i++) {
+        const double *A = VA + 3 * i, *B = VB + 3 * i, *C = VS + 3 * i; double M[3], ea[3], eb[3];
+        for (int k = 0; k < 3; k++) M[k] = (B[k] + A[k]) * 0.5;
+        double a[3] = { A[0] - C[0], A[1] - C[1], A[2] - C[2] }, la = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        if (la == 0.0) ea[0] = ea[1] = ea[2] = 0.0; else { ea[0] = a[0] / la; ea[1] = a[1] / la; ea[2] = a[2] / la; }
+        double b[3] = { B[0] - C[0], B[1] - C[1], B[2] - C[2] }, lb = sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        if (lb == 0.0) eb[0] = eb[1] = eb[2] = 0.0; else { eb[0] = b[0] / lb; eb[1] = b[1] / lb; eb[2] = b[2] / lb; }
+        double t = acos(eb[0] * ea[0] + eb[1] * ea[1] + eb[2] * ea[2]), cw = cos(t * 0.5), sw = sin(t * 0.5), f = (sw / cw) * (sw / cw) + 1.0;
+        memcpy(o->P + 3 * i, A, 24); o->W[i] = 1.0;
+        for (int k = 0; k < 3; k++) o->P[3 * (n + i) + k] = (f * (M[k] - C[k]) + C[k]) * cw;   /* MaNURBSurf(.., true, P, W, ..): the vertices stored weighted (+0xb8 x w, y w, z w, w) */
+        o->W[n + i] = cw;
+        memcpy(o->P + 3 * (2 * n + i), B, 24); o->W[2 * n + i] = 1.0;
+    }
+    free(VS); free(KS); free(VA); free(KA); free(VB); free(KB);
+    return 0;
+}
+/* Make_nbs_type's MaSurface::IsUPeriodic / IsVPeriodic 0x180486b30 on the new MaNURBSurf: GetEdgeInfo (+0x12 not set yet) = is_edges' per[];
+   the surface as MaNURBSurf's ctor leaves it (knots 0..1, MaSurface::InitSurfData 0x180486660: range 0..1 x 0..1, +0x40 / +0x48 = 1) */
+static void fil_periodic(MiFilNbs *o, int metric) {
+    ISrf s; memset(&s, 0, sizeof s); s.ncu = o->ncu; s.ncv = o->ncv; s.ku = o->ou; s.kv = o->ov; s.rat = 1; s.metric = metric;
+    s.KU = o->KU; s.KV = o->KV; s.V = malloc(sizeof(double) * 4 * o->ncu * o->ncv);
+    for (int i = 0; i < o->ncu * o->ncv; i++) { memcpy(s.V + 4 * i, o->P + 3 * i, 24); s.V[4 * i + 3] = o->W[i]; }
+    s.d[0] = 0.0; s.d[1] = 1.0; s.d[2] = 0.0; s.d[3] = 1.0; s.d[4] = 1.0; s.d[5] = 1.0;
+    is_edges(&s); o->uper = s.per[0]; o->vper = s.per[1];
+    free(s.V); s.KU = s.KV = s.V = NULL; srf_mi_free(&s);
+}
+/* the curves as the oracle dumps them (MaCubicSpline::UList read directly, MaCurve::Evaluate): a fillet reversed by OrientFillets keeps its
+   curves lazily reversed (MaCurve::Reverse sets +0x20; the flip waits for vtable +0xa8), so its nodes are the unflipped list, evaluated on the
+   reversed curve */
+static void fil_out_curves(const MiFil *F, int rev, MiFilNbs *o) {
+    for (int k = 0; k < 3; k++) { const ICv *c = F->c[k]; int ns = c->nseg; o->nseg[k] = ns; o->node[k] = malloc(sizeof(double) * 7 * (ns + 1));
+        for (int i = 0; i <= ns; i++) { double u = rev ? c->U[0] + c->U[ns] - c->U[ns - i] : c->U[i], r[9]; cv_eval(c, 1, u, r); double *q = o->node[k] + 7 * i; q[0] = u; memcpy(q + 1, r, 48); } }
+}
+/* the rest of MaSurfFillet::GenFilletSurfs 0x180491fd0 after GenFillets (no Join): SnapFillets (two fillets or more, the join tolerance),
+   OrientFillets 0x180492dc0, then ModelFillets' Make_MC_Ent at surface_type 2 (MakeNURBFilletSurf; IsU/VPeriodic) */
+static void fil_finish(PArr *fils, double jointol, int metric, MiFilRes *R) {
+    MiFil **FL = (MiFil **)fils->p;
+    if (1 < fils->n) fil_snap(FL, fils->n, jointol, metric);   /* GenFilletSurfs 0x180491fd0: SnapFillets(the join tolerance) */
+    R->nfil = fils->n; R->f = calloc(fils->n, sizeof(MiFilNbs));
+    for (int k = 0; k < fils->n; k++) {   /* OrientFillets 0x180492dc0 */
+        MiFil *F = FL[k]; double um = (F->d[0] + F->d[1]) * 0.5, vm = (F->d[3] + F->d[2]) * 0.5, E[12], C[9]; fil_eval(F, 1, um, vm, E); cv_eval(F->c[0], 0, um, C);
+        double t[3] = { C[0] - E[0], C[1] - E[1], C[2] - E[2] }, lt = sqrt(t[1] * t[1] + t[0] * t[0] + t[2] * t[2]), n[3] = { E[3], E[4], E[5] }, ln = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (lt == 0.0) t[0] = t[1] = t[2] = 0.0; else { t[0] /= lt; t[1] /= lt; t[2] /= lt; }
+        if (ln == 0.0) n[0] = n[1] = n[2] = 0.0; else { n[0] /= ln; n[1] /= ln; n[2] /= ln; }
+        if (n[1] * t[1] + t[0] * n[0] + n[2] * t[2] < 0.0) { cv_flip(F->c[0]); cv_flip(F->c[1]); cv_flip(F->c[2]); R->f[k].reversed = 1; }   /* MaFilletSurf::Reverse 0x180426340 (applied by MakeNURBFilletSurf's vtable +0xa8) */
+    }
+    for (int k = 0; k < fils->n; k++) fil_out_curves(FL[k], R->f[k].reversed, &R->f[k]);
+    for (int k = 0; k < fils->n; k++) R->f[k].ret = fil_make_nbs(FL[k], &R->f[k]);   /* ModelFillets -> Make_MC_Ent, surface_type 2 */
+    for (int k = 0; k < fils->n; k++) if (!R->f[k].ret) fil_periodic(&R->f[k], metric);
+}
+/* MaSurfSurfFillet::ComputeFillets 0x18049b960 on one pair of offset surfaces */
+static void fil_compute(ISrf *oa, ISrf *ob, double r, double chord, int findmult, int tryq, PArr *fils) {
+    double d1 = oa->odist, d2 = ob->odist; int q = 0;
+    SsCtx h;
+    for (;;) {
+        memset(&h, 0, sizeof h); h.A = oa; h.B = ob;
+        mi_ss_hook = ss_hook; mi_march_ctx = &h;
+        MiCurve *cv = NULL; int ncv = mi_surf_surf(oa, ob, chord, chord, oa->metric ? 12.0 : 0.5, oa->metric ? 0.0025 : 1e-4, findmult, &cv);   /* vtable +8 ComputeIntersections(0) */
+        mi_ss_hook = NULL; mi_march_ctx = NULL;
+        for (int k = 0; k < ncv; k++) { free(cv[k].k); free(cv[k].p); } free(cv);
+        if (g_refused) return;
+        if (h.uparts.n == 0 && tryq) {   /* TryNextQuadrant 0x1804a2120 */
+            q++; ISrf *chk = NULL;
+            if (q < 4) {
+                if (q == 1) { fil_reverse_offset(oa); chk = oa; }
+                else if (q == 2) { fil_reverse_offset(oa); fil_reverse_offset(ob); chk = ob; }
+                else { fil_reverse_offset(oa); }
+                if (chk && fil_is_curve(chk)) q = 4;
+            }
+        }
+        if (h.uparts.n != 0) break;
+        if (!(tryq && q < 4)) break;
+    }
+    for (int k = 0; k < h.uparts.n; k++) {
+        ILoop *pl = h.uparts.p[k];   /* GetUnionedIntersectionPartLoop 0x1804a5080: +0x1c0[k] while k < +0x1e0 (AddUnionedPartLoop 0x1804a2530 counts) */
+        ICv *spine = fil_edge_spline(pl->pc[0]); if (!spine) return;
+        ICv *pa = cv_copy(pl->pc[0]); pa->s = oa->obase;   /* vtable +0x128 copy, MaParameterCurve::SetSurface(the base) */
+        ICv *railA = fil_edge_spline(pa); if (!railA) return;
+        ILoop *dl = k < h.udrives.n ? h.udrives.p[k] : NULL; if (!dl) continue;   /* GetUnionedIntersectionDriveLoop */
+        ICv *pb = cv_copy(dl->pc[0]); pb->s = ob->obase;
+        ICv *railB = fil_edge_spline(pb); if (!railB) return;
+        if (fil_refit3(&spine, &railA, &railB, chord) != 0) continue;
+        MiFil *F = ta(sizeof(MiFil)); F->c[0] = spine; F->c[1] = railA; F->c[2] = railB; F->A = oa->obase; F->B = ob->obase;   /* MaFilletSurf 0x18041da00 */
+        F->d[0] = 0.0; F->d[1] = 1.0; F->d[2] = 0.0; F->d[3] = 1.0; F->rev = 0;
+        pa_add(fils, F);   /* AddFillet */
+        if (g_refused) return;
+    }
+    (void)r;
+    if (d1 == -oa->odist) fil_reverse_offset(oa);
+    if (d2 == -ob->odist) fil_reverse_offset(ob);
+}
+int mi_fillet_surfs(MiTrimIn *A, int nA, const int *entA, MiTrimIn *B, int nB, const int *entB, int oneset, double r, int findmult, int both,
+                    double jointol, double chord, MiFilRes *R) {
+    memset(R, 0, sizeof *R); g_refused = NULL; g_srf_face = NULL; g_nsface = 0;
+    int metric = A[0].s->metric; double chain = metric ? 0.002 : 0.0001;
+    g_chord_dev = chord; g_chain_tol = chain;
+    int na = both ? 2 * nA : nA, nb = oneset ? 0 : (both ? 2 * nB : nB), ret = 1;
+    ISrf **SA = ta(sizeof(ISrf *) * (na + 1)), **SB = ta(sizeof(ISrf *) * (nb + 1)); int *EA = ta(sizeof(int) * (na + 1)), *EB = ta(sizeof(int) * (nb + 1));
+    PArr fils = { 0 };
+    for (int set = 0; set < 2; set++) {   /* FUN_1800a2760: LoadSurf + SubsetToFace(0.05) for a trimmed surface; Both Sides: a copy with SetNormalReversed */
+        MiTrimIn *X = set ? B : A; int n = set ? (oneset ? 0 : nB) : nA; ISrf **S = set ? SB : SA; int *En = set ? EB : EA; const int *ent = set ? entB : entA;
+        for (int i = 0; i < n; i++) {
+            S[i] = X[i].s; En[i] = ent ? ent[i] : -(set * 1000 + i + 1);
+            if (X[i].nl > 0) { MiFace *Fc = in_face(&X[i], chord, chain); if (!Fc) { if (!g_refused) refuse("the stored loops give no face"); goto done; } set_srf_face(X[i].s, Fc); }
+        }
+        if (both) for (int i = 0; i < n; i++) {
+            ISrf *c = ta(sizeof(ISrf)); *c = *X[i].s; c->gu = c->gv = c->gp = NULL; c->ngu = c->ngv = 0; c->rev = c->rev == 0;   /* vtable +0x98 copy, SetNormalReversed 0x1804893c0 */
+            MiFace *bf = srf_face(X[i].s);
+            if (bf) { MiFace *f = face_copy(bf); f->s = c; loop_reverse(f->outer); for (int j = 0; j < f->ninner; j++) loop_reverse(f->inner[j]); set_srf_face(c, f); }
+            S[n + i] = c; En[n + i] = En[i];
+        }
+    }
+    g_chord_dev = chord; g_chain_tol = chain;
+    for (int i = 0; i < na; i++) {   /* MaSurfSurfFillet::GenFillets 0x18049e600 */
+        ISrf *pa = SA[i];
+        if (!srf_face(pa)) { MiFace *f = face_of_surf(pa); f->ext = 1; f->f9 = 0; set_srf_face(pa, f); }   /* MaFace(MaSurface *) 0x180414180 */
+        ISrf *oa = fil_offset(pa, r); int ca = fil_is_curve(oa);
+        int j0 = oneset ? i + 1 : 0, jn = oneset ? na : nb;
+        for (int j = j0; j < jn; j++) {
+            ISrf *pb = oneset ? SA[j] : SB[j]; int eb = oneset ? EA[j] : EB[j];
+            if (pb == pa || eb == EA[i]) continue;   /* the same surface, or of the same entity (+8) */
+            if (!srf_face(pb)) { MiFace *f = face_of_surf(pb); f->ext = 1; f->f9 = 0; set_srf_face(pb, f); }
+            ISrf *ob = fil_offset(pb, r); int cb = fil_is_curve(ob);
+            if (ca || cb) { refuse("MaSurfSurfFillet::ComputeConcaveCornerFillet (an offset surface collapses to a curve) NOT DECODED"); goto done; }
+            int tryq = !(0 < fils.n || 1 < na || (1 < nb && !both));   /* ComputeFillets: +0x48, +0x20, +0x140 and Both Sides (+0x129) */
+            fil_compute(oa, ob, r, chord, findmult, tryq, &fils);
+            fil_dirty(ob);
+            if (g_refused) goto done;
+        }
+        fil_dirty(oa);
+    }
+    if (fils.n == 0) goto done;
+    ret = 0;
+    fil_finish(&fils, jointol, metric, R);
+done:
+    for (int i = nA; i < na; i++) if (SA[i]) srf_mi_free(SA[i]);
+    for (int i = nB; i < nb; i++) if (SB[i]) srf_mi_free(SB[i]);
+    for (int i = 0; i < nA; i++) srf_mi_free(A[i].s);
+    for (int i = 0; i < nB; i++) srf_mi_free(B[i].s);
+    if (g_refused) R->refused = g_refused;
+    ta_free(); g_nsface = 0;
+    return ret;
+}
+/* ---- Surfaces > Fillet to Plane: MaPlaneSurfFillet (formats/surfaces_fillet_decode.md 6), the default path (constant radius, no trim, no join,
+   no corners) ---- */
+/* FUN_18000f2f0 (mccore, decomp/surftrim/trim_kernel.c): a p_3d made unit in place (zero stays zero) */
+static void pf_unit(double *v) { double a = v[0], b = v[1], c = v[2], l = sqrt(a * a + b * b + c * c); if (l == 0.0) { v[2] = 0.0; v[1] = 0.0; v[0] = 0.0; } else { v[0] = a / l; v[1] = b / l; v[2] = c / l; } }
+/* Invert4X3Matrix 0x1808ec440 (decomp/surftrim/tee_extpar.c): the rigid inverse */
+static void pf_inv43(const double *a, double *o) {
+    o[0] = a[0]; o[4] = a[1]; o[8] = a[2]; o[1] = a[4]; o[5] = a[5]; o[9] = a[6]; o[2] = a[8]; o[6] = a[9]; o[10] = a[10];
+    o[3] = -(a[4] * a[7] + a[3] * a[0] + a[8] * a[11]);
+    o[7] = -(a[1] * a[3] + a[7] * a[5] + a[9] * a[11]);
+    o[11] = -(a[2] * a[3] + a[6] * a[7] + a[10] * a[11]);
+}
+/* MultiplyTwo4X3Matrices 0x1808ec850 (decomp/surftrim/tee_extpar.c) */
+static void pf_mul43(const double *a, const double *b, double *o) {
+    for (int r = 0; r < 3; r++) {
+        const double *q = b + 4 * r; double *w = o + 4 * r;
+        w[0] = a[0] * q[0] + a[4] * q[1] + a[8] * q[2];
+        w[1] = a[5] * q[1] + q[0] * a[1] + a[9] * q[2];
+        w[2] = a[2] * q[0] + a[6] * q[1] + a[10] * q[2];
+        w[3] = a[3] * q[0] + a[7] * q[1] + a[11] * q[2];
+    }
+    o[3] = b[3] + o[3]; o[7] = b[7] + o[7]; o[11] = b[11] + o[11];
+}
+/* ProjectionMatrix4x3 0x1808ec960 (decomp/surftrim/core_trimss.c l.6336): the projection along dir onto the plane through P with normal N */
+static void pf_proj_matrix(const double *P, const double *N, const double *dir, double *out) {
+    double M[12] = { 1.0, 0, 0, 0, 0, 1.0, 0, 0, dir[0], dir[1], dir[2], 0 };   /* local_258: rows local_258[0..3], local_238 / local_228, local_218 .. */
+    double dz = M[10], dx = M[8], dy = M[9];
+    if (fabs(dz) <= 0.999999999999) {
+        M[0] = -(dz * dx); M[1] = -(dz * dy); M[2] = 1.0 - dz * dz; pf_unit(M);
+        double y1 = dz * M[0] - M[2] * dx, y2 = M[1] * dx - dy * M[0];
+        M[4] = M[2] * dy - M[1] * dz; M[5] = y1; M[6] = y2; pf_unit(M + 4);
+    }
+    double py = P[1], px = P[0], pz = P[2];
+    for (int r = 0; r < 3; r++) { double *q = M + 4 * r; q[3] = -(py * q[1] + px * q[0] + pz * q[2]); }
+    double I[12]; pf_inv43(M, I);
+    double nx = N[0], ny = N[1], nz = N[2], tp[3], tn[3];
+    for (int r = 0; r < 3; r++) { const double *q = M + 4 * r; tp[r] = py * q[1] + px * q[0] + pz * q[2] + q[3]; tn[r] = ny * q[1] + nx * q[0] + nz * q[2]; }
+    double l = sqrt(tn[1] * tn[1] + tn[0] * tn[0] + tn[2] * tn[2]), ux, uy, uz;
+    if (l == 0.0) { uz = 0.0; uy = 0.0; ux = 0.0; } else { ux = tn[0] / l; uy = tn[1] / l; uz = tn[2] / l; }
+    double zz = uz * tp[2];
+    if (fabs(uz) <= 1e-12 && fabs(uz) != 1e-12) uz = 1e-12;
+    double c = (ux * tp[0] + uy * tp[1] + zz) / uz;
+    double B[12] = { 1.0, 0, 0, 0, 0, 1.0, 0, 0, -(ux / uz), -(uy / uz), 0.0, c }, A[12], C[12];
+    memcpy(A, M, sizeof A); pf_mul43(A, B, C);
+    double B2[12]; memcpy(A, C, sizeof A); memcpy(B2, I, sizeof B2); pf_mul43(A, B2, out);
+}
+/* MaCubicCurve::Transform 0x1803eecd0 on one segment (x: a b c d at g[0..3], y g[4..7], z g[8..11]): ConvertToGeometric 0x1803ed490, the matrix
+   m[16] (x' = x m0 + y m4 + z m8 + m12 ..), ConvertToAlgebraic 0x1803ed2a0 (decomp/surffillet/core_xform.c) */
+static void pf_cub_xform(double *g, const double *m) {
+    double G[12];   /* per axis k: P0 P1 T0 T1 at G[4k..4k+3] (+0x128 +0x130 +0x138 +0x140 for x) */
+    for (int k = 0; k < 3; k++) { double a = g[4 * k], b = g[4 * k + 1], c = g[4 * k + 2], d = g[4 * k + 3];
+        G[4 * k] = d; G[4 * k + 1] = c + d + b + a; G[4 * k + 2] = c; G[4 * k + 3] = b * 2.0 + c + a * 3.0; }
+    double m0 = m[0], m4 = m[4], m8 = m[8], m12 = m[12], m1 = m[1], m5 = m[5], m9 = m[9], m13 = m[13], m2 = m[2], m6 = m[6], m10 = m[10], m14 = m[14];
+    double P0x = G[0], P1x = G[1], T0x = G[2], T1x = G[3], P0y = G[4], P1y = G[5], T0y = G[6], T1y = G[7], P0z = G[8], P1z = G[9], T0z = G[10], T1z = G[11];
+    G[6] = T0x * m1 + T0y * m5 + T0z * m9;
+    G[10] = T0x * m2 + T0y * m6 + T0z * m10;
+    G[7] = T1x * m1 + T1y * m5 + T1z * m9;
+    G[11] = T1x * m2 + T1y * m6 + T1z * m10;
+    G[0] = P0x * m0 + P0y * m4 + P0z * m8 + m12;
+    G[2] = T0x * m0 + T0y * m4 + T0z * m8;
+    G[3] = T1x * m0 + T1y * m4 + T1z * m8;
+    G[1] = P1x * m0 + P1y * m4 + P1z * m8 + m12;
+    G[4] = P0x * m1 + P0y * m5 + P0z * m9 + m13;
+    G[5] = P1x * m1 + P1y * m5 + P1z * m9 + m13;
+    G[8] = P0x * m2 + P0y * m6 + P0z * m10 + m14;
+    G[9] = P1x * m2 + P1y * m6 + P1z * m10 + m14;
+    for (int k = 0; k < 3; k++) { double P0 = G[4 * k], P1 = G[4 * k + 1], T0 = G[4 * k + 2], T1 = G[4 * k + 3];
+        g[4 * k] = (P0 - P1) * 2.0 + T0 + T1; g[4 * k + 1] = ((P1 - P0) * 3.0 - T0 * 2.0) - T1; g[4 * k + 2] = T0; g[4 * k + 3] = P0; }
+}
+/* MaCurve::ProjectToPlane 0x180408460 (param_2 true: along the plane's unit normal) on a MaCubicSpline: the 4x4 matrix of ProjectionMatrix4x3
+   (point d n, normal n, direction n), MaCubicSpline::Transform 0x1803fc2f0 = per segment GetSegment / MaCubicCurve::Transform / SetSegment,
+   then MaCurve::Transform 0x180409720 (the hunting points, box, end points dropped) */
+static void pf_project(ICv *c, const double *pl) {
+    double l = sqrt(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]), n[3];
+    if (l == 0.0) { n[2] = 0.0; n[1] = 0.0; n[0] = 0.0; } else { n[0] = pl[0] / l; n[1] = pl[1] / l; n[2] = pl[2] / l; }
+    double d = pl[3], P[3] = { d * n[0], d * n[1], d * n[2] }, p[12], m[16];
+    pf_proj_matrix(P, n, n, p);
+    m[0] = p[0]; m[1] = p[1]; m[2] = p[2]; m[3] = 0; m[4] = p[4]; m[5] = p[5]; m[6] = p[6]; m[7] = 0; m[8] = p[8]; m[9] = p[9]; m[10] = p[10]; m[11] = 0;
+    m[12] = p[3]; m[13] = p[7]; m[14] = p[11]; m[15] = 1.0;
+    for (int i = 0; i < c->nseg; i++) pf_cub_xform(c->C + 12 * i, m);
+    cv_dirty(c);
+}
+/* MaSurfPlaneIntersect::BuildTrimmedModelSpaceIntersectionCurves 0x180495a90 (the part surface has a face): CheckUVEndPointsClose (the drive
+   surface +0xc0 is NULL: the part half only), BuildTrimmedModelSpacePartCurves, then per part curve AddIntersectionCurve (a copy) +
+   GenPartSrfUnionedLoop; DeletePartCurves */
+static void pl_hook(ISrf *pa, ISrf *pb, MaInt *m, const MiCurve *whole, void *ctx) {
+    SsCtx *h = ctx; (void)pb;
+    uv_ends_close(pa, m->UV, m->n);
+    PArr pc = { 0 };
+    build_side(h->A, m, m->UV, whole, &h->parts, &pc);
+    for (int i = 0; i < pc.n; i++) gen_unioned(h, cv_copy(pc.p[i]), 1);
+}
+/* MaPlaneSurfFillet::ComputeFillets 0x1804681b0 on one offset surface: the intersections with the moved plane (vtable +8 ComputeIntersections(0)),
+   none and tryq: MaSurfFillet::TryNextQuadrant 0x180494580 (1: the offset reversed, an IsCurve stops; 2: reversed back) while the count < 2;
+   per unioned part loop: the spine (GetEdgeSplineNoFit), rail A (the pcurve copy on the base), rail B = a copy of the spine projected onto the
+   drive plane (ProjectToPlane along its unit normal), Refit3Splines, MaFilletSurf 0x18041dd60 (type 1) + AddFillet. Returns the unioned count
+   (*param_4) */
+static int fil_compute_plane(ISrf *oa, const double *drive, const double *pl2, double chord, int findmult, int tryq, PArr *fils) {
+    double d1 = oa->odist; int q = 0; SsCtx h;
+    for (;;) {
+        memset(&h, 0, sizeof h); h.A = oa; h.B = NULL;
+        mi_ss_hook = pl_hook; mi_march_ctx = &h;
+        MiCurve *cv = NULL; int ncv = mi_surf_plane(oa, pl2, chord, chord, oa->metric ? 12.0 : 0.5, oa->metric ? 0.0025 : 1e-4, findmult, &cv);
+        mi_ss_hook = NULL; mi_march_ctx = NULL;
+        for (int k = 0; k < ncv; k++) { free(cv[k].k); free(cv[k].p); } free(cv);
+        if (g_refused) return 0;
+        if (h.uparts.n == 0 && tryq) {
+            q++;
+            if (q == 2) fil_reverse_offset(oa);
+            if (q < 2 && q == 1) { fil_reverse_offset(oa); if (fil_is_curve(oa)) q = 2; }
+        }
+        if (h.uparts.n != 0) break;
+        if (!(tryq && q < 2)) break;
+    }
+    int n = h.uparts.n;
+    for (int k = 0; k < n; k++) {
+        ILoop *pl = h.uparts.p[k]; if (!pl) continue;   /* GetUnionedIntersectionPartLoop */
+        ICv *spine = fil_edge_spline(pl->pc[0]); if (!spine) return n;
+        ICv *pa = cv_copy(pl->pc[0]); pa->s = oa->obase;   /* vtable +0x128 copy, MaParameterCurve::SetSurface(+0xa0) */
+        ICv *railA = fil_edge_spline(pa); if (!railA) return n;
+        ICv *railB = cv_copy(spine);                      /* the spine's vtable +0x128 copy */
+        pf_project(railB, drive);
+        if (fil_refit3(&spine, &railA, &railB, chord) != 0) continue;
+        MiFil *F = ta(sizeof(MiFil)); F->c[0] = spine; F->c[1] = railA; F->c[2] = railB; F->A = oa->obase; F->B = NULL;   /* MaFilletSurf 0x18041dd60 */
+        F->d[0] = 0.0; F->d[1] = 1.0; F->d[2] = 0.0; F->d[3] = 1.0; F->rev = 0;
+        pa_add(fils, F);
+        if (g_refused) return n;
+    }
+    if (d1 == -oa->odist) fil_reverse_offset(oa);
+    return n;
+}
+int mi_fillet_plane(MiTrimIn *A, int nA, const double plane[4], double r, int findmult, int delneg, double jointol, double chord, MiFilRes *R) {
+    memset(R, 0, sizeof *R); g_refused = NULL; g_srf_face = NULL; g_nsface = 0;
+    int metric = A[0].s->metric, ret = 1, total = 0; double chain = metric ? 0.002 : 0.0001;
+    g_chord_dev = chord; g_chain_tol = chain;
+    PArr fils = { 0 }; int *neg = calloc(nA + 1, sizeof(int));
+    for (int i = 0; i < nA; i++)   /* FUN_18009eae0: LoadSurf(eptr, true, 30.0) + SubsetToFace(0.05) for a trimmed surface */
+        if (A[i].nl > 0) { MiFace *Fc = in_face(&A[i], chord, chain); if (!Fc) { if (!g_refused) refuse("the stored loops give no face"); goto done; } set_srf_face(A[i].s, Fc); }
+    g_chord_dev = chord; g_chain_tol = chain;
+    double pl2[4] = { plane[0], plane[1], plane[2], plane[3] + r };   /* GenFillets 0x18046a3d0: the drive plane moved by the radius (d + r) */
+    for (int i = 0; i < nA; i++) {   /* MaPlaneSurfFillet::GenFillets 0x18046a3d0 */
+        ISrf *pa = A[i].s;
+        if (!srf_face(pa)) { MiFace *f = face_of_surf(pa); f->ext = 1; f->f9 = 0; set_srf_face(pa, f); }   /* MaFace(MaSurface *) 0x180414180 */
+        ISrf *oa = fil_offset(pa, r);
+        if (fil_is_curve(oa)) { refuse("MaPlaneSurfFillet::ComputeConcaveCornerFillet 0x180467df0 (the offset surface collapses to a curve) NOT PORTED"); goto done; }
+        int tryq = !(0 < fils.n || 1 < nA);   /* ComputeFillets: +0x48 > 0 or +0x20 > 1 */
+        int cnt = fil_compute_plane(oa, plane, pl2, chord, findmult, tryq, &fils);
+        fil_dirty(oa);
+        if (g_refused) goto done;
+        total += cnt;
+        if (cnt == 0 && delneg && neg_side(pa, srf_face(pa), plane)) neg[i] = 1;   /* CheckForSurfOnNegativeSideOfPlane 0x180467cb0 (+0x128) */
+    }
+    if (total == 0 || fils.n == 0) goto done;   /* no unioned loop: GenFillets returns 1 (post_warning 0x1d26) */
+    ret = 0;
+    if (delneg) { R->del = neg; neg = NULL; }   /* RemoveDeletedSrfsFromDatabase 0x18046b990 (+0x128): delete_ent of each listed surface */
+    fil_finish(&fils, jointol, metric, R);
+done:
+    free(neg);
+    for (int i = 0; i < nA; i++) srf_mi_free(A[i].s);
+    if (g_refused) R->refused = g_refused;
+    ta_free(); g_nsface = 0;
+    return ret;
+}
+void mi_fil_res_free(MiFilRes *R) {
+    free(R->del);
+    for (int k = 0; k < R->nfil; k++) { MiFilNbs *f = &R->f[k]; free(f->KU); free(f->KV); free(f->P); free(f->W); for (int c = 0; c < 3; c++) free(f->node[c]); }
+    free(R->f); memset(R, 0, sizeof *R);
 }

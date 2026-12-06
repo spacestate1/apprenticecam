@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "mcam_load.h"
+#include "lathe_tool.h"
 
 typedef struct {
     int32_t id;        /* CAxisCombination::Id 0x180014810 (this +0x1e9c = the record's ent id): the op's +0x11bc */
@@ -55,4 +56,19 @@ int la_combo_b_axis(const McamFile *f, int32_t machine_group_id, int32_t combo_i
 /* CCNCMachine::GetToolChgPos(op, out, 2, NULL) 0x180069b20 for an op of combination COMBO_ID: the tool change position in the op's
    view before AddWCSOriginToPt3D (lathe view: x = Z, y = X). 1 = out set; 0 = err */
 int la_tool_chg_pos(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int metric, double out[3], char *err, size_t errn);
+/* ModifyToolOrientAutomatic 0x180152a90's machine lookups for a tool of machine group TOOL_GRP (LATHETOOL +0x9dc) on combination COMBO_ID:
+   *AUTO = LtCtx.auto_grp (0 none, 1 MatchParams(2, 0x3e9 / 0x3eb) found, 2 not). Always 1 */
+int la_tool_auto_orient(const McamFile *f, int32_t tool_grp, int32_t active_grp, int32_t combo_id, int *auto_grp);
+/* LtCtx's B-axis fields for the op OP (record from op +0) of group GRP and the tool body LTL: b_axis (TurningOpUsesBAxis), op +0x520 .. +0x531,
+   auto_grp. 1 = done; 0 = ERR (la_combo_b_axis refused) */
+int la_lt_ctx_angles(const McamFile *f, int32_t grp, const uint8_t *op, const uint8_t *ltl, uint32_t ltl_n, LtCtx *cx, char *err, size_t errn);
+/* CLCutoffProp::SetBackFaceStock 0x18001ee40: the back face stock of the active stock of SPINDLE (lathe_axis.c); 1 = *V set, 0 = none (ERR why) */
+int la_back_face_stock(const McamFile *f, int32_t grp, int spindle, double *v, char *err, size_t errn);
+/* (lathe-parthandling2) CCNCMachine::ActiveChuckJaws(spindle) 0x180066140 of the group's machine: 1 = found, *type = its
+   chuckjaws_component_type byte (UParams +0x90 = Params +0x530); 0 = none (NULL); -1 = refused (err) */
+int la_active_chuck_jaws(const McamFile *f, int32_t machine_group_id, int spindle, int *type, char *err, size_t errn);
+/* (lathe-parthandling4) CCNCMachine::ActiveComp(TYPE, SPINDLE) 0x180066190 of the group's machine (0x6a ActiveChuck 0x1800660f0, 0x6b
+   ActiveChuckJaws): the component's Params (machine_component_type, MDEF_PARAMS_SIZE bytes: UParams = +0x4a0, the jaws' GeoParams
+   0x180095070 = +0x538) to PARAMS. 1 = found; 0 = none / no machine; -1 = refused (err) */
+int la_active_comp_params(const McamFile *f, int32_t machine_group_id, int type, int spindle, uint8_t *params, char *err, size_t errn);
 #endif

@@ -324,6 +324,17 @@ pointers), `dyn_ec820.asm` (FUN_1801ec820), `brk_fa290.asm` (FUN_1801fa290), `cf
   (no caller here sets it). Start / End Back / Forward and Dynamic on a chain that has nodes: refused (ours; Mastercam edits the node
   list with them - not carried). resync_chains / resync_op_chains (operations' stored syncs): no synced operation here.
 
+## 2D High Speed chains by role (2026-12-05, branches dyn-video / dyn-chains; formats/dynamic.md "Chain geometry panel 657")
+- Dynamic Mill / Area Mill / Dynamic Contour no longer start the Chaining dialog from the gallery: hmm_2d runs FUN_1801ba400, which opens
+  the Chain Options dialog 25671 first (core_ui cui_hstchopt.c, gallery_pick -> hco_new_op). Each Select of its panel 657 is one
+  chain_it_point run (FUN_1802cddc0) with the role's prompt (mccoreres 10208 machining, 10209 avoidance, 10210 entry, 10211 air, 10217
+  containment) and save_chain(.., role) - cui_chain.c hst_chsel_begin / hst_chsel_ok; the Chaining dialog is the usual one (Point mode
+  makes the point entry chains FUN_1802cdc70 looks for). While the Chain Options dialog waits, its get_event takes window messages only:
+  no Chaining dialog, no graphics picks (hco_idle gates chain_dlg_shown / chain_full / chain_click_ent and the Qt view click).
+  Peel Mill (style 3) chains at once as before (FUN_1801ba4c0). "Don't show this dialog again this session" leaves the op with no chains
+  (FUN_1801ba400 skips the dialog, chains_from_db finds none). NOT DECODED: chain_edit (the Chain Manager) that Select runs when its role
+  has chains (greyed).
+
 ## Solid chaining (2026-10-22) — the Chaining dialog's Solids mode
 Decompiles: `decomp/mccore_chain_range.c` (CChainDlg, run_chain_dlg), new `decomp/mcgeomsld_solidchain.c` (mcgeomsld:
 selection state, OnSolidsSelect*, sld_init_solid_chains_selection, sld_sel_solid_chains -> sld_array_pick_loops and its

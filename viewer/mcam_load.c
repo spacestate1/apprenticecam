@@ -714,6 +714,7 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
             t->rev = (int32_t)rd32(q + 0xa8); t->role = q[0xe0];
             t->xyz[0] = rdd(q + 0x98); t->xyz[1] = rdd(q + 0xa0); t->xyz[2] = rdd(q + 0xa8); t->t = rdd(q + 0xc8);
             t->pmode = q[0xb0];
+            if ((t->kind == 1 || t->kind == 27) && n >= 0x116 + 0x28 + tp_sh) { memcpy(t->name, q + 0x116, 40); t->name[40] = 0; }
             if (t->kind == 1 && n >= 0xe0 + tp_sh) t->pt_code = rdd(q + 0xd8);   /* Lathe Point: the motion code (CLPointTp::bnci_lpoint 0x180108290) */
             if (t->kind == 30 && n > 0x110 + tp_sh) { t->tab_w = rdd(q + 0xd0); t->tab_h = rdd(q + 0xd8); t->tab_full = q[0xe0];
                 t->tab_ramp = (int16_t)rd16(q + 0xe4); t->tab_ang = rdd(q + 0xf8); t->tab_ed = q[0x110]; }
@@ -1135,7 +1136,10 @@ void mcam_level_store(McamFile *f, int level) { lvl_store(f, level); }
 void mcam_ent_blank(McamFile *f, int e, int blank) {
     if (e < 0 || e >= f->nents) return;
     Ent *en = &f->ents[e]; en->blanked = blank != 0;
-    for (int k = 0; k < en->npoly; k++) if (en->first_poly + k < f->npolys) f->polys[en->first_poly + k].blanked = (uint8_t)(blank != 0);
+    for (int k = 0; k < en->npoly; k++) if (en->first_poly + k < f->npolys) {
+        Poly *p = &f->polys[en->first_poly + k]; p->blanked = (uint8_t)(blank != 0);
+        if (!blank && !p->count && p->hid) { p->count = p->hid; p->hid = 0; }   /* Home > Unblank of a part's blanked entity (core_ui cui_delhome.c) */
+    }
 }
 int mcam_level_visible(const McamFile *f, int level) {   /* LevelData::isVisible @180245fc0 (mcam_load.h) */
     for (int i = 0; i < f->nlvls; i++) if (f->lvls[i].level == level) return f->lvls[i].vis != 0;
@@ -1243,6 +1247,7 @@ static int mcam_load_(McamFile *f, const char *path) {
                     for (int k = 1; k < ng; k++) if (rd32(gr[k] + 0x10c) == 0) g = gr[k];
                     for (int k = 0; k < ng; k++) if (rd32(gr[k] + 0x10c) == 0 && rd16(gr[k] + 0x134) == 1) g1 = gr[k];
                     if (g1) g = g1;
+                    for (int k = 0; mcam_load_active_grp > 0 && k < ng; k++) if ((int32_t)rd32(gr[k]) == mcam_load_active_grp) g = gr[k];   /* ours: another active group (mcam_load.h) */
                     for (int k = 0; k < 3; k++) f->stock[k] = rdd(g + 0x1230 + 8 * k);
                     for (int k = 0; k < 3; k++) f->stock_org[k] = rdd(g + 0x1248 + 8 * k);
                     f->stock_sel = rd16(g + 0x1690);                                /* origin corner selector */
@@ -1263,10 +1268,11 @@ static int mcam_load_(McamFile *f, const char *path) {
                         for (int k = 0; k < ng; k++) {
                             struct McGrpLathe *q = &f->lgrp[f->nlgrp++];
                             q->id = (int32_t)rd32(gr[k]); q->parent = (int32_t)rd32(gr[k] + 0x10c); q->gtype = gr[k][0x19e8];
-                            q->tpg = (int16_t)rd16(gr[k] + 0x134) == 1;
+                            q->tpg = (int16_t)rd16(gr[k] + 0x134) == 1; q->lock = gr[k][0x1ab8];
+                            for (int t = 0; t < 4; t++) q->view[t] = (int16_t)rd16(gr[k] + 0x708 + 0x68 * t);
                             for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(gr[k] + 0x16ac + 8 * c);
                             f->lgrp_mach[f->nlgrp - 1] = (int32_t)rd32(gr[k] + 0x1170);
-                            memcpy(q->g1698, gr[k] + 0x1698, 8); memcpy(q->g16a0, gr[k] + 0x16a0, 8); q->g11c0 = (int32_t)rd32(gr[k] + 0x11c0); q->g119c = (int32_t)rd32(gr[k] + 0x119c); q->g11a0 = rdd(gr[k] + 0x11a0); q->g11b0 = rdd(gr[k] + 0x11b0);   /* reset_lathe_op_prm_defaults 0x1801d3170: op +0xb70 / +0xb78 */
+                            memcpy(q->g1698, gr[k] + 0x1698, 8); memcpy(q->g16a0, gr[k] + 0x16a0, 8); q->g11c0 = (int32_t)rd32(gr[k] + 0x11c0); q->g119c = (int32_t)rd32(gr[k] + 0x119c); q->g11a0 = rdd(gr[k] + 0x11a0); q->g11b0 = rdd(gr[k] + 0x11b0); q->g1709 = gr[k][0x1709]; q->g1720 = rdd(gr[k] + 0x1720); q->g1778 = rdd(gr[k] + 0x1778);   /* reset_lathe_op_prm_defaults 0x1801d3170: op +0xb70 / +0xb78 */
                         }
                     }
                     if (!f->grp_rec) {                      /* Files / Tool Settings (formats/grpprops_tabs.md 2.1 / 3.1; mcam_load.h) */
@@ -1367,7 +1373,7 @@ static int mcam_load_(McamFile *f, const char *path) {
                                                                     polylines emptied as before (no command here unblanks it; the program's
                                                                     other polyline walks - e.g. the rotation box - then stay as they were) */
         mcam_ent_blank(f, i, 1);
-        for (int k = 0; k < f->ents[i].npoly; k++) if (f->ents[i].first_poly + k < f->npolys) f->polys[f->ents[i].first_poly + k].count = 0;
+        for (int k = 0; k < f->ents[i].npoly; k++) if (f->ents[i].first_poly + k < f->npolys) { Poly *p = &f->polys[f->ents[i].first_poly + k]; if (p->count) p->hid = p->count; p->count = 0; }
     }
     /* the masked TL_ID / TlMgr match (path + bytes after the names' NULs ignored) in every year: user decisions Y18-3 (2018) and Y18-5
        (2026-12-03 "yes on all": 2017 / X9 parts too) */
@@ -1496,7 +1502,7 @@ void mcam_free(McamFile *f) {
     for (int i = 0; i < f->nmdrec; i++) free(f->mdrec[i].body);
     free(f->ltl); free(f->mdrec); free(f->lgrp_mach); free(f->probe_body);
     for (int i = 0; i < f->nmga; i++) free(f->mga[i].recs);
-    free(f->mga); free(f->mgov); free(f->opgrp);
+    free(f->mga); free(f->mgov); free(f->opgrp); free(f->mgdel);
     for (int i = 0; i < f->nmeshes; i++) free(f->meshes[i].p);
     free(f->meshes);
     memset(f, 0, sizeof *f);
@@ -1513,7 +1519,7 @@ void mcam_take_mgroup(McamFile *d, McamFile *s) {
     CP_(ctl_id); CP_(ctl_ok); CP_(mach_cool_ok); CP_(mach_cool_frompost); CP_(mach_cool_base); CP_(mach_cool_on); CP_(mach_cool_off);
     CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
     CP_(ctl_arcfeed); CP_(ctl_prm); CP_(ctl_lcyc_ok); CP_(ctl_lcyc); CP_(ctl_post_ok); CP_(ctl_post);
-    CP_(grp_rec); CP_(grp_dirty); CP_(grp_id); CP_(grp_mach); CP_(grp_name); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
+    CP_(grp_rec); CP_(grp_dirty); CP_(grp_rewrite); CP_(grp_id); CP_(grp_mach); CP_(grp_name); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
 #undef CP_
     free(d->grp_names); d->grp_names = s->grp_names; d->ngrp_names = s->ngrp_names; s->grp_names = NULL; s->ngrp_names = 0;
     for (int i = 0; i < d->nlbdry; i++) free(d->lbdry[i].rec);
@@ -1529,8 +1535,17 @@ void mcam_take_mgroup(McamFile *d, McamFile *s) {
    SRC (the group's base, read as the first group's is: core_ui cui_grpprops.c mg_create) gives the active group's fields as
    mcam_take_mgroup does, with the ids A holds (SRC's are the library's); the part keeps its other groups, tools and boundaries:
    the group list, its names and the machine records get A's groups / records added */
-void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
-#define CP_(x) memcpy(&d->x, &s->x, sizeof d->x)
+int32_t mcam_load_active_grp;
+static void take_active_fields(McamFile *d, const McamFile *s);
+/* ours: another group made active (formats/machine_group.md 7): S = the part image read with mcam_load_active_grp; its active group's
+   fields and ids into D (D keeps its group list, names, machine records, geometry and ops) */
+void mcam_take_mgroup_switch(McamFile *d, McamFile *s) {
+    take_active_fields(d, s);
+    d->stock_grp = s->stock_grp; d->grp_id = s->grp_id; d->grp_mach = s->grp_mach; d->mach_id = s->mach_id; d->ctl_id = s->ctl_id;
+    snprintf(d->grp_name, sizeof d->grp_name, "%s", s->grp_name);
+}
+static void take_active_fields(McamFile *d, const McamFile *s) {   /* the active group's fields (as mcam_take_mgroup) */
+    #define CP_(x) memcpy(&d->x, &s->x, sizeof d->x)
     CP_(stock); CP_(stock_org); CP_(stock_sel); CP_(stock_rec); CP_(stock_fit); CP_(stock_disp); CP_(stock_shaded); CP_(stock_shape);
     CP_(stock_solid); CP_(stock_axis); CP_(stock_center); CP_(stock_mtree); CP_(stock_dirty); CP_(stock_file); CP_(stock_vid); CP_(stock_vno);
     CP_(stock_vm); CP_(stock_vo); CP_(stock_plane_dirty); CP_(stock_gtype); CP_(stock_lines); CP_(stock_arc); CP_(stock_arc_r); CP_(stock_arc_view);
@@ -1540,8 +1555,11 @@ void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
     CP_(ctl_ok); CP_(mach_cool_ok); CP_(mach_cool_frompost); CP_(mach_cool_base); CP_(mach_cool_on); CP_(mach_cool_off);
     CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
     CP_(ctl_arcfeed); CP_(ctl_prm); CP_(ctl_lcyc_ok); CP_(ctl_lcyc); CP_(ctl_post_ok); CP_(ctl_post);
-    CP_(grp_rec); CP_(grp_dirty); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
+    CP_(grp_rec); CP_(grp_dirty); CP_(grp_rewrite); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
 #undef CP_
+}
+void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
+    take_active_fields(d, s);
     d->stock_grp = d->grp_id = a->mid; d->grp_mach = d->mach_id = a->mach; d->ctl_id = a->ctl;
     snprintf(d->grp_name, sizeof d->grp_name, "%s", a->mname);
     /* the group list (TpGrpList, file order: the new groups after the others) and its names */
@@ -1552,8 +1570,9 @@ void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
         const uint8_t *g = a->grec + 0x1ae0 * k;
         struct McGrpLathe *q = &d->lgrp[d->nlgrp]; memset(q, 0, sizeof *q);
         q->id = (int32_t)rd32(g); q->parent = (int32_t)rd32(g + 0x10c); q->gtype = g[0x19e8]; q->tpg = (int16_t)rd16(g + 0x134) == 1;
+        for (int t = 0; t < 4; t++) q->view[t] = (int16_t)rd16(g + 0x708 + 0x68 * t);
         for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(g + 0x16ac + 8 * c);
-        memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0);
+        memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0); q->g1709 = g[0x1709]; q->g1720 = rdd(g + 0x1720); q->g1778 = rdd(g + 0x1778);
         d->lgrp_mach[d->nlgrp++] = (int32_t)rd32(g + 0x1170);
     }
     /* the machine records (mdrec's subtypes, as the loader keeps them) */
@@ -1570,6 +1589,41 @@ void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
     }
 }
 
+/* ours: a toolpath group made here under an existing machine group (A->ng 1, mcam_saveops.c mcam_tpgroup_add): its name and its entry
+   in the group list (file order: after the others); the active group's fields stay */
+void mcam_take_tpgroup_add(McamFile *d, const struct McMgAdd *a) {
+    d->grp_names = xrealloc(d->grp_names, sizeof *d->grp_names * (size_t)(d->ngrp_names + 1));
+    snprintf(d->grp_names[d->ngrp_names++], 0x105, "%s", a->tname);
+    d->lgrp = xrealloc(d->lgrp, sizeof *d->lgrp * (size_t)(d->nlgrp + 1)); d->lgrp_mach = xrealloc(d->lgrp_mach, sizeof *d->lgrp_mach * (size_t)(d->nlgrp + 1));
+    const uint8_t *g = a->grec;
+    struct McGrpLathe *q = &d->lgrp[d->nlgrp]; memset(q, 0, sizeof *q);
+    q->id = (int32_t)rd32(g); q->parent = (int32_t)rd32(g + 0x10c); q->gtype = g[0x19e8]; q->tpg = (int16_t)rd16(g + 0x134) == 1;
+    for (int t = 0; t < 4; t++) q->view[t] = (int16_t)rd16(g + 0x708 + 0x68 * t);
+    for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(g + 0x16ac + 8 * c);
+    memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0);
+    d->lgrp_mach[d->nlgrp++] = (int32_t)rd32(g + 0x1170);
+}
+void mcam_group_forget(McamFile *f, int32_t gid) {
+    for (int i = 0; i < f->nlgrp; i++) if (f->lgrp[i].id == gid) {
+        if (f->lgrp[i].parent == 0 && f->lgrp[i].tpg && (f->lgrp[i].gtype == 1 || f->lgrp[i].gtype == 6))   /* its boundaries (mcam_saveops.c mgdel_lathe) */
+            for (int c = 0; c < 6; c++) for (int b = 0; f->lgrp[i].comp[c] && b < f->nlbdry; b++) if (f->lbdry[b].idn == f->lgrp[i].comp[c]) {
+                free(f->lbdry[b].rec); memmove(f->lbdry + b, f->lbdry + b + 1, sizeof *f->lbdry * (size_t)(f->nlbdry - b - 1)); f->nlbdry--; break;
+            }
+        memmove(f->lgrp + i, f->lgrp + i + 1, sizeof *f->lgrp * (size_t)(f->nlgrp - i - 1));
+        if (f->lgrp_mach) memmove(f->lgrp_mach + i, f->lgrp_mach + i + 1, sizeof *f->lgrp_mach * (size_t)(f->nlgrp - i - 1));
+        if (i < f->ngrp_names) { memmove(f->grp_names + i, f->grp_names + i + 1, sizeof *f->grp_names * (size_t)(f->ngrp_names - i - 1)); f->ngrp_names--; }
+        f->nlgrp--; break;
+    }
+    for (int o = 0; o < f->nmgov; o++) if (f->mgov[o].id == gid) { memmove(f->mgov + o, f->mgov + o + 1, sizeof *f->mgov * (size_t)(f->nmgov - o - 1)); f->nmgov--; break; }
+    for (int a = 0; a < f->nmga; a++) {
+        struct McMgAdd *A = &f->mga[a];
+        if ((A->ng == 1 && A->tid == gid) || (A->ng != 1 && A->mid == gid)) {
+            free(A->recs); memmove(f->mga + a, f->mga + a + 1, sizeof *f->mga * (size_t)(f->nmga - a - 1)); f->nmga--; return;
+        }
+        if (A->ng != 1 && A->ng != 3 && A->tid == gid) { A->ng = 3; A->tid = 0; A->tname[0] = 0; return; }
+    }
+    f->mgdel = xrealloc(f->mgdel, sizeof *f->mgdel * (size_t)(f->nmgdel + 1)); f->mgdel[f->nmgdel++] = gid;
+}
 const Surf *mcam_surf_ref(const McamFile *f, int64_t e) {
     for (int i = 0; i < f->nsurfs; i++) if (f->surfs[i].eptr == e) return &f->surfs[i];
     for (int i = 0; i < f->nsurfs; i++) { int k = f->surfs[i].ent; if (k >= 0 && k < f->nents && f->ents[k].created && f->ents[k].septr == e) return &f->surfs[i]; }

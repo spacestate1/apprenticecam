@@ -19,6 +19,7 @@ A definition file is an ordinary Mastercam database (formats/mcam.md): `u32 leng
 | 22 CNC_MACHINE | the machine, body 0x1320 at ent +0x68 (= CCNCMachine +0xd8; ent = object - 0x70) | InitFromFile @1800581d0 |
 | 12 MACHCOMP | a component, body 0xa10 (machine_component_type = CMachineComponent::Params, object +0x20) | InitComponentsFromFile @180056b70 |
 | 38 | a ClassEnt component (ent +0x56 set): an MFC archive (section 2.2) | same |
+| 37, 39, 40 | ClassEnt components too: CCNCMachine's component-ent switches (mcmachinedef l.62111-62118, l.195105-195108) take 0xc and 0x25..0x28 alike; 39 measured in the 2017 Mill-Turn tutorial parts (read since lathe-parthandling4, `MDEF_CLASSENT_SUB`) | same |
 | 13 MACHGRP | a component group (component_group_type = object +8) | InitGroupsFromFile @180058970 |
 | 21 | a group's parameter list entry (component_group_params, object +8) | CComponentGroup::InitParamListFromFile @1800a04c0 |
 | 26 AXIS_COMBO | an axis combination, body 0x1e90 (object +8; ent = object + 0x60) | CAxisCombination::GetFromFile @180013ec0 |

@@ -1246,6 +1246,12 @@ static void test_if_backside(const uint8_t *L, P2 P, P2 Q, int dirFlag, int *fro
     }
     if (clear_back) *back = 0; else *front = 0;
 }
+/* test_if_backside for the callers outside the compensation (CLCutoffTp::cutoff_comp_tool_width 0x180020a40): L = the ltool_rec, P / Q as above */
+void ltc_test_if_backside(const uint8_t *L, double px, double py, double qx, double qy, int dirFlag, double tol, int *front, int *back) {
+    double t = g_tol; g_tol = tol;
+    test_if_backside(L, (P2){ px, py }, (P2){ qx, qy }, dirFlag, front, back);
+    g_tol = t;
+}
 /* CLToolComp::insert_line 0x1800b4c30(m): n += 1; records m-1 .. n-1 shift up by one (so the new record m is a copy of record m - 1, type 'L'), the
    flag table with them */
 static int insert_line(LtcCt *c, Lt1Tab *T, int m) {

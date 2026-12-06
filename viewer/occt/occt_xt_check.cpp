@@ -340,7 +340,8 @@ int main(int argc, char **argv) {
             if (rd) { props(R2.shape, v1, a1); valid = BRepCheck_Analyzer(R2.shape).IsValid(); }
             XtMesh xm{}; int mok = xs ? xt_mesh(xs, out.data(), out.size(), &xm) : 0;
             /* xt_mesh (the display mesher) meshes plane / cylinder faces only: its result is reported, not required (2026-11-18) */
-            bool good = rd && valid && std::abs(v1 - v0) / v0 < 1e-9 && std::abs(a1 - a0) / a0 < 1e-9;
+            /* a sheet body (2026-12-04, no volume): the area alone */
+            bool good = rd && valid && (!TopExp_Explorer(R.shape, TopAbs_SOLID).More() ? !TopExp_Explorer(R2.shape, TopAbs_SOLID).More() : std::abs(v1 - v0) / v0 < 1e-9) && std::abs(a1 - a0) / a0 < 1e-9;
             ok += good;
             printf("%s\t%s\t%s\t%zu\t%zu\t%d\t%d\t%.6f\t%.2e\t%.2e\t%d\t%d\t%d\t%.2e\t%s\n", part.c_str(), sld.c_str(),
                    good ? "OK" : (rd ? "MISMATCH" : ("REREAD_FAIL " + e2 + R2.error).c_str()), blob.size(), out.size(),

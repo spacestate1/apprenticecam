@@ -1098,6 +1098,7 @@ void cui_config_item(int key, const char *q) {
     int v; if (sscanf(q, "%d", &v) != 1) return;
     if (key == 16014) undo_lim_n = v;
     if (key == 29003) cfg_places = v;                      /* places after decimal for analyze (n_places_an; Tool Manager cells) */
+    an_config_item(key, v);                                /* 29000-29002: Analyze Distance's units / precision (cui_anmeas.c) */
     if (key == 5033) cfg_select_color = v; else if (key == 5007) cfg_back_color = v;
     if (key == 5034) cfg_sld_edge_color = v; else if (key == 5035) cfg_sld_face_color = v;   /* sldEdge / sldFace_select_color (mccore FUN_1801d3400: 0x13aa / 0x13ab) */
     if (key == 5029) cfg_stock_color = v;                  /* Mill / Router - Stock color = mill_stock_color (mccore FUN_1801d3400: 0x13a5) */

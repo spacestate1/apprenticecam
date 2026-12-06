@@ -256,3 +256,47 @@ BODY.highest_node_id) and in the corpus (PLANE / CYLINDER / LINE / CIRCLE solids
 - Now a seam is an edge the face uses both ways (FORWARD and REVERSED); an edge closed on F but used once is written as an ordinary edge, one
   fin in each face (ref p.25: every edge of a solid body has exactly two fins of opposite senses; ref p.20-22: no seams in XT). Scene
   rv_cut_face_save (solid suite).
+
+## 12. Sheet bodies (2026-12-04, branch sld-next)
+- Until now a shape with no solid was refused ("sheet / wire bodies: not written"), so Model Prep's Remove Faces (MP-8) was refused and
+  Solids > From Surfaces could not be saved. The writer now writes a shape of open shells (no solid) as a **sheet body**, laid out as the
+  corpus' 61 body_type 3 bodies (surveyed with scratch tools on netx 0115 TUTORIAL 4 IMPELLER sld_53, 0768 HST DYNAMIC OPTIROUGH sld_27,
+  and the 16 WORM GEAR SldBodyOp sheet copies, X9 + 2017):
+  - BODY.body_type 3 (SCH_sheet_body, ref p.86); one REGION 'V' (BODY.region: "all the regions of a sheet body must be void", ref p.25);
+  - one SHELL per OCCT shell, in that void region (SHELL.body = the body);
+  - every face: FACE.shell = FACE.front_shell = its shell, and the face is in both the shell's face and front_face chains (next == next_front);
+  - a laminar edge (used by one face): its fin in the face's loop plus a **dummy fin** of the other sense (loop / forward / backward / curve
+    null, ref p.92) whose vertex is the real fin's start vertex, in that vertex's fin chain; EDGE.halfedge = the '+' fin, dummy or not.
+  - A face outside any shell, or a face in two shells, is refused.
+- Round trip (occt_xt_check rt: written -> read back by xt_occt; a sheet passes on area alone, no volume): the 16 WORM GEAR SldBodyOp sheets
+  16 / 16 OK (area relative difference <= 4e-15, BRepCheck valid). xt_canon on the 8 2017 copies: topology equal (no HE / LF / shell /
+  region category differs); differences as for solids: E.curve x12 (Mastercam's TRIMMED_CURVE, ours the basis curve), F.surface x1,
+  GEOMETRIC_OWNER missing x4, V.tolerance x4 (Mastercam 1.1e-7, ours null), the foreign attributes.
+- The other 49 corpus sheets (man_sheet_26105 / 28002) now write, but do not re-read: their edges are tolerant (an edge curve off its surface by
+  0.00106 / 0.0627) - the same limit as solids with tolerant edges (section 8), not a sheet case.
+- NOT DECODED: BODY.res_size - the sheets Mastercam writes carry 1000.0, its solids 1000.0000000000001 (section 3); which path writes which is
+  not decoded; ours writes 1000.0000000000001 for both (SLN-3).
+- Callers: the part save (mcam_saveops.c imported path: SOLIDXMT XT + the SldBodyOp copy), so Remove Faces and From Surfaces sheets save and
+  reopen (solid suite scenes mp_rmface, fs_sheet).
+
+## 13. Offset faces (2026-12-05, branch sld-next2, decision SLN-4)
+Decoded from Mastercam's own data: WORM GEAR .mcam / .mcx-9 sld_154 (8 thickened teeth, SCH_2800143_28002 / SCH_2700142_26105; dumped with
+tools/xt_parse.py, scratch scripts not committed). A corpus survey (<mastercam-samples>, 1364 parts) finds faces on an
+OFFSET_SURF only in WORM GEAR (8 faces) and SWARF OUTPUT FORMAT 4 AXIS (+ HORIZONTAL), 2017 and X9 (6 each); every other OFFSET_SURF is owned
+by the BODY (blend spines etc.).
+- The thickened face: FACE.surface = OFFSET_SURF {owner = that face, sense '+', check 'U' (85), true_offset 0, surface = the basis, offset =
+  the thickness in metres with the sign of Direction 1 (WORM GEAR -0.00254 = -0.1 inch), scale null}; that face's sense is '-'.
+- The basis B_SURFACE stays the surface of the sheet's own face (owner = that face, sense '+').
+- B_SURFACE.geometric_owner -> a ring (next / previous) of GEOMETRIC_OWNER {owner = a node using the basis (the OFFSET_SURF, and in WORM GEAR
+  also the INTERSECTION / SP_CURVE geometry of edges on it), shared_geometry = the basis}; OFFSET_SURF.geometric_owner the same for its users.
+- The writer (occt_xt.cpp `surface`, Writer::surf_w): an OCCT Geom_OffsetSurface face -> OFFSET_SURF over its basis. The basis is the node of
+  the face whose surface is that B-surface (the same handle, or an equal B-surface: OCCT copies the sheet face into the thickened body). One
+  GEOMETRIC_OWNER per OFFSET_SURF in the basis' ring (a ring of one: next = previous = itself). The offset face's sense: forward = '+' (an
+  offset surface's normal is its basis', ref p.63). Refused: an offset of an offset; a basis that is no face's surface ("its owner: NOT DECODED").
+- Edges: Mastercam's edges on an offset face are INTERSECTION curves (NOT PORTED). Ours stay B-curves with a null tolerance, so every edge of
+  an offset face is checked against the offset surface (17 samples each, GeomAPI_ProjectPointOnSurf) and the body is refused beyond Parasolid's
+  1e-8 m (BODY.res_linear). PENDING SLN-8 (B-curves where Mastercam writes INTERSECTION curves).
+- Results: solid suite `thk_panel` (a 20 x 15 B-surface sheet made by From Surfaces, Thicken Direction 1, 1.5): volume 450.000000 (exact),
+  6 faces / 12 edges; saved as .mcam and reopened: 450.000000. The written XT read with xt_parse: OFFSET_SURF {owner the face (sense '-'),
+  check 'U', true_offset 0, offset -0.0015, scale null} over the B_SURFACE of the sheet face (sense '+'), GEOMETRIC_OWNER {owner the
+  OFFSET_SURF, next = previous = itself, shared_geometry the B_SURFACE} - WORM GEAR's layout. `fs_checks`: 20 x 15 x 2 = 600.000000.

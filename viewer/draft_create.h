@@ -39,6 +39,17 @@ typedef struct {
     int din_tol, din_chr, din_val;      /* linear_din_toler / linear_din_chr / linear_din_val (config 11014 / 11013 / 11015) */
     int metric;                         /* IsMetric() (InitDM: dm +0x1a) */
 } DcSettings;
+/* DraftGlobalsFromDim @180308cc0's dd_global part of dimension record ES (core_draftwf.c 683-702) and FUN_18030af70's range clamps of
+   it (asm 18030af9d-18030b0f0, every compare unsigned 16-bit): arrows out +0x7b0 (> 1 -> 0), leader style +0x7b4 (> 1 -> 0), the
+   witness / leader modes = the u32 +0x7ac when df_linear_format @180243400 holds or the type is angular, else 3 / 3 (each > 3 -> 3), the
+   arrow style (> 10 -> 0), the tolerance mode (> 2 -> 0), and the ranges of the other globals S carries (scale, gap, extension, tolerance
+   height, arrow size, formats, digits, the tolerances' +-5e37). Sets those fields of S (the caller sets the others first) */
+void dc_globals_dd(const uint8_t *Es, DcSettings *S);
+int dc_linear_format(const uint8_t *Es);
+/* the dimension font_attr a regeneration computes with: init_attribs_dim @1802524b0 (dc_attribs_dim) over the font globals
+   DraftGlobalsFromDim sets from record ES (core_draftwf.c 611-646): the stored font_attr's other bits (+0 / +8, the flag words'
+   unused bits) are not kept */
+void dc_fa_from_dim(const uint8_t *Es, uint8_t fa[0x60]);   /* df_linear_format @180243400 (decomp/dimassoc/dfvalue.c): linear / perpendicular / tangent, a circular of style 0 */
 
 /* the globals init_attribs_dim @1802524b0 builds the dimension font_attr from (decomp/draft/core_create.c 607-645): config 12005
    dim_text_height, 12000 chr_exp, 12001 chr_rot, 12015 dim_text_slant_angle, 12012 dim_text_angle, 12006 extra_sp, 13000 extra_ln_sp,

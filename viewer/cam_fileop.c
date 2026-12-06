@@ -361,10 +361,13 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     if (type == CAM_DRILL) {
         int cyc = S16(0x1228);
         p->drill_cycle = cyc; p->peck = cyc == 1 || cyc == 2 ? D(0x1230) : 0;
-        p->tip_comp = B(0x1268);                              /* u8: HSTDrillTipCompPage::MapToOpEnt 0x180165720 writes one byte */
+        p->drill_sort = S16(0x126a);                          /* op +0x1202 (FUN_1800711b0); above 0x2d = 0 (FUN_180076d20) */
+        if (p->drill_sort < 0 || p->drill_sort > 45) p->drill_sort = 0;
+        p->tip_comp = B(0x1268);                             /* u8: HSTDrillTipCompPage::MapToOpEnt 0x180165720 writes one byte */
         p->drill_bt = D(0x1260);                              /* batch 8: breakthrough (op +0x11f8, bnci_drill_depth 0x1800694d0) */
         p->drill_dwell = D(0x1250);                           /* batch 8: dwell (op +0x11e8 = bnci_wr_81's +0x38, decomp mccore) */
         p->r_plane = D(0x190) + (rd32(r, rn, 0x198) ? top : 0);
+        p->mc_clr_on = B(0x179);                              /* TAP-2: bnci_drill's C (op +0x111) for the per-point heights */
     }
     if (type == CAM_FACE) {
         p->face_style = B(0x1228); p->stepover_pct = D(0x1240); p->face_along = D(0x1250); p->face_overlap = D(0x1260);
@@ -781,26 +784,28 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
             Hole h = { 0 }; int ok = 0, k = ent_by_idn(f, t->ent);
             if (t->kind == 1 && k >= 0 && f->ents[k].type == E_ARC) {
                 const Ent *a = &f->ents[k];
-                h.x = a->c.x; h.y = a->c.y; h.d = 2 * a->r; ok = 1;
+                h.x = a->c.x; h.y = a->c.y; h.z = a->c.z; h.d = 2 * a->r; ok = 1;
                 /* the point record's own xyz (+0x98) is the drilled position: an arc picked by a point on it (e.g. its
                    quadrant) is drilled there, not at its centre (mc-test01 op 4: NCI G81 at (-1.6, 1.85) for a circle
                    centred (-1.6, 1.6), r 0.25). Used when it lies at the centre or on the circle (older records may
                    carry zeros there). */
                 double dc = hypot(t->xyz[0] - a->c.x, t->xyz[1] - a->c.y);
-                if (dc < 1e-6 || fabs(dc - a->r) < 1e-6) { h.x = t->xyz[0]; h.y = t->xyz[1]; }
+                if (dc < 1e-6 || fabs(dc - a->r) < 1e-6) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; }
             }
-            else if (t->kind == 1 && k >= 0 && f->ents[k].type == E_POINT) { h.x = f->ents[k].a.x; h.y = f->ents[k].a.y; ok = 1; }
+            else if (t->kind == 1 && k >= 0 && f->ents[k].type == E_POINT) { h.x = f->ents[k].a.x; h.y = f->ents[k].a.y; h.z = f->ents[k].a.z; ok = 1; }
             else if (t->kind == 27) {                         /* picked on the solid: the smallest coaxial cylinder */
                 if (ncyl < 0) ncyl = part_cylinders(f, cyl, 512);
                 double best = 1e300;
                 for (int c = 0; c < ncyl; c++) if (hypot(cyl[3 * c] - t->xyz[0], cyl[3 * c + 1] - t->xyz[1]) < 1e-3 && cyl[3 * c + 2] < best) best = cyl[3 * c + 2];
-                h.x = t->xyz[0]; h.y = t->xyz[1]; h.d = best < 1e300 ? 2 * best : 0; ok = 1;
-            } else if (t->kind == 1) { h.x = t->xyz[0]; h.y = t->xyz[1]; ok = 1; }
+                h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.d = best < 1e300 ? 2 * best : 0; ok = 1;
+            } else if (t->kind == 1) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; ok = 1; }
             /* Thread Mill: bnci_threadmill (decomp/mcmill_all.c l.385180-385213) takes the diameter of an arc (or of the solid's
                point data, kind 27) only when the point's mode byte +0xb0 is 0x43 ('C', its centre); every other point uses the
                op's diameter rec 0x1298 (gen_thread: d = 0) */
             if (type == CAM_THREAD && t->pmode != 0x43) h.d = 0;
-            if (ok && !have_hz) { have_hz = 1; hole_z = k >= 0 ? (f->ents[k].type == E_ARC ? f->ents[k].c.z : f->ents[k].a.z) : t->xyz[2]; }
+            memcpy(h.name, t->name, sizeof h.name);           /* TP +0x116 (the Drill Point Manager's label) */
+            if (ok && !have_hz) { have_hz = 1; hole_z = h.z; }   /* TAP-2: the first point's own Z (was its entity's: the same where
+                                                                     the TP point is the entity's) */
             if (ok) { op->holes = xrealloc(op->holes, (op->nholes + 1) * sizeof(Hole)); op->holes[op->nholes++] = h; }
             continue;
         }

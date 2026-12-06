@@ -194,6 +194,7 @@ void is_eval(const ISrf *s, int order, double u, double v, double *E) {
 #ifdef SPINT_TRACE
     if (s->obase) { static int on = -1; if (on < 0) on = getenv("SPINT_EVTR") != NULL; if (on) fprintf(stderr, "EV %d %.15f %.15f\n", order, u, v); g_tr_inbase = 1; offset_ev(s, order, u, v, E); g_tr_inbase = 0; return; }
 #endif
+    if (s->xev) { s->xev(s, order, u, v, E); return; }   /* MaTabcylSurf::EvaluateSrf 0x1804b2b60 (mccrvview.c) */
     if (s->obase) { offset_ev(s, order, u, v, E); return; }   /* MaOffsetSurf::EvaluateSrf 0x180463740 */
 #ifdef SPINT_TRACE
     { static int on = -1; if (on < 0) on = getenv("SPINT_EVTR") != NULL; if (on && !g_tr_inbase) fprintf(stderr, "EV %d %.15f %.15f\n", order, u, v); }
@@ -420,6 +421,7 @@ void estimate_uv(ISrf *s, const double *P, double *u, double *v) {
             if (dd < bd) { bd = dd; bu = s->gu[i]; bv = s->gv[j]; } } }
     *u = bu; *v = bv;
 }
+int mi_pmd_iters;   /* MaSurface::PointMinDist's param_8: the iteration index at the exit, 50 when the loop ran out (every exit writes it) */
 /* MaSurface::PointMinDist (0x180488080). hunt = param_1, limit = param_7. Output: out[0..2] foot, out[3..5] unit normal. Returns 0 / 1 / -1 as the DLL */
 #ifdef MI_TRACE
 static int is_pmd_(ISrf *s, int hunt, const double *P, double *out, double *dist, double *uo, double *vo, int limit);
@@ -450,8 +452,8 @@ int is_pmd(ISrf *s, int hunt, const double *P, double *out, double *dist, double
             *uo = u; *vo = v; ext_eval(s, 1, u, v, E);
             { double l = len(E + 3); if (l == 0) E[3] = E[4] = E[5] = 0; else { E[3] /= l; E[4] /= l; E[5] /= l; } }
             *dist = d3(E, P); memcpy(out, E, 48);
-            if (*uo < s->d[0] || (s->d[1] <= *uo && *uo != s->d[1]) || *vo < s->d[2] || (s->d[3] <= *vo && *vo != s->d[3])) return -1;
-            return 0;
+            if (*uo < s->d[0] || (s->d[1] <= *uo && *uo != s->d[1]) || *vo < s->d[2] || (s->d[3] <= *vo && *vo != s->d[3])) { mi_pmd_iters = it; return -1; }
+            { mi_pmd_iters = it; return 0; }
         }
         double dV13 = E[11] * n[1] - E[10] * n[2];        /* dVar13 = Sv.z n.y - Sv.y n.z */
         double dV18 = E[9] * n[2] - n[0] * E[11];         /* dVar18 = Sv.x n.z - n.x Sv.z */
@@ -499,18 +501,18 @@ int is_pmd(ISrf *s, int hunt, const double *P, double *out, double *dist, double
             u = nu2; v = nv2; if (limit) limit_uv(s, &u, &v);
             ext_eval(s, 1, u, v, E); { double l = len(E + 3); if (l != 0) { E[3] /= l; E[4] /= l; E[5] /= l; } }
             *uo = u; *vo = v; *dist = d3(E, P); memcpy(out, E, 48);
-            if (*uo < s->d[0] || (s->d[1] <= *uo && *uo != s->d[1]) || *vo < s->d[2] || (s->d[3] <= *vo && *vo != s->d[3])) return -1;
-            if (uv_on_edge(s, u, v) && limit == 1) return 0;
-            return 1;
+            if (*uo < s->d[0] || (s->d[1] <= *uo && *uo != s->d[1]) || *vo < s->d[2] || (s->d[3] <= *vo && *vo != s->d[3])) { mi_pmd_iters = it; return -1; }
+            if (uv_on_edge(s, u, v) && limit == 1) { mi_pmd_iters = it; return 0; }
+            { mi_pmd_iters = it; return 1; }
         }
         u = nu2; v = nv2;
     }
     if (limit) limit_uv(s, &u, &v);
     ext_eval(s, 1, u, v, E); { double l = len(E + 3); if (l != 0) { E[3] /= l; E[4] /= l; E[5] /= l; } }
     *uo = u; *vo = v; *dist = d3(E, P); memcpy(out, E, 48);
-    if (*uo < s->d[0] || (s->d[1] <= *uo && *uo != s->d[1]) || *vo < s->d[2] || (s->d[3] <= *vo && *vo != s->d[3])) return -1;
-    if (uv_on_edge(s, u, v) && limit == 1) return 0;
-    return 1;
+    if (*uo < s->d[0] || (s->d[1] <= *uo && *uo != s->d[1]) || *vo < s->d[2] || (s->d[3] <= *vo && *vo != s->d[3])) { mi_pmd_iters = it; return -1; }
+    if (uv_on_edge(s, u, v) && limit == 1) { mi_pmd_iters = it; return 0; }
+    { mi_pmd_iters = it; return 1; }
 }
 
 /* MaMinMaxBox: the box of points, expanded by 1e-4 inch / 0.0025 mm (Expand 0x1804399a0); operator&& (0x1804390b0): the plane has box corners on both sides (or one on it and one off it) */
@@ -537,6 +539,8 @@ void iso_eval(const Iso *c, int order, double t, double *o);
  * 0x180d018a8 = 0.01745329251994329 (not the double nearest pi / 180); the last chord's length sums y x z (as the decompile). ---- */
 typedef void (*BpEv)(const void *ctx, int order, double t, double *o);   /* MaCurve::Evaluate: o[0..2] P, o[3..5] the derivative */
 static void bp_unit(const double *d, double *u) { double l = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); if (l == 0.0) { u[0] = u[1] = u[2] = 0.0; } else { u[0] = d[0] / l; u[1] = d[1] / l; u[2] = d[2] / l; } }
+static int bin_pts(BpEv ev, const void *ctx, double t0, double t1, double ang, int cap, double *T);
+int mi_bin_pts(BpEv ev, const void *ctx, double t0, double t1, double ang, int cap, double *T) { return bin_pts(ev, ctx, t0, t1, ang, cap, T); }
 static int bin_pts(BpEv ev, const void *ctx, double t0, double t1, double ang, int cap, double *T) {
     static const double F[3] = { 0.25, 0.5, 0.75 };
     double (*SE)[3] = malloc(sizeof(double[3]) * cap), (*STE)[3] = malloc(sizeof(double[3]) * cap);
@@ -828,8 +832,10 @@ int inv3(const double *a, double *o) {
     return 0;
 }
 /* MaSurface::DeltaUAllowable / DeltaVAllowable (0x180481d80) of a MaNURBSurf (UMaxAllowable 0x180460aa0, UMinAllowable 0x180460ac0: knots [ku - 1] and [ncu]) */
-double du_allow(const ISrf *s) { return s->KU[s->ncu] - s->KU[s->ku - 1]; }
-double dv_allow(const ISrf *s) { return s->KV[s->ncv] - s->KV[s->kv - 1]; }
+/* MaTabcylSurf (xev): UMax / UMinAllowable 0x1804b31d0 / 0x1804b31f0 = the curve's TMax / TMinAllowable (MaLine 0x18042bde0 / 0x18042bdf0,
+   MaCompositeCurve 0x1803ec3b0 / 0x1803ec3c0: 1.0 / 0), VMax / VMinAllowable 0x1804b3210 / 0x1804b3220: 1.0 / 0 */
+double du_allow(const ISrf *s) { if (s->xev) return 1.0 - 0.0; return s->KU[s->ncu] - s->KU[s->ku - 1]; }
+double dv_allow(const ISrf *s) { if (s->xev) return 1.0 - 0.0; return s->KV[s->ncv] - s->KV[s->kv - 1]; }
 /* MaCurve::DeltaTAllowable of an iso curve (MaSurfaceIsoCurve::TMinAllowable / TMaxAllowable 0x180491420 / 0x1804913f0: the other direction's allowable range) */
 double dt_allow(const Iso *c) { return c->dir == 1 ? dv_allow(c->s) : du_allow(c->s); }
 /* MaSurface::CurveIntersect (0x180481730): Newton on the three parameters: x = t u v; returns 0, 1 = not converged (50 steps or 3 singular matrices), this = the other surface; dt38 = the curve object's +0x38 */
@@ -1513,8 +1519,11 @@ void cub_pmd(const Cub *C, int hunt, const double *P, double *dist, double *tio)
     } else { cub_ev(C, 0, 0.5, O); *tio = 0.5; *dist = d3(O, P); }
 }
 void cub_store(double *dst, const Cub *C) { for (int k = 0; k < 3; k++) { dst[k * 4] = C->a[k]; dst[k * 4 + 1] = C->b[k]; dst[k * 4 + 2] = C->c[k]; dst[k * 4 + 3] = C->d[k]; } }
-/* out: nseg x 12 coefficients; returns nseg */
-int curve_fit(double **P, double **T, int n, double tol, double *out) {
+/* out: nseg x 12 coefficients; returns nseg. kept (n ints, may be NULL): CurveFit's CArray<int> (param_5, 0x1803f41xx): every point index found
+   within the tolerance of a trial segment, added once (the fitted points that are not nodes: MaSurfFillet::Refit3Splines skips them) */
+int curve_fit_k(double **P, double **T, int n, double tol, double *out, int *kept, int *nkept);
+int curve_fit(double **P, double **T, int n, double tol, double *out) { return curve_fit_k(P, T, n, tol, out, NULL, NULL); }
+int curve_fit_k(double **P, double **T, int n, double tol, double *out, int *kept, int *nkept) {
     Cub C; memset(&C, 0, sizeof C); cub_hunt_reset();
     if (n < 2) return 0;
     if (n == 2) { best_fit(P[0], T[0], P[1], T[1], &C); cub_store(out, &C); return 1; }
@@ -1540,6 +1549,7 @@ int curve_fit(double **P, double **T, int n, double tol, double *out) {
                     L310 = L8 - 1; L8 = L8 + 1; i6 = i9 + 1; i5 = i9;
                     break;
                 }
+                if (kept) { int f = 0; for (int q = 0; q < *nkept; q++) if (kept[q] == i5) { f = 1; break; } if (!f) kept[(*nkept)++] = i5; }
                 i5 = i5 + 1;
             }
             i6 = i9;
@@ -1672,6 +1682,12 @@ int iso_sharp_t(ISrf *s, int dir, double par, double ang, double *o) {
 /* MaSurface::IsSmooth (0x180486870): the flow lines at the patch boundaries, both directions */
 int is_smooth(ISrf *s, double ang) {
     if (s->obase) s = s->obase;   /* MaOffsetSurf::IsSmooth 0x180463ea0: the bottom base */
+    /* MaTabcylSurf: MaSurface::IsSmooth 0x180486870 itself (vtable, trim_crv_vt.txt): the patch lists are the range's ends (GetPatchBoundaryU/VList
+       0x180486050 / 0x180486090), the flow lines there (Flowline 0x1804845f0: BinaryCurveFitParams on the iso curve, MaCubicSpline through the points
+       with the evaluated unit tangents, ConvertToNURB, MaNURBSpline::IsSmooth(2.5)) share their tangents at every node, so they have no sharp node:
+       smooth. The tabcyls Trim to Curves makes are the drive curve's smooth pieces (GenTabcylSrfs: BreakAtSlopeDiscontinuities(2.5)). Checked by the
+       oracle (tools/tests/srftrimcrv_oracle.sh) on its cases, not by an evaluation of the DLL's flow lines. */
+    if (s->xev) return 1;
     double L[5000]; int n;
     n = patch_list(s, 0, L); for (int i = 0; i < n; i++) if (iso_sharp_t(s, 1, L[i], ang, NULL)) return 0;
     n = patch_list(s, 1, L); for (int i = 0; i < n; i++) if (iso_sharp_t(s, 2, L[i], ang, NULL)) return 0;
@@ -1687,6 +1703,7 @@ int slope_list(ISrf *s, int vlist, double ang, double *o) {
 }
 void (*mi_march_hook)(ISrf *piece, MaInt *m, void *ctx); void *mi_march_ctx;
 void (*mi_ss_hook)(ISrf *pa, ISrf *pb, MaInt *m, const MiCurve *whole, void *ctx);
+int mi_ss_untrimmed;
 int plane_one(ISrf *s, MiFace *F, const double pl[4], double chord, double chord2, double maxstep, double minstep, int multi, MiCurve **res, int *ncurves, int *cap);
 void part_curves(ISrf *piece, MiFace *F, MaInt *m, const MiCurve *whole, MiCurve **res_, int *ncurves_, int *cap_);
 int mi_surf_plane(ISrf *s, const double pl[4], double chord, double chord2, double maxstep, double minstep, int multi, MiCurve **out) {
@@ -1757,6 +1774,13 @@ int plane_one(ISrf *s, MiFace *F, const double pl[4], double chord, double chord
 #endif
         if (r == 0) {
             if (2 < m.n && mi_march_hook) mi_march_hook(s, &m, mi_march_ctx);   /* ComputeIntersectionsMain(true): vtable +0x28 (BuildUnTrimmedIntersectionLoops), mcsrftrim.c */
+            else if (2 < m.n && mi_ss_hook) {   /* ComputeIntersectionsMain(false) on a part surface with a face: vtable +0x20 MaSurfPlaneIntersect::
+                                                   BuildTrimmedModelSpaceIntersectionCurves 0x180495a90 - the march's curve (+0x218) to the hook (Fillet to
+                                                   Plane, mcsrftrim.c pl_hook; no drive surface) */
+                int nseg = curve_fit(m.P, m.T, m.n, m.chord, cpool); gen_ulist(cpool, nseg, ulist);
+                MiCurve whole; memset(&whole, 0, sizeof whole); to_nurb(cpool, nseg, ulist, &whole); whole.npts = m.n;
+                mi_ss_hook(s, NULL, &m, &whole, mi_march_ctx); free(whole.k); free(whole.p);
+            }
             else if (2 < m.n) {
                 int nseg = curve_fit(m.P, m.T, m.n, m.chord, cpool);
                 gen_ulist(cpool, nseg, ulist);
@@ -3648,7 +3672,9 @@ void ss_main(ISrf *s, ISrf *dr, double chord, double chord2, double maxstep, dou
         if (getenv("SSINT_SEEDS")) { fprintf(stderr, "S %d r %d n %d\n", i, r, m.n); for (int k = 0; k < m.n; k++) fprintf(stderr, "M %d %d %.12f %.12f %.12f %.12f %.12f %.12f %.12f\n", i, k, m.P[k][0], m.P[k][1], m.P[k][2], m.UV[k][0], m.UV[k][1], m.UV2[k][0], m.UV2[k][1]); continue; }
 #endif
         if (r == 0) {
-            if (2 < m.n && mi_ss_hook) {   /* BuildTrimmedModelSpaceIntersectionCurves 0x1804a2aa0 (trimmed faces): the march's curve (+0x218) to the hook (mcsrftrim.c) */
+            if (2 < m.n && mi_ss_hook && mi_ss_untrimmed) {   /* ComputeIntersectionsMain(true) 0x1804a3ad0: vtable +0x28 BuildUnTrimmedIntersectionLoops 0x1804a31f0 (mcsrftrim.c builds the part loops) */
+                mi_ss_hook(s, dr, &m, NULL, mi_march_ctx);
+            } else if (2 < m.n && mi_ss_hook) {   /* BuildTrimmedModelSpaceIntersectionCurves 0x1804a2aa0 (trimmed faces): the march's curve (+0x218) to the hook (mcsrftrim.c) */
                 int nseg = curve_fit(m.P, m.T, m.n, m.chord, cpool); gen_ulist(cpool, nseg, ulist);
                 MiCurve whole; memset(&whole, 0, sizeof whole); to_nurb(cpool, nseg, ulist, &whole); whole.npts = m.n;
                 mi_ss_hook(s, dr, &m, &whole, mi_march_ctx); free(whole.k); free(whole.p);

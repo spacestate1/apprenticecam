@@ -620,8 +620,18 @@ static int wrtt(Nci *N, int cmdvar)
                     if (even && !BC(r, "pwrtt$")) ok = 0;
                 }
                 break;
+            case 0x420:
+                /* 1056 (wrtt @1800cd4b0, mcpost l.119701-119724): skipped when 0x1150 & 0x20000; with 0x40000 scomm$ = the text and
+                   pcomment_probe$; otherwise as the other comment codes (sparameter$ / prmcode$ 1056, pwrttparam$) */
+                if (pass != 0 || (r->probe_opt & 0x20000)) break;
+                if (r->probe_opt & 0x40000) {
+                    SSET(r, "scomm$", p);
+                    if (!BC(r, "pcomment_probe$")) ok = 0;
+                    break;
+                }
+                /* fall through */
             case 0x3ed: case 0x3ee: case 0x3ef: case 0x3f0: case 0x402: case 0x41b: case 0x41c: case 0x41d:
-            case 0x41e: case 0x420:
+            case 0x41e:
                 if (pass != 0) break;
                 if (mp_run_set_std_fprm) mp_run_set_std_fprm(r, 1);
                 SSET(r, "sparameter$", p);

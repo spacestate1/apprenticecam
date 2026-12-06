@@ -21,6 +21,9 @@ uint8_t *mcsb_xform_curve(const uint8_t *rec, uint32_t n, const double m[9], con
 uint8_t *mcsb_arc_nurbs_rec(const McamFile *f, const Ent *en, double tol, uint32_t *n);   /* convert_arc_to_nb + put_nurbs_in_db (a non-uniform scale) */
 /* Surfaces > Simple: one face of the solid (occt_prim.h OpFace) as ps_face_to_mc_surf makes it */
 uint8_t *mcsb_prim_nurbs(const McamFile *f, const void *face, int shaded, double tol, uint32_t *n);           /* the kind 0 record */
+/* create_nurb_surf_new as MaNURBSurf::Make_nbs_type calls it (the kind 0 record; P 4 doubles per point: w x, w y, w z, w) */
+uint8_t *mcsb_nurb_new(const McamFile *f, int rat, int uper, int vper, int ordu, int ordv, int nku, const double *KU, int nkv, const double *KV,
+                       int ncu, int ncv, const double *P, const double rng[4], int rev, int shaded, double tol, uint32_t *n);
 int mcsb_prim_loops(const McamFile *f, const uint8_t *base, uint32_t bn, const void *face, double ***pts, int **cnt);   /* uv polygons */
 int mcsb_prim_untrimmed(const McamFile *f, const uint8_t *b, uint32_t bn, int nl, double **pts, const int *cnt);   /* the base is the face */
 uint8_t *mcsb_prim_trim(const McamFile *f, int64_t base_eptr, const uint8_t *b, uint32_t bn, int nl, double **pts, const int *cnt,

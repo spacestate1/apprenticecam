@@ -229,6 +229,21 @@ int plane_search_matrix(const double m[9]) {
     for (int i = 0; i < n; i++) { const double *p = cam_plane_matrix(a[i]); int k = 0; while (k < 9 && fabs(p[k] - m[k]) < 2e-7) k++; if (k == 9) return a[i]; }
     return 0;
 }
+/* MastercamPlanes::SearchPlanePtr(Matrix33, P3D) @1803fd370 (mastercam.dll, Ghidra 2026-12-04): from SearchFirstNamedPlanePtr in map
+   order (the planes manager's rows) the first plane whose find_if predicate FUN_1803f98f0 holds: a named plane, not hidden (+0x120),
+   GetOriginInWorldCoordinates != P false (P3D::operator!= 18042fb50 -> IsEqual(.., 0) 180430170: every component |a - b| < the P3D
+   tol, 2e-7) and Matrix33::operator== (as plane_search_matrix). 0 = none */
+int plane_search_matrix_origin(const double m[9], const double o[3]) {
+    int a[UPLANE_MAX + 7], n = pmgr_row_ids(a, UPLANE_MAX + 7);
+    for (int i = 0; i < n; i++) {
+        const double *q = plane_origin(a[i]); if (fabs(q[0] - o[0]) >= 2e-7 || fabs(q[1] - o[1]) >= 2e-7 || fabs(q[2] - o[2]) >= 2e-7) continue;
+        const double *p = cam_plane_matrix(a[i]); int k = 0; while (k < 9 && fabs(p[k] - m[k]) < 2e-7) k++; if (k == 9) return a[i];
+    }
+    return 0;
+}
+/* MastercamPlanes::GetPlanes(VArray<Plane const *> &) @1802b7530: from GetFirstNamedPlaneIterator in map order every named plane
+   (CastNamedPlanePtr) whose +0x120 (hidden) is clear = the planes manager's rows */
+int planes_row_ids(int *out, int max) { return pmgr_row_ids(out, max); }
 int plane_exists(int id) { return (id >= 1 && id <= 7) || uplane(id) != NULL; }   /* MastercamPlanes::GetPlanePtrByID found */
 const char *plane_name(int id) {   /* GetPlaneName; mccoreres 4974 when not found */
     if (id <= 0) id = 1;
@@ -247,7 +262,7 @@ int op_tplane_is_wcs(const CamParams *p) {
 double op_chain_depth(const CamParams *p, const Chain *ch, int nch, const Hole *h, int nh) {
     double w[3] = { 0, 0, 0 }, v[3];
     if (nch && ch[0].n) { const Ent *e0 = &F.ents[ch[0].ent[0]]; const V3 *q = e0->type == E_ARC ? &e0->c : &e0->a; w[0] = q->x; w[1] = q->y; w[2] = q->z; }
-    else if (nh) { w[0] = h[0].x; w[1] = h[0].y; }
+    else if (nh) { w[0] = h[0].x; w[1] = h[0].y; w[2] = h[0].z; }   /* TAP-2: the point's own Z */
     else return 0;
     plane_w2v(p->tplane, p->torg, w, v);
     return v[2];

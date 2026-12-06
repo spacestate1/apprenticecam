@@ -54,6 +54,18 @@ private:
 QString noAmp(const char *t) { QString s = QString::fromUtf8(t); s.remove('&'); return s; }
 /* the pages' texts: Files / Tool Settings hold the group's ANSI strings (cp1252.h), Stock Setup this program's UTF-8 paths */
 QString txtIn(int pg, const char *t) { return !t ? QString() : pg == 2 ? QString::fromUtf8(t) : Cp1252::toQ(t); }
+/* SS_PATHELLIPSIS (core_ui sh_path_ellipsis): DrawText's DT_PATH_ELLIPSIS - "replaces characters in the middle of the string with
+   ellipses so that the result fits ... preserves as much as possible of the text after the last backslash" (the DrawText
+   documentation); the steps as Wine's user32 TEXT_PathEllipsify: "..." goes before the last separator, then the characters before it
+   are removed one at a time until the line fits (none left: the line is clipped). The separator: '\' (Windows), and '/' here (ours: the
+   host paths the page shows, ui_path) */
+static QString pathEllipsis(const QString &s, const QFontMetrics &fm, int width) {
+    if (fm.horizontalAdvance(s) <= width) return s;
+    int cut = qMax(s.lastIndexOf('\\'), s.lastIndexOf('/')); if (cut < 0) cut = 0;
+    QString head = s.left(cut), tail = s.mid(cut);
+    while (!head.isEmpty() && fm.horizontalAdvance(head + "..." + tail) > width) head.chop(1);
+    return head + "..." + tail;
+}
 QByteArray txtOut(int pg, const QString &q) { return pg == 2 ? q.toUtf8() : Cp1252::fromQ(q); }
 /* EM_LIMITTEXT (DDV_MaxChars 1999 of the comment, FUN_1801e3940): ANSI characters, a line end = CR LF = 2 */
 int limLen(const QString &t) { return (int)Cp1252::fromQ(t).size() + (int)t.count('\n'); }
@@ -153,7 +165,11 @@ void StockSetupDialog::refresh() {
             if (auto *x = qobject_cast<QAbstractButton *>(w); x && (c->role == STR_CHECK || c->role == STR_GROUPCHK || c->role == STR_RADIO)) x->setChecked(sh_checked(pg, id));
             if (auto *e = qobject_cast<QLineEdit *>(w); e && !e->hasFocus()) { const char *t = sh_text(pg, id); e->setText(txtIn(pg, t)); }
             if (auto *e = qobject_cast<QPlainTextEdit *>(w); e && !e->hasFocus()) { const char *t = sh_text(pg, id); QString q = txtIn(pg, t); if (e->toPlainText() != q) e->setPlainText(q); }
-            if (c->role == STR_LABEL) if (auto *l = qobject_cast<QLabel *>(w)) { const char *t = sh_text(pg, id); l->setText(txtIn(pg, t)); }
+            if (c->role == STR_LABEL) if (auto *l = qobject_cast<QLabel *>(w)) { const char *t = sh_text(pg, id); QString q = txtIn(pg, t);
+                l->setProperty("fulltext", q);   /* (the dump prints the full text) */
+                if (sh_path_ellipsis(pg, id)) { l->setWordWrap(false); l->setAlignment(Qt::AlignLeft | (c->h > 8 ? Qt::AlignVCenter : Qt::AlignTop));   /* (625..: SS_CENTERIMAGE 0x200) */
+                    q = pathEllipsis(q, l->fontMetrics(), l->contentsRect().width()); }
+                l->setText(q); }
             if (auto *m = qobject_cast<QComboBox *>(w)) {     /* CFileComboBox: the file (its list NOT DECODED: the one file) */
                 const char *t = sh_text(pg, id); QString f = t && t[0] ? QFileInfo(QString::fromUtf8(t)).fileName() : QString();
                 if (m->count() != 1 || m->itemText(0) != f) { m->clear(); m->addItem(f); } }
@@ -193,7 +209,7 @@ void StockSetupDialog::dump() const {
         if (auto *x = qobject_cast<QAbstractButton *>(w); x && x->isCheckable() && x->isChecked()) printf(" [%u]", id);
         if (auto *e = qobject_cast<QLineEdit *>(w)) printf(" %u=%s%s", id, e->text().toUtf8().constData(), e->isEnabled() ? "" : "(g)");
         else if (auto *e = qobject_cast<QPlainTextEdit *>(w)) printf(" %u='%s'%s", id, e->toPlainText().replace("\n", "\\n").toUtf8().constData(), e->isEnabled() ? "" : "(g)");
-        else if (c && c->role == STR_LABEL) printf(" %u='%s'", id, static_cast<QLabel *>(w)->text().toUtf8().constData());
+        else if (c && c->role == STR_LABEL) printf(" %u='%s'", id, static_cast<QLabel *>(w)->property("fulltext").toString().toUtf8().constData());
         else if (!w->isEnabled()) printf(" %u(g)", id);
     }
     printf("\n");

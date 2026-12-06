@@ -15,8 +15,9 @@
  * backoff copy): NOT DECODED. Ours (marked): the tree = the statements in program order indented by depth, labelled with the
  * statement's name (+0x1b8; for the types whose name is not stored, the type's base name); the grid = the statement's visible
  * properties (token bit 1) in stored order under their registered parent's name, editable for the types whose value format is
- * decoded (LINEAR, DOUBLE, ANGLE, LONG, ENUM, POSITION) unless the token's read-only bit (2) is set; TOLERANCE / strings / the rest
- * read-only (PRB-12). Names: PP_resResources_EN strings loaded at run time (prb_names_load), never compiled in (PRB-7). */
+ * decoded (LINEAR, DOUBLE, ANGLE, LONG, ENUM, POSITION) unless the token's read-only bit (2) is set; strings (CprpPropString's edit box,
+ * edit flags & 1) and TOLERANCE upper / lower / value fields (CprpPropTolerance's viewers) since 2026-12-05 (formats/probe.md 16.1,
+ * probe_data.c prb_string_set / prb_tol_set); the rest read-only (PRB-12, PRB-33). Names: PP_resResources_EN strings loaded at run time (prb_names_load), never compiled in (PRB-7). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +120,33 @@ void pd_enum_item(int k, int e, int *value, char *t, size_t n) {
     if (!p || !prb_enum_item(s->type, p->id, e, &v, &nid)) return;
     *value = v; const char *nm = nid >= 0 ? prb_res_string(nid) : NULL;
     if (nm) snprintf(t, n, "%s", nm); else snprintf(t, n, "%d", v);
+}
+
+/* the tolerance editor's fields of grid row K (probe_data.c prb_tol_set; formats/probe.md 16.1): an editable TOLERANCE row gets one
+   child row per element field CprpPropTolerance's viewers edit - linear (prpLinearTolViewer, ShowNominal off): upper (box 0x322),
+   lower (0x323); GD&T (prpGDTViewer): the value. SPEC = "E:upper" / "E:lower" / "E:value" (pd_set_prop gets SPEC "=" the typed
+   text); LABEL = ours (the viewers' own captions and layout: NOT DECODED); VALUE "%g"; *ED = the element's nEditFlags allow it */
+int pd_tol_fields(int k) {
+    PrbProp *p = vis(k, NULL);
+    if (!p || p->type != PRB_DT_TOLERANCE || !p->tol || !prb_prop_editable(p)) return 0;
+    int n = 0; for (int e = 0; e < p->tol->nelem; e++) n += p->tol->elem[e].gdt ? 1 : 2;
+    return n;
+}
+void pd_tol_field(int k, int j, char *spec, size_t ns, char *label, size_t nl, char *val, size_t nv, int *ed) {
+    PrbProp *p = vis(k, NULL); *ed = 0; if (ns) spec[0] = 0; if (nl) label[0] = 0; if (nv) val[0] = 0;
+    if (!p || p->type != PRB_DT_TOLERANCE || !p->tol) return;
+    static const char *xyz[3] = { "X", "Y", "Z" };
+    for (int e = 0; e < p->tol->nelem; e++) {
+        const PrbTolElem *x = &p->tol->elem[e]; int nf = x->gdt ? 1 : 2;
+        if (j >= nf) { j -= nf; continue; }
+        const char *f = x->gdt ? "value" : j == 0 ? "upper" : "lower";
+        double v = x->gdt ? x->value : j == 0 ? x->upper : x->lower;
+        uint32_t need = x->gdt ? 4u : j == 0 ? 2u : 4u;
+        snprintf(spec, ns, "%d:%s", e + 1, f);
+        if (p->tol->nelem == 3) snprintf(label, nl, "%s %s", xyz[e], f); else snprintf(label, nl, "%s", f);
+        snprintf(val, nv, "%g", v); *ed = (x->edit & need) != 0;
+        return;
+    }
 }
 
 /* a new value for property PID of the selected statement (text as typed: a number, an enum value, "x,y,z" / "x;y;z") -> the token's

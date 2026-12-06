@@ -159,12 +159,22 @@ void constr_toggle_3d(void) { cfg_constr_3d = !cfg_constr_3d; }
    192). Esc / Cancel: the selection cleared (set_clr_sel_bits_all(0, 4, ..)) */
 int selrun_kind;
 void selrun_start(int kind) {
-    if (attr_selected()) { selrun_kind = kind; selrun_end(1); return; }
+    if (kind == SR_UNBLANK) { home_selrun_begin(kind); selrun_kind = kind; return; }   /* cui_delhome.c: no pre-selection */
+    if (kind == SR_DFREGEN || kind == SR_DFBREAK ? dim_regen_sel_any() : attr_selected()) { selrun_kind = kind; selrun_end(1); return; }   /* SR_DFREGEN: select_ents mask 0x70 - a pre-selection counts when it holds drafting (ours: the mask itself is NOT PORTED) */
     selrun_kind = kind;
-    snprintf(cam_msg, sizeof cam_msg, "%s", kind == SR_LEVEL ? "Select entities to change the level of" : "Select entities to change the attributes of");
+    if (kind == SR_NONASSOC || kind == SR_BLANK) { home_selrun_begin(kind); return; }
+    snprintf(cam_msg, sizeof cam_msg, "%s", kind == SR_LEVEL ? "Select entities to change the level of" : kind == SR_DFBREAK
+             ? "Select draft, cross hatch, or copious data entities to decompose."   /* break_draft_XH_CD: mccadutilres 5959 */
+             : kind == SR_DFREGEN ? "Select entities"   /* mccad case 0x9489:
+                 GetCoreString(0x94c) = mccoreres 2380 (decomp/draft/cad_rundraft.c 1630-1638); its mask 0x70 (drafting only) is NOT PORTED - the
+                 general selection takes any entity, the regeneration only the drafting ones */
+             : "Select entities to change the attributes of");
 }
 void selrun_end(int ok) {
     int k = selrun_kind; selrun_kind = SR_NONE; cam_msg[0] = 0;
+    if (k == SR_DFREGEN) { if (ok) dim_regen_select_run(); else { sel_clear(); overlay_dirty = 1; } return; }   /* select_ents ok -> DfRegenProc('S') */
+    if (k == SR_DFBREAK) { if (ok) dim_break_run(); else { sel_clear(); overlay_dirty = 1; } return; }   /* break_draft_XH_CD: a selection -> the break */
+    if (k == SR_NONASSOC || k == SR_BLANK || k == SR_UNBLANK) { home_selrun_done(k, ok); return; }
     if (!ok || !attr_selected()) { sel_clear(); overlay_dirty = 1; return; }
     if (cui_hooks.selrun_dialog) cui_hooks.selrun_dialog(k);
 }

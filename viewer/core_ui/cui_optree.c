@@ -52,17 +52,35 @@ void op_doc_file(void) {
     if (!o) return;                                      /* SysFile::Open failure: CStringArrayToFile just returns */
     time_t now = time(NULL); char ts[96]; strftime(ts, sizeof ts, "%A, %B %d, %Y   %H:%M:%S", localtime(&now));
     snprintf(t, sizeof t, "%s    %s", F.path, ts); otx_line(o, 0, t); otx_line(o, 0, " ");
-    otx_line(o, 0, mach_grp_name); otx_line(o, 1, grp_props_label());
     /* the Properties children of a mill group: -0x10 / -0x11 / -0x12 (opmanres 3829 / 3826 / 3827); the 4th (-0x13 "Safety zone")
        only for a wire group with an Agie machine, its label gated by RunningSafetyZone() = false (opman_tree_all.c l.29239,
        decomp/mastercam_safetyzone_editgroup.c) */
-    otx_line(o, 2, "Files"); otx_line(o, 2, "Tool settings"); otx_line(o, 2, "Stock setup");
-    otx_line(o, 1, tp_grp_name);
-    for (int i = 0; i < F.nops; i++) {
-        otx_op_row(i, t, sizeof t); otx_line(o, 2, t);
-        otx_params_row(i, t, sizeof t); otx_line(o, 3, t); otx_tool_row(i, t, sizeof t); otx_line(o, 3, t);
-        otx_geom_row(i, t, sizeof t); otx_line(o, 3, t); otx_path_row(i, t, sizeof t); otx_line(o, 3, t);
+    CuiMgRow *rows = calloc(64, sizeof *rows); int nr = rows ? cui_mg_rows(rows, 64) : 0;
+    if (!nr) {   /* one machine group */
+        otx_line(o, 0, mach_grp_name); otx_line(o, 1, grp_props_label());
+        otx_line(o, 2, "Files"); otx_line(o, 2, "Tool settings"); otx_line(o, 2, "Stock setup");
+        otx_line(o, 1, tp_grp_name);
     }
+    /* two or more machine groups (formats/machine_group.md 7): DumpItemArray walks every item of the tree in display order, so each
+       machine group with its Properties and its toolpath groups, each op under its own (the tree of cui_mg_rows / the front ends) */
+    for (int r = 0; r <= nr; r++) {
+        if (nr && r == nr) break;
+        if (nr) {
+            if (!rows[r].depth) {
+                otx_line(o, 0, rows[r].name); otx_line(o, 1, rows[r].props);
+                otx_line(o, 2, "Files"); otx_line(o, 2, "Tool settings"); otx_line(o, 2, "Stock setup");
+                continue;
+            }
+            otx_line(o, 1, rows[r].name);
+        }
+        for (int i = 0; i < F.nops; i++) {
+            if (nr && cui_mg_op_group(i) != rows[r].id) continue;
+            otx_op_row(i, t, sizeof t); otx_line(o, 2, t);
+            otx_params_row(i, t, sizeof t); otx_line(o, 3, t); otx_tool_row(i, t, sizeof t); otx_line(o, 3, t);
+            otx_geom_row(i, t, sizeof t); otx_line(o, 3, t); otx_path_row(i, t, sizeof t); otx_line(o, 3, t);
+        }
+    }
+    free(rows);
     fclose(o);
     if (!getenv("MCAMUI_SCRIPT")) {                      /* edit_filename: Mastercam's editor; here the desktop's default */
 #ifndef _WIN32

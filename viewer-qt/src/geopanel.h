@@ -10,14 +10,17 @@
 #include <functional>
 
 class QVBoxLayout; class QLabel; class QPushButton; class QScrollArea; class QTabBar;
+struct CuiPanelSrc;
 
 class GeoPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit GeoPanel(QWidget *parent = nullptr);
+    explicit GeoPanel(QWidget *parent = nullptr, const CuiPanelSrc *src = nullptr);   // src: another panel model (core_ui CuiPanelSrc), nullptr = geo_cmd's
     void rebuild();                                    // a command started: its panel (geo_cmd)
     void refresh();                                    // values / enabled states from the model (fields being typed in keep their text)
     int command() const { return cmd_; }
+    int curCmd() const;                                // the source's running panel (geo_cmd by default)
+    const CuiPanelSrc *src_ = nullptr;
     // tests (MCAMUI_SCRIPT panel / panelset:K=V / panellock:K=0|1): the controls, and a change made through a widget
     void dump() const;
     bool testSet(int k, const QString &v, bool lock);

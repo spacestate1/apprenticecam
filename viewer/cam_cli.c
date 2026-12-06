@@ -18,6 +18,7 @@
  *        cam_cli PART.mcx-9 ents           (every entity: id, type, geometry, chain index)
  *        cam_cli PART.mcx-9 probe [--props] (the Probe ops' stored Renishaw programs: statement trees, probe_data.c)
  *        cam_cli PART.mcx-9 probe-nci ID|all [OUT] [--archive F] (a Probe op's NCI section regenerated, vs the stored one)
+ *        cam_cli PART.mcx-9 lmisc-nci ID|all [OUT] (a lathe / Mill-Turn misc op's NCI section regenerated, vs the stored one)
  *        cam_cli PART.mcx-9 probe-edit OUT.archive [--op ID ...] [--set OP:STMT:PROPHEX=VALUE ...] (the probe program with edits)
  *
  * Subcommands (each is one cmd_* function below, its options described there; main picks it):
@@ -43,12 +44,14 @@
 #include "backplot.h"
 #include "probe_data.h"
 #include "probe_regen.h"
+#include "lathe_misc.h"
 #include "verify.h"
 #include "nci_reverse.h"
 #include "area_mill.h"
 #include "nci_write.h"
 #include "stockmodel.h"
 #include "mcce_ctour.h"
+#include "lathe_axis.h"
 
 /* ------------------------------------------------------------------------------------------------ constants */
 
@@ -120,6 +123,8 @@ static void add_hole(CamOp *op, double x, double y, double d) {
     op->holes[op->nholes].x = x;
     op->holes[op->nholes].y = y;
     op->holes[op->nholes].d = d;
+    op->holes[op->nholes].z = 0;    /* TAP-2: the command line's holes stay at z 0 (its heights are given absolute) */
+    op->holes[op->nholes].num = 0; op->holes[op->nholes].name[0] = 0;
     op->nholes++;
 }
 
@@ -1212,6 +1217,25 @@ static int cmd_stockmodel(McamFile *f) {
     return 0;
 }
 
+/* ltoolctx OPID (ours, testing; tools/tests/lathe_tool_test.sh): the lathe op's tool context that SetLToolAngles / Make_op_tool read from the
+   machine definition (lathe_axis.c la_lt_ctx_angles): prints "B AUTO" (LtCtx.b_axis / auto_grp) for the op's machine group */
+static int cmd_ltoolctx(McamFile *f, int id) {
+    for (int i = 0; i < f->nops; i++) {
+        const Op *o = &f->ops[i];
+        if (o->id != id || !o->raw || o->raw_n < 0x68 + 0x2938 - 0x68) continue;
+        const uint8_t *op = o->raw + 0x68; int32_t slot, gid; memcpy(&slot, op + 0x544, 4); memcpy(&gid, op + 0x28c, 4);
+        const struct McLtl *tl = NULL;
+        for (int k = 0; k < f->nltl; k++) if (f->ltl[k].n >= 4 && !memcmp(f->ltl[k].body, &slot, 4)) { tl = &f->ltl[k]; break; }
+        LtCtx cx; memset(&cx, 0, sizeof cx); char err[300];
+        int32_t mg = la_machine_group_of(f, gid);
+        if (!la_lt_ctx_angles(f, mg ? mg : f->stock_grp, op, tl ? tl->body : NULL, tl ? tl->n : 0, &cx, err, sizeof err)) { printf("ERR %s\n", err); return 1; }
+        printf("%d %d\n", cx.b_axis, cx.auto_grp);
+        return 0;
+    }
+    printf("ERR no op %d\n", id);
+    return 1;
+}
+
 /* tprefs (ours, testing): the parsed TP references of every op - kind 4 as CamRefs (cam_refs_from_tp), kinds 6 / 7 /
    1 by their fields (formats/surface_selection.md 2.1). Returns the exit code. */
 static int cmd_tprefs(McamFile *f) {
@@ -1472,7 +1496,8 @@ static int cmd_probe(McamFile *f, int argc, char **argv) {
 /* probe-edit OUT [--op ID ...] [--set OP:STMT:PROPHEX=VALUE ...]: ours (test tooling, formats/probe.md 15.3): the part's PROBE_DATA
    archive with property edits made as the Probing dialog port makes them (probe_data.c prb_prop_set, the same code as core_ui
    cui_probe.c pd_set_prop), written as the record body (prb_archive_build). --op keeps only those ops (as tools/probe_wine/make_input.py)
-   so the Wine oracle runs on exactly this file. VALUE as typed in the dialog (a number, an enum value in decimal, "x;y;z"). */
+   so the Wine oracle runs on exactly this file. VALUE as typed in the dialog (a number, an enum value in decimal, "x;y;z", a string,
+   a tolerance field "E:upper|lower|value=V"; probe.md 16.1). */
 static int cmd_probe_edit(McamFile *f, int argc, char **argv) {
     if (!f->probe_body) { printf("FAILED: no PROBE_DATA record\n"); return 1; }
     PrbArchive a; char err[300];
@@ -1592,6 +1617,62 @@ static int cmd_probe_nci(McamFile *f, const char *path, int argc, char **argv) {
     }
     nciw_part_free(P); free(ab);
     printf("probe-nci: %d identical, %d not\n", nok, nbad);
+    return nbad ? 1 : 0;
+}
+
+/* lmisc-nci ID|all [OUT]: ours (test tooling, formats/lathe_part_handling.md 6.3 / 9): a lathe misc op's (214..219) or Mill-Turn misc op's
+   (232 / 233 / 234 / 236) NCI section as lathe_misc.c regenerates it (lmisc_regen_section: the start records + the op's records), compared
+   with the stored section record by record: every byte but the time stamps (-2 +0x24, -3 +0x1c) and +0x10 (the record's file offset:
+   checked relative). The fields whose engine is NOT DECODED (922 +0x30, 923 +0x28 / +0x38) are the stored ones (counted: "stand-ins") */
+static int cmd_lmisc_nci(McamFile *f, const char *path, int argc, char **argv) {
+    const char *outp = argc > 4 ? argv[4] : NULL; int all = !strcmp(argv[3], "all"), id = atoi(argv[3]);
+    NciwPart *P = nciw_part_load(path);
+    int nbad = 0, nok = 0, nsi = 0;
+    for (int i = 0; i < f->nops; i++) {
+        int oc = f->ops[i].opcode;
+        if ((!lmisc_is_lathe(oc) && !lmisc_is_mt(oc)) || (!all && f->ops[i].id != id)) continue;
+        uint8_t *st = NULL; size_t sn = 0;
+        int have = mcam_op_nci_section(f, i, &st, &sn);
+        long base = have && sn >= 0x16 ? (long)pn_i32(st, 2 + 0x10) : 0;
+        uint8_t *sec = NULL; size_t secn = 0; char err[400] = ""; int si = 0;
+        if (!lmisc_regen_section(f, P, i, base, &sec, &secn, &si, err, sizeof err)) {
+            printf("op %d (%s): REFUSED: %s\n", f->ops[i].id, lmisc_name(oc), err); nbad++; free(st); continue; }
+        nsi += si;
+        if (outp && !all) { FILE *o = fopen(outp, "wb"); if (o) { fwrite(sec, 1, secn, o); fclose(o); } }
+        size_t a = 0, b = 0; int nrec = 0, ndiff = 0; char kinds[300] = "";
+        while (a + 2 <= secn || (have && b + 2 <= sn)) {
+            int ha = a + 2 <= secn, hb = have && b + 2 <= sn;
+            uint16_t la = ha ? (uint16_t)(sec[a] | sec[a + 1] << 8) : 0, lb = hb ? (uint16_t)(st[b] | st[b + 1] << 8) : 0;
+            int ga = ha ? pn_i16(sec, a + 2) : 99999, gb = hb ? pn_i16(st, b + 2) : 99999;
+            int same = ha && hb && la == lb && ga == gb; char bytes[300] = ""; size_t bl = 0; int nd = 0;
+            for (size_t k = 0; same && k < la; k++) {
+                if ((ga == -3 && k >= 0x1c && k < 0x20) || (ga == -2 && k >= 0x24 && k < 0x28)) continue;
+                if (k >= 0x10 && k < 0x14) {
+                    if (k == 0x10 && (long)pn_i32(sec, a + 2 + 0x10) - (long)pn_i32(st, b + 2 + 0x10) != (long)a - (long)b) nd++;
+                    continue;
+                }
+                if (sec[a + 2 + k] != st[b + 2 + k]) { nd++; if (bl < 250 && nd <= 12) bl += (size_t)snprintf(bytes + bl, sizeof bytes - bl, " +%zx %02x/%02x", k, sec[a + 2 + k], st[b + 2 + k]); }
+            }
+            if (nd) same = 0;
+            nrec++;
+            if (!same) {
+                ndiff++;
+                char k1[24]; snprintf(k1, sizeof k1, " %d", hb ? gb : ga);
+                if (strlen(kinds) + strlen(k1) < sizeof kinds - 1) strcat(kinds, k1);
+                if (getenv("LMNCI_V")) printf("  rec %d g %d/%d len %u/%u:%s\n", nrec, ga, gb, la, lb, bytes);
+            }
+            if (ha) a += 2 + la;
+            if (hb) b += 2 + lb;
+        }
+        printf("op %d (%s): %s, %d records%s%s", f->ops[i].id, lmisc_name(oc), !have ? "no stored section" : ndiff ? "DIFF" : "IDENTICAL", nrec,
+               ndiff ? ", differing records:" : "", kinds);
+        if (si) printf(", %d stand-in field%s (NOT DECODED engine)", si, si == 1 ? "" : "s");
+        printf("\n");
+        if (ndiff || !have) nbad++; else nok++;
+        free(sec); free(st);
+    }
+    nciw_part_free(P);
+    printf("lmisc-nci: %d identical, %d not, %d stand-in fields\n", nok, nbad, nsi);
     return nbad ? 1 : 0;
 }
 
@@ -2242,6 +2323,14 @@ int main(int argc, char **argv) {
         return cmd_fileop(&f, argc, argv);
     if (!strcmp(argv[2], "stockmodel"))
         return cmd_stockmodel(&f);
+    if (!strcmp(argv[2], "ltoolctx") && argc > 3)
+        return cmd_ltoolctx(&f, atoi(argv[3]));
+    if (!strcmp(argv[2], "lbackstock") && argc > 3) {   /* SetBackFaceStock (lathe_axis.c la_back_face_stock) on the active group, SPINDLE */
+        double v = 0; char e[300] = "";
+        int r = la_back_face_stock(&f, f.stock_grp, atoi(argv[3]), &v, e, sizeof e);
+        if (r) printf("%.6f\n", v); else printf("NONE %s\n", e);
+        return 0;
+    }
     if (!strcmp(argv[2], "tprefs"))
         return cmd_tprefs(&f);
     if (!strcmp(argv[2], "saveref") && argc > 4)
@@ -2254,6 +2343,27 @@ int main(int argc, char **argv) {
         return cmd_probe(&f, argc, argv);
     if (!strcmp(argv[2], "probe-nci") && argc > 3)
         return cmd_probe_nci(&f, argv[1], argc, argv);
+    if (!strcmp(argv[2], "lmisc-nci") && argc > 3)
+        return cmd_lmisc_nci(&f, argv[1], argc, argv);
+    if (!strcmp(argv[2], "lbdry-check")) {   /* ours (formats/lathe_part_handling.md 11): the LBDRY writer vs every stored op's copies */
+        int same = 0, diff = 0;
+        for (int i = 0; i < f.nops; i++) {
+            if (!f.ops[i].raw || f.ops[i].raw_n < 0x68 + 0xb88) continue;
+            const uint8_t *op = f.ops[i].raw + 0x68; int32_t b40, b44; memcpy(&b40, op + 0xb40, 4); memcpy(&b44, op + 0xb44, 4);
+            if (!b40 && !b44) continue;
+            int res[6], nd[6], at[6]; char e[300] = "";
+            if (!lmisc_lbdry_check(&f, i, res, nd, at, e, sizeof e)) { printf("op %d (opcode %d): REFUSED %s\n", f.ops[i].id, f.ops[i].opcode, e); continue; }
+            printf("op %d (opcode %d):", f.ops[i].id, f.ops[i].opcode);
+            for (int s = 0; s < 6; s++) {
+                if (res[s] == 1) { printf(" %d=", s); same++; }
+                else if (res[s] == 0) { printf(" %d:%d@%x", s, nd[s], at[s]); diff++; }
+                else if (res[s] == -2) { printf(" %d:new", s); diff++; }
+            }
+            printf("\n");
+        }
+        printf("lbdry-check: %d copies equal, %d differ\n", same, diff);
+        return 0;
+    }
     if (!strcmp(argv[2], "probe-edit") && argc > 3)
         return cmd_probe_edit(&f, argc, argv);
 

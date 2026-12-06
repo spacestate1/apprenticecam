@@ -36,7 +36,7 @@ static const struct { const char *ft; int cmd; } SRF_CMDS[] = { { "change_normal
     { "FlatBoundarySurfaces", SRF_FLAT }, { "sld_convert_to_surfs", SRF_SOLID },
     { "RuledLoftedSurfaces", SRF_LOFT },
     { "set_normals", SRF_SNSET }, { "orient_normals", SRF_ORIENT }, { "UnTrimSurfaces", SRF_UNTRIM }, { "RemoveBoundary", SRF_RMBND },   /* cui_srfedit.c (G_SNSET / G_SUNTRIM) */
-    { "SurfaceExtend", SRF_EXT }, { "trim_surface_1", SRF_TRIMS },   /* cui_srftrim.c */
+    { "SurfaceExtend", SRF_EXT }, { "trim_surface_1", SRF_TRIMS }, { "trim_surface_2", SRF_TRIMC }, { "trim_surface_3", SRF_TRIMP }, { "fillet_surface_1", SRF_FILS }, { "fillet_surface_3", SRF_FILP },   /* cui_srftrim.c */
     { "OffsetSurfaces", SRF_OFFSET } };   /* cui_srfedit.c (G_SOFFSET) */
 static const struct { const char *ft; int cmd; } SRF_CMDS_CREATE[] = { { "DraftSurface", SRF_DRAFT }, { "ExtrudeSurface", SRF_EXTRUDE } };   /* Draft / Extrude */
 int srf_find_ft(const char *ft) {
@@ -193,6 +193,10 @@ int srf_start(const char *ft) {
     if (c == SRF_RMBND) return geo_start("Remove Boundary");       /* RemoveBoundary (G_SRMBND, cui_srfedit.c) */
     if (c == SRF_EXT) return geo_start("Surface Extend");          /* SurfaceExtend (G_SEXT, cui_srftrim.c) */
     if (c == SRF_TRIMS) return geo_start("Trim to Surfaces");      /* trim_surface_1 (G_STRIMS, cui_srftrim.c) */
+    if (c == SRF_TRIMC) return geo_start("Trim to Curves");        /* trim_surface_2 (G_STRIMC, cui_srftrim.c) */
+    if (c == SRF_TRIMP) return geo_start("Trim to Plane");         /* trim_surface_3 (G_STRIMP, cui_srftrim.c) */
+    if (c == SRF_FILS) return geo_start("Fillet to Surfaces");     /* fillet_surface_1 (G_SFILS, cui_srftrim.c) */
+    if (c == SRF_FILP) return geo_start("Fillet to Plane");        /* fillet_surface_3 (G_SFILP, cui_srftrim.c) */
     if (c == SRF_OFFSET) return geo_start("Surface Offset");       /* OffsetSurfaces (G_SOFFSET, cui_srfedit.c) */
     srf_cmd = c; srf_pick_active = 1; arrow_s = -1;
     /* change_normals: UndoTransStart; EnableAutoHighlightNormals(1); surf_back_draw on while shading [backside drawing: ours draws

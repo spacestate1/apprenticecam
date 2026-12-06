@@ -71,4 +71,21 @@ const NoteMt *mcam_note_mt(const McamFile *f, int k, int32_t id);
    not blanked - draw_ent draws an entity only with sel bit 0x100 off) when K < 0, else note K alone; each record's colour / level are
    its Ent's first (Home > Attributes). The doc references F's notes: free it (draft_free) before they change */
 struct DraftDoc *mcam_notes_doc(McamFile *f, int k);
+/* ---- the leader / witness line (W_ID 0x20, a v8_note body of kind 1 / 0 without text; formats/drafting/notes.md 11) ---- */
+/* FUN_180023970 (decomp/draft/core_draft_rec2.c 149-182): aPoint AP references a live entity - the caller's test (ALIVE(eptr, U): the
+   entity of the slot's eptr exists and is live) on the kinds 1 2 A C E M P R U (slot 0) and I (slot 0 or slot 1) */
+typedef int (*DnAlive)(uint64_t eptr, void *u);
+int dn_ap_assoc(const uint8_t *ap, DnAlive alive, void *u);
+/* DfCreateWitness @180249140 (KIND 0, N = 2) / DfCreateLeader @180248fc0 -> FUN_18024ff40 (N = 2) or FUN_1802501b0 (N > 2) (KIND 1),
+   then DfRemoveMTID(E, 1) @180249550 and DraftIsAssoc -> NoteIsAssoc @1802f33b0 (decomp/draft/core_draft_rec2.c 300-575, core_calcdim.c
+   4403-4560, make_wl_single core_calcdim.c 2526-2640; the arguments from the disassembly, notes.md 11.2): the record E (header class /
+   colour / level / attributes; body) from G (note arrow style / size, draft_scale, main colour / level / attributes) in VIEW (matrix VM:
+   rows = the view axes in world, as mcam_view_any), DEPTH (FUN_180251f40: the caller's), the N aPoints AP (world). The aPoints become a
+   memory-table entry (MT, N x 0x98 bytes, *KEEP = 1) unless none is associative and N < 5 (DfRemoveMTID: then inline view points at
+   wl +0x20, *KEEP = 0). Returns 0 when N < 2 */
+int dn_make_wl(uint8_t E[0x1c8], uint8_t *mt, int *keep, const DnGlobals *g, int kind, int view, const double vm[9], double depth,
+               const uint8_t (*ap)[0x98], int n, DnAlive alive, void *u);
+/* a leader / witness made here: E and, KEEP set, its aPoint array MT (N x 0x98) as a memory-table entry (a new id, referenced at
+   +0x120 = wl +0x20). Returns the new Ent (E_NOTE, created) */
+int mcam_wl_add(McamFile *f, const uint8_t E[0x1c8], const uint8_t *mt, int n, int keep);
 #endif

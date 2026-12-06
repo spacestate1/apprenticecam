@@ -53,6 +53,12 @@ locked group (`group+0x1ab8`). The keyboard path has no greying; OnDeleteKey fil
 6. `DeleteBufferedOperations(3)` - **the previous delete (and any pending cut) is purged first: only the last delete is undoable.**
 7. If `groupHit`: ops of that group (`GetOpIdsFromGroup`) - if none, the group and its direct child groups are deleted
    (`DeleteGroup(id,0)`, failure aborts); else each selected op of the group goes through `DeleteOperation(id)`.
+   PORTED 2026-12-04 (branch tpm-delkey-group): the Qt Delete key sets `tpm_group_hit` from the tree's current row (the right-click's
+   group rule, ToolpathsManager::setGroupOf) and `delete_selected_op` calls `mg_delete_key_group` (cui_grpprops.c: an empty group ->
+   mg_group_delete with its 3823 / 3824 refusals; a group with ops -> only its selected ops go). Scene mgs_delkey (stockplanes).
+   OPEN: a click on a toolpath group row sets `sel = -1` (shown as every op, but op_selected() is false for each), so the Delete
+   key on a group with ops deletes nothing unless ops were selected before; whether Mastercam's group click selects the group's ops
+   (Selchanged / SelectGroup) is NOT DECODED.
 8. If ops were selected: `DeleteSelectedOperations` @1803589d0 (below).
 9. If anything was deleted: `RefreshAll`; if `NestingSelected()` returned 1 -> `DeleteBufferedOperations(3)` again (nesting
    deletes are immediately permanent, no Undelete); `repaint_graphics`.

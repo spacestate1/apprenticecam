@@ -18,6 +18,7 @@
 #include "core_ui.h"
 #include "cui_draft_int.h"
 #include "draft_note.h"
+#include "draft_create.h"
 #include "mcam_saveops.h"
 #include "scene.h"
 
@@ -215,6 +216,7 @@ static void hexs(FILE *f, const uint8_t *p, size_t n) { for (size_t k = 0; k < n
 /* NOTE HEX(record) HEX(text): a note made here (cui_doc.c writes it in entity order, among the GEO lines) */
 void dn_write_ent(FILE *f, int e) {
     const Ent *en = &F.ents[e]; if (en->type != E_NOTE || en->nt < 0 || en->nt >= F.nnotes) return;
+    if (F.notes[en->nt].E[0] == 0x20) { dl_write_ent(f, e); return; }   /* a leader / witness line: NOTEW */
     uint8_t E[0x1c8]; memcpy(E, F.notes[en->nt].E, 0x1c8); E[6] = (uint8_t)en->color; memcpy(E + 8, &en->level, 4);
     if (en->attr_edited) {                               /* Home > Attributes on it: width / the style fields (as mcam_saveops.c note_attr_patch) */
         if (en->width >= 1) memcpy(E + 0x10, &en->width, 8);
@@ -227,6 +229,7 @@ void dn_write_ent(FILE *f, int e) {
    after it stay as written (ours) */
 static int dn_placeholder(void) { V3 z = { 0, 0, 0 }; int k = mcam_new_ent(&F, E_LINE, z, z, z, 0, 0, 0, 1, 1); if (k >= 0) mcam_delete_ent(&F, k); return 1; }
 int dn_read_line(const char *ln) {
+    if (!strncmp(ln, "NOTEW ", 6)) return dl_read_line(ln);
     if (strncmp(ln, "NOTE ", 5)) return 0;
     const char *h = ln + 5; if (strlen(h) < 2 * 0x1c8) return dn_placeholder();
     uint8_t E[0x1c8]; for (int k = 0; k < 0x1c8; k++) { unsigned v = 0; sscanf(h + 2 * k, "%2x", &v); E[k] = (uint8_t)v; }
@@ -293,4 +296,134 @@ int dn_script(const char *st, const char *arg) {
         return 1;
     }
     return 0;
+}
+
+/* ================================================================================================================================
+   Drafting > Leader (doDraft_LEADER 0x9484: mccad FUN_18003caa0, decomp/draft/cad_rundraft.c 2538-2966) and Witness Line
+   (doDraft_WITNESS 0x948c: FUN_1800408f0, cad_rundraft.c 1656-1793); formats/drafting/notes.md 11. Neither opens the function panel: a
+   loop of point_proc_ap picks (get_event point events: the AutoCursor point, else the free cursor point on the construction plane;
+   FUN_1804eaab0, decomp/mccore_tp_select_depth.c 158-193), then mccore DfCreateLeader / DfCreateWitness (viewer/draft_note.c dn_make_wl)
+   inside one undo transaction. The ribbon's Leader runs with app +0x58 = 0 (FUN_1800390f0, cad_rundraft.c 3710): the "segmented" form -
+   points until Esc. NOT PORTED: aPointTestForSolid (no aPoint here names a solid: the AutoCursor gives P / 1 / 2 / K), the rubber band
+   from the last point (init_rubber_band(0xb, ..): not drawn), the leader-only radios of the Note dialog (modes 1-3 of this loop).
+   -------------------------------------------------------------------------------------------------------------------------------- */
+int dl_cmd(int c) { return c == G_LDR || c == G_WIT; }
+int dl_find_ft(const char *ft) { return !ft ? 0 : !strcmp(ft, "doDraft_LEADER") ? G_LDR : !strcmp(ft, "doDraft_WITNESS") ? G_WIT : 0; }   /* layout.txt
+                                                           Drafting > Annotate (l.315-316) */
+static uint8_t (*dl_ap)[0x98]; static int dl_n, dl_cap;  /* app +0x18 (the aPoint list, FUN_180039530 appends) / app +0x60 the count */
+static DnGlobals dl_G; static int dl_G_units = -1;
+
+/* the prompts: mccadres 27003 "Drafting: " + "\n" + 27714 "Create leader: " / 27716 "Create witness line: " + "\n" + the step (27712
+   " Indicate leader arrowhead position", 27715 " Indicate leader tail position " + "%ld" of the count (mccad 0x18040df88), from the
+   second tail point on + "\n" + mccoreres 27703 "Press <ESC> when done"; 27701 / 27702 "Specify the first / second endpoint") */
+void dl_prompt(void) {
+    if (geo_cmd == G_WIT) snprintf(cam_msg, sizeof cam_msg, "Drafting: \nCreate witness line: \n%s", dl_n ? "Specify the second endpoint" : "Specify the first endpoint");
+    else if (!dl_n) snprintf(cam_msg, sizeof cam_msg, "Drafting: \nCreate leader: \n Indicate leader arrowhead position");
+    else if (dl_n == 1) snprintf(cam_msg, sizeof cam_msg, "Drafting: \nCreate leader: \n Indicate leader tail position %d", dl_n);
+    else snprintf(cam_msg, sizeof cam_msg, "Drafting: \nCreate leader: \n Indicate leader tail position %d\nPress <ESC> when done", dl_n);
+}
+/* the set-up: DfActive (ours: no other drafting loop runs here), the list emptied (FUN_180039650(.., 0)), count 0, the first prompt */
+int dl_begin(int c) {
+    (void)c;
+    int metric = mcam_is_metric(&F);
+    if (dl_G_units != metric) { dl_G_units = metric; dn_globals_config(&dl_G, metric); }   /* 14006 / 14008 / 14009, 11010 (draft_note.c) */
+    dl_n = 0; dl_prompt();
+    return 1;
+}
+void dl_end(void) { dl_n = 0; }
+int dl_need(void) { return 'p'; }                         /* point_proc_ap: get_event point events (flags 1) */
+
+/* CheckEptrAlive for this program's references: a part entity by its eptr, one made here by its session token (ours) */
+static int dl_alive(uint64_t ep, void *u) {
+    (void)u;
+    if ((ep >> 62) == 1) { int e = (int)(ep & 0xffffffffull); return e >= 0 && e < F.nents && F.ents[e].type; }
+    for (int e = 0; e < F.nents; e++) if (F.ents[e].type && F.ents[e].eptr && (uint64_t)F.ents[e].eptr == ep) return 1;
+    return 0;
+}
+/* the AutoCursor point's aPoint: FUN_1804e1bb0's kinds as decoded (decomp/mccore_autocursor2.c 651-791; cui_draft.c dr_ac_apoint - without
+   DfAssoc: point_proc_ap does not read it): a point entity 'P' t 0, a line's start '1' t 0 / end '2' t 1; every other snap a 'K' point (its
+   kind / t NOT DECODED). The entity's eptr, or for one made here the session token the save replaces (ours) */
+static void dl_ac_apoint(uint8_t ap[0x98], V3 p) {
+    double w[3] = { p.x, p.y, p.z };
+    int e = geo_snap_feat_ent, f = geo_snap_feat;
+    if (e >= 0 && e < F.nents && F.ents[e].type == E_POINT && geo_snap_kind == GK_POINT) { dc_apoint_world(ap, w, 'P'); }
+    else if (e >= 0 && e < F.nents && F.ents[e].type == E_LINE && geo_snap_kind == GK_END && (f == 0 || f == 1)) { dc_apoint_world(ap, w, f ? '2' : '1'); }
+    else { dc_apoint_world(ap, w, 'K'); return; }
+    uint64_t ep = F.ents[e].eptr ? (uint64_t)F.ents[e].eptr : MCAM_EPTR_TOKEN((uint64_t)e);
+    dc_apoint_ent(ap, 0, ep, ap[0] == '2' ? 1.0 : 0.0);
+}
+/* DfCreateLeader / DfCreateWitness on the list (UndoTransStart .. UndoTransCommit: one undo step); 1 = made */
+static int dl_make(int kind) {
+    double vm[9]; int view = dr_view_no();
+    if (!mcam_view_any(view, vm)) return 0;
+    /* FUN_180251f40 (core_calcdim.c 4741-4775): the first aPoint in the active view; its depth = the construction depth unless the
+       construction is 3-D (constr_view_3d); the active origin (ActiveOriginIsOn) is off here - the app's Cplane is Top at the origin */
+    double w[3], v[3]; memcpy(w, dl_ap[0] + 8, 24);
+    for (int i = 0; i < 3; i++) v[i] = vm[3 * i] * w[0] + vm[3 * i + 1] * w[1] + vm[3 * i + 2] * w[2];
+    double depth = cfg_constr_3d ? v[2] : constr_depth;
+    DnGlobals g = dl_G; g.color = geo_color; g.level = geo_level;   /* main_color / main_level */
+    uint8_t E[0x1c8], *mt = malloc((size_t)dl_n * 0x98); int keep = 0;
+    int ok = mt && dn_make_wl(E, mt, &keep, &g, kind, view, vm, depth, (const uint8_t (*)[0x98])dl_ap, dl_n, dl_alive, NULL);
+    int e = ok ? mcam_wl_add(&F, E, mt, dl_n, keep) : -1;
+    free(mt);
+    if (e < 0) return 0;
+    URec r; memset(&r, 0, sizeof r); r.kind = U_ENTS_ADD;
+    r.ents = malloc(sizeof(int)); r.types = malloc(sizeof(int)); r.ents[0] = e; r.types[0] = E_NOTE; r.n = 1;
+    undo_push(r); doc_dirty = 1; scene_notes_rebuild();
+    return 1;
+}
+/* a click = point_proc_ap's point event (FUN_1804e3b90: the AutoCursor point unless Ctrl, else map_cursor_to_3d's 'K' point on the
+   construction plane); appended (FUN_180039530), count + 1. Witness: the second point makes it (DfCreateWitness) and the loop starts again
+   (cad_rundraft.c 1739-1776). Leader: points are added until Esc (cad_rundraft.c 2850-2890). 0 = the command ends */
+int dl_click(float mx, float my, const double w[3], int ctrl) {
+    V3 p = { w[0], w[1], grid_z() };
+    geo_snap_ptr(mx, my); int sn = !ctrl && geo_snap(&p, NULL, -1, 1); geo_snap_ptr_off();
+    if (dl_n >= dl_cap) { dl_cap = dl_cap ? dl_cap * 2 : 8; dl_ap = realloc(dl_ap, (size_t)dl_cap * 0x98); }
+    if (sn) dl_ac_apoint(dl_ap[dl_n], p);
+    else { double q[3] = { w[0], w[1], grid_z() }; dc_apoint_world(dl_ap[dl_n], q, 'K'); }
+    dl_n++;
+    if (geo_cmd == G_WIT && dl_n == 2) {
+        if (!dl_make(0)) { dl_n = 0; return 0; }          /* DfCreateWitness failed: UndoTransTerminate, the loop ends */
+        dl_n = 0;
+    }
+    dl_prompt(); overlay_dirty = 1;
+    return 1;
+}
+/* Esc (point_proc_ap's get_event returns 1; local_4d8 / local_208 = 0): Witness - the command ends (no line, cad_rundraft.c 1730-1736);
+   Leader - before the second point the command ends (l.2780-2790), from the second point on the leader is made: 2 points ->
+   DfCreateLeader(1, ap, 2) (FUN_18024ff40), more -> DfCreateLeader(0, copy, n) (FUN_1802501b0), and the loop starts again with an empty
+   list (l.2890-2960; app +0x58 = 0, so bVar9 is false) */
+int dl_esc(void) {
+    if (geo_cmd == G_LDR && dl_n >= 2) {
+        int ok = dl_make(1); dl_n = 0;
+        if (!ok) return 0;                                /* local_4d8 == 0: break */
+        dl_prompt(); overlay_dirty = 1;
+        return 1;
+    }
+    dl_n = 0;
+    return 0;
+}
+
+/* ---- project file (ours): NOTEW HEX(record) [ID:HEX(entry)] - a leader / witness line made here with its aPoint array */
+void dl_write_ent(FILE *f, int e) {
+    const Ent *en = &F.ents[e]; const Note *nt = &F.notes[en->nt];
+    uint8_t E[0x1c8]; memcpy(E, nt->E, 0x1c8); E[6] = (uint8_t)en->color; memcpy(E + 8, &en->level, 4);
+    if (en->attr_edited) {
+        if (en->width >= 1) memcpy(E + 0x10, &en->width, 8);
+        uint16_t ls = (uint16_t)en->ln_style, ps = (uint16_t)en->pt_style; memcpy(E + 0x18, &ls, 2); memcpy(E + 0x1c, &ps, 2);
+    }
+    fprintf(f, "NOTEW "); hexs(f, E, 0x1c8);
+    if (E[0x119] && nt->nmt > 0) { fputc(' ', f); hexs(f, nt->mt[0].p, nt->mt[0].n); }
+    fputc('\n', f);
+}
+int dl_read_line(const char *ln) {
+    const char *h = ln + 6; if (strlen(h) < 2 * 0x1c8) return dn_placeholder();
+    uint8_t E[0x1c8]; for (int k = 0; k < 0x1c8; k++) { unsigned v = 0; sscanf(h + 2 * k, "%2x", &v); E[k] = (uint8_t)v; }
+    h += 2 * 0x1c8; while (*h == ' ') h++;
+    size_t L = strspn(h, "0123456789abcdefABCDEF") / 2; uint8_t *mt = calloc(1, L + 1);
+    for (size_t k = 0; k < L; k++) { unsigned v = 0; sscanf(h + 2 * k, "%2x", &v); mt[k] = (uint8_t)v; }
+    int n = (int)(L / 0x98), keep = E[0x119] && n > 0;
+    int k = mcam_wl_add(&F, E, mt, n, keep); free(mt);
+    if (k < 0) return dn_placeholder();
+    return 1;
 }

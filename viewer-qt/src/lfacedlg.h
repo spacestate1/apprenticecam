@@ -20,6 +20,6 @@ signals:
 private:
     struct Ctl { const LfCtl *c; QWidget *w; };
     void run(const std::function<void()> &fn);
-    QVector<Ctl> ctls_; QWidget *page_[4] = {}; QTabBar *tabs_ = nullptr; QTableWidget *list_ = nullptr; bool filling_ = false;
+    QVector<Ctl> ctls_; QWidget *page_[5] = {}; QTabBar *tabs_ = nullptr; QTableWidget *list_ = nullptr; bool filling_ = false;
     int opcode_ = 0x42; QWidget *okBtn_ = nullptr, *cancelBtn_ = nullptr;
 };

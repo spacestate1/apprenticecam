@@ -307,6 +307,42 @@ Results over 35 Dynamic Mill ops in 13 X9 part files:
   (Was used by the old generator's dyn_link ramp length; that generator is removed since 2026-10-16. The mcce port makes
   its own descents, mcce_port_plan.md.)
 
+## Chain geometry panel 657 and the Chain Options dialog (decoded 2026-12-05, branch dyn-video)
+mcmill dialog 657 (CHST2DChnGeomDlg; ctor FUN_1802ccdc0, DDX FUN_1802cdf20, init FUN_1802cf070, enable FUN_1802ce0b0) is placed in
+static 3443 of the Toolpath Type page 2783 and of the Chain Options dialog 25671 (CHST2DChnOptionsDlg, FUN_1802d0530 / init
+FUN_1802d0750 / OK FUN_1802d0930). Radio 3433 / 3434 = record 0x1567 (op 0x14ff == 1: From outside); radio 636 / 632 / 635 = record
+0x17c9 (op 0x1761: 0 None (ignore stock), 1 Tangent, 2 Shortest distance). Counts "(%i)" by chain role (FUN_1802cf760: 0 machining,
+4 avoidance, 5 entry, 6 air, 7 containment). Select with no chain of the role: FUN_1802cddc0 = chain_it_point(mccoreres 10208 /
+10209 / 10210 / 10211 / 10217) + save_chain(role); with chains: chain_edit (Chain Manager); Remove = delete_op_chain(op, role).
+Enable: machining always, the rest only for styles 0 / 1. The dialog 25671 opens before chaining a new 2D HST op unless "Don't
+show this dialog again this session" was set (DAT_1804a2284; FUN_1801ba400); its OK applies FUN_1802cdc70: an open / closed entry
+chain sets entry method 5, a point entry chain sets method 0 + Center helix on point (0x16be).
+Ported: the panel on the Toolpath Type page (core_ui cui_opdlg.c hst_*, cui_chain.c hst_chsel_*).
+
+### The new-op flow with dialog 25671 (ported 2026-12-05, branch dyn-chains; user decision DYN-V2)
+hmm_2d (decomp/mcmill_all.c l.306700-306845): init_operation(0x86, style); styles 3 / 4 (Peel / Blend) chain at once
+(FUN_1801ba4c0); styles 0 / 1 / 2 run FUN_1801ba400 (l.306304): `if (DAT_1804a2284) FUN_1802d0b50(1, 1, 1)` (byte arguments from
+the disassembly 0x1801ba41b: r8b = dl = cl = 1), then chain_regen, chains_from_db(0), get_chain_depth (the first machining chain's
+Z sets the depth defaults), then edit_operation - after OK and Cancel alike. DAT_1804a2284 is 1 in .data and only cleared by the
+OK of a dialog with "Don't show this dialog again this session" (3355) checked: with it cleared the op dialog opens with no chains.
+FUN_1802d0b50 (l.490609): +0x1554 / +0x1555 = the 2nd / 3rd byte (panel +0xc2d0 = apply the entry rule on OK, +0xc2d1 = depth on a
+role-0 Select), +0x1560 = new op (3355 shown); a modeless loop on get_event with only window messages (no graphics picks).
+OK FUN_1802d0930 (l.490485): record 0x1567 = radio (panel +0xc2c0 != 0), 0x17c9 = panel +0xc2c4; with +0xc2d0 FUN_1802cdc70;
+rewrite; 3355 -> DAT_1804a2284 = 0. Cancel FUN_1802d06f0: nothing written (chains already saved by Select stay).
+FUN_1802cdc70 (l.488580, the entry rule): a role-5 chain with TP_CHN +0xa2 == 0 -> 0x16bb = 5; else, any role-5 chain -> 0x16be
+= 1 and 0x16bb = 0. Ours takes a chain of one point entity for +0xa2 != 0 (save_chain_op's point test, mccore 0x1802281e0, the
++0xa2 writer NOT DECODED: user decision DYN-V3).
+Port: core_ui cui_hstchopt.c (state, OK / Cancel, the entry rule, script steps `hco:ID[=V]` / `hcodump` / `hcoshow:0|1`),
+cui_opdlg.c pf_ctls / pf_set (the dialog's controls = panel 657 + OK / Cancel / Help (greyed) / 3355), Qt viewer-qt/src/hstchoptdlg.cpp.
+NOT PORTED: hmm2d_geom_dialog (Toolpaths Manager > Geometry of a 2D HST op = FUN_1802d0b50(0, 0, 0), l.306290: our Geometry
+re-chains as before); Enter with the focus off OK (moves the focus to 0xd1a); the dialog's position.
+NOT DECODED: the Chain Manager (chain_edit, mccore 0x18021bd50 -> FUN_180210e90, template mccoreres 2665): the Select buttons with
+chains of their role stay greyed; Preview chains (FUN_1802ce380 -> mccore run_hst2d_chn_prvw 0x180596d90, which runs the whole
+CHST2DProcess / GetPocks) and its colours dialog 25672 (CHST2DChnColorsDlg, ctor FUN_1802d0110, pickers 3444-3447, OK FUN_1802d0450):
+greyed. Engine: roles 5 / 6 / 7 and open machining chains are still refused (cam2d_dyn.c hst_input_refused): the corpus (1381 parts,
+41 2D HST ops) holds no op with them, so there is no oracle; the air-region dwell FUN_180071df0, the method-5 path FUN_180074560 and
+the point source of flag 0x100000 are NOT DECODED.
+
 ## Not yet done
 - Exact geometry of each state's moves (how the candidate path for a sweep is generated; how micro-lift height is applied).
 - Still unnamed, with known sources:
@@ -373,6 +409,11 @@ stay down at back feed.
 | 3 | 0x800 | Profile: ramp following the offset pocket shape (**confirmed** on BRACKET4 ops 14/16) |
 | 4 | 0x1000 | Medial: ramp along the medial axis |
 | 5 | 0x8000 | Custom, use entry chain |
+Entry Motion page 3219 (HSTEntryMotionPage, message map FUN_180169750): the combo lists all six (DYN-V1); 3207 "(%i)" = the
+role-5 chain count (FUN_18016afd0); 3209 De-select... = delete_op_chain(op, 5) (FUN_18016a430), ported; 3208 Select... =
+chain_edit(this, 5) (FUN_18016a800, the Chain Manager) greyed NOT DECODED; 3226 Center helix on point = a plain check on 0x16be
+enabled for method 0 (FUN_18016a3e0 / FUN_180169600), greyed for the engine (the point it centres on is NOT DECODED); 3219 Entry
+feeds / speeds (FUN_18016a4a0 marks changed only) greyed.
 The order follows the help text (`Entry_method.htm`); only value 3 is confirmed against output. The entry state in the
 engine (`FUN_180070130`) reaches the medial-axis code, which is used by options 1, 2 and 4.
 

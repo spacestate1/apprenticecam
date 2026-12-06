@@ -100,6 +100,83 @@ bool AnalyzeDialog::testSet(const QString &key, const QString &v) {
     return false;
 }
 
+/* ------------------------------------------------------------------------------------------------ Analyze Distance */
+/* mccadutilres 6479 (core_ui AN_6479): the coordinate edits (an_txt; EN_KILLFOCUS -> an_edit; read-only for a picked entity's
+   point, an_readonly), the read-only results, Units 3749 / Precision 3751 (CBN_SELCHANGE -> an_combo_set), the bitmap statics
+   (OnInitDialog's slot 114 FUN_18007cbf0: 25057 <- 0x6271, 908-910 <- 0x439, 906 / 907 <- 0x6272, 905 <- 0x4a5 = az_static_bmp's
+   replacements), OK (IDOK: the command ends), Help greyed. The X = WM_CLOSE -> slot 117 FUN_18007cf40 -> 0x930: the command ends. */
+AnMeasDialog::AnMeasDialog(QWidget *parent) : FloatDlg("Analyze Distance", parent) {
+    setObjectName("anmeas");
+    connect(this, &FloatDlg::closeClicked, this, [this] { if (withGL) withGL([] { an_end(); }); else an_end(); emit changed(); });
+}
+void AnMeasDialog::build() {                  /* the template of the command (an_template: 6479 Distance / 6478 Position) */
+    for (const Ctl &k : ctls_) delete k.w;
+    ctls_.clear(); built_ = an_cmd;
+    const char *title; int dw, dh; const BsCtl *T = an_template(&title, &dw, &dh);
+    setTitle(title); setWindowTitle(title);
+    setBodySize(chainDu(this, 0, 0, dw, dh).size());
+    QWidget *b = body();
+    for (const BsCtl *k = T; k->text; k++) {
+        QRect r = chainDu(this, k->x, k->y, k->w, k->h);
+        QWidget *w = nullptr;
+        if (k->cls == 8) { auto *g = new QGroupBox(b); g->setGeometry(r); w = g; }
+        else if (k->cls == 0) {
+            auto *l = new QLabel(b);
+            if (k->text[0] == '#') { const char *mod; int bm = az_static_bmp(k->text, &mod); l->setPixmap(resBitmap(mod, bm, qMin(r.width(), 24), qMin(r.height(), 24))); l->setGeometry(r); }
+            else { l->setText(QString::fromUtf8(k->text)); l->setGeometry(r.adjusted(0, 0, 20, 0)); }
+            w = l;
+        } else if (k->cls == 2) {
+            unsigned id = k->id; auto *e = new QLineEdit(b); e->setGeometry(r); w = e;
+            connect(e, &QLineEdit::editingFinished, this, [this, e, id] { if (filling_ || e->isReadOnly()) return; QByteArray t = e->text().toUtf8();
+                if (withGL) withGL([&] { an_edit(id, t.constData()); }); else an_edit(id, t.constData()); emit changed(); });   /* EN_KILLFOCUS -> slot 113 */
+        } else if (k->cls == 6) {
+            unsigned id = k->id; auto *m = new QComboBox(b); m->setGeometry(r.x(), r.y(), r.width(), chainDu(this, 0, 0, 0, 13).height()); w = m;
+            connect(m, QOverload<int>::of(&QComboBox::activated), this, [this, id](int i) { if (filling_) return; if (withGL) withGL([&] { an_combo_set(id, i); }); else an_combo_set(id, i); emit changed(); });
+        } else if (k->cls == 5) {             /* BS_AUTORADIOBUTTON: UpdateData(1) + PostMessage 0x8028 (Angle: an_radio) */
+            unsigned id = k->id; auto *x = new QRadioButton(QString::fromUtf8(k->text), b); x->setGeometry(r.adjusted(0, -2, 0, 2)); x->setAutoExclusive(false); w = x;
+            connect(x, &QRadioButton::clicked, this, [this, id] { if (filling_) return; if (withGL) withGL([&] { an_radio(id); }); else an_radio(id); emit changed(); });
+        } else if (k->cls == 1) {
+            /* the caption after '|' (the BsCtl "tooltip|&caption" form; 2D Area's 846 / 12321 are bitmap buttons in Mastercam - the text here) */
+            QString cap = QString::fromUtf8(k->text); cap = cap.mid(cap.indexOf('|') + 1).remove('&');
+            auto *x = new QPushButton(cap, b); x->setGeometry(r); x->setEnabled(an_button_enabled(k->id)); w = x;
+            unsigned id = k->id;
+            if (id == 1) connect(x, &QPushButton::clicked, this, [this] { if (withGL) withGL([] { an_ok(); }); else an_ok(); emit changed(); });
+            else connect(x, &QPushButton::clicked, this, [this, id] { const char *m = nullptr; if (withGL) withGL([&] { m = an_button(id); }); else m = an_button(id);
+                if (m) cui_message("Analyze", "%s", m); emit changed(); });
+        }
+        if (w) { w->show(); ctls_.push_back({ k, w }); }
+    }
+    for (const Ctl &k : ctls_) if (k.c->cls == 8) k.w->lower();   /* the group box under its controls */
+    bp_widget_font(this);
+}
+void AnMeasDialog::refresh() {
+    if (built_ != an_cmd) { build(); gen_ = -1; }
+    if (gen_ == an_gen) return;
+    gen_ = an_gen; filling_ = true;
+    for (const Ctl &k : ctls_) {
+        if (k.c->cls == 2) { auto *e = static_cast<QLineEdit *>(k.w); int s = an_slot(k.c->id); if (s >= 0) e->setText(QString::fromUtf8(an_txt[s])); e->setReadOnly(an_readonly(k.c->id)); e->setEnabled(an_enabled(k.c->id)); }
+        else if (k.c->cls == 5) static_cast<QRadioButton *>(k.w)->setChecked(an_checked(k.c->id));
+        else if (k.c->cls == 6) { auto *m = static_cast<QComboBox *>(k.w); const char *it[16]; int sel = -1, n = an_combo(k.c->id, it, 16, &sel);
+            m->clear(); for (int i = 0; i < n; i++) m->addItem(QString::fromUtf8(it[i])); m->setCurrentIndex(sel); }
+    }
+    filling_ = false;
+}
+void AnMeasDialog::dump() const {
+    printf("    andlg %s:", windowTitle().toUtf8().constData());
+    for (const Ctl &k : ctls_) if (k.c->cls == 2) printf(" %u=%s%s", k.c->id, static_cast<QLineEdit *>(k.w)->text().toUtf8().constData(), static_cast<QLineEdit *>(k.w)->isReadOnly() ? "" : "(e)");
+    for (const Ctl &k : ctls_) if (k.c->cls == 6) printf(" [%u %s]", k.c->id, static_cast<QComboBox *>(k.w)->currentText().toUtf8().constData());
+    printf("\n");
+}
+bool AnMeasDialog::testSet(const QString &key, const QString &v) {
+    for (const Ctl &k : ctls_) {
+        if ((int)k.c->id != key.toInt() || !k.w->isEnabled()) continue;
+        if (k.c->cls == 2) { auto *e = static_cast<QLineEdit *>(k.w); if (e->isReadOnly()) return false; e->setFocus(); e->setText(v); emit e->editingFinished(); return true; }
+        if (k.c->cls == 6) { auto *m = static_cast<QComboBox *>(k.w); int i = v.toInt(); if (i < 0 || i >= m->count()) return false; m->setCurrentIndex(i); emit m->activated(i); return true; }
+        if (k.c->cls == 1 || k.c->cls == 5) { static_cast<QAbstractButton *>(k.w)->click(); return true; }
+    }
+    return false;
+}
+
 /* ------------------------------------------------------------------------------------------------ Colors picker */
 /* CColorDlg 593 + CColorPage1 106 (core_ui color_dialog / cdlg_*): "Current color:" edit 226 (typed number: cdlg_commit), the
    swatch 955, Select 213 (enabled when the caller allows an entity pick), FUN_18011a950's 16 x 16 CColorBtn grid (20 px on a

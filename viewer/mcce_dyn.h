@@ -84,6 +84,7 @@ int mcce_peel_aesthetics(double R, double mr, double px, double py, double chain
 /* mcmill FUN_1801ac7e0 (decomp/mcmill_hst2d.c l.17287-17320): each avoidance chain grown on its own by MCCECalcOffset(+d)
    (our port); outputs flagged island, chain direction kept; chord = arc linearisation tolerance of the output polylines */
 int mcce_grow_islands(double d, double chord, const McceBnd *in, int n, McceBnd **out, int *nout);
+int mcce_offchk_region(const double *xy, int n, double d);   /* Silhouette Boundary offset check substitute (N13-1 / QW-1, mcce_dyn.c) */
 int mcce_wall_region(double d, int from_out, double chord, const McceBnd *reg, McceBnd **out, int *nout);   /* mcmill FUN_1801ac7e0, region */
 int mcce_calc_dyn_pock(const McceParm *p, const McceBnd *s1, int n1, const McceBnd *s2, int n2, const McceBnd *s3, int n3,
                        McceRec **out, int *nout, char *err, int errn);

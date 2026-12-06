@@ -21,7 +21,9 @@ int mcam_mgroup_base_write(int type, int metric, const char *path, char *msg, si
    (mcam_mgroup_base_write); appends F->mga (the group records and the machine / control records with their ids). F's active-group
    fields are the caller's (mcam_take_mgroup_add). 1 ok, else 0 and MSG says why */
 int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn);
-int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of a toolpath group made here (F->mga), -1 none */
+int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group under machine group MID (machine_group.md 7.5) */
+int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of toolpath group TP (F->mga / F->lgrp), -1 none */
+int mcam_mgroup_image(McamFile *F, const char *path, char *msg, size_t msgn);   /* the part with the active group's edits kept, for switching the active group (machine_group.md 7) */
 /* a 2017 part's content (major >= 0x13) under a .mcx-9 name (user decision 2026-11-19, formats/user_decisions.md; ours, no Mastercam
    source): mcam_save_part appends mcam_ext_warning() to its message and still saves */
 int mcam_ext_mismatch(const char *dst, int major);

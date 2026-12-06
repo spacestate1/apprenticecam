@@ -246,17 +246,19 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
                          LfnToolStep *ts, char *err, size_t errn) {
     LtCtx cx; memset(&cx, 0, sizeof cx);
     cx.metric = mcam_is_metric(f); cx.machine_group = g->id;
-    cx.b_axis = 0;                              /* SetLToolAngles = SetOpAngles 0x180159950: TurningOpUsesBAxis 0x1801780f0 (a rotary component 3 /
-                                                   9 in the op's combination) - the op's combination is the defaults file's here; a new op is
-                                                   taken as not B axis (every stored lathe op has op +0x520..+0x531 = 0) */
+    /* SetLToolAngles = SetOpAngles 0x180159950 on the op as it is before the pick: TurningOpUsesBAxis 0x1801780f0 (a rotary component 3 / 9 in
+       the op's combination op +0x11bc), op +0x520 .. +0x531, and ModifyToolOrientAutomatic's machine lookups (lathe_axis.c la_lt_ctx_angles,
+       Q-LNC7 2026-12-03) */
+    if (!la_lt_ctx_angles(f, g->id, op, body, bn, &cx, err, errn)) return 0;
     cx.op_flip = op[0x2b3]; cx.op_axis_combo = r32(op + 0x11bc); cx.keep_268 = (uint32_t)r32(prev + 0x268);
     cx.tol = mc_systol_units(cx.metric)->tol;
     /* a drill tool (type 4) for Face / Finish: Make_op_tool's drill branch is ported (lathe_tool.c) but those pages' updates and engines with
        a drill (LDRILLTOOLCLASS) are not checked here - refused as before */
     if (opcode != 0x40 && lt_tool_type(body, bn) == 4) { snprintf(err, errn, "lathe tool: drill / tap / reamer (LDRILLTOOLCLASS) NOT DECODED"); return 0; }   /* the text it had */
     if (!lt_make_op_tool(body, bn, &cx, op + 0x2e0, err, errn)) return 0;          /* Make_op_tool(op +0x2e0) */
-    /* op +0x520 / +0x528 / +0x530 / +0x531 = pclsLTool +0xbc8 / +0xbd0 / +0xbd8 / +0xbd9: SetOpAngles, not B axis -> 0 */
-    memset(op + 0x520, 0, 0x10); op[0x530] = 0; op[0x531] = 0;
+    /* op +0x520 / +0x528 / +0x530 / +0x531 = pclsLTool +0xbc8 / +0xbd0 / +0xbd8 / +0xbd9 (SetOpAngles, Make_op_tool's Get_ltool_rec quadrant) */
+    { double c8 = 0, d0 = 0; int q8 = 0, q9 = 0; lt_op_angles(body, bn, &cx, &c8, &d0, &q8, &q9);
+      wdd(op + 0x520, c8); wdd(op + 0x528, d0); op[0x530] = (uint8_t)q8; op[0x531] = (uint8_t)q9; }
     /* (LATHE_NEWOP_TEST_MILLTURN=1, TESTS ONLY, PENDING LGN-2: on the Mill-Turn group the machine comes from MC extensions, whose axis
        combination / Tplane branches are NOT DECODED - skipped, the op keeps the defaults file's combination, planes and spindle / turret) */
     if (g->gtype == 6) { /* only reached with the test stand-in (lfn_lathe_group) */ }
@@ -783,17 +785,22 @@ int lnop_cutoff_xtangent(const McamFile *f, const uint8_t *rec, double px, doubl
     const struct McGrpLathe *g = lfn_lathe_group(f, err, errn);
     if (!g) return 0;
     double tol = mc_systol_units(mcam_is_metric(f))->tol;
-    if (g->comp[1]) { snprintf(err, errn, "Lathe Cutoff: InitializeXTangent with a right-spindle stock (StockDefined(1): the polygon 2 component) is NOT PORTED"); return 0; }
-    LsBdry st; int src = 0; char e2[200];
-    if (!lathe_op_stock(f, 0, tol, &st, &src, e2, sizeof e2)) return 1;                /* StockDefined(0) == 0 (and (1) == 0): nothing */
+    /* StockDefined(0) / (1) (PolygonDefined 0 / 2): component 0 = the left stock, 1 = the right stock (Q-LNC3: lathe_op_stock_comp) */
+    LsBdry st[2]; int have[2], src = 0; char e2[200];
+    for (int k = 0; k < 2; k++) have[k] = lathe_op_stock_comp(f, 0, k, tol, &st[k], &src, e2, sizeof e2);
+    if (!have[0] && !have[1]) return 1;                                                  /* neither defined: nothing */
     double x = px;
-    int sp = -1;
-    if (st.minx < x && x < st.maxx) sp = 0;
-    if (sp < 0) { ls_free(&st); return 1; }
-    if (ls_ystatus(&st, tol) != 1) { ls_free(&st); snprintf(err, errn, "Lathe Cutoff: InitializeXTangent: the stock is not above the centre line (YStatus: the mirrored polygon) - NOT PORTED"); return 0; }
-    double r = -1e30;
-    if (!ls_get_min_y(&st, x, x, -1e30, tol, &r)) r = -1e30;
-    ls_free(&st);
+    int sp = -1;                                     /* PartMinX(0) < x < PartMaxX(0) -> 0, else PartMinX(1) < x < PartMaxX(1) -> 1 (undefined: MinX +1e30) */
+    if (have[0] && st[0].minx < x && x < st[0].maxx) sp = 0;
+    else if (have[1] && st[1].minx < x && x < st[1].maxx) sp = 1;
+    double r = -1e30; int ok = 1;
+    if (sp >= 0) {                                   /* PartMinRad(sp, x) = COMPONENTCLASS::MinRad(x, x) 0x18000d6d0 */
+        if (ls_ystatus(&st[sp], tol) != 1) ok = 0;
+        else if (!ls_get_min_y(&st[sp], x, x, -1e30, tol, &r)) r = -1e30;
+    }
+    for (int k = 0; k < 2; k++) if (have[k]) ls_free(&st[k]);
+    if (sp < 0) return 1;
+    if (!ok) { snprintf(err, errn, "Lathe Cutoff: InitializeXTangent: the %s stock is not above the centre line (YStatus: the mirrored polygon) - NOT PORTED", sp ? "right" : "left"); return 0; }
     if (tol <= fabs(fabs(r) - 1e30)) { *set = 1; *xt = r; }
     return 1;
 }

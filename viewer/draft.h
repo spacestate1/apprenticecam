@@ -14,6 +14,12 @@ typedef struct DraftFonts DraftFonts;    /* stroke fonts 0..7 */
 typedef struct {
     void *ctx;
     void (*poly)(void *ctx, const double *xyz, int n, int closed, int fill, int color, int view);   /* VIEW: the entity's view number */
+    /* save_draft_as_geo (mccore @180314df0, DAT_1813d8f08 = 1; Drafting > Break Into Lines): when LINE is set every primitive is
+       handed over as the entity Mastercam stores instead of being drawn - a line in world coordinates (FUN_1803144a0, length >= tol;
+       a text stroke segment: CDrawString mode 1, no length test), an arc in its view (FUN_180314360: VM the view's rows, centre CV
+       in view coordinates with the depth, radius >= tol) - and POLY is not called */
+    void (*line)(void *ctx, const double a[3], const double b[3]);
+    void (*arc)(void *ctx, int view, const double vm[9], const double cv[3], double r, double a0, double sw);
 } DraftOut;
 
 typedef struct {
@@ -40,8 +46,11 @@ void draft_render_records(const uint8_t *recs, int n, uint32_t len, const DraftF
 void draft_value_check(const DraftDoc *d, int *n, int *eq, char *diff, size_t dn);
 /* the drafting pick (viewer/draft_pick.c): the text strokes of one record (dimension value / tolerance texts, note text; D: its memory
    table, may be NULL) through OUT; a memory-table entry (mTableFindData), NULL if none */
+/* the one record E (dimension / note / leader) drawn with the memory table of MT (a part's DraftDoc, may be NULL) - Break Into Lines */
+void draft_render_one(const DraftDoc *mt, const uint8_t *E, uint32_t n, const DraftFonts *fonts, const DraftOut *out, DraftStats *st);
 void draft_render_text(const DraftDoc *d, const uint8_t *E, uint32_t n, const DraftFonts *fonts, const DraftOut *out);
 const uint8_t *draft_mtable(const DraftDoc *d, int32_t id, size_t *n);
+const uint8_t *draft_mtable_at(const DraftDoc *d, int i, int32_t *id, size_t *n);   /* entry I of the memory table (tests), NULL past the end */
 /* ours: an in-memory doc (the notes of McamFile.notes: core_ui / scene.c) - records and memory-table entries are referenced, not
    copied (they must outlive the doc); draft_set_skip does not apply to it */
 DraftDoc *draft_doc_new(void);

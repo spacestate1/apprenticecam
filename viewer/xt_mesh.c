@@ -787,3 +787,240 @@ int xt_brep_topo(const XtSchema *s, const uint8_t *xb, size_t n, double scale, B
     free(enum_); free(m.by_idx);
     return t->nface;
 }
+
+/* ------------------------------------------------------------------------------------------------ face colours (CNC/mcColor) */
+/* mp-colors (formats/model_prep.md 10.5, formats/occt_xt.md 14): Mastercam's per-face colour = the Parasolid attribute "CNC/mcColor"
+   (ps_open_parasolids 0x18004d370, decomp/solid_history/h4_attdefs.c l.250-256: PK_ATTDEF_create class 0x16ae = PK class 6, owners
+   0x138c face / 0x138a edge, one field 0x170d = int). Read FUN_1800486c0 (h22_mccolor.c l.3-51): the entity's first attribute of that
+   definition, its first int (the caller keeps the low byte: SldGetFaceColor 0x18009bd00 hands back a uchar). */
+static int col_def_is(const Model *m, int d) {
+    const Node *dn = node(m, d); if (!dn || !is(m, dn, "ATTRIB_DEF")) return 0;
+    const Node *id = node(m, fptr(m, dn, "identifier")); if (!id || !is(m, id, "ATT_DEF_ID")) return 0;
+    const uint8_t *q = fld(m, id, "string"); if (!q) return 0;
+    uint32_t cnt = 0; memcpy(&cnt, id->p - 6, 4);              /* the variable node's count (u32 before the u16 index) */
+    return cnt == 11 && !memcmp(q, "CNC/mcColor", 11);
+}
+static int face_col(const Model *m, const Node *f) {
+    int guard = 0;
+    for (int a = fptr(m, f, "attributes_features"); node(m, a) && guard++ < 10000; a = fptr(m, node(m, a), "next")) {
+        const Node *A = node(m, a); if (!is(m, A, "ATTRIBUTE")) break;
+        if (!col_def_is(m, fptr(m, A, "definition"))) continue;
+        const Node *iv = node(m, fptr(m, A, "fields"));
+        if (!iv || !is(m, iv, "INT_VALUES")) return -1;
+        int32_t v = 0; const uint8_t *q = fld(m, iv, "values"); if (q) memcpy(&v, q, 4);
+        return v & 0xff;
+    }
+    return -1;
+}
+int xt_face_colors(const XtSchema *s, const uint8_t *xb, size_t n, int **col, char *err) {
+    char e[128] = ""; Model m = { s, NULL, 0 };
+    *col = NULL;
+    if (!s) { if (err) snprintf(err, 128, "no schema"); return -1; }
+    if (!parse(&m, xb, n, e)) { free(m.by_idx); if (err) snprintf(err, 128, "%s", e); return -1; }
+    int nf = 0, cap = 0, *c = NULL;
+    for (int i = 2; i <= m.maxidx; i++) {
+        const Node *f = node(&m, i);
+        if (!f || !is(&m, f, "FACE")) continue;
+        if (nf == cap) { cap = cap ? cap * 2 : 64; c = xrealloc(c, sizeof *c * (size_t)cap); }
+        c[nf++] = face_col(&m, f);
+    }
+    free(m.by_idx);
+    *col = c;
+    return nf;
+}
+
+/* The patch: FUN_180050a70 (mcgeomsld, ~/mastercam-re/work/modelprep/mp_d4.c l.5378-5435) = FUN_180041c40 (PK_ENTITY_delete_attribs(face,
+   mcColor): every mcColor attribute of the face gone) + PK_ATTRIB_create_empty + PK_ATTRIB_set_ints(attr, 0, 1, [colour]); a clear is
+   FUN_180041c40 alone. The transmitted layout of a new attribute is Mastercam's own (Solids_6 EXERCISE.mcam sld_39, 9 faces coloured after the
+   solid was built: their ATTRIBUTE node_ids 2530..2538 end at BODY.highest_node_id; each is first in its face's attribute chain (before
+   CNC/mcEptrPtr) and the newest is the head of the definition's chain in BODY.attribute_chains' POINTER_LIS_BLOCK (previous_of_type null), the
+   oldest its tail): a new attribute = node_id highest + 1, prepended to the owner's chain and to the definition's chain. A definition the body
+   does not have yet: ATTRIB_DEF {next null (formats/occt_xt.md 3: Mastercam's next is an unresolved index), type_id 9000, actions [0,0,0,0,3,6,0,
+   0] (class 6), field_names null, legal_owners face + edge, fields [1]} + its ATT_DEF_ID, appended to the list (MULTIAXIS ROUGHING FALSE FLOOR
+   sld_918 / Solids_6: the list [mcEptrPtr, mcColor] in creation order). Ours: deleted nodes leave their index free for the new ones; a
+   definition whose last attribute went is dropped from the list with its ATTRIB_DEF / ATT_DEF_ID (a body never coloured has none: every
+   corpus solid without a coloured face) [inferred]. Refused: no BODY / attribute list, a full list block, node indices past 32699 (the
+   big-index form starts at 32767, ref p.17; these readers do not handle it). */
+typedef struct { int type, idx; size_t start, fo, end; uint32_t cnt; } XtSpan;   /* node bytes [start, end); fields at fo; var count */
+typedef struct { int type, idx; uint32_t cnt; uint8_t *f; } XtNew;                 /* a new node: its field bytes (schema order, then user fields) */
+typedef struct { const XtSchema *s; Model m; uint8_t *b; size_t n; XtSpan *sp; int nsp; int *of; uint32_t usfld; size_t body0, term;
+                 XtNew *nw; int nnw; char *del; int maxraw; } XtPatch;
+static size_t node_fsize(const NodeDef *d, uint32_t cnt) {
+    size_t sz = (size_t)d->size; int last = -1;
+    for (int i = 0; i < d->nf; i++) if (d->f[i].xmt) last = i;
+    if (d->var && last >= 0) sz += (size_t)cnt * (size_t)tsize(d->f[last].type);
+    return sz;
+}
+static int xp_parse(XtPatch *P, char *err) {
+    char e[128] = ""; P->m.s = P->s;
+    if (!parse(&P->m, P->b, P->n, e)) { snprintf(err, 128, "%s", e); return 0; }
+    /* the spans: the nodes walked again, keeping where each starts / ends (parse() checked every bound) */
+    const char *h = mem_mem(P->b, P->n, "END_OF_HEADER", 13); size_t o;
+    if (!h) o = 1; else { const uint8_t *q = memchr(h, '\n', P->b + P->n - (const uint8_t *)h); o = (size_t)(q + 2 - P->b); }
+    uint32_t n1, n2; memcpy(&n1, P->b + o, 4); o += 4 + n1; memcpy(&n2, P->b + o, 4); o += 4 + n2; memcpy(&P->usfld, P->b + o, 4); o += 4;
+    P->body0 = o; int cap = 0;
+    P->of = xcalloc(65537, sizeof(int));
+    while (o + 2 <= P->n) {
+        size_t st = o; int type = P->b[o] | P->b[o + 1] << 8; o += 2;
+        if (type == 1) { P->term = st; return 1; }
+        const NodeDef *d = &P->s->nd[type]; uint32_t cnt = 0;
+        if (d->var) { memcpy(&cnt, P->b + o, 4); o += 4; }
+        int idx = P->b[o] | P->b[o + 1] << 8; o += 2;
+        if (P->nsp == cap) { cap = cap ? cap * 2 : 1024; P->sp = xrealloc(P->sp, sizeof(XtSpan) * (size_t)cap); }
+        size_t sz = node_fsize(d, cnt);
+        P->sp[P->nsp] = (XtSpan){ type, idx, st, o, o + sz + 4 * (size_t)P->usfld, cnt };
+        if (idx > P->maxraw) P->maxraw = idx;
+        P->of[idx] = P->nsp + 1; P->nsp++;
+        o += sz + 4 * (size_t)P->usfld;
+    }
+    snprintf(err, 128, "no end marker"); return 0;
+}
+static int xp_type(const XtPatch *P, const char *name) { for (int t = 0; t < MAXTYPE; t++) if (P->s->nd[t].defined && !strcmp(P->s->nd[t].name, name)) return t; return -1; }
+/* a field of node idx (old: in the buffer; new: in its bytes); k = array element */
+static uint8_t *xp_fld(XtPatch *P, int idx, const char *name, int k) {
+    int t; uint8_t *base;
+    if (idx > 0 && idx <= 65536 && P->of[idx] > 0) { XtSpan *x = &P->sp[P->of[idx] - 1]; t = x->type; base = P->b + x->fo; }
+    else { XtNew *w = NULL; for (int i = 0; i < P->nnw; i++) if (P->nw[i].idx == idx && P->nw[i].type) w = &P->nw[i]; if (!w) return NULL; t = w->type; base = w->f; }
+    const NodeDef *d = &P->s->nd[t];
+    for (int i = 0; i < d->nf; i++) if (!strcmp(d->f[i].name, name) && d->off[i] >= 0) return base + d->off[i] + (size_t)k * (size_t)tsize(d->f[i].type);
+    return NULL;
+}
+static int xp_gp(XtPatch *P, int idx, const char *name, int k) { uint8_t *q = xp_fld(P, idx, name, k); return q ? (q[0] | q[1] << 8) : 1; }
+static void xp_sp(XtPatch *P, int idx, const char *name, int k, int v) { uint8_t *q = xp_fld(P, idx, name, k); if (q) { q[0] = (uint8_t)(v & 0xff); q[1] = (uint8_t)(v >> 8); } }
+static int32_t xp_gd(XtPatch *P, int idx, const char *name, int k) { uint8_t *q = xp_fld(P, idx, name, k); int32_t v = 0; if (q) memcpy(&v, q, 4); return v; }
+static void xp_sd(XtPatch *P, int idx, const char *name, int k, int32_t v) { uint8_t *q = xp_fld(P, idx, name, k); if (q) memcpy(q, &v, 4); }
+static void xp_sb(XtPatch *P, int idx, const char *name, int k, int v) { uint8_t *q = xp_fld(P, idx, name, k); if (q) q[0] = (uint8_t)v; }
+static int xp_free_idx(XtPatch *P) {                    /* a deleted node's index first, else past the largest */
+    for (int i = 2; i <= P->maxraw; i++) if (P->del[i] == 1) { P->del[i] = 2; P->of[i] = 0; return i; }
+    return ++P->maxraw;
+}
+static int xp_new(XtPatch *P, const char *tname, uint32_t cnt) {
+    int t = xp_type(P, tname); if (t < 0) return 0;
+    int idx = xp_free_idx(P);
+    P->nw = xrealloc(P->nw, sizeof(XtNew) * (size_t)(P->nnw + 1));
+    size_t sz = node_fsize(&P->s->nd[t], cnt) + 4 * (size_t)P->usfld;
+    P->nw[P->nnw] = (XtNew){ t, idx, cnt, xcalloc(sz + 1, 1) };
+    P->nnw++;
+    const NodeDef *d = &P->s->nd[t]; int last = -1;
+    for (int i = 0; i < d->nf; i++) if (d->f[i].xmt) last = i;
+    for (int i = 0; i < d->nf; i++) if (d->f[i].xmt && d->f[i].type == 'p') {   /* every pointer null (1) */
+        int nn = d->f[i].n > 1 ? d->f[i].n : 1; if (d->var && i == last) nn = (int)cnt;
+        for (int k = 0; k < nn; k++) xp_sp(P, idx, d->f[i].name, k, 1); }
+    return idx;
+}
+static int xp_tp(const XtPatch *P, int idx) {
+    if (idx <= 1 || idx > 65536) return -1;
+    if (P->of[idx] > 0) return P->del[idx] == 1 ? -1 : P->sp[P->of[idx] - 1].type;
+    for (int i = 0; i < P->nnw; i++) if (P->nw[i].idx == idx && P->nw[i].type) return P->nw[i].type;
+    return -1;
+}
+static int xp_is(const XtPatch *P, int idx, const char *tname) { int t = xp_tp(P, idx); return t > 0 && !strcmp(P->s->nd[t].name, tname); }
+static uint32_t xp_cnt(const XtPatch *P, int idx) { if (idx > 0 && idx <= 65536 && P->of[idx] > 0) return P->sp[P->of[idx] - 1].cnt; for (int i = 0; i < P->nnw; i++) if (P->nw[i].idx == idx && P->nw[i].type) return P->nw[i].cnt; return 0; }
+static void xp_del_node(XtPatch *P, int idx) { if (idx > 1 && idx <= 65536 && P->of[idx] > 0) P->del[idx] = 1; else for (int i = 0; i < P->nnw; i++) if (P->nw[i].idx == idx) P->nw[i].type = 0; }
+
+int xt_set_face_colors(const XtSchema *s, const uint8_t *xb, size_t n, const int *want, int nwant, uint8_t **out, size_t *outn, char *err) {
+    char e[128] = ""; *out = NULL; *outn = 0;
+    if (!s) { if (err) snprintf(err, 128, "no schema"); return 0; }
+    XtPatch P; memset(&P, 0, sizeof P); P.s = s; P.n = n; P.b = xmalloc(n ? n : 1); memcpy(P.b, xb, n);
+    int ok = 0, *faces = NULL;
+    if (!xp_parse(&P, e)) goto done;
+    P.del = xcalloc(65538, 1);
+    if (P.maxraw >= 32700) { snprintf(e, sizeof e, "node indices past 32699 (big-index form) not handled"); goto done; }
+    int body = 0, nfc = 0; faces = xmalloc(sizeof(int) * (size_t)(P.nsp + 1));
+    for (int i = 0; i < P.nsp; i++) {
+        const char *tn = s->nd[P.sp[i].type].name;
+        if (!body && !strcmp(tn, "BODY")) body = P.sp[i].idx;
+        if (!strcmp(tn, "FACE")) faces[nfc++] = P.sp[i].idx;
+    }
+    for (int a = 1; a < nfc; a++) { int v = faces[a], b = a - 1; while (b >= 0 && faces[b] > v) { faces[b + 1] = faces[b]; b--; } faces[b + 1] = v; }   /* node index order = xt_faces' */
+    if (!body || nwant != nfc) { snprintf(e, sizeof e, !body ? "no BODY node" : "%d face colours for %d faces", nwant, nfc); goto done; }
+    int list = xp_gp(&P, body, "attribute_chains", 0), plb = xp_is(&P, list, "LIST") ? xp_gp(&P, list, "list_block", 0) : 1;
+    if (!xp_is(&P, list, "LIST") || !xp_is(&P, plb, "POINTER_LIS_BLOCK")) { snprintf(e, sizeof e, "no attribute list (BODY.attribute_chains)"); goto done; }
+    int nent = xp_gd(&P, plb, "n_entries", 0), blk = xp_gd(&P, list, "block_length", 0);
+    if (nent < 0 || (uint32_t)nent > xp_cnt(&P, plb) || nent > blk) { snprintf(e, sizeof e, "attribute list of %d entries", nent); goto done; }
+    int def = 0, slot = -1;                              /* the mcColor definition and its slot in the list */
+    for (int i = 0; i < P.nsp && !def; i++) if (!strcmp(s->nd[P.sp[i].type].name, "ATTRIB_DEF") && col_def_is(&P.m, P.sp[i].idx)) def = P.sp[i].idx;
+    for (int k = 0; k < nent; k++) { int h = xp_gp(&P, plb, "entries", k); if (def && xp_is(&P, h, "ATTRIBUTE") && xp_gp(&P, h, "definition", 0) == def) slot = k; }
+    if (def && slot < 0) {                               /* a definition with no chain in the list (not seen in the data): its slot appended */
+        if (nent >= blk || (uint32_t)nent >= xp_cnt(&P, plb)) { snprintf(e, sizeof e, "the attribute list block is full (%d)", nent); goto done; }
+        slot = nent++; xp_sp(&P, plb, "entries", slot, 1);
+        xp_sd(&P, plb, "n_entries", 0, nent); xp_sd(&P, list, "list_length", 0, xp_gd(&P, list, "list_length", 0) + 1);
+    }
+    int32_t high = xp_gd(&P, body, "highest_node_id", 0);
+    for (int fi = 0; fi < nfc; fi++) {
+        if (want[fi] == -2) continue;
+        int f = faces[fi];
+        /* FUN_180041c40: every mcColor attribute of the face unlinked (owner chain, definition chain) and dropped with its value nodes */
+        for (int a = xp_gp(&P, f, "attributes_features", 0), g = 0; xp_is(&P, a, "ATTRIBUTE") && g < 10000; g++) {
+            int nx = xp_gp(&P, a, "next", 0);
+            if (def && xp_gp(&P, a, "definition", 0) == def) {
+                int pv = xp_gp(&P, a, "previous", 0);
+                if (xp_is(&P, pv, "ATTRIBUTE")) xp_sp(&P, pv, "next", 0, nx); else xp_sp(&P, f, "attributes_features", 0, nx);
+                if (xp_is(&P, nx, "ATTRIBUTE")) xp_sp(&P, nx, "previous", 0, pv);
+                int nt = xp_gp(&P, a, "next_of_type", 0), pt = xp_gp(&P, a, "previous_of_type", 0);
+                if (xp_is(&P, pt, "ATTRIBUTE")) xp_sp(&P, pt, "next_of_type", 0, nt); else if (slot >= 0) xp_sp(&P, plb, "entries", slot, xp_is(&P, nt, "ATTRIBUTE") ? nt : 1);
+                if (xp_is(&P, nt, "ATTRIBUTE")) xp_sp(&P, nt, "previous_of_type", 0, pt);
+                for (uint32_t k = 0; k < xp_cnt(&P, a); k++) { int v = xp_gp(&P, a, "fields", (int)k); if (xp_is(&P, v, "INT_VALUES")) xp_del_node(&P, v); }
+                xp_del_node(&P, a);
+            }
+            a = nx;
+        }
+        if (want[fi] < 0) continue;
+        if (!def) {                                      /* PK_ATTDEF_create's definition, transmitted with its first attribute */
+            if (nent >= blk || (uint32_t)nent >= xp_cnt(&P, plb)) { snprintf(e, sizeof e, "the attribute list block is full (%d)", nent); goto done; }
+            int id = xp_new(&P, "ATT_DEF_ID", 11); def = xp_new(&P, "ATTRIB_DEF", 1);
+            if (!id || !def) { snprintf(e, sizeof e, "schema without ATTRIB_DEF / ATT_DEF_ID"); goto done; }
+            for (int k = 0; k < 11; k++) xp_sb(&P, id, "string", k, "CNC/mcColor"[k]);
+            xp_sp(&P, def, "identifier", 0, id); xp_sd(&P, def, "type_id", 0, 9000);
+            static const int act[8] = { 0, 0, 0, 0, 3, 6, 0, 0 };
+            for (int k = 0; k < 8; k++) xp_sb(&P, def, "actions", k, act[k]);
+            xp_sb(&P, def, "legal_owners", 4, 1); xp_sb(&P, def, "legal_owners", 6, 1);   /* SCH_fa_owner, SCH_ed_owner */
+            xp_sb(&P, def, "fields", 0, 1);                                                 /* SCH_int_field */
+            slot = nent++; xp_sp(&P, plb, "entries", slot, 1);
+            xp_sd(&P, plb, "n_entries", 0, nent); xp_sd(&P, list, "list_length", 0, xp_gd(&P, list, "list_length", 0) + 1);
+        }
+        int a = xp_new(&P, "ATTRIBUTE", 1), iv = xp_new(&P, "INT_VALUES", 1);
+        xp_sd(&P, iv, "values", 0, want[fi]);
+        xp_sd(&P, a, "node_id", 0, ++high);
+        xp_sp(&P, a, "definition", 0, def); xp_sp(&P, a, "owner", 0, f); xp_sp(&P, a, "fields", 0, iv);
+        int oh = xp_gp(&P, f, "attributes_features", 0);
+        xp_sp(&P, a, "next", 0, xp_is(&P, oh, "ATTRIBUTE") ? oh : 1); xp_sp(&P, a, "previous", 0, 1);
+        if (xp_is(&P, oh, "ATTRIBUTE")) xp_sp(&P, oh, "previous", 0, a);
+        xp_sp(&P, f, "attributes_features", 0, a);
+        int th = xp_gp(&P, plb, "entries", slot);
+        xp_sp(&P, a, "next_of_type", 0, xp_is(&P, th, "ATTRIBUTE") ? th : 1); xp_sp(&P, a, "previous_of_type", 0, 1);
+        if (xp_is(&P, th, "ATTRIBUTE")) xp_sp(&P, th, "previous_of_type", 0, a);
+        xp_sp(&P, plb, "entries", slot, a);
+    }
+    if (def && slot >= 0 && !xp_is(&P, xp_gp(&P, plb, "entries", slot), "ATTRIBUTE")) {   /* ours: the definition's last attribute went */
+        for (int k = slot; k + 1 < nent; k++) xp_sp(&P, plb, "entries", k, xp_gp(&P, plb, "entries", k + 1));
+        xp_sp(&P, plb, "entries", nent - 1, 1); nent--;
+        xp_sd(&P, plb, "n_entries", 0, nent); xp_sd(&P, list, "list_length", 0, xp_gd(&P, list, "list_length", 0) - 1);
+        int id = xp_gp(&P, def, "identifier", 0); if (xp_is(&P, id, "ATT_DEF_ID")) xp_del_node(&P, id);
+        xp_del_node(&P, def);
+    }
+    xp_sd(&P, body, "highest_node_id", 0, high);
+    if (P.maxraw >= 32700) { snprintf(e, sizeof e, "node indices past 32699 (big-index form) not handled"); goto done; }
+    {   /* the bytes: header, the kept nodes in file order, the new ones, the terminator and what follows it */
+        size_t cap = n + 256 + (size_t)P.nnw * 64, on = 0; uint8_t *o = xmalloc(cap);
+#define PUT(src, len) do { size_t L_ = (len); if (on + L_ > cap) { cap = (on + L_) * 2; o = xrealloc(o, cap); } memcpy(o + on, (src), L_); on += L_; } while (0)
+        PUT(P.b, P.body0);
+        for (int i = 0; i < P.nsp; i++) if (!P.del[P.sp[i].idx]) PUT(P.b + P.sp[i].start, P.sp[i].end - P.sp[i].start);
+        for (int i = 0; i < P.nnw; i++) {
+            XtNew *w = &P.nw[i]; if (!w->type) continue;
+            const NodeDef *d = &s->nd[w->type]; uint8_t h[8]; size_t hn = 0;
+            h[hn++] = (uint8_t)(w->type & 0xff); h[hn++] = (uint8_t)(w->type >> 8);
+            if (d->var) { memcpy(h + hn, &w->cnt, 4); hn += 4; }
+            h[hn++] = (uint8_t)(w->idx & 0xff); h[hn++] = (uint8_t)(w->idx >> 8);
+            PUT(h, hn); PUT(w->f, node_fsize(d, w->cnt) + 4 * (size_t)P.usfld);
+        }
+        PUT(P.b + P.term, n - P.term);
+#undef PUT
+        *out = o; *outn = on; ok = 1;
+    }
+done:
+    if (!ok && err) snprintf(err, 128, "%s", e);
+    for (int i = 0; i < P.nnw; i++) free(P.nw[i].f);
+    free(faces); free(P.nw); free(P.sp); free(P.of); free(P.del); free(P.b); free(P.m.by_idx);
+    return ok;
+}

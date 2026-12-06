@@ -104,8 +104,9 @@ const CMItem cm_items[] = {
       { 1, "Manual entry", 0, 0 },
       { 1, "Quick", CM_NA, NULL }, { 2, "Quick rough", 0, 0 }, { 2, "Quick finish", 0, 0 }, { 2, "Quick groove", 0, 0 },
       { 1, "Canned", CM_NA, NULL }, { 2, "Canned rough", 0, 0 }, { 2, "Canned finish", 0, 0 }, { 2, "Canned groove", 0, 0 }, { 2, "Canned pattern", 0, 0 },
-      { 1, "Misc Ops", CM_NA, NULL }, { 2, "Pickoff/Pull/Cutoff", 0, 0 }, { 2, "Stock transfer", 0, 0 }, { 2, "Stock flip", 0, 0 }, { 2, "Stock advance", 0, 0 },
-        { 2, "Chuck", 0, 0 }, { 2, "Tailstock", 0, 0 }, { 2, "Steady rest", 0, 0 },
+      { 1, "Misc Ops", CM_NA, NULL }, { 2, "Pickoff/Pull/Cutoff", 0, 0 }, { 2, "Stock transfer", CM_LMISC, "0xd6" }, { 2, "Stock flip", CM_LMISC, "0xd7" }, { 2, "Stock advance", CM_LMISC, "0xd8" },
+        { 2, "Chuck", CM_LMISC, "0xd9" }, { 2, "Tailstock", CM_LMISC, "0xda" }, { 2, "Steady rest", CM_LMISC, "0xdb" },   /* 3691..3696 -> FT lathe_stock_xfer ..
+        lathe_steadyrest (cui_lmisc.c; formats/lathe_part_handling.md 1 / 9); Pickoff/Pull/Cutoff (MtMiscOpMgr: the Mill-Turn product's wizard) NOT DECODED */
       { 1, "C Axis", CM_NA, NULL }, { 2, "Face contour", 0, 0 }, { 2, "Cross contour", 0, 0 }, { 2, "C-axis contour", 0, 0 }, { 2, "Face drill", 0, 0 },
         { 2, "Cross drill", 0, 0 }, { 2, "C-axis drill", 0, 0 },
       S_(1), { 1, "Stock Model", CM_HIDE, 0 }, { 1, "View Stock Model", CM_HIDE, 0 }, { 1, "Stock Model Export to STL", CM_HIDE, 0 }, { 1, "Stock Model Convert to PMesh", CM_HIDE, 0 },
@@ -158,10 +159,11 @@ int cm_leaf_ok(int act) {
     case CM_UNDELETE: return 1;                                   /* 3567: never greyed (OnRclick has no EnableMenuItem for 0xdef) */
     case CM_UNDO: return nundo > 0;
     case CM_EXPAND: case CM_COLLAPSE: case CM_DOCFILE: return ops > 0;
-    case CM_GRP_RENAME: case CM_GRP_DELETE: return cm_group != 0;
+    case CM_GRP_RENAME: return cm_group == 1 || cm_group == 2;     /* (3: another machine group's toolpath group - its Rename is NOT PORTED) */
+    case CM_GRP_DELETE: return cm_group != 0;                       /* OnRclick l.21183: any group item right-clicked (formats/machine_group.md 8) */
     case CM_GRP_DELEMPTY: return loaded;
     case CM_OP: return 1;
-    case CM_LFACE: case CM_LFINISH: case CM_LROUGH: case CM_LDRILL: case CM_LCUTOFF: case CM_LTHREAD: case CM_LGROOVE: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
+    case CM_LFACE: case CM_LFINISH: case CM_LROUGH: case CM_LDRILL: case CM_LCUTOFF: case CM_LTHREAD: case CM_LGROOVE: case CM_LMISC: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
     default: return 1;
     }
 }
@@ -186,6 +188,7 @@ void cm_run(int i) {
     case CM_LCUTOFF: geo_end(); ex_mode = 0; lcutoff_open(); break;                          /* 3681 -> FT lathe_cutoff 0x1801a2a20 (cui_lcutoff.inc) */
     case CM_LTHREAD: geo_end(); ex_mode = 0; lthread_open(); break;                          /* 3678 -> FT lathe_thread 0x1801a44d0 (cui_lthread.inc) */
     case CM_LGROOVE: geo_end(); ex_mode = 0; lgroove_open(); break;                          /* 3679 -> FT lathe_groove 0x1801a3530 (cui_lgroove.inc) */
+    case CM_LMISC: geo_end(); ex_mode = 0; lmisc_open((int)strtol(m->arg, NULL, 0)); break;   /* lathe_stock_xfer 0x1801a41d0 .. (cui_lmisc.c) */
     case CM_EDIT: if (op_nselected() > 0 && cui_hooks.op_menu) cui_hooks.op_menu(CM_EDIT); break;          /* RunEditCommonParams: CEditCommonDlg on the selected ops */
     case CM_DELETE: delete_selected_op(); break;            /* 3566 -> COpMgrTree::OnDeleteKey */
     case CM_UNDO: do_undo(); break;
@@ -204,10 +207,7 @@ void cm_run(int i) {
     case CM_DOCFILE: op_doc_file(); break;
     case CM_RECALC: recalc_feeds(); break;                       /* list_op_recalc_sf */
     case CM_REVERSE: reverse_selected(); break;                  /* ReversePath(1) */
-    case CM_GRP_DELETE:                                       /* DeleteGroup: Mastercam's refusals (mccore/opmanres strings) */
-        if (cm_group == 1 && F.nops > 0) message("Toolpath Manager", "You cannot delete groups that contain operations.\n\nMove the group's operations to another group and try again.");
-        else message("Toolpath Manager", "The Toolpath Manager must contain at least one group.  Group not deleted.");
-        break;
+    case CM_GRP_DELETE: mg_group_delete_cm(); break;          /* OnRclick 0xe02 -> DeleteGroup (cui_grpprops.c, formats/machine_group.md 8) */
     case CM_GRP_DELEMPTY: snprintf(cam_msg, sizeof cam_msg, F.nops ? "no empty groups" : "the Toolpath Manager keeps at least one group"); break;
     }
 }
@@ -303,6 +303,22 @@ void heights_from_default_op(CamParams *p, int type, int metric, double cz) {
     }
 }
 
+/* the heights at the chain Z as params_from_record takes it: the first chain's first entity (start / centre), else the first point.
+   2D High Speed (Dynamic Mill / Area Mill / Dynamic Contour): the first machining-region chain - FUN_1801ba400 (decomp/mcmill_all.c
+   l.306315-306322) takes chains_from_db(0) after the Chain Options dialog (cui_hstchopt.c, which runs this again when it closes) */
+void pp_seed_heights(void) {
+    double cz = 0;
+    double fbox[4], ftop;
+    const Chain *c0 = pending.nchains ? &pending.chains[0] : NULL;
+    if (cam_mode == CAM_DYNAMIC || cam_mode == CAM_AREA || cam_mode == CAM_DYNCONTOUR) {
+        c0 = NULL; for (int i = 0; i < pending.nchains && !c0; i++) if (!pending.chains[i].avoid && pending.chains[i].role == 0) c0 = &pending.chains[i]; }
+    if (c0 && c0->n) { const Ent *e0 = &F.ents[c0->ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+    else if (cam_mode == CAM_FACE && stock_facing_box(fbox, &ftop)) cz = ftop;   /* make_facing_pock_bound: the boundary at the stock's top (cui_stock.c) */
+    else if (pending.nholes) cz = pending.holes[0].z;   /* TAP-2: the first point's own Z (was: the Z of the first wireframe point / arc
+                                                         at its X / Y - the same for a wireframe pick; a solid pick has no entity) */
+    pp_hf_op(&pending);                                  /* this program's convention, unless the default op gives its flags */
+    heights_from_default_op(&pending.p, cam_mode, mcam_is_metric(&F), cz);
+}
 /* a new op's parameters from the defaults (InitOperation): cam_defaults + the active planes, the Linking / Tool page flags and heights
    from the Mill_MM / Mill_Inch defaults op at the chain's Z, the contour variant, Facing's stock boundary. Reads the pending op's
    chains / holes (open_params: the deep copy of the selection; batch 12 Reload: the op's own). Was inline in open_params (same steps,
@@ -310,17 +326,7 @@ void heights_from_default_op(CamParams *p, int type, int metric, double cz) {
 static void pp_seed_params(void) {
     cam_defaults(&pending.p, cam_mode, &F);
     planes_init_op(&pending.p);                          /* InitOperation: the active planes (cui_planes.c; Top = no change) */
-    {   /* chain Z as params_from_record takes it: the first chain's first entity (start / centre), else the first point */
-        double cz = 0;
-        double fbox[4], ftop;
-        if (pending.nchains && pending.chains[0].n) { const Ent *e0 = &F.ents[pending.chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
-        else if (cam_mode == CAM_FACE && stock_facing_box(fbox, &ftop)) cz = ftop;   /* make_facing_pock_bound: the boundary at the stock's top (cui_stock.c) */
-        else if (pending.nholes) for (int e = 0; e < F.nents; e++) { const Ent *en = &F.ents[e];
-            if (en->type == E_ARC && fabs(en->c.x - pending.holes[0].x) < 1e-6 && fabs(en->c.y - pending.holes[0].y) < 1e-6) { cz = en->c.z; break; }
-            if (en->type == E_POINT && fabs(en->a.x - pending.holes[0].x) < 1e-6 && fabs(en->a.y - pending.holes[0].y) < 1e-6) { cz = en->a.z; break; } }
-        pp_hf_op(&pending);                              /* this program's convention, unless the default op gives its flags */
-        heights_from_default_op(&pending.p, cam_mode, mcam_is_metric(&F), cz);
-    }
+    pp_seed_heights();
     if (cam_mode == CAM_CONTOUR) pending.p.contour_type = cam_variant;
     {   /* Facing without chains (op +0x8c = 0): facing_op_uses_stock (mcmill 0x180098e00) -> make_facing_pock_bound (mcmill
            0x180098f90): the machine group stock's job_setup_stock_corners rectangle (cui_stock.c stock_facing_box); no
@@ -337,7 +343,8 @@ static void pp_seed_params(void) {
 static int script_tool = -1;                             /* ours (tests): the libtool / usetool step's tool for the next gen step */
 static int script_newop_tool = -1;                       /* ours (tests): newoptool - the tool of the next new op, however it is started */
 void open_params(void) {
-    pv_clear();                                          /* Q20: a new dialog has no preview */
+    hco_forget();                                        /* the 2D HST Chain Options dialog (cui_hstchopt.c) is gone */
+    pv_clear();                                         /* Q20: a new dialog has no preview */
     chain_keep_last();                                   /* Last (FUN_1801ed6b0 / FUN_1801e7be0): core_ui cui_chain.c */
     edit_camop = -1;
     pending_free();                                      /* what an earlier dialog's Cancel left (pending owns its chains / holes until here) */
@@ -354,6 +361,7 @@ void open_params(void) {
     mg_first_op();                                       /* InitOperation's SetDefaultOperationGroup -> OMgetActiveGroup(1): the first toolpath of a part
                                                             without a machine group makes the mill group (cui_grpprops.c, formats/machine_group.md) */
     pp_seed_params();
+    if (pending.p.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;   /* tp_pt_mgr on OK: op +0x1202 = DAT_1804f1810 (l.82611) */
     {   /* default tool = InitOperation: the first tool of the machine group's list that fits the op - op_is_mill(opcode)
            (mccore @1800c6150: opcode <= 0x39, 100..200, 0x1a0, multiaxis) needs Cnc::Tool::is_mill_tool, op_is_drill(opcode)
            needs is_drill_tool. Drill opcodes pass both tests, so no tool fits them (decoded as is): no default tool. The
@@ -690,7 +698,7 @@ int cui_prev_ops(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n) {
         int c = cui_ops_cam_of(i);
         if (c >= 0) {
             CamPrevOp e; memset(&e, 0, sizeof e);
-            e.m = camops[c]->m; e.nm = camops[c]->nm; e.dia = camops[c]->p.tool_dia; e.opcode = camops[c]->p.type;
+            e.m = camops[c]->m; e.nm = camops[c]->nm; e.cop = camops[c]; e.dia = camops[c]->p.tool_dia; e.opcode = camops[c]->p.type;
             e.control = camops[c]->p.type == CAM_CONTOUR && camops[c]->p.side != SIDE_ON && camops[c]->p.ct_comp == 1;
             if (camops[c]->p.type == CAM_POCKET && camops[c]->p.pk_ok) { int16_t cc1; memcpy(&cc1, camops[c]->p.pk_p + (0x13a8 - 0x1228), 2); e.pocket_1340 = cc1 == 1; }   /* FUN_1802cb260 l.487203 */
             if (camops[c]->p.type == CAM_POCKET && camops[c]->p.pk_ok && camops[c]->p.pk_p[0x1239 - 0x1228]) { int16_t cc; memcpy(&cc, camops[c]->p.pk_p + (0x13a8 - 0x1228), 2); e.pk_fin_ctl = cc == 1; }   /* FUN_1801ebc60 l.338082 */
@@ -735,7 +743,7 @@ void gen_commit(void) {
         { int at = op->p.file_op_id > 0 ? takeover_index(op->p.file_op_id) : -1;   /* taken over in place */
           if (op->p.file_op_id > 0) remove_stored_op(op->p.file_op_id);   /* edited from Mastercam's: it replaces the stored op */
           else if (!op->p.op_seq) { op_seq_assign(op);   /* a new op: OMgetNextOpId (InitOperation, decomp/mccore_ops.c l.272 / l.1698) */
-              op->p.mg_tp = mg_active_tp(); }           /* and its group: SetDefaultOperationGroup, the insert arrow's (formats/machine_group.md 6) */
+              op->p.mg_tp = mg_new_op_tp(); }           /* and its group: SetDefaultOperationGroup, the insert arrow's (formats/machine_group.md 6) */
           add_op_at(op, at); }
         if (ncamops < MAX_CAMOPS) { camops[ncamops++] = op; op_buffers_purge(3); }   /* CreateNewOperation purges the buffers; ops are not on Undo's stack */
     }
@@ -1281,7 +1289,7 @@ static void put_op(BufOp *b, int at) {
     if (at < 0 || at > F.nops) at = F.nops;
     if (b->cam) {
         if (ncamops >= MAX_CAMOPS) { cam_op_free(b->cam); b->cam = NULL; return; }
-        int k = mcam_add_op(&F, cam_type_label(b->cam->p.type), b->cam->name, b->cam->p.tool_num, b->cam->m, b->cam->nm);
+        int k = mcam_add_op(&F, cam_op_type_label(&b->cam->p), b->cam->name, b->cam->p.tool_num, b->cam->m, b->cam->nm);
         shift_camops(at, +1); mcam_move_op(&F, k, at); b->cam->op_index = at;
         int pos = 0; while (pos < ncamops && camops[pos]->op_index < at) pos++;
         memmove(camops + pos + 1, camops + pos, (size_t)(ncamops - pos) * sizeof camops[0]); camops[pos] = b->cam; ncamops++;
@@ -1341,16 +1349,25 @@ void op_gone_apply(int32_t id) {                  /* reopened project: a stored 
 }
 /* OnDeleteKey: the confirmation (Yes default) when "Prompt for toolpath deletion" is on, the previous delete purged, the selected ops
    soft-deleted (highest first so the indexes hold) */
+int tpm_group_hit;
 void delete_selected_op(void) {
+    int ghit = tpm_group_hit; tpm_group_hit = 0;              /* 3. groupHit (the tree's current item is a group: lParam -1) */
     if (!loaded) return;
     int *idx = malloc(sizeof(int) * (size_t)(F.nops + 1)), n = op_sel_list(idx);
-    if (!n) { free(idx); return; }
+    if (!n && !ghit) { free(idx); return; }                   /* 4. neither ops nor groupHit: nothing */
+    if (!n) {                                                 /* 7. groupHit with no ops: the group (and its direct children) if it has
+                                                                 no ops - DeleteGroup(id, 0), its own refusals (3823 / 3824) and its
+                                                                 DeleteBufferedOperations(3); no confirmation (5: only when ops remain) */
+        free(idx); mg_delete_key_group(); return;
+    }
     if (op_del_prompt && cui_hooks.ask_yes_no &&
         !cui_hooks.ask_yes_no("Toolpath Manager",                 /* mccoreres 7616 / 8979 (message_box_yes_no(8979, 7616, 2)) */
             "You are about to delete the selected operations.\nUndelete is limited and may not be able to undo this action.\n\n"
             "Do you want to proceed?\n\nThis message can be disabled in the Display Options found\non the right-click menu inside of the Toolpath Manager.")) {
         free(idx); return; }
     op_buffers_purge(2);
+    if (ghit && mg_delete_key_group() < 0) { free(idx); return; }   /* 7. an empty group hit: deleted first (its failure aborts); a group
+                                                                 with ops: its selected ops go with the others below (DeleteOperation) */
     delbuf = calloc((size_t)n, sizeof *delbuf); ndelbuf = n;
     for (int q = n - 1; q >= 0; q--) take_op(idx[q], &delbuf[q]);
     free(idx);
@@ -1709,6 +1726,7 @@ void op_ctl_dump(void) {
    rule), lkclick:X,Y,Z, snapw:X,Y,Z; dirty operations through cui_dirty_script: tpseldirty, tpregen, tpregendirty, dirtyopt:0|1,
    dirtyok, dirtycancel, dirtydump). 1 = handled. */
 int cui_op_script(const char *st, const char *arg) {
+    if (cui_hco_script(st, arg)) return 1;             /* hco:ID[=V] / hcodump / hcoshow (cui_hstchopt.c) */
     if (cui_planes_script(st, arg)) return 1;          /* plsel / plrow / plok / plcopy / plwofs / upl* / pldump (cui_planes.c) */
     if (cui_dirty_script(st, arg)) return 1;
     if (cui_defaults_script(st, arg)) return 1;          /* Q19: dflsave / dflreset / dflrestore:N / dflyes / dflno / dfldump (cui_defaults.c) */
@@ -1723,7 +1741,8 @@ int cui_op_script(const char *st, const char *arg) {
         for (const char *q = colon; q && *q; q = strchr(q + 1, ',')) {
             int en = atoi(q + 1);
             if (en < 0 || en >= F.nents) continue;
-            if (cam_type_uses_holes(ty)) { choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; choles[ncholes].d = F.ents[en].type == E_ARC ? 2 * F.ents[en].r : 0; ncholes++; }
+            if (cam_type_uses_holes(ty)) { choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; choles[ncholes].d = F.ents[en].type == E_ARC ? 2 * F.ents[en].r : 0;
+                                           choles[ncholes].z = F.ents[en].type == E_ARC ? F.ents[en].c.z : F.ents[en].a.z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; ncholes++; }
             else if (cam_chain(&F, en, cfg_chain_tol, &cchains[ncchains])) ncchains++;   /* chain_tol (config 1001) */
         }
         open_params();
@@ -1780,7 +1799,7 @@ int cui_op_script(const char *st, const char *arg) {
         printf("    %s\n", cam_msg);
         return 1;
     }
-    if (IS("group") && arg) { cm_group = atoi(arg); return 1; }     /* group:1|2|0 - the right-click was on the toolpath / machine group / an op */
+    if (IS("group") && arg) { cm_group = atoi(arg); cm_mgid = 0; cm_gid = 0; return 1; }     /* group:1|2|0 - the right-click was on the toolpath / machine group / an op */
     if (IS("menu") && arg) {              /* menu:Copy - a Toolpaths manager right-click command */
         if (!cm_menu_shown()) { printf("    (no menu: the Design product and no machine group)\n"); return 1; }
         int hit = -1;                     /* the shallowest item of that name (top-level Delete before Groups > Delete) */

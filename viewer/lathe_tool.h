@@ -15,8 +15,15 @@
 typedef struct {
     int metric;                 /* IsMetric(): the part's units (1 mm) */
     int32_t machine_group;      /* OMgetActiveMachineGroup()'s id (op_tool_info +0x274), 0 = none */
-    int b_axis;                 /* TurningOpUsesBAxis 0x1801780f0 (the op's axis combination has a rotary component 3 / 9; the machine
-                                   definition is NOT DECODED): 1 is refused; 0 = SetOpAngles' else branch */
+    int b_axis;                 /* TurningOpUsesBAxis 0x1801780f0 (the op's axis combination has a rotary component 3 / 9:
+                                   lathe_axis.c la_combo_b_axis): 1 = SetOpAngles' B-axis branch (the four op fields below), 0 = its else branch */
+    double op_520, op_528;      /* op +0x520 / +0x528 -> LATHETOOLCLASS +0xbc8 / +0xbd0 (B axis only; degrees) */
+    int op_530, op_531;         /* op +0x530 / +0x531 -> +0xbd8 (when +0x531) / +0xbd9 (B axis only) */
+    int prev_be0;               /* LATHETOOLCLASS +0xbe0 before SetOpAngles: 0 (GetToolProperty's ClearLToolAngles = ClearOpAngles 0x18014dc10
+                                   ran after the last pick) */
+    int auto_grp;               /* ModifyToolOrientAutomatic 0x180152a90's machine lookups (lathe_axis.c la_tool_auto_orient): 0 = no machine
+                                   group / machine / combination / GroupByClass(2) (the orientation is kept); 1 = MatchParams(2, 0x3e9) or
+                                   (2, 0x3eb) found (bVar2 false); 2 = neither (bVar2 true). Read only for a B-axis op */
     int op_flip;                /* op +0x2b3 -> LATHETOOLCLASS +0xbe0 (SetOpAngles, not B axis) */
     int32_t op_axis_combo;      /* op +0x11bc -> LATHETOOLCLASS +0xbdc (SetOpAngles) */
     uint32_t keep_268;          /* op_tool_info +0x268, kept by Make_op_tool (the op's own value) */
@@ -26,6 +33,9 @@ typedef struct {
 
 /* Make_op_tool: OUT = the op_tool_info (op +0x2e0, LT_OPTOOL_SIZE bytes). 1 = made; 0 = refused, ERR says what is NOT DECODED */
 int lt_make_op_tool(const uint8_t *body, uint32_t n, const LtCtx *cx, uint8_t *out, char *err, size_t errn);
+/* LATHETOOLCLASS::GetXlateVector 0x18017fe80 after SetOpAngles (the state of CX): V = the two-point compensation's translation ((0, 0) unless
+   CompStatus 3). 1 = done; 0 = refused (ERR) */
+int lt_tool_xlate_vector(const uint8_t *body, uint32_t n, const LtCtx *cx, double v[2], char *err, size_t errn);
 
 /* the tool's own fields (LATHETOOLCLASS getters; body = LATHETOOLCLASS this + 8) */
 typedef struct {
@@ -64,5 +74,8 @@ int lt_turret_top(const uint8_t *body, uint32_t n);                             
 /* LATHETOOLCLASS::CalcFeedSpeed (group Feed Calculation "From material"): edits the tool body in place; see lathe_tool.c */
 int lt_calc_feed_speed(uint8_t *body, uint32_t n, const uint8_t *mat, uint32_t mat_n, int opcode, double tol, char *err, size_t errn);
 
+/* op +0x520 / +0x528 / +0x530 / +0x531 as CLtlPgCmn::GetToolProperty 0x1801ab7f0 writes them after Make_op_tool (pclsLTool +0xbc8 / +0xbd0 /
+   +0xbd8 / +0xbd9). 0 = refused (custom tool) */
+int lt_op_angles(const uint8_t *body, uint32_t n, const LtCtx *cx, double *a520, double *a528, int *q530, int *f531);
 int lt_orient_top(const uint8_t *b, uint32_t n, const LtCtx *cx, int *orient, int *top);   /* Orient(1, 1, 0), TopTurret (ThreadShapePgPrm) */
 #endif

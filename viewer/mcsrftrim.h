@@ -31,6 +31,27 @@ int mi_trim_to_surfs(MiTrimIn *A, int nA, const double keepA[3], MiTrimIn *B, co
    chord = surf_step_chord_dev, tol = the system tolerance; flipped[i] = 1 when surface i ends with its normal reversed (the record must be flipped).
    Returns 0, or 1 when a path NOT PORTED was needed (nothing flipped). */
 int mi_orient(MiTrimIn *S, int n, double chord, double tol, int *flipped);
+/* Surfaces > Fillet to Surfaces' kernel (formats/surfaces_fillet_decode.md 3): one fillet surface as MaFilletSurf::MakeNURBFilletSurf makes it
+   (surface_type 2): ncu x ncv (3) rational, orders ou (4) x ov (3), knots KU / KV, P[(row * ncu + col) * 3] the weighted points (x w, y w, z w), W the weights; the spine /
+   rail A / rail B nodes after OrientFillets (u x y z dx dy dz per node) */
+typedef struct { int ret, reversed, ncu, ncv, ou, ov, uper, vper; double *KU, *KV, *P, *W; int nseg[3]; double *node[3]; } MiFilNbs;   /* uper / vper: IsU/VPeriodic */
+typedef struct { int nfil; MiFilNbs *f; const char *refused; int *del; } MiFilRes;   /* del (Fillet to Plane): per input surface, 1 = put on the delete list (+0x150) */
+/* MaSurfSurfFillet(A, B, oneSet, r, joinTol, Fillet, Find Multiples, Both Sides; no trim / join / corners) + GenFilletSurfs 0x180491fd0;
+   ent: the entity of each surface (MaSurface +8; NULL: all different). Returns 0, or 1 when no fillet was made; R->refused: a path NOT DECODED */
+int mi_fillet_surfs(MiTrimIn *A, int nA, const int *entA, MiTrimIn *B, int nB, const int *entB, int oneset, double r, int findmult, int both,
+                    double jointol, double chord, MiFilRes *R);
+/* Surfaces > Fillet to Plane's kernel (formats/surfaces_fillet_decode.md 6): MaPlaneSurfFillet(A, plane, r, joinTol, Fillet, Find Multiples,
+   Delete surfaces on other side of plane = delneg; no trim / join / corners) + GenFilletSurfs; plane = (unit normal, d) as FUN_18009eae0 makes it.
+   Returns 0, or 1 when no fillet was made; R->del[i] = surface i to be deleted (RemoveDeletedSrfsFromDatabase); R->refused: a path NOT DECODED */
+int mi_fillet_plane(MiTrimIn *A, int nA, const double plane[4], double r, int findmult, int delneg, double jointol, double chord, MiFilRes *R);
+void mi_fil_res_free(MiFilRes *R);
+/* Surfaces > Trim to Curves, projection View (trim_surfs_to_curves 0x1805686b0 -> MaTrimSurfToCurvesByView::DoTrim 0x1804c8e90, viewer/mccrvview.c):
+   A[0..nA) the surfaces, keep = eval_surf of the pick, drive[0..nd) the chains' curves (mccrvview.c mv_chain; TranslateDriveCurve changes them),
+   view = the view's third row (get_view_matrix); RA[i] per surface; *flip = this[0x180] (a curve left out: mccoreres 489). tabs / ntab (may be
+   NULL): the tabcyl surfaces made (free them with mv_tab_free). Returns DoTrim's value; RA[i].refused: a path NOT DECODED (more than one surface). */
+struct MvCrv;
+int mi_trim_to_curves_view(MiTrimIn *A, int nA, const double keep[3], struct MvCrv **drive, int nd, const double view[3], int split, int keepm,
+                           int extend, int interf, double chord, MiTrimRes *RA, int *flip, int *ntab, ISrf ***tabs);
 #ifdef __cplusplus
 }
 #endif

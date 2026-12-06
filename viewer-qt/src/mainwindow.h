@@ -11,7 +11,7 @@
 class SARibbonCategory; class SARibbonContextCategory; class QAction; class QLabel; class QToolButton; class QStackedWidget;
 class ViewApi; class Backstage; class OpDialog; class ToolListDialog; class PlanesDialog; class ToolManagerDialog; class ToolFilterDialog; class ReportWindow; class RenumberDialog;
 class ToolWizardDialog; class CoolantDialog; class GeoPanel; class BackplotDialog; class BpVcrBar; class BpOptionsDialog; class BpStopsDialog; class SimulatorWindow;
-class AnalyzeDialog; class ColorPicker; class LevelPicker; class EcpDialog; class GridDialog; class DirtyOpsDialog; class StockSetupDialog; class NestDialog; class MdefDialog; class MdefPropsDialog; class AboutWindow; class KeysWindow; class QTimer; class ExtrudePanel; class ChainDialog; class DrillDialog; class ChainOptsDialog; class ChainFeatDialog; class RefFaceDialog;
+class AnalyzeDialog; class ColorPicker; class LevelPicker; class EcpDialog; class GridDialog; class DirtyOpsDialog; class StockSetupDialog; class NestDialog; class MdefDialog; class MdefPropsDialog; class AboutWindow; class KeysWindow; class QTimer; class ExtrudePanel; class ChainDialog; class DrillDialog; class DrillSortDialog; class ChainOptsDialog; class ChainFeatDialog; class RefFaceDialog;
 namespace ads { class CDockManager; class CDockWidget; class CDockAreaWidget; }
 
 class MainWindow : public SARibbonMainWindow {
@@ -46,11 +46,13 @@ public:
     void startup();                                    // mcamui main(): empty part, the machine's toolpath tab
     // wireframe commands (core_ui cui_geo.c): the function panel dock follows geo_cmd
     void syncGeo();                                    // panel shown / rebuilt / refreshed for the running command
+    void syncMpp();                                    // the From Surfaces / Thicken panel (core_ui cui_sldpnl.c)
     void geoStarted();                                 // cui_hooks.geo_started: the panel's tab to the front
     void geoButton(int code);                          // the panel's OK (0) / Apply (1) / Cancel (2)
     void showAcSettings();                             // AutoCursor Settings (opmanres dialog 779)
     // chaining (core_ui cui_chain.c): the Chaining / Drill Point Selection / Chaining Options dialogs follow the model
-    void syncChain();                                  // shown / rebuilt / refreshed for the chaining state (mcamui draw_cam's chaining block)
+    void syncChain();
+    class DrillPtMgrDialog *dpmDialog() const { return dpmDlg_; }   // the Drill Point Manager (tests)                                  // shown / rebuilt / refreshed for the chaining state (mcamui draw_cam's chaining block)
     void chainAct(int id);                             // a Chaining dialog control (core_ui chain_act)
     void chainOk();                                    // cui_hooks.chain_ok: the chaining's consumer (the op dialog: phase 6; Extrude: phase 5)
     void chainAskUnselectAll();                        // cui_hooks.chain_ask_unselect_all (MCMessageBox 5007 / 10206)
@@ -74,6 +76,8 @@ public:
     ToolListDialog *toolListDialog() { return tlDlg_; }
     class PlaneSelDialog *planeSel1085() { return pselDlg_; }   // the Plane Selection 1085 of get_plane_info (core_ui cui_plsel.c)
     void syncPlaneSel();
+    class FilOptDialog *filOpt1111() { return filOptDlg_; }   // Fillet - Surface Options 1111 (core_ui cui_srftrim.c filopt_*)
+    void syncFilOpt();
     PlanesDialog *planeSelectDialog() { return plsDlg_; }   // the Planes page's Plane Selection 842 / Update Plane 10269 (core_ui cui_planes.c)
     PlanesDialog *updatePlaneDialog() { return uplDlg_; }
     ToolpathsManager *toolpathsManager() { return tpm_; }
@@ -101,6 +105,7 @@ public:
     BpVcrBar *vcrBar() { return vcr_; }
     BpOptionsDialog *bpOptions() { return bpoDlg_; }
     AnalyzeDialog *analyzeDialog() { return azDlg_; }
+    class AnMeasDialog *anMeasDialog() { return anDlg_; }
     ColorPicker *colorPicker() { return colDlg_; }
     LevelPicker *levelPicker() { return lvlDlg_; }
     EcpDialog *ecpDialog() { return ecpDlg_; }
@@ -129,6 +134,7 @@ public:
     ChainOptsDialog *chainOptsDialog() { return optsDlg_; }
     ChainFeatDialog *chainFeatDialog() { return featDlg_; }
     GeoPanel *geoPanel() { return geo_; }
+    GeoPanel *mppPanel() { return mpp_; }
     // state for tests / scripts
     ViewApi *view() { return view_; }
     void setTabByName(const QString &name);
@@ -187,14 +193,15 @@ private:
     QList<ads::CDockWidget *> mgrDocks_;
     ads::CDockAreaWidget *mgrArea_ = nullptr;
     ads::CDockWidget *geoDock_ = nullptr; GeoPanel *geo_ = nullptr; int shownLayout_ = 0, shownGeo_ = 0;
+    ads::CDockWidget *mppDock_ = nullptr; GeoPanel *mpp_ = nullptr; int shownMpp_ = 0, shownMppLay_ = 0;
     ads::CDockWidget *exDock_ = nullptr; ExtrudePanel *ex_ = nullptr; bool shownEx_ = false;
     ads::CDockWidget *flDock_ = nullptr; class FilletPanel *fl_ = nullptr; bool shownFl_ = false;
     bool msgShown_ = false; QByteArray msgT_, msgX_;   /* the last message box (mcamui show_msg / msg_title / msg_text) */
-    OpDialog *opDlg_ = nullptr; ToolListDialog *tlDlg_ = nullptr; PlanesDialog *plsDlg_ = nullptr, *uplDlg_ = nullptr; class PlaneSelDialog *pselDlg_ = nullptr;
+    OpDialog *opDlg_ = nullptr; ToolListDialog *tlDlg_ = nullptr; PlanesDialog *plsDlg_ = nullptr, *uplDlg_ = nullptr; class PlaneSelDialog *pselDlg_ = nullptr; class FilOptDialog *filOptDlg_ = nullptr;
     bool opSuspended_ = false;                          /* hidden for a Linking "..." pick (AfxSuspendWindow) */
     ToolManagerDialog *tmDlg_ = nullptr; ToolFilterDialog *tfDlg_ = nullptr; ReportWindow *tlrWin_ = nullptr; RenumberDialog *rnDlg_ = nullptr;
     ToolWizardDialog *twDlg_ = nullptr; CoolantDialog *coolDlg_ = nullptr; int tlrShown_ = 0;
-    ChainDialog *chainDlg_ = nullptr; DrillDialog *drillDlg_ = nullptr; RefFaceDialog *refDlg_ = nullptr; ChainOptsDialog *optsDlg_ = nullptr; ChainFeatDialog *featDlg_ = nullptr; int chainLastN_ = -1;
+    ChainDialog *chainDlg_ = nullptr; DrillDialog *drillDlg_ = nullptr; class DrillPtMgrDialog *dpmDlg_ = nullptr; DrillSortDialog *sortDlg_ = nullptr; RefFaceDialog *refDlg_ = nullptr; ChainOptsDialog *optsDlg_ = nullptr; ChainFeatDialog *featDlg_ = nullptr; int chainLastN_ = -1;
     QList<QPair<QAction *, QString>> galActs_;
     QStringList galKeys_;                              // tests: each gallery action's "Tab@Context|Gallery|Item[#n]" (invokeGalleryItem)
     QList<QPair<QString, class SARibbonGallery *>> gals_;   // tab (context/name) -> its galleries
@@ -218,7 +225,8 @@ public:
     bool copyImagePick_ = false; int ciX_[2] = { 0, 0 }, ciY_[2] = { 0, 0 }, ciN_ = 0;
 private:
     BackplotDialog *bpDlg_ = nullptr; BpVcrBar *vcr_ = nullptr; BpOptionsDialog *bpoDlg_ = nullptr; BpStopsDialog *csDlg_ = nullptr; SimulatorWindow *vfWin_ = nullptr;
-    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
+    class AnMeasDialog *anDlg_ = nullptr;
+    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class LmiscDialog *lmiscDlg_ = nullptr, *lmcDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
     AboutWindow *aboutWin_ = nullptr; KeysWindow *keysWin_ = nullptr; QTimer *play_ = nullptr; int renameShown_ = 0; bool stlBrowse_ = false;   /* the Stock Setup's STL file dialog is up */
     bool syncingMisc_ = false;
     QToolButton *shade_[6] = {};

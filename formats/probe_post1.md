@@ -70,15 +70,38 @@ file - consistent with the stored NCI holding no 1056 records.
 1042 " " / 999 "151 0 0" / 1056 PP_END_OF_NC_OP / 1056 PP_PROBING_FOOTER_PLACEHOLDER / 1043 " "
 ```
 
-### 1.5 NOT DECODED / UNVERIFIED on the NCI side
-- **The op text.** SaveOperation re-serialises the op (format "v26"); the part stores the save-time text ("v25", CProbeInterface::
-  Serialize @180017fe0 -> SaveOpToArchive). Re-serialisation lives in PP_prgProgram: NOT DECODED. Ours writes the stored v25 text (one
-  1056 per CR LF line) and warns. Question PRB-9.
-- **IprgCSManager::Save lines** (the work coordinate systems): not stored in the part; NOT DECODED, left out (warning).
-- **The probe database text**: the part embeds the database file saved to a temp file (Serialize, this+0x40 vtable +0x30 =
-  IpdbProbeDatabase::SaveAsDatabase); whether SaveToStream gives the same text: UNVERIFIED (ours: the stored file's lines).
-- **ReadString line splitting** (Renishaw's IrenStream): ours splits at CR LF / LF and writes no line after a final line end - UNVERIFIED.
-- UpdateWcs(true / false) around the header: Mastercam WCS state, no NCI output.
+### 1.5 NOT DECODED / UNVERIFIED on the NCI side (updated 2026-12-05, branch probe-dlgpost)
+- **The op text** (PRB-9 answered): SaveOperation's text = the stored text with "v25" -> "v26" (probe.md 15.7); ours writes that
+  (nci_ascii_probe.c probe_write_op). Oracle 5.3: identical to the Wine stage1 text except the Update axis state of PRB-31.
+- **IprgCSManager::Save lines** (PRB-10): decoded and written, 1.6. Open: UpdateWcs(true)'s base with an active machine (PRB-30).
+- **The probe database text** (PRB-11): the stored file's lines = the Wine stage1 text (SaveToStream) on Ex1 / Ex2 - confirmed, 5.3.
+- **ReadString line splitting**: CR LF / LF, no line after a final line end = the Wine stage1 text on Ex1 / Ex2 (5.3).
+
+### 1.6 The CS manager lines (UpdateWcs + CprgCSManager::Save; decoded 2026-12-05, viewer/mp/nci_ascii_probecs.c)
+WriteProbingHeader @18001b110 calls UpdateWcs(true) before IprgProgram::Save writes the header; the CS lines are the CS manager's
+Save text, after UnitMode.
+- **UpdateWcs @18001a4b0** (mcprobe l.17687-17975): a transaction (1); CSManager DeleteAll (+0x70); per Mastercam plane in
+  MastercamPlanes::GetPlanes order (mastercam.dll @1802b7530: the named planes, +0x120 clear, sorted by PlaneID (class, id)):
+  CreateNewCS(name) (+0x50), GetCSByIndex (+0x78), put_Origin(Plane +0x140 = the origin in world coordinates) (+0x20),
+  put_WCSName("%d" of the work offset +0x330, 0 when negative; format 0x180036f18 = "%d") (+0x40). Then M = fixMatrix(rows)
+  @18001bd20 (row 0 kept; a = norm(r0), b = norm(r1), n = a x b, r1 = n x a, r2 = n), XfmMatrix(M, origin) (mastercam.dll
+  @180427a20 -> Matrix33::OrthoNormalize(2) @18042a2e0: r2 = norm(r2); r1 -= (r1.r2) r2, norm; r0 -= (r0.r1) r1, r0 -= (r0.r2) r2,
+  norm; v_norm divides by the length, a zero vector stays 0), FUN_18001c120(B, x, out) (l.18845: out[3k + i] = B row i . x row k);
+  SetAxes(out0, out1, out2) (+0x70), SetTransformationMatrix([out9..11, out0..8]) (+0x80). B = TOP's rows (GetPlanePtrByID(1) +0x40);
+  UpdateWcs(true) with an active machine uses the machine's linear axis vectors instead (CLinearAxisComponent::GetAxisVec): NOT
+  DECODED, TOP's rows used with a warning (PRB-30; equal for a machine whose axes are X / Y / Z). DefaultCSIndex (+0x108) = the index of
+  the plane whose id is GetActivePlaneID(1) (the Tplane, SystemPlanes +0x110[1]); 0 when none.
+- **put_Origin / SetTransformationMatrix** (PP_prgProgram FUN_1800e52a0): no change when every value compares equal (FUN_1800408b0;
+  kind 2 = 4 decimals, 5 for inch; kind 3 = 6: |rnd(a) - rnd(b)| < h / 2, h = 10^-p, not within 1e-11 of h / 2); else the translation
+  moves by new - current; FUN_180007150 normalises the axes (x 1 / length) and rejects them unless every length >= 1e-6, |dot| <= 1e-6
+  and |X x Y - Z| <= 1e-6 (prgCS.cpp 0x42e; Mastercam throws - ours leaves the lines out with a warning).
+- **CprgCSManager::Save** (PP_prgProgram l.159180-159340): "%d|%d|%d" = 3, the CS count, the default index; per CS FUN_1800e05d0
+  (l.138381) "%s|%s|%d|%d|%s|%s|%s": name, WCS name, +0x28 byte, +0x2a != 0, fmt(+0x30, 6), fmt(+0x38, 6), then the origin (6
+  decimals), the X axis and the Z axis (matrix columns, 8 decimals), each value followed by "|". fmt = FUN_1801386d0 ("%.*f", trailing
+  '0's cut, then a trailing non-digit). The four fields after the WCS name are 0 / 0 / 0 / 0 for a new CS (CreateNewCS).
+- Plane names: the CString -> BSTR code page is NOT DECODED; a non-ASCII character is written '?' with a warning.
+- The Wine harness (tools/probe_wine/probe_wine.cpp update_wcs) runs the same steps; make_input.py writes the planes file in
+  GetPlanes order with "@tplane N" (the harness used archive order and TOP before).
 
 ## 2. The MP engine (mcpost.dll)
 
@@ -156,8 +179,9 @@ comment-probe-param), and ScanForNextMove unless PostSupportsProbe and GetOutput
 - CommentOutput / ReadLoopCommentOutput / ReadLoopParameterOutput save and restore OutputNcProbe; CommentOutput sets 0 when 0x1150 & 2
   is clear or 0x8000000 is set; ReadLoopCommentOutput sets 0 per comment output, and skips (flag 0x4000) a comment that is neither probe
   (4) nor in a block (0x8000) when ReadContinueOnProbe(+0x1148) is 0; ReadLoopParameterOutput turns 2 into 0.
-- Command variables (CommandVariableOutput @1800d9960): comment_probe$ -> CommentProbeOutput(1) with 0x100 / 0x200, else return 2
-  (output as a value: NOT DECODED here); probe_head$ -> CommentProbeHeadTailOutput(1, 0) with support; inhibit_probe$ -> with +0x1149:
+- Command variables (CommandVariableOutput @1800d9960): comment_probe$ -> CommentProbeOutput(1) with 0x100 / 0x200, else return 2:
+  OutputVariable @1800dd320 case 900 -> caseD_389 (l.127087-127107) appends local_res20 = DAT_18020d4db = "" (nothing, no pad) and
+  clears the one-shot no_spc$ (this[0x1ba]) - ported 2026-12-05 (mp_nciloop_probe.c prb_cmd); probe_head$ -> CommentProbeHeadTailOutput(1, 0) with support; inhibit_probe$ -> with +0x1149:
   SetOutputNcProbe(1), probe_active$ = 2, +0x1149 = 0; uninhibit_probe$ -> with +0x114a: SetOutputNcProbe(0), probe_active$ = 0,
   +0x114a = 0, +0x114c = synctool_op$, CommentProbeOutput(1) when 0x40 / 0x80; else CommentProbeOutput(1) when 0x40 / 0x80 and
   probe_active$ == 0; uninhibit_eof_probe$ -> with support: SetOutputNcProbe(0), CommentProbeHeadTailOutput(0, 0).
@@ -168,8 +192,25 @@ tool (+0x30) when +0x28 < +0x38, else with +0x20; TT_FORCED (0x4000000) is clear
 without support. ValidateFirstToolChange @1801f0cc0 in a probe block: 0x1150 == 0 -> 1001 no flag, need-start 0; else by
 GetProbeActiveOutputOption(0) and bits 12 / 14 (code). ProcessNeedStartToolChange @1801f0c70 passes `0x1150 == 0` as the no-flag
 argument. BuildAddToolTableRecord passes probe = tool list +0xf8 and popt = GetProbeActiveOutputOption(0).
-NOT DECODED: the tool list's probe maps (FUN_180156ef0's probe entries, the tl_query probe modes FUN_180157fa0) and wrtt's probe
-branches (tool table output with probe tools) - taken as 0.
+**Decoded 2026-12-05** (mcpost l.181313-181567, 196630-198600; not all ported):
+- BuildEnhancedToolTable @18013b100 adds every 1000 / 1001 / 1002, also inside 1042 .. 1043; 1042 / 1043 set / clear the tool list's
+  +0xf8 (FUN_180157120 / FUN_180157130), FUN_180157190 stores it as the entry's probe byte (+0xc). The tool-table record of a change in
+  a block is added only with ProbeSupported @18013d070.
+- FUN_180157490 (entry flags): a separate count map for probe tools (+0x48) and standard tools (+0x10); 0x20000000 probe / 0x10000000
+  standard; standard: e4 / ec / f0 marks (0x10 same tool, 0x100 change, 0x200 after a probe entry); probe: e8 / f4 (0x10 / 0x100); the
+  finish step marks ec / f0 / f4 0x2000, the last 0x10000, e4 / e8 0x20000. FUN_180157fa0 (probe tools count) = PostSupportsProbe and
+  0x1150 & (4 | 0x400000 | 0x800000): 0 for Haas (0x113084A). Queries FUN_180157fe0 with probe 0: mode 0 = first standard tool, 3 / 6
+  next standard entry / change, 9 backwards for 0x2000 (can land on a probe entry), 0xc = standard + probe counts. Mode 9 with probe 1
+  looks for 0x1000, which no tool-list function sets (NOT DECODED who does).
+- Measured on the NCI: Ex1 entries P1 S22 P1 S2 P1 S3 P1 P1, Ex2 P1 P1 S2 ...: first_tool$ Mastercam 22 / 2 (ours 1 / 1), last_tool$
+  (Ex1) 1 = ours, ntools$ 4 / 3 = ours. Haas uses only ntools$ (first_tool$ only with stagetool 1 + stagetltype 2: not set);
+  next_tool$ only with bldnxtool$ (0 in our runs; its Mastercam value for these parts UNVERIFIED). The first_tool$ / next_tool$ probe
+  skip: NOT PORTED (TODO 2026-12-05).
+- wrtt @1800cd4b0: pass 0 filters records in a block only without probe support or with GetProbeActiveOutputOption(pass 0) == 0 (2 for
+  Haas: nothing filtered, so the probe tool's tool-table line is expected - as ours); 1042 / 1043 set probe_active$ and +0x1148;
+  CheckToolUsed keeps separate used maps by +0x1148 (same t$ signs as ours for the samples: no tool is both). 1056 (l.119701-119724):
+  skipped with 0x1150 & 0x20000; with 0x40000 scomm$ = the text, pcomment_probe$; else sparameter$ / prmcode$ 1056, pwrttparam$ -
+  ported 2026-12-05 (mp_nciloop_tt.c case 0x420; Haas has 0x20000: skipped; its pwrttparam$ ignored code 1056 before, NC unchanged).
 
 ### 2.6 What the Haas post does with it (generic_haas_4x_mill.pst)
 psof$: probe_head$ (header lines), ..., inhibit_probe$ (after the first lines; suppresses NC output of the probe op's own moves),
@@ -181,6 +222,7 @@ pcomment_probe$ = `scomm$, e$`.
 | File | What |
 |---|---|
 | viewer/mp/nci_ascii_probe.c (new, #included by nci_ascii.c) | the mcprobe writers (1.3) and the minimal PROBE_DATA_ID reader (probe_arc_*, isolated so that probe-props' viewer/probe_data.h can replace it; its own record walk measures the group block with mcam_grp_block) |
+| viewer/mp/nci_ascii_probecs.c (new 2026-12-05, #included by nci_ascii.c after wo_planes) | the CS manager lines (1.6): UpdateWcs, fixMatrix, OrthoNormalize(2), put_Origin / SetTransformationMatrix, CprgCSManager::Save |
 | viewer/mp/nci_ascii.c / .h | MpNciEnv.probe_stage1 (default 0 = a probe op is skipped as before); bVar7, header / footer calls, op start / 999 0x97 / op data / 1042 "" / 999 0x96 / 1043 "", DAT_1813755a3 and the 1020 +0x70 |
 | viewer/mp/mp_cli.c | `--probe-stage1` (TEST-ONLY) |
 | viewer/mp/mp_nciloop_probe.c (new, #included by mp_nciloop.c) | 2.1-2.4 |
@@ -197,13 +239,21 @@ of the NCI appears in the NC, in order, nothing else tagged), the MC_EOF_TEXT li
 still refused. Output marked UNVERIFIED.
 
 ## 5. Known differences / open points
-- Op text v25 vs v26 (1.5), CS manager lines, DB equality, ReadString splitting: UNVERIFIED / NOT DECODED.
+- Op text v26 (PRB-9), CS manager lines (PRB-10), DB text and splitting (PRB-11): written; oracle 5.3. Open: PRB-30 (UpdateWcs(true)
+  base with an active machine), PRB-31 (the op text's Update axis state when the program was not generated in the session).
 - The sample parts' machine group is not a decoded one (their 1020 lines are written empty by nci_ascii, so the 1020 force_tlchg field
   of 1.2 step 6 cannot show there; existing NOT DECODED warnings).
-- Past-the-end comments: mcpost sets +0x115c = 0 / +0x39a = 1 whenever comments are pending there; the existing port did not, and this
-  branch applies it only when probe comments are pending (to keep non-probe posting byte-identical) - TODO 2026-12-02.
-- ReadNci +0x24da (CommentsBufferCallOnPath order) is taken as != 1 (not decoded where it is set).
-- comment_probe$ without 0x100 / 0x200 (CommandVariableOutput returns 2): not ported.
+- Past-the-end record (ReadLoop LAB_1801023d6, l.147080-147118; decoded 2026-12-05): when ReadNciFromBuffer hit the -2 terminator
+  (+0x380 == 0): rec.g = 1003, fl &= ~5; if ReadNci +0x50 or +0x54 has ANY pending bit: +0x392 = 0, MarkNci(rec, 0), and when a 1003 was
+  already handled (+0x39b, set l.148078, reset by InitReadLoop): +0x115c = 0, +0x39a = 1, +0x398 = 1, 0x1150 |= 0x20, probe_active$ = 0,
+  ReadLoopCommentsParametersOutput; then +0x39b: +0x24dc = 0 and skip, else +0x24dc = 1 and the record is processed as a 1003. Ours
+  applies it only when probe comments are pending (keeps non-probe posting byte-identical; same path for the Haas samples), does not
+  model +0x398 (no reader found) and skips 0x1150 |= 0x20 on non-probe posts - TODO 2026-12-05.
+- ReadNci +0x24da (decoded 2026-12-05): set only by the post function comment_fx(a, s, 6) with a < 2 (SolveFormulaVariable @1800920b0
+  op_comment_fx branch, l.80253-80259 / 80463-80469; mode 5 sets +0x24d8, 7 CommentProbeOutput(1), 8 / 9 HeadTail(1 / 0, 1)); zeroed by
+  the constructor @1800fc670, not by InitReadLoop. 1 = ProbeCommentBufferCallOnPath before CommentBufferCallOnPath (@1800fe3b0,
+  l.144728-144745). Haas's only comment_fx uses comment_mode = 0: stays 0 = ours ("!= 1"); comment_fx mode 6 itself: NOT PORTED.
+- comment_probe$ without 0x100 / 0x200: ported (2.4).
 
 ### 5.1 Cross-check with the probe-wine harness (2026-12-02; branch probe-wine 3cd00d18, formats/probe.md 13 there)
 The probe-wine harness drives Renishaw's DLLs under Wine and writes its own stage-1 PRB_PST text
@@ -212,7 +262,7 @@ PRB_PST lines of our Ex1 NC (MC_EOF_TEXT left out, "v25" / "v26" equated):
 - identical: every tag line and its order, UnitMode, the probe DB lines, the 250 / 251 split, the op data of ops 9, 10, 11, 12.
 - different: (a) the 10 CS manager lines after UnitMode ("3|9|8", then one line per view: name|...|origin|matrix) - ours has none
   (PRB-10); (b) op 7's RENCDS text (713 vs 724 characters): SaveOperation re-serialises it, ours writes the stored text (PRB-9).
-Ex2: the harness stops at IprgCSManager (hr 0xc1acb4f0), no stage-1 text to compare.
+Ex2: the harness stops at IprgCSManager (hr 0xc1acb4f0), no stage-1 text to compare. (Superseded by 5.3.)
 
 ### 5.2 Non-probe posting unchanged (2026-12-02)
 mp_cli of probe-port 8b0fdd2c vs this branch, without `--probe-stage1`, generic_haas_4x_mill + generic_fanuc_3x_mill, on 169 parts
@@ -223,3 +273,18 @@ postreg 0/16, mp_oracle_parts unchanged (mp_engine.md l.527), mpint_cmp MPINT OK
 Suites (2026-12-02, this branch's full build, `ulimit -v 4000000`) against <scratch>: wf 1/545,
 misc 5/129, op 91/780 - the same DIFF lists as rg_m8, and every failing output identical to rg_m8's once the output folder path is
 equated (the projects' PART line, the NC's MCX FILE line).
+
+### 5.3 Oracle: the Wine stage1 text (2026-12-05, branch probe-dlgpost)
+The probe-wine harness's `stage1` (Renishaw's IprgProgram::Save of the header + SaveOperation per op, after UpdateWcs as mcprobe runs
+it, 1.6) is the oracle for the PRB_PST texts (TEST ONLY, PRB-4 (b); not Mastercam output - Mastercam's own stage-1 NC waits on PRB-8).
+Goldens: tools/tests/golden/probe/ex1/stage1.nc, ex2/stage1.nc (the PRB_PST lines only; no .RenPP content); probe_post1_test.sh
+compares mp_cli's NC with them.
+- Harness fixes for it: the planes in GetPlanes order + the Tplane default (make_input.py "@tplane"); Ex2: LoadDatabase leaves a
+  type-2 CS transaction open on a Renishaw worker thread under Wine (EndTransaction hr 0xc10d8130 on ours), so stage1 waits up to 60 s
+  for GetTransactionStatus before its own transaction (Ex2 then rc 0).
+- **Header**: Ex1 25 texts, Ex2 24 texts IDENTICAL (UnitMode, the CS lines 10 / 9 incl. "3|n|d" - ISO and the rotated user plane
+  NEW VIEW [8] with an origin among them -, the DB lines and their splitting: PRB-10 / PRB-11 confirmed).
+- **Op data**: Ex1 4 / 5, Ex2 5 / 6 ops identical. The other one (Ex1 op 7, Ex2 op 1, each an Update naming a Point / Web-Pocket):
+  stage1 loads the program without GenerateToolPath, so the Update's axis properties 0x10 / 0x11 are "k1" (hidden, 1; the Point's slot 75
+  reads its run-time vector +0x98, zero at load) where the stored / generated text has "l1|k2" - PRB-31.
+

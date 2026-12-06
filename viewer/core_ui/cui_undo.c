@@ -9,7 +9,7 @@
 
 /* ------------------------------------------------------------------------------------------------ undo / edit */
 /* Undo (Ctrl+Z) / Redo (Ctrl+Y): geometry drawn / deleted / pasted / cut, operations added / deleted / edited. */
-void urec_free(URec *r) { free(r->sl); r->sl = NULL; r->nsl = 0; free(r->ents); free(r->types); free(r->dents); free(r->dtypes); free(r->pairs); r->pairs = NULL; free(r->bents); r->bents = NULL; r->nb = 0; r->ents = r->types = r->dents = r->dtypes = NULL; feat_release(r->feat); r->feat = NULL; srf_edits_free(r->sx); r->sx = NULL; attr_undo_free(r->ax); r->ax = NULL; }
+void urec_free(URec *r) { free(r->sl); r->sl = NULL; r->nsl = 0; free(r->xs); r->xs = NULL; r->nxs = 0; free(r->ents); free(r->types); free(r->dents); free(r->dtypes); free(r->pairs); r->pairs = NULL; free(r->bents); r->bents = NULL; r->nb = 0; free(r->ubents); r->ubents = NULL; r->nub = 0; r->ents = r->types = r->dents = r->dtypes = NULL; feat_release(r->feat); r->feat = NULL; srf_edits_free(r->sx); r->sx = NULL; attr_undo_free(r->ax); r->ax = NULL; }
 /* undo depth: config 16013 "Limit the number of Undo events?" (n = unlimited) / 16014 "Number of events?" */
 URec *undo_st, *redo_st; int nundo, nredo, cap_undo, cap_redo, undo_limit = 0, undo_lim_on, undo_lim_n = 100;
 void ust_grow(URec **st, int *cap, int n) { if (n < *cap) return; *cap = *cap ? *cap * 2 : 64; *st = realloc(*st, sizeof(URec) * *cap); }
@@ -64,6 +64,12 @@ void mod_blank(int i) {
     mcam_ent_blank(&F, i, 1); F.ents[i].blank_edited = 1;
     if (ent_sel && i < ent_sel_n && ent_sel[i]) { ent_sel[i] = 0; nselected--; }
 }
+/* Home > Unblank (unblank_entities -> delete_ent(ent, 1, 1, ..) while UnBlanking: the 0x100 bit cleared; core_ui cui_delhome.c) */
+void mod_unblank(int i) {
+    if (i < 0 || i >= F.nents || !F.ents[i].type || !F.ents[i].blanked) return;
+    mod_rec.ubents = realloc(mod_rec.ubents, sizeof(int) * (mod_rec.nub + 1)); mod_rec.ubents[mod_rec.nub++] = i;
+    mcam_ent_blank(&F, i, 0); F.ents[i].blank_edited = 1;
+}
 /* a Move (formats/align_geo.md 2.2, mccore xform_store_ent with the move flag): the moved entity is a new record that takes the
    original's id (xform_swap_idn) and the references (tp_change_eptr re-points the ops' TP records; ours: the CamOp chains), and
    every op using it gets op +0x94 = 1 (no warning) */
@@ -104,7 +110,7 @@ void mod_end(void) {
                   for (int b = 0; b < mod_rec.nb; b++) if (mod_rec.bents[b] == mpair_o[q]) mod_rec.pairs[i] = mod_rec.nd + b; } }   /* an original blanked, not deleted (Convert to NURBS: delete_ent(.., blank, ..)) */
     }
     nmpair = 0;
-    if (na > 0 || mod_rec.nd || mod_rec.nb) { undo_push(mod_rec); doc_dirty = 1; } else urec_free(&mod_rec);
+    if (na > 0 || mod_rec.nd || mod_rec.nb || mod_rec.nub || mod_rec.sx || mod_rec.nxs || mod_rec.nsl) { undo_push(mod_rec); doc_dirty = 1; } else urec_free(&mod_rec);
     mod_from = -1; memset(&mod_rec, 0, sizeof mod_rec);
 }
 void undo_ents_added(int from) {                             /* entities [from, nents) were just created */
@@ -157,7 +163,10 @@ void undo_apply(URec *r, int undo) {
         for (int i = 0; i < r->n; i++) { if (undo) ent_off(r->ents[i]); else if (r->types[i]) ent_on(r->ents[i], r->types[i]); }   /* type 0: made and deleted inside the edit (the nesting Results Delete) - stays off */
         for (int i = 0; i < r->nd; i++) { if (undo) ent_on(r->dents[i], r->dtypes[i]); else ent_off(r->dents[i]); }
         for (int i = 0; i < r->nb; i++) mcam_ent_blank(&F, r->bents[i], !undo);   /* mod_blank */
+        for (int i = 0; i < r->nub; i++) mcam_ent_blank(&F, r->ubents[i], undo);  /* mod_unblank */
         if (r->sx) srf_edits_apply(r->sx, undo);          /* surface records rewritten in the same edit (Untrim's base: cui_srfedit.c) */
+        for (int i = 0; i < r->nxs; i++) sld_part_delete(r->xs[i], undo);   /* solids a Transform made (cui_sldxform.c): off on Undo */
+        for (int i = 0; i < r->nsl; i++) sld_part_delete(r->sl[i], !undo);  /* the part solids a Move took */
         if (r->dtx > 0) dr_edit_undo(r->dtx - 1, undo);   /* the dimensions a Move re-pointed / regenerated (cui_dim.c dim_follow_move) */
         for (int i = 0; r->pairs && i < r->n; i++) if (r->pairs[i] >= 0) {   /* a Move: the chains follow (validate_toolpath re-marks dirty) */
             int m = r->ents[i], o = r->pairs[i] < r->nd ? r->dents[r->pairs[i]] : r->bents[r->pairs[i] - r->nd];
@@ -168,7 +177,9 @@ void undo_apply(URec *r, int undo) {
     case U_FEAT: feat_undo(r, undo); break;
     case U_SLDDEL: for (int i = 0; i < r->n; i++) sld_part_delete(r->ents[i], !undo); break;   /* part solids deleted (cui_sel.c) */
     case U_DRAFT: dr_undo(r->idx, undo); break;          /* a drafting entity made here (cui_draft.c) */
-    case U_DRAFTEDIT: dr_edit_undo(r->idx, undo); break;
+    case U_DRAFTEDIT: dr_edit_undo(r->idx, undo); if (r->ntx > 0) note_tx_undo(r->ntx - 1, undo); break;   /* + the notes a Regenerate rewrote (cui_dim.c df_regen_db) */
+    case U_MODELPREP: mp_undo(r, undo); break;       /* a Model Prep edit (cui_modelprep.c) */
+    case U_MPCOLOR: mpc_undo(r->idx, undo); break;     /* face / op colours (cui_mpcolor.c) */
     case U_PEDIT: pe_undo(r->idx, undo); break;          /* a part solid's op edited (cui_pedit.c) */   /* drafting rewritten here (cui_draft_pick.c) */
     case U_SURFEDIT: srf_edits_apply(r->sx, undo); break;  /* surface records rewritten here (cui_surf.c) */
     case U_ATTR: attr_undo_apply(r->ax, undo); break;      /* attributes changed in place (cui_attr.c) */

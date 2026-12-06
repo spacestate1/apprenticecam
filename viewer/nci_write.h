@@ -50,6 +50,16 @@ typedef struct { int g; double xyz[3]; double feed; } NciwPt;
 int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int nm, int nopath, NciwBuf *out, NciwStats *st,
                        char *err, size_t errn);
 
+/* a lathe misc op's section (viewer/lathe_misc.c, formats/lathe_part_handling.md 5 / 6): -2, the start records (SOF: NCIW_SOF_MT =
+   1016 1020, lwr_sof_mt_miscops_no_tool; NCIW_SOF_LMISC = 1016 1025 1020, lwr_sof_miscops without a tool; the lathe bnci_wr_l1016 /
+   bnci_wr_l1020), RECS (NRECS x 0x370 bytes, gcode at +0), -3. SETUP = the 1020's GetSetupStockSize (length, diameter, centre x), MAT its
+   material name (NULL "NONE"). 1 ok, 0 refused (err) */
+enum { NCIW_SOF_MT = 1, NCIW_SOF_LMISC = 2 };
+int nciw_misc_section(const NciwPart *P, const NciwOp *o, int sof, const double setup[3], const char *mat, const uint8_t *recs, int nrecs,
+                      NciwBuf *out, NciwStats *st, char *err, size_t errn);
+/* the 1020's material name of an op (OP = record + 0x68): its machine group's (+0x11d0), NULL = none */
+const char *nciw_op_material(const NciwPart *P, const uint8_t *op);
+
 /* Mastercam's record size of a gcode (bnci_bytes @18003a800, includes the u16), 0 = unknown */
 size_t nciw_bytes(int gcode);
 

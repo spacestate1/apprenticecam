@@ -141,3 +141,83 @@ struct DraftDoc *mcam_notes_doc(McamFile *f, int k) {
     }
     return d;
 }
+
+/* ------------------------------------------------------------------------------------------------ leader / witness (W_ID 0x20) */
+/* FUN_180023970 (core_draft_rec2.c 149-182): 1 2 A C E M P R U -> CheckEptrAlive(slot 0); I -> slot 0 or slot 1; O -> 1; else 0 */
+int dn_ap_assoc(const uint8_t *ap, DnAlive alive, void *u) {
+    uint64_t e0, e1; memcpy(&e0, ap + 0x28, 8); memcpy(&e1, ap + 0x40, 8);
+    switch (ap[0]) {
+    case '1': case '2': case 'A': case 'C': case 'E': case 'M': case 'P': case 'R': case 'U': return e0 && alive && alive(e0, u);
+    case 'I': return (e0 && alive && alive(e0, u)) || (e1 && alive && alive(e1, u));
+    case 'O': return 1;
+    default: return 0;
+    }
+}
+/* Point2Plane (aPoint2Plane @180023e70): the world point to VIEW coordinates (VM rows = the view axes), z = DEPTH */
+static void wl_p2plane(const double m[9], const uint8_t *ap, double depth, double v[3]) {
+    double w[3]; memcpy(w, ap + 8, 24);
+    for (int i = 0; i < 3; i++) v[i] = m[3 * i] * w[0] + m[3 * i + 1] * w[1] + m[3 * i + 2] * w[2];
+    v[2] = depth;
+}
+int dn_make_wl(uint8_t E[0x1c8], uint8_t *mt, int *keep, const DnGlobals *g, int kind, int view, const double vm[9], double depth,
+               const uint8_t (*ap)[0x98], int n, DnAlive alive, void *u) {
+    *keep = 0;
+    if (n < 2) return 0;                                           /* FUN_1802501b0: `if (1 < param_4)` (the commands pass 2 or more) */
+    memset(E, 0, 0x1c8);                                           /* memset(ent, 0, 0x2938) (DfCreateLeader / DfCreateWitness) */
+    uint8_t wl[0x98]; memset(wl, 0, sizeof wl);                    /* memset(wl, 0, 0x98); the four inline points zeroed */
+    wl[3] = 1; P16(wl, 0x1a, 2);                                   /* wl +3 = 1, npts 2 (asm 0x180249244 / 0x18024ffe0) */
+    /* make_wl_single(wl, KIND, p3, DAT_1813d61fc, note_arrow_head_height, note_arrow_head_width, 1, ent, GetActiveViewNo, *main_color,
+       main_level, main_attrib, &ok): p3 = 1 for a leader (FUN_18024ff40 / FUN_1802501b0: EDX = R8 = 1), 0 for the witness (EDX = R8D = 0)
+       (asm 0x18024925c-0x1802492db, 0x180250055-0x1802500bc, 0x1802502b9-0x180250320; core_calcdim.c 2526-2640) */
+    int p3 = kind != 0;
+    wl[0] = 1; wl[1] = (uint8_t)kind; wl[2] = 0; P16(wl, 0x18, 3); wl[4] = (uint8_t)p3;   /* on, kind, 0, style 3 / +0x19 = 0, p3 */
+    PD(wl, 8, g->arrow_h); PD(wl, 0x10, g->arrow_w);               /* param_5 / param_6 */
+    if (kind > 0) wl[0x18] = (uint8_t)(p3 ? g->arrow_type : 3);    /* `if (0 < param_2)`: p3 ? param_4 : 3 */
+    /* (+0x84 / +0x88 = 0; aPointTestTol of the inline points: zero here) */
+    P32(E, 0, 0x20); E[6] = (uint8_t)g->color; P32(E, 8, (uint32_t)g->level); memcpy(E + 0x10, g->attrib, 16);   /* class, colour, level, attributes */
+    E[0x68] = kind != 0;                                           /* *(bool *)(ent + 0x68) = wl kind != 0 */
+    P16(E, 0x88, (uint16_t)view);                                  /* param_9: GetActiveViewNo */
+    P16(E, 0x1c0, 1);                                              /* param_8 + 0x70 (u16) = 1 */
+    PD(E, 0x90, g->scale);                                         /* draft_scale */
+    memcpy(E + 0x100, wl, 0x98);                                   /* the wl at ent +0x100; +0x98..+0xf7 / +0xf8 / +0x198 / +0x1a0 stay 0,
+                                                                      +0x70 / +0x1a8 = wl +0x20 (zero) */
+    /* the caller (FUN_18024ff40 / FUN_1802501b0 / DfCreateWitness): mTableAlloc(n * 0x98) + memcpy of the aPoints, the first one's view
+       point at the depth (aPoint2Plane with FUN_180251f40's depth) at ent +0x70 and +0x1a8, npts at +0x11a, +0x119 = 1, the id at +0x120
+       (asm 0x18025010c-0x180250167, 0x180249417-0x18024947b) */
+    memcpy(mt, ap, (size_t)n * 0x98);
+    double v[3]; wl_p2plane(vm, ap[0], depth, v);
+    memcpy(E + 0x70, v, 24); memcpy(E + 0x1a8, v, 24);
+    P16(E, 0x11a, (uint16_t)n); E[0x119] = 1;
+    *keep = 1;
+    /* DfRemoveMTID(ent, 1) (core_calcdim.c 4600-4660): class 0x10 / 0x20, +0x1a0 != 'c', kind != 3; a wl with an aPoint array and fewer
+       than 5 points none of which is associative: aPoint2Plane(ap, ent +0x88 view, ent +0x80 depth) -> the inline points wl +0x20 + 0x18 i,
+       the entry deleted, +0x19 = 0 */
+    if (n < 5) {
+        int any = 0; for (int i = 0; i < n; i++) if (dn_ap_assoc(ap[i], alive, u)) any = 1;
+        if (!any) {
+            double dep; memcpy(&dep, E + 0x80, 8);
+            for (int i = 0; i < n; i++) { double q[3]; wl_p2plane(vm, ap[i], dep, q); memcpy(E + 0x100 + 0x20 + 0x18 * i, q, 24); }
+            E[0x119] = 0; *keep = 0;
+        }
+    }
+    /* DraftIsAssoc -> NoteIsAssoc (core_draft_rec2.c 2270-2306): kind != 3, +0x1a0 != 'c', the wl on: 1 when an aPoint of an array is
+       associative, else 0 -> +0x1a0 */
+    int as = 0;
+    if (*keep) for (int i = 0; i < n; i++) if (dn_ap_assoc(ap[i], alive, u)) as = 1;
+    E[0x1a0] = (uint8_t)as;
+    return 1;
+}
+int mcam_wl_add(McamFile *f, const uint8_t E[0x1c8], const uint8_t *mt, int n, int keep) {
+    if (f->mt_next < 1) f->mt_next = 1;
+    f->notes = realloc(f->notes, sizeof *f->notes * (size_t)(f->nnotes + 1));
+    Note *nt = &f->notes[f->nnotes]; memset(nt, 0, sizeof *nt);
+    memcpy(nt->E, E, 0x1c8);
+    if (keep && n > 0) {                                           /* mTableAlloc(n * 0x98) (FUN_18024ff40 / FUN_1802501b0 / DfCreateWitness) */
+        nt->mt = calloc(1, sizeof *nt->mt); nt->nmt = 1;
+        nt->mt[0].id = f->mt_next++; nt->mt[0].n = (uint32_t)n * 0x98;
+        nt->mt[0].p = malloc(nt->mt[0].n); memcpy(nt->mt[0].p, mt, nt->mt[0].n);
+        P32(nt->E, 0x120, (uint32_t)nt->mt[0].id);
+    }
+    f->nnotes++;
+    return mcam_new_note_ent(f, f->nnotes - 1);
+}

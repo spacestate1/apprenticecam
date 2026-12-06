@@ -19,15 +19,19 @@ the EXE handlers = ghidra (mc2017).
 | Organize | Z depth (OnScreenZDepth @180470cc0 -> FUN_1801adce0), Level combo | WORKS: mccoreres 2388 pick (AutoCursor, the point's C-plane Z) or a typed depth in the Z combo; status bar Z; the Level combo = the main level (typed) |
 | Organize | Change Level (ChangeEntityLevel @18046c210) | WORKS: prompt opmanres 179, dialog 516 Move / Copy, Use Active Level, Select... (Levels picker); Copy of splines / trimmed or offset surfaces and Force visibility: NOT PORTED |
 | Delete | Delete Entities (delete_entities) | WORKS |
-| Delete | Non-Associative (delete_all_nonassoc) | read: below |
-| Delete | Duplicates / Advanced (delete_duplicates_basic(_options) / _advanced -> del_duplicate) | partly read |
-| Delete | Undelete Entity (undelete_single) | read: below |
+| Delete | Non-Associative (delete_all_nonassoc) | WORKS (2026-12-03, core_ui cui_delhome.c): select (Enter), the selected non-associative entities deleted, one undo step; EntIsAssoc codes 1 / 3 / 5 / 6 not ported (user_decisions QW-H2) |
+| Delete | Duplicates (delete_duplicates_basic -> del_duplicate) | WORKS (2026-12-03, cui_delhome.c): the selection or every entity, records / qsort tie order / neighbour scan / which one goes as del_duplicate, survivors in the result colour, summary 171 as a message box; points / lines / arcs / splines only (QW-H1, QW-H3) |
+| Delete | Duplicates Advanced (delete_duplicates_advanced) | greyed: its options dialog 0x1030 not decoded (QW-H6) |
+| Delete | Undelete Entity (undelete_single) | greyed: the delete stack's push condition (FUN_1802df810) and OnUpdateUndeleteSingle not decoded (QW-H6) |
 | Display | Hide/Unhide (OnHide) | WORKS (QAT path) |
 | Display | Hide More / Unhide Some (OnHideMore / OnUnhideSome) | not decoded |
 | Display | Arc Center Points / Endpoints (OnDisplayArcCenterPts / displayEndpoints) | not decoded |
-| Display | Blank / Unblank (blank_entities / unblank_entities) | read: below |
+| Display | Blank / Unblank (blank_entities / unblank_entities) | WORKS (2026-12-03, cui_delhome.c): Blank takes the selection (or select + Enter); Unblank shows the blanked entities alone while selecting (UnBlankOn); one undo step; saved (sel bit 0x100); curves and surfaces only (QW-H4, QW-H5) |
 | Analyze | Analyze Entity (AnalyzeStart) | WORKS |
-| Analyze | Distance, Toolpath, Dynamic, Position, Angle, Draft Angle, Chain, Contour, Check Solid, Solid Properties, Test Surface, Curvature, 2D Area, Surface Area, Statistics | not decoded |
+| Analyze | Distance (AnalyzeBtwnPtStart -> FUN_180089c70, CAnalyzeDistance dialog 6479) | WORKS for all point / line / Top-arc pairs (formats/analyze_measure.md; oracle 1169/1169 bit-exact); splines, solid edges, the 0x1b / 0x1c markers NOT PORTED |
+| Analyze | Position (AnalyzePtStart -> FUN_18008a900, CAnalyzePosition dialog 6478) | WORKS (formats/analyze_measure.md); the marker NOT DECODED |
+| Analyze | Angle (FUN_180089010 / FUN_180071270, dialog 6496) | decoded (Cplane path), NOT PORTED (formats/analyze_measure.md) |
+| Analyze | Toolpath, Dynamic, Draft Angle, Chain, Contour, Check Solid, Solid Properties, Test Surface, Curvature, 2D Area, Surface Area, Statistics | Start functions + classes mapped (formats/analyze_measure.md), not ported |
 | Add-Ins | Run Add-In (run_user_app) | out of scope (runs Windows add-in DLLs) |
 
 ## Decoded so far (mccadutil.dll; mccore.dll)

@@ -13,8 +13,9 @@ lines, script steps), `viewer-qt/src/mainwindow.cpp` hook_note_dialog (the dialo
 |---|---|
 | part notes / labels / leaders | read (every N_ID / W_ID record of 0x1c8 bytes with its memory-table entries), drawn, picked, selected, deleted, undone, colour / level / width changed (Home), saved back: unchanged records and table entries byte for byte, deleted ones removed with their entries |
 | Drafting > Note | Single Note and Multiple Notes as Mastercam (dialog 452, the note made at the first mouse move, dragged, stored by the click, Esc) |
+| Drafting > Leader / Witness Line | ported 2026-12-04 (section 11) |
 | creation API | `mcam_note_create` / `mcam_note_add` (section 7) - for Geometry Nesting's labels / sheet note (not wired: another agent) |
-| NOT PORTED | labels / leaders creation (radios 3890-3895), Load File / Add Symbol / Properties, window selection of notes, Transform / Copy / Paste / Analyze / AutoCursor / Bounding Box of notes, editing an existing note (double-click / drag-edit), TrueType note text, text box / path / mirror drawing (draw.md) |
+| NOT PORTED | labels / the Note dialog's leader radios (3890-3895), Load File / Add Symbol / Properties, window selection of notes, Transform / Copy / Paste / Analyze / AutoCursor / Bounding Box of notes, editing an existing note (double-click / drag-edit), TrueType note text, text box / path / mirror drawing (draw.md) |
 
 ## 2. The entity (E_NOTE)
 
@@ -197,12 +198,55 @@ FIXTURE PLATE.mcam: screenshots in the scratch folder of 2026-11-05); no Masterc
 delete + undo / redo + save (record and entry gone), pick of a label, Single Note (dialog, first move, drag, click, undo / redo, save:
 record after the table, the entry appended), Multiple Notes + Esc, Cancel / Esc before the first move, a note added to and one deleted
 from a part (the table rebuilt, the other entries byte-identical), the project file, the API, Home colour / width / style on a note,
-the greyed panel (geodone / geoapply ignored) with the live AutoCursor during the drag (note_panel_greyed). Expected 0/18 differ.
+the greyed panel (geodone / geoapply ignored) with the live AutoCursor during the drag (note_panel_greyed), Leader / Witness Line (section
+11.4). Expected 0/41 differ (golden files).
 Script steps (cui_draft_note.c): `notedlg:RADIO|TEXT` / `notedlg:cancel` (the dialog's answer; `\n` = a line break), `notemove:X,Y` (a mouse move through
 cui_geo.c geo_cursor_update; prints the AutoCursor point),
 `notedump`, `noteapi:...`.
 
 ## 10. Open
-* Labels and leader-only notes (CalcLabel's leader branch, add_a_leader, df_adjust_ldrs, ResetLabelDepth; FUN_18003caa0 / FUN_1800408f0).
+* Labels (CalcLabel's leader branch, add_a_leader, df_adjust_ldrs, ResetLabelDepth); the Note dialog's leader radios (modes 1-3 of
+  FUN_18003caa0). The ribbon's Leader / Witness Line: section 11.
 * Editing an existing note (the dialog with DAT_18142cb14 = 1, the drag-edit of a picked note FUN_1800457f0, Multi-Edit).
 * The window / polygon test of drafting entities; Transform / Copy / Paste of notes (xform of drafting, merge_db2).
+
+## 11. Drafting > Leader / Witness Line (2026-12-04, branch draft-next)
+
+Ribbon: Drafting > Annotate > Leader (doDraft_LEADER 0x9484, button 53654, layout.txt 315) and Witness Line (doDraft_WITNESS 0x948c,
+53655, l.316). Code: `viewer/core_ui/cui_draft_note.c` dl_* (the commands, G_LDR / G_WIT), `viewer/draft_note.c` dn_make_wl /
+dn_ap_assoc / mcam_wl_add (the record), `viewer/mcam_saveops.c` (the aPoint slot tokens of a made-here leader patched at save).
+
+### 11.1 The commands (mccad)
+* Leader = FUN_18003caa0 (decomp/draft/cad_rundraft.c 2538-2966) with app +0x58 = 0 (FUN_1800390f0 l.3710: the ribbon). No function
+  panel. Prompts: mccadres 27003 "Drafting: " + "\n" + 27714 "Create leader: " + "\n" + 27712 " Indicate leader arrowhead position";
+  then 27715 " Indicate leader tail position " + "%ld" (the count, mccad 0x18040df88); from the second tail point on + "\n" +
+  mccoreres 27703 "Press <ESC> when done". point_proc_ap per point (Esc before the second point ends the command); at Esc with
+  2 points DfCreateLeader(1, ap, 2) (FUN_18024ff40), with more DfCreateLeader(0, copy, n) (FUN_1802501b0), each in UndoTransStart /
+  Commit; the loop starts again (mode 0 never leaves it); a second Esc with no points ends the command.
+* Witness Line = FUN_1800408f0 (cad_rundraft.c 1656-1793): 27003 + 27716 "Create witness line: " + 27701 "Specify the first
+  endpoint" / 27702 "Specify the second endpoint"; the second point makes it (DfCreateWitness(ap1, ap2), one undo step), the loop
+  starts again; Esc ends.
+* NOT PORTED: aPointTestForSolid on each pick (no aPoint here names a solid), the rubber band from the last point
+  (init_rubber_band(0xb)), the AutoCursor kinds other than P / 1 / 2 (as cui_draft.c dr_ac_apoint: every other snap is a free 'K').
+
+### 11.2 The record (mccore)
+make_wl_single(wl, kind, p3, DAT_1813d61fc note arrow style, note_arrow_head_height @1812d9958, width @1812d9960, 1, ent, active view,
+*main_color, main_level @1812b5b60, main_attrib @1812ab028, &ok) (arguments from the asm, gh/ldr.s): witness kind 0 / p3 0, leader
+kind 1 / p3 1. The W_ID body: +0x68 kind != 0, +0x70 / +0x1a8 = the first aPoint in the view at the depth (FUN_180251f40, core_calcdim.c
+4741-4775: view z when constr_view_3d, else the construction depth), +0x88 view, +0x90 draft_scale, +0x1c0 u16 1; the wl at +0x100
+(memset 0x98; +0 1, +1 kind, +2 0, +3 visible 1, +4 p3, +8 / +0x10 h / w, +0x18 style = p3 ? the note style : 3, +0x1a npts, +0x19 1 +
++0x20 the memory-table id). DfRemoveMTID: with fewer than 5 points and no associative aPoint (FUN_180023970: kinds 1 2 A C E M P R U slot
+0 alive, I slot 0 or 1, O always) the points go inline (view points at +0x20) and the entry is dropped. NoteIsAssoc -> +0x1a0.
+
+### 11.3 Oracle (tools/tests/draft_wl_test.sh, 2026-12-04)
+Every W_ID record of the corpus remade from its own inputs: 51 files, 205 records (all leaders, 2 points, no chains; no witness line in
+the corpus; none created by 2016 or later - creation times +0x30 2001-2015):
+EQUAL 58, OLD-80 56 (equal but wl +0x80..+0x83 nonzero - 2017 zeroes the wl and writes nothing there), OLD-ASSOC 58 (equal but also
++0x1a0 0 where NoteIsAssoc gives 1 for the aPoints as they are in the file - the entity referenced is live; an older release's rule,
+NOT DECODED), KEPT-NO-ASSOC 33 (an aPoint array kept although none of its aPoints is associative - de-associated later, or an older
+release), DIFFER 0.
+
+### 11.4 Save, project file, tests
+The save writes the record after the table (3.3) and replaces session tokens (MCAM_EPTR_TOKEN) in the entry's aPoint slots with the
+entity's eptr. Project line (ours): `NOTEW HEX(record) [HEX(entry)]`. Scenes note_leader_seg / note_leader_free / note_witness
+(note_scenes.txt).

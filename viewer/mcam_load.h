@@ -20,6 +20,7 @@ typedef struct {            /* one drawable polyline */
     int level;              /* Mastercam level (geometry) */
     int first, count;       /* range in the point array */
     uint8_t blanked;        /* geometry: its entity's sel bit 0x100 (Ent.blanked): not drawn, not picked (draw_ent, mcam_ent_blank) */
+    int hid;                /* a part's blanked entity: the count the load emptied (mcam_load.c), given back when it is unblanked (mcam_ent_blank) */
 } Poly;
 
 typedef struct {
@@ -73,6 +74,7 @@ typedef struct {            /* a TP_ID record: an operation's reference to geome
                                core_ui cui_srfedit.c); in force while the surface it names (ent) is deleted and that one lives; 0 = none */
     double pt_code;         /* kind 1: +0xd8 (double) - Lathe Point's motion code (short)(int) of it: -1 first position, 0 rapid, 1 feed
                                (CLPointTp::bnci_lpoint 0x180108290, formats/lathe_thread_drill.md 3.2) */
+    char name[41];          /* kinds 1 / 27: the point's name +0x116 (the Drill Point Manager's label, FUN_180083070) */
     int pmode;              /* kinds 1 / 27: point mode byte +0xb0 (ent_tp +0xb0: 0x43 'C' = the arc's centre - bnci_threadmill
                                0x180234c80 / FUN_180192050 take the arc's diameter only then; 0x50 'P' a point) */
 } TpRef;
@@ -238,6 +240,15 @@ typedef struct {            /* embedded Parasolid solid (binary XT), see xt_*.c 
     int hedit;              /* ours (cui_pedit.c): an op of its history edited here - xt / ops_raw hold the replayed solid and the edited history;
                                the save rewrites its SOLIDXMT tail (the XT, the ops) and its SOLID_ID box (hbox: lo[3], hi[3] in part units) */
     double hbox[6];
+    int xnew;               /* ours (sld-xform-edit, cui_sldxform.c): made here by a Transform of a solid - not in the file yet; xt = the replayed body,
+                               ops_raw = its history with session tokens (MCAM_EPTR_TOKEN chain entities); the save writes it as a solid made here (SldNew) */
+    int vfile;              /* ours (sld-next2, decision SLN-5): its history was made here (pe_brick_hist: From Surfaces / Remove Faces / an import, then
+                               Thicken): the save gives its ops the version of the file written (0x1c .mcam, 0x1a .mcx-9) as Mastercam's own ops get
+                               (sld_new_thicken passes 0x1c in 2017); a transformed copy (xnew only) keeps its ops' versions */
+    int *fcol, nfcol;       /* mp-colors (core_ui cui_mpcolor.c): a brep solid's face colours (CNC/mcColor; TopExp face order, -1 none) - an XT solid
+                               keeps them in its XT */
+    int opc;                /* mp-colors: a brep solid's body op colour (McOperation +0x40 / +0x41): 0 none, 0x100 | colour */
+    int cedit;              /* mp-colors: face / op colours changed here on an XT solid: xt / ops_raw patched; the save rewrites its SOLIDXMT tail as hedit's */
 } Solid;
 
 typedef struct {            /* a surface entity: SURF_ID (class 0x100) record, formats/mcam.md "NURBS surface" / "Surfaces" */
@@ -411,6 +422,9 @@ typedef struct {
        warn of duplicates / use tool's step, peck, coolant / search the tool library; grp_rec = 1 when read. grp_dirty =
        changed here (mcam_saveops.c grp_patch writes them back). grp_names = every group's name (TpGrpList::IndexByName). */
     int grp_rec, grp_dirty, grp_id, grp_mach;
+    int grp_rewrite;        /* ours: Machine Group Properties was OKed for the active group (CGroupPg0::OnOK, MD-3 / MD-3a): the save rewrites
+                               its machine and control records (mcam_saveops.c grp_patch -> mach_rewrite). A rename in the tree (OnEndlabeledit
+                               @180361440: only the group's +4) sets grp_dirty without it (formats/machine_group.md 7.6) */
     char grp_name[0x105], grp_mdef[0x105], grp_comment[2000];
     int grp_prog, grp_ovr[4], grp_tcfg[4];
     char (*grp_names)[0x105]; int ngrp_names;
@@ -449,10 +463,14 @@ typedef struct {
        LATHEPROJECTCLASS::GetComponentsFromDb 0x18010d120 local_78[0..5]), its parent (+0x10c) and type (+0x19e8: 1 lathe) */
     struct McLbdry { int32_t idn; uint8_t *rec; uint32_t n; } *lbdry; int nlbdry;
     struct McGrpLathe { int32_t id, parent; int gtype; int32_t comp[6]; uint8_t g1698[8], g16a0[8]; int32_t g11c0;
+                        int16_t view[4];   /* the group_views +0x708 + type * 0x68: i16 plane id of PlaneType 0 Cplane, 1 Tplane, 2 Gview, 3 WCS (UpdateSystemFromGroup) */
                         int32_t g119c;   /* op_group +0x119c: the tool page's feed / speed source (ToolPrmBase::GetToolFeedInfo 0x1801b37b0: 0 the tool, 1 material, 2 defaults, 3 user defined) */
                         double g11a0, g11b0;   /* op_group +0x11a0 feed / +0x11b0 spindle speed ("User defined", formats/grpprops_tabs.md) */
+                        uint8_t g1709; double g1720, g1778;   /* op_group +0x1709 / +0x1720 / +0x1778: CLCutoffProp::SetBackFaceStock 0x18001ee40 (lathe.md 15.10) */
                         int tpg;         /* op_group +0x134 == 1: a group of the Toolpaths manager (InitGroup param_5, list_grp_add_empty(.., 1, 1, ..)
                                             in CreateGroup; the parts' other groups hold 0 - formats/machine_group.md 6) */
+                        int lock;        /* op_group +0x1ab8: a locked group (MtMiscOpMgr::MakeOperations @18022ee80 sets it on the Mill-Turn
+                                            misc ops' group; DeleteGroup asks to delete such a group with its ops, machine_group.md 8.3) */
                       } *lgrp; int nlgrp;
     int32_t *lgrp_mach;     /* lgrp[k]'s op_group +0x1170: its machine record's ent id (lathe_axis.c: OMgetOpMachine) */
     /* the part's lathe tools (LTL_ID: ASSOC subtype 8, LATHETOOL body = ent +0x68, 0xa48 bytes; LATHETOOLCLASS::SetInfo 0x180158390
@@ -469,9 +487,16 @@ typedef struct {
        group, 0x1ae0 bytes each) and the machine / control records CCNCMachine::SaveToDb gives its machine (mcam_saveops.c mcam_mgroup_add), with
        their final ids; the save (mcam_saveops.c mga_apply) appends them to the base it starts from. mgov: a group's record as it was when another
        group became the active one (its Stock Setup / Files edits, which F's fields - the active group's - no longer hold) */
-    struct McMgAdd { int type; int32_t mid, tid, mach, ctl; char mname[0x105], tname[0x105]; uint8_t grec[2 * 0x1ae0];
+    /* NG: the group records it adds - 2 a machine group and its toolpath group (mg_add; 0 read as 2), 1 a toolpath group under the
+       existing machine group MID (grec's first record; formats/machine_group.md 7.5), 3 the machine group alone (its toolpath group
+       deleted, machine_group.md 8) */
+    struct McMgAdd { int type, ng; int32_t mid, tid, mach, ctl; char mname[0x105], tname[0x105]; uint8_t grec[2 * 0x1ae0];
                      uint8_t *recs; size_t recsn; } *mga; int nmga;
-    struct McMgOv { int32_t id; uint8_t rec[0x1ae0]; } *mgov; int nmgov;
+    struct McMgOv { int32_t id; int stock_dirty, stock_plane_dirty, grp_dirty, rewrite; uint8_t rec[0x1ae0]; } *mgov; int nmgov;   /* + what was edited (the project's per-group lines) */
+    /* ours: the part's groups deleted here (Groups > Delete, formats/machine_group.md 8): the save drops their records from the group block
+       and, for a machine group, its machine / control records (mcam_saveops.c mga_apply). A group made here is taken out of mga instead
+       (a machine group made here whose toolpath group was deleted: ng 3, its first record only) */
+    int32_t *mgdel; int nmgdel;
     /* every stored op's groups as read (OP_ID record +0x2f4 toolpath group, +0x5bc machine group; 2017 layout), in file order: the
        Toolpaths manager's rows of a part with two or more machine groups (core_ui cui_grpprops.c cui_mg_rows) */
     struct McOpGrp { int32_t id, tp, mg; } *opgrp; int nopgrp;
@@ -518,7 +543,15 @@ void mcam_free(McamFile *f);
 /* ours: SRC's machine group state (the group / stock / machine / control fields, the lathe groups, tools, boundaries and machine records)
    moved into DST, DST's old ones freed; the rest of DST (geometry, ops, planes, levels, views) kept */
 void mcam_take_mgroup(McamFile *dst, McamFile *src);
-void mcam_take_mgroup_add(McamFile *dst, McamFile *src, const struct McMgAdd *a);   /* a second machine group made here becomes the active one */
+void mcam_take_mgroup_add(McamFile *dst, McamFile *src, const struct McMgAdd *a);
+void mcam_take_tpgroup_add(McamFile *dst, const struct McMgAdd *a);
+/* ours: group GID out of the group list here (Groups > Delete, formats/machine_group.md 8): out of lgrp / grp_names / lgrp_mach / mgov; a
+   group made here out of mga (its machine group's entry, or ng 2 -> 3 for its toolpath group), a stored one into mgdel */
+void mcam_group_forget(McamFile *f, int32_t gid);   /* a toolpath group made here (ng 1): its name and group-list entry */
+/* ours: when > 0, mcam_load makes the root group with this id the active one instead of the last (another group made active in the
+   Toolpaths manager: the UI reads the part image with it, formats/machine_group.md 7); the caller sets it back to 0 */
+extern int32_t mcam_load_active_grp;
+void mcam_take_mgroup_switch(McamFile *dst, McamFile *src);   /* SRC's active group (fields as mcam_take_mgroup_add) into DST */   /* a second machine group made here becomes the active one */
 double mcam_tool_dia(const McamFile *f, int num);
 const char *mcam_error(void);                          /* why the last mcam_load failed */
 enum { MCAM_ERR_NONE, MCAM_ERR_OTHER, MCAM_ERR_NEWER };

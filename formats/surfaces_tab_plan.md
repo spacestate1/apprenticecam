@@ -691,7 +691,8 @@ Each command: decode (dump in decomp/<cmd>/, notes in a section below), port, pa
 - Trim to Plane: its build srf_trimp_exec (the kernel, Make_MC_Ent, Delete untrimmed surfaces) is reachable through the test step
   trimplane (scene srf_trim_plane); the ribbon button stays greyed: get_plane_info is ported (cui_plsel.c, merged in int-s1) but the command around the build
   (FUN_1803287c0's selection, the ISurfaceTrimToPlaneManager panel and its codes, Reselect) is not.
-- Trim to Curves: NOT PORTED (~9 900 more decompiled lines: MaSurfProjectedCurve, MaTrimSurfToCurvesOnSurf / ByView, MaTabcylSurf).
+- Trim to Curves: ported 2026-12-05 (branch srf-trimcrv) with the construction-plane projection (MaTrimSurfToCurvesByView, section E below);
+  Normal projection (MaSurfProjectedCurve, MaTrimSurfToCurvesOnSurf) NOT PORTED.
 - Questions (to become S-20.. when answered):
   - T-1: the new base of Make_MC_Ent (MaNURBSurf::Make_nbs_type -> create_nurb_surf_new) is made here as the original NURBS record with the
     knots normalised and the range replaced; create_nurb_surf_new's own header (density, flags) is not compared - port create_nurb_surf_new
@@ -717,3 +718,42 @@ Each command: decode (dump in decomp/<cmd>/, notes in a section below), port, pa
   (FUN_1803287c0's selection, panel and codes) is not ported - only the build (srf_trimp_exec, test step trimplane).
 - S-12 (E-3): Extend Trimmed Edges' default Style: to be checked on Windows (windows_checklist.md item 8).
 - S-13 (E-4): Extend Trimmed Edges: Cancel keeps a pending result, as Mastercam.
+
+### F. Fillet to Surfaces - ported (default path), Fillet to Curves / Plane NOT DECODED (2026-12-03, branch srf-fillet; formats/surfaces_fillet_decode.md)
+- Kernel viewer/mcsrftrim.c mi_fillet_surfs (MaSurfSurfFillet + GenFilletSurfs, constant radius, no trim / join / corners), record
+  viewer/mcsurf_build.c mcsb_nurb_new (create_nurb_surf_new), command cui_srftrim.c G_SFILS (FT fillet_surface_1) + cui_geo.c; panel 6516 +
+  options 1111 as a section. Oracle tools/tests/srffil_oracle.sh (peloader --srffil): SURFACING 246 / 270 within 1e-6 (the rest: the
+  offset / offset march, decode doc 5). Scenes srf_fillet_surfs, srf_fillet_surfs_refuse (tools/tests/srf_scenes.txt).
+- Decisions SF-3 .. SF-6 PENDING (formats/user_decisions.md; SF-1, SF-2 withdrawn).
+- Not started on this branch (stay greyed): Solids > From Surfaces (sld_do_stitching), Trim to Curves, Sweep / Net / Fence, the Blends,
+  Fill Holes, Extend Trimmed Edges, Split.
+
+### F. Fillet to Plane - ported (default path) (2026-12-04, branch srf-next; formats/surfaces_fillet_decode.md 6)
+- Kernel viewer/mcsrftrim.c mi_fillet_plane (MaPlaneSurfFillet::GenFillets 0x18046a3d0 + ComputeFillets 0x1804681b0, ProjectToPlane,
+  CheckForSurfOnNegativeSideOfPlane / RemoveDeletedSrfsFromDatabase; the plane intersection: mcsrfint.c plane_one -> mi_ss_hook), command
+  cui_srftrim.c G_SFILP (FT fillet_surface_3) + cui_geo.c: select_ents (7494 / 7493), get_plane_info, the preview flag (Auto preview /
+  Preview), codes 100 / 0x6d / 0x65 / 0x68 / 0x6b; panel 6524 + options 1111 in mode 2 as a section (shared with Fillet to Surfaces).
+- Oracle tools/tests/srffilp_oracle.sh (peloader --srffilp): SURFACING 352 cases, 347 within 1e-6 (344 within 1e-9), delete lists all equal.
+  Scenes srf_fillet_plane, srf_fillet_plane_apply, srf_fillet_plane_none, srf_fillet_plane_refuse.
+- Refused (NOT PORTED): Trim, Join, Fillet off, Rails / Center / Surface Curve, Extend, Roll Over Edges, Chamfer, ComputeConcaveCornerFillet.
+  Greyed (NOT DECODED): Pick Pair, Flip Normal, Analyze Max Radius, Variable fillet. Fillet to Curves stays greyed (MaCurveSurfFillet:
+  tube surfaces, not decoded).
+
+### F. Fillet to Surfaces / Plane: the preview flag and the Options dialog (2026-12-05, branch srf-next2; formats/surfaces_fillet_decode.md 7)
+- Fillet to Surfaces follows Mastercam's preview flag (SN-2): Auto preview starts off every run (OnInitDialog FUN_1800a8a70); nothing is
+  built until Preview / OK / Apply / Enter (apps.c l.2199-2231, 2534-2604, 2766-2878).
+- Both panels' Options button opens the modal CFilSurfOptDlg (mccadres 1111; SN-1 / SF-3): layout from the template, the decoded enable
+  rules, OK writes the statics, the builds use the run's copy. Qt FilOptDialog (chaindlg.cpp). New scene srf_fillet_options.
+- PENDING SN-3 (the dialog's placement), SN-4 (the panel greyed, not hidden, while selecting).
+
+### E. Trim to Curves (2026-12-05, branch srf-trimcrv): PORTED with the construction-plane projection - the button ungreyed
+- Kernel viewer/mccrvview.c (MaLine / MaCompositeCurve / MaTabcylSurf and the reverse / transform paths of MaCurve::Evaluate) +
+  mcsrftrim.c mi_trim_to_curves_view (MaTrimSurfToCurvesByView::DoTrim); oracle tools/tests/srftrimcrv_oracle.sh: 710 / 711 within 1e-9
+  (706 bit-identical; 1 crashes both sides), MirrorMatrix4x3 2000 / 2000.
+- Command G_STRIMC (cui_srftrim.c): FUN_180323340's loop, panel, codes, Apply / OK, undo; scenes srf_trimc_cmd / _apply / _reselect / _arc.
+- NOT PORTED / NOT DECODED (refused with a message or greyed): Normal projection, several surfaces (GenUVKeepFromPCurve), arcs / splines in
+  the chains, the 0x8000 codes, tp_substitute_ent (formats/surfaces_trim_decode.md 4.1).
+### E. (earlier) Trim to Curves (2026-12-05, branch srf-next2): decoded (projection to the construction plane)
+- MaTrimSurfToCurvesByView (Mastercam's default projection) read line by line: formats/surfaces_trim_decode.md 4, with the port plan (a
+  tabcyl surface kind for the march, MaLine / MaCompositeCurve evaluation + transforms, the part side of mi_trim_to_surfs, peloader
+  --trimcrv, then the command). Normal projection (MaTrimSurfToCurvesOnSurf / MaSurfProjectedCurve) not read.

@@ -148,6 +148,7 @@ construction (0 inch, 1 metric).
 | -1 | Static (etched line) | | 19,127,300,1 | | |
 | 677 / 602 | Static / Static | Control | 17,133,50,8 / 72,133,245,8 | CCNCMachine::CtrlDefFile = machine +0x91c = record +0x8ac | file name, 40 chars; "System Default" as above |
 | 686 / 604 | Static / CColorStaticST | Post | 17,144,50,8 / 72,144,245,8 | CCNCMachine::PostProcFile = machine +0xa21 = record +0x9b1 | FUN_1801e6720: FileNameIsNone -> text DAT_1805d5528 (NOT DECODED) in red bold |
+| (604, 625, 627, 623) | style | | | SS_PATHELLIPSIS (0x8000: 604 0x50008000, 625 / 627 / 623 0x50028200 with SS_CENTERIMAGE) | a long path: "..." before the file name (DT_PATH_ELLIPSIS; viewer-qt stockdlg.cpp pathEllipsis) |
 | 678 | Group | Tool Library | 14,161,310,47 | | |
 | 625 | Static (UILabel) | (path) | 30,177,220,22 | ToolLibFile(units) = machine +0xb26 inch / +0xc2b metric = record +0xab6 / +0xbbb | FUN_1801e3f20 (Type 5 wire: PowerLibFile) |
 | 1258 | Button (bitmap 0x370) | (browse) | 256,180,16,14 | 625 | FUN_1801e5e90: file dialog FUN_1801e6520, title opmanres 1174 "Select Tool Library File", filter TlToolLibraryX::GetFilterString(mccoreres 2794 "Mastercam Tool Files") + 173 "All Files"; result copied into the machine's ToolLibFile buffer |

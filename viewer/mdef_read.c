@@ -131,7 +131,7 @@ int mdef_a38_params(const uint8_t *e, uint32_t len, uint8_t *p) {
     return i32(p + 0x230) == i32(e + 0x34);                               /* the own ent idn = the record's (as mdef_a38_uid_off) */
 }
 int mdef_comp_params(const mdef_comp *c, uint8_t *p) {
-    if (c->r->sub == 38) return mdef_a38_params(c->r->ent, c->r->len, p);
+    if (MDEF_CLASSENT_SUB(c->r->sub)) return mdef_a38_params(c->r->ent, c->r->len, p);
     memset(p, 0, MDEF_PARAMS_SIZE);
     if (c->r->len <= 0x68) return 0;
     uint32_t n = c->r->len - 0x68; if (n > MDEF_PARAMS_SIZE) n = MDEF_PARAMS_SIZE;
@@ -160,11 +160,12 @@ static int read_comps(mdef_machine *m, int32_t id, int depth, int parent) {
     while (id) {
         const mdef_rec *r = mdef_find(m->f, 12, id);
         if (!r) r = mdef_find(m->f, 38, id);
+        for (int s2 = 0x25; !r && s2 <= 0x28; s2++) r = mdef_find(m->f, s2, id);   /* MDEF_CLASSENT_SUB: 38 first as before, then the others */
         if (!r) { snprintf(m->err, sizeof m->err, "component %d not in the file", id); return 0; }
         if (m->ncomp >= 256) { snprintf(m->err, sizeof m->err, "more than 256 components"); return 0; }
-        int uo = r->sub == 38 ? mdef_a38_uid_off(r->ent, r->len) : -1;
-        if (r->sub == 38 && (uo < 0 || !r->ent[0x56])) { snprintf(m->err, sizeof m->err, "component %d: ClassEnt archive not read", id); return 0; }
-        if (r->sub == 38 && r->ent[0x49] < 0x25) { snprintf(m->err, sizeof m->err, "component %d: ClassEnt older than 0x25 (the +0x2ad fix on an archive): NOT PORTED", id); return 0; }
+        int uo = MDEF_CLASSENT_SUB(r->sub) ? mdef_a38_uid_off(r->ent, r->len) : -1;
+        if (MDEF_CLASSENT_SUB(r->sub) && (uo < 0 || !r->ent[0x56])) { snprintf(m->err, sizeof m->err, "component %d: ClassEnt archive not read", id); return 0; }
+        if (MDEF_CLASSENT_SUB(r->sub) && r->ent[0x49] < 0x25) { snprintf(m->err, sizeof m->err, "component %d: ClassEnt older than 0x25 (the +0x2ad fix on an archive): NOT PORTED", id); return 0; }
         int k = m->ncomp++;
         m->comp[k].r = r; m->comp[k].depth = depth; m->comp[k].parent = parent; m->comp[k].a38_uid = uo;
         int32_t next, child;
@@ -174,7 +175,10 @@ static int read_comps(mdef_machine *m, int32_t id, int depth, int parent) {
     }
     return 1;
 }
-int mdef_machine_read(mdef_machine *m, const mdef_file *f, int32_t idn) {
+static int machine_read(mdef_machine *m, const mdef_file *f, int32_t idn, int ro);
+int mdef_machine_read(mdef_machine *m, const mdef_file *f, int32_t idn) { return machine_read(m, f, idn, 0); }
+int mdef_machine_read_ro(mdef_machine *m, const mdef_file *f, int32_t idn) { return machine_read(m, f, idn, 1); }
+static int machine_read(mdef_machine *m, const mdef_file *f, int32_t idn, int ro) {
     memset(m, 0, sizeof *m); m->f = f;
     m->mach = mdef_find(f, 22, idn);
     if (!m->mach) { snprintf(m->err, sizeof m->err, "no machine record (ASSOC 22%s)", idn ? " with that id" : ""); return 0; }
@@ -219,7 +223,7 @@ int mdef_machine_read(mdef_machine *m, const mdef_file *f, int32_t idn) {
         }
     }
     /* InitReferencePositionsFromFile (+0xea0) / InitMachiningModesFromFile (+0xea8): no definition file on the disc has them */
-    if (i32(a + 0xea0) || i32(a + 0xea8)) { snprintf(m->err, sizeof m->err, "reference positions / machining modes: NOT PORTED (no file on the disc has them)"); return 0; }
+    if (!ro && (i32(a + 0xea0) || i32(a + 0xea8))) { snprintf(m->err, sizeof m->err, "reference positions / machining modes: NOT PORTED (no file on the disc has them)"); return 0; }
     return 1;
 }
 

@@ -27,7 +27,9 @@ int sld_names_xt_of_face(const SldNames *N, int f);
 int sld_face_of_pick(const McamFile *F, const Solid *S, uint64_t id, const double pt[3], char *why, size_t wn);
 /* SS-5: the record id naming XT face X of part solid S for a new face pick (a unique name; 0 + why otherwise) and the face's box centre */
 uint64_t sld_pick_of_face(const McamFile *F, const Solid *S, int x, double pt[3], char *why, size_t wn);                            /* replayed face -> XT face ordinal, -1 */
-int sld_names_face_of_xt(const SldNames *N, int x);                            /* XT face ordinal -> replayed face, -1 */
+int sld_names_face_of_xt(const SldNames *N, int x);
+/* sld-xform-edit: a SldBodyOp's body copy (its XT BXT) moved by the row-major 3 x 4 matrix M and written again (FUN_18026ff00); NULL + why */
+uint8_t *sld_body_copy_xform(const McamFile *F, const uint8_t *bxt, size_t nb, const double m[12], int pk, const char *key, size_t *on, int *ne, int *nf, char *why, size_t wn);                            /* XT face ordinal -> replayed face, -1 */
 int sld_names_center(const SldNames *N, int kind, int i, double c[3]);         /* ps_get_bbox_center's port (ocs_sub_center) */
 int sld_names_by_order(const SldNames *N, int f);                               /* 1 when face f's id came from the face list order (a shared name, 7.10) */
 #endif

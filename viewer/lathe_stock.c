@@ -195,6 +195,9 @@ const struct McGrpLathe *lathe_active_group(const McamFile *f, char *err, size_t
     return NULL;
 }
 int lathe_op_stock(const McamFile *f, int op_id, double tol, LsBdry *b, int *src, char *err, size_t errn) {
+    return lathe_op_stock_comp(f, op_id, 0, tol, b, src, err, errn);
+}
+int lathe_op_stock_comp(const McamFile *f, int op_id, int comp, double tol, LsBdry *b, int *src, char *err, size_t errn) {
     memset(b, 0, sizeof *b); *src = 0;
     char ge[200];
     const struct McGrpLathe *g = lathe_active_group(f, ge, sizeof ge);
@@ -219,10 +222,11 @@ int lathe_op_stock(const McamFile *f, int op_id, double tol, LsBdry *b, int *src
         if (rd32(op + 0xb40) || rd32(op + 0xb44)) { from = o->id; opr = op; }
     }
     free(list);
-    /* GetComponentsFromDb 0x18010d120: component 0 (the left stock) = op +0xb40 (an op's) / group +0x16ac (the group's) */
-    int32_t id = opr ? rd32(opr + 0xb40) : g->comp[0];
+    /* GetComponentsFromDb 0x18010d120: component 0 (the left stock) = op +0xb40 (an op's) / group +0x16ac (the group's); component 1 (the right
+       stock, polygon 2) = op +0xb44 / group +0x16b4 */
+    int32_t id = opr ? rd32(opr + 0xb40 + 4 * comp) : g->comp[comp];
     *src = from;
-    if (!id) { snprintf(err, errn, "lathe stock: no left-spindle stock is defined (%s component 0 is empty)", opr ? "the previous op's" : "the machine group's"); return 0; }
+    if (!id) { snprintf(err, errn, "lathe stock: no %s-spindle stock is defined (%s component %d is empty)", comp ? "right" : "left", opr ? "the previous op's" : "the machine group's", comp); return 0; }
     const struct McLbdry *r = lbdry_by_id(f, id);
     if (!r) { snprintf(err, errn, "lathe stock: the stock boundary record %d is missing (get_lbdry_ent fails)", id); return 0; }
     return ls_from_lbdry(r->rec, r->n, tol, b, err, errn);

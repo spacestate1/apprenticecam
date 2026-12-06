@@ -22,15 +22,16 @@
 /* ------------------------------------------------------------------------------------------------ the commands */
 /* RunDraftCommand -> FUN_1800392d0 (cad_rundraft.c:290): 0x9476 Horizontal, 0x9481 Vertical, 0x947d Parallel run FUN_18003f7f0;
    the per-command start FUN_180040ed0 (cad_dimcmd.c:441-512): type 0 (linear), sub 0 / 1 / 2 (create.md 2.1) */
-int dr_cmd(int c) { return c == G_DIMH || c == G_DIMV || c == G_DIMP || dd_cmd(c) || dn_cmd(c); }   /* + Note (cui_draft_note.c) */
+int dr_cmd(int c) { return c == G_DIMH || c == G_DIMV || c == G_DIMP || dd_cmd(c) || dn_cmd(c) || dl_cmd(c); }   /* + Note, Leader, Witness Line (cui_draft_note.c) */
 static int dr_sub(int c) { return c == G_DIMV ? 1 : c == G_DIMP ? 2 : 0; }
-const char *dr_label(int c) { return c == G_DIMH ? "Horizontal" : c == G_DIMV ? "Vertical" : c == G_DIMP ? "Parallel" : dd_cmd(c) ? dd_label(c) : dn_cmd(c) ? "Note" : ""; }   /* the ribbon labels (ui/layout.txt) */
+const char *dr_label(int c) { return c == G_DIMH ? "Horizontal" : c == G_DIMV ? "Vertical" : c == G_DIMP ? "Parallel" : dd_cmd(c) ? dd_label(c) : dn_cmd(c) ? "Note" : c == G_LDR ? "Leader" : c == G_WIT ? "Witness Line" : ""; }   /* the ribbon labels (ui/layout.txt) */
 int dr_find_ft(const char *ft) {                       /* the ribbon's FT function names (layout.txt l.293-301) */
     if (!ft) return 0;
     if (!strcmp(ft, "doDraft_DIMENSION_HORIZONTAL")) return G_DIMH;
     if (!strcmp(ft, "doDraft_DIMENSION_VERTICAL")) return G_DIMV;
     if (!strcmp(ft, "doDraft_DIMENSION_PARALLEL")) return G_DIMP;
     if (dn_find_ft(ft)) return dn_find_ft(ft);          /* cui_draft_note.c: Note */
+    if (dl_find_ft(ft)) return dl_find_ft(ft);          /* cui_draft_note.c: Leader / Witness Line */
     return dd_find_ft(ft);                              /* cui_draft_dim.c: the other Dimension-group commands */
 }
 
@@ -112,7 +113,7 @@ void dr_scene(void) {
     int n = 0;
     for (int i = 0; i < F.ndnew; i++) n += dim_dnew_drawn(i);   /* on, its entity shown (cui_dim.c: blanked / hidden level not drawn) */
     int na = dim_attr_extra(NULL, 0);                    /* part records with attributes changed here (cui_dim.c) */
-    int drag = geo_cmd && dr_cmd(geo_cmd) && !dn_cmd(geo_cmd) && dr_placing && dr_drag_ok;
+    int drag = geo_cmd && dr_cmd(geo_cmd) && !dn_cmd(geo_cmd) && !dl_cmd(geo_cmd) && dr_placing && dr_drag_ok;
     uint8_t *b = n + na + drag ? malloc((size_t)(n + na + drag) * 0x810) : NULL; int k = 0;
     k += dim_attr_extra(b, na);
     for (int i = 0; i < F.ndnew; i++) if (dim_dnew_drawn(i)) { memcpy(b + (size_t)k * 0x810, F.dnew[i].E, 0x810); if (i == dr_live) b[(size_t)k * 0x810 + 6] = (uint8_t)cfg_live_color; k++; }
@@ -125,6 +126,7 @@ void dr_scene(void) {
    prompt's 27070 "Hold '~' to use another dimension's formatting" is left out: the '~' formatting pick is NOT PORTED */
 static void dr_prompt(void) {
     if (dn_cmd(geo_cmd)) return;                        /* cui_draft_note.c keeps its own */
+    if (dl_cmd(geo_cmd)) { dl_prompt(); return; }      /* Leader / Witness Line (cui_draft_note.c) */
     if (dd_cmd(geo_cmd)) { dd_prompt(); return; }      /* cui_draft_dim.c */
     if (dr_placing) snprintf(cam_msg, sizeof cam_msg, "Create dimension, linear:\nSketch the text position for the linear dimension");   /* 27726 / mccoreres 5886 */
     else if (dr_live >= 0 && !dr_npick) snprintf(cam_msg, sizeof cam_msg, "Modify current dimension or begin creating a new dimension");   /* mccoreres 5887 (cad_rundraft.c:3496-3519) */
@@ -150,6 +152,8 @@ void dr_commit_live(void) {
 }
 
 int dr_begin(int c) {
+    if (dl_cmd(c)) { dr_npick = 0; dr_placing = 0; dr_drag_ok = 0; dr_live = -1; return dl_begin(c); }   /* Leader / Witness Line: no globals of the
+                                                           dimension loop, no fonts (no text), no panel (cui_draft_note.c) */
     mcam_view_any(dr_view_no(), dr_view);
     if (!dr_fonts_get()) {                              /* the text extents need the stroke fonts (calc_linear_dimension -> get_ext) */
         cui_message("Drafting", "The drafting commands need Mastercam's stroke fonts (font0.fnt ..) from the user's install: run tools/setup_from_install.py or set \"fonts\" in paths.conf.");
@@ -164,6 +168,7 @@ int dr_begin(int c) {
 }
 void dr_end(void) {                                     /* the loop's exit (LAB_1800406f9): the live entity committed, the drag entity erased */
     if (dn_cmd(geo_cmd)) dn_end();                      /* Note: the note being placed is dropped */
+    if (dl_cmd(geo_cmd)) { dl_end(); return; }          /* Leader / Witness Line: the picks dropped */
     dr_commit_live();
     dr_npick = 0; dr_placing = 0; dr_drag_ok = 0;
     dr_scene();
@@ -234,6 +239,7 @@ void dr_sketched(float mx, float my, const double w[3], double out[3]) {
    Grid snapped it (cui_cursor_world) */
 int dr_move(const double world[3], int ctrl) {
     if (dn_cmd(geo_cmd)) return dn_move(world, ctrl);   /* cui_draft_note.c */
+    if (dl_cmd(geo_cmd)) return 0;                      /* Leader / Witness Line: point events only */
     if (dd_cmd(geo_cmd)) return dd_move(world, ctrl);   /* cui_draft_dim.c */
     if (!dr_placing) return 0;
     double c[3] = { world[0], world[1], grid_z() };    /* the construction depth (formats/ui.md: a missed click gives it) */
@@ -316,6 +322,7 @@ int dr_pick_line(float mx, float my) {
    flags 0xb / 9, create.md 2.2) -> entity event; else (mode bit 1) map_cursor_to_3d -> a 'K' point event. In placement: event 4. */
 int dr_click(float mx, float my, const double w[3], int ctrl) {
     if (dn_cmd(geo_cmd)) { if (!dn_click(mx, my, w, ctrl)) geo_end(); return 1; }   /* cui_draft_note.c: 0 = the command ends */
+    if (dl_cmd(geo_cmd)) { if (!dl_click(mx, my, w, ctrl)) geo_end(); return 1; }   /* Leader / Witness Line */
     if (dd_cmd(geo_cmd)) return dd_click(mx, my, w, ctrl);   /* cui_draft_dim.c */
     if (dr_placing) {                                   /* flags 0xc: the sketch event (SetupSketchEvent) = accept: the drag entity as the last
                                                            mouse move computed it; none yet (no move since the second pick): computed at the
@@ -340,13 +347,14 @@ int dr_click(float mx, float my, const double w[3], int ctrl) {
 }
 /* what geo_need reports: the first pick takes entities too (auto-highlight on: TurnOnAutoHighlight for entity prompts), the second
    a point, the placement a position ('t', no AutoCursor - get_event 0xc with auto-highlight off, create.md 2.3) */
-int dr_need(void) { return dn_cmd(geo_cmd) ? dn_need() : dd_cmd(geo_cmd) ? dd_need() : dr_placing ? 't' : dr_npick ? 'p' : 'e'; }   /* 's' (Note):
+int dr_need(void) { return dn_cmd(geo_cmd) ? dn_need() : dl_cmd(geo_cmd) ? dl_need() : dd_cmd(geo_cmd) ? dd_need() : dr_placing ? 't' : dr_npick ? 'p' : 'e'; }   /* 's' (Note):
                                                            the sketched point with the live AutoCursor (cui_geo.c geo_cursor_update) */
 
 /* Esc (get_event 2, cad_rundraft.c:3291-3306): a dimension being dragged (local_7a8 = 2) is cancelled and the command restarts;
    otherwise the command ends (a first pick is dropped, the live entity committed). 1 = handled (the command goes on) */
 int dr_esc(void) {
     if (dn_cmd(geo_cmd)) return dn_esc();               /* cui_draft_note.c */
+    if (dl_cmd(geo_cmd)) return dl_esc();               /* Leader / Witness Line */
     if (dd_cmd(geo_cmd)) { int r = dd_esc(); if (r >= 0) return r; }   /* cui_draft_dim.c (-1: as here) */
     if (dr_placing) { dr_restart(); return 1; }
     return 0;
@@ -356,6 +364,7 @@ int dr_esc(void) {
    OK-New commits the live entity and restarts (5). Every exit commits the live entity (LAB_1800404fa) */
 int dr_button(int code) {
     if (dn_cmd(geo_cmd)) return dn_button(code);        /* cui_draft_note.c */
+    if (dl_cmd(geo_cmd)) return 1;                      /* Leader / Witness Line: no panel */
     if (dd_cmd(geo_cmd)) { int r = dd_button(code); if (r >= 0) return r; }   /* cui_draft_dim.c (-1: as here) */
     if (code == 1) { dr_commit_live(); dr_restart(); return 1; }
     return 0;                                           /* 0 / 2: geo_end */
@@ -371,6 +380,7 @@ static int pv_mode, pv_arrows, pv_center, pv_digits, pv_dummy, pv_lock;
 static double pv_ang;
 void dr_panel_body(const CuiPanelOps *ops, void *u) {
     if (dn_cmd(geo_cmd)) { dn_panel_body(ops, u); return; }   /* cui_draft_note.c: every control disabled */
+    if (dl_cmd(geo_cmd)) return;                        /* Leader / Witness Line: no panel */
     if (dd_cmd(geo_cmd)) { dd_panel_body(ops, u); return; }   /* cui_draft_dim.c */
     pv_mode = dr_orient == 1 ? 2 : dr_orient == 0 ? 1 : 0; pv_arrows = dr_S.arrows_out == 1; pv_center = dr_S.auto_align; pv_digits = dr_S.digits;
     pv_lock = dr_locked; pv_ang = dr_hvp;
@@ -400,7 +410,7 @@ void dr_panel_body(const CuiPanelOps *ops, void *u) {
 const char *const *dr_panel_tabs(int *n) { static const char *const two[2] = { "Basic", "Advanced" }; *n = 2; return two; }
 /* the panel values back into the globals (the builder edited the pv_* copies): FUN_18012af20 cases 1 / 3 / 12, FUN_180043cc0 5 / 6 */
 void dr_panel_sync(void) {
-    if (dn_cmd(geo_cmd)) return;                        /* Note: no live control */
+    if (dn_cmd(geo_cmd) || dl_cmd(geo_cmd)) return;     /* Note: no live control; Leader / Witness Line: no panel */
     if (dd_cmd(geo_cmd)) { dd_panel_sync(); return; }   /* cui_draft_dim.c */
     int ch = 0;
     if ((pv_arrows ? 1 : 0) != (dr_S.arrows_out == 1)) { dr_S.arrows_out = pv_arrows ? 1 : 0; ch = 1; }
@@ -572,6 +582,18 @@ int dr_script(const char *st, const char *arg) {
     if (!strcmp(st, "dimdrag") && arg) { double x = 0, y = 0; sscanf(arg, "%lf,%lf", &x, &y); double w[3] = { x, y, 0 }; if (!dr_move(w, 0)) printf("    (no placement)\n"); return 1; }
     if (!strcmp(st, "dimdump")) { dr_dump(); return 1; }
     if (!strcmp(st, "diments")) { dim_ent_dump(); return 1; }
+    if (!strcmp(st, "regenauto")) { printf("    DfRegenAuto %d\n", dim_regen_auto()); return 1; }   /* tests: DfRegenAuto (cui_dim.c) */
+    if (!strcmp(st, "regenall")) { dim_regen_all_cmd(); dim_regen_dump(); return 1; }         /* Drafting > Regenerate > All (cui_dim.c) */
+    if (!strcmp(st, "regenvalidate")) { dim_regen_validate_cmd(); dim_regen_dump(); return 1; }   /* > Validate */
+    if (!strcmp(st, "draftbreak")) { selrun_start(SR_DFBREAK); if (selrun_kind == SR_NONE) dim_break_dump(); return 1; }   /* Break Into Lines */
+    if (!strcmp(st, "draftbreakdump")) { dim_break_dump(); return 1; }
+    if (!strcmp(st, "regenselect")) { selrun_start(SR_DFREGEN); if (selrun_kind == SR_NONE) dim_regen_dump(); return 1; }   /* > Select (Enter ends a
+                                                            selection made after it: the general "enter" step) */
+    if (!strcmp(st, "regendump")) { dim_regen_dump(); return 1; }
+    if (!strcmp(st, "noregen") && arg) {                 /* dialog 2610's scripted answer: noregen:C (the choice 1..4) / noregen:cancel */
+        if (!strcmp(arg, "cancel")) cui_script_noregen_ok = 0; else { cui_script_noregen_ok = 1; cui_script_noregen_choice = atoi(arg); }
+        return 1;
+    }
     if (!strcmp(st, "dimbox") && arg) { dim_box_dump(atoi(arg)); return 1; }
     if (!strcmp(st, "selwinw") && arg) {                 /* tests: the general selection's window between two world points (x0,y0,x1,y1 at z 0), in the view's
                                                             own coordinates as the drag gives them (sel_window_done) */

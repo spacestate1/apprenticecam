@@ -60,7 +60,7 @@ LfaceDialog::LfaceDialog(QWidget *parent, int opcode) : FloatDlg(opcode == LGRVO
     if (opcode == 0x40 || opcode == 0x3f || opcode == 0x44) tabs_->addTab("");
     if (opcode == 0x44) tabs_->addTab("");
     connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { if (filling_) return; run([i] { lface_set_page(i); }); });
-    for (int k = 0; k < (opcode == 0x44 ? 4 : opcode != 0x42 ? 3 : 2); k++) { page_[k] = new QWidget(b); page_[k]->setGeometry(4, tabH + 2, pg.width(), pg.height()); }
+    for (int k = 0; k < (opcode == 0x43 ? 5 : opcode == 0x44 ? 4 : opcode != 0x42 ? 3 : 2); k++) { page_[k] = new QWidget(b); page_[k]->setGeometry(4, tabH + 2, pg.width(), pg.height()); }
     for (const LfCtl *c = tbl; c->text; c++) {
         QWidget *p = page_[c->page];
         QRect r = chainDu(this, c->x, c->y, c->w, c->h);
@@ -134,7 +134,7 @@ void LfaceDialog::refresh() {
     for (int k = 0; k < tabs_->count(); k++) { char tt[120]; lface_tab_text(k, tt, sizeof tt); tabs_->setTabText(k, QString::fromUtf8(tt)); }
     tabs_->setCurrentIndex(lface_page);
     /* the Plunge Cut Parameters dialog (lface_sub 2) is modal: it covers the pages, the tabs and the sheet's buttons wait */
-    for (int k = 0; k < 4; k++) if (page_[k]) page_[k]->setVisible(lface_sub ? k == 2 : k == lface_page);
+    for (int k = 0; k < 5; k++) if (page_[k]) page_[k]->setVisible(lface_sub ? k == lface_sub : k == lface_page);   /* (Cutoff: 2 / 3 / 4 its sub-dialogs) */
     tabs_->setEnabled(!lface_sub); if (okBtn_) okBtn_->setEnabled(!lface_sub); if (cancelBtn_) cancelBtn_->setEnabled(!lface_sub);
     int nr = lface_tool_rows();
     list_->setRowCount(nr);
@@ -143,6 +143,8 @@ void LfaceDialog::refresh() {
     if (lface_tool_row() >= 0) list_->selectRow(lface_tool_row());
     for (const Ctl &k : ctls_) {
         const LfCtl *c = k.c; char t[200];
+        if (opcode_ == 0x43 && c->page >= 2) k.w->setVisible(lface_ctl_visible(c) != 0);
+        if (opcode_ == 0x43 && c->page == 2) k.w->move(k.w->x(), chainDu(this, c->x, lcut_ctl_y(c), c->w, c->h).y());   /* SwapRadius (spindle 1) */
         if (c->role == LFR_GRV_TEXT) { lface_ctl_text(c, t, sizeof t); k.w->setVisible(lface_ctl_visible(c) != 0); if (auto *g = qobject_cast<QGroupBox *>(k.w)) { g->setTitle(QString::fromUtf8(t)); g->setEnabled(lface_ctl_enabled(c) != 0); } continue; }   /* (the corner dwell group's text) */
         if (opcode_ == 0x44 && (c->role == LFR_STATIC || c->role == LFR_GROUP)) { k.w->setVisible(lface_ctl_visible(c) != 0); continue; }   /* (Groove: the shape page hides its labels / group boxes for the chain) */
         if (c->role == LFR_STATIC || c->role == LFR_GROUP) continue;

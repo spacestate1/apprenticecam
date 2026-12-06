@@ -388,3 +388,251 @@ base ordinate moved alone: its children re-pointed in the session and the writte
 The parts dumps print each record's id and resolve an ordinate's base pointer to the base's id.
 DM-6 (c) scene: dim_xf_rotate (geometry + two dimensions rotated 30 degrees: view 19 made, written in the part (the parts dump lists views
 above 18) and in the project's VIEW line; project reopened and written again - equal; the written part reopened).
+
+## 7. Drafting > Regenerate (2026-12-04, branch draft-next)
+
+Commands (mccad FUN_18003f630, decomp/draft/cad_rundraft.c 1623-1642): All 0x9487 DfRegenProc('A'); Automatic 0x9488 DfRegenAuto =
+!DfRegenAuto then DfRegenProc('R'); Select 0x9489 select_ents(GetCoreString 0x94c, mask 0x70) then DfRegenProc('S'); Validate 0x948a
+DfRegenProc('V'). Update handler (l.237-277): every one enabled unless DfActive; Automatic checked when DfRegenAuto and not DfActive.
+
+mccore (2017):
+* DfRegenProc @180303820: nothing while DfActive. 'A' FUN_180303100: UndoTransStart, DfRegenDatabase(1, 0, 0, 0, 1, undo), commit. 'R':
+  DfRegenAuto -> DfCheckForRegen(false). 'S' FUN_1803039c0: no selection -> message 27802 "Select drafting entities and try again.",
+  else DfRegenDatabase(1, 4, 0, 0, 1, undo). 'V' FUN_180303a20: DfRegenDatabase(1, 0, 1, 1, 1, undo).
+* DfCheckForRegen @180303000: not while DfActive / DfRegenDisabled / DAT_1813d8cea; (param true: only when the task pump is idle);
+  FUN_1802f1f70 (empty), FUN_1803038e0 (any drafting entity DraftIsDirty) -> DfRegenDatabase(0, 0, 0, 0, 0, IsUndoTransActive()).
+* DfRegenDatabase(msg, selmode, force, p4, keep_bit8, undo) @180303140: refuses while DfActive unless force, or while already running;
+  selmode != 0 -> set_clr_sel_bits(0x800, ...) marks the selection and DfDbGet takes the marked ones; DAT_1812d9971 = msg; per entity
+  put_special_undo(3, ..) when undo, DfRegenEnt(ent, first, force, p4); a 5 answered in the failure dialog (DAT_1813d8ce3) stops the
+  loop. With msg: accessed (DAT_1813d8cd4) == 0 -> 27020 "Regeneration not required."; regenerated (DAT_1813d8cd8) > 0 -> box 0x2ee,
+  caption 27007, text 27008 "%ld accessed, %ld regenerated, %ld cleaned" formatted with the two counters only (the third %ld undefined:
+  user decision DN-1); else 27029 "No drafting entities regenerated.".
+* DfRegenEnt @180303610: without force only DraftIsAssoc entities; regenerated when DraftIsDirty or force: D_ID FUN_1803042b0, the
+  others FUN_180304c80 (notes / labels / leaders: NOT PORTED). FUN_1803047c0 (a valid result): body copied (D_ID 0x7a8 bytes from +0x68,
+  others 0x160), sel bit 8 when keep_bit8, rewrite_ent, counter cd8 + 1. FUN_1803046c0 (a failed one): DfRegenAuto = 0; with msg the
+  dialog FUN_1802fc570(MainFrame, &choice, message) - NOT DECODED -; choice 1 or 3 -> DfTurnOffOrdAssoc + DfTurnOffApAssoc, rewrite.
+
+Ported: Automatic (cui_dim.c dim_regen_auto_cmd over rg_pass; no undo step, as DfRegenDatabase's undo = IsUndoTransActive() = 0;
+scene dim_regen_auto; the check mark not shown: DN-2). Greyed (NOT DECODED / NOT PORTED): All, Select, Validate - the failure dialog
+FUN_1802fc570, the note regeneration FUN_180304c80, and the undefined third number (DN-1).
+
+### 7.3 Regenerate All / Select / Validate (2026-12-05, branch draft-next2; decomp/draft/regen_core.c, regen_note.c, regen_note2.c, noregen_dlg.c)
+
+Corrections to the text above: the end text 27008 gets THREE values - the disassembly at 1803034c7-1803034d8 pushes DAT_1813d8cdc
+(cleaned) as the third (user decision DN-3); and the failure dialog / the note regeneration are now decoded:
+* Counters: DAT_1813d8cd4 accessed (+1 at the start of each type's regeneration in FUN_1803042b0 and in FUN_180304c80), cd8
+  regenerated (FUN_1803047c0), cdc cleaned (FUN_1803047d0: a D_ID whose regeneration failed but that is no longer DraftIsDirty is
+  rewritten unchanged). FUN_1803062a0 zeroes them, called from DfRegenEnt only for the first entity. The boxes: message_box_ync with the
+  caption mccoreres 750 "System Message" (dbmmess_mbok(0x2ee) / FUN_180242fa0), the 27007 / 27008 lines joined with "\n".
+* FUN_1803042b0 (D_ID): DAT_1813d8cd1 = force (FUN_180303a80: every aPoint taken as changed and the updated one copied), cd2 = p4 (the
+  cursor = the stored placement +0x310 through view_to_world for linear / angular / circular / perpendicular / point / tangent; an
+  ordinate takes +0x310 as its text point), DraftGlobalsFromDim, the failure message id DAT_1813d8ce4 (set only with msg): angular
+  0x6992 = 27026 "Angular alignment no longer valid.", perpendicular 0x6991 = 27025 "Perpendicular alignment no longer valid.", a
+  circular dimension whose style must change asks Yes / No ("System Message": 27022 "Quadrant for linear format no longer valid." /
+  27023 "Dimension was regenerated using RD format." / 27024 "Store dimension in new format?") and No fails with 0x698e.
+* FUN_1803046c0 (a failure): DfRegenAuto = 0; with msg: the choice DAT_1813d8ce8 (static) is reset for the first entity; a 3 / 4
+  ("Do not display this message again") skips the dialog for the rest of the run; else CNoRegen (FUN_1802fc570 -> FUN_1802fa2b0,
+  mccoreres 2610 "Warning...", 171 x 88 du: static 2656 "Cannot regenerate drafting entity", 2659 the message, checks 2657 "Remove
+  associativity from drafting entity" / 2658 "Do not display this message again", OK / Cancel / Help). OnInitDialog FUN_1802fb9d0:
+  2657 for a choice 1 / 3, 2658 for 3 / 4. OK FUN_1802fbde0: choice = 2 - (2657) + 2 x (2658). Cancel (1802faf10) sets its own copy to
+  5 and ends with IDCANCEL, so the caller's choice is not written (5 never stops the loop). Choice 1 / 3: DfTurnOffOrdAssoc (+0x108 /
+  +0x123 = 0) + DfTurnOffApAssoc (FUN_1802f20a0: +0x7ca = 0, every counted aPoint 'K' at aPoint2Plane(view +0x328, depth +0x320)),
+  rewrite_ent.
+* FUN_180304c80 (notes / labels / leaders; the comment in cui_dim.c above dfr_note has the full list): FUN_180303a80 never fails (an
+  aPoint that cannot be evaluated becomes 'K'), so a note always regenerates; its leaders' arrow style / size are set to the first
+  leader's; with force a label whose font_attr is not InitNoteFA's (fa +0 / +8 / +0x5a bits 0xfff0) runs df_reset_ldr_arrows +
+  df_adjust_ldrs (NOT PORTED: refused); a leader / witness (kind < 2) has its anchor +0x70 / +0x1a8 moved to its first point;
+  DfRemoveMTID(note, 0) before and after (an array of < 5 points none associative becomes inline points). mTableCopyNote's new
+  memory-table ids: user decision DN-4.
+
+Ported (cui_dim.c df_regen_db / dfr_note / rg_dialog; cui_attr.c SR_DFREGEN; Qt hook_noregen_dialog; script steps regenall,
+regenvalidate, regenselect, regendump, noregen:C|cancel): All, Select (prompt mccoreres 2380 "Select entities"; the selection's mask
+0x70 NOT PORTED - any entity can be picked, only drafting ones regenerate), Validate; one undo step (U_DRAFTEDIT with the note
+transaction). NOT PORTED: config 15006 "Mark regenerated entities as System Result?" (the result marks; off in the user's config), the
+selection colour while the dialog is up, Help.
+
+Oracle (tools/tests/draft_regen_test.sh, 2026-12-05): Validate on the 390 corpus .mcam parts with drafting records, exported, the
+drafting records compared with the part's own (Mastercam's). Struct padding / stale bytes Mastercam's writers leave (a witness /
+leader slot's points past its count, a slot that is off, the text buffer past its NUL) are not compared. 224 parts: nothing changed (the
+export writes nothing - every record as stored). Notes 1163: EQUAL 1124, NEAR 9, APOINT-UPDATED 9 (only leader aPoints re-evaluated: an
+'E' aPoint becomes '1' / '2' with the exact end, FUN_180024870), MTID-REMOVED 21 (DfRemoveMTID(note, 0): a non-associative array made
+inline - Mastercam's own step), DIFFER 0. Leaders 122: EQUAL 102, MTID-REMOVED 20. Dimensions 1181: EQUAL 488, NEAR 228 (1e-9), DIFFER
+465 - the regeneration engines (dc_calc_linear / _ang / _circ / ordinate / point, shared with the creation oracles, e.g.
+draft_create_test 533 / 706 linear) differ in text placement / leader layout / font_attr and the mode words +0x7a2..+0x7a9 (stored
+0xffff, ours 1: create_port.md "old 0xffff modes"); a sample of 14 parts lists the fields (scratch aggregation, not kept). Not a
+Regenerate-specific gap; NOT closed here (classified and partly closed: section 13). 2 parts load nothing to regenerate (Rubix disassembled*.mcam, 2020 format).
+FIXTURE PLATE.mcam: "20 accessed, 2 regenerated, 18 cleaned" - its 18 ordinates fail the forced regeneration (FUN_1803053a0 runs only with +0x123 set) and are not dirty, so FUN_1803047d0 counts them cleaned (DN-3).
+
+Other Drafting commands still greyed after this branch (not decoded far enough to port): Cross Hatch (FUN_18003c9d0: FUN_180051e50,
+chain_it(0x9c54), FUN_1800513c0), Smart Dimension (0x948b, the dimension loop's smart mode), Multi-Edit (0x9485: select_ents 0x94c mask
+0x70, FUN_18004f950), Break Into Lines (mccadutil break_draft_XH_CD), Ordinate Window (0x947c FUN_18003e2f0, dialog 2533; create.md 9.4).
+
+## 8. Multi-Edit (0x9485) - decoded, NOT PORTED (2026-12-05, branch draft-next3; decomp/draft/dn3_cad_cmds.c, dn3_multiedit_core.c, regen_note.c, regen_core.c)
+
+The command (mccad FUN_18003f630 case 0x9485, cad_rundraft.c 1609-1617): `select_ents(GetCoreString 0x94c, mask 0x70, .., 2, .., true)`
+(drafting only: notes / labels 0x10, witness / leader 0x20, dimensions 0x40); a selection -> **FUN_18004f950** (dn3_cad_cmds.c 173):
+* FUN_1800505d0: `df_selected()` (DfDbGet mode 5: any selected drafting entity), else mccadres 0x6c9a = 27802 "Select drafting entities
+  and try again." (FUN_18012ae10 -> df_get_msg_MCCAD). DfActive = 1, DraftGlobalsSave, the two local diff masks and
+  `multi_edit_enabled` (draftboolean_type, 0x50 bytes) zeroed.
+* Each selected entity (DfDbGet(1, .., 4)): counted; a dimension whose text has no tokens (+0x7a0 set and !DfEntHasTokens) does not set the
+  "has a value" flag (cVar21); `FUN_180050600(multi_edit_enabled, ent)` (dn3_cad_cmds.c 927) switches on the dialog fields that apply to
+  the entity's kind (dimension +0x308 type 0..6, note kind +0x68); DraftGlobalsSave, DraftGlobalsFromNote / DraftGlobalsFromDim,
+  `set_pm_from_globals(pm)` (mccore @180316090: the globals -> draftpm_vars_type, 0x180 bytes; angles in degrees), DraftGlobalsRestore.
+  The first note becomes the note reference, the first dimension the dimension reference; every later one compared with it:
+  FUN_1800502c0 (notes) / FUN_18004fda0 (dimensions) set a "differs" flag per field (doubles by `tol`, a few always set).
+* More than 0 entities: `multi_edit_enabled[0x25]` (leading zeros) and `[0x4a]` (trailing zeros) = the "has a value" flag. One entity:
+  its own globals (DraftGlobalsFromNote / FromDim); several: `set_globals_from_diff(ref, diff)` (mccore @180314e60) for the note and the
+  dimension reference - every field that does NOT differ is taken into the session globals. Then **FUN_180050580**: multi_edit_changed
+  zeroed, `multi_edit_active` = 1, **CfgDimX_dialog(MainFrame, 100)** (mccore @180170210: in multi-edit mode the Drafting Options dialog
+  mccoreres 280 / CCfgDimDlg with the pages 306 DIMATTR, 308 DIMTEXT, 310 NOTETEXT, 312 WITLDR, 314 DIMSET - the ones the enabled mask
+  needs); OK -> **DfRegenMultiEdit** (mccore @180303750, regen_note.c 640-680): UndoTransStart, DAT_1813d8cd3 = 1, DAT_1813d8ce0 = 0,
+  `DfRegenDatabase(0, 4, 1, 1, 1, IsUndoTransActive())` (no end message, the selection, forced, the stored placement, sel bit 8 kept),
+  commit / terminate. multi_edit_active = 0, DraftGlobalsRestore, DfActive = 0.
+* In the regeneration (FUN_1803042b0 regen_core.c 438, FUN_180304c80 964, the ordinate children 2441): with DAT_1813d8cd3 and the entity
+  selected (sel bit 0x800) `FUN_1803153f0` (regen_core.c 2995) overwrites, after DraftGlobalsFromDim / FromNote, every global whose
+  `multi_edit_changed` flag the dialog set with the dialog's value (pmvars). A failure asks once (FUN_180302cf0, regen_note.c 553: Yes / No
+  box 0x2ee, mccoreres 0x6988 = 27016 "Remove associativity from selected drafting entities"; the second string's id is dropped by
+  Ghidra - NOT DECODED) whether to remove the associativity (DAT_1813d8ce0: 2 yes, 1 no):
+  DfTurnOffOrdAssoc + DfTurnOffApAssoc + rewrite_ent.
+
+NOT PORTED (the button stays greyed): the Drafting Options dialog itself (mccoreres 280 and its five pages, 214 controls; the pages'
+DDX / enable logic against multi_edit_enabled and the writers of multi_edit_changed are NOT DECODED - only CfgPageNoteTextDialog has a
+class of its own, the others run through CCfgDlg's page code). Without it Multi-Edit has no way to enter values. The rest above
+(selection, masks, the apply through df_regen_db with the overrides) is small once the dialog exists; df_regen_db already runs the
+selection mode 4 / force / p4 path Validate uses.
+
+## 9. Break Into Lines (break_draft_XH_CD) - ported (2026-12-05, branch draft-next3; decomp/draft/dn3_break_lines.c)
+
+The ribbon button runs mccadutil.dll `break_draft_XH_CD` @180064ff0 (layout.txt: FT break_draft_XH_CD, MCCADUTIL.DLL):
+* `select_ents(mccadutilres 0x1747 = 5959 "Select draft, cross hatch, or copious data entities to decompose.", mask 0x1870, mode 2)`
+  (notes 0x10, witness / leader 0x20, dimensions 0x40, cross hatch 0x800, copious data 0x1000); a selection -> UndoTransStart,
+  `rewind_dl_db(4, 0x1870)` and per entity (`get_dl_db_ent`, Esc tested between them): `delete_ent(eptr, 1, 0, 0, .., 0)`, then a
+  cross hatch / copious data entity is drawn by draw_ent with `draw_cd_xh` = 0, anything else goes to mccore **save_draft_as_geo**
+  @180314df0. Nothing taken -> UndoTransTerminate, else UndoTransCommit (one undo step).
+* save_draft_as_geo: DAT_1813d8f08 = 1, then draw_dimension / draw_note (@1803134b0 / @180313730) with main_color; DAT_1813d8f08 = 0.
+  With the flag the drawing primitives store instead of draw: FUN_1803144a0 (a line, length >= tol) and FUN_180314360 (an arc, radius
+  >= tol, the a_3d in its view as given) build an L_ID / A_ID with main_level, main_attrib and store_ent(.., main_color); the text
+  goes through drw_string mode 1 (FUN_180313380 / draw_note: CDrawString +0x118 = 1): every buffered stroke segment one L_ID
+  (FUN_180317570, text1.c 517-557: no length test; level / attributes / colour CDrawString +0x134 / +0x120 / +0xc8 = main_level /
+  main_attrib / main_color, text1.c 1307-1314). Arrowheads (FUN_1803126e0): the filled styles store their outline - 2 its three lines,
+  5 its circle, 7 its four lines - the gl_fill_* fill is only drawn (graphics_support 1).
+* draw_dimension / draw_note store nothing for an entity they do not draw (view not the graphics view without iso_view_dimensions,
+  level hidden, +0x7ca / +0x1a0 = 0x63); the entity is deleted all the same.
+
+Port: viewer/draft.c store mode (DraftOut.line / .arc: line2 / arc2 / the text runs / the filled arrows as above; draft_render_one),
+viewer/core_ui/cui_dim.c dim_break_run (selection run SR_DFBREAK, cui_attr.c; Qt mainwindow.cpp FT break_draft_XH_CD; script steps
+draftbreak / draftbreakdump). Lines / arcs made with the main level / colour / attributes (geo_level / geo_color / attr_new_ent), the
+drafting entity deleted (mod_del), one undo step (mod_begin / mod_end); saved as ordinary lines / arcs. Ours: an arc with a negative
+sweep is stored counter-clockwise (the app's arc convention; none in the corpus, ARCS-CW 0); an entity whose drawing meets a case
+draft.c does not port (TrueType text, text paths, a %v format, a view the part does not define - DraftStats.skipped) is left as it is
+and named in a message. NOT PORTED: cross hatch / copious data entities (none exist here), the select_ents mask (any entity can be
+picked, only drafting ones are broken - as Regenerate > Select), the Esc between entities.
+
+Oracle (tools/tests/draft_break_test.sh, 2026-12-05): every drafting record of the 390 corpus parts with drafting, broken by draft.c's
+store mode and by mccore.dll's own save_draft_as_geo through tools/peloader (`--dgeo`, tools/peloader/mccore_dgeo.c: store_ent,
+mTableFindData, the views, the Mastercam.dll state answered; drw_string hooked - the CDrawString fonts are not loaded there, so the text
+strokes are not compared; with DGEO_NOTOKENS the value formatting too, where its MFC calls are not answered): **2456 records EQUAL,
+0 DIFFER** (10578 lines + 220 arcs, same order, within 1e-9), 10 SKIP (dimensions in part-defined views draft.c does not read); the
+dimension value texts drawn: **746 / 746 equal** to the DLL's DfCheckForTokens text. Scenes dim_break (one dimension: 61 lines, undo /
+redo, export / reopen), dim_break_all (Ctrl+A: 10 dimensions, 1078 lines, the geometry untouched; undo), dim_break_note (ROTATE: notes /
+labels, 2341 lines + 2 arcs), dim_break_none (a line selected: nothing broken).
+
+## 10. Cross Hatch (doDraft_HATCH) - decoded, NOT PORTED (greyed; decomp/draft/dn3_cad_cmds.c, dn3_fill_hatch.c)
+* mccad FUN_18003c9d0: refused while DfActive; FUN_180051e50 = the "Hatch" dialog (mccadres 455, CHatchAttr ctor FUN_180050df0;
+  RegisterVariable(hatch_spacing, 7.0, 0.1); the user-pattern dialog is 563); OK -> `chain_it(0x9c54, &chains)`; chains ->
+  FUN_1800513c0: `hatch_tuple_max = get_max_n_surf_patches() * 0x30 / 3`, hatch_points = calloc(.., 0x18) (27920 0x6d10 when it fails),
+  `fill_hatch(chains, hatch_angle, hatch_spacing, hatch_style, &hatch_pat[hatch_style])` (hatch_sty 0x28 bytes).
+* mccore fill_hatch @18037eca0: UndoTransStart, the active plane saved / set, message 0x14cd; depth = the chain depth (3D construction
+  view) or constr_depth (+ the active origin's view z); `chains_to_pock_bounds(.., 0.001)`, sort_pock_bounds / merge_pock_bounds /
+  sort again, extract_pocket; per family (one, or two when hatch_sty+0x21 != 0: the second at +90 degrees with the pattern at +0x10):
+  rotate_pock_bounds(-angle), build_pock_bound_info, **FUN_1808ed650** (the hatch line generator over the pocket bounds, driven by the
+  globals h_pattern / hatch_num_lines / hatch_counter / rough_step / rough_angle: NOT DECODED); then FUN_18037e9d0(style + 0x1f, 1,
+  hatch_points, hatch_tuple_count): make_copious_data_from_pts (the CD_ID, form 31) + an XH_ID record (0x1000) pointing at it,
+  write_ent both, draw_ent. Records: records.md 4.
+* What remains: FUN_1808ed650 and its pattern handling, the hatch_pat table (hatch8.dat: the pattern file, NOT DECODED), dialog 455 /
+  563 handlers, and XH_ID / CD_ID entities in the app (load / draw / select / save / undo - none today; draw_cross_hatch is records.md
+  4). Oracle when ported: fill_hatch through peloader on chains (corpus: 3 hatches, TUTORIAL #7).
+
+## 11. Ordinate Window (doDraft_DIMENSION_ORD_WINDOW) - decoded in part, NOT PORTED (greyed; decomp/draft/dn3_cad_cmds.c, dn3_ordwin.c)
+* mccad FUN_18003e2f0: refused while DfActive; dialog **2533 "Ordinate Dimension: Automatic"** (FUN_180034950; its 0xd0-byte
+  settings DAT_180692610 copied in / out by FUN_180035450 / FUN_180034e00 at dialog +0x47a8); OK and (settings +0xaa or +0xa9) ->
+  prompt 0x697b + 0x6c58 + 0x6c9b + 0x6c9c joined with "\n", `get_window(prompt, mask 0x48f, ..)`; the entities ->
+  FUN_18003bb00: FUN_18003af90 collects up to 1000 aPoints (the origin: settings +0x10 if +0x08 is set, else +0xc0 / +0xc8 at
+  constr_depth or select_origin; points 'P', line / arc ends '1' / '2' when +0xab / +0xad, arc centres 'C' when +0xa8 (+0xac: full
+  circles only); 'K' with DfAssoc off) and the window's extents; FUN_180041160 checks them; then, with leading_zeroes / ord_arrowhd /
+  ord_neg_sign set from settings +0xaf / +0xae / +0xb0 for the run, FUN_18003bed0 per side (0 / 1 when +0xa9 = horizontal ordinates,
+  2 / 3 when +0xaa = vertical) builds each ordinate (InitDIM, aPoint2Plane, FUN_18003aaa0 / FUN_18003ae40 placement, store_ent,
+  align_ordinate_quiet); one undo step.
+* What remains: dialog 2533's 24 controls (their DDX onto the 0xd0 settings, NOT DECODED), FUN_18003aaa0 / FUN_18003ae40 (the
+  placement along each side), FUN_180041160's tests, and the strings 0x697b / 0x6c58 / 0x6c9b / 0x6c9c. Oracle when ported: the
+  ordinate records against the corpus Ordinate parts (as draft_ord_test).
+
+## 12. Smart Dimension (doDraft_SMART, 0x948b) - NOT PORTED (greyed)
+Decoded pieces and what is missing: create.md 2 and 11 (its own state machine - masks 0x77 / 7 / 0xf, the arc-style argument, the
+unlocked linear orientation via determine_hvp, the hand-off to the circular / angular / perpendicular / tangent / point branches that
+are in the app as their own buttons). Not started in this branch.
+
+## 13. Regeneration accuracy against mccore's own regeneration (2026-12-05, branch dim-accuracy)
+
+### 13.1 The DLL oracle (tools/tests/draft_dregen_test.sh, tools/peloader/mccore_dregen.c)
+`draft_dregen_test.sh OUTDIR REGENDIR` takes a `KEEP=1 draft_regen_test.sh REGENDIR` run (each part after Regenerate > Validate in the
+app, kept as keep/N.mcam) and regenerates every dimension record of the part with mccore.dll's own FUN_1803042b0 (the D_ID branch of
+DfRegenEnt: DraftGlobalsFromDim, the per-type regeneration, FUN_1803047c0) through `tools/peloader mccore.dll --dregen CASE`, in a
+fork per record. Inputs: the part's views (draft_break_test --case), the system tolerance, the referenced entities, the stored record,
+and the app's regenerated record - FUN_180303a80 (the aPoint update) is hooked to copy the app's evaluated aPoint, so the oracle checks
+everything after the aPoint evaluation. Hooks (each cited in mccore_dregen.c): FUN_1803047c0 prints the result; get_ext = the app's
+stroke-font port; DraftIsDirty false; world_to_view / view_to_world / arc_ep_3d with the part's view matrices; constr_view_3d reads
+mccore's own constr_view_is_3d export (DraftGlobalsFromDim l.606 sets it from +0x7d0); DraftGlobalsSave / Restore, the active-plane
+calls (FUN_18030bae0, SetActivePlane, GetPlanePtrByID, ActiveOriginIsOn, GetCoordinateDisplay) are no-ops; the MFC / CRT are the real
+VC120 DLLs. Verdicts per record (draft_dregen_test.py, the draft_regen_test masking): DLL=APP, DLL=APP-STORED-DIFFERS (Mastercam
+2017's regeneration gives what the app gives, not the stored bytes), DLL=STORED (the app is wrong), NEITHER.
+Known oracle limits: the 8 jogged CAVITY ordinates (+0x123 path: the DLL gives 2 leader points where the stored record and the app have
+4 - the hooks miss an input, NOT DECODED); CPLANE-NORMAL #33 (the DLL places the text at the view origin: the part's view not resolved
+by the hooks).
+
+### 13.2 Comparator: wl+0x90..+0x97
+make_wl_single @180254950 (core_draft_rec.c 2779-2830) writes a witness / leader slot's +0x84 and +0x88 but never +0x90; the per-type
+layouts build the slot on the stack, so mccore's own regeneration leaves stack bytes there (the DLL oracle: OFFSET.mcam #1626, -0.0045
+or 0xfeff... in +0x90). draft_regen_test.py / draft_dregen_test.py no longer compare it (like the slots' padding).
+
+### 13.3 The 465 baseline DIFFER records by cause (draft_regen_test before this branch: 488 EQUAL / 228 NEAR / 465 DIFFER)
+| cause | linear | angular | circular | point | tangent | total | after |
+|---|---|---|---|---|---|---|---|
+| A. wl+0x90 tail: uninitialized stack bytes (13.2) - comparator | 52 | 0 | 0 | 0 | 0 | 52 | 0 (EQUAL / NEAR) |
+| B. DraftGlobalsFromDim / FUN_18030af70 globals only: mode words +0x7ac / +0x7ae (old 0xffff -> 3 / 3; non-linear-format types 3 / 3), arrows out, leader style, font_attr flag bits | 88 | 0 | 70 | 0 | 4 | 162 | 0: all 162 = mccore |
+| C. the same globals + the layout they drive (circular leader layout with arrows out / leader mode; angular extension 0 -> 0.125) | 6 | 8 | 42 | 0 | 2 | 58 | 6: 52 = mccore; left WEDGE WITH ARC #299 x2 (ap1), CPLANE-NORMAL #32 / #33 x2 each (oracle, 13.1) |
+| D. stored record not reproduced by mccore 2017 itself (DLL=APP-STORED-DIFFERS: written by another version / the creation path) | 123 | 38 | 25 | 4 | 0 | 190 | unchanged (Mastercam's behaviour) |
+| E. the app's layout differs, mccore = stored (DLL=STORED): CREATE_Relief_Groove #826 x2 (lathe view, text mirrored about the dimension's midpoint, anchor 2 for 1), CREATE_ARC #265 (text 1.0 to the right, 2 leader points for 4) - NOT DECODED (not traced) | 3 | 0 | 0 | 0 | 0 | 3 | unchanged |
+| total | 272 | 46 | 137 | 4 | 6 | 465 | |
+
+Classes B / C are mostly records stored with modes the regeneration rewrites: after the fix the app equals mccore's output, which still
+differs from the stored bytes (so draft_regen_test's DIFFER count does not move for them - they move from NEITHER to
+DLL=APP-STORED-DIFFERS in the DLL oracle).
+
+### 13.4 Fix: DraftGlobalsFromDim's dd_global / font globals and FUN_18030af70 (viewer/draft_create.c dc_globals_dd, dc_fa_from_dim)
+* Modes (core_draftwf.c 692-703): _DAT_1813d61fe (witness / leader mode, u32 +0x7ac) only when df_linear_format @180243400 holds (linear,
+  perpendicular, tangent, a circular of style 0) or the type is angular; else 0x30003. _dd_global = +0x7b0, DAT_1813d6202 = +0x7b4.
+* FUN_18030af70 (asm 18030af9d.., every compare unsigned): dd_global > 1 -> 0, arrow style > 10 -> 0, witness / leader mode > 3 -> 3,
+  leader style > 1 -> 0, tolerance modes > 2 -> 0, draft_scale (< 2 tol or > 1e6) -> 1, witness_gap < 2 tol -> 0.25, witness_extension
+  < 2 tol -> 0.125, tol_text_height -> 0.125, arrow size -> 0.25 / 0.0833 (only when set from a leader), coordinate_format > 4,
+  fraction_units > 5, DAT_1813d5628 > 3, radius_format > 2 -> 0, num_digits > 10 -> 3 (angular 2), DAT_1813d5624 > 3 -> 0; the font
+  globals (alt_chr_exp, alt_font, alt_height, chr_exp, chr_rot kept only at +-pi/2, dim_text_angle, dim_text_height, slant,
+  extra_sp / extra_ln_sp (< 2 tol or > 1e4), font, text_path); the tolerances' +-5e37 (l.669-680).
+* The font_attr the regeneration computes with is init_attribs_dim @1802524b0 over those globals (l.611-646), not the stored font_attr:
+  the flag word bits init_attribs_dim does not set are 0.
+* NOT PORTED: FUN_180308a70 / FUN_180308a40 (a font index >= DAT_1812d9865 that FUN_180365e60 rejects -> 0), DAT_1813d5630's
+  bit-field clamps (the dimension font_attr is rebuilt anyway), the line-style globals DAT_1812ab030..034.
+
+### 13.5 Results (2026-12-05)
+* draft_regen_test (390 parts): dims 488 EQUAL / 228 NEAR / 465 DIFFER before; with the comparator of 13.2 532 / 236 / 413 for the
+  baseline and identically 532 / 236 / 413 after the fix - every part's line equal (the fixed records move inside DIFFER: the stored
+  bytes are not what Mastercam 2017 writes either). Notes 1124 EQUAL / 9 NEAR / 9 APOINT-UPDATED / 21 MTID-REMOVED, leaders 102 / 20:
+  unchanged, 0 unexplained.
+* DLL oracle (1181 dimension records, same oracle both sides): DLL=APP 743 / DLL=APP-STORED-DIFFERS 190 / DLL=STORED 3 / NEITHER 245
+  before; 743 / 404 / 3 / 31 after. The 31: CAVITY ordinates 16 and WEDGE WITH ARC #302 / #303 x2, CPLANE-NORMAL #32 / #33 x2,
+  BARRELCAM DRAWING #30941 x2, AXIS SUBSTITUTION - CONICAL HELIX DRAWING #3698 x2, CREATE_LINES #13 (app = stored, the DLL run differs:
+  oracle inputs, 13.1) and WEDGE WITH ARC #299 x2 (the first aPoint: NOT DECODED).
+* Creation oracles unchanged: draft_create 533 / 706 (2017) + 0 / 271 (old), draft_circ 132 / 164 (its build line was broken by
+  draft-next3's dc_calc_orient_ang move: fixed), draft_ang 85 / 144 + 14 / 24, draft_ord 126 / 153, draft_pt ALL OK, draft_tan 1 / 1 + 3 / 7.
+* Open (NOT DECODED, not traced): class E - CREATE_Relief_Groove #826 (lathe view: our dc_calc_linear mirrors the text about the
+  dimension's midpoint, anchor 2 for 1), CREATE_ARC #265 (text +1.0, 2 leader points for 4); WEDGE WITH ARC #299 (ap1).

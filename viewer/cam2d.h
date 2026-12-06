@@ -164,6 +164,8 @@ typedef struct {
     int drill_cycle;         /* drill: Mastercam cycle (op +0x1228): 0 Drill/Counterbore, 1 Peck Drill, 2 Chip Break, 3 Tap, ...
                                 (mccoreres 7645 + 11 n); 0 / 1 / 2 are posted (G81 / G83 / G73); 3 / 4 and a dwell only with
                                 MCAM_DRILL_CYCLES=1 (batch 8, nc_post.c) */
+    int drill_sort;          /* drill: the points' sort method, record 0x126a (op +0x1202; mcmill FUN_1800711b0 / tp_pt_mgr):
+                                0 Off, 1..16 2D sort, 17 Point to Point (viewer/drill_sort.h, formats/drill_sort.md) */
     double drill_dwell;      /* drill: dwell, record 0x1250 (P10112; bnci_wr_81 +0x38) - posted only with MCAM_DRILL_CYCLES=1 */
     double drill_bt;         /* drill: tip comp breakthrough amount, record 0x1260 (HSTDrillTipCompPage 1338; bnci_drill_depth
                                 0x1800694d0 subtracts it with the tip length when tip comp 0x1268 is on) */
@@ -312,6 +314,9 @@ typedef struct {
     int lf_opcode, lf_src;   /* with lf_new: the lathe opcode made (0 = 0x42 Face, 0x3d Finish: lathe_newop.c lnop_*) and the stored op InitOperation
                                 copied (list_op_get_prev with config 17028 = y; 0 = the defaults file's op). Project lines `P lf_opcode` / `P lf_src`
                                 (written only when not 0) */
+    int lco_type, lco_src;   /* a new Lathe Cutoff's cut point TP (tp_pick.c tpp_assoc, formats/lathe.md 15.8): 0 / 'P' = a new point entity at
+                                holes[0] (z lco_z); '1' / '2' = the line with idn lco_src kept, t lco_t. Project lines `P lco_*` (written when not 0) */
+    double lco_t, lco_z;
     /* dynamic family */
     int dyn_outside;         /* 1 = material can be entered from outside the chains (open edges) */
     double min_rad_pct;      /* min toolpath radius, % of D */
@@ -371,7 +376,10 @@ typedef struct {
                                 record +0x2f4 / +0x5bc by the save; 0 = the part's default group (mcam_saveops.c my_group) */
 } CamParams;
 
-typedef struct { double x, y, d; } Hole;           /* d = circle diameter (0 for a point) */
+typedef struct { double x, y, d, z; int num; char name[41]; } Hole;   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
+                                record's +0xa8, mcmill bnci_drill l.69757 takes the point's 3D position); num = its "Point n" name number
+                                (TP +0x116, mcam_saveops.c; 0 = none: the save numbers it by its place); name = the TP's own name +0x116 (the part's,
+                                read by cam_fileop; empty = none: the save writes "Point num"; the Drill Point Manager's label) */
 
 /* a 3D op's reference to a surface / solid / mesh: one TP_ID kind 4 record (formats/surface_selection.md 2.1 / 2.2). A solid is one
    record per solid; which of its faces and their roles live in the solid's history (the SldToolPOp `link`, 2.3: stage S3). */
@@ -426,6 +434,8 @@ typedef struct CamOp_ {
     int lthr;                         /* a Lathe Thread (opcode 63): 1 = lthr_rec holds the records 200 / 201 written after the G0 in m (lathe_thread.c;
                                          formats/lathe_nci_records.md 2.3): [0..7] = 200's fields, [8..20] = 201's, in the writers' argument order */
     double lthr_rec[21];
+    int holes_edited;                 /* the Drill Point Manager / a sort changed the points of a stored op (order or set): the save writes
+                                         fresh TP point records (mcam_saveops.c; else a stored op keeps its own records when the count matches) */
 } CamOp;
 int cam_engrave_dwarn(const McamFile *f, const CamOp *op, double *dmax);   /* Engrave: 1 when generating OP asks the depth warning 1808
                                                                              (cam2d_engrave.c; engrave.dll FUN_18001bb30), *dmax its value */
@@ -442,6 +452,13 @@ void cam_defaults_base(CamParams *p, int type, const McamFile *f);  /* built-in 
 void cam_params_from_tool(CamParams *p, const Tool *t);
 void cam_lead_recalc(CamParams *p);   /* lead lengths / radii from their % of D (each side that is on, lead_pct) */
 double cam_drill_z(const CamParams *p);
+/* TAP-2: one drill point's heights in the op's frame (mcmill bnci_drill l.69825-69860 + bnci_drill_depth @1800694d0): HZ = the
+   point's Z in the op frame (wpt_to_op); top of stock incremental (record 0x2f0 = op +0x288) is from the point (top += pz), the
+   R plane (0x198) and clearance (0x178) incremental from that top, the depth incremental (0x1a8 = op +0x140) from the point
+   (z += pz). CamParams keeps them resolved against the first point's Z (cam_fileop.c params_from_record cz, cui_ops.c pp_seed_params),
+   so DZ = this point's Z - the first point's (both in the op frame) */
+void cam_drill_hole_heights(const CamParams *p, double dz, double *r, double *depth, double *clr);
+void cam_drill_rebase(CamParams *p, double d);   /* the first point's Z moved by D (a reorder): the resolved incremental heights follow */
 double cam_tool_tip_length(double dia, double ang);   /* mccore tool_tip_length (batch 8) */
 /* 2D chamfer: tool-centre offset from the chain and tip Z, or 0 + reason */
 int chamfer_preview(const CamParams *p, double *r_eff, double *z_tip, char *err, size_t errn);                    /* final drill Z including tip compensation */
@@ -449,9 +466,11 @@ int cam_generate(const McamFile *f, CamOp *op);
 /* Remachining sources 0 / 1 (FUN_180053a70): the operations before OP in the operation list, in order (bnci_ctour runs with the main op list). A front end that can give
    them sets the callback; without it sources 0 / 1 are refused. An entry: a generated op (moves, its tool's diameter) or a stored op's NCI section (malloc'd; freed by the caller
    of the callback, gen_remach). */
-typedef struct { const Move *m; int nm; double dia; int control; uint8_t *nci; size_t nci_n; int xlate; double xv[3]; int opcode; int pk_fin_ctl; int pocket_1340; } CamPrevOp;   /* pk_fin_ctl: a Pocket op whose finish passes are in control (FUN_1801ebc60 refusal) */
+typedef struct { const Move *m; int nm; double dia; int control; uint8_t *nci; size_t nci_n; int xlate; double xv[3]; int opcode; int pk_fin_ctl; int pocket_1340;
+                 const struct CamOp_ *cop; } CamPrevOp;   /* cop: the op made in this session (NULL: a stored op) - lathe_misc.c lmisc_gen's chain */   /* pk_fin_ctl: a Pocket op whose finish passes are in control (FUN_1801ebc60 refusal) */
 typedef int (*CamPrevOpsFn)(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n);
 void cam_set_prev_ops_fn(CamPrevOpsFn fn);
+CamPrevOpsFn cam_get_prev_ops_fn(void);
 /* the previous ops of a stored op: the stored ops of F before it (cam_cli, tests); the app's front end has its own (cui_ops.c) */
 int cam_prev_ops_stored(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n);
 int cam_prev_op_entry(const McamFile *f, int i, CamPrevOp *e);   /* one stored op; 0 = no NCI */

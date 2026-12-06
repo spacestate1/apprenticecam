@@ -8701,3 +8701,23 @@ int mcce_calc_dyn_pock(const McceParm *pin, const McceBnd *s1, int n1, const Mcc
     sl_free(&A); sl_free(&B); pock_free(C); free(C);
     return 1;
 }
+
+/* ---------------------------------------------------------------------------- Silhouette Boundary's offset check (ours)
+   Decision N13-1 (IF-2 (b), formats/user_decisions.md): mcmsurf FUN_18021ff80 keeps a kernel curve when MCCECalcOffset(1, d =
+   -|tol x 10|, its pocket bound, ..) returns a shape (formats/interfacial.md 14.3); MCCECalcOffset's offset core is NOT DECODED,
+   so this test uses the exact-offset substitute sl_offset_m on the curve's lines taken as one outer region (fl 0; the loop
+   closed as ex_loops_from closes it; orientation as the area gives it). Measured against the DLL with tools/tests/
+   ifk_offchk_oracle.sh (peloader mcmsurf.dll --mcms O cases): a deviation, formats/user_decisions.md QW-1. xy = 4 x n
+   (x0 y0 x1 y1 per line); returns 1 when the offset region is not empty. */
+int mcce_offchk_region(const double *xy, int n, double d) {
+    if (n < 1) return 0;
+    Sh *s = sh_new();
+    for (int i = 0; i < n; i++) sh_push(s, ent_line(p2(xy[4 * i], xy[4 * i + 1]), p2(xy[4 * i + 2], xy[4 * i + 3])));
+    double a = 0; for (int i = 0; i < n; i++) a += xy[4 * i] * xy[4 * i + 3] - xy[4 * i + 2] * xy[4 * i + 1];
+    s->dir = a >= 0 ? 1 : -1; s->fl = 0; sh_upd_bbox(s);
+    ShL l = { 0 }; sl_push(&l, s);
+    ShL r = sl_offset_m(&l, d, 0.0);
+    int ok = 0; for (int i = 0; i < r.n && !ok; i++) ok = r.s[i]->n > 0;
+    sl_free(&r); sl_free(&l);
+    return ok;
+}

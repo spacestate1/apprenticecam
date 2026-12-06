@@ -164,12 +164,13 @@ static int sl_curve(const Ent *en, const double n[3], const double P0[3], double
 /* the curve to the database: MaCurve::Simplify else MakeSplineOrNURBCurve (mcsrfcrv.c emit) */
 /* with Join on every cut is held until the whole selection is done: slice_sel_surfs_with_a_plane (0x18056e000) calls MaCurve::JoinCurves once after the last surface */
 static MiCurve *sl_all; static int sl_nall, sl_capall;
+static McamFile *sl_tgt = &F;   /* where the curves go (Turn Profile's Slice: a scratch file, cui_ifk.c) */
 static int sl_emit_list(MiCurve *c, int nc, int *total) {
     if (sl_join && nc) { for (int j = 0; j < nc; j++) if (c[j].t0 > c[j].k[0] || c[j].t1 < c[j].k[c[j].nk - 1]) { mcsc_truncate_mi(&c[j].deg, &c[j].ncp, &c[j].nk, &c[j].k, &c[j].p, c[j].t0, c[j].t1); c[j].t0 = c[j].k[0]; c[j].t1 = c[j].k[c[j].nk - 1]; }   /* JoinSplines 0x180450940 truncates the trimmed curves; FindConnectedCurveSets sees the trimmed ends */
         if (sl_nall + nc > sl_capall) { sl_capall = (sl_nall + nc) * 2; sl_all = realloc(sl_all, sizeof(MiCurve) * sl_capall); } memcpy(sl_all + sl_nall, c, sizeof(MiCurve) * nc); sl_nall += nc; free(c); *total += nc; return nc; }
     for (int j = 0; j < nc; j++) {
         int made = 0, out[8]; const char *why = NULL;
-        mcsc_emit_mi_range(&F, c[j].deg, c[j].ncp, c[j].nk, c[j].k, c[j].p, c[j].t0, c[j].t1, mc_systol.surf_step_chord_dev, mc_systol.tol, geo_level, geo_color, out, 8, &made, &why);
+        mcsc_emit_mi_range(sl_tgt, c[j].deg, c[j].ncp, c[j].nk, c[j].k, c[j].p, c[j].t0, c[j].t1, mc_systol.surf_step_chord_dev, mc_systol.tol, geo_level, geo_color, out, 8, &made, &why);
         if (!made && why) { snprintf(cam_msg, sizeof cam_msg, "%s", why); }
         *total += made; free(c[j].k); free(c[j].p);
     }
@@ -218,26 +219,21 @@ static void sl_driver(ISrf *s, MiFace *F_, const double *P0, const double *N0, d
     }
     mi_free_pieces(pieces, npc);
 }
-/* the build (FUN_18028d0d0, bVar6): slice_sel_surfs_with_a_plane + slice_sel_curves_with_a_plane on the selection */
-static void sl_build(void) {
-    int *l, *ls; int n = sel_list(&l, 0), ns = sel_list_surfs(&ls);
-    if (n + ns <= 0) { free(l); free(ls); snprintf(cam_msg, sizeof cam_msg, "%s", sl_prompt()); return; }
-    if (fabs(sl_offset) > mc_systol.tol) { snprintf(cam_msg, sizeof cam_msg, "Curve Slice Offset: NOT PORTED (the MaOffsetSurf kernel is in viewer/mcsrfint.c, but its hunting grid differs from TessellateUntrimmed's: formats/wireframe.md \"Curve Slice: Offset\")"); free(l); free(ls); return; }
-    mcsc_nurbs_cfg = sl_force_nurbs >= 0 ? sl_force_nurbs : sp_nurbs_cfg();   /* slice_sel_surfs_with_a_plane: msf_nurbs_splines = cfg_createNurbs for the build */
-    mod_begin();
-    int total = 0, hits = 0; cam_msg[0] = 0; int any_trim = 0, any_reparam = 0;
+/* slice_sel_surfs_with_a_plane (mccore 0x18056e000) on the selected surfaces ls[0..ns): the plane (sl_pt-like P0, N0), sl_spacing, sl_join,
+   sl_multi as set; the curves go to the database (count in *total) */
+static void sl_surf_pass(const int *ls, int ns, const double *Pp, const double *Nn, int *total, int *any_trim, int *any_reparam) {
     for (int i = 0; i < ns; i++) {
         const Ent *en = &F.ents[ls[i]];
         if (en->type == E_SURF) {
             const Surf *s = &F.surfs[en->srf];
             if (s->kind == 10) {   /* a trimmed surface on a NURBS base: MaFace::MaFace + SubsetToFace(0.05) (slice_sel_surfs_with_a_plane 0x18056e000; formats/wireframe.md "Curve Slice: trimmed surfaces") */
                 const Surf *base = NULL; int rep = 0, nl = 0, *np = NULL; double (**pts)[2] = NULL;
-                if (!mcsc_face_data(&F, s, &base, &rep, &nl, &np, &pts)) { any_trim = 1; continue; }
+                if (!mcsc_face_data(&F, s, &base, &rep, &nl, &np, &pts)) { *any_trim = 1; continue; }
                 /* LoadSurf(ent, true, 30.0): the base through MaNURBSurf's DB constructor (mcsrfcrv.c mcsc_load_nbs -> mcsrfint.c mi_db_knots, knot
                    regeneration included), the stored loop points normalised and, for regenerated knots, converted (ConvertUVParams) as Trim does */
                 ISrf srf; MiRegen RG; memset(&RG, 0, sizeof RG); double k0[2], ks[2];
                 int rg = mcsc_load_nbs(&F, base, &srf, &RG, k0, ks);
-                if (rg < 0) { for (int l = 0; l < nl; l++) free(pts[l]); free(pts); free(np); any_trim = 1; continue; }
+                if (rg < 0) { for (int l = 0; l < nl; l++) free(pts[l]); free(pts); free(np); *any_trim = 1; continue; }
                 rep = rg & 3; srf.rev = (s->rec[0x6e] & 4) != 0;   /* MaFace 0x180413ba0: the trimmed record's +0x6e bit 2 */
                 double H[4]; mcs_surf_domain(base, H); int xf = H[0] != RG.d0[0] || H[1] != RG.d0[1] || H[2] != RG.d0[2] || H[3] != RG.d0[3]; (void)k0; (void)ks;
                 for (int l = 0; l < nl; l++) for (int k = 0; k < np[l]; k++) { double a = pts[l][k][0], b = pts[l][k][1];
@@ -246,23 +242,48 @@ static void sl_build(void) {
                 mi_regen_free(&RG);
                 MiFace *Face = mi_face_build(&srf, nl, np, (double (*const *)[2])pts, mc_systol.surf_step_chord_dev, 30.0, mc_systol.chain_tol);   /* the angle: LoadSurf(ent, true, 30.0), MaFace::InitFaceData's 30.0 */
                 for (int l = 0; l < nl; l++) free(pts[l]); free(pts); free(np);
-                if (Face && mi_face_reparam(Face)) { any_reparam = 1; mi_face_free(Face); Face = NULL; }
-                else if (Face) { mi_face_subset(Face, 0.05); sl_driver(&srf, Face, sl_pt, sl_n, sl_spacing, sl_multi, &total); mi_face_free(Face); } else any_trim = 1;
+                if (Face && mi_face_reparam(Face)) { *any_reparam = 1; mi_face_free(Face); Face = NULL; }
+                else if (Face) { mi_face_subset(Face, 0.05); sl_driver(&srf, Face, Pp, Nn, sl_spacing, sl_multi, total); mi_face_free(Face); } else *any_trim = 1;
                 free(srf.KU); free(srf.KV); free(srf.V); srf_mi_free(&srf);
                 continue;
             }
-            if (s->kind != 0) { any_trim = 1; continue; }
-            ISrf srf; if (mcsc_load_nbs(&F, s, &srf, NULL, NULL, NULL) < 0) { any_trim = 1; continue; }   /* LoadSurf(ent, true, 30.0): MaNURBSurf's DB constructor */
-            sl_driver(&srf, NULL, sl_pt, sl_n, sl_spacing, sl_multi, &total);
+            if (s->kind != 0) { *any_trim = 1; continue; }
+            ISrf srf; if (mcsc_load_nbs(&F, s, &srf, NULL, NULL, NULL) < 0) { *any_trim = 1; continue; }   /* LoadSurf(ent, true, 30.0): MaNURBSurf's DB constructor */
+            sl_driver(&srf, NULL, Pp, Nn, sl_spacing, sl_multi, total);
             free(srf.KU); free(srf.KV); free(srf.V); srf_mi_free(&srf);
         }
     }
     if (sl_join && sl_nall) {   /* JoinCurves(msf_join_tol) after every surface, the tolerance halved to spacing * 0.5 when 0 < spacing <= msf_join_tol (mccore 0x18056e000, msf_join_tol: mccore_systol.c 0.2 metric / 0.01 inch) */
         double jt = mcam_is_metric(&F) ? 0.2 : 0.01; if (sl_spacing != 0.0 && sl_spacing <= jt) jt = sl_spacing * 0.5;
-        int nj = mi_join_curves(&sl_all, sl_nall, jt, mcam_is_metric(&F)); total = 0;
-        for (int j = 0; j < nj; j++) { int made = 0, out[8]; const char *why = NULL; mcsc_emit_mi(&F, sl_all[j].deg, sl_all[j].ncp, sl_all[j].nk, sl_all[j].k, sl_all[j].p, mc_systol.surf_step_chord_dev, mc_systol.tol, geo_level, geo_color, out, 8, &made, &why); total += made; free(sl_all[j].k); free(sl_all[j].p); }
+        int nj = mi_join_curves(&sl_all, sl_nall, jt, mcam_is_metric(&F)); *total = 0;
+        for (int j = 0; j < nj; j++) { int made = 0, out[8]; const char *why = NULL; mcsc_emit_mi(sl_tgt, sl_all[j].deg, sl_all[j].ncp, sl_all[j].nk, sl_all[j].k, sl_all[j].p, mc_systol.surf_step_chord_dev, mc_systol.tol, geo_level, geo_color, out, 8, &made, &why); *total += made; free(sl_all[j].k); free(sl_all[j].p); }
         free(sl_all); sl_all = NULL; sl_nall = 0; sl_capall = 0;
     }
+}
+/* Turn Profile's Slice (mccad FUN_18006f2a0; formats/interfacial.md 14.1): slice_sel_surfs_with_a_plane(the active C-plane's origin, its Z row,
+   spacing 0, offset 0, join 1, multiple 1, list, 0) on the selected surfaces (msf_nurbs_splines = cfg_createNurbs as the command's build).
+   The curves go to `out` (a scratch file: the command breaks / deletes them before they reach the part). Returns the curves made; *bad: a surface kind the kernel refuses (1), a reparameterised face (2) */
+int sl_slice_selected(McamFile *out, const double pt[3], const double n[3], int *bad) {
+    int *ls; int ns = sel_list_surfs(&ls), total = 0, any_trim = 0, any_reparam = 0;
+    double sp = sl_spacing; int jn = sl_join, mu = sl_multi;
+    sl_spacing = 0.0; sl_join = 1; sl_multi = 1;
+    mcsc_nurbs_cfg = sl_force_nurbs >= 0 ? sl_force_nurbs : sp_nurbs_cfg();
+    double l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), nn[3] = { n[0], n[1], n[2] };
+    if (l > 0) for (int k = 0; k < 3; k++) nn[k] /= l;
+    sl_tgt = out; sl_surf_pass(ls, ns, pt, nn, &total, &any_trim, &any_reparam); sl_tgt = &F;
+    sl_spacing = sp; sl_join = jn; sl_multi = mu; free(ls);
+    *bad = any_reparam ? 2 : any_trim ? 1 : 0;
+    return total;
+}
+/* the build (FUN_18028d0d0, bVar6): slice_sel_surfs_with_a_plane + slice_sel_curves_with_a_plane on the selection */
+static void sl_build(void) {
+    int *l, *ls; int n = sel_list(&l, 0), ns = sel_list_surfs(&ls);
+    if (n + ns <= 0) { free(l); free(ls); snprintf(cam_msg, sizeof cam_msg, "%s", sl_prompt()); return; }
+    if (fabs(sl_offset) > mc_systol.tol) { snprintf(cam_msg, sizeof cam_msg, "Curve Slice Offset: NOT PORTED (the MaOffsetSurf kernel is in viewer/mcsrfint.c, but its hunting grid differs from TessellateUntrimmed's: formats/wireframe.md \"Curve Slice: Offset\")"); free(l); free(ls); return; }
+    mcsc_nurbs_cfg = sl_force_nurbs >= 0 ? sl_force_nurbs : sp_nurbs_cfg();   /* slice_sel_surfs_with_a_plane: msf_nurbs_splines = cfg_createNurbs for the build */
+    mod_begin();
+    int total = 0, hits = 0; cam_msg[0] = 0; int any_trim = 0, any_reparam = 0;
+    sl_surf_pass(ls, ns, sl_pt, sl_n, &total, &any_trim, &any_reparam);
     /* slice_sel_curves_with_a_plane after the surfaces (FUN_18028d0d0) */
     for (int i = 0; i < n; i++) { Ent en = F.ents[l[i]]; if (en.type == E_LINE || en.type == E_ARC || en.type == E_SPLINE) sl_curve(&en, sl_n, sl_pt, sl_spacing, &hits); }
     mod_end(); free(l); free(ls);

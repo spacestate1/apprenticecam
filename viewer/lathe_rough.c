@@ -756,7 +756,7 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
     /* unequal stock X / Z: LatheCutterComp0 runs ShiftCtourInfo (lathe_toolcomp.c, ported 2026-11-27) */
     if (rdd(Rc, 0x11f8) < 0 || rdd(Rc, 0x1200) < 0) REF("Lathe Rough: a negative stock to leave (X %g / Z %g) is NOT PORTED", rdd(Rc, 0x11f8), rdd(Rc, 0x1200));
     if (rdb(Rc, 0x32e) || rdb(Rc, 0x32f)) REF("Lathe Rough: surface-speed feed (op +0x32e / +0x32f: feedrate_from_surface_finish) is NOT DECODED");
-    if (rdb(Rc, 0x292)) REF("Lathe Rough: the return to the reference point (op +0x292: SendLToolHome calc_lathe_ref_pt) is NOT DECODED");
+    /* op +0x292 (the return to the end reference point): SendLToolHome 0x180114f90 after the engine - lathe_rapid.c (calc_lathe_ref_pt, 2026-12-03) */
     /* op +0x56c "optimise compensation in control": CompPart 0x1801ebd30 / CompBoundaries 0x1801fa550 call OptimizeCompInControl only when cc_in_control
        (types 1 .. 3) and it acts for type 1 only (formats/lathe_plunge_lthcc1.md 7): no effect for the ported types 0 / 4 */
     if (rdb(Rc, 0xb68) == 1 && in->nstock < 2) REF("Lathe Rough: the stock from the op's stock polygon (OuterBdryCtour, decoded in formats/lathe_rough_rest.md 13) is NOT PORTED; chain a stock, or turn the stock off");

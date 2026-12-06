@@ -1447,6 +1447,65 @@ int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int 
     return 1;
 }
 
+/* ------------------------------------------------------------------------------------------------ lathe misc ops */
+/* bnci_wr_l1016 @180093900 (decomp/nciw/core_wr.c l.2032): written when GetProdEnableBits() & 6 == 0 (taken: the stored sections hold it);
+   +0xc = 1, +4 / +8 / +0x18 op id, +0x1c op +0x2e4, +0x1e opcode, +0x20 find_view_m(op +0x628) (no origin, unlike the mill 1016),
+   +0x40 cc_computer_gcode(op +0x568), +0x42 op +0x602 (as read), +0x44 IsMetric, +0x46 op +0x332, +0x48 op[0x541], +0x50 op +0x2f8,
+   +0x58 op +0x53c, +0x5c op[0x540], +0x60 op +0x544, +0x68 op +0x5d8 (its plane checked: GetPlanePtrByID / CheckOperationPlane - not
+   ported, the id as read), +0x6a op +0xb90, +0x70 TapPitchCalculate, +0x64 / +0x78 op id unless op_is_xform */
+static void wr_l1016(W *w, int metric) {
+    uint8_t r[NB]; rec0(w, r, 0x3f8); r[0xc] = 1; W32(r, 8, w->opid);
+    W32(r, 0x18, w->opid); W16(r, 0x1c, oh(w, 0x2e4)); W16(r, 0x1e, (int16_t)w->opcode);
+    W16(r, 0x20, (int16_t)find_view(w, 0x628, 0x622));
+    W16(r, 0x40, cc_computer_gcode(oh(w, 0x568), ob(w, 0x56a)));
+    W16(r, 0x42, oh(w, 0x602)); W16(r, 0x44, (int16_t)(metric != 0)); W16(r, 0x46, oh(w, 0x332));
+    W16(r, 0x48, ob(w, 0x541)); ocp(w, r, 0x50, 0x2f8, 8); W32(r, 0x58, oi(w, 0x53c)); W16(r, 0x5c, ob(w, 0x540));
+    W32(r, 0x60, oi(w, 0x544)); W16(r, 0x68, oh(w, 0x5d8)); W16(r, 0x6a, oh(w, 0xb90));
+    if (op_is_drill(w->opcode)) ND("lathe 1016 tap pitch (TapPitchCalculate)");
+    WD(r, 0x70, 0);
+    if (!op_is_xform(w->opcode)) { W32(r, 0x64, w->opid); W32(r, 0x78, w->opid); }
+    put(w, r);
+}
+/* bnci_wr_l1020 @180093fe0 (Ghidra DecompAt 2026-12-03, mccore project ghidra_core): +0xc = 1, +4 / +8 op id; LATHEPROJECTCLASS::
+   GetSetupStockSize(op[0x541], &len, &dia, &centre) 0x18010e090 -> +0x18 len, +0x20 = +0x28 dia, +0x30 / +0x38 / +0x40 the centre p_3d
+   (x, 0, 0); +0x58 .. +0x68 0; +0x70 (int)(char)op[0x289]; +0x74 op +0x548; +0x96 OMgetOpMaterialName (TpMatList::MaterialByName; NULL or
+   not found -> "NONE"), _mbsnbcpy_s 0x50. SETUP = len, dia, centre x (lathe_misc.c); MAT = the material name (NULL = none) */
+static void wr_l1020(W *w, const double setup[3], const char *mat) {
+    uint8_t r[NB]; rec0(w, r, 0x3fc); r[0xc] = 1; W32(r, 8, w->opid);
+    WD(r, 0x18, setup[0]); WD(r, 0x20, setup[1]); WD(r, 0x28, setup[1]); WD(r, 0x30, setup[2]);
+    W32(r, 0x70, (int32_t)(int8_t)ob(w, 0x289)); W32(r, 0x74, oi(w, 0x548));
+    char mb[0x52]; snprintf(mb, sizeof mb, "%.*s", 0x50, mat && mat[0] ? mat : "NONE");
+    mbcpy(r + 0x96, mb, 0x50);
+    put(w, r);
+}
+/* the section of a lathe misc op (formats/lathe_part_handling.md 5 / 6; viewer/lathe_misc.c builds the op's own records): -2 bnci_wr_sos,
+   the start records - NCIW_SOF_MT: CLNciFmt::lwr_sof_mt_miscops_no_tool 0x1800c0550 = bnci_wr_l1016, bnci_wr_l1020 (the Mill-Turn
+   RegenOperation's, e.g. CMtSpindleGripTp::RegenOperation 0x1802108c0); NCIW_SOF_LMISC: CLNciFmt::lwr_sof_miscops 0x1800c0180 without a
+   tool (op_is_lathe_misc_with_tool 0) = bnci_wr_l1016, bnci_wr_1025(op[0xae8], op +0xaea) @18008f9a0, bnci_wr_l1020 - then RECS (NRECS
+   records of 0x370 bytes, gcode at +0, each through bnci_write_to_disk), -3 bnci_wr_eos */
+int nciw_misc_section(const NciwPart *P, const NciwOp *o, int sofk, const double setup[3], const char *mat, const uint8_t *recs, int nrecs,
+                      NciwBuf *out, NciwStats *st, char *err, size_t errn) {
+    W ww, *w = &ww; w_init(w, P, o, out, st);
+    if (!w->op || w->opn < 0x1588) { snprintf(err, errn, "no operation record"); return 0; }
+    uint8_t r[NB];
+    sos(w);
+    wr_l1016(w, o->metric);
+    if (sofk == NCIW_SOF_LMISC) wr_1025(w);
+    wr_l1020(w, setup, mat);
+    for (int k = 0; k < nrecs; k++) { memcpy(r, recs + (size_t)k * NB, NB); put(w, r); }
+    st->eos_off = (long)out->n;                                     /* bnci_wr_eos @180092820 */
+    memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
+    W32(r, 0x1c, nciw_eos_time());
+    put(w, r);
+    return 1;
+}
+/* the material name of the machine group (the root of the op's group op +0x28c; OMgetOpMaterialName's body is not dumped - the stored
+   misc ops (op +0x554 = 0) carry their machine group's material, cam_cli lmisc-nci) +0x11d0; NULL = none */
+const char *nciw_op_material(const NciwPart *P, const uint8_t *op) {
+    const uint8_t *g = machine_group_of(P, I32(op, 0x28c));
+    return g && g[0x11d0] ? (const char *)g + 0x11d0 : NULL;
+}
+
 /* ------------------------------------------------------------------------------------------------ Q24 naming */
 void nciw_check_suffix(const char *in, char *out, size_t outn) {  /* CPostFileUtil::CheckNcSuffix @180077610 */
     char t[0x110]; snprintf(t, sizeof t, "%s", in ? in : "");

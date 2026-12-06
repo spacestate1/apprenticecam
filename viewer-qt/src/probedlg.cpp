@@ -14,10 +14,15 @@
    Placeholder" 7,32 240x238 = Renishaw's pvwProgramViewer (CMCProbeDlg::CreatePPActiveXControls, mcprobe l.5357-5390), 1002 "Probe
    Property Ctrl Placeholder" 265,32 173x107 = pvwStatementViewer, 1003 "Probe Property Help Ctrl Placeholder" 266,147 172x97 (what
    it shows NOT DECODED: left empty), OK 281,252 / Cancel 321,252 / Apply 361,252 / Help 402,252 (36 x 18). The band above y 32 holds
-   CMCProbeDlg's toolbars (mcproberes toolbars; NOT PORTED: the statement insert commands, phase C). Apply / Help: NOT DECODED, disabled.
+   CMCProbeDlg's toolbars (mcproberes toolbars; NOT PORTED: the statement insert commands, phase C).
+   Apply (12321): enabled in the resource, and no handler for it in dialog 101's message map chain (CMCProbeDlg 0x180035d10 ->
+   MCDialog -> UIDialog): clicking it does nothing (formats/probe.md 16.2) - so here. Help (9): MCDialog OnHelp -> LaunchHelp ->
+   get_dialog_help(26, 101) = "MCProbe.chm" context 101 (McProbe\Probing_Dialog_box.htm); the app has no help viewer (as the backplot
+   Help, cui_backplot.c): NOT PORTED, disabled.
    Inside the two ActiveX panes (ours, marked; Renishaw's own drawing NOT DECODED): a tree of the statements by name, a two-column grid
-   (name, value) grouped under the registered parent property's name; enum values in a combo of the class's items, numbers / positions
-   edited as text (cui_probe.c pd_set_prop). */
+   (name, value) grouped under the registered parent property's name; enum values in a combo of the class's items, numbers / positions /
+   strings edited as text (cui_probe.c pd_set_prop; strings: CprpPropString's edit box rules, probe_data.c prb_string_set); an editable
+   TOLERANCE gets one child row per upper / lower / value field (pd_tol_field; the viewers' own layout NOT DECODED). */
 ProbeDialog::ProbeDialog(QWidget *parent) : FloatDlg("Probing Dialog", parent) {
     setObjectName("probedlg");
     QRect all = chainDu(this, 0, 0, 445, 277);
@@ -30,7 +35,7 @@ ProbeDialog::ProbeDialog(QWidget *parent) : FloatDlg("Probing Dialog", parent) {
     const char *bt[4] = { "OK", "Cancel", "Apply", "Help" }; int bx[4] = { 281, 321, 361, 402 };
     QPushButton *pb[4];
     for (int k = 0; k < 4; k++) { pb[k] = new QPushButton(bt[k], b); pb[k]->setGeometry(chainDu(this, bx[k], 252, 36, 18)); }
-    pb[2]->setEnabled(false); pb[3]->setEnabled(false);
+    pb[3]->setEnabled(false);   /* Apply stays enabled with no action (no handler in Mastercam's message map) */
     connect(pb[0], &QPushButton::clicked, this, [this] { run([] { probedlg_ok(); }); });
     connect(pb[1], &QPushButton::clicked, this, [this] { run([] { probedlg_cancel(); }); });
     connect(this, &FloatDlg::closeClicked, this, [this] { run([] { probedlg_cancel(); }); });
@@ -39,6 +44,8 @@ ProbeDialog::ProbeDialog(QWidget *parent) : FloatDlg("Probing Dialog", parent) {
     connect(grid_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int col) {
         if (filling_ || col != 1) return;
         uint32_t id = it->data(1, Qt::UserRole).toUInt(); QByteArray v = it->text(1).toUtf8();
+        QByteArray spec = it->data(0, Qt::UserRole + 1).toByteArray();   /* a tolerance field row: "E:field" */
+        if (!spec.isEmpty()) v = spec + "=" + v;
         run([id, v] { pd_set_prop(id, v.constData()); });
     });
     bp_widget_font(this);
@@ -80,7 +87,14 @@ void ProbeDialog::refresh() {
             grid_->setItemWidget(it, 1, cb);
         } else {
             it->setText(1, QString::fromUtf8(v));
-            if (ed) it->setFlags(it->flags() | Qt::ItemIsEditable); else it->setDisabled(true);
+            int nf = pd_tol_fields(k);
+            if (ed && !nf) it->setFlags(it->flags() | Qt::ItemIsEditable); else if (!ed) it->setDisabled(true);
+            for (int j = 0; j < nf; j++) {
+                char sp[64], lb[64], fv[64]; int fe = 0; pd_tol_field(k, j, sp, sizeof sp, lb, sizeof lb, fv, sizeof fv, &fe);
+                auto *c = new QTreeWidgetItem(it); c->setText(0, QString::fromUtf8(lb)); c->setText(1, QString::fromUtf8(fv));
+                c->setData(1, Qt::UserRole, (uint)pd_prop_id(k)); c->setData(0, Qt::UserRole + 1, QByteArray(sp));
+                if (fe) c->setFlags(c->flags() | Qt::ItemIsEditable); else c->setDisabled(true);
+            }
         }
     }
     grid_->expandAll(); grid_->resizeColumnToContents(0);

@@ -58,6 +58,7 @@
 #define cub_pmd mi_cub_pmd
 #define cub_store mi_cub_store
 #define curve_fit mi_curve_fit
+#define curve_fit_k mi_curve_fit_k
 #define gen_ulist mi_gen_ulist
 #define to_c1_nurb mi_to_c1_nurb
 #define sharp_nodes mi_sharp_nodes
@@ -280,6 +281,7 @@ void cub_ev(const Cub *C, int order, double t, double *o);
 void cub_pmd(const Cub *C, int hunt, const double *P, double *dist, double *tio);
 void cub_store(double *dst, const Cub *C);
 int curve_fit(double **P, double **T, int n, double tol, double *out);
+int curve_fit_k(double **P, double **T, int n, double tol, double *out, int *kept, int *nkept);   /* CurveFit with its CArray<int> of the points fitted within tol */
 void gen_ulist(const double *C, int nseg, double *U);
 void to_c1_nurb(const double *C, int nseg, const double *U, MiCurve *o);
 int sharp_nodes(const double *C, int nseg, const double *U, double *S);

@@ -29,6 +29,23 @@ private:
     QVector<Ctl> ctls_; const BsCtl *tmpl_ = nullptr; int single_ = -1; bool filling_ = false;
 };
 
+/* mccadutilres 6479 "Analyze Distance" (CAnalyzeDistance; core_ui cui_anmeas.c, formats/analyze_measure.md) */
+class AnMeasDialog : public FloatDlg {
+    Q_OBJECT
+public:
+    explicit AnMeasDialog(QWidget *parent);
+    void refresh();
+    void dump() const;
+    bool testSet(const QString &key, const QString &v);
+    std::function<void(const std::function<void()> &)> withGL;
+signals:
+    void changed();
+private:
+    void build();
+    struct Ctl { const BsCtl *c; QWidget *w; };
+    QVector<Ctl> ctls_; bool filling_ = false; int gen_ = -1, built_ = -1;
+};
+
 class ColorGrid;
 class ColorPicker : public FloatDlg {
     Q_OBJECT

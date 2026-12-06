@@ -896,6 +896,11 @@ int sh_shown(int page, unsigned id) { return page == 2 ? st_shown(id) : gp_shown
 int sh_enabled(int page, unsigned id) { return page == 2 ? st_enabled(id) : gp_enabled(page, id); }
 int sh_checked(int page, unsigned id) { return page == 2 ? st_checked(id) : gp_checked(page, id); }
 char *sh_text(int page, unsigned id) { return page == 2 ? st_text(id) : gp_text(page, id); }
+/* the statics drawn with SS_PATHELLIPSIS (0x8000): opmanres dialog 815's 604 (the post, style 0x50008000) and 625 / 627 / 623 (the tool /
+   operation library / defaults paths, 0x50028200) - `PE_CSTYLE=1 tools/pe_dialogs.py opmanres.dll`; no other static of dialogs 815 /
+   1589 / 1590 has an ellipsis bit (0xC000). UILabel (uictrls.dll, the 604 / 625.. class) only sets the window text (SetLabelText
+   @180022200 -> CWnd::SetWindowText) and colours (CtlColor): the static control draws it (user32: DrawText with DT_PATH_ELLIPSIS) */
+int sh_path_ellipsis(int page, unsigned id) { return page == 0 && (id == 604 || id == 625 || id == 627 || id == 623); }
 void sh_edit(int page, unsigned id, const char *t) { if (page == 2) st_edit(id, t); else gp_edit(page, id, t); }
 void sh_click(int page, unsigned id) { if (page == 2) st_click(id); else gp_click(page, id); }
 int sh_bitmap(int page, unsigned id) { return page == 2 ? (id == 960 ? 938 : id == 1253 ? 929 : 831) : gp_bitmap(page, id); }   /* FUN_1801ef9d0 / FUN_1801e4410 */
@@ -1290,6 +1295,21 @@ int cui_stock_script(const char *st, const char *arg) {
     if (IS("stpage") && arg) { st_set_page(atoi(arg)); return 1; }   /* a tab of the sheet */
     if (IS("gpdump")) { gp_dump(); return 1; }             /* the active group's Files / Tool Settings fields (+ the page when open) */
     if (IS("mgtree")) { mg_tree_dump(); return 1; }        /* ours: the machine groups of the Toolpaths manager (formats/machine_group.md 6) */
+    /* ours (formats/machine_group.md 7): mgarrow:N - a row under op N clicked (the arrow after it); mgpage:K,P - page P of machine
+       group K's Properties clicked; mgcm:K - the right-click on machine group K's row (Groups > Rename then acts on it) */
+    if (IS("mgarrow") && arg) { mg_arrow_after_op(atoi(arg) - 1); return 1; }
+    if (IS("mgpage") && arg) { int k = 0, pg = 0; sscanf(arg, "%d,%d", &k, &pg); int32_t id = mg_root_k(k); if (id) mg_edit_group(id, pg); else printf("    (no machine group %d)\n", k); return 1; }
+    if (IS("mgcm") && arg) { int32_t id = mg_root_k(atoi(arg)); cm_group = 2; cm_mgid = id && id != F.grp_id ? id : 0; return 1; }
+    /* mgcmg:ID - the right-click on group ID's row (machine_group.md 8): a root group as mgcm, the arrow's machine group's toolpath group
+       1, another machine group's toolpath group 3 (the Qt tree's -32 rows) */
+    if (IS("mgcmg") && arg) {
+        int32_t id = atoi(arg), par = -1; for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) if (F.lgrp[i].id == id) par = F.lgrp[i].parent;
+        cm_gid = 0; cm_mgid = 0;
+        if (par == 0) { cm_group = 2; cm_mgid = id != F.grp_id ? id : 0; }
+        else if (par > 0) { cm_group = par == F.grp_id ? 1 : 3; cm_gid = id; }
+        else { cm_group = 0; printf("    (no group %d)\n", id); }
+        return 1;
+    }
     if (IS("stcorner") && arg) { st_corner(atoi(arg)); return 1; }
     if (IS("stpick") && arg) { double x = 0, y = 0, z = 0; sscanf(arg, "%lf,%lf,%lf", &x, &y, &z); if (st_pick) st_pick_click(x, y, z); else printf("    (no stock pick armed)\n"); return 1; }
     if (IS("stesc")) { st_pick_escape(); return 1; }

@@ -847,11 +847,102 @@ int prb_prop_editable(const PrbProp *p) {
     if (!p || !(p->bits & 1) || (p->bits & 2)) return 0;          /* hidden / saved read-only */
     switch (p->type) {   /* value formats decoded (probe.md 3.1.1): the rest read-only here (PRB-12) */
     case PRB_DT_LINEAR: case PRB_DT_DOUBLE: case PRB_DT_ANGLE: case PRB_DT_LONG: case PRB_DT_ENUM: case PRB_DT_POSITION: return 1;
+    /* CprpPropString (PP_prpPropCollection row factory FUN_180002490: STRING_ANSI 5, STATEMENT 13, STRING_UNICODE 15): the edit box
+       FUN_18005be80 is made when the row is not read-only and the property's edit flags have bit 1 (formats/probe.md 16.1). Edit
+       flags not saved in the token: NOT DECODED here (read-only) */
+    case PRB_DT_STRING_ANSI: case PRB_DT_STATEMENT: case PRB_DT_STRING_UNICODE: return (p->bits & 4) && (p->edit & 1);
+    /* CprpPropTolerance (FUN_1800619b0): the linear / GD&T viewers edit a tolerance that is not marked Default / None (the row then
+       shows "<< %s >>" / "<< None >>", FUN_180060340; how it leaves that state: NOT DECODED, read-only here) */
+    case PRB_DT_TOLERANCE: return p->tol && !(p->tol->hdr & 0x300) && p->tol->kind >= 1 && p->tol->kind <= 5 && p->tol->nelem > 0;
     default: return 0;
     }
 }
-/* the new value TEXT (a number; an enum's value in decimal; a position "x;y;z" or "x,y,z") written into the token as
-   PP_prpPropCollection writes it: numbers FUN_18001ad20 precision 4, ENUM "%x", LONG "%d", POSITION "%s;%s;%s" (FUN_180040700) */
+
+/* ---- the string editor (formats/probe.md 16.1). CprpPropString's edit box (FUN_18005be80: id 0x1fb, EM_LIMITTEXT 500); the keys go
+   through FUN_18002d2e0: in ANSI mode (STRING_ANSI) a character >= 0x80 is rejected; a character of the property's invalid list
+   (IrenProperty GetInvalidCharacters +0x1e0, set by FUN_180047450) is rejected with a beep. Commit FUN_18005c320: when the text
+   changed, SetPropertyString (+0xa0) - stored as typed; '~' / '|' are escaped by the token writer (FUN_18004e810). Typed text here
+   = the characters typed one by one: a rejected one is dropped (how a paste is filtered: NOT DECODED). */
+static const uint32_t prb_invalid_chars[] = { '!', 0xa3, '$', '%', '^', '&', '*', '(', ')', '+', '=', '\\', '"', '/', '|', '<', '>', '`',
+    0xac, '?', ';', ':', '\'', '@', '#', '~', '[', '{', '}', ']' };   /* L"!\u00a3$%^&*()+=\\\"/|<>`\u00ac?;:'@#~[{}]" (PP_prgProgram l.303324) */
+static int prb_has_invalid_list(uint32_t stype, uint32_t pid) {
+    return (stype == 0x12030000 && pid == 0x15)     /* Update init FUN_1801ef190: FUN_180047450(stmt, 0x15, list) (l.303324) */
+        || (stype == 0x120B0000 && pid == 0xb);     /* Toolsetting FUN_1800d9bf0 (l.133629) */
+}
+static int utf8_next(const char *s, uint32_t *cp) {   /* bytes of one UTF-8 character (invalid byte: 1, cp = the byte) */
+    const unsigned char *u = (const unsigned char *)s;
+    if (u[0] < 0x80) { *cp = u[0]; return 1; }
+    if ((u[0] & 0xe0) == 0xc0 && (u[1] & 0xc0) == 0x80) { *cp = (uint32_t)(u[0] & 0x1f) << 6 | (u[1] & 0x3f); return 2; }
+    if ((u[0] & 0xf0) == 0xe0 && (u[1] & 0xc0) == 0x80 && (u[2] & 0xc0) == 0x80) {
+        *cp = (uint32_t)(u[0] & 0x0f) << 12 | (uint32_t)(u[1] & 0x3f) << 6 | (u[2] & 0x3f); return 3; }
+    if ((u[0] & 0xf8) == 0xf0 && (u[1] & 0xc0) == 0x80 && (u[2] & 0xc0) == 0x80 && (u[3] & 0xc0) == 0x80) {
+        *cp = (uint32_t)(u[0] & 0x07) << 18 | (uint32_t)(u[1] & 0x3f) << 12 | (uint32_t)(u[2] & 0x3f) << 6 | (u[3] & 0x3f); return 4; }
+    *cp = u[0]; return 1;
+}
+static void pd_escape(Sb *b, const char *s);
+static int prb_string_set(PrbProp *p, uint32_t stype, const char *text) {   /* 1 = changed */
+    Sb t = { 0 }; int nch = 0, inv = prb_has_invalid_list(stype, p->id);
+    for (const char *c = text; *c && nch < 500; ) {
+        uint32_t cp; int k = utf8_next(c, &cp), drop = 0;
+        if (p->type == PRB_DT_STRING_ANSI && cp >= 0x80) drop = 1;
+        if (inv) for (size_t i = 0; i < sizeof prb_invalid_chars / sizeof *prb_invalid_chars; i++) drop |= prb_invalid_chars[i] == cp;
+        if (!drop) { sb_put(&t, c, (size_t)k); nch++; }
+        c += k;
+    }
+    char *v = t.s ? t.s : xm(1); if (!t.s) v[0] = 0; else { sb_put(&t, "", 1); v = t.s; }
+    if (p->str && !strcmp(p->str, v)) { free(v); return 0; }     /* FUN_18005c320: unchanged text -> no SetPropertyString */
+    Sb r = { 0 }; pd_escape(&r, v); sb_put(&r, "", 1);
+    free(p->str); p->str = v; free(p->raw); p->raw = r.s ? r.s : xm(1); if (!r.s) p->raw[0] = 0;
+    return 1;
+}
+
+/* ---- the tolerance editor (formats/probe.md 16.1): CprpPropTolerance's prpLinearTolViewer (ShowNominal off: the upper / lower edit
+   boxes 0x322 / 0x323) and prpGDTViewer (value). TEXT = "E:upper=V" / "E:lower=V" (linear element E = 1, or X / Y / Z = 1 / 2 / 3 of
+   a kind 3) or "E:value=V" (GD&T element). Box commit FUN_18002ea30: swscanf "%lg", a failed parse keeps the old value; the
+   change FUN_18005df90 (code 2 / 4 = upper / lower): upper := new when |new - old| >= 1e-4 (DAT_180147f70 = 1 / 10^4, the static
+   initialiser at 0x1800df080 / 0x1800df0c0; a 1e-11 slack), the same for lower; then lower - upper >= 1e-4 swaps them. GD&T value
+   FUN_180061530 case 4: kept when FUN_180035bb0(new, old, 1e-4) (|d| < 1e-4, not within 1e-11 of it). Store FUN_1800600c0 ->
+   FUN_18005e170 (the record with the new element values, kind / Default / None carried) -> SetPropertyTolerance (+0xb0); the token
+   text from the tolerance writer (prb_tolerance_build). An element whose nEditFlags lack the field's bit (EprpLTVEditOptions 2 upper,
+   4 lower; GD&T: change code 4 = value) is read-only here (whether the viewer greys it: NOT DECODED). 1 = changed, 0 = unchanged,
+   -1 = refused (err) */
+static int tol_eq(double a, double b) {                             /* FUN_180035bb0(a, b, 1e-4) */
+    double d = fabs(a - b);
+    if (fabs(d - 1e-4) < 1e-11) return 0;
+    return d < 1e-4;
+}
+static int tol_ge(double d) { return fabs(d - 1e-4) < 1e-11 || 1e-4 <= d; }   /* FUN_18005df90's test */
+static int prb_tol_set(PrbProp *p, const char *text, char *err, size_t errn) {
+    PrbTolerance *t = p->tol; char *e; long el = strtol(text, &e, 10);
+    if (!t || e == text || *e != ':' || el < 1 || el > t->nelem) { snprintf(err, errn, "'%s': not \"ELEM:upper|lower|value=V\" of tolerance 0x%x (%d element(s))", text, p->id, t ? t->nelem : 0); return -1; }
+    const char *f = e + 1, *eq = strchr(f, '=');
+    if (!eq) { snprintf(err, errn, "'%s': no '='", text); return -1; }
+    int which = !strncmp(f, "upper=", 6) ? 2 : !strncmp(f, "lower=", 6) ? 4 : !strncmp(f, "value=", 6) ? 8 : 0;
+    PrbTolElem *x = &t->elem[el - 1];
+    if (!which || (which == 8) != (x->gdt != 0)) { snprintf(err, errn, "'%s': element %ld of tolerance 0x%x has no such field", text, el, p->id); return -1; }
+    uint32_t need = which == 8 ? 4 : (uint32_t)which;
+    if (!(x->edit & need)) { snprintf(err, errn, "tolerance 0x%x element %ld: field not editable (nEditFlags %X)", p->id, el, x->edit); return -1; }
+    double v;
+    if (sscanf(eq + 1, "%lg", &v) != 1) return 0;                   /* swscanf failed: the old value kept */
+    int ch = 0;
+    if (which == 8) { if (tol_eq(v, x->value)) return 0; x->value = v; ch = 1; }
+    else {
+        double up = which == 2 ? v : x->upper, lo = which == 4 ? v : x->lower;   /* the viewer's two boxes (+0x180 / +0x188) */
+        if (tol_ge(fabs(up - x->upper))) { x->upper = up; ch = 1; }
+        if (tol_ge(fabs(lo - x->lower))) { x->lower = lo; ch = 1; }
+        else if (!ch) return 0;
+        double u = x->upper, d = x->lower - u;
+        if (1e-4 - d < 1e-11 || 1e-4 <= d) { x->upper = x->lower; x->lower = u; }
+    }
+    free(x->raw); x->raw = NULL;
+    char *r = prb_tolerance_build(t);
+    free(p->raw); p->raw = r;
+    return ch;
+}
+
+/* the new value TEXT (a number; an enum's value in decimal; a position "x;y;z" or "x,y,z"; a string as typed; a tolerance field
+   "E:upper|lower|value=V") written into the token as PP_prpPropCollection writes it: numbers FUN_18001ad20 precision 4, ENUM "%x",
+   LONG "%d", POSITION "%s;%s;%s" (FUN_180040700); strings prb_string_set, tolerances prb_tol_set (above) */
 int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t errn) {
     char buf[256]; char *e;
     if (!prb_prop_editable(p)) { snprintf(err, errn, "property 0x%x is read-only here", p ? p->id : 0); return -1; }
@@ -867,6 +958,9 @@ int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t
         if (prb_enum_count(stype, p->id) > 0 && prb_enum_name_id(stype, p->id, (int32_t)v) < 0) {
             snprintf(err, errn, "%ld is not an item of property 0x%x", v, p->id); return -1; }
         snprintf(buf, sizeof buf, "%lx", v); p->ival = v; break; }
+    case PRB_DT_STRING_ANSI: case PRB_DT_STATEMENT: case PRB_DT_STRING_UNICODE:
+        prb_string_set(p, stype, text); return 0;
+    case PRB_DT_TOLERANCE: return prb_tol_set(p, text, err, errn) < 0 ? -1 : 0;
     case PRB_DT_POSITION: {
         double v[3]; const char *a = text; char c[3][64];
         for (int q = 0; q < 3; q++) { v[q] = strtod(a, &e); if (e == a) goto bad; a = e; while (*a == ',' || *a == ';' || *a == ' ') a++; }
@@ -981,14 +1075,62 @@ static void pl_upd_axis(PrbStatement *s, uint32_t id, int flag, int64_t saved[3]
     else { saved[i] = p->ival; pl_setlong(s, id, 1); }
 }
 
+static void pl_ro(PrbStatement *s, uint32_t id, int on) {        /* IrenProperty +0x108 / FUN_180043710 SetReadOnly (token bit 2) */
+    PrbProp *p = pl_prop(s, id); if (p) p->bits = on ? p->bits | 2 : p->bits & ~2;
+}
+static const char *pl_str(PrbStatement *s, uint32_t id) { PrbProp *p = pl_prop(s, id); return p ? (p->str ? p->str : p->raw) : NULL; }
+
+/* FUN_1801ebe90's Cycle copy (l.~300470 / ~300650): P = the statement whose id is F +0x44 (F = the statement prop 5 names; what +0x44
+   holds: NOT DECODED); when P is a Cycle and the original 0xd is 2 or 3, SetString(0x1f, Cycle 0x28) and 0x20 = FUN_18003cd40(0x1f)
+   (the CS manager's WCS text of that name, FUN_1800f91d0: NOT DECODED here); 0xb == 5 and original 0xd == 2 also 0x1d / 0x1e. Ported
+   only where it changes nothing: every Cycle of the op names (0x28) what 0x1f (and 0x1d) already hold - then whichever statement P
+   is, the copy rewrites the same text (the load's own 0x1e / 0x20 refresh from 0x1d / 0x1f, LAB_1801eccf4, keeps the stored WCS text
+   as the oracle cases show). Otherwise 0 = refused. When no Cycle is in the op, P is not a Cycle and FUN_1801ebe90 looks the name up
+   in the probe database (type 0x120e0000, +0x298): NOT DECODED, refused */
+static int pl_cycle_copy_noop(PrbStatement *s, PrbStatement **all, int na, int64_t b, int64_t d0) {
+    if (d0 != 2 && d0 != 3) return 1;
+    const char *f1 = pl_str(s, 0x1f), *f2 = pl_str(s, 0x1d); int nc = 0;
+    for (int i = 0; i < na; i++) {
+        if (all[i]->type != 0x12010000) continue;
+        const char *c = pl_str(all[i], 0x28); nc++;
+        if (!c || !f1 || strcmp(c, f1)) return 0;
+        if (b == 5 && d0 == 2 && (!f2 || strcmp(c, f2))) return 0;
+    }
+    return nc > 0;
+}
+
 /* the Update handler FUN_1801ebe90 on (0x80, load): FUN_1801e6440 (prop 0xd from 0xb), FUN_1801e9bc0 (axis properties). 0 = refused */
 static int pl_update(PrbStatement *s, PrbStatement **all, int na) {
-    int64_t b = pl_lv(s, 0xb), d = pl_lv(s, 0xd);
+    int64_t b = pl_lv(s, 0xb), d = pl_lv(s, 0xd), d0 = d;
     if (b == 1) { if (d == 0 || d == 1) pl_setlong(s, 0xd, 3); }              /* +0x2a8 0 / load: 1 -> 3 */
     else if (b == 4) { if (d == 0 || d == 3 || d == 4) pl_setlong(s, 0xd, 2); }  /* +0x2ac 0 */
     else if (b == 2 || b == 3 || b == 5) pl_setlong(s, 0xd, 2);
     else return 0;
-    if (b == 5) return 0;                                           /* the 0x19..0x1b branch of FUN_1801e9bc0: NOT ported */
+    if ((b == 1 || b == 5) && !pl_cycle_copy_noop(s, all, na, b, d0)) return 0;
+    if (b == 1) { pl_ro(s, 0x20, d0 == 3); pl_ro(s, 0x1e, 0); }      /* FUN_1801ebe90 0xb == 1: 0x20 +0x108(orig 0xd == 3), 0x1e +0x108(0) */
+    if (b == 5) {
+        /* FUN_1801e9bc0 0xb == 5 (l.299931-300050): T = the statement prop 5 names (FUN_18008b9b0); its slot 75 gives a / b / c for
+           0x19 / 0x1a / 0x1b (all 0 when not found); SetReadOnly(0x19..0x1b, 0); a or b on: the CS prop 0x1d names, its
+           GetRotationAngle > DAT_18044af68 turns both on (the CS manager: NOT DECODED here - refused; no Point / Arc / Web-Pocket
+           sets a or b, pl_axes); exactly one on: that property SetLong 2 (+0x80) + SetReadOnly(1); 0x10..0x12 flags 0. Then
+           FUN_1801ebe90 0xb == 5: 0x1e +0x108(-1) */
+        int f[6] = { 0 };
+        PrbProp *n = pl_prop(s, 5);
+        PrbStatement *t = n ? pl_named(all, na, n->str ? n->str : n->raw) : NULL;
+        if (t && !pl_axes(t, f)) return 0;                          /* Plane FUN_18012c650 (regenerates the Plane): NOT DECODED */
+        f[0] = f[1] = f[2] = 0;
+        pl_ro(s, 0x19, 0); pl_ro(s, 0x1a, 0); pl_ro(s, 0x1b, 0);
+        if (f[3] || f[4]) return 0;
+        if ((f[3] != 0) + (f[4] != 0) + (f[5] != 0) == 1) {
+            uint32_t id = f[3] ? 0x19 : f[4] ? 0x1a : 0x1b;
+            pl_setlong(s, id, 2); pl_ro(s, id, 1);
+        }
+        pl_ro(s, 0x1e, 1);
+        static const uint32_t ids5[6] = { 0x10, 0x11, 0x12, 0x19, 0x1a, 0x1b };
+        int64_t sv[3] = { 2, 2, 2 };
+        for (int i = 0; i < 6; i++) pl_upd_axis(s, ids5[i], f[i], sv);
+        return 1;
+    }
     d = pl_lv(s, 0xd);
     int f[6] = { 0 };
     if (d == 4) f[0] = f[1] = f[2] = -1;

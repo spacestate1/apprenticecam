@@ -26,4 +26,13 @@ typedef struct { const Tool *now, *base; const uint8_t *block_now, *block_base; 
    then the archive as TlMgr::Serialize stores it, with the edits applied (no edits: the same bytes, spec 10.3).
    Returns the number of tools changed, -1 when the archive does not parse (*OUT NULL). */
 int part_tools_write(const uint8_t *rec, size_t n, PtEdit *ed, int ned, uint8_t **out, size_t *outn);
+
+/* DeleteByMachineGroup's archive side (spec 12; viewer/tool_archive_write.h is the caller): the assemblies whose TlAssembly +0x4c
+   (MachineGroup) is MGROUP, in TlID order; for each, TL_DELETE(CTX, its slot) (NULL: none) = Mastercam's FUN_180ab1c90 (the TL_ID
+   record); a 0 from it stops the loop and rolls the archive back. *SLOTS / *NSLOTS (may be NULL): the slots of the assemblies handled,
+   in that order (xmalloc'd). Returns the number of assemblies deleted, with *OUT / *OUTN the record body rebuilt (ent +0 .. the archive
+   kept, then the archive without them, their tool / holder objects and slot entries); 0 none of that group (*OUT NULL); -1 the archive
+   does not parse; -2 rolled back (*OUT NULL; the TL_ID records TL_DELETE already took stay deleted, as in Mastercam). */
+int part_tools_delete_mgroup(const uint8_t *rec, size_t n, int32_t mgroup, int (*tl_delete)(void *ctx, int32_t slot), void *ctx,
+                             uint8_t **out, size_t *outn, int32_t **slots, int *nslots);
 #endif

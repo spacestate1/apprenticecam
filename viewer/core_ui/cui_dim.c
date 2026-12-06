@@ -412,6 +412,7 @@ static int df_setting(void) {
 /* FUN_1802f03b0 for entity T before the Delete takes it; R = the Delete's undo record (the dependents deleted go into it). 0 = Cancel:
    T is not deleted */
 static void dim_del_one(int d, URec *r);
+int dim_dependent_count(int t) { int dep[512]; return dim_dependents(t, dep, 512); }   /* DfDraftDependentOnEnt (EntIsAssoc code 4) */
 int dim_assoc_before_delete(int t, URec *r) {
     int dep[512], n = dim_dependents(t, dep, 512);
     if (!n) return 1;
@@ -804,8 +805,14 @@ static int rg_ap_equal(const uint8_t *a, const uint8_t *b, int ta0, int ta1, int
     for (int s = 0; s < 2; s++) for (int q = 1; q < 3; q++) if (!(fabs(D8_(a + 0x28 + 0x18 * s + 8 * q) - D8_(b + 0x28 + 0x18 * s + 8 * q)) < fabs(tl))) return 0;
     return 1;
 }
+/* DfRegenDatabase's globals for the regeneration under way (decomp/draft/regen_core.c 87-272, DfRegenEnt / FUN_1803042b0): rg_force =
+   DAT_1813d8cd1 (param 3: every aPoint taken as changed - Validate), rg_p4 = DAT_1813d8cd2 (param 4: the cursor = the stored placement
+   +0x310), rg_msg = DAT_1812d9971 (param 1: the questions / messages), rg_ce4 = DAT_1813d8ce4 (the failure's message id, 0 none: the
+   failure dialog's text). The automatic regeneration runs with all 0 */
+static int rg_force, rg_p4, rg_msg, rg_ce4;
 /* FUN_180303a80 (decomp/dimregen/apupdate.c 465-510): the aPoint at APO of E updated into OUT: failed -> 'K' at its point
-   (aPointInitWorld), changed; else changed = !aPointsEqual (DAT_1813d8cd1 = 0: copied only then). 1 ok, -1 NOT PORTED */
+   (aPointInitWorld), changed; else changed = !aPointsEqual (DAT_1813d8cd1 = 0: copied only then; set (rg_force): changed = 1 and the
+   updated aPoint copied). 1 ok, -1 NOT PORTED */
 static int rg_ap_update(const uint8_t *E, const int *ne, int apo, uint8_t out[0x98], int *changed) {
     int t0 = rg_slot_ent(E, ne, apo, 0), t1 = rg_slot_ent(E, ne, apo, 1);
     uint8_t c[0x98]; memcpy(c, E + apo, 0x98);
@@ -814,6 +821,7 @@ static int rg_ap_update(const uint8_t *E, const int *ne, int apo, uint8_t out[0x
     if (r == 0) { double p[3]; memcpy(p, E + apo + 8, 24); memcpy(out, E + apo, 0x98); ap_init_world_k(out, p); *changed = 1; return 1; }
     int n0 = U64_(c + 0x28) == U64_(E + apo + 0x28) ? t0 : ent_of_ep(U64_(c + 0x28)), n1 = U64_(c + 0x40) == U64_(E + apo + 0x40) ? t1 : ent_of_ep(U64_(c + 0x40));
     *changed = !rg_ap_equal(c, E + apo, n0, n1, t0, t1);
+    if (rg_force) *changed = 1;
     memcpy(out, *changed ? c : E + apo, 0x98);
     return 1;
 }
@@ -821,18 +829,17 @@ static int rg_ap_update(const uint8_t *E, const int *ne, int apo, uint8_t out[0x
    draft_create_test.c run, draft_ang_test.c run2, draft_circ_test.c run: circular witness mode 3) */
 static void rg_settings(const uint8_t *Es, DcSettings *S, int ty) {
     memset(S, 0, sizeof *S);
-    memcpy(S->fa, Es + 0x5d8, 0x60);
+    dc_fa_from_dim(Es, S->fa);                                     /* init_attribs_dim over DraftGlobalsFromDim's font globals */
     const uint8_t *l1 = Es + 0x4a8, *l2 = Es + 0x540;              /* the arrow: leader 1 if on with an arrow, else leader 2, else leader 1 */
     const uint8_t *l = l1[0] && l1[0x18] != 3 ? l1 : l2[0] && l2[0x18] != 3 ? l2 : l1[0] ? l1 : l2[0] ? l2 : NULL;
     if (l) { S->arrow_h = D8_(l + 8); S->arrow_w = D8_(l + 0x10); S->arrow_type = l[0x18]; }
-    S->arrows_out = I16_(Es, 0x7b0); S->ldr_style = I16_(Es, 0x7b4);
-    S->wit_vis = ty == 2 ? 3 : I16_(Es, 0x7ac); S->ldr_vis = I16_(Es, 0x7ae);
     S->text_orient = fabs(D8_(Es + 0x5e8)) < 5e-5; S->auto_align = Es[0x7c9]; S->sel_dist = 0;
     S->gap = D8_(Es + 0x350); S->ext = D8_(Es + 0x358); S->scale = D8_(Es + 0x330);
     S->coord_fmt = I16_(Es, 0x7c0); S->frac_units = I16_(Es, 0x7c2); S->digits = Es[0x7cd]; S->lead0 = Es[0x7cc]; S->trail0 = Es[0x7cf]; S->comma = Es[0x7cb];
     S->diam_fmt = S->radius_fmt = I16_(Es, 0x7b2); S->tol_mode = I16_(Es, 0x7b6) == 3 ? 1 : I16_(Es, 0x7b6) > 3 ? 0 : I16_(Es, 0x7b6); S->constr3d = Es[0x7d0];
     S->color = Es[6]; { int32_t lv; memcpy(&lv, Es + 8, 4); S->level = lv; } memcpy(S->attrib, Es + 0x10, 16); S->ver[0] = Es[0x48]; S->ver[1] = Es[0x49];
     S->pos_tol = D8_(Es + 0x340); S->neg_tol = D8_(Es + 0x348); S->din_tol = Es[0x7c6]; S->din_chr = Es[0x7c7]; S->din_val = Es[0x7c8];
+    (void)ty; dc_globals_dd(Es, S);                                /* arrows out / leader style / the modes, FUN_18030af70's clamps */
 }
 static void rg_v2w(const double m[9], const double v[3], double w[3]) { for (int i = 0; i < 3; i++) w[i] = m[i] * v[0] + m[3 + i] * v[1] + m[6 + i] * v[2]; }
 static void rg_w2v(const double m[9], const double w[3], double v[3]) { for (int i = 0; i < 3; i++) v[i] = m[3 * i] * w[0] + m[3 * i + 1] * w[1] + m[3 * i + 2] * w[2]; }
@@ -857,6 +864,7 @@ static int rg_ord_calc(const uint8_t *E, const int *nn, int ty, const uint8_t *B
     in.has_base = ty == 0; in.base = ty == 0 ? B : NULL; in.base_eptr = U64_(E + 0x108);   /* (ours: the reference the record holds - the save maps a moved base's) */
     double av[3]; rg_w2v(vm, (const double *)(const void *)(ap + 8), av);
     double T[3] = { av[0] + D8_(E + 0x360), av[1] + D8_(E + 0x368), D8_(E + 0x370) }, b4[3], af[3];
+    if (rg_p4) memcpy(T, E + 0x310, 24);                             /* DAT_1813d8cd2: the placement +0x310 (regen2.c 1167-1171) */
     if (E[0x122] != 1) { do_text_ends(E, Fn, T, b4, af); if (E[0x122] == 0) memcpy(T, b4, sizeof T); if (E[0x122] == 2) memcpy(T, af, sizeof T); }
     rg_v2w(vm, T, in.text);
     memcpy(C, E, 0x810);
@@ -864,9 +872,11 @@ static int rg_ord_calc(const uint8_t *E, const int *nn, int ty, const uint8_t *B
     return 1;
 }
 #define RG_NP "an aPoint kind / entity class whose update (aPointUpdateWithEnt) is not ported"
-/* one dimension through DfRegenEnt (param_3 = 0): E (in: the record, its slots already re-pointed; out: regenerated), NE its ent[] when
-   made here. 1 regenerated, 0 not associative / nothing changed, -1 refused (*why) */
-static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
+/* one dimension through DfRegenEnt / FUN_1803042b0 under the rg_force / rg_p4 / rg_msg globals: E (in: the record, its slots already
+   re-pointed; out: regenerated), NE its ent[] when made here. 1 regenerated, 0 not accessed (not associative / nothing changed, when not
+   rg_force), 2 accessed but not valid (*param_4 = 0: FUN_1803047c0 -> FUN_1803047d0), -1 refused (*why). The type's regeneration counts
+   "accessed" (DAT_1813d8cd4 + 1, regen2.c 520 / 627 / 873 / 1124 / 1270 / 1386 / 1513): every return other than 0 / -1 */
+static int rg_dim_x(uint8_t E[0x810], const int *ne, int d, const char **why) {
     struct DraftNew tmp; const struct DraftNew *dn0 = dim_dnew(d);
     if (dn0) { tmp = *dn0; memcpy(tmp.E, E, 0x810); tmp.ent[0] = ne[0]; tmp.ent[1] = ne[1]; }
     int ty = E[0x308], view = I16_(E, 0x328);
@@ -876,7 +886,7 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         else if (ty == 1) { for (int i = 0; i < 4; i++) if (ap_alive(E, dn, 0x68 + 0x98 * i)) as = 1; }
         else if (ty == 2 || ty == 4) as = ap_alive(E, dn, 0x68);
         else as = dim_is_assoc(E, d);
-        if (!as) return 0; }
+        if (!as && !rg_force) return 0; }                            /* DfRegenEnt / FUN_1803042b0: not without param 3 */
     const int *nn = dn0 ? ne : NULL; double vm[9];
     if (!mcam_view_any(view ? view : 1, vm)) { *why = "a dimension in a view this part does not have"; return -1; }
     const DcFonts *Fn = dr_fonts_get(); if (!Fn) { *why = "the stroke fonts are missing"; return -1; }
@@ -894,6 +904,7 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         if (fabs(a) >= 5e-5) { double c = cos(a * 0.01745329251994329), s = sin(a * 0.01745329251994329); ro[0] = off[0] * c - off[1] * s; ro[1] = off[1] * c + off[0] * s; }   /* df_rotate_pt */
         double av[3]; rg_w2v(vm, (const double *)(const void *)((E[0x1a8] != 1 ? a2 : a1) + 8), av);   /* the anchor +0x1a8 */
         double cv[3] = { av[0] + ro[0], av[1] + ro[1], D8_(E + 0x370) }; rg_v2w(vm, cv, in.cursor);
+        if (rg_p4) rg_v2w(vm, (const double *)(const void *)(E + 0x310), in.cursor);   /* DAT_1813d8cd2 (regen2.c 903-905) */
         R = dc_calc_linear(C, &in, &S, Fn);
     } else if (ty == 1) {                                            /* FUN_180303b70 (regen2.c 483-575) */
         DcAngInput in; DcSettings S; memset(&in, 0, sizeof in); rg_settings(E, &S, 1); int any = 0;
@@ -903,12 +914,19 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         double v[2], an[4]; short cd[4];
         if (dc_ang_set_ep((const uint8_t (*)[0x98])in.ap, in.vm, in.lines, v, an, cd, &in.vl)) {
             double cv[3]; dc_ang_regen_cursor(E, v, an, cd, cv); rg_v2w(vm, cv, in.cursor);
+            if (rg_p4) rg_v2w(vm, (const double *)(const void *)(E + 0x310), in.cursor);   /* DAT_1813d8cd2 (regen2.c 563-565) */
             in.quad = dc_ang_code2quad(E[0x2e8], cd); in.flip = E[0x2e9]; in.pigtail = E[0x2f8];
             in.ang_fmt = I16_(E, 0x7c0); in.digits = E[0x7cd]; int tm = I16_(E, 0x7b6); in.tol_mode = tm == 3 ? 1 : tm > 3 ? 0 : tm;
+            if ((unsigned)(uint16_t)in.tol_mode > 2) in.tol_mode = 0;   /* FUN_18030af70: DAT_1813d620e > 2 -> 0 (unsigned) */
+            if ((unsigned)(uint16_t)in.ang_fmt > 3) in.ang_fmt = 0;     /* DAT_1813d5624 > 3 -> 0 */
+            if (in.digits > 10) in.digits = 2;                         /* num_digits_ang > 10 -> 2 */
             in.pos_tol = D8_(E + 0x340); in.neg_tol = D8_(E + 0x348); in.din_tol = E[0x7c6]; in.din_chr = E[0x7c7]; in.din_val = E[0x7c8];
-            in.metric = I16_(E, 0x7ba); in.text_h = D8_(E + 0x600); in.extra_ln_sp = D8_(E + 0x618); in.tmpl = tp;
+            in.metric = I16_(E, 0x7ba); in.text_h = D8_(E + 0x600); in.extra_ln_sp = D8_(E + 0x618);
+            if (in.text_h < 2 * mc_systol.tol) in.text_h = 0.25;       /* FUN_18030af70: dim_text_height, extra_ln_sp */
+            if (in.extra_ln_sp < 2 * mc_systol.tol || 10000.0 < in.extra_ln_sp) in.extra_ln_sp = 0.2157; in.tmpl = tp;
             R = dc_calc_ang(C, &in, &S, Fn);
-        }
+        } else if (rg_msg) rg_ce4 = 0x6992;                          /* df_angular_set_ep_angles failed: mccoreres 27026 "Angular alignment no
+                                                                        longer valid." when DAT_1812d9971 (core_dimlayout.c 2826-2830) */
     } else if (ty == 2) {                                            /* FUN_180303e20 (regen2.c 576-703) */
         DcCircInput in; DcSettings S; memset(&in, 0, sizeof in); rg_settings(E, &S, 2);
         in.view = view; memcpy(in.vm, vm, sizeof vm);
@@ -939,14 +957,23 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         double cen[3]; rg_w2v(vm, (const double *)(const void *)(ap + 8), cen);   /* world_to_view(the updated aPoint) */
         double cv[3] = { cen[0] + cos(deg * 0.01745329251994329) * R0, sin(deg * 0.01745329251994329) * R0 + cen[1], D8_(E + 0x370) };
         rg_v2w(vm, cv, in.cursor);
+        if (rg_p4) rg_v2w(vm, (const double *)(const void *)(E + 0x310), in.cursor);   /* DAT_1813d8cd2 (regen2.c 668-670) */
         in.hvp = D8_(E + 0x108); in.quad = E[0x110]; in.style = E[0x100]; in.diameter = E[0x101]; in.tmpl = tp;
         R = dc_calc_circular(C, &in, &S, Fn);
-        if (R.valid && R.style != E[0x100]) R.valid = 0;             /* the style changed: DAT_1812d9971 = 0 (DfRegenDatabase param 1) -> not valid */
+        if (R.valid && R.style != E[0x100]) {                        /* the style changed (regen2.c 676-697): DAT_1812d9971 = 0 (DfRegenDatabase
+                                                                        param 1) -> not valid; else dbmmess_setup(27022 "Quadrant for linear
+                                                                        format no longer valid.", 27023 "Dimension was regenerated using RD
+                                                                        format.", 27024 "Store dimension in new format?") + dbmmess_mbyn(0x2ee
+                                                                        "System Message"): the answer is the result; DAT_1813d8ce4 = 0x698e */
+            if (!rg_msg) R.valid = 0;
+            else { R.valid = cui_hooks.ask_yes_no ? cui_hooks.ask_yes_no("System Message", "Quadrant for linear format no longer valid.\nDimension was regenerated using RD format.\nStore dimension in new format?") : 1;
+                   rg_ce4 = 0x698e; }
+        }
     } else if (ty == 4) {                                            /* FUN_180305b40 (regen2.c 1361-1408) */
         uint8_t ap[0x98]; int c = 0;
         if (rg_ap_update(E, nn, 0x68, ap, &c) < 0) { *why = RG_NP; return -1; }
         if (!c) return 0;
-        R.valid = dp_regen_point(C, ap);
+        R.valid = dp_regen_point(C, ap, rg_p4);
     } else if (ty == 3) {                                            /* FUN_1803042b0 case 3 (regen.c 699-..): DfOrdType; a dirty child (+0x123)
                                                                         regenerates through its base - FUN_1803053a0(base) computes nothing for a
                                                                         zero ordinate, FUN_180305130 then each child of it -, so each child is
@@ -957,8 +984,9 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         int r = rg_ord_calc(E, nn, ot, B, C, &OR, vm, Fn);
         if (r < 0) { *why = RG_NP; return -1; }
         if (r == 0) {                                                /* FUN_1803047c0 not valid -> FUN_1803047d0: DraftIsDirty (the aPoint) */
+            if (rg_force) return 2;                                  /* (accessed: FUN_1803053a0 counted it, regen2.c 1124) */
             uint8_t ap[0x98]; int c = 0; rg_ap_update(E, nn, 0x68, ap, &c);
-            return c ? -2 : 0;
+            return c ? 2 : 0;
         }
         if (OR.not_ported) { *why = OR.why ? OR.why : "a branch of the ordinate calculation NOT PORTED"; return -1; }
         R.valid = OR.valid;
@@ -969,8 +997,11 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
         for (int i = 0; i < n; i++) { int c = 0; if (rg_ap_update(E, nn, 0x70 + 0x98 * i, aps[i], &c) < 0) { *why = RG_NP; return -1; } if (c) any = 1; }
         if (!any) return 0;
         DcSettings S; rg_settings(E, &S, 5);                         /* DraftGlobalsFromDim (FUN_1803042b0 l.749) */
-        R = dc_regen_perp_aps(C, E, (const uint8_t (*)[0x98])aps, vm, &S, Fn, 0, 0);   /* DAT_1813d8cd2 = DfRegenEnt's param_3 = 0 (regen.c 748):
-                                                                        the cursor from the anchor + offsets, not the placement; ctrl 0 */
+        double hv0, cw0[3]; if (!dc_perp_regen_cursor(E, (const uint8_t (*)[0x98])aps, vm, &hv0, cw0) && rg_msg) rg_ce4 = 0x6991;   /* l_ints: the
+                                                                        lines intersect -> 27025 "Perpendicular alignment no longer valid."
+                                                                        when DAT_1812d9971 (tan_core2.c 355-362) */
+        R = dc_regen_perp_aps(C, E, (const uint8_t (*)[0x98])aps, vm, &S, Fn, 0, rg_p4);   /* DAT_1813d8cd2 = DfRegenEnt's param_4 (regen.c 748):
+                                                                        the placement instead of the anchor + offsets; ctrl 0 */
     } else if (ty == 6) {                                            /* FUN_180305ca0 (regen2.c 1440-1620) */
         DtArc arc[2]; memset(arc, 0, sizeof arc);                    /* DfGetTangentArc on the record before the refresh (l.1517-1520) */
         dc_tan_get_arc(E, 0, vm, rg_dt_ent_of, NULL, &arc[0]); if (E[0x68] == 1) dc_tan_get_arc(E, 1, vm, rg_dt_ent_of, NULL, &arc[1]);
@@ -983,12 +1014,20 @@ static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
                 !(fabs(arc[i].sweep - D8_(E + 0x270 + 8 * i)) <= 1e-6) || arc[i].view != view) any = 1;
         if (!any) return 0;
         DcSettings S; rg_settings(E, &S, 6);
-        R = dc_regen_tangent_aps(C, E, arc, (const uint8_t (*)[0x98])aps, rg_dt_ent_of, NULL, &S, Fn, 0, 0, dr_assoc);   /* DfAssoc: config 15003 */
+        R = dc_regen_tangent_aps(C, E, arc, (const uint8_t (*)[0x98])aps, rg_dt_ent_of, NULL, &S, Fn, 0, rg_p4, dr_assoc);   /* DfAssoc: config 15003 */
     } else return 0;
     if (R.not_ported) { *why = R.why ? R.why : "a branch of the dimension's calculation NOT PORTED"; return -1; }
-    if (!R.valid) { *why = "its regeneration failed"; return -2; }   /* FUN_1803047d0: still dirty -> FUN_1803046c0 (the caller) */
+    if (!R.valid) { *why = "its regeneration failed"; return 2; }    /* FUN_1803047c0 -> FUN_1803047d0 (the caller) */
     memcpy(E + 0x68, C + 0x68, 0x810 - 0x68);                        /* FUN_1803047c0: the body; the header stays */
     return 1;
+}
+/* the automatic regeneration's call (DfRegenDatabase(0, ..): no force / placement / messages): 1 regenerated, 0 not, -2 failed (accessed
+   and not valid: it is still dirty, FUN_1803047d0 -> FUN_1803046c0), -1 refused */
+static int rg_dim(uint8_t E[0x810], const int *ne, int d, const char **why) {
+    int f = rg_force, p = rg_p4, m = rg_msg; rg_force = rg_p4 = rg_msg = 0;
+    int r = rg_dim_x(E, ne, d, why);
+    rg_force = f; rg_p4 = p; rg_msg = m;
+    return r == 2 ? -2 : r;
 }
 /* DfRegenAuto (config 15005 "Automatic?", startup y - text4.c 157, core_cfgdraft.c 773): -1 = not read yet. FUN_1803046c0
    (decomp/dimregen/misc2.c 104-140) clears it when a regeneration of DfRegenDatabase(0, ..) leaves a drafting entity dirty
@@ -1016,6 +1055,27 @@ static int rg_refs_any(const int *o, int n) {                 /* FUN_1802f4e80 f
     return 0;
 }
 static int rg_pass(const int *o, const int *m, int n, int run, int *nref, const char **why);
+int dim_regen_auto(void) { return rg_auto(); }
+/* Drafting > Regenerate > Automatic (doDraft_REGENERATE_AUTOMATIC 0x9488): mccad FUN_18003f630 (decomp/draft/cad_rundraft.c 1626-1629)
+   DfRegenAuto = !DfRegenAuto, then DfRegenProc('R') (mccore 180303820): unless DfActive, with DfRegenAuto now set DfCheckForRegen(false)
+   (180303000): unless DfActive / DfRegenDisabled / already checking, FUN_1802f1f70 (empty: `return;`) and FUN_1803038e0 (any drafting
+   entity DraftIsDirty) -> DfRegenDatabase(0, 0, 0, 0, 0, IsUndoTransActive()): no message (param 1 = 0), no undo record (no undo
+   transaction is open at a ribbon command: param 6 = 0 -> no put_special_undo; ours: the records rewritten in a drafting edit
+   transaction closed without an undo step). DfRegenDatabase only regenerates the dirty ones, so rg_pass over every dimension gives the
+   same result as the FUN_1803038e0 gate. The update handler (cad_rundraft.c 269-274): enabled unless DfActive, checked when DfRegenAuto
+   and not DfActive - the check mark is NOT PORTED (the ribbon here has no checked buttons). NOT PORTED: notes / leaders (FUN_180304c80) -
+   a dirty one is not regenerated */
+int dim_regen_auto_cmd_enabled(void) { return 1; }       /* DfActive: no drafting regeneration runs while a ribbon command starts here */
+void dim_regen_auto_cmd(void) {
+    df_regen_auto = !rg_auto();
+    if (!df_regen_auto) return;
+    int nref = 0; const char *why = NULL;
+    cui_draft_edit_begin();
+    rg_pass(NULL, NULL, 0, 1, &nref, &why);
+    int t = cui_draft_edit_end();
+    if (t >= 0) { doc_dirty = 1; scene_draft_rebuild(); dr_scene(); }
+    if (nref) snprintf(cam_msg, sizeof cam_msg, "%d dimension(s) not regenerated: %s", nref, why ? why : "refused");   /* (ours, as a Move's) */
+}
 int dim_follow_move(const int *o, const int *m, int n, int *nref, const char **why) {
     *nref = 0;
     if (!rg_refs_any(o, n)) return 0;
@@ -1068,6 +1128,289 @@ static int rg_pass(const int *o, const int *m, int n, int run, int *nref, const 
         cui_draft_edit_rec_ents(&h, E, dn ? ne : NULL);
     }
     return nreg;
+}
+
+/* ================================================================================================================================
+   Drafting > Regenerate > All / Select / Validate (formats/drafting/dimensions.md 7.3): mccad FUN_18003f630 (decomp/draft/cad_rundraft.c
+   1623-1642) -> DfRegenProc 'A' / 'S' / 'V' (mccore 180303820) -> FUN_180303100 / FUN_1803039c0 / FUN_180303a20 (decomp/draft/
+   regen_core.c 65-385): unless DfActive, UndoTransStart, DfRegenDatabase(1, selmode, force, p4, 1, IsUndoTransActive()), UndoTransCommit -
+   All (selmode 0, force 0, p4 0), Select (4, 0, 0; no drafting selected: FUN_180242fa0(0x6c9a) = mccoreres 27802 "Select drafting entities
+   and try again." and nothing else), Validate (0, 1, 1).
+   DfRegenDatabase @180303140 (regen_core.c 87-272): not while running (DAT_1813d8cd0); keep_bit8 (param 5) keeps DAT_1813d561f = config
+   15006 "Mark regenerated entities as System Result?" (startup 0, decomp/draft/text4.c 158; core_cfgdraft.c 774): with it the
+   regenerated entities get sel bit 8 (result) - NOT PORTED (cam_msg says so when the item is y); selmode != 0: the selected drafting
+   entities (mask 0x70) marked 0x800 and only those taken (DfDbGet param 5 = 0x801); DAT_1812d9971 = param 1; every live drafting entity
+   of the database in its order (DfDbGet / FUN_18028ed40: get_ent_from_eptr, EntIsDraft = classes 0x10 / 0x20 / 0x40; levels / blanking
+   not tested): put_special_undo(3, ..) (the record before) when undo, then DfRegenEnt(E, first, force, p4) (first = 1 for the first
+   entity only); the loop ends when the failure dialog was answered 5 (DAT_1813d8ce3). After it, with param 1: accessed DAT_1813d8cd4 == 0
+   -> FUN_180242fa0(0x698c) = 27020 "Regeneration not required."; regenerated DAT_1813d8cd8 > 0 -> dbmmess_setup(caption 27007
+   "Regeneration of drafting entities completed.", text 27008 "%ld accessed, %ld regenerated, %ld cleaned" formatted with cd4, cd8 AND
+   cleaned DAT_1813d8cdc - the disassembly at 1803034c7-1803034d8 puts cdc on the stack as the third value (Ghidra's decompile dropped
+   it; formats/user_decisions.md DN-3) -, "") + dbmmess_mbok(0x2ee); else FUN_180242fa0(0x6995) = 27029 "No drafting entities
+   regenerated.". The boxes: message_box_ync(the non-empty strings joined by "\n" (dbmmess_setup), mccoreres 750 "System Message", MB_OK).
+   The counters are zeroed by FUN_1803062a0 only when DfRegenEnt runs with first = 1 (an empty database keeps the previous run's numbers).
+   DfRegenEnt @180303610 (l.276-343): DAT_1813d8ce3 = 0; first -> FUN_1803062a0; not force and not DraftIsAssoc -> 0; DraftIsDirty or
+   force -> a D_ID FUN_1803042b0 (rg_dim_x), a note / leader FUN_180304c80 (dfr_note below).
+   FUN_1803047c0 (l.706-826): a valid result -> the body (D_ID 0x7a8 bytes from +0x68, others 0x160) written, rewrite_ent, cd8 + 1; not
+   valid -> FUN_1803047d0 (decomp/dimregen/misc.c 69-91): a D_ID no longer DraftIsDirty -> rewrite_ent unchanged, cleaned cdc + 1; else (a
+   note: mTableDeleteNoteComp of the copy first) FUN_1803046c0 (regen_core.c 668-702): DfRegenAuto = 0; with param 1: the choice
+   DAT_1813d8ce8 = 0 for the first entity, else a choice 3 / 4 ("Do not display this message again") skips the dialog; the dialog
+   FUN_1802fc570(MainFrame, &DAT_1813d8ce8, DAT_1813d8ce4) with the entity drawn in the selection colour meanwhile (FUN_1803062c0: ours
+   not drawn so); the choice 1 / 3 -> DfTurnOffOrdAssoc + DfTurnOffApAssoc + rewrite_ent; DAT_1813d8ce3 = (choice == 5).
+   The dialog (CNoRegen, mccoreres 2610 "Warning...", decomp/draft/noregen_dlg.c, regen_core.c 3-63): OnInitDialog FUN_1802fb9d0 checks
+   2657 "Remove associativity from drafting entity" for a choice 1 / 3 and 2658 "Do not display this message again" for 3 / 4, the static
+   2659 = the core string DAT_1813d8ce4 when > 0 (27022 / 27025 / 27026 - the type's failure), else empty; OK FUN_1802fbde0 (only when
+   the focus is on OK): choice = 2 - (2657 checked) + 2 x (2658 checked) and EndDialog(IDOK) -> FUN_1802fc570 copies it out; Cancel
+   (1802faf10: the dialog's own copy = 5, then UIDialog::OnCancel -> IDCANCEL) leaves DAT_1813d8ce8 as it was - so 5 never reaches it and
+   the loop never stops early. Help (9): NOT PORTED (no help system).
+   -------------------------------------------------------------------------------------------------------------------------------- */
+static int rg_running, rg_ce8, rg_stop;                    /* DAT_1813d8cd0, DAT_1813d8ce8 (static .bss: 0 at start), DAT_1813d8ce3 */
+static long rg_cd4, rg_cd8, rg_cdc;                        /* accessed / regenerated / cleaned (FUN_1803062a0 zeroes them) */
+static char rg_box[200];                                   /* (tests: the last box's text, dim_regen_dump) */
+int cui_script_noregen_ok = 1, cui_script_noregen_choice = 2;   /* tests: the CNoRegen dialog's answer without a front end (noregen:C / noregen:cancel) */
+/* the CNoRegen dialog: *CHOICE in / out (1..4); 1 = OK */
+static int rg_dialog(int *choice, int msgid) {
+    const char *t = msgid == 0x698e ? "Quadrant for linear format no longer valid."    /* mccoreres 27022 */
+                  : msgid == 0x6991 ? "Perpendicular alignment no longer valid."        /* 27025 */
+                  : msgid == 0x6992 ? "Angular alignment no longer valid."              /* 27026 */
+                  : "";
+    int c = *choice, ok;
+    if (cui_hooks.noregen_dialog) ok = cui_hooks.noregen_dialog(&c, t);
+    else { ok = cui_script_noregen_ok; if (ok) c = cui_script_noregen_choice;
+           printf("    (dialog \"Warning...\" 2610: \"%s\" - %s)\n", t, !ok ? "Cancel" : c == 1 ? "remove associativity" : c == 2 ? "keep" : c == 3 ? "remove associativity, do not display again" : "keep, do not display again"); }
+    if (ok) *choice = c;
+    return ok;
+}
+/* DfTurnOffOrdAssoc + DfTurnOffApAssoc (FUN_1802f20a0(E, 0), decomp/draft/regen_note2.c 252-320): an ordinate's base +0x108 / dirty
+   +0x123 zeroed; +0x7ca = 0; every counted aPoint 'K' at aPoint2Plane(its point, view +0x328, depth +0x320) (FUN_1802f1fb0 with no entity:
+   all of them, regen_note2.c / assoc1.c); a dimension made here loses its ent[] references */
+static void rg_turn_off(uint8_t *E, int *ne) {
+    int ty = E[0x308], view = I16_(E, 0x328), n = dim_nap(E); double m[9], depth = D8_(E + 0x320);
+    if (!mcam_view_any(view ? view : 1, m)) for (int k = 0; k < 9; k++) m[k] = k % 4 == 0;
+    if (ty == 3) { memset(E + 0x108, 0, 8); E[0x123] = 0; }
+    E[0x7ca] = 0;
+    for (int i = 0; i < n && ty < 7; i++) { uint8_t *ap = E + dim_aps[ty][i]; double w[3], v[3], p[3]; memcpy(w, ap + 8, 24);
+        rg_w2v(m, w, v); v[2] = depth; rg_v2w(m, v, p); ap_init_world_k(ap, p); }
+    if (ne) ne[0] = ne[1] = -1;
+}
+/* FUN_1803046c0 for dimension record E (its ent[] NE): 1 = E changed (the caller rewrites it) */
+static int rg_failed(uint8_t *E, int *ne, int first) {
+    df_regen_auto = 0;
+    if (!rg_msg) return 0;
+    if (first) rg_ce8 = 0;
+    if (first || rg_ce8 <= 2) rg_dialog(&rg_ce8, rg_ce4);
+    int ch = 0;
+    if (rg_ce8 == 1 || rg_ce8 == 3) { rg_turn_off(E, ne); ch = 1; }
+    rg_stop = rg_ce8 == 5;
+    return ch;
+}
+
+/* ---- notes / labels / leaders: FUN_180304c80 (regen_core.c 828-1045) ----
+   Entered with force, or for a note of kind != 3 with its leader on (+0x100) that DraftIsAssoc; cd4 + 1; FUN_1803003f0(note, 0) (regen_note.c
+   525-549: 3 = the leader is chained (+0x184 > 0), 2 = its points are an aPoint array (+0x119), 1 = it has text (+0xf8 > 0), else 0) > 1
+   -> DfRemoveMTID(note, 0) (regen_note.c 40-127; rewrite_ent when it changed something); the copy: plain, or mTableCopyNote (> 1: the text
+   and every array / chained leader copied to NEW memory-table entries, FUN_1802fcff0 - formats/user_decisions.md DN-4: ours writes the
+   regenerated arrays into the note's own entries); DraftGlobalsFromNote (regen_note.c 824-935: the arrow style / height / width =
+   +0x118 / +0x108 / +0x110 unless the record is older than 11.36 with the leader off - then the session's: NOT PORTED, refused);
+   force and kind > 1: InitNoteFA from those globals compared with the note's font_attr +0x98 (FUN_180302e20, regen_note.c 589-631: InitNoteFA
+   zeroes fa +0 / +8 and fa +0x5a bits 0xfff0, every other compared field comes from the note itself, so the font "changed" exactly when one
+   of those is not 0) -> local_29e8. Kind != 3: every leader of the chain (from +0x100, then mTableFindData(+0x84)): wl +1 set, +4 set and
+   the arrow style +0x18 != the global -> set, changed; the arrow height / width +8 / +0x10 differ from the globals by more than tol -> set,
+   changed; wl +1 < 2 with an aPoint array (+0x19, mTableFindData(+0x20), +0x1a points): FUN_180303a80(ap, note view +0x88, 0, &ok,
+   &changed) on each (the 5th argument is on the stack at 180304f90-180304fb4: Ghidra dropped it; regen_core.c 4188-4224: a failed
+   evaluation makes it 'K' at its point and ok, so ok is never 0 - a note always regenerates), any changed -> changed; kind < 2, changed,
+   the first leader's first aPoint: the anchor +0x70 and +0x1a8 = aPoint2Plane(it, view, depth +0x80). Kind 2 with the font changed:
+   df_reset_ldr_arrows + df_adjust_ldrs - NOT PORTED (refused). FUN_1803047c0: the body written, rewrite_ent, cd8 + 1; FUN_180302cf0 only
+   under Multi-Edit (DAT_1813d8cd3); then DfRemoveMTID(note, 0) again. */
+static int nr_ap_alive(const uint8_t *ap) {                   /* FUN_180023970 */
+    #define AL(o) ({ int t_ = ent_of_ep(U64_(ap + (o))); t_ >= 0 && F.ents[t_].type; })
+    switch (ap[0]) {
+    case '1': case '2': case 'A': case 'C': case 'E': case 'M': case 'P': case 'R': case 'U': return AL(0x28);
+    case 'I': return AL(0x28) || AL(0x40);
+    case 'O': return 1;
+    default: return 0;
+    }
+    #undef AL
+}
+static uint8_t *nr_next(int k, const uint8_t *wl) {           /* mTableFindData(wl +0x84) */
+    int32_t nx; memcpy(&nx, wl + 0x84, 4); const NoteMt *m = nx > 0 ? mcam_note_mt(&F, k, nx) : NULL;
+    return m && m->n >= 0x88 ? m->p : NULL;
+}
+static uint8_t *nr_arr(int k, const uint8_t *wl, int *np) {    /* the aPoint array of a leader (+0x19 / +0x20 / +0x1a) */
+    *np = 0; if (!wl[0x19]) return NULL;
+    int32_t id; memcpy(&id, wl + 0x20, 4); const NoteMt *m = mcam_note_mt(&F, k, id); if (!m || !m->p) return NULL;
+    int n = I16_(wl, 0x1a); while (n > 0 && (size_t)n * 0x98 > m->n) n--;
+    *np = n; return m->p;
+}
+static int nr_alive_fn(uint8_t *ap, void *c) { (void)c; return nr_ap_alive(ap); }
+static int nr_assoc(int k) {                                   /* NoteIsAssoc @1802f33b0 (regen_note.c 331-369) without its +0x1a0 write */
+    const uint8_t *E = F.notes[k].E;
+    if (E[0x68] == 3 || E[0x1a0] == 0x63 || !E[0x100]) return 0;
+    return note_walk(k, nr_alive_fn, NULL);
+}
+static int nr_f3(const uint8_t *E) {                           /* FUN_1803003f0(note, 0) */
+    int32_t c, t; memcpy(&c, E + 0x184, 4); memcpy(&t, E + 0xf8, 4);
+    if (E[0x100]) { if (c > 0) return 3; if (E[0x119]) return 2; }
+    return t > 0 ? 1 : 0;
+}
+/* FUN_180303a80 on the aPoint AP (note view VIEW, param 3 = 0): 1 changed, 0 not, -1 NOT PORTED (rg_ap_eval) */
+static int nr_ap_update(uint8_t *ap, int view, int apply) {
+    int t0 = ent_of_ep(U64_(ap + 0x28)), t1 = ent_of_ep(U64_(ap + 0x40));
+    uint8_t c[0x98]; memcpy(c, ap, 0x98);
+    int r = rg_ap_eval(c, t0, view);
+    if (r < 0) return -1;
+    if (r == 0) { if (apply) { double p[3]; memcpy(p, ap + 8, 24); ap_init_world_k(ap, p); } return 1; }
+    int n0 = ent_of_ep(U64_(c + 0x28)), n1 = ent_of_ep(U64_(c + 0x40));
+    int ch = !rg_ap_equal(c, ap, n0, n1, t0, t1);
+    if (rg_force) ch = 1;
+    if (apply && ch) memcpy(ap, c, 0x98);
+    return ch;
+}
+/* DraftIsDirty for a note: FUN_1802f3490 (regen_note.c 371-417) -> FUN_1802eedb0 (regen_note2.c 3-80) on each aPoint of the leaders of
+   kind < 2: the evaluation fails or differs. -1 NOT PORTED */
+static int nr_dirty(int k) {
+    const uint8_t *E = F.notes[k].E; if (!nr_assoc(k) || !E[0x100]) return 0;
+    int view = I16_(E, 0x88);
+    int sf = rg_force; rg_force = 0; int res = 0;
+    for (uint8_t *wl = F.notes[k].E + 0x100; wl && !res; wl = nr_next(k, wl)) {
+        if (wl[1] >= 2) continue;
+        int np; uint8_t *a = nr_arr(k, wl, &np);
+        for (int i = 0; a && i < np && !res; i++) { int r = nr_ap_update(a + (size_t)i * 0x98, view, 0); if (r) res = r; }
+    }
+    rg_force = sf;
+    return res;
+}
+/* DfRemoveMTID(note, 0): +0x1a0 != 'c', kind != 3; along the chain each leader with an array (+0x19) of fewer than 5 points none of which
+   is associative: the points aPoint2Plane'd (view +0x88, depth +0x80) into the inline points wl +0x20 + 0x18 i, +0x19 = 0 (param 2 = 0:
+   the entry is not deleted). 1 = changed */
+static int nr_remove_mtid(int k, const double vm[9]) {
+    uint8_t *E = F.notes[k].E; if (E[0x1a0] == 0x63 || E[0x68] == 3) return 0;
+    double depth = D8_(E + 0x80); int ch = 0;
+    for (uint8_t *wl = E + 0x100; wl; ) {
+        int np; uint8_t *a = I16_(wl, 0x1a) < 5 ? nr_arr(k, wl, &np) : NULL;
+        if (a) { int any = 0; for (int i = 0; i < np && !any; i++) any = nr_ap_alive(a + (size_t)i * 0x98);
+            if (!any) { for (int i = 0; i < np; i++) { double w[3], v[3]; memcpy(w, a + (size_t)i * 0x98 + 8, 24); rg_w2v(vm, w, v); v[2] = depth; memcpy(wl + 0x20 + 0x18 * i, v, 24); }
+                        wl[0x19] = 0; ch = 1; } }
+        int32_t nx; memcpy(&nx, wl + 0x84, 4); if (!nx) break;
+        wl = nr_next(k, wl);
+    }
+    return ch;
+}
+/* 1 regenerated, 0 not accessed, -1 refused (*WHY). Into the open note transaction (note_snap) */
+static int dfr_note(int d, int force, const char **why) {
+    int k = note_k(d); if (k < 0) return 0;
+    Note *nt = &F.notes[k]; uint8_t *E = nt->E;
+    if (!force) { if (!nr_assoc(k)) return 0; int dt = nr_dirty(k); if (dt < 0) { *why = "a note leader point of a kind not ported (rg_ap_eval)"; return -1; } if (!dt) return 0; }
+    int kind = E[0x68], view = I16_(E, 0x88); double vm[9], tl = mc_systol.tol;
+    if (!mcam_view_any(view ? view : 1, vm)) for (int q = 0; q < 9; q++) vm[q] = q % 4 == 0;
+    int old = E[0x48] < 11 || (E[0x48] == 11 && E[0x49] < 0x24);
+    if (kind != 3 && old && !E[0x100]) { *why = "a note older than 11.36 with its leader off: the session's arrow globals (DraftGlobalsFromNote) - NOT PORTED"; return -1; }
+    int fontchg = kind > 1 && force && (fabs(D8_(E + 0x98)) > tl || fabs(D8_(E + 0xa0)) > tl || (I16_(E, 0xf2) & 0xfff0));
+    if (kind == 2 && fontchg) { *why = "a label whose font_attr differs from InitNoteFA's: df_reset_ldr_arrows / df_adjust_ldrs - NOT PORTED"; return -1; }
+    if (kind != 3) for (uint8_t *wl = E + 0x100; wl; wl = nr_next(k, wl)) {   /* (the evaluations this port cannot do: refused before any change) */
+        if (wl[1] >= 2) continue;
+        int np; uint8_t *a = nr_arr(k, wl, &np);
+        for (int i = 0; a && i < np; i++) if (nr_ap_update(a + (size_t)i * 0x98, view, 0) < 0) { *why = "a note leader point of a kind not ported (rg_ap_eval)"; return -1; }
+    }
+    rg_cd4++;
+    note_snap(k);
+    uint8_t E0[0x1c8]; memcpy(E0, E, 0x1c8);
+    int nm = nt->nmt; uint8_t **M0 = calloc((size_t)(nm ? nm : 1), sizeof *M0);
+    for (int q = 0; q < nm; q++) { M0[q] = malloc(nt->mt[q].n ? nt->mt[q].n : 1); memcpy(M0[q], nt->mt[q].p, nt->mt[q].n); }
+    if (nr_f3(E) > 1) nr_remove_mtid(k, vm);
+    int b6 = fontchg;
+    if (kind != 3) {
+        int sty = E[0x118]; double ah = D8_(E + 0x108), aw = D8_(E + 0x110);   /* DAT_1813d61fc / note_arrow_head_height / _width */
+        int si = 1;
+        for (uint8_t *wl = E + 0x100; wl; wl = nr_next(k, wl), si++) {
+            if (wl[1] && wl[4] && wl[0x18] != sty) { wl[0x18] = (uint8_t)sty; b6 = 1; }
+            if (fabs(D8_(wl + 8) - ah) > tl || fabs(D8_(wl + 0x10) - aw) > tl) { memcpy(wl + 8, &ah, 8); memcpy(wl + 0x10, &aw, 8); b6 = 1; }
+            if (wl[1] >= 2) continue;
+            int np; uint8_t *a = nr_arr(k, wl, &np);
+            for (int i = 0; a && i < np; i++) {
+                uint8_t *ap = a + (size_t)i * 0x98;
+                if (nr_ap_update(ap, view, 1) > 0) b6 = 1;
+                if (kind < 2 && b6 && si == 1 && i == 0) { double w[3], v[3]; memcpy(w, ap + 8, 24); rg_w2v(vm, w, v); v[2] = D8_(E + 0x80);
+                    memcpy(E + 0x70, v, 24); memcpy(E + 0x1a8, v, 24); }
+            }
+        }
+    }
+    if (nr_f3(E) > 1) nr_remove_mtid(k, vm);                    /* (after FUN_1803047c0: on the record as written) */
+    rg_cd8++;
+    int ch = memcmp(E0, E, 0x1c8) != 0;
+    for (int q = 0; q < nm && !ch; q++) ch = memcmp(M0[q], nt->mt[q].p, nt->mt[q].n) != 0;
+    for (int q = 0; q < nm; q++) free(M0[q]); free(M0);
+    if (ch) { nt->edited = 1; dim_vis_dirty = 1; }
+    return 1;
+}
+/* DfRegenDatabase(1, SELMODE, FORCE, P4, 1, 1) with its undo step */
+static void df_regen_db(int selmode, int force, int p4) {
+    if (rg_running) return;
+    rg_running = 1;
+    { char cv[16]; mcam_config_value(mcam_is_metric(&F), 15006, cv, sizeof cv);   /* DAT_1813d561f (keep_bit8 = 1 keeps it) */
+      if (cv[0] == 'y' || cv[0] == 'Y') snprintf(cam_msg, sizeof cam_msg, "config 15006 \"Mark regenerated entities as System Result?\" is set: the result marks of drafting are NOT PORTED"); }
+    int sf = rg_force, sp = rg_p4, sm = rg_msg; rg_force = force; rg_p4 = p4; rg_msg = 1;
+    int nref = 0, first = 1, any = 0; const char *why = NULL;
+    cui_draft_edit_begin(); note_tx_begin();
+    for (int d = 0; d < F.nents; d++) {
+        int ty = F.ents[d].type; if (ty != E_DIM && ty != E_NOTE) continue;   /* EntIsDraft: D_ID / N_ID / W_ID (the live ones) */
+        if (selmode && !is_sel(d)) continue;                     /* the 0x800 marks of the selection */
+        any = 1;
+        rg_stop = 0;                                             /* DfRegenEnt */
+        if (first) rg_cd4 = rg_cd8 = rg_cdc = 0;                 /* FUN_1803062a0 */
+        int fst = first; first = 0;
+        if (ty == E_NOTE) { const char *w = NULL; if (dfr_note(d, force, &w) < 0) { nref++; why = w; } continue; }
+        const uint8_t *E0 = dim_rec(d); if (!E0) continue;
+        const struct DraftNew *dn = dim_dnew(d);
+        uint8_t E[0x810]; memcpy(E, E0, 0x810); int ne[2] = { dn ? dn->ent[0] : -1, dn ? dn->ent[1] : -1 };
+        rg_ce4 = 0;                                              /* FUN_1803042b0 */
+        const char *w = NULL; int r = rg_dim_x(E, ne, d, &w), write = 0;
+        if (r == 1) { rg_cd4++; rg_cd8++; write = 1; }
+        else if (r == 2) {
+            rg_cd4++;
+            uint8_t Ed[0x810]; memcpy(Ed, E0, 0x810); int nd[2] = { dn ? dn->ent[0] : -1, dn ? dn->ent[1] : -1 };
+            int f = rg_force, p = rg_p4, m = rg_msg, c4 = rg_ce4; rg_force = rg_p4 = rg_msg = 0; const char *w2 = NULL;
+            int dirty = rg_dim_x(Ed, nd, d, &w2) != 0;           /* FUN_1803047d0: DraftIsDirty (the regeneration without force would run) */
+            rg_force = f; rg_p4 = p; rg_msg = m; rg_ce4 = c4;
+            memcpy(E, E0, 0x810); ne[0] = dn ? dn->ent[0] : -1; ne[1] = dn ? dn->ent[1] : -1;
+            if (!dirty) rg_cdc++;                                /* rewrite_ent of the record as it was */
+            else if (rg_failed(E, ne, fst)) write = 1;
+        } else if (r < 0) { nref++; why = w; }
+        if (write) {
+            CuiDraftHit h; memset(&h, 0, sizeof h);
+            if (dn) { h.E = E0; h.dnew = -2 - F.ents[d].dm; h.file = -1; } else { h.E = F.dims[F.ents[d].dm].E; h.dnew = -1; h.file = F.ents[d].dm; }
+            cui_draft_edit_rec_ents(&h, E, dn ? ne : NULL);
+        }
+        if (rg_stop) break;
+    }
+    int t = cui_draft_edit_end(), nt = note_tx_end();
+    if (any) {                                                   /* UndoTransCommit: put_special_undo recorded every entity visited */
+        URec u; memset(&u, 0, sizeof u); u.kind = U_DRAFTEDIT; u.idx = t; u.ntx = nt + 1; undo_push(u);
+        if (rg_cd8 || rg_cdc || t >= 0 || nt >= 0) doc_dirty = 1;   /* rewrite_ent -> db_has_changed */
+        scene_draft_rebuild(); dr_scene();
+    }
+    rg_force = sf; rg_p4 = sp; rg_msg = sm; rg_running = 0;
+    if (rg_cd4 == 0) snprintf(rg_box, sizeof rg_box, "Regeneration not required.");                    /* 27020 */
+    else if (rg_cd8 > 0) snprintf(rg_box, sizeof rg_box, "Regeneration of drafting entities completed.\n%ld accessed, %ld regenerated, %ld cleaned", rg_cd4, rg_cd8, rg_cdc);   /* 27007 / 27008 */
+    else snprintf(rg_box, sizeof rg_box, "No drafting entities regenerated.");                         /* 27029 */
+    cui_message("System Message", "%s", rg_box);
+    if (nref) snprintf(cam_msg, sizeof cam_msg, "%d drafting entit%s not regenerated: %s", nref, nref == 1 ? "y" : "ies", why ? why : "refused");   /* (ours) */
+}
+/* the commands (DfRegenProc; DfActive: no drafting command runs while a ribbon command starts here) */
+int dim_regen_cmd_enabled(void) { return 1; }
+void dim_regen_all_cmd(void) { df_regen_db(0, 0, 0); }       /* FUN_180303100 */
+void dim_regen_validate_cmd(void) { df_regen_db(0, 1, 1); }  /* FUN_180303a20 */
+/* Select (mccad case 0x9489): select_ents(GetCoreString(0x94c) = mccoreres 2380 "Select entities", mask 0x70, mode 2) - the selection
+   run SR_DFREGEN (cui_attr.c) -, then FUN_1803039c0: df_selected() false -> 27802 */
+int dim_regen_sel_any(void) { for (int d = 0; d < F.nents; d++) if ((F.ents[d].type == E_DIM || F.ents[d].type == E_NOTE) && is_sel(d)) return 1; return 0; }
+void dim_regen_select_run(void) {
+    if (!dim_regen_sel_any()) { snprintf(rg_box, sizeof rg_box, "Select drafting entities and try again."); cui_message("System Message", "%s", rg_box); return; }   /* 27802 */
+    df_regen_db(4, 0, 0);
+}
+/* test steps: the counters as the last run left them, and the last box's text (consumed) */
+void dim_regen_dump(void) {
+    char b[200]; snprintf(b, sizeof b, "%s", rg_box); for (char *c = b; *c; c++) if (*c == '\n') *c = '|';
+    printf("    DfRegen accessed %ld regenerated %ld cleaned %ld choice %d DfRegenAuto %d box \"%s\"\n", rg_cd4, rg_cd8, rg_cdc, rg_ce8, rg_auto(), b); rg_box[0] = 0;
 }
 
 /* ================================================================================================================================
@@ -1191,3 +1534,74 @@ int dim_paste_fix(const int *nd, const int (*slot)[4][2], const int *base, int n
     dims_refresh(1);
     return cui_draft_edit_end();
 }
+
+/* ------------------------------------------------------------------------------------------------ Drafting > Break Into Lines
+   break_draft_XH_CD (mccadutil.dll @180064ff0, decomp/draft/dn3_break_lines.c; formats/drafting/dimensions.md 9): select_ents(
+   mccadutilres 0x1747 = 5959 "Select draft, cross hatch, or copious data entities to decompose.", mask 0x1870, mode 2) - the selection
+   run SR_DFBREAK (cui_attr.c; the mask is NOT PORTED there as for SR_DFREGEN: only drafting entities are broken) -; a selection ->
+   UndoTransStart, each selected entity (rewind_dl_db(4, 0x1870) / get_dl_db_ent: display-list order): delete_ent(.., 1, ..) then
+   save_draft_as_geo (mccore @180314df0: DAT_1813d8f08 = 1, draw_dimension / draw_note with main_color: every line / arc they draw is
+   stored with main_color / main_level / main_attrib instead - FUN_1803144a0 / FUN_180314360, CDrawString mode 1 for the text);
+   cross hatch 0x800 / copious data 0x1000 (draw_ent with draw_cd_xh off) NOT PORTED: no such entities here. Nothing broken ->
+   UndoTransTerminate, else one undo step (UndoTransCommit). The Esc test between entities (KeyPress(0x1b)) is not ported.
+   draw_dimension / draw_note store nothing for an entity that is not drawn (its view not the graphics view without iso_view_dimensions
+   (config 15007), its level hidden, +0x7ca / +0x1a0 = 0x63) - it is deleted all the same.
+   Ours: an entity whose drawing needs a case draft.c does not port (DraftStats.skipped: TrueType text, text paths, a %v format, no
+   fonts) is left as it is and named in the message - Mastercam would break it. */
+typedef struct { int n, cap; struct BrkPrim { int arc; double a[3], b[3]; int view; double vm[9], cv[3], r, a0, sw; } *p; } BrkAcc;
+static struct BrkPrim *brk_new(BrkAcc *A) {
+    if (A->n == A->cap) { A->cap = A->cap ? 2 * A->cap : 64; A->p = realloc(A->p, sizeof *A->p * (size_t)A->cap); }
+    struct BrkPrim *q = &A->p[A->n++]; memset(q, 0, sizeof *q); return q;
+}
+static void brk_line(void *c, const double a[3], const double b[3]) { struct BrkPrim *q = brk_new(c); memcpy(q->a, a, 24); memcpy(q->b, b, 24); }
+static void brk_arc(void *c, int view, const double vm[9], const double cv[3], double r, double a0, double sw) {
+    struct BrkPrim *q = brk_new(c); q->arc = 1; q->view = view; memcpy(q->vm, vm, 72); memcpy(q->cv, cv, 24); q->r = r; q->a0 = a0; q->sw = sw;
+}
+static void brk_noop(void *c, const double *p, int n, int closed, int fill, int color, int view) { (void)c; (void)p; (void)n; (void)closed; (void)fill; (void)color; (void)view; }
+static int brk_drawn(int e, const uint8_t *E) {                /* draw_dimension / draw_note's own test (mccore @1803134b0 / @180313730) */
+    int dim = E[0] == 0x40, view = I16_(E, dim ? 0x328 : 0x88); if (!view) view = 1;
+    char cv[64]; mcam_config_value(mcam_is_metric(&F), 15007, cv, sizeof cv);
+    int iso = !(cv[0] == 'n' || cv[0] == 'N');
+    if (view != view_number(vmat) && !iso) return 0;
+    if (E[dim ? 0x7ca : 0x1a0] == 0x63) return 0;
+    return mcam_level_visible(&F, F.ents[e].level);
+}
+int dim_break_sel_any(void) { return dim_regen_sel_any(); }
+static int brk_last_n, brk_last_lines, brk_last_arcs, brk_last_kept;   /* (tests: the draftbreakdump step) */
+void dim_break_run(void) {
+    if (!dim_break_sel_any()) { sel_clear(); overlay_dirty = 1; return; }
+    DraftDoc *pd = loaded && F.path[0] ? draft_load(F.path) : NULL;   /* the part's memory table (a dimension's leader aPoint arrays) */
+    int nb = 0, nl = 0, na = 0, kept = 0; char why[160] = "";
+    mod_begin();
+    for (int e = 0; e < F.nents; e++) {
+        if (!is_sel(e) || (F.ents[e].type != E_DIM && F.ents[e].type != E_NOTE)) continue;
+        BrkAcc A = { 0 }; DraftOut o = { &A, brk_noop, brk_line, brk_arc }; DraftStats st; memset(&st, 0, sizeof st);
+        if (F.ents[e].type == E_DIM) {
+            const uint8_t *E = dim_rec(e); if (!E) continue;
+            uint8_t R[0x810]; memcpy(R, E, sizeof R); R[6] = (uint8_t)geo_color;   /* draw_dimension(ent, main_color) */
+            if (brk_drawn(e, R)) draft_render_one(pd, R, 0x810, cui_draft_fonts(), &o, &st);
+        } else {
+            int k = F.ents[e].nt; if (k < 0 || k >= F.nnotes) continue;
+            DraftDoc *nd = mcam_notes_doc(&F, k);
+            if (brk_drawn(e, F.notes[k].E)) { uint32_t n; const uint8_t *E = draft_record(nd, 0, &n); if (E) draft_render_one(nd, E, n, cui_draft_fonts(), &o, &st); }
+            draft_free(nd);
+        }
+        if (st.skipped) { kept++; if (!why[0]) snprintf(why, sizeof why, "%s", st.note); free(A.p); continue; }
+        V3 z = { 0, 0, 0 };
+        for (int i = 0; i < A.n; i++) {                           /* store_ent(.., main_color) in drawing order */
+            const struct BrkPrim *q = &A.p[i];
+            if (!q->arc) { V3 a = { q->a[0], q->a[1], q->a[2] }, b = { q->b[0], q->b[1], q->b[2] }; int k = mcam_new_ent(&F, E_LINE, a, b, z, 0, 0, 0, geo_level, geo_color); if (k >= 0) attr_new_ent(k); nl++; continue; }
+            double a0 = q->a0, sw = q->sw; if (sw < 0) { a0 += sw; sw = -sw; }   /* ours: arcs are kept counter-clockwise (geo_add) */
+            int k = mcam_new_arc_view(&F, q->view, q->vm, (V3){ q->cv[0], q->cv[1], q->cv[2] }, q->r, a0, sw, geo_level, geo_color);
+            if (k >= 0) attr_new_ent(k); na++;
+        }
+        free(A.p);
+        mod_del(e); nb++;                                          /* delete_ent(ent, 1, ..) */
+    }
+    draft_free(pd);
+    mod_end();                                                     /* UndoTransCommit (nothing broken: UndoTransTerminate - mod_end pushes nothing) */
+    brk_last_n = nb; brk_last_lines = nl; brk_last_arcs = na; brk_last_kept = kept;
+    sel_clear(); if (nb) doc_dirty = 1; overlay_dirty = 1; scene_reupload(); dims_refresh(0); scene_notes_rebuild();
+    if (kept) cui_message("Break Into Lines", "%d drafting entit%s not broken (NOT PORTED: %s)", kept, kept == 1 ? "y" : "ies", why);
+}
+void dim_break_dump(void) { printf("    BreakDraft broken %d lines %d arcs %d kept %d\n", brk_last_n, brk_last_lines, brk_last_arcs, brk_last_kept); }

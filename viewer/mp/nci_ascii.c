@@ -1054,7 +1054,7 @@ static int wo_map_add_nci(WoUtil *u, const Op *op, const uint8_t *const *recs, c
 /* the part's MastercamPlanes archive (formats/planes_archive.md; the grammar of mcam_load.c planes_archive, here also
    keeping each Plane's Matrix33 (+0x40) rows and tols, origin PlanePoint's P3D (+0x140, Plane::GetOriginInWorldCoordinates
    @1803daa40) and u32 +0x330 (the work offset: MapAddPlanes reads Plane +0x330)). Ours: reader glue. */
-typedef struct { int cls, id, w; double m[9], mtol[3], o[3], otol; } WoPlane;
+typedef struct WoPlane { int cls, id, w; double m[9], mtol[3], o[3], otol; char name[256]; int name_wide; } WoPlane;   /* name: PlaneBase +0x110 (8-bit; name_wide: stored UTF-16 with a non-ASCII char, '?' here) */
 typedef struct { const uint8_t *b; size_t n, p; int bad, ncls, nobj; char cls[1024][24]; int schema[1024]; } WoAr;
 static unsigned war_u8(WoAr *a) { if (a->p + 1 > a->n) { a->bad = 1; return 0; } return a->b[a->p++]; }
 static unsigned war_u16(WoAr *a) { if (a->p + 2 > a->n) { a->bad = 1; return 0; } unsigned v = a->b[a->p] | a->b[a->p + 1] << 8; a->p += 2; return v; }
@@ -1065,6 +1065,19 @@ static void war_str(WoAr *a) {
     int wide = 0; uint32_t k;
     for (;;) { k = war_u8(a); if (k == 0xff) { k = war_u16(a); if (k == 0xfffe) { wide = 1; continue; } if (k == 0xffff) k = war_u32(a); } break; }
     if (!a->bad) war_skip(a, (size_t)k * (wide ? 2 : 1));
+}
+/* war_str keeping the text (8-bit; a UTF-16 char > 0x7f -> '?', *wide_na = 1) */
+static void war_strcpy(WoAr *a, char *out, size_t on, int *wide_na) {
+    int wide = 0; uint32_t k; size_t o = 0;
+    for (;;) { k = war_u8(a); if (k == 0xff) { k = war_u16(a); if (k == 0xfffe) { wide = 1; continue; } if (k == 0xffff) k = war_u32(a); } break; }
+    if (a->bad) { if (on) out[0] = 0; return; }
+    size_t st = a->p; war_skip(a, (size_t)k * (wide ? 2 : 1)); if (a->bad) { if (on) out[0] = 0; return; }
+    for (uint32_t i = 0; i < k; i++) {
+        unsigned ch = wide ? (unsigned)(a->b[st + 2 * i] | a->b[st + 2 * i + 1] << 8) : a->b[st + i];
+        if (wide && ch > 0x7f) { ch = '?'; if (wide_na) *wide_na = 1; }
+        if (o + 1 < on) out[o++] = (char)ch;
+    }
+    if (on) out[o] = 0;
 }
 static int war_tag(WoAr *a, const char **name) {
     unsigned w = war_u16(a); uint32_t idx;
@@ -1096,7 +1109,7 @@ static void war_ppt(WoAr *a, double *xyz, double *tol) { int v = war_level(a, "P
 static void war_base(WoAr *a, WoPlane *p) {
     if (war_level(a, "PlaneBase") != 4 || war_level(a, "PlaneID") != 1) { a->bad = 1; return; }
     war_skip(a, 16); p->cls = (int32_t)war_u32(a); p->id = (int32_t)war_u32(a);
-    war_m33(a, p->m, p->mtol); war_str(a); war_skip(a, 2);
+    war_m33(a, p->m, p->mtol); war_strcpy(a, p->name, sizeof p->name, &p->name_wide); war_skip(a, 2);
 }
 static int wo_planes(const MpNciConv *c, WoPlane **out) {
     const struct PRec *pr = NULL;
@@ -1141,6 +1154,8 @@ static int wo_planes(const MpNciConv *c, WoPlane **out) {
         WoPlane t = pl[j]; pl[j] = pl[j - 1]; pl[j - 1] = t; }      /* the std::map order: PlaneID::operator< (class, id, GUID) */
     *out = pl; return np;
 }
+
+#include "nci_ascii_probecs.c"   /* probing stage 1: the header's IprgCSManager::Save lines (UpdateWcs(true) + CprgCSManager::Save) */
 
 /* the op's section records with the gcode mask of FUN_1800395c0's ReadSection (1000-1002, 1013, 1014, 1016, 1017, 1027) */
 static int wo_section(Ctx *x, const Op *op, const uint8_t ***recs, size_t **szs) {

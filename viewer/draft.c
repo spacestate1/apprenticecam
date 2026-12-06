@@ -152,12 +152,23 @@ static void emit2(G *g, const double *xy, int n, int closed, int fill) {
     g->o->poly(g->o->ctx, w, n, closed, fill, g->color, g->view);
     free(w);
 }
+/* save_draft_as_geo (DraftOut.line set): a line stored with both ends view_to_world at the depth */
+static void geo_line(G *g, double ax, double ay, double bx, double by) {
+    double va[3] = { ax, ay, g->depth }, vb[3] = { bx, by, g->depth }, wa[3], wb[3];
+    v2w(g, va, wa); v2w(g, vb, wb); g->o->line(g->o->ctx, wa, wb);
+}
 static void line2(G *g, double ax, double ay, double bx, double by) {   /* FUN_1803144a0: emitted if length >= tol */
     if (hypot(bx - ax, by - ay) < TOL) return;
+    if (g->o->line) { geo_line(g, ax, ay, bx, by); return; }       /* DAT_1813d8f08: store_ent of an L_ID with the line */
     double p[4] = { ax, ay, bx, by }; emit2(g, p, 2, 0, 0);
 }
 static void arc2(G *g, double cx, double cy, double r, double a0, double sw) {   /* FUN_180314360: emitted if radius >= tol */
     if (r < TOL) return;
+    if (g->o->line) {                                              /* DAT_1813d8f08: store_ent of an A_ID with the a_3d as given (its view) */
+        double cv[3] = { cx, cy, g->depth };
+        if (g->o->arc) g->o->arc(g->o->ctx, g->view, g->vm, cv, r, a0, sw);
+        return;
+    }
     int n = (int)ceil(fabs(sw) / (2 * PI) * 72); if (n < 2) n = 2;      /* ours: display tessellation */
     double *p = malloc(sizeof(double) * 2 * (size_t)(n + 1));
     for (int i = 0; i <= n; i++) { double a = a0 + sw * i / n; p[2 * i] = cx + r * cos(a); p[2 * i + 1] = cy + r * sin(a); }
@@ -174,12 +185,14 @@ static void arrow(G *g, double x0, double y0, double tx, double ty, double h, do
         if (fabs(w) < TOL) return;
         double al = atan((w / 2) / h), l = h / cos(al);
         double w1x = tx - l * cos(th + al), w1y = ty - l * sin(th + al), w2x = tx - l * cos(th - al), w2y = ty - l * sin(th - al);
-        if (type == 2) { double p[6] = { tx, ty, w1x, w1y, w2x, w2y }; emit2(g, p, 3, 1, 1); return; }   /* ours: filled polygon */
+        if (type == 2 && !g->o->line) { double p[6] = { tx, ty, w1x, w1y, w2x, w2y }; emit2(g, p, 3, 1, 1); return; }   /* ours: filled polygon;
+                                                                      stored (FUN_1803126e0): the three lines, the gl_fill_tri fill is
+                                                                      drawn, not stored (graphics_support 1) */
         line2(g, tx, ty, w1x, w1y); line2(g, tx, ty, w2x, w2y);
         if (type != 0) line2(g, w1x, w1y, w2x, w2y);               /* (type - 1) & 0xf6 == 0: 1, 2, 10 close the base */
         return; }
     case 4: case 5:
-        if (type == 5) {                                           /* ours: filled circle as a polygon */
+        if (type == 5 && !g->o->line) {                            /* ours: filled circle as a polygon (stored: the circle; gl_fill_circ not) */
             double p[72]; for (int i = 0; i < 36; i++) { p[2 * i] = tx + h / 2 * cos(2 * PI * i / 36); p[2 * i + 1] = ty + h / 2 * sin(2 * PI * i / 36); }
             emit2(g, p, 36, 1, 1); return; }
         arc2(g, tx, ty, h / 2, 0, 2 * PI); return;
@@ -191,7 +204,7 @@ static void arrow(G *g, double x0, double y0, double tx, double ty, double h, do
         double c[8] = { mx - hx, my - hy, mx + hx, my - hy, mx + hx, my + hy, mx - hx, my + hy };
         for (int i = 0; i < 4; i++) { double dx = c[2 * i] - mx, dy = c[2 * i + 1] - my;
             c[2 * i] = mx + dx * cos(th) - dy * sin(th); c[2 * i + 1] = my + dx * sin(th) + dy * cos(th); }
-        if (type == 7) { emit2(g, c, 4, 1, 1); return; }
+        if (type == 7 && !g->o->line) { emit2(g, c, 4, 1, 1); return; }   /* (stored: the four lines; gl_fill_rect not) */
         line2(g, c[6], c[7], c[0], c[1]); line2(g, c[2], c[3], c[4], c[5]); line2(g, c[0], c[1], c[2], c[3]); line2(g, c[6], c[7], c[4], c[5]);
         return; }
     case 8: case 9: {
@@ -280,6 +293,12 @@ static double cw(const Font *F, int c, int prop) {                 /* FUN_18031d
     for (int i = 0; i < gl->n; i++) if (gl->c[i].op == 0) return gl->c[i].b[0] / 255.0;
     return 1.0;
 }
+/* a run of text stroke points: drawn as one polyline; stored (CDrawString mode 1, FUN_180317570 decomp/draft/text1.c 517-557): every
+   buffered segment one L_ID through store_ent - no length test */
+static void text_run(G *g, const double *pts, int n) {
+    if (!g->o->line) { emit2(g, pts, n, 0, 0); return; }
+    for (int i = 0; i + 1 < n; i++) geo_line(g, pts[2 * i], pts[2 * i + 1], pts[2 * i + 2], pts[2 * i + 3]);
+}
 static void draw_text(G *g, const double pos[3], const uint8_t *fa, const char *s) {
     if (!s || !*s) return;
     int font = fa[0x5c];
@@ -329,11 +348,11 @@ static void draw_text(G *g, const double pos[3], const uint8_t *fa, const char *
                 else { X = x + tsl * (y - 47) * 255 / (208 * e); Y = y; }
                 double cx = (u + X / 255) * sx, cy = (v + Y / 255) * sy;
                 double wx = pos[0] + cx * ca - cy * sa, wy = pos[1] + cx * sa + cy * ca;
-                if (op == 1) { if (np >= 4) emit2(g, pts, np / 2, 0, 0); np = 0; }   /* move: a new run (a line without a current
+                if (op == 1) { if (np >= 4) text_run(g, pts, np / 2); np = 0; }   /* move: a new run (a line without a current
                                                                                       point only sets it: the run's first point) */
                 if (np < 2 * 512) { pts[np++] = wx; pts[np++] = wy; }
             }
-            if (np >= 4) emit2(g, pts, np / 2, 0, 0);
+            if (np >= 4) text_run(g, pts, np / 2);
         }
         if (prop) u += 1 - (1 - w) / 2 + xs; else u += 1 + xs;
     }
@@ -542,6 +561,12 @@ void draft_value_check(const DraftDoc *d, int *n, int *eq, char *diff, size_t dn
 /* viewer/draft_pick.c (select_ent_univ's distance): the text strokes of one record alone, as draw_text emits them - draw_dimension's
    value text (DfCheckForTokens) and tolerance lines (FUN_180313380), draw_note's text (kind > 1); mccore distance_to_string draws the
    string through the same renderer in its distance mode (CDrawString mode 2: every emitted segment, decomp/draft/text1.c 559-570) */
+void draft_render_one(const DraftDoc *mt, const uint8_t *E, uint32_t n, const DraftFonts *fonts, const DraftOut *out, DraftStats *st) {
+    memset(st, 0, sizeof *st);
+    DraftDoc d0; memset(&d0, 0, sizeof d0);
+    G g = { mt ? mt : &d0, fonts, out, st, 1, { 0 }, 0, 0, 0 };
+    if ((uint32_t)I32(E, 0) == 0x40) draw_dim(&g, E, n); else draw_note(&g, E, n);
+}
 void draft_render_text(const DraftDoc *d, const uint8_t *E, uint32_t n, const DraftFonts *fonts, const DraftOut *out) {
     DraftStats st; memset(&st, 0, sizeof st);
     G g = { d, fonts, out, &st, 1, { 0 }, 0, 0, 0 };
@@ -563,6 +588,9 @@ void draft_render_text(const DraftDoc *d, const uint8_t *E, uint32_t n, const Dr
         if (m) { char *s = malloc(m->n + 1); memcpy(s, m->p, m->n); s[m->n] = 0;
             double p[3] = { D(E, 0x70), D(E, 0x78), D(E, 0x80) }; draw_text(&g, p, E + 0x98, s); free(s); }
     }
+}
+const uint8_t *draft_mtable_at(const DraftDoc *d, int i, int32_t *id, size_t *n) {
+    if (!d || i < 0 || i >= d->nmt) return NULL; *id = d->mt[i].id; *n = d->mt[i].n; return d->mt[i].p;
 }
 const uint8_t *draft_mtable(const DraftDoc *d, int32_t id, size_t *n) {   /* mTableFindData */
     const MT *m = d ? mt_find(d, id) : NULL;

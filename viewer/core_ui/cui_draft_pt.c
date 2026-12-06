@@ -280,14 +280,16 @@ int dp4_script(const char *st, const char *arg) {
    (AP, FUN_180303a80 - the caller's): DraftGlobalsFromDim, the cursor = view_to_world(world_to_view(the updated aPoint) + the offsets
    +0x360 / +0x368, depth +0x370) (dc_point_regen_cursor on a copy carrying the new aPoint), calc_point_dimension into a copy of the record
    (DraftGlobalsLastOrigin 1 / 2: the session's active origin kept, as dp_reset_point); E = the copy on success (FUN_1803047c0 copies the
-   body +0x68..; the header stays). 1 ok, 0 invalid */
-int dp_regen_point(unsigned char E[0x810], const unsigned char ap[0x98]) {
+   body +0x68..; the header stays). USE_PLACEMENT = DAT_1813d8cd2 (DfRegenDatabase param 4: Validate): the cursor = view_to_world(+0x310)
+   instead (regen2.c 1398-1400). 1 ok, 0 invalid */
+int dp_regen_point(unsigned char E[0x810], const unsigned char ap[0x98], int use_placement) {
     DcSettings save = dr_S, saved2 = dr_saved; int u = gp_use3d, l = gp_label, a = gp_abs;
     dp_globals_from(E);
     uint8_t C[0x810]; memcpy(C, E, 0x810); memcpy(C + 0x68, ap, 0x98);
     DcPtInput in; memset(&in, 0, sizeof in); memcpy(in.ap, ap, 0x98); in.view = I16_(E, 0x328); mcam_view_any(in.view ? in.view : 1, in.vm);
     in.use3d = gp_use3d; in.label = gp_label; in.absolute = gp_abs;
     dc_point_regen_cursor(C, in.vm, in.cursor);
+    if (use_placement) { double pv[3]; memcpy(pv, E + 0x310, 24); for (int i = 0; i < 3; i++) in.cursor[i] = in.vm[i] * pv[0] + in.vm[3 + i] * pv[1] + in.vm[6 + i] * pv[2]; }
     char tb[0x60]; if (E[0x7a0]) { memcpy(tb, E + 0x650, 0x58); tb[0x58] = 0; in.tmpl = tb; }
     DcSettings S = dr_S; S.color = E[6]; { int32_t lv; memcpy(&lv, E + 8, 4); S.level = lv; } memcpy(S.attrib, E + 0x10, 16);
     DcResult R = dc_calc_point(C, &in, &S, dr_fonts_get());

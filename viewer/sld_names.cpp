@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <set>
 #include <string>
@@ -38,7 +39,13 @@ extern "C" {
 #ifdef HAVE_OCCT
 namespace {
 struct Loop { std::vector<OcsSeg> s; std::vector<double> poly; double area = 0; int parent = -1, depth = 0; };
-int find_ent(const McamFile *F, uint64_t eptr) { for (int i = 0; i < F->nents; i++) if (F->ents[i].type && (uint64_t)F->ents[i].eptr == eptr) return i; return -1; }
+/* an entity by its eptr; sld-xform-edit: also by its session token MCAM_EPTR_TOKEN(index) (an entity made here has no eptr until the part is saved -
+   the chain copies a Transform of a solid makes, formats/solid_xform.md 3) */
+int find_ent(const McamFile *F, uint64_t eptr) {
+    if ((eptr >> 62) == 1) { uint64_t i = eptr & 0xffffffffull; return i < (uint64_t)F->nents && F->ents[i].type ? (int)i : -1; }
+    for (int i = 0; i < F->nents; i++) if (F->ents[i].type && (uint64_t)F->ents[i].eptr == eptr) return i; return -1; }
+/* an entity's reference as a record stores it: its eptr, or (made here) its session token */
+uint64_t ent_ref(const McamFile *F, int64_t v) { return v >= 0 && v < F->nents ? (F->ents[v].eptr ? (uint64_t)F->ents[v].eptr : (1ull << 62) | (uint64_t)v) : 0; }
 void sample(const OcsSeg &s, double u, double p[3]) {
     if (s.type == 1) { for (int k = 0; k < 3; k++) p[k] = s.p0[k] + (s.p1[k] - s.p0[k]) * u; return; }
     double t = s.t0 + (s.t1 - s.t0) * u, Y[3] = { s.ax[1] * s.xd[2] - s.ax[2] * s.xd[1], s.ax[2] * s.xd[0] - s.ax[0] * s.xd[2], s.ax[0] * s.xd[1] - s.ax[1] * s.xd[0] };
@@ -106,7 +113,7 @@ std::string SldNames::sig_replay(int rec, int depth) {
     char h[64]; snprintf(h, sizeof h, "%x/%d(", r->kind, opid);
     auto one = [&](int t, int64_t v) -> std::string {
         char s[40];
-        if (t == OCS_REF_ENT) { snprintf(s, sizeof s, "E%llx", (unsigned long long)(v >= 0 && v < F->nents ? F->ents[v].eptr : 0)); return s; }
+        if (t == OCS_REF_ENT) { snprintf(s, sizeof s, "E%llx", (unsigned long long)ent_ref(F, v)); return s; }
         if (t == OCS_REF_REC) return depth > 64 ? std::string("R?") : sig_replay((int)v, depth + 1);
         if (t == OCS_REF_VAL) { snprintf(s, sizeof s, "V%llx", (unsigned long long)v); return s; }
         return "0";
@@ -181,6 +188,60 @@ static OcsBody *replay_blend(SldNames *N, const SldOp &op, std::string &w) {
     /* Propagate off: as the chamfer's - guarded by the names check */
     OcsFilP fp = { p.radius, p.overflow, p.mitered, p.propagate };
     if (!ocs_fillet(b, E2.data(), (int)E2.size(), &fp, &out, err, sizeof err)) { w = std::string("the fillet failed (") + err + ")"; return nullptr; }
+    return out;
+}
+/* sld-xform-edit (formats/solid_xform.md 5): the replays of the ops whose kernel and names the session commands already port.
+   - SldPrimitiveOp (types 0xf..0x13; sld_primitive -> sld_primitive_tag(P + 8) -> ps_create_*): ocs_prim_ax over SLD_PRIMITIVE_PARAMS (formats/solid_primitive_save.md 1:
+     origin +8, A / ref +0x20 / +0x38 - the sphere's +0x28 / +0x40 with its radius at +0x20 - and the numbers from +0x68), named as the builders name it (2); the first op only.
+   - SldThickenOp (0x1d; sld_thicken -> ps_thicken_sheet_op): ocs_thicken(direction P+4, Direction 1 P+8, Direction 2 P+0x10) on the sheet before it (formats/solid_thicken.md 2).
+   - SldShellOp (0x14; sld_shell -> ps_shell_body): list A = the faces left open, resolved by their records (FUN_180269310, as the blends'); SLD_SHELL_PARAMS
+     direction +0xc, thicknesses +0x10 / +0x18 (formats/solid_shell.md 1).
+   - SldDraftFaceOp (0x19; sld_draftface 0x180113b60, regen FUN_18027a460): list A = the faces (type 0: the reference face last), list B = type 2's hinge edges;
+     SLD_DRAFTFACE_PARAMS angle +8 (degrees), direction +0x10, plane +0x28 / +0x40; +0x71 Reverse negates the direction for types 0 / 1 (formats/solid_draft.md).
+     Type 3 (to Extrude: the direction from the extrude op that made the faces, cui_fillet.c draft_extrude_ref) is NOT PORTED here.
+   Every one is then held to the stored names (the caller's check), as the other replays. */
+static OcsBody *replay_more(SldNames *N, const SldOp &op, std::string &w) {
+    char err[300] = ""; OcsBody *out = nullptr;
+    auto rd = [](const uint8_t *p) { double v; memcpy(&v, p, 8); return v; };
+    auto ri = [](const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; };
+    if (op.cls == SLD_CLS_PRIM) {
+        if (N->body) { w = "a primitive after another op (NOT DECODED: which body it replaces)"; return nullptr; }
+        const uint8_t *P = op.PP; int t = ri(P); double org[3], A[3], R[3], d[6] = { 0 }; int kind;
+        memcpy(org, P + 8, 24);
+        if (t == SLD_OP_PRIM_SPHERE) { kind = 2; memcpy(A, P + 0x28, 24); memcpy(R, P + 0x40, 24); d[0] = rd(P + 0x20); d[1] = rd(P + 0x70); d[2] = rd(P + 0x78); }
+        else {
+            memcpy(A, P + 0x20, 24); memcpy(R, P + 0x38, 24);
+            kind = t == SLD_OP_PRIM_BLOCK ? 0 : t == SLD_OP_PRIM_CYL ? 1 : t == SLD_OP_PRIM_CONE ? 3 : t == SLD_OP_PRIM_TORUS ? 4 : -1;
+            if (kind < 0) { w = "a primitive of type " + std::to_string(t); return nullptr; }
+            int nd = kind == 0 ? 3 : kind == 3 ? 5 : 4; for (int i = 0; i < nd; i++) d[i] = rd(P + 0x68 + 8 * i);
+        }
+        out = ocs_prim_ax(kind, org, A, R, d, err, sizeof err);
+        if (!out) w = std::string("the primitive failed (") + err + ")";
+        return out;
+    }
+    if (!N->body) { w = "no body before it"; return nullptr; }
+    if (op.cls == SLD_CLS_THICKEN) {
+        if (!ocs_thicken(N->body, ri(op.FP + 4), rd(op.FP + 8), rd(op.FP + 0x10), &out, err, sizeof err)) { w = std::string("the thicken failed (") + err + ")"; return nullptr; }
+        return out;
+    }
+    std::vector<int> FA, EB;
+    for (int i = 0; i < op.na; i++) { int f = resolve_live(N, 0, op.ida[i], op.pta[i], w); if (f < 0) return nullptr; FA.push_back(f); }
+    for (int i = 0; i < op.nb; i++) { int e = resolve_live(N, 1, op.idb[i], op.ptb[i], w); if (e < 0) return nullptr; EB.push_back(e); }
+    if (op.cls == SLD_CLS_SHELL) {
+        SldShellP s; sld_shellp_get(op.FP, &s); OcsShellP sp = { s.dir, s.t1, s.t2 };
+        if (!ocs_shell(N->body, FA.data(), (int)FA.size(), &sp, &out, err, sizeof err)) { w = std::string("the shell failed (") + err + ")"; return nullptr; }
+        return out;
+    }
+    SldDraftP d; sld_draftp_get(op.TP, &d);
+    if (d.type == 3) { w = "a Draft to Extrude (the direction from the extrude op: NOT PORTED in the replay)"; return nullptr; }
+    if (d.type == 1 && d.assoc && d.plane_id) { w = "a Draft associated to a plane (NOT PORTED)"; return nullptr; }
+    OcsDraftP p; memset(&p, 0, sizeof p); p.mode = d.type;
+    for (int k = 0; k < 3; k++) { p.dir[k] = d.dir[k]; p.org[k] = d.org[k]; p.nrm[k] = d.nrm[k]; }
+    p.rev = (d.type == 0 || d.type == 1) && d.reverse;
+    std::vector<int> F2 = FA;
+    if (d.type == 0) { if (F2.size() < 2) { w = "a Draft to Face with no face to draft"; return nullptr; } p.ref_face = F2.back(); F2.pop_back(); }
+    if (d.type == 2) { if (EB.size() != F2.size()) { w = "a Draft to Edge whose edges do not pair with its faces"; return nullptr; } p.ref_edges = EB.data(); }
+    if (!ocs_draft2(N->body, &p, F2.data(), (int)F2.size(), d.angle * M_PI / 180.0, &out, err, sizeof err)) { w = std::string("the draft failed (") + err + ")"; return nullptr; }
     return out;
 }
 /* sld-names2 (formats/surface_selection.md 7.11): a SldRevolveOp (types 5 Create / 3 Cut / 4 Boss) on ocs_extrude's revolve. SLD_REVOLVE_PARAMS as
@@ -315,13 +376,18 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
             OcsBody *nb = nullptr; char e2[300] = "";
             if (!ocs_boolean_replay(N->body, tb.data(), te.data(), (int)tb.size(), op.type, &nb, e2, sizeof e2)) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): the boolean failed (" + e2 + ")");
             ocs_unref(N->body); N->body = nb;
+        } else if (op.cls == SLD_CLS_PRIM || op.cls == SLD_CLS_THICKEN || op.cls == SLD_CLS_SHELL || op.cls == SLD_CLS_DRAFT) {   /* sld-xform-edit (formats/solid_xform.md 5) */
+            std::string w; OcsBody *nb = replay_more(N, op, w);
+            if (!nb) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): " + w);
+            if (N->body) ocs_unref(N->body);
+            N->body = nb;
         } else if (op.cls == SLD_CLS_REVOLVE) {   /* sld-names2 (7.11): Revolve / Revolve Cut / Revolve Boss (types 5 / 3 / 4) */
             std::string w; OcsBody *nb = replay_revolve(N, op, w);
             if (!nb) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): " + w);
             if (N->body) ocs_unref(N->body);
             N->body = nb;
         } else {
-        if (op.cls != SLD_CLS_EXTRUDE) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + ") is not replayed here: only Extrude / Cut / Boss, Revolve, Boolean, the body op, Fillet, Chamfer, Face to Face Fillet");
+        if (op.cls != SLD_CLS_EXTRUDE) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + ") is not replayed here: only Extrude / Cut / Boss, Revolve, Boolean, the body op, Fillet, Chamfer, Face to Face Fillet, Shell, Thicken, Draft, the primitives");
         SldExtP P; sld_extp_get(op.P, &P);
         std::vector<Loop> L(op.nch);
         for (int c = 0; c < op.nch; c++) {
@@ -330,7 +396,14 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
                 if (i < 0 || !ocs_seg_of_ent(&F->ents[i], op.rev[c][e], i, &s)) return fail("op " + std::to_string(k) + ": a chain entity is not in the part / not a line or arc");
                 L[c].s.push_back(s);
             }
-            for (auto &s : L[c].s) for (int q = 0; q < 16; q++) { double p[3]; double u = s.rev ? 1 - q / 16.0 : q / 16.0; sample(s, u, p); L[c].poly.push_back(p[0]); L[c].poly.push_back(p[1]); }
+            /* the loops' nesting in the chain's plane (SLD_EXT_CHAIN_DATA: normal +6, x axis +9; sld-xform-edit: a transformed solid's chains need not lie
+               in XY) - the stored Top plane gives the x / y of before */
+            const double *nz = op.cdata ? op.cdata[c] + 6 : nullptr, *nx = op.cdata ? op.cdata[c] + 9 : nullptr; double ux[3] = { 1, 0, 0 }, uy[3] = { 0, 1, 0 };
+            if (nz && std::abs(nz[0] * nz[0] + nz[1] * nz[1] + nz[2] * nz[2] - 1) < 1e-6 && std::abs(nx[0] * nx[0] + nx[1] * nx[1] + nx[2] * nx[2] - 1) < 1e-6) {
+                for (int q = 0; q < 3; q++) ux[q] = nx[q];
+                uy[0] = nz[1] * nx[2] - nz[2] * nx[1]; uy[1] = nz[2] * nx[0] - nz[0] * nx[2]; uy[2] = nz[0] * nx[1] - nz[1] * nx[0]; }
+            for (auto &s : L[c].s) for (int q = 0; q < 16; q++) { double p[3]; double u = s.rev ? 1 - q / 16.0 : q / 16.0; sample(s, u, p);
+                L[c].poly.push_back(p[0] * ux[0] + p[1] * ux[1] + p[2] * ux[2]); L[c].poly.push_back(p[0] * uy[0] + p[1] * uy[1] + p[2] * uy[2]); }
             double ar = 0; size_t m = L[c].poly.size() / 2; for (size_t i = 0; i < m; i++) { size_t j = (i + 1) % m; ar += L[c].poly[2 * i] * L[c].poly[2 * j + 1] - L[c].poly[2 * j] * L[c].poly[2 * i + 1]; }
             L[c].area = std::abs(ar / 2);
         }
@@ -549,7 +622,7 @@ extern "C" uint8_t *sld_names_rewrite(const McamFile *F, const Solid *S, const u
                 const OcsRec *R = ocs_rec(N->body, r); SldEptr e; memset(&e, 0, sizeof e);
                 e.id = rid[r]; e.kind = (uint32_t)R->kind; e.op = R->op >= 0 && R->op < (int)N->replayed.size() ? N->ops[N->replayed[R->op]].id : 0;
                 auto ref = [&](int t, int64_t v) -> uint64_t {
-                    if (t == OCS_REF_ENT) return v >= 0 && v < F->nents ? (uint64_t)F->ents[v].eptr : 0;
+                    if (t == OCS_REF_ENT) return ent_ref(F, v);
                     if (t == OCS_REF_REC) return v >= 0 && v < nrec ? rid[v] : 0;
                     if (t == OCS_REF_VAL) return (uint64_t)v;
                     return 0; };
@@ -693,7 +766,25 @@ extern "C" uint64_t sld_pick_of_face(const McamFile *F, const Solid *S, int x, d
     sld_names_free(N);
     return id;
 }
+/* sld-xform-edit (formats/solid_xform.md 2.6): a SldBodyOp's own body copy through a transform - FUN_18026ff00 (slot 33 of SldBodyOp): FUN_18026eab0
+   (the x_matrix as a PK_TRANSF), PK_BODY_transform on the op's body copy (op+0x190). Here: the copy read as the replay reads it (ocs_brick_from_xt over
+   xt_body_order_nodes), moved by the row-major 3 x 4 matrix M (ocs_moved) and written again as FUN_18026fa70 writes a body copy (ocs_xt_ex with the
+   entity info: CNC/mcEntinfoPtr on every edge / face; KEY = the solid's "sld_N" + "_bo"). *NE / *NF: its edges / faces (the op's records, one each). */
+extern "C" uint8_t *sld_body_copy_xform(const McamFile *F, const uint8_t *bxt, size_t nb, const double m[12], int pk, const char *key, size_t *on, int *ne, int *nf, char *why, size_t wn) {
+    XtSchema *xs = bxt ? xt_schema_for(bxt, nb) : nullptr; int *en = nullptr, *fn = nullptr, n1 = 0, n2 = 0; char e2[256] = "";
+    if (!xs || !xt_body_order_nodes(xs, bxt, nb, 1, &en, &n1, &fn, &n2, e2)) { snprintf(why, wn, "the body op's own copy does not read (%s)", xs ? e2 : "no schema / no copy"); free(en); free(fn); return nullptr; }
+    double sc = mcam_is_metric(F) ? 1000.0 : 1000.0 / 25.4;
+    OcsBody *b = ocs_brick_from_xt(bxt, nb, sc, en, n1, fn, n2, e2, sizeof e2); free(en); free(fn);
+    if (!b) { snprintf(why, wn, "the body op's own copy: %s", e2); return nullptr; }
+    OcsBody *mv = ocs_moved(b, m); ocs_unref(b);
+    if (!mv) { snprintf(why, wn, "the body op's copy could not be moved"); return nullptr; }
+    time_t tn = time(nullptr); char date[64]; strftime(date, sizeof date, "%a %b %d %H:%M:%S %Y", localtime(&tn));
+    uint8_t *x = ocs_xt_ex(mv, sc, pk, key, date, 1, on, ne, nf, e2, sizeof e2); ocs_unref(mv);
+    if (!x) snprintf(why, wn, "the body op's copy is not written: %s", e2);
+    return x;
+}
 #else
+extern "C" uint8_t *sld_body_copy_xform(const McamFile *, const uint8_t *, size_t, const double *, int, const char *, size_t *, int *, int *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }
 extern "C" int sld_face_of_pick(const McamFile *, const Solid *, uint64_t, const double *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return -1; }
 extern "C" uint64_t sld_pick_of_face(const McamFile *, const Solid *, int, double *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return 0; }
 extern "C" SldNames *sld_names_make(const McamFile *, const Solid *, int, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }

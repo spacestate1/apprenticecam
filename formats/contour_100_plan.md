@@ -265,7 +265,8 @@ l.9256-9640, the tests read from the disassembly mcmill.dll 0x180058d81-0x18005a
 - a tab over the path's start (2026-11-04): two pieces as in the NCI of buckle-v6/7/8 op 16, v11/v12 op 19 - the tab carried over
   the path's end, and the pass starting in the tab (the writer's record-1 case, l.9786-9817: the plunge to the tab's top, no rise,
   top, descent) with span H + the tab point's signed distance from the chain's start along the chain. Full tabs over the start
-  stay refused. Tabs are taken from the chain they lie on only (buckle-v10 op 13).
+  stay refused. Tabs are taken from the chain they lie on only (buckle-v10 op 13). Superseded 2026-12-03 by the decode of the
+  writer's tab list: see "Tabs over the path's start" below.
 - Also refused: overlapping spans, a tab finishing just after carrying over (LAB_180059a04 keeps the tab
   in carry mode), an angle outside (0, 90).
 - checked: the contour oracle is identical for all 149 stored ops (the 90 stored partial-ramp tabs, 39 ops, of BRACKET4 / bracket4-dashed /
@@ -279,6 +280,61 @@ l.9256-9640, the tests read from the disassembly mcmill.dll 0x180058d81-0x18005a
   3.9618), buckle-v6 / v7 / v8 op 16 / 30 and buckle-v11 / v12 op 13 / 19 (ramps on arcs: G3 at the top, G3 down, G3 at the depth).
   With the offset input of 2026-12-02 (formats/mcce_ctour_offset.md 4.1) all 69 stored tab contours (68 Ramp + router.mcam_8 op 2
   Full) match their NCI record for record, kind + XYZ + feed (tools/tests/tab_nci_cmp.py --dedup).
+
+**Tabs over the path's start (2026-12-03, branch ctour-tab-start; decisions TAB-1..6 in user_decisions.md)** - decoded from the
+tab writer FUN_180056be0 (decomp/mcmill_ctour.c from l.7329; mcmill.dll), ported in cam2d.c tab_list / tab_ent_ends / rec1_plunge /
+rec1_full / pass_tabs_leads:
+- the tab list (l.7754-7838, mcmill.dll 0x180056f00-0x180057217): the writer is called on the ctour after the leads were added
+  (FUN_1800518b0, l.1752-1754), so ctour_to_pock_bound(ctour, 1, n) (mccore 0x1805d6020, pc.c l.882-1028) makes ONE bound of
+  lead in + contour + lead out. Each tab's point is projected on it (proj_pt_to_pock_bounds, first nearest); move_along_pock_bound
+  (mccore 0x1805e5070) goes back (D + w) / 2 -> the start (+4 = entity idx + 2, +0x30 = t), then forward D + w -> the end. The move
+  wraps only on a closed bound (FUN_1805e4cd0: first start within 1e-4 of the last end, constant mccore .data 0x1812b5b68); on an
+  open bound (leads) it clamps at the bound's start / end.
+- the split: end idx < start idx (or the same idx with t_end < t_start - tol) -> a copy of the tab is put FIRST in the list with
+  entity 2, t = 0 and width w - d, d = the length from the start to the end of the last-but-one entity (0x18005712f-0x180057169:
+  the loop runs to count - 1, the last entity is counted only when the start is on it). The original keeps its start and its
+  full width, so it is carried over the path's end. cam2d.c tab_ent_ends: the entity ends are the pass vertices, without the inner
+  vertices of one ring arc (NS-3), which is what fixed the copy of buckle-v11 / v12 op 19 (2.964 = NCI; the chain ends gave 1.775).
+- record 1 (l.9786-9822): the first tab on entity 2 with t < tol (bVar20). Partial: record 1 at ctour depth + break through +
+  thickness (the pass starts on the tab's top, acStack_12b90 = 1); Full: no record 1 and dStack_12af0 = init_depth, so the
+  depth copier FUN_180045770 (plunge_move at l.6765, local_be8) comes down above the copy's end. Ramp: the rise is skipped with bVar20
+  (l.9571) and so is the rapid rise (l.9398 `!bVar21 && !bVar20`).
+- a tab carried over the path's end: Partial cuts the remaining entities at the top (LAB_18005956d, l.9646-9676); Full writes nothing
+  after the rise (the loop ends with the tool up).
+- with leads (the Contour default) the bound is open: no split, a span reaching over the loop's start runs onto the lead in (and a
+  start clamped at the lead's start is the record-1 case with the full span). cam2d.c pass_tabs_leads cuts such a pass on the
+  combined path (TAB-3); leads with heights / feed override / entry-exit points / Retract before last move refuse (g_tab_why 12).
+- checked: the 69 stored tab contours match their NCI record for record (tab_nci_cmp --dedup), among them the 5 that cross the start
+  (buckle-v6 / v7 / v8 op 16, buckle-v11 / v12 op 19, all Partial Ramp without a split lead). No NCI for Vertical, Full or lead wraps
+  (TAB-6). Not ported: Tab Cutoff over the start (TAB-5).
+- 2026-12-03, branch ctour-tab-start2 (TAB-1..5 answered: Mastercam's behaviour):
+  - the record-1 test is the writer's (l.9786-9790): the list's head on bound entity 0 with t < tol_exref (cam2d.c tab_rec1); the pass
+    starts in that tab, its end measured from its own t (Ramp: tr_profile's bs0);
+  - the list order: each copy put at the head as made (l.7834), then mccore sort_tab_list (0x18022a0f0) with FUN_18021f110
+    (0x18021f110: entity +4 lower, or the same and t +0x30 lower) - ported as it walks the list (tab_list);
+  - Vertical tabs (Partial and Full, cam2d.c cut_path_vtabs; was: Partial by a height profile, Full refusing overlaps): the writer
+    looks at the list's head only, on its own record (l.8968); after a tab's end the next one is looked at on the same record
+    (LAB_18005a55d) - a start before the last end there is cut back to at the depth (on an arc record gr_circle_mill would go the long
+    way round: refused, g_tab_why 13); a tab starting on a record the writer has left is never met, nor the tabs after it. Partial's
+    record ends inside a span are written from the tab's record uStack_12af4 (l.9128-9156); for the record-1 tab uStack_12af4 is still
+    -1 (l.7698, set only at a tab's start l.9013 / l.9099 / l.9283), so a record-1 tab over record ends is ONE move from the start to its
+    end (a straight line on a line record; refused when the end is on an arc record, g_tab_why 13). Vertical tabs also on open chains
+    (the writer does not look at the chain; before: none);
+  - the combined path (pass_tabs_leads) is used wherever a tab's span meets the leads (a span over the loop's start, or a tab point
+    projecting onto a lead): entry point line + lead in + contour + lead out + exit point line (FUN_180051990: record 1 the entry point,
+    the line to the lead's start record 2; the exit point appended); per record its feed (entry before DAT_1804f16fc at ctour_prm +0x128,
+    exit after DAT_1804f1700 at +0x138, l.8113-8160: every tab move on the record) and its z (leads with heights: the record's +0x40 as
+    dStack_12b78, l.7891-7899 - a move to a point of the record is one gr_lin_mill / gr_circle_mill at that z from where the tool is);
+    Plunge after first move / Retract before last move applied to the records as FUN_180045770 does (flags 0x4000 / 0x8000 on the
+    first written move of record 2 / the last record, l.6137-6148 / l.6379-6420) - refused when a tab's span reaches that record
+    (g_tab_why 12, the flagged move is then a tab move); Ramp tabs on a lead record with heights refused (g_tab_why 14);
+  - Tab Cutoff over the start (cut_tab_cutoff, bVar50): the copy is the record-1 case - record 1 a rapid (the record's kind param_5 = 0:
+    mcmill.dll 0x18005d89a-0x18005d89c) to the path's start at the cut depth + break through + thickness (dStack_12b60), then the copy's
+    end at the depth (one move over record ends), the exit; the tab carried over the path's end: its records to the last at
+    dStack_12b60 - the copy's record-1 height (LAB_18005956d, l.9652-9676) - and no exit. Read literally this leaves the tab's material
+    between the carried tab's start and the path's start uncut (the copy goes down from the top; the carried part rises to the top):
+    TAB-8. Full tabs refused (g_tab_why 15: no start move, dStack_12b60 never set on that path);
+  - checked: tab_nci_cmp 69 / 69, the contour NCI list 169 / 171 as master; scenes rt_tabs_ovl_* / rt_tabs_start_cut / _pt / _ldz*.
 
 **Tab Cutoff (2026-11-04)** (page 3022 HSTTabSettingsPage; cam2d.c cut_tab_cutoff / ct_cutoff, cui_opdlg.c K(3022, ..)):
 - record 0x13f2 (ctour_prm +0x1ca): 0 off, 1 After all contour chains, 2 After each contour chain, 3 Separate operation; 0x13f4 (+0x1cc)

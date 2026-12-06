@@ -46,27 +46,34 @@ FetchContent_MakeAvailable(saribbon qtads)
 # ------------------------------------------------------------------ the C core (viewer/*.c + viewer/core_ui; viewer/Makefile `core` compiles the same list)
 set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../viewer)
 set(CORE_C hmm_voronoi.c hmm_pipethin.c stockmodel.c cad_import.c stl_mesh.c dxf_read.c rpx.c scene.c mcam_load.c mcsurf.c mcsrfdl.c mcglhit.c mcsurf_build.c mcsrfint.c mcpartline.c mcpartline_mesh.c cam3d_mmodel.c mcsrfcrv.c mccsurf.c mcsurf_nrm.c mcspline.c mcspline_fit.c mcspline_simplify.c mcspline_chain.c mcspline_refit.c mcbiarc.c mcfilter.c mcfillet.c mcfillet_ent.c mcsurf_tonurbs.c part_tools.c xt_mesh.c cam2d.c cam2d_remach.c mcce_ctour.c mcce_dyn.c toollib.c toolprofile.c toolwiz.c
-           feedspeed.c backplot.c mcam_write.c mcam_saveops.c geo2d.c solid25.c cam_fileop.c nc_post.c nci_reverse.c cam_postvals.c
-           area_mill.c verify.c nci_write.c bnci_update.c draft.c draft_create.c draft_create_circ.c draft_create_ang.c draft_create_tan.c draft_create_pt.c draft_ord.c draft_pick.c draft_note.c engrave.c lathe_face.c lathe_finish.c lathe_plunge.c lathe_toolcomp.c lathe_bdry.c lathe_ccomp2d.c lathe_toolgeo.c lathe_rapid.c lathe_rough.c lathe_thread.c lathe_stock.c lathe_tool.c lathe_axis.c lathe_newop.c lathe_groove.c mx_rotary4.c lathe_appbdry.c sldtoolp.c probe_data.c probe_moves.c probe_regen.c probe_nci.c)
-list(APPEND CORE_C sld_ops.c)   # SOL-1: the solid history (McOpsFile) records, formats/solid_history.md
+           feedspeed.c backplot.c mcam_write.c mcam_saveops.c tool_archive_write.c geo2d.c solid25.c cam_fileop.c drill_sort.c nc_post.c nci_reverse.c cam_postvals.c
+           area_mill.c verify.c nci_write.c bnci_update.c draft.c draft_create.c draft_create_circ.c draft_create_ang.c draft_create_tan.c draft_create_pt.c draft_ord.c draft_pick.c draft_note.c engrave.c lathe_face.c lathe_finish.c lathe_plunge.c lathe_toolcomp.c lathe_bdry.c lathe_ccomp2d.c lathe_toolgeo.c lathe_rapid.c lathe_rough.c lathe_thread.c lathe_stock.c lathe_tool.c lathe_axis.c lathe_newop.c lathe_groove.c lathe_cutoff.c mx_rotary4.c lathe_appbdry.c tp_pick.c sldtoolp.c probe_data.c probe_moves.c probe_regen.c probe_nci.c lathe_misc.c)
+list(APPEND CORE_C sld_ops.c sld_color.c)   # SOL-1: the solid history (McOpsFile) records, formats/solid_history.md
 list(APPEND CORE_C ctrl_read.c)   # control definitions (.mcam-control), formats/control_def.md
 list(APPEND CORE_C mdef_read.c)   # machine definitions + the machine group rewrite (MD-3), formats/machine_def.md
 list(APPEND CORE_C ctrl_write.c)  # the stored control written / rewritten (WriteControlToDB), formats/control_def.md 6
 list(APPEND CORE_C ctrl_mdef.c)  # the control type from a machine definition (MachTypeToCtrlType + NumRotaryAxes), formats/control_def.md 2
 list(APPEND CORE_C mcsrfext.c)   # Surfaces > Extend: extend_surf's NURBS extension
 list(APPEND CORE_C mcsrftrim.c)   # Surfaces > Trim: the face trimming core (MaFace::TrimToLoopsNew, MaTrimSurfToPlane), formats/surfaces_trim_decode.md
+list(APPEND CORE_C mccrvview.c)   # Surfaces > Trim to Curves by view: MaLine / MaCompositeCurve / MaTabcylSurf (formats/surfaces_trim_decode.md 4)
+list(APPEND CORE_C ifk/ifk_cmd.c ifk/ifk_spinsil.c ifk/ifk_curvexfer.c ifk/ifk_mcside.c ifk/ifk_silhouette.c ifk/ifk_silhouette_in.c ifk/ifk_planecut.c ifk/ifk_sil_classify.c ifk/ifk_sil_shell2d.c
+     ifk/ifk_hbechain.c ifk/ifk_offchk.c ifk/ifk_tpconv.c ifk/ifk_hbefilter.c ifk/ifk_arcfit.c ifk/ifk_surfpoly.c)   # Turn Profile / Silhouette Boundary (formats/interfacial.md 14.8)
 list(TRANSFORM CORE_C PREPEND ${CORE}/)
+set(IFK_SRC ${CORE_C})
+list(FILTER IFK_SRC INCLUDE REGEX "/ifk/")
+set_source_files_properties(${IFK_SRC} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")   # the Interfacial ports as their oracles build them
 # viewer/core_ui: the UI behaviour moved out of the removed mcamui.c (document, selection, picking, AutoCursor, overlay, undo; phase 2; wireframe commands + panel model, phase 3; chaining, phase 4; Extrude, phase 5; operations + toolpath dialog, phase 6)
-set(CORE_UI_C cui_srfdl.c cui_srfedit.c cui_cedge.c cui_slice.c cui_plsel.c cui_srfint.c cui_csurf.c cui_partline.c cui_dsurf.c cui_spline.c cui_surf.c cui_attr.c cui_doc.c cui_feat.c cui_sldsave.c cui_geo.c cui_wfmisc.c cui_xform.c cui_xdyn.c cui_xroll.c cui_sel.c cui_snap.c cui_overlay.c cui_undo.c cui_chain.c cui_chainfeat.c cui_chainmask.c cui_sldchain.c cui_extrude.c cui_pedit.c cui_fillet.c cui_varfil.c
-              cui_ops.c cui_opdlg.c cui_toolpage.c cui_optree.c cui_toolmgr.c cui_toolwiz.c
-              cui_backplot.c cui_verify.c cui_analyze.c cui_ecp.c cui_lface.c cui_misc.c   # phase 8
+set(CORE_UI_C cui_srfdl.c cui_srfedit.c cui_cedge.c cui_slice.c cui_plsel.c cui_srfint.c cui_csurf.c cui_partline.c cui_dsurf.c cui_spline.c cui_surf.c cui_attr.c cui_doc.c cui_feat.c cui_sldsave.c cui_geo.c cui_wfmisc.c cui_xform.c cui_xdyn.c cui_xroll.c cui_sel.c cui_snap.c cui_overlay.c cui_undo.c cui_chain.c cui_chainfeat.c cui_chainmask.c cui_drillpm.c cui_sldchain.c cui_extrude.c cui_pedit.c cui_sldxform.c cui_fillet.c cui_varfil.c cui_modelprep.c cui_mpedit.c cui_mpcolor.c cui_sldimp.c cui_sldpnl.c
+              cui_ops.c cui_opdlg.c cui_hstchopt.c cui_toolpage.c cui_optree.c cui_toolmgr.c cui_toolwiz.c
+              cui_backplot.c cui_verify.c cui_analyze.c cui_anmeas.c cui_anarea.c cui_anangle.c cui_ecp.c cui_lface.c cui_lmisc.c cui_misc.c   # phase 8
               cui_stock.c cui_bbox.c cui_planes.c cui_grpprops.c         # Stock Setup, Bounding Box panel, planes, Files / Tool Settings
               cui_dirty.c                                                # dirty operations (Regenerate, dialog 977)
               cui_defaults.c cui_preview.c                               # Q19 Save parameters to defaults file, Q20 Preview toolpath
               cui_draft.c cui_draft_ord.c cui_draft_pick.c cui_draft_dim.c cui_draft_ang.c cui_draft_base.c cui_draft_tan.c cui_draft_pt.c cui_draft_note.c cui_note.c cui_dim.c   # notes (E_NOTE), dimensions (E_DIM); the Drafting tab's dimensions / ordinates
               cui_nest.c cui_probe.c)                                                # Transform > Geometry Nesting (NESTING.DLL's geometry flow)
+list(APPEND CORE_UI_C cui_delhome.c)   # Home > Delete > Duplicates / Non-Associative, Display > Blank / Unblank (formats/home_tab_plan.md)
 list(APPEND CORE_UI_C cui_srftrim.c)   # Surfaces > Modify: Extend (Trim / Extend Trimmed Edges decoded, greyed)
-list(APPEND CORE_UI_C cui_mdef.c cui_mdef_stub.c cui_mdef_file.c cui_mdef_pages.c)   # Machine > Machine Definition (formats/machine_def_ui.md, read-only); cui_mdef_stub.c: TEST STUB (fixtures)
+list(APPEND CORE_UI_C cui_mdef.c cui_mdef_stub.c cui_mdef_file.c cui_mdef_pages.c cui_ifk.c)   # Machine > Machine Definition (formats/machine_def_ui.md, read-only); cui_mdef_stub.c: TEST STUB (fixtures)
 list(TRANSFORM CORE_UI_C PREPEND ${CORE}/core_ui/)
 list(APPEND CORE_C ${CORE_UI_C})
 # viewer/mp: the MP post engine (Mastercam .pst posts; formats/mp_engine.md), used by the Post when the machine group's
@@ -119,10 +126,10 @@ target_link_libraries(mcamcore PUBLIC GLEW::GLEW OpenGL::GL ${SQLITE_LIB} ZLIB::
 # formats/hst3d_port_plan.md 6). With OCCT's headers found: HAVE_OCCT and its toolkits; without them occt_mesh.cpp is a stub and the
 # 3D ops refuse ("built without OpenCASCADE"). viewer/Makefile does the same detection.
 find_path(OCCT_INCLUDE_DIR BRepMesh_IncrementalMesh.hxx PATHS /usr/include/opencascade /usr/local/include/opencascade)
-target_sources(mcamcore PRIVATE ${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/sld_names.cpp)   # occt_solid: SOL-3, the Extrude kernel on OCCT   # occt_prim: Surfaces > Simple (decision S-1)
+target_sources(mcamcore PRIVATE ${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/sld_names.cpp ${CORE}/sld_modelprep.cpp ${CORE}/sld_mpedit.cpp)   # occt_solid: SOL-3, the Extrude kernel on OCCT   # occt_prim: Surfaces > Simple (decision S-1)
 if (OCCT_INCLUDE_DIR)
   target_sources(mcamcore PRIVATE ${CORE}/occt/xt_occt.cpp ${CORE}/occt/occt_xt.cpp)   # occt_xt: SOL-1, the OCCT -> Parasolid XT writer (formats/occt_xt.md)
-  set_source_files_properties(${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/sld_names.cpp ${CORE}/occt/xt_occt.cpp ${CORE}/occt/occt_xt.cpp PROPERTIES COMPILE_OPTIONS "-std=c++17")
+  set_source_files_properties(${CORE}/occt_mesh.cpp ${CORE}/occt_prim.cpp ${CORE}/occt_cad.cpp ${CORE}/occt_edges.cpp ${CORE}/occt_solid.cpp ${CORE}/sld_names.cpp ${CORE}/sld_modelprep.cpp ${CORE}/sld_mpedit.cpp ${CORE}/occt/xt_occt.cpp ${CORE}/occt/occt_xt.cpp PROPERTIES COMPILE_OPTIONS "-std=c++17")
   target_compile_definitions(mcamcore PRIVATE HAVE_OCCT)
   target_include_directories(mcamcore PRIVATE ${OCCT_INCLUDE_DIR})
   # OCCT >= 7.8 has the STEP / IGES readers in TKDESTEP / TKDEIGES; 7.6 / 7.7 (Debian 12, Ubuntu 22.04 / 24.04) in TKSTEP* / TKIGES
@@ -140,9 +147,9 @@ add_executable(apprenticecam
   src/main.cpp src/mainwindow.cpp src/mainwindow.h src/uilayout.cpp src/uilayout.h src/icons.cpp src/icons.h
   src/viewwidget.cpp src/viewwidget.h src/managers.cpp src/managers.h src/backstage.cpp src/backstage.h
   src/testhooks.cpp src/testhooks.h src/core_bridge.c src/core_bridge.h
-  src/geopanel.cpp src/geopanel.h src/evalbox.h src/acsettings.cpp src/acsettings.h src/chaindlg.cpp src/chaindlg.h src/expanel.cpp src/expanel.h src/filpanel.cpp src/filpanel.h
+  src/geopanel.cpp src/geopanel.h src/evalbox.h src/acsettings.cpp src/acsettings.h src/chaindlg.cpp src/chaindlg.h src/drillpmdlg.cpp src/drillpmdlg.h src/expanel.cpp src/expanel.h src/filpanel.cpp src/filpanel.h
   src/opdlg.cpp src/opdlg.h src/opdiagram.cpp src/opdiagram.h src/toolmgr.cpp src/toolmgr.h src/toolwiz.cpp src/toolwiz.h
-  src/bpdlg.cpp src/bpdlg.h src/simwin.cpp src/simwin.h src/dialogs8.cpp src/dialogs8.h src/homedlg.cpp src/homedlg.h src/flowdlg.cpp src/flowdlg.h src/stockdlg.cpp src/stockdlg.h src/nestdlg.cpp src/nestdlg.h src/lfacedlg.cpp src/lfacedlg.h src/probedlg.cpp src/probedlg.h src/plseldlg.cpp src/plseldlg.h src/mdefdlg.cpp src/mdefdlg.h)
+  src/bpdlg.cpp src/bpdlg.h src/simwin.cpp src/simwin.h src/dialogs8.cpp src/dialogs8.h src/homedlg.cpp src/homedlg.h src/flowdlg.cpp src/flowdlg.h src/stockdlg.cpp src/stockdlg.h src/nestdlg.cpp src/nestdlg.h src/lfacedlg.cpp src/lfacedlg.h src/lmiscdlg.cpp src/lmiscdlg.h src/probedlg.cpp src/probedlg.h src/plseldlg.cpp src/plseldlg.h src/mdefdlg.cpp src/mdefdlg.h src/hstchoptdlg.cpp src/hstchoptdlg.h)
 target_sources(apprenticecam PRIVATE src/textfit.cpp src/textfit.h)   # ours: text fit fixes + the MCAMUI_TEXTCHECK checker
 set_source_files_properties(src/core_bridge.c PROPERTIES COMPILE_OPTIONS
   "-Wall;-Wextra;-Wno-unused-parameter;-Wno-sign-compare;-Wno-unused-function;-Wno-format-truncation")

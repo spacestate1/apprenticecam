@@ -317,13 +317,12 @@ end:
    computation reads; sel_dist, the version stamp and the units-only items are left as they are) */
 void do_globals_from_dim(const uint8_t *Es, DoSettings *O) {
     DcSettings *S = &O->S;
-    memcpy(S->fa, Es + 0x5d8, 0x60);                               /* init_attribs_dim of the font globals it sets */
+    dc_fa_from_dim(Es, S->fa);                                     /* init_attribs_dim of the font globals it sets */
     const uint8_t *l1 = Es + 0x4a8, *l2 = Es + 0x540;              /* the arrow: leader 1 if on with an arrow, else leader 2, else 1 */
     if (l1[0] && l1[0x18] != 3) { S->arrow_h = D(l1, 8); S->arrow_w = D(l1, 0x10); S->arrow_type = l1[0x18]; }
     else if (l2[0] && l2[0x18] != 3) { S->arrow_h = D(l2, 8); S->arrow_w = D(l2, 0x10); S->arrow_type = l2[0x18]; }
     else if (l1[0]) { S->arrow_h = D(l1, 8); S->arrow_w = D(l1, 0x10); S->arrow_type = l1[0x18]; }
     else if (l2[0]) { S->arrow_h = D(l2, 8); S->arrow_w = D(l2, 0x10); S->arrow_type = l2[0x18]; }
-    S->arrows_out = I16(Es, 0x7b0); S->ldr_style = I16(Es, 0x7b4); S->wit_vis = I16(Es, 0x7ac); S->ldr_vis = I16(Es, 0x7ae);
     S->auto_align = Es[0x7c9];
     S->gap = D(Es, 0x350); S->ext = D(Es, 0x358); S->scale = D(Es, 0x330);
     S->coord_fmt = I16(Es, 0x7c0); S->frac_units = I16(Es, 0x7c2); S->digits = Es[0x7cd]; S->lead0 = Es[0x7cc]; S->trail0 = Es[0x7cf]; S->comma = Es[0x7cb];
@@ -332,6 +331,7 @@ void do_globals_from_dim(const uint8_t *Es, DoSettings *O) {
     S->color = Es[6]; memcpy(&S->level, Es + 8, 4); memcpy(S->attrib, Es + 0x10, 16);
     S->tol_h = D(Es, 0x6a8 + 0x28); S->pos_tol = D(Es, 0x340); S->neg_tol = D(Es, 0x348);
     S->din_tol = Es[0x7c6]; S->din_chr = Es[0x7c7]; S->din_val = Es[0x7c8]; S->metric = I16(Es, 0x7ba) == 1;
+    dc_globals_dd(Es, S);                                          /* dd_global (l.692-703: an ordinate's modes are 3 / 3) + FUN_18030af70 */
     if (Es[0x308] == 3) { O->neg_sign = Es[0x124]; O->arrowhd = Es[0x125]; O->h_aln = Es[0x122]; }   /* l.713-716 */
     else O->h_aln = 1;                                             /* l.634 */
 }

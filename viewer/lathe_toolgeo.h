@@ -44,6 +44,13 @@ typedef struct {
     /* LATHETOOLCLASS +0xb78 / +0xb80 before the call: SetToolClearanceValues(d, d) 0x18015acd0 keeps them when the new value is
        below 0.001 in / 0.02 mm. have_prev = 0: the constructor's values (LATHETOOLCLASS 0x18014b8d0: 0.002 / 0.001 in, 0.04 / 0.02 mm) */
     int have_prev; double prev_b78, prev_b80;
+    /* the op's tool context as lathe_tool.c reads it (la_lt_ctx_angles + op +0x2b3 / +0x11bc, metric, tol): NULL = refused as before. Used for
+       ModifyToolOrientAutomatic 0x180152a90's machine lookups (ltctx->auto_grp, lathe_axis.c la_tool_auto_orient) and GetXlateVector
+       0x18017fe80 with CompStatus 3 (lathe_tool.c lt_xlate_vector: Get_ltool_rec / Rotate_ltool_rec / the box corner) */
+    int have_ctx;                           /* 1 = the two fields below are the caller's; 0 = both refused as before */
+    int auto_grp;                           /* LtCtx.auto_grp: 0 none (o kept), 1 MatchParams found (bVar2 false), 2 not (bVar2 true) */
+    int (*xlate)(void *ctx, double v[2], char *err, size_t errn);   /* GetXlateVector (lathe_tool.c lt_tool_xlate_vector); 0 = refused */
+    void *xctx;
     int no_rotation;                        /* LATHETOOLCLASS +0xa64 = 0 (DisableToolRotation 0x18014e0e0); 0 = the constructor's 1 */
     /* the lathe config colours (mccore FUN_1801d3400: config items 5014 lathe_cfg_holder_color, 5016 lathe_cfg_insert_down_color,
        5018 lathe_cfg_insert_up_color; the user's mcamx.config / mcamxm.config: 116, 138, 14) */

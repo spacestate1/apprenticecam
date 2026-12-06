@@ -58,7 +58,7 @@ nci_dump: $(OBJ)/nci_dump.o $(OBJ)/nci_ascii.o $(OBJ)/v_mcam_load.o $(OBJ)/v_mcs
 $(OBJ)/mp_parse.o $(OBJ)/mp_parse_tables.o $(OBJ)/mp_run.o $(OBJ)/mp_run_prm.o $(OBJ)/mp_eval.o $(OBJ)/mp_eval_fn.o $(OBJ)/mp_eval_fnstub.o $(OBJ)/mp_out.o $(OBJ)/mp_cli.o $(OBJ)/mp_parsecheck.o $(OBJ)/mp_nciloop.o: mp_int.h mp.h mp_fmt.h mp_parse_tables.h
 $(OBJ)/mp_nciloop.o: mp_nciloop_tt.c
 $(OBJ)/mp_nciloop.o: mp_nciloop_sub.c mp_nciloop_probe.c
-$(OBJ)/nci_ascii.o: nci_ascii_probe.c
+$(OBJ)/nci_ascii.o: nci_ascii_probe.c nci_ascii_probecs.c
 
 # ---- mp_post: the app's chain (core_ui post_ops; built into the Qt app by viewer-qt/CMakeLists.txt MP_C) - compile check ----
 all: $(OBJ)/mp_post.o

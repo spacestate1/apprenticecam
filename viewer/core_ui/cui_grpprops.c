@@ -410,6 +410,8 @@ static int grp_ensure(void) {
    open, ChangeGroupNameInTree after a rename): one source, F.grp_name. No part / a new part without a group record: the
    group the save starts from (the defaults library's, "Machine Group-1" in both shipped libraries), else "Machine Group-1"
    (ours: the label's earlier default) */
+int mg_active_tp(void);
+static int mg_rows_kept;                /* (defined below) */
 void grp_name_sync(void) {
     const McamFile *s = F.grp_rec ? &F : loaded ? tl6410_mach() : NULL;
     snprintf(mach_grp_name, sizeof mach_grp_name, "%s", s && s->grp_rec ? s->grp_name : "Machine Group-1");
@@ -422,10 +424,23 @@ void grp_name_sync(void) {
         if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) nm++;
         if (tp < 0 && F.grp_rec && F.lgrp[i].tpg && F.lgrp[i].parent == F.grp_id && i < F.ngrp_names) tp = i;
     }
-    if (nm >= 2 && tp >= 0 && F.nmga) { tp_multi = 1; snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[tp]); }
+    {   /* the toolpath group holding the insert arrow when it is not the first (a switch, a toolpath group made here: mg_active_tp) */
+        int32_t at = mg_active_tp();
+        for (int i = 0; at > 0 && loaded && F.lgrp && i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].id == at) tp = i;
+    }
+    if ((nm >= 2 || mg_rows_kept) && tp >= 0 && F.nmga) { tp_multi = 1;   /* (after a group delete the names stay: mg_rows_kept) */ snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[tp]); }
     else if (tp_multi) { tp_multi = 0; snprintf(tp_grp_name, sizeof tp_grp_name, "Toolpath Group-1"); }
 }
-__attribute__((constructor)) static void grp_hook(void) { scene_part_changed = grp_name_sync; }
+int32_t mg_tp_cur;                      /* the toolpath group holding the insert arrow after a switch (mg_switch), 0 = the default rule */
+static struct { int32_t id; int act[4], org[4]; } mg_views[64]; static int nmg_views;   /* the planes each group left active (mg_load) */
+int32_t mg_arrow_top;                   /* the machine group whose top holds the insert arrow (its page made it active, mg_edit_group); 0 none */
+/* ours: the project's group lines in the order they happened (gp_write_project): MGROUP2 / MGTPG (a group made here) and MGDEL (a group
+   deleted, machine_group.md 8) - ids are handed out as the lowest unused (OpenID), so a replay must make and delete in the same order */
+static char (*mg_jl)[32]; static int nmg_jl;
+static void mg_journal(const char *fmt, int v) { char (*n)[32] = realloc(mg_jl, sizeof *mg_jl * (size_t)(nmg_jl + 1)); if (!n) return; mg_jl = n; snprintf(mg_jl[nmg_jl++], 32, fmt, v); }
+static int mg_rows_kept;                /* a group was deleted here: the tree keeps the rows of every group (cui_mg_rows) */
+static void mg_part_changed(void) { mg_tp_cur = 0; mg_arrow_top = 0; nmg_views = 0; nmg_jl = 0; mg_rows_kept = 0; grp_name_sync(); }
+__attribute__((constructor)) static void grp_hook(void) { scene_part_changed = mg_part_changed; }
 /* the Toolpaths manager's Rename of the machine group (cui_misc.c ask_ok, after its OnEndlabeledit rules): the group's name */
 void grp_set_name(const char *nm) {
     if (!grp_ensure()) { snprintf(mach_grp_name, sizeof mach_grp_name, "%s", nm); return; }   /* no group anywhere: the label only (ours) */
@@ -484,7 +499,7 @@ void gp_ok(void) {
            (machine_def.md 7), so the save patches the group even when no field changed. Whether Mastercam then marks the
            document modified is NOT DECODED (rewrite_ent_assoc @1800347e0 sets no such flag): doc_dirty is left as it was. A part
            without its own group (the library's, s != &F) has nothing to rewrite */
-        if (s == &F) F.grp_dirty = 1;
+        if (s == &F) F.grp_dirty = F.grp_rewrite = 1;
         return;
     }
     if (s != &F && !grp_ensure()) return;                    /* a new part: the group the save starts from (new_base) */
@@ -492,7 +507,7 @@ void gp_ok(void) {
     snprintf(F.grp_name, sizeof F.grp_name, "%s", name); snprintf(F.grp_comment, sizeof F.grp_comment, "%s", comment);
     F.grp_prog = prog; F.grp_fs_mode = fs; F.grp_rpm = rpm; F.grp_feed = feed; F.grp_retract = ret; F.grp_plunge = plg;
     for (int k = 0; k < 4; k++) { F.grp_ovr[k] = ovr[k]; F.grp_tcfg[k] = tcfg[k]; }
-    F.grp_dirty = 1; doc_dirty = 1;
+    F.grp_dirty = F.grp_rewrite = 1; doc_dirty = 1;
     grp_name_sync();                                           /* COpMgrTree::ChangeGroupNameInTree */
 }
 
@@ -651,7 +666,9 @@ static int mg_add(int type, int menu) {
     if (!mcam_mgroup_add(&F, type, tmp, msg, sizeof msg)) { mcam_free(&T); remove(tmp); cui_message("Machine group", "The %s machine group cannot be made: %s", mg_type_name(type), msg); return 0; }
     remove(tmp);
     const struct McMgAdd *a = &F.mga[F.nmga - 1];
+    mg_journal(type == 1 ? "MGROUP2 LATHE" : type == 5 ? "MGROUP2 ROUTER" : "MGROUP2 MILL", 0);
     mcam_take_mgroup_add(&F, &T, a); mcam_free(&T);
+    mg_tp_cur = 0;                                             /* (the arrow: the new group's toolpath group, mg_active_tp) */
     snprintf(tp_grp_name, sizeof tp_grp_name, "%s", a->tname);
     snprintf(machine, sizeof machine, "%s", type == 1 ? "Lathe" : type == 5 ? "Router" : "Mill");   /* the ribbon context of the active group */
     grp_name_sync();
@@ -660,9 +677,12 @@ static int mg_add(int type, int menu) {
     if (menu) st_open(0);                                      /* EditGroup(id, 0): the sheet on its Files page */
     return 1;
 }
-/* the active machine group's toolpath group when it is one made here (CamParams.mg_tp of a new op: cui_ops.c gen_commit), else 0 */
+/* the toolpath group holding the insert arrow (CamParams.mg_tp of a new op: cui_ops.c gen_commit): after a switch (mg_switch) the
+   one it moved into, else the active group's when it was made here, else 0 (the save's default group, as before) */
 int mg_active_tp(void) {
-    for (int a = 0; loaded && a < F.nmga; a++) if (F.mga[a].mid == F.grp_id) return F.mga[a].tid;
+    if (!loaded || (mg_arrow_top && mg_arrow_top == F.grp_id)) return 0;   /* (the arrow at the machine group's top: in no toolpath group) */
+    if (mg_tp_cur > 0) return mg_tp_cur;
+    for (int a = 0; a < F.nmga; a++) if (F.mga[a].ng != 1 && F.mga[a].mid == F.grp_id) return F.mga[a].tid;
     return 0;
 }
 /* the Toolpaths manager of a part with two or more machine groups (COpMgrTree::LoadTree / AddGroup: every root group of the Toolpaths
@@ -685,7 +705,7 @@ static int32_t mg_root(int32_t id) {
 int cui_mg_rows(CuiMgRow *out, int max) {
     if (!loaded || !F.lgrp) return 0;
     int nm = 0; for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) nm++;
-    if (nm < 2) return 0;
+    if (nm < 2 && !(mg_rows_kept && nm == 1)) return 0;
     int n = 0;
     for (int i = 0; i < F.nlgrp && n < max; i++) {
         if (!F.lgrp[i].tpg || F.lgrp[i].parent != 0) continue;
@@ -704,8 +724,9 @@ int cui_mg_rows(CuiMgRow *out, int max) {
         for (int j = 0; j < F.nlgrp && n < max; j++) {
             if (!F.lgrp[j].tpg || F.lgrp[j].parent == 0 || mg_root(F.lgrp[j].id) != F.lgrp[i].id) continue;
             CuiMgRow *t = &out[n++]; memset(t, 0, sizeof *t);
-            t->id = F.lgrp[j].id; t->depth = 1; t->active = r->active && F.lgrp[j].id == (mg_active_tp() ? mg_active_tp() : t->id);
-            snprintf(t->name, sizeof t->name, "%s", t->active && mg_active_tp() ? tp_grp_name : j < F.ngrp_names ? F.grp_names[j] : "");
+            t->id = F.lgrp[j].id; t->depth = 1; t->active = r->active && mg_arrow_top != F.grp_id && F.lgrp[j].id == (mg_active_tp() ? mg_active_tp() : t->id);
+            int made = 0; for (int a = 0; a < F.nmga; a++) if (F.mga[a].tid == t->id) made = 1;
+            snprintf(t->name, sizeof t->name, "%s", t->active && made ? tp_grp_name : j < F.ngrp_names ? F.grp_names[j] : "");
         }
     }
     return n;
@@ -725,6 +746,198 @@ int cui_mg_op_group(int i) {
     for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == F.ops[i].id) return F.opgrp[k].tp;
     return 0;
 }
+/* another group made the active one (formats/machine_group.md 7; the Toolpaths manager's click, COpMgrTree::Selchanged ->
+   MoveInsertItem): MID the machine group, TP the toolpath group the insert arrow goes into (0: its first). The active group's edits
+   are kept in its record (mcam_mgroup_image -> mga_capture, F.mgov), then the part image is read with MID as the active group
+   (mcam_load_active_grp) and its fields taken: machine, control, Stock Setup, Files / Tool settings. Returns 1 when it switched */
+static int32_t mg_first_tp(int32_t mid) {
+    for (int j = 0; j < F.nlgrp; j++) if (F.lgrp[j].tpg && F.lgrp[j].parent != 0 && mg_root(F.lgrp[j].id) == mid) return F.lgrp[j].id;
+    return 0;
+}
+static int mg_is_root(int32_t mid) {
+    for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].id == mid && F.lgrp[i].tpg && F.lgrp[i].parent == 0) return 1;
+    return 0;
+}
+static int mg_load(int32_t mid, int32_t tp);
+int mg_switch(int32_t mid, int32_t tp) {
+    if (!loaded || !F.lgrp || !mg_is_root(mid)) return 0;
+    if (tp <= 0 || mg_root(tp) != mid) tp = mg_first_tp(mid);
+    if (mid == F.grp_id) {                                   /* the active group: the arrow only moves (another of its toolpath groups) */
+        int cur = mg_active_tp() ? mg_active_tp() : mg_first_tp(mid);
+        if (tp && (tp != cur || mg_arrow_top == mid)) { mg_tp_cur = tp; mg_arrow_top = 0; grp_name_sync(); }
+        return 0;
+    }
+    mg_arrow_top = 0;
+    return mg_load(mid, tp);
+}
+/* MID's record (with the edits kept in F.mgov) made the active group's fields (mg_switch; mg_project_replay for the group a part opens with) */
+static int mg_load(int32_t mid, int32_t tp) {
+    /* the planes (UpdateSystemFromGroup @180368430, decomp/opman_tree_all.c l.24809): first SetGroupViews(the group left) @180381ec0
+       -> TpGrpMgr::SetGroupViews @1808f7140 (decomp/mccore_dbread.c): the active plane + origin of each type (CombineActivePlaneAndOrigin)
+       into its group_views +0x708 + type * 0x68. Kept here per group for the session (writing them into the group record is NOT PORTED, as
+       for the active group's own plane changes, cui_bbox.c) */
+    if (F.grp_id) {
+        int v = 0; while (v < nmg_views && mg_views[v].id != F.grp_id) v++;
+        if (v < 64) { if (v == nmg_views) nmg_views++; mg_views[v].id = F.grp_id; for (int t = 0; t < 4; t++) { mg_views[v].act[t] = plane_active[t]; mg_views[v].org[t] = plane_active_org[t]; } }
+    }
+    char tmp[1100], msg[600]; const char *td = getenv("TMPDIR");
+    snprintf(tmp, sizeof tmp, "%s/apprenticecam-mgroup-switch-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+    if (!mcam_mgroup_image(&F, tmp, msg, sizeof msg)) { remove(tmp); cui_message("Machine group", "The machine group is not made the active one: %s", msg); return 0; }
+    McamFile T; memset(&T, 0, sizeof T);
+    mcam_load_active_grp = mid;
+    int ok = mcam_load(&T, tmp);
+    mcam_load_active_grp = 0;
+    remove(tmp);
+    if (!ok || !T.grp_rec || T.grp_id != mid) { if (ok) mcam_free(&T); cui_message("Machine group", "The machine group is not made the active one: the part image does not read back"); return 0; }
+    mcam_take_mgroup_switch(&F, &T); mcam_free(&T);
+    F.stock_dirty = F.stock_plane_dirty = F.grp_dirty = F.grp_rewrite = 0;  /* (the edits are in the group records, F.mgov: the save writes them) */
+    for (int o = 0; o < F.nmgov; o++) if (F.mgov[o].id == mid) { F.stock_dirty = F.mgov[o].stock_dirty; F.stock_plane_dirty = F.mgov[o].stock_plane_dirty; F.grp_dirty = F.mgov[o].grp_dirty; F.grp_rewrite = F.mgov[o].rewrite; }
+    mg_tp_cur = tp;
+    /* UpdateSystemFromGroup @180368430 (decomp/opman_tree_all.c l.24809; MoveInsertItem calls it with the arrow's machine group,
+       l.4637-4639): the product bit of the group's machine type (mill 8, lathe 0x20, router 0x40, wire 0x10) is switched on
+       (FUN_180260fb0(bit, 1): the ribbon context) - op_group +0x19e8 here (McGrpLathe.gtype: 0 / 1 / 5; another type keeps the
+       context, NOT DECODED). The planes: below. The post text, the lathe boundaries and
+       the coordinate display it also sets are NOT PORTED (user decision MG2-9) */
+    for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].id == mid) {
+        int t = F.lgrp[i].gtype;
+        if (t == 0 || t == 1 || t == 5) snprintf(machine, sizeof machine, "%s", t == 1 ? "Lathe" : t == 5 ? "Router" : "Mill");
+    }
+    /* then the new group's planes (l.24809+227..+278): for each type 0..3 (Plane::GetTypes @1803daec0, Ghidra mastercam.dll:
+       types[TypeToInt(k)] = k for k = 0..3, TypeToInt @1803dfa90 = identity below 4 (decomp/mastercam_planetype.c) - so slot k is
+       PlaneType k: 0 Cplane, 1 Tplane, 2 Gview, 3 WCS) the slot's plane id > 0 -> SetActivePlane(type, id); an id the part does not
+       have -> SetActivePlane(type, the slot's matrix / origin) NOT PORTED (the plane stays; Mastercam adds a plane there when none
+       matches - MastercamPlanes::Add, which marks the document changed);
+       id 0 -> the active plane is written into the slot (Plane::Convert; not for type 2) and stays active. The plane's coordinate display
+       conversion (SearchPlanePtr with the display type, l.24809+246..+259) is NOT PORTED. A group already left in this session gets the
+       planes it was left with (its slots as SetGroupViews wrote them) */
+    {
+        int v = 0; while (v < nmg_views && mg_views[v].id != mid) v++;
+        if (v < nmg_views) for (int t = 0; t < 4; t++) { plane_set_active(t, mg_views[v].act[t]); if (t != 2) plane_set_active_org(t, mg_views[v].org[t]); }
+        else for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].id == mid)
+            for (int t = 0; t < 4; t++) if (F.lgrp[i].view[t] > 0 && plane_exists(F.lgrp[i].view[t])) plane_set_active(t, F.lgrp[i].view[t]);
+    }
+    stock_calc_store();                                      /* the Stock Setup shown: the active group's */
+    for (int a = 0; a < F.nmga; a++) if (F.mga[a].tid == tp)  /* a toolpath group made here: its label (mg_add) */
+        for (int i = 0; i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].id == tp) snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[i]);
+    grp_name_sync();
+    /* the document is not marked changed, as in Mastercam: its modified flag (DAT_1813cad29 in mccore: has_db_changed @1802c50f0,
+       read by SaveDbIfChanged @180328480) is set only by db_has_changed @1802c4750 (Ghidra RefsTo: its one writer besides dbinit /
+       set_db_unchanged). On the switch (MoveInsertItem -> UpdateSystemFromGroup -> SetGroupViews) and around the sheet
+       (EditGroup, EditGroupPropertiesDlg after OK or Cancel, OnEditGroupDone) the calls that reach it are all conditional:
+       MastercamPlanes::Add @1802ae620 when a plane must be created (SetActivePlane @1802c9cc0 / TpGrpMgr::SetGroupViews when no plane
+       matches), CreateNewMachine for a group without a machine, DeleteBufferedOperations with deleted ops buffered, the lathe
+       setup components / stock boundaries when changed (SetupComponentsChanged, UpdateStockModelLatheBoundaryReferences @1800ae6a0
+       on a changed pair), Mark2dHSTOpsRefMachStockDef4Regen when FUN_1801e1a20 sees a stock change, and record repairs in
+       DatabaseRetrieve / read_ent_from_disk (formats/machine_group.md 7.4). The edits kept in F.mgov were marked when they were made */
+    return 1;
+}
+/* a Properties page of a group that is not the active one (COpMgrTree::Selchanged kinds -0x10..-0x12, decomp/opman_tree_all.c
+   l.41732-41761): EditGroup @180378ca0 (the clicked row's machine group id, page) posts EditGroupPropertiesDlg @1801e1f50
+   (decomp/mastercam_grpprops.c), which before the sheet calls OMmoveInsertItemIntoMachineGroup(the group) @180323c50 (Ghidra,
+   mastercam.dll): when the group is not the active machine group, OMmoveInsertItem(-group, 1) -> COpMgrTree::MoveInsertItem(-group, 1, 0,
+   1) @1800c3b00 -> @1800c3c50: the arrow at the group's top (after Properties, l.4535-4548) and UpdateSystemFromGroup(1, that group)
+   (l.4637-4639) - the group becomes the active one, whether the sheet is OKed or cancelled, and stays active (nothing after DoModal moves
+   the arrow back; OnEditGroupDone @1803977d0 only sets the toolbars, the NC suffix map and reloads the tree). The toolpath group new ops
+   go into with the arrow at the machine group's top (GetInsertItemInfo @180379ca0, OMinsertInfo +0xc = the machine group) is NOT
+   DECODED: mg_switch's first toolpath group of the group, as for the switches before */
+int mg_edit_group(int32_t mid, int page) {
+    if (loaded && mid != F.grp_id && mg_is_root(mid)) {
+        if (!mg_switch(mid, 0)) return 0;
+        mg_arrow_top = mid; mg_tp_cur = 0; grp_name_sync();  /* MoveInsertItem(-group): the arrow at the group's top, in none of its toolpath groups */
+    }
+    st_open(page);
+    return 1;
+}
+/* the toolpath group of an operation being made (cui_ops.c, a new op): with the insert arrow at the active machine group's top, Mastercam
+   makes a new toolpath group under it and the arrow goes into it - TpGrpList::SetDefaultOperationGroup @180901440 (InitOperation's
+   first call, decomp/mccore_ops.c l.224; decomp/xformop/xform_assoc.c l.15759): OMgetActiveGroup(1) is a machine group (+0x10c == 0) ->
+   OMcreateGroup(NULL, its type, its id, 0, 1), no message (the Toolpaths manager's own toolpath menu goes through
+   ForceArrowIntoToolpathGroup @18035da30, decomp/opman_tree_all.c l.17532, which creates it the same way and posts opmanres 160 "Toolpath
+   operations cannot reside in a Machine Group. A Toolpath Group has been created for you." + the name - that menu is not ported).
+   Formats/machine_group.md 7.5. Else the arrow's toolpath group (mg_active_tp) */
+int mg_new_op_tp(void) {
+    if (loaded && mg_arrow_top && mg_arrow_top == F.grp_id) {
+        int32_t tid = 0; char msg[600];
+        mg_arrow_top = 0;
+        if (!mcam_tpgroup_add(&F, F.grp_id, &tid, msg, sizeof msg)) cui_message("Toolpath group", "The toolpath group is not made: %s", msg);
+        else {
+            mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);
+            mg_journal("MGTPG %d", F.grp_id);
+            mg_tp_cur = tid; snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.mga[F.nmga - 1].tname);
+            grp_name_sync();
+        }
+        mg_arrow_top = 0;
+    }
+    return mg_active_tp();
+}
+/* Groups > Rename on a machine group that is not the active one (OnRclick 0xe01, decomp/opman_onrclick.c l.1496: the clicked group's
+   item, ReallySelectItem + EditLabel - no arrow move): its name. cm_mgid = the right-clicked machine group (0: the active one) */
+int32_t cm_mgid;
+const char *mg_group_name(int32_t mid) {
+    for (int i = 0; loaded && i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].id == mid) return F.grp_names[i];
+    return mach_grp_name;
+}
+void mg_rename_other(int32_t mid, const char *nm) {
+    int32_t bid = F.grp_id, btp = mg_tp_cur, bat = mg_arrow_top; char bm[32]; snprintf(bm, sizeof bm, "%s", machine);
+    if (!mg_switch(mid, 0)) return;
+    grp_set_name(nm);
+    mg_switch(bid, btp); mg_tp_cur = btp; mg_arrow_top = bat; snprintf(machine, sizeof machine, "%s", bm); grp_name_sync();
+}
+/* the active group is not the one the part opens with (the last top-level group of the tree, mcam_load.c / mga_apply) */
+int mg_switched(void) {
+    if (!loaded || !F.lgrp || !F.grp_rec) return 0;
+    int32_t last = 0; for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) last = F.lgrp[i].id;
+    return last && F.grp_id != last;
+}
+/* doc_write, before its STOCK line: the project reopens with the LAST group active, as Mastercam reopens its part (user decision MG2-8,
+   2026-12-03: follow Mastercam). When another group is active, its edits go into its record (F.mgov: the MGREC lines) and the STOCK /
+   GRPSET lines - which apply to the active group on reading - are not written. Returns 1 then */
+int mg_project_capture(void) {
+    if (!mg_switched()) return 0;
+    if (F.stock_dirty || F.grp_dirty) {
+        char tmp[1100], msg[600]; const char *td = getenv("TMPDIR");
+        snprintf(tmp, sizeof tmp, "%s/apprenticecam-mgroup-proj-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+        if (!mcam_mgroup_image(&F, tmp, msg, sizeof msg)) cui_message("Machine group", "The active group's edits are not kept in the project: %s", msg);
+        remove(tmp);
+    }
+    return 1;
+}
+/* doc_read (cui_doc.c): the project's MGREC / MGH lines into F.mgov (gp_write_project). The active group is the one the part opens with
+   (MG2-8; an MGACTIVE line of an earlier project is ignored); when its record is among them, its fields are read from it */
+void mg_project_replay(FILE *f) {
+    char line[2048]; int cur = -1, at = 0;
+    rewind(f);
+    while (fgets(line, sizeof line, f)) {
+        int id, a, b, c;
+        if (!strncmp(line, "MGREC ", 6) && sscanf(line + 6, "%d %d %d %d", &id, &a, &b, &c) == 4) {
+            int o = 0; while (o < F.nmgov && F.mgov[o].id != id) o++;
+            if (o == F.nmgov) { F.mgov = realloc(F.mgov, sizeof *F.mgov * (size_t)(F.nmgov + 1)); F.nmgov++; }
+            int rw = 0; sscanf(line + 6, "%*d %*d %*d %*d %d", &rw);   /* (the 5th: the sheet was OKed, 7.6; older projects: none) */
+            memset(&F.mgov[o], 0, sizeof F.mgov[o]); F.mgov[o].id = id; F.mgov[o].stock_dirty = a; F.mgov[o].stock_plane_dirty = b; F.mgov[o].grp_dirty = c; F.mgov[o].rewrite = rw;
+            cur = o; at = 0;
+        } else if (!strncmp(line, "MGH ", 4) && cur >= 0) {
+            for (const char *q = line + 4; at < 0x1ae0 && q[0] && q[1] && q[0] != '\n'; q += 2) { unsigned v; if (sscanf(q, "%2x", &v) != 1) break; F.mgov[cur].rec[at++] = (uint8_t)v; }
+        }
+    }
+    for (int o = 0; o < F.nmgov; o++)                       /* a group renamed while it was not the active one: the tree's name (+4) */
+        for (int i = 0; i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].id == F.mgov[o].id && F.mgov[o].grp_dirty)
+            snprintf(F.grp_names[i], 0x105, "%.*s", 0x104, (const char *)F.mgov[o].rec + 4);
+    for (int o = 0; o < F.nmgov; o++) if (loaded && F.mgov[o].id == F.grp_id && mg_is_root(F.grp_id)) { mg_load(F.grp_id, 0); mg_tp_cur = 0; break; }
+}
+/* a click on a row under op I (Parameters, tool, geometry, toolpath: COpMgrTree::Selchanged kinds -0xd..-3 / -0x1c..-0x14,
+   decomp/opman_tree_all.c l.41525-41536): MoveInsertItem(the op's id, 1) puts the insert arrow after the op in its group (l.4558-4611)
+   and UpdateSystemFromGroup(1, the arrow's machine group) makes that group the active one (l.4637-4639). The op row, a group row,
+   Properties and its pages do not move the arrow */
+void mg_arrow_after_op(int i) {
+    if (!loaded || !F.lgrp) return;
+    int32_t tp = cui_mg_op_group(i), mid = tp > 0 ? mg_root(tp) : 0;
+    if (mid > 0 && mid != tp) mg_switch(mid, tp);
+}
+/* the K-th (1-based) machine group of the Toolpaths manager (tests), 0 none */
+int32_t mg_root_k(int k) {
+    for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0 && --k == 0) return F.lgrp[i].id;
+    return 0;
+}
 /* tests: the tree of a part with two or more machine groups (step mgtree) */
 void mg_tree_dump(void) {
     CuiMgRow r[64]; int n = cui_mg_rows(r, 64);
@@ -735,7 +948,10 @@ void mg_tree_dump(void) {
         else for (int i = 0; i < F.nops; i++) if (cui_mg_op_group(i) == r[k].id) printf(" %d", i + 1);
         putchar('\n');
     }
-    for (int a = 0; a < F.nmga; a++) printf("    mgtree made here: type %d groups %d / %d machine %d control %d records %zu bytes\n", F.mga[a].type, F.mga[a].mid, F.mga[a].tid, F.mga[a].mach, F.mga[a].ctl, F.mga[a].recsn);
+    for (int a = 0; a < F.nmga; a++)
+        if (F.mga[a].ng == 1) printf("    mgtree made here: toolpath group %d '%s' under %d\n", F.mga[a].tid, F.mga[a].tname, F.mga[a].mid);
+        else printf("    mgtree made here: type %d groups %d / %d machine %d control %d records %zu bytes\n", F.mga[a].type, F.mga[a].mid, F.mga[a].tid, F.mga[a].mach, F.mga[a].ctl, F.mga[a].recsn);
+    if (mg_arrow_top) printf("    mgtree insert arrow at the top of machine group %d\n", mg_arrow_top);
 }
 int mg_create(int type, int menu) {
     if (!loaded && cui_hooks.new_part) { cui_hooks.new_part(); if (F.new_mgroup == 1 + type) return 1; }   /* File > New made it (16017) */
@@ -837,20 +1053,32 @@ const char *grp_props_label(void) {
 
 void gp_write_project(FILE *f) {
     if (F.new_mgroup) fprintf(f, "MGROUP %s\n", F.new_mgroup == 2 ? "LATHE" : F.new_mgroup == 6 ? "ROUTER" : "MILL");   /* ours: the machine group made here (mg_create) */
-    for (int a = 0; a < F.nmga; a++)                           /* ours: the machine groups added after it, in order (mg_add; machine_group.md 6) */
-        fprintf(f, "MGROUP2 %s\n", F.mga[a].type == 1 ? "LATHE" : F.mga[a].type == 5 ? "ROUTER" : "MILL");
+    /* ours: the machine groups added after it (MGROUP2, mg_add; machine_group.md 6), the toolpath groups made under machine group N
+       (MGTPG N, mg_new_op_tp, 7.5) and the groups deleted (MGDEL id, 8), in the order they happened (mg_jl) */
+    for (int k = 0; k < nmg_jl; k++) fprintf(f, "%s\n", mg_jl[k]);
+    /* MG2-3 (ours): the records of the groups edited while they were the active one (F.mgov, mcam_saveops.c mga_capture), in hex
+       (formats/machine_group.md 7). The project reopens with the last group active (MG2-8: as Mastercam); doc_read replays these before
+       STOCK / GRPSET, which apply to that group (not written when another group is active: mg_project_capture) */
+    for (int o = 0; o < F.nmgov; o++) {
+        if (F.mgov[o].rewrite) fprintf(f, "MGREC %d %d %d %d 1\n", F.mgov[o].id, F.mgov[o].stock_dirty, F.mgov[o].stock_plane_dirty, F.mgov[o].grp_dirty);
+        else fprintf(f, "MGREC %d %d %d %d\n", F.mgov[o].id, F.mgov[o].stock_dirty, F.mgov[o].stock_plane_dirty, F.mgov[o].grp_dirty);
+        for (int k = 0; k < 0x1ae0; k += 400) { fputs("MGH ", f); for (int j = k; j < k + 400 && j < 0x1ae0; j++) fprintf(f, "%02x", F.mgov[o].rec[j]); fputc('\n', f); }
+    }
     if (F.grp_mppost) fprintf(f, "GRPMPPOST 1\n");           /* ours (GP_MPPOST): only when on, so older projects read the same */
-    if (!F.grp_dirty) return;
+    if (!F.grp_dirty || mg_switched()) return;
     fprintf(f, "GRPSET %d %d %.17g %.17g %.17g %.17g %d %d %d %d %d %d %d %d\n", F.grp_prog, F.grp_fs_mode, F.grp_rpm, F.grp_feed, F.grp_retract, F.grp_plunge,
             F.grp_ovr[0], F.grp_ovr[1], F.grp_ovr[2], F.grp_ovr[3], F.grp_tcfg[0], F.grp_tcfg[1], F.grp_tcfg[2], F.grp_tcfg[3]);
     fprintf(f, "GRPNAME %s\n", F.grp_name);
+    if (F.grp_rewrite) fprintf(f, "GRPOK 1\n");             /* ours: the sheet was OKed (the save's machine / control rewrite, 7.6) */
     fputs("GRPCMT ", f);                                       /* \\ \r \n escaped */
     for (const char *p = F.grp_comment; *p; p++) { if (*p == '\\') fputs("\\\\", f); else if (*p == '\r') fputs("\\r", f); else if (*p == '\n') fputs("\\n", f); else fputc(*p, f); }
     fputc('\n', f);
 }
 int gp_read_project_line(const char *line) {
-    if (!strncmp(line, "MGROUP ", 7) || !strncmp(line, "MGROUP2 ", 8)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c) */
+    if (!strncmp(line, "MGROUP ", 7) || !strncmp(line, "MGROUP2 ", 8) || !strncmp(line, "MGREC ", 6) || !strncmp(line, "MGH ", 4) || !strncmp(line, "MGTPG ", 6) || !strncmp(line, "MGDEL ", 6)
+        || !strncmp(line, "MGACTIVE ", 9)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
     if (!strncmp(line, "GRPMPPOST ", 10)) { F.grp_mppost = atoi(line + 10) != 0; return 1; }
+    if (!strncmp(line, "GRPOK ", 6)) { if (F.grp_rec) F.grp_rewrite = atoi(line + 6) != 0; return 1; }
     if (!strncmp(line, "GRPSET ", 7)) {
         int a[10]; double v[4];
         if (sscanf(line + 7, "%d %d %lf %lf %lf %lf %d %d %d %d %d %d %d %d", &a[0], &a[1], &v[0], &v[1], &v[2], &v[3], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &a[8], &a[9]) == 14) {
@@ -903,4 +1131,114 @@ void gp_dump(void) {
         if (!gp_enabled(pg, c->id)) printf("(g)");
     }
     printf("\n");
+}
+/* doc_read: an MGTPG line (gp_write_project) - the toolpath group made under machine group MID, made again in the project's order */
+void mg_tpgroup_replay(int32_t mid) {
+    int32_t tid = 0; char msg[600];
+    if (!loaded || !mg_is_root(mid) || !mcam_tpgroup_add(&F, mid, &tid, msg, sizeof msg)) return;
+    mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);
+    mg_journal("MGTPG %d", mid);
+    if (mid == F.grp_id) { mg_tp_cur = tid; snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.mga[F.nmga - 1].tname); }
+    grp_name_sync();
+}
+
+/* ---- Groups > Delete (formats/machine_group.md 8). OnRclick 0xe02 (decomp/opman_tree_all.c l.22189): DeleteGroup(GetSelectedGroup(0)
+   id, 0) @180396ab0 -> COpMgrTree::DeleteGroup(item, 0) @180395fd0 (decomp/opman_handlers_d1.c l.3128):
+   1. DeleteBufferedOperations(3) (this[0x7428] set: Mastercam itself) - the deleted ops waiting for Undelete and the cut buffer are made
+      permanent first, so Undelete has nothing after a group delete (and the ops deleted just before no longer count as the group's);
+   2. fewer than 2 tree items, or a root group (+0x10c == 0) when the part has fewer than 2 root groups of the Toolpaths manager
+      (+0x134 == 1): post_warning opmanres 3824 "The Toolpath Manager must contain at least one group.  Group not deleted.";
+   3. GetOpIdsFromGroup(the item, .., 0) @180397110: the ops of the first level under the group that holds ops (a machine group: the ops
+      of its toolpath groups). With ops: when the group's +0x1ab8 is 0 opmanres 3823 "You cannot delete groups that contain operations.
+      ..." and nothing; else (a locked group: the Mill-Turn misc ops' group, machine_group.md 8.3) the Yes/No (text 28049 "Delete group and
+      all operations in the group?", caption 3902 "Warning") deletes the group's own ops for good. Then any op in a direct child group -> 3823;
+   4. the group and its direct child groups (AllGroupsDirectChildOfGroup) go: TpGrpList::DeleteGroupNode @1808fcb70 (mccore) - for a root
+      group DeleteCNCMachine(machine, 1): its machine and control records leave the database (mcam_saveops.c mgdel_machine); a lathe
+      root group's six component boundary records too (FUN_180040190, mgdel_lathe; UnDefine* only clear the lathe project's display);
+      the tool system's +0x248 = DeleteByMachineGroup deletes the group's part tools (MG3-1: port pending, TODO hook below);
+   5. the insert arrow, when its group (OMinsertInfo +0xc, GetInsertItemInfo @180379ca0) is the group or one of its direct children:
+      a toolpath group's -> its parent's item (MoveInsertItem: the machine group's top); a root group's -> the last root group before it in
+      the tree, the first one after it when it is the first (disassembly @1803965ee..1803966e9), after the last item under it
+      (GetItemsUnderHitem: its last toolpath group here); then InitFromPointers / LoadTree / UpdateSystemFromGroup(1, NULL):
+      the arrow's machine group is the active one (mg_switch).
+   No message on success, no undo: the group delete is not in the delete buffer (Undelete brings back only ops, formats/align_ops.md 1.7).
+   The menu item: greyed only when no group item was right-clicked (or it is disabled - UITreeCtrl::TreeItemDisabled, not modelled:
+   never), so it is offered on every group row, the active group's or another's (OnRclick l.21183). */
+int32_t cm_gid;                         /* the right-clicked group row's id (0: the active machine group for cm_group 2 / the arrow's toolpath group for 1) */
+static int mg_index(int32_t id) { for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) if (F.lgrp[i].id == id) return i; return -1; }
+static int mg_has_ops(int32_t gid) {    /* GetOpIdsFromGroup(.., 0) > 0: an op shown under the group (in it or in a group under it) */
+    if (!cui_mg_rows((CuiMgRow[1]){{0}}, 1)) return F.nops > 0;   /* (one machine group: every op is under its one toolpath group) */
+    for (int i = 0; i < F.nops; i++) { int32_t t = cui_mg_op_group(i); for (int hop = 0; t > 0 && hop < 32; hop++) { if (t == gid) return 1; int k = mg_index(t); t = k >= 0 ? F.lgrp[k].parent : 0; } }
+    return 0;
+}
+static int32_t mg_last_tp(int32_t mid) {
+    int32_t t = 0; for (int j = 0; j < F.nlgrp; j++) if (F.lgrp[j].tpg && F.lgrp[j].parent != 0 && mg_root(F.lgrp[j].id) == mid) t = F.lgrp[j].id;
+    return t;
+}
+int mg_group_delete(int32_t gid, int replay) {
+    if (!replay) op_buffers_purge(3);                               /* 1. DeleteBufferedOperations(3) */
+    int k = mg_index(gid);
+    if (!loaded || !F.grp_rec || k < 0 || !F.lgrp[k].tpg) {         /* (no group record here: the label only - the defaults library's group) */
+        if (!replay) cui_message("Toolpath Manager", "The Toolpath Manager must contain at least one group.  Group not deleted.");
+        return 0;
+    }
+    int root = F.lgrp[k].parent == 0, nroot = 0, del_ops = replay;
+    for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) nroot++;
+    if (!replay) {
+        if (root && nroot < 2) { cui_message("Toolpath Manager", "The Toolpath Manager must contain at least one group.  Group not deleted."); return 0; }   /* 3824 */
+        /* 3. ops under the group: a locked group (+0x1ab8, McGrpLathe.lock) asks message_box_yes_no_str(opmanres 3902, 28049, 2) - MCMessageBox
+           text 28049, caption 3902 "Warning", Yes / No, Yes the default (core @18001f050 swaps its two strings) - Yes deletes the group's own
+           ops for good (DeleteOperation each, then DeleteBufferedOperations(3)); else 3823. Then any op in a direct child group: 3823 */
+        if (mg_has_ops(gid)) {
+            if (!F.lgrp[k].lock) { cui_message("Toolpath Manager", "You cannot delete groups that contain operations.\n\nMove the group's operations to another group and try again."); return 0; }   /* 3823 */
+            if (cui_hooks.ask_yes_no && !cui_hooks.ask_yes_no("Warning", "Delete group and all operations in the group?")) return 0;
+            del_ops = 1;
+        }
+        int cops = 0;
+        for (int j = 0; !cops && j < F.nlgrp; j++) if (F.lgrp[j].parent == gid) cops = mg_has_ops(F.lgrp[j].id);
+        if (cops) { cui_message("Toolpath Manager", "You cannot delete groups that contain operations.\n\nMove the group's operations to another group and try again."); return 0; }   /* 3823 */
+    }
+    /* 5. the arrow first (the switch reads the part image, which still has the group) */
+    int32_t arrow = mg_arrow_top == F.grp_id ? F.grp_id : mg_active_tp() ? mg_active_tp() : mg_first_tp(F.grp_id);
+    int ka = mg_index(arrow), in = arrow == gid || (ka >= 0 && F.lgrp[ka].parent == gid);
+    if (in && root) {
+        int32_t prev = 0, next = 0; int seen = 0;
+        for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) {
+            if (F.lgrp[i].id == gid) seen = 1; else if (!seen) prev = F.lgrp[i].id; else if (!next) next = F.lgrp[i].id;
+        }
+        int32_t to = prev ? prev : next, tp = to ? mg_last_tp(to) : 0;
+        if (to) { mg_switch(to, tp); if (!tp) { mg_arrow_top = to; mg_tp_cur = 0; } else { mg_tp_cur = tp; mg_arrow_top = 0; } }
+    } else if (in) { mg_arrow_top = F.lgrp[k].parent; mg_tp_cur = 0; }
+    if (del_ops) {                                                  /* (the Yes above: the ops whose group +0x28c is this one, for good) */
+        int *idx = malloc(sizeof(int) * (size_t)(F.nops + 1)), n = 0;
+        for (int i = 0; idx && i < F.nops; i++) if (cui_mg_op_group(i) == gid) idx[n++] = i;
+        if (n) { ops_delete_list(idx, n); op_buffers_purge(2); }
+        free(idx);
+    }
+    /* 4. the direct children, then the group (DeleteGroup's list: the children, then the group) */
+    for (int again = 1; again; ) {
+        again = 0;
+        for (int j = 0; j < F.nlgrp; j++) if (F.lgrp[j].parent == gid) { mcam_group_forget(&F, F.lgrp[j].id); again = 1; break; }
+    }
+    mcam_group_forget(&F, gid);
+    /* TODO (MG3-1 answered 2026-12-03: port it; branch tool-archive-write): DeleteGroupNode's tool system +0x248 =
+       TpPartToolList::DeleteByMachineGroup(id) @1808f05e0 for each node deleted above (the children, then GID): drop the part's tools
+       of that machine group from F.tools here - tool_archive_delete_by_mgroup(...) once that branch is merged (machine_group.md 8.1) */
+    mg_journal("MGDEL %d", gid);
+    mg_rows_kept = 1;
+    if (mg_tp_cur && mg_index(mg_tp_cur) < 0) mg_tp_cur = 0;
+    grp_name_sync();
+    if (!replay) { doc_dirty = 1; cam_msg[0] = 0; if (cui_hooks.ops_changed) cui_hooks.ops_changed(); }
+    return 1;
+}
+/* the menu item (cui_ops.c CM_GRP_DELETE): the right-clicked group row */
+static int32_t mg_cm_gid(void) { return cm_group == 2 ? (cm_mgid ? cm_mgid : F.grp_id) : cm_gid ? cm_gid : (mg_active_tp() ? mg_active_tp() : mg_first_tp(F.grp_id)); }
+void mg_group_delete_cm(void) { mg_group_delete(mg_cm_gid(), 0); }
+/* the Delete key on a group row (COpMgrTree::OnDeleteKey step 7, formats/align_ops.md 1.2): GetOpIdsFromGroup(group) empty ->
+   DeleteGroup(id, 0) (the menu's path above, with its refusals); a group with ops: not deleted (only its selected ops go) */
+int mg_delete_key_group(void) {
+    if (!cm_group) return 0;
+    int32_t gid = mg_cm_gid();
+    if (mg_has_ops(gid)) return 0;
+    return mg_group_delete(gid, 0) ? 1 : -1;
 }

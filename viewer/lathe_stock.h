@@ -32,5 +32,7 @@ int ls_get_min_y(const LsBdry *b, double x1, double x2, double lim, double tol, 
 /* GetActiveLatheGroup 0x1801c4000: the current machine group when it is a lathe (1) or mill-turn (6) group; NULL = none (err) */
 const struct McGrpLathe *lathe_active_group(const McamFile *f, char *err, size_t errn);
 int lathe_op_stock(const McamFile *f, int op_id, double tol, LsBdry *b, int *src, char *err, size_t errn);
+/* the same for component COMP (0 = the left stock, polygon 0; 1 = the right stock, polygon 2: op +0xb44 / group +0x16b4) */
+int lathe_op_stock_comp(const McamFile *f, int op_id, int comp, double tol, LsBdry *b, int *src, char *err, size_t errn);
 #endif
 #endif

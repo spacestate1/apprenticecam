@@ -1046,7 +1046,7 @@ int lathe_groove_gen(const LgrIn *in, LfinMove **out, int *nout, char *err, size
     if (O[0x1610]) REF("Lathe Groove: tool inspection (op +0x1610) is NOT DECODED");
     if (O[0x1310] && g->P[0xb0]) REF("Lathe Groove: stair-step cleanup (prm +0xb0: remove_step) is NOT DECODED");
     if (O[0x32e]) REF("Lathe Groove: surface-speed feed (op +0x32e) is NOT DECODED");
-    if (O[0x292]) REF("Lathe Groove: the return to the reference point (op +0x292) is NOT DECODED");
+    /* op +0x292 (the return to the end reference point): SendLToolHome 0x180114f90 after the engine - lathe_rapid.c (calc_lathe_ref_pt, 2026-12-03) */
     if (O[0x2d2]) REF("Lathe Groove: the toolpath filter (op +0x2d2: CLTpFilter) is NOT PORTED");
     if (!O[0x1310] && !O[0x1430]) REF("Lathe Groove: neither rough nor finish is on (bnci_plunge_rough_single writes nothing)");
     /* planes: the view = Top (world_to_view = identity) with its origin at 0; the tool plane's rows map the view plane to lathe X / Z (Y = 0) */

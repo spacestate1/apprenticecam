@@ -178,6 +178,9 @@ typedef struct SldNew {
     char why[300];                      /* non-empty: this solid cannot be written (the save leaves it out and says why) */
     char flat[300];                     /* non-empty: its history cannot be written (why it is not), so it is saved as a brick - one SldBodyOp over the
                                            final body, as an imported solid is - and the save says so; the body is then a reference (imported = 1) */
+    char bkey[80];                      /* SLN-5: the body op copy's key (add_xformed: the solid's name + "_bo", as pe_brick_hist wrote it) */
+    int vfile;                          /* SLN-5: a history made here (Solid.vfile): its ops get the written file's version, the body op's copy its Parasolid */
+    int owned;                          /* sld-xform-edit: body is a reference of its own (a transformed part solid's replay, cui_sldsave.c add_xformed): sld_new_drop releases it */
     int prim;                           /* one SldPrimitiveOp (a Block / Cylinder made here, as its only op): the save writes the XT and the records as for an imported solid, without the body copy */
     int tool;                           /* a Boolean's tool solid, written as a solid of its own with the SOLID_ID flag 4 (sld_solid_is_tool) */
     int64_t S;                          /* the solid's eptr (the save assigns it before it writes any op) */
@@ -187,6 +190,7 @@ typedef struct SldNew {
     int ntp;                            /* SS-4: whole-body SldToolPOps this save appended to its history (their links 1 .. ntp) */
     int nfid; uint64_t *fid; double (*fpt)[3];   /* N13-6: per face (topology order) the id of the McEptr record naming it in the written history
                                            (0 = none) and its box centre (ps_get_bbox_center = ocs_sub_center) - an SldToolPOp's face list */
+    const int *fcol; int nfcol;         /* mp-colors: an imported-style brick's face colours (Solid.fcol, TopExp order; -1 none): CNC/mcColor in both XTs and the records' b2c / b2d */
 } SldNew;
 void sld_new_free(SldNew *s, int n);
 

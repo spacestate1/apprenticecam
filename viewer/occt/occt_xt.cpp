@@ -30,6 +30,7 @@
 #include <Geom_Ellipse.hxx>
 #include <Geom_Hyperbola.hxx>
 #include <Geom_Line.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_Parabola.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
@@ -114,6 +115,31 @@ struct Writer {
     std::map<int, TopoDS_Shape> node_shape;     /* FACE / EDGE / VERTEX node -> its shape (node_id hints) */
     const char *bsurf_order = getenv("OCCXT_BSURF_ORDER");
     Handle(Geom_BSplineSurface) last_bs;        /* the B-surface just written (its parameters = the XT ones) */
+    /* SLN-4 (sld-next2): a face on an offset surface (OCCT Geom_OffsetSurface: a thickened B-surface sheet). As Mastercam stores it (WORM GEAR .mcam / .mcx-9
+       sld_154, its 8 thickened faces; formats/occt_xt.md "Offset faces"): OFFSET_SURF {owner = the face, sense '+', check 'U', true_offset false, surface = the
+       basis, offset (m), scale null}; the basis B_SURFACE is the surface of the sheet's own face (owner = that face), and its geometric_owner is a ring of
+       GEOMETRIC_OWNER {owner = a node using it (the OFFSET_SURF), next / previous, shared_geometry = the basis} */
+    struct SurfW { int node; xtref::Surface xs; Handle(Geom_BSplineSurface) bs; bool owned; std::vector<int> deps; };
+    std::map<const void *, SurfW> surf_w;        /* the basis surfaces written (by OCCT handle) */
+    std::vector<Handle(Geom_Surface)> surf_keep;  /* (the handles of surf_w kept alive) */
+    /* OCCT copies the sheet face's B-surface into the thickened body: the offset's basis and the sheet face's surface are equal, not one handle */
+    static bool same_bs(const Handle(Geom_Surface) &a, const Handle(Geom_Surface) &b) {
+        Handle(Geom_BSplineSurface) x = Handle(Geom_BSplineSurface)::DownCast(a), y = Handle(Geom_BSplineSurface)::DownCast(b);
+        if (x.IsNull() || y.IsNull()) return false;
+        if (x->UDegree() != y->UDegree() || x->VDegree() != y->VDegree() || x->NbUPoles() != y->NbUPoles() || x->NbVPoles() != y->NbVPoles() ||
+            x->NbUKnots() != y->NbUKnots() || x->NbVKnots() != y->NbVKnots() || x->IsURational() != y->IsURational() || x->IsVRational() != y->IsVRational()) return false;
+        for (int i = 1; i <= x->NbUKnots(); i++) if (x->UKnot(i) != y->UKnot(i) || x->UMultiplicity(i) != y->UMultiplicity(i)) return false;
+        for (int i = 1; i <= x->NbVKnots(); i++) if (x->VKnot(i) != y->VKnot(i) || x->VMultiplicity(i) != y->VMultiplicity(i)) return false;
+        for (int i = 1; i <= x->NbUPoles(); i++) for (int j = 1; j <= x->NbVPoles(); j++)
+            if (x->Pole(i, j).Distance(y->Pole(i, j)) > 0 || x->Weight(i, j) != y->Weight(i, j)) return false;
+        return true;
+    }
+    std::map<const void *, SurfW>::iterator find_surf(const Handle(Geom_Surface) &b) {
+        auto it = surf_w.find(b.get()); if (it != surf_w.end()) return it;
+        for (size_t k = 0; k < surf_keep.size(); k++) if (same_bs(surf_keep[k], b)) return surf_w.find(surf_keep[k].get());
+        return surf_w.end();
+    }
+    std::set<int> offset_nodes;
     Writer(const xtocc::Schema &s, const Options &o_, Report &r_) : o(o_), r(r_), st(s), S(1.0 / o_.scale) {}
 
     gp_XYZ m(const gp_XYZ &p) const { return p * S; }     /* model units -> metres */
@@ -286,6 +312,30 @@ struct Writer {
         Handle(Geom_Surface) s = s0;
         while (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(s)) s = t->BasisSurface();
         int node = 0;
+        if (auto os = Handle(Geom_OffsetSurface)::DownCast(s)) {   /* SLN-4: OFFSET_SURF over its basis (above) */
+            Handle(Geom_Surface) b = os->BasisSurface();
+            while (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(b)) b = t->BasisSurface();
+            if (!Handle(Geom_OffsetSurface)::DownCast(b).IsNull()) { r.unmapped.push_back("offset of an offset surface"); return 0; }
+            auto it = find_surf(b);
+            if (it == surf_w.end()) {
+                SurfW w; w.owned = false; w.node = surface(b, F, w.xs); if (!w.node) return 0;
+                w.bs = last_bs; it = surf_w.emplace(b.get(), w).first; surf_keep.push_back(b);
+            }
+            node = st.add("OFFSET_SURF");
+            st.set(node, "check", 'U'); st.set(node, "true_offset", 0); st.set(node, "surface", it->second.node);
+            st.set(node, "offset", os->Offset() * S); st.set(node, "scale", NULL_DOUBLE);   /* OCCT: P = B + d N(B), N = dB/du x dB/dv normalised = ref p.63's (sense '+') */
+            st.set(node, "sense", '+');
+            it->second.deps.push_back(node); offset_nodes.insert(node);
+            xs = it->second.xs; last_bs = it->second.bs;
+            return node;
+        }
+        {   /* the basis of an offset face written before its own face: the same node, now owned by this face */
+            auto it = find_surf(s);
+            if (it != surf_w.end() && it->second.deps.size()) {
+                if (it->second.owned) { r.unmapped.push_back("a surface shared by two faces"); return 0; }
+                it->second.owned = true; xs = it->second.xs; last_bs = it->second.bs; return it->second.node;
+            }
+        }
         if (auto pl = Handle(Geom_Plane)::DownCast(s)) {
             gp_Ax3 A = pl->Position();           /* natural normal of OCCT = X x Y; XT normal = that, Y = N x X */
             xs.kind = xtref::Surface::PLANE; xs.p = m(A.Location().XYZ()); xs.x = A.XDirection().XYZ();
@@ -468,7 +518,20 @@ struct FinT { TopoDS_Edge e; bool fwd; const void *ek; const void *vs, *ve; };  
 bool Writer::run(const TopoDS_Shape &shape) {
     std::vector<TopoDS_Solid> solids;
     for (TopExp_Explorer x(shape, TopAbs_SOLID); x.More(); x.Next()) solids.push_back(TopoDS::Solid(x.Current()));
-    if (solids.empty()) { r.error = "no solid in the shape (sheet / wire bodies: not written)"; return false; }
+    /* a sheet body (2026-12-04, sld-next; formats/occt_xt.md 12): no solid, the open shells. Mastercam's sheets (the 61 corpus body_type 3
+       bodies, e.g. netx 0115 TUTORIAL 4 IMPELLER sld_53, 0768 HST DYNAMIC OPTIROUGH sld_27): BODY.body_type 3 (SCH_sheet_body, ref p.86), one
+       REGION 'V' (BODY.region; "All the regions of a sheet body must be void", ref p.25), one SHELL in it (body = the body), every face has
+       shell = front_shell = that shell and is in both its face and front_face chains (next == next_front); a laminar edge = one fin in a
+       loop + a dummy fin (loop / forward / backward / curve null, ref p.92) of the other sense whose vertex is its forward vertex, in the
+       vertex's next_at_vx chain; EDGE.halfedge = the '+' fin, dummy or not (same data) */
+    std::vector<TopoDS_Shell> sheets;
+    if (solids.empty()) {
+        for (TopExp_Explorer x(shape, TopAbs_SHELL); x.More(); x.Next()) sheets.push_back(TopoDS::Shell(x.Current()));
+        TopExp_Explorer loose(shape, TopAbs_FACE, TopAbs_SHELL);
+        if (loose.More()) { r.error = "face outside a shell (not written)"; return false; }
+    }
+    const bool sheet = solids.empty() && !sheets.empty();
+    if (solids.empty() && !sheet) { r.error = "no solid or sheet in the shape (wire bodies: not written)"; return false; }
     for (auto &so : solids) {
         GProp_GProps g; BRepGProp::VolumeProperties(so, g);
         if (!(g.Mass() > 0)) { r.error = "solid with non-positive volume (inside-out?)"; return false; }
@@ -498,6 +561,7 @@ bool Writer::run(const TopoDS_Shape &shape) {
     }
     r.seams_dropped /= 2;
     for (auto &kv : uses) {
+        if (sheet && kv.second.size() == 1) continue;   /* a laminar edge (its dummy fin below) */
         if (kv.second.size() != 2 || kv.second[0].second == kv.second[1].second) {
             std::string d;
             for (auto &u : kv.second) d += std::string(" ") + BRep_Tool::Surface(u.first)->DynamicType()->Name() + (u.second == TopAbs_FORWARD ? "+" : "-");
@@ -562,6 +626,18 @@ bool Writer::run(const TopoDS_Shape &shape) {
     std::map<int, std::vector<TopoDS_Face>> back_faces, front_faces;
     std::vector<int> sregions;
     int first_solid_shell = 0;
+    for (auto &shx : sheets) {                  /* sheet: each shell in the void region, both sides of every face in it (above) */
+        int ssh = st.add("SHELL");
+        st.set(ssh, "region", vreg); st.set(ssh, "body", body);
+        if (!first_solid_shell) first_solid_shell = ssh;
+        vshells.push_back(ssh);
+        for (TopExp_Explorer fx(shx, TopAbs_FACE); fx.More(); fx.Next()) {
+            TopoDS_Face F = TopoDS::Face(fx.Current());
+            if (face_shells.count(key(F))) { r.error = "face used twice (non-manifold)"; return false; }
+            face_shells[key(F)] = {ssh, ssh};
+            back_faces[ssh].push_back(F); front_faces[ssh].push_back(F);
+        }
+    }
     for (auto &so : solids) {
         int sreg = st.add("REGION");
         st.set(sreg, "type", 'S');
@@ -667,8 +743,12 @@ bool Writer::run(const TopoDS_Shape &shape) {
         xtref::Surface xs;
         int sn = surface(gs, F, xs);
         if (!sn) continue;
-        int sense = face_sense(F, gs, xs);
+        int sense = offset_nodes.count(sn) ? (F.Orientation() == TopAbs_FORWARD ? '+' : '-')   /* SLN-4: an offset surface's normal is its basis' (OCCT and ref p.63) */
+                                           : face_sense(F, gs, xs);
         if (!sense) continue;
+        { Handle(Geom_Surface) b = gs; while (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(b)) b = t->BasisSurface();
+          auto it = find_surf(b); if (it != surf_w.end() && it->second.node == sn) it->second.owned = true;
+          else if (!offset_nodes.count(sn) && !Handle(Geom_BSplineSurface)::DownCast(b).IsNull()) { SurfW w; w.node = sn; w.xs = xs; w.bs = last_bs; w.owned = true; surf_w.emplace(b.get(), w); surf_keep.push_back(b); } }
         int fn = st.add("FACE");
         fnode[key(F)] = fn; node_shape[fn] = F;
         st.set(fn, "tolerance", NULL_DOUBLE); st.set(fn, "surface", sn); st.set(fn, "sense", sense);
@@ -738,6 +818,18 @@ bool Writer::run(const TopoDS_Shape &shape) {
         if (!prevloop) st.set(fn, "loop", 0);
     }
     if (!r.unmapped.empty()) { r.error = "geometry that cannot be written exactly"; return false; }
+    if (sheet) for (auto &kv : fins_of_edge) {                       /* laminar edges: the dummy fin (see run's top) */
+        if (kv.second.size() != 1) continue;
+        int h0 = kv.second[0], d = st.add("HALFEDGE");
+        bool fwd = st.n[h0].f["sense"][0] == '+';
+        auto en = ends[kv.first];
+        const void *dv = fwd ? en.first : en.second;            /* the dummy runs the other way: its forward vertex = the real fin's start */
+        st.set(d, "loop", 0); st.set(d, "forward", 0); st.set(d, "backward", 0); st.set(d, "curve", 0);
+        st.set(d, "edge", enode[kv.first]); st.set(d, "sense", fwd ? '-' : '+');
+        st.set(d, "vertex", dv ? vnode[dv] : 0);
+        kv.second.push_back(d);
+        if (dv) fins_at_vertex[dv].push_back(d);
+    }
     for (auto &kv : fins_of_edge) {
         auto &h = kv.second;
         int pos = st.n[h[0]].f["sense"][0] == '+' ? 0 : 1;
@@ -749,15 +841,45 @@ bool Writer::run(const TopoDS_Shape &shape) {
         st.set(vnode[kv.first], "halfedge", h[0]);
         for (size_t k = 0; k < h.size(); k++) st.set(h[k], "next_at_vx", k + 1 < h.size() ? h[k + 1] : 0);
     }
+    /* SLN-4: the offset faces' bases - each the surface of a face of the body (as WORM GEAR: the sheet's face), their GEOMETRIC_OWNER rings; and the
+       edges of an offset face on its surface within Parasolid's resolution (BODY.res_linear 1e-8 m: the edges are written as B-curves with a null
+       tolerance; Mastercam has INTERSECTION curves there, NOT PORTED) */
+    if (!offset_nodes.empty()) {
+        for (auto &kv : surf_w) {
+            if (kv.second.deps.empty()) continue;
+            if (!kv.second.owned) { r.unmapped.push_back("an offset face whose basis is no face's surface (its owner: NOT DECODED)"); continue; }
+            std::vector<int> go;
+            for (int d : kv.second.deps) { int g = st.add("GEOMETRIC_OWNER"); st.set(g, "owner", d); st.set(g, "shared_geometry", kv.second.node); go.push_back(g); }
+            for (size_t k = 0; k < go.size(); k++) { st.set(go[k], "next", go[(k + 1) % go.size()]); st.set(go[k], "previous", go[(k + go.size() - 1) % go.size()]); }
+            st.set(kv.second.node, "geometric_owner", go[0]);
+        }
+        double worst = 0;
+        for (TopExp_Explorer fx(shape, TopAbs_FACE); fx.More(); fx.Next()) {
+            TopoDS_Face F = TopoDS::Face(fx.Current());
+            Handle(Geom_Surface) gs = BRep_Tool::Surface(F); while (auto t = Handle(Geom_RectangularTrimmedSurface)::DownCast(gs)) gs = t->BasisSurface();
+            if (Handle(Geom_OffsetSurface)::DownCast(gs).IsNull()) continue;
+            for (TopExp_Explorer ex(F, TopAbs_EDGE); ex.More(); ex.Next()) {
+                double f, l; Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(ex.Current()), f, l); if (c.IsNull()) continue;
+                for (int k = 0; k <= 16; k++) {
+                    gp_Pnt P = c->Value(f + (l - f) * k / 16);
+                    GeomAPI_ProjectPointOnSurf pr(P, gs);
+                    if (pr.NbPoints()) worst = std::max(worst, pr.LowerDistance() * S); else worst = 1e300;
+                }
+            }
+        }
+        r.notes.push_back("offset faces: edges within " + std::to_string(worst) + " m of their surface");
+        if (worst > 1e-8) r.unmapped.push_back("an edge of an offset face " + std::to_string(worst) + " m off its surface (more than Parasolid's 1e-8 m; Mastercam's are INTERSECTION curves: NOT PORTED)");
+    }
+    if (!r.unmapped.empty()) { r.error = "geometry that cannot be written exactly"; return false; }
     /* --- face chains in shells: back faces next / previous, front faces next_front / previous_front (ref 90) */
     for (auto &kv : back_faces) {
         std::vector<int> v; for (auto &F : kv.second) v.push_back(fnode[key(F)]);
-        st.set(kv.first, "face", v.empty() ? 0 : v[0]); st.set(kv.first, "front_face", 0);
+        st.set(kv.first, "face", v.empty() ? 0 : v[0]); if (!front_faces.count(kv.first)) st.set(kv.first, "front_face", 0);
         for (size_t k = 0; k < v.size(); k++) { st.set(v[k], "next", k + 1 < v.size() ? v[k + 1] : 0); st.set(v[k], "previous", k ? v[k - 1] : 0); }
     }
     for (auto &kv : front_faces) {
         std::vector<int> v; for (auto &F : kv.second) v.push_back(fnode[key(F)]);
-        st.set(kv.first, "front_face", v.empty() ? 0 : v[0]); st.set(kv.first, "face", 0);
+        st.set(kv.first, "front_face", v.empty() ? 0 : v[0]); if (!back_faces.count(kv.first)) st.set(kv.first, "face", 0);
         for (size_t k = 0; k < v.size(); k++) { st.set(v[k], "next_front", k + 1 < v.size() ? v[k + 1] : 0); st.set(v[k], "previous_front", k ? v[k - 1] : 0); }
     }
     for (auto *sh : {&back_faces, &front_faces}) for (auto &kv : *sh) { st.set(kv.first, "edge", 0); st.set(kv.first, "vertex", 0); }
@@ -798,7 +920,7 @@ bool Writer::run(const TopoDS_Shape &shape) {
     st.set(body, "attribute_chains", list);
     st.set(body, "res_size", 1000.0000000000001);  /* exactly as in all 108 solids (survey) */
     st.set(body, "res_linear", 1e-8);
-    st.set(body, "state", 1); st.set(body, "body_type", 1); st.set(body, "nom_geom_state", 1);   /* ref 85-86 */
+    st.set(body, "state", 1); st.set(body, "body_type", sheet ? 3 : 1); st.set(body, "nom_geom_state", 1);   /* ref 85-86 */
     st.set(body, "shell", first_solid_shell); st.set(body, "region", vreg);
     st.set(body, "index_map_offset", 0); st.set(body, "lowest_node_id", 0);
 

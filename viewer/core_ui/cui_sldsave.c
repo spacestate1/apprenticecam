@@ -280,6 +280,8 @@ static int add_imported(SldNew *n, const Solid *S) {
     n->ops = calloc(1, sizeof(SldOp)); n->nops = 1;
     SldOp *o = &n->ops[0];
     o->type = SLD_OP_BODY; o->cls = SLD_CLS_BODY; o->name[0] = 0; o->id = 0; o->x40 = 0; o->x41 = 0x0c;
+    if (S->opc & 0x100) { o->x40 = 1; o->x41 = (uint8_t)S->opc; }   /* mp-colors: Set Feature (FUN_180265a90) */
+    n->fcol = S->fcol; n->nfcol = S->nfcol;                         /* mp-colors: face colours (mcam_saveops.c sld_brick_colors) */
     return 1;
 }
 
@@ -298,8 +300,25 @@ static void face_ids(const Body *bd, SldNew *n) {
     for (int f = 0; f < nf; f++) { int r = ocs_face_rec(bd->occ, f); n->fid[f] = r >= 0 && r < nrec ? id[r] : 0; ocs_sub_center(bd->occ, 0, f, n->fpt[f]); }
     free(id);
 }
+/* sld-xform-edit (formats/solid_xform.md 3): a solid a Transform made (Solid.xnew, cui_sldxform.c) - sld_xform_solid's copy is a solid of the DB like
+   any other, so the save writes it as every solid (sld_save_solids): the SOLID_ID, the XT of its body (here: its history replayed again, as when it was
+   made) and its McOpsFile - the chain entities as MCAM_EPTR_TOKEN (the copies made with it), resolved by the save */
+#include "sld_names.h"
+int sxf_read_ops(const Solid *S, SldOp **out, int *nout, char *why, size_t wn);
+static int add_xformed(SldNew *n, const Solid *S) {
+    n->level = S->level; n->color = S->color; n->expanded = S->expanded;
+    snprintf(n->desc, sizeof n->desc, "%s", S->desc);
+    char w[300] = ""; SldNames *N = sld_names_make_raw(&F, S, S->ops_raw, S->ops_n, -1, 1, w, sizeof w);
+    if (!N) { snprintf(n->why, sizeof n->why, "the transformed solid's history does not replay (%s)", w); return 0; }
+    n->body = sld_names_body(N); sld_names_free(N); n->owned = 1;
+    if (!n->body) { snprintf(n->why, sizeof n->why, "the transformed solid has no body"); return 0; }
+    if (!sxf_read_ops(S, &n->ops, &n->nops, n->why, sizeof n->why)) return 0;
+    n->vfile = S->vfile;
+    snprintf(n->bkey, sizeof n->bkey, "%s_bo", S->name);
+    return 1;
+}
 void sld_new_drop(SldNew *s, int n) {
-    for (int i = 0; s && i < n; i++) if (s[i].imported && s[i].body) { ocs_unref(s[i].body); s[i].body = NULL; }
+    for (int i = 0; s && i < n; i++) if ((s[i].imported || s[i].owned) && s[i].body) { ocs_unref(s[i].body); s[i].body = NULL; }
     sld_new_free(s, n);
 }
 
@@ -322,10 +341,12 @@ static void flatten(SldNew *n, const Body *bd) {
 int sld_new_build(SldNew **out) {
     *out = NULL;
     int nimp = 0; for (int i = 0; loaded && i < F.nsolids; i++) if (F.solids[i].brep) nimp++;
-    if (nsbodies <= 0 && !nimp) return 0;
-    SldNew *s = calloc((size_t)(nsbodies > 0 ? nsbodies : 0) + (size_t)nimp, sizeof(SldNew));
+    int nxf = 0; for (int i = 0; loaded && i < F.nsolids; i++) if (F.solids[i].xnew && !F.solids[i].deleted && F.solids[i].xt) nxf++;   /* sld-xform-edit */
+    if (nsbodies <= 0 && !nimp && !nxf) return 0;
+    SldNew *s = calloc((size_t)(nsbodies > 0 ? nsbodies : 0) + (size_t)nimp + (size_t)nxf + 1, sizeof(SldNew));
     int nb = nsbodies > 0 ? nsbodies : 0;
     for (int i = 0, k = nb; loaded && i < F.nsolids; i++) if (F.solids[i].brep) add_imported(&s[k++], &F.solids[i]);
+    for (int i = 0, k = nb + nimp; loaded && i < F.nsolids; i++) if (F.solids[i].xnew && !F.solids[i].deleted && F.solids[i].xt) add_xformed(&s[k++], &F.solids[i]);
     for (int b = 0; b < nsbodies; b++) {
         const Body *bd = &sbodies[b]; SldNew *n = &s[b];
         /* SOL-5d: the level / colour the body got at creation (its first op's feature, ExFeat.level / color = dbput_solid's main_level /
@@ -377,7 +398,7 @@ int sld_new_build(SldNew **out) {
     }
     }
     *out = s;
-    return nb + nimp;
+    return nb + nimp + nxf;
 }
 
 /* test step sldnew: the solids made here as the part save would write their histories (sld_new_build, then each op written and read back), one line per op */

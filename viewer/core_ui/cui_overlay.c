@@ -267,6 +267,7 @@ void build_overlay(void) {
     bb_ov(&v, &n, &cap);                                /* the Bounding Box panel's preview (cui_bbox.c; ours: an outline, not the live solid) */
     pv_overlay(&v, &n, &cap);                           /* Q20: the op dialog's Preview toolpath (cui_preview.c) */
     fl_overlay(&v, &n, &cap);                           /* the Flowline data dialog's lines and arrows (cui_chain.c) */
+    an_overlay(&v, &n, &cap);                           /* Analyze Distance's temp line (cui_anmeas.c) */
     if (cui_hooks.ov_extra) cui_hooks.ov_extra(&v, &n, &cap);   /* the front end's lines (mcamui: drill points, drawing preview, Extrude arrows) */
     {   /* base drawing of non-solid line styles: draw_ent_nolist calls set_gl_style(ent +0x18) for every entity
            (decomp/mastercam_hldraw.c:255-256), so dashed entities draw dashed in the plain view too. Core GL has no

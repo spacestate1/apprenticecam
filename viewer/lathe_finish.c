@@ -8,7 +8,7 @@
  * NOT PORTED and stood in for by mcce_contour_offset; OffsetCtourInfo when it fails; ShiftCtourInfo for stock X != Z); lthcc1 before it.
  * Refused (NOT DECODED / NOT PORTED, with a message): sections (prm +0x210), the final pass (+0x241), tool inspection (+0x278), the
  * corner break (op +0x1350), compensation other than computer / off (in control G41/G42 words, wear, reverse wear), side 2
- * (ToolComp), negative step, lead in / out arcs / extensions / automatic vectors, surface-speed feeds, the return to the reference point (op +0x292),
+ * (ToolComp), negative step, lead in / out arcs / extensions / automatic vectors, surface-speed feeds,
  * planes other than the measured ones. */
 #include <math.h>
 #include <stdio.h>
@@ -26,6 +26,7 @@ static int rda16(const uint8_t *r, uint32_t o) { int16_t v; memcpy(&v, r + o, 2)
 #include "lathe_nci.h"
 #include "lathe_plunge.h"
 #include "lathe_toolcomp.h"
+#include "lathe_cutoff.h"
 
 void lnw_push(W *w, LfinMove mv) {
     if (w->n == w->cap) { w->cap = w->cap ? 2 * w->cap : 64; w->m = realloc(w->m, (size_t)w->cap * sizeof *w->m); }
@@ -39,7 +40,7 @@ void lnw_gr_lin(W *w, int g01, P2 p, double feed, int ctf) {
         if (fabs(p.y - w->prev.y) < fabs(w->tol / 10)) p.y = w->prev.y;
         if (!w->last_tc && hypot(p.x - w->prev.x, p.y - w->prev.y) < w->tol) return;
     }
-    lnw_push(w, (LfinMove){ !g01, p.x, p.y, g01 ? feed : 0, ctf, 0, 0, 0, 0 });
+    lnw_push(w, (LfinMove){ !g01, p.x, p.y, g01 ? feed : 0, ctf, 0, 0, 0, 0, 0, { 0 }, { 0 } });
     w->prev = p; w->have_prev = 1; w->last_tc = 0;
 }
 /* CLNciFmt::GetPlungeDirection 0x1800bcb30 for opcode 0x3d: sVar7 = the direction op +0x1348; tool type op +0x4b8; p2 / p3 = the previous /
@@ -76,7 +77,7 @@ void lnw_wr_lin(W *w, int g, P2 p, double feed, int ctf) {
 }
 /* CLNciFmt::wr_arc_move: an arc written as one G2 / G3 record to its end point (a chord shorter than tol on a full-circle arc is kept) */
 void lnw_wr_arc(W *w, P2 p, P2 c, int cw, double feed, int ctf) {
-    lnw_push(w, (LfinMove){ 0, p.x, p.y, feed, ctf, 1, c.x, c.y, cw });
+    lnw_push(w, (LfinMove){ 0, p.x, p.y, feed, ctf, 1, c.x, c.y, cw, 0, { 0 }, { 0 } });
     w->prev = p; w->have_prev = 1; w->last_tc = 0;
 }
 
@@ -209,7 +210,7 @@ int lathe_finish_gen(const LfinIn *in, LfinMove **out, int *nout, char *err, siz
     int leadout = lnw_ee_vec(R + OPB, 0x1288, tol, &vout, &eewhy);        /* prm +0xc8 */
     if (leadout < 0) REFUSE("Lathe Finish: a lead out with %s is NOT PORTED", eewhy);
     if (rdb(R, 0x32e)) REFUSE("Lathe Finish: surface-speed feed (op +0x32e: feedrate_from_surface_finish) is NOT DECODED");
-    if (rdb(R, 0x292)) REFUSE("Lathe Finish: the return to the reference point (op +0x292: SendLToolHome calc_lathe_ref_pt) is NOT DECODED");
+    /* op +0x292 (the return to the end reference point): SendLToolHome 0x180114f90 after the engine - lathe_rapid.c (calc_lathe_ref_pt, 2026-12-03) */
     {   /* the op's view (op +0x6d0, ent 0x738) Top at the origin, the tool plane the one measured (as lathe_face.c) */
         static const double TP[9] = { 0, 1, 0, 0, 0, 1, 1, 0, 0 }, ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         int okv = rda16(R, 0x738 + 2) == 1;
@@ -365,6 +366,39 @@ static void co_make_ctour(LtcCt *c, const uint8_t *O, int side, P2 P, double s, 
     co_rec(c, 1, 'L', P.x, P.y); co_rec(c, 2, 'L', P.x, y0); c->n = 2;
 }
 
+/* the NCI writers of lathe_cutoff.c (LcoNci) on the lathe move writer (lathe_nci.h): wr_lin_move = lnw_wr_lin, wr_arc_move = lnw_wr_arc, the
+   flags word's bit 1 = the contour's first record (ctf 1), cleared when a record is written; the other records as LfinMove.nci entries */
+static void co_nci_lin(void *ctx, int g, LcoP p, double feed, int p6, int p7, int16_t *flags, char *ok) {
+    (void)p6; (void)p7; W *w = ctx; int n0 = w->n;
+    lnw_wr_lin(w, g, (P2){ p.x, p.y }, g > 0 ? feed : 0, flags ? (*flags & 1) : 0);
+    if (w->n > n0 && flags) *flags = 0;
+    *ok = 1;
+}
+static void co_nci_arc(void *ctx, LcoP p, LcoP c, double feed, int dir, int16_t *flags, char *ok) {
+    W *w = ctx; lnw_wr_arc(w, (P2){ p.x, p.y }, (P2){ c.x, c.y }, dir != 0, feed, flags ? (*flags & 1) : 0);
+    if (flags) *flags = 0;
+    *ok = 1;
+}
+static void co_nci_push(W *w, int kind, double a, double b, double c, double d, const int16_t *ids) {
+    LfinMove m; memset(&m, 0, sizeof m); m.nci = kind; m.v[0] = a; m.v[1] = b; m.v[2] = c; m.v[3] = d;
+    m.x = w->prev.x; m.y = w->prev.y; if (ids) memcpy(m.ids, ids, sizeof m.ids);
+    lnw_push(w, m);
+}
+static void co_nci_1025(void *ctx, const int16_t *ids, char *ok) { co_nci_push(ctx, 1025, 0, 0, 0, 0, ids); *ok = 1; }
+static void co_nci_l4(void *ctx, double a, double sp, int dir, double R, char *ok) { co_nci_push(ctx, 4, a, sp, dir, R, NULL); *ok = 1; }
+static void co_nci_dwell(void *ctx, double t, int unit, int lim, int b32d, double y, char *ok) { (void)b32d; co_nci_push(ctx, 1009, t, unit, lim, y, NULL); *ok = 1; }
+static int co_nci_before_last(void *ctx, const int16_t *ids, char *ok) {
+    W *w = ctx; if (w->n < 1) { *ok = 0; return 0; }
+    LfinMove last = w->m[w->n - 1]; w->n--;
+    co_nci_push(w, 1025, 0, 0, 0, 0, ids); lnw_push(w, last);
+    *ok = 1; return 1;
+}
+static LcoP co_nci_prev(void *ctx) { W *w = ctx; return w->have_prev ? (LcoP){ w->prev.x, w->prev.y } : (LcoP){ 1e38, 1e38 }; }
+static int co_nci_last_g(void *ctx) {
+    W *w = ctx; if (w->last_tc) return 1002;
+    for (int i = w->n - 1; i >= 0; i--) if (!w->m[i].nci) return w->m[i].arc ? 2 : !w->m[i].rapid;
+    return 0;
+}
 int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size_t errn) {
     *out = NULL; *nout = 0;
     const uint8_t *R = in->rec; double tol = in->tol;
@@ -377,21 +411,22 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
     /* set_cutoff_cutter_comp 0x1800242d0: computer -> side op +0x56a, r = ltool +8; control -> side op +0x56a, r 0; else side ' ', r 0. In control
        / wear / reverse wear the NCI carries G41 / G42 words (enter_contour's cc arguments): NOT PORTED; off: not checked - both refused */
     if (cc != 0) REF("Lathe Cutoff: compensation type %d: only computer (0) is ported (in control / wear / reverse wear: the G41 / G42 words of enter_contour are NOT PORTED; off: not checked)", cc);
-    if (rdb(R, 0x13b0)) REF("Lathe Cutoff: the clearance cut (prm +0x1f0: compute_clearance_cut / cutoff_comp_tool_width) is NOT PORTED");
-    if (rdb(R, 0x11f0)) REF("Lathe Cutoff: pecking the cut (prm +0x30: output_peck_moves) is NOT PORTED");
+    /* the clearance cut (prm +0x1f0), pecking (prm +0x30 / +0x210) and the feed / spindle change at a radius (op +0x15b8 / +0x15b9): lathe_cutoff.c
+       (2026-12-03, checked against mclathe.dll by lathe_cutoff_dll_oracle.sh) */
     if (rdb(R, 0x1418)) REF("Lathe Cutoff: canned text (op +0x1418: load_cantxt) is NOT DECODED");
-    if (rdb(R, 0x15b8) || rdb(R, 0x15b9)) REF("Lathe Cutoff: the feed / spindle change at a radius (op +0x15b8 / +0x15b9: wr_cutoff_move) is NOT PORTED");
     if (rdb(R, 0x15a0) || rdb(R, 0x15a1) || rdb(R, 0x15a2)) REF("Lathe Cutoff: the 'to stock' switches (op +0x15a0..2: PtToStockDist) are NOT DECODED");
-    if (rd16(R, 0xb80) == 2) REF("Lathe Cutoff: stock mode 2 (op +0xb80: BOUNDARYCLASS::CopyGeo) is NOT DECODED");
+    /* op +0xb80 == 2 (stock mode 2): make_cutoff_toolpath 0x1800220e0 copies the stock boundaries (BOUNDARYCLASS::CopyGeo by OpActiveSpindle /
+       PolygonDefined) and sets the project flags +0x244..+0x247; the copies are read only by PtToStockDist (the From stock switches, refused above), so
+       the moves do not depend on it (Q-LNC2) */
     if (rdb(R, 0x32e)) REF("Lathe Cutoff: surface-speed feed (op +0x32e: feedrate_from_surface_finish) is NOT DECODED");
-    if (rdb(R, 0x292)) REF("Lathe Cutoff: the return to the reference point (op +0x292: SendLToolHome calc_lathe_ref_pt) is NOT DECODED");
+    /* op +0x292 (the return to the end reference point): SendLToolHome 0x180114f90 after the engine - lathe_rapid.c (calc_lathe_ref_pt, 2026-12-03) */
     if (rdb(R, 0x2d2)) REF("Lathe Cutoff: the toolpath filter (op +0x2d2: CLTpFilter) is NOT PORTED");
     {
         static const double TP[9] = { 0, 1, 0, 0, 0, 1, 1, 0, 0 }, ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         int okv = rda16(R, 0x738 + 2) == 1;
         for (int k = 0; k < 9; k++) { if (rda(R, 0x738 + 8 + 8 * k) != ID[k]) okv = 0; if (rda(R, 0x5d8 + 8 + 8 * k) != TP[k]) okv = 0; }
-        for (int k = 0; k < 3; k++) { if (rda(R, 0x738 + 0x50 + 8 * k) != 0 || rda(R, 0x5d8 + 0x50 + 8 * k) != 0) okv = 0; }
-        if (!okv) REF("Lathe Cutoff: the op's view / tool plane are not the ones measured (Top view, lathe tool plane at the origin); XY_to_lathe for others is NOT DECODED");
+        for (int k = 0; k < 3; k++) { if (rda(R, 0x5d8 + 0x50 + 8 * k) != 0) okv = 0; }   /* the view's origin (op +0x720) is RemoveWCSOriginFromPt's (lathe_cutoff.c) */
+        if (!okv) REF("Lathe Cutoff: the op's view / tool plane are not the ones measured (Top view, the lathe tool plane at the origin); XY_to_lathe for others (a tool plane origin: the NCI conversion) is NOT DECODED");
     }
     P2 vin = { 0, 0 }, vout = { 0, 0 }; const char *why = NULL;
     int leadin = lnw_ee_vec(O, 0x1270, tol, &vin, &why);                  /* prm +0xb0 */
@@ -402,8 +437,8 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
     double off = rdd(R, 0x15a8);
     P2 P = { in->px + (rdb(R, 0x541) == 0 ? -off : off), in->py };
     double feed = rdd(R, 0x310);
-    /* make_cutoff_toolpath 0x1800220e0: Up(P) = -1 when the y of P (RemoveWCSOriginFromPt: the origin is 0 here) < 0, else 1 */
-    double up = P.y < 0.0 ? -1.0 : 1.0;
+    /* make_cutoff_toolpath 0x1800220e0: Up(P) = -1 when the y of RemoveWCSOriginFromPt(P) < 0, else 1 */
+    double up; { LcoP q; lco_rem_org(O, (LcoP){ P.x, P.y }, &q); up = q.y < 0.0 ? -1.0 : 1.0; }   /* CLCutoffTp::Up 0x180020490 (view op +0x6d0: Top, checked) */
     /* set_cutoff_cutter_comp (computer): side op +0x56a, r = ltool +8 */
     int side = rdb(R, 0x56a); double r; memcpy(&r, L + 8, 8);
     /* make_final_cutoff_ctour 0x180022820 */
@@ -420,14 +455,16 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
     int16_t code; memcpy(&code, L, 2);
     co_lthcc2_groove_rough(&c, L, code, tol);
     int n = c.n; double t38, t48; memcpy(&t38, L + 0x38, 8); memcpy(&t48, L + 0x48, 8);
-    int prm8 = O[0x11c8], edge = L[0x60];
+    int prm8 = O[0x11c8], edge = L[0x60]; double endy;
     /* the end y: orientation group A (1 / side 1, 2 / side 0, 3 / side 0, 4 / side 1, 5, 6) or B, as written; then the front edge (ltool +0x60,
        +0x48) by prm +8 (cut the tool to the front 0 / back 1 radius) */
     if ((code == 1 && side == 1) || (code == 2 && side == 0) || (code == 3 && side == 0) || (code == 4 && side == 1) || (uint16_t)(code - 5) < 2) {
         c.r[n].y = c.r[n].y - r; c.r[n].y = (c.r[n].y - t38) + r;
+        endy = c.r[n].y;                                                    /* *param_8 (wr_cutoff_ctour's end y) */
         if (prm8 == 0 ? (edge && t48 > 0.0) : (edge && t48 < 0.0)) c.r[n].y = c.r[n].y - fabs(t48);
     } else {
         c.r[n].y = r + c.r[n].y; c.r[n].y = (c.r[n].y - t38) - r;
+        endy = c.r[n].y;
         if (prm8 == 0 ? (edge && t48 < 0.0) : (edge && t48 > 0.0)) c.r[n].y = fabs(t48) + c.r[n].y;
     }
     /* rec 2 not an arc and |rec 1.y| < |P.y| - 1e-12: rec 1 pulled back along the element to y = P.y */
@@ -450,25 +487,46 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
         }
         n = c.n;
     }
-    /* enter_contour (prm +0xb0): a rapid to rec 1 (with a lead in: to rec 1 - v, then a feed move to rec 1); wr_cutoff_ctour 0x180024450: records
-       1 .. n (lines G1, arcs G2 / G3 with their centre) at op +0x310 (no canned text, no peck); add_end_cut_position / exit_contour (prm +0x150:
-       a feed move to rec n + v) */
+    /* make_cutoff_toolpath 0x1800220e0 from lwr_sof on: the clearance cut, enter_contour, wr_cutoff_ctour, exit_contour, the retract - the
+       NCI functions are lathe_cutoff.c's, writing through lnw_* (co_nci_*) */
     w.tol = tol; w.rec = R; w.dir = 0; w.ttype = code;
+    LcoNci nci = { &w, co_nci_lin, co_nci_arc, co_nci_1025, co_nci_l4, co_nci_dwell, co_nci_before_last, co_nci_prev, co_nci_last_g };
+    LcoTp T = { O, tol, in->metric, &nci, 0, 0, NULL };
+    LcoCan can[1]; memset(can, 0, sizeof can); int ncan = 0;             /* load_cantxt (op +0x1418): refused above */
+    char ok = 1;
+    if (O[0x13b0]) {                                                     /* prm +0x1f0 */
+        LcoP a, b, cc3;
+        lco_compute_clearance_cut(&T, O + 0x11c0, L, cc, side, (LcoP){ P.x, P.y }, &a, &b, &cc3);
+        if (T.refused) REF("%s", T.refused);
+        if (fabs(a.y) < fabs(c.r[1].y) && fabs(c.r[1].y) != fabs(a.y)) { a.y = c.r[1].y; cc3.y = c.r[1].y; }
+        lco_wr_cutoff_move(&T, 0, a, feed, NULL, 0, 1, &T.f90, &ok);
+        if (ok && !T.refused) {
+            if (!O[0x13d0]) lco_wr_cutoff_move(&T, 1, b, feed, NULL, 0, 1, &T.f90, &ok);
+            else { int16_t i93c = 8; lco_output_peck_moves(&T, O + 0x13d0, 1, a, b, b.y, can, ncan, &i93c, &ok); }
+        }
+        if (ok && !T.refused) lco_wr_cutoff_move(&T, 0, cc3, feed, NULL, 0, 1, &T.f90, &ok);
+        if (T.refused) REF("%s", T.refused);
+        if (!ok) REF("Lathe Cutoff: the clearance cut failed (Mastercam's ok = 0)");
+    }
+    /* enter_contour (prm +0xb0): a rapid to rec 1 (with a lead in: to rec 1 - v, then a feed move to rec 1) */
     if (leadin > 0) { lnw_wr_lin(&w, 0, (P2){ c.r[1].x - vin.x, c.r[1].y - vin.y }, 0, 0); lnw_wr_lin(&w, 1, (P2){ c.r[1].x, c.r[1].y }, feed, 0); }
     else lnw_wr_lin(&w, 0, (P2){ c.r[1].x, c.r[1].y }, 0, 0);
-    lnw_wr_lin(&w, 1, (P2){ c.r[1].x, c.r[1].y }, feed, 0);
-    for (int i = 2; i <= n; i++) {
-        int ctf = (i == 2 ? 1 : 0) | (i == n ? 2 : 0);
-        if (c.r[i].t == 'A') lnw_wr_arc(&w, (P2){ c.r[i].x, c.r[i].y }, (P2){ c.r[i].cx, c.r[i].cy }, c.r[i].cw, feed, ctf);
-        else lnw_wr_lin(&w, 1, (P2){ c.r[i].x, c.r[i].y }, feed, ctf);
-    }
+    /* this +0x90 = 1, wr_cutoff_ctour 0x180024450 (records 1 .. n, the peck at the end) */
+    T.f90 = 1;
+    int n0 = w.n;
+    lco_wr_cutoff_ctour(&T, O + 0x11c0, &c, n, endy, can, ncan, &ok);
+    if (T.refused) REF("%s", T.refused);
+    if (!ok) REF("Lathe Cutoff: wr_cutoff_ctour failed (Mastercam's ok = 0)");
+    for (int i = w.n - 1; i >= n0; i--) if (!w.m[i].nci && !w.m[i].rapid) { w.m[i].ctf |= 2; break; }   /* (AddCtourFlagsLathe: the last move of the cut) */
+    /* add_end_cut_position / exit_contour (prm +0x150: a feed move to rec n + v) */
     if (leadout > 0) lnw_wr_lin(&w, 1, (P2){ c.r[n].x + vout.x, c.r[n].y + vout.y }, feed, 0);
     /* the retract after the cut (prm +0x18): 1 = y |prm +0x20| * Up, 2 = |prm +0x28| * Up + P.y (+ the stock distance with prm +0x3e1: refused
-       above); a rapid (wr_cutoff_move gcode 0) at the last NCI point's x */
+       above); wr_cutoff_move G0 at prev_nc_pt's x */
     int rt = rd16(R, 0x11d8);
     if (rt != 0) {
         double y = rt == 1 ? fabs(rdd(R, 0x11e0)) * up : fabs(rdd(R, 0x11e8)) * up + 0.0 + P.y;
-        lnw_wr_lin(&w, 0, (P2){ w.prev.x, y }, 0, 0);
+        lco_wr_cutoff_move(&T, 0, (LcoP){ co_nci_prev(&w).x, y }, feed, NULL, 0, 1, &T.f90, &ok);
+        if (T.refused) REF("%s", T.refused);
     }
     free(c.r);
     *out = w.m; *nout = w.n;

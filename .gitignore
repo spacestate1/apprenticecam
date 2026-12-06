@@ -39,6 +39,8 @@
 /viewer/ifk_s2_test
 /viewer/ifk_silrun_test
 /viewer/ifk_hbefilter_test
+/viewer/mp_kernel_test
+/viewer/mpe_kernel_test
 /viewer/mcamview
 /viewer/xt2obj
 /viewer/nc_dev
@@ -64,13 +66,16 @@ hs_err_pid*.log
 /-o/
 /.claude/*.lock
 /tools/tests/bnciu_test
+/tools/tests/drillsort_test
 /tools/tests/probe_data_test
 /tools/tests/draft_create_test
 /tools/tests/draft_svg
+/tools/tests/draft_break_test
 /tools/tests/draft_ord_test
 /tools/tests/draft_circ_test
 /tools/tests/draft_ang_test
 /tools/tests/draft_pt_test
+/tools/tests/draft_wl_test
 /tools/tests/draft_tan_test
 /tools/tests/xformop_test
 /tools/tests/pencil_test
