@@ -605,7 +605,10 @@ static int wrtt(Nci *N, int cmdvar)
                 V("gcode$") = (double)g; N->gcode = g;
                 double seq = 0;
                 rd1000(N, p, &seq, &seq);
-                /* rotaxtyp$ < 6: CPostRunFiveAxis::setmap / load_matm - NOT DECODED */
+                if (V("rotaxtyp$") < 6.0) {                   /* mcpost_nciread.c l.17574-17580 */
+                    five_setmap(N);
+                    if (!five_load_matm(N)) { ok = 0; break; }
+                }
                 if (!rd1000_proc(N)) { ok = 0; break; }
                 if (!BC(r, "psof00$")) { ok = 0; break; }
                 if (b124c) {
@@ -659,7 +662,7 @@ static int wrtt(Nci *N, int cmdvar)
                 }
                 break;
             }
-            case 0x3f6: rd1014(N, p); break;             /* + SetInitialToolplaneMatrix: NOT DECODED (5-axis) */
+            case 0x3f6: rd1014(N, p); five_initial(N); break;
             case 0x3f7: rd1015(N, p); break;
             case 0x3f8:
                 rd1016(N, p);

@@ -17,6 +17,10 @@
 #include "paths.h"
 #include "toollib.h"
 #include "mcam_saveops.h"
+#include "feedspeed.h"
+#include "cam_fileop.h"
+#include "lathe_axis.h"
+#include <float.h>
 #include "core_ui.h"
 
 #define message cui_message
@@ -137,7 +141,8 @@ void tm_settings_write(void) {                 /* FUN_18087d480 "CToolListBoth::
    (formats/toolmanager_ui.md 1.5.3): not used here either. Stored in toolpage.conf (never Mastercam's registry). */
 #define TP_KEY "GUI\\Mill Tool Display\\Tool List Settings"
 TmColSet tp_cs[3]; int tp_listview = 1, tp_list_init;
-void tp_list_open(void) { tp_list_init = 0; }
+static void hem_open(void);
+void tp_list_open(void) { tp_list_init = 0; pf_area_mapped = pf_dyn_mapped = 0; hem_open(); }   /* a dialog opens: no page mapped yet */
 static void tp_list_read(void) { cs_load("toolpage.conf"); cs_read(TP_KEY, tp_cs, &tp_listview); cs_unload(); tp_list_init = 1; }
 void tp_list_ok(void) {
     if (!tp_list_init) return;                        /* the page was not made (+0x1570 clear) */
@@ -274,6 +279,9 @@ int part_add_tool(const Tool *t) {              /* copy into the part's tool lis
         return -1;
     }
     Tool *d = &F.tools[F.ntools]; tool_copy(d, t);
+    /* a new assembly (TlMgr::Add): not the source's TlMgr ID / machine groups - its ID is a new GUID (CoCreateGuid), so where it falls
+       in TlMgr::GetAssemblies' order is not known here (cam_fileop.c cam_tool_order, DT-2) */
+    memset(d->asm_id, 0, sizeof d->asm_id); d->has_asm_id = 0; d->asm_mgroup = d->tool_mgroup = 0;
     /* TpPartToolList::PrepareNewToolByMachine / PrepareNewAssemblyByMachine (mccore_tooladd.c l.6819 / 6942): the machine
        group's +0x11b8 (Tool Settings 1239 "Assign tool numbers sequentially", cui_grpprops.c) set -> number 1, then
        OpenToolNumber (here: the lowest number no part tool has; OpenToolNumber's search beyond its start NOT DECODED); else
@@ -329,7 +337,7 @@ int otp_wait_new = -1;                         /* AddNewTool: F.ntools before th
 uint8_t tp_rapid, tp_ftc, tp_batch;            /* record 0x1a9 / 0x2f1 / 0x2f9 (op +0x141 / +0x289 / +0x291) */
 int tp_metric(void) { return mcam_is_metric(&F); }   /* IsMetric() (mcam_load.h) */
 int tp_hem(const CamParams *p) {               /* ToolPageHEM (25524) or ToolPage (6556), see above */
-    int t = p->type; return t == CAM_POCKET || t == CAM_FACE || t == CAM_SLOT || t == CAM_CIRCLE || t == CAM_DYNAMIC || t == CAM_AREA || t == CAM_DYNCONTOUR || t == CAM_PEEL;
+    int t = p->type; return t == CAM_POCKET || t == CAM_FACE || t == CAM_SLOT || t == CAM_CIRCLE || t == CAM_DYNAMIC || t == CAM_AREA || t == CAM_DYNCONTOUR || t == CAM_PEEL || t == CAM_BLENDMILL;
 }
 /* the record bytes of the page's switches: a stored op's record / the defaults op a new one is copied from
    (mcam_saveops.c), then this program's own record patches (an op made here, edited) */
@@ -351,7 +359,9 @@ void tp_rp(CamParams *p, int off, const void *v, int n) {     /* a record patch 
 /* ToolPageBase::MapToOp (0x180886e20) at OK: rapid retract, force tool change, batch and the retract rate into the record
    (the feed / plunge / rpm go with the op's tool block, mcam_saveops.c); the motion takes rapid retract as params_from_record
    does (cam_fileop.c: feed_retract = !0x1a9, mc_rapid_ret = 0x1a9) */
+static void hem_exit(CamParams *p);
 void tp_apply(CamParams *p) {
+    hem_exit(p);                                          /* ToolPageHEM::OnOK_Page -> UpdateHemPrmsOnExit (below) */
     tp_rp(p, 0x1a9, &tp_rapid, 1); tp_rp(p, 0x2f1, &tp_ftc, 1); tp_rp(p, 0x2f9, &tp_batch, 1);
     if (p->mc_rrate > 0) tp_rp(p, 0x388, &p->mc_rrate, 8);
     p->mc_rapid_ret = tp_rapid != 0; p->feed_retract = !tp_rapid;
@@ -410,10 +420,129 @@ void pp_tp_record(const uint8_t *r, uint32_t n) { tp_from_record(r, n); }
 void pp_tp_op(const CamOp *op) { tp_from_rpatch(&op->p); }
 void pp_tp_apply(void) { tp_apply(&pending.p); }
 
+/* ---- ISCAR HEM / RCTF on the Tool page (formats/iscar_hem.md 3.1; decomp/mccore_toolpage.c, mccoreres dialog 25524) ----
+   The page's own values (DoDataExchange 0x18087f530): th_on = check 10156 (+0x35e18), th_rct = check 10158 (+0x35e1c), th_factor =
+   MCReal 10160 (+0x36af8), th_chip = MCReal 10210 (+0x378f0), th_sfm = MCInt 10211 (+0x386e0). The op's prm_hem is pending.p.hem (the
+   record's block with the op's patches: cam_fileop.c cam_hem_get); GetHemCtrls writes into it, UpdateHemPrmsOnExit (tp_apply) leaves it
+   in the op as record patches. */
+static int th_on, th_rct, th_sfm; static double th_factor, th_chip;
+int tp_hem_local_update;                              /* pp_dialog_op: OnUpdateLocalOp, not OnOK_Pages (hem_exit) */
+static int th_made;                                   /* the page was made (OnInitDialog ran; page +0x1570) */
+static int th_feed_ast, th_rpm_ast, th_limited;       /* PrefixOrTrimAsterisk 3301 / 3303, 10207 (GetHemCtrls l.639-695) */
+static int hem_op(void) { return cam_hem_opcode(pending.p.type); }
+/* HSTok (ShowHideHemCtrls / IsHemAvail): opcode 0x86 with style op +0x11c0 (record 0x1228) & 0xfd == 0 = Dynamic Mill (0) / Dynamic Contour
+   (2); opcode 0x84 (op +0x1654 == 1) is not made here */
+static int hem_hstok(void) { return pending.p.type == CAM_DYNAMIC || pending.p.type == CAM_DYNCONTOUR; }
+static int hem_avail(void) { return hem_hstok() && hem_tool_iscar(tp_tool()); }   /* IsHemAvail 0x180880130 */
+/* the stepover % GetHemCtrls / UpdateHemPrmsOnExit pass (SetHemCtrls l.2016-2046, MapToOp l.1405-1449): Pocket op +0x11e0 (record 0x1248),
+   Facing +0x11d8 (0x1240), Slot / Circle +0x1200 (0x1268) - CamParams.stepover_pct (cam_fileop.c params_from_record) - and 2D HST
+   +0x1518 (0x1580, the Cut Parameters page's Stepover %: the dialog's record value, pf_rec_f64) */
+static double hem_param_so(void) { return hem_op() == 0x86 ? pf_rec_f64(0x1580) : pending.p.stepover_pct; }
+/* GetHemCtrls' D (op +0x2e8; <= tol: 0.25 inch / 6.0 metric), z (op +0x332 = the tool's flutes), metric (op +0x538 = the part's units here),
+   maxFeed = CCNCMachine::OpFeedPerMin(metric) +8 (no machine: FLT_MAX), maxRpm = MaxToolSpindleRPM(op) (no machine: FLT_MAX; the op's
+   combination id op +0x11bc is not kept here - id 0, the machine's first, as fs_max_rpm; a limit not decoded: FLT_MAX) */
+static void hem_inputs(double *D, int *z, int *metric, double *mxf, double *mxr) {
+    const Tool *t = tp_tool(); char e[200]; long r = 0;
+    *metric = tp_metric(); *D = pending.p.tool_dia; if (!(*D > cfg_sys_tol)) *D = *metric ? 6.0 : 0.25;
+    *z = t ? t->flutes : 0;
+    *mxf = FLT_MAX; if (!la_machine_feed_max(&F, F.stock_grp, *metric, mxf, e, sizeof e)) *mxf = FLT_MAX;
+    *mxr = FLT_MAX; if (la_tool_spindle_max(&F, F.stock_grp, 0, &r, e, sizeof e) > 0) *mxr = (double)r;
+}
+/* ToolPageHEM::GetHemCtrls 0x18087f6a0 (l.482-700) */
+static void hem_get_ctrls(HemPrm *h, double so) {
+    const CamParams *p = &pending.p; const Tool *t = tp_tool();
+    h->avail = (unsigned char)hem_avail();
+    h->rct_avail = (unsigned char)(hem_tool_rct(t) && th_on == 0);
+    h->on = (unsigned char)th_on; h->rct_on = (unsigned char)th_rct; h->factor = th_factor;
+    if (!h->rct_avail || !h->rct_on) { h->chip = th_chip; h->sfm = (double)th_sfm; }
+    else { h->chip = tp_fpt(p, t); h->sfm = tp_sfm(p); }   /* RCTF: the page's FPT 3747 (+0x2e7c8) / SFM 3743 (+0x2d6f8) */
+    double D, mxf, mxr; int z, metric; hem_inputs(&D, &z, &metric, &mxf, &mxr);
+    hem_calc(metric, D, z, so, mxf, mxr, h->rct_avail && h->rct_on, h->chip, h->sfm, h->so, &h->factor, &h->feed, &h->rpm);
+    th_factor = h->factor;                               /* 10160 and the trackbar take the result */
+    int rpm_l = fabs(h->rpm - mxr) < 1e-05, feed_l = fabs(h->feed - mxf) < 1e-05, ra = 0, fa = 0;
+    if (rpm_l || feed_l) { if (fabs(h->feed - mxf) <= fabs(h->rpm - mxr)) fa = 1; else ra = 1; }
+    int ovr = hem_override(h);
+    th_rpm_ast = ovr && ra; th_feed_ast = ovr && fa;     /* PrefixOrTrimAsterisk(3303) / (3301) */
+    th_limited = ra || fa;                               /* ShowEnableCtrl(10207, L, L) */
+}
+/* ShowHideHemCtrls 0x180881690 (l.2074-2194): S0 = [0] && HSTok (10156), H = [0] && [1] && HSTok, V = H || ([3] && [2]); without V the
+   asterisks and 10207 go */
+static int hem_H(void) { const HemPrm *h = &pending.p.hem; return h->avail && h->on && hem_hstok(); }
+static int hem_V(void) { const HemPrm *h = &pending.p.hem; return hem_H() || (h->rct_avail && h->rct_on); }
+int tp_hem_shown(int what) {
+    if (!pending.p.hem_ok) return 0;
+    if (what == 0) return hem_H();
+    if (what == 1) return hem_V();
+    /* HST2DCutParametersPageBase::ShowHideHemCtrls 0x1801478d0 (decomp/mcmill_all.c l.230045-230073): op 0x86 && [0] && [1] */
+    return hem_op() == 0x86 && pending.p.hem.avail && pending.p.hem.on;
+}
+/* SetHemCtrls 0x1808814c0 (l.1986-2052): the page's values from the block, then GetHemCtrls with the op's stepover % */
+static void hem_set_ctrls(void) {
+    HemPrm *h = &pending.p.hem;
+    th_on = h->on; th_rct = h->rct_on; th_factor = h->factor; th_chip = h->chip; th_sfm = hem_rpm_int(h->sfm);
+    hem_get_ctrls(h, hem_param_so());
+}
+/* MapToOp 0x180880940 (vtable +0x448, decomp/hem/vt448.txt): DDX, then GetHemCtrls - every HEM handler, OnChangedFPTEdit / OnChangedSFMEdit,
+   OnToolChanged, OnKillActive_Page */
+static void hem_map(void) { if (pending.p.hem_ok && th_made) hem_get_ctrls(&pending.p.hem, hem_param_so()); }
+/* the dialog opens: the op's block (its record + patches) */
+static void hem_open(void) {
+    th_made = 0; th_feed_ast = th_rpm_ast = th_limited = 0;
+    pending.p.hem_ok = cam_hem_get(&pending.p, &pending.p.hem);
+}
+/* the page is shown: OnInitDialog the first time (CreateHemCtrls, InitHemVars 0x18087fee0, InitHemCtrls), then OnSetActive_Page 0x180881080
+   -> SetHemCtrls. (OnInitDialog's ToolpathPageBase::OnInitDialog sits between ShowHideHemCtrls and InitHemVars; that the block InitHemVars
+   tests is still blank there - every corpus block filled at a first opening has InitHemVars' values - is an inference) */
+static void hem_page_shown(void) {
+    if (!pending.p.hem_ok) return;
+    if (!th_made) { hem_init_vars(&pending.p.hem, tp_metric()); th_made = 1; }
+    hem_set_ctrls();
+}
+/* ToolPageHEM::OnOK_Page 0x180881010 -> UpdateHemPrmsOnExit(page not made) 0x1808819d0 (l.2196-2486): CalcHemFeedSpeed on the block with its
+   own chip / SFM (rct = [3] && [2]); a made page then clears [0] [1] (one 2-byte store) unless op 0x86 with HSTok and IsHemAvail, and sets
+   [3] = IsRctAvail && ![1]. The block goes into the op as record patches (at the op record's own offset: 0x2940 records 8 bytes later) when it changed */
+static void hem_exit(CamParams *p) {
+    if (!p->hem_ok || p != &pending.p) return;
+    HemPrm *h = &p->hem, was; cam_hem_get(p, &was);
+    if (tp_hem_local_update) {
+        /* ToolpathDlg::OnUpdateLocalOp 0x180894da0 (decomp/b12/tpdlg_all.c l.4694-4722: every page's vtable +0x3b8, made or not) ->
+           ToolPageHEM::UpdateLocalOp 0x180881dc0 (decomp/mccore_toolpage.c l.2490-2505): only a made page (+0x1570) runs
+           ToolPageBase::UpdateLocalOp and MapToOp (+0x448: GetHemCtrls); a page never shown leaves the block as it is */
+        if (!th_made) return;
+        hem_get_ctrls(h, hem_param_so());
+    } else {
+    double D, mxf, mxr; int z, metric; hem_inputs(&D, &z, &metric, &mxf, &mxr);
+    hem_calc(metric, D, z, hem_param_so(), mxf, mxr, h->rct_avail && h->rct_on, h->chip, h->sfm, h->so, &h->factor, &h->feed, &h->rpm);
+    if (th_made) {
+        if (!(hem_op() == 0x86 && hem_hstok() && hem_avail())) { h->avail = 0; h->on = 0; }
+        h->rct_avail = (unsigned char)(hem_tool_rct(tp_tool()) && !h->on);
+    }
+    }
+    if (!memcmp(h, &was, sizeof was)) return;
+    int o = hem_rec_off(hem_op(), p->hem_recn ? p->hem_recn : 0x2938); uint8_t b[0x38]; hem_store(b, h);
+    tp_rp(p, o, b, 4);                                    /* the four flags (+4..+7 padding: not written) */
+    for (int k = 1; k < 7; k++) tp_rp(p, o + 8 * k, b + 8 * k, 8);
+    /* (the 2D HST stepover prm +0x30 with [0] && [1]: LoadDynPockParm, swapped in at generation - cam2d.c cam_generate) */
+}
+/* the op dialog's tree moves to / from the Tool page: OnSetActive_Page (SetHemCtrls) / OnKillActive_Page 0x180880ff0 (MapToOp) */
+void tp_hem_page(int entering) { if (!tp_hem(&pending.p)) return; if (entering) hem_page_shown(); else hem_map(); }
+void tp_hem_set_so(double v) {
+    if (!pending.p.hem_ok) return;
+    pending.p.hem.so = v;
+    /* LAB_180167de0 -> HST2DCutParametersPageBase::GetHemCtrls 0x180146cc0 (l.229424-229522): the Tool page's inputs (its last step
+       only updates the Quick View) */
+    HemPrm *h = &pending.p.hem; double D, mxf, mxr; int z, metric; hem_inputs(&D, &z, &metric, &mxf, &mxr);
+    hem_calc(metric, D, z, hem_param_so(), mxf, mxr, h->rct_avail && h->rct_on, h->chip, h->sfm, h->so, &h->factor, &h->feed, &h->rpm);
+    th_factor = h->factor;
+}
+double tp_hem_so(void) { return pending.p.hem.so; }
+void tp_hem_text3243(char *v, size_t n) { snprintf(v, n, "%.5f", pending.p.tool_dia * pending.p.hem.so * 0.01); }   /* mcmill DAT_180334060 */
+
 /* ---- the Tool page's controls (was opparams_ui.inc page_tool): template positions in dialog units, in the order the
    page draws them; dialog 25524 (ToolPageHEM) or 6556 (ToolPage) by tp_hem. ref = the control whose enabled state a
    label follows (0 = always enabled, -1 = always greyed). */
 int tp_ctls(TpCtl *o, int cap) {
+    if (tp_hem(&pending.p) && !th_made) hem_page_shown();   /* the page made at its first showing (OnInitDialog + OnSetActive_Page) */
     const CamParams *p = &pending.p; int hem = tp_hem(p), drill = p->type == CAM_DRILL, n = 0;   /* InitControls 0x180885cc0: op_is_drill (opcode 2) */
     #define C(K_, ID_, X_, Y_, W_, H_, T_, REF_) do { if (n < cap) { TpCtl *c_ = &o[n++]; c_->kind = K_; c_->id = ID_; c_->x = X_; c_->y = Y_; c_->w = W_; c_->h = H_; c_->text = T_; c_->ref = REF_; } } while (0)
     C(TPK_LIST, 25463, 7, 17, 209, hem ? 159 : 162, "", 0);   /* 25463: 25524 7,17 209x159; 6556 7,17 209x162 */
@@ -442,9 +571,10 @@ int tp_ctls(TpCtl *o, int cap) {
     C(TPK_DIV, 3607, 224, 98, 202, 0, "", 0);                                  /* 3607 UIDivider */
     /* 5782 Recalculate values: shown with its text when the global HSTRecalculateValues is 0, else hidden (InitControls);
        the click posts UWM_TOOL_CHANGED to the dialog (OnRecalcValuesPb 0x1808894d0); batch 12: ToolpathDlg::OnToolChanged 0x180894a20
-       posts it on to every made page (page +0x1570 set); the pages' own UWM_TOOL_CHANGED handlers (mcmill, e.g. the stepover / %
-       of tool fields) are NOT DECODED: greyed */
-    C(TPK_BTN, 5782, 340, 13, 70, 14, "Recalculate values", -1);
+       posts it on to every made page (page +0x1570 set). InitControls (decomp/mccore_toolpage.c l.5631-5641): HSTRecalculateValues == 0
+       -> the button's text is set, else ShowWindow(0x1696, SW_HIDE). This program has HSTRecalculateValues = 1 (Mastercam's default,
+       mccore_tooledit.c l.11976; no setting here), so the button is hidden (it was drawn greyed before 2026-12-09); with it on, a tool
+       pick already runs what the button would (ToolPageBase::Recalc + UWM_TOOL_CHANGED: cui_opdlg.c pf_tool_recalc / pf_area_tool_changed) */
     /* Turret Index Position group 25587 (+25585 / 25586 bitmaps 0x61db / 0x61dc, 25588 / 25589): ShowTurretIndexPosCtrls
        0x18088cce0 shows it only when CCNCMachine::HasAlternateIndexPositionTurret (mcmachinedef 0x180069da0: machine
        Type +0xd8 == 2); a mill machine record has 0 (record +0x8f) -> hidden */
@@ -452,22 +582,37 @@ int tp_ctls(TpCtl *o, int cap) {
         if (hem) { C(TPK_CHECK, 25588, 41, 136, 56, 10, "Left spindle", -1); C(TPK_CHECK, 25589, 140, 135, 58, 10, "Right spindle", -1); }   /* axis-combo logic NOT PORTED */
         else { C(TPK_CHECK, 25588, 261, 119, 56, 10, "Left spindle", -1); C(TPK_CHECK, 25589, 364, 119, 58, 10, "Right spindle", -1); }
     }
-    /* ToolPageHEM::ShowHideHemCtrls 0x180881690 with prm_hem (op +0x1418 pocket / +0x1260 facing / +0x1280 slot /
-       +0x12d8 circle / +0x1698 HST) flags [0] = IsHemAvail (HST style 0 / 2 and an Iscar tool: TlAssemblyItem
-       manufacturer, not read here -> no), [1] HEM on, [2] RCTF, [3] = IsRctAvail && ![1] (GetHemCtrls 0x18087f6a0):
-       Iscar HEM 10156 hidden, HEM Factor 10159 / 10160 / trackbar 10165 / "* Machine limited" 10207 hidden ([1] = 0),
-       RCTF 10158 shown; batch 12: IsRctAvail 0x180880320 = the selected part tool is a mill tool (CMillToolListCtrl::GetToolBySlot)
-       and not a TlToolEndmill-family tool (FUN_180528fd0 = dynamic_cast<TlToolEndmill>) whose radius type +0x978 is 3 (full
-       radius); but what RCTF does (GetHemCtrls 0x18087f6a0 -> CalcHemFeedSpeed: the feed / rpm) is NOT DECODED -> greyed */
-    if (hem) C(TPK_CHECK, 10158, 243, 144, 57, 10, "RCTF", -1);
+    /* ToolPageHEM::ShowHideHemCtrls 0x180881690 (formats/iscar_hem.md 3.1) with the op's prm_hem: Iscar HEM 10156 shown / enabled with
+       S0 = [0] && HSTok; HEM Factor 10159 / 10160 / trackbar 10165 with H; RCTF 10158 shown without H, enabled with [3]; "* Machine
+       limited" 10207 with L (GetHemCtrls ShowEnableCtrl(0x27df, L, L); hidden without V) */
+    int H = hem && tp_hem_shown(0), V = hem && tp_hem_shown(1);
+    static char fd_lab[24], rp_lab[24], fd_txt[40], rp_txt[40];
+    if (hem) {
+        const HemPrm *hp = &pending.p.hem;
+        if (hp->avail && hem_hstok()) C(TPK_CHECK, 10156, 235, 107, 57, 10, "Iscar HEM", 0);
+        if (H) { C(TPK_LABEL, 10159, 328, 108, 55, 10, "HEM Factor:", 0); C(TPK_EDIT, 10160, 386, 105, 40, 14, "", 0); C(TPK_TRACK, 10165, 235, 120, 191, 12, "", 0); }
+        if (V && th_limited) C(TPK_LABEL, 10207, 238, 132, 61, 10, "* Machine limited", 0);
+        if (!H) C(TPK_CHECK, 10158, 243, 144, 57, 10, "RCTF", hp->rct_avail ? 0 : -1);
+    }
+    /* PrefixOrTrimAsterisk 0x1808812f0: "* " (DAT_180df8e40) before 3301 / 3303 when GetHemCtrls marks the limited value (cleared without V).
+       SetFontForCtrl switches those labels and 10207 to the font at page +0x33110 (an asterisked label) - which font that is (lfItalic is
+       tested: italic is an inference) is NOT DECODED: the labels keep the page's font here */
+    snprintf(fd_lab, sizeof fd_lab, "%sFeed rate:", V && th_feed_ast ? "* " : ""); snprintf(rp_lab, sizeof rp_lab, "%sSpindle speed:", V && th_rpm_ast ? "* " : "");
+    snprintf(fd_txt, sizeof fd_txt, "%.4f", pending.p.hem.feed);                      /* 10208: "%.4f" (DAT_180df8e48) of prm +0x20 */
+    snprintf(rp_txt, sizeof rp_txt, "%i", hem_rpm_int(pending.p.hem.rpm));            /* 10209: "%i" (DAT_180df8e44) of round(prm +0x28) */
     /* feeds: values in the op (feed / plunge / retract rate / rpm with the direction's sign); RunMachineDefChecks
        (machine feed / rpm limits) NOT PORTED */
-    C(TPK_LABEL, 0, 221, 159, 58, 10, "Feed rate:", 0); C(TPK_EDIT, 3575, 281, 156, 40, 14, "", 0);
-    C(TPK_LABEL, 0, 221, 177, 58, 10, "FPT:", 0); C(TPK_EDIT, 3747, 281, 174, 40, 14, "", 0);
+    C(TPK_LABEL, 0, 221, 159, 58, 10, fd_lab, 0);
+    /* CreateHemCtrls 0x18087eeb0 (l.263-420): 10208 / 10209 statics (the label's style without SS_RIGHT) at Feed 3575's / Spindle 3577's x and
+       width and label 3301's / 3303's y and height; 10210 / 10211 edits over FPT 3747 / SFM 3743 (their rect and styles). Feed 3575 / Spindle
+       3577 shown without V, FPT / SFM without H */
+    if (V) C(TPK_LABEL, 10208, 281, 159, 40, 10, fd_txt, 0); else C(TPK_EDIT, 3575, 281, 156, 40, 14, "", 0);
+    C(TPK_LABEL, 0, 221, 177, 58, 10, "FPT:", 0); C(TPK_EDIT, H ? 10210 : 3747, 281, 174, 40, 14, "", 0);
     C(TPK_LABEL, 0, 221, 195, 58, 10, "Plunge rate:", drill ? -1 : 0); C(drill ? TPK_RO : TPK_EDIT, 3579, 281, 192, 40, 14, "", 0);   /* drill: disabled (InitControls) */
     C(TPK_LABEL, 0, 328, 142, 55, 10, "Spindle direction:", 0); C(TPK_COMBO, 3207, 386, 140, 40, 14, "", 0);
-    C(TPK_LABEL, 0, 328, 159, 55, 10, "Spindle speed:", 0); C(TPK_EDIT, 3577, 386, 156, 40, 14, "", 0);
-    C(TPK_LABEL, 0, 328, 177, 55, 10, tp_metric() ? "CS" : "SFM", 0); C(TPK_EDIT, 3743, 386, 174, 40, 14, "", 0);   /* InitPage: label 3741 = mccoreres 7570 "CS" (metric) / 7569 "SFM" */
+    C(TPK_LABEL, 0, 328, 159, 55, 10, hem ? rp_lab : "Spindle speed:", 0);
+    if (V) C(TPK_LABEL, 10209, 386, 159, 40, 10, rp_txt, 0); else C(TPK_EDIT, 3577, 386, 156, 40, 14, "", 0);
+    C(TPK_LABEL, 0, 328, 177, 55, 10, tp_metric() ? "CS" : "SFM", 0); C(TPK_EDIT, H ? 10211 : 3743, 386, 174, 40, 14, "", 0);   /* InitPage: label 3741 = mccoreres 7570 "CS" (metric) / 7569 "SFM" */
     int rr_on = !tp_rapid && !drill;                      /* MapToDlg / OnRapidRetractCb: retract rate enabled when Rapid Retract is off */
     C(TPK_LABEL, 0, 328, 195, 55, 10, "Retract rate:", rr_on ? 0 : -1); C(rr_on ? TPK_EDIT : TPK_RO, 3581, 386, 192, 40, 14, "", 0);
     C(TPK_CHECK, 25196, 243, 210, 93, 10, "Force tool change", 0);           /* OnForceToolChangeCb */
@@ -513,9 +658,13 @@ void tp_ctl_text(int id, char *v, size_t n) {
     case 3743: snprintf(v, n, "%.5g", tp_sfm(p)); break;
     case 3581: snprintf(v, n, "%.4g", p->mc_rrate); break;
     case 3583: snprintf(v, n, "%s", pending.name); break;
+    case 10160: snprintf(v, n, "%.2f", th_factor); break;                           /* "%.2f" DAT_180df8e00 (GetHemCtrls / OnHScroll) */
+    case 10165: snprintf(v, n, "%d", hem_rpm_int(th_factor * 100.0)); break;         /* TBM_SETPOS round(factor x 100) */
+    case 10210: snprintf(v, n, "%.4g", th_chip); break;                              /* MCReal, last arg 4 (its format NOT DECODED: %.4g as 3747) */
+    case 10211: snprintf(v, n, "%d", th_sfm); break;                                 /* MCInt */
     }
 }
-int tp_ctl_check(int id) { return id == 25196 ? tp_ftc != 0 : id == 3305 ? tp_rapid != 0 : id == 25601 ? tp_batch != 0 : id == 25263 ? tp_factive != 0 : 0; }
+int tp_ctl_check(int id) { return id == 25196 ? tp_ftc != 0 : id == 3305 ? tp_rapid != 0 : id == 25601 ? tp_batch != 0 : id == 25263 ? tp_factive != 0 : id == 10156 ? th_on != 0 : id == 10158 ? th_rct != 0 : 0; }
 int tp_ctl_combo(void) { return pending.p.rpm < 0; }   /* 3207: 0 CW, 1 CCW */
 const char *const TP_DIR[2] = { "CW", "CCW" };        /* InitCombos 0x180885c40: mccoreres 3993 / 3994; GetDialogSpindleSpeed: CCW = -rpm */
 /* an edit box committed (Enter / leaving it) with a plain number >= 0 (tw_edit_txt), a check box / the combo changed */
@@ -539,7 +688,18 @@ void tp_ctl_set(int id, double d) {
     case 3293: tl6410_show(); break;   /* OnSelectLibToolPb */
     case 25263: tp_factive = d != 0; break;               /* batch 12: OnFilterActiveCb */
     case 3056: tm_open_filter(); tp_filt_open = 1; break; /* batch 12: OnToolFilterPb (the Tool List Filter; its OK: tmf_ok) */
+    /* ISCAR HEM: OnBnClickedHemOn / OnBnClickedHemUseRctOnly / the kill-focus handlers of 10160 / 10210 / 10211 / OnHScroll -> MapToOp
+       (GetHemCtrls). MCReal 10160 range 1.0 .. 5.0 (InitHemCtrls l.785), 10210 0 .. 1e38, MCInt 10211 0 .. 0x7fffffff: a value outside
+       keeps the old one (UIEditReal / UIEditInt::Validate NOT DECODED: as cui_backplot.c) */
+    case 10156: th_on = d != 0; hem_map(); break;
+    case 10158: th_rct = d != 0; hem_map(); break;
+    case 10160: if (d >= 1.0 && d <= 5.0) { th_factor = d; hem_map(); } break;
+    case 10165: { int pos = (int)d; if (pos < 100) pos = 100; if (pos > 500) pos = 500;      /* OnHScroll: 10160 := "%.2f" of pos x 0.01 */
+        char b[32]; snprintf(b, sizeof b, "%.2f", pos * 0.01); th_factor = atof(b); hem_map(); } break;
+    case 10210: if (d >= 0 && d <= 1e38) { th_chip = d; hem_map(); } break;
+    case 10211: if (d >= 0 && d <= 2147483647.0) { th_sfm = (int)d; hem_map(); } break;
     }
+    if ((id == 3747 || id == 3743) && tp_hem(p)) hem_map();   /* OnChangedFPTEdit / OnChangedSFMEdit (vtable hooks of the base's kill-focus handlers) */
 }
 void tp_set_comment(const char *s) { snprintf(pending.name, sizeof pending.name < 0x78 ? sizeof pending.name : 0x78, "%s", s); }
 /* the list 25463: its own column set (tp_list_cols above; the Tool Manager's cell texts tm_cell). Left click selects (OnItemSelect: feeds / speeds from the source); a right click
@@ -550,10 +710,13 @@ int tm_list_cols(int L, int *cols, int *w) {
     for (int k = 0; k < TM_COLS; k++) { int c = cs->ord[k]; if (c >= 2 && cs->vis[c]) { cols[nc] = c; w[nc] = cs->w[c] > 4 ? cs->w[c] : 4; nc++; } }
     return nc;
 }
-void tp_pick(int i) { if (i >= 0 && i < F.ntools && i != tool_choice) { tool_choice = i; fs_from_source(&pending.p, &F.tools[i]); } }
+/* ToolPageBase::OnItemSelect (mccore 0x180888460) is NM_CLICK on the list 25463 (message map 0x180df98c0: WM_NOTIFY code -2; no LVN_ITEMCHANGED
+   entry): any click on a row, the tool already selected included, runs GetToolProperty; the tool the dialog opens with does not (InitPage /
+   OnSetActive_Page only FillList). So Recalc runs on every click, UWM_TOOL_CHANGED only when op_tool_info_changed (formats/area_mill.md 11.56) */
+void tp_pick(int i) { if (i >= 0 && i < F.ntools) { int ch = i != tool_choice; tool_choice = i; fs_from_source(&pending.p, &F.tools[i]); if (ch) pf_area_tool_changed(); else pf_tool_recalc(); } }
 /* AddNewTool (0x180882990): after a successful add FillList + SetSelectedTool(new slot); the front end calls this when
    the Define Tool wizard has closed */
-void tp_new_tool_done(void) { if (otp_wait_new >= 0) { if (F.ntools > otp_wait_new) { tool_choice = F.ntools - 1; fs_from_source(&pending.p, &F.tools[tool_choice]); } otp_wait_new = -1; } }
+void tp_new_tool_done(void) { if (otp_wait_new >= 0) { if (F.ntools > otp_wait_new) { tool_choice = F.ntools - 1; fs_from_source(&pending.p, &F.tools[tool_choice]); pf_area_tool_changed(); } otp_wait_new = -1; } }
 
 /* menu 1247 (mccoreres; ToolPageBase::OnContextMenu 0x180887930 / ProcessContextMenu 0x18088a4e0). Removed as decoded:
    Get block drill 32974 (needs product bit 0x40 and opcode 0x132), Load tool on machine 33001 (CCNCMachine::
@@ -620,7 +783,7 @@ void tl6410_prepare(void) {
 }
 void tl6410_count_text(char *b, size_t n) { int k = tlib_ok ? tlib.n : 0; snprintf(b, n, "%d of %d tools displayed", k, k); }
 void tl6410_ok(void) {
-    if (tlib_ok && tl6410_sel >= 0 && tl6410_sel < tlib.n) { int k = part_add_tool(&tlib.t[tl6410_sel]); if (k >= 0) { tool_choice = k; fs_from_source(&pending.p, &F.tools[k]); } }
+    if (tlib_ok && tl6410_sel >= 0 && tl6410_sel < tlib.n) { int k = part_add_tool(&tlib.t[tl6410_sel]); if (k >= 0) { tool_choice = k; fs_from_source(&pending.p, &F.tools[k]); pf_area_tool_changed(); } }
     tl6410_open = 0; tl_list_write();                  /* DestroyWindow 0x18086a0a0 -> WriteParameters 0x18086dd30 */
 }
 void tl6410_cancel(void) { tl6410_open = 0; tl_list_write(); }

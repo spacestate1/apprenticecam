@@ -9,9 +9,16 @@
 #include "paths.h"
 #include "cam2d.h"
 #include "cam_fileop.h"
+#include "part_tools.h"
+#include "toollib.h"
+#include "feedspeed.h"
 #include "mcam_saveops.h"
 #include "area_mill.h"
 #include "mx_rotary4.h"
+#include "mx_curve5ax.h"
+#include "sldtoolp.h"
+#include "sld_names.h"
+#include "occt_cad.h"
 
 /* the op's tool: by its slot (op +0x5ac = the TL_ID +0x2cc slot, formats/part_tools.md 1.1) - tool numbers can repeat
    (BRACKET4 has two T8s) - else the first tool with its number */
@@ -44,10 +51,12 @@ int cam_fileop_type(const Op *o) {
     case 3: return CAM_POCKET;
     case 2: return CAM_DRILL;
     case 100: return CAM_THREAD;
-    case 102: case 4: return CAM_FACE;
+    case 102: return CAM_FACE;      /* (opcode 4 is Transform, opcodes.h: it was listed here and a stored Transform op regenerated as a Face toolpath) */
     case 105: return CAM_SLOT;
     case 106: return CAM_HELIX;
     case 18: return CAM_CIRCLE;
+    case 19: return CAM_POINT;      /* Point (bnci_point_toolpath; formats/ops_2d_misc.md 2) */
+    case 17: return CAM_MANUAL;     /* Manual Entry (bnci_manual_entry; formats/ops_2d_misc.md 1) */
     case 416: return CAM_ENGRAVE;   /* Engrave (engrave.dll C-hook, viewer/engrave.c) */
     case 64: return CAM_LFACE;      /* Lathe Drill (CLDrillTp, viewer/lathe_finish.c lathe_drill_gen; formats/lathe_thread_drill.md 2) */
     case 60: return CAM_LFACE;      /* Lathe Rough (CLRoughTp, viewer/lathe_rough.c; formats/lathe_rough_*.md) */
@@ -58,9 +67,187 @@ int cam_fileop_type(const Op *o) {
     case 68: return CAM_LFACE;      /* Lathe Groove (Chain) (CLGrooveTp::bnci_lplunge_rough, viewer/lathe_groove.c; formats/lathe_groove_cutoff.md 1 / 4) */
     case 66: return CAM_LFACE;      /* Lathe Face (mclathe.dll CLFaceTp, viewer/lathe_face.c; formats/lathe.md 6) */
     case 134: switch (rd16(o->raw, o->raw_n, 0x1228)) {   /* 2D High Speed style */
-        case 0: return CAM_DYNAMIC; case 1: return CAM_AREA; case 2: return CAM_DYNCONTOUR; case 3: return CAM_PEEL; }
+        case 0: return CAM_DYNAMIC; case 1: return CAM_AREA; case 2: return CAM_DYNCONTOUR; case 3: return CAM_PEEL; case 4: return CAM_BLENDMILL; }
     }
     return 0;
+}
+
+/* ps_edge_to_mc_curve (mcgeomsld 0x1800434d0) for one XT edge (occt_edges.cpp: the curve in the edge's direction, PK_EDGE_ask_geometry's
+   sense) traversed ALONG it (1) or against it (0), as an XtEdge (part units): lines, and arcs in an XY plane (the XtEdge form; an arc
+   about another axis or a NURBS edge -> 0, why) */
+static int occ_edge_xt(const OccEdge *E, int along, XtEdge *x, char *why, size_t wn) {
+    memset(x, 0, sizeof *x);
+    const double *s0 = E->along ? E->c.p : E->c.p + 3, *s1 = E->along ? E->c.p + 3 : E->c.p;   /* the edge's start / end */
+    const double *a = along ? s0 : s1, *b = along ? s1 : s0;
+    if (E->c.type == 1) { x->type = 2; memcpy(x->a, a, sizeof x->a); memcpy(x->b, b, sizeof x->b); return 1; }
+    if (E->c.type != 2 || fabs(fabs(E->c.n[2]) - 1) > 1e-9) { snprintf(why, wn, "an edge of the chain is %s: not carried by this chain form", E->c.type == 3 ? "a NURBS" : "an arc outside an XY plane"); return 0; }
+    /* c.p runs from angle a0 to a0 + sw about c.n: counter-clockwise in XY when n = +Z; then in the edge's direction, then the travel's */
+    double sw = (E->c.n[2] > 0 ? 1 : -1) * E->c.sw; if (!E->along) sw = -sw; if (!along) sw = -sw;
+    x->type = 4; memcpy(x->a, a, sizeof x->a); memcpy(x->b, b, sizeof x->b); memcpy(x->c, E->c.c, sizeof x->c); x->r = E->c.r;
+    x->a0 = atan2(a[1] - E->c.c[1], a[0] - E->c.c[0]); x->sw = sw;
+    return 1;
+}
+
+/* A stored "Solid Chain" resolved as Mastercam rebuilds it (decoded): sld_get_ToolP_Chains(solid, TP_BND +0x9c) (decomp/mcgeomsld_toolp.c
+   l.216-250) -> FUN_18026a5c0 (the op with that link) -> FUN_180268850 (decomp/mcgeomsld_solidchain.c l.5848-5897: type 0x18, the op
+   before the history position, the body rolled back to it) -> SldToolPOp::ExtractToolPChainInput (vtable +0x170 FUN_18028ccd0, l.6960-7130):
+   only for kind (+0xf0) 1, +0xa and +0x10 clear; the order shorts +0x118 in turn -
+   4 the next face: every loop (PK_FACE_ask_loops) through sld_loop_to_chain (l.8512-8630) with SLD_LOOP_INP edge 0, end 0, +5 = the face's
+     byte +0x100: the fins from fin 0 (fin 1 with +5 and more than one fin), backward (+5 clear) or forward, each edge's curve
+     (ps_edge_to_mc_curve) entered at end (!positive xor +5) by add_curve_to_chain (1 = against the edge) - one chain per loop;
+   2 the next edge: its curve, entered at the end of the edge's byte +0x110 (FUN_180064d30 into the same list); a chain ends when its
+     count reaches the run length +0x138[run] (l.7002-7011; one edge each before ops version 0x1a, FUN_18028e9d0);
+   8 the next loop input: ps_get_loop_from_edge (the first or second face of ps_get_edge_faces by its +4 byte) - that face order is NOT
+     DECODED (formats/solid_history.md 3.2): refused.
+   Here: a face's record id -> its XT face (sld_face_of_pick: the replay's name + FUN_180269310's box centre rule and the face map, SS-5 /
+   SLD-EDGE-b, or a brick's list order); an edge's record id -> its XT EDGE (sld_edge_of_pick, SLD-EDGE-a: the replay's name and the edge
+   map, ours); the loops / fins in XT order (xt_face_fins), the curves from occt_edges.cpp (XT metres -> part units as Curve All Edges,
+   cui_cedge.c). Also refused: a body that is not the stored XT at the op (body_at_op 0: needs the replay to that op). Out: the chains'
+   edges in order (part units, travel direction), chain_n[k] = edges of chain k. Returns the edge count, -1 + WHY (the caller keeps the
+   correlation). The last result is kept (the K chains of one header are asked for one by one). */
+static struct { const uint8_t *xt; size_t xn; const uint8_t *ops; int link, metric, ok, n, nc; XtEdge *v; int cn[256]; char why[300]; } sc_cache;
+static int chain_loops(const McamFile *f, const Solid *s, int link, XtEdge **out, int *chain_n, int max_chains, int *nchains, char *why, size_t wn) {
+    SldToolP t; char e[128] = ""; int rc = sldtoolp_get_chain(s, link, &t, e);
+    if (rc < 0) { snprintf(why, wn, "its SldToolPOp does not parse: %s", e); return -1; }
+    if (rc == 0) { snprintf(why, wn, "no SldToolPOp with link %d in the solid's history", link); return -1; }
+    int ok = 0, ntot = 0, cap = 0; XtEdge *v = NULL;
+    OccEdge *E = NULL; int nE = 0, nfa = 0;
+    if (t.kind != 1 || t.f10 || t.x10) { snprintf(why, wn, "the SldToolPOp is kind %d / invalid %d / +0x10 %d: ExtractToolPChainInput gives no chains (l.6965)", t.kind, t.f10, t.x10); goto done; }
+    if (t.nfbytes != t.nfaces || t.nebytes != t.nedges || t.norder != t.nloops + t.nfaces + t.nedges) { snprintf(why, wn, "the SldToolPOp's lists disagree (ExtractToolPChainInput's asserts 0x546-0x548)"); goto done; }
+    if (t.op >= s->pos) { snprintf(why, wn, "the SldToolPOp is past the history position (FUN_180268850 gives no chains)"); goto done; }
+    if (!t.body_at_op) { snprintf(why, wn, "the body at the SldToolPOp is not the stored XT (a replay to that op is NOT DECODED here)"); goto done; }
+    if (t.nloops) { snprintf(why, wn, "loop inputs: ps_get_loop_from_edge's face (ps_get_edge_faces' order) is NOT DECODED"); goto done; }
+    { XtSchema *sch = xt_schema_for(s->xt, s->xt_size); if (!sch) { snprintf(why, wn, "no Parasolid schema for the solid"); goto done; }
+      double scale = !mcam_is_metric(f) ? 1000.0 / 25.4 : 1000.0;   /* XT metres (Curve All Edges, cui_cedge.c ce_edges) */
+      if (occt_xt_edges(s->xt, s->xt_size, scale, &E, &nE, &nfa, e, sizeof e)) { snprintf(why, wn, "the solid's edges: %s", e); goto done; }
+      int fi = 0, ei = 0, run = 0, inrun = 0;
+#define FIND_OE(en) const OccEdge *oe = NULL; for (int z = 0; z < nE; z++) if (E[z].xt_edge == (en)) { oe = &E[z]; break; }
+      for (int q = 0; q < t.norder; q++) {
+          if (t.order[q] == 2) {                             /* the next edge (l.6995-7036) */
+              int i = ei++; if (i >= t.nedges) continue;
+              if (!t.edge_id[i]) { snprintf(why, wn, "picked edge %d has no record (FUN_18028e010 drops it with its order; the run lengths then NOT DECODED)", i + 1); goto done; }
+              char w[300] = ""; int en = sld_edge_of_pick(f, s, t.edge_id[i], t.edge_pt + 3 * i, w, sizeof w);
+              if (!en) { snprintf(why, wn, "picked edge %d: %s", i + 1, w); goto done; }
+              FIND_OE(en)
+              if (!oe) { snprintf(why, wn, "XT edge node %d: no curve (ps_edge_to_mc_curve)", en); goto done; }
+              if (ntot == cap) { cap = cap ? 2 * cap : 64; v = xrealloc(v, sizeof *v * (size_t)cap); }
+              if (!occ_edge_xt(oe, t.ebytes[i] == 0, &v[ntot], why, wn)) goto done;   /* the byte = add_curve_to_chain's entry end: 1 = against the edge */
+              ntot++; inrun++;
+              if (run >= t.nruns) { snprintf(why, wn, "more edges than the run lengths +0x138 cover (assert 0x596)"); goto done; }
+              if (inrun == t.runs[run]) {
+                  if (*nchains >= max_chains) { snprintf(why, wn, "more than %d chains", max_chains); goto done; }
+                  chain_n[(*nchains)++] = inrun; inrun = 0; run++; }
+              continue;
+          }
+          if (t.order[q] != 4) continue;                     /* 8: refused above */
+          int i = fi++; if (i >= t.nfaces) break;
+          if (!t.faces[i].id) continue;                      /* FUN_18028e010 drops a face whose tag is 0, with its order (6.2) */
+          if (inrun) { snprintf(why, wn, "a face between the edges of one run (NOT DECODED here)"); goto done; }
+          char w[300] = ""; int x = sld_face_of_pick(f, s, t.faces[i].id, t.faces[i].pt, w, sizeof w);
+          if (x < 0) { snprintf(why, wn, "picked face %d: %s", i + 1, w); goto done; }
+          int *fe = NULL, *fp = NULL, ln[256], nl = 0, nf = xt_face_fins(sch, s->xt, s->xt_size, x, &fe, &fp, ln, 256, &nl);
+          if (nf < 0) { snprintf(why, wn, "XT face %d: its loops are not read", x); goto done; }
+          int rev = t.fbytes[i] != 0;
+          for (int L = 0, f0 = 0; L < nl; f0 += ln[L], L++) {
+              int n = ln[L]; if (n < 1) continue;            /* PK_LOOP_ask_fins: no fins -> no chain */
+              if (*nchains >= max_chains) { free(fe); free(fp); snprintf(why, wn, "more than %d chains", max_chains); goto done; }
+              /* PK_LOOP_ask_fins' fin p = XT fin (n - p) mod n: the XT's HALFEDGE.forward order reversed [inferred, not decoded: the only order
+                 under which the backward walk with add_curve_to_chain's entry-end rule gives a connected chain; buckle-v6/7/8 op 31's NCI does not
+                 tell the directions apart - Dynamic regenerates it p95 0.000 either way] */
+              int k = rev && n > 1 ? 1 : 0, m = 0;
+              for (int j = 0; j < n; j++) {
+                  int xk = (n - k) % n, en = fe[f0 + xk];
+                  if (!en) { free(fe); free(fp); snprintf(why, wn, "XT face %d: a fin without an edge", x); goto done; }
+                  FIND_OE(en)
+                  if (!oe) { free(fe); free(fp); snprintf(why, wn, "XT edge node %d: no curve (ps_edge_to_mc_curve)", en); goto done; }
+                  /* bVar8 = !PK_FIN_is_positive, flipped by +5 (l.8590-8594) = sld_chains_temp_file_to_chains' add_curve_to_chain end
+                     (decomp/cs10_chain_area.c l.1006-1075: CHAIN_ENT +0x18 = the end the curve is entered at): 1 = against the edge */
+                  int along = !((!fp[f0 + xk]) != rev);
+                  if (ntot == cap) { cap = cap ? 2 * cap : 64; v = xrealloc(v, sizeof *v * (size_t)cap); }
+                  if (!occ_edge_xt(oe, along, &v[ntot], why, wn)) { free(fe); free(fp); goto done; }
+                  ntot++; m++;
+                  k = rev ? (k + 1) % n : (k + n - 1) % n;
+              }
+              chain_n[(*nchains)++] = m;
+          }
+          free(fe); free(fp);
+      }
+#undef FIND_OE
+      if (inrun) { snprintf(why, wn, "the last edges are not a whole run (+0x138)"); goto done; }
+      ok = ntot > 0; if (!ok) snprintf(why, wn, "no chain"); }
+done:
+    if (E) occt_edges_free(E, nE);
+    sldtoolp_free(&t);
+    if (!ok) { free(v); *nchains = 0; return -1; }
+    *out = v; return ntot;
+}
+int cam_solid_chain_loops(const McamFile *f, int idn, int link, XtEdge **out, int *chain_n, int max_chains, int *nchains, char *why, size_t wn) {
+    *out = NULL; *nchains = 0;
+    const Solid *s = sldtoolp_solid_by_idn(f, idn);
+    if (!s || !s->xt) { snprintf(why, wn, "the solid is not a part solid with an XT"); return -1; }
+    if (link <= 0) { snprintf(why, wn, "no SldToolPOp link (an older project line)"); return -1; }
+    int metric = mcam_is_metric(f);
+    if (!(sc_cache.xt == s->xt && sc_cache.xn == s->xt_size && sc_cache.ops == s->ops_raw && sc_cache.link == link && sc_cache.metric == metric)) {
+        free(sc_cache.v); memset(&sc_cache, 0, sizeof sc_cache);
+        sc_cache.xt = s->xt; sc_cache.xn = s->xt_size; sc_cache.ops = s->ops_raw; sc_cache.link = link; sc_cache.metric = metric;
+        sc_cache.n = chain_loops(f, s, link, &sc_cache.v, sc_cache.cn, 256, &sc_cache.nc, sc_cache.why, sizeof sc_cache.why);
+        sc_cache.ok = sc_cache.n > 0;
+    }
+    if (!sc_cache.ok) { snprintf(why, wn, "%s", sc_cache.why); return -1; }
+    if (sc_cache.nc > max_chains) { snprintf(why, wn, "more than %d chains", max_chains); return -1; }
+    *out = xmalloc(sizeof(XtEdge) * (size_t)sc_cache.n); memcpy(*out, sc_cache.v, sizeof(XtEdge) * (size_t)sc_cache.n);
+    memcpy(chain_n, sc_cache.cn, sizeof(int) * (size_t)sc_cache.nc); *nchains = sc_cache.nc;
+    return sc_cache.n;
+}
+
+/* a stored "Solid Chain" C (built by cam_chain_from_idns from its one TP_BND) with its LINK: resolved (cam_solid_chain_loops) into K
+   chains (ExtractToolPChainInput, one per face loop / edge run), C becomes chain SUB of them - its edges replace the correlation's
+   entities (appended to f->ents as cam_solid_chain_ents does; arcs counter-clockwise, a clockwise edge = that arc traversed end -> start).
+   Returns K (0 = not resolved: C unchanged, the correlation's entities) */
+int cam_solid_chain_apply(McamFile *f, Chain *c, int link, int sub) {
+    c->solid_link = link; c->solid_res = 0; c->solid_sub = 0;
+    if (c->solid_idn <= 0 || link <= 0) return 0;
+    XtEdge *x = NULL; int cn[256], nc = 0; char why[300] = "";
+    int n = cam_solid_chain_loops(f, c->solid_idn, link, &x, cn, 256, &nc, why, sizeof why);
+    if (n <= 0 || sub < 0 || sub >= nc) { free(x); return 0; }
+    int k0 = 0; for (int k = 0; k < sub; k++) k0 += cn[k];
+    int m = cn[sub]; const XtEdge *e = x + k0;
+    c->solid_res = nc; c->solid_sub = sub;
+    Ent *ne = xrealloc(f->ents, (f->nents + m) * sizeof(Ent));
+    f->ents = ne; int first = f->nents;
+    int *ent = xmalloc(sizeof(int) * (size_t)m), *rev = xmalloc(sizeof(int) * (size_t)m);
+    for (int k = 0; k < m; k++) {
+        Ent *en = &f->ents[f->nents++]; memset(en, 0, sizeof *en);
+        en->idn = -1; en->first_poly = f->npolys; en->planar = 1; rev[k] = 0; ent[k] = first + k;
+        if (e[k].type == 2) { en->type = E_LINE; en->cls = 2; en->a = (V3){ e[k].a[0], e[k].a[1], e[k].a[2] }; en->b = (V3){ e[k].b[0], e[k].b[1], e[k].b[2] };
+            en->planar = fabs(e[k].a[2] - e[k].b[2]) < 1e-9; continue; }
+        en->type = E_ARC; en->cls = 4; en->c = (V3){ e[k].c[0], e[k].c[1], e[k].c[2] }; en->r = e[k].r;
+        double a0 = e[k].a0, sw = e[k].sw;
+        if (sw < 0) { a0 = a0 + sw; sw = -sw; rev[k] = 1; }
+        en->a0 = a0; en->sw = sw;
+        en->a = (V3){ en->c.x + en->r * cos(a0), en->c.y + en->r * sin(a0), en->c.z };
+        en->b = (V3){ en->c.x + en->r * cos(a0 + sw), en->c.y + en->r * sin(a0 + sw), en->c.z };
+    }
+    free(c->ent); free(c->rev); c->ent = ent; c->rev = rev; c->n = m;
+    double d = hypot(hypot(e[0].a[0] - e[m - 1].b[0], e[0].a[1] - e[m - 1].b[1]), e[0].a[2] - e[m - 1].b[2]);
+    c->closed = d < cam_chain_tol(mcam_is_metric(f));
+    free(x);
+    return nc;
+}
+/* the chains of a stored Solid Chain as Mastercam makes them: CH (from cam_chain_from_idns, one TP_BND naming the solid) resolved with
+   LINK; when it makes K > 1 chains, *more gets the other K - 1 (each a copy of CH's header fields, solid_sub 1 .. K - 1; malloc'd).
+   Returns the number in *more */
+int cam_solid_chain_expand(McamFile *f, Chain *ch, int link, Chain **more) {
+    *more = NULL;
+    Chain base = *ch; base.ent = NULL; base.rev = NULL; base.n = 0; base.mark = NULL; base.nmark = 0;
+    int K = cam_solid_chain_apply(f, ch, link, 0);
+    if (K <= 1) return 0;
+    Chain *m = xcalloc((size_t)(K - 1), sizeof(Chain)); int nm = 0;
+    for (int k = 1; k < K; k++) {
+        Chain c = base; c.ent = xmalloc(sizeof(int)); c.rev = xmalloc(sizeof(int)); c.n = 0; c.name[0] = 0;
+        if (cam_solid_chain_apply(f, &c, link, k) == K) m[nm++] = c; else { free(c.ent); free(c.rev); }
+    }
+    *more = m; return nm;
 }
 
 /* "Solid Chain": the TP record names only the solid; the chain is the outer loop of its top face (buckle-v6/7/8 op 31:
@@ -232,6 +419,8 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     if (D(0x350) > 0) p->tool_dia = D(0x350);
     p->tool_num = tnum;
     p->tool_slot = rd32(r, rn, 0x5ac);
+    p->post_off = rd8(r, rn, 0x150) != 0;                 /* op +0xe8 "POSTING OFF" (cam2d.h CamParams.post_off) */
+    p->hem_ok = cam_hem_opcode(type) != 0 && hem_read(r, rn, &p->hem); p->hem_recn = rn;   /* ISCAR HEM prm_hem (formats/iscar_hem.md 2) */
     double top = D(0x2e8) + (rd32(r, rn, 0x2f0) ? cz : 0), depth = D(0x1a0);
     double fin = B(0x1a8) ? cz + depth : depth;
     { int bo = cam_bt_offset(o->opcode); p->bt_eff = bo ? cam_bt_eff(o->opcode, B(bo), D(bo + 8), D(0x888)) : 0; fin -= p->bt_eff; }   /* set_depths */
@@ -400,7 +589,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
         /* radial passes as the dialog shows them: rough + finish + spring passes (FUN_1802374d0) */
         p->thread_passes = (B(0x8a8) ? S16(0x8aa) + S16(0x8b8) : 1) + S16(0x12b0); p->thread_step = B(0x8a8) ? D(0x8c0) / 2 : 0;
     }
-    if (type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL) {
+    if (type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL || type == CAM_BLENDMILL) {
         /* stepover %: LoadDynPockParm (decomp/mcmill_hst2d_dyn.c l.1612-1624; op +0x16c8 / +0x1518 / +0x1698 / +0x1699 =
            record 0x1730 / 0x1580 / 0x1700 / 0x1701): 0x1730 when 0x1700 and 0x1701 are both set, else 0x1580 */
         p->stepover_pct = B(0x1700) && B(0x1701) ? D(0x1730) : D(0x1580);
@@ -454,6 +643,9 @@ void cam_area_macro_params(CamParams *p, const uint8_t *r, uint32_t rn, int metr
         p->am_ramp_deg = area_mill_param(&am, "MaxRampAngle", 3.0);
         p->am_min_ramp_dia = area_mill_param(&am, "MinProfileRampDiameter", 0) / us;
         p->am_climb = area_mill_param(&am, "LinkClimbMilling", 1) != 0;
+        p->am_stay = area_mill_param(&am, "LinkMaxStayOnSurface", 0) / us;
+        p->am_link_r = area_mill_param(&am, "ProfileLinkRadius", 0) / us;
+        p->am_steptol = area_mill_param(&am, "StepMachTolerance", 0) / us;
     }
 }
 
@@ -480,6 +672,37 @@ void cam_lead_sidecar_compat(CamParams *p) {
    that the operations sidecar does not keep as keys (a reloaded op starts from the defaults op, cam_defaults): the
    engine blocks (pocket pk_p = record 0x1228.., slot / helix / circle / thread mc_p = 0x1228..) and the values
    params_from_record derives. Nothing for ops without such patches. */
+/* ISCAR HEM (formats/iscar_hem.md 2): the op types with a prm_hem - mcmill makes ToolPageHEM for opcodes 3 / 0x66 / 0x69 / 0x12 / 0x86
+   (core_ui cui_toolpage.c tp_hem); 0x84 (3D HST) is not made here */
+int cam_hem_opcode(int type) {
+    switch (type) {
+    case CAM_POCKET: return 3;
+    case CAM_FACE: return 0x66;
+    case CAM_SLOT: return 0x69;
+    case CAM_CIRCLE: return 0x12;
+    case CAM_DYNAMIC: case CAM_AREA: case CAM_DYNCONTOUR: case CAM_PEEL: case CAM_BLENDMILL: return 0x86;
+    }
+    return 0;
+}
+int cam_hem_get(const CamParams *p, HemPrm *h) {
+    int oc = cam_hem_opcode(p->type); HemPrm base; memset(&base, 0, sizeof base);
+    if (p->hem_ok) base = p->hem;                                  /* (h may be &p->hem) */
+    *h = base;
+    if (!oc) return 0;
+    int o = hem_rec_off(oc, p->hem_recn ? p->hem_recn : 0x2938); /* the patches are at the op record's own offset */
+    uint8_t b[0x38]; hem_store(b, h); int any = 0;
+    for (int k = 0; k < p->nrpatch; k++) {
+        int po = p->rpatch[k].off, n = p->rpatch[k].n;
+        if (p->rpatch[k].height || po < o || po + n > o + 0x38) continue;
+        memcpy(b + (po - o), p->rpatch[k].v, n); any = 1;
+    }
+    if (any) {
+        double d[6]; memcpy(d, b + 8, 48);
+        h->avail = b[0]; h->on = b[1]; h->rct_on = b[2]; h->rct_avail = b[3];
+        h->factor = d[0]; h->chip = d[1]; h->sfm = d[2]; h->feed = d[3]; h->rpm = d[4]; h->so = d[5];
+    }
+    return 1;
+}
 /* batch 7: the Facing fields params_from_record maps (style 0x1228, stepover % 0x1240, along % 0x1250, across % 0x1260,
    roughing angle 0x1290: radians in the record, CamParams degrees) kept in step with a record edit; the decoded engine
    (cam2d_face.c) reads the record block, the measured one these */
@@ -676,6 +899,9 @@ void cam_params_from_patches(CamParams *p) {
 void cam_params_from_raw(McamFile *f, const uint8_t *r, uint32_t n, int type, CamOp *op) {
     Op o; memset(&o, 0, sizeof o); o.raw = (uint8_t *)r; o.raw_n = n; params_from_record(f, &o, type, 0, op);
 }
+void cam_params_from_raw_z(McamFile *f, const uint8_t *r, uint32_t n, int type, double cz, CamOp *op) {   /* + the first point's Z (FBM Drill's children) */
+    Op o; memset(&o, 0, sizeof o); o.raw = (uint8_t *)r; o.raw_n = n; o.opcode = 2; params_from_record(f, &o, type, cz, op);
+}
 /* B2 (formats/new_toolpath_audit.md): a stored op of the 3D ports' codes -> its port type (the map of cam_cli saveref, S6 of
    formats/surface_selection.md: op 132 by its style byte 0x16bc - 1 OptiRough, cam_hst_style for the others - and the classic
    surface codes); 0 = none */
@@ -698,17 +924,27 @@ static int op_from_file_3d(McamFile *f, const Op *o, int op_index, int type, Cam
     op->p.type = type; op->p.file_op_id = o->id;
     snprintf(op->name, sizeof op->name, "%s", o->comment);   /* op +6, none = none (L-5) */
     { char why[200] = ""; if (!cam_planes_from_record_f(f, o->raw, o->raw_n, &op->p, why, sizeof why)) { snprintf(err, errn, "operation %d: %s; it stays as stored", op_index + 1, why); return 0; } }
-    int32_t *ids = xmalloc(sizeof(int32_t) * (size_t)(f->ntp + 1)); int *rv = xmalloc(sizeof(int) * (size_t)(f->ntp + 1)); int nid = 0, role = 0, lost = 0;
+    int32_t *ids = xmalloc(sizeof(int32_t) * (size_t)(f->ntp + 1)); int *rv = xmalloc(sizeof(int) * (size_t)(f->ntp + 1)); int nid = 0, role = 0, lost = 0, slink3 = 0; char cname3[41] = "";
     for (int k = 0; k <= f->ntp; k++) {
         const TpRef *t = k < f->ntp ? &f->tp[k] : NULL;
         if (t && t->op_id != o->id) continue;
         if (!t || t->kind == 6) {
-            if (nid) { Chain c; if (cam_chain_from_idns(f, ids, rv, nid, &c)) { c.role = role; op->chains = xrealloc(op->chains, sizeof(Chain) * (size_t)(op->nchains + 1)); op->chains[op->nchains++] = c; } else lost++; }
-            nid = 0; if (!t) break; role = t->role; continue;
+            if (nid) { Chain c; if (cam_chain_from_idns(f, ids, rv, nid, &c)) { c.role = role; snprintf(c.name, sizeof c.name, "%s", cname3);
+                           Chain *mo = NULL; int nm = nid == 1 && c.solid_idn > 0 ? cam_solid_chain_expand(f, &c, slink3, &mo) : 0;   /* a stored Solid Chain's K chains */
+                           op->chains = xrealloc(op->chains, sizeof(Chain) * (size_t)(op->nchains + 1 + nm)); op->chains[op->nchains++] = c;
+                           for (int q = 0; q < nm; q++) { mo[q].role = role; op->chains[op->nchains++] = mo[q]; } free(mo); } else lost++; }
+            nid = 0; if (!t) break; role = t->role; snprintf(cname3, sizeof cname3, "%s", t->name); continue;
         }
-        if (t->kind == 7) { ids[nid] = t->ent; rv[nid++] = t->rev; }
+        if (t->kind == 7) { slink3 = t->index; ids[nid] = t->ent; rv[nid++] = t->rev; }
         if (type == CAM_SRPLUNGE && t->kind == 1) {          /* Rough Plunge: the grid corners = the op's point records (surf_classic2.md 2.9) */
             Hole h = { 0 }; h.x = t->xyz[0]; h.y = t->xyz[1]; op->holes = xrealloc(op->holes, sizeof(Hole) * (size_t)(op->nholes + 1)); op->holes[op->nholes++] = h; }
+        if (type == CAM_AREAROUGH && t->kind == 1) {         /* HST Area Roughing: the approximate start point (formats/area_mill.md 11.41): GetStartPointOfOperation
+                                                                FUN_180008e70 (ms l.5569-5610) takes the first TP record of type 1 whose msurf_process_pt succeeds -
+                                                                tp_get_assoc_ent + tp_calc_pt (ms l.16898-16913) on its entity with the mode byte +0xb0; a point
+                                                                entity gives its position. Other entities (tp_calc_pt's modes) are NOT DECODED: d = -1 (refused) */
+            Hole h = { 0 }; int k = ent_by_idn(f, t->ent);
+            if (k >= 0 && f->ents[k].type == E_POINT) { h.x = f->ents[k].a.x; h.y = f->ents[k].a.y; h.z = f->ents[k].a.z; } else if (k >= 0) h.d = -1; else k = -2;
+            if (k != -2) { op->holes = xrealloc(op->holes, sizeof(Hole) * (size_t)(op->nholes + 1)); op->holes[op->nholes++] = h; } }
     }
     free(ids); free(rv);
     if (lost) { for (int c = 0; c < op->nchains; c++) cam_chain_free(&op->chains[c]); free(op->chains); op->chains = NULL; op->nchains = 0;
@@ -730,9 +966,20 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
     /* Op 46 Rotary 4-Axis (mcmultiax bnci_rotary4ax -> mcmsurf bnci_surface): the cut points' engines are NOT PORTED; mx_r4_regen says which
        (formats/mx_rotary4.md; the NCI writer after the axial engine is ported and checked: tools/tests/mx_rotary4_test.sh) */
     if (o->opcode == MX_R4_OPCODE && r) { char e2[600]; mx_r4_regen(r, rn, e2, sizeof e2); snprintf(err, errn, "%s; the operation stays as stored", e2); return 0; }
+    /* Op 29 Multiaxis Curve (mcmultiax bnci_curve5ax @1800471f0): no CamOp - its parameters (the Curve dialog) are NOT PORTED; a
+       Regenerate of the decoded branch rewrites its NCI section instead (mx_curve5ax_regen.c: core_ui cui_dirty.c, cam_cli fileop;
+       formats/mx_curve5ax.md 10) */
+    if (o->opcode == MX_C5_OPCODE && r) { char e2[600]; mx_c5_regen(r, rn, e2, sizeof e2); snprintf(err, errn, "%s; the operation stays as stored", e2); return 0; }
     if (!type && cam_fileop_type3d(o)) return op_from_file_3d(f, o, op_index, cam_fileop_type3d(o), op, err, errn);   /* B2: the 3D ports */
     if (!type) { snprintf(err, errn, "%s operations can't be regenerated here yet", o->type[0] ? o->type : "this kind of"); return 0; }
     if (rn < 0x1600) { snprintf(err, errn, "operation record too short (0x%x bytes)", rn); return 0; }
+    if (type == CAM_MANUAL) {   /* no tool, no geometry: the record only (cam2d.c gen_manual reads it); its planes are kept as stored */
+        CamParams *p = &op->p;
+        cam_defaults_base(p, type, f);
+        p->tool_num = 0; p->file_op_id = o->id;
+        snprintf(op->name, sizeof op->name, "%s", o->comment);
+        return 1;
+    }
     if (type == CAM_LFACE) {   /* Lathe Face: no chains (its two face points are read by gen_lathe_face), no mill parameters; the
                                   tool is the op's own ltool_rec (op +0x4b8, ent 0x520): nose radius +8 -> tool_dia 2 r (cam_generate's
                                   checks); feed op +0x310, rpm op +0x328; the tool plane = system plane 5 (its rows; the record's plane
@@ -756,8 +1003,9 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
     snprintf(op->name, sizeof op->name, "%s", o->comment);   /* the stored op's own comment (op +6), none = none: decision L-5 */
 
     /* chains (kind 6 header starts one; kind 7 entities), roles, tabs (kind 30), points (kinds 1 / 27) */
-    int32_t *ids = xmalloc(sizeof(int32_t) * (f->ntp + 1)); int *revs = xmalloc(sizeof(int) * (f->ntp + 1)); int nid = 0, role = 0;
+    int32_t *ids = xmalloc(sizeof(int32_t) * (f->ntp + 1)); int *revs = xmalloc(sizeof(int) * (f->ntp + 1)); int nid = 0, role = 0, slink = 0;   /* slink: the last TP_BND's +0x9c (a solid's: its SldToolPOp link) */
     Chain chains[256]; int roles[256], cnum[256], nch = 0, chnum = 0;
+    char cname[41] = "";                                 /* the open chain's header name (+0xa4) */
     int hole_type = cam_type_uses_holes(type);
     double cyl[3 * 512]; int ncyl = -1; double hole_z = 0; int have_hz = 0;
     int lost_ch = 0, lost_tab = 0;                           /* nothing is dropped quietly: such an op stays as stored */
@@ -765,10 +1013,14 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
         const TpRef *t = i < f->ntp ? &f->tp[i] : NULL;
         if (t && t->op_id != o->id) continue;
         if (!t || t->kind == 6) {                             /* close the previous chain */
-            if (nid) { if (nch < 256 && cam_chain_from_idns(f, ids, revs, nid, &chains[nch])) { cnum[nch] = chnum; roles[nch++] = role; } else lost_ch++; }
+            if (nid) { if (nch < 256 && cam_chain_from_idns(f, ids, revs, nid, &chains[nch])) { int c0 = nch; snprintf(chains[nch].name, sizeof chains[nch].name, "%s", cname); cnum[nch] = chnum; roles[nch++] = role;
+                           if (nid == 1 && chains[c0].solid_idn > 0) {   /* a stored Solid Chain: the K chains ExtractToolPChainInput makes of it */
+                               Chain *mo = NULL; int nm = cam_solid_chain_expand(f, &chains[c0], slink, &mo);
+                               for (int q = 0; q < nm; q++) { if (nch < 256) { chains[nch] = mo[q]; cnum[nch] = chnum; roles[nch++] = role; } else { cam_chain_free(&mo[q]); lost_ch++; } }
+                               free(mo); } } else lost_ch++; }
             nid = 0;
             if (!t) break;
-            role = t->role; chnum = t->chain; continue;
+            role = t->role; chnum = t->chain; snprintf(cname, sizeof cname, "%s", t->name); continue;
         }
         if (t->kind == 30) {                                  /* tab: entity + parameter t on it */
             int k = ent_by_idn(f, t->ent); if (k < 0 || p->ntab_xy >= CAM_TAB_MAX) { lost_tab++; continue; }
@@ -780,9 +1032,11 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
             ow[0] = t->tab_w; ow[1] = t->tab_h; ow[2] = t->tab_ang; ow[3] = t->tab_full; ow[4] = t->tab_ramp;
             p->ntab_xy++; continue;
         }
-        if (hole_type && (t->kind == 1 || t->kind == 27)) {   /* holes in Mastercam's order */
+        if (hole_type && (t->kind == 1 || t->kind == 27 || t->kind == 0x1c)) {   /* holes in Mastercam's order */
             Hole h = { 0 }; int ok = 0, k = ent_by_idn(f, t->ent);
-            if (t->kind == 1 && k >= 0 && f->ents[k].type == E_ARC) {
+            if (type == CAM_POINT) {                              /* bnci_point_toolpath: world_to_op of the TP's own position, (int)(+0xd8) */
+                h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.mode = t->pt_text ? 2 : (int)t->pt_code != 0; ok = t->kind == 1;
+            } else if (t->kind == 1 && k >= 0 && f->ents[k].type == E_ARC) {
                 const Ent *a = &f->ents[k];
                 h.x = a->c.x; h.y = a->c.y; h.z = a->c.z; h.d = 2 * a->r; ok = 1;
                 /* the point record's own xyz (+0x98) is the drilled position: an arc picked by a point on it (e.g. its
@@ -798,18 +1052,30 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
                 double best = 1e300;
                 for (int c = 0; c < ncyl; c++) if (hypot(cyl[3 * c] - t->xyz[0], cyl[3 * c + 1] - t->xyz[1]) < 1e-3 && cyl[3 * c + 2] < best) best = cyl[3 * c + 2];
                 h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.d = best < 1e300 ? 2 * best : 0; ok = 1;
+            } else if (t->kind == 0x1c) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.d = 2 * t->t; ok = 1;   /* FBM Drill's child (formats/fbm_probe_stock_plan.md 1.9) */
             } else if (t->kind == 1) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; ok = 1; }
             /* Thread Mill: bnci_threadmill (decomp/mcmill_all.c l.385180-385213) takes the diameter of an arc (or of the solid's
                point data, kind 27) only when the point's mode byte +0xb0 is 0x43 ('C', its centre); every other point uses the
                op's diameter rec 0x1298 (gen_thread: d = 0) */
             if (type == CAM_THREAD && t->pmode != 0x43) h.d = 0;
             memcpy(h.name, t->name, sizeof h.name);           /* TP +0x116 (the Drill Point Manager's label) */
+            if (type == CAM_DRILL && t->kind == 1 && ok) {    /* the point's own values ("change at point", TP record): the depth drills
+                                                                 (bnci_drill_depth l.70302); the others are not in this program's drill op */
+                if (t->pt_own) {
+                    for (int c = 0; c < nch; c++) cam_chain_free(&chains[c]);
+                    free(ids); free(revs); free(op->holes); op->holes = NULL; op->nholes = 0;
+                    snprintf(err, errn, "operation %d: a drill point has its own%s%s%s%s%s, which is not ported here; it stays as stored", op_index + 1, t->pt_own & 1 ? " initial height" : "",
+                             t->pt_own & 2 ? " clearance" : "", t->pt_own & 4 ? " retract" : "", t->pt_own & 8 ? " feed" : "", t->pt_own & 16 ? " dwell" : "");
+                    return 0;
+                }
+                if (t->pt_dep < 1e37 && t->pt_dep > -1e37) { h.has_dep = 1; h.dep = t->pt_dep; }
+            }
             if (ok && !have_hz) { have_hz = 1; hole_z = h.z; }   /* TAP-2: the first point's own Z (was its entity's: the same where
                                                                      the TP point is the entity's) */
             if (ok) { op->holes = xrealloc(op->holes, (op->nholes + 1) * sizeof(Hole)); op->holes[op->nholes++] = h; }
             continue;
         }
-        if (t->kind == 7 || t->kind == 1) { ids[nid] = t->ent; revs[nid] = t->kind == 7 && (t->rev == 0 || t->rev == 1) ? t->rev : -1; nid++; }
+        if (t->kind == 7 || t->kind == 1) { if (t->kind == 7) slink = t->index; ids[nid] = t->ent; revs[nid] = t->kind == 7 && (t->rev == 0 || t->rev == 1) ? t->rev : -1; nid++; }
     }
     free(ids); free(revs);
     if (lost_ch || lost_tab) {
@@ -827,7 +1093,7 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
             Chain tc = chains[b2]; chains[b2] = chains[b2 - 1]; chains[b2 - 1] = tc;
             int tr = roles[b2]; roles[b2] = roles[b2 - 1]; roles[b2 - 1] = tr; int tn = cnum[b2]; cnum[b2] = cnum[b2 - 1]; cnum[b2 - 1] = tn; }
         op->chains = xcalloc(nch ? nch : 1, sizeof(Chain));
-        int dyn = type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL;
+        int dyn = type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL || type == CAM_BLENDMILL;
         for (int c = 0; c < nch; c++) { chains[c].avoid = dyn && roles[c] == 4; chains[c].role = dyn ? roles[c] : 0; op->chains[op->nchains++] = chains[c]; }
         if (!op->nchains && type != CAM_FACE) { snprintf(err, errn, "operation %d: no chains found", op_index + 1); free(op->chains); op->chains = NULL; return 0; }
     } else for (int c = 0; c < nch; c++) cam_chain_free(&chains[c]);
@@ -849,11 +1115,13 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
     else if (op->nholes && !cam_op_top(p)) { double w[3] = { op->holes[0].x, op->holes[0].y, hole_z }, v[3]; cam_plane_w2v(p->tplane, p->torg, w, v); cz = v[2]; }
 
     params_from_record(f, o, type, cz, op);
+    if (type == CAM_DRILL) for (int t = 0; t < f->ntp; t++) if (f->tp[t].op_id == o->id && f->tp[t].kind == 0x1c) {
+        p->plunge_feed = p->feed; break; }   /* a FBM Drill's child: Mastercam drills at the op's feed (record 0x378: nci_write.c's cycle record +0x40); gen_drill takes plunge_feed */
     /* 2D High Speed tapered walls: SetParams keeps process +0x98 = record 0x136a only with depth cuts (0x868) and a
        taper angle (0x1370 / 0x1738, SetParams p19 / p20) not both below tol (decomp/mcmill_hst2d.c l.9307-9313); the per-depth offsets
        (ComputeOffsetsAtDepth 0x18029f010 + FUN_180050910, then the CHST2DBase vtable +0x38 term and FUN_1801ac7e0) are
-       NOT DECODED, so such an op is not regenerated (it stays as stored) */
-    if ((type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL) && B(0x868) && B(0x136a) &&
+       ported for Dynamic Mill and Dynamic Contour (cam2d_dyn.c gen_dynamic_mcce / gen_dyncontour_mcce, formats/hst2d_taper.md); for the others NOT PORTED, so such an op is not regenerated (it stays as stored) */
+    if ((type == CAM_AREA || type == CAM_PEEL) && B(0x868) && B(0x136a) &&
         !(D(0x1370) < 5e-5 && D(0x1738) < 5e-5)) {
         for (int c = 0; c < op->nchains; c++) cam_chain_free(&op->chains[c]);
         free(op->chains); op->chains = NULL; op->nchains = 0;
@@ -917,6 +1185,13 @@ static const Op *default_op(McamFile *f, int type) {
     }
     return NULL;
 }
+/* the first default operation of an opcode without a CamParams type here (FBM Drill 136, HST Hybrid's 132 by its style): its OP_ID record */
+const uint8_t *cam_default_rec_opcode(int opcode, int style, int metric, uint32_t *n) {
+    const McamFile *f = defaults_file(metric);
+    for (int i = 0; f && i < f->nops; i++) { const Op *o = &f->ops[i];
+        if (o->opcode == opcode && o->raw && (style < 0 || (o->raw_n > 0x16bc && o->raw[0x16bc] == style))) { *n = o->raw_n; return o->raw; } }
+    return NULL;
+}
 const uint8_t *cam_default_op_record(int type, int metric, uint32_t *n) {
     const Op *o = default_op(defaults_file(metric), type);
     if (!o) return NULL;
@@ -966,6 +1241,124 @@ const uint8_t *cam_lathe_default_record(int opcode, int metric, uint32_t *n) {
     pthread_mutex_unlock(&cdf_lock);
     return r;
 }
+/* ---- a new op's default tool: mccore InitOperation's rules (formats/default_tool.md; user decision X9F-6 (b), 2026-12-06) ---- */
+static double dt_d(const uint8_t *b, int o) { double v; memcpy(&v, b + o, 8); return v; }
+static int dt_s(const uint8_t *b, int o) { int16_t v; memcpy(&v, b + o, 2); return v; }
+/* the op_tool_info fields the searches compare, of a part tool (TlTool::GetOpToolInfo: the tool's stored block with its own fields
+   over it, formats/mcam_write.md "op_tool_info from a tool"): +4 type, +6 radius type, +8 D, +0x10 corner radius, +0x18, +0x20,
+   +0x52 flutes, +0x258 IsMetric */
+typedef struct { int metric, type, radt, flutes; double dia, cr, f18, f20; } DtInfo;
+static DtInfo dt_tool(const Tool *t) {
+    DtInfo d; d.metric = t->is_metric != 0; d.type = t->type; d.dia = t->dia; d.cr = t->corner_r; d.flutes = t->flutes;
+    d.radt = t->has_op_info ? dt_s(t->op_info, 6) : t->rad_type;
+    d.f18 = t->has_op_info ? dt_d(t->op_info, 0x18) : t->pitch;
+    d.f20 = t->has_op_info ? dt_d(t->op_info, 0x20) : t->tip_angle;
+    return d;
+}
+int cam_tool_order(const Tool *t, int n, int *idx) {
+    /* TlMgr::GetAssemblies (mccore 0x180741a10 -> FUN_180731900): the TlMgr +0x50 std::map<TlID, TlObject> walked in order, the
+       TlAssembly objects only - so by TlID::operator< of the assembly's ID (part_tools_guid_less). A tool without a known assembly ID
+       (TL_ID record only: TlMgr::Add gives it a new one when the part loads; one added here: a new one too, CoCreateGuid) has no
+       known place in that order: after the others, in the part's order (ours, DT-2) */
+    int k = 0;
+    for (int i = 0; i < n; i++) if (t[i].has_asm_id) {
+        int j = k++;
+        while (j > 0 && part_tools_guid_less(t[i].asm_id, t[idx[j - 1]].asm_id)) { idx[j] = idx[j - 1]; j--; }
+        idx[j] = i;
+    }
+    for (int i = 0; i < n; i++) if (!t[i].has_asm_id) idx[k++] = i;
+    return k;
+}
+/* the TpToolSearchParams FUN_18004bcf0 (mccore 0x18004bcf0) builds from the op: its tool type by opcode, the corner radius it may
+   change; 0 = no search for this opcode */
+static int dt_search_type(int oc, double dia, double *cr) {
+    double tol = CAM_SYS_TOL;
+    if (oc < 0x3a) { if (oc == 2 || oc >= 0x37) { *cr = 0; return 3; } }          /* case 2 / 0x37-0x39: op +0x2f0 = 0, drill 3 */
+    else if (oc == 0x87) return 14;
+    else if (oc == 0x132) { *cr = 0; return 20; }
+    else if (oc != 0x69 && oc != 0x85 && (uint16_t)(oc - 100) > 100) return 0;    /* default: 0x3a..99 and > 200 - no search */
+    /* the mill opcodes: op +0x2e4 = 10, then correct_mill_type (mccore 0x18052c930) */
+    if (dia - tol <= *cr * 2.0) { *cr = dia * 0.5; return 11; }
+    if (tol < *cr) return 19;
+    return 10;
+}
+/* TlMgr::FindId(TpToolSearchParams) (mccore 0x18073fda0; asm 0x18073fe50-0x1807400ac): the first assembly in GetAssemblies order
+   that passes every test; the params FUN_18004bcf0 fills (+8 machine group, +0x14 type, +0x18 D, +0x28 corner radius, +0x60 / +0x61
+   metric / inch, +0x68 tol, +0x70 = 1, the rest -1 / 0 = not tested) */
+static int dt_find(const Tool *t, const int *ord, int n, int type, double dia, double cr, int32_t G, int metric) {
+    double tol = fabs(CAM_SYS_TOL);
+    for (int k = 0; k < n; k++) {
+        const Tool *a = &t[ord[k]]; DtInfo d = dt_tool(a);
+        if (a->has_asm_id) {                                         /* (a tool without the TlMgr data: not tested, DT-2) */
+            if (!(G > 0 || a->asm_mgroup != 9999)) continue;          /* 0 < +8 || GetMachineGroup != 9999 */
+            if (G > 0 && a->tool_mgroup != G) continue;               /* +8 == op_tool_info +0x274 */
+        }
+        if (d.type != type) continue;                                 /* +0x14 */
+        if (!(dia < 0.0) && !(fabs(dia - d.dia) < tol)) continue;     /* +0x18 */
+        if (!(fabs(cr - 0.0) < tol) && !(fabs(cr - d.cr) < tol)) continue;   /* +0x28: |q - 0| < tol, else |q - r| < tol */
+        if (metric ? !d.metric : d.metric) continue;                  /* +0x60 / +0x61 against +0x258 */
+        if ((type == 4 || type == 5 || type == 24) && !(fabs(-1.0 - d.f18) < tol)) continue;   /* +0x38 = -1 against +0x18 */
+        return ord[k];                                                /* (+0x58 = -1 < 0: not tested; +0x70 = 1: passes) */
+    }
+    return -1;
+}
+int cam_default_tool(const McamFile *f, const Tool *t, int n, int type, int opcode, int32_t G, int *rule) {
+    *rule = 0;
+    uint32_t rn = 0; const uint8_t *r = cam_default_op_record(type, mcam_is_metric(f), &rn);
+    if (!r || rn < 0x5d0 || n <= 0) return -1;     /* no defaults op (default_ops_get's out flag 0): neither rule runs; no part tool:
+                                                      FindId finds nothing, FUN_18004bcf0 returns at once (tool system +0x120) */
+    int *ord = malloc(sizeof *ord * (size_t)n); cam_tool_order(t, n, ord);
+    const uint8_t *B = r + 0x348;                  /* the defaults op's op_tool_info (op +0x2e0 = record +0x348) */
+    double tol = fabs(CAM_SYS_TOL);
+    /* rule 1. default_ops_get (decomp/mccore_grpsettings.c l.4930-5047): tool system +0x158 (FUN_180a9ae20) = the part's
+       TlMgr::FindId(op_tool_info, machine group) (mccore 0x18073f360; asm 0x18073f4e0-0x18073f5b0): the first assembly in
+       GetAssemblies order of that machine group (0 = any) whose tool's GetOpToolInfo has the defaults op's IsMetric, type, radius
+       type, D and corner radius (|d| <= tol), flutes, and for types 4 / 5 / 24 +0x18, for types 12 / 16 / 17 / 21 +0x20. Found:
+       the op's tool block is that tool's (GetOpToolInfo, so op +0x544 = its slot) and InitOperation's slot lookup (tool system
+       +0x30 FUN_180a9b380 = TlMgr::IDBySlot) finds it; not found: op +0x544 = the part's lowest free mill slot (+0x250 ->
+       PartToolMgr +0x78 FUN_180ab35c0), which IDBySlot cannot find */
+    int qm = B[0x258] != 0, qt = dt_s(B, 4), qr = dt_s(B, 6), qf = dt_s(B, 0x52);
+    double qd = dt_d(B, 8), qc = dt_d(B, 0x10), q18 = dt_d(B, 0x18), q20 = dt_d(B, 0x20);
+    int pick = -1;
+    for (int k = 0; k < n && pick < 0; k++) {
+        const Tool *a = &t[ord[k]]; DtInfo d = dt_tool(a);
+        if (G != 0 && a->has_asm_id && a->asm_mgroup != G) continue;
+        if (qm != d.metric || qt != d.type || qr != d.radt || qf != d.flutes) continue;
+        if (fabs(qd - d.dia) > tol || fabs(qc - d.cr) > tol) continue;
+        if ((qt == 4 || qt == 5 || qt == 24) && fabs(q18 - d.f18) > tol) continue;
+        if (qt <= 0x15 && ((0x231000u >> qt) & 1) && fabs(q20 - d.f20) > tol) continue;
+        pick = ord[k];
+    }
+    if (pick >= 0) { *rule = 1; free(ord); return pick; }
+    /* rule 2. FUN_18004bcf0: the search by type (by opcode), the defaults op's D (+0x2e8) and corner radius (+0x2f0), the machine
+       group and the part's units; none -> again with D and corner radius -1 (+0x18 < 0 is not tested; the corner radius test then
+       passes only a tool whose corner radius is within tol of -1) */
+    double cr = qc; int st = dt_search_type(opcode, qd, &cr);
+    if (st) {
+        pick = dt_find(t, ord, n, st, qd, cr, G, mcam_is_metric(f));
+        if (pick < 0) pick = dt_find(t, ord, n, st, -1.0, -1.0, G, mcam_is_metric(f));
+        if (pick >= 0) *rule = 2;
+    }
+    free(ord);
+    return pick;
+}
+int cam_default_tool_fit(const Tool *t, int n, int32_t G, int need_mill, int need_drill) {
+    /* rule 3 (InitOperation l.2252-2300): tool system +0x40 (FUN_180a9ba20) = TlMgr::GetAssemblies: the first assembly of the active
+       machine group (GetMachineGroup == OMgetActiveMachineGroup's id) whose main tool fits: op_is_mill -> is_mill_tool, op_is_drill
+       -> is_drill_tool. (G <= 0 or a tool without the TlMgr data: the group is not tested - ours) */
+    int *ord = malloc(sizeof *ord * (size_t)(n > 0 ? n : 1)); cam_tool_order(t, n, ord);
+    int pick = -1;
+    for (int k = 0; k < n && pick < 0; k++) {
+        const Tool *a = &t[ord[k]];
+        if (G > 0 && a->has_asm_id && a->asm_mgroup != G) continue;
+        if (need_mill && !tool_is_mill(a->type)) continue;
+        if (need_drill && !tool_is_drill(a->type)) continue;
+        pick = ord[k];
+    }
+    free(ord);
+    return pick;
+}
+
 int cam_defaults_from_file(CamParams *p, int type, int metric, const Tool *tool) {
     McamFile *f = defaults_file(metric);
     if (!f) return 0;

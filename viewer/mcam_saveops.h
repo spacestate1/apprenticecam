@@ -22,7 +22,11 @@ int mcam_mgroup_base_write(int type, int metric, const char *path, char *msg, si
    fields are the caller's (mcam_take_mgroup_add). 1 ok, else 0 and MSG says why */
 int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn);
 int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group under machine group MID (machine_group.md 7.5) */
+int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn);   /* the same named NAME (made unique), FBM Drill's FUN_180113390 */
+/* FBM Drill's toolpath group, GroupOperations FUN_180115180 -> FUN_180113010 (fbm_probe_stock_plan.md 1.14): sets o->grp / mgrp / grp_new, the children's mg_tp */
+struct FbmOp; int mcam_fbm_group(McamFile *F, struct FbmOp *o, CamOp **ch, int n, int32_t tp, char *msg, size_t msgn);
 int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of toolpath group TP (F->mga / F->lgrp), -1 none */
+int mcam_post_image(const McamFile *F, const char *path, char *msg, size_t msgn);      /* the part's records for the Mastercam post (a part without a file, or with groups changed here) */
 int mcam_mgroup_image(McamFile *F, const char *path, char *msg, size_t msgn);   /* the part with the active group's edits kept, for switching the active group (machine_group.md 7) */
 /* a 2017 part's content (major >= 0x13) under a .mcx-9 name (user decision 2026-11-19, formats/user_decisions.md; ours, no Mastercam
    source): mcam_save_part appends mcam_ext_warning() to its message and still saves */
@@ -37,6 +41,7 @@ int mcam_op_records(const char *src, McamFile *F, CamOp **ops, int nops, uint8_t
 int mcam_op_records_tp(const char *src, McamFile *F, CamOp **ops, int nops, uint8_t **rec, uint32_t *recn, uint8_t **tl, uint32_t *tln,
                        uint8_t **tp, uint32_t *tpn, char *msg, size_t msgn);
 int mcam_save_with_ops(const char *src, const char *dst, const McamFile *F, CamOp **ops, int nops, char *msg, size_t msgn);
+int mcam_default_op_rec(int metric, int opcode, uint8_t rec[0x2938]);   /* the defaults library's record of an opcode (2017 layout); 0 = none */
 const McwFile *mcam_defaults_library(int metric);   /* config 2303 (its saved copy, paths.h defaults_read); a router group: its control's OpDfltsFile (hook below) */
 const McwFile *mcam_router_library(int metric);     /* config 2403 "Router Defaults Library" (formats/router_machine_group.md) */
 void mcam_defaults_group_hook(int (*fn)(int metric, char *path, size_t n));   /* the UI's active machine group: its type (op_group +0x19e8) and, for a router (5), its control's OpDfltsFile on this host */

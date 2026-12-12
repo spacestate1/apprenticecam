@@ -24,6 +24,7 @@
 typedef struct SmNode {
     int type;                 /* node +0x00: 0 rapid / list start, 1 line, 2 CW arc, 3 CCW arc */
     int cc;                   /* +0x02 */
+    int stopcc;               /* ours: Move.stopcc of the node's last move (stop_cc's 1004 record after it) */
     double p[3];              /* +0x08: end point */
     double tg[3];             /* +0x20: the vertex tangent phase 1 leaves (with mk = -1) */
     double c[3];              /* +0x70: arc centre (x, y, depth); phase 1: the line end's original point */
@@ -308,8 +309,8 @@ static void ps_flush(PSm *S) {
     for (SmNode *n = S->head->next; n; n = n->next) {
         if (n->type == 0 || n->type == 1) {                /* ct_lin_mill: a point within tol of the last one (XY and depth) is dropped */
             int moved = fabs(n->p[0] - S->pnx) > CAM_SYS_TOL || fabs(n->p[1] - S->pny) > CAM_SYS_TOL || fabs(n->p[2] - S->pdep) > CAM_SYS_TOL;
-            if (!moved) continue;
-            mv(S->out, n->type == 0, n->p[0], n->p[1], n->p[2], n->feed); S->out->m[S->out->n - 1].cc = n->cc;
+            if (!moved) { if (n->stopcc && S->out->n) S->out->m[S->out->n - 1].stopcc = 1; continue; }   /* the 1004 stays (stop_cc) */
+            mv(S->out, n->type == 0, n->p[0], n->p[1], n->p[2], n->feed); S->out->m[S->out->n - 1].cc = n->cc; S->out->m[S->out->n - 1].stopcc = n->stopcc;
             S->pnx = n->p[0]; S->pny = n->p[1]; S->pdep = n->p[2];
         } else {                                           /* ct_arc_mill: the arc as it came (its chords) */
             ps_copy(S, n->k0, n->k1, n->sc);
@@ -338,7 +339,7 @@ static void ps_run_moves(PSm *S, const Move *m, int nm, MB *out) {
         if (type == 0 || type == 1) sc = NULL;
         double feed = type == 0 ? -2.0 : m[k].feed;         /* bnci_wr_lin: G0 feed -2 */
         const double ep[3] = { m[e].p.x, m[e].p.y, m[e].p.z };
-        int cc = 0; for (int j = k; j <= e; j++) if (m[j].cc) cc = m[j].cc;
+        int cc = 0, stc = 0; for (int j = k; j <= e; j++) { if (m[j].cc) cc = m[j].cc; stc |= m[j].stopcc; }
         if (type == 0) { st = 0; ps_flush(S); ps_copy(S, k, e, NULL); }
         else if (type == 1 && st != PS_RESET && fabs(ep[0] - sp[0]) <= CAM_SYS_TOL && fabs(ep[1] - sp[1]) <= CAM_SYS_TOL
                  && fabs(ep[2] - sp[2]) <= CAM_SYS_TOL) {   /* a repeated point is not in Mastercam's NCI (ct_lin_mill drops it when the
@@ -349,7 +350,7 @@ static void ps_run_moves(PSm *S, const Move *m, int nm, MB *out) {
         }
         else if (st == PS_RESET || (st != PS_ACTIVE && sf != feed)) { st = 0; ps_flush(S); ps_copy(S, k, e, sc); }
         else {
-            SmNode *n = ps_new(S); n->type = type; n->cc = cc; memcpy(n->p, ep, sizeof n->p); n->feed = feed; n->k0 = k; n->k1 = e; n->sc = sc;
+            SmNode *n = ps_new(S); n->type = type; n->cc = cc; n->stopcc = stc; memcpy(n->p, ep, sizeof n->p); n->feed = feed; n->k0 = k; n->k1 = e; n->sc = sc;
             if (type != 1) { n->c[0] = sc ? sc->cx : m[k].cx; n->c[1] = sc ? sc->cy : m[k].cy; n->c[2] = ep[2];
                 n->keep = fabs(ep[0] - m[k - 1].p.x) < 1e-6 && fabs(ep[1] - m[k - 1].p.y) < 1e-6; }   /* NCI arc +0x5a (nci_write.c) */
             if (st != PS_ACTIVE || !S->head) {               /* the list's start: the state's point */
@@ -357,7 +358,7 @@ static void ps_run_moves(PSm *S, const Move *m, int nm, MB *out) {
             ps_append(S, n);
         }
         memcpy(sp, ep, sizeof sp); sf = feed;
-        if (cc == 140) ps_flush(S);                         /* stop_cc's 1004 record after it: flush */
+        if (cc == 140 || stc) ps_flush(S);                  /* stop_cc's 1004 record after it: flush */
         k = e;
     }
     ps_flush(S);                                            /* the section's end (-3) */

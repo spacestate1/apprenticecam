@@ -161,7 +161,14 @@ int tw_prop_rows(const Tool *t, TwPRow *o, int cap) {
     P(TWP_BUTTON, 132, "Coolant", 0); if (n <= cap) o[n - 1].tip = "Canned text coolant settings";
     P(TWP_CHECK, 133, "Metric", 0); if (n <= cap) o[n - 1].tip = "Select the checkbox if the assembly is metric. Leave the checkbox unchecked if the assembly is inches.";
     P(TWP_GROUP, 0, "General", 1);
-    P(TWP_TEXT, 140, "Name:", 1); P(TWP_TEXT, 141, "Description:", 1); P(TWP_TEXT, 142, "Manufacturer's tool code:", 1);
+    P(TWP_TEXT, 140, "Name:", 1); P(TWP_TEXT, 141, "Description:", 1);
+    /* toolpropertiesview.baml General grid row 4: TextBlock GeneralMfgNameTextBlock_Text "Manufacturer name:" and a CatalogDataManagerView
+       (catalogdatamanagerview.baml: ComboBox SelectionBox, DisplayMemberPath Name, SelectedValuePath ID, ItemsSource Items, SelectedValue
+       = SelectedItem two-way) with DataContext ManufacturerManager = ItemManufacturerDataManagerViewModel (SelectedItem =
+       TlAssemblyItemViewModel.TlManufacturerID). NOT PORTED: the Add button (Button_3, "Add a new manufacturer to the list.") and the
+       items' Edit / Remove buttons (CatalogDataEditor) */
+    P(TWP_COMBO, 138, "Manufacturer name:", 1);
+    P(TWP_TEXT, 142, "Manufacturer's tool code:", 1);
     P(TWP_NUM, 113, "Required pilot diameter:", 1); P(TWP_NUM, 114, "Helix Angle:", 1); P(TWP_COMBO, 134, "Helix Type:", 1);
     P(TWP_TEXT, 143, "Chuck:", 1);
     int ty = t->type;
@@ -230,11 +237,18 @@ void tw_prop_set(Tool *t, int id, double dv) {        /* a committed edit (the v
     case 121: t->peck1 = dv; break; case 122: t->peck2 = dv; break; case 123: t->peck_clear = dv; break; case 124: t->dwell = dv; break; case 125: t->chipbreak = dv; break;
     }
 }
+static const TlMfr *tw_mfr_tab;
 int tw_prop_combo(const Tool *t, int id, const char *const **items, int *cur) {
     if (id == 130) { *items = TW_DIRS; *cur = t->spindle_dir >= 0 && t->spindle_dir < 3 ? t->spindle_dir : 0; return 3; }
     if (id == 134) { *items = TW_HELIX; *cur = t->helix_type >= 0 && t->helix_type < 4 ? t->helix_type : 0; return 4; }
     if (id == 137) { *items = TW_CYCLES; *cur = t->cycle >= 0 && t->cycle < 20 ? t->cycle : 0; return 20; }
     if (id == 131) { int nm = tw_materials(items); *cur = -1; for (int i = 0; i < nm; i++) if (!strcmp(tw_mats[i], t->mat_name)) *cur = i; return nm; }
+    if (id == 138) {   /* SelectedValue = the tool's TlManufacturerID: no item with that ID (or none set) = no selection (-1) */
+        static TlMfr m[256]; static const char *it[256]; static int nm = -1;
+        if (nm < 0) { nm = toollib_catalog_manufacturers(m, 256); for (int i = 0; i < nm; i++) it[i] = m[i].name; }
+        *items = it; *cur = -1; for (int i = 0; i < nm; i++) if (t->has_mfr && !memcmp(m[i].id, t->mfr, 16)) *cur = i;
+        tw_mfr_tab = m; return nm;
+    }
     *items = NULL; *cur = 0; return 0;
 }
 void tw_prop_set_combo(Tool *t, int id, int ns) {      /* the combos' setters (the material: only a change; a blank one stays blank on item 0) */
@@ -244,6 +258,7 @@ void tw_prop_set_combo(Tool *t, int id, int ns) {      /* the combos' setters (t
     else if (id == 134) { if (ns != cur) t->helix_type = ns; }
     else if (id == 137) { if (ns != cur) t->cycle = ns; }
     else if (id == 131) { if (ns != cur && (cur >= 0 || ns != 0)) snprintf(t->mat_name, sizeof t->mat_name, "%s", tw_mats[ns]); }
+    else if (id == 138) { if (ns != cur) { memcpy(t->mfr, tw_mfr_tab[ns].id, 16); t->has_mfr = 1; } }   /* SetSelectedId: TlManufacturerID := the item's ID */
 }
 int tw_prop_check(const Tool *t, int id) { return id == 133 ? t->is_metric != 0 : id == 135 ? t->is_rough != 0 : id == 136 ? t->is_finish != 0 : 0; }
 void tw_prop_set_check(Tool *t, int id, int on) { if (id == 133) t->is_metric = on; else if (id == 135) t->is_rough = on; else if (id == 136) t->is_finish = on; }

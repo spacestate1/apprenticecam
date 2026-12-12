@@ -16,6 +16,8 @@ typedef struct {
     int metric;               /* MpEnv.metric (initial met_tool$ / IsMetric) */
     int product;              /* MpEnv.product: 0 mill, 1 router (lathe / wire are not posted here: user decision P4) */
     const int *ops; int nops; /* 0-based F.ops indexes (written in F.ops order, nci_ascii) */
+    const char *rec_path;     /* the file the machine / control / group / plane records are read from (NULL = the part's own file): a
+                                 part without a file or with groups changed here (mcam_saveops.h mcam_post_image) */
 } MpPostReq;
 
 /* posts into OUT. Returns 1 ok (*nmsgs = the run messages the post printed, see stderr; *last_msg the last one, may be

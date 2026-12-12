@@ -235,3 +235,37 @@ persistence of sec. 5 (window position, sort, widths) is not reproduced.
 - **Corpus check** (<user-parts>, 17 parts, the scratchpad tool lvlscan over mcam_load): no part shows fewer entities -
   8 parts have main level 1 and one level; the 9 buckle parts have main level 6 with levels 1..6 all in the record's visible list
   (level 1 is hidden by the main-level rule, then made visible again by the list). Every entity is on a visible level.
+
+## Level Manager (manager mode, `DAT_1809af313 = 0`; branch vid-levels 2026-12-12)
+Checked against the tutorial bs5zE-IUq14 17:48-19:02 (Mastercam 2020: guide only). Every rule below is from the 2017 decomp:
+- **Rows** = the Display radio's filter over level_list (FUN_18047c950; Used FUN_18047cb60 d3 680-720: entity count != 0 **or the main
+  level**; Named / Used or named / Range as section 2). The radio is the `list_level` global the picker also uses (core_ui `ldlg_radio`,
+  workspace LevelListDisplay). Row fill FUN_18047d890 (d4 828-878): number, Visible mark (isVisible), name and level set (the stored name
+  split on '~': FUN_1804788a0 d3 1085-1117, separator "~~~" at .rdata 1805f95f8), `getEntityCount`.
+- **Entity count** (`LevelData::getEntityCount` @180245cc0 = the node's +4; filled when the manager opens by FUN_18047c640 d3 1750-1810:
+  `resetEntityCount(-1)`, then every entity of mask 0x1f1fff (get_raw_ent) `updEntCountForLevel(level, 1)`, except a solid 0x10000 whose
+  byte +0x70 has bit 4 and a 0x800 entity with a null +0x68). The only callers of updEntCountForLevel / resetEntityCount are FUN_18047c640
+  and FUN_1802531d0 (Ghidra CallersOf 2026-12-12). So **solids count** (the tutorial's level 1 = 1 = the solid). core_ui
+  `level_ent_count`: the part's Ents (not Ent.gen), its Solids, and the bodies made here (sbodies, level of the feature that made them;
+  Boolean tool bodies and deleted solids left out).
+  **Bit 4 = the Boolean tool solid** (checked 2026-12-12): `sld_solid_is_tool` (mcgeomsld @1800ccef0, ~/mastercam-re/work/sldnext/d1.c
+  4285-4335) reads the tool's ent, sets +0x70 |= 4 (the same ent offset FUN_18047c640 tests: its ent buffer local_2958, the flags
+  local_28e8 = +0x70), rewrite_ent and UpdateLevelsManagerAndCounts. So Mastercam leaves a Boolean's tool bodies out of the count. Ours:
+  Body.tool for the bodies made here and, new, Solid.tool = SOLID_ID +0x70 & 4 for the part's (mcam_load.c sld_ids[4]). (formats/
+  solid_history.md calls +0x70 bit 4 "rolled back"; the tool meaning is the one sld_solid_is_tool sets - not checked which other
+  writers set it.)
+- **Main level**: column 0 image 0x65bc (others 0x65bd; image list d4 459-473, item image = level == main_level d4 163); the row filled
+  0x00FFFF (yellow), 0x00FF00 when selected (d4 232-239).
+- **Number 1359** = main_level (FUN_18047b6b0 d3 247). Enter / kill focus on a modified edit (FUN_180476d10 -> FUN_180477e30 d3 428-600):
+  text not starting with '-', n > 0; a missing level made visible (setLevel(n,1,1)); SetMainLevel(n); FUN_18047bba0(row, 1) = the level
+  visible. core_ui `level_mgr_set_main`.
+- **Name 1313** = the main level's name. EN_UPDATE of a modified edit (FUN_180477b20 d2 599-705) renames the Number's level at every
+  keystroke (only when that level has a row), trimmed, the level set kept as "~~~" + set; Enter / kill focus the same (FUN_180476bb0).
+  core_ui `level_mgr_rename`.
+- NOT PORTED (greyed / absent, said in the code): Level set 1315 (Enter posts UWM_ENDLABELEDIT to the row, FUN_180476d80), the in-place
+  edits, the toolbar, the main-level-visible / only-main-visible check boxes, the right-click menus, the Delete key, the open-time cleanup
+  of empty unnamed levels (FUN_18047b6b0 d3 216-224).
+- Change Levels (opmanres 516): the 2017 template has no Name / Level set fields and its group is "Level Number"
+  (exports/opmanres_dialogs.tsv 516): the 2020 dialog of the tutorial differs; nothing to change.
+- Tests: script steps `lmgr` (dump: `lmgr number .. name .. radio ..` + `lmrow N vis V name 'X' ents C set 'S' [main]`) and
+  `lmgrset:num=N | name=TEXT (typed key by key) | radio=K` (viewer-qt testhooks.cpp, managers.cpp LevelsManager::testSet).

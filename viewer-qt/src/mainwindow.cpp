@@ -19,11 +19,19 @@
 #include "dialogs8.h"
 #include "lfacedlg.h"
 #include "lmiscdlg.h"
+#include "fbmdlg.h"
+#include "manualdlg.h"
+#include "autodrilldlg.h"
+#include "xformopdlg.h"
 #include "probedlg.h"
 #include "plseldlg.h"
 #include "homedlg.h"
 #include "flowdlg.h"
 #include "hstchoptdlg.h"
+#include "chainmgrdlg.h"
+#include "regenprogress.h"
+#include <QThread>
+#include <QEventLoop>
 #include <QClipboard>
 #include <QScreen>
 #include <QTimer>
@@ -75,6 +83,7 @@
 #include <QPlainTextEdit>
 #include <QRadioButton>
 #include <QGroupBox>
+#include <QGridLayout>
 #include <QButtonGroup>
 #include <QPushButton>
 #include "cp1252.h"
@@ -177,6 +186,34 @@ static void hook_key_press_end(void) {                             /* the run en
     for (HeldEvent &h : q) { if (h.to) QCoreApplication::postEvent(h.to, h.e); else delete h.e; }
 }
 static void hook_tm_closed(void) { }
+extern bool g_qt_scripting;
+extern "C" { extern int (*sld_slow_hook)(void (*fn)(void *), void *ctx, const char *what); void ocs_abort_set(int on); double ocs_progress(void); }
+/* a solid's history replay (sld_names.cpp) or another long solid computation, run on a worker thread so that the windows stay painted and it can be cancelled
+   (ours; the op dialog's OK does the same, opdlg.cpp runJob): the first 250 ms are only waited for (nothing shown, no event handled), then the progress window
+   comes up and input goes to it alone (InputHold). Cancel stops OpenCASCADE at its next break test; what it was run for then fails with "cancelled".
+   0 = not run here (a script, a worker thread, another computation running): the caller runs it itself */
+static int hook_sld_slow(void (*fn)(void *), void *ctx, const char *what) {
+    static const char *test = getenv("MCAMUI_SLOW_TEST");       /* tests: run so in a script too; "cancel" = Cancel pressed when the window shows */
+    if (!g_mw || g_regen_busy || QThread::currentThread() != qApp->thread() || (g_qt_scripting && !test)) return 0;
+    QThread *t = QThread::create([fn, ctx] { fn(ctx); });
+    t->setStackSize(64u << 20); t->start();
+    if (!t->wait(test ? 1 : 250)) {
+        bool busy0 = g_regen_busy; g_regen_busy = true;
+        InputHold hold; qApp->installEventFilter(&hold);
+        RegenProgress prog(g_mw, true, QString()); prog.setLabelText(QString::fromUtf8(what && what[0] ? what : "Rebuilding the solid...")); prog.setRange(0, 1000);
+        hold.allow = &prog;
+        prog.onCancel = [&] { ocs_abort_set(1); prog.setLabelText("Cancelling..."); };
+        QEventLoop loop; QTimer tick; int ticks = 0;
+        QObject::connect(t, &QThread::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&tick, &QTimer::timeout, &prog, [&] { ticks++; prog.setValue((int)(ocs_progress() * 999)); if (test && !strcmp(test, "cancel") && ticks == 3) prog.fire(); });
+        prog.show(); prog.raise(); tick.start(test ? 20 : 100);
+        if (!t->isFinished()) loop.exec();
+        t->wait(); tick.stop(); prog.hide(); qApp->removeEventFilter(&hold); g_regen_busy = busy0;
+        if (test) printf("    slow run: %d tick(s)\n", ticks);
+        g_mw->view()->reGL();
+    }
+    delete t; return 1;
+}
 /* the system units changed (core_ui cui_units_set): the current configuration's items read again, then the graphics / dialogs
    (ChangeConfiguration -> ReadCfgFile; FUN_180170520 -> RefreshStatusBar) */
 static void hook_config_reload(void) { qc_reload_config(); if (g_mw) { g_mw->syncMisc(); g_mw->view()->redraw(); } }
@@ -192,8 +229,10 @@ static int hook_flow_data(int *F, int *G, double *E, int ndrive) {
     if (g_qt_scripting || !g_mw) { printf("    (Flowline data F %d G %d tol %g drives %d: %s)\n", *F, *G, *E, ndrive, cui_script_flow[0] ? cui_script_flow : "OK"); return -1; }
     return g_mw->flowData(F, G, E, ndrive);
 }
+extern bool g_qt_script_run;   /* a test script runs: the core's Yes / No questions take askyes's answer even inside a widget step
+                                   (opdlgset:cancel=1 -> ctour_toolpaths' keepOp question, X9F-2) */
 static int hook_ask_yes_no(const char *cap, const char *text) {
-    if (g_qt_scripting || !g_mw) { printf("    (asked \"%s\": %s)\n", cap, cui_script_yes ? "Yes" : "No"); return cui_script_yes; }
+    if (g_qt_scripting || g_qt_script_run || !g_mw) { printf("    (asked \"%s\": %s)\n", cap, cui_script_yes ? "Yes" : "No"); return cui_script_yes; }
     return QMessageBox::question(g_mw, QString::fromUtf8(cap), QString::fromUtf8(text), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes;
 }
 /* a message box with a check box (core_ui cui_hooks.message_check): L-14, mclathe CToolModWarning dialog 3275 (static 503 + check 500
@@ -376,6 +415,7 @@ static int hook_note_dialog(char *text, size_t n, int *radio) {
 static void hook_solids_cleared(void) { ex_mode = 0; }                 /* solids_clear: the Extrude command ends (mcamui hook_solids_cleared) */
 static int hook_msg_open(const char **t, const char **x) { return g_mw && g_mw->msgShown(t, x); }   /* core_ui cui_extrude_script */
 static void hook_msg_close(void) { if (g_mw) g_mw->msgClose(); }
+bool g_qt_script_run;
 bool g_qt_scripting;                                                   /* testhooks: a MCAMUI_SCRIPT step runs (mcamui runs the whole script before its first frame) */
 static void hook_ov_extra(float **pv, int *pn, int *pcap) {
     chain_ov_holes(pv, pn, pcap);                                       /* core_ui: the picked drill points (mcamui ov_extra order) */
@@ -404,6 +444,7 @@ MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(paren
     cui_hooks.view_port = hook_view_port; cui_hooks.chain_ok = hook_chain_ok; cui_hooks.chain_ask_unselect_all = hook_chain_ask;
     cui_hooks.selrun_dialog = hook_selrun;                /* Home > Change Level / Set All (core_ui cui_attr.c) */
     cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.flow_data = hook_flow_data; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file;
+    sld_slow_hook = hook_sld_slow;
     cui_hooks.key_press = hook_key_press; cui_hooks.key_press_end = hook_key_press_end;
     cui_hooks.ask_real = hook_ask_real;                 /* get_angle / get_real (cui_draft_dim.c) */
     cui_hooks.note_dialog = hook_note_dialog;           /* Drafting > Note (cui_draft_note.c) */
@@ -444,13 +485,22 @@ MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(paren
        other file = FUN_180170520 (core_ui cui_units_change: the scale question, the units, the configuration read again) */
     connect(backstage_, &Backstage::configuration, this, [this] {
         showBackstage(false);
+        /* + the Start / Exit page's "Startup settings" > "Configuration" combo (mccoreres 317 control 2056, CfgPageStartExitDialog):
+           the start-up configuration file; selecting one writes UserCfg and Startup-Units = that file's units (mccore FUN_1801ad0c0 ->
+           FUN_1801c6ed0, "M" / "I"), Cancel puts the old value back (FUN_180170520 l.3127-3130). It does not follow the Current:
+           combo (formats/units.md 10). Ours: stored on OK; the page's other controls are NOT PORTED */
         QDialog d(this); d.setWindowTitle("System Configuration");
-        auto *lay = new QHBoxLayout(&d); lay->addWidget(new QLabel("Current:", &d));
-        auto *cb = new QComboBox(&d); cb->addItem(QString::fromUtf8(cui_units_config(0))); cb->addItem(QString::fromUtf8(cui_units_config(1)));
-        cb->setCurrentIndex(tp_metric() ? 1 : 0); cb->setMinimumWidth(240); lay->addWidget(cb);
-        auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d); lay->addWidget(bb);
+        auto *lay = new QGridLayout(&d); lay->addWidget(new QLabel("Current:", &d), 0, 0);
+        auto *cb = new QComboBox(&d); cb->setObjectName("cfgCurrent"); cb->addItem(QString::fromUtf8(cui_units_config(0))); cb->addItem(QString::fromUtf8(cui_units_config(1)));
+        cb->setCurrentIndex(tp_metric() ? 1 : 0); cb->setMinimumWidth(240); lay->addWidget(cb, 0, 1);
+        auto *gb = new QGroupBox("Startup settings", &d); auto *gl = new QHBoxLayout(gb); gl->addWidget(new QLabel("Configuration", gb));
+        auto *sb = new QComboBox(gb); sb->setObjectName("cfgStartup"); sb->addItem(QString::fromUtf8(cui_units_config(0))); sb->addItem(QString::fromUtf8(cui_units_config(1)));
+        sb->setCurrentIndex(cui_startup_units() ? 1 : 0); gl->addWidget(sb); lay->addWidget(gb, 1, 0, 1, 2);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d); lay->addWidget(bb, 2, 0, 1, 2);
         connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept); connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-        if (d.exec() == QDialog::Accepted && cui_units_change(cb->currentIndex() == 1)) { syncMisc(); view()->redraw(); }
+        if (d.exec() != QDialog::Accepted) return;
+        cui_startup_units_store(sb->currentIndex() == 1);
+        if (cui_units_change(cb->currentIndex() == 1)) { syncMisc(); view()->redraw(); }
     });
     buildRibbon();
     buildQat();
@@ -507,6 +557,7 @@ bool MainWindow::localRun(const QString &t, bool probe) {
     if (has(t, "Regenerate all dirty operations")) RL(view_->withGL([] { op_regen_dirty(); }); refreshAll());
     if (has(t, "Backplot selected")) RL(view_->withGL([] { bp_start(); if (bp_on) bp_frame_still(); }); syncMisc());   /* OMbackplotSelectedOperations -> classic Backplot (core_ui); a dirty op: dialog 977 first */
     if (has(t, "Verify selected")) RL(view_->withGL([] { vf_start(); if (vf_on) vf_frame_still(); }); updateStatusShade(); syncMisc());   /* OMverifySelectedOperations -> the stock-removal simulation (verify.c, ours) */
+    if (has(t, "Toggle posting")) RL(op_toggle_posting(); tpm_->refresh());   /* toolbar 804 0x823f -> PostGhostSelectedOperations(-1) (core_ui cui_dirty.c) */
     if (has(t, "Toggle display")) RL(show_tp = !show_tp);
     if (has(t, "Hide rapid")) RL(show_rapid = !show_rapid);
     /* the File commands match by label; View > "Save" (OnGViewSave "Save Graphics View") and "New" (NewWorksheet
@@ -538,6 +589,16 @@ bool MainWindow::localRun(const QString &t, bool probe) {
         QString f = rlFt_;
         view_->withGL([f] { if (f == "doDraft_REGENERATE_ALL") dim_regen_all_cmd(); else if (f == "doDraft_REGENERATE_VALIDATE") dim_regen_validate_cmd(); else selrun_start(SR_DFREGEN); });
         redrawView(); refreshAll(); return true;
+    }
+    if (rlFtSet_ && rlFt_ == "xform_toolpath_dialog") {       /* Toolpaths > Toolpath Transform (mcmill @1801a2640; core_ui cui_xformop.c) */
+        if (!loaded || F.nops < 1) return false;
+        if (probe) return true;
+        view_->withGL([] { if (geo_cmd) geo_cancel(); xfop_open(-1); }); refreshAll(); return true;
+    }
+    if (rlFtSet_ && rlFt_ == "stock_model_dialog") {          /* Toolpaths > Stock Model (mcmill @1801a24a0; core_ui cui_stockmodel.c) */
+        if (!loaded || F.nops < 1) return false;
+        if (probe) return true;
+        view_->withGL([] { if (geo_cmd) geo_cancel(); smop_open(-1); }); refreshAll(); return true;
     }
     if (rlFtSet_ && rlFt_ == "break_draft_XH_CD") {           /* Drafting > Break Into Lines (mccadutil break_draft_XH_CD; core_ui cui_dim.c) */
         if (probe) return true;
@@ -690,17 +751,23 @@ bool MainWindow::mcFunction(const QString &fn, bool probe) {
     F("OnViewRight", in->viewPush(); view_std_animated(5));          /* CommonPlaneMenu 0x8026 */
     F("OnViewLeft", in->viewPush(); view_std_animated(6));           /* CommonPlaneMenu 0x81a8 */
     F("OnViewIsometric", in->viewPush(); view_std_animated(7));      /* CommonPlaneMenu 0x8027 */
+    F("OnViewDynamicRotation", dynrot_start());                     /* 0x802a -> FUN_1801d0b30(view, 8) -> gview_proc("D") -> FUN_1801ac500 (core_ui cui_sel.c dynrot_*) */
     if (fn == "OnScreenRepaint" || fn == "OnScreenRegenerate") { if (!probe) view_->withGL([] { if (loaded) scene_reupload(); }); return true; }
     /* the display modes (S-15, decomp/shade15/handlers.c): OnShadeWire / OnShadeShaded / OnShadeShadedOutline -> DoShadeWire (render_cfg 1)
        / DoShadeShaded (3) / DoShadeShadedOutline (4); the status bar's OnStatusDisplayWireAll / ShadedAll / ShadedOutlined post those
        (post_FT_command "OnShadeWire" / "OnShadeShaded" / "OnShadeShadedOutline", 0x1804718a0 / 0x1804717e0 / 0x180471840). Dimmed / No
-       Hidden (render_cfg 2) are not ported. */
+       Hidden: OnShadeWireDimmed 0x1804716e0 / OnShadeWireHidden 0x180471760 -> DoShadeWireDimmed / DoShadeWireHidden (render_cfg 2), the
+       status bar's OnStatusDisplayWireDimmed 0x180471900 / OnStatusDisplayWireHidden 0x180471960 post them (scene.c scene_shade_wire2). */
     F("OnShadeWire", scene_shade(1); updateStatusShade());
     F("OnShadeShaded", scene_shade(3); updateStatusShade());
     F("OnShadeShadedOutline", scene_shade(4); updateStatusShade());
     F("OnStatusDisplayWireAll", scene_shade(1); updateStatusShade());
     F("OnStatusDisplayShadedAll", scene_shade(3); updateStatusShade());
     F("OnStatusDisplayShadedOutlined", scene_shade(4); updateStatusShade());
+    F("OnShadeWireDimmed", scene_shade_wire2(1); updateStatusShade());
+    F("OnShadeWireHidden", scene_shade_wire2(0); updateStatusShade());
+    F("OnStatusDisplayWireDimmed", scene_shade_wire2(1); updateStatusShade());
+    F("OnStatusDisplayWireHidden", scene_shade_wire2(0); updateStatusShade());
     F("OnShadeToggle", scene_shade_toggle(); updateStatusShade());              /* Alt+S, 0x180471590 */
     F("OnShadeTranslucentToggle", scene_translucent_toggle(); updateStatusShade());   /* Ctrl+T, 0x1804715f0: only with shading on */
     F("OnHideToolpath", show_tp = !show_tp);
@@ -886,6 +953,12 @@ void MainWindow::buildRibbon() {
                             connect(a, &QAction::triggered, this, [this, which] { view_->withGL([which] { if (which == 1) lfinish_open(); else if (which == 2) lrough_open(); else if (which == 3) ldrill_open(); else if (which == 4) lcutoff_open(); else if (which == 5) lthread_open(); else if (which == 6) lgroove_open(); else lface_open(); }); refreshAll(); syncMisc(); });
                             galActs_ << qMakePair(a, nm); galKeys_ << (t.name + (t.context.isEmpty() ? QString() : "@" + t.context) + "|" + key); items << a; continue;
                         }
+                        /* Auto Drill (menu "autodrill" FUN_180012320; core_ui cui_autodrill.c): the 2D galleries' */
+                        if (nm == "Auto Drill" && occ == 1 && e.gname.startsWith("2D ")) {
+                            QAction *a = new QAction(gi, nm, this); a->setToolTip(galleryTip(key, nm));
+                            connect(a, &QAction::triggered, this, [this] { view_->withGL([] { autodrill_open(); }); refreshAll(); });
+                            galActs_ << qMakePair(a, nm); galKeys_ << (t.name + (t.context.isEmpty() ? QString() : "@" + t.context) + "|" + key); items << a; continue;
+                        }
                         bool ok = gt != 0;
                         QString pick = gt && cam_type_is_3d(gt) ? QString::fromUtf8(cam_type_label(gt)) : nm;
                         QAction *a = new QAction(ok ? gi : QIcon(gi.pixmap(gs, QIcon::Disabled)), nm, this);
@@ -1005,7 +1078,7 @@ void MainWindow::buildDocks() {
     ViewInput *vin = viewInput(view_);
     /* the auto-highlight rule (core_ui cui_autohl_active): idle general selection (config 4001) unless a point pick runs */
     vin->hlActive = [this] { CuiHlState s = {}; s.blocked = stack_->currentWidget() == backstage_ || show_tm || (cdlg_open && !cdlg_picking) || (ldlg_open && !ldlg_picking) || bpo_open;
-                             s.point_pick = rotposPick_ || ex_pick || lk_pick || az_pick || (an_cmd && an_cmd != AN_AREA && (an_cmd != AN_ANGLE || an_angle_wants_pos())) || st_point_pick(); s.entity_pick = cdlg_picking || ldlg_picking || analyze_pick || (an_cmd && an_cmd != AN_AREA && !an_angle_wants_pos()) || srf_cmd || tb_pick == 1;   /* + a Surfaces command's get_event (cui_surf.c) */   /* mcamui autohl_active */
+                             s.point_pick = rotposPick_ || dynrot_phase == 1 || ex_pick || lk_pick || az_pick || (an_cmd && an_cmd != AN_AREA && (an_cmd != AN_ANGLE || an_angle_wants_pos())) || st_point_pick(); s.entity_pick = cdlg_picking || ldlg_picking || analyze_pick || (an_cmd && an_cmd != AN_AREA && !an_angle_wants_pos()) || srf_cmd || tb_pick == 1;   /* + a Surfaces command's get_event (cui_surf.c) */   /* mcamui autohl_active */
                              s.ex_mode = ex_mode; s.ex_phase = ex_phase; s.cam_chaining = (cam_mode && !show_params) || geo_chaining;   /* chaining (phase 4), a wireframe chain command's chain_it */
                              s.geo_cmd = geo_cmd; s.geo_need = geo_cmd ? geo_need() : 0; return cui_autohl_active(&s) != 0; };
     /* a drawing command takes its pick where the button went down (OnLButtonDown FUN_1801ca2c0 posts 0x8030 with the
@@ -1017,9 +1090,11 @@ void MainWindow::buildDocks() {
     connect(vin, &ViewInput::chainChanged, this, [this] { refreshAll(); });
     connect(vin, &ViewInput::zoomed, this, [this] { refreshAll(); });
     connect(vin, &ViewInput::extrudeChanged, this, [this] { redrawView(); if (geo_cmd == G_BBOX && !bb_dragging()) refreshAll(); });   /* the Bounding Box panel's sizes after a push-pull commit */   /* an arrow drag moved / ended (core_ui ex_drag_*) */
-    connect(vin, &ViewInput::cursorWorld, this, [this](double x, double y, double, bool in, bool) {
-        /* X / Y panes: ribbonui.dll templates "X:   0000.00000" (empty "X:   0.00000") -> 5 decimals */
+    connect(vin, &ViewInput::cursorWorld, this, [this](double x, double y, double z, bool in, bool) {
+        /* X / Y panes: ribbonui.dll templates "X:   0000.00000" (empty "X:   0.00000") -> 5 decimals; mastercam.dll FUN_1803b2d90:
+           "%s   %.5f" (the AutoCursor bar's labels + ":"), and the Set Z Depth button's face "%.5f" of the point's Z, 0 when |Z| <= tol */
         sx_->setText(QString::asprintf("X:   %.5f", in ? x : 0.0)); sy_->setText(QString::asprintf("Y:   %.5f", in ? y : 0.0));
+        if (zSet_) zSet_->setText(QString::asprintf("%.5f", in && fabs(z) > mc_systol.tol ? z : 0.0));
     });
     CommandSink sink{ [this](const QString &t) { return localRun(t, true); },
                       [this](const QString &t) { UiCmd c; c.text = t; c.tip = t; invoke(c); } };
@@ -1033,7 +1108,7 @@ void MainWindow::buildDocks() {
     connect(tpm_, &ToolpathsManager::selectionChanged, this, [this] { view_->redraw(); });
     connect(lm_, &LevelsManager::levelsChanged, this, [this] { refreshAll(); });   /* a level shown / hidden: redraw (FUN_18047bcc0) */
     connect(tpm_, &ToolpathsManager::paramsRow, this, [this](int op) { openOpParams(op); });
-    connect(tpm_, &ToolpathsManager::geomRow, this, [this](int op) { view_->withGL([op] { dpm_open(op); }); refreshAll(); });   /* core_ui cui_drillpm.c */
+    connect(tpm_, &ToolpathsManager::geomRow, this, [this](int op) { view_->withGL([op] { if (!hco_geom_open(op) && !cm_geom_open(op)) dpm_open(op); }); refreshAll(); });   /* EditSelectedGeometry2: a 2D HST op's Chain Options (core_ui cui_hstchopt.c), a drill op's Drill Point Manager (cui_drillpm.c) */
     connect(tpm_, &ToolpathsManager::propsRow, this, [this](int page, int group) { mg_edit_group(group, page); syncMisc(); tpm_->refresh(); });   /* EditGroup (core_ui cui_stock.c / cui_grpprops.c) */
     connect(tpm_, &ToolpathsManager::menuRun, this, [this](int item) { opMenuRun(item); });
     tpm_->menuHas = [](int) { return true; };          /* every front-end item exists since phase 8 (Edit Common Parameters, Rename) */
@@ -1116,24 +1191,23 @@ void MainWindow::setManagerTab(int k) { showManager(k); }
 /* status bar = the STATUS_BAR of the BCGP ribbon XML (ribbonuires.dll): X / Y panes (RibbonStatusBarPane, ribbonui.dll
    templates "X:   0000.00000" / empty "X:   0.00000" -> 5 decimals), Z depth (Select Z Depth button + RibbonZDepthComboBox
    "Z:"), CPlane 2D/3D, CPLANE / TPLANE / WCS popups, then the display buttons (IDR_BCGP_IMAGE_STATUS_GROUP_5, 14 px cells:
-   Wireframe, Dimmed, No Hidden, Outline Shaded, Shaded, Translucency). The popup buttons' runtime face text format is NOT
-   DECODED (the panes live in ribbonui.dll, no Ghidra project): shown as their XML name + the active plane's name (MastercamPlanes::GetActiveName 0x1802c56d0, the same name the buttons' tooltips show: FUN_180488b40) - syncHome. */
+   Wireframe, Dimmed, No Hidden, Outline Shaded, Shaded, Translucency). The runtime panes: formats/statusbar.md (buildStatusZ,
+   buildStatusPlanes in statusbar.cpp). */
 void MainWindow::buildStatus() {
     QStatusBar *sb = statusBar();
     sx_ = new QLabel("X:   0.00000"); sx_->setMinimumWidth(130);
     sy_ = new QLabel("Y:   0.00000"); sy_->setMinimumWidth(130);
-    sz_ = new QLabel("Z:   0.00000"); sz_->setMinimumWidth(110);   /* construction depth (always 0 here) */
     /* UpdateStatusBarText (core_ui cui_status_text): pane 0's text, ours a label before the X / Y / Z panes, shown once set */
     sst_ = new QLabel; sst_->hide(); sb->addWidget(sst_);
-    sb->addWidget(sx_); sb->addWidget(sy_); sb->addWidget(sz_);
+    sb->addWidget(sx_); sb->addWidget(sy_);
+    buildStatusZ(sb);
     /* Backplot: UpdateStatusBarText "X:%1.4f   Y:%1.4f  Z:%1.4f" (backplot.md 4.4) replaces the panes while backplotting (mcamui draw_status) */
     sbp_ = new QLabel; sbp_->setMinimumWidth(400); sbp_->hide(); sb->addWidget(sbp_);
     d3_ = new QToolButton; d3_->setAutoRaise(true); d3_->setMinimumWidth(34); d3_->setToolTip(cmdLabel("OnScreen2D3DToggle"));   /* CPlane 2D / 3D (core_ui constr_toggle_3d) */
     d3_->setFixedHeight(sx_->sizeHint().height());       /* the bar's height as with the label it replaces (the view's size must not change) */
     connect(d3_, &QToolButton::clicked, this, [this] { mcFunction("OnScreen2D3DToggle", false); });
     sb->addWidget(d3_);
-    static const char *pl[] = { "CPLANE", "TPLANE", "WCS" };
-    for (int i = 0; i < 3; i++) { auto *l = new QLabel(QString("%1  Top").arg(pl[i])); l->setMinimumWidth(100); l->setAlignment(Qt::AlignCenter); sb->addWidget(l); splab_[i] = l; }
+    buildStatusPlanes(sb);
     /* N13-8: the Selection Bar's solid buttons GSSolidBody / GSSolidFace (ribbonuires IDR_BCGP_RIBBON_XML, the Home category's
        ELEMENTS outside its panels: ids 53394 "Select Solid body" / 53396 "Select Solid face", INDEX_SMALL 68 / 70 of
        IDR_BCGP_IMAGE_CATEGORY_SMALL_0; tooltips = their menu text, cmd_labels.tsv / opmanres 1917 / 1916) - checkable, each toggles
@@ -1154,7 +1228,6 @@ void MainWindow::buildStatus() {
         auto *b = new QToolButton; b->setAutoRaise(true); b->setCheckable(true); b->setIconSize(QSize(14, 14));
         b->setIcon(Icons::icon(QString("#strip14:IDR_BCGP_IMAGE_STATUS_GROUP_5.png:%1").arg(i), 14, 14));
         b->setToolTip(cmdLabel(fn[i]));
-        b->setEnabled(i == 0 || i == 3 || i == 4 || i == 5);    /* Dimmed / No Hidden: not ported (item 17) */
         connect(b, &QToolButton::clicked, this, [this, i] { mcFunction(fn[i], false); });   /* fn[] is static */
         sb->addPermanentWidget(b); shade_[i] = b;
     }
@@ -1193,9 +1266,10 @@ void MainWindow::runPendingGen() {
 void MainWindow::updateStatusShade() {
     if (!shade_[0]) return;
     /* OnUpdateDisplayWireAll / ShadedOutlined / ShadedAll (0x1804724e0 / 0x1804724c0 / 0x1804724a0): checked = render_cfg 1 / 4 / 3;
+       OnUpdateDisplayWireDimmed / WireHidden (0x180472500 / 0x180472520): render_cfg 2 with RENDER_CFG +8 bit 1 set / clear;
        OnUpdateShadeTranslucentToggle (0x1804727d0): enabled with render_cfg > 2, checked = gl_fulltime_translucent */
     int rc = scene_render_cfg();
-    for (int i = 0; i < 6; i++) shade_[i]->setChecked((i == 0 && rc == 1) || (i == 3 && rc == 4) || (i == 4 && rc == 3) || (i == 5 && (solid_mode ? solid_mode == 2 : shade_transl)));
+    for (int i = 0; i < 6; i++) shade_[i]->setChecked((i == 0 && rc == 1) || (i == 1 && scene_wire_dimmed_checked()) || (i == 2 && scene_wire_hidden_checked()) || (i == 3 && rc == 4) || (i == 4 && rc == 3) || (i == 5 && (solid_mode ? solid_mode == 2 : shade_transl)));
     shade_[5]->setEnabled(rc > 2);
 }
 
@@ -1211,6 +1285,7 @@ void MainWindow::updateTitle() {
 void MainWindow::refreshAll() {
     tpm_->refresh(); sm_->refresh(); lm_->refresh(); rm_->refresh(recent_); backstage_->refresh(); if (pm_) pm_->refresh();
     updateTitle(); updateEnabled(); syncHome(); updateSelBar(); redrawView();
+    for (FloatDlg *d : std::initializer_list<FloatDlg *>{ clDlg_, atDlg_ }) if (d && d->isVisible() && !selrun_dlg) d->hide();   /* closed by a script step (chlevelok / setallok): no copy left over the view */
 }
 /* Home > Attributes / Organize state: the ribbon combos show the main attributes (the selection's values in Mastercam's own combos:
    NOT DECODED, ours: the main ones), the 2D / 3D button, the status bar's Z = the construction depth */
@@ -1221,9 +1296,7 @@ void MainWindow::syncHome() {
         else if (!cb->lineEdit()->hasFocus()) cb->setEditText(id == 53422 ? QString::number(constr_depth, 'f', 4) : QString::number(geo_level));
     }
     if (d3_) d3_->setText(cfg_constr_3d ? "3D" : "2D");
-    if (sz_) sz_->setText(QString("Z:   %1").arg(constr_depth, 0, 'f', 5));
-    { static const char *pl[3] = { "CPLANE", "TPLANE", "WCS" }; static const int ty[3] = { 0, 1, 3 };
-      for (int i = 0; i < 3; i++) if (splab_[i]) splab_[i]->setText(QString("%1  %2").arg(pl[i], QString::fromUtf8(qc_plane_active_name(ty[i])))); }
+    for (int i = 0; i < 3; i++) if (splab_[i]) splab_[i]->setText(planeFace(i));   /* RepaintActivePlaneInfo -> FUN_1800937c0 */
 }
 void MainWindow::syncMiscSlot() { syncMisc(); refreshAll(); }
 /* the Plane Selection 1085 (core_ui cui_plsel.c) while get_plane_info runs; hidden while its X / Y / Z point pick runs (SelectionCue:
@@ -1401,7 +1474,7 @@ void MainWindow::syncGeo() {
         shownGeo_ = pc; shownLayout_ = geo_panel_layout;
         if (pc) {
             geo_->rebuild();
-            geoDock_->setWindowTitle(QString::fromUtf8(geo_name(geo_cmd)));
+            geoDock_->setWindowTitle(QString::fromUtf8(geo_panel_title(geo_cmd)));
             if (geoDock_->isClosed()) { geoDock_->toggleView(true); }
             geoDock_->setAsCurrentTab();
         } else {
@@ -1461,10 +1534,15 @@ void MainWindow::syncFillet() {
     }
     if (!up) return;
     if (fl_cham == FL_VAR || fl_cham == FL_FXF) flDock_->setWindowTitle(fl_cham == FL_VAR ? "Variable Radius Fillet" : "Face to Face Fillet");   /* sld 821 / 723 */
-    else if (flDock_->windowTitle() != "Constant Radius Fillet") flDock_->setWindowTitle("Constant Radius Fillet");
+    else if (FL_IS_CHAM(fl_cham)) {   /* SolidsChamferApp FUN_1801ba9a0: CreateInFunctionPnl(dialog, sld 0x390 / 0x391 / 0x392 by P+0 type; decomp/vid_solids/cham4.c) */
+        const char *t = fl_cham == 1 ? "One Distance Chamfer" : fl_cham == 2 ? "Two Distance Chamfer" : "Distance and Angle Chamfer";   /* sld 912 / 913 / 914 */
+        if (flDock_->windowTitle() != t) flDock_->setWindowTitle(t);
+    }
+    else if (flDock_->windowTitle() != "Constant Radius Fillet") flDock_->setWindowTitle("Constant Radius Fillet");   /* FUN_1801bce60: sld 823 */
     if (!g_qt_scripting) view_->withGL([] { fl_panel_frame(); });
     fl_->refresh();
 }
+QString MainWindow::flDockTitle() const { return flDock_ ? flDock_->windowTitle() : QString(); }
 void MainWindow::flButton(int code) {                    /* 0 OK (0x2bd), 1 OK-New / OK-Regen (0x2c0), 2 Cancel (0x2be), 3 the Solid Selection's OK */
     view_->withGL([code] { if (!fl_mode) return; if (code == 3) fl_sel_done(); else if (code == 2) fl_cancel(); else fl_accept(code); });
     refreshAll();
@@ -1472,6 +1550,39 @@ void MainWindow::flButton(int code) {                    /* 0 OK (0x2bd), 1 OK-N
 void MainWindow::exButton(int code) {                    /* 0x2bd OK / 0x2c0 OK-New (Apply) or OK-Regen / 0x2be Cancel */
     view_->withGL([code] { if (!(ex_mode && ex_phase)) return; if (code == 0) ex_accept(0); else if (code == 1) ex_accept(1); else { ex_log("panel Cancel pressed"); ex_cancel(); } });
     refreshAll();
+}
+/* FUN_1800f4d80: CFastPointDlg modal at the view's top-left; OK -> parse_pnt -> the point taken as the pick (core_ui fp_enter) */
+void MainWindow::showFastPoint(int initial) {
+    auto *d = new FastPointDialog(view_->widget(), initial); d->setAttribute(Qt::WA_DeleteOnClose);
+    connect(d, &FastPointDialog::entered, this, [this](const QString &t) { QByteArray b = t.toUtf8(); view_->withGL([b] { fp_enter(b.constData()); }); refreshAll(); redrawView(); });
+    d->open(); d->activateWindow(); d->edit()->setFocus();
+}
+/* Qt key -> the Windows virtual-key code FUN_1800f73c0 reads (wParam): letters / digits as themselves, the numeric pad 0x60-0x69 /
+   0x6d / 0x6e, the main row's '-' 0xbd / '.' 0xbe, Space 0x20 */
+static int qtKeyVk(const QKeyEvent *k) {
+    int q = k->key(); bool pad = k->modifiers() & Qt::KeypadModifier;
+    if (q >= Qt::Key_0 && q <= Qt::Key_9) return pad ? 0x60 + (q - Qt::Key_0) : '0' + (q - Qt::Key_0);
+    if (q >= Qt::Key_A && q <= Qt::Key_Z) return 'A' + (q - Qt::Key_A);
+    if (q == Qt::Key_Space) return ' ';
+    if (q == Qt::Key_Minus) return pad ? 0x6d : 0xbd;
+    if (q == Qt::Key_Period) return pad ? 0x6e : 0xbe;
+    return 0;
+}
+/* the access-key character of a key (ManagedViewControllerImpl::ProcessAccessKey: new string({(sbyte)VK, 0}), IsNullOrWhiteSpace -> none,
+   AccessKeyManager upper-cases it): the VK codes below 0x80 are ASCII - letters, digits, the numeric pad 0..9 = 0x60..0x69 ('`', 'a'..'i'),
+   F1..F12 = 0x70..0x7B ('p'..'{'), the pad's * + , - . / = 0x6A..0x6F; Tab / Enter / Space are white space (none); keys whose VK is not
+   ASCII text (0xBA.. OEM keys) match no panel text: 0 */
+static char accessKeyChar(const QKeyEvent *k) {
+    int q = k->key(); bool pad = k->modifiers() & Qt::KeypadModifier; int vk = 0;
+    if (q >= Qt::Key_0 && q <= Qt::Key_9) vk = pad ? 0x60 + (q - Qt::Key_0) : '0' + (q - Qt::Key_0);
+    else if (q >= Qt::Key_A && q <= Qt::Key_Z) vk = 'A' + (q - Qt::Key_A);
+    else if (q >= Qt::Key_F1 && q <= Qt::Key_F12) vk = 0x70 + (q - Qt::Key_F1);
+    else if (pad && q == Qt::Key_Asterisk) vk = 0x6a; else if (pad && q == Qt::Key_Plus) vk = 0x6b; else if (pad && q == Qt::Key_Minus) vk = 0x6d;
+    else if (pad && q == Qt::Key_Period) vk = 0x6e; else if (pad && q == Qt::Key_Slash) vk = 0x6f;
+    else if (q == Qt::Key_Delete) vk = 0x2e; else if (q == Qt::Key_Insert) vk = 0x2d; else if (q == Qt::Key_Home) vk = 0x24; else if (q == Qt::Key_End) vk = 0x23;
+    else if (q == Qt::Key_PageUp) vk = 0x21; else if (q == Qt::Key_PageDown) vk = 0x22; else if (q >= Qt::Key_Left && q <= Qt::Key_Down) vk = 0x25 + (q - Qt::Key_Left);
+    if (!vk || vk >= 0x80 || isspace(vk)) return 0;
+    return (char)toupper(vk);
 }
 void MainWindow::showAcSettings() {
     auto *d = new AcSettingsDialog(this); d->setAttribute(Qt::WA_DeleteOnClose);
@@ -1490,6 +1601,12 @@ void MainWindow::viewClick(float x, float y) {
 }
 void MainWindow::viewClickIn(float x, float y) {
     if (hco_idle()) return;                              /* the 2D HST Chain Options dialog's get_event: window messages only (core_ui cui_hstchopt.c) */
+    if (cm_picking()) { int e2 = pick_entity(x, y); if (e2 >= 0) view_->withGL([e2] { cm_pick_ent(e2); }); redrawView(); refreshAll(); return; }   /* the Chain Manager's Select from graphics (select_ent 4209) */
+    if (cm_idle()) return;                               /* the Chain Manager's loop: get_event(.., 0x200, ..) - window messages only (core_ui cui_chainmgr.c) */
+    if (dynrot_phase == 1) {                             /* Dynamic Rotation's point_proc (opmanres 1967): the AutoCursor point is the pivot */
+        double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); V3 p = { w[0], w[1], w[2] }; geo_snap(&p, NULL, -1, 0);
+        double pv[3] = { p.x, p.y, p.z }; dynrot_pick(pv, qc_dyn_free); redrawView(); refreshAll(); return;
+    }
     if (rotposPick_) {                                   /* Alt+F12: the clicked point becomes the rotation centre */
         double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w);
         int e2 = pick_entity(x, y);                      /* on an entity: its nearest end / centre */
@@ -1520,7 +1637,8 @@ void MainWindow::viewClickIn(float x, float y) {
     if (tb_pick == 2) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); tb_click_pt(w[0], w[1]); refreshAll(); return; }
     if (lk_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); lk_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* a miss = the construction depth, as mcamui */
     if (st_point_pick()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); st_pick_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* Stock Setup picks (core_ui cui_stock.c) */
-    if (st_pick == ST_PICK_SOLID) { st_solid_click(x, y); refreshAll(); return; }   /* Stock Setup 528: the solid pick (core_ui cui_stock.c) */
+    if (st_pick == ST_PICK_SOLID) { st_solid_click(x, y); refreshAll(); return; }
+    if (fbm_pick) { view_->withGL([x, y] { fbm_pick_click(x, y); }); refreshAll(); return; }   /* FBM Drill: sld_select_one_solid before the dialog (core_ui cui_fbmdlg.c) */   /* Stock Setup 528: the solid pick (core_ui cui_stock.c) */
     if (drv_pick && !show_params) {                       /* a 3D op's drive / check prompt (core_ui cui_chain.c drv_click); Shift = sld_array_pick's
                                                              GetAsyncKeyState(VK_SHIFT): a face's tangent faces */
         int sh = viewInput(view_) && (viewInput(view_)->clickMods & Qt::ShiftModifier) ? 1 : 0;
@@ -1571,9 +1689,12 @@ void MainWindow::viewClickIn(float x, float y) {
     if (geo_cmd && geo_need()) {                         /* drawing: a point (AutoCursor) or an entity (core_ui geo_click) */
         double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w);
         bool ctrl = (QApplication::keyboardModifiers() & Qt::ControlModifier) != 0;
+        geo_click_alt = (QApplication::keyboardModifiers() & Qt::AltModifier) != 0;
         view_->withGL([&] { geo_click(x, y, w, ctrl); });
+        geo_click_alt = 0;
         refreshAll(); return;
     }
+    if (cam_mode == CAM_POINT && !show_params) { view_->withGL([&] { point_click(x, y); }); refreshAll(); return; }   /* Point: the AutoCursor point / the position (core_ui) */
     int psol = -1, e = pick_entity_gs(x, y, &psol);     /* the general selection: an entity, else a part solid (core_ui cui_sel.c) */
     /* a double-click with no command running: the properties dialog of the entity / part solid under the cursor (core_ui
        analyze_dblclick; user report 2026-10-24) */
@@ -1652,7 +1773,16 @@ void MainWindow::syncChain() {
         if (!chainDlg_->isVisible() || chain_win_new) { chainDlg_->refresh(); place(chainDlg_); chainDlg_->show(); chain_win_new = 0; }
         else chainDlg_->refresh();
     } else if (chainDlg_->isVisible()) chainDlg_->hide();
-    if (pts) {
+    bool ptd = pts && cam_mode == CAM_POINT;             /* Point: its own dialog (opmanres 25612) */
+    if (!pointDlg_) {
+        pointDlg_ = new PointDialog(this);
+        connect(pointDlg_, &PointDialog::changed, this, [this] { redrawView(); });
+        connect(pointDlg_, &PointDialog::ok, this, [this] { view_->withGL([] { drill_ok(); }); refreshAll(); });
+        connect(pointDlg_, &FloatDlg::closeClicked, this, [this] { chainClose(); });
+    }
+    if (ptd) { pointDlg_->refresh(); if (!pointDlg_->isVisible() || chain_win_new) { place(pointDlg_); pointDlg_->show(); chain_win_new = 0; } }
+    else if (pointDlg_->isVisible()) pointDlg_->hide();
+    if (pts && !ptd) {
         drillDlg_->refresh();
         if (!drillDlg_->isVisible() || chain_win_new) { place(drillDlg_); drillDlg_->show(); chain_win_new = 0; }
     } else if (drillDlg_->isVisible()) drillDlg_->hide();
@@ -1716,6 +1846,8 @@ void MainWindow::chainOk() {
 void MainWindow::syncOps() {
     if (g_qt_scripting) return;
     syncHstChainOpt(this, [this](const std::function<void()> &fn) { view_->withGL(fn); }, [this] { redrawView(); refreshAll(); });   /* 2D HST Chain Options 25671 */
+    syncChainMgr(this, [this](const std::function<void()> &fn) { view_->withGL(fn); }, [this] { redrawView(); refreshAll(); });   /* the Chain Manager 2665 */
+    syncHstColors(this, [this](const std::function<void()> &fn) { view_->withGL(fn); }, [this] { redrawView(); refreshAll(); });   /* Preview Chains Colors 25672 */
     if (!opDlg_) {
         opDlg_ = new OpDialog(this);
         opDlg_->withGL = [this](const std::function<void()> &fn) { view_->withGL(fn); };
@@ -1872,8 +2004,8 @@ private:
 };
 
 /* the graphics-window right-click menu: the "Right mouse button menu" dropdown of CONFIG/default.mtb (FUNCTION /
-   SEPARATOR / DDCOMMAND = a submenu), item text = the command's menu string (cmd_labels.tsv); unported functions
-   greyed (as the QAT); with the mini toolbar above it. Not while a wireframe command runs (mcamui: !geo_cmd).
+   SEPARATOR / DDCOMMAND = a submenu), item text = the command's menu string (cmd_labels.tsv), its image; unported functions
+   greyed (as the QAT); with the mini toolbar above it; at the click point (FUN_1801c9660). Not while a wireframe command runs (mcamui: !geo_cmd).
    mcamui.c draw_graphics_menu */
 void MainWindow::viewMenu(const QPoint &global) {
     if (rmb_main < 0 || geo_cmd) return;
@@ -1910,8 +2042,13 @@ void MainWindow::viewMenu(const QPoint &global) {
                 continue;
             }
             QString fn = QString::fromUtf8(it.fn);
-            QAction *a = menu->addAction(cmdLabel(fn));       /* text only (mcamui gm_level draws no images) */
+            /* FUN_1801c9660 (mastercam.dll, Ghidra 2026-12-12): the menu goes to g_pContextMenuManager->ShowPopupMenu (vtable +0x28) at
+               the click point (GetCursorPos when it is (-1, -1)), or to UIMiniToolbar with the same HMENU; a BCGP popup item shows its
+               command's image (the command manager's image of the ribbon / QAT command, viewer/ui/icon_map.tsv) */
+            QAction *a = menu->addAction(Icons::icon(fn), cmdLabel(fn));
             a->setEnabled(mcFunction(fn, true));
+            /* an item without a port: greyed, said */
+            if (!a->isEnabled()) { a->setToolTip(QString("%1: NOT DECODED / NOT PORTED").arg(fn)); menu->setToolTipsVisible(true); }
             connect(a, &QAction::triggered, this, [this, fn] { mcFunction(fn, false); });
         }
     };
@@ -2048,19 +2185,36 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text0 && selrun_kind && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Escape)) {   /* select_ents' End Selection / Esc */
             bool ok = k->key() != Qt::Key_Escape; view_->withGL([ok] { selrun_end(ok ? 1 : 0); }); refreshAll(); return true; }
         if (!text0 && paste_pending && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Escape)) { view_->withGL([] { paste_clip(); }); refreshAll(); return true; }
+        /* the main frame's PreTranslateMessage (FUN_18026ad90, decomp/align/mc_strrefs.c:99-160) runs, before the accelerators, the
+           AutoCursor bar's key handler (FUN_1800f73c0: Fast Point, core_ui fp_key), then FunctionPanelDialog::ProcessAccessKey (every
+           key but Esc to the active function panel's access keys, GeoPanel::accessKey), then Delete -> delete_entities */
+        if (!text0 && !k->isAutoRepeat()) {
+            int vk = qtKeyVk(k), c = vk ? fp_key(vk, (k->modifiers() & Qt::AltModifier) != 0, (k->modifiers() & Qt::ControlModifier) != 0, (k->modifiers() & Qt::ShiftModifier) != 0) : 0;
+            if (c) { showFastPoint(c); return true; }
+            /* the Temporary Midpoints key N is FUN_1800f73c0's too (its power-key branch), so before the panel's access keys */
+            if (k->key() == Qt::Key_N && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)) && geo_tmid_key()) { redrawView(); return true; }
+        }
+        /* ProcessAccessKey: WM_KEYDOWN only (Alt held / F10 = WM_SYSKEYDOWN never come), every key but Esc, Ctrl / Shift not looked at;
+           the managed side gets (char)VK (GeoPanel::accessKey) */
+        if (!text0 && !(k->modifiers() & Qt::AltModifier) && k->key() != Qt::Key_Escape && k->key() != Qt::Key_F10 && geo_ && geo_cmd && geoDock_
+            && !geoDock_->isClosed() && geo_->accessKey(accessKeyChar(k))) return true;
         if (keymap(k)) return true;
         /* the keys mcamui handles after the keymap: Esc ends a point pick (Alt+F12), Delete removes the selected
            entities (an operation selected in the tree: deleting it is not ported here - phase 6) */
         QWidget *fw = QApplication::focusWidget();
         bool text = qobject_cast<QLineEdit *>(fw) || qobject_cast<QTextEdit *>(fw) || qobject_cast<QPlainTextEdit *>(fw) || qobject_cast<QAbstractSpinBox *>(fw)
                     || qobject_cast<QLineEdit *>(o);
+        if (!text && k->key() == Qt::Key_Escape && cm_picking()) { view_->withGL([] { cm_pick_ent(-1); }); redrawView(); refreshAll(); return true; }   /* Select from graphics ends */
+        if (!text && k->key() == Qt::Key_Escape && cm_idle()) { view_->withGL([] { cm_cmd(2); }); redrawView(); refreshAll(); return true; }   /* the Chain Manager: OnCancel FUN_180205ea0 */
         if (!text && k->key() == Qt::Key_Escape && hco_idle()) { view_->withGL([] { hco_cancel(); }); redrawView(); refreshAll(); return true; }   /* the 2D HST Chain Options dialog: IDCANCEL (FUN_1802d06f0) */
         if (!text && k->key() == Qt::Key_Escape && st_pick) { st_pick_escape(); refreshAll(); return true; }   /* the Stock Setup's pick ends (mcamui) */
+        if (!text && k->key() == Qt::Key_Escape && fbm_pick) { fbm_pick_escape(); refreshAll(); return true; }   /* FBM Drill: the solid pick cancelled (core_ui cui_fbmdlg.c) */
         if (!text && k->key() == Qt::Key_Escape && show_stock_setup) { st_cancel(); refreshAll(); return true; }   /* the sheet's Cancel */
         if (!text && tb_pick && !zoom_window && (k->key() == Qt::Key_Escape || k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter)) {   /* Position...: Enter ends, Esc (core_ui tb_key) */
             tb_key(k->key() != Qt::Key_Escape); syncOps(); refreshAll(); return true; }
         if (!text && k->key() == Qt::Key_Escape && pp_hide_on && !zoom_window) { pp_hide_end(); syncOps(); redrawView(); return true; }   /* batch 12: "Press <ESC> when done" */
         if (!text && k->key() == Qt::Key_Escape && an_cmd) { view_->withGL([] { an_end(); }); refreshAll(); redrawView(); return true; }   /* Analyze Distance: get_event != 0 ends the command */
+        if (!text && k->key() == Qt::Key_Escape && dynrot_phase == 1) { dynrot_end(); redrawView(); refreshAll(); return true; }   /* point_proc: no point -> EndProcess, nothing changes (FUN_1801ac500) */
         if (!text && k->key() == Qt::Key_Escape && (zoom_window || analyze_pick || rotposPick_ || lk_pick)) {   /* mcamui's Esc chain */
             zoom_window = analyze_pick = 0; zw_active = 0; rotposPick_ = false; lk_pick = 0; cam_msg[0] = 0; if (ViewInput *in = viewInput(view_)) in->zoomDrag = false; redrawView(); return true; }
         if (!text && k->key() == Qt::Key_Escape && cf_picking) { cf_pick_cancel(); refreshAll(); return true; }   /* select_ent 280 cancelled: the dialog comes back unchanged */
@@ -2120,6 +2274,9 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         /* Delete goes by the focused window (formats/align_ops.md 2): the Toolpaths manager -> its ops (COpMgrTree::ExecuteKeymap
            VK_DELETE -> OMOnDeleteKey; consumed even with nothing selected there); anywhere else -> delete_entities (the main frame's
            PreTranslateMessage) */
+        /* the tree's keymap 'P' (COpMgrTree::ExecuteKeymap case 0x50 -> OMOnPKey -> OnPKey = PostGhostSelectedOperations(-1), decomp/opman_tree_all.c
+           l.17438 / l.20697) */
+        if (!text && k->key() == Qt::Key_P && !(k->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) && tpmFocused()) { if (!show_params) { op_toggle_posting(); tpm_->refresh(); } return true; }
         if (!text && k->key() == Qt::Key_Delete && tpmFocused()) { if (!show_params) { tpm_group_hit = tpm_->currentIsGroup(); view_->withGL([] { delete_selected_op(); }); refreshAll(); } return true; }
         if (!text && k->key() == Qt::Key_Delete && (nselected > 0 || sld_sel_count() > 0)) { view_->withGL([] { delete_selected_ents(); }); refreshAll(); return true; }
     }
@@ -2133,7 +2290,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
 bool MainWindow::escIdle(QWidget *aw) const {
     if (g_regen_busy || (aw && aw != this)) return false;
     if (bp_on || vf_on || drv_pick || xdyn_on() || ds_running() || bb_selecting() || bb_dragging() || srf_solid_selecting() || chain_sketching() || wm_rg_wait
-        || plg_picking() || lco_pick || zd_picking() || tb_pick || st_pick || show_stock_setup || geo_cmd || srf_cmd || ex_mode || fl_mode || mp_mode || ex_drag || show_params || cam_mode
+        || plg_picking() || cm_open || lco_pick || zd_picking() || tb_pick || st_pick || show_stock_setup || geo_cmd || srf_cmd || ex_mode || fl_mode || mp_mode || ex_drag || show_params || cam_mode
         || show_chain_opts || show_tm || tedit_index > -2 || cool.open || selrun_kind || paste_pending || ns_deleting || zoom_window || analyze_pick
         || lk_pick || pp_hide_on || az_i >= 0 || show_gridset || show_help || copyImagePick_ || rotposPick_ || stack_->currentWidget() == backstage_) return false;
     return true;
@@ -2193,7 +2350,7 @@ void MainWindow::syncMisc() {
     if (bp_on && bp_show_cs) { bool f = !csDlg_->isVisible(); csDlg_->refresh(); if (f) { centre(csDlg_); csDlg_->show(); } } else if (csDlg_->isVisible()) csDlg_->hide();
     if (sst_ && cui_status_gen != sstGen_) { sstGen_ = cui_status_gen; sst_->setText(QString::fromUtf8(cui_status)); sst_->setVisible(cui_status[0] != 0); }
     if (sbp_) { bool on = bp_on != 0; if (on) { char t[120]; bp_status_text(t, sizeof t); sbp_->setText(t); }
-                sbp_->setVisible(on); sx_->setVisible(!on); sy_->setVisible(!on); sz_->setVisible(!on); }
+                sbp_->setVisible(on); sx_->setVisible(!on); sy_->setVisible(!on); zSel_->setVisible(!on); zSet_->setVisible(!on); }
     if (vf_on) {
         if (!g_qt_scripting) view_->withGL([] { vf_frame_still(); });
         bool fresh = !vfWin_->isVisible() || vf_newwin; vfWin_->refresh();
@@ -2226,6 +2383,9 @@ void MainWindow::syncMisc() {
         if (show_lface && lface_opcode == d->opcode() && !lco_pick) {   /* hidden while the Cutoff page's X Tangent Point pick runs (lco_pick 2) */ bool f = !d->isVisible(); d->refresh(); if (f) { centre(d); d->show(); } d->raise(); } else if (d->isVisible()) d->hide();
     }
     /* the new Lathe misc op sheet (core_ui cui_lmisc.c: lathe_stock_flip 0x1801a4050 .. -> edit_lathe_operation; formats/lathe_part_handling.md 9) */
+    if (!fbmDlg_) { fbmDlg_ = new FbmDialog(this); fbmDlg_->hide(); reg(fbmDlg_); connect(fbmDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                    fbmDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_fbmdlg) { bool f = !fbmDlg_->isVisible(); fbmDlg_->refresh(); if (f) { centre(fbmDlg_); fbmDlg_->show(); } fbmDlg_->raise(); } else if (fbmDlg_->isVisible()) fbmDlg_->hide();   /* FBM Drill (core_ui cui_fbmdlg.c) */
     if (!lmiscDlg_) { lmiscDlg_ = new LmiscDialog(this); lmiscDlg_->hide(); reg(lmiscDlg_); connect(lmiscDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
                       lmiscDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (show_lmisc) { bool f = !lmiscDlg_->isVisible(); lmiscDlg_->refresh(); if (f) { centre(lmiscDlg_); lmiscDlg_->show(); } if (!lmc_open) lmiscDlg_->raise(); } else if (lmiscDlg_->isVisible()) lmiscDlg_->hide();
@@ -2234,6 +2394,21 @@ void MainWindow::syncMisc() {
                     lmcDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     lmiscDlg_->setEnabled(!(show_lmisc && lmc_open));
     if (show_lmisc && lmc_open) { bool f = !lmcDlg_->isVisible(); lmcDlg_->refresh(); if (f) { centre(lmcDlg_); lmcDlg_->show(); } lmcDlg_->raise(); } else if (lmcDlg_->isVisible()) lmcDlg_->hide();
+    /* Manual Entry (core_ui cui_manual.c, mcmillres 716) */
+    if (!manDlg_) { manDlg_ = new ManualDialog(this); manDlg_->hide(); reg(manDlg_); connect(manDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                    manDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_manual) { bool f = !manDlg_->isVisible(); manDlg_->refresh(); if (f) { centre(manDlg_); manDlg_->show(); } manDlg_->raise(); } else if (manDlg_->isVisible()) manDlg_->hide();
+    /* Auto Drill's sheet (core_ui cui_autodrill.c) */
+    if (!adDlg_) { adDlg_ = new AutoDrillDialog(this); adDlg_->hide(); reg(adDlg_); connect(adDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                   adDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_autodrill) { bool f = !adDlg_->isVisible(); adDlg_->refresh(); if (f) { centre(adDlg_); adDlg_->show(); } adDlg_->raise(); } else if (adDlg_->isVisible()) { adDlg_->hide(); refreshAll(); }
+    /* the Transform operation's sheet (core_ui cui_xformop.c) */
+    if (!xfopDlg_) { xfopDlg_ = new XformOpDialog(XFOP_SHEET, this); xfopDlg_->hide(); reg(xfopDlg_); connect(xfopDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                     xfopDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_xfop) { bool f = !xfopDlg_->isVisible(); xfopDlg_->refresh(); if (f) { centre(xfopDlg_); xfopDlg_->show(); } xfopDlg_->raise(); } else if (xfopDlg_->isVisible()) xfopDlg_->hide();
+    if (!smopDlg_) { smopDlg_ = new XformOpDialog(SMOP_SHEET, this); smopDlg_->hide(); reg(smopDlg_); connect(smopDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                     smopDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_smop) { bool f = !smopDlg_->isVisible(); smopDlg_->refresh(); if (f) { centre(smopDlg_); smopDlg_->show(); } smopDlg_->raise(); } else if (smopDlg_->isVisible()) smopDlg_->hide();
     /* the Probing dialog of a Probe op (core_ui cui_probe.c, mcproberes 101; Mastercam: DoModal) */
     if (!probeDlg_) { probeDlg_ = new ProbeDialog(this); probeDlg_->hide(); reg(probeDlg_); connect(probeDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
                       probeDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }

@@ -282,6 +282,25 @@ static int add_imported(SldNew *n, const Solid *S) {
     o->type = SLD_OP_BODY; o->cls = SLD_CLS_BODY; o->name[0] = 0; o->id = 0; o->x40 = 0; o->x41 = 0x0c;
     if (S->opc & 0x100) { o->x40 = 1; o->x41 = (uint8_t)S->opc; }   /* mp-colors: Set Feature (FUN_180265a90) */
     n->fcol = S->fcol; n->nfcol = S->nfcol;                         /* mp-colors: face colours (mcam_saveops.c sld_brick_colors) */
+    /* TPR-5 (formats/model_prep_toolpaths.md 6): the SldToolPOps a Model Prep step moved here (FUN_1801fe830 / FUN_180268570: inserted after the
+       body op, their links kept) - their bytes; ids, centres, the solid's eptr and the op id are written by the save (mcam_saveops.c) */
+    int si = (int)(S - F.solids); n->solid_idx = si + 1;
+    TprMoved *tm = malloc(sizeof *tm);
+    for (int i = 0, c = tpr_moved_count(si); tm && i < c; i++) {
+        if (!tpr_moved_get(si, i, tm)) { snprintf(n->why, sizeof n->why, "a moved toolpath op has more than %d ids (a limit here)", TPR_SLOTS); free(tm); return 0; }
+        if (tm->from_eptr && !n->from_eptr) { n->from_eptr = tm->from_eptr; n->from_idn = tm->from_idn; }
+        if (tm->dropped) { if (n->ndrop < 64) n->drop_link[n->ndrop++] = tm->link; continue; }   /* FUN_180267ed0: out of the history */
+        if (tm->ver < 0x1a) { snprintf(n->why, sizeof n->why, "a moved toolpath op of ops version 0x%x (re-encoding below 0x1a is not ported)", tm->ver); free(tm); return 0; }
+        SldOp *no = realloc(n->ops, sizeof(SldOp) * (size_t)(n->nops + 1)); if (!no) break;
+        n->ops = no; SldOp *o = &n->ops[n->nops++]; memset(o, 0, sizeof *o);
+        o->type = 0x18; o->cls = SLD_CLS_RAW; o->raw = malloc(tm->n + 1); memcpy(o->raw, tm->raw, tm->n); o->nraw = tm->n;
+        o->tp_eptr_off = tm->eptr_off; o->tp_opid_off = tm->opid_off; o->tp_ver_off = tm->base_n >= 6 ? tm->base_n - 6 : 0; o->tp_link = tm->link;
+        o->tp_ns = tm->ns; o->tp_id_off = malloc(sizeof(size_t) * (size_t)(tm->ns + 1)); o->tp_pt_off = malloc(sizeof(size_t) * (size_t)(tm->ns + 1));
+        o->tp_kind = malloc(sizeof(int) * (size_t)(tm->ns + 1)); o->tp_ent = malloc(sizeof(int) * (size_t)(tm->ns + 1));
+        for (int q = 0; q < tm->ns; q++) { o->tp_id_off[q] = tm->id_off[q]; o->tp_pt_off[q] = tm->pt_off[q]; o->tp_kind[q] = tm->kind_s[q]; o->tp_ent[q] = tm->ent[q]; }
+        n->ntp++;
+    }
+    free(tm);
     return 1;
 }
 
@@ -355,6 +374,7 @@ int sld_new_build(SldNew **out) {
           n->level = t0 >= 0 && t0 < nfeats && feats[t0].level ? feats[t0].level : geo_level;
           n->color = t0 >= 0 && t0 < nfeats && feats[t0].color ? feats[t0].color : cfg_solid_color; }
         n->expanded = (uint8_t)(b < 512 && sm_body_init ? sm_body_open[b] != 0 : 1);
+        if (bd->nobody) { snprintf(n->why, sizeof n->why, "its first op failed at the regeneration (no body): writing a solid with its ops and no body is NOT DECODED"); continue; }   /* FUN_1802677f0 keeps it so (solid25.h) */
         if (!bd->occ) { snprintf(n->why, sizeof n->why, "not an OpenCASCADE body"); continue; }
         if (bd->deleted) { n->hidden = 1; continue; }        /* ours: a deleted solid (sld_delete) is not written, nor its history */
         if (bd->tool) n->hidden = 1;                          /* a Boolean's tool solid: hidden unless a written Boolean op names it (below): then it is a solid of its own, flagged as a tool */

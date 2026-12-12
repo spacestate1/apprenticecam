@@ -43,7 +43,7 @@ ViewOverlay::ViewOverlay(QWidget *parent, ViewInput *in) : QWidget(parent), in_(
 }
 void ViewOverlay::paintEvent(QPaintEvent *) {
     QPainter p(this);
-    if (loaded && ncchains && chain_dlg_shown()) {
+    if (loaded && ((ncchains && chain_dlg_shown()) || cm_open)) {   /* (the Chain Manager: FUN_180210560 DrawChainArrow per root item) */
         /* chain direction arrows (core_ui chain_arrows: draw_chain_direction / draw_chain_end_direction -> DisplayChainArrow,
            GrArrow 0.1 x view height, head 13 x 1.07 px, shaft radius head / 5, colour palette 4 / 86 by the background,
            end arrows palette 12; drawn flat, as mcamui.c draw_cam "chainarrows") */
@@ -163,6 +163,9 @@ void ViewInput::press(QMouseEvent *e, bool dbl) {
     last_ = down_ = e->position().toPoint();
     setViewport();
     if (e->button() == Qt::LeftButton) dbl_ = dbl;
+    if (dynrot_phase == 2) {                               /* Dynamic Rotation: read_immed_cur_pos - any mouse button ends it, the view stays (FUN_1801ac500) */
+        api_->withGL([] { dynrot_end(); }); drag_ = 0; ov_->update(); api_->redraw(); emit chainChanged(); return;
+    }
     if (e->button() == Qt::LeftButton && loaded && chain_window_drag()) {   /* Window chaining rectangle (mcamui zw_active 2) */
         winDrag = true; winA = winB = down_; ov_->update(); return;
     }
@@ -291,6 +294,11 @@ void ViewInput::move(QMouseEvent *e) {
        (RotateObject: free mode config 33002 = y, else turntable); with Shift it pans with the cursor
        (config 33009 'Middle button/wheel' = useShfToSpin swaps the two). The left button never moves
        the view: it selects. */
+    if (dynrot_phase == 2 && !drag_ && (dx || dy)) {          /* Dynamic Rotation: each cursor move = FUN_1801cf670 (RotateObject, the same mode / axis keys) */
+        int axm = !qc_dyn_free ? 0 : holdAxis ? holdAxis : (e->modifiers() & Qt::ControlModifier) ? 1 : keyX_ ? 2 : keyY_ ? 3 : keyZ_ ? 4 : 0;
+        dynrot_step(axm, p.x(), vh - p.y(), dx, -dy);
+        ov_->update(); api_->redraw();
+    }
     if (drag_ == 2 && (dx || dy)) {
         if (mbPan_) view_pan_px(dx, -dy);
         else if (qc_dyn_free) {                                 /* RotateObject: Ctrl / X / Y / Z hold one axis */
@@ -355,6 +363,7 @@ void GLView::withGL(const std::function<void()> &fn) {
     if (--depth_ == 0) doneCurrent();
     update();
 }
+void GLView::reGL() { if (ready_ && depth_ > 0) makeCurrent(); }
 void GLView::initializeGL() {
     glew_once();
     ready_ = true;
@@ -413,6 +422,7 @@ void EglView::withGL(const std::function<void()> &fn) {
     view_w = width(); view_h = height();             /* the view size before a part is opened and fitted */
     fn(); update();
 }
+void EglView::reGL() { if (ok_) eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_ctx); }
 QImage EglView::render() {
     if (!ok_ || width() <= 0 || height() <= 0) return QImage();
     eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_ctx);

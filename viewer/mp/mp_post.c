@@ -8,6 +8,7 @@
 #include "mp_int.h"
 #include "nci_ascii.h"
 #include "mp_post.h"
+#include "mp_prm.h"
 
 /* mp_run_prm.c (MD / CD overrides, rd_md$ / rd_cd$, op parameters) is reached only through weak references (mp_int.h,
    mp_nciloop.c), which do not pull an object out of a static library (the app's mcamcore); without it the run silently uses
@@ -15,7 +16,7 @@
 int mp_run_override_md_cd(MpRun *r);
 __attribute__((used)) static int (*const mp_post_link_prm)(MpRun *) = mp_run_override_md_cd;
 
-int mp_post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsgs, char *last_msg, size_t nlast, char *err, size_t errn)
+static int post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsgs, char *last_msg, size_t nlast, char *err, size_t errn)
 {
     if (nmsgs) *nmsgs = 0;
     if (last_msg && nlast) last_msg[0] = 0;
@@ -27,7 +28,8 @@ int mp_post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsgs, c
     FILE *nci = tmpfile();
     if (!nci) { mp_post_free(p); snprintf(err, errn, "cannot create a temporary NCI file"); return 0; }
     MpNciStats st; memset(&st, 0, sizeof st);
-    if (!mp_nci_write_part_env(f, NULL, q->ops, q->nops, nci, &st, stderr, e2, sizeof e2)) {
+    MpNciEnv ne; mp_nci_env_default(&ne, f); ne.rec_path = q->rec_path; ne.tap_pitch_read = mp_nci_post_reads_tap_pitch(q->pst_path);
+    if (!mp_nci_write_part_env(f, &ne, q->ops, q->nops, nci, &st, stderr, e2, sizeof e2)) {
         fclose(nci); mp_post_free(p); snprintf(err, errn, "NCI: %s", e2); return 0; }
     if (st.skipped) {                                   /* never a program with an operation left out or cut short */
         fclose(nci); mp_post_free(p);
@@ -35,7 +37,18 @@ int mp_post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsgs, c
                  "posts the toolpaths Mastercam stored in the part", st.skipped_op + 1);
         return 0;
     }
-    if (!st.ops) { fclose(nci); mp_post_free(p); snprintf(err, errn, "no toolpaths to post"); return 0; }
+    if (st.refused) {                                   /* never a placeholder in a program (nci_ascii.c refusef) */
+        fclose(nci); mp_post_free(p); snprintf(err, errn, "%s", st.refuse_msg); return 0; }
+    /* the post variables CPostRun re-initialises from the machine and control definition (mp_run_prm.c) and the parameters the post
+       reads (rd_md$ / rd_cd$): without the records the run would silently keep the post's own values (min_speed, arc output ...) */
+    MpPrmFound pf = mp_prm_found(f);
+    if (!pf.mach || !pf.ctl) {
+        fclose(nci); mp_post_free(p);
+        snprintf(err, errn, "the machine group's %s definition is not read - the post would use its own values", !pf.mach ? "machine" : "control");
+        return 0;
+    }
+    if (!st.ops) { fclose(nci); mp_post_free(p);   /* bnci_to_nci l.535-538: none posted -> mccoreres 3964 (ours keeps its text without a POSTING OFF op) */
+        snprintf(err, errn, "%s", st.post_off ? "No operations were selected.  Please select at least one operation." : "no toolpaths to post"); return 0; }
     rewind(nci);
     MpEnv env; memset(&env, 0, sizeof env);
     time_t now = time(NULL); struct tm *lt = localtime(&now);   /* the posting time (mp_cli: the same) */
@@ -53,6 +66,15 @@ int mp_post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsgs, c
         if (last_msg && nlast) snprintf(last_msg, nlast, "%s", mp_run_error(r));
     }
     if (!ok) snprintf(err, errn, "the post stopped: %s", mp_run_error(r) ? mp_run_error(r) : "run error");
+    else if (r->refused) { ok = 0; snprintf(err, errn, "%s is NOT DECODED in our post engine", r->refuse_msg); }
     mp_run_free(r); mp_post_free(p);
+    return ok;
+}
+
+int mp_post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsgs, char *last_msg, size_t nlast, char *err, size_t errn)
+{
+    if (q->rec_path) mp_prm_rec_path(q->rec_path);
+    int ok = post_part(f, q, out, nmsgs, last_msg, nlast, err, errn);
+    if (q->rec_path) mp_prm_rec_path(NULL);
     return ok;
 }

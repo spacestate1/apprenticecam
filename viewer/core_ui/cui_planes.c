@@ -51,6 +51,7 @@
  * again" (registry), Automatic work offsets other than G54 (BuildWorkOffsetMap), the Cplane's use for wireframe creation,
  * arcs not lying in the Tplane, posting an op whose Tplane differs from its WCS (rotary / multi-axis output: the LinuxCNC
  * post is 3-axis), Contour's set_ctour_type after a plane change (UpdateLocalOp). */
+#include "../cam_xformop.h"
 #include "core_ui.h"
 #include <math.h>
 #include <string.h>
@@ -201,6 +202,23 @@ static const McamPlaneInfo *part_plane(int id) {
     for (int i = 0; i < F.nplanes_list; i++) if (F.planes_list[i].cls == 2 && F.planes_list[i].id == id) return &F.planes_list[i];
     return NULL;
 }
+/* the session's planes for the Transform's work offsets "Match existing offsets stored in planes" (cam_xformop.h xfop_planes_fn):
+   GetPlanes @1802b7530 = the planes manager's rows (pmgr_row_ids, id order), each with the rows' work offset (planes_mgr_row: a plane made
+   or restored here its +0x330, a system plane the part archive's, else Plane::Init's -1), matrix cam_plane_matrix and origin (a system
+   plane: the archive's, else the world's). Plane +0x120 (GetPlanes leaves out a plane with it set) is not in the archive: NOT DECODED, taken 0
+   (as viewer/mp/nci_ascii.c's MapAddPlanes). */
+static int planes_xf_list(XfPlane *out, int max) {
+    int a[UPLANE_MAX + 7], n = pmgr_row_ids(a, UPLANE_MAX + 7), k = 0;
+    for (int i = 0; i < n && k < max; i++) {
+        const McamPlaneInfo *q = part_plane(a[i]); const UPlane *u = uplane(a[i]);
+        XfPlane *x = &out[k++]; memset(x, 0, sizeof *x);
+        x->w = u ? u->wofs : q ? q->wofs : -1;
+        memcpy(x->m, cam_plane_matrix(a[i]), sizeof x->m);
+        if (u) memcpy(x->o, u->org, sizeof x->o); else if (q) memcpy(x->o, q->org, sizeof x->o);
+    }
+    return k;
+}
+__attribute__((constructor)) static void planes_xf_hook(void) { xfop_planes_fn = planes_xf_list; }
 /* cells[8]: pointers into buf */
 void planes_mgr_row(int i, char *cells[8], char *buf, int bufn) {
     int a[UPLANE_MAX + 7], n = pmgr_row_ids(a, UPLANE_MAX + 7), id = i >= 0 && i < n ? a[i] : 0, off = 0;
@@ -249,6 +267,37 @@ const char *plane_name(int id) {   /* GetPlaneName; mccoreres 4974 when not foun
     if (id <= 0) id = 1;
     if (id <= 7) return cui_sys_plane(id - 1);
     const UPlane *u = uplane(id); return u ? u->name : "UNDEFINED";
+}
+/* ---------------------------------------------------------------- the status bar's CPLANE / TPLANE / WCS popups (formats/statusbar.md 2) */
+/* the face label: MastercamPlanes::RepaintActivePlaneInfo 0x1802c8f00 -> GetPlaneDescription(the active plane's id, 0, 0, 0, NULL)
+   0x1802b6cf0 = the plane's name; a plane that is not found -> opmanres 4016 "Undefined" (Plane::SetName(.., 0xfb0)) */
+const char *sbp_label(int type) {
+    if (type < 0 || type > 3) return "";
+    int id = plane_active[type] > 0 ? plane_active[type] : 1;
+    return plane_exists(id) ? plane_name(id) : "Undefined";
+}
+/* the menu rows: Cnc::StatusBarPlaneManager (mastercam.dll vtable 0x1805b0450) walks the planes map (id order) and keeps the class-2
+   planes (the Planes manager's rows, pmgr_row_ids): slot 2 FUN_1800a9420 = the first seven (the menu's own items), slot 1
+   FUN_1800a9000 = the ones after them (the "Named" submenu) */
+int sbp_rows(int named, int *ids, int max) {
+    int a[UPLANE_MAX + 7], n = pmgr_row_ids(a, UPLANE_MAX + 7), k = 0;
+    for (int i = named ? 7 : 0; i < (named ? n : (n < 7 ? n : 7)) && k < max; i++) ids[k++] = a[i];
+    return k;
+}
+/* a pick: slots 3 / 4 / 5 (FUN_1800a98d0 / FUN_1800a9cd0 / FUN_1800a9ea0) -> FUN_1800a9870(type 0 / 1 / 3, id) =
+   MastercamPlanes::SetActivePlane(type, id) 0x1802cb1d0 (SET_ACTIVE_ORIGIN = type != Gview) + PlanesFollowRules::Apply(type, plane)
+   0x1803ff0b0, then update_graphics. The rules (PlanesFollowRules +8, the constructor 0x1803feee0: 0x13; its registry copy "GUI\Settings\
+   Plane Manager Bar" "Follow Rules" is not in the user's hive): CplaneWasChanged 0x1803ff0f0 - bit 4 GetTplaneFollowsCplane: Tplane =
+   the Cplane (SetActivePlane(Tplane, Cplane) 0x1802c9b40); TplaneWasChanged 0x1803ff930 - nothing; WcsWasChanged 0x1803ff940 - bit 3
+   GetCplaneFollowsWcs / bit 2 GetGplaneFollowsWcs, both clear in 0x13: nothing changes */
+#define FOLLOW_RULES 0x13
+void sbp_select(int type, int id) {
+    if (type < 0 || type > 3 || !plane_exists(id)) return;
+    plane_set_active(type, id);
+    if (type == 0 && (FOLLOW_RULES >> 4 & 1)) plane_set_active(1, plane_active[0]);
+    if (type == 3 && (FOLLOW_RULES >> 3 & 1)) { plane_set_active(0, plane_active[3]); if (FOLLOW_RULES >> 4 & 1) plane_set_active(1, plane_active[0]); }
+    if (type == 3 && (FOLLOW_RULES >> 2 & 1)) plane_set_active(2, plane_active[3]);
+    overlay_dirty = 1;
 }
 /* wpt_to_op / op_to_wpt, the system planes' matrices and the Tplane generation: cam2d.c (cam_plane_*, cam_generate) */
 void plane_w2v(int id, const double org[3], const double w[3], double v[3]) { cam_plane_w2v(id, org, w, v); }

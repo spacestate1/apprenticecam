@@ -71,3 +71,41 @@ Using our own Verify (viewer/verify.c, ours) or our height-map to fake a stock m
 ## 7. The IFF mesh file (the input / output of the sweep)
 `StockModelInput.tmp` / `StockModelOutput.tmp` / `tmpMesh.iff` etc. (CStockModel::BuildIffFileFromStockModelParameters 0x1806d53f0, the Rectangular case): the ASCII text "binary surface" (14 bytes, no NUL), i32 vertex count, i32 triangle count, then the vertices as 3 doubles each, then the triangles as 3 i32 vertex numbers (1-based) + 1 byte (`this+4`, the colour, CStockModel::InputParameterPreparation).
 `ConvertBinIFFToStlFile` (mccore) reads the same format. The stored mesh is not this file: it is the polygonal mesh entity of the kind 0x2c reference (`pl2CopyPmeshMMFile` writes the IFF from it; section 2).
+
+## 8. View Stock Model - ours (2026-12-11)
+The Toolpaths manager's "View Stock Model" (4184) shows on a selected Stock Model op: `viewer/core_ui/cui_verify.c vf_stockmodel_view`, script step
+`stockmodel`. Mastercam's own share is only the input: the source ops (kind 0x17 refs) and the initial stock (section 3 steps 2-3); the removal is the
+third-party sweep. Ours: the same source ops cut by the Verify engine (`viewer/verify.c`, formats/simulator.md 13) from that stock, shown in the
+Simulator window with a note that it is our engine. **Display only**: nothing is stored and no operation reads it (section 4's consumers stay refused).
+- Rectangular initial stock: `BuildIffFileFromStockModelParameters` @1806d53f0 case 0 (core_stockmodel.c l.1967-2012): min corner = origin
+  (+0x1248..) moved by the anchor (+0x2040): 1 = -Y -Z, 2 = -X -Y -Z, 3 = -X -Z, 4 = -Z, 5 = -Y, 6 = -X -Y, 7 = -X, 8 = none, other = -X/2 -Y/2 -Z;
+  a size <= tol: no stock.
+- Refused with the reason: a stock-model / lathe-operation initial stock, an initial-stock operation (ref +0x9c = 1), a dirty source op. The dialog: section 9.
+- Nothing to check it against: the corpus' one Stock Model op has no NCI and no result.
+
+## 9. The dialog and new Stock Model ops (2026-12-11)
+- `viewer/core_ui/cui_stockmodel.c` (dialogs 25600 / 25601, MapToDlg mcmill_all.c l.374948, UpdateLocalOp l.377480-377790), ribbon Stock Model; script
+  `smop smset:ID[=V] smpage:N smsrc:N,.. smok smcancel smdump stockmodel`. Defaults: op 0x8b of the defaults library.
+- Record: shape +0x1b88 (0 rect, 1 cylinder, 2 solid, 3 file), cylinder axis +0x1b8c, anchor +0x2040 (FUN_180222d50), size +0x1230 (cylinder: X dia, Y length),
+  inner dia +0x1260, shape tol +0x1270, offset +0x1278, colour +0x2298, plane off +0x229f; the stock plane = the WCS view (+0x738).
+- Stock: cylinder (BuildIff.. @1806d53f0 case 1), solid, STL, and a rectangle / cylinder in any plane (TransformStock @1806e0840). Refused: solid / file with
+  a plane other than Top, Additional offset of a solid / file, stock model and lathe shapes. Display = our Verify engine, labelled ours.
+- Saved: .mcamui whole; .mcam dirty (the sweep ifsweep.dll is not ported, so it is always dirty for Mastercam); a solid / file reference is
+  NOT written to .mcam (store_ent_assoc / store_file_entity) and the op is left out of it, with a note.
+- Rest-material consumers stay refused. Check (ours): the box, the same box as an STL and the same box in the Front plane remove the same 16580; .mcamui and .mcam round trip the same.
+- **Stored ops** (2026-12-11): a Stock Model op of a part is edited in the same sheet and Regenerate checks it like one made here (sources present and clean, stock
+  buildable; no mesh is made, the saved op stays dirty for Mastercam). Saved over the part: its OP_ID record and source references are written anew with its id, place
+  and group kept. Refused: a shape that is not 0-3, an initial-stock source (+0x9c). An edited solid / file stock is not written to the .mcam (the stored one stays).
+- **Hollow cylinder** (mcmsurf CreateAHollowCylinderIFF @180269b60 -> FUN_18026b430): each circle has its own count ceil(2 pi / (2 acos((r - tol) / r))), 3 at
+  least, first point on Z (axis X), X (Y), Y (Z). Only from a stored op: the dialog's OK writes the inner diameter 0 (UpdateLocalOp).
+
+## 10. The dialog's look (2026-12-11, fillet-xform; ui_text_check clean)
+- ShowWindow (FUN_180221f10, decomp/mcmill_all.c l.373796-373848): ids 523, 10221, 1443, 3440, 3441, 3442 shown only on a lathe machine (+0x124e2 set
+  l.374937-374947: core_ui cui_stockmodel.c smop_ctl_shown); 1223 and 1235-1237 only for a Rectangular stock (+0x1b88 == 0) - so the uncited "Dia" / "Len"
+  renames of 1235 / 1236 in a cylinder no longer show.
+- Bitmap buttons (FUN_180221eb0 l.374430-374458, DDX l.373681-373689, MCButton::init): 332 mcmillres BMP 25042, 960 BMP 25014, 3330 / 1241 BMP 2436, 3331
+  mccoreres BMP 10227, 1253 mcmillres BMP 304 (smop_bitmap; the label becomes the tooltip). The Transform pages' buttons likewise (cui_xformop.c xfop_bitmap:
+  608 l.442030-442037 / 441948-441949, 612 l.437894 / 437938, 614 l.420867 / 420905-420924). UIBitmapButton's transparency colour 0xC0C0C0 is set but its
+  flag off (uictrls_dlgbuttons.c l.808-826): drawn as is.
+- The sheet (viewer-qt xformopdlg.cpp, shared with the Transform pages) now has the dialog font UI-4 and opdlg's template placement of statics / checks / radios.
+- Not checked: the sheet on a lathe machine, where "Lathe operation" and its neighbours show (no lathe-machine Stock Model scene in ui_text_check).

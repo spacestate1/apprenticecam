@@ -744,11 +744,139 @@ mccore_tempmid.c + mccore_tempmid_at.c (Temporary Center Point / Temporary Midpo
   - NOT DECODED / left out: the GAF AutoHighlighted face / body look, the highlight width, face picks outside solid
     chaining (Trim to faces is not ported), the cursors 8 / 0x10 / 0x20, the
     part file's solids as targets (this kernel cannot modify them: ex_nvis), FUN_180073f60's list mode.
-- NOT DECODED / not done: Fast Point mode, the power-key overrides + locks (only the N capture key is ported), the
+- NOT DECODED / not done: the power-key overrides + locks (only the N capture key is ported), the
   AutoCursor override drop-down, the Selection Bar (only its Select body / Select face buttons are ported, in the status bar during
   a 3D op's drive / check prompt: formats/surface_selection.md 6 "N13-8 / N13-9"), solid face / edge hover picks (sld_identify_from_cursor), the solid
   items listed under "AutoCursor on solids", splines / conics (no such entities here), arcs in non-XY planes for the
   tpn / intersection passes.
+
+## Fast Point, panel access keys, key order (decoded 2026-12-12; tutorial video bs5zE-IUq14, Mastercam 2020 - guide only)
+Ghidra dumps of this pass (scratch, not committed): mastercam.dll FUN_1800f0600, FUN_1800f4d80, FUN_1800f32b0, FUN_1800f0720,
+CFastPointDlg FUN_180151b90 + vtable, FunctionPanelDialog::ProcessAccessKey (0x180188fc0); mccore parse_pnt (0x1806f3580), FUN_1806f3070,
+Calc (0x1806f14d0); mccad FUN_1800df740 / FUN_1800df830. Already in the tree: decomp/mastercam_acinit.c FUN_1800f73c0,
+decomp/align/mc_strrefs.c FUN_18026ad90, decomp/getevent/mccore_getevent_msgs.c FUN_1804e3b90, decomp/rubber/rb.c.
+- **Key order** (the main frame's PreTranslateMessage FUN_18026ad90, mc_strrefs.c:99-160, every WM_KEYDOWN not kept by its focus
+  exclusions): (1) the AutoCursor bar's FUN_1800f73c0, (2) FunctionPanelDialog::ProcessAccessKey, (3) VK_DELETE -> post
+  `delete_entities` (unless the focus is in an MCDialogBar with +0x8a4 set), then Space with no edit focus repeats the last Recent
+  Function, Esc / other keys are posted as 0x802a / 0x802b.
+- **Fast Point** (FUN_1800f73c0): only while a point is asked for (mfMODE & 1, PointSelectionActive, RelativeSelectionActive), with
+  Alt, Ctrl and Shift all up and not EmIsEditMode. The numeric pad 0x60-0x69 = '0'-'9', VK_OEM_MINUS / VK_SUBTRACT = '-', VK_OEM_PERIOD
+  / VK_DECIMAL = '.'. With fast_data[10] ("Default to Fast Point mode", settings checkbox 357; .bss 0, written only by
+  SetFastPointDefault and the dialog's OK) **off**: Space opens the entry empty; X / Y / Z go to the bar's coordinate fields
+  (FUN_1800f32b0, which declines when the field is not visible); other keys go to the power keys (fast_data[0xb]). **On**: Space opens
+  it empty; '-', '.', '0'-'9', X, Y, Z open it with that character. So with the defaults, Mastercam 2017 starts a typed point with
+  **Space**, not with a digit (the video's 2020 opens it on the digit: its mode or version differs).
+- **The entry** (command 0xa04f -> FUN_1800f4d80): CFastPointDlg = opmanres dialog **1588** (154 x 17 DLU, one Edit 291, no caption),
+  DoModal at the graphics window's top-left + (2, 2) px. OK: `parse_pnt(text, default, out, &ok)` with default = the bar's last fast
+  point x / y (+0x17b8 / +0x17c0) and z = the construction depth; ok -> the result becomes the last point and the bar's X / Y / Z
+  fields, locked (FUN_1800f2c10(.., 1)), and 0x8030 is posted with the point's screen position -> get_event FUN_1804e3b90 takes the
+  point through get_AC_point (the locked AutoCursor point): the typed point exactly. Not ok: nothing.
+- **parse_pnt** (mill: CoordDisp() == 0): trim; empty -> not ok. If the first character is not one of "DdXxYyZz", "X " is put in
+  front. Every ',' outside ( ) / [ ] becomes " <next letter> " (X -> Y -> Z; the scan stops after Z). Then fields: a letter of
+  "DdXxYyZz" that does not follow a letter / '#' and is not followed by a letter starts a field; each field's text (trimmed, non-empty)
+  goes to FUN_1806f3070: X -> x, Y -> y, Z -> z, D -> nothing (mill), the value = Calc(text, &v, **false**) (trim, then
+  EvalToDouble without reports: see "The calculator" below), and ok = that field's result (the last field evaluated decides). Then view_to_world with the active Cplane and
+  AddActiveOrigin. Examples: "0.15,-0.15" = X 0.15 Y -0.15; "5" = X 5 with the last Y; "y2" = only Y.
+- **Port** (core_ui cui_snap.c `fp_key` / `fp_parse` / `fp_enter`, Qt acsettings.cpp `FastPointDialog`, mainwindow.cpp eventFilter):
+  as above for the wireframe commands' point picks (geo_need() == 'p'); 357 is live in AutoCursor Settings; the fields through the
+  calculator (cui_eval.c mc_eval, report off: only ConvertUnits' syntax error shows its box). CFastPointDlg (2nd pass): DoDataExchange
+  FUN_180151ce0 = DDX_Text(291) + DDV_MaxChars(**40**); OnInitDialog FUN_180151d70 = CDialog's, SetWindowPos to the rect's top-left
+  (SWP_NOSIZE | SWP_NOZORDER), and, the opening character not ' ', SetWindowText(that character), EM_SETSEL(1, 1) (the caret after
+  it), EM_SCROLLCARET; returns 0; OnOK FUN_180151e70 = UpdateData + the text out. Ours / NOT DECODED: the bar's X / Y / Z fields and
+  power keys (no AutoCursor bar: those keys are not taken; see "AutoCursor bar" below); the initial last point (the bar's constructor
+  not dumped: 0, 0); other Cplanes than Top / a non-zero active origin (none here). Tests: tools/tests/vid_input_test.sh fp_space /
+  fp_digit / fp_expr / ev_fp / ev_unit / ev_syntax / ev_nd.
+- **Panel access keys** (ProcessAccessKey 0x180188fc0): not in EmIsEditMode, not while another manager edits (FUN_180187280), with a
+  function panel active (DAT_18099ded8): every WM_KEYDOWN (so never with Alt held, nor F10: those are WM_SYSKEYDOWN; Ctrl / Shift are
+  not looked at) but Esc is passed as (char)wParam - the virtual-key code - to the top controller of s_stackActiveControllers
+  (vtable +0x20) - the panel's WPF access keys (the '_' in the BAML texts:
+  Rectangle "_Width:" W, "Heigh_t:" T, "_Anchor to center" A, "Create _surface" S) work as plain keys, no Alt (the video: W jumps to
+  Width, the EvaluatorBox then selects its text - EvaluatorBox.cs:541-544). mccoreres 7043 (the Rectangle help line) names
+  "[W] ... [H] defines rectangle height ... [P] ... [O]" - the BAML key of Height is T; the BAML wins here (the help text is not
+  the control). The managed side (2nd pass; mccad.interop.dll / mccore.interop.dll, ilspycmd, -Module-.cs
+  ManagedViewControllerImpl<..>::ProcessAccessKey(sbyte key), e.g. mccore.interop :10457-10478): text = new string({key, 0});
+  IsNullOrWhiteSpace -> not taken; AccessKeyManager.IsKeyRegistered(hwndSource, text) -> AccessKeyManager.ProcessKey(hwndSource,
+  text, false) and taken; else not taken. WPF's AccessKeyManager (PresentationCore of the .NET 8 WindowsDesktop pack, ilspycmd - the
+  framework as the oracle): the key upper-cased; targets = the registered elements visible (every UI parent Visible: a collapsed
+  expander's content is not) and enabled; ProcessKey takes the first enabled one, or the one after the focused one; isMultiple = more
+  than one; Label.OnAccessKey focuses its Target, a ButtonBase (check box / radio) is clicked, only focused when isMultiple. So, as in
+  2017: F1..F9 / F11 (VK 0x70..0x7A = 'p'..'z') and the numeric pad 1..9 (0x61..0x69 = 'a'..'i') reach the letters (F8 = W =
+  Width, F5 = T = Height, F4 = S = Create surface, pad 1 = A = Anchor); Ctrl+A is A. Rectangle's expander headers ("Points",
+  "Dimensions", "Settings") have no '_': no keys. Port: Qt GeoPanel::accessKey(char) + MainWindow accessKeyChar (the VK of the Qt
+  key); ours: a Label's IsEnabled is taken as its box's. Tests: vid_input_test.sh rect_wneg / rect_akey / ak_fkey / ak_ctrl.
+- **Delete / Esc** during a wireframe command: unchanged (Esc -> geo_escape = the command's get_event 2; Delete with a selection ->
+  delete_entities as before; a Delete posted while a function runs is NOT DECODED here).
+
+## The calculator: EvalToDouble (decoded 2026-12-12, branch vid-input; core_ui cui_eval.c)
+Ghidra / ilspycmd of this pass (scratch, not committed): mastercam.dll EvalToDouble 0x18028a360, CMastercamApp::EvalToDouble 0x18028a380,
+InitEvaluator 0x18028c640, FUN_1802821d0 / FUN_18027ea60 (make_shared<MCEval>), MCEval::vftable 0x180608df8, GetExpressionEvaluator
+0x18028b320, LoadUICtrlStrings 0x18028fdc0; uictrls.dll UIEval::* (EvalToDouble x3, ExpandExpression, ExpandParameter, ConvertUnits,
+GetUnitCnv + its table 0x180094150 and disassembly, CalcLenConvertStr / CalcAngleConvertStr, UIUnitsCnv::Length / Angle, ReportError
+x3, FUN_180016e40 / FUN_1800170b0 / FUN_180017280 / FUN_1800174f0); mccore Calc 0x1806f14d0, MCEval::ExpandParameter 0x1804dda00;
+managedui.interop.dll ExpressionEvaluatorAdapter; cncsoftware.controls EvaluatorBox.EvaluateValue.
+- **Who uses it**: Fast Point (parse_pnt -> FUN_1806f3070 -> Calc(text, &v, false)); the WPF function panels' EvaluatorBox
+  (EvaluateValue EvaluatorBox.cs:776-812 -> ExpressionEvaluatorAdapter -> the native IExpressionEvaluator = the same app+0x9f0
+  object, slot 0 EvalToDouble(char *, double &, std::string &err): reports go into the string, which the panel ignores; failed ->
+  HasSyntaxError, the value kept). The object is an **MCEval** (mastercam.dll) = UIEval (uictrls.dll) with mccore's ExpandParameter.
+- **EvalToDouble(text, out, report)** (UIEval 0x1800157a0): *out = 0; several lines = the text has a '\n'; ExpandExpression; then the
+  **VBScript** engine (CLSIDFromProgID(L"VBScript"), IActiveScriptParse::ParseScriptText): one line as an expression (flags 0x22),
+  several as "Function result\r\n<text>\r\nEnd Function" then "result"; the VARIANT -> VariantChangeType(VT_R8).
+- **ExpandExpression** (0x180015cc0): '#' + one or two digits, or '#' / '@' + a name (letter or '_', then letters / digits / '_'), or
+  "{...}" (nested braces, the inside trimmed; no closing brace = false, nothing reported) -> ExpandParameter's text (textual: "2#Pi"
+  = "23.1415926536"). MCEval::ExpandParameter: a '#' name -> LookUpNumberLetterDrill(the name after '#') (mcmill 0x18010c7b0 ->
+  FUN_18010c6a0: the tool library's "Drill" tools named with 1-2 digits (FUN_18010b940) or one letter (FUN_18010b790), FUN_18010b110;
+  so "Pi" / "RadToDeg" / "DegToRad" never match; reading the tool library here: NOT PORTED, #7 / #A refused);
+  then UIEval's: "#Pi" "3.1415926536", "#RadToDeg" "57.295779513", "#DegToRad" "0.01745329252"; else "Unknown parameter" (report on).
+- **ConvertUnits** (0x180014e60; the length base = m_pIsMetric() ? mm : inch, the angle base degrees; m_pIsMetric = mccore IsMetric:
+  CMastercamApp FUN_18028c640 UIEval::SetIsMetricFunc(app+0x9f0, IsMetric_exref = MCCORE.DLL::IsMetric 0x1805fa070, DAT_18142d400 -
+  the one units flag of formats/units.md 1, which opening a part switches to its units; ours mcam_is_metric(&F)): numbers (digits, '.', E / e with
+  an optional sign; a second '.' -> "Syntax error", reported always), words, a ' or " right after a token / white space (one
+  character). A word / quote right after a number (white space only between) is a unit (case-insensitive, exact length): km m cm mm
+  yd f ft in um (lengths) and d ' " r g (degrees, minutes, seconds, radians, grads) -> "*<factor>": lengths "%.*g" 14 of
+  UIUnitsCnv::Length(unit -> base) (in -> um is 25000.4 there: "1um" in an inch part = 1 / 25000.4), angles "%.*lf" 14 of Angle(unit ->
+  degrees) - so "sin(30d)" is Sin(30) of VBScript, in radians. Unknown word -> "Unknown unit" (report on). Two numbers with white space
+  only between get an operator: '-' when the text before the first one ended in a lone '-', else '+' ("1 1/2" = "1+ 1/2" = 1.5,
+  "-1 1/2" = -1.5). "7 Mod 3" is therefore an unknown unit "Mod" ("(7) Mod 3" works).
+- **ReportError** (0x1800167d0): "Expression error:" (opmanres 7200 + " error:"), "\n'<text>'", "\n<message>" (7023 "Syntax error",
+  7202 "Unknown unit", 7203 "Unknown parameter"); with no error string an AfxMessageBox. The syntax error's text is "... " + the rest
+  from the bad character.
+- **Port** (cui_eval.c mc_eval): ExpandExpression / ExpandParameter / ConvertUnits / GetUnitCnv / ReportError as decoded, one line only.
+  The VBScript part is ours and evaluates only what Microsoft's VBScript language reference states
+  (learn.microsoft.com/en-us/previous-versions/<id>(v=vs.85), read 2026-12-12):
+  - Operator Precedence (6s7zy3d1): Negation, then ^, then * and / (left to right), then \, then Mod, then + and - (left to right).
+    Negation is above ^: "-2^2" = 4.
+  - ^ (ze9sfe5f): left to right ("2^3^2" = 64); a negative number only to an integer power, else a run-time error.
+  - - (3sezkcfw): subtraction and unary negation; / (dfhkc2hz): a floating-point result.
+  - \ (bzydt0tx): the integer portion of the quotient ("-7\2" = -3); the operands are "rounded to Byte, Integer, or Long" - how is not
+    stated, so only whole operands in the Long range. Mod (basszbdt): the integer remainder ("19 Mod 7" = 5 - in Mastercam "(19) Mod 7",
+    see ConvertUnits); fractional operands "first rounded" (how: not stated) and negative operands (the sign: not stated) refused.
+  - Functions (3ca8tfek): Abs (307330xe), Atn (kx6we9k6, radians), Cos / Sin / Tan (66bkzah2 / xh58wyhe / h35a1dxa, radians), Exp
+    (aw8fzd30, an error over 709.782712893), Int / Fix (t4dseb50: Int(-8.4) = -9, Fix(-8.4) = -8), Log (5xkbf3yw, > 0), Sgn (6tzwaedx),
+    Sqr (h2h9y284, >= 0, "Sqr(-4) generates a run-time error").
+  - Numbers: plain decimals (digits, a fraction), as in those pages' examples.
+  Refused with a NOT DECODED note (not stated there): unary +, a second \ or Mod in a row, division / \ / Mod by zero, 0 to a negative
+  power, results out of range, the E form of numbers (so a ConvertUnits factor like "um" in an inch part, 3.93700787401575e-05, is
+  refused too), every other operator / name / string / literal, an empty expression, several lines, the drill sizes and other
+  spellings of #Pi... The stated run-time errors fail the evaluation with our note (the script site's OnScriptError message is NOT
+  DECODED).
+- **EvaluatorBox in GeoPanel**: blank = old value; Text's first character upper-cased among the selection cue hotkeys = the selection
+  cue. The hotkeys = GetHotkeyFromMode of every SelectionCueMode (EvaluatorBox.cs:76-88) = the native SelectionCueProcessor's map
+  (mccore CreateSelectionCueProcessor 0x180a413f0 -> ctor FUN_180a3f760; vtable 0x180e4bd18 +8 FUN_180a3fe10 reads it): 1 X, 2 Y, 3 Z,
+  4 R, 5 D, 6 L, 7 S, 9 O, 10 T, 11 P, 12 W, 13 H, 14 Q, 15 B. Process (FUN_180a3ff80 -> ProcessSelcueMode, the pick) is NOT PORTED:
+  refused with a note. So "Sqr(2)" / "Tan(1)" / "Log(2)" typed in a panel box start a selection cue in Mastercam (refused here); in
+  Fast Point they are evaluated. An int box takes Math.Floor; a failure brings the old value back with a prompt-line note (Mastercam
+  keeps the typed text and sets HasSyntaxError, whose look is NOT DECODED). Tests: vid_input_test.sh fp_expr / ev_fp / ev_unit /
+  ev_syntax / ev_nd / ev_panel / ev_vb / ev_cue; MCAMUI_SCRIPT steps eval:TEXT / evalunits:N.
+
+## AutoCursor bar (partly decoded 2026-12-12, NOT PORTED)
+- FUN_1800f32b0 (the X / Y / Z keys with Fast Point mode off, mc_fp1.c): only when the bar's field button exists and is visible;
+  the key must be the field's own key (FUN_180485950). Shift held: the first time sets the field's +0x99 flag and focuses the next
+  field (FUN_1800f2b80), else toggles the field's lock (FUN_1800f2c10: +0x98 and the bound bool, FUN_1800ef8a0) and posts the key as
+  0x802b; no Shift: the field's edit gets the focus (FUN_1800f2b80). Power keys (FUN_1800f73c0, fast_data[0xb] "Enable power keys"
+  362): the 13 letters O C E I M P Q G ... -> GraphicsOverlayManager vtable +0x120 with the override kind 1..9 (0xa042..0xa04a), the
+  others posted as WM_COMMAND. NOT PORTED: the bar itself (CAutoCursorBar layout, its fields, their locks' effect on the pick), the
+  overlay manager's +0x120 and the one-shot override (FUN_1800ecc80) - next: dump CAutoCursorBar's ctor / OnCreate and
+  GraphicsOverlayManager +0x120.
 
 ## Esc with no function running (decoded 2026-11-14; user report "in mastercam when I hit escape does it unselect everything")
 Ghidra dumps of this pass (scratch, not committed): mastercam.dll FUN_18026ad90, COpMgrTree::PreTranslateMessage, CMastercamApp::Run /
@@ -862,6 +990,7 @@ relative to the centre), the Mastercam view state and the drawing.
 | `view_fit` | GetFitExtents: visible entities (+ toolpaths while fit_toolpath) in view coordinates, x 1.05, aspect; empty -> 250 mm / 10 in | FUN_180320770 |
 | `zoom_to`, `view_zoom_push`, `view_unzoom_previous`, `view_unzoom`, `view_zoom_steps`, `view_wheel_run_end` | animated zoom (config 33007 / 33008, sin^2 easing), zoom history +0x38b0, Unzoom previous / 0.8, wheel notches x config 4026 | FUN_1801cc890, FUN_1801c92b0, FUN_180329a10, FUN_1803297c0, FUN_18032a080 |
 | `view_rotate_free`, `view_rotate_begin` / `view_rotate_turntable`, `view_axis_rotate_begin` / `view_axis_rotate`, `view_rotate_keys`, `view_mean_depth` | free / turntable (config 33002) rotation, Ctrl / X / Y / Z axis rotation, Alt + arrow keys about the mean displayed point | FUN_1801b0bd0, decomp/mastercam_axisrot.c FUN_1801cf1c0, FUN_1803278f0 (decomp/mastercam_keyrot.c), FUN_18013dbd0 |
+| `dynrot_start` / `dynrot_pick` / `dynrot_step` / `dynrot_end` (cui_sel.c) | Dynamic Rotation (right-click menu, OnViewDynamicRotation): pick the pivot (opmanres 1967 "Pick a point to begin dynamics.", AutoCursor point; Esc = nothing), then every cursor move with no button rotates as the middle drag (free / turntable by config 33002, Ctrl / X / Y / Z axes), any mouse button ends it (opmanres 1968 "Click a mouse button when done.") and keeps the view | FUN_1803aadb0 case 0x802a: DAT_18062d900 {0x802a, 8} -> FUN_1801d0b30(view, 8) -> "TFSINLERDMOCYJH#V-tfsA"[8] = 'D' -> gview_proc("D") (DAT_1809a877c = dynamic_orbiting ? -1 : 0) -> FUN_1801ac500 (point_proc, read_immed_cur_pos loop of FUN_1801cf670 = RotateObject's FUN_1801b0bd0), decomp/mastercam_dynrot2.c |
 | `view_pan_px`, `view_pan_steps` | cursor pan; key pan steps x config 4028 x height | FUN_1801b0bd0 mode 1, FUN_180325ea0 |
 | `GridSet grid`, `grid_defaults`, `grid_round`, `grid_z` | sel_grid (see "Grid" above); `style` / `at_floor` are ours and stay at their defaults | set_default_grid, sel_grid_search |
 | `MC_PALETTE`, `mc_col` | Mastercam's 256-colour palette | mastercam.dll @0x8a6440, formats/mastercam_palette.tsv |

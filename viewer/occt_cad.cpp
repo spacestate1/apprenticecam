@@ -254,12 +254,17 @@ extern "C" int occt_brep_mesh_faces(const uint8_t *b, size_t n, double deflectio
     } catch (...) { E(err, errn, "OpenCASCADE failed on this solid"); return -1; }
 }
 extern "C" int occt_brep_drive(const uint8_t *b, size_t n, double deflection, double **tri, char *err, size_t errn) {
+    return occt_brep_drive_faces(b, n, deflection, nullptr, -1, tri, err, errn);
+}
+extern "C" int occt_brep_drive_faces(const uint8_t *b, size_t n, double deflection, const int *sel, int nsel, double **tri, char *err, size_t errn) {
     *tri = nullptr;
     try {
         TopoDS_Shape s; if (!occt_shape_of(b, n, s)) { E(err, errn, "bad BRep blob"); return -1; }
         mesh_of(s, deflection);
-        std::vector<double> out; int nt = 0;
+        std::vector<double> out; int nt = 0, fi = -1;
         for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
+            fi++;
+            if (nsel >= 0) { bool in = false; for (int q = 0; q < nsel; q++) if (sel[q] == fi) in = true; if (!in) continue; }
             const TopoDS_Face &F = TopoDS::Face(ex.Current()); TopLoc_Location loc;
             Handle(Poly_Triangulation) T = BRep_Tool::Triangulation(F, loc); if (T.IsNull()) continue;
             bool rev = F.Orientation() == TopAbs_REVERSED;
@@ -379,6 +384,7 @@ extern "C" int occt_cad_points(const OccCad *, double **, int *n) { *n = 0; retu
 extern "C" int occt_brep_mesh(const uint8_t *, size_t, double, float **, char *err, size_t errn) { if (err) snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" int occt_brep_mesh_faces(const uint8_t *, size_t, double, float **, int **fntri, int *nface, char *err, size_t errn) { if (fntri) *fntri = nullptr; if (nface) *nface = 0; if (err) snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" int occt_brep_drive(const uint8_t *, size_t, double, double **, char *err, size_t errn) { if (err) snprintf(err, errn, "built without OpenCASCADE"); return -1; }
+extern "C" int occt_brep_drive_faces(const uint8_t *, size_t, double, const int *, int, double **, char *err, size_t errn) { if (err) snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" int occt_brep_edges(const uint8_t *, size_t, XtBEdge **, int *) { return 0; }
 extern "C" int occt_brep_topo(const uint8_t *, size_t, BTopo *) { return 0; }
 extern "C" int occt_brep_faces(const uint8_t *, size_t, OpFace **, int *, char *err, size_t errn) { if (err) snprintf(err, errn, "built without OpenCASCADE"); return -1; }

@@ -339,12 +339,39 @@ int la_tool_spindle_max(const McamFile *f, int32_t grp, int32_t combo_id, long *
     if (v == -1) { snprintf(err, errn, "axis combination %d: a tool spindle's maximum speed -1 sends the clamp to the tool group (FindComponentsByType: NOT DECODED)", a->id); return 0; }
     *mx = v; return 1;
 }
+/* an op's machine group for the post (bnci_to_string @18008ac83: OMgetOpMachineGroup(op id)): op +0x554 = OP_ID record +0x5bc, as
+   nci_write.c / mp/nci_ascii.c read it; its machine = the group's +0x1170 (machine_of). RAW = the OP_ID record (op = RAW + 0x68) */
+int la_op_tool_spindle_max(const McamFile *f, const uint8_t *raw, uint32_t raw_n, int32_t *rpm, char *err, size_t errn) {
+    if (!raw || raw_n < 0x68 + 0x11bc + 4) { snprintf(err, errn, "its operation record is short"); return 0; }
+    long v = 0; int rc = la_tool_spindle_max(f, rd32(raw + 0x68 + 0x554), rd32(raw + 0x68 + 0x11bc), &v, err, errn);
+    if (rc <= 0) return 0;                                        /* (-1: no machine; bnci_to_string then prints 0, @180089bd8 xor r13d: refused by the post here) */
+    *rpm = (int32_t)v; return 1;
+}
+/* CAxisCombination::Id of CCNCMachine::AxisCombinationFromID(op +0x11bc, 0) 0x180061250 on the op's machine (an id the machine does not
+   hold: AxisCombinationFromIndex(0), its first combination): 1 = *ID, 0 = none (ERR) */
+int la_op_axis_comb_id(const McamFile *f, const uint8_t *raw, uint32_t raw_n, int32_t *id, char *err, size_t errn) {
+    static Ac acs[AC_MAX]; int i = 0;
+    if (!raw || raw_n < 0x68 + 0x11bc + 4) { snprintf(err, errn, "its operation record is short"); return 0; }
+    const uint8_t *mach = machine_of(f, rd32(raw + 0x68 + 0x554), err, errn);
+    if (!mach) return 0;
+    if (!combo_from_id(f, mach, rd32(raw + 0x68 + 0x11bc), acs, &i)) { snprintf(err, errn, "the machine has no axis combination"); return 0; }
+    *id = acs[i].id; return 1;
+}
 int la_combo_spindle(const McamFile *f, int32_t grp, int32_t combo_id, int *spindle, char *err, size_t errn) {
     static Ac acs[AC_MAX]; int i = 0;
     const uint8_t *mach = active_lathe_machine(f, grp, err, errn);
     if (!mach) return 0;
     if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination"); return 0; }
     *spindle = ac_spindle(f, &acs[i]);                          /* CAxisCombination::ActiveSpindle 0x180011a90 */
+    return 1;
+}
+/* CCNCMachine::OpFeedPerMin(metric) 0x180077500 (+8 = the max) for any machine type - ToolPageHEM::GetHemCtrls / UpdateHemPrmsOnExit pass it to
+   CalcHemFeedSpeed (formats/iscar_hem.md 3.1): OpFeedRates(metric) 0x180077550 = this +0x218 (inch) / +600 (metric) = record body +0x140 / +0x180
+   (body = this +0xd8, as la_machine_feed_limits) -> the max at body +0x148 / +0x188. 0 = no machine record (the callers then use FLT_MAX) */
+int la_machine_feed_max(const McamFile *f, int32_t grp, int metric, double *mx, char *err, size_t errn) {
+    const uint8_t *mach = machine_of(f, grp, err, errn);
+    if (!mach) return 0;
+    memcpy(mx, mach + (metric ? 0x188 : 0x148), 8);
     return 1;
 }
 int la_machine_feed_limits(const McamFile *f, int32_t grp, int metric, double lim[3][2], char *err, size_t errn) {

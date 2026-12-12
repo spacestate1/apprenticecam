@@ -35,6 +35,7 @@ FilSess vr_sess = { 5.0, 0, 0, 1, 0 }; static int vr_sess_flow = 0;
 static struct { int type, hold; double radius, width, ratio; int propagate, curv; } fx_sess = { 0, 0, 5.0, 0.1, 1.0, 0, 0 };
 int fx_stage, fx_help, fx_type, fx_hold, fx_curv; double fx_hp[3], fx_width = 0.1, fx_ratio = 1.0;
 char fl_np_txt[300];
+char fl_why[1024];   /* ours: OpenCASCADE's report of the last fillet that failed, shown under Mastercam's own text (ex_report) */
 int fl_cham, fl_flip;
 static int fl_sess_metric = 1;
 int fl_selbtn[3] = { 1, 1, 1 };         /* DAT_1803bac30 / 31 / 32: the Solid Selection dialog's Body / Face / Edge (1 in the image) */
@@ -60,7 +61,7 @@ unsigned char fl_lsel[3][FL_MAXPICK];    /* the selection list's selected entrie
 #define FL_REFUSE "The fillet is not built: \"Propagate along tangencies\" is off, and the OpenCASCADE kernel always fillets along the tangent edges (user decision SOL-F1)."
 
 void fl_units(void) {                    /* RegisterVariable(&radius, 1.0, 0.1): converted when the units change (cui_extrude.c ex_units) */
-    int m = mcam_is_metric(&F);
+    int m = cui_sys_metric();
     if (m == fl_sess_metric) return;
     if (m) { vr_sess.radius *= 50.0; fx_sess.radius *= 50.0; } else { vr_sess.radius /= 50.0; fx_sess.radius /= 50.0; }   /* RegisterVariable(5.0, 0.1) */
     if (m) { fl_sess.radius *= 10.0; ch_sess.radius *= 20.0; ch_sess.d2 *= 20.0; sh_sess.radius *= 20.0; sh_sess.d2 *= 20.0; } else { fl_sess.radius /= 10.0; ch_sess.radius /= 20.0; ch_sess.d2 /= 20.0; sh_sess.radius /= 20.0; sh_sess.d2 /= 20.0; }   /* chamfer 2.0 / 0.1 */
@@ -223,7 +224,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
             if (why == 2) { snprintf(fl_np_txt, sizeof fl_np_txt, "NOT PORTED: \"Propagate along tangencies\" is off and a common edge continues tangentially beyond the face sets: OpenCASCADE's blend always follows the tangent edges (as SOL-F1)."); e->id = FL_ERR_NOTPORTED; e->caption = 201; return 0; }
             e->id = 568; e->caption = 568; return 0;                                              /* FUN_18004f490(1, err, 0x238); ours: no PK code (question in TODO.md) */
         }
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
         body_free(t); *t = body_of_occ(out, nm);
@@ -257,7 +258,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         for (int k = 0; k < nt2; k++) ocs_unref(tl[k]);
         free(tl);
         if (!ok) { ex_log("pattern kernel: %s (%d)", err, eid); e->id = eid ? eid : 559; e->caption = 201; return 0; }   /* the Boolean's own message ids (658 / 668 / 671) */
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag); ocs_op_unname(out, ocs_nops(out) - 1, "a Pattern (SldPatternOp is NOT DECODED)");
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name); body_free(t); *t = body_of_occ(out, nm);
         for (int k = 0; k < nS; k++) { Body *s_ = &(*bs)[si[k]]; s_->tool = 1; free(s_->xt); s_->xt = NULL; s_->xt_n = 0; }
@@ -280,7 +281,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
             if (ocs_boolean_replay(ob, tl, te, nT, bl_optype(q->overflow), &o2, e2, sizeof e2)) { ocs_unref(out); out = o2; }
             else { ex_log("boolean (decoded names): %s", e2); char w[360]; snprintf(w, sizeof w, "the Boolean's decoded names (ocs_boolean_replay: %s)", e2); ocs_op_unname(out, ocs_nops(out) - 1, w); }
         }
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         int keept = q->flip && q->mitered, keepo = q->flip && q->propagate;   /* the Keep original options belong to the Non-associative boolean */
         if (keept) {                     /* the result is a new body, the target stays */
@@ -292,7 +293,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     }
     if (q->cham == FL_DRAFT && q->sub) {
         OcsBody *out = fil_draft_mode(ob, q, e); if (!out) return 0;
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name); body_free(t); *t = body_of_occ(out, nm);
         return 1;
@@ -300,7 +301,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     if (q->cham == FL_TRIM && q->sub >= 2) {   /* sld_trim types 2 / 3: the body is replaced by its front part; Split solid adds the other side's pieces as new bodies */
         OcsBody *out[8]; int no = 0;
         if (!fil_trim_surf(*bs, *nb, bi, q, out, &no, e)) return 0;
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         for (int k = 0; k < no; k++) ocs_op_set_tag(out[k], ocs_nops(out[k]) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
         body_free(t); *t = body_of_occ(out[0], nm);
@@ -318,7 +319,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         OcsBody *out = NULL; char err[300] = "";
         int ok = ocs_draft(ob, Fi[0], Fi + 1, n - 1, (q->flip ? -q->radius : q->radius) * M_PI / 180.0, &out, err, sizeof err); free(Fi);   /* Reverse: the direction negated */
         if (!ok) { ex_log("draft kernel: %s", err); e->id = 555; e->caption = 201; return 0; }     /* sld 555 "Failure drafting faces." */
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
         body_free(t); *t = body_of_occ(out, nm);
@@ -327,7 +328,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     if (q->cham == FL_TRIM) {           /* sld_trim (Trim by Plane): the body is replaced by the part on the kept side; Split solid adds the other part as a new body */
         OcsBody *out[2]; int no = 0; char err[300] = "";
         if (!ocs_trim_plane(ob, q->pl, q->pl + 3, q->mitered, q->flip, out, &no, err, sizeof err)) { ex_log("trim kernel: %s", err); e->id = 559; e->caption = 201; return 0; }
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         for (int k = 0; k < no; k++) ocs_op_set_tag(out[k], ocs_nops(out[k]) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
         body_free(t); *t = body_of_occ(out[0], nm);
@@ -341,7 +342,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         OcsShellP sp = { q->overflow, q->radius, q->d2 }; OcsBody *out = NULL; char err[300] = "";
         int ok = ocs_shell(ob, Fi, nfo, &sp, &out, err, sizeof err); free(Fi);
         if (!ok) { ex_log("shell kernel: %s", err); e->id = strstr(err, "all faces open") ? 338 : 169; e->caption = strstr(err, "all faces open") ? -1 : 201; return 0; }   /* sld 338 / 169 "Error shelling solid." */
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
         body_free(t); *t = body_of_occ(out, nm);
@@ -358,7 +359,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         if (!ok) { ex_log("variable fillet kernel: %s", err);
             if (strstr(err, "NOT PORTED")) { snprintf(fl_np_txt, sizeof fl_np_txt, "%s", err); e->id = FL_ERR_NOTPORTED; e->caption = 201; return 0; }
             e->id = 665; e->caption = 538; return 0; }                                           /* SOL-F4's box for every OCCT failure (question in TODO.md) */
-        int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+        int tag = feat_tag(f);
         ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
         Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
         body_free(t); *t = body_of_occ(out, nm);
@@ -383,7 +384,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     int k2 = 0; for (int i = 0; i < n; i++) if (!ocs_edge_smooth(ob, E[i])) E[k2++] = E[i];
     n = k2;
     OcsFilP p = { q->radius, q->overflow, q->mitered, q->propagate };
-    OcsBody *out = NULL; char err[300] = "";
+    OcsBody *out = NULL; char err[1024] = "";
     int ok;
     if (FL_IS_CHAM(q->cham)) {           /* sld_chamfer: the side byte of an edge = the picked face is the edge's second face (FUN_18010a260), 0 for an edge / body pick */
         int *side = calloc(n + 1, sizeof(int));
@@ -397,8 +398,8 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         ok = ocs_chamfer(ob, E, side, n, &cp, &out, err, sizeof err); free(side);
     } else ok = ocs_fillet(ob, E, n, &p, &out, err, sizeof err);
     free(E);
-    if (!ok) { ex_log("%s kernel: %s", FL_IS_CHAM(q->cham) ? "chamfer" : "fillet", err); e->id = FL_IS_CHAM(q->cham) ? 344 : 665; e->caption = FL_IS_CHAM(q->cham) ? 201 : 538; return 0; }   /* SOL-F4: sld 538 + 665; chamfer: sld 344 "General Failure creating chamfer" (the specific ones 317 / 321 NOT mapped) */
-    int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1;
+    if (!ok) { snprintf(fl_why, sizeof fl_why, "%s", err); ex_log("%s kernel: %s", FL_IS_CHAM(q->cham) ? "chamfer" : "fillet", err); e->id = FL_IS_CHAM(q->cham) ? 344 : 665; e->caption = FL_IS_CHAM(q->cham) ? 201 : 538; return 0; }   /* SOL-F4: sld 538 + 665; chamfer: sld 344 "General Failure creating chamfer" (the specific ones 317 / 321 NOT mapped) */
+    int tag = feat_tag(f);
     ocs_op_set_tag(out, ocs_nops(out) - 1, tag);
     Body *t = &(*bs)[bi]; char nm[64]; snprintf(nm, sizeof nm, "%s", t->name);
     body_free(t); *t = body_of_occ(out, nm);
@@ -715,6 +716,7 @@ static int fl_new_part(int si) {
     else if (S->pos != S->nops) snprintf(why, sizeof why, "its history is rolled back (the Stop Op before the last op): NOT PORTED");
     if (!why[0]) {
         struct SldNames *N = NULL; OcsBody *b = pe_body_before(si, S->nops, &N, why, sizeof why);
+        if (!b && sld_slow_cancelled()) { ex_log("fillet: the part solid's replay was cancelled"); return -1; }   /* ours: the progress window's Cancel */
         if (b) {
             bodies_free(&pe_bodies, &npe_bodies); pe_bodies_set(b); sld_names_free(pe_N); pe_N = N;
             fl_edit_idx = FL_PE_IDX; ex_pe_si = si; ex_pe_op = S->nops; pe_fl_o = fl_p; pe_fl_cham = fl_cham; fl_sel_changed = 1; pick_cache = -2;
@@ -1093,28 +1095,32 @@ void fl_accept(int apply) {
         for (int i = 0; i < nfeats && ok; i++) if (!feat_apply(&tmp, &nt, &feats[i], &e)) ok = 0;
         bodies_free(&tmp, &nt);
         if (!ok) { feats[fl_edit_idx] = old; feat_free(&fs[0]); free(fs); ex_report(&e); return; }   /* the edit stays open */
-        FeatPack *k = malloc(sizeof *k); k->n = 1; k->f = malloc(sizeof(ExFeat)); k->f[0] = old;
+        FeatPack *k = calloc(1, sizeof *k); k->n = 1; k->f = malloc(sizeof(ExFeat)); k->f[0] = old;
         URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 2; r.nd = fl_edit_idx; undo_push(r);
         free(fs); doc_dirty = 1; solids_rebuild(); fl_end(1, apply); return;
     }
+    /* sld_fillet / sld_chamfer .. on the current bodies (the earlier ops are not replayed: cui_feat.c feats_commit) */
     int nt; Body *tmp = bodies_dup(&nt); ExErr e;
-    ExFeat *good = calloc(nf + 1, sizeof(ExFeat)); int ng = 0;
+    ExFeat *good = calloc(nf + 1, sizeof(ExFeat)); int ng = 0, *fb = calloc(nf + 1, sizeof(int));
     for (int i = 0; i < nf; i++) {
         if (fs[i].fl && fs[i].fl->cham == FL_TRIM && fs[i].fl->sub == 2 && !fs[i].fl->parent) {
             int n0 = nt; Body *t2 = bodies_dup(&n0); ExErr e2; int ok2 = feat_apply(&t2, &n0, &fs[i], &e2); bodies_free(&t2, &n0);
             if (!ok2 && e2.id == 674 && (!cui_hooks.ask_yes_no || cui_hooks.ask_yes_no(ex_sld(552), ex_sld(807)))) fs[i].fl->parent = 1;   /* message_box_yes_no(0x327, 0x228): P[0x41] = 1, retried */
             else if (!ok2 && e2.id == 674) { feat_free(&fs[i]); continue; }   /* No: nothing more */
         }
-        if (feat_apply(&tmp, &nt, &fs[i], &e)) good[ng++] = fs[i];
+        int nb0 = nt; feat_apply_tag = nfeats + ng;
+        if (feat_apply(&tmp, &nt, &fs[i], &e)) { if (fb) fb[ng] = nt > nb0 ? nb0 : fs[i].p.target; good[ng++] = fs[i]; }
         else { ex_report(&e); feat_free(&fs[i]); }               /* the failed body's op is deleted, its mark restored (sec. 7) */
+        feat_apply_tag = -1;
     }
-    bodies_free(&tmp, &nt); free(fs);
+    free(fs);
     if (ng) {
-        for (int i = 0; i < ng; i++) feat_push(&good[i]);
-        FeatPack *k = malloc(sizeof *k); k->n = ng; k->f = good;
-        URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 0; undo_push(r);
-        doc_dirty = 1; solids_rebuild();
-    } else free(good);
+        int nbf; Body *before = bodies_dup(&nbf);
+        FeatPack *k = feats_commit(good, ng, before, nbf, tmp, nt, fb);
+        if (k) { URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 0; undo_push(r); }
+        doc_dirty = 1;
+    } else { bodies_free(&tmp, &nt); free(good); }
+    free(fb);
     fl_end(1, apply);
 }
 void fl_set_radius(double r) { fl_p.radius = r; }

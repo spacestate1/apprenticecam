@@ -188,6 +188,8 @@ struct MpRun {
     int stopped;
     char err[512];
     int nerrors;
+    char refuse_msg[300];
+    int refused;              /* ours: a NOT DECODED case was met - the program must not be used (mp_rt_refuse) */
     /* buffers (fbuf) */
     struct { int defined; double p[4]; MpDbuf num; char **s; int ns, cs; FILE *f; } buf[11];
     /* hooks into the NCI loop (mp_nciloop.c); NULL when no NCI loop is running */
@@ -250,6 +252,7 @@ const MpFs *mp_fs_get(MpRun *r, int num);
 
 /* ---- mp_run.c ---- */
 void mp_rt_error(MpRun *r, int line, const char *fmt, ...);   /* report a run error (ours) */
+void mp_rt_refuse(MpRun *r, const char *what);                 /* ours: WHAT is NOT DECODED - the run goes on, the program is refused */
 int  mp_exec(MpRun *r, MpItem *it);           /* execute an item list; 0 = stop */
 int  mp_process_block(MpRun *r, int idx);     /* CPostRunPostTable::ProcessBlockCall (no BlockCall special cases) */
 /* hooks for the NCI loop (mp_nciloop.c) */

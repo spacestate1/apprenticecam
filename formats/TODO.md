@@ -3,7 +3,506 @@
 The work queue in one place. Details live in the linked docs. The user's answers are in `user_decisions.md`.
 When an item is done, mark it done here (with the commit) and record it in the doc it links to.
 
+## 2026-12-12: vid-input - tutorial video bs5zE-IUq14 input findings (branch vid-input; formats/ui.md "Fast Point, panel access keys, key order", wireframe.md Rectangle)
+- DONE: Fast Point (Space opens CFastPointDlg 1588 at the view's top-left; with "Default to Fast Point mode" 357 - now live - digits / - / . /
+  X / Y / Z open it; parse_pnt ported: "x,y[,z]", letters X / Y / Z, the last point as default); panel access keys without Alt
+  (ProcessAccessKey: W -> Width ...); Rectangle: negative Width / Height kept (-1e38 .. 1e38), made at once with a negative locked size,
+  the rubber band dashed in colour 15 / 8 with the status "Width = ..; Height = ..", the prompt after the first corner = 5840 / 5845;
+  Offset (entity): live preview, a distance change after the pick rebuilds it.
+- DONE (2nd pass): the calculator (EvalToDouble = MCEval / UIEval + VBScript; ui.md "The calculator") in Fast Point and the panels'
+  EvaluatorBox; CFastPointDlg OnInitDialog / DDV_MaxChars 40; the managed access-key rules (ProcessAccessKey (char)VK + WPF
+  AccessKeyManager: Ctrl / Shift ignored, F-keys / pad keys reach letters); Offset's preview group / result marks.
+- DONE (3rd pass, no guesses): the selection cue hotkeys decoded (mccore SelectionCueProcessor map: X Y Z R D L S O T P W H Q B);
+  m_pIsMetric = mccore IsMetric (the system units flag) = mcam_is_metric; LookUpNumberLetterDrill decoded far enough (1-2 digit / one
+  letter Drill tool names - #Pi never a drill); the VBScript stand-in cut to what Microsoft's VBScript reference states (ui.md "The
+  calculator": negation above ^ so -2^2 = 4, \ / Mod on whole operands only, a second \ / Mod, unary +, E-form numbers, division by
+  zero refused); Roll's commit no longer recolours to the main colour (FUN_18002c8a0, wf goldens roll_* may move); Offset Chains checked:
+  built in the main colour, committed as built (no change).
+- Final suites 2026-12-12 (master 6e500251 baseline vs vid-input 16bc0974, both with the screenshots/PARTS link): wf 1/558 vs 1/558
+  (bbox_cyl_pushpull on both), chain 0/130 vs 0/130, misc 0/188 vs 0/188, op 2/1074 vs 3/1074 (area_tool_recalc .txt / .nc on
+  both; dfl_backup_reset only in the branch run, which ran alongside the baseline run - alone it passes 2 of 2; cause not checked).
+  vid_input_test.sh 19/19. No golden moved.
+- int_m43 / rg_m58 "vid_input_test fails": not a code interaction - run_int_m58.sh passes an OUTDIR as $1, which the script took
+  as the app path, so no case ran (the log was written 3 ms after the folder). Fixed: an executable argument = the app, any other =
+  the output folder. Merged vid-levels + vid-solids + vid-wire + vid-inch into vid-input (code = int_m43 8fe66ad0): vid_input_test
+  19/19 with an OUTDIR; wf 33/577, misc 9/188 = rg_m58's counts, all from the units work (3-decimal panels, inch grid 0.25 / 25),
+  none from vid-input.
+- NOT DECODED / OPEN: the AutoCursor bar (CAutoCursorBar: X / Y / Z fields and their locks, power-key overrides through
+  GraphicsOverlayManager +0x120 / FUN_1800ecc80, the initial last point); drill sizes in expressions (the tool library read: NOT
+  PORTED); VBScript beyond the cited rules (the rounding of \ / Mod operands, the E form, error messages); EvaluatorBox HasSyntaxError
+  look (ours: old value back + note); the selection cue pick itself (ProcessSelcueMode) from a panel box; the original's mark after
+  Offset Cancel (UndoTransTerminate's sel-bit undo); the result mark 8 of the Offset Chains / Roll previews; Cancel keeps the live
+  rectangle in 2017 (decoded, unchanged - the video's Cancel is Mastercam 2020).
 
+## 2026-12-12: vid-levels - tutorial bs5zE-IUq14 17:48-19:02 (Levels manager, Change Levels, right-click menu, Fit, empty Toolpaths tree)
+- DONE: Levels manager in CSelLevel manager mode (formats/level_picker.md "Level Manager"): rows by the Display filter (main level
+  always), solids counted, main level icon + yellow row, Number = main level (typing makes / selects it), Name renames the level, Display
+  radios + range live. Toolpaths tree empty while no machine group exists (Design product, core_ui mg_none). Right-click menu items show
+  their command images (FUN_1801c9660). Change Levels' script OK (chlevelok / setallok) closes the dialog (selrun_dlg).
+- CHECKED, no change: Change Levels has no Name / Level set in 2017 (template 516); Fit's margin is 1.05 (GetFitExtents
+  FUN_180320770, mastercam_fit2.c 674-675); the right-click menu opens at the click point - away from it only under the offscreen
+  platform's default 800 x 600 screen (checked with an offscreen configfile screen of 1920 x 1200).
+- DONE (2nd pass): Dynamic Rotation decoded and ported (formats/ui.md dynrot_*: FUN_1801d0b30(view, 8) -> gview_proc("D") ->
+  FUN_1801ac500, decomp/mastercam_dynrot2.c); Boolean tool bodies: decomp confirms they are left out of the count (sld_solid_is_tool
+  sets ent +0x70 |= 4, the bit FUN_18047c640 skips; formats/level_picker.md) - the part's tool solids now too (Solid.tool); textcheck
+  scene tc_levels_mgr (the Levels tab with a named main level, Used-or-named and Range).
+- REPORTED, no change: the Name column truncates "WIREFRAME" in the 1400 x 900 test window: FUN_180247e90's widths (u = width / 40,
+  Name = width - 32u) are 2017's, kept. Level count 27 vs the video's 29: one is a tutorial-build miss (13:50-14:08 the video breaks the
+  rectangle's bottom line at the notch corners, deletes the middle piece and draws a new one = 3 entities; our build kept the whole line
+  and drew line 58 over it = 2); the second one not identified from the frames (the wireframe at 13:46 matches ours piece by piece).
+- 2nd-pass final suites (260b80bc vs the same master baseline, mirror with the PARTS link): wf 1/558 (same), misc 1/188 (same),
+  cad 3 failed (same 3), ui_text_check wf cad misc textcheck: 76 new vs the baseline's 75 - the one more is the reported WIREFRAME
+  truncation of the new tc_levels_mgr scene (need 80, have 74 px; the decoded widths kept). No golden moved. vid_levels_check.sh 16
+  checks 0 failed; dynrot_step broken on purpose: 1 failed (the rotation check).
+- OPEN: Level set field, manager check boxes / toolbar / menus; the "Fit in isometric did not fit at first" report (see the
+  final report of the branch).
+- Final suites (530027e3 + the reverts, vs a master 6c5c5a6f baseline, both run from a copy of tools/tests with the same binary layout):
+  wf 1/558 (same: bbox_cyl_pushpull), misc 1/188 (same: bp_test2_dlg), cad 3 failed (same 3), ui_text_check wf/cad/misc/textcheck: the
+  same problem set as the baseline (45 and 75 lines, identical). No golden moved. New check tools/tests/vid_levels_check.sh 0 failed;
+  broken on purpose (solids not counted, mg_none off, the dialog not hidden): 3 failed. Fit-in-isometric "did not fit at first": not
+  reproduced (OnViewIsometric + OnScreenFit on the tutorial part fits with the 1.05 margin).
+
+## 2026-12-12: vid-solids - the TITAN 1M tutorial's solid findings (branch vid-solids; formats/solid_history.md 4, solid_chamfer.md 2e)
+- Re-test: Rectangle -> Extrude -> Break Two Pieces on a chain line -> Circle -> Extrude Cut works on master (the re-chain at regeneration).
+- DONE: a broken chain under a solid op that cannot be re-chained (a chain line deleted): a new op no longer replays the history
+  (feats_commit, the new op on the current bodies; undo / redo give the bodies back); Regen: the replay stops at the solid's first failed op,
+  sld 288 + 255 boxes (207 on a project read), a failed first op leaves the solid listed without a body, a later one puts back the body as it was
+  before the regen (FUN_1802677f0 / FUN_18026b6b0). Chamfer panel title sld 912 / 913 / 914; the chamfer messages' texts (317 / 319 / 321 / 344 / 299).
+- OPEN: OCCT cannot build a chamfer whose distance reaches the radius of a round the edge chain runs over (the tutorial's 0.01 on R0.01): the
+  344 box now names the cause; a build is NOT DONE (no OCCT option found). sld 317 / 319 / 321 not mapped from OCCT (as before).
+- DONE (2nd pass): bbox Block / Cylinder, Solids > Simple, Delete of a solid made here, Model Prep's take-over: no replay, snapshot undo
+  (From Surfaces / Thicken make part solids: never replayed). Solids manager: Stop Op bar (end / rollback position), failed overlay 139,
+  not-editable images past the bar. Save refuses a no-body solid with a message; export / pick / chain / stock skip it (BODY_GONE).
+  Undo of a solid op decoded (solid_history.md 4): whole entity records back + sld_regen_solid(eptr, 0) (no replay when clean).
+- OPEN: how Mastercam's undo brings back the McOpsFile / Parasolid body (no hook found; ours: snapshot); moving the Stop Op bar of a solid made
+  here; Regen from a rolled-back position (we replay all); the bbox's lines and its Block are two undo steps (as before, not checked vs Mastercam);
+  writing a solid with ops and no body (refused).
+- 2nd-pass final suites (e09feecf, vs the same master 6c5c5a6f baseline): solid 12/482 (ex_save, ex_save_edit .mcamui as the base + 10 MISSING
+  vid_* goldens, new scenes, not blessed), wf 1/558 (bbox_cyl_pushpull, output identical to the base's), op 2/1074 (area_tool_recalc, as the base).
+  No golden moved.
+- Final suites (28569502 + rollback fix, vs a master 6c5c5a6f baseline run first): solid 10/480 (base 2/472: ex_save, ex_save_edit
+  .mcamui - the same; + 8 MISSING goldens vid_*, new scenes, not blessed), wf 1/558 (base 1/558, bbox_cyl_pushpull, the same),
+  op 2/1074 (base 2/1074, area_tool_recalc .nc / .txt, the same). No golden moved.
+
+## 2026-12-12: vid-wire - wireframe fixes from the tutorial rebuild (branch vid-wire; formats/wireframe.md "Video rebuild fixes")
+- DONE: Line Endpoints Tangent (arc-point, point-arc, two arcs, angle locked, angle + length candidates, live rebuild FUN_180190d10);
+  Divide hits / record keeping (FUN_18004e810, FUN_18004d690, FUN_18004d0b0); Offset Contour panel per dialog 6460 + Join.
+- DONE (2nd pass): Slot (FUN_1800204c0 + FUN_18001fe00); deliberate-break red checks (Tangent / Divide margin / Join: all scenes red);
+  click-level scene ltan_click_arc; Multi-line after a tangent line decoded (no continuation).
+- DONE (3rd pass): AutoCursor defaults per CFastData (Tangent / Perpendicular / Nearest / Angle off, step 15); Alt / Ctrl at the
+  click for the Tangent pick; FUN_18004d690 single-hit both confirmed by disassembly; Slot's JoinEptrs branch; Multi-line tangent stays live.
+- TODO: the Alt / Ctrl click rule in the generic geo_click path (all get_event commands); tangent to splines (tang_ent_* spline
+  branches); rubber band 0x20's AutoHighlight over a second arc (rb.c); a cw arc's Divide pieces keep the ccw GE direction (as before).
+
+
+## 2026-12-12: vid-inch (units, UNITS-1; formats/units.md 10-12)
+- DONE (2nd pass): the mccad statics of Line Bisect / Perpendicular / Normal, Arc Tangent, Fillet / Chamfer Entities and Chains, Curve
+  Flowline, Point Small Arcs traced to their commands and converted (cui_geo.c GEO_RV; units.md 12). Left: the surface primitives'
+  FUN_18001cb70 block, FUN_1802d5a10 / FUN_1802085b0 / FUN_180124300 / create_letters / hatch spacing / notes (no command mapped here),
+  mccadutil FUN_1800bb0d0 / FUN_1800d5e80 and mcgeomsld FUN_180298b70 (callers FUN_1800ae940 / FUN_1800cd160 / FUN_180293bf0 not
+  identified); the analyze commands (FUN_18008b2b0 / FUN_18009dd90) are not ported.
+- DONE (2nd pass): the Start / Exit page's start-up Configuration combo writes Startup-Units (mccore FUN_1801ad0c0 -> FUN_1801c6ed0,
+  units.md 10); our coupling to Current: removed. Open: FUN_180170520's put-back branch (dlg+8 == 0) read as Cancel is a guess; UserCfg
+  (the chosen file itself) is not kept - only matters once user-named configuration files exist here.
+## 2026-12-12: vid-input - tutorial video bs5zE-IUq14 input findings (branch vid-input; formats/ui.md "Fast Point, panel access keys, key order", wireframe.md Rectangle)
+- DONE: Fast Point (Space opens CFastPointDlg 1588 at the view's top-left; with "Default to Fast Point mode" 357 - now live - digits / - / . /
+  X / Y / Z open it; parse_pnt ported: "x,y[,z]", letters X / Y / Z, the last point as default); panel access keys without Alt
+  (ProcessAccessKey: W -> Width ...); Rectangle: negative Width / Height kept (-1e38 .. 1e38), made at once with a negative locked size,
+  the rubber band dashed in colour 15 / 8 with the status "Width = ..; Height = ..", the prompt after the first corner = 5840 / 5845;
+  Offset (entity): live preview, a distance change after the pick rebuilds it.
+- DONE (2nd pass): the calculator (EvalToDouble = MCEval / UIEval + VBScript; ui.md "The calculator") in Fast Point and the panels'
+  EvaluatorBox; CFastPointDlg OnInitDialog / DDV_MaxChars 40; the managed access-key rules (ProcessAccessKey (char)VK + WPF
+  AccessKeyManager: Ctrl / Shift ignored, F-keys / pad keys reach letters); Offset's preview group / result marks.
+- DONE (3rd pass, no guesses): the selection cue hotkeys decoded (mccore SelectionCueProcessor map: X Y Z R D L S O T P W H Q B);
+  m_pIsMetric = mccore IsMetric (the system units flag) = mcam_is_metric; LookUpNumberLetterDrill decoded far enough (1-2 digit / one
+  letter Drill tool names - #Pi never a drill); the VBScript stand-in cut to what Microsoft's VBScript reference states (ui.md "The
+  calculator": negation above ^ so -2^2 = 4, \ / Mod on whole operands only, a second \ / Mod, unary +, E-form numbers, division by
+  zero refused); Roll's commit no longer recolours to the main colour (FUN_18002c8a0, wf goldens roll_* may move); Offset Chains checked:
+  built in the main colour, committed as built (no change).
+- Final suites 2026-12-12 (master 6e500251 baseline vs vid-input 16bc0974, both with the screenshots/PARTS link): wf 1/558 vs 1/558
+  (bbox_cyl_pushpull on both), chain 0/130 vs 0/130, misc 0/188 vs 0/188, op 2/1074 vs 3/1074 (area_tool_recalc .txt / .nc on
+  both; dfl_backup_reset only in the branch run, which ran alongside the baseline run - alone it passes 2 of 2; cause not checked).
+  vid_input_test.sh 19/19. No golden moved.
+- NOT DECODED / OPEN: the AutoCursor bar (CAutoCursorBar: X / Y / Z fields and their locks, power-key overrides through
+  GraphicsOverlayManager +0x120 / FUN_1800ecc80, the initial last point); drill sizes in expressions (the tool library read: NOT
+  PORTED); VBScript beyond the cited rules (the rounding of \ / Mod operands, the E form, error messages); EvaluatorBox HasSyntaxError
+  look (ours: old value back + note); the selection cue pick itself (ProcessSelcueMode) from a panel box; the original's mark after
+  Offset Cancel (UndoTransTerminate's sel-bit undo); the result mark 8 of the Offset Chains / Roll previews; Cancel keeps the live
+  rectangle in 2017 (decoded, unchanged - the video's Cancel is Mastercam 2020).
+
+## 2026-12-11: chain-follow - Fillet / Chamfer / Trim on chained geometry (branch chain-follow; formats/chaining.md "Re-chaining at regeneration")
+- DONE: chain_regen_op (op chains re-chained from their first entity at regeneration when the entities no longer meet) and McChainOp's
+  re-chain for the solid features (cam2d.c cam_chain_regen / cam_chain_regen_solid). Mastercam's edit itself does not change any chain.
+- DONE (2nd pass, 2026-12-12; chaining.md "Re-chaining at regeneration" 4): the branch loop's second add_chain (decoded: only its own
+  entities used - ported); what the new chain keeps (name / role / number; Dynamic start / end, partial and sync / density marks dropped -
+  decoded, ported; the old Dynamic refusal is gone); lathe ops' chain_regen_op (Finish / Rough / Groove, stored and new: the lathe trim
+  FUN_180229180 ported, the "chain dropped" case refused with a message); op +0xa8 decoded (the Extrude's thin-wall flag; writer keeps 0,
+  thin-wall saves stay refused); Undo after a step that made entities -> validate_toolpath (chain entries on the dead entities dropped,
+  op dirty: cui_dirty.c tp_cleanup_after_undo).
+- OPEN: +0xa8 for a closed thin-wall chain (pt_in_ctour side test of FUN_180097650's point) not ported - refused when a re-chain needs
+  it; the header name FUN_180229180 writes for a lathe re-chain (ours keeps the old one); the header +0xa3 2D joint test (not carried by
+  Chain; 0 in all corpus headers); the solid-chain (+0x10 / 0x10000) records' path; kind 7 point-node slots (no Chain field: none here).
+- 2nd-pass final suites (8125350f, vs the same baseline dir): op 8/1074, wf 1/558, misc 0/188, solid 3/472. New against the 1st pass:
+  MISSING rt_chain_follow_fillet_undo (.nc, .txt: new scene, not blessed); menu_undo.txt (after Undo of the Rectangle the Contour / Pocket
+  on it show DIRTY: the ported validate_toolpath - op +0x94 = 1 when the TP records on the undone entities die; golden not blessed);
+  dfl_backup_reset.txt (Break Through enabled after Reload from defaults: FLAKY - the same binary passed it once and failed it once;
+  passed on the merge commit's code in its only run; cause not checked). 396/396 corpus chains unchanged. Undo check broken on purpose
+  (cleanup disabled): the arc stays in the chain (dead) and the op is refused "uses deleted geometry" - red as expected.
+- Final suites vs a master baseline (4c3f6536): op 4/1073 (base 2/1071), wf 1/558 (same), misc 0/188 (same), solid 3/472 (base 2/471). The only new lines are MISSING goldens rt_chain_follow_fillet (.nc, .txt) and ex_chain_follow_fillet (.txt): not blessed. 396/396 corpus chains unchanged (cam_cli chainregen).
+## 2026-12-11: drill-feed (branch, HELD for the user's yes: it changes NC output)
+- A Drill op's hole moves go at the op's feed (record 0x378), not its plunge rate (0x380). Mastercam's writers bnci_wr_81 / bnci_wr_100 (mccore,
+  core_wr.c l.1640-1705 / l.831) take the point's own feed (TP +0x150) or the op's, the same for every cycle; plunge is never read. New ops too: the
+  drill feed was min(tool feed, tool plunge), now the tool's feed (as saved to the part all along, record 0x378).
+- tools/tests/drill_feed_oracle.py, every stored Drill op of 1466 sample / user parts (23 ops): before 8 equal 9 different, after 17 equal 0 different
+  (1 refused: a tool plane; 5 without a stored NCI). Only drill, peck and tap cycles occur in those parts: the others rest on the decompile.
+- The 9: user's parts buckle-v10 / v11 / v12 op 16 and test-cube-10mm op 2 F600 -> F299.97, tramming-rod op 3 F150 -> F100; training BLOCK (2017 and X9)
+  op 4 F10 -> F25 (FASTER), op 6 (tap) F26.74 -> F25.
+- Goldens: 38 op-suite files move (not blessed), only the plunge value of a new Drill op (T12: 397.9 -> 1000, the tool's); no posted program moves. misc: none.
+
+## 2026-12-11: fillet-xform (branch)
+- Fillet preview on a long history: history cache + worker thread (formats/solid_fillet.md, last section).
+- Transform: stored ops regenerate, opcode 4 no longer Face; NEXT: the dialog (mcmillres 605-614) + a new op record, Mirror (TransformBnciLineByToolplane
+  with a reflection), From plane, Method Coordinate, Create new operations (formats/transform_toolpath.md 8).
+- Stock Model: View Stock Model with our Verify engine (formats/stock_model.md 8); NEXT: the dialog 25600 / 25601 (MapToDlg l.374948), other stock shapes.
+## 2026-12-11: hybrid-fbm (branch hybrid-fbm)
+- DONE: FBM Drill's hole detection, equal to Mastercam's DLL on 311 of 327 sample solids, the other 16 refused (fbm_probe_stock_plan.md 1.4).
+- DONE: FBM Drill's tool choice and arcs -> drill ops -> depths; both equal to mcmill.dll under the peloader (fbm_probe_stock_plan.md 1.8). Not in the app.
+- DONE: FBM Drill's spot drilling, chamfers at the top, coaxial holes, counterbores, equal to mcmill.dll; the spot clearance rod, equal to mcgeomsld.dll
+  (1.8). Not in the app.
+- DONE (cam_cli only): FBM Drill's parent op, children, tools, association records and history op written, reopened, children regenerated (fbm_probe_stock_plan.md
+  1.10). Not checked against a Mastercam file.
+- **FOUND, not changed (plain Drill ops, all branches): a stored Drill op regenerated here drills at its PLUNGE rate (record 0x380), not its feed (0x378).**
+  Mastercam's own stored toolpath drills at the feed: buckle-v10 op 16 posts F300 as stored, F600 regenerated; test-cube-10mm op 2 F300 / F600;
+  tramming-rod op 3 F100 / F150. cam2d.c gen_drill + cam_fileop.c params_from_record. Needs the user's yes (it changes NC output). FBM children use the feed.
+- DONE (cam_cli only): the FBM Drill parent and children save clean with their NCI and the whole part posts; FIXED a child saved with another child's tool (1.11).
+- QUESTION FBM-T: new FBM Drill tools keep the library's number as in Mastercam, so two may both be T1; our post refuses the program then (ours, safety).
+- DONE: FBM Drill's parent regenerated (cam_cli fbm-regen and the app's Regenerate; old children out, parent in place, new children), a new op as a tree op in
+  the app (test step fbmnew only); fbm_regen_test.sh, fbm_app_test.sh (fbm_probe_stock_plan.md 1.12).
+- DONE (2026-12-11, fbm_probe_stock_plan.md 1.14): FBM Drill regeneration - the history op rewritten (sld_detect_drill_end_edit), a changed solid matched
+  (FUN_1800c2a50 / FUN_1800c6400; fbm_match.c = mcmill.dll on 2500 pairs). NOT PORTED / refused: a moved hole (FUN_1800c6400's record rewrite), reverse planes,
+  edited hole data (arc +0xdc), ops after the history op (the rolled-back body), the clean-op read path (sld_detect_read_drill_tpOp + sld_detect_drill_verify).
+- DONE (0e2678c6): the children right after the parent (FUN_180117310) and the "FBM Drill" toolpath group (FUN_180113010), fbm_group_test.sh.
+- DONE (2026-12-11, 41c8c263): record +0x158 = the edit count (mccore FUN_1800b7230 via edit_operation after FBM_DrillDialog): a new op counts 1, so a
+  regeneration keeps its group (fbm_group_test.sh 0/3). The new group's parent (the root: MoveInsertItem + GetSelectedGroup) and the children's order
+  (DetectSpawnedOperationIDs' insertion order) decoded: ours already did that (1.14).
+- DONE (69eba6ee): FUN_1800c48d0's transform branch (Plane::CalcXmatrix) against Mastercam.dll under the peloader, fbm_match_moved_oracle.sh 2688 moved / 0 diff.
+- DONE (2026-12-11): OkayToRunFbm (machine type mill 1 / router 3, else the registry "FBM\Allow Drill in lathe" Enable + product bit 0x20 = false here):
+  ported, refused with a message (1.15). The dialog's check group boxes grey their buddies (UIGroupbox::SetBuddyCtl, 1.15).
+- DONE (2026-12-11, fbm_probe_stock_plan.md 1.16): the .mcamui project keeps FBM Drill ops made here (FBMOP.. lines + the parent's XFOP line + the
+  group's MGTPGF journal line; read back, nothing regenerated; a bad one is said and its children stay plain); tools/tests/fbm_project_test.sh.
+- DONE (2026-12-11, fbm_probe_stock_plan.md 1.17): the app's post of a NEW FBM Drill op in its session = cam_cli post of its export = the reopened part's
+  (was G81 F1000 / F531 on test-cube-10mm and a "G0 Z25." after the last G80): the session posted the children from their moves (plunge feed), the export
+  from the NCI section the save writes (bnci_drill: the op's feed op +0x310). core_ui post_ops now posts FBM children from that section (nciw_view; the save's
+  capture writes FBM children's records). tools/tests/sess_post_test.sh 0/6 (red 3/3 with the fix off). Side effect: the session now refuses, as cam_cli does,
+  FBM tools sharing a number (BRACKET4) - before, the session posted them with no tool change between two different tools.
+- DONE SP-1 (user decision 2026-12-12, fbm_probe_stock_plan.md 1.19; commits 41d9abc3, 76dd17df): a Drill / Auto Drill op made / edited here is posted
+  in its session from the NCI section the save writes (bnci_drill: op feed, no bare "G0" after the last G80), as FBM children; the post of moves drops a
+  zero-length line / rapid as ct_lin_mill does (the Transform source / any Contour made here posted "F3060." then "Y75." where the export has "Y75. F3060.");
+  the save's note names a regenerated stored Transform as a Transform. tools/tests/sess_post_test.sh 0 of 10 (drill / autodrill / contour / xform counted).
+- TODO (found 2026-12-11, not changed): a Transform's export saves the Transform op without NCI (dirty: cam_cli refuses until regenerated). Start Hole:
+  the gallery item is off (no op to check; CAM_DRILL ops it would make take the drill route).
+- NOT PORTED (decoded 1.16): the Edit path's arc list (+0x9c50 = the open-time regeneration of the stored op, FUN_1800d3640 -> FUN_1800d3ca0) and the
+  OK writing those ops with the new record + the op dirty; ours still regenerates at once with the new record. Needs op +0x88 / dlg +0x32c0 / +0x43e8
+  and a dry-run regeneration that leaves F alone.
+- TODO FBM planes: SearchPlanePtr(M) / (M, P) tests decoded (1.16: named planes in PlaneID order, plane +0x120 == 0, matrix / origin IsEqual(.., 0.0));
+  IsEqual decoded (1.18: mastercam.dll's own export; |d| < the points' tolerance, 2e-07 from the P3D ctors; Matrix33 + flag +0xc8). Next = who
+  SetTol's a plane's matrix (5 callers, 1.18), plane +0x120, PlaneID +0x28 / +0x2c of our planes, then AssignViewNoToArc + the bottom chamfer's plane.
+- TODO FBM dialog open (1.18): the open-time conditions decoded (record +0xf0 entries / 635 Automatic initial hole detection / wizard / edit count);
+  NOT PORTED: the detection at open of a new op with 635 checked, the dry-run regeneration of an edited parent (+0x9c50) and the OK writing it dirty.
+- NOT PORTED: the clean regeneration path (sld_detect_read_drill_tpOp; not reachable: our regenerations are dirty); the dialog's OK on unchanged settings
+  (Mastercam compares its loaded arc list with the stored records; what fills it is not decoded: ours does nothing and says so, 1.15).
+- TODO FBM: bottom chamfers + other planes decoded 1.14: next = mccore SearchPlanePtr's predicates FUN_1803f8570 / FUN_1803f6ee0 / FUN_1803f8520 /
+  FUN_1803f6a00, then ReverseView / AssignViewNoToArc / the plane-dependent generation; the two-sided clash flag for the bottom chamfer tool.
+- DONE: the FBM Drill dialog and command in the app (gallery item Mill toolpaths > FBM Drill enabled): solid pick before the sheet, the pages / stores / enable
+  rules of 1.13, Detect, OK -> new op / an edited parent regenerated; fbm_dlg_test.sh 3 / 3 parts (fbm_probe_stock_plan.md 1.15). Still greyed there: the sort
+  dialog, first unused level, 4th axis (FUN_1800c2830), the plane list, Hole Mapping, Circmill / Helix pages, tool picks, Clearance... / Retract..., Features buttons.
+- (FBM-D1 settled 2026-12-11 by the decode above: no question left.)
+- NOT DONE: FBM Drill's other planes / bottom chamfers (decoded part: 1.14), a moved hole on regeneration (FUN_1800c6400 rewrite),
+  deep drilling (order: 1.12, 1.7);
+  FBM Mill; HST Hybrid (hst_project_hybrid.md 2.6). All three stay greyed.
+- FBM Drill: plain Drill ops without the parent op 0x88 = NO (deviates, not approved). Parent save + history op 0x1b decoded (1.5), the history op's writer
+  checked against mcgeomsld.dll (tools/tests/fbm_sldop_oracle.sh); tool choice read (1.6); handoff order in 1.7. Hybrid stays refused.
+- op_compare scene dfl_backup_reset is not deterministic (Break Through greyed or not in the dialog tree; 1 of 4 reruns of one binary differs); cause not checked.
+- WANTED from the user: a part saved by Mastercam with one FBM Drill op (none in our corpus). XT translator: "unmapped entity types" refuses 8 sample solids.
+## 2026-12-11: ops-2d - the greyed Mill 2D gallery items (branch ops-2d from 4f1367d6, not merged; formats/ops_2d_misc.md, formats/hst2d_taper.md)
+- Done: Manual Entry (opcode 17), Point (opcode 19), 2D HST tapered walls for Dynamic Mill / Dynamic Contour (UNVERIFIED: no stored op has them).
+- Done 2026-12-11 (branch ops-2d): spindle limit in the Mastercam post (S50 M3; mp_engine.md), Manual Entry / Point NCI saved, Dynamic Mill island depths.
+- Done 2026-12-11 (branch ops-2d): a new tapping op's tap pitch in the NCI (post.md "Tap pitch"; both posts refuse a tap without one); a drill point's own depth
+  (TP +0xe0) drills, its other own values refuse the edit (point_depth_test.sh).
+- QUESTION TP-1: a left hand tap made with the tool wizard keeps a positive spindle speed. Both posts now refuse it. LIBRARY: mill_inch.tooldb's '7/8-14 TAPRH' has
+  pitch 1/13.
+- Auto Drill: ported (2026-12-11, ops_2d_misc.md 3.2; lists checked against mcmill.dll, the operations not checked against a Mastercam part). Open: arc views / 5 axis / sort by plane, the sheet's Home / Ref / Rotary / Planes / Misc buttons. Done 2026-12-11 (3.4): AutoDril.prm, Mastercam's finish list, dialog 184 for Tip comp, the closest-tool picker run from the DLL.
+- TODO: Start Hole (ops_2d_misc.md 3.3: read incl. dialog 732 / OK / group placement, NOT ported; next: bnci_create_zfeed_arcs's walk in C on our NCI
+  (mccore 0x1801303f0: find its NCI-line reads to feed it in peloader), dialog 732 in Qt, the Start holes group (mcam_tpgroup_add), op +0x129a (record 0x1302)
+  saved, FUN_180093540's delete question; ribbon stays greyed until then) - (the
+  same kernel), 2D HST island facing (hst2d_taper.md), check surfaces on the classic 3D ops (mcmsurf FUN_180290fb0 + about 40 uses of DAT_1805034a1), Manual Entry's
+  Edit buttons, Point's Edit Point group.
+- TODO (mp post): a home position of an op on a view that is not 1..8 (3 corpus parts refused; in views 1..5 op +0x578 = the view's matrix in every stored op, so world_to_view
+  may be that matrix - guess); several machine groups; a mapped axis combination (CComponentGroup::MaxToolSpindleRPM @1800a14a0; no part).
+- QUESTION PT-1: Point has no clearance / retract moves (as Mastercam): the first rapid goes straight to the first point.
+- Transform: dialog, new op, translate / rotate, posting DONE (formats/transform_toolpath.md 10); NEXT: Mirror (fk_a300.c), From plane, several tool planes per
+  source (FUN_1801422b0: a Pocket is refused), Create new operations.
+- Transform 2026-12-11: Pocket source, Mirror, From plane, Copy source DONE (formats/transform_toolpath.md 11; `tools/tests/xform_nc_test.sh`; unchecked
+  against Mastercam). NEXT: Assign new work offset (the iteration's base: run +0xd0, FUN_180147c60; and the post reading the 1016's offset), Create new
+  operations (FUN_1801464b0 -> FUN_18011dcf0), Disable posting (source op +0xe8), Mirror of a YZ arc / by Tool plane, several sections per source.
+- Transform 2026-12-11 (fillet-xform): Disable posting (source op +0xe8 POSTING OFF, honoured by the post) and Assign new work offset By instance (G5x per
+  copy) DONE (formats/transform_toolpath.md 12; `tools/tests/xform_post_test.sh`). NEXT: Create new operations = mccore FUN_18011dcf0: DECODED 2026-12-11 (transform_toolpath.md 14,
+  decomp/xformop/f_create.c), NOT PORTED - needs FUN_180122170 (the entity copy) and the other callees listed there; By toolplane DONE 2026-12-11 (the planes
+  list ctx +0x57e0, transform_toolpath.md 15); Match existing offsets (mode 3: BuildWorkOffsetMap from the part's planes + GetMatchingWorkOffset, both ported
+  for the MP post in mp/nci_ascii.c - reuse them); Assign new + Method Tool plane at the post; the post's -1 work offset; the Toolpaths manager's posting
+  toggle (op +0xe8 back to 0) DONE 2026-12-11 (transform_toolpath.md 13, `tools/tests/post_toggle_test.sh`). Final suite 2026-12-11 (<scratch>): op 100/1022, misc 5/188, stockplanes 32/211 differ - the same lists as fx_final_1816; ui_text_check the same 36; xform_nc / xform_post / post_toggle / xform_wo_plane PASS; rt_pocket_spl_roughproj's message is now mccoreres 3964. QUESTION: rt_pocket_spl_roughproj (ROUGHPROJNCI's Pocket has +0x150 set) now posts nothing - bless? Stock Model / Transform dialogs: UI-4 font, bitmap buttons, ShowWindow rules DONE (ui_text_check clean).
+- Transform 2026-12-11 (fillet-xform, 2nd pass): the two guesses of FUN_1801470f0's planes list removed by decoding (ctx +0x8a10 = param_3 +0x18; the
+  Matrix33 +0xc8 bytes compared, an invalid tool plane matrix refused; GetPlanePtrByID(0) = no plane) and the call site corrected (d300 / a300, not
+  CreateBnci); Match existing offsets (mode 3) DONE with the session's planes (transform_toolpath.md 16, `tools/tests/xform_wo_match_test.sh`).
+  Post of Assign new + Method Tool plane: posted when every copy keeps Top at the world origin, else still refused (mcpost FUN_18003add0 / MP
+  setmap NOT DECODED; transform_toolpath.md 12). Create new operations: FUN_180122170 + the regeneration route (RegenSelected -> bnci_regenerate per new
+  op) decoded, NOT PORTED (transform_toolpath.md 14). Final suite 2026-12-11 (<scratch>): op 101/1022 (fx_final_2's list
+  + dfl_backup_reset, which matches its golden on two reruns: flaky), misc 5/188 and stockplanes 32/211 the same lists; xform_nc / xform_post /
+  post_toggle / xform_wo_plane / xform_wo_match PASS; xformop_test records equal 40348 / 40352.
+- Transform QUESTION: Mirror of a source with compensation in Control: Mastercam's page (Reverse order greyed on for an NCI source) keeps G41, which would cut
+  the wrong side; refused here. Keep refusing, or turn it as a real mirror needs?
+- Stock Model 2026-12-11: editing / regenerating a stored op, hollow cylinder DONE (formats/stock_model.md 9; `tools/tests/stockmodel_ui_test.sh`).
+- Transform QUESTION: Rotate by Tool plane posts plane-local coordinates on LinuxCNC (copies on top of the source): stored ops only warn - refuse too?
+- Stock Model: dialog, new op, cylinder / solid / STL / planes DONE (formats/stock_model.md 9); NEXT: editing a stored op, solid / STL reference into .mcam.
+- A failed fillet says which edge chain OpenCASCADE failed on (cause in OCCT itself: not known).
+
+## 2026-12-10: solid-mesh - shaded part solids meshed through OCCT (user: "on 3D corners at some angles the mesh looks twisted"; branch solid-mesh, merged into master 2026-12-10 after regress3 m49b)
+- Cause: viewer/xt_mesh.c ear-clipped a partial cylinder (a vertical corner fillet) in (R theta, h) with no interior points - long fan
+  triangles whose chords cut inside the surface, normals twisting across each one; other face types were not drawn at all.
+- Now scene.c mesh_solids -> occt_mesh_xt_display (occt_mesh.cpp): XT -> OCCT (xt_occt) -> BRepMesh (0.02 mm / 0.001 inch, 0.25 rad),
+  surface normals per node, faces in xt_faces order (solid_face_ranges / sldtoolp face numbers unchanged). xt_mesh only for a face the
+  translator leaves out (spliced in) or a solid it refuses; MCAM_XT_MESH=1 forces the old mesher, MCAM_MESH_TIME=1 prints the time.
+  Meshes are cached by the XT's bytes (mesh_solids re-meshes all solids after every solid edit).
+- Load time: the translator fits every INTERSECTION curve (~50 ms each; RASTER.mcx-9's 357 took 20 s against 0.01 s for xt_mesh), so a
+  body with more than 100 of them stays on xt_mesh (MCAM_XT_OCCT_ALL=1 translates it anyway). TODO: mesh those in the background or
+  speed up xt_occt icurve_build, then drop the limit (RASTER / HORIZONTAL show only 237 of 491 faces with xt_mesh).
+- OURS: Mastercam's own display faceting (Parasolid's) is NOT DECODED; if it is ever ported (TMP.STL / FUN_1800587c0, see the
+  bbox_cyl_pushpull note below), it replaces this.
+- BUG (found 2026-12-10, m49b): sld_pick_part_face (cui_sldchain.c pick mode 4) can return a face other than the one its hit point
+  lies on: TUTORIAL 3.mcam view 1, lnfacechk probe 4 -> face 6 with the hit point on face 4's surface (0.000000) and 0.091 from face 6's;
+  the old xt_mesh picks do the same (probe 2 -> 6, probe 3 -> 1). Not caused by solid-mesh; lnorm_facepick re-blessed with it. Find why
+  the hit point and the face index disagree (depth test vs pick triangles?).
+
+## 2026-12-10: Area Mill to 100% (user) - linking status per family in formats/linking_status.md (keep its numbers current)
+- area-link agent: chain ends at the node radius (shared code) + tie rule, start vertex, entry-helix refusals, role-5 entry chains.
+- area-core agent: Core Roughing linker 0x1461, EnableTrimToBoundaries, ToolFlatRadius. Then the trochoidal mode (msurf-troch).
+- core-3 (2026-12-11, area_mill.md 11.91-11.96): closed-piece entries, wall stock, entry / re-entry helix, small-piece ramp, silhouette, offsets refusal
+  DONE. LEFT: a ramp on an open piece (FUN_180175c10, refused); grazing trim excursions of a few um (c4 + 1 mm stock, 11.94); several machining chains,
+  entry / open chains, containment, MinProfileDiameter (refused); DLL cases for FUN_1801ae890 and kind 5 onto a closed piece; the layers' height setter.
+
+## NEXT (user, 2026-12-07): Modify Feature > Create body / Remove and create body
+User asked to work on these next (log seen: "Modify feature: NOT PORTED: Create body (PK_FACE_make_solid_bodies - its heal / output
+lists NOT DECODED)" after picking solid 0 face 3 in Model Prep > Modify Feature with the default Operation 0 Create body).
+- Decode + port Operation 0 Create body: FUN_1800ff070 (sld 838; PK_FACE_make_solid_bodies options 0x46a3, retry 0x46a1 -> new
+  import-style solids, original untouched; failure sld 840 / caption 839). Open: the heal option and the output-list layout.
+  **DONE (branch mf-remove-create, 784fe055, not merged; model_prep.md 9.2.2): one output list, heal 0x46a3; it fell out of option 2's
+  decode and is ported with it (the feature bodies only, the original untouched).**
+- Decode + port Operation 2 Remove and create body: FUN_1800ff720 (sld 841; PK_FACE_remove_to_solid_bodies; failure sld 843 / caption
+  842; success new solids + FUN_1801ec0a0). **DONE (branch mf-remove-create, 784fe055, not merged; model_prep.md 9.2.1 / 9.2.3; PENDING
+  MF-1..MF-4 in user_decisions.md). The existing scene mp_modfeat (its option-0 step) changes and needs a re-bless.**
+  **2026-12-07 follow-up (user answers MF-1..MF-4): MF-1 decoded (model_prep.md 9.2.4: list A extra pieces = new solids, port ready;
+  OCCT cannot heal a split -> MF-6 PENDING; which piece stays -> MF-5 PENDING), MF-4 refusal added (9.2.5), mp_modfeat re-blessed.**
+- Both are MP-12 in model_prep.md 8.3 (now NOT PORTED messages). Kernel is OpenCASCADE (occt-kernel): map the Parasolid calls' results,
+  check against Mastercam-saved parts where the same operation was done, if any exist in the sample sets.
+- Also listed by the user: the "No faces selected" message on Apply without faces (check it matches Mastercam's behaviour for 53617).
+
+## 2026-12-09: hst-ui - 2D HST dialog states vs the videos (branch hst-ui from hst-dialogs, not merged; formats/hst2d_dialog_states.md)
+- DONE: tree disabled images per page (IsPageDisabled +0x3e8 of each HST2D page class), Peel 2784 615 / 3198 / 3199 handlers, Remove
+  buttons live at count 0, Dynamic Contour 3418 live, the ShowWindow lists of 25602 / 3205 / 2833, 2833 1290 items (mccore
+  CCutterCompComboBox::InitMill), ToolPageBase::Recalc case 0x86 on a tool pick, Recalculate values 5782 hidden (HSTRecalculateValues 1).
+- DONE too: Break Through's tree state for every op (HSTBreakThruPage 0x180150dd0 per opcode); the Trochoidal check's evidence
+  chain (dialog_states 1).
+- Flaky 2026-12-09 (hst-finish full op run, not reproduced in regress3 m46 / m47): dfl_backup_reset showed the Contour tree's Break
+  Through enabled instead of "(disabled)" only after the scenes before it (passes alone 3/3) - check the 0x180150dd0 port for state
+  carried over from a previous dialog (cam_bt_offset / pending op).
+- Open: the other 1290 combos' tsv rows (InitMill now decoded) and their disabled items (machine SupportsCtrlComp ...); whether the dialog
+  runs GetToolProperty (-> Recalc) at open for a new op; rec 0x12c8's meaning for opcode 0x86 (RecalcOffsetTol writes it); page
+  pictures (video item 4.11); tool diameter 3561 edit (read-only here: UpdateDbTool NOT DECODED).
+
+## 2026-12-07: bp-test2 - the user's test2.mcamui Backplot cases (branch bp-test2 from master 59f8885a, not merged; formats/backplot.md 15)
+- DONE: the Contour toolpath not drawn after Backplot closes (Top / Isometric, Fit ignoring it). Cause: scene.c drew and fitted only the
+  Toolpaths Manager's anchor op (`sel`) whenever ops were selected - with ops 1 + 2 selected only op 1 (the drill) showed, before
+  Backplot too. Mastercam's display does not follow the selection (COpMgrTree ctor @180373890 +0x7598 = 0, DisplayOperationBnci
+  @18038ff50, LoadOperations @18037d500; Backplot restores repaint_toolpath + repaint_graphics at the end, backplot.md 1.1). Now every
+  op is drawn and fitted (TP_OP_FILTERED: only mcamui's show:sim playback filters). Also settles the 2026-11-18 "to check" item
+  (buckle-v12 with all ops selected drew ops 1-5 only).
+- Rapids in Backplot: drawn whenever "Display rapid moves" (flag 4) is on (test2: 152 rapid segments incl. X -49.99) - not reproduced;
+  flag 4 is off by default (FUN_66d80400). DONE: the toggles now carry over to the next Backplot of the session (GeometryModel ctor /
+  dtor FUN_66d805c0 / FUN_66d80730, backplot.md 4.2); across runs: DONE (BPT2-1 answered 2026-12-07) - backplot.conf in our config
+  folder, scene bp_test2_persist; op_compare.sh / post_identity.sh do not link the user's backplot.conf into their config copies.
+- DONE: 14000 collapsed / expanded layout (body = client = window - caption - WS_THICKFRAME frame, width 154 DU = 231 px, collapsed
+  panes hidden, OK / Help 54 x 29 at the bottom right; 16002 hidden per its template style). BPT2-2 answered 2026-12-07 (accepted): the
+  sizing frame uses the Windows Vista+ 96 dpi metrics (4 + 4 px per side).
+- Scenes (misc): bp_test2_close (tpshown before / during / after Backplot, Fit, Isometric), bp_test2_rapids (flag 4 and its carry-over),
+  bp_test2_dlg (bpdlg geometry collapsed / expanded / bph:640); part tools/tests/data/bp_test2.mcamui. New test steps: `tpshown`
+  (scene_tp_dump), `bpdlg` now prints body / OK / Help / tabs geometry; misc pick keeps `tpshown` / `bpdlg` lines.
+- Suites vs rg_m40 (scratchpad bp-test2/rg): op 91/904 identical (every normalised file equal), misc 5/174 (= rg_m40's 5/171 + the 3 new
+  scenes passing; every other file equal), stockplanes 22/205 identical (every file equal), ui_text_check 36 (new_1.txt identical).
+
+## 2026-12-06: mx-pipeline - Multiaxis Curve: FUN_180045ff0's pipeline for the no-surface case (MC-1 (a); branch mx-pipeline from master 8818b3f3, not merged; formats/mx_curve5ax.md 9 / 10; MC-4 answered (b))
+- DONE (5af4e1e6): tools/peloader `--c5full`: mcmultiax.dll's FUN_180054440 + FUN_180045ff0 run end to end on the TO POINT spline
+  (no surfaces, so no gouge pass), FUN_180045ff0's input and every wr_five_axis record printed. 230 records, same codes / feeds as stored.
+- DONE (71b2d0ee): viewer/mx_curve5ax_pipe.c `mx_c5_pipe` (test-only, like mx_curve5ax_pts.c): FUN_180045e20 records, FUN_180019720
+  duplicates, FUN_1800377f0 / FUN_180037c80 (param_4 = 1) axis point, FUN_180040b70 old-style links (clearance / retract / feed plane,
+  kinds 0x4000 / 0x8000, plunge feed). Checked: tools/tests/mx_curve5ax_test.sh "pipe": port = DLL bit for bit on TO POINT 2017 and 6
+  op-field variants (also TO POINT X9 and 5 more variants by hand); op +0x141 = 0 refused. Every other setting refused with the field.
+- TO POINT end to end vs stored (2017 op 1 = X9 op 1): 230 / 230 records, code + feed equal 230; kinds 2 differ (0x4000 / 0x8000 vs 0);
+  clearance records 0.1 apart (2017 code 4.0, stored 4.1); cut tips max 0.0369 from point 7 (drive spline). Not at tolerance, so the
+  refusal stays (MC-3) and the gallery item stays greyed (MC-2). PENDING MC-4 (user_decisions.md).
+- DONE (MC-4 answered (b), MC-3 superseded for the decoded case): viewer/mx_curve5ax_regen.c - Regenerate of a stored Curve op inside the
+  decoded branch (To point, no surfaces, one chain, inch, 2017 / X9, mx_c5_points + mx_c5_pipe accept it) rewrites the op's g 11 records
+  in its NCI section (as Probe's: mcam_op_set_nci, nci_regen); app Regenerate (cui_dirty.c probe 3) and cam_cli fileop (--recs / --nci /
+  --post / --mcam). Everything else refused with the reason. Gallery item still greyed (MC-2); post refuses the op (M-3), stored or not.
+- Corpus: REGENERATED 2 / 42 (CURVE 5 AXIS TOOL AXIS CONTROL TO POINT .mcam op 1 and .mcx-9 op 1), 40 refused. vs stored: 230 / 230,
+  10 bit-exact, code + feed equal, kinds 2 (0x4000 / 0x8000), link coordinates max 0.0738 (clearance 4.0 vs 4.1), cut max 0.0369 from cut
+  point 7. App Regenerate + export = cam_cli --mcam byte for byte; reopen codec 230 / 230, nci_save_check clean.
+- Suites vs rg_m36 after a9dcd01e (scratchpad mxpipe/rg): op 91/889, misc 5/163, tool 80/226 - same failing sets; mx_curve5ax OK (2
+  regenerated); mx_rotary4 / mx_display logs identical; ui_text_check 36, new_1.txt identical; oracles3d.txt identical. The Curve ops in
+  those suites (misc mx_bp_* / op suite: CURVE 5 AXIS CURVE TYPE 3D CURVES, tool axis Surface) are refused as before, output unchanged.
+- Suites vs rg_m36 (scratchpad mxpipe/rg): op 91/889, misc 5/163, tool 80/226 - same failing sets; mx_curve5ax / mx_rotary4 /
+  mx_display OK (rotary / display logs identical); ui_text_check 36, new_1.txt identical; regress3 3D oracles (oracles3d.txt) identical.
+- Left (formats/mx_curve5ax.md 9.5): op +0x141 = 0 retract branch; FUN_180009020 new-style links (op +0x888); closed lead
+  FUN_1800404b0 (op +0x14a8); safety zone / reference points; gouge passes (surfaces, op +0x136c); FUN_1800439f0 / FUN_180043f40 /
+  FUN_180044710; the second output list (op +0x1374); 4-axis / 3-axis output; comp-to-tip shift (op +0x11d1 = 0); multi-pass; the chain
+  Mastercam had for TO POINT (FUN_180048430 chains_from_db).
+## 2026-12-06: test1-fixes - the user's test1.mcamui as problem cases: detected and reported (branch test1-fixes from master 4db2afeb, not merged; formats/x9_contour_flow_compare.md "T1"; T1-1..T1-3 answered)
+- DONE: "Cutter compensation not successful" (mcmillres 2388) also when every pass fails (was "no usable chains", no box), on every
+  path: new op OK, edited op OK + Regenerate / Regenerate dirty (dirty-edit path showed none), reopened project; once per pass at the
+  first depth when FUN_18005b340 computes one depth (l.1530-1539; was once per depth). Op scenes t1_ccomp_new / _sld / _edit.
+- DONE (ours): project ops with references not found in the part are kept (dirty, not computed, lines saved back) - were deleted from the project (one "Open" box with a count, no names, the op lost at the next save).
+- DONE: the 2388 boxes on the Edit Common Parameters / Paste / Tool Manager (Renumber) regenerations and the preview (cui_ops.c gen_report; the preview reports once, its OK commit does not repeat it).
+- TODO: solid-chained contour 188 moves before save, 190 after reopen (G line precision?).
+- TODO: some engine errors ARE Mastercam strings (e.g. 2367 "Warning - not all boundaries are closed...", Facing 0xa5a, "The current top of
+  stock or depth values are invalid", mcmsurfres 241) and now come in our "apprenticeCAM: ... was not generated" box; showing them as
+  Mastercam's own box needs a per-error "decoded" mark set by the engines (CamOp). 34 op scenes re-blessed for the new box only.
+- DONE T1-2: our box "apprenticeCAM: ..." for regeneration failures with no decoded message (all regeneration paths). DONE T1-3: our box at
+  project open listing the ops with references not found. T1-1: no drill warning (as Mastercam). TODO: decode mccoreres 2912 / 5064's callers (not in mccore by FindImm).
+## 2026-12-06: ccomp-audit - cutter compensation audited everywhere (branch ccomp-audit from master 4db2afeb, not merged; formats/cutter_comp_audit.md)
+- DONE: the matrix op x item (types, side, NCI codes, leads, failure, post) against decoded Mastercam 2017 and the corpus' stored NCI
+  (1388 part files scanned: 12 ops with codes, all Wear / left).
+- DONE (WRONG, decoded fix): Contour wrote 140 (G40) at the end of every pass where "Exit on last depth cut only" (0x970) keeps the
+  pass in compensation (FUN_180056be0 param_11, mcmill.dll 0x18005d0d4..): pass_cc_tag + Move.stopcc (the 1004 stays), nci_write /
+  cam_filter / cam_smooth carry it. With Control on LinuxCNC the old G40 sat on the last cut move: a gouge of one radius per pass.
+- DONE (WRONG, decoded fix): the post wrote G41 / G42 D on every code; the pst's sccomp is modal (pccdia, cc_pos$; MP run on BLOCK.mcam's
+  NCI): nc_post.c Post.ccpos. No existing NC changes (no user op has codes; MCAM_CUTTER_COMP off by default).
+- DONE (WRONG, fix): "Enter / Exit on first / last depth cut only" (0x928 / 0x970, + 0x992 / 0x993) were ignored on a Contour made in
+  the dialog until the part was reopened (record edits not mirrored into lead_xflags): cui_opdlg.c pf_put mirrors them.
+- NEW check: tools/tests/ccomp_nci_oracle.py 12 / 12 (master 8 / 12); op scene ct_cc_lastdepth.
+- Suites vs rg_m37 (2026-12-06, scratchpad ccomp/rg): op 91/893 (rg_m37 91/891 + ct_cc_lastdepth's 2 files, failing set identical),
+  misc 5/171, tool 80/226 - failing sets identical; lathe axis / cutoff / face / groove_new / groove / misc / point / thread / tool
+  all OK; fileop 205 / 205 outputs identical; ui_text_check 36 (new_1.txt identical); regress3 ORACLES_ONLY oracles3d.txt
+  byte-identical; ccomp_nci_oracle 12 / 12; nciw_oracle on the 4 Handbook comp parts: 342 / 478 records,
+  the 1004 records 18 / 18 equal.
+- post_identity.sh master 4db2afeb vs this branch (every env switch incl. MCAM_CUTTER_COMP=1, fileop regen, GUI): 10105 / 10105 runs,
+  8774 / 8774 files identical - no NC change on the user's parts or the corpus.
+- ANSWERED 2026-12-06 (all recommendations): CC-1 DONE - Circle Mill codes ported behind MCAM_CUTTER_COMP=1 (cam2d_ops.c cm_cc_tag,
+  FUN_180042070 param_5 = the entry lead count; Control allowed and offered with the switch); CC-2 DONE - the post refuses Control +
+  "Enter on first depth cut only" without "Exit on last depth cut only" at the second G41 / G42 (nc_post.c); CC-3 kept. cam_cli nciw
+  takes fileop's --set / --rp / --rec. ccomp_nci_oracle 16 / 16 (+4 RULE: Circle Mill Wear / Control); scenes cm_cc_ctl, ct_cc_firstonly.
+- Suites after CC-1 / CC-2 (0e49fd5f, scratchpad ccomp/rg2) vs rg_m37: op 91/896 (+5 files of the 3 new scenes; failing set identical),
+  misc 5/171, tool 80/226 identical sets; lathe tests all OK; fileop 205 / 205 identical; ui_text_check 36 (new_1.txt identical);
+  oracles3d.txt byte-identical. post_identity 2d9a6a65 (= master 4db2afeb, run above) vs 0e49fd5f: 10105 / 10105 runs, 8774 / 8774
+  files identical - no NC change on the user's parts or the corpus.
+- TODO (NOT DECODED): Helix Bore writer arguments (FUN_180145ba0 param_4..6); Peel / Dynamic Contour finish compensation records;
+  Contour 3D with compensation; Tab Cutoff codes; lathe control compensation words (enter_contour).
+## 2026-12-06: deftool - a new op's default tool, InitOperation rules 1 + 2 (user decision X9F-6 (b); branch deftool from master 4db2afeb; formats/default_tool.md)
+- DONE: the three open items decoded (default_tool.md 1): rule 1's slot is the one default_ops_get leaves in op +0x544 - the slot of
+  the part tool equal to the defaults op's tool (TlMgr::FindId(op_tool_info) 0x18073f360), else the lowest free slot (PartToolMgr
+  +0x78) - so rule 1 = "the part tool equal to the defaults op's tool"; TlMgr::GetAssemblies = the +0x50 std::map<TlID> in
+  TlID::operator< order; the retry's radius -1 passes only a corner radius within tol of -1 (asm 0x18073ffb4: finds nothing).
+- DONE: ported (viewer/cam_fileop.c cam_default_tool / cam_default_tool_fit / cam_tool_order, cui_ops.c open_params): rules 1 and 2,
+  rule 3 in GetAssemblies order with the active machine group and off in a router group. part_tools.c keeps each part tool's assembly
+  ID and machine groups (Tool.asm_id / asm_mgroup / tool_mgroup). `cam_cli PART deftool` lists before / after per op type.
+- Corpus check (381 parts read of 400 sample .mcam; the user's 17 parts): see default_tool.md 4. New ops' default tools change in
+  parts with several mill tools (mostly rule 3's order), as decoded.
+- ANSWERED 2026-12-06: the assembly-ID order with the changed rule 3 accepted; DT-2 (a) kept (no-ID tools last).
+- DONE DT-1 (a): with config 17028 = y a new 2D mill op copies the previous op of its opcode (list_op_get_prev: exact opcode, the
+  2D / 3D High Speed style, the active machine group, the greatest op id), comment cleared, its tool kept when the part holds its
+  slot else rule 3; rules 1 / 2 only on the defaults path (default_tool.md 6; cui_ops.c prev_op_copy / newest_op_of).
+- DT-3 answered (a): the 3D ops' / Engrave's copy (depth block, 0x84 buffer NOT DECODED) - later, with the 3D work; they stay on
+  the defaults file's op.
+- DONE DT-4 (a): a new op copied from a stored op (or from an op itself copied from one) is saved from that op's record
+  (CamParams.src_op_id, project key P src_op_id; mcam_saveops.c from_src with InitOperation's resets); the Tab Cutoff op too.
+- Left: the feeds after the +0x118 assignment (NOT DECODED); GetProdEnableBits & 6 (taken clear).
+## 2026-12-07: sld-tprepoint2 - TPR-7 / TPR-8 (branch sld-tprepoint2 from sld-tprepoint b7fb0d34, not merged; formats/model_prep_toolpaths.md 6.5 / 6.6)
+- DONE TPR-7: a stored op regenerates in the session after Model Prep replaced its solid (the moved SldToolPOp's brick and faces through
+  sldtoolp_moved; a brick made here meshes picked faces from its BRep - also ops made here on its faces).
+- DONE TPR-8: a brick made here lists Body + its moved Toolpath ops + Stop Op in the Solids manager (6 mp_* goldens and imp_body_slab gained the Body row).
+- TPR-9 answered: edits with loop inputs stay refused.
+- Scenes: tpr_part_stored_regen, tpr_cube_face_regen, tpr_bracket4_rows new; tpr_part_stored_push re-blessed (its in-session regenerate
+  now succeeds).
+
+## 2026-12-06: sld-tprepoint - Model Prep / Modify Feature / Remove History on a solid with toolpaths (MP-3; branch sld-tprepoint from master 4db2afeb, not merged; formats/model_prep_toolpaths.md; TPR-1..TPR-6 answered, PENDING TPR-7..TPR-9)
+- DONE: decoded FUN_1800fa860 (Remove History), FUN_1801fd1e0 / FUN_1801fba70 (the toolpath input tracker), FUN_1801fe830 (re-point
+  to the new body), FUN_1801fc1a0 / FUN_1801ec0a0 / FUN_1801fda90 (an edit: affected ops, dropped picks sld 307, regen dirties every
+  op on the solid). Ported for the ops made here (cui_tprepoint.c): the "NOT PORTED: the solid has toolpaths" refusal is gone; Remove
+  History re-points refs / picked faces / solid chains (nothing dirty), an edit dirties the solid's ops when one is affected, undo /
+  redo restore the references. User's test1 (copy): Modify Feature removes the history, Contour re-pointed, nothing dirty; a push of
+  the top face dirties it (scene tpr_user_test1).
+- DONE (TPR-5, model_prep_toolpaths.md 6): a solid whose stored history holds Mastercam SldToolPOps (BRACKET4-like, buckle, CAD-files
+  surface ops): Remove History / an edit moves them to the brick (FUN_180268570 link kept, FUN_1801ff9f0 ids = the brick's records + box
+  centres, id 0 for an entity gone, FUN_1801fce90 drops an op with nothing left), the save writes them in the brick's history and
+  re-points the TP records (FUN_1801ff1b0) - kept records and the copies of a regenerated stored op; undo / redo / project (TPMOVE).
+  The body op's XT copy keeps the solid XT's node_ids (occt_xt.cpp), so a brick made here resolves its picked faces after reopening.
+- DONE (TPR-4): FUN_18028e010 / FUN_18028da40 decoded (faces, edges, loop inputs = edge + end edge, SldChgAtPt edges); loop inputs carried
+  by Remove History, an edit of them refused (TPR-9).
+- DONE (TPR-6): a deleted TP record dirties its op (FUN_180041300: op +0x94); a dropped op / reference marks its op dirty.
+- PENDING TPR-7 (stored op regenerate in the session after its solid was replaced: refused with the reason, works after reopening),
+  TPR-8 (the brick's Solids manager rows before save), TPR-9 (edit with loop inputs). NOT DECODED: SldChgAtPt file form, PK_BB slots.
+- Scenes: tpr_part_stored, tpr_bracket4_stored, mp_part_b4_tp re-blessed (they proceed now); new tpr_part_stored_rt / _push / _gone /
+  _proj, tpr_bracket4_rt, tpr_buckle8_stored (buckle-v8 copied by solid_compare.sh).
+
+## 2026-12-06: wl-angles - w-backup-cells (task W, 2026-11-12) merged onto master 70331321 (branch wl-angles, not merged; PENDING N9-2a)
+- DONE: merge 594a75c5. The branch's decoded part (contact angle filter inputs, N9-2's condition) was already on master (d7c6433e,
+  2026-11-13, refusal lifted then). Code conflicts (cam3d_finish.c, cam3d_rough.c) resolved to master: fibres_cells / wl_densify
+  (ours) superseded by wv_loops (decoded, hst3d_port_plan.md 4.5); gen_waterline golden = master's (the branch's 3266 -> 8110
+  re-bless was for its cell polygons, not applicable). Docs merged (branch paragraphs marked superseded; W-1 answered by N13-12 / W3).
+- Oracle (wl-angles build = master's code): SWARF op 4 50..90 cut p95 0.006 / 0.005 in, 428 vs 425; MOLD BOTTLE op 4 0.014 / 0.013,
+  602 vs 603; forced 0..90: ours->ref 0.269 / 0.305 (filter needed). Branch 2026-11-12: 0.131 / 0.002, 392; 0.194 / 0.002, 541.
+- PENDING N9-2a (user_decisions.md 2026-12-06): confirm the lift of N9-2's refusal (recommended) or restore it. Default unchanged.
+- Left: FUN_1801344c0's tool layers (NOT DECODED).
+
+
+
+## 2026-12-06: mx-curve5ax4 - Multiaxis Curve (mx-curve5ax3, 2026-12-03) brought onto master 70331321 (merge 68c72ca1; formats/mx_curve5ax.md)
+- DONE: `git merge --no-ff mx-curve5ax3`. Conflicts: build lists (viewer/Makefile, viewer-qt/CMakeLists.txt, tools/peloader/Makefile,
+  horiz / pencil / sld_import test lists) unioned, each file once; viewer/mcam_load.[ch] TpRef: master's point name (+0x116, kinds 1 /
+  27) and the branch's ref_idx (+0xe4, kind 8) both kept, read independently; docs / tsv both sides. cam_fileop.c (op 29 refusal) and
+  peloader.c (`--c5`) merged without conflict.
+- Oracle rerun on master: tools/tests/mx_curve5ax_test.sh log identical to the branch's last run (c5/suites_0359): 42 ops refused 42 /
+  42, codec 37 / 37, axis rule 8 / 8, axis point 37 / 37, gen TO POINT x2 226 / 226 (tip max 0.0369), dll 222 / 222 (217 bit-exact).
+  Save / reopen (the branch's savert.sh: open, Regenerate refused, add a line, export, reopen) on FROM POINT 2017, TO POINT 2017 / X9,
+  PLANE X9, RELATIVE X9: nci_save_check clean, test output identical before / after on all 5.
+- Suites vs rg_m35 (2026-12-06, scratchpad mxcurve4/rg): op 91/889, misc 5/163, tool 80/226 - same failing lists; every text output
+  identical after the path / DATE / TIME / clock normalisation (NC files: header lines only); saved parts same size, only save-timestamp
+  bytes. mx_display / mx_rotary4 / nci_display logs identical; regress3 3D oracles (oracles3d.txt) identical; ui_text_check 36 (rg_m35 36), new_1.txt and per-suite counts identical.
+- No code change after the merge: the open items are not small. Remaining (unchanged from mx-curve5ax3): MC-1 / MC-2 / MC-3 PENDING;
+  FUN_180045ff0 under peloader (needs the database / surfaces for the gouge passes); the chain Mastercam used for TO POINT
+  (FUN_180048430 chains_from_db; why the NURBS link is split: NOT DECODED); links FUN_180040b70 / FUN_180009020; fixed step
+  (FUN_18004c350 / FUN_18004c3e0 - only the two RELATIVE TO DIRECTION ops, which also need the Lines table, so nothing checkable alone);
+  multi-pass; Lines / Surface / Chains axis; 3-axis output FUN_1800195f0; the Curve dialog (mcui5ax.dll) and defaults.
+## 2026-12-06: x9-flow - the user's X9 video mc1.mp4 (Contour on a plate solid) vs 2017 vs ours (branch x9-flow from master 70331321, not merged; formats/x9_contour_flow_compare.md; X9F-1..5 answered, PENDING X9F-6)
+- DONE: solid chaining hover face = GAF AutoHighlighted (stipple list 0); Face items of solids made here drawn Selected (chain scene sc_face_hover_plate).
+- DONE: ctour_toolpaths keepOp ("Do you wish to keep this operation?") for a new Contour on its dialog's Cancel (failed generation: X9F-2).
+- DONE (X9F-3 answered: decoded and ported): "Cutter compensation not successful" - one Warning box per pass whose offset fails (the
+  pass skipped as before, NC unchanged), keepOp for a new Contour (FUN_18005b340 local_125c -> bnci_ctour -> FUN_180105130 ok 0). Op
+  scenes ct_ccomp_warn / ct_ccomp_warn_no.
+- DONE (X9F-5 answered (b)): the default tool decoded (InitOperation rules 1-4, FUN_18004bcf0, TlMgr::FindId) - 2017 takes only part
+  tools. TODO X9F-6: decode rule 1's slot match, GetAssemblies' order and the retry's radius -1, then port rules 1-2.
+- TODO: what RegenSelected does with the ok 0 after the warning; keepOp after an empty chaining. X9F-4 answered: the op stays made at OK.
+- TODO: the solid selection cursors (cur_set_cursor 8 / 0x10 / 0x20) - cursor resources not extracted.
+## 2026-12-06: statusbar2017 - the status bar (footer) as Mastercam 2017 (formats/statusbar.md; SB-1..SB-4 answered)
+- DONE:
+  - Z group: Select Z Depth "Z:" (OnScreenZDepth) + Set Z Depth (face "%.5f" of the cursor Z; popup = the Z combo, Enter = zd_set).
+  - CPLANE / TPLANE / WCS popups: faces "CPLANE: name" (12 + ellipsis past 13), menu Named / separator / the seven planes,
+    pick = SetActivePlane + PlanesFollowRules (0x13: Cplane -> Tplane).
+  - Dimmed / No Hidden (render_cfg 2): commands, check states, OnShadeToggle, the GAF passes in draw_scene.
+  - The two separators. Scenes misc statusbar_*.
+- TODO:
+  - SB-1: the AutoCursor snap point's Z on the Set Z face.
+  - DONE: SB-3 decoded and ported (statusbar.md 3.1): toolpaths drawn last and depth-tested, plus a Dimmed alpha-0.5 pass.
+  - The Z combo's expression evaluator / context menu / MRU (as on the Home tab).
+  - DONE: pipe+0x268 decoded: 0 on screen, 1 in hardcopy / page setup / black and white (statusbar.md 3).
 
 ## 2026-12-05: drill-pmgr - Drill Point Manager, sort in the op plane (TAP-1), drill point Z (TAP-2) (branch drill-pmgr from master + drill-tap merged; formats/drill_point_manager.md, drill_sort.md 10-12; PENDING TAP-4..TAP-6)
 - DONE:
@@ -50,15 +549,38 @@ open-chain radios written at OK, "Don't show this dialog again this session", Ca
 the first machining chain after it (FUN_1801ba400). Entry Motion 3219: chain count 3207, De-select... 3209 (delete_op_chain role 5).
 Scenes dyn_hco_* (op suite); every 2D HST scene that chained from the gallery now drives the dialog (hco:3354 ... hco:1).
 Left (biggest first):
-- Engine: air (6) / containment (7) / entry (5) chains and open machining chains stay refused (cam2d_dyn.c hst_input_refused). No
+- Engine: plan formats/hst2d_regions_decode.md 4. P1 containment with Stay inside DONE 2026-12-09 (path B; Area Mill, From outside
+  (P4) and 0x17b8 with containment still refused). P2 open machining chain closed by a line (Stay inside, extension None)
+  DONE 2026-12-09. P3 closed air chains and P4 containment From outside DONE 2026-12-09 (all unverified until the oracle parts
+  arrive; P5 open air PORTED 2026-12-09 on branch hst-p5 (Dynamic Mill From outside only: the 1-line air of
+  PrepareOpenMachPockBounds, OpenClosedMachPockBound, CloseOpenMachPockBoundWithAir + JoinA / JoinB over the DLL-exact
+  MCCECalcEncasedOffset port (tools/tests/encoff_oracle.sh); unverified until the oracle parts arrive; open air with From outside off
+  (this[1] forced) decoded (decode 1.11) and ported 2026-12-09 on branch hst-p5b: From outside's chain preparation and path A with
+  Stay inside's +0x170 / kernel flags; base+0x88 is read only by Area Mill, PackageSomething l.5599 only by island depths (both
+  refused); scene dyn_air_edge = recipe Part 1 op 4, unverified; the decode's other P5 refusals stay - decode section 4 P5); P7 custom entry (closed chains) and P8 center helix ported on
+  hst-p578 2026-12-09, with the entry spindle speed NCI 1002 / 4 - formats/hst2d_entry_decode.md §6). P6 open chain extension to stock
+  (Tangent / Shortest) DONE 2026-12-09 on branch hst-p6 (Dynamic Mill, rectangular Top stock through the ported Silhouette kernel;
+  cylinder / solid / file stock, other planes, From outside without stock, the preview's extension and Area Mill refused; no oracle
+  yet; Shortest on an end equally near two stock sides depends on the kernel port's entity order - check with recipe Part 2 op 4).
+  Open air (6) chains: P5 above; entry (5) chains: open ones / slot width refused NOT DECODED. No
   corpus oracle: 1381 parts, 41 2D HST ops, every chain role 0 or 4, no open machining chain. Unit oracle route: peloader on mcmill.dll
   (tools/peloader/mccore_rem.c maps it) for BuildAirEntryPockBound / CloseOpenMachPockBound* / TraceOpenPockBound. NOT DECODED: the air
-  dwell FUN_180071df0, the method-5 path FUN_180074560, the point source of flag 0x100000 (Center helix on point).
-- Chain Manager (chain_edit, mccore 0x18021bd50 -> FUN_180210e90, template mccoreres 2665): the Select buttons of a role with chains
-  and Entry Motion's Select... 3208 stay greyed.
-- Preview chains (run_hst2d_chn_prvw mccore 0x180596d90 runs CHST2DProcess) and its colours dialog 25672: greyed.
-- hmm2d_geom_dialog (Toolpaths Manager > Geometry of a 2D HST op = the dialog with (0, 0, 0)): our Geometry re-chains as before.
-- Entry feeds / speeds and Center helix on point stay greyed (engine parts NOT DECODED); the +0xa2 point-chain byte (DYN-V3).
+  dwell FUN_180071df0; the open-chain / slot-width retrace of the custom entry (FUN_180074940 + the 0x105 / clip of a zero-area loop).
+- Chain Manager (chain_edit, CChainMgr, template mccoreres 2665): DONE on hst-dialogs 2026-12-09 (formats/chain_manager.md; core_ui
+  cui_chainmgr.c, Qt chainmgrdlg.cpp; scenes cm_contour / dyn_cm_role / dyn_cm_hco / dyn_cm_entry): the Geometry row of Contour / Pocket
+  (chain_edit_closed) / Face / Slot / Peel, the 2D HST Select buttons of a role with chains, Entry Motion Select... 3208. Left greyed
+  (NOT DECODED): Resync all, Sort options (run_chain_sort_dlg), Analyze chains, Rechain single (chain_replace), Start point
+  (move_chain_start), Edit tabs (FUN_180221150), Change at point (change_at_pt); solid sub-items (faces / edges / loops) not listed;
+  the Sync Mode combo (no ported op type has a sync mode); chain_replace_names' rule (Rechain all keeps names by position here).
+- Preview chains: decode formats/hst2d_preview_decode.md (2026-12-09); kinds / colours from FUN_1802cd780 (kind 0 = +0x360 M outlined in
+  the containment colour, draw mask 1; kind 1 = +0x368 motion colour; kind 2 = +0x370 material colour + 45 deg crosshatch). PORTED 2026-12-09 (cam2d_dyn.c cam_hst_preview, mcce_dyn.c mcce_hpv_*,
+  cui_hstprvw.c, scene.c scene_set_hpv; scenes dyn_prvw_*). Open: no oracle yet (compare with a Mastercam screenshot of the same part); the
+  panel dtor's removal of the objects is assumed (not read); GrMachineRegion's SetPropSetIdx / two-colour UtColor NOT DECODED (one colour, set 0).
+  Colours dialog 25672: DONE 2026-12-09 (cui_hstprvw.c), with the pickers' uictrls UIColorPickerBar drop-down (template 7025, 16 swatches +
+  More... -> the Colors dialog; decomp/chn_prvw/uicolorpicker.c, user asked to decode it rather than accept the shortcut).
+- hmm2d_geom_dialog: DONE on hst-dialogs 2026-12-09 (Geometry row -> Chain Options (0, 0, 0), changed -> dirty; scene dyn_hco_geom).
+- Entry feeds / speeds stay greyed (air dwell FUN_180071df0 NOT DECODED; its NCI 1002 / 4 are written since hst-p578); Center helix on
+  point live since hst-p578; the +0xa2 point-chain byte (DYN-V3).
 
 ## 2026-12-05: dyn-video - Dynamic Mill vs the tutorial videos (branch dyn-video from master b04c2922, not merged; formats/dynamic_video_compare.md, dynamic.md "Chain geometry panel"; PENDING DYN-V1, DYN-V2)
 Done: the 2D HST Toolpath Type page = Chain geometry panel 657 (counts, Select for an empty role through chaining with the role,
@@ -72,8 +594,185 @@ Left (biggest first):
 - Chain Manager (chain_edit) for a role that has chains; Preview chains (run_hst2d_chn_prvw) and its colours dialog.
 - Entry Motion: the page's chain count 3207 / Select... 3208 / De-select... 3209 (handlers not decoded), Center helix on point,
   Entry feeds / speeds (greyed NOT DECODED), item 6 (DYN-V1).
-- ISCAR HEM (Tool page check + HEM factor, the 5 / 7 / 10 % stepover combo: SetHemCtrls, prm_hem op +0x3788).
-- Tip comp 1310 on 3205 (our HST engine does not take record 0x2f8); the Toolpath Type page's style list 25468 and picture 2201.
+- Check against decode (video re-read 2026-12-09, formats/drill_sort.md l.21): after Add points in the Drill Point Manager the
+  2017 video lists the new Point 8 first although the insert arrow was at the end - where Add points inserts (insert arrow vs list
+  head) is to be checked in the decompile, not taken from the video.
+- DONE 2026-12-09 Area Mill Cut page tool-change recalculation (formats/hst2d_newop_defaults.md, FUN_180189520 / FUN_180189aa0):
+  % 45, Max 0.45 D, Min 0.55 Max, 0x1588 55, Max radius 0.05 D, Profile tol 0.01 D, Offset tol min(0.2 r, 5 mm / 0.2 in), when the
+  page was shown before the tool pick and group +0x11c0 is off (scene area_tool_recalc). Open: whether Mastercam maps the Cut page
+  before it is opened (ToolpathDlg::MakePages / InitPages: NOT DECODED - an unshown page keeps the record's values here); the
+  Recalculate values button 5782 and the tool-diameter kill focus (both post UWM_TOOL_CHANGED) not wired; the "use tool's step"
+  branch's non-FBM writer NOT DECODED.
+- 2026-12-09 hst-area (formats/area_mill.md 11.8): Area Mill Transitions 2826 - Plunge angle 1006 live in degrees (MCReal angle flag)
+  and the Plunge rate / Feed rate radios 0x15c9 live (FUN_1802abad0 move-type-1 feed; scene rt_area_trans). Open, in order:
+  (a) Entry helix 0x15ca = 1: DONE 2026-12-09 with the DLL oracle (area_mill.md 11.9; the mirrored-centre case and helices over
+  50.1 mm per revolution stay refused);
+  (b) Z clearance 1005: DONE 2026-12-09 (entry start = level + |top - level| + 0x15d8 + 0.1 mm, oracle + hmm_link.c l.4892-4899);
+  (c) Skip pockets 1008: DONE 2026-12-09 with the DLL oracle (area_mill.md 11.9, tools/hmm_area_oracle.py): a region is dropped when its t = 0
+  boundary's diameter <= 0x15f8; HST-AREA-b lifted, 1008 live; (d) From outside / Core Roughing: the weave slice region of the
+  silhouette constraint, EnableTrimToBoundaries' default, FUN_1802efdd0 - still refused; oracle chain added 2026-12-09
+  (hmm_area_oracle.py --core, area_mill.md 11.10: passes = island offsets trimmed to the model box, the Core Roughing linker 0x1461
+  differs from Area Clearance linking - 2026-12-10 (branch area-core, area_mill.md 11.11): region box FUN_1802e9fb0, mode-0
+  expansion FUN_1802a9c60, trim FUN_1802ef450 / FUN_1802efdd0 DECODED and ported as geometry (cam_cli areacore, areacore_oracle.sh);
+  TODO: decode the 0x1461 linker (FUN_1803a0c50 kind 4: order, plunges at CoreRoughingExtensionOffset, leads), then lift the
+  2026-12-10 (area-core, area_mill.md 11.61): piece order DECODED + DLL-checked 163 / 163 (kind-4 reversed pair direction, FUN_1801bd390
+  param_4; open pieces scored by their start); ExtensionOffset default max(0.55 D, trim offset) and the plunge test FUN_1803a3310 decoded.
+  Still NOT DECODED -> refused: trimmed pieces' pair list, the lead construction (0.55 lines / corner arcs), conventional milling (unchecked).
+  2026-12-10 (area-core, 11.62): lead XY DECODED + DLL-checked (FUN_1801a6f70: line to the nearest 0x1d67 point, or a ProfileLinkRadius
+  arc when that point is > 180 - LinkMinSmoothingAngle off straight ahead; areacore_leads.py); conventional order DLL-checked 24 / 24 on c5
+  (prerequisites not reversed) but its mechanism NOT DECODED; pair lists are on the trimmed pieces (FUN_18026dde0 per pass spec).
+  2026-12-10 (area-core, 11.63): prerequisite lists DLL-checked 163 / 163 from our pieces (overlap 0x1b10 3.267 + chain neighbour on the
+  outer loop's side; per-loop t = 0 pass ids for Core); conventional = the linker's keys in reverse TAG 1 order (climb rule 24 / 24).
+  TODO next: why island chains list outward (writer gives the chain's previous pass, 11.13 item 5); the lead Z (level + 1.0 rapid, + 0.1
+  exit: not OffsetDistance / ProfileLinkClearance / LinkZClearance / RetractStyle); in-stock links on Core runs; then port + lift.
+  2026-12-10 later: lead Z = level + max(1.0, h) approach / level + h exit, h = LinkRampHeightOffset + 0.1 (FUN_1801a73c0 hk l.15455-15484;
+  DLL-checked 0 / 0.5 / 3; the 0.1 term NOT DECODED). Handoff with addresses: area_mill.md 11.63 item 7.
+  2026-12-10 (area-core, 11.64): prerequisite direction DECODED (writer lists the chain predecessor on every chain; FUN_1802ed680 reverses
+  all fragments when no t = 0 boundary-loop piece is in the output, which flips FUN_1801bd390's lookup: P waits for its predecessor, else
+  its successor; 163 / 163 with that criterion). The 0.1 = linker +0x1240 (max(Stepdown, MachStepover), FUN_1801af3d0) DECODED: exit =
+  level + RampHeightOffset + 0.1; the lead-in is not lifted (+0x1108 = LinkRetractStyle != 0); the rapid-down level + max(1.0, ...) is
+  DLL-checked but its writer NOT DECODED.
+  2026-12-10 (area-core, 11.65): in-stock links on Core DLL runs = Area Clearance's: kind-4 profile links onto closed pieces 32 / 33, entries
+  32 / 33 (arealink-check AREALINK_CORE=1), c4's in-stock entry = the FUN_1801ab9a0 ramp re-entry (fragment 1 / 1); the rest are kind-2
+  retracts with FUN_1801a73c0 leads. SAFE left: FUN_1801ae2d0 / ae890 (not hit on c2-c6).
+  2026-12-10 (area-core, 11.66): Core Roughing linker PORTED (am_core_link), refusal lifted; DLL-only end to end (no corner NCI): plunges
+  c2 22/22 c3 24/25 c5 22/24 c6 34/37 within 0.5 mm, retracts equal, c4 off (pass geometry). EnableTrimToBoundaries = true from the
+  plan's own map (DLL-traced; filler NOT DECODED), trim-offset fallback max(0, MaxOffset - (D/2 - corner)) ported. TODO: the weave
+  extension boundary's corners (FUN_180124580 fibre spacing), the Core ramp re-entry FUN_1801ab9a0, stock to leave in mode 0 (still
+  refuses NAKTO op 3 and rt_area_core*), the c4 three-loop merge, the rapid-down writer.
+  Next queue with starting addresses: area_mill.md 11.66 item 7 (handoff).
+  2026-12-10 (area-core, 11.67): stock to leave on walls in mode 0 DECODED (PackageSomething d = +s, CHST2DStandard vtable +0x38 = 0;
+  FUN_1801ac7e0 with From outside grows the region and the islands by s) and ported (am_core_geometry); DLL-checked on the offset layers
+  (areacore_stock.py, c2-c5 x s 1 / 0.5: rules equal on the DLL's pieces, c5s1 p95 0.011, e2e 22/24 of 24). NAKTO op 3 generates.
+  TODO: the zero-area medial-axis pass (c5s0.5: DLL 26 pieces, ours 24) in area_mill_passes_loops; s < 0 splitting the region (refused).
+  2026-12-10 (area-core, 11.68): FUN_1801ae2d0 DECODED + ported for Core (not DLL-checked: no case); FUN_1801a9e50's branch read (the
+  open-target FUN_1801adee0 try disagrees with the DLL on c5: region set +0x3b8 / kind NOT DECODED, retract kept). TODO: FUN_1801ae890's
+  pick FUN_1801b3f90 (lambda via FUN_1801b5130); the ramp re-entry FUN_1801ab9a0 / FUN_180174910 placement on arcs (c4: 3.36 vs 3.3);
+  the rapid-down writer (FUN_18019d5d0 / FUN_18019db50 from FUN_1801a1d70).
+  2026-12-10 (area-core, 11.69-11.73): the ramp re-entry FUN_1801ab9a0 DECODED + ported (am_core_ramp: positions at STRAIGHT distance
+  ScanForward walking back, FUN_18027e400; Z by the XY distance from the step's start, FUN_180174ff0) - DLL-checked on 1 + 1 + 22 re-entries
+  (c4 RampHeightOffset 0 / 0.5, c2 / c3 / c6 with LinkMaxStayOnSurface 2); FUN_1801ae890's pick FUN_1801b3f90 DECODED + ported (least
+  closest-pair distance among done pieces of the group; equal keys overwrite: scheduling-dependent, NOT DECODED); the open-target rule
+  DECODED (FUN_1801c05c0 l.33673-33676: kind 5 onto an open piece, DLL-traced). TODO: (a) a DLL case where FUN_1801ae2d0 / ae890 SUCCEED
+  (none of 66 traced calls did: our success path unchecked); (b) the rapid-down writers (level + max(1.0, h) after kind 2, level + 2h
+  before a ramp re-entry, both DLL-measured; FUN_1801b0e90 / FUN_18019db50 -> FUN_1801d1e70 connect, hst_linker.md 15.2); (c) the closed
+  target after an open piece: FUN_1804aa4c0 / FUN_1804aa460 (kind 4 on every DLL run); kind 5 onto a closed piece (FUN_1801aabe0);
+  (d) a ramp fragment other than the target on Core (FUN_1801af630's candidates incl. open pieces, FUN_180175c10) - refused.
+  2026-12-10 (area-core, 11.74-11.79): passes on the Voronoi chain, the chordal extension boundary, merge prerequisites, the t = 0 loop's
+  direction; the lead rule CORRECTED (11.75: 11.62's returns 2 / 3 were swapped and its check did not test it); (a) one successful
+  FUN_1801ae2d0 found and ported (closest pair over line / arc ends), FUN_1801ae890 still never succeeds; (b) DECODED; (c) DECODED, no DLL
+  run reaches kind 5; the closed first piece FUN_1801a9740 DECODED + ported. LEFT: an FUN_1801ae890 success and a kind-5 closed target on
+  the DLL; the silhouette plan 0x140b's weave box (1e-4); the extension writer's thinning (+0x4a8); the layers' height setter; (d).
+  FOR AREA-LINK (not edited here): am_ramp_x places the ramp by n x ScanForward of PATH length and descends linearly; McHmm uses straight
+  (chord) distance ScanForward per step and Z by XY distance from each step's start (11.69) - Area Clearance's ramps on arc pieces differ
+  (c4: start 0.06 off); am_core_ramp (cam2d_area.c) is the decoded rule and can replace it.
+  refusal; TODO: the rule-3 grid merge with two islands (oracle c4 max 2.56); stock to leave != 0 in mode 0 refused); (e) Trochoidal Motion 0x15ce: mcmsurf.dll
+  ZRest.cpp - DONE 2026-12-11 (area-troch): ported, DLL oracle 105 / 105 (area_mill.md 11.97). Left: 0x15cf (temp files of another op), the
+  offset mesh facets round outside corners (tpiftools; warned on the op when within tol).
+- 2026-12-10 area-link (formats/area_mill.md 11.18-11.21): Area Clearance linking. DONE: next-pass candidates = the same-level closure
+  (FUN_1801bd030 / FUN_1801bb970 groups, overlap d = 0x1b10, non-accurate test; LinkORAccurateClosestPair is not on this path) - ported;
+  the entry advance stops at the fragment's end (FUN_18027ca10) - ported, entry misses 9 -> 3 of 148. TODO: (a) the tie rule between
+  equidistant candidates (NOT DECODED, port first-found [inference]); (b) step 2 FUN_1801bfbd0; (c) the frag +0x98 +0xf flag's writer;
+  (d) the ramp-end choice: FUN_1801b4780's sort key and FUN_1801adee0 (11.20); the 3 entry misses after a ramp on another pass;
+  (e) island parts: one chain per boundary loop (not started); (f) our passes' start vertex vs the passes plan's (P0, 11.19).
+  2026-12-10 later (11.22-11.24, 8d7092a8): (e) PORTED - rule-3 chains with the DLL's prerequisites in Area Clearance; open: the last pass
+  of a chain before a merge (FUN_180557f60 zone loop + fit, l1 pass 3) NOT DECODED; ties between equal first candidates (l1 +-35);
+  l4 thin passes near the neck. (a) DONE: the checker's reference (147 / 148). (f) measured 2 / 45, NOT DECODED (FUN_180557f60's
+  first span). op_compare: the 9 changed Area Mill files BLESSED with the user's OK (2026-12-10).
+  2026-12-10 (11.25, 97f63f22): the island chain's last pass before the merge DONE (l1 / l1s 22 / 22 passes, l1s order 22 / 22). Open:
+  the node radius on the grid (l1 split chains end at 21.93 not 22 -> no tie at +-35, order mirrored); the tie rule (FUN_1801c9500's
+  tree key); the start vertex (FUN_180554c70's edge order); l4 neck passes; FUN_1801bfbd0; frag +0xf flag writer; FUN_1801b4780 / FUN_1801adee0.
+  2026-12-10 (11.26, 7ca13906): the chain end at the node's exact radius DONE in the shared chain code; the tie rule's key DECODED
+  (FUN_1801c9500 / FUN_1801b4e40 unique-key map: the first candidate in the passes plan's order wins). Open: which Voronoi child is
+  +0x48 (l1 split order, l1 still mirrored 8 / 22) and the start vertex (FUN_180554a20 site order) - NOT DECODED; the ramp onto
+  near-point innermost passes in 3D Area Roughing (gen_arearough 17682 -> 56510 pts, not blessed, for the user). Next queue (scope
+  2026-12-10): start vertex; entry-helix refusals (no start tangent, mirrored centre FUN_1801ac350, > 50.1 mm/rev); role-5 entry
+  chains; FUN_1801bfbd0, the flag writer, the ramp-end sort / test.
+  2026-12-10 (11.27-11.29): helix DropPerHelixRevolution (no cap, DLL trace) and the mirrored centre's direction DECODED, refusals
+  lifted; zero start tangent still refused. Role-5 entry point in Area Mill DECODED + ported (LinkStartX / Y = the first-pass reference;
+  Core Roughing still refused). The ramp for a pass below MinProfileRampDiameter (FUN_1801af630: sorted candidates, link test
+  FUN_1801adee0) DECODED and DLL-checked (tiny/t1) - PORT OPEN in cam2d_area.c (rp rule, SAFE plunge) and cam3d_finish.c (am_ramp on
+  every pass): needs the candidate availability (+0x200 / +0x250 / CTessToolpath group), the 3D macro's ramp parameters (mk FUN_180075b48)
+  and the profile link in 3D. gen_arearough / gen_horizarea held until then (user, 2026-12-10). Start vertex: needs the Voronoi build
+  (xoiDiagram, FUN_1805418d0..FUN_1805443a0): the +0x48 / +0x50 children and the walk's first site come from it (FUN_1805540e0
+  hmm-vorlib l.13832-14254, FUN_180554a20 l.14276-14392).
+  2026-12-10 (11.30-11.32): the tiny-pass ramp PORTED in 2D + 3D (area_mill_ramp_pick; arealink-check ramp fragments 26 / 26 vs the DLL;
+  gen_arearough 17682 -> 10959 pts, gen_horizarea 2660 -> 2628 - HELD for the user's bless). McHmm's FUN_180555f60 at t > 0 PORTED in
+  hmm_voronoi.c (hv_passes / hv_offset_specs; 1503 random specs identical to the DLL) and run on the DLL's own pocket loops
+  (vorpass_oracle.sh): start vertex 83 / 83, order identical on l1 / l1s / l2 / l2s / l4 (l1 22 / 22). OPEN: (g) switch the generators
+  to the Voronoi chain - needs our own pocket loops as McHmm gets them (3D: the weave + keep bytes as gen_waterline; 2D: what
+  mcmill_hst2d gives McHmm - NOT DECODED), PosContactOnly for this plan (not traced); (h) the zero-tangent helix - DONE 2026-12-10 (11.40: FUN_18011a350
+  DLL-checked 30000 / 30000 incl. 10000 C = P, hmmhelix_oracle.sh; line out / arcs / line back; refusal lifted; a one-point pass stays refused);
+  (g3) 2026-12-10 (11.40): HST Area Roughing (Area Clearance) switched to the weave pockets + wlvor_pocket (flat tip / WeaveSubdivision / XY stock /
+  Core keep the grid chain, labelled); NOT switched: cam2d_area.c (11.39's bounds / param_4 / slice Z NOT DECODED), Horizontal (keep bytes of the
+  pushed pocket NOT DECODED); goldens gen_arearough 10959 -> 4241, sx4_gen_arearough 38 -> 52 pts BLESSED (user, 2026-12-10); LinkStartX / Y of the
+  3D op DONE 2026-12-10 (11.41: -9999 / -9999 or the approximate start point 0x16bf, linkstart_oracle.sh 19 / 20 orders; gen_arearough 4241 -> 4058,
+  sx4_gen_arearough 52 -> 57 pts NOT blessed - for the user); XY stock != Z stock on the Voronoi chain DONE 2026-12-10 (11.42: Eva +0xff8 = max(0, R - Rc + XY - Z), MaxRadius
+  0.05 (D + 2 XY), areaweave_stock_oracle.sh pockets 15 / 15 identical, chains 5 / 5); the flat tip on it DONE 2026-12-10 (11.43: disc profile type 1, weave +0.005,
+  areaweave_flat_oracle.sh pockets 14 / 14, orders 13 / 14); 2D Area Clearance on it DONE 2026-12-10 (11.44, areamill2d_oracle.sh);
+  2D stored-NCI gap found and fixed, region in several pieces = one run each DONE 2026-12-10 (11.48-11.50), several machining chains (11.51); Horizontal Area's passes
+  on the Voronoi chain, its REGION not McHmm's yet (11.52: FUN_180318bf0, FUN_1803fc9b0); Z stock > 0 checked (11.54);
+  still on the grid chain: WeaveSubdivision (ball / bull; FUN_18040af10); several chains (Stay inside: any z, nested, contained, open by line) and the moves between pieces PORTED 2026-12-10 (11.59; From outside with several chains waits for the area-core merge; Dynamic Mill's depth copies are each their own group too: not changed); Eva +0xcb8 decoded (11.59); the blocked choice of the pass order ported, l4's 9999 / 9999 order fixed (11.60); Horizontal Area's region FIXED and DLL-checked 2026-12-10 (11.57; its pass order across levels NOT DECODED); 3D Area Clearance ramp start fixed (11.58; still open there: helix entry 0x16d0 ignored silently, LinkByZLevel false, pocket order); the DLL's Min / Max offset limits DONE 2026-12-10 (11.47; 2026-12-10 11.56: the recalc is a click on the tool, the selected one included - ported, the six D10 scenes no longer error); (g) step 1 done 2026-12-10 (area_mill.md 11.33): our weave pocket loops = the DLL's to 2.5e-11 with identical keep bytes on 7 models (areaweave_oracle.sh); the chain on them misses only on mirror ties (starts 29 / 116) - (g1) part 1 DONE 2026-12-10 (11.34): the drop float for float (hmm_weavedrop.h, 3.28M random triangles bit-identical to the DLL), inner loops gap 0, the chain on our loops starts 116 / 116 and orders 7 / 7 - part 2 2026-12-10 (11.36): the fill FUN_180289d90 / 180055b50 / 180057040 / 180289390 float for float (900k DLL cases identical), outer loops gap 0, l2 / l2s gap 0 overall; part 3 DONE 2026-12-10 (11.37): the last 20 wall vertices came from McHmm's STL loader - its number parser, weld, orientation walk and strip / fan order decide the triangles' order at the weave (covered test); ported as viewer/hmm_stlmesh.h (MSVC std::sort included), stlmesh_oracle.sh 67 / 67 meshes identical to the DLL, areaweave_oracle.sh gap 0 / words 0 / keep 0 on all 7 models - (g1) DONE; still NOT DECODED: binary STL, several solids, > 512000 triangles (refused), FUN_180289520's combine (not needed by the 7 models); (g2) FUN_1801b4b80's STL for 2D - the triangle layout DECODED 2026-12-10 (11.35: %f text, top face T = s a5 + a6, walls down to T - 50; a5 = 0); 11.38: the file is tmpCoreMill*.raw, McHmm reads it as Database Loader type 7 with one mesh build per Surface block in file order (DLL oracle; hsm_read_raw, stlmesh_oracle.sh 82 / 82), the areaclear2b*.tmp layer records and their arc tessellation read (mm l.459275-459588); 11.39 DONE 2026-12-10: the records' producer (FUN_18029d3e0 -> FUN_1802bc670), a6 per layer (50.0, 0.0 for the last layer under param_4 and near-floor horizontal layers), the write order, the frame FUN_1801b28c0 and mccore's TessellatePolygon (ear clipper, 3 tests) ported in viewer/mc_rawmodel.h, rawmodel_oracle.sh 9002 tessellations / frames / layers identical to mcmill.dll + mccore.dll; FUN_1801ae0e0 / FUN_1801afbb0 and the rb+ pass not reached (p9 = p10 = p11 = 0); still NOT DECODED for cam2d_area: the bounds S+0x90 / S+0xa0 per depth, param_4's source, the Z McHmm slices the model at; (g3) switch gen_arearough / cam2d_area once (g1) holds; (i) the candidate filter of
+  FUN_1801af630 (+0x200 / +0x250 / group: taken as all, 3D per-level group [inference]); FUN_1801bfbd0; the frag +0xf flag writer.
+  2026-12-10 (msurf-troch, area_mill.md 11.90): the --lmm licence stop is gone (LIC-1) but that harness runs mcmsurf's bnci_surface,
+  not mcmill's Area Mill driver FUN_1802a1670, so it does not reach the trochoidal step. Read: the tmpCoreMill file chain (.raw ->
+  EMM.tmp, .tmp kernel toolpath of 0x88-byte records -> Troch.tmp), the argument offsets, FUN_1802ce470's level loop (FUN_1802cf7f0)
+  and FUN_1802cfe10's outline. Next: decode the 0x88-byte record, the .raw format (mcmill FUN_1801ae0e0 / FUN_1801afbb0 / FUN_1801b4b80),
+  MutlConvertRawToEMMWithToolOffset, FUN_1802d1bc0 / FUN_1802d1060 / ZrestIsToolBuried / FUN_1802cefc0; then a peloader unit mode
+  on a .raw + .tmp pair as the oracle; then the port. Page 1343 stays greyed, the refusal stays.
+  2026-12-10 coordinator: build that harness mode (mcmill FUN_1802a1670 via its caller FUN_1802a5ca0's arguments, area_mill.md
+  11.90 "The driver's entry"; LIC-1 answers logged), then decode / port the record and .raw formats, MutlConvertRawToEMMWithToolOffset,
+  the burial map / ZrestIsToolBuried and the loop geometry; lift the refusal only with nothing inferred left. Commit per step. NOT STARTED
+  beyond the entry map (the msurf-troch session ran out of room).
+- **area-3 first level (2026-12-11, formats/area_mill.md 11.85)**: DONE: ExcludeFirstLevel + parents decoded and ported, area3d_first.sh. Open: OptiRough's first-level rule (cam3d_rough.c l.1579 vs mk l.89777 - no stored case); Core's first ramp start; area3d_first top0 order.
+- **area-3 (2026-12-11, formats/area_mill.md 11.84)**: the merge blockers (a)-(d), 3D Area Clearance's multi-level order / LinkByZLevel / helix (area3d_order.sh), From outside with several
+  chains, Dynamic's depth copies as groups DONE. OPEN: WeaveSubdivision; Area Mill air chains, stock-extended open chains and From outside containment (kernel mode 4, plan 0x1416);
+  (Horizontal Area's order DONE 2026-12-11, 11.99; left there: 4 small pockets the DLL never cuts, Skip pockets 0x15f8 not read) the first pass's entry one entity too far (11.14); FUN_1801ae2d0 / FUN_1801ae890; small-tool ramps (D 3: 90 %).
+- ISCAR HEM: ported on iscar-hem 2026-12-09 (formats/iscar_hem.md 7): tool manufacturer / IsVariablePitch read (libraries + parts), Tool
+  page HEM / RCTF controls, CalcHemFeedSpeed, UpdateHemPrmsOnExit, HST combo 3242 / 3243, engine feed / rpm / stepover swap, machine
+  max feed. Done after review: Save-to-defaults = UpdateLocalOp (made page only), the Tool Wizard "Manufacturer name:" combo, the project
+  file keeps mfr / var_pitch. Open: the wizard's Add / Edit / Remove manufacturer buttons, the HST page Quick View feed / rpm,
+  the asterisk font, a Mastercam oracle with an ISCAR tool (none in the corpus), the .mcam TlMgr entry of a new tool (TlCoolant
+  21 i32, TlToolMill discarded bytes, model blob: NOT DECODED - iscar_hem.md 6).
+- Tip comp 1310 on 3205: DONE 2026-12-09 - live on 3205 / 2784 (rec 0x2f8 honoured, picture 1359 = 0x6464 Center / 0x6465 Tip from
+  HST2DCutParametersPageBase::InitPage l.229725). Decoded: the 2D HST generators call set_heights directly, never the tip wrapper
+  FUN_18020d560 (heights + D/2), so the only effect is the NCI 1013 flag (nci_write.c tip_comp, already from the record). Area Mill's
+  page 379 not confirmed to share that base - left greyed. Scene dyn_tipcomp. The Toolpath Type page's style list 25468 and picture 2201:
+  DONE on hst-dialogs 2026-12-09 (scenes dyn_type_style / dyn_type_tree; Blend Mill item says NOT PORTED until its engine).
+  - Blend Mill (style 4): ported on hst-blend 2026-12-09 (viewer/cam2d_blendmill.c; formats/hst2d_blend_mill.md 11), Unverified - no
+    Mastercam NCI. Open: the 0x1239 comp_to_tip consumer, HEM override, non-Top planes, point chains, chain sync, the 3418 DDV range; an
+    oracle part (a Blend Mill op saved by Mastercam with its NCI) would verify everything.
+  - 2D HST finish passes FUN_180094540 (branches hst-finish 2026-12-09 / hst-finish2 2026-12-10, formats/hst2d_finish_passes.md): decoded for
+    Peel / Dynamic / Blend / Dynamic Contour callers; **ported for Blend Mill** (bm_finish), **Peel Mill** (peel_finish: +0x340 walls from
+    PreparePockBoundsPeel l.8243-8714, the group via FUN_18029f830 / OutputMotionToBnci; scenes rt_peel_finish*) and, 2026-12-10,
+    **Dynamic Contour** (dc_finish + FUN_180045770's links, the 0x1290 = 0 skip rule l.49907-49927; page 3301 live but comp 0x5d0;
+    scenes rt_dctour_finish*). 2026-12-10 also: Keep tool down 0x8c8 (FUN_180053e70 ported for Blend, no effect for Peel / DC), the
+    finish blocks' overrides in their 1002 (Blend rpm 0x14c0; DC rpm 0x14c0 + feed 0x14b8; Move.dent 8 / 16), FUN_180094f20's catch
+    (a failed pass fails a DC op), Depth Cuts 0x868 / 0x891 taken from the dialog for Blend / DC (hst_record patches only >= 0x1228).
+    Open (refused, NOT DECODED): finish leads (FUN_180051990 with 0x8f0), Control / Wear comp codes, records 0x14b0 / 0x14c8; Peel:
+    spindle override 0x14c5 (group sof blocks not written by the Peel port), side offsets in several pieces, several wall-stock pieces,
+    partial end entities; DC: the roughing ctour after a finish pass is linked per FUN_180045770 (plunge_move to its first cutting record's
+    end, 2026-12-10); the rapid-run links inside a roughing stay the DC roughing port (mcce_moves) as before; DC NCI save stays gated
+    (NS-1: the per-pass section starts of the roughing are not decoded); the LinuxCNC post writes S at a mid-op rpm change (POST-S1). Peel record 1 (the rapid to the pass start) decoded 2026-12-09 (gr_lin_mill
+    l.9686-9690) and kept as a translate rapid. Blend Mill solid chains: Solids-mode chains (OCCT / XT edge curves, cui_sldchain.c) now
+    allowed per FUN_1801ba4c0 l.306338 + chain_it_sync param_6 = 0 (scene rt_blendmill_sld); file-loaded "Solid Chain" records (solid_idn > 0,
+    the xt_top_loop correlation) stay refused unless resolved (below).
+    - 2026-12-09 stored "Solid Chain" resolver (formats/mcam.md "Solid chains", resolver paragraph): DONE - SldToolPOp chain lists parsed
+      (sldtoolp.c), the op by link = TP_BND +0x9c (now written back from Chain.solid_link), ExtractToolPChainInput's face path (one chain per
+      loop, sld_loop_to_chain's fin walk) over the XT face (sld_face_of_pick) with occt_edges curves: cam_solid_chain_loops /
+      cam_solid_chain_apply; Dynamic takes the resolved loops, Blend / the one-chain ops take a one-chain resolution, the correlation stays
+      otherwise. cam_cli sldchains dumps it. Corpus: nothing resolves yet, no golden changed.
+    - DONE 2026-12-09 (user decisions SLD-EDGE-a / -b / SLD-K): edge picks through the replay + an edge fingerprint map (ours), the face map's
+      fallback tolerance (buckle-v6/7/8 op 31 now resolve: 3 chains per solid, Dynamic p95 0.000 through the fileop path), K chains per stored
+      header (Chain.solid_sub; save writes the header only; the Chain Manager shows one row per header and moves / deletes its group).
+      Direction: add_curve_to_chain's entry-end rule (chaining.md correction) with the PK fin order [inferred] - the chains equal the old
+      correlation's loops (order, start, direction) on buckle.
+    - OPEN: loop inputs (+0xd0): ps_get_loop_from_edge's face = ps_get_edge_faces' order, NOT DECODED (prb_edit op 1 refused); edge picks of
+      ops version < 0x19 (no replay: prb_edit op 6 refused).
+    - OPEN: core_ui cui_sldchain.c loop_chain (interactive Solids-mode chains) still uses the old direction reading (outer clockwise); align it
+      with the entry-end rule (goldens of the sld chain scenes will change).
+    - OPEN: the Chain Manager's solid children (AddSolidChildrenToTree FUN_180200540), solid reverse (FUN_180209dd0) NOT DECODED: a resolved
+      stored Solid Chain is not reversed there.
   - Mask on Arc (greyed): DONE on drill-pmgr.
 
 ## 2026-12-05: probe-dlgpost - Probing dialog gaps + posting decode (branch probe-dlgpost from master e440411f, not merged; formats/probe.md 16, probe_post1.md 1.6 / 2.4 / 2.5 / 5 / 5.3; PENDING PRB-30..PRB-33)
@@ -842,6 +1541,51 @@ int-m21 after rg_m21 ran), fileop 205 / 205 identical, lathe tests as rg_m21 (gr
   (DATE= string + time_t; rg_m10 vs rg_m11 differ the same way); fileop 205/205 identical; nci_display_test / mx_display_test OK, same
   counts. No suite golden uses a 2018 part, so the 2018 changes show only in the twin checks.
 
+## 2026-12-03 (later still): Multiaxis Curve vs mcmultiax.dll under peloader (branch mx-curve5ax3 from mx-curve5ax2 2df9c968, not merged; formats/mx_curve5ax.md 8.4)
+- DONE: tools/peloader/mcmultiax_c5.c (`--c5`): mcmultiax's FUN_1800482c0, CList, FUN_18004d520, FUN_1800562f0, FUN_180052da0 +
+  FUN_180051dd0 + FUN_180056ae0 on the TO POINT spline (C5SPL from the port). 222 / 222 DLL parameters = the port's, 217 bit-exact: the
+  stepping / tip / axis port = the DLL, so gaps 1 and 2 are in the drive spline (the chain Mastercam had) or FUN_180045ff0, not in
+  FUN_180054440. Splitting the NURBS link 5.0 before its end makes point 7 match (hook, not kept); why that chain: NOT DECODED.
+  tools/tests/mx_curve5ax_test.sh "dll" line (fails if a DLL parameter is not the port's).
+- DONE: op +0x1365 = drw_3d_line only (FUN_180042b60); op +0x1366 ported (t -/+ tol at inside corners, start / end points after a start
+  corner). FROM POINT / PLANE / FILTER (6 ops) now generate: all DIFF (op +0x136c gouge passes). Regenerate stays refused (MC-3 update).
+- Suites vs rg_m14 (2026-12-03, scratchpad c5/suites_0359): op 91/801, misc 5/131, wf 1/545 - same failing lists; stockplanes 18/159 vs
+  rg_m14 20/163 (rg_m14 has 4 more tests, its 2 extra failures mmg / rmg_save_reopen are among them); misc / wf / stockplanes failing
+  outputs identical; 8 op failing outputs and 44 fileop .m files differ from rg_m14 but are identical to this line's own run before the
+  change (suites_0318): rg_m14's tree (int_m14) has newer work this branch does not. mx_display / mx_rotary4 logs identical to rg_m14;
+  mx_curve5ax_test OK (rg_m14 has no log; vs suites_0318: the 6 ops now generate + the "dll" line).
+- TODO: FUN_180045ff0 under peloader (needs the database / surfaces for the gouge passes); the chain Mastercam used for TO POINT (FUN_180048430
+  chains_from_db); links FUN_180040b70 / FUN_180009020; fixed step; multi-pass.
+
+## 2026-12-03 (later): Multiaxis Curve cut points (branch mx-curve5ax2 from mx-curve5ax 7d80fc24, not merged; formats/mx_curve5ax.md 8)
+- DONE: decoded + ported (mx_c5_points, a diagnostic): the chain as one spline (FUN_1800497f0 -> make_spline_from_chain), the node table
+  FUN_18004d520 / FUN_1800562f0 / FUN_180053d00 / FUN_18004e870, the stepping FUN_180052da0 / FUN_180052b90 / FUN_180052930, the corners
+  FUN_180053dc0 / FUN_18004e620, the point chain FUN_180051dd0 / FUN_180056ae0, the rotated From / To axis (FUN_1800533a0 param_3 is the
+  offset, corrected), the main loop FUN_180054440 for one forward chain.
+- Oracle (mx_curve5ax_test "gen"): TO POINT x2: 226 / 226 points, 0-6 bit-exact, then tip max 0.037. The spline = mccore's
+  make_spline_from_chain (peloader, 551 / 551 lines); the gaps are the stepping on a straight spline span (point 7 on) and the
+  From / To axis on curved spans (mx_curve5ax.md 8.2). FROM POINT / PLANE refused (op +0x1365 / +0x1366). Regenerate stays refused
+  (MC-3 update).
+- Suites vs rg_m13 (2026-12-03, scratchpad c5/suites_0318): op 91/801, misc 5/131, wf 1/545, stockplanes 18/159 - same failing
+  lists, failing outputs identical; fileop 205 ops identical; mx_display_test / mx_rotary4_test OK, logs identical; mx_curve5ax_test OK,
+  log identical except the new "gen" lines.
+- TODO: run mcmultiax FUN_180054440 under tools/peloader on TO POINT (database / chain hooks) to settle both gaps; then FUN_180045ff0's output
+  (comp to tip, codes, feed) and the links FUN_180040b70 / FUN_180009020; op +0x1365 / +0x1366 (FUN_180042b60); fixed step; multi-pass.
+## 2026-12-03: Multiaxis Curve - decode + checks, no regeneration (branch mx-curve5ax from master 69fc25bf, not merged; formats/mx_curve5ax.md; PENDING MC-1..MC-3)
+- DONE: decode of bnci_curve5ax @1800471f0 (mcmultiax) down to FUN_180054440: the op fields with the corpus values (mx_curve5ax.md 2),
+  the tool axis FUN_1800533a0 (3), the tip formula FUN_180051f80 / FUN_180058da0 / FUN_180056400 (3.1), the step FUN_180052da0 (4),
+  the records written (5). viewer/mx_curve5ax.[ch]: params, the axis (Plane / From / To), the axis point, the tip, the offset;
+  mcam_load.c reads the kind 8 TP slot (+0xe4, TpRef.ref_idx) for the From / To point.
+- DONE: tools/tests/mx_curve5ax_test.sh on the 42 corpus ops: regen refused with the reason (42), g 11 codec 37 / 37, tool-axis rule
+  MATCH 8 / 8 checkable (max 1.0e-15), axis point MATCH 37 / 37 (max 5.3e-15); tip (informational) on TO POINT x2: 162 / 224 within 1e-5
+  with the axis at the tip, the rest at corners / splines.
+- Regenerate of a stored Curve op: refused (cam_fileop.c, "NOT PORTED - ..."), op kept as stored, saved as stored. Gallery greyed (MC-2).
+- TODO: MC-1 (the FUN_180045ff0 pipeline + stepping + corners + links -> TO POINT regeneration); the Lines / Surface / Chains axis; the
+  3-axis output FUN_1800195f0; the 4-axis / 5-axis op dialog (mcui5ax.dll) and the defaults; kinds 0x4000 / 0x8000; how the From / To
+  axis is taken at the tip (3.1).
+- Suites vs rg_m13 (2026-12-03, scratchpad c5/suites_0216): op 91/801, misc 5/131, wf 1/545, stockplanes 18/159 - same failing lists,
+  failing outputs identical; fileop 205 ops (410 files) identical; mx_display_test / mx_rotary4_test OK, logs identical; mx_curve5ax_test
+  OK. App save / reopen check on 5 Curve ops (mx_curve5ax.md 7): opens clean, op unchanged.
 ## 2026-12-02: y2018-save - saving into Mastercam 2018 parts, g 11 tail, 2018 record survey (branch y2018-save from master 0a7f87d0; formats/mcam_2018.md; PENDING Y18-1 / Y18-2)
 - DONE: every record the save writes into a 2018 part is in the 2018 layout (mcam_2018.md 6): OP_ID +8 (mcam_op_rec_2018), TP_ID 0x398
   (16 bytes at +0x98, mcam_tp_rec_2018; measured on 2,701 twin records), NCI_ID 0xba, NCI records widened (mcam_nci_widen), header u64
@@ -1317,7 +2061,7 @@ int-m21 after rg_m21 ran), fileop 205 / 205 identical, lathe tests as rg_m21 (gr
 - NOT DECODED: IprgProgram::SaveOperation's text (PP_prgProgram); IprgCSManager::Save (header CS lines); the tool list's probe maps and
   wrtt's probe branches (mcpost); comment_probe$'s value output (CommandVariableOutput returning 2); ReadNci +0x24da where it is set.
 - BUG (found here, not fixed to keep non-probe output identical): nci_ascii.c part_index stops at a group block (skips ng*0x1ae0 and
-  ignores the 0x17-byte member entries; mcam_grp_block measures it) - likely the cause of "machine of an undecoded group" warnings on
+  ignores the 0x17-byte member entries; mcam_grp_block measures it) [fixed 2026-12-11 in mp/nci_ascii.c and mp_prm.c] - likely the cause of "machine of an undecoded group" warnings on
   such parts (the probing samples). Fix + re-bless after checking the affected outputs.
 - DEVIATION kept narrow: mcpost sets +0x115c = 0 / +0x39a = 1 at the past-the-end record whenever comments are pending; the port does it
   only when probe comments are pending (probe_post1.md 5). Apply generally once its effect on non-probe NC is checked.
@@ -1958,7 +2702,7 @@ User: "I also cannot select solids still" (the solids made in the app). formats/
   - B2 DONE: stored ops of the 3D ports' codes regenerate (cam_fileop.c cam_fileop_type3d / op_from_file_3d); Plunge corners as point
     TP records; new Multisurface Pocket's record with the T-1 block. tools/tests/rt3d_roundtrip.sh: 17 / 17 types move-identical
     before the save and after the .mcx-9 reopen, NC posted. (3D ops are still written without their NCI section: nci_save.md.)
-  - Not ported (greyed): 2D Blend Mill, FBM Mill / Drill, Swept 2D / 3D, Revolved, Lofted, Ruled, Auto Drill, Start Hole, Manual
+  - Not ported (greyed): FBM Mill / Drill, Swept 2D / 3D, Revolved, Lofted, Ruled, Auto Drill, Start Hole, Manual
     Entry, Point; 3D Hybrid, Flowline; all 18 Multiaxis items; Utilities Stock Model, Probe, Multiaxis Linking, Toolpath Transform,
     Convert to 5-axis, Trim, Nesting.
 ## 2026-12-02: Probe phase 1 finished + C reader (branch probe-props from probe-port; formats/probe.md 3.1 - 3.1.2, 14)
@@ -2805,6 +3549,20 @@ MERGED into master 2026-11-13: S7 (33befd2), R (461f677), K + T (bcffd61), A + B
   the x 1.1 on BoundaryOutwardsOffsetRad (Eva +0x208 profile decoded) and FUN_180271070's re-fitted box (the inflexion levels' XY box) ported. (b) wv_loops for OptiRough / Area Roughing / Horizontal / srough; (c) the angle filter on the wv_loops vertices before the flat-radius offset
   (W3 stage 3). W3 (Voronoi library, Corner rounding; user decision N13-12): stage 1 DONE 2026-11-13 - the construction ported (viewer/hmm_voronoi.c, not yet called by an engine), identical to mchmm.dll record for record on 395 oracle cases (tools/tests/hmm_voronoi_oracle.sh, peloader --hmmvor); stage 2a DONE (the offset radius push FUN_18054a640, the region labels FUN_18054b480, same oracle); stage 2b DONE (W4: the region copy FUN_18054ec00 and its finishing, 358 copies identical); stage 3 DONE (W4: the offset loops FUN_180557f60 without Corner rounding, through a recorded pass writer: 401 loops / 7767 writer calls identical; not wired); stage 4 DONE (W5: the Corner rounding block of FUN_180557f60, its element arcs and flag split with mchmm's arc library: oracle mode corner, seeds 1-5, 401 loops / 9060 writer calls identical with msvcr120's libm; not wired); wiring: the input side decoded (FUN_18040b6f0 writes the loops with their keep bytes through the writer at Eva +0x1440, FUN_180123330 turns element +0x14 -1 into the 0x40000000 site flag, param_9 = 0 for Waterline), the output side: W6 2026-11-13 ported the pass writer CPipeThinToolpath + its flush FUN_18011ca00 into TGridC records with no thinning (mode 0) and line thinning (mode 1), DLL-identical (viewer/hmm_pipethin.c, oracle modes pipe0 / pipe1; FUN_180120e60 is a straight-line split, not a span drop); W7 2026-11-13: Waterline runs template mode 2 (ThinArcEnable defaults true for 0x1436), the arc thinning FUN_180122380 / FUN_18011f6a0 ported and DLL-identical (oracle mode pipe2); the span drop rule decoded (span i-1 -> i dropped when vertex i's bits are exactly 0x40000000, every consumer found) and the flag rule's dependence on Eva +0x15c0 (PosContactOnly && ToolHolderDefinition && !WeaveSubdivision: then both ends must be kept, as master's direct path; else only the end vertex); still NOT DECODED: which consumer reads the Waterline passes (Waterline Linking Plan 0x141c), Eva +0x15c0's holder condition for our ops, the build-failure fallback, FUN_18040af10 (WeaveSubdivision 0x1bc2), wv_loops' start node - both gen_waterline refusals stay; hst3d_port_plan.md 7 "W7".
 
+- W DONE 2026-11-12 (branch worktree-agent-a4adbad5598fa732f, hst3d_port_plan.md 7, oracle_results.md waterline row):
+  (2) the contact angle filter's three inferred inputs decoded (the evaluator chain FUN_18040ea00 -> FUN_1803f9c20 -> FUN_1802eb170 ->
+  FUN_1802f2340; DAT_1809bf1a0 = acos(-1) x 0.5; PassesJoinGaps in McHmm mm via job +0x80 = 25.4), so N9-2's refusal is lifted:
+  TUTORIAL 2 SWARF op 4 and MOLD BOTTLE op 4 generate (ours->ref p95 0.002 in both). (3) the "10 % short" inch cut length is Mastercam's
+  links (8-10 % of its cut length off the levels; on the levels ours 392 vs 390 and 541 vs 543); fixed on the way: the weave polygons
+  filled recesses narrower than the fibre spacing (fibres_cells, Waterline only) and the filter had no vertices on long sides
+  (wl_densify). (1) Corner rounding FUN_180557f60 decoded as far as the decompile goes (inputs, element types, radius rules, merge,
+  keep test, defaults) but NOT PORTED: needs the Voronoi graph of the level loops and the return values of FUN_180557520 /
+  FUN_180556ec0 (disassembly) - question W-1 below. Left: the shallow-floor rings of SWARF_METRIC op 3 (NOT DECODED), the
+  Waterline linker 0x141c, FUN_1801344c0's tool layers, fibres_cells for the other c3_slice users (OptiRough, Area Roughing,
+  Horizontal, srough: the same recess fill; changes their oracles, run them first).
+  Merged into wl-angles 2026-12-06 (branch w-backup-cells, see "2026-12-06: wl-angles" below): its decoded part (2) was already on master
+  (d7c6433e); fibres_cells / wl_densify and the gen_waterline re-bless (3266 -> 8110) not taken - superseded by wv_loops (plan 4.5, decoded).
+
 ## 3D toolpath surface selection (N13-2, 2026-11-12; user: full flow, agents)
 - S1 decode: Mastercam's Toolpath/surface selection (mcmsurf msurf_assoc @1800167c0, FUN_18001bcf0, containment FUN_18001cff0 / FUN_18001b640,
   surf_sel_bits, msurf_ent_count, the dialog handlers, the sld_* solid face helpers, the .mcam drive / check / containment records)
@@ -3153,7 +3911,7 @@ Ghidra only under `flock ~/mastercam-re/ghidra.lock`, builds only under `flock ~
 6. Related:
    - Build the Surfaces tab.
    - Fix Surfaces > Offset starting the wireframe Offset (needs a guard like Extrude's in mainwindow.cpp).
-   - Replace the xt_mesh.c display mesher with OCCT's (it is wrong on 30 buckle solids).
+   - Replace the xt_mesh.c display mesher with OCCT's (it is wrong on 30 buckle solids). **DONE 2026-12-10 (branch solid-mesh, see the top).**
    - Fix xt_parse.py:82 (unknown node on about 17 sample files).
 
 ### Contour to 100 % (user 2026-10-28; formats/contour_100_plan.md)
@@ -3242,7 +4000,7 @@ Ghidra only under `flock ~/mastercam-re/ghidra.lock`, builds only under `flock ~
   Speed pocket engine (the Mill_MM default op 10's method), run_mctutl_zcut, the parallel section / offset model, the gap motion types,
   the classic containment pick, thin wall / spring passes / facing, saving the ops; Radial / Project / Plunge / Restmill / Flowline /
   Contour; the classic Surface Finish ops.
-- DONE 2026-10-25: HST Waterline (hst3d_port_plan.md 7). DONE 2026-11-08: contact angle filter FUN_18040b6f0 (hst3d_port_plan.md 7, inch ops 50..90 now generated; open: arcs at convex rims kept by Mastercam and dropped by us, FUN_1801344c0's tool layers), StepMachTolerance = 0.5 x 0x12a0 for every HST op. Open: ProfileSmoothing (Corner rounding), Add cuts, the linker. The extra low-level rings along shallow floors: rule NOT DECODED (plan 7 Investigation 2026-11-08).
+- DONE 2026-10-25: HST Waterline (hst3d_port_plan.md 7). DONE 2026-11-08: contact angle filter FUN_18040b6f0 (hst3d_port_plan.md 7, inch ops 50..90 now generated; refused again by N9-2, generated again 2026-11-12 with the inputs decoded (task W); the 'arcs at convex rims' are Mastercam's lead arcs; open: FUN_1801344c0's tool layers), StepMachTolerance = 0.5 x 0x12a0 for every HST op. Open: ProfileSmoothing (Corner rounding), Add cuts, the linker. The extra low-level rings along shallow floors: rule NOT DECODED (plan 7 Investigation 2026-11-08).
 - DONE 2026-10-25: HST Raster (hst3d_port_plan.md 8) and the classic Surface Finish Parallel op 11 (surf_rough.md 9). Use Z depths / Flute contact at the limits: DONE 2026-11-08 (plan 8). Open: the drop-cutter maths
   (CToolDropPos), Z-depth trimming, perpendicular fill, Down / Up Mill, the linkers.
 - DONE 2026-10-25: HST Area Roughing (hst3d_port_plan.md 9): Area Clearance (the defaults' mode) decoded; Core = the same passes on a region
@@ -3447,6 +4205,14 @@ Ghidra only under `flock ~/mastercam-re/ghidra.lock`, builds only under `flock ~
     Also DONE: FUN_1801bca00 checked whole (cs_zw_walk, 12.47; zcore_cmp.sh 120 / 120 runs identical before the session ended, the last
     16 sweep runs (mixrun 110 v3 .. 115) still to rerun). Z3 complete. NOT committed: the Z4 FUN_180195fc0 port (draft from the asm, never
     run; 12.48). LEFT (12.48): check Z4, FUN_1801a7d10, Z5-Z9, D6; FUN_1801bf450's replace-the-farthest case. Op 43 stays greyed.
+  - 2026-12-10 whole-op DLL oracle under LIC-1 (branch msurf-troch; surf_classic3.md 12.7 "Status 2026-12-10"): tools/peloader
+    mcmsurf_lmm.c runs bnci_surface's setup with FUN_180012d60 and the whole FUN_1800135a0 on CURVE 5 AXIS op 2 (GetProdEnableBits = 8,
+    product_level_ok_no_warn = level 6; every call logged). Result: 78 passes, 3 + 25421 moves, 708.765 in vs the stored 78, 3 + 25448,
+    708.786 in (first point 0.02 in apart). Unit oracles rerun, unchanged. SC-4 (open): the whole run's stage-A files (tmpedg0 / tmpcrn0)
+    differ from the stage-A input the unit oracles use (msm_case.py records through the port's stage A), and its temp.rgn differs at
+    the line ends (~6e-8 in, 3 more points) - find which input differs (surface order / eptrs from lmm_case.py vs msm_case.py, msurf_map)
+    before using the whole run's later files (tmpemesh, tmpzmesh, cut.tmp, msproj.tmp, op.bnci) as Z4-Z9 / D6 / E / F references; then
+    whether the 27-move gap to the stored NCI is the harness or the stored file's Mastercam build.
   - 2026-11-08 Stock Model op 139 / Restmill 107 scoped (formats/stock_model.md): DONE reading stored Stock Model ops (viewer/stockmodel.c, cam_cli PART stockmodel: all stored fields, source ops; the 1 stored op in the corpus, Benchmark 3_0 op 5). Regeneration of 139 / 107 refused with a message (cam_fileop.c), items stay greyed. Left: the generation = Mastercam's third-party Interfacial sweep kernel (tpiftools ComputeMCSweep -> ifsweep.dll + interfacial*.dll, 16.8 MB, not decompiled), so all rest-material consumers (Restmill, HST rest roughing, OptiRough rest, stock-model heights) are blocked on it; the HMM path (registry "Use HMM 3D Stock Model", off by default) and the Restmill Z-cut family FUN_1802a14e0 / FUN_1802f9e00 are not decoded; no stored op 107 and no stored model mesh (kind 0x2c) anywhere in 1477 files, so no oracle. Needs a decision before any port (peloader oracle of ifsweep.dll, or our own engine = deviation).
   - Not yet (scoped 2026-11-08; surf_classic3.md 6): Flowline 14 / 8 (the only stored op, PROJECTBLEND op 12, has 6 drive surfaces -> msurf_flow, not the single-surface path; no op 8 anywhere), Restmill 107 (needs a rest-material source: an earlier rough op's stored data, a roughing tool's model or an STL; no stored op; surf_classic3.md 7), Hybrid (separate multi-session project, hst_project_hybrid.md 2.4).
 - XT -> OCCT translator (the 3D ops' drive solids; formats/xt_occt_fixes.md 8, branch xtfix2 2026-10-27: corpus 343 -> 449 / 821 meshed).
@@ -3617,6 +4383,13 @@ Ghidra only under `flock ~/mastercam-re/ghidra.lock`, builds only under `flock ~
 
 ## Waiting on the user
 - ANSWERED 2026-11-18 (user_decisions SOL-5a..d): SOL-5 (1) keep OCCT's faces, (2) keep the midpoint joints - both rules stay on the decode list; (3) fuzzy value 1e-5 m (implemented behind MCAM_OCS_FUZZY=1, not default - see SOL-6); (4) colour / level at creation (done).
+- ANSWERED 2026-11-13 (user decision N13-12 / W3: option (a), port mchmm.dll's own Voronoi library; merged here 2026-12-06 from branch w-backup-cells) W-1 (2026-11-12, task W, hst3d_port_plan.md 7 "Corner rounding") Waterline Corner rounding (FUN_180557f60) works on McHmm's Voronoi
+  graph of each level's loops (nodes with clearances, bisector / parabola edges); we have no such graph in the 3D code (area_mill.c is a
+  clearance grid). Options: (a) port McHmm's own Voronoi construction (FUN_180407c10 -> FUN_1805475b0 / FUN_18054a440, the xoi library,
+  hmm_vorlib.c ~22k lines) - large; (b) build the graph with our port of mcce's CalcMedAx (viewer/mcce_medax.c, Mastercam's other exact
+  Voronoi; the diagram of a polygon is unique, but the construction and tolerances are mcce's, not McHmm's, and it is opt-in today
+  (MCCE_MEDAX) for robustness); (c) leave Corner rounding refused (TUTORIAL 2 SWARF_METRIC op 3 is the only corpus Waterline with it).
+  Either (a) or (b) also needs the disassembly of FUN_180557520 / FUN_180556ec0 (their results are lost in the decompile).
 - SOL-6 (2026-11-18, user_decisions SOL-5c) The OCCT fuzzy value 1e-5 m breaks Through all cuts (the tool ends exactly 1e-5 m past the
   target and OCCT merges them; replay 277 -> 226 / 295 names, 83 -> 66 / 108 volumes; Mastercam's test-cube cut shows Parasolid did not
   merge). Options: (a) exact booleans as before (current default); (b) fuzzy 1e-5 m anyway (MCAM_OCS_FUZZY=1); (c) a smaller fuzzy value
@@ -4178,3 +4951,169 @@ Still waiting on the user:
   cui_srftrim.c srf_trims_click starts ds_start(.., 3, 1, ..) (AutoCursor projection on) - fix and re-bless srf_trim_surfs.
 - Suites vs rg_m29: srf 0/141 (4 new scenes + 2 parts files), solid 2/384, wf 1/558, misc 5/163 - failing sets identical; ui_text_check 36
   (identical list). No PENDING decisions added.
+
+- Solids > Extrude, Cut: no direction arrow appears (user report 2026-12-09). FIXED 2026-12-09: the arrow drew from the chain start
+  through the material (inside the cut, end-on in Top view); now GrArrow as decoded (formats/extrude.md sec. 3): blue, at chain start +
+  Distance, screen-constant, last chain only.
+  - Through all's arrow: DECODED 2026-12-09, no change needed - FUN_1800dfcb0's offset is the FUN_1800d9330 record length
+    |app+0x2e10| (the arrow-drag accumulator, FUN_1800dc150) + the Distance field (+0x2c0), the method is never read: Through all keeps
+    the arrow at chain start + the Distance box's value (ours already). The video's arrow at the chain start is not explained by the code.
+  - "Automatically determine operation type": DONE 2026-12-09 (extrude.md 4.8): FUN_1800d96f0 / FUN_1800da960(.., 0, 1, 0) /
+    FUN_1800d9d40 + sld_find_extreme (pairs = the body's (min, max) along each record) / FUN_1800d8ce0; runs on every panel change
+    (dialog mode 2 from the ctor). viewer/occt_solid.cpp ocs_auto_body, cui_extrude.c ex_auto_type; scenes ex_auto_type(_mid, _top).
+    Note: a boss from the top face comes out Create - the tool only touches the body, which counts as no clash under the PsClashTest
+    inference already noted in extrude.md 1.1 step 6 (no real Mastercam run compared).
+
+## 2026-12-10: work from the bulk decision answers (formats/user_decisions.md, same date) - queued behind Area Mill
+- [ ] FL-1: decode the Flowline helpers FUN_180062ec0 (step clamps), FUN_1800550f0 (shared end edges), the run pairing, FUN_1800621d0 (edge-map secant search).
+- [ ] FL-2: read 984's zone lists (+0x190 / +0x168), then port the extra u ~= 1 row line.
+- [ ] FL-3: decode FUN_18006b400 / FUN_18006d7f0 / FUN_18006d320 and build a Flowline oracle part that lifts.
+- [ ] MP-1: port the Model Prep panels from the BAML (~/mastercam-re/work/occt/plan/baml): Push/Pull and Move first.
+- [ ] MP-2: Model Prep edits rewrite the solid in place (keep entity id / "sld_N" / Solids manager place).
+- [ ] MP-3 (after MP-2): re-point toolpaths on the edited solid through BRepTools_History.
+- [x] MP-6: superseded by the "decode when needed" revision below.
+- [ ] QW-1 (c): decode MCCECalcOffset's core (replaces the substitute mcce_offchk_region).
+- [ ] SA-1: port Analyze Distance's polyline path (intersect_ents tree, spline breaking).
+- [ ] SA-2: decode the GrMarker3d marker table (0x1b / 0x1c) in mastercam.dll.
+- [ ] SA-5: decode FUN_1800813e0 and port Analyze 2D Area's Save Data dialog.
+- [ ] SA-6: keep Analyze 2D Area's chord height in the app's settings.
+- [ ] SA-8: decode init_rubber_band; draw it in Analyze Angle and the other rubber-band users.
+- Note: TODO.md still says PENDING for 89 decision ids that user_decisions.md records as answered / resolved / done; user_decisions.md is the authority.
+- 2026-12-10 (later), "decode when needed" revisions (user_decisions.md): add to the queue above -
+- [ ] FL-5: decode FUN_18007d780's flat shift (bull / flat tools in the Flowline gouge check).
+- [ ] FL-6: decode DAT_1804e6614; port Offset with the gouge check.
+- [ ] M-6: decode backplot.dll's tool tilt (FUN_66d78a00) and backplotbnci's g 11 transform.
+- [ ] MG2-2: decode Mastercam's id allocation at creation (creation-order ids).
+- [ ] MG2-5: decode ReallySelectItem of a new group item (op selection).
+- [ ] MG2-6: port adding a group to a 2018 part / a part without a group record.
+- [ ] MP-4: decode the PK_FACE_change options each Push/Pull / Move passes; map onto OCCT; report remaining differences.
+- [ ] MP-6 (replaces the cylinder/torus/sphere rule): decode FUN_1801f2aa0 / FUN_1801f2ca0 and the Shift / Ctrl chains; the blend test is Parasolid -> question.
+- [ ] MP-7: decode / port Hole Axis Join coaxial.
+- [ ] ND-4: decode the tool-plane origin tolerance.
+- [ ] QW-6: store then delete the on-axis profile lines as Mastercam.
+- [ ] QW-7: decode the run-time source of chain_ignore_depths.
+- [ ] SA-3: Analyze Distance solid-edge / face picks.
+- [ ] SA-4: Analyze coordinates in other active planes.
+
+## 2026-12-10: Verify fixes (user, VFY-1; branch verify-fixes)
+Found by reading the code, not by running it: vf_cut skips g 11 moves silently; nc_motions gives tool-plane coordinates and Verify does not turn them to world; vf_start does not filter lathe ops; vf_stock_box falls back to the motions' box for non-rectangular stock; no holder check.
+- [x] 1. Refuse / warn on 5-axis, rotary and lathe ops (formats/simulator.md 10). Real: they ran silently, removing nothing or nonsense.
+- [x] 2. Tilted-plane ops cut in the right place, undercuts too (formats/simulator.md 13). Real: they cut in plane coordinates (AEROSPACE op 1 at X -386, part at 28012).
+- [x] 3. Cylinder, STL, solid and turned box stock (formats/simulator.md 11). Real: every one of them was cut as a box around the moves.
+- [x] 4. Holder / shank / shoulder collision checking, Collision Report and stop (formats/simulator.md 12). Real: no holder drawn or checked. Fixtures are still not checked.
+- [ ] Backplot shows tilted ops in the wrong place (found 2026-12-10, not changed): stored ones in tool-plane coordinates (nc_motions), drills made here with plane heights (formats/simulator.md 13).
+
+## 2026-12-10: when the running agents finish (user: "once done ... rebuild and bless everything")
+- [ ] When area-link, area-core and verify-fixes are all done: test-merge, regress3 (m51), merge to master, rebuild the app, and bless every result those branches change (no further asking). Not blessed without saying so: a scene that crashes or is known wrong, and failures older than these branches (m47 baseline list).
+
+- AUDIT 2026-12-10 of the Area Mill checks (formats/area_mill.md 11.81). Open:
+  - area-link: arealink_order.py does not run our C (266 / 266 is the rule in Python); the C "port order" lines are l1 8 / 22, l4 4 / 12 and
+    "port start vertex" 0-2 of 12-22. hmmhelix restates the sequence in the peloader instead of running am_helix_emit. Only 8 of the 26 small-pass
+    ramp cases can fail. vorpass's denominator is min(DLL, ours). "first pass start" lines are not scored.
+  - area-core: no independent check of the region expansion, of the wall-stock rule or of the closed first piece.
+  - area-core: closed passes are entered 0.014-0.47 mm from the DLL's point (area_mill.md 11.82, NEW FAULT): start vertex of our loops, and passes up
+    to 0.16 mm off the DLL's (c3 passes 1-3).
+## 2026-12-11: today's grind (user: "do 1 and 2 today, my input is not needed, keep going")
+Group 1: Area Mill leftovers (Core closed-pass starts + wall stock, ball WeaveSubdivision, From outside several chains, trochoidal), Backplot tilted planes, fillet preview freeze.
+Group 2: tilted-plane / 4-axis posting, Stock Model op, Toolpath Transform, 3D Hybrid, Auto Drill / Start Hole / 2D Point / Manual Entry, FBM Mill / Drill, check surfaces on classic 3D, 2D HST island depths + tapered walls.
+- Transform 2026-12-11 (fillet-xform, 3rd pass): Create new operations and geometry PORTED for sources made here (transform_toolpath.md 17,
+  `tools/tests/xform_newops_test.sh` PASS 10/10): Coordinate / Tool plane (system planes at the world origin) / Copy source / By instance / By toolplane /
+  Rotate / project reload. nc_post.c now writes a work offset change at any null tool change (ptlchg0$). NOT PORTED: stored-op sources, drill points,
+  surfaces / solids, Mirror, Tool plane copies in planes of their own (MastercamPlanes::Add), mode 3. NEXT: mcpost FUN_18003add0 + MP setmap / toolpl
+  (Tool plane post, section 12). Final suite (<scratch>): op 100/1022 (fx_final_3 101: dfl_backup_reset no longer
+  differs), misc 5/188, stockplanes 32/211 - the same lists otherwise; xform tests / post_toggle PASS; xformop_test 40348 / 40352 as before.
+Branches off int-m51: core-3, area-3, post-planes, ops-2d, fillet-xform (then stock-model, hybrid / check surfaces, hst2d-islands, fbm, trochoidal). Agent rules: <scratch>
+- [x] Backplot: tilted ops where they are (formats/backplot.md 16). Real, both: AEROSPACE op 1 at X -386 (part at 28012); a drill made in the Front plane ran along world Z.
+- [ ] G0-1 (PENDING, user): keep the interim "no G0 into uncut stock" of Area Mill / Area Roughing, or Mastercam's rapids (user_decisions.md, area_mill.md 11.98). Check too: gen_horizarea, rt_dctour_finish_depth G0 below the top of stock.
+
+## 2026-12-11: tilted-plane / 4-axis posting (branch post-planes; formats/mp_engine.md "Tool planes")
+- [x] MP engine: tool planes, rotary angle, 4-axis (g 11) moves and drill planes as mcpost.dll; post_rotary_oracle.sh 1440 / 1440.
+- [ ] Decode rotary positioning / rolldie of drill points (rd100_proc l.20658-20850, FUN_180086600 turns); refused now.
+- [ ] Decode the run-time chord_tol$ default without a part (mp_run.c SetDefaultValues).
+- [ ] Decode FindMoveAngle (move_ang$) if a mill post reads it.
+- [ ] Brief items still open: work offsets of a WCS other than Top on the Mastercam post (BuildWorkOffsetMap), indexed
+      positioning against Mastercam NC files posted from the sample parts (most tutorial parts have no stored toolpaths), a
+      write-up of the parts / posts / machine definitions on disk. Not proved on a machine: do not run rotary output yet.
+- [ ] area-3 handoff 2026-12-11 (Area Mill leftovers): (1) Horizontal Area order: which region FUN_1803fe090 (hz l.2677) tests per flat; trace its rdx item and the +0x1e0 list on RASTER.mcam op 2 (area_mill.md 11.99). (2) air chains / open chains extended to the stock: plan 0x1416 - not started. (3) ball WeaveSubdivision: FUN_180252a70 / FUN_1802538d0 - not started, no Ghidra dump yet.
+
+**area-3 handoff 2026-12-11 (b)**: plan 0x1416 (air chains, 11.84 (e)) not started; ball WeaveSubdivision: 11.101 (next: asm of FUN_180252a70, FUN_18005bd20); Horizontal Area: why the DLL
+never cuts 4 small pockets on RASTER op 2, and Skip pockets 0x15f8 (11.99).
+
+**area-3 handoff 2026-12-11 (c)**: G0 guard widened (11.102), Skip pockets ported (11.103), ball / bull Area Roughing on McHmm's passes (11.104). Left: plan 0x1416 and the links of open Area passes (11.105);
+Waterline's WeaveSubdivision (11.104); bull-nose D 6 corner 2.95 order 14 / 40 and 4 ball D 3 passes 0.06 - 0.09 mm off (area3d_ball.sh); Area Roughing's Skip pockets 0x13e8 (11.103).
+
+**fillet-xform 4th pass 2026-12-12**: (1) post_wcs_change for every op (aa0d8e46) checked with post_identity.sh, master 38929ec9 vs this branch
+(user parts + net corpus, GUI runs off): see the result line below; every user part posts G54 only, so none can change (default post of all 17
+byte-identical). The pst's full ptlchg0$ condition is `mi1$ > one & workofs$ <> prv_workofs$` (mi1$ > 1 = the gate pwcs has at a tool change,
+where this post always writes G5x). QUESTION: the pst writes `G90 G5x X Y Z` (sgabsinc, pwcs, forced X Y Z) and the motion code on the next
+prapidout line only if changed; ours "G0 G90 G5x X Y Z" on one line (kept from the 3rd pass). (2) DONE: without Keep the Transform op is
+deleted (transform_toolpath.md 17, bnci_section -> ~BNCISection DeleteListAndDB); a kept one posted again (1005 only) refused NOT DECODED
+(QUESTION: "(TRANSFORM)" or nothing). (3) FUN_18003add0 decoded (transform_toolpath.md 18): runs by default (post_settings[0xc] = 1), identity
+for a WCS Top at the origin. Next: the 3X pst with a tool plane rotated about Z (MP setmap / toolpl, rotaxtyp$). TODO: our MP route keeps
+post_settings[0xc] = 0 - parts with a WCS other than Top post differently from Mastercam there (CalcXmatrix not dumped).
+Result 2026-12-12: post_identity.sh (master 38929ec9 vs branch afff6812+merge, GUI=0): 8759 / 8759 NC files and 10081 / 10081 runs identical
+(1381 parts, 309 post); after this pass's nc_post.c refusal: default post of the 309 parts 0 differ. Final suite: op 2/1070 (area_tool_recalc only:
+tool-page feed / speed after tppick, not explained, guess: not this branch - its code delta is Transform / post / op delete only), misc 0/188,
+stockplanes 3/211 (all among the 3rd pass's 32), xform_newops / nc / post / wo_plane / wo_match / keep_post, post_toggle PASS, xformop_test
+40348 / 40352 records equal (as before).
+**area-3 handoff 2026-12-11 (d)**: Area Roughing Skip pockets DONE (area_mill.md 11.106, area3d_skip.sh); Core / 2D WeaveSubdivision gate lifted (11.107, areacore_subdiv_oracle.sh);
+n6 order 14 / 40 cause found (11.108: the passes' start vertex at Z -2.975 is the mirror of the DLL's; next: the top nodes' clearances). Left: plan 0x1416 air chains + open-pass links
+(11.105, not started); ball D 3 offsets (11.108 last item); Waterline's WeaveSubdivision; check Skip pockets 0x13e8 against a stored Mastercam NCI (BRACKET4's record has 13.2).
+
+
+**area-3 handoff 2026-12-11 (e)**: Skip pockets 0x13e8 on 3D: no checkbox, never reset, reaches mckernel unchanged - PROVEN (area_mill.md 11.109); kept as ported. area3d_first /
+order / ball now run with --rec 13e8=d:0. n6 order 14 / 40: two causes (11.110): the weave's last bits (1e-10) decide the mirror start vertex; and one entry where the DLL
+enters at P0 (NOT DECODED, next: trace FUN_1801c05c0 / FUN_180279f90 at n6's 14 -> 13). Left: plan 0x1416 air chains + open-pass links (11.105, not started); ball D3 offsets
+(11.108); Waterline's WeaveSubdivision.
+**area-3 handoff 2026-12-11 (f)**: n6 order cause DECODED and ported (area_mill.md 11.111). The "P0 entry" is the ordinary rule. ExcludeFirstLevel's passes stay in the entry chain,
+so area3d_first top0 is now 34 / 34. Step 2's tree joins parents only where passes overlap (a GUESS, Area Clearance only; FUN_1801bff00 still NOT DECODED). The weave is bit-exact
+on McHmm's mesh (11.112, MCAM_AR_HSM, area3d_ball_hsm.sh: b3 128 / 128, n6 40 / 40). The 1e-10 and the ball D3 offsets were our mesh's last bits. Left: the stay-down /
+retract link decision (rapids-down counts, FUN_1801ae2d0 / FUN_1801ae890, 11.111 last item); plan 0x1416 air chains (11.113: next FUN_180276d70); Waterline's WeaveSubdivision.
+**area-3 handoff 2026-12-11 (g)**: (1) FUN_1801bff00 DECODED (area_mill.md 11.114): step 2 = the whole connected toolpath tree over every parent link; the toolpath is McHmm's Voronoi
+region and its parents come from its t = 0 loops (our weave-pocket regions gave the strips of one pocket each other's parents). The overlap-filter guess is gone; area3d_first 5 / 5,
+horiz_order / horiz_skip untouched (ANCB 0). (2) The stay-down / retract choice DECODED (11.115: FUN_1801aabe0 -> FUN_1801af250 -> FUN_1801ab030 / FUN_1801aae70) = ours; the remaining
+rapids-down differences on n6 / b6 come from the ramp start FUN_180174910 on arc loops (the DLL's chord walk alternates between two points of a small loop, ours does not). Next: keep the
+Voronoi passes' arcs in ArP and read FUN_180051ab0's root order. (3) Plan 0x1416: FUN_180276d70 = the parametric trim (0x1e61..0x1e63), not on the air-chain path (11.116). Next: plan
+0x1416's defaults (0x1e61), the boundary trim EnableTrimToBoundaries 0x1b3f, the links of open passes.
+**area-3 handoff 2026-12-11 (h)**: (1) The ramp placement on arcs DECODED and ported (area_mill.md 11.117): FUN_18027e400 takes the LARGER arc root when in [0, 1]; FUN_180174910 on a loop
+smaller than ScanForward jumps to the farthest piece end (FUN_18027d740) and pushes equal counts, FUN_1801753f0 splits that drop. am_ramp_frag on the Voronoi passes' own arcs (ArP.ai):
+n6 links 6 / 26 now go up as the DLL, DLL entries on ours 27022 / 27022. Left: n6 links 7 / 27 - the ramp start is the DLL's, but our am_profile_link fails its region test where the DLL
+stays down (next: our T at Z -4.975 vs FUN_1801adee0's region); rapids down n6 DLL 12 / ours 14; b6 / b3 not compared link by link; the 2D callers still use am_ramp_x.
+(2) Plan 0x1416: 0x1e61 default "false", 0x1b3f "true" (11.118) - the parametric trim is never reached; the boundary trim (FUN_1802ed680) and the open passes' links are NOT started.
+**area-3 handoff 2026-12-12 (i)**: (1) DAT_1809bf198 read under peloader (HMM_PEEK) = 2.0 * M_PI exactly (area_mill.md 11.119). (2) Rapids down = DLL link by link (11.120): the profile
+link's region = the FROM toolpath's Voronoi region (ar_link_region), two-point passes cut, entries / ramp-pick P on the arcs (am_enter_at_arc, area_mill_ramp_pick_ai), FUN_18027e040's
+arc far point in the ramp wrap: ball_hsm b6 14/14, b3 9/9, n6 12/12, area3d_order 5/5 cases equal. Left: rapid heights (11.68 item 5); area3d_ball (our mesh) b6 12 vs 14 (our own
+passes differ there). (3) The 2D Area Clearance ramps use am_ramp_frag on line pieces (am_ramp2d; the 2D passes carry no arcs - giving them their arcs is the next step); the
+open-fragment bounce NOT ported (no open pass reaches a ramp). (4) Air chains NOT started: plan 0x1416's boundary trim FUN_1802ed680 and the open passes' links - still refused.
+op_compare area_tool_recalc differs from its golden in this tree with or without the ramp switch (MCAM_AM_RAMPX=1 same NC); it came with the master merge (guess: toollib.c) - not blessed.
+
+
+**fillet-xform 5th pass 2026-12-12** (after the 2026-12-12 answers XF-KEEP / WO-LINE): (1) XF-KEEP DONE: a kept Transform op with posting on
+writes "(TRANSFORM)" (its 1005 text, pcomment2) at the next op's comment$ (nc_post.c post_xf_comments); no op after it: refused
+(xform_keep_post_test.sh 3 checks). WO-LINE: unchanged. (2) DONE: the MP route runs FUN_18003add0 "Output Tplanes relative to WCS" (on, as
+Mastercam's default; CalcXmatrix dumped: transform_toolpath.md 18): corpus nci_dump 1373 / 1381 identical (every user part), 8 net parts'
+NCI change, MP output of all 8 identical; mp_tplane_rel_test.sh. Open: TUTORIAL 9 (2018) 1013 view 55 -> 53 (duplicate stored views,
+FindView's first match - Mastercam's view table numbering unchecked). (3) DONE: mp.dll + Generic Fanuc 3X writes tool planes turned about Z
+(any origin) as the Top program (post_tplane3x_oracle.sh 39 / 39); the LinuxCNC post now posts Transform Assign new + Tool plane copies
+(each the source's plane-local program under its own G5x); refused: tilted planes, different planes under one offset (ours, safety).
+QUESTION: cui_xformop.c xfop_post_unsafe still refuses a Rotate by Tool plane made here even with Assign new (a turned copy is cut unturned
+at its offset unless the fixture is turned) - lift it for Assign new?
+Final suite 2026-12-12 (this pass): op 2/1070 (area_tool_recalc only, as before), misc 0/188, stockplanes 3/211 (as before), xform keep_post /
+nc / newops / post / wo_match / wo_plane, post_toggle PASS, xformop_test 40348 / 40352 (as before), mp_tplane_rel PASS, post_tplane3x_oracle
+39 / 39, mp_oracle_parts: Test01 / BRACKET4 / test-cube / buckle-v8 v9 v10 100 %, v7 97.9 %, v6 / v11 / v12 / NAKTO low - unchanged by this
+pass (the user parts' nci_dump output is byte-identical before / after, the MP engine untouched).
+
+**fillet-xform 6th pass 2026-12-12** (after XF-ROT): (1) XF-ROT DONE (5c0dd3ce): cui_xformop.c xfop_post_unsafe no longer refuses a Rotate by
+Tool plane with Assign new (prm +0x54 = 2): each copy's unturned program at its own G5x; tilt / same-offset refusals of nc_post.c kept.
+xform_post_test rot_toolplane_wo ("G54 X60.;G55 X60.;G56 X60.;G57 X60.", 4 cuts; red with the lift undone), rot_toolplane_same (Increment 0:
+refused "share G55"), rot_toolplane_nowo (refused). (2) DONE (997e0ea0, transform_toolpath.md 18): GetShortViewNo = FindView first match,
+|d| < 2e-7 strict (tpv_find_short); no re-normalisation (PlaneBase::SetMatrix33 copies a valid matrix); File > Open renumbers stored views
+through DbViewMap (store_db_ent / FindByMatrix / AddMCView) - the session numbers are not the part's, and the NCI's view numbers are not
+remapped by any decoded path: a 1013 / 1016 naming a view the part does not store is refused NOT DECODED (corpus: TUTORIAL 9 only).
+Open: mccore FUN_1802b19a0 (Ghidra times out) - does it remap NCI / op view numbers; init_db's n_views reset. (3) NOT DONE: Create new
+operations for stored source ops (CInterrogateMastercamFile::Load + FUN_180120d90 remap), drill points (our Hole has no entity link: the
+copy needs FUN_18011d930 over point entities and holes tied to them in save / project), Mirror (FUN_18011be60 record swaps at op +0x8f8 /
++0x992 / per-opcode fields need mapping to CamParams; the chain reversal FUN_18011c0b0 .. FUN_18011b060; Mirror's NCI path not ported either).
+Final suite 2026-12-12 (6th pass, <scratch>): op 2/1070 (area_tool_recalc only, as before), misc 0/188,
+stockplanes 3/211 (gp_newop_seq, mgs_arrowtop_x9 x2: all among the 3rd pass's 32, as the 5th pass), xform post / newops / keep_post / wo_match /
+wo_plane / nc, post_toggle, mp_tplane_rel PASS, xformop_test 40348 / 40352 (as before), post_tplane3x_oracle 39 / 39.

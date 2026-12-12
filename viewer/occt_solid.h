@@ -46,8 +46,15 @@ OcsBody *ocs_prim_ax(int kind, const double org[3], const double axis[3], const 
 /* the target search (FUN_1800d8d70 / FUN_1800da960, extrude.md 1.1 step 6) over bodies[0..nb-1]: the body every group's tool clashes with
    (or its reversed tool: flip[k] = 1), the smallest mean distance of its Z faces to the chain planes; -1 = none */
 int ocs_target_search(OcsBody *const *bodies, int nb, const OcsGroup *g, int ng, const OcsParams *p, double tol, int metric, int *flip);
+/* Automatically determine operation type's body (FUN_1800d96f0 -> FUN_1800da960(.., 0, 1, 0), extrude.md 4.8): anc / dir = the arrow records
+   (3 ng each), pairs (2 ng) = the chosen body's (min, max) extent along each record's direction from its anchor; -1 = none */
+int ocs_auto_body(OcsBody *const *bodies, int nb, const OcsGroup *g, int ng, const OcsParams *p, const double *anc, const double *dir, double tol, int metric, double *pairs);
 
 OcsBody *ocs_ref(OcsBody *b);
+OcsBody *ocs_copy(const OcsBody *b);                  /* a copy with its own faces / edges, named alike (the history cache, sld_names.cpp) */
+void ocs_abort_set(int on);                           /* 1: the running boolean / blend stops ("cancelled"); 0: cleared before a run */
+int ocs_aborted(void);
+double ocs_progress(void);                            /* 0..1 of the running boolean / blend */
 void ocs_unref(OcsBody *b);
 double ocs_volume(const OcsBody *b);
 int ocs_bbox(const OcsBody *b, double lo[3], double hi[3]);      /* the tight box (BRepBndLib::AddOptimal); 0 = empty */
@@ -92,6 +99,7 @@ void ocs_op_set_tag(OcsBody *b, int op, int tag);
 /* the record on a face / edge of the body (index in TopExp::MapShapes order of faces / edges), -1 none */
 int ocs_face_rec(const OcsBody *b, int face);
 int ocs_face_props(const OcsBody *b, int face, double p[5]);   /* SS-5: surface type, area, centroid (matching two bodies' faces) */
+int ocs_edge_props(const OcsBody *b, int edge, double p[5]);   /* SLD-EDGE-a: curve type, length, centre of mass (matching two bodies' edges) */
 int ocs_edge_rec(const OcsBody *b, int edge);
 
 /* ---- Constant Fillet (formats/solid_fillet.md; sld_fillet 0x1800e2540 -> ps_fillet 0x180046d30). Sub-shape indices are 0-based in

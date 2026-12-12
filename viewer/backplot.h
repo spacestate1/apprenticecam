@@ -21,6 +21,8 @@ typedef struct {
     int *stops; int nstops;      /* motion indices where a conditional stop is (sorted) */
     BpStops cs;
     unsigned char flags[17];     /* display toggles (section 4.1) */
+    NcFrame *fr; int nfr;        /* the motions' tool planes (nc_motions_bp; none = all in the world): bp_point, bp_info's extents and the drawn path
+                                    are in the world, the Details page and the stops in the tool plane (section 16) */
     int interp; double interp_dist;   /* bp_interpolate_steps / bp_interpolate_distance (section 2.5) */
 } Backplot;
 
@@ -64,6 +66,10 @@ double bp_rapid_move_time(const double delta[3], const double feed[3], int ctrl0
 
 void bp_init(Backplot *b, NcMotion *m, int n);      /* takes M */
 void bp_free(Backplot *b);
+void bp_planes(Backplot *b, NcFrame *fr, int nfr);   /* after bp_init; takes FR */
+void bp_world(const Backplot *b, const NcMotion *m, double p[3]);   /* a point of M's tool plane -> the world, in place */
+int bp_toggles_saved(unsigned char out[17]);          /* the 17 display bytes kept from the last session (section 4.2); 0 = none */
+void bp_toggles_set_saved(const unsigned char in[17]);   /* what the next bp_init takes (NULL = the defaults) */
 void bp_set_visible(Backplot *b, int v0, int v1);
 void bp_seek_motion(Backplot *b, int i);            /* to the end of motion I */
 void bp_seek_dist(Backplot *b, double d);

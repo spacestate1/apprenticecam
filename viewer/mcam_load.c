@@ -638,7 +638,7 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
     } else if (cls == 0x10000 && n >= 0xac) {                                           /* SOLID_ID: its XT blob is "sld_N" */
         f->sld_ids = xrealloc(f->sld_ids, (f->nsld_ids + 1) * sizeof *f->sld_ids);
         f->sld_ids[f->nsld_ids][0] = (int32_t)rd32(rec + 0x34); f->sld_ids[f->nsld_ids][1] = (int32_t)rd32(rec + 0xa8);
-        f->sld_ids[f->nsld_ids][2] = (int32_t)rd32(rec + 8); f->sld_ids[f->nsld_ids][3] = rec[6]; f->nsld_ids++;
+        f->sld_ids[f->nsld_ids][2] = (int32_t)rd32(rec + 8); f->sld_ids[f->nsld_ids][3] = rec[6]; f->sld_ids[f->nsld_ids][4] = rd16(rec + 0x70); f->nsld_ids++;
     } else if (cls == 0x4000 && n > 0x68 && (int32_t)rd32(rec + 0x2c) == 36 && rec[0x56] && !f->planes_ok) {   /* MastercamPlanes */
         planes_archive(f, rec + 0x68, n - 0x68);
     } else if (cls == 0x4000 && n >= 0x70) {
@@ -715,7 +715,18 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
             t->xyz[0] = rdd(q + 0x98); t->xyz[1] = rdd(q + 0xa0); t->xyz[2] = rdd(q + 0xa8); t->t = rdd(q + 0xc8);
             t->pmode = q[0xb0];
             if ((t->kind == 1 || t->kind == 27) && n >= 0x116 + 0x28 + tp_sh) { memcpy(t->name, q + 0x116, 40); t->name[40] = 0; }
-            if (t->kind == 1 && n >= 0xe0 + tp_sh) t->pt_code = rdd(q + 0xd8);   /* Lathe Point: the motion code (CLPointTp::bnci_lpoint 0x180108290) */
+            if (t->kind == 6) { t->hdr_a1 = q[0xa1]; t->hdr_a2 = q[0xa2]; t->hdr_a3 = q[0xa3]; }
+            if (t->kind == 6 && n >= 0xa4 + 0x28 + tp_sh) { memcpy(t->name, q + 0xa4, 40); t->name[40] = 0; }   /* the chain name (CChainMgr item text) */
+            if (t->kind == 0x1c && n >= 0x320 + tp_sh) { memcpy(t->name, q + 0x116, 40); t->name[40] = 0; t->t = rdd(q + 0x2f8); t->xyz[0] = rdd(q + 0x2d0); t->xyz[1] = rdd(q + 0x2d8); t->xyz[2] = rdd(q + 0x2e0); }   /* FBM Drill's point: the hole's world top, its radius */
+            if (t->kind == 8 && n >= 0xe8 + tp_sh) t->ref_idx = (int32_t)rd32(q + 0xe4);   /* Multiaxis Curve: 0 the from point, 1 the to point (mcmultiax FUN_180042e60 @180042e60, formats/mx_curve5ax.md 3) */
+            if (t->kind == 1 && n >= 0xe0 + tp_sh) t->pt_code = rdd(q + 0xd8);
+            t->pt_dep = 1e38;
+            if (t->kind == 1 && n >= 0x160 + tp_sh) {   /* the point's own values ("change at point"): -1e38 unset, the depth 1e38 */
+                static const uint16_t po[5] = { 0xd8, 0x140, 0x148, 0x150, 0x158 };
+                t->pt_dep = rdd(q + 0xe0);
+                for (int b = 0; b < 5; b++) { double v = rdd(q + po[b]); if (v > -1e37 && v != 0) t->pt_own |= 1 << b; }   /* 0: older records' zeros */
+            }
+            if (t->kind == 1 && n >= 0x164 + tp_sh) t->pt_text = q[0x163] != 0;   /* Lathe Point: the motion code (CLPointTp::bnci_lpoint 0x180108290) */
             if (t->kind == 30 && n > 0x110 + tp_sh) { t->tab_w = rdd(q + 0xd0); t->tab_h = rdd(q + 0xd8); t->tab_full = q[0xe0];
                 t->tab_ramp = (int16_t)rd16(q + 0xe4); t->tab_ang = rdd(q + 0xf8); t->tab_ed = q[0x110]; }
         } else if (sub == 1 && n >= 0xe8) {                                    /* OP_ID */
@@ -747,6 +758,7 @@ static int nci_rot_type(int code) {
     switch (code) { case 1: case 2: case -1: case -2: return 1; case 0x15: case 0x16: case 0x17: return 2; case 0xb: case 0xc: case 0xd: return 3; }
     return 0;
 }
+int mcam_nci_rot_type(int code) { return nci_rot_type(code); }
 /* plot_to_3d_pt_wcs @18044cd20 (~/mastercam-re/work/mxd/mc_plotwcs.c): a line from plot_prev_3d_pt to the world point P when
    plot_prev_pt_valid, then prev = P, valid = 1. GK = its NCI_GCODE argument (0 rapid, 1 feed), RT = bp_rot_axis' type. The line is
    draw_rotary_line_wcs when RT == 3 and GK == 0, draw_wrapped_line_wcs when RT == 1 with the diameter > tol on a mill op, else
@@ -1402,7 +1414,7 @@ static int mcam_load_(McamFile *f, const char *path) {
     for (int i = 0; i < f->nsolids; i++)
         for (int k = 0; k < f->nsld_ids; k++) {
             char nm[32]; snprintf(nm, sizeof nm, "sld_%d", f->sld_ids[k][1]);
-            if (!strcmp(f->solids[i].name, nm)) { f->solids[i].idn = f->sld_ids[k][0]; f->solids[i].level = f->sld_ids[k][2]; f->solids[i].color = f->sld_ids[k][3]; }
+            if (!strcmp(f->solids[i].name, nm)) { f->solids[i].idn = f->sld_ids[k][0]; f->solids[i].level = f->sld_ids[k][2]; f->solids[i].color = f->sld_ids[k][3]; f->solids[i].tool = (f->sld_ids[k][4] & 4) != 0; }
         }
     group_by_op(f);
     /* the surfaces as entities (E_SURF), after every wireframe entity: the wireframe keeps the indices it had before surfaces

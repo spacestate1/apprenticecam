@@ -16,10 +16,15 @@
 #include <QScrollArea>
 #include <QTabBar>
 #include <QHash>
+#include <QApplication>
+#include <vector>
 #include <cmath>
 #include <cstdio>
 #include <QAbstractButton>
 #include <QFocusEvent>
+#include <QKeyEvent>
+#include <cstring>
+#include <cctype>
 #include <QCoreApplication>
 #include "core_ui/core_ui.h"
 
@@ -31,7 +36,9 @@ struct GeoPanel::Item {
     QWidget *w = nullptr; QCheckBox *lock = nullptr;
     QToolButton *hdr = nullptr; QWidget *box = nullptr; int exp_ix = 0;
     bool soft = false;                                 /* the field's soft lock (GEO_LK_SOFT), for the tests' dump */
+    QChar akey;                                        /* the WPF access key: the character after '_' in the BAML text (a Label's for its box) */
 };
+static QChar akeyOf(const char *s) { const char *u = s ? strchr(s, '_') : nullptr; return u && u[1] ? QChar(u[1]).toUpper() : QChar(); }
 
 /* the EvaluatorBox soft lock: a box with a lock (HasLock) that gets the keyboard focus is soft-locked
    (cncsoftware.controls.dll ValueLockBehavior.OnGotKeyboardFocus -> SetIsSoftLocked(true), attached by evaluatorbox.baml
@@ -52,10 +59,11 @@ static void lockWrite(int *lk, int v) {
 /* access-key underscores removed ("Radi_us:" -> "Radius:"), as mcamui's fp_txt; the WPF access keys themselves are
    not bound here */
 static QString fpTxt(const char *s) { QString t = QString::fromUtf8(s); t.remove('_'); return t; }
-/* mcamui's number display: an enabled field shows nuklear's property text (2 decimals: vendor/nuklear.h
-   NK_MAX_FLOAT_PRECISION, which wins over mcamui.c's own define), a disabled one "%.4f" (geopanel_ui.inc fp_num); the
-   EvaluatorBox's own format is NOT DECODED */
-static QString numTxt(double v, bool en) { return QString::asprintf(en ? "%.2f" : "%.4f", v); }
+/* the EvaluatorBox's text (cncsoftware.controls EvaluatorBox.cs SetTextFromValue / CreateDoubleStringFormat l.817 / 843): "{0:F<n>}",
+   n = its DecimalPrecision, which FunctionPanelEditableDouble's ctor (mastercam.dll 0x18018ffb0, decomp/mastercam_autocomplete.c
+   l.52-54) sets to n_places_an = config 29003 of the current configuration (the user's mcamxm.config 3, mcamx.config 4): the same
+   for an enabled and a disabled field (core_ui cui_panel_num; formats/units.md 11) */
+static QString numTxt(double v, bool) { char b[64]; return QString::fromUtf8(cui_panel_num(v, b, sizeof b)); }
 
 /* expander open / closed per command and expander index (mcamui fp_open: open by default) */
 static QHash<int, bool> g_closed;
@@ -98,6 +106,7 @@ static int op_radio(void *u, const char *t, int *var, int val, int en) {
     if (p->mode_ == 0) {
         auto *it = new GeoPanel::Item; it->kind = IT_RADIO; it->val = val;
         auto *rb = new QRadioButton(isImg(t) || isCell(t) ? QString() : fpTxt(t)); rb->setAutoExclusive(false);   /* the group is the model's variable */
+        if (!isImg(t) && !isCell(t)) it->akey = akeyOf(t);
         QObject::connect(rb, &QRadioButton::toggled, rb, [p, k, val](bool on) { if (on) p->edited(k, 0, val, -1); else p->edited(-1, 0, 0, -1); });
         it->w = rb;
         if (isCell(t)) { static QGridLayout *grid; int r = 0, c = 0; sscanf(t + 6, "%d,%d", &r, &c);
@@ -116,6 +125,7 @@ static void op_check(void *u, const char *t, int *var, int en) {
         auto *it = new GeoPanel::Item; it->kind = IT_CHECK;
         auto *cb = new QCheckBox(fpTxt(t));
         QObject::connect(cb, &QCheckBox::toggled, cb, [p, k](bool on) { p->edited(k, 0, on ? 1 : 0, -1); });
+        it->akey = akeyOf(t);
         it->w = cb; cur(p)->addWidget(cb); p->items_.append(it);
     } else if (p->mode_ == 1 && p->pend_.k == k && en) *var = p->pend_.i;
     if (k < p->items_.size()) { auto *cb = static_cast<QCheckBox *>(p->items_[k]->w); QSignalBlocker b(cb); cb->setChecked(*var != 0); cb->setEnabled(en != 0); }
@@ -161,16 +171,33 @@ static void op_tbtn(void *u, const char *t, int n, int *var, int none, int en) {
 }
 /* EvaluatorBox: optional label on its own row, the value, the lock (HasLock) */
 static void numRow(GeoPanel *p, int k, GeoPanel::Item *it, const char *label, bool lk, bool isint) {
-    if (label) { auto *l = new QLabel(fpTxt(label)); cur(p)->addWidget(l); }
+    if (label) { auto *l = new QLabel(fpTxt(label)); cur(p)->addWidget(l); it->akey = akeyOf(label); }
     QWidget *row = new QWidget; auto *hl = new QHBoxLayout(row); hl->setContentsMargins(0, 0, 0, 0); hl->setSpacing(4);
     auto *le = new QLineEdit; hl->addWidget(le, 84);
     evalBoxFocus(le);                                   /* EvaluatorBox: SelectAll on focus, the first click only focuses (evalbox.h) */
     QObject::connect(le, &QLineEdit::editingFinished, le, [p, k, le, it, isint] {
         if (!le->isModified()) return;                  /* focus left without typing: the shown (rounded) text is not a value */
         le->setModified(false);
-        bool ok; double v = le->text().toDouble(&ok);
-        if (!ok) { p->edited(-1, 0, 0, -1); return; }   /* not a number: the old value comes back */
-        if (isint) { int iv = (int)v; iv = iv < it->ilo ? it->ilo : iv > it->ihi ? it->ihi : iv; p->edited(k, 0, iv, -1); }
+        /* EvaluatorBox.EvaluateValue (EvaluatorBox.cs:776-812): blank -> SetTextFromValue (the old value back); a first character that is
+           a selection cue hotkey (char.ToUpper of Text's first character, IsDoubleValue only; the hotkeys = GetHotkeyFromMode of every
+           SelectionCueMode: mccore SelectionCueProcessor ctor FUN_180a3f760 (CreateSelectionCueProcessor 0x180a413f0) fills its map
+           X Y Z R D L S O T P W H Q B for modes 1..7, 9..15; vtable +8 FUN_180a3fe10 reads it) -> SelectionCueProcessor.Process
+           (FUN_180a3ff80 -> ProcessSelcueMode: NOT PORTED here, refused); else
+           ExpressionEvaluator.EvalToDouble (cui_eval.c mc_eval, report on into the ignored error string): ok -> Value (an int box:
+           Math.Floor), failed -> HasSyntaxError (the value kept). Ours: the box's HasSyntaxError look is NOT DECODED - the old value
+           comes back with a prompt-line note */
+        QByteArray t = le->text().trimmed().toUtf8();
+        if (t.isEmpty()) { p->edited(-1, 0, 0, -1); return; }
+        QByteArray raw = le->text().toUtf8(); char c0 = (char)toupper((unsigned char)raw[0]);
+        if (!isint && c0 && strchr("XYZRDLSOTPWHQB", c0)) {
+            snprintf(cam_msg, sizeof cam_msg, "\"%s\": the selection cue (EvaluatorBox hotkey %c) is NOT PORTED", t.constData(), c0);
+            overlay_dirty = 1; p->edited(-1, 0, 0, -1); return; }
+        double v; char box[300], note[300];
+        int r = mc_eval(le->text().toUtf8().constData(), &v, 1, box, sizeof box, note, sizeof note);
+        if (r != 1) {
+            snprintf(cam_msg, sizeof cam_msg, "%s%s", note[0] ? note : box, r == 0 ? " (EvaluatorBox HasSyntaxError: its look is NOT DECODED)" : "");
+            overlay_dirty = 1; p->edited(-1, 0, 0, -1); return; }
+        if (isint) { double fv = std::floor(v); int iv = fv < it->ilo ? it->ilo : fv > it->ihi ? it->ihi : (int)fv; p->edited(k, 0, iv, -1); }
         else { v = v < it->lo ? it->lo : v > it->hi ? it->hi : v; p->edited(k, v, 0, -1); }   /* clamped as nk_property */
     });
     if (lk) {
@@ -303,7 +330,7 @@ void GeoPanel::rebuild() {
     cmd_ = curCmd();
     for (Item *it : items_) delete it;
     items_.clear();
-    title_->setText(QString::fromUtf8(src_ ? (cmd_ ? src_->name(cmd_) : "") : geo_name(cmd_)));
+    title_->setText(QString::fromUtf8(src_ ? (cmd_ ? src_->name(cmd_) : "") : geo_panel_title(cmd_)));
     tabw_.clear();
     {   QSignalBlocker b(tabs_); int nt = 1; const char *const *tn = !cmd_ ? nullptr : src_ ? (src_->tabs ? src_->tabs(&nt) : nullptr) : geo_panel_tabs(&nt);
         while (tabs_->count() > 0) tabs_->removeTab(0);
@@ -404,4 +431,37 @@ bool GeoPanel::testSet(int k, const QString &v, bool lock) {
     case IT_TOGGLE: { auto *b = it->w->findChild<QPushButton *>(); if (it->val < 0 || !b || !scroll_->isEnabled()) return false; b->click(); return true; }
     }
     return false;
+}
+
+/* FunctionPanelDialog::ProcessAccessKey (mastercam.dll 0x180188fc0, Ghidra 2026-12-12): every WM_KEYDOWN the main frame gets (focus not in
+   a panel / manager edit, not EmIsEditMode), Esc excepted, goes as (char)wParam - the virtual-key code - to the active managed controller
+   (s_stackActiveControllers top, vtable +0x20). That is ManagedViewControllerImpl<..>::ProcessAccessKey(sbyte key) (mccad.interop.dll /
+   mccore.interop.dll, ilspycmd 2026-12-12, -Module-.cs e.g. mccore.interop :10457-10478): text = new string({key, 0});
+   IsNullOrWhiteSpace(text) -> not taken; AccessKeyManager.IsKeyRegistered(hwndSource, text) -> AccessKeyManager.ProcessKey(hwndSource,
+   text, false), taken; else not taken. WPF AccessKeyManager (PresentationCore, ilspycmd of the .NET 8 WindowsDesktop pack - the framework
+   oracle): the key is upper-cased (NormalizeKey ToUpperInvariant); the targets are the registered elements that are visible (every UI
+   parent Visibility.Visible: a collapsed expander's content is not) and enabled (IsTargetable); none -> not registered. ProcessKey: the
+   first enabled target, or, when one of them has the keyboard focus, the next after it; isMultiple = more than one target. The target's
+   OnAccessKey: a Label focuses its Target (the EvaluatorBox then selects its text, EvaluatorBox.cs:541-544); a CheckBox / RadioButton
+   (ButtonBase) is clicked, or only focused when isMultiple. The BAML access texts ('_': Rectangle "_Width:" W, "Heigh_t:" T, "_Anchor to
+   center" A, "Create _surface" S; its expander headers "Points" / "Dimensions" / "Settings" have none). `c` = the upper-cased key char
+   (MainWindow passes (char)VK: so F1..F9 / F11 = 'p'..'y' and the numeric pad 1..9 = 'a'..'i' reach the letters, as in Mastercam).
+   Ours: a Label's IsEnabled is taken as its box's (the per-panel BAML bindings of the Labels are not read). 1 = taken */
+bool GeoPanel::accessKey(char c) {
+    if (!c) return false;
+    std::vector<Item *> t;                             /* GetTargetsForScope: registered, visible, enabled */
+    for (Item *it : items_)
+        if (it->akey == QChar(c) && it->w && it->w->isEnabled() && it->w->isVisibleTo(this)
+            && (it->kind == IT_NUM || it->kind == IT_INUM || it->kind == IT_CHECK || it->kind == IT_RADIO)) t.push_back(it);
+    if (t.empty()) return false;                       /* IsKeyRegistered false: the key goes on (the keymap) */
+    Item *pick = nullptr; bool focusedPrev = false;    /* AccessKeyManager.ProcessKey(List, ..) */
+    for (Item *it : t) {
+        if (!pick || focusedPrev) pick = it;
+        focusedPrev = it->w->hasFocus() || it->w->isAncestorOf(QApplication::focusWidget());
+    }
+    bool multiple = t.size() > 1;
+    if (pick->kind == IT_NUM || pick->kind == IT_INUM) pick->w->setFocus(Qt::ShortcutFocusReason);   /* Label.OnAccessKey */
+    else if (multiple) pick->w->setFocus(Qt::ShortcutFocusReason);                                   /* ButtonBase: IsMultiple -> Focus */
+    else static_cast<QAbstractButton *>(pick->w)->click();                                          /* ButtonBase: OnAccessKeyClick */
+    return true;
 }

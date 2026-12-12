@@ -138,7 +138,7 @@ void SimulatorWindow::buildRibbon() {
     QMenu *scm = new QMenu(this);
     scm->addAction(checkAct("StopOnOperationChange", "Operation Change", "", 16, "", true, &vf_set.stop_opchange));
     scm->addAction(checkAct("StopOnToolChange", "Tool Change", "", 16, "", true, &vf_set.stop_toolchange));
-    scm->addAction(checkAct("StopOnCollision", "Collision", "", 16, "Collision (ModuleWorks collision checking)", false, nullptr));
+    scm->addAction(checkAct("StopOnCollision", "Collision", "", 16, "", true, &vf_set.stop_collision));
     scm->addAction(checkAct("StopOnToolInspection", "Tool Inspection", "", 16, "Tool inspection", false, nullptr));
     scm->addSection("XYZ Change");
     scm->addAction(checkAct("StopOnValueChangeX", "X Change", "", 16, "", true, &vf_set.stop_dx));
@@ -148,8 +148,24 @@ void SimulatorWindow::buildRibbon() {
     scm->addAction(act("StopOnXYZStep", "Specify Values", "", 16, "Specific Values (the XYZValue window is not ported)", false));
     sc->setMenu(scm);
     g->addSmallAction(sc, QToolButton::MenuButtonPopup);
-    QAction *cc = act("CollisionChecking", "Collision Checking", "collision16", 16, "Collision Checking (Milling Holder / Shank / Shoulder / Cutting Length, Turning Holder / Insert)", false);
-    g->addSmallAction(cc);
+    /* CollisionCheckingPopupButton (formats/simulator.md 12): MillHolder / MillShank / MillShoulder / MillCuttingLength checkboxes ->
+       VerifySettings Turning{Holder,Arbor,Shaft,Flute}CollCheck, the Turning ones LatheHolder / LatheFlute (no lathe here) */
+    QAction *cc = act("CollisionChecking", "Collision Checking", "collision16", 16, "Indicates collisions between selected tool components and material. The collision displays in red and adds an entry into the Collision Report.", true);
+    QMenu *ccm = new QMenu(this);
+    ccm->addSection("Milling");
+    auto coll = [&](const char *id, const char *label, const char *tip, int *flag) {
+        QAction *a = checkAct(id, label, "", 16, tip, true, flag);
+        connect(a, &QAction::toggled, this, [this](bool) { if (filling_) return; main_->withGL([] { vf_coll_changed(); vf_frame_still(); }); refresh(); emit changed(); });
+        ccm->addAction(a); };
+    coll("CollMillHolder", "Holder", "", &vf_set.coll_holder);
+    coll("CollMillShank", "Shank", "", &vf_set.coll_shank);
+    coll("CollMillShoulder", "Shoulder", "", &vf_set.coll_shoulder);
+    coll("CollMillCuttingLength", "Cutting Length", "Includes the section of the mill tool from the tip to the top of the flutes when checking for collisions with material.", &vf_set.coll_flute);
+    ccm->addSection("Turning");
+    ccm->addAction(checkAct("CollLatheHolder", "Holder", "", 16, "", false, nullptr));
+    ccm->addAction(checkAct("CollLatheInsert", "Insert", "", 16, "", false, nullptr));
+    cc->setMenu(ccm);
+    g->addSmallAction(cc, QToolButton::InstantPopup);
     QAction *mc = act("MaterialCutting", "Material Cutting", "materialcutting16", 16, "Material Cutting (Milling Holder / Shank / Shoulder / Cutting Length, Turning Holder / Insert)", false);
     g->addSmallAction(mc);
 
@@ -189,7 +205,9 @@ void SimulatorWindow::buildRibbon() {
     /* ---- View (ViewTab) */
     SARibbonCategory *view = rb->addCategoryPage("View");
     g = view->addPanel("Show");
-    g->addLargeAction(act("Button_ShowCollisions_Click", "Collision Report", "gougereport32", 32, "Collision Report (ModuleWorks collision checking)", false));
+    QAction *cr = act("Button_ShowCollisions_Click", "Collision Report", "gougereport32", 32, "", true);
+    connect(cr, &QAction::triggered, this, [this] { coll_->show(); coll_->raise(); });
+    g->addLargeAction(cr);
     QAction *ml = act("Button_ShowMoveList_Click", "Move List", "movelist32", 32, "", true);
     connect(ml, &QAction::triggered, this, [this] { moves_->show(); moves_->raise(); });   /* MW Button_ShowMoveList_Click: twMoveInfo.Activate */
     g->addLargeAction(ml);
@@ -281,6 +299,16 @@ void SimulatorWindow::buildRibbon() {
 void SimulatorWindow::buildWorkspace() {
     QWidget *ws = new QWidget(this);
     QVBoxLayout *v = new QVBoxLayout(ws); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0);
+    warn_ = new QLabel(ws);                                    /* ours: what this run does not cut (vf_warning), there as long as the window is */
+    warn_->setObjectName("simWarning"); warn_->setWordWrap(true); warn_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    warn_->setStyleSheet("background: rgb(200,30,30); color: white; font-weight: bold; padding: 4px;");
+    warn_->hide();
+    v->addWidget(warn_);
+    note_ = new QLabel(ws);                                    /* ours: what it does not check (vf_notes) */
+    note_->setObjectName("simNote"); note_->setWordWrap(true); note_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    note_->setStyleSheet("background: rgb(255,214,102); color: rgb(60,40,0); padding: 3px;");
+    note_->hide();
+    v->addWidget(note_);
     vp_ = new SimViewport(main_, ws);
     v->addWidget(vp_, 1);
     QWidget *row = new QWidget(ws); row->setFixedHeight(22);
@@ -344,8 +372,12 @@ void SimulatorWindow::buildDocks() {
     addDockWidget(Qt::RightDockWidgetArea, moves_);
     coll_ = new QDockWidget("Collision Report", this); coll_->setObjectName("twCollisions");
     QTableWidget *ct = new QTableWidget(0, 2, coll_);
-    ct->setHorizontalHeaderLabels({ "Move", "Collision" }); ct->verticalHeader()->setVisible(false); ct->setEnabled(false);
-    ct->setToolTip(QString("Collision Report: ModuleWorks collision checking\n") + NOT_SUPPORTED);
+    ct->setHorizontalHeaderLabels({ "Move", "Collision" }); ct->verticalHeader()->setVisible(false);
+    ct->setObjectName("CollisionList"); ct->horizontalHeader()->setStretchLastSection(true);
+    ct->setEditTriggers(QAbstractItemView::NoEditTriggers); ct->setSelectionBehavior(QAbstractItemView::SelectRows); ct->setSelectionMode(QAbstractItemView::SingleSelection);
+    ctab_ = ct;
+    connect(ct, &QTableWidget::cellDoubleClicked, this, [this](int r, int) {   /* ListView_MouseDoubleClick -> RunToSelectedCollision */
+        main_->withGL([r] { vf_coll_goto(r); vf_frame_still(); }); refresh(); emit changed(); });
     coll_->setWidget(ct);
     addDockWidget(Qt::RightDockWidgetArea, coll_);
     tabifyDockWidget(coll_, moves_);                           /* one StylingToolWindowContainer: tabs Move List / Collision Report */
@@ -493,8 +525,21 @@ void SimulatorWindow::refresh() {
         cmpShown_ = vf_cmp_open != 0;
         fillCompare();
     }
+    warn_->setText(QString::fromUtf8(vf_warning)); warn_->setVisible(vf_warning[0] != 0);
+    char nt[2000]; vf_notes(nt, sizeof nt); note_->setText(QString::fromUtf8(nt)); note_->setVisible(nt[0] != 0);
+    int cn = vf_coll_rows(nullptr, 0); if (cn > 2000) cn = 2000;   /* ours: the list is cut off there */
+    QVector<VfCollRow> cr(cn); vf_coll_rows(cr.data(), cn);
+    ctab_->setRowCount(cn);
+    for (int i = 0; i < cn; i++) {
+        for (int c = 0; c < 2; c++) {
+            QString t = QString::fromUtf8(c ? cr[i].what : cr[i].move);
+            QTableWidgetItem *it = ctab_->item(i, c);
+            if (!it) { it = new QTableWidgetItem; ctab_->setItem(i, c, it); }
+            if (it->text() != t) { it->setText(t); if (c) ctab_->resizeRowToContents(i); }
+        }
+    }
     char a[300], b[300]; int warn = vf_status(a, sizeof a, b, sizeof b);
-    status_->setText(QString::fromUtf8(b));
+    status_->setText(QString::fromUtf8(b) + ", " + QString::fromUtf8(vf_stock_text));
     status_->setStyleSheet(warn ? "color: rgb(180,30,30);" : "color: rgb(25,25,25);");
     filling_ = false;
     vp_->update();
@@ -522,6 +567,10 @@ void SimulatorWindow::dump() const {
     printf("    simulator: %s, mode Verify, pos %d/%d, run %d, speed %d (%.1f moves/s, %.2f frames/s), loop %d, stop bits %d, settings %s\n",
            windowTitle().toUtf8().constData(), vf_pos, vfnm, vf_run, vf_set.speed, vf_moves_per_second(), vf_frames_per_second(),
            vf_set.loop, vf_last_stop, vf_set.source);
+    printf("    simulator status: %s\n", status_->text().toUtf8().constData());
+    if (!note_->isHidden()) printf("    simulator note shown: %s\n", note_->text().replace('\n', " | ").toUtf8().constData());
+    for (int i = 0; i < ctab_->rowCount() && i < 8; i++) printf("    simulator collision report: %s = %s\n", ctab_->item(i, 0)->text().toUtf8().constData(), ctab_->item(i, 1)->text().replace('\n', " | ").toUtf8().constData());
+    if (!warn_->isHidden()) printf("    simulator warning shown: %s\n", warn_->text().replace('\n', " | ").toUtf8().constData());
     QStringList on, off;
     for (auto it = acts_.begin(); it != acts_.end(); ++it) (it.value()->isEnabled() ? on : off) << it.key() + (it.value()->isCheckable() ? (it.value()->isChecked() ? "[x]" : "[ ]") : "");
     for (auto it = checks_.begin(); it != checks_.end(); ++it) (it.value()->isEnabled() ? on : off) << it.key() + (it.value()->isChecked() ? "[x]" : "[ ]");

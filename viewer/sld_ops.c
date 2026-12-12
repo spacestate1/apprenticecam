@@ -193,6 +193,7 @@ void sld_op_free(SldOp *o) {
     for (int c = 0; c < o->nch; c++) { if (o->ent) free(o->ent[c]); if (o->rev) free(o->rev[c]); }
     free(o->cnt); free(o->xa0); free(o->ent); free(o->xc0); free(o->xa8); free(o->rev); free(o->cdata);
     free(o->trim); free(o->trim_data); free(o->raw); free(o->bxt);
+    free(o->tp_id_off); free(o->tp_pt_off); free(o->tp_kind); free(o->tp_ent);   /* TPR-5 */
     free(o->ida); free(o->pta); free(o->idb); free(o->ptb); free(o->bfl); free(o->r48); free(o->r60);
     for (int i = 0; i < o->nvr; i++) { if (o->vra) free(o->vra[i]); if (o->vrb) free(o->vrb[i]); }
     free(o->vrk); free(o->vra); free(o->vrb); free(o->path);

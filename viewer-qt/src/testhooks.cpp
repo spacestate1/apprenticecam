@@ -19,6 +19,7 @@
 #include "dialogs8.h"
 #include "backstage.h"
 #include "textfit.h"
+#include "acsettings.h"
 #include <QApplication>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -48,6 +49,7 @@ extern "C" {
 
 void qt_snap_probe(const V3 *p);
 extern int g_key_press_esc_at, g_key_press_calls;   /* mainwindow.cpp hook_key_press (KeyPress) */
+extern bool g_qt_script_run;                          /* mainwindow.cpp */
 extern bool g_qt_scripting;                           /* mainwindow.cpp: no Extrude panel frame (preview) during a step */                       /* mainwindow.cpp: the snapat: test probe's marker */
 
 namespace TestHooks {
@@ -73,10 +75,11 @@ void dumpState(MainWindow *w, const char *step) {
 }
 
 void runScript(MainWindow *w, const QString &script) {
-    g_qt_scripting = true;
+    g_qt_scripting = true; g_qt_script_run = true;
     for (const QString &stepFull : script.split(';', Qt::SkipEmptyParts)) {
         int c = stepFull.indexOf(':');
         QString st = c < 0 ? stepFull : stepFull.left(c), arg = c < 0 ? QString() : stepFull.mid(c + 1);
+        bool quiet = st.startsWith('~'); if (quiet) st = st.mid(1);   /* tests: "~step" runs without the state dump (a setup step that keeps the goldens' line count) */
         /* the document steps as mcamui.c run_script: through the unsaved-changes prompt (answer:save|discard) */
         if (st == "open") w->request(MainWindow::ACT_OPEN_PATH, arg);
         else if (st == "new" || st == "newpart") w->request(MainWindow::ACT_NEW);
@@ -108,6 +111,26 @@ void runScript(MainWindow *w, const QString &script) {
                                                                                                          Levels manager (core_bridge qc_level_vis_click) */
             qc_level_vis_click(arg.toInt()); w->refreshAll();
             printf("    level %d visible %d (main %d, main_level_vis %d)\n", arg.toInt(), qc_level_visible(arg.toInt()), geo_level, mc_main_level_vis);
+        }
+        else if (st == "uivis") {                                                                    /* ours: the Toolpaths tree's top rows and whether the
+                                                                                                         Change Levels / Attributes dialogs are shown */
+            QTreeWidget *t = w->toolpathsManager() ? w->toolpathsManager()->findChild<QTreeWidget *>() : nullptr;
+            printf("    uivis tptree %d", t ? t->topLevelItemCount() : -1);
+            for (int i = 0; t && i < t->topLevelItemCount(); i++) printf(" '%s'", t->topLevelItem(i)->text(0).toUtf8().constData());
+            for (const char *n : { "changeLevels", "attributes" }) { QWidget *d = w->findChild<QWidget *>(n); printf(" %s %d", n, d && d->isVisible()); }
+            printf("\n");
+        }
+        else if (st == "dynrot") {                                                                    /* ours: the view matrix, Dynamic Rotation's phase and prompt */
+            printf("    dynrot phase %d prompt '%s' vmat", dynrot_phase, cam_msg);
+            for (int k = 0; k < 9; k++) printf(" %.4f", vmat[k]);
+            printf("\n");
+        }
+        else if (st == "lmgr" || st == "lmgrset") {                                                   /* ours: the Levels manager through its widgets: lmgr = dump;
+                                                                                                         lmgrset:num=N | name=TEXT (typed key by key) | radio=K */
+            LevelsManager *lm = w->levelsManager();
+            if (st == "lmgrset" && !(lm && lm->testSet(arg.section('=', 0, 0), arg.section('=', 1)))) printf("    lmgrset %s: refused\n", arg.toUtf8().constData());
+            if (st == "lmgrset") w->refreshAll();
+            if (lm) lm->dump();
         }
         else if (st == "nestescat") {                                                                  /* ours: nestescat:N - an Esc key-down arrives before the N-th
                                                                                                          KeyPress call of the next run (mainwindow.cpp hook_key_press; 0 = none) */
@@ -163,6 +186,7 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "chainclick" && !arg.isEmpty()) {                                             /* ours: chainclick:ID - the control through its widget */
             w->syncChain(); if (!w->chainDialog() || !w->chainDialog()->testClick(arg.toInt())) printf("    (chaining control %s not clickable)\n", arg.toUtf8().constData());
         }
+        else if (st == "fldock") { w->syncFillet(); printf("    fldock '%s' mode %d\n", w->flDockTitle().toUtf8().constData(), fl_mode); }   /* ours (tests): the Constant Fillet / Chamfer panel dock title */
         else if (st == "dpmdlg") { w->syncChain(); if (w->dpmDialog()) w->dpmDialog()->dump(); }   /* ours: the Drill Point Manager's controls */
         else if (st == "chaindlg") { w->syncChain(); if (w->chainDialog() && w->chainDialog()->isVisible()) w->chainDialog()->dump(); if (w->chainOptsDialog()) w->chainOptsDialog()->dump(); if (w->chainFeatDialog()) w->chainFeatDialog()->dump(); }   /* ours: the dialogs' controls */
         else if ((st == "codlgset" || st == "cmdlgset") && arg.contains('=')) {                   /* ours (tests): codlgset:ID=V - a Chaining Options (405) control,
@@ -255,7 +279,7 @@ void runScript(MainWindow *w, const QString &script) {
            az / azlevel / azcolor / azok / azcancel + ours, ecp / ecpset / ecpok + ours, ask + ours (rename, gridset, zoomwin, paste) */
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8(); const char *a = c < 0 ? nullptr : ab.constData(); QWidget *vw = w->view()->widget();
                        w->view()->withGL([&] { h = cui_bp_script(sb.constData(), a) || cui_vf_script(sb.constData(), a) || cui_az_script(sb.constData(), a)
-                                                   || cui_ecp_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
+                                                   || cui_ecp_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_fbmdlg_script(sb.constData(), a) || cui_manual_script(sb.constData(), a) || cui_autodrill_script(sb.constData(), a) || cui_xfop_script(sb.constData(), a) || cui_smop_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
                                                    || cui_stock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a) || cui_an_script(sb.constData(), a) || cui_delhome_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
                        if (h) w->refreshAll(); return h != 0; }()) { }
         else if (st == "fsmode" && !arg.isEmpty()) { F.grp_fs_mode = arg.toInt(); F.have_grp = 1; }   /* test: machine group Feed Calculation 0-3 (mcamui) */
@@ -337,6 +361,23 @@ void runScript(MainWindow *w, const QString &script) {
             w->setManagerTab(1); w->solidsManager()->popupMenu(arg.section(',', 0, 0).toInt(), arg.section(',', 1, 1).isEmpty() ? -1 : arg.section(',', 1, 1).toInt(),
                                                                w->solidsManager()->mapToGlobal(QPoint(60, 80)));
         }
+        else if (st == "statustext") printf("    status \"%s\"\n", cui_status);                          /* ours (tests): UpdateStatusBarText's pane 0 (core_ui cui_status) */
+        else if (st == "fpdlg") {                                                                       /* ours (tests): the Fast Point dialog (CFastPointDlg) open / its text / the focus */
+            FastPointDialog *d = FastPointDialog::open_;
+            printf("    fastpoint %s \"%s\" focus %d mode %d\n", d ? "open" : "closed", d ? d->edit()->text().toUtf8().constData() : "", d && QApplication::focusWidget() == d->edit(), fp_default_mode);
+        }
+        else if (st == "eval") {                                                                        /* ours (tests): eval:TEXT - the calculator (core_ui cui_eval.c mc_eval, report on) */
+            QByteArray t = arg.toUtf8(); double v; char box[300], note[400], ex[400];
+            int ok = mc_eval_expanded(t.constData(), ex, sizeof ex); int r = mc_eval(t.constData(), &v, 1, box, sizeof box, note, sizeof note);
+            QByteArray b = QByteArray(box).replace('\n', "\\n"), e = QByteArray(ex).replace('\n', "\\n");
+            printf("    eval \"%s\" -> %d %.15g | script \"%s\"%s | box \"%s\" | note \"%s\"\n", t.constData(), r, v, e.constData(), ok ? "" : " (report)", b.constData(), note);
+        }
+        else if (st == "xfmarks") {                                                                     /* ours (tests): the transform group (2) / result (8) marks + colours */
+            printf("    xfmarks:"); for (int e = 0; e < F.nents; e++) if (F.ents[e].type) printf(" %d=%d/c%d", e, xf_ent_mark(e), F.ents[e].color); printf("\n");
+        }
+        else if (st == "maincolor") { geo_color = arg.toInt(); printf("    (main colour %d)\n", geo_color); }   /* ours (tests): the main colour (cui_attr.c kind 0) */
+        else if (st == "evalunits") { eval_metric_base = arg.toInt(); printf("    (eval units %d)\n", eval_metric_base); }   /* ours (tests): -1 part, 0 inch, 1 mm */
+        else if (st == "fpmode") { fp_default_mode = arg.toInt(); printf("    (fast point mode %d)\n", fp_default_mode); }   /* ours (tests): "Default to Fast Point mode" */
         else if (st == "panel") { if (w->geoPanel()) w->geoPanel()->dump(); }                       /* ours: the function panel's controls */
         else if (st == "mppanel") { w->syncMpp(); if (w->mppPanel()) w->mppPanel()->dump(); }       /* ours: the From Surfaces / Thicken panel's controls (cui_sldpnl.c) */
         else if (st == "mppanelset" && arg.contains('=')) {                                           /* ours: mppanelset:K=V - its control K changed through the widget */
@@ -523,11 +564,20 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "mgr" && !arg.isEmpty()) w->setManagerTab(arg.toInt());                       /* ours: mgr:0..4 = Toolpaths .. Recent Functions */
         else if (st == "smrowpos") { w->setManagerTab(1); QApplication::processEvents(); w->solidsManager()->dumpRowPos(w); }   /* ours (tests): the Solids manager rows and their centres (window pixels, for EV dblclick) */
         else if (st == "selop" && !arg.isEmpty()) w->selectOp(arg.toInt() - 1);                       /* selop:N - select tree operation N */
+        else if (st == "tpmtb" && !arg.isEmpty()) { if (!w->toolpathsManager()->triggerTool(arg)) printf("    (no enabled Toolpaths toolbar button %s)\n", arg.toUtf8().constData()); }   /* ours: tpmtb:TIP - a Toolpaths manager toolbar button */
+        else if (st == "tpmops") { w->refreshTree(); w->toolpathsManager()->dumpOps(); }              /* ours: each op row's image and toolpath row */
+        else if (st == "tppkey" && !arg.isEmpty()) {                                                /* ours: tppkey:NAME - as tpdelkey, the P key into the tree (OnPKey) */
+            w->activateWindow(); QApplication::processEvents();
+            if (!w->toolpathsManager()->focusRow(arg)) printf("    (no tree row %s)\n", arg.toUtf8().constData());
+            else { QApplication::processEvents(); QWidget *f = QApplication::focusWidget(); if (!f) printf("    (no focus widget)\n");
+                   else { QKeyEvent ev(QEvent::KeyPress, Qt::Key_P, Qt::NoModifier, "p"); QApplication::sendEvent(f, &ev); } QApplication::processEvents(); w->refreshAll(); }
+        }
         else if (st == "tpmprops" && !arg.isEmpty()) {                                                 /* ours: tpmprops:K - a click on the Properties child K (0 Files, 1 Tool settings, 2 Stock setup) */
             if (!w->toolpathsManager() || !w->toolpathsManager()->clickPropsRow(arg.toInt())) printf("    (no properties row %s)\n", arg.toUtf8().constData());
             QApplication::processEvents(); w->refreshAll(); }
         else if (st == "opexpand" && !arg.isEmpty()) w->expandOp(arg.toInt());                        /* expand an op in the Toolpaths manager */
         else if (st == "mcfn" && !arg.isEmpty()) w->mcFunction(arg, false);
+        else if (st.startsWith("sb") && (st == "sbdump" || st == "sbzsel" || st == "sbzset" || st == "sbplane" || st == "sbshade")) { w->statusTest(st, arg); QApplication::processEvents(); }   /* the status bar (statusbar.cpp) */
         else if (st == "copyimage") w->copyImageTest(arg);                                               /* ours: Home > Copy Image (Esc / two corners) */                           /* mcfn:OnViewTop - an FT function */
         else if (st == "tprclick" && !arg.isEmpty()) {                                             /* ours: tprclick:NAME - the right-click on the tree row named NAME
                                                                                                    (a QContextMenuEvent to the viewport, as the platform sends it), then
@@ -614,11 +664,12 @@ void runScript(MainWindow *w, const QString &script) {
             printf("    srfsel selbar enabled %d body %d face %d\n", ms_selbar_enabled(), ms_sld_body, ms_sld_faces);
         }
         else if (st == "dump") { }
+        else if (st == "tpshown") scene_tp_dump();                                                   /* ours: the toolpaths the display draws now (scene.c) */
         else if (st == "textcheck") { g_qt_scripting = false; w->syncOps(); w->syncMisc(); QApplication::processEvents(); if (arg == "pages") TextFit::checkPages("pages"); }   /* ours: textcheck:pages - every page of the open dialogs checked (MCAMUI_TEXTCHECK, textfit.cpp) */
         else { printf("    (unknown step %s)\n", st.toUtf8().constData()); }
         w->runPendingGen();                                /* N13-9: a generation the step queued runs now (worker thread + progress), as OK's */
         QApplication::processEvents();
-        dumpState(w, st.toUtf8().constData());
+        if (!quiet) dumpState(w, st.toUtf8().constData());
         TextFit::check(stepFull.left(80).toUtf8().constData());   /* tests: MCAMUI_TEXTCHECK (textfit.cpp) */
     }
     g_qt_scripting = false;

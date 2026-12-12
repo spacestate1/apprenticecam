@@ -15,6 +15,9 @@ int part_tools_apply(Tool *tools, int ntools, const uint8_t *const *tl_body, con
    the rest as part_tools_apply). *OUT is xmalloc'd (free each holder_rz, then *OUT). Returns the count, -1 on error. */
 int part_tools_list(const uint8_t *rec, size_t n, Tool **out);
 
+/* TlID::operator< (tlcore 0x180004741): Data1 u32, Data2 u16, Data3 u16, then the Data4 bytes - TlMgr::GetAssemblies' order */
+int part_tools_guid_less(const uint8_t *a, const uint8_t *b);
+
 /* writing the archive back (spec 10). One PtEdit per part tool: NOW = the tool as edited here, BASE = the same tool as
    loaded from the part (mcam_load; BASE->slot names the assembly, spec 1.1); BLOCK_NOW / BLOCK_BASE = their op_tool_info
    (0x288 bytes, toollib.c tool_op_info, both from BASE's block): the TlTool level's block (TlTool::Serialize writes

@@ -51,6 +51,7 @@ void qc_params_row(int i, char *out, size_t n);
 void qc_tool_row(int i, char *out, size_t n);
 void qc_geom_row(int i, char *out, size_t n);
 void qc_path_row(int i, char *out, size_t n);
+int qc_op_post_off(int i);
 int qc_op_stale(int i);
 long qc_op_npts(int i);
 int qc_nsolids(void);
@@ -61,6 +62,8 @@ void qc_level_vis_click(int level);                  /* a click on a row's Visib
 const char *qc_sys_plane(int i);                     /* the seven SystemPlanes names (levels_ui.inc) */
 int qc_planes_mgr_rows(void); void qc_planes_mgr_row(int i, char **cells, char *buf, int bufn); const char *qc_planes_mgr_g_header(void);   /* the Planes manager (cui_planes.c) */
 const char *qc_plane_active_name(int type);          /* the name of the active plane of PlaneType type (MastercamPlanes::GetActiveName 0x1802c56d0): status bar */
+const char *qc_sbp_label(int type); int qc_sbp_rows(int named, int *ids, int max); void qc_sbp_select(int type, int id);   /* the status bar's plane popups (cui_planes.c sbp_*) */
+const char *qc_plane_name(int id);
 
 #ifdef __cplusplus
 }

@@ -359,6 +359,28 @@ DrillDialog::DrillDialog(QWidget *parent) : FloatDlg("Drill Point Selection", pa
     dlg_font(this);
     refresh();
 }
+PointDialog::PointDialog(QWidget *parent) : FloatDlg("Point Toolpath", parent) {
+    QWidget *p = body();
+    auto R = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    auto grp = [&](const char *t, QRect r) { auto *g = new QGroupBox(t, p); g->setGeometry(r); };
+    auto btn = [&](const char *t, QRect r) { auto *b = new QPushButton(t, p); b->setGeometry(r); return b; };
+    grp("Create Point", R(15, 16, 178, 90)); grp("Edit Point", R(15, 111, 178, 45));
+    auto *l = new QLabel("Move type:", p); l->setGeometry(R(21, 30, 55, 8));
+    auto *r0 = new QRadioButton("Rapid (G0)", p), *r1 = new QRadioButton("Feed rate (G1)", p);
+    r0->setGeometry(R(83, 30, 100, 10)); r1->setGeometry(R(83, 42, 100, 10)); rap_ = r0; feed_ = r1;                /* 4363 / 4362 */
+    back_ = btn("<", R(21, 77, 24, 24)); back_->setToolTip("Backup");                                                /* 4297 */
+    int x = 21; const char *e[] = { "Edit move type", "Add", "Move", "Remove" };
+    for (const char *t : e) { auto *b = btn("", R(x, 124, 24, 24)); b->setEnabled(false); b->setToolTip(QString("%1: NOT PORTED").arg(t)); x += 28; }   /* 4298..4301: run_tp_pt_bar's edit mode */
+    ok_ = btn("OK", R(77, 165, 36, 18)); auto *c = btn("Cancel", R(117, 165, 36, 18)), *h = btn("Help", R(157, 165, 36, 18)); h->setEnabled(false);
+    ok_->setObjectName("ok"); c->setObjectName("cancel");
+    setBodySize(R(0, 0, 203, 195).size()); setClosable(true);
+    connect(r0, &QRadioButton::toggled, this, [](bool on) { if (on) point_mode = 0; });
+    connect(r1, &QRadioButton::toggled, this, [](bool on) { if (on) point_mode = 1; });
+    connect(back_, &QAbstractButton::clicked, this, [this] { point_backup(); refresh(); emit changed(); });
+    connect(ok_, &QAbstractButton::clicked, this, [this] { emit ok(); });
+    connect(c, &QAbstractButton::clicked, this, [this] { emit closeClicked(); });
+}
+void PointDialog::refresh() { (point_mode ? feed_ : rap_)->setChecked(true); back_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0); }
 void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0);
     if (dia_) dia_->setText(QString::number(drill_mask_dia, 'g', 6)); if (tol_ && !tol_->hasFocus()) tol_->setText(QString::number(drill_mask_tol, 'g', 6));
     mask_->setEnabled(!drill_mask_phase);

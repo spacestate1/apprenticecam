@@ -25,6 +25,9 @@
 #include <vector>
 #include <algorithm>
 #include <iterator>
+#include <mutex>
+#include <atomic>
+#include <unordered_map>
 extern "C" {
 #include "mcam_load.h"
 #include "sld_ops.h"
@@ -74,14 +77,24 @@ struct SldNames {
     std::vector<uint64_t> fid[2]; std::vector<std::string> fwhy[2];   /* per replayed face / edge: the stored record id (0 = none) and why */
     std::vector<std::string> fsig[2];                                    /* per replayed face / edge: its name's content */
     std::vector<int> f2xt, xt2f; int nxt = 0;
+    std::vector<int> e2xt;                                               /* SLD-EDGE-a: per replayed edge its stored XT EDGE node (0 = none) */
     std::set<int> ford;                                                  /* faces whose id came from the XT face list order (7.10) */
     std::vector<SldNames *> tools;                                       /* SLD-N3 (7.15): the tool solids of the replayed Boolean op, replayed */
     int depth = 0;
     std::string why;
+    bool bodyonly = false;                                               /* sld_names_make_body: no face / edge names, no XT match */
+    int node = -1;                                                       /* the history cache's node of BODY (0 = none: not cacheable) */
     std::string sig_stored(uint64_t id, int depth);
     std::string sig_entry(const SldEptr *e, int depth);
     std::string sig_replay(int rec, int depth);
+    std::unordered_map<uint64_t, int> eidx;                              /* find_ent's answer per eptr (the first entity), made once */
+    int find(uint64_t eptr);
 };
+int SldNames::find(uint64_t eptr) {
+    if ((eptr >> 62) == 1) return find_ent(F, eptr);
+    if (eidx.empty()) for (int i = F->nents - 1; i >= 0; i--) if (F->ents[i].type) eidx[(uint64_t)F->ents[i].eptr] = i;
+    auto it = eidx.find(eptr); return it == eidx.end() ? -1 : it->second;
+}
 std::string SldNames::sig_entry(const SldEptr *e, int depth) {
     char h[64]; snprintf(h, sizeof h, "%x/%u(", e->kind, e->op);
     std::string a, b;
@@ -315,12 +328,99 @@ static OcsBody *replay_revolve(SldNames *N, const SldOp &op, std::string &w) {
 extern "C" SldNames *sld_names_make(const McamFile *F, const Solid *S, int upto, char *why, size_t wn) { return sld_names_make_raw(F, S, S->ops_raw, S->ops_n, upto, 0, why, wn); }
 /* the replay of ops block RAW (S's stored one, or an edited copy: sld_pedit.c); STRICT: each replayed op's third list (op+0x80, the records
    the op removed) is checked against the stored one as well */
-static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, int depth, char *why, size_t wn);
+static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, int depth, char *why, size_t wn, bool bodyonly = false);
+static SldNames *make_raw_slow(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, char *why, size_t wn, bool bo);
 extern "C" SldNames *sld_names_make_raw(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, char *why, size_t wn) {
-    return sld_names_make_raw_d(F, S, raw, rawn, upto, strict, 0, why, wn);
+    return make_raw_slow(F, S, raw, rawn, upto, strict, why, wn, false);
 }
-static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, int depth, char *why, size_t wn) {
-    SldNames *N = new SldNames; N->F = F; N->depth = depth;
+/* the same when only the body (sld_names_body) and its op lists are wanted: the replay and the name checks, without the matching of the faces / edges to
+   the stored XT (half the time of a replay from the cache) */
+extern "C" SldNames *sld_names_make_body(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int strict, char *why, size_t wn) {
+    return make_raw_slow(F, S, raw, rawn, -1, strict, why, wn, true);
+}
+static SldNames *make_raw_slow(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, char *why, size_t wn, bool bo) {
+    struct C { const McamFile *F; const Solid *S; const uint8_t *raw; size_t rawn; int upto, strict; char *why; size_t wn; bool bo; SldNames *r; } c = { F, S, raw, rawn, upto, strict, why, wn, bo, nullptr };
+    sld_slow_run([](void *p) { C *x = (C *)p; x->r = sld_names_make_raw_d(x->F, x->S, x->raw, x->rawn, x->upto, x->strict, 0, x->why, x->wn, x->bo); }, &c, "Rebuilding the solid's history...");
+    return c.r;
+}
+extern "C" { int (*sld_slow_hook)(void (*fn)(void *), void *ctx, const char *what); }
+static int slow_cancelled;
+extern "C" int sld_slow_run(void (*fn)(void *), void *ctx, const char *what) {
+    static std::atomic<int> active{ 0 };               /* one at a time: a run inside a run (the worker's own calls) just runs */
+    if (active.fetch_add(1)) { fn(ctx); active--; return !ocs_aborted(); }
+    ocs_abort_set(0);
+    if (!sld_slow_hook || !sld_slow_hook(fn, ctx, what)) fn(ctx);
+    slow_cancelled = ocs_aborted(); ocs_abort_set(0);
+    active--; return !slow_cancelled;
+}
+extern "C" int sld_slow_cancelled(void) { return slow_cancelled; }
+/* ours: the history cache. Mastercam's fillet preview is sld_fillet(preview) on the live body, whose faces / edges still carry their names from the last
+   regen (formats/solid_fillet.md 1.3 / 4): only the fillet is made. Here the names need the replay, so every replayed op's body is kept: a node =
+   (the node of the body before it, the op's inputs) -> the body after it. The inputs: the op's stored bytes without its record lists (what it made is its
+   result, not an input), the chained entities' geometry, the content of the records its picks name, the units / tolerance. A hit is a copy of the body as it
+   was when made (ocs_copy); the names check after the op runs as after a replay. MCAM_NO_HIST_CACHE=1 turns it off (the tests' comparison). */
+namespace {
+/* ours: the stored XT's face / edge fingerprints (occt_xt_face_props / occt_xt_edge_props), kept for the last few XTs: they follow from the XT's bytes,
+   the scale and (faces) the node list alone */
+struct XtProps { std::vector<uint8_t> key; std::vector<double> p; std::vector<int> en; int n; char err[256]; };
+std::vector<XtProps> xtp; std::mutex xtp_mu;
+std::vector<uint8_t> xtp_key(const uint8_t *x, size_t n, double sc, int kind, const int *nodes, int nn) {
+    std::vector<uint8_t> k(x, x + n); auto put = [&](const void *q, size_t m) { k.insert(k.end(), (const uint8_t *)q, (const uint8_t *)q + m); };
+    put(&sc, 8); put(&kind, 4); if (nodes) put(nodes, sizeof(int) * (size_t)nn); return k;
+}
+int xt_props(const uint8_t *x, size_t n, double sc, int kind, const int *nodes, int nn, int **en, double **out, char *err, size_t errn) {
+    std::vector<uint8_t> k = xtp_key(x, n, sc, kind, nodes, nn);
+    { std::lock_guard<std::mutex> l(xtp_mu); for (auto &e : xtp) if (e.key == k) {
+        snprintf(err, errn, "%s", e.err); if (e.n <= 0) return e.n;
+        *out = (double *)malloc(sizeof(double) * (e.p.size() + 1)); memcpy(*out, e.p.data(), sizeof(double) * e.p.size());
+        if (kind) { *en = (int *)malloc(sizeof(int) * (e.en.size() + 1)); memcpy(*en, e.en.data(), sizeof(int) * e.en.size()); }
+        return e.n; } }
+    XtProps e; e.key = k; char e2[256] = "";
+    e.n = kind ? occt_xt_edge_props(x, n, sc, en, out, e2, sizeof e2) : occt_xt_face_props(x, n, sc, nodes, nn, out, e2, sizeof e2);
+    snprintf(e.err, sizeof e.err, "%s", e2); snprintf(err, errn, "%s", e2);
+    if (e.n > 0) { e.p.assign(*out, *out + 5 * (size_t)e.n); if (kind) e.en.assign(*en, *en + e.n); }
+    std::lock_guard<std::mutex> l(xtp_mu); xtp.push_back(e); if (xtp.size() > 8) xtp.erase(xtp.begin());
+    return e.n;
+}
+struct HNode { OcsBody *b; int id; unsigned long long used; };
+std::map<std::string, HNode> hc; int hc_next = 1; unsigned long long hc_tick; std::recursive_mutex hc_mu; int hc_hits, hc_miss;
+const size_t HC_MAX = 48;
+bool hc_on() { static const bool on = !(getenv("MCAM_NO_HIST_CACHE") && atoi(getenv("MCAM_NO_HIST_CACHE"))); return on; }
+void hc_put(std::string &k, const void *p, size_t n) { k.append((const char *)p, n); }
+/* the key of op (k-th of the history) on node PARENT (-1 = no body yet); empty = not cacheable */
+std::string hc_key(SldNames *N, const SldOp &op, int parent) {
+    std::string k; if (!hc_on() || parent == 0) return k;
+    const McamFile *F = N->F;
+    SldOp c = op; c.n1 = c.n2 = c.n3 = 0; size_t n = 0; uint8_t *b = sld_op_write(&c, &n); if (!b) return k;
+    int m = mcam_is_metric(F); const char *fz = getenv("MCAM_OCS_FUZZY"); int fzi = fz ? atoi(fz) : 0;
+    hc_put(k, &parent, 4); hc_put(k, &m, 4); hc_put(k, &fzi, 4); hc_put(k, &mc_systol.tol, 8); hc_put(k, &op.type, 4); hc_put(k, &op.cls, 4); hc_put(k, &n, sizeof n); hc_put(k, b, n); free(b);
+    auto ent = [&](int i) { hc_put(k, &i, 4); if (i < 0) return; const Ent &e = F->ents[i];
+        hc_put(k, &e.type, sizeof e.type); hc_put(k, &e.a, sizeof e.a); hc_put(k, &e.b, sizeof e.b); hc_put(k, &e.c, sizeof e.c); hc_put(k, &e.r, sizeof e.r);
+        hc_put(k, &e.a0, sizeof e.a0); hc_put(k, &e.sw, sizeof e.sw); hc_put(k, &e.vw, sizeof e.vw); hc_put(k, e.vm, sizeof e.vm); };
+    if (op.cls == SLD_CLS_EXTRUDE || op.cls == SLD_CLS_REVOLVE) for (int q = 0; q < op.nch; q++) for (int e = 0; e < op.cnt[q]; e++) ent(N->find(op.ent[q][e]));
+    if (op.cls == SLD_CLS_REVOLVE) { uint64_t ax; memcpy(&ax, op.RP + 0x10, 8); ent(N->find(ax)); }
+    for (int i = 0; i < op.na; i++) { k += op.ida[i] ? N->sig_stored(op.ida[i], 0) : "0"; k += ';'; }
+    for (int i = 0; i < op.nb; i++) { k += op.idb[i] ? N->sig_stored(op.idb[i], 0) : "0"; k += ';'; }
+    if (op.cls == SLD_CLS_BOOL) for (SldNames *T : N->tools) { if (T->node <= 0) return std::string(); hc_put(k, &T->node, 4); }
+    return k;
+}
+OcsBody *hc_get(const std::string &k, int *node) {
+    if (k.empty()) return nullptr;
+    std::lock_guard<std::recursive_mutex> l(hc_mu); auto it = hc.find(k); if (it == hc.end()) { hc_miss++; return nullptr; }
+    OcsBody *c = ocs_copy(it->second.b); if (!c) return nullptr;
+    it->second.used = ++hc_tick; *node = it->second.id; hc_hits++; return c;
+}
+int hc_set(const std::string &k, const OcsBody *b) {      /* called right after the op, before the body is used: the node id, 0 = not kept */
+    if (k.empty()) return 0;
+    OcsBody *c = ocs_copy(b); if (!c) return 0;
+    std::lock_guard<std::recursive_mutex> l(hc_mu);
+    auto it = hc.find(k); if (it != hc.end()) { ocs_unref(c); return it->second.id; }
+    if (hc.size() >= HC_MAX) { auto o = hc.begin(); for (auto q = hc.begin(); q != hc.end(); ++q) if (q->second.used < o->second.used) o = q; ocs_unref(o->second.b); hc.erase(o); }
+    int id = hc_next++; hc[k] = { c, id, ++hc_tick }; return id;
+}
+}
+static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, int depth, char *why, size_t wn, bool bodyonly) {
+    SldNames *N = new SldNames; N->F = F; N->depth = depth; N->bodyonly = bodyonly;
     auto fail = [&](const std::string &w) -> SldNames * { snprintf(why, wn, "%s", w.c_str()); sld_names_free(N); return nullptr; };
     if (!raw || rawn < 22 || S->ver < 0x19) return fail("no readable history (ops version 0x19 or later)");
     if (!S->hist_ok) return fail("the history does not parse");
@@ -342,9 +442,17 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
     for (int k = 0; k < upto; k++) {
         SldOp &op = N->ops[k];
         if (op.type == 0x18 || op.type == 0x1b || op.type == 0x1c) continue;   /* toolpath ops: no geometry (mc_opType_is_toolpath) */
-        if (op.cls == SLD_CLS_FILLET || op.cls == SLD_CLS_CHAMFER || op.cls == SLD_CLS_FXF) {   /* SS-5 follow-up (user 2026-11-29): the blends */
+        std::string hk = op.cls == SLD_CLS_BOOL ? std::string() : hc_key(N, op, N->node);   /* (a Boolean: after its tools' replay, below) */
+        int hid = 0; OcsBody *hb = hc_get(hk, &hid);
+        if (hb) { if (N->body) ocs_unref(N->body); N->body = hb; }
+        else if (op.cls == SLD_CLS_FILLET || op.cls == SLD_CLS_CHAMFER || op.cls == SLD_CLS_FXF) {   /* SS-5 follow-up (user 2026-11-29): the blends */
             if (!N->body) return fail("op " + std::to_string(k) + ": a blend with no body before it");
-            std::string w; OcsBody *nb = replay_blend(N, op, w);
+            /* ours: a blend that failed fails again with the same input (a preview retries with the rewritten history): not computed twice */
+            static std::mutex fmu; static std::unordered_map<std::string, std::string> fails;
+            std::string w; OcsBody *nb = nullptr; bool known = false;
+            if (!hk.empty()) { std::lock_guard<std::mutex> l(fmu); auto it = fails.find(hk); if (it != fails.end()) { w = it->second; known = true; } }
+            if (!known) { nb = replay_blend(N, op, w);
+                if (!nb && !hk.empty() && !ocs_aborted()) { std::lock_guard<std::mutex> l(fmu); if (fails.size() >= 32) fails.clear(); fails[hk] = w; } }
             if (!nb) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): " + w);
             ocs_unref(N->body); N->body = nb;
         } else if (op.cls == SLD_CLS_BODY) {   /* sld-names2: a SldBodyOp - its own body copy, named as FUN_1802656b0 over FUN_18004a8f0's list (7.10) */
@@ -374,7 +482,8 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
                 tb.push_back(T->body); te.push_back((int64_t)op.tool[i]);
             }
             OcsBody *nb = nullptr; char e2[300] = "";
-            if (!ocs_boolean_replay(N->body, tb.data(), te.data(), (int)tb.size(), op.type, &nb, e2, sizeof e2)) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): the boolean failed (" + e2 + ")");
+            hk = hc_key(N, op, N->node); hb = nb = hc_get(hk, &hid);
+            if (!nb && !ocs_boolean_replay(N->body, tb.data(), te.data(), (int)tb.size(), op.type, &nb, e2, sizeof e2)) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): the boolean failed (" + e2 + ")");
             ocs_unref(N->body); N->body = nb;
         } else if (op.cls == SLD_CLS_PRIM || op.cls == SLD_CLS_THICKEN || op.cls == SLD_CLS_SHELL || op.cls == SLD_CLS_DRAFT) {   /* sld-xform-edit (formats/solid_xform.md 5) */
             std::string w; OcsBody *nb = replay_more(N, op, w);
@@ -392,7 +501,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
         std::vector<Loop> L(op.nch);
         for (int c = 0; c < op.nch; c++) {
             for (int e = 0; e < op.cnt[c]; e++) {
-                int i = find_ent(F, op.ent[c][e]); OcsSeg s;
+                int i = N->find(op.ent[c][e]); OcsSeg s;
                 if (i < 0 || !ocs_seg_of_ent(&F->ents[i], op.rev[c][e], i, &s)) return fail("op " + std::to_string(k) + ": a chain entity is not in the part / not a line or arc");
                 L[c].s.push_back(s);
             }
@@ -428,6 +537,8 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
         if (N->body) ocs_unref(N->body);
         N->body = out[0]; free(out);
         }
+        N->node = hb ? hid : hc_set(hk, N->body);
+        if (ocs_aborted()) return fail("cancelled");
         N->replayed.push_back(k);
         int my = ocs_nops(N->body) - 1; char nw[128];
         if (!ocs_op_named(N->body, my, nw, sizeof nw)) return fail("op " + std::to_string(k) + ": its names are NOT DECODED here (" + nw + ")");
@@ -456,6 +567,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
         }
     }
     if (!N->body) return fail("no op to replay");
+    if (N->bodyonly) return N;                             /* (the caller wants the body and the op lists only) */
     /* faces / edges -> stored records: unique content on both sides */
     for (int kind = 0; kind < 2; kind++) {
         int m = kind ? ocs_nedges(N->body) : ocs_nfaces(N->body);
@@ -478,7 +590,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
     int nf = ocs_nfaces(N->body); N->f2xt.assign(nf, -1);
     if (nx > 0) {
         double scale = mcam_is_metric(F) ? 1000.0 : 1000.0 / 25.4, *xp = nullptr;
-        if (occt_xt_face_props(S->xt, S->xt_size, scale, nodes, nx, &xp, e, sizeof e) == nx) {
+        if (xt_props(S->xt, S->xt_size, scale, 0, nodes, nx, nullptr, &xp, e, sizeof e) == nx) {
             N->nxt = nx; N->xt2f.assign(nx, -1);
             std::vector<std::vector<double>> rp(nf, std::vector<double>(5, -1));
             for (int i = 0; i < nf; i++) ocs_face_props(N->body, i, rp[i].data());
@@ -490,9 +602,45 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
             };
             for (int i = 0; i < nf; i++) { int c = -1, cn = 0; for (int x = 0; x < nx; x++) if (same(rp[i].data(), xp + 5 * x)) { c = x; cn++; } if (cn == 1) N->f2xt[i] = c; }
             for (int x = 0; x < nx; x++) { int c = -1, cn = 0; for (int i = 0; i < nf; i++) if (N->f2xt[i] == x) { c = i; cn++; } if (cn == 1) N->xt2f[x] = c; else for (int i = 0; i < nf; i++) if (N->f2xt[i] == x) N->f2xt[i] = -1; }
+            /* SLD-EDGE-b (formats/user_decisions.md, 2026-12-09; ours, an undecoded stand-in): a face left unmatched (the replay's geometry off
+               the stored body's, e.g. buckle's drafted extrude: area 8e-5 relative, centroid 5e-4 mm) takes the one unmatched XT face of its
+               surface type whose area is within 1e-3 relative and whose centroid is within the chaining tolerance (chain_tol, config 1001), when that
+               XT face has no other such candidate */
+            { double tol = mc_systol_units(mcam_is_metric(F))->chain_tol;
+              auto near_ = [&](const double *a, const double *q) { return a[0] == q[0] && std::abs(a[1] - q[1]) <= 1e-3 * std::max(std::abs(a[1]), 1e-12)
+                                                                         && std::hypot(std::hypot(a[2] - q[2], a[3] - q[3]), a[4] - q[4]) <= tol; };
+              std::vector<int> cand(nf, -1), ncand(nf, 0), xcnt(nx, 0);
+              for (int i = 0; i < nf; i++) if (N->f2xt[i] < 0) for (int x = 0; x < nx; x++) if (N->xt2f[x] < 0 && near_(rp[i].data(), xp + 5 * x)) { cand[i] = x; ncand[i]++; xcnt[x]++; }
+              for (int i = 0; i < nf; i++) if (ncand[i] == 1 && xcnt[cand[i]] == 1) { N->f2xt[i] = cand[i]; N->xt2f[cand[i]] = i; } }
         }
         free(xp);
     }
+    /* SLD-EDGE-a (formats/user_decisions.md, 2026-12-09; ours, an undecoded stand-in): replayed edges <-> the stored XT's EDGE nodes by their
+       fingerprints (ocs_edge_props / occt_xt_edge_props): the face map's rule - one exact match both ways (type, length 1e-6 relative,
+       centre of mass), then SLD-EDGE-b's tolerance for the edges left */
+    { int ne = ocs_nedges(N->body); N->e2xt.assign(ne > 0 ? ne : 0, 0);
+      int *en = nullptr; double *ep = nullptr; char e2[256] = "";
+      double scale = mcam_is_metric(F) ? 1000.0 : 1000.0 / 25.4, tol = mc_systol_units(mcam_is_metric(F))->chain_tol;
+      int nxe = S->xt ? xt_props(S->xt, S->xt_size, scale, 1, nullptr, 0, &en, &ep, e2, sizeof e2) : -1;
+      if (nxe > 0 && ne > 0) {
+          std::vector<std::vector<double>> rp(ne, std::vector<double>(5, -1));
+          for (int i = 0; i < ne; i++) if (!ocs_edge_props(N->body, i, rp[i].data())) rp[i][0] = -2;
+          auto exact = [](const double *a, const double *q) {
+              if (a[0] < 0 || a[0] != q[0]) return false;
+              if (std::abs(a[1] - q[1]) > 1e-6 * std::max(std::abs(a[1]), 1.0)) return false;
+              return std::hypot(std::hypot(a[2] - q[2], a[3] - q[3]), a[4] - q[4]) <= 1e-6 * std::max(std::sqrt(std::max(std::abs(a[1]), 1e-12)), 1.0);
+          };
+          auto near_ = [&](const double *a, const double *q) { return a[0] >= 0 && a[0] == q[0] && std::abs(a[1] - q[1]) <= 1e-3 * std::max(std::abs(a[1]), 1e-12)
+                                                                     && std::hypot(std::hypot(a[2] - q[2], a[3] - q[3]), a[4] - q[4]) <= tol; };
+          std::vector<int> e2x(ne, -1), x2e(nxe, -1);
+          for (int pass = 0; pass < 2; pass++) {
+              std::vector<int> cand(ne, -1), ncand(ne, 0), xcnt(nxe, 0);
+              for (int i = 0; i < ne; i++) if (e2x[i] < 0) for (int x = 0; x < nxe; x++) if (x2e[x] < 0 && (pass ? near_(rp[i].data(), ep + 5 * x) : exact(rp[i].data(), ep + 5 * x))) { cand[i] = x; ncand[i]++; xcnt[x]++; }
+              for (int i = 0; i < ne; i++) if (ncand[i] == 1 && xcnt[cand[i]] == 1) { e2x[i] = cand[i]; x2e[cand[i]] = i; }
+          }
+          for (int i = 0; i < ne; i++) if (e2x[i] >= 0) N->e2xt[i] = en[e2x[i]];
+      }
+      free(en); free(ep); }
     /* sld-names2 (formats/surface_selection.md 7.10): a face name shared by several records of one op. FUN_18004a8f0 hands FUN_1802656b0 the op's
        body as PK_BODY_ask_edges + PK_BODY_ask_faces return them, so an op's records follow the body's face list at that op; on a reload
        FUN_1802645c0 pairs the k-th stored record of a content with the k-th new one. The stored XT is the body after the LAST geometry op, so its
@@ -543,7 +691,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
    ops before the first changed one are written as stored. */
 extern "C" uint8_t *sld_names_rewrite(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, size_t *outn, int *renamed, int *inval, char *why, size_t wn) {
     *outn = 0; if (renamed) *renamed = 0; if (inval) *inval = 0;
-    SldNames *N = sld_names_make_raw(F, S, raw, rawn, -1, -1, why, wn);
+    SldNames *N = sld_names_make_body(F, S, raw, rawn, -1, why, wn);
     if (!N) return nullptr;
     auto fail = [&](const std::string &w) -> uint8_t * { snprintf(why, wn, "%s", w.c_str()); sld_names_free(N); return nullptr; };
     uint64_t top = 0;
@@ -558,15 +706,19 @@ extern "C" uint8_t *sld_names_rewrite(const McamFile *F, const Solid *S, const u
         for (int l = 0; l < 2; l++) {
             const int *ix; int m = ocs_op_list(N->body, (int)j, l, &ix);
             int sn = l == 0 ? op.n1 : op.n2; const SldEptr *se = l == 0 ? op.e1 : op.e2;
+            std::unordered_map<std::string, std::vector<int>> by;   /* content -> the new records of it, in list order (ours: the linear search's answer) */
+            for (int q = m - 1; q >= 0; q--) by[N->sig_replay(ix[q], 0)].push_back(ix[q]);
             for (int i = 0; i < sn; i++) {               /* FUN_1802645c0: stored record i -> the first untaken new record of equal content */
                 std::string g = N->sig_entry(&se[i], 0); int hit = -1;
-                for (int q = 0; q < m; q++) if (!taken[ix[q]] && N->sig_replay(ix[q], 0) == g) { hit = ix[q]; break; }
+                auto bi = by.find(g); if (bi != by.end()) while (!bi->second.empty()) { int x = bi->second.back(); bi->second.pop_back(); if (!taken[x]) { hit = x; break; } }
                 if (hit >= 0) { taken[hit] = 1; rid[hit] = se[i].id; } else { gone[se[i].id] = k; changed = 1; }
             }
             if (m != sn) changed = 1;
         }
     }
-    for (int r = 0; r < nrec; r++) if (!rid[r]) { int used = 0; for (size_t j = 0; j < N->replayed.size() && !used; j++) for (int l = 0; l < 3 && !used; l++) { const int *ix; int m = ocs_op_list(N->body, (int)j, l, &ix); for (int q = 0; q < m; q++) if (ix[q] == r) used = 1; }
+    std::vector<char> inl(nrec > 0 ? nrec : 1, 0);
+    for (size_t j = 0; j < N->replayed.size(); j++) for (int l = 0; l < 3; l++) { const int *ix; int m = ocs_op_list(N->body, (int)j, l, &ix); for (int q = 0; q < m; q++) if (ix[q] >= 0 && ix[q] < nrec) inl[ix[q]] = 1; }
+    for (int r = 0; r < nrec; r++) if (!rid[r]) { int used = inl[r];
         if (used) { top += 0x30; rid[r] = top; changed = 1; } }
     /* SPE-3 (3): a toolpath op's picks on gone records (formats/solid_history.md 10.6). Before each active op regenerates, the replay redirects its
        picks (McSldEntOp FUN_180275f30 mode 2 -> FUN_18026a010): a gone record (+0x28 & 2) -> NULL, a matched stored one -> its +0x20 link, the new
@@ -646,6 +798,7 @@ extern "C" uint8_t *sld_names_rewrite(const McamFile *F, const Solid *S, const u
     return out;
 }
 extern "C" struct OcsBody *sld_names_body(const SldNames *N) { return N && N->body ? ocs_ref(N->body) : nullptr; }
+extern "C" void sld_hist_cache_stats(int *hits, int *miss) { *hits = hc_hits; *miss = hc_miss; }
 extern "C" void sld_names_free(SldNames *N) { if (!N) return; for (auto &op : N->ops) sld_op_free(&op); if (N->body) ocs_unref(N->body); for (SldNames *T : N->tools) sld_names_free(T); delete N; }
 extern "C" int sld_names_count(const SldNames *N, int kind) { return N ? (int)N->fid[kind ? 1 : 0].size() : 0; }
 extern "C" uint64_t sld_names_id(const SldNames *N, int kind, int i, char *why, size_t wn) {
@@ -685,6 +838,20 @@ extern "C" int sld_names_of_id_pt(const SldNames *N, uint64_t id, const double *
     if (kind) *kind = bk; return best;
 }
 extern "C" int sld_names_xt_of_face(const SldNames *N, int f) { return N && f >= 0 && f < (int)N->f2xt.size() ? N->f2xt[f] : -1; }
+extern "C" int sld_names_xt_of_edge(const SldNames *N, int e) { return N && e >= 0 && e < (int)N->e2xt.size() ? N->e2xt[e] : 0; }
+/* SLD-EDGE-a: a stored edge pick (record id + its stored box centre) of part solid S -> the XT EDGE node: the record's edge in the replay
+   (sld_names_of_id_pt: the name, FUN_180269310's box centre rule) and the stored body's edge matching it (the fingerprint map); 0 + why */
+extern "C" int sld_edge_of_pick(const McamFile *F, const Solid *S, uint64_t id, const double pt[3], char *why, size_t wn) {
+    char w[300] = "";
+    SldNames *N = sld_names_make(F, S, -1, w, sizeof w);
+    if (!N) { snprintf(why, wn, "%s", w); return 0; }
+    int k = -1, e = sld_names_of_id_pt(N, id, pt, &k, w, sizeof w), x = e >= 0 && k == 1 ? sld_names_xt_of_edge(N, e) : 0;
+    if (e >= 0 && k != 1) snprintf(w, sizeof w, "the id names a face, not an edge");
+    else if (e >= 0 && !x) snprintf(w, sizeof w, "the replayed edge matches no edge of the stored body (SLD-EDGE-a)");
+    sld_names_free(N);
+    if (x) return x;
+    snprintf(why, wn, "%s", w); return 0;
+}
 extern "C" int sld_names_face_of_xt(const SldNames *N, int x) { return N && x >= 0 && x < (int)N->xt2f.size() ? N->xt2f[x] : -1; }
 extern "C" int sld_names_center(const SldNames *N, int kind, int i, double c[3]) { return N && N->body ? ocs_sub_center(N->body, kind ? 1 : 0, i, c) : 0; }
 extern "C" int sld_names_by_order(const SldNames *N, int f) { return N && N->ford.count(f) ? 1 : 0; }
@@ -784,10 +951,17 @@ extern "C" uint8_t *sld_body_copy_xform(const McamFile *F, const uint8_t *bxt, s
     return x;
 }
 #else
+extern "C" { int (*sld_slow_hook)(void (*fn)(void *), void *ctx, const char *what); }
+extern "C" int sld_slow_run(void (*fn)(void *), void *ctx, const char *) { fn(ctx); return 1; }
+extern "C" int sld_slow_cancelled(void) { return 0; }
+extern "C" void sld_hist_cache_stats(int *h, int *m) { *h = *m = 0; }
 extern "C" uint8_t *sld_body_copy_xform(const McamFile *, const uint8_t *, size_t, const double *, int, const char *, size_t *, int *, int *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }
 extern "C" int sld_face_of_pick(const McamFile *, const Solid *, uint64_t, const double *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return -1; }
+extern "C" int sld_edge_of_pick(const McamFile *, const Solid *, uint64_t, const double *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return 0; }
+extern "C" int sld_names_xt_of_edge(const SldNames *, int) { return 0; }
 extern "C" uint64_t sld_pick_of_face(const McamFile *, const Solid *, int, double *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return 0; }
 extern "C" SldNames *sld_names_make(const McamFile *, const Solid *, int, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }
+extern "C" SldNames *sld_names_make_body(const McamFile *, const Solid *, const uint8_t *, size_t, int, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }
 extern "C" SldNames *sld_names_make_raw(const McamFile *, const Solid *, const uint8_t *, size_t, int, int, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }
 extern "C" struct OcsBody *sld_names_body(const SldNames *) { return nullptr; }
 extern "C" uint8_t *sld_names_rewrite(const McamFile *, const Solid *, const uint8_t *, size_t, size_t *, int *, int *, char *why, size_t wn) { snprintf(why, wn, "built without OpenCASCADE"); return nullptr; }

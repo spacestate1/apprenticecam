@@ -2290,12 +2290,14 @@ static void so_union_ar(double tol, const SL *in, SL *out);
 static int so_isect2(double tol, const Sh *a, const Sh *b, SL *out);
 /* FUN_180133130 (l.165180-165300): the input shape cut at its self-crossings: the crossing records FUN_18012f3b0 (mode 0); records in turn are put on a walk (for an open shape all but the last); as soon as the partner of the record after the walk's last entry is on the walk (FUN_180131740, l.164328-164348) the entries from there on form a closed piece (FUN_1800c6c90 = ring_from_walk) and leave the walk.
    For an open shape what is left on the walk is an open piece (FUN_180131240, l.164180-164312): the start, the sections of the remaining records, the end; its direction is cleared. The caller of FUN_180133130, ReconfigSelfIsectSh with bit 0x80000 (l.1018-1096): open pieces apart, SoPockUnionAr on the closed ones (one closed piece is left as it is, more than one: NOT PORTED, refused), the open ones appended after them. FUN_18012d040 (the end of FUN_1800da1c0, l.118040-118045) keeps closed shapes first and open ones last. */
-static const char *self_split(Sh *tmp, double t1, Sh **plist, int *pn) {
+/* FLAGS = ReconfigSelfIsectSh's flags: 0x80020 (FUN_180132ef0 / the contour offset) unions the closed pieces (bit 0x80000); 0x820 (FUN_1800cf5b0's
+   band test, formats/mcce_encased_offset.md 3.6) keeps the pieces apart and bit 0x800 skips shape_kept's area test (FUN_1800c7f00 l.108029-108033) */
+static const char *self_split_f(Sh *tmp, double t1, unsigned flags, Sh **plist, int *pn) {
     IsisL I; memset(&I, 0, sizeof I);
     sh_box(tmp);
     isis_build(tmp, 0, &I);
     if (!I.n) { free(I.r); return NULL; }
-    St st; memset(&st, 0, sizeof st); st.t1 = t1; st.flags = 0x80020;
+    St st; memset(&st, 0, sizeof st); st.t1 = t1; st.flags = flags;
     int n = I.n, lim = tmp->dir == 0 ? n - 1 : n, nw = 0, *w = malloc((size_t)(n + 1) * sizeof(int));
     Sh *rings = NULL; int nr = 0, nkept = 0;
     for (int i = 0; i < lim; i++) {
@@ -2324,7 +2326,7 @@ static const char *self_split(Sh *tmp, double t1, Sh **plist, int *pn) {
     /* ReconfigSelfIsectSh bit 0x80000 (l.1018-1096): +0x54 = 0 on every piece, the open ones (dir 0) moved apart, SoPockUnionAr(tol, closed
        pieces) (mcce_sobool.inc so_union_ar) replaces the closed ones, the open ones appended after, then every piece takes the parent's +0x54.
        One closed piece: the union gives it back (DetNestLvlShAr of one shape: level 0). */
-    if (nkept > 1) {
+    if ((flags & 0x80000) && nkept > 1) {
         SL in = { 0 }, U = { 0 };
         for (int k = 0; k < nkept; k++) { rings[k].isl = 0; sl_add(&in, &rings[k]); }
         g_so_refused = NULL;
@@ -2341,6 +2343,58 @@ static const char *self_split(Sh *tmp, double t1, Sh **plist, int *pn) {
     if (!nr) { free(rings); return NULL; }
     *plist = rings; *pn = nr;
     return NULL;
+}
+static const char *self_split(Sh *tmp, double t1, Sh **plist, int *pn) { return self_split_f(tmp, t1, 0x80020, plist, pn); }
+/* ReconfigSelfIsectSh(FLAGS, TOL, {S}, out) (decomp/mcce_all.c l.878-1124) with bits 1 / 2 / 4 / 0x80000 clear, as FUN_1800cf5b0 calls it
+   (0x820, l.112154 / l.112207): S copied to the output (l.968-1015); bit 0x20: FUN_180133130 (l.165177-165300) cuts it at its self-crossings
+   and, when pieces came out, they replace the copy (l.1101-1119). Returns the output's shape count (1 = no split); -1 = refused. */
+int mcce_self_isect_count(const McceShape *s, double tol, unsigned flags) {
+    if (flags & 0x80007) return -1;
+    Sh t; sh_init(&t);
+    for (int i = 0; i < s->n; i++) { Ent e = s->e[i]; ent_box(&e); sh_push(&t, &e); }
+    t.dir = s->dir; t.isl = s->isl; sh_box(&t);
+    if (!(flags & 0x20)) { free(t.e); return 1; }
+    Sh *pl = NULL; int np = 0;
+    const char *w = self_split_f(&t, tol, flags, &pl, &np);
+    free(t.e);
+    for (int k = 0; k < np; k++) free(pl[k].e);
+    free(pl);
+    if (w) return -1;
+    return np ? np : 1;
+}
+
+/* FUN_180132200(tol, K) (decomp/mcce_all.c l.164690-164828; formats/hst2d_entry_decode.md 1.3): the loops of a self-crossing chain removed.
+   I = FUN_18012f3b0(K, mode 0) (isis_build, l.164738); for i = 0 .. n-2 the stack S takes i, and FUN_180131740 (l.164328-164346: the
+   partner of I[(S[top] + 1) % n] searched down the stack) drops S[k ..] when found (l.164755-164787); then FUN_180131240(0, tol, K, I, S)
+   (l.164180-164312): start -> I[0], the kept sections I[S[j]] -> I[S[j] + 1], I[n-1] -> end (FUN_180146e20 flag 0 = sec_append), and
+   FUN_1800c7f00(0, tol) (shape_kept with flags 0: box under tol in x and y, or closed with area under tol^2 -> dropped); a kept piece gets
+   +0x50 = 0 (l.164305-164309) and replaces K (l.164791-164792). Returns 1 when K was replaced (k->e reallocated), 0 when K stays. */
+int mcce_remove_loops(McceShape *k, double tol) {
+    if (!k || k->n < 1) return 0;
+    Sh s; sh_init(&s);
+    for (int i = 0; i < k->n; i++) { Ent e = k->e[i]; ent_box(&e); sh_push(&s, &e); }
+    s.dir = k->dir; s.isl = k->isl; sh_box(&s);
+    IsisL I; memset(&I, 0, sizeof I);
+    isis_build(&s, 0, &I);
+    if (!I.n) { free(I.r); free(s.e); return 0; }                     /* l.164739-164741: no crossing, K unchanged */
+    int n = I.n, nw = 0, *w = malloc((size_t)(n + 1) * sizeof(int));
+    for (int i = 0; i < n - 1; i++) {                                 /* l.164755-164787 */
+        w[nw++] = i;
+        int target = I.r[(w[nw - 1] + 1) % n].partner, q = nw - 1;   /* FUN_180131740 l.164328-164346 */
+        while (q >= 0 && w[q] != target) q--;
+        if (q >= 0) nw = q;
+    }
+    St st; memset(&st, 0, sizeof st); st.t1 = tol; st.flags = 0;
+    Sh t; sh_init(&t); t.isl = s.isl;
+    sec_append(&s, 0, 0.0, I.r[0].ent, I.r[0].t, &t);                                                     /* l.164278-164279 */
+    for (int q = 0; q < nw; q++) sec_append(&s, I.r[w[q]].ent, I.r[w[q]].t, I.r[w[q] + 1].ent, I.r[w[q] + 1].t, &t);   /* l.164281-164294 */
+    sec_append(&s, I.r[n - 1].ent, I.r[n - 1].t, s.n - 1, 1.0, &t);                                       /* l.164296-164302 */
+    free(w); free(I.r); free(s.e);
+    if (!t.n || !shape_kept(&st, &t)) { free(t.e); return 0; }        /* FUN_1800c7f00 l.108015-108050: R dropped, K stays (l.164791) */
+    free(k->e);
+    k->e = malloc((size_t)t.n * sizeof(McceEnt)); memcpy(k->e, t.e, (size_t)t.n * sizeof(McceEnt)); k->n = t.n; k->dir = 0;   /* l.164305-164309 */
+    free(t.e);
+    return 1;
 }
 
 /* one input shape (after FUN_1800da1c0 and the split): FUN_1800cd040 ... FUN_1800ce670 */

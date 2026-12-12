@@ -5,8 +5,12 @@ decompile (mcmillres / mccoreres templates in exports/, decomp/mcmill_all.c), ne
 mm:ss" say where the page was seen. Notes with the video detail: ~/mastercam-re/work/videos/dynamic_notes.md and
 dynamic_compare.md (outside git).
 
-Versions seen: CamInstructor "Every Parameter" 1-5 and "Chaining" 1 = Mastercam 2017 (title bar "Mastercam Mill 2017",
-u2HslwP-7P4 00:40, Xmdx7oONUcE); "Chaining" 2-4 = 2017-style ribbon (title bar not visible: 2017 or later); DFnkSAHNrWs =
+Versions seen: CamInstructor "Every Parameter" 1-5 = Mastercam 2017 (title bar "Mastercam Mill 2017",
+u2HslwP-7P4 00:40, Xmdx7oONUcE); "Chaining" 1 and 3 = Mastercam 2017 (title bar not visible; "my mcam2017" folder in the
+"Enter new NC name" path, GNaXqau84Fs 00:31, xZmGjgrBiik 00:45), "Chaining" 4 = Mastercam 2017 (inset clip with the title bar
+"Mastercam Mill 2017", baXztGhm2sU 01:15), "Chaining" 2 = 2017-style ribbon (title bar not visible; same part as the 4's
+inset) (re-read 2026-12-09, was: "Every Parameter" 1-5 and "Chaining" 1 = Mastercam 2017 (title bar "Mastercam Mill 2017",
+u2HslwP-7P4 00:40, Xmdx7oONUcE); "Chaining" 2-4 = 2017-style ribbon (title bar not visible: 2017 or later)); DFnkSAHNrWs =
 Mastercam Mill 2017 (Demo/HLE); mQVyVw6aEhY = Mastercam X9 (Korean build); 8qXvD0iJIMY / ZUPBiOP6akU = machine footage
 only. No later-than-2017 feature was seen.
 
@@ -43,8 +47,8 @@ default and enable rule.
 | 1186 / 1187 / 3414 / 3419 / 1188 Remove | delete_op_chain(op, role) | missing -> **same** |
 | enable rule | FUN_1802ce0b0: machining always, the rest with style 0 / 1 (and the op not locked) | **same** (lock not modelled) |
 | 3433 / 3434 Stay inside / From outside | record 0x1567 (op 0x14ff), init l.489473, written FUN_1801a1ed0 | ours-only combo on page 3205 -> **radios here**; live for Dynamic Mill (Area Mill from outside = Core Roughing, refused: greyed) |
-| 636 / 632 / 635 Open chain extension to stock | record 0x17c9 (op 0x1761), default 0 None | missing -> shown, **greyed**: open machining chains are refused by our engine (audit_2026-11-09_highspeed_2d.md A5) |
-| 1174 Preview chains / 25114 colours | run_hst2d_chn_prvw (FUN_1802ce380) / FUN_1802d0450 | missing -> shown greyed, NOT PORTED |
+| 636 / 632 / 635 Open chain extension to stock | record 0x17c9 (op 0x1761), default 0 None | shown; live since 2026-12-09 (Dynamic Mill closes an open machining chain with a line for None; Tangent / Shortest refused, formats/hst2d_regions_decode.md P2) |
+| 1174 Preview chains / 25114 colours | run_hst2d_chn_prvw (FUN_1802ce380) / FUN_1802d0450 | 25114 + dialog 25672 ported 2026-12-09 (cui_hstprvw.c, chainmgrdlg.cpp HstColorsDlg; colours = config 5057..5060 of the user's mcamxm.config); Preview chains: decode formats/hst2d_preview_decode.md, not ported yet |
 
 Engine: avoidance chains (role 4) generate (existing port); air (6), containment (7), entry (5) chains are refused at
 generation with a NOT DECODED message (cam2d_dyn.c, unchanged); open machining chains refused (unchanged).

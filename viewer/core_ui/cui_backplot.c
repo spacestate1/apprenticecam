@@ -52,7 +52,32 @@ int bp_tr_grp_open, bp_tr_sel = -1; char bp_tr_op_open[1024];   /* Operation Lis
 static float *bp_epv; static double bp_spin_t;              /* endpoint vertices (13.3); spin clock (13.4) */
 
 void bp_tree_init(void) { bp_tr_grp_open = 1; bp_tr_sel = -1; memset(bp_tr_op_open, 0, sizeof bp_tr_op_open); }   /* root expanded (FUN_66d2c4f0) */
-void bp_stop(void) { if (bp_on) bp_free(&bpl); bp_on = 0; bp_tool_on = 0; bp_lines_on = 0; bp_playing = 0; bpo_open = 0; scene_reupload(); }
+/* the display toggles across runs (user decision BPT2-1, formats/backplot.md 4.2): Mastercam's GeometryModel ctor reads
+   HKCU\...\Mastercam 2017\Configurations\Variables\BackplotToggles (REG_BINARY 0x11 bytes, FUN_66d805c0) and its dtor writes it
+   (FUN_66d80730); ours: the same 17 bytes as hex in backplot.conf of our config folder (name=value as toolmanager.conf), read at every
+   Backplot start and written at its end; a missing / malformed value = FUN_66d80400's defaults. Never Mastercam's registry. */
+#define BPT_KEY "Configurations\\Variables\\BackplotToggles"
+static void bp_toggles_load(void) {
+    char p[1100]; config_file(p, sizeof p, "backplot.conf");
+    FILE *f = fopen(p, "r"); char line[256]; unsigned char b[17]; int ok = 0;
+    while (f && fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '='); if (!eq) continue; *eq = 0;
+        if (strcmp(line, BPT_KEY)) continue;
+        const char *h = eq + 1; ok = 1;
+        for (int k = 0; k < 17 && ok; k++) { unsigned v;
+            if (!isxdigit((unsigned char)h[2 * k]) || !isxdigit((unsigned char)h[2 * k + 1]) || sscanf(h + 2 * k, "%2x", &v) != 1) ok = 0; else b[k] = (unsigned char)v; }
+    }
+    if (f) fclose(f);
+    if (ok) bp_toggles_set_saved(b);                      /* the file wins (the registry read of every ctor); else the session's own */
+}
+static void bp_toggles_store(void) {
+    unsigned char b[17]; if (!bp_toggles_saved(b)) return;
+    char p[1100]; config_dir_make(p, sizeof p); config_file(p, sizeof p, "backplot.conf");
+    FILE *f = fopen(p, "w"); if (!f) return;
+    fprintf(f, BPT_KEY "="); for (int k = 0; k < 17; k++) fprintf(f, "%02x", b[k]); fprintf(f, "\n");
+    fclose(f);
+}
+void bp_stop(void) { if (bp_on) { bp_free(&bpl); bp_toggles_store(); } bp_on = 0; bp_tool_on = 0; bp_lines_on = 0; bp_playing = 0; bpo_open = 0; scene_reupload(); }
 void bp_start(void) {
     if (bp_on) bp_stop();
     char only[1024] = { 0 }; int any = 0;
@@ -60,9 +85,9 @@ void bp_start(void) {
     /* COpMgrTree::BackplotSelected @180352030: no selected op -> post_warning(opmanres 3964) */
     if (!any) { cui_message("apprenticeCAM", "No operations were selected.  Please select at least one operation."); return; }
     if (dop_check(DOP_BACKPLOT)) return;                     /* BackplotSelected / VerifySelected -> DirtyOperationWarning (dialog 977, cui_dirty.c) */
-    NcMotion *m; int n = nc_motions(&F, camops, ncamops, only, &m);
-    if (n <= 0) { free(m); return; }                     /* no motion: Mastercam's handling NOT DECODED, nothing said */
-    bp_init(&bpl, m, n); bp_on = 1; bp_exp = 0; bp_tab = 0; bp_new = 1; bp_playing = 0;
+    NcMotion *m; NcFrame *fr; int nfr, n = nc_motions_bp(&F, camops, ncamops, only, &m, &fr, &nfr);
+    if (n <= 0) { free(m); free(fr); return; }                     /* no motion: Mastercam's handling NOT DECODED, nothing said */
+    bp_toggles_load(); bp_init(&bpl, m, n); bp_planes(&bpl, fr, nfr); bp_on = 1; bp_exp = 0; bp_tab = 0; bp_new = 1; bp_playing = 0;
     bpl.interp = bp_opt.interp; bpl.interp_dist = bp_opt.interp_dist;             /* bp_interpolate_steps / _distance */
     bp_speed_pos = bp_opt.speed ? bp_opt.speed : 75;                               /* 15006: a stored 0 becomes 75 */
     bp_build_lines();
@@ -89,6 +114,8 @@ void bp_keys(int key) {                              /* VCR accelerators (FUN_66
    entity +0xa8 (NOT DECODED here: not negated). */
 void bp_sync_tool(void) {                            /* tool drawn at the position when display flag 7 (tool) or 8 (holder) */
     if (!bp_on) { bp_tool_on = 0; return; }
+    static const double ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; int tf = bpl.n ? bpl.m[bpl.pos].frame : 0;
+    memcpy(bp_tool_m, tf > 0 && tf < bpl.nfr ? bpl.fr[tf].m : ident, sizeof bp_tool_m);   /* the tool is turned by the plane's matrix (FUN_66d78a00, backplot.md 16) */
     bp_point(&bpl, bp_tool_pos); bp_tool_num = bpl.m[bpl.pos].tool; bp_tool_on = bpl.flags[7] || bpl.flags[8];
     memset(&bp_tool_op, 0, sizeof bp_tool_op);       /* no such part tool: the op's own tool data (FUN_67d1a2e0 reads the op's) */
     if (!mcam_tool(&F, bp_tool_num)) {
@@ -121,7 +148,7 @@ void bp_build_lines(void) {
         float **v = rap ? &bp_rv : &bp_fv; int *n = rap ? &nr : &nf, *cap = rap ? &cr : &cf; const float *col = rap ? rc : fc;
         for (int k = 0; k < segs; k++) {
             double p0[3], p1[3];
-            nc_motion_point(m, (double)k / segs, p0); nc_motion_point(m, (double)(k + 1) / segs, p1);
+            nc_motion_point(m, (double)k / segs, p0); nc_motion_point(m, (double)(k + 1) / segs, p1); bp_world(&bpl, m, p0); bp_world(&bpl, m, p1);
             if (*n + 2 > *cap) { *cap = *cap ? *cap * 2 : 4096; *v = xrealloc(*v, (size_t)*cap * 24); }
             float *q = *v + *n * 6;
             q[0] = (float)p0[0]; q[1] = (float)p0[1]; q[2] = (float)p0[2]; q[3] = col[0]; q[4] = col[1]; q[5] = col[2];
@@ -169,7 +196,8 @@ void bp_set_lines(void) {
         for (int i = a; i < e; i++) {
             const NcMotion *m = &bpl.m[i];
             if (m->kind == NCM_TOOL || (m->kind == NCM_RAPID && !bpl.flags[4])) continue;   /* suppressed: no endpoint */
-            bp_epv[bp_nep * 3] = (float)m->b[0]; bp_epv[bp_nep * 3 + 1] = (float)m->b[1]; bp_epv[bp_nep * 3 + 2] = (float)m->b[2]; bp_nep++;
+            double q[3]; memcpy(q, m->b, sizeof q); bp_world(&bpl, m, q);
+            bp_epv[bp_nep * 3] = (float)q[0]; bp_epv[bp_nep * 3 + 1] = (float)q[1]; bp_epv[bp_nep * 3 + 2] = (float)q[2]; bp_nep++;
         }
         bp_ep = bp_epv;
     }
@@ -601,6 +629,9 @@ int cui_bp_script(const char *st, const char *arg) {
     if (IS("bptab") && arg && bp_on) { bp_tab = atoi(arg); bp_exp = 1; return 1; }   /* 0 Details, 1 Info */
     if (IS("bph") && arg && bp_on) { bp_exp_h = atof(arg); return 1; }       /* expanded 14000 height (as a WM_SIZING drag) */
     if (IS("bpset") && arg) { int k = 0; const char *eq = strchr(arg, '='); if (eq && sscanf(arg, "%d", &k) == 1) bp_opt_cfg(&bp_opt, k, eq + 1); if (bp_on) { bp_build_lines(); bp_frame_still(); } return 1; }   /* KEY=VALUE as in mcamxm.config */
+    if (IS("bpforget")) { bp_toggles_set_saved(NULL); printf("    (backplot toggles of the process forgotten: as a restart)\n"); return 1; }   /* tests (BPT2-1) */
+    if (IS("bpconf")) { char p[1100], l[256]; config_file(p, sizeof p, "backplot.conf"); FILE *f = fopen(p, "r");   /* tests: our backplot.conf */
+        if (!f) printf("    bpconf (none)\n"); else { while (fgets(l, sizeof l, f)) printf("    bpconf %s", l); fclose(f); } return 1; }
     if (IS("bpopen") && arg && bp_on) { int k = atoi(arg); if (k >= 0 && k < 1024) bp_tr_op_open[k] = 1; return 1; }   /* expand an operation in the Operation List */
     if (!bp_on) return 0;
     if (IS("bpvcr") && arg) { int id = atoi(arg); if (id >= 31001 && id <= 31007) bp_tgl(id); else if (id >= 16001 && id <= 16011) bp_row2(id); else if (id == 14001) bp_exp = !bp_exp; else bp_vcr(id); bp_frame_still(); return 1; }

@@ -297,6 +297,44 @@ un-replayed solid whose faces carry empty attributes; the records only matter on
 - **Regen Solid / Regen All** (Solids manager): `sld_regen_solid(eptr, 1)` -> `FUN_18026c590(ops, 1)` sets the
   dirty byte, then the same replay. `sld_regen_solids(1)` also does this for solids that depend on each other
   (`FUN_18026b260`, boolean tool bodies).
+- **The failure, decoded 2026-12-11/12** (`FUN_1802677f0`, decomp/solid_history/h1_read_save_regen.c l.1048-1180; replay `FUN_18026b6b0`,
+  h5_postload_replay.c l.186-330): the replay loop runs `do { .. op vfunc 200 .. } while (ok)` - it stops at the first op that fails; the op's own
+  regen shows its box first (SldExtrudeOp FUN_18027c0c0: sld 288 "Problem regenerating chain.", caption 201). Then, Regen (param_2 = 1):
+  `message_box_ok(0xff = sld 255, 0xc9 = 201)`; the first op with op +0xa set = k; **k < 1: the body is deleted** (PK_ENTITY_delete, the solid's body
+  tag 0, rewrite_ent: the solid entity stays with its ops); else the model is rolled back to the mark taken before the regen (FUN_18004f660) and
+  ops +0x14 = k. Load (param_2 = 0): `message_box_ok(0xcf = sld 207, 201)`, rolled back to the mark, op k's +0xa set.
+  Ported (cui_feat.c `solids_rebuild`, 2026-12-12 branch vid-solids): a solid's replay stops at its first failed op (later ops "not-replayed"),
+  the op's box then sld 255 (207 while a project is read); a failed first op leaves the solid listed without a body (solid25.h `nobody`, the Solids
+  manager keeps its rows; not drawn / picked / written); a later one puts back the body as it was before the regen (the mark). The Solids
+  manager (2nd pass): "Stop Op" (HistDlg_addStop) after the last op of a solid made here, or before the failed op k when the Regen rolled it back
+  (ops +0x14 = k; cui_feat.c feat_stop; not on a project read: there +0x14 is not set); ops at / past it get the not-editable image (FUN_180233ca0);
+  the failed op gets the invalid overlay 139 (HistDlg_setOpFlags, op +0xa); no dirty overlay (op +9 is set only by a load). Moving the bar on a
+  solid made here is not ported (the row acts as its solid). A Regen after a rollback replays all the ops again (what Mastercam's replay does
+  from a rolled-back position is NOT DECODED). `smrows` prints " failed" / " not-replayed" / " no-body", "Stop Op" only when rolled back,
+  " overlay <image>" (ours, tests). A solid without a body is not written by a save (cui_sldsave.c: "writing a solid with its ops and no body is
+  NOT DECODED", in the save message), not exported, picked, snapped, chained, meshed for stock or verify (BODY_GONE).
+- **A new op does not replay the history** (the Extrude app's OK -> sld_extrude on the target's current body, decomp/extrude/b1.c; Fillet /
+  Chamfer the same): an op whose chain geometry changed is only marked (replace_ent -> mc_op_test_and_modify_entity) until the solid is
+  regenerated. Until 2026-12-12 this program replayed every op after each new one, so a broken chain under the first op (e.g. a rectangle line
+  deleted after its Extrude) took the whole body away at the next op. Now `feats_commit` keeps the bodies the new op was made on; the undo record
+  keeps the bodies before / after it, so Undo / Redo give them back without a replay. The same rule (2026-12-12 2nd pass, cui_feat.c
+  `feats_apply_pushed` + `feats_snap_take` / `feats_snap_finish` / `feats_pack_undo`) for the other paths that add a feature: the Bounding Box's
+  Block / Cylinder (cui_bbox.c bb_live_final; Mastercam's FUN_1801f46b0 family makes the primitive with sld_basic_primitive on its own body),
+  Solids > Simple (cui_surf.c; sld_new_primitive), the Delete of a solid made here (cui_sel.c sld_body_delete_selected = sld_delete: the solid
+  entity and its ops file go, the other solids are not touched) and Model Prep's take-over of a solid made here (cui_modelprep.c
+  body_delete_feat / mp_undo). From Surfaces (sld_do_stitching) and Thicken (sld_new_thicken) make part solids (F.solids) and never replayed
+  the session history. Scenes vid_bbox_noreplay, vid_prim_del_noreplay (red on master: body 0 went away at the Block).
+- **Undo of a solid op** (decoded 2026-12-12 from mccore, Ghidra `mccore` project: UndoTransCommit 0x1802dfec0, FUN_1802df6b0, FUN_1802dfa50,
+  FUN_1802e2430, FUN_1802e3880; decomp/align/core_undo.c / core_undo_str.c): the Extrude app wraps its build in UndoTransStart / UndoTransCommit
+  (decomp/extrude/b2.c l.2540-2552), one undo step. The step keeps the entities the op made (kind 1 / 2 records, list +0x40) and the whole
+  0x2938-byte records of the entities it changed (kind 3, list +0x50), the SOLID_ID entity among them; Undo writes the old record back
+  (FUN_1802e2430: rewrite_ent(old, 2), the current one kept for Redo) and then FUN_1802e3880 calls `sld_regen_solid(eptr, 0)` for the solid
+  entities of its records - which replays only when the ops header dirty byte is set (FUN_1802677f0 param_2 0), so after a good op nothing is
+  replayed: the solid comes back as it was, as our snapshot does. `UndoSolidTransStart` (0x1802dfe80) marks the transaction +0x10 = 1; its
+  commit only drops it (FUN_1802df6b0 frees the transaction, FUN_1802df620 brings back the outer one): such an op leaves no undo step.
+  NOT DECODED: how the McOpsFile and the Parasolid body follow the restored record (no sld hook found in the undo path; `sld_op_undo`
+  0x1800c1b60, which would delete the new ops (FUN_180267ed0) and regenerate, has no caller in any Mastercam DLL - checked by import and
+  string search). Ours keeps the bodies + ops snapshot (same visible result; no replay).
 - **Rollback** `FUN_18026c170`: sets SOLID_ID+0x70 bit 4, replays to the given op.
 - **Transform** (occt_3d_plan T.1): `sld_xform_solid` transforms each op's parameters and regenerates.
 - **No history / brick**: `mc_is_entity_a_brick` = the ops file has exactly 1 op and it is type 0xe (SldBodyOp).

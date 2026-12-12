@@ -947,18 +947,19 @@ int srf_prim_exec(int kind, V3 base, const double p[6], int axis, int level, int
             snprintf(f.name, sizeof f.name, "%s", old.name); f.level = old.level; f.color = old.color;
             Body t2; if (!prim_body(f.prim, f.pv, "", &t2)) { static const char *const PM2[5] = { "The solid cannot be made from these sizes", "Invalid geometry, failed to create to cylinder primitive.", "Invalid geometry, failed to create to sphere primitive.", "Invalid geometry, failed to create to cone primitive.", "Invalid geometry, failed to create to torus primitive." }; snprintf(msg, msgn, "%s", PM2[kind]); return 0; }
             body_free(&t2); feats[ix] = f;
-            FeatPack *k2 = malloc(sizeof *k2); if (k2) { k2->n = 1; k2->f = malloc(sizeof(ExFeat)); if (k2->f) k2->f[0] = old; else { free(k2); k2 = NULL; } }
+            FeatPack *k2 = calloc(1, sizeof *k2); if (k2) { k2->n = 1; k2->f = malloc(sizeof(ExFeat)); if (k2->f) k2->f[0] = old; else { free(k2); k2 = NULL; } }
             if (k2) { URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k2; r.idx = 2; r.nd = ix; undo_push(r); }
             doc_dirty = 1; solids_rebuild(); return 1;
         }
         Body t; if (!prim_body(f.prim, f.pv, "", &t)) {   /* ours: OpenCASCADE refused the shape - the type's ps_create_* message */
             static const char *const PM[5] = { "The solid cannot be made from these sizes", "Invalid geometry, failed to create to cylinder primitive.", "Invalid geometry, failed to create to sphere primitive.", "Invalid geometry, failed to create to cone primitive.", "Invalid geometry, failed to create to torus primitive." };
             snprintf(msg, msgn, "%s", PM[kind]); return 0; }
-        body_free(&t); feat_push(&f);
-        FeatPack *k = malloc(sizeof *k);
+        body_free(&t); struct FeatSnap *q = feats_snap_take(); feat_push(&f); feats_apply_pushed(nfeats - 1);   /* no replay (cui_feat.c feats_commit) */
+        FeatPack *k = calloc(1, sizeof *k);
         if (k) { k->n = 1; k->f = malloc(sizeof(ExFeat)); if (k->f) k->f[0] = feat_dup(&feats[nfeats - 1]); else { free(k); k = NULL; } }
+        feats_snap_finish(k, q);
         if (k) { URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 0; undo_push(r); }
-        doc_dirty = 1; solids_rebuild();
+        doc_dirty = 1;
         return 1;
     }
     OpFace *fs; int nf; char err[200];

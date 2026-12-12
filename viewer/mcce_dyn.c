@@ -1541,6 +1541,9 @@ typedef struct {
     Sh win1, win2; int win1_n, win2_n;
     long nmeasure;           /* statistics */
     char nd[200];            /* ours: an entry method reached a NOT DECODED piece -> the run fails with this message */
+    P2 *chn; int nchn;       /* RG+0x3b0 = C+0x648 (CVe<pock_chn>, entities C+0x658..0x660): the 'P' entities FUN_180012000 took out of S1 / S2
+                                (mcce l.15444-15519, copied by FUN_18002b840 l.28069-28100); read only by FUN_180077e70 (center helix on point,
+                                formats/hst2d_entry_decode.md 2.1) */
 } Pock;
 
 static void sl_orient(ShL *l, int outer_dir) {
@@ -8111,12 +8114,141 @@ static void entry_emit(Pock *C, Sh *E) {
 }
 /* ============================================================================================ medial-axis entries */
 #include "mcce_medent.c"
+/* ============================================================================================ custom entry / center helix on point
+   formats/hst2d_entry_decode.md (P7 1.2-1.7, P8 2.1-2.2). Ported 2026-12-09; no Mastercam oracle yet (Unverified). */
+/* an engine shape as mcce_ctour.h's McceShape (the loop removal of mcce_ctour.c) and back; only the geometry crosses */
+static void sh_to_ms(const Sh *s, McceShape *m) {
+    memset(m, 0, sizeof *m); m->n = s->n; m->dir = s->dir; m->isl = s->fl & 1;
+    m->e = calloc((size_t)(s->n ? s->n : 1), sizeof(McceEnt));
+    for (int k = 0; k < s->n; k++) { const Ent *e = &s->e[k]; McceEnt *q = &m->e[k]; q->id = e->id; q->src_sh = 0; q->src_ent = k;
+        if (e->id == 'A') { q->a[0] = e->c.x; q->a[1] = e->c.y; q->a[2] = e->r; q->a[3] = e->sa; q->a[4] = e->sw; }
+        else { q->a[0] = e->p1.x; q->a[1] = e->p1.y; q->a[2] = e->p2.x; q->a[3] = e->p2.y; } }
+}
+static void ms_to_sh(const McceShape *m, Sh *s) {
+    double z = s->n ? s->e[0].z : 0; sh_clear(s); s->dir = m->dir;
+    for (int k = 0; k < m->n; k++) { const McceEnt *q = &m->e[k];
+        Ent e = q->id == 'A' ? ent_arc(p2(q->a[0], q->a[1]), q->a[2], q->a[3], q->a[4]) : ent_line(p2(q->a[0], q->a[1]), p2(q->a[2], q->a[3]));
+        e.z = z; sh_push(s, e); }
+    sh_upd_bbox(s);
+}
+/* FUN_1800752c0 (l.66264-66377): for each S3 shape (C+0x4c0, list order) the crossings with C+0x340 (FUN_180134690); for i = 0 .. |I|
+   (|I| = the shape's end) the prefix from (0, 0.0) to point i, when FUN_1801130f0(.., 1e-5) == 2, adds its length FUN_180149d80; the
+   shape with the strictly largest sum (from -1.0, at least one inside prefix) is copied (FUN_18011f2e0). NULL = none */
+static Sh *entry_pick(Pock *C) {
+    int best = -1; double bl = -1.0;
+    for (int k = 0; k < C->s3.n; k++) {
+        const Sh *s = C->s3.s[k]; if (!s->n) continue;
+        IsabL I = { 0 }; isect1(s, &C->cur, &I);
+        int any = 0; double L = 0.0;
+        for (int i = 0; i <= I.n; i++) {
+            int e = i < I.n ? I.r[i].xe : s->n - 1; double t = i < I.n ? I.r[i].xt : 1.0;   /* ISAB +0x14 / +0x18; i = |I|: the end (l.66317-66320) */
+            if (sec_in_list(s, 0, 0.0, e, t, 0, &C->cur, 1e-05) == 2) { any = 1; L += sec_len(s, 0, 0.0, e, t); }   /* l.66330-66340 */
+        }
+        il_free(&I);
+        if (any && bl < L) { bl = L; best = k; }                                  /* l.66350-66354 */
+    }
+    return best < 0 ? NULL : sh_copy(C->s3.s[best]);
+}
+/* FUN_18010f0e0 (l.146191-146218): the area of a list - FUN_180126ac0(0.1) per shape, islands negated, at least 0 */
+static double sl_area_dll(Sh *const *s, int n) {
+    double sum = 0.0;
+    for (int i = 0; i < n; i++) { double a; int d; gp_area_dir(0.1, s[i], &a, &d); if (sh_island(s[i])) a = -a; sum += a; }
+    return 0.0 <= sum ? sum : 0.0;
+}
+/* FUN_180074560 (l.65827-65957): the custom entry (method 5, flag 0x8000) into E; 0 = none (FUN_18006fc70 then falls back to Profile,
+   l.63516-63519). C->nd is set where the port stops (NOT DECODED) */
+static int custom_entry(Pock *C, Sh *E) {
+    const McceParm *P = &C->P;
+    sh_clear(E);
+    Sh *K = entry_pick(C);                                                         /* l.65891 */
+    if (!K) return 0;
+    { McceShape m; sh_to_ms(K, &m); if (mcce_remove_loops(&m, 1e-06)) ms_to_sh(&m, K); free(m.e); }   /* FUN_180132200(1e-6, K[0]) l.65893 */
+    if (!K->n) { sh_free(K); return 0; }
+    /* FUN_180074940 (l.65960-66053): S = start of K's first entity, Q = end of its last ('L' e1 / e2, 'A' at sa / sa + sw, else +0x18) */
+    P2 S = K->e[0].id == 'A' ? e_start(&K->e[0]) : K->e[0].p1, Q;
+    { const Ent *l = &K->e[K->n - 1]; Q = l->id == 'L' ? l->p2 : l->id == 'A' ? e_end(l) : l->p1; }
+    double gap = sqrt((S.y - Q.y) * (S.y - Q.y) + (S.x - Q.x) * (S.x - Q.x));
+    if (P->chain_tol * 10.0 <= gap || 1e-07 <= P->slot_add) {                      /* l.66028-66032: the chain there and back (Retrace) */
+        snprintf(C->nd, sizeof C->nd, "Custom entry: an open entry chain or a slot width (the retraced loop through MCCECalcOffset 0x105 / FUN_18015b2e0) is NOT DECODED here; not generated");
+        sh_free(K); return 0;
+    }
+    Ent cl = ent_line(Q, S); cl.z = K->e[0].z; sh_push(K, cl); sh_upd_bbox(K);   /* l.66034-66048: 'L' Q -> S appended, SetChnMinMax */
+    { double a; int d; gp_area_dir(2.0 * P->chain_tol, K, &a, &d); K->dir = d; }    /* FUN_1801270c0(2 x C+0x118) l.66049-66050 */
+    if (K->dir == 0) {
+        snprintf(C->nd, sizeof C->nd, "Custom entry: an entry chain with a gap above 2 x chain tol (dir 0 into MCCECalcOffset 0x105 / FUN_18015b2e0) is NOT DECODED here; not generated");
+        sh_free(K); return 0;
+    }
+    /* MCCECalcOffset(1, C+0xa8, L, 0x105, 0.0, 1e-6, 1e-6) (l.65897-65900): |C+0xa8| < 1e-6 here, so the cleaned copy (mcce l.7957-7959) */
+    ShL L = { 0 }; sl_push(&L, K);
+    ShL O; int ok = sl_offset_dllf(&L, P->slot_add, C->z, 0, 0x105, &O);
+    sl_free(&L);
+    if (!ok) { snprintf(C->nd, sizeof C->nd, "Custom entry: MCCECalcOffset 0x105 of the entry loop is refused by the port; not generated"); return 0; }
+    while (O.n > 1) sl_erase(&O, 0);                                               /* l.65902-65909: only the last shape kept */
+    /* FUN_180074d50 (l.66056-66261): X = FUN_18015b2e0(0.001, O, C+0x340); nest groups (islands, then the first non-island); the group with the
+       strictly largest FUN_18010f0e0 (from -1.0) gives a copy of its last shape (l.66233-66235) */
+    int got = 0; Sh *loop = NULL;
+    if (O.n) {
+        ShL X; if (!sl_bool_dll(MCCE_RB_ISECT, 0.001, &O, &C->cur, C->z, &X)) {
+            sl_free(&O); snprintf(C->nd, sizeof C->nd, "Custom entry: the clip FUN_18015b2e0 of the entry loop is refused by the port; not generated"); return 0; }
+        int bi = -1; double bv = -1.0;
+        for (int i = 0; i < X.n; ) {
+            int j = i; while (j < X.n && sh_island(X.s[j])) j++;
+            double v = sl_area_dll(X.s + i, j - i + (j < X.n ? 1 : 0));
+            if (bv < v) { bv = v; bi = j; }                                         /* uVar14 = the index after the islands (l.66224-66229) */
+            i = j + 1;
+        }
+        if (bi >= X.n) { sl_free(&X); sl_free(&O);
+            snprintf(C->nd, sizeof C->nd, "Custom entry: clipped loop group without an outer shape (FUN_180074d50 reads past the list) is NOT DECODED here; not generated"); return 0; }
+        if (bi >= 0) { loop = sh_copy(X.s[bi]); got = 1; }
+        sl_free(&X);
+    }
+    sl_free(&O);
+    if (!got) return 0;
+    int want = (P->flags & 1) ? 1 : -1;                                            /* l.65911-65918 */
+    if (loop->dir != want) sh_rev(loop);
+    ramp_loop(C, loop, E);                                                         /* FUN_18007bc00 l.65919 */
+    sh_free(loop);
+    return E->n > 0;
+}
+/* FUN_180112a00 (l.148133-148166): over the shapes in list order, PtInSh: on a boundary 1; inside an island 4, inside a non-island 2; none 4 */
+static int pt_in_list_first(const ShL *l, double tol, P2 p) {
+    for (int i = 0; i < l->n; i++) {
+        int r = pt_in_sh(p, l->s[i], tol);
+        if (r == 1) return 1;
+        if (r == 2) return sh_island(l->s[i]) ? 4 : 2;
+    }
+    return 4;
+}
+/* FUN_180077e70 (l.67772-67865): the helix centre from the points C+0x648. FUN_1801103a0 (l.146831-146916): score = distance to the nearest
+   point of C+0x340 (FUN_18013d010), negated when FUN_180112a00 says outside; the strictly largest from -FLT_MAX wins. O = MCCECalcOffset(1,
+   -C+0x98, C+0x340, 0x100, 0.0, 1e-6, 1e-6); the point when FUN_180112e80(O, 1e-5, p) == 2, else the nearest point of O ((0, 0) for an empty O) */
+static int helix_point_centre(Pock *C, P2 *c) {
+    if (!C->nchn) return 0;                                                        /* l.67817-67819 */
+    int bi = -1; double best = -3.4028234663852886e+38;
+    for (int k = 0; k < C->nchn; k++) {
+        P2 p = C->chn[k]; int in = pt_in_list_first(&C->cur, 1e-05, p);
+        Pos q; double d = sl_nearest(&C->cur, p, &q) ? pdist(q.pt, p) : 0.0;
+        if (in == 4) d = -d;
+        if (best < d) { best = d; bi = k; }
+    }
+    if (bi < 0) return 0;                                                          /* l.67820-67821 */
+    ShL O; if (!sl_offset_dllf(&C->cur, -C->P.helix_r, C->z, 0, 0x100, &O)) {
+        snprintf(C->nd, sizeof C->nd, "Center helix on point: MCCECalcOffset(1, -helix radius, C+0x340, 0x100) is refused by the port; not generated"); return 0; }
+    P2 p = C->chn[bi];
+    if (sl_inside_grouped(&O, 1e-05, p) == 2) *c = p;                              /* l.67825-67839 */
+    else { Pos q; *c = sl_nearest(&O, p, &q) ? q.pt : p2(0, 0); }                  /* l.67841-67849 */
+    sl_free(&O);
+    return 1;
+}
 /* FUN_18006fc70 (l.63421-63601): plunge entries */
 static int plunge_entry(Pock *C, ShL *loops) {
     const McceParm *P = &C->P; uint32_t f = P->flags;
     Sh E; memset(&E, 0, sizeof E); int have = 0;
-    if (f & 0x100) {   /* FUN_180078840 helix only: centre = max-clearance point (flag 0x100000 entry points: NOT DECODED source) */
-        P2 c; double rho; if (max_clearance(C, &C->cur, &c, &rho)) have = helix_entry(C, c, &E, loops);
+    if (f & 0x100) {   /* FUN_180078840 helix only (l.68086-68104): flag 0x100000 && FUN_180077e70 -> that centre, else the max-clearance point FUN_180079050 */
+        P2 c; double rho;
+        if ((f & 0x100000) && helix_point_centre(C, &c)) have = helix_entry(C, c, &E, loops);
+        else if (C->nd[0]) { free(E.e); return 0; }
+        else if (max_clearance(C, &C->cur, &c, &rho)) have = helix_entry(C, c, &E, loops);
     } else if (f & 0x200) have = entry_full_medial(C, &E);                     /* FUN_180078130 (mcce_medent.c; loops stay empty) */
     else if (f & 0x400) have = entry_troch_medial(C, &E);                       /* FUN_180078500 (mcce_medent.c; loops stay empty) */
     else if (f & 0x800) have = profile_entry(C, &E, loops);
@@ -8128,9 +8260,9 @@ static int plunge_entry(Pock *C, ShL *loops) {
            testing) takes the pruned tour, Mastercam's result only when the clipped tours are not longer */
         if (und == 1 && !(getenv("MCCE_MEDENT4_PRUNED") && *getenv("MCCE_MEDENT4_PRUNED") == '1')) {
             snprintf(C->nd, sizeof C->nd, "entry method 4 (Medial): the clipped-tour candidate (FUN_18015b2e0) is NOT DECODED and not provably empty here (MCCE_MEDENT4_PRUNED=1 takes the pruned tour)"); free(E.e); return 0; }
-    } else if (f & 0x8000) {                                                    /* FUN_180074560: refused (DE 7) */
-        snprintf(C->nd, sizeof C->nd, "entry method 5 (Custom entry chain): entry chains (chain role 5) are refused; not reached (mcmill FUN_18029cb90 clears 0x8000 without them)");
-        free(E.e); return 0;
+    } else if (f & 0x8000) {                                                    /* FUN_180074560 (call l.63492): its loops are a local list (l.63492 vs l.63514) */
+        have = custom_entry(C, &E);
+        if (C->nd[0]) { free(E.e); return 0; }
     }
     if (!have && (f & 0x8700)) { sl_clear(loops); sh_clear(&E); have = profile_entry(C, &E, loops); }   /* l.63516-63519 */
     if (!have) { free(E.e); return 0; }
@@ -8620,16 +8752,712 @@ int mcce_wall_region(double d, int from_out, double chord, const McceBnd *reg, M
     return *nout;
 }
 
+/* CHST2DProcess::PackageChains with containment chains (role 7), path B (decomp/mcmill_hst2d.c l.4836-4993: every case but From outside;
+   formats/hst2d_regions_decode.md 1.3): the containment bounds unioned (MCCECalcPockUnion(cont, &u, 0) = SoPockUnionAr(1e-6) when there is
+   more than one, else copied); a wall stock |s| >= 1e-12 first offsets every machining bound on its own, MCCECalcOffset(1, -s, m, 0, 0.0, 1e-6,
+   1e-6) (the outer outputs prepended to the new machining list, the islands to the avoidance list +0x330 - refused here: NOT PORTED); then
+   every machining bound m (taken as an outer, m[2] = 0) is intersected with every outer containment bound c, MCCECalcPockIntersect(0, [c, m])
+   = FUN_18015be30 = FUN_18015b2e0(1e-6, c, m) for two one-shape groups (formats/mcce_engines.md 6.5.6); each call's pieces get m's z and go in
+   front of the pieces so far. MACH: the machining bounds in list +0x328 order. Returns the pieces (malloc'd, entities set) and their source
+   machining index in *SRC; -1 = refused (ERR). */
+int mcce_contain_regions(double stock, double chord, const McceBnd *mach, int nm, const McceBnd *cont, int nc, McceBnd **out, int **src, int *nout,
+                         char *err, int errn) {
+    g_chord = chord; tess_reset();
+    *out = NULL; *src = NULL; *nout = 0;
+    int ok = 1;
+    McceBnd *cb = calloc((size_t)nc + 1, sizeof *cb);
+    for (int i = 0; i < nc; i++) { cb[i] = cont[i]; cb[i].island = 0; cb[i].open = 0; }
+    ShL C = bnds_to_sl(cb, nc, 0), U = { 0 }, none = { 0 };
+    free(cb);
+    if (C.n > 1) ok = sl_bool_dll(MCCE_RB_UNION, 1e-6, &C, &none, 0, &U);
+    else U = sl_copy(&C);
+    sl_free(&C);
+    if (!ok) { snprintf(err, errn, "the union of the containment chains (MCCECalcPockUnion) is refused by the port"); sl_free(&U); return -1; }
+    /* the machining list (+0x328), each bound alone; with wall stock its offset pieces, prepended */
+    ShL M = { 0 }; int *msrc = NULL, mn = 0;
+    for (int i = 0; i < nm && ok; i++) {
+        McceBnd b = mach[i]; b.island = 0; b.open = 0;
+        ShL one = bnds_to_sl(&b, 1, 0);
+        if (!one.n) { sl_free(&one); continue; }
+        ShL got = { 0 };
+        if (fabs(stock) >= 1e-12 && fabs(stock) != 1e-12) {
+            if (!sl_offset_dllf(&one, -stock, 0, 0, 0, &got)) { snprintf(err, errn, "MCCECalcOffset(1, -wall stock) of a machining chain is refused by the port"); ok = 0; }
+            for (int k = 0; ok && k < got.n; k++) if (sh_island(got.s[k])) { snprintf(err, errn, "an island from the wall-stock offset of a machining chain with containment (it joins the avoidance list +0x330) is NOT PORTED"); ok = 0; }
+        } else got = sl_copy(&one);
+        sl_free(&one);
+        for (int k = 0; ok && k < got.n; k++) {          /* prepended: the list ends up reversed */
+            Sh *s = sh_copy(got.s[k]); s->fl &= ~1;
+            sl_push(&M, s); msrc = realloc(msrc, sizeof(int) * (size_t)(mn + 1)); msrc[mn++] = i;
+        }
+        sl_free(&got);
+    }
+    if (fabs(stock) >= 1e-12 && fabs(stock) != 1e-12)   /* (prepend order: the last bound's pieces first) */
+        for (int a = 0, z = M.n - 1; a < z; a++, z--) { Sh *t = M.s[a]; M.s[a] = M.s[z]; M.s[z] = t; int u = msrc[a]; msrc[a] = msrc[z]; msrc[z] = u; }
+    /* the intersections: acc = (this call's pieces) + acc */
+    ShL acc = { 0 }; int *asrc = NULL;
+    for (int i = 0; i < M.n && ok; i++) {
+        for (int c = 0; c < U.n && ok; c++) {
+            if (sh_island(U.s[c]) || U.s[c]->dir == 0) continue;
+            ShL gx = { 0 }, gy = { 0 }, r = { 0 };
+            sl_push(&gx, sh_copy(U.s[c])); Sh *m = sh_copy(M.s[i]); m->fl &= ~1; sl_push(&gy, m);
+            if (!sl_bool_dll(MCCE_RB_ISECT, 1e-6, &gx, &gy, 0, &r)) { snprintf(err, errn, "the intersection with a containment chain (MCCECalcPockIntersect) is refused by the port"); ok = 0; }
+            sl_free(&gx); sl_free(&gy);
+            if (ok && r.n) {
+                ShL na = { 0 }; int *ns = malloc(sizeof(int) * (size_t)(r.n + acc.n + 1));
+                for (int k = 0; k < r.n; k++) { sl_push(&na, sh_copy(r.s[k])); ns[k] = msrc[i]; }
+                for (int k = 0; k < acc.n; k++) { sl_push(&na, sh_copy(acc.s[k])); ns[r.n + k] = asrc[k]; }
+                sl_free(&acc); free(asrc); acc = na; asrc = ns;
+            }
+            sl_free(&r);
+        }
+    }
+    sl_free(&U); sl_free(&M); free(msrc);
+    if (!ok) { sl_free(&acc); free(asrc); return -1; }
+    int cap = acc.n + 1; McceBnd *r = calloc((size_t)cap, sizeof *r); int *rs = calloc((size_t)cap, sizeof(int)), n = 0;
+    for (int k = 0; k < acc.n; k++) {
+        ShL one = { 0 }; sl_push(&one, sh_copy(acc.s[k]));
+        int before = n; bnds_add_sl(&r, &n, &cap, &one, sh_island(acc.s[k]));
+        if (n > before) { rs = realloc(rs, sizeof(int) * (size_t)cap); rs[n - 1] = asrc[k]; }
+        sl_free(&one);
+    }
+    sl_free(&acc); free(asrc);
+    *out = r; *src = rs; *nout = n;
+    return n;
+}
+
+/* the remaining material of a region with air chains (role 6): mcmill FUN_1802caa70 (decomp/mcmill_all.c l.486628-486926) without a
+   containment piece: MCCECalcFinToolBurial(0x11, 0.55 min(w, h), -1.0, region, 1e-4) = FUN_18010db00 (decomp/mcce_all.c): O =
+   MCCECalcOffset(1, r, MCCECalcOffset(1, -r, region, 0), 0), A = FUN_180153b30(1e-5)(region, O); p3 = -1.0 <= -0.999: A when
+   MCCECalcOffset(1, -1e-4, A, 0) is not empty, else nothing. Then each air bound (the caller passes those with z <= depth + nc_tol)
+   alone: A = MCCECalcPockAMinusB(A, air, 0) = FUN_180153b30(1e-6) (formats/hst2d_regions_decode.md 1.4); an empty A ends it (no
+   material). Returns the material's bounds (entities set, n = 0 for none); -1 = refused (ERR). */
+int mcce_air_material(double chord, const McceBnd *reg, const McceBnd *piece, const McceBnd *air, int na, McceBnd **out, int *nout, char *err, int errn) {
+    g_chord = chord; tess_reset();
+    *out = NULL; *nout = 0;
+    ShL A = { 0 };
+    if (piece) {   /* FUN_1802caa70 with param_5 (the containment piece of path A, one bound): copy_pock_bound (l.486700+) */
+        McceBnd pb = *piece; pb.island = 0; pb.open = 0; A = bnds_to_sl(&pb, 1, 0);
+        goto subtract;
+    }
+    McceBnd rb = *reg; rb.island = 0; rb.open = 0;
+    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+    for (int i = 0; i < rb.n; i++) { double x = rb.xy[2 * i], y = rb.xy[2 * i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    for (int k = 0; k < rb.ne; k++) { const double *v = rb.ent + 5 * k; if (rb.ety[k] != 'A') continue;   /* pock_bounds_bbox: the arcs' own extent */
+        for (int q = 0; q < 4; q++) { double a = q * M_PI / 2, t = fmod(a - v[3], 2 * M_PI); if (v[4] < 0) t = fmod(v[3] - a, 2 * M_PI); if (t < 0) t += 2 * M_PI;
+            if (t <= fabs(v[4])) { double x = v[0] + v[2] * cos(a), y = v[1] + v[2] * sin(a); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } } }
+    double r = 0.55 * fmin(x1 - x0, y1 - y0);
+    ShL R = bnds_to_sl(&rb, 1, 0), O1 = { 0 }, O = { 0 }, T = { 0 };
+    int ok = sl_offset_dllf(&R, -r, 0, 0, 0, &O1);
+    if (ok && O1.n) ok = sl_offset_dllf(&O1, r, 0, 0, 0, &O);
+    if (ok) ok = sl_bool_dll(MCCE_RB_MINUS, 1e-5, &R, &O, 0, &A);
+    if (ok && A.n) ok = sl_offset_dllf(&A, -1e-4, 0, 0, 0, &T);
+    sl_free(&O1); sl_free(&O); sl_free(&R);
+    if (!ok) { snprintf(err, errn, "the material of a region with air chains (MCCECalcFinToolBurial 0x11) is refused by the port"); sl_free(&A); sl_free(&T); return -1; }
+    if (!T.n) sl_clear(&A);
+    sl_free(&T);
+subtract:
+    for (int i = 0; i < na && A.n; i++) {
+        McceBnd b = air[i]; b.island = 0; b.open = 0;
+        ShL B = bnds_to_sl(&b, 1, 0), N = { 0 };
+        if (!sl_bool_dll(MCCE_RB_MINUS, 1e-6, &A, &B, 0, &N)) { snprintf(err, errn, "the subtraction of an air chain (MCCECalcPockAMinusB) is refused by the port"); sl_free(&B); sl_free(&A); return -1; }
+        sl_free(&B); sl_free(&A); A = N;
+    }
+    int cap = A.n + 1, n = 0; McceBnd *rr = calloc((size_t)cap, sizeof *rr);
+    for (int k = 0; k < A.n; k++) { ShL one = { 0 }; sl_push(&one, sh_copy(A.s[k])); bnds_add_sl(&rr, &n, &cap, &one, sh_island(A.s[k])); sl_free(&one); }
+    sl_free(&A);
+    *out = rr; *nout = n;
+    return n;
+}
+
+/* PackageChains path A (From outside, l.4742-4835): the containment bounds unioned (MCCECalcPockUnion(cont, &u, 0) when more than one, else
+   copied); the outer ones (c[2] == 0) returned with their entities, in the union's order (list local_2d40) */
+int mcce_contain_union(double chord, const McceBnd *cont, int nc, McceBnd **out, int *nout) {
+    g_chord = chord; tess_reset();
+    *out = NULL; *nout = 0;
+    McceBnd *cb = calloc((size_t)nc + 1, sizeof *cb);
+    for (int i = 0; i < nc; i++) { cb[i] = cont[i]; cb[i].island = 0; cb[i].open = 0; }
+    ShL C = bnds_to_sl(cb, nc, 0), U = { 0 }, none = { 0 };
+    free(cb);
+    int ok = 1;
+    if (C.n > 1) ok = sl_bool_dll(MCCE_RB_UNION, 1e-6, &C, &none, 0, &U); else U = sl_copy(&C);
+    sl_free(&C);
+    if (!ok) { sl_free(&U); return -1; }
+    int cap = U.n + 1, n = 0; McceBnd *r = calloc((size_t)cap, sizeof *r);
+    for (int k = 0; k < U.n; k++) { if (sh_island(U.s[k]) || U.s[k]->dir == 0) continue;
+        ShL one = { 0 }; sl_push(&one, sh_copy(U.s[k])); bnds_add_sl(&r, &n, &cap, &one, 0); sl_free(&one); }
+    sl_free(&U);
+    *out = r; *nout = n;
+    return n;
+}
+/* CHST2DProcess::IsPockBoundNested (decomp/mcmill_hst2d.c l.3268-3302): A and B both as outers, MCCECalcPockUnion(0) gives exactly one
+   bound. 1 / 0; -1 = refused */
+int mcce_bnd_nested(double chord, const McceBnd *a, const McceBnd *b) {
+    g_chord = chord; tess_reset();
+    McceBnd ab[2] = { *a, *b }; ab[0].island = ab[1].island = 0; ab[0].open = ab[1].open = 0;
+    ShL C = bnds_to_sl(ab, 2, 0), U = { 0 }, none = { 0 };
+    int ok = sl_bool_dll(MCCE_RB_UNION, 1e-6, &C, &none, 0, &U), r = ok ? U.n == 1 : -1;
+    sl_free(&C); sl_free(&U);
+    return r;
+}
+
+/* CHST2DProcess::CloseOpenMachPockBounds with the stock shape (decomp/mcmill_hst2d.c l.2090-2185, formats/hst2d_regions_decode.md 1.7):
+   the containment bounds +0x358 (list order) unioned when there is more than one (MCCECalcPockUnion(cont, &u, 0), l.2097-2101), then every
+   bound CLOSED[i] (closed by CloseOpenMachPockBoundWithStockShape, list local_res10 order) put in front of that list and cut by
+   MCCECalcPockIntersect(0, [closed, u...]) (l.2117): the outer pieces prepended to the new containment list (local_res20), the islands to
+   the avoidance list (ppVar14 -> +0x330, l.2160-2185). Ported: the union is one outer shape, so the list is two one-shape groups and
+   FUN_18015be30 = FUN_18015b2e0(1e-6, closed, u) (as mcce_contain_regions); more groups, or an island piece (the avoidance plumbing) ->
+   refused (-1, ERR). *OUT = the new containment list in its list order. */
+int mcce_ext_contain(double chord, const McceBnd *closed, int ncl, const McceBnd *cont, int nc, McceBnd **out, int *nout, char *err, int errn) {
+    g_chord = chord; tess_reset();
+    *out = NULL; *nout = 0;
+    McceBnd *cb = calloc((size_t)nc + 1, sizeof *cb);
+    for (int i = 0; i < nc; i++) { cb[i] = cont[i]; cb[i].island = 0; cb[i].open = 0; }
+    ShL C = bnds_to_sl(cb, nc, 0), U = { 0 }, none = { 0 };
+    free(cb);
+    int ok = 1;
+    if (C.n > 1) ok = sl_bool_dll(MCCE_RB_UNION, 1e-6, &C, &none, 0, &U); else U = sl_copy(&C);
+    sl_free(&C);
+    if (!ok) { snprintf(err, errn, "the union of the containment chains (MCCECalcPockUnion) is refused by the port"); sl_free(&U); return -1; }
+    if (U.n != 1 || sh_island(U.s[0]) || U.s[0]->dir == 0) {
+        snprintf(err, errn, "open chain extension to stock with containment chains whose union is not one outer boundary (MCCECalcPockIntersect over more than two nest groups, FUN_18015be30) is NOT PORTED here; not generated");
+        sl_free(&U); return -1;
+    }
+    ShL acc = { 0 };
+    for (int i = 0; i < ncl && ok; i++) {
+        McceBnd b = closed[i]; b.island = 0; b.open = 0;
+        ShL gx = bnds_to_sl(&b, 1, 0), gy = { 0 }, r = { 0 };
+        sl_push(&gy, sh_copy(U.s[0]));
+        if (!sl_bool_dll(MCCE_RB_ISECT, 1e-6, &gx, &gy, 0, &r)) { snprintf(err, errn, "the intersection with the containment (MCCECalcPockIntersect) is refused by the port"); ok = 0; }
+        for (int k = 0; ok && k < r.n; k++) if (sh_island(r.s[k])) { snprintf(err, errn, "an island of a stock-closed chain cut by the containment (it joins the avoidance list +0x330, CloseOpenMachPockBounds l.2160-2185) is NOT PORTED here; not generated"); ok = 0; }
+        if (ok) {   /* each piece prepended: this call's pieces reversed, in front of the earlier ones */
+            ShL na = { 0 };
+            for (int k = r.n - 1; k >= 0; k--) { Sh *s = sh_copy(r.s[k]); s->fl &= ~1; sl_push(&na, s); }
+            for (int k = 0; k < acc.n; k++) sl_push(&na, sh_copy(acc.s[k]));
+            sl_free(&acc); acc = na;
+        }
+        sl_free(&gx); sl_free(&gy); sl_free(&r);
+    }
+    sl_free(&U);
+    if (!ok) { sl_free(&acc); return -1; }
+    int cap = acc.n + 1, n = 0; McceBnd *rr = calloc((size_t)cap, sizeof *rr);
+    for (int k = 0; k < acc.n; k++) { ShL one = { 0 }; sl_push(&one, sh_copy(acc.s[k])); bnds_add_sl(&rr, &n, &cap, &one, 0); sl_free(&one); }
+    sl_free(&acc);
+    *out = rr; *nout = n;
+    return n;
+}
+/* MCCECalcOffset(1, d, list, &out, 0, 0.0, 1e-6, 1e-6) on one bound (PackageChains l.5106-5113: the path A piece with this+0x16d). The
+   output shapes in the offset's order, island flags kept; -1 = refused by the port. */
+int mcce_offset_bnd(double d, double chord, const McceBnd *in, McceBnd **out, int *nout) {
+    g_chord = chord; tess_reset();
+    *out = NULL; *nout = 0;
+    McceBnd b = *in; b.island = 0; b.open = 0;
+    ShL one = bnds_to_sl(&b, 1, 0), got = { 0 };
+    int ok = sl_offset_dllf(&one, d, 0, 0, 0, &got);
+    sl_free(&one);
+    if (!ok) { sl_free(&got); return -1; }
+    int cap = got.n + 1, n = 0; McceBnd *rr = calloc((size_t)cap, sizeof *rr);
+    for (int k = 0; k < got.n; k++) { ShL o = { 0 }; sl_push(&o, sh_copy(got.s[k])); bnds_add_sl(&rr, &n, &cap, &o, sh_island(got.s[k])); sl_free(&o); }
+    sl_free(&got);
+    *out = rr; *nout = n;
+    return n;
+}
+
+/* ============================================================================================ P5: MCCECalcEncasedOffset and the open air join */
+/* mcce::MCCECalcEncasedOffset(d, pb, &out, mode 0, 0.0, 1e-6, 1e-6) as CHST2DProcess::BuildHalfCaterpillar calls it (decomp/mcmill_hst2d.c
+   l.600-626), formats/mcce_encased_offset.md: for each open chain the closed region between the chain and side d of its "caterpillar" (the
+   |d| offset of the chain traced there and back). Cited lines without a file: decomp/mcce_all.c. */
+static P2 enc_ent_start(const Ent *e) {   /* l.112038-112050, l.170775-170786: 'A' computed, every other type its +0x18 / +0x20 */
+    if (e->id == 'A') return p2(cos(e->sa) * e->r + e->c.x, sin(e->sa) * e->r + e->c.y);
+    return e->p1;
+}
+static P2 enc_ent_end(const Ent *e) {     /* l.112052-112082, l.170804-170830: 'L' +0x28 / +0x30, 'A' at sa + sw, other +0x18 / +0x20 */
+    if (e->id == 'L') return e->p2;
+    if (e->id == 'A') { double a = e->sw + e->sa; return p2(cos(a) * e->r + e->c.x, sin(a) * e->r + e->c.y); }
+    return e->p1;
+}
+/* FUN_18013d7d0 (l.170728-170865): NEAR = FUN_18013d200 (sh_nearest, shape 0); the result = the entity ends of SHP closer to P than
+   (|near - P| + tol)^2, in entity order, the start before the end */
+static Pos *enc_cands(P2 P, const Sh *shp, double tol, Pos *near, int *nl) {
+    memset(near, 0, sizeof *near);
+    sh_nearest(shp, P, near); near->sh = 0;                                         /* l.170756-170762 */
+    double dx = near->pt.x - P.x, dd = sqrt(dx * dx + (near->pt.y - P.y) * (near->pt.y - P.y));
+    double D = (dd + tol) * (dd + tol);                                             /* l.170763-170769 */
+    Pos *L = malloc(sizeof(Pos) * (size_t)(2 * shp->n + 2)); int n = 0;
+    for (int i = 0; i < shp->n; i++) {
+        P2 S = enc_ent_start(&shp->e[i]);
+        if ((S.y - P.y) * (S.y - P.y) + (S.x - P.x) * (S.x - P.x) < D) { Pos q = { 0, i, 0.0, S }; L[n++] = q; }   /* l.170787-170803 */
+        P2 E = enc_ent_end(&shp->e[i]);
+        if ((E.y - P.y) * (E.y - P.y) + (E.x - P.x) * (E.x - P.x) < D) { Pos q = { 0, i, 1.0, E }; L[n++] = q; }   /* l.170831-170847 */
+    }
+    *nl = n;
+    return L;
+}
+/* FUN_1800d0480 (l.112333-112591): where the cap from the chain's start (IS_START) or end meets the outer ring ring.last: of the ring's
+   entity ends near the chain end and the nearest point (last), the one whose direction from the chain end is closest to the chain's
+   normal on side d (the first on ties). 0 = fail */
+static int enc_cap(double d, int is_start, const Sh *sh, const ShL *ring, Pos *out) {
+    memset(out, 0, sizeof *out);
+    if (!sh->n) return 0;
+    int k = is_start ? 0 : sh->n - 1; double tk = is_start ? 0.0 : 1.0;           /* l.112392-112399 */
+    const Ent *e = &sh->e[k]; P2 P;
+    if (e->id == 'L') P = p2((e->p2.x - e->p1.x) * tk + e->p1.x, (e->p2.y - e->p1.y) * tk + e->p1.y);   /* l.112424-112451 */
+    else if (e->id == 'A') { double a = tk * e->sw + e->sa; P = p2(cos(a) * e->r + e->c.x, sin(a) * e->r + e->c.y); }
+    else if (e->id == 'P') P = e->p1;
+    else P = p2(0, 0);
+    P2 T = is_start ? gp_tan_out(sh, k, tk, 1.0000000000000002e-10) : gp_tan_in(sh, k, tk, 1.0000000000000002e-10);   /* l.112452-112459 */
+    P2 nrm = d > 0.0 ? p2(-T.y, T.x) : p2(T.y, -T.x);                               /* l.112460-112480 */
+    if ((fabs(nrm.x) <= 1e-12 && fabs(nrm.y) <= 1e-12) || !ring->n) return 0;      /* l.112481-112483 */
+    double phi = atan2(nrm.y, nrm.x);
+    Pos near; int nc = 0;
+    Pos *C = enc_cands(P, ring->s[ring->n - 1], 1e-06, &near, &nc);                 /* l.112489-112493 */
+    C = realloc(C, sizeof(Pos) * (size_t)(nc + 1)); C[nc++] = near;               /* l.112494-112531: the nearest point last */
+    int best = 0; double bd = 0;
+    for (int i = 0; i < nc; i++) {                                                  /* l.112535-112561 */
+        C[i].sh = ring->n - 1;
+        double dy = C[i].pt.y - P.y, dx = C[i].pt.x - P.x;
+        if (fabs(dx) <= 1e-12 && fabs(dy) <= 1e-12) { free(C); return 0; }        /* l.112543 */
+        double dl = atan2(dy, dx) - phi;
+        if (-3.141592653589793 <= dl) { if (3.141592653589793 < dl) dl -= 6.283185307179586; } else dl += 6.283185307179586;   /* l.112544-112553 */
+        if (i == 0 || (fabs(dl) <= fabs(bd) && fabs(bd) != fabs(dl))) { best = i; bd = dl; }   /* l.112554-112560 */
+    }
+    *out = C[best];                                                                 /* l.112568-112579 */
+    free(C);
+    return 1;
+}
+static McceShape enc_msh(const Sh *s) {   /* the engine shape as mcce_ctour's (entities, dir, +0x54) */
+    McceShape m; memset(&m, 0, sizeof m);
+    m.e = calloc((size_t)(s->n ? s->n : 1), sizeof(McceEnt)); m.n = s->n; m.dir = s->dir; m.isl = s->fl;
+    for (int k = 0; k < s->n; k++) { const Ent *e = &s->e[k]; McceEnt *q = &m.e[k]; q->id = e->id; q->ce = e->ce;
+        if (e->id == 'A') { q->a[0] = e->c.x; q->a[1] = e->c.y; q->a[2] = e->r; q->a[3] = e->sa; q->a[4] = e->sw; }
+        else { q->a[0] = e->p1.x; q->a[1] = e->p1.y; q->a[2] = e->p2.x; q->a[3] = e->p2.y; } }
+    return m;
+}
+/* the band test of FUN_1800cf5b0 (l.112151-112158 / l.112204-112211): ReconfigSelfIsectSh(0x820, |d| 0.5, {B}) gives one shape (the
+   count only) and UpdDirShAr(0.001) gives B the direction s. 1 ok, 0 not, -1 refused */
+static int enc_band_ok(double d, int s, Sh *B) {
+    sh_upd_bbox(B);
+    McceShape m = enc_msh(B);
+    int n = mcce_self_isect_count(&m, fabs(d) * 0.5, 0x820);
+    free(m.e);
+    if (n < 0) return -1;
+    if (n != 1) return 0;
+    double a; int dir; gp_area_dir(0.001, B, &a, &dir); B->dir = dir;              /* UpdDirShAr l.5106-5125 = FUN_1801270c0(0.001) */
+    return dir == s;
+}
+/* FUN_1800cf5b0 (l.111917-112330): the band B = chain + line to capE + the ring from capE to capS + line to the chain start, the other way
+   round the ring when that fails; the ring's holes that lie nowhere outside B go before it. *OUT = the list. 1 ok, 0 fail, -1 refused */
+static int enc_band(double d, const Sh *sh, ShL *ring, const Pos *capS, const Pos *capE, ShL *out) {
+    memset(out, 0, sizeof *out);
+    int s = 0.0 < d ? 1 : -1;                                                       /* l.111992-111995 */
+    const Sh *last = ring->s[ring->n - 1];
+    P2 S = enc_ent_start(&sh->e[0]), E = enc_ent_end(&sh->e[sh->n - 1]);           /* l.112038-112082 */
+    Sh *B = sh_copy(sh);                                                            /* CSh::operator= l.112084-112109 */
+    sh_push(B, ent_line(E, capE->pt));                                              /* l.112110-112127 */
+    sh_section_full(last, capE->ent, capE->t, capS->ent, capS->t, B, 0);            /* FUN_180146e20 flag 0, l.112128-112132 */
+    sh_push(B, ent_line(capS->pt, S));                                              /* l.112133-112150 */
+    int ok = enc_band_ok(d, s, B);                                                  /* l.112151-112158 */
+    if (ok == 0) {                                                                  /* l.112159-112215: the other way round */
+        sh_free(B); B = sh_copy(sh);
+        sh_push(B, ent_line(E, capE->pt));
+        Sh *T = sh_new();
+        sh_section_full(last, capS->ent, capS->t, capE->ent, capE->t, T, 0);
+        sh_rev(T); sh_append(B, T); sh_free(T);                                     /* RevSh, FUN_180146b10 */
+        sh_push(B, ent_line(capS->pt, S));
+        ok = enc_band_ok(d, s, B);
+    }
+    if (ok <= 0) { sh_free(B); return ok; }
+    /* mode & 0x200 (FUN_1800d1ca0 round caps, l.112216-112222): never on the CHST2D path (mode 0) */
+    sl_push(out, B);
+    ShL K = { 0 };
+    int i = 0;
+    while (i < ring->n - 1) {                                                       /* l.112225-112251: ring.last never tested */
+        if ((sh_vs_list(ring->s[i], out, 1e-05) & 4) == 0) {                      /* FUN_180113300: no piece outside B */
+            sl_push(&K, ring->s[i]); memmove(ring->s + i, ring->s + i + 1, sizeof(Sh *) * (size_t)(ring->n - i - 1)); ring->n--;
+        } else i++;
+    }
+    if (K.n) { sl_push(&K, B); free(out->s); *out = K; }                           /* l.112252-112271: K ++ [B] */
+    else free(K.s);
+    return 1;
+}
+/* FUN_1800d0da0 (l.112667-112854) with mode 0, on shapes whose dir MCCECalcEncasedOffset set to 0 (l.3376-3384): per shape the copy
+   retraced (FUN_18011d800), MCCECalcOffset(1, |d|, {r}, 0, 0.0, 1e-6, 1e-6) (the ring, ported: mcce_offset.inc), the two caps and the
+   band; a shape whose cap or band fails gives nothing. 1 ok; -1 refused (WHY) */
+static int enc_offset_sl(double d, const ShL *S, ShL *out, const char **why) {
+    memset(out, 0, sizeof *out);
+    for (int i = 0; i < S->n; i++) {
+        const Sh *sh = S->s[i];
+        if (!sh->n) continue;
+        Sh *r = sh_copy(sh); r->dir = 0; sh_retrace(r);                             /* l.112771-112779 */
+        ShL in = { 0 }, ring = { 0 }; sl_push(&in, r);
+        int okoff = sl_offset_dllf(&in, fabs(d), sh->z, 0, 0, &ring);              /* l.112780-112782 */
+        sl_free(&in);
+        if (!okoff) { sl_free(&ring); sl_free(out); *why = "MCCECalcOffset of the retraced chain (FUN_1800d0da0 l.112780) is refused by the port"; return -1; }
+        Pos cs, ce; ShL band = { 0 }; int rb = 0;
+        if (enc_cap(d, 1, sh, &ring, &cs) && enc_cap(d, 0, sh, &ring, &ce))        /* l.112784-112795 */
+            rb = enc_band(d, sh, &ring, &cs, &ce, &band);
+        sl_free(&ring);
+        if (rb < 0) { sl_free(&band); sl_free(out); *why = "the band test of MCCECalcEncasedOffset (ReconfigSelfIsectSh 0x820, FUN_1800cf5b0) is refused by the port"; return -1; }
+        for (int k = 0; k < band.n; k++) { band.s[k]->z = sh->z; sl_push(out, band.s[k]); }   /* AppendByMove l.112813; FUN_1800d9960: the input's z */
+        free(band.s);
+    }
+    return 1;
+}
+/* MCCECalcEncasedOffset on the unit oracle's file ("ENC 1": d, flags = mode (hex), X n bounds "s CCW ISL N" + entities as tools/peloader/
+   mcce_off.c; tools/peloader --encoff runs the DLL's): the result list printed as pock_bounds (ccw byte +3, island byte +2, box +0x20,
+   entities; +0x12 = 0 after FUN_1800d9830) */
+int mcce_encoff_file(const char *in, const char *outp) {
+    FILE *f = fopen(in, "r");
+    if (!f) return 2;
+    char line[512]; double d = 0; unsigned mode = 0; int rc = 0; ShL X = { 0 };
+    if (!fgets(line, sizeof line, f) || strncmp(line, "ENC 1", 5)) { fclose(f); return 2; }
+    while (!rc && fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "end", 3)) break;
+        if (!strncmp(line, "d ", 2)) d = strtod(line + 2, NULL);
+        else if (!strncmp(line, "flags ", 6)) mode = (unsigned)strtoul(line + 6, NULL, 16);
+        else if (!strncmp(line, "X ", 2)) {
+            int nx = atoi(line + 2);
+            for (int i = 0; i < nx && !rc; i++) {
+                int ccw, isl, m;
+                if (!fgets(line, sizeof line, f) || sscanf(line, "s %d %d %d", &ccw, &isl, &m) != 3) { rc = 2; break; }
+                Sh *s = sh_new(); s->dir = 0; s->fl = isl & 1;                      /* CopyPockBndsToShAr +0x54 = pb[2]; dir := 0 (l.3376-3384) */
+                for (int k = 0; k < m; k++) {
+                    if (!fgets(line, sizeof line, f)) { rc = 2; break; }
+                    char *p = line; while (*p == ' ') p++;
+                    char id = *p++; double v[5] = { 0 };
+                    for (int c = 0; c < (id == 'A' ? 5 : 4); c++) v[c] = strtod(p, &p);
+                    sh_push(s, id == 'A' ? ent_arc(p2(v[0], v[1]), v[2], v[3], v[4]) : ent_line(p2(v[0], v[1]), p2(v[2], v[3])));
+                }
+                sh_upd_bbox(s); sl_push(&X, s);
+            }
+        }
+    }
+    fclose(f);
+    if (rc) { sl_free(&X); return rc; }
+    FILE *o = fopen(outp, "w");
+    if (!o) { sl_free(&X); return 2; }
+    if (mode & 0x10200) { fprintf(o, "# refused: mode bits 0x200 / 0x10000 (FUN_1800d1ca0, the full ring) not ported\n"); fclose(o); sl_free(&X); return 0; }
+    ShL R = { 0 }; const char *why = NULL;
+    if (enc_offset_sl(d, &X, &R, &why) < 0) fprintf(o, "# refused: %s\n", why);
+    else {
+        fprintf(o, "stage result %d\n", R.n);
+        for (int i = 0; i < R.n; i++) {
+            const Sh *s = R.s[i];
+            fprintf(o, "s %d ccw %d isl %d n %d box %.17g %.17g %.17g %.17g\n", i, s->dir == 1, s->fl & 1, s->n, s->bb[0], s->bb[1], s->bb[2], s->bb[3]);
+            for (int k = 0; k < s->n; k++) { const Ent *e = &s->e[k];
+                if (e->id == 'A') fprintf(o, " A %.17g %.17g %.17g %.17g %.17g ce 0\n", e->c.x, e->c.y, e->r, e->sa, e->sw);
+                else fprintf(o, " %c %.17g %.17g %.17g %.17g ce 0\n", e->id, e->p1.x, e->p1.y, e->p2.x, e->p2.y); }
+        }
+    }
+    fclose(o); sl_free(&R); sl_free(&X);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------- P5: the CHST2D open air join (decomp/mcmill_hst2d.c) */
+/* a pock_bound as the CHST2D code hands it to the mcce wrappers: its entities, dir = the ccw byte +3 (CopyPockBndsToShAr: 1 / -1), the
+   island byte +2, z +0x18 */
+static Sh *hj_sh(const McceBnd *b, int ccw, int isl, double z) {
+    Sh *s = sh_new(); s->z = z; s->dir = ccw ? 1 : -1; s->fl = isl & 1;
+    for (int k = 0; k < b->ne; k++) { const double *v = b->ent + 5 * k;
+        sh_push(s, b->ety[k] == 'A' ? ent_arc(p2(v[0], v[1]), v[2], v[3], v[4]) : ent_line(p2(v[0], v[1]), p2(v[2], v[3]))); }
+    sh_upd_bbox(s);
+    return s;
+}
+/* CopyShArToPockBnds then CopyPockBndsToShAr (decomp/mcce_all.c l.2890-2952, l.418-560): ccw byte = (dir == 1), island byte = +0x54 & 1 */
+static void hj_round(ShL *l) { for (int i = 0; i < l->n; i++) { l->s[i]->dir = l->s[i]->dir == 1 ? 1 : -1; l->s[i]->fl &= 1; } }
+/* CHST2DProcess::BuildHalfCaterpillar(flag, d, chain, ref, &out) (l.600-626): d' = -d when ref's ccw byte is set, once more with FLAG;
+   MCCECalcEncasedOffset(d', chain, &out, 0, 0.0, 1e-6, 1e-6) (l.622). 1 = out non-empty (l.623-624), 0 = empty, -1 = refused */
+static int hj_halfcat(int flag, double d, const McceBnd *chain, double z, int ref_ccw, ShL *out, const char **why) {
+    if (ref_ccw) d = -d;
+    if (flag) d = -d;
+    ShL S = { 0 }; Sh *s = hj_sh(chain, 0, 0, z); s->dir = 0; sl_push(&S, s);   /* (dir := 0, decomp/mcce_all.c l.3376-3384) */
+    int r = enc_offset_sl(d, &S, out, why);
+    sl_free(&S);
+    if (r < 0) return -1;
+    hj_round(out);
+    return out->n > 0;
+}
+static int hj_union(const ShL *in, ShL *out) {   /* MCCECalcPockUnion(list, &out, 0) (decomp/mcce_all.c l.5674): SoPockUnionAr(1e-6) */
+    ShL none = { 0 };
+    int ok = sl_bool_dll(MCCE_RB_UNION, 1e-6, in, &none, 0, out);
+    if (ok) hj_round(out);
+    return ok;
+}
+static int hj_minus(const ShL *a, const ShL *b, ShL *out) {   /* MCCECalcPockAMinusB(a, b, &out, 0x101) (l.6131): FUN_180153b30(1e-6); bits 1 / 0x100 unused there */
+    int ok = sl_bool_dll(MCCE_RB_MINUS, 1e-6, a, b, 0, out);
+    if (ok) hj_round(out);
+    return ok;
+}
+static void hj_out(const ShL *l, McceBnd **out, int *nout) {
+    int cap = l->n + 1, n = 0; McceBnd *r = calloc((size_t)cap, sizeof *r);
+    for (int k = 0; k < l->n; k++) { ShL one = { 0 }; sl_push(&one, sh_copy(l->s[k])); bnds_add_sl(&r, &n, &cap, &one, sh_island(l->s[k])); sl_free(&one); }
+    *out = r; *nout = n;
+}
+/* the circle of BuildAirEntryPockBound (l.399-509): radius D / 2 + nc_tol through the machining chain's start (AT_END 0: entity 0 at t 0) or
+   end (the last entity at t 1), its centre on the side the sweep (2 pi when loop2's ccw byte is set, else -2 pi, l.392-396) turns to;
+   gt_to_ent + arc_to_pock_bound (decomp/hst2d_regions/mccore_arcpb.c; break_and_append_ent decomp/cs10_break_append.c: an arc in the active
+   view stays one 'A' record) -> one 'A' entity, ccw byte pock_ccw = sweep > 0 (a lone full circle, mccore_pock.c l.2470-2500). 0 = the
+   direction is zero (the gt is then left unset in the DLL) */
+static int hj_circle(const McceBnd *mach, int at_end, int loop2_ccw, double rad, Sh **out) {
+    double sw = loop2_ccw ? 6.283185307179586 : -6.283185307179586;
+    int k = at_end ? mach->ne - 1 : 0; const double *v = mach->ent + 5 * k; double tx, ty;
+    if (mach->ety[k] == 'L') { tx = v[2] - v[0]; ty = v[3] - v[1]; }
+    else if (mach->ety[k] == 'A') {   /* the radius vector at the end times |sweep|, turned +90 (sweep > 0) or -90 degrees (l.410-433 / l.464-487) */
+        double a = at_end ? v[4] + v[3] : v[4] * 0.0 + v[3];
+        double rx = (cos(a) * v[2] + v[0]) - v[0], ry = (sin(a) * v[2] + v[1]) - v[1];
+        if (v[4] > 0.0) { tx = -(ry * fabs(v[4])); ty = rx * fabs(v[4]); }
+        else if (v[4] < 0.0) { tx = ry * fabs(v[4]); ty = -(rx * fabs(v[4])); }
+        else { tx = 0.0; ty = 0.0; }
+    } else { tx = 0.0; ty = 0.0; }
+    double vx = ty, vy = tx;                                                        /* l.439-444: the x part from T.y, the y part from T.x */
+    if (0.0 < sw || sw == 0.0) vy = -vy; else vx = -vx;
+    if (!(1e-12 < fabs(vx) || 1e-12 < fabs(vy))) return 0;                          /* l.445-446 */
+    double ang = atan2(vy, vx), len = sqrt(vx * vx + vy * vy);
+    if (!(1e-12 <= len)) return 0;                                                  /* l.449 */
+    double kf = rad / len; vx *= kf; vy *= kf;
+    double t = at_end ? 1.0 : 0.0, px, py;                                          /* FUN_18029b360 (l.11816-11853) */
+    if (mach->ety[k] == 'L') { px = (v[2] - v[0]) * t + v[0]; py = (v[3] - v[1]) * t + v[1]; }
+    else { double a = t * v[4] + v[3]; px = cos(a) * v[2] + v[0]; py = sin(a) * v[2] + v[1]; }
+    Sh *s = sh_new(); s->dir = 0.0 < sw ? 1 : -1;
+    sh_push(s, ent_arc(p2(px - vx, py - vy), rad, ang, sw));
+    sh_upd_bbox(s);
+    *out = s;
+    return 1;
+}
+/* CHST2DProcess::CloseOpenMachPockBoundWithAir's joins (decomp/mcmill_hst2d.c l.1487-1649, formats/hst2d_regions_decode.md 1.8).
+   JoinOpenAirOpenMachA (l.3340-3414) = BuildAirEntryPockBound(!rev, d, air, mach, loop) (l.280-597) + MCCECalcPockUnion(last piece, loop):
+   *PIECE = the new containment bound. 1 ok, 0 = Mastercam's false (no LogError), -1 = refused (ERR) */
+int mcce_hst_join_a(const McceHstJoin *J, McceBnd *piece, char *err, int errn) {
+    g_chord = J->chord; tess_reset();
+    memset(piece, 0, sizeof *piece);
+    const char *why = NULL; int ok = 0, r;
+    ShL A = { 0 }, T = { 0 }, TO = { 0 }, U1 = { 0 }, B = { 0 }, R1 = { 0 }, U2 = { 0 }, R = { 0 }, U3 = { 0 }, L = { 0 };
+    /* l.348: A = BuildHalfCaterpillar(false, d, air, loop) */
+    if ((r = hj_halfcat(0, J->d, J->air, J->air_z, J->loop_ccw, &A, &why)) <= 0) { ok = r; goto done; }
+    /* l.349: OffsetOpenPockBound(0.005 d, air) (l.3705-3736) = TraceOpenPockBound (l.9379-9523: entity i, its reverse at 2n - 1 - i) +
+       MCCECalcOffset(1, |r|, traced, 0x301, 0.0, 1e-6, 1e-6) (pock_bound wrapper decomp/mcce_all.c l.6692-6760) */
+    {   Sh *t = hj_sh(J->air, J->trace_ccw, 0, J->air_z); int n = t->n;
+        for (int i = n - 1; i >= 0; i--) { Ent e = t->e[i];
+            if (e.id == 'L') { P2 q = e.p1; e.p1 = e.p2; e.p2 = q; } else if (e.id == 'A') { e.sa = e.sw + e.sa; e.sw = -e.sw; }
+            sh_push(t, e); }
+        sh_upd_bbox(t); sl_push(&T, t);
+        if (!sl_offset_dllf(&T, fabs(J->d * 0.005), J->air_z, 0, 0x301, &TO)) { why = "MCCECalcOffset 0x301 of the traced air chain (OffsetOpenPockBound) is refused by the port"; ok = -1; goto done; }
+        hj_round(&TO); }
+    if (TO.n != 1) goto done;                                                       /* l.350-351: NULL or more than one bound -> false */
+    TO.s[0]->z = J->air_z; TO.s[0]->fl = 0; A.s[0]->fl = 0;                         /* l.352-354 */
+    sl_push(&L, sh_copy(TO.s[0])); for (int i = 0; i < A.n; i++) sl_push(&L, sh_copy(A.s[i]));
+    if (!hj_union(&L, &U1)) { why = "MCCECalcPockUnion of the air entry band (BuildAirEntryPockBound l.357) is refused by the port"; ok = -1; goto done; }
+    sl_free(&L);
+    if (U1.n != 1) goto done;                                                       /* l.360-362 */
+    /* l.367: B = BuildHalfCaterpillar(param_1, d, mach, loop) */
+    if ((r = hj_halfcat(J->flag_b, J->d, J->mach, J->mach_z, J->loop_ccw, &B, &why)) <= 0) { ok = r; goto done; }
+    /* l.506-509: the two circles; l.510-523: ((A - B) + circles) union, minus B */
+    {   Sh *c1 = NULL, *c2 = NULL; double rad = J->D * 0.5 + J->nc_tol;
+        if (!hj_circle(J->mach, 0, J->loop2_ccw, rad, &c1) || !hj_circle(J->mach, 1, J->loop2_ccw, rad, &c2)) {
+            sh_free(c1); why = "BuildAirEntryPockBound with a machining chain end of zero direction (its circle's gt is left unset, l.445-509) is NOT DECODED"; ok = -1; goto done; }
+        if (!hj_minus(&U1, &B, &R1)) { sh_free(c1); sh_free(c2); why = "MCCECalcPockAMinusB (BuildAirEntryPockBound l.510) is refused by the port"; ok = -1; goto done; }
+        if (!R1.n) { sh_free(c1); sh_free(c2); goto done; }
+        for (int i = 0; i < R1.n; i++) R1.s[i]->z = B.s[0]->z;                     /* l.512 (only the head's z is set; z is not read before JoinA's) */
+        sl_push(&R1, c1); sl_push(&R1, c2);
+        if (!hj_union(&R1, &U2)) { why = "MCCECalcPockUnion with the end circles (BuildAirEntryPockBound l.514) is refused by the port"; ok = -1; goto done; }
+        if (!hj_minus(&U2, &B, &R)) { why = "MCCECalcPockAMinusB (BuildAirEntryPockBound l.516) is refused by the port"; ok = -1; goto done; }
+        if (!R.n) goto done; }
+    /* JoinOpenAirOpenMachA l.3364-3390: the last piece, island bytes cleared, unioned with the loop; one bound -> the containment piece */
+    {   Sh *lp = sh_copy(R.s[R.n - 1]); lp->fl = 0;
+        sl_push(&L, lp); sl_push(&L, hj_sh(J->loop, J->loop_ccw, 0, J->loop_z));
+        if (!hj_union(&L, &U3)) { why = "MCCECalcPockUnion of the air entry with the joined loop (JoinOpenAirOpenMachA l.3375) is refused by the port"; ok = -1; goto done; }
+        if (U3.n != 1) goto done;                                                   /* l.3378-3379 */
+        int n = 0; McceBnd *pb = NULL; hj_out(&U3, &pb, &n);
+        if (n == 1) { *piece = pb[0]; piece->island = 0; ok = 1; } else { for (int i = 0; i < n; i++) { free(pb[i].xy); mcce_bnd_free_ents(&pb[i]); } }
+        free(pb); }
+done:
+    if (ok < 0 && why) snprintf(err, (size_t)errn, "%s", why);
+    sl_free(&A); sl_free(&T); sl_free(&TO); sl_free(&U1); sl_free(&B); sl_free(&R1); sl_free(&U2); sl_free(&R); sl_free(&U3); sl_free(&L);
+    return ok;
+}
+/* JoinOpenAirOpenMachB (l.3417-3463): BuildHalfCaterpillar(!rev, d, mach, loop) must be one bound -> *BAND (the avoidance list +0x330).
+   1 ok, 0 = Mastercam's false, -1 = refused (ERR) */
+int mcce_hst_join_b(const McceHstJoin *J, McceBnd *band, char *err, int errn) {
+    g_chord = J->chord; tess_reset();
+    memset(band, 0, sizeof *band);
+    const char *why = NULL; ShL B = { 0 };
+    int r = hj_halfcat(J->flag_b, J->d, J->mach, J->mach_z, J->loop_ccw, &B, &why);
+    if (r < 0) { snprintf(err, (size_t)errn, "%s", why); sl_free(&B); return -1; }
+    if (r == 0 || B.n != 1) { sl_free(&B); return 0; }                              /* l.3440-3441 */
+    int n = 0; McceBnd *pb = NULL; hj_out(&B, &pb, &n); sl_free(&B);
+    if (n != 1) { for (int i = 0; i < n; i++) { free(pb[i].xy); mcce_bnd_free_ents(&pb[i]); } free(pb); return 0; }
+    *band = pb[0]; band->island = 0; free(pb);
+    return 1;
+}
+
+/* ============================================================================================ 2D HST Preview chains */
+/* CHST2DProcess::PackageChains' preview branch (decomp/mcmill_hst2d.c l.5165-5228) and its end (l.5364-5378), formats/hst2d_preview_decode.md
+   6. Every wrapper here is called with flags 0x141 / 0x40: only bit 0x40 is tested by the union / A-B / intersect wrappers (decode 2) - the
+   nest-group reorders FUN_1801126b0 (before) / FUN_1801125a0 (after), mcce_all.c l.147923-148040; bits 0x1 / 0x100 go to the MCCECalcOffset core
+   (sl_offset_dllf). The pock_bound offset wrapper's post-steps FUN_1800d9960 / FUN_1800d9830 (z / links) are not done: nothing drawn reads them. */
+/* FUN_1801126b0: in every nest group (an outer then its islands) the outer swapped with the group's last island -> islands first */
+static void hpv_isl_first(ShL *L) {
+    int i = 0;
+    while (i < L->n) {
+        if (sh_island(L->s[i])) return;
+        int j = i + 1; while (j < L->n && sh_island(L->s[j])) j++;
+        j--;
+        if (j != i) { Sh *t = L->s[i]; L->s[i] = L->s[j]; L->s[j] = t; }
+        i = j + 1;
+    }
+}
+/* FUN_1801125a0: the inverse - the group's outer (after its islands) swapped with the group's first shape */
+static void hpv_out_first(ShL *L) {
+    int i = 0;
+    while (i < L->n) {
+        int j = i; while (j < L->n && sh_island(L->s[j])) j++;
+        if (j >= L->n) return;
+        if (j != i) { Sh *t = L->s[i]; L->s[i] = L->s[j]; L->s[j] = t; }
+        i = j + 1;
+    }
+}
+/* MCCECalcPockUnion(L, out, 0x40) (mcce_all.c l.5679-5741) */
+static int hpv_union(const ShL *L, ShL *out) {
+    memset(out, 0, sizeof *out);
+    if (!L->n) return 1;
+    ShL a = sl_copy(L), none = { 0 }; hpv_isl_first(&a);
+    int ok = sl_bool_dll(MCCE_RB_UNION, 1e-6, &a, &none, 0, out);
+    sl_free(&a);
+    if (ok) hpv_out_first(out);
+    return ok;
+}
+/* MCCECalcPockAMinusB(A, B, out, 0x141) (l.6137-6205) = FUN_180153b30(1e-6) */
+static int hpv_minus(const ShL *A, const ShL *B, ShL *out) {
+    memset(out, 0, sizeof *out);
+    if (!A->n) return 1;
+    if (!B->n) { *out = sl_copy(A); return 1; }
+    ShL a = sl_copy(A), b = sl_copy(B); hpv_isl_first(&a); hpv_isl_first(&b);
+    int ok = sl_bool_dll(MCCE_RB_MINUS, 1e-6, &a, &b, 0, out);
+    sl_free(&a); sl_free(&b);
+    if (ok) hpv_out_first(out);
+    return ok;
+}
+/* FUN_18010cf20: the nest group from index *i (its islands, then the first non-island); 0 when no non-island is left */
+static int hpv_group(const ShL *L, int *i, ShL *g) {
+    g->n = 0;
+    while (*i < L->n) { Sh *s = L->s[(*i)++]; sl_push(g, s); if (!sh_island(s)) return 1; }
+    return 0;
+}
+/* MCCECalcPockIntersect(0x40, A, B, out) (l.9396-9488) = FUN_18015b530 (l.187083-187429): every group of A with every group of B ->
+   FUN_18015be30(1e-6, ga ++ gb), which for two groups is FUN_18015b2e0 (mcce_engines.md 6.5.6) = sl_bool_dll(MCCE_RB_ISECT) */
+static int hpv_isect(const ShL *A, const ShL *B, ShL *out) {
+    memset(out, 0, sizeof *out);
+    ShL a = sl_copy(A), b = sl_copy(B); hpv_isl_first(&a); hpv_isl_first(&b);
+    ShL ga = { 0 }, gb = { 0 }; int ok = 1;
+    for (int i = 0; ok && hpv_group(&a, &i, &ga); ) {
+        for (int j = 0; ok && hpv_group(&b, &j, &gb); ) {
+            ShL r = { 0 };
+            ok = sl_bool_dll(MCCE_RB_ISECT, 1e-6, &ga, &gb, 0, &r);
+            sl_move_append(out, &r); sl_free(&r);
+        }
+    }
+    free(ga.s); free(gb.s);   /* (the groups borrow a / b's shapes) */
+    sl_free(&a); sl_free(&b);
+    if (ok) hpv_out_first(out); else sl_free(out);
+    return ok;
+}
+/* MCCECalcOffset(1, d, L, out, flags, 0.0, 1e-6, 1e-6) through the pock_bound overload (l.6692-6760; 0x40 reorders l.6727-6733) */
+static int hpv_offset(const ShL *L, double d, unsigned flags, ShL *out) {
+    memset(out, 0, sizeof *out);
+    if (!L->n) return 1;
+    ShL a = sl_copy(L); hpv_isl_first(&a);
+    int ok = sl_offset_dllf(&a, d, 0, 0, flags, out);
+    sl_free(&a);
+    if (ok) hpv_out_first(out);
+    return ok;
+}
+/* CHST2DProcess::CalcPockUnion (mcmill_hst2d.c l.628-658): offset by d, union, offset back by -d (MCCECalcPockUnion always returns 0) */
+static int hpv_cpu(const ShL *L, double d, ShL *out) {
+    ShL T, U; memset(out, 0, sizeof *out);
+    if (!hpv_offset(L, d, 0x141, &T)) return 0;
+    int ok = hpv_union(&T, &U); sl_free(&T);
+    if (!ok) return 0;
+    ok = hpv_offset(&U, -d, 0x141, out); sl_free(&U);
+    return ok;
+}
+struct McceHpv { ShL K[3]; double D, chord; };   /* K[0] local_2cb0 (M), K[1] local_2ce0 (air), K[2] local_2cd8 (material) */
+McceHpv *mcce_hpv_begin(double chord, double D) { McceHpv *h = calloc(1, sizeof *h); h->chord = chord; h->D = D; return h; }
+void mcce_hpv_free(McceHpv *h) { if (!h) return; for (int k = 0; k < 3; k++) sl_free(&h->K[k]); free(h); }
+static ShL hpv_in(const McceBnd *b, int n) {   /* CopyPockBndsToShAr of a pock_bound list (islands flagged as given) */
+    ShL r = bnds_to_sl(b, n, 0);
+    return r;
+}
+/* one region: MAT / LIM as PackageChains picks them (cam2d_dyn.c hst_preview), LIM_ISECT = MCCECalcPockIntersect(0x40, MAT, LIM) (Stay inside
+   with containment, l.5170-5173); the air list +0x350 and the avoidance list +0x330 */
+/* LIM_MODE: 1 MCCECalcPockIntersect(0x40, MAT, LIM); 2 LIM as given; 3 MCCECalcOffset(1, 2 D, MAT, 0x101) (From outside, no containment); LIM NULL = MAT */
+int mcce_hpv_region(McceHpv *h, const McceParm *pin, const McceBnd *mat, int nmat, const McceBnd *lim, int nlim, int lim_isect,
+                    const McceBnd *air, int na, const McceBnd *av, int nv, char *err, int errn) {
+    g_chord = h->chord; tess_reset();
+    double e = 0.01 * h->D;                                      /* [0x18030db78] x D (l.5205) */
+    ShL MAT = hpv_in(mat, nmat), LIM = { 0 }, AIR = hpv_in(air, na), AV = hpv_in(av, nv), AIRc, AVc, Bm = { 0 }, Am = { 0 };
+    int ok = 1;
+    if (lim_isect == 3) ok = hpv_offset(&MAT, 2.0 * h->D, 0x101, &LIM);     /* [0x18030a818] = 2.0 (l.5187) */
+    else if (!lim) LIM = sl_copy(&MAT);
+    else if (lim_isect) { ShL C = hpv_in(lim, nlim); ok = hpv_isect(&MAT, &C, &LIM); sl_free(&C); }
+    else LIM = hpv_in(lim, nlim);
+    memset(&AIRc, 0, sizeof AIRc); memset(&AVc, 0, sizeof AVc);
+    if (ok) ok = hpv_cpu(&AIR, e, &AIRc) && hpv_cpu(&AV, e, &AVc);
+    if (ok) ok = hpv_minus(&MAT, &AIRc, &Bm) && hpv_minus(&LIM, &AVc, &Am);
+    sl_free(&MAT); sl_free(&LIM); sl_free(&AIR); sl_free(&AV); sl_free(&AIRc); sl_free(&AVc);
+    if (!ok) { snprintf(err, errn, "Preview chains: a region boolean / offset is refused by the port"); sl_free(&Bm); sl_free(&Am); return 0; }
+    /* TranslateInput(parm, Am, Bm, &M, &AIR, 0x40) (mcce_all.c l.1538-1700): the 0x40 reorders around FUN_180090290 as dyn_pock_run runs it
+       (B non-empty: FUN_180091100 = prep_material; else the flags' branches). FUN_180012000 moves point entities out - a region has none. The
+       parameters: LoadDynPockParm of the op record (l.5193-5194) derived (FUN_180069560); 0x2000000 has no reader here (decode 3). */
+    McceParm P = *pin; parm_derive(&P);
+    ShL M = { 0 }, AR = { 0 };
+    hpv_isl_first(&Am); hpv_isl_first(&Bm);
+    if (Bm.n) prep_material(&P, &Am, &Bm, 0, &M, &AR);
+    else if (P.flags & 0x200000) prep_ctour(&P, &Am, 0, &M, &AR);
+    else if (P.flags & 0x10) M = prep_inside(&Am, 0);
+    else if (P.flags & 0x40) prep_facing(&P, &Am, 0, &M, &AR);
+    hpv_out_first(&M); hpv_out_first(&AR);
+    ShL K2 = { 0 }, K1 = { 0 };
+    ok = hpv_isect(&Bm, &M, &K2) && hpv_cpu(&AR, -e, &K1);       /* l.5212-5216 */
+    sl_free(&Am); sl_free(&Bm); sl_free(&AR);
+    if (!ok) { snprintf(err, errn, "Preview chains: a region boolean / offset is refused by the port"); sl_free(&M); sl_free(&K2); sl_free(&K1); return 0; }
+    sl_move_append(&h->K[0], &M); sl_move_append(&h->K[1], &K1); sl_move_append(&h->K[2], &K2);
+    sl_free(&M); sl_free(&K1); sl_free(&K2);
+    return 1;
+}
+/* the end (l.5364-5378): +0x370 = Union(K2), +0x360 = Union(K0), +0x368 = CalcPockUnion(Union(K1) - CalcPockUnion(K2, -e), -e); OUT[k] = kind k
+   (0 = +0x360, 1 = +0x368, 2 = +0x370 as GetPocks hands them, decomp/chn_prvw/run_hst2d_chn_prvw.c) */
+int mcce_hpv_end(McceHpv *h, McceBnd **out, int *nout, char *err, int errn) {
+    g_chord = h->chord; tess_reset();
+    double e = 0.01 * h->D;
+    ShL R[3] = { { 0 } }, T = { 0 }, U = { 0 }, X = { 0 };
+    int ok = hpv_union(&h->K[2], &R[2]) && hpv_union(&h->K[0], &R[0]) && hpv_cpu(&h->K[2], -e, &T) && hpv_union(&h->K[1], &U)
+          && hpv_minus(&U, &T, &X) && hpv_cpu(&X, -e, &R[1]);
+    sl_free(&T); sl_free(&U); sl_free(&X);
+    for (int k = 0; k < 3; k++) {
+        out[k] = NULL; nout[k] = 0;
+        if (!ok) continue;
+        int cap = R[k].n + 1, n = 0; McceBnd *r = calloc((size_t)cap, sizeof *r);
+        for (int i = 0; i < R[k].n; i++) { ShL one = { 0 }; sl_push(&one, R[k].s[i]); bnds_add_sl(&r, &n, &cap, &one, sh_island(R[k].s[i])); free(one.s); }
+        out[k] = r; nout[k] = n;
+    }
+    for (int k = 0; k < 3; k++) sl_free(&R[k]);
+    if (!ok) snprintf(err, errn, "Preview chains: the final unions are refused by the port");
+    return ok;
+}
+
 /* ============================================================================================ top level */
 static void pock_free(Pock *C) {
     ShL *ls[] = { &C->M, &C->tcr, &C->mat_all, &C->bull_all, &C->cur, &C->c3c0, &C->c3e8, &C->mat, &C->bull, &C->s3, &C->air };
     for (unsigned k = 0; k < sizeof ls / sizeof *ls; k++) sl_free(ls[k]);
-    free(C->T.r); free(C->bl); free(C->win1.e); free(C->win2.e);
+    free(C->T.r); free(C->bl); free(C->win1.e); free(C->win2.e); free(C->chn);
 }
 /* MCCECalcDynPock body (FUN_180011710 / FUN_1800124d0, mcce_engines.md B.5) on shape lists: S1 = A (motion), S2 = B (material),
    S3 = T3 (taken over); prev = the caller's previous-position entity P+0x118 (pock+0x120; NULL = none: FUN_180012390 fills it
    from AIR). Returns the finished Pock (records in C->T); the caller frees A / B and the Pock. */
-static Pock *dyn_pock_run(const McceParm *pin, ShL A, ShL B, ShL T3, const Ent *prev) {
+static Pock *dyn_pock_run_chn(const McceParm *pin, ShL A, ShL B, ShL T3, const Ent *prev, const P2 *chn, int nchn);
+static Pock *dyn_pock_run(const McceParm *pin, ShL A, ShL B, ShL T3, const Ent *prev) { return dyn_pock_run_chn(pin, A, B, T3, prev, NULL, 0); }
+/* chn: the 'P' entities of S1 / S2 that FUN_180012000 (l.15444-15519, called l.12289-12290) takes out into C+0x648 (FUN_18002b840
+   l.28069-28100) */
+static Pock *dyn_pock_run_chn(const McceParm *pin, ShL A, ShL B, ShL T3, const Ent *prev, const P2 *chn, int nchn) {
     Pock *C = calloc(1, sizeof(Pock));
     C->P = *pin; parm_derive(&C->P);
     McceParm *P = &C->P;
@@ -8647,6 +9475,7 @@ static Pock *dyn_pock_run(const McceParm *pin, ShL A, ShL B, ShL T3, const Ent *
         rect_keep = rect_sh(bb[0] - m, bb[1] - m, bb[2] + m, bb[3] + m, 0);
     }
     C->s3 = T3; T3.s = NULL; T3.n = 0;
+    if (nchn > 0) { C->chn = malloc(sizeof(P2) * (size_t)nchn); memcpy(C->chn, chn, sizeof(P2) * (size_t)nchn); C->nchn = nchn; }
     /* FUN_180012390 (l.15564-15617): previous position = first entity of the first non-island AIR shape, z = depth + 1
        (the AIR outer is the START_FACING rectangle, kept with its own entity order: FUN_180124c50) */
     memset(&C->prev, 0, sizeof C->prev);
@@ -8667,7 +9496,13 @@ int mcce_calc_dyn_pock(const McceParm *pin, const McceBnd *s1, int n1, const Mcc
     mcce_trace_input(pin, s1, n1, s2, n2, s3, n3);   /* ours: MCCE_DUMPIN (mcce_trace.c) */
     if (mcce_trace_recs_in(out, nout)) return 1;     /* ours: MCCE_RECSIN = records of the original engine (tools/peloader --dyn --raw) */
     ShL A = bnds_to_sl(s1, n1, 0), B = bnds_to_sl(s2, n2, 0), T3 = bnds_to_sl(s3, n3, 0);
-    Pock *C = dyn_pock_run(pin, A, B, T3, NULL);
+    /* point bounds (one entity, length 0): CHST2DWorkItemDyn::PreprocessEntryChains FUN_1802b7e80 (dyn l.3611-3650) moves every S3 bound with
+       count 1 and length 0.0 to the end of S1, then FUN_180012000 (l.15444-15519) takes every 'P' entity of S1 then S2 into chn and erases
+       the emptied shapes: so chn = the point bounds in S3 order (S1 / S2 carry no 'P' here; bnds_to_sl skips one-point bounds) */
+    P2 *chn = NULL; int nchn = 0;
+    for (int i = 0; i < n3; i++) if (s3[i].n == 1 && s3[i].ne == 0) { chn = realloc(chn, sizeof(P2) * (size_t)(nchn + 1)); chn[nchn++] = p2(s3[i].xy[0], s3[i].xy[1]); }
+    Pock *C = dyn_pock_run_chn(pin, A, B, T3, NULL, chn, nchn);
+    free(chn);
     McceParm *P = &C->P;
     if (C->nd[0]) { snprintf(err, errn, "%s", C->nd); *out = NULL; *nout = 0; sl_free(&A); sl_free(&B); pock_free(C); free(C); return 0; }   /* ours: NOT DECODED entry */
     if (mcce_abort) { snprintf(err, errn, "cancelled"); *out = NULL; *nout = 0; sl_free(&A); sl_free(&B); pock_free(C); free(C); return 0; }   /* ours: Cancel */

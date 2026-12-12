@@ -62,6 +62,8 @@ int occt_brep_mesh(const uint8_t *b, size_t n, double deflection, float **tri, c
 int occt_brep_mesh_faces(const uint8_t *b, size_t n, double deflection, float **tri, int **fntri, int *nface, char *err, size_t errn);
 /* the same, 9 doubles per triangle, for the 3D toolpaths' drive mesh (occt_mesh_xt) */
 int occt_brep_drive(const uint8_t *b, size_t n, double deflection, double **tri, char *err, size_t errn);
+/* the same for faces SEL[0..nsel) only (TopExp_Explorer face order = occt_brep_topo's) - a picked face of a brick made here (TPR-7) */
+int occt_brep_drive_faces(const uint8_t *b, size_t n, double deflection, const int *sel, int nsel, double **tri, char *err, size_t errn);
 int occt_brep_edges(const uint8_t *b, size_t n, XtBEdge **out, int *nskip);   /* lines and circles, as xt_brep_edges */
 int occt_brep_topo(const uint8_t *b, size_t n, BTopo *t);                     /* over occt_brep_edges' numbers; returns the face count, 0 on failure */
 int occt_brep_faces(const uint8_t *b, size_t n, OpFace **out, int *nout, char *err, size_t errn);

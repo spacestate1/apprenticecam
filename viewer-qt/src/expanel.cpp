@@ -25,10 +25,9 @@ extern bool g_qt_scripting;                           /* mainwindow.cpp */
    keys are not implemented); icon-only buttons are labelled with their tooltip titles (resx
    MCGeomSld.UI.Solids.Extrude.SolidsExtrudeManagerViewToolTips). Colours as mcamui: an expander's text rgb(30,50,135), a
    validation error rgb(200,30,30) (label + 1.5 px border, its text as the tooltip), a disabled control greyed. Numbers
-   as nuklear's property box shows them: 2 decimals (vendor/nuklear.h NK_MAX_FLOAT_PRECISION); the EvaluatorBox's own
-   format is NOT DECODED. */
+   as the EvaluatorBox shows them: F<n_places_an> (num below). */
 static const char *ERR_CSS = "border: 1.5px solid rgb(200,30,30);";
-static QString num(double v) { return QString::asprintf("%.2f", v); }
+static QString num(double v) { char b[64]; return QString::fromUtf8(cui_panel_num(v, b, sizeof b)); }   /* the EvaluatorBox text: F<n_places_an> (cui_panel_num, formats/units.md 11) */
 static void setErr(QWidget *w, const char *err, QLabel *lab = nullptr) {
     w->setStyleSheet(err ? QString("%1 { %2 }").arg(w->metaObject()->className(), ERR_CSS) : QString());
     w->setToolTip(err ? QString::fromUtf8(err) : QString());

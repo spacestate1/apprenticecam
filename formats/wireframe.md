@@ -724,6 +724,23 @@ Modes (enum read from code; names from the .NET tooltip list, which uses the sam
     `ValueTextBoxOnGotKeyboardFocus` and references `SelectAll`; its IL was not read - the .NET runtime for ilspycmd is missing here).
     Here a click into a box puts the cursor at the click, so typing "24" after "0.00" gives 0.0024 (shown as 0.00).
 
+- Negative sizes, rubber band, prompts (2026-12-12; tutorial video bs5zE-IUq14 "Height -1.9"):
+  - The boxes are `FunctionPanelEditableDouble(key, v, -1e38, 1e38)` (mccad FUN_1800df740 Width / FUN_1800df830 Height): a typed
+    negative size is kept (before: clamped to 0). Every size test is `locked && ABS(v) > tol_exref` (sketcher_rect.c :265-279,
+    :602-616), so a negative locked size counts: one click places it, and codes 8 / 9 with the first corner make it at once
+    (:753-803) - e.g. W = 4, Tab, H = -1.9, Enter after the first corner = the 4 x -1.9 rectangle at once.
+  - The rubber band after the first corner (type 2, ln_style 2) is drawn by draw_rubber_band -> FUN_180331dd0 (decomp/rubber/rb.c:371-430):
+    the four sides with drw_3d_ln_xor in colour 15 (8 on a colour-15 background), set_gl_style(2) = the 0x3333 stipple. Here: that colour
+    and stipple, not XOR (ours, as draw_fast_marker). FUN_18033dd80 case 2 (rb.c:1942-1955) writes the status bar: opmanres 3111
+    "Width = %s" + 3112 "; Height = %s" with make_rstr(ABS(delta), n_places_an) (UpdateStatusBarText). The panel's boxes are NOT written
+    while dragging in 2017 (only at the second corner, :526-588) - the video's live boxes are Mastercam 2020.
+  - Prompt after the first corner: 0x16d0 (5840) "Select position of second corner", 0x16d5 (5845) with Anchor to center (:619-623);
+    5847 "Select new position for second corner" belongs to the Points button 2 (code 5, :682) only (before: 5847 here).
+  - Cancel (code 2, :665-667) goes to LAB_1801e5218 -> rect_set_rents_color(main) + rect_free_rents: the live rectangle is kept, as Esc
+    (unchanged here; the video's Cancel is 2020).
+  - Port: cui_geo.c G_RECT (geo_steps, geo_prompt, the exec, geo_cursor_update's status text, geo_ov_extra with cui_overlay.c
+    ov_seg_pat). Tests: tools/tests/vid_input_test.sh rect_wneg / rect_status / rect_akey.
+
 ## Rectangular Shapes (create_rectangle @1800830d0; dialog CRectShapes FUN_18007fad0, res 0x190e/0x190c)
 
 - Param struct (DAT_1806a46a0, persistent defaults at DAT_18064c670, all zero except anchor) [code: FUN_1800827e0/FUN_180082d60, static data read from mccad.dll]:
@@ -1152,6 +1169,21 @@ Entry `sketcher_chamfer_2` @180211fc0 → body `FUN_180210bb0`. The worker is `F
 - Input: pick one entity (line/arc/spline/NURBS, mask 0x8e family), then a point indicating the side (`read_cursor_pos`), unless direction==2 [code FUN_180019db0].
 - Geometry (FUN_180018230) [code]: copy i offset by i·distance. Lines/arcs: `gt_offset` in the entity's plane (arcs: error if radius would become <= 0, message shows the limit value). Splines: FUN_180019320. Arcs require the construction plane parallel to the arc plane (`views_parallel`), else error 0xf5f. In 2D construction mode the result is squashed to construction depth. Spline side picked via tangent × view normal (FUN_180017f80).
 
+- Live preview (2026-12-12, video bs5zE-IUq14): after the side pick the result is the Xform preview; a dialog change (0x66) makes it
+  again from the same entity / side (do_xform_offset.c:120-131, FUN_18001a130 while XfTempPreview < 2); Apply 0x65 commits
+  (FUN_180019990(1)); the dialog's Cancel (100) deletes it (FUN_180019950); Esc (get_event 2) forces 0x65 = commits once a pick made the
+  preview (+0xa12 = 1, :140-150), else 100. Port: cui_geo.c geo_live_kind G_OFFSET (LV_LIVE | LV_REBUILD | LV_ESC_DROP | LV_MAINCOL)
+  + geo_escape. Tests: vid_input_test.sh off_esc / off_cancel.
+- Preview colours (2nd pass): the results are stored as copies of the entity with sel bit 8 (store_ent(.., bits | 8, its colour),
+  :1629-1631 - result colour) and, Copy (mode != 0), the entity gets bit 2 (LAB_180019052 :1772-1776 - group colour; Move blanks it,
+  XfBlankEntity); find_color draws them in Result / Group color (config 5031 / 5010) while 5044 is on. OK / Esc = FUN_180019990(1)
+  keeps the marks; the next entity (FUN_180019db0 -> FUN_180019990(0)) turns them off (:600-630); the command starts with
+  XfClearBITS(1, 2, 8, 4, 0) (:91). Port: cui_geo.c G_OFFSET exec (xf_mark_ent), the next pick / geo_start reset the marks, the commit
+  keeps the entity's colour (geo_live_commit no longer recolours Offset); Cancel (100: FUN_180019950 -> XfDeletePreview(1), mccore 0x1808dfc00, dumped
+  2026-12-12): UndoTransTerminate takes the results (and their mark 8) away; with 1 it skips set_clr_sel_bits_all, so the original's
+  mark 2 afterwards depends on UndoTransTerminate's sel-bit undo - NOT DECODED, ours clears every mark (a rebuild marks again).
+  Test: vid_input_test.sh off_marks.
+
 ## Offset Chains (do_xform_offset_ctour @18001cd70, dialog CXfOffsetContourDlg)
 
 - Param struct `DAT_1802429e0` [code; .data + init]:
@@ -1171,6 +1203,10 @@ Entry `sketcher_chamfer_2` @180211fc0 → body `FUN_180210bb0`. The worker is `F
   decomp/xform/gaps/oninit.c) sets +0x5090 and posts 0x66 in every round, so OK / Esc commit and Apply is enabled from the start. PORTED
   (cui_geo.c geo_xmod; scene wf offsetc_apply). Esc = the forced 0x65 (bVar1, l.150-160): OK while +0x5090 is set - i.e. always here
   (scene offsetc_esc re-blessed: Esc now commits).
+- Colours (2026-12-12): the pieces are stored by FUN_18001cb20 with store_ent(.., sel 8, main_color) and the main attributes; the
+  commit FUN_18001c890 (do_xform_offset_ctour.c:689-757) recolours nothing (XfApplyColorLevelToResult only with the result
+  attributes, +0x1e). Port: built in the main colour, geo_live_commit leaves Offset Chains alone; the preview's result mark 8 (the
+  result colour while previewed) is NOT PORTED.
 - Geometry: per chain and side FUN_18001c220(chain, 'L'|'R', copies, distance) for planar chains; 3D chains (ctour_3d) use FUN_18001c4c0 with depth/angle. `min_fil_ang` saved/restored around the call [code].
 
 ## Close Arc (close_arc @180062370)
@@ -1646,7 +1682,9 @@ coordinates relative to O, expressed in the Top view; Top: a translation by -O),
 lines / arcs / splines / NURBS -> FUN_18002f170 (R l.949; other types: "(trav) (unsupported entity type)"). Originals: Move ->
 blanked + bit 2; Copy -> bit 2, drawn. Status "Rolling..." (mccadutilres 3914) with a percentage per chain. Results: bit 8,
 bits 2 / 4 off, the source entity's attributes / colour / level; every result is mapped back by FUN_1800305b0 (RB l.241: Top
--> V, + O).
+-> V, + O). The 0x65 commit FUN_18002c8a0 (decomp/xform/mccadutil_xform.c:5333-5420) recolours nothing (XfApplyColorLevelToResult
+only with the Result attributes, +0x5c): fixed 2026-12-12 (vid-input) - geo_live_commit used to put the main colour on Roll's
+results (test vid_input_test.sh roll_col).
 
 **The point map** M(p) = FUN_180030150 (RB l.200), a = P+0x18 x pi/180 (0 when within 1e-6 of 2 pi, R l.1388 / RC l.115),
 s_roll = +1 for CCW, -1 for CW; s_un = -s_roll. All in the roll frame (Top view coordinates, so no world_to_view change):
@@ -2656,3 +2694,58 @@ hooked through a trampoline of its first 18 position-independent bytes) and in c
 print each Newton step's FUN_1806faa70 / eval output of the projection starting at u.
 
 Not checked against Mastercam itself (no Windows run): the drawing, the save / reload in Mastercam, the delete of a surface curve.
+
+## Video rebuild fixes (vid-wire, 2026-12-12)
+
+### Line Endpoints: Tangent (sketcher_line_1.c FUN_1801913b0; mccore kernels in decomp/wfacc/core_kernels2.c)
+- 2017's panel (wireframelineendpointsmanagerview.baml): Mode Freeform (+ Tangent check), Horizontal, Vertical; Type Two endpoints /
+  Multi-line. No Midpoint (2020 only). The view model ctor sets Tangent.IsEnabled = true; default tangent 1 (FUN_1800bfd20).
+- FUN_18018f700: Tangent and not H/V -> get_event mask 0x1000c90b, entity mask 0x8c (arcs, splines, NURBS); after an arc pick the
+  second pick's mask is 4 (arcs), after a non-arc points only. Click order: AutoCursor point, else an entity (event 2), else free point.
+- The pick state local_8498: per end "picked" + "on an entity", its pick point and t (local_8450). Create dispatch LAB_1801936be:
+  both ends arcs -> createLineTangentTo2Arcs (@975); one arc + angle and length locked -> createLineTangentToArcAtAngle mode 0 (two
+  candidates, select_ent prompt 6667 "Select a line"); angle unlocked -> createLineTangentToArcEndAtPoint (@1429) with the length =
+  the locked one else CalcTanLength (mccore @18025b470: |pt - tang_ent_thru_pt| or 1.0); angle locked -> FUN_180190d10 (mode 1 from
+  the arc / 2 to it, panel length raised to tol). Afterwards FUN_180190bb0 writes length / angle into fields not hard-locked.
+- Kernels: tang_ent_at_angle @5344 (Newton on C' x the normal of the angle, |f| < 2e-7, 100 steps); tang_ent_thru_pt @5432 (end
+  shortcuts within tol, Newton on cross(C', P - C)). Messages 5716 / 5718 / 5307 / 5308 (mccoreres).
+- Mouse move with point 1 on an arc: rubber band 0x20 (rb.c 1541-1620) moves t along with the cursor (sel_dist gate +0x1c0).
+- Ported: viewer/core_ui/cui_geo.c lt_* / geo_lt_*. NOT PORTED: splines (refused with a message), arcs off the XY plane, the
+  AutoHighlight branch of rubber band 0x20, closest_pt's tie. Multi-line (bVar30, sketcher_line_1.c:573) is read only by the point-line
+  path (:742): a tangent line never continues a Multi-line and stays live (geo_live_start keeps it; scene ltan_multi_live).
+- AutoCursor defaults (CFastData ctor, mccore FUN_1804de710 from the static initializer FUN_180002e50): Origin, Center, Endpoint,
+  Intersect, Midpoint, Point, Quadrant, Horiz Vert, TmpMidPnt on; Tangent, Perpendicular, Nearest, Angle off; Angle Value 15.0. The
+  user's hive (Mastercam 2017\Auto Cursor) holds the same. Ours had all on and step 1.0: fixed (cui_snap.c ac_snap / ac_ang_step).
+- get_event's click (mccore_getevent_msgs.c:518-525, 630, 670): Alt held skips the AutoCursor point (so with Nearest on Alt+click
+  reaches the arc); Ctrl held (DAT_1812f1879 = 1 inside get_event) skips the AutoCursor and the entity / solid bits: a free point.
+  Ported for the Line Endpoints Tangent pick (geo_click_alt from mainwindow; Ctrl -> no tangent pick); the generic click path keeps
+  its own handling (not changed here).
+
+### Divide (FUN_18004e810 mccadutil, dumped 2026-12-12)
+- The hits: every displayed curve via FUN_18004e2a0 (intersect_ents, 5x5 seeds, 1x1 for two lines), the nearer on each side of the
+  pick t by 3D distance; only strictly inside (t1 + tol, t2 - tol); on an arc a hit with |sw t| r < tol from that end is dropped.
+  (Ours used 1e-9 margins: the zero-length line in the video rebuild.)
+- Trim: no hit -> delete_ent. Lines FUN_18004d690 / arcs FUN_18004d0b0: two hits -> the original record rewritten start -> left hit,
+  store_ent right hit -> end (ours made both pieces new: the "old id" pick failure); one hit -> the original rewritten (a line from its
+  old end, an arc keeps its direction). Re-read 2026-12-12: left hit missing (P4 = the start) -> the line rewritten old end -> right hit
+  (confirmed from the decompile: start := old end, end := P5). Right hit missing: settled with the disassembly (DisasmAt 18004d690..18004dbf0,
+  2026-12-12, 18004d9ba-18004da68): |P5 - start| > |P5 - end| (P5 = the end here) -> start := P4, end := old start (the kept piece,
+  reversed) - as ours; the decompile's "old end -> P4" was the other branch merged in. Both single-hit cases confirmed.
+- The 44.98 deg arc of the rebuild: the lines were 6.6e-9 off tangency (drawn without Tangent). Guess (the video part itself not re-run); scene
+  div_tan_arc: with the ported tangent lines the arc comes out 270.00 deg (dump precision 0.01).
+
+### Offset Contour (mccadutilres dialog 6460; do_xform_offset_ctour.c)
+- Panel title "Offset Contour" (the dialog caption; ribbon button "Chains"); groups in the dialog's order: # (copies), Mode
+  (Move / Copy / Join / Slot), Distances (bitmaps 25202 / 25204 / 25201 + distance / depth / angle, Absolute / Incremental,
+  Direction), Corners, the unnamed group (Infinite Look Ahead, Tolerance, Max depth).
+- Join (mode 2): FUN_180021520 -> the CXfOffsetJoin init (do_xform_offset.c:2595): join flag = mode >= 2 and an open chain; per copy
+  FUN_18001cb20 (offsetc_store.c:670: first stored start / last stored end), FUN_180021200 (swap if |S - from| > |k d| + 10 tol),
+  FUN_18001ffa0 (:2148: lines from the chain ends for copy 1, else from the last copy's ends, each when longer than tol).
+- Slot (mode 3, one copy; FUN_1800204c0 do_xform_offset.c:2688-3043, ported as ofc_slot): the join lines in groups of 2 per chain (4
+  with Direction both; nothing when the count is no multiple); per end the pair A / B (one side: A with itself; both: [k] and [2 + k]);
+  a slot end when both start at the same point, are as long (tol) and A's end, start and B's end are collinear (1e-6 / pi): one side -
+  the semicircle on A as diameter, both - centre the chain end, r |A|; start angle angle(As - Ae), sweep pi; FUN_18001fe00 (mccadutil
+  dump 2026-12-12) negates the sweep when the arc midpoint is farther than r + 10 tol from centre + r x the chain's outward tangent at
+  that end (FUN_180021520: tan_on_ent_from_t, outward = -start direction / +end direction). Lines deleted, the arc stored with A's
+  attributes. Both sides and not a slot end (LAB_180020d58): JoinEptrs({A, B}) - ported with Join
+  Entities' line branch (ofc_join_lines). No scene reaches it (a straight or arc chain end always gives a slot end).

@@ -2211,6 +2211,19 @@ void hv_copy_free(HvCopy *c)
     for (unsigned i = 0; i < sizeof vo / sizeof *vo; i++) free(PTR(c->raw, vo[i]));
     free(c);
 }
+double hv_copy_loop_dia(HvCopy *cp)
+{
+    u8 *C = cp->raw; int nl = (int)((PTR(C, 0x50) - PTR(C, 0x48)) / 8), w = -1;
+    for (int i = 0; i < nl && w < 0; i++) if (((double *)PTR(C, 0x48))[i] == F64(C, 0x60)) w = i;
+    if (w < 0) return 0.0;
+    u8 *p0 = ((u8 **)PTR(C, 0x30))[w], *v = p0; int n = 0, cap = 64; double *xy = malloc(sizeof(double) * 2 * cap), best = 0.0;
+    #define NEXTV(x) PTR(PTR(PTR((x), 0x38), 8), 0x20)
+    do { if (n == cap) xy = realloc(xy, sizeof(double) * 2 * (cap *= 2)); xy[2 * n] = F64(v, 0); xy[2 * n + 1] = F64(v, 8); n++; v = NEXTV(v); } while (v != p0);
+    #undef NEXTV
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) { double d = hypot(xy[2 * i] - xy[2 * j], xy[2 * i + 1] - xy[2 * j + 1]); if (d > best) best = d; }
+    free(xy);
+    return best;
+}
 static void cvec(u8 *C, int o, int n, int sz)
 {
     free(PTR(C, o));
@@ -2917,15 +2930,35 @@ static HvEl *el_merge(HvEl *before, const HvEl *a, const HvEl *b, const int *ev,
 
 /* FUN_180554a20 (hv l.14280): the site indices of the loop of vertex node B under node best (r9 = best, r8 = B in the call from
    FUN_180554c70; disassembly 180554a4a), stepping across the bottlenecks not above best; returns the lowest one met */
+/* FUN_1805549c0 (hv l.14258): the loop indices below node n - down its +0x58 nodes while a bottleneck, each +0x60 subtree first -
+   then the vertex node's +0x38 edge's left site's loop */
+static int loops_below(u8 *n, int **v, int *nv, int *cap, int depth)
+{
+    if (depth > 10000) return 0;
+    while (I32(n, 0x18) == 3) {
+        if (PTR(n, 0x60) != NULL && !loops_below(PTR(n, 0x60), v, nv, cap, depth + 1)) return 0;
+        n = PTR(n, 0x58);
+        if (!n) return 0;
+    }
+    if (*nv == *cap) { *cap *= 2; *v = realloc(*v, sizeof(int) * *cap); if (!*v) abort(); }
+    (*v)[(*nv)++] = I32(PTR(PTR(n, 0x38), 8), 0x40);
+    return 1;
+}
 static int loop_sites(u8 *C, int **out, int *n, u8 *B, u8 *best)
 {
     u8 *s0;
     if (PTR(best, 0x60) == NULL) s0 = PTR(PTR(best, 0x20), 8);
     else {
-        if (I32(B, 0x18) == 3) return -1;      /* FUN_1805549c0 (the children's loops): not reached from FUN_180557f60 (B is a vertex node) */
-        int lp = I32(PTR(PTR(B, 0x38), 8), 0x40);
+        /* FUN_180554a20 hv l.14295-14336: the loops below B (B down its +0x58 nodes while a bottleneck, each +0x60 subtree by
+           FUN_1805549c0 first, then the vertex node's site loop); start on best's +0x20 edge's site when its loop is one of them, else
+           on its +0x28 edge's site. A vertex node B gives its own loop only (the t = 0 specs of FUN_180557f60) */
+        int nlp = 0, clp = 8, *lps = malloc(sizeof(int) * clp);
+        if (!lps) abort();
+        if (!loops_below(B, &lps, &nlp, &clp, 0)) { free(lps); return -1; }
         s0 = PTR(PTR(best, 0x20), 8);
-        if (I32(s0, 0x40) != lp) s0 = PTR(PTR(best, 0x28), 8);
+        int j = 0; while (j < nlp && I32(s0, 0x40) != lps[j]) j++;
+        if (j == nlp) s0 = PTR(PTR(best, 0x28), 8);
+        free(lps);
     }
     int cap = 64; *out = malloc(cap * sizeof **out); *n = 0;
     if (!*out) abort();
@@ -3101,6 +3134,202 @@ int hv_offset_region(HvCopy *cp, const HvWriter *w, double tau, double mindev, d
         u8 *B = ((u8 **)PTR(C, 0x30))[i];
         int kind = 0x1f - (F64(C, 0x60) == ((double *)PTR(C, 0x48))[i]);
         int r = hv_offset_loop(cp, w, B, PTR(B, 0x48), 0.0, tau, mindev, maxrad, minrad, minchord, kind, p9);
+        if (r != 1) return r;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ stage 5: the passes at t > 0 (FUN_180555f60, hv l.15127-15295)
+ * The Area Clearance pass positions (formats/area_mill.md 11.3): per loop its t = 0 spec, then FUN_180555960 along the chain from the
+ * loop's vertex node to its +0x48 node; then, until every bottleneck node has run, each node whose chains in have all arrived runs its
+ * chains out (+0x48, and +0x50 when +0x60 is empty). The per-node state (FUN_1805566b0 / FUN_180556c20, 0x30 bytes): +0 / +8 the radii
+ * stored by the chains in (-1 = none yet), +0x10 the spec indices the next pass waits for, +0x28 how many chains out have run. */
+
+/* FUN_180555490 (hv l.14728; disassembly 180555490-1805557f5): the clearance in [lo, hi] where edge e lies exactly E from P, by
+   halving until the distance is within prec of E; g when the halving stalls (the DLL logs "XoiEdge::ReverseEval : Failed. rmid");
+   lo for the constant-clearance kinds 3 / 6 */
+static double rev_eval(u8 *e, const double *P, double E, double lo, double hi, double prec, double g, int *ok)
+{
+    int k = I32(e, 0);
+    if (k == 3 || k == 6) return lo;
+    for (;;) {
+        double mid = (lo + hi) * 0.5, Q[2];
+        if (mid == lo || mid == hi || isnan(mid)) return g;       /* ucomisd je: NaN takes it too */
+        if (!cedge_at(Q, e, mid)) { *ok = 0; return g; }
+        double dy = Q[1] - P[1], dx = Q[0] - P[0], d = sqrt(dy * dy + dx * dx) - E;
+        if (d > 0.0) hi = mid; else lo = mid;
+        if (!(fabs(d) > prec)) return mid;
+    }
+}
+/* FUN_180555800 (hv l.14832; disassembly 180555800-180555957): from P = edge e's point at clearance r, the edges are followed upwards
+   while the next node is neither a top nor a bottleneck node (kinds 2 / 3) and lies closer to P than E; the limit is the clearance
+   where the edge reached lies E from P (FUN_180555490 between max(its start, r) and its end), min'ed with g; a chain that reaches such
+   a node first gives no limit (g) */
+static double chain_limit(u8 *e, double r, double g, double E, double prec, int *ok)
+{
+    double P[2];
+    if (!cedge_at(P, e, r)) { *ok = 0; return g; }
+    u8 *nd;
+    for (;;) {
+        nd = PTR(e, 0x20);
+        if ((unsigned)(I32(nd, 0x18) - 2) <= 1) break;
+        double dy = F64(nd, 8) - P[1], dx = F64(nd, 0) - P[0];
+        if (sqrt(dy * dy + dx * dx) >= E) break;
+        e = PTR(nd, 0x38);
+    }
+    double dy = F64(nd, 8) - P[1], dx = F64(nd, 0) - P[0];
+    if (!(sqrt(dy * dy + dx * dx) >= E)) return g;
+    double s0 = F64(PTR(e, 0x18), 0x10), lo = s0 <= r || isnan(s0) || isnan(r) ? r : s0;
+    double x = rev_eval(e, P, E, lo, F64(nd, 0x10), prec, g, ok);
+    return x < g ? x : g;
+}
+typedef struct { int *v, n, cap; } HvIv;
+static void iv_push(HvIv *a, int x)
+{
+    if (a->n == a->cap) { a->cap = a->cap ? 2 * a->cap : 8; a->v = realloc(a->v, sizeof(int) * a->cap); if (!a->v) abort(); }
+    a->v[a->n++] = x;
+}
+typedef struct { double r0, r1; HvIv L; int cnt; } HvNs;
+typedef struct { HvSpec *s; int n, cap; } HvSv;
+static void sv_push(HvSv *a, u8 *B, u8 *best, double t, double g, const HvIv *pre)
+{
+    if (a->n == a->cap) { a->cap = a->cap ? 2 * a->cap : 16; a->s = realloc(a->s, sizeof(HvSpec) * a->cap); if (!a->s) abort(); }
+    HvSpec *p = &a->s[a->n++];
+    p->B = B; p->best = best; p->t = t; p->g = g; p->npre = pre ? pre->n : 0;
+    p->pre = malloc(sizeof(int) * (p->npre + 1)); if (!p->pre) abort();
+    if (p->npre) memcpy(p->pre, pre->v, sizeof(int) * p->npre);
+}
+/* FUN_180554c70 (hv l.14394) on FUN_180554a20's sites (loop_sites): per site its crossing edge, walked up past the nodes at or below
+   r; consecutive repeats dropped */
+static int cross_edges(u8 *C, u8 *from, u8 *to, double r, HvIv *ev)
+{
+    int *sv = NULL, ns = 0;
+    if (loop_sites(C, &sv, &ns, from, to) < 0) { free(sv); return 0; }
+    u8 *last = NULL;
+    for (int i = 0; i < ns; i++) {
+        u8 *e = PTR(PTR(PTR(C, 0x18) + (ptrdiff_t)sv[i] * 0x50, 0x20), 0x38);
+        while (F64(PTR(e, 0x20), 0x10) <= r) {
+            u8 *m = PTR(e, 0x20), *x = PTR(m, 0x40);
+            if (x == NULL || e == PTR(m, 0x28)) x = PTR(m, 0x38);
+            e = x;
+        }
+        if (e != last) { iv_push(ev, (int)((e - PTR(C, 0xe0)) / 0x28)); last = e; }
+    }
+    free(sv);
+    return 1;
+}
+/* FUN_180555960 (hv l.14870-15123): the passes along the chain from node `from` to node `to`; S1 / E1 / tau1 for the first pass of a
+   loop's chain (FirstStep / RadExtra / CornerTolerance as FUN_180555f60's caller gives them), S / E / tau after it. 0 where the DLL
+   asserts ("voronoi\xoipositionoffsets.cpp" 0xba: more passes than its bound) or reads an index it never wrote */
+static int chain_run(u8 *C, HvSv *sp, HvNs *st, u8 *from, u8 *to, double S1, double E1, double tau1, double S, double E, double tau)
+{
+    HvIv L = { 0 };
+    double r = S1;
+    int fk = I32(from, 0x18), ok = 1;
+    if (fk == 4) iv_push(&L, sp->n - 1);
+    else {
+        if (fk != 3) return 0;
+        HvNs *s = &st[(from - PTR(C, 0xb0)) / 0x78];
+        for (int i = 0; i < s->L.n; i++) iv_push(&L, s->L.v[i]);
+        if (PTR(from, 0x60) == NULL) { r = s->r0; s->cnt += (to != PTR(from, 0x48)) + 1; }
+        else { r = s->r1 < s->r0 ? s->r1 : s->r0; s->cnt = 3; }
+    }
+    double hi0 = F64(to, 0x10);
+    if (r < hi0) {
+        double lo0 = fk == 4 ? 0.0 : F64(from, 0x70), fr = F64(from, 0x10), h68 = F64(to, 0x68);
+        double hiB = h68 <= hi0 && hi0 != h68 ? h68 : hi0;
+        double loB = lo0 < fr || lo0 == fr ? fr : lo0;
+        double m = (hiB - loB) * 0.3333333333333333, rab = F64(C, 0x88);
+        if (rab <= m && m != rab) m = rab;
+        double top = hiB - m, bot = loB + m;
+        int guard = (int)((((hi0 - fr) - (S1 - tau1)) + 1.0) / (S - tau)) + 0xb;
+        if (r < bot) r = bot;
+        double Ec = E1, tc = tau1;
+        while (r < top) {
+            HvIv ev = { 0 };
+            if (!cross_edges(C, from, to, r, &ev)) { free(ev.v); free(L.v); return 0; }
+            double g = top;
+            for (int i = 0; i < ev.n && ok; i++) g = chain_limit(PTR(C, 0xe0) + (ptrdiff_t)ev.v[i] * 0x28, r, g, Ec, F64(C, 0x80), &ok);
+            free(ev.v);
+            if (!ok) { free(L.v); return 0; }
+            double t = g - tc;
+            if (!(bot <= t)) t = bot;
+            sv_push(sp, from, to, t, g, &L);
+            L.n = 0; iv_push(&L, sp->n - 1);
+            r = t + S;
+            if (--guard < 0) { free(L.v); return 0; }
+            Ec = E; tc = tau;
+        }
+        if (r < F64(to, 0x10)) r = F64(to, 0x10);
+    }
+    if (I32(to, 0x18) == 3) {
+        HvNs *s = &st[(to - PTR(C, 0xb0)) / 0x78];
+        if (PTR(to, 0x60) == NULL) s->r0 = r;
+        else if (s->r0 == -1.0) s->r0 = r;
+        else s->r1 = r;
+        for (int i = 0; i < L.n; i++) iv_push(&s->L, L.v[i]);
+    }
+    free(L.v);
+    return 1;
+}
+int hv_passes(HvCopy *cp, double S1, double E1, double tau1, double S, double E, double tau, double tau0, HvSpec **out, int *nout)
+{
+    u8 *C = cp->raw;
+    HvSv sp = { 0 };
+    int nl = (int)((PTR(C, 0x38) - PTR(C, 0x30)) / 8), ok = 1;
+    *out = NULL; *nout = 0;
+    if (S == 0.0 && E == 0.0) {
+        for (int i = 0; i < nl; i++) { u8 *B = ((u8 **)PTR(C, 0x30))[i]; sv_push(&sp, B, PTR(B, 0x48), 0.0, tau0, NULL); }
+    } else {
+        int nb = cnt(C, 0xb0, 0x78);
+        HvNs *st = calloc((size_t)(nb > 0 ? nb : 1), sizeof *st);
+        if (!st) abort();
+        for (int i = 0; i < nb; i++) { st[i].r0 = -1.0; st[i].r1 = -1.0; }
+        for (int i = 0; i < nl && ok; i++) {
+            u8 *B = ((u8 **)PTR(C, 0x30))[i];
+            sv_push(&sp, B, PTR(B, 0x48), 0.0, tau0, NULL);
+            ok = chain_run(C, &sp, st, B, PTR(B, 0x48), S1, E1, tau1, S, E, tau);
+        }
+        int pending = nb;
+        while (ok && pending != 0) {
+            int ran = 0;
+            for (int i = 0; i < nb && ok; i++) {
+                u8 *n = PTR(C, 0xb0) + (ptrdiff_t)i * 0x78;
+                if (st[i].cnt == 0 && st[i].r0 != -1.0 && (PTR(n, 0x60) == NULL || st[i].r1 != -1.0)) {
+                    ok = chain_run(C, &sp, st, n, PTR(n, 0x48), S, E, tau, S, E, tau);
+                    if (ok && PTR(n, 0x60) == NULL) ok = chain_run(C, &sp, st, n, PTR(n, 0x50), S, E, tau, S, E, tau);
+                    pending--; ran++;
+                }
+            }
+            if (!ran) ok = 0;                          /* the DLL loops for ever here */
+        }
+        for (int i = 0; i < nb; i++) free(st[i].L.v);
+        free(st);
+    }
+    if (!ok) { hv_specs_free(sp.s, sp.n); return 0; }
+    *out = sp.s; *nout = sp.n;
+    return 1;
+}
+void hv_specs_free(HvSpec *s, int n)
+{
+    for (int i = 0; i < n; i++) free(s[i].pre);
+    free(s);
+}
+/* FUN_180406b00's loop over the specs for the pass kinds 2-4 (hp l.1999-2050, bVar3): a spec without prerequisites (a loop's t = 0
+   spec) with MaxRadius and the kind 0x1e / 0x1f of hv_offset_region (the loops in order), every other with MaxRadius -1 (no cap) and
+   kind 0x20 */
+int hv_offset_specs(HvCopy *cp, const HvWriter *w, const HvSpec *s, int n, double mindev, double maxrad, double minrad, double minchord,
+                    int p9)
+{
+    u8 *C = cp->raw;
+    int li = 0;
+    for (int i = 0; i < n; i++) {
+        int r;
+        if (s[i].npre == 0) {
+            int kind = 0x1f - (F64(C, 0x60) == ((double *)PTR(C, 0x48))[li]);
+            li++;
+            r = hv_offset_loop(cp, w, s[i].B, s[i].best, s[i].t, s[i].g, mindev, maxrad, minrad, minchord, kind, p9);
+        } else r = hv_offset_loop(cp, w, s[i].B, s[i].best, s[i].t, s[i].g, mindev, -1.0, minrad, minchord, 0x20, p9);
         if (r != 1) return r;
     }
     return 1;

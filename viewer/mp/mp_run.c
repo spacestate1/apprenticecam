@@ -18,6 +18,15 @@ void mp_rt_error(MpRun *r, int line, const char *fmt, ...)
     if (r->nerrors <= 50) fprintf(stderr, "mp: %s\n", r->err);
 }
 
+/* ours: a case the port has not decoded. The run goes on (as the DLL's own run would), but the app writes no program
+   (mp_post_part) and mp_cli exits 3: a program missing or misplacing moves must never reach a machine. */
+void mp_rt_refuse(MpRun *r, const char *what)
+{
+    mp_rt_error(r, 0, "%s: NOT DECODED - not posted", what);
+    if (!r->refused) snprintf(r->refuse_msg, sizeof r->refuse_msg, "%s", what);
+    r->refused = 1;
+}
+
 /* ------------------------------------------------------------------ symbols (mp.h) */
 int mp_var_find(const MpRun *r, const char *name) { return mp_find_var_p(r->p, name); }
 int mp_var_idx(MpRun *r, const char *name) { return mp_find_var_p(r->p, name); }

@@ -33,6 +33,9 @@ typedef int (*MpPrmCb)(void *ctx, int prmcode, const char *sparameter);
    combination id > 0 then delivers the combination's own params). -1 = NOT DECODED (lathe / wire machines, mapped
    axis combinations: see formats/mp_engine.md). */
 int mp_prm_md(const McamFile *f, int rd_mch_ent_no, MpPrmCb cb, void *ctx);
+/* ours: the file the raw records (machine, control, group) are read from instead of the part's own (NULL / "" = the part's): a part
+   without a file, or with groups changed here (mcam_saveops.h mcam_post_image). Drops the records read before */
+void mp_prm_rec_path(const char *path);
 int mp_prm_md2(const McamFile *f, int rd_mch_ent_no, int dump, const char *sparameter, MpPrmCb cb, void *ctx);
 /* debugging: the decoded machine tree / axis combinations as text (returns the length) */
 int mp_md_info(const McamFile *f, char *buf, size_t n);

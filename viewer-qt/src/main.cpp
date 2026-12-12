@@ -110,7 +110,12 @@ int main(int argc, char **argv) {
     }
     if (!qEnvironmentVariableIsSet("MCAMUI_I_ACCEPT_THE_RISK") && !risk_agreement(shot)) return 0;
 
+    /* the start-up configuration: Startup-Units (core_ui cui_startup_units_load, formats/units.md 10) gives mcamxm.config / mcamx.config and
+       the system units (FUN_1801cc690: SetUnits(item 1 of the file read)) before the configuration is read */
+    mc_units_metric = cui_startup_units_load(qEnvironmentVariableIsSet("MCAMUI_SCRIPT") || qEnvironmentVariableIsSet("MCAMUI_EVENTS") || !shot.isEmpty()
+                                             || qEnvironmentVariableIsSet("MCAMUI_TEST") || qEnvironmentVariableIsSet("MCAMUI_CLICKTEST"));
     qc_load_config();
+    cui_units_startup();
     qc_recent_load();
     MainWindow w(ui);
     w.resize(W, H);

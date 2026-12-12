@@ -14,9 +14,11 @@
  *   record per move).
  * "ours" marks glue that is not Mastercam's; [ND] marks a value written with a stand-in because its source is NOT DECODED
  * (counted in NciwStats.not_decoded, listed in nci_writer.md). */
+#include "lathe_axis.h"
 #include "nci_write.h"
 #include "mcam_grp.h"
 #include "toollib.h"
+#include "feedspeed.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,35 +243,6 @@ static const McamPlaneInfo *plane_by_id(const NciwPart *P, int id) {           /
     return NULL;
 }
 
-/* CCNCMachine::MaxToolSpindleRPM(op, NULL) @18006b850 - the port in nci_ascii.c max_tool_rpm (same rules, this index) */
-static int max_tool_rpm(const NciwPart *P, const uint8_t *op, uint32_t opn, int32_t *out) {
-    if (0x11bc + 4 > (int)opn) return 0;
-    const PRec *a = prec(P, 26, I32(op, 0x11bc));                /* AxisCombinationFromID: the subtype-26 record of that id */
-    if (!a || a->n < 0x1e50) return 0;
-    const PRec *ch = NULL;
-    for (int k = 0; k < 2 && !ch; k++) {
-        const PRec *l = prec(P, 15, I32(a->r, 0x1e48 + 4 * k));
-        if (!l) continue;
-        int cnt = I32(l->r, 0x68);
-        if (cnt < 1 || 0x70 + 4 * (size_t)cnt > l->n) continue;
-        const PRec *c = prec(P, 12, I32(l->r, 0x70 + 4 * (cnt - 1)));
-        int t = c && c->n >= 0xe8 ? I32(c->r, 0xe4) : -1;
-        if ((t >= 200 && t <= 207) || (t >= 300 && t <= 307)) ch = l;
-    }
-    if (!ch) return 0;
-    int32_t v = 0x7fffffff; int cnt = I32(ch->r, 0x68);
-    for (int i = 0; i < cnt && v == 0x7fffffff; i++) {
-        const PRec *p = prec(P, 12, I32(ch->r, 0x70 + 4 * i));
-        int t = p && p->n >= 0xe8 ? I32(p->r, 0xe4) : -1;
-        if (!p || p->n < 0x590) continue;
-        if (t == 301 || t == 203 || t == 204) v = I32(p->r, 0x50c);
-        else if (t == 303 || t == 307) v = I32(p->r, 0x58c);
-        else if (t == 304 || t == 305) v = 100000;
-    }
-    if (v == -1) return 0;
-    *out = v; return 1;
-}
-
 /* ------------------------------------------------------------------------------------------------ writer state */
 typedef struct {
     const NciwPart *P; const NciwOp *o; NciwBuf *out; NciwStats *st;
@@ -277,6 +250,9 @@ typedef struct {
     const uint8_t *tl; uint32_t tln;        /* the TL_ID record image */
     int32_t opid; int opcode;
     int in_finish;                          /* mcmill pock_in_finish while this block is written (Pocket finish sections, Move.sof 2) */
+    int dyn_entry;                          /* mccore dynEntry while this block's 1002 is written (2D High Speed, Move.dent 4) */
+    int fin_ovr;                            /* 2D High Speed finish passes (Move.dent 8 / 16 >> 3): the block written while the finish overrides hold op +0x328 /
+                                               op +0x310 (formats/hst2d_finish_passes.md 6): 1 = rpm op +0x1458 when op +0x145d, 2 = feed op +0x1450 when op +0x145c */
 } W;
 static void nd(W *w, const char *fmt, const char *what) {         /* ours: a stand-in value */
     w->st->not_decoded++;
@@ -413,6 +389,30 @@ static void wr_m33(W *w, int gcode, int moff) {                    /* 1014 @1800
     ocp(w, r, 0x18, moff, 72);
     put(w, r);
 }
+/* TapPitchCalculate @18007e500 (decomp/nciw/core_wr.c l.4506-4614): 0 unless a drill-type op (op_is_drill, 0x40, 0x68, 0x88); the tool
+   of slot op +0x544 in the internal tool system -> its assembly's main tool, RTDynamicCast to TlToolThreading (FUN_180077210, the type
+   descriptor @0x1813281d0: not a threading tool = 0); +0x970 ThreadPitch in the program's units: IsMetric() and an inch tool x 25.4,
+   inch and a metric tool / 25.4. (The lathe drills' branch, the insert's pitch, is not here: wr_l1016.)
+   Ours: the tool system = the part's tools by slot (Tool.pitch: the TlMgr archive's +0x970, else TlToolThreading::SetOpToolInfo of the
+   TL_ID, mcam_load.c), or the new tool's TL_ID record (tp_tool +4 type, +0x18 pitch, inch: threads per inch, +0x258 IsMetric). *KNOWN = 0
+   when the tool is in neither (0 returned) */
+static int op_taps(int op) { return op_is_drill(op) || op == 0x40 || op == 0x68 || op == 0x88; }
+static double tap_pitch(W *w, int metric, int *known) {
+    *known = 1;
+    if (!op_taps(w->opcode)) return 0;
+    const Tool *t = NULL;
+    const McamFile *f = w->o->f;
+    for (int i = 0; f && !w->o->tl && i < f->ntools; i++) if (f->tools[i].slot >= 0 && f->tools[i].slot == oi(w, 0x544)) { t = &f->tools[i]; break; }
+    int type, met; double v;
+    if (t) { type = t->type; met = t->is_metric != 0; v = t->pitch; }
+    else if (w->tl && w->tln >= 0x68 + 0x259) {
+        type = I16(w->tl, 0x6c); met = w->tl[0x68 + 0x258] != 0; v = D(w->tl, 0x80);
+        if (!met && v > 1e-9) v = 1.0 / v;                            /* TlToolThreading::SetOpToolInfo (decomp/mccore_tooladd.c) */
+    } else { *known = 0; return 0; }
+    if (type != 4 && type != 5 && type != 24) return 0;               /* TlToolThreading: taps and thread mills (toollib_net.md 1) */
+    if (!isfinite(v) || v <= 0) return 0;
+    return metric && !met ? v * 25.4 : !metric && met ? v / 25.4 : v;
+}
 static void wr_1016(W *w, int metric) {                             /* @18008ed40 */
     uint8_t r[NB]; rec0(w, r, 0x3f8); W32(r, 8, w->opid);
     W32(r, 0x18, w->opid); W16(r, 0x1c, oh(w, 0x2e4)); W16(r, 0x1e, (int16_t)w->opcode);
@@ -421,9 +421,8 @@ static void wr_1016(W *w, int metric) {                             /* @18008ed4
     W16(r, 0x42, (int16_t)wo); W16(r, 0x44, (int16_t)(metric != 0)); W16(r, 0x46, oh(w, 0x332));
     W16(r, 0x48, ob(w, 0x541)); ocp(w, r, 0x50, 0x2f8, 8); W32(r, 0x58, oi(w, 0x53c)); W16(r, 0x5c, ob(w, 0x540));
     W32(r, 0x60, oi(w, 0x544)); W32(r, 0x64, 0); W16(r, 0x68, oh(w, 0x5d8)); W16(r, 0x6a, oh(w, 0xb90));
-    /* TapPitchCalculate @18007e500: 0 unless a drill-type op (the tool's TlToolTap pitch from the tool system: [ND]) */
-    if (op_is_drill(w->opcode) || w->opcode == 0x40 || w->opcode == 0x68 || w->opcode == 0x88) ND("1016 tap pitch (TapPitchCalculate)");
-    WD(r, 0x70, 0);
+    int known; WD(r, 0x70, tap_pitch(w, metric, &known));
+    if (!known) ND("1016 tap pitch (the op's tool is not in the part)");
     if (op_is_oldnci(w->opcode)) ND("1016 of an 'old NCI' operation type");
     int pock = w->opcode == 3;                                      /* op +0x620.. = op +0x570.. (the Tplane view) */
     int v = find_view(w, pock ? 0x578 : 0x628, pock ? 0x572 : 0x622);   /* ms_tp_type 0x2e (5-axis) uses op +0x6d8: not made here */
@@ -503,7 +502,9 @@ static void wr_1020(W *w) {                                         /* @18008f6a
         int16_t a = oh(w, 0x95c); if (a == 1) v[0] = 1; else if (a == 2) v[1] = 1; else if (a == 3) v[2] = 1; }
     WD(r, 0x50, v[0]); WD(r, 0x58, v[1]); WD(r, 0x60, v[2]);
     W32(r, 0x70, (int32_t)(int8_t)ob(w, 0x289));
-    int32_t rpm = 0; if (max_tool_rpm(w->P, w->op, w->opn, &rpm)) W32(r, 0x74, rpm); else ND("1020 MaxToolSpindleRPM");
+    /* CCNCMachine::MaxToolSpindleRPM(op, NULL) @18006b850 (lathe_axis.c). Not printed: bnci_to_string takes the post-time value */
+    int32_t rpm = 0; char why[220];
+    if (w->o->f && la_op_tool_spindle_max(w->o->f, w->o->rec, w->o->recn, &rpm, why, sizeof why)) W32(r, 0x74, rpm); else ND("1020 MaxToolSpindleRPM");
     /* OMgetOpMaterialName: the machine group's material +0x11d0; TpMatList::MaterialByName [ND: the part's material table is
        not read - a non-empty name is taken as found]; none -> "NONE" */
     const uint8_t *mg = g;
@@ -600,8 +601,18 @@ static void wr_1002(W *w, const double first[3]) {                  /* @18008d7c
     int tv = find_view(w, 0x578, 0x572), cv = find_view(w, 0x628, 0x622);
     if (tv != cv) ND("1002 plane of a Cplane other than the Tplane (view_to_plane)");
     W16(r, 0x30, 0);
-    if (w->opcode == 0x86 || w->opcode == 0x84) ND("1002 rpm of a Dynamic op with an entry spindle speed (dynEntry)");
-    W32(r, 0x38, oi(w, 0x328)); ocp(w, r, 0x40, 0x310, 8); W16(r, 0x48, oh(w, 0x330));
+    /* +0x38 (decomp/nciw/core_wr.c l.7696-7705): op +0x1630 (record 0x1698 Ramp spindle speed) for opcode 0x86 with op[0x11c0] == 0 (style 0, Dynamic
+       Mill), dynEntry and op[0x1654] (record 0x16bc entry feeds / speeds); dynEntry = FUN_180045770's -10 before the pass's first record (Move.dent 4,
+       cam2d_dyn.c; formats/hst2d_entry_decode.md 3.1). Opcode 0x84 with dynEntry and op[0x1682]: op +0x1510 - its -10 is not written here [ND] */
+    if (w->opcode == 0x84 && ob(w, 0x1654) == 1 && ob(w, 0x1682)) ND("1002 rpm of an opcode 0x84 op with an entry spindle speed (dynEntry)");
+    if (w->opcode == 0x86 && ob(w, 0x11c0) == 0 && w->dyn_entry && ob(w, 0x1654)) W32(r, 0x38, oi(w, 0x1630));
+    /* the finish passes' blocks (Move.dent 8 / 16): FUN_180045770 (decomp/mcmill_all.c l.49907-49924) sets op +0x310 = ctour_prm +0x230 (op +0x1450)
+       with +0x23c (op +0x145c) and op +0x328 = ctour_prm +0x238 (op +0x1458) with +0x23d (op +0x145d) for a finish ctour (marker +0x33) before its
+       wr_sof; Blend Mill's FUN_1800349c0 l.37768-37776 the rpm only, before its finish block's wr_sof */
+    else if ((w->fin_ovr & 1) && ob(w, 0x145d)) W32(r, 0x38, oi(w, 0x1458));
+    else W32(r, 0x38, oi(w, 0x328));
+    if ((w->fin_ovr & 2) && ob(w, 0x145c)) ocp(w, r, 0x40, 0x1450, 8); else ocp(w, r, 0x40, 0x310, 8);
+    W16(r, 0x48, oh(w, 0x330));
     WD(r, 0x50, first[0]); WD(r, 0x58, first[1]); WD(r, 0x60, first[2]);
     /* FUN_1800a0d70 (mill, not a transform op): make_reals_0(world_to_view(home op +0x870 - Tplane origin op +0x5c0, view op +0x572)) */
     double h[3] = { od(w, 0x870) - od(w, 0x5c0), od(w, 0x878) - od(w, 0x5c8), od(w, 0x880) - od(w, 0x5d0) }, hv[3];
@@ -713,9 +724,20 @@ static void sof(W *w, const double first[3]) {                     /* bnci_wr_so
     /* FUN_180096820(op, 1): the approach reference point (op[0x150]) - [ND] wpt_to_op not ported */
     if (!op_is_multiax(w->opcode) && !op_is_no_refpt(w->opcode) && !op_is_lathe(w->opcode) && ob(w, 0x150)) ND("the approach reference point (FUN_180096820)");
 }
+/* ISCAR HEM (formats/iscar_hem.md 5): the engines write their NCI while the op holds the prm_hem feed / spindle speed (bnci_pock, bnci_face,
+   bnci_slotmill, bnci_circmill, the 2D High Speed writers swap op +0x310 / +0x328 before and restore them after) - the record read here is
+   a copy with the same swap (feedspeed.c hem_swap_record); one per thread, kept for the next op */
+static _Thread_local uint8_t *hem_rec; static _Thread_local uint32_t hem_cap;
 static void w_init(W *w, const NciwPart *P, const NciwOp *o, NciwBuf *out, NciwStats *st) {
     memset(w, 0, sizeof *w); w->P = P; w->o = o; w->out = out; w->st = st;
     w->op = o->rec && o->recn > 0x68 ? o->rec + 0x68 : NULL; w->opn = w->op ? o->recn - 0x68 : 0;
+    if (w->op) {
+        HemPrm h;
+        if (hem_read(o->rec, o->recn, &h) && hem_override(&h)) {
+            if (hem_cap < o->recn) { uint8_t *b = realloc(hem_rec, o->recn); if (b) { hem_rec = b; hem_cap = o->recn; } }
+            if (hem_cap >= o->recn) { memcpy(hem_rec, o->rec, o->recn); hem_swap_record(hem_rec, o->recn); w->op = hem_rec + 0x68; }
+        }
+    }
     w->opid = w->op ? I32(w->op, 0) : 0; w->opcode = w->op ? (uint16_t)I16(w->op, 4) : 0;
     w->tl = o->tl; w->tln = o->tln;
     if (!w->tl && w->op) w->tl = nciw_part_tl(P, oi(w, 0x544), &w->tln);
@@ -905,8 +927,7 @@ static double drill_depth(W *w, const uint8_t *tp, int vd) {
 }
 /* world_to_op(op, tp_entity, out) @1800a5690 (decomp/align/core_oplist.c l.4119): kinds 1 / 0x1b: a view-dependent point
    (tp_pt_is_viewdep(.., 0)) tp +0x98 - world_to_view(op +0x5c0, find_view_m(op +0x578)); else and kinds 2 / 3 wpt_to_op
-   @1800a5950 (decomp/mccore_opview.c l.96): world_to_view(p - op +0x5c0, find_view_m(op +0x578)), make_reals_0. Kind 0x1c (a solid
-   arc) is not ported (*nd set); any other kind leaves OUT as it is ("unknown pt id"). find_view_m resets op +0x572 to the view it
+   @1800a5950 (decomp/mccore_opview.c l.96): world_to_view(p - op +0x5c0, find_view_m(op +0x578)), make_reals_0. any other kind leaves OUT as it is ("unknown pt id"). find_view_m resets op +0x572 to the view it
    finds when that differs and is > 1: ours keeps the op's (find_view returns the stored number unless a reserved view matches) */
 static void world_to_op(W *w, const uint8_t *tp, double out[3], int *nd) {
     int16_t k = I16(tp, 0x90);
@@ -918,7 +939,12 @@ static void world_to_op(W *w, const uint8_t *tp, double out[3], int *nd) {
     } else if (k == 1 || k == 0x1b || k == 2 || k == 3) {
         double p[3] = { D(tp, 0x98) - od(w, 0x5c0), D(tp, 0xa0) - od(w, 0x5c8), D(tp, 0xa8) - od(w, 0x5d0) };
         world_to_view(w, v, p, out, 0x578); make_reals_0(out);
-    } else if (k == 0x1c) *nd = 1;
+    } else if (k == 0x1c) {                                         /* l.4201-4212: tp +0x98 + world_to_view(op +0x5c0, the view) */
+        double o[3] = { od(w, 0x5c0), od(w, 0x5c8), od(w, 0x5d0) }, ov[3];
+        world_to_view(w, v, o, ov, 0x578);
+        for (int j = 0; j < 3; j++) out[j] = D(tp, 0x98 + 8 * j) + ov[j];
+        make_reals_0(out);
+    } (void)nd;
 }
 static int drill_section(W *w, char *err, size_t errn) {
     if (w->opcode != 2) { snprintf(err, errn, "drill operation type %d: only Drill (2) is ported (bnci_drill)", w->opcode); return 0; }
@@ -932,6 +958,16 @@ static int drill_section(W *w, char *err, size_t errn) {
     /* op[0x150] (ent +0x1b8): bnci_wr_sof's FUN_180096820 reference point (wpt_to_op of op +0x158) and bnci_drill's rapid at the first
        point when the clearance op +0x108 != 0 and <= its start height (l.69936-69942); ours: FUN_180096820's position test against the
        section start (op +0x80, DAT_1813755a4) is not decoded */
+    /* ours (safety, 2026-12-11; Mastercam writes the 0 and posts a zero lead): a tapping cycle (op +0x11c0 = 3 Tap, 7 Rigid tapping) whose pitch is
+       not known is not written - neither the 1016's tap pitch (+0x70) nor the threads the posts divide by (n_tap_thds$ = op +0x2f8) */
+    if (oh(w, 0x11c0) == 3 || oh(w, 0x11c0) == 7) {
+        int known; double tv = od(w, 0x2f8);
+        if (!(tap_pitch(w, w->o->metric, &known) > 0) || !isfinite(tv) || !(tv > 0)) {
+            snprintf(err, errn, "a tapping cycle and the tool has no thread pitch - the tap would break. Use a tap, or set the tool's pitch and regenerate"); return 0; }
+        double rp = w->tl && w->tln >= 0x6e ? I16(w->tl, 0x6c) == 5 ? -1 : 1 : 0;
+        if (rp && oi(w, 0x328) == 0) { snprintf(err, errn, "a tapping cycle with spindle speed 0"); return 0; }
+        if (rp * oi(w, 0x328) < 0) { snprintf(err, errn, "a %s-hand tap with the spindle turning %s", rp < 0 ? "left" : "right", rp < 0 ? "clockwise (set a negative spindle speed)" : "counterclockwise"); return 0; }
+    }
     if (ob(w, 0x150)) { snprintf(err, errn, "drill with an approach point (op +0x150): NOT DECODED (FUN_180096820)"); return 0; }
     /* the op's tp entities in list order: the save's (o->tp) or the part's records */
     const uint8_t **tps = NULL; int ntp = 0;
@@ -955,7 +991,13 @@ static int drill_section(W *w, char *err, size_t errn) {
     for (int i = 0; i < ntp; i++) {
         int16_t k = I16(tps[i], 0x90);
         if (tp_kind_control(k)) continue;
-        if (k != 1) { snprintf(err, errn, "drill: a drill entity of kind %d (not a point) is NOT DECODED here", k); goto refuse; }
+        if (k == 0x1c) {   /* a feature-based drill point: get_solid_arc_point @180070a10 (l.75371): its op's parent (op +0xd0) an op 0x88 -> FUN_180066990
+                              @180066990: view_to_world(tp +0x98, the short tp +0x302) - Top (1) alone here, where that is tp +0x98; no parent -> tp +0x98.
+                              A parent of opcode 0x68 takes its Z elsewhere */
+            for (int j = 0; oi(w, 0xd0) && j < w->P->npr; j++) if (w->P->pr[j].sub != 2 && w->P->pr[j].n > 0x70 && I32(w->P->pr[j].r, 0x68) == oi(w, 0xd0) && (uint16_t)I16(w->P->pr[j].r, 0x6c) == 0x68) {
+                snprintf(err, errn, "drill: the points of a feature-based op of opcode 0x68 are NOT DECODED here"); goto refuse; }
+            if (I16(tps[i], 0x302) != 1) { snprintf(err, errn, "drill: a solid arc point in view %d (not Top) is NOT DECODED here", I16(tps[i], 0x302)); goto refuse; }
+        } else if (k != 1) { snprintf(err, errn, "drill: a drill entity of kind %d (not a point) is NOT DECODED here", k); goto refuse; }
         int amb = 0;
         vd[i] = viewdep1(w, tps[i], &amb);
         if (amb) { snprintf(err, errn, "drill: a bolt circle / grid point (tp +0xb0) whose source entity is not in the part file: NOT DECODED"); goto refuse; }
@@ -1330,6 +1372,10 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
         if (!blockdrill_section(w, err, errn)) return 0;
         goto eos;
     }
+    if (w->opcode == 0x88) {                                        /* FBM Drill's parent op: sos, this 1005, eos (FUN_1800b80c0, mm l.128588-128591; BnciFbmDrill 0x1800a0650) */
+        sos(w); static const uint8_t tx[] = "FBM drilling toolpath"; wr_1005(w, 0x3ed, tx, sizeof tx - 1);
+        goto eos;
+    }
     if (nm < 1) { snprintf(err, errn, "no toolpath"); return 0; }
     if (op_is_lathe(w->opcode) || op_is_wire(w->opcode)) { snprintf(err, errn, "lathe / wire operations are not written (P4)"); return 0; }
     uint8_t r[NB];
@@ -1340,7 +1386,15 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
     }
     double first[3] = { m[0].p.x, m[0].p.y, m[0].p.z };
     w->in_finish = nm > 0 && m[0].sof == 2;   /* pock_in_finish of the op's first section (Move.sof 2) */
+    w->dyn_entry = (m[0].dent & 4) != 0;      /* dynEntry (Move.dent 4) */
+    w->fin_ovr = (m[0].dent >> 3) & 3;
     sof(w, first);
+    w->dyn_entry = 0; w->fin_ovr = 0;
+    /* 2D High Speed entry feeds / speeds (formats/hst2d_entry_decode.md 3, 3.1): OutputMotionToBnci (decomp/mcmill_all.c l.468269-468296) reads
+       LoadDynPockParm's third argument - [1] op +0x1608 (record 0x1670 Dwell before cut spindle speed), [3] op +0x1630 (record 0x1698 Ramp spindle
+       speed), both 0 without op[0x1654] (record 0x16bc) - and the op rpm op +0x328; NCI 4 before the first record after an entry (Move.dent 2) when
+       [3] != 0 and != the rpm (l.468490-468494, pass type local_53a 0). Dynamic Mill (style 0) moves only carry the marks (cam2d_dyn.c) */
+    int dyn4 = w->opcode == 0x86 && ob(w, 0x1654) && oi(w, 0x1630) != 0 && oi(w, 0x1630) != oi(w, 0x328);
     /* the moves: one record each (mcmill gr_lin_mill -> bnci_wr_lin; the engines' arc records -> bnci_wr_arc). The markers -4 .. -7
        and the contour flags +0x40 / +0x58 the Mastercam engines write are NOT DECODED here (engine-specific; bnci_to_nci skips the
        markers): flags 0, no markers */
@@ -1353,23 +1407,34 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
     for (int k = 0; k < nm; k++) {
         const Move *q = &m[k];
         if (k > 0 && q->sof) force = 1;
-        if (!(q->arc > 0 && !q->rapid && k > 0 && q->apl == 0) && !force && have && !q->cc
-            && fabs(q->p.x - px) <= ltol && fabs(q->p.y - py) <= ltol && fabs(q->p.z - pz) <= ltol) continue;   /* (no record) */
+        if (w->opcode == 0x86 && ob(w, 0x1654) && (q->dent & 1) && !(q->dent & 4) && !(k > 0 && q->sof) && k > 0)
+            ND("the ramp spindle speed of an entry that does not start a pass (FUN_180045770 drops the -10 / sets dynEntry with no wr_sof)");
+        if (dyn4 && (q->dent & 2)) {                                 /* bnci_wr_4(op +0x1608, (double) op rpm) @180090e30 (core_wr.c l.1463-1521) */
+            if (k > 0 && q->sof) ND("an NCI 4 that is the first record of a pass (FUN_180045770 holds it until after the block, mm l.49236-49305)");
+            memset(r, 0, NB); W16(r, 0, 4); W32(r, 4, w->opid); r[0xc] = (uint8_t)rec_flag(w->opcode);
+            WD(r, 0x18, od(w, 0x1608)); WD(r, 0x20, (double)oi(w, 0x328));
+            put(w, r);
+        }
+        if (w->opcode != 0x13 && !(q->arc > 0 && !q->rapid && k > 0 && q->apl == 0) && !force && have && !q->cc
+            && fabs(q->p.x - px) <= ltol && fabs(q->p.y - py) <= ltol && fabs(q->p.z - pz) <= ltol) {   /* (no record) */
+            if (q->stopcc) { uint8_t z[NB]; rec0(w, z, 0x3ec); W32(z, 8, w->opid); put(w, z); }   /* stop_cc is the loop's, not the record's */
+            continue;
+        }
         /* ct_lin_mill's split of a rapid that changes both xy and depth (gcode 0, feed not -4, cur_depth valid): first ll_lin_move to the new
            point at the current depth when it goes down, else to the current point at the new depth - never diagonal; written before a
            queued section-start block (stored: "0 (old, 8) 0 (old, 10) [S 1002 (new, 10)] 0 (new, 10)") */
-        if (q->rapid && have && (fabs(q->p.x - px) > ltol || fabs(q->p.y - py) > ltol) && fabs(q->p.z - pz) > ltol) {
+        if (w->opcode != 0x13 && q->rapid && have && (fabs(q->p.x - px) > ltol || fabs(q->p.y - py) > ltol) && fabs(q->p.z - pz) > ltol) {
             int down = q->p.z <= pz; double ex = down ? q->p.x : px, ey = down ? q->p.y : py, ez = down ? pz : q->p.z;
             memset(r, 0, NB); W16(r, 0, 0); W32(r, 4, w->opid); WD(r, 0x20, ex); WD(r, 0x28, ey); WD(r, 0x30, ez); WD(r, 0x38, -2.0);
             put(w, r); px = ex; py = ey; pz = ez;
         }
         if (k > 0 && q->sof) {                                       /* a pass's own section-start block (formats/nci_save.md 7): the same
                                                                         bnci_wr_sof as the op's first, at the pass's approach point */
-            double fp[3] = { q->p.x, q->p.y, q->p.z }; w->in_finish = q->sof == 2; sof(w, fp);
+            double fp[3] = { q->p.x, q->p.y, q->p.z }; w->in_finish = q->sof == 2; w->dyn_entry = (q->dent & 4) != 0; w->fin_ovr = (q->dent >> 3) & 3; sof(w, fp); w->dyn_entry = 0; w->fin_ovr = 0;
         }
         if (q->arc > 0 && !q->rapid && k > 0 && q->apl == 0) {      /* an engine arc record: its chords -> one bnci_wr_arc */
-            int en = k; int16_t cc = q->cc, ctf = (int16_t)q->ctf;
-            while (en + 1 < nm && m[en + 1].arc == q->arc && !m[en + 1].rapid) { en++; if (m[en].cc) cc = m[en].cc; ctf |= (int16_t)m[en].ctf; }
+            int en = k, stc = q->stopcc; int16_t cc = q->cc, ctf = (int16_t)q->ctf;
+            while (en + 1 < nm && m[en + 1].arc == q->arc && !m[en + 1].rapid) { en++; if (m[en].cc) cc = m[en].cc; ctf |= (int16_t)m[en].ctf; stc |= m[en].stopcc; }
             memset(r, 0, NB); W16(r, 0, q->cw ? 2 : 3); W32(r, 4, w->opid);
             W16(r, 0x18, 0); W16(r, 0x1a, cc);
             WD(r, 0x20, m[en].p.x); WD(r, 0x28, m[en].p.y); WD(r, 0x30, m[en].p.z);
@@ -1380,7 +1445,7 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
                it starts] - without it the post reads a zero-length arc (thread mill helices posted as G1 Z) */
             r[0x5a] = fabs(m[en].p.x - m[k - 1].p.x) < 1e-6 && fabs(m[en].p.y - m[k - 1].p.y) < 1e-6;
             put(w, r);
-            if (cc == 140) { uint8_t z[NB]; rec0(w, z, 0x3ec); W32(z, 8, w->opid); put(w, z); }   /* stop_cc: bnci_wr_1004 */
+            if (cc == 140 || stc) { uint8_t z[NB]; rec0(w, z, 0x3ec); W32(z, 8, w->opid); put(w, z); }   /* stop_cc: bnci_wr_1004 (Move.stopcc) */
             px = m[en].p.x; py = m[en].p.y; pz = m[en].p.z; have = 1; force = 0;
             k = en; continue;
         }
@@ -1392,7 +1457,7 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
         W16(r, 0x40, (int16_t)q->ctf);                               /* the contour flags (Move.ctf: Thread Mill) */
         put(w, r);
         px = q->p.x; py = q->p.y; pz = q->p.z; have = 1; force = 0;
-        if (q->cc == 140) { uint8_t z[NB]; rec0(w, z, 0x3ec); W32(z, 8, w->opid); put(w, z); }
+        if (q->cc == 140 || q->stopcc) { uint8_t z[NB]; rec0(w, z, 0x3ec); W32(z, 8, w->opid); put(w, z); }
     }
 eos:                                                                /* bnci_wr_eos @180092820 */
     st->eos_off = (long)out->n;
@@ -1441,6 +1506,25 @@ int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int 
         }
     }
     st->eos_off = (long)out->n;                                     /* bnci_wr_eos @180092820 */
+    memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
+    W32(r, 0x1c, nciw_eos_time());
+    put(w, r);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------------------------------ Manual Entry (opcode 0x11) */
+/* bnci_manual_entry's section: -2 bnci_wr_sos, one bnci_wr_1005 per line of LINES (each ended by '\n'; cam2d.c gen_manual) with the gcode
+   1006 when op +0x14b8 (record 0x1520) is 0x3ee, else 1005 (decomp/mcmill_all.c l.284762), -3 bnci_wr_eos; no section start (the frame:
+   decomp/mccore_filter.c l.3547) */
+int nciw_manual_section(const NciwPart *P, const NciwOp *o, const char *lines, NciwBuf *out, NciwStats *st, char *err, size_t errn) {
+    W ww, *w = &ww; w_init(w, P, o, out, st);
+    if (!w->op || w->opn < 0x1550) { snprintf(err, errn, "no operation record"); return 0; }
+    if (w->opcode != 0x11 || !lines) { snprintf(err, errn, "not a generated Manual Entry operation"); return 0; }
+    uint8_t r[NB];
+    int g = oh(w, 0x14b8) == 0x3ee ? 0x3ee : 0x3ed;
+    sos(w);
+    while (*lines) { const char *e = strchr(lines, '\n'); size_t n = e ? (size_t)(e - lines) : strlen(lines); wr_1005(w, g, (const uint8_t *)lines, n); lines += n + (e != NULL); }
+    st->eos_off = (long)out->n;
     memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
     W32(r, 0x1c, nciw_eos_time());
     put(w, r);
@@ -1541,24 +1625,27 @@ void nciw_view_free(NciwView *v) {
     free(v->bufs); free(v->G.ops); memset(v, 0, sizeof *v);
 }
 static void keep_buf(NciwView *v, void *p) { v->bufs = realloc(v->bufs, sizeof *v->bufs * (size_t)(v->nbufs + 1)); v->bufs[v->nbufs++] = p; }
+int (*nciw_xform_fn)(McamFile *g, McamFile *vf, int index, uint8_t **out, size_t *outn, char *err, size_t errn);   /* cam_xformop.c xfop_from_view (set by core_ui
+   cui_xformop.c: the command line tools make no Transform ops) */
 int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v, char *err, size_t errn) {
     memset(v, 0, sizeof *v);
     v->G = *F;
     v->G.ops = malloc(sizeof(Op) * (size_t)(F->nops + 1)); memcpy(v->G.ops, F->ops, sizeof(Op) * (size_t)F->nops);
     int n = 0; CamOp **mine = malloc(sizeof *mine * (size_t)(ncamops + 1)); int *at = malloc(sizeof(int) * (size_t)(ncamops + 1));
     for (int i = 0; i < F->nops; i++) for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) { mine[n] = camops[j]; at[n++] = i; }
-    if (!n) { free(mine); free(at); return 1; }
+    int nmade0 = 0; for (int i = 0; i < F->nops; i++) nmade0 += F->ops[i].made && F->ops[i].opcode == 4;
+    if (!n && !nmade0) { free(mine); free(at); return 1; }
     uint8_t **rec = calloc((size_t)n, sizeof *rec), **tl = calloc((size_t)n, sizeof *tl); uint32_t *recn = calloc((size_t)n, 4), *tln = calloc((size_t)n, 4);
     uint8_t **tp = calloc((size_t)n, sizeof *tp); uint32_t *tpn = calloc((size_t)n, 4);   /* drill points (bnci_drill's tp list) */
     struct stat sb; const char *src = F->path[0] && stat(F->path, &sb) == 0 ? F->path : NULL;
     char msg[700] = "";
-    int ok = mcam_op_records_tp(src, F, mine, n, rec, recn, tl, tln, tp, tpn, msg, sizeof msg);
+    int ok = !n || mcam_op_records_tp(src, F, mine, n, rec, recn, tl, tln, tp, tpn, msg, sizeof msg);
     NciwPart *P = nciw_part_load(src);
     long base = 0x40000000L;                                         /* ours: positions past any stored record */
     for (int k = 0; ok && k < n; k++) {
         CamOp *op = mine[k]; int i = at[k];
         if (!rec[k]) { snprintf(err, errn, "operation %d (%s) is not written by the save (%s)", i + 1, cam_op_label(op), msg[0] ? msg : "no record"); ok = 0; break; }
-        if (!op->nm) { snprintf(err, errn, "operation %d (%s) has no toolpath - regenerate it first", i + 1, cam_op_label(op)); ok = 0; break; }
+        if (!op->nm && !op->man_text) { snprintf(err, errn, "operation %d (%s) has no toolpath - regenerate it first", i + 1, cam_op_label(op)); ok = 0; break; }
         if (op->gen_units && op->gen_units - 1 != (metric != 0)) {   /* 1016 +0x44 = IsMetric(): moves computed in the other units (CamOp.gen_units) */
             snprintf(err, errn, "operation %d (%s)'s toolpath was computed in %s and the part is now in %s - regenerate it first", i + 1, cam_op_label(op),
                      op->gen_units == 2 ? "mm" : "inch", metric ? "mm" : "inch"); ok = 0; break; }
@@ -1580,7 +1667,7 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
             m[q].p.x = c[0]; m[q].p.y = c[1]; m[q].p.z = c[2]; }
         NciwOp no = { rec[k], recn[k], t, tn, F, metric, base, tp[k], tpn[k] };
         NciwBuf sec = { 0 }; NciwStats st; memset(&st, 0, sizeof st); char e2[300] = "";
-        int r = nciw_section(P, &no, m, op->nm, &sec, &st, e2, sizeof e2);
+        int r = op->p.type == CAM_MANUAL ? nciw_manual_section(P, &no, op->man_text, &sec, &st, e2, sizeof e2) : nciw_section(P, &no, m, op->nm, &sec, &st, e2, sizeof e2);
         free(m);
         if (!r) { free(sec.b); snprintf(err, errn, "operation %d (%s): %s", i + 1, cam_op_label(op), e2); ok = 0; break; }
         W32(rec[k], 0xe8, (int32_t)base); W32(rec[k], 0xec, (int32_t)(base + st.eos_off));   /* op +0x80 / +0x84 (bnci_wr_sos / _eos) */
@@ -1591,6 +1678,24 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
         v->nstandin += st.not_decoded;
         if (st.note[0] && !v->note[0]) snprintf(v->note, sizeof v->note, "%s", st.note);
         base += (long)sec.n + 0x1000;
+    }
+    /* the Transform ops made here (core_ui cui_xformop.c): their source references by the ids of the records above, and their sections written
+       anew from those ops' sections (Mastercam's bnci_section -> BnciXform reads the sources' NCI); the part itself is not changed */
+    int nmade = 0; for (int i = 0; i < F->nops; i++) nmade += F->ops[i].made && F->ops[i].opcode == 4;
+    if (ok && nmade && F->ntp) {
+        TpRef *tr = malloc(sizeof *tr * (size_t)F->ntp); memcpy(tr, F->tp, sizeof *tr * (size_t)F->ntp); keep_buf(v, tr); v->G.tp = tr;
+        for (int t = 0; t < F->ntp; t++) {
+            int md = 0; for (int i = 0; i < F->nops; i++) md |= F->ops[i].made && F->ops[i].id == tr[t].op_id;
+            if (!md || tr[t].kind != 23) continue;
+            if (tr[t].src_uid) tr[t].chain = -1;                          /* its source gone: refused in from_part */
+            for (int k = 0; k < n; k++) if (tr[t].src_uid ? mine[k]->p.xf_uid == tr[t].src_uid : (mine[k]->p.file_op_id > 0 && mine[k]->p.file_op_id == tr[t].chain))
+                { tr[t].chain = v->G.ops[at[k]].id; break; }
+        }
+        for (int i = 0; ok && i < F->nops; i++) if (F->ops[i].made && F->ops[i].opcode == 4 && !F->ops[i].regen && F->ops[i].nci) {
+            uint8_t *xs = NULL; size_t xn = 0; char e2[300] = "";
+            if (!nciw_xform_fn || !nciw_xform_fn(&v->G, NULL, i, &xs, &xn, e2, sizeof e2)) { snprintf(err, errn, "operation %d (Transform): %s", i + 1, e2); ok = 0; break; }
+            v->G.ops[i].nci = xs; v->G.ops[i].nci_n = xn; keep_buf(v, xs);
+        }
     }
     for (int k = 0; k < n; k++) { free(rec[k]); free(tp[k]); if (tl[k]) keep_buf(v, tl[k]); }
     free(tp); free(tpn); free(rec); free(tl); free(recn); free(tln); free(mine); free(at); nciw_part_free(P);

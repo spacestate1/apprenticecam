@@ -32,7 +32,12 @@ typedef struct MpNciEnv {
     int probe_stage1;          /* ours (TEST-ONLY, formats/probe_post1.md): 1 = write probe ops (opcode 0x96) with the
                                   mcprobe stage-1 writers (nci_ascii_probe.c); 0 (default) = a probe op is skipped (counted in
                                   MpNciStats.skipped, which the app refuses). Enabling it in the app: PRB-8 (PENDING) */
+    const char *rec_path;      /* ours: the file the part's ASSOC records (the planes archive) are read from; NULL = the part's own file
+                                  (core_ui post_ops_mp gives mcam_post_image's for a part without a file / with groups changed here) */
+    int tap_pitch_read;        /* ours (safety): 1 = the post reads tap_pitch$ (mp_nci_post_reads_tap_pitch): a tapping cycle whose 1016 has no tap
+                                  pitch is refused too (an older program's NCI: Mastercam's own X9 parts hold 0 there) */
 } MpNciEnv;
+int mp_nci_post_reads_tap_pitch(const char *pst_path);   /* the post's text names tap_pitch$ */
 
 typedef struct MpNciStats {
     long records, lines;       /* binary records read / line pairs written */
@@ -42,6 +47,10 @@ typedef struct MpNciStats {
     long skipped;              /* ours: selected ops that wrote nothing or stopped early (made here = no OP_ID record, no NCI
                                   positions / section, probe op, an unknown gcode): the app refuses such a program */
     int skipped_op;            /* the 0-based F.ops index of the first of them (-1 none) */
+    long post_off;             /* selected ops left out for op +0xe8 "POSTING OFF" (bnci_to_nci l.281: not counted in local_3328) */
+    long refused;              /* ours (safety): values / records that reach the NC program and could not be resolved: the program must
+                                  not be posted (mp_post.c, mp_cli refuse). refuse_msg = the first one */
+    char refuse_msg[300];
 } MpNciStats;
 
 typedef struct MpNciConv MpNciConv;    /* modal state of one conversion (feed, flags); see nci_ascii.c */

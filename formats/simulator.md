@@ -93,8 +93,8 @@ takes control back while the WPF window **stays open (not modal)**. Session valu
 globals (`FUN_180031f10`). "Save Toolpath / Tool as geometry" goes through `SaveDataFromUBVS`.
 
 **Ours.** The launch goes through `vf_start` (cui_verify.c). It keeps the decoded no-selection message. It builds our
-motions (`nc_motions`) and the stock box (`vf_stock_box`, mccore `job_setup_stock_corners`), then opens the window.
-- Not ported: the machine-group warning 33010, the progress dialog, fixtures, tool holders, STL / solid stock.
+motions (`nc_motions_fr`, section 13) and the stock (section 11), then opens the window. Operations it cannot cut: section 10.
+- Not ported: the machine-group warning 33010, the progress dialog, fixtures (neither cut nor checked).
 - The window is a separate, non-modal top-level window, as in Mastercam.
 
 ## 3. The window (ubvs.dll mainwindow.baml + MainWindowXaml.resx)
@@ -272,8 +272,7 @@ single-operation job stops after that reset.
   ours says yes;
 - pacing uses our wall-clock budget per 20 ms timer tick. The moves/s and frames/s are the decoded ones; the
   Regulate / Flush / Render scheduling is not copied;
-- not ported: the Collision, Tool Inspection and Specify Values stops (they need ModuleWorks collision checking or the
-  XYZValue window).
+- the Collision stop works (section 12); not ported: the Tool Inspection and Specify Values stops.
 
 ## 5. Settings (SimulationSettings XML)
 
@@ -307,7 +306,7 @@ product (layout file names).
 | StockColor | #F66D6D | the uncut stock's colour (section 9) |
 | MillingFluteColor | #DDBB00 | cutter colour (the tool only, not the cut stock) |
 | CustomSettings IsColorLoop / drawMode / Scheme | false / Operation / Yellow, Blue, ... (12) | the cut colours (section 9) |
-| MillingHolderColor | #336699 | read; holder not drawn |
+| MillingHolderColor | #336699 | the holder |
 | VerifySettings PrecisionIndex | 5 | shown on the greyed Precision slider |
 | BackplotSettings showOperation / showToolpathSegment / showRapidMoves / showPoints | AllOperations / Follow / True / False | read; the Verify tab's buttons are greyed |
 | CustomSettings Viewports | SingleView | Single View checked |
@@ -339,13 +338,13 @@ Live (wired to cui_verify.c):
 
 Greyed, with tips saying "not supported by apprenticeCAM's Verify engine (ours)" or "NOT DECODED":
 - **Backstage:** Save Stock as STL, Help, Print, Options.
-- **Home:** Backplot mode (apprenticeCAM's Backplot is the classic one), Collision / Tool Inspection stops,
-  Specify Values, Collision Checking, Material Cutting, Tool Components, Workpiece / Initial Stock / Fixtures / Gnomon,
+- **Home:** Backplot mode (apprenticeCAM's Backplot is the classic one), Tool Inspection stop,
+  Specify Values, Collision Checking > Turning, Material Cutting, Tool Components, Workpiece / Initial Stock / Fixtures / Gnomon,
   Focus x3, Save / Reset to Defaults, Record, Recording Options.
-- **View:** Collision Report, the 2 / 4 viewport modes, Restore default view, Motion Controller, Sync views.
+- **View:** the 2 / 4 viewport modes, Restore default view, Motion Controller, Sync views.
 - **Verify tab:** everything except Analyze > Compare (section 8): Operations, Toolpath, Display, Vectors, the other Analyze
   buttons, Clipping, Quality.
-- **Other:** the Precision slider, the Collision Report list.
+- **Other:** the Precision slider.
 - **Hidden as in Mastercam:** MachineSimulation (`IsCNCSimVisible` false), Axis Control, Debug Tools.
 
 **Ours** (beyond the engine):
@@ -372,8 +371,7 @@ Scenes: tools/tests/misc_scenes.txt `sim_window`, `sim_runmodes`, `sim_stops`, `
 ## 7. NOT DECODED / not done
 - The ModuleWorks engine: cutting, collision, the true 3D Compare distance (ours: vertical, section 8), precision, chips, clipping, Accurate Zoom, Turbo, True
   Thread, edges. Not to be ported (user brief); ours stands in for cutting.
-- Per-op tool / holder encoding passed by MachSim; fixtures; STL / solid / cylinder stock in our engine (TODO.md
-  "Verify improvements").
+- Per-op tool / holder encoding passed by MachSim; fixtures.
 - The reset step context (4), the rapid rate (Rapid / Total Time), the Options window (options.baml: decodable, not
   ported), the Help page, the Backplot and Simulation modes of the Simulator, the `mastercamsimulatordefaults.x` reader,
   the keymap fallback file.
@@ -500,3 +498,124 @@ deviation.
 - Not ported: the position bar's colour intervals (our slider is a plain QSlider), the Options page.
 - Test steps: `vfcolors` (cells per drawn colour), `simset:ColorLoop=1` / `vfset:IsColorLoop=1`.
 - Scenes: tools/tests/misc_scenes.txt `sim_cutcolor`, `sim_colorloop`.
+
+## 10. What Verify refuses or warns about (VFY-1; ours: Mastercam's ModuleWorks engine cuts every operation)
+
+Our engine cannot cut everything that can be selected, so `vf_start` (viewer/core_ui/cui_verify.c) sorts the selected
+operations first. An operation that cannot be cut is **left out whole** and named with its reason; the others run.
+
+| left out | found by |
+|---|---|
+| lathe operations | opcode (mccore op_is_lathe 0x1800c6060) or a 1013 record that turns the lathe frame on (NcMotion.spec NCS_LATHE) |
+| C-axis operations (51-57), wire EDM (op_is_wire 0x1800c76c0), probing (150) | opcode |
+| 5-axis moves | any motion with has_ax (g 11, formats/mx_display.md 3) |
+| rotary-axis moves | the tool change record's +0x80 rotary code, `mcam_nci_rot_type` (formats/mx_display.md 10) |
+| a view that is not decoded | McamNciView.bad |
+| no toolpath; a tool without a usable definition | no motions; no diameter |
+
+- A Stock model operation (0x8b: mcverify FUN_180030940 skips it too) and a Manual entry have nothing to cut: no warning.
+- Some left out: a **red bar at the top of the Simulator window**, there as long as the window is open (`vf_warning`, QLabel
+  `simWarning`): "INCOMPLETE: N of the M selected operations are not cut here - the stock shown is not the finished part" and
+  one line per operation. `simdump` prints it ("simulator warning shown").
+- All left out: a message with the same lines, and no window.
+- Reproduced before the fix (2026-12-10): TUTORIAL #1 TURNING ops 1 + 2 and SWARF 5 AXIS op 1 opened a normal Simulator
+  window, "removed 0.00 in3", no word; the two-plane drill part cut 1.28 in3 of nonsense.
+- Scenes: misc_scenes.txt `verify_lathe_refused`, `verify_5ax_refused`, `verify_5ax_mixed`.
+
+## 11. The stock (VFY-1 step 3)
+
+`vf_stock_setup` (viewer/core_ui/cui_verify.c) takes the active machine group's Stock Setup, the source Mastercam passes
+(section 2: GetStockSetupValuesInForUBVS):
+
+| shape | built from |
+|---|---|
+| box, stock plane Top .. Left (views 1-6) | `stock_calc_lines`' 12 lines: exact, along the axes |
+| box in Iso, cylinder, solid, STL | the model the main window shades (`stock_model`, the port of CreateShadedStockModel 0x180158770: cylinder facets within gl_tolerance, the solid's or the STL file's triangles in the stock plane) turned into columns (`vf_stock_mesh`: each column's vertical line crosses the mesh in pairs) |
+| none set | a box around the toolpaths, **ours**; the status line says "stock: a box around the toolpaths (no Stock Setup)" |
+
+- **Set but not usable** (STL file missing or empty, solid gone, a plane that is not a standard one, a lathe group): a box around
+  the toolpaths, and the red bar says so with the reason. Never silently.
+- A model that is not closed: the columns with an odd number of crossings are left out and the bar says how much is missing.
+- No extents at all: mcverifyres 163 "Unable to estimate stock extents.  Please use Stock Setup."
+- **The stock's bottom is the real one now.** Before, a box was stretched down past the deepest cut (the height map needed a
+  floor), which also counted the stretched part as removed. Through holes go through, columns may be empty. The box around the
+  toolpaths still reaches below the deepest cut (it is an estimate anyway).
+  This alone moved the removed volumes of sim_* / verify_end: with only the stretch put back (bottom -25.4 -> -27 and -13 -> -14.5) the old
+  numbers return to the last digit (tramming-rod 34408.42 -> 34425.43, BRACKET4 3040.00 -> 3054.25; checked 2026-12-11).
+- Reproduced before the fix: a 40 x 30 cylinder was cut as a box around the moves (8965 mm3 removed; the cylinder: 1912.5).
+- **Checks:** scenes tools/tests/stockplanes_scenes.txt. `st_verify_cyl` (a 10 x 5 slot beside the axis: by hand 1913.2, measured 1912.5),
+  `st_verify_cyl_x` (lying: 3305.8 / 3297.8), `st_verify_stl` (500 / 500.00), `st_verify_solid` (a finished part as its own stock: 0
+  removed), `st_verify_iso`, `st_verify_nostock`; volumes of cylinders and a turned box in tools/tests/verify_test.sh.
+- NOT DECODED: which group's stock Mastercam takes when the operations are in another group than the active one.
+
+## 12. Tool collisions (VFY-1 step 4)
+
+Mastercam (managed code; the geometry test itself is ModuleWorks):
+
+| rule | source |
+|---|---|
+| menu Milling Holder / Shank / Shoulder / Cutting Length = VerifySettings TurningHolder / Arbor / Shaft / FluteCollCheck | ubvs MainWindowViewModel l.2507-2694 |
+| defaults: Holder on, Shank off, Shoulder off, Cutting Length on | SimulationSettings.SetDefaults l.775-833 |
+| Cutting Length means: the cutter in material on a **rapid** (the flute has isCollisionChecked false and only its rapid report is switched) | McamSimStreamParameterAdapter.GetToolbehaviour l.475, McamVerification.SetToolBehavior l.14139 |
+| the names in the report; "Holder - In-Progress-Stock" | VerificationHelper_CollisionReported l.878-915 |
+| rows are ranges of moves, "From - To" | CollisionSummary.StoreCollision l.414 |
+| double click: go to the move before From | MainWindow.ApplyRunToSelectedCollision l.5786 |
+| the Collision stop | MachineSimulationPlayer l.1202 / 1253 / 1509 |
+| tolerances CollisionTolerance 0.006 in, HolderCollisionTolerance 0: what ModuleWorks does with them | NOT DECODED; ours reports any overlap above cell / 1000 |
+| "The collision displays in red": the shade | NOT DECODED; ours #FF0000 |
+
+**Ours.** `stamp_hits` (verify.c) tests each checked section against the columns along the move. Shoulder: flute length to shoulder
+length; shank: up to the overall length (made one cell thinner, so that it does not hit its own hole's wall); holder: its
+outline on top of the overall length, where Backplot draws it. The colliding part also cuts (the *Cut settings are all True).
+- The cells touched are shown in the collision colour. The holder is drawn in MillingHolderColor.
+- A changed check re-cuts the run so far, so that the list is complete. Mastercam applies it only to the moves that follow: an **approved
+  deviation** (VFY-2, the user, 2026-12-11: keep ours).
+- **What is not checked is said** in an amber bar (`vf_notes`): tools without holder data, Holder switched off, Shank / Shoulder on
+  for a tool without lengths, tools cut as a plain cylinder because their shape is not known.
+- Not live: Turning Holder / Insert, Material Cutting, fixtures, tool against the finished part.
+- **Checks:** tools/tests/verify_test.sh (holder 1 mm and 0.1 mm in: found; touching, 0.1 mm above, 0.5 mm beside: not; the same
+  in the Front plane; shank; rapid). Scenes `verify_holder_crash`, `verify_holder_miss`, `verify_holder_unknown`,
+  `verify_stop_collision`. Breaking the rule turns the unit test red: never hitting 9 lines, hitting 1 mm early 3, shank not thinned 2.
+
+## 13. The engine's stock: columns of intervals; tilted tool planes (VFY-1 step 2; ours)
+
+**Why not the height map any more.** One height per XY cell cannot hold a hole in a side wall, a T slot or a stock with air in
+it. Choices looked at (2026-12-10), for the grid in use (stock diagonal / 400, at most about 80 000 columns):
+
+| | memory | time | undercuts, side cuts | Top-plane numbers |
+|---|---|---|---|---|
+| height map (before) | 12 B / column | 1 | no | exact in Z |
+| **columns of Z intervals** (chosen) | 48 B / column, + 24 B per extra interval | 0.3 - 0.7 (below) | yes | the same, to the last digit |
+| tri-dexel (the same in X, Y and Z) | x 3 | x 3 | yes, sharp side walls too | same |
+| voxels / distance field | 400^3 x 1..4 B = 64..256 MB | x 100 | yes | Z rounded to a voxel |
+
+So each column (`VfCol`) is a list of [lo, hi] intervals, bottom to top, each end with the key of the operation that cut it.
+Z stays exact. XY resolves to one cell: a side cut's floor, and any vertical wall, is right within half a cell (0.3% of the
+stock's diagonal / 2; a 5 mm deep side slot in a 100 x 50 part measured 5.03). That is the price of not going to tri-dexel.
+
+- **Top plane:** the tool's lower surface (zsurf) upward without end, as before. An undercut tool (T slot, dovetail, lollipop,
+  a neck thinner than the cutter) removes the heights its outline fills at that radius; the interval that reaches the top of the
+  tool still goes on upward.
+- **A tilted plane** (`NcFrame`, `nc_motions_fr` in viewer/nc_post.c): the motion is turned into the world, the tool stands along
+  the plane's Z. Where a vertical line crosses the tool depends only on its XY offset from the tip, so one table per (tool, axis)
+  holds the Z intervals at offsets of 1/3 cell (`stamp_make`: each outline line revolved is a cone, the crossings are a quadratic).
+  Cutting looks up the nearest offset.
+- **Which frame:** a stored operation's moves are in the NCI's tool plane: the 1013 / 1014 view (formats/mx_display.md 7, world =
+  view_to_world(p + origin)). An operation made here: its Tplane (`cam_plane_matrix`, torg), asked for as tool-plane events.
+  Motions of different planes are not joined by a line (mx_display.md 7.1).
+- The drawn tool is turned with the plane (viewer/scene.c bp_tool_m). Tool Tip Position, Min / Max and the
+  X / Y / Z Change stops use world values.
+- **Compare** looks at the top of each column only (section 8: vertical distance): it does not see undercuts or side walls.
+
+**Measured** (cam_cli vsim, removed volume identical to the height map's on every part without an undercut tool):
+tramming-rod 35862.11, buckle-v12 15997.93, NAKTO 20005.28 mm3. BRACKET4: 9067 before, 8700 now: its two Thread Mill operations
+(op for op the rest is identical) - the height map cleared everything over the cutter's widest point.
+Whole run, before -> now: tramming-rod 0.11 -> 0.08 s, BRACKET4 1.03 -> 0.34 s, buckle-v12 0.31 -> 0.15 s, NAKTO 0.20 -> 0.10 s; peak
+memory 33 -> 31, 42 -> 38, 41 -> 38, 38 -> 35 MB (the columns are small beside the part).
+
+**Check:** `tools/tests/verify_test.sh` (no GUI): volumes worked out by hand - Top slots, drill, side slots and holes (Front, Right,
+Bottom), a 45 degree plunge (pi r^2 x axis length), T slot, lollipop, several planes in one run, snapshot / reset, the mesh's own
+volume by the divergence theorem (closed, faces outward). Scenes `verify_side_plane` (10 x 15 x 100 slot: 15000 mm3),
+`verify_planes` (+ a Top pocket), `verify_tilted_stored` (AEROSPACE, view 25).
+
+**Backplot** shows these operations through the same planes since 2026-12-11: formats/backplot.md 16.

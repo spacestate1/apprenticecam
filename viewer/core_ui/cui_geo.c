@@ -113,6 +113,19 @@ static void geo_soft_strip(int c);
 static int geo_line_edit_click(V3 w);
 static int geo_line_rb(V3 anchor, V3 w, double ang, double len, int lk_ang, int lk_len, V3 *q);
 static V3 geo_line_lastpt;
+/* Line Endpoints' Tangent ends (sketcher_line_1.c FUN_1801913b0): per pick slot the entity picked (local_8498 / local_8496 high
+   bytes: event 2 / 0x4000 at :1549-1557 / :1603), its t (local_8450[0] / [1]) and the pick point (local_8440 / local_8430); -1 = a
+   point. geo_lt_live*: the same for the live line (FUN_180190d10 rebuilds it from them on codes 10 / 0xc) */
+static int geo_lt_e[2] = { -1, -1 }, geo_lt_live_e[2] = { -1, -1 };
+static double geo_lt_t[2], geo_lt_live_t[2];
+static V3 geo_lt_pk[2];
+static int geo_lt_rb_on;
+static int geo_lt_cand;                            /* both locked, point 1 on an arc: createLineTangentToArcAtAngle mode 0's two lines wait for
+                                                      select_ent (prompt 6667, sketcher_line_1.c:1036-1110) */                           /* rubber band 0x20's +0x1c0: the cursor has left the anchor by sel_dist (rb.c :1543-1552) */
+static int geo_lt_active(void);
+static int lt_at_angle_lines(const Ent *M, double t, double a, double len, int mode, V3 out[2][2], int have[2], double *tout);
+static const char *lt_msg_text(int id);
+static void geo_lt_reset(void) { geo_lt_e[0] = geo_lt_e[1] = -1; geo_lt_rb_on = 0; geo_lt_cand = 0; }
 static void geo_axoff_note(V3 p1);
 static void geo_cand_show(void);
 static int geo_ptdyn_far;                           /* Point Dynamic: measured from the far end (+0x2990, FUN_18034d080 sketcher_point_2.c:2522) */
@@ -142,6 +155,9 @@ GeoParams gps[G_NCMD];
 static void geo_defaults(int c, int metric);
 V3 geo_cursor; int geo_cursor_ok, geo_snapped, geo_snap_ent;
 static int geo_inited[G_NCMD];                    /* panel defaults applied: 1 inch, 2 metric (RegisterVariable values change with the part's units) */
+/* the panel's title: Offset Chains runs the dialog mccadutilres 6460, caption "Offset Contour" (do_xform_offset_ctour; the ribbon's
+   button is "Chains", layout.txt 53531); the others their command name */
+const char *geo_panel_title(int c) { return c == G_OFFSETC ? "Offset Contour" : geo_name(c); }
 const char *geo_name(int c) { return dr_cmd(c) ? dr_label(c) : do_cmd(c) ? do_label(c) : c > 0 && c < G_NCMD ? gcmd[c].name : ""; }
 
 /* the picks the active command needs, in order; "" = works on the selection (Apply) */
@@ -164,7 +180,7 @@ const char *geo_steps(void) {
     case G_LNORM: return wm_ln_active() ? "p" : "e";      /* FUN_1803584a0: the pick (mask 0x1000200a, 0x100: surface or solid face), then locations */
     case G_PT_DYN: case G_LPAR: case G_LPERP: case G_LTAN: case G_BREAK2: case G_OFFSET: return "ep";
     case G_PT_SEG: return "e";
-    case G_LINE: return gp.len > 0 ? "p" : "pp";
+    case G_LINE: return gp.len > 0 && !geo_lt_cand ? "p" : "pp";   /* the tangent candidates: the second click is select_ent's */
     case G_LBIS: return gp.single ? "ee" : "eep";                 /* Solution Multiple: the four lines, then the third pick keeps one (sketcher_line_3.c:383 / :391-407) */
     case G_LCLOSE: case G_FILLET: case G_CHAMF: return "ee";
     case G_CIRCLE: return geo_dia > 0 ? "p" : "pp";
@@ -172,7 +188,7 @@ const char *geo_steps(void) {
                                                            candidates (FUN_1801a7330 -> FUN_1801997f0 SelectArcToKeep, sketcher_arc_4.c:1279) */
     case G_ATAN: return gp.mode == 6 ? "ee" : gp.mode == 2 ? "eep" : gp.mode == 4 || gp.mode == 5 ? "eee" : "epp";                /* sketcher_arc_6 modes 0 / 1: entity, point, the arc to keep; 6: two entities */
     case G_CEDGE: return gp.mode == 0 ? "pp" : "ppp";
-    case G_RECT: return geo_rw > 0 && geo_rh > 0 ? "p" : "pp";
+    case G_RECT: return fabs(geo_rw) > mc_systol.tol && fabs(geo_rh) > mc_systol.tol ? "p" : "pp";   /* sketcher_rect.c :265-279: a size is "set" when locked and ABS(v) > tol_exref - signed (the boxes take -1e38 .. 1e38, mccad FUN_1800df740 / FUN_1800df830) */
     case G_TRIM: { static const char *s[] = { "ee", "ee", "ee", "eee", "e", "ep", "e" }; return s[gp.mode >= 0 && gp.mode <= 6 ? gp.mode : 0]; }
     case G_TRIMMANY: return geo_phase ? (gp.trimmode ? "ep" : "e") : "";   /* Break: no side pick (FUN_1800dbf20) */
     case G_SRMBND: return "e";                           /* RemoveBoundary: select_surface (mask 0x100), then dyno_surf mode 3 (cui_srfedit.c) */
@@ -269,6 +285,7 @@ const char *geo_prompt(void) {
     const char *s = geo_steps(); int k = geo_npick + geo_nent + (geo_nchains > 0);
     switch (geo_cmd) {
     case G_LINE: if (gp.edit_pt == 0 || (gp.edit_pt == 1 && geo_live)) return gp.edit_pt ? "Specify the second endpoint" : "Specify the first endpoint";   /* editing: 0x1a07 / 0x1a08 (FUN_180190200) */
+        if (geo_lt_cand && k == 1) return "Select a line";   /* select_ent 0x1a0b (6667, sketcher_line_1.c:1073) */
         return k ? "Specify the second endpoint" : "Specify the first endpoint";                       /* sketcher_line_1: 6664 / 6663 */
     case G_LPAR: return k ? (gp.dist > 0 ? "Indicate the offset direction" : "Select the point to place a parallel line through") : "Select a line";   /* sketcher_line_5: 5706 / 5708 / 6667 */
     case G_LPERP: return k ? "Sketch a point" : "Select line, arc, spline or edge";                          /* sketcher_line_4: 5723 / 5721 */
@@ -291,7 +308,8 @@ const char *geo_prompt(void) {
     case G_PT_SMALL: return "Select arcs/circles, press Enter when done.";                                     /* sketcher_point_6: 5837 */
     case G_BOLT: return "Select position of base point";                                                       /* OnBoltCircle: 5844 */
     case G_RSHAPE: return k ? "Enter width and height or select position of corner." : "Select position of base point";   /* create_rectangle: 5845 / 5844 */
-    case G_RECT: return k ? "Select new position for second corner" : gp.anchor_ctr ? "Select position of base point" : "Select position of first corner";   /* sketcher_rect: 5847 / 5844 / 5839 */
+    case G_RECT: return k ? (gp.anchor_ctr ? "Enter width and height or select position of corner." : "Select position of second corner")
+                          : gp.anchor_ctr ? "Select position of base point" : "Select position of first corner";   /* sketcher_rect.c: after the first corner 0x16d0 (5840) / 0x16d5 (5845) with Anchor to center (:619-623); 5847 "Select new position for second corner" is the Points button 2 (code 5, :682) only; start 5839 / 5844 */
     case G_LETTERS: return wm_let_chain() ? "" : wm_let_prompt();   /* 6696 / 6697: FUN_18006d450 */
     case G_POLY: return k ? "Enter radius or select point" : "Select position of base point";                 /* create_polygon: 5853 / 5852 */
     case G_ELLIPSE: return k == 0 ? "Select position of base point" : k == 1 && gp.ea_r <= 0 ? "Enter X axis radius or select point" : "Enter Y axis radius or select point";   /* create_ellipse: 5855 / 5857 / 5856 */
@@ -461,6 +479,7 @@ int geo_start(const char *name) {
     if (c == G_LINE) { gps[c].edit_pt = 2; geo_line_nsel = 0; geo_line_enapply = 0; }   /* the manager: CurrentlyEditing 2 (FUN_1800bfd20),
                                                            NumberSelected 0, EnableApply(0) (sketcher_line_1.c:506) */
     geo_cmd = c; geo_apolar_cw = 0; geo_reset_picks(); geo_phase = 0; overlay_dirty = 1; geo_applied = 0;
+    if (geo_cmd == G_OFFSET) xf_marks_reset();          /* do_xform_offset.c:91 XfClearBITS(1, 2, 8, 4, 0): the group / result marks off */
     ac_tmid_clear();                                     /* temp midpoints die with the previous point entry (FUN_180708450) */
     if (c == G_CVIEWS) { geo_cmd = G_NONE; wm_combine_views(); return 1; }   /* combine_views: no panel; 1986 / the message box (cui_wfmisc.c) */
     if (c == G_LETTERS) { wm_let_begin(); let_chs_free(); }   /* create_letters :36-62; ours, LET-1: no live placement yet */
@@ -531,6 +550,7 @@ static V3 geo_last_end; static int geo_last_ok;          /* Line Endpoints, mult
 void geo_reset_picks(void) {
     geo_npick = geo_nent = 0; overlay_dirty = 1;
     memset(geo_sz_done, 0, sizeof geo_sz_done); memset(geo_sz_picked, 0, sizeof geo_sz_picked); geo_apolar_st = 0;
+    geo_lt_reset();                                       /* FUN_18018f000: the pick state cleared */
 }
 /* a pick for the active command: a point, or an entity (e >= 0) clicked at w */
 int geo_need(void) {
@@ -669,10 +689,16 @@ static int geo_live_kind(int c) {
     case G_SPLCURV: return LV_LIVE | LV_REBUILD | LV_MAINCOL;   /* FUN_1801fc2a0: UndoTransStart per build, Terminate on a panel change, OK / Apply / Cancel commit */
     case G_XROLL: return LV_LIVE | LV_REBUILD | LV_ESC_DROP | LV_MAINCOL;   /* FUN_18002bf70's preview: the results keep their source's
                                                                   attributes; 0x66 rebuild, 0x65 commit, 100 delete (cui_xroll.c) */
+    case G_OFFSET: return LV_LIVE | LV_REBUILD | LV_ESC_DROP | LV_MAINCOL;    /* do_xform_offset.c (2026-12-12, video bs5zE-IUq14 "distance changed after
+                                                                  the pick"): the side pick makes the Xform preview; a dialog change 0x66 = FUN_18000b6d0 +
+                                                                  FUN_18001a130 again from the same entity / side while XfTempPreview < 2 (:120-131); 0x65
+                                                                  FUN_180019990(1) commits, 100 FUN_180019950 deletes (:114-119); the colours: the
+                                                                  results keep the entity's, marked result / group (see the exec). Before: made at once */
     case G_OFFSETC: return LV_LIVE | LV_REBUILD | LV_ESC_DROP | LV_MAINCOL;   /* do_xform_offset_ctour: Xform preview of every chain
                                                                   (FUN_18001bc50, UndoXformTransStart); 0x66 = delete + rebuild (FUN_18001cae0);
-                                                                  0x65 commits (FUN_18001c890); 100 deletes the preview (formats/wireframe.md
-                                                                  "Live results"); the preview colours are NOT DECODED: main colour */
+                                                                  0x65 commits (FUN_18001c890: no recolour); 100 deletes the preview (formats/wireframe.md
+                                                                  "Live results"); the pieces: store_ent(.., sel 8, main_color) (FUN_18001cb20) -
+                                                                  the result mark 8 is NOT PORTED (the result colour while previewed) */
     case G_BREAKN: return LV_LIVE | LV_REBUILD;            /* FUN_1800b0330 sketcher_trim_3.c: the pieces sktcher_live_color in an open
                                                                   UndoTransStart; codes 4-9 UndoTransTerminate + FUN_1800afcc0 again; codes
                                                                   0 / 1 and the loop exit (code 2 / Esc too) commit: sktcher_main_color +
@@ -701,6 +727,7 @@ void geo_run(void) {                               /* the picks are complete: ru
 /* ours: the wireframe functions here work in the XY plane (ent_ge); an arc in another plane (Ent.vw) is refused with this */
 static void geo_view_arc_msg(void) { snprintf(cam_msg, sizeof cam_msg, "An arc in another plane: this function works in the XY plane here (NOT PORTED)"); }
 static int sel_view_arc(const int *l, int n) { for (int i = 0; i < n; i++) if (F.ents[l[i]].type == E_ARC && F.ents[l[i]].vw) return 1; return 0; }
+static int geo_lt_take(int e, V3 w);
 void geo_take(int e, V3 w) {
     if (sl_cmd(geo_cmd)) { sl_take(e, w); return; }
     if (si_cmd(geo_cmd)) { si_take(e, w); return; }
@@ -799,16 +826,19 @@ void geo_take(int e, V3 w) {
     if (geo_cmd == G_LINE && gp.edit_pt != 2) { geo_line_edit_click(w); return; }   /* CurrentlyEditing One / Two (sketcher_line_1.c:1240-1466) */
     int had_live = geo_live;
     if (geo_live && geo_nent == 0 && geo_npick == 0) {   /* the next pick commits the live result */
+        if (geo_cmd == G_OFFSET) xf_marks_reset();      /* the next entity: FUN_180019db0 -> FUN_180019990(0) (do_xform_offset.c:271) commits with
+                                                           the marks off (:600-630: the original's group bit 2, the results' bit 8) */
         if ((geo_live_kind(geo_cmd) & LV_PICK_MOVES) || geo_live_prefix) geo_live_drop(); else geo_live_commit();   /* Bolt Circle: FUN_1800611c0; prefix candidates are just choosable previews */
         geo_soft_clear_at(SC_NEXT);                      /* Circle Center Point :319, Arc Endpoints :367, Rectangle :600 */
         if (geo_cmd == G_LINE) geo_line_enapply = 0;     /* sketcher_line_1.c:1595 EnableApply(0) */
     }
     int need = geo_need(); if (!need) return;
     geo_applied = 0;                                     /* a new pick: OK may apply again */
+    if (geo_cmd == G_LINE && e >= 0 && need == 'p' && geo_lt_take(e, w)) return;   /* event 2 / 0x4000 with the Tangent mask */
     if (need == 'p') {
         /* Line Endpoints' second point: the rubber band's point when one of length / angle is locked (hard or soft) in Freeform
            (sketcher_line_1.c:1240-1290 -> the rubber band FUN_18018f8c0); no point -> the click is not taken */
-        if (geo_cmd == G_LINE && geo_npick == 1 && !gp.horiz && !gp.vert && !(gp.lk_len && gp.lk_ang) && (gp.lk_len || gp.lk_ang)
+        if (geo_cmd == G_LINE && geo_npick == 1 && geo_lt_e[0] < 0 && !gp.horiz && !gp.vert && !(gp.lk_len && gp.lk_ang) && (gp.lk_len || gp.lk_ang)
             && !geo_line_rb(geo_pick[0], w, gp.v_ang * M_PI / 180, gp.v_len, gp.lk_ang != 0, gp.lk_len != 0, &w)) return;
         geo_pick_ac[geo_npick] = geo_snap_ent != 0 || geo_pick_ac_next; geo_pick_ac_next = 0; geo_pick[geo_npick++] = w;
         if (geo_cmd == G_LINE) { geo_line_lastpt = w; geo_line_nsel = geo_npick >= 2 ? 2 : 1; }   /* NumberSelected 1 / 2 (vf+0x90, disasm 1801923a6-1801923bf) */
@@ -866,7 +896,7 @@ void geo_take(int e, V3 w) {
    endpoints picked, :664-665 -> LAB_1801a8867). Arc Endpoints' candidates are main-colour entities (store_ent with main_color) */
 static void geo_cand_show(void) {
     {
-        int okp = geo_cmd == G_LBIS ? geo_nent == 2 : geo_cmd == G_AEND ? geo_npick == 2 && gp.lk_r && gp.v_r > mc_systol.tol
+        int okp = geo_cmd == G_LINE ? geo_lt_cand && geo_npick == 1 : geo_cmd == G_LBIS ? geo_nent == 2 : geo_cmd == G_AEND ? geo_npick == 2 && gp.lk_r && gp.v_r > mc_systol.tol
                 : (gp.mode == 2 && geo_nent == 2) || ((gp.mode == 0 || gp.mode == 1) && geo_nent == 1 && geo_npick == 1);
         if (okp) {
             int from = F.nents, nu = nundo;
@@ -1012,6 +1042,9 @@ void geo_escape(void) {
     if (xf_on()) { xf_escape(); return; }
     if (geo_cmd == G_XROLL && xrl_pick) { xrl_pick = 0; geo_chain_button(2); return; }   /* 829's get_event returns 2: PostMessage 100 (Cancel) */
     if ((geo_cmd == G_OFFSETC || geo_cmd == G_XROLL) && !geo_chaining && geo_nchains) { geo_chain_button(geo_xmod ? 0 : 2); return; }   /* bVar1: 0x65 forced */
+    if (geo_cmd == G_OFFSET && geo_live) { geo_live_commit(); geo_end(); return; }   /* do_xform_offset.c:144-150 / :106-113: get_event 2 sets bVar1 -> 0x65
+                                                           (FUN_180019990(1): the preview committed) once a pick made it (+0xa12 = 1, :140), else 100;
+                                                           the dialog's Cancel (100) deletes it (geo_cancel, LV_ESC_DROP) */
     geo_cancel();
 }
 void geo_cancel(void) {                            /* Esc / Cancel: geo_live_kind */
@@ -1057,12 +1090,23 @@ static int geo_live_valid(void) {
 }
 void geo_live_commit(void) {                   /* sktcher_main_color + UndoTransCommit */
     if (!geo_live) return;
-    if (!(geo_cmd >= G_SBLOCK && geo_cmd <= G_SLOFT) && geo_cmd != G_SEXT && geo_cmd != G_STRIMS && geo_cmd != G_STRIMP && geo_cmd != G_STRIMC)     /* Simple / Flat Boundary / From Solid / Loft / Extend: the colours as built (surfaceFrontColor, the main-colour point) */
+    if (!(geo_cmd >= G_SBLOCK && geo_cmd <= G_SLOFT) && geo_cmd != G_SEXT && geo_cmd != G_STRIMS && geo_cmd != G_STRIMP && geo_cmd != G_STRIMC
+        && geo_cmd != G_OFFSET && geo_cmd != G_XROLL && geo_cmd != G_OFFSETC)
+                                    /* Simple / Flat Boundary / From Solid / Loft / Extend: the colours as built (surfaceFrontColor, the main-colour point);
+                                       Offset: the results are copies of the entity (store_ent with its colour, do_xform_offset.c:1631), kept;
+                                       Roll: the 0x65 commit FUN_18002c8a0 (decomp/xform/mccadutil_xform.c:5333-5420) recolours nothing - the
+                                       results keep the source's colour (or the Result attributes, XfApplyColorLevelToResult when +0x5c);
+                                       Offset Chains: built with main_color (FUN_18001cb20 store_ent(.., 8, main_color), dump 2026-12-12) and
+                                       committed by FUN_18001c890 (do_xform_offset_ctour.c:689-757) without a recolour - as built */
         for (int k = 0; k < geo_live_n; k++) { int i = geo_live_l[k]; if (i >= 0 && i < F.nents && F.ents[i].type) F.ents[i].color = geo_color; }
     geo_live = 0; geo_live_n = 0; scene_reupload(); overlay_dirty = 1;
 }
 void geo_live_drop(void) {                     /* UndoTransTerminate: the live step undone, its redo entry discarded */
     if (!geo_live) return;
+    if (geo_cmd == G_OFFSET) xf_marks_reset();     /* 100: FUN_180019950 -> XfDeletePreview(1) (mccore 0x1808dfc00, dump 2026-12-12): UndoTransTerminate
+                                                      takes the results away (their mark 8 with them); with 1 it does not call set_clr_sel_bits_all,
+                                                      so whether the original's mark 2 survives depends on UndoTransTerminate's sel-bit undo: NOT
+                                                      DECODED - ours clears it (formats/TODO.md vid-input) */
     if (geo_live_valid()) { do_undo(); if (nredo) urec_free(&redo_st[--nredo]); }
     geo_live = 0; geo_live_n = 0; scene_reupload(); overlay_dirty = 1;
 }
@@ -1189,7 +1233,8 @@ static void geo_soft_strip(int c) {
 static void geo_of_soft(void) { if (geo_cmd == G_SOFFSET) gp.lk_dist = gp.lk_dist & GEO_LK_HARD ? GEO_LK_HARD | GEO_LK_SOFT : 0; }
 static void geo_live_start(int from) {                /* after geo_exec made one undo step: the result goes live (geo_live_kind) */
     int lv = geo_live_kind(geo_cmd);
-    if (!(lv & LV_LIVE) || (geo_cmd == G_LINE && gp.cont)                      /* multi-line: committed at once (sketcher_line_1.c:742-753) */
+    if (!(lv & LV_LIVE) || (geo_cmd == G_LINE && gp.cont && geo_lt_live_e[0] < 0 && geo_lt_live_e[1] < 0)   /* multi-line: committed at once (sketcher_line_1.c:742-753);
+                                                           a tangent line stays live (its paths :827-1215 never read bVar30) */
         || (geo_cmd == G_ATAN && (gp.mode == 4 || gp.mode == 5)) || !nundo) {  /* Arc Tangent 3 entities: UndoTransCommit at once (sketcher_arc_6.c:570-617) */
         geo_live_n = 0; return;
     }
@@ -1382,6 +1427,14 @@ static void geo_live_panel_code(unsigned long h) {
         }
         int c10 = g->v_len != pv0, c12 = g->v_ang != pv1;
         if (!((c12 && g->lk_ang) || (c10 && g->lk_len))) return;   /* bVar32 */
+        if (geo_lt_live_e[0] >= 0 || geo_lt_live_e[1] >= 0) {   /* a tangent end: FUN_180190d10 (:2002, sketcher_line_1.c:2478): point 1 on the
+                                                           entity -> createLineTangentToArcAtAngle mode 1 from its t, else point 2 -> mode 2; the
+                                                           panel's angle and length whatever their locks; the new line replaces the live one */
+            int k = geo_lt_live_e[0] >= 0 ? 0 : 1, en = geo_lt_live_e[k]; V3 L2[2][2]; int hv[2]; double tt;
+            if (en < F.nents && F.ents[en].type == E_ARC && lt_at_angle_lines(&F.ents[en], geo_lt_live_t[k], g->v_ang * M_PI / 180, g->v_len, k == 0 ? 1 : 2, L2, hv, &tt) && hv[k]) {
+                geo_live_replace(E_LINE, L2[k][0], L2[k][1], z0, 0, 0, 0); geo_lt_live_t[k] = tt; }
+            else if (en < F.nents && F.ents[en].type == E_ARC) cui_message("apprenticeCAM", "%s", lt_msg_text(5716));
+        } else
         geo_line_move(i, g->edit_pt, geo_line_lastpt, 1);   /* FUN_1801904e0 then FUN_180190f30 (:1965-1998) */
         geo_soft_clear_at(SC_REBUILD);               /* FUN_180191320 (:2024) */
     } else {
@@ -1599,6 +1652,26 @@ static int cuts_on(int e, const int *with, int nwith, double *t, int cap) {
     }
     qsort(t, n, sizeof(double), dcmp_ui);
     return n;
+}
+/* Divide's two hits (FUN_18004e810 mccadutil @18004e810, Ghidra dump 2026-12-12; formats/wireframe.md "Divide"): every displayed curve's
+   hits (FUN_18004e2a0: intersect_ents) on each side of the pick t, the nearer one by its 3D distance from the pick point; a hit counts
+   only strictly inside (t1 + tol, t2 - tol) in the curve's parameter; on an arc a hit whose arc length from the start (left) / end
+   (right), |sw t| r, is under tol is dropped (:977-993). *tl < 0 / *tr > 1: no hit on that side */
+static void divide_hits(int e0, P2 k0, double *tl, double *tr) {
+    GE g = ent_ge(e0); int *all, na = sel_list(&all, 1); double t[256]; int n = cuts_on(e0, all, na, t, 256); free(all);
+    double tk = ge_param(&g, k0), tol = mc_systol.tol, dl = 1e38, dr = 1e38;
+    int arc = F.ents[e0].type == E_ARC; double alen = arc ? fabs(F.ents[e0].sw) * F.ents[e0].r : 0;
+    *tl = -1; *tr = 2;
+    for (int i = 0; i < n; i++) {
+        P2 x = ge_at(&g, t[i]); double d = hypot(x.x - k0.x, x.y - k0.y);
+        if (!(tol < t[i] && t[i] < 1 - tol)) continue;
+        if (t[i] < tk && d < dl) { dl = d; *tl = t[i]; }
+        if (tk < t[i] && d < dr) { dr = d; *tr = t[i]; }
+    }
+    /* the arc test (|sw t| r < tol at the start side, |sw (1 - t)| r at the end side): the same on the GE's parameter (ent_ge keeps the
+       sweep's size; a clockwise arc's GE runs the other way, both sides tested alike) */
+    if (arc && *tl >= 0 && *tl * alen < tol) *tl = -1;
+    if (arc && *tr <= 1 && (1 - *tr) * alen < tol) *tr = 2;
 }
 /* split entity e at the sorted parameters (ends ignored); circles become arcs between the cuts. keep: -1 = every piece new
    (FUN_180049680 / FUN_180049bf0: store_ent per piece, the original deleted), 0 = the piece at the entity's start keeps the record
@@ -1846,6 +1919,10 @@ static void corner_chain(const Chain *c, int kind) {
    copies ccomp_pock(bound, k d, side, min_fil_ang, p6, 0, 0) -> rm_ccomp_pock, the entity by entity store FUN_18001cb20 (decomp/wfacc/offsetc_store.c:664: lines and arcs, length > tol, signed sweep).
    Arguments from the disassembly (decomp/wfacc/offsetc_ctx.txt, 18001bf3c-18001bf77): corners short +0x1c, the byte +0x28 (= p6, 1), linearisation +0x30. Called inside mod_begin / mod_end. */
 #include "cam2d_remach.h"
+/* the CXfOffsetJoin's line list (+0x10 / +0x18, FUN_180011470 in FUN_18001ffa0) and per line its record (+0x38, FUN_180020fe0: the
+   from point and the chain's outward tangent there, +0x88 at the start / +0xa0 at the end; the index in the line's ent +0x50) */
+static int ofj_n, ofj_l[512]; static P2 ofj_t[512];
+static void ofj_add(V3 a, V3 b, P2 t) { int n0 = F.nents; geo_line(a, b); if (F.nents > n0 && ofj_n < 512) { ofj_l[ofj_n] = F.nents - 1; ofj_t[ofj_n++] = t; } }
 static void offset_chain(const Chain *c, char side, double d) {
     if (d < 1e-9) { cam_msg[0] = 0; return; }
     /* check_chains_3d_view (mccore_chain_range.c:6200-6230, chain +0xc = 0): every line / arc end within chain_plane_tol of the first end's Z, arcs in a parallel view; otherwise ctour_3d -> FUN_18001c4c0 with depth / angle (do_xform_offset_ctour.c), not ported */
@@ -1862,8 +1939,27 @@ static void offset_chain(const Chain *c, char side, double d) {
     rm_tol = mc_systol.tol; rm_nc_tol = mc_systol.nc_tol; rm_chain_tol = mc_systol.chain_tol;
     double minfil = gp.round <= 1 ? M_PI : gp.round == 2 ? 0.785398 : 0.01;   /* set_min_fil_angle(corners - 1, ..): 0 -> pi, 1 -> 0.785398, else 0.01 (mccore_pock2.c:7-20) */
     int copies = gp.copies < 1 ? 1 : gp.copies;
+    /* Join (mode 2; res 6460 radio 102): FUN_180021520 -> the CXfOffsetJoin init (do_xform_offset.c:2595-2667): the chain's start / end
+       points (GetEntityAtStartOfChain / AtEndOfChain); the join flag +0x5358 = mode >= 2 and |end - start| > tol (an open chain); the
+       last "from" points +0x150 / +0x2a88 = the chain ends, the swap flag +0x5359 = 0 */
+    V3 cs = { 0, 0, 0 }, ce = { 0, 0, 0 }; int join = 0; double tol = mc_systol.tol; P2 tos = { 0, 0 }, toe = { 0, 0 };
+    if (gp.move >= 2 && c->n) {                          /* the join flag: mode >= 2 (Join and Slot) */
+        const Ent *A = &F.ents[c->ent[0]], *B = &F.ents[c->ent[c->n - 1]]; GE ga = ent_ge(c->ent[0]), gb = ent_ge(c->ent[c->n - 1]);
+        int ra = c->rev[0] ^ (A->type == E_ARC && A->sw < 0), rb = c->rev[c->n - 1] ^ (B->type == E_ARC && B->sw < 0);   /* ent_ge's arc runs counter-clockwise */
+        P2 p = ra ? ga.b : ga.a, q = rb ? gb.a : gb.b; cs = (V3){ p.x, p.y, z }; ce = (V3){ q.x, q.y, z };
+        join = hypot(ce.x - cs.x, ce.y - cs.y) > tol;
+        /* FUN_180021520 (mccadutil, dump 2026-12-12): tan_on_ent_from_t at the chain's start, negated (outward), and at its end; the
+           init normalises them (+0x88 / +0xa0) */
+        P2 ds = ga.t == GE_LINE ? (P2){ ga.b.x - ga.a.x, ga.b.y - ga.a.y } : (P2){ -sin(ra ? ga.a0 + ga.sw : ga.a0), cos(ra ? ga.a0 + ga.sw : ga.a0) };
+        if (ra) { ds.x = -ds.x; ds.y = -ds.y; }
+        P2 de = gb.t == GE_LINE ? (P2){ gb.b.x - gb.a.x, gb.b.y - gb.a.y } : (P2){ -sin(rb ? gb.a0 : gb.a0 + gb.sw), cos(rb ? gb.a0 : gb.a0 + gb.sw) };
+        if (rb) { de.x = -de.x; de.y = -de.y; }
+        double n1 = hypot(ds.x, ds.y), n2 = hypot(de.x, de.y);
+        tos = n1 > 0 ? (P2){ -ds.x / n1, -ds.y / n1 } : (P2){ 0, 0 }; toe = n2 > 0 ? (P2){ de.x / n2, de.y / n2 } : (P2){ 0, 0 };
+    }
+    V3 fs = cs, fe = ce, ls = cs, le = ce;               /* +0x150 / +0x2a88 (from), +0xb8 / +0xd0 (the last copy's ends) */
     for (int k = 1; k <= copies; k++) {
-        RmB *out = NULL; const char *why = NULL;
+        RmB *out = NULL; const char *why = NULL; int got = 0; V3 S = { 0, 0, 0 }, E = { 0, 0, 0 };
         rm_ccomp_pock(b, &out, k * d, side, minfil, gp.ofc_ila != 0, 0, 0, &why);   /* a collapsed offset (no result) = FUN_18001c220 gives up (LAB_18001c49f) */
         if (!out) { if (why) snprintf(cam_msg, sizeof cam_msg, "Offset Chains: MCCECalcContourOffset port refused: %s", why); rm_b_free_list(&b); return; }
         for (RmB *q = out; q; q = q->next) for (int i = 0; i < q->n; i++) {
@@ -1871,13 +1967,77 @@ static void offset_chain(const Chain *c, char side, double d) {
             if (x->id == 'L') { r = ge_line((P2){ x->a[0], x->a[1] }, (P2){ x->a[2], x->a[3] }, z); if (ge_len(&r) <= mc_systol.tol) continue; }
             else { memset(&r, 0, sizeof r); r.t = GE_ARC; r.c = (P2){ x->a[0], x->a[1] }; r.r = x->a[2]; r.a0 = x->a[3]; r.sw = x->a[4]; r.z = z; if (fabs(r.sw) * r.r <= mc_systol.tol) continue; }
             add_ge(&r);
+            /* FUN_18001cb20 (offsetc_store.c:670-720): the copy's start = the first stored entity's start, its end = the last one's end */
+            P2 a0 = x->id == 'L' ? (P2){ x->a[0], x->a[1] } : (P2){ x->a[0] + x->a[2] * cos(x->a[3]), x->a[1] + x->a[2] * sin(x->a[3]) };
+            P2 a1 = x->id == 'L' ? (P2){ x->a[2], x->a[3] } : (P2){ x->a[0] + x->a[2] * cos(x->a[3] + x->a[4]), x->a[1] + x->a[2] * sin(x->a[3] + x->a[4]) };
+            if (!got) { S = (V3){ a0.x, a0.y, z }; got = 1; } E = (V3){ a1.x, a1.y, z };
         }
         rm_b_free_list(&out);
+        if (join && got) {
+            /* FUN_180021200 (do_xform_offset.c:2121): swap = |S - from start| > |k d| + 10 tol; FUN_18001ffa0 (:2148-2340): the from points =
+               the chain ends for copy 1 or a copy at another view depth (2D here: never), else the last copy's ends; S / E swapped with the
+               flag; a line from -> S and from -> E when longer than tol (store_ent, the main attributes), then the last ends := S / E */
+            int sw = fabs(k * d) + tol * 10.0 < sqrt((S.x - fs.x) * (S.x - fs.x) + (S.y - fs.y) * (S.y - fs.y) + (S.z - fs.z) * (S.z - fs.z));
+            if (k == 1) { fs = cs; fe = ce; } else { fs = ls; fe = le; }
+            if (sw) { V3 t = S; S = E; E = t; }
+            if (hypot(S.x - fs.x, S.y - fs.y) > tol) ofj_add(fs, S, tos);
+            ls = S;
+            if (hypot(E.x - fe.x, E.y - fe.y) > tol) ofj_add(fe, E, toe);
+            le = E;
+        }
     }
     rm_b_free_list(&b);
     cam_msg[0] = 0;
 }
 
+/* Slot (FUN_1800204c0, do_xform_offset.c:2688-3043): the join lines in groups of 2 (direction both: 4) per chain, nothing when the count
+   is not a multiple; per end k (0 / 1) the line A = [base + k] and B = A (one side) or [base + 2 + k] (both sides). A slot end when B
+   starts at A's start (tol), both are as long (tol) and A's end, its start and B's end are collinear (the angles within 1e-6 or pi):
+   one side - the arc on A as diameter (centre its midpoint, r |A| / 2), both - centre A's start, r |A|; start angle = angle(As - Ae),
+   sweep pi (arc_2d_to_3d), reversed by FUN_18001fe00 when the arc's midpoint is farther than r + 10 tol from centre + r x the chain's
+   outward tangent at that end; stored with A's attributes, A (and B) deleted (delete_ent). Both sides and not a slot end
+   (LAB_180020d58): JoinEptrs({A, B}) - the line branch of Join Entities (G_JOIN, join_selected_entities.c:300-440) */
+static int ofc_join_lines(int ia, int ib) {
+    double jt = mc_systol.tol; Ent A = F.ents[ia], B = F.ents[ib];
+    if (A.type != E_LINE || B.type != E_LINE) return 0;
+    V3 Aa = A.a, Ab = A.b, Ba = B.a, Bb = B.b;
+    if (!(jt <= d3v(Ab, Aa))) return 0;
+    int ea = 0, eb = 0;
+    if (d3v(Ba, Aa) < jt) { ea = 1; eb = 1; } else if (d3v(Bb, Aa) < jt) { ea = 1; eb = 2; } else if (d3v(Ba, Ab) < jt) { ea = 2; eb = 1; } else if (d3v(Bb, Ab) < jt) { ea = 2; eb = 2; }
+    if (!ea) return 0;
+    V3 P1 = ea == 1 ? Ab : Aa, P2_ = ea == 1 ? Aa : Ab, P3 = eb == 1 ? Bb : Ba;
+    if (!mc_colinear(P1, P2_, P3)) return 0;
+    V3 ps[6][2] = { { Aa, Ba }, { Aa, Bb }, { Ab, Ba }, { Ab, Bb }, { Aa, Ab }, { Ba, Bb } }; int best = -1; double bl = 0;
+    for (int i = 0; i < 6; i++) { double L = d3v(ps[i][1], ps[i][0]), d1 = 0, d2 = 0; if (L > jt) { d1 = mc_dist_pt_line(Aa, ps[i][0], ps[i][1]); d2 = mc_dist_pt_line(Ab, ps[i][0], ps[i][1]); }
+        if (jt < d1 || jt < d2) { best = -1; break; }
+        if (best < 0 || bl < L) { bl = L; best = i; } }
+    if (best < 0 || fabs(ps[best][0].z - ps[best][1].z) > jt) return 0;
+    GE res = ge_line(xy(ps[best][0]), xy(ps[best][1]), ps[best][0].z);
+    replace_ent(ia, &res, 1); mod_del(ib); return 1;
+}
+static void ofc_slot(void) {
+    int grp = gp.dir == 2 ? 4 : 2, one = gp.dir != 2; double tol = mc_systol.tol;
+    if (!ofj_n || ofj_n % grp) return;
+    for (int base = 0; base + grp <= ofj_n; base += grp) for (int k = 0; k < 2; k++) {
+        int ia = base + k, ib = one ? ia : base + 2 + k, A = ofj_l[ia], B = ofj_l[ib];
+        if (A >= F.nents || B >= F.nents || F.ents[A].type != E_LINE || F.ents[B].type != E_LINE) continue;
+        V3 As = F.ents[A].a, Ae = F.ents[A].b, Bs = F.ents[B].a, Be = F.ents[B].b;
+        int slot = hypot(Bs.x - As.x, Bs.y - As.y) < tol;
+        double d = hypot(Ae.x - As.x, Ae.y - As.y), dB = hypot(Be.x - Bs.x, Be.y - Bs.y);
+        slot = slot && fabs(d - dB) < tol;
+        double vx = As.x - Ae.x, vy = As.y - Ae.y, a5 = vx * vx + vy * vy >= 1e-12 ? atan2(vy, vx) : 0; if (a5 < 0) a5 += 2 * M_PI;
+        double wx = one ? Be.x - As.x : As.x - Be.x, wy = one ? Be.y - As.y : As.y - Be.y, a18 = wx * wx + wy * wy >= 1e-12 ? atan2(wy, wx) : 0; if (a18 < 0) a18 += 2 * M_PI;
+        slot = slot && (fabs(a5 - a18) < 1e-6 || fabs(fabs(a5 - a18) - M_PI) < 1e-6);
+        if (!slot) { if (!one) ofc_join_lines(A, B); continue; }   /* LAB_180020d58 */
+        P2 c = one ? (P2){ (As.x + Ae.x) * 0.5, (As.y + Ae.y) * 0.5 } : (P2){ As.x, As.y }; double r = one ? d * 0.5 : d, sw = M_PI;
+        P2 T = ofj_t[ia], m = { c.x + r * cos(a5 + sw * 0.5), c.y + r * sin(a5 + sw * 0.5) };
+        if (tol * 10.0 + r < hypot(m.x - (c.x + r * T.x), m.y - (c.y + r * T.y))) sw = -sw;
+        Ent src = F.ents[A]; V3 z0 = { 0, 0, 0 };
+        int q = mcam_new_ent(&F, E_ARC, z0, z0, (V3){ c.x, c.y, As.z }, r, a5, sw, src.level, src.color);
+        if (q >= 0) { attr_new_ent(q); doc_dirty = 1; }
+        mod_del(A); if (!one) mod_del(B);
+    }
+}
 /* closed outline from local (u, v) points rotated by gp.rot about the anchor */
 static V3 loc(P2 o, double u, double v, double z) { double c = cos(gp.rot * M_PI / 180), s = sin(gp.rot * M_PI / 180); return (V3){ o.x + u * c - v * s, o.y + u * s + v * c, z }; }
 static void loc_arc(P2 o, double cu, double cv, double r, double a0d, double swd, double z) {
@@ -1900,6 +2060,184 @@ static void prim_cone_sync(void) {
         double deg = t * 57.29577951308233; if (amax < deg) deg = amax;
         gp.ang = deg;
     } else gp.v_w = gp.v_r - tan(gp.ang * M_PI / 180) * h;
+}
+/* ---- Line Endpoints: Tangent (the panel's Tangent, struct +0x33; mccore kernels, Top construction plane / XY arcs here).
+   The arc in Mastercam's parameter: angle a0 + t sw (cui_geo_mc.inc). eval_curve(ent, 2, t): the point, C', C'' */
+static void lt_eval(const Ent *M, double t, P2 *p, P2 *d1, P2 *d2) {
+    double A = M->a0 + t * M->sw, c = cos(A), s = sin(A), rs = M->r * M->sw;
+    *p = (P2){ M->c.x + M->r * c, M->c.y + M->r * s }; *d1 = (P2){ -rs * s, rs * c }; *d2 = (P2){ -rs * M->sw * c, -rs * M->sw * s };
+}
+/* tang_ent_at_angle (decomp/wfacc/core_kernels2.c:5344, mccore @180019610), view < 2: Newton from t0 on f = C'x (-sin a) + C'y cos a,
+   f' = C''x (-sin a) + C''y cos a (|f'| < 2e-7 scaled up to 2e-7), done when |f| < 2e-7, 100 steps; t clamped only on splines */
+static int lt_at_angle(const Ent *M, double a, double t0, P2 *tp, double *t) {
+    double sn = sin(a), cs = cos(a); *t = t0;
+    for (int i = 0; i < 100; i++) {
+        P2 p, d1, d2; lt_eval(M, *t, &p, &d1, &d2);
+        double f = d1.x * -sn + d1.y * cs;
+        if (fabs(f) < 2e-7) { *tp = p; return 1; }
+        double fd = d2.y * cs + d2.x * -sn;
+        if (fabs(fd) < 2e-7) fd = fd == 0 ? 2e-7 : fd * (2e-7 / fabs(fd));
+        *t -= f / fd;
+    }
+    return 0;
+}
+/* tang_ent_thru_pt (core_kernels2.c:5432, mccore @180019860): P on the curve's start / end within tol -> that end (t1 / t2); then
+   Newton from t: d = P - C(t); |d| < tol -> P itself; f = C'y dx - C'x dy, |f| < 2e-7 -> C(t); f' = C''y dx - C''x dy; 100 steps */
+static int lt_thru_pt(const Ent *M, P2 P, double t0, P2 *tp, double *t) {
+    double tol = mc_systol.tol; int ok = 0; P2 s, e, d1, d2; *t = t0;
+    lt_eval(M, 0, &s, &d1, &d2); lt_eval(M, 1, &e, &d1, &d2);
+    if (hypot(s.x - P.x, s.y - P.y) < tol) { *t = 0; *tp = s; ok = 1; }
+    else if (hypot(e.x - P.x, e.y - P.y) < tol) { *t = 1; *tp = e; ok = 1; }
+    for (int i = 0; i < 100; i++) {
+        P2 c; lt_eval(M, *t, &c, &d1, &d2);
+        double dx = P.x - c.x, dy = P.y - c.y;
+        if (sqrt(dx * dx + dy * dy) < tol) { *tp = P; return 1; }
+        double f = d1.y * dx - d1.x * dy;
+        if (fabs(f) < 2e-7) { *tp = c; return 1; }
+        *t -= f / (d2.y * dx - d2.x * dy);
+    }
+    return ok;
+}
+static double lt_z(const Ent *M) { return cfg_constr_3d ? M->c.z : constr_depth; }   /* the 2D construction: constr_depth (+ the active origin: 0 here) */
+/* CalcTanLength (mccore @18025b470; Ghidra dump 2026-12-12, formats/wireframe.md "Line Endpoints: Tangent"): |P - the tangent point
+   tang_ent_thru_pt finds from t| (both at the construction depth in 2D); under tol or no tangent point: 1.0 */
+static double lt_calc_len(const Ent *M, double t, P2 P) {
+    P2 tp; double tt; if (!lt_thru_pt(M, P, t, &tp, &tt)) return 1.0;
+    double d = hypot(tp.x - P.x, tp.y - P.y); return mc_systol.tol <= fabs(d) ? d : 1.0;
+}
+/* createLineTangentToArcEndAtPoint (core_kernels2.c:1429, mccore @18025e7e0): tang_ent_thru_pt(P, t); arcfirst (param_5) -> the line
+   tangent point -> P, else P -> tangent point; with |len - |ab|| >= tol and |ab| > tol the far end (arcfirst: b, else a) moved to len
+   along the line. *tout = the tangent t. 0 = no tangent point (message 5716 "Cannot construct a tangent line." when storing) */
+static int lt_end_at_pt(const Ent *M, double t, P2 P, double len, int arcfirst, double *tout, V3 *a, V3 *b) {
+    P2 tp; double tol = mc_systol.tol, z = lt_z(M);
+    if (!lt_thru_pt(M, P, t, &tp, tout)) return 0;
+    P2 A = arcfirst ? tp : P, B = arcfirst ? P : tp; double d = hypot(B.x - A.x, B.y - A.y);
+    if ((tol < fabs(len - d) || tol == fabs(len - d)) && tol < d) {
+        double ux = (B.x - A.x) / d, uy = (B.y - A.y) / d;
+        if (!arcfirst) A = (P2){ B.x - ux * len, B.y - uy * len }; else B = (P2){ A.x + ux * len, A.y + uy * len };
+    }
+    *a = (V3){ A.x, A.y, z }; *b = (V3){ B.x, B.y, z }; return 1;
+}
+/* createLineTangentToArcAtAngle (core_kernels2.c:1252, mccore @18025e360): a restricted to [0, 2pi); tang_ent_at_angle from t; T = the
+   unit tangent there (tan_on_ent_from_t) x len, reversed when its angle (atan2, [0, 2pi), >= 2pi - 1e-6 -> 0) differs from a by more
+   than tol; the tangent point at the construction depth in 2D. mode 0: both lines [0] tp -> tp + T and [1] tp - T -> tp; 1: [0] only;
+   2: [1] only. 0 = no tangent point (message 5716) */
+static int lt_at_angle_lines(const Ent *M, double t, double a, double len, int mode, V3 out[2][2], int have[2], double *tout) {
+    a = fmod(a, 2 * M_PI); if (a < 0) a += 2 * M_PI;   /* restrict_angle(0, 2pi) */
+    P2 tp; have[0] = have[1] = 0;
+    if (!lt_at_angle(M, a, t, &tp, tout)) return 0;
+    P2 p, d1, d2; lt_eval(M, *tout, &p, &d1, &d2);
+    double n = hypot(d1.x, d1.y); if (n <= 0) return 0;
+    P2 T = { d1.x / n * len, d1.y / n * len };
+    double at = T.x * T.x + T.y * T.y >= 1e-12 ? atan2(T.y, T.x) : 0; if (at < 0) at += 2 * M_PI;
+    if (6.283184307179586 <= at) at = 0;
+    if (6.283184307179586 <= a) a = 0;
+    if (mc_systol.tol < fabs(at - a)) { T.x = -T.x; T.y = -T.y; }
+    double z = lt_z(M);
+    if (mode != 2) { out[0][0] = (V3){ tp.x, tp.y, z }; out[0][1] = (V3){ tp.x + T.x, tp.y + T.y, z }; have[0] = 1; }
+    if (mode != 1) { out[1][0] = (V3){ tp.x - T.x, tp.y - T.y, z }; out[1][1] = (V3){ tp.x, tp.y, z }; have[1] = 1; }
+    return 1;
+}
+/* createLineTangentTo2Arcs (core_kernels2.c:975, mccore @18025dc90), XY arcs: d = c2 - c1; s = cross(d, pk2 - c2) x cross(d, pk1 - c1)
+   (>= 0: the picks on one side - the outer tangent, (r1 - r2) / |d|; else the crossing one, (r1 + r2) / |d|); |d| < tol -> message 5718,
+   |q| > 1 -> 5308 (outer) / 5307 (crossing); the two candidate points on arc 1, the one nearer pick 1 (closest_pt); arc 2's point along
+   the same normal (reversed for the crossing tangent). The line at the arcs' depth (2D: the construction depth). 0 = no line */
+static int lt_two_arcs(const Ent *A, const Ent *B, P2 k1, P2 k2, V3 *a, V3 *b, int *msg) {
+    double c1x = A->c.x, c1y = A->c.y, c2x = B->c.x, c2y = B->c.y, dx = c2x - c1x, dy = c2y - c1y;
+    double s = (dy * (k2.x - c2x) - dx * (k2.y - c2y)) * (dy * (k1.x - c1x) - dx * (k1.y - c1y));
+    double L = sqrt(dx * dx + dy * dy);
+    if (!(mc_systol.tol <= L)) { *msg = 5718; return 0; }
+    double ux = dx / L, uy = dy / L, q = (0.0 <= s ? A->r - B->r : B->r + A->r) / L;
+    if (!(fabs(q) < 1.0 || fabs(q) == 1.0)) { *msg = s < 0 ? 5307 : 5308; return 0; }
+    double h = sqrt(1.0 - q * q);
+    P2 n1 = { q * ux - h * uy, h * ux + q * uy }, n2 = { q * ux - -h * uy, -h * ux + q * uy };
+    P2 p1 = { c1x + A->r * n1.x, c1y + A->r * n1.y }, p2 = { c1x + A->r * n2.x, c1y + A->r * n2.y };
+    int first = hypot(p1.x - k1.x, p1.y - k1.y) <= hypot(p2.x - k1.x, p2.y - k1.y);   /* closest_pt (a tie: NOT DECODED, ours the first) */
+    P2 n = first ? n1 : n2, P = first ? p1 : p2;
+    if (s < 0) { n.x = -n.x; n.y = -n.y; }
+    double z = lt_z(A);
+    *a = (V3){ P.x, P.y, z }; *b = (V3){ c2x + B->r * n.x, c2y + B->r * n.y, z }; return 1;
+}
+static const char *lt_msg_text(int id) {   /* mccoreres strings 5718 / 5307 / 5308 / 5716 (0x1656 / 0x14bb / 0x14bc / 0x1654) */
+    return id == 5718 ? "Cannot find a tangent line between two concentric arcs" : id == 5307 ? "the arcs are crossing"
+         : id == 5308 ? "one arc is inside the other arc" : "Cannot construct a tangent line.";
+}
+/* the panel's Tangent picks entities (FUN_18018f700: event mask 0x1000c90b, entity mask 0x8c) only in Freeform, not Horizontal /
+   Vertical; mccad.interop WireframeLineEndpointsManagerViewModel ctor: Tangent.IsEnabled = true (never changed) */
+static int geo_lt_active(void) { return geo_cmd == G_LINE && gps[G_LINE].tangent && gps[G_LINE].entmode == 0; }
+/* the made line's length and angle into the panel's fields that are not hard-locked (FUN_180190bb0 -> FUN_180190930 param_5 0:
+   vf+0x50 = the hard lock; no angle snap) */
+static void geo_lt_note(V3 a, V3 b) {
+    double dx = b.x - a.x, dy = b.y - a.y, L = sqrt(dx * dx + dy * dy + (b.z - a.z) * (b.z - a.z));
+    if (L < mc_systol.tol) return;
+    if (!(gp.lk_len & GEO_LK_HARD)) gp.v_len = L;
+    double an = dx * dx + dy * dy >= 1e-12 ? atan2(dy, dx) : 0; if (an < 0) an += 2 * M_PI;
+    if (!(gp.lk_ang & GEO_LK_HARD)) gp.v_ang = an * 180 / M_PI;
+}
+/* the tangent line from the picks (sketcher_line_1.c LAB_1801936be :580-1215), made with geo_line; 1 = handled (a tangent end).
+   n = the points picked */
+static int geo_lt_make(V3 p0, V3 p1, int n) {
+    int e0 = geo_lt_e[0], e1 = geo_lt_e[1]; double tol = mc_systol.tol;
+    geo_lt_live_e[0] = geo_lt_live_e[1] = -1;
+    if (geo_lt_cand && e0 >= 0) {                        /* :1032-1110 both locked: createLineTangentToArcAtAngle(ent1, t1, angle, length, 0) - both lines,
+                                                           then select_ent (prompt 6667): the one picked stays live, the other delete_ent; picked [0]:
+                                                           point 1 stays the arc end, [1]: the ends swap (point 2 the arc end, its t moved) */
+        V3 L2[2][2]; int hv[2]; double tt; const Ent *M = &F.ents[e0];
+        if (!lt_at_angle_lines(M, geo_lt_t[0], gp.v_ang * M_PI / 180, gp.v_len, 0, L2, hv, &tt)) { geo_msg("%s", lt_msg_text(5716)); return 1; }
+        if (n < 2) { geo_line(L2[0][0], L2[0][1]); geo_line(L2[1][0], L2[1][1]); return 1; }   /* the candidates (the live prefix) */
+        double dq[2]; for (int q = 0; q < 2; q++) { GE g = ge_line(xy(L2[q][0]), xy(L2[q][1]), 0); dq[q] = ge_dist(&g, xy(p1)); }
+        int q = dq[1] < dq[0];                           /* select_ent: ours the nearer one (its hit distance not applied) */
+        geo_line(L2[q][0], L2[q][1]); geo_lt_live_e[q] = e0; geo_lt_live_t[q] = tt; return 1;
+    }
+    if (n < 2 || (e0 < 0 && e1 < 0)) return 0;
+    V3 a, b; int msg = 0;
+    if (e0 >= 0 && e1 >= 0) {                            /* :968-1031 createLineTangentTo2Arcs(ent1, ent2, the picks), FUN_180190bb0 */
+        if (!lt_two_arcs(&F.ents[e0], &F.ents[e1], xy(geo_lt_pk[0]), xy(geo_lt_pk[1]), &a, &b, &msg)) { geo_msg("%s", lt_msg_text(msg)); return 1; }
+        geo_line(a, b); geo_lt_note(a, b);
+        for (int q = 0; q < 2; q++) { geo_lt_live_e[q] = geo_lt_e[q]; geo_lt_live_t[q] = geo_lt_t[q]; }   /* both ends stay entity picks (local_8498 / local_8496) */
+        return 1;
+    }
+    int k = e0 >= 0 ? 0 : 1, en = k ? e1 : e0; const Ent *M = &F.ents[en]; V3 P = k ? p0 : p1;
+    if (!gp.lk_ang) {                                    /* :827-925 a point and an arc: CalcTanLength unless the length is locked; FUN_180190bb0 */
+        double len = gp.lk_len ? gp.v_len : lt_calc_len(M, geo_lt_t[k], xy(P)), tt;
+        if (!lt_end_at_pt(M, geo_lt_t[k], xy(P), len, k == 0, &tt, &a, &b)) { geo_msg("%s", lt_msg_text(5716)); return 1; }
+        geo_line(a, b); geo_lt_note(a, b);
+        geo_lt_live_e[k] = en; geo_lt_live_t[k] = tt; return 1;
+    }
+    /* :926-966 the angle locked: FUN_180190d10 (sketcher_line_1.c:2478, createLineTangentToArcAtAngle mode 1 from the arc end / 2 to
+       it) with the panel length raised to tol; no write-back */
+    double len = gp.v_len < tol ? tol : gp.v_len, tt; V3 L2[2][2]; int hv[2];
+    if (!lt_at_angle_lines(M, geo_lt_t[k], gp.v_ang * M_PI / 180, len, k == 0 ? 1 : 2, L2, hv, &tt)) { geo_msg("%s", lt_msg_text(5716)); return 1; }
+    geo_line(L2[k][0], L2[k][1]);
+    geo_lt_live_e[k] = en; geo_lt_live_t[k] = tt; return 1;
+}
+/* an entity pick in Line Endpoints (event 2 / 0x4000, sketcher_line_1.c :1549-1640): with the Tangent mask (FUN_18018f700: 0x8c arcs,
+   splines, NURBS; after an arc for point 2: 4, arcs only :1608; after a spline: no entity, :1611) the pick is a tangent end - point 1:
+   the rubber band (FUN_18018fa50: angle unlocked 0x20 from the arc; angle locked: point 1 = tang_ent_at_angle's point, the rubber band
+   0x10 from it), both locked: the candidates at once (:1032); point 2: the line (LAB_1801936be). 0 = not an entity event here (the
+   click is a point) */
+static int geo_lt_take(int e, V3 w) {
+    int k = geo_npick;
+    if (!geo_lt_active() || k > 1 || geo_lt_cand || e >= F.nents || !F.ents[e].type) return 0;
+    const Ent *M = &F.ents[e];
+    if (M->type != E_ARC && M->type != E_SPLINE) return 0;
+    if (k == 1 && (geo_lt_e[0] >= 0 && M->type != E_ARC)) return 0;
+    if (M->type == E_SPLINE) { geo_msg("Line Endpoints: a tangent line to a spline is NOT PORTED (tang_ent_thru_pt / tang_ent_at_angle on splines)"); return 1; }
+    if (M->vw) { geo_view_arc_msg(); return 1; }
+    geo_lt_e[k] = e; geo_lt_t[k] = mc_t_on(M, xy(w)); geo_lt_pk[k] = w;
+    P2 p, d1, d2; lt_eval(M, geo_lt_t[k], &p, &d1, &d2);
+    V3 an = { p.x, p.y, lt_z(M) };                      /* eval_curve(t) (:1617, the rubber band's anchor) */
+    if (k == 0) {
+        geo_lt_rb_on = 0;
+        if (gp.lk_ang && gp.lk_len) geo_lt_cand = 1;
+        else if (gp.lk_ang) { P2 tp; double tt; if (lt_at_angle(M, gp.v_ang * M_PI / 180, geo_lt_t[0], &tp, &tt)) an = (V3){ tp.x, tp.y, lt_z(M) }; }   /* FUN_18018fa50 :2346 */
+    }
+    geo_pick_ac[k] = 0; geo_pick[geo_npick++] = an; geo_line_lastpt = an;
+    geo_pend_hash = geo_param_hash();
+    if (!geo_need()) { geo_run(); geo_reset_picks(); }
+    else if (geo_lt_cand && !geo_live) geo_cand_show();
+    snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()); overlay_dirty = 1;
+    return 1;
 }
 void geo_exec(void) {
     V3 z0 = { 0, 0, 0 }; double z = 0; GE g, h, r; P2 x[8];
@@ -1954,6 +2292,7 @@ void geo_exec(void) {
         break; }
     /* ---- lines */
     case G_LINE: {
+        if (geo_lt_make(p0, p1, geo_npick)) { geo_last_ok = 0; geo_line_enapply = 1; break; }   /* a tangent end: EnableApply(1) (vf+0x30, :1112); Multi-line (bVar30, :573) is read only by the point-line path (:742): a tangent line never continues a Multi-line and stays live (geo_live_start) */
         V3 a = p0, b = p1;
         /* FUN_18018f480: Horizontal + length locked -> x +- L (side of the cursor), Vertical -> y +- L; length and angle
            locked -> p1 + L (cos a, sin a); otherwise the picked point */
@@ -2182,7 +2521,7 @@ void geo_exec(void) {
            size of a drawn rectangle did nothing. */
         double tl = mc_systol.tol, rw = geo_rw, rh = geo_rh;
         if (geo_rebuilding) { rw = gp.v_w; rh = gp.v_h; }
-        else if (geo_npick >= 2 && !(geo_rw > 1e-9 && geo_rh > 1e-9)) {
+        else if (geo_npick >= 2 && !(fabs(geo_rw) > 1e-9 && fabs(geo_rh) > 1e-9)) {
             double dw = p1.x - p0.x, dh = p1.y - p0.y;
             if (gp.anchor_ctr) { dw = fabs(dw) * 2; dh = fabs(dh) * 2; }
             if (!gp.lk_w) gp.v_w = dw;
@@ -2313,10 +2652,8 @@ void geo_exec(void) {
                     ok |= brk123_3(e2, k2, X0, X1);   /* trim_ent_to_t treats a full circle as any arc (decomp/wfacc/mccadutil_kern3.c:1666) */
                 }
             } else if (gp.mode == TR_DIVIDE) {         /* FUN_18004e810(.., 0): broken at the nearest hit on each side of the pick */
-                int *all, na = sel_list(&all, 1); double t[256]; int n = cuts_on(e0, all, na, t, 256); free(all);
-                double tk = ge_param(&g, k0), tl = -1, tr = 2, c[2]; int nc = 0;
-                for (int i = 0; i < n; i++) { if (t[i] < tk - 1e-9 && t[i] > tl && t[i] > 1e-9) tl = t[i]; if (t[i] > tk + 1e-9 && t[i] < tr && t[i] < 1 - 1e-9) tr = t[i]; }
-                if (tl > 0) c[nc++] = tl; if (tr < 1) c[nc++] = tr;
+                double tl, tr, c[2]; int nc = 0; divide_hits(e0, k0, &tl, &tr);
+                if (tl >= 0) c[nc++] = tl; if (tr <= 1) c[nc++] = tr;
                 ok = nc && split_at_keep(e0, c, nc, 0);   /* FUN_18004bb90 -> mode 1: right point first, then left: start piece keeps the record */
             } else if (gp.mode == TR_POINT) {          /* FUN_18004f9f0: Break Two Pieces' break at the point */
                 double t = ge_param(&g, xy(p0));
@@ -2351,18 +2688,27 @@ void geo_exec(void) {
                 r = mc_ge(&M); replace_ent(e2, &r, 1);
             }
         } else if (gp.mode == TR_DIVIDE) {
-            int *all, na = sel_list(&all, 1); double t[256]; int n = cuts_on(e0, all, na, t, 256); free(all);
-            double tk = ge_param(&g, k0), tl = -1, tr = 2;
-            for (int i = 0; i < n; i++) { if (t[i] < tk - 1e-9 && t[i] > tl && t[i] > 1e-9) tl = t[i]; if (t[i] > tk + 1e-9 && t[i] < tr && t[i] < 1 - 1e-9) tr = t[i]; }
-            if (ge_is_circle(&g)) {
+            if (ge_is_circle(&g)) {                    /* (unchanged) the circle: the arc from the right hit round to the left one keeps the record */
+                int *all, na = sel_list(&all, 1); double t[256]; int n = cuts_on(e0, all, na, t, 256); free(all);
+                double tk = ge_param(&g, k0), tl = -1, tr = 2;
+                for (int i = 0; i < n; i++) { if (t[i] < tk - 1e-9 && t[i] > tl && t[i] > 1e-9) tl = t[i]; if (t[i] > tk + 1e-9 && t[i] < tr && t[i] < 1 - 1e-9) tr = t[i]; }
                 if (n < 2) { cam_msg[0] = 0; break; }
                 if (tl < 0) tl = t[n - 1] - 1; if (tr > 1) tr = t[0] + 1;
                 r = ge_sub(&g, tr, tl + 1); replace_ent(e0, &r, 1);
             } else {
+                /* FUN_18004e810(.., 1): no hit -> delete_ent; else lines FUN_18004d690 / arcs FUN_18004d0b0: two hits -> the original
+                   record rewritten start -> the left hit, a new entity (store_ent) right hit -> end (:94-129 / :2850-2930); one hit -> the
+                   original rewritten as the piece left: an arc keeps its direction (start := right / end := left), a line runs from its
+                   old end (left missing: end -> right hit; right missing: left hit -> start, FUN_18004d690 :143-221) */
+                double tl, tr; divide_hits(e0, k0, &tl, &tr);
+                int rev = F.ents[e0].type == E_ARC && F.ents[e0].sw < 0, line = F.ents[e0].type == E_LINE;
                 GE pc[2]; int np = 0;
-                if (tl > 0) pc[np++] = ge_sub(&g, 0, tl);
-                if (tr < 1) pc[np++] = ge_sub(&g, tr, 1);
-                replace_ent(e0, pc, np);
+                if (rev && tl >= 0 && tr <= 1) { pc[np++] = ge_sub(&g, tr, 1); pc[np++] = ge_sub(&g, 0, tl); }   /* a clockwise arc: Mastercam's start = the GE's end
+                                                           (the pieces stay counter-clockwise GE arcs, as before: replace_keep) */
+                else if (tl >= 0 && tr <= 1) { pc[np++] = ge_sub(&g, 0, tl); pc[np++] = ge_sub(&g, tr, 1); }
+                else if (tr <= 1) pc[np++] = line ? ge_sub(&g, 1, tr) : ge_sub(&g, tr, 1);
+                else if (tl >= 0) pc[np++] = line ? ge_sub(&g, tl, 0) : ge_sub(&g, 0, tl);
+                if (np) replace_keep(e0, pc, np, 0); else replace_ent(e0, pc, 0);
             }
         } else if (gp.mode == TR_POINT) {
             if (ge_is_circle(&g)) { cam_msg[0] = 0; break; }
@@ -2470,7 +2816,7 @@ void geo_exec(void) {
         g = ent_ge(e0); if (g.t == GE_POINT) break;
         P2 s = xy(p0); double base = fabs(gp.dist);
         double d = g.t == GE_LINE ? base * ge_side(&g, s) : -base * ge_side(&g, s);   /* outside a circle: larger radius */
-        mod_begin();
+        mod_begin(); int n0 = F.nents;
         for (int pass = 0; pass < 2; pass++) {
             if (pass == 0 ? gp.dir == 1 : gp.dir == 0) continue;
             double sgn = pass == 1 ? -1 : 1;
@@ -2481,6 +2827,12 @@ void geo_exec(void) {
             }
         }
         if (gp.move) mod_del(e0);
+        /* the preview's look (FUN_180018230): the results stored with sel bit 8 (:1629-1631, result colour) and, Copy (DAT_180242810 != 0),
+           the original with bit 2 (:1772-1776 LAB_180019052, group colour); Move blanks it (XfBlankEntity). find_color draws them in
+           Group / Result color while config 5044 is on (cui_xform.c xf_ov). OK / Esc (FUN_180019990(1)) keeps the marks, the next
+           entity (FUN_180019990(0)) turns them off */
+        for (int i = n0; i < F.nents; i++) if (F.ents[i].type) xf_mark_ent(i, 8);
+        if (!gp.move) xf_mark_ent(e0, 2);
         doc_dirty = 1; mod_end(); break; }
     case G_SBLOCK: case G_SCYL: case G_SSPH: case G_SCONE: case G_STOR: {   /* the builds FUN_18000dbc0 / FUN_1800270e0 / FUN_1800093f0 /
                                                            FUN_180030090 / FUN_18002ba60 (cui_surf.c srf_prim_exec) */
@@ -2640,8 +2992,10 @@ void geo_exec(void) {
     case G_OFFSETC:                                      /* FUN_18001bc50: per chain, direction 0 = 'L' (the only one this panel has) */
         mod_begin();
         for (int i = 0; i < geo_nchains; i++) if (geo_chain_live(&geo_chains[i])) {   /* direction +0x18: 0 'L', 1 'R', 2 both (do_xform_offset_ctour.c:985-1000) */
+            if (i == 0) ofj_n = 0;
             if (gp.dir != 1) offset_chain(&geo_chains[i], 'L', gp.dist);
             if (gp.dir != 0) offset_chain(&geo_chains[i], 'R', gp.dist); }
+        if (gp.move == 3 && gp.copies == 1) ofc_slot();   /* Slot: FUN_18001bc50 :862, mode 3 and one copy -> FUN_1800204c0 after the chains */
         if (gp.move == 1) for (int i = 0; i < geo_nchains; i++) for (int k = 0; k < geo_chains[i].n; k++) mod_del(geo_chains[i].ent[k]);   /* Mode Move (res 6460 radio 100, DAT_1802429e0 = 0): the chains blanked (:1027), UnBlankAndDelete at the end (:727-734) */
         mod_end(); break;
     }
@@ -3127,6 +3481,60 @@ void pk_note(int c) {
     if (dirty) pk_write_all();
 }
 
+/* a units change (cui_units_set): SetUnits -> FUN_1805f9da0 converts every RegisterVariable'd static by its metric / inch ratio
+   (cui_misc.c cui_regvar). The panels whose MI() defaults below are all RegisterVariable'd (formats/units.md 12: the call sites
+   and their constants read from the DLL images) keep their session values converted; the other panels take their defaults of
+   the new units at their next start (geo_inited, as before: their statics' registration is not mapped yet - NOT DECODED). */
+typedef struct { int cmd; size_t off; double ratio; } GeoRegVar;
+static const GeoRegVar GEO_RV[] = {
+    { G_OFFSET, offsetof(GeoParams, dist), 25.0 / 1.0 },        /* do_xform_offset (mccadutil 0x18001a420): DAT_180242818 (25, 1) */
+    { G_OFFSETC, offsetof(GeoParams, dist), 10.0 / 0.5 },       /* do_xform_offset_ctour (0x18001cd70): DAT_1802429e8 (10, 0.5) */
+    { G_OFFSETC, offsetof(GeoParams, len), 0.02 / 0.001 },      /*   DAT_180242a10 (0.02, 0.001) */
+    { G_OFFSETC, offsetof(GeoParams, d2), 0.1 / 0.005 },        /*   DAT_180242a18 (0.1, 0.005) */
+    { G_HELIX, offsetof(GeoParams, bolt_r), 20.0 / 1.0 },       /* mccad FUN_180083e00: DAT_18064cb70 (20, 1) */
+    { G_HELIX, offsetof(GeoParams, pitch), 2.0 / 0.1 },         /*   DAT_18064cb80 (the image's inch 0.1; metric 2: wireframe.md Helix) */
+    { G_HELIX, offsetof(GeoParams, height), 2.0 / 0.1 },        /*   (pitch x revolutions, FUN_1800855f0) */
+    { G_SPIRAL, offsetof(GeoParams, r), 20.0 / 1.0 },           /* mccad FUN_180085c90: DAT_18064ce70 (20, 1) */
+    { G_SPIRAL, offsetof(GeoParams, pitch), 2.0 / 0.1 },        /*   DAT_18064ce90 / ce98 (inch 0.1; metric 2: wireframe.md Spiral) */
+    { G_SPIRAL, offsetof(GeoParams, pitch2), 2.0 / 0.1 },
+    { G_SEXTR, offsetof(GeoParams, v_h), 20.0 / 1.0 },          /* CExtrudeSurfDlg (0x180127bf0): DAT_18064e530 (20, 1) */
+    { G_SDRAFT, offsetof(GeoParams, v_len), 20.0 / 1.0 },       /* mccad FUN_180123fe0: DAT_18064e268 / e278 (20, 1) */
+    { G_SDRAFT, offsetof(GeoParams, v_dist), 20.0 / 1.0 },
+    { G_SDRAFT, offsetof(GeoParams, len), 20.0 / 1.0 },
+    { G_SDRAFT, offsetof(GeoParams, dist), 20.0 / 1.0 },
+    { G_STRIMC, offsetof(GeoParams, v_dist), 2.0 / 0.1 },       /* mccad FUN_1802e3a10: DAT_18064f480 (2, 0.1) */
+    { G_SEXT, offsetof(GeoParams, v_dist), 20.0 / 1.0 },        /* mccad FUN_1802dad50: DAT_18064f468 (20, 1) */
+    { G_SFILS, offsetof(GeoParams, v_r), 5.0 / 0.25 },          /* mccad FUN_1800a6ab0: DAT_18064d1d0 (5, 0.25) */
+    { G_SFILS, offsetof(GeoParams, sf_jtol), 0.2 / 0.01 },      /* mccad FUN_1800a5d90: DAT_18064d1b0 (0.2, 0.01) */
+    { G_SFILP, offsetof(GeoParams, v_r), 5.0 / 0.25 },          /* mccad FUN_1800a6dd0: DAT_18064d200 (5, 0.25) */
+    /* the statics' readers traced to the commands (SymWrites + CallersOf, formats/units.md 12): */
+    { G_LBIS, offsetof(GeoParams, v_len), 25.0 / 1.0 },         /* FUN_1800ce110: DAT_1806a4988 (25, 1) <- FUN_1801cb0a0 in Line Bisect FUN_1801cbb30 */
+    { G_LPERP, offsetof(GeoParams, v_len), 25.0 / 1.0 },        /* FUN_1800d4250: DAT_1806a49b8 (25, 1) <- FUN_180201a10 in Line Perpendicular FUN_180203280 */
+    { G_LNORM, offsetof(GeoParams, v_len), 25.0 / 1.0 },        /* FUN_180360420: DAT_1806a5f70 (25, 1) <- FUN_180357c50 in Line Normal FUN_1803584a0 */
+    { G_ATAN, offsetof(GeoParams, v_r), 25.0 / 1.0 },           /* FUN_180112cf0: DAT_1806a4aa8 (25, 1), a4ab8 diameter (50, 2) <- FUN_180112e20 <- FUN_1801b39a0
+                                                                   in Arc Tangent FUN_1801b4b60 (the diameter is 2 r here) */
+    { G_FILLET, offsetof(GeoParams, r), 5.0 / 0.25 },           /* FUN_1801644e0: DAT_1806a4e20 (5, 0.25) <- FUN_18026ba20 in Fillet Entities FUN_18026c370 */
+    { G_FILLETC, offsetof(GeoParams, r), 5.0 / 0.25 },          /* FUN_18016aca0: DAT_1806a4e48 (5, 0.25) <- FUN_18016ad60 <- FUN_18027c830 in Fillet Chains FUN_18027ce30 */
+    { G_CHAMF, offsetof(GeoParams, dist), 5.0 / 0.25 },         /* FUN_1801712c0: DAT_1806a4e78 / e80 / e90 (5, 0.25 each) <- FUN_180217fd0 in Chamfer Entities */
+    { G_CHAMF, offsetof(GeoParams, d2), 5.0 / 0.25 },           /*   FUN_180218910 (distance 1, distance 2, width; the angle not registered) */
+    { G_CHAMF, offsetof(GeoParams, chw), 5.0 / 0.25 },
+    { G_CHAMFC, offsetof(GeoParams, v_dist), 5.0 / 0.25 },      /* FUN_180176e50: DAT_1806a4eb0 (5, 0.25) <- FUN_180210330 in Chamfer Chains FUN_180210bb0; the
+                                                                   width is not registered: its number stays on a units change */
+    { G_CFLOW, offsetof(GeoParams, v_dist), 2.0 / 0.1 },        /* FUN_180239170: DAT_1806a5390 (2, 0.1) <- FUN_1802871b0 in Curve Flowline FUN_180287a40 */
+    { G_PT_SMALL, offsetof(GeoParams, maxr), 1.0 / 0.1 },       /* FUN_1800f1ef0: DAT_18064e190 (1, 0.1) <- FUN_1801d8ae0 in Point Small Arcs FUN_1801d92a0 */
+};
+void geo_units_convert(int metric) {
+    int u = metric ? 2 : 1;
+    for (int c = 1; c < G_NCMD; c++) {
+        if (!geo_inited[c] || geo_inited[c] == u) continue;
+        int any = 0;
+        for (size_t i = 0; i < sizeof GEO_RV / sizeof GEO_RV[0]; i++) if (GEO_RV[i].cmd == c) {
+            double *v = (double *)((char *)&gps[c] + GEO_RV[i].off);
+            *v = metric ? *v * GEO_RV[i].ratio : *v / GEO_RV[i].ratio; any = 1;
+        }
+        if (any) geo_inited[c] = u;                    /* converted: no defaults at the next start */
+    }
+}
 /* first use of a command in these units: its panel model's defaults */
 static void geo_defaults(int c, int metric) {
     GeoParams *g = &gps[c]; memset(g, 0, sizeof *g);
@@ -3135,7 +3543,8 @@ static void geo_defaults(int c, int metric) {
     case G_LNORM: g->v_len = MI(25, 1); g->pts = 0; g->ctr = 0; g->dir = 0; break;   /* FUN_18035ea60: Length 1.0 / 25.0 (metric); Contact point, End point off; Direction Normal (+0x70 = 0) */
     case G_PT_DYN: g->v_dist = 0; break;                 /* AlongDistance 0 */
     case G_PT_SEG: g->v_dist = 0; g->v_n = 0; break;     /* Distance 0 (key), Number FUN_1800e8dc0(0, 1) */
-    case G_PT_SMALL: g->maxr = 0.1; g->partial = 0; g->del = 0; break;   /* MaximumRadius 0.1 both units; bools 0 */
+    case G_PT_SMALL: g->maxr = MI(1.0, 0.1); g->partial = 0; g->del = 0; break;   /* MaximumRadius: RegisterVariable(&DAT_18064e190, 1.0, 0.1) (mccad FUN_1800f1ef0, formats/units.md 12;
+                                                           was 0.1 both units: wireframe.md read the image's inch value); bools 0 */
     case G_BOLT:                                         /* BoltCircleParams FUN_18005f660 */
         g->bolt_r = MI(100, 5); g->full = 1; g->n = 8; g->sa = 0; g->v_ang = 45; g->pts = 0; g->circles = 1; g->ctr = 0; g->refcirc = 0;
         g->hole_dia = 2 * MI(5.0, 0.25); break;
@@ -3186,7 +3595,7 @@ static void geo_defaults(int c, int metric) {
     case G_CEDGEA: { double t0 = mc_systol_units(mcam_is_metric(&F))->tol, st = 0.005; char v0[32]; const char *cv = mcam_config_value(mcam_is_metric(&F), 8003, v0, sizeof v0); if (cv) st = atof(cv);   /* FUN_180224880: BreakAngle 30.0, Only Open Edges off; OpenEdgesTolerance: the larger of tol and sld_stitch_tol (mcgeomsld .data 0.005, config 8003 = FUN_1801b7xxx case 0x1f43, decomp/mccore_wfhighlight.c) */
         g->v_ang = 30.0; g->v_tol = st > t0 ? st : t0; g->lines = 0; g->method = 0; break; }
     case G_CDYN: g->v_tol = mc_systol.surf_step_chord_dev; break;   /* FUN_18023d6c0: the panel value, below tol: surf_step_chord_dev; the value is not used by the spline fit (FUN_180282390) */
-    case G_CFLOW: g->v_tol = mc_systol.surf_step_chord_dev; g->v_h = mc_systol.surf_step_chord_dev; g->v_dist = 0.1; g->v_n = 10; g->method = 0; g->dir = 0; break;   /* FUN_180237560: ChordHeightTolerance, ChordHeight = surf_step_chord_dev; Distance 0.1; Number 10 (minimum 2); Method +0x60 -> 0 Chord height; IsDirection1 true (U) */
+    case G_CFLOW: g->v_tol = mc_systol.surf_step_chord_dev; g->v_h = mc_systol.surf_step_chord_dev; g->v_dist = MI(2.0, 0.1); g->v_n = 10; g->method = 0; g->dir = 0; break;   /* FUN_180237560: ChordHeightTolerance, ChordHeight = surf_step_chord_dev; Distance RegisterVariable(&DAT_1806a5390, 2.0, 0.1) (FUN_180239170, formats/units.md 12; was 0.1 both units); Number 10 (minimum 2); Method +0x60 -> 0 Chord height; IsDirection1 true (U) */
     case G_STRIMC: g->method = 1; g->v_dist = metric ? 2.0 : 0.1; g->trim = 1; g->lines = 0; g->style = 0; g->round = 1; g->mode = 0; g->del = 0; break;   /* the session statics .data 0x18064f478
                                                            (surfaces_trim_decode.md 2): Construction plane, Normal distance RegisterVariable(0x18064f480, 2.0 mm, 0.1 in), Interference 1,
                                                            Extend 0, Split 0, Keep multiple 1, Use current 0, Keep original 0 */
@@ -3297,7 +3706,7 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
     case G_LINE:
         if (fp_exp(ctx, "Entity")) {
             fp_label(ctx, "Mode:");
-            fp_radio(ctx, "_Freeform", &g->entmode, 0, 1); fp_check(ctx, "_Tangent", &g->tangent, 0);
+            fp_radio(ctx, "_Freeform", &g->entmode, 0, 1); fp_check(ctx, "_Tangent", &g->tangent, 1);   /* IsEnabled = true (WireframeLineEndpointsManagerViewModel ctor); ported: geo_lt_* */
             fp_radio(ctx, "_Horizontal", &g->entmode, 1, 1); fp_radio(ctx, "_Vertical", &g->entmode, 2, 1);
             fp_label(ctx, "Type:"); fp_radio(ctx, "T_wo endpoints", &g->multi, 0, 1); fp_radio(ctx, "_Multi-line", &g->multi, 1, 1); FP_END; }
         /* the ToggleButtons _1 / _2: IsChecked = CurrentlyEditing, IsEnabled = EnableEndpoint1 (NumberSelected > 0) / EnableEndpoint2
@@ -3370,7 +3779,7 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
         break;
     case G_RECT:
         if (fp_exp(ctx, "Points")) { fp_toggle(ctx, "", 2, -1); FP_END; }
-        if (fp_exp(ctx, "Dimensions")) { fp_num(ctx, "_Width:", "w", &g->v_w, &g->lk_w, 1, 0, 1e6); fp_num(ctx, "Heigh_t:", "h", &g->v_h, &g->lk_h, 1, 0, 1e6); FP_END; }
+        if (fp_exp(ctx, "Dimensions")) { fp_num(ctx, "_Width:", "w", &g->v_w, &g->lk_w, 1, -1e38, 1e38); fp_num(ctx, "Heigh_t:", "h", &g->v_h, &g->lk_h, 1, -1e38, 1e38);   /* FunctionPanelEditableDouble(key, v, -1e38, 1e38): mccad FUN_1800df740 (Width) / FUN_1800df830 (Height) */ FP_END; }
         if (fp_exp(ctx, "Settings")) { fp_check(ctx, "_Anchor to center", &g->anchor_ctr, 1); fp_check(ctx, "Create _surface", &g->surf, 0); FP_END; }
         break;
     case G_BBOX: bb_panel_body(ops, u); break;            /* boundingboxmanagerview.baml (cui_bbox.c) */
@@ -3673,15 +4082,20 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
         if (fp_exp(ctx, "Direction")) { fp_radio(ctx, "Direction _1", &g->dir, 0, 1); fp_radio(ctx, "Direction _2", &g->dir, 1, 1); FP_END; }
         break;
     case G_XROLL: xroll_panel(ops, u); break;            /* CXfRollDlg (cui_xroll.c) */
-    case G_OFFSETC:
-        if (fp_exp(ctx, "Mode")) { fp_radio(ctx, "Move", &g->move, 1, 1); fp_radio(ctx, "Copy", &g->move, 0, 1); fp_radio(ctx, "Join", &g->move, 2, 0); fp_radio(ctx, "Slot", &g->move, 3, 0); FP_END; }   /* res 6460 radios 100-103, DAT_1802429e0 */
-        if (fp_exp(ctx, "Offset Contour")) { fp_num(ctx, "distance", "d", &g->dist, NULL, 1, 0, 1e6); fp_int(ctx, "copies", "c", &g->copies, NULL, 1, 1, 30000);
-            for (int i_ = 0; i_ < 3; i_++) { char t_[40]; snprintf(t_, sizeof t_, "#img:mccoreres_BMP_%d", 0x463 + i_); fp_radio(ctx, t_, &g->dir, i_, 1); }   /* res 6460 Direction button 1623, bitmaps 0x463-0x465; DAT_1802429f8: 0 'L', 1 'R', 2 both (:960 doubles) */
-            fp_radio(ctx, "None", &g->round, 1, 1); fp_radio(ctx, "Sharp", &g->round, 2, 1); fp_radio(ctx, "All", &g->round, 3, 1); FP_END; }   /* Corners group (res 6460): DAT_1802429fc, set_min_fil_angle(corners - 1) mccore_cc.c:229 */
-        if (fp_exp(ctx, "Offset Contour 3D")) { fp_num(ctx, "depth", "z", &g->z, NULL, 0, -1e6, 1e6); fp_radio(ctx, "Absolute", &g->v_n, 0, 0); fp_radio(ctx, "Incremental", &g->v_n, 1, 0); fp_num(ctx, "angle", "ang", &g->ang, NULL, 0, -90, 90);   /* FUN_18001c4c0 only (a 3D chain) */
+    case G_OFFSETC:                                      /* the dialog mccadutilres 6460 "Offset Contour" (tools/pe_dialogs.py): its groups in order */
+        if (fp_exp(ctx, "Offset Contour")) { fp_int(ctx, "#", "c", &g->copies, NULL, 1, 1, 30000); FP_END; }   /* static 1372 "#" + edit 1375 (the copies) */
+        if (fp_exp(ctx, "Mode")) { fp_radio(ctx, "Move", &g->move, 1, 1); fp_radio(ctx, "Copy", &g->move, 0, 1); fp_radio(ctx, "Join", &g->move, 2, 1); fp_radio(ctx, "Slot", &g->move, 3, 1);   /* radios 100-103, DAT_1802429e0; Slot: ofc_slot */
+            FP_END; }
+        if (fp_exp(ctx, "Distances")) { fp_label(ctx, "#img:mccadutilres_BMP_25202"); fp_num(ctx, "", "d", &g->dist, NULL, 1, 0, 1e6);   /* bitmap 25202 + combo 1581: the distance */
+            fp_label(ctx, "#img:mccadutilres_BMP_25204"); fp_num(ctx, "", "z", &g->z, NULL, 0, -1e6, 1e6); fp_label(ctx, "#img:mccadutilres_BMP_25201"); fp_num(ctx, "", "ang", &g->ang, NULL, 0, -90, 90);   /* 25204 + 2492 the depth, 25201 + 1540 the angle: FUN_18001c4c0 only (a 3D chain, NOT PORTED) */
+            fp_radio(ctx, "Absolute", &g->v_n, 0, 0); fp_radio(ctx, "Incremental", &g->v_n, 1, 0);   /* radios 1488 / 1501 */
+            for (int i_ = 0; i_ < 3; i_++) { char t_[40]; snprintf(t_, sizeof t_, "#img:mccoreres_BMP_%d", 0x463 + i_); fp_radio(ctx, t_, &g->dir, i_, 1); }   /* Direction button 1623, bitmaps 0x463-0x465; DAT_1802429f8: 0 'L', 1 'R', 2 both (:960 doubles) */
+            FP_END; }
+        if (fp_exp(ctx, "Corners")) { fp_radio(ctx, "None", &g->round, 1, 1); fp_radio(ctx, "Sharp", &g->round, 2, 1); fp_radio(ctx, "All", &g->round, 3, 1); FP_END; }   /* radios 1293 / 1329 / 1354: DAT_1802429fc, set_min_fil_angle(corners - 1) mccore_cc.c:229 */
+        if (fp_exp(ctx, "")) {                           /* the unnamed group */
             fp_check(ctx, "Infinite Look Ahead", &g->ofc_ila, 1);   /* check 1668, DAT_180242a08 = ccomp_pock param_6 (offsetc_ctx.txt) */
-            fp_num(ctx, "Tolerance", "tol", &g->len, NULL, 0, 0, 1e6); fp_num(ctx, "Max depth", "mdp", &g->d2, NULL, 0, 0, 1e6);   /* controls 2500 / 2505: chain_to_pock_bound's linearization (splines, refused) and the 3D variance */
-            ops->label(u, "Join, Slot and 3D chains (depth, angle, Tolerance, Max depth): NOT PORTED (FUN_1800204c0, FUN_18001c4c0)"); FP_END; }
+            fp_num(ctx, "Tolerance", "tol", &g->len, NULL, 0, 0, 1e6); fp_num(ctx, "Max depth", "mdp", &g->d2, NULL, 0, 0, 1e6);   /* 1361 + 2500 / 1364 + 2505: chain_to_pock_bound's linearization (splines, refused) and the 3D variance */
+            ops->label(u, "3D chains (depth, angle, Tolerance, Max depth): NOT PORTED (FUN_18001c4c0)"); FP_END; }
         break;
     case G_PROJECT:
         if (fp_exp(ctx, "Project")) { fp_radio(ctx, "Move", &g->move, 1, 1); fp_radio(ctx, "Copy", &g->move, 0, 1);
@@ -3971,12 +4385,20 @@ void geo_ov_extra(float **pv, int *pn, int *pcap) {
            init_rubber_band(1, {width, height, 0}) - a width x height rectangle with the cursor at its base point (onept_rect_type 1,
            5 with Anchor to center: FUN_1801e37f0). Drawn here as the rectangle the click would make (create_rectangle1 at the
            cursor); the GrTemp rubber band's own drawing is NOT DECODED (as the other rubber bands, ours) */
-        if (!geo_npick && geo_cmd == G_RECT && geo_rw > 1e-9 && geo_rh > 1e-9) {
+        /* the rectangle rubber bands (draw_rubber_band -> FUN_180331dd0 types 1 / 2, decomp/rubber/rb.c:371-430): the four sides
+           drw_3d_ln_xor in colour 15 (8 on a colour-15 background) with set_gl_style(the band's ln_style) = 2 from every
+           put_rubber_band_ln_style in sketcher_rect.c (:290-360) = the 0x3333 stipple; drawn here in that colour, not XOR (ours, as
+           draw_fast_marker) */
+        float rbc[3]; mc_rgb(cfg_back_color == 15 ? 8 : 15, rbc);
+        if (!geo_npick && geo_cmd == G_RECT && fabs(geo_rw) > mc_systol.tol && fabs(geo_rh) > mc_systol.tol) {
             V3 a = c; if (gp.anchor_ctr) { a.x -= geo_rw / 2; a.y -= geo_rh / 2; }
             V3 b = { a.x + geo_rw, a.y, a.z }, d = { a.x + geo_rw, a.y + geo_rh, a.z }, e = { a.x, a.y + geo_rh, a.z };
-            OV(a, .9f, .3f, 0); OV(b, .9f, .3f, 0); OV(b, .9f, .3f, 0); OV(d, .9f, .3f, 0); OV(d, .9f, .3f, 0); OV(e, .9f, .3f, 0); OV(e, .9f, .3f, 0); OV(a, .9f, .3f, 0);
+            double pos = 0; ov_seg_pat(pv, pn, pcap, a, b, 0x3333, rbc, &pos); ov_seg_pat(pv, pn, pcap, b, d, 0x3333, rbc, &pos);
+            ov_seg_pat(pv, pn, pcap, d, e, 0x3333, rbc, &pos); ov_seg_pat(pv, pn, pcap, e, a, 0x3333, rbc, &pos);
         }
-        if (geo_npick && geo_cmd == G_RECT) { V3 a = geo_pick[0], c1 = { c.x, a.y, 0 }, c3 = { a.x, c.y, 0 }; OV(a, .9f, .3f, 0); OV(c1, .9f, .3f, 0); OV(c1, .9f, .3f, 0); OV(c, .9f, .3f, 0); OV(c, .9f, .3f, 0); OV(c3, .9f, .3f, 0); OV(c3, .9f, .3f, 0); OV(a, .9f, .3f, 0); }
+        if (geo_npick && geo_cmd == G_RECT) { V3 a = geo_pick[0], c1 = { c.x, a.y, a.z }, c3 = { a.x, c.y, a.z }; double pos = 0;
+            ov_seg_pat(pv, pn, pcap, a, c1, 0x3333, rbc, &pos); ov_seg_pat(pv, pn, pcap, c1, c, 0x3333, rbc, &pos);
+            ov_seg_pat(pv, pn, pcap, c, c3, 0x3333, rbc, &pos); ov_seg_pat(pv, pn, pcap, c3, a, 0x3333, rbc, &pos); }
         if (geo_npick && geo_cmd == G_CIRCLE) { double r = hypot(c.x - geo_pick[0].x, c.y - geo_pick[0].y);
             for (int i = 0; i < 72; i++) { V3 a = { geo_pick[0].x + r * cos(i * M_PI / 36), geo_pick[0].y + r * sin(i * M_PI / 36), 0 }, b = { geo_pick[0].x + r * cos((i + 1) * M_PI / 36), geo_pick[0].y + r * sin((i + 1) * M_PI / 36), 0 }; OV(a, .9f, .3f, 0); OV(b, .9f, .3f, 0); } }
         if (geo_snap_ent && geo_snap_kind != GK_GRID) {      /* the grid-only snap keeps this program's cross marker (ours) */
@@ -4003,6 +4425,7 @@ static int geo_surface_or_face(float mx, float my, const double w[3], V3 *q) {  
     if (k == 1) { if (ce_face_temp(si, fi, cam_msg, sizeof cam_msg)) { q->x = hp[0]; q->y = hp[1]; q->z = hp[2]; return DS_TEMP; } return -2; }   /* -2: refused, the message kept (geo_take would replace it with the prompt) */
     return e;
 }
+int geo_click_alt;                                  /* Alt held at the click (mainwindow) */
 int geo_click(float mx, float my, const double w[3], int ctrl) {
     if (SN_CMD() || geo_cmd == G_SUNTRIM || geo_cmd == G_SOFFSET) {    /* get_event / select_ents mask 0x100: surfaces only (cui_srfedit.c) */
         int e = pick_entity_surf(mx, my);
@@ -4061,6 +4484,15 @@ int geo_click(float mx, float my, const double w[3], int ctrl) {
     if (geo_need() == 'p') { p.z = constr_depth;          /* a free click: on the C-plane at the construction depth (Top here: world Z) */
         const V3 *an = geo_npick ? &geo_pick[geo_npick - 1] : NULL;
         geo_snap_ptr(mx, my); int sn = geo_snap(&p, an, geo_rb_type(), 1); geo_snap_ptr_off();   /* around the click */
+        if (geo_click_alt) sn = 0;                       /* get_event's click (mccore_getevent_msgs.c:518-525, 670): Alt held (local_2b28.x) - no AutoCursor point;
+                                                           Ctrl held (local_2b18) - no AutoCursor and, inside get_event (DAT_1812f1879 = 1, :630), no entity
+                                                           either: the free point. Ported here for Line Endpoints' Tangent pick only */
+        if (!sn && !ctrl && geo_lt_active()) {                    /* get_event's click (FUN_1804e3b90): an AutoCursor point first, else an entity of the
+                                                           mask (select_ent_univ -> event 2), else the free point (formats/plane_selection.md 4.2) */
+            int e = pick_entity(mx, my); V3 q = { w[0], w[1], constr_depth };
+            int ok = e >= 0 && e < F.nents && !geo_lt_cand && (F.ents[e].type == E_ARC || (F.ents[e].type == E_SPLINE && !(geo_npick == 1 && geo_lt_e[0] >= 0)));   /* mask 0x8c; 4 after an arc */
+            if (ok) { geo_take(e, q); return 1; }
+        }
         if (!sn) sn = geo_ang_snap(&p, an, geo_rb_type(), ctrl) ? -1 : 0;   /* angular only when nothing snapped (fast_data[9] == 0) */
         if (getenv("MCAMUI_SNAP_DEBUG")) fprintf(stderr, "snap: click %.3f,%.3f -> %.3f,%.3f kind=%d (anchor %d)\n", w[0], w[1], p.x, p.y, sn ? geo_snap_kind : 0, an != NULL);
         if (!cfg_constr_3d) p.z = constr_depth;           /* 2D construction: every point at the depth (cui_attr.c) */
@@ -4080,6 +4512,23 @@ static void geo_apolar_rb(V3 c) {
     double dx = c.x - ct.x, dy = c.y - ct.y, en = 0; if (dx * dx + dy * dy >= 1e-12) { en = atan2(dy, dx); if (en < 0) en += 2 * M_PI; }
     if (a0 < 0) a0 += 2 * M_PI;
     double d = en - a0; if (fabs(d) * R < 0.1) geo_apolar_cw = d < 0;
+}
+/* a mouse move (event 0x100, sketcher_line_1.c :1466-1530) with point 1 on an arc: the rubber band 0x20 (angle unlocked; rb.c :1541-1580,
+   not the AutoHighlight branch over a second arc - NOT PORTED): from the sel_dist test on (+0x1c0), the length = the locked one, else
+   CalcTanLength(t, cursor); createLineTangentToArcEndAtPoint(t, cursor, length, 1) moves t (+0x1b0, local_8450[0]) and gives the band;
+   FUN_180190930(band start, band end) writes its length / angle into the fields not hard-locked (vf+0x50; the angle snap of
+   FUN_180190930 param_5 not applied here). Angle locked (the band 0x10 from point 1 = the tangent point): FUN_180190930(point 1,
+   the band's point) - the length only */
+static void geo_lt_move(V3 c) {
+    const Ent *M = &F.ents[geo_lt_e[0]]; V3 a, b; double tol = mc_systol.tol;
+    if (gp.lk_ang) { if (!geo_line_rb(geo_pick[0], c, gp.v_ang * M_PI / 180, gp.v_len, 1, gp.lk_len != 0, &b)) return; geo_lt_note(geo_pick[0], b); return; }
+    if (!geo_lt_rb_on) { double wpp = scene_view_height() / (vp_h > 0 ? vp_h : 1);
+        if (hypot(c.x - geo_pick[0].x, c.y - geo_pick[0].y) <= SEL_APERTURE_PX * wpp) return; geo_lt_rb_on = 1; }
+    double len = gp.lk_len ? gp.v_len : 0, tt;
+    if (len <= tol) len = lt_calc_len(M, geo_lt_t[0], xy(c));
+    if (!lt_end_at_pt(M, geo_lt_t[0], xy(c), len, 1, &tt, &a, &b)) return;
+    geo_lt_t[0] = tt; geo_pick[0] = a;
+    geo_lt_note(a, b);
 }
 void geo_cursor_update(const double raw[3], int ctrl, int mouse_snapped) {
     if (!geo_cmd || cui_view_drag) return;             /* not during a view drag (cui_snap.c cui_view_drag) */
@@ -4122,7 +4571,17 @@ void geo_cursor_update(const double raw[3], int ctrl, int mouse_snapped) {
     geo_snap_ptr_off();
     int ang = !geo_snap_ent && geo_ang_snap(&geo_cursor, an, geo_rb_type(), ctrl);
     geo_snapped = geo_snap_ent || ang || mouse_snapped; geo_cursor_ok = 1; overlay_dirty = 1;
+    if (geo_cmd == G_LINE && geo_npick == 1 && geo_lt_e[0] >= 0 && !geo_lt_cand) geo_lt_move(geo_cursor);
     geo_apolar_rb(geo_cursor);
+    if (geo_cmd == G_RECT && geo_npick == 1) {           /* the rectangle rubber band (type 2) after the first corner */
+        /* draw_rubber_band -> FUN_18033dd80 (decomp/rubber/rb.c:1942-1955) case 2: the cursor - the anchor through world_to_view,
+           make_rstr(ABS(dx)) / make_rstr(ABS(dy)) with n_places_an into opmanres 3111 "Width = %s" + 3112 "; Height = %s",
+           UpdateStatusBarText. The panel's Width / Height boxes are NOT written while dragging (only at the second corner,
+           sketcher_rect.c :526-588). Top Cplane here: world x / y = view x / y */
+        char w[64], h[64], t[160]; int pl = cfg_places >= 0 ? cfg_places : 4;
+        make_rstr(fabs(geo_cursor.x - geo_pick[0].x), w, sizeof w, pl); make_rstr(fabs(geo_cursor.y - geo_pick[0].y), h, sizeof h, pl);
+        snprintf(t, sizeof t, "Width = %s; Height = %s", w, h); cui_status_text(t);
+    }
 }
 /* Temporary Midpoints capture key 'N' (opmanres string 360 "Temporary Midpoi&nts" -> the letter after '&',
    FUN_1800f44f0 decomp/mastercam_acpk.c; Alt / Ctrl / Shift all up, FUN_1800f73c0 - the UI checks the keys); gated on
@@ -4270,6 +4729,8 @@ int cui_geo_script(const char *st, const char *arg_in) {
             else if (!strcmp(k, "ang")) xrl.ang = x; else if (!strcmp(k, "type")) xrl.type = (int)x; else if (!strcmp(k, "useattr")) xrl.useattr = (int)x;
             else if (!strcmp(k, "level")) xrl.level = (int)x; else if (!strcmp(k, "color")) xrl.color = (int)x;
         } else
+        if (geo_cmd == G_LINE && !strcmp(k, "tangent")) gp.tangent = (int)x; else   /* Line Endpoints' Tangent checkbox; lkang / lklen: the lock buttons alone */
+        if (geo_cmd == G_LINE && !strcmp(k, "lkang")) gp.lk_ang = (int)x ? GEO_LK_HARD : 0; else if (geo_cmd == G_LINE && !strcmp(k, "lklen")) gp.lk_len = (int)x ? GEO_LK_HARD : 0; else
         if (!strcmp(k, "n")) gp.n = gp.v_n = (int)x; else if (!strcmp(k, "r")) { gp.r = gp.v_r = x; gp.lk_r = 1; } else if (!strcmp(k, "len")) { gp.len = gp.v_len = x; gp.lk_len = gp.lk_ang = 1; }
         else if (!strcmp(k, "ang")) gp.ang = gp.v_ang = x; else if (!strcmp(k, "dist")) { gp.dist = gp.v_dist = x; gp.lk_dist = 1; } else if (!strcmp(k, "mode")) gp.mode = (int)x;
         else if (!strcmp(k, "cont")) gp.cont = gp.multi = (int)x; else if (!strcmp(k, "rot")) gp.rot = x; else if (!strcmp(k, "bolt_r")) gp.bolt_r = x;

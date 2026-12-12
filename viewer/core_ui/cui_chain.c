@@ -70,6 +70,7 @@ void chain_prompt_upd(void) {
     if (sld_mode) { sld_prompt(); return; }          /* Solids mode: the solid selection's prompt (cui_sldchain.c) */
     if (plg_picking()) { snprintf(cam_msg, sizeof cam_msg, "%s", ms_pt_prompt()); return; }   /* the 3D ops' point picks after the op dialog (msurf flow below) */
     if (lop_chaining) lop_prompt();                  /* the lathe chaining: RunLatheChainDlg's prompt by its state (cui_lface.c) */
+    if (cam_mode == CAM_POINT && !show_params) { snprintf(cam_msg, sizeof cam_msg, "Select point to move to"); return; }   /* mcmillres 2559 (run_tp_pt_bar) */
     if (!chain_prompt[0]) { cam_msg[0] = 0; return; }
     if (chain_single == 4) { snprintf(cam_msg, sizeof cam_msg, "Select area"); return; }
     if (chain_single == 2 && partial_waiting) { snprintf(cam_msg, sizeof cam_msg, "Branch point reached.  Select next branch."); return; }   /* state 3: 4269 */
@@ -738,35 +739,45 @@ int ms_chain_ok(void) {
    yet - FUN_1802cddc0(this, prompt, role, 1) (decomp/mcmill_all.c l.488653): chain_it_point with the role's prompt (mccoreres 10208 /
    10209 / 10210 / 10211 / 10217), the dialog suspended (AfxSuspendWindow(.., 0, 6) in the button handlers, e.g. FUN_1802ce5a0
    l.488928), then save_chain(.., role, ..). The op dialog comes back on the same page. NOT PORTED: get_chain_depth for role 0 with
-   +0xc2d1 (the Chain Options dialog's flag; the Toolpath Type page leaves it clear), chain_edit (a role that has chains already: the
-   button is greyed then, cui_opdlg.c) */
+   +0xc2d1 (the Chain Options dialog's flag; the Toolpath Type page leaves it clear). A role that has chains already opens the Chain
+   Manager instead (chain_edit, cui_chainmgr.c); its Add chain / Rechain all chain through here too (prompt 4236 "Add Chain:") */
 int hst_chsel;                                    /* role + 1 while such a chaining runs */
 static int hst_chsel_cam;                         /* cam_mode before it */
 void hst_chsel_begin(int role) {
     static const char *pr[8] = { "Select 2D HST machining chain", 0, 0, 0, "Select 2D HST avoidance chain", "Select 2D HST entry chain",
                                  "Select 2D HST air chain", "Select 2D HST containment chain" };
-    if (role < 0 || role > 7 || !pr[role] || !(show_params || hco_open)) return;   /* the op dialog's page, or the Chain Options dialog (cui_hstchopt.c) */
+    if (role < 0 || role > 7 || !(show_params || hco_open || cm_open)) return;   /* the op dialog's page, the Chain Options dialog (cui_hstchopt.c), the Chain Manager (cui_chainmgr.c) */
+    if (!cm_open && !pr[role]) return;
     hst_chsel = role + 1; hst_chsel_cam = cam_mode; cam_mode = pending.p.type;
     cam_clear_selection();
     show_params = 0; chain_win_new = 1; partial_e1 = -1; win_pending = 0; last_used = 0; partial_waiting = 0; dyn_state = 0;
     chain_dlg_init();
-    snprintf(chain_prompt, sizeof chain_prompt, "%s", pr[role]);
+    snprintf(chain_prompt, sizeof chain_prompt, "%s", cm_open ? "Add Chain:" : pr[role]);   /* the Chain Manager: chain_it_point(4236) */
     chain_prompt_upd();
 }
 static void hst_chsel_end(void) {
     cam_clear_selection(); chain_prompt[0] = 0; cam_msg[0] = 0;
-    cam_mode = hst_chsel_cam; hst_chsel = 0; show_params = !hco_open;   /* back to the dialog the button is on */
+    cam_mode = hst_chsel_cam; hst_chsel = 0; show_params = !hco_open && !cm_open;   /* back to the dialog the button is on */
 }
 /* the Chaining dialog's OK: save_chain(chains, 0, 0, "", 0, role, ..) - the new chains after the op's others, with the role */
 static int hst_chsel_ok(void) {
     if (!hst_chsel) return 0;
     int role = hst_chsel - 1;
+    if (cm_open) {                                    /* the Chain Manager's Add chain / Rechain all (cui_chainmgr.c) */
+        Chain *nw = malloc(sizeof(Chain) * (size_t)(ncchains + 1));
+        for (int i = 0; i < ncchains; i++) { nw[i] = chain_dup(&cchains[i]); nw[i].role = role; nw[i].avoid = role == 4; nw[i].name[0] = 0; }
+        int n = ncchains;
+        hst_chsel_end();
+        if (!cm_take_chains(nw, n)) for (int i = 0; i < n; i++) cam_chain_free(&nw[i]);
+        free(nw);
+        return 1;
+    }
     pending.chains = realloc(pending.chains, sizeof(Chain) * (pending.nchains + ncchains + 1));
     for (int i = 0; i < ncchains; i++) { Chain c = chain_dup(&cchains[i]); c.role = role; c.avoid = role == 4; pending.chains[pending.nchains++] = c; }
     hst_chsel_end();
     return 1;
 }
-static int hst_chsel_escape(void) { if (!hst_chsel) return 0; hst_chsel_end(); return 1; }   /* chain_it_point fails: nothing saved */
+static int hst_chsel_escape(void) { if (!hst_chsel) return 0; hst_chsel_end(); cm_add_pos = -1; return 1; }   /* chain_it_point fails: nothing saved */
 /* Esc (or the Chaining dialog's close box) in the flow: in the drive / check prompt select_ents returns 2 -> the selection is
    cancelled -> the new op is deleted at once (l.19886-19889, 20009-20011; LAB_180017532 with the cancel flag: no question); in the
    containment chaining chain_it_point fails -> no containment, on to the dialog (msurf_assoc does not test FUN_18001cff0's result);
@@ -791,6 +802,7 @@ void plg_click(double x, double y, double z) {
     (void)z;
     if (!plg_picking()) return;
     pending.holes = realloc(pending.holes, sizeof(Hole) * (pending.nholes + 1));
+    memset(&pending.holes[pending.nholes], 0, sizeof(Hole));
     pending.holes[pending.nholes].x = x; pending.holes[pending.nholes].y = y; pending.holes[pending.nholes].d = 0;
     pending.holes[pending.nholes].z = 0; pending.holes[pending.nholes].num = 0; pending.holes[pending.nholes].name[0] = 0; pending.nholes++; overlay_dirty = 1;   /* the 3D ops read x / y only */
     if (ms_pt_kind == 3 && plg_pick == 1) { plg_pick = 2; chain_prompt_upd(); return; }   /* the second corner (416) */
@@ -854,14 +866,19 @@ int gallery_pick(const char *name) {             /* gallery items this program c
     if (!t || !loaded) return 0;
     if (prod_design()) return 0;                     /* the Design product: no toolpath command (no Toolpaths tab; InitOperation returns at once,
                                                         decomp/mccore_ops.c l.201-202; cui_grpprops.c prod_design) */
+    autodrill_forget();
     if (geo_chaining) geo_end();                     /* a wireframe chain command's chaining ends (it shares the chain list) */
     cam_clear_selection();
     ms_off();
     hco_forget(); hst_chsel = 0;                     /* a 2D HST Chain Options dialog left open goes, as the op dialog does (show_params = 0 below) */
     if (cam_type_is_3d(t)) { ms_begin(t); return 1; }   /* msurf_assoc (above) */
+    if (t == CAM_MANUAL) { cam_mode = 0; show_params = 0; manual_open_new(); return 1; }   /* manual_entry_assoc (cui_manual.c): no geometry */
     cam_variant = t == CAM_CONTOUR && !strcasecmp(name, "Chamfer") ? 1 : 0;   /* "Engrave" is CAM_ENGRAVE now (engrave.dll, not a contour variant) */
     drill_mask_phase = 0;
+    if (cam_type_uses_holes(t)) { cui_regvar(&drill_mask_dia, 20.0, 1.0); cui_regvar(&drill_mask_tol, 0.02, 0.001); }   /* run_drill_point_selection_dialog (mcmill
+                                                        0x18008e170): RegisterVariable(&DAT_180440d58, 20, 1), (&DAT_180440d60, 0.02, 0.001) (formats/units.md 12) */
     drill_sort_method = 0; drill_sort_changed = 0; show_drill_sort = 0;   /* tp_pt_mgr: the new op's +0x1202 (the defaults' 0x126a = 0, formats/drill_sort.md) */
+    point_mode = 0;                                  /* run_tp_pt_bar l.295205: DAT_1804ff900 = 0 (rapid) */
     cam_mode = t; show_params = 0; chain_win_new = 1; partial_e1 = -1; win_pending = 0; last_used = 0; partial_waiting = 0; dyn_state = 0;
     chain_dlg_init();
     if (hco_new_op(t)) return 1;                     /* hmm_2d: Dynamic Mill / Area Mill / Dynamic Contour - the Chain Options dialog 25671 (cui_hstchopt.c) */
@@ -871,6 +888,8 @@ int gallery_pick(const char *name) {             /* gallery items this program c
        group has stock X and Y > 0, else 2648); drill / helix / circle / thread pick points with an empty prompt (Drill Point Manager loop) */
     /* exact resource texts (trailing spaces kept); run_chain_dlg shows Format("%s %d", prompt, chains + 1) */
     const char *pr = t == CAM_CONTOUR ? "Select Contour chain " : t == CAM_SLOT ? "Select SlotMill chain" :
+                     t == CAM_BLENDMILL ? "Blend: define chain" :   /* style 4: FUN_1801ba4c0 chain_it_sync(blend_tp_title l.303439-303513): mcmillres 2631
+                                                                    "Blend: define " + 2446 "chain " + count + 1 (formats/hst2d_blend_mill.md 4.1) */
                      (t == CAM_DYNAMIC || t == CAM_AREA || t == CAM_DYNCONTOUR || t == CAM_PEEL) ? "Select 2D HST machining chain" :
                      t == CAM_POCKET ? "Select Pocket chain " :
                      t == CAM_FACE ? (F.stock[0] > 0 && F.stock[1] > 0 ? "Select OK to use defined stock or select chain " : "Select Face chain") :
@@ -902,12 +921,13 @@ void chain_begin_geo(const char *prompt) {
     chain_prompt_upd();
 }
 /* the full chaining (every dialog mode): toolpath chaining or a wireframe chain command's chain_it */
-static int chain_full(void) { return ((cam_mode && !show_params) || geo_chaining) && !hco_idle(); }   /* (not while the 2D HST Chain Options dialog waits) */
+static int chain_full(void) { return ((cam_mode && !show_params) || geo_chaining) && !hco_idle() && !cm_idle() && !cm_picking(); }   /* (not while the 2D HST Chain Options dialog / the Chain Manager waits) */
 /* the Chaining dialog is up: toolpath chaining (not the op dialog), the Extrude command's chain selection or a wireframe
    chain command's chain_it */
 int chain_dlg_shown(void) {
     if (ms_live() && ms_phase != MS_CONT && ms_phase != MS_POSTCH) return 0;   /* a 3D op's flow: only its chainings show the dialog */
     if (hco_idle()) return 0;                        /* the 2D HST Chain Options dialog waits (get_event mask 0x200: no picks) */
+    if (cm_open && !hst_chsel) return 0;             /* the Chain Manager waits (its loop: get_event mask 0x200) */
     return ((cam_mode && !drv_pick) || (ex_mode && !ex_phase) || geo_chaining) && !show_params;
 }
 /* Esc / the window's close box during toolpath chaining (mcamui: cam_mode = 0; cam_clear_selection) */
@@ -1538,18 +1558,20 @@ static int chain_srf_edge(int e, float mx, float my) {
     return 1;
 }
 int chain_click_ent(int e, float mx, float my) {
+    if (point_click(mx, my)) return 1;
     if (hco_idle()) return 1;                        /* the 2D HST Chain Options dialog's get_event takes no picks (mask 0x200) */
+    if (cm_open && !hst_chsel) return 1;             /* the Chain Manager's loop: no chaining picks */
     const Ent *en = &F.ents[e];
     if (cam_type_uses_holes(cam_mode) && drill_mask_phase) return drill_mask_click(e);   /* Mask on Arc's picks */
     if (cam_type_uses_holes(cam_mode)) {
         double x, y, d = 0;
         double z = 0;
-        if (en->type == E_POINT && cam_mode == CAM_DRILL) { x = en->a.x; y = en->a.y; z = en->a.z; }
+        if (en->type == E_POINT && (cam_mode == CAM_DRILL || cam_mode == CAM_POINT)) { x = en->a.x; y = en->a.y; z = en->a.z; }
         else if (en->type == E_ARC && !en->vw) { x = en->c.x; y = en->c.y; z = en->c.z; d = 2 * en->r; }   /* a view arc: no XY hole (ours) */
         else { cam_msg[0] = 0; return 1; }
         /* Drill Point Selection, manual mode: each pick adds its point (removing is Unselect / Unselect all; the earlier
            click-again-to-remove was ours) */
-        if (ncholes < 2048) { choles[ncholes].x = x; choles[ncholes].y = y; choles[ncholes].d = d; choles[ncholes].z = z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; ncholes++; overlay_dirty = 1; }
+        if (ncholes < 2048) { choles[ncholes].x = x; choles[ncholes].y = y; choles[ncholes].d = d; choles[ncholes].z = z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; choles[ncholes].mode = point_mode; ncholes++; overlay_dirty = 1; }
     } else if (cam_mode || (ex_mode && !ex_phase) || geo_chaining) {
         if (en->type == E_SURF) return chain_srf_edge(e, mx, my);   /* Single mode, config 6026 (chain_srf_pick) */
         double wp[3]; scene_pick(vp_x, 0, vp_w, vp_h, mx, my - vp_y, wp);
@@ -1755,12 +1777,15 @@ int chain_arrows(ChainArrow *out, int cap) {
     int na = 0;
     float sc[3], ec[3];
     mc_rgb(((cfg_back_color - 2) & 0xf7) != 0 ? 86 : 4, sc); mc_rgb(12, ec);
-    for (int i = 0; i < ncchains; i++) {
-        if (!sld_chain_arrows(i)) continue;            /* solid chains: the last solid pick's arrows only (cui_sldchain.c) */
-        double *xy, z; int n = cam_chain_polyline(&F, &cchains[i], ext * 1e-4, &xy, &z);
-        double *p3 = NULL; int n3 = chain_is_3d(&cchains[i]) ? chain_polyline3(&cchains[i], ext * 1e-4, &p3) : 0;   /* a view chain: in 3D */
+    const Chain *cmch[512]; int ncm = cm_arrow_chains(cmch, 512);   /* the Chain Manager: FUN_180210560 DrawChainArrow per root item */
+    int ncc = cm_open && !hst_chsel ? 0 : ncchains;   /* the Chaining dialog's own chains only while it is up */
+    for (int i = 0; i < ncc + ncm; i++) {
+        const Chain *ch = i < ncc ? &cchains[i] : cmch[i - ncc];
+        if (i < ncc && !sld_chain_arrows(i)) continue;   /* solid chains: the last solid pick's arrows only (cui_sldchain.c) */
+        double *xy, z; int n = cam_chain_polyline(&F, ch, ext * 1e-4, &xy, &z);
+        double *p3 = NULL; int n3 = chain_is_3d(ch) ? chain_polyline3(ch, ext * 1e-4, &p3) : 0;   /* a view chain: in 3D */
         if (n3) { free(xy); xy = NULL; n = n3; }
-        for (int end = 0; end < (cchains[i].closed ? 1 : 2) && n >= 2; end++) {
+        for (int end = 0; end < (ch->closed ? 1 : 2) && n >= 2; end++) {
             int i0 = end ? n - 1 : 0, i1 = end ? n - 2 : 1;
             float ax, ay, bx, by;
             if (n3 ? scene_to_screen(vp_w, vp_h, p3[3 * i0], p3[3 * i0 + 1], p3[3 * i0 + 2], &ax, &ay) && scene_to_screen(vp_w, vp_h, p3[3 * i1], p3[3 * i1 + 1], p3[3 * i1 + 2], &bx, &by)
@@ -2140,6 +2165,24 @@ int drill_pick_snap(float mx, float my) {
     if (getenv("MCAMUI_OPDUMP") || getenv("MCAMUI_SCRIPT")) printf("    drill pick on solid: kind %d at %.4f,%.4f,%.4f d %.4f\n", geo_snap_kind, p.x, p.y, p.z, 2 * geo_snap_sld_r);
     return 1;
 }
+/* Point (opcode 19): run_tp_pt_bar's creation loop FUN_1801a78f0.. (decomp/mcmill_all.c l.295205): the Point Toolpath dialog (opmanres 25612) up, a pick =
+   the AutoCursor point / the cursor's position -> FUN_1801a7dd0: the point with the move type chosen (0 rapid, the start's; 1 feed), a point entity made
+   when the pick is on no entity (create_point_ent); Backup takes the last one off; OK needs a point. */
+int point_mode;
+void point_add(double x, double y, double z, int mk) {
+    if (cam_mode != CAM_POINT || ncholes >= 2048) return;
+    if (mk) { V3 p = { x, y, z }, z0 = { 0, 0, 0 }; int from = F.nents; geo_add(E_POINT, p, p, z0, 0, 0, 0); undo_ents_added(from); doc_dirty = 1; }
+    Hole *h = &choles[ncholes++]; memset(h, 0, sizeof *h); h->x = x; h->y = y; h->z = z; h->mode = point_mode; overlay_dirty = 1;
+}
+int point_click(float mx, float my) {
+    if (cam_mode != CAM_POINT || show_params) return 0;
+    double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, mx, my - vp_y, w);
+    V3 p = { w[0], w[1], constr_depth };
+    geo_snap_ptr(mx, my); int sn = geo_snap(&p, NULL, -1, 1); geo_snap_ptr_off();
+    point_add(p.x, p.y, p.z, !(sn && geo_snap_ent >= 0));
+    return 1;
+}
+void point_backup(void) { if (cam_mode == CAM_POINT && ncholes > 0) { ncholes--; overlay_dirty = 1; } }   /* 'B' (its point entity stays) */
 /* TAP-1: FUN_180077970 sorts the points in the op's plane coordinates - FUN_180072200 = FUN_180072240 (a view-dependent point to world)
    then wpt_to_op (mccore @1800a5950: world_to_view(p - op origin +0x5c0, op view +0x578)), decomp/mcmill_all.c l.76640-76672. Ours:
    cam_plane_w2v with the op's Tplane and origin (TPL; an op being made: the active Tplane, InitOperation's planes_set_active). The
@@ -2164,6 +2207,7 @@ void drill_ok(void) {
     }
     drill_sort_changed = 0;
     show_drill_sort = 0;
+    if (autodrill_points()) return;                   /* tp_pt_mgr mode 0x10: Auto Drill's sheet (cui_autodrill.c) */
     cui_hooks.chain_ok();
 }
 /* the point ops show the Drill Point Selection dialog instead of the Chaining dialog; the hole-type ops that use the
@@ -2243,6 +2287,10 @@ void chain_dump(void) {
    drillsortcancel / drillsortdump (Drill Point Selection and its Sorting dialog). chainat:X,Y
    needs the UI's click path and stays in each front end. */
 int cui_chain_script(const char *st, const char *arg) {
+    if (!strcmp(st, "ptpick") && arg) { double x, y, z; if (sscanf(arg, "%lf,%lf,%lf", &x, &y, &z) == 3) point_add(x, y, z, 1); return 1; }   /* ptpick:X,Y,Z / ptmode:0|1 / ptback / ptok: the Point op's dialog */
+    if (!strcmp(st, "ptmode") && arg) { point_mode = atoi(arg) != 0; return 1; }
+    if (!strcmp(st, "ptback")) { point_backup(); return 1; }
+    if (!strcmp(st, "ptok")) { if (cam_mode == CAM_POINT) drill_ok(); return 1; }
     if (!strcmp(st, "chainmode") && arg) { if (!gallery_pick(arg)) printf(prod_design() ? "    (no toolpath %s: the Design product)\n" : "    (unknown op %s)\n", arg); }   /* chainmode:Contour - start chaining like the gallery */
     else if (!strcmp(st, "chainopt") && arg) { chain_single = atoi(arg); partial_e1 = -1; }   /* chainopt:0|1|2 = Chain / Single / Partial */
     else if (!strcmp(st, "chainopts")) show_chain_opts = 1;   /* open the Chaining Options dialog (screenshots) */

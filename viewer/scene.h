@@ -32,11 +32,16 @@ extern int shade_cfg, shade_transl;   /* render_cfg of the shaded display (3 Sha
 int scene_render_cfg(void);           /* 1 wireframe, 3 Shaded, 4 Outline Shaded */
 void scene_shade(int cfg);            /* OnShadeWire (1) / OnShadeShaded (3) / OnShadeShadedOutline (4) */
 void scene_shade_toggle(void);        /* OnShadeToggle (Alt+S) */
+void scene_shade_wire2(int dimmed);   /* DoShadeWireDimmed (1) / DoShadeWireHidden (0): render_cfg 2 */
+int scene_wire_hidden(void);          /* the GAF draw mode of the wireframe display: 0 Wireframe / shaded, 2 Dimmed, 4 No Hidden */
+int scene_wire_dimmed_checked(void), scene_wire_hidden_checked(void);   /* OnUpdateDisplayWireDimmed / OnUpdateDisplayWireHidden */
+extern int wire_flags;                /* RENDER_CFG +8 = LastWireFlags */
 void scene_translucent_toggle(void);  /* OnShadeTranslucentToggle */
 extern int scene_force_mesh;   /* draw the solid mesh even in Wireframe display (extrude preview, formats/extrude.md sec. 3) */
 extern int solid_ntri, solid_faces, solid_meshed, solids_ok; extern double solid_scale; extern char solid_msg[160];
 extern int sel; extern long sim; extern int playing; extern float sim_speed;
 extern int bp_tool_on, bp_tool_num; extern double bp_tool_pos[3];
+extern double bp_tool_m[9];   /* the tool's axes in the world (rows; the last = tip -> spindle): identity for Backplot, Verify's tool plane (ours) */
 extern Tool bp_tool_op;   /* the op's own tool data when the part has no such tool (dia 0 = none) */
 /* Backplot tool look (formats/backplot.md 13.4): display flag 7 tool / 8 holder; shaded = lit, blended, two culling
    passes; otherwise the same polygons as lines (Plain / Fluted); RGBA 0..1 (alpha = opacity); spin angle in degrees */
@@ -72,6 +77,7 @@ void unload_file(void);
 extern int part_file_units;                                  /* the open part's units as read (load_file: F.metric; new_file: -1) */
 void new_file(void);                                         /* empty part: File > New */                                      /* close the part: empty scene */
 long tp_total(void);
+void scene_tp_dump(void);                                   /* tests: tpshown line (the drawn toolpath polylines per op) */
 void draw_scene(int x, int y, int w, int h);
 void view_anim_step(double now_ms);
 extern float view_anim_ms;                                   /* 0 = no animation (headless shots) */
@@ -105,6 +111,8 @@ void scene_meshes_changed(void);                        /* a mesh was added / de
 void scene_surf_wire_build(void);                      /* (re)build the surfaces' wireframe for the current view if needed */
 int scene_surf_skipped(void);                          /* surfaces not drawn (kinds other than NURBS) */
 int scene_part_solid_tris(int i, const float **tri);   /* F.solids[i]'s triangles (count; 18 floats each) */
+int scene_part_face_tris(int i, int f, const float **tri);   /* solid-mesh: its face F as shaded (count, -1 = no such face range) */
+int scene_part_face_count(int i);
 void scene_take_stock_mesh(float *v, int n, const float rgba[4]);   /* the shaded stock model (x y z nx ny nz, n vertices; the buffer becomes the scene's) */
 extern void (*scene_part_closing)(void);   /* before load_file / new_file / unload_file free the current part (cui_geo.c: the running
                                               command ends on the document it was started on) */
@@ -117,6 +125,7 @@ extern void (*scene_draw_hook)(void);     /* at the start of every draw_scene: t
 extern int scene_part_gen;                /* +1 at every load_file / new_file / unload_file */
 extern void (*scene_fit_extra)(void (*acc)(void *u, double x, double y, double z), void *u);  /* extra fit points (the stock, cui_stock.c) */
 void scene_set_user_solids(const float *tri, int ntri);   /* x y z nx ny nz per vertex, model units; then scene_reupload */                                   /* after ops were added; keeps the view */
+void scene_set_hpv(const float *tri, int nt, const float *lin, int nl, float lw);   /* the 2D HST chain preview: vertices x y z r g b a s w (scene.c) */
 void scene_set_overlay(const float *v, int n);                /* n vertices (x y z r g b) drawn as GL_LINES */
 void scene_set_gnomon(const float *tri, int nt, const float *lin, int nl);   /* Transform > Dynamic's gnomon: nt vertices x y z nx ny nz r g b a (lit
                                                                triangles, blended), nl x y z r g b (lines); drawn last, over everything */

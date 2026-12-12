@@ -62,6 +62,22 @@ int stipple_px(void) { int xps = view_w / 90, f = (int)(xps / 2.9 + 0.5); return
 /* one pattern pass over an entity's polylines. The pattern runs continuously along the entity (bit 0 first),
    like GL_LINE_STIPPLE within one begin (the original draws one call per entity); the length walk is in screen
    px (the stipple is screen-space), stipple_px() per bit. */
+/* one segment a -> b under the stipple PAT (screen-space, stipple_px() per bit), the pattern position carried in *pos across the
+   segments of one figure (one GL begin / end in the original) */
+void ov_seg_pat(float **pv, int *pn, int *pcap, V3 a, V3 b, unsigned short pat, const float rgb[3], double *pos) {
+    float ax, ay, bx, by; double px = stipple_px();
+    if (!scene_to_screen(view_w, view_h, a.x, a.y, a.z, &ax, &ay) || !scene_to_screen(view_w, view_h, b.x, b.y, b.z, &bx, &by)) return;
+    double Lpx = hypot(bx - ax, by - ay), off = 0; if (Lpx < 1e-9) return;
+    while (off < Lpx) {
+        double nxt = (floor(*pos / px) + 1) * px - *pos; if (off + nxt > Lpx) nxt = Lpx - off;
+        if ((pat >> ((int)(*pos / px) & 15)) & 1) {
+            double t0 = off / Lpx, t1 = (off + nxt) / Lpx;
+            V3 p0 = { a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0, a.z + (b.z - a.z) * t0 }, p1 = { a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1, a.z + (b.z - a.z) * t1 };
+            ov_pt(pv, pn, pcap, p0, rgb[0], rgb[1], rgb[2]); ov_pt(pv, pn, pcap, p1, rgb[0], rgb[1], rgb[2]);
+        }
+        off += nxt; *pos += nxt;
+    }
+}
 void ov_entity_pat(float **pv, int *pn, int *pcap, const Ent *en, unsigned short pat, const float rgb[3]) {
     double pos = 0; int dbg0 = *pn; double px = stipple_px();
     if (en->type == E_SURF || ENT_DRAFTING(en->type) || en->type == E_MESH) {   /* a surface: its drawn wireframe (scene_surf_wire = the iso lines dist_to_surf
@@ -183,7 +199,7 @@ static int cui_sld_hl(int kind, int i, int f) {
        existing select look - every face Selected (stipple list 1) */
     if (kind == 0 && sld_sel_is(i)) b |= 2;
     if (kind == 1 && sld_bsel_is(i)) b |= 2;
-    if (kind == 1 && f >= 0 && ms_body_face_picked(i, f)) b |= 2;   /* SS-4: a face of a solid made here picked in the drive / check prompt */          /* a solid made here with its selection bit 4 (formats/solid_delete.md 9): the same look */
+    if (kind == 1 && f >= 0 && (ms_body_face_picked(i, f) || sld_body_face_picked(i, f))) b |= 2;   /* SS-4: a face of a solid made here picked in the drive / check prompt; + a Face item of the solid chaining (X9F-1) */
     return b;
 }
 void build_overlay(void) {
@@ -199,6 +215,11 @@ void build_overlay(void) {
     overlay_dirty = 0;
     int cap = 4096, n = 0; float *v = malloc(cap * 24);
     for (int e = 0; e < F.nents; e++) {
+        float cmc[3]; int cms = cm_ov_color(e, cmc);
+        if (cms) {                                   /* the Chain Manager's draw func (cui_chainmgr.c): draw_chn_ent(ent, colour, selected) */
+            if (cms == 2) ov_entity(&v, &n, &cap, e, cmc); else ov_entity_pat(&v, &n, &cap, &F.ents[e], 0xffff, cmc);
+            continue;
+        }
         int chained = cui_hooks.ov_chained && cui_hooks.ov_chained(e);   /* in a chain of the chaining (draw_chain_sel) */
         int selected = ent_sel && ent_sel_n == F.nents && ent_sel[e];
         if (cui_hooks.ov_picked && cui_hooks.ov_picked(e)) selected = 1;   /* select_ent: a picked entity is drawn selected until the command uses it */

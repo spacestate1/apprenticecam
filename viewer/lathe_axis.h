@@ -46,10 +46,15 @@ int32_t la_machine_group_of(const McamFile *f, int32_t gid);
    combination's part list). 1 = *mn / *mx set; 0 = refused (err: NOT DECODED) */
 /* CCNCMachine::MaxToolSpindleRPM (calc_op_fs's clamp) of the machine group's machine: 1 = *MX (0x7fffffff = no limit), 0 = ERR (not decoded: no clamp), -1 = the group has no machine (calc_op_fs: 10000) */
 int la_tool_spindle_max(const McamFile *f, int32_t machine_group_id, int32_t combo_id, long *mx, char *err, size_t errn);
+/* the same for a stored / written op: its OP_ID record RAW (machine group op +0x554, combination op +0x11bc): 1 = *RPM (as
+   MaxToolSpindleRPM returns it), 0 = not resolved (ERR: no machine, or NOT DECODED) */
+int la_op_tool_spindle_max(const McamFile *f, const uint8_t *raw, uint32_t raw_n, int32_t *rpm, char *err, size_t errn);
+int la_op_axis_comb_id(const McamFile *f, const uint8_t *raw, uint32_t raw_n, int32_t *id, char *err, size_t errn);   /* CAxisCombination::Id of AxisCombinationFromID(op +0x11bc, 0) */
 int la_lathe_rpm_limits(const McamFile *f, int32_t machine_group_id, int32_t combo_id, long *mn, long *mx, char *err, size_t errn);
 /* CAxisCombination::ActiveSpindle of AxisCombinationFromID(COMBO_ID, 0) (an id not in the machine: its first combination) */
 int la_combo_spindle(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *spindle, char *err, size_t errn);
 /* the machine's feed limits lim[mode] = {min, max} (mode 0 per rev, 1 per minute, 2 none): ToolPrmBase::GetFeedMin / GetFeedMax */
+int la_machine_feed_max(const McamFile *f, int32_t machine_group_id, int metric, double *mx, char *err, size_t errn);
 int la_machine_feed_limits(const McamFile *f, int32_t machine_group_id, int metric, double lim[3][2], char *err, size_t errn);
 /* TurningOpUsesBAxis 0x1801780f0 for an op of combination COMBO_ID: *b = 1 when it has a rotary axis 3 / 9. 1 = ok */
 int la_combo_b_axis(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *b, char *err, size_t errn);

@@ -334,11 +334,32 @@ FUN_1802cdc70 (l.488580, the entry rule): a role-5 chain with TP_CHN +0xa2 == 0 
 +0xa2 writer NOT DECODED: user decision DYN-V3).
 Port: core_ui cui_hstchopt.c (state, OK / Cancel, the entry rule, script steps `hco:ID[=V]` / `hcodump` / `hcoshow:0|1`),
 cui_opdlg.c pf_ctls / pf_set (the dialog's controls = panel 657 + OK / Cancel / Help (greyed) / 3355), Qt viewer-qt/src/hstchoptdlg.cpp.
-NOT PORTED: hmm2d_geom_dialog (Toolpaths Manager > Geometry of a 2D HST op = FUN_1802d0b50(0, 0, 0), l.306290: our Geometry
-re-chains as before); Enter with the focus off OK (moves the focus to 0xd1a); the dialog's position.
+hmm2d_geom_dialog (ported 2026-12-09, branch hst-dialogs): COpMgrTree::EditSelectedGeometry2 case 0x86 (decomp/opman_tree_all.c
+l.15660-15665) - styles 3 / 4 (Peel / Blend) take chain_edit (case 1, l.15402); the others save op +0x95, FUN_1802d0b50(0, 0, 0)
+(no 3355, no entry rule), restore +0x95; after the switch (l.15769-15800) the op is not regenerated: changed -> dirty (+0x94,
+MarkDependentOps). Ours: core_ui hco_geom_open / cui_ops.c pp_geom_commit; the Qt Geometry row; script step `hcogeom:N`.
+NOT PORTED: Enter with the focus off OK (moves the focus to 0xd1a); the dialog's position.
+
+### The Toolpath Type page's style list and picture (ported 2026-12-09, branch hst-dialogs)
+mcmillres 2783 (MillToolpathTypePage, ctor FUN_1801a11b0 0xadf): list 25468 at (3, 3, 283 x 149), style 0x5881000c (LVS_ICON |
+LVS_SINGLESEL | LVS_SHOWSELALWAYS, created disabled; OnInitDialog FUN_1801a1a40 enables it), picture 2201 (7, 160, 277 x 154,
+UIPNGImage), panel 657 in static 3443 (288, 0). Items (FUN_1801a1850 / FillTypeList FUN_1801a14f0): item i = style i, text
+2777 Dynamic Mill / 2773 Area Mill / 2818 Dynamic Contour / 2703 Peel Mill / 2713 Blend Mill, image 24 x 24 PNG 0x61e1 + i from
+GetMastercamResourceHandle = opmanres (25057-25061; tools/extract_icons.py packs them as opmanres_PNG_<id>.png). Picture
+(UpdateExampleBitmap FUN_1801a1db0, vtable +0x458): style 0 0x644e / 1 0x644a minus 1 with From outside (panel +0xc2c0), 2 0xce2,
+3 0xb22, 4 0x157 - run on page activation (ToolpathTypePageBase::OnSetActive_Page 0x18089c300) and a style change only; the
+radios 3433 / 3434 (FUN_1802ce740 / FUN_1802cede0, panel message map 0x18037a980) do UpdateData + the preview refresh.
+A click (mccore ToolpathTypePageBase, dumped 2026-12-09 with DumpDecomp): OnItemChanging 0x18089c2b0 refuses with op +0x729c;
+OnItemChanged 0x18089c200 -> vtable +0x450 FUN_1801a1f40: op +0x32b0 (record 0x1228) = the style (below Mill level
+product_level_ok_no_warn(4) styles 0 / 2 / 3 are refused: not ported), UpdateParentTree 0x18089c510 (picture, CheckForType
+FUN_1801a12d0 = the panel's enable, UWM_TYPE_CHANGED -> ToolpathDlg::OnTypeChanged 0x180894b80 = the page tree again,
+SetPageDataChanged). Ours: cui_opdlg.c pf_ctls / hst_style_pick / pp_page_pic; Blend Mill (no engine) says NOT PORTED.
 NOT DECODED: the Chain Manager (chain_edit, mccore 0x18021bd50 -> FUN_180210e90, template mccoreres 2665): the Select buttons with
-chains of their role stay greyed; Preview chains (FUN_1802ce380 -> mccore run_hst2d_chn_prvw 0x180596d90, which runs the whole
-CHST2DProcess / GetPocks) and its colours dialog 25672 (CHST2DChnColorsDlg, ctor FUN_1802d0110, pickers 3444-3447, OK FUN_1802d0450):
+chains of their role stay greyed; Preview chains (FUN_1802ce380 -> mccore run_hst2d_chn_prvw 0x180596d90 (dumped 2026-12-09): a
+TPToolPathBase in preview mode (+0x20 = 1, +0x21 = From outside, +0x22 = the open chain extension), the process run, then
+CHST2DProcess::GetPocks = copies of this+0x360 / +0x368 / +0x370, filled at the end of PackageChains (decomp/mcmill_hst2d.c
+l.5364-5378: unions of +0x370 and +0x360, +0x368 = the +0x370 union minus the offset union; drawn by FUN_1802cd440 as
+GrMachineRegion kinds 0 / 1 / 2) - needs the engine's PackageChains with air / containment chains first) and its colours dialog 25672 (CHST2DChnColorsDlg, ctor FUN_1802d0110, pickers 3444-3447, OK FUN_1802d0450):
 greyed. Engine: roles 5 / 6 / 7 and open machining chains are still refused (cam2d_dyn.c hst_input_refused): the corpus (1381 parts,
 41 2D HST ops) holds no op with them, so there is no oracle; the air-region dwell FUN_180071df0, the method-5 path FUN_180074560 and
 the point source of flag 0x100000 are NOT DECODED.

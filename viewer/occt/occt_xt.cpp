@@ -928,8 +928,15 @@ bool Writer::run(const TopoDS_Shape &shape) {
     int next_id = 1;
     for (TopTools_DataMapIteratorOfDataMapOfShapeInteger it(o.node_id); it.More(); it.Next()) next_id = std::max(next_id, it.Value() + 1);
     int hi = 0;
+    /* a SldBodyOp's copy (mc_entinfo) keeps the node_ids of the solid's own transmit of the body (sld_names.cpp brick_faces matches the two
+       by FACE node_id, as Parasolid's identifiers are kept by every transmit of one body): the CNC/mcEntinfoPtr nodes (its ATTRIB_DEF and
+       one ATTRIBUTE per face / edge, not in the solid's transmit) are numbered after the others (TPR-5, formats/model_prep_toolpaths.md 6) */
+    std::set<int> late;
+    if (o.mc_entinfo) { late.insert(infoattrs.begin(), infoattrs.end()); if (infodef) late.insert(infodef); }
+    for (int pass = 0; pass < (late.empty() ? 1 : 2); pass++)
     for (size_t i = 1; i < st.n.size(); i++) {
         if (!st.has_field((int)i, "node_id") || st.n[i].f.count("node_id")) continue;
+        if (!late.empty() && (late.count((int)i) != 0) != (pass == 1)) continue;
         int id = 0;
         auto ns = node_shape.find((int)i);
         if (ns != node_shape.end() && o.node_id.IsBound(ns->second)) id = o.node_id(ns->second);

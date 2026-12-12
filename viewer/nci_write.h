@@ -55,6 +55,7 @@ int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int 
    bnci_wr_l1020), RECS (NRECS x 0x370 bytes, gcode at +0), -3. SETUP = the 1020's GetSetupStockSize (length, diameter, centre x), MAT its
    material name (NULL "NONE"). 1 ok, 0 refused (err) */
 enum { NCIW_SOF_MT = 1, NCIW_SOF_LMISC = 2 };
+int nciw_manual_section(const NciwPart *P, const NciwOp *o, const char *lines, NciwBuf *out, NciwStats *st, char *err, size_t errn);   /* Manual Entry (formats/ops_2d_misc.md 1) */
 int nciw_misc_section(const NciwPart *P, const NciwOp *o, int sof, const double setup[3], const char *mat, const uint8_t *recs, int nrecs,
                       NciwBuf *out, NciwStats *st, char *err, size_t errn);
 /* the 1020's material name of an op (OP = record + 0x68): its machine group's (+0x11d0), NULL = none */
@@ -75,6 +76,7 @@ void nciw_check_suffix(const char *in, char *out, size_t outn);
    the save would write (mcam_op_records) and the NCI section nciw_section writes from its moves; stored ops are F's. 1 ok, 0 refused
    (ERR names the op). nciw_view_free releases it (not F). */
 typedef struct { McamFile G; void **bufs; int nbufs; long nstandin; char note[400]; } NciwView;
+extern int (*nciw_xform_fn)(McamFile *g, McamFile *vf, int index, uint8_t **out, size_t *outn, char *err, size_t errn);
 int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v, char *err, size_t errn);   /* metric = IsMetric() */
 void nciw_view_free(NciwView *v);
 

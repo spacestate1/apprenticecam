@@ -547,7 +547,8 @@ const uint8_t *grp_modal_record(const uint8_t *base, uint32_t n, int new_opcode)
     if (!c) { pr = F.ops[last].raw; prn = F.ops[last].raw_n; }
     else {
         const uint8_t *pb = NULL; uint32_t pbn = 0;
-        if (c->p.file_op_id > 0) for (int i = 0; i < F.nops; i++) if (F.ops[i].id == c->p.file_op_id && F.ops[i].raw_n == 0x2938) { pb = F.ops[i].raw; pbn = F.ops[i].raw_n; }   /* full OP_ID (the save's rule) */
+        {   int32_t bid = c->p.file_op_id > 0 ? c->p.file_op_id : c->p.src_op_id;   /* the record its save starts from (DT-4: a copied op's source) */
+            if (bid > 0) for (int i = 0; i < F.nops; i++) if (F.ops[i].id == bid && F.ops[i].raw_n == 0x2938) { pb = F.ops[i].raw; pbn = F.ops[i].raw_n; } }   /* full OP_ID (the save's rule) */
         if (!pb) { const Op *d = default_op(c->p.type, mcam_is_metric(&F)); if (d) { pb = d->raw; pbn = d->raw_n; } }
         if (!pb || pbn < 0x1a0) return NULL;
         modal_pred = malloc(pbn); if (!modal_pred) return NULL;
@@ -746,6 +747,9 @@ int cui_mg_op_group(int i) {
     for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == F.ops[i].id) return F.opgrp[k].tp;
     return 0;
 }
+/* the root machine group op I is in: RetrieveRootMachineGroup(op +0x28c) as list_op_get_prev tests it (DT-1, cui_ops.c prev_op_source) -
+   the root of its toolpath group (cui_mg_op_group); 0 = not known */
+int32_t cui_mg_op_machine(int i) { int32_t g = cui_mg_op_group(i); return g ? mg_root(g) : 0; }
 /* another group made the active one (formats/machine_group.md 7; the Toolpaths manager's click, COpMgrTree::Selchanged ->
    MoveInsertItem): MID the machine group, TP the toolpath group the insert arrow goes into (0: its first). The active group's edits
    are kept in its record (mcam_mgroup_image -> mga_capture, F.mgov), then the part image is read with MID as the active group
@@ -1018,6 +1022,11 @@ void mg_new_part(void) {
     if (sp == 5) mg_create(5, 0);                                /* router (router-mgroup): OMcreateGroup(NULL, 5, ...) + its toolpath group */
 }
 int prod_design(void) { return !strcmp(machine, "Design"); }
+/* no machine group at all (the Toolpaths tree empty): the Design product's part before Machine > Mill / Lathe / Router made a group -
+   File > New with config 16017 = 3 makes none (FUN_1802a0040 step 5, formats/machine_group.md 2 / 5), and nothing in Design makes one
+   (InitOperation returns at once, decomp/mccore_ops.c l.201-202); a part read without a group record likewise. COpMgrTree then
+   holds no item (InitEmptyTree's callers NOT DECODED: not run here) */
+int mg_none(void) { return loaded && prod_design() && !F.grp_rec && !F.new_mgroup && F.nops == 0 && ncamops == 0; }
 /* after File > Open (FUN_1802a07c0, decomp/mill_mgroup/mc_newgrp.c l.217-290): the first root machine group (+0x134 == 1,
    +0x10c == 0) whose machine definition (+0x355) names a known kind (MCMDFileExtension::Version for kinds 1 .mcam-mmd / 2 .mcam-lmd /
    5 .mcam-rmd / 3 .mcam-wmd) sets machDefFile of that kind, product 8 / 0x20 / 0x40 / 0x10. Here: the part's machine group record
@@ -1076,7 +1085,7 @@ void gp_write_project(FILE *f) {
 }
 int gp_read_project_line(const char *line) {
     if (!strncmp(line, "MGROUP ", 7) || !strncmp(line, "MGROUP2 ", 8) || !strncmp(line, "MGREC ", 6) || !strncmp(line, "MGH ", 4) || !strncmp(line, "MGTPG ", 6) || !strncmp(line, "MGDEL ", 6)
-        || !strncmp(line, "MGACTIVE ", 9)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
+        || !strncmp(line, "MGACTIVE ", 9) || !strncmp(line, "MGTPGF ", 7)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
     if (!strncmp(line, "GRPMPPOST ", 10)) { F.grp_mppost = atoi(line + 10) != 0; return 1; }
     if (!strncmp(line, "GRPOK ", 6)) { if (F.grp_rec) F.grp_rewrite = atoi(line + 6) != 0; return 1; }
     if (!strncmp(line, "GRPSET ", 7)) {
@@ -1140,6 +1149,22 @@ void mg_tpgroup_replay(int32_t mid) {
     mg_journal("MGTPG %d", mid);
     if (mid == F.grp_id) { mg_tp_cur = tid; snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.mga[F.nmga - 1].tname); }
     grp_name_sync();
+}
+
+/* ours: FBM Drill's toolpath group (mcam_fbm_group -> FUN_180113010, formats/fbm_probe_stock_plan.md 1.14) in the group journal, so that a
+   project makes it again in the same order as the other groups (ids are the lowest unused): MGTPGF MID WIZ (WIZ: the "Wizard Holes" name,
+   record +0x2360). cui_ops.c fbm_group_taken journals it; doc_read replays it with mg_fbm_group_replay */
+void mg_fbm_group_journal(int32_t mid, int wiz) {
+    char (*n)[32] = realloc(mg_jl, sizeof *mg_jl * (size_t)(nmg_jl + 1)); if (!n) return;
+    mg_jl = n; snprintf(mg_jl[nmg_jl++], 32, "MGTPGF %d %d", mid, wiz ? 1 : 0);
+}
+int32_t mg_fbm_group_replay(int32_t mid, int wiz) {
+    int32_t tid = 0; char msg[600];
+    if (!loaded || !mg_is_root(mid) || !mcam_tpgroup_add_named(&F, mid, wiz ? "Wizard Holes" : "FBM Drill", &tid, msg, sizeof msg)) return 0;
+    mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);
+    mg_fbm_group_journal(mid, wiz);
+    grp_name_sync();
+    return tid;
 }
 
 /* ---- Groups > Delete (formats/machine_group.md 8). OnRclick 0xe02 (decomp/opman_tree_all.c l.22189): DeleteGroup(GetSelectedGroup(0)

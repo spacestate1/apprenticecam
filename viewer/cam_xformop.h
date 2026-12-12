@@ -32,6 +32,15 @@ typedef struct {
     long base;                           /* file offset of the section (the records' +0x10 positions) */
 } XfOpts;
 
+/* a plane of the session for work offsets "Match existing offsets stored in planes" (prm +0x60, FUN_1801470f0 mode 3): FUN_180140bd0
+   (decomp/xformop/t.c l.43-52) builds the WorkOffsetUtil map from CInterrogateMastercamFile::LoadForPlanes(void) = Load(void) with
+   +0xad set (InitMasks, decomp/xformop/f_122170.c l.41-52) = a copy of Planes_exref, the session's planes (load_for_planes.c
+   l.1182-1199); MapAddPlanes takes GetPlanes @1802b7530's planes (id order) with Plane +0x330 >= 0. M rows, O world, W = +0x330. */
+typedef struct { double m[9], o[3]; int w; } XfPlane;
+/* set by the application (core_ui cui_planes.c planes_xf_list): its planes in GetPlanes order, -1 = not available. NULL (cam_cli,
+   tests): mode 3 is refused */
+extern int (*xfop_planes_fn)(XfPlane *out, int max);
+
 typedef struct {
     long records;                        /* records written */
     long runs;                           /* copies written (999 .. 1019 blocks) */
@@ -50,6 +59,19 @@ int xfop_section(const uint8_t *xop, uint32_t xopn, const XfSrc *src, int nsrc, 
    sections, the part's views -> xfop_section. */
 int xfop_from_part(McamFile *f, int index, const XfOpts *o, uint8_t **out, size_t *outn, XfStats *st, char *err, size_t errn);
 
+/* a Transform op made here: G = the ops with their records and sections (nci_write.c nciw_view's G), VF = the part new planes are added to (NULL none) */
+int xfop_from_view(McamFile *g, McamFile *vf, int index, uint8_t **out, size_t *outn, char *err, size_t errn);
+
+/* the same, the section taken over as the op's toolpath (Regenerate): 1 = done, 0 = refused (ERR; the op keeps its stored toolpath) */
+int xfop_regen_index(McamFile *f, int index, char *err, size_t errn);
+
+/* Create new operations (prm +0x67, FUN_1801464b0 [decomp/xformop/f_alt.k.c]): the runs (source op x instance, BuildRunList order) of the
+   made Transform op INDEX of G (nciw_view's G) - the matrix (x_matrix rows: p' = p . m + t), run +0xc8 angle, +0xd0 iteration, +0x1e0
+   number (from 1), +0x1e4 Copy source. 1 = ok (*out malloc'd), 0 = refused (ERR) */
+typedef struct { int src_id, number, iteration, copy; double m[9], t[3], angle; } XfRun;
+int xfop_runs_from_view(McamFile *g, int index, XfRun **out, int *n, char *err, size_t errn);
+int xfop_plane_transform(const double xm[9], const double xt[3], double matrix[9], double origin_w[3], int include);   /* Plane::Transform */
+int xfop_newops_section(const uint8_t *xop, uint32_t xopn, const char *desc, uint8_t **out, size_t *outn);
 /* the parameters (prm_xform = op +0x11c0, 0x2b8 bytes; formats/transform_toolpath.md section 2), for the UI / tests */
 typedef struct {
     int type;               /* +0x00: 0x10 Translate, 0xd Rotate, 8 Mirror (xform_type) */

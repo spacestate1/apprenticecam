@@ -221,16 +221,17 @@ static uint8_t *pe_patch(int si, int k, const ExFeat *f, size_t *n, char *why, s
    0x1a -> 27.0, 0x1c -> 28.0, formats/solid_history.md 8); NULL + why */
 /* SPE-2 (2): RAW is replaced by the rewritten history when the replay changes names (sld_names_rewrite: FUN_18026b6b0 / FUN_1802645c0's
    matching, formats/solid_history.md 10.2); the rewritten one must then replay with exactly its own names */
-static uint8_t *pe_regen(int si, uint8_t **rawp, size_t *rnp, size_t *xn, double box[6], char *why, size_t wn) {
+static uint8_t *pe_regen_d(int si, uint8_t **rawp, size_t *rnp, size_t *xn, double box[6], char *why, size_t wn) {
     const Solid *S = &F.solids[si]; char w[300] = "";
-    SldNames *N = sld_names_make_raw(&F, S, *rawp, *rnp, -1, 1, w, sizeof w);
+    SldNames *N = sld_names_make_body(&F, S, *rawp, *rnp, 1, w, sizeof w);
     pe_inval = 0;
+    if (!N && ocs_aborted()) { snprintf(why, wn, "cancelled"); return NULL; }   /* ours: the progress window's Cancel */
     if (!N) {
         size_t nn = 0; int ren = 0, inval = 0; char w2[300] = "";
         uint8_t *nr = sld_names_rewrite(&F, S, *rawp, *rnp, &nn, &ren, &inval, w2, sizeof w2);
         pe_inval = inval;                                 /* SPE-3 (3): toolpath ops that lost a picked face (sld 307 on OK) */
         if (!nr) { snprintf(why, wn, "the edited history does not replay (%s)", w2); return NULL; }
-        N = sld_names_make_raw(&F, S, nr, nn, -1, 1, w2, sizeof w2);
+        N = sld_names_make_body(&F, S, nr, nn, 1, w2, sizeof w2);
         if (!N) { free(nr); snprintf(why, wn, "the rewritten history does not replay with its own names (%s)", w2); return NULL; }
         free(*rawp); *rawp = nr; *rnp = nn;
     }
@@ -246,6 +247,17 @@ static uint8_t *pe_regen(int si, uint8_t **rawp, size_t *rnp, size_t *xn, double
     { double *t = NULL; char e2[300] = ""; int nt = occt_mesh_xt(xt, *xn, mcam_is_metric(&F) ? 1000.0 : 1000.0 / 25.4, 0.5, &t, e2, sizeof e2); free(t);
       if (nt <= 0) { free(xt); snprintf(why, wn, "the replayed body's XT does not read back here (%s): writing it is NOT PORTED (occt_xt)", e2); return NULL; } }
     return xt;
+}
+
+/* ours: the whole of it off the GUI thread with Cancel when it takes long (sld_names.h sld_slow_run): the XT writing and reading back take as long as
+   the replay on a body of a thousand faces */
+typedef struct { int si; uint8_t **rawp; size_t *rnp, *xn; double *box; char *why; size_t wn; uint8_t *xt; } PeRg;
+static void pe_regen_run(void *u) { PeRg *g = u; g->xt = pe_regen_d(g->si, g->rawp, g->rnp, g->xn, g->box, g->why, g->wn); }
+static uint8_t *pe_regen(int si, uint8_t **rawp, size_t *rnp, size_t *xn, double box[6], char *why, size_t wn) {
+    PeRg g = { si, rawp, rnp, xn, box, why, wn, NULL };
+    sld_slow_run(pe_regen_run, &g, "Rebuilding the solid...");
+    if (sld_slow_cancelled()) { free(g.xt); g.xt = NULL; snprintf(why, wn, "cancelled"); }
+    return g.xt;
 }
 
 static void pe_reshow(void) { scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; }

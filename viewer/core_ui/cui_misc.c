@@ -398,7 +398,10 @@ int cui_misc_script(const char *st, const char *arg, int vw, int vh) {
     if (IS("gridclose")) { gs_close(); return 1; }
     if (IS("zoomwin") && arg && zoom_window) { float a[4] = { 0 }; sscanf(arg, "%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3]); zoom_window_done(a[0], a[1], a[2], a[3], vw, vh); return 1; }
     if (IS("paste") && paste_pending) { paste_clip(); return 1; }
-    if (IS("units") && arg) { cui_units_change(atoi(arg)); units_dump(); return 1; }   /* ours: the Configuration's Current: units (askyes answers the scale question) */
+    if (IS("units") && arg) { cui_units_change(atoi(arg)); units_dump(); return 1; }   /* the Configuration's Current: combo, then OK (FUN_180170520; askyes answers
+                                                     the scale question); the start-up units are not touched (the Start / Exit page's own combo) */
+    if (IS("startunits") && arg) { cui_startup_units_store(atoi(arg) != 0); units_dump(); return 1; }   /* the Start / Exit page's start-up Configuration
+                                                     combo set to mcamxm.config / mcamx.config (FUN_1801ad0c0 -> FUN_1801c6ed0), then OK */
     if (IS("unitsdump")) { units_dump(); return 1; }
     return 0;
 #undef IS
@@ -447,6 +450,80 @@ int cui_qat_load(char fn[16][64]) {
    SetUnits itself converts every RegisterVariable'd session value (FUN_1805f9da0) and stamps the units every record is saved with
    (FUN_1808c4ce0: version entity +0x6f, record +0x4d). decomp/units/core_units.c, core_cfgcallers.c, core_scale.c. */
 const char *cui_units_config(int metric) { return metric ? "mcamxm.config (Metric)" : "mcamx.config (English)"; }
+/* The start-up units (formats/units.md 10). Mastercam 2017 startup FUN_1801cc690 (decomp/units/core_cfgcallers.c l.384-424): without a
+   startupConfig (only the command line sets it: mastercam.dll CMastercamApp::parseCommandLineLookingForConfig is its one reader /
+   writer outside mccore) the configuration is FUN_1801c5500(getMastercamDefaultUnits() == 1) = mcamxm.config / mcamx.config, read,
+   and SetUnits(its item 1). getMastercamDefaultUnits = CMastercamApp::get_ini_units (mastercam.dll 0x18029b790):
+   getStringFromRegistry("Startup-Units") - mccore 0x1805f8a30: HKCU then HKLM "Software\CNC Software, Inc.\Mastercam 2017" - metric
+   when the value is 'M' / 'm' ((c + 0xb3) & 0xdf == 0), inch otherwise. setMastercamDefaultUnits = set_ini_units (0x18029d1d0):
+   putStringIntoRegistry (HKCU only) "M" / "E"; its one caller is FUN_180170520 (l.3127-3130), the branch that puts back the
+   configuration file and Startup-Units the dialog opened with (+0x830 / +0x829, set by the init FUN_180170cd0) - a guess: the Cancel
+   path (it runs when dlg+8 == 0; not traced further).
+   The writer of a new value is the Start / Exit page (CfgPageStartExitDialog, mccoreres 317, ctor mccore FUN_1801ab0d0): its
+   "Startup settings" > "Configuration" combo (control 2056, DDX FUN_1801ab580 0x808 at +0x44e0, filled by FUN_1801abac0 with the
+   configuration files) - on a selection FUN_1801ad0c0 -> FUN_1801c6ed0 writes HKCU "...\StartUp" UserCfg = the file and
+   "Startup-Units" = "M" when that file is metric, "I" otherwise (FUN_1801b5c80: the file's item 1 / 809 answered 'Y' or 2; strings
+   mccore 0x180d25188 "M", 0x180d254f0 "I"). It is independent of the Current: combo and of the same page's "Current configuration's
+   units" Inch / Metric (0x841 radio on +0x10820, FUN_1801ad3f0: SetUnits of the current configuration only).
+   Ours: the value is kept in <config dir>/startup.conf as the line "Startup-Units M|I", written by the OK (net effect of
+   Mastercam's write-on-select + restore-on-cancel); UserCfg is not kept (only the two default files exist here, and their units
+   pick the file). A missing value: Mastercam reads HKLM next (the
+   installer's: the user's X9 / X4 keys hold 'M') and is inch without either; here metric (user decision UNITS-1: the default stays
+   metric). Test runs (MCAMUI_SCRIPT / MCAMUI_EVENTS / --shot) neither read nor write it unless MCAMUI_KEEP_SETTINGS=1, so the
+   golden scenes start metric whatever the user chose. */
+static int su_test_run;
+static void su_file(char *p, size_t n) { char dir[1100]; config_dir_make(dir, sizeof dir); path_join(p, n, dir, "startup.conf"); }
+static int su_read(void) {
+    char p[1200], line[256]; su_file(p, sizeof p); FILE *f = fopen(p, "r"); int m = 1;
+    if (!f) return m;
+    while (fgets(line, sizeof line, f)) { char v = 0; if (sscanf(line, "Startup-Units %c", &v) == 1) m = ((unsigned char)(v + 0xb3) & 0xdf) == 0; }
+    fclose(f);
+    return m;
+}
+int cui_startup_units_load(int test_run) {
+    su_test_run = test_run && !getenv("MCAMUI_KEEP_SETTINGS");
+    return su_test_run ? 1 : su_read();
+}
+void cui_startup_units_store(int metric) {
+    if (su_test_run) return;
+    char p[1200]; su_file(p, sizeof p); FILE *f = fopen(p, "w"); if (!f) return;
+    fprintf(f, "Startup-Units %s\n", metric ? "M" : "I");   /* FUN_1801c6ed0 */
+    fclose(f);
+}
+int cui_startup_units(void) { return su_test_run ? 1 : su_read(); }   /* the stored value (the Configuration dialog's Start-up combo) */
+/* RegisterVariable(&v, metric, inch) (mccore 0x1805fa3a0, decomp/units/core_cfgchange.c l.57-98; FUN_1805fa590 core_units.c l.685-728):
+   the first registration of v sets it to the value of the current units (IsMetric() picks which of RegisterVariableMetric /
+   RegisterVariableEnglish runs first: "*param_1 = param_2") and keeps {v, units, ratio = metric / inch}; registering v again changes
+   nothing (the value stays, as the commands' session statics do). SetUnits -> FUN_1805f9da0 (core_units.c l.730-): every entry not in
+   the new units: to metric v *= ratio, to inch v /= ratio. Ours for the session values that are plain doubles of core_ui (Thicken,
+   the drill point dialog's arc mask, ...); Extrude / Fillet keep their own (ex_units / fl_units), the wireframe / surface panels
+   geo_units_convert (cui_geo.c). Table: formats/units.md 12. */
+typedef struct { double *v; double ratio; int metric; } RegVar;
+static RegVar rv_tab[64]; static int rv_n;
+void cui_regvar(double *v, double metric, double inch) {
+    for (int i = 0; i < rv_n; i++) if (rv_tab[i].v == v) return;
+    if (rv_n >= (int)(sizeof rv_tab / sizeof rv_tab[0])) return;
+    int m = cui_sys_metric();
+    *v = m ? metric : inch;
+    rv_tab[rv_n].v = v; rv_tab[rv_n].ratio = metric / inch; rv_tab[rv_n].metric = m; rv_n++;
+}
+static void cui_regvar_convert(int m) {
+    for (int i = 0; i < rv_n; i++) if (rv_tab[i].metric != m) {
+        *rv_tab[i].v = m ? *rv_tab[i].v * rv_tab[i].ratio : *rv_tab[i].v / rv_tab[i].ratio;
+        rv_tab[i].metric = m;
+    }
+}
+/* a WPF function panel's number (formats/units.md 11): EvaluatorBox.SetTextFromValue (cncsoftware.controls EvaluatorBox.cs l.817 / 843)
+   string.Format(InvariantCulture, "{0:F<DecimalPrecision>}"); FunctionPanelEditableDouble's ctor (mastercam.dll 0x18018ffb0,
+   decomp/mastercam_autocomplete.c l.52-54) binds DecimalPrecision = n_places_an = config 29003 of the current configuration (cfg_places;
+   4 when not read, as cui_toolpage.c). .NET's F format rounds half away from zero; printf's %.*f rounds the binary value - the same text
+   except for an exact binary tie (NOT DECODED here: none of the shown values is one). */
+const char *cui_panel_num(double v, char *buf, size_t n) {
+    int pl = cfg_places >= 0 ? cfg_places : 4;
+    snprintf(buf, n, "%.*f", pl, v);
+    if (buf[0] == '-') { int z = 1; for (const char *q = buf + 1; *q; q++) if (*q != '0' && *q != '.') z = 0; if (z) memmove(buf, buf + 1, strlen(buf)); }   /* .NET Core 3+ prints "-0.000"; .NET Framework 4 (Mastercam 2017's) "0.000" */
+    return buf;
+}
 int cui_units_set(int metric, int scale) {
     metric = metric ? 1 : 0;
     int was = mcam_is_metric(&F);
@@ -461,7 +538,7 @@ int cui_units_set(int metric, int scale) {
                                                                    after SetUnits - the scaled entities are built in the new units: a spline's
                                                                    polyline at their curve_chord_dev, mcam_new_curve) */
     if (loaded && (nent || F.nops || F.nsurfs || F.nsolids)) doc_dirty = 1;   /* an empty part: init_db - nothing to save */
-    ex_units(); fl_units();                                               /* RegisterVariable'd session values (FUN_1805f9da0) */
+    ex_units(); fl_units(); cui_regvar_convert(metric); geo_units_convert(metric);   /* RegisterVariable'd session values (FUN_1805f9da0) */
     if (cui_hooks.config_reload) cui_hooks.config_reload();     /* ReadCfgFile of the new current configuration */
     snprintf(cam_msg, sizeof cam_msg, "%s", metric ? "System units switched from English to Metric." : "System units switched from Metric to English.");   /* 5479 / 5478 */
     if (scale && loaded) {
@@ -472,6 +549,25 @@ int cui_units_set(int metric, int scale) {
     }
     overlay_dirty = 1;
     return 1;
+}
+/* opening a part in the other units (formats/units.md 2): ProcessVersionEntity -> ChangeConfiguration(units, 0, 1) -> SetUnits (the
+   RegisterVariable'd values converted, FUN_1805f9da0) + ReadCfgFile of that units' configuration. scene.c load_file sets the units
+   and the tolerances; this does the rest (called by open_part with the units before the open) */
+void cui_units_after_open(int was) {
+    int m = mcam_is_metric(&F);
+    ex_units(); fl_units(); cui_regvar_convert(m); geo_units_convert(m);   /* (each value knows its units: a no-op when nothing changed) */
+    if (m != (was ? 1 : 0) && cui_hooks.config_reload) cui_hooks.config_reload();
+}
+/* IsMetric(): the part's units, or with no part open the system units (Mastercam always has a part; F of no part reads 0) */
+int cui_sys_metric(void) { return loaded ? mcam_is_metric(&F) : mc_units_metric; }
+/* the start (main.cpp, after the start-up configuration's units are set): the session values registered at the DLLs' load are in
+   those units (RegisterVariable's first call takes the current units' value) */
+void cui_units_startup(void) {
+    extern double thk_t1, thk_t2, drill_mask_dia, drill_mask_tol;
+    cui_regvar(&thk_t1, 2.0, 0.1); cui_regvar(&thk_t2, 2.0, 0.1);              /* registered before any use: a value set before the first run
+                                                                                  stays (the commands register again: no-op) */
+    cui_regvar(&drill_mask_dia, 20.0, 1.0); cui_regvar(&drill_mask_tol, 0.02, 0.001);
+    ex_units(); fl_units(); cui_regvar_convert(cui_sys_metric());
 }
 /* the Configuration dialog's OK with another current configuration (FUN_180170520): a part with entities asks fmu_scale_yn
    (dbmmess_setup(5303 + to-metric) + dbmmess_mbyn; its caption is NOT DECODED: none here), else the units only */
@@ -486,10 +582,11 @@ int cui_units_change(int metric) {
 }
 /* tests: the units state and what depends on it (unitsdump step / MCAMUI_UNITSDUMP) */
 void units_dump(void) {
-    int m = mcam_is_metric(&F); char v[6][64];
+    int m = cui_sys_metric(); char v[6][64];
     static const int keys[6] = { 1000, 1001, 1008, 7004, 19024, 23003 };
     for (int i = 0; i < 6; i++) mcam_config_value(m, keys[i], v[i], sizeof v[i]);
     printf("    units sys=%d part=%d is_metric=%d tp_metric=%d config='%s' info='%s'\n", mc_units_metric, loaded ? F.metric : -9, m, tp_metric(), cui_units_config(m), m ? "Metric" : "Inch");
+    printf("    startup units=%s places=%d\n", cui_startup_units() ? "M" : "I", cfg_places);   /* Startup-Units; config 29003 (the panels' DecimalPrecision) */
     printf("    config 1000=%s 1001=%s 1008=%s 7004=%s 19024=%s 23003=%s\n", v[0], v[1], v[2], v[3], v[4], v[5]);
     const McSysTol *t = &mc_systol;                             /* the system tolerances held (formats/units.md 8) */
     printf("    systol held=%d tol=%g chain=%g plane=%g minarc=%g cmin=%g cmax=%g chord=%g surf=%g nc=%g gl=%g\n", mc_systol_held(),

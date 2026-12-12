@@ -68,6 +68,25 @@ Propagate off is refused (as the fillet's SOL-F1). Tests: tools/tests/chamfer_sc
 needs the user's operation defaults library, absent here, so the written .mcam of a chamfer is NOT checked against Mastercam).
 Not ported: a chamfer on a solid read from the part (as the fillet: no names until its history is replayed).
 
+## 2e. Panel title, messages, the round case (2026-12-12, branch vid-solids; dumps decomp/vid_solids/cham1-4.c, Ghidra project ghidra_sld, read-only)
+- **Panel title** (`FUN_1801ba9a0` = SolidsChamferApp vtable slot 3 `FUN_1801ba3f0`'s panel step; vtable 0x1802f8cd8): by P+0 type the model
+  `ISolidsChamferOneDistanceManager` / `TwoDistance` / `DistanceAndAngle` (dialogs FUN_180246020 / FUN_18024bcd0 / FUN_1802402a0), then
+  `Ordinal_8010(title, 0x390 / 0x391 / 0x392)` and `CreateInFunctionPnl(dialog, title)`: the dock title is **sld 912 "One Distance Chamfer" /
+  913 "Two Distance Chamfer" / 914 "Distance and Angle Chamfer"** (the same strings as the op name of the ctor FUN_1801b9b50). The Qt dock showed the
+  fillet's sld 823 "Constant Radius Fillet" for every chamfer: fixed (mainwindow.cpp syncFillet; test hook `fldock`).
+- **Message texts** (exports/mcgeomsldres_strings.tsv): 0x13d = sld 317 "Angle between faces varies, cannot chamfer", 0x13f = 319 "Specified angle too
+  large", 0x141 = 321 "Chamfer ill-defined", 0x158 = 344 "General Failure creating chamfer", 299 "Chamfer input edge(s)/face(s) not found." -
+  ex_sld had none of them, so the 344 box had no text ("(no text)" in the log, no box). Added; the 344 box carries OpenCASCADE's reason under it
+  ("apprenticeCAM: ...", as the fillet's SOL-F4 538 + 665 box).
+- **The TITAN 1M case** (tutorial video bs5zE-IUq14 t=1000-1060 s, guide only): R0.01 fillets on the block's four vertical corners, then One Distance
+  Chamfer 0.01 along the top edges with Shift (the tangent chain runs over the fillets' top arcs). Reproduced (solid_scenes `vid_cham_titan_in`:
+  4 x 1.9 x 0.75 in, R0.01 on the four corners, the closed top chain of 8 edges): 0.01 -> BRepFilletAPI_MakeChamfer has no result ("reports no
+  place"); 0.011 / 0.02 -> a body BRepCheck rejects ("the chamfered body is not valid"); 0.009 / 0.0099 -> built. The same in mm (100 x 50 x 10,
+  four R5 corners): 4 built, 5 no result, 6 not valid. One R5 corner, the open chain of 3 edges (`vid_cham_round_eq` / `_gt` / `_lt`): 5 built,
+  6 not valid, 4 built - distance = radius fails only on the closed chain here. On the top face the chamfer's edge is the arc offset toward its centre
+  by the distance: radius R - d = 0 (a point) or below. Mastercam (Parasolid) builds it (the video); OCCT does not - **not fixed** (no OCCT option
+  found; a different construction would not be Parasolid's). The failure now names the cause (occt_solid.cpp `cham_arc_why`: a picked circular
+  edge whose distance on a face on the arc's centre side is >= its radius) in the 344 box.
 ## 3. NOT DECODED yet (next)
 - The panel (`SolidsChamferManagerView` BAML; fields known from formats/occt_3d_plan.md S9), the validator ranges (angle 0..90: sld 2045), the +0x18 byte's panel option.
 - `SldChamferOp` read / write / size (vtable of FUN_180277a60) and whether the record equals fillet's 6.1 layout with the extra side array. No corpus part with a

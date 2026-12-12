@@ -19,6 +19,7 @@
 #define HST_CONTACT_WHY "Tool containment by the tool contact point (the Cutter Contact Detection plan 0x1434) is NOT DECODED"
 #include "hmm_voronoi.h"    /* mchmm.dll's Voronoi library (the flat-radius offset of the Waterline passes, wlvor_pocket below) */
 #include "hmm_pipethin.h"   /* mchmm.dll's pass writer CPipeThinToolpath */
+#include "mc_rawmodel.h"    /* mcmill's 2D model writer FUN_1801b4b80 (cam_core_mesh_layers) */
 /* the check trimming (Edit Passes to Surfaces 0x141f, cam3d_checktrim.c, included after the drop cutter below) */
 typedef struct C3Chk C3Chk;
 static C3Chk *c3_chk_open(const McamFile *f, CamOp *op, const uint8_t *rec, uint32_t rn, double defl, double R, double Rc, int metric, char *err, size_t errn);
@@ -1414,13 +1415,17 @@ typedef struct {
     double r0, pushup, pushlim;                      /* VorProfileFlatRad (Eva +0xff8), RadPushUp 0x1bca, RadPushUpLimit 0x1bcb */
     double tau, mindev, maxrad, minrad, minchord, peps;   /* CornerTolerance (0 without ProfileSmoothing), Eva +0x1010, 0x1bd2, Eva +0x1018, Eva +0x1008, 0x1bce */
     double steptol;          /* StepMachTolerance 0x1acc (mm): FUN_1803faee0's retry bound */
+    /* the pass kinds 2-4 (Area Clearance, FUN_180406b00 bVar3; formats/area_mill.md 11.3): FUN_180555f60 with FirstStep / RadExtra / CornerTolerance
+       S1 / E1 / tau1 then S / E / tau (hv_passes), the copy's RadRadialPrecision / RadAvoidBottleneck, param_9 of FUN_180557f60; pass = 0: kind 0 (waterline) */
+    int pass, p9; double S1, E1, tau1, S, E, tau2, prec, rab, toff;   /* toff: ThinOffsetCurveTolerance (0 = as t2) */
 } WlVor;
 /* the passes of one level: polylines (op units; arcs as chords) with, per vertex, whether the span ending there is kept (FUN_180249cc0 / FUN_180017470's
    rule: a span whose end vertex carries exactly 0x40000000 is skipped; an arc's span is judged by the vertex after its centre) and the record's closed flag */
-typedef struct { CPaths L; char **sp; char *closed; } WlVorOut;
-static void wlvor_out_free(WlVorOut *o) { for (int i = 0; i < o->L.n; i++) free(o->sp[i]); free(o->sp); free(o->closed); cl_free(&o->L); memset(o, 0, sizeof *o); }
-static void wlvor_push(WlVorOut *o, double *xy, char *sp, int n, int closed) {
-    if (o->L.n % 32 == 0) { o->L.p = realloc(o->L.p, sizeof(CPath) * (o->L.n + 32)); o->sp = realloc(o->sp, sizeof(char *) * (o->L.n + 32)); o->closed = realloc(o->closed, o->L.n + 32); }
+typedef struct { CPaths L; char **sp; char *closed; int **pre, *npre, *spec; double *st, *rdia; CPath pe; int **arc; double *arcc; int narc; int *rgn, nrg; } WlVorOut; /* arc: per record and vertex, the arc (index into arcc's centres) the span ENDING there lies on, -1 a line (V->pass only) */   /* pre / npre / spec / st: V->pass only (the record's spec, its prerequisites, the spec's t); pe: the records' own vertices (line / arc ends, not the chords' points; V->pass only) */
+static void wlvor_out_free(WlVorOut *o) { for (int i = 0; i < o->L.n; i++) { free(o->sp[i]); if (o->pre) free(o->pre[i]); free(o->arc[i]); } free(o->sp); free(o->arc); free(o->arcc); free(o->closed); free(o->pre); free(o->npre); free(o->spec); free(o->st); free(o->rdia); free(o->rgn); free(o->pe.xy); cl_free(&o->L); memset(o, 0, sizeof *o); }
+static void wlvor_push(WlVorOut *o, double *xy, char *sp, int n, int closed, int *arc) {
+    if (o->L.n % 32 == 0) { o->L.p = realloc(o->L.p, sizeof(CPath) * (o->L.n + 32)); o->sp = realloc(o->sp, sizeof(char *) * (o->L.n + 32)); o->closed = realloc(o->closed, o->L.n + 32); o->arc = realloc(o->arc, sizeof(int *) * (o->L.n + 32)); }
+    o->arc[o->L.n] = arc;
     o->L.p[o->L.n].xy = xy; o->L.p[o->L.n].n = n; o->sp[o->L.n] = sp; o->closed[o->L.n] = (char)closed; o->L.n++;
 }
 /* FUN_18005c800's sign as FUN_180406660 uses it (-1 clockwise / +1 counter-clockwise): read as the sign of the polygon's area (NOT verified against the DLL's
@@ -1557,6 +1562,11 @@ static int wlvor_pocket(const WlVor *V, const CPath *const *loops, char *const *
         if (V->steptol < ctol + V->t1.ctol) break;
     }
     if (rc == 0) return 0;
+    if (rc == 3) {   /* a pocket of two-node weave rings only (a hole no wider than the weave's spacing: a line there and back, no area): no passes, and nothing else. mchmm.dll on BRACKET4 with a ball D 3
+                        (tools/tests/area3d_ball.sh b3, two such pockets at Z -0.975): the plan has 140 passes there as here (136 the same within 0.01 mm) in the same order. area_mill.md 11.104 */
+        int two = nlp > 0; for (int k = 0; k < nlp; k++) if (loops[k]->n > 2) two = 0;
+        if (two) return 1;
+    }
     if (rc != 1) {
         /* the pocket gives no passes in the DLL (FUN_180407c10 cleared its pass vector, hzp l.136), but its marks (Eva +0x1430 +0x258 / +0x280 bits and
            +0x278, hzp l.561-590) steer FUN_1803fc9b0's weave bookkeeping (hz l.1881-2240: "part N killed", "Removing over offset pocket", the +0x278 branch
@@ -1572,18 +1582,31 @@ static int wlvor_pocket(const WlVor *V, const CPath *const *loops, char *const *
         HvCopy *cp = hv_copy_new();
         if (!hv_copy(cp, g, k, r)) { snprintf(err, nerr, "the region copy FUN_18054ec00 asserts in the DLL here"); ok = 0; hv_copy_free(cp); break; }
         memcpy(hv_copy_raw(cp) + 0x78, &V->peps, 8);                     /* VoronoiPolyEpsilon (FUN_180406b00 hp l.1821-1855) */
-        HptWriter *W2 = hpt_new(&V->t2, z, V->pco); HvWriter w2; hpt_hvwriter(W2, &w2);
+        HptWriter *W2 = hpt_new(&V->t2, z, V->pco); if (V->toff > 0) hpt_set_offset_tol(W2, V->toff); HvWriter w2; hpt_hvwriter(W2, &w2);
         WlWd wd = { w2 }; HvWriter wdw = { &wd, wlwd_start, wlwd_line, wlwd_arc, wlwd_end };
-        int rv = hv_offset_region(cp, getenv("MCAM_WL_WDUMP") ? &wdw : &w2, V->tau, V->mindev, V->maxrad, V->minrad, V->minchord, 0);
+        int rv; HvSpec *spx = NULL; int ns = 0, base = out->L.n; double rdk = hv_copy_loop_dia(cp) / u;   /* the region's diameter (op units): Skip pockets, hv_copy_loop_dia */
+        if (V->pass) {   /* FUN_180555f60 at t > 0 + FUN_180406b00's spec loop for the kinds 2-4 (hmm_voronoi.c hv_passes / hv_offset_specs) */
+            memcpy(hv_copy_raw(cp) + 0x80, &V->prec, 8); memcpy(hv_copy_raw(cp) + 0x88, &V->rab, 8);
+            rv = hv_passes(cp, V->S1, V->E1, V->tau1, V->S, V->E, V->tau2, V->tau, &spx, &ns);
+            if (rv) rv = hv_offset_specs(cp, getenv("MCAM_WL_WDUMP") ? &wdw : &w2, spx, ns, V->mindev, V->maxrad, V->minrad, V->minchord, V->p9);
+            if (getenv("MCAM_VOR_SPECDUMP")) for (int i = 0; i < ns; i++) {   /* testing */
+                fprintf(stderr, "vspec %d region %d t %.17g g %.17g pre", i, k, spx[i].t, spx[i].g);
+                for (int q = 0; q < spx[i].npre; q++) fprintf(stderr, " %d", spx[i].pre[q]);
+                fprintf(stderr, "\n"); }
+        } else rv = hv_offset_region(cp, getenv("MCAM_WL_WDUMP") ? &wdw : &w2, V->tau, V->mindev, V->maxrad, V->minrad, V->minchord, 0);
         hv_copy_free(cp);
-        if (rv != 1) { snprintf(err, nerr, "the offset loop FUN_180557f60 asserts in the DLL here"); hpt_free(W2); ok = 0; break; }
+        if (rv != 1) { snprintf(err, nerr, "the offset loop FUN_180557f60 asserts in the DLL here"); hpt_free(W2); hv_specs_free(spx, ns); ok = 0; break; }
         HptPasses R2; memset(&R2, 0, sizeof R2);
-        if (!hpt_flush(W2, &R2, msg, sizeof msg)) { snprintf(err, nerr, "the offset writer: %s", msg); hpt_free(W2); hpt_passes_free(&R2); ok = 0; break; }
+        if (!hpt_flush(W2, &R2, msg, sizeof msg)) { snprintf(err, nerr, "the offset writer: %s", msg); hpt_free(W2); hpt_passes_free(&R2); hv_specs_free(spx, ns); ok = 0; break; }
         hpt_free(W2);
+        if (getenv("MCAM_VOR_RECDUMP")) for (int i = 0; i < R2.nrec; i++)   /* testing: each record's first vertex (mm) */
+            fprintf(stderr, "vrec region %d rec %d n %d closed %d start %.17g %.17g\n", k, i, (int)R2.rec[i].n, R2.rec[i].closed, R2.xy[2 * R2.rec[i].first], R2.xy[2 * R2.rec[i].first + 1]);
+        if (getenv("MCAM_VOR_RECDUMP") && atoi(getenv("MCAM_VOR_RECDUMP")) > 1) for (int i = 0; i < R2.nrec; i++) for (int j = 0; j < (int)R2.rec[i].n; j++)   /* testing: every vertex + bits */
+            fprintf(stderr, "vvert %d %d %.17g %.17g %016llx\n", i, j, R2.xy[2 * (R2.rec[i].first + j)], R2.xy[2 * (R2.rec[i].first + j) + 1], (unsigned long long)R2.bits[R2.rec[i].vb + j]);
         for (int i = 0; i < R2.nrec; i++) {   /* the record as a polyline (op units): its vertices, an arc's centre vertex (bits 0x4000000 / 0x5000000) replaced by chords */
             const HptRec *rc = &R2.rec[i]; int m = (int)rc->n, cap = m + 16, q = 0;
-            double *xy = malloc(sizeof(double) * 2 * cap); char *sp = malloc(cap);
-            #define WV_ADD(X, Y, S) do { if (q == cap) { cap *= 2; xy = realloc(xy, sizeof(double) * 2 * cap); sp = realloc(sp, cap); } xy[2 * q] = (X) / u; xy[2 * q + 1] = (Y) / u; sp[q] = (char)(S); q++; } while (0)
+            double *xy = malloc(sizeof(double) * 2 * cap); char *sp = malloc(cap); int *av = V->pass ? malloc(sizeof(int) * cap) : NULL, acur = -1;   /* acur: the arc the next vertex ends a span of */
+            #define WV_ADD(X, Y, S) do { if (q == cap) { cap *= 2; xy = realloc(xy, sizeof(double) * 2 * cap); sp = realloc(sp, cap); if (av) av = realloc(av, sizeof(int) * cap); } if (av) av[q] = acur; xy[2 * q] = (X) / u; xy[2 * q + 1] = (Y) / u; sp[q] = (char)(S); q++; } while (0)
             #define WV_PT(j, c) (((j) < m - 1 || !rc->closed) ? R2.xy[2 * (rc->first + (j)) + (c)] : R2.xy[2 * rc->first + (c)])
             for (int j = 0; j < m; j++) {
                 uint64_t bt = R2.bits[rc->vb + j] & 0xfffffffff0000000ull, b0 = R2.bits[rc->vb + j];
@@ -1593,20 +1616,508 @@ static int wlvor_pocket(const WlVor *V, const CPath *const *loops, char *const *
                     double rr = hypot(s[0] - c[0], s[1] - c[1]), sw = hv_arc_sweep(c, rr, s, e, dir);
                     uint64_t be = R2.bits[rc->vb + j + 1] & 0xfffffffff0000000ull;
                     int ns = rr > chord_tol ? (int)ceil(sw / (2.0 * acos(fmax(-1.0, 1.0 - chord_tol / rr)))) : 1; if (ns < 1) ns = 1; if (ns > 4096) ns = 4096;
+                    if (av && rr > chord_tol) { if (out->narc % 64 == 0) out->arcc = realloc(out->arcc, sizeof(double) * 2 * (out->narc + 64)); out->arcc[2 * out->narc] = c[0] / u; out->arcc[2 * out->narc + 1] = c[1] / u; acur = out->narc++; }
                     for (int t = 1; t < ns; t++) { double o2[2]; hv_arc_point(o2, c, rr, s, e, dir, (double)t / ns); WV_ADD(o2[0], o2[1], be != 0x40000000ull); }
                     continue;                                                  /* the arc's end vertex follows */
                 }
-                if (j == m - 1 && rc->closed) { if (q) sp[0] = (char)(bt != 0x40000000ull); break; }   /* the closing vertex: the span into the first point */
-                WV_ADD(WV_PT(j, 0), WV_PT(j, 1), j > 0 && bt != 0x40000000ull);
+                if (j == m - 1 && rc->closed) { if (q) { sp[0] = (char)(bt != 0x40000000ull); if (av) av[0] = acur; } break; }   /* the closing vertex: the span into the first point */
+                WV_ADD(WV_PT(j, 0), WV_PT(j, 1), j > 0 && bt != 0x40000000ull); acur = -1;
+                if (V->pass) { if (out->pe.n % 256 == 0) out->pe.xy = realloc(out->pe.xy, sizeof(double) * 2 * (out->pe.n + 256)); out->pe.xy[2 * out->pe.n] = xy[2 * q - 2]; out->pe.xy[2 * out->pe.n + 1] = xy[2 * q - 1]; out->pe.n++; }
             }
             #undef WV_ADD
             #undef WV_PT
-            if (q >= 2) wlvor_push(out, xy, sp, q, rc->closed); else { free(xy); free(sp); }
+            if (q >= 2) wlvor_push(out, xy, sp, q, rc->closed, av); else { free(xy); free(sp); free(av); }
         }
         hpt_passes_free(&R2);
+        out->rdia = realloc(out->rdia, sizeof(double) * ((size_t)out->L.n + 1)); for (int i = base; i < out->L.n; i++) out->rdia[i] = rdk;
+        out->rgn = realloc(out->rgn, sizeof(int) * ((size_t)out->L.n + 1)); for (int i = base; i < out->L.n; i++) out->rgn[i] = out->nrg;   /* the Voronoi region k (hv_regions): one CTessToolpath (gen_arearough ar_toolpaths) */
+        out->nrg++;
+        if (V->pass) {   /* one record per spec (else the records are left without prerequisites): the spec's prerequisites, as record indices of out */
+            int nr = out->L.n;
+            out->pre = realloc(out->pre, sizeof(int *) * (nr + 1)); out->npre = realloc(out->npre, sizeof(int) * (nr + 1)); out->spec = realloc(out->spec, sizeof(int) * (nr + 1));
+            out->st = realloc(out->st, sizeof(double) * (nr + 1));
+            for (int i = base; i < nr; i++) {
+                int j = i - base; out->spec[i] = nr - base == ns ? j : -1; out->st[i] = nr - base == ns ? spx[j].t : -1.0;
+                out->npre[i] = nr - base == ns ? spx[j].npre : 0; out->pre[i] = malloc(sizeof(int) * (out->npre[i] + 1));
+                for (int q = 0; q < out->npre[i]; q++) out->pre[i][q] = base + spx[j].pre[q];
+            }
+            hv_specs_free(spx, ns);
+        }
     }
     hv_free(g); free(vv); free(pp);
     return ok;
+}
+/* cam_cli areaweave STL D RC TOL Z PCO X0 Y0 X1 Y1 (ours, testing; formats/area_mill.md 11.33): our weave pockets (c3_slice with c3_weave_pk, the
+   setup of gen_waterline: the boundary fill of the constraint box X0 Y0 X1 Y1, BoundaryOutwardsOffsetRad, WeaveResolveAmbiguous) and the angle filter's
+   keep bytes (wl_angle_keep, default contact window) at level Z on an ASCII STL (mm), printed as the DLL trace's W< loop lines ("L loop x y keep word"),
+   each pocket ended by "L -1" - to compare vertex by vertex with mchmm.dll's FUN_18040b6f0 input (tools/tests/areaweave_cmp.py) */
+int cam_area_weave(const char *stl, double D, double Rc, double tol, double z, int pco, const double *box, FILE *fp) {
+    C3Mesh M; memset(&M, 0, sizeof M);
+    if (getenv("MCAM_AW_OLDDROP")) { if (!c3_mesh_stl(stl, 1.0, &M)) { fprintf(fp, "cannot read %s\n", stl); return 1; } }
+    else {   /* the triangles as McHmm's Database Loader hands them to the weave (hmm_stlmesh.h, area_mill.md 11.37) */
+        double *soup = NULL; int nt = 0, r = hsm_read(stl, &soup, &nt);
+        if (r != 1) { fprintf(fp, r ? "%s: NOT DECODED (binary STL, several solids or > 512000 triangles: hmm_stlmesh.h)\n" : "cannot read %s\n", stl); return 1; }
+        hsm_build(soup, nt, &M.t, &M.n); free(soup);
+        for (int k = 0; k < 3; k++) { M.lo[k] = 1e300; M.hi[k] = -1e300; }
+        for (int i = 0; i < 3 * M.n; i++) for (int k = 0; k < 3; k++) { double v = M.t[3 * i + k]; if (v < M.lo[k]) M.lo[k] = v; if (v > M.hi[k]) M.hi[k] = v; }
+    }
+    double R = D * 0.5, sz = 0.0, sxy = 0.0;
+    if (getenv("MCAM_AW_STOCK")) sscanf(getenv("MCAM_AW_STOCK"), "%lf,%lf", &sxy, &sz);   /* ours (testing): ToolThicknessXY,Z as written (areaweave_stock_oracle.sh) */
+    double Rb = Rc + sz;
+    int flat = Rb <= 0.0;   /* the flat tip (area_mill.md 11.43): the disc profile of radius R + XY, MachWeaveResolution on it, the weave 0.005 mm above z */
+    if (flat) Rb = 0.0;
+    double spacing = c3_resolution(flat ? R + sxy : R, Rc, sz, tol);
+    CPaths region = { calloc(1, sizeof(CPath)), 1 }; region.p[0] = c3_box_path(box[0], box[1], box[2], box[3]);
+    double bx[4] = { box[0], box[1], box[2], box[3] };
+    /* as gen_waterline (mm): BoundaryOutwardsOffsetRad, its x 1.1 rule, the fibre ranges */
+    double vfr = flat ? 0.0 : fmax(0.0, R - Rc + sxy - sz), boor = vfr + (pco ? 1.0 + spacing : 0.0);   /* Eva +0xff8 with XY / Z stock: area_mill.md 11.42 */
+    { double c1 = fmax(Rc, -sz), b3 = R - c1, pf0 = vfr > 0.0 && vfr == b3 ? c1 + sz : R + sz - vfr; if (pco && boor == pf0) boor *= 1.1; }
+    double wgrow = spacing + boor + 1.0;
+    double wrng[4] = { bx[0] - wgrow, bx[1] - wgrow, bx[2] + wgrow, bx[3] + wgrow };
+    WvFill wfill = { &region, boor, { bx[0], bx[1], bx[2], bx[3] } };
+    double cw[4] = { -0.1, 1.1, -0.1, 1.1 }; WlTg tg; memset(&tg, 0, sizeof tg);
+    c3_weave_mc = 1; c3_weave_exact = !getenv("MCAM_AW_OLDDROP"); c3_weave_resolve = vfr < 1.5 * spacing;
+    double wbx[4] = { M.lo[0], M.lo[1], M.hi[0], M.hi[1] };
+    CPaths wraw = { 0 }; unsigned **wfl = NULL; WvPockets wpk; memset(&wpk, 0, sizeof wpk);
+    c3_weave_rng = wrng; c3_weave_fill = &wfill; c3_weave_raw = &wraw; c3_weave_rawfl = &wfl; c3_weave_pk = &wpk;
+    if (flat && getenv("MCAM_AW_RESOLVE")) c3_weave_resolve = atoi(getenv("MCAM_AW_RESOLVE"));   /* testing */
+    c3_weave_flatR = flat ? R + sxy : 0.0;
+    CPaths forb = c3_slice(&M, flat ? z + 0.005 : z - sz, Rb, flat ? z + 0.005 : z + Rc, 0.0, spacing, wbx, fmax(tol * 0.5, 1e-4));
+    c3_weave_flatR = 0.0;
+    c3_weave_rng = NULL; c3_weave_fill = NULL; c3_weave_raw = NULL; c3_weave_rawfl = NULL; c3_weave_pk = NULL; c3_weave_mc = 0; c3_weave_exact = 0;
+    int rc = 0;
+    if (c3_weave_err) { fprintf(fp, "weave refused: %s\n", c3_weave_err); c3_weave_err = NULL; rc = 1; }
+    fprintf(fp, "spacing %.17g boor %.17g pockets", spacing, boor);
+    for (int a = 0; a < wpk.npk; a++) fprintf(fp, " %d", wpk.pk[a]);
+    fprintf(fp, "\n");
+    for (int a = 0; a < wpk.npk && !rc; a++) {
+        if (wpk.pk[a] < 0) { fprintf(fp, "L -1\n"); continue; }
+        const CPath *L = &wpk.L.p[wpk.pk[a]]; char *kp = malloc(L->n ? L->n : 1);
+        if (L->n >= 3) wl_angle_keep(&tg, L, z + Rc, 0.0, Rb, cw, 1.0, wpk.fl[wpk.pk[a]], pco ? 1 : -1, 1, 0, kp);
+        else for (int q = 0; q < L->n; q++) kp[q] = !(wpk.fl[wpk.pk[a]][q] & 0x80000000u);
+        for (int q = 0; q < L->n; q++) fprintf(fp, "L %d %.17g %.17g %d %08x\n", wpk.pk[a], L->xy[2 * q], L->xy[2 * q + 1], kp[q], wpk.fl[wpk.pk[a]][q]);
+        free(kp);
+    }
+    wv_pockets_free(&wpk); cl_free(&forb); for (int i = 0; i < wraw.n; i++) free(wfl[i]); free(wfl); cl_free(&wraw); cl_free(&region); c3_mesh_free(&M);
+    return rc;
+}
+/* the Area Clearance plan's Voronoi chain set-up (pass kinds 2-4), everything in mm: StepMachTolerance, VorProfileFlatRad, ToolCutterDiameter,
+   ToolThicknessXY, MinOffset, MaxOffset (gen_arearough and the 2D Area Mill) */
+static void wl_area_vor(WlVor *V, double tol_mm, double vfr, double D, double sxy, double mn, double mx) {
+    memset(V, 0, sizeof *V);
+    double d2r = acos(-1.0) * 2 / 360.0;
+    /* the two writer templates as Waterline's (EvaMachLocBasePlan's ctor FUN_1802f2340 is common; ThinArcEnable defaults "true" for 0x1435 as for
+       0x1436, dis 1802f6cd2-1802f6d5b, hst3d_port_plan.md W7: mode 2, ThinCurveTolerance min(Tolerance, StepMachTolerance)) */
+    V->t1 = (HptTemplate){ 1, fmax(0.0001, fmin(0.002, 0.25 * tol_mm) / 3.0), cos(85.0 * d2r), 0.001, 0.0, -1.0, 0, cos(0.0001), sin(0.0001) };
+    V->t2 = (HptTemplate){ 2, tol_mm, cos(45.0 * d2r), 0.0005, -1.0, -1.0, 1, cos(0.1 * d2r), sin(0.1 * d2r) };
+    V->steptol = tol_mm; V->e15c0 = 0; V->pco = 0;
+    hv_params_default(&V->hp);
+    V->r0 = vfr;                                                 /* VorProfileFlatRad (traced 2.7 = shaft - corner, 11.30; + XY - Z stock, 11.42) */
+    V->pushup = 0.0002; V->pushlim = 0.002;                               /* RadPushUp / RadPushUpLimit: mckernel's style-0 branch mk l.87810-87818 */
+    V->mindev = 0.001; V->minrad = 0.0001; V->minchord = 0.00015;        /* the plan defaults (hp l.960-1035; traced on l1, 11.30) */
+    V->peps = 2e-5;                                                        /* VoronoiPolyEpsilon 0x1bce (hp l.938-944) */
+    V->tau = 0.0; V->maxrad = (D + 2.0 * sxy) * 0.05;              /* smoothing off: CornerTolerance 0, MaxRadius "ToolCutterDiameterAdjusted * 0.05" (11.30) = 0.05 (D + 2
+                                                                               ToolThicknessXY): 180557f60:X traced 0.30 / 0.35 (XY 0.5) / 0.29 (XY -0.1), 11.42 */
+    V->pass = 1; V->p9 = 1;                                               /* pass kind 2 (Eva +0xff0, both constructors); bVar3 = kind - 2 < 3 (hp l.1811-1820) */
+    V->S1 = V->S = mn; V->E1 = V->E = mx - mn;          /* MinOffset; RadExtra = 0x1a92 - 0x1aaa default (hp l.1336-1344; traced 1.215 = 2.7 - 1.485) */
+    V->tau1 = V->tau2 = 0.0;                                              /* traced 0 / 0 (11.30) */
+    V->toff = fmin(10.0 * tol_mm, mn / 3.0);                              /* ThinOffsetCurveTolerance 0x1e70's default for 0x1435 / 0x143a / 0x1478 / 0x1460: "min((10.0 * ThinCurveTolerance),
+                                                                               (MinOffset / 3.0))" (dis 1803078a9-180307956) - the passes with prerequisites (kind 0x20), area_mill.md 11.49 */
+    V->prec = 0.0002; V->rab = 0.00022;                                   /* RadRadialPrecision / RadAvoidBottleneck defaults (hp l.918-937) */
+}
+/* wlvor_pocket's passes with the specs' prerequisites, for am_order */
+static void wl_vor_to_passes(const WlVorOut *vo, AreaMillPasses *ps) {
+    ps->p = calloc(vo->L.n, sizeof(AreaMillPass)); ps->n = ps->cap = vo->L.n;
+    for (int i = 0; i < vo->L.n; i++) {
+        ps->p[i].loops.p = malloc(sizeof(CPath)); ps->p[i].loops.n = 1;
+        ps->p[i].loops.p[0].n = vo->L.p[i].n; ps->p[i].loops.p[0].xy = malloc(sizeof(double) * 2 * vo->L.p[i].n);
+        memcpy(ps->p[i].loops.p[0].xy, vo->L.p[i].xy, sizeof(double) * 2 * vo->L.p[i].n);
+        ps->p[i].id = i; ps->p[i].below = vo->pre && vo->npre[i] ? vo->pre[i][0] : -1;
+        if (vo->pre && vo->npre[i] > 1) { ps->p[i].nxbelow = vo->npre[i] - 1; ps->p[i].xbelow = malloc(sizeof(int) * ps->p[i].nxbelow); memcpy(ps->p[i].xbelow, vo->pre[i] + 1, sizeof(int) * ps->p[i].nxbelow); }
+    }
+}
+/* ---- 2D Area Mill's Area Clearance passes on McHmm's own chain (formats/area_mill.md 11.44). The model PackageSomething hands McHmm for one region
+   (mm = decomp/mcmill_all.c l.297784, 459637-459641, 475190-475257): every island one "Surface" block (FUN_1801b4b80: tops at 50 mm, walls down to 0)
+   and, param_4 = 0 (not From outside), the region as the two frame pieces of FUN_1801b28c0 with the margin 50 mm + 2 max(w, h) (dis 1802a2554-2584);
+   PosZLo = PosZHi = 0 (mk l.83272-83284), so the weave slices at z = 0. mc_rawmodel.h = those writers (rawmodel_oracle.sh), "%f" text read back by
+   McHmm's parser (hmm_stlmesh.h), the rest as cam_area_weave and gen_arearough's Voronoi chain. reg / isl in op units (reg: one loop, already in
+   by the stock, isl out by it). 1 ok (ps filled, the passes running with the material on their right = Climb), 0 + err. */
+#include "mc_rawmodel.h"
+typedef struct { double *v; int n, cap, *st, ns; FILE *fp; } Am2Soup;
+static void am2_head(void *ctx, int k) { Am2Soup *S = ctx; S->st = realloc(S->st, sizeof(int) * (S->ns + 2)); S->st[S->ns++] = S->n; if (S->fp) fprintf(S->fp, "Surface %d\n", k); }
+static void am2_emit(void *ctx, const double v[9]) {
+    Am2Soup *S = ctx; if (!S->ns) return;
+    if (S->n == S->cap) { S->cap = S->cap ? 2 * S->cap : 256; S->v = realloc(S->v, sizeof(double) * 9 * S->cap); }
+    for (int k = 0; k < 9; k++) { char t[64]; snprintf(t, sizeof t, "%f", v[k]); if (!hsm_num(t, &S->v[9 * S->n + k])) S->v[9 * S->n + k] = strtod(t, NULL); if (S->fp) fprintf(S->fp, "%s%s", t, k < 8 ? " " : "\n"); }
+    S->n++;
+}
+static int am2d_vor_passes(const CPath *reg, const CPaths *isl, double u, double D, double tol, double mn, double mx, AreaMillPasses *ps, char *err, int nerr) {
+    memset(ps, 0, sizeof *ps);
+    double s = u, area = 0, x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (int i = 0; i < reg->n; i++) { x0 = fmin(x0, reg->xy[2 * i]); x1 = fmax(x1, reg->xy[2 * i]); y0 = fmin(y0, reg->xy[2 * i + 1]); y1 = fmax(y1, reg->xy[2 * i + 1]); }
+    double marg = 50.0 / u + 2.0 * fmax(x1 - x0, y1 - y0);
+    if (u == 25.4) marg = 1.9685 + 2.0 * fmax(x1 - x0, y1 - y0);
+    Am2Soup S; memset(&S, 0, sizeof S);
+    if (getenv("MCAM_AREA_RAW")) S.fp = fopen(getenv("MCAM_AREA_RAW"), "w");   /* testing: the model file for tools/hmm_area_oracle.py --stl */
+    int sf = 0;
+    for (int i = 0; i < isl->n; i++) mcr_layer(&sf, isl->p[i].n, isl->p[i].xy, s, 0.0, 50.0, 50.0, &area, am2_head, am2_emit, &S);
+    { double *a = malloc(sizeof(double) * 2 * (reg->n + 16)), *b = malloc(sizeof(double) * 2 * (reg->n + 16)); int na = 0, nb = 0;
+      mcr_frame(reg->n, reg->xy, marg, a, &na, b, &nb);
+      mcr_layer(&sf, na, a, s, 0.0, 50.0, 50.0, &area, am2_head, am2_emit, &S);
+      mcr_layer(&sf, nb, b, s, 0.0, 50.0, 50.0, &area, am2_head, am2_emit, &S);
+      free(a); free(b); }
+    if (S.fp) fclose(S.fp);
+    if (!S.ns) { free(S.v); free(S.st); snprintf(err, nerr, "no model"); return 0; }
+    S.st[S.ns] = S.n;
+    C3Mesh M; memset(&M, 0, sizeof M); hsm_build_raw(S.v, S.st, S.ns, &M.t, &M.n); free(S.v); free(S.st);
+    for (int k = 0; k < 3; k++) { M.lo[k] = 1e300; M.hi[k] = -1e300; }
+    for (int i = 0; i < 3 * M.n; i++) for (int k = 0; k < 3; k++) { double v = M.t[3 * i + k]; if (v < M.lo[k]) M.lo[k] = v; if (v > M.hi[k]) M.hi[k] = v; }
+    /* mm from here: the tool of the 2D macro (area_mill.c: ToolCornerRadius 0.05 D, no stock), the Bounding Box boundary */
+    double Dm = D * u, R = Dm / 2, Rc = 0.05 * Dm, tolm = tol * u, spacing = c3_resolution(R, Rc, 0.0, tolm), vfr = R - Rc;
+    int ok = 1;
+    /* WeaveSubdivision 0x1bc2 is "false" for every plan but Waterline's 0x1436 (FUN_18030b160 decomp/hmm_pass0.c l.810-834; area_mill.md 11.104), so no gate here;
+       WeaveResolveAmbiguous 0x1bef = VorProfileFlatRad < 1.5 x MachWeaveResolution for every plan (hp l.1112-1120). With the 2D macro's ToolCornerRadius 0.05 D both stay
+       off: MachWeaveResolution <= 1.414 x 0.05 D, so 1.5 x it < 0.45 D = VorProfileFlatRad (area_mill.md 11.107) */
+    CPaths C = { calloc(1, sizeof(CPath)), 1 }; C.p[0] = c3_box_path(M.lo[0], M.lo[1], M.hi[0], M.hi[1]);
+    double g = spacing + vfr + 1.0, rng[4] = { M.lo[0] - g, M.lo[1] - g, M.hi[0] + g, M.hi[1] + g }, wbx[4] = { M.lo[0], M.lo[1], M.hi[0], M.hi[1] };
+    WvFill fill = { &C, vfr, { wbx[0], wbx[1], wbx[2], wbx[3] } };
+    double cw[4] = { -0.1, 1.1, -0.1, 1.1 }; WlTg tg; memset(&tg, 0, sizeof tg);
+    CPaths wraw = { 0 }; unsigned **wfl = NULL; WvPockets wpk; memset(&wpk, 0, sizeof wpk);
+    c3_weave_mc = 1; c3_weave_exact = 1; c3_weave_resolve = vfr < 1.5 * spacing;
+    c3_weave_rng = rng; c3_weave_fill = &fill; c3_weave_raw = &wraw; c3_weave_rawfl = &wfl; c3_weave_pk = &wpk;
+    CPaths forb = c3_slice(&M, 0.0, Rc, Rc, 0.0, spacing, wbx, fmax(tolm * 0.5, 1e-4));
+    c3_weave_rng = NULL; c3_weave_fill = NULL; c3_weave_raw = NULL; c3_weave_rawfl = NULL; c3_weave_pk = NULL; c3_weave_mc = 0; c3_weave_exact = 0;
+    if (c3_weave_err) { snprintf(err, nerr, "%s", c3_weave_err); c3_weave_err = NULL; ok = 0; }
+    WlVor V; wl_area_vor(&V, tolm, vfr, Dm, 0.0, mn * u, mx * u);
+    /* ThinCurveTolerance = min(Tolerance 0x1a9d, StepMachTolerance): the 2D macro writes no Tolerance, the plan's 0.02 mm (traced on the harness's macro:
+       FUN_18040b6f0's template "tpl 2 0.02" with StepMachTolerance 0.025); ThinOffsetCurveTolerance from it */
+    V.t2.ctol = fmin(0.02, tolm); V.toff = fmin(10.0 * V.t2.ctol, mn * u / 3.0);
+    WlVorOut vo; memset(&vo, 0, sizeof vo);
+    for (int a = 0; a < wpk.npk && ok; ) {
+        int e = a; while (e < wpk.npk && wpk.pk[e] >= 0) e++;
+        int nlp = e - a; const CPath **lpm = malloc(sizeof(CPath *) * (nlp + 1)); char **kp = malloc(sizeof(char *) * (nlp + 1));
+        for (int t = 0; t < nlp; t++) { const CPath *L = &wpk.L.p[wpk.pk[a + t]]; kp[t] = malloc(L->n ? L->n : 1); lpm[t] = L;
+            if (L->n >= 3) wl_angle_keep(&tg, L, Rc, 0.0, Rc, cw, 1.0, wpk.fl[wpk.pk[a + t]], -1, 1, 0, kp[t]);
+            else for (int q = 0; q < L->n; q++) kp[t][q] = !(wpk.fl[wpk.pk[a + t]][q] & 0x80000000u); }
+        /* wlvor_pocket writes mm / u = op units; its chord tolerance in mm as gen_arearough's */
+        ok = wlvor_pocket(&V, lpm, kp, nlp, 0.0, u, fmax(tolm * 0.5, 1e-4), &vo, err, nerr);
+        for (int t = 0; t < nlp; t++) free(kp[t]);
+        free(kp); free(lpm); a = e + 1;
+    }
+    wv_pockets_free(&wpk); cl_free(&forb); for (int i = 0; i < wraw.n; i++) free(wfl[i]); free(wfl); cl_free(&wraw); cl_free(&C); c3_mesh_free(&M);
+    for (int i = 0; ok && i < vo.L.n; i++) if (!vo.closed[i]) { snprintf(err, nerr, "an open Area Clearance pass from the Voronoi chain (its link): NOT DECODED"); ok = 0; }
+    if (ok && !vo.L.n) { snprintf(err, nerr, "no Area Clearance passes"); ok = 0; }
+    if (!ok) { wlvor_out_free(&vo); return 0; }
+    wl_vor_to_passes(&vo, ps); wlvor_out_free(&vo);
+    for (int i = 0; i < ps->n; i++) reverse_loop(&ps->p[i].loops.p[0]);   /* as gen_arearough: the Voronoi passes have the material on their left */
+    return 1;
+}
+/* Core Roughing (plan 0x1460, record 0x1567 = 1) passes on McHmm's own chain (formats/area_mill.md 11.74). The Core Roughing Passes plan is the
+   Area Clearance evaluator with pass kind 2 (EvaCoreRoughingPassesPlan's ctor FUN_1800c7b80 sets Eva +0xff0, area_mill.md 11.11 item 3): its slice
+   FUN_1803fb4f0 runs the weave over the evaluator toolbox (the region box of FUN_1802e9fb0, 11.11 item 2) and hands the pockets to FUN_18040b6f0 -
+   DLL-traced on c4 (HMM_TRACE=18040b6f0:W: one pocket of 3 loops at z 0, Eva +0xff8 = VorProfileFlatRad 2.7, d1008 / d1010 / d1018 = 0.00015 /
+   0.001 / 0.0001, template {2, 0.02, cos 45 deg, 0.0005, -1, -1, 1, cos / sin 0.1 deg}, window -0.1 / 1.1, PosContactOnly 0) - then
+   FUN_180406b00 with the pass kinds 2-4 (wlvor_pocket, as gen_arearough): the chain of 11.30 (DLL-checked there on the 2D Area Clearance runs,
+   whose plan parameters - RadPushUp 0.002 / RadPushUpLimit 0.02, MaxRadius 0.05 D, FirstStep MinOffset, RadExtra MaxOffset - MinOffset,
+   RadRadialPrecision 0.0002, RadAvoidBottleneck 0.00022, param_9 1 - the 2D macro leaves at the same defaults for 0x1460: mk l.83443-83565 writes
+   none of them). The weave as cam_area_weave (the boundary fill of the box, BoundaryOutwardsOffsetRad = VorProfileFlatRad with PosContactOnly
+   false: FUN_180310790; the fibre range box + spacing + that + 1 mm: FUN_18012be70). tri / ntri: the model (mm) in the Database Loader's order;
+   box / D / Rc / z in op units, u = mm per op unit; steptol = StepMachTolerance (op units). The passes (op units, closed) with t = the spec's t (0:
+   the boundary loop, FUN_1802ed680's test); parc[pass][v] = the arc (centre in arcc) the span v -> v + 1 lies on, -1 a line (the caller frees both);
+   id = the record index, below / xbelow = the spec's prerequisites. 1 = done, 0 = err. */
+int cam_core_vor(const double *tri, int ntri, const double *box, double D, double Rc, double steptol, double z, double mn, double mx, double u,
+                 double arc_tol, AreaMillPasses *ps, CPath *pe, int ***parc, double **arcc, char *err, int nerr) {
+    memset(ps, 0, sizeof *ps);
+    C3Mesh M; memset(&M, 0, sizeof M);
+    M.n = ntri; M.t = malloc(sizeof(double) * 9 * (ntri ? ntri : 1)); memcpy(M.t, tri, sizeof(double) * 9 * ntri);
+    for (int k = 0; k < 3; k++) { M.lo[k] = 1e300; M.hi[k] = -1e300; }
+    for (int i = 0; i < 3 * M.n; i++) for (int k = 0; k < 3; k++) { double v = M.t[3 * i + k]; if (v < M.lo[k]) M.lo[k] = v; if (v > M.hi[k]) M.hi[k] = v; }
+    double R = D * 0.5 * u, rc = Rc * u, tol = steptol * u, zz = z * u, sz = 0.0, Rb = rc + sz;
+    double spacing = c3_resolution(R, rc, sz, tol), vfr = fmax(0.0, R - rc), boor = vfr;
+    double bx[4] = { box[0] * u, box[1] * u, box[2] * u, box[3] * u };
+    /* WeaveSubdivision 0x1bc2 is "false" for plan 0x1460 too (only 0x1436 has the expression: decomp/hmm_pass0.c l.810-834), so a small VorProfileFlatRad is no gate
+       (DLL-checked: tools/tests/areacore_subdiv_oracle.sh, area_mill.md 11.107); WeaveResolveAmbiguous 0x1bef = VorProfileFlatRad < 1.5 x MachWeaveResolution (hp l.1112-1120).
+       A flat tip / a ball are not checked for this plan: still refused (the 2D macro gives neither: ToolCornerRadius 0.05 D) */
+    if (!(vfr > 0.0) || rc <= 0.0) {
+        snprintf(err, nerr, "the Core Roughing passes for this tool (%s): NOT DECODED", rc <= 0.0 ? "flat tip: no weave fibres for a zero corner" : "ball: VorProfileFlatRad 0");
+        c3_mesh_free(&M); return 0; }
+    CPaths region = { calloc(1, sizeof(CPath)), 1 }; region.p[0] = c3_box_path(bx[0], bx[1], bx[2], bx[3]);
+    double wgrow = spacing + boor + 1.0, wrng[4] = { bx[0] - wgrow, bx[1] - wgrow, bx[2] + wgrow, bx[3] + wgrow };
+    WvFill wfill = { &region, boor, { bx[0], bx[1], bx[2], bx[3] } };
+    double cw[4] = { -0.1, 1.1, -0.1, 1.1 }; WlTg tg; memset(&tg, 0, sizeof tg);
+    c3_weave_mc = 1; c3_weave_exact = 1; c3_weave_resolve = vfr < 1.5 * spacing;
+    double wbx[4] = { M.lo[0], M.lo[1], M.hi[0], M.hi[1] };
+    CPaths wraw = { 0 }; unsigned **wfl = NULL; WvPockets wpk; memset(&wpk, 0, sizeof wpk);
+    c3_weave_rng = wrng; c3_weave_fill = &wfill; c3_weave_raw = &wraw; c3_weave_rawfl = &wfl; c3_weave_pk = &wpk;
+    CPaths forb = c3_slice(&M, zz - sz, Rb, zz + rc, 0.0, spacing, wbx, arc_tol * u);
+    c3_weave_rng = NULL; c3_weave_fill = NULL; c3_weave_raw = NULL; c3_weave_rawfl = NULL; c3_weave_pk = NULL; c3_weave_mc = 0; c3_weave_exact = 0;
+    int ok = 1;
+    if (c3_weave_err) { snprintf(err, nerr, "%s", c3_weave_err); c3_weave_err = NULL; ok = 0; }
+    WlVor V; memset(&V, 0, sizeof V);
+    double d2r = acos(-1.0) * 2 / 360.0, ctol = fmin(0.02, tol);   /* ThinCurveTolerance = min(Tolerance 0x1a9d, StepMachTolerance) with ThinArcEnable
+                                                                    (hp l.1594-1609); 0x1a9d not written by the macro, traced 0.02 (W> eva tpl, c4) */
+    V.t1 = (HptTemplate){ 1, fmax(0.0001, fmin(0.002, 0.25 * tol) / 3.0), cos(85.0 * d2r), 0.001, 0.0, -1.0, 0, cos(0.0001), sin(0.0001) };   /* FUN_1803faee0 hz l.968-1000 */
+    V.t2 = (HptTemplate){ 2, ctol, cos(45.0 * d2r), 0.0005, -1.0, -1.0, 1, cos(0.1 * d2r), sin(0.1 * d2r) };
+    V.steptol = tol; V.e15c0 = 0; V.pco = 0; hv_params_default(&V.hp);
+    V.r0 = vfr; V.pushup = 0.002; V.pushlim = 0.02;
+    V.mindev = 0.001; V.minrad = 0.0001; V.minchord = 0.00015; V.peps = 2e-5;
+    V.tau = 0.0; V.maxrad = D * u * 0.05; V.pass = 1; V.p9 = 1;
+    V.S1 = V.S = mn * u; V.E1 = V.E = (mx - mn) * u; V.tau1 = V.tau2 = 0.0; V.prec = 0.0002; V.rab = 0.00022;
+    V.toff = fmin(10.0 * ctol, mn * u / 3.0);   /* ThinOffsetCurveTolerance 0x1e70's default, 0x1460 included (dis 1803078a9-180307956, area_mill.md 11.49) */
+    WlVorOut vo; memset(&vo, 0, sizeof vo);
+    for (int a = 0; a < wpk.npk && ok; ) {
+        int e = a; while (e < wpk.npk && wpk.pk[e] >= 0) e++;
+        int nlp = e - a; const CPath **lpm = malloc(sizeof(CPath *) * (nlp ? nlp : 1)); char **kp = malloc(sizeof(char *) * (nlp ? nlp : 1));
+        for (int t = 0; t < nlp; t++) { const CPath *L = &wpk.L.p[wpk.pk[a + t]]; kp[t] = malloc(L->n ? L->n : 1); lpm[t] = L;
+            if (L->n >= 3) wl_angle_keep(&tg, L, zz + rc, 0.0, Rb, cw, 1.0, wpk.fl[wpk.pk[a + t]], -1, 1, 0, kp[t]);
+            else for (int q = 0; q < L->n; q++) kp[t][q] = !(wpk.fl[wpk.pk[a + t]][q] & 0x80000000u); }
+        ok = wlvor_pocket(&V, lpm, kp, nlp, zz, 1.0, arc_tol * u, &vo, err, nerr);
+        for (int t = 0; t < nlp; t++) free(kp[t]);
+        free(lpm); free(kp);
+        a = e + 1;
+    }
+    wv_pockets_free(&wpk); cl_free(&forb); for (int i = 0; i < wraw.n; i++) free(wfl[i]); free(wfl); cl_free(&wraw); cl_free(&region); c3_mesh_free(&M);
+    for (int i = 0; ok && i < vo.L.n; i++) if (!vo.closed[i]) { snprintf(err, nerr, "an open Core Roughing pass from the Voronoi chain: NOT DECODED"); ok = 0; }
+    for (int i = 0; ok && i < vo.L.n; i++) if (!vo.spec || vo.spec[i] < 0) { snprintf(err, nerr, "Core Roughing: a Voronoi region gave more records than specs (prerequisites unknown): NOT DECODED"); ok = 0; }
+    if (ok) {
+        ps->p = calloc(vo.L.n ? vo.L.n : 1, sizeof(AreaMillPass)); ps->n = ps->cap = vo.L.n;
+        for (int i = 0; i < vo.L.n; i++) {
+            AreaMillPass *P = &ps->p[i]; int n = vo.L.p[i].n;
+            P->loops.p = malloc(sizeof(CPath)); P->loops.n = 1; P->loops.p[0].n = n; P->loops.p[0].xy = malloc(sizeof(double) * 2 * n);
+            for (int q = 0; q < 2 * n; q++) P->loops.p[0].xy[q] = vo.L.p[i].xy[q] / u;
+            int *ia = malloc(sizeof(int) * n); for (int q = 0; q < n; q++) ia[q] = vo.arc[i][(q + 1) % n];   /* span q: vertex q -> q + 1 */
+            if (!i) *parc = malloc(sizeof(int *) * vo.L.n);
+            (*parc)[i] = ia;
+            P->t = vo.st[i] / u; P->id = i; P->below = vo.npre[i] ? vo.pre[i][0] : -1;
+            if (vo.npre[i] > 1) { P->nxbelow = vo.npre[i] - 1; P->xbelow = malloc(sizeof(int) * P->nxbelow); memcpy(P->xbelow, vo.pre[i] + 1, sizeof(int) * P->nxbelow); }
+        }
+    }
+    if (ok) { for (int q = 0; q < 2 * vo.pe.n; q++) vo.pe.xy[q] /= u; *pe = vo.pe; vo.pe.xy = NULL; vo.pe.n = 0; }   /* the passes' line / arc ends (11.78) */
+    if (ok) { for (int q = 0; q < 2 * vo.narc; q++) vo.arcc[q] /= u; *arcc = vo.arcc; vo.arcc = NULL; }
+    wlvor_out_free(&vo);
+    return ok;
+}
+/* CoreRoughingExtensionBoundaries 0x1d67 on the linker's weave (formats/area_mill.md 11.74): FUN_18039dc40 (hl l.5432-5478) -> FUN_1802efdd0 (Ghidra
+   DecompAt, scratch): the weave FUN_18012bc80(boundaries, r, MachWeaveResolution 0x1b3a of the LINKER plan) - FUN_18012be70 (wd l.18891-18912) grows
+   the boundaries' box by resolution + r, FUN_180131690 puts max(3, int(L / res) + 2) + 1 fibres evenly on each range -, FUN_180131810 on both
+   fibre sets at r, outward for r > 0 (the boundary fill, wv_fill), the loops traced (FUN_180128ff0) and written as boundaries (FUN_180124580).
+   The linker's MachWeaveResolution = "max(4.0, 1.1 * ProfileLinkClearance)" (FUN_1803b6390 hl l.16745-16752), ProfileLinkClearance default 1.0
+   (hl l.16730-16735; the 2D macro does not write it): 4 mm - DLL-traced (c5: FUN_18012bc80 from 1802efedb with xmm2 = 3.3, xmm3 = 4; the trim's
+   call with 2.75 / 0.16953). So the boundary is a chordal polygon through the fibres' crossings 4 mm apart, which cuts the corners (11.66 item 2:
+   2.66 from a corner where the offset is 3.3). sil (op units) = the silhouette loops, r / u as cam_core_vor. NOT PORTED: the writer's thinning
+   (the template at linker +0x4a8, FUN_1801186d0) - until 11.82, which ports it (core_weave_bound below). */
+/* The shared part of McHmm's boundary weaves (FUN_1802efdd0 for the trim and the extension, FUN_18032fbf0 for the silhouette): the fibres over b grown
+   by g (FUN_18012be70 / FUN_180131690: max(4, (int)(L / res) + 2) intervals), the boundary fill at r (FUN_180131810; r = 0: the crossings themselves),
+   the loops traced from each loop's first node into a writer with template t (FUN_180128ff0, Ghidra DecompAt: start FUN_180118ee0 kind 0xd with its
+   flag 1, then lines whose flag is 1 because the writer's +0x112 / +0x113 are 0, FUN_1801186d0) and its thinning (FUN_18011d160) and records
+   (FUN_18011cbc0 / FUN_180124580: hpt_records); t->mode 2 fits arcs, chorded here at `chord`. All in mm. NULL t: the vertices as traced. 1 = done. */
+static int core_weave_bound(const CPaths *S, const double *bb, const double *b, double g, double r, const C3Mesh *tri, const CPaths *segs, double res, const HptTemplate *t, double chord, CPaths *out) {
+    memset(out, 0, sizeof *out);
+    double rng[4] = { b[0] - g, b[1] - g, b[2] + g, b[3] + g };
+    WvFill fill = { S, r, { bb[0], bb[1], bb[2], bb[3] } };
+    C3Mesh M; memset(&M, 0, sizeof M); M.t = malloc(sizeof(double) * 9);
+    for (int k = 0; k < 3; k++) { M.lo[k] = k < 2 ? b[k] : 0.0; M.hi[k] = k < 2 ? b[k + 2] : 0.0; }
+    CPaths wraw = { 0 }; unsigned **wfl = NULL; WvPockets wpk; memset(&wpk, 0, sizeof wpk);
+    c3_weave_mc = 1; c3_weave_exact = 1; c3_weave_resolve = 0;
+    c3_weave_rng = rng; c3_weave_fill = &fill; c3_weave_raw = &wraw; c3_weave_rawfl = &wfl; c3_weave_pk = &wpk;
+    /* tri / segs (the silhouette): the model's triangles under a flat 0.1 mm tool at z -10 / segments pushed with it (c3_weave_push) */
+    if (tri || segs) c3_weave_flatR = 0.1;
+    c3_weave_segs = segs;
+    CPaths forb = c3_slice(tri ? tri : &M, tri ? -10.0 : 0.0, 1.0, 1.0, 0.0, res, b, 1e-4);
+    c3_weave_segs = NULL; c3_weave_flatR = 0;
+    c3_weave_rng = NULL; c3_weave_fill = NULL; c3_weave_raw = NULL; c3_weave_rawfl = NULL; c3_weave_pk = NULL; c3_weave_mc = 0; c3_weave_exact = 0;
+    int ok = !c3_weave_err; c3_weave_err = NULL;
+    if (ok) {
+        int cap = 8; out->p = calloc(cap, sizeof(CPath));
+        for (int a = 0; a < wpk.npk && ok; a++) { if (wpk.pk[a] < 0) continue;
+            const CPath *L = &wpk.L.p[wpk.pk[a]]; if (L->n < 3) continue;
+            if (out->n == cap) { out->p = realloc(out->p, sizeof(CPath) * (cap *= 2)); }
+            CPath *o = &out->p[out->n]; o->n = 0;
+            if (!t) { o->n = L->n; o->xy = malloc(sizeof(double) * 2 * L->n); memcpy(o->xy, L->xy, sizeof(double) * 2 * L->n); out->n++; continue; }
+            char *keep = malloc(L->n); memset(keep, 1, L->n);
+            HptWriter *W = hpt_new(t, 0.0, 0); HvWriter w; hpt_hvwriter(W, &w);
+            const CPath *lp[1] = { L }; char *kp[1] = { keep }; wlvor_write(lp, kp, 1, &w); free(keep);
+            HptPasses R; memset(&R, 0, sizeof R); char msg[200];
+            if (!hpt_records(W, &R, msg, sizeof msg)) ok = 0;
+            for (int i = 0; ok && i < R.nrec; i++) {          /* a closed record: its vertices, an arc's centre vertex (bits 0x4000000 / 0x5000000) as chords (as wlvor_pocket) */
+                const HptRec *rc = &R.rec[i]; int m = (int)rc->n, c2 = m + 16, q = 0; double *xy = malloc(sizeof(double) * 2 * c2);
+                #define CW_PT(j, c) (((j) < m - 1 || !rc->closed) ? R.xy[2 * (rc->first + (j)) + (c)] : R.xy[2 * rc->first + (c)])
+                #define CW_ADD(X, Y) do { if (q == c2) xy = realloc(xy, sizeof(double) * 2 * (c2 *= 2)); xy[2 * q] = (X); xy[2 * q + 1] = (Y); q++; } while (0)
+                for (int j = 0; j < m; j++) {
+                    uint64_t b0 = R.bits[rc->vb + j];
+                    if (j > 0 && ((b0 & 0xf000000ull) == 0x4000000ull || (b0 & 0xf000000ull) == 0x5000000ull) && j + 1 < m) {
+                        double c[2] = { CW_PT(j, 0), CW_PT(j, 1) }, ss[2] = { CW_PT(j - 1, 0), CW_PT(j - 1, 1) }, e[2] = { CW_PT(j + 1, 0), CW_PT(j + 1, 1) };
+                        int dir = (b0 & 0xf000000ull) == 0x4000000ull;
+                        double rr = hypot(ss[0] - c[0], ss[1] - c[1]), sw = hv_arc_sweep(c, rr, ss, e, dir);
+                        int ns = rr > chord ? (int)ceil(sw / (2.0 * acos(fmax(-1.0, 1.0 - chord / rr)))) : 1; if (ns < 1) ns = 1; if (ns > 4096) ns = 4096;
+                        for (int h = 1; h < ns; h++) { double o2[2]; hv_arc_point(o2, c, rr, ss, e, dir, (double)h / ns); CW_ADD(o2[0], o2[1]); }
+                        continue;
+                    }
+                    if (j == m - 1 && rc->closed) break;
+                    CW_ADD(CW_PT(j, 0), CW_PT(j, 1));
+                }
+                #undef CW_PT
+                #undef CW_ADD
+                if (!rc->closed || q < 3) { free(xy); if (!rc->closed) ok = 0; continue; }
+                if (out->n == cap) out->p = realloc(out->p, sizeof(CPath) * (cap *= 2));
+                out->p[out->n].xy = xy; out->p[out->n].n = q; out->n++;
+            }
+            hpt_passes_free(&R); hpt_free(W);
+        }
+        if (!out->n) ok = 0;
+    }
+    if (!ok) cl_free(out);
+    wv_pockets_free(&wpk); cl_free(&forb); for (int i = 0; i < wraw.n; i++) free(wfl[i]); free(wfl); cl_free(&wraw); c3_mesh_free(&M);
+    return ok;
+}
+/* kind 0: the silhouette (plan 0x140b's FUN_18032fbf0, area_mill.md 11.82): fibres 0.3 mm apart over the constraint box (the Bounding Box plan's: the
+   model's box + OffsetDistance 1 mm) grown by 0.3 + (0.1 + 0.3) x 2 = 1.1 mm - DLL-traced (FUN_18012bc80 from 18032ff46: 0.8, 0.3) at model sizes
+   4 .. 3200 mm -, 
+   in two passes: the model's triangles dropped with a 0.1 mm tool inside the constraint box grown by 0.1 (param 0x1abe), traced into a writer with the
+   template {1, 0.005, cos 45, 0.0005, -1, -1, 1} (DLL-traced, FUN_180118ee0 :o28), then those loops' segments pushed back through the weave with the
+   same 0.1 (FUN_180318bf0 -> FUN_1801298f0) and traced with {2, 0.03, ..}: the thinned first outline is why a side can lie 5e-4 mm inside the part.
+   Both passes with the DLL's own pushes (c3_weave_drop, c3_weave_push): the second outline equals the DLL's bit for bit (c2, c5; area_mill.md 11.93);
+   the part's loop of the second pass only (the DLL's second pass traces one loop).
+   kind 1: the trim (FUN_1802ef9f0's call of FUN_1802efdd0): r = CoreRoughingTrimOffset, res = the passes plan's MachWeaveResolution, the same template
+   with ThinCurveTolerance as the passes'. kind 2: the extension: r = CoreRoughingExtensionOffset, res 4 mm, template mode 1 (lines only), 0.02 -
+   templates DLL-traced at FUN_1801186d0 (ret 1802eff9f: {2, 0.02, ..} for the trim, {1, 0.02, cos 45, 0.0005, -1, -1} for the extension). */
+int cam_core_bound(int kind, const CPaths *in, double r, double D, double Rc, double steptol, double u, double chord, CPaths *out) {
+    memset(out, 0, sizeof *out);
+    double b[4] = { 1e300, 1e300, -1e300, -1e300 }, d2r = acos(-1.0) * 2 / 360.0;
+    CPaths S = { calloc(in->n ? in->n : 1, sizeof(CPath)), in->n };
+    for (int i = 0; i < in->n; i++) { S.p[i].n = in->p[i].n; S.p[i].xy = malloc(sizeof(double) * 2 * (in->p[i].n ? in->p[i].n : 1));
+        for (int k = 0; k < 2 * in->p[i].n; k++) S.p[i].xy[k] = in->p[i].xy[k] * u;
+        for (int k = 0; k < in->p[i].n; k++) { double x = S.p[i].xy[2 * k], y = S.p[i].xy[2 * k + 1]; if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; } }
+    HptTemplate t = { kind == 2 ? 1 : 2, kind == 1 ? fmin(0.02, steptol * u) : 0.02, cos(45.0 * d2r), 0.0005, -1.0, -1.0, 1, cos(0.1 * d2r), sin(0.1 * d2r) };
+    int ok;
+    if (kind == 0) {
+        double c[4] = { b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0 }, g = 0.3 + (0.1 + 0.3) * 2.0;
+        HptTemplate ta = { 1, 0.005, cos(45.0 * d2r), 0.0005, -1.0, -1.0, 1, cos(0.1 * d2r), sin(0.1 * d2r) };
+        CPath rc = c3_box_path(c[0], c[1], c[2], c[3]); CPaths rp = { &rc, 1 }, none = { NULL, 0 }, A;
+        C3Mesh lm; memset(&lm, 0, sizeof lm); cam_core_mesh_layers(&none, &S, 1.0, &lm.t, &lm.n);
+        ok = core_weave_bound(&rp, c, c, g, 0.1, &lm, NULL, 0.3, &ta, chord * u, &A);   /* the part's triangles, inside the constraint box grown by 0.1 */
+        free(rc.xy); free(lm.t);
+        if (ok) {
+            int m = 0;
+            for (int i = 0; i < A.n; i++) { double x0 = 1e300; for (int k = 0; k < A.p[i].n; k++) x0 = fmin(x0, A.p[i].xy[2 * k]);
+                if (x0 < c[0] + 0.5) free(A.p[i].xy); else A.p[m++] = A.p[i]; }                /* (the constraint's own loop: not the part's outline) */
+            A.n = m;
+            double ar = 0; for (int i = 0; i < A.n; i++) ar += cl_area(&A.p[i]);
+            if (ar < 0) for (int i = 0; i < A.n; i++) reverse_path(&A.p[i]);       /* (traced round the part from outside) */
+            CPaths e = A;
+            HptTemplate tb = t; tb.ctol = 0.03;
+            ok = e.n && core_weave_bound(&e, c, c, g, 0.0, NULL, &e, 0.3, &tb, chord * u, out);
+            cl_free(&e);
+        }
+    }
+    else { double res = kind == 2 ? fmax(4.0, 1.1 * 1.0) : c3_resolution(D * 0.5 * u, Rc * u, 0.0, steptol * u), rr = r * u;
+           ok = core_weave_bound(&S, b, b, res + fabs(rr), rr, NULL, NULL, res, &t, chord * u, out); }
+    cl_free(&S);
+    if (ok) for (int i = 0; i < out->n; i++) for (int k = 0; k < 2 * out->p[i].n; k++) out->p[i].xy[k] /= u;
+    return ok;
+}
+/* the model of cam_core_vor from an ASCII STL (the oracle's: tools/hmm_area_oracle.py) in the Database Loader's order (hmm_stlmesh.h) - testing */
+int cam_core_mesh_stl(const char *stl, double **tri, int *ntri) {
+    double *soup = NULL; int nt = 0;
+    if (hsm_read(stl, &soup, &nt) != 1) return 0;
+    hsm_build(soup, nt, tri, ntri); free(soup); return 1;
+}
+/* the model of cam_core_vor for a part: mcmill's 2D model file as FUN_1802a1670 writes it (formats/area_mill.md 11.39, viewer/mc_rawmodel.h - DLL-checked
+   in rawmodel_oracle.sh): one layer per island (FUN_18029d3e0's bounds: the islands first, the machining region last, mm l.456047-456074 - as
+   am_core_geometry's expansion), each FUN_1801b4b80(polygon, a5 0, a6 50, a7 50) - a 50-high extrusion with its top at 50 -, the region the last layer
+   with a6 = 0 (top 0: the !param_3 && param_4 branch, dis 1802a1c0d-1802a1c26; mode 0 has no frame, mm l.459615-459650) - the param_4 setter is NOT
+   DECODED (11.39): a top at 50 would cover the whole region, which no Core run shows. Each layer is one "Surface" block, read back as the Database Loader
+   reads a .raw (hsm_build_raw). Sliced at z 0 = the region's top: the loops are the same for any z in [0, 50 - corner) (vertical walls). */
+typedef struct { double *s; int n, cap; int *st, ns; } CoreSoup;
+static void core_soup_head(void *ctx, int surface) { CoreSoup *c = ctx; (void)surface; c->st = realloc(c->st, sizeof(int) * (c->ns + 2)); c->st[c->ns++] = c->n; c->st[c->ns] = c->n; }
+static void core_soup_emit(void *ctx, const double v[9]) { CoreSoup *c = ctx; if (c->n == c->cap) { c->cap = c->cap ? 2 * c->cap : 256; c->s = realloc(c->s, sizeof(double) * 9 * c->cap); }
+    memcpy(c->s + 9 * c->n, v, sizeof(double) * 9); c->n++; if (c->st) c->st[c->ns] = c->n; }
+void cam_core_mesh_layers(const CPaths *islands, const CPaths *region, double u, double **tri, int *ntri) {
+    CoreSoup c; memset(&c, 0, sizeof c); int surf = 1; double area;
+    for (int i = 0; i < islands->n; i++) if (islands->p[i].n > 2) mcr_layer(&surf, islands->p[i].n, islands->p[i].xy, u, 0.0, 50.0, 50.0, &area, core_soup_head, core_soup_emit, &c);
+    for (int i = 0; i < region->n; i++) if (region->p[i].n > 2) mcr_layer(&surf, region->p[i].n, region->p[i].xy, u, 0.0, 0.0, 50.0, &area, core_soup_head, core_soup_emit, &c);
+    if (!c.ns) { *tri = malloc(sizeof(double) * 9); *ntri = 0; free(c.s); return; }
+    hsm_build_raw(c.s, c.st, c.ns, tri, ntri); free(c.s); free(c.st);
+}
+/* cam_cli stlmesh STL (ours, testing; area_mill.md 11.37 / 11.38): the triangles McHmm's weave gets from an ASCII STL or a .raw model (hmm_stlmesh.h), one per line in the
+   format of peloader's HMM_TRACE=1801295b0:v ("(x y z) (x y z) (x y z)", %.17g) - tools/tests/stlmesh_oracle.sh compares them with the DLL's */
+int cam_stlmesh(const char *stl, FILE *fp) {
+    double *soup = NULL, *t = NULL; int nt = 0, n = 0, *st = NULL, ns = 0, raw = strlen(stl) > 4 && !strcmp(stl + strlen(stl) - 4, ".raw");
+    int r = raw ? hsm_read_raw(stl, &soup, &nt, &st, &ns) : hsm_read(stl, &soup, &nt);
+    if (r != 1) { fprintf(fp, r ? "NOT DECODED: binary STL, several solids or > 512000 triangles\n" : "cannot read %s\n", stl); return 1; }
+    if (raw) { hsm_build_raw(soup, st, ns, &t, &n); free(st); } else hsm_build(soup, nt, &t, &n);
+    for (int i = 0; i < n; i++) { const double *q = t + 9 * i; fprintf(fp, "(%.17g %.17g %.17g) (%.17g %.17g %.17g) (%.17g %.17g %.17g)\n", q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8]); }
+    free(soup); free(t); return 0;
+}
+/* cam_cli vorpass-replay HMMERR S1 E1 TAU1 S E TAU MAXRAD PUSHUP PUSHLIM STEPTOL PCO P9 PREC RAB (ours, testing; formats/area_mill.md 11.30): McHmm's
+   pocket loops as mchmm.dll filtered them (peloader HMM_TRACE=18040b6f0:W, the W< loop lines with each vertex's keep byte) run through our chain
+   (wlvor_pocket: the angle filter writer, the construction, the regions, FUN_180555f60 / FUN_180557f60, the pass writer) with the pass kinds 2-4
+   parameters; MCAM_VOR_RECDUMP / MCAM_VOR_SPECDUMP print the records / specs. The Eva fields (VorProfileFlatRad, MinArcChordLength, MinDeviation,
+   MinRadius, the curve template, +0x15c0) and the level Z from the trace's W> eva / level lines. */
+int cam_vorpass_replay(const char *hmmerr, const double *a, FILE *fp) {
+    FILE *f = fopen(hmmerr, "r"); if (!f) { fprintf(fp, "cannot open %s\n", hmmerr); return 1; }
+    char ln[2048]; int inret = 0, np = 0, rc = 0; double z = 0;
+    WlVor V; memset(&V, 0, sizeof V);
+    CPath L[64]; char *K[64]; int cap[64]; int nl = 0;
+    int fin = 0;
+    while (!fin) {
+        if (!fgets(ln, sizeof ln, f)) { strcpy(ln, "@EOF\n"); fin = 1; }
+        double d[12]; int b1 = 0, b2 = 0, b3 = 0, mode = 0, sen = 0;
+        if (sscanf(ln, "W> level %*s z %lf", &z) == 1) continue;
+        if (sscanf(ln, "W> eva ff8 %lf b1001 %d b15c0 %d b1555 %d d1008 %lf d1010 %lf d1018 %lf tpl %d %lf %lf %lf %lf %lf %*s %lf %lf b4d8 %d", &d[0], &b1, &b2, &b3, &d[1], &d[2], &d[3],
+                   &mode, &d[4], &d[5], &d[6], &d[7], &d[8], &d[9], &d[10], &sen) == 16) {
+            V.r0 = d[0]; V.e15c0 = b2; V.minchord = d[1]; V.mindev = d[2]; V.minrad = d[3];
+            V.t2 = (HptTemplate){ mode, d[4], d[5], d[6], d[7], d[8], sen, d[9], d[10] };
+            continue;
+        }
+        if (!strncmp(ln, "W< level", 8)) { inret = 1; nl = 0; continue; }
+        int eof = !strcmp(ln, "@EOF\n");
+        if (inret && (eof || !strncmp(ln, "T> ", 3))) {   /* the W< lines follow FUN_18040b6f0's return line: the pocket ends at the next call */
+            inret = 0;
+            /* FUN_1803faee0's filter template (hz l.968-1000, as gen_waterline) with StepMachTolerance; the rest from the arguments */
+            double d2r = M_PI / 180.0;
+            V.t1 = (HptTemplate){ 1, fmax(0.0001, fmin(0.002, 0.25 * a[9]) / 3.0), cos(85.0 * d2r), 0.001, 0.0, -1.0, 0, cos(0.0001), sin(0.0001) };
+            V.steptol = a[9]; V.pco = (int)a[10]; hv_params_default(&V.hp);
+            V.pushup = a[7]; V.pushlim = a[8]; V.tau = 0.0; V.maxrad = a[6]; V.peps = 2e-5;
+            V.pass = 1; V.S1 = a[0]; V.E1 = a[1]; V.tau1 = a[2]; V.S = a[3]; V.E = a[4]; V.tau2 = a[5]; V.p9 = (int)a[11]; V.prec = a[12]; V.rab = a[13]; V.toff = fmin(10.0 * V.t2.ctol, a[0] / 3.0);
+            for (int t = 0; t < nl; t++) {   /* each loop from its head node: tr_wloops (tools/peloader/hmm_link.c) prints from the head's next node and ends
+                                                 on the head, where FUN_18040b6f0's writes start (FUN_180118ee0 on the start node; DLL-checked: 83 / 83 pass starts) */
+                int m = L[t].n; if (m < 2) continue;
+                double lx = L[t].xy[2 * m - 2], ly = L[t].xy[2 * m - 1]; char lk = K[t][m - 1];
+                memmove(L[t].xy + 2, L[t].xy, sizeof(double) * 2 * (m - 1)); memmove(K[t] + 1, K[t], m - 1);
+                L[t].xy[0] = lx; L[t].xy[1] = ly; K[t][0] = lk; }
+            const CPath *lp[64]; for (int t = 0; t < nl; t++) lp[t] = &L[t];
+            WlVorOut vo; memset(&vo, 0, sizeof vo); char err[300] = "";
+            fprintf(stderr, "vpocket %d z %.17g loops %d\n", np, z, nl);
+            int ok = nl ? wlvor_pocket(&V, lp, K, nl, z, 1.0, 1e-5, &vo, err, sizeof err) : 1;
+            fprintf(fp, "pocket %d z %.6f loops %d: %s, %d passes\n", np++, z, nl, ok ? "ok" : err, vo.L.n);
+            if (!ok) rc = 1;
+            if (ok && vo.L.n >= 2 && vo.pre) {   /* the cutting order of these passes (cam2d_area.c am_order) with the specs' first prerequisite as `below` */
+                AreaMillPasses ps = { calloc(vo.L.n, sizeof(AreaMillPass)), vo.L.n, vo.L.n };
+                for (int i = 0; i < vo.L.n; i++) {
+                    ps.p[i].loops.p = malloc(sizeof(CPath)); ps.p[i].loops.n = 1;
+                    ps.p[i].loops.p[0].n = vo.L.p[i].n; ps.p[i].loops.p[0].xy = malloc(sizeof(double) * 2 * vo.L.p[i].n);
+                    memcpy(ps.p[i].loops.p[0].xy, vo.L.p[i].xy, sizeof(double) * 2 * vo.L.p[i].n);
+                    ps.p[i].id = i; ps.p[i].below = vo.npre[i] ? vo.pre[i][0] : -1;
+                    if (vo.npre[i] > 1) { ps.p[i].nxbelow = vo.npre[i] - 1; ps.p[i].xbelow = malloc(sizeof(int) * ps.p[i].nxbelow); memcpy(ps.p[i].xbelow, vo.pre[i] + 1, sizeof(int) * ps.p[i].nxbelow); }
+                }
+                am_order(&ps, a[14], a[15], 3.0 * a[16], 2.0 * a[17] * 1.1);
+                fprintf(fp, "order:"); for (int i = 0; i < ps.n; i++) fprintf(fp, " %d", ps.p[i].id); fprintf(fp, "\n");
+                area_mill_passes_free(&ps);
+            }
+            wlvor_out_free(&vo);
+            for (int t = 0; t < nl; t++) { free(L[t].xy); free(K[t]); }
+            nl = 0; continue;
+        }
+        int k; double x, y; int n0, n1, fib, iv, ct, keep; unsigned w; double cnz;
+        if (inret && sscanf(ln, " W< %d %lf %lf %d %d %d %d %d %x %d %lf", &k, &x, &y, &n0, &n1, &fib, &iv, &ct, &w, &keep, &cnz) == 11 && k >= 0 && k < 64) {
+            while (nl <= k) { L[nl].xy = malloc(sizeof(double) * 2 * (cap[nl] = 256)); L[nl].n = 0; K[nl] = malloc(256); nl++; }
+            if (L[k].n == cap[k]) { cap[k] *= 2; L[k].xy = realloc(L[k].xy, sizeof(double) * 2 * cap[k]); K[k] = realloc(K[k], cap[k]); }
+            L[k].xy[2 * L[k].n] = x; L[k].xy[2 * L[k].n + 1] = y; K[k][L[k].n] = (char)keep; L[k].n++;
+        }
+    }
+    fclose(f);
+    return rc;
 }
 static int gen_waterline(const McamFile *f, CamOp *op, MB *b) {
     CamParams *p = &op->p;
@@ -2109,6 +2620,355 @@ static void ar_ramp_open(MB *b, const double *xy, int n, double z0, double z, do
     /* back to the start at depth along the pass */
     { V3 e = lastp(b); int k = i; (void)e; while (k > 0) { k--; mv(b, 0, xy[2 * k], xy[2 * k + 1], z, feed); } }
 }
+/* ---- Area Clearance over several levels (plans 0x1435 / 0x141d): the order of the passes of all levels, and the cut (formats/area_mill.md 11.84).
+   A toolpath (CTessToolpath) = one region of one level = the passes joined by prerequisites (ArP.tp); its parent = the region above that holds it. */
+typedef struct { CPath c; int id, below, *xb, nxb, tp, lev; double z, rd; int hasref; double rx, ry; int rg; int *ai; } ArP;   /* one closed pass in cutting direction; id / below: unique over the levels; rd: its region's diameter (Skip pockets);
+   hasref: the entry's reference point (rx, ry) is that of a pass dropped by ExcludeFirstLevel just before it in the order (ar_exclude_first);
+   ai: per span of c the arc it lies on (index into ArCut.arcc, -1 a line; kept by reverse_loop_ai / rotate_to_ai) - the pieces of McHmm's fragment for the ramp (am_ramp_frag) */
+/* Skip pockets smaller than (record 0x13e8 -> MinProfileDiameter, mckernel mk l.89596-89600): McHmm's linker FUN_180193bf0 (decomp/hmm_linker.c l.2442-2460) links an Area
+   Clearance pass (type 0x13f9; Core 0x13fd) only when MinProfileDiameter < FUN_18027b0b0(pass) = the CTessToolpath's +0x128, else drops it (FUN_1803a3bf0); with ExcludeFirstLevel the
+   first level's passes are dropped before (l.2412-2421). +0x128 = MeasureCurveDiameter (FUN_18004cf60) of the region's boundary loop with the largest three-sweep value
+   (FUN_1805540e0 -> role 0x1e, FUN_18011b050; formats/area_mill.md 11.9): McHmm's passes take it from the Voronoi region copy (hv_copy_loop_dia, at the clearance r' of the
+   VorProfileFlatRad push: DLL-checked by tools/tests/area3d_skip.sh, area_mill.md 11.106). */
+/* the same for a pass list on a tool-centre region T (the grid chain): the region = the smallest outer loop of T holding the pass's first point or within tol of it (as 2D Area
+   Clearance, cam2d_area.c gen_area_hmm: DLL-measured threshold = that loop's diameter, area_mill.md 11.9); the passes at or below SKIP dropped. Returns how many were dropped. */
+static int ar_skip_small(AreaMillPasses *ps, const CPaths *T, double tol, double skip) {
+    if (!(skip > 0)) return 0;
+    int w = 0, nd = 0;
+    for (int i = 0; i < ps->n; i++) {
+        const CPath *l0 = ps->p[i].loops.n ? &ps->p[i].loops.p[0] : NULL; int own = -1; double oa = 0;
+        for (int k = 0; l0 && l0->n && k < T->n; k++) { double a = cl_area(&T->p[k]);
+            if (a > 0 && (pip(&T->p[k], l0->xy[0], l0->xy[1]) || path_dist(&T->p[k], l0->xy[0], l0->xy[1]) <= tol) && (own < 0 || a < oa)) { own = k; oa = a; } }
+        if (own >= 0 && area_mill_curve_diameter(&T->p[own]) <= skip) { cl_free(&ps->p[i].loops); free(ps->p[i].xbelow); nd++; continue; }
+        ps->p[w++] = ps->p[i];
+    }
+    ps->n = w;
+    return nd;
+}
+static int arp_pre(const ArP *g, const ArP *f) {   /* g is a prerequisite of f, within the region */
+    if (f->id < 0) return 0;
+    if (g->below == f->id) return 1;
+    for (int i = 0; i < g->nxb; i++) if (g->xb[i] == f->id) return 1;
+    return 0;
+}
+/* FragOrderer with OrderingType 2 (hk = decomp/hmm_linker.c), pass kind 2, the prerequisites blocked() = FUN_1801bf440 (hk l.32396): the region's chains, the overlapping
+   passes of the toolpaths above (FUN_180184920 + FUN_1801c2b50 at LinkORSameLevelOverlap, hk l.32510-32575) and, with LinkByZLevel, every pass of a higher Z (the Z map
+   FUN_180170520 / FUN_18016f750 fills, hk l.27026-27030). The next pass (FUN_1801b90d0, hk l.27845): 1. the previous pass's component; used up: 1b. the passes of
+   the toolpaths below that overlap it (FUN_1801c2f40 -> FUN_1801c3cb0, +0xf40 true; LinkORAdjacentLevelOverlap 0x1b13 = 0x1b10's value, hl l.16479-16489);
+   2. the toolpath tree's passes (FUN_1801bfbd0 -> FUN_1801bff00: the closure of 1b both ways), the free ones first; 3. the free ones; 4. any. The nearest to the previous
+   pass's entry point in 3D (FUN_18027a4f0); a blocked choice -> FUN_1801b9490 (the nearest free one of the list of 1), then FUN_1801c34d0 (hk l.35259: the nearest free one
+   of its prerequisites, FUN_1801bc820). ANCB: the toolpaths above block (hk l.32520-32523: only when the
+   linker's pass category +0x1058 is 1, 2, 4 or 7: 0x96 >> cat & 1; Horizontal Area 0x143a = 3: only the ones directly above, FUN_1801bd390 hk l.31000-31130 at +0x10f8 = LinkORAdjacentLevelOverlap, categories 2, 3, 4, 7). PAR[t * ntp + o] = toolpath o is a parent of t; ORD (np ints) filled. DLL-checked: tools/tests/area3d_order.sh. */
+static void ar_order(const ArP *P, int np, const char *par, int ntp, int byz, int ancb, double sx, double sy, double sz0, double adv, double dov, int *ord, double *ent) {
+    char *pre = calloc((size_t)np * np + 1, 1), *adj = calloc((size_t)np * np + 1, 1), *used = calloc((size_t)np + 1, 1), *in = malloc((size_t)np + 1), *seen = malloc((size_t)np + 1);
+    int *npre = calloc((size_t)np + 1, sizeof(int)), *cmp = malloc(sizeof(int) * ((size_t)np + 1)), *st = malloc(sizeof(int) * ((size_t)np + 1)), *root = malloc(sizeof(int) * ((size_t)ntp + 1));
+    double *dist = malloc(sizeof(double) * ((size_t)np + 1));
+    /* root[]: the connected toolpaths; anc[t * ntp + o]: o is an ancestor of t */
+    char *anc = malloc((size_t)ntp * ntp + 1); memcpy(anc, par, (size_t)ntp * ntp);
+    for (int k = 0; k < ntp; k++) for (int t = 0; t < ntp; t++) if (anc[(size_t)t * ntp + k]) for (int o = 0; o < ntp; o++) anc[(size_t)t * ntp + o] |= anc[(size_t)k * ntp + o];
+    for (int t = 0; t < ntp; t++) root[t] = t;
+    /* step 2's set (FUN_1801bfbd0 -> FUN_1801bfd80 -> FUN_1801bff00, hk l.32698-32960): with WholeLevelBeforeNext (+0x10d0, true for Area Clearance, area_mill.md 11.18) the
+       breadth-first closure of the previous pass over FUN_1801c3cb0 in both directions (+0xf40 and its opposite) = the passes of the toolpaths that FUN_180183b80 / FUN_180184200
+       (decomp/hmm_linker_x18.c l.1327-1617) reach over the graph +0x1028 (the (toolpath, parent) pairs of FUN_1803ffdb0 / FUN_180400db0, hz l.4279 / 4506-4560), walking through
+       nodes without passes; minus the taken ones (+0xfb0); the set is cached per component (+0xe90). So: every parent link joins (11.114). MCAM_AR_TOVF=1 (testing): 11.111's
+       overlap filter (a guess) */
+    char *tov = calloc((size_t)ntp * ntp + 1, 1);
+    for (int f = 0; f < np; f++) for (int g = 0; g < np; g++) if (par[(size_t)P[f].tp * ntp + P[g].tp] && !tov[(size_t)P[f].tp * ntp + P[g].tp] && (!ancb || !getenv("MCAM_AR_TOVF") || am_overlap(&P[f].c, &P[g].c, dov))) tov[(size_t)P[f].tp * ntp + P[g].tp] = 1;
+    for (int t = 0; t < ntp; t++) for (int o = 0; o < ntp; o++) if (tov[(size_t)t * ntp + o] && root[t] != root[o]) { int a = root[t], c = root[o]; for (int k = 0; k < ntp; k++) if (root[k] == a) root[k] = c; }
+    free(tov);
+#define ARO_FIND(x) ({ int r_ = (x); while (cmp[r_] != r_) r_ = cmp[r_]; r_; })
+    for (int f = 0; f < np; f++) cmp[f] = f;
+    for (int f = 0; f < np; f++) for (int g = 0; g < np; g++) {
+        if (f == g) continue;
+        int q = P[f].tp == P[g].tp && arp_pre(&P[g], &P[f]);
+        if (q) adj[(size_t)f * np + g] = 1;
+        if (!q && byz && P[g].z > P[f].z + 1e-9) q = 1;
+        if (!q && (ancb ? anc : par)[(size_t)P[f].tp * ntp + P[g].tp] && am_overlap(&P[f].c, &P[g].c, dov)) q = 1;
+        if (q) { pre[(size_t)f * np + g] = 1; npre[f]++; }
+    }
+    if (getenv("MCAM_AR_PRE")) for (int f = 0; f < np; f++) { double bb[4] = { 1e300, 1e300, -1e300, -1e300 }; for (int v = 0; v < P[f].c.n; v++) { double *q = &P[f].c.xy[2 * v]; bb[0] = fmin(bb[0], q[0]); bb[1] = fmin(bb[1], q[1]); bb[2] = fmax(bb[2], q[0]); bb[3] = fmax(bb[3], q[1]); }   /* testing */
+        fprintf(stderr, "arpre %d z %.4f tp %d box %.3f %.3f %.3f %.3f pre", f, P[f].z, P[f].tp, bb[0], bb[1], bb[2], bb[3]); for (int g = 0; g < np; g++) if (pre[(size_t)f * np + g]) fprintf(stderr, " %d%s", g, P[g].tp == P[f].tp ? "" : "*"); fprintf(stderr, " par"); for (int o = 0; o < ntp; o++) if (par[(size_t)P[f].tp * ntp + o]) fprintf(stderr, " %d", o); fputc(10, stderr); }
+    /* the components: the overlap pairs of each group {pass b} + {the passes whose below is b} (am_order) */
+    for (int b = 0; b < np; b++) {
+        int m = 0; st[m++] = b; for (int g = 0; g < np; g++) if (adj[(size_t)b * np + g]) st[m++] = g;
+        for (int i = 0; i < m; i++) for (int j = i + 1; j < m; j++) { int x = ARO_FIND(st[i]), y = ARO_FIND(st[j]); if (x != y && am_overlap(&P[st[i]].c, &P[st[j]].c, dov)) cmp[x] = y; }
+    }
+    for (int f = 0; f < np; f++) cmp[f] = ARO_FIND(f);
+#undef ARO_FIND
+    double ex = sx, ey = sy, ez = sz0; int prev = -1;
+    for (int n = 0; n < np; n++) {
+        for (int f = 0; f < np; f++) if (!used[f]) { double d = path_dist(&P[f].c, ex, ey); dist[f] = d * d + (P[f].z - ez) * (P[f].z - ez); }
+        int c = -1, ni = 0;
+#define ARO_NEAR(cond) for (int f = 0; f < np; f++) if (!used[f] && (cond) && (c < 0 || dist[f] < dist[c])) c = f
+        memset(in, 0, (size_t)np);
+        if (prev >= 0) {
+            for (int f = 0; f < np; f++) if (!used[f] && cmp[f] == cmp[prev]) { in[f] = 1; ni++; }
+            if (!ni) for (int f = 0; f < np; f++) if (!used[f] && par[(size_t)P[f].tp * ntp + P[prev].tp] && am_overlap(&P[prev].c, &P[f].c, dov)) { in[f] = 1; ni++; }
+            if (ni) { ARO_NEAR(in[f]); }
+            else {
+                ARO_NEAR(root[P[f].tp] == root[P[prev].tp] && !npre[f]);
+                if (c < 0) ARO_NEAR(root[P[f].tp] == root[P[prev].tp]);
+            }
+        }
+        if (c < 0) ARO_NEAR(!npre[f]);
+        if (c < 0) ARO_NEAR(1);
+        if (npre[c] && ni) { int c0 = c; c = -1; ARO_NEAR(in[f] && !npre[f]); if (c < 0) c = c0; }
+        if (npre[c]) {
+            int ns = 0, r = -1; memset(seen, 0, (size_t)np); st[ns++] = c;
+            while (ns) { int x = st[--ns];
+                for (int g = 0; g < np; g++) if (!used[g] && !seen[g] && pre[(size_t)x * np + g]) { seen[g] = 1; if (!npre[g]) { if (r < 0 || dist[g] < dist[r]) r = g; } else st[ns++] = g; } }
+            if (r >= 0) c = r;
+        }
+#undef ARO_NEAR
+        if (getenv("MCAM_AR_ODBG")) { fprintf(stderr, "arodbg %d -> %d (ni %d):", n, c, ni); for (int f = 0; f < np; f++) if (!used[f]) fprintf(stderr, " %d:%.3f/%d/r%d", f, sqrt(dist[f]), npre[f], root[P[f].tp]); fprintf(stderr, "\n"); }   /* testing */
+        used[c] = 1; ord[n] = c; prev = c;
+        for (int f = 0; f < np; f++) if (pre[(size_t)f * np + c]) npre[f]--;
+        CPath cp = { malloc(sizeof(double) * 2 * (size_t)P[c].c.n), P[c].c.n }; memcpy(cp.xy, P[c].c.xy, sizeof(double) * 2 * (size_t)cp.n);
+        am_enter_at(&cp, ex, ey, adv); ex = cp.xy[0]; ey = cp.xy[1]; ez = P[c].z; free(cp.xy);
+        if (getenv("MCAM_AR_ORDER")) fprintf(stderr, "arentry %d pass %d z %.5f at %.6f %.6f p0 %.6f %.6f\n", n, c, P[c].z, ex, ey, P[c].c.xy[0], P[c].c.xy[1]);   /* testing */
+        if (getenv("MCAM_AR_ENTRY")) { int k_; double x_, y_; if (sscanf(getenv("MCAM_AR_ENTRY"), "%d %lf %lf", &k_, &x_, &y_) == 3 && k_ == n) { ex = x_; ey = y_; } }   /* testing: the n-th pass's entry given (area_mill.md 11.106) */
+        if (ent) { ent[2 * n] = ex; ent[2 * n + 1] = ey; }
+    }
+    free(pre); free(adj); free(used); free(in); free(seen); free(npre); free(cmp); free(st); free(root); free(dist); free(anc);
+}
+/* the region of a level's boundary LOOPS that holds most of pass Q's vertices: REG gets the outer loop and its islands as views (free REG->p only) */
+static void ar_region_of(const CPaths *loops, const CPath *q, CPaths *reg) {
+    reg->p = malloc(sizeof(CPath) * ((size_t)loops->n + 1)); reg->n = 0;
+    int bi = -1, bm = 0; double ba = 0;
+    for (int i = 0; i < loops->n; i++) { double a = cl_area(&loops->p[i]); int m = 0; if (a <= 0) continue;
+        for (int v = 0; v < q->n; v++) m += pip(&loops->p[i], q->xy[2 * v], q->xy[2 * v + 1]) || path_dist(&loops->p[i], q->xy[2 * v], q->xy[2 * v + 1]) < 1e-3;
+        if (m > bm || (m && m == bm && a < ba)) { bi = i; bm = m; ba = a; } }
+    if (bi < 0) return;
+    reg->p[reg->n++] = loops->p[bi];
+    for (int i = 0; i < loops->n; i++) { const CPath *h = &loops->p[i]; if (h->n < 3 || cl_area(h) >= 0 || !pip(&loops->p[bi], h->xy[0], h->xy[1])) continue;
+        int in = 0; for (int o = 0; o < loops->n && !in; o++) in = o != bi && cl_area(&loops->p[o]) > 0 && cl_area(&loops->p[o]) < ba && pip(&loops->p[o], h->xy[0], h->xy[1]);   /* an island of a smaller region inside */
+        if (!in) reg->p[reg->n++] = *h; }
+}
+/* mchmm.dll FUN_1803fe090 (hz = decomp/hmm_zplan.c): the toolpaths of the level above that are parents of the region REG - every one that holds a test point of REG's boundary. The test point of
+   a boundary segment (FUN_1803fedb0): its middle moved inwards by 0.1 mm, halved while > 0.01, the first that lies inside REG; FUN_1803ff7b0: the toolpaths not yet parents, in order, whose
+   region holds it (FUN_1802887a0 > 0). When no segment has one, the last middle is tested. PAR: 1 byte per toolpath of OTH (NULL views = not on the level above). */
+static void ar_parents(const CPaths *reg, const CPaths *oth, int no, double unit, char *par) {
+    int got = 0; double lx = 0, ly = 0, hv = 0;
+#define ARP_TEST(x, y) for (int o_ = 0; o_ < no; o_++) if (!par[o_] && oth[o_].n && in_region(&oth[o_], x, y)) { par[o_] = 1; break; }
+    for (int i = 0; i < reg->n; i++) { const CPath *c = &reg->p[i];
+        for (int v = 0; v < c->n; v++) { int w = (v + 1) % c->n; double dx = c->xy[2 * w] - c->xy[2 * v], dy = c->xy[2 * w + 1] - c->xy[2 * v + 1], l = hypot(dx, dy);
+            if (l < 1e-12) continue;
+            lx = 0.5 * (c->xy[2 * w] + c->xy[2 * v]); ly = 0.5 * (c->xy[2 * w + 1] + c->xy[2 * v + 1]); hv = 1;
+            for (double d = 0.1; d > 0.01; d *= 0.5) { double x = lx - dy / l * d * unit, y = ly + dx / l * d * unit;   /* the material-free side is on the left: outer counter-clockwise, islands clockwise */
+                if (in_region(reg, x, y)) { got = 1; ARP_TEST(x, y) break; } } } }
+    if (!got && hv) ARP_TEST(lx, ly)
+#undef ARP_TEST
+}
+/* the toolpaths of NP passes (below / xb and the Voronoi region ArP.rg joined = one region) and their parents on the level above: ar_parents on each region's t = 0 loops RG[rg] (or, where
+   a region has none, its weave pocket in T[lev]); T NULL (no caller now:
+   Horizontal Area has hz_toolpaths): the toolpath of the level above whose largest loop holds the most points of this one's largest loop. Returns the number; TP set in the passes;
+   *PAR_ (nt x nt bytes, [t * nt + o] = o is a parent of t) allocated. */
+static int ar_toolpaths(ArP *P, int np, const CPaths *T, const CPaths *Rg, double unit, char **par_) {
+    int *u = malloc(sizeof(int) * ((size_t)np + 1)), nt = 0, wreg = getenv("MCAM_AR_WREG") != NULL;   /* MCAM_AR_WREG: testing, the old regions (the weave pockets, 11.85) */
+    for (int i = 0; i < np; i++) u[i] = i;
+#define ART_FIND(x) ({ int r_ = (x); while (u[r_] != r_) r_ = u[r_]; r_; })
+    for (int i = 0; i < np; i++) for (int j = 0; j < np; j++) if (i != j && P[i].lev == P[j].lev && arp_pre(&P[i], &P[j])) { int a = ART_FIND(i), b = ART_FIND(j); if (a > b) u[a] = b; else u[b] = a; }
+    /* one CTessToolpath per Voronoi region (FUN_1803ffdb0 hz l.3903: one per region of the slice; the region copy's passes, hv_regions): traced on area3d_first "two" (HMM_TRACE
+       FUN_1801c3cb0:4): the two strips of one weave pocket at Z -4 are two toolpaths (formats/area_mill.md 11.114) */
+    if (Rg && !wreg) for (int i = 0; i < np; i++) for (int j = i + 1; j < np; j++) if (P[i].rg >= 0 && P[i].rg == P[j].rg) { int a = ART_FIND(i), b = ART_FIND(j); if (a > b) u[a] = b; else if (b > a) u[b] = a; }
+    for (int i = 0; i < np; i++) { int r = ART_FIND(i); P[i].tp = r == i ? nt++ : P[r].tp; }
+#undef ART_FIND
+    char *par = calloc((size_t)nt * nt + 1, 1); int *big = malloc(sizeof(int) * ((size_t)nt + 1));
+    for (int t = 0; t < nt; t++) big[t] = -1;
+    for (int i = 0; i < np; i++) { int t = P[i].tp; if (big[t] < 0 || fabs(cl_area(&P[i].c)) > fabs(cl_area(&P[big[t]].c))) big[t] = i; }
+    if (T) {
+        CPaths *reg = calloc((size_t)nt + 1, sizeof(CPaths)), *oth = calloc((size_t)nt + 1, sizeof(CPaths));
+        for (int t = 0; t < nt; t++) { const CPaths *g = Rg && !wreg && P[big[t]].rg >= 0 ? &Rg[P[big[t]].rg] : NULL;
+            if (g && g->n) { reg[t].p = malloc(sizeof(CPath) * (size_t)g->n); reg[t].n = g->n; memcpy(reg[t].p, g->p, sizeof(CPath) * (size_t)g->n); }   /* views; the region's t = 0 loops */
+            else ar_region_of(&T[P[big[t]].lev], &P[big[t]].c, &reg[t]); }   /* no t = 0 record (the records are not one per spec): the weave pocket (11.85) */
+        for (int t = 0; t < nt; t++) { for (int o = 0; o < nt; o++) { oth[o] = reg[o]; if (P[big[o]].lev != P[big[t]].lev - 1) oth[o].n = 0; }
+            ar_parents(&reg[t], oth, nt, unit, par + (size_t)t * nt); }
+        for (int t = 0; t < nt; t++) free(reg[t].p);
+        free(reg); free(oth);
+    } else for (int t = 0; t < nt; t++) { int best = 0, bo = -1; double ba = 0; const CPath *q = &P[big[t]].c;
+        for (int o = 0; o < nt; o++) { if (P[big[o]].lev != P[big[t]].lev - 1) continue;
+            const CPath *B = &P[big[o]].c; double a = fabs(cl_area(B)); int m = 0;
+            for (int v = 0; v < q->n; v++) m += pip(B, q->xy[2 * v], q->xy[2 * v + 1]) || path_dist(B, q->xy[2 * v], q->xy[2 * v + 1]) < 1e-3;
+            if (m > best || (m && m == best && a < ba)) { bo = o; best = m; ba = a; } }
+        if (bo >= 0) par[(size_t)t * nt + bo] = 1; }
+    free(u); free(big); *par_ = par;
+    return nt;
+}
+/* ExcludeFirstLevel (0x1a8e, linker +0x11ac): the Area Clearance / Core Roughing linking plans' default (FUN_1803b5420 hl l.16334-16405, also called by the Core ctor FUN_1803b8910) is
+   "(PlanTypeNumber(MachiningPasses) == EntityTypeNumber(MachiningPasses)) && !(EvaluateB(MachiningPasses, EnableTrimToSurfaces) && EvaluateB(MachiningPasses, TrimToSurfaceSimultanious))" =
+   true here (mckernel's 3D macro FUN_180075b48 writes none of the three for style 0; the parameter itself only in its kernel style 9 branch, mk l.89643-89777). The linker then (FUN_180193bf0 hk l.2442, FUN_1801851d0 /
+   FUN_1801854e0) drops a toolpath that has no toolpath above it and one below it: usually the whole level at PosZHi, never a region there that nothing below continues. Drops them from P /
+   PAR (compacted); DLL-checked: tools/tests/area3d_first.sh. */
+static int ar_first_mask(const ArP *P, int np, const char *par, int nt, char *ex) {   /* ar_exclude_first's rule without the compaction: EX[i] = pass i is dropped; returns how many */
+    int nd = 0;
+    for (int i = 0; i < np; i++) { int t = P[i].tp, up = 0, dn = 0; for (int o = 0; o < nt; o++) { up |= par[(size_t)t * nt + o]; dn |= par[(size_t)o * nt + t]; } ex[i] = !up && dn; nd += ex[i]; }
+    return nd;
+}
+static int ar_exclude_first(ArP *P, int *np_, char *par, int nt) {
+    int np = *np_, *map = malloc(sizeof(int) * ((size_t)nt + 1)), m = 0, k = 0, nd = 0;
+    for (int t = 0; t < nt; t++) { int up = 0, dn = 0; for (int o = 0; o < nt; o++) { up |= par[(size_t)t * nt + o]; dn |= par[(size_t)o * nt + t]; } map[t] = !up && dn ? -1 : m++; }
+    for (int i = 0; i < np; i++) { if (map[P[i].tp] < 0) { free(P[i].c.xy); free(P[i].xb); free(P[i].ai); nd++; continue; } P[k] = P[i]; P[k].tp = map[P[i].tp]; k++; }
+    for (int t = 0; t < nt; t++) for (int o = 0; o < nt; o++) if (map[t] >= 0 && map[o] >= 0) par[(size_t)map[t] * m + map[o]] = par[(size_t)t * nt + o];   /* in place: m <= nt, never ahead of the read */
+    if (getenv("MCAM_AREA_LINKS")) fprintf(stderr, "area clearance: ExcludeFirstLevel: %d of %d passes dropped, %d of %d toolpaths\n", nd, np, nt - m, nt);
+    free(map); *np_ = k;
+    return m;
+}
+/* the same for the chains cut level by level: PS = the first level's passes, T0 / T1 = the tool-centre regions of the first and the second level */
+static void ar_first_kept(AreaMillPasses *ps, const CPaths *T0, const CPaths *T1, double unit) {
+    AreaMillPasses kept = { calloc((size_t)ps->n + 1, sizeof(AreaMillPass)), 0, ps->n + 1 }, gone = { calloc((size_t)ps->n + 1, sizeof(AreaMillPass)), 0, ps->n + 1 };
+    for (int i = 0; i < ps->n; i++) { CPaths r; char pa = 0; CPath none = { NULL, 0 }; ar_region_of(T0, ps->p[i].loops.n ? &ps->p[i].loops.p[0] : &none, &r);
+        for (int j = 0; j < T1->n && !pa && r.n; j++) if (cl_area(&T1->p[j]) > 0) { CPaths r1; ar_region_of(T1, &T1->p[j], &r1); ar_parents(&r1, &r, 1, unit, &pa); free(r1.p); }
+        free(r.p); AreaMillPasses *d = pa ? &gone : &kept; d->p[d->n++] = ps->p[i]; }
+    area_mill_passes_free(&gone); free(ps->p); *ps = kept;
+}
+/* the passes of all levels, in order, cut as Mastercam's linker does (FUN_1801c05c0 as the 2D port, cam2d_area.c am_gen_run; formats/area_mill.md 11.84): each entered at
+   the point nearest the previous pass's entry moved on by 3 x ProfileLinkRadius (am_enter_at); within a level and LinkMaxStayOnSurface the profile link, else (and on
+   another level) up, across and an entry: the helix (ProfileRampStyle 1) where am_helix_find takes it, else the profile ramp on the pass FUN_1801af630 picks.
+   T[lev] = the tool-centre region of the level. */
+typedef struct { int metric, helix; double R, unit, hr, ramp_deg, plunge, feed, fp, plr, mrd, stay, arc_tol, zrise, lrho, zstep, sx, sy; const double *arcc; } ArCut;   /* arcc: the arcs' centres (ArP.ai) */
+/* The region the profile link FUN_1801adee0 tests in (hk l.19947-19949): FUN_1801acc30's last argument = the linker's region vector +0x3b8 at FUN_1801795d0(+0x280, FUN_180283c20(the FROM
+   fragment's +0x98)) - the region of the toolpath the link starts from (param_2 = the previous pass: FUN_1801aa2a0 hk l.17389 and FUN_1801ab030 l.18019 pass their "from" fragment, the
+   target being the one the helix FUN_1801ac1c0 / the ramp fragment FUN_1801af630 take); the table {region index (toolpath +0xc0), toolpath key} is hst_linker.md 34.3. A toolpath is one
+   Voronoi region (ar_toolpaths), so that region = the region's t = 0 loops RG[pass.rg]. DLL-traced (area_mill.md 11.120): n6's link 7 (from (7.6138, 6.4228) at Z -4.975) is tested in a
+   region whose boundary holds the ramp start (8.0688, 7.4332) (MeasureInterior2D -5.6e-17), the wall the passes run on, where our weave-pocket region T stopped at x 7.977.
+   A pass without a region record (rg < 0 or no t = 0 loop): T[lev], as before. MCAM_AR_LINKT=1: testing, T[lev] for every link (the old rule). */
+static const CPaths *ar_link_region(const ArP *P, int i, const CPaths *T, const CPaths *Rg) {
+    if (Rg && P[i].rg >= 0 && Rg[P[i].rg].n && !getenv("MCAM_AR_LINKT")) return &Rg[P[i].rg];
+    return &T[P[i].lev];
+}
+static int ar_cut_passes(MB *b, ArP *P, int np, const int *ord, int nord, const char *par, int ntp, const CPaths *T, const CPaths *Rg, int nlev, const ArCut *A, char *err, size_t errn) {
+    CPaths *Tl = calloc((size_t)nlev + 1, sizeof(CPaths)); double *tz = malloc(sizeof(double) * ((size_t)ntp + 1));
+    for (int k = 0; k < nlev; k++) if (T[k].n) Tl[k] = cl_offset_nz(&T[k], 0.002 * A->unit, A->arc_tol);
+    for (int i = 0; i < np; i++) tz[P[i].tp] = P[i].z;
+    const CPath **cand = malloc(sizeof(CPath *) * ((size_t)np + 1)); int **cai = malloc(sizeof(int *) * ((size_t)np + 1));
+    double adv = 3.0 * A->plr, etol = 0.012 * A->unit; int ok = 1, pv = -1, stat[4] = { 0 };
+    for (int n = 0; n < nord && ok; n++) {
+        ArP *q = &P[ord[n]]; CPath *c = &q->c; double z = q->z;
+        /* a two-point closed pass (the Voronoi's degenerate loop, e.g. b6's pass at (6.5169, 7.5) Z -4.975, 0.0013 long) is a fragment of its own for mchmm.dll: entered (the ramp on
+           the pass FUN_1801af630 picks, its diameter being below MinProfileRampDiameter), cut and left by the level link (FUN_1801adee0 trace on area3d_ball_hsm b6, area_mill.md 11.120);
+           MCAM_AR_SKIP2=1: testing, the old skip */
+        if (c->n < (getenv("MCAM_AR_SKIP2") ? 3 : 2)) continue;
+        V3 e = { A->sx, A->sy, z }; if (pv >= 0) e = lastp(b);
+        if (q->hasref) am_enter_at_arc(c, &q->ai, A->arcc, q->rx, q->ry, adv);   /* the previous pass in the order was dropped by ExcludeFirstLevel: its entry is the reference (see gen_arearough) */
+        else am_enter_at_arc(c, &q->ai, A->arcc, e.x, e.y, adv);
+        double tsx = c->xy[2] - c->xy[0], tsy = c->xy[3] - c->xy[1], tl = hypot(tsx, tsy); if (tl > 0) { tsx /= tl; tsy /= tl; }
+        int linked = 0;
+        if (pv >= 0 && P[pv].lev == q->lev) {
+            double tex = 0, tey = 0, dxy = hypot(c->xy[0] - e.x, c->xy[1] - e.y);
+            for (int j = b->n - 2; j >= 0; j--) { double ddx = e.x - b->m[j].p.x, ddy = e.y - b->m[j].p.y, l = hypot(ddx, ddy); if (l > 1e-9) { tex = ddx / l; tey = ddy / l; break; } }
+            if (dxy < 1e-9) linked = 1;
+            else if (dxy <= A->stay && am_profile_link(b, ar_link_region(P, pv, T, Rg), etol, e.x, e.y, tex, tey, c->xy[0], c->xy[1], tsx, tsy, A->plr, A->stay, z, A->feed)) { linked = 1; stat[0]++; }   /* the from pass's region (ar_link_region) */
+            /* FUN_1801ae2d0 / FUN_1801ae890 NOT DECODED: the straight move where it stays in the tool-centre region (SAFE, ours, as am_gen_run), else up */
+            else if ((dxy <= A->stay || am_loops_dist(&P[pv].c, c) <= A->stay) && seg_inside(&Tl[q->lev], e.x, e.y, c->xy[0], c->xy[1])) { mv(b, 0, c->xy[0], c->xy[1], z, A->feed); linked = 1; stat[2]++; }
+        }
+        if (!linked) {
+            stat[1]++;
+            double z0 = z + A->zrise; for (int o = 0; o < ntp; o++) if (par[(size_t)q->tp * ntp + o]) z0 = tz[o];   /* FUN_1801af3d0 (hk l.20850-20890, 11.58): the toolpath above's Z, else + max(Stepdown, MachStepover) + RampHeightOffset */
+            MB t = { 0 }; double cx, cy; int ccw, h = 0;
+            /* the helix centre's region test FUN_1801ac350 (hk l.18788-18790): the region vector +0x3b8 at FUN_1801795d0(+0x280, FUN_180283c20(the target's +0x98)) = the target's region */
+            if (A->helix) h = am_helix_find(ar_link_region(P, (int)(q - P), T, Rg), c, A->hr, A->unit, &cx, &cy, &ccw, err, errn);
+            if (h < 0) { ok = 0; break; }
+            if (h > 0) ok = am_helix_emit(&t, c->xy[0], c->xy[1], cx, cy, A->hr, ccw, z0, z, A->ramp_deg, A->unit, A->plunge, 0, err, errn);
+            else {
+                int nca = 0, ti = -1, fi = -1;   /* the candidates: the passes of its own toolpath (linker +0x440) */
+                for (int i = 0; i < np; i++) if (P[i].tp == q->tp && !(P[i].rd < 0)) { if (&P[i] == q) ti = nca;   /* rd < 0: dropped by Skip pockets */ if (i == pv) fi = nca; cai[nca] = P[i].ai; cand[nca++] = &P[i].c; }
+                AmPickCtx lc = { ar_link_region(P, (int)(q - P), T, Rg), etol, A->plr, A->stay, z, c->xy[0], c->xy[1], cand, c };   /* the candidates share the target's toolpath = its region */
+                double px, py; int r = area_mill_ramp_pick_ai(cand, (const int *const *)cai, A->arcc, nca, ti, fi, c->xy[0], c->xy[1], A->mrd, A->stay, am_pick_link, &lc, &px, &py);   /* P on the arcs (area_mill_span_near) */
+                CPath rl = { malloc(sizeof(double) * 2 * (size_t)cand[r]->n), cand[r]->n }; memcpy(rl.xy, cand[r]->xy, sizeof(double) * 2 * (size_t)rl.n);
+                int *rai = NULL; if (cai[r] && A->arcc) { rai = malloc(sizeof(int) * (size_t)rl.n); memcpy(rai, cai[r], sizeof(int) * (size_t)rl.n); }
+                if (r != ti) am_enter_at_arc(&rl, &rai, A->arcc, px, py, 0);   /* started at P, on the arcs */
+                /* the placement on the pass's own lines and arcs (am_ramp_frag, FUN_180174910 / FUN_18027e400; area_mill.md 11.117); MCAM_AR_RAMPX=1: testing, the old chord walk am_ramp_x */
+                if (getenv("MCAM_AR_RAMPX")) am_ramp_x(&t, &rl, z0, z, A->R, A->ramp_deg, A->plunge, 0);
+                else am_ramp_frag(&t, &rl, rai, A->arcc, z0, z, A->R, A->ramp_deg, A->plunge);
+                if (getenv("MCAM_AR_ORDER")) fprintf(stderr, "arramp %d on %d (target %d, %d cand) P %.4f %.4f n %d top %.4f %.4f arcs %d\n", n, r, ti, nca, px, py, rl.n, t.n ? t.m[0].p.x : 0, t.n ? t.m[0].p.y : 0, rai != NULL);   /* testing */
+                free(rai);
+                if (r != ti) {   /* the kind-4 link from the ramp's end to the entry (FUN_1801aa2a0; a failed profile link: the straight move, as am_gen_run) */
+                    double tex, tey, sx, sy; am_loop_dir_at(&rl, px, py, &tex, &tey); am_loop_dir_at(c, c->xy[0], c->xy[1], &sx, &sy);
+                    if (hypot(c->xy[0] - px, c->xy[1] - py) > 1e-9 && !am_profile_link(&t, ar_link_region(P, (int)(q - P), T, Rg), etol, px, py, tex, tey, c->xy[0], c->xy[1], sx, sy, A->plr, A->stay, z, A->feed)) mv(&t, 0, c->xy[0], c->xy[1], z, A->feed);
+                }
+                free(rl.xy);
+            }
+            if (ok && t.n) {
+                /* FUN_1801ab9a0 (hk l.18289): the link from the previous pass to the ramp's start (FUN_1801b0690); mchmm.dll stays down with the profile link where the ramp starts at the
+                   previous pass's own Z (the toolpath above was cut last), within LinkMaxStayOnSurface; else up and across (DLL-checked, area_mill.md 11.84) */
+                int down = 0; double qx = t.m[0].p.x, qy = t.m[0].p.y, dq = hypot(qx - e.x, qy - e.y);
+                /* FUN_1801aabe0 (hk l.17577; kind 5 = another toolpath): unless LinkForceRetractRampMotion (+0x124b, not written by mckernel for style 0: the plan default), FUN_1801af250
+                   (hk l.20737): both passes Area Clearance (0x13f9) and the target's toolpath among FUN_180184200(the previous pass's toolpath) = its children (the pairs
+                   (toolpath, parent) of FUN_1802ed2c0, hst_linker.md 19.1); then FUN_1801ab030: the ramp fragment (FUN_1801af630), its start (FUN_180174910), FUN_1801adee0 from the
+                   previous end to it (the profile link, below) or, failing, FUN_1801ab9a0 (up and across); else FUN_1801aae70 (up and across). Nodes without passes (FUN_180184200 walks
+                   through them) do not occur here (every toolpath holds passes). area_mill.md 11.115 */
+                int adj = pv >= 0 && (getenv("MCAM_AR_DOWNZ") ? fabs(z0 - P[pv].z) < 1e-6 * A->unit : par[(size_t)q->tp * ntp + P[pv].tp] != 0);   /* MCAM_AR_DOWNZ: testing, the old rule (any parent at the previous pass's Z) */
+                if (adj && dq <= A->stay) {
+                    double tex = 0, tey = 0, tqx = 0, tqy = 0;
+                    for (int j = b->n - 2; j >= 0; j--) { double ddx = e.x - b->m[j].p.x, ddy = e.y - b->m[j].p.y, l = hypot(ddx, ddy); if (l > 1e-9) { tex = ddx / l; tey = ddy / l; break; } }
+                    for (int j = 1; j < t.n; j++) { double ddx = t.m[j].p.x - qx, ddy = t.m[j].p.y - qy, l = hypot(ddx, ddy); if (l > 1e-9) { tqx = ddx / l; tqy = ddy / l; break; } }
+                    if (dq < 1e-9 || am_profile_link(b, ar_link_region(P, pv, T, Rg), etol, e.x, e.y, tex, tey, qx, qy, tqx, tqy, A->plr, A->stay, z0, A->feed)) { down = 1; stat[3]++; }
+                }
+                if (getenv("MCAM_AR_ORDER")) fprintf(stderr, "arlink %d %s adj %d dq %.4f from %.4f %.4f to %.4f %.4f z0 %.4f\n", n, down ? "down" : "up", adj, dq, e.x, e.y, qx, qy, z0);   /* testing */
+                if (!down) {
+                if (pv >= 0) mv(b, 1, e.x, e.y, A->fp, 0);
+                mv(b, 1, t.m[0].p.x, t.m[0].p.y, A->fp, 0);
+                mv(b, 1, t.m[0].p.x, t.m[0].p.y, fmin(A->fp, t.m[0].p.z + A->lrho + A->zstep), 0); }   /* the rapid's end: measured on the DLL, 11.58 */
+                for (int i = 0; i < t.n; ) { int j = i; if (t.m[i].arc) while (j + 1 < t.n && t.m[j + 1].arc == t.m[i].arc) j++;
+                    int from = b->n; for (int k = i; k <= j; k++) mv(b, 0, t.m[k].p.x, t.m[k].p.y, t.m[k].p.z, t.m[k].feed);
+                    if (t.m[i].arc) mb_tag_arc(b, from, t.m[i].cx, t.m[i].cy, t.m[i].cw);
+                    i = j + 1; }
+            }
+            free(t.m);
+        }
+        if (linked && getenv("MCAM_AR_ORDER")) fprintf(stderr, "arlink %d level\n", n);   /* testing */
+        if (ok) cut_loop(b, c, z, A->feed);
+        pv = ord[n];
+    }
+    if (getenv("MCAM_AREA_LINKS")) fprintf(stderr, "area clearance: %d passes, profile links %d, entries %d (%d by a link down at the level above), SAFE straight %d\n", np, stat[0], stat[1], stat[3], stat[2]);
+    for (int k = 0; k < nlev; k++) cl_free(&Tl[k]);
+    free(Tl); free(tz); free(cand); free(cai);
+    return ok;
+}
+/* one level of Area Clearance passes (closed loops, cutting order) cut with the 2D port's entries and links (labelled "ours" in the head comment
+   above: the ramp fragment FUN_1801af630 / area_mill_ramp_pick, the profile ramp am_ramp, the kind-4 link, SAFE moves); T = the tool-centre region */
+static void ar_cut_level(MB *b, AreaMillPasses *ps_, const CPaths *Tp, double z, double *zprev, int *down_, int *npass_, int metric, double unit, double R,
+                         double ramp_deg, double plunge, double feed, double fp, double plr, double ar_mrd, double ar_stay, int conventional, double arc_tol,
+                         double zrise, double lrho, double zstep, CPaths *Tprev) {
+    /* the ramp's start Z (FUN_1801af3d0, decomp/hmm_linker.c l.20850-20890): the pass's toolpath with no toolpath listed above it -> level + max(Stepdown, MachStepover) (linker
+       +0x1240) + RampHeightOffset (+0x11a4) (zrise); else the larger of the level and the listed toolpath's Z = the level above. DLL-checked on the first
+       case (RampHeightOffset 0 / 1.5 / 5, Stepdown 1.2 / 2: formats/area_mill.md 11.58). The rapid ends LinkRampHeightOffset (K+0x30: lrho) + Stepdown above it (measured on the DLL within 0.01 mm; the rule not read).
+       [inference] the list = the region cut at the level before, when it holds the pass's entry point (Tprev). */
+    AreaMillPasses ps = *ps_; const CPaths T = *Tp; int down = *down_, npass = *npass_;
+    CPaths Tl = cl_offset_nz(&T, 0.002 * (metric ? 1 : 1 / 25.4), arc_tol);
+    int nca = 0; for (int i = 0; i < ps.n; i++) nca += ps.p[i].loops.n;
+    const CPath **cand = malloc(sizeof(CPath *) * (nca + 1)); nca = 0;
+    for (int i = 0; i < ps.n; i++) for (int q = 0; q < ps.p[i].loops.n; q++) cand[nca++] = &ps.p[i].loops.p[q];
+    int prevc = -1;
+    for (int i = 0; i < ps.n; i++) for (int q = 0; q < ps.p[i].loops.n; q++) {
+        CPath *L = &ps.p[i].loops.p[q]; if (L->n < 3) continue;
+        if (conventional) reverse_loop(L);
+        int ci = -1; for (int k = 0; k < nca; k++) if (cand[k] == L) ci = k;
+        if (down) { V3 e = lastp(b); rotate_to(L, e.x, e.y); }
+        if (down && seg_inside(&Tl, lastp(b).x, lastp(b).y, L->xy[0], L->xy[1])) mv(b, 0, L->xy[0], L->xy[1], z, feed);
+        else { if (down) { V3 e = lastp(b); mv(b, 1, e.x, e.y, fp, 0); }
+            AmPickCtx lc = { &T, 0.012 * unit, plr, ar_stay, z, L->xy[0], L->xy[1], cand, L };
+            double px, py; int r = area_mill_ramp_pick(cand, nca, ci, prevc, L->xy[0], L->xy[1], ar_mrd, ar_stay, am_pick_link, &lc, &px, &py);
+            const CPath *rp = r == ci ? L : cand[r];
+            if (getenv("MCAM_AR_RAMPDUMP")) fprintf(stderr, "ar ramp z %.4f pass %d (n %d dia %.4f) on %d (n %d dia %.4f) P (%.4f %.4f) S (%.4f %.4f)\n", z, ci, L->n,
+                area_mill_curve_diameter(L), r, rp->n, area_mill_curve_diameter(rp), px, py, L->xy[0], L->xy[1]);   /* testing */
+            CPath rl = { malloc(sizeof(double) * 2 * rp->n), rp->n }; memcpy(rl.xy, rp->xy, sizeof(double) * 2 * rp->n);
+            if (rp != L) rotate_to(&rl, px, py);
+            double z0 = Tprev->n && wl_inside(Tprev, rl.xy[0], rl.xy[1]) ? fmax(z, *zprev) : z + zrise;
+            mv(b, 1, rl.xy[0], rl.xy[1], fp, 0); mv(b, 1, rl.xy[0], rl.xy[1], fmin(fp, z0 + lrho + zstep), 0); mv(b, 0, rl.xy[0], rl.xy[1], z0, plunge);
+            am_ramp(b, &rl, z0, z, R, ramp_deg, plunge);
+            if (rp != L) {   /* the kind-4 link from the ramp's end P to S (FUN_1801aa2a0; a failed profile link: the straight move, SAFE as 2D) */
+                double tex, tey, tsx, tsy; am_loop_dir_at(&rl, px, py, &tex, &tey); am_loop_dir_at(L, L->xy[0], L->xy[1], &tsx, &tsy);
+                if (hypot(L->xy[0] - px, L->xy[1] - py) > 1e-9 && !am_profile_link(b, &T, 0.012 * unit, px, py, tex, tey, L->xy[0], L->xy[1], tsx, tsy, plr, ar_stay, z, feed))
+                    mv(b, 0, L->xy[0], L->xy[1], z, feed);
+            }
+            free(rl.xy); }
+        cut_loop(b, L, z, feed); down = 1; npass++; prevc = ci;
+    }
+    cl_free(&Tl); free(cand);
+    cl_free(Tprev); *Tprev = cl_bool(&T, NULL, 0);
+    *down_ = down; *npass_ = npass; *zprev = z;
+}
 static int gen_arearough(const McamFile *f, CamOp *op, MB *b) {
     CamParams *p = &op->p;
     if (!cam_op_top(p)) { snprintf(op->error, sizeof op->error, "Area Roughing here needs the Top tool plane at the origin"); return 0; }
@@ -2138,11 +2998,28 @@ static int gen_arearough(const McamFile *f, CamOp *op, MB *b) {
                                         UpdateLocalOp FUN_180087880, decomp/mcmsurf_all.c l.88380-88390 / 88526-88549) */
     double ramp_deg = RD(0x1338) * 180.0 / M_PI; if (!(ramp_deg > 0.01)) ramp_deg = 3.0;   /* page 1332 Plunge angle (radians) */
     int zdep = RB(0x16c9); double zd1 = RD(0x1238), zd2 = RD(0x1240);
+    /* the Area Clearance linker's ramp parameters (mckernel's 3D macro FUN_180075b48; TP = record - 0x1088 for the doubles from 0x12b8,
+       - 0x1265 for the bytes from 0x16c9: hst3d_port_plan.md 5 / 9 block shifts, [inferred] like their anchors):
+       MinProfileRampDiameter = TP+0x2b8 (record 0x1340) when above the system tolerance, else 6 mm / 0.3 in (mk l.89521-89548);
+       LinkMaxStayOnSurface (style TP+0x45c 0, mk l.89207-89231) = the gap size: radio TP+0x468 (0x16cd) 1 -> D x TP+0x288 (0x1310) / 100,
+       0 -> TP+0x280 (0x1308); ProfileLinkRadius = MinOffset TP+0x230 / 4 when that is at most 0.5 mm / 0.019685 in (mk l.89600-89611), else
+       not written: the plan default max(0.5 mm, MinOffset / 4) (area_mill.md 11 item 2, hl l.16700-16718) */
+    double ar_mrd = RD(0x1340) > CAM_SYS_TOL ? RD(0x1340) : (metric ? 6.0 : 0.3);
+    double ar_stay = RB(0x16cd) == 1 ? D * RD(0x1310) / 100.0 : RB(0x16cd) == 0 ? RD(0x1308) : (metric ? 2.5 : 0.15);   /* as wl_maxstay, in part units */
+    double ar_plr0 = fmin(RD(0x12b8), RD(0x12c0)) * 0.25;
+    double ar_zrise = fmax(sd, 0.1 * (metric ? 1.0 : 1.0 / 25.4)) + RD(0x1330), ar_lrho = RD(0x190); CPaths ar_Tprev = { 0 };   /* Stepdown / MachStepover (default 0.1 mm, area_mill.md 11.9) + RampHeightOffset TP+0x2a8; LinkRampHeightOffset K+0x30 (mk l.89491, 89629) */
+    /* the entry: ProfileRampStyle = K+0x46b (record 0x16d0; mk l.89479-89551): 1 = helix of HelixDiameter = 2 x K+0x2a0 (record 0x1328) when above the system tolerance, else 6 mm /
+       0.3 in; LinkByZLevel = !K+0x45f (record 0x16c0; mk l.89587-89592) */
+    int ar_helix = RB(0x16d0) == 1, ar_byz = !RB(0x16c0); double ar_hr = RD(0x1328) > CAM_SYS_TOL ? RD(0x1328) : (metric ? 3.0 : 0.15);
+    double ar_skip = RD(0x13e8); if (getenv("MCAM_AR_SKIP")) ar_skip = atof(getenv("MCAM_AR_SKIP"));   /* Skip pockets smaller than: MinProfileDiameter = K+0x330 = record 0x13e8 (mk l.89596-89600; copied unconditionally by FUN_180923f60 proj/d4.c l.125; the page HSTRoughTransitionsPage has no checkbox and writes it on every OK, ms l.107550-107557: area_mill.md 11.109); the variable: testing (area3d_skip.sh) */
+    int ar_hmmpt = RB(0x16bf) && RB(0x16bc) != 15;   /* msurf_op_has_hmmpoint (mccore 1800c4500, Ghidra DecompAt): op 0x84 with op +0x1657 (record 0x16bf,
+                                                        "Use approximate start point") set and op +0x1654 (record 0x16bc, the style) != 15 */
     free(rec);
     #undef RD
     #undef RB
     if (!(D > 0)) { snprintf(op->error, sizeof op->error, "tool diameter must be > 0"); return 0; }
     if (!(mn > 1e-9)) { snprintf(op->error, sizeof op->error, "Area Roughing: the XY stepover Minimum / Maximum must be > 0"); return 0; }
+    if (am_offsets_refused(D, Rc, sxy, sz, mn, mx, metric ? 1.0 : 25.4, !core, "Area Roughing", op->error, sizeof op->error)) return 0;   /* cusp rule: DLL-checked on 0x1435 only */
     const double eps = CAM_SYS_TOL;                                                 /* MCSystemContext +0x10 = system tol (area_mill.md: MCSystemContext::MCSystemContext) */
     C3Mesh M; char err[150];
     if (!c3_mesh_op(f, op, ztol > 1e-9 ? ztol : tol * 0.1, &M, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
@@ -2153,6 +3030,16 @@ static int gen_arearough(const McamFile *f, CamOp *op, MB *b) {
     if (sz > 0) zhi += sz; else if (sz < 0) zlo += sz;
     zhi += ztol; zlo -= ztol;
     if (zdep) { zhi = fmax(zd1, zd2); zlo = fmin(zd1, zd2); }
+    g0_top(b, fmax(p->top_z, zhi));   /* cam_g0guard.c */
+    if (getenv("MCAM_HMM_DUMP")) hmm_dump(f, p, &M, metric, D, Rc, NULL);   /* testing: the drive and the record for mchmm.dll */
+    if (getenv("MCAM_HMM_DUMP") && getenv("MCAM_AR_HSM") && !M.attr) {   /* testing (area_mill.md 11.112): the mesh replaced by the dumped STL as McHmm's Database Loader reads it (hmm_stlmesh.h:
+                                                                           its number parser on the %.12g text, weld, strip order) - the triangles the DLL oracle's weave gets */
+        char pth[1024]; snprintf(pth, sizeof pth, "%s.stl", getenv("MCAM_HMM_DUMP")); double *soup = NULL; int nt = 0;
+        if (hsm_read(pth, &soup, &nt) == 1) { double *t = NULL; int n = 0; hsm_build(soup, nt, &t, &n); free(soup);
+            double mf = metric ? 1.0 : 25.4; for (int i = 0; i < 9 * n; i++) t[i] /= mf;
+            free(M.t); M.t = t; M.n = n; for (int k = 0; k < 3; k++) { M.lo[k] = 1e300; M.hi[k] = -1e300; }
+            for (int i = 0; i < 3 * M.n; i++) for (int k = 0; k < 3; k++) { double v = M.t[3 * i + k]; if (v < M.lo[k]) M.lo[k] = v; if (v > M.hi[k]) M.hi[k] = v; }
+            fprintf(stderr, "ar_hsm: %d triangles from %s\n", n, pth); } }
     if (fabs(zhi - zlo) < eps) zhi += tol * 0.5;
     int flat_tip = Rc + sz <= 0.0;
     double Rb = flat_tip ? 0.0 : Rc + sz, Fo = flat_tip ? R + sxy : (R - Rc) + sxy - sz;
@@ -2189,12 +3076,146 @@ static int gen_arearough(const McamFile *f, CamOp *op, MB *b) {
     double fp = p->top_z + p->feed_plane; if (fp < zhi + p->feed_plane) fp = zhi + p->feed_plane;
     double feed = p->feed > 0 ? p->feed : 100, plunge = p->plunge_feed > 0 ? p->plunge_feed : feed;
     int okall = 1, npass = 0, down = 0; double zprev = fmax(p->top_z, zhi);
+    /* McHmm's own passes (formats/area_mill.md 11.40): the Area Clearance Passes Plan 0x1435 runs FUN_1803fabf0 with pass kind 2 on the weave's pockets
+       (FUN_18040b6f0: the loops and their keep bytes), then FUN_180406b00's Voronoi chain - FUN_18054a640, the regions, FUN_180555f60 at t > 0
+       (hv_passes), FUN_180557f60 per spec (hv_offset_specs) - exactly Waterline's chain (wlvor_pocket) with the pass kinds 2-4 (11.30: DLL-checked on
+       the DLL's loops, start vertex 83 / 83, orders 5 / 5; on our weave loops 116 / 116, 7 / 7: areaweave_oracle.sh). Taken for every tool but a flat tip with Z stock, and not Core
+       (that and the smoothing diagnostic keep area_mill.c's grid chain, labelled, as before 11.40). A ball / bull-nose tool too (2026-12-11, area_mill.md 11.104): WeaveSubdivision 0x1bc2 (FUN_18040af10)
+       defaults to false for every plan but Waterline's 0x1436 (FUN_18030b160, decomp/hmm_pass0.c l.810-834) and mckernel never writes it; traced off (Eva +0x1001 0). DLL-checked:
+       tools/tests/areaweave_ball_oracle.sh (loops, start vertices and order identical), area3d_ball.sh. MCAM_AR_GRID=1 (testing): the grid chain always. */
+    /* VorProfileFlatRad (Eva +0xff8) with XY stock above Z stock (area_mill.md 11.42, DLL trace HMM_TRACE=18040b6f0:W "eva ff8" / 18054a640:X on the
+       Area Clearance plan 0x1435, model l2, D 6 r 0.3): XY / Z 0 / 0 -> 2.7, 0.5 / 0 -> 3.2, 0.5 / 0.2 -> 3.0, 0 / 0.2 -> 2.5, r 2.9 XY -0.1 -> 0: = max(0,
+       R - Rc + ToolThicknessXY - ToolThicknessZ) = Fo (mckernel writes ToolThicknessXY = max(XY, Z): tools/hmm_macro.py thickness, mk l.87573-87610),
+       the weave profile unchanged (ball Rc + Z: "prof 0.5" in both 0.5 / 0.2 and 0.2 / 0.2) and the fibre range / fill grown by it (sets +-103.92 ->
+       +-104.22); MinOffset / RadExtra unchanged (180555f60:X 1.485 / 1.215) */
+    double ar_u = metric ? 1.0 : 25.4, ar_vfr = flat_tip ? 0.0 : fmax(0.0, Fo);
+    /* a flat tip (Rc + Z stock <= 0; here Z stock 0: a negative one was refused by the DLL, ERR 5173 100): the weave of area_mill.md 11.43 - a disc of
+       radius R + ToolThicknessXY (c3_weave_flatR), the weave 0.005 mm above the level, MachWeaveResolution on it (101.546 = 100 + 1.414 sqrt(R^2 -
+       (R - tol)^2) + 1), VorProfileFlatRad 0 (no push: FUN_18054a640 not called), WeaveSubdivision off (eva +0x1001 traced 0) - DLL-checked:
+       areaweave_flat_oracle.sh, pockets / keep bytes / passes / order identical */
+    int ar_flat = flat_tip && fabs(sz) <= eps;
+    if (ar_flat) spacing = c3_resolution(R + sxy, Rc, sz, tol);
+    int arvor = !core && !sdiag && (!flat_tip || ar_flat) && !getenv("MCAM_AR_GRID");
+    WlVor ARV; memset(&ARV, 0, sizeof ARV);
+    /* the weave of the Area Clearance plan, as gen_waterline / cam_area_weave set it up: PosContactOnly false (the plan default, FUN_180303660 for 0x1435:
+       hst3d_port_plan.md 7; mckernel's style-0 branch mk l.87700-87822 does not write it), so BoundaryOutwardsOffsetRad = VorProfileFlatRad (FUN_180310790,
+       area_mill.md 11.33) and the fibre range the box + spacing + boor + 1 mm; the fill = the constraint boundary C */
+    double ar_mm = metric ? 1.0 : 1.0 / 25.4, ar_boor = ar_vfr, ar_wgrow = spacing + ar_boor + ar_mm;
+    double ar_wrng[4] = { cb[0] - ar_wgrow, cb[1] - ar_wgrow, cb[2] + ar_wgrow, cb[3] + ar_wgrow };
+    WvFill ar_fill = { &C, ar_boor, { cb[0], cb[1], cb[2], cb[3] } };
+    double ar_cw[4] = { -0.1, 1.1, -0.1, 1.1 }; WlTg ar_tg; memset(&ar_tg, 0, sizeof ar_tg);   /* no contact angle limits: the default window (11.33) */
+    if (arvor) {
+        wl_area_vor(&ARV, tol * ar_u, ar_vfr * ar_u, D * ar_u, sxy * ar_u, mn * ar_u, mx * ar_u);
+    }
+    /* the linker's first-pass reference: LinkStartX / Y (formats/area_mill.md 11.41). mckernel's 3D macro writes *(K + 0x10) + 0x10 / + 0x18 (mk
+       l.90180-90190) = hstJobIdDat +0x10 / +0x18, set by mcmsurf process_3rd_party_algorithm FUN_1800199d0 (ms l.18086-18103, 18265-18268): for op
+       0x84 with msurf_op_has_hmmpoint the start point DAT_1805138b0 in the active view (world_to_view; Top here: cam_op_top above), else -9999 / -9999
+       (0xc0c3878000000000) op units; FUN_1800edd8c writes it x the job factor (25.4 inch) - am_order takes part units. DAT_1805138b0 = the
+       GetStartPointOfOperation point (FUN_180008e70 ms l.5569-5610 -> FUN_1800135a0 param_3, ms l.13340-13343; cam_fileop.c keeps it in op->holes).
+       DLL-checked: tools/tests/linkstart_oracle.sh. */
+    double ar_sx = -9999.0, ar_sy = -9999.0;
+    if (ar_hmmpt) {
+        if (!op->nholes) { snprintf(op->error, sizeof op->error, "Area Roughing: \"Use approximate start point\" is on but the op has no start point (Mastercam asks for one: GetStartPointOfOperation FUN_180008e70)"); free(zl); cl_free(&C); cl_free(&Ct); cl_free(&big); c3_mesh_free(&M); return 0; }
+        if (op->holes[0].d < 0) { snprintf(op->error, sizeof op->error, "Area Roughing: the start point is not a point entity (tp_calc_pt's other modes: NOT DECODED)"); free(zl); cl_free(&C); cl_free(&Ct); cl_free(&big); c3_mesh_free(&M); return 0; }
+        ar_sx = op->holes[0].x; ar_sy = op->holes[0].y;
+    }
+    double ar_plr = ar_plr0 > CAM_SYS_TOL && ar_plr0 <= (metric ? 0.5 : 0.019685) ? ar_plr0 : fmax(0.5 * unit, ar_plr0);
+    if (getenv("MCAM_HMM_DUMP")) {   /* testing: the DLL's parameters for the same op, mm (tools/tests/area3d_order.sh -> tools/hmm_area_oracle.py --params) */
+        char fn[1100]; snprintf(fn, sizeof fn, "%s.apar", getenv("MCAM_HMM_DUMP")); FILE *o = fopen(fn, "w"); double u = ar_u;
+        if (o) { fprintf(o, "ToolCornerRadius = %.9f\nToolCutterDiameter = %.9f\nToolThicknessXY = %.9f\nToolThicknessZ = %.9f\nStepMachTolerance = %.9f\nPosZLo = %.9f\nPosZHi = %.9f\nToolToolType = 1\nMinOffset = %.9f\nMaxOffset = %.9f\n"
+                "Stepdown = %.9f\nProfileSmoothing = 0\nProfileRampStyle = %d\nHelixDiameter = %.9f\nMinProfileRampDiameter = %.9f\nMaxRampAngle = %.9f\nLinkRetractStyle = 2\nLinkClimbMilling = %d\nLinkMaxStayOnSurface = %.9f\nMinProfileDiameter = %.9f\n"
+                "LinkVerticalLeadInRadius = 0\nLinkVerticalLeadOutRadius = 0\n", Rc * u, D * u, sxy * u, sz * u, tol * u, zlo * u, zhi * u, mn * u, mx * u, sd * u, ar_helix, 2 * ar_hr * u, ar_mrd * u, ramp_deg, !conventional, ar_stay * u, ar_skip * u);
+            fprintf(o, "#L L:ProfileLinkRadius=%.9f L:LinkByZLevel=%s L:LinkStartX=%.9f L:LinkStartY=%.9f L:RampHeightOffset=%.9f\n", ar_plr * u, ar_byz ? "true" : "false", ar_sx * u, ar_sy * u, (ar_zrise - fmax(sd, 0.1 * unit)) * u); fclose(o); }
+    }
+    double *ar_arcc = NULL; int ar_narc = 0;   /* the Voronoi passes' arc centres (ArP.ai) */
+    ArP *P = NULL; int np = 0, capP = 0, nlv = 0, idb = 0; CPaths *Tlv = calloc((size_t)(nz > 0 ? nz : 0) + 1, sizeof(CPaths)); CPaths *Wlv = NULL, *Rg = NULL; int nRg = 0;   /* arvor: the passes of all levels; Rg: the Voronoi regions' boundaries (ArP.rg) */
     for (int k = 0; k < nz && okall; k++) {
         double z = zl[k];
-        /* the first level is PosZHi itself (FUN_18040da70 +0x2b9): cut only when the top of stock is above it (as OptiRough, cam3d_rough.c) */
-        if (k == 0 && !(p->top_z > z + 1e-9)) continue;
+        /* the first level is PosZHi itself (FUN_18040da70, hz l.13241: the weave's +0x2a9 flag set by FUN_180270d10); ExcludeFirstLevel drops it below (ar_exclude_first; the grid chain / Core:
+           ar_first_kept) */
         if (mcce_abort_get()) { snprintf(op->error, sizeof op->error, "cancelled"); okall = 0; break; }
         clock_t c0 = clock();
+        if (arvor) {   /* McHmm's passes at this level (11.40): the weave's pockets, their keep bytes, wlvor_pocket with the pass kinds 2-4 */
+            CPaths wraw = { 0 }; unsigned **wfl = NULL; WvPockets wpk; memset(&wpk, 0, sizeof wpk);
+            double wbx[4] = { M.lo[0], M.lo[1], M.hi[0], M.hi[1] };
+            c3_weave_mc = 1; c3_weave_exact = 1; c3_weave_resolve = !ar_flat && ar_vfr < 1.5 * spacing;   /* WeaveResolveAmbiguous 0x1bef: VorProfileFlatRad < 1.5 x resolution (hp l.1112-1120); a flat tip as before: off */
+            c3_weave_rng = ar_wrng; c3_weave_fill = &ar_fill; c3_weave_raw = &wraw; c3_weave_rawfl = &wfl; c3_weave_pk = &wpk;
+            c3_weave_flatR = ar_flat ? R + sxy : 0.0;
+            CPaths forb = c3_slice(&M, ar_flat ? z + 0.005 * ar_mm : z - sz, Rb, ar_flat ? z + 0.005 * ar_mm : z + Rc, 0.0, spacing, wbx, arc_tol);
+            c3_weave_flatR = 0.0;
+            c3_weave_rng = NULL; c3_weave_fill = NULL; c3_weave_raw = NULL; c3_weave_rawfl = NULL; c3_weave_pk = NULL; c3_weave_mc = 0; c3_weave_exact = 0;
+            for (const char *wl_ = getenv("MCAM_AR_WLOAD"); wl_ && *wl_; wl_ = strchr(wl_, ',') ? strchr(wl_, ',') + 1 : "") { int lk = -1; char fn[1024] = ""; if (sscanf(wl_, "%d:%1023[^,]", &lk, fn) == 2 && lk == k) {   /* testing (area_mill.md 11.109): this level's weave loop vertices replaced by
+                                                                                                                                                          given ones ("L id x y", in loop order; mchmm.dll's, matched by a script) */
+                FILE *lf = fopen(fn, "r"); char ln[256]; int pid = -1, q = 0, nrep = 0;
+                while (lf && fgets(ln, sizeof ln, lf)) { int id; double x, y; if (sscanf(ln, "L %d %lf %lf", &id, &x, &y) != 3 || id < 0 || id >= wpk.L.n) continue;
+                    if (id != pid) { pid = id; q = 0; } if (q < wpk.L.p[id].n) { wpk.L.p[id].xy[2 * q] = x; wpk.L.p[id].xy[2 * q + 1] = y; nrep++; } q++; }
+                if (lf) fclose(lf); fprintf(stderr, "ar_wload level %d: %d vertices replaced\n", k, nrep); } }
+            WlVorOut vo; memset(&vo, 0, sizeof vo); char verr[300] = ""; int vok = 1; CPaths W = { 0 };   /* W: this level's weave pockets (outer counter-clockwise, islands clockwise): the toolpaths' regions */
+            if (c3_weave_err) { snprintf(verr, sizeof verr, "%s", c3_weave_err); c3_weave_err = NULL; vok = 0; }
+            for (int a = 0; a < wpk.npk && vok; ) {
+                int e = a; while (e < wpk.npk && wpk.pk[e] >= 0) e++;
+                int nlp = e - a; CPath *lm = malloc(sizeof(CPath) * (nlp ? nlp : 1)); const CPath **lpm = malloc(sizeof(CPath *) * (nlp ? nlp : 1)); char **kp = malloc(sizeof(char *) * (nlp ? nlp : 1));
+                for (int t = 0; t < nlp; t++) { const CPath *L = &wpk.L.p[wpk.pk[a + t]]; kp[t] = malloc(L->n ? L->n : 1);
+                    if (L->n >= 3) wl_angle_keep(&ar_tg, L, z + Rc, 0.0, Rb, ar_cw, ar_mm, wpk.fl[wpk.pk[a + t]], -1, 1, 0, kp[t]);
+                    else for (int q = 0; q < L->n; q++) kp[t][q] = !(wpk.fl[wpk.pk[a + t]][q] & 0x80000000u);
+                    if (getenv("MCAM_AR_WDUMP")) { char fn[1100]; snprintf(fn, sizeof fn, "%s.%d", getenv("MCAM_AR_WDUMP"), k); FILE *wf = fopen(fn, "a");   /* testing: this level's weave loops, cam_cli areaweave's format (areaweave_cmp.py) */
+                        if (wf) { for (int q = 0; q < L->n; q++) fprintf(wf, "L %d %.17g %.17g %d %08x\n", wpk.pk[a + t], L->xy[2 * q], L->xy[2 * q + 1], kp[t][q], wpk.fl[wpk.pk[a + t]][q]); if (t == nlp - 1) fprintf(wf, "L -1\n"); fclose(wf); } }
+                    lm[t].n = L->n; lm[t].xy = malloc(sizeof(double) * 2 * (L->n ? L->n : 1)); for (int q = 0; q < 2 * L->n; q++) lm[t].xy[q] = L->xy[q] * ar_u; lpm[t] = &lm[t]; }
+                int wo = -1;
+                for (int t = 0; t < nlp; t++) { const CPath *L = &wpk.L.p[wpk.pk[a + t]]; if (L->n >= 3 && (wo < 0 || fabs(cl_area(L)) > fabs(cl_area(&wpk.L.p[wpk.pk[a + wo]])))) wo = t; }
+                W.p = realloc(W.p, sizeof(CPath) * ((size_t)W.n + nlp + 1));
+                for (int t = 0; t < nlp; t++) { const CPath *L = &wpk.L.p[wpk.pk[a + t]]; if (L->n < 3) continue;
+                    CPath *c = &W.p[W.n++]; c->n = L->n; c->xy = malloc(sizeof(double) * 2 * L->n); memcpy(c->xy, L->xy, sizeof(double) * 2 * L->n);
+                    if ((cl_area(c) > 0) != (t == wo)) reverse_loop(c); }
+                vok = wlvor_pocket(&ARV, lpm, kp, nlp, z * ar_u, ar_u, arc_tol * ar_u, &vo, verr, sizeof verr);
+                for (int t = 0; t < nlp; t++) { free(kp[t]); free(lm[t].xy); }
+                free(lm); free(lpm); free(kp);
+                a = e + 1;
+            }
+            wv_pockets_free(&wpk); cl_free(&forb); for (int i_ = 0; i_ < wraw.n; i_++) free(wfl[i_]); free(wfl); cl_free(&wraw);
+            for (int i = 0; vok && i < vo.L.n; i++) if (!vo.closed[i]) { snprintf(verr, sizeof verr, "an open Area Clearance pass from the Voronoi chain (its link): NOT DECODED"); vok = 0; }
+            if (!vok) { snprintf(op->error, sizeof op->error, "Area Roughing at Z %.4f: %s", z, verr); wlvor_out_free(&vo); cl_free(&W); okall = 0; break; }
+            if (cam3d_debug) fprintf(stderr, "  level %.4f: weave + Voronoi %d passes (%.2f s)\n", z, vo.L.n, (double)(clock() - c0) / CLOCKS_PER_SEC);
+            if (!vo.L.n) { wlvor_out_free(&vo); cl_free(&W); continue; }
+            /* the tool-centre region for the links / ramps: the containment less the slice (as the grid path) */
+            CPaths forb2 = c3_slice(&M, z - sz, Rb, z + Rc, Fo, spacing, bx, arc_tol);
+            CPaths T = forb2.n ? cl_bool(&C, &forb2, 2) : cl_bool(&C, NULL, 0);
+            cl_free(&forb2);
+            /* the passes with the specs' prerequisites, in the linker's order (cam2d_area.c am_order, FragOrderer 11.15; as cam_vorpass_replay) */
+            AreaMillPasses ps; wl_vor_to_passes(&vo, &ps);
+            double *vrd = vo.rdia; vo.rdia = NULL;   /* each pass's region diameter (wlvor_pocket: hv_copy_loop_dia) */
+            /* each pass's spans' arcs (WlVorOut.arc: the arc the span ENDING at a vertex lies on -> ai[q] = the span q -> q + 1), the centres appended to ar_arcc */
+            int **pai = calloc((size_t)ps.n + 1, sizeof(int *)), abase = ar_narc;
+            if (vo.narc) { ar_arcc = realloc(ar_arcc, sizeof(double) * 2 * ((size_t)ar_narc + vo.narc)); memcpy(ar_arcc + 2 * ar_narc, vo.arcc, sizeof(double) * 2 * (size_t)vo.narc); ar_narc += vo.narc; }
+            for (int i = 0; i < ps.n && vo.arc; i++) { int n_ = vo.L.p[i].n; pai[i] = malloc(sizeof(int) * ((size_t)n_ + 1));
+                for (int q = 0; q < n_; q++) { int a_ = vo.arc[i] ? vo.arc[i][(q + 1) % n_] : -1; pai[i][q] = a_ >= 0 ? a_ + abase : -1; } }
+            /* each Voronoi region's boundary: its t = 0 loops (the region copy offset by r', written with kinds 0x1e / 0x1f by FUN_180557f60, hmm_voronoi.h) = the CTessToolpath's
+               0x1e / 0x1f items that FUN_1803fe090 (hz l.2672-2990: item type - 0x1e < 2) takes the parents' test points from; outer counter-clockwise, islands clockwise (ar_parents) */
+            int rgb = nRg; Rg = realloc(Rg, sizeof(CPaths) * ((size_t)nRg + vo.nrg + 1));
+            for (int r = 0; r < vo.nrg; r++) { CPaths *g = &Rg[nRg + r]; g->n = 0; g->p = malloc(sizeof(CPath) * ((size_t)vo.L.n + 1)); int wo = -1;
+                for (int i = 0; i < vo.L.n; i++) if (vo.rgn[i] == r && vo.st && vo.st[i] == 0.0 && vo.closed[i] && vo.L.p[i].n >= 3) { CPath *c = &g->p[g->n++]; c->n = vo.L.p[i].n; c->xy = malloc(sizeof(double) * 2 * c->n); memcpy(c->xy, vo.L.p[i].xy, sizeof(double) * 2 * c->n);
+                    if (wo < 0 || fabs(cl_area(c)) > fabs(cl_area(&g->p[wo]))) wo = g->n - 1; }
+                for (int i = 0; i < g->n; i++) if ((cl_area(&g->p[i]) > 0) != (i == wo)) reverse_loop(&g->p[i]); }
+            nRg += vo.nrg;
+            int *vrg = vo.rgn; vo.rgn = NULL;
+            wlvor_out_free(&vo);
+            /* direction: the Voronoi passes run with the material on their left (a free-region pass's outer loop clockwise), as Waterline's (gen_waterline
+               below: Climb runs them reversed - waterline_oracle.sh); the Area Clearance plan sets LinkReverseDirection = !LinkClimbMilling (hmm_link.c
+               l.15693-15702), so with Climb (conventional = 0) ar_cut_level's reversal is pre-applied here and cancels for Conventional */
+            for (int i = 0; i < ps.n; i++) reverse_loop_ai(&ps.p[i].loops.p[0], pai[i]);
+            /* the passes of every level are ordered together (ar_order) and cut after the loop (ar_cut_passes) */
+            for (int i = 0; i < ps.n; i++) {
+                if (np == capP) P = realloc(P, sizeof(ArP) * (size_t)(capP = capP ? 2 * capP : 64));
+                ArP *q = &P[np++]; *q = (ArP){ ps.p[i].loops.p[0], ps.p[i].id + idb, ps.p[i].below >= 0 ? ps.p[i].below + idb : -1, ps.p[i].xbelow, ps.p[i].nxbelow, 0, nlv, z, vrd ? vrd[i] : 1e300 };
+                q->rg = vrg ? rgb + vrg[i] : -1; q->ai = pai[i];
+                for (int x = 0; x < q->nxb; x++) q->xb[x] += idb;
+                if (conventional) reverse_loop_ai(&q->c, q->ai);
+                free(ps.p[i].loops.p); }
+            idb += ps.n; free(ps.p); free(vrd); free(vrg); free(pai);
+            Wlv = realloc(Wlv, sizeof(CPaths) * ((size_t)nlv + 1)); Wlv[nlv] = W;
+            Tlv[nlv++] = T;
+            continue;
+        }
         CPaths forb = c3_slice(&M, z - sz, Rb, z + Rc, Fo, spacing, bx, arc_tol);   /* the weave Z = level - c, c = Eva +0x140 = ToolThicknessZ (FUN_1802f4c80): FUN_18040cf60 hz l.13009, FUN_180413d90 hz l.16662, set at CWeave +0x158 by FUN_1801298a0; a triangle counts when h = zmax - z_weave > 0 (FUN_1801295b0) */
         if (cam3d_debug) fprintf(stderr, "  level %.4f: slice %.2f s\n", z, (double)(clock() - c0) / CLOCKS_PER_SEC);
         CPaths T = forb.n ? cl_bool(core ? &big : &C, &forb, 2) : cl_bool(core ? &big : &C, NULL, 0);
@@ -2204,23 +3225,28 @@ static int gen_arearough(const McamFile *f, CamOp *op, MB *b) {
             fprintf(stderr, "  level %.4f: T %d loops (%d below R^2), area %.3f\n", z, T.n, nsmall, cl_total_area(&T)); }
         AreaMillPasses ps; clock_t c1 = clock();
         if (!area_mill_passes(&T, mn, mn, mx - mn, tau, arc_tol, unit, &ps)) { cl_free(&T); continue; }
+        if (ar_skip > 0) { ar_skip_small(&ps, &T, tol, ar_skip); if (!ps.n) { area_mill_passes_free(&ps); cl_free(&T); continue; } }   /* Skip pockets smaller than (ar_skip_small; the grid chain is ours, the region rule is 2D's) */
         if (cam3d_debug) fprintf(stderr, "  level %.4f: %d passes (%.2f s)\n", z, ps.n, (double)(clock() - c1) / CLOCKS_PER_SEC);
+        if (k == 0 && nz > 1) {   /* ExcludeFirstLevel (ar_exclude_first), these chains: the passes of a region at PosZHi that is a parent of one of the next level */
+            CPaths f1 = c3_slice(&M, zl[1] - sz, Rb, zl[1] + Rc, Fo, spacing, bx, arc_tol), T1 = f1.n ? cl_bool(core ? &big : &C, &f1, 2) : cl_bool(core ? &big : &C, NULL, 0);
+            cl_free(&f1); ar_first_kept(&ps, &T, &T1, unit); cl_free(&T1);
+            if (!ps.n) { area_mill_passes_free(&ps); cl_free(&T); continue; }
+        }
+        if (!core) {   /* Area Clearance (the grid chain, see arvor above): the passes cut by ar_cut_level */
+            ar_cut_level(b, &ps, &T, z, &zprev, &down, &npass, metric, unit, R, ramp_deg, plunge, feed, fp, ar_plr, ar_mrd, ar_stay, conventional, arc_tol, ar_zrise, ar_lrho, sd, &ar_Tprev);
+            area_mill_passes_free(&ps); cl_free(&T);
+            continue;
+        }
         CPaths Tl = cl_offset_nz(&T, 0.002 * (metric ? 1 : 1 / 25.4), arc_tol);
-        cl_free(&T);
         double z0 = zprev + 0.1 * unit;                                              /* the 2D port's measured ramp start above the previous level */
+        /* the ramp fragment of a pass entered from above (FUN_1801af630, area_mill.md 11.29): the candidates = this level's passes (the target's
+           toolpath group - one CTessToolpath per level is [inference], NOT DECODED); "from" = the pass cut before on this level */
+        int nca = 0; for (int i = 0; i < ps.n; i++) nca += ps.p[i].loops.n;
+        const CPath **cand = malloc(sizeof(CPath *) * (nca + 1)); nca = 0;
+        for (int i = 0; i < ps.n; i++) for (int q = 0; q < ps.p[i].loops.n; q++) cand[nca++] = &ps.p[i].loops.p[q];
         for (int i = 0; i < ps.n; i++) for (int q = 0; q < ps.p[i].loops.n; q++) {
             CPath *L = &ps.p[i].loops.p[q]; if (L->n < 3) continue;
             if (conventional) reverse_path(L);
-            if (!core) {   /* Area Clearance: closed passes */
-                if (down) { V3 e = lastp(b); rotate_to(L, e.x, e.y); }
-                if (down && seg_inside(&Tl, lastp(b).x, lastp(b).y, L->xy[0], L->xy[1])) mv(b, 0, L->xy[0], L->xy[1], z, feed);
-                else { if (down) { V3 e = lastp(b); mv(b, 1, e.x, e.y, fp, 0); }
-                    CPath rl = { malloc(sizeof(double) * 2 * L->n), L->n }; memcpy(rl.xy, L->xy, sizeof(double) * 2 * L->n);
-                    mv(b, 1, L->xy[0], L->xy[1], fp, 0); mv(b, 1, L->xy[0], L->xy[1], z0, 0);
-                    am_ramp(b, &rl, z0, z, R, ramp_deg, plunge); free(rl.xy); }
-                cut_loop(b, L, z, feed); down = 1; npass++;
-                continue;
-            }
             /* Core: the parts of the pass inside the trim region (open runs; a fully inside loop stays closed) */
             int n = L->n; char *in = malloc(n); int nin = 0;
             for (int j = 0; j < n; j++) { in[j] = (char)wl_inside(&Ct, L->xy[2 * j], L->xy[2 * j + 1]); nin += in[j]; }
@@ -2254,9 +3280,46 @@ static int gen_arearough(const McamFile *f, CamOp *op, MB *b) {
             }
             free(run); free(in);
         }
-        area_mill_passes_free(&ps); cl_free(&Tl);
+        area_mill_passes_free(&ps); cl_free(&Tl); cl_free(&T); free(cand);
         zprev = z;
     }
+    if (okall && np) {
+        char *par = NULL; int ntp = ar_toolpaths(P, np, Wlv, Rg, unit, &par), *ord = malloc(sizeof(int) * (size_t)np);
+        /* ExcludeFirstLevel's passes are ordered and entered with the others and dropped at their turn: mchmm.dll calls FUN_1801c05c0 (the entry point) on each of them, and the
+           next pass's entry is taken from the dropped pass's entry (HMM_TRACE=1801c05c0,18027a590:O,180279f90:O on area3d_ball.sh n6: calls 0-6 at the first level Z 1.025, call 7's
+           reference = call 6's result (21.29603, -6.0); formats/area_mill.md 11.111). So the order runs over all the passes, then the dropped ones leave it (hasref: the reference). */
+        if (getenv("MCAM_AR_FIRSTREF0") && !getenv("MCAM_AR_KEEPFIRST")) ntp = ar_exclude_first(P, &np, par, ntp);   /* testing: the old rule, dropped before the order (the red check) */
+        char *exm = calloc((size_t)np + 1, 1); int nex = getenv("MCAM_AR_KEEPFIRST") || getenv("MCAM_AR_FIRSTREF0") ? 0 : ar_first_mask(P, np, par, ntp, exm);   /* the variable: testing (area3d_first.sh's red case) */
+        double *ent = malloc(sizeof(double) * 2 * ((size_t)np + 1));
+        ar_order(P, np, par, ntp, ar_byz, 1, ar_sx, ar_sy, fp, 3.0 * ar_plr, 2.0 * mn * 1.1, ord, ent);
+        if (nex) {
+            int *nidx = malloc(sizeof(int) * ((size_t)np + 1)), k_ = 0, w_ = 0;
+            for (int i = 0; i < np; i++) nidx[i] = exm[i] ? -1 : k_++;
+            for (int n = 1; n < np; n++) if (!exm[ord[n]] && exm[ord[n - 1]]) { ArP *q_ = &P[ord[n]]; q_->hasref = 1; q_->rx = ent[2 * (n - 1)]; q_->ry = ent[2 * (n - 1) + 1]; }
+            for (int n = 0; n < np; n++) if (!exm[ord[n]]) ord[w_++] = nidx[ord[n]];
+            free(nidx);
+            ntp = ar_exclude_first(P, &np, par, ntp);   /* the same rule (ar_first_mask), compacted: P keeps its relative order, so ORD's remap above holds */
+        }
+        free(exm); free(ent);
+        /* Skip pockets smaller than (ArP.rd, above ar_skip_small): FUN_180193bf0 asks it when the pass's turn comes (after ExcludeFirstLevel), so the order is that of all the passes; a dropped pass
+           is neither cut nor a ramp candidate (FUN_1803a3bf0 moves it to the boundary collection; that it leaves the linker's toolpath group +0x440 is a guess, area_mill.md 11.106) */
+        int nkeep = np;
+        if (ar_skip > 0) { int w = 0;
+            for (int i = 0; i < np; i++) { if (P[ord[i]].rd <= ar_skip) { if (getenv("MCAM_AR_ORDER")) fprintf(stderr, "ardrop %d\n", ord[i]); P[ord[i]].rd = -1.0; } else ord[w++] = ord[i]; }
+            nkeep = w;
+            if (!w) { snprintf(op->error, sizeof op->error, "nothing to cut: every pocket (%d passes) is smaller than Skip pockets smaller than %g (McHmm FUN_180193bf0)", np, ar_skip); okall = 0; } }
+        ArCut A = { metric, ar_helix, R, unit, ar_hr, ramp_deg, plunge, feed, fp, ar_plr, ar_mrd, ar_stay, arc_tol, ar_zrise, ar_lrho, sd, ar_sx, ar_sy, ar_arcc };
+        if (getenv("MCAM_AR_ORDER")) for (int i = 0; i < nkeep; i++) { const ArP *q = &P[ord[i]]; double bb[4] = { 1e300, 1e300, -1e300, -1e300 };   /* testing */
+            for (int v = 0; v < q->c.n; v++) { bb[0] = fmin(bb[0], q->c.xy[2 * v]); bb[1] = fmin(bb[1], q->c.xy[2 * v + 1]); bb[2] = fmax(bb[2], q->c.xy[2 * v]); bb[3] = fmax(bb[3], q->c.xy[2 * v + 1]); }
+            fprintf(stderr, "arpass %d z %.5f tp %d par %d box %.5f %.5f %.5f %.5f area %.5f p0 %.5f %.5f\n", ord[i], q->z, q->tp, ({ int o_ = -1; for (int o = 0; o < ntp; o++) if (par[(size_t)q->tp * ntp + o]) o_ = o; o_; }), bb[0], bb[1], bb[2], bb[3], cl_area(&q->c), q->c.xy[0], q->c.xy[1]); }
+        if (okall) okall = ar_cut_passes(b, P, np, ord, nkeep, par, ntp, Tlv, Rg, nlv, &A, op->error, sizeof op->error); npass += nkeep;
+        free(ord); free(par);
+    }
+    for (int i = 0; i < np; i++) { free(P[i].c.xy); free(P[i].xb); free(P[i].ai); }
+    free(ar_arcc);
+    free(P); for (int i = 0; i < nlv; i++) { cl_free(&Tlv[i]); cl_free(&Wlv[i]); }
+    free(Tlv); free(Wlv); for (int i = 0; i < nRg; i++) cl_free(&Rg[i]); free(Rg);
+    cl_free(&ar_Tprev);
     cl_free(&C); cl_free(&Ct); cl_free(&big); c3_mesh_free(&M); free(zl);
     if (!okall) return 0;
     if (!npass || !b->n) { snprintf(op->error, sizeof op->error, "nothing to cut (%d levels)", nz); return 0; }

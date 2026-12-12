@@ -344,6 +344,16 @@ project (hst3d_port_plan.md step 9 "3+" sessions is an underestimate).
 ### 2.5 Oracle
 TUTORIAL 7 (METRIC 24328 moves / inch 17346 moves), op 6, in the 2017 and X9 copies (scan3d.tsv); fields in the 2.2 table.
 
+### 2.6 Size survey (2026-12-11; call trees in decomp/mckernel_all.c, shared CRT / STL / geometry helpers included)
+- Building Hybrid from our Waterline + Scallop would not be Mastercam's: neither its passes nor its region split come from mchmm, which only
+  links imported passes (2.1). So it stays greyed.
+- Whole job FUN_1800882e0: 2529 functions, 130k lines. Z cuts FUN_180086730 -> FUN_180041ef4: 707 functions, of which ~7.6k lines lie in the
+  engine's own address ranges (0x180037000-0x180070000, 0x180083000-0x180090000); scallop FUN_1800868e0 / FUN_1800520dc: 1638, ~15.5k
+  lines there. APT writer FUN_180088748: 38; merge FUN_18008c930: 254; order FUN_18008cdc8: 195.
+- First step for a port: FUN_180041ef4, in order FUN_18004de3c (reads tmpmm5.tmp), FUN_18004d134, FUN_18004ded4, FUN_180044678,
+  FUN_18004d214, FUN_180045c3c, FUN_180043628, FUN_180045f44 -> emmrigid.tmp / emmzcuts.tmp / tmptc.tmp. No peloader harness for
+  mckernel.dll yet; without one its temp files cannot be compared. tmpmm5.tmp's writer for op 132 is unknown.
+
 ## 3. Port (2026-10-26, viewer/cam3d_finish.c gen_hstproject)
 - NCI and Curves modes per 1.7: NCI = the source op's cut polylines from this part's toolpath points (its rapids split them), XY only; Curves =
   the op's chains (cam_chain_polyline at the op's tolerance; closed ones back to their start), no containment; each one pass through

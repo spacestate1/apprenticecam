@@ -78,6 +78,7 @@ void pv_end(CamOp *job, int ok, int cancelled) {
     if (cancelled) { job_free(job); pp_pv_forget(); return; }
     if (pv_job) { job_free(pv_job); free(pv_job); pv_job = NULL; }
     pv_on = 1;                                         /* this[0x9c30] = 1 (before bnci_section) */
+    gen_report(job, ok);                               /* T1: the preview computes through bnci_ctour too - 2388 boxes; T1-2 our box on a failure */
     if (!ok) { snprintf(cam_msg, sizeof cam_msg, "%s failed: %s", cam_op_label(&pending), job->error); job_free(job); }
     else {
         pv_job = malloc(sizeof *pv_job); *pv_job = *job;
@@ -100,7 +101,7 @@ int pv_has_job(void) { return pv_on && pv_job != NULL; }
 void pv_commit(void) {
     CamOp *j = pv_job; pv_job = NULL;
     if (!j) { pv_clear(); return; }
-    gen_end(j, 1, 0); free(j);                          /* pending = the computed op -> gen_commit */
+    gen_report_quiet = 1; gen_end(j, 1, 0); gen_report_quiet = 0; free(j);   /* pending = the computed op -> gen_commit (reported at the preview, T1) */
     pv_clear();
 }
 /* OK, a change since the preview outside the BnciUpdate mask: the previewed op committed, then dirty with the dialog's values */

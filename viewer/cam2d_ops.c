@@ -125,7 +125,7 @@ int nc_cutter_comp_on(void);   /* nc_post.c: MCAM_CUTTER_COMP=1 (formats/post.md
 static int mc_common_ok(CamOp *op, const char *what) {
     const CamParams *p = &op->p;
     if (!p->mc_ok) { snprintf(op->error, sizeof op->error, "%s: no Mastercam operation record to take its parameters from (stored op or the Mill_*.mcam-defaults default op)", what); return 0; }
-    if (cc_in_control_only(p->mc_comp) && !(p->type == CAM_SLOT && nc_cutter_comp_on())) {   /* batch 7: Slot Mill with the switch (slot_chain) */   /* the engines then leave the offset to G41 / G42 (cc_control_gcode), which this program's post does not write */
+    if (cc_in_control_only(p->mc_comp) && !((p->type == CAM_SLOT || p->type == CAM_CIRCLE) && nc_cutter_comp_on())) {   /* batch 7: Slot Mill with the switch (slot_chain); CC-1 (2026-12-06): Circle Mill too (cm_cc_tag) */   /* the engines then leave the offset to G41 / G42 (cc_control_gcode), which this program's post does not write */
         snprintf(op->error, sizeof op->error, "%s: compensation 'control' (G41/G42 in the control) is not output by this program; use computer, wear or off", what); return 0; }
     return 1;
 }
@@ -250,9 +250,13 @@ static void mw_arc(MB *b, const CamParams *p, const MRec *r) {
 /* one record list out: first record by a plunge when the tool is up (force_plunge: retract first if it is down),
    else fed to; (sx, sy) = where an arc that comes first starts */
 static _Thread_local int g_mw_rec1;   /* mw_out: the index of the first move written for record 1 (the second record) */
+/* mw_out with g_mw_recs set: g_mw_recs[i] = the index of the first move written for record i, g_mw_recs[l->n] = b->n after the
+   list (record i wrote the moves g_mw_recs[i] .. g_mw_recs[i + 1] - 1; none when equal; record 0 by a plunge: the plunge's moves) */
+static _Thread_local int *g_mw_recs;
 static void mw_out(MB *b, const CamParams *p, MW *w, const MList *l, int force_plunge, double sx, double sy) {
     g_mw_rec1 = -1;
     if (!l->n) return;
+    if (g_mw_recs) g_mw_recs[0] = b->n;
     if (force_plunge) mw_retract(b, p, w);
     const MRec *r0 = &l->r[0];
     int i = 0;
@@ -263,8 +267,10 @@ static void mw_out(MB *b, const CamParams *p, MW *w, const MList *l, int force_p
     for (; i < l->n; i++) {
         const MRec *r = &l->r[i];
         if (i == 1) g_mw_rec1 = b->n;
+        if (g_mw_recs) g_mw_recs[i] = b->n;
         if (r->k == 'A') mw_arc(b, p, r); else mw_line(b, r->x, r->y, r->z, r->feed);
     }
+    if (g_mw_recs) g_mw_recs[l->n] = b->n;
 }
 
 /* ------------------------------------------------------------------------------------------------ slot mill */
@@ -842,7 +848,8 @@ static int mcce_arc_ln_arc(double cx, double cy, double ex, double ey, int ccw, 
     if (!n) pc[n++] = q[1];
     return n;
 }
-typedef struct { int trans; double ang; } CmState;   /* DAT_1804f125c (a transition led into this circle), DAT_1804f1278 */
+typedef struct { int trans; double ang; int lc; } CmState;   /* DAT_1804f125c (a transition led into this circle), DAT_1804f1278;
+                                                               lc: the last circle's entry lead count (FUN_1800409f0 param_8, cm_cc_tag) */
 /* §3.3 FUN_1800409f0(c, R, z, cw, list, .., turn limit param_7 = 50 (dis 0x18004028a), .., out point param_9,
    .., next spacing param_12, first param_13, last param_14) */
 static int cm_circle(CamOp *op, double cx, double cy, double R, double z, int first, int last, double next, CmState *st,
@@ -861,6 +868,9 @@ static int cm_circle(CamOp *op, double cx, double cy, double R, double z, int fi
     PT(cx, cy, Rp - rl, a, q1x, q1y); PT(cx, cy, Rp - rl, ae, q2x, q2y);
     PT(cx, cy, Rp, a, sx, sy); PT(cx, cy, Rp, ae, ex, ey);
     PT(q1x, q1y, rl, a - sw, pix, piy); PT(q2x, q2y, rl, ae + sw, pox, poy);
+    /* param_8 (local_1e0, l.45855-45870): 0, then for an entry 1 with the centre line (local_227 = 0x1260), + 1 with the perpendicular
+       line (local_228 = 0x1261), at least 1; both flags 0 without leads (l.45777-45785) */
+    st->lc = (first || !st->trans) ? (ctr + perp < 1 ? 1 : ctr + perp) : 0;
     if (first || !st->trans) {   /* entry */
         if (ctr) ml_line(ml, cx, cy, z, F);
         if (perp) ml_line(ml, q1x, q1y, z, F);
@@ -978,6 +988,27 @@ static int cm_rough(const CamParams *p, double cx, double cy, double Rr, double 
     return 1;
 }
 
+/* CC-1 (user decision 2026-12-06): the circle writer FUN_180042070 (decomp/mcmill_all.c l.46421) with param_4 set - the finish
+   circles, call 0x180040558 (r9b = 1); the roughing spiral's call 0x180041fbd passes 0 - puts cc_control_gcode (mccore
+   cc_control_gcode_2: Control / Wear left 41 right 42 by 0x5d2, Reverse wear swapped) on list record param_5 and 0x8c (140, then
+   stop_cc) on record n - param_5 when cc_in_control(op +0x568) (l.46580-46603); param_5 = -0x74(%rbp) = FUN_1800409f0's param_8,
+   the entry lead count (CmState.lc). As Slot / Thread Mill (B7-4): written with MCAM_CUTTER_COMP=1 only. The code goes on the
+   record's first move, the 140 on its last (a record that wrote no move: none) */
+static void cm_cc_tag(MB *b, const CamParams *p, const int *rec, int n, int lc) {
+    if (!cc_in_control(p->mc_comp) || !nc_cutter_comp_on()) return;
+    int g = (p->mc_comp == 3) ? (p->mc_comp_right ? 41 : 42) : (p->mc_comp_right ? 42 : 41);
+    if (lc >= 0 && lc < n && rec[lc + 1] > rec[lc]) b->m[rec[lc]].cc = g;
+    int k = n - lc;   /* `else if` (l.46582-46590): the record that gets the code gets no 140 (n = 2 lc: one record, the code only) */
+    if (k != lc && k >= 0 && k < n && rec[k + 1] > rec[k]) b->m[rec[k + 1] - 1].cc = 140;
+}
+static void cm_out(MB *b, const CamParams *p, MW *w, const MList *l, int lc) {   /* mw_out + cm_cc_tag */
+    int *rec = xmalloc((l->n + 1) * sizeof(int));
+    for (int i = 0; i <= l->n; i++) rec[i] = b->n;
+    g_mw_recs = rec; mw_out(b, p, w, l, 0, 0, 0); g_mw_recs = NULL;
+    if (l->n) cm_cc_tag(b, p, rec, l->n, lc);
+    free(rec);
+}
+
 static int gen_circlemill(CamOp *op, MB *b) {
     CamParams *p = &op->p;
     if (!mc_common_ok(op, "Circle Mill")) return 0;
@@ -1010,6 +1041,7 @@ static int gen_circlemill(CamOp *op, MB *b) {
             MList c0 = { 0 }; double ox, oy, R0 = R - mpass_off(&xy, 0);
             /* a failing circle 0 (0xa56) ends this point (*param_2 = 0, break); one of the later circles ends the op */
             if (!cm_circle(op, cx, cy, R0, z, 1, nxy < 2, NEXTSP(1), &cs, &c0, &ox, &oy)) { free(c0.r); break; }
+            int lc0 = cs.lc;
             int skip = 0;
             if (mcb(p, 0x1262)) {   /* §3.4 roughing spiral */
                 double r = R0 - D * 0.5 - rsp;
@@ -1022,10 +1054,10 @@ static int gen_circlemill(CamOp *op, MB *b) {
             }
             if (skip) { free(c0.r); break; }
             for (int j = 0; j < nxy; j++) {
-                if (j == 0) { mw_out(b, p, &w, &c0, 0, 0, 0); continue; }
+                if (j == 0) { cm_out(b, p, &w, &c0, lc0); continue; }
                 MList cj = { 0 }; double jx, jy;
                 if (!cm_circle(op, cx, cy, R - mpass_off(&xy, j), z, 0, j == nxy - 1, NEXTSP(j + 1), &cs, &cj, &jx, &jy)) { free(cj.r); free(c0.r); return 0; }
-                mw_out(b, p, &w, &cj, 0, 0, 0); free(cj.r);
+                cm_out(b, p, &w, &cj, cs.lc); free(cj.r);
             }
             free(c0.r);
             if (mcb(p, 0x1262) || nxy >= 1) T = z;

@@ -94,8 +94,8 @@ target tag app+0x2db8 / eptr app+0x2b0 (= P+0x08); edit flag app+0x20; arrow-dra
    does, and such a group is flagged. Of several bodies: smallest mean of min(|far side - chain plane|, |near side - chain plane|)
    (`FUN_1800d9d40`), within tol the fewest flags. `PsClashTest` (0x1800308d0) returns 1 for no clash or a type-0 clash and 3 for any
    other clash. **Inference, not decoded:** touching without shared volume is treated as no clash, on the assumption that this is
-   Parasolid's type 0 (no Parasolid header in the files). No real Mastercam run compared. `FUN_1800da050` (Automatically determine
-   operation type, run right after) is not ported.
+   Parasolid's type 0 (no Parasolid header in the files). No real Mastercam run compared. `FUN_1800da050` (run right after) is
+   Calculate minimum distance (4.4), not the operation type (corrected 2026-12-09).
 7. `FUN_180165220`: Parasolid mark at app+0x114 (`FUN_18004f970` -> `PK_MARK_create`), app+0x131 = 1.
 
 ### 1.2 Chain selection (`FUN_1800dc600`)
@@ -350,6 +350,14 @@ Apply (1.6).
   the extrusion direction, length 0.1 x viewport height in pixels, offset = Distance (`FUN_1800dfcb0`, `FUN_1800d9330`);
   flags 2 / 4 = Direction 1 / Direction 2 thickness arrows, only while Thin Wall is on and the direction includes that
   side (`FUN_1800e0110`). Dragging: 1.3. Chain-direction display / colours of the arrows **NOT DECODED**.
+  Added 2026-12-09 (CncGaf::GrArrow, `decomp/extrude/grarrow.c` from gafgr.dll): `FUN_1800dfcb0` builds the distance arrow
+  from the **last** chain's record only (`local_a8 - 1`); SetOffset(value) = GrRuler::SetTranslation, so the arrow sits at
+  anchor + Distance x direction (its tail at the far end of the extrusion), SetLength(0.1 x get_n_y_pixels(), false) =
+  screen-constant; no SetColor -> the GrArrow default UtColor(0x1a, 0x1a, 0xff) (ctor 0x10e08090, slot +0x70); the
+  thin-wall arrows SetColor(0) / their decoded red / green. The offset is the FUN_1800d9330 record's length = |app+0x2e10|
+  (the drag accumulator: FUN_1800dc150 adds GrRefArrow::GetRefPntOffset after a drag; FUN_1800df0c0 folds it into Distance)
+  + Distance (+0x2c0) - the method is not read, so with Through all the arrow stays at chain start + the Distance field. Cone / cylinder proportions NOT DECODED (line shaft + head
+  here). Seen the same in a Mastercam 2017 tutorial (video pPSue54HhpI 3:02-3:37; confirmation only).
 - Reverse one chain: click it in the graphics (event 2, `FUN_1800dde10`) or list menu Reverse (0x326). Reverse all:
   the button toggles P+0x39.
 
@@ -425,10 +433,32 @@ chains (tooltip DraftEndsCheckBox_ToolTip; code passes it to ps_sweep_wire). Err
   by the automatic search (1.1 step 6). Choosing a target while the type is Create switches it to Cut and the name to
   "Extrude Cut" (`FUN_1800ddf50`).
 
-### 4.8 Automatically determine operation type (`FUN_1800d96f0`)
-Uses the target (or all visible bodies), `FUN_1800da960` picks a body; per chain interval pairs: one with start < -tol
-and end > tol -> Cut (1); otherwise `FUN_1800d8ce0` classifies -> Cut or Boss (2); no body -> Create (0). Then the
-default name for the type and the panel are refreshed. Exact classification **NOT DECODED**.
+### 4.8 Automatically determine operation type (`FUN_1800d96f0`; decoded 2026-12-09, ported: `ex_auto_type` + `ocs_auto_body`)
+When: `FUN_180131d10` posts 0x328 on every panel property change while `FUN_1801307a0` holds - a new op, >= 1 visible solid,
+dialog mode (+0x16e8) == 2 with AutoOpTypeEnabled (vt +0x58) and AutoOpTypeChecked (vt +0x48), or mode == 1. The mode is 2 from the
+dialog ctor (`FUN_18012fe70`); its only writer `FUN_180131f90` is used by `FUN_1800dd1d0`, `FUN_1800ddab0`, `FUN_1800dced0` to set 0
+around their own refresh and restore it. 0x328 -> `FUN_1800dced0`: `FUN_1800d96f0` unless a thin-wall arrow is being dragged
+(app+0x3c8 >= 2), then the usual refresh (0x390(flags) in mode 0).
+1. No chain -> nothing. Bodies: the target when one is set (tag app+0x2db8 and P+8), else every visible body (`FUN_1800bbf50`;
+   AutoOpTypeEnabled needs a target, so in practice the target).
+2. `FUN_1800da960(app, bodies, op, 0, 1, 0)`, op = the panel's P with the method forced to Distance (local_e8 = 0 lands at P+0x10)
+   and its own Distance: param_4 = 0 -> no reversed tools, so a body stays only if every group's tool clashes with it; the
+   selection otherwise as 1.1 step 6. None (or `get_ent_from_eptr` fails) -> type Create (0). Else that body becomes the target.
+3. The body's CVisBody+0x30 pairs, one per clashing group k, taken from record k of `FUN_1800dc090` -> `FUN_1800d9330` (per chain:
+   anchor = the chain start `FUN_18000b800`, direction = the chain's, negated for Reverse all; length |app+0x2e10| + Distance) and
+   `FUN_1800d9d40`: `sld_find_extreme` of the whole body along the direction (param_5 = the max point, kept from -1e38; param_7 = the
+   min, from +1e38; points negated when find_view_k's Z is -n, undone by negating the anchor's view Z) -> (s0, s1) = (min, max) of
+   (P - anchor) . direction.
+4. Any pair with s0 + tol < 0 and s1 - tol > 0 (the body straddles the chain plane) -> Cut (1), done.
+5. Else D = P+0x18 (Distance); b2 = b1 = true; per pair with |s0| >= tol or |s1| >= tol: r = `FUN_1800d8ce0`(D, pair) = 2 if D
+   is outside [min, max], 1 if strictly inside, else 0; r 0 becomes 1 when s1 > 0 and |D - s1| < tol (but still clears b2);
+   r 1 clears b2, r 2 clears b1. r 1 with b1 -> type Cut, next pair; otherwise if b2 -> type Boss (2), next pair; else stop
+   (the type as it stands). A pair with both under tol: type Boss if b2, else b1 (Cut / Create).
+6. `FUN_1800db220`: the default name for the type when the name is one of the three defaults; the panel is set by
+   `FUN_180132310`, which clears the observer flag (UtPushValue<bool> on dialog+0x1689) while it pushes - so the OperationType
+   change does not clear AutoOpTypeChecked (a user's own type change does: 2.3).
+Port: the pairs from the body's tight box in a frame at the anchor with Z = the direction (as SLN-13). Consequence of the
+PsClashTest inference (1.1 step 6): a boss drawn on the top face, going up, only touches the body -> no body -> Create.
 
 ### 4.9 Round edges (2026-10-21, the AutoCursor's circle edges on bodies made here)
 Mastercam's Extrude builds Parasolid curves from the chain (ps_chain_to_ps_curves -> ps_curve_to_ps_curve ->

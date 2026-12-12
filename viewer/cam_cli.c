@@ -22,8 +22,11 @@
  *        cam_cli PART.mcx-9 probe-edit OUT.archive [--op ID ...] [--set OP:STMT:PROPHEX=VALUE ...] (the probe program with edits)
  *
  * Subcommands (each is one cmd_* function below, its options described there; main picks it):
- *   without a part:  sobool A B, sooff A B, chktrim-test, nci-filter IN OUT ...
- *   on a part:       bpinfo, vsim, nci-filterpost, post, reverse, areaparams, nciw-replace, nciw, fileop, stockmodel,
+ *   without a part:  sobool A B, sooff A B, encoff A B, chktrim-test, nci-filter IN OUT ..., areacore-model MODEL D MIN MAX [TOL],
+ *                    arealink-check HMM MODEL D PLR STAY [TOL], areacore-run MODEL D MIN MAX PLR STAY CLIMB [TOL]
+ *                    areaweave STL D RC TOL Z PCO X0 Y0 X1 Y1
+ *                    vorpass-replay HMMERR S1 E1 TAU1 S E TAU MAXRAD PUSHUP PUSHLIM STEPTOL PCO P9 PREC RAB SX SY PLR MINOFF
+ *   on a part:       bpinfo, vsim, nci-filterpost, post, reverse, areaparams, areacore, nciw-replace, nciw, fileop, stockmodel,
  *                    tprefs, saveref, list, ents
  *   anything else:   an operation type name (the names[] table in cmd_operation: contour, pocket, drill, ...) on the
  *                    chains given as CHAIN[,CHAIN..] or ids:...
@@ -35,11 +38,15 @@
 #include <string.h>
 #include "platform.h"
 #include "cam2d.h"
+#include "am_troch.h"
 #include "toollib.h"
 #include "offset.h"
 #include "mcam_saveops.h"
 #include "xt_mesh.h"
+#include "fbm_drill.h"
+#include "fbm_op.h"
 #include "cam_fileop.h"
+#include "sldtoolp.h"
 #include "nc_post.h"
 #include "backplot.h"
 #include "probe_data.h"
@@ -51,7 +58,10 @@
 #include "nci_write.h"
 #include "stockmodel.h"
 #include "mcce_ctour.h"
+#include "mcce_dyn.h"   /* mcce_encoff_file */
 #include "lathe_axis.h"
+#include "feedspeed.h"
+#include "mx_curve5ax_regen.h"
 
 /* ------------------------------------------------------------------------------------------------ constants */
 
@@ -120,6 +130,7 @@ static int op_index_by_id(const McamFile *f, int id) {
 /* Appends a hole (centre X, Y, diameter D) to OP. */
 static void add_hole(CamOp *op, double x, double y, double d) {
     op->holes = realloc(op->holes, (op->nholes + 1) * sizeof(Hole));
+    memset(&op->holes[op->nholes], 0, sizeof(Hole));
     op->holes[op->nholes].x = x;
     op->holes[op->nholes].y = y;
     op->holes[op->nholes].d = d;
@@ -691,9 +702,11 @@ static int cmd_nci_filter(int argc, char **argv) {
 /* bpinfo: backplot motion list + Info tab values (formats/backplot.md). Returns the exit code. */
 static int cmd_bpinfo(McamFile *f) {
     NcMotion *mo;
-    int nm = nc_motions(f, NULL, 0, NULL, &mo);
+    NcFrame *fr;
+    int nfr, nm = nc_motions_bp(f, NULL, 0, NULL, &mo, &fr, &nfr);
     Backplot bp;
     bp_init(&bp, mo, nm);
+    bp_planes(&bp, fr, nfr);
     BpInfo in;
     bp_info(&bp, &in);
     int k[6] = { 0 };                                  /* motions by kind */
@@ -740,7 +753,7 @@ static int vsim_ops_top(McamFile *f, double *ztop) {
 /* vsim, VSIM_MESH set: prints the stock mesh's vertex count and box. */
 static void vsim_mesh_report(VF *v) {
     float *mv = NULL;
-    int vn = vf_mesh(v, NULL, NULL, &mv);
+    int vn = vf_mesh(v, NULL, NULL, 0, NULL, &mv);
     float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
     int bad = 0;
     for (int i = 0; i < vn; i++) {
@@ -773,10 +786,12 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
             pgm = argv[++i];
     }
     NcMotion *mo;
-    int nm = nc_motions(f, NULL, 0, NULL, &mo);
+    NcFrame *fr;
+    int nfr, nm = nc_motions_fr(f, NULL, 0, NULL, &mo, &fr, &nfr);
     if (nm <= 0) {
         printf("vsim: no motions\n");
         free(mo);
+        free(fr);
         return 1;
     }
     double maxr = 0, mind = 1e300;                     /* the largest tool radius, the smallest diameter */
@@ -792,7 +807,7 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
     double ztop = 0;
     int have_top = vsim_ops_top(f, &ztop);
     double box[6];
-    if (!vf_stock_box(f, mo, nm, maxr, have_top ? ztop : NAN, box)) {
+    if (!vf_stock_box(f, mo, nm, fr, maxr, have_top ? ztop : NAN, 1, box)) {
         printf("vsim: no stock box\n");
         free(mo);
         return 1;
@@ -805,7 +820,7 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
     VF *v = vf_new(box[0], box[1], box[3], box[4], box[5], box[2], cell);
     printf("vsim: stock %.3f..%.3f x %.3f..%.3f, z %.3f..%.3f; %d x %d cells of %.4f\n",
            box[0], box[3], box[1], box[4], box[2], box[5], v->nx, v->ny, cell);
-    VfTool vt[256];
+    static VfTool vt[256];
     int have[256] = { 0 };         /* by tool number */
     int curop = -1;
     double vol0 = 0;
@@ -824,7 +839,7 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
         if (!have[tl->num])
             have[tl->num] = vf_tool(tl, &vt[tl->num]);
         if (have[tl->num])
-            vf_cut(v, &vt[tl->num], &mo[i]);
+            vf_cut(v, &vt[tl->num], &mo[i], mo[i].frame ? &fr[mo[i].frame] : NULL);
     }
     printf("vsim: removed %.2f total, %d rapid-collision warning(s)\n", vf_volume_removed(v), v->nwarn);
     for (int i = 0; i < v->nwarn && i < 8; i++)
@@ -834,8 +849,8 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
         fprintf(o, "P5 %d %d 255\n", v->nx, v->ny);
         for (int j = v->ny - 1; j >= 0; j--)
             for (int i = 0; i < v->nx; i++) {
-                double t = (v->z[(size_t)j * v->nx + i] - v->zbot) / (v->ztop - v->zbot);
-                fputc((int)(t * 255), o);
+                double t = (vf_top(v, (size_t)j * v->nx + i, NULL) - v->zbot) / (v->ztop - v->zbot);
+                fputc(t > 0 ? (int)(t * 255) : 0, o);
             }
         fclose(o);
     }
@@ -843,6 +858,7 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
         vsim_mesh_report(v);
     vf_free(v);
     free(mo);
+    free(fr);
     return 0;
 }
 
@@ -976,7 +992,7 @@ static int cmd_areaparams(McamFile *f, char **argv) {
             printf("mode %d: %s (0x%x), %s (0x%x)%s; tol %g, scale %g%s\n", m.mode, m.passes_plan, m.passes_id,
                    m.linking_plan, m.linking_id,
                    m.edit_to_boundaries ? " + Edit Passes to Boundaries (0x1416)" : "", m.tol, m.scale,
-                   m.expansion_not_decoded ? " (CoreRoughingExpansionX/Y NOT DECODED for mode 0)" : "");
+                   m.expansion_not_decoded ? " (CoreRoughingExpansionX/Y: 1.0 placeholders, mode 0 takes them from the layer boxes - cam_cli PART areacore ID)" : "");
             for (int k = 0; k < m.n; k++)
                 printf("  %s = %.9g\n", m.p[k].name, m.p[k].value);
             return 0;
@@ -1023,9 +1039,10 @@ static int cmd_nciw_replace(McamFile *f, char **argv) {
     return ok ? rc : 1;
 }
 
-/* nciw <op id> OUT [--sof X,Y,Z]: the NCI writer (nci_write.c) on a stored op's own record - the section from the op
+/* nciw <op id> OUT [--sof X,Y,Z] [--set / --rp / --rec as fileop]: the NCI writer (nci_write.c) on a stored op's own record - the section from the op
    regenerated here (fileop), or with --sof the -2 + section-start records alone at that first position
    (tools/tests/nciw_oracle.py). Returns the exit code. */
+static void fileop_edits(CamParams *p, int argc, char **argv);
 static int cmd_nciw(McamFile *f, int argc, char **argv) {
     int id = atoi(argv[3]);
     double first[3];
@@ -1055,6 +1072,7 @@ static int cmd_nciw(McamFile *f, int argc, char **argv) {
             printf("FAILED: %s\n", err);
             return 1;
         }
+        fileop_edits(&op.p, argc, argv);   /* ours (test tooling, ccomp-audit 2026-12-06): fileop's --set / --rp / --rec edits */
         if (!cam_generate(f, &op)) {
             printf("FAILED: %s\n", op.error);
             return 1;
@@ -1096,7 +1114,118 @@ static void fileop_edits(CamParams *p, int argc, char **argv) {
     cli_lead_mirror(p);
 }
 
+/* fileop on a stored Multiaxis Curve op (opcode 29; user decision MC-4 (b), formats/mx_curve5ax.md 10): its g 11 records regenerated
+   (mx_curve5ax_regen.c) into its NCI section, or the refusal with the reason. Options: --recs F (the records as wr_five_axis receives them,
+   %a, as tools/peloader --c5full prints them), --moves-full F (each record's tip as a move: rapid = feed -2, the --moves-full columns),
+   --nci F (the section bytes), --post F (the part's post with the section in place), --mcam F (the part saved with it). */
+static int fileop_mx_curve(McamFile *f, int idx, int argc, char **argv) {
+    uint8_t *sec; size_t n; MxC5Recs R; char err[600];
+    if (!mx_c5_regen_section(f, idx, &sec, &n, &R, err, sizeof err)) {
+        printf("FAILED: %s; the operation stays as stored\n", err);
+        return 1;
+    }
+    printf("Multiaxis Curve (To point, 5-axis): regenerated, %d g 11 records (formats/mx_curve5ax.md 10)\n", R.n);
+    for (int i = 4; i + 1 < argc; i++) {
+        const char *a = argv[i], *path = argv[i + 1];
+        if (!strcmp(a, "--recs") || !strcmp(a, "--moves-full")) {
+            FILE *o = fopen(path, "w");
+            for (int k = 0; o && k < R.n; k++) {
+                const MxC5Rec *r = &R.r[k];
+                if (a[2] == 'r')
+                    fprintf(o, "REC %d %d %a  tip %a %a %a  axp %a %a %a  u %a %a %a\n", r->code, (int16_t)r->kind, r->feed, r->tip[0], r->tip[1],
+                            r->tip[2], r->axp[0], r->axp[1], r->axp[2], r->u[0], r->u[1], r->u[2]);
+                else
+                    fprintf(o, "%.17g %.17g %.17g %d %d %d %.17g %.17g %.17g\n", r->tip[0], r->tip[1], r->tip[2], r->feed == -2.0, 0, 0, 0.0, 0.0,
+                            r->feed);
+            }
+            if (o) fclose(o);
+        } else if (!strcmp(a, "--nci")) {
+            FILE *o = fopen(path, "wb");
+            if (o) { fwrite(sec, 1, n, o); fclose(o); }
+        }
+    }
+    mx_c5_recs_free(&R);
+    mcam_op_set_nci(f, idx, sec, n);                    /* as the app's Regenerate (core_ui cui_dirty.c): the section in place */
+    f->ops[idx].regen = 0; f->ops[idx].stale = 0; f->ops[idx].nci_regen = 1;
+    for (int i = 4; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--post")) {
+            FILE *o = fopen(argv[i + 1], "w");
+            NcPostOpts po = { "r180", NULL, NULL };
+            char perr[300];
+            if (!o) return 1;
+            int ok = nc_post_part(o, f, NULL, 0, &po, perr, sizeof perr);
+            fclose(o);
+            if (!ok) { printf("post: %s\n", perr); return 1; }
+        }
+    for (int i = 4; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--mcam")) {
+            char msg[700];
+            int ok = mcam_save_with_ops(argv[1], argv[i + 1], f, NULL, 0, msg, sizeof msg);
+            printf("%s\n", msg);
+            if (!ok) return 1;
+        }
+    return 0;
+}
+
 /* fileop <op id> [--moves F] [--nc F]: regenerate a stored op. Returns the exit code. */
+static void fbm_say(void *u, const char *s) { (void)u; printf("message: %s\n", s); }
+static void fbm_group_say(const McamFile *f, const FbmOp *o) {
+    const char *nm = "?"; for (int a = 0; a < f->nmga; a++) if (f->mga[a].tid == o->grp) nm = f->mga[a].tname;
+    for (int k = 0; !strcmp(nm, "?") && k < f->nlgrp && k < f->ngrp_names; k++) if (f->lgrp[k].id == o->grp) nm = f->grp_names[k];
+    printf("group %d \"%s\" in machine group %d%s\n", o->grp, nm, o->mgrp, o->grp_new ? " (made)" : " (kept)");
+}
+/* ours (tests): an FBM Drill op made on a solid and saved; BLOCKOFF=VALUE (hex offset in the op's block, +0x11c0) changes a setting first (a value with a '.' = a double) */
+static int cmd_fbm_op(McamFile *f, int argc, char **argv) {
+    int solid = -1; char err[400] = ""; uint32_t rn = 0; int metric = mcam_is_metric(f);
+    const uint8_t *d = cam_default_rec_opcode(136, -1, metric, &rn); if (!d) { printf("FAILED: no default op 136\n"); return 1; }
+    uint8_t *rec = malloc(rn); memcpy(rec, d, rn);
+    for (int i = 4; i < argc; i++) { char *e = strchr(argv[i], '='); if (!e) { solid = atoi(argv[i]); continue; }
+        long o = 0x1228 + strtol(argv[i], NULL, 16); if (strchr(e, '.')) { double v = atof(e + 1); memcpy(rec + o, &v, 8); } else { int v = atoi(e + 1); memcpy(rec + o, &v, 4); } }
+    FbmEnv env; memset(&env, 0, sizeof env); env.msg = fbm_say; env.g.mode = f->have_grp ? f->grp_fs_mode : FS_TOOL; env.g.user_rpm = f->grp_rpm; env.g.user_feed = f->grp_feed; env.g.user_plunge = f->grp_plunge; env.g.user_retract = f->grp_retract; env.grp_step = f->grp_tcfg[2];
+    MatLib ml; char mp[1024], e2[300]; memset(&ml, 0, sizeof ml);
+    if (f->matlib[0]) matlib_resolve(f->matlib, mp, sizeof mp);
+    if (f->matlib[0] && matlib_load(mp, &ml, e2, sizeof e2)) env.mat = matlib_find(&ml, f->grp_material);
+    if (!env.mat) snprintf(env.matwhy, sizeof env.matwhy, "material '%s' not found", f->grp_material);
+    int from = solid >= 0 ? solid : 0, to = solid >= 0 ? solid + 1 : f->nsolids; CamOp **ch = NULL; int n = 0; FbmOp *o = NULL;
+    for (int s = from; s < to && !o; s++) o = fbm_op_make(f, rec, rn, s, &env, &ch, &n, err, sizeof err);
+    free(rec);
+    if (!o) { printf("FAILED: %s\n", err); return 1; }
+    memset(o->rec + 0x158, 0, 2);   /* store_ent_assoc (decomp/mccore_tooladd.c l.7434) */
+    if (!mcam_fbm_group(f, o, ch, n, 0, err, sizeof err)) { printf("FAILED: %s\n", err); return 1; }   /* GroupOperations: the "FBM Drill" group (a new op: always made) */
+    fbm_edit_count(o->rec);         /* FBM_DrillAssoc's edit_operation after the dialog (fbm_op.c) */
+    fbm_group_say(f, o);
+    for (int i = 0; i < n; i++) { const CamParams *p = &ch[i]->p; printf("op %d: T%d D%g S%d F%g, clearance %.4f r %.4f top %.4f depth %.4f, %d points:", i + 1, p->tool_num, p->tool_dia, p->rpm, p->feed, p->clearance, p->top_z + p->feed_plane, p->top_z, cam_drill_z(p), ch[i]->nholes);
+        for (int h = 0; h < ch[i]->nholes; h++) printf(" (%.4f %.4f %.4f)", ch[i]->holes[h].x, ch[i]->holes[h].y, ch[i]->holes[h].z); printf("\n"); }
+    char msg[1000] = ""; int ok = mcam_save_part(argv[1], argv[3], f, ch, n, msg, sizeof msg);
+    printf("%s: %s\n", ok ? "saved" : "FAILED", msg);
+    return !ok;
+}
+/* ours (tests): the stored FBM Drill parent (its op id, or the first) regenerated and the part saved: "fbm-regen OUT.mcam [OPID]" - the old
+   children leave the list (FUN_180113bd0's RemoveOperation), the parent is rewritten, the new children added (formats/fbm_probe_stock_plan.md 1.12)
+   directly after the parent (FUN_180117310's MoveOperation: the save gives them the places after the parent's, record +0xe6, later ops moved down) */
+static int cmd_fbm_regen(McamFile *f, int argc, char **argv) {
+    int want = argc > 4 ? atoi(argv[4]) : 0, pi = -1; char err[400] = "";
+    for (int i = 0; i < f->nops && pi < 0; i++) if (f->ops[i].opcode == 0x88 && (!want || f->ops[i].id == want)) pi = i;
+    if (pi < 0) { printf("FAILED: no FBM Drill operation\n"); return 1; }
+    FbmEnv env; memset(&env, 0, sizeof env); env.msg = fbm_say; env.g.mode = f->have_grp ? f->grp_fs_mode : FS_TOOL; env.g.user_rpm = f->grp_rpm; env.g.user_feed = f->grp_feed; env.g.user_plunge = f->grp_plunge; env.g.user_retract = f->grp_retract; env.grp_step = f->grp_tcfg[2];
+    MatLib ml; char mp[1024], e2[300]; memset(&ml, 0, sizeof ml);
+    if (f->matlib[0]) matlib_resolve(f->matlib, mp, sizeof mp);
+    if (f->matlib[0] && matlib_load(mp, &ml, e2, sizeof e2)) env.mat = matlib_find(&ml, f->grp_material);
+    if (!env.mat) snprintf(env.matwhy, sizeof env.matwhy, "material '%s' not found", f->grp_material);
+    CamOp **ch = NULL; int n = 0;
+    FbmOp *o = fbm_op_regen(f, pi, &env, &ch, &n, err, sizeof err);
+    if (!o) { printf("FAILED: %s\n", err); return 1; }
+    if (!mcam_fbm_group(f, o, ch, n, 0, err, sizeof err)) { printf("FAILED: %s\n", err); return 1; }   /* GroupOperations: record +0x158 < 1 or its group gone: a new group (a regeneration does not count an edit) */
+    fbm_group_say(f, o);
+    printf("parent %d: %d old children:", o->file_id, o->nold); for (int i = 0; i < o->nold; i++) printf(" %d", o->old_child[i]); printf("\n");
+    for (int i = 0; i < n; i++) { const CamParams *p = &ch[i]->p; printf("op %d: T%d D%g S%d F%g, clearance %.4f r %.4f top %.4f depth %.4f, %d points:", i + 1, p->tool_num, p->tool_dia, p->rpm, p->feed, p->clearance, p->top_z + p->feed_plane, p->top_z, cam_drill_z(p), ch[i]->nholes);
+        for (int h = 0; h < ch[i]->nholes; h++) printf(" (%.4f %.4f %.4f)", ch[i]->holes[h].x, ch[i]->holes[h].y, ch[i]->holes[h].z); printf("\n"); }
+    for (int i = f->nops - 1; i >= 0; i--) for (int k = 0; k < o->nold; k++) if (f->ops[i].id == o->old_child[k]) {   /* out of the list: the save drops their records */
+        memmove(f->ops + i, f->ops + i + 1, sizeof *f->ops * (size_t)(f->nops - i - 1)); f->nops--; break; }
+    char msg[1000] = ""; int ok = mcam_save_part(argv[1], argv[3], f, ch, n, msg, sizeof msg);
+    printf("%s: %s\n", ok ? "saved" : "FAILED", msg);
+    return !ok;
+}
 static int cmd_fileop(McamFile *f, int argc, char **argv) {
     int id = atoi(argv[3]);
     const char *mo = NULL, *ncf = NULL;
@@ -1112,6 +1241,8 @@ static int cmd_fileop(McamFile *f, int argc, char **argv) {
     int idx = op_index_by_id(f, id);
     CamOp op;
     char err[200];
+    if (idx >= 0 && f->ops[idx].opcode == MX_C5_OPCODE && f->ops[idx].raw)   /* Multiaxis Curve: its NCI section rewritten (MC-4 (b)) */
+        return fileop_mx_curve(f, idx, argc, argv);
     if (idx < 0 || !cam_op_from_file(f, idx, &op, err, sizeof err)) {
         printf("FAILED: %s\n", idx < 0 ? "no such op" : err);
         return 1;
@@ -2194,10 +2325,10 @@ static int cmd_operation(McamFile *f, int argc, char **argv) {
         "", "contour", "pocket", "drill", "face", "slot", "helix", "circle", "thread", "dynamic", "area", "dyncontour",
         "peel", "optirough", "srpocket", "srparallel", "waterline", "sfparallel", "raster", "arearough", "spiral",
         "radial", "scallop", "sfcontour", "hstproject", "srproject", "engrave", "pencil", "blend", "srmpocket",
-        "srplunge", "sfradial", "sfproject", "horizarea", "sfpencil", "lface", "sfflow"
+        "srplunge", "sfradial", "sfproject", "horizarea", "sfpencil", "lface", "sfflow", "blendmill"
     };
     int type = 0;
-    for (int t = 1; t < CAM_NTYPES; t++)
+    for (int t = 1; t < (int)(sizeof names / sizeof *names); t++)   /* types past the table (CAM_MANUAL, CAM_POINT): no name here */
         if (!strcmp(argv[2], names[t]))
             type = t;
     if (!type) {
@@ -2280,6 +2411,9 @@ int main(int argc, char **argv) {
     /* ours (testing): mcce.dll MCCECalcOffset unit oracle, port side (tools/tests/off_oracle.sh) */
     if (argc == 4 && !strcmp(argv[1], "sooff"))
         return mcce_offset_file(argv[2], argv[3]);
+    /* ours (testing): mcce.dll MCCECalcEncasedOffset unit oracle, port side (tools/tests/encoff_oracle.sh; formats/mcce_encased_offset.md) */
+    if (argc == 4 && !strcmp(argv[1], "encoff"))
+        return mcce_encoff_file(argv[2], argv[3]);
     /* ours (testing): Edit Passes to Surfaces 0x141f on analytic cases */
     if (argc == 2 && !strcmp(argv[1], "chktrim-test"))
         return cam3d_chktrim_selftest(stdout) ? 1 : 0;
@@ -2289,6 +2423,46 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "nci-filter"))
         return cmd_nci_filter(argc, argv);
+    /* ours (testing): Area Mill From outside (McHmm Core Roughing) pass geometry on tools/hmm_area_oracle.py's model, port side
+       (tools/tests/areacore_oracle.sh): areacore-model MODEL D MIN MAX [TOL] */
+    /* ours (testing): the Trochoidal Motion post-step on a record list (tools/tests/areatroch_oracle.sh): areatroch-run CASE */
+    if (argc >= 3 && !strcmp(argv[1], "areatroch-run")) return am_troch_cli(argv[2]);
+    if (argc >= 6 && !strcmp(argv[1], "areacore-model"))
+        return cam_area_core_model(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), argc > 6 ? atof(argv[6]) : 0.025, stdout);
+    /* ours (testing): the whole Core Roughing op (am_core_link) on the oracle's model (tools/tests/areacore_e2e.py): areacore-run MODEL D MIN MAX PLR STAY CLIMB [TOL] */
+    if (argc >= 9 && !strcmp(argv[1], "areacore-run"))
+        return cam_area_core_run(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), atof(argv[6]), atof(argv[7]), atoi(argv[8]), argc > 9 ? atof(argv[9]) : 0.025, stdout);
+    /* ours (testing): the Core leads (am_core_lead) on our extension boundary, "Px Py Dx Dy r" lines on stdin (tools/tests/areacore_port.py): areacore-lead MODEL D MIN MAX [TOL] */
+    if (argc >= 6 && !strcmp(argv[1], "areacore-lead"))
+        return cam_area_core_leads(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), argc > 6 ? atof(argv[6]) : 0.025, stdout);
+    /* ours (testing): the Core ramp re-entry (am_core_ramp) on a loop file (tools/tests/areacore_ramp.py): areacore-ramp LOOP LEVEL TOP SCAN DROP */
+    if (argc >= 7 && !strcmp(argv[1], "areacore-ramp"))
+        return cam_area_core_ramp(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), atof(argv[6]), stdout);
+    /* ours (testing): our Area Clearance passes + order on the oracle's model (cam2d_area.c cam_area_order_model): arealink-model MODEL D MIN MAX PLR [RULE3] */
+    if (argc >= 7 && !strcmp(argv[1], "arealink-model"))
+        return cam_area_order_model(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), atof(argv[6]), argc > 7 ? atoi(argv[7]) : 0, stdout);
+    /* ours (testing): the app's whole Area Clearance run on the oracle's model (tools/tests/arealink_run.py): arealink-run MODEL D MIN MAX PLR STAY */
+    if (argc >= 8 && !strcmp(argv[1], "arealink-run")) {
+        int cam_area_run_model(const char *path, double D, double mn, double mx, double plr, double stay, FILE *fp);
+        return cam_area_run_model(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), atof(argv[6]), atof(argv[7]), stdout);
+    }
+    /* McHmm's pocket loops from a DLL trace through our Voronoi pass chain (cam3d_finish.c cam_vorpass_replay; formats/area_mill.md 11.30) */
+    if (argc == 21 && !strcmp(argv[1], "vorpass-replay")) {
+        int cam_vorpass_replay(const char *hmmerr, const double *a, FILE *fp);
+        double a[18]; for (int i = 0; i < 18; i++) a[i] = atof(argv[3 + i]);
+        return cam_vorpass_replay(argv[2], a, stdout);
+    }
+    /* the triangles McHmm's weave gets from an ASCII STL (cam3d_finish.c cam_stlmesh, hmm_stlmesh.h; formats/area_mill.md 11.37) */
+    if (argc == 3 && !strcmp(argv[1], "stlmesh")) { int cam_stlmesh(const char *stl, FILE *fp); return cam_stlmesh(argv[2], stdout); }
+    /* our weave pockets + keep bytes on an STL, as the DLL trace's W< loops (cam3d_finish.c cam_area_weave; formats/area_mill.md 11.33) */
+    if (argc == 12 && !strcmp(argv[1], "areaweave")) {
+        int cam_area_weave(const char *stl, double D, double Rc, double tol, double z, int pco, const double *box, FILE *fp);
+        double bx[4] = { atof(argv[8]), atof(argv[9]), atof(argv[10]), atof(argv[11]) };
+        return cam_area_weave(argv[2], atof(argv[3]), atof(argv[4]), atof(argv[5]), atof(argv[6]), atoi(argv[7]), bx, stdout);
+    }
+    /* the decoded Area Clearance links against mchmm.dll's own (cam2d_area.c cam_area_link_check): arealink-check HMM MODEL D PLR STAY [TOL] */
+    if (argc >= 7 && !strcmp(argv[1], "arealink-check"))
+        return cam_area_link_check(argv[2], argv[3], atof(argv[4]), atof(argv[5]), atof(argv[6]), argc > 7 ? atof(argv[7]) : 0.012, stdout);
 
     /* ---- load the part */
     cam_set_prev_ops_fn(cam_prev_ops_stored);   /* Remachining sources 0 / 1 on a stored op */
@@ -2315,14 +2489,112 @@ int main(int argc, char **argv) {
         return cmd_reverse(&f, argc, argv);
     if (!strcmp(argv[2], "areaparams") && argc > 3)
         return cmd_areaparams(&f, argv);
+    if (!strcmp(argv[2], "areacore") && argc > 3) {   /* Area Mill From outside: the decoded Core Roughing pass geometry (cam2d_area.c) */
+        int idx = op_index_by_id(&f, atoi(argv[3]));
+        CamOp op; char err[300] = "";
+        if (idx < 0 || !cam_op_from_file(&f, idx, &op, err, sizeof err)) { printf("op %s: %s\n", argv[3], err[0] ? err : "no such op"); return 1; }
+        return cam_area_core_dump(&f, &op, stdout);
+    }
     if (!strcmp(argv[2], "nciw-replace") && argc > 4)
         return cmd_nciw_replace(&f, argv);
     if (!strcmp(argv[2], "nciw") && argc > 4)
         return cmd_nciw(&f, argc, argv);
     if (!strcmp(argv[2], "fileop") && argc > 3)
         return cmd_fileop(&f, argc, argv);
+    if (!strcmp(argv[2], "fbm-detect")) {   /* FBM Drill's hole detection (fbm_drill.h) on every solid, with the default op 136's parameters (Mastercam asks
+                                               for one solid when several are visible): "fbm-detect [RMIN RMAX]" the radius limits instead */
+        int metric = mcam_is_metric(&f); uint32_t rn = 0; FbmDetectParams dp; char why[256] = "";
+        const uint8_t *rec = cam_default_rec_opcode(136, -1, metric, &rn);
+        if (!fbm_detect_params(rec, rn, &dp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+        if (argc > 4) { dp.rmin = atof(argv[3]); dp.rmax = atof(argv[4]); }
+        const McSysTol *st = mc_systol_units(metric); int bad = 0;
+        for (int i = 0; i < f.nsolids; i++) {
+            const Solid *s = &f.solids[i]; FbmHole *h = NULL; if (!s->xt || !s->xt_size) continue;
+            int k = fbm_detect_xt(s->xt, s->xt_size, metric ? 1000.0 : 39.37007874015748, st->tol, st->nc_tol, &dp, &h, why, sizeof why);
+            if (k < 0) { printf("%s: refused: %s\n", s->name, why); bad = 1; continue; }
+            printf("%s: %d holes\n", s->name, k);
+            for (int j = 0; j < k; j++) printf("  D%.4f at %.4f %.4f  z %.4f .. %.4f  %s%s  cones %.1f / %.1f deg\n", 2 * h[j].r, h[j].p1[0], h[j].p1[1], h[j].p1[2], h[j].p2[2],
+                                               h[j].blind ? "blind" : "through", h[j].partial ? " split" : "", h[j].ang1, h[j].ang2);
+            free(h);
+        }
+        return bad;
+    }
+    if (!strcmp(argv[2], "fbm-op") && argc > 3)   /* FBM Drill on the part's first solid with holes, saved: "fbm-op OUT.mcam [SOLID] [BLOCKOFF=VALUE ..]" */
+        return cmd_fbm_op(&f, argc, argv);
+    if (!strcmp(argv[2], "fbm-regen") && argc > 3) return cmd_fbm_regen(&f, argc, argv);
+    if (!strcmp(argv[2], "fbm-list")) {   /* ours (tests): the stored FBM Drill parents: their record fields and TP records, their children's */
+        for (int i = 0; i < f.nops; i++) { const uint8_t *r = f.ops[i].raw; if (!r || f.ops[i].raw_n < 0x1e90) continue; int32_t v[5]; int16_t lk = 0;
+            memcpy(v, r + 0x138, 4); memcpy(v + 1, r + 0xcf8, 4); memcpy(v + 2, r + 0xf0, 4); memcpy(v + 3, r + 0x13c, 4); memcpy(v + 4, r + 0x1e88, 4); memcpy(&lk, r + 0x1228, 2);
+            if (f.ops[i].opcode != 136 && v[0] <= 0) continue;
+            int n[64] = { 0 }; for (int t = 0; t < f.ntp; t++) if (f.tp[t].op_id == f.ops[i].id && f.tp[t].kind >= 0 && f.tp[t].kind < 64) n[f.tp[t].kind]++;
+            printf("op %d opcode %d parent %d %d entries %d %d", f.ops[i].id, f.ops[i].opcode, v[0], v[1], v[2], v[3]);
+            if (f.ops[i].opcode == 136) printf(" link %d solid %d", lk, v[4]);
+            for (int k = 0; k < 64; k++) if (n[k]) printf(" k%d=%d", k, n[k]);
+            for (int t = 0; t < f.ntp; t++) if (f.tp[t].op_id == f.ops[i].id && f.tp[t].kind == 0x17) printf(" child %d", f.tp[t].chain);
+            printf("\n"); }
+        return 0; }
+    if (!strcmp(argv[2], "fbm-groups")) {   /* ours (tests): the ops in the Operations Manager's order (record +0xe6) with their groups, then the group list */
+        for (int i = 0; i < f.nops; i++) { int32_t g = 0, mg = 0; for (int k = 0; k < f.nopgrp; k++) if (f.opgrp[k].id == f.ops[i].id) { g = f.opgrp[k].tp; mg = f.opgrp[k].mg; }
+            int16_t p158 = 0; if (f.ops[i].raw && f.ops[i].raw_n >= 0x15a) memcpy(&p158, f.ops[i].raw + 0x158, 2);
+            printf("op %d opcode %d seq %d group %d mgroup %d r158 %d\n", f.ops[i].id, f.ops[i].opcode, f.ops[i].seq, g, mg, p158); }
+        for (int k = 0; k < f.nlgrp; k++) printf("grp %d parent %d name %s\n", f.lgrp[k].id, f.lgrp[k].parent, k < f.ngrp_names ? f.grp_names[k] : "?");
+        return 0; }
+    if (!strcmp(argv[2], "fbm-rec") && argc > 3) {   /* the default FBM Drill op 136 record of the part's units, to a file (tools/tests/fbm_tools_oracle.sh) */
+        uint32_t rn = 0; const uint8_t *rec = cam_default_rec_opcode(136, -1, mcam_is_metric(&f), &rn); FILE *o = rec ? fopen(argv[3], "wb") : NULL;
+        if (!o) { fprintf(stderr, "fbm-rec: no default op 136\n"); return 1; }
+        fwrite(rec, 1, rn, o); fclose(o); return 0;
+    }
     if (!strcmp(argv[2], "stockmodel"))
         return cmd_stockmodel(&f);
+    if (!strcmp(argv[2], "deftool")) {   /* ours (tests): a new op's default tool per op type - "old" = rule 3 alone in the part's order
+                                            (before X9F-6), "new" = cam_default_tool + rule 3 (cui_ops.c open_params); ROUTER as arg 3 */
+        int router = argc > 3 && !strcmp(argv[3], "router");
+        for (int ty = 1; ty < CAM_NTYPES; ty++) {
+            if (ty == CAM_LFACE) continue;
+            CamParams p; cam_defaults(&p, ty, &f);
+            int st, oc = mcam_opcode_for(&p, &st); if (!oc) continue;
+            int need_mill = oc <= 0x39 || (oc >= 100 && oc <= 200) || oc == 0x1a0;
+            int need_drill = oc == 2 || oc == 0x1c || (oc >= 0x37 && oc <= 0x39) || oc == 0x132;   /* optree_text.inc otx_is_drill */
+            int old = -1;
+            for (int i = 0; i < f.ntools && old < 0; i++) {
+                if (need_mill && !tool_is_mill(f.tools[i].type)) continue;
+                if (need_drill && !tool_is_drill(f.tools[i].type)) continue;
+                old = i;
+            }
+            int rule = 0, nw = cam_default_tool(&f, f.tools, f.ntools, ty, oc, f.grp_id, &rule);
+            if (nw < 0 && !router) { nw = cam_default_tool_fit(f.tools, f.ntools, f.grp_id, need_mill, need_drill); if (nw >= 0) rule = 3; }
+            #define TD(i) (i) < 0 ? -1 : f.tools[i].num, (i) < 0 ? "-" : f.tools[i].name
+            printf("%-24s op %3d  old T%d %-28s new T%d %-28s rule %d%s", cam_type_label(ty), oc, TD(old), TD(nw), rule, old == nw ? "" : "  CHANGED");
+            /* DT-1 (config 17028 = y, core_ui cui_ops.c prev_op_copy): list_op_get_prev's stored op of this opcode (the style bytes of
+               0x84 / 0x86, the active machine group, the greatest id), its tool by slot (record +0x5ac) else rule 3; the 3D opcodes /
+               Engrave keep the defaults (DT-3) */
+            int is3d = oc == 0x84 || oc == 416 || oc == 5 || oc == 7 || (oc >= 10 && oc <= 15) || oc == 39 || oc == 44 || oc == 109 || oc == 131;
+            int pv = -1;
+            for (int i = 0; !is3d && i < f.nops; i++) {
+                const Op *o = &f.ops[i]; if (o->opcode != oc || !o->raw || o->raw_n < 0x900) continue;
+                if (oc == 0x86 && (o->raw_n <= 0x1228 || o->raw[0x1228] != st)) continue;
+                int32_t g; memcpy(&g, o->raw + 0x2f4, 4); int32_t mg = la_machine_group_of(&f, g);
+                if (mg && f.grp_id && mg != f.grp_id) continue;
+                if (pv < 0 || f.ops[pv].id < o->id) pv = i;
+            }
+            if (pv >= 0) {
+                CamOp tmp; char why[300] = ""; memset(&tmp, 0, sizeof tmp);
+                int ok = cam_op_from_file(&f, pv, &tmp, why, sizeof why);
+                int32_t slot; memcpy(&slot, f.ops[pv].raw + 0x5ac, 4); int pt = -1;
+                for (int k = 0; k < f.ntools; k++) if (f.tools[k].slot >= 0 && f.tools[k].slot == slot) { pt = k; break; }
+                int pr = 1; if (pt < 0 && !router) { pt = cam_default_tool_fit(f.tools, f.ntools, f.grp_id, need_mill, need_drill); pr = 3; }
+                if (ok) printf("  prev op %d T%d %s (%s)%s", f.ops[pv].id, TD(pt), pr == 1 ? "its slot" : "rule 3", pt == nw ? "" : " DT1-CHANGED");
+                else printf("  prev op %d REFUSED: %s", f.ops[pv].id, why);
+            }
+            printf("\n");
+            #undef TD
+        }
+        int ord[256], n = cam_tool_order(f.tools, f.ntools < 256 ? f.ntools : 256, ord);
+        printf("tools (GetAssemblies order):");
+        for (int k = 0; k < n; k++) printf(" T%d%s/slot%d/mg%d,%d", f.tools[ord[k]].num, f.tools[ord[k]].has_asm_id ? "" : "*", f.tools[ord[k]].slot, f.tools[ord[k]].asm_mgroup, f.tools[ord[k]].tool_mgroup);
+        printf("  (part order:"); for (int i = 0; i < f.ntools; i++) printf(" T%d", f.tools[i].num); printf(") grp %d\n", f.grp_id);
+        return 0;
+    }
     if (!strcmp(argv[2], "ltoolctx") && argc > 3)
         return cmd_ltoolctx(&f, atoi(argv[3]));
     if (!strcmp(argv[2], "lbackstock") && argc > 3) {   /* SetBackFaceStock (lathe_axis.c la_back_face_stock) on the active group, SPINDLE */
@@ -2331,12 +2603,92 @@ int main(int argc, char **argv) {
         if (r) printf("%.6f\n", v); else printf("NONE %s\n", e);
         return 0;
     }
+    if (!strcmp(argv[2], "sldchains")) {   /* ours (tests): every stored "Solid Chain" (TP kind 7 naming a solid): its SldToolPOp lists and
+                                              cam_solid_chain_loops' chains, next to the correlation (cam_solid_face_loops) */
+        for (int k = 0; k < f.ntp; k++) {
+            const TpRef *t = &f.tp[k];
+            if (t->kind != 7 || !sldtoolp_solid_by_idn(&f, t->ent)) continue;
+            const Solid *so = sldtoolp_solid_by_idn(&f, t->ent); SldToolP tp; char e[128] = "";
+            int g = sldtoolp_get_chain(so, t->index, &tp, e);
+            printf("op %d chain %d solid %d link %d", t->op_id, t->chain, t->ent, t->index);
+            if (g > 0) { printf(" kind %d faces %d edges %d loops %d order", tp.kind, tp.nfaces, tp.nedges, tp.nloops);
+                for (int i = 0; i < tp.norder; i++) printf(" %d", tp.order[i]);
+                printf(" fbytes"); for (int i = 0; i < tp.nfbytes; i++) printf(" %d", tp.fbytes[i]);
+                printf(" runs"); for (int i = 0; i < tp.nruns; i++) printf(" %d", tp.runs[i]); sldtoolp_free(&tp); }
+            else printf(" sldtoolp %d %s", g, e);
+            printf("\n");
+            XtEdge *x = NULL; int cn[256], nc = 0; char w[300] = "";
+            int n = cam_solid_chain_loops(&f, t->ent, t->index, &x, cn, 256, &nc, w, sizeof w);
+            if (n < 0) printf("  unresolved: %s\n", w);
+            for (int c = 0, i0 = 0; c < nc; i0 += cn[c], c++) {
+                printf("  chain %d: %d edges\n", c + 1, cn[c]);
+                for (int i = i0; i < i0 + cn[c]; i++) printf("    %s %.4f %.4f %.4f -> %.4f %.4f %.4f%s\n", x[i].type == 2 ? "L" : "A", x[i].a[0], x[i].a[1], x[i].a[2], x[i].b[0], x[i].b[1], x[i].b[2],
+                                                            x[i].type == 4 ? (x[i].sw > 0 ? " ccw" : " cw") : "");
+            }
+            free(x);
+            int ln[256], nl = 0, ol = -1; x = NULL; n = cam_solid_face_loops(&f, t->ent, &x, ln, 256, &nl, &ol);
+            for (int c = 0, i0 = 0; c < nl; i0 += ln[c], c++) {
+                printf("  correlation loop %d%s: %d edges\n", c + 1, c == ol ? " (outer)" : "", ln[c]);
+                for (int i = i0; i < i0 + ln[c]; i++) printf("    %s %.4f %.4f %.4f -> %.4f %.4f %.4f%s\n", x[i].type == 2 ? "L" : "A", x[i].a[0], x[i].a[1], x[i].a[2], x[i].b[0], x[i].b[1], x[i].b[2],
+                                                            x[i].type == 4 ? (x[i].sw > 0 ? " ccw" : " cw") : "");
+            }
+            free(x);
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "chainregen")) {   /* ours (tests): chain_regen_op (cam2d.c cam_chain_regen) on every chain of every op: 0 unchanged,
+                                               1 closed flag set, 2 chained again (the new entity list), -1 refused */
+        for (int i = 0; i < f.nops; i++) {
+            CamOp op; memset(&op, 0, sizeof op); char why[300] = "";
+            if (!cam_op_from_file(&f, i, &op, why, sizeof why)) continue;
+            for (int c = 0; c < op.nchains; c++) {
+                int n0 = op.chains[c].n; char w[300] = "";   /* lathe: op_is_lathe = opcode 0x3c-0x48, 0xc9-0xec (formats/feeds_speeds.md) */
+                int r = cam_chain_regen(&f, &op.chains[c], cam_chain_tol(mcam_is_metric(&f)), 1, ((f.ops[i].opcode >= 0x3c && f.ops[i].opcode <= 0x48) || (f.ops[i].opcode >= 0xc9 && f.ops[i].opcode <= 0xec)), w, sizeof w);
+                printf("op %d chain %d n %d -> %d: %d closed %d", f.ops[i].id, c + 1, n0, op.chains[c].n, r, op.chains[c].closed);
+                if (r == 2) for (int k = 0; k < op.chains[c].n; k++) printf(" %d%s", f.ents[op.chains[c].ent[k]].idn, op.chains[c].rev[k] ? "r" : "");
+                printf("%s%s\n", w[0] ? " " : "", w);
+            }
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "chainhdr")) {   /* ours (tests): every TP chain header's bytes +0xa1 / +0xa2 / +0xa3 (chain_regen_op's closed / skip / 2D) */
+        for (int k = 0; k < f.ntp; k++) if (f.tp[k].kind == 6)
+            printf("op %d chain %d a1 %d a2 %d a3 %d\n", f.tp[k].op_id, f.tp[k].chain, f.tp[k].hdr_a1, f.tp[k].hdr_a2, f.tp[k].hdr_a3);
+        return 0;
+    }
     if (!strcmp(argv[2], "tprefs"))
         return cmd_tprefs(&f);
+    if (!strcmp(argv[2], "dt4copy") && argc > 4) {   /* ours (tests, DT-4: formats/default_tool.md 7): each stored op ID made again as a
+                                                        new op copied from it (core_ui prev_op_copy: its parameters, src_op_id = ID, no comment,
+                                                        not taking the stored op over), generated, the part saved as OUT with the copies added */
+        CamOp **ops = calloc((size_t)f.nops + 1, sizeof *ops); int n = 0;
+        for (const char *q = argv[3]; *q; q = next_list_item(q)) {
+            int id = atoi(q), i = -1; for (int k = 0; k < f.nops; k++) if (f.ops[k].id == id) i = k;
+            if (i < 0) { printf("op %d: not in the part\n", id); continue; }
+            CamOp *op = calloc(1, sizeof *op); char why[300] = "";
+            if (!cam_op_from_file(&f, i, op, why, sizeof why)) { printf("op %d: %s\n", id, why); free(op); continue; }
+            op->p.file_op_id = 0; op->p.src_op_id = id; op->name[0] = 0; op->op_index = -1;
+            free(op->m); op->m = NULL; op->nm = 0;
+            if (!cam_generate(&f, op)) printf("op %d copy: %s\n", id, op->error);
+            printf("op %d copy: %ld moves\n", id, (long)op->nm);
+            ops[n++] = op;
+        }
+        char msg[2000] = ""; int ok = mcam_save_with_ops(argv[1], argv[4], &f, ops, n, msg, sizeof msg);
+        printf("%s%s\n", ok ? "" : "FAILED ", msg);
+        return ok ? 0 : 1;
+    }
     if (!strcmp(argv[2], "saveref") && argc > 4)
         return cmd_saveref(&f, argc, argv);
     if (!strcmp(argv[2], "list"))
         return cmd_list(&f, argc, argv);
+    if (!strcmp(argv[2], "postoff")) {   /* ours: the ops with op +0xe8 "POSTING OFF" (record +0x150; Op.raw is the 2017 layout): the post leaves them out */
+        int nh = 0;
+        for (int i = 0; i < f.nops; i++) if (f.ops[i].raw && f.ops[i].raw_n > 0x150 && f.ops[i].raw[0x150]) {
+            printf("postoff op %d (#%d) opcode %d value %d comment \"%.120s\"\n", f.ops[i].id, i + 1, f.ops[i].opcode, f.ops[i].raw[0x150],
+                   f.ops[i].raw_n >= 0x6e + 0x78 ? (const char *)f.ops[i].raw + 0x6e : ""); nh++; }
+        printf("ops %d postoff %d\n", f.nops, nh);
+        return 0;
+    }
     if (!strcmp(argv[2], "ents"))
         return cmd_ents(&f);
     if (!strcmp(argv[2], "probe"))
@@ -2345,6 +2697,30 @@ int main(int argc, char **argv) {
         return cmd_probe_nci(&f, argv[1], argc, argv);
     if (!strcmp(argv[2], "lmisc-nci") && argc > 3)
         return cmd_lmisc_nci(&f, argv[1], argc, argv);
+    if (!strcmp(argv[2], "hem")) {   /* ours (formats/iscar_hem.md 4): every op's prm_hem vs CalcHemFeedSpeed as UpdateHemPrmsOnExit runs it */
+        int same = 0, diff = 0;
+        for (int i = 0; i < f.nops; i++) {
+            const uint8_t *r = f.ops[i].raw; uint32_t n = f.ops[i].raw_n; HemPrm h;
+            if (!r || !hem_read(r, n, &h)) continue;
+            int oc = f.ops[i].opcode; double D, so = 0, fz = h.chip, sfm = h.sfm; int16_t z; memcpy(&D, r + 0x350, 8); memcpy(&z, r + 0x39a, 2);
+            int metric = r[0x5a0] != 0;
+            int so_off = oc == 3 ? 0x1248 : oc == 0x66 ? 0x1240 : oc == 0x86 ? 0x1580 : 0x1268;   /* UpdateHemPrmsOnExit's stepover % (iscar_hem.md 2) */
+            memcpy(&so, r + so_off, 8);
+            if (!(D > mc_systol.tol)) D = metric ? 6.0 : 0.25;
+            double mxf = 3.4028234663852886e+38, mxr = 3.4028234663852886e+38; char e[200] = ""; long lr = 0; int32_t combo; memcpy(&combo, r + 0x1224, 4);
+            if (!la_machine_feed_max(&f, f.stock_grp, metric, &mxf, e, sizeof e)) mxf = 3.4028234663852886e+38;
+            int rr = la_tool_spindle_max(&f, f.stock_grp, combo, &lr, e, sizeof e); if (rr > 0) mxr = (double)lr;
+            if (hem_is_blank(&h)) { printf("op %d (opcode 0x%x): blank\n", f.ops[i].id, oc); continue; }
+            double fac = h.factor, fd = 0, rp = 0;
+            hem_calc(metric, D, z, so, mxf, mxr, h.rct_avail && h.rct_on, fz, sfm, h.so, &fac, &fd, &rp);
+            int ok = fabs(fac - h.factor) < 1e-9 && fabs(fd - h.feed) < 1e-6 * (1 + fabs(fd)) && fabs(rp - h.rpm) < 1e-6 * (1 + fabs(rp));
+            if (ok) same++; else diff++;
+            printf("op %d (opcode 0x%x%s): flags %d%d%d%d D %g z %d so %g max feed %g max rpm %g | stored factor %g feed %.6g rpm %.6g | calc %g %.6g %.6g %s\n",
+                   f.ops[i].id, oc, n == 0x2940 ? ", 0x2940 record" : "", h.avail, h.on, h.rct_on, h.rct_avail, D, z, so, mxf, mxr, h.factor, h.feed, h.rpm, fac, fd, rp, ok ? "SAME" : "DIFF");
+        }
+        printf("hem: %d same, %d differ\n", same, diff);
+        return 0;
+    }
     if (!strcmp(argv[2], "lbdry-check")) {   /* ours (formats/lathe_part_handling.md 11): the LBDRY writer vs every stored op's copies */
         int same = 0, diff = 0;
         for (int i = 0; i < f.nops; i++) {

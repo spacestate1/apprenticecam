@@ -36,6 +36,9 @@
 #include "sldtoolp.h"
 #include "sld_names.h"   /* SS-5: stored face picks -> XT faces */
 #include "cam3d_mmodel.h"   /* mm_hst_surface: the HST drive mesh (MCAM_HST_MESH) */
+#include "hmm_weavedrop.h"  /* the weave drop float for float (area_mill.md 11.34) */
+#include "hmm_weavefill.h"  /* the boundary fill's arithmetic float for float (area_mill.md 11.34 part 2) */
+#include "hmm_stlmesh.h"   /* the Database Loader's triangles: McHmm's number parser, weld, orientation, strip order (area_mill.md 11.37) */
 
 /* ---------------------------------------------------------------------------------------------- the drive mesh */
 /* attr: with MCAM_HST_MESH (c3_mesh_refs) the 2-byte attribute FUN_180258310 writes after each triangle of tmphardmillraw.stl, else NULL */
@@ -136,7 +139,7 @@ static int c3_check_refuse(int type, char *err, size_t errn) {
    leaves them out of the drive (FUN_180258310(0, ..) writes the drive only, surface_selection.md 8.1). Reset by that c3_mesh_op. */
 static _Thread_local int g_c3_chk_kernel;
 static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3Mesh *m, char *err, size_t errn);
-static int c3_mesh_op(const McamFile *f, CamOp *op, double defl, C3Mesh *m, char *err, size_t errn) { return c3_mesh_refs(f, op, defl, TP_REF_DRIVE, m, err, errn); }
+static int c3_mesh_op(const McamFile *f, CamOp *op, double defl, C3Mesh *m, char *err, size_t errn) { int r = c3_mesh_refs(f, op, defl, TP_REF_DRIVE, m, err, errn); if (r) g_g0_drive = m->hi[2]; return r; }
 /* want = TP_REF_DRIVE: the drive model (with the checks by c3_check_rule); TP_REF_CHECK: the check references alone (none: m->n = 0, no error) */
 /* N13-6 (formats/surface_selection.md 7.8): a solid reference with picked faces (CamOp.rface, made here): GetToolPSurfSelections gives the
    face tags with their own types (and the body tag with +0x148 when it was picked whole too: a face entry -1) - each face is drive / check by its
@@ -153,7 +156,13 @@ static int c3_face_mesh(const McamFile *f, const CamRef *r, const CamRefFace *RF
     if (r->sbody > 0) { int b = r->sbody - 1; if (b >= f->nub || !f->ub || !f->ub[b].xt || f->ub[b].gone) { snprintf(e, en, "its solid made here (body %d) is not available", b + 1); free(sel); return -1; }
                         xt = f->ub[b].xt; xn = f->ub[b].n; scale = f->ub[b].scale; }
     else if (r->index >= 0 && r->index < f->nsolids && f->solids[r->index].xt) { xt = f->solids[r->index].xt; xn = f->solids[r->index].xt_size; }
-    else { snprintf(e, en, "picked faces of %s are NOT PORTED", r->index >= 0 && r->index < f->nsolids && f->solids[r->index].brep ? "an imported solid" : "this solid"); free(sel); return -1; }
+    else if (r->index >= 0 && r->index < f->nsolids && f->solids[r->index].brep) {   /* TPR-7: a brick made here (an import, a Model Prep result): its BRep's
+                                                               faces, TopExp order (the picks' / the moved SldToolPOp's face numbers), model units */
+        const Solid *so = &f->solids[r->index];
+        int nt = occt_brep_drive_faces(so->brep, so->brep_n, defl, sel, nsel, t, e, en);
+        free(sel); return nt;
+    }
+    else { snprintf(e, en, "picked faces of this solid are NOT PORTED"); free(sel); return -1; }
     XtSchema *sc = xt_schema_for(xt, xn); int *nodes = NULL;
     int nf = sc ? xt_faces(sc, xt, xn, &nodes, e) : -1;
     if (nf < 0) { if (!sc) snprintf(e, en, "no Parasolid schema for this solid"); free(sel); return -1; }
@@ -189,9 +198,24 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
     /* the faces of the solid references: picked here (CamOp.rface) or, SS-5, a stored op's SldToolPOp face picks resolved to the XT's faces
        (sld_face_of_pick: the record's face through the replayed names / FUN_180269310's box centre rule) */
     CamRefFace *SF = NULL; int nSF = 0; const CamRefFace *RF = R == op->ref ? op->rface : NULL; int nRF = R == op->ref ? op->nrface : 0;
+    signed char mrole_[CAM_REF_MAX]; signed char *mrole = mrole_; memset(mrole_, -1, sizeof mrole_);   /* TPR-7: a moved whole body's role */
     if (R != op->ref) for (int d = 0; d < nr; d++) {
         if (R[d].cls != TP_ECLS_SOLID || R[d].link <= 0 || R[d].index < 0 || R[d].index >= f->nsolids) continue;
         const Solid *so = &f->solids[R[d].index]; SldToolP tp; char e_[128] = "";
+        if (so->deleted) {                                  /* TPR-7: a Model Prep step of this session replaced the solid and moved its SldToolPOp to a brick
+                                                               (FUN_1801fe830; FUN_1801ff1b0 re-points the TP record): the brick and the op's faces as moved there */
+            int bk = -1, wh = 0, bt = 0, nfm = 0, *fm = NULL, *tm = NULL;
+            if (!sldtoolp_moved || sldtoolp_moved(f, R[d].index, R[d].link, &bk, &wh, &bt, &fm, &tm, &nfm) != 1 || bk < 0 || bk >= f->nsolids) {
+                snprintf(err, errn, "solid %d was replaced here (Model Prep) and its toolpath selection (link %d) is not on the new solid", R[d].index + 1, R[d].link);
+                free(fm); free(tm); free(SF); free(role); free(own); return 0; }
+            own[d].index = bk; own[d].idn = f->solids[bk].idn; own[d].link = 0;   /* the brick holds no stored history here: its faces by number */
+            SF = realloc(SF, sizeof *SF * (size_t)(nSF + nfm + 2));
+            if (wh && !nfm) { if (bt != 0 && bt != 4 && bt != 0x20) { snprintf(err, errn, "solid %d: its whole-body type 0x%x is NOT DECODED", bk + 1, bt); free(fm); free(tm); free(SF); free(role); free(own); return 0; }
+                              mrole[d] = (signed char)(bt == 4 ? TP_REF_CHECK : bt == 0x20 ? TP_REF_GOUGE : TP_REF_DRIVE); }
+            else { if (wh) { SF[nSF].ref = d; SF[nSF].face = -1; SF[nSF].type = bt; nSF++; }
+                   for (int i = 0; i < nfm; i++) { SF[nSF].ref = d; SF[nSF].face = fm[i]; SF[nSF].type = tm[i] < 0 ? 0 : tm[i]; nSF++; } }
+            free(fm); free(tm); continue;
+        }
         if (sldtoolp_get(so, R[d].link, &tp, e_) != 1) continue;            /* c3_solid_role reports it */
         if (tp.whole && !tp.nfaces) { sldtoolp_free(&tp); continue; }
         if (!tp.body_at_op) { snprintf(err, errn, "solid %d: its toolpath selection sees the body at an earlier op (a replay to that op is not ported for face picks)", R[d].index + 1); sldtoolp_free(&tp); free(SF); free(role); free(own); return 0; }
@@ -216,6 +240,7 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
         }
         if (role[d] == TP_REF_FLAG1) { snprintf(err, errn, "a reference with flag 0x1 without 0x2 (msurf_ent_count: not a drive; its meaning NOT DECODED)"); free(SF); free(role); free(own); return 0; }
         if (role[d] == TP_REF_DRIVE && R[d].cls == TP_ECLS_SOLID && R[d].sbody > 0) {}   /* SS-4: a solid made here, picked here (link 0): c3_solid_role's link-0 rule */
+        else if (role[d] == TP_REF_DRIVE && R[d].cls == TP_ECLS_SOLID && d < CAM_REF_MAX && mrole[d] >= 0) role[d] = (unsigned char)mrole[d];   /* TPR-7: the moved op's body type */
         else if (role[d] == TP_REF_DRIVE && R[d].cls == TP_ECLS_SOLID) {   /* msurf_ent_count l.16419-16437: a solid's faces by their own types */
             int si = R[d].index; char why[200];
             if (si < 0 || si >= f->nsolids) { snprintf(err, errn, "drive solid %d is not in the part", si >= 0 ? si + 1 : R[d].idn); free(SF); free(role); free(own); return 0; }
@@ -857,7 +882,7 @@ static int wv_entless(const WvEnt *a, const WvEnt *b) {   /* FUN_18012efa0: the 
    n = (-dy, dx), offset c = n . p) clipped to the cell (FUN_1801121d0: the line's parameter range inside [x(col - 1), x(col)] x [y(row - 1), y(row)]),
    FUN_180225ba0 drops the model on it with the weave's tool at the weave's Z; the cell's ends are joined when the result is one interval spanning
    the whole clipped range. Here the drop is push_tri in the line's frame (u = d . p along, v = n . p across). */
-typedef struct { const C3Mesh *m; double ztip, Rb, zc; } WvProbe;
+typedef struct { const C3Mesh *m; double ztip, Rb, zc, flat; } WvProbe;   /* flat: the flat tip's disc radius (c3_weave_flatR), else 0 */
 static int wv_probe_full(const WvProbe *pr, const double *pa, const double *pb, double x0, double x1, double y0, double y1) {
     double dx = pb[0] - pa[0], dy = pb[1] - pa[1], L = sqrt(dx * dx + dy * dy); if (L == 0.0) L = 1.0;
     double d[2] = { dx / L, dy / L }, n[2] = { -d[1], d[0] }, c = n[0] * pa[0] + n[1] * pa[1];
@@ -865,7 +890,7 @@ static int wv_probe_full(const WvProbe *pr, const double *pa, const double *pb, 
     if (d[0] != 0.0) { double a = (x0 - n[0] * c) / d[0], b = (x1 - n[0] * c) / d[0]; s0 = fmax(s0, fmin(a, b)); s1 = fmin(s1, fmax(a, b)); }
     if (d[1] != 0.0) { double a = (y0 - n[1] * c) / d[1], b = (y1 - n[1] * c) / d[1]; s0 = fmax(s0, fmin(a, b)); s1 = fmin(s1, fmax(a, b)); }
     if (!(s0 <= s1)) return 0;
-    C3Fib f = { 0 }; double reach = pr->Rb + 0.003;
+    C3Fib f = { 0 }; double reach = (pr->flat > 0 ? pr->flat : pr->Rb) + 0.003;
     for (int i = 0; i < pr->m->n; i++) {
         const double *t = pr->m->t + 9 * i;
         if (fmax(t[2], fmax(t[5], t[8])) - pr->ztip <= 0) continue;
@@ -873,6 +898,12 @@ static int wv_probe_full(const WvProbe *pr, const double *pa, const double *pb, 
         for (int k = 0; k < 3; k++) { T[k][0] = d[0] * t[3 * k] + d[1] * t[3 * k + 1]; T[k][1] = n[0] * t[3 * k] + n[1] * t[3 * k + 1]; T[k][2] = t[3 * k + 2];
             vlo = fmin(vlo, T[k][1]); vhi = fmax(vhi, T[k][1]); ulo = fmin(ulo, T[k][0]); uhi = fmax(uhi, T[k][0]); }
         if (vlo - reach > c || vhi + reach < c || uhi + reach < s0 || ulo - reach > s1) continue;
+        if (pr->flat > 0) {   /* the flat tip: the drop's arithmetic on the disc profile (hmm_weavedrop.h) */
+            double tab[2] = { pr->flat, 0.0 }; HwdProf pf = { 0.0, 1, tab, 1, 0 }; HwdAcc A; memset(&A, 0, sizeof A); A.pf = &pf;
+            for (int k = 0; k < 3; k++) { T[k][1] -= c; T[k][2] -= pr->ztip; }
+            if (hwd_drop(&A, T[0], T[1], T[2])) fib_add(&f, A.lo, A.hi);
+            continue;
+        }
         double lo, hi; if (push_tri((const double (*)[3])T, c, pr->zc, pr->Rb, &lo, &hi)) fib_add(&f, lo, hi);
     }
     fib_merge(&f);
@@ -920,6 +951,9 @@ static int wv_radseg(const double *P0, const double *D, const double *A, const d
     return !(*lo == 1.0 && *hi == 1.0);
 }
 /* the fill intervals of one fibre (wv_add with both ends clipped); along_x: the fibre runs along x (set +0x58) */
+static _Thread_local int c3_weave_exact;   /* Area Clearance's weave: the DLL's arithmetic in the drop (c3_weave_drop) and the fill (wv_fill) */
+static _Thread_local double c3_weave_flatR;  /* > 0: the flat tip's weave (area_mill.md 11.43): the profile is a disc of this radius (R + ToolThicknessXY), type 1, table
+                                                {(R, 0)} (DLL trace HMM_TRACE=18040b6f0:W: "prof 3", "table (3 0)", "pfx 3 0 1 3 3"); needs c3_weave_mc + c3_weave_exact */
 static void wv_fill(const WvFill *F, WvFib *f, int along_x, double elo, double ehi) {
     double P0[2], P1[2];
     if (along_x) { P0[0] = elo; P0[1] = f->pos; P1[0] = ehi; P1[1] = f->pos; } else { P0[0] = f->pos; P0[1] = elo; P1[0] = f->pos; P1[1] = ehi; }
@@ -928,13 +962,33 @@ static void wv_fill(const WvFill *F, WvFib *f, int along_x, double elo, double e
     double pm = -1e300;                                     /* FUN_180289390 */
     for (int c = 0; c < 4; c++) { double cx = F->box[c & 1 ? 2 : 0], cy = F->box[c & 2 ? 3 : 1]; pm = fmax(pm, d[0] * cx + d[1] * cy); }
     double s = fmax((pm - (d[0] * P0[0] + d[1] * P0[1])) / dd, 1.0) + 1.01, D[2] = { s * d[0], s * d[1] };
+    double PE[4] = { P0[0], P0[1], 0, 0 };
+    if (c3_weave_exact) {   /* the DLL's arithmetic (hmm_weavefill.h): P1' = s d + P0, the measure on (P0, P1') */
+        double bxd[4] = { F->box[0], F->box[2], F->box[1], F->box[3] };
+        s = hwf_extend(P0, P1, bxd, PE + 2); D[0] = PE[2] - P0[0]; D[1] = PE[3] - P0[1];
+    }
     double qb[4] = { fmin(P0[0], P0[0] + D[0]) - 1.1 * F->r, fmin(P0[1], P0[1] + D[1]) - 1.1 * F->r, fmax(P0[0], P0[0] + D[0]) + 1.1 * F->r, fmax(P0[1], P0[1] + D[1]) + 1.1 * F->r };
+    if (c3_weave_exact) {   /* FUN_180289d90: min / max(P0, P1') -+ r * 1.1 */
+        double r11 = F->r * 1.1;
+        qb[0] = (P0[0] < PE[2] ? P0[0] : PE[2]) - r11; qb[2] = (P0[0] < PE[2] ? PE[2] : P0[0]) + r11;
+        qb[1] = (P0[1] < PE[3] ? P0[1] : PE[3]) - r11; qb[3] = (P0[1] < PE[3] ? PE[3] : P0[1]) + r11;
+    }
     double DD = D[0] * D[0] + D[1] * D[1];
     int nc = 0, cc = 64, ni = 0, ci = 64; double *cr = malloc(sizeof(double) * cc), *iv = malloc(sizeof(double) * 2 * ci);
     for (int l = 0; l < F->B->n; l++) { const CPath *L = &F->B->p[l];
         for (int a = 0; a < L->n; a++) { const double *A = L->xy + 2 * a, *B = L->xy + 2 * ((a + 1) % L->n);
             if (fmax(A[0], B[0]) < qb[0] || fmin(A[0], B[0]) > qb[2] || fmax(A[1], B[1]) < qb[1] || fmin(A[1], B[1]) > qb[3]) continue;   /* FUN_18028a970 */
             double lo, hi;
+            if (c3_weave_exact) {   /* FUN_18028a970: FUN_180055b50 (round ends: the collection's +0x128 = 0, as the closed form), FUN_180057040 when |P1' - P0| != 0 */
+                double AB[4] = { A[0], A[1], B[0], B[1] }, t;
+                if (F->r != 0.0 && hwf_radseg(PE, AB, F->r, 0, &lo, &hi)) {
+                    if (ni == ci) { ci *= 2; iv = realloc(iv, sizeof(double) * 2 * ci); }
+                    iv[2 * ni] = lo; iv[2 * ni + 1] = hi; ni++; }
+                if ((PE[3] - PE[1]) * (PE[3] - PE[1]) + (PE[2] - PE[0]) * (PE[2] - PE[0]) != 0.0 && hwf_cross(PE, AB, &t)) {
+                    if (nc == cc) { cc *= 2; cr = realloc(cr, sizeof(double) * cc); }
+                    cr[nc++] = t; }
+                continue;
+            }
             if (F->r != 0.0 && wv_radseg(P0, D, A, B, F->r, &lo, &hi)) {   /* FUN_180055b50 */
                 if (ni == ci) { ci *= 2; iv = realloc(iv, sizeof(double) * 2 * ci); }
                 iv[2 * ni] = lo; iv[2 * ni + 1] = hi; ni++; }
@@ -971,10 +1025,12 @@ static _Thread_local WvPockets *c3_weave_pk;
 static void wv_pockets_free(WvPockets *P) { for (int i = 0; i < P->L.n; i++) { free(P->L.p[i].xy); free(P->fl[i]); } free(P->L.p); free(P->fl); free(P->pk); memset(P, 0, sizeof *P); }
 /* the loops of the forbidden region (above); 0 = refused (*err). fill (Waterline): the boundary fill first (FUN_18012bf60 on the template weave before
    the model is pushed); oflags: per loop, the clipped flags of its vertices */
+static _Thread_local WvSet *wv_pre;   /* set +0x10 / +0x58 as c3_weave_drop built them (NULL: wv_loops builds them from the C3Fib lists) */
 static int wv_loops(C3Fib *fx, int nx, const double *py, C3Fib *fy, int ny, const double *px, const WvProbe *pr, int resolve, const WvFill *fill, CPaths *out, unsigned ***oflags, const char **err) {
     /* fx[j]: our fibre at y = py[j], intervals in x = McHmm's set +0x58; fy[i]: at x = px[i], intervals in y = set +0x10 */
     WvSet A10 = { calloc(ny, sizeof(WvFib)), ny, py[0], py[nx - 1] }, A58 = { calloc(nx, sizeof(WvFib)), nx, px[0], px[ny - 1] };
-    for (int s = 0; s < 2; s++) { WvSet *S = s ? &A58 : &A10; C3Fib *src = s ? fx : fy; const double *pp = s ? py : px;
+    if (wv_pre) { free(A10.f); free(A58.f); A10 = wv_pre[0]; A58 = wv_pre[1]; }   /* the exact drop built the fibres already (c3_weave_drop), the fill first */
+    else for (int s = 0; s < 2; s++) { WvSet *S = s ? &A58 : &A10; C3Fib *src = s ? fx : fy; const double *pp = s ? py : px;
         for (int i = 0; i < S->n; i++) { S->f[i].pos = pp[i];
             if (fill) wv_fill(fill, &S->f[i], s, S->elo, S->ehi);
             for (int k = 0; k < src[i].n; k++) { double lo = fmax(src[i].iv[k].lo, S->elo), hi = fmin(src[i].iv[k].hi, S->ehi);   /* clipped to the fibre window (FUN_180125b70: the end's contact | 0x80000000) */
@@ -1134,6 +1190,76 @@ static int wv_loops(C3Fib *fx, int nx, const double *py, C3Fib *fy, int ny, cons
 }
 
 static CPath c3_box_path(double x0, double y0, double x1, double y1);
+/* The weave's drop float for float (formats/area_mill.md 11.34; hmm_weavedrop.h, checked bit for bit against mchmm.dll's FUN_180128800 / FUN_180125b70).
+   Per triangle (FUN_1801295b0 wd l.17072): h = z_max - z_weave, skipped when h <= 0; r = FUN_18013fff0 (hst3d_grid.c l.4060) of the weave profile at h:
+   the ball sqrt(R^2 - (R - h)^2) below the profile table's point (R, R), R above it (the table's last radius; the profile's flat radius +0x18 is 0 here:
+   VorProfileFlatRad goes to the Voronoi offset, hst_linker.md 31.1). Then FUN_180130b40 (wd l.22900) on set +0x10, then +0x58: the fibres FUN_1801314e0
+   (wd) lists for the across range [min - (r + 0.003), r + 0.003 + max]; per fibre d = the distance of its position to the triangle's across range,
+   skipped when r r - d d < 0, and when covered: the first interval ending at or after s + the along max (CFibre vtable +0x10) starts at or before the
+   along min - s, s = sqrt(r r - d d) (dis 180130c86-180130cda); the triangle in the fibre frame (along, across - position, z - z_weave), hwd_drop, and
+   when both ends are set FUN_180125b70 (hwd_ends: clipped to the set's extent +0x30 / +0x38) and the union (wv_add) when lo < hi (wd l.23090).
+   Not ported: FUN_1801295b0's cull of the triangle's XY box against the weave box +0x168..+0x180 (none of the oracle's triangles is outside it) and the
+   work-plane transform (identity here). */
+/* c3_weave_exact (declared above wv_fill): Area Clearance's weave (cam_area_weave / the generators' weave chain): c3_weave_drop instead of push_tri */
+/* FUN_1801314e0 (wd): the fibres of a set within [a0, a1] (positions pos[0..n), the set's range lo = pos[0], hi = pos[n - 1]) */
+static int wv_frange(const double *pos, int n, double a0, double a1, int *j0, int *j1) {
+    double lo = pos[0], hi = pos[n - 1];
+    if (a1 < lo || hi < a0) return 0;
+    int m = n - 1, j = (int)(((a0 - lo) / (hi - lo)) * (double)m) + 1;
+    if (j < 1) j = 0;
+    if (m < j) j = m;
+    *j0 = j;
+    j = (int)(((a1 - lo) / (hi - lo)) * (double)m);
+    if (j < 1) j = 0;
+    if (m < j) j = m;
+    *j1 = j;
+    j = *j0;
+    if (j == 0 || pos[j - 1] < a0) { if (j != m && pos[j] < a0) *j0 = j + 1; }
+    else *j0 = j - 1;
+    j = *j1;
+    if (j != m && pos[j + 1] <= a1) *j1 = j + 1;
+    else if (j != 0 && a1 < pos[j]) *j1 = j - 1;
+    return *j0 <= *j1;
+}
+static void c3_weave_drop(const C3Mesh *m, double zw, double R, double *const *pos, const int *nf, WvSet *pre) {
+    double tab[2] = { R, R }, fr = c3_weave_flatR;
+    HwdProf pf = { R, 3, tab, 1, 0 };
+    if (fr > 0) { tab[0] = fr; tab[1] = 0.0; pf.R = 0.0; pf.type = 1; R = fr; }   /* the flat tip (c3_weave_flatR above): the profile's +0 radius fr, type 1, {(fr, 0)} */
+    for (int i = 0; i < m->n; i++) {
+        const double *t = m->t + 9 * i, *P[3] = { t, t + 3, t + 6 };
+        double zmax = P[0][2]; if (zmax < P[1][2]) zmax = P[1][2]; if (zmax < P[2][2]) zmax = P[2][2];
+        double h = zmax - zw;
+        if (!(0.0 < h)) continue;
+        double r;   /* FUN_18013fff0 with the table {(R, R)}, flat 0 */
+        if (fr > 0) r = fr;   /* FUN_18013fff0 on {(fr, 0)}: the last radius at any h > 0 */
+        else if (h < R) { double a = R - h, q = R * R - (0.0 <= a ? a : 0.0) * (0.0 <= a ? a : 0.0); r = (0.0 < q ? sqrt(q) : 0.0) + 0.0; }
+        else r = R;
+        for (int s2 = 0; s2 < 2; s2++) {   /* set +0x10 (fibres at x: across x, along y), then +0x58 (across y, along x) */
+            int ac = s2 ? 1 : 0, al = 1 - ac, ax = s2 ? 0 : 1;
+            double amin = P[0][ac], amax = P[0][ac], lmin = P[0][al], lmax = P[0][al];
+            for (int v = 1; v < 3; v++) { if (P[v][ac] < amin) amin = P[v][ac]; if (amax < P[v][ac]) amax = P[v][ac]; if (P[v][al] < lmin) lmin = P[v][al]; if (lmax < P[v][al]) lmax = P[v][al]; }
+            int j0, j1;
+            if (!wv_frange(pos[ax], nf[ax], amin - (r + 0.003), r + 0.003 + amax, &j0, &j1)) continue;
+            WvSet *S = &pre[s2]; double w[2] = { S->elo, S->ehi };
+            for (int j = j0; j <= j1; j++) {
+                WvFib *F = &S->f[j]; double c = F->pos, d;
+                if (amin <= c) d = c <= amax ? 0.0 : c - amax; else d = amin - c;
+                double q = r * r - d * d;
+                if (!(0.0 <= q)) continue;
+                q = sqrt(q);
+                { double v = q + lmax; int k = 0; while (k < F->n && F->v[k].hi < v) k++;
+                  if (k < F->n && !(lmin - q < F->v[k].lo)) continue; }
+                double T[3][3];
+                for (int v = 0; v < 3; v++) { T[v][0] = P[v][al]; T[v][1] = P[v][ac] - c; T[v][2] = P[v][2] - zw; }
+                HwdAcc A; memset(&A, 0, sizeof A); A.pf = &pf;
+                if (!hwd_drop(&A, T[0], T[1], T[2])) continue;
+                double lo, hi; unsigned wl, wh;
+                hwd_ends(&A, w, s2, R, &lo, &hi, &wl, &wh);
+                if (lo < hi) wv_add(F, lo, hi, wl, wh);
+            }
+        }
+    }
+}
 static _Thread_local const char *c3_weave_err;            /* set when wv_loops refuses (the slice is then empty) */
 /* Waterline (gen_waterline): the slice weave's fibre ranges (x lo, y lo, x hi, y hi: CWeave +0x198..+0x1b0, FUN_18012be70), its boundary fill (wv_fill) and
    a copy of the weave's loops with their vertices' clipped flags, before the union and the flat-radius offset */
@@ -1141,13 +1267,47 @@ static _Thread_local const double *c3_weave_rng;
 static _Thread_local const WvFill *c3_weave_fill;
 static _Thread_local CPaths *c3_weave_raw;
 static _Thread_local unsigned ***c3_weave_rawfl;   /* the contact words of the loops' vertices (wv_loops) */
+/* FUN_1801298f0 -> FUN_180130f00 (decomp/hst3d_weave_drop.c): the flat tool (radius R) pushed along a segment far below its lower end (so only
+   FUN_180128b00's k = 1 branch: both ends' vertices, then the edge) - the silhouette's second pass (cam_core_bound kind 0, area_mill.md 11.93) */
+static _Thread_local const CPaths *c3_weave_segs;
+static void c3_weave_push(const CPaths *L, double R, double *const *pos, const int *nf, WvSet *pre) {
+    double tab[2] = { R, 0.0 }; HwdProf pf = { 0.0, 1, tab, 1, 0 };
+    for (int l = 0; l < L->n; l++) for (int v = 0; v < L->p[l].n; v++) {
+        const double *P[2] = { L->p[l].xy + 2 * v, L->p[l].xy + 2 * ((v + 1) % L->p[l].n) };
+        for (int s2 = 0; s2 < 2; s2++) {
+            int ac = s2 ? 1 : 0, al = 1 - ac, ax = s2 ? 0 : 1;
+            double amin = P[0][ac], amax = P[1][ac], lmin = P[0][al], lmax = P[1][al];
+            if (amax < amin) { double t = amin; amin = amax; amax = t; }
+            if (lmax < lmin) { double t = lmin; lmin = lmax; lmax = t; }
+            int j0, j1;
+            if (!wv_frange(pos[ax], nf[ax], amin - (R + 0.003), R + 0.003 + amax, &j0, &j1)) continue;
+            WvSet *S = &pre[s2]; double w[2] = { S->elo, S->ehi };
+            for (int j = j0; j <= j1; j++) {
+                WvFib *F = &S->f[j]; double c = F->pos, d;
+                if (amin <= c) d = c <= amax ? 0.0 : c - amax; else d = amin - c;
+                double q = R * R - d * d;
+                if (!(0.0 <= q)) continue;
+                q = sqrt(q);
+                { double vv = q + lmax; int k = 0; while (k < F->n && F->v[k].hi < vv) k++;
+                  if (k < F->n && !(lmin - q < F->v[k].lo)) continue; }
+                double T[2][3] = { { P[0][al], P[0][ac] - c, 20.0 }, { P[1][al], P[1][ac] - c, 20.0 } };
+                HwdAcc A; memset(&A, 0, sizeof A); A.pf = &pf;
+                hwd_vertex(&A, T[0], 1); hwd_vertex(&A, T[1], 1); hwd_edge(&A, T[0], T[1], 1);
+                if (!(A.slo && A.shi)) continue;
+                double lo, hi; unsigned wl, wh;
+                hwd_ends(&A, w, s2, R, &lo, &hi, &wl, &wh);
+                if (lo < hi) wv_add(F, lo, hi, wl, wh);
+            }
+        }
+    }
+}
 /* the slice at tip height z: the forbidden tool-centre region (Clipper polygons, non-zero), within box bx (x0 y0 x1 y1).
    Rb = ball radius of the weave shape (corner radius + ThickZ; 0 = flat tip), zc = its centre, F = the 2D offset put
    back afterwards (VorProfileFlatRad + ThickXY - ThickZ), spacing = MachWeaveResolution. */
 static CPaths c3_slice(const C3Mesh *m, double ztip, double Rb, double zc, double F, double spacing, const double *bx, double arc_tol) {
     CPaths raw = { 0 };
     int cap = 0;
-    if (Rb <= 0) {   /* flat tip: the parts of the triangles above the tip, projected (h(t) <= 0 skipped, plan 4.5) */
+    if (Rb <= 0 && !(c3_weave_flatR > 0 && c3_weave_mc && c3_weave_exact)) {   /* flat tip: the parts of the triangles above the tip, projected (h(t) <= 0 skipped, plan 4.5) */
         for (int i = 0; i < m->n; i++) {
             const double (*T)[3] = (const double (*)[3])(m->t + 9 * i);
             if (fmax(T[0][2], fmax(T[1][2], T[2][2])) <= ztip) continue;
@@ -1177,7 +1337,15 @@ static CPaths c3_slice(const C3Mesh *m, double ztip, double Rb, double zc, doubl
                 if (c3_weave_rng) { double t = (double)i / (double)(nf[ax] - 1); pos[ax][i] = (1.0 - t) * lo + hi * t; }   /* FUN_180131690: (1 - t) lo + t hi, t = i / (n - 1) */
                 else pos[ax][i] = lo + i * (hi - lo) / (nf[ax] - 1); }
         }
-        for (int i = 0; i < m->n; i++) {
+        WvSet pre[2]; int exact = c3_weave_mc && c3_weave_exact;
+        if (exact) {   /* the drop float for float (c3_weave_drop): set +0x10 = fibres at x (ours ax 1), +0x58 = fibres at y (ax 0); the fill first */
+            for (int s2 = 0; s2 < 2; s2++) { int ax = s2 ? 0 : 1, ox = 1 - ax;
+                pre[s2] = (WvSet){ calloc(nf[ax], sizeof(WvFib)), nf[ax], pos[ox][0], pos[ox][nf[ox] - 1] };
+                for (int i = 0; i < nf[ax]; i++) { pre[s2].f[i].pos = pos[ax][i]; if (c3_weave_fill) wv_fill(c3_weave_fill, &pre[s2].f[i], s2, pre[s2].elo, pre[s2].ehi); } }
+            c3_weave_drop(m, ztip, Rb, pos, nf, pre);
+            if (c3_weave_segs) c3_weave_push(c3_weave_segs, c3_weave_flatR, pos, nf, pre);
+        }
+        for (int i = 0; !exact && i < m->n; i++) {
             const double *t = m->t + 9 * i;
             double zmax = fmax(t[2], fmax(t[5], t[8]));
             if (zmax - ztip <= 0) continue;              /* FUN_1801295b0: h = z_max - z_weave <= 0 -> skip */
@@ -1195,9 +1363,12 @@ static CPaths c3_slice(const C3Mesh *m, double ztip, double Rb, double zc, doubl
             /* no fib_merge here: wv_loops adds each triangle's interval in turn (the fibre's union FUN_18005fd30 in the drop's order), so each end keeps the contact of
                the triangle that set it */
             c3_weave_err = NULL;
-            WvProbe pr = { m, ztip, Rb, zc };
+            WvProbe pr = { m, ztip, Rb, zc, c3_weave_flatR };
             unsigned **rfl = NULL;
-            if (!wv_loops(fb[0], nf[0], pos[0], fb[1], nf[1], pos[1], &pr, c3_weave_resolve, c3_weave_fill, &raw, &rfl, &c3_weave_err)) { for (int i = 0; i < raw.n; i++) { free(raw.p[i].xy); free(rfl[i]); } raw.n = 0; }
+            if (exact) wv_pre = pre;
+            int wok = wv_loops(fb[0], nf[0], pos[0], fb[1], nf[1], pos[1], &pr, c3_weave_resolve, c3_weave_fill, &raw, &rfl, &c3_weave_err);
+            wv_pre = NULL;
+            if (!wok) { for (int i = 0; i < raw.n; i++) { free(raw.p[i].xy); free(rfl[i]); } raw.n = 0; }
             if (c3_weave_fill && raw.n) {   /* the forbidden region of a filled weave reaches the grid's border: its outline as a loop round the free loops (ours: the union below takes the
                                                loops with the non-zero rule; McHmm nests them, FUN_18012b1e0); its vertices count as clipped (the fill's) */
                 double fx0 = pos[1][0], fx1 = pos[1][nf[1] - 1], fy0 = pos[0][0], fy1 = pos[0][nf[0] - 1];

@@ -54,6 +54,9 @@ HvCopy *hv_copy_new(void);
 int hv_copy(HvCopy *c, HvGraph *g, int reg, double r);
 unsigned char *hv_copy_raw(HvCopy *c);
 void hv_copy_free(HvCopy *c);
+/* the MeasureCurveDiameter (largest distance between two points) of the copy's loop of crossings with the largest three-sweep value (+0x48 = +0x60, the first such):
+   the region's boundary loop that FUN_18011b050 measures into the CTessToolpath's +0x128 (Skip pockets; formats/area_mill.md 11.106). 0 when the copy has no loop. */
+double hv_copy_loop_dia(HvCopy *c);
 
 /* the pass writer FUN_180557f60 writes through (Eva +0x4f0 in McHmm): FUN_1801192a0 start (point, flag, kind 0x1e / 0x1f),
    FUN_1801194d0 line to, FUN_1801195f0 arc to (end point, centre, radius, two bytes, flag), FUN_180121900 end. The flag is 0
@@ -73,6 +76,17 @@ int hv_offset_loop(HvCopy *c, const HvWriter *w, unsigned char *B, unsigned char
                    double maxrad, double minrad, double minchord, int kind, int p9);
 /* FUN_180555f60 (t = 0) + FUN_180406b00's spec loop (kind 0): every loop of the region offset by the copy's r' */
 int hv_offset_region(HvCopy *c, const HvWriter *w, double tau, double mindev, double maxrad, double minrad, double minchord, int p9);
+/* FUN_180555f60 (hv l.15127) with the pass positions (formats/area_mill.md 11.3): S1 / E1 / tau1 = FirstStep, RadExtra and
+   CornerTolerance of a loop's first pass, S / E / tau the regular ones (S = E = 0: the t = 0 specs only), tau0 the t = 0 specs'
+   fourth field. The specs in the DLL's order: {B, best, t, g (FUN_180557f60's tau), the indices of the specs it waits for}.
+   Returns 0 where the DLL asserts or loops for ever. */
+typedef struct { unsigned char *B, *best; double t, g; int *pre, npre; } HvSpec;
+int hv_passes(HvCopy *c, double S1, double E1, double tau1, double S, double E, double tau, double tau0, HvSpec **specs, int *n);
+void hv_specs_free(HvSpec *s, int n);
+/* FUN_180406b00's spec loop for the pass kinds 2-4 (hp l.1999-2050): the t = 0 specs as hv_offset_region, the others kind 0x20
+   with MaxRadius -1 */
+int hv_offset_specs(HvCopy *c, const HvWriter *w, const HvSpec *s, int n, double mindev, double maxrad, double minrad, double minchord,
+                    int p9);
 /* the libm of the Corner rounding's arc split (mchmm.dll imports MSVCR120's sin / cos / atan2; default glibc's) */
 void hv_set_libm(double (*s)(double), double (*c)(double), double (*a2)(double, double));
 

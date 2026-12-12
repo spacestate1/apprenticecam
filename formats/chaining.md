@@ -436,6 +436,13 @@ Partial loop: toggle; off -> edges off; Face: toggle; From back: toggle.
   forward, along the fins; the walk stops after the end edge. An entity is the edge's curve (ps_edge_to_mc_curve,
   stored with store_ent_nodraw), entered at end 1 when traversed against the edge (PK_FIN_is_positive vs the walk).
   So a face's outer loop runs clockwise seen from outside (from above on a top face) and its holes counter-clockwise.
+  **2026-12-09 correction (stored Solid Chains, viewer/cam_fileop.c chain_loops):** sld_chains_temp_file_to_chains passes the stored
+  byte to add_curve_to_chain as the end the curve is ENTERED at (decomp/cs10_chain_area.c l.1006-1075, CHAIN_ENT +0x18; append mode), so
+  bVar8 = 1 means traversed against the edge - each edge runs along its fin. The backward index walk then only gives a connected chain if
+  PK_LOOP_ask_fins lists the fins against the XT's HALFEDGE.forward order [inferred]; with that the outer loop runs counter-clockwise from
+  above (the face on the left), holes clockwise - the stored chain's own loop order and start fin unchanged. buckle-v6/7/8 op 31 does not
+  tell the two readings apart (Dynamic p95 0.000 with either). The interactive solid chaining (core_ui cui_sldchain.c loop_chain) still
+  uses the reading above - OPEN (formats/TODO.md).
 - Each pick in order makes chains: an edge run = one chain, a loop = one chain, a face = one chain per loop;
   add_curve_to_chain per curve, set_chain_closed(chain, nc_tol) (config 1008: 0.002 mm / 0.0001 in). No direction
   rule (chain_direction) is applied.
@@ -479,9 +486,18 @@ sld_show_face_loop_arrow) via DisplayChainArrow.
   or chained as wireframe: cam2d chainable()); arcs stored counter-clockwise (an edge running clockwise = the arc
   traversed end -> start). Projects (.mcamui) keep them as `CHAIN c L G<type>,...` (ours). Writing such an operation
   into a Mastercam part (SldToolPOp) is NOT DECODED: mcam_saveops leaves the op out with a note.
-- Left out / NOT DECODED: the face fill highlight (the overlay draws lines; shaded selected faces show no highlight),
-  the face hover look (GAF: the surfaces' look is decoded in formats/ui.md "Shaded face highlight (GAF stipple)", not ported for
-  solid faces), the cursors, curves other than lines and XY circles (an edge of another class cannot be
+- **Face looks (X9F-1, 2026-12-06)**: the hovered face gets its GAF AutoHighlighted flag (mccore FUN_1804df930 -> mcgeomsld
+  sld_identify_from_cursor(.., highlight) -> FUN_180099aa0(face, 4) -> FUN_180259770(face, 1); decomp/mccore_autocursor.c,
+  decomp/mcgeomsld_snap.c l.488-600, 2635-2668) and a Face item its Selected flag; both are drawn by the shaded displays with the
+  decoded GAF stipple lists (formats/ui.md "Shaded face highlight (GAF stipple)": hover = list 0, the face darkened by black
+  alpha 0x40 with auto_highlight_color dots through mask 0; selected = list 1, lit in select_color). Code: cui_sldchain.c
+  sld_hover_update / sld_hover_face (the face tag -> cui_sel.c hover_sld), sld_face_picked / sld_body_face_picked (part solids and,
+  new, the solids made here) -> cui_overlay.c cui_sld_hl. Before, a hovered face showed nothing and a picked face of a solid made
+  here showed only its arrows. Wireframe displays: no face look (the GAF scene is not drawn), as in Mastercam. Scene chain
+  sc_face_hover_plate. The X9 video (mc1.mp4 00:13-00:16) shows a lighter hover fill and arrows already on hover - X9, not 2017
+  (formats/x9_contour_flow_compare.md).
+- Left out / NOT DECODED: the cursors (sld_identify_from_cursor's cur_set_cursor 8 body / 0x10 edge / 0x20 face: the cursor
+  images are not extracted), curves other than lines and XY circles (an edge of another class cannot be
   chained: the pick makes no chain), the PK_EDGE_ask_faces order itself (taken as above), FUN_1800ba300's point on a
   curved face (cylinders parallel to Z: dot 0; others: no normal -> 0), MessageBeep on a pick of another body during a
   partial pick (ignored), the lathe variant (6519, allow_solid_lathe_chains), the Bodies button, Help, positions of the
@@ -1063,3 +1079,112 @@ as with shading off, ch_srf_trim_wire).
 Curve All Edges (FUN_1802c3f10 / FUN_1802c4a70) does not write it. Start value 0 (mccore 0x1813fb8f2). At integration: one shared
 `msf_nurbs_splines` in core_ui, set by our ports of the five "left" commands (cui_dsurf.c Curve Dynamic, cui_surf.c Flowline / One Edge,
 cui_slice.c, cui_partline.c), read by chain_srf_edge (cui_chain.c, now its own static 0).
+
+### Re-chaining at regeneration: Fillet / Chamfer / Trim on chained geometry (2026-12-11, branch chain-follow) — viewer/cam2d.c cam_chain_regen / cam_chain_regen_solid
+User case: a rectangle chained for a Contour, then Fillet Entities (R5, trim) on its corners: the op's chain held the 4 trimmed lines only and
+the contour bridged each corner straight. Decoded (new Ghidra dumps of this branch, read-only: mccore FUN_18021b7b0 / FUN_18021a690 /
+FUN_18021aab0 / FUN_18021b5e0, the chain_regen_op disassembly 0x18021c5e0-0x18021d200; mcgeomsld FUN_1802714a0 / FUN_180270390 /
+FUN_18000a160 / FUN_18000a2a0 / FUN_18027b610 and the disassembly 0x180271560-0x1802716a0; CallersOf chain_regen / chain_regen_op in
+mcmill, mcmsurf, mclathe, mccore, engrave):
+
+1. **The edit does not touch the op's chain.** Fillet Entities (sketcher_fillet_1 -> make_fillet, decomp/wfacc/core_kernels.c l.928-1460):
+   with Trim on each entity is cut by `trim_ent_to_t` and written back by `replace_ent` (l.1333-1368; put_special_undo(3) first) - the same
+   record and id (formats/align_geo.md 3) -> `list_op_check_ent` dirties the ops using it (op +0x94 = 1, no warning, no prompt). An entity
+   shorter than tol is deleted (delete_ent, l.1377). The fillet arc is a new `store_ent` (l.1419 / l.1451) - nothing inserts it into a TP
+   chain record: make_fillet and sketcher_fillet_1 call no tp_* function (no tp_change_eptr / tp_substitute_ent / save_chain). Chamfer
+   Entities (make_chamfer), Trim and the Break commands use the same replace_ent path (align_geo.md 3 table).
+2. **Regeneration re-chains a broken chain.** Every chained op's bnci calls `chain_regen()` = `chain_regen_op(cur_op_ptr)` first: mcmill
+   bnci_ctour, bnci_pock, bnci_face, bnci_slotmill, bnci_cutoff, bnci_coons, bnci_lofted, bnci_revolved, bnci_ruled, bnci_swept, bnci_sawmill,
+   bnci_2d_hmm, bnci_peel, FUN_1801b58f0, FUN_180032740, FUN_180042df0, FUN_1801ba400; mcmsurf bnci_surface (when the op has containment
+   chains or curves, or is Blend: decomp/mcmsurf_all.c l.12288-12294), FUN_180031990, FUN_180032e80; mclathe calls chain_regen_op from its
+   geometry readers. Not engrave.dll (chains_from_db_op only), not Drill / Circle / Helix / Thread.
+   `chain_regen_op` (decomp/dirty/core_regen.c l.1353-1862), per chain of the op (tp_get_chains 0xff):
+   - header (kind 6): +0xa2 set -> the chain is skipped; +0x9c entity count; +0xa1 closed; +0xa3 = compare joints in 2D in the op's view
+     (0 in all 384 corpus chain headers: cam_cli chainhdr); a name starting with '~' -> no entity test;
+   - entities (kind 7) in stored order; a record whose entity cannot be read is passed over; the first one's start as traversed (+0xa8 =
+     reversed); each next one's start must lie within chain_tol of the previous end (l.1588-1601), else the chain is broken;
+   - all joints met: open chain (+0xa1 0) whose ends now meet within chain_tol -> +0xa1 = 1, rewrite_ent_assoc (l.1745-1749); a closed chain
+     whose ends no longer meet -> broken (l.1751-1754);
+   - broken: `FUN_18021a690(header, 0)` keeps each entity's per-end data (`_store_bnd_ent_info` FUN_18021aab0: eptr, direction, the two
+     0x78-byte sync slots), `delete_tp_chain`, `FUN_18021b7b0(&chain, first entity, its direction, +0xa3, op view, partial = (+0xa1 == 0))`
+     (disassembly 0x18021cebf-0x18021cef0), `save_chain(chain, old number, 0, old name +0xa4, tabs (Contour 0x82 with tabs / 0x4a / 0x53 with
+     product bit 0x10 only), old role +0xe0, ..)`, then FUN_18021a690(new header, 1) writes the kept per-entity data back to the records of
+     the same entity. No message. The return value (changed) is not used by bnci_ctour.
+   - `FUN_18021b7b0`: init_chaining, `add_chain(hash, entity, t = direction ? 1 : 0, 0x44, param_5 0, partial, has_stop, stop, &chain)` with
+     chain_start_at_point cleared; stop = the end (as traversed) of the old chain's last entity, only for a partial chain. add_chain
+     (decomp/mccore_chaining.c l.75-280): ep_n_from_t_sel picks the seed's start; 2 - (partial != 0) passes (a partial chain grows forward
+     only); at each tip first the closing test, then the stop point (within chain_tol: the pass ends), then FUN_1801e3de0; a branch sets CHAIN
+     +9; param_5 = 0: FUN_1801e8660 does not turn the direction. Then, while CHAIN +9 and the chain grew: the last old entity found in it
+     (old list searched forward), none or the old last -> done; the next old entity must not be deleted (sel bit 1) and must start within
+     chain_tol of the chain's end -> add_chain from it (partial, same stop) + append_chain_curves; else done.
+   So the trimmed rectangle is chained again from its first line through the fillet arcs: the regenerated contour has the arcs (G2 / G3).
+3. **Solid ops (Extrude etc.)**: replace_ent -> `mc_op_test_and_modify_entity` (solid history: the op is marked); at the op's regeneration
+   (SldExtrudeOp vfunc 25 FUN_18027c0c0, decomp/sld_regen/extrude_regen.c) `FUN_18027ae20` -> McChainOp `FUN_1802714a0`: per chain
+   `ConvertChain` (FUN_180270390: the stored entities in order, each oriented by the geometry; OK cleared by a deleted entity or a joint whose
+   nearer end is chain_tol or more away; set_chain_closed). With the ops file's +0xb4 (McOpsFile ctor: 1; Transform clears it around its
+   regen) and not OK - or op +0xa8[chain] = 0 and not closed - `FUN_18000a160` -> `FUN_18000a2a0` = the same code as FUN_18021b7b0 (first
+   stored entity not deleted, its direction, 3D, partial = op +0xa8[chain]); then FUN_18027b610 stores the new chains in the op (op +9 = 1)
+   and the chain build runs again; still broken -> sld 288 "Problem regenerating chain." (caption 201). op +0xa8 is decoded in 4.4 below
+   (0 in all 2,894 corpus chains: no thin-wall extrude there). Revolve / Sweep / Loft regenerate the same way (their chain getters
+   FUN_1802885c0 / FUN_18028a920 / FUN_180282e60 call FUN_1802714a0 too).
+
+4. **Decoded 2026-12-11 (second pass; Ghidra dumps of this branch, read-only: mccore save_chain_op 0x1802281e0 + its disassembly,
+   FUN_180224070 / FUN_180223f30 / FUN_180224330 / FUN_180223e20 / FUN_180225040 / FUN_180222590 / FUN_180229180 / FUN_180223160;
+   mcgeomsld FUN_18027ae20 / FUN_18027b8c0 / FUN_1800e5470 / mc_op_getChains / SolidExtrudeWithUI / FUN_1800db3c0 (+ disassembly) /
+   FUN_180097650 / FUN_1800d8620; mclathe the chain_regen_op callers)**:
+   4.1 **Which entities the branch loop's second add_chain may take.** add_curve_to_chain marks each chained entity with sel bits 0x44
+     (ent +4 |= param_4 0x44, write_ent_sel; decomp/mccore_chain_range.c l.2350-2430); FUN_1801e3de0 counts every candidate at the joint but
+     offers it as free only with bit 0x40 off (bVar16 = ~(sel >> 6) & 1, decomp/mccore_chaining_next.c l.150-156, used l.330). Between the
+     two calls cleanup_chaining (l.6923-6960) runs unselect_chains(chain, 4, 0) and set_clr_sel_bits(0, 0x40, 0x40, 1, 0x8f): in
+     FUN_180211740 (decomp/curvesurf/mc_selbits.c) every live entity of the mask gets (sel & 1) == 1 ? (sel & ~0x40) | 0 : sel & ~0x40 -
+     bit 0x40 off everywhere; the second init_chaining (FUN_1801e6440) clears 0x44 again. So **only the second walk's own entities are
+     used in it**: the first chain's entities may be taken again (the appended run can repeat them). Ported (chain_rechain: no used set).
+   4.2 **What the new chain keeps.** save_chain gets the old number, name (+0xa4, local_5214) and role (+0xe0, local_51d8) only. The old
+     header's +0xd0 / +0xd8 are the CHAIN +0x28 / +0x30 Dynamic start / end parameters (save_chain_op -> FUN_180224070 param_11 / 12 =
+     MOVUPS [CHAIN + 0x28] at 0x1802289bf; header +0xa3 = CHAIN +0xc) and chain_regen_op never reads them (local_51e8 / local_51e0); the
+     new CHAIN is FUN_1801dbe10's calloc (+0x28 / +0x30 = 0, +10 = RecordBoundaries_Add_Chain's 0) and add_chain / FUN_18021b7b0 set
+     neither. So **a re-chained chain loses its Dynamic partial start / end** (whole entities; ported: cut0 = cut1 = 0, partial 0 - the
+     old refusal is gone). delete_tp_chain (decomp/mccore_tabs.c 0x18021f8d0) deletes the op's records with the chain's number whose kind
+     passes FUN_180223160 = mask 0x600470000c0 (kinds 6, 7, 0x18 sync (FUN_180224330), 0x19 density (FUN_180223e20), 0x1a, 0x1e, 0x29,
+     0x2a), and FUN_18021b7b0 makes no sync / density node: **the sync / density marks are dropped** (ported). FUN_18021a690(header, 1)
+     writes back only the kind 7 records' per-end slots (+0xb0 / +0x128, 0x78 bytes, kept by FUN_18021aab0 when the first int is set;
+     wire products: the change points instead), each new record matched to the kept list by eptr searching forward from the last match
+     (not found: nothing). save_chain_op fills those slots only for a temporary point node (a point entity with sel bit 1 off: CHAIN_ENT
+     +0x10 eptr, +0x20 t, direction; mccore 0x180228bd0..), and on write-back with a valid +0x38 eptr FUN_180225040 stores a kind 0x15 TP
+     record for it. A Chain here holds no such node: nothing to carry (the old "marks follow their entity" inference is replaced).
+   4.3 **Lathe ops.** Every mclathe geometry reader calls chain_regen_op(op) right before chains_from_db_op(op, 0xff): CRoughTpGeometry::
+     GetAllGeometry 0x1801ed430, ContourRoughGeometry::GetAllGeometry 0x18027fe00, CLatheToolpath::find_canned_profile 0x1801ceb80,
+     CEasyLFinishProp::CurrentChainToCtour / MapToOp, CAppBdry::InitVars (4 calls), FUN_1801ee540, FUN_1801c40a0, FUN_180278220 and the
+     groove readers (CallersOf list in this branch's scratch). chain_regen_op's lathe branch (op_is_lathe, core_regen.c l.1806-1812) does
+     not call save_chain: FUN_180222590 takes the start (as traversed) of the kept list's first record's entity and the end of its last
+     record's entity (an unreadable one -> nothing saved: the chain, already deleted, is gone); FUN_180229180(&cur_op, chain, number, 0,
+     .., start, end, ..) then saves only the curves from the last node whose start is within tol (system tolerance, 3D) of the old start
+     to the last node whose end is within tol of the old end (end before start -> the start node; not found -> the first / last node).
+     The decompiler mixes the x / y fields of those points; read as the traversed start / end. Ported: cam2d.c chain_lathe_trim +
+     lathe_chain_regen in gen_lathe_finish / _rough / _groove and the new Finish / Rough / Groove; the dropped-chain case is refused with
+     a message (NOT PORTED). The header name FUN_180229180 writes is not traced (ours keeps the old one).
+   4.4 **Solid op +0xa8[chain].** The op's CArray<char> (vfunc 0x1f0 get / 0x1e8 set) that FUN_18027b610 stores, sorted with the chains
+     (sld_sort_eChainData_by_chain), from the caller's array: regen FUN_18027ae20 passes the op's own; ModifyParams FUN_18027b8c0 passes
+     the array SolidExtrudeWithUI returns (app+0x280: FUN_1800df170 / FUN_1800dc3f0); sld_extrude_from_chain passes one 0. The Extrude app
+     fills app+0x280 in FUN_1800db3c0 (called by FUN_1800d8620 after the chain update FUN_1800dba00): the array grows with 0 per chain;
+     with Thin wall off (P+0x50 = app+0x2f8, P at app+0x2a8) it is kept as it is; with Thin wall on, per chain: an open chain 1 (R12B =
+     the call's flag), a closed one 1 when Both directions with equal thicknesses (P+0x54 == 2 and |P+0x58 - P+0x60| < tol), else
+     pt_in_ctour(chain_to_pock_bound(chain, 10 tol), the point FUN_180097650 gives - the first curve's middle + 100 tol along direction x
+     tangent - in the chain's view) == 1. So it is the thin-wall flag ("open chain / inner side"), not "open chain" in general. What our
+     writer must save: 0 for every op it writes (cui_sldsave.c: thin-wall bodies are refused by the save, their names NOT DECODED) - as
+     before. Ported in cui_feat.c (stored features only: a new / edited op is built from the picked chains without the McChainOp step):
+     non-thin 0, thin open 1, thin closed Both-equal 1, thin closed otherwise refused when a re-chain needs it (pt_in_ctour side NOT
+     PORTED); Revolve / Sweep / Loft 0 (the byte written for them; 185 / 185 corpus revolve ops 0).
+   4.5 **Undo after the re-chain.** UndoTransEvent -> FUN_1802dfa50 (decomp/align/geo_core_c.c l.1540-1600): perform_tp_cleanup = the
+     undone step's new-entity count (transaction +0x1c, filled at commit by FUN_1802df510 with the DB records after the saved db_end,
+     decomp/chain_srfedge_undo.c l.317-372) > 0; then FUN_180038480(db_start) and validate_toolpath (align_geo.md 1.3): the TP records on
+     the deleted fillet arcs are killed (the chain entries leave the chain; a header with no member is dropped) and the op gets op +0x94 = 1.
+     Redo (FUN_1802df8f0) does not set perform_tp_cleanup (validate_toolpath left it 0): the entries stay gone, the restored arcs are
+     chained again at the next regeneration. Ported: cui_dirty.c tp_cleanup_after_undo from cui_undo.c undo_apply (U_ENTS_MOD / U_ENTS_ADD
+     with new entities, undo only).
+
+Port: `cam_chain_regen` (cam_generate_body: Contour, Pocket, Facing, Slot, the 2D High Speed family, the 3D surface ops; LATHE: the lathe
+ops above), `chain_rechain` (FUN_18021b7b0 / FUN_18000a2a0, `chain_walk_seed` = add_chain's walk), `chain_carry` (4.2), `chain_lathe_trim`
+(4.3), `cam_chain_convert_ok` + `cam_chain_regen_solid` (cui_feat.c feat_apply, stored features, XA8 per 4.4). The chain regen's chaining
+rule is the consumer's (ops: CS-7 cam_chain_all; Extrude: planar lines / arcs). Tests: cam_cli chainregen (every chain of every op: 396 /
+396 corpus chains unchanged), cam_cli chainhdr.

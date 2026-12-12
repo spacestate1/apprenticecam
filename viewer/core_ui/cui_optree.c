@@ -39,6 +39,7 @@ void cui_otx_params_row(int i, char *out, size_t n) { otx_params_row(i, out, n);
 void cui_otx_tool_row(int i, char *out, size_t n) { otx_tool_row(i, out, n); }
 void cui_otx_geom_row(int i, char *out, size_t n) { otx_geom_row(i, out, n); }
 void cui_otx_path_row(int i, char *out, size_t n) { otx_path_row(i, out, n); }
+int cui_otx_post_off(int i) { return i >= 0 && i < F.nops && otx_post_off(i); }
 int cui_otx_is_drill(int oc) { return otx_is_drill(oc); }
 
 /* Doc file: a text dump of the tree (file name + time stamp, then the items indented by depth), as Mastercam's DocFile */

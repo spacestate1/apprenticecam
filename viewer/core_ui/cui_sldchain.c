@@ -62,7 +62,18 @@ static const BTopo *topo(int b) {
         for (int i = 0; i < n; i++) {
             const Body *bd = ac_solid_body(i);
             if (bd) body_brep_topo(bd, &tp[i]);
-            else { const Solid *so = &F.solids[i - nb]; if (so->brep) occt_brep_topo(so->brep, so->brep_n, &tp[i]); else { XtSchema *sc = xt_schema_for(so->xt, so->xt_size); if (sc) xt_brep_topo(sc, so->xt, so->xt_size, solid_scale, &tp[i]); } }
+            else { const Solid *so = &F.solids[i - nb]; if (so->brep) occt_brep_topo(so->brep, so->brep_n, &tp[i]); else { XtSchema *sc = xt_schema_for(so->xt, so->xt_size); if (sc) xt_brep_topo(sc, so->xt, so->xt_size, solid_scale, &tp[i]); }
+                /* solid-mesh: an XT solid's faces take the shaded mesh's triangles (scene.c mesh_solids: OCCT's), so a pick's hit lies on the
+                   surface pos_visible's depth test sees (xt_brep_topo's own are xt_mesh's: plane / cylinder only, fillet chords inside the surface) */
+                if (!so->brep && tp[i].nface > 0 && scene_part_face_count(i - nb) == tp[i].nface)
+                    for (int f = 0; f < tp[i].nface; f++) {
+                        const float *st; int k = scene_part_face_tris(i - nb, f, &st); TFace *TF = &tp[i].face[f];
+                        if (k < 0) continue;
+                        float *nt = malloc(sizeof(float) * 9 * (k ? k : 1)); if (!nt) continue;
+                        for (int v = 0; v < 3 * k; v++) for (int j = 0; j < 3; j++) nt[3 * v + j] = st[6 * v + j];
+                        free(TF->tri); TF->tri = nt; TF->ntri = k;
+                    }
+            }
             const BEdge *E; int ne = ac_solid_edges(i, &E); nefin[i] = ne;
             efin[i] = malloc(sizeof(int) * 2 * (ne ? ne : 1)); for (int k = 0; k < 2 * ne; k++) efin[i][k] = -1;
             for (int k = 0; k < tp[i].nfin; k++) { int e = tp[i].fin[k].e; if (e < 0 || e >= ne) continue;
@@ -105,14 +116,16 @@ const int SREF_134_N = 3;
 /* toolpath chaining with the Solids button live (FUN_1801f00d0: +0x1f0b9 && allow_solid_chains && sld_get_num_solids_visible()
    >= 1). allow_solid_chains is set by sld_init_solid_chains_selection, called before chain_it by the ops that take solid
    chains (decomp/mcmill_all.c): ctour_toolpaths (Contour, chamfer / engrave variants), face_assoc (Facing), slotmill,
-   FUN_1802cddc0 (2D High Speed: Dynamic Mill / Area Mill / Dynamic Contour / Peel Mill) and mccore prompt_pocket
+   FUN_1802cddc0 (2D High Speed: Dynamic Mill / Area Mill / Dynamic Contour / Peel Mill), FUN_1801ba4c0 (Blend Mill) and mccore prompt_pocket
    (Pocket, decomp/mccore_sldchain_misc.c); +0x1f0b9 = run_chain_dlg param_6 == 0 && the same two tests (chain_it ->
    param_6 0). The Extrude command and the wireframe chain commands never call it (Solids greyed). Solids visible here =
    the edge sets of the bodies on screen and the part's solids (cui_snap.c). */
 int sld_allowed(void) {
     if (!cam_mode || show_params || ex_mode || geo_chaining) return 0;
     if (!(cam_mode == CAM_CONTOUR || cam_mode == CAM_POCKET || cam_mode == CAM_FACE || cam_mode == CAM_SLOT || cam_mode == CAM_DYNAMIC ||
-          cam_mode == CAM_AREA || cam_mode == CAM_DYNCONTOUR || cam_mode == CAM_PEEL)) return 0;
+          cam_mode == CAM_AREA || cam_mode == CAM_DYNCONTOUR || cam_mode == CAM_PEEL ||
+          cam_mode == CAM_BLENDMILL)) return 0;   /* Blend: FUN_1801ba4c0 (decomp/mcmill_all.c l.306338) calls it before chain_it_sync, whose
+                                                     run_chain_dlg passes param_6 = 0 (decomp/chain_dyn/sync_range.c l.158) */
     return ac_solid_sets() >= 1;
 }
 
@@ -413,17 +426,34 @@ int sld_click(float mx, float my) {
     if (sld_allow_contig && sld_finish_contig) sld_finish_contig = 0;
     sld_contig_wait = 0; rebuild(); sld_prompt(); return 1;
 }
-/* the solid hover highlight while the solid pick mask is set (FUN_1804df930 -> sld_identify_from_cursor; FUN_180098b20:
-   an edge is drawn in the select colour; a face's look is the GAF renderer's AutoHighlight - NOT DECODED, nothing) */
+/* the solid hover highlight while the solid pick mask is set (mccore FUN_1804df930, decomp/mccore_autocursor.c: render_cfg 3 ->
+   sld_identify_from_cursor(.., highlight); other displays after DrawAutoHighlight finds nothing -> the same call). sld_identify_from_cursor
+   (decomp/mcgeomsld_snap.c l.488-600): sld_select with the pick mask, the first hit -> FUN_180099aa0(tag, hit type): an edge (2) is drawn
+   in the select colour at the repaint (FUN_180098b20 -> FUN_180042a00); a face (4) -> FUN_180259770(face, 1) = the face's GAF
+   AutoHighlighted flag (formats/ui.md "Shaded face highlight (GAF stipple)" list 0; X9F-1, 2026-12-06: before, a hovered face showed
+   nothing here). The face goes to cui_sel.c hover_sld / hover_sld_face (sld_hover_face) and scene.c draws it in the shaded displays. */
+int sld_hover_fb = -1, sld_hover_f = -1;          /* the face under the cursor: its edge set (ac_solid_sets index), face; -1 none */
 int sld_hover_update(float mx, float my) {
-    int b = -1, e = -1;
+    int b = -1, e = -1, fb = -1, f = -1;
     if (sld_mode && !ref_open) {
         double p[3]; int ix, bb;
         int mask = part_wait ? 2 : (sld_b_edges ? 6 : 4) & (sld_b_faces ? 6 : ~4);
-        if (pick(mx, my, mask, part_wait ? part_it.b : -1, &bb, &ix, p) == 2) { b = bb; e = ix; }
+        int k = pick(mx, my, mask, part_wait ? part_it.b : -1, &bb, &ix, p);
+        if (k == 2) { b = bb; e = ix; }
+        else if (k == 4) { fb = bb; f = ix; }
     }
-    if (b == sld_hover_b && e == sld_hover_e) return 0;
-    sld_hover_b = b; sld_hover_e = e; overlay_dirty = 1; return 1;
+    if (b == sld_hover_b && e == sld_hover_e && fb == sld_hover_fb && f == sld_hover_f) return 0;
+    sld_hover_b = b; sld_hover_e = e; sld_hover_fb = fb; sld_hover_f = f; overlay_dirty = 1; return 1;
+}
+/* the hovered face as cui_sel.c's solid tag: *kind 0 = a part solid (*solid = F.solids index), 1 = a solid made here (sbodies index);
+   0 = no face hovered */
+int sld_hover_face(int *kind, int *solid, int *face) {
+    if (!sld_mode || sld_hover_fb < 0) return 0;
+    int nb = ac_solid_nbodies();
+    if (sld_hover_fb < nb) { *kind = 1; *solid = sld_hover_fb; }
+    else if (sld_hover_fb - nb < F.nsolids) { *kind = 0; *solid = sld_hover_fb - nb; }
+    else return 0;
+    *face = sld_hover_f; return 1;
 }
 
 /* ---------------------------------------------------------------------------------------------- mode changes / commands */
@@ -442,12 +472,12 @@ void sld_commit(void) {
     part_wait = 0;
     if (nit) items_copy(&last_it, &nlast_it, it, nit);
     for (int i = sld_base; i < ncchains; i++) if (cchains[i].sld == 2) cchains[i].sld = 1;
-    clear_items(); gen_from = -1; lastc0 = lastc1 = -1; sld_hover_b = sld_hover_e = -1; overlay_dirty = 1;
+    clear_items(); gen_from = -1; lastc0 = lastc1 = -1; sld_hover_b = sld_hover_e = sld_hover_fb = sld_hover_f = -1; overlay_dirty = 1;
 }
 void sld_leave(void) { sld_commit(); sld_mode = 0; sld_last_mode = 0; }   /* FUN_1801ee2b0: DAT_1813c4bb2 = 0 */
 /* a new chaining (chain_dlg_init): run_chain_dlg's +0x17f8 = DAT_1813c4bb2 && allow_solid_chains && solids visible */
 void sld_reset(void) {
-    clear_items(); part_wait = 0; ref_open = 0; gen_from = -1; lastc0 = lastc1 = -1; sld_hover_b = sld_hover_e = -1;
+    clear_items(); part_wait = 0; ref_open = 0; gen_from = -1; lastc0 = lastc1 = -1; sld_hover_b = sld_hover_e = sld_hover_fb = sld_hover_f = -1;
     sld_base = ncchains; sld_mode = sld_last_mode && sld_allowed();
     if (sld_mode) sld_dlg_refresh();
 }
@@ -564,8 +594,8 @@ static void ov_loop(float **pv, int *pn, int *pcap, int b, const SItem *s, const
 }
 /* the selected solid topology (ps_hilight_edges -> ps_redraw_hilights -> FUN_180036fc0 with colour -1): edges in
    sldEdge_select_color (config 5034); a face: shaded (render_cfg 3 / 4) its GAF Selected flag (FUN_1800bc970 -> FUN_18025b140(face,
-   2, 1): stipple list 1, scene.c draw_solid_mesh via sld_face_picked - a part solid's face; a face of a solid made here: NOT PORTED,
-   no display ranges), not shaded its topology as wire in sldFace_select_color (config 5035); the
+   2, 1): stipple list 1, scene.c draw_solid_mesh via sld_face_picked / sld_body_face_picked - a part solid's face or one of a solid
+   made here), not shaded its topology as wire in sldFace_select_color (config 5035); the
    edge under the cursor in the select colour (5033); the pending reference face's loop and the partial loop's first
    loop as loops (sld_hilight_loop -> ps_hilight_edges: 5034) */
 int cfg_sld_edge_color = 9, cfg_sld_face_color = 12;    /* config 5034 / 5035 (mccore FUN_1801d3400: 0x13aa / 0x13ab) */
@@ -600,6 +630,7 @@ void sld_dump(void) {
     printf("    cd sld mode %d last %d btn e%d f%d l%d p%d b%d contig %d/%d/%d face %d dlg e%d f%d l%d p%d b%d k%d items %d kind %d ref %d part %d base %d hov %d/%d\n",
            sld_mode, sld_last_mode, sld_b_edges, sld_b_faces, sld_b_loops, sld_b_partial, sld_b_back, sld_allow_contig, sld_finish_contig, sld_contig_wait,
            sld_use_face, sd_edge, sd_face, sd_loop, sd_part, sd_back, sd_linked, nit, last_kind, ref_open ? ref_ix : -1, part_wait, sld_base, sld_hover_b, sld_hover_e);
+    if (sld_hover_fb >= 0) printf("    cd sld hover face set %d face %d\n", sld_hover_fb, sld_hover_f);   /* the face's AutoHighlighted flag (X9F-1) */
     for (int i = 0; i < nit; i++) {
         const SItem *s = &it[i];
         printf("    cd sld item %d: kind %d body %d", i, s->kind, s->b);
@@ -638,6 +669,48 @@ int sld_pick_part_face(float mx, float my, int *solid, int *face, double hp[3]) 
 /* tests (ours, cui_wfmisc.c lnfacechk): the mesh faces of a part solid: their number; a face's largest triangle's centre */
 int sld_part_nface(int si) { const BTopo *T = topo(ac_solid_nbodies() + si); return T ? T->nface : 0; }
 int sld_body_nface(int b) { const BTopo *T = b >= 0 && b < ac_solid_nbodies() ? topo(b) : NULL; return T ? T->nface : 0; }   /* tests: a solid made here */
+/* (tprepoint, cui_tprepoint.c) the edge set of a solid: a part solid (F.solids index) or a solid made here (body; -1 when the sets do not
+   hold the session bodies, as make_chain's SS-3 rule) */
+int sld_set_of(int part, int idx) { int nb = ac_solid_nbodies(); if (part) return idx >= 0 && idx < F.nsolids ? nb + idx : -1; return nb == nsbodies && idx >= 0 && idx < nb ? idx : -1; }
+int sld_set_nface(int set) { const BTopo *T = topo(set); return T ? T->nface : 0; }
+/* a face of set SET as this program's picks index it (topo: the same face list the picks use): s[0] area, s[1..3] the area centroid,
+   s[4..6] / s[7..9] the box, s[10] loops, s[11] fins, s[12] 1 = planar (every triangle's normal the same within 1e-9), s[13..15] its unit
+   normal, s[16] its offset (normal . centroid) - from its triangles (ours: compares faces of two bodies) */
+int sld_set_face_sig(int set, int f, double s[17]) {
+    const BTopo *T = topo(set); if (!T || f < 0 || f >= T->nface) return 0;
+    const TFace *F0 = &T->face[f]; memset(s, 0, sizeof(double) * 17); s[12] = 1;
+    for (int q = 0; q < 3; q++) { s[4 + q] = 1e300; s[7 + q] = -1e300; }
+    for (int k = 0; k < F0->ntri; k++) {
+        const float *A = F0->tri + 9 * k, *B = A + 3, *C = A + 6;
+        double e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+        double nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0], a = 0.5 * sqrt(nx * nx + ny * ny + nz * nz);
+        s[0] += a;
+        if (a > 0) { double un[3] = { nx / (2 * a), ny / (2 * a), nz / (2 * a) };
+            if (s[13] == 0 && s[14] == 0 && s[15] == 0) memcpy(s + 13, un, sizeof un);
+            else if (un[0] * s[13] + un[1] * s[14] + un[2] * s[15] < 1 - 1e-9) s[12] = 0; }
+        for (int q = 0; q < 3; q++) { s[1 + q] += a * (A[q] + B[q] + C[q]) / 3.0;
+            for (int v = 0; v < 3; v++) { double x = F0->tri[9 * k + 3 * v + q]; if (x < s[4 + q]) s[4 + q] = x; if (x > s[7 + q]) s[7 + q] = x; } }
+    }
+    if (s[0] > 0) for (int q = 0; q < 3; q++) s[1 + q] /= s[0];
+    s[10] = F0->nl; for (int l = 0; l < F0->nl; l++) s[11] += T->loop[F0->l0 + l].nf;
+    s[16] = s[13] * s[1] + s[14] * s[2] + s[15] * s[3];
+    return F0->ntri > 0;
+}
+/* the edge of set SET that entity E (a chain's curve, gen_ent's copy of an edge) lies on: the same ends (either way) within TOL, an arc's
+   centre / radius too; -1 none (ours: a solid chain keeps its curves, not the edges they came from) */
+int sld_set_find_edge(int set, const Ent *e, double tol) {
+    const BEdge *EB; int ne = ac_solid_edges(set, &EB);
+    for (int k = 0; k < ne; k++) {
+        const BEdge *E = &EB[k]; if (E->np < 2 || E->curved) continue;
+        if ((e->type == E_ARC) != (E->arc != 0)) continue;
+        if (E->arc && (fabs(E->r - e->r) > tol || fabs(E->c[0] - e->c.x) > tol || fabs(E->c[1] - e->c.y) > tol || fabs(E->c[2] - e->c.z) > tol)) continue;
+        const double *P = E->pts, *Q = E->pts + 3 * (E->np - 1);
+        #define TPR_NEAR(u, v) (fabs((u)[0] - (v).x) <= tol && fabs((u)[1] - (v).y) <= tol && fabs((u)[2] - (v).z) <= tol)
+        if ((TPR_NEAR(P, e->a) && TPR_NEAR(Q, e->b)) || (TPR_NEAR(P, e->b) && TPR_NEAR(Q, e->a))) return k;
+        #undef TPR_NEAR
+    }
+    return -1;
+}
 static int set_face_pt(int set, int f, float c[3]);
 int sld_part_face_pt(int si, int f, float c[3]) { return set_face_pt(ac_solid_nbodies() + si, f, c); }
 int sld_body_face_pt(int b, int f, float c[3]) { return b >= 0 && b < ac_solid_nbodies() ? set_face_pt(b, f, c) : 0; }   /* tests: a solid made here */
@@ -690,6 +763,13 @@ int sld_pick_gs_face_front(float mx, float my, int kind_only, int si_only, int *
 int sld_face_picked(int si, int f) {
     if (!sld_mode) return 0;
     int b = ac_solid_nbodies() + si;
+    for (int i = 0; i < nit; i++) if (it[i].kind == 4 && it[i].b == b && it[i].f == f) return 1;
+    return 0;
+}
+/* the same on a solid made here (sbodies index b; its faces drawn per face since SS-1, scene_set_user_body_faces) - X9F-1 2026-12-06: before,
+   a picked face of such a solid was not drawn Selected */
+int sld_body_face_picked(int b, int f) {
+    if (!sld_mode || b < 0 || b >= ac_solid_nbodies()) return 0;
     for (int i = 0; i < nit; i++) if (it[i].kind == 4 && it[i].b == b && it[i].f == f) return 1;
     return 0;
 }

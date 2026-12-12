@@ -705,6 +705,40 @@ no entry point of the engine avoids it. Nothing was worked around (the buffer is
 A run: `python3 tools/lmm_case.py PART 2 > c; peloader ~/mastercam-re/files/mcmsurf.dll --lmm c out/` -> "lmm: STOP - a licence query
 was reached from mccore 0x180020069".
 
+**Status 2026-12-10 (user decision LIC-1, supersedes N13-22 / N13-23; formats/user_decisions.md)**: the harness now runs the whole op.
+LIC-1 answers, in the harness only (tools/peloader/mcmsurf_lmm.c "The licence answers"; never in viewer/ or viewer-qt/):
+| call | answer | why / where read |
+|---|---|---|
+| Mastercam.dll GetProdEnableBits() | 8 | mccore 180020050 (alloc_nc_all, returns to 0x180020069): bits & 6 clear -> the 0x117fba0-byte NC buffer; mcmsurf FUN_180012d60 l.12798-12822: bit 8 -> the Mill branch; every mccore NCI writer (bnci_wr_1002 .. bnci_wr_1029, bnci_wr_20800 / _marker / _lin / _prm / _sof / _views, wr_1000, wr_sof, ll_lin_move, gr_lin_mill, op_is_wire; call sites in the harness comment) skips its work when bits & 6 |
+| Mastercam.dll product_level_ok_no_warn(need, &lvl) | lvl = 6, returns need <= 6 | Mastercam.dll 1801149c0 (Ghidra): with bits & 0x120 / 0x10 / 0x40 clear it stores the mill level and returns need <= level. Asked by FUN_180012d60 (need 6, level > 3 else warning 237) and mccore wr_sof 1808ce789 (need 4). "6 = Mill Level 3" is an inference from FUN_180012d60's test |
+product_level_ok / get_mill_level / get_router_level are not answered (they still stop the run); none was reached.
+lmm_setup now calls FUN_180012d60 itself (it returns 1, local_6c7c = 0, so the l.12473 branch is still not taken). Glue added for the
+rest of FUN_1800135a0 (each in the harness header; none changes geometry): "C:" + OUTDIR as the temp directory (mccore add_prefix_suffix
+prepends it), the recut file +0x9b9 moved into OUTDIR, case-insensitive host paths (FUN_180297b40 renames MSPROJ1.tmp), mcmill.dll mapped
+and bound (eevec_buffering's data), the binary NCI SysFile (?pNciBinFileClass, the op's NCI offset op +0x80 < its position so stage 2's
+gate FUN_18012e440 passes), OpByID / NCIFile / find_view_m / PlaneID / GetPlanePtrByID / GetInGetDb / the machine-group calls, UI
+progress no-ops, GlobalMemoryStatus, SHFileOperationA, mccore's tool-system static maps, an empty internal tool system and bnci_wr_tool
+skipped (its GetMainHolder needs a tool assembly: the tool records 20000.. are not written).
+
+Result on CURVE 5 AXIS REVIEW FILE op 2 (`peloader mcmsurf.dll --lmm CASE OUT/`, ~2 min; OUT/op.bnci from offset op +0x80 = 293605):
+| | harness (Mastercam's code) | stored NCI |
+|---|---|---|
+| passes (-6 / -7 pairs) | 78 | 78 |
+| rapids / feeds | 3 / 25421 | 3 / 25448 |
+| feed length | 708.765 in | 708.786 in |
+| first point | (-0.02000, 0.03898, 2.5) | (-0.03498, 0.02398, 2.5) |
+So the DLL's own engine, on the harness's input, comes within 27 moves / 0.02 in of length of the stored op but not identical. Cause
+not settled: the stored op may come from another Mastercam build (the part is courseware), or the harness's input differs. Found
+on the way: the whole run's stage-A files differ from the stage-A files the unit oracles use (s1_cmp.py's in/, built by the port's
+stage A from msm_case.py's records): tmpedg0 / tmpcrn0 same sizes, contents reordered / different (max 4.0 between aligned doubles),
+tmpmm2 / tmpmm3 3 bytes shorter (names); so the whole run's temp.rgn (561,474 bytes) differs from the port's (561,405 bytes, = the DLL's
+unit functions, rgn_cmp.sh 2026-12-10 rerun: identical): 22,843 vs 22,840 points, x / y equal except near the y = -2.4 line ends
+(~6e-8 in), the third field of every point rewritten later in the run (0.2618 / -2.4 ... in the whole run's file, 0 in stage C's).
+The unit oracles (S1 / SCNR / APX / RGNV / RGNR) still give the same results after these harness changes (s1_cmp.py --scan,
+apx_cmp.sh 6 / 5, rgn_cmp.sh: all identical, 2026-12-10). Not yet: the stages after Z3 are not ported (12.48), so the port cannot be
+compared with the whole run's NCI; the whole run's stage files (tmpemesh, tmpzmesh, cut.tmp, msproj.tmp, the RGN) are now available
+as references for Z4-Z9 / D6 / E / F once the stage-A input difference is understood (TODO SC-4).
+
 ### 12.8 Where this stopped (2026-11-13) and what is next
 **N13-23 (user, SC-2)**: no DLL stage oracle (the harness stays stopped at mccore alloc_nc_all; no licence answer, stub or buffer
 pre-allocation). The port goes on from the code: stages B-F (12.5), each checked by internal consistency, then the op end to end

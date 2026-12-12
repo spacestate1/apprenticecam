@@ -41,6 +41,7 @@ struct HptWriter {
     HptCurve *cv; int ncv, ccv;
     int *kinds; int nk, ck;
     double minchord;   /* +0x20 */
+    double ctol2;      /* the second template's tolerance (+0x78; kind 0x20), 0 = as the first */
     double z;          /* +0xd0 */
     long f0;           /* +0xf0 */
     double pen[3];     /* +0xf8 */
@@ -104,7 +105,7 @@ static int el_flag(const HptWriter *w, int nf)
     return v ? 1 : -1;
 }
 
-/* FUN_1801192a0 (hw l.5824): a new curve from the template (kind 0x20 the second one, not used here), its first composite of kind
+/* FUN_1801192a0 (hw l.5824): a new curve from the template (kind 0x20 the second one, hpt_set_offset_tol), its first composite of kind
    5, the pen at p with the writer's z (+0x108 = +0xd0) */
 static void w_start(void *ctx, const double *p, int flag, int kind)
 {
@@ -112,6 +113,7 @@ static void w_start(void *ctx, const double *p, int flag, int kind)
     if (kind == 0x1e) w->f0 = w->nk;
     GROW(w->kinds, w->nk, w->ck); w->kinds[w->nk++] = kind;
     GROW(w->cv, w->ncv, w->ccv); HptCurve *cv = &w->cv[w->ncv++]; memset(cv, 0, sizeof *cv); cv->t = w->t;
+    if (kind == 0x20 && w->ctol2 > 0) cv->t.ctol = w->ctol2;
     comp_push(cv, 5);
     w->f115 = 0; w->pen[0] = p[0]; w->pen[1] = p[1]; w->pen[2] = w->z;
     w->f110 = w->f111 = flag != 0;
@@ -1039,6 +1041,8 @@ static int g_end_ok = 1;
 static void w_end(void *ctx)
 { HptWriter *w = ctx; if (!w_end_curve(w, last_curve(w), w->pen, w->f110, w->f111, w->f115)) g_end_ok = 0; }
 
+/* the second template (+0x70; FUN_180406b00 hz l.8939-8975): the first one with ThinOffsetCurveTolerance (0x1e70) for its tolerance */
+void hpt_set_offset_tol(HptWriter *w, double ctol) { w->ctol2 = ctol; }
 HptWriter *hpt_new(const HptTemplate *t, double z, int pco)
 {
     HptWriter *w = calloc(1, sizeof *w);

@@ -6,6 +6,7 @@
 #include "paths.h"
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #define TOL (mc_systol.tol)              /* mccore `tol`: config 1000 System tolerance (McSysTol, mcam_load.h; default 5e-5) */
 
@@ -237,4 +238,90 @@ FsResult fs_calc(int opcode, int op_rpm, double op_feed, const Tool *t0, const F
     if (g->mode == FS_MATERIAL && m && m->units == 1) { r.feed *= 25.4; r.plunge *= 25.4; r.retract *= 25.4; }
     r.ok = 1;
     return r;
+}
+
+/* ---- ISCAR HEM (formats/iscar_hem.md) ---- */
+static double hrd(const uint8_t *b) { double d; memcpy(&d, b, 8); return d; }
+/* record offsets (= op offsets + 0x68): ToolPageHEM::ShowHideHemCtrls / InitHemVars / UpdateHemPrmsOnExit (decomp/mccore_toolpage.c
+   l.2074-2194, l.816-938, l.2196-2486) - op +0x1418 Pocket (3), +0x1260 Facing (0x66), +0x1280 Slot (0x69), +0x12d8 Circle (0x12),
+   +0x1698 2D HST (0x86). 3D HST (0x84, +0x1688) is not taken: its ops are not made here and the mcmsurf blocks are NOT DECODED
+   (iscar_hem.md 8). A 0x2940-byte record holds the block 8 bytes later: observed in 10 corpus ops (iscar_hem.md 2), which field grew
+   NOT DECODED - read so, never written */
+int hem_rec_off(int opcode, uint32_t recn) {
+    int o = opcode == 3 ? 0x1480 : opcode == 0x66 ? 0x12c8 : opcode == 0x69 ? 0x12e8 : opcode == 0x12 ? 0x1340 : opcode == 0x86 ? 0x1700 : 0;
+    if (o && recn == 0x2940) o += 8;
+    return o && (uint32_t)o + 0x38 <= recn ? o : 0;
+}
+int hem_read(const uint8_t *rec, uint32_t n, HemPrm *h) {
+    memset(h, 0, sizeof *h);
+    if (!rec || n < 0x6e) return 0;
+    int o = hem_rec_off(rec[0x6c] | rec[0x6d] << 8, n); if (!o) return 0;
+    const uint8_t *b = rec + o;
+    h->avail = b[0]; h->on = b[1]; h->rct_on = b[2]; h->rct_avail = b[3];
+    h->factor = hrd(b + 8); h->chip = hrd(b + 0x10); h->sfm = hrd(b + 0x18); h->feed = hrd(b + 0x20); h->rpm = hrd(b + 0x28); h->so = hrd(b + 0x30);
+    return 1;
+}
+void hem_store(uint8_t *b, const HemPrm *h) {
+    memset(b, 0, 0x38); b[0] = h->avail; b[1] = h->on; b[2] = h->rct_on; b[3] = h->rct_avail;
+    memcpy(b + 8, &h->factor, 8); memcpy(b + 0x10, &h->chip, 8); memcpy(b + 0x18, &h->sfm, 8);
+    memcpy(b + 0x20, &h->feed, 8); memcpy(b + 0x28, &h->rpm, 8); memcpy(b + 0x30, &h->so, 8);
+}
+int hem_override(const HemPrm *h) { return (h->rct_avail && h->rct_on) || (h->avail && h->on); }
+int hem_is_blank(const HemPrm *h) {
+    const double e = 1.1920928955078125e-07;
+    return !h->avail && !h->on && !h->rct_on && !h->rct_avail && fabs(h->factor) < e && fabs(h->chip) < e && fabs(h->sfm) < e &&
+           fabs(h->feed) < e && fabs(h->rpm) < e && fabs(h->so) < e;
+}
+/* InitHemVars (l.816-938): a blank block -> flags 0, factor 2.5 (0x4004000000000000), chip 0.004 inch (0x3f70624dd2f1a9fc) / 0.1 metric
+   (0x3fb999999999999a), SFM 600 (0x4082c00000000000) / 182 (0x4066c00000000000), feed = rpm = 0, stepover % 10 (0x4024000000000000) */
+void hem_init_vars(HemPrm *h, int metric) {
+    if (!hem_is_blank(h)) return;
+    memset(h, 0, sizeof *h);
+    h->factor = 2.5; h->chip = metric ? 0.1 : 0.004; h->sfm = metric ? 182 : 600; h->so = 10.0;
+}
+void hem_calc(int metric, double D, int z, double so, double max_feed, double max_rpm, int rct, double fz, double sfm, double hem_so,
+              double *factor, double *feed, double *rpm) {   /* decomp/hem/mccore_calc.c l.1-81 */
+    double k;
+    if (!rct) k = fabs(hem_so - 5.0) < 1e-05 ? 0.1452966 : fabs(hem_so - 7.0) < 1e-05 ? 0.2041176 : 0.3;   /* the constants' origin NOT DECODED */
+    else {
+        k = D * so * 0.01;
+        k = so < 50.0 ? sqrt((D - k) * k) / (D * 0.5) : 1.0;
+        *factor = 1.0;
+    }
+    double C = metric ? 318.057 : 3.82;
+    double r0 = sfm * *factor * C / D;
+    *rpm = r0; if (r0 > max_rpm) *rpm = max_rpm;
+    if (z < 1) z = 1;
+    double f = fz * *rpm * (double)z / k;
+    *feed = f;
+    if (f <= max_feed) { if (r0 <= max_rpm) return; }
+    else {
+        *feed = max_feed;
+        double r = k * max_feed / ((double)z * fz);
+        *rpm = r; if (max_rpm < r) *rpm = max_rpm;
+    }
+    double c = ceil(D * *rpm / (C * sfm) * 10.0) * 0.1;
+    *factor = c;
+    double v = 1.0; if (1.0 <= c) { v = c; if (5.0 < c) v = 5.0; }
+    *factor = v;
+}
+int hem_rpm_int(double r) { return (int)(r <= 0.0 ? r - 0.5 : r + 0.5); }
+const unsigned char HEM_ISCAR_ID[16] = { 0x76, 0xDB, 0x21, 0x32, 0x41, 0x79, 0xDF, 0x11, 0x97, 0xC7, 0x74, 0x90, 0xDF, 0xD7, 0x20, 0x85 };
+/* IsHemAvail 0x180880130 (l.964-1080) past its op test: GetToolBySlot gives the tool, its TlToolMill +0x86a (GetIsVariablePitch,
+   decomp/part_tools/getters.c l.1990-2000) set, TlAssemblyItem::HasManufacturer (+0xf0 non-null) and its TlObject ID == s_Iscar */
+int hem_tool_iscar(const Tool *t) { return t && t->var_pitch && t->has_mfr && !memcmp(t->mfr, HEM_ISCAR_ID, 16); }
+/* IsRctAvail 0x180880320 (l.1083-1150): a tool from GetToolBySlot, unless it is a TlToolEndmill (FUN_180528fd0 = dynamic_cast; types 10..19
+   and 21, part_tools.c class_of_type - the slot mill 14 derives from it) whose TlRadiusType +0x978 is 3 (full radius). A part tool with no
+   TlMgr data (has_extras 0) has only op_tool_info +6 (Tool.rad_type 2 = Full): taken for +0x978 = 3 (inference) */
+int hem_tool_rct(const Tool *t) {
+    if (!t) return 0;
+    int em = (t->type >= 10 && t->type <= 19) || t->type == 21;
+    int full = t->has_extras ? t->radius_type == 3 : t->rad_type == 2;
+    return !(em && full);
+}
+int hem_swap_record(uint8_t *rec, uint32_t n) {
+    HemPrm h; if (!hem_read(rec, n, &h) || !hem_override(&h) || n < 0x394) return 0;
+    int32_t r = hem_rpm_int(h.rpm);
+    memcpy(rec + 0x378, &h.feed, 8); memcpy(rec + 0x390, &r, 4);
+    return 1;
 }

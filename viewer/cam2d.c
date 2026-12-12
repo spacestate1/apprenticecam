@@ -12,11 +12,14 @@
 #include "platform.h"
 #include "cam2d.h"
 #include "cam_fileop.h"
+#include "feedspeed.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <ctype.h>
+#include "paths.h"
 #include "offset.h"
 #include "mcce_ctour.h"
 #include "area_mill.h"
@@ -94,12 +97,13 @@ int cam_chain_mask_pick_ok(const Ent *e, int type_test) {
     return cam_ent_matches_mask(e, &cam_chain_sel_mask);
 }
 int cam_ent_chainable_any(const Ent *e) { return (e->type == E_LINE || (e->type == E_ARC && (e->planar || e->vw)) || e->type == E_SPLINE) && !e->gen && !e->blanked; }
+static _Thread_local int chain_all_ovr = -1;   /* cam_chain_regen's own rule for its walk (>= 0), the global cam_chain_all untouched (generation may run on a worker thread) */
 static int chainable(const Ent *e) {
     /* the chaining entity mask DAT_1813c4cbc (chain_sel_mask +0xc): FUN_1801e3de0's candidates (decomp/mccore_chaining_next.c l.149:
        DAT_1813c4cbc & the type), the picks (get_event mask), the window / area rewinds (rewind_dl_db(0x200, DAT_1813c4cbc ..)); 0x8f by
        default (lines, arcs, splines, NURBS; points are never chained as curves) - the Chaining Options' Entity mask (CEntMaskDlg) changes it */
     if ((e->type == E_LINE || e->type == E_ARC || e->type == E_SPLINE) && !(cam_ent_type_bit(e) & cam_chain_sel_mask.types)) return 0;
-    if (cam_chain_all) return cam_ent_chainable_any(e);
+    if (chain_all_ovr >= 0 ? chain_all_ovr : cam_chain_all) return cam_ent_chainable_any(e);
     if (cam_chain_space && (e->type == E_LINE || e->type == E_ARC)) return !e->gen && !e->blanked;
     return (((e->type == E_LINE || e->type == E_ARC) && (e->planar || (cam_chain_views && e->type == E_ARC && e->vw))) || (cam_chain_splines && e->type == E_SPLINE && e->planar)) && !e->gen && !e->blanked;   /* gen: a solid chain's curve (not wireframe); blanked: hidden (Ent.blanked) */
 }
@@ -313,6 +317,239 @@ void cam_chain_set_closed(const McamFile *f, Chain *c, double tol) {
     if (c->n < 1) return;
     V3 a = chain_end_pt(f, c, 0), b = chain_end_pt(f, c, 1);
     c->closed = (cam_chain_ignore_depths ? (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) : d2(a, b)) < tol * tol;
+}
+
+/* ---- re-chaining a chain whose entities no longer meet (chain_regen_op / McChainOp::ConvertChain; formats/chaining.md "Re-chaining
+   at regeneration") ---- */
+
+/* add_chain as FUN_18021b7b0 (mccore) / FUN_18000a2a0 (mcgeomsld) call it (add_chain @0x1801da9b0, decomp/mccore_chaining.c l.75-280,
+   param_4 0x44, param_5 0): the seed enters at its start as traversed (SREV = the stored CHAIN_ENT +0x18; the caller's t 0 / 1 ->
+   ep_n_from_t_sel, l.81-82); 2 - (partial != 0) passes (l.83: a partial chain grows forward only); at each tip the closing test
+   (l.157-160: within chain_tol of the chain start) comes first, then with STOP the stop point (l.176-178: within chain_tol -> the pass
+   ends), then the next entity (FUN_1801e3de0 = chain_next); a branch sets CHAIN +9 (l.262-263). param_5 = 0: FUN_1801e8660 leaves the
+   direction (l.271); FUN_18021b7b0 clears chain_start_at_point around the call. USED_IN: entities that may not be taken (or NULL) */
+static int chain_walk_seed(const McamFile *f, int seed, int srev, int npass, const V3 *stop, double tol, const char *used_in, Chain *out) {
+    memset(out, 0, sizeof *out);
+    if (seed < 0 || seed >= f->nents || !f->ents[seed].type || f->ents[seed].type == E_POINT) return 0;   /* add_curve_to_chain takes the seed as it is */
+    char *used = calloc(f->nents, 1);
+    if (used_in) memcpy(used, used_in, f->nents);
+    int cap = 64, *ent = malloc(cap * sizeof(int)), *rev = malloc(cap * sizeof(int)), n = 0;
+    double t2 = tol * tol;
+    ent[n] = seed; rev[n] = srev != 0; n++; used[seed] = 1;
+    V3 start = srev ? f->ents[seed].b : f->ents[seed].a, end = srev ? f->ents[seed].a : f->ents[seed].b;
+    int closed = 0, branch = 0;
+    for (int pass = 0; pass < npass; pass++) {
+        for (;;) {
+            V3 tip = pass == 0 ? end : start;
+            if (pass == 0 && n > 1 && d2(end, start) < t2) { closed = 1; break; }
+            if (stop && d2(tip, *stop) < t2) break;
+            int found, tend;
+            if (!chain_next(f, used, NULL, pass == 0 ? ent[n - 1] : ent[0], tip, tol, &found, &tend)) { if (chain_brk) branch = 1; break; }
+            int frev = pass == 0 ? tend : !tend;
+            if (n == cap) { cap *= 2; ent = realloc(ent, cap * sizeof(int)); rev = realloc(rev, cap * sizeof(int)); }
+            used[found] = 1;
+            const Ent *e = &f->ents[found];
+            if (pass == 0) { ent[n] = found; rev[n] = frev; n++; end = frev ? e->a : e->b; }
+            else {
+                memmove(ent + 1, ent, n * sizeof(int)); memmove(rev + 1, rev, n * sizeof(int));
+                ent[0] = found; rev[0] = frev; n++; start = frev ? e->b : e->a;
+            }
+        }
+        if (closed) break;
+    }
+    if (n == 1 && f->ents[seed].type == E_ARC && fabs(fabs(f->ents[seed].sw) - 2 * M_PI) < 1e-6) closed = 1;   /* as chain_walk */
+    free(used);
+    out->ent = ent; out->rev = rev; out->n = n; out->closed = closed; out->branch = branch && !closed;
+    return 1;
+}
+static int ent_live(const McamFile *f, int e) { return e >= 0 && e < f->nents && f->ents[e].type; }   /* sel bit 1 (ent +4): not deleted */
+static V3 ent_beg(const McamFile *f, int e, int r) { return r && f->ents[e].type != E_POINT ? f->ents[e].b : f->ents[e].a; }
+static V3 ent_end(const McamFile *f, int e, int r) { return r || f->ents[e].type == E_POINT ? f->ents[e].a : f->ents[e].b; }
+
+/* FUN_18021b7b0 (mccore, decomp: this file's formats/chaining.md section; mcgeomsld FUN_18000a2a0 is the same code for the solid ops):
+   a new chain from OLD's entity FIRST (its stored direction), add_chain with partial = PARTIAL (chain_regen_op: the header's closed byte
+   +0xa1 is 0, disassembly 0x18021cebf-0x18021cec8) and, for a partial chain, the stop point = the end (as traversed) of OLD's last entity
+   (the list's last record, DAT_1813c78b8 + 0x100 (n - 1): +0x80 when its direction byte is 0, else +0x68). Then, while the chain stopped
+   at a branch point (CHAIN +9) and grew in the last round: the last of OLD's entities found in it (OLD searched forward from the previous
+   match, for each chain curve in order); none, or OLD's last: done; else OLD's next entity, which must not be deleted (sel_bit_is_on 1)
+   and must start (as stored) within chain_tol of the chain's end - then add_chain from it (partial, the same stop point) and
+   append_chain_curves; otherwise done. Which entities that second add_chain may take (decoded, 2026-12-11): add_chain marks each
+   entity it chains with sel bits 0x44 (add_curve_to_chain param_4 0x44: ent +4 |= 0x44, write_ent_sel, decomp/mccore_chain_range.c
+   l.2350-2430) and FUN_1801e3de0 offers a candidate as free only when its bit 0x40 is off (bVar16 = ~(sel >> 6) & 1,
+   decomp/mccore_chaining_next.c l.150-156; a used candidate still counts at the joint). Between the two add_chain calls
+   cleanup_chaining (l.6923-6960: unselect_chains(chain, 4, 0) + set_clr_sel_bits(0, 0x40, 0x40, 1, 0x8f) = bit 0x40 off on every
+   live entity of mask 0x8f - FUN_180211740, decomp/curvesurf/mc_selbits.c: (sel & 1) == 1 -> sel & ~0x40) and the second
+   init_chaining (FUN_1801e6440 l.10690-10710: set_clr_sel_bits(0, 0x44, 0x44, 1, 0x8f, ..)) clear the marks, so only the entities
+   of the second walk itself are used in it: the first chain's entities may be taken again (as in Mastercam, the appended run can
+   repeat them). The direction test of the joint is 3D here (param_4 0; chain_regen_op passes the chain header's +0xa3 byte, which
+   this program never writes: mcam_saveops.c) */
+static int chain_rechain(const McamFile *f, const Chain *old, int first, int partial, double tol, int max_rounds, Chain *out) {
+    V3 stop; int have_stop = 0;
+    if (partial && old->n > 0 && ent_live(f, old->ent[old->n - 1])) { stop = ent_end(f, old->ent[old->n - 1], old->rev[old->n - 1]); have_stop = 1; }
+    if (!chain_walk_seed(f, old->ent[first], old->rev[first], partial ? 1 : 2, have_stop ? &stop : NULL, tol, NULL, out)) return 0;
+    double t2 = tol * tol; int prev_n = 0;
+    for (int round = 0; out->branch && old->n > 0 && round < max_rounds; round++) {
+        if (out->n == prev_n) break;
+        prev_n = out->n;
+        int li = -1;
+        for (int k = 0; k < out->n; k++)
+            for (int j = li + 1; j < old->n; j++) if (old->ent[j] == out->ent[k]) { li = j; break; }
+        if (li < 0 || li + 1 == old->n) break;
+        int nx = old->ent[li + 1], nr = old->rev[li + 1];
+        if (!ent_live(f, nx)) break;
+        V3 ce = ent_end(f, out->ent[out->n - 1], out->rev[out->n - 1]), ns = ent_beg(f, nx, nr);
+        if (!(d2(ce, ns) <= t2)) break;
+        Chain more; int ok = chain_walk_seed(f, nx, nr, 1, have_stop ? &stop : NULL, tol, NULL, &more);   /* the marks cleared (above) */
+        if (!ok) break;
+        out->ent = realloc(out->ent, sizeof(int) * (size_t)(out->n + more.n)); out->rev = realloc(out->rev, sizeof(int) * (size_t)(out->n + more.n));
+        memcpy(out->ent + out->n, more.ent, sizeof(int) * (size_t)more.n); memcpy(out->rev + out->n, more.rev, sizeof(int) * (size_t)more.n);
+        out->n += more.n;
+        cam_chain_free(&more);
+    }
+    return 1;
+}
+/* what the re-chained chain keeps of the old one (chain_regen_op, decomp/dirty/core_regen.c l.1757-1825; decoded 2026-12-11):
+   - save_chain(new chain, the old number, 0, the old name (header +0xa4, local_5214), tabs, the old role (+0xe0, local_51d8), ..):
+     name, role (avoidance = role 4) kept;
+   - nothing else of the old header: its +0xd0 / +0xd8 (the CHAIN +0x28 / +0x30 Dynamic start / end parameters save_chain_op writes
+     there - FUN_180224070 param_11 / 12 = MOVUPS [CHAIN + 0x28], disassembly 0x1802289bf) are never read (local_51e8 / local_51e0);
+     the new CHAIN comes from FUN_1801dbe10 (calloc 0x50, decomp/mccore_chain_range.c l.2817-2838: +0x28 / +0x30 = 0, +10 partial =
+     RecordBoundaries_Add_Chain's 0) and add_chain sets neither: so cut0 / cut1 = 0 (whole entities) and partial = 0;
+   - delete_tp_chain (decomp/mccore_tabs.c 0x18021f8d0) deletes every record of the op with the chain's number whose kind passes
+     FUN_180223160 (mask 0x600470000c0: kinds 6, 7, 0x18 sync, 0x19 density, 0x1a, 0x1e, 0x29, 0x2a) and FUN_18021b7b0 makes no
+     sync / density node (add_chain only): the sync / density marks are dropped;
+   - FUN_18021a690(header, 1) writes back only the kind 7 records' per-end slots (+0xb0 / +0x128, 0x78 bytes each, kept by
+     _store_bnd_ent_info FUN_18021aab0 when their first int is set) to the new record of the same entity, the kept list searched
+     forward from the last match (an entity not found keeps nothing). save_chain_op fills those slots only for a temporary point
+     node (a point entity with sel bit 1 off: CHAIN_ENT +0x10 / +0x20 / direction, mccore 0x180228bd0..), which a Chain here does
+     not hold - nothing to carry. */
+static void chain_carry(const Chain *old, Chain *nw) {
+    nw->role = old->role; nw->avoid = old->avoid; memcpy(nw->name, old->name, sizeof nw->name);
+    nw->partial = 0; nw->cut0 = nw->cut1 = 0; nw->nmark = 0;
+}
+/* the lathe branch of chain_regen_op (op_is_lathe, decomp/dirty/core_regen.c l.1806-1812): FUN_180222590 (mccore) takes the kept
+   list's first record's entity start (as traversed: its direction byte 0 or a point -> ent +0x68, else +0x80) and the last record's
+   entity end (direction byte set or a point -> +0x68, else +0x80); either entity unreadable -> no save (the chain, deleted by
+   delete_tp_chain, is gone). Then FUN_180229180(&cur_op, chain, number, 0, .., start, end, ..) saves only the curves from the node
+   whose start is within tol (the system tolerance, 3D) of START to the node whose end is within tol of END (the last such nodes; an
+   end before the start -> the end node = the start node), none found -> the chain's first / last node (mccore 0x180229180,
+   l.286-345 of the dump). 1 = done, 0 = Mastercam drops the chain */
+static int chain_lathe_trim(const McamFile *f, const Chain *old, Chain *nw, double systol) {
+    if (old->n < 1 || !ent_live(f, old->ent[0]) || !ent_live(f, old->ent[old->n - 1])) return 0;
+    V3 st = ent_beg(f, old->ent[0], old->rev[0]), en = ent_end(f, old->ent[old->n - 1], old->rev[old->n - 1]);
+    int i0 = -1, i1 = -1; double t2 = systol * systol;
+    for (int k = 0; k < nw->n; k++) {
+        if (!ent_live(f, nw->ent[k])) continue;
+        if (d2(ent_beg(f, nw->ent[k], nw->rev[k]), st) < t2) i0 = k;
+        if (d2(ent_end(f, nw->ent[k], nw->rev[k]), en) < t2) i1 = k;
+    }
+    if (i0 >= 0 && i1 >= 0 && i1 < i0) i1 = i0;
+    int a = i0 >= 0 ? i0 : 0, b = i1 >= 0 ? i1 : nw->n - 1;
+    memmove(nw->ent, nw->ent + a, sizeof(int) * (size_t)(b - a + 1)); memmove(nw->rev, nw->rev + a, sizeof(int) * (size_t)(b - a + 1));
+    nw->n = b - a + 1;
+    return 1;
+}
+/* chain_regen_op (mccore 0x18021c5e0, decomp/dirty/core_regen.c l.1353-1862), called by chain_regen at the start of every chained op's
+   regeneration (bnci_ctour, bnci_pock, bnci_face, bnci_slotmill, bnci_cutoff, bnci_2d_hmm, bnci_peel, FUN_1801b58f0, the surface ops'
+   bnci_surface when the op has containment chains or curves, ...; callers: formats/chaining.md), for one chain:
+   - the entities in stored order, a deleted one passed over (its record skipped: get_ent_from_eptr fails, l.1500-1504); the first one's
+     start as traversed (l.1556-1571), each next one's start within chain_tol (3D, l.1588-1594) of the previous end, else the chain is broken
+     (l.1596-1601);
+   - all met: the chain's start and end; an open chain (header +0xa1 = 0) that now closes within chain_tol gets +0xa1 = 1 (l.1745-1749,
+     returns 1); a closed chain that no longer closes is broken (l.1751-1754);
+   - broken: delete_tp_chain + FUN_18021b7b0 (chain_rechain) from the first entity found, save_chain with the old number / name / role
+     (l.1757-1820): returns 2. Nothing is posted (no message, no prompt).
+   Not here: the header byte +0xa2 (the chain is skipped, l.1420-1424: this program has none), a header name starting with '~' (l.1411-1417:
+   no entity test), entity types 0x10 / 0x10000 (no end points: ours none - solid chains are skipped, as their records name the solid).
+   ALL: the chaining entity rule of the consumer (cam_chain_all: an operation's CS-7 mask). LATHE: the op is a lathe op (op_is_lathe:
+   FUN_180222590 + FUN_180229180 instead of save_chain, chain_lathe_trim). A Dynamic start / end of a chain that is re-chained is not
+   kept (chain_carry). Returns 0 unchanged, 1 closed flag set, 2 re-chained, -1 refused (WHY) */
+int cam_chain_regen(const McamFile *f, Chain *c, double tol, int all, int lathe, char *why, size_t wn) {
+    if (c->n <= 0 || c->solid_idn || c->sld || cam_chain_is_point(f, c)) return 0;
+    int first = -1, broken = 0; V3 s0 = { 0 }, pe = { 0 }; double t2 = tol * tol;
+    for (int k = 0; k < c->n && !broken; k++) {
+        int e = c->ent[k];
+        if (!ent_live(f, e)) continue;
+        if (first < 0) { first = k; s0 = ent_beg(f, e, c->rev[k]); }
+        else if (d2(ent_beg(f, e, c->rev[k]), pe) > t2) broken = 1;
+        pe = ent_end(f, e, c->rev[k]);
+    }
+    if (first < 0) return 0;                             /* nothing left: the op's references (T1-3) */
+    if (!broken) {
+        int meets = d2(s0, pe) < t2;
+        if (!c->closed) { if (meets) { c->closed = 1; return 1; } return 0; }
+        if (meets) return 0;
+        broken = 1;
+    }
+    Chain nw; chain_all_ovr = all != 0;
+    int ok = chain_rechain(f, c, first, !c->closed, tol, 100000, &nw);
+    chain_all_ovr = -1;
+    if (!ok || nw.n <= 0) return 0;
+    if (lathe && !chain_lathe_trim(f, c, &nw, mc_systol_units(mcam_is_metric(f))->tol)) {
+        cam_chain_free(&nw);
+        snprintf(why, wn, "chain %s: its entities no longer meet and its first or last entity is deleted - Mastercam's lathe re-chain then drops the "
+                 "chain (chain_regen_op: FUN_180222590 fails, no FUN_180229180): NOT PORTED", c->name[0] ? c->name : "");
+        return -1;
+    }
+    chain_carry(c, &nw);
+    cam_chain_free(c); *c = nw;
+    return 2;
+}
+/* McChainOp::ConvertChain (mcgeomsld FUN_180270390, McChainOp.cpp l.0x238; decomp in formats/chaining.md "Re-chaining at
+   regeneration"): the solid op's chain made again from its stored entities in order, each oriented by the geometry - the first so that
+   it meets the next (from its stored direction, op +0xa0), each next one entered at its end nearer the previous end; OK is cleared by a
+   deleted entity (sel bit 1 off) and by a joint whose nearer end is chain_tol or more away; then set_chain_closed(chain_tol). *CLOSED =
+   that flag. Returns OK */
+int cam_chain_convert_ok(const McamFile *f, const Chain *c, double tol, int *closed) {
+    int ok = 1, have = 0; V3 s0 = { 0 }, pe = { 0 }; double t2 = tol * tol;
+    *closed = 0;
+    for (int k = 0; k < c->n; k++) {
+        int e = c->ent[k];
+        if (!ent_live(f, e)) { ok = 0; continue; }
+        const Ent *en = &f->ents[e];
+        if (!have) {
+            int r = c->rev[k];
+            int nk = -1; for (int j = k + 1; j < c->n; j++) if (ent_live(f, c->ent[j])) { nk = c->ent[j]; break; }
+            if (nk >= 0) {                                   /* l.0x18027060a..: the end that meets the next entity */
+                const Ent *nx = &f->ents[nk]; V3 en1 = ent_end(f, e, r), st1 = ent_beg(f, e, r);
+                int end_meets = d2(en1, nx->a) < t2 || d2(en1, nx->b) < t2, beg_meets = d2(st1, nx->a) < t2 || d2(st1, nx->b) < t2;
+                if (!end_meets && beg_meets) r = !r;
+            }
+            s0 = ent_beg(f, e, r); pe = ent_end(f, e, r); have = 1; continue;
+        }
+        if (en->type == E_POINT) { if (!(d2(en->a, pe) < t2)) ok = 0; pe = en->a; continue; }
+        double da = d2(en->a, pe), db = d2(en->b, pe);
+        if (!(da < t2) || db <= da) { if (!(db < t2)) ok = 0; pe = en->a; }   /* entered at its end (reversed) */
+        else pe = en->b;
+    }
+    if (have) *closed = d2(s0, pe) < t2;
+    return ok;
+}
+/* the solid op's re-chain at its regeneration (McChainOp FUN_1802714a0, per chain, disassembly 0x1802715ac-0x18027169a; the Extrude's
+   FUN_18027ae20 and the Revolve / Sweep / Loft getters FUN_1802885c0 / FUN_18028a920 / FUN_180282e60 all call it): with the ops file's
+   +0xb4 set (McOpsFile ctor: 1; Transform clears it around its regen), OK = ConvertChain's OK, and with op +0xa8[chain] = 0 also the
+   chain closed. Not OK: FUN_18000a160 -> FUN_18000a2a0(first stored entity that is not deleted, its direction, 3D, partial = op
+   +0xa8[chain]) = chain_rechain; FUN_18027b610 then stores the new chains in the op and the replay runs again on them. XA8 = op
+   +0xa8[chain]: the op's CArray<char> (vfunc 0x1f0 / 0x1e8) that FUN_18027b610 stores from the app's array (decoded 2026-12-11,
+   formats/chaining.md "Re-chaining at regeneration" 3: the Extrude app's app+0x280, FUN_1800db3c0); -1 = not decoded for this chain
+   (refused when it is needed). The new chain is a fresh CHAIN (FUN_18000a2a0 = FUN_18021b7b0's code): no Dynamic start / end, no sync
+   nodes (McChainOp keeps entity eptrs and reversed bytes only, op +0xb0 / +0xb8). Returns 0 unchanged, 2 re-chained; *BAD = still
+   not OK after it (Mastercam: sld 288 "Problem regenerating chain."), -1 refused (WHY) */
+int cam_chain_regen_solid(const McamFile *f, Chain *c, double tol, int xa8, int *bad, char *why, size_t wn) {
+    int cl, ok = cam_chain_convert_ok(f, c, tol, &cl);
+    *bad = 0;
+    if (ok && (cl || xa8 > 0)) return 0;
+    if (xa8 < 0) { snprintf(why, wn, "a closed thin-wall chain that needs re-chaining: its op +0xa8 byte (FUN_1800db3c0's pt_in_ctour side test of FUN_180097650's point) is NOT PORTED"); return -1; }
+    int first = -1; for (int k = 0; k < c->n; k++) if (ent_live(f, c->ent[k])) { first = k; break; }   /* FUN_18000a160 */
+    Chain nw; chain_all_ovr = 0;                     /* Extrude's chaining: planar lines / arcs (CS-9 / CS-10) */
+    int rok = first >= 0 && chain_rechain(f, c, first, xa8, tol, 100000, &nw);
+    chain_all_ovr = -1;
+    if (!rok || nw.n <= 0) { if (rok) cam_chain_free(&nw); *bad = 1; return 0; }
+    chain_carry(c, &nw);
+    if (!cam_chain_convert_ok(f, &nw, tol, &cl) || !(xa8 || cl)) *bad = 1;
+    else nw.closed = cl;
+    cam_chain_free(c); *c = nw;
+    return 2;
 }
 
 /* Window chaining (mccore FUN_1801dfae0, decomp in formats/chaining.md): every window-selected entity not yet used
@@ -1023,16 +1260,19 @@ static void ps_arc_rec(const MB *b, int k0, int k1, double cx, double cy, int cw
     g_ps_arcs[g_ps_narc++] = (PsArc){ k0, k1, cx, cy, cw };
 }
 static _Thread_local MB *g_sof_mb; static _Thread_local int g_sof_v;   /* a section-start block pending for the next move of g_sof_mb (Move.sof = g_sof_v) */
+static _Thread_local int g_sof_dent;   /* Move.dent bits for that block's move (8 / 16: the 2D HST finish overrides in its 1002, nci_write.c), then cleared */
 static void mv(MB *b, int rapid, double x, double y, double z, double feed) {
     if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 1024; b->m = realloc(b->m, b->cap * sizeof(Move)); }
-    Move *m = &b->m[b->n++]; m->rapid = rapid; m->p.x = x; m->p.y = y; m->p.z = z; m->feed = feed; m->arc = 0; m->cw = 0; m->cx = m->cy = 0; m->cc = 0; m->apl = 0; m->cz = 0; m->ctf = 0; m->sof = 0;
+    Move *m = &b->m[b->n++]; m->rapid = rapid; m->p.x = x; m->p.y = y; m->p.z = z; m->feed = feed; m->arc = 0; m->cw = 0; m->cx = m->cy = 0; m->cc = 0; m->apl = 0; m->cz = 0; m->ctf = 0; m->sof = 0; m->stopcc = 0; m->dent = 0;
     if (g_ps_pend && b == g_ps_mb) { g_ps_pend = 0; ps_mark_at(b->n - 1); }   /* Smoothing: the pending contour marker */
     /* (a rapid straight up at the last point still belongs to the retract: clear_move / retract_move write only at the current XY,
        decomp/mccore_moves.c l.8 / l.206 - the block follows them, before plunge_move's records) */
-    if (g_sof_mb == b && !(rapid && b->n >= 2 && fabs(x - b->m[b->n - 2].p.x) < 1e-9 && fabs(y - b->m[b->n - 2].p.y) < 1e-9 && z > b->m[b->n - 2].p.z)) { m->sof = g_sof_v; g_sof_mb = NULL; }
+    if (g_sof_mb == b && !(rapid && b->n >= 2 && fabs(x - b->m[b->n - 2].p.x) < 1e-9 && fabs(y - b->m[b->n - 2].p.y) < 1e-9 && z > b->m[b->n - 2].p.z)) { m->sof = g_sof_v; m->dent |= g_sof_dent; g_sof_dent = 0; g_sof_mb = NULL; }
 }
 static V3 lastp(const MB *b) { return b->m[b->n - 1].p; }
 /* tag the moves [from, b->n) as one true arc of the engine (centre, direction) so the post writes it as a G2 / G3 */
+static void g0_top(const MB *b, double top);   /* cam_g0guard.c */
+static _Thread_local double g_g0_drive = -1e300;   /* cam_g0guard.c: the top of the last drive model (cam3d_rough.c c3_mesh_op) */
 static _Thread_local int g_arc_seq;
 static void mb_tag_arc(MB *b, int from, double cx, double cy, int cw) {
     int id = ++g_arc_seq; if (g_arc_seq > 1000000000) g_arc_seq = 0;
@@ -1094,7 +1334,24 @@ static void reverse_path(CPath *c) {
         c->xy[2 * i] = c->xy[2 * j]; c->xy[2 * i + 1] = c->xy[2 * j + 1]; c->xy[2 * j] = tx; c->xy[2 * j + 1] = ty;
     }
 }
-static void rotate_to(CPath *c, double x, double y) {       /* start the loop at the point nearest (x, y) (a new vertex if needed) */
+/* a closed pass turned round, its first vertex staying the first: McHmm's reversed pass fragment keeps its start P0 (where FUN_180279f90's walk stops), DLL-checked by
+   tools/tests/arealink_run.sh (formats/area_mill.md 11.84) */
+static void reverse_loop(CPath *c) {
+    for (int i = 1, j = c->n - 1; i < j; i++, j--) {
+        double tx = c->xy[2 * i], ty = c->xy[2 * i + 1];
+        c->xy[2 * i] = c->xy[2 * j]; c->xy[2 * i + 1] = c->xy[2 * j + 1]; c->xy[2 * j] = tx; c->xy[2 * j + 1] = ty;
+    }
+}
+/* ai (may be NULL): a per-span tag kept with the loop through reverse_loop / rotate_to - ai[v] belongs to the span v -> v + 1 (mod n); gen_arearough keeps there the arc each
+   span of a Voronoi pass lies on (ArP.ai, the ramp placement am_ramp_frag) */
+static void reverse_loop_ai(CPath *c, int *ai) {
+    int n = c->n;
+    if (ai && n > 1) { int *t = malloc(sizeof(int) * (size_t)n); t[0] = ai[n - 1]; for (int k = 1; k < n; k++) t[k] = ai[n - k - 1]; memcpy(ai, t, sizeof(int) * (size_t)n); free(t); }
+    reverse_loop(c);
+}
+static void rotate_to_ai(CPath *c, int **ai, double x, double y);
+static void rotate_to(CPath *c, double x, double y) { rotate_to_ai(c, NULL, x, y); }
+static void rotate_to_ai(CPath *c, int **ai, double x, double y) {       /* start the loop at the point nearest (x, y) (a new vertex if needed) */
     int best = 0; double bd = 1e300, bx = 0, by = 0;
     for (int i = 0; i < c->n; i++) {
         double ax = c->xy[2 * i], ay = c->xy[2 * i + 1], ex = c->xy[2 * ((i + 1) % c->n)] - ax, ey = c->xy[2 * ((i + 1) % c->n) + 1] - ay;
@@ -1105,9 +1362,11 @@ static void rotate_to(CPath *c, double x, double y) {       /* start the loop at
     int n = c->n, split = hypot(bx - c->xy[2 * best], by - c->xy[2 * best + 1]) > 1e-6;
     if (split && hypot(bx - c->xy[2 * ((best + 1) % n)], by - c->xy[2 * ((best + 1) % n) + 1]) <= 1e-6) { best = (best + 1) % n; split = 0; }
     double *t = malloc((n + 1) * 2 * sizeof(double)); int m = 0;
-    if (split) { t[0] = bx; t[1] = by; m = 1; for (int i = 1; i <= n; i++) { int k = (best + i) % n; t[2 * m] = c->xy[2 * k]; t[2 * m + 1] = c->xy[2 * k + 1]; m++; } }
-    else for (int i = 0; i < n; i++) { int k = (best + i) % n; t[2 * m] = c->xy[2 * k]; t[2 * m + 1] = c->xy[2 * k + 1]; m++; }
+    int *ta = ai && *ai ? malloc(sizeof(int) * (size_t)(n + 1)) : NULL;   /* a split span's two halves keep its tag */
+    if (split) { t[0] = bx; t[1] = by; if (ta) ta[0] = (*ai)[best]; m = 1; for (int i = 1; i <= n; i++) { int k = (best + i) % n; t[2 * m] = c->xy[2 * k]; t[2 * m + 1] = c->xy[2 * k + 1]; if (ta) ta[m] = (*ai)[k]; m++; } }
+    else for (int i = 0; i < n; i++) { int k = (best + i) % n; t[2 * m] = c->xy[2 * k]; t[2 * m + 1] = c->xy[2 * k + 1]; if (ta) ta[m] = (*ai)[k]; m++; }
     free(c->xy); c->xy = t; c->n = m;
+    if (ta) { free(*ai); *ai = ta; }
 }
 static int pip(const CPath *c, double x, double y) {       /* point in polygon (even-odd) */
     int in = 0;
@@ -1167,7 +1426,7 @@ void cam_defaults_base(CamParams *p, int type, const McamFile *f) {
     p->face_style = 0; p->face_overlap = 50; p->face_along = 50; p->roll = 1;
     p->min_rad_pct = 10; p->micro_lift = 0.25; p->back_feed = 0; p->entry_r = 0; p->wall_stock = 3; p->slot_width = 0;
     if (type == CAM_FACE) { p->stepover_pct = 75; p->finish_n = 0; }
-    if (type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL) { p->stepover_pct = 25; p->finish_n = 0; p->ramp_deg = 3; p->stepdown = 1000; }
+    if (type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL || type == CAM_BLENDMILL) { p->stepover_pct = 25; p->finish_n = 0; p->ramp_deg = 3; p->stepdown = 1000; }
     if (type == CAM_AREA || type == CAM_DYNCONTOUR) p->dyn_outside = 1;
     if (type == CAM_SLOT) { p->stepover_pct = 50; p->ramp_deg = 3; }
     if (type == CAM_HELIX || type == CAM_CIRCLE || type == CAM_THREAD) { p->finish_n = type == CAM_THREAD ? 0 : 1; p->finish_step = 0.1; }
@@ -1215,7 +1474,8 @@ static const char *TYPE_LABELS[CAM_NTYPES] = { "", "Contour", "Pocket", "Drill",
                                                "Horizontal Area",
                                                "Surface Finish Pencil",
                                                "Lathe Face",
-                                               "Surface Finish Flowline" };   /* CAM_LFACE: opcode 66 (mcam_opcode_name) */   /* CAM_SFPENCIL: classic op 39 (mccoreres 4360; surf_classic3.md 10) */   /* CAM_SFPROJECT: op 13 (mccoreres 4338) */   /* CAM_SFRADIAL: op 12 (mccoreres 4337) */   /* CAM_SRPLUNGE: op 44 (mccoreres 4365; surf_classic2.md 2) */   /* CAM_SRMPOCKET: op 131 (mccoreres 4432), op 10's engine (surf_classic2.md 1) */   /* CAM_BLEND: classic op 109 (mcmsurfres 142 "Finish blend parameters"; formats/blend.md) */   /* CAM_PENCIL: the 3D gallery item (HST op 132 style 6, formats/pencil.md) */   /* engraveres: the gallery / menu 3628 item (opcode 416) */   /* mccoreres 4635 (the HST name block, Raster = 4619) */   /* op 11: mccoreres op description (classic finish parallel) */   /* the 3D gallery item (HST op 132 style 2) */   /* srough: the op names
+                                               "Surface Finish Flowline",
+                                               "Blend Mill", "Manual Entry", "Point" };   /* CAM_BLENDMILL: op 134 style 4 (mcmillres 2713, FUN_1801a14f0) */   /* CAM_LFACE: opcode 66 (mcam_opcode_name) */   /* CAM_SFPENCIL: classic op 39 (mccoreres 4360; surf_classic3.md 10) */   /* CAM_SFPROJECT: op 13 (mccoreres 4338) */   /* CAM_SFRADIAL: op 12 (mccoreres 4337) */   /* CAM_SRPLUNGE: op 44 (mccoreres 4365; surf_classic2.md 2) */   /* CAM_SRMPOCKET: op 131 (mccoreres 4432), op 10's engine (surf_classic2.md 1) */   /* CAM_BLEND: classic op 109 (mcmsurfres 142 "Finish blend parameters"; formats/blend.md) */   /* CAM_PENCIL: the 3D gallery item (HST op 132 style 6, formats/pencil.md) */   /* engraveres: the gallery / menu 3628 item (opcode 416) */   /* mccoreres 4635 (the HST name block, Raster = 4619) */   /* op 11: mccoreres op description (classic finish parallel) */   /* the 3D gallery item (HST op 132 style 2) */   /* srough: the op names
                                                mccoreres 4335 / 4330 (Mastercam's operation description for op 10 / 5) */
 const char *cam_type_label(int t) { return t > 0 && t < CAM_NTYPES ? TYPE_LABELS[t] : "Op"; }
 /* a new lathe op made here (CamParams.lf_new) keeps CAM_LFACE (the lathe op type) - its name by its opcode (mcam_opcode_name 61 "Lathe Finish") */
@@ -1275,9 +1535,13 @@ int cam_type_from_gallery(const char *gallery, const char *item, int occurrence)
         if (!strcasecmp(item, "Project") && occurrence == 2) return CAM_HSTPROJECT;   /* the Finishing group's Project (the Roughing one is the classic op 7) */
         return 0;
     }
-    return cam_type_from_label(item);
+    int t = cam_type_from_label(item);
+    /* Manual Entry (menu 3632 manual_entry_toolpath_dialog) and Point (point_toolpath_dialog): the 2D Mill / Router galleries' only (ours: the
+       lathe / wire galleries' items of these names - lathe_product_level_ok / opcode 0x4d - are not ported) */
+    if ((t == CAM_MANUAL || t == CAM_POINT) && gallery && strncmp(gallery, "2D ", 3)) return 0;
+    return t;
 }
-int cam_type_uses_holes(int t) { return t == CAM_DRILL || t == CAM_HELIX || t == CAM_CIRCLE || t == CAM_THREAD; }
+int cam_type_uses_holes(int t) { return t == CAM_DRILL || t == CAM_HELIX || t == CAM_CIRCLE || t == CAM_THREAD || t == CAM_POINT; }
 
 void cam_params_from_tool(CamParams *p, const Tool *t) {
     p->tool_num = t->num; p->tool_dia = t->dia; p->tool_type = t->type;
@@ -1288,7 +1552,6 @@ void cam_params_from_tool(CamParams *p, const Tool *t) {
     if (p->type == CAM_DRILL) {
         p->drill_cycle = t->cycle;                     /* the tool's TlHolemakingOpParams.CannedCycleType / Peck1 */
         p->peck = (t->cycle == 1 || t->cycle == 2) && t->peck1 > 0 ? t->peck1 : 0;
-        if (t->plunge > 0 && t->feed > 0) p->plunge_feed = fmin(t->feed, t->plunge);   /* drill feed is the cutting feed */
     }
     /* leads follow the tool as % of its diameter: CToolProp::Recalc (mcmill 0x180244700, decomp/mcmill_all.c
        l.395670-395678: with leads on (op +0x888 = record 0x8f0) and op +0x8d8 (record 0x940), line +0x8e0 (0x948) =
@@ -1335,6 +1598,12 @@ void cam_drill_hole_heights(const CamParams *p, double d, double *r, double *dep
     /* l.69831-69833: C = R; with clearance on (+0x111) C = +0x108 (+ top when +0x110) */
     if (clr) *clr = p->clearance + (p->mc_clr_on ? ((p->ht_inc & 1) ? top : 0) : ((p->ht_inc & 4) ? top : 0));
     if (depth) *depth = cam_drill_z(p) + (p->dep_inc ? d : 0);   /* bnci_drill_depth l.70407-70421: + the point's z when +0x140 */
+}
+/* point I's heights: bnci_drill_depth 0x1800694d0 (decomp/mcmill_all.c l.70302-70440) - a point's own depth (tp_entity +0x78 = TP record +0xe0)
+   is the depth as it is: no point Z, no tip compensation */
+void cam_drill_point_heights(const CamOp *op, int i, double *r, double *depth, double *clr) {
+    cam_drill_hole_heights(&op->p, op->holes[i].z - op->holes[0].z, r, depth, clr);
+    if (depth && op->holes[i].has_dep) *depth = op->holes[i].dep;
 }
 /* ours: the heights are resolved against the first point's Z (dz = 0 there); a reorder that puts another point first moves that base
    by D. Every point's heights stay those of bnci_drill (top / R / clearance / depth + its own Z) */
@@ -3334,7 +3603,15 @@ static void pass_cc_tag(MB *b, const CamParams *p, int first, int last) {
     if (first >= b->n || last <= first) return;
     int left = !p->lead_right, g = left ? 41 : 42;
     if (p->ct_comp == 3) g = left ? 42 : 41;
-    b->m[first].cc = g; b->m[last].cc = 140;
+    b->m[first].cc = g;
+    /* the 140 only when the writer's param_11 is 0 (decomp/mcmill_all.c l.59882: `uStack_12b94 == uStack_12b38 && param_11 == 0`);
+       FUN_18005b340 passes param_11 = op +0x908 ("Exit on last depth cut only", record 0x970) && !(the last depth && the last pass)
+       at all three writer calls (mcmill.dll 0x18005d0d4-0x18005d11f, 0x18005d81f-0x18005d875, 0x18005ed16-0x18005ed65: the same
+       registers as the lead application's 0x18005ccb7-0x18005cd41) - the lead_skip bit 2 here. Such a pass stays in compensation
+       into the next one (Handbook BLOCK.mcam ops 1 / 2: one 140 at the op's end, a 41 at every pass); stop_cc's 1004 follows every
+       pass all the same (l.1763, mccore stop_cc: any cc_in_control type) */
+    if (p->lead_skip & 2) b->m[last].stopcc = 1;
+    else b->m[last].cc = 140;
 }
 /* keep tool down between multi passes / depth cuts (Multi Passes 0x8c8 = op +0x860, Depth Cuts 0x891 = op +0x829): the contour loop
    FUN_18005b340 (decomp/mcmill_ctour.c l.1685-1700) keeps down into pass >= 2 / depth >= 2 when the next start is more than nc_tol
@@ -4564,6 +4841,16 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
             const char *why = NULL;
             CPaths pp = ct_offset(p, ch, c->xy, c->n, off, c->sx, c->sy, c->ttx, c->tty, &pr.lead_right, &why);
             if (why) { snprintf(op->error, sizeof op->error, "%s", why); err = -4; cl_free(&pp); break; }
+            /* the compensation offset gives nothing (ccomp_pock_from_ctour's ok 0: ccomp_pock fails or leaves no entity, mccore
+               0x1805d5e50, formats/lathe_toolcomp.md 3.1; |d| <= 1e-12 is a success): FUN_180051990 returns ok 0 (decomp/mcmill_all.c
+               l.56095-56135; its last argument is FUN_18005b340's ok, mcmill.dll 0x18005cd5d: r15 = param_4) and FUN_18005b340 skips
+               the pass, posts mcmillres 2388 and sets local_125c (decomp/mcmill_ctour.c l.1826-1840) - counted here, shown by the
+               front end (cui_ops.c gen_end). A ctour of one record is not offset (l.1674 iVar11 < 2: ok 1); ours never empties one */
+            /* T1 (2026-12-06): without tapered walls (FUN_180056a70), per-depth entry / exit (FUN_1801bfd20) and tabs (op +0x1318)
+               FUN_18005b340 sets n_depth_cuts = 1 (decomp/mcmill_ctour.c l.1530-1539) and computes the first depth only (the depth
+               copies are FUN_180045770's), so the warning comes once per pass, not once per depth as the depths here */
+            int ct_dcopies = !(p->dc_taper && p->dc_taper_a > CAM_SYS_TOL) && !(p->mc_depth_on && p->lead_on && ((p->lead_in_on && (p->lead_xflags & 1)) || (p->lead_out_on && (p->lead_xflags & 4)))) && !(p->tabs > 0);
+            if (pp.n == 0 && fabs(off) > 1e-12 && c->n > 2 && (kz == 0 || !ct_dcopies)) op->ccomp_fail++;
             for (int li = 0; li < pp.n && !err; li++) {
                 int wt = fin_pass || p->contour_type == 0;
                 if (tcut == 2 && p->tab_cut_ffp && mp_act && fin_pass && !p->ct_cutoff_op) { wt = 0; t125d = 0; }
@@ -4644,6 +4931,9 @@ static int gen_contour(const McamFile *f, CamOp *op, MB *b) {
     if (err == -5 && g_tab_why == 15) { snprintf(op->error, sizeof op->error, "Tab Cutoff: Full tabs over the path's start (the writer's record-1 branch leaves their start and height unset): not generated"); return 0; }
     if (err == -5 && g_tab_why == 14) { snprintf(op->error, sizeof op->error, "tabs: a ramp tab on a lead with heights (the ramp's heights from such a record not worked out): not generated"); return 0; }
     if (err == -5) { snprintf(op->error, sizeof op->error, "tabs: a tab over the start of the path is not generated (what the tab writer does there is NOT DECODED)"); return 0; }
+    /* T1 (2026-12-06): every pass skipped for its compensation offset: Mastercam's only message is mcmillres 2388 (the boxes, per
+       failed pass); nothing written -> FUN_180044d00's ok 0 (formats/x9_contour_flow_compare.md "Cutter compensation warning") */
+    if (!any && op->ccomp_fail) { snprintf(op->error, sizeof op->error, "Cutter compensation not successful"); return 0; }
     if (!any) { snprintf(op->error, sizeof op->error, "no usable chains"); return 0; }
     if (!b->n) { snprintf(op->error, sizeof op->error, "Tab Cutoff: no tab to cut off"); return 0; }   /* the 0x82 op without a span (ours: an empty NCI) */
     V3 e = lastp(b); mv(b, 1, e.x, e.y, p->clearance, 0);
@@ -4917,11 +5207,11 @@ static int gen_drill(CamOp *op, MB *b) {
     double rp = 0, px = 0, py = 0, clr = p->clearance;
     for (int i = 0; i < op->nholes; i++) {
         double x = op->holes[i].x, y = op->holes[i].y, r, z;
-        cam_drill_hole_heights(p, op->holes[i].z - op->holes[0].z, &r, &z, &clr);
+        cam_drill_point_heights(op, i, &r, &z, &clr);
         if (i > 0 && fabs(r - rp) >= CAM_SYS_TOL) { if (rp <= r) mv(b, 1, px, py, r, 0); else mv(b, 1, x, y, rp, 0); }
         mv(b, 1, x, y, i == 0 ? clr : r, 0);
         mv(b, 1, x, y, r, 0);
-        mv(b, 0, x, y, z, p->plunge_feed);
+        mv(b, 0, x, y, z, p->feed);   /* bnci_wr_81 / bnci_wr_100 (decomp/nciw/core_wr.c l.1698 / l.831): the op's feed (record 0x378) in every cycle */
         mv(b, 1, x, y, r, 0);
         rp = r; px = x; py = y;
     }
@@ -4974,18 +5264,42 @@ static int gen_blend(const McamFile *f, CamOp *op, MB *b) {
     free(mvv);
     return 1;
 }   /* HST Pencil (needs cam3d_rough.c's drive mesh and cam3d_finish.c's hst_grid_open; formats/pencil.md 8) */
+#include "cam2d_blendmill.c"   /* 2D High Speed style 4 Blend Mill (needs cam2d_dyn.c, cam2d_remach_gen.c, cam3d_blend.c) */
 #include "cam2d_slot_arc.c"    /* decisions batch dec1: the Slot Mill ramp on the exact loop (needs pgeo.c) */
 #include "cam2d_face.c"
 #include "cam_filter.c"
+#include "cam_g0guard.c"   /* INTERIM: no G0 into uncut stock */
 #include "cam_smooth.c"   /* Smoothing (BNCISection::PostProcess -> bnci_point_distribution_op) */
 #include "cam2d_engrave.c"   /* Engrave (opcode 416): engrave.c */
 
+/* Point (opcode 19): mcmill bnci_point_toolpath @1801a6d90 (decomp/mcmill_all.c l.294030): each point in op coordinates (world_to_op), written as
+   wr_nci_3d_pt(gcode = (int)(TP +0xd8): 0 rapid / 1 feed, p, feed op +0x310, contour flags): 1 = the first feed move, |2 = the last point when a feed
+   move came (l.294139-294146); bnci_wr_sof at the first point. No clearance / retract moves: the NCI is the points (wr_nci_3d_pt -> ll_lin_move ->
+   bnci_wr_lin, one record each). No points: not ok (l.294078). formats/ops_2d_misc.md 2 */
+static int gen_point(CamOp *op, MB *b) {
+    int bad = 0, first = 1;
+    if (op->nholes < 1) { snprintf(op->error, sizeof op->error, "no points picked"); return 0; }
+    for (int i = 0; i < op->nholes; i++) {
+        const Hole *h = &op->holes[i];
+        if (h->mode == 2) bad = 1;   /* cam_op_from_file: the point has text (TP +0xcb) */
+        Move m; memset(&m, 0, sizeof m);
+        m.p = (V3){ h->x, h->y, h->z }; m.rapid = h->mode == 0; m.feed = op->p.feed;
+        if (first && h->mode) { m.ctf = 1; first = 0; }
+        if (i == op->nholes - 1 && !first) m.ctf |= 2;
+        if (!i) m.sof = 1;
+        if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 64; b->m = realloc(b->m, b->cap * sizeof(Move)); }
+        b->m[b->n++] = m;
+    }
+    if (bad) { snprintf(op->error, sizeof op->error, "Point: a point with text (canned text at a point) is NOT PORTED"); return 0; }
+    op->nci_blocks = 1;
+    return 1;
+}
 static int cam_generate_op(const McamFile *f, CamOp *op) {
     MB b = { 0 };
-    op->error[0] = 0; op->filtered = 0; op->warning[0] = 0;
+    op->error[0] = 0; op->filtered = 0; op->warning[0] = 0; op->ccomp_fail = 0;
     g_ps_mb = NULL; g_ps_nmk = g_ps_narc = 0; g_ps_map = g_ps_arc = g_ps_pend = 0;   /* Smoothing: set by gen_contour */
     { const McSysTol *st = mc_systol_units(mcam_is_metric(f)); g_nc_tol = st->nc_tol; g_min_arc = st->min_arc_length; }
-    free(op->m); op->m = NULL; op->nm = 0; op->gen_units = mcam_is_metric(f) + 1; op->nci_blocks = 0;
+    free(op->m); op->m = NULL; op->nm = 0; op->gen_units = mcam_is_metric(f) + 1; op->nci_blocks = 0; op->sof_rpm[0] = op->sof_rpm[1] = 0;
     if (!(op->p.tool_dia > 0)) { snprintf(op->error, sizeof op->error, "tool diameter must be > 0"); return 0; }
     {   /* depths: finite, and within the 200 levels the engines hold (more would silently enlarge the step) */
         const CamParams *q = &op->p;
@@ -4996,7 +5310,7 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
             snprintf(op->error, sizeof op->error, "%.0f depth passes needed (depth %g / max step %g); at most 200 - use a larger step",
                      ceil(depth / q->stepdown - 1e-9), depth, q->stepdown); return 0; }
     }
-    int ok = 0;
+    int ok = 0; g_g0n = 0; g_g0_drive = -1e300; g0_top(&b, op->p.top_z);
     cl_error_take();                                      /* offset.cpp: invalid input / Clipper failure since here */
     switch (op->p.type) {
     case CAM_CONTOUR:
@@ -5005,6 +5319,7 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
         break;
     case CAM_POCKET: ok = gen_pocket(f, op, &b); break;
     case CAM_DRILL: ok = gen_drill(op, &b); break;
+    case CAM_POINT: ok = gen_point(op, &b); break;
     case CAM_FACE: ok = gen_face(f, op, &b); break;
     case CAM_SLOT: ok = gen_slot(f, op, &b); break;
     case CAM_HELIX: case CAM_CIRCLE: ok = gen_helix(op, &b); break;
@@ -5017,6 +5332,7 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
         }
         ok = op->p.am_ok && op->p.am_mode == 1 ? gen_area_hmm(f, op, &b) : gen_dynamic(f, op, &b); break;   /* McHmm Area Clearance (cam2d_area.c) */
     case CAM_DYNAMIC: case CAM_DYNCONTOUR: case CAM_PEEL: ok = gen_dynamic(f, op, &b); break;
+    case CAM_BLENDMILL: ok = gen_blendmill(f, op, &b); break;   /* 2D HST style 4 (cam2d_blendmill.c) */
     case CAM_OPTIROUGH: ok = gen_optirough(f, op, &b); break;
     case CAM_SRPOCKET: case CAM_SRMPOCKET: ok = gen_srough_pocket(f, op, &b); break;   /* op 131 = op 10's engine (surf_classic2.md 1.1) */     /* srough: cam3d_srough.c */
     case CAM_SRPARALLEL: ok = gen_srough_parallel(f, op, &b); break;
@@ -5048,6 +5364,9 @@ static int cam_generate_op(const McamFile *f, CamOp *op) {
             snprintf(op->error, sizeof op->error, "the toolpath came out with an invalid point (move %d); no toolpath made", k); ok = 0; }
     g_ps_mb = NULL; g_ps_pend = 0;                        /* Smoothing: the recording ends with the generator */
     if (!ok) { free(b.m); return 0; }
+    g0_guard(f, op, &b);                                  /* cam_g0guard.c: INTERIM, PENDING the user (G0-1) */
+    if (getenv("MCAM_G0_SCAN"))   /* testing: tools/tests/g0_stock.sh */
+        fprintf(stderr, "g0scan ok %d %.6f %.6f %.6f\n", op->p.type, op->p.tool_dia, op->p.tool_type == 11 ? op->p.tool_dia / 2 : op->p.corner_r > 0 ? op->p.corner_r : 0, fmax(g_g0r[0].top, g0_top3(f, &op->p)));
     op->filtered = cam_arc_filter(f, op, &b);   /* batch 10: Mastercam's Line/Arc filter (BNCISection::PostProcess -> bnci_filter_op) */
     {   /* Smoothing: the next step of BNCISection::PostProcess (decomp/mccore_filter.c l.3588-3601, record 0xca8) */
         int sr = cam_smooth(f, op, &b);
@@ -5240,6 +5559,18 @@ static int lfin_run(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *r
     op->m = b.m; op->nm = b.n;
     return 1;
 }
+/* the lathe geometry readers call chain_regen_op(op) right before chains_from_db_op(op, 0xff) (mclathe: CRoughTpGeometry::GetAllGeometry
+   0x1801ed430, ContourRoughGeometry::GetAllGeometry 0x18027fe00, CLatheToolpath::find_canned_profile 0x1801ceb80, CEasyLFinishProp::
+   CurrentChainToCtour / MapToOp, CAppBdry::InitVars, FUN_1801ee540, FUN_1801c40a0, FUN_180278220, the groove readers GetNumberOfGrooves,
+   GetAllGroovesGeometry*, MakeGrooveChainCtour, AnalyzeGrooveFloorCorners, rough_all_grooves_multi_chain, finish_grooves_multi_chain,
+   bnci_plunge_rough_single - CallersOf chain_regen_op in mclathe.dll and their dumps): every chain of the op re-chained with the lathe
+   branch (cam_chain_regen LATHE). 0 = refused (op->error) */
+static int lathe_chain_regen(const McamFile *f, CamOp *op, Chain *c, const char *who) {
+    char why[300] = "";
+    if (cam_chain_regen(f, c, cam_chain_tol(mcam_is_metric(f)), 1, 1, why, sizeof why) >= 0) return 1;
+    snprintf(op->error, sizeof op->error, "%s: %s", who, why);
+    return 0;
+}
 static int gen_lathe_finish(const McamFile *f, CamOp *op, const Op *fo, const uint8_t *rec, uint32_t srcn) {
     McamFile *fm = (McamFile *)f;
     Chain chs[64]; int nch = 0;
@@ -5254,6 +5585,7 @@ static int gen_lathe_finish(const McamFile *f, CamOp *op, const Op *fo, const ui
             if (nid) {
                 memset(&chs[nch], 0, sizeof chs[nch]);
                 if (nch >= 64 || !cam_chain_from_idns(fm, ids, revs, nid, &chs[nch])) { snprintf(op->error, sizeof op->error, "Lathe Finish: a chain cannot be rebuilt here (missing geometry)"); ok = 0; break; }
+                if (!lathe_chain_regen(f, op, &chs[nch], "Lathe Finish")) { cam_chain_free(&chs[nch]); ok = 0; break; }
                 entry[nch] = malloc(sizeof(double[2]) * (size_t)(npend + 1)); memcpy(entry[nch], pend, sizeof(double[2]) * (size_t)npend); nentry[nch] = npend; npend = 0;
                 nch++;
             }
@@ -5302,6 +5634,7 @@ static int gen_lathe_rough(const McamFile *f, CamOp *op, const Op *fo, const uin
             if (nid) {
                 Chain c; memset(&c, 0, sizeof c);
                 if (nch >= 2 || !cam_chain_from_idns(fm, ids, revs, nid, &c)) { snprintf(err, sizeof err, nch >= 2 ? "Lathe Rough: more than two chains (part + stock)" : "Lathe Rough: a chain cannot be rebuilt here (missing geometry)"); ok = 0; break; }
+                if (!lathe_chain_regen(f, op, &c, "Lathe Rough")) { snprintf(err, sizeof err, "%s", op->error); cam_chain_free(&c); ok = 0; break; }
                 McceEnt *me = calloc((size_t)c.n + 1, sizeof *me);
                 for (int k = 0; k < c.n && ok; k++) {
                     const Ent *E = &f->ents[c.ent[k]]; int r = c.rev[k]; McceEnt *x = &me[k];
@@ -5489,6 +5822,7 @@ static int gen_lathe_groove(const McamFile *f, CamOp *op, const Op *fo, const ui
             if (nid) {
                 Chain c; memset(&c, 0, sizeof c);
                 if (nch >= 1 || !cam_chain_from_idns(fm, ids, revs, nid, &c)) { snprintf(err, sizeof err, nch >= 1 ? "Lathe Groove: a second chain (a chained stock: build_lctour's stock contour) is NOT PORTED" : "Lathe Groove: a chain cannot be rebuilt here (missing geometry)"); ok = 0; break; }
+                if (!lathe_chain_regen(f, op, &c, "Lathe Groove")) { snprintf(err, sizeof err, "%s", op->error); cam_chain_free(&c); ok = 0; break; }
                 McceEnt *me = calloc((size_t)c.n + 1, sizeof *me);
                 for (int k = 0; k < c.n && ok; k++) {
                     const Ent *E = &f->ents[c.ent[k]]; int r = c.rev[k]; McceEnt *x = &me[k];
@@ -5656,7 +5990,7 @@ static int gen_lathe_point(const McamFile *f, CamOp *op, const Op *fo, const uin
 static double (*lf_made_out)[3]; static int *lf_nmade_out;   /* cam_lface_points: where the face points GetFaceBoundaryFromStock made go */
 static int gen_lathe_face(const McamFile *f, CamOp *op) {
     const CamParams *p = &op->p; const Op *fo = NULL;
-    free(op->m); op->m = NULL; op->nm = 0; op->error[0] = 0; op->warning[0] = 0; op->filtered = 0; op->gen_units = mcam_is_metric(f) + 1; op->nci_blocks = 0; op->lthr = 0;
+    free(op->m); op->m = NULL; op->nm = 0; op->error[0] = 0; op->warning[0] = 0; op->ccomp_fail = 0; op->filtered = 0; op->gen_units = mcam_is_metric(f) + 1; op->nci_blocks = 0; op->sof_rpm[0] = op->sof_rpm[1] = 0; op->lthr = 0;
     if (p->file_op_id > 0) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == p->file_op_id && f->ops[i].raw) { fo = &f->ops[i]; break; }
     /* a new op (formats/lathe.md 7.1): lathe_face (mclathe 0x1801a3290) -> init_operation(op, 0x42) = InitOperation's default_ops_get:
        the lathe defaults file's Face record (cam_lathe_default_record); with an earlier Face in the group and config 17028 "Get defaults
@@ -5673,6 +6007,8 @@ static int gen_lathe_face(const McamFile *f, CamOp *op) {
         if (lmisc_is_lathe(p->lf_opcode)) return lmisc_gen(f, op);   /* a new Lathe misc op (lathe_misc.c; formats/lathe_part_handling.md 9) */
         if (!lfn_record(f, p, &lfrec, e2, sizeof e2)) { snprintf(op->error, sizeof op->error, "%s", e2); return 0; }
         src = lfrec; srcn = LFN_REC;
+        if (p->lf_opcode == 0x3d || p->lf_opcode == 0x3c || p->lf_opcode == 0x44)   /* Finish / Rough / Groove: their geometry readers re-chain first */
+            for (int c = 0; c < op->nchains; c++) if (!lathe_chain_regen(f, op, &op->chains[c], p->lf_opcode == 0x3d ? "Lathe Finish" : p->lf_opcode == 0x3c ? "Lathe Rough" : "Lathe Groove")) { free(lfrec); return 0; }
         if (p->lf_opcode == 0x3d) {                      /* a new Finish (formats/lathe.md 12): the record + its chains -> lathe_finish.c */
             int okf = gen_lathe_finish_new(f, op, lfrec, LFN_REC); free(lfrec); return okf; }
         if (p->lf_opcode == 0x40) { int okf = gen_lathe_drill_new(f, op, lfrec); free(lfrec); return okf; }   /* a new Drill (formats/lathe.md 14) */
@@ -5759,8 +6095,98 @@ static int chain_has_tilted_line(const McamFile *f, const Chain *c) {
     for (int k = 0; k < c->n; k++) if (c->ent[k] >= 0 && c->ent[k] < f->nents && f->ents[c->ent[k]].type == E_LINE && cam_ent_tilted(&f->ents[c->ent[k]])) return 1;
     return 0;
 }
+static int cam_generate_body(const McamFile *f, CamOp *op);
+/* ISCAR HEM / RCTF (formats/iscar_hem.md 5): every engine that has a prm_hem tests prm_hem::OverrideFeedsAndSpeeds (mccore 0x1806c85b0) and,
+   when set, cuts with feed = prm +0x20 and spindle speed = (int)(prm +0x28 +- 0.5) in the op's own fields (op +0x310 / +0x328), restoring
+   them afterwards: Pocket bnci_pock 0x1801c5fa0 (decomp/mcmill_all.c l.314036-314047, also init_feedrate := the feed; restore l.314111),
+   Facing bnci_face 0x180097230 (l.101566-101576, l.102199), Slot bnci_slotmill 0x180216f80 (l.366671-366684, l.366718-366724; its
+   TpPartOpList::UpdateListAndDB writes the swapped op to the database and the restored one back - no lasting effect), Circle bnci_circmill
+   0x18003f980 (l.45293-45304, l.45600), 2D High Speed FUN_18029cb90 (l.455777 / 455899), FUN_1801b58f0 (l.303942 / 304245), FUN_1802a5760
+   (l.461458), FUN_1800349c0 (l.37494 / 37838). The spindle speed swapped in is the rounded prm value (never negative: a CCW op is cut CW,
+   as Mastercam's store does). The 2D High Speed stepover: LoadDynPockParm FUN_1801af380 (decomp/mcmill_hst2d_dyn.c l.1612-1624) takes
+   prm +0x30 when [0] && [1] (not for RCTF). The NCI writer reads the record: nci_write.c applies the same swap (hem_swap_record). */
 int cam_generate(const McamFile *f, CamOp *op) {
+    CamParams *p = &op->p; HemPrm h;
+    if (!cam_hem_get(p, &h) || !hem_override(&h)) return cam_generate_body(f, op);
+    double feed = p->feed, so = p->stepover_pct; int rpm = p->rpm;
+    p->feed = h.feed; p->rpm = hem_rpm_int(h.rpm);
+    if (cam_hem_opcode(p->type) == 0x86 && h.avail && h.on) p->stepover_pct = h.so;
+    int r = cam_generate_body(f, op);
+    p->feed = feed; p->rpm = rpm; p->stepover_pct = so;
+    return r;
+}
+/* Manual Entry (opcode 0x11): the op record P stands for - the stored op's own (file_op_id), the op it was copied from (src_op_id) or the
+   defaults file's - with its record patches. malloc'd, *N = its bytes; NULL = none */
+uint8_t *cam_manual_record(const McamFile *f, const CamParams *p, uint32_t *n) {
+    const uint8_t *b = NULL; uint32_t bn = 0; int32_t id = p->file_op_id > 0 ? p->file_op_id : p->src_op_id;
+    if (id > 0) for (int i = 0; i < f->nops && !b; i++) if (f->ops[i].id == id && f->ops[i].opcode == 0x11 && f->ops[i].raw) { b = f->ops[i].raw; bn = f->ops[i].raw_n; }
+    if (!b) b = cam_default_op_record(CAM_MANUAL, mcam_is_metric(f), &bn);
+    if (!b || bn < 0x1550) return NULL;
+    uint8_t *r = malloc(bn); if (!r) return NULL;
+    memcpy(r, b, bn); *n = bn;
+    for (int k = 0; k < p->nrpatch; k++) if ((uint32_t)p->rpatch[k].off + p->rpatch[k].n <= bn) memcpy(r + p->rpatch[k].off, p->rpatch[k].v, p->rpatch[k].n);
+    return r;
+}
+/* mcmill bnci_manual_entry 0x18019ad20 (decomp/mcmill_all.c l.284672): the 1005 / 1006 records' lines (op +X = record 0x68 + X): source
+   +0x14b0 = 0 the typed text +0x11c0 (empty -> post_op_warning 0xa4b, fails; with a line feed in it every CR is removed), else the file
+   +0x9b9: with +0x14b2 (read only when posting) one record of the file's name, else its lines (none -> 0xa4b). Each line is an fgets of
+   299 (so at most 298 characters) with TrimRight / TrimLeft. The lines go into op->man_text (each ended by '\n'; nci_write.c writes them) */
+static int gen_manual(const McamFile *f, CamOp *op) {
+    op->error[0] = op->warning[0] = 0; op->ccomp_fail = 0; free(op->m); op->m = NULL; op->nm = 0; op->gen_units = mcam_is_metric(f) + 1;
+    free(op->man_text); op->man_text = NULL;
+    uint32_t n = 0; uint8_t *r = cam_manual_record(f, &op->p, &n);
+    if (!r) { snprintf(op->error, sizeof op->error, "no Manual Entry operation in the defaults library"); return 0; }
+    static const char *const none = "Manual entry operation does not contain any text!";   /* mcmillres 2635 (0xa4b) */
+    int16_t src, only; memcpy(&src, r + 0x1518, 2); memcpy(&only, r + 0x151a, 2);
+    char *in = NULL; size_t inn = 0;
+    if (!src) {
+        size_t m = strnlen((char *)r + 0x1228, 0x2ef); int nl = memchr(r + 0x1228, '\n', m) != NULL;
+        in = calloc(1, 0x2f0);
+        for (size_t k = 0; k < m; k++) if (!(nl && r[0x1228 + k] == '\r')) in[inn++] = (char)r[0x1228 + k];
+        if (!inn) { free(in); free(r); snprintf(op->error, sizeof op->error, "%s", none); return 0; }
+    } else {
+        char nm[0x106], hp[1200]; memcpy(nm, r + 0xa21, 0x104); nm[0x104] = 0; host_path(nm, hp, sizeof hp);
+        if (only) { op->man_text = malloc(strlen(nm) + 2); sprintf(op->man_text, "%s\n", nm); free(r); return 1; }
+        FILE *t = hp[0] ? fopen(hp, "rb") : NULL; long fl = -1;   /* FUN_180199610 l.283866: the file must exist (not when it is read at posting only) */
+        if (t && fseek(t, 0, SEEK_END) == 0) fl = ftell(t);
+        if (fl < 0 || fl > 50000000) { if (t) fclose(t); free(r); snprintf(op->error, sizeof op->error, "%.100s: INVALID PATH - FILE DOES NOT EXIST!", nm); return 0; }   /* mcmillres 2633 (0xa49) */
+        rewind(t); in = malloc((size_t)fl + 1); inn = fread(in, 1, (size_t)fl, t); fclose(t);
+    }
+    free(r);
+    char *out = NULL; size_t on = 0; int lines = 0;
+    for (size_t k = 0; k < inn; ) {                      /* fgets(buf, 299) */
+        size_t m = 0; while (k + m < inn && m < 298) if (in[k + m++] == '\n') break;
+        char *a = in + k, *z = a + m; k += m;
+        char *q = memchr(a, 0, (size_t)(z - a)); if (q) z = q;
+        while (z > a && isspace((unsigned char)z[-1])) z--;
+        while (a < z && isspace((unsigned char)*a)) a++;
+        out = realloc(out, on + (size_t)(z - a) + 2); memcpy(out + on, a, (size_t)(z - a)); on += (size_t)(z - a); out[on++] = '\n'; out[on] = 0; lines++;
+    }
+    free(in);
+    if (!lines) { free(out); snprintf(op->error, sizeof op->error, "%s", none); return 0; }
+    op->man_text = out;
+    return 1;
+}
+static int cam_generate_body(const McamFile *f, CamOp *op) {
     CamParams *p = &op->p;
+    if (op->nlost) {                                     /* T1: never computed on part of its geometry (CamOp.lost) */
+        snprintf(op->error, sizeof op->error, "%d of its chain / solid / surface references %s not found in the part", op->nlost, op->nlost == 1 ? "was" : "were");
+        op->ccomp_fail = 0; free(op->m); op->m = NULL; op->nm = 0; return 0; }
+    /* chain_regen (= chain_regen_op(cur_op_ptr), mccore 0x18021c560) at the start of the chained ops' regeneration: mcmill bnci_ctour,
+       bnci_pock, bnci_face, bnci_slotmill, bnci_cutoff, bnci_2d_hmm, bnci_peel, FUN_1801b58f0 (Dynamic), mcmsurf bnci_surface (an op with
+       containment chains / curves, or Blend), FUN_180031990 / FUN_180032e80 (CallersOf on mcmill / mcmsurf, formats/chaining.md
+       "Re-chaining at regeneration"); not Drill / Circle / Helix / Thread Mill / Engrave (engrave.dll calls only chains_from_db_op) /
+       Point / Manual Entry. A chain whose entities no longer meet (Fillet / Chamfer / Trim / Break of a chained entity: they rewrite it in
+       place, the new arc is not added to any chain) is chained again from its first entity: the fillet arcs join it */
+    if (p->type == CAM_CONTOUR || p->type == CAM_POCKET || p->type == CAM_FACE || p->type == CAM_SLOT || p->type == CAM_DYNAMIC ||
+        p->type == CAM_AREA || p->type == CAM_DYNCONTOUR || p->type == CAM_PEEL || p->type == CAM_BLENDMILL || cam_type_is_3d(p->type)) {
+        double ctol = cam_chain_tol(mcam_is_metric(f));
+        for (int c = 0; c < op->nchains; c++) {
+            char why[200] = "";
+            if (cam_chain_regen(f, &op->chains[c], ctol, 1, 0, why, sizeof why) < 0) {
+                snprintf(op->error, sizeof op->error, "%s", why); op->ccomp_fail = 0; free(op->m); op->m = NULL; op->nm = 0; return 0; }
+        }
+    }
     /* a view taken as one of the part's planes (db61a890): checked against Mastercam's NCI for Contour on wireframe chains only (WCS_EX-0,
        AEROSPACE, SWARF). Other op types, and a chain of a solid (cam_chain_from_idns takes the solid's loop, not the edges Mastercam's
        chain names - prb_ex1 op 1 / 5 / 6 came out 20 mm off), stay refused as before that commit (2026-12-03) */
@@ -5771,6 +6197,7 @@ int cam_generate(const McamFile *f, CamOp *op) {
             free(op->m); op->m = NULL; op->nm = 0; return 0; }
     }
     if (p->type == CAM_LFACE) return gen_lathe_face(f, op);
+    if (p->type == CAM_MANUAL) return gen_manual(f, op);
     /* S4 (formats/surface_selection.md 6): solid faces picked one by one (CamOp.rface) - the 3D engines here take whole bodies only
        (cam3d_rough.c c3_mesh_op: a solid picked here = its whole body); single faces wait for stage S7: refused, never machined as
        the whole body */
@@ -6043,6 +6470,7 @@ int cam_write_gcode(FILE *out, const McamFile *f, CamOp **ops, int nops, const c
         else if (ops[i]->p.type == CAM_LFACE)
             snprintf(msg, sizeof msg, "operation %d is a lathe operation (%s): lathe posts are not supported here (decision P4) - leave it out "
                      "of the post", i + 1, cam_type_label(ops[i]->p.type));
+        if (ops[i]->p.type == CAM_MANUAL) snprintf(msg, sizeof msg, "operation %d is a Manual Entry: posted with a Mastercam post (.pst) only", i + 1);
         if (msg[0]) { fprintf(out, "(ERROR: %s)\n", msg); fprintf(stderr, "FAILED: %s\n", msg); return 0; }
     }
     int inch = !mcam_is_metric(f);
@@ -6084,10 +6512,10 @@ int cam_write_gcode(FILE *out, const McamFile *f, CamOp **ops, int nops, const c
         }
         if (p->type == CAM_DRILL) {
             char rz[24], fz[24], ff[24], q[24];
-            fmtn(rz, p->r_plane, gdec); fmtn(fz, cam_drill_z(p), gdec); fmtn(ff, p->plunge_feed, fdec); fmtn(q, p->peck, gdec); int peck_on = (p->drill_cycle == 1 || p->drill_cycle == 2) && p->peck > 0;
+            fmtn(rz, p->r_plane, gdec); fmtn(fz, cam_drill_z(p), gdec); fmtn(ff, p->feed, fdec); fmtn(q, p->peck, gdec); int peck_on = (p->drill_cycle == 1 || p->drill_cycle == 2) && p->peck > 0;
             double clr = p->clearance, rp = 0; char cz[24];
             for (int h = 0; h < op->nholes; h++) {
-                double hr, hz; cam_drill_hole_heights(p, op->holes[h].z - op->holes[0].z, &hr, &hz, &clr);   /* TAP-2: the point's own heights */
+                double hr, hz; cam_drill_point_heights(op, h, &hr, &hz, &clr);   /* TAP-2: the point's own heights */
                 fmtn(rz, hr, gdec); fmtn(fz, hz, gdec);
                 fmtn(t1, op->holes[h].x, gdec); fmtn(t2, op->holes[h].y, gdec);
                 int restart = h > 0 && fabs(hr - rp) >= CAM_SYS_TOL;   /* the R plane changes: a new cycle (gen_drill, bnci_drill) */
@@ -6158,7 +6586,7 @@ static const struct { const char *k; size_t off; char t; } PKEYS_LF[] = { PI_(lf
 static const struct { const char *k; size_t off; char t; } PKEYS_LF2[] = { PI_(lf_opcode), PI_(lf_src) };   /* written when not 0 */
 static const struct { const char *k; size_t off; char t; } PKEYS_LCO[] = { PI_(lco_type), PI_(lco_src), PD(lco_t), PD(lco_z) };   /* written when not 0 */
 /* an op made in a machine group made here (cam2d.h mg_tp; formats/machine_group.md 6): written when not 0 */
-static const struct { const char *k; size_t off; char t; } PKEYS_MG[] = { PI_(mg_tp) };
+static const struct { const char *k; size_t off; char t; } PKEYS_MG[] = { PI_(mg_tp), PI_(src_op_id), PI_(xf_uid), PI_(post_off) };   /* each written when not 0 */
 static int planes_default(const CamParams *p) {
     if (p->tplane > 1 || p->cplane > 1 || p->wcs > 1 || p->wofs_manual || p->wwofs >= 0 || p->cwofs >= 0) return 0;
     for (int k = 0; k < 3; k++) if (p->torg[k] != 0 || p->corg[k] != 0 || p->worg[k] != 0) return 0;
@@ -6204,8 +6632,15 @@ void cam_op_free(CamOp *op) {
     if (!op) return;
     cam_op_free(op->edit);                               /* a dirty op's changed parameters (not computed yet) */
     for (int i = 0; i < op->nchains; i++) cam_chain_free(&op->chains[i]);
-    free(op->chains); free(op->holes); free(op->m);
+    free(op->chains); free(op->holes); free(op->m); free(op->lost); free(op->fbm_arc); free(op->man_text);
     free(op);
+}
+void cam_op_lost_add(CamOp *op, const char *line) {
+    op->nlost++;
+    if (!line) return;
+    size_t a = op->lost ? strlen(op->lost) : 0, b = strlen(line);
+    char *s = realloc(op->lost, a + b + 2); if (!s) return;
+    memcpy(s + a, line, b); s[a + b] = '\n'; s[a + b + 1] = 0; op->lost = s;
 }
 
 /* formats/surface_selection.md 2.1 / 2.2: one CamRef per TP kind 4 record of the op, in file order (tp_get_all's list order) */
@@ -6248,7 +6683,10 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
         }
         if (op->p.ct_cutoff_op || op->p.ct_uid || op->p.ct_parent_uid) for (size_t k = 0; k < sizeof PKEYS_CT / sizeof PKEYS_CT[0]; k++)
             fprintf(f, "P %s %d\n", PKEYS_CT[k].k, *(const int *)((const char *)&op->p + PKEYS_CT[k].off));
+        if (op->p.xf_uid) fprintf(f, "P xf_uid %d\n", op->p.xf_uid);
+        if (op->p.post_off) fprintf(f, "P post_off %d\n", op->p.post_off);
         if (op->p.mg_tp) fprintf(f, "P %s %d\n", PKEYS_MG[0].k, op->p.mg_tp);
+        if (op->p.src_op_id) fprintf(f, "P %s %d\n", PKEYS_MG[1].k, op->p.src_op_id);   /* DT-4 */
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++)
             fprintf(f, "P %s %d\n", PKEYS_LF[k].k, *(const int *)((const char *)&op->p + PKEYS_LF[k].off));
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LCO / sizeof PKEYS_LCO[0]; k++) {
@@ -6268,7 +6706,7 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             if (op->chains[c].avoid) fprintf(f, " A");
             else if (op->chains[c].role) fprintf(f, " R%d", op->chains[c].role);   /* roles 5 / 6 / 7 (2D High Speed: refused, kept) */
             if (op->chains[c].cut0 > 0 || op->chains[c].cut1 > 0) fprintf(f, " T%.10g,%.10g", op->chains[c].cut0, op->chains[c].cut1);   /* Dynamic start / end */
-            if (op->chains[c].solid_idn > 0) fprintf(f, " S%d", op->chains[c].solid_idn);   /* its edges are rebuilt on load */
+            if (op->chains[c].solid_idn > 0) { fprintf(f, " S%d", op->chains[c].solid_idn); if (op->chains[c].solid_link > 0) fprintf(f, ",%d,%d", op->chains[c].solid_link, op->chains[c].solid_sub); }   /* its edges are rebuilt on load (,link: its SldToolPOp) */
             else if (op->chains[c].sld && mf) {               /* solid chaining's curves (Ent.gen): their geometry */
                 fprintf(f, " L");
                 if (op->chains[c].src_solid) fprintf(f, " Q%d", op->chains[c].src_solid);   /* ours (SS-3): the solid it was picked on */
@@ -6283,9 +6721,11 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             }
             fprintf(f, "\n");
         }
+        if (op->lost) fputs(op->lost, f);                 /* T1: references not found on load, kept as they were read */
         for (int h = 0; h < op->nholes; h++) {         /* TAP-2: z (and the "Point n" number) only when set: older projects read as before */
             fprintf(f, "HOLE %.10g %.10g %.10g", op->holes[h].x, op->holes[h].y, op->holes[h].d);
             if (op->holes[h].z != 0 || op->holes[h].num) fprintf(f, " %.10g %d", op->holes[h].z, op->holes[h].num);
+            if (op->holes[h].has_dep) fprintf(f, "%s DEP %.17g", op->holes[h].z != 0 || op->holes[h].num ? "" : " 0 0", op->holes[h].dep);   /* the point's own depth */
             fprintf(f, "\n");
         }
         for (int d = 0; d < op->nref; d++) {   /* 3D references: REF <class hex> <index into F.surfs / F.solids> <idn as a check> <flags hex> <link> */
@@ -6321,11 +6761,11 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
     FILE *f = fopen(path, "r");
     *ops_out = NULL; if (ord) *ord = NULL;
     if (!f) return 0;
-    CamOp **ops = NULL; int n = 0, nth = -1; CamOp *cur = NULL; int saw_cycle = 0, bad = 0;
+    CamOp **ops = NULL; int n = 0, nth = -1; CamOp *cur = NULL; int saw_cycle = 0;
     char *line = NULL; size_t lcap = 0;                   /* any length: a long chain is one line */
     while (read_line(f, &line, &lcap)) {
         if (!strncmp(line, "OP ", 3)) {
-            saw_cycle = 0; bad = 0; nth++;
+            saw_cycle = 0; nth++;
             cur = xcalloc(1, sizeof(CamOp));
             int type = atoi(line + 3);
             cam_defaults(&cur->p, type, mf);
@@ -6342,7 +6782,7 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
             cur->chains = realloc(cur->chains, (cur->nchains + 1) * sizeof(Chain));
             Chain *c = &cur->chains[cur->nchains++]; memset(c, 0, sizeof *c);
             char *p = line + 6; c->closed = (int)strtol(p, &p, 10);
-            int cap = 16; c->ent = malloc(cap * sizeof(int)); c->rev = malloc(cap * sizeof(int));
+            int cap = 16, cb = 0; c->ent = malloc(cap * sizeof(int)); c->rev = malloc(cap * sizeof(int));
             while (*p) {
                 while (*p == ' ') p++;
                 if (!*p) break;
@@ -6354,8 +6794,8 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
                     double g[13] = { 0 }; int ty = (int)strtol(p + 1, &p, 10), r = 0;
                     for (int k = 0; k < 13 && *p == ','; k++) g[k] = strtod(p + 1, &p);
                     if (*p == ':') r = (int)strtol(p + 1, &p, 10);
-                    if (ty != E_LINE && ty != E_ARC) { bad = 1; continue; }
-                    Ent *ne = realloc(mf->ents, sizeof(Ent) * (mf->nents + 1)); if (!ne) { bad = 1; continue; }
+                    if (ty != E_LINE && ty != E_ARC) { cb = 1; continue; }
+                    Ent *ne = realloc(mf->ents, sizeof(Ent) * (mf->nents + 1)); if (!ne) { cb = 1; continue; }
                     mf->ents = ne; Ent *en = &mf->ents[mf->nents]; memset(en, 0, sizeof *en);
                     en->type = ty; en->cls = ty; en->idn = -1; en->gen = 1; en->ln_style = 1; en->first_poly = mf->npolys;
                     en->a = (V3){ g[0], g[1], g[2] }; en->b = (V3){ g[3], g[4], g[5] }; en->c = (V3){ g[6], g[7], g[8] }; en->r = g[9]; en->a0 = g[10]; en->sw = g[11];
@@ -6371,7 +6811,9 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
                         if (c->n == cap) { cap *= 2; c->ent = realloc(c->ent, cap * sizeof(int)); c->rev = realloc(c->rev, cap * sizeof(int)); }
                         c->ent[c->n] = first + j; c->rev[c->n] = 0; c->n++;
                     }
-                    if (m > 0) c->solid_idn = idn;
+                    if (m > 0) c->solid_idn = idn; else cb = 1;   /* T1: the solid is not in the part */
+                    if (*p == ',') { int lk = (int)strtol(p + 1, &p, 10), sub = 0; if (*p == ',') sub = (int)strtol(p + 1, &p, 10);   /* its SldToolPOp link, chain SUB of its K */
+                                     if (m > 0 && !cam_solid_chain_apply(mf, c, lk, sub) && sub > 0) cb = 1; }   /* resolved as on part load; a sub chain that no longer resolves is lost */
                     continue;
                 }
                 char *p0 = p; int e = (int)strtol(p, &p, 10), r = 0;
@@ -6384,10 +6826,14 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
                     for (int k = 0; k < 4 && *p == ','; k++) g[k] = strtod(p + 1, &p);
                     if (!ent_matches(mf, e, ty, g)) { e = -1; for (int k = 0; k < mf->nents; k++) if (ent_matches(mf, k, ty, g)) { e = k; break; } }
                 }
-                if (e < 0 || e >= mf->nents) { bad = 1; continue; }   /* part changed: the op is not regenerated on other geometry */
+                if (e < 0 || e >= mf->nents || !mf->ents[e].type) { cb = 1; continue; }   /* part changed: the op is not regenerated on other geometry (T1: kept, see cb; a deleted entity, type 0 - saved "@0" after a delete here - is not found either) */
                 if (c->n == cap) { cap *= 2; c->ent = realloc(c->ent, cap * sizeof(int)); c->rev = realloc(c->rev, cap * sizeof(int)); }
                 c->ent[c->n] = e; c->rev[c->n] = r; c->n++;
             }
+            /* T1 (2026-12-06): a chain whose geometry is not found in the part. Before, the whole op was dropped from the project
+               (cui_doc.c told only a count; the op was gone at the next save); now the op is kept with the chain's line as written (saved back unchanged, CamOp.lost) and is not
+               computed (cam_generate) - the front end reports it (cui_doc.c, cui_dirty.c) */
+            if (cb) { cam_op_lost_add(cur, line); cam_chain_free(c); cur->nchains--; }
         } else if (cur && !strncmp(line, "TAB ", 4)) {          /* tab centres (Mastercam's tab positions) */
             double x, y;
             if (cur->p.ntab_xy < CAM_TAB_MAX && sscanf(line + 4, "%lf %lf", &x, &y) == 2) { cur->p.tab_xy[2 * cur->p.ntab_xy] = x; cur->p.tab_xy[2 * cur->p.ntab_xy + 1] = y; cur->p.ntab_xy++; }
@@ -6403,40 +6849,41 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
             }
         } else if (cur && !strncmp(line, "HOLE ", 5)) {
             cur->holes = realloc(cur->holes, (cur->nholes + 1) * sizeof(Hole));
-            Hole *h = &cur->holes[cur->nholes]; h->d = 0; h->z = 0; h->num = 0; h->name[0] = 0;
+            Hole *h = &cur->holes[cur->nholes]; memset(h, 0, sizeof *h);
+            { const char *dq = strstr(line, " DEP "); if (dq && sscanf(dq + 5, "%lf", &h->dep) == 1) h->has_dep = 1; }
             if (sscanf(line + 5, "%lf %lf %lf %lf %d", &h->x, &h->y, &h->d, &h->z, &h->num) >= 2) cur->nholes++;
         } else if (cur && !strncmp(line, "REF ", 4)) {           /* a 3D reference (cam_write_ops); solids / surfaces by idn when the part has it, else the index */
             unsigned cls = 0, fl = 0; int ix = -1, idn = 0, link = 0, sb = -1, pos = 0;
             if (sscanf(line + 4, "%x %d %d %x %d%n", &cls, &ix, &idn, &fl, &link, &pos) == 5) {
                 if (sscanf(line + 4 + pos, " B%d", &sb) != 1) sb = -1;   /* ours (SS-4): a solid made in this session */
-                if (cur->nref >= CAM_REF_MAX) bad = 1;
+                if (cur->nref >= CAM_REF_MAX) cam_op_lost_add(cur, line);   /* T1: kept (was: the op dropped) */
                 else if (cls == TP_ECLS_SOLID && sb >= 0) { CamRef *r = &cur->ref[cur->nref++]; memset(r, 0, sizeof *r); r->cls = cls; r->index = -1; r->flags = fl; r->link = link; r->sbody = sb + 1; }
                 else {
                     if (cls == TP_ECLS_SOLID) { if (idn > 0) for (int s = 0; s < mf->nsolids; s++) if (mf->solids[s].idn == idn) { ix = s; break; }
-                                                if (ix < 0 || ix >= mf->nsolids) bad = 1; }
+                                                if (ix < 0 || ix >= mf->nsolids) cam_op_lost_add(cur, NULL); }
                     else if (cls == TP_ECLS_SURF) { if (idn != 0) for (int s = 0; s < mf->nsurfs; s++) if (mf->surfs[s].idn == idn) { ix = s; break; }
-                                                    if (ix < 0 || ix >= mf->nsurfs) bad = 1; }
+                                                    if (ix < 0 || ix >= mf->nsurfs) cam_op_lost_add(cur, NULL); }
                     CamRef *r = &cur->ref[cur->nref++]; r->cls = cls; r->index = ix; r->idn = idn; r->flags = fl; r->link = link; r->sbody = 0;
                 }
-            } else bad = 1;
+            } else cam_op_lost_add(cur, line);
         } else if (cur && !strncmp(line, "RFACE ", 6)) {         /* S4: a picked solid face of the REF line given (cam_write_ops) */
             int rf = -1, fc = -1; unsigned ty = 0;
             if (sscanf(line + 6, "%d %d %x", &rf, &fc, &ty) == 3 && rf >= 0 && rf < cur->nref && cur->ref[rf].cls == TP_ECLS_SOLID && fc >= -1 && cur->nrface < CAM_REF_FACE_MAX) {   /* -1: the body picked whole too (N13-6) */
                 CamRefFace *q = &cur->rface[cur->nrface++]; q->ref = rf; q->face = fc; q->type = (int)ty;
-            } else bad = 1;
+            } else cam_op_lost_add(cur, line);
         } else if (cur && !strncmp(line, "DRIVE ", 6)) {         /* older files: a drive solid; by idn when the part has it, else the index */
             int ix = -1, idn = 0;
             if (sscanf(line + 6, "%d %d", &ix, &idn) >= 1 && cur->nref < CAM_REF_MAX) {
                 if (idn > 0) for (int s = 0; s < mf->nsolids; s++) if (mf->solids[s].idn == idn) { ix = s; break; }
                 if (ix >= 0 && ix < mf->nsolids) { CamRef *r = &cur->ref[cur->nref++]; memset(r, 0, sizeof *r); r->cls = TP_ECLS_SOLID; r->index = ix; r->idn = mf->solids[ix].idn; }
-                else bad = 1;
+                else cam_op_lost_add(cur, line);
             }
         } else if (cur && !strncmp(line, "DSURF ", 6)) {         /* older files: a drive surface; by idn when the part has it, else the index */
             int ix = -1, idn = 0;
             if (sscanf(line + 6, "%d %d", &ix, &idn) >= 1 && cur->nref < CAM_REF_MAX) {
                 if (idn != 0) for (int s = 0; s < mf->nsurfs; s++) if (mf->surfs[s].idn == idn) { ix = s; break; }
                 if (ix >= 0 && ix < mf->nsurfs) { CamRef *r = &cur->ref[cur->nref++]; memset(r, 0, sizeof *r); r->cls = TP_ECLS_SURF; r->index = ix; r->idn = mf->surfs[ix].idn; }
-                else bad = 1;
+                else cam_op_lost_add(cur, line);
             }
         } else if (cur && !strcmp(line, "END")) {
             if (!saw_cycle && cur->p.type == CAM_DRILL) cur->p.drill_cycle = cur->p.peck > 0;   /* older files: peck > 0 meant G83 */
@@ -6447,14 +6894,13 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
             cam_params_from_patches(&cur->p);                  /* the op dialog's record edits (cam_fileop.c; none in older files) */
             /* S3 (formats/new_toolpath_audit.md, user answer Q5): an op whose generation fails is kept, dirty, with its error and no
                moves - Mastercam keeps every operation of a part as its record (with its dirty flag op +0x94 = record +0xfc: InitTvItem's
-               red X, DirtyOperationWarning; mcam_load.c) and never computes one on open. Missing references (bad) still drop it (ours) */
-            if (!bad) {
+               red X, DirtyOperationWarning; mcam_load.c) and never computes one on open. T1 (2026-12-06): an op with references not found in the part (CamOp.lost) is kept too, dirty, not computed (cam_generate refuses it) - it was dropped before (cui_doc.c: a count only) */
+            {
                 if (!cam_generate(mf, cur)) { free(cur->m); cur->m = NULL; cur->nm = 0; cur->dirty |= CAM_DIRTY_PARAMS; }
                 ops = xrealloc(ops, (n + 1) * sizeof(CamOp *));
                 if (ord) { *ord = xrealloc(*ord, (n + 1) * sizeof(int)); (*ord)[n] = nth; }
                 ops[n++] = cur;
             }
-            else { free(cur); }
             cur = NULL;
         }
     }

@@ -26,6 +26,8 @@ typedef struct {
     int ours;                           /* a control of this program, not in the template */
     char pic[64];                       /* PFK_PIC: the image file in the icon pack ("" = a blank frame) */
     char tip[200];                      /* a tooltip (the "(ours)" markers: what this program does instead) */
+    int icon0;                          /* PFK_LIST in icon view (LVS_ICON): item q's image is icon0 + q in iconfmt ("" = a text list) */
+    char iconfmt[40];
 } PfShown;
 int pf_page_dialog(int slot);           /* the template dialog of page SLOT for the pending op (0 = not a template page) */
 int pf_active(int slot);                /* the page is drawn from its template */

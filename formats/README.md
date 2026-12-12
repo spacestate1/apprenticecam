@@ -32,6 +32,7 @@ dated record (read the newest entries first).
 | `pocket_engine_b6.md` | Pocket engine decode notes of op dialog batch 6 (spiral / One Way / entry / High Speed extras / finish; mcmill + mccore citations, Ghidra dumps in decomp/pocket_b6/) | methods 1 / 4, burial, trochoidal, pocket types 1-4 NOT DECODED (opdlg_port_audit.md 10) |
 | `hst3d.md`, `hst_plans.md`, `hst3d_port_plan.md` | 3D HST / OptiRough layering, the mckernel macro plan graphs, the 3D decode / port plan | Dynamic OptiRough ported for new ops (hst3d_port_plan.md 6, 2026-10-24); the other 3D toolpaths not ported |
 | `hst_linker.md` | the McHmm general linker (EvaGeneralLinkerPlan) shared by every HST op: link parameters, Waterline plan defaults, order / keep-down / retract / lead rules | decoded in part, not ported (SAFE links remain), 2026-11-13 |
+| `linking_status.md` | linking, all families: estimated percent done per family, what each estimate rests on, what is left | estimate, 2026-12-10 |
 | `chaining.md` | chaining direction and next-entity rule (mccore) | partial (other chaining modes are in provenance_audit.md "Chaining") |
 | `spline_chain.md` | spline curves in chains: chain_to_ctour_array's breaking (FUN_180282bd0, brk_spline_const_err), the app's E_SPLINE entities, Engrave on spline chains (decomp/mccore_spline_brk.c) | decoded; engine density effect open |
 | `reverse_toolpath.md` | Reverse toolpath (bnci_reverse / rev_core); viewer/nci_reverse.c | complete (section 6 open points) |
@@ -170,7 +171,7 @@ Addresses are Ghidra VAs (image base 0x180000000 unless noted).
 | `ghidra_sld/` `sld` | mcgeomsld.dll |
 | `ghidra_tl/` `tl` | tlcore.dll |
 | `ghidra_ui/` `ui` | uictrls.dll (UIDialog / UIBitmapButton; decomp/uictrls_dlgbuttons.c) |
-| `ghidra_ribbon/` `ribbon` | empty (no program imported) |
+| `ghidra_ribbon/` `ribbon` | ribbonui.dll (imported + analysed 2026-12-06: the status bar panes, formats/statusbar.md) |
 
 .NET: ILSpy output in `~/mastercam-re/dotnet/` (toolmanager.*, tlcoreapi, toolnetapi, mccad.ui, mccadutil.ui,
 mccore.ui, mcgeomsld.ui). Headless use: NOTES.md "Ghidra workflow"; one Ghidra process at a time, and NO

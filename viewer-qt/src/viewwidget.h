@@ -16,6 +16,7 @@ class ViewApi {
 public:
     virtual ~ViewApi() = default;
     virtual void withGL(const std::function<void()> &fn) = 0;   // run with the scene's GL context current
+    virtual void reGL() {}                                   // inside withGL, after an event loop ran: the context current again
     virtual void redraw() = 0;
     virtual QImage grabView() = 0;
     virtual QWidget *widget() = 0;
@@ -78,6 +79,7 @@ class GLView : public QOpenGLWidget, public ViewApi {
 public:
     explicit GLView(QWidget *parent = nullptr);
     void withGL(const std::function<void()> &fn) override;
+    void reGL() override;
     void redraw() override { update(); }
     QImage grabView() override { return grabFramebuffer(); }
     QWidget *widget() override { return this; }
@@ -104,6 +106,7 @@ public:
     ~EglView() override;
     static bool available();
     void withGL(const std::function<void()> &fn) override;
+    void reGL() override;
     void redraw() override { update(); }
     QImage grabView() override;
     QWidget *widget() override { return this; }

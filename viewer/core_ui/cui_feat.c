@@ -34,7 +34,9 @@ ExFeat feat_dup(const ExFeat *f) {
 void feat_free(ExFeat *f) { for (int i = 0; i < f->nch; i++) cam_chain_free(&f->ch[i]); free(f->ch); free(f->cdir); f->ch = NULL; f->cdir = NULL; f->nch = 0;
                             filfeat_free(f->fl); f->fl = NULL; if (f->path.n) cam_chain_free(&f->path); memset(&f->path, 0, sizeof f->path); }
 /* undo record payload: the features one OK / Apply made (sec. 6: one per body / group) */
-void feat_release(void *p) { FeatPack *k = p; if (!k) return; for (int i = 0; i < k->n; i++) feat_free(&k->f[i]); free(k->f); free(k); }
+struct FeatSnap { Body *b[2]; int nb[2]; int *fb[2]; int nf[2]; };   /* [0] before the op, [1] after it: the bodies and feat_body[] */
+static void snap_free(struct FeatSnap *q) { if (!q) return; for (int j = 0; j < 2; j++) { for (int i = 0; i < q->nb[j]; i++) body_free(&q->b[j][i]); free(q->b[j]); free(q->fb[j]); } free(q); }
+void feat_release(void *p) { FeatPack *k = p; if (!k) return; for (int i = 0; i < k->n; i++) feat_free(&k->f[i]); free(k->f); snap_free(k->snap); free(k); }
 
 /* the chain lies in one plane parallel to XY (all entities planar, one Z within nc_tol); *z = that Z */
 int ex_chain_xy(const Chain *c, double *z) {
@@ -386,6 +388,10 @@ void ocs_params_of(const ExtrudeParams *ep, int single, OcsParams *p) {
     p->draft_ang = ep->draft_ang * M_PI / 180; p->thick = ep->thick; p->thick2 = ep->thick2; p->single = single;
     p->rev = ep->rev; memcpy(p->rax, ep->rax, sizeof p->rax); p->ra0 = ep->ra0; p->ra1 = ep->ra1; p->sweep = ep->sweep; p->loft = ep->loft; p->ruled = ep->ruled;
 }
+/* the feature index a new op is tagged with (the save writes each op from its feature: cui_sldsave.c): F's place in feats[], else
+   feat_apply_tag (feats_commit: the index F gets when it is pushed), else -1 */
+int feat_apply_tag = -1;
+int feat_tag(const ExFeat *f) { return f >= feats && f < feats + nfeats ? (int)(f - feats) : feat_apply_tag; }
 int feat_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     e->id = 0; e->caption = -1;
     if (f->delb) {                                       /* ours: a solid made here deleted (sld_delete, formats/solid_delete.md 9) - the body keeps its
@@ -398,7 +404,7 @@ int feat_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     if (f->prim) {                                       /* a Block / Cylinder: a new body */
         Body b;
         if (!prim_body(f->prim, f->pv, f->name, &b)) return 0;
-        if (b.occ && ocs_nops(b.occ) == 1) ocs_op_set_tag(b.occ, 0, f >= feats && f < feats + nfeats ? (int)(f - feats) : -1);   /* the save writes the op from its feature (cui_sldsave.c build_prim_op) */
+        if (b.occ && ocs_nops(b.occ) == 1) ocs_op_set_tag(b.occ, 0, feat_tag(f));   /* the save writes the op from its feature (cui_sldsave.c build_prim_op) */
         Body *nbs = realloc(*bs, sizeof(Body) * (*nb + 1)); if (!nbs) { body_free(&b); return 0; }
         *bs = nbs; (*bs)[(*nb)++] = b; return 1;
     }
@@ -414,6 +420,30 @@ int feat_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
         for (int i = 0; i < f->nch; i++) f->cdir[i] = up;
         f->p.legacy = 0;
     }
+    /* the op's chains made again before sld_extrude (SldExtrudeOp regen FUN_18027c0c0 -> FUN_18027ae20 -> McChainOp FUN_1802714a0,
+       decomp/sld_regen/extrude_regen.c l.30-40; cam2d.c cam_chain_regen_solid): a chain whose entities no longer meet (a Fillet / Chamfer
+       / Trim rewrote one in place) is chained again from its first entity, so the fillet arcs join it; still broken: sld 288 "Problem
+       regenerating chain." (caption 201, FUN_18027c0c0 l.41-46). Extrude's chaining rule: planar lines / arcs (cam_chain_all 0) */
+    /* Only a stored op is regenerated so (a feature of feats[]): a new op is made by sld_extrude / sld_revolve .. on the chains just picked
+       (the Extrude app's OK, decomp/extrude/b1.c sld_extrude; no McChainOp step), as is an op being edited (ModifyParams FUN_18027b8c0
+       hands the panel's chains to SolidExtrudeWithUI - here the edit's copy of the feature).
+       op +0xa8[chain] (McChainOp's partial flag; decoded 2026-12-11, formats/chaining.md "Re-chaining at regeneration" 3): the op's
+       CArray<char> that FUN_18027b610 stores (vfunc 0x1e8) from the app's per-chain bytes app+0x280, SolidsExtrudeApp FUN_1800db3c0
+       (mcgeomsld, called by FUN_1800d8620): the array grows with 0 per chain (FUN_180064d30(.., 0)); Thin wall off (P+0x50 = app+0x2f8
+       0): kept as it is (0); Thin wall on: per chain, an open chain 1 (the call's flag, R12B), a closed one 1 when Both directions with
+       equal thicknesses (P+0x54 == 2 and |P+0x58 - P+0x60| < tol: the test skipped), else (pt_in_ctour of FUN_180097650's point, 100 x
+       tol off the first curve's middle, == 1) - that last case NOT PORTED (-1, refused when needed). Revolve / Sweep / Loft: 0, the
+       byte this program writes for them (cui_sldsave.c; 185 / 185 corpus revolve ops hold 0; thin revolve not ported) */
+    int stored_op = f >= feats && f < feats + nfeats;
+    for (int i = 0; stored_op && i < f->nch; i++) {
+        int bad = 0, xa8 = 0; char why[300] = "";
+        if (f->p.thin && !f->p.rev && !f->p.sweep && !f->p.loft)
+            xa8 = !f->ch[i].closed ? 1 : (f->p.thin_dir == THIN_BOTH && fabs(f->p.thick - f->p.thick2) < EX_TOL) ? 1 : -1;
+        int r = cam_chain_regen_solid(&F, &f->ch[i], cfg_chain_tol, xa8, &bad, why, sizeof why);
+        if (r < 0) { ex_log("chain %d: %s", i + 1, why); snprintf(cam_msg, sizeof cam_msg, "solid op chain %d: %s", i + 1, why); e->id = 0; e->caption = -1; return 0; }
+        if (r == 2) ex_log("chain %d chained again from its first entity: %d entities", i + 1, f->ch[i].n);
+        if (bad) { e->id = 288; e->caption = 201; return 0; }
+    }
     /* SOL-3: sld_extrude on OpenCASCADE (viewer/occt_solid.cpp) */
     OcsIn in;
     if (!feat_ocs_groups(f, &in, e)) return 0;
@@ -428,7 +458,7 @@ int feat_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
     ocsin_free(&in);
     if (!ok) { if (err[0]) ex_log("kernel: %s", err); return 0; }
     /* the new ops' feature (the save writes each op from its feature: sld_save.c) */
-    int tag = f >= feats && f < feats + nfeats ? (int)(f - feats) : -1, op0 = tgt ? ocs_nops(tgt) : 0;
+    int tag = feat_tag(f), op0 = tgt ? ocs_nops(tgt) : 0;
     for (int i = 0; i < nout; i++) for (int k = op0; k < ocs_nops(out[i]); k++) ocs_op_set_tag(out[i], k, tag);
     if (f->p.type == EX_CREATE) {
         /* 4.7: each group becomes its own new body; the name is the operation's (panel Name). How Mastercam names bodies (FUN_18012fa00) is
@@ -494,14 +524,110 @@ void ub_sync(void) {
         for (int b = 0; b < nsbodies; b++) { ubs[b].xt = sbodies[b].xt; ubs[b].n = sbodies[b].xt_n; ubs[b].scale = sbodies[b].xt_scale; ubs[b].gone = BODY_GONE(&sbodies[b]); }
     nubs = ubs ? nsbodies : 0; F.ub = ubs; F.nub = nubs;
 }
+/* the replay of every solid's history (ours: the Regen of all the solids made here, sld_regen_solid(eptr, 1) -> FUN_1802677f0(ops, 1),
+   decomp/solid_history/h1_read_save_regen.c l.1048-1180, and its replay FUN_18026b6b0, h5_postload_replay.c l.186-330):
+   - the replay of a solid stops at its first op that fails (FUN_18026b6b0: do { .. op vfunc 200 .. } while (ok)); its later ops are not
+     replayed (feat_fail 2);
+   - the op's own regen shows its box (e.g. SldExtrudeOp FUN_18027c0c0: sld 288 "Problem regenerating chain.", caption 201), then
+     FUN_1802677f0 message_box_ok(0xff = sld 255 "Error reapplying operation. Regen not complete.", caption 0xc9 = 201) - on a project
+     read (ours, as Mastercam's load, param_2 = 0) message_box_ok(0xcf = sld 207 "Error reapplying operation. Restoring model state.");
+   - the first failed op (op +0xa) is the solid's first (index < 1): the body is deleted (PK_ENTITY_delete, rewrite_ent with body tag 0)
+     and the solid entity stays with its ops (solid25.h nobody); a later one: the model is rolled back (FUN_18004f660 to the mark taken
+     before the regen) and the history position ops +0x14 = that op - here the body as it was before the regen, and feat_stop marks the op
+     the Solids manager's "Stop Op" bar stands before (HistDlg_addStop at the history position, sm_feat_stop). On a project read
+     (param_2 0) the rollback goes to the mark but ops +0x14 is not set: no feat_stop then. */
+int feat_fail[4096], feat_stop[4096];
+int solids_rebuild_open;
 void solids_rebuild(void) {
-    bodies_free(&sbodies, &nsbodies); ExErr e;
+    Body *old = sbodies; int nold = nsbodies; sbodies = NULL; nsbodies = 0; ExErr e;   /* the bodies before the regen (FUN_18004f970's mark) */
+    int nstop = 8192, any = 0; char *stop = calloc(nstop, 1);   /* per body index: its replay stopped */
     for (int i = 0; i < nfeats; i++) {
-        int nb0 = nsbodies; feat_apply(&sbodies, &nsbodies, &feats[i], &e);
-        if (i < 4096) feat_body[i] = nsbodies > nb0 ? nb0 : feats[i].p.target;   /* a new body, else the cut / boss target */
+        ExFeat *f = &feats[i];
+        int creates = !f->delb && !f->fl && (f->prim || f->p.type == EX_CREATE);
+        int tb = creates ? -1 : f->p.target;
+        if (i < 4096) feat_fail[i] = feat_stop[i] = 0;
+        if (tb >= 0 && tb < nsbodies && tb < nstop && stop && stop[tb]) { if (i < 4096) { feat_body[i] = tb; feat_fail[i] = 2; } continue; }
+        int nb0 = nsbodies, ok = feat_apply(&sbodies, &nsbodies, f, &e);
+        if (i < 4096) feat_body[i] = nsbodies > nb0 ? nb0 : f->p.target;   /* a new body, else the cut / boss target */
+        if (ok || f->delb) continue;
+        if (creates) {                                    /* the solid without its body: listed, its ops kept */
+            Body *nbs = realloc(sbodies, sizeof(Body) * (nsbodies + 1));
+            if (!nbs) continue;
+            sbodies = nbs; memset(&sbodies[nsbodies], 0, sizeof(Body)); snprintf(sbodies[nsbodies].name, sizeof sbodies[nsbodies].name, "%s", f->name);
+            sbodies[nsbodies].nobody = 1; sbodies[nsbodies].xt_scale = feat_xt_scale(); tb = nsbodies++;
+            if (i < 4096) feat_body[i] = tb;
+        }
+        else {
+            if (tb >= 0 && tb < nsbodies && tb < nold && !old[tb].nobody && (old[tb].occ || old[tb].n)) {   /* FUN_18004f660: back to the mark */
+                body_free(&sbodies[tb]); sbodies[tb] = body_copy(&old[tb]);
+            }
+            if (i < 4096 && !solids_rebuild_open) feat_stop[i] = 1;   /* ops +0x14 = k (the Regen branch only) */
+        }
+        if (i < 4096) feat_fail[i] = 1;
+        if (tb >= 0 && tb < nstop && stop) stop[tb] = 1;
+        ex_log("regen: op %d '%s' failed, the replay of its solid stops", i, f->name);
+        if (e.id) ex_report(&e);
+        any = 1;
     }
+    free(stop); bodies_free(&old, &nold);
+    if (any) { int id = solids_rebuild_open ? 207 : 255; ex_log("error box sld %d (caption 201)", id); cui_message(ex_sld(201), "%s", ex_sld(id)); }
     bodies_show(sbodies, nsbodies);
     ub_sync();
+}
+/* the same rule for a feature already pushed (feats[from .. nfeats)): each one made on the current bodies, no replay of the earlier ops; a
+   failure is reported (ex_report) and leaves its body as it was. Used by the paths that push their feature first: the Bounding Box's
+   Block / Cylinder (cui_bbox.c), Solids > Simple (cui_surf.c), the delete of a solid made here (cui_sel.c, cui_modelprep.c) */
+struct FeatSnap *feats_snap_take(void) {
+    struct FeatSnap *q = calloc(1, sizeof *q); if (!q) return NULL;
+    q->b[0] = bodies_dup(&q->nb[0]); q->nf[0] = nfeats < 4096 ? nfeats : 4096;
+    q->fb[0] = malloc(sizeof(int) * (q->nf[0] + 1)); if (q->fb[0]) memcpy(q->fb[0], feat_body, sizeof(int) * q->nf[0]);
+    return q;
+}
+void feats_apply_pushed(int from) {
+    ExErr e;
+    for (int i = from; i < nfeats; i++) {
+        int nb0 = nsbodies, ok = feat_apply(&sbodies, &nsbodies, &feats[i], &e);
+        if (i < 4096) { feat_body[i] = nsbodies > nb0 ? nb0 : feats[i].p.target; feat_fail[i] = feat_stop[i] = 0; }
+        if (!ok && !feats[i].delb && e.id) ex_report(&e);
+    }
+    bodies_show(sbodies, nsbodies); ub_sync();
+}
+void feats_snap_finish(FeatPack *k, struct FeatSnap *q) {
+    if (!q) return;
+    if (!k) { snap_free(q); return; }
+    q->nb[1] = nsbodies; q->b[1] = malloc(sizeof(Body) * (nsbodies ? nsbodies : 1)); for (int i = 0; i < nsbodies; i++) q->b[1][i] = body_copy(&sbodies[i]);
+    q->nf[1] = nfeats < 4096 ? nfeats : 4096; q->fb[1] = malloc(sizeof(int) * (q->nf[1] + 1)); if (q->fb[1]) memcpy(q->fb[1], feat_body, sizeof(int) * q->nf[1]);
+    snap_free(k->snap); k->snap = q;
+}
+/* undo / redo of a pack of features added (ADDED = the pack added them): the features popped / pushed and the bodies as they were before /
+   after (the snapshot), else (no snapshot: an older record) the history replayed */
+void feats_pack_undo(FeatPack *k, int undo) {
+    if (!k) return;
+    for (int i = 0; i < k->n; i++) { if (undo) feat_pop(); else feat_push(&k->f[i]); }
+    if (!k->snap) { solids_rebuild(); return; }
+    struct FeatSnap *q = k->snap; int j = undo ? 0 : 1;
+    bodies_free(&sbodies, &nsbodies); sbodies = malloc(sizeof(Body) * (q->nb[j] ? q->nb[j] : 1)); nsbodies = q->nb[j];
+    for (int i = 0; i < q->nb[j]; i++) sbodies[i] = body_copy(&q->b[j][i]);
+    for (int i = 0; i < q->nf[j] && i < nfeats && q->fb[j]; i++) { feat_body[i] = q->fb[j][i]; feat_fail[i] = feat_stop[i] = 0; }
+    bodies_show(sbodies, nsbodies); ub_sync();
+}
+/* a new op is made on the current bodies (the Extrude app's OK -> sld_extrude on the target's body, decomp/extrude/b1.c; the fillet app's
+   sld_fillet, formats/solid_fillet.md 1): the earlier ops are not replayed - an op whose geometry changed is only marked (replace_ent ->
+   mc_op_test_and_modify_entity, formats/chaining.md "Re-chaining at regeneration" 3) until the solid is regenerated. FS[0..NF) were made
+   on TMP (the bodies after them, NT; taken) from BEFORE (taken); FBODY = each one's body. They are pushed, TMP becomes the bodies, and
+   the undo record keeps both body lists (ours: Mastercam's undo of a solid op is NOT DECODED; undo / redo give back the bodies as they
+   were, not a replay of the history). Returns the record's FeatPack (FS taken). */
+FeatPack *feats_commit(ExFeat *fs, int nf, Body *before, int nbefore, Body *tmp, int nt, const int *fbody) {
+    FeatPack *k = calloc(1, sizeof *k); struct FeatSnap *q = calloc(1, sizeof *q);
+    if (!k || !q) { free(k); free(q); bodies_free(&before, &nbefore); bodies_free(&tmp, &nt); for (int i = 0; i < nf; i++) feat_push(&fs[i]); solids_rebuild(); return NULL; }
+    q->b[0] = before; q->nb[0] = nbefore; q->nf[0] = nfeats < 4096 ? nfeats : 4096; q->fb[0] = malloc(sizeof(int) * (q->nf[0] + 1)); memcpy(q->fb[0], feat_body, sizeof(int) * q->nf[0]);
+    for (int i = 0; i < nf; i++) { feat_push(&fs[i]); if (nfeats - 1 < 4096) { feat_body[nfeats - 1] = fbody ? fbody[i] : -1; feat_fail[nfeats - 1] = feat_stop[nfeats - 1] = 0; } }
+    bodies_free(&sbodies, &nsbodies); sbodies = tmp; nsbodies = nt;
+    q->nb[1] = nt; q->b[1] = malloc(sizeof(Body) * (nt ? nt : 1)); for (int i = 0; i < nt; i++) q->b[1][i] = body_copy(&tmp[i]);
+    q->nf[1] = nfeats < 4096 ? nfeats : 4096; q->fb[1] = malloc(sizeof(int) * (q->nf[1] + 1)); memcpy(q->fb[1], feat_body, sizeof(int) * q->nf[1]);
+    k->n = nf; k->f = fs; k->snap = q;
+    bodies_show(sbodies, nsbodies); ub_sync();
+    return k;
 }
 void solids_clear(void) {
     for (int i = 0; i < nfeats; i++) feat_free(&feats[i]);
@@ -519,7 +645,9 @@ void feat_undo(URec *r, int undo) {
         if (k && k->n == 1 && r->nd >= 0 && r->nd < nfeats) { ExFeat t = feats[r->nd]; feats[r->nd] = k->f[0]; k->f[0] = t; }
         solids_rebuild(); return;
     }
-    int add = (r->idx == 0) != undo; FeatPack *k = r->feat;
+    FeatPack *k = r->feat;
+    if (r->idx == 0) { feats_pack_undo(k, undo); return; }   /* the features were added: the bodies before / after them (feats_commit) */
+    int add = (r->idx == 0) != undo;
     for (int i = 0; i < k->n; i++) { if (add) feat_push(&k->f[i]); else feat_pop(); }
     solids_rebuild();
 }

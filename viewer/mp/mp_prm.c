@@ -19,6 +19,7 @@
  * The part file records: formats/mcam.md (machine sub 22 = CCNCMachine - 0x70, control sub 23, pages sub 24, op_group
  * table 0x1ae0) and viewer/mcam_load.c resolve_machine (the active group -> machine -> control chain). */
 #define _GNU_SOURCE
+#include "../mcam_grp.h"
 #include "mp_prm.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -24936,11 +24937,13 @@ static struct {
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
+static char rec_path[1100];            /* mp_prm_rec_path: the image the records are read from ("" = the part's own file) */
+void mp_prm_rec_path(const char *path) { snprintf(rec_path, sizeof rec_path, "%s", path ? path : ""); C.ok = 0; }
 static void load(const McamFile *f) {
     if (C.ok && !strcmp(C.path, f->path) && C.size == f->file_size && C.mtime == f->file_mtime) return;
     free(C.buf); free(C.md); free(C.mdsub); memset(&C, 0, sizeof C);
     snprintf(C.path, sizeof C.path, "%s", f->path); C.size = f->file_size; C.mtime = f->file_mtime; C.ok = 1;
-    FILE *fp = fopen(f->path, "rb"); if (!fp) return;
+    FILE *fp = fopen(rec_path[0] ? rec_path : f->path, "rb"); if (!fp) return;
     fseek(fp, 0, SEEK_END); long len = ftell(fp); fseek(fp, 0, SEEK_SET);
     if (len < 0x9c || !(C.buf = malloc((size_t)len))) { fclose(fp); return; }
     if (fread(C.buf, 1, (size_t)len, fp) != (size_t)len) { fclose(fp); free(C.buf); C.buf = NULL; return; }
@@ -24967,18 +24970,15 @@ static void load(const McamFile *f) {
         } else if (n >= 0x6a && rd32(rec) == 0x200) {
             uint16_t sub = rd16(rec + 0x68);
             if (sub == 0xF && off + 4 <= L) {
-                uint32_t ng = rd32(d + off);
                 /* the active machine group = the last top-level one (op_group +0x10c parent = 0), mcam_load.c */
-                if (ng && off + 4 + 0x1ae0 <= L) {
-                    grp = d + off + 4;
-                    for (uint32_t k = 1; k < ng && off + 4 + (k + 1) * (size_t)0x1ae0 <= L; k++)
-                        if (rd32(d + off + 4 + k * 0x1ae0 + 0x10c) == 0) grp = d + off + 4 + k * 0x1ae0;
-                    if (f->grp_rec)          /* the group mcam_load chose (same rule; its id) */
-                        for (uint32_t k = 0; k < ng && off + 4 + (k + 1) * (size_t)0x1ae0 <= L; k++)
-                            if ((int32_t)rd32(d + off + 4 + k * 0x1ae0) == f->grp_id) { grp = d + off + 4 + k * 0x1ae0; break; }
-                }
-                off += 4 + (size_t)ng * 0x1ae0;
-                if (off > L) break;
+                const uint8_t *gr[256]; int ng = 0;
+                size_t gl = mcam_grp_block(d + off, L - off, gr, 256, &ng);   /* the records and their member entries (mcam_grp.h) */
+                if (!gl) break;
+                if (ng > 256) ng = 256;
+                for (int k = 0; k < ng; k++) if (!grp || rd32(gr[k] + 0x10c) == 0) grp = gr[k];
+                for (int k = 0; f->grp_rec && k < ng; k++)   /* the group mcam_load chose (same rule; its id) */
+                    if ((int32_t)rd32(gr[k]) == f->grp_id) { grp = gr[k]; break; }
+                off += gl;
             } else if (sub == 0xE) {
                 while (off + 0x28 <= L) {
                     int32_t id = (int32_t)rd32(d + off); uint64_t s = rd32(d + off + 0x10) | (uint64_t)rd32(d + off + 0x14) << 32;

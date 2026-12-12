@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "core_ui.h"
 #include <time.h>
 #include "xt_mesh.h"
@@ -16,9 +17,13 @@
    Midpoint 339 = 5, Point 341 = 6, Quadrant 343 = 9, Angular 352 (+ degrees edit 289) = 0x18, Tangent 345 = 0x15,
    Perpendicular 347 = 0x16, Nearest 350 = 0x17, Horizontal-Vertical 359 = 0x19, Temporary Midpoints 360 = 0x1A.
    Fast Point 357 / power keys 362 are not ported (no AutoCursor bar). */
-int ac_snap[ACS_N] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
-double ac_ang_step = 1.0;                        /* Angular step degrees (dialog edit 289; clamped [1e-6, 90],
-                                                           mastercam_acok.c:30. The original's default is NOT DECODED - 1.0 is ours) */
+/* the defaults: CFastData's ctor (mccore FUN_1804de710 via the static initializer FUN_180002e50; Ghidra dump 2026-12-12): the
+   bytes +0x2a..+0x47 = 1, then +0x3f..+0x42 (Tangent, Perpendicular, Nearest, Angle) = 0, +0x44 (TmpMidPnt) = 1, the Angle Value
+   +0x52f0 = 15.0; FUN_1804e2bf0 (CoreStart) then reads "Auto Cursor" from the registry over them. The user's hive (NTUSER.DAT,
+   Mastercam 2017\Auto Cursor) holds the same values */
+int ac_snap[ACS_N] = { [ACS_ORIGIN] = 1, [ACS_CENTER] = 1, [ACS_END] = 1, [ACS_MID] = 1, [ACS_POINT] = 1, [ACS_QUAD] = 1, [ACS_INT] = 1,
+                       [ACS_TAN] = 0, [ACS_PERP] = 0, [ACS_NEAR] = 0, [ACS_HV] = 1, [ACS_ANG] = 0, [ACS_TMID] = 1 };
+double ac_ang_step = 15.0;                       /* Angular step degrees (dialog edit 289; clamped [1e-6, 90], mastercam_acok.c:30); "Angle Value" 15.0 (CFastData +0x52f0) */
 int geo_snap_feat_ent = -1, geo_snap_feat = -1;    /* the feature pass's winner: entity, candidate index (a line's 0 start / 1 end; cui_draft.c) */
 int geo_snap_sld = -1; double geo_snap_sld_r;      /* the last geo_snap hit came from a solid edge: its edge set (-1 none), a Center hit's circle radius */
 int geo_snap_kind = 99;                          /* pass kind of the last geo_snap hit (the GK_ enum at geo_snap) */
@@ -417,7 +422,7 @@ int geo_cursor_on_plane(const V3 *p) {
    decomp/mccore_tp_select_depth.c), Analyze's new position (5342), the Stock Setup origin / corner picks (FUN_1801f16f0 /
    FUN_1801f1840 point_proc), the Extrude panel's AutoCursor / direction picks (sld 905 / 485, mask 0x4003). Before, the
    marker was drawn only for the wireframe commands, so these picks showed no snap (ours: the same geo_snap as the click) */
-int cui_point_pick_active(void) { return lk_pick || az_pick || an_cmd || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
+int cui_point_pick_active(void) { return lk_pick || az_pick || dynrot_phase == 1 || an_cmd || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
 static V3 pp_cur; static int pp_on, pp_snapped; static long pp_key_seen;
 /* which pick is armed (a new / re-armed pick must not show the last pick's marker before the next mouse move) */
 static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) + 65536L * lco_pick : 0; }
@@ -873,4 +878,98 @@ void snap_bench(int n) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / n;
     printf("    snapbench %d moves: %.3f ms/move, %d snapped, checksum %.6f\n", n, ms, hits, sum);
+}
+
+/* ------------------------------------------------------------------------------------------------ Fast Point
+   The AutoCursor bar's typed point (mastercam.dll CAutoCursorBar; Ghidra dumps 2026-12-12: FUN_1800f73c0 decomp/mastercam_acinit.c:180-367,
+   FUN_1800f0600 / FUN_1800f4d80 / CFastPointDlg FUN_180151b90, mccore parse_pnt 0x1806f3580 + FUN_1806f3070 + Calc 0x1806f14d0;
+   formats/ui.md "Fast Point").
+   - The key (FUN_1800f73c0, the main frame's PreTranslateMessage calls it first for every WM_KEYDOWN): only while a point is asked for
+     (mfMODE & 1, PointSelectionActive, RelativeSelectionActive), never with Alt / Ctrl / Shift down or in EmIsEditMode. The numeric pad
+     0x60-0x69 counts as '0'-'9', VK_OEM_MINUS / VK_SUBTRACT as '-', VK_OEM_PERIOD / VK_DECIMAL as '.'.
+     fast_data[10] ("Default to Fast Point mode", AutoCursor Settings 357, SetFastPointDefault) off: Space opens the Fast Point entry
+     empty; X / Y / Z go to the bar's coordinate fields (FUN_1800f32b0 - not ported: no AutoCursor bar here, the key is not taken, as
+     FUN_1800f32b0 answers when its field is not visible); any other key goes to the power keys (not ported).
+     On: Space opens it empty, '-' '.' '0'-'9' 'Y' 'Z' 'X' open it with that character typed (+0x17b0 -> FUN_180151b90 param_4).
+   - FUN_1800f0600 posts command 0xa04f -> FUN_1800f4d80: CFastPointDlg (opmanres dialog 1588: 154 x 17 DLU, one Edit 291), modal, at
+     the graphics window's top-left + 2 px. OK: parse_pnt(text, default = the bar's last fast point x / y (+0x17b8 / +0x17c0) and z = the
+     construction depth); when parse_pnt reports success the result becomes the bar's last point and its locked X / Y / Z fields
+     (FUN_1800f2c10(.., 1)), and a click is posted at the point's screen position (0x8030 -> get_event FUN_1804e3b90, whose
+     get_AC_point returns the locked AutoCursor point) - the typed point is taken as the pick, exactly. Otherwise nothing happens. */
+int fp_default_mode;                                     /* fast_data[10]: .bss 0 (only SetFastPointDefault / the settings dialog write it) */
+static double fp_last[2];                                /* the bar's +0x17b8 / +0x17c0: NOT DECODED initial values (the bar object's ctor not dumped): 0 */
+int fp_point_wanted(void) { return geo_cmd && geo_need() == 'p' && !ds_running() && !wm_rg_wait; }
+/* the key -> 0 not taken, ' ' open empty, else open with that character (FUN_1800f73c0). vk = the Windows virtual-key code */
+int fp_key(int vk, int alt, int ctrl, int shift) {
+    if (!fp_point_wanted() || alt || ctrl || shift) return 0;
+    int c = vk;
+    if (vk >= 0x60 && vk <= 0x69) c = vk - 0x30;         /* (byte)(c + 0xa0) < 10 -> c - 0x30 */
+    if (vk == 0xbd || c == 'm') c = '-';                  /* 'm' = 0x6d VK_SUBTRACT */
+    if (vk == 0xbe || c == 'n') c = '.';                  /* 'n' = 0x6e VK_DECIMAL */
+    if (!fp_default_mode) return c == ' ' ? ' ' : 0;
+    if (c == ' ' || c == '-' || c == '.' || (c >= '0' && c <= '9') || c == 'X' || c == 'Y' || c == 'Z') return c;   /* 'X': the bar layout +0x173c == 2 (lathe) not here */
+    return 0;
+}
+/* parse_pnt (mccore 0x1806f3580), the mill case (CoordDisp() == 0, LatheXIsDiameter() off): out = def with the typed X / Y / Z; 1 = the
+   last field evaluated was a number (the char *param_4 that each FUN_1806f3070 call overwrites), 0 = nothing / an error */
+int fp_parse(const char *txt, const double def[3], double out[3], char *err, size_t errn, char *box, size_t boxn) {
+    char s[600]; const char *a = txt; while (*a && isspace((unsigned char)*a)) a++;
+    snprintf(s, sizeof s, "%s", a); size_t L = strlen(s); while (L && isspace((unsigned char)s[L - 1])) s[--L] = 0;   /* Trim */
+    for (int i = 0; i < 3; i++) out[i] = def[i];
+    if (err && errn) err[0] = 0;
+    if (box && boxn) box[0] = 0;
+    if (!L) return 0;
+    static const char *lt = "DdXxYyZz"; char nx;
+    if (!strchr(lt, s[0])) { if (L + 2 >= sizeof s) return 0; memmove(s + 2, s, L + 1); s[0] = 'X'; s[1] = ' '; L += 2; nx = 'Y'; }   /* Insert(0, 'X'), Insert(1, " ") */
+    else nx = (char)toupper((unsigned char)s[0]) + 1;
+    /* each ',' outside () / [] -> " <next letter> " while the letter is <= 'Z' */
+    int depth = 0; char op = 0, cl = 0;
+    for (size_t i = 0; i < L && nx <= 'Z'; i++) {
+        char ch = s[i];
+        if (depth) { if (ch == op) depth++; else if (ch == cl && --depth == 0) op = 0; }
+        else if (ch == ',') { if (L + 3 >= sizeof s) return 0; memmove(s + i + 2, s + i, L - i + 1); s[i] = ' '; s[i + 1] = nx; s[i + 2] = ' '; L += 2; i += 2; nx++; }   /* Insert(i, " "), SetAt(i + 1, letter), Insert(i + 2, " ") */
+        else if (ch == '(' || ch == '[') { op = ch; cl = ch == '(' ? ')' : ']'; depth = 1; }
+    }
+    /* the fields: a letter of "DdXxYyZz" not after a letter / '#' and not before a letter starts one; FUN_1806f3070(letter, text) */
+    int ok = 0, started = 0; char cur = 0, acc[600]; size_t na = 0;
+    for (size_t i = 0; i <= L; i++) {
+        int flush = i == L;
+        if (!flush) {
+            char pv = i ? s[i - 1] : ' ', ch = s[i], nt = i + 1 < L ? s[i + 1] : ' ';
+            int start = !(isalpha((unsigned char)pv) || pv == '#') && strchr(lt, ch) && !isalpha((unsigned char)nt);
+            if (!started) { if (start) cur = ch; started = 1; continue; }
+            if (!start) { if (na + 1 < sizeof acc) acc[na++] = ch; continue; }
+        }
+        acc[na] = 0; char *b = acc; while (*b && isspace((unsigned char)*b)) b++; size_t bl = strlen(b); while (bl && isspace((unsigned char)b[bl - 1])) b[--bl] = 0;
+        if (*b) {
+            int comp = cur == 'X' || cur == 'x' ? 0 : cur == 'Y' || cur == 'y' ? 1 : cur == 'Z' || cur == 'z' ? 2 : -1;   /* 'D' (mill): returns */
+            if (comp >= 0) {
+                /* Calc(text, &v, false) (FUN_1806f3070 core_pp.c:318): trimmed, EvalToDouble without reports (cui_eval.c mc_eval):
+                   only ConvertUnits' syntax error reports anyway (its AfxMessageBox: BOX); a NOT DECODED refusal is a failed field
+                   with its note */
+                double v; char bx[300] = "", nt[300] = "";
+                int r = mc_eval(b, &v, 0, bx, sizeof bx, nt, sizeof nt);
+                ok = r == 1;
+                if (ok) out[comp] = v;
+                if (bx[0] && box && boxn) snprintf(box, boxn, "%s", bx);
+                if (nt[0] && err && errn) snprintf(err, errn, "Fast Point: %s", nt);
+            }
+        }
+        na = 0; if (!flush) cur = s[i];
+    }
+    return ok;                                           /* then view_to_world (Top Cplane: none) + AddActiveOrigin (origin 0 here) */
+}
+/* the dialog's OK: 1 = the point was taken */
+int fp_enter(const char *txt) {
+    if (!fp_point_wanted()) return 0;
+    double def[3] = { fp_last[0], fp_last[1], constr_depth }, p[3]; char err[400];
+    char box[300];
+    int ok = fp_parse(txt, def, p, err, sizeof err, box, sizeof box);
+    if (box[0]) cui_message("Mastercam", "%s", box);    /* ReportError without an error string: AfxMessageBox (uictrls 0x1800167d0) */
+    if (!ok) { if (err[0]) { snprintf(cam_msg, sizeof cam_msg, "%s", err); overlay_dirty = 1; } return 0; }
+    fp_last[0] = p[0]; fp_last[1] = p[1];
+    geo_snap_ent = 0; geo_snapped = 0;
+    V3 q = { p[0], p[1], p[2] }; geo_point(q);
+    overlay_dirty = 1;
+    return 1;
 }

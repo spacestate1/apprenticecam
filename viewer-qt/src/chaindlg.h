@@ -88,6 +88,19 @@ private:
     QLineEdit *dia_ = nullptr, *tol_ = nullptr;          // Mask on Arc's Diameter / Tolerance
 };
 
+// Point Toolpath: opmanres 25612 (mastercam.dll DisplayPointToolpathDialog @180418f00); core_ui point_* (cui_chain.c, formats/ops_2d_misc.md 2)
+class PointDialog : public FloatDlg {
+    Q_OBJECT
+public:
+    explicit PointDialog(QWidget *parent);
+    void refresh();
+signals:
+    void changed();
+    void ok();
+private:
+    QAbstractButton *rap_, *feed_, *back_, *ok_;
+};
+
 // Sorting: mcmill point_sort_dialog (CPtSortTab sheet, caption mcmillres 2275) - the "2D sort" page 258 (CPtSort); Rotary /
 // Cross pages greyed (not ported). core_ui drill_sort_open / drill_sort_btn / drill_sort_ok (cui_chain.c, formats/drill_sort.md)
 class DrillSortDialog : public QDialog {

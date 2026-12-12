@@ -102,6 +102,11 @@ typedef struct {
     uint8_t TP[0x78];
     /* SLD_CLS_RAW: the op's bytes after the type / size */
     uint8_t *raw; size_t nraw;
+    /* TPR-5 (formats/model_prep_toolpaths.md 6): an SldToolPOp a Model Prep step moved to a brick (core_ui cui_tprepoint.c), kept as its bytes: the
+       save writes the solid's eptr at tp_eptr_off, the op id at tp_opid_off, the version at tp_ver_off and, per id slot i, the id of the brick's
+       record of entity tp_ent[i] (tp_kind 0 face / 1 edge; -1 -> 0, -2 -> left) and that entity's box centre (ps_get_bbox_center = ocs_sub_center).
+       tp_link: its link (FUN_18028e490) */
+    size_t tp_eptr_off, tp_opid_off, tp_ver_off; int tp_ns, tp_link; size_t *tp_id_off, *tp_pt_off; int *tp_kind, *tp_ent;
 } SldOp;
 
 /* McOpsFile header (2.1) */
@@ -191,6 +196,9 @@ typedef struct SldNew {
     int nfid; uint64_t *fid; double (*fpt)[3];   /* N13-6: per face (topology order) the id of the McEptr record naming it in the written history
                                            (0 = none) and its box centre (ps_get_bbox_center = ocs_sub_center) - an SldToolPOp's face list */
     const int *fcol; int nfcol;         /* mp-colors: an imported-style brick's face colours (Solid.fcol, TopExp order; -1 none): CNC/mcColor in both XTs and the records' b2c / b2d */
+    int solid_idx;                      /* TPR-5: an imported-style brick: its F.solids index + 1 (0 others) */
+    int32_t from_idn; int64_t from_eptr; /* TPR-5: the part solid whose TP records the brick's moved toolpath ops answer (FUN_1801ff1b0); 0 none */
+    int ndrop; int drop_link[64];       /* TPR-5: links of moved ops that lost every input (FUN_1801fda90): their TP records go (delete_assoc_tp) */
 } SldNew;
 void sld_new_free(SldNew *s, int n);
 

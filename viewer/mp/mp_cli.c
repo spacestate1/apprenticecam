@@ -21,7 +21,7 @@ static int ends_with(const char *s, const char *e) { size_t a = strlen(s), b = s
 int main(int argc, char **argv)
 {
     const char *in = NULL, *pst = NULL, *out = NULL, *ops = NULL, *nci_out = NULL, *calls = NULL;
-    const char *sets[64]; int nsets = 0, trace = 0, probe1 = 0; const char *partopt = NULL;
+    const char *sets[64]; int nsets = 0, trace = 0, probe1 = 0, force = 0; const char *partopt = NULL;
     MpEnv env; memset(&env, 0, sizeof env);
     time_t now = time(NULL); struct tm *lt = localtime(&now);
     env.day = lt->tm_mday; env.mon = lt->tm_mon + 1; env.year = lt->tm_year + 1900; env.hour = lt->tm_hour; env.min = lt->tm_min; env.sec = lt->tm_sec;
@@ -36,6 +36,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--time") && i + 1 < argc) { env.sec = 0; sscanf(argv[++i], "%d:%d:%d", &env.hour, &env.min, &env.sec); }
         else if (!strcmp(a, "--trace")) trace = 1;
         else if (!strcmp(a, "--probe-stage1")) probe1 = 1;   /* TEST-ONLY (formats/probe_post1.md, PRB-8) */
+        else if (!strcmp(a, "--force")) force = 1;           /* TEST-ONLY: run the post on an NCI the app refuses (MpNciStats.refused) */
         else if (!strcmp(a, "--eol") && i + 1 < argc) {
             const char *e = argv[++i];
             if (!strcmp(e, "lf")) env.eol = "\n"; else if (!strcmp(e, "crlf")) env.eol = NULL;
@@ -50,7 +51,7 @@ int main(int argc, char **argv)
     if (calls && in && !out) { out = pst; pst = in; in = NULL; }
     if (!pst || !out || (!in && !calls)) {
         fprintf(stderr, "usage: mp_cli PART.mcx-9|PART.mcam|FILE.nci POST.pst OUT.nc [--ops N,..] [--nci-out F] [--metric 0|1]\n"
-                        "              [--product 0..3] [--date Y-M-D] [--time H:M[:S]] [--trace] [--set var=val] [--eol crlf|lf]\n"
+                        "              [--product 0..3] [--date Y-M-D] [--time H:M[:S]] [--trace] [--set var=val] [--eol crlf|lf] [--force]\n"
                         "              [--probe-stage1]   (TEST-ONLY: write + post probe ops, formats/probe_post1.md)\n"
                         "       mp_cli POST.pst OUT.nc --call BLOCK[,BLOCK...]   (engine test)\n");
         return 2;
@@ -81,9 +82,11 @@ int main(int argc, char **argv)
         FILE *f = fopen(nci_out, "w");
         if (!f) { perror(nci_out); return 1; }
         char e2[512] = "";
-        MpNciEnv ne; mp_nci_env_default(&ne, &mf); ne.probe_stage1 = probe1;
-        if (!mp_nci_write_part_env(&mf, &ne, opl, nop, f, NULL, stderr, e2, sizeof e2)) { fprintf(stderr, "mp_cli: NCI: %s\n", e2); return 1; }
+        MpNciEnv ne; mp_nci_env_default(&ne, &mf); ne.probe_stage1 = probe1; ne.tap_pitch_read = mp_nci_post_reads_tap_pitch(pst);
+        MpNciStats st;
+        if (!mp_nci_write_part_env(&mf, &ne, opl, nop, f, &st, stderr, e2, sizeof e2)) { fprintf(stderr, "mp_cli: NCI: %s\n", e2); return 1; }
         fclose(f);
+        if (st.refused && !force) { fprintf(stderr, "mp_cli: not posted: %s\n", st.refuse_msg); return 1; }   /* as the app (mp_post.c) */
         env.part_path = in;
         env.prm_ctx = &mf;   /* mp_prm (MD/CD/op parameters) */
         nci = fopen(nci_out, "r");
@@ -142,6 +145,8 @@ int main(int argc, char **argv)
     fclose(o);
     if (nci) fclose(nci);
     if (mp_run_error(r)) fprintf(stderr, "mp_cli: %d run message(s); last: %s\n", r->nerrors, mp_run_error(r));
+    int refused = r->refused;
+    if (refused) fprintf(stderr, "mp_cli: REFUSED - %s is NOT DECODED: the program must not be used\n", r->refuse_msg);
     mp_run_free(r);
-    return ok ? 0 : 1;
+    return ok ? (refused ? 3 : 0) : 1;
 }

@@ -49,5 +49,9 @@ McceResult mcce_offset(const McceShape *in, int nin, int npass, double d, unsign
 int mcce_offset_file(const char *in, const char *out);   /* the unit oracle's port side (cam_cli sooff IN OUT; tools/peloader/mcce_off.c format) */
 int mcce_nest_only(McceShape *s, int n, int *map);   /* DetNestLvlShAr alone: reordered, isl = the level, dir kept */
 int mcce_dir_nest(McceShape *s, int n, int *map);   /* UpdDirShAr(0.001) + DetNestLvlShAr: s (and map) reordered, dir from the area, isl = the level */
+/* FUN_180132200(tol, K): the loops of a self-crossing (open) chain removed (formats/hst2d_entry_decode.md 1.3); 1 = K replaced (dir 0) */
+int mcce_remove_loops(McceShape *k, double tol);
+/* ReconfigSelfIsectSh(flags, tol, {s}) without bits 1 / 2 / 4 / 0x80000: the number of shapes it outputs (1 = not split); -1 = refused */
+int mcce_self_isect_count(const McceShape *s, double tol, unsigned flags);
 
 #endif

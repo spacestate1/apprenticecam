@@ -29,7 +29,8 @@ typedef struct {
     double scale;         /* macro unit factor: 25.4 inch, 1.0 metric */
     int n;
     AreaMillParam p[48];
-    int expansion_not_decoded;   /* mode 0: CoreRoughingExpansionX/Y come from layer boxes (FUN_1802a9c60): NOT DECODED */
+    int expansion_not_decoded;   /* mode 0: CoreRoughingExpansionX/Y come from the layer boxes (FUN_1802a9c60, area_mill_core_expansion):
+                                    the 1.0 / 1.0 written here are placeholders (the record has no layers) */
 } AreaMillMacro;
 
 /* Build the macro parameters for one depth of an Area Mill op.
@@ -51,6 +52,12 @@ int area_mill_arc_segments(double r, double sweep, double tol);
 
 /* the arc sweep / direction rule FUN_18029caf0 (angles a0 -> a1, cw flag): returns the sweep (>= 0), *dir = +1 / -1 */
 double area_mill_arc_sweep(int cw, double a0, double a1, double *dir);
+
+/* mode 0: CoreRoughingExpansionX / Y from the layer boxes (FUN_1802a9c60 / FUN_1802a9d80 / FUN_1802a9e80, formats/area_mill.md 5).
+   box[i] = { xmin, ymin, xmax, ymax } of layer i, floor_idx = the machining region's layer (the last one); D = record 0x350,
+   step_min / step_max = records 0x1590 / 0x1598 as stored; tol_exref = the system tolerance */
+void area_mill_core_expansion(const double (*box)[4], int n, int floor_idx, double D, double step_min, double step_max,
+                              double tol_exref, double *ex, double *ey);
 #endif
 
 /* ---- McHmm Area Clearance passes (formats/area_mill.md 11.3) ----
@@ -60,11 +67,31 @@ double area_mill_arc_sweep(int cw, double a0, double a1, double *dir);
  * the previous pass, has climbed to; the smallest climb over the axis branches of the region decides. A pass is the
  * offset of T0 by t (the iso-clearance loop). The medial axis is taken on a clearance grid of spacing h (our
  * approximation of McHmm's exact Voronoi diagram; standard semantics: distance to the boundary).
- * Output order: inner passes first (measured on buckle-v10 op 2, the McHmm linker FragOrderer is NOT DECODED). */
-typedef struct { CPaths loops; double t; } AreaMillPass;     /* loops: outer (CCW) + its holes (CW) */
+ * Output order: inner passes first. The chain structure (formats/area_mill.md 11.13 item 5, FUN_180555960 -> FUN_18026dde0): `below` = the id
+ * of the pass this one is a prerequisite of (the previous pass of its chain, the parent chain's last pass after a split, the boundary pass
+ * t = 0 for a component's first chain), -1 none; ids unique per call (rule 3's group passes: -1, not recorded). */
+typedef struct { CPaths loops; double t; int id, below; int *xbelow, nxbelow; int lev;
+    double rdia;             /* gen_horizarea: the diameter of the pass' region (Skip pockets smaller than) */
+} AreaMillPass; /* lev: the caller's level index (Horizontal Area: the flat), kept by am_order */    /* loops: outer (CCW) + its holes (CW) */
+/* xbelow / nxbelow: further passes this one is a prerequisite of (a FUN_180555960 chain into a merge node leaves its list with every
+   chain that arrived: hv_passes' spec lists, formats/area_mill.md 11.30); NULL / 0 for the grid passes */
 typedef struct { AreaMillPass *p; int n, cap; } AreaMillPasses;
 int area_mill_passes(const CPaths *T0, double first_step, double step, double extra, double tau, double arc_tol, double unit,
                      AreaMillPasses *out);   /* unit = part units per mm (McHmm works in mm) */
+/* the same with rule 3 (formats/area_mill.md 11.3 item 3): a chain per boundary loop (outer, islands) until their fronts merge, then
+   one chain from the smaller stored radius. Used by the Core Roughing geometry (cam2d_area.c); the Area Clearance / Area Roughing ports
+   still call area_mill_passes (one chain per component: their island handling NOT PORTED, formats/area_mill.md 11.5) */
+int area_mill_passes_loops(const CPaths *T0, double first_step, double step, double extra, double tau, double arc_tol, double unit,
+                           AreaMillPasses *out);
+/* Area Clearance (cam2d_area.c): rule 3 with each boundary loop its own t = 0 pass and the chains' prerequisites (formats/area_mill.md 11.22) */
+int area_mill_passes_chains(const CPaths *T0, double first_step, double step, double extra, double tau, double arc_tol, double unit,
+                            AreaMillPasses *out);
 void area_mill_passes_free(AreaMillPasses *ps);
 /* McHmm "MeasureCurveDiameter" (FUN_18004cf60 / FUN_18004cb90): the largest distance between two points of a curve */
 double area_mill_curve_diameter(const CPath *c);
+/* FUN_1801af630: the pass a profile ramp runs on for entering pass `target` at (sx, sy) (formats/area_mill.md 11.29); P in *px / *py */
+void area_mill_span_near(const CPath *c, int k, const int *ai, const double *arcc, double qx, double qy, double *x, double *y);
+int area_mill_ramp_pick_ai(const CPath *const *cand, const int *const *cai, const double *arcc, int n, int target, int from, double sx, double sy, double mindia, double maxd,
+                           int (*link)(void *ctx, int i, double px, double py), void *ctx, double *px, double *py);
+int area_mill_ramp_pick(const CPath *const *cand, int n, int target, int from, double sx, double sy, double mindia, double maxd,
+                        int (*link)(void *ctx, int i, double px, double py), void *ctx, double *px, double *py);

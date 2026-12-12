@@ -23,6 +23,7 @@
    (mcgeomsldres dialog 1413). Layout ours: the expanders as group boxes; the Operation expander's advanced part (Overflow) always shown (its
    open state is NOT DECODED); the list's buttons labelled by their tooltip titles. Error state as the Extrude panel: a red border, the
    validator's text as the tooltip; the OK buttons are disabled while an error is shown (FunctionPanel HasError). */
+static QString pnum(double v) { char b[64]; return QString::fromUtf8(cui_panel_num(v, b, sizeof b)); }   /* the EvaluatorBox text: F<n_places_an> (cui_panel_num, formats/units.md 11) */
 static const char *ERR_CSS = "border: 1.5px solid rgb(200,30,30);";
 static void setErr(QWidget *w, const char *err, QLabel *lab = nullptr) {
     w->setStyleSheet(err ? QString("%1 { %2 }").arg(w->metaObject()->className(), ERR_CSS) : QString());
@@ -260,8 +261,8 @@ void FilletPanel::refresh() {
         d2Lab_->setText(fl_cham == 3 ? "Angle:" : "Distance 2:");
     }
     if (draft) { radGroup_->setTitle("Angle"); radLab_->setText("Angle:"); d2Lab_->setVisible(false); d2_->setVisible(false); switch_->setVisible(false); }
-    if (!radius_->hasFocus()) radius_->setText(QString::asprintf("%.4f", fl_p.radius));
-    if (!d2_->hasFocus()) d2_->setText(QString::asprintf("%.4f", fl_p.d2));
+    if (!radius_->hasFocus()) radius_->setText(pnum(fl_p.radius));
+    if (!d2_->hasFocus()) d2_->setText(pnum(fl_p.d2));
     autoPrev_->setChecked(fl_prev); prevBtn_->setEnabled(!fl_prev);       /* IsEnabled = !Preview (BooleanNegationConverter) */
     bool var = fl_cham == FL_VAR, fxf = fl_cham == FL_FXF;
     flowGroup_->setVisible(var); vertGroup_->setVisible(var); for (int i = 4; i < 7; i++) vrBtn_[i]->setVisible(var);
@@ -274,7 +275,7 @@ void FilletPanel::refresh() {
     if (fxf) { for (int i = 0; i < 3; i++) fxType_[i]->setChecked(fx_type == i); for (int i = 0; i < 2; i++) { fxHold_[i]->setChecked(fx_hold == i); fxHold_[i]->setEnabled(fx_type == 2); }
                mitre_->setVisible(false); ovLab_->setVisible(false); overflow_->setVisible(false); radGroup_->setTitle("Radius"); radLab_->setText("Radius"); radGroup_->setEnabled(fx_type == 0);
                widthGroup_->setEnabled(fx_type == 1); list3_->setEnabled(fx_type == 2); add3_->setEnabled(fx_type == 2); resel3_->setEnabled(fx_type == 2); curv_->setChecked(fx_curv != 0);
-               if (!width_->hasFocus()) width_->setText(QString::asprintf("%.4f", fx_width)); if (!ratio_->hasFocus()) ratio_->setText(QString::asprintf("%.4f", fx_ratio));
+               if (!width_->hasFocus()) width_->setText(pnum(fx_width)); if (!ratio_->hasFocus()) ratio_->setText(pnum(fx_ratio));
                bEdge_->setVisible(fx_stage == 2); bFace_->setVisible(fx_stage != 2); bBody_->setVisible(false); helpBtn_->setEnabled(vr_mode == 0); }
     else radGroup_->setEnabled(true);
     if (fxf) { fillList(list_, 1, fl_npk[0]); fillList(list2_, 0, 0); fillList(list3_, 2, fl_npk[0] + fl_npk[1]); }

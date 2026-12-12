@@ -196,8 +196,11 @@ cui_modelprep.c's frame (mp_start / picks / dialog 1428 / mp_ok -> mp_replace = 
   retry 0x46a1, solid pieces united back, sheets deleted; failure sld 812 "Could not complete removal" / caption 811 "Remove Feature";
   success FUN_1801ec0a0); 2 Remove and create body FUN_1800ff720 (sld 841; PK_FACE_remove_to_solid_bodies; failure sld 843 / caption 842;
   success new solids + FUN_1801ec0a0).
-- Port (MP_MODFEAT): Remove = mpk_delete_faces_heal (as Remove Fillets) + the commit; mpset:mfopt=0/1/2 (session-sticky, default 0). Create
-  body / Remove and create body: NOT PORTED message (MP-12).
+- Port (MP_MODFEAT): Remove = mpk_delete_faces_heal (as Remove Fillets) + the commit; mpset:mfopt=0/1/2 (session-sticky, default 0).
+  Remove and create body and Create body: PORTED 2026-12-07 (branch mf-remove-create; MP-12 answered: OCCT stand-in, sec. 9.2.1-9.2.3):
+  the original healed by the Remove path + committed as option 1 (toolpaths re-checked the same way), the feature bodies (Boolean
+  differences of the healed body and the original) added as new import-style bricks at the main level / solid colour; Create body adds
+  them only. Differences from Parasolid: PENDING MF-1..MF-3. Still NOT DECODED: double click feature pick, Ctrl matching holes.
 
 ### 8.4 Find Features, Optimize, Repair Small Faces (decoded, NOT PORTED - MP-15 / MP-13 / MP-14)
 
@@ -357,7 +360,105 @@ solidsmodifysolidfeaturemanagerview)
   deleted and the whole command fails, else copied + added as a new solid. Failure -> rollback + message_box_ok(sld 0x34b = 843 "Could
   not complete body creation or feature removal", caption 0x34a = 842 "Create body from feature and Remove feature"). Success ->
   sld_dirty + FUN_1801ec0a0 (commit of the original with the feature removed).
-- Which of PK_FACE_remove_to_solid_bodies' outputs is list A / B (removed pieces vs. the rest) is NOT DECODED (no PK header).
+
+#### 9.2.1 Remove and create body, full decode (2026-12-07, branch mf-remove-create; objdump of mcgeomsld.dll 0x1800ff720-0x1800ffb6c,
+scratch copy mf-remove-create/ff720.txt; r_blend.c 3540-3689 is Ghidra's text of the same function, which drops the PK call's outputs)
+- Entry: param_1 = the face list (+8 tags, +0x10 count), param_2 = the pmark, param_3 (r14d) = the original body tag (FUN_1800ff360:
+  PK_FACE_ask_body of the first face), param_4 (r12) = the solid entity. Status text sld 841 (Ordinal_8010(.., 0x349) ->
+  UpdateStatusBarText), hourglass. sld_get_opfile(param_4) (0x1800bba50) and FUN_18026a1c0(opfile, 0) (op 0) must both exist, else
+  the command fails (no PK call, straight to the message).
+- The call (0x1800ff7f3-0x1800ff842), arguments in order: ecx = n faces, rdx = faces, r8d = 0x46a3, r9d = 0x46a3 (the same token twice:
+  two heal tokens), [rsp+0x20] byte 1 (local check on), then six outputs: [0x28] &nA, [0x30] &bodiesA, [0x38] &checksA, [0x40] &nB,
+  [0x48] &bodiesB, [0x50] &checksB. Error -> FUN_18004f660 (roll back to the pmark) and the same call with 0x46a1 / 0x46a1. Then
+  FUN_18004f490(1, err, 0xc9): an error of the second call shows sld 201 "Error Processing Solid" and the command fails.
+- List A (0x1800ff8f5-0x1800ff993): an entry equal to the original (cmp r14d at 0x1800ff8fd) is skipped untouched - so list A is the
+  original's side (the healed original, and any further pieces it fell into); every other entry: check != 0x46b7 and not a sheet
+  (0x18003e5f0 ps_body_is_sheet) -> PK_ENTITY_copy, sld_convert_tags_to_mc_ents(1, &copy, 1.0 (0x1802cd170), 1, 0, 0),
+  sld_get_last_solid_added (0x1800bb070), get_ent_from_eptr; a non-zero answer (no entity) deletes the copy; then the entry itself is
+  PK_ENTITY_delete'd (0x1800ff984). A failed check / sheet in list A is only dropped: it does not fail the command.
+- List B (0x1800ff9c2-0x1800ffa87): the bodies made of the removed faces. An entry with check 0x46b7 or a sheet: deleted, the command
+  fails (sil = 0) and the loop stops at the next entry. Else PK_ENTITY_copy -> (r15b = 1) sld_convert_tags_to_mc_ents as above, the
+  entry deleted. After the loop, r15b (a list B copy made) -> FUN_180050b70(opfile+0x18) (the solid's partition current again,
+  formats/extrude.md 4.7). The four arrays are PK_MEMORY_free'd.
+- End: status " ", cursor back. Success = no failure AND ps_is_body(original) (0x18004c940) -> sld_dirty(param_4, 1) (0x1800b3840);
+  **no count of new solids is required** (unlike Create body). Failure -> FUN_18004f660 (roll back: the copies and new solids go with
+  the mark) + message_box_ok(843, 842, 3).
+- New solids (sld_convert_tags_to_mc_ents -> sld_convert_CArray_tags_to_mc_ents 0x1800b06b0, decomp/solid_history/h7_brick_bodyop.c):
+  with param_3 = 1 each body moves to a new partition (FUN_1800414f0 / FUN_18004cfe0) and gets sld_solid_from_tag + mc_create_body_op
+  = an import-style brick (one SldBodyOp, no history); level = main_level (current main level), colour = solidColor (or the body's
+  "SDL/TYSA_COLOUR" attribute via FUN_1800a0ab0 - unless convImportIgnoreColors; a copy of a Mastercam body has none, NOT DECODED
+  whether it could); no description, no attributes of the original are copied (FUN_1800ff720 copies nothing after get_ent_from_eptr).
+  No toolpath ops: the tracker (below) covers the original only.
+- The caller FUN_1800ff360 option 2 (r_blend.c 3333) is the same code as option 1: pmark FUN_18004f970, toolpath tracker FUN_1801fd1e0(..,
+  solid, 1) + FUN_1801fe5a0 (bulletin board), the kernel, FUN_18004e410, then on success FUN_1801fc1a0 and the commit FUN_1801ec0a0(app,
+  &body, tracker, 0) (formats/model_prep_toolpaths.md 3: the original re-named as a brick, its toolpath ops checked through the board
+  events - picks on the removed faces gone, every op on the solid dirty when one is affected), then FUN_180014740 (list cleared). So the
+  original keeps its entity and stays a history-less brick (it already was one: the pick's FUN_1801ec350 pre-check, dialog 1428); the
+  new solids are separate brick entities after it. Undo: the pmark only rolls back failures; the undo record of a committed edit is the
+  Model Prep one (FUN_1801ec0a0's path, as every Model Prep edit; its exact UndoTrans calls are not in these functions).
+- 0x46a3 vs Remove's 0x46a4: the PK_FACE_heal_t names / meanings are NOT DECODED (no PK header); option 2 never uses 0x46a4.
+
+#### 9.2.2 What this settles for Create body (FUN_1800ff070, disasm 0x1800ff1ab-0x1800ff35e re-read 2026-12-07)
+- PK_FACE_make_solid_bodies(n, faces, 0x46a3, byte 1, &nb, &bodies, &checks): one heal token, the local check, ONE output list (its
+  three outputs at [rsp+0x20] / [0x28] / [0x30]). The output layout is therefore settled: one list of the bodies made from the faces;
+  entries equal to the original, check 0x46b7 or sheets are skipped (never fail the command). r14b = 1 only when get_ent_from_eptr
+  answers 0 after sld_convert_tags_to_mc_ents (a solid really added); success needs ps_is_body(original) AND r14b. FUN_180050b70 is
+  called whatever was added. No tracker, no commit: the original body is not changed. The heal token is the same 0x46a3 as option 2.
+- So Create body = option 2's list B without touching the original: ported with it (below).
+
+#### 9.2.3 Port (mf-remove-create): OCCT mapping (MP-12 answered 2026-12-05: option b)
+- Kernel sld_mpedit.cpp mpe_feature_bodies: H = mpk_delete_faces_heal(body, faces) (BRepAlgoAPI_Defeaturing = the Remove path, for
+  PK_FACE_remove_to_solid_bodies' healing of the original); feature bodies = the solids of BRepAlgoAPI_Cut(H, body) (a pocket / hole:
+  the material that fills it) and BRepAlgoAPI_Cut(body, H) (a boss / rib: the material it adds), each passed through
+  ShapeUpgrade_UnifySameDomain, each solid one body (Parasolid: one body per connected piece of the removed faces). Parasolid's
+  0x46b7 check = BRepCheck_Analyzer: an invalid piece fails Remove and create body (list B) and is skipped in Create body.
+- UI (cui_mpedit.c mf_bodies, cui_modelprep.c mp_ok / mp_replace_x): option 2 -> the healed H replaces the original through the Remove
+  commit (tpr_begin / tpr_commit = FUN_1801fd1e0 / FUN_1801fc1a0 + FUN_1801ec0a0) and the feature bodies become new brick solids
+  (main level, solid colour, no description) in the same undo step, after it. Option 0 -> the feature bodies only (one undo step), the
+  original untouched; none -> sld 840 / 839. Messages: kernel failure -> sld 201 then 843 / 842 (840 / 839); a failed check -> 843 only.
+- Where OCCT differs (user_decisions.md 2026-12-07, MF-1..MF-5): MF-2 (accepted) the feature bodies come from the Boolean difference,
+  not from the removed faces themselves - same solid for a closed feature (hole, pocket, boss), but faces the Booleans split are
+  re-merged by UnifySameDomain and the face / edge layout can differ from Parasolid's; MF-3 (accepted) one OCCT healing method for
+  0x46a3 (and its 0x46a1 retry) and Remove's 0x46a4; MF-1 / MF-5: sec. 9.2.4; MF-4: sec. 9.2.5.
+
+#### 9.2.4 MF-1: a removal that splits the body (decoded 2026-12-07)
+- Option 2 (FUN_1800ff720, disasm 0x1800ff8f5-0x1800ff993): Mastercam itself never chooses a piece. The body that keeps the original's
+  Parasolid tag (param_3, the PK_FACE_ask_body answer before the call) stays the original solid entity: in list A it is skipped
+  untouched (cmp r14d, 0x1800ff8fd), and FUN_1800ff360 commits it with FUN_1801ec0a0 (local_res20 = that same tag). Every other list A
+  body (check != 0x46b7, not a sheet) becomes a separate new import-style solid, made before list B's; failed / sheet pieces are dropped
+  (deleted, no failure). If the original tag is no longer a body after the call (it is not among the survivors), ps_is_body(param_3)
+  fails at 0x1800ffaf3 -> roll back + sld 843: the command fails, nothing is kept. Several list A pieces are therefore: one original
+  (the tag's) + new solids; the toolpath tracker follows the original only, so picks on faces that went to a new piece no longer
+  resolve on the committed body (dropped, sld 307, as any lost face).
+- Option 1 (FUN_1800ffb70, r_blend.c 3690): the tracking records (0x53ff) of PK_FACE_delete_2 list the new bodies; those != the original
+  and still bodies are sorted: solids (PK_BODY_ask_type 0x15e1) -> PK_BODY_boolean_2(original, solids, {0x11, unite 0x3e1e, ...,
+  0x5528, ...}) - "united back": the pieces stay ONE Mastercam solid (the unite's own result code is not checked); other types are
+  PK_ENTITY_delete'd. The same ps_is_body(original) test decides success / sld 812.
+- NOT DECODED: which piece Parasolid leaves the original tag on when a body splits (Parasolid's own rule; nothing in mcgeomsld chooses,
+  no PK documentation here). Ported as MF-5 (ours): the first solid of the healed shape in OCCT's order stays the original
+  (mpe_feature_bodies: hs[0]); the others become new solids, then the feature bodies (cui_mpedit.c mf_bodies, the mp_ok output lists
+  them first). Option 1 keeps every piece in one solid, as the unite does.
+- OCCT limit: BRepAlgoAPI_Defeaturing cannot heal a removal that disconnects the body - a rib / web joining two halves (mpe_kernel_test:
+  fused blocks + rib, its 4 faces; solid scene mp_modfeat_rib_split: slots cut beside a rib, its two side walls) is refused by OCCT,
+  so both options show sld 201 and then 843 / 812, nothing changed. The list A code path is checked in mpe_kernel_test on a body that
+  is already two solids (a box with a hole + a second box in one shape): the hole removed -> the first box stays the original (20000),
+  the second is a new solid (20000), then the plug (785.398163). MF-6 (PENDING): reproducing Parasolid's split.
+
+#### 9.2.5 MF-4: a removal OCCT cannot do (user 2026-12-07: refuse it)
+- BRepAlgoAPI_Defeaturing answers faces it cannot remove with the input unchanged and the warning BOPAlgo_AlertUnableToRemoveTheFeature.
+  mpk_delete_faces_heal now takes that warning (and every other failure) as the PK call's error: err sld 201 "Error Processing Solid"
+  (FUN_18004f490(1, err, 0xc9)). Callers: Remove (option 1, FUN_1800ffb70) -> sld 201, then rollback + sld 812 "Could not complete
+  removal" / caption 811 "Remove Feature"; Remove Fillets (FUN_180101160 -> FUN_1800fdf00) and Modify Fillet radius 0 (FUN_1800fdf00):
+  rollback + sld 201 only - FUN_1800fdf00's own failure is FUN_18004f490(1, err, 0xc9) with no other box (its "nothing deleted without
+  an error" case shows no message at all: not distinguishable on OCCT, given the 201 of the error case); Remove and create body / Create
+  body: 201 then 843 / 840. Earlier the Remove Fillets failure text was 812 (Modify Feature's) - fixed to 201.
+- Effect on existing scenes: tpr_face_raster_gone (Remove of a blind hole's wall alone) and tpr_user_test1 (Remove of one face of the
+  user's part) had committed an UNCHANGED body (the same volume before / after); both now refuse with 812 and the later steps run on the
+  unremoved solid (same volumes). Scene mp_remove_refuse: Remove Fillets, Remove, Modify Fillet radius 0 on a box's top face.
+- Checks: viewer/mpe_kernel_test (through hole r 5, blind hole r 5 depth 4, boss r 5 h 5 on a 100 x 50 x 10 box: original back to 50000,
+  feature = pi r^2 h), solid scenes mp_modfeat_rc / _cb / _rc_boss / _rc_fail, tpr_modfeat_rc_contour. No Mastercam sample part can be
+  checked: a Model Prep result saves as an import-style brick (one SldBodyOp), indistinguishable from an import, and no sample names
+  the operation.
 
 --------------------------------------------------------------------------------------------------------------------------------
 ### 9.3. Find Features (53626, sld_do_feature_detect 0x1801cfc50; r_ff.c 570-1000)

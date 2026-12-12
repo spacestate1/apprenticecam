@@ -31,6 +31,7 @@
 #include "../lathe_newop.h"   /* lfn_lathe_group: the Lathe toolpaths popup */
 #include "cui_opfields.h"
 #include "../probe_data.h"
+#include "../fbm_op.h"
 
 #define CP(dst, src) snprintf(dst, sizeof dst, "%s", src)
 #define message cui_message
@@ -62,7 +63,7 @@ const CMItem cm_items[] = {
       { 1, "Contour", CM_OP, "Contour" }, { 1, "Drill", CM_OP, "Drill" }, { 1, "Pocket", CM_OP, "Pocket" }, { 1, "Face", CM_OP, "Face" },
       { 1, "2D High Speed", CM_NA, NULL },
         { 2, "Dynamic Mill", CM_OP, "Dynamic Mill" }, { 2, "Dynamic Contour", CM_OP, "Dynamic Contour" }, S_(2),
-        { 2, "Area Mill", CM_OP, "Area Mill" }, { 2, "Peel Mill", CM_OP, "Peel Mill" }, { 2, "Blend Mill", CM_NA, NULL },
+        { 2, "Area Mill", CM_OP, "Area Mill" }, { 2, "Peel Mill", CM_OP, "Peel Mill" }, { 2, "Blend Mill", CM_OP, "Blend Mill" },
       { 1, "Engrave", CM_OP, "Engrave" }, S_(1),      /* Engrave 3628: the engrave.dll module (opcode 416), CAM_ENGRAVE (viewer/engrave.c) */
       { 1, "Surface rough", CM_NA, NULL },
         { 2, "Parallel", CM_OP, "Surface Rough Parallel" }, { 2, "Radial", 0, 0 }, { 2, "Project", CM_OP, "Surface Rough Project" }, { 2, "Flowline", 0, 0 }, { 2, "Contour", 0, 0 }, { 2, "Restmill", 0, 0 }, { 2, "Pocket", CM_OP, "Surface Rough Pocket" }, { 2, "Plunge", 0, 0 },
@@ -85,12 +86,12 @@ const CMItem cm_items[] = {
           { 3, "Swarf", 0, 0 }, { 3, "Rotary", 0, 0 }, { 3, "Project curve", 0, 0 }, { 3, "Roughing", 0, 0 }, { 3, "Circle mill", 0, 0 }, { 3, "Port expert", 0, 0 },
           { 3, "Blade expert", 0, 0 }, { 3, "Rotary advanced", 0, 0 },
       { 1, "Multiaxis Link...", 0, 0 }, S_(1),
-      { 1, "FBM Drill", 0, 0 }, { 1, "FBM Mill", 0, 0 }, S_(1),
-      { 1, "Stock Model", CM_HIDE, 0 }, { 1, "View Stock Model", CM_HIDE, 0 }, { 1, "Stock Model Export to STL", CM_HIDE, 0 }, { 1, "Stock Model Convert to PMesh", CM_HIDE, 0 }, { 1, "", CM_HIDE, 0 },
+      { 1, "FBM Drill", CM_FBM, 0 }, { 1, "FBM Mill", 0, 0 }, S_(1),
+      { 1, "Stock Model", CM_SMOP, 0 }, { 1, "View Stock Model", CM_VIEWSM, 0 }, { 1, "Stock Model Export to STL", CM_HIDE, 0 }, { 1, "Stock Model Convert to PMesh", CM_HIDE, 0 }, { 1, "", CM_HIDE, 0 },
       { 1, "Circle toolpaths", CM_NA, NULL },
         { 2, "Circle mill", CM_OP, "Circle Mill" }, { 2, "Thread mill", CM_OP, "Thread Mill" }, { 2, "Auto drill", 0, 0 }, { 2, "Drill start holes", 0, 0 },
         { 2, "Slot mill", CM_OP, "Slot Mill" }, { 2, "Helix bore", CM_OP, "Helix Bore" },
-      { 1, "Transform", 0, 0 }, { 1, "Nest", 0, 0 }, { 1, "Manual entry", 0, 0 }, { 1, "Point", 0, 0 }, { 1, "Trim", 0, 0 },
+      { 1, "Transform", CM_XFOP, 0 }, { 1, "Nest", 0, 0 }, { 1, "Manual entry", CM_OP, "Manual Entry" }, { 1, "Point", 0, 0 }, { 1, "Trim", 0, 0 },
       { 1, "Wire frame", CM_NA, NULL },
         { 2, "Ruled", 0, 0 }, { 2, "Revolved", 0, 0 }, { 2, "Swept 2D", 0, 0 }, { 2, "Swept 3D", 0, 0 }, { 2, "Coons patch", 0, 0 }, { 2, "Lofted", 0, 0 },
       S_(1), { 1, "Probe", 0, 0 },
@@ -100,7 +101,7 @@ const CMItem cm_items[] = {
        not made here (greyed) */
     { 0, "Lathe toolpaths", CM_NA, NULL },
       { 1, "Rough", CM_LROUGH, NULL }, { 1, "Finish", CM_LFINISH, NULL },   /* Rough 3676 -> FT lathe_rough = the new Lathe Rough (formats/lathe.md 13) */ { 1, "Thread", CM_LTHREAD, NULL }, { 1, "Groove", CM_LGROOVE, NULL },   /* 3679 -> FT lathe_groove (cui_lgroove.inc: the chain definition) */ { 1, "Plunge turn", 0, 0 }, { 1, "Contour rough", 0, 0 },
-      { 1, "Dynamic rough", 0, 0 }, { 1, "Face", CM_LFACE, NULL }, { 1, "Cutoff", CM_LCUTOFF, NULL }, { 1, "Drill", CM_LDRILL, NULL }, { 1, "Point", 0, 0 }, { 1, "Transform", 0, 0 },
+      { 1, "Dynamic rough", 0, 0 }, { 1, "Face", CM_LFACE, NULL }, { 1, "Cutoff", CM_LCUTOFF, NULL }, { 1, "Drill", CM_LDRILL, NULL }, { 1, "Point", 0, 0 }, { 1, "Transform", CM_XFOP, 0 },
       { 1, "Manual entry", 0, 0 },
       { 1, "Quick", CM_NA, NULL }, { 2, "Quick rough", 0, 0 }, { 2, "Quick finish", 0, 0 }, { 2, "Quick groove", 0, 0 },
       { 1, "Canned", CM_NA, NULL }, { 2, "Canned rough", 0, 0 }, { 2, "Canned finish", 0, 0 }, { 2, "Canned groove", 0, 0 }, { 2, "Canned pattern", 0, 0 },
@@ -109,7 +110,7 @@ const CMItem cm_items[] = {
         lathe_steadyrest (cui_lmisc.c; formats/lathe_part_handling.md 1 / 9); Pickoff/Pull/Cutoff (MtMiscOpMgr: the Mill-Turn product's wizard) NOT DECODED */
       { 1, "C Axis", CM_NA, NULL }, { 2, "Face contour", 0, 0 }, { 2, "Cross contour", 0, 0 }, { 2, "C-axis contour", 0, 0 }, { 2, "Face drill", 0, 0 },
         { 2, "Cross drill", 0, 0 }, { 2, "C-axis drill", 0, 0 },
-      S_(1), { 1, "Stock Model", CM_HIDE, 0 }, { 1, "View Stock Model", CM_HIDE, 0 }, { 1, "Stock Model Export to STL", CM_HIDE, 0 }, { 1, "Stock Model Convert to PMesh", CM_HIDE, 0 },
+      S_(1), { 1, "Stock Model", CM_SMOP, 0 }, { 1, "View Stock Model", CM_VIEWSM, 0 }, { 1, "Stock Model Export to STL", CM_HIDE, 0 }, { 1, "Stock Model Convert to PMesh", CM_HIDE, 0 },
     { 0, "Wire toolpaths", CM_NA, NULL }, { 1, "(wire toolpaths are not made here)", CM_NA, NULL },
     { 0, "Router toolpaths", CM_ALIAS, "0" },
     { 0, "Edit selected operations", CM_NA, NULL },
@@ -135,7 +136,7 @@ const CMItem cm_items[] = {
 const int cm_nitems = (int)(sizeof cm_items / sizeof cm_items[0]);
 
 int cm_kids_of(int i) { return cm_items[i].act == CM_ALIAS ? atoi(cm_items[i].arg) : i; }   /* whose children a popup shows */
-int cm_shown(int i) { return cm_items[i].act != CM_HIDE && (cm_items[i].act != CM_CTRL || cm_ctrl); }
+int cm_shown(int i) { return cm_items[i].act != CM_HIDE && (cm_items[i].act != CM_VIEWSM || vf_stockmodel_op() >= 0) && (cm_items[i].act != CM_CTRL || cm_ctrl); }
 int cm_has_kids(int i) { int k = cm_kids_of(i); return k + 1 < CM_N && cm_items[k + 1].depth > cm_items[k].depth; }
 int cm_router(void) { return !strcasecmp(machine, "Router"); }
 /* a command's enable state now (as Mastercam's update handlers: selection / clipboard / history) */
@@ -163,6 +164,10 @@ int cm_leaf_ok(int act) {
     case CM_GRP_DELETE: return cm_group != 0;                       /* OnRclick l.21183: any group item right-clicked (formats/machine_group.md 8) */
     case CM_GRP_DELEMPTY: return loaded;
     case CM_OP: return 1;
+    case CM_XFOP: return loaded && ops > 0;
+    case CM_FBM: return loaded;                                   /* FBM_DrillAssoc checks the solids itself (post_warning 0x77; cui_fbmdlg.c) */
+    case CM_SMOP: return loaded && F.nops > 0;
+    case CM_VIEWSM: return loaded && vf_stockmodel_op() >= 0;     /* 4184: live on a Stock Model op (formats/opmanager_menu.md l.55) */
     case CM_LFACE: case CM_LFINISH: case CM_LROUGH: case CM_LDRILL: case CM_LCUTOFF: case CM_LTHREAD: case CM_LGROOVE: case CM_LMISC: return loaded && lfn_lathe_group(&F, NULL, 0) != NULL;   /* OnRclick: the Lathe popup only on a lathe machine group (type 1) */
     default: return 1;
     }
@@ -200,6 +205,10 @@ void cm_run(int i) {
     case CM_RENUMTOOLS:                                       /* rn_open: CRenumbTl (IDD 805) */
     case CM_GRP_RENAME:                                       /* ask_open(CM_GRP_RENAME, "Rename", "Name:", the group's name) */
         if (cui_hooks.op_menu) cui_hooks.op_menu(m->act); break;                      /* RunToolReportForSelectedOps */
+    case CM_XFOP: geo_end(); ex_mode = 0; xfop_open(-1); break;   /* 3630 -> xform_toolpath_dialog @1801a2640 (cui_xformop.c) */
+    case CM_SMOP: smop_open(-1); break;
+    case CM_FBM: geo_end(); ex_mode = 0; fbm_command(); break;   /* FBM_DrillAssoc @1800a37a0 (cui_fbmdlg.c) */
+    case CM_VIEWSM: vf_stockmodel_view(); break;             /* formats/stock_model.md 8 (ours: our Verify engine) */
     case CM_CUT: op_copy(1); break;
     case CM_COPY: op_copy(0); break;
     case CM_PASTE: op_paste(); break;
@@ -259,15 +268,23 @@ const Op *default_op(int type, int metric) {   /* the Mill_MM / Mill_Inch defaul
     return NULL;
 }
 void heights_from_default_op(CamParams *p, int type, int metric, double cz) {
-    { static const uint8_t z[0x300]; pp_tp_record(z, sizeof z); }   /* Tool page switches: off unless the defaults op has them */
     const Op *o = default_op(type, metric);
-    if (o) {
-        const uint8_t *base = o->raw;
-        if (type == CAM_SRMPOCKET) { uint32_t un = 0; const uint8_t *u = cam_default_op_record(type, metric, &un); if (u && un == o->raw_n) base = u; }   /* op 131: its pocket
-                                                                                                   block un-shifted (cam_fileop.c, user decision T-1) */
+    if (!o) { static const uint8_t z[0x300]; pp_tp_record(z, sizeof z); return; }   /* Tool page switches: off unless the defaults op has them */
+    const uint8_t *base = o->raw;
+    if (type == CAM_SRMPOCKET) { uint32_t un = 0; const uint8_t *u = cam_default_op_record(type, metric, &un); if (u && un == o->raw_n) base = u; }   /* op 131: its pocket
+                                                                                               block un-shifted (cam_fileop.c, user decision T-1) */
+    heights_from_record(p, type, o->opcode, base, o->raw_n, cz);
+}
+/* the same from any op record InitOperation starts the new op from (BASE, N bytes, opcode OPCODE): the defaults file's op
+   (heights_from_default_op) or, config 17028 = y, list_op_get_prev's op (DT-1, prev_op_copy below) - its heights at the new op's
+   chain Z CZ, after the machine group's modal override (l.2086-2122 run on both paths: LAB_180048cda) */
+void heights_from_record(CamParams *p, int type, int opcode, const uint8_t *base, uint32_t n, double cz) {
+    { static const uint8_t z[0x300]; pp_tp_record(z, sizeof z); }   /* Tool page switches: off unless the record has them */
+    {
         const uint8_t *r = base;
-        { const uint8_t *mr = grp_modal_record(base, o->raw_n, o->opcode); if (mr) r = mr; }   /* InitOperation's "override with modal
+        { const uint8_t *mr = grp_modal_record(base, n, opcode); if (mr) r = mr; }   /* InitOperation's "override with modal
                                                                                                    values" copy (cui_grpprops.c) */
+        struct { int opcode; uint32_t raw_n; } ob = { opcode, n }, *o = &ob;
         pp_hf_record(r, o->raw_n, cz);                   /* the Linking page's flags (opparams_ui.inc) */
         /* threadmill: a new Thread Mill op keeps the defaults op's clearance 0x1230 (pp_hf_record: thr_clr): FUN_180236810 rapids to
            it with no on / off switch (was ours: the Linking flags' clearance, i.e. the feed plane) */
@@ -303,6 +320,9 @@ void heights_from_default_op(CamParams *p, int type, int metric, double cz) {
     }
 }
 
+/* DT-1: the new op was copied from the previous op of its opcode (prev_op_copy): its record (the heights' source), opcode and, for an
+   op made here, that op (its Tool page patches). Cleared when a dialog opens on an existing op or Reload re-seeds one */
+static int pc_on, pc_oc; static uint8_t *pc_rec; static uint32_t pc_recn; static const CamOp *pc_sop;
 /* the heights at the chain Z as params_from_record takes it: the first chain's first entity (start / centre), else the first point.
    2D High Speed (Dynamic Mill / Area Mill / Dynamic Contour): the first machining-region chain - FUN_1801ba400 (decomp/mcmill_all.c
    l.306315-306322) takes chains_from_db(0) after the Chain Options dialog (cui_hstchopt.c, which runs this again when it closes) */
@@ -317,17 +337,28 @@ void pp_seed_heights(void) {
     else if (pending.nholes) cz = pending.holes[0].z;   /* TAP-2: the first point's own Z (was: the Z of the first wireframe point / arc
                                                          at its X / Y - the same for a wireframe pick; a solid pick has no entity) */
     pp_hf_op(&pending);                                  /* this program's convention, unless the default op gives its flags */
-    heights_from_default_op(&pending.p, cam_mode, mcam_is_metric(&F), cz);
+    if (pc_on) {                                         /* DT-1: the copied op's record (prev_op_copy) - e.g. again after 2D HST's Chain Options */
+        heights_from_record(&pending.p, cam_mode, pc_oc, pc_rec, pc_recn, cz);
+        for (int j = 0; pc_sop && j < ncamops; j++) if (camops[j] == pc_sop || camops[j]->edit == pc_sop) { pp_tp_op(pc_sop); break; }
+    } else heights_from_default_op(&pending.p, cam_mode, mcam_is_metric(&F), cz);
 }
 /* a new op's parameters from the defaults (InitOperation): cam_defaults + the active planes, the Linking / Tool page flags and heights
    from the Mill_MM / Mill_Inch defaults op at the chain's Z, the contour variant, Facing's stock boundary. Reads the pending op's
    chains / holes (open_params: the deep copy of the selection; batch 12 Reload: the op's own). Was inline in open_params (same steps,
    same order of the writes to pending.p: cam_defaults / planes_init_op did not depend on the chains). */
+static void pp_seed_variant(void);
+static int prev_op_copy(int *tool, char *why, size_t whyn);
 static void pp_seed_params(void) {
     cam_defaults(&pending.p, cam_mode, &F);
     planes_init_op(&pending.p);                          /* InitOperation: the active planes (cui_planes.c; Top = no change) */
     pp_seed_heights();
+    pp_seed_variant();
+}
+/* the contour variant of the command, Facing's stock boundary (also on an op copied from the previous one, DT-1: the boundary is the
+   stock's when the op is generated, make_facing_pock_bound) */
+static void pp_seed_variant(void) {
     if (cam_mode == CAM_CONTOUR) pending.p.contour_type = cam_variant;
+    if (cam_mode == CAM_FACE && !pending.nchains) { pending.p.use_box = pending.p.use_circ = 0; }
     {   /* Facing without chains (op +0x8c = 0): facing_op_uses_stock (mcmill 0x180098e00) -> make_facing_pock_bound (mcmill
            0x180098f90): the machine group stock's job_setup_stock_corners rectangle (cui_stock.c stock_facing_box); no
            defined stock = no boundary (the bound returns -1). Was: the solids' bounding box (ours, removed). */
@@ -340,11 +371,49 @@ static void pp_seed_params(void) {
     }
 }
 
+/* X9F-2 (2026-12-06): mcmill ctour_toolpaths @1800449f0 (decomp/mcmill_ctour.c l.482-588) - the new Contour op (Contour, 2D chamfer,
+   engrave contour: every CAM_CONTOUR) exists while it is chained and edited; after the chaining, edit_operation (the dialog) and
+   bnci_section, `if (!ok && !keepOp()) TpPartOpList::DeleteListAndDB(op)` (l.576-579): ok (local_res8) is edit_operation's out flag
+   (0 on Cancel, as msurf_assoc's - formats/surface_selection.md 1.3 step 13) and then bnci_section's (0 = the toolpath was not made).
+   keepOp @18024d630 (l.5723-5771) = message_box_yes_no(mcmillres 392 "Do you wish to keep this operation?", caption 2755
+   "2D Toolpaths", 2): No deletes the op, Yes keeps it (Cancel: as it was before the dialog; failed: with the dialog's parameters) -
+   dirty, without a toolpath (ms_keep_op, as the surface flow's 427 question). Ported: the Cancel case; after a failed generation ours
+   keeps the dialog open as before (X9F-2 answered (a); asking there would keep failed ops dirty in the part and stop the post). Mc1.mp4 00:33-00:36 shows the X9 twin after the cutter
+   compensation warning. Not here: the question when the chaining ends with no chain (local_res18 NULL: the op would be kept without
+   chains - ours has no such op; NOT PORTED) */
+static CamParams ct_seed; static OpHFlags ct_seed_hf; static int ct_seed_tool = -1, ct_flow;
+static void ct_keep_seed(void) {
+    ct_flow = pending.p.type == CAM_CONTOUR && edit_camop < 0 && pending.p.file_op_id <= 0;
+    if (ct_flow) { ct_seed = pending.p; ct_seed_hf = pp_hf; ct_seed_tool = tool_choice; }
+}
+static int ct_flow_live(void) { return ct_flow && cam_mode == CAM_CONTOUR && edit_camop < 0; }
+static void ct_keep_question(int applied) {             /* applied 0: the dialog's Cancel (the failed generation's case is not ported, X9F-2) */
+    char keep_msg[sizeof cam_msg]; snprintf(keep_msg, sizeof keep_msg, "%s", cam_msg);
+    ct_flow = 0;
+    int yes = cui_hooks.ask_yes_no ? cui_hooks.ask_yes_no("2D Toolpaths", "Do you wish to keep this operation?") : cui_script_yes;   /* mcmillres 2755 / 392 */
+    if (yes) {
+        if (!applied) {                                  /* the op as the dialog opened: its fields with the Linking flags written in (as gen_begin) */
+            pending.p = ct_seed; pp_hf = ct_seed_hf; cam_common_drop_heights(&pending.p); pp_hf_apply();
+            CamParams kp = pending.p; ms_keep_op(0, &kp, ct_seed_tool);
+        } else ms_keep_op(applied, NULL, ct_seed_tool);
+        snprintf(cam_msg, sizeof cam_msg, "%s", keep_msg);
+    } else { ms_drop_op(); snprintf(cam_msg, sizeof cam_msg, "%s", keep_msg); }
+}
+/* the dialog's Cancel on the new Contour (pp_cancel): 1 = handled */
+int ct_dialog_cancel(void) {
+    if (!ct_flow_live() || !show_params) return 0;
+    show_params = 0; cam_msg[0] = 0;
+    ct_keep_question(0);
+    return 1;
+}
+
+int op_force_tool = -1;                                  /* Auto Drill (cui_autodrill.c): the new op's tool, FUN_18000d0f0's init_op_tool_info */
 static int script_tool = -1;                             /* ours (tests): the libtool / usetool step's tool for the next gen step */
 static int script_newop_tool = -1;                       /* ours (tests): newoptool - the tool of the next new op, however it is started */
 void open_params(void) {
     hco_forget();                                        /* the 2D HST Chain Options dialog (cui_hstchopt.c) is gone */
     pv_clear();                                         /* Q20: a new dialog has no preview */
+    hpv_clear();                                         /* a new Chain geometry panel has no chain preview (its +0xc2e0 list starts empty) */
     chain_keep_last();                                   /* Last (FUN_1801ed6b0 / FUN_1801e7be0): core_ui cui_chain.c */
     edit_camop = -1;
     pending_free();                                      /* what an earlier dialog's Cancel left (pending owns its chains / holes until here) */
@@ -361,21 +430,43 @@ void open_params(void) {
     mg_first_op();                                       /* InitOperation's SetDefaultOperationGroup -> OMgetActiveGroup(1): the first toolpath of a part
                                                             without a machine group makes the mill group (cui_grpprops.c, formats/machine_group.md) */
     pp_seed_params();
-    if (pending.p.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;   /* tp_pt_mgr on OK: op +0x1202 = DAT_1804f1810 (l.82611) */
-    {   /* default tool = InitOperation: the first tool of the machine group's list that fits the op - op_is_mill(opcode)
-           (mccore @1800c6150: opcode <= 0x39, 100..200, 0x1a0, multiaxis) needs Cnc::Tool::is_mill_tool, op_is_drill(opcode)
-           needs is_drill_tool. Drill opcodes pass both tests, so no tool fits them (decoded as is): no default tool. The
-           CToolFilt filter (common/PRM/toolfilt(m).prm per opcode) is absent here, so it lets every type through. */
-        int st, oc = mcam_opcode_for(&pending.p, &st), pick = -1;
-        int need_mill = oc <= 0x39 || (oc >= 100 && oc <= 200) || oc == 0x1a0, need_drill = cui_otx_is_drill(oc);
-        for (int i = 0; i < F.ntools && pick < 0; i++) {
-            int t = F.tools[i].type;
-            if (need_mill && !tool_is_mill(t)) continue;
-            if (need_drill && !tool_is_drill(t)) continue;
-            pick = i;
+    int prev_tool = -1, copied;
+    {   char why[300] = "";
+        copied = prev_op_copy(&prev_tool, why, sizeof why);   /* DT-1: config 17028 = y - the previous op of the opcode (below) */
+        if (copied < 0) {
+            snprintf(cam_msg, sizeof cam_msg, "The new operation copies the previous one of its type (config 17028 \"Get defaults from previous "
+                     "operation?\" = y), which cannot be read here: %s", why);
+            return;
         }
+        if (copied) pp_seed_variant();
+    }
+    if (pending.p.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;   /* tp_pt_mgr on OK: op +0x1202 = DAT_1804f1810 (l.82611) */
+    if (copied) {   /* the copied op's tool (InitOperation l.2124-2127: its slot in the part), else rule 3 (l.2172+; not in a router group);
+                       rules 1 and 2 need default_ops_get (local_d7c3), which this path does not call */
+        int need_mill, need_drill, st, oc = mcam_opcode_for(&pending.p, &st);
+        need_mill = oc <= 0x39 || (oc >= 100 && oc <= 200) || oc == 0x1a0; need_drill = cui_otx_is_drill(oc);
+        int pick = op_force_tool >= 0 ? op_force_tool : prev_tool;
+        if (op_force_tool >= 0) { fs_from_source(&pending.p, &F.tools[pick]); pf_newop_tool_steps(); }
+        if (pick < 0 && strcmp(machine, "Router")) { pick = cam_default_tool_fit(F.tools, F.ntools, F.grp_id, need_mill, need_drill); if (pick >= 0) fs_from_source(&pending.p, &F.tools[pick]); }
+        tool_choice = pick;
+        if (cam_mode == CAM_CONTOUR) pending.p.contour_type = cam_variant;
+    } else
+    {   /* default tool = mccore InitOperation (decomp/mccore_ops.c l.2123-2380, formats/default_tool.md; X9F-6 (b) 2026-12-06), the
+           new op made from the defaults file's op: (1) the part tool equal to the defaults op's tool (default_ops_get's
+           TlMgr::FindId(op_tool_info)), (2) else the part tool of the type the opcode gives with the defaults op's D / corner radius
+           (FUN_18004bcf0 -> TlMgr::FindId(TpToolSearchParams), then any D) - cam_fileop.c cam_default_tool; (3) else - not in a
+           router group (GetProdEnableBits & 0x40) - the first part tool that fits the op: op_is_mill(opcode) (mccore @1800c6150:
+           opcode <= 0x39, 100..200, 0x1a0, multiaxis) needs Cnc::Tool::is_mill_tool, op_is_drill(opcode) needs is_drill_tool
+           (drill opcodes pass both tests, so no tool fits them in this rule); (4) else none. Each search walks the part's tools in
+           TlMgr::GetAssemblies order (by assembly ID). The CToolFilt filter (common/PRM/toolfilt(m).prm per opcode) is absent here,
+           so it lets every type through. */
+        int st, oc = mcam_opcode_for(&pending.p, &st), rule = 0;
+        int need_mill = oc <= 0x39 || (oc >= 100 && oc <= 200) || oc == 0x1a0, need_drill = cui_otx_is_drill(oc);
+        int pick = op_force_tool >= 0 ? op_force_tool : cam_default_tool(&F, F.tools, F.ntools, pending.p.type, oc, F.grp_id, &rule);
+        if (pick < 0 && strcmp(machine, "Router")) pick = cam_default_tool_fit(F.tools, F.ntools, F.grp_id, need_mill, need_drill);
+        (void)rule;
         tool_choice = pick;                              /* -1 = no tool: the Tool page shows none selected */
-        if (pick >= 0) fs_from_source(&pending.p, &F.tools[pick]);
+        if (pick >= 0) { fs_from_source(&pending.p, &F.tools[pick]); pf_newop_tool_steps(); }   /* init_op_tool_info */
         if (cam_mode == CAM_CONTOUR) pending.p.contour_type = cam_variant;   /* the tool may have suggested chamfer */
     }
     pending.nref = 0; pending.nrface = 0;               /* 3D ops: their references come from the msurf flow (cui_chain.c ms_to_dialog) */
@@ -383,6 +474,7 @@ void open_params(void) {
     pending.name[0] = 0;   /* the comment (op +6) of a new op is empty: InitOperation clears it (formats/contour_3d_tabcutoff.md), every
                               op of Mill_MM.mcam-defaults has none. Before L-7 (2026-11-16) ours named it "<type> <n>" */
     show_params = 1; pp_ok_forget(); tp_list_open();   /* a new op: OK always generates; the Tool page made again */
+    ct_keep_seed();                                      /* a new Contour: ctour_toolpaths' keepOp question (below) */
 }
 
 
@@ -405,6 +497,7 @@ int pp_reload_defaults(void) {
     CamParams old = pending.p;
     cam_mode = old.type;
     if (old.type == CAM_CONTOUR) cam_variant = old.contour_type;
+    pc_on = 0;                                           /* read defaults = 1: the defaults file's op, never the previous one (DT-1) */
     pp_seed_params();
     pending.p.file_op_id = old.file_op_id;
     if (tool_choice >= 0 && tool_choice < F.ntools) fs_from_source(&pending.p, &F.tools[tool_choice]);
@@ -468,7 +561,7 @@ static void pp_applied(CamParams *out) {               /* pending.p as generate_
 /* Q19 / Q20: the dialog's op as OnUpdateLocalOp / OnOK_Pages leaves it (the pages applied, the tool's number / diameter as gen_begin
    takes them) without changing pending: OUT = a shallow copy of pending (its chains / holes are pending's, read only) */
 void pp_dialog_op(CamOp *out) {
-    *out = pending; pp_applied(&out->p);
+    *out = pending; tp_hem_local_update = 1; pp_applied(&out->p); tp_hem_local_update = 0;   /* OnWriteToDefaultsPb -> OnUpdateLocalOp (cui_toolpage.c hem_exit) */
     if (tool_choice >= 0 && tool_choice < F.ntools) { out->p.tool_num = F.tools[tool_choice].num; out->p.tool_dia = F.tools[tool_choice].dia; }
     out->m = NULL; out->nm = 0;
 }
@@ -553,7 +646,7 @@ static const struct { uint16_t a, b; } BNCI_REC[] = {   /* record offsets [a, b)
 };
 static void bnci_mask(CamParams *p) {
     p->feed = p->plunge_feed = p->mc_rrate = 0; p->rpm = 0; p->coolant = 0; p->ct_doff = 0;
-    int hst = p->type == CAM_DYNAMIC || p->type == CAM_AREA || p->type == CAM_DYNCONTOUR || p->type == CAM_PEEL, k = 0;
+    int hst = p->type == CAM_DYNAMIC || p->type == CAM_AREA || p->type == CAM_DYNCONTOUR || p->type == CAM_PEEL || p->type == CAM_BLENDMILL, k = 0;
     for (int i = 0; i < p->nrpatch; i++) {
         int off = p->rpatch[i].off, end = off + p->rpatch[i].n, in = hst && off >= 0x1248 && end <= 0x1250;
         for (size_t r = 0; r < sizeof BNCI_REC / sizeof BNCI_REC[0] && !in; r++) in = off >= BNCI_REC[r].a && end <= BNCI_REC[r].b;
@@ -616,6 +709,15 @@ static int pp_ok_bnciu(void) {
 /* OK without a computation (1 = done): unchanged existing op -> closed as edit_operation leaves it (as Cancel: the op stays as
    it was); batch 11's post values of a stored op; a change that marks the op dirty. 0 = compute (generate_pending / gen_*) */
 static int pp_ok_dirties(void) { return pp_ok_dirties_s(&pp_open); }
+/* hmm2d_geom_dialog's end (COpMgrTree::EditSelectedGeometry2 case 0x86, decomp/opman_tree_all.c l.15662-15665): the op as the Chain Options
+   dialog left it - no regeneration; changed (the chains its Select / Remove saved, or the dialog's records) -> dirty (op +0x94, then
+   MarkDependentOps). Unchanged -> as a Cancel. 1 = the op was marked dirty */
+int pp_geom_commit(int chains_changed) {
+    if (!chains_changed && pp_ok_unchanged()) { pp_cancel(); pp_open.ok = 0; return 0; }
+    pp_open.ok = 0;
+    if (pp_ok_mark_dirty()) return 1;
+    pp_cancel(); return 0;
+}
 int pp_ok_quick(void) {
     tp_list_ok();                                        /* the Tool page's UpdateLocalOp: WriteToolIconPrm (cui_toolpage.c) */
     if (ms_dialog_ok()) return 1;                        /* S4: a new 3D op - the picks after the dialog, then its generation (cui_chain.c) */
@@ -639,6 +741,7 @@ int pp_ok_quick(void) {
 }
 /* the dialog's OK (script opok; the Qt OK button runs pp_ok_quick and then gen_* on a worker thread) */
 void pp_ok(void) {
+    hpv_clear();                                         /* the panel goes: its preview objects with it (the panel dtor's RemoveGrObject: not read - ours) */
     if (pp_ok_quick()) return;
     generate_pending();
 }
@@ -708,11 +811,43 @@ int cui_prev_ops(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n) {
     *out = o; *n = k;
     return 1;
 }
+/* T1 (2026-12-06): what the user is told after an op was computed (OP its result, OK cam_generate's value):
+   - Contour passes whose compensation offset failed: FUN_18005b340 posts mcmillres 2388 "Cutter compensation not successful" once per
+     such pass while it computes, whatever the op's result (post_warning, a modal "Warning" box each; decomp/mcmill_ctour.c l.1831-1837 /
+     2421-2427) - Mastercam reaches it from every regeneration (the op dialog's OK, Regenerate, Edit Common Parameters, Paste, the Tool
+     Manager, the preview: all through bnci_ctour);
+   - a failure with no decoded Mastercam message (T1-2 answered: ours, labelled so it is not taken for Mastercam's): a box "apprenticeCAM"
+     with the op and the reason. Not for the all-passes-failed case, whose message is 2388 above. */
+int gen_report_quiet;                                   /* pv_commit: the preview already reported this computation */
+void gen_report(const CamOp *op, int ok) {
+    if (gen_report_quiet) return;
+    for (int k = 0; k < op->ccomp_fail; k++) cui_message("Warning", "Cutter compensation not successful");
+    if (!ok && !(op->ccomp_fail && !strcmp(op->error, "Cutter compensation not successful")))
+        cui_message("apprenticeCAM", "apprenticeCAM: %s was not generated: %s", cam_op_label(op), op->error[0] ? op->error : "(no reason given)");
+}
 int gen_run(CamOp *job) { cam_set_prev_ops_fn(cui_prev_ops); return cam_generate(&F, job); }
 void gen_end(CamOp *job, int ok, int cancelled) {
     if (cancelled && gen_cancellable) { gen_free_parts(job); memcpy(&pending.p, &gen_before, sizeof gen_before); ms_gen_end(0, 1); return; }   /* the op as before OK */
     pending.m = NULL; gen_free_parts(&pending); pending = *job;   /* the computed copy is the pending op (as cam_generate on it) */
-    if (!ok) { snprintf(cam_msg, sizeof cam_msg, "%s failed: %s", cam_op_label(&pending), pending.error); ms_gen_end(0, 0); return; }
+    /* T1 (2026-12-06): FUN_18005b340 posts mcmillres 2388 while it computes, whatever the op's result - also when every pass
+       failed and nothing was written (ok 0 from FUN_180044d00; the 20 mm tool in the 14.14 mm hole of the user's test1) */
+    if (!ok) { gen_report(&pending, 0);
+        snprintf(cam_msg, sizeof cam_msg, "%s failed: %s", cam_op_label(&pending), pending.error);
+        ms_gen_end(0, 0); return; }   /* X9F-2: Mastercam asks keepOp here too (bnci_section's flag 0); ours keeps the dialog open on a
+                                         failure (the op not made yet) - X9F-2 answered (a): kept so (formats/user_decisions.md) */
+    /* Contour passes whose compensation offset failed: FUN_18005b340 posts mcmillres 2388 once per such pass (post_warning: a modal
+       "Warning" box each, mccore 0x18001fcf0) and skips it; local_125c = 1 comes back as bnci_ctour's third argument, and the regen
+       driver (mccore FUN_180105130, decomp/xformop/xform_assoc.c l.5557 / 7347-7356) then saves the toolpath (FUN_180103fb0) and
+       returns ok 0 -> bnci_section's flag 0 -> ctour_toolpaths asks keepOp (l.576-579): No deletes the op with its toolpath, Yes
+       keeps it as computed. Here the question comes before the commit (ours: the op is made at the commit, X9F-4); No = never
+       added. For an op edited / regenerated the warnings only (what RegenSelected does with the 0 is NOT DECODED) */
+    gen_report(&pending, 1);
+    if (pending.ccomp_fail && ct_flow_live()) {
+        ct_flow = 0;
+        int yes = cui_hooks.ask_yes_no ? cui_hooks.ask_yes_no("2D Toolpaths", "Do you wish to keep this operation?") : cui_script_yes;   /* keepOp: mcmillres 2755 / 392 */
+        if (!yes) { ms_drop_op(); cam_msg[0] = 0; return; }
+    }
+    ct_flow = 0;
     ms_gen_end(1, 0);                                    /* S4: the flow of a new 3D op ends (committed below) */
     if (getenv("MCAMUI_GEN_MOVES")) { FILE *o = fopen(getenv("MCAMUI_GEN_MOVES"), "w");   /* tests (tools/tests/dlg_fileop_cmp.sh): the moves as cam_cli fileop --moves writes them */
         for (int i = 0; o && i < pending.nm; i++) fprintf(o, "%.6f %.6f %.6f %d\n", pending.m[i].p.x, pending.m[i].p.y, pending.m[i].p.z, pending.m[i].rapid); if (o) fclose(o); }
@@ -749,6 +884,7 @@ void gen_commit(void) {
     }
     doc_dirty = 1;
     memset(&pending, 0, sizeof pending);
+    for (int j = 0; j < ncamops; j++) if (camops[j] == op) xfop_mark_dependents(j, 0);
     cutoff_children(op);                                 /* bnci_ctour's FUN_180044170: a separate Tab Cutoff op */
     scene_reupload();
     sel = op->op_index; msel_owner = -9; sim = -1;
@@ -785,6 +921,15 @@ static void post_ops_mp(const unsigned char *only) {
     }
     NciwView v; char verr[600] = "";
     if (!nciw_view(&F, camops, ncamops, tp_metric(), &v, verr, sizeof verr)) MP_REFUSE("Not posted: %s.", verr);
+    /* the machine / control / group / plane records the post reads: the part's file holds them, except a part never saved or one whose
+       groups were made / edited here (2026-12-11: without them every spindle speed was clamped to the post's minimum - S50 - and the
+       control definition's settings were left out): the image the save starts from */
+    char recs[1100] = ""; int need = !F.path[0] || !F.nci_off || F.nmga || F.nmgov || F.nmgdel || F.stock_dirty || F.grp_dirty;
+    if (need) {
+        const char *td = getenv("TMPDIR"); char im[400] = "";
+        snprintf(recs, sizeof recs, "%s/apprenticecam-post-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+        if (!mcam_post_image(&F, recs, im, sizeof im)) { remove(recs); nciw_view_free(&v); MP_REFUSE("Not posted: the part's machine definition is not read (%s).", im); }
+    }
     #undef MP_REFUSE
     /* the NC files: op +0x170 groups in tree order (nci_ascii.c: _mbsicmp of the names); disabled ops (op +0xe8) are skipped */
     char sfx[0x110] = ""; nciw_check_suffix(F.ctl_ncsuffix, sfx, sizeof sfx);
@@ -814,15 +959,16 @@ static void post_ops_mp(const unsigned char *only) {
         snprintf(tmp, sizeof tmp, "%s.tmp", out);   /* the previous program is replaced only by a complete one */
         FILE *fo = fopen(tmp, "wb");                 /* binary: the post's line ends (MpEnv.eol) */
         if (!fo) { message("Post", "Not posted: cannot write %s", tmp); break; }
-        MpPostReq q = { pst, out, "\n", tp_metric(), F.mach_type == 3 ? 1 : 0, ops, nop };   /* IsMetric() (tp_metric); product: router 1 */
+        MpPostReq q = { pst, out, "\n", tp_metric(), F.mach_type == 3 ? 1 : 0, ops, nop, recs[0] ? recs : NULL };   /* IsMetric() (tp_metric); product: router 1 */
         char perr[600] = "", last[300] = ""; int nmsg = 0;
         int okw = mp_post_part(&v.G, &q, fo, &nmsg, last, sizeof last, perr, sizeof perr);
         int wfail = fflush(fo) != 0 || file_sync(fo) != 0; if (fclose(fo) != 0) wfail = 1;
-        if (!okw) { remove(tmp); message("Post", "Not posted (%s): %s.", path_base(out), perr); break; }
+        if (!okw) { remove(tmp); message("Post", "Not posted (%s): %s%s", path_base(out), perr, perr[0] && perr[strlen(perr) - 1] == '.' ? "" : "."); break; }
         if (wfail || file_replace(tmp, out) != 0) { remove(tmp); message("Post", "Writing %s failed: %s", out, strerror(errno)); break; }
         nposted += nop; nmsg_all += nmsg; if (last[0]) snprintf(last_all, sizeof last_all, "%s", last);
         size_t L = strlen(names); snprintf(names + L, sizeof names - L, "%s%s", L ? ", " : "", out);
     }
+    if (recs[0]) remove(recs);
     free(grp); free(ops);
     const char *pn = path_sep_r(pst) ? path_sep_r(pst) + 1 : pst;
     if (names[0]) {
@@ -854,6 +1000,13 @@ void post_ops(void) {
     if (dop_check(DOP_POST)) return;
     unsigned char only_m[1024]; const unsigned char *only = dop_post_only(only_m);   /* 977 "Do not regenerate": ops without a toolpath left out */
     if (F.grp_mppost) { post_ops_mp(only); return; }    /* the Mastercam post (ours, P2): its own NC files (Q24) */
+    /* ours: a Transform Rotate by Tool plane computed here is not posted as if it were in the source's plane (cui_xformop.c xfop_post_unsafe;
+       with Assign new it is posted, XF-ROT 2026-12-12) */
+    for (int i = 0; i < F.nops; i++) if ((!only || only[i]) && xfop_post_unsafe(i)) {
+        if (F.ops[i].made || F.ops[i].nci) { cui_message("Post", "Not posted: operation %d is a Transform Rotate with Method \"Tool plane\".\n\nEach copy is in its own rotated tool plane, and the LinuxCNC post does not turn the machine: all the copies would be cut in the same place. Use Method \"Coordinate\", or work offsets \"Assign new\" (each copy at its own work offset), in the Transform operation.", i + 1);
+            snprintf(cam_msg, sizeof cam_msg, "not posted: operation %d (Transform Rotate by Tool plane)", i + 1); return; }
+        cui_message("Post", "Warning: operation %d is a Transform Rotate with Method \"Tool plane\". Each copy is in its own rotated tool plane and the LinuxCNC post does not turn the machine: check the program, the copies can all be in the same place.", i + 1);
+    }
     char out[1100], base[256];
     extern char cad_doc_name[]; const char *fp = F.path[0] ? F.path : cad_doc_name;   /* an imported file: its name (geo_filename) */
     const char *b = path_sep_r(fp) ? path_sep_r(fp) + 1 : fp;
@@ -871,9 +1024,29 @@ void post_ops(void) {
        the generated moves; MCAM_POST_STYLE=ij-quad selects the older program style */
     pv_set_machine_fallback(tl6410_mach);                 /* batch 11: a new part's coolant style = the defaults library's machine (cam_postvals.c) */
     NcPostOpts po = { getenv("MCAM_POST_STYLE") ? getenv("MCAM_POST_STYLE") : "r180", base, (const char *)only };
-    char perr[200]; int okw = nc_post_part(fo, &F, camops, ncamops, &po, perr, sizeof perr);
+    /* the children of an FBM Drill made / regenerated here (CamOp.fbm): posted from the NCI section the save writes for them (nciw_view:
+       the OP_ID record mcam_op_records gives + nciw_section = mcmill bnci_drill), as Mastercam posts them and as cam_cli posts the saved part.
+       Their moves (camop_events) are not Mastercam's cycle: bnci_drill's F is the op's feed op +0x310 (record 0x378, nci_write.c drill
+       record +0x40), not the plunge feed, and its rapid after the last 80 needs clearance on + op +0x2b1 (nci_write.c l.1090-1096) - the
+       session's NC differed from the export's (2026-12-11: test-cube-10mm G81 F1000 / F531; tools/tests/sess_post_test.sh).
+       User decision 2026-12-12 (formats/user_decisions.md, SP-1): every drill op made / edited here (Drill, Auto Drill's drills: CAM_DRILL)
+       is posted the same way - their moves gave a bare "G0" after the last G80 that bnci_drill (nci_write.c l.1090-1096) does not write,
+       and that cam_cli of the export / the reopened part did not post. */
+    CamOp **pc = camops; int npc = ncamops, nfb = 0, anyfbm = 0; NciwView fv; int have_fv = 0;
+#define NCI_POSTED(o) ((o)->op_index >= 0 && ((o)->fbm || (o)->p.type == CAM_DRILL))
+    for (int j = 0; j < ncamops; j++) { nfb += NCI_POSTED(camops[j]); anyfbm |= camops[j]->fbm && camops[j]->op_index >= 0; }
+    if (nfb) {
+        CamOp **fb = malloc(sizeof *fb * (size_t)nfb); pc = malloc(sizeof *pc * (size_t)(ncamops + 1)); int a = 0; npc = 0;
+        for (int j = 0; j < ncamops; j++) { if (NCI_POSTED(camops[j])) fb[a++] = camops[j]; else pc[npc++] = camops[j]; }
+        char verr[600] = "";
+        have_fv = nciw_view(&F, fb, nfb, tp_metric(), &fv, verr, sizeof verr); free(fb);
+        if (!have_fv) { free(pc); fclose(fo); remove(tmp); message("Post", "Not posted: %s%s.", anyfbm ? "FBM Drill: " : "", verr); return; }
+    }
+    char perr[200]; int okw = nc_post_part(fo, have_fv ? &fv.G : &F, pc, npc, &po, perr, sizeof perr);
+    if (have_fv) { nciw_view_free(&fv); free(pc); }
+#undef NCI_POSTED
     int wfail = fflush(fo) != 0 || file_sync(fo) != 0; if (fclose(fo) != 0) wfail = 1;
-    if (!okw) { remove(tmp); message("Post", "Not posted: %s.", perr); return; }
+    if (!okw) { remove(tmp); message("Post", "Not posted: %s%s", perr, perr[0] && perr[strlen(perr) - 1] == '.' ? "" : "."); return; }
     if (wfail || file_replace(tmp, out) != 0) { remove(tmp); message("Post", "Writing %s failed: %s", out, strerror(errno)); return; }
     snprintf(cam_msg, sizeof cam_msg, "posted %d operation(s) to %s (LinuxCNC post)", okw, out);
 }
@@ -932,6 +1105,7 @@ void pending_free(void) {
     for (int i = 0; i < pending.nchains; i++) cam_chain_free(&pending.chains[i]);
     free(pending.chains); free(pending.holes); free(pending.m);
     memset(&pending, 0, sizeof pending);
+    pc_on = 0; pc_sop = NULL;                            /* DT-1's copy belongs to the pending op */
 }
 
 /* Parameters of an operation: ops created here open the params dialog filled in (Regenerate replaces the op);
@@ -943,6 +1117,9 @@ void open_op_params(int op_index) {
     if (k < 0 && op_index >= 0 && op_index < F.nops && F.ops[op_index].opcode == 150) {   /* Probe: mcprobe RunProbeDialog (cui_probe.c) */
         probedlg_open(op_index); return;
     }
+    if (k >= 0 ? camops[k]->p.type == CAM_MANUAL : op_index >= 0 && op_index < F.nops && F.ops[op_index].opcode == 0x11) { manual_open_op(op_index); return; }   /* cui_manual.c */
+    if (k < 0 && op_index >= 0 && op_index < F.nops && F.ops[op_index].opcode == 0x88) { fbmdlg_open_edit(op_index); return; }   /* an FBM Drill parent (stored or made here): its sheet (cui_fbmdlg.c) */
+    if (k < 0 && op_index >= 0 && op_index < F.nops && (F.ops[op_index].made || (F.ops[op_index].opcode == 0x8b && F.ops[op_index].raw))) { xfop_open(op_index); return; }   /* a Transform op made here, a Stock Model op (also a stored one) */
     if ((k >= 0 && camops[k]->p.type == CAM_LFACE) || (k < 0 && op_index >= 0 && op_index < F.nops && cam_fileop_type(&F.ops[op_index]) == CAM_LFACE)) {
         /* Lathe Face (viewer/lathe_face.c): regenerated from its record only; its parameter pages (mclathe CLFaceProp) are not ported */
         snprintf(cam_msg, sizeof cam_msg, "operation %d: Lathe Face parameters are not editable here (the lathe pages are NOT PORTED); Regenerate only", op_index + 1);
@@ -1088,7 +1265,7 @@ int edit_selected(int (*fn)(CamOp *op, const uint8_t *raw, uint32_t rawn, void *
         if (!edit_changes(&base->p, &op->p, &dirties)) { cam_op_free(op); nskip++; nunch++; done[ndone++] = camops[k]; continue; }   /* unchanged: nothing (Mastercam: no dirty, no patch); stays selected */
         if (dirties) { op_mark_dirty_edit(camops[k]->op_index, op); done[ndone++] = camops[k]; continue; }
         free(op->m); op->m = NULL; op->nm = 0;
-        cam_set_prev_ops_fn(cui_prev_ops); pp_engrave_ask(op); if (!cam_generate(&F, op)) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(op), op->error); cam_op_free(op); continue; }
+        cam_set_prev_ops_fn(cui_prev_ops); pp_engrave_ask(op); int okg = cam_generate(&F, op); gen_report(op, okg); if (!okg) {   /* T1: the boxes (gen_report) */  snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(op), op->error); cam_op_free(op); continue; }
         CamOp *old = camops[k]; op->op_index = old->op_index; camops[k] = op; old->op_index = -1;
         cam_op_free(old);                                 /* not on Undo's stack */
         done[ndone++] = op;
@@ -1111,7 +1288,7 @@ int edit_selected(int (*fn)(CamOp *op, const uint8_t *raw, uint32_t rawn, void *
         CamOp *op = malloc(sizeof *op); *op = tmp;
         if (!changed) { cam_op_free(op); nskip++; nunch++; if (ndirt < 1024) dirt[ndirt++] = ids[a]; continue; }   /* unchanged: stays selected */
         if (dirties) { op_mark_dirty_edit(i, op); if (ndirt < 1024) dirt[ndirt++] = ids[a]; continue; }
-        cam_set_prev_ops_fn(cui_prev_ops); pp_engrave_ask(op); if (!cam_generate(&F, op)) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(op), op->error); cam_op_free(op); continue; }
+        cam_set_prev_ops_fn(cui_prev_ops); pp_engrave_ask(op); int okg = cam_generate(&F, op); gen_report(op, okg); if (!okg) {   /* T1 */  snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(op), op->error); cam_op_free(op); continue; }
         { int at = op->p.file_op_id > 0 ? takeover_index(op->p.file_op_id) : -1;   /* taken over in place */
           remove_stored_op(op->p.file_op_id);
           add_op_at(op, at); }
@@ -1305,6 +1482,7 @@ static void put_op(BufOp *b, int at) {
     free(b->polys); b->polys = NULL; fix_polys();
     gone_del(b->op.id);
 }
+void camop_put_at(CamOp *op, int at) { BufOp b; memset(&b, 0, sizeof b); b.cam = op; put_op(&b, at); }   /* (Transform's new ops) */
 static void free_buf(BufOp *b, int n) {           /* the permanent delete (DeleteOperationsFromDb): the op records go at the save.
                                                      mark_op_dependents (dependent ops dirty) and the unused-tool removal: NOT PORTED */
     for (int i = 0; i < n; i++) { if (b[i].cam) cam_op_free(b[i].cam); else { free(b[i].op.raw); free(b[i].op.nci); } free(b[i].polys); }
@@ -1330,11 +1508,22 @@ void ops_delete_list(const int *idx, int n) {
     after_list_change();
 }
 
+/* TpPartOpList::DeleteListAndDB(id, true, false) [decomp/xformop/xform_assoc.c l.3715-3990]: param_2 true = DatabaseRetrieve + DatabaseRemove
+   (out of the database for good: not into the delete buffer, Undelete does not bring it back), param_3 false = no mark_op_dependents. Tree op I
+   (its Transform source references too: the op record goes with them). Used by a Transform's Create new operations without Keep (cui_xformop.c) */
+void op_delete_db(int i) {
+    if (!loaded || i < 0 || i >= F.nops) return;
+    xfop_drop_tp(F.ops[i].id);
+    BufOp b; take_op(i, &b); free_buf(&b, 1);
+    after_list_change();
+}
+
 static int op_sel_list(int *idx) {                   /* the selected tree ops, ascending */
     int n = 0; for (int i = 0; loaded && i < F.nops; i++) if (op_selected(i)) idx[n++] = i;
     return n;
 }
 static void after_list_change(void) {
+    xfop_check_sources();
     sel = -1; msel_owner = -9; memset(op_msel, 0, sizeof op_msel); sim = -1; doc_dirty = 1;
     scene_reupload(); overlay_dirty = 1;
     if (cui_hooks.ops_changed) cui_hooks.ops_changed();
@@ -1422,16 +1611,17 @@ void op_paste(void) {
         else {
             int i = -1; for (int j = 0; j < F.nops; j++) if (F.ops[j].id == copy_ids[q]) i = j;
             char err[300]; c = calloc(1, sizeof *c);
+            if (i >= 0 && F.ops[i].made) { snprintf(cam_msg, sizeof cam_msg, "operation %d: a copy of a Transform / Stock Model operation made here is NOT PORTED", q + 1); free(c); continue; }
             if (i < 0 || !cam_op_from_file(&F, i, c, err, sizeof err)) { snprintf(cam_msg, sizeof cam_msg, "operation %d: %s", q + 1, i < 0 ? "no longer in the part" : err); free(c); continue; }
             c->p.file_op_id = 0;
-            cam_set_prev_ops_fn(cui_prev_ops); pp_engrave_ask(c); if (!cam_generate(&F, c)) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(c), c->error); cam_op_free(c); continue; }
+            cam_set_prev_ops_fn(cui_prev_ops); pp_engrave_ask(c); int okg = cam_generate(&F, c); gen_report(c, okg); if (!okg) {   /* T1: Paste */  snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(c), c->error); cam_op_free(c); continue; }
         }
         /* list_op_copy (decomp/align/core_oplist.c l.612: a new id from OMgetNextOpId; no write to op +0xd0 in it): a copy of a contour op
            with a separate Tab Cutoff is not the parent of the original's 0x82 op (that op's +0xd0 holds the original's id) - its own
            link starts empty (ct_uid 0); a copy of a Tab Cutoff op keeps its parent (ct_parent_uid), whose next regeneration deletes it
            (FUN_180044170: DetectChildOperationIDs finds every op with +0xd0 = its id). No regeneration on Paste (COperationsArray::Paste
            / ValidatePastedOps call no bnci_*), so no Tab Cutoff op is made for a pasted copy until it is regenerated. */
-        op_seq_assign(c); c->p.ct_uid = 0;
+        op_seq_assign(c); c->p.ct_uid = 0; c->p.xf_uid = 0;
         BufOp b; memset(&b, 0, sizeof b); b.cam = c; put_op(&b, at + q);
     }
     after_list_change();
@@ -1445,6 +1635,8 @@ CamOp *camop_clone(const CamOp *s) {
     d->holes = malloc(sizeof(Hole) * (s->nholes ? s->nholes : 1)); memcpy(d->holes, s->holes, sizeof(Hole) * s->nholes);
     d->m = malloc(sizeof(Move) * (s->nm ? s->nm : 1)); memcpy(d->m, s->m, sizeof(Move) * s->nm);
     d->edit = camop_clone(s->edit);                      /* a dirty op's changed parameters go with it */
+    d->man_text = s->man_text ? strdup(s->man_text) : NULL;
+    d->lost = s->lost ? strdup(s->lost) : NULL;          /* T1: references not found on load */
     return d;
 }
 /* put an operation into the list at camops index k (it gets a tree entry), one undo step */
@@ -1474,30 +1666,41 @@ static int stored_child_of(int i, int pid) {             /* a stored op of opcod
     if (!o->raw || o->opcode != 0x82 || o->raw_n < 0x13c) return 0;
     memcpy(&v, o->raw + 0x138, 4); return pid > 0 && v == pid;
 }
-/* list_op_get_prev(op, 0, 1, ok, machine group, -1) (mccore 0x1800be800, ~/mastercam-re/work/c3d_a045/lp.c): of the op list, the op whose
-   opcode (op +4) is 1 exactly, in the active machine's group (RetrieveRootMachineGroup(op +0x28c) = the machine's id; one machine group
-   here), with the greatest op id (op +0: `*param_1 < *piVar11` keeps the higher). Op ids grow as ops are made (OMgetNextOpId): a stored
-   op (or ours taking one over, file_op_id) has its stored id; an op made here is newer than every stored one, in the order made
-   (CamParams.op_seq; 0 = reopened from a project: tree order, as the .mcx-9 save numbers them, mcam_saveops.c next_op++). A dirty op
-   with changed parameters is that op as changed (Mastercam's op list holds them, edit_operation). Returns the camops index (>= 0),
-   -2 - the F.ops index for a stored op, or -1 (none). */
-static int newest_contour_op(void) {
+/* list_op_get_prev(op, 0, OPCODE, ok, machine id, STYLE) (mccore 0x1800be800, ~/mastercam-re/work/c3d_a045/lp.c l.375-535): of the op
+   list, the op whose opcode (op +4) is OPCODE exactly (param_3 == 0, any opcode, is only the NC name's call, l.1416), for opcode 0x84 with
+   op +0x1654 (record 0x16bc, the Surface High Speed style) = STYLE and for 0x86 with op +0x11c0 (record 0x1228, the 2D High Speed style) =
+   STYLE (`(ushort)bVar1 != param_6` skips it; init_operation's short argument - FUN_1801ba400 passes the style, decomp/mcmill_all.c
+   l.306710), in the active machine's group (param_5 != 0: RetrieveRootMachineGroup(op +0x28c) = the machine's id; here
+   cui_mg_op_machine = the root of the op's toolpath group, 0 = not known: taken), with the greatest op id (op +0: `*param_1 < *piVar11`
+   keeps the higher). Op ids grow as ops are made (OMgetNextOpId): a stored op (or ours taking one over, file_op_id) has its stored id; an
+   op made here is newer than every stored one, in the order made (CamParams.op_seq; 0 = reopened from a project: tree order, as the
+   .mcx-9 save numbers them, mcam_saveops.c next_op++). A dirty op with changed parameters is that op as changed (Mastercam's op list
+   holds them, edit_operation). Returns the camops index (>= 0), -2 - the F.ops index for a stored op, or -1 (none). */
+static int stored_op_style(const Op *o) {
+    if (o->opcode == 0x84) return o->raw && o->raw_n > 0x16bc ? o->raw[0x16bc] : -1;
+    if (o->opcode == 0x86) return o->raw && o->raw_n > 0x1228 ? o->raw[0x1228] : -1;
+    return -1;
+}
+static int newest_op_of(int opcode, int style) {
     int best = -1, bcls = -1, bpos = -1; long bkey = -1;
+    int styled = opcode == 0x84 || opcode == 0x86;
     for (int i = 0; i < F.nops; i++) {
         int k = -1; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) k = j;
         int cls; long key;
         if (k >= 0) {
             const CamOp *o = camops[k]->edit ? camops[k]->edit : camops[k]; int st;
-            if (mcam_opcode_for(&o->p, &st) != 1) continue;
+            if (mcam_save_opcode_for(&o->p, &st) != opcode || (styled && st != style)) continue;
             if (o->p.file_op_id > 0) { cls = 0; key = o->p.file_op_id; } else { cls = 1; key = o->p.op_seq; }
         } else {
-            if (F.ops[i].opcode != 1) continue;
+            if (F.ops[i].opcode != opcode || (styled && stored_op_style(&F.ops[i]) != style)) continue;
             cls = 0; key = F.ops[i].id;
         }
+        { int32_t m = cui_mg_op_machine(i); if (m && F.grp_id && m != F.grp_id) continue; }   /* RetrieveRootMachineGroup(op +0x28c) */
         if (cls > bcls || (cls == bcls && (key > bkey || (key == bkey && i > bpos)))) { bcls = cls; bkey = key; bpos = i; best = k >= 0 ? k : -2 - i; }
     }
     return best;
 }
+static int newest_contour_op(void) { return newest_op_of(1, -1); }   /* FUN_180044170's list_op_get_prev(new, 0, 1, ok, machine, -1) */
 /* config item 17028 "Get defaults from previous operation?" (ReadCfgFile item 0x4284 -> set_init_op_use_prev_op_same_type, decomp/mccore_tooledit.c
    l.12110; the Configuration page's check l.12021) = the switch DAT_1812aceb0 InitOperation reads (l.334; refs_aceb0.txt). Not in the file:
    the image's static value 1 (mccore .data 0x1812aceb0 = 01). The user's (my mcam2017/CONFIG/mcamxm.config and mcamx.config l.610): y.
@@ -1507,6 +1710,83 @@ static int cfg_prev_op_same_type(void) {
     if (t) snprintf(v, sizeof v, "%s", t); else mcam_config_value(mcam_is_metric(&F), 17028, v, sizeof v);
     if (!v[0]) return 1;
     return v[0] == 'y' || v[0] == 'Y' || atoi(v) == 1;
+}
+int cui_prev_op_of(int opcode) { return cfg_prev_op_same_type() ? newest_op_of(opcode, -1) : -1; }   /* (cui_manual.c) */
+/* DT-1 (user decision 2026-12-06, formats/default_tool.md 6): a new mill op with config 17028 = y starts from the previous op of its
+   opcode, as InitOperation makes it (decomp/mccore_ops.c; the mcmill commands call init_operation(op, opcode, .., ok) =
+   InitOperation(op, opcode, .., 1, -1 or the style, read defaults 0, ok), mccore_ops.c l.2689-2712, so param_6 = 0):
+   - l.330-336: redo_op_idn < 1 (a new op) and an active machine -> list_op_get_prev(copy, 0, opcode, &local_d7c7, machine id, style)
+     (newest_op_of); 17028 = n (DAT_1812aceb0 = 0) -> local_d7c7 = 0; in_defaults_dlg -> 0 (l.396).
+   - local_d7c7 set, a mill op (local_d7c2 = 0): l.553-1386 copy the op whole (0x28d0 bytes: the `default:` case l.698, which the 2D opcodes
+     take) and clear the comment (memset(op +6, 0, 0x78)); the surface ops with depths (ManageSrfDepthsPtr::CopyDepths l.555-621) and
+     opcode 0x84 (its +0x1508 buffer, the axis combination, l.623-697) - the 3D ops, not taken here (DT-3). Then LAB_1800479d4
+     (l.1397-1403) skips default_ops_get (local_d7c3 stays 0: rules 1 and 2 do not run, l.2144) and the block that resets the sequence
+     numbers and op +0x930 .. +0x950 (l.1635-1660, cVar13 = 0).
+   - the tail for both sources: the NC name op +0x170 from the newest op of any opcode (l.1416-1430; this program writes it at save from
+     the tree, NOT PORTED as for the Tab Cutoff op); the new op id (l.1698), opcode, op +0x7e / +0x28a = 0 (l.1700-1701); init_misc_values
+     (l.1721; no field here, NOT PORTED); op +0x990 / +0xc1c / +0xb98 = 0, op +0xc17 = 1 (l.1725-1728; no fields here); the active
+     planes (InitOperationViewsToActivePlanes l.1773: planes_set_active); the machine group's modal heights (LAB_180048cda l.2086-2122,
+     reached on this path too: heights_from_record -> grp_modal_record); op +0x540 = 1 and the copied op's tool slot op +0x544 looked up
+     in the part (tool system +0x30 -> TlMgr::IDBySlot, l.2124-2127, formats/default_tool.md 1.1): found - the op keeps the copied tool
+     block and its feeds; not found - rule 3 (l.2172+, cam_default_tool_fit), not in a router group.
+   Here: the source op's CamParams (an op made here: its own; a stored op: cam_op_from_file, or its dirty edit) with the ours-only
+   identity fields reset (stored op id, make order, Tab Cutoff link, toolpath group - set at gen_commit) and the tab list emptied (the
+   tabs are saved with the chains: tabs_from_chains -> save_chain, formats/contour_3d_tabcutoff.md 2); its heights evaluated from its
+   record at the new op's chain Z (a stored op: its record; an op made here: the bytes the save writes for it,
+   mcam_op_record_heights); the Linking / Tool page flags from that record. The record bytes CamParams does not hold come from the
+   source's record at save (DT-4: src_op_id, mcam_saveops.c from_src); a source made here from the defaults file: the defaults op's.
+   1 = copied (*TOOL = the part tool of the copied op's slot, -1 = not in the part), 0 = no source (the defaults file's op stays),
+   -1 = the source cannot be read here (WHY): the new op is not made */
+static int prev_op_copy(int *tool, char *why, size_t whyn) {
+    uint8_t *rec = NULL; uint32_t recn = 0;              /* kept in pc_rec: pp_rec points there while the dialog is open */
+    *tool = -1; pc_on = 0; pc_sop = NULL;
+    if (!cfg_prev_op_same_type()) return 0;
+    int st, oc = mcam_save_opcode_for(&pending.p, &st);
+    /* the opcodes this port takes: the 2D ops (the op copied whole). 0x84 and the surface ops (save_opcode_for's 3D codes): DT-3;
+       Engrave 416 (engrave.dll's C-hook: whether it calls InitOperation is NOT DECODED) */
+    if (!oc || oc == 0x84 || oc == 416 || oc == 5 || oc == 7 || oc == 10 || oc == 11 || oc == 12 || oc == 13 || oc == 14 || oc == 15
+        || oc == 39 || oc == 44 || oc == 109 || oc == 131) return 0;
+    int s = newest_op_of(oc, st);
+    if (s == -1) return 0;
+    CamParams src; const CamOp *sop = NULL;
+    if (s >= 0) {
+        const uint8_t *base = NULL; uint32_t bn = 0;
+        sop = camops[s]->edit ? camops[s]->edit : camops[s]; src = sop->p;
+        {   int32_t bid = sop->p.file_op_id > 0 ? sop->p.file_op_id : sop->p.src_op_id;   /* the record its save starts from (DT-4) */
+            if (bid > 0) for (int i = 0; i < F.nops; i++) if (F.ops[i].id == bid && F.ops[i].raw_n == 0x2938) { base = F.ops[i].raw; bn = F.ops[i].raw_n; } }
+        if (!base) { const Op *d = default_op(sop->p.type, mcam_is_metric(&F)); if (d) { base = d->raw; bn = d->raw_n; } }
+        if (!base || bn < 0x900) { snprintf(why, whyn, "no record for %s", cam_op_label(camops[s])); return -1; }
+        rec = malloc(bn); if (!rec) return -1; recn = bn;
+        mcam_op_record_heights(&F, sop, base, bn, rec);
+        for (int i = 0; i < F.ntools; i++) if (F.tools[i].num == src.tool_num) *tool = i;   /* its tool, as open_op_params finds it */
+        for (int i = 0; i < F.ntools; i++) if (F.tools[i].num == src.tool_num && F.tools[i].dia == src.tool_dia && F.tools[i].type == src.tool_type) { *tool = i; break; }
+    } else {
+        int i = -2 - s; const Op *so = &F.ops[i]; const CamOp *ed = op_dirty_edit(i);
+        if (!so->raw || so->raw_n < 0x900) { snprintf(why, whyn, "operation %d has no record", i + 1); return -1; }
+        if (ed) src = ed->p;
+        else { CamOp tmp; memset(&tmp, 0, sizeof tmp);
+            if (!cam_op_from_file(&F, i, &tmp, why, whyn)) return -1;
+            src = tmp.p; for (int c = 0; c < tmp.nchains; c++) cam_chain_free(&tmp.chains[c]); free(tmp.chains); free(tmp.holes); free(tmp.m); }
+        recn = so->raw_n; rec = malloc(recn); if (!rec) return -1;
+        memcpy(rec, so->raw, recn);                      /* a dirty edit: its record with the edit applied (as open_op_params) */
+        if (ed) for (int r = 0; r < ed->p.nrpatch; r++) if ((uint32_t)ed->p.rpatch[r].off + ed->p.rpatch[r].n <= recn) memcpy(rec + ed->p.rpatch[r].off, ed->p.rpatch[r].v, ed->p.rpatch[r].n);
+        int32_t slot; memcpy(&slot, rec + 0x5ac, 4);     /* op +0x544 -> TlMgr::IDBySlot */
+        for (int k = 0; k < F.ntools; k++) if (F.tools[k].slot >= 0 && F.tools[k].slot == slot) { *tool = k; break; }
+    }
+    free(pc_rec); pc_rec = rec; pc_recn = recn; pc_oc = oc; pc_sop = sop; pc_on = 1;
+    double cz = pp_hf.cz;                                /* the new op's chain Z (pp_seed_heights) */
+    int type = pending.p.type;
+    pending.p = src;
+    pending.p.type = type;
+    /* DT-4: the record the new op is saved from - the stored op's own (a stored source, or the stored op an op made here replaces),
+       else the one an op made here was itself copied from (src_op_id), else none (the defaults library's op) */
+    pending.p.src_op_id = sop ? (src.file_op_id > 0 ? src.file_op_id : src.src_op_id) : F.ops[-2 - s].id;
+    pending.p.file_op_id = 0; pending.p.op_seq = 0; pending.p.xf_uid = pending.p.ct_uid = pending.p.ct_parent_uid = pending.p.ct_cutoff_op = 0; pending.p.mg_tp = 0;
+    pending.p.ntab_xy = 0; memset(pending.p.tab_xy, 0, sizeof pending.p.tab_xy); memset(pending.p.tab_ed, 0, sizeof pending.p.tab_ed); memset(pending.p.tab_own, 0, sizeof pending.p.tab_own);
+    planes_set_active(&pending.p);                       /* InitOperationViewsToActivePlanes (l.1773) */
+    heights_from_record(&pending.p, type, oc, pc_rec, pc_recn, cz);
+    if (sop) pp_tp_op(sop);                              /* the Tool page switches: then its own patches (as open_op_params) */
+    return 1;
 }
 /* InitOperation(new, 1, 0, 1, -1, 0, ok) as FUN_180044170 calls it (redo_op_idn = 0: InitOperation is its only writer, mccore refs, and
    only mccore / mcmill name it): with 17028 = y and an op list that is not empty, the copy is list_op_get_prev's (l.330-336; the milling
@@ -1520,13 +1800,15 @@ static int cfg_prev_op_same_type(void) {
 static int cutoff_source(const CamOp *par, CamParams *out, char *why, size_t whyn) {
     if (cfg_prev_op_same_type()) {
         int s = newest_contour_op();
-        if (s >= 0) { const CamOp *o = camops[s]->edit ? camops[s]->edit : camops[s]; *out = o->p; }
+        if (s >= 0) { const CamOp *o = camops[s]->edit ? camops[s]->edit : camops[s]; *out = o->p;
+            out->src_op_id = o->p.file_op_id > 0 ? o->p.file_op_id : o->p.src_op_id; }   /* DT-4: the record its save starts from */
         else if (s <= -2) {
             int i = -2 - s; const CamOp *ed = op_dirty_edit(i);
             if (ed) *out = ed->p;
             else { CamOp tmp; memset(&tmp, 0, sizeof tmp);
                 if (!cam_op_from_file(&F, i, &tmp, why, whyn)) return 0;
                 *out = tmp.p; for (int c = 0; c < tmp.nchains; c++) cam_chain_free(&tmp.chains[c]); free(tmp.chains); free(tmp.holes); free(tmp.m); }
+            out->src_op_id = F.ops[i].id;               /* DT-4 */
         } else { snprintf(why, whyn, "no contour operation to copy"); return 0; }   /* not reached: the parent is one */
     } else {
         double cz = 0;   /* the chain Z as pp_seed_params takes it */
@@ -1579,7 +1861,7 @@ void cutoff_children(CamOp *par) {
     CamOp *n = calloc(1, sizeof *n); if (!n) return;
     n->p = src;
     cutoff_tool_block(&n->p, &par->p);
-    n->p.type = CAM_CONTOUR; n->p.ct_cutoff_op = 1; n->p.ct_parent_uid = par->p.ct_uid; n->p.ct_uid = 0; n->p.file_op_id = 0;
+    n->p.type = CAM_CONTOUR; n->p.ct_cutoff_op = 1; n->p.ct_parent_uid = par->p.ct_uid; n->p.ct_uid = 0; n->p.xf_uid = 0; n->p.file_op_id = 0;
     n->p.tabs = par->p.tabs > 0 ? par->p.tabs : 1;       /* op +0x1318 = 1 */
     /* the parent's tab list, saved with the chains (tabs_from_chains -> save_chain): the tab centres and their own values */
     memcpy(n->p.tab_xy, par->p.tab_xy, sizeof n->p.tab_xy); n->p.ntab_xy = par->p.ntab_xy;
@@ -1595,11 +1877,232 @@ void cutoff_children(CamOp *par) {
     doc_dirty = 1; scene_reupload();
     if (cui_hooks.ops_changed) cui_hooks.ops_changed();
 }
+/* FBM Drill: a stored parent op (opcode 0x88) regenerated - BnciFbmDrill -> FUN_1800d4380 -> FUN_1800d3ca0, then FUN_1800b80c0 with the op existing
+   (formats/fbm_probe_stock_plan.md 1.11 / 1.12; fbm_op_regen, which refuses holes other than the stored ones): the old children leave the list
+   (FUN_180113bd0 CDependentOperations::DetectSpawnedOperationIDs, RemoveOperation each; its "then the group if empty" never applies here:
+   fbm_op_make refuses the ops in groups), a child taken over or made by an earlier regeneration here as well; the parent keeps its place and id
+   (its record and TP records are written anew by the save, mcam_saveops.c); the new children (FUN_1800b8740) go directly after the parent, in the
+   order made (store_ent_assoc appends them, GroupOperations FUN_180115180 re-appends them in its order, FUN_180117310 mm l.198298-198387 moves them
+   to parent index + 1 + i; the save gives them the places after the parent's, mcam_saveops.c). Their toolpath group: mcam_fbm_group (GroupOperations
+   -> FUN_180113010: a new "FBM Drill" group when record +0x158 < 1, else the parent's); the insert arrow then after the last child
+   (OMmoveInsertItem(last child, 1), mm l.197177-197190): in that group. 1 = done; 0 + err (nothing changed) */
+static void fbm_group_taken(const FbmOp *o, int32_t pid) {
+    if (o->grp_new && F.nmga > 0 && F.mga[F.nmga - 1].tid == o->grp) {
+        mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);   /* the tree's group list (as mg_new_op_tp) */
+        mg_fbm_group_journal(o->mgrp, o->rec[0x2360] != 0);   /* ours: the project makes it again in the journal's order (MGTPGF, cui_grpprops.c) */
+    }
+    for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == pid) { F.opgrp[k].tp = o->grp; F.opgrp[k].mg = o->mgrp; }   /* a stored parent: shown in its new group */
+    for (int q = 0; q < F.nops; q++) if (F.ops[q].id == pid && F.ops[q].made && F.ops[q].raw && F.ops[q].raw_n >= 0x5c0) {   /* a parent made here: its record */
+        memcpy(F.ops[q].raw + 0x2f4, &o->grp, 4); memcpy(F.ops[q].raw + 0x5bc, &o->mgrp, 4); }
+    if (o->mgrp == F.grp_id) {                      /* the arrow after the last child (OMmoveInsertItem(last child, 1)): in the FBM group */
+        mg_tp_cur = o->grp; const char *nm = NULL;
+        for (int k = 0; k < F.nlgrp && k < F.ngrp_names; k++) if (F.lgrp[k].id == o->grp) nm = F.grp_names[k];
+        if (nm) snprintf(tp_grp_name, sizeof tp_grp_name, "%s", nm);
+        grp_name_sync();
+    }
+}
+static void fbm_msg(void *u, const char *s) { (void)u; cui_message("FBM Drill", "%s", s); }
+int fbm_regen_index(int i, char *err, size_t errn) {
+    if (i < 0 || i >= F.nops) { snprintf(err, errn, "no such operation"); return 0; }
+    FbmEnv env; memset(&env, 0, sizeof env); env.msg = fbm_msg; env.g = fs_group(); env.mat = fs_material(env.matwhy, sizeof env.matwhy);
+    env.max_rpm = fs_max_rpm(); env.grp_step = F.have_grp ? F.grp_tcfg[2] : 0;
+    int32_t pid = F.ops[i].id; CamOp **ch = NULL; int n = 0;
+    if (ncamops + 64 > MAX_CAMOPS) { snprintf(err, errn, "too many operations"); return 0; }
+    FbmOp *o;
+    if (F.ops[i].made) {   /* a parent made here (fbm_new_op): made again from its record on its solid (record +0x1e88) - the generation is the one a stored
+                              parent's is (fbm_op_regen) with the holes of the solid as it is */
+        int32_t sidn; memcpy(&sidn, F.ops[i].raw + 0x1e88, 4); int si = -1;
+        for (int k = 0; k < F.nsolids; k++) if (F.solids[k].idn == sidn && !F.solids[k].deleted) si = k;
+        if (si < 0) { snprintf(err, errn, "BnciFbmDrill() - invalid solid entity ID!"); return 0; }
+        o = fbm_op_make(&F, F.ops[i].raw, F.ops[i].raw_n, si, &env, &ch, &n, err, errn);
+        if (o) o->made_id = pid;
+    } else o = fbm_op_regen(&F, i, &env, &ch, &n, err, errn);
+    if (!o) return 0;
+    /* GroupOperations: the parent's group now - a parent made here: the group its earlier generation got (its record +0x2f4 above) */
+    int32_t tp = 0; if (F.ops[i].made && F.ops[i].raw_n >= 0x5c0) memcpy(&tp, F.ops[i].raw + 0x2f4, 4);
+    if (!mcam_fbm_group(&F, o, ch, n, tp, err, errn)) { for (int k = 0; k < n; k++) cam_op_free(ch[k]); free(ch); fbm_op_free(o); return 0; }
+    for (int j = 0; j < ncamops; j++) { CamOp *c = camops[j]; int old = c->fbm && ((c->fbm->file_id == pid && pid > 0) || c->fbm->made_id == pid);
+        for (int k = 0; k < o->nold && !old; k++) old = c->p.file_op_id > 0 && c->p.file_op_id == o->old_child[k];
+        if (old) { camops_detach(); camops[j] = camops[--ncamops]; camops_attach(); cam_op_free(c); j--; } }
+    for (int k = 0; k < o->nold; k++) for (int q = 0; q < F.nops; q++) if (F.ops[q].id == o->old_child[k]) { remove_stored_op(o->old_child[k]); gone_add(o->old_child[k]); break; }
+    int pat = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == pid) pat = q;   /* the parent's place after the old children left */
+    for (int k = 0; k < n; k++) { CamOp *c = ch[k]; c->op_index = -1; op_seq_assign(c); add_op_at(c, pat < 0 ? -1 : pat + 1 + k); camops[ncamops++] = c; }
+    free(ch);
+    fbm_group_taken(o, pid);
+    for (int q = 0; q < F.nops; q++) if (F.ops[q].id == pid) { F.ops[q].regen = 0; F.ops[q].stale = 0; }
+    doc_dirty = 1; scene_reupload();
+    if (cui_hooks.ops_changed) cui_hooks.ops_changed();
+    return 1;
+}
+/* edit_operation's edit count after the FBM Drill dialog's OK on parent F.ops[I] (FUN_1800b7230, fbm_op.c fbm_edit_count): a changed op
+   (decomp/mccore_edit_operation.c l.2646-2653: the op's record differs and no "only these fields" class matched - the FBM dialog's stores are in the
+   op +0x11c0.. block and op +0x06, none of the classes' fields, l.1463-2329), or an unchanged one whose count is 0 (l.2708-2766). Applied to the tree
+   op's record and to the parent the save writes (its children's FbmOp, a regeneration's). 1 = the record counted */
+int fbm_count_edit(int i, int changed)
+{
+    if (i < 0 || i >= F.nops || !F.ops[i].raw || F.ops[i].raw_n < 0x2938) return 0;
+    int16_t c; memcpy(&c, F.ops[i].raw + 0x158, 2);
+    if (!changed && c != 0) return 0;
+    fbm_edit_count(F.ops[i].raw);
+    int32_t pid = F.ops[i].id; FbmOp *done[64]; int nd = 0;
+    for (int j = 0; j < ncamops; j++) { FbmOp *o = camops[j]->fbm; if (!o || !((o->file_id == pid && pid > 0) || o->made_id == pid)) continue;
+        int seen = 0; for (int k = 0; k < nd; k++) seen |= done[k] == o;
+        if (!seen && nd < 64) { done[nd++] = o; memcpy(o->rec + 0x158, F.ops[i].raw + 0x158, 2); memcpy(o->rec + 0x104, F.ops[i].raw + 0x104, 4); } }
+    doc_dirty = 1;
+    return 1;
+}
+/* a new FBM Drill op on part solid SOLID with record REC (the FBM Drill dialog's, cui_fbmdlg.c fbmdlg_ok; NULL = the defaults file's op 136) (fbm_op_make): the parent as a tree op made here (F.ops, made = 1, opcode 0x88:
+   Mastercam's op list holds it as an op with no toolpath of its own), its children after it at the end of the list (the save writes them with it,
+   mcam_saveops.c). Mastercam reaches this through the FBM Drill dialog's OK (FUN_1800ca3d0, formats/fbm_probe_stock_plan.md 1.13 / 1.15); also the
+   test step fbmnew:SOLID (REC NULL). 1 = done; 0 + err (nothing changed) */
+int fbm_new_op(int solid, const uint8_t *rec, uint32_t recn, char *err, size_t errn) {
+    if (!loaded) { snprintf(err, errn, "no part"); return 0; }
+    if (ncamops + 64 > MAX_CAMOPS) { snprintf(err, errn, "too many operations"); return 0; }
+    FbmEnv env; memset(&env, 0, sizeof env); env.msg = fbm_msg; env.g = fs_group(); env.mat = fs_material(env.matwhy, sizeof env.matwhy);
+    env.max_rpm = fs_max_rpm(); env.grp_step = F.have_grp ? F.grp_tcfg[2] : 0;
+    CamOp **ch = NULL; int n = 0;
+    FbmOp *o = fbm_op_make(&F, rec, rec ? recn : 0, solid, &env, &ch, &n, err, errn);
+    if (!o) return 0;
+    if (o->recn != 0x2938) { for (int k = 0; k < n; k++) cam_op_free(ch[k]); free(ch); fbm_op_free(o); snprintf(err, errn, "the default op 136 record is not 0x2938 bytes"); return 0; }
+    /* InitOperation's group (SetDefaultOperationGroup: the insert arrow's, mg_new_op_tp as every new op), then GroupOperations' "FBM Drill" group:
+       always a new one for a new op (store_ent_assoc zeroes record +0x158, mcam_fbm_group) */
+    memset(o->rec + 0x158, 0, 2);   /* store_ent_assoc (decomp/mccore_tooladd.c l.7434) */
+    if (!mcam_fbm_group(&F, o, ch, n, mg_new_op_tp(), err, errn)) { for (int k = 0; k < n; k++) cam_op_free(ch[k]); free(ch); fbm_op_free(o); return 0; }
+    fbm_edit_count(o->rec);         /* then FBM_DrillAssoc's edit_operation counts the dialog's OK: +0x158 = 1 (fbm_op.c), so a regeneration keeps the group */
+    uint8_t *raw = malloc(0x2938); memcpy(raw, o->rec, 0x2938); memcpy(raw + 0x1e88, &F.solids[solid].idn, 4);   /* FUN_1800b80c0: record +0x1e88 = the solid's idn */
+    int16_t oc = 0x88; memcpy(raw + 0x6c, &oc, 2);
+    int id = xfop_new_id(); int at = xfop_append_made(id, raw);
+    F.ops[at].regen = 0; snprintf(F.ops[at].type, sizeof F.ops[at].type, "FBM Drill");
+    o->made_id = id;
+    for (int k = 0; k < n; k++) { CamOp *c = ch[k]; c->op_index = -1; op_seq_assign(c); add_op_at(c, -1); camops[ncamops++] = c; }   /* (after the parent: it is last) */
+    free(ch);
+    fbm_group_taken(o, id);
+    doc_dirty = 1; scene_reupload();
+    if (cui_hooks.ops_changed) cui_hooks.ops_changed();
+    return 1;
+}
+/* ---- the project file (ours, formats/fbm_probe_stock_plan.md 1.16): an FBM Drill parent's state (FbmOp: the record the save writes, the arcs and
+   their tools, the history op's holes and parameters, a regenerated stored parent's id / old children / link, its toolpath group) after the
+   OP lines of its children, the children by their place k in those lines:
+     FBMOP k0 made_id file_id file_link solid solid_idn grp mgrp grp_new nchild seq0 nseq nold narc nhole recn
+     FBMREC hex / FBMSLD hex (0xa8) / FBMOLD id.. / FBMARC tool hex (FBM_ARC_RAW) per arc / FBMHOLE nface (id centre[3]).. per hole / FBMKID k tool_slot n arc..
+   The parent tree op made here is its XFOP line (cui_xformop.c), its group the journal's MGTPGF line (cui_grpprops.c). Nothing is generated on
+   open: the state is the one saved, so the .mcam export / post after a reopen equal the ones before the save (tools/tests/fbm_project_test.sh) */
+static void fbm_hex(FILE *f, const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) fprintf(f, "%02x", b[i]); }
+static int fbm_unhex(const char *h, uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) { unsigned v; while (*h == ' ') h++; if (sscanf(h, "%2x", &v) != 1) return 0; b[i] = (uint8_t)v; h += 2; }
+    return 1;
+}
+void fbm_project_write(FILE *f) {
+    for (int j = 0; j < ncamops; j++) {
+        FbmOp *o = camops[j]->fbm; if (!o) continue;
+        int seen = 0; for (int q = 0; q < j; q++) seen |= camops[q]->fbm == o;
+        if (seen) continue;
+        fprintf(f, "FBMOP %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %u\n", j, o->made_id, o->file_id, o->file_link, o->solid,
+                o->solid >= 0 && o->solid < F.nsolids ? F.solids[o->solid].idn : 0, o->grp, o->mgrp, o->grp_new, o->nchild, o->seq0, o->nseq, o->nold, o->narc, o->nhole, o->recn);
+        fputs("FBMREC ", f); fbm_hex(f, o->rec, o->recn); fputc('\n', f);
+        fputs("FBMSLD ", f); fbm_hex(f, o->sldpar, sizeof o->sldpar); fputc('\n', f);
+        fputs("FBMOLD", f); for (int k = 0; k < o->nold; k++) fprintf(f, " %d", o->old_child[k]); fputc('\n', f);
+        for (int a = 0; a < o->narc; a++) { fprintf(f, "FBMARC %d ", o->arctool ? o->arctool[a] : -1); fbm_hex(f, o->raw[a], FBM_ARC_RAW); fputc('\n', f); }
+        for (int h = 0; h < o->nhole; h++) {
+            fprintf(f, "FBMHOLE %d", o->hole[h].nface);
+            for (int k = 0; k < o->hole[h].nface; k++) fprintf(f, " %llu %.17g %.17g %.17g", (unsigned long long)o->hole[h].face[k], o->hole[h].centre[k][0], o->hole[h].centre[k][1], o->hole[h].centre[k][2]);
+            fputc('\n', f);
+        }
+        for (int q = j; q < ncamops; q++) if (camops[q]->fbm == o) {
+            fprintf(f, "FBMKID %d %d %d", q, camops[q]->p.tool_slot, camops[q]->nholes);   /* + its tool's slot: FBM tools may share a number (QUESTION FBM-T), the OP line names it by number only */ for (int k = 0; k < camops[q]->nholes; k++) fprintf(f, " %d", camops[q]->fbm_arc ? camops[q]->fbm_arc[k] : -1); fputc('\n', f);
+        }
+    }
+}
+/* read back: FbmOps under construction (the last FBMOP line's gets the lines after it), checked by fbm_project_done */
+static struct { FbmOp *o; int sidn, nkid, bad; char why[200]; } fbm_rd[64];
+static int nfbm_rd;
+static void fbm_rd_bad(const char *w) { if (nfbm_rd && !fbm_rd[nfbm_rd - 1].bad) { fbm_rd[nfbm_rd - 1].bad = 1; snprintf(fbm_rd[nfbm_rd - 1].why, sizeof fbm_rd[0].why, "%s", w); } }
+int fbm_project_read(const char *ln, CamOp *(*camop_of_k)(int, void *), void *ctx) {
+    if (!strncmp(ln, "FBMOP ", 6)) {
+        int k0, sidn; unsigned recn; FbmOp t; memset(&t, 0, sizeof t);
+        if (nfbm_rd >= 64 || sscanf(ln + 6, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %u", &k0, &t.made_id, &t.file_id, &t.file_link, &t.solid, &sidn, &t.grp, &t.mgrp,
+                                    &t.grp_new, &t.nchild, &t.seq0, &t.nseq, &t.nold, &t.narc, &t.nhole, &recn) != 16 || recn > (1u << 20) || t.narc < 0 || t.narc > 4096
+            || t.nhole < 0 || t.nhole > 4096 || t.nold < 0 || t.nold > 64) { printf("project: a bad FBMOP line\n"); return 1; }
+        FbmOp *o = calloc(1, sizeof *o); *o = t; o->recn = recn; o->rec = calloc(1, recn ? recn : 1);
+        o->raw = calloc((size_t)o->narc + 1, FBM_ARC_RAW); o->arctool = calloc((size_t)o->narc + 1, sizeof *o->arctool);
+        o->hole = calloc((size_t)o->nhole + 1, sizeof *o->hole);
+        o->sldop = fbm_sldop_write; o->sldrw = fbm_sldop_rewrite;   /* as fbm_op_make sets them */
+        o->narc = o->nhole = 0; o->nold = 0;                  /* counted up by the lines below, checked against the FBMOP line's at the end */
+        fbm_rd[nfbm_rd].o = o; fbm_rd[nfbm_rd].sidn = sidn; fbm_rd[nfbm_rd].nkid = 0; fbm_rd[nfbm_rd].bad = 0; fbm_rd[nfbm_rd].why[0] = 0;
+        fbm_rd[nfbm_rd].o->nwritten = t.narc; fbm_rd[nfbm_rd].o->state = t.nhole; fbm_rd[nfbm_rd].o->link = t.nold;   /* (the expected counts; reset in done) */
+        nfbm_rd++;
+        return 1;
+    }
+    if (!nfbm_rd) return 0;
+    FbmOp *o = fbm_rd[nfbm_rd - 1].o;
+    if (!strncmp(ln, "FBMREC ", 7)) { if (!fbm_unhex(ln + 7, o->rec, o->recn)) fbm_rd_bad("its record line is short"); return 1; }
+    if (!strncmp(ln, "FBMSLD ", 7)) { if (!fbm_unhex(ln + 7, o->sldpar, sizeof o->sldpar)) fbm_rd_bad("its detection parameters line is short"); return 1; }
+    if (!strncmp(ln, "FBMOLD", 6)) { const char *p = ln + 6; char *e; for (;;) { long v = strtol(p, &e, 10); if (e == p || o->nold >= 64) break; o->old_child[o->nold++] = (int32_t)v; p = e; } return 1; }
+    if (!strncmp(ln, "FBMARC ", 7)) {
+        int tl, pos = 0;
+        if (o->narc >= o->nwritten || sscanf(ln + 7, "%d %n", &tl, &pos) != 1 || !fbm_unhex(ln + 7 + pos, o->raw[o->narc], FBM_ARC_RAW)) { fbm_rd_bad("a bad arc line"); return 1; }
+        o->arctool[o->narc++] = tl; return 1;
+    }
+    if (!strncmp(ln, "FBMHOLE ", 8)) {
+        const char *p = ln + 8; char *e; long nf = strtol(p, &e, 10);
+        if (o->nhole >= o->state || e == p || nf < 0 || nf > 4096) { fbm_rd_bad("a bad hole line"); return 1; }
+        p = e; uint64_t *id = calloc((size_t)nf + 1, sizeof *id); double (*c)[3] = calloc((size_t)nf + 1, sizeof *c);
+        for (long k = 0; k < nf; k++) {
+            unsigned long long v = strtoull(p, &e, 10); if (e == p) { fbm_rd_bad("a short hole line"); break; } id[k] = v; p = e;
+            for (int q = 0; q < 3; q++) { c[k][q] = strtod(p, &e); if (e == p) { fbm_rd_bad("a short hole line"); break; } p = e; }
+        }
+        o->hole[o->nhole].nface = (int)nf; o->hole[o->nhole].face = id; o->hole[o->nhole].centre = (const double (*)[3])c; o->nhole++;
+        return 1;
+    }
+    if (!strncmp(ln, "FBMKID ", 7)) {
+        const char *p = ln + 7; char *e; int k = (int)strtol(p, &e, 10); p = e; int slot = (int)strtol(p, &e, 10); p = e; int nh = (int)strtol(p, &e, 10); p = e;
+        CamOp *c = camop_of_k(k, ctx);
+        if (!c) { fbm_rd_bad("a child operation was not read back"); return 1; }
+        if (c->nholes != nh || c->fbm) { fbm_rd_bad("a child operation's holes differ from the saved ones"); return 1; }
+        int *a = calloc((size_t)nh + 1, sizeof *a);
+        for (int q = 0; q < nh; q++) { a[q] = (int)strtol(p, &e, 10); if (e == p || a[q] < -1 || a[q] >= o->nwritten) { fbm_rd_bad("a bad child line"); break; } p = e; }
+        free(c->fbm_arc); c->fbm_arc = a; c->fbm = o; fbm_rd[nfbm_rd - 1].nkid++;
+        if (slot > 0) { int ok = 0; for (int t = 0; t < F.ntools; t++) ok |= F.tools[t].slot == slot && F.tools[t].num == c->p.tool_num;
+            if (ok) c->p.tool_slot = slot; else fbm_rd_bad("a child's tool slot is not in the tool list"); }
+        return 1;
+    }
+    return 0;
+}
+/* the FbmOps read: checked (counts, the solid by its idn, the parent op, the group), then kept by their children; a bad one is dropped - its
+   children stay plain Drill ops - and SAID (a message), never silently */
+void fbm_project_done(void) {
+    for (int r = 0; r < nfbm_rd; r++) {
+        FbmOp *o = fbm_rd[r].o; char *why = fbm_rd[r].why; int bad = fbm_rd[r].bad;
+        if (!bad && (o->narc != o->nwritten || o->nhole != o->state || o->nold != o->link)) { bad = 1; snprintf(why, 200, "its arc / hole / old-child lines are missing"); }
+        o->nwritten = o->state = o->link = 0;
+        if (!bad && fbm_rd[r].nkid != o->nchild) { bad = 1; snprintf(why, 200, "%d of its %d child operations were read back", fbm_rd[r].nkid, o->nchild); }
+        if (!bad && (o->solid < 0 || o->solid >= F.nsolids || F.solids[o->solid].idn != fbm_rd[r].sidn || F.solids[o->solid].deleted)) { bad = 1; snprintf(why, 200, "its solid is not the saved one"); }
+        int pid = o->made_id > 0 ? o->made_id : o->file_id, pi = -1;
+        for (int q = 0; q < F.nops; q++) if (F.ops[q].id == pid) pi = q;
+        if (!bad && (pi < 0 || F.ops[pi].opcode != 0x88)) { bad = 1; snprintf(why, 200, "its parent operation %d is not in the list", pid); }
+        if (!bad && o->grp > 0) {   /* its toolpath group: made again by the journal (MGTPGF) or the part's */
+            int have = 0; for (int a = 0; a < F.nmga; a++) have |= F.mga[a].tid == o->grp;
+            for (int k = 0; k < F.nlgrp; k++) have |= F.lgrp[k].id == o->grp;
+            if (!have) { bad = 1; snprintf(why, 200, "its toolpath group %d was not made again", o->grp); }
+        }
+        if (bad) {
+            for (int j = 0; j < ncamops; j++) if (camops[j]->fbm == o) { camops[j]->fbm = NULL; free(camops[j]->fbm_arc); camops[j]->fbm_arc = NULL; }
+            cui_message("Open", "apprenticeCAM: an FBM Drill operation of the project could not be read back (%s): its children are kept as plain Drill operations.", why);
+            fbm_op_free(o); continue;
+        }
+        for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == pid) { F.opgrp[k].tp = o->grp; F.opgrp[k].mg = o->mgrp; }   /* a stored parent: in its group (fbm_group_taken) */
+        F.ops[pi].regen = 0; snprintf(F.ops[pi].type, sizeof F.ops[pi].type, "FBM Drill");
+    }
+    nfbm_rd = 0;
+}
 /* regenerate one operation in place (its tree position is kept) */
 int camop_regen(CamOp *op) {
     free(op->m); op->m = NULL; op->nm = 0;
     pp_engrave_ask(op);
-    if (!cam_generate(&F, op)) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(op), op->error); return 0; }
+    int ok = cam_generate(&F, op);
+    gen_report(op, ok);                                  /* T1 */
+    if (!ok) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(op), op->error); return 0; }
     if (op->warning[0]) snprintf(cam_msg, sizeof cam_msg, "%s: warning: %s", cam_op_label(op), op->warning);   /* dec1 (ours) */
     camops_detach(); camops_attach(); doc_dirty = 1; scene_reupload();
     cutoff_children(op);
@@ -1695,7 +2198,7 @@ void op_ctl_dump(void) {
     if (pp_page_pic(&pending.p, pg, &x, &y, &w, &h, pf, sizeof pf)) printf("      picture %s at %d,%d %dx%d\n", pf, x, y, w, h);
     if (pg == PG_TOOL) {
         TpCtl c[64]; int n = tp_ctls(c, 64);
-        for (int i = 0; i < n; i++) { char v[160] = ""; if (c[i].kind == TPK_RO || c[i].kind == TPK_EDIT || c[i].kind == TPK_TEXTBOX) tp_ctl_text(c[i].id, v, sizeof v);
+        for (int i = 0; i < n; i++) { char v[160] = ""; if (c[i].kind == TPK_RO || c[i].kind == TPK_EDIT || c[i].kind == TPK_TEXTBOX || c[i].kind == TPK_TRACK) tp_ctl_text(c[i].id, v, sizeof v);
             if (c[i].kind == TPK_CHECK) snprintf(v, sizeof v, "%d", tp_ctl_check(c[i].id)); if (c[i].kind == TPK_COMBO) snprintf(v, sizeof v, "%s", TP_DIR[tp_ctl_combo()]);
             printf("      ctl kind %d id %d at %d,%d %dx%d \"%s\"%s = %s\n", c[i].kind, c[i].id, c[i].x, c[i].y, c[i].w, c[i].h, c[i].text, c[i].ref < 0 ? " (grey)" : "", v); }
         int idx[4096], nr = tp_rows(idx, 4096);          /* the shown rows in their order (filter, sort): list = the part tool's index */
@@ -1726,7 +2229,9 @@ void op_ctl_dump(void) {
    rule), lkclick:X,Y,Z, snapw:X,Y,Z; dirty operations through cui_dirty_script: tpseldirty, tpregen, tpregendirty, dirtyopt:0|1,
    dirtyok, dirtycancel, dirtydump). 1 = handled. */
 int cui_op_script(const char *st, const char *arg) {
-    if (cui_hco_script(st, arg)) return 1;             /* hco:ID[=V] / hcodump / hcoshow (cui_hstchopt.c) */
+    if (cui_hco_script(st, arg)) return 1;
+    if (cui_hcd_script(st, arg)) return 1;             /* hcd:ID / hcddump (cui_hstprvw.c) */
+    if (cui_cm_script(st, arg)) return 1;              /* cmgeom / cmrole / cm / cmclick / cmdrop / cmrename / cmpick / cmdump (cui_chainmgr.c) */             /* hco:ID[=V] / hcodump / hcoshow (cui_hstchopt.c) */
     if (cui_planes_script(st, arg)) return 1;          /* plsel / plrow / plok / plcopy / plwofs / upl* / pldump (cui_planes.c) */
     if (cui_dirty_script(st, arg)) return 1;
     if (cui_defaults_script(st, arg)) return 1;          /* Q19: dflsave / dflreset / dflrestore:N / dflyes / dflno / dfldump (cui_defaults.c) */
@@ -1746,7 +2251,7 @@ int cui_op_script(const char *st, const char *arg) {
             else if (cam_chain(&F, en, cfg_chain_tol, &cchains[ncchains])) ncchains++;   /* chain_tol (config 1001) */
         }
         open_params();
-        if (script_tool >= 0 && script_tool < F.ntools) { tool_choice = script_tool; fs_from_source(&pending.p, &F.tools[script_tool]); script_tool = -1; }
+        if (script_tool >= 0 && script_tool < F.ntools) { tp_pick(script_tool); script_tool = -1; }   /* usetool / libtool = the user clicks the tool (OnItemSelect) */
         generate_pending();
         return 1;
     }
@@ -1782,6 +2287,13 @@ int cui_op_script(const char *st, const char *arg) {
             printf("    op%d [%d] %s T%d S%d F%g P%g top %g fin %g clr %g ret %g fp %g r %g file %d patches %d:", j, camops[j]->op_index + 1, camops[j]->name,
                    p->tool_num, p->rpm, p->feed, p->plunge_feed, p->top_z, p->final_z, p->clearance, p->retract_z, p->feed_plane, p->r_plane, p->file_op_id, p->nrpatch);
             for (int k = 0; k < p->nrpatch; k++) { printf(" %x%s=", p->rpatch[k].off, p->rpatch[k].height ? "h" : ""); for (int b = 0; b < p->rpatch[k].n; b++) printf("%02x", p->rpatch[k].v[b]); }
+            printf("\n"); }
+        return 1;
+    }
+    if (IS("opchains")) {                 /* ours (tests): each op's chains - closed flag, entities (index, r = reversed, x = deleted), marks, Dynamic cuts */
+        for (int j = 0; j < ncamops; j++) for (int c = 0; c < camops[j]->nchains; c++) { const Chain *C = &camops[j]->chains[c];
+            printf("    chain %d of op%d: %s n %d marks %d cut %g %g:", c + 1, j, C->closed ? "closed" : "open", C->n, C->nmark, C->cut0, C->cut1);
+            for (int k = 0; k < C->n; k++) printf(" %d%s%s", C->ent[k], C->rev[k] ? "r" : "", C->ent[k] >= 0 && C->ent[k] < F.nents && F.ents[C->ent[k]].type ? "" : "x");
             printf("\n"); }
         return 1;
     }
@@ -1843,7 +2355,11 @@ int cui_op_script(const char *st, const char *arg) {
     if (IS("params") && arg) { open_op_params(atoi(arg) - 1); return 1; }       /* tree row number */
     if (IS("setdepth") && arg) { pending.p.final_z = atof(arg); return 1; }
     if (IS("regen")) { generate_pending(); return 1; }
-    if (IS("show") && arg && !strncmp(arg, "page:", 5)) { pp_page = atoi(arg + 5); return 1; }   /* op dialog page slot (PG_*) */
+    if (IS("show") && arg && !strncmp(arg, "page:", 5)) {   /* op dialog page slot (PG_*) */
+        int to = atoi(arg + 5);
+        if (show_params && pp_page == PG_TOOL && to != PG_TOOL) tp_hem_page(0);   /* ISCAR HEM: OnKillActive_Page / OnSetActive_Page (cui_toolpage.c) */
+        if (show_params && pp_page != PG_TOOL && to == PG_TOOL) tp_hem_page(1);
+        pp_page = to; return 1; }
     /* ours (both apps) */
     if (IS("opdump")) { op_dump(); return 1; }
     if (IS("probedump")) { probe_dump(arg && !strcmp(arg, "props")); return 1; }

@@ -155,11 +155,18 @@ static void otx_geom_row(int i, char *out, size_t n) {
     else if (otx_is_point(oc)) snprintf(out, n, "Geometry -  (%d) point(s)", o->raw ? otx_s32(o, 0x13c) : c ? c->nholes : 0);
     else snprintf(out, n, "Geometry - ");
 }
+/* "POSTING OFF": op +0xe8 = record +0x150 (an op made here: CamParams.post_off) */
+static int otx_post_off(int i) {
+    const CamOp *c = otx_camop(i); if (c) return c->p.post_off != 0;
+    const Op *o = &F.ops[i]; return o->raw && o->raw_n > 0x150 && o->raw[0x150];
+}
 static void otx_path_row(int i, char *out, size_t n) {
     const Op *o = &F.ops[i];
     int a = otx_s32(o, 0xe8), b = otx_s32(o, 0xec);
     double k = o->raw && b > a ? (b - a) / 1024.0 : 0;     /* new ops: no NCI written here -> 0.0K */
-    snprintf(out, n, "Toolpath - %.1fK - Program # %d", k, o->raw ? otx_s32(o, 0x160) : 0);
+    /* InitTvItem case -6 (decomp/opman_tree_all.c l.3160-3162): with op +0xe8 set the size text is replaced by opmanres 3063 "POSTING OFF" */
+    if (otx_post_off(i)) snprintf(out, n, "Toolpath - POSTING OFF - Program # %d", o->raw ? otx_s32(o, 0x160) : 0);
+    else snprintf(out, n, "Toolpath - %.1fK - Program # %d", k, o->raw ? otx_s32(o, 0x160) : 0);
 }
 
 /* Doc file (COpMgrTree::DocFile @180378c70 -> DumpItemArray @1800be160 -> CStringArrayToFile @180440760): line 1 = part

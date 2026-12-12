@@ -1092,3 +1092,67 @@ the 14000 dialog's screen position, quick verify (§13.5), wire Options dialog 1
 pick from an entity), ClueWnd lifetime (until a click), Help (greyed), cutter comp 4105 / Circle 4207 values on the
 Details pages, a page for tool-change motions, Mastercam's handling of a backplot with no motion (nothing said).
 Ours: the message caption is the program name.
+
+## 15. 2026-12-07 fixes (branch bp-test2; the user's test2.mcamui, scenes misc bp_test2_*)
+- **The toolpath display after Backplot closes / with several ops selected.** Cause (ours, not Backplot): scene.c drew and fitted only
+  the toolpath of `sel` (the Toolpaths Manager's anchor op) whenever an op was selected, so with ops 1 + 2 selected only op 1 (the
+  drill) was drawn - before Backplot too; closing Backplot (bp_stop -> scene_reupload) left that filter visible. Mastercam: the display
+  does not follow the selection. COpMgrTree's ctor @180373890 sets +0x7598 (the "display selected only" mode, toggled by
+  OnDisplayBnciButton @1803613e0) = 0; DisplayOperationBnci @18038ff50 sets each op's display flag (+0xd8 / record +0x140) from the
+  selection only when +0x7598 != 0, LoadOperations @18037d500 clears it for unselected ops only then (decomp/opman_tree_all.c); the
+  flag is 1 from init_operation_db (formats/probe.md). Backplot itself only clears `repaint_toolpath` for the session and restores it +
+  `repaint_graphics` at the end (§1.1 steps 4 / 7). Now scene.c filters by op only in mcamui's show:sim playback (TP_OP_FILTERED);
+  drawing and Fit use every op. Not ported: the +0x7598 mode and the per-op display flag (Alt+T, ToolpathDisplaySelectedOperations
+  @18039e4d0) - our `show_tp` is all-or-nothing.
+- **Rapids in Backplot.** With "Display rapid moves" (flag 4) on, the rapids are drawn in bp_rapid_color (§12.3 / §13.2; test2: 152
+  rapid segments, the yellow line at X -49.99) - not reproduced as a bug. Flag 4 is 0 by default (FUN_66d80400), which hides them
+  (FUN_66da6880 RenderSuppress). What differed: Mastercam keeps the toggles between sessions (§4.2: GeometryModel ctor loads
+  BackplotToggles FUN_66d805c0, dtor saves FUN_66d80730); ours reset them at every Backplot. Now backplot.c keeps the 17 bytes from
+  bp_free (dtor) to the next bp_init (ctor) for the process, and (user decision BPT2-1) in backplot.conf of our config folder: the line
+  `Configurations\Variables\BackplotToggles=` + the 17 bytes as hex, read at every Backplot start (FUN_66d805c0's place), written at
+  its end (FUN_66d80730's); missing / malformed = the defaults. Never Mastercam's registry. Test steps bpforget (drop the process copy,
+  as a restart) / bpconf (print the file).
+- **14000 layout.** Cause: the Qt body was the window height minus our caption (139 collapsed) and the ToolpathControl height took 8 px
+  off it, so H - 68 - hh = 4 >= 1 and the tree / tabs were laid out 2 px high under the OK / Help row. Now the body = the client:
+  window (0x8b + SM_CYCAPTION collapsed, >= 500 expanded) - caption - the WS_THICKFRAME sizing frame (template style 0x80cc0040;
+  SM_CYSIZEFRAME 4 + SM_CXPADDEDBORDER 4 per side at 96 dpi, Windows Vista and later) = 123 collapsed; width = the template's 154 DU
+  (MS Sans Serif 8 = 231 px, was 252); H = client - 30; OK / Help 36 x 18 DU (54 x 29); collapsed: H - 68 - hh = -4 -> both panes
+  hidden (§1.4) (the frame metrics: user decision BPT2-2, accepted). 16002 Add point is hidden (no WS_VISIBLE in the 16000 template, style 0x4000008b; no ShowWindow decoded).
+
+## 16. Operations in a tool plane (decoded and ported 2026-12-11)
+
+backplotbnci.dll / backplot.dll (Ghidra project `bp`):
+
+- **E_nci_mill_1013** (draw FUN_67dbde20): view +0x2a (record +0x32) in 1..8: R = the transposed matrix of `get_view_matrix(view)`, else the
+  identity; the pipe's matrix = R x T(origin +0x30) (FUN_67d39320): **world = view_to_world(p + origin)**, as the toolpath display
+  (formats/mx_display.md 2 / 7).
+- **E_nci_mill_1014** (FUN_67dbee30): only when the matrix in force has no rotation: R = its own transposed matrix, the origin kept.
+  Ours takes 1014 for views above 8 (mx_display.md's rule, `mcam_nci_view_rec`); the two differ only for a 1014 that turns a view 1.
+- **The pipe** (NWD::WorldTransformPipe, FUN_66da0f60): on a new matrix the current point goes through the old matrix and the inverse of the
+  new one: it stays where it is in the world.
+- **The tool** (FUN_66d78a00): turned by the matrix of the current motion (FUN_66d5c890, translation cleared) when it has no 5-axis
+  direction.
+- **World or plane coordinates:**
+
+| shown | coordinates | source |
+|---|---|---|
+| path, end points, tool | world | WorldTransformPipe |
+| status bar X / Y / Z | world | FUN_66d62630 <- FUN_66d5c680 (through the pipe) |
+| Info tab Min / Max | world | entity slot +0x130 with the matrix (FUN_67da3110, FUN_66d5e740) |
+| Details tab | tool plane | the entity's own fields (section 7) |
+| Conditional stops X / Y / Z | tool plane | FUN_66d62070 calls the entity directly, no pipe |
+
+**Ours:** `nc_motions_bp` (viewer/nc_post.c): motions in their plane + the planes; `bp_world` (backplot.c) puts them in the world;
+bp_sync_tool turns the tool. An operation made here is asked for in its Tplane (moves, arcs and drill heights), as the NCI Mastercam
+would store. The Info extents use each motion's own plane; Mastercam takes one matrix per visible range (NOT DECODED how the ranges are
+cut, so a selection with several planes may show other numbers there).
+A g 11 operation's tool change stays a world point (measured, mx_display.md 2): Backplot of 5-axis operations is as before.
+NOT PORTED: a lathe 1013's extra centre offset (FUN_67dbde20, op +0x4e8 when op +0x568 == 1).
+
+**Was wrong:** AEROSPACE.mcx-9 op 1 (view 25): motion 4 at -402.3, 75.2, -131.8; now 28108.8, 75.2, 3514.3, on the part. A drill at
+(50, 25, 0) made in the Front plane: drawn along world Z at X50 Y25; now from (50, -25, 0) to (50, 25, 0). Lathe operations were drawn in
+(x, z) record coordinates; now on the part.
+
+**Checks:** `tools/tests/bp_planes_test.sh`: 293 corpus parts, 628 operations (38 in a plane), 5.8 million move ends, each on the toolpath
+display's own points (another reader of the NCI); 3 lathe operations have one end the display does not draw by rule (record +0x40 bit
+0x200). With the planes ignored all 38 fail. Scenes `bp_tilted_stored`, `bp_tilted_drill`, `bp_tilted_planes`.

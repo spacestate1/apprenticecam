@@ -81,6 +81,48 @@ int mpe_pick(int c, int nface, int cur, int f, const double hit[3], const uint8_
     }
     sp_havepos = 0; return 2;
 }
+/* ---- Modify Feature, Create body (FUN_1800ff070) / Remove and create body (FUN_1800ff720), formats/model_prep.md 9.2 (decoded 2026-12-07,
+   branch mf-remove-create). Both: status text sld 838 / 841, the brick's ops file must have op 0 (sld_get_opfile + FUN_18026a1c0(.., 0)), the
+   PK call with heal 0x46a3 and on an error a roll back (FUN_18004f660) and again with 0x46a1, FUN_18004f490(1, err, 0xc9) = sld 201 "Error
+   Processing Solid" on a PK error. Each new body -> PK_ENTITY_copy -> sld_convert_tags_to_mc_ents(1, &copy, 1.0, 1, 0, 0): a new import-style
+   solid (one SldBodyOp = a brick, sld_convert_CArray_tags_to_mc_ents: main level, solidColor - no attribute of the original is copied).
+   - Create body: one list; bodies equal to the original, with check 0x46b7 or sheets are skipped; success = the original still a body
+     (ps_is_body) AND a solid added; else roll back + sld 840 "Could not complete body creation" (caption 839 "Create body from feature").
+     No commit (FUN_1800ff360 calls no FUN_1801ec0a0 for option 0): the original is not touched.
+   - Remove and create body: list A (the original's side: entries == the original skipped, check 0x46b7 / sheets dropped, others new solids),
+     list B (the bodies of the removed faces: a check 0x46b7 / sheet fails the command); success = the original still a body (no new-solid
+     count needed) -> sld_dirty, then FUN_1800ff360's toolpath tracker (FUN_1801fd1e0 / FUN_1801fe5a0 / FUN_1801fc1a0) and the commit
+     FUN_1801ec0a0 exactly as for Remove; failure: roll back + sld 843 "Could not complete body creation or feature removal" (caption 842
+     "Create body from feature and Remove feature").
+   Kernel: sld_mpedit.cpp mpe_feature_bodies (MP-12 b). List A (MF-1, decoded 2026-12-07, model_prep.md 9.2.4): when the healed original falls
+   into several solids, one stays the original and the others become new solids, made before the feature bodies (which one stays: MF-5). */
+static uint8_t *mf_new[64]; static size_t mf_newn[64]; static int mf_nnew;
+static void mf_drop(void) { for (int i = 0; i < mf_nnew; i++) free(mf_new[i]); mf_nnew = 0; }
+int mpe_take_bodies(uint8_t **b, size_t *bn, int cap) {
+    int k = 0; for (int i = 0; i < mf_nnew; i++) { if (k < cap) { b[k] = mf_new[i]; bn[k] = mf_newn[i]; k++; } else free(mf_new[i]); }
+    mf_nnew = 0; return k;
+}
+static uint8_t *mf_bodies(const uint8_t *br, size_t n, const int *faces, int nf, size_t *outn, int *quiet, char *err, size_t errn) {
+    int rm = mpe_mfeat_opt == 2;
+    const char *cap = rm ? "Create body from feature and Remove feature" : "Create body from feature";   /* sld 842 / 839 */
+    const char *fail = rm ? "Could not complete body creation or feature removal" : "Could not complete body creation";   /* sld 843 / 840 */
+    printf("    mp modify feature: %s\n", rm ? "Creating solid body from solid feature and removing feature" : "Creating solid body from solid feature");   /* sld 841 / 838 */
+    mf_drop();
+    uint8_t *orig = NULL; size_t on = 0; char e[200] = "";
+    int na = 0, k = mpe_feature_bodies(br, n, faces, nf, rm ? &orig : NULL, &on, mf_new, mf_newn, 64, &na, e, sizeof e);
+    if (k == -1) cui_message("Error Processing Solid", "Error Processing Solid");   /* FUN_18004f490: the PK call failed (sld 201) */
+    if (k < 0 || (!rm && k == 0)) {                      /* roll back + the box; nothing made */
+        printf("    mp modify feature: %s %d face(s) -> failed (%s)\n", rm ? "remove and create body" : "create body", nf, e[0] ? e : "no solid body");
+        free(orig); mf_drop(); cui_message(cap, "%s", fail); *quiet = 1; *outn = 0; return NULL;
+    }
+    mf_nnew = k;
+    printf("    mp modify feature: %s %d face(s) -> %d new bod%s", rm ? "remove and create body" : "create body", nf, k, k == 1 ? "y" : "ies");
+    if (na) printf(" (the first %d: pieces of the original, list A)", na);
+    for (int i = 0; i < k; i++) { int a, b2; mpk_counts(mf_new[i], mf_newn[i], &a, &b2); printf(" [volume %.6f faces %d edges %d]", mpk_volume(mf_new[i], mf_newn[i]), a, b2); }
+    printf("\n");
+    if (!rm) { *quiet = 1; *outn = 0; return NULL; }   /* Create body: the original untouched (mp_ok adds the bodies only) */
+    *outn = on; return orig;
+}
 /* OK / Enter (FUN_1801f5360 with app+0x302): the commit needs (Flowlines) a face and a position, (Wireframe) a face and curves; else nothing
    is done (*quiet). The kernel result (BRep text) or NULL */
 uint8_t *mpe_apply(int c, const uint8_t *br, size_t n, const int *faces, int nf, size_t *outn, int *quiet, char *err, size_t errn) {
@@ -96,12 +138,12 @@ uint8_t *mpe_apply(int c, const uint8_t *br, size_t n, const int *faces, int nf,
     }
     if (c == MP_MODFEAT) {
         if (nf < 1) { *quiet = 1; return NULL; }
-        if (mpe_mfeat_opt != 1) { snprintf(err, errn, "NOT PORTED: %s (PK_FACE_%s - its heal / output lists NOT DECODED)", mpe_mfeat_opt ? "Remove and create body" : "Create body",
-                                           mpe_mfeat_opt ? "remove_to_solid_bodies" : "make_solid_bodies"); return NULL; }
+        if (mpe_mfeat_opt != 1) return mf_bodies(br, n, faces, nf, outn, quiet, err, errn);
         /* 1 Remove FUN_1800ffb70: PK_FACE_delete_2(faces, heal 0x46a4, retried with 0x46a1), solid pieces united back, other pieces deleted;
            failure -> sld 812 "Could not complete removal" (caption 811 "Remove Feature") */
         uint8_t *r = mpk_delete_faces_heal(br, n, faces, nf, outn, err, errn);
-        if (!r) snprintf(err, errn, "Could not complete removal");
+        if (!r) { cui_message("Error Processing Solid", "Error Processing Solid");   /* FUN_18004f490(1, err, 0xc9): sld 201 for the PK error (MF-4) */
+                  snprintf(err, errn, "Could not complete removal"); }      /* then message_box_ok(sld 812, caption 811) - mpe_name */
         printf("    mp modify feature: remove %d face(s) -> %s\n", nf, r ? "done" : err);
         return r;
     }

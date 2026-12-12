@@ -6,6 +6,7 @@
 #include <string.h>
 #include "platform.h"
 #include <limits.h>
+#include <time.h>
 #include "scene.h"
 #include "toollib.h"
 #include "xt_mesh.h"
@@ -216,17 +217,37 @@ int solid_mode = 1;                               /* 0 off, 1 opaque, 2 transluc
    render_cfg .data mode is 4; the start-up order of the first DoShade* is NOT DECODED). shade_transl = gl_fulltime_translucent: kept
    while the display is wireframe (DoShadeWire leaves it; OnShadeTranslucentToggle 0x1804715f0 flips it only with gl_shading_on). */
 int shade_cfg = 4, shade_transl;
-int scene_render_cfg(void) { return solid_mode ? shade_cfg : 1; }   /* the Dimmed / No Hidden wireframes (render_cfg 2) are not ported */
+/* The wireframe displays (formats/statusbar.md 3): render_cfg 1 = Wireframe, 2 = Dimmed / No Hidden; RENDER_CFG +8 = wire_flags (mastercam.dll
+   LastWireFlags 0x1809af2a0, ReadCfgFile copies RENDER_CFG +8 into it, decomp/units/core_cfgcallers.c:253; mcgeomsld's render_cfg export
+   0x1803b9c50 .data = { 4, 5, 1, ..}: +8 = 1). DoShadeWire (decomp/chain_srfedge_dl3.c:2626): render_cfg = (flags & 4) ? 2 : 1, flags =
+   flags & ~2 | 1; DoShadeWireDimmed 0x18046d7d0: render_cfg 2, flags |= 3; DoShadeWireHidden 0x18046d8f0: render_cfg 2, flags &= ~3
+   (decomp/shade15/handlers.c). Which one is drawn: the GAF draw mode of CallPipeOnList FUN_1801bcb90 (decomp/gafhl/mc_bcb90.c:301) =
+   render_cfg 2 -> 2 (Dimmed) when RENDER_CFG +8 > 0, else 4 (No Hidden) - scene_wire_hidden() */
+int wire_flags = 1; static int wire_cfg = 1;
+int scene_render_cfg(void) { return solid_mode ? shade_cfg : wire_cfg; }
+int scene_wire_hidden(void) { return solid_mode || wire_cfg != 2 ? 0 : wire_flags > 0 ? 2 : 4; }
+/* OnUpdateDisplayWireDimmed 0x180472500 / OnUpdateDisplayWireHidden 0x180472520: checked = render_cfg 2 with flags bit 1 set / clear */
+int scene_wire_dimmed_checked(void) { return scene_render_cfg() == 2 && (wire_flags & 2) != 0; }
+int scene_wire_hidden_checked(void) { return scene_render_cfg() == 2 && (wire_flags & 2) == 0; }
 /* OnShadeWire / OnShadeShaded / OnShadeShadedOutline (cfg 1 / 3 / 4): the display mode, translucency kept */
 void scene_shade(int cfg) {
     if (solid_mode) shade_transl = solid_mode == 2;
+    if (cfg == 1) { wire_cfg = (wire_flags & 4) ? 2 : 1; wire_flags = (wire_flags & ~2) | 1; }   /* DoShadeWire */
     if (cfg < 3) { solid_mode = 0; return; }
     shade_cfg = cfg; solid_mode = shade_transl ? 2 : 1;
 }
+/* DoShadeWireDimmed (dimmed 1) / DoShadeWireHidden (0): shading off, translucency kept (as DoShadeWire) */
+void scene_shade_wire2(int dimmed) {
+    if (solid_mode) shade_transl = solid_mode == 2;
+    solid_mode = 0; wire_cfg = 2;
+    wire_flags = dimmed ? wire_flags | 3 : wire_flags & ~3;
+}
 /* OnShadeToggle (Alt+S, 0x180471590): wireframe -> LastShadedMode 4 ? Outline Shaded : Shaded; shaded -> the wireframe of LastWireFlags
-   (bit 0 clear -> DoShadeWireHidden, bit 1 clear -> DoShadeWire, else DoShadeWireDimmed; LastWireFlags .data 0, ReadCfgFile copies
-   RENDER_CFG +8 into it - its default NOT DECODED, and Dimmed / No Hidden are not ported: plain Wireframe, as before) */
-void scene_shade_toggle(void) { scene_shade(solid_mode ? 1 : shade_cfg == 4 ? 4 : 3); }
+   (bit 0 clear -> DoShadeWireHidden, bit 1 clear -> DoShadeWire, else DoShadeWireDimmed; LastWireFlags = RENDER_CFG +8, start 1, see above) */
+void scene_shade_toggle(void) {
+    if (!solid_mode) { scene_shade(shade_cfg == 4 ? 4 : 3); return; }
+    if (!(wire_flags & 1)) scene_shade_wire2(0); else if (!(wire_flags & 2)) scene_shade(1); else scene_shade_wire2(1);
+}
 /* OnShadeTranslucentToggle: only with shading on */
 void scene_translucent_toggle(void) { if (!solid_mode) return; solid_mode = solid_mode == 2 ? 1 : 2; shade_transl = solid_mode == 2; }
 int scene_force_mesh;                             /* mcamui sets it while the Extrude panel is up: the preview is drawn
@@ -257,7 +278,7 @@ char solid_msg[160];
 const char *scene_solid_msg(void) { return solid_msg; }
 int sel = -1;                                    /* -1 = all ops, else index into F.ops */
 long sim = -1; int playing; float sim_speed = 2000; /* toolpath points per second */
-int bp_tool_on, bp_tool_num; double bp_tool_pos[3]; Tool bp_tool_op;
+int bp_tool_on, bp_tool_num; double bp_tool_pos[3], bp_tool_m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; Tool bp_tool_op;
 int bp_lines_on; const float *bp_lv[2]; int bp_ln[2];
 int bp_draw_cutter, bp_draw_holder, bp_tool_shaded; float bp_tool_rgba[4] = { 1, 1, 1, 1 }, bp_holder_rgba[4] = { 1, 0, 0, 1 }; double bp_spin_deg;
 const float *bp_ep; int bp_nep;
@@ -314,9 +335,19 @@ static int keep_view;
 static float *ovl; static int novl;     /* overlay lines (x y z r g b pairs, world coords) */
 static float *gnt_v, *gnl_v; static int gnt_n, gnl_n;   /* Transform > Dynamic's gnomon (core_ui cui_xdyn.c): triangles x y z nx ny nz r g b a, lines x y z r g b */
 static GLuint gn_prog, gn_vao, gn_vbo; static GLint ugn_mvp, ugn_light;
+/* the 2D HST chain preview (core_ui cui_hstprvw.c; CncGaf::GrMachineRegion, decomp/chn_prvw/grmachineregion.c): vertices x y z r g b a s w
+   (s > 0: a 45 deg hatch, period s and line width w in pixels - SetHatchSpace(2) scales the HatchInfo by the pixel size); the outline
+   segments (object 0, drawn first) with line width hpv_lw, then the triangles. The hatch from gl_FragCoord (its phase is ours) */
+static float *hpv_t, *hpv_l; static int hpv_tn, hpv_ln; static float hpv_lw = 1;
+static GLuint hp_prog, hp_vao, hp_vbo; static GLint uhp_mvp;
 static float *dashv; static int ndash; static float dash_ctr[3];   /* dashed line-style geometry (same layout), stored relative to
                                          dash_ctr (the model centre when set; ours: no per-frame copy); baked by core_ui (screen px) */
 /* a geometry polyline is drawn only on a visible level (draw_ent @1803312e0 LevelData::isVisible, mcam_load.h mcam_level_visible) */
+/* the toolpath display does not follow the Toolpaths Manager selection: COpMgrTree's ctor @180373890 sets +0x7598 (the "display
+   selected only" mode, OnDisplayBnciButton @1803613e0) = 0, so DisplayOperationBnci @18038ff50 leaves every op's display flag (+0xd8,
+   init_operation_db = 1) as it is; the Backplot session (backplot @1800f8bb0) only clears repaint_toolpath while it runs and restores
+   it + repaint_graphics at the end (formats/backplot.md 1.1). The one-op filter is only mcamui's show:sim playback (sim >= 0). */
+#define TP_OP_FILTERED(p) (sim >= 0 && sel >= 0 && (p)->op != F.ops[sel].id)
 #define GEOM_SHOWN(p) (!(p)->blanked && mcam_level_visible(&F, (p)->level))   /* + not blanked (draw_ent's sel bit 0x100 test) */
 static int lock_ctr;                     /* a rotation centre chosen with Alt+F12 stays until a new part is loaded */
 static void pm_build(void); static int pm_dirty, pm_nm, pm_up;   /* the meshes (below) */
@@ -446,6 +477,14 @@ int scene_part_solid_tris(int i, const float **tri) {   /* F.solids[i]'s triangl
     if (i < 0 || i >= solid_nmeshed || i >= F.nsolids || !solid_tfirst || !solid_tn) { *tri = NULL; return 0; }
     *tri = solid_tri + (size_t)solid_tfirst[i] * 18; return solid_tn[i];
 }
+/* solid-mesh: face F (topology order) of F.solids[i] as shaded: its triangles (18 floats each, model units); -1 when the solid has no face ranges
+   or not that many faces (cui_sldchain.c topo: the picks hit the faces the depth test sees) */
+int scene_part_face_tris(int i, int f, const float **tri) {
+    *tri = NULL;
+    if (i < 0 || i >= solid_nmeshed || i >= F.nsolids || !solid_f0 || !solid_nf || !sf_first || f < 0 || f >= solid_nf[i]) return -1;
+    *tri = solid_tri + (size_t)sf_first[solid_f0[i] + f] * 18; return sf_n[solid_f0[i] + f];
+}
+int scene_part_face_count(int i) { return i >= 0 && i < solid_nmeshed && i < F.nsolids && solid_nf ? solid_nf[i] : -1; }
 /* the part's surface entities (F.surfs, SURF_ID): an OCCT mesh per surface (occt_mesh_surf: NURBS only), shaded in the entity's
    colour in the shaded / translucent modes, its boundary edges in that colour in every mode. Mastercam's surface display (the
    shading colours, the wireframe flowlines and their density, the tessellation tolerance) is NOT DECODED: ours, as the solids'
@@ -811,7 +850,41 @@ static void solid_face_ranges(int i, const int *fn, int nfc) {
     if (solid_fcol) solid_fcol[i] = any;
 }
 int (*scene_face_opcol)(int si, int nf, int *col);
+/* solid-mesh (2026-12-10; OURS - Mastercam's display faceting, Parasolid's, is not decoded): a part solid's shaded mesh = its XT translated to
+   OpenCASCADE and meshed by BRepMesh (occt_mesh_xt_display: every face type, surface normals per node), the linear deflection of the imported
+   (STEP) solids above (0.02 mm / 0.001 inch). xt_mesh (planes and cylinders only; its partial cylinders - corner fillets - ear-clipped into long
+   fans cutting inside the surface, "twisted" shading) is left for a face the translator does not give (spliced in, face order kept: xt_faces',
+   which solid_face_ranges / sldtoolp's face numbers follow) and for a solid it refuses or one too slow to translate (> 100 intersection curves,
+   occt_mesh.cpp; the caller). MCAM_XT_MESH=1: xt_mesh only. 0 = not used. */
+static int mesh_xt_occt(int i, const XtSchema *sc) {
+    const Solid *S = &F.solids[i];
+    float *t = NULL; int *fn = NULL, nfc = 0; char e[128] = "";
+    int nt = occt_mesh_xt_display(S->xt, S->xt_size, mcam_is_metric(&F) ? 0.02 : 0.0254, &t, &fn, &nfc, e, sizeof e);
+    if (nt < 0) { if (getenv("MCAM_3D_DEBUG")) fprintf(stderr, "mesh_solids: solid %d: %s - xt_mesh\n", i, e); return 0; }
+    int miss = 0; for (int f = 0; f < nfc; f++) miss += fn[f] < 0;
+    XtMesh m; memset(&m, 0, sizeof m);
+    if (miss && (!xt_mesh(sc, S->xt, S->xt_size, &m) || m.nfaces != nfc || !m.fntri)) { xt_mesh_free(&m); free(t); free(fn); return 0; }
+    int tot = 0; for (int f = 0; f < nfc; f++) tot += fn[f] >= 0 ? fn[f] : m.fntri[f];
+    float *nb = realloc(solid_tri, (size_t)(solid_ntri + tot) * 18 * sizeof(float));
+    if (!nb) { xt_mesh_free(&m); free(t); free(fn); return 0; }
+    solid_tri = nb;
+    float *dst = solid_tri + (size_t)solid_ntri * 18; const float *so = t, *sx = m.tri;
+    int meshed = 0;
+    for (int f = 0; f < nfc; f++) {
+        int k = fn[f] >= 0 ? fn[f] : m.fntri[f];
+        if (fn[f] >= 0) { memcpy(dst, so, (size_t)k * 18 * sizeof(float)); so += (size_t)k * 18; }
+        else memcpy(dst, sx, (size_t)k * 18 * sizeof(float));
+        if (m.fntri) sx += (size_t)m.fntri[f] * 18;
+        dst += (size_t)k * 18; fn[f] = k; meshed += k > 0;
+    }
+    solid_face_ranges(i, fn, nfc);
+    solids_ok++; solid_faces += nfc; solid_meshed += meshed;
+    solid_ntri += tot; if (solid_tn) solid_tn[i] = tot;
+    xt_mesh_free(&m); free(t); free(fn);
+    return 1;
+}
 static void mesh_solids(void) {
+    int mtime = getenv("MCAM_MESH_TIME") != NULL; clock_t mt0 = clock();
     free(solid_tri); solid_tri = NULL; solid_ntri = solid_faces = solid_meshed = solids_ok = 0; solid_msg[0] = 0;
     free(solid_f0); free(solid_nf); free(sf_first); free(sf_n); sf_first = sf_n = NULL; sf_tot = 0;
     free(sf_col); free(solid_fcol); sf_col = NULL; solid_fcol = calloc(F.nsolids + 1, sizeof(int));   /* mp-colors */
@@ -837,6 +910,7 @@ static void mesh_solids(void) {
         }
         XtSchema *sc = find_schema(F.solids[i].xt, F.solids[i].xt_size);
         if (!sc) { snprintf(err, sizeof err, "Parasolid schema file not found (set MCAM_SCHEMA_DIR)"); nfail++; continue; }
+        if (!getenv("MCAM_XT_MESH") && mesh_xt_occt(i, sc)) continue;
         XtMesh m;
         if (!xt_mesh(sc, F.solids[i].xt, F.solids[i].xt_size, &m)) { snprintf(err, sizeof err, "%s", m.error); nfail++; continue; }
         solid_face_ranges(i, m.fntri, m.fntri ? m.nfaces : 0);
@@ -877,6 +951,7 @@ static void mesh_solids(void) {
     }
     snprintf(solid_msg, sizeof solid_msg, "solids: %d/%d meshed, %d/%d faces, %d triangles%s%s", solids_ok, F.nsolids,
              solid_meshed, solid_faces, solid_ntri, nfail ? " - " : "", nfail ? err : "");
+    if (mtime) fprintf(stderr, "mesh_solids: %d solids, %d triangles, %.3f s cpu\n", F.nsolids, solid_ntri, (double)(clock() - mt0) / CLOCKS_PER_SEC);
 }
 
 /* drafting entities (dimensions / notes / labels / leaders, viewer/draft.c - mccore GetDraftWireframe): world lines and filled
@@ -1041,6 +1116,19 @@ void unload_file(void) {
     if (scene_part_changed) scene_part_changed();
 }
 
+/* tests: the toolpath polylines the display draws now, per op (feed / rapid), as the drawing loop filters them */
+void scene_tp_dump(void) {
+    printf("    tpshown");
+    for (int o = 0; o < F.nops; o++) {
+        int nf = 0, nr = 0;
+        for (int i = 0; i < F.npolys; i++) { const Poly *p = &F.polys[i];
+            if (p->kind == K_GEOM || p->op != F.ops[o].id || p->count <= 0 || !show_tp || bp_lines_on || TP_OP_FILTERED(p)) continue;
+            if (scene_tp_hide_id && p->op == scene_tp_hide_id) continue;
+            if (p->kind == K_RAPID) { if (show_rapid) nr++; } else nf++; }
+        printf(" op%d %d/%d", o + 1, nf, nr);
+    }
+    printf(" view %.4f %.4f %.4f\n", vcx, vcy, vht);
+}
 long tp_total(void) {          /* toolpath points in the current selection */
     if (sel >= 0) return F.ops[sel].npts;
     long n = 0; for (int i = 0; i < F.nops; i++) n += F.ops[i].npts; return n;
@@ -1141,6 +1229,14 @@ static void bp_draw_tool(const M4 *mvp, float lx, float ly, float lz) {
         if (part == 0) bp_tool_mesh_add(&v, &n, &cap, orr, ozz, on, 0, tx, ty, tz, SEGS, spin);
         else bp_tool_mesh_add(&v, &n, &cap, hr, hz, hn, 0, tx, ty, tz, SEGS, spin);
         if (!n) { free(v); continue; }
+        if (bp_tool_m[8] < 1 - 1e-12) for (int i = 0; i < n; i++) {   /* a tilted tool plane: turned about the tip */
+            float *q = v + 6 * (size_t)i, t[3] = { tx, ty, tz };
+            double p[3] = { q[0] - tx, q[1] - ty, q[2] - tz }, d[3] = { q[3], q[4], q[5] };
+            for (int k = 0; k < 3; k++) {
+                q[k] = t[k] + (float)(bp_tool_m[k] * p[0] + bp_tool_m[3 + k] * p[1] + bp_tool_m[6 + k] * p[2]);
+                q[3 + k] = (float)(bp_tool_m[k] * d[0] + bp_tool_m[3 + k] * d[1] + bp_tool_m[6 + k] * d[2]);
+            }
+        }
         const float *c = part == 0 ? bp_tool_rgba : bp_holder_rgba;
         if (bp_tool_shaded) {
             if (!bp_tprog) {
@@ -1346,14 +1442,14 @@ void draw_scene(int x, int y, int w, int h) {
     }
     if (!loaded) return;
     /* static geometry + toolpaths via glMultiDrawArrays over the visible polylines */
-    int m = 0;
+    int m = 0, mgeom = 0;
     long budget = sim >= 0 ? sim : LONG_MAX;
     V3 toolpos = { 0 }; int have_tool = 0, curtool = 0;
     for (int i = 0; i < F.npolys && i < capgfirst; i++) {   /* capgfirst: polys added since the last upload have no GPU offset yet */
         const Poly *p = &F.polys[i];
-        if (p->kind == K_GEOM) { if (show_geom && p->count > 0 && GEOM_SHOWN(p) && !dashed_style(p->ln_style) && p->width <= 1) { firsts[m] = gfirst[i]; counts[m++] = p->count; } continue; }   /* count 0 = deleted (undo ent_off): an all-deleted part left an empty buffer that the GL driver crashed on */
+        if (p->kind == K_GEOM) { if (show_geom && p->count > 0 && GEOM_SHOWN(p) && !dashed_style(p->ln_style) && p->width <= 1) { firsts[m] = gfirst[i]; counts[m++] = p->count; mgeom = m; } continue; }   /* count 0 = deleted (undo ent_off): an all-deleted part left an empty buffer that the GL driver crashed on */
         if (!show_tp || bp_lines_on) break;                 /* Backplot draws its own motions (below) */
-        if (sel >= 0 && p->op != F.ops[sel].id) continue;
+        if (TP_OP_FILTERED(p)) continue;
         if (scene_tp_hide_id && p->op == scene_tp_hide_id) continue;   /* Q20: the op dialog's preview is drawn instead (core_ui cui_preview.c) */
         if (budget <= 0) break;
         int c = p->count < budget ? p->count : (int)budget;
@@ -1400,6 +1496,42 @@ void draw_scene(int x, int y, int w, int h) {
         if (ghost) { glDepthMask(GL_TRUE); glDisable(GL_BLEND); } else glDisable(GL_POLYGON_OFFSET_FILL);
         glUseProgram(prog);
     }
+    /* Dimmed / No Hidden (render_cfg 2, formats/statusbar.md 3): the GAF sequences of FUN_1801c11d0 (decomp/gafhl/mc_sequence.c
+       3035-3212, UseSequencedHiddenLines = mcgeomsld .data 0x1803baa8a = 1, no writer) drawn by CallPipeOnList FUN_1801bcb90 (draw mode
+       4 -> DAT_18099fe68, 2 -> DAT_18099fe88). Each command's flags = OglItem::CmdFlags (gafgr 0x10eb2090): bits 0-3 colour writes off
+       (glColorMask), 0x10 depth test off, 0x20 depth writes off, 0x80 blending, 0x200 lighting off. Their items (DspListItem user masks,
+       formats/ui.md: 4 triangles, 2 lines, 8 / 0x10 unflagged / flagged faces):
+       - No Hidden DAT_18099fe68: the faces (0xc, then 0x14) with flags 0xf = depth only; the lines (2) with 0x200 = drawn, depth-tested;
+       - Dimmed DAT_18099fe88: GrAlphaOp 0.25 + GrBlendFuncOp(6, 7) = GL_SRC_ALPHA / GL_ONE_MINUS_SRC_ALPHA (OglCommand::Blend 0x10eac280),
+         the lines (2) with 0xa0 = blended, no depth writes; the faces (4) with 0xf = depth only; the lines (2) with 0 = drawn, depth-tested.
+       (Between the faces and the last lines both append DAT_18099ff48, the edge-blur shader pass (EdgeBlurShaderOp, FBO, quad): NOT
+       PORTED.) Here: wp 0 = the dimmed lines (Dimmed only; the alpha 0.25 as a constant blend alpha - the line shader has no alpha), then
+       the depth-only faces (solids, surfaces, polygon meshes; polygon offset (1, 1) as every GAF face pass, formats/ui.md), then wp 1 =
+       the lines as in Wireframe.
+       The toolpaths (SB-3, decoded; formats/statusbar.md 3.1): the sequences apply only to the view's main list +0x45d0 (FUN_1801bcb90
+       chooses draw mode 2 / 4 for param_2 == +0x45d0 only; its precondition pipe+0x268 == 0 is set by FUN_1801bcb90 itself on screen,
+       1 only in_hardcopy / in_page_setup / in_black_white). The toolpaths are the GrToolpath list +0x45c8, drawn after the repaint
+       FUN_1801dbc80 by FUN_1801be830(view, 0, 0, 0) (FUN_1801dadd0, decomp/mastercam_hidezoom.c:1349) in the default draw mode, no
+       sequence: depth-tested against the faces' depth, so hidden behind a face in both modes. Dimmed only (FUN_1801dbc80
+       decomp/mastercam_hlpaint.c l.141-147, not while backplotting FUN_1800f88b0): before the main list, the toolpath list once more
+       with GrToolpath::SetAlpha(7, 0.5) (FUN_1801d0c80), then alpha 1.0 again - wp 0 below (its depth writes NOT DECODED: ours off).
+       The temporary objects (chain arrows, GrTemp_DrawAll(2) at the start of FUN_1801dbc80) come before any face depth: always
+       seen - ours the overlay, drawn without depth test as before. */
+    int hid = scene_wire_hidden();
+    for (int wp = hid == 2 ? 0 : 1; wp < 2; wp++) {
+    if (wp == 0) { glEnable(GL_BLEND); glBlendColor(0, 0, 0, 0.25f); glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA); glDepthMask(GL_FALSE); }
+    if (wp == 1 && hid) {                           /* the depth-only faces */
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1, 1);
+        glUseProgram(mprog);
+        glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl); glUniform1f(um_tintz, 0);
+        if (mesh_verts) { glBindVertexArray(mvao); glDrawArrays(GL_TRIANGLES, 0, mesh_verts); }
+        if (surf_ntri && show_geom) { glBindVertexArray(svao); for (int i = 0; i < surf_nmeshed; i++) if (surf_tn[i] && surf_shown(i)) glDrawArrays(GL_TRIANGLES, surf_tfirst[i] * 3, surf_tn[i] * 3); }
+        if (F.nmeshes && show_geom) { pm_upload(); if (pm_ntri) { glBindVertexArray(pmvao); for (int i = 0; i < pm_nm; i++) if (pm_n[i] && pm_shown(i)) glDrawArrays(GL_TRIANGLES, pm_first[i] * 3, pm_n[i] * 3); } }
+        glUseProgram(prog);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
     if (F.nsurfs && show_geom) { build_surf_wire(); upload_surf_wire(); }
     if (surf_nseg && show_geom) {                  /* their wireframe (flowlines / outline) */
         glBindVertexArray(sevao); glDrawArrays(GL_LINES, 0, surf_nseg * 2);
@@ -1424,7 +1556,7 @@ void draw_scene(int x, int y, int w, int h) {
             for (int i = 0; i < pm_nm; i++) if (pm_n[i] && pm_shown(i)) glDrawArrays(GL_LINES, pm_first[i] * 6, pm_n[i] * 6);
         }
     }
-    if (vf_n) {                                   /* the verify stock mesh (lit like the solids, depth-tested) */
+    if (vf_n && wp == 1) {                        /* the verify stock mesh (lit like the solids, depth-tested) */
         glUseProgram(mprog);
         glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl);
         glUniform4f(um_color, vf_rgb[0], vf_rgb[1], vf_rgb[2], 1);
@@ -1456,7 +1588,8 @@ void draw_scene(int x, int y, int w, int h) {
     }
     glBindVertexArray(vao);
     glLineWidth(theme ? 1.8f : 1.4f);
-    if (m) glMultiDrawArrays(GL_LINE_STRIP, firsts, counts, m);
+    if (wp == 0 ? mgeom : m) glMultiDrawArrays(GL_LINE_STRIP, firsts, counts, wp == 0 ? mgeom : m);
+    if (wp == 0 && m > mgeom) { glBlendColor(0, 0, 0, 0.5f); glMultiDrawArrays(GL_LINE_STRIP, firsts + mgeom, counts + mgeom, m - mgeom); glBlendColor(0, 0, 0, 0.25f); }   /* Dimmed: the toolpaths at alpha 0.5 (FUN_1801d0c80) */
     if (show_geom) {                                 /* wider entities (ent +0x10, set_gl_width: the overload's own scaling NOT DECODED -
                                                         ours: this program's base width + (width - 1) px) */
         float base = theme ? 1.8f : 1.4f;
@@ -1475,6 +1608,8 @@ void draw_scene(int x, int y, int w, int h) {
     glLineWidth(1.0f);
     if (show_geom) draft_draw(ctrx, ctry, ctrz);       /* drafting entities */
     if (show_geom) draw_point_markers();
+    if (wp == 0) { glDepthMask(GL_TRUE); glDisable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); }
+    }
     if (bp_lines_on) {                               /* Backplot motions (formats/backplot.md 12.3) */
         glLineWidth(theme ? 1.8f : 1.4f);
         for (int s = 0; s < 2; s++) if (bp_ln[s] > 0) {
@@ -1556,6 +1691,40 @@ void draw_scene(int x, int y, int w, int h) {
         glLineWidth(1.5f);
         draw_dynamic(buf, n, GL_LINES);
         glLineWidth(1.0f);
+    }
+    if (hpv_tn || hpv_ln) {                              /* the 2D HST chain preview (Tessellate: fill, hatch, outline per object, in order) */
+        if (!hp_prog) {
+            const char *vs = "#version 330 core\nlayout(location=0) in vec3 pos; layout(location=1) in vec4 col; layout(location=2) in vec2 ht;\n"
+                             "uniform mat4 mvp; out vec4 c; out vec2 h; void main(){ c = col; h = ht; gl_Position = mvp * vec4(pos,1); }\n";
+            const char *fs = "#version 330 core\nin vec4 c; in vec2 h; out vec4 o;\n"
+                             "void main(){ if (h.x > 0.0) { float t = mod((gl_FragCoord.x - gl_FragCoord.y) * 0.70710678, h.x); if (t >= h.y) discard; } o = c; }\n";
+            hp_prog = glCreateProgram();
+            glAttachShader(hp_prog, shader(GL_VERTEX_SHADER, vs)); glAttachShader(hp_prog, shader(GL_FRAGMENT_SHADER, fs));
+            glLinkProgram(hp_prog);
+            uhp_mvp = glGetUniformLocation(hp_prog, "mvp");
+            glGenVertexArrays(1, &hp_vao); glGenBuffers(1, &hp_vbo);
+            glBindVertexArray(hp_vao); glBindBuffer(GL_ARRAY_BUFFER, hp_vbo);
+            glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, (void *)0);
+            glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 36, (void *)12);
+            glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 36, (void *)28);
+        }
+        glUseProgram(hp_prog); glUniformMatrix4fv(uhp_mvp, 1, GL_FALSE, mvp.m);
+        glBindVertexArray(hp_vao); glBindBuffer(GL_ARRAY_BUFFER, hp_vbo);
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
+        for (int pass = 0; pass < 2; pass++) {
+            int ln = pass == 0, n = ln ? hpv_ln : hpv_tn; const float *src = ln ? hpv_l : hpv_t;   /* object 0 (the outline only) is added first */
+            if (!n) continue;
+            float *tv = malloc((size_t)n * 36);
+            if (!tv) continue;
+            for (int i = 0; i < n; i++) { memcpy(tv + i * 9, src + i * 9, 36); tv[i * 9] -= ctrx; tv[i * 9 + 1] -= ctry; tv[i * 9 + 2] -= ctrz; }
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)n * 36, tv, GL_STREAM_DRAW);
+            if (ln) glLineWidth(hpv_lw);
+            glDrawArrays(ln ? GL_LINES : GL_TRIANGLES, 0, n);
+            if (ln) glLineWidth(1.0f);
+            free(tv);
+        }
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        glUseProgram(prog);
     }
     if (novl) {                                          /* selection / chaining overlay on top of everything */
         float *tv = malloc((size_t)novl * 24);
@@ -1909,7 +2078,7 @@ void view_fit(int animate) {
         const Poly *p = &F.polys[i];
         if (p->kind == K_GEOM && !GEOM_SHOWN(p)) continue;   /* FUN_180320770 walks the display list: visible levels only (mcam_load.h) */
         if (p->kind != K_GEOM) {                          /* fit_toolpath 1: + the displayed toolpaths' backplot */
-            if (!fit_toolpath || !show_tp || (sel >= 0 && p->op != F.ops[sel].id) || (p->kind == K_RAPID && !show_rapid)) continue;
+            if (!fit_toolpath || !show_tp || TP_OP_FILTERED(p) || (p->kind == K_RAPID && !show_rapid)) continue;   /* as the drawing */
         }
         for (int j = 0; j < p->count; j++) { V3 q = F.pts[p->first + j]; ACC(q.x, q.y, q.z); }
     }
@@ -2066,6 +2235,11 @@ void scene_set_gnomon(const float *tri, int nt, const float *lin, int nl) {
     free(gnt_v); gnt_v = NULL; gnt_n = 0; free(gnl_v); gnl_v = NULL; gnl_n = 0;
     if (nt > 0 && (gnt_v = malloc((size_t)nt * 40))) { memcpy(gnt_v, tri, (size_t)nt * 40); gnt_n = nt; }
     if (nl > 0 && (gnl_v = malloc((size_t)nl * 24))) { memcpy(gnl_v, lin, (size_t)nl * 24); gnl_n = nl; }
+}
+void scene_set_hpv(const float *tri, int nt, const float *lin, int nl, float lw) {
+    free(hpv_t); hpv_t = NULL; hpv_tn = 0; free(hpv_l); hpv_l = NULL; hpv_ln = 0; hpv_lw = lw > 0 ? lw : 1;
+    if (nt > 0 && (hpv_t = malloc((size_t)nt * 36))) { memcpy(hpv_t, tri, (size_t)nt * 36); hpv_tn = nt; }
+    if (nl > 0 && (hpv_l = malloc((size_t)nl * 36))) { memcpy(hpv_l, lin, (size_t)nl * 36); hpv_ln = nl; }
 }
 void scene_set_overlay(const float *v, int n) {
     free(ovl); ovl = NULL; novl = 0;

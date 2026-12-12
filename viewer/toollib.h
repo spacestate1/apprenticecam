@@ -45,6 +45,8 @@ int tool_outline(const Tool *t, double *r, double *z, int max);
    1 = found */
 int tool_new(Tool *t, int type, double dia, int num, int metric);
 int toollib_catalog_materials(char (*names)[32], int max);   /* DatabaseCatalog.tooldb tool materials by name */
+typedef struct { unsigned char id[16]; char name[64]; } TlMfr;
+int toollib_catalog_manufacturers(TlMfr *o, int max);   /* the Tool Wizard's "Manufacturer name:" items (CatalogDataManager.GetManufacturers) */
 typedef struct { char name[64]; double dia, flute, oal, shank, drill_dia, drill_len, thread_info; } StdSize;
 int toollib_catalog_sizes(int type, int metric, StdSize **out);   /* wizard standard sizes; caller frees *out */
 

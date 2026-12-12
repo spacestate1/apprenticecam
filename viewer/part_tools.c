@@ -85,6 +85,8 @@ typedef struct Obj {
     int kind, leaf;
     uint8_t id[16]; char name[128], desc[128]; int slot;            /* TlObject (3.1); slot -1 = none */
     int is_metric;                                                  /* TlAssemblyItem +0x84 (3.2) */
+    uint8_t mfr[16]; int has_mfr;                                   /* TlAssemblyItem +0xf0 manufacturer's TlObject ID (formats/iscar_hem.md 6) */
+    int var_pitch;                                                  /* TlToolMill +0x86a GetIsVariablePitch (3.4 #27) */
     double *prof; int nprof, prof_arc;                              /* stored TlProfile (3.7): nprof lines (x0, y0, x1, y1) */
     int is_line; double seg[5];                                     /* TlProfileLine / ArcSegment (3.7) */
     const uint8_t *legacy; int num, station; char mfg[128];         /* TlTool (3.3) */
@@ -96,6 +98,7 @@ typedef struct Obj {
     double sec_corner_r, sec_chamfer, sec_chamfer_angle, drill_dia, drill_len, pilot_dia, pilot_len, shift;
     double lower_r, upper_r, lower_taper, upper_taper, relief_taper, barrel_len, profile_r;
     uint8_t tool_id[16], holder_id[16]; double stickout;             /* TlAssembly (3.9) */
+    int mgroup;                                                     /* TlTool +0x138 / TlAssembly +0x4c MachineGroup */
     double sfm_adj, fpt_adj; int is_rough, is_finish, cycle;        /* op params (3.8) */
     double step[4], peck1, peck2, peck_clear, chipbreak, dwell;
 } Obj;
@@ -222,18 +225,24 @@ static void lev(Ar *a, Obj *o, int l, int v) {
             for (int k = 0; k < 3; k++) cstr(a, NULL, 0);
             i32(a); o->is_metric = u8(a); raw(a, NULL, 32); guid_list(a);
             u8(a); u8(a); f64(a); f64(a);
-            stored_profile(a, o); if (u8(a)) read_object(a);
+            stored_profile(a, o);
+            if (u8(a)) { Obj *m = read_object(a); if (m) { memcpy(o->mfr, m->id, 16); o->has_mfr = 1; } }   /* +0xf0 manufacturer */
             embedded(a, CH_LOCATOR); embedded(a, CH_GFILES); u8(a);
             return;
         }
         if (v != 7 && v != 9) break;
         for (int k = 0; k < 4; k++) cstr(a, NULL, 0);                     /* catalog id, location, image, geometry file */
         i32(a); o->is_metric = u8(a);                                       /* +0x80 quantity, +0x84 IsMetric */
-        raw(a, NULL, v == 7 ? 64 : 32);                                     /* GUIDs +0x88, (+0x118,) +0xa0, (manufacturer) */
+        raw(a, NULL, v == 7 ? 48 : 32);                                     /* GUIDs +0x88, (+0x118,) +0xa0 */
+        if (v == 7) {                                                       /* V2 tail: the manufacturer ID; non-null = the object at +0xf0 with that ID */
+            static const uint8_t z[16]; raw(a, o->mfr, 16); o->has_mfr = memcmp(o->mfr, z, 16) != 0; }
         guid_list(a);                                                       /* +0x100 */
         u8(a); raw(a, NULL, 16); u8(a); f64(a); f64(a);                     /* +0x85, +0xb8, +0x86, gauge dia / length */
         { int32_t k = i32(a); if (k > 0) raw(a, NULL, (size_t)k); }         /* +0x68 model data */
-        if (v == 9) { stored_profile(a, o); if (u8(a)) read_object(a); }   /* +0xe0 stored profile, +0xf0 manufacturer */
+        if (v == 9) {                                                       /* +0xe0 stored profile, +0xf0 manufacturer (a TlManufacturer: its TlObject ID) */
+            stored_profile(a, o);
+            if (u8(a)) { Obj *m = read_object(a); if (m) { memcpy(o->mfr, m->id, 16); o->has_mfr = 1; } }
+        }
         return;
     case L_TlTool:              /* 3.3 v13 TlTool::DeserializeV13 0x1807511b0; v15 writer 0x1807547b0; v17 (2018, spec 12) = v15 + embedded TlAccessoryCollection */
         if (v != 13 && v != 15 && v != 17) break;
@@ -241,7 +250,7 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         if (need(a, LEGACY_N)) o->legacy = a->b + a->p;
         raw(a, NULL, LEGACY_N);
         if (v == 13) o->slot = i32(a);                                      /* TlObject::SetSlot */
-        o->num = i32(a); o->station = i32(a); i32(a);                       /* +0x130 ToolNumber, +0x134 ToolStation, +0x138 */
+        o->num = i32(a); o->station = i32(a); o->mgroup = i32(a);           /* +0x130 ToolNumber, +0x134 ToolStation, +0x138 MachineGroup */
         cstr(a, o->mfg, sizeof o->mfg); u8(a); i32(a);                      /* +0x140 MfgToolCode, +0x148 IsCustom, +0x150 */
         if (v >= 15) i32(a);                                                /* +0x14c GeometryLevel */
         if (v == 17) embedded(a, CH_ACCESS);
@@ -261,7 +270,7 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         o->mc_type = i32(a); i32(a); i32(a);                                /* +0x8b8 MCToolType, +0x850, +0x854 */
         o->flutes = (int16_t)u16(a); o->helix_type = i32(a); o->helix_angle = f64(a);   /* +0x858 +0x85c +0x860 */
         cstr(a, o->chuck, sizeof o->chuck);                                 /* +0x848 */
-        raw(a, NULL, 3);                                                    /* +0x86a +0x868 +0x869 */
+        o->var_pitch = u8(a) != 0; raw(a, NULL, 2);                         /* +0x86a IsVariablePitch, +0x868 IsFBMTool, +0x869 IsAggregate */
         raw(a, NULL, v == 10 ? 0x10 + 0x78 : 0x78);                         /* (discarded 16,) +0x8f0 */
         guid_list(a);                                                       /* +0x8c0 */
         if (v == 12 && u8(a)) read_object(a);                               /* +0x8a8 tool grade */
@@ -319,7 +328,7 @@ static void lev(Ar *a, Obj *o, int l, int v) {
                                    DECODED) + embedded TlAccessoryCollection, TlGraphicsFileCollection */
         if (v != 8 && v != 9 && v != 12) break;
         u32(a); raw(a, o->holder_id, 16); raw(a, o->tool_id, 16);           /* +0x48, +0x78 MainHolderID, +0x60 MainToolID */
-        u32(a); u32(a); u32(a); o->stickout = f64(a); u8(a);                /* +0x4c +0x50 +0x54, +0x90 Stickout, +0x58 */
+        o->mgroup = (int32_t)u32(a); u32(a); u32(a); o->stickout = f64(a); u8(a);   /* +0x4c MachineGroup, +0x50 +0x54, +0x90 Stickout, +0x58 */
         if (v == 8) o->slot = i32(a);
         f64(a);                                                             /* +0xa0 MaxRamp */
         if (v == 12) { u8(a); embedded(a, CH_ACCESS); embedded(a, CH_GFILES); }
@@ -458,6 +467,8 @@ static void scpy(char *dst, size_t cap, const char *src) { size_t k = strlen(src
 static void fill(Tool *t, const Obj *T, const Obj *H, const Obj *A) {
     scpy(t->desc, sizeof t->desc, T->desc);                   /* TlObject +0x20 */
     t->is_metric = T->is_metric;                                        /* TlAssemblyItem +0x84 */
+    memcpy(t->mfr, T->mfr, 16); t->has_mfr = T->has_mfr;              /* TlAssemblyItem +0xf0 manufacturer ID (iscar_hem.md 6) */
+    t->var_pitch = T->var_pitch;                                        /* TlToolMill +0x86a */
     scpy(t->mfg_code, sizeof t->mfg_code, T->mfg);            /* TlTool +0x140 */
     t->head_num = T->station;                                           /* TlTool +0x134 */
     t->oal = T->oal; t->shoulder_len = T->sl; t->flute_len = T->fl;     /* TlToolMill (3.4) */
@@ -509,6 +520,8 @@ static void fill(Tool *t, const Obj *T, const Obj *H, const Obj *A) {
         }
     }
     t->stickout = A->stickout;                                          /* TlAssembly +0x90 (spec 5) */
+    memcpy(t->asm_id, A->id, 16); t->has_asm_id = 1;                    /* TlAssembly TlObject ID: TlMgr::GetAssemblies' order (TlID::operator<) */
+    t->asm_mgroup = A->mgroup; t->tool_mgroup = T->mgroup;              /* TlAssembly::GetMachineGroup (+0x4c), op_tool_info +0x274 (TlTool +0x138) */
     scpy(t->assembly, sizeof t->assembly, A->name);
     free(t->holder_rz); t->holder_rz = NULL; t->holder_n = 0; t->holder[0] = 0;
     if (H) {
@@ -903,6 +916,8 @@ static void ww_levels(WW *o, WO *x) {               /* X::Serialize: Base::Seria
         }
     }
 }
+static int guid_less(const uint8_t *a, const uint8_t *b);
+int part_tools_guid_less(const uint8_t *a, const uint8_t *b) { return guid_less(a, b); }
 static int guid_less(const uint8_t *a, const uint8_t *b) {   /* TlID::operator< (tlcore 0x180004741, l.3234) */
     uint32_t a1 = a[0] | a[1] << 8 | a[2] << 16 | (uint32_t)a[3] << 24, b1 = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
     if (a1 != b1) return a1 < b1;

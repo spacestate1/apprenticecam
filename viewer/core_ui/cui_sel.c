@@ -590,8 +590,9 @@ static FeatPack *sld_body_delete_selected(int skip) {
         ExFeat *f = &k->f[k->n++]; f->delb = 1; f->p.target = b; f->p.type = EX_CUT;
         sld_bsel_toggle(b);
     }
+    struct FeatSnap *q = feats_snap_take(); int from = nfeats;
     for (int i = 0; i < k->n; i++) feat_push(&k->f[i]);
-    solids_rebuild();
+    feats_apply_pushed(from); feats_snap_finish(k, q);   /* sld_delete on the current bodies, no replay (cui_feat.c feats_commit) */
     return k;
 }
 void delete_selected_ents(void) {
@@ -900,6 +901,7 @@ int cui_hover_update(float mx, float my, int active) {
     if (sld_hover_update(mx, my)) ch = 1;             /* solid chaining: the solid pick mask is set (cui_sldchain.c) */
     int he = -1, hs = -1, hf = -1, hk = 0, ht = 0;
     if (sb >= 0) { hs = sb; hk = 1; ht = 1; }          /* Select Target Body: the body tag (FUN_180099aa0 type 1) */
+    else if (sld_mode) { if (sld_hover_face(&hk, &hs, &hf)) ht = 1; else hk = 0; }   /* solid chaining: the face tag (FUN_180099aa0 type 4) */
     else if (active && !sld_mode) {                    /* no wireframe pick in the solid chaining */
         int pm = solid_mode == 1 ? ms_sld_pick_mask() : 0, done = 0;
         if (pm && scene_render_cfg() == 3 && sld_tag_hover(pm, mx, my, &hs, &hf, &hk)) { done = 1; ht = 1; }   /* (b) */
@@ -971,6 +973,30 @@ void cui_rotate_free_step(int axm, int lx, int ly_up, int dx, int dy_up, const d
     if (!view_axis_rotate(axm, lx, ly_up, pivot)) view_rotate_free(dx, dy_up, pivot);
     else piv_axis_on = 1;
 }
+
+/* Dynamic Rotation (right-click menu / View, OnViewDynamicRotation @1804729f0 -> FUN_1803aadb0(view, 0x802a, 2) case 0x802a:
+   DAT_18062d900 pairs {0x802a, 8} -> FUN_1801d0b30(view, 8): "TFSINLERDMOCYJH#V-tfsA"[8] = 'D' -> gview_proc("D") (Ghidra
+   2026-12-12, decomp/mastercam_dynrot2.c): DAT_1809a877c = dynamic_orbiting (config 33002) ? -1 free : 0 turntable, then
+   FUN_1801ac500: point_proc with opmanres 1967 "Pick a point to begin dynamics." (no point = nothing changes); the point is the
+   pivot (DAT_1809a8890); opmanres 1968 "Click a mouse button when done."; read_immed_cur_pos loop: every cursor move runs
+   FUN_1801cf670 = the middle-drag RotateObject (FUN_1801b0bd0 with the same mode, Ctrl / X / Y / Z axis keys in free mode)
+   until a mouse button; then the view is kept (SetGrView). */
+int dynrot_phase; static double dynrot_piv[3]; static int dynrot_free;
+void dynrot_start(void) { dynrot_phase = 1; snprintf(cam_msg, sizeof cam_msg, "Pick a point to begin dynamics."); overlay_dirty = 1; }
+void dynrot_pick(const double p[3], int dyn_free) {
+    if (dynrot_phase != 1) return;
+    memcpy(dynrot_piv, p, sizeof dynrot_piv); dynrot_free = dyn_free;
+    view_axis_rotate_begin(dynrot_piv);
+    if (!dyn_free) view_rotate_begin();
+    piv_axm = 0; piv_axis_on = 0;
+    dynrot_phase = 2; snprintf(cam_msg, sizeof cam_msg, "Click a mouse button when done."); overlay_dirty = 1;
+}
+void dynrot_step(int axm, int lx, int ly_up, int dx, int dy_up) {
+    if (dynrot_phase != 2 || (!dx && !dy_up)) return;
+    if (dynrot_free) cui_rotate_free_step(axm, lx, ly_up, dx, dy_up, dynrot_piv);
+    else view_rotate_turntable(dx, dy_up, dynrot_piv);
+}
+void dynrot_end(void) { if (!dynrot_phase) return; dynrot_phase = 0; piv_axis_on = 0; cam_msg[0] = 0; overlay_dirty = 1; }
 
 /* ---- Operations Manager multi-selection (COpMgrTree::Selchanged, ../formats/opmanager_menu.md): a plain click =
    SelectOperation(id, toggle, clear the others); Ctrl+click the same without clearing (toggles the op); Shift+click =

@@ -11,6 +11,12 @@ typedef struct SldNames SldNames;
 SldNames *sld_names_make(const McamFile *F, const Solid *S, int upto, char *why, size_t wn);
 /* the same over ops block RAW (an edited copy of S's: viewer sld_pedit.c); STRICT also checks each op's removed-records list (n3) */
 SldNames *sld_names_make_raw(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, char *why, size_t wn);
+/* ours: how the app runs a long replay (a worker thread with a progress window, viewer-qt mainwindow.cpp): FN(CTX) run to its end, 1; 0 = not run */
+extern int (*sld_slow_hook)(void (*fn)(void *), void *ctx, const char *what);
+int sld_slow_run(void (*fn)(void *), void *ctx, const char *what);   /* through the hook, else directly (0: cancelled) */
+int sld_slow_cancelled(void);                         /* the last run was cancelled */
+void sld_hist_cache_stats(int *hits, int *miss);
+SldNames *sld_names_make_body(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int strict, char *why, size_t wn);   /* for sld_names_body only: no names asked of it */
 struct OcsBody; struct OcsBody *sld_names_body(const SldNames *N);
 /* SPE-2: ops block RAW (an edited copy of S's) replayed without the name check and written with each replayed op's records as the replay made them
    (FUN_1802645c0's matching keeps a stored record's id; new records get new ids); *RENAMED = 1 when any record changed. NULL + why */
@@ -21,6 +27,9 @@ uint64_t sld_names_id(const SldNames *N, int kind, int i, char *why, size_t wn);
 int sld_names_of_id(const SldNames *N, uint64_t id, int *kind, char *why, size_t wn);   /* the face / edge a stored id names, -1 (why) */
 int sld_names_of_id_pt(const SldNames *N, uint64_t id, const double *pt, int *kind, char *why, size_t wn);   /* + FUN_180269310's nearest box centre */
 int sld_names_xt_of_face(const SldNames *N, int f);
+int sld_names_xt_of_edge(const SldNames *N, int e);   /* SLD-EDGE-a: replayed edge -> the stored XT's EDGE node index, 0 none */
+/* SLD-EDGE-a: a stored edge pick (record id + box centre) of part solid S -> the XT EDGE node index, 0 + why */
+int sld_edge_of_pick(const McamFile *F, const Solid *S, uint64_t id, const double pt[3], char *why, size_t wn);
 /* SS-5: a stored face pick (record id + its stored box centre) of part solid S at its toolpath op -> the XT face ordinal (xt_faces), -1 + why.
    A replayable history: the record's face (sld_names_of_id_pt) and its XT face; a brick (one SldBodyOp, then only toolpath ops) whose records
    are all unnamed (FUN_1802656b0: kind 0x34, no refs): FUN_180269310's rule over every face of the XT - the face whose box centre is nearest */

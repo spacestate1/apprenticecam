@@ -21,9 +21,12 @@ typedef struct { double cx, cy, r, a0, sw, tol; int cw; } BArc;   /* cw: the ent
    (xt_mesh.c xt_brep_edges / xt_brep_topo). The slab kernel below stays for builds without OpenCASCADE only (then Extrude refuses). */
 struct OcsBody;
 typedef struct { Slab *s; int n; char name[64]; BArc *arc; int narc; struct OcsBody *occ; uint8_t *xt; size_t xt_n; double xt_scale;
-               int tool; int deleted; } Body;   /* tool: a Boolean's tool body kept as a hidden tool solid (formats/solid_boolean.md): not drawn, picked or snapped;
+               int tool; int deleted; int nobody; } Body;   /* tool: a Boolean's tool body kept as a hidden tool solid (formats/solid_boolean.md): not drawn, picked or snapped;
                                                     deleted: the solid was deleted (an ExFeat delb replayed, formats/solid_delete.md 9): as a tool body, and not written */
-#define BODY_GONE(b) ((b)->tool || (b)->deleted)   /* ours: not drawn, picked, snapped, listed or written */
+#define BODY_GONE(b) ((b)->tool || (b)->deleted || (b)->nobody)   /* ours: not drawn, picked, snapped, listed or written */
+/* nobody: the solid's first op failed at its regeneration - FUN_1802677f0 (decomp/solid_history/h1_read_save_regen.c, Regen branch) deletes
+   the body (PK_ENTITY_delete, body tag 0, rewrite_ent) and keeps the solid entity with its ops: listed in the Solids manager only (SM_LISTED) */
+#define SM_LISTED(b) (!(b)->tool && !(b)->deleted)
 
 enum { EX_CREATE = 0, EX_CUT = 1, EX_BOSS = 2 };              /* P+0x00 (BAML OperationTypeCreateBody/Cut/Boss) */
 enum { EXM_DISTANCE = 0, EXM_THROUGH_ALL = 1 };                /* P+0x10 (BAML DistanceMethodDistance/ThroughAll) */
@@ -66,6 +69,7 @@ typedef struct { int id, caption; } ExErr;
 
 /* sld_extrude: Create makes one new body per group (named `name`); Cut / Boss modify (*bodies)[ep->target].
    tol = system tolerance, metric = part units (Through all bbox margin). Returns 0 with *err set on failure. */
+int s25_region_tris(const CPaths *r, double z, float **tri);   /* a planar region as triangles (9 floats each; the cap triangulation) */
 int solid_extrude(Body **bodies, int *nbodies, const Profile *groups, int ngroups, const ExtrudeParams *ep,
                   const char *name, double tol, int metric, ExErr *err);
 /* the target search of a new op (FUN_1800d8d70 / FUN_1800da960, formats/extrude.md 1.1 step 6): the body the groups' tools hit;

@@ -261,12 +261,14 @@ static int earclip(const P2 *pts, int *idx, int n, int *out) {
     while (n > 3 && guard++ < 1000000) {
         int found = 0;
         for (int i = 0; i < n && budget > 0; i++) {
-            budget -= n;
+            budget--;                                          /* charge the point tests actually run (was n per candidate,
+                                                                  which ran out on faces with many holes) */
             int ia = idx[(i + n - 1) % n], ib = idx[i], ic = idx[(i + 1) % n];
             P2 a = pts[ia], b = pts[ib], c = pts[ic];
             if (crs(a, b, c) <= 1e-18) continue;               /* reflex or degenerate */
             int ok = 1;
             for (int j = 0; j < n && ok; j++) {
+                budget--;
                 int ij = idx[j];
                 if (ij == ia || ij == ib || ij == ic) continue;
                 P2 q = pts[ij];
@@ -292,6 +294,26 @@ static int earclip(const P2 *pts, int *idx, int n, int *out) {
     return nt;
 }
 
+/* do segments ab and cd cross? Touching at a shared end point does not count; any other contact does */
+static int seg_cross(P2 a, P2 b, P2 c, P2 d) {
+    if ((a.x == c.x && a.y == c.y) || (a.x == d.x && a.y == d.y) || (b.x == c.x && b.y == c.y) || (b.x == d.x && b.y == d.y))
+        return 0;
+    double d1 = crs(a, b, c), d2 = crs(a, b, d), d3 = crs(c, d, a), d4 = crs(c, d, b);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 1;
+    /* collinear / touching cases: an end point lying on the other segment */
+    #define ONSEG(p, q, r) (fabs(crs(p, q, r)) <= 1e-14 && fmin(p.x, q.x) <= r.x && r.x <= fmax(p.x, q.x) && fmin(p.y, q.y) <= r.y && r.y <= fmax(p.y, q.y))
+    int t = ONSEG(a, b, c) || ONSEG(a, b, d) || ONSEG(c, d, a) || ONSEG(c, d, b);
+    #undef ONSEG
+    return t;
+}
+
+/* does segment vm cross no edge of the polygon poly[0..n) (closed)? */
+static int seg_clear(P2 v, P2 m, const P2 *pts, const int *poly, int n) {
+    for (int i = 0; i < n; i++)
+        if (seg_cross(v, m, pts[poly[i]], pts[poly[(i + 1) % n]])) return 0;
+    return 1;
+}
+
 /* triangulate loops (2D) with holes: outer = largest |area|, made CCW; holes made CW and bridged in */
 static int tri_loops(P2 **loops, int *ln, int nl, P2 **allpts, int **tris) {
     int total = 0; for (int i = 0; i < nl; i++) total += ln[i];
@@ -306,18 +328,71 @@ static int tri_loops(P2 **loops, int *ln, int nl, P2 **allpts, int **tris) {
     int *poly = xmalloc(cap * sizeof(int));
     int sgn = area2(loops[outer], ln[outer]) > 0 ? 1 : -1;
     for (int k = 0; k < ln[outer]; k++) poly[n++] = start[outer] + (sgn > 0 ? k : ln[outer] - 1 - k);
+    /* Bridge each hole into the polygon. The bridge runs from the hole's vertex with the largest x to the nearest
+       polygon vertex it can see: the segment may not cross an edge of the polygon built so far or of any hole
+       (bridging to the mutually closest vertex without that check crossed other holes, and the ear clipping then
+       laid triangles over them). Holes go in order of decreasing max x, as in earcut. */
+    int *order = xmalloc(nl * sizeof(int)), no = 0;
+    double *hx = xmalloc(nl * sizeof(double));
     for (int h = 0; h < nl; h++) {
         if (h == outer || ln[h] < 3) continue;
+        hx[h] = -1e300;
+        for (int j = 0; j < ln[h]; j++) if (loops[h][j].x > hx[h]) hx[h] = loops[h][j].x;
+        int k = no++;
+        while (k > 0 && hx[order[k - 1]] < hx[h]) { order[k] = order[k - 1]; k--; }
+        order[k] = h;
+    }
+    char *merged = xcalloc(nl, 1);
+    int *cand = xmalloc((total + 4 * nl + 8) * sizeof(int));
+    double *cd = xmalloc((total + 4 * nl + 8) * sizeof(double));
+    for (int oi = 0; oi < no; oi++) {
+        int h = order[oi];
         int hs = area2(loops[h], ln[h]) < 0 ? 1 : -1;         /* traverse hole clockwise */
-        double bd = 1e300; int bi = 0, bj = 0;
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < ln[h]; j++) {
-                P2 a = pts[poly[i]], b = loops[h][j];
-                double dd = (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
-                if (dd < bd) { bd = dd; bi = i; bj = j; }
+        int bj = 0;
+        for (int j = 1; j < ln[h]; j++) if (loops[h][j].x > loops[h][bj].x) bj = j;
+        P2 m = loops[h][bj];
+        /* candidates: polygon positions by distance from m */
+        int nc = 0;
+        for (int i = 0; i < n; i++) {
+            P2 a = pts[poly[i]];
+            double dd = (a.x - m.x) * (a.x - m.x) + (a.y - m.y) * (a.y - m.y);
+            int k = nc++;
+            while (k > 0 && cd[k - 1] > dd) { cand[k] = cand[k - 1]; cd[k] = cd[k - 1]; k--; }
+            cand[k] = i; cd[k] = dd;
+        }
+        int bi = -1;
+        for (int c = 0; c < nc && bi < 0; c++) {
+            int i = cand[c];
+            P2 v = pts[poly[i]];
+            /* the bridge must leave v into the polygon: inside the wedge prev-v-next (the polygon is CCW) */
+            P2 pv = pts[poly[(i + n - 1) % n]], nx = pts[poly[(i + 1) % n]];
+            int convex = crs(pv, v, nx) >= 0;
+            double s1 = crs(v, nx, m), s2 = crs(pv, v, m);
+            if (convex ? !(s1 > 0 && s2 > 0) : !(s1 > 0 || s2 > 0)) continue;
+            if (!seg_clear(v, m, pts, poly, n) ) continue;
+            int blocked = 0;
+            for (int g = 0; g < nl && !blocked; g++) {
+                if (g == outer || merged[g] || ln[g] < 3) continue;
+                for (int j = 0; j < ln[g] && !blocked; j++)
+                    if (seg_cross(v, m, loops[g][j], loops[g][(j + 1) % ln[g]])) blocked = 1;
             }
+            if (!blocked) bi = i;
+        }
+        if (bi < 0) {                                          /* nothing visible (damaged data): the old closest vertex */
+            double bd = 1e300; int bjj = 0;
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < ln[h]; j++) {
+                    P2 a = pts[poly[i]], b = loops[h][j];
+                    double dd = (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
+                    if (dd < bd) { bd = dd; bi = i; bjj = j; }
+                }
+            bj = bjj;
+        }
         int add_n = ln[h] + 2;
-        if (n + add_n > cap) { cap = (n + add_n) * 2; poly = xrealloc(poly, cap * sizeof(int)); }
+        if (n + add_n > cap) {
+            cap = (n + add_n) * 2; poly = xrealloc(poly, cap * sizeof(int));
+            cand = xrealloc(cand, cap * sizeof(int)); cd = xrealloc(cd, cap * sizeof(double));
+        }
         memmove(poly + bi + 1 + add_n, poly + bi + 1, (n - bi - 1) * sizeof(int));
         for (int k = 0; k <= ln[h]; k++) {
             int jj = hs > 0 ? (bj + k) % ln[h] : (bj - k + ln[h] * 2) % ln[h];
@@ -325,7 +400,9 @@ static int tri_loops(P2 **loops, int *ln, int nl, P2 **allpts, int **tris) {
         }
         poly[bi + 1 + ln[h] + 1] = poly[bi];
         n += add_n;
+        merged[h] = 1;
     }
+    free(order); free(hx); free(merged); free(cand); free(cd);
     int *out = xmalloc((n + 2) * 3 * sizeof(int));
     int nt = earclip(pts, poly, n, out);
     free(poly); free(start);
@@ -438,15 +515,18 @@ int xt_mesh(const XtSchema *s, const uint8_t *xb, size_t n, XtMesh *out) {
         out->nfaces++;
         const Node *srf = node(&m, fptr(&m, f, "surface"));
         int fs = fchr(&m, f, "sense");
-        Ring rings[64]; int nr = 0;
+        Ring *rings = NULL; int nr = 0, rcap = 0;          /* grows: a face can have more than 64 loops (a plate with
+                                                             many holes); the fixed array dropped the rest */
         int lguard = 0;                                  /* a cyclic loop list must not hang part open */
-        for (const Node *lp = node(&m, fptr(&m, f, "loop")); lp && nr < 64 && lguard++ < 4096; lp = node(&m, fptr(&m, lp, "next"))) {
+        for (const Node *lp = node(&m, fptr(&m, f, "loop")); lp && lguard++ < 4096; lp = node(&m, fptr(&m, lp, "next"))) {
+            if (nr == rcap) { rcap = rcap ? rcap * 2 : 16; rings = xrealloc(rings, sizeof(Ring) * (size_t)rcap); }
             memset(&rings[nr], 0, sizeof(Ring));
             if (loop_ring(&m, lp, &rings[nr])) nr++; else free(rings[nr].p);
         }
         if (nr && is(&m, srf, "PLANE")) { mesh_plane(&m, srf, fs, rings, nr, &tb); out->nfaces_meshed++; }
         else if (nr && is(&m, srf, "CYLINDER")) { mesh_cylinder(&m, srf, fs, rings, nr, &tb); out->nfaces_meshed++; }
         for (int k = 0; k < nr; k++) free(rings[k].p);
+        free(rings);
         out->fntri[out->nfaces - 1] = (tb.n - t0) / 18;
     }
     free(m.by_idx);
@@ -759,9 +839,10 @@ int xt_brep_topo(const XtSchema *s, const uint8_t *xb, size_t n, double scale, B
         double sg = (fs == '-' ? -1 : 1) * (srf && fchr(&m, srf, "sense") == '-' ? -1 : 1);
         if (is(&m, srf, "PLANE")) { P3 nr = norm(vec(&m, srf, "normal")); F->nrm[0] = sg * nr.x; F->nrm[1] = sg * nr.y; F->nrm[2] = sg * nr.z; F->has_nrm = 1; }
         else if (is(&m, srf, "CYLINDER")) { P3 ax = norm(vec(&m, srf, "axis")); if (fabs(fabs(ax.z) - 1) < 1e-9) { F->has_nrm = 1; F->nrm[0] = 1; } }   /* |normal . Z| = 0; its XY direction is not used */
-        Ring rings[64]; int nr = 0, lguard = 0;
+        Ring *rings = NULL; int nr = 0, rcap = 0, lguard = 0;   /* grows (was a fixed 64: more loops were dropped) */
         for (const Node *lp = node(&m, fptr(&m, f, "loop")); lp && lguard++ < 4096; lp = node(&m, fptr(&m, lp, "next"))) {
-            if (nr < 64) { memset(&rings[nr], 0, sizeof(Ring)); if (loop_ring(&m, lp, &rings[nr])) nr++; else free(rings[nr].p); }
+            if (nr == rcap) { rcap = rcap ? rcap * 2 : 16; rings = xrealloc(rings, sizeof(Ring) * (size_t)rcap); }
+            memset(&rings[nr], 0, sizeof(Ring)); if (loop_ring(&m, lp, &rings[nr])) nr++; else free(rings[nr].p);
             const Node *first = node(&m, fptr(&m, lp, "halfedge")), *he = first; int guard = 0;
             if (!first) continue;
             if (t->nloop == capl) { capl = capl ? capl * 2 : 64; t->loop = xrealloc(t->loop, sizeof(TLoop) * capl); }
@@ -780,12 +861,46 @@ int xt_brep_topo(const XtSchema *s, const uint8_t *xb, size_t n, double scale, B
         if (nr && is(&m, srf, "PLANE")) mesh_plane(&m, srf, fs, rings, nr, &tb);
         else if (nr && is(&m, srf, "CYLINDER")) mesh_cylinder(&m, srf, fs, rings, nr, &tb);
         for (int k = 0; k < nr; k++) free(rings[k].p);
+        free(rings);
         F->ntri = tb.n / 18; F->tri = xmalloc(sizeof(float) * 9 * (F->ntri ? F->ntri : 1));
         for (int k = 0; k < F->ntri * 3; k++) for (int j = 0; j < 3; j++) F->tri[3 * k + j] = (float)(tb.v[6 * k + j] * scale);
         free(tb.v);
     }
     free(enum_); free(m.by_idx);
     return t->nface;
+}
+
+/* xt_face_fins: the loops and fins of the FACE node with ordinal FACE (xt_faces' numbering), as xt_brep_topo walks them (FACE.loop ->
+   LOOP.next = PK_FACE_ask_loops' order, LOOP.halfedge -> HALFEDGE.forward = PK_LOOP_ask_fins'; formats/chaining.md "Solid chaining"):
+   per fin its EDGE node index (0 = no edge) and positive (PK_FIN_is_positive: the fin is its edge's own halfedge). loop_n[k] = fins of
+   loop k. Returns the fin count (malloc'd *edge / *pos), -1 = not read */
+int xt_face_fins(const XtSchema *s, const uint8_t *xb, size_t n, int face, int **edge, int **pos, int *loop_n, int max_loops, int *nloops) {
+    *edge = NULL; *pos = NULL; *nloops = 0;
+    char err[128]; Model m = { s, NULL, 0 };
+    if (!s || !parse(&m, xb, n, err)) { free(m.by_idx); return -1; }
+    int fo = -1, nfin = 0, cap = 0;
+    for (int i = 2; i <= m.maxidx; i++) {
+        const Node *f = node(&m, i);
+        if (!f || !is(&m, f, "FACE")) continue;
+        if (++fo != face) continue;
+        int lguard = 0;
+        for (const Node *lp = node(&m, fptr(&m, f, "loop")); lp && lguard++ < 4096; lp = node(&m, fptr(&m, lp, "next"))) {
+            const Node *first = node(&m, fptr(&m, lp, "halfedge")), *he = first; int guard = 0, k = 0;
+            if (!first) continue;
+            if (*nloops >= max_loops) { free(*edge); free(*pos); *edge = NULL; *pos = NULL; free(m.by_idx); return -1; }
+            do {
+                int ei = fptr(&m, he, "edge"); const Node *e = node(&m, ei);
+                if (nfin == cap) { cap = cap ? cap * 2 : 64; *edge = xrealloc(*edge, sizeof(int) * cap); *pos = xrealloc(*pos, sizeof(int) * cap); }
+                (*edge)[nfin] = e ? ei : 0; (*pos)[nfin] = e && node(&m, fptr(&m, e, "halfedge")) == he; nfin++; k++;
+                he = node(&m, fptr(&m, he, "forward"));
+            } while (he && he != first && ++guard < 100000);
+            loop_n[(*nloops)++] = k;
+        }
+        break;
+    }
+    free(m.by_idx);
+    if (fo < face) return -1;
+    return nfin;
 }
 
 /* ------------------------------------------------------------------------------------------------ face colours (CNC/mcColor) */

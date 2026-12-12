@@ -17,6 +17,8 @@ extern "C" {
 #ifdef HAVE_OCCT
 #include "occt/xt_occt.h"
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <TopoDS_Edge.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -131,6 +133,106 @@ extern "C" int occt_mesh_xt_faces(const uint8_t *xb, size_t n, double scale, dou
         return (int)(out.size() / 9);
     } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); free(*tri); *tri = nullptr; return -1; }
 }
+/* solid-mesh (2026-12-10): the shaded display mesh of a part solid (scene.c mesh_solids). OURS - Mastercam's own display faceting
+   (Parasolid's) is not decoded; this replaces xt_mesh.c's plane / cylinder ear-clipping, whose partial cylinders (corner fillets) came out
+   as long fan triangles cutting inside the surface with normals twisting across them. Every face type, as occt_mesh_xt meshes the body
+   (BRepMesh, linear deflection in mm, angular OCCT_DISPLAY_ANGLE rad), normals of the surface at each node. */
+#include <GeomLProp_SLProps.hxx>
+#define OCCT_DISPLAY_ANGLE 0.25
+#define OCCT_DISPLAY_MAX_ICURVES 100
+static bool face_tris_display(const TopoDS_Face &F, std::vector<float> &out, double unit, int *nt) {
+    TopLoc_Location loc;
+    Handle(Poly_Triangulation) T = BRep_Tool::Triangulation(F, loc);
+    if (T.IsNull()) return false;
+    const gp_Trsf &tr = loc.Transformation();
+    bool rev = F.Orientation() == TopAbs_REVERSED;
+    int nn = T->NbNodes();
+    std::vector<gp_Pnt> P(nn + 1); std::vector<gp_Dir> N(nn + 1); std::vector<char> hasn(nn + 1, 0);
+    TopLoc_Location sloc; Handle(Geom_Surface) S = BRep_Tool::Surface(F, sloc);
+    for (int k = 1; k <= nn; k++) {
+        P[k] = T->Node(k).Transformed(tr);
+        if (S.IsNull() || !T->HasUVNodes()) continue;
+        gp_Pnt2d uv = T->UVNode(k);
+        GeomLProp_SLProps pr(S, uv.X(), uv.Y(), 1, 1e-9);
+        if (!pr.IsNormalDefined()) continue;
+        gp_Dir d = pr.Normal().Transformed(sloc.Transformation());
+        if (rev) d.Reverse();
+        N[k] = d; hasn[k] = 1;
+    }
+    for (int i = 1; i <= T->NbTriangles(); i++) {
+        int a, b, c; T->Triangle(i).Get(a, b, c);
+        if (rev) std::swap(b, c);
+        gp_Vec fn = gp_Vec(P[a], P[b]).Crossed(gp_Vec(P[a], P[c])); double l = fn.Magnitude(); if (l > 0) fn /= l;
+        for (int k : { a, b, c }) {
+            out.push_back((float)(P[k].X() * unit)); out.push_back((float)(P[k].Y() * unit)); out.push_back((float)(P[k].Z() * unit));
+            if (hasn[k]) { out.push_back((float)N[k].X()); out.push_back((float)N[k].Y()); out.push_back((float)N[k].Z()); }
+            else { out.push_back((float)fn.X()); out.push_back((float)fn.Y()); out.push_back((float)fn.Z()); }   /* singular point (apex, pole) */
+        }
+        (*nt)++;
+    }
+    return true;
+}
+/* the meshes made, by the XT's bytes + deflection: mesh_solids re-meshes every solid after each solid edit / colour change, and the
+   translation of a body with many intersection / blend curves takes seconds (xt_occt icurve_build) */
+struct DisplayMesh { std::vector<float> tri; std::vector<int> fn; int nt; };
+static std::map<std::pair<uint64_t, double>, DisplayMesh> g_display_cache;
+static size_t g_display_cache_floats;
+static uint64_t xt_hash(const uint8_t *p, size_t n) { uint64_t h = 1469598103934665603ULL; for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ULL; } return h ^ n; }
+static int display_out(const DisplayMesh &d, float **tri, int **fntri, int *nface, char *err, size_t errn) {
+    *tri = (float *)malloc(sizeof(float) * (d.tri.size() ? d.tri.size() : 1));
+    *fntri = (int *)malloc(sizeof(int) * (d.fn.size() ? d.fn.size() : 1));
+    if (!*tri || !*fntri) { free(*tri); free(*fntri); *tri = nullptr; *fntri = nullptr; snprintf(err, errn, "out of memory"); return -1; }
+    if (d.tri.size()) memcpy(*tri, d.tri.data(), sizeof(float) * d.tri.size());
+    if (d.fn.size()) memcpy(*fntri, d.fn.data(), sizeof(int) * d.fn.size());
+    *nface = (int)d.fn.size();
+    return d.nt;
+}
+extern "C" int occt_mesh_xt_display(const uint8_t *xb, size_t n, double deflection, float **tri, int **fntri, int *nface, char *err, size_t errn) {
+    *tri = nullptr; *fntri = nullptr; *nface = 0;
+    std::pair<uint64_t, double> key(xt_hash(xb, n), deflection);
+    { auto c = g_display_cache.find(key); if (c != g_display_cache.end()) return display_out(c->second, tri, fntri, nface, err, errn); }
+    char path[2200] = "";
+    XtSchema *xs = xt_schema_find(xb, n, path, sizeof path);
+    if (!xs || !path[0]) { snprintf(err, errn, "no Parasolid schema file for this solid"); return -1; }
+    int *nodes = nullptr; char e1[128] = "";
+    int nf = xt_faces(xs, xb, n, &nodes, e1);
+    if (nf < 0) { snprintf(err, errn, "%s", e1); return -1; }
+    std::vector<int> fn(nf > 0 ? nf : 1, -1);
+    static std::map<std::string, std::shared_ptr<xtocc::Schema>> cache;
+    auto it = cache.find(path);
+    std::shared_ptr<xtocc::Schema> sch = it != cache.end() ? it->second : (cache[path] = xtocc::load_schema(path));
+    if (!sch) { free(nodes); snprintf(err, errn, "cannot read the schema %s", path); return -1; }
+    xtocc::Model m; std::string e;
+    if (!xtocc::parse(*sch, xb, n, m, e)) { free(nodes); snprintf(err, errn, "XT: %s", e.c_str()); return -1; }
+    {   /* load time: xt_occt fits every INTERSECTION curve (icurve_build, ~50 ms each: RASTER.mcx-9's 357 took 20 s); past
+           OCCT_DISPLAY_MAX_ICURVES the solid is left to xt_mesh (MCAM_XT_OCCT_ALL=1: translated anyway) */
+        int nic = 0; for (auto &q : m.by_idx) if (q.p && m.is(&q, "INTERSECTION")) nic++;
+        if (nic > OCCT_DISPLAY_MAX_ICURVES && !getenv("MCAM_XT_OCCT_ALL")) {
+            free(nodes); snprintf(err, errn, "%d intersection curves: too slow to translate for display", nic); return -1; }
+    }
+    xtocc::Result res;
+    try {
+        if (!xtocc::build(m, 1000, res)) { free(nodes); snprintf(err, errn, "solid not translated (%s)", res.error.c_str()); return -1; }
+        if (!(deflection > 0)) deflection = 0.02;
+        BRepMesh_IncrementalMesh mesh(res.shape, deflection, Standard_False, OCCT_DISPLAY_ANGLE, Standard_False);
+        std::vector<float> out; int nt = 0;
+        for (int i = 0; i < nf; i++) {
+            auto f = res.face_of.find(nodes[i]);
+            if (f == res.face_of.end()) continue;                  /* -1: not translated, the caller takes xt_mesh's triangles */
+            int t0 = nt;
+            if (!face_tris_display(f->second, out, 0.001, &nt)) {   /* a face the body's mesh does not hold (rebuilt by a fix): meshed alone */
+                BRepMesh_IncrementalMesh fm(f->second, deflection, Standard_False, OCCT_DISPLAY_ANGLE, Standard_False);
+                if (!face_tris_display(f->second, out, 0.001, &nt)) continue;
+            }
+            fn[i] = nt - t0;
+        }
+        free(nodes); nodes = nullptr;
+        DisplayMesh d; d.tri.swap(out); d.fn.assign(fn.begin(), fn.begin() + nf); d.nt = nt;
+        if (g_display_cache_floats + d.tri.size() > ((size_t)64 << 20)) { g_display_cache.clear(); g_display_cache_floats = 0; }   /* 256 MB at most */
+        g_display_cache_floats += d.tri.size();
+        return display_out(g_display_cache[key] = std::move(d), tri, fntri, nface, err, errn);
+    } catch (...) { free(nodes); snprintf(err, errn, "OpenCASCADE failed on this solid"); return -1; }
+}
 /* SS-5: the box centres (ps_get_bbox_center's port: BRepBndLib::Add, the box's middle - as ocs_sub_center) of an XT's faces (kind 0) / edges (1) in XT
    node index order; returns the count, *c malloc'd 3 per entity (a node the translator left out: NaN) */
 #include <BRepBndLib.hxx>
@@ -179,6 +281,32 @@ extern "C" int occt_xt_face_props(const uint8_t *xb, size_t n, double scale, con
             p[5 * i] = (double)su.GetType(); p[5 * i + 1] = g.Mass(); p[5 * i + 2] = c.X(); p[5 * i + 3] = c.Y(); p[5 * i + 4] = c.Z();
         }
         *props = p; return nnodes;
+    } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); return -1; }
+}
+/* SLD-EDGE-a (formats/user_decisions.md; ours, an undecoded stand-in): the stored XT's edges' fingerprints (as ocs_edge_props) for every EDGE
+   node the translator made, ascending node index: *nodes (the EDGE node indices) and *props (5 each) malloc'd; returns the count, -1 */
+extern "C" int occt_xt_edge_props(const uint8_t *xb, size_t n, double scale, int **nodes, double **props, char *err, size_t errn) {
+    *props = nullptr; *nodes = nullptr;
+    char path[2200] = "";
+    if (!xt_schema_find(xb, n, path, sizeof path) || !path[0]) { snprintf(err, errn, "no Parasolid schema file for this solid"); return -1; }
+    static std::map<std::string, std::shared_ptr<xtocc::Schema>> cache;
+    auto it = cache.find(path);
+    std::shared_ptr<xtocc::Schema> sch = it != cache.end() ? it->second : (cache[path] = xtocc::load_schema(path));
+    if (!sch) { snprintf(err, errn, "cannot read the schema %s", path); return -1; }
+    xtocc::Model m; std::string e;
+    if (!xtocc::parse(*sch, xb, n, m, e)) { snprintf(err, errn, "XT: %s", e.c_str()); return -1; }
+    xtocc::Result res;
+    try {
+        if (!xtocc::build(m, scale, res)) { snprintf(err, errn, "solid not translated (%s)", res.error.c_str()); return -1; }
+        size_t k = 0, ne = res.edge_of.size();
+        double *p = (double *)calloc(5 * (ne ? ne : 1), sizeof(double)); int *nd = (int *)calloc(ne ? ne : 1, sizeof(int));
+        for (auto &q : res.edge_of) {
+            const TopoDS_Edge &E = TopoDS::Edge(q.second); nd[k] = q.first; p[5 * k] = -1;
+            if (!BRep_Tool::Degenerated(E)) { BRepAdaptor_Curve cu(E); GProp_GProps g; BRepGProp::LinearProperties(E, g); gp_Pnt c = g.CentreOfMass();
+                p[5 * k] = (double)cu.GetType(); p[5 * k + 1] = g.Mass(); p[5 * k + 2] = c.X(); p[5 * k + 3] = c.Y(); p[5 * k + 4] = c.Z(); }
+            k++;
+        }
+        *props = p; *nodes = nd; return (int)ne;
     } catch (...) { snprintf(err, errn, "OpenCASCADE failed on this solid"); return -1; }
 }
 /* the face's triangles -> out (9 doubles each), its orientation kept */
@@ -460,6 +588,8 @@ extern "C" int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double de
     return -1;
 }
 extern "C" int occt_mesh_xt_faces(const uint8_t *, size_t, double, double, const int *, int, double **tri, char *err, size_t errn) { *tri = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
+extern "C" int occt_mesh_xt_display(const uint8_t *, size_t, double, float **tri, int **fntri, int *nface, char *err, size_t errn) { *tri = nullptr; *fntri = nullptr; *nface = 0; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" int occt_xt_face_props(const uint8_t *, size_t, double, const int *, int, double **props, char *err, size_t errn) { *props = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
+extern "C" int occt_xt_edge_props(const uint8_t *, size_t, double, int **nodes, double **props, char *err, size_t errn) { *props = nullptr; *nodes = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" int occt_xt_centres(const uint8_t *, size_t, double, int, double **c, char *err, size_t errn) { *c = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 #endif

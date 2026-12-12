@@ -4,6 +4,9 @@
 #include "sld_modelprep.h"
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <TopExp_Explorer.hxx>
 #include <BRepTools.hxx>
@@ -109,6 +112,69 @@ int main() {
         for (int i = 1; i <= fm2.Extent() && k < 4; i++) { BRepAdaptor_Surface ad(TopoDS::Face(fm2(i))); if (ad.GetType() != GeomAbs_Plane) ff[k++] = i - 1; } }
       r = mpe_fillet_radius((const uint8_t *)s2.data(), s2.size(), ff, k, 3, &n, err, sizeof err); if (!r) printf("  (%s)\n", err);
       chk("modify corner fillets r 2 -> 3: volume = the box filleted at 3", r ? mpk_volume(r, n) : -1, mpk_volume((const uint8_t *)s3.data(), s3.size()), 1e-6); free(r);
+    }
+    /* Modify Feature, Create body / Remove and create body (mpe_feature_bodies, MP-12 b): a 100 x 50 x 10 box with (a) a through hole r 5,
+       (b) a blind hole r 5 depth 4, (c) a boss r 5 height 5 on top; the healed original = the plain box (50000) and the feature body the
+       hole's plug / the boss (closed forms pi r^2 h) */
+    { TopoDS_Shape cyl1 = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 25, -1), gp_Dir(0, 0, 1)), 5, 12).Shape();
+      TopoDS_Shape cyl2 = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 25, 6), gp_Dir(0, 0, 1)), 5, 5).Shape();
+      TopoDS_Shape cyl3 = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 25, 10), gp_Dir(0, 0, 1)), 5, 5).Shape();
+      TopoDS_Shape S[3] = { BRepAlgoAPI_Cut(box, cyl1).Shape(), BRepAlgoAPI_Cut(box, cyl2).Shape(), BRepAlgoAPI_Fuse(box, cyl3).Shape() };
+      const char *nm[3] = { "through hole", "blind hole", "boss" }; double want[3] = { M_PI * 25 * 10, M_PI * 25 * 4, M_PI * 25 * 5 };
+      for (int t = 0; t < 3; t++) {
+          std::string s = br(S[t]); const uint8_t *Sb = (const uint8_t *)s.data();
+          /* the feature's faces: the cylinder wall, plus (blind hole) its floor z 6, (boss) its top z 15 */
+          int fz[4], k = 0; fz[k++] = face_of(S[t], GeomAbs_Cylinder, 0, 0, 0, 0);
+          if (t == 1) fz[k++] = face_of(S[t], GeomAbs_Plane, 0, 0, 1, 6);
+          if (t == 2) fz[k++] = face_of(S[t], GeomAbs_Plane, 0, 0, 1, 15);
+          uint8_t *ob = nullptr, *nb[8]; size_t on = 0, nn[8]; char e[300] = "";
+          int m = mpe_feature_bodies(Sb, s.size(), fz, k, &ob, &on, nb, nn, 8, nullptr, e, sizeof e);
+          char w[200]; snprintf(w, sizeof w, "remove and create body, %s: new bodies", nm[t]); chk(w, m, 1, 0);
+          if (m < 0) printf("  (%s)\n", e);
+          snprintf(w, sizeof w, "  original volume"); chk(w, ob ? mpk_volume(ob, on) : -1, 50000, 1e-6);
+          if (ob) { int f2, e2; mpk_counts(ob, on, &f2, &e2); chk("  original faces", f2, 6, 0); }
+          snprintf(w, sizeof w, "  feature body volume (pi r^2 h)"); chk(w, m > 0 ? mpk_volume(nb[0], nn[0]) : -1, want[t], 1e-6);
+          if (m > 0) { int f2, e2; mpk_counts(nb[0], nn[0], &f2, &e2); chk("  feature body faces", f2, 3, 0); chk("  feature body is a solid", mpk_is_solid(nb[0], nn[0]), 1, 0); }
+          for (int i = 0; i < (m > 0 ? m : 0); i++) free(nb[i]); free(ob);
+          m = mpe_feature_bodies(Sb, s.size(), fz, k, nullptr, nullptr, nb, nn, 8, nullptr, e, sizeof e);
+          snprintf(w, sizeof w, "create body, %s: new bodies", nm[t]); chk(w, m, 1, 0);
+          chk("  feature body volume", m > 0 ? mpk_volume(nb[0], nn[0]) : -1, want[t], 1e-6);
+          for (int i = 0; i < (m > 0 ? m : 0); i++) free(nb[i]);
+      }
+    }
+    /* a box's top face cannot be removed (OCCT: unable to remove the feature, the input unchanged) -> the call fails (-1), both options */
+    { uint8_t *ob = nullptr, *nb[8]; size_t on = 0, nn[8]; char e[300] = "";
+      int m = mpe_feature_bodies(B, b.size(), &top, 1, &ob, &on, nb, nn, 8, nullptr, e, sizeof e); chk("remove and create body, box top face: refused", m, -1, 0); printf("     (%s)\n", e);
+      for (int i = 0; i < (m > 0 ? m : 0); i++) free(nb[i]); free(ob);
+      m = mpe_feature_bodies(B, b.size(), &top, 1, nullptr, nullptr, nb, nn, 8, nullptr, e, sizeof e); chk("create body, box top face: refused", m, -1, 0);
+      for (int i = 0; i < (m > 0 ? m : 0); i++) free(nb[i]); }
+    /* MF-1 (list A): (a) a rib joining two blocks (fused boxes, the rib's top / bottom / side faces picked) - OCCT's Defeaturing cannot heal a
+       removal that splits the body: refused (Remove too); (b) the list A path on a body already of two solids (box 0..40 with a hole r 5
+       through it + box 60..100, one compound): the hole removed -> the first solid stays the original (MF-5), the other is a new solid
+       made before the plug */
+    { TopoDS_Shape A = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(40, 50, 10)).Shape(), Bx = BRepPrimAPI_MakeBox(gp_Pnt(60, 0, 0), gp_Pnt(100, 50, 10)).Shape();
+      TopoDS_Shape R = BRepPrimAPI_MakeBox(gp_Pnt(40, 20, 0), gp_Pnt(60, 30, 10)).Shape();
+      TopoDS_Shape S = BRepAlgoAPI_Fuse(BRepAlgoAPI_Fuse(A, Bx).Shape(), R).Shape(); std::string s = br(S);
+      TopTools_IndexedMapOfShape m; TopExp::MapShapes(S, TopAbs_FACE, m); int f[16], k = 0;
+      for (int i = 1; i <= m.Extent() && k < 16; i++) { GProp_GProps g; BRepGProp::SurfaceProperties(m(i), g); gp_Pnt c = g.CentreOfMass();
+          if (c.X() > 40 + 1e-6 && c.X() < 60 - 1e-6) f[k++] = i - 1; }
+      chk("rib faces found", k, 4, 0);
+      uint8_t *ob = nullptr, *nb[8]; size_t on = 0, nn[8]; int na = 0; char e[300] = "";
+      int r = mpe_feature_bodies((const uint8_t *)s.data(), s.size(), f, k, &ob, &on, nb, nn, 8, &na, e, sizeof e);
+      chk("remove and create body, rib joining two blocks: refused by OCCT", r, -1, 0); printf("     (%s)\n", e);
+      for (int i = 0; i < (r > 0 ? r : 0); i++) free(nb[i]); free(ob);
+      size_t hn; uint8_t *h = mpk_delete_faces_heal((const uint8_t *)s.data(), s.size(), f, k, &hn, e, sizeof e);
+      chk("remove, rib joining two blocks: refused by OCCT", h ? 1 : 0, 0, 0); free(h);
+      TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 25, -1), gp_Dir(0, 0, 1)), 5, 12).Shape();
+      TopoDS_Compound C; BRep_Builder bb; bb.MakeCompound(C); bb.Add(C, BRepAlgoAPI_Cut(A, cyl).Shape()); bb.Add(C, Bx);
+      std::string c = br(C); int hole = face_of(C, GeomAbs_Cylinder, 0, 0, 0, 0);
+      r = mpe_feature_bodies((const uint8_t *)c.data(), c.size(), &hole, 1, &ob, &on, nb, nn, 8, &na, e, sizeof e);
+      if (r < 0) printf("  (%s)\n", e);
+      chk("two-solid body, hole removed: new bodies", r, 2, 0); chk("  pieces of the original (list A)", na, 1, 0);
+      chk("  original (first solid) volume", ob ? mpk_volume(ob, on) : -1, 20000, 1e-6);
+      chk("  list A piece volume", r > 0 ? mpk_volume(nb[0], nn[0]) : -1, 20000, 1e-6);
+      chk("  plug volume", r > 1 ? mpk_volume(nb[1], nn[1]) : -1, M_PI * 25 * 10, 1e-6);
+      for (int i = 0; i < (r > 0 ? r : 0); i++) free(nb[i]); free(ob);
     }
     printf("%s\n", fails ? "MPE KERNEL TEST FAILED" : "MPE KERNEL TEST OK");
     return fails ? 1 : 0;

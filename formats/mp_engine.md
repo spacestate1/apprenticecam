@@ -425,8 +425,8 @@ an explicit offset; MPFAN's G54 = workofs$ + 54 matches Mastercam (Test01.NC; th
 The rest of the Post pre-pass FUN_1800394e0: FUN_18003ac20 SaveBnciTempFile / FUN_18003aaf0 RestoreFromBnciTempFile
 (backup of the binary NCI file, no output effect), FUN_1800395c0 (sections; bnci_regenerate_op when a section is
 invalid - NOT DECODED), AssignToolChanges, FUN_18003add0 only when `post_settings` +0xc (a Post dialog checkbox, control
-at dialog +0x24e8, mcpost_msg.c l.4471: NOT DECODED, static 0 = off here; it rewrites 1013/1014/1016/1017/1027 relative
-to planes with find_view_m / view_to_world / Plane::operator-=), RenumberWorkOffsets, FUN_18003b440 (copies the new
+default **1**: formats/transform_toolpath.md 18; **ported 2026-12-12** as nci_ascii.c tplanes_relative_to_wcs, always on: it rewrites
+1013/1014/1016/1017 relative to the 1027 WCS with find_view_m / view_to_world / Plane::operator-=; `NCI_TPREL_DEBUG=1` lists the groups), RenumberWorkOffsets, FUN_18003b440 (copies the new
 tool-change gcodes into the sections by file position), WriteToBnci FUN_18003b930 (RewriteLine), FUN_180038e30 (debug
 dump, Ctrl+Shift in a debug build), FUN_180039330 / FUN_1800392a0 (cleanup).
 1020 (mill, bnci_to_string 18008acec..18008ad53 -> FUN_1808cc9a0): size, origin, corner, rotary vector +0x50/+0x58/+0x60,
@@ -455,6 +455,28 @@ NOT DECODED reports, rd950 lines pass too): 17 user-parts parts + mc-test01 / ba
 0 unknown gcodes; every line pair passes `%hd` + the `%lf` counts of formats/mp/nci_fields.txt (rd1, rd2, rd82, rd999,
 rd1003, rd1011-1017, rd1020, rd1027-1029, rd1050); 187 874 motion records equal tools/nci_decode.py within the
 8-decimal print (max 5.0e-9); 1003 home = the 1002 home field in every part.
+
+**Spindle limit and other values never written as placeholders** (2026-12-11, machine safety). The 1020 line's field 13 (maxss$) was 0
+when `CCNCMachine::MaxToolSpindleRPM` was not resolved; MPFAN / Generic Fanuc ("if speed > maxss$, speed = maxss$", then min_speed 50)
+wrote `S50 M3` for every tool. It happened:
+1. a part never saved (and a saved one with no NCI in its file): the machine records were read only from the part file's copy;
+2. an op +0x11bc that no combination of its machine has: AxisCombinationFromID's fallback AxisCombinationFromIndex(0) (@180061250,
+   ~/mastercam-re/work/mp/prm/mcmachinedef_all.c l.71757-71800) was missing - 144 ops of 41 corpus parts (X9, 2017, 2018);
+3. an op of another machine group than the active one (1020 line empty): 12 ops of 6 parts.
+Router machines and the user's parts were right. Now the machine's own combinations are used (viewer/lathe_axis.c
+`la_op_tool_spindle_max`: @18006b850, ToolComps @180018a40, no list and not mapped -> 0x7fffffff); 950 (`la_op_axis_comb_id`) too.
+Bounds: Mastercam itself prints 0 without a machine (bnci_to_string @180089bd8 `xor r13d,r13d`); here that is refused. Still NOT
+DECODED, refused: a mapped combination / a value -1 (ToolGroup @180018a90 -> CComponentGroup::MaxToolSpindleRPM @1800a14a0 over the
+group's component tree; no corpus part); case 3 (posting several machine groups); a limit <= 0.
+A part never saved also posted with the post's own values instead of the machine / control definition's (mp_prm.c read the same file):
+core_ui post_ops_mp now gives both readers `mcam_post_image` (MpPostReq.rec_path), and a part whose machine or control record is not
+read is refused. Both readers stepped over a group block's member entries wrongly (mcam_grp.h): fixed.
+`refusef` (nci_ascii.c; MpNciStats.refused) = the program is not posted: dropped records (wire, lathe, 926, 20701, 1018 / 1019
+subprograms: motion), 1020 (S), 950 (rotary axis), 999 (O number), 1003 home 0 0 0 of a transform / lathe op or a view that is not
+1..8 (G92, incremental moves), RenumberWorkOffsets failures (G54..), AssignToolChanges' missing source op (T / M6). Warned only:
+1000-1002 sequence numbers and 1051-1053 comments of another group (refused through 1020 anyway), 1016 +4 op not in the part, the
+same-tool-number question (1002, Mastercam's batch answer), NC file switches (the app posts each file on its own).
+Test: tools/tests/mp_spindle_test.sh.
 
 ## Interpreter (mp_parse / mp_run / mp_nciloop)
 Owner: interpreter agent. Files: `viewer/mp/mp_parse.c` (+ generated `mp_parse_tables.c` from `tools/mp_gen_tables.py`,
@@ -636,8 +658,8 @@ transform-subprogram output suppression (probe output suppression: ported 2026-1
 modes 4/8 (sub string / formula chains) and the underflow walk, setseloffs's SelectStringValue (strings get no numeric
 value from fstrsel yet), flktbl string first column, pop/push with mode -1 (fstack <-> fbuf), exact line-continuation
 rules of CPostFindVars, creation point of undeclared labels. NCI loop: BreakLines for gnci$ 11 (BreakLinesPostCallUVW @1800ab8b0) and the breaks() function (param_5 0/1, pbreaks_in$ /
-pbreaks_out$, BreakLinesOperationPostCall @1800ab5a0, xresult$/t1$/t2$), CPostRunFiveAxis (setmap/toolpl/load_matm/
-fiveax), SetArcMinMax's quadrant points in wrtt (GetQuadCount / MapToCompatibleArcPlane; only the XY end point is used),
+pbreaks_out$, BreakLinesOperationPostCall @1800ab5a0, xresult$/t1$/t2$), CPostRunFiveAxis for rotaxtyp$ >= 6 beyond call_case11
+and sturtz (rotaxtyp$ < 6: ported 2026-12-11, section "Tool planes"), SetArcMinMax's quadrant points in wrtt (GetQuadCount / MapToCompatibleArcPlane; only the XY end point is used),
 wire branches of wrtt (rd1w/rd2w) and rd1020, probing (2026-12-02, branch probe-post1, formats/probe_post1.md: +0x1150 from
 UnAssembleProbeOption at the first 1042, the probe read / output paths and command variables ported; still NOT DECODED: the tool
 list's probe maps, wrtt's probe branches, comment_probe$'s value output; without a 1042 +0x1150 stays 0 = the old behaviour),
@@ -660,6 +682,28 @@ ported - every stock 5-axis .pst (Generic Fanuc 5X Mill / Router, Haas VF-TR 5X)
 run meaningfully; breaks() (no stock post calls it).
 maxss$: mcpost sets it ONLY from 1020 field 13 (rd1020 objdump; field 11 is a dummy) and the lathe 950 table
 (SetNciArrayEnum @180119780); no default, no MD/CD override. Fixed in the interpreter's rd1020 (3rd pass).
+
+## Tool planes, the rotary axis and 4-axis motion (2026-12-11, branch post-planes)
+Ported from mcpost.dll (decomp/mcpost_nciread.c; every function cited in viewer/mp/mp_nciloop.c):
+- CPostRunFiveAxis for rotaxtyp$ < 6: SetInitialToolplaneMatrix (950 / 1014 / first 1001), setmap (matm1$, vtoolx$,
+  vtlofsx$), toolpl (axis$ / c$ of a tool plane turned about one machine axis; any other plane = CPostMessages 0x2713, a
+  message, the run goes on, as Mastercam), load_matm, fiveax with its lead-in / lead-out vectors and rot5.
+- rd11 / rd11_next / call_case11: gcode 11 (simultaneous 4-axis) moves, rotaxtyp$ >= 6 through pmx$ / plin0$.
+- rd1000: GetRotaryAxisTraditional (types 2 / 3: the m1$ row along the 1020 rotary vector).
+- Drill planes: rd81_proc keeps s_MatDrillView / s_MatDrillView81 = m1$ (l.21095-21101); rd100_proc takes m1$ from the
+  record's drl_m1$ and, when the hole's plane is not the last hole's (tooltable$ -1), runs setmap / toolpl / prot$ /
+  load_matm / prd1000$ (l.20618-20653, 20911-20962): before this a later hole in another plane kept the old angle.
+Refused (ours, mp_rt_refuse: the run goes on, the app writes no program, mp_cli exits 3): rotary positioning / rolldie of a
+drill point (rotary_type$ 2 / 3 with ra_translated$ 0, rd100_proc l.20658), a 5-axis drill point (Setup5axisLegacyDrill),
+tilt$ / rhtilt$ (sturtz). Still NOT DECODED, no refusal: FindMoveAngle (move_ang$; read by no stock mill post, only
+generic_fanuc_4x_wire.pst), the run-time chord_tol$ default without a part (mp_run.c; a part's MD / CD value is used).
+Checks: tools/tests/post_rotary_oracle.sh (mc-test01 varied by post_rotary_gen.py: tool planes about X / Y / Z, drill
+planes, rotary types; Generic Fanuc / Haas / Fadal 4X in 10 settings each, against mp.dll through peloader --mcpost):
+1440 / 1440 match, 300 refused; the build before this work: 1302 / 1740, 438 differ (the test can fail). Real parts against
+mp.dll, Generic Fanuc 4X: MHVF-ROTARY_4_AXIS_AXIAL_CUT 1751 / 1751 lines, MHVF-SWARF_4-AXIS (601 gcode 11 records) 617 / 617
+(the old engine wrote an empty program). 3-axis unchanged: 38 parts x Generic Fanuc 3X / Haas 3X / Fanuc 4X, old vs new
+engine, 114 / 114 programs identical; mpint_cmp.sh (app = mp_cli) OK; probe_post1_test PASS. The LinuxCNC post
+(viewer/nc_post.c) is unchanged and still refuses a tool plane that is not the WCS.
 
 ### How to resume
 `make -C viewer/mp mp_parsecheck && viewer/mp/mp_parsecheck <posts>`; engine test without NCI:

@@ -65,7 +65,7 @@ void ChangeLevelsDlg::start() {
     num_->setEnabled(!cl_active); sel_->setEnabled(!cl_active);
 }
 void ChangeLevelsDlg::finish(bool ok) {
-    hide();
+    hide(); selrun_dlg = 0;
     if (ok) {
         int lv = active_->isChecked() ? geo_level : num_->text().toInt();
         cl_copy = copy_->isChecked(); cl_active = active_->isChecked(); cl_num = lv;
@@ -125,7 +125,7 @@ void AttribsDlg::start() {
     setAttrCombo(ln_, cfg_ln_style); setAttrCombo(pt_, cfg_pt_style); setAttrCombo(w_, (int)cfg_ln_width);
 }
 void AttribsDlg::finish(bool ok) {
-    hide();
+    hide(); selrun_dlg = 0;
     if (ok) attr_set_all(useColor_->isChecked(), color_->text().toInt(), useLn_->isChecked(), ln_->currentData().toInt(), usePt_->isChecked(), pt_->currentData().toInt(),
                          useLevel_->isChecked(), level_->text().toInt(), useW_->isChecked(), w_->currentData().toInt());
     else sel_clear();

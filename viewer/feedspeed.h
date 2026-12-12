@@ -44,4 +44,23 @@ int fs_op_skipped(int opcode);                 /* calc_op_fs leaves it alone (la
 FsResult fs_calc(int opcode, int op_rpm, double op_feed, const Tool *t, const FsGroup *g, const Material *m,
                  double feed_pct, double speed_pct, int ccw, long max_rpm);
 
+/* ---- ISCAR HEM (formats/iscar_hem.md; mccore ToolPageHEM, CalcHemFeedSpeed, prm_hem) ---- */
+int hem_rec_off(int opcode, uint32_t recn);   /* the record offset of an op's prm_hem (Pocket 0x1480, Facing 0x12c8, Slot 0x12e8, Circle 0x1340,
+                                                 2D HST 0x1700; +8 in a 0x2940-byte record), 0 = the op type has none */
+int hem_read(const uint8_t *rec, uint32_t n, HemPrm *h);    /* the record's block (opcode at record 0x6c); 0 = none */
+void hem_store(uint8_t *blk, const HemPrm *h);              /* the 0x38 bytes (padding +4..+7 zero) */
+int hem_override(const HemPrm *h);            /* prm_hem::OverrideFeedsAndSpeeds 0x1806c85b0: ([3] && [2]) || ([0] && [1]) */
+int hem_is_blank(const HemPrm *h);            /* InitHemVars' test: all flags 0 and every double |v| < FLT_EPSILON */
+void hem_init_vars(HemPrm *h, int metric);    /* ToolPageHEM::InitHemVars 0x18087fee0 (only a blank block) */
+/* CalcHemFeedSpeed 0x18087eb40 (export ?CalcHemFeedSpeed@@YAXDNHNNNDNNNAEAN00@Z), exactly */
+void hem_calc(int metric, double D, int z, double so, double max_feed, double max_rpm, int rct, double fz, double sfm, double hem_so,
+              double *factor, double *feed, double *rpm);
+int hem_rpm_int(double rpm);                  /* the engines' (int)(v +- 0.5) of prm +0x28 */
+extern const unsigned char HEM_ISCAR_ID[16];  /* tlcore TlManufacturer::s_Iscar (0x1801e5ba0) */
+int hem_tool_iscar(const Tool *t);            /* IsHemAvail's tool test: TlToolMill +0x86a && HasManufacturer && ID == s_Iscar */
+int hem_tool_rct(const Tool *t);              /* IsRctAvail 0x180880320's tool test */
+/* the engines' swap (bnci_pock / bnci_face / bnci_slotmill / bnci_circmill / the 2D HST work items, iscar_hem.md 5): when
+   OverrideFeedsAndSpeeds, the op's feed (record 0x378 = op +0x310) := prm +0x20 and its spindle speed (record 0x390 = op +0x328) :=
+   (int) round(prm +0x28) while the toolpath and its NCI are made. 1 = swapped */
+int hem_swap_record(uint8_t *rec, uint32_t n);
 #endif

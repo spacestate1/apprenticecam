@@ -74,18 +74,20 @@ static int parse_tp(const Solid *s, int k, SldToolP *t, char *err) {
     Rd r = { s->ops_raw + o->off + o->base_n, s->ops_raw + o->off + o->size, 0 };
     t->whole = g8(&r);
     int32_t n = g32(&r); const uint8_t *ids = gskip(&r, cnt(n, 8)), *pts = gskip(&r, cnt(n, 0x18));
-    int32_t n2 = g32(&r); gskip(&r, cnt(n2, 8)); gskip(&r, cnt(n2, 0x18));
+    int32_t n2 = g32(&r); const uint8_t *eids = gskip(&r, cnt(n2, 8)), *epts = gskip(&r, cnt(n2, 0x18));
     uint8_t c0 = g8(&r); if (n2 > 0 && c0) gskip(&r, (size_t)n2);
-    if (V > 2) { int32_t n3 = g32(&r); gskip(&r, cnt(n3, 0x48)); }
+    int32_t n3 = 0; const uint8_t *lps = NULL;
+    if (V > 2) { n3 = g32(&r); lps = gskip(&r, cnt(n3, 0x48)); }
     if (V > 3) { int32_t n4 = g32(&r); gskip(&r, cnt(n4, 0x60)); }
     t->kind = g32(&r); t->link = g32(&r);
+    int32_t nfb = 0, neb = 0, nor = 0, nru = 0; const uint8_t *fb = NULL, *eb = NULL, *ors = NULL, *rus = NULL;
     if (V > 2) {
-        int32_t a = g32(&r); gskip(&r, cnt(a, 1));
-        a = g32(&r); gskip(&r, cnt(a, 1));
-        a = g32(&r); gskip(&r, cnt(a, 2));
-        for (int i = 0; i < a && !r.bad; i++) gskip(&r, g16(&r));
+        nfb = g32(&r); fb = gskip(&r, cnt(nfb, 1));
+        neb = g32(&r); eb = gskip(&r, cnt(neb, 1));
+        nor = g32(&r); ors = gskip(&r, cnt(nor, 2));
+        for (int i = 0; i < nor && !r.bad; i++) gskip(&r, g16(&r));
     }
-    if (V >= 0x1a) { int32_t a = g32(&r); gskip(&r, cnt(a, 4)); for (int i = 0; i < a && !r.bad; i++) gskip(&r, g16(&r)); }
+    if (V >= 0x1a) { nru = g32(&r); rus = gskip(&r, cnt(nru, 4)); for (int i = 0; i < nru && !r.bad; i++) gskip(&r, g16(&r)); }
     const uint8_t *types = NULL;
     if (V >= 5) { t->body_type = g16(&r); t->ntypes = g32(&r); types = gskip(&r, cnt(t->ntypes, 2)); if (t->ntypes < 0) t->ntypes = 0; }
     else { t->body_type = 0; t->ntypes = (n > 0 && t->kind == 0) ? n : 0; }
@@ -97,6 +99,20 @@ static int parse_tp(const Solid *s, int k, SldToolP *t, char *err) {
     if (r.bad || r.q != r.e) { snprintf(err, 128, "op %d: SldToolPOp body does not parse to its size (%zu of %zu bytes)", k,
                                         (size_t)(r.q - (s->ops_raw + o->off)), o->size); return -1; }
     t->nedges = n2 > 0 ? n2 : 0;
+    t->edge_id = xcalloc((size_t)t->nedges + 1, sizeof *t->edge_id); t->edge_pt = xcalloc(3 * (size_t)t->nedges + 1, sizeof *t->edge_pt);
+    for (int i = 0; i < t->nedges; i++) { t->edge_id[i] = r64(eids + 8 * (size_t)i);
+        for (int j = 0; j < 3; j++) { uint64_t u = r64(epts + 0x18 * (size_t)i + 8 * (size_t)j); memcpy(&t->edge_pt[3 * i + j], &u, 8); } }
+    t->nloops = n3 > 0 ? n3 : 0; t->loops = xcalloc(0x48 * (size_t)t->nloops + 1, 1); if (t->nloops) memcpy(t->loops, lps, 0x48 * (size_t)t->nloops);
+    t->nfbytes = nfb > 0 ? nfb : 0; t->fbytes = xcalloc((size_t)t->nfbytes + 1, 1); if (t->nfbytes) memcpy(t->fbytes, fb, (size_t)t->nfbytes);
+    t->nebytes = neb > 0 ? neb : 0; t->ebytes = xcalloc((size_t)t->nebytes + 1, 1); if (t->nebytes) memcpy(t->ebytes, eb, (size_t)t->nebytes);
+    t->norder = nor > 0 ? nor : 0; t->order = xcalloc((size_t)t->norder + 1, sizeof *t->order);
+    for (int i = 0; i < t->norder; i++) t->order[i] = (int16_t)r16(ors + 2 * (size_t)i);
+    t->nruns = nru > 0 ? nru : 0;
+    if (V < 0x1a) t->nruns = t->nebytes;          /* FUN_18028e9d0 (decomp/solid_history/h2_op_base_extrude_toolp.c l.95-106): +0x130 = the +0x108
+                                                     count and every +0x138 entry 1 - each edge a chain of its own */
+    t->runs = xcalloc((size_t)t->nruns + 1, sizeof *t->runs);
+    for (int i = 0; i < t->nruns; i++) t->runs[i] = V < 0x1a ? 1 : (int32_t)r32(rus + 4 * (size_t)i);
+    t->f10 = o->f10; t->x10 = (int)o->x10;
     t->nfaces = n > 0 ? n : 0;
     t->faces = xcalloc(t->nfaces ? (size_t)t->nfaces : 1, sizeof *t->faces);
     for (int i = 0; i < t->nfaces; i++) {
@@ -115,7 +131,45 @@ static int parse_tp(const Solid *s, int k, SldToolP *t, char *err) {
     return 1;
 }
 
-void sldtoolp_free(SldToolP *t) { free(t->faces); memset(t, 0, sizeof *t); }
+SldTpMovedFn sldtoolp_moved;   /* TPR-7 (sldtoolp.h) */
+
+void sldtoolp_free(SldToolP *t) { free(t->faces); free(t->edge_id); free(t->edge_pt); free(t->loops); free(t->fbytes); free(t->ebytes); free(t->order); free(t->runs); memset(t, 0, sizeof *t); }
+
+/* TPR-5 (formats/model_prep_toolpaths.md 6): the face / edge ids of an SldToolPOp body (the same read order as parse_tp) - the lists
+   FUN_1801ff9f0 maps when the op moves to a new body: the face list +0x94 (u64 id, box centre 0x18 each; FUN_180275970 -> FUN_180275980),
+   the edge list +0xa8 (FUN_1802757d0), the loop inputs +0xd0 (0x48 each: +0 edge id, +8 its centre, +0x28 the end edge's id, +0x30 its
+   centre; FUN_180275af0) and the +0xe0 entries (0x60 each: +0 edge id, +8 its centre; FUN_180275ce0). Offsets are from BODY. -1 = does not
+   parse / +0x158 objects (NOT DECODED, as parse_tp) */
+int sldtoolp_slots(const uint8_t *body, size_t n, size_t base_n, int V, SldTpSlot *out, int max, SldTpHead *h) {
+    Rd r = { body + base_n, body + n, 0 }; int ns = 0;
+    memset(h, 0, sizeof *h);
+    if (base_n >= 0x16 && V >= 0x19) { h->eptr_off = base_n - 0x16; h->opid_off = base_n - 0x0e; }   /* McOperation base: u64 +0x18, u32 +0x34, u32 type, u32 ver, u8, u8 */
+#define SLOT(io, po, k, l) do { if (ns < max) { out[ns].id_off = (size_t)((io) - body); out[ns].pt_off = (size_t)((po) - body); out[ns].kind = (k); out[ns].list = (l); } ns++; } while (0)
+    h->whole = g8(&r);
+    int32_t n1 = g32(&r); const uint8_t *ids = gskip(&r, cnt(n1, 8)), *pts = gskip(&r, cnt(n1, 0x18));
+    for (int i = 0; ids && pts && i < n1; i++) SLOT(ids + 8 * (size_t)i, pts + 0x18 * (size_t)i, 0, 0);
+    int32_t n2 = g32(&r); const uint8_t *eid = gskip(&r, cnt(n2, 8)), *ept = gskip(&r, cnt(n2, 0x18));
+    for (int i = 0; eid && ept && i < n2; i++) SLOT(eid + 8 * (size_t)i, ept + 0x18 * (size_t)i, 1, 1);
+    uint8_t c0 = g8(&r); if (n2 > 0 && c0) gskip(&r, (size_t)n2);
+    if (V > 2) { int32_t n3 = g32(&r); const uint8_t *L = gskip(&r, cnt(n3, 0x48));
+        /* a loop input (FUN_180275af0, 0x48 bytes): +0 the edge's record + its box centre, +0x20 / +0x21 flags, +0x28 / +0x30 the end edge (FUN_180274470: edge, sense, end edge) */
+        for (int i = 0; L && i < n3; i++) { SLOT(L + 0x48 * (size_t)i, L + 0x48 * (size_t)i + 8, 1, 2); SLOT(L + 0x48 * (size_t)i + 0x28, L + 0x48 * (size_t)i + 0x30, 1, 2); } }
+    if (V > 3) { int32_t n4 = g32(&r); const uint8_t *E = gskip(&r, cnt(n4, 0x60));
+        for (int i = 0; E && i < n4; i++) SLOT(E + 0x60 * (size_t)i, E + 0x60 * (size_t)i + 8, 1, 3); }
+#undef SLOT
+    h->kind = g32(&r); h->link = g32(&r);
+    if (V > 2) {
+        int32_t a = g32(&r); gskip(&r, cnt(a, 1));
+        a = g32(&r); gskip(&r, cnt(a, 1));
+        a = g32(&r); gskip(&r, cnt(a, 2));
+        for (int i = 0; i < a && !r.bad; i++) gskip(&r, g16(&r));
+    }
+    if (V >= 0x1a) { int32_t a = g32(&r); gskip(&r, cnt(a, 4)); for (int i = 0; i < a && !r.bad; i++) gskip(&r, g16(&r)); }
+    if (V >= 5) { h->body_type = (int16_t)g16(&r); int32_t a = g32(&r); const uint8_t *ty = gskip(&r, cnt(a, 2)); if (ty && a > 0) { h->ntypes = a; h->types_off = (size_t)(ty - body); } }   /* +0x148, the +0x14c face types (TPR-7) */
+    if (V > 0xb) { int32_t a = g32(&r); for (int i = 0; i < a && !r.bad; i++) if (g32(&r) != 0) return -1; }
+    if (r.bad || r.q != r.e) return -1;
+    return ns;
+}
 
 /* sld_get_toolp_surf_tags: FUN_18026a5c0 (the op index for a link) then the op's slot-41 query must give kind 0 and that link */
 static void w16_(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -156,6 +210,23 @@ int sldtoolp_at(const Solid *s, int k, SldToolP *out, char *err) {
     return rc;
 }
 
+/* sld_get_ToolP_Chains (decomp/mcgeomsld_toolp.c l.216-250): FUN_18026a5c0 = the first op whose link (vfunc +0x148 = +0xf4) is LINK, then
+   FUN_180268850 (decomp/mcgeomsld_solidchain.c l.5848-5897) takes it only as type 0x18 (or 0x1c, not here). The link is the TP_BND's +0x9c
+   (chain manager FUN_180200540's caller, decomp/chain_manager/range_1fc000_212000.c l.3317-3330: get_ent_assoc on the header's +0x80, its
+   +0x9c). 1 = found (out filled, kind not checked), 0 = none, -1 = does not parse */
+int sldtoolp_get_chain(const Solid *s, int link, SldToolP *out, char *err) {
+    char e[128] = "";
+    memset(out, 0, sizeof *out);
+    if (!s || !s->hist_ok || s->ver < 0x18) { if (err) snprintf(err, 128, "no parsed history (ops version 0x18 or later)"); return -1; }
+    for (int k = 0; k < s->nops; k++) {
+        if (s->ops[k].type != 0x18) continue;
+        SldToolP t; int rc = parse_tp(s, k, &t, e);
+        if (rc < 0) { if (err) snprintf(err, 128, "%s", e); return -1; }
+        if (t.link == link) { *out = t; return 1; }
+        sldtoolp_free(&t);
+    }
+    return 0;
+}
 int sldtoolp_get(const Solid *s, int link, SldToolP *out, char *err) {
     char e[128] = "";
     memset(out, 0, sizeof *out);

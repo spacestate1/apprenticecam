@@ -1,6 +1,7 @@
 /* Solids > Model Prep commands added 2026-12-05 (sld_mpedit.h, formats/model_prep.md 8) on OpenCASCADE. The Parasolid calls Mastercam makes
    (mcgeomsld.dll, dumps ~/mastercam-re/work/modelprep/r_apps.c) are cited per function; what OCCT does in their place is said there. */
 #include "sld_mpedit.h"
+#include "sld_modelprep.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,8 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -238,6 +241,67 @@ uint8_t *mpe_fillet_radius(const uint8_t *br, size_t n, const int *faces, int nf
     } catch (...) { seterr(err, errn, "Error Processing Solid"); return nullptr; }
 }
 
+/* Modify Feature, Create body (FUN_1800ff070) / Remove and create body (FUN_1800ff720) - formats/model_prep.md 9.2 / 8.3.
+   Parasolid: PK_FACE_make_solid_bodies / PK_FACE_remove_to_solid_bodies make bodies from the listed faces and heal their open sides (heal
+   token 0x46a3, retried with 0x46a1 after a roll back); remove_to_solid_bodies also heals the wound left in the original (the same token).
+   A result body with a failed local check (0x46b7) or of sheet type does not become a solid (in FUN_1800ff720's list B the command fails).
+   OCCT (MP-12 b, the user's answer 2026-12-05): no call makes a body from a face set and heals it as Parasolid does, so the healed original
+   H comes from the Remove path (BRepAlgoAPI_Defeaturing, mpk_delete_faces_heal; Parasolid's 0x46a3 vs Remove's 0x46a4: NOT DECODED, one
+   OCCT method for both) and the feature = what H and the body do not share: the solids of the Boolean differences H - body (a pocket /
+   hole: the material that fills it) and body - H (a boss: the material it adds), each solid one body. Faces split by the Booleans are
+   merged back (ShapeUpgrade_UnifySameDomain, as the Impression port). A piece that is not a valid solid = Parasolid's failed check: -2. */
+static void pieces_of(const TopoDS_Shape &r, std::vector<TopoDS_Shape> &v) {
+    TopoDS_Shape u = r;
+    try { ShapeUpgrade_UnifySameDomain un(r, Standard_True, Standard_True, Standard_True); un.Build(); u = un.Shape(); } catch (...) {}
+    for (TopExp_Explorer e(u, TopAbs_SOLID); e.More(); e.Next()) if (vol(e.Current()) > 0) v.push_back(e.Current());
+}
+int mpe_feature_bodies(const uint8_t *br, size_t n, const int *faces, int nf, uint8_t **orig, size_t *orign, uint8_t **out, size_t *outn, int cap,
+                       int *nextra, char *err, size_t errn) {
+    if (orig) { *orig = nullptr; *orign = 0; }
+    if (nextra) *nextra = 0;
+    TopoDS_Shape s; if (!rd(br, n, s)) { seterr(err, errn, "the body cannot be read"); return -1; }
+    /* the Remove path (mpk_delete_faces_heal, with its MF-4 gate: OCCT's "unable to remove the feature" = the PK call's error) */
+    size_t hn = 0; char e2[200] = "";
+    uint8_t *hb = mpk_delete_faces_heal(br, n, faces, nf, &hn, e2, sizeof e2);
+    if (!hb) { seterr(err, errn, e2[0] ? e2 : "Error Processing Solid"); return -1; }
+    TopoDS_Shape h; if (!rd(hb, hn, h)) { free(hb); seterr(err, errn, "Error Processing Solid"); return -1; }
+    try {
+        std::vector<TopoDS_Shape> v;
+        BRepAlgoAPI_Cut a(h, s); a.SetRunParallel(Standard_False); a.Build();
+        BRepAlgoAPI_Cut b(s, h); b.SetRunParallel(Standard_False); b.Build();
+        if (!a.IsDone() || !b.IsDone()) { free(hb); seterr(err, errn, "Error Processing Solid"); return -1; }
+        pieces_of(a.Shape(), v); pieces_of(b.Shape(), v);
+        /* Remove and create body (list B): a failed body fails the command; Create body (FUN_1800ff070): a failed body is skipped */
+        std::vector<TopoDS_Shape> ok;
+        for (auto &p : v) {
+            if (BRepCheck_Analyzer(p).IsValid()) { ok.push_back(p); continue; }
+            if (orig) { free(hb); seterr(err, errn, "a feature body fails the check (Parasolid's 0x46b7)"); return -2; }
+        }
+        v.swap(ok);
+        /* list A (Remove and create body, MF-1 decode, model_prep.md 9.2.4): the healed original split into several solids -> the body that
+           keeps the original's tag stays the original (FUN_1800ff720 skips it, 0x1800ff8fd), every other piece becomes a new solid, made
+           before list B's. Which piece Parasolid leaves the tag on is Parasolid's own (NOT DECODED); here: the first solid in OCCT's order
+           (MF-5). Create body: the original is not touched (no list A) */
+        std::vector<TopoDS_Shape> hs; for (TopExp_Explorer e(h, TopAbs_SOLID); e.More(); e.Next()) hs.push_back(e.Current());
+        if (orig && hs.size() > 1) {
+            free(hb); hb = wr(hs[0], &hn); if (!hb) { seterr(err, errn, "out of memory"); return -1; }
+            std::vector<TopoDS_Shape> all(hs.begin() + 1, hs.end()); all.insert(all.end(), v.begin(), v.end());
+            if (nextra) *nextra = (int)hs.size() - 1;
+            v.swap(all);
+        }
+        int k = 0;
+        for (auto &p : v) {
+            if (k >= cap) break;
+            out[k] = wr(p, &outn[k]);
+            if (!out[k]) { for (int i = 0; i < k; i++) free(out[i]); free(hb); seterr(err, errn, "out of memory"); return -1; }
+            k++;
+        }
+        if (orig) { *orig = hb; *orign = hn; } else free(hb);
+        return k;
+    } catch (Standard_Failure &x) { free(hb); seterr(err, errn, x.GetMessageString()); return -1;
+    } catch (...) { free(hb); seterr(err, errn, "Error Processing Solid"); return -1; }
+}
+
 }   /* extern "C" */
 
 #else   /* without OpenCASCADE */
@@ -247,5 +311,6 @@ uint8_t *mpe_split_param(const uint8_t *, size_t, int, const double *, int, doub
 uint8_t *mpe_split_curves(const uint8_t *, size_t, int, const OcsSeg *, int, const double *, int *nfaces, size_t *outn, char *err, size_t errn) { *nfaces = 0; *outn = 0; nocc(err, errn); return nullptr; }
 double mpe_blend_radius(const uint8_t *, size_t, int) { return 0; }
 uint8_t *mpe_fillet_radius(const uint8_t *, size_t, const int *, int, double, size_t *outn, char *err, size_t errn) { *outn = 0; nocc(err, errn); return nullptr; }
+int mpe_feature_bodies(const uint8_t *, size_t, const int *, int, uint8_t **orig, size_t *orign, uint8_t **, size_t *, int, int *nextra, char *err, size_t errn) { if (nextra) *nextra = 0; if (orig) { *orig = nullptr; *orign = 0; } nocc(err, errn); return -1; }
 }
 #endif

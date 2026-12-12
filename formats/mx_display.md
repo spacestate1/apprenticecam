@@ -72,17 +72,17 @@ tp_linear_color (core l.370-410). Which branch runs is the mastercam.dll bool; b
   (pipe +0xc0); FUN_67dc4720 (slot 26) = unit(tip - axis point), FUN_67dc4ec0 (slot 39) fills the tool position: tip, axis point,
   that direction.
 - Ported: each g 11 record = one motion to the tip (NCM_RAPID when feed < -1.0, else NCM_LINE), with its axis point
-  (NcMotion.has_ax / ax). Tips in world as section 2 (backplotbnci's own transform of the records: NOT DECODED - ours: the
-  display's, so the backplot path lies on the displayed one).
+  (NcMotion.has_ax / ax). Tips in world as section 2 (the 1013 / 1014 transform of backplotbnci: formats/backplot.md 16; what it
+  does to a g 11 record was not read - ours: the display's, so the backplot path lies on the displayed one).
 - **Vectors**: drawn when `bp_5axisvector_on` (19019, Options 3320 "Display vectors" in the "4-5 Axis tool vectors" group,
   formats/backplot.md 13.1; default n): FUN_66da4ba0 colours them `bp_5axisvector_color` (19018, default 11) for a feed move with
   colour codes on, else `bp_rapid_color` (formats/backplot.md 12.3 / 13.2), width 2. Ours: a plain line (the line width, Length 19023 /
   19024, Connect Bottom / Top 19020 / 19021, Shade 19022 are NOT DECODED here - their reader in backplot.dll was not found; the
   ModelVisualOptions load FUN_67d71160 / FUN_67d716a0 only copies them, refs_vec.txt). A rapid move's vector is hidden with the rapid.
-- **Tool orientation: NOT DECODED.** The tool draw FUN_66d78a00 (backplot.dll) builds its matrix through FUN_66d5be50 / FUN_66d5df10 /
-  FUN_66d6a720 (not read); whether it uses slot 39's direction is not shown. The tool is drawn upright at the tip as for 3-axis moves
-  (PENDING M-6).
-- Verify (ours, a z-map with a vertical tool) does not cut g 11 motions (verify.c vf_cut): multiaxis Verify is not supported.
+- **Tool orientation:** FUN_66d78a00 (backplot.dll) turns the tool by the current motion's plane matrix; with a 5-axis direction it takes
+  FUN_66d6a720 instead (not read). Ours: 3-axis records in a tool plane turn the tool (formats/backplot.md 16); at a g 11 tip it is
+  drawn upright (PENDING M-6).
+- Verify (ours) does not cut g 11 motions: such operations are left out and named in the Simulator window (formats/simulator.md 10).
 - The cutter-comp-in-control option (FUN_66d19c90, first multiaxis op) stays disabled: which op it reads is not read (TODO).
 
 ## 4. Post
@@ -258,8 +258,7 @@ lifted (the user's standing rule: do what Mastercam does); `nci()` (mcam_load.c)
 ## 9. Not done
 
 - Backplot tool tilt (section 3, PENDING M-6); vector line width / length / connect / shade options.
-- Backplot of 3-axis records in a non-identity plane: Backplot (nc_post.c stored_events) still plays them as stored (backplotbnci's
-  tool-plane handling NOT DECODED); the 2018 layout is read there (read_part_nci), the post (post_read_part) is not.
+- Backplot of records in a tool plane: done 2026-12-11 (formats/backplot.md 16).
 - 2018 parts: done on nci-display-fix2 (sections 11 / 12) but the save of new ops into a 2018 part (section 12).
 - Rotary axis types 1 / 3 (section 10), the same-tool continuation between ops (section 2), lathe views above 18.
 - (5-axis drill: done on nci-display-fix2 - plot_5ax_drill_move_wcs, section 8.)

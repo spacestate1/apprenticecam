@@ -47,7 +47,12 @@ typedef struct {
                                OnEndlabeledit @180361440): the save writes it into the record, the project file replays it (OPCOMMENT) */
     int postv, postv_groups; /* batch 11: its post values (coolant / canned text / misc values, cam_postvals.c) were edited here: raw holds
                                them and nci their NCI records (pv_nci_rewrite); groups = PVG_* (the project file replays them) */
+    int made;               /* a Transform op (opcode 4) made here (core_ui cui_xformop.c): raw / TpRefs are the record the save adds; its nci (when not
+                               dirty) is made anew from its sources' sections (nci_write.c nciw_view) */
     long n5ax;              /* its stored g 11 (5-axis move) records read (formats/mx_display.md); their tips are in its toolpath polylines */
+    int post_off_set;       /* its record's +0x150 (op +0xe8 "POSTING OFF", raw[0x150]) was changed here (a Transform's Disable posting, core_ui cui_xformop.c;
+                               the Toolpaths manager's posting toggle, cui_dirty.c op_toggle_posting): the save writes raw[0x150] into the kept record,
+                               the project file replays it (POSTOFF id [0]) */
 } Op;
 
 typedef struct {            /* a TP_ID record: an operation's reference to geometry (kinds: 4 surface / solid / mesh / CAD file, 6 chain
@@ -55,6 +60,8 @@ typedef struct {            /* a TP_ID record: an operation's reference to geome
                                below are a 0x388-byte record's (X9 / 2017); in a 0x398-byte one (Mastercam 2018) every field from +0x98
                                on is 0x10 later (mcam_load.c, tp_sh) */
     int op_id, kind;
+    uint8_t hdr_a1, hdr_a2, hdr_a3;   /* kind 6: the chain header's bytes +0xa1 (closed), +0xa2, +0xa3 (chain_regen_op: the joint test in
+                                         the op's view, 2D) - decomp/dirty/core_regen.c l.1420-1430 */
     int32_t ent;            /* referenced ent_idn (+0x6c) */
     uint32_t cls;           /* +0x74 the selection class (0x100 for every kind 4 record, solids too; 1 for wireframe picks) */
     uint32_t ecls;          /* +0x78 the referenced entity's class: 0x100 surface, 0x10000 solid, 0x100000 mesh, 0x40000 CAD file */
@@ -62,6 +69,7 @@ typedef struct {            /* a TP_ID record: an operation's reference to geome
     unsigned flags;         /* kind 4: +0x98 u16 - 0x4 check, 0x20 gouge, 0x1 / 0x2 (msurf_ent_count; their meaning NOT DECODED) */
     int link;               /* kind 4 solid: +0x9a i16 the SldToolPOp link id in the solid's history (surface_selection.md 2.3) */
     int chain, index;       /* +0x98 chain number, +0x9c index */
+    int src_uid;            /* ours: kind 23 of a made op: its source is the session op with this CamParams.xf_uid (0: the stored op CHAIN) */
     int rev;                /* kind 7: +0xa8 = 1 entity traversed against its direction */
     int role;               /* kind 6: +0xe0 chain role (2D: 0 machining region, 4 avoidance ...; 3D: 2 containment, 3 curves / blend chains) */
     double xyz[3];          /* kinds 1 / 27: point (+0x98) */
@@ -72,9 +80,16 @@ typedef struct {            /* a TP_ID record: an operation's reference to geome
     int tab_full, tab_ramp, tab_ed;
     int subst1;             /* ours (session): tp_substitute_ent re-pointed this reference to F.surfs[subst1 - 1] (Untrim / Remove Boundary,
                                core_ui cui_srfedit.c); in force while the surface it names (ent) is deleted and that one lives; 0 = none */
+    int pt_text;            /* kind 1: +0x163 (TP +0x98 = ent_tp +0: ent_tp +0xcb) - canned text at the point */
     double pt_code;         /* kind 1: +0xd8 (double) - Lathe Point's motion code (short)(int) of it: -1 first position, 0 rapid, 1 feed
                                (CLPointTp::bnci_lpoint 0x180108290, formats/lathe_thread_drill.md 3.2) */
-    char name[41];          /* kinds 1 / 27: the point's name +0x116 (the Drill Point Manager's label, FUN_180083070) */
+    double pt_dep;          /* kind 1: +0xe0 the point's own depth; 1e38 = none (bnci_drill_depth, decomp/mcmill_all.c l.70302) */
+    int pt_own;             /* kind 1: another value of the point's own is set: 1 initial height +0xd8, 2 clearance +0x140, 4 retract +0x148,
+                               8 feed +0x150, 16 dwell +0x158 (nci_write.c drill_section / wr_81 / wr_100) */
+    char name[41];          /* kinds 1 / 27: the point's name +0x116 (the Drill Point Manager's label, FUN_180083070); kind 6: the chain's
+                               name +0xa4 (the Chain Manager's item text, formats/chain_manager.md 2.1 / 3.1 Rename: 40 characters) */
+    int ref_idx;            /* kind 8 (a wireframe entity picked for a multiaxis op): +0xe4 - Multiaxis Curve's point slot, 0 from point / 1 to
+                               point (mcmultiax FUN_180042e60 @180042e60 matches it against its param_3; formats/mx_curve5ax.md 3) */
     int pmode;              /* kinds 1 / 27: point mode byte +0xb0 (ent_tp +0xb0: 0x43 'C' = the arc's centre - bnci_threadmill
                                0x180234c80 / FUN_180192050 take the arc's diameter only then; 0x50 'P' a point) */
 } TpRef;
@@ -84,6 +99,11 @@ typedef struct {            /* a TP_ID record: an operation's reference to geome
 enum { TP_REF_DRIVE = 0, TP_REF_CHECK = 1, TP_REF_GOUGE = 2, TP_REF_FLAG1 = 3 };
 static inline int tp_ref_role(unsigned flags) { return flags & 0x20 ? TP_REF_GOUGE : flags & 0x4 ? TP_REF_CHECK : (flags & 1) && !(flags & 2) ? TP_REF_FLAG1 : TP_REF_DRIVE; }
 enum { TP_ECLS_SURF = 0x100, TP_ECLS_SOLID = 0x10000, TP_ECLS_MESH = 0x100000, TP_ECLS_FILE = 0x40000 };   /* TpRef.ecls (+0x78) */
+
+/* prm_hem (0x38 bytes, formats/iscar_hem.md 2): the ISCAR HEM / RCTF feed and speed block of Pocket / Facing / Slot / Circle / 2D High
+   Speed ops. avail +0 = IsHemAvail, on +1 = check 10156, rct_on +2 = check 10158, rct_avail +3 = IsRctAvail && !10156; +4..+7 padding;
+   factor +8, chip +0x10 (feed per tooth), sfm +0x18, feed +0x20, rpm +0x28 (outputs of CalcHemFeedSpeed), so +0x30 (HEM stepover %) */
+typedef struct { unsigned char avail, on, rct_on, rct_avail; double factor, chip, sfm, feed, rpm, so; } HemPrm;
 
 typedef struct {            /* a cutting tool: from the part (TL_ID record) or a tool library (see toollib.h) */
     int num; double dia; char name[64];
@@ -102,6 +122,10 @@ typedef struct {            /* a cutting tool: from the part (TL_ID record) or a
     int is_metric;          /* TlAssemblyItem.IsMetric / op_tool_info +0x258 */
     int tool_mat;           /* cutter material 1..6 (op_tool_info +0x54; feeds_speeds.md), 0 = not set */
     unsigned char guid[16]; int has_guid;   /* .tooldb TlAssemblyItem.ID (Guid.ToByteArray order) of a library tool */
+    /* ISCAR HEM availability (formats/iscar_hem.md 6; mccore ToolPageHEM::IsHemAvail 0x180880130): the assembly item's manufacturer
+       (TlAssemblyItem +0xf0 TlManufacturer: its TlObject ID = .tooldb TlAssemblyItem.TlManufacturerID / the part archive's object) and
+       TlToolMill +0x86a GetIsVariablePitch (.tooldb TlToolMill.IsVariablePitch; part archive TlToolMill #27) */
+    unsigned char mfr[16]; int has_mfr; int var_pitch;
     int cycle; double peck1, peck2, chipbreak, dwell;                            /* hole making defaults */
     /* .tooldb geometry / properties edited by the Define Tool wizard (formats/toolmanager_ui.md 2.6 / 2.9; column per field) */
     int radius_type;        /* TlRadiusType = CornerTypeList: 0 none, 1 chamfer, 2 corner radius, 3 full radius, 4 roundover */
@@ -134,6 +158,10 @@ typedef struct {            /* a cutting tool: from the part (TL_ID record) or a
     /* the tool's op_tool_info block as read (0x288 bytes: TL_ID ent +0x68, the TlTool level's raw block, a .tooldb
        TlTool.OpToolInfo of 648 bytes); TlTool::GetOpToolInfo starts from it (formats/mcam_write.md 8). 0 = none */
     int has_op_info; unsigned char op_info[0x288];
+    /* the part's TlMgr assembly (part_tools.c fill; 0 / unset for a tool without one: TL_ID only, or added here) */
+    unsigned char asm_id[16]; int has_asm_id;   /* its TlObject ID: TlMgr::GetAssemblies returns the assemblies in TlID::operator< order */
+    int asm_mgroup;         /* TlAssembly::GetMachineGroup (+0x4c) */
+    int tool_mgroup;        /* TlTool +0x138 MachineGroup = op_tool_info +0x274 (TlTool::GetOpToolInfo) */
 } Tool;
 
 /* E_SPLINE (2026-10-26, formats/spline_chain.md): a parametric spline (record class 0x8) or NURBS curve (0x80); a / b = its stored
@@ -225,6 +253,7 @@ typedef struct {            /* embedded Parasolid solid (binary XT), see xt_*.c 
     int32_t idn;            /* ent_idn of its SOLID_ID entity record (+0xa8 there = N of the name "sld_N"); 0 if none */
     uint32_t sid;           /* the solid id N written after the XT */
     int level, color;       /* its SOLID_ID record's level (+0x08) and colour (+0x06) */
+    int tool;               /* its SOLID_ID flags (+0x70) have 4: a Boolean's tool solid (sld_solid_is_tool @1800ccef0, ~/mastercam-re/work/sldnext/d1.c 4285-4335) */
     int edited;             /* description / level / colour changed here (Analyze's solid dialog): written back on save */
     char desc[256];         /* the name after the id (0x40 / 0x100 bytes); sld_get_description = SOLID_ID +0xb8 = this */
     /* the ops (history) block = McOpsFile (formats/solid_history.md 2.1), kept byte for byte for the writer */
@@ -319,7 +348,7 @@ typedef struct {
     McMesh *meshes; int nmeshes;   /* polygonal meshes (PMESH_ID, E_MESH) */
     CurveRec *crvs; int ncrvs;
     int nfviews; struct { int n; double m[9]; int isnew; } *fviews;   /* the part's stored views (DB_ID subtype 0: number + matrix rows) */
-    int32_t (*sld_ids)[4]; int nsld_ids;   /* SOLID_ID records: ent_idn (+0x34), solid id N (+0xa8), level (+0x08), colour (+0x06) */
+    int32_t (*sld_ids)[5]; int nsld_ids;   /* SOLID_ID records: ent_idn (+0x34), solid id N (+0xa8), level (+0x08), colour (+0x06), flags (+0x70 u16) */
     TpRef *tp; int ntp;     /* geometry references of the operations, in file order */
     size_t nci_off;         /* file offset of the first binary NCI record (0 = none) */
     int from_newer;         /* a 2019+ part read through its frames (mcam_unwrap_2020): the writer refuses it */
@@ -567,8 +596,17 @@ typedef struct { int rapid; V3 p; double feed;              /* generated toolpat
                  int cc;
                  int apl; double cz;
                  int ctf;
-                 int sof; } Move;   /* sof: a new NCI section-start block (bnci_wr_sof + 1002) before this move - the engine's pass start
+                 int sof;
+                 int stopcc;
+                 int dent; } Move;   /* dent: 2D High Speed entry marks (formats/hst2d_entry_decode.md 3.1; cam2d_dyn.c, read by nci_write.c): 1 = OutputMotionToBnci
+                                      writes the -10 marker before this move's record (an entry record after a non-entry one), 2 = it writes NCI 4 before
+                                      it (the first record after an entry), 4 = this move's section-start block reads dynEntry (bnci_wr_1002); 0 elsewhere */   /* sof: a new NCI section-start block (bnci_wr_sof + 1002) before this move - the engine's pass start
                                       (formats/nci_save.md 7); 0 elsewhere */
+                 /* stopcc: mccore stop_cc after this move - the NCI 1004 record - where the move carries no 140: the contour loop
+                                      calls stop_cc after every pass (decomp/mcmill_ctour.c l.1763) and it writes 1004 for any cc_in_control
+                                      type (decomp/mccore_cc.c l.325), while the pass writer leaves the 140 off a pass that "Exit on last depth
+                                      cut only" keeps in compensation (FUN_180056be0 param_11, formats/cutter_comp_audit.md 3.1). A move with
+                                      cc 140 always gets its 1004 (nci_write.c); 0 elsewhere */
                  /* ctf: the NCI contour flags of the move's record (lin +0x40 / arc +0x58: 1 first, 2 last move of a
                                       contour pass, gr_lin_mill / gr_arc_mill's flags argument) - set by the Thread Mill engine (cam2d_ops.c
                                       tm_pass, FUN_180236810), 0 elsewhere */
@@ -659,6 +697,7 @@ uint32_t mcam_op_rec(int major, const uint8_t *src, uint32_t n, uint8_t *dst);  
 uint32_t mcam_op_rec_2018(const uint8_t *src, uint32_t n, uint8_t *dst);
 uint32_t mcam_tp_rec(const uint8_t *src, uint32_t n, uint8_t *dst);
 uint32_t mcam_tp_rec_2018(const uint8_t *src, uint32_t n, uint8_t *dst);
+int mcam_nci_rot_type(int code);                              /* a tool change's +0x80 -> the rotary type 1 / 2 / 3, 0 none (formats/mx_display.md 10) */
 void mcam_nci_view_reset(McamNciView *v);                    /* Top, origin 0 (an op section's start) */
 void mcam_nci_view_rec(McamNciView *v, int g, const uint8_t *rec);   /* a 1013 / 1014 record (rec = the record payload, >= 0x60 bytes) */
 V3 mcam_nci_view_to_world(const McamNciView *v, V3 p);       /* (p + origin) through view_to_world (rows of m = the view's axes) */

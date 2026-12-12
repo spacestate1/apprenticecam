@@ -18,7 +18,9 @@ Code: `viewer/drill_sort.c/.h` (the engine), `viewer/core_ui/cui_chain.c` (the S
   * If the dialog changed the method, it sets DAT_1804f1868 = 0xffff and marks the op dirty. On OK it writes op +0x1202
     (l.82611).
 * FUN_1800711b0 sorts (FUN_180076d20) only when DAT_1804f1868 (the method last sorted with) differs from the op's
-  method. So points added later with the same method stay where they were added. The 2017 video shows this at 6:40.
+  method. So points added later with the same method stay where they were added. The 2017 video shows the old points
+  not re-sorted at 6:42 (Point 8, 3, 1, 4, 5, 2, 6, 7 after Add points; the old order 3, 1, 4, 5, 2, 6 kept), but Point 8
+  is listed first although the insert arrow was at the end (re-read 2026-12-09, was: The 2017 video shows this at 6:40.)
 * Corpus (net, 1366 files):
   * Every 2017 / X9 drill op (opcodes 2 / 0x1c) has 0x126a = 0, except type 0x1c ops in the Handbook Volume 3 "DRILL
     TOOL AXIS CONTROL PLANE" (2017, X9, and 2018 at +8 = 0x1272) and "DRILL TIP CONTROL PROJECTED POINT" (X9). Those

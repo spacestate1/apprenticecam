@@ -151,6 +151,10 @@ typedef struct {
         double *dist; int ndist;             /* +0x10 standard tool map (distinct tools) */
         int curpos;                          /* +0x8 current tool change position */
     } tl;
+    double fv_init[9], fv_diff[9];  /* CPostMath::s_MatInitialView / s_MatDifferenceView */
+    double dv[9], dv81[9];          /* CPostMath::s_MatDrillView / s_MatDrillView81 */
+    int fv_set;                     /* CPostRunComponents +0x385 == 0 */
+    double fv_pt[3], fv_vt[3], fv_u[3], fv_u2[3], fv_cp[2];   /* fiveax statics 0x1802e8758 / 8770 / 8788 / 87a0, this +0x10 / +0x18 */
     int wrtt;                       /* CPostRunComponents +0x386: wrtt pre-read active */
     short tt_plane;                 /* wrtt local_1200 (plane of the previous motion) */
     short sub_mode;                 /* CPostRunComponents +0x1210 transform-subprogram mode */
@@ -602,6 +606,7 @@ static void rd4(Nci *N, const char *p)
     }
     get_speed(N, f[1]);
 }
+static void fill_matrix(Nci *N, const char *first, double m[9]);
 /* rd1000 @18010a1f0 (mill: progno seqno seqinc t tloffno tlngno plane ss fr coolant xr yr zr xh yh zh rotaxis rotdia;
    lathe: 17 fields, 15 assigned; wire: NOT DECODED) */
 static void rd1000(Nci *N, const char *p, double *seqno, double *seqinc)
@@ -631,7 +636,23 @@ static void rd1000(Nci *N, const char *p, double *seqno, double *seqinc)
             int typ = a / 10 + 1, sub = a % 10;        /* CPostRunNciUtil::GetRotaryTypeTraditional @1801273e0 */
             double dir = 0.0, rax = 0.0;
             if (typ == 1) { dir = ra < 0.0 ? 1.0 : 0.0; rax = fabs(ra); axis = fabs((double)sub - 3.0); }
-            else axis = 0.0;     /* NOT DECODED: CPostRunNciUtil::GetRotaryAxisTraditional (matrix m1$.. + rotary_vec) */
+            else {               /* l.29159-29190; GetRotaryAxisTraditional @180127090: the row of m1$ the 1020 rotary
+                                    vector is along, either sense (types 2 / 3 only); 4 = none of them */
+                double v[3], m[9];
+                fill3(N->r, "rotary_vecx$", 0, v);
+                fill_matrix(N, "m1$", m);
+                if (typ == 2 || typ == 3) {
+                    axis = 4.0;
+                    for (int k = 2; k >= 0; k--) {
+                        int p = 1, q = 1;
+                        for (int c = 0; c < 3; c++) {
+                            if (!(fabs(v[c] - m[k * 3 + c]) < 5e-8)) p = 0;
+                            if (!(fabs(v[c] + m[k * 3 + c]) < 5e-8)) q = 0;
+                        }
+                        if (p || q) axis = k + 1.0;
+                    }
+                }
+            }
             AR(N, dir, "rotaxis_dir$");
             AR(N, rax, "rotaxis$");
             AR(N, (double)typ, "rotary_type$");
@@ -1349,7 +1370,13 @@ static void get_next_move(Nci *N, int *found, int *drlscan, int k, int idx)
         if (!*found) rd2_next(N, rc->prm);
         break;
     case 0xb:
-        break;                                     /* rd11_next: NOT DECODED (5-axis) */
+        if (!*found) {                             /* rd11_next @18010e120 */
+            static const char *const nm[] = {"nextx$", "nexty$", "nextz$", "nextu$", "nextv$", "nextw$"};
+            double f[9] = {0};
+            scan_d(rc->prm, f, 9);
+            assign_fields(N, f, nm, 6);
+        }
+        break;
     case 0x51:
         rd81_next(N, rc->prm, *found);
         *found = 1; *drlscan = 0;
@@ -1495,6 +1522,108 @@ static double tol(Nci *N, int which)
                                      "met_maxrad$", "met_xtol$"};
     if (which < 0 || which > 11) which = 0;
     return V(V("met_tool$") != 0.0 ? me[which] : in[which]);
+}
+/* ---------------------------------------------------------------------------------------------------------------
+ * CPostRunFiveAxis (tool planes and 11 records for rotaxtyp$ < 6; decomp/mcpost_nciread.c l.31537-32640)
+ * ------------------------------------------------------------------------------------------------------------- */
+/* CPostMath::mul_matrix_33_2 @1800c6ba0: o[r][c] = sum k a[k][c] * b[r][k] */
+static void mul33_2(const double *a, const double *b, double *o)
+{
+    double t[9];
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) t[r * 3 + c] = a[c] * b[r * 3] + a[3 + c] * b[r * 3 + 1] + a[6 + c] * b[r * 3 + 2];
+    memcpy(o, t, sizeof t);
+}
+static void mattrn(const double *a, double *o)          /* CPostMath::mattrn @1800c6870 */
+{
+    double t[9];
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) t[c * 3 + r] = a[r * 3 + c];
+    memcpy(o, t, sizeof t);
+}
+static double post_atn2(double y, double x)             /* CPostMath::atn2 @1800c2590 */
+{
+    if (1e-12 <= fabs(x)) {
+        if (1e-12 <= fabs(y)) { double a = atan2(y, x); return a < 0.0 ? a + 6.283185307179586 : a; }
+        return x < 0.0 ? 3.141592653589793 : 0.0;
+    }
+    return y < 0.0 ? 4.712388980384688 : 1.570796326794896;
+}
+static void abscl3(double l, const double *v, double *o)   /* CPostMath::abscl3 @1800c2020 */
+{
+    double n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (int k = 0; k < 3; k++) o[k] = n <= 1e-10 ? 0.0 : v[k] / n * l;
+}
+/* SetInitialToolplaneMatrix @18011ec80: rotaxtyp$ -3 = right side, -2 = front, -1 / 1..4 = top, else the 1014 matrix */
+static void five_initial(Nci *N)
+{
+    static const double top[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, front[9] = {1, 0, 0, 0, 0, 1, 0, -1, 0},
+                        right[9] = {0, 1, 0, 0, 0, 1, 1, 0, 0};   /* 0x1802bc790 / 7e0 / 880 */
+    int rt = (int)V("rotaxtyp$");
+    if (6 <= rt) return;
+    if (N->fv_set && rt == (int)VP("rotaxtyp$")) return;
+    if (rt == -3) memcpy(N->fv_init, right, sizeof right);
+    else if (rt == -2) memcpy(N->fv_init, front, sizeof front);
+    else if (rt == -1 || (1 <= rt && rt <= 4)) memcpy(N->fv_init, top, sizeof top);
+    else fill_matrix(N, "m1$", N->fv_init);
+    N->fv_set = 1;                                      /* CPostRunComponents +0x385 = 0 */
+}
+/* setmap @1801202a0 */
+static void five_setmap(Nci *N)
+{
+    double m[9], t[9], d[9];
+    fill_matrix(N, "m1$", m);
+    mul33_2(N->fv_init, m, d);
+    mattrn(d, t);
+    int i = vi(N->r, "matm1$");
+    for (int k = 0; i >= 0 && k < 9; k++) *VRi(N->r, i + k, 0) = t[k];
+    mattrn(N->fv_init, t);
+    mul33_2(t, m, N->fv_diff);
+    double l = V("vtlngz$"), o[3];
+    set3(N->r, "vtoolx$", 0, N->fv_diff + 6);
+    for (int k = 0; k < 3; k++) o[k] = N->fv_diff[6 + k] * l;
+    set3(N->r, "vtlofsx$", 0, o);
+}
+static int eqtol1(double a) { return fabs(a - 1.0) < 5e-8; }
+/* toolpl @180120a20: the rotary angle of the tool plane (axis$ 1 / 2 / 3, c$ in 0..360) */
+static int five_toolpl(Nci *N)
+{
+    const double *d = N->fv_diff;
+    if (V("rotaxtyp$") < 2.0) {
+        int x = eqtol1(d[0]), y = eqtol1(d[4]), z = eqtol1(d[8]);
+        if (x && y && z) { V("axis$") = 0.0; V("c$") = 0.0; return 1; }
+        double a;
+        if (x) { V("axis$") = 1.0; a = post_atn2(d[7], d[8]); }
+        else if (y) { V("axis$") = 2.0; a = post_atn2(d[6], d[0]); }
+        else if (z) { V("axis$") = 3.0; a = post_atn2(d[3], d[0]); }
+        else {                                          /* run message 0x2713, the run goes on */
+            mp_rt_error(N->r, 0, "tool plane is not a rotation about one machine axis (CPostMessages 0x2713): "
+                                 "the rotary angle is not computed");
+            return 1;
+        }
+        V("c$") = a * 57.29577951308233;
+        return 1;
+    }
+    set3(N->r, "vtoolx$", 0, d + 6);
+    if (V("rotaxtyp$") == 3.0) {
+        double t = tol(N, 2);
+        if (t < fabs(d[6])) {
+            if (fabs(d[6] - 1.0) <= t || fabs(d[6] + 1.0) <= t) V("c$") = post_atn2(-d[4], d[5]) * 57.29577951308233;
+            else V("c$") = 0.0;
+        } else V("c$") = post_atn2(d[8], d[7]) * 57.29577951308233;
+        V("a$") = asin(d[6]) * 57.29577951308233;
+    }
+    return BC(N->r, "pmx0$") ? 1 : 0;
+}
+static int five_load_matm(Nci *N)                       /* load_matm @180120060 */
+{
+    if (BDEF(N->r, "pmat$")) {
+        if (!BC(N->r, "pmat$")) return 0;
+        double m[9];                                    /* CopyMatrix(matm1$ <- m1$ [1]) */
+        int i = vi(N->r, "m1$"), j = vi(N->r, "matm1$");
+        for (int k = 0; k < 9; k++) m[k] = *VRi(N->r, i < 0 ? -1 : i + k, 1);
+        for (int k = 0; j >= 0 && k < 9; k++) *VRi(N->r, j + k, 0) = m[k];
+    }
+    return 1;
 }
 /* CPostMath::fsg3 @1800c5070 */
 static double fsg3(Nci *N, double v)
@@ -2497,10 +2626,30 @@ static int drill_proc(Nci *N, double cflg, int is100)
     double vec[3], dist;
     get_drill_positions(N, vec, &dist);
     int ok = setup_legacy_drill(N, vec);
+    if (is100) {                    /* rd100_proc, mcpost_nciread.c l.20618-20653: drl_m1$ (from s_MatDrillView81 when a
+                                       row is not a unit vector) -> m1$ */
+        static const char *const row[] = {"drl_m1$", "drl_m4$", "drl_m7$"};
+        int unit = 1, mi = vi(N->r, "m1$"), di = vi(N->r, "drl_m1$");
+        for (int k = 0; k < 3; k++) {
+            double a[3];
+            fill3(N->r, row[k], 0, a);
+            if (!(fabs(sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) - 1.0) <= 5e-05)) unit = 0;
+        }
+        for (int k = 0; !unit && di >= 0 && k < 9; k++) *VRi(N->r, di + k, 0) = N->dv81[k];
+        for (int k = 0; di >= 0 && mi >= 0 && k < 9; k++) *VRi(N->r, mi + k, 0) = *VRi(N->r, di + k, 0);
+    }
     V("drl_skewed$") = 0.0;
     if (V("tool_op$") == 28.0) {
-        /* NOT DECODED: Setup5axisLegacyDrill */
+        mp_rt_refuse(N->r, "a 5-axis drill point (Setup5axisLegacyDrill)");
     } else {
+        if (!is100) {               /* rd81_proc @1800fc340, l.21095-21101: drl_m1$, s_MatDrillView, ..81 <- m1$ */
+            int di = vi(N->r, "drl_m1$");
+            fill_matrix(N, "m1$", N->dv);
+            memcpy(N->dv81, N->dv, sizeof N->dv);
+            for (int k = 0; di >= 0 && k < 9; k++) *VRi(N->r, di + k, 0) = N->dv[k];
+        }
+        if (is100 && 1.0 < V("rotary_type$") && V("ra_translated$") == 0.0)   /* l.20658 */
+            mp_rt_refuse(N->r, "rotary positioning / rolldie of a drill point (rotary_type$ 2, 3; rd100_proc l.20658)");
         if (is100 && ok == 0 && vec_is_z(vec)) {
             V("zdrl$") = V("drl_init_z$") - V("drl_sel_ini$");
             V("refht$") = V("zdrl$") + V("drl_sel_ref$");
@@ -2510,6 +2659,23 @@ static int drill_proc(Nci *N, double cflg, int is100)
             if (V("rotaxtyp$") < 6.0) axis_subst(N, V("xnci$"), V("ynci$"));
             V("znci$") = (N->tlkind != 0 || 6.0 <= V("rotaxtyp$")) ? V("drl_init_z$") : V("drl_depth_z$");
             ok = 1;
+        }
+        if (is100 && V("tooltable$") == -1.0) {     /* l.20911-20962: the hole's plane is not the last hole's */
+            double m[9];
+            int same = 1;
+            fill_matrix(N, "m1$", m);
+            for (int k = 0; k < 9; k++) if (!(fabs(m[k] - N->dv[k]) <= 5e-08)) same = 0;
+            if (!same) {
+                memcpy(N->dv, m, sizeof m);
+                copy3(N->r, "vtoolx$", "m7$");
+                if (V("rotaxtyp$") < 6.0) {
+                    five_setmap(N);
+                    if (!five_toolpl(N)) return 0;
+                }
+                if (!BC(N->r, "prot$")) return 0;
+                if (V("rotaxtyp$") < 6.0 && !five_load_matm(N)) return 0;
+                if (!BC(N->r, "prd1000$")) return 0;
+            }
         }
         tpmap(N, "drl_vtoolx$", NULL, 3);
         double v[3]; fill3(N->r, "drl_vtoolx$", 0, v);
@@ -2662,12 +2828,193 @@ static int rd80_proc(Nci *N, int fromcmd)
     V("drl_cycle_actv$") = 0.0;
     return 1;
 }
-/* call_case11 @180108ca0 entry used by drilling with drill5$ (5-axis): NOT DECODED -> no output */
+/* rd11 @18010dd40 (mill; sscanf_s arguments from the disassembly 18010de6e..18010def9): x y z u v w fr, two locals
+   (cut position / type, contour flag), then p_svec$ q_svec$ r_svec$ */
+static int rd11(Nci *N, const char *p)
+{
+    static const char *const nm[] = {"x$", "y$", "z$", "u$", "v$", "w$", "fr$", NULL, NULL, "p_svec$", "q_svec$", "r_svec$"};
+    double f[12] = {0};
+    scan_d(p, f, 12);
+    assign_fields(N, f, nm, 12);
+    AR(N, f[0], "xnci$"); AR(N, f[1], "ynci$"); AR(N, f[2], "znci$");
+    get_feed(N, f[6]);
+    if (N->posttype < 2 && V("rotaxtyp$") < 6.0) axis_subst(N, f[0], f[1]);
+    if (!make_contour_flags(N, f[8])) return 0;
+    scale_post(N, 3, "xnci$");
+    scale_post(N, 3, "u$");
+    /* call_case11 l.28343: the 8th field again; parse_rev5 @1801200f0 */
+    double cp = (double)((int)f[7] / 10);
+    if (5e-05 < V("rpd_typ_v7$") && 4.0 < cp) cp = 4.0;
+    V("cutpos$") = cp;
+    V("cuttyp$") = (double)((int)f[7] % 10);
+    return 1;
+}
+/* rot5 @180120200 (tilt$ / rhtilt$: sturtz @1801204c0 NOT DECODED: an error, the move is not mapped) */
+static int five_rot5(Nci *N, const double *pt, const double *vt)
+{
+    if (V("tilt$") != 0.0 || V("rhtilt$") != 0.0)
+        mp_rt_refuse(N->r, "tilt$ / rhtilt$ (the Sturz tilt of a multiaxis move, sturtz @1801204c0)");
+    set3(N->r, "vtoolx$", 0, vt);
+    set3(N->r, "x$", 0, pt);
+    BC(N->r, "pmx0$");
+    return 1;
+}
+static void five_motion_data(Nci *N)                    /* fiveax_motion_data @18011ffb0 (FindMoveAngle: NOT DECODED) */
+{
+    double a[3], b[3], d[3];
+    fill3(N->r, "x$", 0, a);
+    fill3(N->r, "x$", 1, b);
+    delta_change(N, b, a, d);
+    motion_test(N, d);
+    dirtest(N, d);
+}
+/* FUN_180086600: v turned about the unit axis k by a */
+static void rot_vec(const double *v, const double *k, double a, double *o)
+{
+    double t = k[0] * v[0] + k[1] * v[1] + k[2] * v[2], p[3], x[3];
+    for (int i = 0; i < 3; i++) p[i] = v[i] - k[i] * t;
+    x[0] = k[1] * p[2] - k[2] * p[1]; x[1] = k[2] * p[0] - k[0] * p[2]; x[2] = k[0] * p[1] - k[1] * p[0];
+    for (int i = 0; i < 3; i++) o[i] = x[i] * sin(a) + p[i] * cos(a) + k[i] * t;
+}
+/* a lead vector: the tool vector (angle 90) or the move direction turned about (tool x dir, sign s) by `ang`, length len */
+static void five_lead(const double *vt, const double *dir, double s, double ang, double len, double *o)
+{
+    double v[3], k[3];
+    if (ang == 90.0) memcpy(v, vt, sizeof v);
+    else {
+        k[0] = (vt[1] * dir[2] - vt[2] * dir[1]) * s;
+        k[1] = (vt[2] * dir[0] - vt[0] * dir[2]) * s;
+        k[2] = (vt[0] * dir[1] - vt[1] * dir[0]) * s;
+        abscl3(1.0, k, k);
+        rot_vec(dir, k, ang * 0.01745329251994329, v);
+    }
+    abscl3(len, v, o);
+}
+static int drill(Nci *N);
+/* fiveax @18011f260 */
+static int five_fiveax(Nci *N)
+{
+    double *wl = VR(N->r, "whatline$", 0);
+    if (*wl < 4.0) *wl += 1.0;
+    double w = *wl, g = V("gcode$"), l1 = V("ldinl1$"), l2 = V("ldinl2$");
+    double pt[3], u[3], vt[3], dir[3], a[3], b[3], o1[3], o2[3];
+    fill3(N->r, "xnci$", 0, pt);
+    fill3(N->r, "u$", 0, u);
+    for (int k = 0; k < 3; k++) vt[k] = u[k] - pt[k];
+    double n = sqrt(vt[0] * vt[0] + vt[1] * vt[1] + vt[2] * vt[2]);
+    for (int k = 0; k < 3; k++) vt[k] = n == 0.0 ? 0.0 : vt[k] / n;
+    set3(N->r, "vtoolx$", 0, vt);
+    if (V("drill5$") != 0.0) {
+        memcpy(N->fv_vt, vt, sizeof vt);
+        five_rot5(N, pt, vt);
+        map_top(N, "x$", 1, "x4$");                     /* l.31910 MapTop(x$, 1, x4$, 1) */
+        double q[3]; fill3(N->r, "x4$", 0, q); set3(N->r, "x4$", 1, q);
+        drill(N);
+        return 1;
+    }
+    if (w == 1.0) {
+        memcpy(N->fv_pt, pt, sizeof pt); memcpy(N->fv_vt, vt, sizeof vt); memcpy(N->fv_u, u, sizeof u);
+        N->fv_cp[0] = V("cutpos$"); N->fv_cp[1] = V("cuttyp$");
+        return 1;
+    }
+    for (int k = 0; k < 3; k++) dir[k] = pt[k] - N->fv_pt[k];
+    set3(N->r, "vdirx$", 0, dir);
+    if (w == 2.0) {
+        double cp = V("cutpos$"), ct = V("cuttyp$"), a1 = V("ldina1$"), a2 = V("ldina2$");
+        memcpy(N->fv_u2, u, sizeof u);
+        set3(N->r, "vtoolx$", 0, N->fv_vt);
+        V("cutpos$") = N->fv_cp[0]; V("cuttyp$") = N->fv_cp[1];
+        set3(N->r, "u$", 0, N->fv_u);
+        five_lead(N->fv_vt, dir, 1.0, a1, a1 == 90.0 ? l1 : -l1, o1);
+        five_lead(N->fv_vt, dir, 1.0, a2, a2 == 90.0 ? l2 : -l2, o2);
+        for (int k = 0; k < 3; k++) { b[k] = o2[k] + N->fv_pt[k]; a[k] = o1[k] + b[k]; }
+        if (l1 != 0.0) {
+            five_rot5(N, a, N->fv_vt); five_motion_data(N);
+            if (!BC(N->r, "pmx1$")) return 0;
+            V("gcode$") = g;
+        }
+        if (*wl < 4.0) *wl += 1.0;
+        if (l2 != 0.0) {
+            five_rot5(N, b, N->fv_vt); five_motion_data(N);
+            if (!BC(N->r, "pmx1$")) return 0;
+            V("gcode$") = g;
+        }
+        five_rot5(N, N->fv_pt, N->fv_vt); five_motion_data(N);
+        if (!BC(N->r, "pmx2$")) return 0;
+        set3(N->r, "vtoolx$", 0, vt);
+        V("gcode$") = g; V("cutpos$") = cp; V("cuttyp$") = ct;
+        set3(N->r, "u$", 0, N->fv_u2);
+    }
+    five_rot5(N, pt, vt);
+    double no = V("nextop$"), sav = 0.0;
+    if ((no != 11.0 || V("cutpos$") == 3.0) && (l1 != 0.0 || l2 != 0.0)) {
+        V("nextop$") = V("gcode$"); V("cutpos$") = 3.0; sav = no;
+    }
+    five_motion_data(N);
+    if (!BC(N->r, "pmx$")) return 0;
+    V("gcode$") = g;
+    memcpy(N->fv_pt, pt, sizeof pt);
+    if (V("cutpos$") == 3.0) {
+        double e1 = V("ldoutl1$"), e2 = V("ldoutl2$");
+        five_lead(N->fv_vt, dir, -1.0, V("ldouta1$"), e1, o1);
+        if (V("ldouta1$") == 90.0) abscl3(e1, vt, o1);
+        five_lead(N->fv_vt, dir, -1.0, V("ldouta2$"), e2, o2);
+        if (V("ldouta2$") == 90.0) abscl3(e2, vt, o2);
+        for (int k = 0; k < 3; k++) { a[k] = o1[k] + pt[k]; b[k] = o2[k] + a[k]; }
+        if (e1 != 0.0) {
+            five_rot5(N, a, vt);
+            if (e2 == 0.0) V("nextop$") = sav;
+            five_motion_data(N);
+            if (!BC(N->r, "pmx1$")) return 0;
+            V("gcode$") = g;
+        }
+        if (e2 != 0.0) {
+            five_rot5(N, b, vt);
+            V("nextop$") = sav;
+            five_motion_data(N);
+            if (!BC(N->r, "pmx1$")) return 0;
+        }
+    }
+    return 1;
+}
+/* call_case11 @180108ca0 */
 static int call_case11(Nci *N, int read)
 {
-    (void)read;
+    double *cp2 = VR(N->r, "cutpos2$", 0), rt;
+    if (read) {
+        if (!comments_on_path(N)) return 0;
+        if (!rd11(N, N->rec[N->cur].prm)) return 0;
+        point_advance(N);
+        get_cut_position(N);
+        double c = *cp2;
+        if (c == 0.0 || c == 4.0) {
+            if (N->cstart != 0) *cp2 = 1.0;
+            if ((N->cstart != 0 || 1.0 <= c) && N->cend != 0) *cp2 = 3.0;
+        }
+        get1025(N);
+    }
     V("mill5$") = V("tool_op$") == 28.0 ? 2.0 : 1.0;
-    /* NOT DECODED: rd11 / parse_rev5 / CPostRunFiveAxis::fiveax / pmx$ */
+    rt = V("rotaxtyp$");
+    if (6.0 <= rt) {
+        double a[3], b[3], v[3];
+        int d5 = V("drill5$") != 0.0;
+        fill3(N->r, d5 ? "drl_init_x$" : "u$", 0, a);
+        fill3(N->r, d5 ? "drl_depth_x$" : "xnci$", 0, b);
+        for (int k = 0; k < 3; k++) v[k] = a[k] - b[k];
+        double n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);   /* FUN_180086520 */
+        for (int k = 0; k < 3; k++) v[k] = n == 0.0 ? 0.0 : v[k] / n;
+        set3(N->r, "vtoolx$", 0, v);
+        if (rt == 6.0) {
+            copy3(N->r, "x$", "xnci$");
+            if (!BC(N->r, "pmx$")) return 0;
+        } else if (!d5) {
+            N->gcode = 1;                               /* +0x38a */
+            copy3(N->r, "x$", "xnci$");
+            if (!BC(N->r, "plin0$")) return 0;
+            if (!legacy_linear_process(N)) return 0;
+        } else if (!drill(N)) return 0;
+    } else if (!five_fiveax(N)) return 0;
+    if (read) zero_after_output(N);
     return 1;
 }
 static int toolchange_end_call(Nci *N);
@@ -2793,14 +3140,19 @@ static int do_toolchange(Nci *N, int g)
         ttc = (short)(a % 10);
         if (ttc == 2) ttc = 1;
     }
+    if (g == 0x3e9 && !N->fv_set) five_initial(N);        /* l.25435 */
     rd1000(N, rc->prm, &seqno, &seqinc);
     if (g == 0x3e9) {
         if (!N->cd_loaded) { AR(N, seqno, "seqno$"); AR(N, seqinc, "seqinc$"); }
         AR(N, V("seqno$"), "n$");
     }
-    if (V("rotaxtyp$") < 6.0) map_top(N, "x$", 1, "x4$");     /* + CPostRunFiveAxis::setmap/toolpl: NOT DECODED */
+    if (V("rotaxtyp$") < 6.0 && N->posttype != 3) {           /* mcpost_nciread.c l.25343-25349 */
+        map_top(N, "x$", 1, "x4$");
+        five_setmap(N);
+        if (!five_toolpl(N)) return 0;
+    }
     if (!BC(N->r, g == 0x3e9 ? "prot0$" : "prot$")) return 0;
-    /* CPostRunFiveAxis::load_matm: NOT DECODED */
+    if (V("rotaxtyp$") < 6.0 && N->posttype != 3 && !five_load_matm(N)) return 0;
     if (!rd1000_proc(N)) return 0;
     if (V("rotaxtyp$") < 6.0) { map_top(N, "x$", 1, "x4$"); map_top(N, "tox$", 0, "tox4$"); }
     if (g != 0x3e9) get_next_tool(N);
@@ -3005,7 +3357,7 @@ static int dispatch(Nci *N)
         rd950(N, rc->prm);
         if (V("cant_tlchng$") != -1.0) get1025(N);
         if (!BC(N->r, "psynclath$")) return 0;
-        /* CPostRunFiveAxis::SetInitialToolplaneMatrix: NOT DECODED */
+        five_initial(N);
         if (V("cant_tlchng$") != -1.0) zero1025(N);
         return 1;
     case 999: {
@@ -3270,6 +3622,8 @@ int mp_run_nci(MpRun *r, FILE *nci)
 {
     if (!r || !nci) return 0;
     Nci *N = calloc(1, sizeof *N);
+    N->dv[0] = N->dv[4] = N->dv[8] = 1.0;           /* s_MatDrillView @1802bca10: the identity */
+    memcpy(N->dv81, N->dv, sizeof N->dv);
     N->r = r;
     N->zidx = mp_var_find(r, "z$");
     N->next = -1; N->out_com = -1; N->out_end = -1; N->pend_com = -1; N->pend_par = -1; N->prev_grp = -1;

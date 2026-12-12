@@ -48,6 +48,7 @@ int ex_tab;                      /* 0 Basic, 1 Advanced */
 unsigned char ex_chsel[256];     /* Chains list selection */
 int ex_pick;                     /* graphics pick for the panel: 1 AutoCursor point, 2 target body, 3 vector (line / first point), 4 vector second point */
 V3 ex_pick_p0;
+static unsigned long ex_auto_hash;  /* ours: the panel state ex_auto_type last ran on */
 int ex_prev_req;                 /* Preview button (0x2bf) */
 unsigned long ex_prev_hash, ex_arw_hash;
 char ex_vec_txt[64]; int ex_vec_bad;
@@ -67,6 +68,14 @@ static void ex_path_clear(void) { if (ex_path.n) cam_chain_free(&ex_path); memse
 const char *ex_sld(int id) {
     switch (id) {
     case 201: return "Error Processing Solid";
+    case 207: return "Error reapplying operation. Restoring model state.";   /* the solid regen FUN_1802677f0 (cui_feat.c solids_rebuild; exports/mcgeomsldres_strings.tsv) */
+    case 255: return "Error reapplying operation. Regen not complete.";
+    case 288: return "Problem regenerating chain.";                          /* SldExtrudeOp regen FUN_18027c0c0 (formats/chaining.md "Re-chaining at regeneration" 3) */
+    case 299: return "Chamfer input edge(s)/face(s) not found.";             /* Chamfer (formats/solid_chamfer.md 1-2b) */
+    case 317: return "Angle between faces varies, cannot chamfer";           /* 0x13d */
+    case 319: return "Specified angle too large";                            /* 0x13f */
+    case 321: return "Chamfer ill-defined";                                  /* 0x141 */
+    case 344: return "General Failure creating chamfer";                     /* 0x158 */
     case 307: return "Toolpath input edge(s)/face(s) not found.";       /* SldToolPOp regen FUN_18028f030 (formats/solid_history.md 10.6) */
     case 303: return "Draft input edge(s)/face(s) not found.";
     case 243: return "Problem in path curves";                           /* Sweep (formats/solid_sweep.md) */
@@ -120,6 +129,7 @@ void ex_err_text(const ExErr *e, char *out, size_t n) {
     else if (e->id == 665 && e->caption == 538) snprintf(out, n, "%s %s", ex_sld(538), ex_sld(665));
     else snprintf(out, n, "%s", ex_sld(e->id) ? ex_sld(e->id) : "");
 }
+extern char fl_why[1024];
 /* message_box_ok(id, caption): caption -1 = none (formats/extrude.md sec. 5) */
 /* diagnostic: the Extrude command's steps on stderr ("extrude: ..."), always on (user request 2026-10-21) */
 void ex_log(const char *fmt, ...) {
@@ -129,7 +139,9 @@ void ex_report(const ExErr *e) {
     if (e->id == FL_ERR_REFUSE) { ex_log("error box (ours, SOL-F1): %s", FL_REFUSE_TXT); cui_message(ex_sld(201), "%s", FL_REFUSE_TXT); return; }
     if (e->id == FL_ERR_NOTPORTED) { ex_log("error box (ours, NOT PORTED): %s", fl_np_txt); cui_message(ex_sld(201), "%s", fl_np_txt); return; }
     /* FUN_180036580: fault 0x3ec1 / error 330 -> message_box_ok_str(sld 538, 538 + "\n" + 665); SOL-F4: every OCCT fillet failure */
-    if (e->id == 665 && e->caption == 538) { ex_log("error box sld 538 + 665"); cui_message(ex_sld(538), "%s\n%s", ex_sld(538), ex_sld(665)); return; }
+    if (e->id == 665 && e->caption == 538) { ex_log("error box sld 538 + 665"); cui_message(ex_sld(538), fl_why[0] ? "%s\n%s\n\napprenticeCAM: %s" : "%s\n%s", ex_sld(538), ex_sld(665), fl_why); return; }
+    /* ps_chamfer FUN_180032890: message 0x158 (sld 344), box caption 0xc9 (201); ours: OpenCASCADE's reason after it, as the fillet's SOL-F4 box */
+    if (e->id == 344 && e->caption == 201) { ex_log("error box sld 344 (caption 201)"); cui_message(ex_sld(201), fl_why[0] ? "%s\n\napprenticeCAM: %s" : "%s", ex_sld(344), fl_why); return; }
     if (e->id == 674 && e->caption == 552) { ex_log("error box sld 674 (caption 552)"); cui_message(ex_sld(552), "%s", ex_sld(674)); return; }   /* ps_trim_to_sheet: message_box_ok(0x2a2, 0x228) */
     const char *t = ex_sld(e->id);
     ex_log("error box sld %d (caption %d): %s", e->id, e->caption, t ? t : "(no text)");
@@ -151,7 +163,7 @@ void ex_chaining(void) { chain_begin_extrude(); }   /* sec. 1.2: chain_it(sld 47
    its values are in. Called by ex_start and cui_units_set. */
 static int ex_sess_metric = 1;
 void ex_units(void) {
-    int m = mcam_is_metric(&F);
+    int m = cui_sys_metric();
     if (m == ex_sess_metric) return;
     double kd = 50.0 / 1.0, kt = 1.0 / 0.1;
     if (m) { ex_sess.dist *= kd; ex_sess.thick *= kt; ex_sess.thick2 *= kt; }
@@ -361,6 +373,67 @@ static void ex_target_search(void) {
     }
     free(flip); free(bs); free(bi); ocsin_free(&in);
 }
+/* "Automatically determine operation type" (FUN_1800d96f0, formats/extrude.md 4.8). The bodies: the target when one is set (app+0x2db8 tag
+   and P+8), else every visible body - AutoOpTypeEnabled needs a target, so the target here. FUN_1800da960(app, bodies, op, 0, 1, 0): the
+   panel's op with method Distance; no body (or no tools) -> Create (0). Else that body becomes the target, and its per-record pairs
+   (s0, s1) = (min, max) of the body along the record's direction from its anchor (FUN_1800dc090 -> FUN_1800d9330 / FUN_1800d9d40 /
+   sld_find_extreme) decide: any s0 < -tol and s1 > tol -> Cut (1); otherwise per record with |s0| >= tol or |s1| >= tol, FUN_1800d8ce0
+   with D = Distance (P+0x18): D outside [s0, s1] -> 2, strictly inside -> 1, else 0 (0 becomes 1 when s1 > 0 and |D - s1| < tol); a 1
+   while no 2 / 0 came before -> Cut, a 2 while no 0 / 1 came before -> Boss (2), a mix stops with the type as it stands; a record with
+   both under tol -> Boss while no 0 / 1 came before, else Cut. Then the default name follows (FUN_1800db220) and the panel is set
+   with its observer off (FUN_180132310: UtPushValue on dialog+0x1689), so AutoOpTypeChecked stays on. */
+static int ex_cls(double D, double s0, double s1) {   /* FUN_1800d8ce0 */
+    double lo = s0 < s1 ? s0 : s1, hi = s0 > s1 ? s0 : s1;
+    if (D < lo || hi < D) return 2;
+    if (lo < D && D < hi) return 1;
+    return 0;
+}
+static void ex_auto_type(void) {
+    if (!ncchains) return;                               /* FUN_1801572a0: no chain -> nothing */
+    int t = ex_p.type, body = -1;
+    ExFeat f = ex_cur_feat(); OcsIn in; ExErr e;
+    if (feat_ocs_groups(&f, &in, &e)) {
+        int ng = in.ng;
+        OcsBody **bs = calloc(nsbodies ? nsbodies : 1, sizeof(OcsBody *)); int *bi = calloc(nsbodies ? nsbodies : 1, sizeof(int)), nb = 0;
+        for (int i = 0; i < nsbodies; i++) if (sbodies[i].occ && !BODY_GONE(&sbodies[i]) && (ex_p.target < 0 || i == ex_p.target)) { bs[nb] = sbodies[i].occ; bi[nb++] = i; }
+        /* the FUN_1800d9330 records: per chain, its start (FUN_18000b800) and its direction (Reverse all: negated); FUN_1800da960 takes
+           record k for group k */
+        double *anc = calloc(3 * (ng ? ng : 1), sizeof(double)), *dir = calloc(3 * (ng ? ng : 1), sizeof(double)), *pr = calloc(2 * (ng ? ng : 1), sizeof(double));
+        int ok = ng > 0 && ng <= ncchains;
+        for (int k = 0; ok && k < ng; k++) {
+            double *xy = NULL, z; int np = cam_chain_polyline(&F, &cchains[k], 0.01, &xy, &z);
+            if (np < 1) ok = 0; else { anc[3 * k] = xy[0]; anc[3 * k + 1] = xy[1]; anc[3 * k + 2] = z; dir[3 * k + 2] = ex_cdir[k] * (ex_p.reverse ? -1 : 1); }
+            free(xy);
+        }
+        OcsParams p; ocs_params_of(&f.p, f.single, &p);
+        int b = ok ? ocs_auto_body(bs, nb, in.g, ng, &p, anc, dir, EX_TOL, mcam_is_metric(&F), pr) : -1;
+        if (b >= 0) {
+            body = bi[b];
+            int done = 0;
+            for (int k = 0; k < ng; k++) if (EX_TOL + pr[2 * k] < 0.0 && 0.0 < pr[2 * k + 1] - EX_TOL) { t = EX_CUT; done = 1; break; }
+            int b15 = 1, b14 = 1; double D = ex_p.dist;
+            for (int k = 0; !done && k < ng; k++) {
+                double s0 = pr[2 * k], s1 = pr[2 * k + 1];
+                if (EX_TOL <= fabs(s0) || EX_TOL <= fabs(s1)) {
+                    int r = ex_cls(D, s0, s1);
+                    if (r == 0) { if (0.0 < s1 && fabs(D - s1) < EX_TOL) r = 1; b15 = 0; }
+                    else if (r != 2) b15 = 0;
+                    if (r == 1) { if (b14) { t = b15 ? EX_BOSS : EX_CUT; continue; } }
+                    else b14 = 0;
+                    if (!b15) break;
+                    t = EX_BOSS;
+                } else t = b15 ? EX_BOSS : b14 ? EX_CUT : EX_CREATE;
+            }
+            ex_log("auto operation type: body %d, %d record(s), type %d", body, ng, t);
+            printf("    (extrude auto operation type: body %d D %.4f", body, D); for (int k = 0; k < ng; k++) printf(" [%.4f %.4f]", pr[2 * k], pr[2 * k + 1]); printf(" -> type %d)\n", t);
+        } else { t = EX_CREATE; ex_log("auto operation type: no body -> Create"); printf("    (extrude auto operation type: no body -> type 0)\n"); }
+        free(anc); free(dir); free(pr); free(bs); free(bi); ocsin_free(&in);
+    } else { t = EX_CREATE; ex_log("auto operation type: no tools -> Create"); }
+    if (body >= 0) ex_p.target = body;
+    if (t != ex_p.type && ex_is_defname(ex_name)) snprintf(ex_name, sizeof ex_name, "%s", ex_defname(t));   /* FUN_1800db220 */
+    ex_p.type = t;
+    ex_setparams();
+}
 /* the Chaining dialog's OK (sec. 1.2, then 1.1 steps 4-5 for the first selection, 1.5 for Add / Rechain all) */
 void ex_end(int accepted, int restart);
 void ex_chains_done(void) {
@@ -561,7 +634,7 @@ void ex_accept(int apply) {
             for (int i = 0; i < nfeats && ok; i++) if (!feat_apply(&tmp, &nt, &feats[i], &e)) ok = 0;
             bodies_free(&tmp, &nt);
             if (!ok) { feats[ex_edit_idx] = old; feat_free(&newf); ex_report(&e); return; }   /* the edit stays open */
-            FeatPack *k = malloc(sizeof *k); k->n = 1; k->f = malloc(sizeof(ExFeat)); k->f[0] = old;
+            FeatPack *k = calloc(1, sizeof *k); k->n = 1; k->f = malloc(sizeof(ExFeat)); k->f[0] = old;
             URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 2; r.nd = ex_edit_idx; undo_push(r);
             doc_dirty = 1; solids_rebuild();
         }
@@ -589,22 +662,24 @@ void ex_accept(int apply) {
                 free(gr);
             } else fs[nf++] = feat_dup(&all);                  /* grouping failed: one feature, feat_apply reports it (ours) */
         } else fs[nf++] = feat_dup(&all);
-        int nt; Body *tmp = bodies_dup(&nt); ExErr e; int ok = 1;
-        for (int i = 0; i < nf && ok; i++) if (!feat_apply(&tmp, &nt, &fs[i], &e)) ok = 0;
-        bodies_free(&tmp, &nt);
-        if (!ok) { ex_report(&e); for (int i = 0; i < nf; i++) feat_free(&fs[i]); free(fs); }
+        /* sld_extrude on the current bodies (the earlier ops are not replayed: cui_feat.c feats_commit) */
+        int nt; Body *tmp = bodies_dup(&nt); ExErr e; int ok = 1, *fb = calloc(nf + 1, sizeof(int));
+        for (int i = 0; i < nf && ok; i++) { int nb0 = nt; feat_apply_tag = nfeats + i; if (!feat_apply(&tmp, &nt, &fs[i], &e)) ok = 0; else if (fb) fb[i] = nt > nb0 ? nb0 : fs[i].p.target; }
+        feat_apply_tag = -1;
+        if (!ok) { bodies_free(&tmp, &nt); ex_report(&e); for (int i = 0; i < nf; i++) feat_free(&fs[i]); free(fs); }
         else {
-            for (int i = 0; i < nf; i++) feat_push(&fs[i]);
-            FeatPack *k = malloc(sizeof *k); k->n = nf; k->f = fs;
-            URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 0; undo_push(r);
-            doc_dirty = 1; solids_rebuild();
+            int nbf; Body *before = bodies_dup(&nbf);
+            FeatPack *k = feats_commit(fs, nf, before, nbf, tmp, nt, fb);
+            if (k) { URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 0; undo_push(r); }
+            doc_dirty = 1;
         }
+        free(fb);
     }
     ex_end(1, apply);
 }
 void feat_delete_last(void) {
     if (!nfeats) return;
-    FeatPack *k = malloc(sizeof *k); k->n = 1; k->f = malloc(sizeof(ExFeat)); k->f[0] = feat_dup(&feats[nfeats - 1]);
+    FeatPack *k = calloc(1, sizeof *k); k->n = 1; k->f = malloc(sizeof(ExFeat)); k->f[0] = feat_dup(&feats[nfeats - 1]);
     URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 1; undo_push(r);
     feat_pop(); doc_dirty = 1; solids_rebuild();
     cam_msg[0] = 0;
@@ -682,12 +757,15 @@ void ex_click(float mx, float my, const double w[3]) {   /* w = the world point 
 }
 
 /* ---- drag arrows (sec. 3, FUN_1800dfb70 / dfcb0 / d9330 / e0110, drag handlers FUN_1800ddc70 / dd7c0 / dd960 /
-   ddab0 / dd1d0). One distance arrow per chain: anchored at the chain's start point, along the chain's direction
-   (negated by Reverse all, app+0x2e1), offset = Distance. Thin wall: a Direction 1 (red) and Direction 2 (green)
-   arrow on the last chain, anchored at the first entity's mid point, along -/+ the side vector d x t (FUN_180097650,
-   negated for closed chains). Arrow length / head size are ours (the original's shaft is a screen-constant
-   0.1 x viewport height); the distance arrow's colour is NOT DECODED (orange here), red / green are the decoded
-   UtColor(255,0,0) / UtColor(0,255,0). */
+   ddab0 / dd1d0). FUN_1800d9330 makes a record per chain (anchor = the chain's start point, direction = the chain's,
+   negated by Reverse all app+0x2e1, offset = |Distance|); FUN_1800dfcb0 builds the distance arrow from the LAST record
+   only (local_a8 - 1). Thin wall: a Direction 1 (red) and Direction 2 (green) arrow on the last chain, anchored at the
+   first entity's mid point, along -/+ the side vector d x t (FUN_180097650, negated for closed chains). Every arrow is a
+   CncGaf::GrArrow (decomp/extrude/grarrow.c): SetAnchorPnt(a), SetDirection(d), SetOffset(value) (the arrow sits at
+   a + value d: GrRuler::SetTranslation), SetLength(0.1 x get_n_y_pixels(), false) = a screen-constant shaft of 10 % of
+   the viewport height. The distance arrow keeps the GrArrow default colour (ctor 0x10e08090: slot +0x70 =
+   UtColor(0x1a, 0x1a, 0xff)); the thin-wall ones are UtColor(255,0,0) / (0,255,0). The cone / cylinder proportions
+   (GrCone +0x210 / GrCylinder +0x480) are NOT DECODED: drawn as a line shaft and a line head here. */
 /* ExArrow: core_ui.h */
 /* FUN_180097650: the first chain curve at its mid parameter (eval_curve (u0+u1)/2), tangent in the traversal dir */
 int ex_mid_tan(const Chain *c, double p[3], double t[3]) {
@@ -710,7 +788,8 @@ int ex_mid_tan(const Chain *c, double p[3], double t[3]) {
 int ex_arrow_list(ExArrow *ar, int nmax) {
     int n = 0;
     if (ex_p.sweep || ex_p.loft) return 0;
-    for (int i = 0; i < ncchains && n < nmax; i++) {     /* the distance arrow of every chain */
+    for (int i = 0; i < ncchains && n < nmax; i++) {     /* the distance arrow (the last chain's) */
+        if (i != ncchains - 1) continue;                 /* FUN_1800dfcb0: the last record only */
         double *xy = NULL, z; int np = cam_chain_polyline(&F, &cchains[i], 0.01, &xy, &z);
         if (np < 1) { free(xy); continue; }
         ExArrow *a = &ar[n++];
@@ -737,6 +816,17 @@ int ex_arrow_list(ExArrow *ar, int nmax) {
     }
     return n;
 }
+/* world length of the arrow's shaft: 0.1 x the viewport height in pixels (SetLength(0.1 x get_n_y_pixels(), false)) */
+static double ex_arrow_len(void) {
+    double x0, y0, x1, y1, a[3], b[3];
+    view_px_to_view(0, 0, &x0, &y0); view_px_to_view(0, (float)(0.1 * vp_h), &x1, &y1);
+    view_to_world3(x0, y0, 0, a); view_to_world3(x1, y1, 0, b);
+    return sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+}
+/* the arrow's tail / tip: a + val d and a + (val + L) d */
+static void ex_arrow_ends(const ExArrow *r, double L, double t[3], double h[3]) {
+    for (int k = 0; k < 3; k++) { t[k] = r->a[k] + r->d[k] * r->val; h[k] = t[k] + r->d[k] * L; }
+}
 double ex_seg_dist(double mx, double my, double x0, double y0, double x1, double y1) {
     double dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
     double t = l2 > 0 ? ((mx - x0) * dx + (my - y0) * dy) / l2 : 0;
@@ -746,12 +836,11 @@ double ex_seg_dist(double mx, double my, double x0, double y0, double x1, double
 /* the arrow under the cursor (FUN_1800dee10: the arrow lists hit-tested in order distance, Direction 1, Direction 2) */
 int ex_arrow_hit(float mx, float my, int *kind, double a[3], double d[3]) {
     ExArrow ar[258]; int n = ex_arrow_list(ar, 258);
-    int best = -1; double bd = 8;                        /* px aperture, ours (the GrArrow pick size is NOT DECODED) */
+    int best = -1; double bd = 8, L = ex_arrow_len();    /* px aperture, ours (the GrArrow pick size is NOT DECODED) */
     for (int i = 0; i < n; i++) {
-        float x0, y0, x1, y1;
-        if (!scene_to_screen(vp_w, vp_h, ar[i].a[0], ar[i].a[1], ar[i].a[2], &x0, &y0)) continue;
-        if (!scene_to_screen(vp_w, vp_h, ar[i].a[0] + ar[i].d[0] * ar[i].val, ar[i].a[1] + ar[i].d[1] * ar[i].val,
-                             ar[i].a[2] + ar[i].d[2] * ar[i].val, &x1, &y1)) continue;
+        float x0, y0, x1, y1; double t[3], h[3]; ex_arrow_ends(&ar[i], L, t, h);
+        if (!scene_to_screen(vp_w, vp_h, t[0], t[1], t[2], &x0, &y0)) continue;
+        if (!scene_to_screen(vp_w, vp_h, h[0], h[1], h[2], &x1, &y1)) continue;
         double dd = ex_seg_dist(mx - vp_x, my - vp_y, x0, y0, x1, y1);
         if (dd < bd) { bd = dd; best = i; }
     }
@@ -828,6 +917,21 @@ void ex_validate(const char **e) {
     if (ex_p.thin && ex_p.thin_dir != THIN_DIR1 && ex_p.thick2 < EX_TOL) e[EXV_D2] = "Direction 2 distance must be greater than 0";  /* sld 2020 */
 }
 
+static unsigned long ex_auto_state(void) {
+    unsigned long h = 1469598103u;
+    const unsigned char *q = (const unsigned char *)&ex_p; for (size_t i = 0; i < sizeof ex_p; i++) h = (h ^ q[i]) * 16777619u;
+    for (int i = 0; i < ncchains; i++) h = (h ^ (unsigned)(ex_cdir[i] + 2) ^ (unsigned)cchains[i].ent[0] << 4) * 16777619u;
+    return (h ^ (unsigned)ncchains) * 16777619u;
+}
+void ex_auto_tick(void) {
+    /* FUN_180131d10 -> 0x328 -> FUN_1800dced0 -> FUN_1800d96f0 on every panel change while FUN_1801307a0 holds: a new op, >= 1 visible
+       solid, dialog mode (+0x16e8: 2 from the ctor FUN_18012fe70, 0 only around the app's own pushes) 2 with AutoOpTypeEnabled and
+       AutoOpTypeChecked; not while a thin-wall arrow is dragged (app+0x3c8 >= 2). Here: when the panel's values changed since the last run */
+    if (ex_mode && ex_phase && ex_edit_idx < 0 && ex_auto_op && ex_nvis() >= 1 && ex_p.target >= 0 && !(ex_drag && ex_drag != 1)) {
+        if (ex_auto_state() != ex_auto_hash) { ex_auto_type(); ex_auto_hash = ex_auto_state(); }
+    } else ex_auto_hash = 0;
+}
+
 /* ---- the panel's frame (mcamui.c draw_extrude_panel head): P forced (ex_force), the preview rebuilt when due
    (ex_preview), and sec. 2.3 flags 1/2/4/7: a change of Distance, Reverse all, Thin Wall (direction, thicknesses) or
    the vector redraws the arrows (FUN_1800dfb70). mcamui runs it every frame the panel is up; the Qt app after every
@@ -835,6 +939,7 @@ void ex_validate(const char **e) {
 void ex_panel_frame(void) {
     if (!ex_mode || !ex_phase) return;
     ex_force();
+    ex_auto_tick();
     ex_preview();
     unsigned long h = 1469598103u;
     const unsigned char *q = (const unsigned char *)&ex_p; for (size_t i = 0; i < sizeof ex_p; i++) h = (h ^ q[i]) * 16777619u;
@@ -849,13 +954,13 @@ void ex_ov_arrows(float **pv, int *pn, int *pcap) {
 #define OV(P, R, G, B) ov_pt(pv, pn, pcap, P, R, G, B)
     if (!(ex_mode && ex_phase)) return;
     ExArrow ar[258]; int na = ex_arrow_list(ar, 258);
-    double hl = ext * 0.02 + 1e-6;                /* arrowhead size, ours (the original shaft is screen-constant) */
+    double L = ex_arrow_len(), hl = L * 0.25 + 1e-9;   /* the head's size: ours (GrCone proportions NOT DECODED) */
     for (int i = 0; i < na; i++) {
-        float r = 1, g = .8f, b = 0;              /* distance: orange (the default GrArrow colour is NOT DECODED) */
+        float r = 0x1a / 255.f, g = 0x1a / 255.f, b = 1;   /* distance: the GrArrow default UtColor(0x1a, 0x1a, 0xff) */
         if (ar[i].kind == 2) { r = 1; g = 0; b = 0; }         /* Direction 1: UtColor(255,0,0) */
         else if (ar[i].kind == 4) { r = 0; g = 1; b = 0; }    /* Direction 2: UtColor(0,255,0) */
-        V3 a0 = { ar[i].a[0], ar[i].a[1], ar[i].a[2] };
-        V3 tp = { a0.x + ar[i].d[0] * ar[i].val, a0.y + ar[i].d[1] * ar[i].val, a0.z + ar[i].d[2] * ar[i].val };
+        double te[3], he[3]; ex_arrow_ends(&ar[i], L, te, he);
+        V3 a0 = { te[0], te[1], te[2] }, tp = { he[0], he[1], he[2] };
         OV(a0, r, g, b); OV(tp, r, g, b);
         double p1[3], up[3] = { 0, 0, 1 };
         if (fabs(ar[i].d[2]) > 0.9) { up[0] = 1; up[2] = 0; }
@@ -889,7 +994,7 @@ void ex_enables(ExEn *e) {
     e->target = e->has_t;
     e->sel_target = !e->edit && e->nvis > 1;
     e->single = !e->edit;
-    e->auto_op = !e->edit && e->nvis >= 1 && e->has_t;   /* AutoOpTypeEnabled; the classification (4.8) is NOT DECODED and not done */
+    e->auto_op = !e->edit && e->nvis >= 1 && e->has_t;   /* AutoOpTypeEnabled; the classification: ex_auto_type (4.8) */
     e->through_all = ex_p.type == EX_CUT;
     e->trim_hdr = ex_p.type != EX_CREATE;
     e->trim_content = ex_p.method == EXM_DISTANCE && ex_p.type != EX_CREATE && ex_p.trim;
@@ -983,7 +1088,19 @@ void sm_init(void) { if (!sm_body_init) { memset(sm_body_open, 1, sizeof sm_body
    "Cylinder", bitmaps 709 / 724 (the table at 0x18087e520, decomp/mastercam_sldop_bmp_table.txt) */
 const char *sm_feat_text(int i) { if (feats[i].prim) return feats[i].name[0] ? feats[i].name : SLD_OPNAME[prim_sldtype(feats[i].prim)];
                                   int t = sld_optype(&feats[i]); return feats[i].name[0] ? feats[i].name : SLD_OPNAME[t]; }
-void sm_feat_icon(int i, int sel, char *key, size_t n) { snprintf(key, n, "#strip:opmanres_BMP_%d.png:%d", feats[i].prim ? SLD_OPBMP[prim_sldtype(feats[i].prim)] : SLD_OPBMP[sld_optype(&feats[i])], sel ? 2 : 0); }   /* type*4+8 / +10 */
+/* the Solids manager rows of a body made here, as a part solid's (sm_pop_*): HistDlg_addStop puts "Stop Op" after the history position -
+   the op count, or k after FUN_1802677f0 rolled the solid back to before its failed op k (ops +0x14 = k; cui_feat.c feat_stop); an op at or
+   past the position is not editable (FUN_180233ca0: the selected image, as sm_pop_editable) */
+int sm_feat_stop(int b) { for (int i = 0; i < nfeats && i < 4096; i++) if (feat_body[i] == b && feat_stop[i]) return i; return -1; }
+static int sm_feat_past_stop(int i) { int s = i >= 0 && i < 4096 ? sm_feat_stop(feat_body[i]) : -1; return s >= 0 && i >= s; }
+/* HistDlg_setOpFlags (FUN_180233b90): op +0xa (the op failed at its regeneration: FUN_1802677f0's k) -> overlay 1 = image 0x8b = 139 (cell 1 of
+   bitmap 760); op +9 (dirty) is set only by a load (FUN_180268520) - no op made here has it */
+int sm_feat_overlay(int i, char *key, size_t n) {
+    int ov = i >= 0 && i < 4096 && feat_fail[i] == 1 ? 139 : 0;
+    if (ov) snprintf(key, n, "#strip:opmanres_BMP_760.png:%d", ov - 138); else if (n) key[0] = 0;
+    return ov;
+}
+void sm_feat_icon(int i, int sel, char *key, size_t n) { snprintf(key, n, "#strip:opmanres_BMP_%d.png:%d", feats[i].prim ? SLD_OPBMP[prim_sldtype(feats[i].prim)] : SLD_OPBMP[sld_optype(&feats[i])], sel || sm_feat_past_stop(i) ? 2 : 0); }   /* type*4+8 / +10 */
 /* the part's solids (mc_add_solid_to_dialog, mcgeomsld 0x18002af00, decomp/sldtree/sld_adddlg.c): the solid row (HistDlg_addSolid
    -> FUN_180232b00: text sld_get_description = SOLID_ID +0xb8, which sld_read_solids fills from the name after the XT; empty ->
    opmanres 27600 "Solid"), then each op (HistDlg_addOp -> FUN_1802326e0: text mc_op_getName = op +0x20, empty -> the type name;
@@ -1022,6 +1139,13 @@ int sm_pop_overlay(int i, int k, char *key, size_t n) {
     return ov;
 }
 const char *SM_STOP_TEXT = "Stop Op", *SM_STOP_ICON = "#strip:opmanres_BMP_759.png:0";
+/* TPR-8 (formats/model_prep_toolpaths.md 6.6): a brick made here (an import, a Model Prep result: Solid.brep, no stored history read) as
+   Mastercam's tree lists it once FUN_1800fa860 has made it (sld_convert_tags_to_mc_ents -> ps_import_solid: an SldBodyOp first; FUN_1801fe830
+   then copies the toolpath ops into its history; mc_readd_solid_to_dialog shows them): "Body", one "Toolpath" per moved op still in its history,
+   then Stop Op (the history position = the op count, as a stored brick's). Row k: 0 Body, 1.. the moved ops; the count, 0 = not such a solid */
+int sm_brick_nrows(int i) { return i >= 0 && i < F.nsolids && F.solids[i].brep && !F.solids[i].hist_ok && !F.solids[i].deleted ? 1 + tpr_moved_live(i) : 0; }
+const char *sm_brick_text(int k) { return SLD_OPNAME[k ? 24 : 14]; }
+void sm_brick_icon(int k, int sel, char *key, size_t n) { snprintf(key, n, "#strip:opmanres_BMP_%d.png:%d", SLD_OPBMP[k ? 24 : 14], sel ? 2 : 0); }   /* editable (op id < position), as a stored brick's rows */
 unsigned char sm_psolid_open[512];
 void sm_psolids_load(void) {   /* after a part is opened: each solid row's expanded state from its ops header (+0x0e) */
     for (int i = 0; i < F.nsolids && i < 512; i++) sm_psolid_open[i] = F.solids[i].hist_ok ? F.solids[i].expanded != 0 : 0;
@@ -1127,6 +1251,8 @@ void ex_dump(void) {
             printf("      op %d '%s' type %d id %d flags %d %d %d %d x10 %u editable %d icon %s\n", k, sm_pop_text(i, k), so->ops[k].type, so->ops[k].id,
                    so->ops[k].f9, so->ops[k].f10, so->ops[k].f11, so->ops[k].f12, so->ops[k].x10, sm_pop_editable(i, k), key);
         }
+        for (int k = 0, nb = sm_brick_nrows(i); k < nb; k++) { char key[80]; sm_brick_icon(k, 0, key, sizeof key);   /* TPR-8 */
+            printf("      brick op %d '%s' icon %s\n", k, sm_brick_text(k), key); if (k == nb - 1) printf("      %s\n", SM_STOP_TEXT); }
     }
     for (int i = 0; i < nfeats; i++) {
         const ExFeat *f = &feats[i];
@@ -1278,6 +1404,7 @@ int cui_extrude_script(const char *st, const char *arg) {
         else if (!strcmp(k, "draftends")) ex_p.draft_ends = (int)x;
         else if (!strcmp(k, "thin")) { ex_p.thin = (int)x; ex_thin_auto = 0; if (x) ex_exp[5] = 1; }
         else if (!strcmp(k, "thindir")) ex_p.thin_dir = (int)x; else if (!strcmp(k, "t1")) ex_p.thick = x; else if (!strcmp(k, "t2")) ex_p.thick2 = x;
+        else if (!strcmp(k, "auto")) ex_auto_op = (int)x;   /* "Automatically determine operation type" */
         else if (!strcmp(k, "single")) ex_single = (int)x; else if (!strcmp(k, "preview")) ex_prev = (int)x;
         else if (!strcmp(k, "name") && eq) snprintf(ex_name, sizeof ex_name, "%s", eq + 1);
         else if (!strcmp(k, "chsel") && x >= 0 && x < 256) ex_chsel[(int)x] = 1;
@@ -1305,6 +1432,7 @@ int cui_extrude_script(const char *st, const char *arg) {
         }
         else if (!strcmp(k, "dragup")) { if (ex_drag) ex_drag_end(0); }      /* release = commit */
         else if (!strcmp(k, "dragesc")) { if (ex_drag) ex_drag_end(1); }     /* Esc = cancel, restore */
+        ex_auto_tick();                              /* a scripted step skips the panel frame: Mastercam runs it on every property change */
         int mo = cui_hooks.msg_open && cui_hooks.msg_open(&mt, &mx);
         printf("    exset %s: mode %d phase %d chains %d type %d target %d name '%s' thin %d (auto %d) dir %d t1 %g t2 %g dist %g%s%s\n", k, ex_mode, ex_phase, ncchains, ex_p.type, ex_p.target, ex_name, ex_p.thin, ex_thin_auto, ex_p.thin_dir, ex_p.thick, ex_p.thick2, ex_p.dist,
                mo ? " | message: " : "", mo ? mx : "");
@@ -1349,11 +1477,14 @@ int cui_extrude_script(const char *st, const char *arg) {
             printf("    row solid (part) '%s'\n", sm_psolid_text(i));
             for (int k = 0; F.solids[i].hist_ok && k < F.solids[i].nops; k++) { char key[80], ok[80]; sm_pop_icon(i, k, 0, key, sizeof key); int ov = sm_pop_overlay(i, k, ok, sizeof ok);
                 printf("      row pop %d '%s' %s overlay %d%s%s\n", k, sm_pop_text(i, k), key, ov, ov ? " " : "", ov ? ok : ""); }
+            for (int k = 0; k < sm_brick_nrows(i); k++) { char key[80]; sm_brick_icon(k, 0, key, sizeof key); printf("      row brick %d '%s' %s\n", k, sm_brick_text(k), key); }   /* TPR-8 */
         }
         for (int b = 0; b < nsbodies; b++) {
             if (sbodies[b].deleted) continue;            /* a deleted solid is not listed (managers.cpp) */
-            printf("    row solid %d 'Solid' %s\n", b, b < 512 && !sm_body_open[b] ? "closed" : "open");
-            for (int i = 0; i < nfeats && i < 4096; i++) if (feat_body[i] == b) { char key[64]; sm_feat_icon(i, sm_sel_kind == 2 && sm_sel_idx == i, key, sizeof key); printf("      row op %d '%s' %s\n", i, sm_feat_text(i), key); }
+            printf("    row solid %d 'Solid' %s%s\n", b, b < 512 && !sm_body_open[b] ? "closed" : "open", sbodies[b].nobody ? " no-body" : "");
+            for (int i = 0; i < nfeats && i < 4096; i++) if (feat_body[i] == b) { char key[64], ok[64]; sm_feat_icon(i, sm_sel_kind == 2 && sm_sel_idx == i, key, sizeof key);
+                if (feat_stop[i]) printf("      %s\n", SM_STOP_TEXT);   /* (printed only when rolled back: the bar after the last op is not printed - older goldens) */
+                printf("      row op %d '%s' %s%s%s%s\n", i, sm_feat_text(i), key, feat_fail[i] == 1 ? " failed" : feat_fail[i] == 2 ? " not-replayed" : "", sm_feat_overlay(i, ok, sizeof ok) ? " overlay " : "", ok); }
         }
         return 1;
     }

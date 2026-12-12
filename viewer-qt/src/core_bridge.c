@@ -95,7 +95,7 @@ static void screen_colors_load(void) {
 void qc_load_config(void) {
     theme = 1; solid_mode = 1;                           /* mcamui main(): light theme (gradient), shaded */
     screen_colors_load();
-    grid_defaults(1);
+    grid_defaults(mc_units_metric);                      /* set_default_grid(IsMetric): the start-up units (formats/units.md 10) */
     load_view_factors();
 }
 /* the system units changed (core_ui cui_units_set -> cui_hooks.config_reload): ChangeConfiguration reads the new current configuration
@@ -166,6 +166,10 @@ int qc_planes_mgr_rows(void) { return planes_mgr_rows(); }
 void qc_planes_mgr_row(int i, char **cells, char *buf, int bufn) { planes_mgr_row(i, cells, buf, bufn); }
 const char *qc_planes_mgr_g_header(void) { return planes_mgr_g_header(); }
 const char *qc_plane_active_name(int type) { return plane_name(plane_active[type]); }
+const char *qc_sbp_label(int type) { return sbp_label(type); }
+int qc_sbp_rows(int named, int *ids, int max) { return sbp_rows(named, ids, max); }
+void qc_sbp_select(int type, int id) { sbp_select(type, id); }
+const char *qc_plane_name(int id) { return plane_name(id); }
 
 int qc_nops(void) { return loaded ? F.nops : 0; }
 void qc_op_row(int i, char *out, size_t n) { cui_otx_op_row(i, out, n); }
@@ -173,6 +177,7 @@ void qc_params_row(int i, char *out, size_t n) { cui_otx_params_row(i, out, n); 
 void qc_tool_row(int i, char *out, size_t n) { cui_otx_tool_row(i, out, n); }
 void qc_geom_row(int i, char *out, size_t n) { cui_otx_geom_row(i, out, n); }
 void qc_path_row(int i, char *out, size_t n) { cui_otx_path_row(i, out, n); }
+int qc_op_post_off(int i) { return cui_otx_post_off(i); }   /* op +0xe8 "POSTING OFF" (optree_text.inc otx_post_off) */
 int qc_op_stale(int i) { return op_dirty(i); }   /* the dirty image (op +0x94, cui_dirty.c): a changed op / tool, the Stock Setup regen mark */
 long qc_op_npts(int i) { return i >= 0 && i < F.nops ? F.ops[i].npts : 0; }
 int qc_nsolids(void) { return loaded ? F.nsolids : 0; }
@@ -196,5 +201,5 @@ void qc_level_vis_click(int level) {
 }
 void qc_level_counts(int counts[256]) {                  /* levels_ui.inc: entities, not polylines */
     memset(counts, 0, 256 * sizeof(int));
-    for (int i = 0; loaded && i < F.nents; i++) if (F.ents[i].type && F.ents[i].level >= 0 && F.ents[i].level < 256) counts[F.ents[i].level]++;
+    for (int l = 1; loaded && l < 256; l++) counts[l] = (int)level_ent_count(l);   /* core_ui level_ent_count (FUN_18047c640) */
 }

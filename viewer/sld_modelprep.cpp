@@ -25,6 +25,7 @@
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <BOPAlgo_Alerts.hxx>
 #include <ShapeAnalysis_CanonicalRecognition.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
@@ -137,7 +138,10 @@ uint8_t *mpk_move_faces(const uint8_t *br, size_t n, const int *faces, int nf, c
 }
 
 /* FUN_1800fdf00 PK_FACE_delete_blends(n, faces) / FUN_1800ffb70 PK_FACE_delete_2 (heal): the faces go and the gap closes by extending
-   the faces around it - BRepAlgoAPI_Defeaturing does the same (removes the faces, extends the neighbours) */
+   the faces around it - BRepAlgoAPI_Defeaturing does the same (removes the faces, extends the neighbours).
+   MF-4 (user, 2026-12-07): OCCT answers faces it cannot remove with the input unchanged and a BOPAlgo_AlertUnableToRemoveTheFeature
+   warning; that is taken as the PK call's error (no unchanged body is committed). Every failure: err = sld 201 "Error Processing Solid"
+   (FUN_18004f490(1, err, 0xc9), the message both FUN_1800fdf00 and FUN_1800ffb70 show for a PK error; the callers add their own boxes) */
 uint8_t *mpk_delete_faces_heal(const uint8_t *br, size_t n, const int *faces, int nf, size_t *outn, char *err, size_t errn) {
     *outn = 0; TopoDS_Shape s;
     if (!rd(br, n, s)) { seterr(err, errn, "the body cannot be read"); return nullptr; }
@@ -149,9 +153,10 @@ uint8_t *mpk_delete_faces_heal(const uint8_t *br, size_t n, const int *faces, in
             df.AddFaceToRemove(fm(faces[i] + 1));
         }
         df.Build();
-        if (!df.IsDone() || !ok_solid(df.Shape())) { seterr(err, errn, "Could not complete removal"); return nullptr; }   /* sld 812 */
+        if (!df.IsDone() || !ok_solid(df.Shape())) { seterr(err, errn, "Error Processing Solid"); return nullptr; }   /* sld 201 */
+        if (df.HasWarning(STANDARD_TYPE(BOPAlgo_AlertUnableToRemoveTheFeature))) { seterr(err, errn, "Error Processing Solid"); return nullptr; }   /* MF-4 */
         return wr(df.Shape(), outn);
-    } catch (...) { seterr(err, errn, "Could not complete removal"); return nullptr; }
+    } catch (...) { seterr(err, errn, "Error Processing Solid"); return nullptr; }
 }
 
 /* FUN_18002ff10 -> FUN_18002fc40: PK_ENTITY_copy_2 of the body, PK_BODY_set_type(copy, sheet 0x15e2) when it is a solid (0x15e1),

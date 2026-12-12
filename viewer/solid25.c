@@ -1026,3 +1026,20 @@ int body_brep_topo(const Body *bd, BTopo *t) {
     free(cx.vk); free(cx.sg); free(cx.seg_edge); free(cx.seg_fwd);
     return t->nface;
 }
+
+/* a planar region (outers + holes, any orientation; cl_group nests them) as triangles at Z, 9 floats each - the cap triangulation
+   above, reused by the 2D High Speed chain preview's fills (core_ui cui_hstprvw.c; ours) */
+int s25_region_tris(const CPaths *r, double z, float **tri) {
+    *tri = NULL;
+    if (!r->n) return 0;
+    int *own; CPaths g = cl_group(r, &own); int nt = 0;
+    for (int o = 0; o < g.n; o++) {
+        if (own[o] != o) continue;
+        float *t = NULL; int n = 0;
+        cap_group_tris(&g, own, o, z, 1, &t, &n);
+        if (n) { float *nw = realloc(*tri, sizeof(float) * 9 * (size_t)(nt + n)); if (nw) { *tri = nw; memcpy(*tri + 9 * nt, t, sizeof(float) * 9 * (size_t)n); nt += n; } }
+        free(t);
+    }
+    cl_free(&g); free(own);
+    return nt;
+}

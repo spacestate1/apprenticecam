@@ -86,6 +86,7 @@ void doc_clear_ops(void) {
     cad_doc_name[0] = 0;
     undo_reset(); solids_clear(); planes_clear_user();   /* planes made here (cui_planes.c) */
     dirty_clear_doc();                                     /* stored ops' changed parameters, dialog 977 (cui_dirty.c) */
+    tpr_reset();                                           /* TPR-5: the toolpath ops Model Prep moved (cui_tprepoint.c) */
     xf_reset_doc();                                        /* the Transform group / result marks (cui_xform.c) */
     pv_clear();                                            /* Q20: no preview survives the document */
     if (cui_hooks.clear_ops) cui_hooks.clear_ops();        /* mcamui: vf_stop(); cam_mode = 0; show_params = 0; tool_choice = 0; cam_clear_selection() */
@@ -228,12 +229,15 @@ int doc_write(const char *path) {
             }
         }
     mpc_project_write(f);                                    /* mp-colors: face / op colours changed here (cui_mpcolor.c: SOLIDCOL / OCCCOL lines) */
+    tpr_project_write(f);                                    /* TPR-5: Mastercam toolpath ops moved to a Model Prep brick (cui_tprepoint.c: TPMOVE / TPS / TPH) */
     gp_write_project(f);                                     /* Files / Tool Settings changed here (cui_grpprops.c; ours: the project lines) */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].regen) fprintf(f, "REGEN %d\n", F.ops[i].id);   /* Mark2dHSTOpsRefMachStockDef4Regen marks (ours: the project line) */
     fprintf(f, "MACHINE %s\n", machine);
     fprintf(f, "TOOLS %d\n", F.ntools);
     for (int i = 0; i < F.ntools; i++) tool_write(f, &F.tools[i]);
+    xfop_project_write(f);                                   /* the Transform ops made here (cui_xformop.c) */
     int ok = cam_write_ops(f, camops, ncamops, &F);
+    fbm_project_write(f);                                    /* FBM Drill parents of the ops above (cui_ops.c; formats/fbm_probe_stock_plan.md 1.16) */
     /* the Operations Manager (= program) order: C<k> = the k-th op written above, S<id> = Mastercam's stored op */
     fprintf(f, "TREE");
     for (int i = 0; i < F.nops; i++) {
@@ -247,6 +251,8 @@ int doc_write(const char *path) {
     /* a Mastercam op renamed in the Toolpaths manager (cui_misc.c op_set_comment): its comment, replayed on open (ours: the project line;
        an op of ours keeps its comment in its OP line) */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].cmt_edited && F.ops[i].raw) fprintf(f, "OPCOMMENT %d %s\n", F.ops[i].id, F.ops[i].comment);
+    for (int i = 0; i < F.nops; i++) if (F.ops[i].post_off_set && F.ops[i].raw && F.ops[i].raw_n > 0x150) {   /* posting switched here (Op.post_off_set) */
+        if (F.ops[i].raw[0x150]) fprintf(f, "POSTOFF %d\n", F.ops[i].id); else fprintf(f, "POSTOFF %d 0\n", F.ops[i].id); }   /* "0": switched on again */
     /* batch 11: post values of a Mastercam op edited here (cui_ops.c pp_ok_apply_postvals): groups, then the record bytes 0x398-0x399,
        0x7e8-0x867, 0xb50-0xb79 in hex; replayed on open after the reversals */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].postv && F.ops[i].raw && F.ops[i].raw_n >= PV_CAN + 40) {
@@ -329,6 +335,7 @@ int doc_read(const char *proj, const char *part_override) {
             else if (!strncmp(line, "MGROUP2 MILL", 12)) mg_create(0, 0);
             else if (!strncmp(line, "MGROUP2 ROUTER", 14)) mg_create(5, 0);
             else if (!strncmp(line, "MGTPG ", 6)) mg_tpgroup_replay(atoi(line + 6));   /* a toolpath group made under a machine group (7.5) */
+            else if (!strncmp(line, "MGTPGF ", 7)) { int m = 0, w = 0; if (sscanf(line + 7, "%d %d", &m, &w) == 2) mg_fbm_group_replay(m, w); }   /* FBM Drill's group (cui_ops.c fbm_group_taken) */
             else if (!strncmp(line, "MGDEL ", 6)) mg_group_delete(atoi(line + 6), 1);   /* a group deleted (8): no checks - they passed when it was deleted */
         }
         mg_project_replay(f);                                   /* MGREC: the groups' own edits (MG2-3; the active group: the last, MG2-8) */
@@ -448,6 +455,7 @@ int doc_read(const char *proj, const char *part_override) {
                     const char *d = line + 9 + pos; while (*d == ' ') d++; snprintf(S->desc, sizeof S->desc, "%s", d); S->desc[strcspn(S->desc, "\r\n")] = 0;
                 }
             } else if (mpc_project_line(line)) {               /* mp-colors: SOLIDCOL + CH / OCCCOL (cui_mpcolor.c) */
+            } else if (tpr_project_line(line)) {               /* TPR-5: TPMOVE / TPS / TPH (cui_tprepoint.c) */
             } else if (!strncmp(line, "SOLIDHIST ", 10)) {     /* SOLIDHIST sld_N bytes (ours): a part solid's history with an op edited here */
                 char nm[64]; size_t nb; free(oh_buf); oh_buf = NULL; oh_i = -1;
                 if (sscanf(line + 10, "%63s %zu", nm, &nb) == 2 && nb > 0) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { oh_i = i; oh_buf = malloc(nb); oh_n = nb; oh_at = 0; break; }
@@ -470,9 +478,15 @@ int doc_read(const char *proj, const char *part_override) {
         if (sxf_regen_all()) { scene_remesh_solids(); scene_reupload(); }   /* sld-xform-edit: the XFSOLID histories replayed (their chain entities are read now) */
         if (F.ndnew || F.ndims) dims_refresh(1);         /* the session's dimensions and the part's (DEL lines) drawn as read (cui_dim.c) */
         feats_read(f);
-        if (nfeats) solids_rebuild();
+        if (nfeats) { solids_rebuild_open = 1; solids_rebuild(); solids_rebuild_open = 0; }   /* a failed op: sld 207 (as Mastercam's load, FUN_1802677f0 param_2 0) */
     }
     if (has_tools) {                                     /* the project's tool list replaces the part's */
+        /* the part's TlMgr assemblies stay what they were: a project tool in the slot of one keeps its ID and machine groups
+           (Tool.asm_id: the new op's default tool searches the assemblies in TlMgr::GetAssemblies order, cam_fileop.c) */
+        struct { int slot; unsigned char id[16]; int am, tm; } keep[256]; int nkeep = 0;
+        for (int i = 0; i < F.ntools && nkeep < 256; i++) if (F.tools[i].has_asm_id && F.tools[i].slot >= 0) {
+            keep[nkeep].slot = F.tools[i].slot; memcpy(keep[nkeep].id, F.tools[i].asm_id, 16);
+            keep[nkeep].am = F.tools[i].asm_mgroup; keep[nkeep].tm = F.tools[i].tool_mgroup; nkeep++; }
         for (int i = 0; i < F.ntools; i++) free(F.tools[i].holder_rz);
         F.ntools = 0;
         rewind(f);
@@ -483,6 +497,9 @@ int doc_read(const char *proj, const char *part_override) {
                 F.ntools++; } }
             else if (!strncmp(line, "THOLDER ", 8) && F.ntools) tool_read_holder(line, &F.tools[F.ntools - 1]);
         }
+        for (int i = 0; i < F.ntools; i++) for (int k = 0; k < nkeep; k++) if (F.tools[i].slot == keep[k].slot) {
+            memcpy(F.tools[i].asm_id, keep[k].id, 16); F.tools[i].has_asm_id = 1;
+            F.tools[i].asm_mgroup = keep[k].am; F.tools[i].tool_mgroup = keep[k].tm; break; }
     }
     fclose(f);
     CamOp **ops; int *ord = NULL, base = ncamops; int n = cam_load_ops_ord(proj, &F, &ops, &ord);
@@ -500,9 +517,12 @@ int doc_read(const char *proj, const char *part_override) {
     {   /* TREE / STALE lines: restore the program order and the stale marks */
         FILE *g = fopen(proj, "r"); char *ln = NULL; size_t lcap = 0;
         while (g && read_line(g, &ln, &lcap)) {
+            if (!strncmp(ln, "XFOP ", 5) || !strncmp(ln, "XFSRC ", 6) || !strncmp(ln, "SMREF ", 6)) { xfop_project_read(ln); continue; }
+            if (!strncmp(ln, "FBM", 3)) { DirtyCtx fc = { ord, n, base }; fbm_project_read(ln, dirty_camop_of_k, &fc); continue; }   /* FBMOP .. (cui_ops.c) */
             if (!strncmp(ln, "STALE ", 6)) { int id = atoi(ln + 6); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) F.ops[i].stale = 1; }
             if (!strncmp(ln, "REVERSED ", 9)) { int id = 0, k = 0; char rm[300]; sscanf(ln + 9, "%d %d", &id, &k);   /* the same NCI -> the same result */
                 for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) for (int r = 0; r < k && r < 64; r++) nci_reverse_op(&F, i, rm, sizeof rm); }
+            if (!strncmp(ln, "POSTOFF ", 8)) { int id = 0, v = 1; sscanf(ln + 8, "%d %d", &id, &v); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id && F.ops[i].raw && F.ops[i].raw_n > 0x150) { F.ops[i].raw[0x150] = v ? 1 : 0; F.ops[i].post_off_set = 1; } }
             if (!strncmp(ln, "OPCOMMENT ", 10)) { int id = atoi(ln + 10); const char *t = strchr(ln + 10, ' ');   /* the op's comment as renamed */
                 for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id && F.ops[i].raw) { int k = -1; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) k = j;
                     if (k < 0) op_set_comment(i, t ? t + 1 : ""); } }
@@ -534,11 +554,25 @@ int doc_read(const char *proj, const char *part_override) {
         free(ln);
         DirtyCtx dc = { ord, n, base };
         dirty_read_project(proj, dirty_camop_of_k, &dc);   /* DIRTY C<k> / S<id> + their D: blocks (cui_dirty.c) */
+        xfop_project_done();
+        fbm_project_done();                                  /* the FBM Drill parents read above onto their children (cui_ops.c) */
         free(ord);
     }
     cam_load_remap_from = cam_load_remap_by = cam_load_remap_from2 = cam_load_remap_by2 = 0;
     scene_reupload();
     if (n < nop_lines) cui_message("Open", "%d of %d operation(s) could not be regenerated (the part geometry changed?) and were dropped.", nop_lines - n, nop_lines);
+    {   /* T1-3 (answered 2026-12-06: ours, labelled): the ops kept with references not found in the part (CamOp.lost, cam2d.c) - Mastercam
+           keeps such an op dirty and never computes on open (S3); the list says which and why */
+        char m[2000]; int k = snprintf(m, sizeof m, "apprenticeCAM: chain / solid / surface references of these operations were not found in the part. "
+                                       "They are kept, marked dirty, and are not regenerated:"), cnt = 0;
+        for (int j = 0; j < ncamops; j++) {
+            const CamOp *o = camops[j]; int nl = o->nlost, ne = o->edit ? o->edit->nlost : 0;
+            if (!nl && !ne) continue;
+            cnt++;
+            if (k < (int)sizeof m - 120) k += snprintf(m + k, sizeof m - k, "\nOperation %d (%s): %d reference(s)%s", o->op_index + 1, cam_op_label(o), nl ? nl : ne, !nl ? " in its pending edit" : ne ? ", and in its pending edit" : "");
+        }
+        if (cnt) cui_message("apprenticeCAM", "%s", m);
+    }
     { int anyb = 0; for (int i = 0; i < F.nsolids; i++) if (F.solids[i].brep) anyb = 1; if (anyb) { scene_remesh_solids(); scene_reupload(); view_fit(0); } }   /* imported solids read from the project */
     cam_msg[0] = 0;                                      /* opening is silent (title bar shows the file; item 17) */
     overlay_dirty = 1;
@@ -576,6 +610,7 @@ static int open_cad(const char *path, int kind) {
 
 int open_part(const char *p) {
     if (!p || !p[0]) return 0;
+    int units_was = mc_units_metric;                      /* IsMetric() before; ChangeConfiguration on open (cui_units_after_open) */
     char path[1100]; CP(path, p);
     if (!file_exists(path)) { cui_message("Open failed", "%s does not exist.", path); return 0; }
     int ok;
@@ -599,6 +634,7 @@ int open_part(const char *p) {
         }
     }
     if (!ok) return 0;                                    /* the previous document is untouched */
+    cui_units_after_open(units_was);
     planes_restore_view();                                /* the construction depth, Gview and window of the part's view record (cui_planes.c) */
     doc_dirty = 0; overlay_dirty = 1;                     /* (mcamui also leaves the backstage: its caller) */
     pe_reset(); sm_psolids_load();                        /* (cui_pedit.c: the edit records of the previous part go) the Solids manager's solid rows: expanded as stored (ops header +0x0e) */

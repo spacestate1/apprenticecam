@@ -25,6 +25,7 @@ Images produced (names = what viewer-qt/src/icons.cpp (formerly viewer/mcamui.c)
   mcmachinedefres  every BITMAP; the Machine Definition Manager's toolbar / button images also as _BMPK_ (192,192,192 clear)
                and its tree images as mcmachinedefres_BMPW_<ID>.png (255,255,255 clear)
   mcmillres    every PNG resource as mcmillres_PNG_<ID>.png (UIPNGImage pictures, e.g. the Lead In/Out page)
+  opmanres     PNG 25057-25061 as opmanres_PNG_<ID>.png (the Mill Toolpath Type page's 2D HST style icons)
   uictrls      GROUP_ICON 7021 / 7022 as uictrls_ICO_<ID>.png (UIVertDialog title-bar expand / contract icon)
   ubvs.dll     the Simulator's WPF icons (UBVS.g.resources "resources/icons/*", tools/dotnet_resources.py) as
                ubvs_<lower-case file name>.png (.ico: the largest frame)
@@ -215,6 +216,11 @@ def main():
             pdir = os.path.join(dlls['mcmillres.dll'], 'PNG')
             for f in (os.listdir(pdir) if os.path.isdir(pdir) else []):
                 images['mcmillres_PNG_%s.png' % f] = open(os.path.join(pdir, f), 'rb').read()
+        if 'opmanres.dll' in dlls:                    # the Mill Toolpath Type page's style icons (FUN_1801a1a40: CBCGPPngImage 0x61e1-0x61e5
+            pdir = os.path.join(dlls['opmanres.dll'], 'PNG')   # with GetMastercamResourceHandle = opmanres)
+            for f in ('25057', '25058', '25059', '25060', '25061'):
+                if os.path.exists(os.path.join(pdir, f)):
+                    images['opmanres_PNG_%s.png' % f] = open(os.path.join(pdir, f), 'rb').read()
 
         ubvs = find_dll(root, 'ubvs.dll')               # the Simulator (WPF, formats/simulator.md): its icons as ubvs_<file>.png
         if ubvs:

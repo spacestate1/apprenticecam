@@ -679,3 +679,16 @@ op has Continuous curvature on: it re-serialises byte for byte, but its rebuild 
 Tests: solid_scenes **fx_*** (create + save + reopen with the names: 0x53 ref1 = the top face 0x38, ref2 = the front face 0x1f, the edge consumed; the
 four refusals and the help point pick / Esc; faces that do not meet; sld 492 with two bodies; the validator texts; edit + undo; Esc at the first pick and
 an empty second pick; the project round trip).
+
+## Preview without a full history replay (ours, 2026-12-11)
+Mastercam's preview is one `sld_fillet(preview = true)` on the live named body (section 4): no history regeneration. Ours replayed the whole history up to
+3 times per preview (and once on the pick): `pe_regen` -> `sld_names_make_raw` -> refused (the new op has no names) -> `sld_names_rewrite` -> `sld_names_make_raw`.
+- `sld_names.cpp` keeps the named body after each history op (`hc_*`), keyed by the whole input of that op (parent step, op bytes without the record lists,
+  chain geometry, picked records' content, tolerances): an unchanged step is copied (`ocs_copy`), a changed one and all after it are replayed.
+  `MCAM_NO_HIST_CACHE=1` turns it off. Check: `tools/tests/sld_histcache_test.sh` (names, XT map, centres, box, volume, records: cached = not cached).
+- Slow parts that were not OpenCASCADE: the face / edge numbering was rebuilt for every single face / edge query (`bmaps` now keeps it), record matching was
+  quadratic, and the stored XT's fingerprints were made anew each time (`xt_props`). A body-only replay (`sld_names_make_body`) skips the XT matching.
+- What is still slow runs on a worker thread with a progress box and Cancel (`hook_sld_slow`, after 250 ms).
+- Batching / parallel: named_boolean already cuts all of an op's tools in one boolean; `SetRunParallel` gave the same result and no gain on the rack
+  (the 1255-chain cut takes 0.6 s of 3 s), so it stays off.
+- XT bytes of a replay differ from run to run (also without the cache), so they are not compared.

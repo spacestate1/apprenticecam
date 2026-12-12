@@ -32,8 +32,21 @@ typedef struct {
     double feed, rplane, peck;        /* feed < 0: rapid */
     double r, a0, sweep, len;         /* arcs: radius, start angle, signed sweep in the plane; length */
     int has_ax; double ax[3];         /* a stored g 11 move: its tool-axis point (world; formats/mx_display.md 3) */
+    int frame;                        /* nc_motions_fr: the motion's tool plane, an index into its frames (0 = world) */
+    int spec;                         /* nc_motions_fr: NCS_* of a stored op's records */
 } NcMotion;
+/* a tool plane: world = m^T p + o (rows of m = the plane's X / Y / Z axes in the world) */
+typedef struct { double m[9], o[3]; } NcFrame;
+enum { NCS_LATHE = 1, NCS_BAD_VIEW = 2, NCS_ROTARY = 4 };   /* a lathe op's 1013; a view that is NOT DECODED (McamNciView.bad); a rotary axis
+                                                               (the tool change's +0x80, formats/mx_display.md 10) */
 int nc_motions(const McamFile *f, CamOp **camops, int ncamops, const char *only, NcMotion **out);   /* ONLY: NULL or per F.ops */   /* count; *out malloc'd */
+/* as nc_motions for Verify: each motion in its op's tool plane (stored ops: the NCI's 1013 / 1014 view, formats/mx_display.md 7;
+   ops made here: their Tplane), *FR (malloc'd) = the planes by NcMotion.frame, (*FR)[0] = the world. A motion in another plane than the one
+   before starts at its own end (formats/mx_display.md 7.1: no line between planes). */
+int nc_motions_fr(const McamFile *f, CamOp **camops, int ncamops, const char *only, NcMotion **out, NcFrame **fr, int *nfr);
+/* the same for Backplot (formats/backplot.md 16): a motion in another plane starts where the one before ended, as backplot.dll FUN_66da0f60 */
+int nc_motions_bp(const McamFile *f, CamOp **camops, int ncamops, const char *only, NcMotion **out, NcFrame **fr, int *nfr);
+void nc_frame_world(const NcFrame *f, const double p[3], double w[3]);   /* w = m^T p + o */
 void nc_motion_point(const NcMotion *m, double t, double *p);
 /* Stock Setup "NCI extents" (mastercam.dll FUN_1801ef250 -> mccore get_bnci_extents -> FUN_1800fda60): the box of the
    active (first) machine group's toolpaths. top_inc[j] = camops[j]'s top of stock is incremental (record +0x2f0); tol =

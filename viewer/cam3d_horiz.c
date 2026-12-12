@@ -85,6 +85,62 @@ void horiz_defaults(double R, double Rc, double stock_z, double tol, double unit
 }
 
 /* ---------------------------------------------------------------------------------------------- the op */
+/* the passes of one flat's region T on McHmm's own Voronoi chain (pass kind 4 = kinds 2-4 of FUN_180406b00 hp l.1811; formats/area_mill.md 11.30, 11.51):
+   every outer loop of T with its holes is one pocket, MinOffset / MaxOffset as Area Clearance (wl_area_vor). The region itself is still the polygon form
+   (ours, not the weave loops FUN_180412ea0 leaves; the flat radius is already taken out of it: VorProfileFlatRad 0 here). u = mm per op unit.
+   In the chain's own order: gen_horizarea orders all flats' passes together. 0 = refused (ERR): the caller's old passes. */
+static int hz_vor_passes(const CPaths *T, double u, double D, double sxy, double tol, double mn, double mx, AreaMillPasses *ps, char *err, int nerr) {
+    memset(ps, 0, sizeof *ps);
+    WlVor V; wl_area_vor(&V, tol * u, 0.0, D * u, sxy * u, mn * u, mx * u);
+    V.t2.ctol = fmin(0.02, tol * u); V.toff = fmin(10.0 * V.t2.ctol, mn * u / 3.0);   /* as the 2D macro: Tolerance not written (hmm_macro.py horizontal_params), 11.49 */
+    WlVorOut vo; memset(&vo, 0, sizeof vo);
+    int ok = 1;
+    for (int a = 0; a < T->n && ok; a++) {
+        const CPath *O = &T->p[a]; if (O->n < 3 || cl_area(O) <= 0) continue;
+        int nlp = 0; CPath *lm = calloc((size_t)T->n, sizeof(CPath)); const CPath **lp = malloc(sizeof(CPath *) * (size_t)T->n); char **kp = malloc(sizeof(char *) * (size_t)T->n);
+        for (int bi = -1; bi < T->n; bi++) { int b = bi < 0 ? a : bi; if (bi == a) continue; const CPath *H = &T->p[b]; if (H->n < 3 || (b != a && (cl_area(H) > 0 || !pip(O, H->xy[0], H->xy[1])))) continue;
+            if (b != a) {   /* a hole of the smallest outer loop around it */
+                int other = 0; for (int q = 0; q < T->n; q++) if (q != a && T->p[q].n >= 3 && cl_area(&T->p[q]) > 0 && cl_area(&T->p[q]) < cl_area(O) && pip(&T->p[q], H->xy[0], H->xy[1])) other = 1;
+                if (other) continue; }
+            CPath *m = &lm[nlp]; m->n = H->n; m->xy = malloc(sizeof(double) * 2 * (size_t)H->n);
+            for (int q = 0; q < H->n; q++) { m->xy[2 * q] = H->xy[2 * q] * u; m->xy[2 * q + 1] = H->xy[2 * q + 1] * u; }
+            reverse_path(m);   /* FUN_180406660: polygon 0 (the outer) clockwise, the others counter-clockwise */
+            kp[nlp] = malloc((size_t)H->n); memset(kp[nlp], 1, (size_t)H->n);
+            lp[nlp] = m; nlp++; }
+        ok = wlvor_pocket(&V, lp, kp, nlp, 0.0, u, fmax(tol * u * 0.5, 1e-4), &vo, err, nerr);
+        for (int q = 0; q < nlp; q++) { free(lm[q].xy); free(kp[q]); }
+        free(lm); free(lp); free(kp);
+    }
+    for (int i = 0; ok && i < vo.L.n; i++) if (!vo.closed[i]) { snprintf(err, nerr, "an open pass from the Voronoi chain"); ok = 0; }
+    if (ok && !vo.L.n) { snprintf(err, nerr, "no passes"); ok = 0; }
+    if (!ok) { wlvor_out_free(&vo); return 0; }
+    wl_vor_to_passes(&vo, ps); wlvor_out_free(&vo);
+    for (int i = 0; i < ps->n; i++) reverse_loop(&ps->p[i].loops.p[0]);   /* as am2d_vor_passes: Climb */
+    return 1;
+}
+/* Horizontal Area's toolpaths and their parents (mchmm.dll traced on RASTER.mcam op 2, FUN_1803ff7b0; formats/area_mill.md 11.99): one toolpath per piece of FR[lev], the region the tool
+   reaches at the flat's Z inside the containment - every pass in it, and also a piece without any; its parents = the pieces of the flat above that hold it (ar_parents). */
+static int hz_toolpaths(ArP *P, int np, const CPaths *FR, int nlev, double unit, char **par_) {
+    int nt = 0, *t0 = calloc((size_t)nlev + 1, sizeof(int)); for (int k = 0; k < nlev; k++) { t0[k] = nt; nt += FR[k].n + 1; }   /* one per loop, the last of a level: a pass in no piece */
+    t0[nlev] = nt;
+    if (getenv("MCAM_AR_PRE")) for (int k = 0; k < nlev; k++) for (int j = 0; j < FR[k].n; j++) { double b[4] = { 1e300, 1e300, -1e300, -1e300 }; for (int v = 0; v < FR[k].p[j].n; v++) { double *q = &FR[k].p[j].xy[2 * v]; b[0] = fmin(b[0], q[0]); b[1] = fmin(b[1], q[1]); b[2] = fmax(b[2], q[0]); b[3] = fmax(b[3], q[1]); } fprintf(stderr, "hzreg %d.%d tp %d n %d area %.4f box %.3f %.3f %.3f %.3f\n", k, j, t0[k] + j, FR[k].p[j].n, cl_area(&FR[k].p[j]), b[0], b[1], b[2], b[3]); }   /* testing */
+    CPaths *reg = calloc((size_t)nt + 1, sizeof(CPaths)), *oth = calloc((size_t)nt + 1, sizeof(CPaths)); char *par = calloc((size_t)nt * nt + 1, 1);
+    for (int k = 0; k < nlev; k++) for (int j = 0; j < FR[k].n; j++) if (cl_area(&FR[k].p[j]) > 0) ar_region_of(&FR[k], &FR[k].p[j], &reg[t0[k] + j]);
+    for (int i = 0; i < np; i++) { CPaths g; int k = P[i].lev; ar_region_of(&FR[k], &P[i].c, &g); P[i].tp = t0[k + 1] - 1;
+        for (int j = 0; j < FR[k].n && g.n; j++) if (FR[k].p[j].xy == g.p[0].xy) P[i].tp = t0[k] + j;
+        free(g.p); }
+    for (int k = 1; k < nlev; k++) for (int t = t0[k]; t < t0[k + 1]; t++) { if (!reg[t].n) continue;
+        for (int o = 0; o < nt; o++) { oth[o] = reg[o]; if (o < t0[k - 1] || o >= t0[k]) oth[o].n = 0; }
+        ar_parents(&reg[t], oth, nt, unit, par + (size_t)t * nt); }
+    /* a toolpath without passes links nothing: what is below it starts a tree of its own (trace of mchmm.dll on RASTER.mcam op 2, FUN_1801bd390's calls per FUN_1801b90d0: once the first
+       tree is used up the passes below the empty toolpaths are in no list of the previous pass's tree; formats/area_mill.md 11.99) */
+    char *has = calloc((size_t)nt + 1, 1); for (int i = 0; i < np; i++) has[P[i].tp] = 1;
+    for (int t = 0; t < nt; t++) for (int o = 0; o < nt; o++) if (!has[o] || !has[t]) par[(size_t)t * nt + o] = 0;
+    free(has);
+    for (int t = 0; t < nt; t++) free(reg[t].p);
+    free(reg); free(oth); free(t0); *par_ = par;
+    return nt;
+}
 static int gen_horizarea(const McamFile *f, CamOp *op, MB *b) {
     CamParams *p = &op->p;
     if (!cam_op_top(p)) { snprintf(op->error, sizeof op->error, "Horizontal Area here needs the Top tool plane at the origin"); return 0; }
@@ -106,6 +162,8 @@ static int gen_horizarea(const McamFile *f, CamOp *op, MB *b) {
     int ndc = 0; memcpy(&ndc, rec + 0x1558, 4);                                        /* NumberOfOffsets = TP+0x44c (ha 1, 3.3) */
     double dstep = RD(0x13b8);                                                         /* its Stepdown TP+0x310 */
     int conventional = RB(0x16e4);
+    /* Skip pockets smaller than: MinProfileDiameter = K+0x330 = record 0x13e8 (mk l.89596-89600, the kernel styles 0 and 3; not the 2D record's 0x15f8) */
+    double skip = RD(0x13e8); if (getenv("MCAM_HZ_SKIP")) skip = atof(getenv("MCAM_HZ_SKIP"));   /* (testing: tools/tests/horiz_skip.sh) */
     double ramp_deg = RD(0x1338) * 180.0 / M_PI; if (!(ramp_deg > 0.01)) ramp_deg = 3.0;
     int zdep = RB(0x16c9); double zd1 = RD(0x1238), zd2 = RD(0x1240);
     free(rec);
@@ -113,6 +171,7 @@ static int gen_horizarea(const McamFile *f, CamOp *op, MB *b) {
     #undef RB
     if (!(D > 0)) { snprintf(op->error, sizeof op->error, "tool diameter must be > 0"); return 0; }
     if (!(mn > 1e-9)) { snprintf(op->error, sizeof op->error, "Horizontal Area: the XY stepover Minimum / Maximum must be > 0"); return 0; }
+    if (am_offsets_refused(D, Rc, sxy, sz, mn, mx, metric ? 1.0 : 25.4, 0, "Horizontal Area", op->error, sizeof op->error)) return 0;   /* the 2 x Min rule is the same block for 0x143a (hp l.50-154) */
     if (fmin(sxy, sz) + Rc < -ztol) { snprintf(op->error, sizeof op->error, "negative stock to leave below the corner radius: NOT DECODED"); return 0; }
     C3Mesh M; char err[150];
     if (!c3_mesh_op(f, op, ztol > 1e-9 ? ztol : tol * 0.1, &M, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); return 0; }
@@ -147,19 +206,29 @@ static int gen_horizarea(const McamFile *f, CamOp *op, MB *b) {
     { uint32_t rn2 = 0; uint8_t *r2 = hst_record(f, p, NULL, &rn2);
       if (r2) { int ok = c3_tcb_offset(&cont, r2, rn2, D, arc_tol); free(r2); if (!ok) { snprintf(op->error, sizeof op->error, C3_TCB_FAIL); cl_free(&box); cl_free(&cont); c3_mesh_free(&M); return 0; } } }
     if (!cont.n) { cont.p = calloc(1, sizeof(CPath)); cont.p[0] = c3_box_path(M.lo[0], M.lo[1], M.hi[0], M.hi[1]); cont.n = 1; }
+    if (getenv("MCAM_HMM_DUMP")) hmm_dump(f, p, &M, metric, D, Rc, NULL);          /* testing: the job for tools/hmm_oracle.py */
     const char *dump = getenv("MCAM_HZ_DUMP");                                         /* testing: region / passes per flat */
+    double hz_rng[4]; const char *werr = NULL;
+    AreaMillPasses all = { 0 }; CPaths Tls[512], Frs[512] = { { 0 } }; double lvz[512]; int nlv = 0;
     int npass = 0, down = 0;
     for (int k = 0; k < nfl; k++) {
-        if (mcce_abort_get()) { snprintf(op->error, sizeof op->error, "cancelled"); cl_free(&box); cl_free(&cont); c3_mesh_free(&M); return 0; }
+        if (mcce_abort_get()) { snprintf(op->error, sizeof op->error, "cancelled"); for (int i = 0; i < nlv; i++) { cl_free(&Tls[i]); cl_free(&Frs[i]); } area_mill_passes_free(&all); cl_free(&box); cl_free(&cont); c3_mesh_free(&M); return 0; }
         if (getenv("MCAM_HZ_ONLY") && fabs(atof(getenv("MCAM_HZ_ONLY")) - fl[k].zhi) > 1e-4) continue;   /* testing: one flat */
         double zA = fl[k].zhi + c + hd.above, zB = fl[k].zlo + c - hd.below;           /* the two weaves (hz l.14912-14934, ha 3.1.4), kept bands = model + c */
         /* Weave space (ha 3.1): McHmm's weave carries the ball part (WeaveCutterRadius) only; the flat radius VorProfileFlatRad is applied
            later by the Voronoi pass (FUN_180407c10 hzp l.593-603, Eva +0xff8 = 0x1bee). A flat-tipped tool has VorProfileFlatRad = 0 and the
            whole radius in the weave. Fw = the offset inside the weave, Fin = the later Voronoi inset (c3_slice's F = Fw + Fin = Fo). */
         double Fw = flat_tip ? Fo : 0.0, Fin = flat_tip ? 0.0 : Fo;
-        CPaths FA = c3_slice(&M, zA - c, Rb, zA + Rc, Fo, spacing, bx, arc_tol);   /* the free region at zA (kind 1, ha 3.2.2) */
-        CPaths BW = c3_slice(&M, zB - c, Rb, zB + Rc, Fw, spacing, bx, arc_tol);   /* weave 2: blocked at zB, the weave's Z is zB - c (hz l.14957, the h <= 0 skip of FUN_1801295b0 uses it) */
-        CPaths WA = c3_slice(&M, zA - c, Rb, zA + Rc, Fw, spacing, bx, arc_tol);   /* weave 1: blocked at zA */
+        if (!flat_tip) { double cb0[4] = { 1e300, 1e300, -1e300, -1e300 };   /* the weave float for float (c3_weave_drop, area_mill.md 11.34 / 11.57): fibre range = the constraint box + spacing + VorProfileFlatRad + 1 mm (traced: RASTER.mcam op 2 sets -77.484..115.902 / -75.007..128.272) */
+            for (int i = 0; i < cont.n; i++) for (int j = 0; j < cont.p[i].n; j++) { const double *q = &cont.p[i].xy[2 * j]; cb0[0] = fmin(cb0[0], q[0]); cb0[1] = fmin(cb0[1], q[1]); cb0[2] = fmax(cb0[2], q[0]); cb0[3] = fmax(cb0[3], q[1]); }
+            double g = spacing + (fmax(0.0, Fo)) + unit;
+            hz_rng[0] = cb0[0] - g; hz_rng[1] = cb0[1] - g; hz_rng[2] = cb0[2] + g; hz_rng[3] = cb0[3] + g;
+            c3_weave_mc = 1; c3_weave_exact = 1; c3_weave_resolve = 0; c3_weave_rng = hz_rng; }
+        CPaths FA = c3_slice(&M, zA - c, Rb, zA + Rc, Fo, spacing, bx, arc_tol); if (c3_weave_err) { werr = c3_weave_err; c3_weave_err = NULL; }   /* the region the model blocks at zA (kind 1, ha 3.2.2); T = the pocket minus it */
+        CPaths BW = c3_slice(&M, zB - c, Rb, zB + Rc, Fw, spacing, bx, arc_tol); if (c3_weave_err) { werr = c3_weave_err; c3_weave_err = NULL; }   /* weave 2: blocked at zB, the weave's Z is zB - c (hz l.14957, the h <= 0 skip of FUN_1801295b0 uses it) */
+        CPaths WA = c3_slice(&M, zA - c, Rb, zA + Rc, Fw, spacing, bx, arc_tol); if (c3_weave_err) { werr = c3_weave_err; c3_weave_err = NULL; }   /* weave 1: blocked at zA */
+        c3_weave_mc = 0; c3_weave_exact = 0; c3_weave_rng = NULL;
+        if (werr) { snprintf(op->error, sizeof op->error, "Horizontal Area at Z %.4f: %s", fl[k].zhi + c, werr); cl_free(&FA); cl_free(&BW); cl_free(&WA); for (int i = 0; i < nlv; i++) { cl_free(&Tls[i]); cl_free(&Frs[i]); } area_mill_passes_free(&all); cl_free(&box); cl_free(&cont); c3_mesh_free(&M); return 0; }
         /* the runs (FUN_1804031a0 / FUN_1804039a0 hz l.6340-6641, ha 3.1.6): the contact that ends a fibre interval on weave 2 is above the flat's
            band (h >= zA - zB) -> wall run, else tip-edge run. A contact above zA also blocks the tool at zA, so a boundary point of BW is a wall
            run exactly when it lies on WA: tested with WA grown by e = the boundary shift of the two levels (ours: the polygon form of the decoded
@@ -194,19 +263,70 @@ static int gen_horizarea(const McamFile *f, CamOp *op, MB *b) {
            Plan 0x1425 (no containment chains; style 3 sets no OffsetDistance, FUN_180071120 mk l.86896 is style 0 only) or the chains' Boundaries */
         if (T.n) { CPaths t2 = cl_bool(&T, &cont, 1); cl_free(&T); T = t2; }
         cl_free(&WA); cl_free(&WAe); cl_free(&BW); cl_free(&wall); cl_free(&tip);
+        CPaths FR = FA.n ? cl_bool(&cont, &FA, 2) : cl_bool(&cont, NULL, 0);   /* (FA = what is blocked) what the tool reaches at this flat's Z: the toolpaths' regions (hz_toolpaths) */
         cl_free(&FA); cl_free(&FB);
         double zc = fl[k].zhi + c;   /* the pass Z: slice +0x2d8 (= the kept band's z_hi, hz l.15209) -> FUN_180406b00's param_7 -> the drop object's Z +0x5c0 (hz l.8985; FUN_180407c10 passes param_1[0x286][0x5b]); oracle at c = 0: ha 9.2 */
         if (cam3d_debug) fprintf(stderr, "  flat %.5f: region %d loops, area %.5f\n", zc, T.n, T.n ? cl_total_area(&T) : 0.0);
-        if (!T.n || cl_total_area(&T) < 1e-12) { cl_free(&T); continue; }
+        if (!T.n || cl_total_area(&T) < 1e-12) { cl_free(&T); cl_free(&FR); continue; }
         AreaMillPasses ps;
-        if (!area_mill_passes(&T, mn, mn, mx - mn, 0.0, arc_tol, unit, &ps)) { cl_free(&T); continue; }
+        char verr[200] = "";
+        int vp = !getenv("MCAM_HZ_GRID") && hz_vor_passes(&T, metric ? 1.0 : 25.4, D, sxy, tol, mn, mx, &ps, verr, sizeof verr);
+        if (!vp && verr[0] && cam3d_debug) fprintf(stderr, "  flat %.5f: the Voronoi passes refused (%s): the grid passes\n", zc, verr);
+        if (!vp && !area_mill_passes(&T, mn, mn, mx - mn, 0.0, arc_tol, unit, &ps)) { cl_free(&T); cl_free(&FR); continue; }
         if (dump) { char fn[600]; snprintf(fn, sizeof fn, "%s_%.5f.txt", dump, zc); FILE *o = fopen(fn, "w");
             for (int i = 0; o && i < T.n; i++) { fprintf(o, "T %d\n", T.p[i].n); for (int j = 0; j < T.p[i].n; j++) fprintf(o, "%.6f %.6f\n", T.p[i].xy[2 * j], T.p[i].xy[2 * j + 1]); }
             for (int i = 0; o && i < ps.n; i++) for (int q = 0; q < ps.p[i].loops.n; q++) { CPath *L = &ps.p[i].loops.p[q]; fprintf(o, "P %d %.6f\n", L->n, ps.p[i].t);
                 for (int j = 0; j < L->n; j++) fprintf(o, "%.6f %.6f\n", L->xy[2 * j], L->xy[2 * j + 1]); }
             if (o) fclose(o); }
-        CPaths Tl = cl_offset_nz(&T, 0.002 * (metric ? 1 : 1 / 25.4), arc_tol);
+        /* this flat's passes join the op's list: ids made unique over the flats */
+        Tls[nlv] = cl_offset_nz(&T, 0.002 * (metric ? 1 : 1 / 25.4), arc_tol); lvz[nlv] = zc; Frs[nlv] = FR;
+        double *rd = malloc(sizeof(double) * (size_t)(ps.n + 1));   /* the diameter of the pass' region: the smallest outer loop of T around it, or that it lies on (below, Skip pockets) */
+        for (int i = 0; i < ps.n; i++) { const CPath *l0 = ps.p[i].loops.n ? &ps.p[i].loops.p[0] : NULL; int own = -1; double oa = 0; rd[i] = 1e300;
+            for (int a = 0; l0 && l0->n && a < T.n; a++) { double ar = cl_area(&T.p[a]);
+                if (ar > 0 && (pip(&T.p[a], l0->xy[0], l0->xy[1]) || path_dist(&T.p[a], l0->xy[0], l0->xy[1]) <= tol) && (own < 0 || ar < oa)) { own = a; oa = ar; } }
+            if (own >= 0) rd[i] = area_mill_curve_diameter(&T.p[own]); }
         cl_free(&T);
+        all.p = realloc(all.p, sizeof(AreaMillPass) * (size_t)(all.n + ps.n));
+        int idb = 0; for (int i = 0; i < all.n; i++) if (all.p[i].id >= idb) idb = all.p[i].id + 1;
+        for (int i = 0; i < ps.n; i++) { AreaMillPass q = ps.p[i]; q.rdia = rd[i]; if (q.id >= 0) q.id += idb; if (q.below >= 0) q.below += idb; for (int x = 0; x < q.nxbelow; x++) q.xbelow[x] += idb; q.lev = nlv; all.p[all.n++] = q; }
+        all.cap = all.n; free(ps.p); free(rd); nlv++;
+    }
+    /* the order: Horizontal Linking Plan 0x144c runs the Area Clearance FragOrderer (am_order, area_mill.md 11.15) over the passes of all the flats at once - not level by
+       level - from LinkStartX / Y (no start point: -9999 / -9999 op units, mcmsurf ms l.18086-18103). mchmm.dll on RASTER.mcam op 2 with mckernel's parameters
+       (hmm_macro.py, mk l.89475-89640): area_mill.md 11.57. ProfileLinkRadius = MinOffset / 4 when <= 0.5 mm / 0.019685 in (mk l.89612-89625). */
+    if (all.n) {
+        double plr0 = 0.25 * mn, plr = plr0 <= (metric ? 0.5 : 0.019685) ? plr0 : fmax(0.5 * unit, plr0);
+        /* the multi-level FragOrderer (cam3d_finish.c ar_order, 11.84): on RASTER.mcam op 2 (tools/tests/area3d_order.py) the Z 0 flat's
+           sequence is the DLL's up to the 24th of its 74 passes (am_order: 3), then differs. What blocks is decoded (area_mill.md 11.99: the toolpaths directly above, ar_order's ANCB 0); which toolpath counts as "above" a flat is NOT DECODED */
+        ArP *H = calloc((size_t)all.n, sizeof(ArP)); int *ord = malloc(sizeof(int) * (size_t)all.n); char *hpar = NULL;
+        for (int i = 0; i < all.n; i++) { int lv = all.p[i].lev, r = 0; for (int k = 0; k < nlv; k++) if (lvz[k] > lvz[lv]) r++;   /* the level's rank, highest 0 */
+            H[i] = (ArP){ all.p[i].loops.p[0], all.p[i].id, all.p[i].below, all.p[i].xbelow, all.p[i].nxbelow, 0, r, lvz[lv] }; }
+        CPaths Fr[512];   /* by rank */
+        for (int k = 0; k < nlv; k++) { int rk = 0; for (int j = 0; j < nlv; j++) if (lvz[j] > lvz[k] || (lvz[j] == lvz[k] && j < k)) rk++; Fr[rk] = Frs[k]; }
+        int htp = hz_toolpaths(H, all.n, Fr, nlv, unit, &hpar);
+        ar_order(H, all.n, hpar, htp, 0, 0, -9999.0, -9999.0, fp, 3.0 * plr, 2.0 * mn * 1.1, ord, NULL);
+        AreaMillPass *np = malloc(sizeof(AreaMillPass) * (size_t)all.n);
+        for (int i = 0; i < all.n; i++) np[i] = all.p[ord[i]];
+        free(all.p); all.p = np; all.cap = all.n;
+        if (getenv("MCAM_AR_ORDER")) for (int i = 0; i < all.n; i++) { const CPath *c = &all.p[i].loops.p[0]; double u = metric ? 1 : 25.4, bb[4] = { 1e300, 1e300, -1e300, -1e300 };   /* testing */
+            for (int v = 0; v < c->n; v++) { bb[0] = fmin(bb[0], c->xy[2 * v]); bb[1] = fmin(bb[1], c->xy[2 * v + 1]); bb[2] = fmax(bb[2], c->xy[2 * v]); bb[3] = fmax(bb[3], c->xy[2 * v + 1]); }
+            fprintf(stderr, "arpass %d z %.5f tp 0 par 0 box %.5f %.5f %.5f %.5f area 0 p0 0 0\n", i, lvz[all.p[i].lev] * u, bb[0] * u, bb[1] * u, bb[2] * u, bb[3] * u); }
+        free(H); free(ord); free(hpar);
+        /* Skip pockets smaller than: the linker FUN_180193bf0 (decomp/hmm_linker.c l.2442-2460) links a Horizontal Area pass (type 0x13fa) only when MinProfileDiameter < FUN_18027b0b0(pass), the
+           diameter of the region's boundary loop (as 2D Area Clearance, cam2d_area.c gen_area_hmm; area_mill.md 11.9). It is asked when the pass' turn comes, so the order is that of all the
+           passes. mchmm.dll on RASTER.mcam op 2 (0.20625 in): the 4 pockets it plans but does not cut; tools/tests/horiz_skip.sh. area_mill.md 11.103 */
+        if (skip > 0) { int w = 0, n0 = all.n;
+            for (int i = 0; i < all.n; i++) { if (all.p[i].rdia <= skip) { if (getenv("MCAM_AR_ORDER")) fprintf(stderr, "ardrop %d\n", i); cl_free(&all.p[i].loops); } else all.p[w++] = all.p[i]; }
+            all.n = w;
+            if (!w) { area_mill_passes_free(&all); for (int i = 0; i < nlv; i++) { cl_free(&Tls[i]); cl_free(&Frs[i]); } cl_free(&box); cl_free(&cont); c3_mesh_free(&M);
+                snprintf(op->error, sizeof op->error, "nothing to cut: every pocket (%d passes) is smaller than Skip pockets smaller than %g (McHmm FUN_180193bf0)", n0, skip); return 0; }   /* message: ours, as HST-AREA-c */ }
+        for (int k = 0; k < nlv; k++) cl_free(&Frs[k]);
+    }
+    {
+        AreaMillPasses ps = all;
+        if (dump) { char fn[600]; snprintf(fn, sizeof fn, "%s.order", dump); FILE *o = fopen(fn, "w");   /* testing: the passes in the cutting order */
+            for (int i = 0; o && i < ps.n; i++) { const CPath *L = &ps.p[i].loops.p[0]; fprintf(o, "P %d %.6f\n", L->n, lvz[ps.p[i].lev]); for (int j = 0; j < L->n; j++) fprintf(o, "%.6f %.6f\n", L->xy[2 * j], L->xy[2 * j + 1]); }
+            if (o) fclose(o); }
         /* depth cuts (ha 3.3): CAxiallyOffsetPassesPlan, mckernel sets NumberOfOffsets and Stepdown only (mk l.93456-93500), ByOffset is the plan's default
            `PlanTypeNumber(MachiningPassesIn) != 0x147a` = true for 0x143a (gA l.404-414): FUN_18031f660 cuts each pass N + 1 times, i = N .. 0, before the next pass
            (gA l.880-890), at z + i x Stepdown (FUN_18031f160 -> CTessToolpath vtable +0x58 -> FUN_1804a7c60 decomp/proj/h3.c l.584 / l.723: z' = z + k s, raised) */
@@ -215,24 +335,24 @@ static int gen_horizarea(const McamFile *f, CamOp *op, MB *b) {
             CPath *L = &ps.p[i].loops.p[q]; if (L->n < 3) continue;
             if (ps.p[i].t == 0.0) {   /* ours: several grid components of one region each return its boundary pass t = 0 (area_mill_passes) - cut it once */
                 int dup = 0;
-                for (int i2 = 0; i2 < i && !dup; i2++) if (ps.p[i2].t == 0.0) for (int q2 = 0; q2 < ps.p[i2].loops.n; q2++) {
+                for (int i2 = 0; i2 < i && !dup; i2++) if (ps.p[i2].t == 0.0 && ps.p[i2].lev == ps.p[i].lev) for (int q2 = 0; q2 < ps.p[i2].loops.n; q2++) {
                     const CPath *O = &ps.p[i2].loops.p[q2];
                     if (O->n == L->n && !memcmp(O->xy, L->xy, sizeof(double) * 2 * L->n)) { dup = 1; break; } }
                 if (dup) continue; }
             for (int rep = nrep; rep >= 0; rep--) {
-                double z = zc + rep * dstep, z0 = z + 0.1 * (metric ? 1 : 1 / 25.4);
+                double z = lvz[ps.p[i].lev] + rep * dstep, z0 = z + 0.1 * (metric ? 1 : 1 / 25.4);
                 CPath W = { malloc(sizeof(double) * 2 * L->n), L->n }; memcpy(W.xy, L->xy, sizeof(double) * 2 * L->n);
-                if (conventional) reverse_path(&W);
+                if (conventional) reverse_loop(&W);
                 /* ours (as gen_arearough, hst3d_port_plan.md 9): closed passes, am_ramp entries, SAFE links */
                 if (down) { V3 e = lastp(b); rotate_to(&W, e.x, e.y); }
-                if (down && fabs(lastp(b).z - z) < 1e-9 && seg_inside(&Tl, lastp(b).x, lastp(b).y, W.xy[0], W.xy[1])) mv(b, 0, W.xy[0], W.xy[1], z, feed);
+                if (down && fabs(lastp(b).z - z) < 1e-9 && seg_inside(&Tls[ps.p[i].lev], lastp(b).x, lastp(b).y, W.xy[0], W.xy[1])) mv(b, 0, W.xy[0], W.xy[1], z, feed);
                 else { if (down) { V3 e = lastp(b); mv(b, 1, e.x, e.y, fp, 0); }
                     mv(b, 1, W.xy[0], W.xy[1], fp, 0); mv(b, 1, W.xy[0], W.xy[1], z0, 0);
                     am_ramp(b, &W, z0, z, R, ramp_deg, plunge); }
                 cut_loop(b, &W, z, feed); down = 1; npass++; free(W.xy);
             }
         }
-        area_mill_passes_free(&ps); cl_free(&Tl);
+        area_mill_passes_free(&ps); for (int i = 0; i < nlv; i++) cl_free(&Tls[i]);
     }
     cl_free(&box); cl_free(&cont); c3_mesh_free(&M);
     if (!npass || !b->n) { snprintf(op->error, sizeof op->error, "nothing to cut (%d flats)", nfl); return 0; }

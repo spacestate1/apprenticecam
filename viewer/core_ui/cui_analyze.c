@@ -58,7 +58,7 @@ void cdlg_close(int ok) { cdlg_open = 0; if (ok && cdlg_done) cdlg_done(cdlg_cur
 int ldlg_open, ldlg_new, ldlg_cur, ldlg_radio = -1, ldlg_lo = 1, ldlg_hi = 1000, ldlg_picking;
 char ldlg_txt[16], ldlg_lo_t[16], ldlg_hi_t[16];
 static void (*ldlg_done)(int level);
-void level_dialog(int cur, void (*done)(int)) {
+void level_list_state(void) {                           /* the list_level global + the range (shared by the picker and the manager) */
     if (ldlg_radio < 0) {                                     /* workspace state, once */
         char wsp[1100]; FILE *f = fopen(site_file(wsp, sizeof wsp, "user", "CONFIG/Mastercam.Workspace"), "r"); char line[512]; ldlg_radio = 2;
         while (f && fgets(line, sizeof line, f)) { int v;
@@ -68,6 +68,9 @@ void level_dialog(int cur, void (*done)(int)) {
         if (f) fclose(f);
         if (ldlg_radio < 0 || ldlg_radio > 3) ldlg_radio = 2;
     }
+}
+void level_dialog(int cur, void (*done)(int)) {
+    level_list_state();
     ldlg_cur = cur > 0 ? cur : 1; snprintf(ldlg_txt, sizeof ldlg_txt, "%d", ldlg_cur);
     snprintf(ldlg_lo_t, sizeof ldlg_lo_t, "%d", ldlg_lo); snprintf(ldlg_hi_t, sizeof ldlg_hi_t, "%d", ldlg_hi);
     ldlg_done = done; ldlg_open = 1; ldlg_new = 1; ldlg_picking = 0;
@@ -77,21 +80,84 @@ void level_dialog_pick_ent(int e) {
     if (e < 0 || e >= F.nents || !F.ents[e].type) return;
     ldlg_cur = F.ents[e].level; snprintf(ldlg_txt, sizeof ldlg_txt, "%d", ldlg_cur);
 }
-/* the list rows (FUN_18047c950 filters): Range = the range's empty levels first, then the used ones; else Number ascending */
-int ldlg_rows(int *rows, int cap) {
-    static int counts[4096];
-    memset(counts, 0, sizeof counts);
-    for (int i = 0; i < F.nents; i++) if (F.ents[i].type && F.ents[i].level >= 0 && F.ents[i].level < 4096) counts[F.ents[i].level]++;
-    int nr = 0;
-    if (ldlg_radio == 3) {
-        for (int l = ldlg_lo; l <= ldlg_hi && l < 4096 && nr < cap; l++) if (!counts[l] && l != geo_level) rows[nr++] = l;   /* no level yet */
-        for (int l = ldlg_lo; l <= ldlg_hi && l < 4096 && nr < cap; l++) if (counts[l] || l == geo_level) rows[nr++] = l;
-    } else for (int l = 1; l < 4096 && nr < cap; l++) {
-        int used = counts[l] || l == geo_level, named = l == geo_level;
-        if ((ldlg_radio == 0 && used) || (ldlg_radio == 1 && named) || (ldlg_radio == 2 && (used || named)) || l == ldlg_cur) rows[nr++] = l;
+/* LevelData::getEntityCount(level) (@180245cc0: the level node's count +4) as the Level Manager fills it on open (FUN_18047c640,
+   decomp/level_picker/d3.txt 1750-1810: resetEntityCount(-1), then every database entity of mask 0x1f1fff read with get_raw_ent adds 1 to
+   its level (updEntCountForLevel, ent +8), except a solid (0x10000) whose byte +0x70 has bit 4 and a 0x800 entity with a null pointer
+   at +0x68). That bit is the tool-solid flag: sld_solid_is_tool (@1800ccef0, ~/mastercam-re/work/sldnext/d1.c 4285-4335) sets ent +0x70
+   |= 4 on each Boolean tool solid, rewrites it and calls UpdateLevelsManagerAndCounts - so a Boolean's tool bodies are not counted.
+   A solid counts like the wireframe: the part's solids (Solid, level = its SOLID_ID +8; not a tool, SOLID_ID +0x70 & 4) and the solids
+   made here (a body of sbodies, level = the feature that made it; not Body.tool). Left out too: a solid-edge curve made for solid
+   chaining (Ent.gen, no database entity) and a deleted solid */
+long level_ent_count(int level) {
+    long n = 0;
+    for (int i = 0; i < F.nents; i++) if (F.ents[i].type && !F.ents[i].gen && F.ents[i].level == level) n++;
+    for (int s = 0; s < F.nsolids; s++) if (!F.solids[s].deleted && !F.solids[s].tool && F.solids[s].level == level) n++;
+    for (int b = 0; b < nsbodies; b++) {
+        if (sbodies[b].deleted || sbodies[b].tool) continue;
+        for (int i = 0; i < nfeats && i < 4096; i++) if (feat_body[i] == b) { if (feats[i].level == level) n++; break; }   /* the body's first feature made it */
     }
-    if (ldlg_radio != 3) for (int a = 0; a < nr; a++) for (int b = a + 1; b < nr; b++) if (rows[b] < rows[a]) { int t = rows[a]; rows[a] = rows[b]; rows[b] = t; }   /* Number ascending */
+    return n;
+}
+/* the level name split as FUN_1804788a0 (decomp/level_picker/d3.txt 1085-1117): the stored name tokenized on '~' (Tokenize with
+   "~~~", .rdata 1805f95f8): the name = the first token (empty when the stored name starts with '~'), the level set = the next one */
+void level_name_split(int level, char *name, size_t nn, char *set, size_t ns) {
+    struct McLevel *l = mcam_level(&F, level); char b[0x134] = "";
+    if (l && mcam_level_named(l)) snprintf(b, sizeof b, "%s", l->name);
+    name[0] = set[0] = 0;
+    char *p = b; while (*p == '~') p++;
+    char *t1 = p; while (*p && *p != '~') p++; int k1 = (int)(p - t1); while (*p == '~') p++;
+    char *t2 = p; while (*p && *p != '~') p++; int k2 = (int)(p - t2);
+    if (b[0] == '~') { snprintf(set, ns, "%.*s", k1, t1); return; }   /* first char '~': name empty, the first token is the set */
+    snprintf(name, nn, "%.*s", k1, t1); snprintf(set, ns, "%.*s", k2, t2);
+    for (char *q = name; *q == ' ' && q[1] == 0; q++) *q = 0;            /* LevelNode's " " = no name */
+}
+/* the list rows (FUN_18047c950 filters over level_list, decomp/level_picker/d3.txt 680-917): Used (FUN_18047cb60) entity count
+   != 0 or the main level; Named (FUN_18047c9c0) the main level or a non-empty trimmed name; Used or named (FUN_18047cc90); Range
+   (FUN_18047c7a0) the numbers in [low, high] with no level yet first, then the existing levels in the range. PICK >= 0 (picker
+   mode): its row too. Number ascending (FUN_180249fe0, default sort column 0) except Range */
+int level_list_rows(int radio, int pick, int *rows, int cap) {
+    int nr = 0, lo = ldlg_lo, hi = ldlg_hi;
+    #define LIN(L_) (mcam_level(&F, (L_)) != NULL || (L_) == geo_level)
+    if (radio == 3) {
+        for (int l = lo; l <= hi && l < lo + 100000 && nr < cap; l++) if (!LIN(l)) rows[nr++] = l;   /* no level yet */
+        for (int l = lo; l <= hi && l < lo + 100000 && nr < cap; l++) if (LIN(l)) rows[nr++] = l;
+        return nr;
+    }
+    int cand[4096], nc = 0;
+    for (int i = 0; i < F.nlvls && nc < 4095; i++) cand[nc++] = F.lvls[i].level;
+    if (!mcam_level(&F, geo_level) && nc < 4096) cand[nc++] = geo_level;   /* SetMainLevel makes its level (FUN_180477e30) */
+    for (int i = 0; i < nc && nr < cap; i++) {
+        int l = cand[i], used = level_ent_count(l) != 0 || l == geo_level;
+        char nm[0x134], st[0x134]; level_name_split(l, nm, sizeof nm, st, sizeof st);
+        int named = l == geo_level || nm[0];
+        if ((radio == 0 && used) || (radio == 1 && named) || (radio == 2 && (used || named)) || (pick >= 0 && l == pick)) rows[nr++] = l;
+    }
+    if (pick >= 0) { int in = 0; for (int a = 0; a < nr; a++) in |= rows[a] == pick; if (!in && nr < cap && pick > 0) rows[nr++] = pick; }
+    for (int a = 0; a < nr; a++) for (int b = a + 1; b < nr; b++) if (rows[b] < rows[a]) { int t = rows[a]; rows[a] = rows[b]; rows[b] = t; }   /* Number ascending */
+    #undef LIN
     return nr;
+}
+int ldlg_rows(int *rows, int cap) { return level_list_rows(ldlg_radio, ldlg_cur, rows, cap); }
+/* the Level Manager's Number edit (CSelLevel manager mode, FUN_180477e30 d3.txt 428-600 with af313 = 0): a number > 0 (text not
+   starting with '-'); a level not in the list is made visible (setLevel(n, 1, 1), l.485-512); SetMainLevel(n); its row's Visible
+   mark set with FUN_18047bba0(row, 1) = setLevel(n, 1) (d3.txt 1630-1660). GetOnlyMainVisible (the check box, not ported) is off */
+int level_mgr_set_main(const char *txt) {
+    if (!txt || txt[0] == '-') return 0;
+    int n = atoi(txt); if (n <= 0) return 0;
+    if (!mcam_level(&F, n)) mcam_level_set(&F, n, 1);
+    geo_level = n;
+    mcam_level_set(&F, n, 1); F.lvl_dirty = 1;
+    return 1;
+}
+/* the Level Manager's Name edit: EN_UPDATE (FUN_180477b20 d2.txt 599-705, each keystroke of a modified edit) and Enter / kill focus
+   (FUN_180476bb0 d2.txt 851-897): the level of the Number edit renamed to the trimmed text, its level set kept as "~~~" + set */
+void level_mgr_rename(int level, const char *txt) {
+    if (level <= 0) return;
+    char nm[0x134], st[0x134], b[0x134 * 2]; level_name_split(level, nm, sizeof nm, st, sizeof st);
+    const char *s = txt ? txt : ""; while (*s == ' ' || *s == '\t') s++;
+    snprintf(b, sizeof b, "%s", s); size_t k = strlen(b); while (k && (b[k - 1] == ' ' || b[k - 1] == '\t')) b[--k] = 0;
+    if (st[0]) { strncat(b, "~~~", sizeof b - strlen(b) - 1); strncat(b, st, sizeof b - strlen(b) - 1); }
+    mcam_level_setname(&F, level, b); F.lvl_dirty = 1;
 }
 void ldlg_click(int level) { ldlg_cur = level; snprintf(ldlg_txt, sizeof ldlg_txt, "%d", ldlg_cur); }
 void ldlg_commit(void) { int v = atoi(ldlg_txt); if (v > 0) ldlg_cur = v; snprintf(ldlg_txt, sizeof ldlg_txt, "%d", ldlg_cur); }   /* typing a number selects it */

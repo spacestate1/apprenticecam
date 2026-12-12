@@ -2588,3 +2588,17 @@ traced).
   (FUN_1803fc9b0's per-pocket weave bookkeeping, NOT DECODED). gen_waterline is still refused, now at Z -6.975 ("pocket's Voronoi failed (0x4c3,
   18 tries): FUN_1803fc9b0 NOT DECODED") instead of Z -0.975; golden re-blessed for that message only.
 - Not started: WeaveSubdivision FUN_18040af10 (hz l.11453, 386 lines), XY != Z stock, K+0x472.
+
+## 36. Area Clearance linker kind 2 (2026-12-10, branch area-link, 2D Area Mill agent) - DECODED parts, for the shared linker
+Full text: formats/area_mill.md 11.12; port viewer/cam2d_area.c (am_enter_at, am_profile_link, am_tan2), Area-only so far.
+- FUN_1803ab250 (hl l.12905): +0x1058 = 2 for source plan 0x1435, 4 for 0x1460, 0 for 0x1436. FUN_18039d850 hl l.5070-5191 reads the
+  kind != 0 fields (+0x1118, +0x11a4, +0x11a8, +0x11ad, +0x11d0, +0x11d8, +0x1240, +0x124a, +0x124b).
+- FUN_1801c05c0 hk l.33405-33433: closed next pass entered at FUN_18027a590 (nearest point) advanced by +0x11d8 (FUN_180279f90; kinds
+  2-4, 7), loop re-split by FUN_180281580. hk l.33380-33900: 0x13f9 / 0x13f9 pairs -> kind 5 - bVar6 (bVar6 = same +0x70 toolpath and
+  FUN_180283e60 on both: +0x70 set, +0x78 = +0x80 = 0); kinds 4/5 fall to 2 when frag z + 0x1240 + RHO < z.
+- FUN_1801aa2a0 (kind 4, hk l.17168): FUN_1801adee0 -> FUN_1801ae2d0 -> FUN_1801ae890 x2 -> retract FUN_1801a1d70 (no EnableZProfileRamp)
+  or helix FUN_1801ac1c0 (!+0x11ad) then ramp FUN_1801ab9a0. FUN_1801adee0 (hk l.19820): within +0x1118 -> FUN_1801acc30.
+- FUN_1801acc30 (hk l.19068) the profile link: 16 arc - tangent line - arc candidates (radii +-PLR, +-PLR/2 each end; tangent
+  FUN_180055790), first with length <= +0x1118 and inside the region (FUN_1801ac680, tol min(StepMachTolerance, 0.012)). Verified
+  88 / 88 against mchmm.dll (tools/tests/arealink_oracle.sh).
+- NOT DECODED: FUN_1801ae2d0, FUN_1801ae890, FUN_1801aabe0 (kind 5), mcmill FUN_1802abad0's retract translation.

@@ -244,3 +244,115 @@ Decompiles: `decomp/units/units_ops_assoc.c`, `systol_callers.txt`, `core_scale.
   +0x44 (met_tool$; what an MP post does with it is the post's) - **our LinuxCNC post refuses it** (no conversion decoded):
   "operation N's toolpath was computed in mm and the part is now in inch - regenerate it first (not dirty: Regenerate all selected)".
 - Test: tools/tests/units_test.sh scenes a (scaled: op dirty) and e (unscaled: not dirty, refused, regenerated selected, G20).
+
+## 10. Start-up units: Startup-Units (2026-12-12, user decision UNITS-1)
+
+Decompiles (this session, Ghidra mc2017 / ghidra_core, read-only): mastercam.dll `getMastercamDefaultUnits` 0x1804bd300 /
+`setMastercamDefaultUnits` 0x1804bd8a0 -> `CMastercamApp::get_ini_units` 0x18029b790 / `set_ini_units` 0x18029d1d0; mccore
+`getStringFromRegistry` 0x1805f8a30 / `putStringIntoRegistry` 0x1805f8c70; refs of mccore `startupConfig` (@0x1813c4a88).
+
+- Start (mccore FUN_1801cc690, core_cfgcallers.c l.384-424): `startupConfig` (set only from the command line: its one reader in
+  mastercam.dll is `CMastercamApp::parseCommandLineLookingForConfig`) else `FUN_1801c5500(getMastercamDefaultUnits() == 1)` =
+  mcamxm.config / mcamx.config; ReadCfgFile; `SetUnits(item 1 of that file)`.
+- `get_ini_units`: `getStringFromRegistry("Startup-Units", 2, buf)` - HKCU, then HKLM, key `Software\CNC Software, Inc.\Mastercam 2017`;
+  metric when buf[0] is 'M' / 'm' (`((c + 0xb3) & 0xdf) == 0`), else inch; no value anywhere -> inch.
+- `set_ini_units(units)`: `putStringIntoRegistry("Startup-Units", units ? "M" : "E")` (HKCU only). Its one caller: FUN_180170520
+  (`setMastercamDefaultUnits(dlg+0x829)`, l.3127-3130), next to `SetCurrentCfgFilename(dlg+0x830)`; the init FUN_180170cd0 stores
+  both as the dialog opened (Startup-Units, the current file). That branch (taken when dlg+8 == 0) puts the opening state back -
+  guess: the Cancel path (not traced further). +0x829 has no other writer in mccore (FindDispIns).
+- The writer of a new value (decoded 2026-12-12, second pass): the Start / Exit page CfgPageStartExitDialog (mccoreres dialog 317
+  "Configuration - Start Exit"; ctor mccore FUN_1801ab0d0, dtor FUN_1801ab240, DDX FUN_1801ab580). Its "Startup settings" >
+  "Configuration" combo (control 2056 = 0x808, member +0x44e0, HWND +0x4520) is filled by FUN_1801abac0 with the configuration files
+  (FUN_1801c4c40) and the start-up one selected (FUN_1801c5630). On a selection change FUN_1801ad0c0 -> FUN_1801c6ed0 writes, at once,
+  HKCU `<key>\StartUp` "UserCfg" = the file and "Startup-Units" = "M" when that file is metric, else "I" (FUN_1801b5c80 reads the
+  file: item 1 / 809 answered 'Y' or 2 = metric; strings mccore 0x180d25188 "M", 0x180d254f0 "I"). The combo is independent of the
+  dialog's Current: combo. The page's "Current configuration's units" Inch / Metric radios (2113 / 2119, DDX radio 0x841 on +0x10820,
+  init FUN_1801ade30 = IsMetric()) are another thing: FUN_1801ad3f0 runs SetUnits for the current configuration only.
+- The user's machine: no Startup-Units in NTUSER.DAT (HKCU); HKLM has none for Mastercam 2017, 'M' for Mastercam X9 and X4
+  (WOW6432Node) - the installer's choice.
+- Port: `cui_startup_units_load / _store / cui_startup_units` (cui_misc.c), the value in `<config dir>/startup.conf` as
+  `Startup-Units M|I` (FUN_1801c6ed0's letters; any non-M reads as inch, so set_ini_units' "E" too); missing -> metric (UNITS-1).
+  main.cpp sets `mc_units_metric` from it before the configuration is read (qc_load_config: colours, grid `set_default_grid(units)`,
+  tolerances, 29003). File > Configuration: the Current: combo + the Start / Exit page's "Startup settings / Configuration" combo,
+  independent of each other as in Mastercam (the first pass's coupling - start-up following Current: - is removed); OK stores the
+  start-up file's units (net effect of Mastercam's write-on-select + put-back-on-cancel), then switches the current units. UserCfg is
+  not kept (only the two default files exist here and their units pick the file). Script steps `units:N` (Current:, OK - the start-up
+  value untouched) and `startunits:N` (the start-up combo, OK); `unitsdump` prints `startup units=M|I places=N`. Test runs
+  (MCAMUI_SCRIPT / MCAMUI_EVENTS / --shot / MCAMUI_TEST / MCAMUI_CLICKTEST) neither read nor write the file unless
+  MCAMUI_KEEP_SETTINGS=1. Test: tools/tests/units_startup_test.sh (restarts).
+- Opening a part in the other units now also runs SetUnits' conversions and the configuration read (cui_units_after_open from
+  open_part; section 6's TODO "the front end's other configuration items" is done). It does not change Startup-Units (ChangeConfiguration
+  does not call setMastercamDefaultUnits).
+- CAM in a part started in inch (units_startup_test g / h): the machine group comes from the current configuration's 2303 / 2353
+  (mcamx.config: Mill_Inch / Lathe_Inch.mcam-defaults: 'Mill Default', Tool Settings 5000 / 50 / 125 / 25 - metric 'Mill Default MM'
+  5000 / 100 / 150 / 25; 'Lathe Default '), new ops take that file's parameters (Contour 0.25 / 0.25 / 0.2), the tool library page
+  shows the machine's inch library (toollib[IsMetric()]), the post writes G20. Stock Setup has no units-dependent default (sizes 0).
+- The MCP bridge (tools/mcp_apprenticecam.py): app_start with scripted=true (default) sets MCAMUI_SCRIPT, so it is a test run: it
+  starts metric whatever the user saved and never writes the value - an agent's session gives the same numbers as the goldens and
+  cannot change the user's next start; pass env {"MCAMUI_KEEP_SETTINGS":"1"} to honour (and write) the saved choice. scripted=false and
+  app_attach (the user's `apprenticecam --mcp`) are interactive: they honour the saved choice. Said in app_start's description.
+
+## 11. Function panel number display (2026-12-12)
+
+- cncsoftware.controls `EvaluatorBox.SetTextFromValue` / `CreateDoubleStringFormat` (EvaluatorBox.cs l.817 / 843, ilspycmd):
+  `string.Format(InvariantCulture, "{0:F<DecimalPrecision>}", Value)` - fixed places, no zero stripping; the property's own default 5.
+- `FunctionPanelEditableDouble` ctor (mastercam.dll 0x18018ffb0, decomp/mastercam_autocomplete.c l.52-54) sets the field's
+  "DecimalPrecision" = `n_places_an` = config 29003 of the current configuration (the user's mcamxm.config 3, mcamx.config 4). The panel
+  views bind it: "decimalprecision" occurs 118 times in mccad.ui.dll's and 19 in mccadutil.ui.dll's BAML (strings count).
+- Port: `cui_panel_num` (cui_misc.c) "%.*f" at cfg_places (4 when not read); used by the wireframe / surface panels (geopanel.cpp,
+  enabled and disabled alike), Extrude / Revolve (expanel.cpp), Fillet / Chamfer / Shell (filpanel.cpp). Before: nuklear's 2 places
+  (enabled) / 4 (disabled) - the inch radius 0.0885 showed "0.09". A negative zero shows without the sign (.NET Framework 4).
+  The MFC dialogs (op parameters: UIEditReal) are not this control and keep their own format.
+
+## 12. RegisterVariable sites (2026-12-12)
+
+Every caller of RegisterVariable in mastercam / mccad / mccadutil / mcgeomsld / mcmill / mcmsurf (a Ghidra script over the decompiles:
+calls + the constants read from the DLL images; mastercam.dll and mcmsurf.dll have none). RegisterVariable (core_cfgchange.c l.57-98,
+FUN_1805fa590): the first call sets the value of the current units, a second registration changes nothing; SetUnits converts by
+metric / inch. Values are (metric, inch). The image's initial values are the inch ones (the program starts in inch before the
+start-up configuration).
+
+| DLL / function | static(s) | values | ours |
+|---|---|---|---|
+| mccadutil do_xform_offset | DAT_180242818 | 25, 1 | G_OFFSET dist: converted (GEO_RV) |
+| mccadutil do_xform_offset_ctour | 2429e8 / 242a10 / 242a18 (254e00 / 254e08: 0, 0) | 10, 0.5 / 0.02, 0.001 / 0.1, 0.005 | G_OFFSETC dist / len / d2: converted |
+| mccadutil do_xform_project | 242e90 / 242e98 | 2, 0.1 / 25, 1 | G_PROJECT: not mapped |
+| mccadutil do_xform_array | 255588 / 255590 (re-registered each run) | 25, ? | xf_reset per run (MI 25 / 1) |
+| mccadutil FUN_18008b2b0 (AnalyzeTestSurfacesStart), FUN_18009dd90 (SurfaceCurvature / DraftAngleAnalysis) | | 0.05, 0.002 / 0.001, 0.0001; 2, 0.125 | commands not ported (analyze_measure.md) |
+| mccadutil FUN_1800bb0d0 (<- FUN_1800ae940), FUN_1800d5e80 (<- FUN_1800cd160) | | 0.5, 0.1; 1, 0.1 | callers not identified |
+| mccad FUN_180083e00 (Helix dialog) | 64cb70 / cb80 (cb78 revs, cb88 / cb90 0, 0) | 20, 1 / 2, 0.1 | G_HELIX r / pitch (+ height): converted |
+| mccad FUN_180085c90 (Spiral dialog) | 64ce70 / ce90 / ce98 | 20, 1 / 2, 0.1 | G_SPIRAL r / pitch / pitch2: converted |
+| mccad CExtrudeSurfDlg | 64e530 | 20, 1 | G_SEXTR v_h: converted |
+| mccad FUN_180123fe0 (surface draft) | 64e268 / e278 | 20, 1 | G_SDRAFT: converted |
+| mccad FUN_1802e3a10 / FUN_1802dad50 | 64f480 / 64f468 | 2, 0.1 / 20, 1 | G_STRIMC / G_SEXT: converted |
+| mccad FUN_1800a6ab0 / a6dd0 / a5d90 | 64d1d0 / 64d200 / 64d1b0 | 5, 0.25 / 5, 0.25 / 0.2, 0.01 | G_SFILS r / G_SFILP r / sf_jtol: converted |
+| mccad FUN_1802476c0 (parting line) | 6a53d8 / 6a53e0 | 0.02, 0.001 / 2, 0.1 | cui_partline.c pln_units (before) |
+| mccad FUN_1800ce110 (<- FUN_1801cb0a0 in Line Bisect FUN_1801cbb30) | 6a4988 | 25, 1 | G_LBIS v_len: converted |
+| mccad FUN_1800d4250 (<- FUN_180201a10 in Line Perpendicular FUN_180203280) | 6a49b8 | 25, 1 | G_LPERP v_len: converted |
+| mccad FUN_180360420 (<- FUN_180357c50 in Line Normal FUN_1803584a0) | 6a5f70 | 25, 1 | G_LNORM v_len: converted |
+| mccad FUN_180112cf0 (<- FUN_180112e20 <- FUN_1801b39a0 in Arc Tangent FUN_1801b4b60) | 6a4aa8 / 6a4ab8 | 25, 1 / 50, 2 | G_ATAN v_r: converted (the diameter is 2 r) |
+| mccad FUN_1801644e0 (<- FUN_18026ba20 in Fillet Entities FUN_18026c370) | 6a4e20 | 5, 0.25 | G_FILLET r: converted |
+| mccad FUN_18016aca0 (<- FUN_18016ad60 <- FUN_18027c830 in Fillet Chains FUN_18027ce30) | 6a4e48 | 5, 0.25 | G_FILLETC r: converted |
+| mccad FUN_1801712c0 (<- FUN_180217fd0 in Chamfer Entities FUN_180218910) | 6a4e78 / e80 / e90 | 5, 0.25 each | G_CHAMF dist / d2 / chw: converted |
+| mccad FUN_180176e50 (<- FUN_180210330 in Chamfer Chains FUN_180210bb0) | 6a4eb0 | 5, 0.25 | G_CHAMFC v_dist: converted (the width is not registered: kept) |
+| mccad FUN_180239170 (<- FUN_1802871b0 in Curve Flowline FUN_180287a40) | 6a5390 | 2, 0.1 | G_CFLOW v_dist: converted; the metric default corrected 0.1 -> 2.0 |
+| mccad FUN_1800f1ef0 (<- FUN_1801d8ae0 in Point Small Arcs FUN_1801d92a0) | 64e190 | 1, 0.1 | G_PT_SMALL maxr: converted; the metric default corrected 0.1 -> 1.0 (wireframe.md had read the image's inch value; the 0.1 literal is the no-modality path only) |
+| mccad FUN_18001cb70 (<- the surface primitives' FUN_18001c770 / ca80 / ce60 / cf80 / d060: cylinder / cone / block / sphere / torus shapes, ExtrudeSurface) | 691b20..691de0 (12) | 25, 1 / 5, 0.25 / 20, ? / 2, 0.1 | not mapped (the primitives keep their own defaults) |
+| mccad FUN_1801f5c50 (<- FUN_1801fbaf0 in Spline From Curves FUN_1801fc2a0) | 6a5288 | 0.02, 0.001 | sp_curv_reset picks by units at each start (not converted) |
+| mccad FUN_1802d5a10 (<- FUN_1802fe7f0), FUN_180305960 (<- FUN_18032c5a0, the trim block of surfaces_trim_decode.md), FUN_1802085b0 (<- FUN_180292000), FUN_180124300 / 124b10 (<- FUN_1801244a0), create_letters, CExtrudeSurfDlg::OnInitDialog, FUN_180051e50 (hatch spacing), FUN_1800390f0 (notes) | | 20, 1; 20, 1; 0.02, 0.0002; 20, 1; 20, 1 / 5, 0.2; 20, 1; 7, 0.1; ? | not mapped (callers without a command here, or the command keeps its own units pick) |
+| mcgeomsld FUN_1800d73b0 (Extrude) | 3e89c8 / 89e0 / 8a08 / 8a10 | 50, 1 / 50, ? / ?, 0.1 | ex_units (before) |
+| mcgeomsld FUN_18014e490 (Revolve) | 3e8fa0 / 8fa8 | 1, 0.1 | ex_units thick (before) |
+| mcgeomsld FUN_1801bc100 / FUN_1801b9b50 / FUN_180167590 / FUN_1801be0e0 / FUN_1801c1720 / FUN_1801c8d80 | fillet / chamfer / shell / variable / face-face / draft | 1, 0.1 / 2, 0.1 / 2, 0.1 / 5, 0.1 / 5, 0.1 / 5, 5 | fl_units (before) |
+| mcgeomsld FUN_18016bfa0 (Thicken) | 3e90c0 / 90c8 | 2, 0.1 | thk_t1 / thk_t2: cui_regvar (was: set once, never converted) |
+| mcgeomsld FUN_18016e0c0 (<- SolidThickenWithUI) | | 2, 0.1 | the Thicken path above (thk_t1 / thk_t2) |
+| mcgeomsld FUN_180298b70 (<- FUN_180293bf0) | 9a78..9ab8, 9ac0 | 0.001, 0.0001 (x5), 4, 4 | caller not identified |
+| mcmill run_drill_point_selection_dialog | 440d58 / 440d60 (440d70 / 78: 20, 1) | 20, 1 / 0.02, 0.001 | drill_mask_dia / _tol: cui_regvar (was: metric always) |
+
+Why the tutorial rebuild (videos/bs5zE-IUq14) showed metric numbers: its part was metric (part.mcam header +0x6f = 1, the project has no
+UNITS line) - the app always started metric. With a stored Startup-Units E (or units:0) the same commands open with 1 / 0.5 / 0.25 ...
+
+Suites 2026-12-12 (vs master 61262802; not blessed): wf 14 / solid 9 / misc 9 / op 3 differ against master's 1 / 2 / 0 / 3. Moved: the panels'
+numbers at config 29003 places (wf apolar_live, line_live_*, soft_line_*, xf_panel*, xf_step_arrows; solid fs_block / fs_checks / fs_panel /
+thk_panel; misc rect_evalbox_click); opening an inch part now reads mcamx.config (grid 0.25 / 25: misc mdef_part_*, mx_bp_curve*,
+verify_5ax_*, verify_lathe_refused; op lthr_new: 29003 = 4 places) and converts the session values (solid pe_cham_d3 / pe_cham_tm: the
+Fillet session radius 1 mm -> 0.1 in). No NC file moved.

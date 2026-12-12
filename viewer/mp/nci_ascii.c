@@ -16,6 +16,8 @@
  * Trim pair (whitespace), 5558 GetLength, 4604 Format. */
 #define _GNU_SOURCE
 #include "nci_ascii.h"
+#include "../lathe_axis.h"     /* the machine's axis combinations: MaxToolSpindleRPM, AxisCombinationFromID */
+#include "../mcam_grp.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -24,6 +26,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include "../paths.h"
 
 #define NB 0x370                       /* sizeof(nci_bin): [R] memset(local_3c8, 0, 0x370) */
 
@@ -50,12 +53,22 @@ struct MpNciConv {
     struct PRec *pr; int npr;   /* ours: the part's 0x4000 (ASSOC) records, for the machine definition lookups */
     int flag_55a3;          /* mccore DAT_1813755a3: set after a probe op's section (FUN_180083560), cleared by bnci_to_nci
                                after a non-probe op with NCI; makes the next 1020 write +0x70 (force_tlchg) = 1 */
+    int tap_have; double tap_n, tap_p;   /* ours (safety): the last mill 1016's +0x50 (n_tap_thds$) and +0x70 (tap_pitch$) */
 };
 
 static void warnf(MpNciConv *c, const char *fmt, ...) {          /* ours */
     c->st.not_decoded++;
     if (!c->warn) return;
     va_list ap; va_start(ap, fmt); fputs("nci_ascii: NOT DECODED: ", c->warn); vfprintf(c->warn, fmt, ap); fputc('\n', c->warn); va_end(ap);
+}
+/* ours (safety): a value / record that reaches the NC program and is not resolved. The text may still be written (nci_dump shows it),
+   but MpNciStats.refused > 0 = no program is posted from it (mp_post.c, mp_cli). Never a placeholder in a posted program: the 1020
+   line's 0 for an unresolved MaxToolSpindleRPM became maxss$ = 0 and the posts' "if speed > maxss$, speed = maxss$" wrote S50 */
+static void refusef(MpNciConv *c, const char *fmt, ...) {
+    char m[300]; va_list ap; va_start(ap, fmt); vsnprintf(m, sizeof m, fmt, ap); va_end(ap);
+    c->st.not_decoded++;
+    if (!c->st.refused++) snprintf(c->st.refuse_msg, sizeof c->st.refuse_msg, "%s", m);
+    if (c->warn) fprintf(c->warn, "nci_ascii: NOT DECODED, not posted: %s\n", m);
 }
 static void sink_put_raw(Sink *s, const char *t, size_t n);
 static void sink_put(Sink *s, const char *t, size_t n) {          /* text mode ("wt"): LF -> CR LF when crlf (MpNciEnv.crlf) */
@@ -213,7 +226,7 @@ static void part_index(MpNciConv *c, const uint8_t *d, size_t len) {
         off += 4 + n;
         if (n >= 0x6a && I32(rec, 0) == 0x200) {
             uint16_t sub = U16(rec, 0x68);
-            if (sub == 0xF && off + 4 <= len) { uint32_t ng; memcpy(&ng, d + off, 4); off += 4 + (size_t)ng * 0x1ae0; }
+            if (sub == 0xF && off + 4 <= len) { size_t gl = mcam_grp_block(d + off, len - off, NULL, 0, NULL); if (!gl) break; off += gl; }   /* the groups and their member entries (mcam_grp.h) */
             else if (sub == 0xE) {
                 while (off + 0x28 <= len) {
                     int32_t id; uint64_t sz; memcpy(&id, d + off, 4); memcpy(&sz, d + off + 0x10, 8); off += 0x28;
@@ -232,52 +245,6 @@ static void part_index(MpNciConv *c, const uint8_t *d, size_t len) {
         }
     }
 }
-static const struct PRec *prec(const MpNciConv *c, int sub, int32_t id) {
-    for (int i = 0; i < c->npr; i++) if (c->pr[i].sub == sub && c->pr[i].id == id) return &c->pr[i];
-    return NULL;
-}
-/* CCNCMachine::AxisCombinationFromID(machine, op +0x11bc, 0) @180061250: the combination whose CAxisCombination::Id
-   (@180014810, object +0x1e9c) equals op +0x11bc. Id = the record's entity id: op +0x11bc (OP_ID +0x1224) names a subtype 26
-   record's +0x34 in every part (measured). Its index-0 fallback (no such id) is NOT DECODED (NULL here). */
-static const uint8_t *axcomb_of(const MpNciConv *c, const Op *o) {
-    const uint8_t *p = opf(o, 0x11bc, 4); if (!p) return NULL;
-    const struct PRec *a = prec(c, 26, I32(p, 0));
-    return a && a->n >= 0x1e50 ? a->r : NULL;
-}
-static int comp_type(const struct PRec *p) { return p && p->n >= 0xe8 ? I32(p->r, 0xe4) : -1; }   /* Params +0x7c (FUN_18008fec0) */
-/* CCNCMachine::MaxToolSpindleRPM(op, NULL) @18006b850 (objdump): no axis combination -> 0x7fffffff; else the first of its two
-   component chains (FUN_180018a40: FUN_1800127a0(0) then (1) = the chain's last component has a type in 200..207 or
-   300..307) is scanned from its start by MaxToolSpindleRPM(CObArray) @18006b920 until a component gives a value: type
-   301 (spindle) / 203 / 204 -> UParams +4, 303 / 307 -> UParams +0x84, 304 / 305 -> 100000, UParams = Params +0x4a0
-   (@1800ca9e0) = record +0x508. The chains are the subtype 15 lists named at axis-combination record +0x1e48 / +0x1e4c
-   (measured: CAxisCombination +0x3d30 + idx * 0x28 holds them, FUN_1800126a0). Returns 0 when not resolved here. */
-static int max_tool_rpm(MpNciConv *c, const Op *o, int32_t *out) {
-    if (!o) return 0;
-    const uint8_t *ac = axcomb_of(c, o);
-    if (!ac) return 0;
-    const struct PRec *ch = NULL;
-    for (int k = 0; k < 2 && !ch; k++) {
-        const struct PRec *l = prec(c, 15, I32(ac, 0x1e48 + 4 * k));
-        if (!l) continue;
-        int cnt = I32(l->r, 0x68);
-        if (cnt < 1 || 0x70 + 4 * (size_t)cnt > l->n) continue;
-        int t = comp_type(prec(c, 12, I32(l->r, 0x70 + 4 * (cnt - 1))));
-        if ((t >= 200 && t <= 207) || (t >= 300 && t <= 307)) ch = l;
-    }
-    if (!ch) return 0;                                            /* FUN_180018a90 / CComponentGroup branch: NOT DECODED */
-    int32_t v = 0x7fffffff; int cnt = I32(ch->r, 0x68);
-    for (int i = 0; i < cnt && v == 0x7fffffff; i++) {
-        const struct PRec *p = prec(c, 12, I32(ch->r, 0x70 + 4 * i));
-        int t = comp_type(p);
-        if (!p || p->n < 0x590) continue;
-        if (t == 301 || t == 203 || t == 204) v = I32(p->r, 0x50c);
-        else if (t == 303 || t == 307) v = I32(p->r, 0x58c);
-        else if (t == 304 || t == 305) v = 100000;
-    }
-    if (v == -1) return 0;                                        /* -1 -> the CComponentGroup branch: NOT DECODED */
-    *out = v; return 1;
-}
-
 /* ---------------------------------------------------------------- line output: the tail of [S] (LAB_18008cadd) */
 static void emit(MpNciConv *c, const uint8_t *r, Str *s, int p4) {
     for (size_t i = 0; i < s->n; i++) {                           /* FUN_1806f27d0: TAB / LF / CR -> ' ' */
@@ -344,7 +311,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
     int g = I16(r, 0), flag = r[0xc], L = flag == 1;              /* bVar32 = param_1[0xc] == 1 (dil) */
     const McamFile *f = c->f;
     (void)opcode;
-    if (flag == 2) { warnf(c, "gcode %d: Wire / Agie record (nci_bin +0xc = 2, nci_str_w* branch)", g); return -1; }
+    if (flag == 2) { refusef(c, "gcode %d: Wire / Agie record (nci_bin +0xc = 2, nci_str_w* branch)", g); return -1; }
     if (g > 900) {
         if (g > 10000) {
             if (g > 0x4f4c) {
@@ -352,7 +319,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
                 else if (g == 0x5016) {                           /* FUN_1808cc8a0 (dumped) */
                     for (int k = 0; k < 3; k++) a_real(c, s, D(r, 0x18 + 8 * k));
                     a_int(s, r[0x30]); a_int(s, I32(r, 0x34)); a_int(s, I32(r, 0x38));
-                } else if (g == 0x50dd) { warnf(c, "20701 (FUN_1808cb150 with its own \"20701\\n\" prefix; the caller's rsi at 18008b551 is not traced)"); return -1; }
+                } else if (g == 0x50dd) { refusef(c, "20701 (FUN_1808cb150 with its own \"20701\\n\" prefix; the caller's rsi at 18008b551 is not traced)"); return -1; }
                 else if (g == 0x5140) a_real(c, s, D(r, 0x18));   /* 20800: FUN_1808cac20(+0x18) @18008b53d */
                 /* else: Empty (18008b52e) */
             } else if (g == 0x4f4c) s_text(s, r, 0x18);
@@ -395,7 +362,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             case 0x4e87: case 0x4e8e: case 0x4e90: if (L) s_text(s, r, 0x18); break;
             case 0x4e84: case 0x4e85: case 0x4e86: case 0x4e88: case 0x4e89: case 0x4e8a: case 0x4e8b: case 0x4e8c:
             case 0x4e8d: case 0x4e8f:
-                if (L) { warnf(c, "lathe tool record %d (call-site arguments not traced)", g); return -1; }
+                if (L) { refusef(c, "lathe tool record %d (call-site arguments not traced)", g); return -1; }
                 break;
             default: break;                                       /* Empty */
             }
@@ -404,7 +371,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             if (I16(r, 0x18) == 0) { size_t w = 0; for (size_t i = 0; i < s->n; i++) if (s->s[i] != '[' && s->s[i] != ']') s->s[w++] = s->s[i]; s->n = w; s->s[w] = 0; }
         } else switch (g) {                                       /* jump table 0x18008d04c / 0x18008cfa8 */
         case 901: case 902: case 903: case 904: case 905:
-            if (L) { warnf(c, "lathe stock record %d", g); return -1; }
+            if (L) { refusef(c, "lathe stock record %d", g); return -1; }
             break;
         case 911: for (int k = 0; k < 10; k++) a_real(c, s, D(r, 0x18 + 8 * k)); break;           /* FUN_1808cbb00 */
         case 912: for (int k = 0; k < 10; k++) a_long(s, I32(r, 0x18 + 4 * k)); break;            /* FUN_1808cbab0 */
@@ -427,7 +394,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             a_short(s, (int8_t)r[0x48]); a_short(s, (int8_t)r[0x49]); a_short(s, I16(r, 0x4a));
             break;
         case 926:
-            warnf(c, "misc-ops record 926 (FUN_1808cc6a0: MdComponentId::ToString)"); return -1;
+            refusef(c, "misc-ops record 926 (FUN_1808cc6a0: MdComponentId::ToString)"); return -1;
         case 950:                                                 /* FUN_1808caa10(+0x24) @18008a9b5 */
             a_long(s, 0); a_short(s, 0); a_long(s, 0); a_long(s, I32(r, 0x24)); a_long(s, 0); a_short(s, 0);
             for (int k = 0; k < 20; k++) a_short(s, 0);
@@ -450,7 +417,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
                 for (int k = 0; k < 6; k++) a_long(s, I32(r, 0x18 + 4 * k));
                 a_short(s, I16(r, 0x30)); a_long(s, I32(r, 0x38)); a_real(c, s, D(r, 0x40)); a_short(s, m);
                 a_p3d(c, s, r, 0x50); a_p3d(c, s, r, 0x68); a_short(s, I16(r, 0x80)); a_real(c, s, D(r, 0x88));
-            } else { warnf(c, "lathe tool change (flag 1, @18008a669)"); return -1; }
+            } else { refusef(c, "lathe tool change (flag 1, @18008a669)"); return -1; }
             break;
         }
         case 1003:                                                /* @18008a6ea: FUN_1808cb210 */
@@ -480,6 +447,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
         case 1014: case 1017: feed_reset(c); a_m33(c, s, r, 0x18); break;    /* FUN_1808cd550 / FUN_1808cac50 */
         case 1016: {                                              /* FUN_1808cbfd0 (dumped; param_2 is short *) */
             feed_reset(c);
+            c->tap_have = 1; c->tap_n = D(r, 0x50); c->tap_p = D(r, 0x70);
             if (I32(r, 0x78) < 0) W32(r, 0x78, 0);
             if (I32(r, 0x78) > 0 && !op_by_id(f, I32(r, 0x78))) W32(r, 0x78, 0);
             if (I32(r, 0x64) < 1 || I32(r, 0x78) < 1) {
@@ -497,7 +465,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             a_long(s, I32(r, 0x18)); a_real(c, s, D(r, 0x70)); a_long(s, I32(r, 0x78));
             break;
         }
-        case 1018: case 1019: warnf(c, "subprogram record %d", g); return -1;
+        case 1018: case 1019: refusef(c, "subprogram record %d", g); return -1;
         case 1020: {                                              /* @18008ac5b */
             feed_reset(c);
             if (L) {                                              /* @18008ad6e */
@@ -509,11 +477,17 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             }
             const Op *o = op_by_id(f, I32(r, 4));
             if (!(o && o->raw && o->raw_n >= 0x5c0 && f->stock_rec && I32(o->raw, 0x5bc) == f->stock_grp)) {
-                warnf(c, "1020 of op %d: its machine group's Stock Setup is not the decoded one (line written empty)", I32(r, 4));
+                refusef(c, "operation id %d is in another machine group than the active one: posting several machine groups with the Mastercam post is not ported", I32(r, 4));   /* (the line is written empty: maxss$ 0) */
                 break;
             }
             int32_t rpm = c->env.max_spindle_rpm;
-            if (!c->env.have_max_rpm && !max_tool_rpm(c, o, &rpm)) warnf(c, "1020 of op %d: CCNCMachine::MaxToolSpindleRPM not resolved (placeholder %d)", I32(r, 4), rpm);
+            if (!c->env.have_max_rpm) {                           /* CCNCMachine::MaxToolSpindleRPM(op, NULL) @18006b850 (lathe_axis.c) */
+                char why[220] = "";
+                if (!la_op_tool_spindle_max(f, o->raw, o->raw_n, &rpm, why, sizeof why))
+                    refusef(c, "the machine's maximum spindle speed for operation id %d is not known (%s)", o->id, why);
+                else if (rpm <= 0)                                /* ours: Mastercam writes it, and its posts then clamp every spindle speed */
+                    refusef(c, "the machine definition's maximum spindle speed for operation id %d is %d - every spindle speed would be clamped", o->id, (int)rpm);
+            }
             /* FUN_1808cc9a0(group +0x1230 size, group +0x1248 origin, group +0x1690, +0x50, +0x58, +0x60, 0.0, +0x70,
                MaxToolSpindleRPM, group +0x11d0 material) */
             for (int k = 0; k < 3; k++) a_real(c, s, f->stock[k]);
@@ -554,7 +528,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
         default: break;                                           /* Empty (18008b52e) */
         }
     } else if (g == 900) {
-        if (L) { warnf(c, "lathe record 900"); return -1; }
+        if (L) { refusef(c, "lathe record 900"); return -1; }
     } else switch (g) {                                           /* jump table 0x18008ced4 / 0x18008ce98 */
     case -9: return 0;
     case -8: c->flag_55a1 = 1; return 0;
@@ -588,6 +562,11 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
     case 80: feed_reset(c); break;                                /* 18008a51c */
     case 81: {                                                    /* @18008a079: FUN_1808cacd0 */
         if (!L && c->p5) c->last_feed = D(r, 0x40);
+        /* ours (safety, 2026-12-11): a Tap (3) / Rigid tapping (7) cycle whose section holds no threads / pitch - the posts' tap feed is
+           made of n_tap_thds$ (ptap$ / pmisc2$: 1 / n_tap_thds$, or it x speed) or tap_pitch$ */
+        if (!L && c->p5 && c->tap_have && (I16(r, 0x18) == 3 || I16(r, 0x18) == 7)
+            && (!isfinite(c->tap_n) || !(c->tap_n > 0) || (c->env.tap_pitch_read && !(c->tap_p > 0))))
+            refusef(c, "operation %d: a tapping cycle and its toolpath holds no thread pitch - the tap would break. Regenerate the operation (with a tap that has a pitch)", I32(r, 4));
         a_short(s, I16(r, 0x18));
         for (int k = 0; k < 16; k++) a_real(c, s, D(r, 0x20 + 8 * k));
         a_long(s, pos_to_ascii(L, U16(r, 0xa0))); a_short(s, I16(r, 0xa4)); a_real(c, s, L ? 0.0 : D(r, 0xa8));
@@ -607,7 +586,7 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
         a_real(c, s, D(r, 0xc8));
         break;
     case 200: case 201:
-        if (L) { warnf(c, "lathe thread record %d: thread posting (the post's rd200 / rd201) is NOT DECODED - the threads would be missing", g); return -1; }
+        if (L) { refusef(c, "lathe thread record %d: thread posting (the post's rd200 / rd201) is NOT DECODED - the threads would be missing", g); return -1; }
         break;
     default: break;                                               /* Empty (18008b52e) */
     }
@@ -616,6 +595,13 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
 }
 
 /* ---------------------------------------------------------------- single-record API */
+int mp_nci_post_reads_tap_pitch(const char *pst_path) {
+    FILE *in = pst_path ? fopen(pst_path, "rb") : NULL; if (!in) return 1;   /* unreadable: as if it did */
+    char l[4096]; int hit = 0;
+    while (!hit && fgets(l, sizeof l, in)) { char *c = strchr(l, '#'), *q = strstr(l, "tap_pitch$"); hit = q && (!c || q < c); }
+    fclose(in);
+    return hit;
+}
 static MpNciConv *conv_init(MpNciConv *c, const McamFile *f, const MpNciEnv *env) {
     memset(c, 0, sizeof *c);
     c->f = f;
@@ -703,7 +689,7 @@ static void wr(Ctx *x, uint8_t *r, int opcode, int p5) {          /* bnci_to_str
     int keep = x->c->p5; x->c->p5 = p5;
     int rc = b2s(x->c, r, opcode, 1);
     x->c->p5 = keep;
-    (void)rc;
+    if (rc < 0 && !x->c->st.refused) refusef(x->c, "NCI record %d is not converted", I16(r, 0));   /* a record left out */
 }
 static void wr_text(Ctx *x, int gcode, const char *t, size_t maxn, int opcode) {   /* memset 0x370, gcode, _mbsnbcpy_s(+0x18) */
     uint8_t r[NB + 1]; memset(r, 0, sizeof r); W16(r, 0, (int16_t)gcode);
@@ -808,7 +794,7 @@ static void assign_tool_changes(Ctx *x, const char *sel) {
             if (g < 1000 || g > 1002) continue;                   /* CBnciReadWrite::IsToolChangeGcode */
             if (src->id != I32(s1016, 0x64) && op_is_xform(op->opcode)) {
                 src = op_by_id(f, I32(s1016, 0x64));
-                if (!src) { warnf(c, "AssignToolChanges: op %d's 1016 +0x64 op not found", op->id); break; }
+                if (!src) { refusef(c, "AssignToolChanges: op %d's 1016 +0x64 op not found", op->id); break; }
             }
             int wire = op_is_wire(src->opcode); int32_t tool = I32(r, 0x24), cur = src->id, id60 = I32(s1016, 0x60);
             if (prev_op != cur) cnt = 0;
@@ -875,7 +861,7 @@ static void assign_tool_changes(Ctx *x, const char *sel) {
    how the number was got, +0x18 conflict, +0x20 Matrix33, +0xf0 origin P3D (world), +0x5b8 op id.
    Matrix33 = 3 row P3Ds + byte +0xc8 (= !IsValid); P3D = x y z + tol (+0x20; 2e-7 = 0x3e8ad7f29abcaf48 from P3D() /
    P3D(p_3d); operator=(p_3d) keeps the target's tol, operator=(P3D) copies it). */
-typedef struct { double m[9], mtol[3]; int mbad; double o[3], otol; int w, mg, kind, how, conflict, opid; } WoNode;
+#include "wo_node.inc"    /* WoNode, P3D_TOL, the node compares (shared with cam_xformop.c) */
 typedef struct {
     WoNode *map; int nmap;          /* +8 / +0x10, kept sorted by (w, mg) */
     WoNode *vec; int nvec;          /* +0x18 */
@@ -883,70 +869,17 @@ typedef struct {
     const char *incl;               /* +0xb0 (selected ops, by F.ops index; NULL = empty) */
     MpNciConv *c;
 } WoUtil;
-#define P3D_TOL 2e-7                /* 0x3e8ad7f29abcaf48 */
 
-/* P3D::IsEqual(other, 0.) @180430170: every |difference| < this's tol */
-static int wo_p_eq(const double *a, double tol, const double *b) { for (int k = 0; k < 3; k++) if (!(fabs(a[k] - b[k]) < tol)) return 0; return 1; }
-/* Matrix33::IsEqual(other, 0.) @1804296d0 (operator!= @180428020): tol = GetTol(this) @1804295a0 = the smallest row
-   tol; the three rows by P3D::IsEqual, then the +0xc8 bytes */
-static int wo_m_eq(const WoNode *a, const double *bm, int bbad) {
-    double t = a->mtol[0]; if (a->mtol[1] < t) t = a->mtol[1]; if (a->mtol[2] < t) t = a->mtol[2];
-    for (int r = 0; r < 3; r++) if (!wo_p_eq(a->m + 3 * r, t, bm + 3 * r)) return 0;
-    return a->mbad == bbad;
-}
-/* Matrix33::IsValid(.., force) @180429a70 checks: IsLeftHand @180429890 (v_cross_3D(row 0) -> row 1 x? .. dot row 2 <= 0;
-   the cross product's second operand is not in the decompile: taken as row 1), _fpclass SNaN / QNaN of rows' elements,
-   and with all three rows non-zero (an element |v| > 2e-7) CheckDotProduct @180428b30: |row_i . row_j| > 2e-7 -> error.
-   Returns the +0xc8 byte (1 = invalid). */
-static int wo_m_bad(const double *m) {
-    double cx = m[1] * m[5] - m[2] * m[4], cy = m[2] * m[3] - m[0] * m[5], cz = m[0] * m[4] - m[1] * m[3];
-    if (cx * m[6] + cy * m[7] + cz * m[8] <= 0.) return 1;
-    int rows = 0, nan = 0;
-    for (int r = 0; r < 3; r++) {
-        int nz = 0;
-        for (int k = 0; k < 3; k++) { if (fabs(m[3 * r + k]) > 2e-7) nz = 1; if (isnan(m[3 * r + k])) nan = 1; }
-        rows += nz;
-    }
-    if (nan) return 1;
-    if (rows == 3) {
-        double d01 = m[0] * m[3] + m[1] * m[4] + m[2] * m[5], d02 = m[0] * m[6] + m[1] * m[7] + m[2] * m[8],
-               d12 = m[3] * m[6] + m[4] * m[7] + m[5] * m[8];
-        if (fabs(d01) > 2e-7 || fabs(d02) > 2e-7 || fabs(d12) > 2e-7) return 1;
-    }
-    return 0;
-}
-static int wo_key_cmp(int w1, int g1, int w2, int g2) { return w1 < w2 ? -1 : w1 > w2 ? 1 : g1 < g2 ? -1 : g1 > g2; }
-static WoNode *wo_map_find(WoUtil *u, int w, int mg) { for (int i = 0; i < u->nmap; i++) if (u->map[i].w == w && u->map[i].mg == mg) return &u->map[i]; return NULL; }
+#include "wo_map.inc"     /* WorkOffsetUtil map / compare core, shared with cam_xformop.c (Match existing offsets) */
 static int wo_op_group(const Op *o) { return o && o->raw && o->raw_n >= 0x5c0 ? I32(o->raw, 0x5bc) : 0; }   /* see op_in_decoded_group */
-/* WorkOffsetNode::RequiresMachineGroupID @180449150: (kind & ~4) != 0; ValidMachineGroupID @180449820: or mg > 0 */
-static int wo_valid_mg(const WoNode *n) { return !((n->kind & ~4) != 0) || n->mg > 0; }
 
 /* GetNextWorkOffset(mg, start, step) @1804475c0 (step != 0): from max(start, 0) by max(step, 1), the first number whose
    key (n, mg) is not in the map */
 static int wo_next(WoUtil *u, int mg, int start, int step) {
     int n = start > -1 ? start : 0, inc = step > 0 ? step : 1;
-    if (step == 0) { warnf(u->c, "GetNextWorkOffset with increment 0"); return n; }
+    if (step == 0) { refusef(u->c, "GetNextWorkOffset with increment 0"); return n; }
     while (wo_map_find(u, n, mg)) n += inc;
     return n;
-}
-/* GetMatchingWorkOffset(m, o, exact, conflicts_ok, mg) const @1804471c0: map size 0 -> -1; pass 0 = the map in key
-   order, pass 1 = the vector in add order; the first node with w >= 0, (exact: how 2 / 3), equal matrix and origin (node
-   tols), kind 4 or mg < 1 or the same mg, no conflict (its second sub-pass differs only with conflicts_ok, false here),
-   and op id < 1 or +0x180 empty (it is: SetBuildParameters gave an empty list) -> its w */
-static int wo_matching(WoUtil *u, const WoNode *q, int exact, int mg) {
-    if (u->nmap == 0) return -1;
-    for (int pass = 0; pass < 2; pass++) {
-        int n = pass ? u->nvec : u->nmap; const WoNode *v = pass ? u->vec : u->map;
-        for (int i = 0; i < n; i++) {
-            const WoNode *p = &v[i];
-            if (p->w < 0 || (exact && !(p->how - 2u < 2))) continue;
-            if (!wo_m_eq(p, q->m, q->mbad) || !wo_p_eq(p->o, p->otol, q->o)) continue;
-            if (!(p->kind == 4 || mg < 1 || mg == p->mg)) continue;
-            if (p->conflict) continue;
-            return p->w;
-        }
-    }
-    return -1;
 }
 /* AssignWorkOffsetNumber @180444360 */
 static void wo_assign(WoUtil *u, WoNode *n) {
@@ -959,35 +892,16 @@ static void wo_assign(WoUtil *u, WoNode *n) {
     n->w = wo_next(u, n->mg, u->start, u->step);
     n->how = n->w > -1 ? 2 : how;
 }
-/* CheckForConflict @180445cc0: w >= 0 and a valid mg; the map nodes with that w (and mg, when mg > 0;
-   GetMapNodesByWorkOffset @180446f70) whose matrix or origin differs (this node's tols) */
-static int wo_conflict(WoUtil *u, const WoNode *n) {
-    if (n->w < 0 || !wo_valid_mg(n)) return 0;
-    for (int i = 0; i < u->nmap; i++) {
-        const WoNode *p = &u->map[i];
-        if (!(n->mg < 1 || n->mg == p->mg) || p->w != n->w) continue;
-        if (!wo_m_eq(n, p->m, p->mbad) || !wo_p_eq(n->o, n->otol, p->o)) return 1;
-    }
-    return 0;
-}
 /* MapAdd @180447810: a missing mg is the op's machine group (OMgetOpMachineGroup(node +0x5b8)); number, conflict
    flag, vector push, then the map insert (the std::map keeps the first node of a key). The node is updated in place. */
 static int wo_map_add(WoUtil *u, WoNode *n) {
     if (!wo_valid_mg(n)) {
         n->mg = wo_op_group(op_by_id(u->c->f, n->opid));
-        if (n->mg < 1) { warnf(u->c, "WorkOffsetUtil::MapAdd(): op %d has no machine group (debug string \"invalid machine group ID\")", n->opid); return 0; }
+        if (n->mg < 1) { refusef(u->c, "WorkOffsetUtil::MapAdd(): op %d has no machine group (debug string \"invalid machine group ID\")", n->opid); return 0; }
     }
     wo_assign(u, n);
     n->conflict = wo_conflict(u, n);
-    u->vec = realloc(u->vec, sizeof *u->vec * (size_t)(u->nvec + 1)); u->vec[u->nvec++] = *n;
-    if (!u->allow_conflicts && n->conflict) return 0;
-    WoNode *e = wo_map_find(u, n->w, n->mg);
-    if (e) return 0;                                              /* same key: the loop's match or the failed insert */
-    int at = 0; while (at < u->nmap && wo_key_cmp(u->map[at].w, u->map[at].mg, n->w, n->mg) < 0) at++;
-    u->map = realloc(u->map, sizeof *u->map * (size_t)(u->nmap + 1));
-    memmove(u->map + at + 1, u->map + at, sizeof *u->map * (size_t)(u->nmap - at));
-    u->map[at] = *n; u->nmap++;
-    return 1;
+    return wo_map_put(u, n);
 }
 /* SkipOperation @1804491f0: id < 1, in the exclude list (empty here), or not in a non-empty include list */
 static int wo_skip(const WoUtil *u, const McamFile *f, int id) {
@@ -1175,6 +1089,164 @@ static int wo_section(Ctx *x, const Op *op, const uint8_t ***recs, size_t **szs)
     return n;
 }
 
+/* ---------------------------------------------------------------- FUN_18003add0 "Output Tplanes relative to WCS"
+   CBnciPost pre-pass (decomp/mcmill_all.c l.41990-42224; formats/transform_toolpath.md 18), run by FUN_1800394e0 after AssignToolChanges
+   and before RenumberWorkOffsets when post_settings[0xc] is set: the Post dialog check box 109, default 1 (default_post_settings) -
+   ours: always on (the dialog is not ported). Mill branch (GetProdEnableBits & 0x10 = 0). Per section, the latest 1013 / 1014 / 1016 /
+   1017 / 1027; with all five: Pt = Plane(1014 matrix, view_to_world(1013 +0x38, 1013 +0x32), 1), Pw = Plane(1027 matrix,
+   view_to_world(1027 +0x60, find_view_m(1027 matrix, create)), 3), Pt -= Pw, 1014 = Pt's matrix, 1013 +0x32 = Pt.GetShortViewNo(true),
+   1013 +0x38 = world_to_view(Pt origin, that view); the same with 1017 / 1016 +0x20 / +0x28 for the construction plane; the five cleared.
+   The records are rewritten in place (Mastercam: GetPtrAt into the CBnciReadWrite buffer, written back by WriteToBnci), so
+   RenumberWorkOffsets and bnci_to_nci see the new values. */
+typedef struct { int n, cap, nmax; int *num; double (*m)[9]; } TpViews;   /* mcViews: 1..18 reserved (mcam_std_view) + the part's stored views */
+static void tpv_init(TpViews *V, const McamFile *f) {
+    memset(V, 0, sizeof *V); V->cap = 18 + f->nfviews + 16;
+    V->num = malloc(sizeof *V->num * (size_t)V->cap); V->m = malloc(sizeof *V->m * (size_t)V->cap);
+    for (int k = 1; k <= 18; k++) { V->num[V->n] = k; mcam_std_view(k, V->m[V->n]); V->n++; }   /* as cam_xformop.c xf_views_init */
+    V->nmax = 18;
+    for (int i = 0; i < f->nfviews; i++) {
+        if (f->fviews[i].n <= 18) continue;
+        V->num[V->n] = f->fviews[i].n; memcpy(V->m[V->n], f->fviews[i].m, sizeof V->m[0]); V->n++;
+        if (f->fviews[i].n > V->nmax) V->nmax = f->fviews[i].n;
+    }
+}
+static const double *tpv_m(const TpViews *V, int v) { for (int i = 0; i < V->n; i++) if (V->num[i] == v) return V->m[i]; return NULL; }
+/* find_view_m(m, &v, create 1) @mastercam 180337b10 (cam_xformop.c find_view_m): views 1..n in number order, every element within 2e-7
+   (mx33_match |a - b| <= tol); none -> AddMCView = n + 1. STRICT = PlaneBase::GetShortViewNo(true): the Plane ctor's SetMatrix33
+   (PlaneBase::SetMatrix33 @1803e1020, decomp/xformop/plane_valid.txt: the matrix copied as it is - no re-normalisation of a valid matrix -
+   and FindViewNo(m, type != Gview) cached at +0x11c) -> Matrix33::GetViewNo -> FindView @180428d00 (decomp/mastercam_findviewk.c l.647-760:
+   identity first, then views 1..n in number order, the first match; none -> AddMCView): Matrix33::operator== row by row with P3D::IsEqual
+   (decomp/xformop/plane_ctor.c l.3470-3490: |d| < tol, strict) and tol = GetTol = the rows' tol = P3D(p_3d)'s 2e-7 (P3D::P3D @18042f700:
+   +0x20 = 0x3e8ad7f29abcaf48) - decoded 2026-12-12 (formats/transform_toolpath.md 18) */
+static int tpv_find_t(TpViews *V, const double *m, int strict) {
+    for (int v = 1; v <= V->nmax; v++) {
+        const double *w = tpv_m(V, v); int eq = w != NULL;
+        for (int k = 0; eq && k < 9; k++) if (strict ? fabs(m[k] - w[k]) >= 2e-7 : fabs(m[k] - w[k]) > 2e-7) eq = 0;
+        if (eq) return v;
+    }
+    if (V->n == V->cap) { V->cap *= 2; V->num = realloc(V->num, sizeof *V->num * (size_t)V->cap); V->m = realloc(V->m, sizeof *V->m * (size_t)V->cap); }
+    V->nmax++; V->num[V->n] = V->nmax; memcpy(V->m[V->n], m, sizeof V->m[0]); V->n++;
+    return V->nmax;
+}
+static int tpv_find(TpViews *V, const double *m) { return tpv_find_t(V, m, 0); }
+static int tpv_find_short(TpViews *V, const double *m) { return tpv_find_t(V, m, 1); }
+/* view_to_world @mastercam 180341520 / world_to_view @180341b30: views < 2 the identity; else p . rows / rows . p */
+static void tpv_v2w(const TpViews *V, const double p[3], int v, double out[3]) {
+    const double *m = v >= 2 ? tpv_m(V, v) : NULL; double q[3] = { p[0], p[1], p[2] };
+    if (!m) { memcpy(out, q, sizeof q); return; }
+    for (int j = 0; j < 3; j++) out[j] = q[0] * m[j] + q[1] * m[3 + j] + q[2] * m[6 + j];
+}
+static void tpv_w2v(const TpViews *V, const double p[3], int v, double out[3]) {
+    const double *m = v >= 2 ? tpv_m(V, v) : NULL; double q[3] = { p[0], p[1], p[2] };
+    if (!m) { memcpy(out, q, sizeof q); return; }
+    for (int i = 0; i < 3; i++) out[i] = m[3 * i] * q[0] + m[3 * i + 1] * q[1] + m[3 * i + 2] * q[2];
+}
+/* Plane::operator-= @mastercam 1803d74d0 -> SubtractPlane @1803df620 (Pw's matrix +0x40 and GetOriginInWorldCoordinates) ->
+   SubtractMatrix33AndOrigin @1803df470 (dumped 2026-12-12, decomp/xformop/plane_sub.c): W == Matrix33() and wO == P3D() (IsEqual with
+   tol 0 = the operands' own tolerance; P3D::IsEqual per component 2e-7, formats/interfacial.md 14.10.1) -> nothing changes (FindViewNo
+   only); else CalcXmatrix(this, W, wO, Matrix33(), P3D()) @1803d7b90: R = I . W^T taken from the disassembly (plane_sub_dis.txt
+   1803d7c51-1803d7cc4: the operand at [rbp+0x20] is W's rows transposed; SYSTYPES operator*(ret, a, b) = b . a), t = P3D() - wO . R;
+   XfmMatrix::operator=(x_matrix) (OrthoNormalize(2) of an orthonormal R: no change) and Plane::Transform(this, X, true) @1803df750
+   (cam_xformop.c xfop_plane_transform): X == identity within tol -> unchanged; else M = MultiplyMatrix33(X.m, M) = M . R, IsLeftHand ->
+   row 0 negated, origin = xform_pt(origin, X) = origin . R + t. M / O (O world) updated; 1 = changed */
+static int tp_plane_sub(double M[9], double O[3], const double W[9], const double wo[3]) {
+    static const double I[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    int ident = 1;
+    for (int k = 0; k < 9; k++) if (fabs(W[k] - I[k]) > 2e-7) ident = 0;
+    for (int k = 0; k < 3; k++) if (fabs(wo[k]) > 2e-7) ident = 0;
+    if (ident) return 0;
+    double R[9], t[3];
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) R[3 * i + j] = W[3 * j + i];          /* W^T */
+    for (int j = 0; j < 3; j++) t[j] = -(wo[0] * R[j] + wo[1] * R[3 + j] + wo[2] * R[6 + j]);  /* P3D() - wO . R (disassembly 1803d7cca-1803d7d83) */
+    int xid = 1;
+    for (int k = 0; k < 9; k++) if (fabs(R[k] - I[k]) > 2e-7) xid = 0;
+    if (xid && sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]) < 2e-7) return 0;                  /* Plane::Transform's identity test (Matrix33::GetTol taken 2e-7) */
+    double n[9];
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) n[3 * i + j] = M[3 * i] * R[j] + M[3 * i + 1] * R[3 + j] + M[3 * i + 2] * R[6 + j];   /* M . R */
+    double c[3] = { n[1] * n[5] - n[2] * n[4], n[2] * n[3] - n[0] * n[5], n[0] * n[4] - n[1] * n[3] };
+    if (c[0] * n[6] + c[1] * n[7] + c[2] * n[8] <= 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }   /* Matrix33::IsLeftHand: row 0 negated */
+    memcpy(M, n, sizeof n);
+    double q[3];
+    for (int j = 0; j < 3; j++) q[j] = O[0] * R[j] + O[1] * R[3 + j] + O[2] * R[6 + j] + t[j];  /* xform_pt: p . M + t */
+    memcpy(O, q, sizeof q);
+    return 1;
+}
+static void put_d(uint8_t *b, int o, double v) { memcpy(b + o, &v, 8); }
+static void tplanes_relative_to_wcs(Ctx *x, const char *sel) {
+    MpNciConv *c = x->c; const McamFile *f = c->f;
+    TpViews V; tpv_init(&V, f);
+    for (int i = 0; i < f->nops; i++) {                           /* the CBnciPost sections (param +0x18 list: FUN_1800395c0, as RenumberWorkOffsets) */
+        const Op *op = &f->ops[i];
+        if (!sel[i] || !op->raw) continue;
+        const uint8_t *d; size_t len, off;
+        if (!sec_find(x, op, &d, &len, &off)) continue;
+        int own = op->nci != NULL;                                /* ours: a section rewritten here (Op.nci) is the session's - not changed */
+        uint8_t *a = NULL, *b = NULL, *cc = NULL, *dd = NULL, *e = NULL;   /* 1013 1014 1016 1017 1027 (pnVar4..pnVar8) */
+        size_t sa = 0, sb = 0, sc = 0, sd = 0, se = 0;
+        while (off + 2 <= len) {
+            uint16_t sz = (uint16_t)(d[off] | d[off + 1] << 8);
+            if (sz == 0 || sz > 0x6e0 || off + 2 + sz > len) break;
+            uint8_t *r = (uint8_t *)(d + off + 2); off += 2 + sz;  /* x->d is this function's malloc'd copy of the part file (mp_nci_write_part_env) */
+            int g = I16(r, 0);
+            if (g == -3) break;
+            if (g == 0x3f5) { a = r; sa = sz; } else if (g == 0x3f6) { b = r; sb = sz; } else if (g == 0x3f8) { cc = r; sc = sz; }
+            else if (g == 0x3f9) { dd = r; sd = sz; } else if (g == 0x403) { e = r; se = sz; }
+            if (!(a && b && cc && dd && e)) continue;
+            if (sa < 0x50 || sb < 0x60 || sc < 0x40 || sd < 0x60 || se < 0x78) {
+                refusef(c, "Output Tplanes relative to WCS: op %d: a 1013 / 1014 / 1016 / 1017 / 1027 record shorter than its fields", op->id);
+                a = b = cc = dd = e = NULL; continue;
+            }
+            /* a 1013 +0x32 / 1016 +0x20 view that is neither reserved nor stored in the part (TUTORIAL 9 (2018): 55): Mastercam's view_to_world
+               reads its session view table there, and that table is not the part's numbering - File > Open renumbers the stored views through
+               DbViewMap (mccore store_db_ent @1802c5dd0: FindByMatrix after RemoveNoise(1e-7), a new node's number = FindView(add false) else
+               GetNewViewNo -> FindNewViewNo(true) = AddMCView n_views + 1; entity view numbers remapped by FUN_1802d2f90 / FUN_1802a0a90) and
+               no decoded path remaps the NCI's view numbers (FUN_1802b19a0 not decompiled) - NOT DECODED: refused, not taken as the identity */
+            if ((I16(a, 0x32) >= 2 && !tpv_m(&V, I16(a, 0x32))) || (I16(cc, 0x20) >= 2 && !tpv_m(&V, I16(cc, 0x20)))) {
+                refusef(c, "Output Tplanes relative to WCS: op %d: its tool / construction plane record names view %d / %d, which the part does not "
+                        "store - Mastercam's session view numbering after File > Open is NOT DECODED", op->id, I16(a, 0x32), I16(cc, 0x20));
+                a = b = cc = dd = e = NULL; continue;
+            }
+            double W[9], wo[3], p[3];
+            for (int k = 0; k < 9; k++) W[k] = D(e, 0x18 + 8 * k);
+            for (int k = 0; k < 3; k++) p[k] = D(e, 0x60 + 8 * k);
+            tpv_v2w(&V, p, tpv_find(&V, W), wo);                  /* find_view_m(1027 matrix, create) + view_to_world(1027 +0x60) */
+            /* the tool plane: 1014 / 1013 */
+            double M[9], O[3], nv[3];
+            for (int k = 0; k < 9; k++) M[k] = D(b, 0x18 + 8 * k);
+            for (int k = 0; k < 3; k++) p[k] = D(a, 0x38 + 8 * k);
+            tpv_v2w(&V, p, I16(a, 0x32), O);
+            int ch = tp_plane_sub(M, O, W, wo);
+            int v = tpv_find_short(&V, M);                        /* GetShortViewNo(true) */
+            tpv_w2v(&V, O, v, nv);
+            /* the construction plane: 1017 / 1016 */
+            double Mc[9], Oc[3], nc[3];
+            for (int k = 0; k < 9; k++) Mc[k] = D(dd, 0x18 + 8 * k);
+            for (int k = 0; k < 3; k++) p[k] = D(cc, 0x28 + 8 * k);
+            tpv_v2w(&V, p, I16(cc, 0x20), Oc);
+            ch |= tp_plane_sub(Mc, Oc, W, wo);
+            int vc = tpv_find_short(&V, Mc);
+            tpv_w2v(&V, Oc, vc, nc);
+            int diff = ch || v != I16(a, 0x32) || vc != I16(cc, 0x20);
+            for (int k = 0; k < 3 && !diff; k++) diff = nv[k] != D(a, 0x38 + 8 * k) || nc[k] != D(cc, 0x28 + 8 * k);
+            if (getenv("NCI_TPREL_DEBUG"))
+                fprintf(stderr, "nci_ascii: Output Tplanes relative to WCS: op %d 1013 @%ld: WCS %s, view %d -> %d, cview %d -> %d%s\n", op->id,
+                        (long)I32(a, 0x10), ch ? "not Top at the origin" : "Top at the origin", I16(a, 0x32), v, I16(cc, 0x20), vc, diff ? " (rewritten)" : "");
+            if (diff && own)
+                refusef(c, "Output Tplanes relative to WCS: op %d's toolpath was rewritten here and its planes change (WCS other than Top at the origin) - NOT PORTED", op->id);
+            else if (diff) {
+                for (int k = 0; k < 9; k++) put_d(b, 0x18 + 8 * k, M[k]);
+                W16(a, 0x32, (int16_t)v);
+                for (int k = 0; k < 3; k++) put_d(a, 0x38 + 8 * k, nv[k]);
+                for (int k = 0; k < 9; k++) put_d(dd, 0x18 + 8 * k, Mc[k]);
+                W16(cc, 0x20, (int16_t)vc);
+                for (int k = 0; k < 3; k++) put_d(cc, 0x28 + 8 * k, nc[k]);
+            }
+            a = b = cc = dd = e = NULL;
+        }
+    }
+    free(V.num); free(V.m);
+}
+
 /* FUN_180039940 */
 static void renumber_work_offsets(Ctx *x, const char *sel) {
     MpNciConv *c = x->c; const McamFile *f = c->f;
@@ -1193,7 +1265,7 @@ static void renumber_work_offsets(Ctx *x, const char *sel) {
     for (int i = 1; i < no; i++) for (int j = i; j > 0 && f->ops[ord[j - 1]].id > f->ops[ord[j]].id; j--) { int t = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = t; }
     if (u.flags & 1) {                                            /* MapAddPlanes @180448af0 (CInterrogateMastercamFile +0x98) */
         WoPlane *pl; int np = wo_planes(c, &pl);
-        if (np < 0) warnf(c, "RenumberWorkOffsets: the part's planes archive (ASSOC 36) was not read; planes left out of the work offset map");
+        if (np < 0) refusef(c, "RenumberWorkOffsets: the part's planes archive (ASSOC 36) was not read; planes left out of the work offset map");
         for (int i = 0; i < np; i++) {
             /* GetPlanes @1802b7530: named planes (class Plane) with Plane +0x120 == 0 (not in the archive: NOT DECODED, taken 0) */
             if (!(u.inc_auto || pl[i].w > -1)) continue;
@@ -1209,7 +1281,7 @@ static void renumber_work_offsets(Ctx *x, const char *sel) {
             const Op *o = &f->ops[ord[k]];
             if (wo_skip(&u, f, o->id) || op_has_no_view(o->opcode)) continue;
             const uint8_t *w = opf(o, 0x602, 2), *m = opf(o, 0x578, 72), *p = opf(o, 0x5c0, 24);
-            if (!w || !m || !p) { warnf(c, "RenumberWorkOffsets: op %d's views outside the stored record", o->id); continue; }
+            if (!w || !m || !p) { refusef(c, "RenumberWorkOffsets: op %d's views outside the stored record", o->id); continue; }
             if (!(u.inc_auto || I16(w, 0) > -1)) continue;        /* op +0x602 (the Tplane view's work offset) */
             WoNode n; memset(&n, 0, sizeof n); n.kind = 2; n.w = I16(w, 0); n.opid = o->id;
             for (int j = 0; j < 9; j++) n.m[j] = D(m, 8 * j);       /* op +0x578 Tplane matrix (Matrix33::operator=(matrix_33)) */
@@ -1237,7 +1309,7 @@ static void renumber_work_offsets(Ctx *x, const char *sel) {
         const uint8_t **recs; size_t *szs; int nr = wo_section(x, op, &recs, &szs);
         if (nr < 1) { free(recs); free(szs); continue; }
         int mg = wo_op_group(op);                                 /* OMgetOpMachineGroup(op id, 1) */
-        if (mg < 1) { warnf(c, "RenumberWorkOffsets: op %d: no machine group", op->id); free(recs); free(szs); continue; }
+        if (mg < 1) { refusef(c, "RenumberWorkOffsets: op %d: no machine group", op->id); free(recs); free(szs); continue; }
         int ia = -1, ib = -1, ic = -1, id = -1, i1016 = -1;       /* local_3838 / 3ba8 / 4288 / 3f18, lVar14 */
         for (int r = 0; r < nr; r++) {
             int g = I16(recs[r], 0);
@@ -1253,7 +1325,7 @@ static void renumber_work_offsets(Ctx *x, const char *sel) {
             if (I16(recs[ic], 0x42) >= 0) { i1016 = -1; ia = ib = ic = id = -1; continue; }
             const uint8_t *q[4] = { recs[ia], recs[ib], recs[ic], recs[id] }; size_t qs[4] = { szs[ia], szs[ib], szs[ic], szs[id] };
             WoNode n; int made = wo_map_add_nci(&u, op, q, qs, 4, mg, &n);
-            if (made < 1 || n.w < 0) warnf(c, "RenumberWorkOffsets: op %d: unable to update 1016 line (its DebugStr)", op->id);
+            if (made < 1 || n.w < 0) refusef(c, "RenumberWorkOffsets: op %d: unable to update 1016 line (its DebugStr)", op->id);
             else {
                 x->wo = realloc(x->wo, sizeof *x->wo * (size_t)(x->nwo + 1));
                 x->wo[x->nwo].rec = recs[i1016]; x->wo[x->nwo].w = (int16_t)n.w; x->nwo++;   /* (ushort) node +8 */
@@ -1294,7 +1366,7 @@ static int convert_section(Ctx *x, const Op *o) {
     int optype = o->opcode;                                       /* op +4 */
     int probe = optype == 0x96;
     if (probe && !c->env.probe_stage1) { warnf(c, "op %d: probe op (GetProbe() writers; TEST-ONLY: MpNciEnv.probe_stage1)", o->id); return 0; }
-    if (op_is_wire(opcode)) warnf(c, "op %d: wire op (its tool change gcodes 1001 / 1002 and Wire records are not ported)", o->id);
+    if (op_is_wire(opcode)) refusef(c, "op %d: wire op (its tool change gcodes 1001 / 1002 and Wire records are not ported)", o->id);
     /* machine +0x10: CCNCMachine::WriteComponentUIDsToNCI / WriteAxisCombinationsToNCI: NOT DECODED (ours: off) */
     if (probe) probe_write_op_start(x);                           /* ProbeThunk +0x60 (FUN_180083560 l.973) */
 
@@ -1302,7 +1374,7 @@ static int convert_section(Ctx *x, const Op *o) {
         uint8_t r[NB + 1]; memset(r, 0, sizeof r); W16(r, 0, 999);
         W32(r, 0x18, o->id); W16(r, 0x1c, (int16_t)(optype == 0x96 ? 0x97 : optype));
         const uint8_t *b = opf(o, 0x11b8, 1);
-        if (!b) warnf(c, "999 of op %d: op +0x11b8 outside the stored record", o->id);
+        if (!b) refusef(c, "999 of op %d: op +0x11b8 outside the stored record", o->id);
         W16(r, 0x1e, b ? *b : 0);
         wr(x, r, opcode, 1);
     }
@@ -1317,7 +1389,23 @@ static int convert_section(Ctx *x, const Op *o) {
     if (probe) { probe_write_op(x, o->id); first_rec = 1; c->flag_55a3 = 1; }   /* ProbeThunk +0x58 (l.1031-1053) */
     if (optype == 0x11 || optype == 0x4d) {                       /* FUN_180083130: an external NCI file (op +0x9b9) */
         const uint8_t *a = opf(o, 0x14b0, 4);
-        if (a && I16(a, 0) && I16(a, 2)) { warnf(c, "op %d: its NCI comes from the file at op +0x9b9 (FUN_180083130)", o->id); return 0; }
+        if (a && I16(a, 0) && I16(a, 2)) {                        /* decomp/mccore_bnci_nci.c l.1025 / FUN_180083130 l.2060-2105: the op's stored
+               records are not read; each line of the file (fgets 299, delete_nl) is written as a 1005 record, 1006 when op +0x14b8
+               (the short at op +0x52e * 4) is 0x3ee. Ours: a file that cannot be read is refused (Mastercam posts nothing for it) */
+            const uint8_t *fn = opf(o, 0x9b9, 0x104); char nm[0x106] = "", hp[1200], ln[299];
+            if (fn) { memcpy(nm, fn, 0x104); nm[0x104] = 0; }
+            FILE *fi = nm[0] ? fopen(host_path(nm, hp, sizeof hp), "rb") : NULL;
+            if (!fi) { warnf(c, "op %d: the Manual Entry text file \"%s\" cannot be read", o->id, nm); return 0; }
+            const uint8_t *gc = opf(o, 0x14b8, 2);
+            while (fgets(ln, sizeof ln, fi)) {
+                size_t L = strlen(ln); while (L && (ln[L - 1] == '\n' || ln[L - 1] == '\r')) ln[--L] = 0;
+                uint8_t r[NB + 1]; memset(r, 0, sizeof r); W16(r, 0, gc && I16(gc, 0) == 0x3ee ? 0x3ee : 0x3ed); W32(r, 4, o->id); W32(r, 8, o->id);
+                memcpy(r + 0x18, ln, L);
+                wr(x, r, optype, 0);
+            }
+            fclose(fi);
+            return 1;
+        }
     }
 
     uint8_t R[NB + 1]; memset(R, 0, sizeof R);                    /* local_6888 (uninitialised stack in Mastercam; ours: 0) */
@@ -1363,7 +1451,7 @@ static int convert_section(Ctx *x, const Op *o) {
         }
         if (g < 202) { wr(x, R, opcode, 1); continue; }
         if (g > 10000) {
-            if (g > 0x55f1) { warnf(c, "Wire record %d", g); continue; }
+            if (g > 0x55f1) { refusef(c, "Wire record %d", g); continue; }
             if (g == 0x55f1) { wr(x, R, opcode, 1); continue; }
             if (g < 0x4ee9) {
                 if (g == 0x4ee8) { wr(x, R, opcode, 1); continue; }
@@ -1416,7 +1504,7 @@ static int convert_section(Ctx *x, const Op *o) {
         case 1012: wr(x, R, opcode, 1); continue;
         case 1014: memcpy(s1014, R, NB); wr(x, R, opcode, 1); continue;
         case 1016: memcpy(s1016, R, NB); wr(x, s1016, opcode, 1); continue;   /* written from the saved copy local_6518 (its 1016 fix-ups stay there) */
-        case 1018: case 1019: warnf(c, "op %d: subprogram record %d (FUN_180085a80 decides whether it is written)", o->id, g); continue;
+        case 1018: case 1019: refusef(c, "op %d: subprogram record %d (FUN_180085a80 decides whether it is written)", o->id, g); continue;
         case 1020:
             if (c->flag_55a3 && !probe) { W32(R, 0x70, 1); c->flag_55a3 = 0; }   /* l.1933: local_6818 = DAT_1813755a3 */
             wr(x, R, opcode, 1);
@@ -1429,12 +1517,12 @@ static int convert_section(Ctx *x, const Op *o) {
                 if (o2) {
                     int32_t acid = 0; int ok = c->env.have_axis_comb;
                     if (ok) acid = c->env.axis_comb_id;
-                    else { const uint8_t *ac = axcomb_of(c, o2); if (ac) { ok = 1; acid = I32(ac, 0x34); } }
+                    char why[220] = "";
+                    if (!ok) ok = la_op_axis_comb_id(c->f, o2->raw, o2->raw_n, &acid, why, sizeof why);
                     if (ok) {
                         uint8_t r9[NB + 1]; memset(r9, 0, sizeof r9); W16(r9, 0, 0x3b6); W32(r9, 4, I32(R, 4)); W32(r9, 0x24, acid);
                         wr(x, r9, opcode, 1);
-                    } else warnf(c, "950 of op %d: axis combination %d not found (AxisCombinationFromID's index-0 fallback); record not written", o->id,
-                                 opf(o2, 0x11bc, 4) ? I32(opf(o2, 0x11bc, 4), 0) : -1);
+                    } else refusef(c, "the axis combination of operation id %d is not known (%s)", o->id, why);
                     m42 = 1;
                 }
             }
@@ -1454,14 +1542,14 @@ static int convert_section(Ctx *x, const Op *o) {
 static int home_pos(MpNciConv *c, const Op *o, double h[3]) {
     if (c->env.home_set) { memcpy(h, c->env.home, sizeof c->env.home); return 1; }
     const uint8_t *a = opf(o, 0x870, 24), *b = opf(o, 0x5c0, 24), *v = opf(o, 0x572, 2);
-    if (!a || !b || !v) { warnf(c, "1003 home of op %d: op fields outside the stored record (0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
-    if (op_is_xform(o->opcode)) { warnf(c, "1003 home of transform op %d (FUN_1800a0d70's transform branch; 0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
-    if (op_is_lathe(o->opcode)) { warnf(c, "1003 home of lathe op %d (CLNciFmt::get_lhome_pos_nci; 0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
+    if (!a || !b || !v) { refusef(c, "1003 home of op %d: op fields outside the stored record (0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
+    if (op_is_xform(o->opcode)) { refusef(c, "1003 home of transform op %d (FUN_1800a0d70's transform branch; 0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
+    if (op_is_lathe(o->opcode)) { refusef(c, "1003 home of lathe op %d (CLNciFmt::get_lhome_pos_nci; 0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
     double p[3] = { D(a, 0) - D(b, 0), D(a, 8) - D(b, 8), D(a, 16) - D(b, 16) }, m[9];
     int view = I16(v, 0);
     if (view < 2) memcpy(h, p, sizeof p);                         /* world_to_view: views < 2 = identity (formats/mcam.md) */
     else if (mcam_std_view(view, m)) for (int k = 0; k < 3; k++) h[k] = m[3 * k] * p[0] + m[3 * k + 1] * p[1] + m[3 * k + 2] * p[2];
-    else { warnf(c, "1003 home of op %d: view %d is not a reserved view (0 0 0 written)", o->id, view); h[0] = h[1] = h[2] = 0; return 0; }
+    else { refusef(c, "1003 home of op %d: view %d is not a reserved view (0 0 0 written)", o->id, view); h[0] = h[1] = h[2] = 0; return 0; }
     for (int k = 0; k < 3; k++) { double q = fabs(h[k]); if ((q < 1e-9 && q > 0) || q > 1e64) h[k] = 0; }
     return 1;
 }
@@ -1498,15 +1586,23 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
         X.len = fread(data, 1, (size_t)st.st_size, in); fclose(in); X.d = data;
         X.len = mcam_nci_norm(f->major, data, X.len, f->nci_off);   /* a 2018 part: the 2017 record layout (mcam_nci_norm, formats/mx_display.md 6) */
     }
-    if (data) part_index(&C, data, X.len);
+    uint8_t *rdata = NULL; size_t rlen = 0;                       /* ours: the records from another image (MpNciEnv.rec_path) */
+    if (C.env.rec_path && C.env.rec_path[0]) {
+        FILE *in = fopen(C.env.rec_path, "rb"); struct stat st;
+        if (!in || fstat(fileno(in), &st) != 0) { if (in) fclose(in); free(data); snprintf(err, errn, "cannot open %s", C.env.rec_path); return 0; }
+        rdata = malloc((size_t)st.st_size ? (size_t)st.st_size : 1);
+        rlen = fread(rdata, 1, (size_t)st.st_size, in); fclose(in);
+        part_index(&C, rdata, rlen);
+    } else if (data) part_index(&C, data, X.len);
     char *sel = calloc((size_t)f->nops + 1, 1);
     for (int i = 0; i < nops; i++) if (op_index[i] >= 0 && op_index[i] < f->nops) sel[op_index[i]] = 1;
     for (int i = 0; i < f->nops; i++)                             /* ours (safety): a selected lathe Thread (opcode 63) - not posted */
         if (sel[i] && f->ops[i].opcode == 63) {
             snprintf(err, errn, "operation %d is a lathe Thread: %s; not posted", i + 1, "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
-            free(sel); free(data); return 0;
+            free(sel); free(data); free(rdata); free(C.pr); return 0;
         }
     assign_tool_changes(&X, sel);
+    tplanes_relative_to_wcs(&X, sel);                             /* FUN_18003add0 (post_settings[0xc], default on) */
     renumber_work_offsets(&X, sel);
     const Op *prev = NULL; int open = 0;
     C.st.skipped_op = -1;
@@ -1522,7 +1618,7 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
         if (!sel[i]) continue;
         if (!o->raw) { warnf(&C, "op index %d: an op made here (no OP_ID record)", i); SKIP_OP(i); continue; }
         const uint8_t *dis = opf(o, 0xe8, 1);                     /* op +0xe8 (plVar27[0x3a], long = 4 bytes) must be 0 */
-        if (dis && *dis) continue;
+        if (dis && *dis) { C.st.post_off++; continue; }
         char name[0x105]; snprintf(name, sizeof name, "%s", op_ncname(o));
         if (!open || (prev && strcasecmp(name, op_ncname(prev)) != 0)) {
             /* (re)open the NC file. FUN_1800a1800 (objdump) picks the mode: "wt" (@0x180cf822c) when this is the first
@@ -1557,14 +1653,14 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
             uint8_t r[NB + 1]; memset(r, 0, sizeof r); W16(r, 0, 0x3eb);
             W32(r, 4, q->id); W32(r, 8, I32(q->raw, 0x34)); r[0xc] = (uint8_t)rec_flag_for_op(q->opcode);
             double h[3]; home_pos(&C, q, h); WD(r, 0x18, h[0]); WD(r, 0x20, h[1]); WD(r, 0x28, h[2]);
-            if (op_is_wire(q->opcode)) warnf(&C, "1003 of wire op %d (the extra record before it)", q->id);
+            if (op_is_wire(q->opcode)) refusef(&C, "1003 of wire op %d (the extra record before it)", q->id);
             int keep = C.p5; C.p5 = 1; b2s(&C, r, q->opcode, 1); C.p5 = keep;
             break;
         }
         if (probing) probe_write_footer(&X);                      /* ProbeThunk +0x50 after the 1003 (l.643-646) */
     }
 #undef SKIP_OP
-    free(sel); free(data); free(C.pr); free(X.tc); free(X.wo);
+    free(sel); free(data); free(rdata); free(C.pr); free(X.tc); free(X.wo);
     if (stats) *stats = C.st;
     return 1;
 }

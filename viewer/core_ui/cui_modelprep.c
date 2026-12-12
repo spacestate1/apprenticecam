@@ -77,11 +77,6 @@ static int solid_is_brick(const Solid *S) {
     for (int k = 1; k < S->nops; k++) if (S->ops[k].type != 0x18) return 0;
     return 1;
 }
-static int solid_has_tp(int si) {                       /* toolpath ops on it (SldToolPOp 0x18) or operations that use it */
-    const Solid *S = &F.solids[si];
-    for (int k = 0; S->hist_ok && k < S->nops; k++) if (S->ops[k].type == 0x18) return 1;
-    int o[4]; return sld_part_ops(si, o, 4) > 0;
-}
 /* FUN_1800691b0's op checks: every op active (+0x14 >= count), none dirty / invalid / suppressed / +0x10 -> sld 231 */
 static int solid_ops_ok(const Solid *S) {
     if (!S->hist_ok || S->brep) return 1;
@@ -103,42 +98,54 @@ void mp_undo(URec *r, int undo) {
     if (undo) for (int i = 0; i < r->n; i++) sld_part_delete(r->ents[i], 1);
     for (int i = 0; i < r->nsl; i++) sld_part_delete(r->sl[i], !undo);
     if (!undo) for (int i = 0; i < r->n; i++) sld_part_delete(r->ents[i], 0);
-    if (r->feat) { FeatPack *k = r->feat; for (int i = 0; i < k->n; i++) { if (undo) feat_pop(); else feat_push(&k->f[i]); } solids_rebuild(); }
+    if (r->feat) feats_pack_undo(r->feat, undo);        /* the session body's delete feature: the bodies before / after it (cui_feat.c) */
+    tpr_undo(r->idx, undo);                             /* the toolpaths re-pointed with it (cui_tprepoint.c) */
     scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; doc_dirty = 1;
 }
-static void mp_push(int old, const int *nw, int nn, FeatPack *k) {
-    URec r; memset(&r, 0, sizeof r); r.kind = U_MODELPREP;
+static void mp_push(int old, const int *nw, int nn, FeatPack *k, int tx) {
+    URec r; memset(&r, 0, sizeof r); r.kind = U_MODELPREP; r.idx = tx;   /* tx: cui_tprepoint.c's record + 1 (0 none) */
     if (old >= 0) { r.sl = malloc(sizeof(int)); r.sl[0] = old; r.nsl = 1; }
     if (nn > 0) { r.ents = malloc(sizeof(int) * (size_t)nn); memcpy(r.ents, nw, sizeof(int) * (size_t)nn); r.n = nn; }
     r.feat = k; undo_push(r);
 }
-/* the result replaces part solid si (FUN_1801ec0a0: the body of the same solid; here a new brick solid, si deleted) */
-static int mp_replace(int si, uint8_t *br, size_t n) {
+/* the result replaces part solid si (FUN_1801ec0a0: the body of the same solid; here a new brick solid, si deleted). The toolpaths on si
+   (tpr_begin before this) are re-pointed to it: REHIST = Remove History's FUN_1801fe830, else an edit's FUN_1801fc1a0 / FUN_1801ec0a0 */
+/* (mf-remove-create) xb / xn / nx: new solids made by the same edit (Modify Feature's Remove and create body, FUN_1800ff720: added by
+   sld_convert_tags_to_mc_ents before the commit - main level, solidColor, no description), in the same undo step; they follow k */
+static int mp_replace_x(int si, uint8_t *br, size_t n, int rehist, uint8_t **xb, const size_t *xn, int nx) {
     int lv = F.solids[si].level, co = F.solids[si].color; char d[256]; snprintf(d, sizeof d, "%s", F.solids[si].desc);
     int k = mp_new_solid(br, n, lv, co, d);
-    sld_part_delete(si, 1); mp_push(si, &k, 1, NULL);
+    sld_part_delete(si, 1);
+    int tx = tpr_commit(k, rehist);
+    int nw[65]; nw[0] = k; if (nx > 64) nx = 64;
+    for (int i = 0; i < nx; i++) nw[1 + i] = mp_new_solid(xb[i], xn[i], geo_level, cfg_solid_color, "");
+    mp_push(si, nw, 1 + nx, NULL, tx);
     scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; doc_dirty = 1;
     return k;
 }
+static int mp_replace(int si, uint8_t *br, size_t n, int rehist) { return mp_replace_x(si, br, n, rehist, NULL, NULL, 0); }
 
 /* ---- Remove history (sld_remove_history_task 0x1800faf80 -> FUN_1800fa860): PK_ENTITY_copy_2 of the body, sld_convert_tags_to_mc_ents
-   (a brick through the import path), the attributes / description copied, the old solid deleted. Toolpaths on the solid: yes / no box
-   983 / 982 and FUN_1801fe830 moves them with the face ids remapped - NOT PORTED (refused, MP-3) */
+   (a brick through the import path), the attributes / description copied, the old solid deleted. Toolpaths on the solid (2026-12-06,
+   sld-tprepoint, formats/model_prep_toolpaths.md): FUN_1801fe830 re-points them to the new solid (cui_tprepoint.c); the yes / no box 983 / 982
+   is for toolpath ops followed by other history ops (none here: TPR-1); the solid's own SldToolPOps move to the new brick (TPR-5) */
 static int mp_remove_history_part(int si) {
-    if (solid_has_tp(si)) { mp_msg("NOT PORTED: the solid has toolpaths (Mastercam re-points them to the new faces, FUN_1801fe830); history not removed"); return -1; }
+    char w[400]; if (tpr_blocked(1, si, mp_mode != MP_RMHIST, w, sizeof w)) { mp_msg(w); return -1; }
     size_t n; uint8_t *b = solid_brep(si, &n); if (!b) { mp_msg("Error Processing Solid"); return -1; }
-    int k = mp_replace(si, b, n);
+    tpr_begin(1, si);
+    int k = mp_replace(si, b, n, 1);
     mpc_carry(si, k); if (F.solids[k].fcol) { scene_remesh_solids(); scene_reupload(); }   /* mp-colors: PK_ENTITY_copy_2 keeps the faces' CNC/mcColor */
     return k;
 }
 static int mp_remove_history_body(int bi) {
     if (bi < 0 || bi >= nsbodies || !sbodies[bi].occ) return -1;
-    if (dirty_solid_users(1, bi, 0) > 0) { mp_msg("NOT PORTED: the solid has toolpaths (Mastercam re-points them to the new faces, FUN_1801fe830); history not removed"); return -1; }
+    char w[400]; if (tpr_blocked(0, bi, mp_mode != MP_RMHIST, w, sizeof w)) { mp_msg(w); return -1; }
     size_t n; uint8_t *b = ocs_brep(sbodies[bi].occ, &n); if (!b) { mp_msg("Error Processing Solid"); return -1; }
     int lv, co; body_attrs(bi, &lv, &co);
+    tpr_begin(0, bi);                                   /* its toolpaths (FUN_1801fd1e0), before the body goes */
     FeatPack *k = body_delete_feat(bi);
     int si = mp_new_solid(b, n, lv, co, "");
-    mp_push(-1, &si, 1, k);
+    mp_push(-1, &si, 1, k, tpr_commit(si, 1));          /* FUN_1801fe830: re-pointed to the new solid */
     scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; doc_dirty = 1;
     return si;
 }
@@ -162,7 +169,7 @@ static void body_attrs(int bi, int *lv, int *co) {
 static FeatPack *body_delete_feat(int bi) {            /* the session body deleted (cui_sel.c sld_body_delete_selected's delete feature) */
     FeatPack *k = calloc(1, sizeof *k); k->f = calloc(1, sizeof(ExFeat)); k->n = 1;
     k->f[0].delb = 1; k->f[0].p.target = bi; k->f[0].p.type = EX_CUT;
-    feat_push(&k->f[0]); solids_rebuild(); return k;
+    struct FeatSnap *q = feats_snap_take(); feat_push(&k->f[0]); feats_apply_pushed(nfeats - 1); feats_snap_finish(k, q); return k;   /* no replay (cui_feat.c feats_commit) */
 }
 /* the solid under a pick becomes the command's solid (a session body or a non-brick part solid: dialog 1428 first). -1 = refused */
 int fs_is_sheet(int si);
@@ -181,12 +188,12 @@ static int mp_take_solid(int part, int idx) {
     int si = idx;
     if (mp_needs_brick(mp_mode) && !solid_is_brick(&F.solids[si])) {
         if (!solid_ops_ok(&F.solids[si])) { mp_msg("Solid contains dirty, invalid, or suppressed operations."); return -1; }   /* sld 231 */
-        if (solid_has_tp(si)) { mp_msg("NOT PORTED: the solid has toolpaths (Mastercam re-points them to the new faces, FUN_1801fe830); history not removed"); mp_end(); return -1; }   /* before dialog 1428 (ours: it could only end in this refusal) */
+        { char w[400]; if (tpr_blocked(1, si, mp_mode != MP_RMHIST, w, sizeof w)) { mp_msg(w); mp_end(); return -1; } }   /* before dialog 1428 (ours: it could only end in this refusal) */
         if (mp_mode != MP_RMHIST && !ask_1428()) { mp_end(); return -1; }
         si = mp_remove_history_part(si); if (si < 0) { mp_end(); return -1; }
     } else if (mp_mode == MP_RMHIST) { mp_msg("Not an imported solid body with no history."); return -1;   /* ours: a brick has no history to remove (sld 831's text) */
-    } else if (mp_needs_brick(mp_mode) && solid_has_tp(si)) {
-        mp_msg("NOT PORTED: Model Prep on a solid with toolpaths (FUN_1801ec0a0 re-checks them through PK_BB events)"); return -1;
+    } else if (mp_needs_brick(mp_mode)) {               /* a brick with toolpaths: re-checked at the commit (cui_tprepoint.c), unless stored ones */
+        char w[400]; if (tpr_blocked(1, si, 1, w, sizeof w)) { mp_msg(w); return -1; }
     }
     return mp_load(si) ? si : -1;
 }
@@ -282,11 +289,12 @@ static void mp_pick_world(const double p[3]) {
 /* ---- the commands */
 /* Thicken's panel values: SLD_THICKEN_PARAMS +4 direction (static default 0 = Direction 1), +8 / +0x10 the thicknesses: RegisterVariable(&DAT_1803e90c0 / 90c8,
    2.0, 0.1) = 2.0 metric / 0.1 inch (solid_thicken.md 1) [SLN-1: no panel; script mpset:thkdir= / thk1= / thk2=] */
-int thk_dir = 0; double thk_t1 = -1, thk_t2 = -1;
+int thk_dir = 0; double thk_t1 = 2.0, thk_t2 = 2.0;   /* (registered by cui_units_startup) */
 void mp_start(int cmd) {
     mp_end(); if (!loaded && cui_hooks.new_part) cui_hooks.new_part();
     if (MP_IS_COLOR(cmd)) { mp_mode = cmd; mp_si = -1; mp_nface = 0; mpc_start(cmd); return; }   /* mp-colors (cui_mpcolor.c) */
-    if (cmd == MP_THICK) { if (thk_t1 < 0) thk_t1 = mcam_is_metric(&F) ? 2.0 : 0.1; if (thk_t2 < 0) thk_t2 = mcam_is_metric(&F) ? 2.0 : 0.1; }   /* RegisterVariable(.., 2.0, 0.1) */
+    if (cmd == MP_THICK) { cui_regvar(&thk_t1, 2.0, 0.1); cui_regvar(&thk_t2, 2.0, 0.1); }   /* the ctor FUN_18016bfa0: RegisterVariable(&DAT_1803e90c0 / 90c8, 2.0, 0.1)
+                                                        (the first time: the current units' value; converted on a units change, formats/units.md 12) */
     mp_mode = cmd; mp_si = -1; mp_nface = 0; mp_imp_body = 0;
     const char *p = cmd == MP_IMPRESS ? "Select the solid body to imprint or a face on the solid body to signify the maximum extrusion distance for the imprint"   /* sld 509 */
                   : cmd == MP_PUSH ? "Select faces to push or pull" : cmd == MP_MOVE ? "Select faces to move" : cmd == MP_RMFIL ? "Select fillets to remove"   /* sld 820 (first line) */
@@ -426,7 +434,7 @@ static void mp_apply_impression(void) {
         mp_end(); return;
     }
     int k = mp_new_solid(r, n, geo_level, cfg_solid_color, "Impression");
-    mp_push(-1, &k, 1, NULL);
+    mp_push(-1, &k, 1, NULL, 0);
     double v = mpk_volume(r, n); int nf, ne; mpk_counts(r, n, &nf, &ne);
     printf("    mp impression result: solid %d volume %.6f faces %d edges %d\n", k, v, nf, ne);
     scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; doc_dirty = 1;
@@ -437,6 +445,7 @@ void mp_ok(void) {
     if (!mp_mode) return;
     if (MP_IS_COLOR(mp_mode)) { mpc_ok(); return; }     /* mp-colors (cui_mpcolor.c) */
     int c = mp_mode; char err[200] = ""; size_t n = 0; uint8_t *r = NULL;
+    uint8_t *xb[64]; size_t xn[64]; int nx = 0;         /* new solids made with the edit (Modify Feature's Remove and create body) */
     if (c == MP_STITCH || c == MP_THICK) { mpp_enter(); return; }   /* (sld-next2) the panels (cui_sldpnl.c) */
     if (c == MP_HOLE) { if (mp_br) mp_apply_hole(); mp_end(); return; }
     if (c == MP_IMPRESS) { mp_apply_impression(); return; }
@@ -446,7 +455,15 @@ void mp_ok(void) {
     if (c != MP_SIMPL && !mp_nface) { mp_msg("No faces selected"); return; }
     if (c >= MP_EXT0) {                                  /* cui_mpedit.c: the command's kernel call; nothing to commit = no message (FUN_1801f5360's gate) */
         int quiet = 0; r = mpe_apply(c, mp_br, mp_brn, mp_face, mp_nface, &n, &quiet, err, sizeof err);
-        if (!r) { if (!quiet) mp_msg(err[0] ? err : "Error Processing Solid"); mp_end(); return; }
+        nx = mpe_take_bodies(xb, xn, 64);              /* Modify Feature's Create body / Remove and create body: the new bodies */
+        if (!r && nx) {                                  /* Create body (FUN_1800ff070): new solids only - no FUN_1801ec0a0, the original untouched */
+            int nw[64]; for (int i = 0; i < nx; i++) nw[i] = mp_new_solid(xb[i], xn[i], geo_level, cfg_solid_color, "");   /* sld_convert_tags_to_mc_ents: main level, solidColor */
+            mp_push(-1, nw, nx, NULL, 0);
+            for (int i = 0; i < nx; i++) printf("    mp new solid %d volume %.6f\n", nw[i], mpk_volume(F.solids[nw[i]].brep, F.solids[nw[i]].brep_n));
+            scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; doc_dirty = 1;
+            mp_end(); return;
+        }
+        if (!r) { for (int i = 0; i < nx; i++) free(xb[i]); if (!quiet) mp_msg(err[0] ? err : "Error Processing Solid"); mp_end(); return; }
     } else if (c == MP_PUSH) {
         if (cui_hooks.ask_real && !cui_hooks.ask_real("Push-Pull distance", &mp_dist)) return;
         double d[256]; for (int i = 0; i < mp_nface; i++) d[i] = mp_dist;
@@ -473,15 +490,18 @@ void mp_ok(void) {
         FeatPack *fk = NULL;
         if (mp_rf_orig == 2) { if (si >= 0) sld_part_delete(si, 1); else fk = body_delete_feat(-2 - si); }
         else if (mp_rf_orig == 1) mp_msg("NOT PORTED: Blank of the original solid (kept)");
-        mp_push(mp_rf_orig == 2 && si >= 0 ? si : -1, nw, k, fk);
+        mp_push(mp_rf_orig == 2 && si >= 0 ? si : -1, nw, k, fk, 0);
         printf("    mp result: %d sheet(s) from solid %d\n", k, si);
         scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; doc_dirty = 1;
         mp_end(); return;
     }
     if (!r) { mp_msg(err[0] ? err : "Error Processing Solid"); return; }
     int si = mp_si; double v = mpk_volume(r, n); int nf, ne; mpk_counts(r, n, &nf, &ne);
-    int k = mp_replace(si, r, n);
+    tpr_begin(1, si);                                   /* FUN_1801fd1e0 + the bulletin board (ours: the faces / edges compared after) */
+    int k = mp_replace_x(si, r, n, 0, xb, xn, nx);
     printf("    mp result: solid %d -> %d volume %.6f faces %d edges %d\n", si, k, v, nf, ne);
+    for (int i = 0; i < nx; i++) { const Solid *T = &F.solids[k + 1 + i]; int a, b; mpk_counts(T->brep, T->brep_n, &a, &b);
+        printf("    mp new solid %d volume %.6f faces %d edges %d level %d color %d\n", k + 1 + i, mpk_volume(T->brep, T->brep_n), a, b, T->level, T->color); }
     mp_end();
 }
 

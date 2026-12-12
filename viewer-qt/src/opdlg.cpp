@@ -589,12 +589,13 @@ void OpDialog::buildTool(QWidget *box) {
             connect(t, &QTableWidget::cellClicked, this, [change, rowTool](int row, int) { int ti = rowTool(row); if (ti >= 0) change([ti] { tp_pick(ti); }); });   /* OnItemSelect */
             t->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(t, &QTableWidget::customContextMenuRequested, this, [this, t, rowTool](const QPoint &pt) {   /* the row under the click first, then menu 1247 */
-                int row = rowTool(t->rowAt(pt.y())); if (row >= 0) tp_pick(row);
+                int row = rowTool(t->rowAt(pt.y())); if (row >= 0 && row != tool_choice) tp_pick(row);   /* a right click on the selected row is no NM_CLICK: OnContextMenu 0x180887930 runs no GetToolProperty */
                 toolMenu(t->viewport()->mapToGlobal(pt));
             });
             ctls_.append({ 7, QString("tp:%1").arg(k.id), t, 0, 0 });
         } break;
-        case TPK_LABEL: { auto *l = mk<QLabel>(box, r.adjusted(0, -1, 0, 3)); l->setText(QString::fromUtf8(k.text)); l->setEnabled(k.ref == 0); } break;
+        case TPK_LABEL: { auto *l = mk<QLabel>(box, r.adjusted(0, -1, 0, 3)); l->setText(QString::fromUtf8(k.text)); l->setEnabled(k.ref == 0);
+            if (k.id) ctls_.append({ 5, QString("tp:%1").arg(k.id), l, 0, 0 }); } break;   /* the ISCAR HEM statics 10159 / 10207 / 10208 / 10209 */
         case TPK_RO: { auto *e = mk<QLineEdit>(box, r); tp_ctl_text(k.id, v, sizeof v); e->setText(QString::fromUtf8(v)); e->setReadOnly(true);
             ctls_.append({ 4, QString("tp:%1").arg(k.id), e, 0, 0 }); } break;
         case TPK_EDIT: { auto *e = mk<QLineEdit>(box, r); tp_ctl_text(k.id, v, sizeof v); e->setText(QString::fromUtf8(v)); int id = k.id;
@@ -614,6 +615,11 @@ void OpDialog::buildTool(QWidget *box) {
             connect(e, &QPlainTextEdit::textChanged, this, [e] { tp_set_comment(Cp1252::fromQ(e->toPlainText()).constData()); });
             ctls_.append({ 8, QString("tp:%1").arg(k.id), e, 0, 0 }); } break;
         case TPK_GROUP: { auto *g = mk<QGroupBox>(box, r); g->setTitle(QString::fromUtf8(k.text)); g->setEnabled(false); g->lower(); } break;
+        case TPK_TRACK: {   /* ISCAR HEM trackbar 10165 (InitHemCtrls: SetRange(100, 500), TBM_SETPAGESIZE 100, TBM_SETLINESIZE 1); OnHScroll -> 10160 */
+            auto *sl = mk<QSlider>(box, r); sl->setOrientation(Qt::Horizontal); sl->setRange(100, 500); sl->setPageStep(100); sl->setSingleStep(1);
+            tp_ctl_text(k.id, v, sizeof v); sl->setValue(atoi(v)); int id = k.id;
+            connect(sl, &QSlider::valueChanged, this, [change, id](int pos) { change([id, pos] { tp_ctl_set(id, pos); }); });
+            ctls_.append({ 9, QString("tp:%1").arg(k.id), sl, 100, 500 }); } break;
         }
     }
 }
@@ -685,7 +691,15 @@ void OpDialog::buildTemplate(QWidget *box) {
             if (k.live) connect(cb, QOverload<int>::of(&QComboBox::activated), this, [change, id](int q) { change([id, q] { pf_set(id, q); }); });
             ctls_.append({ 3, key, cb, 0, (double)k.nitems }); } break;
         case PFK_LIST: { auto *l = mk<QListWidget>(box, r);
-            for (int q = 0; q < k.nitems; q++) l->addItem(QString::fromUtf8(k.items[q]));
+            if (k.iconfmt[0]) {   /* LVS_ICON: the images above their text, left to right (the Toolpath Type page's style list 25468) */
+                l->setViewMode(QListView::IconMode); l->setIconSize(QSize(24, 24)); l->setMovement(QListView::Static);
+                l->setResizeMode(QListView::Adjust); l->setWrapping(true); l->setSpacing(4); l->setWordWrap(true);
+                l->setGridSize(QSize(du(0, 0, 60, 0).width(), 56));
+            }
+            for (int q = 0; q < k.nitems; q++) {
+                auto *it = new QListWidgetItem(QString::fromUtf8(k.items[q]), l);
+                if (k.iconfmt[0]) { QPixmap pm = Icons::image("#file:" + QString::asprintf(k.iconfmt, k.icon0 + q)); if (!pm.isNull()) it->setIcon(QIcon(pm)); }
+            }
             if (k.cur >= 0) l->setCurrentRow(k.cur);
             l->setEnabled(k.live != 0);
             if (k.live) connect(l, &QListWidget::itemClicked, this, [change, id, l](QListWidgetItem *it) { int q = l->row(it); change([id, q] { pf_set(id, q); }); });
@@ -836,6 +850,7 @@ void OpDialog::dump() const {
         else if (auto *g = qobject_cast<QGroupBox *>(c.w)) v = QString::number(g->isChecked());
         else if (auto *lw = qobject_cast<QListWidget *>(c.w)) v = lw->currentItem() ? lw->currentItem()->text() : QString();
         else if (auto *e = qobject_cast<QPlainTextEdit *>(c.w)) v = e->toPlainText();
+        else if (auto *sl = qobject_cast<QSlider *>(c.w)) v = QString::number(sl->value());
         printf("      ctl %d %s = %s%s\n", c.kind, c.label.toUtf8().constData(), v.toUtf8().constData(), c.w->isEnabled() ? "" : " (grey)");
     }
     printf("      status \"%s\"\n", status_->text().toUtf8().constData());
@@ -865,6 +880,7 @@ bool OpDialog::testSet(const QString &key, const QString &v) {
         if (auto *l = qobject_cast<QListWidget *>(c.w)) { if (v.toInt() < 0 || v.toInt() >= l->count()) return false; emit l->itemClicked(l->item(v.toInt())); return true; }
         if (auto *g = qobject_cast<QGroupBox *>(c.w)) { g->setChecked(v.toInt() != 0); return true; }
         if (auto *e = qobject_cast<QPlainTextEdit *>(c.w)) { e->setPlainText(v); return true; }
+        if (auto *sl = qobject_cast<QSlider *>(c.w)) { sl->setValue(v.toInt()); return true; }
         if (auto *b = qobject_cast<QAbstractButton *>(c.w)) {
             if (b->isCheckable()) { if (qobject_cast<QRadioButton *>(b)) { b->click(); } else b->setChecked(v.toInt() != 0); }
             else b->click();

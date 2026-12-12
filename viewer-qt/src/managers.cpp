@@ -35,7 +35,7 @@ extern "C" {
 }
 
 static QIcon tvIcon(int n) { return Icons::icon(QString("#file:OPMANRES_TREE_%1.png").arg(n)); }
-enum { ROLE_OP = Qt::UserRole + 1, ROLE_KEY = Qt::UserRole + 3, ROLE_GRP = Qt::UserRole + 4, ROLE_GEOM = Qt::UserRole + 5 };   // GEOM: the geometry row   // GRP: the machine group id of -30..-33 rows   // op index, -1 toolpath group, -2 other rows; -30.. a machine group
+enum { ROLE_OP = Qt::UserRole + 1, ROLE_KEY = Qt::UserRole + 3, ROLE_GRP = Qt::UserRole + 4, ROLE_GEOM = Qt::UserRole + 5, ROLE_IMG = Qt::UserRole + 6 };   // IMG: an op row's image (tests)   // GEOM: the geometry row   // GRP: the machine group id of -30..-33 rows   // op index, -1 toolpath group, -2 other rows; -30.. a machine group
                                                                       // that is not the active one (machine_group.md 6 / 7): -30 its row, -31 its
                                                                       // Properties, -33 a Properties page, -32 its toolpath group. KEY: the
                                                                       // row's expansion key (refresh keeps it)
@@ -249,7 +249,7 @@ void ToolpathsManager::refresh() {
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) { QString k = (*it)->data(0, ROLE_KEY).toString(); if (!k.isEmpty()) was.insert(k, (*it)->isExpanded()); }
     auto keep = [&](QTreeWidgetItem *it, const QString &k, bool dflt) { it->setData(0, ROLE_KEY, k); it->setExpanded(was.value(k, dflt)); };
     tree_->clear();
-    if (!qc_loaded()) { filling_ = false; return; }
+    if (!qc_loaded() || mg_none()) { filling_ = false; return; }   /* core_ui mg_none: no machine group (the Design product) - an empty tree */
     static const char *pk[3] = { "Files", "Tool settings", "Stock setup" };
     QList<QPair<QTreeWidgetItem *, int>> ops;
     auto addOps = [&](QTreeWidgetItem *grp, int gid) {   /* the ops of a toolpath group (gid 0: every op, one machine group) */
@@ -258,7 +258,10 @@ void ToolpathsManager::refresh() {
             char t[256]; qc_op_row(i, t, sizeof t);        /* optree_text.inc (InitTvOpText) */
             bool s = op_selected(i) != 0;                   /* the multi-selection (core_ui op_selected) */
             auto *it = new QTreeWidgetItem(grp, QStringList(Cp1252::toQ(t)));   /* the row's comment is ANSI (op +6, cp1252.h); the rest ASCII */
-            it->setIcon(0, tvIcon(qc_op_stale(i) ? (s ? 24 : 19) : s ? 5 : 4));   /* -2 op: 4, selected 5; dirty (op+0x94) 0x13 / selected 0x18 */
+            /* InitTvItem -2 (decomp/opman_tree_all.c l.3663-3729): op 4, selected 5; dirty (op+0x94) 0x13 / selected 0x18; an unselected op with
+               op +0xe8 "POSTING OFF" 0x1d (the ghost; dirty wins), a selected one keeps 5 (the selected branch does not read +0xe8) */
+            int img = qc_op_stale(i) ? (s ? 24 : 19) : s ? 5 : qc_op_post_off(i) ? 29 : 4;
+            it->setIcon(0, tvIcon(img)); it->setData(0, ROLE_IMG, img);
             it->setData(0, ROLE_OP, i);
             fillOp(it, i);
             if (s) it->setSelected(true);
@@ -308,6 +311,18 @@ bool ToolpathsManager::clickPropsRow(int page) {   /* tests (ours): the tree row
     for (QTreeWidgetItemIterator it(tree_); *it; ++it)
         if ((*it)->data(0, ROLE_OP).toInt() == -10 - page && (*it)->parent() && (*it)->parent()->data(0, ROLE_OP).toInt() == -2) { emit tree_->itemClicked(*it, 0); return true; }
     return false;
+}
+
+bool ToolpathsManager::triggerTool(const QString &tip) {   /* tests (ours) */
+    for (auto &a : acts_) if (a.second.startsWith(tip, Qt::CaseInsensitive)) { if (!a.first->isEnabled()) return false; a.first->trigger(); return true; }
+    return false;
+}
+void ToolpathsManager::dumpOps() const {                 /* tests (ours): "op N img K | <toolpath row>" */
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        int op = (*it)->data(0, ROLE_OP).toInt(); if (op < 0 || !(*it)->data(0, ROLE_IMG).isValid()) continue;
+        QTreeWidgetItem *path = (*it)->childCount() ? (*it)->child((*it)->childCount() - 1) : nullptr;
+        printf("    op %d img %d | %s | %s\n", op + 1, (*it)->data(0, ROLE_IMG).toInt(), path ? path->text(0).toUtf8().constData() : "", (*it)->text(0).toUtf8().constData());
+    }
 }
 
 void ToolpathsManager::setOpExpanded(int op, bool on) {
@@ -370,8 +385,8 @@ SolidsManager::SolidsManager(QWidget *p) : QWidget(p) {
     connect(tree_, &QTreeWidget::itemCollapsed, this, [openFlag](QTreeWidgetItem *it) { openFlag(it, false); });
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pt) {
         QTreeWidgetItem *it = tree_->itemAt(pt);
-        int k = it ? it->data(0, ROLE_SMK).toInt() : 0;   /* row kinds: 1 body made here, 2 its feature, 3 part solid, 4 its op, 5 its Stop Op */
-        QMenu *m = popupMenu(k == 5 ? 3 : k, k == 2 || k == 4 ? it->data(0, ROLE_SMI).toInt() : -1, tree_->viewport()->mapToGlobal(pt));
+        int k = it ? it->data(0, ROLE_SMK).toInt() : 0;   /* row kinds: 1 body made here, 2 its feature, 3 part solid, 4 its op, 5 its Stop Op, 6 a brick row (TPR-8) */
+        QMenu *m = popupMenu(k == 5 || k == 6 ? 3 : k, k == 2 || k == 4 ? it->data(0, ROLE_SMI).toInt() : -1, tree_->viewport()->mapToGlobal(pt));
         (void)m;
     });
 }
@@ -435,19 +450,36 @@ void SolidsManager::refresh() {
             c->setData(0, ROLE_SMK, 4); c->setData(0, ROLE_SMI, key_i);
             if (sel) c->setSelected(true);
         }
+        for (int k = 0, nb = sm_brick_nrows(i); k < nb; k++) {   /* TPR-8: a brick made here - Body and the toolpath ops Model Prep moved to it (no actions: kind 6) */
+            char key[80]; sm_brick_icon(k, 0, key, sizeof key);
+            auto *c = new QTreeWidgetItem(it, QStringList(QString::fromUtf8(sm_brick_text(k)))); c->setIcon(0, Icons::icon(QString::fromUtf8(key)));
+            c->setData(0, ROLE_SMK, 6); c->setData(0, ROLE_SMI, i);
+            if (k == nb - 1) { auto *s = new QTreeWidgetItem(it, QStringList(QString::fromUtf8(SM_STOP_TEXT))); s->setIcon(0, Icons::icon(QString::fromUtf8(SM_STOP_ICON))); s->setData(0, ROLE_SMK, 6); s->setData(0, ROLE_SMI, i); }
+        }
         it->setExpanded(i < 512 && sm_psolid_open[i]);
     }
     for (int b = 0; b < nsbodies; b++) {                      /* bodies made here */
-        if (BODY_GONE(&sbodies[b])) continue;                 /* a Boolean's tool solid: hidden (sld_solid_is_tool); a deleted solid (sld_delete) */
+        if (!SM_LISTED(&sbodies[b])) continue;                /* a Boolean's tool solid: hidden (sld_solid_is_tool); a deleted solid (sld_delete); a solid whose first op failed at its regeneration stays (solid25.h nobody) */
         auto *it = new QTreeWidgetItem(tree_, QStringList("Solid")); it->setIcon(0, solid);
         it->setData(0, ROLE_SMK, 1); it->setData(0, ROLE_SMI, b);
         if (sm_sel_kind == 1 && sm_sel_idx == b) it->setSelected(true);
+        auto addStop = [&]() {                                /* HistDlg_addStop at the history position (core_ui sm_feat_stop); ours: the row acts as its solid's
+                                                                 (kind 1) - moving the bar (rolling back a solid made here) is not ported */
+            auto *c = new QTreeWidgetItem(it, QStringList(QString::fromUtf8(SM_STOP_TEXT))); c->setIcon(0, Icons::icon(QString::fromUtf8(SM_STOP_ICON)));
+            c->setData(0, ROLE_SMK, 1); c->setData(0, ROLE_SMI, b);
+        };
+        int stop = sm_feat_stop(b);
         for (int i = 0; i < nfeats && i < 4096; i++) if (feat_body[i] == b) {
+            if (i == stop) addStop();
             bool sel = sm_sel_kind == 2 && sm_sel_idx == i; char key[64]; sm_feat_icon(i, sel, key, sizeof key);
             auto *c = new QTreeWidgetItem(it, QStringList(QString::fromUtf8(sm_feat_text(i)))); c->setIcon(0, Icons::icon(QString::fromUtf8(key)));
+            { char ok[64]; if (sm_feat_overlay(i, ok, sizeof ok)) {           /* HistDlg_setOpFlags: the invalid overlay of a failed op */
+                QPixmap base = Icons::icon(QString::fromUtf8(key)).pixmap(16, 16); QPainter pt(&base);
+                pt.drawPixmap(0, 0, Icons::icon(QString::fromUtf8(ok)).pixmap(16, 16)); pt.end(); c->setIcon(0, QIcon(base)); } }
             c->setData(0, ROLE_SMK, 2); c->setData(0, ROLE_SMI, i);
             if (sel) c->setSelected(true);
         }
+        if (stop < 0) addStop();
         it->setExpanded(b >= 512 || sm_body_open[b]);
     }
     filling_ = false;
@@ -484,30 +516,66 @@ void PlanesManager::resizeEvent(QResizeEvent *e) {      /* default widths NOT DE
 }
 
 /* ------------------------------------------------------------------------------------------------ Levels */
-/* Levels manager tab - levels_ui.inc: opmanres dialog 459 "Levels" (decomp/mastercam_levels.c): list 1390, columns
-   FUN_1802491d0: opmanres 1979 "Number", 3273 "Visible", 1948 "Name", 3275 "Entities", 3274 "Level Set"; rows = the used
-   levels with their entity counts and names (the level record, mcam_load.h). NOT DECODED: level sets, the Visible mark, the main-level
-   marker, the Level Manager's own row set; the form
-   under the list (Number 1359 / Name 1313 / Level set 1315 / Display 1363-1366) is greyed. */
+/* Levels manager tab - opmanres dialog 459 "Levels" = CSelLevel in manager mode (DAT_1809af313 = 0; formats/level_picker.md
+   "Level Manager"; decomp/level_picker): list 1390, columns FUN_1802491d0: opmanres 1979 "Number", 3273 "Visible", 1948 "Name",
+   3275 "Entities", 3274 "Level Set"; a row (FUN_18047d890 d4.txt 828-878) = the number, the Visible mark (isVisible), the name and
+   the level set (the stored name split on '~', FUN_1804788a0), LevelData::getEntityCount. Rows = the Display radio's filter
+   (FUN_18047c950; the radio is the list_level global shared with the picker; core_ui level_list_rows). Column 0's image: 0x65bc
+   for the main level, 0x65bd for the others (image list d4.txt 459-473, LVN item image local_e4 = level == main_level d4.txt
+   163); the main level's row filled 0x00FFFF (yellow), 0x00FF00 when selected (CDC::FillSolidRect, d4.txt 232-239).
+   The form: Number 1359 = the main level (FUN_18047b6b0 d3.txt 247: MCLong::Init(main_level)); Enter / focus out = FUN_180477e30
+   (core_ui level_mgr_set_main); Name 1313 = the main level's name, every edit renames the Number's level (FUN_180477b20,
+   core_ui level_mgr_rename). NOT DECODED / NOT PORTED (greyed): Level set 1315 (its Enter posts UWM_ENDLABELEDIT to the row,
+   FUN_180476d80), the in-place edits, the toolbar, the "main level visible" / "only main visible" check boxes, the right-click
+   menus, the Delete key. */
 LevelsManager::LevelsManager(QWidget *p) : QWidget(p) {
     auto *v = new QVBoxLayout(this); v->setContentsMargins(2, 2, 2, 2);
     tab_ = new QTableWidget(0, 5, this);
     tab_->setHorizontalHeaderLabels({ "Number", "Visible", "Name", "Entities", "Level Set" });
     tab_->verticalHeader()->hide(); tab_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tab_->setSelectionBehavior(QAbstractItemView::SelectRows); tab_->setSelectionMode(QAbstractItemView::SingleSelection);   /* LVS_EX_FULLROWSELECT (style 0x21, d4.txt 475) */
+    tab_->setIconSize(QSize(16, 16));
     v->addWidget(tab_, 1);
     /* NM_CLICK on the Visible cell without Ctrl / Shift (FUN_1804775c0 -> FUN_180479960 column 1): toggle (core_bridge qc_level_vis_click) */
     connect(tab_, &QTableWidget::cellClicked, this, [this](int r, int c) {
         if (c != 1 || (QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) return;
         QTableWidgetItem *n = tab_->item(r, 0); if (!n) return;
         qc_level_vis_click(n->text().toInt()); refresh(); emit levelsChanged(); });
+    connect(tab_, &QTableWidget::itemSelectionChanged, this, [this] { if (!filling_) refresh(); });   /* the main row's fill follows the selection */
     auto *form = new QWidget(this); auto *g = new QGridLayout(form); g->setContentsMargins(4, 4, 4, 4);
     static const char *lab[3] = { "Number:", "Name:", "Level set:" };
-    for (int k = 0; k < 3; k++) { g->addWidget(new QLabel(lab[k]), k, 0); auto *e = new QLineEdit; e->setReadOnly(true); g->addWidget(e, k, 1); }
+    for (int k = 0; k < 3; k++) {
+        g->addWidget(new QLabel(lab[k]), k, 0); auto *e = new QLineEdit; g->addWidget(e, k, 1, 1, 3);
+        (k == 0 ? num_ : k == 1 ? name_ : set_) = e;
+    }
+    connect(num_, &QLineEdit::editingFinished, this, [this] { if (!filling_ && num_->isModified()) commitNumber(); });   /* EN_KILLFOCUS / Enter, EM_GETMODIFY */
+    connect(name_, &QLineEdit::textEdited, this, [this](const QString &t) { if (!filling_) nameEdited(t); });   /* EN_UPDATE of a modified edit */
+    set_->setEnabled(false); set_->setToolTip("Level set: NOT DECODED (FUN_180476d80)");
     static const char *disp[4] = { "Used", "Named", "Used or named", "Range" };
     g->addWidget(new QLabel("Display:"), 3, 0);
-    for (int k = 0; k < 4; k++) g->addWidget(new QRadioButton(disp[k]), 3 + k, 1);
-    form->setEnabled(false);
+    for (int k = 0; k < 4; k++) {
+        radio_[k] = new QRadioButton(disp[k]); radio_[k]->setAutoExclusive(false); g->addWidget(radio_[k], 3 + k, 1, 1, 3);
+        /* the radio handlers (d2.txt 398-465): list_level = the index, the rows rebuilt, the range edits enabled only for Range */
+        connect(radio_[k], &QRadioButton::clicked, this, [this, k] { if (filling_) return; ldlg_radio = k; refresh(); });
+    }
+    lo_ = new QLineEdit; hi_ = new QLineEdit; g->addWidget(lo_, 7, 1); g->addWidget(hi_, 7, 2);
+    /* 744 / 301: a changed value on kill focus rebuilds the list (FUN_180476e20 d2.txt 920-946); low >= 1, high <= 2e9 */
+    connect(lo_, &QLineEdit::editingFinished, this, [this] { if (filling_ || ldlg_radio != 3) return; snprintf(ldlg_lo_t, 16, "%s", lo_->text().toUtf8().constData()); ldlg_range_commit(0); refresh(); });
+    connect(hi_, &QLineEdit::editingFinished, this, [this] { if (filling_ || ldlg_radio != 3) return; snprintf(ldlg_hi_t, 16, "%s", hi_->text().toUtf8().constData()); ldlg_range_commit(1); refresh(); });
     v->addWidget(form);
+}
+void LevelsManager::commitNumber() {
+    QByteArray t = num_->text().toUtf8();
+    if (level_mgr_set_main(t.constData())) { scene_reupload(); overlay_dirty = 1; }
+    num_->setModified(false); refresh(); emit levelsChanged();
+}
+void LevelsManager::nameEdited(const QString &t) {
+    int n = num_->text().toInt(); if (n <= 0) return;
+    /* FUN_180477b20: only when the Number's level has a row in the list (the loop over the rows' column 0) */
+    bool row = false; for (int r = 0; r < tab_->rowCount(); r++) if (tab_->item(r, 0) && tab_->item(r, 0)->text().toInt() == n) row = true;
+    if (!row) return;
+    level_mgr_rename(n, Cp1252::fromQ(t).constData());
+    refresh(); emit levelsChanged();
 }
 void LevelsManager::resizeEvent(QResizeEvent *e) {      /* default widths FUN_180247e90, u = list width / 40: Number 7u, Visible
                                                            6u, Name width - 32u, Entities 8u, Level Set 7u */
@@ -521,18 +589,44 @@ void LevelsManager::resizeEvent(QResizeEvent *e) {      /* default widths FUN_18
     });
 }
 void LevelsManager::refresh() {
-    int counts[256]; qc_level_counts(counts);
+    filling_ = true;
+    level_list_state();
+    int selLevel = -1; if (tab_->currentRow() >= 0 && tab_->item(tab_->currentRow(), 0) && !tab_->selectedItems().isEmpty()) selLevel = tab_->item(tab_->currentRow(), 0)->text().toInt();
     tab_->setRowCount(0);
-    for (int l = 0; l < 256; l++) if (counts[l]) {
-        int r = tab_->rowCount(); tab_->insertRow(r);
-        tab_->setItem(r, 0, new QTableWidgetItem(QString::number(l)));
+    static int rows[4096]; int nr = qc_loaded() ? level_list_rows(ldlg_radio, -1, rows, 4096) : 0;
+    static const QIcon icMain(Icons::icon("#file:opmanres_BMP_26044.png", 16, 16)), icOther(Icons::icon("#file:opmanres_BMP_26045.png", 16, 16));
+    for (int k = 0; k < nr; k++) {
+        int l = rows[k], r = tab_->rowCount(); tab_->insertRow(r);
+        char nm[0x134], st[0x134]; level_name_split(l, nm, sizeof nm, st, sizeof st);
+        auto *n = new QTableWidgetItem(l == geo_level ? icMain : icOther, QString::number(l)); tab_->setItem(r, 0, n);
         {   /* the Visible mark (FUN_180249e00(row, 1, isVisible), LevelListCtl d4.txt 864-865); its glyph (the custom draw) NOT
                DECODED: a check state here */
-            auto *it = new QTableWidgetItem; it->setFlags(Qt::ItemIsEnabled); it->setCheckState(qc_level_visible(l) ? Qt::Checked : Qt::Unchecked);
+            auto *it = new QTableWidgetItem; it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable); it->setCheckState(qc_level_visible(l) ? Qt::Checked : Qt::Unchecked);
             tab_->setItem(r, 1, it); }
-        tab_->setItem(r, 2, new QTableWidgetItem(QString::fromLatin1(qc_level_name(l))));   /* LevelData::getName (the part's level record) */
-        tab_->setItem(r, 3, new QTableWidgetItem(QString::number(counts[l])));
+        tab_->setItem(r, 2, new QTableWidgetItem(Cp1252::toQ(nm)));
+        tab_->setItem(r, 3, new QTableWidgetItem(QString::number(level_ent_count(l))));
+        tab_->setItem(r, 4, new QTableWidgetItem(Cp1252::toQ(st)));
+        if (l == geo_level) { QColor bg = l == selLevel ? QColor(0, 255, 0) : QColor(255, 255, 0); for (int c = 0; c < 5; c++) { tab_->item(r, c)->setBackground(bg); tab_->item(r, c)->setForeground(Qt::black); } }
+        if (l == selLevel) tab_->selectRow(r);
     }
+    if (!num_->hasFocus()) { num_->setText(qc_loaded() ? QString::number(geo_level) : QString()); num_->setModified(false); }
+    if (!name_->hasFocus()) { char nm[0x134] = "", st[0x134] = ""; if (qc_loaded()) level_name_split(geo_level, nm, sizeof nm, st, sizeof st); name_->setText(Cp1252::toQ(nm)); set_->setText(Cp1252::toQ(st)); }
+    for (int k = 0; k < 4; k++) radio_[k]->setChecked(ldlg_radio == k);
+    lo_->setText(QString::number(ldlg_lo)); hi_->setText(QString::number(ldlg_hi)); lo_->setEnabled(ldlg_radio == 3); hi_->setEnabled(ldlg_radio == 3);
+    filling_ = false;
+}
+bool LevelsManager::testSet(const QString &key, const QString &v) {
+    if (key == "num") { num_->setFocus(); num_->setText(v); num_->setModified(true); emit num_->editingFinished(); num_->clearFocus(); return true; }
+    if (key == "name") { name_->setFocus(); for (int i = 1; i <= v.size(); i++) { name_->setText(v.left(i)); emit name_->textEdited(name_->text()); } name_->clearFocus(); return true; }
+    if (key == "radio") { radio_[qBound(0, v.toInt(), 3)]->click(); return true; }
+    return false;
+}
+void LevelsManager::dump() const {
+    printf("    lmgr number '%s' name '%s' set '%s' radio %d\n", num_->text().toUtf8().constData(), name_->text().toUtf8().constData(), set_->text().toUtf8().constData(), ldlg_radio);
+    for (int r = 0; r < tab_->rowCount(); r++)
+        printf("      lmrow %s vis %d name '%s' ents %s set '%s'%s\n", tab_->item(r, 0)->text().toUtf8().constData(), tab_->item(r, 1)->checkState() == Qt::Checked,
+               tab_->item(r, 2)->text().toUtf8().constData(), tab_->item(r, 3)->text().toUtf8().constData(), tab_->item(r, 4)->text().toUtf8().constData(),
+               tab_->item(r, 0)->text().toInt() == geo_level ? " main" : "");
 }
 
 /* ------------------------------------------------------------------------------------------------ Recent Functions */

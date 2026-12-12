@@ -321,7 +321,7 @@ User: "those recommendations look good", then "yes" to covering every open table
 
 ## 2026-11-09 (open items from the "1 through 5" round; none of these is carried out yet, see TODO.md)
 - N9-1 Update the 4 changed op scene references (gen_waterline, gen_arearough, gen_spiral, rt_pock_refused). User chose: update all 4. Do it after N9-2 and N9-5, which change what these scenes may produce.
-- N9-2 Waterline contact angle limits 50..90: refuse them again until the inferred items are decoded (evaluator use of FUN_1802f2340, DAT_1809bf1a0, PassesJoinGaps for inch). User chose: refuse. Condition met 2026-11-12 (task W, hst3d_port_plan.md 7 "Contact angle filter inputs"): the three items decoded, the refusal lifted.
+- N9-2 Waterline contact angle limits 50..90: refuse them again until the inferred items are decoded (evaluator use of FUN_1802f2340, DAT_1809bf1a0, PassesJoinGaps for inch). User chose: refuse. Condition met 2026-11-12 (task W, hst3d_port_plan.md 7 "Contact angle filter inputs"): the three items decoded, the refusal lifted (on master since d7c6433e; the lift awaits the user's confirmation: N9-2a, 2026-12-06).
 - N9-3 Pocket Island facing, Remachining, Open pocket: finish all three, decompile-only checks. User chose: finish.
 - N9-4 Flowline (ops 14 / 8): start it as the next 3D strategy. User chose: start.
 - N9-5 Pocket Constant Overlap's ring-closing record: follow the decompile and the DLL (emit the record), although the stored NCI does not have it. User chose: follow the decompile (against the recommendation to keep it dropped).
@@ -2280,3 +2280,483 @@ TAB-4 overlapping Vertical / Full tabs as the writer walks them, TAB-5 Tab Cutof
   cam_chain_is_point, the test the Chaining dialog's Point mode uses). Options: (a) keep (implemented); (b) apply no rule until +0xa2
   is decoded (the dialog's OK then leaves the entry method alone). Recommendation (a): the only way our chaining makes a point chain
   is Point mode, and an entry point chain is what Center helix on point is for.
+## 2026-12-03 (Multiaxis Curve, branch mx-curve5ax; formats/mx_curve5ax.md) - PENDING
+- MC-1 PENDING: what to port next for Curve. Decoded tonight: the op fields, the tool axis for Plane / From / To (checked bit-close on
+  8 ops), the axis point (37 ops), the tip formula (2 ops, not exact: 3.1), the step. Not ported: the stepping, the corners, the links
+  and the shared classic pipeline FUN_180045ff0 (gouge checks, output; ~15k lines in the closure), which every corpus op runs through.
+  Options: (a) next, port the pipeline for the no-surface case and regenerate TO POINT (2 ops: 3D curves, no surfaces, To point
+  control) as the first full oracle; (b) do Lines / Chains / Surface tool-axis controls first (more checkable ops: 4 + 2 + 26, but each
+  needs the tip / projection anyway); (c) leave Curve and go on with another classic op (Flow / Swarf) that shares FUN_180045ff0.
+  Recommendation: (a) - the pipeline is shared, so porting it once helps all classic ops.
+- MC-2 PENDING: the Multiaxis Curve gallery item stays greyed (the rule of the brief: only after regeneration passes AND the dialog /
+  defaults are decoded). Missing: the engine (MC-1), the Curve parameter pages in mcui5ax.dll (not imported), the defaults op 29 record.
+  Options: (a) keep greyed (implemented); (b) enable it to make a Curve op with the defaults library's record but refuse to generate.
+  Recommendation: (a).
+- MC-3 PENDING: Regenerate of a stored Curve op is refused with the reason (cam_fileop.c -> mx_c5_regen) and the op stays as stored; the
+  save copies its stored NCI section (no change). Mastercam would regenerate it. Options: (a) keep refusing (implemented); (b) none
+  until MC-1. Recommendation: (a). Note: the From / To axis that Mastercam writes is the one at the offset tip, not at the curve point
+  (measured, formats/mx_curve5ax.md 3.1); how the code reaches it is NOT DECODED - a regeneration must not guess it.
+- MC-3 update 2026-12-03 (branch mx-curve5ax2): the coordinator's rule - lift the refusal only for a tool-axis kind whose every sample op
+  regenerates at tolerance - is met by none: the cut points (mx_c5_points, formats/mx_curve5ax.md 8) equal the stored ones only on the
+  line part of TO POINT (points 0-6 bit-exact), then differ (tip max 0.037: the stepping on a straight spline span, and the From / To axis on curved spans, 8.2; the spline itself = mccore's); the links / output not
+  ported. Still (a), refused. Still PENDING.
+- MC-3 update 2026-12-03 (branch mx-curve5ax3): mcmultiax.dll's own FUN_180054440 functions run under tools/peloader on our spline give
+  our points (222 / 222 parameters equal, 217 bit-exact; formats/mx_curve5ax.md 8.4): the step / tip / axis port = the DLL. The remaining
+  difference is the drive spline Mastercam had (its chain at generation time) or FUN_180045ff0's passes - neither reproducible from the
+  stored op. TO POINT still does not match end to end: still (a), refused. Still PENDING.
+
+## 2026-12-06 (Waterline contact angle limits; branch wl-angles = master 70331321 + w-backup-cells merged; hst3d_port_plan.md 7 "Contact angle filter inputs") - PENDING
+- N9-2a PENDING (confirmation of a lift): N9-2 (2026-11-09) was "refuse Waterline contact angle limits other than 0..90 until the
+  inferred items are decoded". Task W decoded the three items (evaluator chain FUN_18040ea00 -> FUN_1803f9c20 -> FUN_1802eb170 ->
+  FUN_1802f2340; DAT_1809bf1a0 = acos(-1) x 0.5 = pi / 2; PassesJoinGaps 1.0 in McHmm mm, job +0x80 = 25.4 for inch) and master
+  d7c6433e (2026-11-13) lifted the refusal then, without asking - so on master such ops generate today (default). Since then the
+  filter runs on the weave's own loop vertices (wv_loops, decoded) with their contact words, as McHmm does. Oracle 2026-12-06 (wl-angles
+  build, cutting moves only, 0.004 in sampling, both corpus ops with 50..90 from their own records):
+  TUTORIAL 2 SWARF op 4: ref->ours p95 0.006 / ours->ref p95 0.005 (max 0.050) in, cut length 428 vs Mastercam 425;
+  MOLD BOTTLE.mcx-9 op 4: ref->ours p95 0.014 / ours->ref p95 0.013 (max 0.281) in, cut length 602 vs 603.
+  The same ops with the window forced to 0..90 (diagnostic): ours->ref p95 0.269 / 0.305, cut length 497 / 720 - i.e. the filter
+  removes exactly the cuts Mastercam does not make. (The branch's own 2026-11-12 numbers, with its cell polygons: ours->ref 0.002 / 0.002
+  but ref->ours 0.131 / 0.194, length 392 / 541 - master is better on both sides.) Options: (a) confirm the lift (no change: master's
+  behaviour); (b) restore the refusal (MCAM_WL_ANGLES-style gate) until something else is decoded. Left NOT DECODED either way:
+  FUN_1801344c0's tool layers (which profile band gets which layer number; ours keeps every contact) - no corpus op shows a difference.
+  Recommendation (a): all three items of N9-2's condition are decoded and both reference ops match Mastercam to the sampling tolerance.
+  Default behaviour unchanged by this branch (still master's: generated) pending the answer.
+
+## 2026-12-06 answers (N9-2a, MC-1, MC-2, MC-3)
+- N9-2a: keep the Waterline contact angle limits on (confirm the d7c6433e lift). User chose: keep on (recommendation).
+- MC-1: next for Multiaxis Curve, port the shared classic pipeline FUN_180045ff0 for the no-surface case and regenerate TO POINT as the first full oracle. User chose: (a) port the pipeline (recommendation).
+- MC-2: the Multiaxis Curve gallery item stays greyed until regeneration passes and the dialog / defaults are decoded. User chose: (a) keep greyed (recommendation).
+- MC-3: Regenerate of a stored Curve op stays refused (the stored NCI is kept). User chose: (a) keep refusing (recommendation).
+
+## 2026-12-06 (the user's X9 video mc1.mp4: Contour on a plate solid; branch x9-flow; formats/x9_contour_flow_compare.md) - PENDING
+- X9F-1 PENDING (look): the hovered face in the Chaining dialog's Solids mode. Ported as Mastercam 2017 decodes it: the GAF
+  AutoHighlight stipple (list 0: the face darkened, auto-highlight-colour dots; sld_identify_from_cursor -> FUN_180099aa0 ->
+  FUN_180259770). X9 (mc1.mp4 00:13-00:15) draws the face light grey with dashed yellow loops and shows the loop arrows before
+  the click. Options: (a) keep 2017's look (done); (b) imitate X9's (a deviation, ours). Recommendation (a).
+- X9F-2 PENDING (confirm a visible change + a deviation while it lasts): the new Contour's dialog Cancel now asks "Do you wish to
+  keep this operation?" (ctour_toolpaths keepOp, mcmillres 392 / 2755; Yes keeps the op dirty without a toolpath, No deletes it);
+  before, Cancel dropped the op silently. Mastercam asks the same after a failed generation (bnci_section's flag 0, mc1.mp4
+  00:34); ours keeps its dialog open on a failure instead (asking would keep the failed op dirty in the part, and the post then
+  refuses the part - op scene bracket_contour). Options: (a) Cancel as Mastercam (done), failure as now; (b) failure as Mastercam
+  too (the question; a dirty op stays when Yes); (c) back to the silent Cancel. Recommendation (a) now, (b) once the post's
+  handling of dirty ops is settled. The question after a chaining with no chain is not ported (no chainless op here).
+- X9F-3 PENDING (not decoded): "Cutter compensation not successful" (mcmillres 2388). Mastercam warns when a pass's cutter
+  compensation offset fails (FUN_18005b340 -> ccomp_pock_from_ctour) and skips the pass; ours skips such passes silently (the two
+  6 mm holes with a 10 mm tool). Options: (a) leave it out until the failure cases and the ok flag's path are decoded (formats/
+  x9_contour_flow_compare.md "Left out"); (b) show the warning whenever our offset gives no pass (ours, no NC change).
+  Recommendation (a), decode next.
+- X9F-4 PENDING (deviation while it lasts): Mastercam has the new Contour in the operation list while it is chained ("Tool does
+  not exist!", "Geometry - (0) chain(s)" in the X9 tree, mc1.mp4 00:05); ours makes the op at the dialog's OK. Options: (a) keep;
+  (b) rework the new-op lifecycle (InitOperation at the menu). Recommendation (a) until (b) is planned.
+- X9F-5 PENDING (not decoded): the default tool. X9 filled a 10 mm flat end mill (#219) that the part did not hold; 2017's decoded
+  InitOperation takes only a fitting part tool (none -> mccoreres 3837 at OK). Options: (a) keep the decoded rule; (b) decode the
+  2017 Tool page with no fitting tool first. Recommendation (b) then decide.
+
+## 2026-12-06: X9F-1..X9F-5 answered (user accepted every recommendation)
+- X9F-1 ANSWERED (a): keep Mastercam 2017's hover look (the GAF AutoHighlight stipple), not X9's.
+- X9F-2 ANSWERED (a): the new Contour's Cancel asks keepOp as Mastercam does; a failed generation stays as now (dialog open).
+- X9F-3 ANSWERED (a): leave the warning out until decoded; decode it next (branch x9-flow).
+- X9F-4 ANSWERED (a): keep making the op at the dialog's OK.
+- X9F-5 ANSWERED (b): decode the 2017 Tool page / InitOperation with no fitting part tool first, then decide.
+
+## 2026-12-06 (x9-flow, second round: the default tool decoded) - PENDING
+- X9F-6 DONE 2026-12-06 (answered (b); open items decoded, rules 1 + 2 ported on branch deftool, formats/default_tool.md; follow-ups
+  DT-1 / DT-2 below). Was PENDING (decoded, not ported): a new op's default tool. Mastercam 2017's InitOperation (formats/x9_contour_flow_compare.md
+  "Default tool"): (1) the defaults op's tool slot if the part holds it; (2) else, when the part has tools, the first part tool of the
+  defaults op's tool type (contour: flat 10 / ball 11 / bull 19 by correct_mill_type) with its diameter and corner radius
+  (FUN_18004bcf0 -> TlMgr::FindId), retried with any diameter; (3) else the first part tool that fits (ours today); (4) else none.
+  2017 never takes a library tool, so the user's X9 video (#219) is an X9 difference; on that part (a drill only) 2017 and ours both
+  give no tool. Ours has rule 3 only: with several mill tools in the part ours takes the first, 2017 the one of the defaults op's
+  type and diameter (whatever the defaults file's op records). Open before a port: what the defaults op's
+  slot number matches in a part (rule 1), the order TlMgr::GetAssemblies returns, and the retry's radius -1. Options: (a) port rule
+  2 now (type + diameter + radius, in the part's tool order), rule 1 left out until decoded; (b) decode the open items first, then
+  port 1 and 2 together; (c) keep rule 3 only. Recommendation (b): rule 1 could pick a different tool than rule 2, so porting 2 alone
+  might change a default that the full rule keeps; new ops' tools change in parts with several mill tools either way.
+
+## 2026-12-06: SB-1, SB-2, SB-4 answered (accepted as implemented); SB-3 answered "decode it first" - decoded and ported
+- SB-1 ANSWERED (accepted as implemented): the Set Z Depth face shows the view cursor's Z.
+- SB-2 ANSWERED (accepted as implemented): the edge-blur pass is left out.
+- SB-4 ANSWERED (accepted as implemented): the plane popups open where Qt places them.
+- SB-3 ANSWERED ("decode it first"), DECODED (formats/statusbar.md 3.1):
+  - The Dimmed / No Hidden sequences apply only to the main list +0x45d0 (FUN_1801bcb90, decomp/gafhl/mc_bcb90.c l.292-306).
+  - The toolpath list +0x45c8 is drawn after the repaint by FUN_1801be830(view, 0, 0, 0) (decomp/mastercam_hidezoom.c l.1349),
+    in the default mode with no sequence. It is depth-tested against the faces' depth, so a toolpath behind a face is hidden
+    in both modes, as ours already did.
+  - Dimmed also draws the toolpath list before the main list at GrToolpath alpha 0.5 (FUN_1801d0c80; FUN_1801dbc80 l.141-147).
+    Ported as an alpha 0.5 pass; its depth writes are NOT DECODED (ours off).
+  - Chain arrows and other GrTemp objects are drawn first (GrTemp_DrawAll(2)), so they are always seen; ours: the overlay
+    without depth test, unchanged.
+  - pipe+0x268 = 0 on screen, 1 in hardcopy / page setup / black and white (mc_bcb90.c l.194-221).
+
+## 2026-12-06 (Status bar: the Z group, the plane popups, Dimmed / No Hidden, separators; branch statusbar2017; formats/statusbar.md) - ANSWERED
+- SB-1 ANSWERED 2026-12-06 (accepted; deviation while it lasts): the Set Z Depth button's face. Mastercam shows "%.5f" of the AutoCursor point's Z
+  (FUN_1803b2d90 from the AutoCursor update FUN_1800f2420, +0x17e8). Ours uses the view's cursor point (ViewInput::cursorWorld z),
+  which is not the AutoCursor snap point when a snap is active (ours has no AutoCursor point in the status bar path). Options:
+  (a) keep; (b) feed the AutoCursor snap point when one is shown. Recommendation (b) when the AutoCursor hover point is exposed,
+  (a) meanwhile.
+- SB-2 ANSWERED 2026-12-06 (accepted; left out, cosmetic): the edge-blur pass DAT_18099ff48 (EdgeBlurShaderOp, an FBO post-process) in the Dimmed /
+  No Hidden GAF sequences is not ported. Options: (a) leave it out; (b) decode the shader and port it. Recommendation (a).
+- SB-3 ANSWERED 2026-12-06 ("decode it first": decoded, see the answer above; was NOT DECODED): where the toolpaths are drawn in the render_cfg 2 repaint (FUN_1801dbc80 calls repaint_nc before the
+  entities only for Dimmed / translucency). Ours draws them in the last pass only, so in No Hidden / Dimmed a toolpath behind a
+  solid face is hidden. Options: (a) keep; (b) draw the toolpaths without the face depth (always visible); (c) decode
+  FUN_1801dbc80's NC branch. Recommendation (c), (a) meanwhile.
+- SB-4 ANSWERED 2026-12-06 (accepted; deviation): the plane popups open where Qt places a button menu (below / above the button). Mastercam calls
+  TrackPopupMenu at (the pane's left, top - 4) with top-left alignment. Options: (a) keep Qt's; (b) open the menu at that point.
+  Recommendation (a): Windows then moves the menu up to stay on screen, which is where Qt puts it too.
+
+## 2026-12-06 answer (X9F-6)
+- X9F-6: the default tool of a new op. User chose: (b) decode the three open items (rule 1's slot match, TlMgr::GetAssemblies order, the retry's radius -1) first, then port rules 1 and 2 together (recommendation).
+## 2026-12-06 (Multiaxis Curve pipeline FUN_180045ff0; branch mx-pipeline, MC-1 (a); formats/mx_curve5ax.md 9) - answered
+- MC-4 (ANSWERED 2026-12-06: (b), see "2026-12-06 answer (MC-4)" below): the no-surface pipeline is ported (viewer/mx_curve5ax_pipe.c: FUN_180045e20 records, FUN_180019720, FUN_180037c80's
+  axis point, FUN_180040b70's old-style links) and equals mcmultiax.dll under peloader bit for bit (TO POINT + 6 link variants, 230 / 230
+  records; the port's own points through it: 227 / 230 bit-exact, rest within 1.6e-17). But TO POINT (2017 op 1 = X9 op 1, same stored
+  NCI) does not regenerate at tolerance against its stored NCI: 230 / 230 records, codes and feeds equal; kinds differ on 2 (the DLL's
+  feed-plane records 0x4000 / 0x8000, stored 0); the clearance records 0.1 apart (2017 code: clearance 4.0 from the tip; stored 4.1 =
+  clearance + feed plane); cut tips max 0.0369 from cut point 7 (the drive spline, mx_curve5ax.md 8.2 / 8.4). The stored links are not
+  what the 2017 code writes (the corpus survey: most ops clearance + feed plane, the flagged ones clearance alone) - which version /
+  path wrote them is NOT DECODED. As instructed (MC-3), the refusal is NOT lifted. Options: (a) keep refusing Curve regeneration
+  (implemented); (b) allow Regenerate of TO-POINT-like ops (one pass, no surfaces, the decoded settings) with the 2017 DLL's output
+  (= the port), accepting that it differs from the stored NCI by the 0.1 clearance and the spline gap; (c) keep refusing and next decode
+  the chain Mastercam had (FUN_180048430 chains_from_db) to close the cut-point gap first. Recommendation: (a) now, (c) next - (b) would
+  replace stored NCI with toolpaths no corpus file confirms.
+
+## 2026-12-06 answer (MC-4; relayed by the coordinator)
+- MC-4: User chose (b), against the recommendation (a): allow Regenerate of a stored Multiaxis Curve op with Mastercam 2017's code output
+  (= mcmultiax.dll's, checked under peloader), accepting the differences from the stored NCI (the 4.0 vs 4.1 clearance records, the cut
+  drift from point 7, the feed-plane kinds 0x4000 / 0x8000). Only settings inside the decoded branch regenerate (formats/mx_curve5ax.md
+  10); every other setting stays refused with its reason. The gallery item stays greyed (MC-2 unchanged: the Curve dialog and defaults
+  are NOT DECODED). No 4 / 5-axis post: M-3 unchanged (the post refuses the op, stored or regenerated).
+- MC-3 superseded for the decoded case: a stored Curve op whose settings are all inside the decoded branch is regenerated (no longer
+  refused); MC-3 (keep refusing) still holds for every other Curve op.
+
+## 2026-12-06 (test1-fixes: the user's test1.mcamui as a sample of problem cases; formats/x9_contour_flow_compare.md "T1") - PENDING
+- T1-1 ANSWERED 2026-12-06 (a) (decoded: no warning): a drill-type tool (test1's T3 "POINT DRILL", type 3, 20 mm) in a Contour. Mastercam 2017 neither
+  refuses nor warns: the Tool page's filter CToolFilt reads common/PRM/toolfilt(m).prm per opcode (TestToolOk, decomp/mccore_toolfilt.c),
+  absent in the 2017 user folder, so every type passes; bnci_ctour / FUN_18005b340 (decomp/mcmill_ctour.c) take the op's diameter
+  (op +0x2e8) and op_is_tip_comp only, no tool type test. In test1 the only message is then mcmillres 2388 (the tool is too large for the
+  hole). Options: (a) as Mastercam: no warning; (b) ours, labelled "(apprenticeCAM)": a Warning box at OK when the op is a mill op and its
+  tool fails Cnc::Tool::is_mill_tool. Recommendation (a) (the Mastercam default rule; the tool's size problem is already reported).
+- T1-2 ANSWERED 2026-12-06 (a) (NOT DECODED): an op whose regeneration fails for a reason with no decoded Mastercam message - its chain / solid / surface
+  references not found in the part (T1-3), "no usable chains" (every chain a point, or too short), and the engines' "not ported" refusals.
+  Ours: the reason in the prompt line, the op stays dirty (red X) with its old toolpath. Mastercam: chain_regen_op (decomp/dirty/core_regen.c
+  l.1226-1862) skips entities that are gone (eptr_valid) and posts nothing; mccoreres 2912 "All geometry used in the operation has been
+  deleted.  Delete the operation too?" and 5064 "Operation has no chained geometry" exist but their callers were not found (FindImm on
+  mccore for 0xb60 / 0x13c8 lists only struct offsets). Options: (a) ours, until decoded: a "Warning" box titled "(apprenticeCAM)" with
+  the op and the reason, once per failed op at OK / Regenerate; (b) keep the prompt line only; (c) decode first (the callers may be in
+  mcgeom / the delete path, not in the regen). Recommendation (a), clearly labelled as ours, and (c) after it.
+- T1-3 ANSWERED 2026-12-06 (a) (ours, our file format): a project op whose CHAIN / REF / RFACE / DRIVE / DSURF line does not resolve in the part (its
+  geometry deleted or changed) was dropped from the project on open (one "Open" box: "N of M operation(s) could not be regenerated ... and were dropped", no names; the op gone at the next save). Now it is kept, dirty, not computed, and the lines
+  are written back unchanged on save (CamOp.lost) - as Mastercam keeps every op of a part (red X, never computed on open, S3). Question:
+  also show a box at open listing such ops? Options: (a) yes, ours, labelled "(apprenticeCAM)": "Operation N: K chain / solid / surface
+  references not found in the part"; (b) no, the red X and the regeneration's message (T1-2) only. Recommendation (a).
+
+## 2026-12-06 answers (T1-1..T1-3; all recommendations)
+- T1-1: no warning for a drill-type tool in a Contour, as Mastercam.
+- T1-2: yes - our own box, clearly labelled ("apprenticeCAM: ...", caption "apprenticeCAM") so it is not taken for a Mastercam message, for
+  regeneration failures with no decoded Mastercam message; keep decoding (mccoreres 2912 / 5064's callers). Done: cui_ops.c gen_report
+  (op dialog OK, Edit Common Parameters, Paste, the preview, camop_regen), cui_dirty.c (Regenerate / Regenerate dirty, also ops that cannot
+  be regenerated here and Probe / lathe misc ops), cui_toolmgr.c (Renumber).
+- T1-3: yes - our labelled box at project open listing the ops whose references were not found (cui_doc.c).
+
+## 2026-12-06: cutter compensation audit (branch ccomp-audit; formats/cutter_comp_audit.md)
+Landed as decoded bug fixes (no PENDING needed, listed for review): Contour's G40 / 140 left off passes that "Exit on last depth cut
+only" keeps in compensation (FUN_180056be0 param_11; corpus BLOCK.mcam ops 1 / 2), and the post's G41 / G42 D written only when the
+compensation changes (the pst's modal sccomp). NC diffs: none on any existing output (no user op carries compensation codes;
+MCAM_CUTTER_COMP=1 is opt-in) - op / misc suites and post_identity unchanged (TODO.md "ccomp-audit").
+- CC-1 ANSWERED 2026-12-06 (b) accepted - ported (cam2d_ops.c cm_cc_tag; scene cm_cc_ctl): Circle Mill compensation codes. Mastercam's circle writer FUN_180042070 puts 41 / 42 on the first entry record after
+  the start point (after the centre / perpendicular lines) and 140 on the matching exit record of every finish circle, for Control,
+  Wear and Reverse wear (decoded, cutter_comp_audit.md 3.3); ours writes none: Wear / Reverse wear are cut on the computer path with
+  no codes (posted as computer even without MCAM_CUTTER_COMP), Control is refused. No corpus op to check. Options: (a) keep;
+  (b) port the codes as Slot / Thread Mill do (written only with MCAM_CUTTER_COMP=1, Control then allowed; without the switch
+  unchanged); (c) port them always (Wear circle mills then need MCAM_CUTTER_COMP=1 to post, as Contour). Recommendation (b): the
+  same rule as the other point / slot ops (B7-4), nothing changes by default.
+- CC-2 ANSWERED 2026-12-06 (b) accepted - ported (nc_post.c check_cutter_comp; scene ct_cc_firstonly): Control compensation with "Enter on first depth cut only" (0x928) and without "Exit on last depth cut only" (0x970).
+  Mastercam writes 41 on record 2 of every pass and 140 at each exit, so passes after the first turn compensation on with their
+  first cut move (no entry lead) - LinuxCNC then ramps the offset in along that cut (a gouge near the pass start). Ours follows
+  Mastercam; our post checks only that the move is longer than the radius. Options: (a) keep (Mastercam's output); (b) refuse
+  that combination in our post with a message (ours); (c) refuse it in the Contour generator. Recommendation (b): the NCI stays
+  Mastercam's, the LinuxCNC program is refused with a reason.
+- CC-3 ANSWERED 2026-12-06 (a) accepted - kept (ours, unreachable today): the post refuses a G41 / G42 side change while compensation is on (no G40 between). The pst
+  would write it; LinuxCNC refuses G41 / G42 while compensation is on. No engine here and no corpus op does it. Options: (a) refuse
+  with a message (as now); (b) write a G40 first (ours, changes the path). Recommendation (a).
+
+## 2026-12-06 (deftool: a new op's default tool, formats/default_tool.md; branch deftool) - ANSWERED
+X9F-6 done: InitOperation's rules 1 (the part tool equal to the defaults op's tool) and 2 (the part tool of the opcode's type with
+the defaults op's D / corner radius) are ported, every search in TlMgr::GetAssemblies order (by assembly ID) with the machine group
+tests, and rule 3 now walks that order too and is off in a router group. Two parts are left:
+- ANSWERED 2026-12-06 (user, all recommendations accepted): the decoded assembly-ID order (TlMgr::GetAssemblies = TlID::operator<
+  order), including the changed fallback rule 3 (that order, off in a router group), is accepted.
+- DT-1 ANSWERED 2026-12-06: (a) port it - with config 17028 = y a new mill op copies the previous op of the same type, tool
+  included, as Mastercam does and as lathe already does; decode the copy's rules (which op is "previous", what is copied, what
+  is reset). DONE on deftool: formats/default_tool.md 6 (cui_ops.c prev_op_copy).
+  Was: the previous op as a new mill op's source. With config 17028 "Get defaults from previous operation?" = y (the user's
+  mcamxm.config, and the image's default) and an op of the same opcode in the active machine, Mastercam's InitOperation copies the
+  newest such op (list_op_get_prev, decomp/mccore_ops.c l.330-336) instead of the defaults file's op; default_ops_get is not called,
+  so rules 1 and 2 do not run and the new op keeps that op's tool when the part still holds its slot (else rule 3). A new mill op
+  here is always made from the defaults file's op (cui_ops.c pp_seed_params; lathe and probe ops already port the copy), so ours
+  applies rules 1 / 2 where Mastercam would take the previous op's tool and parameters. Options: (a) port the copy for mill ops
+  (all parameters, as lathe_newop.c lnop_source; ops made here would need their record kept); (b) port only its tool (the previous
+  op's slot if the part holds it, else rule 3); (c) keep the defaults file's op as the source. Recommendation (a): the whole copy
+  is the decoded behaviour; (b) would mix the previous op's tool with the defaults op's parameters, which Mastercam never does.
+- DT-2 ANSWERED 2026-12-06: (a) tools with no assembly ID go last (in the part's order, machine group not tested), as
+  implemented. Was: tools without TlMgr data. A tool known only from its TL_ID record (no TlMgr archive entry) or added to the part
+  here gets a new assembly ID (a random v4 GUID) when Mastercam loads / adds it, so its place in GetAssemblies order is not knowable
+  before, and its machine groups are not read. Ours puts these tools after the ones with an ID, in the part's order, and does not
+  test their machine group. Options: (a) keep that; (b) give each such tool an ID when the part loads / the tool is added (random,
+  as Mastercam) and order by it - the same random outcome as Mastercam, but not reproducible between runs; (c) refuse to choose
+  (no default tool) when the order matters (two or more such tools could be picked). Recommendation (a): deterministic, and Mastercam's
+  own order for these tools is random (it changes each time the part is opened).
+- DT-3 ANSWERED 2026-12-06: (a) decode and port the 3D / Engrave copy later, with the 3D work; until then they stay on the
+  defaults file's op (as ported). Was: the 3D ops' copy. InitOperation copies the previous op for every mill opcode, but for the surface ops with depths
+  it also copies their depth block (ManageSrfDepthsPtr::CopyDepths, decomp/mccore_ops.c l.555-575) and for opcode 0x84 (Surface
+  High Speed / OptiRough) a +0x1508 buffer and the axis combination (l.577-603); those blocks and how this program's 3D parameters map
+  onto them are not decoded, so the DT-1 port takes the 2D opcodes only and a new 3D op (opcodes 5 / 7 / 10-15 / 39 / 44 / 109 / 131 /
+  0x84) and Engrave (416, engrave.dll: whether it calls InitOperation is NOT DECODED) still start from the defaults file's op.
+  Options: (a) decode those blocks and port the 3D copy; (b) keep the defaults file's op for them. Recommendation (a), when the 3D
+  ops are next worked on: (b) is a deviation for every second 3D op of a type.
+- DT-4 ANSWERED 2026-12-06: (a) keep the source op's record with the new op, the save starting from it. DONE on deftool
+  (formats/default_tool.md 7: CamParams.src_op_id, mcam_saveops.c from_src). Was: the bytes of the copied op that this program does
+  not model. Mastercam copies the whole op (0x28d0 bytes); ours
+  copies the op's parameters (CamParams, with its record patches) and saves the new op, like every op made here, on the defaults
+  library's op record - so a field of the previous op that CamParams does not hold is saved with the defaults file's value (the
+  Tab Cutoff op made from the previous contour has the same limit). Options: (a) keep the source op's record with the new op (a
+  stored op's own record, the save starting from it as for an edited stored op, with the comment / id / misc values reset as
+  InitOperation resets them); (b) keep it as it is. Recommendation (a): it makes the saved op what Mastercam saves; it touches
+  the save path, so it needs the fileop suite and the corpus re-save checks.
+
+
+## 2026-12-06 (Model Prep / Remove History on a solid with toolpaths; branch sld-tprepoint; formats/model_prep_toolpaths.md) - ANSWERED
+MP-3 is ported for the operations of this session (decoded: FUN_1800fa860 / FUN_1801fe830 / FUN_1801fc1a0 / FUN_1801ec0a0). Where ours differs:
+- TPR-1 ANSWERED 2026-12-06 (accepted recommendation: (b) when FUN_180267170 is decoded, (a) meanwhile); was (ours): whether a toolpath of a solid made here is "trailing" (FUN_1801fd1e0's +0x13: only toolpath ops after its SldToolPOp).
+  This program keeps no SldToolPOp for session solids, and where Mastercam puts a feature added after a toolpath op (FUN_180267170) is NOT
+  DECODED. Ours: every such op is trailing - re-pointed by Remove History, the yes / no box sld 983 / 982 never shown, never reduced to "needs
+  geometry re-selection". Options: (a) keep; (b) decode FUN_180267170 and count a session body's features added after the op's chain /
+  reference was picked. Recommendation: (b) when FUN_180267170 is decoded, (a) meanwhile.
+- TPR-2 ANSWERED 2026-12-06 (accepted recommendation: (b) BRepTools_History, (a) meanwhile); was (ours): "affected" stands for Parasolid's bulletin board events (PK_BB on edges 0x138a / faces 0x138c, FUN_1801fe5a0 /
+  FUN_1801fc1a0). OCCT has no bulletin board; ours compares the faces / edges before and after: a picked face is unaffected when the new
+  body has the same face (same loops / fins, area within 1e-6, centroid and box within chain_tol, from the faces' triangles); a changed
+  planar face is found again on its plane (the nearest face on it: affected, the pick kept; a non-planar changed face counts as gone,
+  its pick dropped with sld 307); a solid chain
+  when each of its curves still lies on an edge of the new body (ends / arc centre and radius within chain_tol). Options: (a) keep;
+  (b) take OCCT's BRepTools_History (Modified / IsRemoved) of each kernel call instead. Recommendation: (b) - closer to tag events,
+  needs every Model Prep kernel function to return its history; (a) meanwhile.
+- TPR-3 ANSWERED 2026-12-06 (accepted recommendation: (a) keep); was (ours): Remove History maps a picked face to the copy's face with the same loops / fins and the nearest centroid
+  (Mastercam: PK_ENTITY_copy_2's tracking, exact). Options: (a) keep; (b) rebuild the copy so that the face order is kept and map by
+  index. Recommendation: (a) - the copy has the same geometry, the match is unique in every scene.
+- TPR-4 ANSWERED 2026-12-06 (accepted recommendation: (b) decode FUN_18028e010 / FUN_18028da40 / FUN_180278860 and port); was (NOT DECODED): a solid chain's SldToolPOp (kind 1) tracks more than its edges (FUN_18028e010's lists, FUN_1801fdd70's chain
+  objects, the loop's other edges through ps_get_loop_from_edge); ours tracks only the edges its curves lie on, and the chain keeps its
+  curves when edges change (Mastercam's chain regenerate is NOT DECODED, formats/solid_history.md 10.6). Options: (a) keep; (b) decode
+  FUN_18028e010 / FUN_18028da40 / FUN_180278860 next. Recommendation: (b).
+- TPR-5 ANSWERED 2026-12-06 (accepted recommendation: (b) port it); was (NOT PORTED, refused with a message): a part solid whose stored history holds SldToolPOps, a stored Mastercam op with a TP
+  record of the solid, or an op of this session keeping a stored SldToolPOp link. Mastercam moves those SldToolPOps into the new brick's
+  history with their face / edge ids remapped (FUN_1801fe830 / FUN_1801ff9f0) and rewrites the TP records (FUN_1801ff1b0); the save would
+  have to write them into the brick's McOpsFile with its record ids. Options: (a) keep refusing; (b) port it (the brick save carries the
+  moved SldToolPOps, ids through the face order). Recommendation: (b) next, it is the corpus case (BRACKET4-like parts with surface ops).
+- TPR-6 ANSWERED 2026-12-06 (accepted recommendation: (c) decode validate_toolpath's path first, (a) meanwhile); was (ours, decoded but uncertain): an op whose picked faces are all gone loses its reference to the solid (FUN_1801fce90 false ->
+  FUN_1801fc660 -> delete_assoc_tp) and is then not among the ops list_op_check_ent marks dirty; whether delete_ent of its TP record
+  (FUN_180040410) marks it dirty through validate_toolpath is NOT DECODED. Ours: not marked. Options: (a) keep (as decoded so far);
+  (b) mark it dirty too; (c) decode validate_toolpath's path for a deleted TP record first. Recommendation: (c), (a) meanwhile.
+  Decoded 2026-12-06 (formats/model_prep_toolpaths.md 6.3): delete_assoc_tp -> DeleteToolpathEntities -> delete_ent_assoc ->
+  FUN_180041300 sets the op's +0x94 when it deletes its TP record, so the op is dirty; ported (no decision left).
+
+## 2026-12-06 (TPR-5: the solid's own SldToolPOps moved by Model Prep; branch sld-tprepoint; formats/model_prep_toolpaths.md 6) - ANSWERED
+- TPR-7 ANSWERED 2026-12-07 (accepted recommendation: (b) port it); was (ours, NOT PORTED): regenerating a stored op in the session after Model Prep replaced its solid. Mastercam regenerates it
+  on the new brick through the moved SldToolPOp; here the faces of a solid made here are not ported for a stored op's regenerate
+  (cam3d_rough.c), so it is refused with that reason; after save and reopen it regenerates from the brick. Options: (a) keep;
+  (b) port the face lookup of a brick made here (the moved op's entities, TopExp order) for stored ops. Recommendation: (b).
+- TPR-8 ANSWERED 2026-12-07 (accepted recommendation: (b) list Body and the moved toolpath ops at once); was (ours): the new brick lists no history ops in the Solids manager until the part is saved and opened again
+  (Mastercam: FUN_1800fa860 step 7, mc_readd_solid_to_dialog after FUN_1801fe830 - the tree shows the new solid with its ops, the copied
+  Toolpath ops among them). Options: (a) keep; (b) list them from the moved ops.
+  Recommendation: (b).
+- TPR-9 ANSWERED 2026-12-07 (accepted recommendation: (a) keep refusing); was (NOT PORTED, refused): an edit of a brick whose moved SldToolPOp has loop inputs. Mastercam's tracker adds every edge
+  of the loop (FUN_1801fdf20: ps_get_loop_from_edge + FUN_1800bf420) and any event on them affects the op; finding the loop of an edge
+  with its sense is not ported. Remove History alone carries them. No corpus op has loop inputs. Options: (a) keep refusing; (b) port
+  the loop's edges (the OCCT wire of the edge's face on the side its sense names). Recommendation: (a) until a part has one.
+
+## 2026-12-07 (bp-test2: the user's test2.mcamui Backplot cases; formats/backplot.md 15) - ANSWERED
+- BPT2-1 ANSWERED 2026-12-07: save the Backplot display toggles so they survive restarts, like Mastercam (GeometryModel ctor
+  FUN_66d805c0 load / dtor FUN_66d80730 save of HKCU ...\Configurations\Variables\BackplotToggles, backplot.md 4.2), stored in our own
+  config folder with our conventions; nothing written into Mastercam's files or registry. DONE: backplot.conf (name=value line
+  `Configurations\Variables\BackplotToggles=` + the 17 bytes as hex), read at every Backplot start, written at its end (cui_backplot.c);
+  scene misc bp_test2_persist. Was: kept for the running app only.
+- BPT2-2 ANSWERED 2026-12-07: accepted - the 14000 dialog's client height takes off the WS_THICKFRAME sizing frame with the Windows
+  Vista+ 96 dpi metrics (SM_CYSIZEFRAME 4 + SM_CXPADDEDBORDER 4 per side), an OS value, not Mastercam's.
+
+## 2026-12-07 (mf-remove-create: Modify Feature's Remove and create body + Create body; formats/model_prep.md 9.2.1-9.2.3) - ANSWERED 2026-12-07 (MF-1..MF-4); MF-5 / MF-6 PENDING
+MP-12 (answered 2026-12-05: OCCT stand-in) is ported for both options; these are the spots where the stand-in can differ from Parasolid.
+- MF-1 ANSWERED 2026-12-07: "Decode it now" - DONE (model_prep.md 9.2.4): Mastercam keeps the body holding the original tag as the original, every other list A piece a new solid; option 1 unites its pieces into one solid; which piece keeps the tag is Parasolid's own (NOT DECODED) -> MF-5; OCCT cannot heal a split -> MF-6. Was: (ours, NOT DECODED in Parasolid): PK_FACE_remove_to_solid_bodies' list A can hold more than one body when the removal splits the
+  original (the extra pieces become new solids, the original keeps one); here the healed original is written whole as one solid (as the
+  ported Remove does - option 1 also keeps every piece in one body). Which piece Parasolid keeps as the original is not decoded. Options:
+  (a) keep; (b) split a multi-solid result: the piece holding most of the original's faces stays, the others become new solids (ours);
+  (c) refuse a removal that splits the body. Recommendation: (a) until a part shows it (a removal rarely splits a body).
+- MF-2 ANSWERED 2026-12-07: keep the Boolean-difference feature body (accepted). Was: (ours): the feature bodies are the Boolean differences of the healed body and the original (MP-12 b), not bodies built from the
+  removed faces as Parasolid does; for a closed feature (hole, pocket, boss) the solid is the same (kernel test: pi r^2 h exactly), but
+  faces the Booleans split are re-merged by ShapeUpgrade_UnifySameDomain and the face / edge layout of a feature with several faces can
+  differ from Parasolid's. Options: (a) keep; (b) build the body from the removed faces (sewing + capping by the healed surfaces).
+  Recommendation: (a) - same geometry, less code; (b) only if a part shows a layout difference that matters (toolpaths on the new solid).
+- MF-3 ANSWERED 2026-12-07: one OCCT method for 0x46a3 / 0x46a4 (accepted). Was: (NOT DECODED): Remove and create body / Create body heal with token 0x46a3 (retry 0x46a1), Remove with 0x46a4; the PK names /
+  differences are not decoded (no PK header). One OCCT healing (BRepAlgoAPI_Defeaturing) serves all. Options: (a) keep; (b) find a
+  Parasolid PK_FACE_heal_t reference first. Recommendation: (a).
+- MF-4 ANSWERED 2026-12-07: add the refusal - DONE (model_prep.md 9.2.5; Remove: 201 + 812 / 811; Remove Fillets / Modify Fillet r 0: 201, FUN_1800fdf00's own text; scene mp_remove_refuse; tpr_face_raster_gone / tpr_user_test1 re-blessed: they had committed an unchanged body). Was: (ours, found here): BRepAlgoAPI_Defeaturing answers a face it cannot remove (e.g. a box's top face) with the input unchanged and a
+  warning (BOPAlgo_AlertUnableToRemoveTheFeature). Options 0 / 2 now treat that as the PK call's error (sld 201 + 843 / 840: nothing
+  is made); option 1 Remove (and Remove Fillets, Modify Fillet radius 0) still commit the unchanged body silently. Options: (a) keep;
+  (b) give option 1 / Remove Fillets the same gate, with Remove's own failure text sld 812 "Could not complete removal".
+  Recommendation: (b) (Mastercam's PK_FACE_delete_2 cannot succeed without removing the face; changes no current golden that removes a
+  removable face - to be checked by the solid suite).
+- MF-5 ANSWERED 2026-12-07: (a) OCCT's first piece stays the original (accepted). Was: (ours, PENDING): when the healed original falls into several solids, which one stays the original entity. Mastercam keeps the
+  body Parasolid leaves the original tag on (FUN_1800ff720 / FUN_1800ff360, model_prep.md 9.2.4); Parasolid's rule is NOT DECODED.
+  Ported: the first solid in OCCT's order. Options: (a) keep; (b) the piece holding most of the original's faces; (c) the largest
+  volume. Recommendation: (a) - on OCCT the case only arises for a body that already holds several solids (MF-6), where the first solid
+  is the one listed first in the body.
+- MF-6 ANSWERED 2026-12-07: (a) keep refusing (accepted). Was: (ours, PENDING): OCCT's BRepAlgoAPI_Defeaturing refuses a removal that disconnects the body (a rib / web joining two halves;
+  mpe_kernel_test, scene mp_modfeat_rib_split), where Parasolid can heal both sides and return the halves (list A). Options: (a) keep
+  refusing (sld 201 + 843 / 812); (b) when Defeaturing refuses, cut the region the picked faces bound (the faces sewn and capped by their
+  neighbours' surfaces) from the body - the halves then go through MF-5 and the region is the feature body. Recommendation: (a) until a
+  real part needs it ((b) is new kernel code with no Mastercam result to check it against).
+
+## 2026-12-09: hst-dialogs (2D High Speed dialogs and engine gaps)
+- HST-L1 ANSWERED 2026-12-09: allow every 2D High Speed style on the Toolpath Type list (accepted deviation). Mastercam's
+  FUN_1801a1f40 (mcmill_all.c l.290622) refuses styles 0 / 2 / 3 when product_level_ok_no_warn(4) fails (below Mill level 4);
+  apprenticeCAM has no licence levels and behaves as a full Mill licence. Options were: (a) allow every style; (b) port the check
+  behind a licence-level setting defaulting to full.
+- HST-O1 ANSWERED 2026-12-09: the user builds oracle parts in Mastercam 2017 for the engine gaps (air / containment / entry chains,
+  open machining chains with the stock extension) from the recipe in formats/oracle_recipes/hst2d_regions.md. Options were:
+  (a) user-made oracle parts; (b) the PE loader on mcmill.dll functions only; (c) port without a reference.
+- HST-P6a ANSWERED 2026-12-09: keep our error message (accepted deviation). When GetExtensionPoints @1802a7410 finds no closing
+  points, CloseOpenMachPockBounds returns false and Mastercam makes no toolpath without a message; apprenticeCAM shows
+  "Open chain extension to stock: GetExtensionPoints found no closing points ... not generated" (viewer/cam2d_dyn.c). Options were:
+  (a) stop silently as Mastercam; (b) keep the message.
+- HST-P5a ANSWERED 2026-12-09: keep our message (accepted deviation, as HST-P6a). When JoinOpenAirOpenMachA / B gives no single
+  bound, Mastercam makes no toolpath without a message; apprenticeCAM shows "Open air chain: JoinOpenAirOpenMach<A|B> gave no single
+  bound (Mastercam stops without a message; this message is ours); not generated" (viewer/cam2d_dyn.c). Options were: (a) keep the
+  message; (b) stop silently as Mastercam.
+- SLD-EDGE-a ANSWERED 2026-12-09 (user, via the coordinator): undecoded stand-in, ours. A stored edge pick of an SldToolPOp (record id +
+  box centre) is named through the history replay (sld_names_of_id_pt, FUN_180269310's rule) and the replayed edge is mapped to the stored
+  XT's EDGE node by geometry (curve type, length, centre of mass: one exact match both ways, then SLD-EDGE-b's tolerance) - the face
+  map's rule (SS-5) for edges (viewer/sld_names.cpp e2xt, sld_edge_of_pick; occt_mesh.cpp occt_xt_edge_props). Mastercam itself sets
+  the edges' mcEptrPtr attributes on its Parasolid replay; how the stored XT's edges relate to that replay is NOT DECODED.
+- SLD-EDGE-b ANSWERED 2026-12-09 (user, via the coordinator; the same approved stand-in, ours): a replayed face / edge that the exact
+  fingerprint match leaves unmatched takes the one unmatched stored-XT face / edge of its type whose area / length is within 1e-3 relative
+  and whose centroid is within chain_tol (config 1001), when no other entity claims it. Needed by buckle-v6/7/8 op 31 (OCCT's drafted
+  extrude: top face area 8e-5 relative, centroid 5e-4 mm off the XT's).
+- SLD-K (2026-12-09, user via the coordinator: follow Mastercam): a stored Solid Chain makes the K chains ExtractToolPChainInput gives (one
+  per face loop / edge run); op->chains holds them (Chain.solid_sub), the save writes the header's TP_BND only, the Chain Manager shows the
+  header as one row (its children, AddSolidChildrenToTree, NOT DECODED).
+
+## 2026-12-09: hst-area (2D High Speed Area Mill, formats/area_mill.md 11.8)
+- HST-AREA-a ANSWERED 2026-12-09: refuse. An Area Mill op with Entry helix on (record 0x15ca != 0, page 2826 radio 25164) is refused
+  "NOT DECODED" (viewer/cam2d_dyn.c hst_input_refused): McHmm's helix entry (FUN_1801ac1c0 / FUN_1801ac350 centre, FUN_1801af010 ->
+  FUN_18011a350) is decoded only in part (DropPerHelixRevolution's default, the 2D branch, the clearance set, the start Z open).
+  Options were: (a) refuse; (b) keep entering by the profile ramp (a deviation). Note: Mastercam's inch defaults have 0x15ca = 1.
+  LIFTED 2026-12-09: decoded with the DLL oracle (formats/area_mill.md 11.9) and ported.
+- HST-AREA-b ANSWERED 2026-12-09: refuse. An Area Mill op with Skip pockets smaller than non-zero (record 0x15f8 = MinProfileDiameter,
+  control 1008) is refused "NOT DECODED": McHmm's FUN_180193bf0 drops passes by FUN_18027b0b0 (CTessToolpathAreaClear +0x128, writer
+  not decoded). Options were: (a) refuse; (b) keep every pass (a deviation). Note: a tool pick on a new op sets 0x15f8 (FUN_18018b3b0).
+  LIFTED 2026-12-09: decoded with the DLL oracle (formats/area_mill.md 11.9) and ported; no refusal any more.
+- HST-AREA-c ANSWERED 2026-12-09: keep our error (accepted deviation). When Skip pockets smaller than (0x15f8) drops every region,
+  apprenticeCAM shows "no Area Clearance passes: every region is smaller than Skip pockets smaller than N (McHmm FUN_180193bf0)"
+  (viewer/cam2d_area.c gen_area_hmm); what Mastercam does with an empty kernel output is NOT DECODED. Options were: (a) keep our
+  error; (b) decode Mastercam's handling first.
+- LIC-1 ANSWERED 2026-12-10 (supersedes N13-22 / N13-23 and the "stop at any licence code" rule of the peloader oracles): the user said
+  "just cut out the license check and get it all working". In the DLL test harnesses only (tools/peloader, run on the user's own
+  Mastercam 2017 install), the licence queries on an oracle's path (mccore GetProdEnableBits for alloc_nc_all's buffer size, bnci_surface's
+  product check FUN_180012d60 / product_level_ok_no_warn) may be answered or skipped so Mastercam's own engine code runs. Scope: test
+  harness only - the app never calls licence code, and tools/ stays out of the public export (tools/export_public.sh). Each harness
+  states in its source and in the formats doc which licence call it answers and with what value.
+- POST-S1 ANSWERED 2026-12-10 (question from branch hst-finish2: the 2D HST finish passes' spindle speed override 0x14c5 / 0x14c0 reaches
+  the NCI's section-start 1002 but the LinuxCNC post wrote no S word for it): YES - the LinuxCNC post (viewer/nc_post.c) writes an
+  "S<rpm> M3" (M4 for a CCW spindle) block where the NCI changes the spindle speed inside an op: a depth-pass tool record (1000-1002) of
+  the same op whose rpm differs from the speed on - a stored op's NCI records and, for ops made here, the section-start blocks whose 1002
+  carries another rpm (CamOp.sof_rpm: Move.dent 8 finish override, Move.dent 4 Dynamic Mill entry speed, as nci_write.c wr_1002). The
+  user's existing NC outputs must stay unchanged except for ops with such a speed change. NCI 4 speed records are not read (unchanged).
+
+## 2026-12-10: 28 open decisions answered in bulk (user: "accept all recommendations")
+Reconciled TODO.md's PENDING ids against this file: of 117, 89 were already answered / resolved / done; these 28 were open. Where an entry had no recommendation, what is implemented stays.
+- FL-1 ANSWERED: (b) decode the four helpers (FUN_180062ec0 clamps, FUN_1800550f0, run pairing, FUN_1800621d0 secant search); (a) stays until then.
+- FL-2 ANSWERED: read 984's zone lists (+0x190 / +0x168) before porting the extra u ~= 1 line; one line per row until then.
+- FL-3 ANSWERED: (c) wait for FUN_18006b400 / FUN_18006d7f0 / FUN_18006d320, with an oracle part that lifts; height field until then.
+- FL-5 ANSWERED: (a) keep the torus height field for bull / flat tools, labelled.
+- FL-6 ANSWERED: (a) keep refusing Offset with the gouge check.
+- M-6 ANSWERED (no recommendation given; kept as implemented): the tool is drawn upright on 5-axis backplot moves until backplot.dll's tilt is decoded.
+- MG2-2 ANSWERED: (a) keep (ids assigned at the save).
+- MG2-5 ANSWERED (kept as implemented): a new op takes the active group; the selection effect stays NOT DECODED.
+- MG2-6 ANSWERED: keep refusing a group added to a 2018 part until asked.
+- MP-1 ANSWERED: (b) port the Model Prep panels (BAML), Push/Pull and Move first.
+- MP-2 ANSWERED: (b) rewrite the edited solid in place (keep its entity id / name / place).
+- MP-3 ANSWERED: after MP-2 (b), port toolpath re-pointing on OCCT's BRepTools_History.
+- MP-4 ANSWERED: (a) keep (OCCT's offset where Parasolid's PK_FACE_change options have no equal).
+- MP-6 ANSWERED: (b) Remove Fillets accepts only cylinder / torus / sphere faces between two others.
+- MP-7 ANSWERED: keep Hole Axis as is until a Mastercam-made oracle part with hole axes exists.
+- ND-4 ANSWERED (kept as implemented): the tool-plane origin is always added until the tolerance is decoded.
+- QW-1 ANSWERED (kept as implemented): (a) keep the substitute; decoding MCCECalcOffset's core, option (c), is queued.
+- QW-5 / QW-6 / QW-7 ANSWERED: keep as stated.
+- SA-1 ANSWERED: (b) port the polyline path next.
+- SA-2 ANSWERED: (b) decode the GrMarker3d marker table later.
+- SA-3 ANSWERED: (a) keep until solid selection lands.
+- SA-4 ANSWERED: (a) keep (Top / world only).
+- SA-5 ANSWERED: (b) decode FUN_1800813e0 and port the Save Data dialog.
+- SA-6 ANSWERED: (b) keep the chord height in the app's settings.
+- SA-8 ANSWERED: (b) decode init_rubber_band with the other rubber-band users.
+- SA-9 ANSWERED: (a) as Mastercam (the view is added to the part).
+- MG2-7, ND-5, SA-7: informational, no choice needed.
+
+## 2026-12-10 (later): general rule - decode when needed (user)
+User: "the general rule should be to decode something if needed". This supersedes the "keep" answers above wherever decoding would settle the question; what is implemented stays only as the stopgap until the decode lands. Revised:
+- FL-5 REVISED: decode FUN_18007d780's flat shift (the gouge check's machine model for bull / flat tools); torus height field until then.
+- FL-6 REVISED: decode DAT_1804e6614 and port Offset with the gouge check; refused until then.
+- M-6 REVISED: decode backplot.dll's tool tilt (FUN_66d78a00's matrix path) and its g 11 transform (backplotbnci).
+- MG2-2 REVISED: decode Mastercam's id allocation at creation and give ids in creation order.
+- MG2-5 REVISED: decode what ReallySelectItem of the new group item does to the op selection.
+- MG2-6 REVISED: decode / port adding a group to a 2018 part and to a part without a group record.
+- MP-4 REVISED: decode the Mastercam side (the PK_FACE_change options each command passes: Maintain fillet radius, Grow / Step, Repair) and map them onto OCCT where it can do the same; the Parasolid kernel's own algorithm is replaced by OCCT (occt-kernel decision) - any remaining difference comes back as a question.
+- MP-6 REVISED (the earlier (b) was our own rule): decode FUN_1801f2aa0 / FUN_1801f2ca0 and the Shift / Ctrl chain picks; the blend test itself (PK_FACE_identify_blends) is Parasolid - an OCCT stand-in for it comes back as a question.
+- MP-7 REVISED: decode and port Join coaxial (and the axis direction rule).
+- ND-4 REVISED: decode the tolerance and add a component only when |value| > tol, as Mastercam.
+- QW-1 REVISED: (c) decode MCCECalcOffset's core and replace the substitute.
+- QW-6 REVISED: follow Mastercam - store then delete the on-axis profile lines in the same undo step (entity ids used up as Mastercam).
+- QW-7 REVISED: decode where Mastercam's run-time chain_ignore_depths comes from.
+- SA-3 REVISED: port solid-edge / face picks in Analyze Distance (with the solid selection work).
+- SA-4 REVISED: port the coordinates in other active planes (ConvertPoint).
+- Unchanged: FL-1 / FL-2 / FL-3 / SA-1 / SA-2 / SA-5 / SA-8 (already decode), MP-1 / MP-2 / MP-3, SA-6 (as Mastercam's registry section, kept in the app's settings), SA-9 (as Mastercam), QW-5 (Mastercam's temp folder equivalent).
+
+## 2026-12-10: Verify fixes (user: "yes do that")
+- VFY-1 ANSWERED: fix Verify (our own engine, Q33) in this order: (1) refuse or clearly warn on 5-axis, tilted-plane and lathe ops; (2) put tilted-plane ops in the right place; (3) round, STL and solid stock; (4) holder collision checking (first asked for 2026-10-28).
+
+## 2026-12-11: Verify collision settings
+- VFY-2 ANSWERED (approved deviation): "Keep ours" - toggling a collision check re-cuts the run so the report covers all of it; Mastercam applies the change only to later moves.
+
+## 2026-12-11: G0 into uncut stock (Area Mill / HST Area Roughing)
+- G0-1 PENDING - NOT approved, the interim below is the coordinating agent's, not the user's. Interim, deviates from mchmm.dll: the G0 down to an entry of 2D Area Mill
+  (Area Clearance, Core, Trochoidal) or HST Area Roughing stops above the top of the material and is fed from there at the plunge rate, wherever the operation has not itself cut
+  already (viewer/cam_g0guard.c, switch cam_g0_stock_guard / MCAM_G0_AS_MASTERCAM=1; formats/area_mill.md 11.98).
+  Widened 2026-12-11 (still PENDING): the other HST 3D styles but OptiRough, and Dynamic Contour's finish passes (area_mill.md 11.102).
+  QUESTION: keep this, or rapid as Mastercam does? Evidence that Mastercam rapids below the stock top: mchmm.dll run on sx4_gen_arearough (stock top Z 40): G0 to Z 36.02 (ours without
+  the interim 38.525); on gen_arearough (material top 1.025): G0 to Z -0.98 (ours -0.475); the stored NCI of TUTORIAL 2 SWARF_METRIC op 1: stock top 76.2, G0 to 56.39, then feed.
+
+## 2026-12-11: FBM Drill tool numbers (branch hybrid-fbm)
+- FBM-T PENDING - NOT approved, the refusal below is ours (safety), not the user's and not Mastercam's. FBM Drill's new library tools keep the library's number
+  unless the group numbers tools sequentially (FUN_18010a860, formats/fbm_probe_stock_plan.md 1.11), so two new tools may both be T1 (3 of the 5 test parts).
+  Interim: the post (viewer/nc_post.c) REFUSES a program in which an FBM Drill child shares its tool number with another tool ("operations .. use different
+  tools with the same number T..") - Mastercam posts it, and the machine would not change tools. QUESTION: keep refusing, or post as Mastercam does?
+
+## 2026-12-12: drill NC, work-offset line, kept Transform op (AskUserQuestion answers)
+- DRILL-1 APPROVED ("Fix both"): drills post the op's feed (record 0x378), not the plunge rate (branch drill-feed e523f1e3), and the session post of a
+  Drill / Auto Drill / Start Hole op follows the decoded drill writer (no extra bare G0 after the last G80; QUESTION SP-1 closed). Drill programs change F
+  (buckle-v10/11/12, test-cube F600 -> F300, tramming-rod F150 -> F100) and lose one G0 line.
+- WO-LINE APPROVED ("One line"): a work-offset change between same-tool ops (pst ptlchg0$ rule, branch fillet-xform) is written by our LinuxCNC post as
+  "G0 G90 G5x X Y Z" on one line, like its tool-start lines (not the Fanuc pst's split form).
+- XF-KEEP APPROVED ("Write (TRANSFORM)"): a kept Transform op with posting on posts a "(TRANSFORM)" comment line where the op is, as Mastercam's pcomment2.
+- SESS-NC APPROVED ("Take it", 2026-12-12): the session post follows Mastercam's NCI writer for every op (zero-length moves dropped as ct_lin_mill
+  does, so feed-only blocks merge into the next move; the "(MATERIAL - ...)" header line; F restated after a drill), as a reopened part already posts.
+  Motion unchanged; NC text of ops regenerated in the app changes (branch hybrid-fbm 76dd17df / 41d9abc3).
+- XF-ROT APPROVED ("Post like Mastercam", 2026-12-12): a Transform Rotate by Tool plane with Assign new work offset is posted as Mastercam does: each
+  copy at its own G5x, the program unturned in code (the user sets turned work offsets on the machine). The refusal xfop_post_unsafe is lifted for
+  this case only.
+- UNITS-1 APPROVED (user, 2026-12-12): metric / inch switching must be solid program-wide; the default stays METRIC; switching is a toggle in
+  Preferences (as Mastercam's System Configuration start-up config) and the program remembers the choice across restarts (branch vid-inch).
+## 2026-12-12: drill NC (session post = Mastercam's drill writer)
+- DRL-F ANSWERED (user): a drill hole is fed at the op's feed (op +0x310 = record 0x378), not its plunge rate, as Mastercam's NCI writers (bnci_wr_81 / bnci_wr_100,
+  decomp/nciw/core_wr.c l.1698 / l.831). Done on branch drill-feed e523f1e3 (cam2d.c gen_drill, nc_post.c camop_events, cam_write_gcode).
+- SP-1 ANSWERED (user): fix to match Mastercam. Every Drill / Auto Drill / Start Hole op made or edited in the app is posted in its session from the NCI section
+  the save writes (nci_write.c nciw_section = mcmill bnci_drill), as FBM Drill children already were (hybrid-fbm 7b0eef27): no bare "G0" after the last G80
+  (bnci_drill writes that rapid only with clearance on + op +0x2b1, or "up": nci_write.c l.1090-1096), as cam_cli of the export and the reopened part post.

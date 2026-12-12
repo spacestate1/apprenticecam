@@ -61,7 +61,7 @@ private:
     void run(int btn);
     ViewApi *main_; SimViewport *vp_ = nullptr;
     QSlider *pos_ = nullptr, *speed_ = nullptr, *prec_ = nullptr; QToolButton *vcr_[8] = {};
-    QLabel *status_ = nullptr;
+    QLabel *status_ = nullptr, *warn_ = nullptr, *note_ = nullptr; QTableWidget *ctab_ = nullptr;
     QDockWidget *moves_ = nullptr, *coll_ = nullptr; QTableWidget *grid_ = nullptr;
     QDockWidget *cmp_ = nullptr; QTableWidget *cgrid_ = nullptr; QComboBox *csrc_ = nullptr; QDoubleSpinBox *cstl_ = nullptr;
     QToolButton *crefresh_ = nullptr, *cstock_ = nullptr; bool cmpShown_ = false;

@@ -86,6 +86,10 @@ extern "C" {
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopoDS_Compound.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <Message_ProgressIndicator.hxx>
+#include <atomic>
+#include <gp_Ax3.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -146,10 +150,30 @@ struct OcsBody {
     struct Op { std::vector<int> l[3]; bool named = true; std::string why; int grp = -1, tag = -1; };   /* grp: the input group (-1 all) */
     std::vector<Op> ops;
     TopTools_DataMapOfShapeInteger nm;       /* face / edge (TShape + Location) -> record */
+    /* ours: the body's face / edge numbering, made once (a query per face / edge - ocs_edge_rec, ocs_edge_props, ocs_edge_smooth ... - rebuilt it for each
+       one: on a 4000-edge body nearly all of a history replay's time) */
+    struct Maps { TopoDS_Shape key; TopTools_IndexedMapOfShape f, e; TopTools_IndexedDataMapOfShapeListOfShape ef; bool hef = false; };
+    mutable std::shared_ptr<Maps> mp;
 };
+static OcsBody::Maps &bmaps(const OcsBody *b) {
+    static thread_local OcsBody::Maps none; if (!b || b->s.IsNull()) return none;
+    if (!b->mp || !b->mp->key.IsEqual(b->s)) { b->mp = std::make_shared<OcsBody::Maps>(); b->mp->key = b->s; TopExp::MapShapes(b->s, TopAbs_FACE, b->mp->f); TopExp::MapShapes(b->s, TopAbs_EDGE, b->mp->e); }
+    return *b->mp;
+}
+static const TopTools_IndexedDataMapOfShapeListOfShape &bmap_ef(const OcsBody *b) {   /* edge -> its faces */
+    OcsBody::Maps &m = bmaps(b); if (!m.hef && !m.key.IsNull()) { TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, m.ef); m.hef = true; }
+    return m.ef;
+}
 
+/* ours: a long boolean / blend run on the GUI's worker thread (sld_names.cpp sld_slow_hook) reports its progress and stops at OpenCASCADE's next break
+   test when asked (ocs_abort_set(1): the operation then fails with "cancelled") */
+static std::atomic<int> g_abort{ 0 }; static std::atomic<double> g_prog{ 0 };
 namespace {
-
+class OcsProg : public Message_ProgressIndicator {
+public:
+    Standard_Boolean UserBreak() override { return g_abort.load() != 0; }
+    void Show(const Message_ProgressScope &, const Standard_Boolean) override { g_prog = GetPosition(); }
+};
 
 /* user decision SOL-5c (2026-11-18): the booleans run with Parasolid's tolerance - FUN_18003e630 (ps_boolean_union / _cut / _isect ->
    PK_BODY_boolean_2) fills its options with 1e-5 (0x3ee4f8b588e368f1, decomp/solid_history/h13_boolean_naming.c l.127 / 136 / 192; the
@@ -1091,7 +1115,9 @@ bool named_boolean(OcsBody &res, const OcsBody &target, std::vector<Tool> &tools
     for (auto &t : tools) tl.Append(t.s);
     std::unique_ptr<BRepAlgoAPI_BooleanOperation> bo;
     if (kind == 1) bo.reset(new BRepAlgoAPI_Cut()); else if (kind == 2) bo.reset(new BRepAlgoAPI_Common()); else bo.reset(new BRepAlgoAPI_Fuse());
-    bo->SetArguments(args); bo->SetTools(tl); if (g_fuzzy > 0) bo->SetFuzzyValue(g_fuzzy); bo->Build();
+    bo->SetArguments(args); bo->SetTools(tl); if (g_fuzzy > 0) bo->SetFuzzyValue(g_fuzzy);
+    { Handle(OcsProg) pi = new OcsProg; bo->Build(pi->Start()); }
+    if (g_abort.load()) { err = "cancelled"; return false; }
     if (bo->HasErrors()) { err = "boolean failed"; return false; }
     TopoDS_Shape R0 = bo->Shape();
     if (R0.IsNull() || volume_of(R0) <= 0) { err = "no body"; return false; }
@@ -1315,6 +1341,9 @@ std::shared_ptr<xtocc::Schema> schema_for(int pk) {
 /* ================================================================ C API */
 extern "C" {
 
+void ocs_abort_set(int on) { g_abort = on ? 1 : 0; if (on) return; g_prog = 0; }
+int ocs_aborted(void) { return g_abort.load(); }
+double ocs_progress(void) { return g_prog.load(); }
 OcsBody *ocs_ref(OcsBody *b) { if (b) b->ref++; return b; }
 void ocs_unref(OcsBody *b) { if (b && --b->ref <= 0) delete b; }
 
@@ -1480,6 +1509,57 @@ static bool clash(const TopoDS_Shape &a, const TopoDS_Shape &b) {
     bool okb; TopoDS_Shape c = boolop(2, a, b, okb); if (!okb) return false;
     return volume_of(c) > 1e-9;
 }
+/* FUN_1800d9d40 for one chain record: sld_find_extreme of the whole body along the record's direction d (PK_FACE_find_extreme per face,
+   the max point first, then the min) measured from the record's anchor a: (min, max) of (P - a) . d - here the tight box of the body in a
+   frame whose Z is d and whose origin is a (BRepBndLib::AddOptimal, as SLN-13) */
+static bool ext_pair(const TopoDS_Shape &s, const double a[3], const double d[3], double out[2]) {
+    gp_Vec v(d[0], d[1], d[2]); if (v.Magnitude() < 1e-12) return false;
+    gp_Trsf T; T.SetTransformation(gp_Ax3(gp_Pnt(a[0], a[1], a[2]), gp_Dir(v)));
+    TopoDS_Shape t = BRepBuilderAPI_Transform(s, T, Standard_True).Shape();
+    Bnd_Box b; BRepBndLib::AddOptimal(t, b, false, false); if (b.IsVoid()) return false;
+    double x0, y0, z0, x1, y1, z1; b.Get(x0, y0, z0, x1, y1, z1); out[0] = z0; out[1] = z1; return true;
+}
+/* FUN_1800da960 (decomp/extrude/b3.c) over bodies[0..nb-1] with the test op ep: a body stays when every group's tool clashes with it, or
+   (revtest = param_4, Both directions off) the group's tool with Reverse all toggled does - that group is flagged (flip[k]); of those the
+   smallest mean of min(|s0|, |s1|) over the groups' records (FUN_1800d9d40: anc / dir given -> ext_pair per record k; NULL -> the body's Z
+   faces against the chain planes, this program's Z-plane chains), within tol the fewest flags, first wins. pairs (2 ng) = the winner's */
+static int body_pick(OcsBody *const *bs, int nb, const OcsGroup *g, int ng, const OcsParams &ep, bool revtest, const double *anc, const double *dir,
+                     double tol, int metric, int *flip, double *pairs) {
+    OcsBody scratch; scratch.ops.resize(1);
+    std::vector<TopoDS_Shape> fw(ng), rv;
+    int eid, ecap; std::string e;
+    for (int k = 0; k < ng; k++) { Tool t; if (!group_tool(scratch, g[k], ep, nullptr, tol, metric, 0, 0, t, eid, ecap, e)) return -1; fw[k] = t.s; }
+    if (revtest && !ep.both) {
+        OcsParams er = ep; er.reverse = !er.reverse; rv.resize(ng);
+        for (int k = 0; k < ng; k++) { Tool t; if (!group_tool(scratch, g[k], er, nullptr, tol, metric, 0, 0, t, eid, ecap, e)) { rv.clear(); break; } rv[k] = t.s; }
+    }
+    int best = -1; double bv = 1e38; int bn = 0; std::vector<int> fl(ng); std::vector<double> pr(2 * ng);
+    for (int i = 0; i < nb; i++) {
+        bool ok = true; int n = 0; std::fill(fl.begin(), fl.end(), 0);
+        for (int k = 0; ok && k < ng; k++) {
+            if (clash(bs[i]->s, fw[k])) continue;
+            if ((int)rv.size() != ng || !clash(bs[i]->s, rv[k])) ok = false; else { fl[k] = 1; n++; }
+        }
+        if (!ok) continue;
+        double sum = 0;
+        if (anc) {
+            for (int k = 0; ok && k < ng; k++) { if (!ext_pair(bs[i]->s, anc + 3 * k, dir + 3 * k, &pr[2 * k])) ok = false;   /* FUN_1800dc090 fails: the body goes */
+                else { double a = std::abs(pr[2 * k]), b = std::abs(pr[2 * k + 1]); sum += a < b ? a : b; } }
+            if (!ok) continue;
+        } else {
+            Bnd_Box b1; BRepBndLib::AddOptimal(bs[i]->s, b1, false, false); double a0, a1, a2, c0, c1, c2; b1.Get(a0, a1, a2, c0, c1, c2);
+            for (int k = 0; k < ng; k++) { double zc = g[k].ch[0].s[0].p0[2]; if (g[k].ch[0].s[0].type == 2) zc = g[k].ch[0].s[0].c[2];
+                double a = std::abs(c2 - zc), b = std::abs(a2 - zc); sum += a < b ? a : b; }
+        }
+        double v = sum / ng;
+        if (best < 0 || (std::abs(v - bv) >= tol ? v < bv : n < bn)) {
+            best = i; bv = v; bn = n;
+            if (flip) for (int k = 0; k < ng; k++) flip[k] = fl[k];
+            if (pairs) for (int k = 0; k < 2 * ng; k++) pairs[k] = pr[k];
+        }
+    }
+    return best;
+}
 int ocs_target_search(OcsBody *const *bs, int nb, const OcsGroup *g, int ng, const OcsParams *p0, double tol, int metric, int *flip) {
     if (nb < 1 || ng < 1) return -1;
     set_fuzzy(metric);
@@ -1493,32 +1573,19 @@ int ocs_target_search(OcsBody *const *bs, int nb, const OcsGroup *g, int ng, con
             if (q.type == 2) for (int a = 0; a < 3; a++) { bb.Add(gp_Pnt(q.c[0] - q.r, q.c[1] - q.r, q.c[2])); bb.Add(gp_Pnt(q.c[0] + q.r, q.c[1] + q.r, q.c[2])); }
         }
         double x0, y0, z0, x1, y1, z1; bb.Get(x0, y0, z0, x1, y1, z1);
-        OcsParams ep = *p0; ep.type = 0; ep.method = 0; ep.both = ep.both; ep.dist = std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0));
-        OcsBody scratch; scratch.ops.resize(1);
-        std::vector<TopoDS_Shape> fw(ng), rv;
-        int eid, ecap; std::string e;
-        for (int k = 0; k < ng; k++) { Tool t; if (!group_tool(scratch, g[k], ep, nullptr, tol, metric, 0, 0, t, eid, ecap, e)) return -1; fw[k] = t.s; }
-        if (!ep.both) {
-            OcsParams er = ep; er.reverse = !er.reverse; rv.resize(ng);
-            for (int k = 0; k < ng; k++) { Tool t; if (!group_tool(scratch, g[k], er, nullptr, tol, metric, 0, 0, t, eid, ecap, e)) { rv.clear(); break; } rv[k] = t.s; }
-        }
-        int best = -1; double bv = 1e38; int bn = 0; std::vector<int> fl(ng);
-        for (int i = 0; i < nb; i++) {
-            bool ok = true; int n = 0; std::fill(fl.begin(), fl.end(), 0);
-            for (int k = 0; ok && k < ng; k++) {
-                if (clash(bs[i]->s, fw[k])) continue;
-                if ((int)rv.size() != ng || !clash(bs[i]->s, rv[k])) ok = false; else { fl[k] = 1; n++; }
-            }
-            if (!ok) continue;
-            /* FUN_1800d9d40: per group min(|far side - chain plane|, |near side - chain plane|) along Z (this program's Z-plane chains) */
-            Bnd_Box b1; BRepBndLib::AddOptimal(bs[i]->s, b1, false, false); double a0, a1, a2, c0, c1, c2; b1.Get(a0, a1, a2, c0, c1, c2);
-            double sum = 0;
-            for (int k = 0; k < ng; k++) { double zc = g[k].ch[0].s[0].p0[2]; if (g[k].ch[0].s[0].type == 2) zc = g[k].ch[0].s[0].c[2];
-                double a = std::abs(c2 - zc), b = std::abs(a2 - zc); sum += a < b ? a : b; }
-            double v = sum / ng;
-            if (best < 0 || (std::abs(v - bv) >= tol ? v < bv : n < bn)) { best = i; bv = v; bn = n; for (int k = 0; k < ng; k++) flip[k] = fl[k]; }
-        }
-        return best;
+        OcsParams ep = *p0; ep.type = 0; ep.method = 0; ep.dist = std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0));
+        return body_pick(bs, nb, g, ng, ep, true, nullptr, nullptr, tol, metric, flip, nullptr);
+    } catch (...) { return -1; }
+}
+/* FUN_1800d96f0's body search: FUN_1800da960(app, bodies, op, 0, 1, 0) with the panel's op, method forced to Distance (local_e8 = 0 at
+   P+0x10), its own Distance; param_4 = 0: no reversed tools, so every group's tool must clash. anc / dir: the FUN_1800d9330 records
+   (3 x ng each, record k for group k as FUN_1800da960 indexes them); pairs (2 x ng): the chosen body's (min, max) per record */
+int ocs_auto_body(OcsBody *const *bs, int nb, const OcsGroup *g, int ng, const OcsParams *p0, const double *anc, const double *dir, double tol, int metric, double *pairs) {
+    if (nb < 1 || ng < 1) return -1;
+    set_fuzzy(metric);
+    try {
+        OcsParams ep = *p0; ep.type = 0; ep.method = 0;
+        return body_pick(bs, nb, g, ng, ep, false, anc, dir, tol, metric, nullptr, pairs);
     } catch (...) { return -1; }
 }
 
@@ -1528,8 +1595,8 @@ int ocs_bbox(const OcsBody *b, double lo[3], double hi[3]) {
     try { Bnd_Box bb; BRepBndLib::AddOptimal(b->s, bb, false, false); if (bb.IsVoid()) return 0; bb.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]); return 1; }
     catch (...) { return 0; }
 }
-int ocs_nfaces(const OcsBody *b) { TopTools_IndexedMapOfShape m; if (b) TopExp::MapShapes(b->s, TopAbs_FACE, m); return m.Extent(); }
-int ocs_nedges(const OcsBody *b) { TopTools_IndexedMapOfShape m; if (b) TopExp::MapShapes(b->s, TopAbs_EDGE, m); return m.Extent(); }
+int ocs_nfaces(const OcsBody *b) { return bmaps(b).f.Extent(); }
+int ocs_nedges(const OcsBody *b) { return bmaps(b).e.Extent(); }
 int ocs_valid(const OcsBody *b) { try { return b && BRepCheck_Analyzer(b->s).IsValid() ? 1 : 0; } catch (...) { return 0; } }
 
 /* ours: the display tessellation (Mastercam's ps_gen_disp_list tolerance is not used here) */
@@ -1570,7 +1637,7 @@ int ocs_edges(const OcsBody *b, double defl, float **out) {
     *out = nullptr; if (!b || b->s.IsNull()) return 0;
     try {
         std::vector<float> v; int ns = 0;
-        TopTools_IndexedDataMapOfShapeListOfShape ef; TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, ef);
+        const TopTools_IndexedDataMapOfShapeListOfShape &ef = bmap_ef(b);
         for (int i = 1; i <= ef.Extent(); i++) {
             const TopoDS_Edge &E = TopoDS::Edge(ef.FindKey(i));
             if (BRep_Tool::Degenerated(E)) continue;
@@ -1768,10 +1835,10 @@ int ocs_op_group(const OcsBody *b, int op) { return b && op >= 0 && op < (int)b-
 int ocs_op_tag(const OcsBody *b, int op) { return b && op >= 0 && op < (int)b->ops.size() ? b->ops[op].tag : -1; }
 void ocs_op_set_tag(OcsBody *b, int op, int tag) { if (b && op >= 0 && op < (int)b->ops.size()) b->ops[op].tag = tag; }
 int ocs_face_rec(const OcsBody *b, int face) {
-    TopTools_IndexedMapOfShape m; TopExp::MapShapes(b->s, TopAbs_FACE, m); return face >= 0 && face < m.Extent() ? rec_of(*b, m(face + 1)) : -1;
+    const TopTools_IndexedMapOfShape &m = bmaps(b).f; return face >= 0 && face < m.Extent() ? rec_of(*b, m(face + 1)) : -1;
 }
 int ocs_edge_rec(const OcsBody *b, int edge) {
-    TopTools_IndexedMapOfShape m; TopExp::MapShapes(b->s, TopAbs_EDGE, m); return edge >= 0 && edge < m.Extent() ? rec_of(*b, m(edge + 1)) : -1;
+    const TopTools_IndexedMapOfShape &m = bmaps(b).e; return edge >= 0 && edge < m.Extent() ? rec_of(*b, m(edge + 1)) : -1;
 }
 
 }  /* extern "C" */
@@ -1801,10 +1868,56 @@ Handle(Geom_Surface) surf_of(const TopoDS_Shape &F) { TopLoc_Location L; return 
 
 /* one MakeFillet build on S with edges L; the provenance (pv, indexed through P) carried to the result; rest = the input edges still to
    fillet (mitered), mapped to their images */
-struct ChamEdge { double g1, g2; TopoDS_Face f1; };     /* ocs_chamfer: the distances on the first face / the other one (Parasolid's range1 / range2) */
+struct ChamEdge { double g1, g2; TopoDS_Face f1, f2; };     /* ocs_chamfer: the distances on the first face / the other one (Parasolid's range1 / range2) */
 struct VarEdge { std::vector<double> s, r; };          /* ocs_var_fillet: the radius points of an edge (normalized edge parameter, radius) */
 struct VarLaws { const std::vector<VarEdge> *ve; bool linear; };
 bool var_laws(BRepFilletAPI_MakeFillet &mm, const std::vector<TopoDS_Edge> &L, const VarLaws &vl, std::string &err);
+/* why the builder has no result, for the message (ours): OpenCASCADE's own report - the faulty contours (ChFiDS_ErrorStatus, where the first one is) and the
+   faulty corners. MM = NULL: the chamfer / shell builder, which reports nothing */
+std::string blend_why(BRepFilletAPI_MakeFillet *mm, const std::vector<TopoDS_Edge> &L, const char *what) {
+    char b[420]; int nc = 0, nf = 0, nv = 0; std::string at;
+    if (mm) try {
+        nc = mm->NbContours(); nf = mm->NbFaultyContours(); nv = mm->NbFaultyVertices();
+        if (nf > 0) {
+            int ic = mm->FaultyContour(1); const char *st = "no reason given";
+            switch (mm->StripeStatus(ic)) {
+            case ChFiDS_StartsolFailure: st = "no start point for the blend was found (radius too large for the faces there?)"; break;
+            case ChFiDS_WalkingFailure: st = "the blend could not be followed along the edge (radius too large?)"; break;
+            case ChFiDS_TwistedSurface: st = "the blend surface twists (radius too large for the curvature?)"; break;
+            default: break;
+            }
+            double x = 0, y = 0, z = 0; if (mm->NbEdges(ic) > 0) { BRepAdaptor_Curve c(mm->Edge(ic, 1)); gp_Pnt p = c.Value((c.FirstParameter() + c.LastParameter()) / 2); x = p.X(); y = p.Y(); z = p.Z(); }
+            char q[220]; snprintf(q, sizeof q, "; the first one near X%.4g Y%.4g Z%.4g: %s", x, y, z, st); at = q;
+        } else if (nv > 0) {
+            gp_Pnt p = BRep_Tool::Pnt(mm->FaultyVertex(1)); char q[160]; snprintf(q, sizeof q, "; the first corner at X%.4g Y%.4g Z%.4g", p.X(), p.Y(), p.Z()); at = q;
+        }
+    } catch (Standard_Failure &) {}
+    if (nf || nv) snprintf(b, sizeof b, "OpenCASCADE's %s builder (used here in place of Mastercam's Parasolid) failed on %d of %d edge chains and %d corners%s", what, nf, nc, nv, at.c_str());
+    else snprintf(b, sizeof b, "OpenCASCADE's %s builder (used here in place of Mastercam's Parasolid) failed on these %d edges and reports no place", what, (int)L.size());
+    return b;
+}
+/* ours (the reason OCCT's chamfer gives none, found 2026-12-12 on the TITAN 1M tutorial: a 0.01 chamfer along the top edges of a block whose
+   vertical corners carry R0.01 fillets): a picked edge that is a circular arc whose chamfer distance on a face lying on the arc's centre side
+   reaches the radius - the chamfer's edge on that face would be the arc offset to radius 0 (equal) or past its centre (larger).
+   BRepFilletAPI_MakeChamfer has no result there (equal) or an invalid body (larger); Parasolid builds it. Returns "" when no such edge */
+static std::string cham_arc_why(const std::vector<TopoDS_Edge> &E, const std::vector<ChamEdge> &CH) {
+    for (size_t i = 0; i < E.size() && i < CH.size(); i++) try {
+        BRepAdaptor_Curve c(E[i]); if (c.GetType() != GeomAbs_Circle) continue;
+        double r = c.Circle().Radius(); gp_Pnt C = c.Circle().Location(), P = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+        gp_Vec v(P, C); if (v.Magnitude() < 1e-12) continue; v.Normalize();
+        for (int k = 0; k < 2; k++) {
+            const TopoDS_Face &F = k ? CH[i].f2 : CH[i].f1; double g = k ? CH[i].g2 : CH[i].g1;
+            if (F.IsNull() || g < r - 1e-7) continue;
+            BRepClass_FaceClassifier fc(F, P.Translated(v * std::min(r * 0.25, 1e-3)), 1e-7);
+            if (fc.State() != TopAbs_IN) continue;
+            char b[400]; snprintf(b, sizeof b, "; the cause: the chamfer distance %.6g on a face reaches the centre of the arc edge of radius %.6g at X%.4g Y%.4g Z%.4g "
+                "(a round of that radius the chain runs over): the chamfer's edge on that face would shrink to a point%s - OpenCASCADE cannot build that (Parasolid can). "
+                "A chamfer distance smaller than %.6g is built", g, r, P.X(), P.Y(), P.Z(), g > r + 1e-7 ? " and turn over" : "", r);
+            return b;
+        }
+    } catch (Standard_Failure &) {}
+    return "";
+}
 bool fillet_step(TopoDS_Shape &S, std::vector<TopoDS_Edge> &L, double r, std::vector<Prov> &pv, TopTools_DataMapOfShapeInteger &P,
                  std::vector<TopoDS_Edge> &rest, std::string &err, const std::vector<ChamEdge> *ch = nullptr,
                  BRepBuilderAPI_MakeShape *ext = nullptr, const std::vector<TopoDS_Shape> *gens = nullptr, const VarLaws *vl = nullptr) {
@@ -1813,16 +1926,22 @@ bool fillet_step(TopoDS_Shape &S, std::vector<TopoDS_Edge> &L, double r, std::ve
     else if (ch) {                                                         /* PK_EDGE_set_blend_chamfer: ranges on the two faces */
         auto *mc = new BRepFilletAPI_MakeChamfer(S); mfp.reset(mc);
         for (size_t i = 0; i < L.size(); i++) {
+            if (g_abort.load()) { err = "cancelled"; return false; }
+            g_prog = (double)i / (double)L.size();
             if ((*ch)[i].f1.IsNull()) mc->Add((*ch)[i].g1, L[i]); else mc->Add((*ch)[i].g1, (*ch)[i].g2, L[i], (*ch)[i].f1);
         }
     } else {
         auto *mm = new BRepFilletAPI_MakeFillet(S, ChFi3d_Rational); mfp.reset(mm);
-        for (size_t i = 0; i < L.size(); i++) mm->Add(vl ? (*vl->ve)[i].r[0] : r, L[i]);
+        for (size_t i = 0; i < L.size(); i++) {   /* (a body's thousands of edges: nearly all of the time is here, so Cancel is looked at per edge) */
+            if (g_abort.load()) { err = "cancelled"; return false; }
+            g_prog = (double)i / (double)L.size(); mm->Add(vl ? (*vl->ve)[i].r[0] : r, L[i]);
+        }
         if (vl && !var_laws(*mm, L, *vl, err)) return false;
     }
     BRepBuilderAPI_MakeShape &mf = ext ? *ext : (BRepBuilderAPI_MakeShape &)*mfp;
-    if (!ext) mf.Build();
-    if (!mf.IsDone()) { err = "BRepFilletAPI_MakeFillet: not done"; return false; }
+    if (!ext) { Handle(OcsProg) pi = new OcsProg; mf.Build(pi->Start()); }
+    if (g_abort.load()) { err = "cancelled"; return false; }
+    if (!mf.IsDone()) { err = blend_why(ext || ch ? nullptr : static_cast<BRepFilletAPI_MakeFillet *>(mfp.get()), L, ext ? "shell" : ch ? "chamfer" : "fillet"); return false; }
     TopoDS_Shape R = mf.Shape();
     if (R.IsNull()) { err = "no result"; return false; }
     TopTools_IndexedMapOfShape rf, re; TopExp::MapShapes(R, TopAbs_FACE, rf); TopExp::MapShapes(R, TopAbs_EDGE, re);
@@ -2063,7 +2182,7 @@ static int blend_run(const OcsBody *b, const int *edges, int ne, double radius, 
                    real kernel, tools/peloader --ps: a 120 degree prism edge, d1 = 0.01 / d2 = 0.02 gives 0.01 along the first fin's face and 0.02 along the other): OCCT's
                    MakeChamfer takes those lengths directly. */
                 int side = sides ? sides[i] : 0;
-                ChamEdge ce; ce.g1 = side ? d2 : d1; ce.g2 = side ? d1 : d2; ce.f1 = F1; CH.push_back(ce);
+                ChamEdge ce; ce.g1 = side ? d2 : d1; ce.g2 = side ? d1 : d2; ce.f1 = F1; ce.f2 = F2; CH.push_back(ce);
             }
             E.push_back(e);
         }
@@ -2073,7 +2192,7 @@ static int blend_run(const OcsBody *b, const int *edges, int ne, double radius, 
         TopoDS_Shape S = b->s; std::string e;
         if (!p->mitered) {                                             /* all edges in one PK_EDGE_set_blend_constant + PK_BODY_fix_blends */
             std::vector<TopoDS_Edge> none;
-            if (!fillet_step(S, E, p->radius, pv, P, none, e, chamfered ? &CH : nullptr)) { delete r; if (err) snprintf(err, errn, "%s", e.c_str()); return 0; }
+            if (!fillet_step(S, E, p->radius, pv, P, none, e, chamfered ? &CH : nullptr)) { delete r; if (chamfered) e += cham_arc_why(E, CH); if (err) snprintf(err, errn, "%s", e.c_str()); return 0; }
         } else {                                                       /* ps_fillet's per-edge loop: one edge, then the rest carried */
             std::vector<TopoDS_Edge> rest(E.begin(), E.end());
             while (!rest.empty()) {
@@ -2081,7 +2200,7 @@ static int blend_run(const OcsBody *b, const int *edges, int ne, double radius, 
                 if (!fillet_step(S, one, p->radius, pv, P, rest, e)) { delete r; if (err) snprintf(err, errn, "%s", e.c_str()); return 0; }
             }
         }
-        if (volume_of(S) <= 0 || !BRepCheck_Analyzer(S).IsValid()) { delete r; if (err) snprintf(err, errn, "the filleted body is not valid"); return 0; }
+        if (volume_of(S) <= 0 || !BRepCheck_Analyzer(S).IsValid()) { delete r; if (err) snprintf(err, errn, "the %s body is not valid%s", chamfered ? "chamfered" : "filleted", chamfered ? cham_arc_why(E, CH).c_str() : ""); return 0; }
         name_result(r, b, S, P, pv, op, false);
         *out = r; return 1;
     } catch (Standard_Failure &x) { if (err) snprintf(err, errn, "OpenCASCADE: %s", x.GetMessageString()); return 0; }
@@ -2128,13 +2247,13 @@ int ocs_edge_verts(const OcsBody *b, int edge, int v[2]) {
 }
 int ocs_edge_eval(const OcsBody *b, int edge, double s, double p[3]) {
     if (!b || b->s.IsNull()) return 0;
-    TopTools_IndexedMapOfShape em; TopExp::MapShapes(b->s, TopAbs_EDGE, em); if (edge < 0 || edge >= em.Extent()) return 0;
+    const TopTools_IndexedMapOfShape &em = bmaps(b).e; if (edge < 0 || edge >= em.Extent()) return 0;
     try { BRepAdaptor_Curve ac(TopoDS::Edge(em(edge + 1))); gp_Pnt q = ac.Value(ac.FirstParameter() + s * (ac.LastParameter() - ac.FirstParameter()));
           p[0] = q.X(); p[1] = q.Y(); p[2] = q.Z(); return 1; } catch (...) { return 0; }
 }
 int ocs_edge_nearest(const OcsBody *b, int edge, const double o[3], const double d[3], double *s, double *dist) {
     if (!b || b->s.IsNull()) return 0;
-    TopTools_IndexedMapOfShape em; TopExp::MapShapes(b->s, TopAbs_EDGE, em); if (edge < 0 || edge >= em.Extent()) return 0;
+    const TopTools_IndexedMapOfShape &em = bmaps(b).e; if (edge < 0 || edge >= em.Extent()) return 0;
     try {
         BRepAdaptor_Curve ac(TopoDS::Edge(em(edge + 1))); double t0 = ac.FirstParameter(), t1 = ac.LastParameter();
         gp_Dir dir(d[0], d[1], d[2]); gp_Lin ln(gp_Pnt(o[0], o[1], o[2]), dir);
@@ -2153,7 +2272,7 @@ int ocs_fxf(const OcsBody *b, const int *f1, int n1, const int *f2, int n2, doub
     if (!b || b->s.IsNull() || !(radius > 0)) { if (err) snprintf(err, errn, "no body / radius"); return 0; }
     try {
         TopTools_IndexedMapOfShape fm, em; TopExp::MapShapes(b->s, TopAbs_FACE, fm); TopExp::MapShapes(b->s, TopAbs_EDGE, em);
-        TopTools_IndexedDataMapOfShapeListOfShape ef; TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, ef);
+        const TopTools_IndexedDataMapOfShapeListOfShape &ef = bmap_ef(b);
         auto in = [&](const TopoDS_Shape &F, const int *fs, int n) { for (int i = 0; i < n; i++) if (fs[i] >= 0 && fs[i] < fm.Extent() && fm(fs[i] + 1).IsSame(F)) return true; return false; };
         std::vector<int> common;
         for (int i = 1; i <= em.Extent(); i++) {
@@ -2626,15 +2745,27 @@ OcsBody *ocs_moved(const OcsBody *b, const double m[12]) {
         OcsBody *r = new OcsBody; r->ops.resize(1); r->ops[0].named = false; r->ops[0].why = "a pattern instance"; r->s = S; return r;
     } catch (...) { return nullptr; }
 }
+/* the body with its own faces / edges (the geometry shared, no triangulation): what the history cache (sld_names.cpp) keeps and hands out - an
+   OpenCASCADE boolean may raise the tolerances of its arguments and a mesh changes bounding boxes, so a body that has been used is not the
+   body that was made. Same face / edge order (the copy keeps the structure); NULL when that does not hold */
+OcsBody *ocs_copy(const OcsBody *b) {
+    if (!b || b->s.IsNull()) return nullptr;
+    try {
+        TopoDS_Shape S = BRepBuilderAPI_Copy(b->s, Standard_False, Standard_False).Shape(); if (S.IsNull()) return nullptr;
+        OcsBody *r = new OcsBody; r->s = S; r->recs = b->recs; r->ops = b->ops; int bound = 0;
+        for (TopAbs_ShapeEnum ty : { TopAbs_FACE, TopAbs_EDGE }) {
+            TopTools_IndexedMapOfShape m0, m1; TopExp::MapShapes(b->s, ty, m0); TopExp::MapShapes(S, ty, m1);
+            if (m0.Extent() != m1.Extent()) { delete r; return nullptr; }
+            for (int i = 1; i <= m0.Extent(); i++) if (b->nm.IsBound(m0(i))) { r->nm.Bind(m1(i), b->nm.Find(m0(i))); bound++; }
+        }
+        (void)bound; return r;
+    } catch (...) { return nullptr; }
+}
 void ocs_op_unname(OcsBody *b, int op, const char *why) { if (b && op >= 0 && op < (int)b->ops.size()) { b->ops[op].named = false; b->ops[op].why = why ? why : "unnamed"; } }
 
-static bool sub_maps(const OcsBody *b, TopTools_IndexedMapOfShape &fm, TopTools_IndexedMapOfShape &em) {
-    if (!b || b->s.IsNull()) return false;
-    TopExp::MapShapes(b->s, TopAbs_FACE, fm); TopExp::MapShapes(b->s, TopAbs_EDGE, em); return true;
-}
 int ocs_edge_faces(const OcsBody *b, int edge, int f[2]) {
-    f[0] = f[1] = -1; TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em) || edge < 0 || edge >= em.Extent()) return 0;
-    TopTools_IndexedDataMapOfShapeListOfShape ef; TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, ef);
+    f[0] = f[1] = -1; const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || edge < 0 || edge >= em.Extent()) return 0;
+    const TopTools_IndexedDataMapOfShapeListOfShape &ef = bmap_ef(b);
     int k = 0; const TopoDS_Shape &E = em(edge + 1);
     if (ef.Contains(E)) for (TopTools_ListIteratorOfListOfShape it(ef.FindFromKey(E)); it.More() && k < 2; it.Next()) {
         int fi = fm.FindIndex(it.Value()) - 1; if (fi < 0 || (k == 1 && fi == f[0])) continue; f[k++] = fi; }
@@ -2643,14 +2774,14 @@ int ocs_edge_faces(const OcsBody *b, int edge, int f[2]) {
 int ocs_edge_smooth_tol(const OcsBody *b, int edge, double tol) {
     int f[2]; if (ocs_edge_faces(b, edge, f) < 2) return 0;
     try {
-        TopTools_IndexedMapOfShape fm, em; sub_maps(b, fm, em);
+        const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e;
         return BRepLib::ContinuityOfFaces(TopoDS::Edge(em(edge + 1)), TopoDS::Face(fm(f[0] + 1)), TopoDS::Face(fm(f[1] + 1)), tol) >= GeomAbs_G1 ? 1 : 0;
     } catch (...) { return 0; }
 }
 int ocs_edge_smooth(const OcsBody *b, int edge) { return ocs_edge_smooth_tol(b, edge, 1.0e-10); }
 int ocs_face_edges(const OcsBody *b, int face, int **out) {
-    *out = nullptr; TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em) || face < 0 || face >= fm.Extent()) return 0;
-    TopTools_IndexedDataMapOfShapeListOfShape ef; TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, ef);
+    *out = nullptr; const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || face < 0 || face >= fm.Extent()) return 0;
+    const TopTools_IndexedDataMapOfShapeListOfShape &ef = bmap_ef(b);
     std::vector<int> v; TopTools_IndexedMapOfShape fe; TopExp::MapShapes(fm(face + 1), TopAbs_EDGE, fe);
     for (int i = 1; i <= fe.Extent(); i++) { if (seam_or_degen(TopoDS::Edge(fe(i)), ef)) continue; int k = em.FindIndex(fe(i)); if (k > 0) v.push_back(k - 1); }
     *out = (int *)malloc(sizeof(int) * (v.size() + 1)); for (size_t i = 0; i < v.size(); i++) (*out)[i] = v[i];
@@ -2664,9 +2795,9 @@ static bool tangent_at(const TopoDS_Edge &a, const TopoDS_Edge &c, const TopoDS_
     return t1.IsParallel(t2, 1e-6);
 }
 int ocs_tangent_edges(const OcsBody *b, int edge, int **out) {
-    *out = nullptr; TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em) || edge < 0 || edge >= em.Extent()) return 0;
-    TopTools_IndexedDataMapOfShapeListOfShape ve, ef; TopExp::MapShapesAndAncestors(b->s, TopAbs_VERTEX, TopAbs_EDGE, ve);
-    TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, ef);
+    *out = nullptr; const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || edge < 0 || edge >= em.Extent()) return 0;
+    TopTools_IndexedDataMapOfShapeListOfShape ve; TopExp::MapShapesAndAncestors(b->s, TopAbs_VERTEX, TopAbs_EDGE, ve);
+    const TopTools_IndexedDataMapOfShapeListOfShape &ef = bmap_ef(b);
     std::vector<int> v(1, edge); std::vector<char> in(em.Extent(), 0); in[edge] = 1;
     try {
         for (size_t k = 0; k < v.size(); k++) {
@@ -2687,7 +2818,7 @@ int ocs_tangent_edges(const OcsBody *b, int edge, int **out) {
     return (int)v.size();
 }
 int ocs_tangent_faces_tol(const OcsBody *b, int face, double tol, int **out) {
-    *out = nullptr; TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em) || face < 0 || face >= fm.Extent()) return 0;
+    *out = nullptr; const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || face < 0 || face >= fm.Extent()) return 0;
     std::vector<int> v(1, face); std::vector<char> in(fm.Extent(), 0); in[face] = 1;
     for (size_t k = 0; k < v.size(); k++) {
         int *fe = nullptr; int n = ocs_face_edges(b, v[k], &fe);
@@ -2728,7 +2859,7 @@ int ocs_is_solid(const OcsBody *b) { if (!b) return 0; TopExp_Explorer ex(b->s, 
 int ocs_sub_dir(const OcsBody *b, int kind, int idx, double d[3]) {
     if (!b) return 0;
     try {
-        TopTools_IndexedMapOfShape m; TopExp::MapShapes(b->s, kind ? TopAbs_EDGE : TopAbs_FACE, m);
+        const TopTools_IndexedMapOfShape &m = kind ? bmaps(b).e : bmaps(b).f;
         if (idx < 0 || idx >= m.Extent()) return 0;
         if (!kind) {
             TopoDS_Face F = TopoDS::Face(m(idx + 1)); BRepAdaptor_Surface s(F); if (s.GetType() != GeomAbs_Plane) return 0;
@@ -2741,7 +2872,7 @@ int ocs_sub_dir(const OcsBody *b, int kind, int idx, double d[3]) {
     } catch (...) { return 0; }
 }
 int ocs_sub_center(const OcsBody *b, int kind, int idx, double c[3]) {
-    TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em)) return 0;
+    const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull()) return 0;
     const TopTools_IndexedMapOfShape &m = kind ? em : fm; if (idx < 0 || idx >= m.Extent()) return 0;
     try { Bnd_Box bb; BRepBndLib::Add(m(idx + 1), bb, false); if (bb.IsVoid()) return 0; double lo[3], hi[3];
           bb.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]); for (int k = 0; k < 3; k++) c[k] = (lo[k] + hi[k]) / 2; return 1; } catch (...) { return 0; }
@@ -2749,18 +2880,25 @@ int ocs_sub_center(const OcsBody *b, int kind, int idx, double c[3]) {
 /* SS-5 (ours, formats/surface_selection.md 7.9): a face's geometric fingerprint for matching the faces of two bodies of the same shape (a
    replay against the stored XT): p[0] surface type (GeomAbs_SurfaceType), p[1] area, p[2..4] centroid (BRepGProp) */
 int ocs_face_props(const OcsBody *b, int idx, double p[5]) {
-    TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em) || idx < 0 || idx >= fm.Extent()) return 0;
+    const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || idx < 0 || idx >= fm.Extent()) return 0;
     try { const TopoDS_Face &F = TopoDS::Face(fm(idx + 1)); BRepAdaptor_Surface su(F, Standard_False); GProp_GProps g; BRepGProp::SurfaceProperties(F, g);
           gp_Pnt c = g.CentreOfMass(); p[0] = (double)su.GetType(); p[1] = g.Mass(); p[2] = c.X(); p[3] = c.Y(); p[4] = c.Z(); return 1; } catch (...) { return 0; }
 }
+/* SLD-EDGE-a (ours, an undecoded stand-in, formats/user_decisions.md): an edge's fingerprint as ocs_face_props' - p[0] curve type
+   (GeomAbs_CurveType), p[1] length, p[2..4] centre of mass (BRepGProp::LinearProperties) */
+int ocs_edge_props(const OcsBody *b, int idx, double p[5]) {
+    const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || idx < 0 || idx >= em.Extent()) return 0;
+    try { const TopoDS_Edge &E = TopoDS::Edge(em(idx + 1)); if (BRep_Tool::Degenerated(E)) return 0; BRepAdaptor_Curve cu(E); GProp_GProps g; BRepGProp::LinearProperties(E, g);
+          gp_Pnt c = g.CentreOfMass(); p[0] = (double)cu.GetType(); p[1] = g.Mass(); p[2] = c.X(); p[3] = c.Y(); p[4] = c.Z(); return 1; } catch (...) { return 0; }
+}
 int ocs_find_rec(const OcsBody *b, int kind, int rec) {
-    TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em) || rec < 0) return -1;
+    const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull() || rec < 0) return -1;
     const TopTools_IndexedMapOfShape &m = kind ? em : fm;
     for (int i = 1; i <= m.Extent(); i++) if (rec_of(*b, m(i)) == rec) return i - 1;
     return -1;
 }
 int ocs_pick(const OcsBody *b, const double o[3], const double d[3], double ap, int *face, int *edge, double *t) {
-    *face = *edge = -1; *t = 0; TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em)) return 0;
+    *face = *edge = -1; *t = 0; const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull()) return 0;
     try {
         gp_Dir D(d[0], d[1], d[2]); gp_Pnt O(o[0], o[1], o[2]); gp_Lin L(O, D);
         IntCurvesFace_ShapeIntersector in; in.Load(b->s, 1e-7); in.Perform(L, -1e300, 1e300);
@@ -2768,7 +2906,7 @@ int ocs_pick(const OcsBody *b, const double o[3], const double d[3], double ap, 
         if (in.IsDone()) for (int i = 1; i <= in.NbPnt(); i++) if (in.WParameter(i) < best) {
             best = in.WParameter(i); *face = fm.FindIndex(in.Face(i)) - 1; }
         /* edges: the closest within ap of the ray (sampled at 65 points), taken when not behind the face hit */
-        TopTools_IndexedDataMapOfShapeListOfShape ef; TopExp::MapShapesAndAncestors(b->s, TopAbs_EDGE, TopAbs_FACE, ef);
+        const TopTools_IndexedDataMapOfShapeListOfShape &ef = bmap_ef(b);
         double ebest = 1e300, eperp = ap;
         for (int i = 1; i <= em.Extent(); i++) {
             const TopoDS_Edge &E = TopoDS::Edge(em(i)); if (seam_or_degen(E, ef)) continue;
@@ -2784,7 +2922,7 @@ int ocs_pick(const OcsBody *b, const double o[3], const double d[3], double ap, 
     } catch (...) { return 0; }
 }
 int ocs_sub_lines(const OcsBody *b, int kind, int idx, double defl, float **out) {
-    *out = nullptr; TopTools_IndexedMapOfShape fm, em; if (!sub_maps(b, fm, em)) return 0;
+    *out = nullptr; const TopTools_IndexedMapOfShape &fm = bmaps(b).f, &em = bmaps(b).e; if (!b || b->s.IsNull()) return 0;
     std::vector<int> es;
     if (kind == 1) { if (idx < 0 || idx >= em.Extent()) return 0; es.push_back(idx); }
     else { int *fe = nullptr; int n = ocs_face_edges(b, idx, &fe); for (int i = 0; i < n; i++) es.push_back(fe[i]); free(fe); }
@@ -2810,6 +2948,7 @@ int ocs_extrude(const OcsBody *, const OcsGroup *, int, const OcsParams *, doubl
 OcsBody *ocs_primitive(int, const double *, char *err, size_t errn) { nocc(err, errn); return nullptr; }
 OcsBody *ocs_prim_ax(int, const double *, const double *, const double *, const double *, char *err, size_t errn) { nocc(err, errn); return nullptr; }
 int ocs_target_search(OcsBody *const *, int, const OcsGroup *, int, const OcsParams *, double, int, int *) { return -1; }
+int ocs_auto_body(OcsBody *const *, int, const OcsGroup *, int, const OcsParams *, const double *, const double *, double, int, double *) { return -1; }
 OcsBody *ocs_ref(OcsBody *b) { return b; }
 void ocs_unref(OcsBody *) {}
 double ocs_volume(const OcsBody *) { return 0; }
@@ -2852,6 +2991,10 @@ int ocs_draft(const OcsBody *, int, const int *, int, double, OcsBody **out, cha
 int ocs_draft2(const OcsBody *, const OcsDraftP *, const int *, int, double, OcsBody **out, char *err, size_t errn) { *out = nullptr; nocc(err, errn); return 0; }
 int ocs_trim_sheet(const OcsBody *, const OcsNurbs *, const OcsBody *, int, int, OcsBody **, int *nout, int *eid, char *err, size_t errn) { *nout = 0; if (eid) *eid = 0; nocc(err, errn); return 0; }
 OcsBody *ocs_moved(const OcsBody *, const double *) { return nullptr; }
+OcsBody *ocs_copy(const OcsBody *) { return nullptr; }
+void ocs_abort_set(int) {}
+int ocs_aborted(void) { return 0; }
+double ocs_progress(void) { return 0; }
 void ocs_op_unname(OcsBody *, int, const char *) { }
 int ocs_boolean(const OcsBody *, OcsBody *const *, int, int, OcsBody **out, int *eid, char *err, size_t errn) { *out = nullptr; if (eid) *eid = 0; nocc(err, errn); return 0; }
 int ocs_boolean_replay(const OcsBody *, OcsBody *const *, const int64_t *, int, int, OcsBody **out, char *err, size_t errn) { *out = nullptr; nocc(err, errn); return 0; }
@@ -2868,6 +3011,7 @@ int ocs_sub_dir(const OcsBody *, int, int, double *) { return 0; }
 int ocs_is_solid(const OcsBody *) { return 0; }
 int ocs_find_rec(const OcsBody *, int, int) { return -1; }
 int ocs_face_props(const OcsBody *, int, double *) { return 0; }
+int ocs_edge_props(const OcsBody *, int, double *) { return 0; }
 int ocs_pick(const OcsBody *, const double *, const double *, double, int *face, int *edge, double *t) { *face = *edge = -1; *t = 0; return 0; }
 int ocs_sub_lines(const OcsBody *, int, int, double, float **out) { *out = nullptr; return 0; }
 }

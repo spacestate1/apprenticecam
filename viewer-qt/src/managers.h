@@ -34,6 +34,8 @@ public:
     void slowClick(int op);
     void slowClickGroup(int group);                    // the slow click on a group row: its label edit (core_ui grp_rename_begin; 2 machine, 1 toolpath group)                            // the click on the label of the selected op: its label edit (core_ui op_rename_begin)
     bool clickPropsRow(int page);                      // tests (ours): a click on the Properties child of that page (itemClicked)
+    bool triggerTool(const QString &tip);              // tests (ours): the toolbar button with this tooltip (prefix), as a click
+    void dumpOps() const;                              // tests (ours): each op row's image index, its toolpath row text and its own text
 signals:
     void renamed();                                    // the label edit ended (core_ui ask_end)
     void renameBegun();                                // an op's label edit started in the model (core_ui op_rename_begin): show its editor
@@ -68,7 +70,20 @@ private:
     QTreeWidget *tree_; bool filling_ = false;
 };
 class PlanesManager : public QWidget { Q_OBJECT public: explicit PlanesManager(QWidget *p = nullptr); void refresh(); protected: void resizeEvent(QResizeEvent *) override; private: QTableWidget *tab_; };
-class LevelsManager : public QWidget { Q_OBJECT public: explicit LevelsManager(QWidget *p = nullptr); void refresh(); signals: void levelsChanged(); protected: void resizeEvent(QResizeEvent *) override; private: QTableWidget *tab_; };
+class QLineEdit; class QRadioButton;
+class LevelsManager : public QWidget {
+    Q_OBJECT
+public:
+    explicit LevelsManager(QWidget *p = nullptr); void refresh();
+    bool testSet(const QString &key, const QString &v);   // tests (lmgrset): num=N / name=TEXT / radio=K / click=ROW,COL
+    void dump() const;                                   // tests (lmgr): the rows and the form
+signals: void levelsChanged();
+protected: void resizeEvent(QResizeEvent *) override;
+private:
+    void commitNumber(); void nameEdited(const QString &t);
+    QTableWidget *tab_; QLineEdit *num_ = nullptr, *name_ = nullptr, *set_ = nullptr, *lo_ = nullptr, *hi_ = nullptr; QRadioButton *radio_[4] = {};
+    bool filling_ = false;
+};
 class RecentManager : public QWidget {
     Q_OBJECT
 public:

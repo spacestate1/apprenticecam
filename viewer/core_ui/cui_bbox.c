@@ -274,15 +274,17 @@ static void bb_live_final(int flags) {
         ExFeat f; memset(&f, 0, sizeof f); f.prim = bb_prim_of(f.pv, bb_box, bb_cyl); f.level = geo_level; f.color = cfg_solid_color;   /* SOL-5d */
         Body t; if (prim_body(f.prim, f.pv, "", &t)) {
             body_free(&t);
-            feat_push(&f);
-            FeatPack *k = malloc(sizeof *k);
+            struct FeatSnap *q = feats_snap_take();
+            feat_push(&f); feats_apply_pushed(nfeats - 1);         /* the new op on the current bodies, no replay (cui_feat.c feats_commit) */
+            FeatPack *k = calloc(1, sizeof *k);
             if (k) { k->n = 1; k->f = malloc(sizeof(ExFeat)); if (k->f) k->f[0] = feat_dup(&feats[nfeats - 1]); else { free(k); k = NULL; } }
+            feats_snap_finish(k, q);
             if (k) { URec r; memset(&r, 0, sizeof r); r.kind = U_FEAT; r.feat = k; r.idx = 0; undo_push(r); }
             doc_dirty = 1;
         }
     }
     if (bb_lsol_on) { body_free(&bb_lsol); bb_lsol_on = 0; }
-    if (keep) solids_rebuild(); else bb_live_show();
+    if (!keep) bb_live_show();
 }
 
 /* ---- Push Pull (spec bbox_pushpull_spec.md 2 / 3): a face of the live solid picked (event 0x2000) -> an arrow

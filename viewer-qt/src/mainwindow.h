@@ -50,6 +50,7 @@ public:
     void geoStarted();                                 // cui_hooks.geo_started: the panel's tab to the front
     void geoButton(int code);                          // the panel's OK (0) / Apply (1) / Cancel (2)
     void showAcSettings();                             // AutoCursor Settings (opmanres dialog 779)
+    void showFastPoint(int initial);                   // the AutoCursor bar's Fast Point entry (CFastPointDlg 1588)
     // chaining (core_ui cui_chain.c): the Chaining / Drill Point Selection / Chaining Options dialogs follow the model
     void syncChain();
     class DrillPtMgrDialog *dpmDialog() const { return dpmDlg_; }   // the Drill Point Manager (tests)                                  // shown / rebuilt / refreshed for the chaining state (mcamui draw_cam's chaining block)
@@ -125,9 +126,11 @@ public:
     void syncExtrude();                                // panel shown / hidden / refreshed; the preview (ex_panel_frame) when not scripting
     void syncFillet();                                 // Constant Fillet: the Solid Selection / panel dock (core_ui cui_fillet.c)
     void flButton(int code);
+    QString flDockTitle() const;                       // tests: fldock - the fillet / chamfer panel dock's title
     void exButton(int code);                           // the panel's OK (0) / Apply-Regen (1) / Cancel (2)
     ExtrudePanel *exPanel() { return ex_; }
     SolidsManager *solidsManager() { return sm_; }
+    LevelsManager *levelsManager() { return lm_; }
     void msgClose() { msgShown_ = false; }             // cui_hooks.msg_close (and every script step's end, as mcamui dump_state)
     bool msgShown(const char **t, const char **x) const { *t = msgT_.constData(); *x = msgX_.constData(); return msgShown_; }
     ChainDialog *chainDialog() { return chainDlg_; }
@@ -208,7 +211,11 @@ private:
     QString galleryTip(const QString &key, const QString &name) const;         // the toolpath gallery items (enabled where gallery_pick generates the op)
     ToolpathsManager *tpm_ = nullptr; SolidsManager *sm_ = nullptr; LevelsManager *lm_ = nullptr; RecentManager *rm_ = nullptr;
     QLabel *sst_ = nullptr; int sstGen_ = 0;           /* UpdateStatusBarText's pane (core_ui cui_status) */
-    QLabel *sx_ = nullptr, *sy_ = nullptr, *sz_ = nullptr, *sbp_ = nullptr; QLabel *splab_[3] = { nullptr, nullptr, nullptr };
+    QLabel *sx_ = nullptr, *sy_ = nullptr, *sbp_ = nullptr;
+    class QToolButton *zSel_ = nullptr, *zSet_ = nullptr, *splab_[3] = { nullptr, nullptr, nullptr }; class QComboBox *zCombo_ = nullptr;   // status bar (formats/statusbar.md)
+    void planePopup(int i); void planePick(int i, class QAction *a);   // the CPLANE / TPLANE / WCS popup menu (RibbonPlanePopupButton FUN_180076c20)
+    void buildStatusZ(class QStatusBar *sb); void buildStatusPlanes(class QStatusBar *sb);   // statusbar.cpp
+    QString planeFace(int i) const;                    // their face text (FUN_1800769f0)
     class PlanesManager *pm_ = nullptr;
     // Home > Attributes / Organize (core_ui cui_attr.c): the dialogs, the ribbon combos, the status bar's 2D / 3D
     class ChangeLevelsDlg *clDlg_ = nullptr; class AttribsDlg *atDlg_ = nullptr;
@@ -223,10 +230,12 @@ public:
     int flowData(int *F, int *G, double *E, int ndrive);   // cui_hooks.flow_data (flowdlg.cpp)
     void copyImageTest(const QString &arg);            // tests: copyimage[:X0,Y0,X1,Y1] - Copy Image's Esc (whole) or two corners, then the clipboard image size
     bool copyImagePick_ = false; int ciX_[2] = { 0, 0 }, ciY_[2] = { 0, 0 }, ciN_ = 0;
+    void statusTest(const QString &st, const QString &arg);   // tests: sbdump / sbzsel / sbzset:V / sbplane:I[,ID] / sbshade:K (formats/statusbar.md 5)
 private:
     BackplotDialog *bpDlg_ = nullptr; BpVcrBar *vcr_ = nullptr; BpOptionsDialog *bpoDlg_ = nullptr; BpStopsDialog *csDlg_ = nullptr; SimulatorWindow *vfWin_ = nullptr;
     class AnMeasDialog *anDlg_ = nullptr;
-    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class LmiscDialog *lmiscDlg_ = nullptr, *lmcDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
+    class XformOpDialog *xfopDlg_ = nullptr, *smopDlg_ = nullptr;
+    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class LmiscDialog *lmiscDlg_ = nullptr, *lmcDlg_ = nullptr; class FbmDialog *fbmDlg_ = nullptr; class ManualDialog *manDlg_ = nullptr; class AutoDrillDialog *adDlg_ = nullptr; class PointDialog *pointDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
     AboutWindow *aboutWin_ = nullptr; KeysWindow *keysWin_ = nullptr; QTimer *play_ = nullptr; int renameShown_ = 0; bool stlBrowse_ = false;   /* the Stock Setup's STL file dialog is up */
     bool syncingMisc_ = false;
     QToolButton *shade_[6] = {};

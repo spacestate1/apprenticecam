@@ -158,6 +158,7 @@ void constr_toggle_3d(void) { cfg_constr_3d = !cfg_constr_3d; }
    pre-selection), else the user selects and ends with Enter; then the dialog (FUN_18046b290 = opmanres 516 / sel_attrib_dialog =
    192). Esc / Cancel: the selection cleared (set_clr_sel_bits_all(0, 4, ..)) */
 int selrun_kind;
+int selrun_dlg;   /* ours: the selection run's dialog (Change Levels / Attributes) is open - its OK / Cancel or the script's chlevelok / setallok close it */
 void selrun_start(int kind) {
     if (kind == SR_UNBLANK) { home_selrun_begin(kind); selrun_kind = kind; return; }   /* cui_delhome.c: no pre-selection */
     if (kind == SR_DFREGEN || kind == SR_DFBREAK ? dim_regen_sel_any() : attr_selected()) { selrun_kind = kind; selrun_end(1); return; }   /* SR_DFREGEN: select_ents mask 0x70 - a pre-selection counts when it holds drafting (ours: the mask itself is NOT PORTED) */
@@ -176,7 +177,7 @@ void selrun_end(int ok) {
     if (k == SR_DFBREAK) { if (ok) dim_break_run(); else { sel_clear(); overlay_dirty = 1; } return; }   /* break_draft_XH_CD: a selection -> the break */
     if (k == SR_NONASSOC || k == SR_BLANK || k == SR_UNBLANK) { home_selrun_done(k, ok); return; }
     if (!ok || !attr_selected()) { sel_clear(); overlay_dirty = 1; return; }
-    if (cui_hooks.selrun_dialog) cui_hooks.selrun_dialog(k);
+    if (cui_hooks.selrun_dialog) { selrun_dlg = k; cui_hooks.selrun_dialog(k); }
 }
 /* a copy of entity i in place, as Paste makes it (cui_misc.c paste_clip): points / lines / arcs (view arcs keep their view) and
    surfaces with the record (a trimmed / offset surface's base is not duplicated: -1, ours); splines are not copied here (-1) */
@@ -227,8 +228,8 @@ int cui_attr_script(const char *st, const char *arg) {
     if (IS("setall")) { selrun_start(SR_ATTRIBS); return 1; }
     if (IS("selrunok")) { selrun_end(1); return 1; }
     if (IS("selrunesc")) { selrun_end(0); return 1; }
-    if (IS("chlevelok") && arg) { int cp = 0, lv = 0; if (sscanf(arg, "%d,%d", &cp, &lv) == 2) attr_change_level(cp, lv); return 1; }
-    if (IS("setallok") && arg) { int v[5] = { -1, -1, -1, -1, -1 }; sscanf(arg, "%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4]);
+    if (IS("chlevelok") && arg) { selrun_dlg = 0; int cp = 0, lv = 0; if (sscanf(arg, "%d,%d", &cp, &lv) == 2) attr_change_level(cp, lv); return 1; }
+    if (IS("setallok") && arg) { selrun_dlg = 0; int v[5] = { -1, -1, -1, -1, -1 }; sscanf(arg, "%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4]);
         attr_set_all(v[0] >= 0, v[0], v[1] >= 1, v[1], v[2] >= 1, v[2], v[3] >= 1, v[3], v[4] >= 1, v[4]); return 1; }
     if (IS("mainlevel") && arg) { int v = atoi(arg); if (v >= 1) geo_level = v; return 1; }   /* tests: the Home ribbon's level field typed (mainwindow.cpp 53424) */
     if (IS("zdepth") && arg) { zd_set(atof(arg)); return 1; }

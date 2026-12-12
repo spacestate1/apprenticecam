@@ -24,6 +24,7 @@ typedef struct HptWriter HptWriter;
 /* the writer as FUN_180406b00 sets it up (hz l.8943-8985): z = the level (+0xd0), pco = PosContactOnly 0x1ae1 (+0x114) */
 HptWriter *hpt_new(const HptTemplate *t, double z, int pco);
 void hpt_free(HptWriter *w);
+void hpt_set_offset_tol(HptWriter *w, double ctol);   /* kind 0x20 (the passes beyond the first): ThinOffsetCurveTolerance 0x1e70 */
 /* the angle filter's writer (Eva +0x1440, FUN_18040b6f0): z 0, PosContactOnly byte 1, the flag rule from Eva +0x15c0; flushed by
    FUN_18011cbc0 (hpt_flush: the same thinning and records, its +0x178 is never set by lines) */
 HptWriter *hpt_new_filter(const HptTemplate *t, int e15c0);

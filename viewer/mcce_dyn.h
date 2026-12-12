@@ -63,6 +63,8 @@ typedef struct {
     uint8_t ce;              /* CeFlags (+0x12): 1 rapid, 2 back feed, 4 link, 8 entry, 0x10 sweep, 0x20 first pass, 0x40 state 0/1 */
     uint32_t mf;             /* move flags (+0x90) */
     double feed;
+    uint8_t kind;            /* ours (glue, not the engine): mcmill FUN_1802b8010's motion record kind +0x80 (decomp/mcmill_hst2d_dyn.c l.3204-3264):
+                                1 the entry, 0 rapid, 2 other feed - set by cam2d_dyn.c for OutputMotionToBnci's -10 / NCI 4 */
 } McceRec;
 
 /* one input boundary (pock_bound): closed loop (or open chain), island flag */
@@ -86,6 +88,40 @@ int mcce_peel_aesthetics(double R, double mr, double px, double py, double chain
 int mcce_grow_islands(double d, double chord, const McceBnd *in, int n, McceBnd **out, int *nout);
 int mcce_offchk_region(const double *xy, int n, double d);   /* Silhouette Boundary offset check substitute (N13-1 / QW-1, mcce_dyn.c) */
 int mcce_wall_region(double d, int from_out, double chord, const McceBnd *reg, McceBnd **out, int *nout);   /* mcmill FUN_1801ac7e0, region */
+/* PackageChains containment path B (decomp/mcmill_hst2d.c l.4836-4993): the machining bounds (wall stock offset) cut by the containment */
+int mcce_contain_regions(double stock, double chord, const McceBnd *mach, int nm, const McceBnd *cont, int nc, McceBnd **out, int **src, int *nout,
+                         char *err, int errn);
+/* mcmill FUN_1802caa70 without a containment piece: the region (FinToolBurial 0x11) minus the air bounds (MCCECalcPockAMinusB, flags 0) */
+int mcce_air_material(double chord, const McceBnd *reg, const McceBnd *piece, const McceBnd *air, int na, McceBnd **out, int *nout, char *err, int errn);
+/* PackageChains path A: the outer bounds of the containment union; IsPockBoundNested */
+int mcce_contain_union(double chord, const McceBnd *cont, int nc, McceBnd **out, int *nout);
+int mcce_bnd_nested(double chord, const McceBnd *a, const McceBnd *b);
+/* CloseOpenMachPockBounds with the stock shape (l.2090-2185): the stock-closed bounds cut by the containment union -> the new containment list */
+int mcce_ext_contain(double chord, const McceBnd *closed, int ncl, const McceBnd *cont, int nc, McceBnd **out, int *nout, char *err, int errn);
+/* MCCECalcOffset(1, d, bound, 0) (PackageChains l.5106: the path A piece with this+0x16d) */
+int mcce_offset_bnd(double d, double chord, const McceBnd *in, McceBnd **out, int *nout);
+/* MCCECalcEncasedOffset unit oracle, port side (cam_cli encoff IN OUT; tools/peloader --encoff runs the DLL's) */
+int mcce_encoff_file(const char *in, const char *out);
+/* the CHST2D open air join (CloseOpenMachPockBoundWithAir, decomp/mcmill_hst2d.c l.1487-1649): the open air bound, the open machining bound
+   and the loop JoinPockBounds made of them (entities in ne / ety / ent), their z, and the ccw bytes the CHST2D code computes (pock_ccw of
+   build_pock_bound_info): the loop's, the traced air bound's (TraceOpenPockBound) and loop2's (JoinPockBounds(mach, air), l.402) */
+typedef struct {
+    double d, D, nc_tol, chord;
+    const McceBnd *air, *mach, *loop;
+    int flag_b;                              /* BuildHalfCaterpillar's flag for the machining band: !reversedMatch (l.1601 / l.3366 / l.3439) */
+    int loop_ccw, trace_ccw, loop2_ccw;
+    double air_z, mach_z, loop_z;
+} McceHstJoin;
+int mcce_hst_join_a(const McceHstJoin *J, McceBnd *piece, char *err, int errn);   /* JoinOpenAirOpenMachA: the containment piece */
+int mcce_hst_join_b(const McceHstJoin *J, McceBnd *band, char *err, int errn);    /* JoinOpenAirOpenMachB: the avoidance band */
+/* 2D HST Preview chains (PackageChains' preview branch, formats/hst2d_preview_decode.md 6): begin, one call per region, end -> the three lists
+   (0 motion region +0x360, 1 air +0x368, 2 material +0x370) */
+typedef struct McceHpv McceHpv;
+McceHpv *mcce_hpv_begin(double chord, double D);
+int mcce_hpv_region(McceHpv *h, const McceParm *p, const McceBnd *mat, int nmat, const McceBnd *lim, int nlim, int lim_isect,
+                    const McceBnd *air, int na, const McceBnd *av, int nv, char *err, int errn);
+int mcce_hpv_end(McceHpv *h, McceBnd **out, int *nout, char *err, int errn);
+void mcce_hpv_free(McceHpv *h);
 int mcce_calc_dyn_pock(const McceParm *p, const McceBnd *s1, int n1, const McceBnd *s2, int n2, const McceBnd *s3, int n3,
                        McceRec **out, int *nout, char *err, int errn);
 #endif

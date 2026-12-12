@@ -483,6 +483,456 @@ the op building, depths, the child op writer, the dialog pages except the milled
   tools from this program's tool library; children as CAM_DRILL ops (opcode 2 from the defaults file), spot / pre-drill / chamfer /
   drill kinds in Mastercam's order; the milled kinds (circle mill 18, helix bore 106, block drill 306) NOT PORTED at first.
 
+### 1.4 Detection port (2026-12-11, viewer/occt_fbm.cpp, viewer/fbm_drill.h; `cam_cli PART fbm-detect [RMIN RMAX]`)
+- FUN_18006a400 ported on the OCCT body: the cylinder pass, the rod clash test (one BRepAlgoAPI_Common per face: a whole-body Common gave
+  wrong hits), the cones (FUN_180061a80), view / min-max info and the co-axial combine. The face order is the shells' XT face chains;
+  loop type 0x1526 = a loop winding round the axis (a guess from its use; the oracle agrees).
+- **Refused with a message**: not limited to plane Top, the sweep angle test, co-axial limit other than 1e38, a solid the XT translator
+  refuses, and a translated plane / cylinder / cone that lost a boundary loop (ours: TUTORIAL #1 TURNING's jaw, which otherwise showed
+  1 of 2 holes silently).
+- **Oracle**: tools/tests/fbm_detect_oracle.sh = Mastercam's mcgeomsld.dll on pskernel.dll under the peloader (tools/peloader/fbm_oracle.c;
+  ps_oracle.c is commit c3a41dbe's, byte for byte). 327 distinct sample solids, radii 0.05 - 50 mm: 311 identical (holes, order, all
+  fields to 2e-5), 0 different, 15 refused by our translator (6 of them on bodies where Mastercam finds holes: 9, 1, 1 and three copies of the jaw's 2),
+  1 without a schema file. 5 made blocks x split off / on (drill points, chamfers, counterbores, slot-crossed, face-to-face blind, split):
+  10 / 10 identical, 90 holes. Breaking the blind flag turns all 10 red.
+- **Unchecked**: a drill point ending in an apex (our XT writer gives no apex vertex), other planes, view info beyond Top.
+- Default op 136 (Mill_MM / Mill_Inch.mcam-defaults): Top plane on, blind on, split off, chamfers on, spot drill on (max 5 mm / 0.375 in),
+  deep drill off, pre-drill off (MM) / pilot (inch), create tools on, tolerance 0.025 / 0.002, clearance / retract 25 / 10 mm, 1.0 / 0.5 in
+  above the solid, through tip on, block drill / circle mill off.
+- **Still greyed in the gallery.** Not ported: tool choice (FUN_1800fbd30, FUN_180108570, FUN_1800f60a0, FUN_1801066e0), the arcs / spot /
+  chamfer / depths (1.2b), the dialog, and saving the parent op (WriteFbmDrillParentOperation FUN_1800b80c0, UpdateSolidOperation FUN_1800c7360:
+  it also edits the solid's history). Question: may we make plain Drill ops without the 0x88 parent? FBM Mill (137): nothing decoded.
+
+### 1.5 The parent op's save and the solid-history op (decoded 2026-12-11)
+Needed because the children may not be made without Mastercam's parent (coordinator, 2026-12-11; the user has not approved plain Drill ops).
+- **Order**, WriteFbmDrillParentOperation FUN_1800b80c0 (decomp/mcmill_all.c l.128279): nothing in a defaults file; old NCI / associations
+  deleted on a regenerate (FUN_180113bd0); dirty = 1, the op stored; no solid op yet (CFBM_Drill +0x298 == -1): UpdateSolidOperation
+  FUN_1800c7360; then per arc of the list CFBM_Drill +0x2a8 (its +0x6c == 0 and the arc found by its id +0x70) one association record
+  (below); then the NCI: sos, 1005 "FBM drilling toolpath", eos; then the op stored clean.
+- **Op record fields** (record = op + 0x68): op+0x11c0 u32 = the solid op's link id, op+0x11c8 = the solid's eptr, op+0x1e20 u32 = CFBM_Drill
+  +0x288 (NOT NAMED); op+0x88 and op+0xd4 = the number of association records; op+0xe8 = 1; op+0x94 = dirty. The FBM block op+0x11c0..
+  (0x1170 bytes) is the dialog's.
+- **Association record** (TP_ID, 0x388 bytes; init_tp_ent_header, decomp/mccore_tptools.c l.193; FUN_1800adf80): +0x90 kind 0x27, +0x74 = 4,
+  +0x68 op id, +0x88 op eptr, +0x6c / +0x70 / +0x78 / +0x80 = the solid's +0x34 / +0x30 / class / eptr; then +0x98 short the solid op's link id,
+  +0x9c i32 the arc tool's +0x27c (0 = none), +0xa0 the arc's first 0x298 bytes (1.2b "The arc"); an arc with +0x25c set has its +0x270..
+  over +0xb8... (arc +0x18, end 2). FUN_1800fcd80 edits the copied arc: NOT READ.
+- **UpdateSolidOperation** FUN_1800c7360: first run -> mcgeomsld solidDetectCreateDrillToolpathOperation @18006f050; an existing one ->
+  sld_detect_drill_begin_edit / _end_edit (not read). It refuses faces of more than one body.
+- **SldFeatureDrillOp** (ops-history type 0x1b; ctor FUN_18027d320, size FUN_18027dba0, read FUN_18027dd60, write FUN_18027e980), ported in
+  viewer/fbm_sldop.c: the McOperation base (45 bytes: no records, name "", version 0x1c, +0x40 = 0xc00); u32 3; i32 the link (sld_assign_toolp
+  (3): the highest link of the solid's ops + 1); the 0xa8 detection parameters; i32 n holes; n x i32 face counts; per hole: its faces' name-record
+  ids (u64, 0 = none), then their box centres (3 doubles each). The holes' faces are the cylinders only (sDetectDrill +0x10).
+  **Oracle** tools/tests/fbm_sldop_oracle.sh: Mastercam's own reader takes all 333 bytes of our op and its writer gives the same bytes;
+  a wrong size or offset turns it red. The test's values are made up: it proves the layout, not the values the op must hold.
+- So slot 41 (FUN_18027dc60) = +0x90 / +0x94, the kind and the link: mcam_saveops.c sld_new_link still refuses a solid with such an op, and
+  could read it now (NOT DONE: that file is being edited elsewhere).
+
+### 1.6 Tool choice: corrections and details (2026-12-11, mcmill_all.c; ported in 1.8 except where 1.7 says)
+- **Correction to 1.2b**: in AssignToolToArc, FUN_180108570(D + tol) gives the largest standard size **not above D**, FUN_180107fa0(D - tol)
+  (chamfers) the smallest **not below D** (the 1.2b AssignToolToArc line has both the wrong way round). FUN_180108570 takes the nearest of
+  part tools (1), library (2), nominal table (4); on equal distance the earlier one wins.
+- op+0x1c00 (the combo 1.2c could not name) = how the tip must match, FUN_180111ba0: 0 within op+0x1c08 degrees, 1 the tool's tip >= the
+  hole's, 2 <=. No tip wanted (< -tol) always passes.
+- GetClosestMatchingTool FUN_180105e20, search record: +8 type, +0x10 target D, +0x18 min, +0x20 max, +0x28 corner radius, +0x30 length, +0x38
+  thread, +0x40 left hand (tool +0x2d8 > 0), +0x48 / +0x50 tip and tolerance (kept only for drills and taper mills), +0x58 / +0x60 second angle and
+  tolerance (dropped for drills), +0x6c source mask, +0x70 -1 / 1 source test FUN_1801119a0. Target and max are capped by the largest tool
+  diameter (tools +0xb60). The nearest wins, strictly; of several exact ones with tools +0x174c = 3: the first Drill (through) / Bradpt (blind), else the
+  first preferred; block drill tools (number 9999) skipped there.
+- AssignToolToArc FUN_1800fbd30: a tool is taken when |its D - the hole's D| <= op+0x1bd8. Otherwise, with Create as needed, CreateTool - but
+  not when the standard size differs from D by more than op+0x1bd8 or the new tool interferes (FUN_1801119c0). A retry without the length (and without
+  the tip, but for types 7 / 9) is used only with Create as needed off. A pre-drill arc takes the found tool's D.
+
+### 1.7 Handoff: what FBM Drill still needs, in order (the gallery item is greyed until the last)
+Done: detection, tool choice, arcs -> drill ops (1.8); tools, child ops, parent op, association records, history op, saved and reopened (1.9, 1.10:
+viewer/fbm_op.c, `cam_cli PART fbm-op OUT.mcam`).
+1. Regenerate the parent: DONE for unchanged holes (1.12); a changed solid (FUN_1800c2a50's matching) NOT PORTED.
+2. Posting a whole part that holds a parent is refused ("operation(s) .. have no toolpath to post"): what Mastercam's post does with an op 136 in the
+   selection is NOT DECODED; the children alone regenerate and post. nci_write.c's drill section refuses kind 0x1c points (get_solid_arc_point
+   @180070a10), so a saved child keeps the red X.
+3. The app: the parent as a new tree op (today a FbmOp only lives from fbm_op_make() to the save), deleting a child / the parent (the parent's kind
+   0x17 records are only repointed when a child is saved again), the dialog (1.2c), then the gallery item.
+4. Refused by fbm_op_make(): the hole sizes only the nominal table has (length FUN_1800feab0), creating taps / reamers / bores / counterbores / end
+   mills / chamfer mills (FUN_180108c90), tools with a pilot size as the drill, ops in groups by plane / tool, independent drill ops, group mode
+   "From defaults" and "Use tool's step, peck, coolant", 2018 parts, solids whose stored names do not replay.
+5. Other planes: AssignViewNoToArc FUN_1800a0030, and the chamfer at the bottom of a through hole (ReverseArc FUN_1800b3430 + the reversed plane
+   FUN_18020abc0). Both may ADD a plane to the part. fbm_detect_xt() also refuses every plane but Top. Harness: mcViews / MastercamPlanes must become real.
+**No stored op 136 exists in our corpus**: a part saved by Mastercam with one FBM Drill op would be the only check of the whole file format.
+
+### 1.8 Generation: the port and its DLL checks (2026-12-11; not linked into the app yet)
+- Harness: tools/peloader/mcmill_fbm.c, `peloader mcmill.dll --fbmt CASES` (the case commands are in its head comment). Patched out (so NOT checked):
+  CreateTool, the tool into the part, plane lookups (one plane, Top, origin 0), the stock top (FUN_1800a1020 = none), the new tools' lengths
+  FUN_18010d880, FUN_18009e5e0 (runs after deep drilling only), progress. The rod clash is answered from a clear radius per place, so its callers are
+  checked here and the rod itself in fbm_detect_oracle.sh. GetProdEnableBits answers 0 (LIC-1).
+- viewer/fbm_tools.c: closest tool, standard sizes, nominal table (1125 rows), needed length, AssignToolToArc, conflict flags, spot depth.
+  tools/tests/fbm_tools_oracle.sh: queries identical. Mills only; a tap without a thread value is refused (FUN_18010a2f0 not read).
+- viewer/fbm_gen.c: holes -> arcs -> coaxial -> pre-drill -> spot (FUN_1800af1f0, FUN_180109170, FUN_1800b71e0) -> top chamfer (FUN_1800ab8e0, its
+  too-close test FUN_1800a5b00 / a44c0 = arc flag 0x10) -> combined -> sorted -> ops -> clearance / retract / top / depth.
+  tools/tests/fbm_gen_oracle.sh: 0 different where not refused (about 12 % refused). The message / create / to-part calls are compared as an ordered stream.
+- **Not exercised by it**: the HighZ raise of the top (FUN_1800ac320; taking it out leaves the check green). Not compared: the cycle, cones, threads.
+- The spot clearance rod (mcgeomsld sdetect_clash_test_spot_drill_clearance @18006bbe0): fbm_rod_clears(). `FBM_SPOT=1 tools/tests/fbm_detect_oracle.sh`:
+  540 tests on the made blocks (24 blocked, 516 clear), identical; red with half the radius.
+- Break check: without the through tip + cone length, the tip rule, or with the chamfer factor 1.2 for 1.1, the oracles go red.
+- fbm_gen() refuses (text in err): chamfer at the bottom of a through hole, one spot drill for all (op+0x224), a spot drill whose tool source is off, a
+  chamfer tool that interferes (FUN_180106570 picks another), deep drilling that applies, circle mill / helix / block drill, tools with a pilot size,
+  pre-drilling without create tools / minimum diameter. Chamfer warning 0x7d: only the flag (FbmGArc.warn), no text yet.
+
+### 1.9 Tools, child ops, parent op: decoded (2026-12-11, mcmill_all.c; record offset = op offset + 0x68)
+- **FBM tool record (0x6e8)** FUN_18010a5d0: +0 id, +8 source bits, +0x10 type, +0x18 = the tp_tool (0x698), +0x6b0 D, +0x6b8 thread (tp +0x18), +0x6c0 tip
+  (type 1: the larger of tip and tp +0x400), +0x6c8 tip / 2, +0x6d0 flute (tp +0x290), +0x6d8 metric. tp +0x264 slot, +0x274 machine group, +0x288 pilot, +0x469 IsFBMTool.
+- **CFBM_Tools::Load FUN_18010b9e0**. (1) part tools: both-units (op +0x1e30) or metric = system; machine group = the op's; FUN_1800fcd90 (taps 4 / 5: pilot > tol,
+  D > pilot + tol, pitch > tol, else left out + warning 0x103 / 0x13b / 0x13a); FUN_1800fcf90 (no pitch for non-taps; a tip < 0 or |tip| = 180 -> default
+  FUN_180107090: types 1, 2, 9 = 90; 3..6 = 118; else 180, + warning 0x167; types 6, 7, 10, 11, 14, 15, 18, 19 get tip 0); FUN_180103ff0 pilot; FUN_18010b6a0 router check.
+  Source 1 (3 when IsFBMTool); taken only with use-part-tools (op +0x1be0) or IsFBMTool. (2) library op +0x1ad0 when the file exists: same checks, source 2, whatever op +0x1be4 says.
+  (3) nominal sizes: each whose units match (or both-units): source 4 in EVERY case; an existing tool that matches (FUN_180105e20) only gives its tip and D.
+  (4) block drill part tools 9999. tools +0xb60 = the largest D. FUN_1800fb030 refuses a slot already there.
+- **CreateTool FUN_180101730**: tip < 0 or |tip| < tol -> default, > 180 -> 180; a tap without thread -> -1; the factory tool of the type; slot = lowest free, number = lowest unused in the
+  group; then type, D, pitch, tip, hand, arbor = D, flute (<= tol: 2 D mill, 10 D drill), shoulder 1.1 flute, length 1.1 shoulder, pilot (types 4..8, 10: FUN_180108c90); type 13 and 17
+  have their own sizes; feeds by CalculateFeedAndSpeedInOpToolInfo (mccore @180334170 -> FUN_1802e7b30: **always the group's material**; with none it asks the user); source 3, IsFBMTool = 1.
+- **Library / nominal tool into the part FUN_180111030**: source & 1 -> unchanged; len > tol -> flute = len; source 4 or no flute: flute = max(FUN_1800feab0, FUN_1800fd900);
+  new assembly; FUN_180110bf0 completes it (arbor = D, flute 10 D, shoulder 1.1 flute, length 1.1 shoulder when missing; IsFBMTool = 1); source |= 1.
+- **Child writer FUN_1800b8740** per op of the preview: opcode 2 for kinds 1-4, the defaults-file op, InitOperation in the hole's plane. Record: 0x1e90 = 10.1, 0xcfc = kind, 0x15c = (kind == 3),
+  0x1300 = block +0x24 != 0, 0x1301 = block +0x28 != 0, 0x1228 cycle, 0x2f8 = 0x1268 = 0x1260 = 0, 0x126a = block +0x20 (sort); copied from the parent: 0x7e8..0x867, 0x398, 0xb52..0xb7a
+  (only when the machine does not take coolant from the post). Z0 = view z of the hole's p1 (chamfer / pre-drill arcs: their parent arc's). Top of stock 0x2e8 = Z0 + (chamfer: len1).
+  Clearance 0x170 = lv[0], 0x178 = block +0xa68 (then - Z0 - delta), 0x179 = 1, 0x319 = block +0xa6c; feed plane 0x190 = retract 0x180 = lv[1], 0x198 / 0x188 = block +0xab4, 0x189 = 0;
+  depth 0x1a0 = lv[3][0], 0x1a8 = block +0xab8 (then - Z0; taken BEFORE the tip is added); 0x2f1 = 0x2f3 = 0. Tip, op tool type 3 only: through block +0xa78 / blind +0xac8
+  {on, brk, mode, +0x10 dist, +0x18 pct}: extra = brk ? (mode 0 dist : pct / 100 x D) : 0; 0x1268 = 1, depth += tip length + extra, 0x1260 = extra.
+  0x151 = !independent (op +0x1ca8), 0x138 = 0xcf8 = the parent's id, 0xfd = 0x140 = 1. Only arcs within tol of the op's depth get points. Sort when block +0x20 > 0.
+  Spot ops combine (FUN_1800a24a0) only with block +0x228.
+- **Point record, TP kind 0x1c (0x388)**: +0x6c / 0x70 / 0x78 / 0x80 the solid's idn / ctime / class / eptr, +0x74 = 4, +0x88 op eptr, +0x90 0x1c; +0x98.. as a kind 1 point record (view coordinates,
+  +0xb0 'C', +0xc8 solid idn, +0xd0 solid eptr); name "Point n" +0x116; +0x2c8 link, +0x2ca arc index (shorts); +0x2d0 world top xyz; +0x2e8 bottom z; +0x2f0 blind; +0x2f8 radius;
+  +0x300 reversed; +0x302 view; +0x304 partial; +0x308 / +0x310 zmax / zmin. world_to_op (decomp/align/core_oplist.c l.4197) reads the point at +0x98 for kind 0x1c.
+- **Order FUN_180115180**: spot 3, pre-drill 2, unknown, 1, 8, 5, 7, chamfer 4, 6; each by rising tool D, stable; then 0xcfc: 3 -> 2, 4..8 -> 1. block +0x1c: 0 = no groups.
+- **Parent writer FUN_1800b80c0**: op +0x11c0 = the history link, +0x11c8 = solid eptr, +0x1e20 = solid idn, op +0xe8 = 1. One TP record kind 0x27 per arc, arc-list order: +0x98 link (short),
+  +0x9c the arc tool's slot, +0xa0 the arc's 0x298 bytes = fbm_arc_raw(), **checked against mcmill.dll** (fbm_gen_oracle.sh, 1000 generations). Then add_opid_op (mccore @1800d69a0): per child one
+  record of kind 0x17: +0x68 parent id, +0x88 parent eptr, +0x98 child id, +0x9c 0; parent record 0xf0 = 0x13c = arcs + children, 0xf4 = 0, 0xfc = 1 (dirty), 0xff = 0x2f2 = 0, 0x2f3 = 1.
+  Parent and children are saved DIRTY by Mastercam itself.
+- **History op FUN_1800c7360**: type 0x1b through sld_assign_toolp(3), link = highest + 1 (fbm_sldop.c).
+
+### 1.10 The port of 1.9 (2026-12-11, viewer/fbm_op.c, mcam_saveops.c) and what is checked
+- The default op 136 (metric), by block offset: 0x1c 0 (no groups), 0x20 16 (sort), 0x188 1, 0x208 1 (spot), 0x228 1 (spot combine), 0xa20 / a24 / a28 / a2c
+  / a30 1, 0xa78 1 (through tip), 0xac8 0 (blind tip), 0xa68 / a6c 1, 0xab0 / ab4 / ab8 1, 0xac0 1; block +0x910 = the tool library's path.
+- Spot combine FUN_1800a24a0: op j joins op i when plane, tool slot and record 0x170 / 178 / 179 / 190 / 198 / 1a0 / 1a8 agree; points appended, not re-sorted.
+- A preview op holds COPIES of its arcs (FUN_1800b8740 reads +0x250 off the op's own array): an arc's depth is per op (FbmGOp.dep).
+- The sort FUN_1800711b0 is the app's drill sort (viewer/drill_sort.c).
+- Checked: the generation, the 0x298 arc bytes and the history op's bytes against Mastercam's DLLs (1.8 / 1.9 oracles). tools/tests/fbm_op_test.sh: save,
+  reopen, child regeneration, child re-save, a second FBM op, on 5 parts - OUR round trip only.
+- NOT checked against Mastercam: every byte of the parent / child / point / association records as WRITTEN (decoded, no stored example), CreateTool and the
+  library tools' values, the coolant bytes (copied always; Mastercam leaves them out on a machine that takes coolant from the post), whether Mastercam
+  opens such a part at all.
+- Library tools keep the library's number unless the group numbers tools sequentially (FUN_18010a860): two new tools may both be T1.
+
+### 1.11 NCI, clean save, whole-part post; the regeneration decoded (2026-12-11)
+- A child's point (TP kind 0x1c) in the NCI: get_solid_arc_point @180070a10 -> FUN_180066990 (parent 0x88): view_to_world(tp +0x98, view tp +0x302); ported in
+  viewer/nci_write.c drill_section for view 1, any other refused. The children save not dirty.
+- The parent has an NCI section of its own: -2, 1005 "FBM drilling toolpath", -3 (FUN_1800b80c0, decomp/mcmill_all.c l.128588-128591); it saves not dirty.
+- The whole part posts (nc_post.c): the parent adds nothing. This post writes no manual-entry comment (1005) of any op, so that text is not in the program.
+- Tool numbers: FUN_18010a860 keeps the library's number unless the group's sequential flag (op_group +0x11b8) is on or the number is 0. So a new D5 and a new D7
+  drill may both be T1 (3 of the 5 test parts), and a new tool may share a part tool's number. Posting is REFUSED then when an FBM child is posted (ours, safety).
+- FIXED: a child could be saved with another child's tool (slot_owner took a slot given out in the same save for the part's own): 5 of 5 test parts had
+  one such child in 0921ed81 / a03d7b9c (BRACKET4: the D7 drill op stored with the D8 spot drill, the D7 tool not written). fbm_op_test now checks each child's
+  stored tool diameter. Parts made by those commits should be made again.
+- BRACKET4's spots at Z-2.5 over the D5 holes below the D10.2 counterbores (top Z-8): the same 8 holes / 291 tools through mcmill.dll give the same 6 ops and
+  depths. The counterbores get no tool there either, so the spot is at the part's top face; it cuts air only if the counterbore was milled before.
+- Regeneration: BnciFbmDrill @1800a0650 (l.108195): the op's solid by record idn (missing -> "invalid solid entity ID!"), the 1005 section, then FUN_1800d4380 ->
+  FUN_1800d3ca0: the tools, the stored arcs (FUN_1800c2a50: TP kind 0x27; bad ones deleted) matched with a new detection (FUN_1800c5cf0). Result > 0 ->
+  the history op updated (FUN_1800c7360; a failure only warns), the children written again (FUN_1800b8740), the parent not dirty. The old children: FUN_1800b80c0 with its third
+  argument set (the op exists) calls FUN_180113bd0 (CDependentOperations::DetectSpawnedOperationIDs; each child RemoveOperation, then its group if empty) and
+  FUN_180118e10 (the parent's NCI section and TP records deleted), writes the parent's record and TP records anew, then FUN_1800b8740 makes new children.
+  NOT PORTED: all of that in the save, and a changed solid (FUN_1800c2a50's second half) - next. The dialog and the gallery item are NOT DONE.
+
+### 1.12 Regeneration of the parent, and the app (2026-12-11; viewer/fbm_op.c fbm_op_regen, mcam_saveops.c, core_ui cui_ops.c / cui_dirty.c)
+- **What a regeneration is** (mm): BnciFbmDrill l.108195 -> the solid by record +0x1e88 (fill_in_ent_idn, class 0x10000, else the log text "BnciFbmDrill() - invalid
+  solid entity ID!" and return, l.108280) -> FUN_1800d4380 l.148902 -> FUN_1800d3ca0 l.148632: the tools loaded again (FUN_18010b9e0), the stored arcs (TP kind 0x27)
+  matched with the solid's holes (FUN_1800c2a50 l.136063), then FUN_1800aa090 l.116588: InitArcList FUN_1800aab60 + InitOperationsFromArcList FUN_1800ae730 on those
+  holes, with the record's block copied over the op's (l.148720-148770) - the WHOLE generation again (fbm_gen), tools chosen again. So fbm_op_regen = fbm_op_make on the
+  stored record and solid, provided the holes it starts from are the stored ones: it compares the stored top-level arcs' hole copies (arc +0x00..+0xc0 but the
+  flag byte +0x58 and the cones +0x70 / +0x78) with the new detection's and REFUSES otherwise ("the solid's holes are not the ones the operation holds .. matching
+  them (FUN_1800c2a50 / FUN_1800c5cf0) is NOT PORTED"). With equal holes the matching gives each stored arc its own hole, so it changes nothing.
+- **The changed-solid half, read so far (NOT PORTED)**: FUN_1800c2a50 deletes bad 0x27 records (FUN_1800c1350 false: "LoadFromOperation() - deleted %d bad entities!"),
+  FUN_1800c5aa0 re-points the record at the solid (eptr / idn changed: rewrites the op, FUN_180117730), FUN_1800c6400 (l.138853, ~900 lines: whether / how to detect again,
+  NOT READ) > 0 -> FUN_1800c3ff0 detects again; then two passes over (detected hole x stored arc) with FUN_1800c5cf0's flags: pass 0 exact, pass 1 the stored arc's
+  hole data (0xc0 bytes) copied over the detected one when it differs from +0x300; flags 2 / 0x20 / 0x40 = a changed hole (second loop); arc flag bits 1 / 2 keep
+  +0x60 and, with FUN_1800c5cd0, the cone ends. Detected holes left unmatched are DROPPED with post_warning "%ld %s  %s" (mcmillres strings 0xc6, 299); stored
+  arcs left unmatched: the same warning, their TP records deleted. Then the list is put back in database order ("unable to restore detected data in db order!!!").
+  Next: FUN_1800c6400, FUN_1800c5cf0, FUN_1800c5cd0, a peloader case for FUN_1800c2a50 (tools/peloader/mcmill_fbm.c) before porting.
+- **The history op** on a regeneration: FUN_1800c7360 with the op existing -> sld_detect_drill_begin_edit / _end_edit (NOT READ). Kept as stored: fbm_op_regen only
+  proceeds with the stored holes and the stored record (its detection parameters +0x1368), so its content would not change.
+- **The save** (FUN_1800b80c0 with the op existing, 1.11): the parent rewritten in place (its id, eptr, sequence, groups and planes kept; dirty 1 then clean with its
+  -2 / 1005 / -3 section), its old OP / TP / NCI records dropped, its 0x27 and 0x17 records written anew, new children with new ids; the old children leave the list
+  (FUN_180113bd0: RemoveOperation each; "then its group if empty" cannot apply: fbm_op_make refuses the ops in groups). Every save writes the FBM parents afresh (the
+  app saves the same ops again: FbmOp.state reset).
+- **The app**: Regenerate of a stored parent (cui_dirty.c regen_prep: job kind 5 -> cui_ops.c fbm_regen_index): old children (stored, taken over, or made by an earlier
+  regeneration) out of the list, the parent keeps its place, the new children at the end (store_ent_assoc's place for a new op; NOT READ whether FUN_1800b8740
+  moves them). A new op: fbm_new_op(solid) - the parent as a tree op made here (F.ops made = 1, opcode 0x88, record +0x1e88 = the solid's idn), its children after it;
+  a made parent regenerates by fbm_op_make again; deleted, its children are not saved (refused with a note: no plain Drill ops). Reached only by the test step
+  fbmnew:SOLID: the FBM Drill dialog (1.13) is not ported, so the gallery item stays greyed.
+- **Checks** (OUR round trips, not Mastercam's): tools/tests/fbm_regen_test.sh (cam_cli fbm-op -> fbm-regen -> fbm-regen on 5 parts: same children, same parent id
+  / link / solid, old children gone, saved clean, same NC or the same refusal; red with the stored parent kept, and with the hole match broken);
+  tools/tests/fbm_app_test.sh (3 parts: the app regenerates cam_cli's op = cam_cli fbm-regen, the tree before / after, reopened; an op made in the app with
+  fbmnew, regenerated before the save, exported = cam_cli fbm-op; red with the old children kept, and with a made parent's id lost).
+
+### 1.13 The FBM Drill dialog: decoded (ported in 1.15) (2026-12-11; mm = decomp/mcmill_all.c, labels exports/mcmillres_dialogs.tsv, texts mcmillres_strings.tsv)
+Op field = dialog offset - 0x20f0 (each page reaches the dialog through page+0x1560); record = op + 0x68. "Buddy" = a control tied to a check-box group box (that
+buddies grey with the box: mccore, NOT READ - guess). Read by a sub-agent from the decomp and the DLL's message maps; not run against the DLL.
+- **Corrections to 1.2c**: Setup 650 is the Grouping combo (+0x11dc: 0 None core 8910, 1 Plane 2731, 2 Tool 2730); +0x11e0 is the SORT method (1..17, 0 = the
+  Sorting group 3146 off; 651 shows strings 2227..2243; 17 = Point to Point asks 2283 for a start point -> +0x1d60 3 doubles, shown in 3011); 4th axis = +0x22ec
+  (658) / +0x22f0 (652: X / Y / Z / core 7583 Machine Definition); +0x11e8 = 1 Incremental (656); create-points order 3142 +0x1ca8, 3138 +0x1ca9, 3139 +0x1caa,
+  3140 +0x1cab; 657 comment -> op+0x06 (UpdateLocalOp FUN_1800ea270 l.162881-162934, DDX FUN_1800e8d80 l.162043-162073). Tools: +0x1c00 = combo 727 "Hole
+  bottom geometry" (1 "> geometry angle" 192, 2 "< geometry angle" 193; DDX l.169045, store l.170093).
+- **Sheet** CFBM_DrillDlg (vftable 0x18031f148), pages FUN_1800c9500 (l.141128-141620) in order: Setup 369; Hole Detection 2795 (only when op+0x22f8 == 0, the
+  "Wizard Holes" flag, l.141195 / l.142235); Hole Mapping 3156; Deep Drilling 2796; Spot Drilling 2797; Pre-Drilling 376; Hole Milling 3155; Circmill 3153;
+  Helix Bore 3154; Tools 443 (in the order array only if op+0x11d4 != 0, l.141462 - its meaning NOT FOUND); Depths 455; slot 12 (no page made: NOT FOUND);
+  Coolant (core 0x1992); Axis Combination (core 0x19a9); Misc Values (core 0x199b); Features 2799 (the 0xb590 manager). The tree's parents / labels: base
+  ToolpathDlg, NOT READ (Hole Milling's SetTreeItemNextPage l.159870-159891 suggests Circmill / Helix under it - guess).
+- **Enable rules** (by page): Setup (OnSetActive FUN_1800e99b0, FUN_1800e9c10): 635 hidden in wizard mode, 2933 shown only there; 658 enabled only with a rotary
+  axis (FUN_1800c2830 >= 0), 652 / 3341 iff that and 658; 3050 / 3188 / 3141 / 3145 iff any of 3138..3140. Hole Detection: 669-672 iff the sweep radio > 0
+  (l.156582); 882 iff 663; 674 / 675 iff 673 == 2; 664 / 665 stored halved (l.157068). Deep Drilling: 678 / 681 iff 1000 and 677 == 0 (l.132273). Spot: 693 / 697
+  iff 691 (l.167160). Pre-Drilling (FUN_1800e6260 l.160426): 3026 iff 718; 699 722 719 720 717 723 iff 718 and not 3026; 721 iff that and 723. Hole Milling
+  (FUN_1800e5400; block op+0x1f40..): each check its value; 3041 / 3042 / 875 / 878 iff any; Circmill greyed unless something checked and +0x1f44 == 0, Helix
+  unless +0x1f44 == 1 (l.131695-131705, l.156124-156140). Circmill (FUN_1800bc460 l.131485): Single pass forces 1 finish pass and Rough off, etc. Tools
+  (FUN_1800f1ed0 l.169083): 746 iff 2931; 734 / 736 / 738 / 740 / 999 / 749 iff 2931 and 747; one of 742 / 744 / 2931 stays on; the store is skipped unless
+  label 3337 names an existing file (l.170107). Depths: 1345 / 763 / 764 iff 760 == 2 (Manual), 1052 / 774 / 775 iff 761 == 2 (else retract incremental); 757 /
+  758 iff 753 > 0; 714 / 715 iff 768 and 712; 713 iff 770; 716 / 717 iff 770 and 713; "Stock model plus" with a bad stock: 2892 and the combo back to 0.
+  Features (FUN_1800d1180): 698 / 703 / 660 iff the list has items, 704 iff a selection, 3013 iff 2953; 700 Preview (FUN_1800d7490: 0 ops -> core 2914).
+- **Detect** (button 2218 -> FUN_1800ca250 l.141624: UpdateLocalOp, detection FUN_1800d0940 l.146619; 234 "0 features detected.", 301 "Invalid solid selection");
+  the re-detect mark dlg+0x9c40 (set at open from op+0xf0 == 0, l.140003; FUN_1800cacf0).
+- **OK** FUN_1800ca3d0 (l.141705-142090): the op's 0x27 records; every page's UpdateLocalOp; SetOperation; re-detect when marked (FUN_1800d0940(mgr, op, 1));
+  regenerate when the preview op count or any preview op (memcmp 0x2e8 with the stored child) differs, or there are no children; FUN_1800c1ae0; with ops
+  UpdateSolidOperation FUN_1800c7360; the 0x1100-byte block back to op+0x11c0; then (regenerating, or the op changed: memcmp_op) WriteFbmDrillToolpathOperation
+  FUN_1800b8740.
+- **NOT FOUND**: the tree layout, slot 12, op+0x11d4, op+0xf0's meaning, item 0 of combos 673 / 677 / 727 / 761 / 753 / 899 / 1290 (the decompiler drops them),
+  some Circmill / Helix / Hole Mapping handler bodies, the Features right-click menus (0xb4d / 0xb4e), control 2953's meaning.
+- **To port** (the gallery item stays greyed until then): the sheet with these pages from the templates (as lmiscdlg / cui_lmisc_tpl.inc), the decoded
+  stores, the rules above, Detect and OK as above calling fbm_new_op / fbm_regen_index with the dialog's record (fbm_op_make takes a record already);
+  the pages for what fbm_op_make refuses (circle mill / helix / block drill / deep drilling / groups) shown but their NOT PORTED settings refused at OK.
+
+### 1.14 Regeneration decoded: the history op, the children's place and group, a changed solid; bottom chamfers and other planes (2026-12-11)
+mm = decomp/mcmill_all.c; mcgeomsld dumped for this (DumpDecomp, ~/mastercam-re/ghidra_sld): sld_detect_drill_begin_edit @18006ded0, _end_edit @18006dfe0,
+sld_detect_read_drill_tpOp @18006ea30, sld_redetect_drill_suspects @18006ef50, their FUN_180069e90 / FUN_18027e4a0 / FUN_18026c170 (local dump, not committed).
+- **The regeneration is a DIRTY one**: RegenSelected -> bnci_regenerate marks every selected op dirty first (core_ui cui_dirty.c, decomp/dirty/core_regen.c
+  l.704-724). FUN_1800c3ff0 (mm l.137031) reads the op's dirty byte (op +0x94 = record +0xfc; its 6th argument, @1800c2f69): dirty -> sld_redetect_drill_suspects
+  (a new detection with the record's parameters, the history op's holes and parameters rewritten: FUN_18027e4a0 + op +0x98..+0x140); clean ->
+  sld_detect_read_drill_tpOp (the history op's stored faces verified, sld_detect_drill_verify, no new detection) - the clean path is NOT PORTED: not
+  reachable here (2026-12-11: every regeneration of ours is a dirty one - RegenSelected marks first, decomp/dirty/core_regen.c l.704-724; BnciFbmDrill is
+  reached through mccore FUN_180105130 case 0x2f from bnci_section; nothing of ours calls the clean path). Both run on the body BEFORE the history op: FUN_180069e90 rolls the history back to it (FUN_18026c170(opfile, idx, 0, 1)) and forward after.
+  Ours detects on the solid as it is, so fbm_op_regen refuses when the 0x1b op is not the last op of the history or the history is rolled back.
+- **The history op** (UpdateSolidOperation FUN_1800c7360, mm l.139764; param_4 = 0 at BnciFbmDrill's call @1800a099f): an existing op -> begin_edit (history
+  rolled back, the stored holes read and verified, then thrown away: FUN_1800c22c0(.., 0) mm l.135603) and end_edit(.., param_4 = 1, holes = CFBM_DrillDetectUtils
+  +0x410, params = block +0x140 = record +0x1368): the op's hole list made again from +0x410 (FUN_18027e4a0: per hole its faces' name ids FUN_180049740 and box
+  centres), op +0x98..+0x140 = the parameters; base, kind +0x90 and link +0x94 kept; the history rolled forward. +0x410 = FUN_1800c4890's world-coordinate copy of the
+  detection list +0x2c0 (mm l.137479 / FUN_1800c1980 l.135135), made right after the detection and before the matching drops holes: ALL valid detected holes,
+  detection order. PORTED: fbm_sldop_rewrite (viewer/fbm_sldop.c) from the save (mcam_saveops.c, the solid's SOLIDXMT tail rewritten as for an edited history);
+  FbmOp.hole is that list. NOT PORTED: FUN_18026c170's solid-record flag bits (rewrite_ent +0x?? | 4 / | 1) - guess: transient.
+- **The new children's place**: each appended (FUN_1800af8a0 -> InitOperation, insert-at-location 0, mccore_ops.c l.2678-2682; store_ent_assoc -> AddListAndInit),
+  then GroupOperations FUN_180115180 (mm l.196685, called l.130349-130353) re-appends them in its order, then FUN_180117310 (mm l.198302-198387) MOVES them to right
+  after the parent; the insert arrow after the last one (l.197177-197190). On a regeneration too (BnciFbmDrill -> FUN_1800b8740(.., 1), l.108430).
+- **Their group** (InitOperation's group: SetDefaultOperationGroup(the parent's record +0x2f4), mm l.129085): then GroupOperations with block +0x1c == 0: when the
+  parent's op +0xf0 (short, record +0x158) < 1 or its group is gone (l.196779-196791) FUN_180113010 (mm l.195161-195291) makes a NEW toolpath group in the root
+  machine group of the parent's group: name core string 336 "FBM Drill" (core 33100 "Wizard Holes" with op +0x22f8), made unique by FUN_1801134e0 (':' -> '-',
+  " - " / "--" -> "-", then "-%3d" with ' ' -> '0': "FBM Drill-001"...), OMcreateGroup(name, product_number(), machine group, 0, 0) (FUN_180113390); the parent moved
+  into it (record +0x2f4, FUN_180117730), then every child (FUN_180117b30, l.196926). store_ent_assoc zeroes record +0x158 for a new op (decomp/mccore_tooladd.c
+  l.7434), so a new FBM Drill always gets its own group. What op +0xf0 means is NOT FOUND (CToolProp::OnCommand saves / zeroes / restores cur_op +0xf0 round a
+  feed calculation, mm l.394031-394041).
+  **Ported** (commit 0e2678c6; mcam_saveops.c mcam_fbm_group, cam_cli fbm-op / fbm-regen / fbm-groups, the app's fbm_new_op / fbm_regen_index; tools/tests/fbm_group_test.sh
+  0/3, five breaks each red). Details read for the port:
+  - FUN_180113010 (mm l.195161-195291): local_291c = +0x6c, local_2830 = +0x158 (short), local_2694 = +0x2f4, local_628 = +0x2360 (byte; != 0 -> core 33100,
+    @180113163); name LoadString 0x150 (disasm @18011311b), empty -> "FBM Drill" (DAT_180328c50); GetRootGroup(+0x2f4, 1) l.195214; group missing or +0x158 < 1
+    (l.195247) -> FUN_1801134e0(name, ""). FUN_180113010's other branch (FUN_180116420, l.195268-195280) is not reached from GroupOperations (l.196784-196790;
+    failure -> "unable to create main FBM group!" l.196788).
+  - FUN_1801134e0 (l.195337-195380): name longer than 0x103 -> OMcreateGroupName(name, 1): NOT DECODED, refused. FUN_180113390 (l.195296-195334, disasm
+    @1801133ff-1801134c0): OMcreateGroup(name, product_number(), root, 0, 0). COpMgrTree::CreateGroup @180395600 (decomp/opman_handlers_d1.c l.2683-2873) and the
+    inner @1803949e0: with a parent the type is the root's +0x19e8 (l.2358-2360); CheckGroupName l.2341; the arrow goes into the new group (l.2493-2495).
+    With the 5th argument 0 the new group's parent comes from the tree's drop-highlight / GetSelectedGroup(1) (l.2295-2321). **Decoded 2026-12-11**: CreateGroup
+    @180395600 first does MoveInsertItem(-root, 1) (l.2845; decomp/opman_tree_all.c MoveInsertItem: a group item puts the insert arrow in that group, op 0);
+    GetSelectedGroup(1) (mccore 18039add0) = GetArrowItem's group = the root; the drop-highlight item exists only during a drag. So the root machine group (ours). GroupByName's compare (decomp/opman_mccore_grpname.c) NOT READ; ours = exact, as mcam_tpgroup_add.
+  - +0x158 < 1 with the parent's group missing: GetRootGroup(missing, 1) NOT DECODED, refused.
+  - FUN_180117310 (l.198298-198387), gated by FUN_180114e60: MoveOperation(child, parentIdx+1+i) only when a non-child op lies between; then OMmoveInsertItem(last
+    child, 1) (l.197177-197190). **Decoded 2026-12-11**: CDependentOperations::DetectSpawnedOperationIDs (mccore 1802ea240) adds the parent's TP kind 0x17
+    records' ids (+0x98, in the file's order), then ops whose op +0xd0 is the parent (by op id); its IDArray (+0x170; ctor 1802e8e20 sets sort mode +0x194 = 0,
+    no duplicates) keeps the insertion order; add_opid_op writes the 0x17 records in the child list's order. So the child list's order (ours).
+  - **op +0xf0 (record +0x158) = the edit count, decoded 2026-12-11**: mccore FUN_1800b7230 (decomp/xformop/xform_assoc.c l.8199-8213): +1, past 0x7ffd -> 2;
+    when > 0 op +0x9c (record +0x104) = 0. edit_operation (decomp/mccore_edit_operation.c) calls it when the op changed (l.2646-2653; the masked-only field
+    classes l.1463-2329 hold no FBM block field) or is unchanged with +0xf0 == 0 (l.2708-2766). FBM_DrillAssoc runs edit_operation(cur_op, 1, ..) after
+    FBM_DrillDialog (fe l.533-534; case 0x88 l.1074-1077 = SetDefaultOperationGroup + FBM_DrillDialog). So a new op makes its group while the count is 0
+    (store_ent_assoc zeroed it), then counts 1; later regenerations (count >= 1, group present) keep the group. PORTED: viewer/fbm_op.c fbm_edit_count (cam_cli
+    fbm-op, the app's fbm_new_op, the dialog's edit OK via cui_ops.c fbm_count_edit); mcam_fbm_group reads the record's count. fbm_group_test.sh expects the
+    parent's +0x158 = 1 and a regeneration in the same group (0/3; red with the count dropped). GetProdEnableBits & 6 taken as clear (as elsewhere).
+    New children keep the defaults' +0x158 (10).
+- **A changed solid** (FUN_1800c2a50 LoadFromOperation l.136063-136969, FUN_1800c6400 l.138858-139757, FUN_1800c5cf0 l.138496-138850, FUN_1800c48d0 l.137492-137813,
+  FUN_1800c5cd0 l.138477): PORTED in fbm_op_regen (regen_select) + viewer/fbm_match.c, for the Top view and no reverse plane:
+  - the stored top-level arcs (TP 0x27, +0xc4 == 0) in record order; a stored arc with a reverse plane (+0x1f8 > 0), edited hole data (+0xdc != 0) or another
+    view: refused (NOT PORTED); detected holes with view < 1 or radius <= tol dropped (FUN_1800c3ff0 l.137166-137188).
+  - FUN_1800c6400 pass A (records outer, holes inner: flags 0 and not moved), pass B (needs the reverse plane: nothing), pass C (a remaining hole that is a
+    remaining arc moved rigidly, FUN_1800c48d0): its record rewrite (planes, rewrite_ent_assoc; read roughly) is NOT PORTED - refused.
+  - FUN_1800c2a50 block 1: holes outer, remaining records inner; pass 0 flags == 0, pass 1 flags == 0 or f2 == 0 (f2 = 0 without a reverse plane: so the first
+    remaining record); the hole stays as detected; blocks 2 / 3 then have one side empty. Holes left: post_warning "%ld %s  %s" (count, mcmillres 198
+    "features do not match existing solid and will be discarded.", 299 "Redetection is recommended."); else records left: the same with their count (they are
+    not written again). The holes then in the matched records' database order (l.136891-136966) -> the generation (fbm_op_make's env.select).
+  - **Oracle** tools/tests/fbm_match_oracle.sh: mcmill.dll's FUN_1800c5cf0 (calling FUN_1800c48d0) under the peloader (mcmill_fbm.c MATCH lines; Mastercam.dll's
+    mcViews stubbed with a count) against fbm_match.c: 2500 random pairs (moved, tilted, deeper, swapped ends, flags) identical (final run 2026-12-11: 4967 pairs, 3 seeds); red when the 0x80 depth flag
+    ignores FUN_1800c5cd0. **FUN_1800c48d0's transform branch** (Plane::CalcXmatrix @1803d7b90: R from the two view matrices, t = P2 - R P1) checked 2026-12-11
+    (commit 69eba6ee): the peloader now loads Mastercam.dll itself for Plane / XfmMatrix / Matrix33 / P3D (thunks; tlcore.dll; _fpclass / CoCreateGuid answered,
+    its static atexit patched) and mcViews holds 9 identity views; tools/tests/fbm_match_moved_oracle.sh: 4500 pairs, 2688 moved, 0 different (red with the
+    translation dropped); fbm_match_oracle.sh 4967 pairs, 0 different. The loops / order of FUN_1800c2a50 / FUN_1800c6400 are ported from the decompile, not run.
+- **Bottom chamfers** (item 1.7 5), decoded (sub-agent, mm cited): FUN_1800aab60 l.117412-117425 lists a hole for chamfers; InitChamferArc FUN_1800ab8e0 makes the
+  bottom one when the hole is not blind and FUN_18010eac0 > 0 (l.118067-118068): Do = D + 2 len tan(-A/2), tip length FUN_1800fea30; the 0x318-byte arc copied and
+  ReverseArc FUN_1800b3430 (l.123900-124040: FUN_18020abc0 l.357966-358025 = the view reversed by CSTpUtil::ReverseView (mccore 0x1806f0980: rows X' = -X + sZ,
+  Z' = -Z - sX with s = sin(pi) = 1.2246e-16, find_view_m 2e-7 / AddMCView), ends swapped through view_to_view, axis negated, cones swapped); tool test
+  FUN_1801054d0 with ToolDiaInterferes' OTHER clash flag (p5 = 0: the reversed copy's, our fbm_rod_clears gives one answer); dt < Do (no tol) -> "unable to get
+  chamfer dia for bottom chamfer"; the sarc: z1 = R z1 + R len1, z2 = z1 - tl, blind 0, r = Do/2, +0x58 = 1, cones 0; InitArc twice (type 7, kind 4, tip -A;
+  FUN_1800a5b00 between); its plane by the dialog's combo or AssignViewNoToArc on the reversed view. NOT PORTED, still refused: the plane needs AssignViewNoToArc.
+- **Other planes**, AssignViewNoToArc FUN_1800a0030 (l.108008-108140): SearchPlanePtr(M_V) (decomp/mastercam_dynview.c l.1806), then SearchPlanePtr(M, hole top),
+  then at the WCS origin; else a new Tplane (MastercamPlanes::Add, named "Plane", "Plane-1"...: formats/bbox_toolplane.md), FUN_1800a0460 converts the arc into the
+  plane's view. NOT FOUND: SearchPlanePtr's match tests (mccore FUN_1803f8570 / FUN_1803f6ee0 / FUN_1803f8520 / FUN_1803f6a00 - next to dump), GetActiveOrigin_p_3d.
+  Also plane-dependent and not ported: grouping by plane (FUN_1800b6f50, FUN_1800a7fe0), spot per plane (l.120962-121012), CalculateDrillDepths' plane origin and
+  stock top per view (l.108792-108893, FUN_1800a9980). Every plane but Top stays refused (fbm_detect_xt, fbm_gen).
+### 1.15 The FBM Drill dialog ported (2026-12-11; viewer/core_ui/cui_fbmdlg.c + cui_fbmdlg_tpl.inc from tools/gen_fbmdlg_tpl.py, viewer-qt/src/fbmdlg.cpp)
+- **The command** (fe = decomp/fbm/mcmill_fbm_entry.c): Mill toolpaths > FBM Drill (cui_ops.c cm_items, CM_FBM) -> fbm_command = FBM_DrillAssoc (fe l.393-595):
+  no visible solid -> "No solids exist in your current file." (post_warning 0x77); InitOperation(0x88) = the defaults file's op 136; then FBM_DrillDialog
+  (fe l.600-690): a new op has no solid eptr, so **sld_select_one_solid (prompt mcmillres 0x11a "Select solid body") comes BEFORE the dialog** (ours: fbm_pick,
+  a click on a part solid / step fbmpick; Esc = no op); a sheet body -> "FBM Mill can not process an open sheet solid" (0x14e, caption 0xcc "FBM", fs_is_sheet).
+  OkayToRunFbm (fe l.814-895), **decoded 2026-12-11**: true when GetProdEnableBits & 0x48 or GetCurrentMachineType() is 1 / 3 (mccore @180325af0: the first
+  k in 0..6 with CurMachineIsOfType(k), mastercam.dll @1802574a0 = CCNCMachine::Type == k; Type = machine +0xd8, decomp/mdef_grpprops_accessors.c l.895-904
+  = record +0x68 = McamFile.mach_type; mill 1 / router 3); else the registry key get_REG_KEY + "FBM\Allow Drill in lathe" ("FBM\Allow Mill in lathe" for
+  param 0; strings 0x18031a0d8 / 0x18031a0f8 from the disassembly at 1800b07ac) DWORD "Enable" (made 0 when new), true only with Enable != 0 and
+  GetProdEnableBits & 0x20. The product bits are taken as clear, so that branch is false; FBM_DrillAssoc then returns silently (fe l.468-469), BnciFbmDrill
+  writes nothing (fe l.64-65). PORTED: fbm_op.c fbm_okay_to_run (fbm_op_make and the command), refusing with a message (ours: not silent). FBM_DrillAssoc's settings after InitOperation (op +0x11c0 = -1, +0x11c8 = 0, +0x1d78..+0x1d81 = 1
+  when all 0, +0x1e20 = 0, +0x1e28 = 10.1, fe l.470-480) are NOT applied to the dialog's record (the record = the defaults file's, as fbmnew / cam_cli fbm-op).
+- **The sheet**: the pages of FUN_1800c9500 in order, listed flat (the tree's layout NOT FOUND): Setup 369, Hole Detection 2795 (only with op +0x22f8 == 0),
+  Hole Mapping 3156, Deep Drilling 2796, Spot Drilling 2797, Pre-Drilling 376, Hole Milling 3155, Circmill 3153 / Helix Bore 3154 (tree items greyed by
+  FUN_1800e5290), Tools 443 (only with op +0x11d4 != 0), Depths 455, the mccore pages Coolant / Axis Combination / Misc Values (listed, NOT PORTED), Features 2799.
+  Every control's store re-read in the pages' DoDataExchange / UpdateLocalOp / MapToDlg (line numbers in cui_fbmdlg.c's table): the 1.2c / 1.13 offsets hold;
+  new: Hole Detection stores op +0x1324 split, +0x1d54 2894, +0x22f4 2895, +0x1328 sweep radio, +0x1330 / +0x1338 angle / step, +0x12f8 the co-axial combo with
+  +0x1340 = 1e38 / tol / 674 (l.157040-157060), +0x1318 = 0 and +0x1320 = main_color at OK; Hole Milling = the block op +0x1f40 (+4 radio, +8 / +0x18 / +0x28
+  the three groups, +0x10 / +0x20 / +0x30 / +0x38 / +0x40 values; FUN_1800e5ea0 l.160321); Depths 766 has no store (greyed, NOT DECODED); the Tools page's store
+  is skipped unless the library file exists (l.170107: ours restores the Tools fields at OK then, and says so in the note).
+- **Enable rules** ported from Setup FUN_1800e9c10, Hole Detection FUN_1800dfe30 / FUN_1800e0390, Deep FUN_1800bdd50, Pre-Drilling FUN_1800e6260, Hole
+  Milling FUN_1800e5400, Tools FUN_1800f1ed0 + the source checks' "one stays on" (FUN_1800f2700 / f2ce0 / f2d60, l.169416-169700), Depths FUN_1800bed00 /
+  bed80 / bee70 / bef60 / befc0 / bf040 / bf120 (l.132887-133075). Setup 635 / 2933 hidden by the wizard flag (InitPage l.162179-162201).
+  **Check group boxes' buddies, decoded 2026-12-11**: UIGroupbox (uictrls.dll) SetBuddyCtl(ctl, filtered) @18001f3e0, EnableBuddyCtls @18001ef20 (EnableWindow
+  on every non-filtered buddy), SetCheck -> EnableBuddyCtls, a click -> EnableBuddyCtls(BM_GETCHECK), OnEnable. The pages' calls (all filtered false): Deep
+  FUN_1800bde20 (mm l.132366-132375; box 1000), Depths FUN_1800bf1d0 (l.133182-133186; box 768), Setup FUN_1800e8fc0 (l.162123-162187; boxes 3146 / 654 /
+  658), Spot FUN_1800efb30 (l.167228-167240; box 683), Hole Mapping FUN_1800e2670 / Helix FUN_1800dec20 (greyed whole here). Members mapped to ids by the
+  DoDataExchange calls. PORTED: cui_fbmdlg.c buddy_off; the page rules that run after SetCheck (Depths FUN_1800bf120 / bed00, Deep FUN_1800bdd50) keep their
+  ids. Not found: what makes these boxes check boxes (no ShowCheckbox call in mcmill: guess, the resource style); Spot 693 / 697 (FUN_1800efa90 re-enables
+  them after SetCheck when 691 is set) stay greyed (their actions NOT PORTED).
+- **OK with the settings unchanged** (FUN_1800ca3d0 l.141846-141920 / l.142105-142108): the dialog's arc list (+0x9c50, its count against +0x9c48 = the count at
+  OnInitDialog l.141666) against the parent's TP kind 0x27 records (FUN_1800a8b30), each FUN_1800adf80 image (0x2e8 bytes) vs record +0x98; the op is written
+  again (FUN_1800b8740) when they differ or memcmp_op(the op at the start, the op now) != 0. NOT PORTED: what fills +0x9c50 (LoadFromOperation's output) - a
+  trial generation of ours differs in the arc's tool id (+0xc8: 4 against the stored 13 on test-cube-10mm), so it is not that list. Ours: nothing done, the
+  status line says so. (Also seen: a parent made by cam_cli fbm-op keeps the defaults' +0x1320, which the dialog's OK sets to main_color: such a parent counts
+  as changed at its first OK.)
+- **Greyed "NOT DECODED / NOT PORTED"** (fbmdump prints why): 336 the sort dialog (FUN_1800bac20), 3145 first unused level (FUN_180115030), 658 / 652 / 3341 the
+  rotary-axis test (FUN_1800c2830), 882 the plane list (the stored view number shown), all of Hole Mapping, Circmill, Helix Bore, the Spot tool choice
+  692 / 693 / 697, Tools 3336 / 3342, Depths 766 / 1345 / 1052, the Features buttons; combo items whose string id the decompiler dropped (item 0 of 652 /
+  673 / 677 / 727 / 761 / 753) show "N (its text NOT DECODED)", 679's names (FUN_1800a8990) likewise; "Stock model plus" refused in the combo (the stock test
+  FUN_1800afc40 / message 2892 NOT DECODED here).
+- **Detect** (FUN_1800ca250): fbm_detect_xt on the op's solid with the dialog's parameters; 0 -> "0 features detected." (234); refusals shown; the Features list
+  shows OUR text per hole (Mastercam's columns NOT DECODED); > 0 clears the re-detect mark.
+- **OK** (FUN_1800ca3d0): a new op -> fbm_new_op(solid, the dialog's record) (cui_ops.c; fbmnew passes NULL = the defaults); an existing parent (the tree's
+  Parameters, open_op_params on opcode 0x88, stored or made here) -> its record replaced and fbm_regen_index (unchanged record: nothing). Whatever fbm_op_make /
+  fbm_op_regen refuse (groups, independent points, deep drilling, circle mill / helix / block drill, both units, sweep / co-axial / plane detection settings,
+  changed holes) is shown and the dialog stays open, nothing made.
+- **Checks** (tools/tests/fbm_dlg_test.sh, OUR app against OUR cam_cli, not against Mastercam): per part the gallery item, the pick, two values set (Spot Max.
+  depth 687, Clearance 762), OK, export = cam_cli fbm-op with the same block values (op list, each child's toolpath, NC) and != the defaults' toolpaths; reopened:
+  the tree and the parent's parameters show the values; Regenerate in the app = cam_cli fbm-regen; the app's post = cam_cli post; the parent edited (687 again)
+  = cam_cli fbm-op with that value and != before; refusals: Hole Milling Counter bores -> OK refused, no op; Esc at the pick -> no op. Results: see 1.14 below / TODO.md.
+- **The gallery item FBM Drill is enabled** (cm_leaf_ok CM_FBM: a part open).
+- **The .mcamui project** (2026-12-11, checked on test-cube-10mm: made in the dialog, saveas .mcamui, reopened, exported): the FBM parent, its TP records and
+  its "FBM Drill" group are not in the project lines; reopened, the children are plain Drill ops in Toolpath Group-1. NOT PORTED: the save says so
+  (cui_doc.c, a message); the .mcam export keeps them. Next: a project line for the FbmOp (parent record, arcs, holes, group) read back by the loader.
+### 1.16 The .mcamui project keeps FBM Drill; the Edit path's arc list; SearchPlanePtr's tests (2026-12-11)
+- **The project (ours: the project file is this program's format, no Mastercam source)**: cui_doc.c doc_write calls fbm_project_write (cui_ops.c) after the
+  OP lines: per FbmOp (the parent of children written k-th) FBMOP (k0, made_id, file_id, file_link, solid + its idn, grp / mgrp / grp_new, nchild, seq0 / nseq,
+  nold, narc, nhole, recn), FBMREC (the record the save writes, hex), FBMSLD (record +0x1368 detection parameters), FBMOLD (a regenerated stored parent's old
+  children), FBMARC (tool index + the FBM_ARC_RAW arc) per arc, FBMHOLE (the history op's faces: name id + box centre) per hole, FBMKID (child k, its tool slot - FBM tools may share a number, the OP line names the tool by number only - its holes'
+  arc indices). The parent tree op made here is its XFOP line (cui_xformop.c; its type label "FBM Drill", no Transform regeneration for opcode 0x88). The
+  "FBM Drill" group made by mcam_fbm_group goes into the group journal as MGTPGF MID WIZ (cui_grpprops.c mg_fbm_group_journal; replayed in the journal's
+  order with mg_fbm_group_replay, so its id is the same: ids are the lowest unused). doc_read: fbm_project_read in the TREE pass (children by
+  dirty_camop_of_k), fbm_project_done checks counts / the solid's idn / the parent op / the group and attaches the FbmOp to its children; a stored parent's
+  F.opgrp entry follows its group (as fbm_group_taken). Anything that does not read back: a message, its children stay plain Drill ops (never silent).
+  Nothing is regenerated on open. The save's "NOT PORTED to the .mcamui" message is gone.
+  Check: tools/tests/fbm_project_test.sh, 0 of 3 parts different (red with fbm_project_done skipped: the tree, the post; 3 parts: made with fbmnew, exported + saved; reopened: the tree, fbm-list, each child's fileop, fbm-groups, NC
+  = before; saved again from the read-back state = the same; regenerated after the reopen = before; the app's post of the project = cam_cli post).
+- **What fills the dialog's +0x9c50 list (item 6, decoded; mm = decomp/mcmill_all.c)**: +0x9c50 is the dialog's CFBM manager (ctor FUN_18009c710
+  l.139990; FUN_1800b4ea0 / b4ec0 / b4ee0 l.140056-140058 give it the op +0x20f0, the dialog and +0x32b0); the Features page holds it as page +0xb230
+  (l.141597). Its op list is mgr +0x2a0 (+0x2a8 pointers, count +0x2b0 = dlg +0x9f00); FUN_1800a8b30 (l.115355) lists each op's arc (FUN_1800a7720 on op
+  +0x70; with param_3 only arcs with +0xc4 < 1), FUN_1800adf80 (l.119801) makes an arc's 0x2e8-byte TP image (mgr +0x1e58 block, +0x00 = mgr +0x298, the arc
+  from +0x08). The list is filled at the dialog's open by the Features page's init FUN_1800d3640 (l.148361-148420): op +0x88 (dlg +0x2178) != 0 ->
+  FUN_1800d3ca0(page, op id, 0, 1); else dlg +0x32c0 != 0 -> detection FUN_1800d0940; else dlg byte +0x43e8 == 0 -> nothing; else the edit count op +0xf0
+  (dlg +0x21e0) == 0 -> FUN_1800d4780 (a detection, l.149059), else FUN_1800d3ca0(page, op id, 0, 1). FUN_1800d3ca0 (l.148632-148895) = the regeneration's
+  load (1.12): tools loaded (param_4 1: always), LoadFromOperation FUN_1800c2a50 (the stored arcs matched with the solid's holes), the stored block copied
+  over the dialog op's (mgr +0x448), FUN_1800aa090 (InitArcList + InitOperationsFromArcList). So the +0x9c50 list at open = the ops a regeneration of the
+  stored op would make with its stored record; +0x9c48 = their count (OnInitDialog FUN_1800ca2f0 l.141666). At OK (FUN_1800ca3d0) the list is only made
+  again by Detect / re-detect / Preview; the OK compares it with the stored TP 0x27 records and writes FUN_1800b8740(mgr, op) - the list's ops - when they
+  differ or memcmp_op differs; edit_operation then (decomp/mccore_edit_operation.c l.2564-2590) marks a changed op dirty (op +0x94 = !op_is_oldnci).
+  NOT DECODED here: the conditions' fields op +0x88, dlg +0x32c0, dlg byte +0x43e8; the args the decompiler drops at FUN_1800aa090 l.148851 (param_6:
+  whether the ops are made). NOT PORTED: ours keeps 1.15 (unchanged record: nothing; changed: regenerated at once with the new record) - the decoded
+  path writes the open-time ops with the new record and leaves the op dirty; porting it needs those fields and a dry-run regeneration that leaves F alone
+  (fbm_op_make appends tools), so it stays as it is, said in TODO.md.
+- **SearchPlanePtr's tests (item 10; Mastercam.dll dumped 2026-12-11, local <scratch>, not committed)**:
+  SearchPlanePtr(M) @1803fd2a0 / (M, P) @1803fd370 walk the planes map (this +0x13e0, a std::map keyed by PlaneID: PlaneID::operator< @1803f46c0 = by
+  +0x28 (int), then +0x2c (int), then the TlID GUID +0x10) from SearchFirstNamedPlanePtr @1803fc9f0 (lower bound of PlaneID(1, 2); FUN_1803f7220 when the
+  first entry's kind +0x48 is 2) to the end; the first match wins. FUN_1803f9ae0 (M): Plane::CastNamedPlanePtr (PlaneBase kind +0x38 == 2) and byte
+  plane +0x120 == 0 and Matrix33::operator==(plane +0x40, M) = IsEqual(.., 0.0); FUN_1803f98f0 (M, P): the same and P3D::operator!=(GetOriginInWorldCoordinates
+  = plane +0x140, view +0x3c, P) false (IsEqual(.., 0.0)). NOT DECODED yet: IsEqual(Matrix33 / P3D, double 0.0) (not a function of mastercam.dll: no match in its Ghidra program - guess, an import from tlcore.dll; what tolerance 0.0 means), plane +0x120,
+  the PlaneID +0x28 / +0x2c values of ours (UPlane / F.planes), GetActiveOrigin_p_3d's use in AssignViewNoToArc. Bottom chamfers / other planes stay refused.
+
+### 1.17 The session's post of FBM children = the export's (2026-12-11)
+- Found: a new FBM Drill op posted in its session G81 F1000 where cam_cli post of its export (and the reopened part) wrote F531 (test-cube-10mm), and a
+  "G0 Z25." after the last G80 the export has not. Cause (checked): the LinuxCNC post of an op made here takes its events from its moves (nc_post.c
+  camop_events: a drill's F = CamParams.plunge_feed = the tool's plunge, then a rapid to the clearance); the saved part's drill section is nci_write.c's
+  port of bnci_drill (cycle record +0x40 = op +0x310, the op's feed = record 0x378; the rapid after the last 80 only with clearance on + op +0x2b1 or
+  "up", l.1090-1096). cam_fileop.c already gave a reopened child plunge_feed = feed (a03d7b9c).
+- Fix: core_ui post_ops (cui_ops.c) posts the CamOps with an FbmOp from the NCI section the save writes for them: nciw_view (the OP_ID / TP records of
+  mcam_op_records_tp + nciw_section) over those ops only, nc_post_part on the view's part with the other ops as before (their NC unchanged). The save's
+  capture (mcam_saveops.c) no longer refuses FBM parents ("only for a Mastercam 2017 part" stays for a 2018 base): the children's records name the parent
+  by fb->id / idn / link as the real save; nothing is written. The Mastercam-post route (nciw_view of all ops) takes FBM sessions too now.
+- With the children's records in the view, nc_post's FBM tool-number safety check (ours) applies in the session as in cam_cli: BRACKET4's FBM op (two
+  tools numbered T1) is now refused in the session too - before, it was posted with no tool change between them.
+- Check: tools/tests/sess_post_test.sh (session post / cam_cli post of the export / reopened post): fbm x 4, point, manual 0 of 6 different; red with
+  the fix off (3 of 3: F1000 / F531). Drill / Auto Drill / Transform differ (QUESTION SP-1 in TODO.md: not changed, existing NC).
+
+### 1.18 The open-time list's conditions; IsEqual (2026-12-11; decoded, not ported)
+- **FUN_1800d3640's fields (item 6)**: the dialog's op is at dlg +0x20f0 (the op id passed to FUN_1800d3ca0 / FUN_1800d0940, mm l.148404-148417), so
+  dlg +0x2178 = op +0x88 = record +0xf0, the op's TP entry count (the save writes it for a parent: narc + children, mcam_saveops.c; fbm-list "entries");
+  dlg +0x32c0 = op +0x11d0 = Setup 635 "Automatic initial hole detection" (1.2 / cui_fbmdlg.c FB table); dlg +0x43e8 = op +0x22f8 = the Wizard Holes
+  flag (cui_fbmdlg.c wizard()); dlg +0x21e0 = op +0xf0 = record +0x158, the edit count. So at open: a parent with entries -> FUN_1800d3ca0 (the
+  regeneration's load with the stored record: the +0x9c50 list); none + 635 on -> the detection FUN_1800d0940; none + 635 off + not wizard -> nothing;
+  wizard -> count 0: FUN_1800d4780 (detection), else FUN_1800d3ca0. A new FBM op (no entries) with the default record therefore gets the detection at
+  open when 635 is checked - ours detects only on the Detect button (NOT PORTED, cui_fbmdlg.c). Still NOT DECODED: param_6 of FUN_1800aa090 (l.148851);
+  NOT PORTED: the dry-run regeneration at open (fbm_op_make appends tools to F: it needs a copy of the tool list and the arcs' tool field +0xc8 mapped to
+  the stored tools before the OK's comparison with the TP 0x27 records) and the OK writing the open-time ops with the op dirty.
+- **IsEqual (item 10; mastercam.dll exports, objdump 2026-12-11)**: ?IsEqual@P3D@@ @180430170: same object -> true; tol <= 0 -> tol = this +0x20 (the
+  point's own tolerance); true iff |dx| < tol and |dy| < tol and |dz| < tol (x / y / z at +0x08 / +0x10 / +0x18, mask 0x7fff.. at 0x1805b08b0 = fabs).
+  ?IsEqual@Matrix33@@ @1804296d0: same object -> true; tol <= 0 -> tol = FUN_1804295a0 = the least of the rows' tolerances (+0x28 / +0x58 / +0x88);
+  the rows (P3D at +0x08 / +0x38 / +0x68) each P3D::IsEqual(tol), and byte +0xc8 equal (Matrix33() sets it 0, @180427905; its meaning NOT DECODED).
+  Every P3D ctor (@18042f740 (x, y, z), @18042f780 (double *)) sets +0x20 = 2e-07 (0x3e8ad7f29abcaf48) and +0x28 = 0; Matrix33() = identity rows of
+  P3D(..) + a fourth P3D at +0x98. So SearchPlanePtr's IsEqual(.., 0.0) compares element by element to 2e-07 unless a SetTol changed the rows':
+  ?SetTol@Matrix33@@ @18042aa30 has 5 callers in mastercam.dll - AddMCView (@18031dfed), one at 1803fa306 (Ghidra's nearest named function
+  PlaneID::Serialize; not checked), Matrix33::FindView (@180428d98), Matrix33::Serialize (@18042d283 / @18042d2dd); ?SetTol@P3D@@ none. Which
+  tolerance a part's plane matrix carries after those: NOT DECODED. Still open: plane +0x120, the PlaneID +0x28 / +0x2c of ours, AssignViewNoToArc.
+
+### 1.19 Every drill op made here posts from its NCI section; zero-length moves (2026-12-12, user decision SP-1)
+- core_ui post_ops (cui_ops.c NCI_POSTED): the CamOps with op_index and an FbmOp or type CAM_DRILL (Drill, Auto Drill's drills; Start Hole would be the
+  same type) go through nciw_view (nci_write.c bnci_drill port: the cycle's F = op +0x310 = record 0x378; the rapid after the last 80 only with clearance
+  on + op +0x2b1 or "up", l.1090-1096). The other ops post from their moves as before. Refused as a whole when nciw_view refuses ("Not posted: operation
+  N (...): ..."). Consequence seen on regenerated user parts: the program's "(MATERIAL - ...)" line now appears (the drill section's 1020 record), as in
+  Mastercam's stored post (test-cube-10mm regenerated = Mastercam's stored NC, 0 lines different; was 13).
+- nc_post.c camop_events: a line / rapid of the moves is not written when it ends within the system tolerance (mc_systol_units(IsMetric()).tol) of the
+  last point written, unless it starts a section (Move.sof), carries a cutter-compensation code, is an engine XY arc, or the op is Point (op 19) - the
+  rule of ct_lin_mill @1808c9eb0 as nciw_section ports it (nci_write.c l.1403-1421). Before, the zero-length move after a plunge was posted as a feed-only
+  block ("G1 Z0. F1000." / "F3060." / "Y75." against the export's "Y75. F3060."). Same motion.
+- Check: tools/tests/sess_post_test.sh 0 of 10 (fbm x 4, point, manual, drill, autodrill, contour, xform); red with CAM_DRILL off (drill / autodrill:
+  "G0" after G80) and before the nc_post change (contour / xform: "F3060."). User parts (copies, 2026-12-12, master 38929ec9 vs this branch): cam_cli post
+  and the app's post of each part as stored: 0 lines different (19 parts, buckle1 without ops); the app's post after regenerating every op: only drill F (plunge -> op feed),
+  the bare G0 after G80, the material comment, feed-only blocks merged into the next move and an F word restated after a drill.
+- Save fix found by the suite (4a766849): a drill point's TP record took the sketch circle under a hole picked on a solid as its source, with that circle's Z
+  (TP +0xa8 = 0 where the hole is at 10): the NCI's incremental depth then drilled to Z0. (drill_pick_solid). An entity is the source only at the point's Z now.
+- Final suite (vs hfbm_fin3.w8Qo): op 218/1070 (140 NC with zero-length feed blocks merged; 24 drill NC without the bare G0; 52 dumps / projects whose
+  drill plunge field is the tool's plunge 1000, not min(feed, plunge) - drill-feed e523f1e3; area_tool_recalc as before), misc 12/188 (Backplot / Verify
+  of ops made here: fewer motions, the zero-length ones), solid 2/471 (as before). Not blessed.
+
 ## 2. Probing (op 150)
 Surveyed 2026-11-19 (branch probe-survey): **formats/probe.md** - component map (mcprobe.dll + Renishaw Productivity+ 2.1.0.26 COM
 DLLs), part / data file formats, data flow op -> NCI -> MP post (PRB_PST) -> Renishaw post -> NC, the stored ops (the "12" = 6 ops of

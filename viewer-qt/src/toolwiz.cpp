@@ -236,7 +236,7 @@ void ToolWizardDialog::buildPage() {
         case TWP_COMBO: { const char *const *items; int cur, m = tw_prop_combo(t, id, &items, &cur);
             auto *row = rowBox(inn, vv); cell(row, label(row, QString::fromUtf8(r.label)), nullptr, w);
             if (m <= 0 && id == 131) { auto *l = label(inn, t->mat_name[0] ? QString::fromUtf8(t->mat_name) : QString("(DatabaseCatalog.tooldb not found)")); vv->addWidget(l); break; }
-            auto *cb = mk<QComboBox>(inn); for (int q = 0; q < m; q++) cb->addItem(QString::fromUtf8(items[q])); cb->setCurrentIndex(cur < 0 ? 0 : cur); vv->addWidget(cb);
+            auto *cb = mk<QComboBox>(inn); for (int q = 0; q < m; q++) cb->addItem(QString::fromUtf8(items[q])); cb->setCurrentIndex(cur < 0 ? (id == 138 ? -1 : 0) : cur); vv->addWidget(cb);   /* 138: no TlManufacturerID item = no selection */
             connect(cb, QOverload<int>::of(&QComboBox::activated), this, [this, id](int q) { act([id, q] { tw_prop_set_combo(&tedit, id, q); }); });
             ctls_.append({ key, cb }); break; }
         case TWP_TEXT: { auto *row = rowBox(inn, vv); auto *l = label(row, QString::fromUtf8(r.label)); l->setGeometry(0, 0, 140, 22);

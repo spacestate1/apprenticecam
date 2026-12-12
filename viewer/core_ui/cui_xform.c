@@ -1889,3 +1889,20 @@ int xf_step_click(int k) {
     xf_poll(); overlay_dirty = 1;
     return 1;
 }
+
+/* ---------------------------------------------------------------- Toolpaths > Transform, Create new operations (formats/transform_toolpath.md 17) */
+/* TransformGeometry FUN_18011d930 (decomp/xformop/f_create2.c l.2060-2095): each geometry entity of the source op's library copy (its record:
+   level and colour its own, a colour equal to gr_back_color -> main_color) through FUN_180122170 (decomp/xformop/f_122170.c l.1-38):
+   xform_setup(x_matrix, xform type = ctx +0x5664: 1 Rotate, 3 Translate) then xform_store_ent - here xf_ent_m, the Xform functions' port
+   of xform_store_ent. XM = the x_matrix (rows, p' = p . m + t) as ours (p' = m p + t): transposed. -1 = not made (FUN_18011d930 then fails
+   the whole new op, l.2078-2093) */
+int xf_copy_ent(int e, const double xm[9], const double xt[3], int ty) {
+    if (e < 0 || e >= F.nents || !F.ents[e].type) return -1;
+    XM M; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) M.m[3 * i + j] = xm[3 * j + i];
+    memcpy(M.t, xt, sizeof M.t);
+    int co = F.ents[e].color == cfg_back_color ? geo_color : F.ents[e].color;
+    int sv = xf_force_type; xf_force_type = ty;
+    int r = xf_ent_m(e, &M, F.ents[e].level, co, 0);
+    xf_force_type = sv;
+    return r;
+}

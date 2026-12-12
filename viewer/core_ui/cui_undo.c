@@ -80,6 +80,12 @@ static void chains_repoint(int from, int to) {
         for (int w = 0; w < 2; w++) if (ops[w]) for (int c = 0; c < ops[w]->nchains; c++)
             for (int k = 0; k < ops[w]->chains[c].n; k++) if (ops[w]->chains[c].ent[k] == from) ops[w]->chains[c].ent[k] = to;
     }
+    /* the solid features made here: Mastercam's solid ops keep the chain eptrs (op+0xb0, formats/solid_history.md), and the moved entity
+       is the same record (xform_store_ent rewrites it in place), so Regen rebuilds from the moved geometry - ours: the chains follow */
+    for (int i = 0; i < nfeats; i++) {
+        for (int c = 0; c < feats[i].nch; c++) for (int k = 0; k < feats[i].ch[c].n; k++) if (feats[i].ch[c].ent[k] == from) feats[i].ch[c].ent[k] = to;
+        for (int k = 0; k < feats[i].path.n; k++) if (feats[i].path.ent[k] == from) feats[i].path.ent[k] = to;
+    }
 }
 void mod_pair(int orig, int moved) {
     if (orig < 0 || moved < 0 || orig >= F.nents || moved >= F.nents) return;
@@ -154,9 +160,7 @@ void undo_apply(URec *r, int undo) {
         if (r->ntx > 0) note_tx_undo(r->ntx - 1, undo);   /* the notes it de-associated (FUN_1802f22f0) */
         if (r->feat) {                                    /* the solids made here the same Delete took: their delete features (cui_sel.c sld_body_delete_selected),
                                                              always the last features while this record is on the stack */
-            FeatPack *k = r->feat;
-            for (int i = 0; i < k->n; i++) { if (undo) feat_pop(); else feat_push(&k->f[i]); }
-            solids_rebuild();
+            feats_pack_undo(r->feat, undo);               /* the bodies before / after the delete (cui_feat.c) */
         }
         break; }
     case U_ENTS_MOD:
@@ -197,6 +201,8 @@ void undo_apply(URec *r, int undo) {
         camops_attach();
         break; }
     }
+    /* Undo of a step that made entities: perform_tp_cleanup -> validate_toolpath (FUN_1802dfa50; cui_dirty.c tp_cleanup_after_undo) */
+    if (undo && (r->kind == U_ENTS_MOD || r->kind == U_ENTS_ADD) && r->n > 0) tp_cleanup_after_undo(r->ents, r->n);
     dims_refresh(0);                                     /* a dimension deleted / restored: the drafting layer drawn again (cui_dim.c) */
     srf_tp_subst_sync();                                 /* tp_substitute_ent's re-pointed op references follow the entities (cui_srfedit.c) */
     sel = -1; msel_owner = -9; sim = -1; doc_dirty = 1; scene_reupload(); overlay_dirty = 1;

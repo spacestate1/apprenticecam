@@ -192,6 +192,14 @@ post's words in this post's format):
   decimals); after G80 a `G94` block again (pcanceldc$, tap_feedtype 1) and the next F is written again. LinuxCNC 2.9 G84 / G74 =
   floating-holder tapping: it reverses the spindle at the bottom and refuses G84 with a CCW spindle (check_g74_g84_spindle). A tool
   without a pitch is refused.
+- **Tap pitch (2026-12-11).** `TapPitchCalculate` @18007e500 (decomp/nciw/core_wr.c l.4506) -> 1016 +0x70 (`tap_pitch$`): the main tool of the
+  assembly in slot op +0x544, cast to TlToolThreading (RTTI @0x1813281d0), +0x970 ThreadPitch, x 25.4 (metric program, inch tool) or / 25.4 (the
+  reverse); 0 for another tool class. Our writer stored 0 until now (nci_write.c tap_pitch). The shipped posts read `n_tap_thds$` (1016 +0x50 = op
+  +0x2f8: pitch, inch threads per inch), which was right, so MPFAN's NC does not change; a post reading `tap_pitch$` wrote F0. LinuxCNC post: G84 F = pitch x
+  rpm in G94 was right (M12: F1974. at S1128; 1/2-13: F41.08 at S534); no G33.1 / K is ever written.
+  Refused (ours, safety): a Tap / Rigid tapping cycle without a pitch (both posts, and the NCI is not saved), a tap turning against its hand or at
+  speed 0, two tools of one number with different pitches (LinuxCNC), a stored NCI without threads, or without a tap pitch when the post reads it.
+  Mastercam's own X9 NCI (BLOCK.mcam op 6) holds tap_pitch 0 with 20 threads: still posted. tools/tests/tap_pitch_test.sh.
 - Bore #1 (cycle 4): `G85` (no dwell) / `G89 ... P<dwell>` (sg85 / sg85d). LinuxCNC: G85 feed in / feed out; G89 needs P (written).
 - Refused even with the switch: Bore #2 (pbore2$ writes G86 without P - LinuxCNC refuses G86 without P), Fine Bore / Misc #1 (the post
   writes G76, LinuxCNC's G76 is a lathe threading cycle), Rigid Tapping / Misc #2 (M29 - not in LinuxCNC), custom cycles 8-19.

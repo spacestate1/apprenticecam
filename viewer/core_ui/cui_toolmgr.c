@@ -784,7 +784,7 @@ void rn_apply(void) {
         if (!cam_op_from_file(&F, i, &tmp, err, sizeof err)) continue;
         CamOp *op = malloc(sizeof *op); *op = tmp;
         pp_engrave_ask(op);
-        if (!cam_generate(&F, op)) { cam_op_free(op); continue; }
+        { int okg = cam_generate(&F, op); gen_report(op, okg); if (!okg) { cam_op_free(op); continue; } }   /* T1: the boxes */
         { int at = op->p.file_op_id > 0 ? takeover_index(op->p.file_op_id) : -1;   /* taken over in place */
           remove_stored_op(op->p.file_op_id);
           add_op_at(op, at); }

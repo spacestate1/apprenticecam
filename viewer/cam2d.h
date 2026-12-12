@@ -18,6 +18,11 @@ typedef struct {
                       3D surface ops store 2 = tool containment (msurf FUN_18001cff0 save_chain role 2), 3 = curves / blend chains (FUN_18001c4d0
                       role 3) - formats/surface_selection.md 2.4 (TpRef.role) */
     int32_t solid_idn;   /* > 0: a "Solid Chain" of that solid (its entities are generated, not file geometry) */
+    int solid_link;      /* its TP_BND +0x9c: the link of the solid's SldToolPOp (sld_get_ToolP_Chains' op id); 0 = not known */
+    int solid_res;       /* the chains ExtractToolPChainInput makes of it, as resolved here (cam_solid_chain_loops); 0 = not resolved:
+                            the entities are the correlation's (cam_solid_chain_ents); K >= 1 = this is chain solid_sub of the K, its edges */
+    int solid_sub;       /* > 0: chain solid_sub of its stored header's K (the header is the chain solid_sub places before): no TP
+                            record of its own (the save writes the header only), not a Chain Manager row of its own */
     int partial, branch; /* Chaining dialog flags: a partial chain (CHAIN +10), stopped at a branch point (CHAIN +9) */
     double cut0, cut1;   /* Dynamic: fraction of the first / last entity (as traversed) left out at the start / end */
     double pick_t;       /* CHAIN +0x28: the pick's parameter on the entity the chain was picked at (add_chain's t; FUN_1801e69f0 zeroes
@@ -31,11 +36,16 @@ typedef struct {
        curves, in list order - type 2 a sync (a section boundary), 3 the end of the first chain's sections (FUN_180215c30), 4 a
        density (FUN_1802167e0, v = the value) - each before the curve at index `at` (at = n: after the last curve). NULL / 0: none */
     struct ChainMark { int at, type; double v; } *mark; int nmark;
+    char name[41];       /* the chain header's name +0xa4 (40 characters; the Chain Manager's item text and its Rename, formats/chain_manager.md
+                            3.1); "" = none yet: the writer names it "Chain n" / "Solid Chain n" by its number (mcam_saveops.c) */
 } Chain;
 void cam_chain_marks_reverse(Chain *c);                    /* reverse_chain's turn of the non-curve nodes */
 int cam_chain_nsections(const Chain *c, int *end_mark);   /* number_of_syncs (mccore 0x1801e6ad0) */
 void cam_chain_add_mark(Chain *c, int at, int type, double v, int front);   /* a node before curve AT (front: before the other nodes there) */
 void cam_chain_set_closed(const McamFile *f, Chain *c, double tol);         /* set_chain_closed (mccore 0x1801e8590) */
+int cam_chain_regen(const McamFile *f, Chain *c, double tol, int all, int lathe, char *why, size_t wn);   /* chain_regen_op: re-chain a broken chain (LATHE: op_is_lathe) */
+int cam_chain_convert_ok(const McamFile *f, const Chain *c, double tol, int *closed);          /* McChainOp::ConvertChain's OK */
+int cam_chain_regen_solid(const McamFile *f, Chain *c, double tol, int xa8, int *bad, char *why, size_t wn);                 /* McChainOp FUN_1802714a0's re-chain */
 int cam_point_at(const McamFile *f, int ce, V3 p, double tol);              /* FUN_1801e5180: a point entity at p (chain_start_at_point's test) */
 
 /* chain through connected entity endpoints starting at `seed` (in its own direction); stops at branches */
@@ -106,7 +116,9 @@ int cam_spline_samples(const McamFile *f, const Ent *e, double tol, double **ts,
 
 enum { CAM_CONTOUR = 1, CAM_POCKET = 2, CAM_DRILL = 3, CAM_FACE = 4, CAM_SLOT = 5, CAM_HELIX = 6, CAM_CIRCLE = 7,
        CAM_THREAD = 8, CAM_DYNAMIC = 9, CAM_AREA = 10, CAM_DYNCONTOUR = 11, CAM_PEEL = 12, CAM_OPTIROUGH = 13, CAM_SRPOCKET = 14, CAM_SRPARALLEL = 15,
-       CAM_WATERLINE = 16, CAM_SFPARALLEL = 17, CAM_RASTER = 18, CAM_AREAROUGH = 19, CAM_SPIRAL = 20, CAM_RADIAL = 21, CAM_SCALLOP = 22, CAM_SFCONTOUR = 23, CAM_HSTPROJECT = 24, CAM_SRPROJECT = 25, CAM_ENGRAVE = 26, CAM_PENCIL = 27, CAM_BLEND = 28, CAM_SRMPOCKET = 29, CAM_SRPLUNGE = 30, CAM_SFRADIAL = 31, CAM_SFPROJECT = 32, CAM_HORIZAREA = 33, CAM_SFPENCIL = 34, CAM_LFACE = 35, CAM_SFFLOW = 36, CAM_NTYPES = 37 };
+       CAM_WATERLINE = 16, CAM_SFPARALLEL = 17, CAM_RASTER = 18, CAM_AREAROUGH = 19, CAM_SPIRAL = 20, CAM_RADIAL = 21, CAM_SCALLOP = 22, CAM_SFCONTOUR = 23, CAM_HSTPROJECT = 24, CAM_SRPROJECT = 25, CAM_ENGRAVE = 26, CAM_PENCIL = 27, CAM_BLEND = 28, CAM_SRMPOCKET = 29, CAM_SRPLUNGE = 30, CAM_SFRADIAL = 31, CAM_SFPROJECT = 32, CAM_HORIZAREA = 33, CAM_SFPENCIL = 34, CAM_LFACE = 35, CAM_SFFLOW = 36, CAM_BLENDMILL = 37, CAM_MANUAL = 38, CAM_POINT = 39, CAM_NTYPES = 40 };
+/* CAM_MANUAL (2026-12-11) = opcode 17 Manual Entry, CAM_POINT = opcode 19 Point (formats/ops_2d_misc.md) */
+/* CAM_BLENDMILL (2026-12-09) = 2D High Speed (op 134) style 4 Blend Mill (mcmillres 2713; viewer/cam2d_blendmill.c, formats/hst2d_blend_mill.md): unverified (no oracle) */
 /* CAM_SFFLOW (2026-12-03) = classic Surface Finish Flowline, op 14 (mccoreres 4339; viewer/cam3d_sflow.c, formats/surf_flowline.md): regenerated from a stored op, or new from the 3D gallery / Surface finish menu item (enabled 2026-12-03, user decision FL-4) */
 /* CAM_LFACE (2026-11-16) = Lathe Face, opcode 66 (mclathe.dll CLFaceTp): regenerated from a stored op's record, or new from the lathe defaults record (cam_cli lface, L-6 stage 1; viewer/lathe_face.c,
    formats/lathe.md 6 / 7); no op dialog, not written to Mastercam files, not posted (decision P4) */
@@ -241,6 +253,9 @@ typedef struct {
        0x13b9 "Use feed plane for full height tabs", tab_square 0x13ba "Use square point" (Start / Mid / End 0x139a) */
     int ct_cutoff_op;          /* the Tab Cutoff operation (opcode 0x82, mcmill bnci_cutoff): FUN_18005b340 writes no pass of it (l.1753), only
                                   the cutoff pass after each chain (l.1957) - cam2d.c gen_contour, cui_ops.c cutoff_children */
+    int xf_uid;              /* ours: the session op's number a Transform op made here names it by (TpRef.src_uid); 0 = none, a pasted copy has none */
+    int post_off;            /* Mastercam op +0xe8 = record +0x150 "POSTING OFF" (opmanres 3063): bnci_to_nci posts only ops with +0xe8 == 0 (decomp/mccore_bnci_nci.c
+                                l.281); set by a Transform with Copy source + Disable posting (CreateBnci, decomp/xformop/f_gen.k2.c l.296-300) */
     int ct_uid, ct_parent_uid; /* ours: a contour op with a separate Tab Cutoff (0x13f2 = 3) and its 0x82 child (Mastercam: the child's op +0xd0 =
                                   record 0x138 = the parent's op id, CDependentOperations::DetectChildOperationIDs); saved as the op ids at export */
     int tab_cut, tab_cut_ffp;  /* Tab Cutoff 3022: 0x13f2 (0 off, 1 after all chains, 2 after each chain, 3 separate operation), 0x13f4 cut tabs
@@ -331,6 +346,10 @@ typedef struct {
        offset = operation offset + 0x68), written over the saved record; `height` ones (heights and their abs / inc /
        on flags, which the save writes in its own convention) are dropped when the parameters dialog regenerates the op */
     struct { uint16_t off; uint8_t n, height; uint8_t v[8]; } rpatch[CAM_NRPATCH]; int nrpatch;
+    /* ISCAR HEM / RCTF (formats/iscar_hem.md): the op's prm_hem as the record holds it (cam_fileop.c params_from_record: Pocket / Facing /
+       Slot / Circle / 2D High Speed; hem_ok 0 = none). The op dialog's edits go in as record patches (core_ui cui_toolpage.c, UpdateHemPrmsOnExit):
+       cam_hem_get = this block with the patches over it */
+    int hem_ok; HemPrm hem; unsigned hem_recn;   /* hem_recn: the op record's length (0x2940 records: the block 8 bytes later); 0 = a 0x2938 record */
     /* Slot Mill / Helix Bore / Circle Mill (mcmill.dll engines, ../formats/mcmill_2d_engines.md): operation record
        fields they read that have no CamParams field above (cam_fileop.c params_from_record; record offsets) */
     int mc_ok;               /* 1: the fields below came from an operation record (stored op or Mastercam's default op) */
@@ -366,6 +385,8 @@ typedef struct {
     int am_smoothing; double am_corner_off_tol;   /* ProfileSmoothing, ProfileSmoothingCornerOffsetTolerance */
     int am_ramp_style; double am_ramp_deg, am_min_ramp_dia;   /* ProfileRampStyle (0 profile ramp), MaxRampAngle, MinProfileRampDiameter */
     int am_climb;            /* LinkClimbMilling */
+    double am_stay, am_link_r, am_steptol;   /* LinkMaxStayOnSurface, ProfileLinkRadius (0 = not written by the macro: the plan default),
+                                                StepMachTolerance (part units) */
     int op_seq;              /* ours: the order an op made here was made in (Mastercam: op +0 = OMgetNextOpId, ids grow as ops are made), for
                                 list_op_get_prev's "highest op id" (cui_ops.c cutoff_children); 0 = reopened from a project (tree order). */
     int eg_dwarn;            /* Engrave: the answer to the depth warning dialog 1808 asked at this regeneration (engrave.dll FUN_18001bb30, the
@@ -374,9 +395,12 @@ typedef struct {
     int mg_tp;               /* ours: an op made while a machine group made here was the active one (formats/machine_group.md 6): that group's
                                 toolpath group id (InitOperation -> SetDefaultOperationGroup: the insert arrow's group), written into its
                                 record +0x2f4 / +0x5bc by the save; 0 = the part's default group (mcam_saveops.c my_group) */
+    int src_op_id;           /* ours (DT-4, formats/default_tool.md 7): a new op copied from a stored op (InitOperation's list_op_get_prev
+                                copy, core_ui cui_ops.c prev_op_copy) - that op's id: the save starts the new op's record from its record
+                                (mcam_saveops.c), not from the defaults library's op; 0 = none */
 } CamParams;
 
-typedef struct { double x, y, d, z; int num; char name[41]; } Hole;   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
+typedef struct { double x, y, d, z; int num; char name[41]; int mode, has_dep; double dep; } Hole;   /* has_dep: the point's own depth DEP (TP record +0xe0, op coordinates), else the op's */   /* mode: CAM_POINT - the TP's +0xd8 motion code (0 rapid, 1 feed) */   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
                                 record's +0xa8, mcmill bnci_drill l.69757 takes the point's 3D position); num = its "Point n" name number
                                 (TP +0x116, mcam_saveops.c; 0 = none: the save numbers it by its place); name = the TP's own name +0x116 (the part's,
                                 read by cam_fileop; empty = none: the save writes "Point num"; the Drill Point Manager's label) */
@@ -419,6 +443,9 @@ typedef struct CamOp_ {
                                          refused at generate until the engines take single faces (cam2d.c cam_generate; stage S7) */
     char warning[200];                /* decisions batch dec1: set by an engine that generated with a known stand-in (dec1: Pocket's
                                          Minimize tool burial fallback link, gone since medax); cleared by cam_generate; shown by the front end (ours) */
+    int ccomp_fail;                   /* Contour: passes whose cutter compensation offset failed (FUN_18005b340 l.1826-1840 / 2416-2428: the
+                                         pass is not written, post_warning mcmillres 2388 "Cutter compensation not successful" each time,
+                                         local_125c = 1 -> bnci_ctour's third argument); cleared by cam_generate, shown by the front end */
     /* dirty operations (formats/opdlg_port_audit.md "Dirty operations"): Mastercam's op +0x94 (record +0xfc) of an op made here -
        CAM_DIRTY_PARAMS = its parameters were changed at OK (mccore edit_operation l.2582-2588), CAM_DIRTY_TOOL = its tool was
        changed (FUN_180a45440: IsDifferentEnoughToDirtyOp); the toolpath (m) is the one computed before, as Mastercam keeps the old
@@ -426,6 +453,9 @@ typedef struct CamOp_ {
        next regeneration computes it and it replaces this op. Owned: cam_op_free frees it. */
     int dirty;
     struct CamOp_ *edit;
+    int sof_rpm[2];                   /* the rpm a section-start block's 1002 carries (nci_write.c wr_1002) when it differs from the op's: [0] Move.dent 8
+                                         (2D HST finish override, record 0x14c0 with 0x14c5), [1] Move.dent 4 (Dynamic Mill dynEntry, record 0x1698 with
+                                         0x16bc); 0 = none. Read by the LinuxCNC post (nc_post.c, user decision POST-S1) */
     int nci_blocks;                   /* the generator placed Move.sof at every pass start by a decoded writer rule (formats/nci_save.md 7):
                                          the save may write this op's NCI (Pocket through wr_pock_toolpath's section start); 0 = not */
     int gen_units;                    /* the units its moves were computed in (cam_generate_op: IsMetric() + 1 = 1 inch / 2 mm; 0 = not computed).
@@ -434,13 +464,21 @@ typedef struct CamOp_ {
     int lthr;                         /* a Lathe Thread (opcode 63): 1 = lthr_rec holds the records 200 / 201 written after the G0 in m (lathe_thread.c;
                                          formats/lathe_nci_records.md 2.3): [0..7] = 200's fields, [8..20] = 201's, in the writers' argument order */
     double lthr_rec[21];
+    char *lost; int nlost;            /* T1 (2026-12-06, ours): references of the project's op not found in the part on load (a CHAIN line whose
+                                         entity is gone, a REF / RFACE / DRIVE / DSURF that does not resolve): NLOST of them; LOST = those lines
+                                         as read (malloc'd, each with its "\n"), written back unchanged by cam_write_ops. An op with any is kept
+                                         (it was dropped before) and not computed: cam_generate refuses it. Owned: cam_op_free frees it */
+    char *man_text;                   /* Manual Entry (CAM_MANUAL): the 1005 / 1006 lines its generation made (cam2d.c gen_manual), each ended by '\n'.
+                                         Owned: cam_op_free frees it */
     int holes_edited;                 /* the Drill Point Manager / a sort changed the points of a stored op (order or set): the save writes
                                          fresh TP point records (mcam_saveops.c; else a stored op keeps its own records when the count matches) */
+    struct FbmOp *fbm; int *fbm_arc;  /* a new FBM Drill's child Drill op (viewer/fbm_op.h): its parent (not owned) and, per hole, the parent's arc (owned) */
 } CamOp;
 int cam_engrave_dwarn(const McamFile *f, const CamOp *op, double *dmax);   /* Engrave: 1 when generating OP asks the depth warning 1808
                                                                              (cam2d_engrave.c; engrave.dll FUN_18001bb30), *dmax its value */
 /* CamOp.name is the op comment (op +6 = record 0x6e; the Toolpaths manager row's " - comment", COpMgrTree::InitTvOpText
    @1800c3350, shown only when not empty). Our messages name an op by it, else by its type (ours) */
+uint8_t *cam_manual_record(const McamFile *f, const CamParams *p, uint32_t *n);   /* CAM_MANUAL: the op record (cam2d.c) */
 const char *cam_op_type_label(const CamParams *p);   /* the op's type name: cam_type_label, "Lathe Finish" for a new Finish (CAM_LFACE, lf_opcode 0x3d) */
 static inline const char *cam_op_label(const CamOp *op) { return op->name[0] ? op->name : cam_op_type_label(&op->p); }
 enum { CAM_DIRTY_PARAMS = 1, CAM_DIRTY_TOOL = 2 };
@@ -458,11 +496,22 @@ double cam_drill_z(const CamParams *p);
    (z += pz). CamParams keeps them resolved against the first point's Z (cam_fileop.c params_from_record cz, cui_ops.c pp_seed_params),
    so DZ = this point's Z - the first point's (both in the op frame) */
 void cam_drill_hole_heights(const CamParams *p, double dz, double *r, double *depth, double *clr);
+void cam_drill_point_heights(const CamOp *op, int i, double *r, double *depth, double *clr);   /* point I, with its own depth */
 void cam_drill_rebase(CamParams *p, double d);   /* the first point's Z moved by D (a reorder): the resolved incremental heights follow */
 double cam_tool_tip_length(double dia, double ang);   /* mccore tool_tip_length (batch 8) */
 /* 2D chamfer: tool-centre offset from the chain and tip Z, or 0 + reason */
 int chamfer_preview(const CamParams *p, double *r_eff, double *z_tip, char *err, size_t errn);                    /* final drill Z including tip compensation */
 int cam_generate(const McamFile *f, CamOp *op);
+/* Area Mill From outside (mode 0, McHmm Core Roughing): the decoded pass geometry (region box, passes, trim; cam2d_area.c) printed to FP -
+   the op itself is not generated (the Core Roughing linker 0x1461 is NOT DECODED). _model: on tools/hmm_area_oracle.py's model file (mm).
+   0 = printed, 1 = refused / error (the reason printed) */
+int cam_area_core_dump(const McamFile *f, CamOp *op, FILE *fp);
+int cam_area_core_model(const char *path, double D, double mn, double mx, double tol_op, FILE *fp);
+int cam_area_core_run(const char *path, double D, double mn, double mx, double plr, double stay, int climb, double tol_op, FILE *fp);
+int cam_area_core_leads(const char *path, double D, double mn, double mx, double tol_op, FILE *fp);
+int cam_area_core_ramp(const char *path, double level, double top, double scan, double drop, FILE *fp);
+int cam_area_order_model(const char *path, double D, double mn, double mx, double plr, int rule3, FILE *fp);
+int cam_area_link_check(const char *hmm, const char *model, double D, double plr, double stay, double etol, FILE *fp);   /* ours, testing */
 /* Remachining sources 0 / 1 (FUN_180053a70): the operations before OP in the operation list, in order (bnci_ctour runs with the main op list). A front end that can give
    them sets the callback; without it sources 0 / 1 are refused. An entry: a generated op (moves, its tool's diameter) or a stored op's NCI section (malloc'd; freed by the caller
    of the callback, gen_remach). */
@@ -500,6 +549,11 @@ int cam_arc_in_plane(const Ent *e, const double m[9]);    /* the arc's normal is
 extern int cam_chain_space;                                    /* the Sweep command's chaining: any line / arc (ours) */
 extern int cam_chain_views;                                 /* chaining for an operation: view arcs chainable (ours) */
 extern int cam_chain_splines;                               /* chaining for an Engrave operation: spline curves chainable (formats/spline_chain.md) */
+/* 2D HST Preview chains (cam2d_dyn.c, mccore run_hst2d_chn_prvw): OUT[0] the motion region (+0x360), [1] the air region (+0x368), [2] the material
+   (+0x370); world coordinates at the op's depth. 0 + ERR when refused */
+typedef struct { double *xyz, *xy; int n, island; double z; } CamHpvLoop;   /* xyz world; xy / z the same in the op's Tplane */
+int cam_hst_preview(const McamFile *f, const CamOp *op, int from_out, int ext, CamHpvLoop **out, int *nout, char *err, int errn);
+void cam_hpv_free(CamHpvLoop **out, int *nout);
 int cam_op_top(const CamParams *p);                        /* the Tplane is Top at the world origin */              /* fills op->m; 0 + op->error on failure */
 /* G-code in the user's post style (see ../formats/post.md); writes all given ops in order */
 int cam_write_gcode(FILE *out, const McamFile *f, CamOp **ops, int nops, const char *progname);
@@ -518,6 +572,7 @@ static inline int cam_load_ent_remap(int i) {
 }
 int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord);   /* + each op's position in the file */                        /* the OP..END blocks only */
 void cam_op_free(CamOp *op);                                                 /* frees a heap CamOp and its arrays */
+void cam_op_lost_add(CamOp *op, const char *line);                        /* T1: a reference not found on load (CamOp.lost); LINE NULL = counted only */
 int cam_load_ops(const char *path, McamFile *f, CamOp ***ops_out);    /* F: solid chains add their edges to F.ents */   /* returns count; ops are generated */
 /* 3D references (formats/surface_selection.md 2): a stored op's TP kind 4 records in file order, each resolved to F.surfs / F.solids by
    its idn (index -1 when the part has no such entity); returns the count, -1 + err when there are more than max */

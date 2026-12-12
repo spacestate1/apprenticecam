@@ -59,5 +59,7 @@ int xt_brep_edges(const XtSchema *s, const uint8_t *xb, size_t n, double scale, 
 void xt_bedges_free(XtBEdge *e, int n);
 /* the body's faces / loops / fins over xt_brep_edges' edge numbers (btopo.h, solid chaining); returns the face count */
 int xt_brep_topo(const XtSchema *s, const uint8_t *xb, size_t n, double scale, BTopo *t);
+/* the loops / fins of XT face ordinal FACE (xt_faces order): per fin the EDGE node index and PK_FIN_is_positive; fin count or -1 (xt_mesh.c) */
+int xt_face_fins(const XtSchema *s, const uint8_t *xb, size_t n, int face, int **edge, int **pos, int *loop_n, int max_loops, int *nloops);
 
 #endif

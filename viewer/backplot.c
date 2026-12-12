@@ -5,6 +5,13 @@
 
 static int vis_n(const Backplot *b) { return b->vis1 - b->vis0; }
 
+/* the display toggles between sessions (section 4.2): GeometryModel's ctor FUN_66d579c0 runs the defaults FUN_66d80400 and then the
+   load FUN_66d805c0 (HKCU ...\Configurations\Variables\BackplotToggles, the 17 bytes verbatim); its dtor FUN_66d58fa0 saves them
+   (FUN_66d80730). Kept here between sessions of the process; the app (core_ui cui_backplot.c) also loads / saves them in our config
+   folder around each session (user decision BPT2-1) - Mastercam's registry value lasts across runs */
+static unsigned char bp_saved_flags[17]; static int bp_have_saved;
+int bp_toggles_saved(unsigned char out[17]) { if (bp_have_saved) memcpy(out, bp_saved_flags, 17); return bp_have_saved; }
+void bp_toggles_set_saved(const unsigned char in[17]) { if (in) { memcpy(bp_saved_flags, in, 17); bp_have_saved = 1; } else bp_have_saved = 0; }
 void bp_init(Backplot *b, NcMotion *m, int n) {
     memset(b, 0, sizeof *b);
     b->m = m; b->n = n;
@@ -13,12 +20,20 @@ void bp_init(Backplot *b, NcMotion *m, int n) {
     b->total = b->cum[n];
     b->vis0 = 0; b->vis1 = n;
     b->flags[1] = 1; b->flags[0xd] = 1;              /* defaults FUN_66d80400: byte 1 = 1, Run (0xd) = 1, rest 0 */
+    if (bp_have_saved) memcpy(b->flags, bp_saved_flags, sizeof b->flags);   /* then the saved toggles (FUN_66d805c0) */
     b->interp_dist = 0.05;                           /* ctor default (bp_interpolate_distance) until the config is read */
     b->pos = 0; b->dist = n ? b->cum[1] : 0;
     bp_compute_stops(b);
 }
-void bp_free(Backplot *b) { free(b->m); free(b->cum); free(b->stops); memset(b, 0, sizeof *b); }
+void bp_free(Backplot *b) { if (b->m) { memcpy(bp_saved_flags, b->flags, sizeof bp_saved_flags); bp_have_saved = 1; }   /* FUN_66d80730 */
+    free(b->m); free(b->cum); free(b->stops); free(b->fr); memset(b, 0, sizeof *b); }
 
+void bp_planes(Backplot *b, NcFrame *fr, int nfr) { free(b->fr); b->fr = fr; b->nfr = nfr; }
+void bp_world(const Backplot *b, const NcMotion *m, double p[3]) {   /* E_nci_mill_1013 / 1014 (section 16) */
+    if (m->frame <= 0 || m->frame >= b->nfr) return;
+    double q[3] = { p[0], p[1], p[2] };
+    nc_frame_world(&b->fr[m->frame], q, p);
+}
 void bp_set_visible(Backplot *b, int v0, int v1) {   /* Operation List selection -> visible ranges (section 8) */
     if (v0 < 0) v0 = 0; if (v1 > b->n) v1 = b->n; if (v1 < v0) v1 = v0;
     b->vis0 = v0; b->vis1 = v1;
@@ -43,6 +58,7 @@ void bp_point(const Backplot *b, double *p) {
     const NcMotion *m = &b->m[b->pos];
     double L = b->cum[b->pos + 1] - b->cum[b->pos], t = L > 0 ? (b->dist - b->cum[b->pos]) / L : 1;
     nc_motion_point(m, t < 0 ? 0 : t > 1 ? 1 : t, p);
+    bp_world(b, m, p);                                /* backplot.md 16: the position goes through the WorldTransformPipe */
 }
 
 /* FUN_66d84250(engine, mode, count) (section 2.5): one motion per step, or count x distance with interpolation on */
@@ -118,8 +134,8 @@ void bp_info(const Backplot *b, BpInfo *inf) {
     for (int i = b->vis0; i < b->vis1; i++) {
         const NcMotion *m = &b->m[i];
         if (m->kind == NCM_TOOL) continue;
-        for (int k = 0; k < 3; k++) { double a = m->a[k], c = m->b[k];
-            inf->lo[k] = fmin(inf->lo[k], fmin(a, c)); inf->hi[k] = fmax(inf->hi[k], fmax(a, c)); }
+        double wa[3], wb[3]; memcpy(wa, m->a, sizeof wa); memcpy(wb, m->b, sizeof wb); bp_world(b, m, wa); bp_world(b, m, wb);
+        for (int k = 0; k < 3; k++) { inf->lo[k] = fmin(inf->lo[k], fmin(wa[k], wb[k])); inf->hi[k] = fmax(inf->hi[k], fmax(wa[k], wb[k])); }
         if (m->kind == NCM_RAPID) { inf->rapid_len += m->len; continue; }
         inf->feed_len += m->len;
         double F = fabs(m->feed);

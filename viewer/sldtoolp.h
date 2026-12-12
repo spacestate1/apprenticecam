@@ -41,6 +41,20 @@ typedef struct {
     int body_type;          /* +0x148: the whole body's type (0 drive, 4 check, 0x20 gouge) */
     int nfaces; SldTpFace *faces;     /* +0x94 picked faces (kind 0) */
     int nedges;             /* +0xa8 (chain kinds; the edge list is not resolved here) */
+    /* the chain lists GetToolPChainSelections FUN_18028e010 hands to ExtractToolPChainInput (vtable +0x170 FUN_18028ccd0,
+       decomp/mcgeomsld_solidchain.c l.6960-7130; formats/model_prep_toolpaths.md 6.2), as stored (malloc'd copies):
+       the edge list +0xa8 (ids +0xb0, box centres +0xb8), the loop inputs +0xd0 (0x48 bytes each: +0 edge id, +8 its centre,
+       +0x20 / +0x21 flags, +0x28 end edge id, +0x30 its centre), the per-face bytes +0xf8 / +0x100 (sld_loop_to_chain's SLD_LOOP_INP +5
+       for each loop of the face: 1 = walk the fins forward), the per-edge bytes +0x108 / +0x110 (the curve's direction flag for
+       FUN_180064d30), the order shorts +0x118 / +0x120 (4 the next face, 2 the next edge, 8 the next loop input; sld_removeOrderAt's
+       types) and the edge-run lengths +0x130 / +0x138 (a run of that many edges is one chain) */
+    uint64_t *edge_id; double *edge_pt;   /* nedges ids, 3 nedges doubles */
+    int nloops; uint8_t *loops;           /* nloops x 0x48 stored bytes */
+    int nfbytes; uint8_t *fbytes;
+    int nebytes; uint8_t *ebytes;
+    int norder; int16_t *order;
+    int nruns; int32_t *runs;
+    int f10, x10;           /* the McOperation base's +0xa (invalid) and +0x10: ExtractToolPChainInput runs only when both are 0 (l.6965) */
     int ntypes;             /* +0x14c: GetToolPSurfSelections asserts ntypes == nfaces for kind 0 (SldToolPOp.cpp l.0x6a1) */
     int body_at_op;         /* 1 = the solid's XT is the body this op sees: the history position is the op count and every op from
                                this one on is a toolpath op (mc_opType_is_toolpath: 0x18, 0x1b, 0x1c) [inferred: toolpath ops add no
@@ -68,6 +82,8 @@ const Solid *sldtoolp_solid_by_eptr(const McamFile *f, int64_t eptr);
    FUN_18026a5c0); 1 = found, 0 = none, -1 = the op does not parse (err, 128 bytes). sldtoolp_free releases out. */
 int sldtoolp_get(const Solid *s, int link, SldToolP *out, char *err);
 void sldtoolp_free(SldToolP *t);
+/* the SldToolPOp of a stored "Solid Chain" (TP_BND +0x9c = its link): the first type-0x18 op with that link, any kind (sldtoolp.c) */
+int sldtoolp_get_chain(const Solid *s, int link, SldToolP *out, char *err);
 /* N13-6 (2026-11-29, formats/surface_selection.md 7.8): an SldToolPOp's body (after the u32 type / u32 size) as Mastercam writes it - slot 21
    FUN_1802907e0 -> McSldEntOp FUN_180276400 -> McOperation FUN_180266560 (ops version >= 0x19): the base with no names and an empty name
    (as sld_surfs_to_toolp_op's new op), the flags f9 / f10 / f11 / f12 / x10 given, then +0x90 whole, the face list (n ids, n box centres),
@@ -75,6 +91,13 @@ void sldtoolp_free(SldToolP *t);
    Returns the size, 97 + 34 n (out may be NULL: size only) */
 size_t sldtoolp_write(uint8_t *out, int64_t solid_eptr, int op_id, int ver, const uint8_t flags5[5], int link, int whole, int body_type,
                       int n, const uint64_t *ids, const double *pts, const int *types);
+/* TPR-5: the face / edge id slots of an SldToolPOp body (the bytes after its u32 type / u32 size; base_n = its McOperation base, V = the ops
+   version): kind 0 a face (+0x94 list), 1 an edge (+0xa8 list, a loop input's end edge +0x28, an +0xe0 entry), 2 a loop input's edge (+0xd0:
+   its loop, ps_get_loop_from_edge); id_off = the u64 id, pt_off = the 3 doubles of the entity's box centre. Returns the slot count (up to
+   max filled), -1 = does not parse. h: whole (+0x90), kind (+0xf0), link (+0xf4), the base's solid eptr / op id offsets (0 = unknown) */
+typedef struct { size_t id_off, pt_off; int kind, list; } SldTpSlot;   /* list: 0 faces +0x94, 1 edges +0xa8, 2 loop inputs +0xd0, 3 +0xe0 entries */
+typedef struct { int whole, kind, link; size_t eptr_off, opid_off; int body_type, ntypes; size_t types_off; } SldTpHead;   /* + the +0x148 body type, the +0x14c face types (i16 each at types_off; 0 = none) */
+int sldtoolp_slots(const uint8_t *body, size_t n, size_t base_n, int V, SldTpSlot *out, int max, SldTpHead *h);
 /* op k of s read as an SldToolPOp whatever its link / kind: 1 = ok, 0 = not type 0x18, -1 = does not parse (err) */
 int sldtoolp_at(const Solid *s, int k, SldToolP *out, char *err);
 /* sld_num_of_surfaces_in_toolp's counts; returns c->nops */
@@ -86,5 +109,11 @@ int sldtoolp_xt_faces(const Solid *s, int **node_idx, char *err);
    else *n = 0 and the return is -1), picks = one entry per resolved face (GetToolPSurfSelections drops unresolved ones) with
    xt_face -1 (NOT DECODED, SS-5). Returns the number of entries, *out malloc'd; 0 = no such op, -1 = not available (err). */
 int sldtoolp_faces(const McamFile *f, int32_t solid_idn, int link, SldTpSel **out, char *err);
+/* TPR-7 (formats/model_prep_toolpaths.md 6.5): the SldToolPOp (kind 0) of part solid SI with LINK that a Model Prep step of this session moved to a
+   brick made here (SI replaced: Solid.deleted; FUN_1801fe830) - answered by core_ui (cui_tprepoint.c): *brick its F.solids index, whole (+0x90),
+   body type (+0x148) and per picked face still found its face (TopExp order of the brick's BRep) and type (+0x14c); 1 = found (*faces / *types
+   malloc'd), 0 = none. NULL: no such data (cam_cli) */
+typedef int (*SldTpMovedFn)(const McamFile *f, int si, int link, int *brick, int *whole, int *body_type, int **faces, int **types, int *nfaces);
+extern SldTpMovedFn sldtoolp_moved;
 
 #endif

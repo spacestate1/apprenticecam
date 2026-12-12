@@ -21,6 +21,8 @@
 #include "mcce_dyn.h"   /* mcce_thread_release (the regeneration workers) */
 #include "nci_write.h"
 #include "probe_regen.h"
+#include "cam_xformop.h"
+#include "mx_curve5ax_regen.h"   /* a stored Multiaxis Curve op (MC-4 (b)) */
 #include <sys/stat.h>
 
 int dop_pending, dop_choice;                    /* dialog 977 open for DOP_*; its radio: 0 Regenerate (25350), 1 Do not regenerate (25351) */
@@ -59,7 +61,7 @@ void op_mark_dirty_edit(int i, CamOp *edit) {
     if (k >= 0) {
         CamOp *o = camops[k];
         if (edit) { cam_op_free(o->edit); o->edit = edit; }
-        o->dirty |= CAM_DIRTY_PARAMS;
+        o->dirty |= CAM_DIRTY_PARAMS; xfop_mark_dependents(k, 0);
         return;
     }
     if (edit) {
@@ -68,7 +70,7 @@ void op_mark_dirty_edit(int i, CamOp *edit) {
         else if (nsed < SED_MAX) { sed[nsed].id = F.ops[i].id; sed[nsed].op = edit; nsed++; }
         else { cam_op_free(edit); snprintf(cam_msg, sizeof cam_msg, "too many changed operations (%d)", SED_MAX); return; }   /* ours */
     }
-    F.ops[i].regen = 1;
+    F.ops[i].regen = 1; xfop_mark_dependents(-1, F.ops[i].id);
 }
 /* validate_toolpath (mccore, formats/align_geo.md 1.3): every op whose chain / points used entity ENT gets op +0x94 = 1 (dirty) and
    keeps its toolpath; ours: the op's CamOp dirty flag, stored ops F.ops[].regen (written as record +0xfc = 1). Its dependents
@@ -82,6 +84,55 @@ void dirty_ent_users(int ent) {
     if (ent >= 0 && ent < F.nents && F.ents[ent].idn > 0)
         for (int k = 0; k < F.ntp; k++) if (F.tp[k].ent == F.ents[ent].idn)
             for (int q = 0; q < F.nops; q++) if (F.ops[q].id == F.tp[k].op_id && camop_of(q) < 0) F.ops[q].regen = 1;
+}
+/* Undo after a step that made entities (UndoTransEvent -> FUN_1802dfa50, decomp/align/geo_core_c.c l.1540-1600: perform_tp_cleanup =
+   the step's new-entity count (undo transaction +0x1c, filled at commit by FUN_1802df510 with the DB records after the saved db_end,
+   decomp/chain_srfedge_undo.c l.317-372) > 0; then FUN_180038480(db_start) and validate_toolpath): validate_toolpath (formats/align_geo.md
+   1.3) kills every TP record whose entity is deleted - the chain entries on the undone step's entities (e.g. the fillet arcs a
+   regeneration chained after Fillet Entities: chain_regen_op) leave the chains, a chain header without members is dropped (control
+   records "dropped when they no longer have members"), and those ops get op +0x94 = 1 (dirty) - never deleted. Redo (FUN_1802df8f0)
+   does not set perform_tp_cleanup (validate_toolpath left it 0): the entries stay gone. Ours: the entries on entities ENTS (the step's
+   new entities, now off) leave the CamOp chains (and their pending edits); a chain's sync / density marks move with the curves.
+   Returns the number of entries removed */
+static int chain_drop_dead(Chain *c, const char *in) {
+    int w = 0, n = 0;
+    for (int k = 0; k < c->n; k++) {
+        int e = c->ent[k];
+        if (e >= 0 && e < F.nents && in[e] && !F.ents[e].type) {
+            for (int m = 0; m < c->nmark; m++) if (c->mark[m].at > w) c->mark[m].at--;   /* a node before a later curve stays before it */
+            n++; continue;
+        }
+        c->ent[w] = c->ent[k]; c->rev[w] = c->rev[k]; w++;
+    }
+    c->n = w;
+    return n;
+}
+static int op_drop_dead(CamOp *o, const char *in) {
+    int n = 0;
+    for (int c = 0; c < o->nchains; c++) {
+        int was = o->chains[c].n, d = chain_drop_dead(&o->chains[c], in); n += d;
+        if (d && was > 0 && o->chains[c].n == 0) {       /* no member left: the header goes too */
+            cam_chain_free(&o->chains[c]);
+            memmove(o->chains + c, o->chains + c + 1, sizeof *o->chains * (size_t)(o->nchains - c - 1)); o->nchains--; c--;
+        }
+    }
+    return n;
+}
+int tp_cleanup_after_undo(const int *ents, int nents) {
+    if (nents <= 0 || F.nents <= 0) return 0;
+    char *in = calloc((size_t)F.nents, 1); int tot = 0;
+    for (int i = 0; i < nents; i++) if (ents[i] >= 0 && ents[i] < F.nents) in[ents[i]] = 1;
+    for (int j = 0; j < ncamops; j++) {
+        int n = op_drop_dead(camops[j], in);
+        if (camops[j]->edit) n += op_drop_dead(camops[j]->edit, in);
+        if (n) { camops[j]->dirty |= CAM_DIRTY_PARAMS; tot += n; }
+    }
+    for (int k = 0; k < nsed; k++) if (sed[k].op) {
+        int n = op_drop_dead(sed[k].op, in);
+        if (n) { tot += n; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == sed[k].id) F.ops[q].regen = 1; }
+    }
+    free(in);
+    return tot;
 }
 /* SS-3 (formats/solid_delete.md 12): the operations that use a solid - kind 0 part solid F.solids[idx], 1 the solid made here sbodies[idx]: a
    stored op with a TP record of the solid (kind 4, TP_ECLS_SOLID), an op made / taken over here with a drive / check reference to it or a chain
@@ -164,9 +215,21 @@ static int regen_prep(int i, RgJob *j) {
     if (F.ops[i].opcode == 150 && camop_of(i) < 0) { j->probe = 1; return 1; }
     /* a stored lathe / Mill-Turn misc op (formats/lathe_part_handling.md 9): its section written anew as Probe's (cui_lmisc.c lmisc_regen_index) */
     if (lmisc_is_stored(F.ops[i].opcode) && camop_of(i) < 0) { j->probe = 2; return 1; }
+    /* a stored FBM Drill parent (opcode 0x88): its children made again (cui_ops.c fbm_regen_index, formats/fbm_probe_stock_plan.md 1.12) */
+    if (F.ops[i].opcode == 0x88 && F.ops[i].raw && camop_of(i) < 0) { j->probe = 5; return 1; }
     /* what Mastercam's regeneration does with a chain that lost entities (deleted geometry) is NOT DECODED (formats/align_geo.md 1.3):
        refused, the op stays dirty with its toolpath */
     if (uses_deleted(i)) { snprintf(j->err, sizeof j->err, "operation %d: its chain uses deleted geometry (regenerating it is NOT DECODED)", i + 1); j->failed = 1; return 0; }
+    /* a stored Multiaxis Curve op (opcode 29; user decision MC-4 (b), formats/mx_curve5ax.md 10): its g 11 records regenerated into its
+       section as Probe's (mx_curve5ax_regen.c mx_c5_regen_index); a setting outside the decoded branch: refused with the reason, the op
+       stays dirty with Mastercam's NCI */
+    if (F.ops[i].opcode == MX_C5_OPCODE && F.ops[i].raw && camop_of(i) < 0) { j->probe = 3; return 1; }
+    /* a stored Transform op (opcode 4; formats/transform_toolpath.md): its section from its source ops' (cam_xformop.c xfop_regen_index) */
+    if ((F.ops[i].opcode == 4 || F.ops[i].opcode == 0x8b) && F.ops[i].raw && camop_of(i) < 0) {
+        if (!F.ops[i].made && F.ops[i].opcode == 4) for (int t = 0; t < F.ntp; t++) if (F.tp[t].op_id == F.ops[i].id && F.tp[t].kind == 23) for (int q = 0; q < F.nops; q++)
+            if (F.ops[q].id == F.tp[t].chain && camop_of(q) >= 0) {   /* a source computed here has no NCI section until the part is saved */
+                snprintf(j->err, sizeof j->err, "operation %d: Transform: its source operation %d was made here (its NCI is written by the save: save and reopen the part first)", i + 1, q + 1); j->failed = 1; return 0; }
+        j->probe = 4; return 1; }
     int k = camop_of(i);
     if (k < 0 && F.ops[i].opcode == 0x132 && F.ops[i].raw) {   /* a stored Router Block Drill: no CamOp (its op dialog is NOT DECODED);
                                                      regenerated as Mastercam's bnci_regenerate does it - the record and its points stay,
@@ -209,7 +272,7 @@ static int regen_par(const RgJob *j) {               /* the Dynamic engine's ops
     return !j->failed && (p->type == CAM_DYNAMIC || p->type == CAM_DYNCONTOUR || p->type == CAM_PEEL || (p->type == CAM_AREA && !(p->am_ok && p->am_mode == 1)));
 }
 static int regen_finish(RgJob *j, char *err, size_t errn) {
-    if (j->failed) { snprintf(err, errn, "%s", j->err); return 0; }
+    if (j->failed) { snprintf(err, errn, "%s", j->err); cui_message("apprenticeCAM", "apprenticeCAM: not regenerated - %s", j->err[0] ? j->err : "(no reason given)"); return 0; }   /* T1-2: ours, labelled */
     if (j->bd) {                                      /* the Block Drill: dirty cleared (+0x94), its section written by the save */
         for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) { F.ops[q].nci_inplace = 1; F.ops[q].regen = 0; }
         doc_dirty = 1; return 1;
@@ -218,24 +281,33 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
         int i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) i = q;
         if (i < 0) return 1;
         char e[300] = "";
-        if (!(j->probe == 2 ? lmisc_regen_index(i, e, sizeof e) : probe_regen_index(i, e, sizeof e))) { snprintf(err, errn, "operation %d: %s", i + 1, e); return 0; }
+        if (!(j->probe == 5 ? fbm_regen_index(i, e, sizeof e) : j->probe == 4 && (F.ops[i].made || F.ops[i].opcode == 0x8b) ? xfop_regen_made(i, e, sizeof e) : j->probe == 4 ? xfop_regen_index(&F, i, e, sizeof e) : j->probe == 3 ? mx_c5_regen_index(&F, i, e, (int)sizeof e) : j->probe == 2 ? lmisc_regen_index(i, e, sizeof e) : probe_regen_index(i, e, sizeof e))) { snprintf(err, errn, "operation %d: %s", i + 1, e); cui_message("apprenticeCAM", "apprenticeCAM: operation %d was not regenerated: %s", i + 1, e); return 0; }   /* T1-2 */
+        if (i >= F.nops || F.ops[i].id != j->id) { xfop_mark_dependents(-1, j->id); doc_dirty = 1; return 1; }   /* deleted: Create new operations with Keep off (xfop_new_ops) */
+        if (j->probe == 4 && !F.ops[i].made && F.ops[i].opcode == 4) xfop_post_off_sources(i);   /* a stored Transform's CreateBnci: Disable posting */
+        xfop_mark_dependents(-1, j->id);
         doc_dirty = 1; return 1;
     }
     if (j->inplace) {                                 /* camop_regen's tail */
         CamOp *o = j->o; int live = 0; for (int q = 0; q < ncamops; q++) live |= camops[q] == o;
         if (!live) return 1;                          /* a Tab Cutoff op deleted by its parent's regeneration in this batch (cutoff_children) */
+        /* mcmillres 2388 (cui_ops.c gen_end): posted while the op is computed, so also before a failure (T1, 2026-12-06) */
+        gen_report(o, j->ok);                         /* T1: mcmillres 2388 boxes; T1-2 our box for an undecoded failure */
         if (!j->ok) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(o), o->error); snprintf(err, errn, "%s", cam_msg); return 0; }
         if (o->warning[0]) snprintf(cam_msg, sizeof cam_msg, "%s: warning: %s", cam_op_label(o), o->warning);   /* dec1 (ours) */
         camops_detach(); camops_attach(); doc_dirty = 1; scene_reupload();
-        o->dirty = 0; cutoff_children(o); return 1;
+        o->dirty = 0; for (int q = 0; q < ncamops; q++) if (camops[q] == o) xfop_mark_dependents(q, 0);
+        cutoff_children(o); return 1;
     }
     int i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) i = q;   /* by identity: the commits before it move indices */
     if (i < 0 && !j->inplace) {                          /* a stored Tab Cutoff op its parent's regeneration deleted (cutoff_children) */
         for (int c = 0; c < j->work.nchains; c++) cam_chain_free(&j->work.chains[c]); free(j->work.chains); free(j->work.holes); free(j->work.m);
         return 1; }
     int k = i >= 0 ? camop_of(i) : -1;
+    /* an op regenerated with its dirty edit (the user's test1 op 3: OK on its edited parameters leaves it dirty, Regenerate computes
+       it here): the boxes as on the other paths (mcmillres 2388, FUN_18005b340 l.1831-1837) - before T1 this path showed none */
+    if (!j->failed) gen_report(&j->work, j->ok);   /* T1 */
     if (!j->ok) {
-        snprintf(err, errn, "%s: %s", j->work.name, j->work.error);
+        snprintf(err, errn, "%s: %s", cam_op_label(&j->work), j->work.error);
         free(j->work.m); j->work.m = NULL; j->work.nm = 0;
         if (j->from_edit) {                           /* back where it was: the op stays dirty with its edit */
             CamOp *e = malloc(sizeof *e); *e = j->work;
@@ -317,6 +389,28 @@ void op_select_dirty(void) {
     memset(op_msel, 0, sizeof op_msel); sel = -1;
     for (int i = 0; i < F.nops && i < 1024; i++) if (op_dirty(i)) { op_msel[i] = 1; if (sel < 0) sel = i; }
     msel_owner = sel; sim = -1;
+}
+/* Toolpaths manager "Toggle posting on selected operations" (toolbar 804 button 0x823f, opmanres 33343: COpMgrToolBar::OnButtonPress
+   decomp/opman_toolbar.c l.189-201 -> OMpostGhostSelectedOperations) and the tree's P key (ExecuteKeymap case 0x50 -> OnPKey,
+   decomp/opman_tree_all.c l.17438 / l.20697-20702): COpMgrTree::PostGhostSelectedOperations(-1) @18039bbd0 (l.41320-41396).
+   The selected ops (none: nothing, no message); the new state = the FIRST selected op's op +0xe8 == 0 (mode -1, l.41350); each
+   selected op whose +0xe8 differs gets it (op +0xe8 = record +0x150, DatabaseRetrieve / UpdateListAndDB) and the tree is refreshed.
+   Not ported: noMachineDef(1) first (GetProdEnableBits() & 4 -> opmanres 134; the license bits are 0 here, as elsewhere) and
+   RestoreNciOnSelectedOps(0) (list_op_restore_bnci: the NCI kept on disk for the ops - ours keeps it in memory). Ours: refused while
+   the op dialog is up (Mastercam's is modal). The post leaves such ops out (nc_post.c / nci_ascii.c, bnci_to_nci l.281). */
+void op_toggle_posting(void) {
+    if (!loaded || !F.nops || show_params || show_probedlg) return;
+    int first = -1; for (int i = 0; i < F.nops && first < 0; i++) if (op_selected(i)) first = i;
+    if (first < 0) return;
+    int on = !cui_otx_post_off(first);                   /* (ent)(*(char *)(first op + 0xe8) == '\0') */
+    for (int i = 0; i < F.nops; i++) {
+        if (!op_selected(i) || cui_otx_post_off(i) == on) continue;
+        int k = camop_of(i);
+        if (k >= 0) camops[k]->p.post_off = on;          /* an op made here: saved as record +0x150 / the project's "P post_off" */
+        else if (F.ops[i].raw && F.ops[i].raw_n > 0x150) { F.ops[i].raw[0x150] = (uint8_t)on; F.ops[i].post_off_set = 1; }   /* the save writes the byte (mcam_saveops.c) */
+        else continue;
+        doc_dirty = 1;
+    }
 }
 /* OMregenDirtyOperations (@18034f760): op list not empty -> OMselectDirtyOperations, FUN_18034e400(0) (none selected ->
    mccoreres 3964 "No operations were selected...") -> OMregenSelectedOperations */
@@ -465,6 +559,7 @@ int cui_dirty_script(const char *st, const char *arg) {
     #define IS(S_) (!strcmp(st, S_))
     if (IS("tpseldirty")) { op_select_dirty(); return 1; }
     if (IS("tpregen")) { op_regen_selected(); return 1; }
+    if (IS("fbmnew") && arg) { char e[400] = ""; if (!fbm_new_op(atoi(arg), NULL, 0, e, sizeof e)) { printf("    fbmnew: %s\n", e); snprintf(cam_msg, sizeof cam_msg, "FBM Drill: %s", e); } return 1; }   /* ours (tests): FBM Drill without its dialog */
     if (IS("tpregendirty")) { op_regen_dirty(); return 1; }
     if (IS("movehash")) {                                 /* ours (tests): each op made / taken over here - its move count and a hash of the moves */
         for (int j = 0; j < ncamops; j++) { const CamOp *o = camops[j]; unsigned long long h = 1469598103934665603ull;

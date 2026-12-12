@@ -41,6 +41,8 @@
 /viewer/ifk_hbefilter_test
 /viewer/mp_kernel_test
 /viewer/mpe_kernel_test
+/viewer/fbm_detect_test
+/viewer/fbm_detect_mk
 /viewer/mcamview
 /viewer/xt2obj
 /viewer/nc_dev
@@ -88,3 +90,12 @@ tools/tests/draft_reset_test
 
 # local-only material (tools/export_public.sh guard list local/secrets.txt; never committed)
 /local/
+
+# DLL harness temp outputs written to the working directory (tools/peloader --lmm etc.)
+/tools/peloader/temp.rgn
+/tools/peloader/*.tmp
+/tools/peloader/*.TMP
+/tools/peloader/*.rgn
+/tools/peloader/*.RGN
+/tools/peloader/*.bnci
+/tools/peloader/*.raw

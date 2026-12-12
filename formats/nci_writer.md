@@ -109,7 +109,7 @@ Mill.pst and MPFAN.pst): **8 / 8 programs equal** (BRACKET4 / bracket4-dashed 23
   (2026-11-13): none of these occurs in any drill op with stored NCI but the 5-axis drill (20 ops, its own writer, not generated here).
 - bnci_wr_arc +0x5a: the callers that set it are not decoded; [inferred] 1 for a full circle (every stored arc of the user parts).
 - TlAssembly / tool-system values: 20004 +0x30 / +0x80..+0xc3, 20006 +0x58, 20007 holder (+0x40 / +0x48), 20020 / 20021 names;
-  is_drill_tool (20005 vs 20006: tool types 1..9 taken as drills); TapPitchCalculate (1016 +0x70, 0).
+  is_drill_tool (20005 vs 20006: tool types 1..9 taken as drills); (TapPitchCalculate, 1016 +0x70: written since 2026-12-11, post.md).
 - find_view_m beyond the reserved views 1..8 (the op's stored view number), view_to_plane (1002 +0x30: 0), world_to_view of a
   session view (the op's matrix); 1013's FUN_1800db520 (an empty library path -> "NONE"); the material table (20017 "", 1020 a
   non-empty name taken as found); 1028 / 1029 / 20008 head and axis-combination components (op +0xa0 / +0xb0: 0 in every user op);

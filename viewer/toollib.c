@@ -1,5 +1,6 @@
 /* toollib - tool libraries (see toollib.h). The .tooldb reader follows the table layout in ../formats/tooldb_schema.sql;
  * TlTool.OpToolInfo is the same 0x288-byte record as a part file's TL_ID (offsets in ../formats/tooldb.md). */
+#include <ctype.h>
 #include <dirent.h>
 #include <math.h>
 #include <sqlite3.h>
@@ -328,7 +329,7 @@ static int load_tooldb(const char *path, ToolLib *L, char *err, int errn) {
             if (!t.tip_angle) t.tip_angle = rdd(b + 0x20);
             t.rad_type = (int16_t)(b[6] | b[7] << 8);
             if (!t.corner_r) t.corner_r = rdd(b + 0x10);
-            if (!t.pitch) t.pitch = rdd(b + 0x18);
+            if (!t.pitch) { t.pitch = rdd(b + 0x18); if (!t.is_metric && t.pitch > 1e-9 && tool_class(t.type) == TC_THREAD) t.pitch = 1.0 / t.pitch; }   /* inch: threads per inch (SetOpToolInfo) */
             if (!t.rpm) t.rpm = rd32(b + 0x48);
             if (bl >= 0x56) t.tool_mat = (int16_t)(b[0x54] | b[0x55] << 8);   /* cutter material (feeds_speeds.md) */
         }
@@ -338,6 +339,20 @@ static int load_tooldb(const char *path, ToolLib *L, char *err, int errn) {
     if (rc != SQLITE_DONE) dberr = 1;
     sqlite3_finalize(s);
     if (!dberr) load_extras(db, L);
+    /* the manufacturer and variable pitch IsHemAvail tests (formats/iscar_hem.md 6): TlAssemblyItem.TlManufacturerID (TlAssemblyItem.
+       TlManufacturerID -> SetManufacturer, toollib_net.md 2.5) and TlToolMill.IsVariablePitch (TlToolMill +0x86a). A separate query, so a
+       library without the columns still loads */
+    if (!dberr && sqlite3_prepare_v2(db, "select a.ID, a.TlManufacturerID, m.IsVariablePitch from TlAssemblyItem a join TlToolMill m on m.ID = a.ID", -1, &s, NULL) == SQLITE_OK) {
+        while (sqlite3_step(s) == SQLITE_ROW) {
+            const void *g = sqlite3_column_blob(s, 0); if (!g || sqlite3_column_bytes(s, 0) != 16) continue;
+            for (int i = 0; i < L->n; i++) if (L->t[i].has_guid && !memcmp(L->t[i].guid, g, 16)) {
+                const void *mf = sqlite3_column_blob(s, 1);
+                if (mf && sqlite3_column_bytes(s, 1) == 16) { memcpy(L->t[i].mfr, mf, 16); L->t[i].has_mfr = 1; }
+                L->t[i].var_pitch = col_i(s, 2) != 0;
+            }
+        }
+        sqlite3_finalize(s);
+    }
     /* holders and their outlines (TlProfileData: line segments x = radius, y = height) */
     /* TlProfileData: Type 2 a line (x0, y0) -> (x1, y1); any other type an arc, centre (x0, y0), radius, StartAngle /
        SweepAngle in radians (toollib_net.md 4.1), taken as 100 lines as tlcore TlProfileArcSegment::LinearizeArc does */
@@ -427,6 +442,10 @@ void tool_write(FILE *o, const Tool *t) {
 #define S(f) put_esc(o, #f, t->f);
     TOOL_STRS(S)
 #undef S
+    /* ours (the project / .tools text line): the manufacturer ID and IsVariablePitch the ISCAR HEM test reads (formats/iscar_hem.md 6),
+       written only when set so the lines of other tools stay as they were */
+    if (t->has_mfr) { fprintf(o, " mfr="); for (int i = 0; i < 16; i++) fprintf(o, "%02x", t->mfr[i]); }
+    if (t->var_pitch) fprintf(o, " var_pitch=1");
     if (t->has_op_info) {                                    /* the op_tool_info block (mcam_load.h), hex */
         fprintf(o, " opinfo=");
         for (int i = 0; i < 0x288; i++) fprintf(o, "%02x", t->op_info[i]);
@@ -474,6 +493,11 @@ int tool_parse(const char *line, Tool *t) {
             }
             continue;
         }
+        if (!strcmp(k, "mfr")) {
+            if (strlen(v) == 32) { t->has_mfr = 1; for (int i = 0; i < 16; i++) { char h[3] = { v[2 * i], v[2 * i + 1], 0 }; t->mfr[i] = (unsigned char)strtol(h, NULL, 16); } }
+            continue;
+        }
+        if (!strcmp(k, "var_pitch")) { t->var_pitch = atoi(v) != 0; continue; }
 #define S(f) if (!strcmp(k, #f)) { get_esc(t->f, sizeof t->f, v); continue; }
         TOOL_STRS(S)
 #undef S
@@ -730,6 +754,7 @@ static int write_cols(sqlite3 *db, const Tool *t, const unsigned char *id, const
         { "update TlMillingOpParams set StepoverRoughZ = ? where ID = ?", 0, t->step_rz, 0, 0, op },
         { "update TlMillingOpParams set StepoverFinishXY = ? where ID = ?", 0, t->step_fxy, 0, 0, op },
         { "update TlMillingOpParams set StepoverFinishZ = ? where ID = ?", 0, t->step_fz, 0, 0, op },
+        { "update TlToolMill set IsVariablePitch = ? where ID = ?", 1, 0, t->var_pitch != 0, 0, id },   /* TlToolMill +0x86a (iscar_hem.md 6) */
     };
     size_t first_extra = 0; while (strncmp(U[first_extra].sql, "update TlAssemblyItem set Description", 37)) first_extra++;
     for (size_t k = 0; k < sizeof U / sizeof U[0]; k++) {
@@ -761,6 +786,17 @@ static int write_cols(sqlite3 *db, const Tool *t, const unsigned char *id, const
                 int okm = sqlite3_step(s) == SQLITE_DONE; sqlite3_finalize(s);
                 if (!okm) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
             }
+        }
+    }
+    /* the manufacturer (TlAssemblyItem.TlManufacturerID, formats/iscar_hem.md 6): the one read / set, its TlManufacturer row copied from
+       DatabaseDefaults.tooldb when the library lacks it (VerifyReference*, as the material); a tool with none keeps the row's value */
+    if (t->has_mfr) {
+        static const char *man[] = { "TlManufacturer" };
+        if (!ensure_ref(db, man, 1, t->mfr, err, errn)) return 0;
+        sqlite3_stmt *s; if (sqlite3_prepare_v2(db, "update TlAssemblyItem set TlManufacturerID = ? where ID = ?", -1, &s, NULL) == SQLITE_OK) {
+            sqlite3_bind_blob(s, 1, t->mfr, 16, SQLITE_STATIC); sqlite3_bind_blob(s, 2, id, 16, SQLITE_STATIC);
+            int okm = sqlite3_step(s) == SQLITE_DONE; sqlite3_finalize(s);
+            if (!okm) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
         }
     }
     /* OpToolInfo: Mastercam applies the blob, then the columns (2.4); patch the offsets 3.5 decodes so it is not stale */
@@ -968,6 +1004,65 @@ int toollib_catalog_materials(char (*names)[32], int max) {
         sqlite3_finalize(s);
     }
     sqlite3_close(db);
+    return n;
+}
+
+/* The Define Tool wizard's "Manufacturer name:" items: ItemManufacturerDataManagerViewModel -> ManufacturerDataManagerViewModel.GetItems ->
+   CatalogDataManager.GetManufacturers (toolmanager.database, ilspycmd ~/mastercam-re/dotnet/toolmanager.database/
+   ToolManager.Database.Services.CatalogDataManager/CatalogDataManager.cs l.29-34, l.241-273): the active library's TlManufacturer rows,
+   then the session's local ones, then GetMergedCatalogManufacturers - DatabaseCatalog.tooldb's rows whose ID is not in UserCatalog.tooldb
+   (shared common/ToolData, DatabaseConnectionManager.OpenUserCatalogConnection l.70-74), then UserCatalog.tooldb's rows not equal in
+   (ID, Name) to a catalog row - each list without the IDs already taken, ordered by Name (LINQ OrderBy, the default comparer). Here:
+   the two catalog files; the active library's rows and the local list are not read (which library is the active one for a wizard
+   opened from a part's op is NOT DECODED; the local list holds the session's Add item results, not ported). */
+static int mfr_read(const char *file, TlMfr *o, int max) {
+    char p[1100]; site_file(p, sizeof p, "shared", file);
+    sqlite3 *db; int n = 0;
+    if (!p[0] || sqlite3_open_v2(p, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) { if (p[0]) sqlite3_close(db); return 0; }
+    sqlite3_stmt *s;
+    if (sqlite3_prepare_v2(db, "select ID, Name from TlManufacturer", -1, &s, NULL) == SQLITE_OK) {
+        while (n < max && sqlite3_step(s) == SQLITE_ROW) {
+            const void *b = sqlite3_column_blob(s, 0); const unsigned char *v = sqlite3_column_text(s, 1);
+            if (!b || sqlite3_column_bytes(s, 0) != 16) continue;
+            memcpy(o[n].id, b, 16); snprintf(o[n].name, sizeof o[n].name, "%s", v ? (const char *)v : ""); n++;
+        }
+        sqlite3_finalize(s);
+    }
+    sqlite3_close(db);
+    return n;
+}
+/* String.Compare with the current culture (Comparer<string>.Default of OrderBy) on .NET Framework / Windows NLS, for ASCII names: the
+   "word sort" ignores '-' and '\'' (they only break a tie), other punctuation and the space sort before digits and digits before
+   letters, letters by their case-folded value, the case (lower first) breaks a remaining tie. This is Windows' documented
+   CompareString behaviour (not a Mastercam decode); bytes outside ASCII sort after them. */
+static int nls_rank(unsigned char c) { return c >= 0x80 ? 600 + c : isalpha(c) ? 300 + tolower(c) : isdigit(c) ? 200 + c : 100 + c; }
+static int nls_cmp(const char *a, const char *b) {
+    const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+    for (;;) {
+        while (*x == '-' || *x == '\'') x++;
+        while (*y == '-' || *y == '\'') y++;
+        if (!*x || !*y) break;
+        int d = nls_rank(*x) - nls_rank(*y); if (d) return d;
+        x++; y++;
+    }
+    if (*x || *y) return *x ? 1 : -1;
+    for (x = (const unsigned char *)a, y = (const unsigned char *)b; *x && *y; x++, y++)   /* the case: lower case first */
+        if (*x != *y && tolower(*x) == tolower(*y)) return islower(*x) ? -1 : 1;
+    return strcmp(a, b);
+}
+static int mfr_cmp(const void *a, const void *b) { return nls_cmp(((const TlMfr *)a)->name, ((const TlMfr *)b)->name); }
+int toollib_catalog_manufacturers(TlMfr *o, int max) {
+    static TlMfr cat[256], usr[256];
+    int nc = mfr_read("common/ToolData/DatabaseCatalog.tooldb", cat, 256), nu = mfr_read("common/ToolData/UserCatalog.tooldb", usr, 256), n = 0;
+    for (int i = 0; i < nc && n < max; i++) {                 /* catalog rows whose ID the user catalog does not hold */
+        int k = 0; for (int j = 0; j < nu; j++) if (!memcmp(cat[i].id, usr[j].id, 16)) k = 1;
+        if (!k) o[n++] = cat[i];
+    }
+    for (int j = 0; j < nu && n < max; j++) {                 /* user rows not equal in (ID, Name) to a catalog row */
+        int k = 0; for (int i = 0; i < nc; i++) if (!memcmp(cat[i].id, usr[j].id, 16) && !strcmp(cat[i].name, usr[j].name)) k = 1;
+        if (!k) o[n++] = usr[j];
+    }
+    qsort(o, n, sizeof *o, mfr_cmp);   /* (OrderBy is stable, qsort is not: no two names are equal in the files) */
     return n;
 }
 

@@ -164,6 +164,16 @@ face) and `xt_cylinders` stay CORRELATED with Mastercam's toolpaths on the user 
 **2026-11-07:** op 31's NCI machines every loop of that face - the outer loop and the face's two holes, each as a
 region of its own in the face's XT loop order (formats/dynamic.md "Machining regions (decoded)"); the Dynamic port takes
 all of them (`xt_top_face_loops`, `cam_solid_face_loops`; CORRELATED, the chain itself stays NOT DECODED).
+**2026-12-09 resolver (viewer/cam_fileop.c `cam_solid_chain_loops`):** the TP_BND's +0x9c is the SldToolPOp's link (FUN_180200540's caller,
+decomp/chain_manager/range_1fc000_212000.c l.3317-3330 -> sld_get_ToolP_Chains -> FUN_18026a5c0); FUN_180268850 (decomp/mcgeomsld_solidchain.c
+l.5848) rolls the solid back to that op (only before the history position) and calls ExtractToolPChainInput (FUN_18028ccd0, l.6960-7130):
+kind 1, +0xa / +0x10 clear; per order short (+0x118): 4 = the next face -> every loop (PK_FACE_ask_loops) through sld_loop_to_chain (l.8512)
+from fin 0 (fin 1 when the face byte +0x100 is set and the loop has more than one fin), backward through the fins (forward with the byte),
+each edge's curve (ps_edge_to_mc_curve) along it when the fin is not positive xor the byte - one chain per loop; 2 = the next edge (edge runs
+of +0x138[i] edges, each its own direction byte +0x110); 8 = the next loop input (ps_get_loop_from_edge, then sld_loop_to_chain with its
+start / end edges). Ported: faces (sld_face_of_pick) and edges (sld_edge_of_pick, user decision SLD-EDGE-a, ours) on the stored XT, the
+curve entered at the stored byte's end (add_curve_to_chain, decomp/cs10_chain_area.c l.1006); the K chains of one header are op chains
+(Chain.solid_sub, SLD-K). buckle-v6/7/8 op 31 resolve (SLD-EDGE-b's face tolerance) to the correlation's loops exactly. Loop inputs: NOT DECODED.
 
 ### Contour corner / entry rules (oracle, 2026-10-14)
 - Op `+0x5d4` i16 = Roll cutter around corners (0 none, 1 sharp, 2 all; 1 in every user op). Sharp rolls corners that

@@ -24,6 +24,7 @@
 typedef struct FNode {
     int type;                 /* node +0x00: 0 rapid, 1 line, 2 CW arc, 3 CCW arc (in its view's coordinates) */
     int cc;                   /* +0x02: cutter compensation code (NCI +0x18 lines / +0x1a arcs) */
+    int stopcc;               /* ours: Move.stopcc - stop_cc's 1004 record follows the node */
     double p[3];              /* +0x08: end point (world) */
     int pl;                   /* +0x68: arc plane 0 XY (view 1), 1 YZ (view 5), 2 XZ (view 2) */
     double c[3];              /* +0x70: arc centre in its view (x, y) and the depth */
@@ -435,7 +436,7 @@ static int ff_seg_dir(FFilt *F, int a, int b0) {
 static void ff_emit(FFilt *F) {   /* FUN_18094acf0 / FUN_18094ce10: the list as moves */
     MB *b = F->out;
     for (FNode *n = F->head; n; n = n->next) {
-        if (n->type == 0 || n->type == 1 || !b->n) { mv(b, n->type == 0, n->p[0], n->p[1], n->p[2], n->feed); b->m[b->n - 1].cc = n->cc; continue; }
+        if (n->type == 0 || n->type == 1 || !b->n) { mv(b, n->type == 0, n->p[0], n->p[1], n->p[2], n->feed); b->m[b->n - 1].cc = n->cc; b->m[b->n - 1].stopcc = n->stopcc; continue; }
         /* an arc from the last point: in its plane (u, v; the third coordinate linear), its view's direction */
         int u = n->pl == 1 ? 1 : 0, v = n->pl == 0 ? 1 : 2, w = 3 - u - v;
         V3 s = lastp(b); double sp[3] = { s.x, s.y, s.z }, c[3];
@@ -457,6 +458,7 @@ static void ff_emit(FFilt *F) {   /* FUN_18094acf0 / FUN_18094ce10: the list as 
         }
         mb_tag_arc(b, from, c[0], c[1], cw);
         for (int i = from; i < b->n; i++) { b->m[i].apl = n->pl; b->m[i].cz = c[2]; }
+        b->m[b->n - 1].stopcc = n->stopcc;
     }
     F->head = F->tail = NULL; F->nseg = 0;
 }
@@ -485,16 +487,20 @@ static int ff_run_moves(FFilt *F, const Move *m, int nm, MB *out) {
     F->out = out; F->head = F->tail = NULL; F->nseg = 0; F->closed = 0;
     for (int k = 0; k < nm; k++) {
         FNode *n = ff_new(F);
-        n->p[0] = m[k].p.x; n->p[1] = m[k].p.y; n->p[2] = m[k].p.z; n->feed = m[k].rapid ? -1.0 : m[k].feed; n->cc = m[k].cc;
+        n->p[0] = m[k].p.x; n->p[1] = m[k].p.y; n->p[2] = m[k].p.z; n->feed = m[k].rapid ? -1.0 : m[k].feed; n->cc = m[k].cc; n->stopcc = m[k].stopcc;
         if (k > 0 && !m[k].rapid && m[k].arc > 0 && m[k].apl == 0) {   /* the chords of one engine arc record: one arc node */
             int e = k; while (e + 1 < nm && m[e + 1].arc == m[k].arc && !m[e + 1].rapid) e++;
             n->type = m[k].cw ? 2 : 3; n->pl = 0; n->c[0] = m[k].cx; n->c[1] = m[k].cy; n->c[2] = m[e].p.z;   /* NCI arc +0x48 = the depth
                                                                                          (z of the stored XY arcs: BRACKET4) */
             n->p[0] = m[e].p.x; n->p[1] = m[e].p.y; n->p[2] = m[e].p.z;
-            for (int j = k; j <= e; j++) if (m[j].cc) n->cc = m[j].cc;
+            for (int j = k; j <= e; j++) { if (m[j].cc) n->cc = m[j].cc; n->stopcc |= m[j].stopcc; }
             k = e;
         } else { n->type = m[k].rapid ? 0 : 1; n->brk = n->type == 0; }
         ff_push(F, n);
+        /* stop_cc's 1004 record after the move (nci_write.c: cc 140 or Move.stopcc): FUN_180944830 flushes the list at any record other
+           than 0 / 1 / 2 / 3 / 1000-1002 / -7 / -6 (`bVar3 = 1 < (ushort)(uVar2 + 3)` -> LAB_180944fb4: FUN_180948750 + FUN_18094acf0,
+           decomp/mccore_filter.c l.462-470 / 548-549) */
+        if ((n->cc == 140 || n->stopcc) && n->type != 0) ff_flush(F);
     }
     ff_flush(F);
     ff_free(F);

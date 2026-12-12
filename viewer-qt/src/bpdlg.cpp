@@ -81,6 +81,8 @@ BackplotDialog::BackplotDialog(QWidget *parent) : FloatDlg("Backplot", parent) {
     for (int k = 0; k < 5; k++) {
         row2_[k] = bmpButton(b, R2[k].img, R2[k].tip, QRect());
         row2_[k]->setEnabled(R2[k].id != 16007 && R2[k].id != 16001);   /* Save tool geometry / Save as geometry: NOT DONE */
+        if (R2[k].id == 16002) row2_[k]->hide();          /* 16002 Add point: style 0x4000008b in the 16000 template = no WS_VISIBLE, and no
+                                                             ShowWindow of it is decoded (FUN_66d182c0 / FUN_66d19410 only move and size it) */
         int id = R2[k].id;
         connect(row2_[k], &QToolButton::clicked, this, [this, id] { bp_row2(id); emit changed(); });
     }
@@ -103,15 +105,24 @@ BackplotDialog::BackplotDialog(QWidget *parent) : FloatDlg("Backplot", parent) {
     refresh();
 }
 void BackplotDialog::layoutBody() {
-    const int cap = 26, Wc = 252, wh = bp_exp ? (int)fmax(bp_exp_h, 500) : 139 + cap;   /* OnInitDialog FUN_66d15d30: 0x8b + caption; expanded >= 500 */
-    int bh = wh - cap;
+    /* 14000 (backplotres template 154 x 307 DU, MS Sans Serif 8 -> 1.5 x 1.625 px per DU; style 0x80cc0040 = WS_POPUP | WS_CAPTION |
+       WS_SYSMENU | WS_THICKFRAME): the WINDOW height is 0x8b + SM_CYCAPTION collapsed (OnInitDialog FUN_66d15d30) and >= 500 expanded
+       (14001 FUN_66d15c10), so the client = that - the caption - the sizing frame top and bottom (AdjustWindowRectEx of a
+       WS_THICKFRAME window: SM_CYSIZEFRAME 4 + SM_CXPADDEDBORDER 4 per side at 96 dpi, Windows Vista and later). The body here is that
+       client; our own caption (cap) stands for SM_CYCAPTION. Client width = the template's 154 DU. */
+    const int cap = 26, frame = 2 * (4 + 4), Wc = (int)lround(154 * DX);
+    const int wh = bp_exp ? (int)fmax(bp_exp_h, 500) : 139 + cap;
+    const int bh = wh - cap - frame;
     if (bh != shownH_) { setBodySize(QSize(Wc, bh)); shownH_ = bh; }
-    const int ty = 30, bw = 26, ry = ty + 25, hw = 54, hh = 29, Hc = bh - 8 - 30;   /* FUN_66d19410 (row 2 at y = 25, OK / Help bottom right) */
+    /* 16000 ToolpathControl at (0, 30), client width x (client height - 30) (layout FUN_66d15aa0); its WM_SIZE FUN_66d19410: row 2 at
+       y = 25 (x from the right edge, w = the 16001 button's 26), OK (W - 2 hw - 6, H - 1 - hh), Help (W - hw - 4, H - 1 - hh) with
+       hw x hh = the Help button (template 36 x 18 DU), the splitter area (0, 60, W, H - 68 - hh), both panes hidden when < 1 */
+    const int ty = 30, bw = 26, ry = ty + 25, hw = (int)lround(36 * DX), hh = (int)(18 * DY), Hc = bh - ty;
     row2_[0]->setGeometry(Wc - (4 * bw + 12), ry, bw, bw); row2_[1]->setGeometry(Wc - (3 * bw + 10), ry, bw, bw);
     row2_[2]->setGeometry(Wc - (2 * bw + 8), ry, bw, bw); row2_[3]->setGeometry(Wc - (bw + 4), ry, bw, bw);
     row2_[4]->setGeometry((int)(76 * DX), ry, 24, 21);
     ok_->setGeometry(Wc - 2 * hw - 6, ty + Hc - 1 - hh, hw, hh); help_->setGeometry(Wc - hw - 4, ty + Hc - 1 - hh, hw, hh);
-    int sh = Hc - 68 - hh;                                  /* the splitter area: y = 60, height H - 68 - hh; < 1 -> hidden */
+    int sh = Hc - 68 - hh;
     bool on = sh >= 1; tree_->setVisible(on); tabs_->setVisible(on); page_->setVisible(on);
     if (on) { int th = sh / 2;                              /* pane split NOT DECODED: halves */
               tree_->setGeometry(0, ty + 60, Wc, th); int ih = sh - th, tbh = tabs_->sizeHint().height();
@@ -147,7 +158,9 @@ void BackplotDialog::refresh() {
 void BackplotDialog::dump() const {
     printf("    bpdlg %dx%d exp %d tab %d toggles", width(), height(), bp_exp, tabs_->currentIndex());
     for (int k = 0; k < 7; k++) printf(" %d%s%s", BP_TOGGLES[k].id, tgl_[k]->isChecked() ? "+" : "", tgl_[k]->isEnabled() ? "" : "(off)");
-    printf(" tree %d rows%s\n", (int)rows_.size(), tree_->isVisible() ? "" : " (hidden)");
+    printf(" tree %d rows%s", (int)rows_.size(), tree_->isVisible() ? "" : " (hidden)");
+    auto g = [](const QWidget *w) { QRect r = w->geometry(); return QString("%1,%2 %3x%4%5").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()).arg(w->isVisible() ? "" : " hidden").toUtf8(); };
+    printf(" body %dx%d ok %s help %s tabs %s\n", const_cast<BackplotDialog *>(this)->body()->width(), const_cast<BackplotDialog *>(this)->body()->height(), g(ok_).constData(), g(help_).constData(), g(tabs_).constData());
 }
 bool BackplotDialog::testSet(const QString &key, const QString &v) {
     if (key == "exp") { exp_->click(); return true; }
