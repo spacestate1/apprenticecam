@@ -188,6 +188,8 @@ int doc_write(const char *path) {
             }
             fputc('\n', f);
             if (en->ln_style != 1 || en->width != 1 || en->blanked) fprintf(f, "GEOATTR -1 %d %.17g %d\n", en->ln_style, en->width, en->blanked);   /* ours: the line style / width / blank of an imported entity */
+            if (en->type == E_ARC && (en->tpdel || en->tpz[0] || en->tpz[1])) fprintf(f, "GEOTP -1 %d %.9g %.9g\n", en->tpdel, en->tpz[0], en->tpz[1]);   /* ours: ent +0x3a /
+                                                                      +0x40 / +0x44 of a Start Hole arc (Ent.tpdel / tpz) */
         }
         else if (!en->type && en->idn) fprintf(f, "DEL %d\n", en->idn);
     }
@@ -336,6 +338,7 @@ int doc_read(const char *proj, const char *part_override) {
             else if (!strncmp(line, "MGROUP2 ROUTER", 14)) mg_create(5, 0);
             else if (!strncmp(line, "MGTPG ", 6)) mg_tpgroup_replay(atoi(line + 6));   /* a toolpath group made under a machine group (7.5) */
             else if (!strncmp(line, "MGTPGF ", 7)) { int m = 0, w = 0; if (sscanf(line + 7, "%d %d", &m, &w) == 2) mg_fbm_group_replay(m, w); }   /* FBM Drill's group (cui_ops.c fbm_group_taken) */
+            else if (!strncmp(line, "MGSH ", 5)) mg_starthole_replay(atoi(line + 5));   /* Start Hole's group (cui_starthole.c) */
             else if (!strncmp(line, "MGDEL ", 6)) mg_group_delete(atoi(line + 6), 1);   /* a group deleted (8): no checks - they passed when it was deleted */
         }
         mg_project_replay(f);                                   /* MGREC: the groups' own edits (MG2-3; the active group: the last, MG2-8) */
@@ -469,6 +472,9 @@ int doc_read(const char *proj, const char *part_override) {
             } else if (!strncmp(line, "GEOATTR ", 8)) {         /* the entity just read */
                 int ls, bl; double w; int dummy;
                 if (sscanf(line + 8, "%d %d %lf %d", &dummy, &ls, &w, &bl) == 4 && F.nents > 0) { Ent *en = &F.ents[F.nents - 1]; en->ln_style = ls; en->width = w; if (bl) mcam_ent_blank(&F, F.nents - 1, 1); }
+            } else if (!strncmp(line, "GEOTP ", 6)) {           /* the arc just read: Ent.tpdel / tpz */
+                int dummy, td; float z0, z1;
+                if (sscanf(line + 6, "%d %d %f %f", &dummy, &td, &z0, &z1) == 4 && F.nents > 0) { Ent *en = &F.ents[F.nents - 1]; en->tpdel = td; en->tpz[0] = z0; en->tpz[1] = z1; }
             } else if (!strncmp(line, "DEL ", 4)) {
                 int idn = atoi(line + 4);
                 for (int i = 0; i < F.nents; i++) if (F.ents[i].idn == idn && !F.ents[i].created) mcam_delete_ent(&F, i);

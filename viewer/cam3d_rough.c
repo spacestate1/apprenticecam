@@ -369,6 +369,24 @@ static int c3_mesh_refs(const McamFile *f, CamOp *op, double defl, int want, C3M
     }
     free(SF); free(role); free(own);
     if (m->n <= 0) { if (want == TP_REF_CHECK) return 1; snprintf(err, errn, "the drive gave no triangles"); return 0; }
+    /* stock-leave 2026-12-10: Horizontal Area (style 4) with XY stock < Z stock - FUN_180258310 (ms l.395652-395661, l.395939-395947) raises every
+       triangle whose corner z differ pairwise by <= record 0x12a0 x 0.01 by (float)(Z - XY stock) (mm_hst_surface does it on Mastercam's mesh).
+       Without MCAM_HST_MESH the drive is our mesh: the same decoded rule on its triangles (the mesh is ours, the raise is Mastercam's); before it
+       the floors were left at the XY stock (cam3d_horiz.c takes ToolThicknessZ = min(XY, Z), mk l.87501-87535) */
+    if (!hstm && want == TP_REF_DRIVE && op->p.type == CAM_HORIZAREA) {
+        CamParams q = op->p; uint32_t hrn = 0; uint8_t *hr = hst_record(f, &q, NULL, &hrn);
+        if (hr && hrn >= 0x16c0 && hr[0x16bc] == 4) {
+            double ch, sxy, sz; memcpy(&ch, hr + 0x12a0, 8); memcpy(&sxy, hr + 0x13c0, 8); memcpy(&sz, hr + 0x13c8, 8);
+            if (sxy < sz) {
+                double t1 = ch * 0.01; float fz = (float)(sz - sxy);
+                for (int t = 0; t < m->n; t++) {
+                    double *V = m->t + 9 * (size_t)t;
+                    if (fabs(V[2] - V[5]) <= t1 && fabs(V[5] - V[8]) <= t1 && fabs(V[8] - V[2]) <= t1) { V[2] += (double)fz; V[5] += (double)fz; V[8] += (double)fz; }
+                }
+            }
+        }
+        free(hr);
+    }
     c3_mesh_box(m);
     if (hstm && !h_first) { m->lo[2] = h_zlo; m->hi[2] = h_zhi; }   /* hstJobIdDat +0x28 / +0x30: FUN_180258310's vertex range before the float STL */
     return 1;
@@ -399,7 +417,7 @@ typedef struct {
     double tol;                 /* StepMachTolerance (plan 4.2): see c3_values */
     double sxy, sz;             /* stock to leave on walls / floors (ToolThicknessXY / Z) */
     double ztol;                /* 0x12a0 = op +0x1238: the drive's chordal deviation msurf_chord_dev (msurf_map, decomp/mcmsurf_all.c
-                                   l.340012, op 132) - the tessellation tolerance here; TP+0x220 [inferred]: widens PosZHi / PosZLo */
+                                   l.340012, op 132) - the tessellation tolerance here; TP+0x220 (record 0x12a0, d4 l.91): widens PosZHi / PosZLo */
     int clamped;                /* the stepover was cut to 95 % of the flat diameter */
     /* tool containment (mcmsurf dialog 25624, DDX FUN_18039af70, MapToDlg FUN_18039b4d0 decomp/mcmsurf_all.c l.573978: local op
        +0x374f / +0x3338 / +0x3750 / +0x37b8 = record 0x16c7 / 0x12b0 / 0x16c8 / 0x1730) */
@@ -444,7 +462,7 @@ static void c3_values(const uint8_t *r, uint32_t n, const CamParams *p, int metr
     v->tol = c3_step_tol(r, n, metric);
     /* stock to leave: ToolThicknessXY = TP+0x318, ToolThicknessZ = TP+0x320 (the macro builder FUN_180070b1c, decomp/mckernel_all.c
        l.86744-86770; FUN_18006f2e8 / FUN_18006f3a4 read the same two). Their record offsets 0x13c0 / 0x13c8 (block shift TP = record
-       - 0x10a8) are [inferred] from data: walls / floors 1 / 1 in every op 132 of Mill_MM.mcam-defaults, 8 / 1 in the TUTORIAL 7
+       - 0x10a8; decoded 2026-12-10: mccore FUN_180923f60 decomp/proj/d4.c l.122-123 with TP = T + 0x60, formats/hst3d_port_plan.md 6.6; first inferred from data): walls / floors 1 / 1 in every op 132 of Mill_MM.mcam-defaults, 8 / 1 in the TUTORIAL 7
        OptiRough, 4 / 0 in its Hybrid finish, 0.05 / 0.05 in MOLD BOTTLE's roughing and 0 / 0 in its scallop finish; with them the
        TUTORIAL 7 oracle cuts Mastercam's region (formats/hst3d_port_plan.md 6.6). The page that edits them (Model Geometry) and the
        adjustment of FUN_180070b1c's bVar3 branch (one stock reduced by the other for a tool whose corner radius sum is negative) are
@@ -1561,7 +1579,7 @@ static int gen_optirough(const McamFile *f, CamOp *op, MB *b) {
          PosZLo -= TP+0x220 (l.91783-91790);
        - styles in the mask 0x5b6 also lower PosZLo by the corner radius (TP+0x70 +0x10 = GetHstCornerRadius); OptiRough is kernel
          style 9 (plan 4.2), not in the mask.
-       TP+0x220 = record 0x12a0 [inferred]: the same "x 0.01" tolerance use for op 132 as mcmsurf's op +0x1238 (= record 0x12a0) in
+       TP+0x220 = record 0x12a0 (decoded 2026-12-10: TP = mccore T + 0x60, T+0x280 = op +0x1238, FUN_180923f60 decomp/proj/d4.c l.91; was [inferred]): the same "x 0.01" tolerance use for op 132 as mcmsurf's op +0x1238 (= record 0x12a0) in
        FUN_180258310 l.395670, the default 0.001 / 0.025 when 0 (FUN_18006dd68, FUN_18006f2e8) and 0.025 in the corpus. Check: TUTORIAL 7
        op 5 (drive top 0, floor stock 1, 0x12a0 = 0.025) gives Mastercam's first level 1.025 (plan 6.3).
        NOT PORTED (NOT DECODED record offsets): the stock model's Z range (FUN_18007d7c8 l.92719, TP+0x463), the depth limits

@@ -37,6 +37,10 @@ int mpe_feature_bodies(const uint8_t *br, size_t n, const int *faces, int nf, ui
                        int *nextra, char *err, size_t errn);
 /* nextra (may be NULL): Remove and create body only - when the healed original falls into several solids, *orig is the one kept as the
    original (MF-5: OCCT's first) and out[0 .. *nextra - 1] are the other pieces (FUN_1800ff720's list A, made first), then the feature bodies */
+/* Modify Feature's double-click (FUN_1801eb0e0 single = 0: FUN_1801eaac0 / FUN_1801eab10 / FUN_1801eb440 / FUN_1801ea8d0, formats/model_prep.md
+   9.2.7; MF-7 (a): OCCT stand-ins for Parasolid's loop types, blend identification, smoothness and find_facesets): the faces of the feature
+   holding face (TopExp order, sorted; at most cap). 0 = no feature (nothing bounds it, or the set is the whole body) */
+int mpe_feature_faces(const uint8_t *br, size_t n, int face, int *out, int cap);
 
 #ifdef __cplusplus
 }

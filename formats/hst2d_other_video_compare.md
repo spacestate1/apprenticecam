@@ -128,6 +128,8 @@ No X9 / 2018 footage was needed. Status words in "ours": **same**, **ported** (l
     FUN_180149450 (637 hidden) - dialog_states 5.
 11. **Page pictures** - big preview pictures on 2784 / 3205 (Dynamic Contour) / 3299 / 2826 / 2833, focus-dependent on 2784
     (Pyki1OzGq08 12:47 vs 13:03) and value-dependent stock pictures (BtVxIGBvNmo 04:34); ours draws none of these.
+    **DONE 2026-12-10 (leftovers)**: hst2d_dialog_states.md 8 (focus / click handlers from the message maps; 379's stock picture
+    already followed the values).
 
 ## 5. Defaults / values the videos show that our goldens contradict - check against decode (never "fix to video")
 

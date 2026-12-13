@@ -22,6 +22,7 @@
 #include "fbmdlg.h"
 #include "manualdlg.h"
 #include "autodrilldlg.h"
+#include "startholedlg.h"
 #include "xformopdlg.h"
 #include "probedlg.h"
 #include "plseldlg.h"
@@ -959,6 +960,12 @@ void MainWindow::buildRibbon() {
                             connect(a, &QAction::triggered, this, [this] { view_->withGL([] { autodrill_open(); }); refreshAll(); });
                             galActs_ << qMakePair(a, nm); galKeys_ << (t.name + (t.context.isEmpty() ? QString() : "@" + t.context) + "|" + key); items << a; continue;
                         }
+                        /* Start Hole (start_hole_dialog @180094040; core_ui cui_starthole.c): the 2D galleries' */
+                        if (nm == "Start Hole" && occ == 1 && e.gname.startsWith("2D ")) {
+                            QAction *a = new QAction(gi, nm, this); a->setToolTip(galleryTip(key, nm));
+                            connect(a, &QAction::triggered, this, [this] { view_->withGL([] { starthole_open(); }); refreshAll(); syncMisc(); });
+                            galActs_ << qMakePair(a, nm); galKeys_ << (t.name + (t.context.isEmpty() ? QString() : "@" + t.context) + "|" + key); items << a; continue;
+                        }
                         bool ok = gt != 0;
                         QString pick = gt && cam_type_is_3d(gt) ? QString::fromUtf8(cam_type_label(gt)) : nm;
                         QAction *a = new QAction(ok ? gi : QIcon(gi.pixmap(gs, QIcon::Disabled)), nm, this);
@@ -1664,7 +1671,10 @@ void MainWindow::viewClickIn(float x, float y) {
         const char *why = nullptr; view_->withGL([&] { why = an_pick(e2, t, q); }); if (why) cui_message("Analyze Distance", "%s", why); refreshAll(); return; }
     if (analyze_pick) { int e2 = pick_entity(x, y); view_->withGL([e2] { analyze_pick_ent(e2); }); refreshAll(); return; }   /* core_ui cui_analyze.c */
     if (mp_mode && mpp_blocks_click()) return;           /* From Surfaces' panel loop: get_event(.., 0x208, ..) - no graphics picks (cui_sldpnl.c) */
-    if (mp_mode && mp_mode != MP_STITCH) { view_->withGL([&] { mp_click(x, y, 0); }); refreshAll(); return; }   /* Solids > Model Prep: a face pick (core_ui cui_modelprep.c); From Surfaces selects as select_ents does (the normal selection) */
+    if (mp_mode && mp_mode != MP_STITCH) {               /* the click's keys (1 Shift, 2 Ctrl: Modify Feature's same-radius holes, FUN_1801ec900) */
+        Qt::KeyboardModifiers km = QApplication::keyboardModifiers() | (viewInput(view_) ? viewInput(view_)->clickMods : Qt::KeyboardModifiers());
+        int mods = (km & Qt::ShiftModifier ? 1 : 0) | (km & Qt::ControlModifier ? 2 : 0) | (last_clicks >= 2 ? 4 : 0);   /* 4: a double-click (event 0x800) */
+        view_->withGL([&] { mp_click(x, y, mods); }); refreshAll(); return; }   /* Solids > Model Prep: a face pick (core_ui cui_modelprep.c); From Surfaces selects as select_ents does (the normal selection) */
     if (fl_mode) {                                        /* Constant Fillet: the pick (sld_array_pick, Shift = tangents; core_ui fl_click); the panel takes no pick */
         bool sh = (QApplication::keyboardModifiers() & Qt::ShiftModifier) != 0 || (viewInput(view_) && (viewInput(view_)->clickMods & Qt::ShiftModifier));   /* the press's own
                                                              modifiers too (ours: test events carry Shift on the mouse event; GetAsyncKeyState = the keyboard state) */
@@ -2402,6 +2412,10 @@ void MainWindow::syncMisc() {
     if (!adDlg_) { adDlg_ = new AutoDrillDialog(this); adDlg_->hide(); reg(adDlg_); connect(adDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
                    adDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (show_autodrill) { bool f = !adDlg_->isVisible(); adDlg_->refresh(); if (f) { centre(adDlg_); adDlg_->show(); } adDlg_->raise(); } else if (adDlg_->isVisible()) { adDlg_->hide(); refreshAll(); }
+    /* Start Hole's dialog 732 (core_ui cui_starthole.c) */
+    if (!shDlg_) { shDlg_ = new StartHoleDialog(this); shDlg_->hide(); reg(shDlg_); connect(shDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                   shDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_starthole) { bool f = !shDlg_->isVisible(); shDlg_->refresh(); if (f) { centre(shDlg_); shDlg_->show(); } shDlg_->raise(); } else if (shDlg_->isVisible()) { shDlg_->hide(); refreshAll(); }
     /* the Transform operation's sheet (core_ui cui_xformop.c) */
     if (!xfopDlg_) { xfopDlg_ = new XformOpDialog(XFOP_SHEET, this); xfopDlg_->hide(); reg(xfopDlg_); connect(xfopDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
                      xfopDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }

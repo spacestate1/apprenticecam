@@ -282,6 +282,38 @@ int mpk_holes(const uint8_t *br, size_t n, const int *faces, int nf, MpHole *out
     return nh;
 }
 
+/* Modify Feature's Ctrl pick, FUN_1801ec810(face, &r) (formats/model_prep.md 9.2.6): PK_FACE_ask_oriented_surf -> a cylinder (PK_CYL_ask)
+   whose face normal is opposite the surface's (orientation false: Parasolid's cylinder normal points away from the axis, so the face's
+   points towards it - an internal face, a hole; taken geometrically here as mpk_holes does) and FUN_180066b70 false (the face has a winding
+   loop, PK_LOOP_type 0x1526 = FUN_180066c10: it goes all the way round; OCCT: the face's u range covers a full turn). r = the radius (part units) */
+static int hole_r(const TopoDS_Face &f, double *r) {
+    BRepAdaptor_Surface a(f, Standard_True);
+    if (a.GetType() != GeomAbs_Cylinder) return 0;
+    gp_Cylinder cy = a.Cylinder(); gp_Ax1 ax = cy.Axis();
+    double u0 = a.FirstUParameter(), u1 = a.LastUParameter(), v0 = a.FirstVParameter(), v1 = a.LastVParameter();
+    if (u1 - u0 < 2 * M_PI - 1e-9) return 0;                /* no winding loop: split (FUN_180066b70 true) */
+    gp_Pnt p; gp_Vec du, dv; a.D1(0.5 * (u0 + u1), 0.5 * (v0 + v1), p, du, dv);
+    gp_Vec nrm = du.Crossed(dv); if (nrm.Magnitude() < 1e-12) return 0;
+    if (f.Orientation() == TopAbs_REVERSED) nrm.Reverse();
+    gp_Vec toax(p, ax.Location().Translated(gp_Vec(ax.Direction()) * gp_Vec(ax.Location(), p).Dot(gp_Vec(ax.Direction()))));
+    if (nrm.Dot(toax) <= 0) return 0;                        /* the normal away from the axis: a boss (orientation true) */
+    *r = cy.Radius(); return 1;
+}
+int mpk_hole_radius(const uint8_t *br, size_t n, int face, double *r) {
+    TopoDS_Shape s; *r = 0; if (!rd(br, n, s)) return 0;
+    try {
+        TopTools_IndexedMapOfShape fm; TopExp::MapShapes(s, TopAbs_FACE, fm);
+        if (face < 0 || face >= fm.Extent()) return 0;
+        return hole_r(TopoDS::Face(fm(face + 1)), r);
+    } catch (...) { return 0; }
+}
+int mpk_hole_radii(const uint8_t *br, size_t n, double *r, int cap) {
+    TopoDS_Shape s; if (!rd(br, n, s)) return 0;
+    TopTools_IndexedMapOfShape fm; TopExp::MapShapes(s, TopAbs_FACE, fm);
+    int k = fm.Extent() < cap ? fm.Extent() : cap;
+    for (int i = 0; i < k; i++) { r[i] = -1; try { double v; if (hole_r(TopoDS::Face(fm(i + 1)), &v)) r[i] = v; } catch (...) {} }
+    return k;
+}
 int mpk_face_near(const uint8_t *br, size_t n, const double p[3], double tol) {
     TopoDS_Shape s; if (!rd(br, n, s)) return -1;
     try {
@@ -446,6 +478,8 @@ int mpk_delete_faces_sheet(const uint8_t *, size_t, const int *, int, uint8_t **
 uint8_t *mpk_simplify(const uint8_t *, size_t, int *ngeom, int *nred, size_t *outn, char *err, size_t errn) { *ngeom = *nred = 0; *outn = 0; nocc(err, errn); return nullptr; }
 int mpk_holes(const uint8_t *, size_t, const int *, int, MpHole *, int) { return 0; }
 int mpk_face_near(const uint8_t *, size_t, const double *, double) { return -1; }
+int mpk_hole_radius(const uint8_t *, size_t, int, double *r) { *r = 0; return 0; }
+int mpk_hole_radii(const uint8_t *, size_t, double *, int) { return 0; }
 int mpk_stitch(const MpNurbs *, int, const uint8_t *const *, const size_t *, int, double, uint8_t **, size_t *, int *, int, int *nskip, char *err, size_t errn) { *nskip = 0; nocc(err, errn); return 0; }
 int mpk_extreme(const uint8_t *, size_t, const int *, int, const double *, double *) { return 0; }
 int mpk_face_uvmid(const uint8_t *, size_t, int, double *) { return 0; }

@@ -1085,7 +1085,7 @@ void gp_write_project(FILE *f) {
 }
 int gp_read_project_line(const char *line) {
     if (!strncmp(line, "MGROUP ", 7) || !strncmp(line, "MGROUP2 ", 8) || !strncmp(line, "MGREC ", 6) || !strncmp(line, "MGH ", 4) || !strncmp(line, "MGTPG ", 6) || !strncmp(line, "MGDEL ", 6)
-        || !strncmp(line, "MGACTIVE ", 9) || !strncmp(line, "MGTPGF ", 7)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
+        || !strncmp(line, "MGACTIVE ", 9) || !strncmp(line, "MGTPGF ", 7) || !strncmp(line, "MGSH ", 5)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
     if (!strncmp(line, "GRPMPPOST ", 10)) { F.grp_mppost = atoi(line + 10) != 0; return 1; }
     if (!strncmp(line, "GRPOK ", 6)) { if (F.grp_rec) F.grp_rewrite = atoi(line + 6) != 0; return 1; }
     if (!strncmp(line, "GRPSET ", 7)) {
@@ -1165,6 +1165,36 @@ int32_t mg_fbm_group_replay(int32_t mid, int wiz) {
     mg_fbm_group_journal(mid, wiz);
     grp_name_sync();
     return tid;
+}
+/* Start Hole's group (mcmill FUN_1800936c0 l.98928-98954; formats/ops_2d_misc.md 3.6): the group named NAME (TpGrpList::GroupByName), else a
+   new one under the group holding the insert arrow (RetrieveActiveGroup), else under the machine group (list_grp_add_empty; ours:
+   mcam_tpgroup_add_under). *MADE = 1 when made now. The new ops go into it (the insert arrow: mg_tp_cur). 0 = none (cui_message said why) */
+int32_t mg_named_group(const char *name, int *made) {
+    *made = 0;
+    if (!loaded) return 0;
+    for (int i = 0; i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].parent && !strncmp(F.grp_names[i], name, 0x104)) return F.lgrp[i].id;
+    int32_t par = mg_active_tp();
+    if (par <= 0 && F.nops > 0) par = cui_mg_op_group(F.nops - 1);   /* one machine group: the insert arrow is after the last op, in its group */
+    if (par <= 0) par = F.grp_id;
+    int32_t tid = 0; char msg[600];
+    if (!mcam_tpgroup_add_under(&F, par, name, &tid, msg, sizeof msg)) { cui_message("Toolpath group", "The group \"%s\" is not made: %s", name, msg); return 0; }
+    mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);
+    mg_journal("MGSH %d", par);
+    grp_name_sync(); *made = 1;
+    return tid;
+}
+/* doc_read: an MGSH line - Start Hole's group made under PAR, made again in the project's order */
+void mg_starthole_replay(int32_t par) {
+    int32_t tid = 0; char msg[600];
+    if (!loaded || !mcam_tpgroup_add_under(&F, par, "Drill Start Holes", &tid, msg, sizeof msg)) return;
+    mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);
+    mg_journal("MGSH %d", par); grp_name_sync();
+}
+/* the group made by mg_named_group taken back (no op went into it: TpGrpList::DeleteGroupNode, l.99178) */
+void mg_named_group_undo(int32_t tid) {
+    mcam_group_forget(&F, tid);
+    if (nmg_jl > 0 && !strncmp(mg_jl[nmg_jl - 1], "MGSH ", 5)) nmg_jl--;
+    grp_name_sync();
 }
 
 /* ---- Groups > Delete (formats/machine_group.md 8). OnRclick 0xe02 (decomp/opman_tree_all.c l.22189): DeleteGroup(GetSelectedGroup(0)

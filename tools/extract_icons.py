@@ -57,7 +57,8 @@ KEYED = {'mccoreres': {'1477', '1509', '1498', '5699', '9430', '9431', '9433', '
          'uictrls': None,
          'mcmillres': {str(i) for i in [25782, 25744, 25745, 25746, 25747, 25947, 25948, 25949] + list(range(25704, 25712))
                        + [25909, 25910, 25739, 25740, 25758, 25764, 25769, 25775, 25817, 25838, 25839]
-                       + list(range(0x96f, 0x97f)) + [0x985, 0x10f, 0x112]}}   # 2D sort page buttons / picture (CPtSort FUN_1801f47a0)
+                       + list(range(0x96f, 0x97f)) + [0x985, 0x10f, 0x112]   # 2D sort page buttons / picture (CPtSort FUN_1801f47a0)
+                       + [0x6403, 0x6478, 0x6479, 0x647a, 0x6480, 0x6481, 0x6482, 0x6483]}}   # HSTCtourWallPage::InitPage 0x18015ced0 / HSTRoughTransitionPage SetControlBitmap FUN_18018af80 (SetTransparent, InitPage l.274223)
 
 # mcmachinedefres (the Machine Definition Manager, formats/machine_def_ui.md 2.1 / 3): the toolbar images (FUN_18010bb50,
 # ImageList_AddMasked 0xc0c0c0) and the bitmap buttons' 0x5c3 (SetTransparencyColor 0xc0c0c0)

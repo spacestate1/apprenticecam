@@ -298,7 +298,7 @@ void heights_from_record(CamParams *p, int type, int opcode, const uint8_t *base
            when stock_ok (cui_stock.c stock_top) */
         else if (F.nops == 0) { double zs; if (stock_top(&zs)) top = zs; }
         double fin = (r[0x1a8] ? cz : 0) + RD(0x1a0);
-        /* floor stock op +0x820 (record 0x888); Facing (opcode 0x66) takes the constant DAT_181378c50 (1e-308, i.e. 0)
+        /* floor stock op +0x820 (record 0x888); Facing (opcode 0x66) takes the mccore global DAT_181378c50 (uninitialised .data, never written: 0; cam_fileop.c params_from_record)
            instead; below tol the opcode's own offset is subtracted when its flag is set (op offsets of the switch) */
         double fstock = o->opcode == 0x66 ? 0 : RD(0x888);
         {   int bo = cam_bt_offset(o->opcode);                   /* set_depths' break through (cam_fileop.c cam_bt_eff; tol = the system
@@ -1425,7 +1425,7 @@ CamOp *camops_undo_last_deleted(void) { return nundo && undo_st[nundo - 1].kind 
    leave the list and the screen into the delete buffer (one delete; Undelete puts all of them back at their places); the buffer is purged
    (made permanent) by the next delete, a new toolpath, a new / opened part. Cut = a soft delete into the cut buffer, pasted once with the
    same ids; Copy keeps references, pasted as new ops any number of times. Ops made here and ops stored in the part alike. */
-typedef struct { Op op; Poly *polys; int npolys; CamOp *cam; int at; } BufOp;   /* an op out of the list: the part's Op + its toolpath
+typedef struct { Op op; Poly *polys; int npolys; CamOp *cam; int at; int purged; } BufOp;   /* an op out of the list: the part's Op + its toolpath
                                                                                    polylines (their points stay in F.pts), or ours */
 static BufOp *delbuf, *cutbuf; static int ndelbuf, ncutbuf;
 static int32_t *copy_ids; static CamOp **copy_cam; static int ncopy;   /* the copy buffer: references (stored op id / our op's clone) */
@@ -1483,9 +1483,46 @@ static void put_op(BufOp *b, int at) {
     gone_del(b->op.id);
 }
 void camop_put_at(CamOp *op, int at) { BufOp b; memset(&b, 0, sizeof b); b.cam = op; put_op(&b, at); }   /* (Transform's new ops) */
+/* the entities an op names in its TP records: a stored op's (F.tp, kinds 9 / 0x2b left out as DatabaseRemove leaves them out,
+   decomp/xformop/xform_assoc.c l.42549-42550); ours: its chains' entities and, per point, the entity our save names in its 'C' / 'P'
+   record (mcam_saveops.c: the first arc / point of the part at the point's X Y within 1e-6) */
+static int cam_names_ent(const CamOp *c, int e) {
+    for (int k = 0; k < c->nchains; k++) for (int j = 0; j < c->chains[k].n; j++) if (c->chains[k].ent[j] == e) return 1;
+    for (int h = 0; h < c->nholes; h++) {
+        int se = -1;
+        for (int i = 0; i < F.nents && se < 0; i++) { const Ent *en = &F.ents[i];
+            if ((en->type == E_ARC && fabs(en->c.x - c->holes[h].x) < 1e-6 && fabs(en->c.y - c->holes[h].y) < 1e-6)
+                || (en->type == E_POINT && fabs(en->a.x - c->holes[h].x) < 1e-6 && fabs(en->a.y - c->holes[h].y) < 1e-6)) se = i; }
+        if (se == e) return 1;
+    }
+    return 0;
+}
+static int stored_names_ent(int32_t opid, int e) {
+    if (e < 0 || e >= F.nents || F.ents[e].idn <= 0) return 0;
+    for (int k = 0; k < F.ntp; k++) if (F.tp[k].op_id == opid && F.tp[k].kind != 9 && F.tp[k].kind != 0x2b && F.tp[k].ent == F.ents[e].idn) return 1;
+    return 0;
+}
+static int buf_names_ent(const BufOp *b, int e) { return b->cam ? cam_names_ent(b->cam, e) : stored_names_ent(b->op.id, e); }
+static int ent_still_named(int e) {               /* +0x38 > 0: an op still in the database names it (the list, the delete / cut buffers) */
+    for (int i = 0; i < F.nops; i++) {
+        int k = -1; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) k = j;
+        if (k >= 0 ? cam_names_ent(camops[k], e) : stored_names_ent(F.ops[i].id, e)) return 1; }
+    for (int i = 0; i < ndelbuf; i++) if (!delbuf[i].purged && buf_names_ent(&delbuf[i], e)) return 1;
+    for (int i = 0; i < ncutbuf; i++) if (!cutbuf[i].purged && buf_names_ent(&cutbuf[i], e)) return 1;
+    return 0;
+}
 static void free_buf(BufOp *b, int n) {           /* the permanent delete (DeleteOperationsFromDb): the op records go at the save.
                                                      mark_op_dependents (dependent ops dirty) and the unused-tool removal: NOT PORTED */
-    for (int i = 0; i < n; i++) { if (b[i].cam) cam_op_free(b[i].cam); else { free(b[i].op.raw); free(b[i].op.nci); } free(b[i].polys); }
+    for (int i = 0; i < n; i++) {
+        /* DatabaseRemove (decomp/xformop/xform_assoc.c l.42563-42591): each entity the op's TP records name loses a reference (tp_inc_tpref
+           -1); one with ent +0x3a set (Ent.tpdel: Start Hole's arcs) and no reference left (+0x38 < 1) is deleted (delete_ent) */
+        int *cand = NULL, nc = 0;
+        for (int e = 0; e < F.nents; e++) if (F.ents[e].type && F.ents[e].tpdel && buf_names_ent(&b[i], e)) { cand = realloc(cand, sizeof *cand * (size_t)(nc + 1)); cand[nc++] = e; }
+        b[i].purged = 1;
+        for (int q = 0; q < nc; q++) if (!ent_still_named(cand[q])) mcam_delete_ent(&F, cand[q]);
+        free(cand);
+        if (b[i].cam) cam_op_free(b[i].cam); else { free(b[i].op.raw); free(b[i].op.nci); } free(b[i].polys);
+    }
 }
 void op_buffers_purge(int mask) {                 /* DeleteBufferedOperations(mask): 1 cut buffer, 2 delete buffer */
     if (mask & 2) { free_buf(delbuf, ndelbuf); free(delbuf); delbuf = NULL; ndelbuf = 0; }
@@ -1518,6 +1555,12 @@ void op_delete_db(int i) {
     after_list_change();
 }
 
+/* operations deleted for good, no prompt, the delete buffer untouched (TpPartOpList::DeleteListAndDB(id, 1, 1): Start Hole's FUN_180093540) */
+void ops_delete_now(const int *idx, int n) {
+    if (!loaded || n <= 0) return;
+    for (int q = n - 1; q >= 0; q--) { xfop_drop_tp(F.ops[idx[q]].id); BufOp b; take_op(idx[q], &b); free_buf(&b, 1); }   /* as op_delete_db: DeleteListAndDB's Transform source references */
+    after_list_change();
+}
 static int op_sel_list(int *idx) {                   /* the selected tree ops, ascending */
     int n = 0; for (int i = 0; loaded && i < F.nops; i++) if (op_selected(i)) idx[n++] = i;
     return n;
@@ -2224,7 +2267,7 @@ void op_ctl_dump(void) {
 
 /* the MCAMUI_SCRIPT steps of the operations and the op dialog (moved from mcamui.c run_script: gen, libtool, usetool,
    edittool, delop, post, camops, recalc, reverse, editop, params, setdepth, regen, lkpick, lkval, menu, group, tools,
-   docfile, show:page:N; ours, both apps: opdump, probedump[:props], opctl, oppage:SLOT (a tree click), opset:LABEL=V, pfset:ID=V (a template page control), lkset:ROW,WHAT=V,
+   docfile, show:page:N; ours, both apps: opdump, probedump[:props], opctl, oppage:SLOT (a tree click), opset:LABEL=V, pfset:ID=V (a template page control), pffocus:ID (its focus / click), lkset:ROW,WHAT=V,
    tpset:ID=V, tpcomment:TEXT, tppick:I, tpsort:C, tpmenu:ACT, tl6410:open|sel=I|ok|cancel|sort=C|rows, opok, opcancel, delete (the Delete key's
    rule), lkclick:X,Y,Z, snapw:X,Y,Z; dirty operations through cui_dirty_script: tpseldirty, tpregen, tpregendirty, dirtyopt:0|1,
    dirtyok, dirtycancel, dirtydump). 1 = handled. */
@@ -2423,6 +2466,11 @@ int cui_op_script(const char *st, const char *arg) {
         pf_set(id, atof(eq + 1));
         pp_note_change(&before, &hb);
         return 1;
+    }
+    if (IS("pffocus") && arg && show_params) {   /* pffocus:ID (ours) - a template page control gets the focus / a radio is clicked (pf_focus) */
+        pp_frame_begin();
+        if (!pf_active(pp_page_shown())) { printf("    (page %d is not a template page)\n", pp_page); return 1; }
+        pf_focus(atoi(arg)); return 1;
     }
     if (IS("recpatch") && arg && show_params) {   /* recpatch:OFF=T:V (ours, testing; as cam_cli --rec): a record field of the pending op with no control
                                                      here, e.g. the HST stock to leave on the checks 0x12a8 (scene s4_check_trim_stock) - T b / s / i / d */

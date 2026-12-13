@@ -503,6 +503,16 @@ FillList(n): n == −1 reselects the slots that were selected before, n ≥ 0 se
     tool being added, below) or 5257 «%d similar tools already exists…».
     The answer defaults to Yes (`DAT_181326564` = 1 in .data). "Don't show again" is the flag `DAT_1814442cd`. If the answer is No,
     the tool is not added and the declined flag is set, so no error box appears.
+  - **LT-1 (2026-12-10), the rest of Up** (decompiled in the LT-1 work; part_tools.md 13):
+    - `ResetIDs` (step 4) = `TlAssembly::DoResetIDs` 0x180716270: a new own ID (`TlObject::DoResetIDs` = SetID(TlID()), CoCreateGuid); the
+      main tool's ResetIDs (`TlToolMill::DoResetIDs` 0x18083fa10: a new ID, then the op params' `TlOpParams::DoResetIDs` (tlcore): a new ID
+      and a new ID for its coolant) and +0x60 MainToolID := it; the main holder's ResetIDs (TlObject's: no TlHolder / TlAssemblyItem override
+      exported) and +0x78 MainHolderID := it. The manufacturer / grade / stored profile objects keep their IDs.
+    - After numbering, `FUN_180a965a0` clones the main tool, fills its tp_tool (vfunc +0x98), applies number / offsets / station / +0x274
+      group, writes it back (vfunc +0xc0), `OnSetMainTool`, the similar-tool check, then PartToolMgr (`param_1[5]`) vfunc +8 =
+      `FUN_180aafc90`: a 0x2938-byte ent buffer (type 3) holding the tool's tp_tool, stored by vfunc +0x18: the part's TL_ID record.
+    - Step 3 `FUN_18087d330` runs `CCNCMachine::ValidateCoolant` (mcmachinedef 0x18006e730, decomp/b11/mdef_cool.c) only when dlg+0x472b0
+      holds a machine; OldStyle 8 stays 8; the canned-text mapping of the other values is NOT DECODED (not ported).
 - **Down = "Add a Part Tool to Library"** (`FUN_180878d90`). It does nothing if there is no active machine group. For each selected part assembly:
   - it is skipped when its main-tool pointer is null;
   - it is skipped when `TpToolList::IndexByToolExists(library list, info, prompt 1, group 0)` returns a non-null `TlID` (objdump

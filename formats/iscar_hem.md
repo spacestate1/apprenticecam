@@ -311,7 +311,8 @@ the "Mastercam" row.
   tool's assembly into the archive needs its objects built as Mastercam's library -> part copy builds them; the store layouts
   are decoded, but these members are not: TlCoolant's 21 i32 (part_tools.c L_TlCoolant), the TlToolMill v10 16 discarded
   bytes / the +0x8f0 block, the model-data blob and GUID lists, TlLocator / collections (2018). **NOT DECODED -> not
-  ported**: an ISCAR tool exported to .mcam loses its manufacturer there.
+  ported**: an ISCAR tool exported to .mcam loses its manufacturer there. 2026-12-10: TlCoolant's 21 i32, TlAssemblyItem(), the model
+  blob and the v10 16 bytes are decoded (part_tools.md 3.8 / 10.4); the port of the library -> part assembly is not done (question LT-1).
 
 So a user could get an ISCAR tool by:
 
@@ -352,7 +353,7 @@ kept in the dialog), as fs_max_rpm.
 
 - The origin of the k constants 0.1452966 / 0.2041176 / 0.3.
 - The machine-definition UI of the max feed (record body +0x148 / +0x188; its .mmd text name).
-- The Tool Wizard's active library for the manufacturer list; the .mcam TlMgr members a new tool would need (section 6).
+- The Tool Wizard's active library for the manufacturer list. (The .mcam TlMgr objects of a library tool: decoded and ported for 2017 parts by LT-1, part_tools.md 13; X9 / 2018 parts NOT DECODED.)
 - The 8-byte shift of prm_hem in 0x2940-byte OP records (which field grew).
 - The 3D surface prm_hem (0x84 +0x1688 vs mcmsurf +0x13a0 / +0x1638) and op +0x1654.
 - The Tool page font objects +0x33100 / +0x33110: italic is an inference.

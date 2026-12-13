@@ -391,7 +391,7 @@ static void lev(Ar *a, Obj *o, int l, int v) {
     case L_TlToolGrade:         /* tlcore DeserializeV1 0x180006244 / Serialize 0x18000fc6d: GUID +0x48 */
         if (v != 1) break;
         raw(a, NULL, 16); return;
-    case L_TlCoolant:           /* 3.8 0x18000a380: 21 x i32 (meaning NOT DECODED) */
+    case L_TlCoolant:           /* 3.8 0x18000a380: 21 x i32 = IsOldStyle, (State, Time) x Flood, Mist, Tool, Custom1..7 (the values' meaning NOT DECODED) */
         if (v != 1) break;
         raw(a, NULL, 21 * 4); return;
     case L_TlMillingOpParams:   /* 3.8 0x18000d5ad */
@@ -1265,4 +1265,273 @@ int part_tools_delete_mgroup(const uint8_t *rec, size_t n, int32_t mgroup, int (
     wm_free(&w);
     *out = o.b; *outn = o.n;
     return ndel;
+}
+
+/* ---- a library tool added to the part (LT-1, formats/part_tools.md 13) ----
+ * Mastercam's Up (Tool Manager "Add a Library Tool to Part", FUN_18087bc00; toolmanager_ui.md 1.5.4) puts the library assembly into the
+ * part's TlMgr; TlMgr::Serialize (spec 10.1) then stores the assembly, its main tool and its main holder under their IDs, and the slot
+ * map entry. What the objects hold (2017 store branches, spec 10.1 table), decoded in the LT-1 work (spec 13):
+ *  - a .tooldb tool without a TlAssembly row (every ISCAR HEM tool) gets its library assembly from TlMgr::SetupAssemblies
+ *    (0x180744bd0: the tools no assembly names, FUN_180731b60 -> Delete + SetupNewAssembly(tool, true); decomp/mccore_tooladd.c
+ *    l.4660-4683). SetupNewAssembly (0x180745760, l.1861): the default holder FUN_180323600(IsMetric) = TlHolder(bool) "Default Holder"
+ *    (spec 5: LibraryName "", types 0, connection sizes "0", outline {50, 50, 25} mm / {2, 2, 1} inch); legacy holder size <= tol ->
+ *    SetLegacyHolderData(50, 25) / (2, 1) (+0x880 diameter, +0x878 length); AdjustLengthForStickout(OAL) (0x180834bf0: +0x86c 0 ->
+ *    TruePhysicalLength = OAL, +0x86c = 1); +0x86c = 1; OnSetMainTool / OnSetMainHolder; SetAsDefaultAssembly(true) (+0x58).
+ *    TlAssembly() / Initialize (0x180716da0): name / description "", +0x98 = 0; MaxRamp (+0xa0) is not set (spec 5: 0 or uninitialised
+ *    in the files) - 0 written here (user decision TLA-1);
+ *  - Up (FUN_18087bc00): Clone of the main tool, FUN_18087d330 = CCNCMachine::ValidateCoolant (mcmachinedef 0x18006e730,
+ *    decomp/b11/mdef_cool.c: OldStyle 8 stays 8; the canned-text part and the other OldStyle values depend on the machine's coolant
+ *    options - NOT PORTED, the coolant row is written as read), OnSetMainTool, ResetIDs: TlAssembly::DoResetIDs (0x180716270): a new
+ *    assembly ID, main tool ResetIDs -> TlToolMill::DoResetIDs (0x18083fa10: a new ID; op params ResetIDs = TlOpParams::DoResetIDs tlcore
+ *    0x180003e5e: a new ID and a new coolant ID) and MainToolID; main holder ResetIDs (no TlHolder / TlAssemblyItem override in the
+ *    mccore / tlcore exports: TlObject::DoResetIDs 0x180004aa2, a new ID) and MainHolderID. The manufacturer and the stored profiles keep
+ *    their IDs. New IDs = TlID() = CoCreateGuid (new_guid);
+ *  - ToolSystem slot 2 FUN_180a965a0: number / D / H (part_add_tool, as ported), machine group = the group's id (TlTool +0x138 =
+ *    op_tool_info +0x274), OnSetMainTool again (0x180717710: the assembly's number / group / slot / D / H from the tool, Stickout = OAL
+ *    when +0x86c; the tool's IsCatalogItem = the assembly's +0x58 = 1); PartToolMgr vfunc +8 FUN_180aafc90: the TL_ID record from the
+ *    tool's tp_tool (vfunc +0x98).
+ * Data check: "Thread Milling.mcam" (Mastercam 2017 Mill Essentials courseware) holds such a tool (manufacturer + grade objects):
+ * assembly +0x58 = 1, name "", "Default Holder" {2, 2, 1} inch, legacy holder 1 / 2, +0x86c 1, true length = OAL = stickout,
+ * IsCatalogItem 1, holder / manufacturer / op params / coolant slot -1, names "". */
+static const struct { int lev, schema; } Y2017[] = {     /* the 2017 writer's schemas (spec 3 / 10.1) */
+    { L_TlObject, 2 }, { L_TlAssemblyItem, 9 }, { L_TlTool, 15 }, { L_TlToolMill, 12 }, { L_TlToolEndmill, 5 }, { L_TlToolDrill, 3 },
+    { L_TlToolThreading, 7 }, { L_TlToolBoring, 2 }, { L_TlToolCenterDrill, 1 }, { L_TlToolCounterBore, 1 }, { L_TlToolSlotMill, 2 },
+    { L_TlToolReamer, 5 }, { L_TlToolFeedMill, 1 }, { L_TlToolBarrelMill, 1 }, { L_TlHolder, 5 }, { L_TlAssembly, 9 }, { L_TlProfile, 2 },
+    { L_TlProfileSegment, 1 }, { L_TlProfileLineSegment, 1 }, { L_TlProfileArcSegment, 1 }, { L_TlOpParams, 1 }, { L_TlMillingOpParams, 1 },
+    { L_TlHolemakingOpParams, 1 }, { L_TlCoolant, 1 }, { L_TlManufacturer, 1 }, { L_TlToolGrade, 1 } };
+static int y17_schema(int lev) { for (size_t i = 0; i < sizeof Y2017 / sizeof *Y2017; i++) if (Y2017[i].lev == lev) return Y2017[i].schema; return -1; }
+
+enum { NK_TOOL, NK_HOLDER, NK_ASSY, NK_OPP, NK_COOL, NK_MFR, NK_PROF, NK_GRADE };
+typedef struct {
+    WM *w; const PtNew *e; const Tool *t; const TlLib *L;
+    uint8_t tid[16], hid[16], aid[16];
+    WO *op, *mfr, *tprof, *hprof, *grade;
+    double sh_taper; int sh_type;                        /* TlToolMill +0x828 / +0x820 after the reader's shank rule */
+} NB;
+static void wi_i32(WI *i, int32_t v) { uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)((uint32_t)v >> 24) }; wi_bytes(i, b, 4); }
+static void wi_f64(WI *i, double v) { wi_bytes(i, &v, 8); }
+static void wi_u8(WI *i, int v) { uint8_t b = v != 0; wi_bytes(i, &b, 1); }
+static void wi_str(WI *i, const char *s) { wi_bytes(i, s, (uint32_t)strlen(s)); }
+static const TF *tf_find(const TF *t, int lev, int off) { for (; t && t->lev >= 0; t++) if (t->lev == lev && t->off == off) return t; return NULL; }
+static int wi_tf(WI *i, const TF *f, const Tool *t) {    /* a Tool field through the TF tables (fill()'s inverse, spec 4) */
+    const char *p = (const char *)t + f->to; int iv; memcpy(&iv, p, sizeof iv);
+    switch (f->k) {
+    case 's': wi_str(i, p); return i->k == W_CSTR;
+    case 'd': { double d; memcpy(&d, p, 8); wi_f64(i, d); return i->k == W_F64; }
+    case 'i': wi_i32(i, iv); return i->k == W_I32;
+    case 'h': { uint8_t b[2] = { (uint8_t)iv, (uint8_t)(iv >> 8) }; wi_bytes(i, b, 2); return i->k == W_I16; }
+    case 'b': wi_u8(i, iv); return i->k == W_U8;
+    }
+    return 0;
+}
+static const TF *leaf_tf(int leaf) {
+    switch (leaf) {
+    case L_TlToolEndmill: case L_TlToolSlotMill: return TF_ENDMILL;
+    case L_TlToolDrill: case L_TlToolCenterDrill: case L_TlToolCounterBore: return TF_DRILL;
+    case L_TlToolBoring: return TF_BORING;
+    case L_TlToolThreading: return TF_THREAD;
+    case L_TlToolReamer: return TF_REAMER;
+    case L_TlToolFeedMill: return TF_FEED;
+    case L_TlToolBarrelMill: return TF_BARREL;
+    }
+    return NULL;
+}
+static const uint8_t ZID[16];
+static WO *nb_object(NB *b, int kind, int leaf, int chain);
+/* one item of a new object: the value per object kind, level and member; 0 = no decoded value (the tool is not added) */
+static int nb_item(NB *b, int kind, int lev, WI *i) {
+    const Tool *t = b->t; const TlLib *L = b->L; int off = i->off;
+    if (kind == NK_TOOL && lev == L_TlToolMill && off == 0x8c0) {   /* AddOpTypeID per TlToolToTlOpType row (FUN_1807dd800) */
+        wi_i32(i, L->nopty); for (int k = 0; k < L->nopty; k++) wi_bytes(i, L->opty[k], 16); return 1; }
+    if (i->k == W_GLIST || i->k == W_BLOB) { wi_i32(i, 0); return 1; }   /* +0x100 (no reader fills it), model data (none) */
+    if (lev == L_TlObject) {
+        const uint8_t *id = NULL; const char *nm = "", *ds = ""; int32_t slot = -1;   /* TlObject(): "", "", slot -1 (spec 10.1) */
+        switch (kind) {
+        case NK_TOOL: id = b->tid; nm = L->name; ds = t->desc; slot = b->e->slot; break;
+        case NK_ASSY: id = b->aid; slot = b->e->slot; break;          /* OnSetMainTool: SetSlot(the tool's) */
+        case NK_HOLDER: id = b->hid; nm = "Default Holder"; break;   /* mccoreres 0x1dc (476) */
+        case NK_MFR: id = t->mfr; nm = L->mfr_name; ds = L->mfr_desc; break;   /* FUN_1807e5e30, Clone (the ID kept) */
+        case NK_GRADE: id = L->grade_id; nm = L->grade_name; ds = L->grade_desc; break;   /* FUN_1807e0690, Clone (the ID kept) */
+        default: break;                                            /* op params, coolant, profiles: new IDs */
+        }
+        switch (off) {
+        case 0x30: { uint8_t g[16]; if (!id) { new_guid(g); id = g; } wi_bytes(i, id, 16); return 1; }
+        case 0x18: wi_str(i, nm); return 1;
+        case 0x20: wi_str(i, ds); return 1;
+        case M_SLOT: wi_i32(i, slot); return 1;
+        }
+        return 0;
+    }
+    if (kind == NK_TOOL) {
+        if (lev == L_TlAssemblyItem) switch (off) {
+            case 0x48: wi_str(i, L->catalog); return 1;
+            case 0x50: wi_str(i, L->location); return 1;
+            case 0x58: wi_str(i, L->image); return 1;
+            case 0x60: wi_str(i, L->geom); return 1;
+            case 0x80: wi_i32(i, L->quantity); return 1;
+            case 0x84: wi_u8(i, t->is_metric); return 1;
+            case 0x88: wi_bytes(i, L->material, 16); return 1;
+            case 0xa0: wi_bytes(i, L->tooltype, 16); return 1;
+            case 0x85: wi_u8(i, L->thru_coolant); return 1;
+            case 0xb8: wi_bytes(i, L->source, 16); return 1;
+            case 0x86: wi_u8(i, 1); return 1;                     /* OnSetMainTool: SetIsCatalogItem(the assembly's +0x58 = 1) */
+            case 0xd0: wi_f64(i, L->gauge_dia); return 1;
+            case 0xd8: wi_f64(i, L->gauge_len); return 1;
+            case 0xe0: i->o = b->tprof; return 1;
+            case 0xf0: wi_u8(i, b->mfr != NULL); i->o = b->mfr; return 1;
+            }
+        if (lev == L_TlTool) switch (off) {
+            case 0x158: wi_bytes(i, b->e->block, LEGACY_N); return 1;  /* GetOpToolInfo = the TL_ID body written (spec 1.1) */
+            case 0x130: wi_i32(i, t->num); return 1;
+            case 0x134: wi_i32(i, L->station); return 1;
+            case 0x138: wi_i32(i, b->e->mgroup); return 1;
+            case 0x140: wi_str(i, t->mfg_code); return 1;
+            case 0x148: wi_u8(i, L->is_custom); return 1;
+            case 0x150: wi_i32(i, L->display_type); return 1;
+            case 0x14c: wi_i32(i, 0); return 1;                       /* TlTool::Initialize 0x1807546e0: +0x14c = 0 */
+            }
+        if (lev == L_TlToolMill) switch (off) {
+            case 0x888: i->o = b->op; return 1;
+            case 0x878: wi_f64(i, t->is_metric ? 25.0 : 1.0); return 1;   /* SetLegacyHolderData(50, 25) / (2, 1): +0x878 length */
+            case 0x880: wi_f64(i, t->is_metric ? 50.0 : 2.0); return 1;   /* +0x880 diameter */
+            case 0x86c: wi_u8(i, 1); return 1;                            /* AdjustLengthForStickout / SetupNewAssembly */
+            case 0x870: wi_f64(i, t->oal); return 1;                      /* the reader's +0x870 = OverallLength, kept by AdjustLengthForStickout */
+            case 0x86b: wi_u8(i, L->is_scalable); return 1;
+            case 0x86a: wi_u8(i, t->var_pitch); return 1;                 /* TlToolMill.IsVariablePitch (== 1) */
+            case 0x868: case 0x869: wi_u8(i, 0); return 1;                /* IsFBMTool / IsAggregate: TlToolMill::Initialize 0x180840c40 */
+            case 0x8f0: { uint8_t z[0x78]; memset(z, 0, sizeof z); wi_bytes(i, z, 0x78); return 1; }   /* Initialize: memset 0x78 */
+            case 0x8a8: wi_u8(i, b->grade != NULL); i->o = b->grade; return 1;   /* the TlGradeID row's TlToolGrade (FUN_1807f9590) */
+            case 0x820: wi_i32(i, b->sh_type); return 1;
+            case 0x828: wi_f64(i, b->sh_taper); return 1;
+            }
+        const TF *f = tf_find(TF_COMMON, lev, off);
+        if (!f) f = tf_find(leaf_tf(class_of_type(t->type)), lev, off);
+        return f ? wi_tf(i, f, t) : 0;
+    }
+    if (kind == NK_HOLDER) {                                     /* TlAssemblyItem() 0x18000993f + TlHolder(bool) 0x180723f80 */
+        if (lev == L_TlAssemblyItem) switch (off) {
+            case 0x48: case 0x50: case 0x58: case 0x60: wi_str(i, ""); return 1;
+            case 0x80: wi_i32(i, 0); return 1;
+            case 0x84: wi_u8(i, t->is_metric); return 1;
+            case 0x85: wi_u8(i, 0); return 1;
+            case 0x86: wi_u8(i, 1); return 1;
+            case 0x88: case 0xa0: case 0xb8: wi_bytes(i, ZID, 16); return 1;
+            case 0xd0: case 0xd8: wi_f64(i, 0); return 1;
+            case 0xe0: i->o = b->hprof; return 1;
+            case 0xf0: wi_u8(i, 0); return 1;
+            }
+        if (lev == L_TlHolder) switch (off) {
+            case 0x130: wi_str(i, ""); return 1;
+            case 0x140: case 0x150: wi_str(i, "0"); return 1;           /* DAT_180cf7cd4 */
+            case 0x138: case 0x148: case 0x158: wi_i32(i, 0); return 1;
+            }
+        return 0;
+    }
+    if (kind == NK_ASSY && lev == L_TlAssembly) switch (off) {
+        case 0x48: wi_i32(i, t->num); return 1;
+        case 0x78: wi_bytes(i, b->hid, 16); return 1;
+        case 0x60: wi_bytes(i, b->tid, 16); return 1;
+        case 0x4c: wi_i32(i, b->e->mgroup); return 1;
+        case 0x50: wi_i32(i, t->dia_off); return 1;
+        case 0x54: wi_i32(i, t->len_off); return 1;
+        case 0x90: wi_f64(i, t->oal); return 1;                       /* OnSetMainTool, adjusted: Stickout = OverallLength */
+        case 0x58: wi_u8(i, 1); return 1;                             /* SetAsDefaultAssembly(true) */
+        case 0xa0: wi_f64(i, 0); return 1;                            /* MaxRamp: not set by Initialize (undefined in Mastercam): 0, user decision TLA-1 */
+        }
+    if (kind == NK_OPP) {
+        if (lev == L_TlOpParams && off == M_COOL) { i->o = nb_object(b, NK_COOL, L_TlCoolant, CH_COOLANT); return i->o != NULL; }
+        const TF *f = tf_find(TF_OPP, lev, off);
+        return f ? wi_tf(i, f, t) : 0;
+    }
+    if (kind == NK_COOL && lev == L_TlCoolant && off == 0x48) {     /* 21 x i32: the row, else TlCoolant() (8, then 2 / 0 x 10) */
+        int32_t v[21];
+        if (L->cool_row) memcpy(v, L->cool, sizeof v); else { v[0] = 8; for (int k = 1; k < 21; k++) v[k] = k & 1 ? 2 : 0; }
+        int16_t os; memcpy(&os, b->e->block + 0x50, 2); v[0] = os;   /* op_tool_info +0x50 = IsOldStyle (TlToolMill::GetOpToolInfo, spec 10.2) */
+        wi_bytes(i, v, sizeof v); return 1;
+    }
+    if (kind == NK_GRADE && lev == L_TlToolGrade && off == 0x48) { wi_bytes(i, L->grade_mfr, 16); return 1; }   /* SetManufacturer(col 3) */
+    if (kind == NK_PROF && lev == L_TlProfile && off == M_SEGS) { uint8_t z[4] = { 0 }; wi_bytes(i, z, 4); return 1; }   /* no segments */
+    return 0;
+}
+static WO *nb_object(NB *b, int kind, int leaf, int chain) {
+    if (chain < 0) return NULL;
+    WO *o = wo_new(b->w, leaf);
+    for (int k = 0; CHAIN[chain].lv[k] >= 0; k++) {
+        int lv = CHAIN[chain].lv[k], sc = y17_schema(lv); const FD *fd = layout_of(lv, sc);
+        if (!fd || o->nlv >= 8) return NULL;
+        WL *L = &o->lv[o->nlv++]; L->lev = lv; L->schema = sc;
+        for (; fd->k != W_END; fd++) if (!nb_item(b, kind, lv, wl_add(L, fd->k, fd->off))) return NULL;
+    }
+    return o;
+}
+
+const char *part_tools_add_why(int r) {
+    switch (r) {
+    case PTN_YEAR: return "the part's tool archive is not a Mastercam 2017 one (the X9 / 2018 objects of a library tool: NOT DECODED)";
+    case PTN_OLDLIB: return "its tool library is older than version 18 (the old TlToolMill row layout: not ported)";
+    case PTN_PROFILE: return "the library tool has a stored profile (TlProfileData: not built here)";
+    case PTN_OPTYPE: return "the library tool has more than 16 TlToolToTlOpType rows (not kept here)";
+    case PTN_OPP: return "the library tool has no op params row (TlToolMill()'s default op params FUN_180762b60: NOT DECODED)";
+    case PTN_CLASS: return "its tool class has no 2017 layout here";
+    case PTN_SLOT: return "its slot is already in the part's tool archive";
+    }
+    return "not added";
+}
+
+int part_tools_add(const uint8_t *rec, size_t n, int major, PtNew *nw, int nn, double tol, uint8_t **out, size_t *outn) {
+    WM w; size_t start; int added = 0;
+    *out = NULL; *outn = 0;
+    if (w_parse(&w, rec, n, &start)) { wm_free(&w); return -1; }
+    int y17 = major == 0x13;
+    for (int a = 0; a < w.nall && y17; a++)                  /* the archive's classes must carry the 2017 schemas */
+        for (int l = 0; l < w.all[a]->nlv; l++) if (y17_schema(w.all[a]->lv[l].lev) != w.all[a]->lv[l].schema) y17 = 0;
+    for (int k = 0; k < nn; k++) {
+        PtNew *e = &nw[k]; const Tool *t = e->t; const TlLib *L = &t->lib;
+        int cls = class_of_type(t->type), ch = cls >= 0 ? chain_of(cls) : -1;
+        e->result = !y17 ? PTN_YEAR : L->ver < 18 ? PTN_OLDLIB : L->nprof ? PTN_PROFILE : L->nopty > 16 ? PTN_OPTYPE
+                  : !L->op_class ? PTN_OPP : ch < 0 || CHAIN[ch].kind != K_TOOL ? PTN_CLASS : 0;
+        for (int s = 0; s < w.nslots && !e->result; s++) { int32_t v; memcpy(&v, w.slots + 20 * s, 4); if (v == e->slot) e->result = PTN_SLOT; }
+        if (e->result) continue;
+        NB b; memset(&b, 0, sizeof b); b.w = &w; b.e = e; b.t = t; b.L = L;
+        new_guid(b.tid); new_guid(b.hid); new_guid(b.aid);
+        /* the TlToolMill reader's shank rule (FUN_1807dd800, after the tool material): type 2 stays when |arbor - shoulder dia| >= tol or
+           |arbor - neck| >= tol; another type becomes 1 when taper length >= tol and arbor - shoulder dia >= tol; else type 0, taper length 0 */
+        b.sh_type = t->shank_type; b.sh_taper = t->taper_len;
+        if (b.sh_type == 2 ? !(fabs(t->arbor_dia - t->shoulder_dia) >= tol || fabs(t->arbor_dia - t->neck_dia) >= tol)
+                           : !(t->taper_len >= tol && t->arbor_dia - t->shoulder_dia >= tol)) { b.sh_type = 0; b.sh_taper = 0; }
+        else if (b.sh_type != 2) b.sh_type = 1;
+        int opleaf = L->op_class == 2 ? L_TlMillingOpParams : L->op_class == 3 ? L_TlHolemakingOpParams : L_TlOpParams;
+        b.op = nb_object(&b, NK_OPP, opleaf, chain_of(opleaf));
+        int want_mfr = t->has_mfr && L->mfr_row;
+        if (want_mfr) b.mfr = nb_object(&b, NK_MFR, L_TlManufacturer, chain_of(L_TlManufacturer));
+        if (L->has_grade) b.grade = nb_object(&b, NK_GRADE, L_TlToolGrade, chain_of(L_TlToolGrade));
+        b.tprof = nb_object(&b, NK_PROF, L_TlProfile, CH_PROFILE); b.hprof = nb_object(&b, NK_PROF, L_TlProfile, CH_PROFILE);
+        WO *T = b.op && b.tprof && b.hprof && (b.mfr || !want_mfr) && (b.grade || !L->has_grade) ? nb_object(&b, NK_TOOL, cls, ch) : NULL;
+        WO *H = T ? nb_object(&b, NK_HOLDER, L_TlHolder, chain_of(L_TlHolder)) : NULL;
+        WO *A = H ? nb_object(&b, NK_ASSY, L_TlAssembly, chain_of(L_TlAssembly)) : NULL;
+        if (!A) { e->result = PTN_CLASS; continue; }        /* the objects made so far stay in w.all (freed), not in the item list */
+        /* the default holder's outline: one TlHolderSegment {d, d, h} = (0,0)-(d/2,0), (d/2,0)-(d/2,h), (d/2,h)-(0,h) (spec 5) */
+        {   double r = t->is_metric ? 25.0 : 1.0, h = t->is_metric ? 25.0 : 1.0;
+            double xy[3][4] = { { 0, 0, r, 0 }, { r, 0, r, h }, { r, h, 0, h } };
+            WI *si = w_item(b.hprof, L_TlProfile, M_SEGS);
+            si->v = xmalloc(sizeof *si->v * 3); si->nv = 0;
+            for (int s = 0; s < 3; s++) si->v[si->nv++] = new_line(&w, y17_schema(L_TlObject), xy[s]);
+        }
+        WO *obj[3] = { A, T, H }; const uint8_t *key[3] = { b.aid, b.tid, b.hid };
+        w.item = xrealloc(w.item, sizeof *w.item * (w.nitem + 3));
+        for (int q = 0; q < 3; q++) { memcpy(w.item[w.nitem].key, key[q], 16); w.item[w.nitem].o = obj[q]; w.nitem++; }
+        /* the slot map (std::map<long, TlID>: slot order) */
+        w.slots = xrealloc(w.slots, (size_t)(w.nslots + 1) * 20 + 1);
+        int at = w.nslots;
+        for (int s = 0; s < w.nslots; s++) { int32_t v; memcpy(&v, w.slots + 20 * s, 4); if (v > e->slot) { at = s; break; } }
+        memmove(w.slots + 20 * (at + 1), w.slots + 20 * at, (size_t)(w.nslots - at) * 20);
+        memcpy(w.slots + 20 * at, &e->slot, 4); memcpy(w.slots + 20 * at + 4, b.aid, 16); w.nslots++;
+        e->result = PTN_OK; added++;
+    }
+    WW o; memset(&o, 0, sizeof o);
+    ww_put(&o, rec, start);
+    w_emit(&w, &o);
+    wm_free(&w);
+    *out = o.b; *outn = o.n;
+    return added;
 }

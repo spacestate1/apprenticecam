@@ -33,6 +33,7 @@ int pf_page_dialog(int slot);           /* the template dialog of page SLOT for 
 int pf_active(int slot);                /* the page is drawn from its template */
 int pf_ctls(PfShown *out, int cap);     /* the shown page's controls in template (draw) order */
 void pf_set(int id, double v);          /* an edit committed (v) / a check toggled (v 0/1) / a radio clicked / a combo index */
+void pf_focus(int id);                  /* an edit / combo got the focus, a radio / check box was clicked (the 2D HST page pictures) */
 void pf_reset(void);                    /* a new dialog: no edits */
 /* Engrave's push-button sub-dialogs 1804 / 1805 / 1806 / 1807 / 10502 (cui_opdlg.c; a page button's pf_set opens one): while open,
    pf_ctls / pf_set work on its controls; OK runs its DDV (0 + msg: stays open), Cancel restores the edits made in it */

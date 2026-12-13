@@ -38,4 +38,15 @@ int part_tools_write(const uint8_t *rec, size_t n, PtEdit *ed, int ned, uint8_t 
    does not parse; -2 rolled back (*OUT NULL; the TL_ID records TL_DELETE already took stay deleted, as in Mastercam). */
 int part_tools_delete_mgroup(const uint8_t *rec, size_t n, int32_t mgroup, int (*tl_delete)(void *ctx, int32_t slot), void *ctx,
                              uint8_t **out, size_t *outn, int32_t **slots, int *nslots);
+/* LT-1 (spec 13): library tools added to the part here (Up, FUN_18087bc00) written into the archive as Mastercam's Up + TlMgr::Serialize
+   store them: per tool its TlAssembly (default holder assembly of SetupNewAssembly), main tool (its .tooldb rows, Tool.lib), "Default
+   Holder", op params with the embedded coolant, TlManufacturer, and the slot-map entry. T = the tool, BLOCK = its TL_ID body as written
+   (0x288 bytes: the TlTool level's GetOpToolInfo), SLOT / MGROUP = the TL_ID record's +0x2cc / +0x274. MAJOR = the file's major version
+   (0x13 = 2017 only; the archive's classes must carry the 2017 schemas), TOL = the system tolerance (the reader's shank rule).
+   RESULT: PTN_OK added, else a PTN_* reason (part_tools_add_why). Returns the number added (*OUT / *OUTN = the record body rebuilt, as
+   part_tools_write), -1 when the archive does not parse. */
+enum { PTN_OK = 1, PTN_YEAR = -3, PTN_OLDLIB = -4, PTN_PROFILE = -5, PTN_OPTYPE = -6, PTN_OPP = -8, PTN_CLASS = -9, PTN_SLOT = -10 };
+typedef struct { const Tool *t; const uint8_t *block; int32_t slot, mgroup; int result; } PtNew;
+int part_tools_add(const uint8_t *rec, size_t n, int major, PtNew *nw, int nn, double tol, uint8_t **out, size_t *outn);
+const char *part_tools_add_why(int result);
 #endif

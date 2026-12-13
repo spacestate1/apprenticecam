@@ -1914,8 +1914,8 @@ driver's wiring, with the sources it follows:
 | after the blocks | eg_rough_resort (Knachsortieren && !KAbrWegZusammen, C/D/Z), spike filter slots 0..9, depth cuts (SpantZustellung), block order / headers / final copy | FUN_00528688, FUN_00518574, FUN_005299e8, FUN_0050d1a4 / FUN_0050d074 / FUN_00499380 |
 | read back | per tool block (0x01 .. 0x09) the 0x0a..0x0d records -> eg_lg1_to_moves (sec. 8) | FUN_18005ddf0 / FUN_18005ccc0 / FUN_180041910 |
 
-Refused (an error text, no toolpath): remachining, wrapping, XY stock to leave (its overlap / radius adjustment is decoded in
-engrave.md 3.2 but not wired), tool types 13 / 17, the depth warning dialog 1808, KorrekturVerf for "on top" with a 0 deg tool,
+Refused (an error text, no toolpath): remachining, wrapping (XY stock to leave: wired since, engrave.c l.116-124 - stock_to_leave.md 2; decoded in
+engrave.md 3.2), tool types 13 / 17, the depth warning dialog 1808, KorrekturVerf for "on top" with a 0 deg tool,
 the corner tool's undefined / unreached cases (sec. 4.9: B read beyond its records, > 45000 corner contours, a hatch ending in
 0x0b), roughing S / A / B (unreachable, sec. 6) and the C / D undefined case (sec. 6.7), depth-cut ramps (SpantEintWi < 90 with a ramp,
 FUN_004f9824), the precompute's undefined cases (sec. 3.7: the i16 count wrap, a first segment needing the never-set start id,

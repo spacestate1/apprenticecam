@@ -409,7 +409,8 @@ every 0.01 in; Mastercam's plunges / long links are its own):
   used, no marks against a drop without contact); one global pass instead of the row bookkeeping; which end a chain starts from;
   ToolShaftRadius = D / 2; MinHorizontalChange = StepMinHorizontalChange's default 0.003 (scallop.md 1); the pass order (nearest start,
   each pass in the net's direction, Other Way reverses) and SAFE links; straight moves between pass points.
-- Refused: offsets, Overthickness, non-ball tools, unequal XY / Z stock, Zigzag, and hst_grid_open's (Down / Up Mill, approximate start
+- Ported: bull-nose tools and unequal XY / Z stock (2026-12-10, stock-leave): the profile is FUN_18013e330(FUN_18013e200(ToolShaftRadius, corner), .., ToolThicknessZ) - shaft and corner both + Z, ToolShaftRadius = UnAdjusted + XY - Z (hst_linker.md 11.2); FUN_18013e200 sets the tool type +0x10 = 1 (corner 0), 3 (corner = shaft), else 2 (bull): only type 1 takes FUN_180253d20's |dz| test, so a bull runs the ball's step tests. Contact normal: (0, 0, 1) on the flat, (tube centre - contact) / corner on the torus (FUN_1802538d0 segment 0); contact height corner x (1 - n_z). The drop: ours, the exact bull drop (pc_bull_tri: facet touching point, vertex, edge by golden section on the concave lift), as the ball drop (FUN_180222a90 NOT DECODED); checked against a dense sampling (20000 random triangles, worst 0.00046 = the sampling step) and a corner 1e-7 below the ball giving the ball's 240 moves. Flat tips (corner + Z <= 0) stay refused.
+- Refused: offsets, Overthickness, flat tools, Zigzag, and hst_grid_open's (Down / Up Mill, approximate start
   point, contact angles other than 0..90, Use Z depths). S7: check surfaces are meshed with the drive (style 6 -> 0x172c = 0, FUN_180258310(2),
   surface_selection.md 8.1; warning 287); containment = every chain of the op (8.2). Not read: rest surfaces, the trim to boundaries other than the
   containment (cut as hst_grid_pass does).

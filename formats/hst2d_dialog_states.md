@@ -101,4 +101,34 @@ no effect in Mastercam too: now live (pf_honoured DCT).
 - Tool diameter 3561: OnKillfocusToolDiameterEdit 0x180889020 = Recalc(D) + op tool D + UWM_TOOL_CHANGED (HSTRecalculateValues)
   + UpdateDbTool. Ours keeps 3561 read-only (cui_toolpage.c: UpdateDbTool / regen_ops_for_tool NOT DECODED), so not reachable.
 
-## 8. Page pictures (item 4.11) - not done (time).
+## 8. Page pictures (item 4.11) - DONE (branch leftovers, 2026-12-10)
+
+Message maps read from mcmill.dll: the static AFX_MSGMAP_ENTRY tables (2784: 0x180343490), or the run-time ones the decompiler shows
+as `_DAT_` writes (3205: FUN_180166400 l.251225, table 0x180467220; 2826: l.274040-274160, table 0x180474a60). The one-instruction
+EN_SETFOCUS handlers (`mov edx, id; jmp setter`) were disassembled (objdump on the DLL). Record = op + 0x68; the pages hold the op at
+page pointer +0x1560 + 0x20f0. Ported in core_ui cui_opdlg.c (pf_pic, pf_pic_event, pf_focus); the Qt front end calls pf_focus on a
+template edit / combo's FocusIn and on a click of the selected radio (the BN_CLICKED a click on it still sends); test step `pffocus:ID`.
+
+| page | static | rule (source) |
+|---|---|---|
+| 2784 Peel Cut Parameters (HSTPeelTrochoidalPage) | 617 | InitPage FUN_180179370 l.262939: 0xb20. Setter FUN_18017a980 (+0x14a80). EN_SETFOCUS: 953 0x7937, 616 0xb23, 625 0xb24, 623 0xb25, 3200 0x1ef, 618 0xb2e, 615 / 2078 0xb2f, 3198 / 3199 0x7940. BN_CLICKED: 633 0xb2b (FUN_180179fa0), 631 0xb2c (FUN_18017a5f0), 634 0xb2d (FUN_18017a690), 1447 0xb24 (FUN_180179ff0), 1452 0xb25 (FUN_18017a030). OnSetActive FUN_18017a6e0 does not touch it |
+| 3205 Dynamic Mill / Dynamic Contour Cut Parameters | 617 | Setter FUN_180168a20 (+0x18f40). Base FUN_180168ad0 (MapToDlg FUN_180167720 l.251829; set-focus of 1310 / 927 / 928 / 3328 and 3328 CBN_SELCHANGE FUN_180167cf0): flag +0x7050 = style 0 and record 0x1567 (From outside): style 0 with record 0x17b8 (rest) 0x6411, style 2 0x640b, else 0xcbb; flag clear: 0x6410 / 0x640b / 0xcba. Set focus: 953 0x640f (style 0 with 0x17b8) else 0xcb7; 2078 / 615 / 3242 style 2 0x640d else 0xcbf; 3199 / 3198 0x640e / 0xcc0; 3200 0xcb9; 616 0xcb8; 986 / 3205 and clicks 3203 / 3204 0x640a / 0xcbc; 3202 (set focus FUN_1801687f0, CBN_SELCHANGE FUN_180168480) by its index (record 0x16b9): != 0 0x640c / 0xcbe, 0 0x640b / 0xcbd (style 2 first) |
+| 3205 | 3329 | FUN_180166d30 l.251506-251540: shown for style 2 only, 0xb2 Left / 0xb5 Right (record 0x5d2); FUN_180167cf0 l.251948 on a change |
+| 2833 Peel / Blend Finish Passes | 617 | FUN_180149450 l.231140: style 4 0x7934, else 0xb28 (once, at the first map) |
+| 3299 Contour Wall | 3305 | HSTCtourWallPage::InitPage 0x18015ced0: SetTransparent, 0xc0c0c0, 0x6403 |
+| 2826 Area Mill Transitions (HSTRoughTransitionPage) | 1009 | SetControlBitmap FUN_18018af80 (index +0x1580; 0 0x6478, 1 0x6480, 2 0x6481, 3 0x6483, 4 / 7 0x6482, 5 0x6479, 6 0x647a; transparent, InitPage l.274223). OnSetActive l.274458: index = (helix radio +0x6ba8 == 0), +0x6ba8 = (record 0x15ca == 1). Set focus: 1005 ramp 2 / helix 5, 1006 3 / 6, 1007 4 / 7 (LAB_18018ada0 / ad40 / ad60); 1004 / 1008 back to the base when the index is > 1. Clicks: 25173 Profile ramp 1 (FUN_18018a9a0), 25164 Entry helix 0 (FUN_18018a8e0), 25168 / 25161 the base when > 1 |
+
+Inferred / ours: 2784's InitPage is taken to run once per dialog (0xb20 at the open; whether it runs again later: NOT DECODED); 3205's
+base picture is recomputed at each activation of the page (MapToDlg = the page's load, inferred). The guard `index != 8` of
+FUN_18018af80 is ignored (the start value of +0x1580: NOT DECODED, the ctor FUN_180189d50 does not set it). Windows' own focus on a
+page's first tab stop at activation is not modelled. The keyed (transparent) pictures 0x6403 / 0x6478-0x6483 were added to
+tools/extract_icons.py KEYED: an icon pack built before 2026-12-10 lacks their _BMPK_ files (the frame is drawn blank until the pack is
+rebuilt). The video's value-dependent stock picture (379 2908, BtVxIGBvNmo 04:34) already followed 927 / 928 (SetStockToLeaveBmp,
+pp_stock_bmp): scene hst_pic_area checks it. Not done: 379's 2215 / 2217 (FUN_180189610 l.273550: 2217 by the corner rounding group
+0x6344 and its argument - 0x462 off, 0x45f / 0xccf / 0xcce; its callers not traced).
+
+Scenes (op suite): hst_pic_peel, hst_pic_dctour, hst_pic_dyn, hst_pic_area. Re-blessed (only added `tctl pic` lines, and our "Unverified (ours)" statics renumbered
+91041 -> 91042 / 91042 -> 91044 because the new picture statics come first): dyn_chopt_avoid, dyn_tipcomp, gen_dynamic_contour,
+gen_dynamic_mill, gen_peel_mill, hem_dyn_tool, pw_area_mill, pw_dynamic_contour, pw_dynamic_mill, pw_peel_mill, rt_area_b9_cut,
+rt_area_helix, rt_area_skip, rt_area_skip_all, rt_area_trans, rt_blendmill_finish(_2p / _alldepth / _depth), rt_dctour_b9_pages,
+rt_dctour_hst, rt_peel_finish(_2p / _depth / _last / _two).

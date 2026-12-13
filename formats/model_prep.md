@@ -190,7 +190,7 @@ cui_modelprep.c's frame (mp_start / picks / dialog 1428 / mp_ok -> mp_replace = 
 - Prompt sld 813 "Select feature to be modified or removed: \n- Click to select a single face\n- Double-click to select a feature\n-
   Ctrl-click to select all holes with a matching diameter"; a click toggles the face (FUN_1801eb0e0; the first face: FUN_1801ec350 dialog
   1428 whatever the option; another body -> sld 836 "All faces must be from the same solid body", caption 906 "Modify feature"); Ctrl
-  FUN_1801ec900 (hole diameter test FUN_1801ec810 NOT DECODED); double click = the feature (FUN_1801eaac0 / FUN_1801ea8d0 NOT DECODED).
+  FUN_1801ec900 (hole radius test FUN_1801ec810: sec. 9.2.6, ported); double click = the feature (FUN_1801eaac0 / FUN_1801ea8d0: sec. 9.2.7).
 - Apply FUN_1800ff360 (OK 0x908, Apply 0x90a, Enter): 0 Create body FUN_1800ff070 (sld 838; PK_FACE_make_solid_bodies 0x46a3 / retry 0x46a1
   -> new import-style solids, the original untouched; failure sld 840 / caption 839); 1 Remove FUN_1800ffb70 (PK_FACE_delete_2 heal 0x46a4 /
   retry 0x46a1, solid pieces united back, sheets deleted; failure sld 812 "Could not complete removal" / caption 811 "Remove Feature";
@@ -200,7 +200,8 @@ cui_modelprep.c's frame (mp_start / picks / dialog 1428 / mp_ok -> mp_replace = 
   Remove and create body and Create body: PORTED 2026-12-07 (branch mf-remove-create; MP-12 answered: OCCT stand-in, sec. 9.2.1-9.2.3):
   the original healed by the Remove path + committed as option 1 (toolpaths re-checked the same way), the feature bodies (Boolean
   differences of the healed body and the original) added as new import-style bricks at the main level / solid colour; Create body adds
-  them only. Differences from Parasolid: PENDING MF-1..MF-3. Still NOT DECODED: double click feature pick, Ctrl matching holes.
+  them only. Differences from Parasolid: MF-1..MF-6 (answered). Ctrl matching holes, the other-body message 836 and the set toggle:
+  ported 2026-12-09 (sec. 9.2.6); the double-click feature pick: decoded, NOT PORTED (sec. 9.2.7, MF-7).
 
 ### 8.4 Find Features, Optimize, Repair Small Faces (decoded, NOT PORTED - MP-15 / MP-13 / MP-14)
 
@@ -329,10 +330,10 @@ solidsmodifysolidfeaturemanagerview)
     with check = 1 and an empty list -> FUN_1801ec350 pre-check (dialog 1428) on the face's body, whatever the option (Keep history and
     exit ends the command: local_3288). A face of another body -> message_box_ok(sld 0x344 = 836 "All faces must be from
     the same solid body", caption 0x38a = 906 "Modify feature"). single = 1: the face toggled in the list (FUN_1801ebdc0).
-  - != 0 (Ctrl): FUN_1801ec900 (r_apps.c 13718): FUN_1801ec810 gives the picked face's hole diameter (NOT DECODED further); every face
-    of the body with FUN_1801ec810 true and |d - d0| < tol is toggled in; then FUN_1801ec630 = FUN_1801ec350 pre-check.
+  - != 0 (Ctrl): FUN_1801ec900 (r_apps.c 13718): FUN_1801ec810 gives the picked face's hole radius (sec. 9.2.6); every face
+    of the body with FUN_1801ec810 true and |r - r0| < tol_exref goes through FUN_1801ebdc0 (sec. 9.2.6); then FUN_1801ec630 = the pre-check.
   - Double click (event 0x800 right after a 0x2000 on face F): FUN_1801eb0e0(F, single = 1) (undo the first click's toggle) then
-    FUN_1801eb0e0(F, single = 0) = the whole feature: FUN_1801eaac0 / FUN_1801ea8d0 (feature recognition from the face) - NOT DECODED.
+    FUN_1801eb0e0(F, single = 0) = the whole feature: FUN_1801eaac0 / FUN_1801ea8d0 (feature recognition from the face) - sec. 9.2.7.
   - A history-tree pick (event 0x8000, code 0x2f) -> FUN_1801ec010: sld_add_all_color_sel(list, body, 1) (the faces of the picked
     operation) then the pre-check FUN_1801ec630.
 - Panel events (0x200, code ev+0x158): 0x908 OK -> FUN_1800ff360 then leave; 0x909 Cancel -> leave; 0x90a Apply -> FUN_1800ff360,
@@ -461,6 +462,94 @@ scratch copy mf-remove-create/ff720.txt; r_blend.c 3540-3689 is Ghidra's text of
   the operation.
 
 --------------------------------------------------------------------------------------------------------------------------------
+#### 9.2.6 The picks: click, Ctrl, the empty Apply (decoded + ported 2026-12-09, branch mf-picks)
+- Sources: r_apps.c FUN_1801eb0e0 / FUN_1801ebdc0 / FUN_1801ec900 / FUN_1801ec810 / FUN_1801ec630; mp_d5.c FUN_180066b70; mp_d6.c
+  FUN_180066c10; r_blend.c FUN_1800ff360 / sld_modify_feature; objdump of mcgeomsld.dll 0x180100350-0x180100c00 (the call sites' arguments,
+  scratch copy mfpick/mf.a.txt with the import names).
+- Event 0x2000 (a face): ev field local_2fb8 == 0 -> FUN_1801eb0e0(sel, face, list, single = 1 (r9b), check = 1) (0x1801006f8-0x180100714);
+  != 0 (Ctrl) -> FUN_1801ec900(face) (0x1801006f1).
+- FUN_1801ebdc0(set, list) - every face toggle goes through it: if EVERY face of the set is already in the list, all of them are removed
+  (unhighlighted); otherwise the faces not yet listed are added (the listed ones stay). One face = a plain toggle. Ported: cui_modelprep.c
+  mp_toggle_set (mp_toggle_face = a set of one).
+- FUN_1801eb0e0 with check = 1: an empty list -> the FUN_1801ec350 pre-check (dialog 1428) on the face's body, whatever body it is; a
+  non-empty list and a face of another body (PK_FACE_ask_body differs) -> message_box_ok(sld 836 "All faces must be from the same solid
+  body", caption 906 "Modify feature"), nothing toggled. Ported (mp_mf_pick): every solid / session body is pickable in Modify Feature
+  (the other Model Prep commands keep their one-body filter); a pick on another body with faces listed shows 836, with none listed the
+  pick takes that body (mp_take_solid: dialog 1428 / Remove History as for the first pick).
+- FUN_1801ec900 (Ctrl): r0 = FUN_1801ec810(picked face) - false -> nothing at all (no pre-check). The body = the list's first face's
+  body (a non-empty list: even when the picked face is on another body - no 836 here) or the picked face's (empty list). Every face of
+  that body (PK_BODY_ask_faces) with FUN_1801ec810 true and |r - r0| < tol_exref is collected; the set goes through FUN_1801ebdc0; a list
+  that was empty and is not now -> FUN_1801ec630 (= the FUN_1801ec350 pre-check on that body; Keep history and exit empties the list).
+  restore_cursor. Note: r and r0 are PK_CYL_ask radii (Parasolid metres) compared with tol_exref (the system tolerance as stored);
+  ported as is (mp_mf_ctrl: radii / (1000 metric, 39.37007874015748 inch) against cfg_sys_tol).
+- FUN_1801ec810(face, &r): PK_FACE_ask_oriented_surf -> PK_CYL_ask must succeed (a cylinder), the orientation flag 0 (the face normal
+  against the surface's: Parasolid's cylinder normal points away from the axis, so a face pointing towards it - a hole), and
+  FUN_180066b70(face) false; r = the PK_CYL_sf_t radius (+0x48). FUN_180066b70 = no loop of the face has PK_LOOP_ask_type 0x1526
+  (FUN_180066c10; the winding loop of a face that goes all the way round a periodic surface) - so a hole face is taken only when it is a
+  full turn. Ported: sld_modelprep.cpp mpk_hole_radius / mpk_hole_radii (OCCT: a cylinder face whose normal points to the axis, as
+  mpk_holes; full turn = the face's u range >= 2 pi).
+- FUN_1800ff360 with an empty list returns at once (LAB_1800ff6e3): no message, the command goes on. Ours had "No faces selected" (not a
+  Mastercam string; the TODO item of 2026-12-07) - now nothing for Modify Feature.
+- Qt: the click passes Shift (1) / Ctrl (2) (mainwindow.cpp, as Constant Fillet's Shift); script step mppickc:x,y,z = a Ctrl-click.
+  Scenes (solid): mp_modfeat_ctrl (empty OK, Ctrl on a plane face, two r 5 holes added / removed as one set, r 3, Remove of three),
+  mp_modfeat_body (836 on a second solid, then the second solid taken once the list is empty).
+- Not ported here: the history-tree pick (event 0x8000, code 0x2f -> FUN_1801ec010: sld_add_all_color_sel(list, body, 1) = the faces
+  carrying the picked operation's colour tag, then the pre-check) - our Solids manager offers no op pick while Model Prep runs. The panel's
+  option change 0x90b from Create body to Remove / Remove and create body runs FUN_180100230 (the same pre-check on the listed faces'
+  body): ours asks dialog 1428 at the first pick whatever the option (as FUN_1801eb0e0 does), so the body is already a brick by then.
+
+#### 9.2.7 Double-click: the whole feature (decoded + ported 2026-12-09, branch mf-picks; MF-7 answered (a))
+- Event flow (disasm 0x1801008a8-0x1801008fc): event 0x800 right after a 0x2000 on face F (not Ctrl): FUN_1801eb0e0(F, single = 1,
+  check = 1) (undoes the click's toggle), then FUN_1801eb0e0(F, single = 0, check = 1). Event 0x800 with no such face -> select_ent_univ;
+  nothing selected -> FUN_1800ff360 (Apply).
+- FUN_1801eb0e0 single = 0: clear the boundary lists (sel+0x10 boundary loops, sel+0x38 boundary edges) and FUN_1801eaac0(F) (clears
+  the visited fins sel+0x60 and visited loops sel+0x88, then FUN_1801eab10(F)); if any boundary loop or edge was found ->
+  FUN_1801ea8d0(F, body, out) - false -> nothing; then out goes through FUN_1801ebdc0 (no boundary at all -> an empty set: nothing).
+- FUN_1801eab10(face) (recursive flood, disasm 0x1801eab10-0x1801eae6c): for each loop (PK_FACE_ask_loops) and each fin of it
+  (PK_LOOP_ask_fins): the fin is marked visited; mate = PK_FIN_ask_next_of_edge(fin) (the fin on the other face); mate already visited
+  -> skip, else mark it; mloop = PK_FIN_ask_loop(mate); mloop already visited -> skip, else mark it. If mloop is an inner loop
+  (FUN_1801eae70: PK_LOOP_ask_type 0x1525 or 0x1529) -> mloop is a boundary loop (the feature sits in a hole of that face), not crossed.
+  Else FUN_1801eb440(mloop, mate) true -> not crossed (it added boundary edges); else the face of mloop (PK_LOOP_ask_face) is crossed into.
+  After the loops: FUN_1801eab10 on every face crossed into.
+- FUN_1801eb440(mloop, mate) (disasm 0x1801eb440-0x1801eb79c): NF = the face of mloop, E = the mate's edge. nb = FUN_1801f2aa0(NF)
+  (PK_FACE_identify_blends(1, {NF}, 0x56e0, opts {6, 0x56cc, .., 0x2198, tol 1e-6, 0x5e60, .., 0x5f0a, 0x62b6, 0x637f, 0x6389}) finds a
+  blend containing it) AND PK_EDGE_is_smooth(E, 1 degree = 0.017453292519943295). For every other fin i of mloop (index of the mate = m):
+  face2 / loop2 across it; if face2 is a blend (FUN_1801f2aa0): its edge must be smooth (1 degree) and FUN_1801eb380(NF, face2, edge)
+  false; else: nb false. Then loop2 an outer loop (FUN_1801eaeb0: type 0x1524 or 0x1528) -> i recorded under loop2 (FUN_1801ea650:
+  per loop2, the fin indices in order). FUN_1801eaef0(records, m, nfins): over the records (last loop2 first), pairs of consecutive
+  indices (and the last with the first): a < m < b with b - a - 1 the smallest, or a wrapped pair (a >= b) with (a < m or m < b) and
+  b - a + nfins the smallest (strict <). Found -> the edges of mloop's fins strictly between a and b (cyclic; the mate's edge among them)
+  and the edges of loop2's fins strictly between mate(fin b) and mate(fin a) (PK_FIN_ask_next_in_loop from mate(b) until mate(a)) are
+  boundary edges (FUN_1801ea860: added once each); returns true.
+- FUN_1801eb380(NF, face2, edge): both PK_FACE_ask_surf + PK_ENTITY_ask_class -> FUN_180063380(edge, NF, class NF, class face2):
+  FUN_1800610c0(edge, NF, &other, a[2], b[2]) must be true, then face2's class: 0xfa2 cylinder -> b[1]; 0xfa4 -> true; 0xfa5 torus ->
+  a[1]; 0xfa6 B-surface -> true; 0xfa7 blend -> a[1]; other -> false; and NF's class: cylinder -> b[0]; 0xfa4 / 0xfa6 -> true; torus /
+  blend -> a[0]; other -> false.
+- FUN_1800610c0(edge, face, &other, a[2], b[2]) (disasm 0x1800610c0-0x180061598): PK_EDGE_ask_faces = 2 (ordered: face first; other =
+  the second), PK_EDGE_ask_fins = 2 (ordered: the fin on face first); each fin's PK_FIN_ask_geometry interval [lo, hi] (sorted); tolerance
+  per fin = |hi - lo| x 0.001; at t = lo, lo + 0.5 (hi - lo), hi of each fin's own interval: PK_FIN_find_surf_parameters -> (u, v) on
+  its face; a[k] = u stays within the tolerance of the first sample, b[k] = v does; after each sample PK_EDGE_is_smooth(edge, 1 degree)
+  must hold (else false). So a[k] / b[k] = the edge runs along a u = const / v = const line of face k.
+- FUN_1801ea8d0(F, body, out): the edges of every boundary loop (PK_LOOP_ask_edges; an error -> false) join the boundary edges (unique);
+  PK_BODY_find_facesets(body, n, edges, {1, 0x3e22, 0, 1 seed = &F, 0}, &sets); the body's face count <= the first set's count (the
+  whole body) -> false; else every face of every set goes to out; out empty -> false.
+- Ported (MF-7 (a)): sld_mpedit.cpp mpe_feature_faces (MfTopo / MfWalk: eab10, eb440, the FUN_1801eaef0 search, FUN_1801eb380 /
+  FUN_180063380 / FUN_1800610c0 as mf_eb380 / mf_610c0, then the faceset); cui_modelprep.c mp_mf_eb0e0 (the two FUN_1801eb0e0 calls),
+  a double-click on nothing -> mp_ok (FUN_1800ff360). Qt: the click's last_clicks >= 2 passes 4; script step mppickd:x,y,z = a click then
+  the double. Scenes (solid): mp_modfeat_dbl (through hole -> its wall; again -> off; rectangular pocket -> 4 walls + floor; a plain face
+  -> nothing; Remove -> 49214.601837 = the box with its hole), mp_modfeat_dbl_boss (boss side + cap; Remove and create body -> 50000 +
+  392.699082 = pi 5^2 5), mp_modfeat_dbl_slot (a slot open on the front face: the FUN_1801eb440 search closes it along the front face ->
+  3 walls + floor; the feature body 1600 = 20 x 20 x 4).
+- The OCCT stand-ins (MF-7 (a)): loops = a face's wires (BRepTools::OuterWire outer, the others inner), fins = the wire's coedges in
+  order (BRepTools_WireExplorer), next_of_edge = the same edge on the other face; Parasolid's periodic faces have winding loops (type
+  0x1526) where OCCT has one wire with a seam edge - the seam split off to make two winding pseudo-loops; PK_EDGE_is_smooth = the two
+  faces' normals within 1 degree at samples along the edge; PK_FIN_find_surf_parameters = the edge's p-curve on the face (OCCT's
+  cylinder / torus u, v are Parasolid's); PK_BODY_find_facesets = the faces reachable from F without crossing the boundary edges.
+  PK_FACE_identify_blends has no OCCT equal: a face is a blend when it is a cylinder or torus meeting at least two other faces with
+  smooth (1 degree) edges (MP-6 (b)'s rule); class 0xfa4's surface type is NOT DECODED (between cone and torus): no OCCT face gets it, nor
+  0xfa7 (OCCT has no blend surfaces); spheres / cones / others are "other". PK_EDGE_is_smooth: the outward normals at 5 points along the
+  edge; PK_FIN_find_surf_parameters: the edge's p-curve on the face at the fin interval's start / middle / end.
+
 ### 9.3. Find Features (53626, sld_do_feature_detect 0x1801cfc50; r_ff.c 570-1000)
 
 #### Panel (FUN_1801ce600, ISolidsFindFeaturesManager; BAML solidsfindfeaturesmanagerview; title sld 0x37d = 893 "Find Features")
@@ -531,7 +620,8 @@ scratch copy mf-remove-create/ff720.txt; r_blend.c 3540-3689 is Ghidra's text of
 - Find Features preselection FUN_1800bd290: exactly one visible solid (sld_get_num_solids_visible() == 1) -> it is taken without a pick.
 
 ### 9.5. NOT DECODED (summary)
-- Modify Feature's feature recognition for a double-click (FUN_1801eaac0 / FUN_1801ea8d0) and the hole-diameter test FUN_1801ec810.
+- Modify Feature: the double-click recognition is decoded (9.2.7), its Parasolid calls have no exact OCCT equal (MF-7); the Ctrl hole
+  test FUN_1801ec810 is decoded and ported (9.2.6).
 - Find Features' hole recognition FUN_18005ff70, the blind-hole rule, FUN_180062bb0's dependency ordering, the Cut extrude parameter
   block DAT_1803b97d0.. (dumped bytes in fmem.txt, meaning not mapped), the fillet grouping FUN_1800607f0 / FUN_180060360 in detail,
   sld_array_pick's prompt id.

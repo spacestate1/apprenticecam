@@ -101,7 +101,7 @@ op_force_tool).
   in the Top plane (else a message). Ours: the sheet drawn 25% wider. (The session-only options, our coarse / fine words and our Tip comp prompt: replaced 3.4.)
 - Existing gap seen: a .mcamui project does not keep a Drill op's sort number (no effect on the toolpath; the .mcam save does).
 
-### 3.3 Start Hole decode (2026-12-11; NOT PORTED, greyed)
+### 3.3 Start Hole decode (2026-12-11; ported 3.5 / 3.6; corrections in 3.5)
 bnci_create_zfeed_arcs @1801303f0 (mccore; args ids, n, colour-mask selection 4, depth mode 2, extra diameter, extra depth); per mill / router op with +0x94 = 0 (not dirty):
 1. Walks the op's NCI lines (0x370 each): 1000..1002 = tool change (opcode from 1016, view from 1014, origin 1013, diameter from 20004 else op +0x2e8), 1016 = new opcode /
    pass; 1040..1041 skipped; drill opcodes skipped. FUN_18013a970 = a feed line (gcode 0 / 1) with the same X / Y (< tol) as the previous motion line (FUN_1801327c0:
@@ -135,6 +135,89 @@ full arcs as 'C' points, blanked), Auto Drill's kernel (Basic: FUN_18000d2a0 wit
   ops with an id >= the template's are moved before the first chosen op (list_op_move; disassembly 0x180093d1e-0x180093d9e checked: r14b = 0 when the group was there
   before or holds an op). So in the usual run the new drills stay in the Start holes group and are **not** moved (correcting 3.3 above). The non-associative selected
   colour-4 arcs are deleted, the colour-4 selection cleared, the default group restored.
+
+### 3.5 Start Hole: the NCI walk ported (2026-12-11, branch ops-2d; viewer/start_hole.c)
+`sh_zfeed_arcs` is bnci_create_zfeed_arcs line by line (each step cites decomp lines of the Ghidra dump of mccore 0x1801303f0 and its 48 callees). Oracle:
+`tools/tests/start_hole_oracle.sh` runs `peloader mccore.dll --zfeed SEED N` (tools/peloader/mccore_zf.c): random op lists (opcodes mill / router / drill / no-NCI,
+dirty / missing / failing ops, tool changes with 1016 / 1014 / 1013 / 20004, plunges, rapids, arcs, 1040 blocks) fed to the DLL (GetMainOpList, OpByID,
+bnci_read_section, store_ent, rewrite_ent patched; find_view / world_to_view / view_to_world hooked with a 6-view table of ours) and to the C; the arcs and their two
+floats compared. Seeds 1-3 x 2000: 0 different (19253 / 19948 / 19299 arcs). Red: MUTATE=1 (65 of 300), two code breaks (146 and 811). Not caught: the `<` / `<=`
+boundaries of the rapid-down retract test and pass 2 (the generator never makes equal values).
+**Corrections to 3.3** (from the code): the group's name is "Drill Start Holes" (mcmillres 2540; "Start holes" in 3.3 is wrong); the arc floats are ent +0x40 / +0x44
+(not +0x4c); pass 2's "unless another record ... is as high": the z test is always true, any other record of that place / view / radius stops the copy; Basic sets
+clearance on **and incremental** (op image +0x110 = +0x111 = 1), 2 in / 20 mm; then FUN_180092fa0 sets sheet +0x2f05 = 1, and with it Auto Drill's kernel
+(FUN_18000f6d0 l.12565-12650, FUN_180016890 l.17562-17640) takes each op's retract (absolute) from the highest arc +0x44 and its clearance (absolute, on) from the
+highest +0x40 (or twice the retract when not above it).
+
+### 3.6 Start Hole: the app (2026-12-11, branch ops-2d)
+viewer/core_ui/cui_starthole.c + viewer-qt/src/startholedlg.cpp (dialog 732 at its template positions), the 2D galleries' Start Hole item. Flow as Mastercam:
+FUN_180093540's question (Drill ops with record 0x1302 set, last first; Yes deletes them for good: ops_delete_now; No keeps them and goes on), warning 2542, the
+dialog (tolerance from AutoDril.prm, library = the Tool Manager's), OK: the question again, the NCI of every op (nciw_view, as the save / post), the walk (mode 2),
+full arcs made and blanked, the group "Drill Start Holes" found by name or made under the active toolpath group (mg_named_group; project line MGSH), made the
+default for the new ops, Auto Drill's kernel (autodrill_starthole: the options of FUN_1800936c0 written over AutoDril.prm and saved; Basic no sheet, Advanced the
+sheet), each new op gets record 0x1302 = 1 and the +0x2f05 heights; arcs no op took are deleted (Mastercam: the selected colour-4 arcs that are not associative; ours: "associative" = a point of a made op - guess); a group made now and left empty is undone; the old default group
+back when the group was there before.
+**Refused (NOT PORTED, a message):** any op of the part in a plane other than Top, or an arc in a view other than Top (Mastercam sorts every op by plane,
+FUN_180015db0 with fd302 = 1, and makes arcs in the ops' views with the views table: not ported); To batch (greyed); choosing another library with Select...
+(greyed: the shown library is used).
+**Not checked against Mastercam (no Mastercam run):** the drills made (same Auto Drill kernel as 3.2, which is checked only against mcmill's lists); the arcs'
++0x40 / +0x44 floats are not saved with our arcs (they only feed the heights in the same run, as Mastercam's kernel reads them there); the dialog comment's start
+value (cur_op +6: which op is cur_op there is NOT DECODED: empty); the dialog title's post / NC name parts; with one machine group our Toolpaths manager shows
+the ops flat (the Drill Start Holes group is in the project and the .mcam, not drawn as a sub-group).
+
+### 3.7 Start Hole: the arcs' delete, +0x3a, the Z floats, Select... (2026-12-11, branch ops-2d)
+- **ent +0x3a** = "deleted with its last TP reference": DatabaseRemove (decomp/xformop/xform_assoc.c l.42549-42591) gives each entity named by
+  the removed op's TP records (kinds 9 / 0x2b excluded) tp_inc_tpref -1. If +0x3a is set, +0x38 < 1 and the class is below 0x101, delete_ent
+  removes the entity. It is not a blank: draw_ent tests only sel bit 0x100 (decomp/surfdraw/drawent.c l.52-54). 3.3 / 3.6 called the
+  arcs "blanked": **wrong**. FUN_180092ca0(op, 1) (l.98350-98355) sets +0x3a on every type-4 arc of the colour-4 selection. The arcs are
+  stored with selection 4 (store_ent's short = bnci_create_zfeed_arcs param_3), not blanked.
+- **The run's delete** (l.99180-99187): get_ent from the db_end taken before the walk (local_5360), type 4. An arc goes when
+  +0x3a is set and !ent_is_assoc (core_ext.c l.7080: +0x38 < 1 and +0x54 < 1). A new arc starts with +0x38 = +0x54 = 0 (FUN_1802c5d50). The only
+  references it can get are the kernel's 'C' TP records (FUN_1800115d0 l.13722 init_tp_ent with the arc; store_ent_assoc l.12626) and the
+  temporary op's. The temporary op's references go with it (FUN_180092fa0 l.98741 DeleteListAndDB(id, 1, 0) -> DatabaseRemove).
+  So an arc is deleted exactly when no point of a made op is at it. That is what the app did before; it is now decoded, not a guess.
+  Exception: AutoDril.prm 0x1520 (DAT_1804fd3e0, sheet check box +0x538). With it on, each hole's TP record names a point entity
+  that FindDbPoint finds or makes (FUN_18000f430, l.12584-12620), so the arc is no longer referenced. That case is refused before the
+  run (NOT PORTED).
+- **Deleting a Start Hole op later** (the 2541 question, and any permanent delete) also deletes its arcs that have +0x3a and no other
+  reference. Ported in core_ui cui_ops.c free_buf, which holds what our ops name. For a stored op that is F.tp. For ours it is the chain
+  entities, plus the entity our save names for each point: the first part arc or point at that X Y within 1e-6. The delete and cut
+  buffers count as references until they are purged.
+- **ent +0x40 / +0x44** = the clearance / retract floats (store_ent, then rewrite_ent; zfeed dump l.811-816). They are kept on the
+  arc (Ent.tpz), written by the .mcam save, kept in projects (GEOTP line) and read from part records. +0x3a too (Ent.tpdel). The +0x38
+  counts are not written: FixDbReferenceCounts repairs them on load (mcam_write.md 3).
+- **Comment start**: OnInitDialog copies cur_op +6 (l.98079). start_hole_dialog, FUN_180093540 and the ctor FUN_180091ec0 do not write cur_op
+  (the ctor's init_operation fills a local, l.97862). So the text is whatever op an earlier command left in the global. That command
+  is not decoded here, so the field starts empty.
+- **Select...** (FUN_1800929b0): get_filename(ToolPrefix(), the shown library, tool_suffix), then the label again (FUN_180092ab0). In Basic
+  the run writes the library to fd0ad (l.99095). The kernel then switches libraries: SetToolLibrary(fd0ad) for the run (l.10969) and the
+  old library back afterwards (l.11041). Ported: the Qt button, `shset:lib=`, and ad_run opening that library for the run.
+- Still refused: chosen ops / arcs outside Top (the arcs' views) and To batch (op +0x291, the batch list). FUN_180015db0: read, 3.8 (no reorder).
+  Next functions: the views table of bnci_create_zfeed_arcs (find_view / world_to_view in mccore) and Auto Drill's arc views (fd305, FUN_1800142f0);
+  the batch list (OpMgr batch, not located).
+
+### 3.8 FUN_180015db0 "sort / group by plane" (read 2026-12-11, branch ops-2d)
+decomp/mcmill_all.c l.16798-17306 (CAutoDrl1::SortSelectedOps per its debug string). Acts only with fd302 != 0.
+- The views: for every op with +0x95 set (the ops just made), MastercamPlanes::CheckOperationPlane(op +0x570..+0x618) -> GetShortViewNo; the distinct
+  numbers in order of first appearance. (With sheet +0x2f00 set and +0x2f04 clear, an op without +0x95 other than +0x2f00 loads strings 0x9dd / 0x9e8;
+  nothing is shown.)
+- **fd302 = 1 (sort; Start Hole forces it): no reorder.** The op list is copied (vtable +0x28), then loop 1 writes copy[i] to main[i] for every old op,
+  loop 2 (per view) writes copy[j] to main[j] for each new op whose main[j] plane has that view - **the same index j on both sides**: disassembly of
+  mcmill.dll 0x180016270-0x180016455 (r15 indexes both the copy, rdi, and the target, r14; the plane is read from r14+0x570). Then every +0x95 is cleared
+  and list_op_nslot(1). So the op order does not change (a Mastercam 2017 behaviour, not a port choice).
+- fd302 = 2 (group): per view a group "<default group name> - <string 0x9e7><view>" ("_" added until unique; list_grp_add_empty), the new ops of that
+  view (op +0x572) moved into it (UpdateListAndDB), the default group deleted when fd304 and it is unused, OMinitOpManTree, every new op updated
+  again with +0x...b9b = 1. NOT PORTED (Auto Drill's Sort / Group by plane control stays greyed).
+- Start Hole: the refusal "the part has operations in a plane other than Top" is lifted (cui_starthole.c): it existed only for this sort. A chosen
+  op in another plane is still refused (its arcs' view: the views table of bnci_create_zfeed_arcs and Auto Drill's arc views are not ported).
+  Checked 2026-12-11 (branch ops-2d): (1) the corpus' only 2017 part with ops in mixed planes (by op record +0x5e0, all 1,364 .mcam scanned:
+  "MULTIAXIS ROUGHING FALSE FLOOR.mcam", copy) - Start Hole on each listed op (four Top multiaxis ops, the non-Top Surface High Speed op):
+  the walk gives no arc for any of them (5963 / 7358 NCI records), so nothing is made and nothing is asked (l.98925, as Mastercam); the DLL's
+  own walk on the same stored sections (`peloader mccore.dll --zfeed 7 200 SECTIONS`, the part's bnci tail): 200 cases, 0 different. (2) A part
+  of ours with two Top Contours exported as .mcam, and a copy with op 2's record +0x5e0 set to Front: Start Hole on op 1, op 2 deleted, the
+  LinuxCNC post - the dumps (arcs, group, Drill op: one hole at 40,25, G81 Z-5 R10) and the posted NC are identical but for the file name
+  lines. No misbehaviour: the refusal stays lifted. (A Top op added in the app to the corpus part is not written: that part's machine group
+  has no operation defaults library, config 2303; the part is inch.)
 
 ### 3.4 Auto Drill cleanups (2026-12-11, branch ops-2d)
 - **Finish tool list** = FUN_1800150c0 l.16205-16236 (CB_ADDSTRING): mcmillres 2302 Drill, 2310 Tap RH Coarse, 2311 Tap RH Fine, 2312 Tap LH Coarse, 2313 Tap LH Fine,

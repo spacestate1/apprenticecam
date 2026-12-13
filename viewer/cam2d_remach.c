@@ -2189,3 +2189,493 @@ void rm_b_del(RmB **head, RmB *b) {                                  /* delete_p
     if (b->next) b->next->prev = b->prev;
     b->next = b->prev = NULL; rm_b_free(b);
 }
+
+/* ------------------------------------------------------------------------------------------------ 2D HST island facing: FUN_1801b33b0 */
+/* decomp/mcmill_all.c l.302055-303150 (PeelMill.cpp per FUN_1801ac1a0's RecordBoundaries tag "AddSplitChain"). Its arrays are MFC CArrays:
+   FUN_1801b2000 SetAtGrow (here push), FUN_1801af220 InsertAt, FUN_1801b2590 / FUN_1801b2730 SetSize, FUN_1801b13a0 RemoveAt, FUN_180015050 /
+   FUN_180011950 the double array's SetAtGrow / InsertAt. Arguments Ghidra lost, from the disassembly of mcmill.dll: the strip list push
+   0x1801b4185 (value = the segment's first index), RemoveAt(0, 1) 0x1801b41b6, RemoveAt(best, 1) 0x1801b489b, SetSize(0) 0x1801b4434. */
+typedef struct { double x, y; char f; } HsPt;                         /* the 0x18-byte point: x, y, flag byte (1 = on a split line) */
+typedef struct { int n, cap; HsPt *p; } HsV;
+static void hsv_push(HsV *v, double x, double y, char f) { if (v->n == v->cap) { v->cap = v->cap ? 2 * v->cap : 64; v->p = realloc(v->p, sizeof *v->p * (size_t)v->cap); } v->p[v->n].x = x; v->p[v->n].y = y; v->p[v->n].f = f; v->n++; }
+static void hsv_insert(HsV *v, int at, HsPt q) { hsv_push(v, 0, 0, 0); memmove(v->p + at + 1, v->p + at, sizeof *v->p * (size_t)(v->n - 1 - at)); v->p[at] = q; }
+/* FUN_1801ac1a0: a bound of lines p[k-1] -> p[k] (the first from the last point), +2 = 1, z 0, prepended to *isl; build_pock_bound_info, pock_bound_bbox */
+static void hs_add_split_chain(RmB **isl, const HsV *v) {
+    RmB *b = rm_b_new(v->n);
+    for (int k = 0; k < v->n; k++) {
+        const HsPt *a = &v->p[k ? k - 1 : v->n - 1], *c = &v->p[k];
+        b->e[k].id = 'L'; b->e[k].a[0] = a->x; b->e[k].a[1] = a->y; b->e[k].a[2] = c->x; b->e[k].a[3] = c->y;
+    }
+    b->isl = 1; b->ccw = 0;                                           /* *(short *)(b + 2) = 1 */
+    b->next = *isl; b->prev = NULL; if (*isl) (*isl)->prev = b; *isl = b;
+    rm_b_info(b); rm_b_bbox(b);
+}
+/* the box update of l.302275-302360: a bound's max is only looked at when it does not lower the min (as the DLL) */
+static void hs_box_upd(double mn[2], double mx[2], const RmB *b) {
+    for (int c = 0; c < 2; c++) {
+        if (mn[c] < b->bbox[c] || mn[c] == b->bbox[c]) { if (mx[c] <= b->bbox[2 + c] && b->bbox[2 + c] != mx[c]) mx[c] = b->bbox[2 + c]; }
+        else mn[c] = b->bbox[c];
+    }
+}
+int rm_hst_face_strips(RmB **reg, RmB **isl, RmB **tops, double tol, double ovl, int keep_all) {
+    if (!*reg) { rm_b_free_list(tops); return 0; }                    /* l.302194-302196 */
+    if (!keep_all && (*reg)->next) {                                  /* l.302198-302240: the largest pock_ccw area stays, the others go to the islands' front */
+        RmB *best = NULL; double ba = 0;
+        for (RmB *b = *reg; b; b = b->next) { double a; pock_ccw(b, &a); if (!best || (ba <= a && a != ba)) { best = b; ba = a; } }
+        for (RmB *b = *reg; b;) {
+            if (b == best) { b = b->next; continue; }
+            unlink_b(reg, b); b->prev = NULL; b->next = *isl; if (*isl) (*isl)->prev = b; *isl = b;
+            b = *reg;
+        }
+    }
+    for (RmB *b = *reg; b;) {                                         /* l.302241-302272: narrower than 2 tol either way: dropped */
+        RmB *n = b->next;
+        if (b->bbox[2] - b->bbox[0] < tol * 2.0 || b->bbox[3] - b->bbox[1] < tol * 2.0) { unlink_b(reg, b); b->next = b->prev = NULL; rm_b_free(b); }
+        b = n;
+    }
+    if (!*reg) {                                                      /* l.302274-302279: the first top goes */
+        RmB *t = *tops; if (!t) return -3;                            /* no top: the DLL reads NULL+0x60 (mcmill.dll 0x1801b36c4, an access violation) */
+        *tops = t->next; if (*tops) (*tops)->prev = NULL; t->next = t->prev = NULL; rm_b_free(t);
+        return 0;
+    }
+    double mn[2] = { (*reg)->bbox[0], (*reg)->bbox[1] }, mx[2] = { (*reg)->bbox[2], (*reg)->bbox[3] };
+    for (const RmB *b = *reg; b; b = b->next) hs_box_upd(mn, mx, b);
+    for (const RmB *b = *isl; b; b = b->next) hs_box_upd(mn, mx, b);
+    for (const RmB *b = *tops; b; b = b->next) hs_box_upd(mn, mx, b);
+    double g = tol + ovl + 1.0; mn[0] -= g; mn[1] -= g; mx[0] += g; mx[1] += g;   /* l.302362-302370 */
+    /* l.302371-302420: the split x's, sorted, one per region (its box's middle) unless one is within 6e-12 */
+    int nxs = 0; double *xs = malloc(sizeof(double) * 8); int cxs = 8;
+    for (const RmB *b = *reg; b; b = b->next) {
+        double m = (b->bbox[0] + b->bbox[2]) * 0.5; int dup = 0;
+        for (int k = 0; k < nxs; k++) { double d = m - xs[k]; if (fabs(d) < 6e-12) { dup = 1; break; } }
+        if (dup) continue;
+        if (nxs == cxs) { cxs *= 2; xs = realloc(xs, sizeof(double) * (size_t)cxs); }
+        int at = nxs; for (int k = 0; k < nxs; k++) if (m < xs[k]) { at = k; break; }
+        if (at == nxs && nxs > 0) { free(xs); return -2; }            /* Mastercam 2017 does not return: the append (SetAtGrow at the size, mcmill.dll 0x1801b39e3)
+                                                                         leaves the loop counter equal to the new size, so 0x1801b3a0f-0x1801b3a15 appends again
+                                                                         without end (seen under tools/peloader: memory grows until stopped) */
+        memmove(xs + at + 1, xs + at, sizeof(double) * (size_t)(nxs - at)); xs[at] = m; nxs++;
+    }
+    HsV all = { 0 }, pts = { 0 }, ch = { 0 };
+    while (*reg) {                                                    /* l.302421-302620: each region in turn (consumed) */
+        RmB *r = *reg; *reg = r->next; if (*reg) (*reg)->prev = NULL; r->next = r->prev = NULL;
+        pts.n = 0;
+        for (int k = 0; k < r->n; k++) {
+            const RmEnt *e = &r->e[k];
+            if (e->id == 'L') hsv_push(&pts, e->a[2], e->a[3], 0);      /* the line's end */
+            else if (e->id == 'A') {                                  /* mcce::ApxArcWithLnSegs(tol, arc, v, false) (decomp/mcce_all.c l.3186-3244, returns 0):
+                                                                         FUN_1800ab630's count n, then the n points after the start (as mcce_medax.c arc_chords) */
+                double rr = e->a[2], sa = e->a[3], sw = e->a[4], dth; int n;
+                if (1e-12 <= rr) {
+                    if (tol <= rr) { dth = acos(1.0 - tol / rr) * 2.0; if (1e-12 <= dth) { if (1.5707963267948966 < dth) dth = 1.5707963267948966; } else dth = 1e-12; }
+                    else dth = 1.5707963267948966;
+                    double acc = 0.0;
+                    for (double x = fabs(sw); 0.0 < x; x += -3.141592653589793) acc += (3.141592653589793 < x ? 3.141592653589793 : x) / dth;
+                    n = (int)(acc + 1.0); if (n < 1) n = 1;
+                } else n = 1;
+                double ang = sa;
+                for (int q = 0; q < n; q++) { ang = sw / (double)n + ang; hsv_push(&pts, cos(ang) * rr + e->a[0], sin(ang) * rr + e->a[1], 0); }
+            }
+        }
+        if (!r->ccw)                                                  /* l.302497-302527: byte +3 clear -> the points reversed */
+            for (int i = 0, j = pts.n - 1; i < j; i++, j--) { HsPt t = pts.p[i]; pts.p[i] = pts.p[j]; pts.p[j] = t; }
+        rm_b_free(r);
+        for (int i = 0; i < pts.n; i++)                               /* l.302533-302556: a point within 1e-12 of a split x moves right by 2e-12 */
+            for (int k = 0; k < nxs; k++) { double d = pts.p[i].x - xs[k]; if (fabs(d) < 1e-12) { pts.p[i].x += 2e-12; break; } }
+        int last_ins = 0;
+        for (int i = 0; i < pts.n;) {                                 /* l.302557-302605: each edge crossing a split x gets the crossing point (flag 1); the scan restarts */
+            int j = i + 1 == pts.n ? 0 : i + 1, hit = 0;
+            double x0 = pts.p[i].x, y0 = pts.p[i].y, x1 = pts.p[j].x, dx = x1 - x0;
+            for (int k = 0; k < nxs; k++) {
+                double d = xs[k] - x0, d2 = fabs(x1 - xs[k]);
+                if (1e-12 < fabs(dx) && 1e-12 < fabs(d) && 1e-12 < d2 && d2 < fabs(dx) && fabs(d) < fabs(dx)) {
+                    HsPt q = { xs[k], (pts.p[j].y - y0) * (d / dx) + y0, 1 };
+                    hsv_insert(&pts, j, q); last_ins = j; hit = 1; break;
+                }
+            }
+            i = hit ? 0 : i + 1;
+        }
+        for (int c = 0, i = last_ins; c < pts.n; c++) {               /* l.302606-302640: from the last crossing round, crossings twice, then that point again */
+            hsv_push(&all, pts.p[i].x, pts.p[i].y, pts.p[i].f);
+            if (pts.p[i].f == 1 && i != last_ins) hsv_push(&all, pts.p[i].x, pts.p[i].y, pts.p[i].f);
+            if (++i == pts.n) i = 0;
+        }
+        if (pts.n) hsv_push(&all, pts.p[last_ins].x, pts.p[last_ins].y, pts.p[last_ins].f);
+    }
+    /* l.302641-303128: per strip [left, right] (box min x, the split x's, box max x) */
+    int rc = 0; long guard = 0; long *idx = malloc(sizeof(long) * (size_t)(all.n + 1)); int nidx;
+    double left = mn[0];
+    for (int s = 0; s <= nxs && !rc; s++) {
+        double right = s == nxs ? mx[0] : xs[s];
+        nidx = 0;
+        for (long i = 0; i < all.n;) {                                /* the pieces from a crossing to the next one inside the strip, both ends on its sides */
+            long j = i + 1; int in = 1;
+            while (j < all.n && all.p[j].f != 1) { if (all.p[j].x < left || right < all.p[j].x) in = 0; j++; }
+            if (j >= all.n) break;                                    /* (the DLL's bounds check would abort here) */
+            if (in && (all.p[i].x == left || all.p[i].x == right) && (all.p[j].x == left || all.p[j].x == right)) idx[nidx++] = i;
+            i = j + 1;
+        }
+        while (nidx > 0 && !rc) {
+            long i0 = idx[0]; memmove(idx, idx + 1, sizeof(long) * (size_t)(--nidx));
+            ch.n = 0;
+            long j = i0 + 1; while (j < all.n && all.p[j].f != 1) j++;
+            for (long q = i0; q <= j && q < all.n; q++) hsv_push(&ch, all.p[q].x, all.p[q].y, all.p[q].f);
+            do {
+                if (++guard > 10000000) { rc = -1; break; }          /* ours: the DLL has no such stop */
+                const HsPt la = ch.p[ch.n - 1], p0 = ch.p[0];
+                int found = 0, best = 0;
+                if (la.x == left) {                                   /* up the left side: the piece starting there above, lowest first */
+                    for (int t = 0; t < nidx; t++) {
+                        const HsPt *a = &all.p[idx[t]];
+                        if (a->x == left && la.y < a->y && a->y != la.y) { if (found && all.p[idx[best]].y <= a->y) continue; found = 1; best = t; }
+                    }
+                    if (!found) {
+                        if (p0.x == left && la.y < p0.y) { hs_add_split_chain(isl, &ch); ch.n = 0; continue; }
+                        hsv_push(&ch, left, mx[1], 1); hsv_push(&ch, right, mx[1], 1); continue;
+                    }
+                    if (p0.x == left && la.y < p0.y && p0.y < all.p[idx[best]].y) { hs_add_split_chain(isl, &ch); ch.n = 0; continue; }
+                } else {                                              /* down the right side: the piece starting there below, highest first; the DLL compares
+                                                                         all[t].y (t = the position in the piece list, not the piece's index: mcmill.dll
+                                                                         0x1801b46cc reads [r15 + 0x18 t + 8]) with the best piece's y */
+                    for (int t = 0; t < nidx; t++) {
+                        const HsPt *a = &all.p[idx[t]];
+                        if (a->x == right && a->y < la.y) { if (found && all.p[t].y <= all.p[idx[best]].y) continue; found = 1; best = t; }
+                    }
+                    if (!found) {
+                        if (p0.x == right && p0.y < la.y) { hs_add_split_chain(isl, &ch); ch.n = 0; continue; }
+                        hsv_push(&ch, right, mn[1], 1); hsv_push(&ch, left, mn[1], 1); continue;
+                    }
+                    if (p0.x == right && p0.y < la.y && all.p[idx[best]].y < p0.y) { hs_add_split_chain(isl, &ch); ch.n = 0; continue; }
+                }
+                long q = idx[best];                                   /* the piece taken: its points up to the next crossing, inclusive; RemoveAt(best, 1) */
+                hsv_push(&ch, all.p[q].x, all.p[q].y, all.p[q].f);
+                for (q++; q < all.n && all.p[q].f != 1; q++) hsv_push(&ch, all.p[q].x, all.p[q].y, all.p[q].f);
+                if (q < all.n) hsv_push(&ch, all.p[q].x, all.p[q].y, all.p[q].f);
+                memmove(idx + best, idx + best + 1, sizeof(long) * (size_t)(nidx - best - 1)); nidx--;
+            } while (ch.n > 0);
+        }
+        left = right;
+    }
+    free(idx); free(xs); free(all.p); free(pts.p); free(ch.p);
+    return rc;
+}
+
+/* ------------------------------------------------------------------------------------------------ 2D HST island facing: FUN_1801ac310 */
+/* mcce.dll's pock_bound overload MCCECalcOffset(1, d, list, &out, 0x101, 0.0, 1e-6, 1e-6) (decomp/mcce_all.c l.6692-6745): CopyPockBndsToShAr
+   (dir = ccw byte ? 1 : -1, +0x54 = the island byte +2), the CSh core (viewer/mcce_offset.inc via mcce_offset, DLL-identical on
+   tools/tests/off_oracle.sh), CopyShArToPockBnds (ccw byte = dir == 1, island byte = +0x54 & 1, the bbox; +0 / +1 / +4 / gid / entity +0 left 0 - seen
+   under peloader, tools/tests/hst_ofs_oracle.sh). Bit 0x40 is clear here: no group reorder. FUN_1800d9960 (z, entity +0x68) / FUN_1800d9830
+   touch nothing RmB holds. 0 = done (*out the results in the DLL's order), -1 = the port refuses (*why). */
+static int hso_offset_f(const RmB *list, double d, unsigned flags, double ang, RmB **out, const char **why);
+static int hso_offset(const RmB *list, double d, RmB **out, const char **why) { return hso_offset_f(list, d, 0x101, 0.0, out, why); }
+static int hso_offset_f(const RmB *list, double d, unsigned flags, double ang, RmB **out, const char **why) {
+    *out = NULL;
+    int n = 0; for (const RmB *b = list; b; b = b->next) n++;
+    McceShape *m = calloc((size_t)(n ? n : 1), sizeof *m); int i = 0;
+    for (const RmB *b = list; b; b = b->next, i++) {
+        m[i].e = calloc((size_t)(b->n ? b->n : 1), sizeof(McceEnt)); m[i].n = b->n; m[i].dir = b->ccw ? 1 : -1; m[i].isl = b->isl;
+        for (int k = 0; k < b->n; k++) { m[i].e[k].id = b->e[k].id; memcpy(m[i].e[k].a, b->e[k].a, sizeof m[i].e[k].a); }
+    }
+    McceResult r = mcce_offset(m, n, 1, d, flags, ang, 1e-06, 1e-06, NULL);
+    for (i = 0; i < n; i++) free(m[i].e);
+    free(m);
+    if (r.refused) { if (why) *why = r.refused; mcce_shapes_free(&r); return -1; }
+    for (i = 0; i < r.n; i++) {
+        RmB *nb = rm_b_new(r.s[i].n);
+        for (int k = 0; k < r.s[i].n; k++) { nb->e[k].id = r.s[i].e[k].id; memcpy(nb->e[k].a, r.s[i].e[k].a, sizeof nb->e[k].a); }
+        nb->ccw = r.s[i].dir == 1; nb->isl = (unsigned char)(r.s[i].isl & 1);
+        for (int k = 0; k < nb->n; k++) bbox_gt(&nb->e[k], nb->e[k].box);   /* the bound's box +0x20..+0x38 is set by the wrapper (ApplyWallStock's grown islands get no */
+        rm_b_bbox(nb);                                                       /* pock_bound_bbox and show it: tools/tests/hst_ofs_oracle.sh cases wal*) */
+        rm_b_append(out, nb);
+    }
+    mcce_shapes_free(&r);
+    return 0;
+}
+/* FUN_1801abf80 "AddDummyOuter" (decomp/mcmill_all.c l.297424-297530) with ad = |v| (mcmill.dll 0x1801ac5b3-0x1801ac5bd: andps of xmm7):
+   build_pock_bound_info + pock_bound_bbox of B; the box = B's bbox grown along its diagonal's direction by 10 ad + 1, four lines
+   (x0,y0) (x1,y0) (x1,y1) (x0,y1) (the stack points local_88 / local_78 / local_68 / local_58), linked after B, info + bbox, reversed
+   (reverse_pock_bound(box, 0)), then *(short *)(box + 2) = 0 (island and ccw bytes cleared). */
+static void hso_dummy_outer(RmB *b, double ad) {
+    rm_b_info(b); rm_b_bbox(b);
+    double dx = b->bbox[2] - b->bbox[0], dy = b->bbox[3] - b->bbox[1], h = sqrt(dx * dx + dy * dy), ux = 0.0, uy = 0.0;
+    if (h != 0.0) { ux = dx / h; uy = dy / h; }
+    double ex = ad * 10.0 + 1.0; ux *= ex; uy *= ex;
+    double P[4][2] = { { b->bbox[0] - ux, b->bbox[1] - uy }, { b->bbox[2] + ux, b->bbox[1] - uy }, { b->bbox[2] + ux, b->bbox[3] + uy }, { b->bbox[0] - ux, b->bbox[3] + uy } };
+    RmB *box = rm_b_new(4);
+    for (int k = 0; k < 4; k++) { RmEnt *e = &box->e[k]; e->id = 'L'; e->a[0] = P[k][0]; e->a[1] = P[k][1]; e->a[2] = P[(k + 1) & 3][0]; e->a[3] = P[(k + 1) & 3][1]; }
+    b->next = box; box->prev = b; box->next = NULL;
+    rm_b_info(box); rm_b_bbox(box);
+    rm_b_reverse(box, 0);
+    box->isl = 0; box->ccw = 0;
+}
+/* the largest pock_ccw value (signed: negative for ccw) of a list, the first on ties (l.297663-297672 / l.297721-297730: local_90 < local_88[0]) */
+static RmB *hso_largest(RmB *l) {
+    RmB *best = l; double ba; pock_ccw(l, &ba);
+    for (RmB *b = l->next; b; b = b->next) { double a; pock_ccw(b, &a); if (ba < a) { ba = a; best = b; } }
+    return best;
+}
+static void hso_unlink(RmB **h, RmB *b) {
+    if (b->prev) b->prev->next = b->next; else *h = b->next;
+    if (b->next) b->next->prev = b->prev;
+    b->prev = b->next = NULL;
+}
+int rm_hst_face_tops_offset(RmB **tops, double v, double tol, int style, const char **why) {
+    if (style == 2) return 0;                                         /* l.297637: cur_op +0x11c0 (record 0x1228) == 2: nothing */
+    RmB *cur = *tops; *tops = NULL;
+    while (cur) {
+        RmB *b = cur; cur = b->next;
+        if (cur) cur->prev = NULL;
+        b->next = b->prev = NULL;
+        if (v <= tol && -tol <= v) {                                  /* l.297647-297658: the first bound becomes the head; every later one is linked in
+                                                                         front of the head (its +0x60 = head, head +0x58 = it) but *param_1 is not moved to it:
+                                                                         Mastercam keeps only the first top and loses the others (seen under peloader,
+                                                                         tools/tests/hst_ofs_oracle.sh). Ours: the lost bound freed, the head's prev left NULL */
+            if (!*tops) *tops = b; else rm_b_free(b);
+        } else if (v <= tol) {                                        /* v < -tol, l.297660-297722 */
+            b->isl = 1;
+            hso_dummy_outer(b, fabs(v));
+            RmB *res = NULL;
+            int rc = hso_offset(b, fabs(v), &res, why);
+            rm_b_free_list(&b);
+            if (rc < 0) { rm_b_free_list(&cur); rm_b_free_list(tops); return -1; }
+            if (!res || !res->next) { rm_b_free_list(&res); continue; }   /* fewer than two: nothing (l.297665-297668) */
+            RmB *big = hso_largest(res);
+            hso_unlink(&res, big); rm_b_free(big);
+            RmB *last = res;
+            for (RmB *q = res; q; q = q->next) { q->isl = 0; rm_b_info(q); rm_b_bbox(q); last = q; }
+            last->next = *tops; if (*tops) (*tops)->prev = last; *tops = res; res->prev = NULL;
+        } else {                                                      /* v > tol, l.297725-297776 */
+            RmB *res = NULL;
+            if (hso_offset(b, fabs(v), &res, why) < 0) { rm_b_free(b); rm_b_free_list(&cur); rm_b_free_list(tops); return -1; }
+            RmB *keep;
+            if (!res) keep = b;                                       /* no result: the bound itself */
+            else {
+                rm_b_free(b);
+                keep = hso_largest(res);
+                hso_unlink(&res, keep); rm_b_free_list(&res);
+                keep->isl = 0; rm_b_info(keep); rm_b_bbox(keep);
+            }
+            keep->next = *tops; if (*tops) (*tops)->prev = keep; *tops = keep;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ 2D HST: FUN_1801ac7e0 ApplyWallStock */
+/* the dummy-box offset of FUN_1801ac7e0 / FUN_1801ac310: B flagged island, AddDummyOuter(B, ad), MCCECalcOffset(1, ad, [B, box], 0x101); fewer than two
+   results: nothing (*out NULL); else the largest pock_ccw value (the box) dropped. B (and its box) freed. -1 = the port refuses. */
+static int hso_dummy_offset(RmB *b, double ad, RmB **out, const char **why) {
+    *out = NULL;
+    b->isl = 1;
+    hso_dummy_outer(b, ad);
+    RmB *res = NULL;
+    int rc = hso_offset(b, ad, &res, why);
+    rm_b_free_list(&b);
+    if (rc < 0) return -1;
+    if (!res || !res->next) { rm_b_free_list(&res); return 0; }
+    RmB *big = hso_largest(res);
+    hso_unlink(&res, big); rm_b_free(big);
+    *out = res;
+    return 0;
+}
+/* the grown offset keeping only the largest pock_ccw value (l.297980-298015 / l.298070-298105): NULL when MCCECalcOffset gives nothing */
+static int hso_grow_largest(RmB *list, double d, RmB **out, const char **why) {
+    *out = NULL;
+    RmB *res = NULL;
+    if (hso_offset(list, d, &res, why) < 0) return -1;
+    if (!res) return 0;
+    RmB *keep = hso_largest(res);
+    hso_unlink(&res, keep); rm_b_free_list(&res);
+    *out = keep;
+    return 0;
+}
+int rm_hst_wall_stock(RmB **reg, RmB **isl, double dw, double di, double tol, int style, int from_out, const char **why) {
+    if (style == 2) { if (why) *why = "ApplyWallStock for Dynamic Contour (MCCECalcContourOffset 0x105, l.298160-298166) is not ported here"; return -1; }
+    /* the islands (l.297811-297944), each on its own, the results appended in order */
+    RmB *I = *isl, *acc = NULL;
+    if (di < -tol) {                                                  /* l.297813-297900: the dummy box, every piece but the box, +2 = 1, info + bbox */
+        *isl = NULL;
+        while (I) {
+            RmB *b = I; I = b->next; if (I) I->prev = NULL; b->next = b->prev = NULL;
+            RmB *res = NULL;
+            if (hso_dummy_offset(b, fabs(di), &res, why) < 0) { rm_b_free_list(&I); rm_b_free_list(&acc); return -1; }
+            for (RmB *q = res; q; q = q->next) { q->isl = 1; rm_b_info(q); rm_b_bbox(q); }
+            while (res) { RmB *q = res; res = q->next; if (res) res->prev = NULL; rm_b_append(&acc, q); }
+        }
+        *isl = acc;
+    } else if (tol < di) {                                            /* l.297903-297944: MCCECalcOffset(1, di, island, 0x101), every result +2 = 1 (no info / bbox) */
+        *isl = NULL;
+        while (I) {
+            RmB *b = I; I = b->next; if (I) I->prev = NULL; b->next = b->prev = NULL;
+            RmB *res = NULL;
+            int rc = hso_offset(b, di, &res, why);
+            rm_b_free(b);
+            if (rc < 0) { rm_b_free_list(&I); rm_b_free_list(&acc); return -1; }
+            for (RmB *q = res; q; q = q->next) q->isl = 1;
+            while (res) { RmB *q = res; res = q->next; if (res) res->prev = NULL; rm_b_append(&acc, q); }
+        }
+        *isl = acc;
+    }
+    /* the region list (l.297948-298150; asm 0x1801acba5-0x1801acbc2 / 0x1801acf38-0x1801acf4b: the box grown by |dw|) */
+    if (fabs(dw) <= tol) return 0;                                    /* (-tol <= dw <= tol: unchanged) */
+    RmB *R = *reg;
+    if (!R) return 0;
+    int grow = (dw > tol) == (from_out != 0);                         /* dw < -tol: cur_op +0x14ff == 0 grows; dw > tol: +0x14ff != 0 grows */
+    if (grow) {
+        RmB *keep = NULL;
+        if (hso_grow_largest(R, fabs(dw), &keep, why) < 0) return -1;
+        if (!keep) return 0;                                          /* (no result: the region as it was) */
+        rm_b_free_list(reg);                                          /* LAB_1801ad0ae */
+        keep->isl = 0; rm_b_info(keep); rm_b_bbox(keep);
+        *reg = keep;
+        return 0;
+    }
+    /* AddDummyOuter links its box at the head's +0x60: a second region bound would be lost (PackageSomething passes one) - ours: refused */
+    if (R->next) { if (why) *why = "ApplyWallStock's dummy box with more than one region bound (AddDummyOuter overwrites +0x60)"; return -1; }
+    *reg = NULL;
+    RmB *res = NULL;
+    if (hso_dummy_offset(R, fabs(dw), &res, why) < 0) return -1;
+    for (RmB *q = res; q; q = q->next) { q->isl = 0; rm_b_info(q); rm_b_bbox(q); }
+    *reg = res;                                                        /* (fewer than two results: no region, LAB_1801ad23b) */
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ ours: McceBnd <-> RmB (2D HST island facing) */
+/* the engine side (viewer/mcce_dyn.h McceBnd: the entities ne / ety / ent + their chord polyline xy) and mccore's pock_bound (RmB) hold the same lines
+   and arcs; these copy them across. A McceBnd without entities becomes the lines of its polyline (closed). The RmB gets +0 = 1, the island byte,
+   build_pock_bound_info + pock_bound_bbox (as ConvertChainsToPockBounds leaves a bound). The McceBnd's polyline: arcs at the chord rule of cam2d_dyn.c
+   hst_bnd_poly (step 2 acos(1 - chord / r), at most 10 deg, at least 2 steps), consecutive points within 1e-9 merged, the closing point dropped. */
+RmB *rm_of_mcce(const McceBnd *m, int isl) {
+    int n = m->ne > 0 ? m->ne : m->n;
+    RmB *b = rm_b_new(n);
+    for (int k = 0; k < n; k++) {
+        RmEnt *e = &b->e[k]; memset(e, 0, sizeof *e);
+        if (m->ne > 0) { e->id = m->ety[k]; memcpy(e->a, m->ent + 5 * k, sizeof e->a); }
+        else { int j = (k + 1) % n; e->id = 'L'; e->a[0] = m->xy[2 * k]; e->a[1] = m->xy[2 * k + 1]; e->a[2] = m->xy[2 * j]; e->a[3] = m->xy[2 * j + 1]; }
+    }
+    b->valid = 1; b->isl = (unsigned char)(isl != 0); b->next = b->prev = NULL;
+    rm_b_info(b); rm_b_bbox(b);
+    return b;
+}
+McceBnd rm_to_mcce(const RmB *b, double chord) {
+    McceBnd m; memset(&m, 0, sizeof m);
+    m.island = b->isl; m.ne = b->n;
+    m.ety = malloc((size_t)b->n + 1); m.ent = calloc((size_t)b->n * 5 + 5, sizeof(double));
+    int cap = 64, n = 0; double *xy = malloc(sizeof(double) * 2 * (size_t)cap);
+#define RP(X, Y) do { if (n == cap) { cap *= 2; xy = realloc(xy, sizeof(double) * 2 * (size_t)cap); } \
+                      if (!n || fabs(xy[2 * n - 2] - (X)) > 1e-9 || fabs(xy[2 * n - 1] - (Y)) > 1e-9) { xy[2 * n] = (X); xy[2 * n + 1] = (Y); n++; } } while (0)
+    for (int k = 0; k < b->n; k++) {
+        const double *a = b->e[k].a; m.ety[k] = b->e[k].id; memcpy(m.ent + 5 * k, a, sizeof(double) * 5);
+        if (b->e[k].id != 'A') { RP(a[0], a[1]); RP(a[2], a[3]); continue; }
+        double step = a[2] > chord ? 2 * acos(1 - chord / a[2]) : PI / 8;
+        if (step > PI / 18) step = PI / 18;
+        int s = (int)ceil(fabs(a[4]) / step); if (s < 2) s = 2;
+        for (int j = 0; j <= s; j++) { double t = a[3] + a[4] * j / s; RP(a[0] + a[2] * cos(t), a[1] + a[2] * sin(t)); }
+    }
+#undef RP
+    if (n > 1 && fabs(xy[0] - xy[2 * n - 2]) < 1e-6 && fabs(xy[1] - xy[2 * n - 1]) < 1e-6) n--;
+    m.xy = xy; m.n = n;
+    return m;
+}
+
+/* ---- 2D HST island facing: the rest material of a facing run (formats/hst2d_taper.md, step 4) ---- */
+/* constr_arc_new mccore 0x1804b5830 (decomp/mccore_filter.c l.4789-4877): the arc about C from P1 to P2 (cw: the two points swapped), radius |start - C|;
+   ok only when the two radii agree within RTOL (< or ==); a chord below tol -> a full circle from angle 0. No sweep negation (that is constr_ns_arc). */
+static int vfy_arc_new(const double p1[2], const double p2[2], const double c[2], int cw, double rtol, double A[5]) {
+    const double *s = cw ? p2 : p1, *e = cw ? p1 : p2;
+    double d1 = s[0] - c[0], d2 = s[1] - c[1], ex = e[0] - c[0], ey = e[1] - c[1], ss = d1 * d1 + d2 * d2, ee = ex * ex + ey * ey, r1 = sqrt(ss), r2 = sqrt(ee);
+    if (!(fabs(r1 - r2) < rtol || fabs(r1 - r2) == rtol)) return 0;
+    double sa = 0.0, sw, cx = e[0] - s[0], cy = e[1] - s[1];
+    if (rm_tol <= sqrt(cy * cy + cx * cx)) {
+        if (1e-12 <= ss) { sa = atan2(d2, d1); if (sa < 0.0) sa += TWO_PI; }
+        double ea = 0.0; if (1e-12 <= ee) { ea = atan2(ey, ex); if (ea < 0.0) ea += TWO_PI; }
+        for (sw = ea - sa; sw <= 1e-08; sw += TWO_PI) {}
+    } else { sw = TWO_PI; sa = 0.0; }
+    A[0] = c[0]; A[1] = c[1]; A[2] = r1; A[3] = sa; A[4] = sw;
+    return 1;
+}
+/* verify_2d_operation_ext mccore @1805e8bf0 (decomp/mccore_verify_ext.c l.59-520) on the group headers / 0x88-byte records read from its two files (header
+   file = param_6, records = param_7: mccore.dll 0x1805e8e30 / 0x1805e8e87). Ported: the loop over the headers whose z (+0x10) <= nc_tol + z (z = param_2),
+   each header's records in order; the previous end point (local_2e00, zero at the start, kept across headers, updated by every record of types 1-6 whether
+   cut or not); a record with +0x80 != 0 ("cut") swept with radius R (param_5): types 1 / 2 / 4 / 5 the line previous end -> its end, except the first cut
+   record after a header start (bVar7); types 3 / 6 constr_arc_new(previous end, end, centre, cw = normal z < 0, nc_tol) - not skipped as the first. Other
+   types: nothing (the previous end kept). NOT ported (the caller refuses): the op's transform (local_23f0, FUN_1805e82e0 - the operation's tool plane origin
+   above tol) and GetProdEnableBits & 6 (the function does nothing). Oracle: tools/tests/hst_vfy_oracle.sh. */
+void rm_verify_ops_ext(const RmVGrp *g, int ng, double z, double R, RmMap *m) {
+    double zl = rm_nc_tol + z, prev[2] = { 0.0, 0.0 };
+    for (int k = 0; k < ng; k++) {
+        if (!(g[k].z <= zl)) continue;
+        int first = 1;
+        for (int i = 0; i < g[k].n; i++) {
+            const RmVRec *r = &g[k].r[i];
+            switch (r->type) {
+            case 1: case 2: case 4: case 5:
+                if (r->cut) { if (!first) { double l[4] = { prev[0], prev[1], r->p[0], r->p[1] }; rm_verify_line(l, R, m); } first = 0; }
+                break;
+            case 3: case 6:
+                if (r->cut) { double A[5]; if (vfy_arc_new(prev, r->p, r->c, r->nz <= 0.0 && r->nz != 0.0, rm_nc_tol, A)) rm_verify_arc(A, R, m); first = 0; }
+                break;
+            default: continue;
+            }
+            prev[0] = r->p[0]; prev[1] = r->p[1];
+        }
+    }
+}
+/* FUN_1801ad280 (decomp/mcmill_all.c l.298173-298584) with param_10 = 1 / param_11 = 3 (the "ext" branch) as FUN_18029c8c0 (mm l.455491-455560) calls it for
+   a facing work item, then FUN_1801aec30 (mm l.299272-299388) reading its file back. TOP = the top (file 0, already offset), REG = the level's main-run
+   region list after the wall offset (file 1: a copy is used), Z = the top's z (+0x50), BAND = 2 x tol + 1.5 D (param_5), D (param_8). In order:
+   z += nc_tol (l.298249); the map band = the TOP list's bbox y range (+0x28 / +0x38) grown by 4/7 of its height either way, cell 0.045 mm / 0.00177 in;
+   for every TOP bound that is ccw (pock_ccw) the first REG bound reversed (reverse_pock_bound(.., 0)); the cut map = rm_verify_ops_ext(G, z, D / 2)
+   (param_9 = param_12: param_5 = param_8 / 2 + param_7, param_7 = 0); each REG bound alone MCCECalcOffset(1, D / 2 + BAND, bound, 0x3f, 0.5729577951308232,
+   1e-6, 1e-6) and every result swept with that radius (verify_pock_bound_ext: lines and arcs); the fill map = pbmap_fill_pock_bounds_ext(TOP), fill - cut
+   (pbmap_diff_ext with the cell), pbmap_to_pbmap_bnds_ext(D / 2, 0) (*empty = no ring; param_15 = 0: traced again from the same map and that written);
+   the file: per ring its points from the first along +0x28 (x +8, y +0x10). FUN_1801aec30: per ring a bound of lines point to point and the last to the
+   first, prepended, then sort_pock_bounds(.., 0, 1, 0.025 mm / 0.001 in) (as cam2d_dyn.c hst_air_level). 0 = done (*rest may be NULL), -1 = refused. */
+int rm_hst_face_rest(const RmB *top, const RmB *reg, const RmVGrp *g, int ng, double z, double band, double D, int metric, RmB **rest, int *empty, const char **why) {
+    *rest = NULL; *empty = 0;
+    if (!top) { *why = "island facing: no top (FUN_1801ad280 with param_3 NULL writes nothing)"; return -1; }
+    z += rm_nc_tol;
+    double ymin = 1e38, ymax = -1e38;
+    for (const RmB *b = top; b; b = b->next) { if (b->bbox[1] < ymin) ymin = b->bbox[1]; if (ymax < b->bbox[3]) ymax = b->bbox[3]; }
+    double w = (ymax - ymin) * 0.5714285714285714, y0 = ymin - w, y1 = ymax + w, cell = metric ? 0.045 : 0.0017716535433070866;   /* 0x3fa70a3d70a3d70a / 0x3f5d06da81d06da8 */
+    RmB *rg = NULL; for (const RmB *b = reg; b; b = b->next) rm_b_append(&rg, rm_b_copy(b));
+    for (const RmB *b = top; b; b = b->next) { double a; if (pock_ccw(b, &a) && rg) rm_b_reverse(rg, 0); }
+    RmMap cut, fill; memset(&cut, 0, sizeof cut); memset(&fill, 0, sizeof fill);
+    if (rm_map_init(&cut, y0, y1, cell)) { rm_b_free_list(&rg); *why = "island facing: init_pbmap failed"; return -1; }
+    rm_verify_ops_ext(g, ng, z, D * 0.5, &cut);
+    double rb = D * 0.5 + band;
+    if (band > 0.0) for (RmB *b = rg; b; b = b->next) {
+        RmB one = *b; one.next = one.prev = NULL; RmB *res = NULL;
+        if (hso_offset_f(&one, rb, 0x3f, 0.5729577951308232, &res, why) < 0) { rm_b_free_list(&rg); rm_map_free(&cut); return -1; }
+        for (RmB *q = res; q; q = q->next) for (int i = 0; i < q->n; i++) { if (q->e[i].id == 'L') rm_verify_line(q->e[i].a, rb, &cut); else if (q->e[i].id == 'A') rm_verify_arc(q->e[i].a, rb, &cut); }
+        rm_b_free_list(&res);
+    }
+    rm_b_free_list(&rg);
+    if (rm_map_init(&fill, y0, y1, cell)) { rm_map_free(&cut); *why = "island facing: init_pbmap failed"; return -1; }
+    rm_fill_bounds(top, &fill);
+    rm_map_diff(&fill, &cut, cell);
+    RmBnd *bn = NULL;
+    rm_map_trace(&fill, D * 0.5, 0, &bn);
+    if (!bn) *empty = 1;
+    rm_bnds_free(bn); bn = NULL;
+    rm_map_trace(&fill, D * 0.5, 0, &bn);
+    for (RmBnd *q = bn; q; q = q->next) {
+        int cap = 64, np = 0; double *pt = malloc(sizeof(double) * 2 * (size_t)cap);
+        for (RmPt *p = q->first; p; ) {
+            if (np == cap) { cap *= 2; pt = realloc(pt, sizeof(double) * 2 * (size_t)cap); }
+            pt[2 * np] = p->x; pt[2 * np + 1] = p->y; np++;
+            p = p->next; if (p == q->first) break;
+        }
+        if (np) {
+            RmB *b = rm_b_new(np);
+            for (int i = 0; i < np; i++) { int j = (i + 1) % np; RmEnt *e = &b->e[i]; e->id = 'L'; e->a[0] = pt[2 * i]; e->a[1] = pt[2 * i + 1]; e->a[2] = pt[2 * j]; e->a[3] = pt[2 * j + 1]; }
+            b->valid = 1; rm_b_infos(b); rm_b_bboxs(b);
+            b->next = *rest; if (*rest) (*rest)->prev = b; *rest = b;
+        }
+        free(pt);
+    }
+    rm_bnds_free(bn);
+    rm_map_free(&cut); rm_map_free(&fill);
+    if (*rest) { short ngr; rm_sort(rest, 1, metric ? 0.025 : 0.001, &ngr); }
+    return 0;
+}

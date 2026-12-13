@@ -13,6 +13,10 @@
 #include <algorithm>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <Geom2d_Curve.hxx>
+#include <TopoDS.hxx>
+#include <TopExp_Explorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
@@ -304,6 +308,203 @@ int mpe_feature_bodies(const uint8_t *br, size_t n, const int *faces, int nf, ui
 
 }   /* extern "C" */
 
+/* ---- Modify Feature's double-click (formats/model_prep.md 9.2.7; MF-7 answered 2026-12-09: (a) the decoded walk with OCCT stand-ins).
+   Parasolid's topology is rebuilt from OCCT's: a loop = a face's wire, its fins = the wire's coedges in order (BRepTools_WireExplorer);
+   seam coedges (an edge closed on the face) and degenerated edges are left out (Parasolid has neither): a wire with seams falls into the
+   pieces between them, each a winding loop (PK_LOOP_type 0x1526: a face going all the way round); other wires: outer (BRepTools::OuterWire,
+   0x1524) or inner (0x1525). next_of_edge = the edge's fin on the other face. */
+namespace {
+enum { LT_OUTER = 1, LT_INNER = 2, LT_WIND = 3 };
+struct MfFin { int edge, face, loop, pos; };
+struct MfLoop { int face, type; std::vector<int> fins; };
+struct MfTopo {
+    TopTools_IndexedMapOfShape fm, em;
+    std::vector<MfFin> fins; std::vector<MfLoop> loops;
+    std::vector<std::vector<int>> efins, floops;          /* the fins of each edge, the loops of each face */
+    std::vector<int> fblend;                              /* FUN_1801f2aa0's answer per face, -1 not asked yet */
+    bool build(const TopoDS_Shape &s) {
+        TopExp::MapShapes(s, TopAbs_FACE, fm); TopExp::MapShapes(s, TopAbs_EDGE, em);
+        efins.assign((size_t)em.Extent() + 1, {}); floops.assign((size_t)fm.Extent() + 1, {}); fblend.assign((size_t)fm.Extent() + 1, -1);
+        for (int fi = 1; fi <= fm.Extent(); fi++) {
+            TopoDS_Face F = TopoDS::Face(fm(fi)); TopoDS_Wire ow = BRepTools::OuterWire(F);
+            for (TopExp_Explorer w(F, TopAbs_WIRE); w.More(); w.Next()) {
+                TopoDS_Wire W = TopoDS::Wire(w.Current());
+                std::vector<int> seq; std::vector<char> seam;     /* the coedges in order; seam marks */
+                for (BRepTools_WireExplorer x(W, F); x.More(); x.Next()) {
+                    TopoDS_Edge E = x.Current(); if (BRep_Tool::Degenerated(E)) continue;
+                    seq.push_back(em.FindIndex(E)); seam.push_back(BRep_Tool::IsClosed(E, F) ? 1 : 0);
+                }
+                bool hs = false; for (char c : seam) if (c) hs = true;
+                std::vector<std::vector<int>> parts;
+                if (!hs) parts.push_back(seq);
+                else {                                       /* the pieces between seams (cyclic) */
+                    size_t n = seq.size(), st = 0; while (st < n && !seam[st]) st++;
+                    std::vector<int> cur;
+                    for (size_t k = 1; k <= n; k++) { size_t j = (st + k) % n; if (seam[j]) { if (!cur.empty()) parts.push_back(cur); cur.clear(); } else cur.push_back(seq[j]); }
+                    if (!cur.empty()) parts.push_back(cur);
+                }
+                for (auto &pt : parts) {
+                    MfLoop L; L.face = fi; L.type = hs ? LT_WIND : W.IsSame(ow) ? LT_OUTER : LT_INNER;
+                    int li = (int)loops.size();
+                    for (size_t k = 0; k < pt.size(); k++) { MfFin f = { pt[k], fi, li, (int)k }; L.fins.push_back((int)fins.size()); efins[(size_t)pt[k]].push_back((int)fins.size()); fins.push_back(f); }
+                    loops.push_back(L); floops[(size_t)fi].push_back(li);
+                }
+            }
+        }
+        return true;
+    }
+    int mate(int f) const {                                /* PK_FIN_ask_next_of_edge: the edge's other fin, -1 none (an open edge) */
+        const std::vector<int> &v = efins[(size_t)fins[(size_t)f].edge];
+        for (size_t k = 0; k < v.size(); k++) if (v[k] == f) { if (v.size() < 2) return -1; return v[(k + 1) % v.size()]; }
+        return -1;
+    }
+    int next_in_loop(int f) const { const MfLoop &L = loops[(size_t)fins[(size_t)f].loop]; return L.fins[(size_t)((fins[(size_t)f].pos + 1) % (int)L.fins.size())]; }
+    TopoDS_Face face(int fi) const { return TopoDS::Face(fm(fi)); }
+    TopoDS_Edge edge(int ei) const { return TopoDS::Edge(em(ei)); }
+};
+/* the face's outward normal at uv */
+static bool mf_normal(const TopoDS_Face &F, const gp_Pnt2d &uv, gp_Dir &d) {
+    Handle(Geom_Surface) S = BRep_Tool::Surface(F); gp_Pnt p; gp_Vec du, dv; S->D1(uv.X(), uv.Y(), p, du, dv);
+    gp_Vec n = du.Crossed(dv); if (n.Magnitude() < 1e-12) return false; if (F.Orientation() == TopAbs_REVERSED) n.Reverse(); d = gp_Dir(n); return true;
+}
+/* PK_EDGE_is_smooth(edge, 1 degree): the two faces' normals within the angle (stand-in: at 5 points along the edge) */
+static bool mf_smooth(const MfTopo &T, int ei, double ang) {
+    const std::vector<int> &v = T.efins[(size_t)ei]; if (v.size() != 2) return false;
+    TopoDS_Edge E = T.edge(ei); TopoDS_Face A = T.face(T.fins[(size_t)v[0]].face), B = T.face(T.fins[(size_t)v[1]].face);
+    double fa, la, fb, lb; Handle(Geom2d_Curve) ca = BRep_Tool::CurveOnSurface(E, A, fa, la), cb = BRep_Tool::CurveOnSurface(E, B, fb, lb);
+    if (ca.IsNull() || cb.IsNull()) return false;
+    for (int k = 0; k <= 4; k++) {
+        double t = fa + (la - fa) * k / 4.0, tb = fb + (lb - fb) * k / 4.0; gp_Dir na, nb;
+        if (!mf_normal(A, ca->Value(t), na) || !mf_normal(B, cb->Value(tb), nb)) return false;
+        if (na.Angle(nb) > ang) return false;
+    }
+    return true;
+}
+static int mf_class(const TopoDS_Face &F) {               /* PK_ENTITY_ask_class of the face's surface: 0xfa1 plane, 0xfa2 cylinder, 0xfa5 torus,
+                                                             0xfa6 B-surface; 0xfa4 / 0xfa7 never (0xfa4 not decoded; no blend surfaces in OCCT); 0 other */
+    BRepAdaptor_Surface a(F, Standard_False);
+    switch (a.GetType()) { case GeomAbs_Plane: return 0xfa1; case GeomAbs_Cylinder: return 0xfa2; case GeomAbs_Torus: return 0xfa5;
+                           case GeomAbs_BSplineSurface: case GeomAbs_BezierSurface: return 0xfa6; default: return 0; }
+}
+/* FUN_1801f2aa0 (PK_FACE_identify_blends on one face) - stand-in (MF-7 / MP-6 (b)): a cylinder or torus face meeting at least two other
+   faces tangentially */
+static bool mf_is_blend(MfTopo &T, int fi) {
+    int &c = T.fblend[(size_t)fi]; if (c >= 0) return c;
+    c = 0; TopoDS_Face F = T.face(fi); int k = mf_class(F);
+    if (k == 0xfa2 || k == 0xfa5) {
+        std::vector<int> nb;
+        for (int li : T.floops[(size_t)fi]) for (int f : T.loops[(size_t)li].fins) {
+            int m = T.mate(f); if (m < 0) continue; int g = T.fins[(size_t)m].face;
+            if (g == fi || std::find(nb.begin(), nb.end(), g) != nb.end()) continue;
+            if (mf_smooth(T, T.fins[(size_t)f].edge, 0.017453292519943295)) nb.push_back(g);
+        }
+        c = nb.size() >= 2;
+    }
+    return c;
+}
+/* FUN_1800610c0(edge, face): ordered on face first; a[k] / b[k] = the edge runs along u = const / v = const of face k (3 samples on each fin's
+   interval, tolerance 0.001 of it), the edge smooth (1 degree) */
+static bool mf_610c0(const MfTopo &T, int ei, int fi, bool a[2], bool b[2]) {
+    const std::vector<int> &v = T.efins[(size_t)ei]; if (v.size() != 2) return false;
+    int f0 = T.fins[(size_t)v[0]].face == fi ? v[0] : v[1], f1 = f0 == v[0] ? v[1] : v[0];
+    if (T.fins[(size_t)f0].face != fi) return false;
+    TopoDS_Edge E = T.edge(ei); int fs[2] = { f0, f1 };
+    for (int k = 0; k < 2; k++) {
+        double lo, hi; Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(E, T.face(T.fins[(size_t)fs[k]].face), lo, hi); if (c.IsNull()) return false;
+        if (lo > hi) std::swap(lo, hi); double tol = std::fabs(hi - lo) * 0.001;
+        gp_Pnt2d p0 = c->Value(lo); a[k] = b[k] = true;
+        for (int i = 1; i < 3; i++) { gp_Pnt2d p = c->Value(i == 1 ? lo + (hi - lo) * 0.5 : hi);
+            if (std::fabs(p0.X() - p.X()) > tol) a[k] = false; if (std::fabs(p0.Y() - p.Y()) > tol) b[k] = false; }
+    }
+    return mf_smooth(T, ei, 0.017453292519943295);
+}
+/* FUN_1801eb380 -> FUN_180063380(edge, NF, class NF, class face2) */
+static bool mf_eb380(const MfTopo &T, int nf, int f2, int ei) {
+    bool a[2], b[2]; if (!mf_610c0(T, ei, nf, a, b)) return false;
+    int c2 = mf_class(T.face(f2)), c1 = mf_class(T.face(nf));
+    bool ok2 = c2 == 0xfa2 ? b[1] : c2 == 0xfa4 || c2 == 0xfa6 ? true : c2 == 0xfa5 || c2 == 0xfa7 ? a[1] : false;
+    if (!ok2) return false;
+    return c1 == 0xfa2 ? b[0] : c1 == 0xfa4 || c1 == 0xfa6 ? true : c1 == 0xfa5 || c1 == 0xfa7 ? a[0] : false;
+}
+struct MfWalk {
+    MfTopo &T; std::vector<int> bloops, bedges, vfins, vloops;
+    explicit MfWalk(MfTopo &t) : T(t) {}
+    static bool has(const std::vector<int> &v, int x) { for (int i = (int)v.size() - 1; i >= 0; i--) if (v[(size_t)i] == x) return true; return false; }
+    void add_edge(int e) { if (!has(bedges, e)) bedges.push_back(e); }   /* FUN_1801ea860 */
+    /* FUN_1801eb440(mloop, mate) */
+    bool eb440(int ml, int mt) {
+        const MfLoop &L = T.loops[(size_t)ml]; int NF = L.face, E = T.fins[(size_t)mt].edge;
+        bool nb = mf_is_blend(T, NF) && mf_smooth(T, E, 0.017453292519943295);
+        std::vector<std::pair<int, std::vector<int>>> rec; int m = -1, n = (int)L.fins.size();
+        for (int i = 0; i < n; i++) {
+            int fin = L.fins[(size_t)i]; if (fin == mt) { m = i; continue; }
+            int m2 = T.mate(fin); if (m2 < 0) continue; int l2 = T.fins[(size_t)m2].loop, f2 = T.fins[(size_t)m2].face;
+            bool c;
+            if (mf_is_blend(T, f2)) { int e2 = T.fins[(size_t)m2].edge; if (!mf_smooth(T, e2, 0.017453292519943295)) continue; c = mf_eb380(T, NF, f2, e2); }
+            else c = nb;
+            if (c || T.loops[(size_t)l2].type != LT_OUTER) continue;   /* FUN_1801eaeb0: outer (0x1524 / 0x1528) */
+            bool fd = false; for (auto &r : rec) if (r.first == l2) { r.second.push_back(i); fd = true; }   /* FUN_1801ea650 */
+            if (!fd) rec.push_back({ l2, std::vector<int>(1, i) });
+        }
+        /* FUN_1801eaef0 */
+        int best = 0x7fffffff, A = 0, B = 0, LK = -1;
+        for (int r = (int)rec.size() - 1; r >= 0; r--) {
+            const std::vector<int> &ix = rec[(size_t)r].second; int k = (int)ix.size(); if (k < 2) continue;
+            for (int j = 0; j < k; j++) {
+                int i2 = j < k - 1 ? ix[(size_t)j] : ix[(size_t)(k - 1)], i7 = j < k - 1 ? ix[(size_t)j + 1] : ix[0];
+                if (i2 < i7) { if (i2 < m && m < i7 && i7 - i2 - 1 < best) { A = i2; B = i7; LK = rec[(size_t)r].first; best = i7 - i2 - 1; } }
+                else if ((i2 < m || m < i7) && i7 - i2 + n < best) { A = i2; B = i7; LK = rec[(size_t)r].first; best = i7 - i2 + n; }
+            }
+        }
+        if (LK < 0) return false;
+        int cnt = B - (A + 1); if (B <= A) cnt += n;
+        for (int i = A + 1, c = 0; c < cnt; c++, i++) { if (i >= n) i = 0; add_edge(T.fins[(size_t)L.fins[(size_t)i]].edge); }
+        int cur = T.mate(L.fins[(size_t)B]), stop = T.mate(L.fins[(size_t)A]);
+        if (cur >= 0 && stop >= 0) for (int g = 0; g < 100000; g++) { int nx = T.next_in_loop(cur); if (nx == stop) break; add_edge(T.fins[(size_t)nx].edge); cur = nx; }
+        return true;
+    }
+    /* FUN_1801eab10(face) */
+    void eab10(int fi) {
+        std::vector<int> next;
+        for (int li : T.floops[(size_t)fi]) for (int fin : T.loops[(size_t)li].fins) {
+            vfins.push_back(fin);
+            int mt = T.mate(fin); if (mt < 0 || has(vfins, mt)) continue;
+            vfins.push_back(mt);
+            int ml = T.fins[(size_t)mt].loop; if (has(vloops, ml)) continue;
+            vloops.push_back(ml);
+            if (T.loops[(size_t)ml].type == LT_INNER) { bloops.push_back(ml); continue; }   /* FUN_1801eae70: inner (0x1525 / 0x1529) */
+            if (eb440(ml, mt)) continue;
+            next.push_back(T.loops[(size_t)ml].face);
+        }
+        for (int f : next) eab10(f);
+    }
+};
+}   /* namespace */
+
+extern "C" int mpe_feature_faces(const uint8_t *br, size_t n, int face, int *out, int cap) {
+    TopoDS_Shape s; if (!rd(br, n, s)) return 0;
+    try {
+        MfTopo T; T.build(s); int F = face + 1; if (F < 1 || F > T.fm.Extent()) return 0;
+        MfWalk W(T); W.eab10(F);
+        if (W.bloops.empty() && W.bedges.empty()) return 0;              /* nothing bounds it: no set (FUN_1801eb0e0) */
+        for (int l : W.bloops) for (int f : T.loops[(size_t)l].fins) W.add_edge(T.fins[(size_t)f].edge);   /* FUN_1801ea8d0: the loops' edges */
+        /* PK_BODY_find_facesets(body, edges, seed F) - stand-in: the faces reachable from F without crossing a boundary edge */
+        std::vector<char> in((size_t)T.fm.Extent() + 1, 0); std::vector<int> st(1, F); in[(size_t)F] = 1; std::vector<int> set;
+        while (!st.empty()) {
+            int g = st.back(); st.pop_back(); set.push_back(g);
+            for (int li : T.floops[(size_t)g]) for (int fin : T.loops[(size_t)li].fins) {
+                if (MfWalk::has(W.bedges, T.fins[(size_t)fin].edge)) continue;
+                int mt = T.mate(fin); if (mt < 0) continue; int h = T.fins[(size_t)mt].face; if (!in[(size_t)h]) { in[(size_t)h] = 1; st.push_back(h); }
+            }
+        }
+        if (getenv("MPE_DEBUG")) fprintf(stderr, "mpe_feature_faces: face %d: %zu boundary loops, %zu boundary edges, set %zu of %d faces\n", face, W.bloops.size(), W.bedges.size(), set.size(), T.fm.Extent());
+        if ((int)set.size() >= T.fm.Extent()) return 0;               /* the whole body: no feature */
+        std::sort(set.begin(), set.end());
+        int k = 0; for (int g : set) if (k < cap) out[k++] = g - 1;
+        return k;
+    } catch (...) { return 0; }
+}
+
 #else   /* without OpenCASCADE */
 static void nocc(char *err, size_t errn) { if (err && errn) snprintf(err, errn, "built without OpenCASCADE"); }
 extern "C" {
@@ -312,5 +513,6 @@ uint8_t *mpe_split_curves(const uint8_t *, size_t, int, const OcsSeg *, int, con
 double mpe_blend_radius(const uint8_t *, size_t, int) { return 0; }
 uint8_t *mpe_fillet_radius(const uint8_t *, size_t, const int *, int, double, size_t *outn, char *err, size_t errn) { *outn = 0; nocc(err, errn); return nullptr; }
 int mpe_feature_bodies(const uint8_t *, size_t, const int *, int, uint8_t **orig, size_t *orign, uint8_t **, size_t *, int, int *nextra, char *err, size_t errn) { if (nextra) *nextra = 0; if (orig) { *orig = nullptr; *orign = 0; } nocc(err, errn); return -1; }
+int mpe_feature_faces(const uint8_t *, size_t, int, int *, int) { return 0; }
 }
 #endif

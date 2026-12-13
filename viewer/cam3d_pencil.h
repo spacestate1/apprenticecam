@@ -13,7 +13,8 @@
 
 /* The net's parameters (formats/pencil.md 1, 1.1, 6.2): McHmm values of plan 0x140f. */
 typedef struct {
-    double R;            /* ball radius of the tool the net drops (tool radius + stock; ball tools only) */
+    double R;            /* corner radius of the tool the net drops (ToolCornerRadius + ToolThicknessZ; the ball radius for a ball) */
+    double flat;         /* its flat radius (ToolShaftRadius + ToolThicknessZ - R; 0 for a ball, > 0 for a bull nose) */
     double hmin;         /* PencilBiTangentMinHorizontalChange = StepMinHorizontalChange (step [0]) */
     double cell;         /* PencilCellResolution (step [3]) */
     double big;          /* PencilBigCellResolution (the weave fibre spacing) */

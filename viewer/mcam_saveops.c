@@ -1216,8 +1216,9 @@ int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t 
    the id OpenID (the lowest unused), InitGroup with the parent's bytes 0x148.. (lmg_record, l.206-247), the parent's machine
    (+0x1170) and machine definition (+0x355), the level main_level; appended to the group list (InitGroup) and the insert arrow moved
    into it (MoveInsertItem(-new), opman_handlers_d1.c l.2845). F->mga gets it (ng 1); *TID its id */
-/* NAME NULL: CreateGroupName's "Toolpath Group-N" (mcam_tpgroup_add); else the name FBM's FUN_1801134e0 makes from NAME (mcam_tpgroup_add_named) */
-static int tpgroup_add_impl(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn) {
+/* NAME NULL: CreateGroupName's "Toolpath Group-N" (mcam_tpgroup_add); NAME with UNIQ: the name FBM's FUN_1801134e0 makes from NAME
+   (mcam_tpgroup_add_named); NAME without UNIQ: NAME as given (mcam_tpgroup_add_under, Start Hole's list_grp_add_empty) */
+static int tpgroup_add_impl(McamFile *F, int32_t mid, const char *name, int uniq, int32_t *tid, char *msg, size_t msgn) {
     msg[0] = 0;
     McwFile m; char err[300], note[400];
     if (F->path[0]) { if (!mcw_open(&m, F->path, err, sizeof err)) { snprintf(msg, msgn, "%s", err); return 0; } }
@@ -1227,11 +1228,13 @@ static int tpgroup_add_impl(McamFile *F, int32_t mid, const char *name, int32_t 
     int gi = grp_seg(&m);
     if (gi < 0) { mcw_close(&m); snprintf(msg, msgn, "the part has no group block"); return 0; }
     const uint8_t *gr[256]; int ng = 0; mcam_grp_block(m.d + m.seg[gi + 1].off, m.seg[gi + 1].len, gr, 256, &ng); if (ng > 256) ng = 256;
-    const uint8_t *par = NULL; for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == mid && rd32(gr[k] + 0x10c) == 0) par = gr[k];
-    if (!par) { mcw_close(&m); snprintf(msg, msgn, "machine group %d is not in the part", mid); return 0; }
+    const uint8_t *par = NULL; for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == mid && (name || rd32(gr[k] + 0x10c) == 0)) par = gr[k];
+    if (!par) { mcw_close(&m); snprintf(msg, msgn, "group %d is not in the part", mid); return 0; }
+    int32_t root = mid;                                  /* NAME: PAR may be a toolpath group (list_grp_add_empty under the active group): its root machine group */
+    for (int hop = 0; hop < 32; hop++) { const uint8_t *q = NULL; for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == root) q = gr[k]; if (!q || !rd32(q + 0x10c)) break; root = (int32_t)rd32(q + 0x10c); }
     int32_t v = 1; for (;;) { int used = 0; for (int k = 0; k < ng; k++) if ((int32_t)rd32(gr[k]) == v) used = 1; if (!used) break; v++; }
     char nm[0x105];
-    if (name) {   /* FBM: FUN_1801134e0 (mm l.195337-195380; called by FUN_180113010 l.195256 with the suffix DAT_180309308 = "": no "-" + suffix) */
+    if (name && uniq) {   /* FBM: FUN_1801134e0 (mm l.195337-195380; called by FUN_180113010 l.195256 with the suffix DAT_180309308 = "": no "-" + suffix) */
         char s[0x200], base[0x200]; size_t n = 0;
         for (const char *c = name; *c && n + 1 < sizeof s; c++) s[n++] = *c == ':' ? '-' : *c;   /* Replace(':', '-') */
         s[n] = 0;
@@ -1262,13 +1265,14 @@ static int tpgroup_add_impl(McamFile *F, int32_t mid, const char *name, int32_t 
            drop-highlight item exists only while the tree is a drag-and-drop target (none during FBM Drill). So the parent = the root machine group MID */
         snprintf(nm, sizeof nm, "%s", s);
     } else
-    for (int c = 1; c < 0x7fff; c++) {
+    for (int c = 1; !name && c < 0x7fff; c++) {
         snprintf(nm, sizeof nm, "Toolpath Group-%d", c);
         int used = 0; for (int k = 0; k < ng; k++) if (!strncmp((const char *)gr[k] + 4, nm, 0x104)) used = 1;
         if (!used) break;
     }
+    if (name && !uniq) snprintf(nm, sizeof nm, "%s", name);
     struct McMgAdd A; memset(&A, 0, sizeof A);
-    A.ng = 1; A.type = par[0x19e8]; A.mid = mid; A.tid = v; A.mach = (int32_t)rd32(par + 0x1170); A.ctl = 0;
+    A.ng = 1; A.type = par[0x19e8]; A.mid = root; A.tid = v; A.mach = (int32_t)rd32(par + 0x1170); A.ctl = 0;
     snprintf(A.tname, sizeof A.tname, "%s", nm); snprintf(A.mname, sizeof A.mname, "%.*s", 0x104, (const char *)par + 4);
     char mdef[0x106]; memcpy(mdef, par + 0x355, 0x105); mdef[0x105] = 0;
     lmg_record(A.grec, par[0x19e8], NULL, par, v, nm, mid, mdef, A.mach, F->main_level > 0 ? F->main_level : 1);
@@ -1277,10 +1281,13 @@ static int tpgroup_add_impl(McamFile *F, int32_t mid, const char *name, int32_t 
     *tid = v;
     return 1;
 }
-int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn) { return tpgroup_add_impl(F, mid, NULL, tid, msg, msgn); }
+int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn) { return tpgroup_add_impl(F, mid, NULL, 0, tid, msg, msgn); }
 /* a toolpath group named from NAME under the existing machine group MID, as FBM Drill's FUN_180113390 makes it (FUN_1801134e0 makes the name
    unique: NAME, NAME-001, NAME-002, ...; then OMcreateGroup(name, product_number(), MID, 0, 0)). F->mga gets it (ng 1); *TID its id */
-int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn) { return tpgroup_add_impl(F, mid, name, tid, msg, msgn); }
+int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn) { return tpgroup_add_impl(F, mid, name, 1, tid, msg, msgn); }
+/* a toolpath group NAME under group PARENT (a machine or a toolpath group): mcmill FUN_1800936c0's list_grp_add_empty(name, the active group, ..)
+   (decomp/mcmill_all.c l.98943; Start Hole's "Drill Start Holes"). As mcam_tpgroup_add, its record +0x10c = PARENT, McMgAdd.mid = the root machine group */
+int mcam_tpgroup_add_under(McamFile *F, int32_t parent, const char *name, int32_t *tid, char *msg, size_t msgn) { return tpgroup_add_impl(F, parent, name, 0, tid, msg, msgn); }
 static void base_groups(const McwFile *mm, const McamFile *F, int32_t *gp, int32_t *mgp);
 /* group G's root machine group (GetRootGroup): G itself when it has no parent; -1 = no such group (a group made here: F->mga; else F->lgrp) */
 static int32_t fbm_group_root(const McamFile *F, int32_t g) {
@@ -1507,7 +1514,7 @@ static void heights_to_record(const McamFile *F, const CamOp *op, uint8_t *e) {
             if (!SAME(rdd(e + 0x1238) - rdd(e + 0x1240), p->feed_plane)) wd(e + 0x1238, rdd(e + 0x1240) + p->feed_plane);
         } else {
         double zstock = rdd(e + 0x888);
-        if (!isfinite(zstock)) zstock = 0;
+        if (!isfinite(zstock) || rd16(e + 0x6c) == 0x66) zstock = 0;   /* Facing: set_depths does not add it (cam_fileop.c params_from_record) */
         double top0 = rdd(e + 0x2e8) + (rd32(e + 0x2f0) ? cz : 0);
         double fin0 = (e[0x1a8] ? cz + rdd(e + 0x1a0) : rdd(e + 0x1a0)) + zstock;
         double fp0 = e[0x198] ? rdd(e + 0x190) : rdd(e + 0x190) - top0;
@@ -2086,7 +2093,8 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
         }
         mcam_free(B); free(B);
     }
-    struct { int num, slot; const Tool *from; } *newtl = NULL; int nnewtl = 0;
+    /* blk / mgroup: the TL_ID body written (its first 0x288 bytes) and machine group, for the TlMgr archive of a library tool (LT-1) */
+    struct { int num, slot; const Tool *from; uint8_t blk[0x288]; int32_t mgroup; } *newtl = NULL; int nnewtl = 0;
     char notes[700] = ""; int added = 0, skipped = 0, newgeo = 0;
 #define NOTE(...) do { size_t L_ = strlen(notes); snprintf(notes + L_, sizeof notes - L_, __VA_ARGS__); } while (0)
     if (basenote[0]) NOTE("%s", basenote);
@@ -2177,6 +2185,11 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             wd(e + 0x68, s.x); wd(e + 0x70, s.y); wd(e + 0x78, s.z); wd(e + 0x80, t.x); wd(e + 0x88, t.y); wd(e + 0x90, t.z);
             wd(e + 0x98, cv.x); wd(e + 0xa0, cv.y); wd(e + 0xa8, cv.z);
             wd(e + 0xb0, en->r); wd(e + 0xb8, en->a0); wd(e + 0xc0, en->sw); w32(e + 0xc8, en->vw ? (uint32_t)en->vw : 1);
+            /* Start Hole's arcs: ent +0x40 / +0x44 the clearance / retract Z floats (bnci_create_zfeed_arcs: store_ent, then rewrite_ent with
+               them, <scratch> dump l.811-816 = formats/ops_2d_misc.md 3.5) and +0x3a = 1 (FUN_180092ca0
+               l.98350-98355, decomp/mcmill_all.c); the record header is the file's (read_ent_from_disk: u32 len + the ent) */
+            if (en->tpdel) e[0x3a] = 1;
+            memcpy(e + 0x40, en->tpz, 8);
         } else {
             len = 0x80; en->cls = 1; head(e, 1, 0, 0, en->color ? en->color : 1, en->level ? en->level : 1, en->eptr, now, en->idn, major, minor, 1);
             wd(e + 0x68, en->a.x); wd(e + 0x70, en->a.y); wd(e + 0x78, en->a.z);
@@ -3032,6 +3045,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                     head(t, 0x4000, 1, 3, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 0); next_eptr += 0x800;
                     tool_tp_tool(&tool, t + 0x68);
                     w32(t + 0x68 + 0x274, rd32(e + 0x5bc));   /* op_tool_info +0x274 machine group (TlTool +0x138) */
+                    memcpy(newtl[nnewtl - 1].blk, t + 0x68, 0x288); newtl[nnewtl - 1].mgroup = (int32_t)rd32(e + 0x5bc);
                     put(&tlb, tr, sizeof tr); ntlw++;
                     if (cap) { cap->tl[k] = xmalloc(0x700); memcpy(cap->tl[k], tr + 4, 0x700); cap->tln[k] = 0x700; }
                     else { tlc[k] = xmalloc(0x700); memcpy(tlc[k], tr + 4, 0x700); }
@@ -3337,6 +3351,29 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
         if (!in) { gone = xrealloc(gone, sizeof(int32_t) * (size_t)(ngone + 1)); gone[ngone++] = id; anydel = 1; }
     }
     int nrev = 0; for (int k = 0; k < F->nops; k++) if (F->ops[k].nci) nrev++;   /* NCI rewritten here (Reverse toolpath) */
+    /* LT-1 (formats/part_tools.md 13): a new tool that came from a .tooldb (Up, FUN_18087bc00) is in the part's TlMgr in Mastercam (the
+       assembly the library made for it, cloned, ResetIDs, numbered: part_tools_add); TlMgr::Serialize stores it with the part. Its TL_ID
+       record (PartToolMgr vfunc +8 FUN_180aafc90) is the one written above with the same slot: on load the slot is in the archive, so
+       FUN_1802ce370 does not run TlMgr::Add(tp_tool) for it (formats/mcam_write.md 8) and the library's columns (manufacturer ...) stay. */
+    {   int nl = 0; for (int k = 0; k < nnewtl; k++) if (newtl[k].from && newtl[k].from->lib.ok) nl++;
+        for (int i = 0; nl && i < m.nseg; i++) {
+            const McwSeg *g = &m.seg[i];
+            if (g->kind != SEG_ENT || g->cls != 0x4000 || g->sub != 33 || g->len < 4 + 0x57 || !m.d[g->off + 4 + 0x56]) continue;
+            if (tlm_seg >= 0 && tlm_seg != i) break;
+            PtNew *pn = xcalloc(nl, sizeof *pn); int c = 0;
+            for (int k = 0; k < nnewtl; k++) if (newtl[k].from && newtl[k].from->lib.ok) {
+                pn[c].t = newtl[k].from; pn[c].block = newtl[k].blk; pn[c].slot = newtl[k].slot; pn[c].mgroup = newtl[k].mgroup; c++; }
+            const uint8_t *rb = tlm_new ? tlm_new + 4 : m.d + g->off + 4; size_t rn = tlm_new ? tlm_n - 4 : g->len - 4;
+            uint8_t *o = NULL; size_t on = 0;
+            int r = part_tools_add(rb, rn, major, pn, c, mc_systol.tol, &o, &on);
+            if (r < 0) NOTE("%sthe part's tool manager archive could not be read: the library tools are written as TL_ID records only", notes[0] ? "; " : "");
+            for (int k = 0; r >= 0 && k < c; k++)
+                if (pn[k].result != PTN_OK) NOTE("%sT%d: not put into the part's tool manager archive (written as a TL_ID record only): %s", notes[0] ? "; " : "", pn[k].t->num, part_tools_add_why(pn[k].result));
+            if (r > 0) { free(tlm_new); tlm_seg = i; tlm_n = 4 + on; tlm_new = xmalloc(tlm_n); w32(tlm_new, (uint32_t)on); memcpy(tlm_new + 4, o, on); }
+            free(o); free(pn);
+            break;
+        }
+    }
     free(pslots); free(newtl);
     for (int k = 0; k < nted; k++) free(ted[k].base.holder_rz);
     free(ted);

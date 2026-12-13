@@ -281,7 +281,14 @@ Read order (address); "≡" = the getter that names the member:
 - **TlCoolant v1** (0x18000a380): 21 × i32 → +0x48 … +0x98.
   - Getters: +0x48 IsOldStyle; +0x4c / +0x50 Flood state / time; +0x54 / +0x58 Mist; +0x5c / +0x60 Tool (through-tool);
     then Custom1..7 state / time pairs at +0x64 … +0x98.
-  - The value meanings are NOT DECODED. The parts hold 8, 2, 0, 2, 0, …
+  - **Decoded 2026-12-10 (leftovers)**: the 21 i32 are the TlCoolant members of the .tooldb row, in this order: IsOldStyle (+0x48), then
+    (State, Time) for Flood, Mist, Tool, Custom1 … Custom7 (+0x4c … +0x98). Sources: the getters in decomp/native_agent/tl_all.c
+    (GetIsOldStyle l.23605 +0x48, GetFloodState l.35362 +0x4c, GetFloodTime l.10996 +0x50, GetMistState / Time +0x54 / +0x58, GetToolState /
+    Time +0x5c / +0x60, GetCustom1State / Time +0x64 / +0x68, … GetCustom7State / Time +0x94 / +0x98); the .tooldb columns OldStyle,
+    Flood / FloodPos … Custom7 / Custom7Pos reach them through Set*State / Set*Time (toollib_net.md 2.4, ConvertExtensionsCoolant).
+  - Defaults: `TlCoolant()` (0x18000aff1) = TlObject() + `Initialize` (0x180004471 l.11974): IsOldStyle 8, every state 2, every time 0 -
+    the 8, 2, 0, 2, 0, … every part holds.
+  - Still NOT DECODED: what the state values 0 / 1 / 2 / 3 and the times mean to the machine (toollib_net.md 6), and OldStyle 0 / 1.
 
 ### 3.9 TlAssembly (v8: `TlAssembly::DeserializeV8` 0x180714060; v9: writer 0x1807179d0)
 1. u32 +0x48 ToolNumber;
@@ -681,9 +688,25 @@ Callers: `viewer/mcam_load.c` (apply / list), `viewer/mcam_saveops.c` (write). T
 - **New tools built in the archive**: the constructor chain is partly decoded (TlAssembly() / Initialize, TlHolder(bool),
   TlTool() / Initialize 0x1807546e0, TlToolMill() / Initialize 0x180840c40 (OAL 2, shoulder 1.2, flute / dia / arbor /
   shoulder dia / pilot 1, true length 2, +0x8f0 zeroed, op params FUN_180762b60, tool material from MaterialID or the
-  block's +0x54), TlToolEndmill / Drill Initialize, SetupNewAssembly, SetFromOldTool). NOT DECODED: TlAssemblyItem() and
-  the op params / coolant constructors (tlcore), the TlToolMaterial ID mapping, and no 2017 sample of the TL_ID route
-  to verify against (the X9 parts differ: legacy holder data). New tools stay on the TL_ID route.
+  block's +0x54), TlToolEndmill / Drill Initialize, SetupNewAssembly, SetFromOldTool). The TlToolMaterial ID mapping: decoded 2026-12-10 (§13.1). NOT DECODED:
+  no 2017 sample of the TL_ID route to verify against (the X9 parts differ: legacy holder data). New tools stay on the TL_ID route.
+- **Decoded 2026-12-10 (leftovers; decomp/native_agent/tl_all.c)**:
+  - `TlAssemblyItem()` 0x18000993f (l.30857-30954): TlObject(); CStrings +0x48 / +0x50 / +0x58 / +0x60 = "" (DAT_1801c7f38); model-data
+    vector +0x68..+0x78 empty; +0x80 = 0 (i32), +0x84 = 0 (u16: +0x84 / +0x85 false), +0x86 = 1; GUIDs +0x88 / +0xa0 / +0xb8 = DAT_1801fe1f0;
+    +0xd0 / +0xd8 = 0.0; +0xe0..+0x110 zeroed, then the stored profile = an empty profile (thunk_FUN_1800c4000, OnSetStoredProfile);
+    +0x118 TlID().
+  - `TlCoolant()` 0x18000aff1 / `Initialize` 0x180004471: 3.8.
+  - The model-data blob (+0x68, item `i32 n, n bytes`): a `vector<char>`; `SetModelData(vector)` 0x18000a024 copies it,
+    `SetModelData(path)` 0x18000cdb0 reads a file (by its extension). From a library it is the .tooldb row's `ModelData` bytes when
+    `ModelDataSize > 0` (toolwizardlaunch `-Module-.cs` l.6970-6991, the same at l.18883); otherwise empty (n = 0).
+  - TlToolMill v10's 16 bytes (DeserializeV10 l.18721 `Ordinal_11848(ar, local_340, 0x10)`): read into a local that the function never
+    uses again (only X9 archives have them; the 2017 v12 writer has no such item). Nothing to decode: they are dropped on load.
+  - `TlOpParams()` 0x18000247d, `TlMillingOpParams()` 0x18000afd8, `TlHolemakingOpParams()` 0x18000d184: exported, not yet read.
+- **Not ported (2026-12-10)**: the library -> part assembly in the archive (an ISCAR tool exported to .mcam still loses its manufacturer).
+  Writing it needs the objects Mastercam's Up button builds (toolmanager_ui.md 1.5.4: the library assembly = XLAT ConvertExtensions* over
+  the .tooldb rows, Clone, ValidateCoolant, ResetIDs, the numbering / offsets of FUN_180a965a0) and our library reader (viewer/toollib.c)
+  keeps only part of those rows in `Tool` (not: CatalogID, ImageFile, Location, Quantity, SourceID, gauge, ModelData, the TlOpParams /
+  TlCoolant row, the holder's connection columns). Question LT-1 in TODO.md.
 
 ## 12. The writer for every year; DeleteByMachineGroup (branch tool-archive-write, 2026-12-03; user decision MG3-1 "build the writer now")
 
@@ -778,6 +801,78 @@ be). No Mastercam-saved part after a group delete exists to compare bytes with (
 | A machine group deleted | DONE here (12.2 / 12.3); wiring by the integrator |
 | A part tool deleted (Tool Manager Delete) | DECODED (§10.4: FUN_180872b80 -> tool system +0x68 FUN_180a99210 -> PartToolMgr +0x48 FUN_180ab2a80 -> lambda FUN_180aae6a0: TlMgr::IDBySlot, TlMgr::Delete, FUN_180ab1c90(slot, 0) after the "used by operations" question FUN_180a9d400); the archive side is part_tools_delete_mgroup's machinery keyed by slot - not ported (the question / UI and the op deletes not wired) |
 | A new tool from a new op | DONE by the TL_ID route (mcam_write.md 8: Mastercam's load builds the assembly); building it in the archive is partly decoded (§10.4: TlAssemblyItem() / op params / coolant constructors NOT DECODED) |
+| A library (.tooldb) tool added to the part (Up) | DONE for 2017 parts (§13, LT-1); X9 / 2018 archives NOT DECODED (TL_ID route only) |
 | A holder removed / a library holder picked | DECODED in part (§10.4); not ported |
 | Renumber tools (renumber_tools.md) | the archive side (TlAssembly ToolNumber) not traced |
 | Lathe tools (TlToolLathe / TlInsert / TlHolderLathe*) | NOT DECODED: their archives are refused (read and write) |
+
+## 13. A library tool added to the part, saved into the archive (LT-1, 2026-12-10)
+
+Before LT-1 a new part tool went out as a TL_ID record only. On load, Mastercam's FUN_1802ce370 then ran TlMgr::Add(tp_tool) (mcam_write.md 8).
+That rebuilds the tool from the 0x288 block and loses the library columns: the manufacturer, catalog, material and so on. In Mastercam, Up
+(toolmanager_ui.md 1.5.4) puts the library assembly itself into the part's TlMgr, and TlMgr::Serialize stores it.
+
+### 13.1 Decoded sources
+- **.tooldb readers** (mccore TlToolLibrarySQL; each loader calls its parent's first):
+  - TlAssemblyItem FUN_1807f68f0 / FUN_1807e5600, column list in viewer/toollib.c load_lib_rows;
+  - TlManufacturer FUN_1807f7d90 / FUN_1807e5e30 (ID, Name, Description);
+  - TlTool FUN_1807f8710 / FUN_1807e0d30;
+  - TlToolMill FUN_1807fa200 / FUN_1807dd800, the 24-column version >= 18 select, including the shank fix-up;
+  - op params FUN_1807f48c0 (class chosen by table);
+  - TlCoolant FUN_1807f6a90;
+  - TlToolGrade FUN_1807f9590 ("ID, Name, Description, ManufacturerID"); its row lambda (_Func_impl vftable 0x180ddb2c8, slot 2
+    FUN_180805510) calls FUN_1807e0690: SetID(col 0), SetName(col 1), SetDescription(col 2), TlToolGrade::SetManufacturer(col 3) = +0x48.
+    The grade is cloned into TlToolMill +0x8a8 with its ID kept (no DoResetIDs);
+  - TlToolToTlOpType: FUN_1807fe810 runs "SELECT TlOpTypeID FROM TlToolToTlOpType WHERE TlToolID=?". Each row goes to both
+    TlToolMill::AddOpTypeID (0x180834bb0: push_back on +0x8c0, the serialized list) and AddToolTypeID (0x180834bd0: +0x8d8, not serialized);
+  - tool material: TlToolMaterial::SetCodeFromID 0x1809abe80 / SetIDFromCode 0x1809ac2a0 map the static IDs to codes: s_HSS 1, s_Carbide 2,
+    s_TinCoated 3, s_Ceramic 4, s_User1 5, s_User2 and s_User2_Bad 6, anything else 0. The GUIDs come from their dynamic initializers
+    (0x180004e00-0x180004f50: TlID(&GUID) from .rdata 0x180e29a20-0x180e29a80), listed in toollib.c. The two readers use them as follows:
+    - the TlTool reader (version > 10) patches block +0x54 = the code of MaterialID;
+    - the TlToolMill reader (version >= 11): a nil MaterialID (DAT_180e8efe0 = 16 zero bytes) gives TlToolMaterial(block code, 0 -> 1)
+      (SetToolMaterialCode 0x1809ac540 -> SetIDFromCode); otherwise TlToolMaterial(MaterialID) (ctor 0x1809ab4b0 maps s_User2_Bad to
+      s_User2). OnSetToolMaterial 0x180840fd0 then sets MaterialID to that material's ID. So a nil MaterialID is saved as s_HSS.
+    - In the 249 shared X9 / 2017 .tooldb files the stored block +0x54 already equals the code of MaterialID for every tool.
+- **Library assembly of a bare tool** (no TlAssembly row, like every ISCAR HEM tool): TlMgr::SetupAssemblies 0x180744bd0 → SetupNewAssembly
+  0x180745760 (decomp/mccore_tooladd.c l.1861 / l.4683):
+  - the "Default Holder" (§5);
+  - SetLegacyHolderData(50, 25) for mm or (2, 1) for inch;
+  - AdjustLengthForStickout 0x180834bf0 (TruePhysicalLength = OAL, +0x86c = 1);
+  - OnSetMainTool 0x180717710 (Stickout = OAL; number, group, D, H and slot copied from the tool; the tool's IsCatalogItem = assembly +0x58);
+  - SetAsDefaultAssembly(true).
+- **Up** (FUN_18087bc00, then ResetIDs and FUN_180a965a0 / FUN_180aafc90): see toolmanager_ui.md 1.5.4.
+- **Data check**: "Thread Milling.mcam" (Mastercam 2017 Mill Essentials courseware) holds exactly this shape:
+  - assembly name "", +0x58 = 1, stickout = OAL = true length;
+  - Default Holder {2, 2, 1} inch, IsCatalogItem 1;
+  - legacy holder 1 / 2, +0x86c = 1;
+  - TlManufacturer and TlToolGrade objects with slot -1;
+  - op params / coolant names "" and slot -1.
+
+  Its manufacturer / grade name and description ("Mastercam Imported Data" / "Mastercam Default Grade", description "", grade +0x48 nil)
+  do not follow from the 2017 libraries' rows. The other three Mastercam-saved grade objects found (scan of the 34 files holding
+  TlManufacturer, 4 archives parse) do follow the reader exactly: "Mastercam Default Grade" / "Mastercam Imported Data" / +0x48 = the
+  Mastercam manufacturer ID 82fa6c09..., the mill_mm.tooldb row. Thread Milling's tool likely comes from another library (observation).
+
+### 13.2 Port
+- `TlLib` in Tool (viewer/mcam_load.h) is filled by toollib.c `load_lib_rows`.
+- `part_tools_add` (viewer/part_tools.c) builds the objects with the 2017 schemas (Y2017 table):
+  - TlAssembly, the tool, the Default Holder, op params with the embedded coolant, TlManufacturer and TlToolGrade (the library rows'
+    IDs kept), the op type list (+0x8c0), and empty stored profiles;
+  - new GUIDs for assembly, tool, holder, op params, coolant and profiles;
+  - the slot-map entry inserted in slot order.
+- mcam_saveops.c calls it after the op loop for each new tool with `lib.ok`, fresh parts included (their base TlMgr record, §new_base).
+  The TL_ID record is still written; the TlTool block equals that record's body, so on load the tool is matched by slot.
+- A tool that cannot be built gets a note and stays on the TL_ID route.
+
+### 13.3 NOT DECODED / refused (the tool stays TL_ID-only, with a note)
+- **Archive formats**: X9 / 2018 archives, or archives whose classes are not on the 2017 schemas (the new-object layouts of those years).
+- **Old libraries**: version < 18 (the old TlToolMill row layout: not ported).
+- **Refused library content**:
+  - stored profiles (TlProfileData rows; the TlProfileData reader FUN_1807f4b50 not ported. No tool in mill_mm.tooldb has one, only
+    its 921 holders);
+  - more than 16 TlToolToTlOpType rows (a fixed-size Tool field; none in the shared libraries);
+  - no op params row (TlToolMill()'s default op params FUN_180762b60).
+- **Values not reproduced**:
+  - ValidateCoolant's canned-text / machine coolant mapping: the coolant row is written as read, with OldStyle taken from the TL_ID block;
+  - TlAssembly MaxRamp (+0xa0): left uninitialised by TlAssembly::Initialize 0x180716da0; 0 is written (accepted deviation, user decision TLA-1).
+

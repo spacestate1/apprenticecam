@@ -14,6 +14,7 @@
 #include <string.h>
 #include "core_ui.h"
 #include "../sld_modelprep.h"
+#include "../sld_mpedit.h"
 #include "../mcsurf_build.h"
 #include "../mcsrfcrv.h"
 extern int cfg_solid_color;                     /* scene.c: config solidColor */
@@ -197,10 +198,61 @@ static int mp_take_solid(int part, int idx) {
     }
     return mp_load(si) ? si : -1;
 }
-static void mp_toggle_face(int f) {
-    for (int i = 0; i < mp_nface; i++) if (mp_face[i] == f) { memmove(mp_face + i, mp_face + i + 1, sizeof(int) * (size_t)(mp_nface - i - 1)); mp_nface--; overlay_dirty = 1; return; }
-    if (mp_nface < 256) mp_face[mp_nface++] = f;
+/* FUN_1801ebdc0(set, list): every face of the set already listed -> all of them removed, else the ones not listed added (one face = a toggle) */
+static void mp_toggle_set(const int *fs, int n) {
+    int all = n > 0;
+    for (int j = 0; j < n && all; j++) { int in = 0; for (int i = 0; i < mp_nface; i++) if (mp_face[i] == fs[j]) { in = 1; break; } all = in; }
+    for (int j = 0; j < n; j++) {
+        int at = -1; for (int i = 0; i < mp_nface; i++) if (mp_face[i] == fs[j]) { at = i; break; }
+        if (all && at >= 0) { memmove(mp_face + at, mp_face + at + 1, sizeof(int) * (size_t)(mp_nface - at - 1)); mp_nface--; }
+        else if (!all && at < 0 && mp_nface < 256) mp_face[mp_nface++] = fs[j];
+    }
     overlay_dirty = 1;
+}
+static void mp_toggle_face(int f) { mp_toggle_set(&f, 1); }
+/* ---- Modify Feature's picks (sld_modify_feature 0x180100350, event 0x2000; formats/model_prep.md 9.2 / 9.2.6) */
+static int mp_click_mods;                               /* the click's keys: 1 Shift, 2 Ctrl (ev+0x210 in sld_modify_feature: != 0 = Ctrl) */
+static int mp_is_cur(int bp, int bb) { return bp && mp_si >= 0 && bb == mp_si; }
+/* FUN_1801ec900 (Ctrl): FUN_1801ec810 gives the picked face's hole radius (not a hole: nothing); the faces of the list's body (the picked face's
+   when the list is empty) whose radius is within tol_exref of it (both PK_CYL_ask radii, in Parasolid's metres) toggled as one set
+   (FUN_1801ebdc0); a list that was empty -> FUN_1801ec630 = the FUN_1801ec350 pre-check on that body (ours: mp_take_solid before) */
+static void mp_mf_ctrl(int bp, int bb, int bf, const double hit[3]) {
+    int own = mp_is_cur(bp, bb); size_t pn = 0; uint8_t *pb = NULL;
+    if (!own) { pb = bp ? solid_brep(bb, &pn) : ocs_brep(sbodies[bb].occ, &pn); if (pb && !bp) bf = mpk_face_near(pb, pn, hit, 1e-4); }
+    double r0 = 0; int ok = bf >= 0 && mpk_hole_radius(own ? mp_br : pb, own ? mp_brn : pn, bf, &r0); free(pb);
+    if (!ok) { printf("    mp modify feature: ctrl pick: face %d is not a hole\n", bf); return; }
+    if (!mp_nface && !own && mp_take_solid(bp, bb) == -1) return;
+    if (!mp_br) return;
+    double k = mcam_is_metric(&F) ? 1000.0 : 39.37007874015748;   /* part units per metre (FUN_180104880's x 1000 / 39.37) */
+    static double rr[4096]; int nf = mpk_hole_radii(mp_br, mp_brn, rr, 4096), set[256], ns = 0;
+    for (int i = 0; i < nf; i++) if (rr[i] >= 0 && fabs(rr[i] / k - r0 / k) < cfg_sys_tol && ns < 256) set[ns++] = i;
+    mp_toggle_set(set, ns);
+    printf("    mp modify feature: ctrl pick radius %.6f -> %d hole face(s), %d listed\n", r0, ns, mp_nface);
+}
+/* a pick in Modify Feature before the frame's own: 1 = taken here. Click: FUN_1801eb0e0(face, single 1, check 1) - a face of another body while
+   faces are listed: message_box_ok(sld 836, caption 906); none listed: that body becomes the command's (the FUN_1801ec350 pre-check) */
+/* FUN_1801eb0e0(face, single, check 1) for a double-click: the body checks as a click, then the face (single) or the feature's faces
+   (single = 0: mpe_feature_faces, model_prep.md 9.2.7) through FUN_1801ebdc0 */
+static void mp_mf_eb0e0(int bp, int bb, int bf, const double hit[3], int single) {
+    if (mp_si != -1 && !mp_is_cur(bp, bb)) {
+        if (mp_nface) { cui_message("Modify feature", "All faces must be from the same solid body"); return; }   /* sld 836 / 906 */
+        if (mp_take_solid(bp, bb) == -1) return;
+    } else if (mp_si == -1 && mp_take_solid(bp, bb) == -1) return;
+    if (!bp || bf < 0) bf = mpk_face_near(mp_br, mp_brn, hit, 1e-4);
+    if (bf < 0 || !mp_br) return;
+    if (single) { mp_toggle_face(bf); return; }
+    int fs[256], k = mpe_feature_faces(mp_br, mp_brn, bf, fs, 256);
+    printf("    mp modify feature: double-click face %d -> feature of %d face(s)", bf, k); for (int i = 0; i < k; i++) printf(" %d", fs[i]); printf("\n");
+    mp_toggle_set(fs, k);
+}
+static int mp_mf_pick(int bp, int bb, int bf, const double hit[3]) {
+    if (mp_click_mods & 4) {                            /* event 0x800 after a 0x2000 on the face (not Ctrl): single = 1 (undoes the click's toggle), then single = 0 */
+        mp_mf_eb0e0(bp, bb, bf, hit, 1); mp_mf_eb0e0(bp, bb, bf, hit, 0); return 1; }
+    if (mp_click_mods & 2) { mp_mf_ctrl(bp, bb, bf, hit); return 1; }
+    if (mp_si == -1 || mp_is_cur(bp, bb)) return 0;
+    if (mp_nface) { cui_message("Modify feature", "All faces must be from the same solid body"); return 1; }
+    if (mp_take_solid(bp, bb) == -1) return 1;
+    return 0;
 }
 static OcsBody *part_body(int si) {                     /* a pickable body of a part solid (cached while the command runs) */
     static OcsBody *cache[512]; static int cn;
@@ -233,16 +285,18 @@ static void mp_pick_ray(const double o[3], const double d[3], double ap) {
     int bp = -1, bb = -1, bf = -1; double bt = 1e300;
     for (int i = 0; i < F.nsolids; i++) {
         if (F.solids[i].deleted || (!F.solids[i].xt && !F.solids[i].brep)) continue;
-        if ((mp_si >= 0 && i != mp_si) || mp_si <= -2) continue;   /* the faces of one body (FUN_18002ff10: PK_FACE_ask_body the same for all) */
+        if (mp_mode != MP_MODFEAT && ((mp_si >= 0 && i != mp_si) || mp_si <= -2)) continue;   /* the faces of one body (FUN_18002ff10: PK_FACE_ask_body the same for all);
+                                                            Modify Feature: every body (FUN_1801eb0e0 answers another one with sld 836) */
         OcsBody *b = i == mp_si ? mp_occ : part_body(i); if (!b) continue;
         int fi, ei; double t; if (ocs_pick(b, o, d, ap, &fi, &ei, &t) && fi >= 0 && t < bt) { bt = t; bp = 1; bb = i; bf = fi; }
     }
-    if (mp_si < 0 || mp_si <= -2) for (int i = 0; i < nsbodies; i++) {
+    if (mp_si < 0 || mp_si <= -2 || mp_mode == MP_MODFEAT) for (int i = 0; i < nsbodies; i++) {
         if (!sbodies[i].occ || BODY_GONE(&sbodies[i]) || (mp_si <= -2 && i != -2 - mp_si)) continue;
         int fi, ei; double t; if (ocs_pick(sbodies[i].occ, o, d, ap, &fi, &ei, &t) && fi >= 0 && t < bt) { bt = t; bp = 0; bb = i; bf = fi; }
     }
-    if (bb < 0) return;
+    if (bb < 0) { if (mp_mode == MP_MODFEAT && (mp_click_mods & 4)) mp_ok(); return; }   /* event 0x800 with nothing selected (select_ent_univ fails) -> FUN_1800ff360 */
     double hit[3] = { o[0] + bt * d[0], o[1] + bt * d[1], o[2] + bt * d[2] };
+    if (mp_mode == MP_MODFEAT && mp_mf_pick(bp, bb, bf, hit)) return;
     /* (sld-next fix) a session body already taken (mp_si <= -2) keeps its picks: it is taken again only from nothing (-1) or for a part solid */
     if (mp_si == -1 || (mp_si <= -2 && bp)) { if (mp_take_solid(bp, bb) == -1) return; }
     if (!bp) { bf = mpk_face_near(mp_br, mp_brn, hit, 1e-4); if (bf < 0) return; }   /* the converted body: the face at the hit point */
@@ -253,7 +307,9 @@ static void mp_pick_ray(const double o[3], const double d[3], double ap) {
     ex_log("modelprep: pick solid %d face %d -> %d faces", mp_si, bf, mp_nface);
 }
 void mp_click(float mx, float my, int shift) {
-    (void)shift;                                        /* Shift / Ctrl: tangent faces / same radius (sld 820 / 253) - NOT PORTED */
+    mp_click_mods = shift;                              /* 1 Shift, 2 Ctrl, 4 double-click: Modify Feature's Ctrl = holes of the same radius (mp_mf_ctrl), double = the
+                                                           feature (mp_mf_eb0e0); the others' Shift / Ctrl
+                                                           (tangent faces / same radius, sld 820 / 253) NOT PORTED */
     if (!mp_mode) return;
     if (mp_mode >= MP_EXT0 && !MP_IS_COLOR(mp_mode) && mpe_click(mp_mode, mx, my)) return;   /* cui_mpedit.c: Split's wireframe curves */
     double vx, vy, o[3], o2[3], d[3], vx2, vy2, q1[3];
@@ -266,21 +322,22 @@ void mp_click(float mx, float my, int shift) {
 }
 /* tests: the face of a part solid (or session body) at world point p - a ray down the view through p */
 static void mp_pick_world(const double p[3]) {
-    double best = 1e300; int bp = -1, bb = -1;
+    double best = 1e300; int bp = -1, bb = -1, bf = -1;
     for (int i = 0; i < F.nsolids; i++) {
         if (F.solids[i].deleted || (!F.solids[i].xt && !F.solids[i].brep)) continue;
-        if (mp_si >= 0 && i != mp_si) continue;
+        if (mp_si >= 0 && i != mp_si && mp_mode != MP_MODFEAT) continue;
         size_t n; uint8_t *b = i == mp_si ? NULL : solid_brep(i, &n);
         int f = mpk_face_near(b ? b : mp_br, b ? n : mp_brn, p, 1e-4); free(b);
-        if (f >= 0) { best = 0; bp = 1; bb = i; break; }
+        if (f >= 0) { best = 0; bp = 1; bb = i; bf = f; break; }
     }
-    if (bb < 0 && mp_si < 0) for (int i = 0; i < nsbodies; i++) {
+    if (bb < 0 && (mp_si < 0 || mp_mode == MP_MODFEAT)) for (int i = 0; i < nsbodies; i++) {
         if (!sbodies[i].occ || BODY_GONE(&sbodies[i])) continue;
         size_t n; uint8_t *b = ocs_brep(sbodies[i].occ, &n); int f = b ? mpk_face_near(b, n, p, 1e-4) : -1; free(b);
         if (f >= 0) { best = 0; bp = 0; bb = i; break; }
     }
     (void)best;
     if (bb < 0) { printf("    mppick: nothing at %g %g %g\n", p[0], p[1], p[2]); return; }
+    if (mp_mode == MP_MODFEAT && mp_mf_pick(bp, bb, bf, p)) return;
     if (mp_si == -1 || (mp_si <= -2 && bp)) if (mp_take_solid(bp, bb) == -1) return;   /* (sld-next fix: a taken session body keeps its picks) */
     if (mp_mode == MP_SIMPL || mp_mode == MP_RMHIST || mp_mode == MP_THICK) return;   /* (Thicken: the whole sheet body) */
     int f = mpk_face_near(mp_br, mp_brn, p, 1e-4); if (f >= 0 && !mp_imp_pick(f, p) && !mp_ext_pick(f, p)) mp_toggle_face(f);
@@ -449,6 +506,7 @@ void mp_ok(void) {
     if (c == MP_STITCH || c == MP_THICK) { mpp_enter(); return; }   /* (sld-next2) the panels (cui_sldpnl.c) */
     if (c == MP_HOLE) { if (mp_br) mp_apply_hole(); mp_end(); return; }
     if (c == MP_IMPRESS) { mp_apply_impression(); return; }
+    if (c == MP_MODFEAT && !mp_nface) return;           /* FUN_1800ff360: an empty list - nothing, no message; the command goes on */
     if ((mp_si < 0 && !(c == MP_RMFACE && mp_si <= -2)) || !mp_br) { mp_msg("No solid selected"); return; }
     if (c == MP_RMHIST) { mp_end(); return; }          /* the conversion was the pick's (dialog-free here: the command is Remove History itself) */
     if (mp_needs_brick(c) && c != MP_RMFACE && !mpk_is_solid(mp_br, mp_brn)) { mp_msg("Operation can not be performed on sheet body solids."); return; }   /* sld 342 */
@@ -523,7 +581,7 @@ void mp_dump(void) {
     printf("\n");
     if (mp_mode >= MP_EXT0) mpe_dump(mp_mode);
 }
-/* MCAMUI_SCRIPT steps (ours): mp:CMD (push move rmfil rmface simpl hole rmhist), mppick:x,y,z, mpset:dist=D | vec=x,y,z | orig=0/1/2 |
+/* MCAMUI_SCRIPT steps (ours): mp:CMD (push move rmfil rmface simpl hole rmhist), mppick:x,y,z, mppickc:x,y,z (a Ctrl-click), mppickd:x,y,z (a double-click), mpset:dist=D | vec=x,y,z | orig=0/1/2 |
    hole=KEY,V (split axis join pts pttop ptbot ptboth circ ctop cbot cboth exttop extbot), mpok, mpcancel, mpdump, mpsolids */
 int cui_modelprep_script(const char *st, const char *arg) {
     if (cui_mpcolor_script(st, arg)) return 1;           /* mp-colors (cui_mpcolor.c): mp:clrall .. setfeat, mpc* */
@@ -536,6 +594,8 @@ int cui_modelprep_script(const char *st, const char *arg) {
         for (int i = 1; i < (int)(sizeof nm / sizeof nm[0]); i++) if (!strcmp(arg, nm[i])) { mp_start(i); mp_dump(); return 1; }
         printf("    mp: unknown command %s\n", arg); return 1;
     }
+    if (!strcmp(st, "mppickc") && arg) { double p[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &p[0], &p[1], &p[2]) == 3 && mp_mode) { mp_click_mods = 2; mp_pick_world(p); mp_click_mods = 0; } mp_dump(); return 1; }   /* a Ctrl-click */
+    if (!strcmp(st, "mppickd") && arg) { double p[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &p[0], &p[1], &p[2]) == 3 && mp_mode) { mp_pick_world(p); mp_click_mods = 4; mp_pick_world(p); mp_click_mods = 0; } mp_dump(); return 1; }   /* a double-click: the click, then the double */
     if (!strcmp(st, "mppick") && arg) { double p[3] = { 0, 0, 0 }; if (sscanf(arg, "%lf,%lf,%lf", &p[0], &p[1], &p[2]) == 3 && mp_mode) mp_pick_world(p); mp_dump(); return 1; }
     if (!strcmp(st, "mpface") && arg) {                  /* mpface:SOLID,FACE - face FACE (TopExp order) of part solid SOLID, as a click on it */
         int si = -1, f = -1;

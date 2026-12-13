@@ -3,6 +3,24 @@
 The work queue in one place. Details live in the linked docs. The user's answers are in `user_decisions.md`.
 When an item is done, mark it done here (with the commit) and record it in the doc it links to.
 
+## 2026-12-12: int m59 - the last unmerged branches merged (ops-2d, stock-leave, leftovers, mf-picks, hst-linker3d; rg_m59)
+- Merged into master through int-m59 (regress3 + the m58 extra tests + the branches' new oracles): ops-2d (island facing, Start Hole,
+  ...), stock-leave (SL-1 / SL-2 and the stock-to-leave ports), leftovers (LT-1, HST page pictures, ps_oracle), mf-picks, hst-linker3d
+  (HST Spiral / Radial linker: UNVERIFIED - no DLL / NCI check yet, hst_linker.md 37; user 2026-12-12: merge with the note kept).
+- Code conflict resolved: master's FBM mcam_tpgroup_add_named (unique name, FUN_1801134e0) and ops-2d's Start Hole group (name as given,
+  under a machine or toolpath group) - one tpgroup_add_impl with UNIQ, Start Hole's entry point = mcam_tpgroup_add_under. ops_delete_now
+  drops the Transform source references as op_delete_db does.
+- rg_m59 vs rg_m58: 3D oracles identical; wf 1/577, srf 0, chain 0, cad 3 (old). Every other diff traced to a branch and blessed (100
+  files): SL-1 / SL-2 depths (incl. the 3 user-accepted X9 Face ops 1 mm deeper: BRACKET4 op 8, bracket4-dashed op 8, buckle-v8 op 41 -
+  the only fileop changes), HST page pictures + the LT-1 save note, Island facing group live, Radial linker points, stale hst_pic_*
+  defaults. Old failures left: area_tool_recalc, dfl_backup_reset, ex_save / ex_save_edit, gp_newop_seq, mgs_arrowtop_x9, bbox_cyl_pushpull.
+  New tests: hst_isf 600/600 same, hst_ofs 300/300, hst_vfy 300/300, start_hole identical, pencil (link fixed: am_troch; failed on
+  master too) OK, hst2d_levels 20/20 (island scenes: Linking Depth -10 for SL-2).
+- drill-feed: already in master since a9140d6f (via hybrid-fbm; blessed with DRILL-1 in 6e500251) - the "HELD" note below is history.
+- Dropped (user 2026-12-12): branch readable-saveops (713fcfe9, mcam_saveops.c readability refactor 1250 commits behind).
+  OPEN, low priority: redo that refactor on current master as a pure extraction (object code identical, save_identity.sh).
+- Still parked (user 2026-12-12: keep): srough (WIP, not buildable), wip-levels-ad5b822.
+
 ## 2026-12-12: vid-input - tutorial video bs5zE-IUq14 input findings (branch vid-input; formats/ui.md "Fast Point, panel access keys, key order", wireframe.md Rectangle)
 - DONE: Fast Point (Space opens CFastPointDlg 1588 at the view's top-left; with "Default to Fast Point mode" 357 - now live - digits / - / . /
   X / Y / Z open it; parse_pnt ported: "x,y[,z]", letters X / Y / Z, the last point as default); panel access keys without Alt
@@ -149,7 +167,7 @@ When an item is done, mark it done here (with the commit) and record it in the d
   passed on the merge commit's code in its only run; cause not checked). 396/396 corpus chains unchanged. Undo check broken on purpose
   (cleanup disabled): the arc stays in the chain (dead) and the op is refused "uses deleted geometry" - red as expected.
 - Final suites vs a master baseline (4c3f6536): op 4/1073 (base 2/1071), wf 1/558 (same), misc 0/188 (same), solid 3/472 (base 2/471). The only new lines are MISSING goldens rt_chain_follow_fillet (.nc, .txt) and ex_chain_follow_fillet (.txt): not blessed. 396/396 corpus chains unchanged (cam_cli chainregen).
-## 2026-12-11: drill-feed (branch, HELD for the user's yes: it changes NC output)
+## 2026-12-11: drill-feed (merged: in master since a9140d6f, approved as DRILL-1 2026-12-12)
 - A Drill op's hole moves go at the op's feed (record 0x378), not its plunge rate (0x380). Mastercam's writers bnci_wr_81 / bnci_wr_100 (mccore,
   core_wr.c l.1640-1705 / l.831) take the point's own feed (TP +0x150) or the op's, the same for every cycle; plunge is never read. New ops too: the
   drill feed was min(tool feed, tool plunge), now the tool's feed (as saved to the part all along, record 0x378).
@@ -224,7 +242,7 @@ When an item is done, mark it done here (with the commit) and record it in the d
   checked against mcgeomsld.dll (tools/tests/fbm_sldop_oracle.sh); tool choice read (1.6); handoff order in 1.7. Hybrid stays refused.
 - op_compare scene dfl_backup_reset is not deterministic (Break Through greyed or not in the dialog tree; 1 of 4 reruns of one binary differs); cause not checked.
 - WANTED from the user: a part saved by Mastercam with one FBM Drill op (none in our corpus). XT translator: "unmapped entity types" refuses 8 sample solids.
-## 2026-12-11: ops-2d - the greyed Mill 2D gallery items (branch ops-2d from 4f1367d6, not merged; formats/ops_2d_misc.md, formats/hst2d_taper.md)
+## 2026-12-11: ops-2d - the greyed Mill 2D gallery items (branch ops-2d from 4f1367d6, merged int m59; formats/ops_2d_misc.md, formats/hst2d_taper.md)
 - Done: Manual Entry (opcode 17), Point (opcode 19), 2D HST tapered walls for Dynamic Mill / Dynamic Contour (UNVERIFIED: no stored op has them).
 - Done 2026-12-11 (branch ops-2d): spindle limit in the Mastercam post (S50 M3; mp_engine.md), Manual Entry / Point NCI saved, Dynamic Mill island depths.
 - Done 2026-12-11 (branch ops-2d): a new tapping op's tap pitch in the NCI (post.md "Tap pitch"; both posts refuse a tap without one); a drill point's own depth
@@ -232,10 +250,13 @@ When an item is done, mark it done here (with the commit) and record it in the d
 - QUESTION TP-1: a left hand tap made with the tool wizard keeps a positive spindle speed. Both posts now refuse it. LIBRARY: mill_inch.tooldb's '7/8-14 TAPRH' has
   pitch 1/13.
 - Auto Drill: ported (2026-12-11, ops_2d_misc.md 3.2; lists checked against mcmill.dll, the operations not checked against a Mastercam part). Open: arc views / 5 axis / sort by plane, the sheet's Home / Ref / Rotary / Planes / Misc buttons. Done 2026-12-11 (3.4): AutoDril.prm, Mastercam's finish list, dialog 184 for Tip comp, the closest-tool picker run from the DLL.
-- TODO: Start Hole (ops_2d_misc.md 3.3: read incl. dialog 732 / OK / group placement, NOT ported; next: bnci_create_zfeed_arcs's walk in C on our NCI
-  (mccore 0x1801303f0: find its NCI-line reads to feed it in peloader), dialog 732 in Qt, the Start holes group (mcam_tpgroup_add), op +0x129a (record 0x1302)
-  saved, FUN_180093540's delete question; ribbon stays greyed until then) - (the
-  same kernel), 2D HST island facing (hst2d_taper.md), check surfaces on the classic 3D ops (mcmsurf FUN_180290fb0 + about 40 uses of DAT_1805034a1), Manual Entry's
+- Start Hole: ported 2026-12-11 (ops_2d_misc.md 3.5 walk with a DLL oracle, 3.6 the app). Open: ops / arcs in a plane other than Top (views table, sort by plane
+  FUN_180015db0), To batch, the dialog comment's start value (which command last wrote cur_op), AutoDril.prm 0x1520 (holes as point entities, FindDbPoint
+  FUN_18000f430: refused), the group drawn as a sub-group with one machine group; not checked against a Mastercam run. DONE 2026-12-11 (3.7): the arcs' delete
+  (decoded: +0x3a / ent_is_assoc), arcs not blanked, +0x3a / +0x40 / +0x44 saved, DatabaseRemove's delete of +0x3a arcs with an op's purge, Select... library.
+- 2D HST island facing (hst2d_taper.md): FUN_1801b33b0's arguments, FUN_1801ac310, FUN_1802b1c10, FUN_1801aef70 and the per-top runs read (the facing run = a Dynamic rest run, material from FUN_1801ad280's ext branch over this region's work items; verify_2d_operation_ext dumped). Still refused. 2026-12-11: FUN_1801b33b0 ported (rm_hst_face_strips, hst_isf_oracle.sh 300/300 vs mcmill.dll; Mastercam never returns with keep = 1 and a second region right of the first: must be refused), FUN_1802a3e20 read (a plain copy, no skip), FUN_1801ac310 decoded (sign rule; not ported). 2026-12-11 later (afa18e06): FUN_1801ac310 (rm_hst_face_tops_offset) and FUN_1801ac7e0 ApplyWallStock (rm_hst_wall_stock) ported, hst_ofs_oracle.sh 600/600 x 2 seeds vs mcmill.dll + mcce.dll (Mastercam keeps only the first top when |v| <= 1e-12); the production wall offsets (mcce_wall_region / mcce_grow_islands) match the DLL's orientation / order (300/300 x 2); McceBnd <-> RmB bridge (rm_of_mcce / rm_to_mcce). Next (hst2d_taper.md last section): verify_2d_operation_ext on our McceRec with an oracle, FUN_1801ad280's ext branch (pbmap_to_pbmap_bnds_ext to dump), the per-top runs in gen_dynamic_mcce (refusing FUN_1801b33b0's -2 hang / -3 crash), then a facing scene in hst2d_levels_test.sh. 2026-12-11 step 4: verify_2d_operation_ext ported (rm_verify_ops_ext; hst_vfy_oracle.sh vs mccore.dll under peloader --vfy: 300/300 x 2 seeds within 1e-9, mutation 200/300 red), FUN_1801ad280's ext branch (rm_hst_face_rest; pbmap_to_pbmap_bnds_ext was already ported = rm_map_trace), the per-top runs (cam2d_dyn.c hst_isf_level): **Dynamic Mill island facing generates** (UNVERIFIED: no Mastercam NCI), measured by hst2d_levels_test.sh isf / isfs. Still refused: Area / Peel facing, facing with taper / From outside (this[0x389] NOT DECODED) / containment / rest material / several wall-offset regions / an empty rest (work-item slot +0xa0 NOT DECODED). Next: a Mastercam NCI with island facing (oracle recipe), slot +0xa0, this[0x389].
+- Start Hole / Auto Drill planes (ops_2d_misc.md 3.8): FUN_180015db0 read - sort by plane is no reorder in Mastercam 2017; Start Hole's any-op-in-another-plane refusal lifted. Checked 2026-12-11 on the mixed-plane corpus part and a Top / Front pair (3.8): no change. Open: the arcs' views table, Auto Drill arc views (fd305), group by plane (fd302 = 2), To batch.
+- TODO: 2D HST island facing (hst2d_taper.md), check surfaces on the classic 3D ops (mcmsurf FUN_180290fb0 + about 40 uses of DAT_1805034a1), Manual Entry's
   Edit buttons, Point's Edit Point group.
 - TODO (mp post): a home position of an op on a view that is not 1..8 (3 corpus parts refused; in views 1..5 op +0x578 = the view's matrix in every stored op, so world_to_view
   may be that matrix - guess); several machine groups; a mapped axis combination (CComponentGroup::MaxToolSpindleRPM @1800a14a0; no part).
@@ -289,8 +310,22 @@ When an item is done, mark it done here (with the commit) and record it in the d
 - core-3 (2026-12-11, area_mill.md 11.91-11.96): closed-piece entries, wall stock, entry / re-entry helix, small-piece ramp, silhouette, offsets refusal
   DONE. LEFT: a ramp on an open piece (FUN_180175c10, refused); grazing trim excursions of a few um (c4 + 1 mm stock, 11.94); several machining chains,
   entry / open chains, containment, MinProfileDiameter (refused); DLL cases for FUN_1801ae890 and kind 5 onto a closed piece; the layers' height setter.
+## TOP PRIORITY (user, 2026-12-10): stock to leave for every toolpath op (branch stock-leave, merged int m59; formats/stock_to_leave.md)
+- [x] Inventory per op (stock_to_leave.md 1-5).
+- [x] Facing floor stock: set_depths' global for opcode 0x66 is never written (= 0) - no longer added (cam_fileop.c, mcam_saveops.c). Question SL-1 (X9 added it).
+- [x] 3D HST Raster / Spiral / Radial / Scallop / Project: negative stock below the corner radius (FUN_18006e7cc mode 1) refused as the other styles.
+- [x] Horizontal Area XY < Z: the near-flat triangle raise (FUN_180258310) on the default drive mesh too; horiz_test.sh link list fixed.
+- [x] The +0x38 flag that clears a negative ToolThickness (mk l.87584-87594, FUN_18007a988) = hstJobIdDat +0x38 = 0 for every mcmsurf job: classic Pencil op 39 now takes a negative stock.
+- [ ] 3D HST mode 1 / classic Pencil below the corner radius: FUN_1800f1860 decoded (tmpmmlu header +0x60 / +0x10, stock_to_leave.md 4); the drive is then mcmsurf's machine model tmpmm5.emm, built by run_mctutl_offset = runIFKernelOffset (interfacial IFOffset mesh offset, NOT DECODED; stock_to_leave.md 4) - refused until IFOffset is decoded (a project of its own).
+- [x] Record offsets 0x13c0 / 0x13c8 / 0x12a0 = TP+0x318 / +0x320 / +0x220 decoded (mccore FUN_180923f60).
+- [x] SL-1 answered (2017 kept); SL-2: the Linking page Depth = record 0x1a0 (cui_opdlg.c lk_dep_shift).
+- [ ] 3D HST mode 2 (stock = -tool radius, ball tools): + 1e-5 in / 0.001 mm on both (decoded, not ported).
+- [x] Waterline XY > Z with the Voronoi offset: ToolShaftRadius = UnAdjusted + XY - Z (stock_to_leave.md 6.3).
+- [x] HST Pencil unequal XY / Z and bull tools (pencil.md 8): the grown bull, the exact bull drop (ours, as the ball's); flat tools still refused.
+- [ ] Area Mill 0x2e0 in PackageSomething, and the 2D HST island depths / tapered walls that go through the same ComputeOffsetsAtDepth / FUN_1801ac7e0 (area-link agent); Peel / Dynamic Contour finish refusals (stock_to_leave.md 6).
 
 ## NEXT (user, 2026-12-07): Modify Feature > Create body / Remove and create body
+## NEXT (user, 2026-12-07 / 2026-12-09): Modify Feature - every option and pick (Create body / Remove and create body DONE, merged int-m42)
 User asked to work on these next (log seen: "Modify feature: NOT PORTED: Create body (PK_FACE_make_solid_bodies - its heal / output
 lists NOT DECODED)" after picking solid 0 face 3 in Model Prep > Modify Feature with the default Operation 0 Create body).
 - Decode + port Operation 0 Create body: FUN_1800ff070 (sld 838; PK_FACE_make_solid_bodies options 0x46a3, retry 0x46a1 -> new
@@ -305,6 +340,32 @@ lists NOT DECODED)" after picking solid 0 face 3 in Model Prep > Modify Feature 
 - Both are MP-12 in model_prep.md 8.3 (now NOT PORTED messages). Kernel is OpenCASCADE (occt-kernel): map the Parasolid calls' results,
   check against Mastercam-saved parts where the same operation was done, if any exist in the sample sets.
 - Also listed by the user: the "No faces selected" message on Apply without faces (check it matches Mastercam's behaviour for 53617).
+  **DONE (branch mf-picks, 2026-12-09): FUN_1800ff360 returns silently on an empty list - no message now (model_prep.md 9.2.6).**
+- 2026-12-09 (user: "get the Modify Feature function all implemented"; branch mf-picks): Ctrl-click same-radius holes (FUN_1801ec900),
+  the other-body message sld 836, the set toggle (FUN_1801ebdc0) - DONE (model_prep.md 9.2.6; scenes mp_modfeat_ctrl / mp_modfeat_body).
+  Double-click feature pick: decoded + ported with the MF-7 (a) stand-ins (9.2.7; scenes mp_modfeat_dbl / _dbl_boss / _dbl_slot).
+  Left: the history-tree op pick (FUN_1801ec010: the faces carrying the picked operation's colour tag - needs an op pick in the Solids
+  manager while Model Prep runs).
+
+## 2026-12-10: leftovers - HST page pictures, tool archive, prb_edit chains (branch leftovers from master b9a9a5f8, merged int m59)
+- DONE: 2D HST page pictures (video item 4.11): pages 2784 / 3205 / 3299 / 2826 / 2833 (hst2d_dialog_states.md 8; scenes hst_pic_*).
+- Decoded, not ported: TlCoolant's 21 i32, TlAssemblyItem(), the model blob, TlToolMill v10's 16 dropped bytes (part_tools.md 3.8 / 10.4).
+- QUESTION LT-1: port the library -> part assembly into the .mcam archive (an ISCAR tool keeps its manufacturer)? It means toollib.c
+  keeping every TlAssemblyItem / TlTool / TlToolMill / TlHolder / TlOpParams / TlCoolant column, plus Mastercam's Up-button chain
+  (Clone, ValidateCoolant, ResetIDs, FUN_180a965a0 numbering / offsets) and dropping the TL_ID record for that tool. Not a deviation,
+  a large port: approve the scope.
+- SLD-LOOP-1 (answered: build the harness, no stand-in): tools/peloader/ps_oracle.c (c3a41dbe, formats/solid_ps_oracle.md 5; LIC-1: the kernel
+  asked no licence query). PK_EDGE_ask_faces face[0] = the first fin's face = the XT EDGE.halfedge loop's face on 1201 / 1201 edges of the
+  probing part's 4 bodies. NOT ported: no Mastercam decode or document states the rule (the harness only checks), and op 1's stored
+  loop-input edge (+8 = -69.456, -2.866, 0) matches no edge centre of any body, so op 1 names no edge we can find yet.
+  Op 6 (edge pick, no replay) - what is missing: the solid (id 324) is SOLIDXMT / ops version 0x18; our history reader and replay need
+  >= 0x19 (sld_names.cpp). The 0x18 layouts of the op records are NOT DECODED: tools/sld_hist.py runs 2-6 bytes short on every one of
+  its 30 ops (Extrude + 29 Extrude Cut; e.g. Extrude 995 bytes), i.e. the < 0x19 branches of SldExtrudeOp::Read / McChainOp::Read
+  (mcgeomsld) beyond the u32 SOLID_ID eptr; then the 30-op OCCT replay itself.
+- Icon pack rebuilt 2026-12-10 (~/.config/mcamui/icons.pack from ~/mastercam-re/files): only the 8 new _BMPK_ images added, no image
+  changed; misc suite 5/175 = master rg_m47's 5 (no mdef_* change, nothing blessed).
+- Full op suite after the picture fix (2026-12-10): 92/1013 = rg_m47's 91 + dfl_backup_reset (the flaky Break Through item above: it failed
+  in the full run and in 1 of 4 runs alone, passed 3 of 4 - not caused by the pictures as far as seen; still open).
 
 ## 2026-12-09: hst-ui - 2D HST dialog states vs the videos (branch hst-ui from hst-dialogs, not merged; formats/hst2d_dialog_states.md)
 - DONE: tree disabled images per page (IsPageDisabled +0x3e8 of each HST2D page class), Peel 2784 615 / 3198 / 3199 handlers, Remove
@@ -317,7 +378,8 @@ lists NOT DECODED)" after picking solid 0 face 3 in Model Prep > Modify Feature 
   carried over from a previous dialog (cam_bt_offset / pending op).
 - Open: the other 1290 combos' tsv rows (InitMill now decoded) and their disabled items (machine SupportsCtrlComp ...); whether the dialog
   runs GetToolProperty (-> Recalc) at open for a new op; rec 0x12c8's meaning for opcode 0x86 (RecalcOffsetTol writes it); page
-  pictures (video item 4.11); tool diameter 3561 edit (read-only here: UpdateDbTool NOT DECODED).
+  pictures (video item 4.11) DONE 2026-12-10 on leftovers (hst2d_dialog_states.md 8; open there: when 2784's InitPage runs again, 379's
+  2215 / 2217 pictures, icon packs built before it lack the _BMPK_ files of 0x6403 / 0x6478-0x6483); tool diameter 3561 edit (read-only here: UpdateDbTool NOT DECODED).
 
 ## 2026-12-07: bp-test2 - the user's test2.mcamui Backplot cases (branch bp-test2 from master 59f8885a, not merged; formats/backplot.md 15)
 - DONE: the Contour toolpath not drawn after Backplot closes (Top / Isometric, Fit ignoring it). Cause: scene.c drew and fitted only the
@@ -769,6 +831,12 @@ Left (biggest first):
       correlation's loops (order, start, direction) on buckle.
     - OPEN: loop inputs (+0xd0): ps_get_loop_from_edge's face = ps_get_edge_faces' order, NOT DECODED (prb_edit op 1 refused); edge picks of
       ops version < 0x19 (no replay: prb_edit op 6 refused).
+      2026-12-10 (leftovers): still NOT DECODED. ps_get_edge_faces (mcgeomsld 0x180048cf0) is PK_EDGE_ask_faces (face[0] / face[1]; one face
+      with > 1 fin -> both the same), so the order is Parasolid's (pskernel.dll, third party). The pskernel oracle of
+      formats/solid_ps_oracle.md (tools/peloader/ps_oracle.c) is not in this repo's history; building one is the only way found to observe
+      the order. SLD-EDGE-a / -b do not cover either case. Question SLD-LOOP-1: build the pskernel harness (LIC-1 allows its licence
+      answers) to read PK_EDGE_ask_faces' order, or accept a stand-in (e.g. the XT EDGE.halfedge fin's face first, ours) for op 1; op 6
+      needs a stand-in for an edge pick without history (none approved).
     - OPEN: core_ui cui_sldchain.c loop_chain (interactive Solids-mode chains) still uses the old direction reading (outer clockwise); align it
       with the entry-end rule (goldens of the sld chain scenes will change).
     - OPEN: the Chain Manager's solid children (AddSolidChildrenToTree FUN_180200540), solid reverse (FUN_180209dd0) NOT DECODED: a resolved
@@ -3279,6 +3347,15 @@ Face from stock), plus Groove / Thread / Cutoff with NCI (L2). Open from before 
    key order are NOT DECODED. Blocked leads: FUN_18019e010's retry / rotation are no-ops for Raster (no horizontal lead) and a blocked lead
    goes to FUN_18019db50 / FUN_18019d5d0 (a lifted connect seeded from the pass, FUN_1801dbf80 / 1801db570 / 1801db820 decoded); its
    FUN_1801cece0 / 1801e0ee0 / 1801d76a0 / curl branch and FUN_1801ce270 (also needed by the node removal FUN_1801cea60, otherwise decoded)
+   M1 2026-12-10 (branch hst-linker3d; formats/hst_linker.md 37 / 38).
+   - Spiral / Radial decode: their linking plans are Raster's. Spiral's SurfaceRampMaxVerticalChange defaults to 1e6, and the Radial graph is a
+     ring (FUN_180381760).
+   - viewer/hmm_linker.c / .h: the shared linker code, moved without change.
+   - grid_link: gen_raster's linker, now shared; Raster output byte-identical on PARALLELSTEEP 5 and RESTPASSES 18 / 19.
+   - **Radial ported on grid_link with the ring edge: UNVERIFIED, no DLL / NCI check.** No stored Radial op exists, and mchmm.dll's Radial /
+     Spiral passes plans fail in the peloader harness: ConstraintBoundaries is empty at evaluation, hst_linker.md 37.2.
+   - Left: the harness error (37.2); Spiral, which stays SAFE until its pass joining FUN_18037dc90 is decoded; the Radial passes' end refinement
+     (Raster's raster_bisect; the grid plans share the evaluator). Then the Raster / Waterline open items (hst_linker.md 34.4).
    are NOT DECODED, so blocked leads keep SAFE. Waterline exit offset move: not the retract style (FUN_1801dab60), still open.
 2. M2 Dynamic Mill guided planner FUN_1800f1080 (484 functions / 39.9k lines with shared kernels; call-tree map in mcce_port_plan.md
    9 "M2 stage 1"): every stage is ported (MCCE_CTOURGUIDE=0 MCCE_GUIDED=1; the default D-3 branch never calls it, in the DLL
@@ -5117,3 +5194,10 @@ copy needs FUN_18011d930 over point entities and holes tied to them in save / pr
 Final suite 2026-12-12 (6th pass, <scratch>): op 2/1070 (area_tool_recalc only, as before), misc 0/188,
 stockplanes 3/211 (gp_newop_seq, mgs_arrowtop_x9 x2: all among the 3rd pass's 32, as the 5th pass), xform post / newops / keep_post / wo_match /
 wo_plane / nc, post_toggle, mp_tplane_rel PASS, xformop_test 40348 / 40352 (as before), post_tplane3x_oracle 39 / 39.
+
+## 2026-12-12 session close (master 762e69d6, GitHub aafdbc9)
+- Merged: m57 (drill / session post / FBM / Transform), m58 (vid-levels, vid-solids, vid-wire, vid-input, vid-inch / UNITS-1). App rebuilt 16:52.
+- Not merged: ops-2d (21 commits, island facing etc.) - DONE: merged in int m59 (see the m59 entry at the top).
+- Open user questions: G0-1 (interim rapid guard), FBM-T refusal (two tools share a number), Mirror with G41/G42, TP-1 left-hand taps, a Mastercam part with an FBM Drill op; GitHub release v0.3.0 or not.
+- Old failures still open: area_tool_recalc (unsteady), gp_newop_seq external golden (Mcam2017 path string), mgs_arrowtop_x9, bbox_cyl_pushpull, ex_save/ex_save_edit, tool 80, planes 36, ui_text 37, cad 3.
+- User warnings: prove out tilted / rotary / trochoidal / Transform programs; rotate copies need turned work offsets; check drill F in older posts.

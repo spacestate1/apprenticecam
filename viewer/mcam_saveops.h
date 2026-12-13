@@ -23,6 +23,7 @@ int mcam_mgroup_base_write(int type, int metric, const char *path, char *msg, si
 int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn);
 int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group under machine group MID (machine_group.md 7.5) */
 int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn);   /* the same named NAME (made unique), FBM Drill's FUN_180113390 */
+int mcam_tpgroup_add_under(McamFile *F, int32_t parent, const char *name, int32_t *tid, char *msg, size_t msgn);   /* NAME as given under a machine or toolpath group (Start Hole's list_grp_add_empty) */
 /* FBM Drill's toolpath group, GroupOperations FUN_180115180 -> FUN_180113010 (fbm_probe_stock_plan.md 1.14): sets o->grp / mgrp / grp_new, the children's mg_tp */
 struct FbmOp; int mcam_fbm_group(McamFile *F, struct FbmOp *o, CamOp **ch, int n, int32_t tp, char *msg, size_t msgn);
 int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of toolpath group TP (F->mga / F->lgrp), -1 none */

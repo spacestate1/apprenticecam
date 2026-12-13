@@ -46,3 +46,69 @@ events, GetModuleHandleA, DisableThreadLibraryCalls, GetProcessTimes; msvcr_more
 ## 4. Running it
 `tools/tests/ps_oracle_chamfer.sh` (needs the DLL; prints `PS ORACLE CHAMFER / SHELL OK`): 6 single-edge chamfers (block, hexagon / pentagon / octagon prisms, equal and unequal
 distances), 3 corner scenes, and the shell volumes. Not run in CI (the DLL is not in the repo).
+
+## 5. ps_oracle: receiving a part and the edge / face order (2026-12-10)
+The `--ps` harness of sections 1-4 is not in this repo; `tools/peloader/ps_oracle.c` is a new, separate binary (its own `main`, linked with the
+peloader objects minus `peloader.o`; no kernel material). The DLL is `~/mastercam-re/files/pskernel.dll` (never copied into the repo).
+```
+cd tools/peloader && make ps_oracle
+ulimit -v 8000000; ./ps_oracle ~/mastercam-re/files/pskernel.dll --edges PART.x_b   # receive an XT, report every face / edge
+./ps_oracle ~/mastercam-re/files/pskernel.dll --block                                # the same report for a PK_BODY_create_solid_block body
+PS_FRU_TRACE=1 ...   # log every frustrum call;  PS_SCHEMA_DIRS=a:b   schema folders (default ~/mastercam-re/files and mcamX9 PSLDDATA)
+```
+An XT of a part: `viewer/occt/xt_extract.py OUT PART.mcx-9` writes `OUT/<part>/sld_N.x_b`.
+
+**Imports** (ps_oracle.c answers them through `pe_import_hook`; win32.c / msvcr_more.c unchanged): `_setjmp` / `longjmp` (register save /
+restore in asm, no unwinding), `_dclass`, `strspn`, `strnlen`, `isprint`, `modf`, `strncat_s`, `_localtime64` (UTC), `exit` (logs),
+`_controlfp_s` (reports 0x9001f, changes nothing), `_beginthreadex` (refused, logs; not called), `__iob_func` + `printf` / `fprintf` / `fputs`
+(MS formats via mcce_rt.c's `vsprintf_s`), `sscanf` (glibc, <= 12 pointers), `freopen` (ignored, logs); KERNEL32 `DisableThreadLibraryCalls`,
+`GetProcessTimes`, `Tls*`, `GetModuleHandleA` (`kernel32.dll` -> NULL: called once per run, no visible effect), `CreateEventA` / `SetEvent` /
+`ResetEvent` / `WaitFor*` (no-ops). The rest come from the peloader tables (crt2_lookup, mcce_rt.c, win32.c).
+
+**Frustrum** (`PK_SESSION_frustrum_t` = a table of function pointers; slot order as in Parasolid's public frustrum documentation; every other
+slot of 64 is a stub that logs `unimplemented frustrum slot N` - none was called): 0 FSTART, 1 FABORT, 2 FSTOP `(int *ifail)`; 3 FMALLO, 4 FMFREE
+`(int *nbytes, char **mem, int *ifail)`; 11 FFOPRD `(guise, format, name, namlen, skiphd, strid, ifail)`; 13 FFCLOS `(guise, strid, action, ifail)`;
+14 FFREAD `(guise, strid, nmax, buffer, nactual, ifail)` (all arguments pointers). The slot numbers were confirmed by the arguments seen
+(slot 11 received the key string). Observed calls for one receive: FSTART x2; FFOPRD guise 4 format 1 key = ours, skiphd 1 (we skip the text
+header through the `**END_OF_HEADER` line); FFREAD until a 0-byte read (we answer ifail 4 there - the end-of-file token value is ASSUMED; the
+kernel accepted it); FFOPRD guise 6 format 2 key `SCH_26105` skiphd 1 (the part's schema: answered with `sch_26105.s_t` from
+~/mastercam-re/files); FFCLOS guise 6, then guise 4 (action 1). The kernel's own schema is 28 (files carry 2700142 / SCH_26105).
+
+**Licence queries (decision LIC-1): none.** No FFOPRD other than guise 4 (the part) and 6 (the schema), no other frustrum slot, no licence
+call of any kind was observed in `PK_SESSION_start`, `PK_PART_receive` or the ask functions used; nothing was answered or skipped.
+
+`PK_SESSION_start` options `{u32 version 1, rest 0}` as section 1. `PK_PART_receive(key, opts, &n, &parts)` with mcgeomsld's own options
+(`FUN_1800ce6e0`, decomp/mcgeomsld_read.c 579-593: u32 version 6, +4 0x472d, +8 0, +0xc 0x5b90, +0x3c 0x620c, the rest 0; it retries with
+0x472c on 0x3a9 and +0xc 0x5b91 on 0x22b): returned 0 at the first try for all four solids of the test part.
+PK functions used (public signatures): PK_BODY_ask_faces / ask_edges, PK_EDGE_ask_faces, PK_EDGE_ask_first_fin, PK_EDGE_ask_fins,
+PK_EDGE_ask_vertices, PK_EDGE_ask_curve, PK_FIN_ask_face, PK_FIN_is_positive (low byte read), PK_FIN_ask_next_of_edge,
+PK_FACE_ask_oriented_surf, PK_PLANE_ask / PK_CYL_ask / PK_CONE_ask / PK_TORUS_ask / PK_SPHERE_ask (each tried in turn), PK_ENTITY_ask_class,
+PK_ENTITY_ask_identifier, PK_TOPOL_find_box, PK_VERTEX_ask_point, PK_POINT_ask, PK_MEMORY_free.
+
+Output lines: `F tag id <identifier> surf_class sense centre (box, mm) plane loc / normal (axis x sense) | cyl loc axis r ...`;
+`E tag id nfaces face0 face1 firstfin ffface ffpos nextfin nfface fins tag:face... curve_class centre v0 v1`; `SUMMARY` counts.
+
+### 5.1 The experiment: "Probing Example 1_MM.MCX-9" (~/mastercam-re/work/probe/parts)
+The part holds four solids (sld_320 / 321 / 322 / 324). Op 1's chain (`cam_cli PART sldchains`: op 1 solid 136, one loop input) has its
+correlation loops at z 7.3, x -25 .. 118.4642, y -112.9507 .. 0 = sld_324's top face [inferred: by coordinates; the id 136 -> sld_324 link
+was not read]. The XT's own data came from a scratch program over viewer/xt_mesh.c's parser: per EDGE node its node_id, EDGE.halfedge's
+LOOP.face node_id, HALFEDGE.sense, and HALFEDGE.other's face. PK edges / faces were joined to the XT by `PK_ENTITY_ask_identifier` =
+the node's `node_id` (every PK edge found its XT EDGE node).
+
+| body | faces | edges | 2-face edges | face[0] == first fin's face | first fin positive | (face[0], face[1]) == (EDGE.halfedge face, .other face) | XT halfedge sense |
+|---|---|---|---|---|---|---|---|
+| sld_320 | 14 | 28 | 28 | 28 | 28 | 28 | all '+' |
+| sld_321 | 266 | 752 | 752 | 752 | 752 | 752 | all '+' |
+| sld_322 | 13 | 35 | 35 | 35 | 35 | 35 | all '+' |
+| sld_324 (op 1) | 135 | 374 | 374 | 374 | 374 | 374 | all '+' |
+| `--block` (30 x 20 x 10, kernel-made) | 6 | 12 | 12 | 12 | 12 | - | - |
+
+Observed, 1201 / 1201 edges: **`PK_EDGE_ask_faces` returns face[0] = the face of `PK_EDGE_ask_first_fin` (= XT `EDGE.halfedge`'s loop's
+face) and face[1] = the face of the other fin (`HALFEDGE.other`)**; the first fin was positive (`PK_FIN_is_positive`) on every edge and every
+XT EDGE.halfedge has sense '+'. Not separable on this data: whether face[0] follows "first fin" or "positive fin" (they never differed).
+Sample (sld_324, mm): `E 878 id 59 face0 1082 face1 1084 firstfin 2518 ffface 1082 ffpos 1 ... curve_class 3001 centre -25.0000 -112.9507 -2.7000`.
+So `ps_get_edge_faces` (mcgeomsld 0x180048cf0)'s face[0] for an XT-read body = the face of `EDGE.halfedge`'s loop - our reader already has it
+(xt_mesh.c `fptr(EDGE, "halfedge")` -> `loop` -> `face`).
+Not settled: op 1's stored loop input (edge record id 0x10c6bdb0, the doubles at +8 = -69.4563, -2.8659, 0) matches no edge box centre of any of
+the four bodies (in mm, nor x 25.4) - the doubles may not be a centre in the body's frame, or the body at op 1 differs from the stored XT; so
+which edge op 1 names, and which face its +4 byte then picks, is still open.

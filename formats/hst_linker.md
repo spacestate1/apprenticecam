@@ -2602,3 +2602,74 @@ Full text: formats/area_mill.md 11.12; port viewer/cam2d_area.c (am_enter_at, am
   FUN_180055790), first with length <= +0x1118 and inside the region (FUN_1801ac680, tol min(StepMachTolerance, 0.012)). Verified
   88 / 88 against mchmm.dll (tools/tests/arealink_oracle.sh).
 - NOT DECODED: FUN_1801ae2d0, FUN_1801ae890, FUN_1801aabe0 (kind 5), mcmill FUN_1802abad0's retract translation.
+## 37. Spiral / Radial linker (2026-12-10, branch hst-linker3d; 36 is the Area agent's section on area-link)
+
+**37.1 Decoded: the Spiral / Radial linker is Raster's.**
+- Linking plans: vtables Raster 1807969f8, Radial 1807971f8 and Spiral 1807975e8 (base CGridLinkingPlan 1807965e8) differ only in slot 3
+  (serialise: a version int, then the base) and slot 16 (+0x80, the surface-ramp defaults). Raster / Radial use FUN_1803adb40 and Spiral
+  FUN_1803b03e0. The only difference is the SurfaceRampMaxVerticalChange 0x1cfb default: 1e6 (0x412e848000000000) for Spiral, against
+  2.1 x StepMachTolerance for the others (hl l.13813, l.14660).
+- Constructors: Raster FUN_1803aca70 and Radial FUN_1803b0200 call FUN_1803acb20. Spiral FUN_1803b0330 calls FUN_1803abac0, whose only
+  difference is the LinkDirectionStyle 0x1a70 default (0, not 1). mckernel writes that parameter anyway (FUN_180075b48's grid block LAB_1800779b9).
+- Ordering slot 19 (+0x98, FUN_1803accf0) is the same for all three.
+- Passes-plan class vtables: CRasterPassesPlan 180790c98, CSpiralPassesPlan 180791088 and CRadialPassesPlan 180791480 differ only in
+  slot 3 (serialise; same body). The evaluator vtables are Raster 1807908f0, Spiral 180790d00 and Radial 1807910f0:
+  - slot 4 (the graph edge writer): Raster and Spiral FUN_180013ab0 (edge i -> i-1). Radial FUN_180381760 (grid.c l.22714) adds
+    FUN_1802ed2c0(plan, &key[last], &key[0]), which turns the (0, -1) placeholder into (0, last): **a ring**, so line 0 has the last line as a
+    prerequisite.
+  - Spiral differs in slots 0, 2 (FUN_18037dc90, the pass joining: **NOT DECODED**), 3 and 5 (nop).
+- mckernel: the passes plan is 0x1418 (Spiral) or 0x1417 (Radial), with the same inputs as Raster (mk l.93229-93243, 93905-93920 /
+  94005-94020). The linker is 0x142c / 0x142d ("MachiningPasses", mk l.92500-92512). For the parameters, see FUN_180071314 style 7 / 8
+  (mk l.88156-88345), now written by tools/hmm_macro.py spiral_radial_params.
+- With K+0x470, style 7 adds LinkReverseOrder (mk l.89850-89858).
+
+**37.2 The DLL oracle does not run them yet (harness).** On PARALLELSTEEP's drive (cam_cli spiral / radial with `--rec 16bc=b:9|10`,
+MCAM_HMM_DUMP_PATCHED=1), mchmm.dll reports `ERR 5144 100` for Spiral and `ERR 5143 100` for Radial. This happens with any parameter set,
+including none, with a containment (ekPlanTcb3) or without it (ekPlan3), and with the inputs in either order. The same macro with plan
+0x1404 (Raster) runs. Traced cause, using the new harness switches HMM_ERRBT=1, PELOADER_RAISEBT=1 and HMM_TRACE `:u`:
+- The evaluator's constructor EvaMachBoundaryBasePlan FUN_1802e9de0 -> FUN_1802e9fb0 reads ConstraintBoundaries 0x1b41 through
+  FUN_18016cf00 / FUN_18016d070.
+- FUN_180388fc0 finds the entry, but its MSet<CEntityKey> is empty. The TypedDtbObjectPtrR.h line 0x36 error 0x1f51 (1802ea097 ->
+  1802eae65) follows, and with it CPlanTerminationException.
+- CreatePlan (builtin 1802ae7d0) did set the input on the dialog's plan (FUN_1803912c0 -> slot 0x310 FUN_180390d90 with 0x1b41 / 0x1aaf,
+  the same as Raster).
+- Only the Spiral / Radial dialog (CSpiralPassesDlg 180790d40, built by FUN_1803954b0) raises four CMacroTerminateExceptions in
+  CMachiningPassesGeneralPage's constructor (FUN_18043f310, reading CuspHeightEnabled 0x1ea5 / CuspHeightDefault 0x1ea6). Raster raises none.
+- Where the input is lost between the dialog and the evaluated plan is NOT FOUND. So no Spiral / Radial pass or link has a DLL check.
+
+**37.3 Status.** gen_spiral / gen_radial keep every link SAFE. The test hooks were added (MCAM_HMM_DUMP, MCAM_MESH_STL and MCAM_TC in
+hst_grid_open2). Porting needs:
+- Radial: gen_raster's linker run on the radial lines, with the ring prerequisite (decoded, 37.1).
+- Spiral: FUN_18037dc90's pass joining (NOT DECODED) and the 1e6 MaxVerticalChange.
+Neither can be checked until 37.2 is solved.
+
+## 38. viewer/hmm_linker.c / .h (2026-12-10, branch hst-linker3d)
+The shared linker code moved without change into viewer/hmm_linker.c, which cam3d_finish.c includes where the code used to be. It came from
+cam3d_finish.c's old lines 28-1021 and from cam3d_hstlink.c, which is removed and is now hmm_linker.c section 2. The moved code covers:
+- the retract link, approach and exit with the vertical leads and the lead test;
+- the lead attempts;
+- the kind-3 / kind-1 stay-down connect;
+- LinkZClearance (FUN_1801990c0);
+- c3_link, c3_link_end and c3_emit_run.
+
+Checked: cam_cli's .text, .rodata and .data are byte-identical before and after the move, so the goldens cannot change. API: viewer/hmm_linker.h.
+Owner: the hst-linker3d agent. The Area Mill parts go in their own marked section at the end of hmm_linker.c.
+Older sections still cite "cam3d_hstlink.c"; read that as hmm_linker.c section 2.
+
+### 37.4 Radial ported, UNVERIFIED (2026-12-10)
+gen_raster's linker moved into grid_link (cam3d_finish.c), unchanged: PARALLELSTEEP 5 and RESTPASSES 18 / 19 give byte-identical moves.
+gen_radial now builds its passes keyed by line (frag +0x70). Each line runs inner to outer, the plan's own direction (CRadialPassesPlan
+FUN_180380f90). The containment / Z-window / check trimming is as before (hst_grid_pass2 into the pass list).
+grid_link then runs with:
+- ring = 1: rp_prereq_ring gives the first line's passes the overlapping passes of the last line as prerequisites (FUN_180381760's
+  (0, last) edge, 37.1);
+- the record fields gen_raster reads, since mckernel's block for styles 4 / 7 / 8 is the same;
+- maxvert = the 0x142d default, 2.1 x StepMachTolerance;
+- the direction pass (Other Way / Zigzag) as Raster's (kind 1).
+
+Synthetic check of the port only (PARALLELSTEEP drive, radii 0.2 / 3.0 in, box containment):
+- Zigzag: stay-down 940, retract 3, none SAFE;
+- one way: 943 retracts;
+- 0-1.5 rad span: 227 retracts.
+
+**No DLL / NCI check** (37.2): labelled UNVERIFIED in the code, here and in TODO.md. Spiral keeps SAFE, since FUN_18037dc90 is NOT DECODED.

@@ -33,6 +33,9 @@ uint8_t *mpk_simplify(const uint8_t *br, size_t n, int *ngeom, int *nred, size_t
    faces cover less than a full turn (FUN_180066b70). Returns the count (at most cap) */
 typedef struct { double r, dir[3], a[3], b[3]; int split, face; } MpHole;
 int mpk_holes(const uint8_t *br, size_t n, const int *faces, int nf, MpHole *out, int cap);
+/* Modify Feature's Ctrl pick (FUN_1801ec810): 1 and *r (part units) when face is an internal cylinder going all the way round */
+int mpk_hole_radius(const uint8_t *br, size_t n, int face, double *r);
+int mpk_hole_radii(const uint8_t *br, size_t n, double *r, int cap);   /* every face (at most cap): r[i] the radius, -1 not such a hole; the face count */
 /* the face of the body nearest to p within tol (part units), -1 none (the script picks) */
 int mpk_face_near(const uint8_t *br, size_t n, const double p[3], double tol);
 /* Solids > From Surfaces (sld_do_stitching 0x1801d5f70 -> StitchSurfaces 0x1800f2dd0 -> FUN_1800f2af0 / FUN_1800f2290; formats/solid_from_surfaces.md):

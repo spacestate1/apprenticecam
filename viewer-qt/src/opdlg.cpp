@@ -640,6 +640,14 @@ void OpDialog::ndMark(QWidget *w, const PfShown &k) {
     else if (auto *cb = qobject_cast<QComboBox *>(w)) { for (int q = 0; q < cb->count(); q++) if (cb->itemText(q) == full) cb->setItemText(q, t); }
     TextFit::markOurs(w, k.tip[0] ? QString("NOT DECODED: %1").arg(QString::fromUtf8(k.tip)) : QString("NOT DECODED"));
 }
+/* a template edit / combo box getting the keyboard focus: core_ui pf_focus (EN_SETFOCUS / CBN_SETFOCUS - the 2D HST page pictures) */
+class PfFocusFilter : public QObject {
+public:
+    PfFocusFilter(QObject *parent, int id, std::function<void(int)> fn) : QObject(parent), id_(id), fn_(std::move(fn)) {}
+    bool eventFilter(QObject *, QEvent *e) override { if (e->type() == QEvent::FocusIn) fn_(id_); return false; }
+private:
+    int id_; std::function<void(int)> fn_;
+};
 /* UI-6 nudges (px): kind, id, template w / h (du), a text prefix ("" = any), dx, dy, dw */
 struct PfNudge { int kind, id, w, h; const char *text; int dx, dy, dw; };
 static const PfNudge PF_NUDGE[] = {
@@ -657,6 +665,7 @@ void OpDialog::buildTemplate(QWidget *box) {
         CamParams before = pending.p; OpHFlags hb = pp_hf; fn(); pp_note_change(&before, &hb); refresh(); emit changed();
     };
     PfShown c[160]; int n = pf_ctls(c, 160);
+    auto focus = [this](int id) { if (filling_) return; pf_focus(id); QTimer::singleShot(0, this, [this] { refresh(); }); };   /* after the focus change settles */
     QVector<QGroupBox *> groups; QVector<int> oursMarks;
     const int pageDlg = pf_page_dialog(pp_page_shown());   /* the page's template dialog (its bitmap buttons, UI-5) */
     tmplPg_ = pp_page_shown(); tmplBox_ = box; tmpl_.resize(n); tmplShown_.resize(n); tmplOn_.resize(n);
@@ -683,12 +692,14 @@ void OpDialog::buildTemplate(QWidget *box) {
                in-place update replaces it) */
             if (k.live) connect(e, &QLineEdit::editingFinished, this, [this, change, e, id, i] { if (!e->isModified() || (i < tmplShown_.size() && e->text() == tmplShown_[i])) return; bool ok; double d = e->text().toDouble(&ok);
                 if (ok && std::isfinite(d)) change([id, d] { pf_set(id, d); }); else e->setModified(false); });
+            if (k.live) e->installEventFilter(new PfFocusFilter(e, id, focus));
             ctls_.append({ 0, key, e, -1e30, 1e30 }); } break;
         case PFK_COMBO: { auto *cb = mk<QComboBox>(box, du(k.x, k.y, k.w, 14).adjusted(0, -2, 0, 4));
             for (int q = 0; q < k.nitems; q++) cb->addItem(QString::fromUtf8(k.items[q]));
             if (k.cur >= 0 && k.cur < k.nitems) cb->setCurrentIndex(k.cur); else { cb->addItem(QString::fromUtf8(k.text)); cb->setCurrentIndex(cb->count() - 1); }
             cb->setEnabled(k.live != 0 && k.nitems > 0);
             if (k.live) connect(cb, QOverload<int>::of(&QComboBox::activated), this, [change, id](int q) { change([id, q] { pf_set(id, q); }); });
+            if (k.live) cb->installEventFilter(new PfFocusFilter(cb, id, focus));
             ctls_.append({ 3, key, cb, 0, (double)k.nitems }); } break;
         case PFK_LIST: { auto *l = mk<QListWidget>(box, r);
             if (k.iconfmt[0]) {   /* LVS_ICON: the images above their text, left to right (the Toolpath Type page's style list 25468) */
@@ -716,7 +727,7 @@ void OpDialog::buildTemplate(QWidget *box) {
             ctls_.append({ 2, key, cb, 0, 1 }); } break;
         case PFK_RADIO: { auto *rb = mk<QRadioButton>(box, r.adjusted(0, -2, 0, 4)); rb->setText(QString::fromUtf8(k.text)); rb->setAutoExclusive(false);
             rb->setChecked(k.on != 0); rb->setEnabled(k.live != 0);
-            if (k.live) connect(rb, &QRadioButton::clicked, this, [this, change, id, i] { if (!(i < tmplOn_.size() && tmplOn_[i])) change([id] { pf_set(id, 1); }); else refresh(); });   /* a click on the selected one changes nothing (the state shown: tmplOn_[i]) */
+            if (k.live) connect(rb, &QRadioButton::clicked, this, [this, change, id, i] { if (!(i < tmplOn_.size() && tmplOn_[i])) change([id] { pf_set(id, 1); }); else { pf_focus(id); refresh(); } });   /* a click on the selected one changes nothing (the state shown: tmplOn_[i]) but its BN_CLICKED picture (pf_focus) */
             ctls_.append({ 5, key, rb, 0, 0 }); } break;
         case PFK_PUSH: { auto *b = mk<QPushButton>(box, r); b->setText(QString::fromUtf8(k.text)); b->setEnabled(k.live != 0);   /* live: a ported handler (core_ui pf_set) */
             /* Mastercam's bitmap buttons (UI-5): 999 / 718 owner-drawn, mcmsurfres 157 with Tip comp 692 at index 0, 153 at 1 (FUN_1800dbc40,
@@ -779,7 +790,7 @@ bool OpDialog::tmplSame(const PfShown *c, int n) const {
         const PfShown &k = c[i]; const TmplCtl &t = tmpl_[i];
         if (!t.wid || k.kind != t.kind || k.id != t.id || k.x != t.x || k.y != t.y || k.w != t.w || k.h != t.h || k.live != t.live || k.nd != t.nd
             || k.ours != t.ours || k.nitems != t.nitems || !(k.cur >= 0 && k.cur < k.nitems) != (t.curNeg != 0)) return false;
-        if (QString::fromUtf8(k.pic) != t.pic || QString::fromUtf8(k.tip) != t.tip) return false;
+        if ((k.kind != PFK_PIC && QString::fromUtf8(k.pic) != t.pic) || QString::fromUtf8(k.tip) != t.tip) return false;   /* a picture: replaced in place (tmplUpdate) */
         QString its; for (int q = 0; q < k.nitems && q < PF_MAXITEMS; q++) { its += QString::fromUtf8(k.items[q]); its += QChar('\n'); }
         if (its != t.items) return false;
         if (k.kind == PFK_COMBO && !(k.cur >= 0 && k.cur < k.nitems)) return false;   /* buildTemplate's extra item with the shown text: rebuilt */
@@ -789,7 +800,13 @@ bool OpDialog::tmplSame(const PfShown *c, int n) const {
 /* the values as buildTemplate sets them on fresh widgets (signals blocked: a value set here is not a user change) */
 void OpDialog::tmplUpdate(const PfShown *c, int n) {
     for (int i = 0; i < n; i++) {
-        const PfShown &k = c[i]; QWidget *w = tmpl_[i].wid; if (!w) continue; const QSignalBlocker blk(w);
+        const PfShown &k = c[i]; QWidget *w = tmpl_[i].wid; if (!w) continue;
+        if (k.kind == PFK_PIC) {   /* the 2D HST page pictures follow the focus: a new picture widget, the page's other widgets (and the focus) stay */
+            QString f = QString::fromUtf8(k.pic); if (f == tmpl_[i].pic) continue;
+            QWidget *nw = picLabel(tmplBox_, du(k.x, k.y, k.w, k.h), f); nw->stackUnder(w); retireWidget(w);
+            tmpl_[i].wid = nw; tmpl_[i].pic = f; continue;
+        }
+        const QSignalBlocker blk(w);
         tmplShown_[i] = QString::fromUtf8(k.text); tmplOn_[i] = k.on;
         const QString KT = k.nd == 1 ? ndStrip(QString::fromUtf8(k.text)) : QString::fromUtf8(k.text);   /* UI-3: Mastercam's text */
         switch (k.kind) {

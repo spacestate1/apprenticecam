@@ -297,6 +297,131 @@ static void load_extras(sqlite3 *db, ToolLib *L) {
     sqlite3_finalize(s);
 }
 
+/* LT-1 (formats/part_tools.md 13.1): the columns mccore's native .tooldb readers set that the part's TlMgr archive needs (TlLib,
+   mcam_load.h). Per row reader (decompiled in the LT-1 work, mccore.dll):
+   - TlAssemblyItem FUN_1807e5600 (query FUN_1807f68f0): 0 ID, 1 Name, 2 Description, 3 CatalogID, 4 GeometryFile, 5 ImageFile,
+     6 IsMetric (== 1), 7 Location, 8 TlToolMaterialID, 9 TlManufacturerID -> FUN_1807f7d90 (TlManufacturer "ID, Name, Description",
+     reader FUN_1807e5e30: SetID, SetName col 1, SetDescription col 2) -> SetManufacturer(Clone) when the row is found, 10 TlToolTypeID;
+     version > 11: ThruCoolant (== 1), TlSourceID, Quantity; > 12: IsCatalogItem (NULL -> true, else == 1); > 14: GaugeLength, GaugeDiameter;
+     the stored profile from TlProfileData (FUN_1807f4b50).
+   - TlTool FUN_1807e0d30 (query FUN_1807f8710 "OpToolInfo[, ToolNumber][, IsCustom, CustomDisplayType][, ToolStation]"): the 648-byte
+     block (SetOpToolInfo, vfunc +0xb0), version > 10 ToolNumber +0x130, > 14 IsCustom +0x148 (!= 0) / DisplayType +0x150, > 17
+     ToolStation +0x134.
+   - TlToolMill FUN_1807dd800 (query FUN_1807fa200): OverallLength (+0x7f0 and +0x870), ..., MfgToolCode +0x140, Chuck +0x848, ToolFileName
+     -> SetGeometryFile, TlGradeID -> FUN_1807f9590 TlToolGrade (+0x8a8), IsVariablePitch, ShoulderDiameter, TaperLength, IsScalable
+     (> 10, +0x86b), RequiredPilotDiameter; version >= 18: TlHelixType, HelixAngle, TlShankType, NeckDiameter, TlOpParamsID ->
+     FUN_1807f48c0 (the class by the table holding the ID: TlMillingOpParams, else TlHolemakingOpParams, else TlOpParams; Clone into
+     +0x888), TlSpindleDir; then TlToolToTlOpType rows -> AddOpTypeID / AddToolTypeID.
+   - TlCoolant FUN_1807f6a90: "ID, OldStyle, Flood, FloodPos, ..., Custom7Pos" (part_tools.md 3.8). */
+static void load_lib_rows(sqlite3 *db, ToolLib *L) {
+    sqlite3_stmt *s; int ver = 0;
+    if (sqlite3_prepare_v2(db, "select version from _Header", -1, &s, NULL) == SQLITE_OK) { if (sqlite3_step(s) == SQLITE_ROW) ver = col_i(s, 0); sqlite3_finalize(s); }
+    if (ver < 18) return;           /* the pre-0x12 TlToolMill layout (op params in the TlToolMill row, canned-text coolant): not ported */
+    static const char *Q =
+        "select a.ID, a.Name, a.CatalogID, m.ToolFileName, a.ImageFile, a.Location, a.TlToolMaterialID, a.TlToolTypeID, a.ThruCoolant,"
+        " a.TlSourceID, a.Quantity, a.IsCatalogItem, a.GaugeLength, a.GaugeDiameter, a.TlManufacturerID, t.IsCustom, t.CustomDisplayType,"
+        " t.ToolStation, m.IsScalable, m.TlGradeID, m.TlOpParamsID,"
+        " (select count(*) from TlProfileData p where p.ItemID = a.ID), (select count(*) from TlToolToTlOpType x where x.TlToolID = a.ID)"
+        " from TlTool t join TlAssemblyItem a on a.ID = t.ID join TlToolMill m on m.ID = t.ID";
+    if (sqlite3_prepare_v2(db, Q, -1, &s, NULL) != SQLITE_OK) { fprintf(stderr, "tool library: archive columns not read (%s)\n", sqlite3_errmsg(db)); return; }
+    while (sqlite3_step(s) == SQLITE_ROW) {
+        const void *g = sqlite3_column_blob(s, 0); if (!g || sqlite3_column_bytes(s, 0) != 16) continue;
+        Tool *t = NULL; for (int i = 0; i < L->n && !t; i++) if (L->t[i].has_guid && !memcmp(L->t[i].guid, g, 16)) t = &L->t[i];
+        if (!t) continue;
+        TlLib *b = &t->lib; memset(b, 0, sizeof *b);
+        b->ver = ver;
+        col_s(s, 1, b->name, sizeof b->name); col_s(s, 2, b->catalog, sizeof b->catalog); col_s(s, 3, b->geom, sizeof b->geom);
+        col_s(s, 4, b->image, sizeof b->image); col_s(s, 5, b->location, sizeof b->location);
+        const void *x;
+        if ((x = sqlite3_column_blob(s, 6)) && sqlite3_column_bytes(s, 6) == 16) memcpy(b->material, x, 16);
+        if ((x = sqlite3_column_blob(s, 7)) && sqlite3_column_bytes(s, 7) == 16) memcpy(b->tooltype, x, 16);
+        b->thru_coolant = col_i(s, 8) == 1;
+        if ((x = sqlite3_column_blob(s, 9)) && sqlite3_column_bytes(s, 9) == 16) memcpy(b->source, x, 16);
+        b->quantity = col_i(s, 10);
+        b->is_catalog = sqlite3_column_type(s, 11) == SQLITE_NULL ? 1 : col_i(s, 11) == 1;   /* column type 5 (NULL) -> true */
+        b->gauge_len = col_d(s, 12); b->gauge_dia = col_d(s, 13);
+        b->is_custom = col_i(s, 15) != 0; b->display_type = col_i(s, 16); b->station = col_i(s, 17);
+        b->is_scalable = col_i(s, 18) == 1;
+        b->nprof = col_i(s, 21); b->nopty = col_i(s, 22);
+        sqlite3_stmt *q;
+        /* the manufacturer row (FUN_1807f7d90 / FUN_1807e5e30) */
+        if ((x = sqlite3_column_blob(s, 14)) && sqlite3_column_bytes(s, 14) == 16 &&
+            sqlite3_prepare_v2(db, "select Name, Description from TlManufacturer where ID = ?", -1, &q, NULL) == SQLITE_OK) {
+            sqlite3_bind_blob(q, 1, x, 16, SQLITE_TRANSIENT);
+            if (sqlite3_step(q) == SQLITE_ROW) { b->mfr_row = 1; col_s(q, 0, b->mfr_name, sizeof b->mfr_name); col_s(q, 1, b->mfr_desc, sizeof b->mfr_desc); }
+            sqlite3_finalize(q);
+        }
+        /* the grade row (FUN_1807f9590: "ID, Name, Description, ManufacturerID"; row reader = its lambda's slot 2 FUN_180805510 ->
+           FUN_1807e0690: SetID(col 0), SetName(col 1), SetDescription(col 2), TlToolGrade::SetManufacturer(col 3)) */
+        if ((x = sqlite3_column_blob(s, 19)) && sqlite3_column_bytes(s, 19) == 16 &&
+            sqlite3_prepare_v2(db, "select ID, Name, Description, ManufacturerID from TlToolGrade where ID = ?", -1, &q, NULL) == SQLITE_OK) {
+            sqlite3_bind_blob(q, 1, x, 16, SQLITE_TRANSIENT);
+            if (sqlite3_step(q) == SQLITE_ROW) {
+                const void *y;
+                b->has_grade = 1;
+                if ((y = sqlite3_column_blob(q, 0)) && sqlite3_column_bytes(q, 0) == 16) memcpy(b->grade_id, y, 16);
+                col_s(q, 1, b->grade_name, sizeof b->grade_name); col_s(q, 2, b->grade_desc, sizeof b->grade_desc);
+                if ((y = sqlite3_column_blob(q, 3)) && sqlite3_column_bytes(q, 3) == 16) memcpy(b->grade_mfr, y, 16);
+            }
+            sqlite3_finalize(q);
+        }
+        /* the op type rows: FUN_1807fe810 "SELECT %s FROM %s WHERE %s=?" (TlOpTypeID, TlToolToTlOpType, TlToolID), each row ->
+           TlToolMill::AddOpTypeID (0x180834bb0: push_back on +0x8c0) and AddToolTypeID (0x180834bd0: +0x8d8, not serialized) */
+        if (b->nopty && sqlite3_prepare_v2(db, "SELECT TlOpTypeID FROM TlToolToTlOpType WHERE TlToolID=?", -1, &q, NULL) == SQLITE_OK) {
+            sqlite3_bind_blob(q, 1, g, 16, SQLITE_TRANSIENT);
+            int k = 0;
+            while (sqlite3_step(q) == SQLITE_ROW) {
+                const void *y = sqlite3_column_blob(q, 0);
+                if (k < 16) { memset(b->opty[k], 0, 16); if (y && sqlite3_column_bytes(q, 0) == 16) memcpy(b->opty[k], y, 16); }
+                k++;
+            }
+            b->nopty = k;
+            sqlite3_finalize(q);
+        }
+        /* the tool material (decoded LT-1, formats/part_tools.md 13.1): TlToolMaterial SetCodeFromID 0x1809abe80 / SetIDFromCode
+           0x1809ac2a0 map the static IDs s_HSS 1, s_Carbide 2, s_TinCoated 3, s_Ceramic 4, s_User1 5, s_User2 / s_User2_Bad 6, else 0
+           (GUIDs: the dynamic initializers at 0x180004e00-0x180004f50, TlID(&GUID) from .rdata 0x180e29a20-0x180e29a80).
+           - TlTool reader FUN_1807e0d30 (version > 10): block +0x54 = TlToolMaterial(MaterialID).GetToolMaterialCode;
+           - TlToolMill reader (version >= 11): a nil MaterialID -> TlToolMaterial(block code, 0 -> 1) (SetToolMaterialCode 0x1809ac540 ->
+             SetIDFromCode); else TlToolMaterial(MaterialID) (ctor 0x1809ab4b0: s_User2_Bad -> s_User2); OnSetToolMaterial 0x180840fd0:
+             SetMaterialID(the material's ID). */
+        {   static const uint8_t MG[7][16] = {
+                { 0x46,0x4F,0xC6,0xA2,0x40,0x68,0x69,0x49,0x8A,0xEE,0xDA,0x36,0x4C,0xFE,0x22,0x0C },    /* HSS */
+                { 0xE0,0xE1,0x13,0x75,0x0C,0x2E,0x7B,0x40,0xAD,0x00,0x7E,0x51,0xEA,0x9A,0x42,0x9A },    /* Carbide */
+                { 0x9A,0x4E,0x12,0xCD,0x50,0xE1,0xBD,0x4D,0xA3,0xED,0x65,0xF5,0xE2,0x66,0x9B,0xA5 },    /* TinCoated */
+                { 0x80,0x8C,0x43,0x74,0x96,0x00,0x08,0x41,0xB4,0x59,0xE9,0xA7,0x85,0xFB,0xDF,0xEB },    /* Ceramic */
+                { 0xB1,0x91,0xD1,0x2D,0x73,0x40,0x99,0x4F,0x96,0xE4,0xEF,0x63,0x50,0x1E,0x0B,0x9B },    /* User1 */
+                { 0xD3,0xC3,0x8F,0x75,0x1D,0x64,0x83,0x41,0xBC,0x14,0x16,0x26,0xBA,0x11,0xFF,0x18 },    /* User2 */
+                { 0xD3,0xC3,0x8F,0x75,0x1D,0x64,0x83,0x41,0xBC,0x14,0x16,0x25,0xBA,0x11,0xFF,0x18 } };  /* User2_Bad */
+            static const uint8_t NIL[16];
+            int code = 0; for (int k = 0; k < 7 && !code; k++) if (!memcmp(b->material, MG[k], 16)) code = k < 6 ? k + 1 : 6;
+            if (ver > 10) t->tool_mat = code;
+            if (!memcmp(b->material, NIL, 16)) { int c = t->tool_mat ? t->tool_mat : 1; if (c >= 1 && c <= 6) memcpy(b->material, MG[c - 1], 16); }
+            else if (!memcmp(b->material, MG[6], 16)) memcpy(b->material, MG[5], 16);
+        }
+        /* the op params class (FUN_1807f48c0) and its coolant row (TlOpParams.TlCoolantID -> FUN_1807f6a90) */
+        if ((x = sqlite3_column_blob(s, 20)) && sqlite3_column_bytes(s, 20) == 16) {
+            static const char *cls[3] = { "select 1 from TlMillingOpParams where ID = ?", "select 1 from TlHolemakingOpParams where ID = ?",
+                                          "select 1 from TlOpParams where ID = ?" };
+            static const int code[3] = { 2, 3, 1 };
+            for (int k = 0; k < 3 && !b->op_class; k++) if (sqlite3_prepare_v2(db, cls[k], -1, &q, NULL) == SQLITE_OK) {
+                sqlite3_bind_blob(q, 1, x, 16, SQLITE_TRANSIENT);
+                if (sqlite3_step(q) == SQLITE_ROW) b->op_class = code[k];
+                sqlite3_finalize(q);
+            }
+            if (b->op_class && sqlite3_prepare_v2(db, "select c.OldStyle, c.Flood, c.FloodPos, c.Mist, c.MistPos, c.Tool, c.ToolPos, c.Custom1, c.Custom1Pos,"
+                    " c.Custom2, c.Custom2Pos, c.Custom3, c.Custom3Pos, c.Custom4, c.Custom4Pos, c.Custom5, c.Custom5Pos, c.Custom6, c.Custom6Pos,"
+                    " c.Custom7, c.Custom7Pos from TlOpParams o join TlCoolant c on c.ID = o.TlCoolantID where o.ID = ?", -1, &q, NULL) == SQLITE_OK) {
+                sqlite3_bind_blob(q, 1, x, 16, SQLITE_TRANSIENT);
+                if (sqlite3_step(q) == SQLITE_ROW) { b->cool_row = 1; for (int k = 0; k < 21; k++) b->cool[k] = col_i(q, k); }
+                sqlite3_finalize(q);
+            }
+        }
+        b->ok = 1;
+    }
+    sqlite3_finalize(s);
+}
+
 static int load_tooldb(const char *path, ToolLib *L, char *err, int errn) {
     sqlite3 *db;
     if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
@@ -353,6 +478,7 @@ static int load_tooldb(const char *path, ToolLib *L, char *err, int errn) {
         }
         sqlite3_finalize(s);
     }
+    if (!dberr) load_lib_rows(db, L);
     /* holders and their outlines (TlProfileData: line segments x = radius, y = height) */
     /* TlProfileData: Type 2 a line (x0, y0) -> (x1, y1); any other type an arc, centre (x0, y0), radius, StartAngle /
        SweepAngle in radians (toollib_net.md 4.1), taken as 100 lines as tlcore TlProfileArcSegment::LinearizeArc does */

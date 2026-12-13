@@ -57,6 +57,7 @@ typedef struct {
    the op is being taken over from the part now (its abs / inc / on flags are the "No change" ones), else NULL */
 void cam_common_apply(McamFile *f, CamOp *op, const CamCommonEdit *ce, const uint8_t *orig, uint32_t orign);
 void cam_common_drop_heights(CamParams *p);
+int cam_rpatch_byte(const CamParams *p, int off, int dflt);   /* a record patch's first byte, DFLT = none */
 void cam_rpatch_set(CamParams *p, int off, const void *v, int n);   /* a record patch (not a height entry): the save writes it over the base record */
 int cam_bt_offset(int opcode);                                  /* Break Through flag's record offset (amount +8), 0 none */
 double cam_bt_eff(int opcode, int on, double amount, double fstock);   /* the depth set_depths takes off */

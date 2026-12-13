@@ -100,6 +100,35 @@ enum { TP_REF_DRIVE = 0, TP_REF_CHECK = 1, TP_REF_GOUGE = 2, TP_REF_FLAG1 = 3 };
 static inline int tp_ref_role(unsigned flags) { return flags & 0x20 ? TP_REF_GOUGE : flags & 0x4 ? TP_REF_CHECK : (flags & 1) && !(flags & 2) ? TP_REF_FLAG1 : TP_REF_DRIVE; }
 enum { TP_ECLS_SURF = 0x100, TP_ECLS_SOLID = 0x10000, TP_ECLS_MESH = 0x100000, TP_ECLS_FILE = 0x40000 };   /* TpRef.ecls (+0x78) */
 
+/* LT-1 (2026-12-10, formats/part_tools.md 13): the .tooldb columns of a library tool that the part's TlMgr archive needs when the
+   tool goes into a part (Up = FUN_18087bc00) and the part is saved: what mccore's native row readers set beyond the Tool fields
+   (TlToolLibrarySQL loaders / readers: TlAssemblyItem FUN_1807f68f0 / FUN_1807e5600, TlTool FUN_1807f8710 / FUN_1807e0d30, TlToolMill
+   FUN_1807fa200 / FUN_1807dd800, TlManufacturer FUN_1807f7d90 / FUN_1807e5e30, op params FUN_1807f48c0, TlCoolant FUN_1807f6a90).
+   Fixed size: Tool stays copyable by struct assignment. ok = 0: not from a .tooldb (no archive objects are built for it). */
+typedef struct {
+    int ok, ver;                       /* read by toollib.c; _Header.version of the library (the loaders' column sets depend on it) */
+    char name[128];                    /* TlObject Name (col 1 of the TlAssemblyItem row; Tool.name may be shorter) */
+    char catalog[128], location[128], image[260], geom[260];   /* CatalogID +0x48, Location +0x50, ImageFile +0x58, GeometryFile +0x60
+                                          (TlToolMill.ToolFileName: the TlToolMill reader's SetGeometryFile comes after the item's) */
+    int quantity, thru_coolant, is_catalog;                     /* +0x80, +0x85, +0x86 (IsCatalogItem NULL -> true) */
+    unsigned char material[16], tooltype[16], source[16];        /* +0x88 TlToolMaterialID, +0xa0 TlToolTypeID, +0xb8 TlSourceID */
+    double gauge_len, gauge_dia;                                /* +0xd8, +0xd0 */
+    int nprof;                         /* TlProfileData rows of the tool (a stored profile: not built, refused) */
+    int nopty;                         /* TlToolToTlOpType rows: AddOpTypeID (+0x8c0, serialized) and AddToolTypeID (+0x8d8) each (FUN_1807dd800) */
+    unsigned char opty[16][16];        /* their TlOpTypeIDs in query order ("SELECT TlOpTypeID FROM TlToolToTlOpType WHERE TlToolID=?",
+                                          FUN_1807fe810); more than 16: not added */
+    int has_grade;                     /* TlToolMill.TlGradeID names a TlToolGrade row (FUN_1807f9590): the +0x8a8 grade object */
+    unsigned char grade_id[16], grade_mfr[16];                  /* its row (reader FUN_1807e0690): ID, ManufacturerID -> +0x48 */
+    char grade_name[128], grade_desc[128];                      /* col 1 SetName, col 2 SetDescription */
+    int mfr_row;                       /* the TlManufacturerID row was found (FUN_1807f7d90): the archive's TlManufacturer object */
+    char mfr_name[128], mfr_desc[128]; /* its Name / Description (FUN_1807e5e30: col 1 SetName, col 2 SetDescription) */
+    int is_custom, display_type, station;                       /* TlTool.IsCustom +0x148, CustomDisplayType +0x150, ToolStation +0x134
+                                          (sqlite int: NULL -> 0, as FUN_180671020) */
+    int is_scalable;                   /* TlToolMill.IsScalable +0x86b */
+    int op_class;                      /* the op params row: 0 none, 1 TlOpParams, 2 TlMillingOpParams, 3 TlHolemakingOpParams */
+    int cool_row; int32_t cool[21];    /* the TlCoolant row (OldStyle, then State / Pos x 10: part_tools.md 3.8), 0 = TlCoolant() defaults */
+} TlLib;
+
 /* prm_hem (0x38 bytes, formats/iscar_hem.md 2): the ISCAR HEM / RCTF feed and speed block of Pocket / Facing / Slot / Circle / 2D High
    Speed ops. avail +0 = IsHemAvail, on +1 = check 10156, rct_on +2 = check 10158, rct_avail +3 = IsRctAvail && !10156; +4..+7 padding;
    factor +8, chip +0x10 (feed per tooth), sfm +0x18, feed +0x20, rpm +0x28 (outputs of CalcHemFeedSpeed), so +0x30 (HEM stepover %) */
@@ -162,6 +191,7 @@ typedef struct {            /* a cutting tool: from the part (TL_ID record) or a
     unsigned char asm_id[16]; int has_asm_id;   /* its TlObject ID: TlMgr::GetAssemblies returns the assemblies in TlID::operator< order */
     int asm_mgroup;         /* TlAssembly::GetMachineGroup (+0x4c) */
     int tool_mgroup;        /* TlTool +0x138 MachineGroup = op_tool_info +0x274 (TlTool::GetOpToolInfo) */
+    TlLib lib;              /* LT-1: the library rows of a .tooldb tool (copied with the tool into the part) */
 } Tool;
 
 /* E_SPLINE (2026-10-26, formats/spline_chain.md): a parametric spline (record class 0x8) or NURBS curve (0x80); a / b = its stored
@@ -221,6 +251,11 @@ typedef struct {            /* exact wireframe entity (for selection / chaining 
     int vw; double vm[9];
     int avw;                /* arcs read from a part: the record's view number (A_ID +0xc8) as stored, also for the +-Z views kept as XY arcs
                                (vw 0); 0 = not from a record (made here). Read by the Plane Selection's arc pick (core_ui cui_plsel.c) */
+    int tpdel; float tpz[2];  /* ent +0x3a: deleted with its last TP reference - DatabaseRemove (decomp/xformop/xform_assoc.c l.42589-42591: a TP
+                               record's entity, after tp_inc_tpref(-1), goes by delete_ent when +0x3a is set, +0x38 < 1 and its class < 0x101);
+                               set by Start Hole on its arcs (mcmill FUN_180092ca0 l.98350-98355). tpz = ent +0x40 / +0x44 floats (Start Hole's
+                               arcs: the clearance / retract Z, bnci_create_zfeed_arcs, formats/ops_2d_misc.md 3.5). Read from part records,
+                               written for new arcs (mcam_saveops.c) */
     int rec3c; uint16_t rec_sel;    /* ent +0x3c and +0x04 as read (FUN_18006d910, Create Letters: a record with +0x3c > 0 and bit 1 clear is skipped) */
     double width;           /* ent +0x10 line width (main_attrib +0; Home > Line Width, mastercam.dll FUN_18046a420 kind 2) */
     int blank_edited;       /* a part entity blanked / unblanked here (Break Many's Blank, cui_undo.c mod_blank): the save sets sel bit 0x100 from blanked */

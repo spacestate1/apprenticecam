@@ -615,7 +615,7 @@ unchanged).
 ### 6.6 Stock to leave + tool containment (2026-10-24, on master)
 - **The 8 mm band of 6.3 is the wall stock.** ToolThicknessXY = TP+0x318, ToolThicknessZ = TP+0x320 (macro builder FUN_180070b1c,
   mk l.86744-86770; FUN_18006f2e8 / FUN_18006f3a4 read the same pair). Record 0x13c0 / 0x13c8 (block shift TP = record - 0x10a8)
-  [inferred] from the corpus: walls / floors 1 / 1 in every op 132 of Mill_MM.mcam-defaults, 8 / 1 in the TUTORIAL 7 OptiRough, 4 / 0 in
+  (**Decoded 2026-12-10 (stock-leave)**: mccore FUN_180923f60 (decomp/proj/d4.c l.62-255) copies the op into the TPHSTToolPath T: T+0x280 = op +0x1238 (l.91), T+0x378 / T+0x380 = op +0x1358 / +0x1360 (l.122-123); mckernel's TP block is K = T + 0x60 (FUN_18006dd68 mk l.84691 param_1[3] = param_2 + 0x60; K+0 = the opcode FUN_1809232b0 writes at T+0x60, decomp/poszlo/setup.c l.57-58), record = op + 0x68. So TP+0x318 / +0x320 = record 0x13c0 / 0x13c8 and TP+0x220 = record 0x12a0 (FUN_180922ad0 d4 l.262-272 adds op +0x2b8 / +0xc30 to it with rest material, record 0x166f / 0x15f4); first [inferred] from the corpus): walls / floors 1 / 1 in every op 132 of Mill_MM.mcam-defaults, 8 / 1 in the TUTORIAL 7 OptiRough, 4 / 0 in
   its Hybrid, 1 / 1 in TUTORIAL 2 SWARF's roughing and 1 / 0 in its Scallop, 0.05 / 0.05 in MOLD BOTTLE's roughing, 0 / 0 in its
   Scallop. cam3d_rough.c reads them (was CamParams.stock_xy for both). Not ported: the page that edits them (Model Geometry),
   FUN_180070b1c's bVar3 branch.
@@ -641,7 +641,7 @@ unchanged).
 - **Op 132** (l.91783-91790): floor stock ToolThicknessZ (TP+0x320) > 0 is added to PosZHi, < 0 to PosZLo; PosZHi += TP+0x220,
   PosZLo -= TP+0x220; kernel styles in the mask 0x5b6 (not 9 = OptiRough) also lower PosZLo by the corner radius (TP+0x70 +0x10,
   GetHstCornerRadius).
-- **TP+0x220 = record 0x12a0** [inferred]: the "x 0.01" tolerance use of op 132 matches mcmsurf's op +0x1238 (= record 0x12a0) in
+- **TP+0x220 = record 0x12a0** (decoded 2026-12-10, 6.6; first [inferred]): the "x 0.01" tolerance use of op 132 matches mcmsurf's op +0x1238 (= record 0x12a0) in
   FUN_180258310; the default 0.001 / 0.025 (FUN_18006dd68); 0.025 in the corpus. (A new block shift, 0x1080.)
 - **Check**: TUTORIAL 7 op 5 without the MCAM_3D_ZHI override: PosZHi 0 + 1 + 0.025 = 1.025 = Mastercam's; the levels and the oracle
   metrics are unchanged (ref->ours p95 1.024, ours->ref p95 1.040).
@@ -1150,7 +1150,7 @@ tool-centre circle at (27.5, 15.15) was three pieces of 2.6 mm, now one ring of 
     FUN_1803faee0's retry with a larger tolerance (dis 1803fb39b: tolerance += its first value while <= StepMachTolerance) [both PORTED in W9 below]; WeaveSubdivision
     0x1bc2 (default "VorProfileFlatRad < 1.5 MachWeaveResolution": FUN_18040af10, hz l.11453, not read); K+0x472 (record
     0x16d7: mckernel's FUN_180079bfc may write ToolHolderDefinition, which sets Eva +0x15c0 when PosContactOnly and no WeaveSubdivision); XY stock
-    other than the Z stock (Eva +0xff8 = VorProfileFlatRad vs our Fo: the term ToolThicknessXY - ToolThicknessZ in McHmm's offset is not traced).
+    other than the Z stock: decoded 2026-12-10 (stock-leave): ToolShaftRadius is the plan default "ToolShaftRadiusUnAdjusted + (ToolThicknessXY - ToolThicknessZ)" (dis 1802fbf06, hst_linker.md 11.2; mckernel's tool writer FUN_180131b70 mk l.239491 writes only ToolShaftRadiusUnAdjusted), so VorProfileFlatRad = max(0, R + XY - Z - Rc) = Fo; gen_waterline takes Ra = R + XY - Z for VorProfileFlatRad, the profile Eva +0x208, BoundaryOutwardsOffsetRad, WeaveSubdivision and WeaveResolveAmbiguous. SWARF_METRIC op 3 (XY 1, Z 0; refused before) now runs: cut ref->ours p95 0.446 | ours->ref p95 0.530 | length ref 10239 ours 10289 (2026-11-12, before the refusal: ours->ref p95 1.237, 10519).
     Not modelled: mckernel's ToolHolderDefinition for a tool of type 0x84 with byte 6 (mk l.90741-90770; no corpus op met). Rings of one or two
     nodes keep their clipped test only (not seen on the traced ops).
   - Corner rounding (ProfileSmoothing) now runs on this path (CornerTolerance = max(record 0x1270, 2 StepMachTolerance), MaxRadius = record 0x1278,

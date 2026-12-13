@@ -2582,7 +2582,7 @@ MP-3 is ported for the operations of this session (decoded: FUN_1800fa860 / FUN_
 - BPT2-2 ANSWERED 2026-12-07: accepted - the 14000 dialog's client height takes off the WS_THICKFRAME sizing frame with the Windows
   Vista+ 96 dpi metrics (SM_CYSIZEFRAME 4 + SM_CXPADDEDBORDER 4 per side), an OS value, not Mastercam's.
 
-## 2026-12-07 (mf-remove-create: Modify Feature's Remove and create body + Create body; formats/model_prep.md 9.2.1-9.2.3) - ANSWERED 2026-12-07 (MF-1..MF-4); MF-5 / MF-6 PENDING
+## 2026-12-07 (mf-remove-create: Modify Feature's Remove and create body + Create body; formats/model_prep.md 9.2.1-9.2.3) - ANSWERED 2026-12-07 (MF-1..MF-4); MF-5 / MF-6 ANSWERED 2026-12-07
 MP-12 (answered 2026-12-05: OCCT stand-in) is ported for both options; these are the spots where the stand-in can differ from Parasolid.
 - MF-1 ANSWERED 2026-12-07: "Decode it now" - DONE (model_prep.md 9.2.4): Mastercam keeps the body holding the original tag as the original, every other list A piece a new solid; option 1 unites its pieces into one solid; which piece keeps the tag is Parasolid's own (NOT DECODED) -> MF-5; OCCT cannot heal a split -> MF-6. Was: (ours, NOT DECODED in Parasolid): PK_FACE_remove_to_solid_bodies' list A can hold more than one body when the removal splits the
   original (the extra pieces become new solids, the original keeps one); here the healed original is written whole as one solid (as the
@@ -2760,3 +2760,29 @@ User: "the general rule should be to decode something if needed". This supersede
 - SP-1 ANSWERED (user): fix to match Mastercam. Every Drill / Auto Drill / Start Hole op made or edited in the app is posted in its session from the NCI section
   the save writes (nci_write.c nciw_section = mcmill bnci_drill), as FBM Drill children already were (hybrid-fbm 7b0eef27): no bare "G0" after the last G80
   (bnci_drill writes that rapid only with clearance on + op +0x2b1, or "up": nci_write.c l.1090-1096), as cam_cli of the export and the reopened part post.
+## 2026-12-09 (mf-picks: Modify Feature's picks; formats/model_prep.md 9.2.6 / 9.2.7) - ANSWERED 2026-12-09 (MF-7)
+Ported as decoded (listed for review, no decision needed): Ctrl-click = every full-turn internal cylinder face of the body with the
+picked hole's radius (FUN_1801ec900 / FUN_1801ec810, |r - r0| < tol_exref on Parasolid metre radii), toggled as one set (FUN_1801ebdc0:
+all listed -> all removed, else the missing added); a pick on another body while faces are listed shows sld 836 "All faces must be from
+the same solid body", with none listed it takes that body; OK / Enter with no faces does nothing (FUN_1800ff360; ours showed "No faces
+selected", not a Mastercam string).
+- MF-7 ANSWERED 2026-12-09: (a) port with the stand-ins (accepted). Was: (NOT PORTED): the double-click "select a feature" (FUN_1801eab10 / FUN_1801eb440 / FUN_1801ea8d0, decoded in
+  model_prep.md 9.2.7). It walks Parasolid's loops / fins and asks Parasolid four things OCCT cannot answer the same way:
+  PK_FACE_identify_blends (is a face a fillet - no OCCT equal, as MP-6), PK_LOOP_ask_type (Parasolid gives full-turn faces winding
+  loops; OCCT has one wire with a seam edge), PK_EDGE_is_smooth at 1 degree, PK_BODY_find_facesets; and surface class 0xfa4 is not
+  decoded (between cone and torus). Options: (a) port the decoded walk step for step with stand-ins: the seam split off into two winding
+  loops, smooth = the two faces' normals within 1 degree at samples, find_facesets = the faces reachable from the picked face without
+  crossing the boundary edges, "is a fillet" = MP-6 (b)'s rule (a cylinder / torus face meeting two neighbours tangentially), 0xfa4 left
+  out (treated as "other"); (b) keep it NOT PORTED (a double-click = two clicks). Recommendation: (a) - the walk itself is decoded
+  exactly; only those four answers are stand-ins, checked on boxes with holes / pockets / bosses / fillets.
+- TLA-1 ANSWERED 2026-12-10: write 0 (accepted deviation). A library tool saved into a part's TlMgr archive (LT-1, formats/part_tools.md
+  13) gets TlAssembly MaxRamp (+0xa0) = 0: TlAssembly::Initialize (mccore 0x180716da0) leaves the member uninitialised, so Mastercam's
+  stored value is undefined (0 or a denormal in the files). viewer/part_tools.c nb_item.
+
+## 2026-12-10: stock-leave (stock to leave for every toolpath op, formats/stock_to_leave.md)
+- SL-1 ANSWERED 2026-12-10: Facing follows Mastercam 2017 - its floor stock (record 0x888) is not added to the depth (mccore set_depths
+  takes the never-written global DAT_181378c50 = 0 for opcode 0x66; stock_to_leave.md 2.1). Consequence accepted: the three X9-made stored
+  Facing ops with floor stock 1 - BRACKET4.mcx-9 op 8, bracket4-dashed.mcx-9 op 8, buckle-v8.mcx-9 op 41 - cut 1 mm deeper when
+  regenerated here than in their stored (X9) NCI.
+- SL-2 (not a user question; coordinator 2026-12-10, the Mastercam default rule): the Linking page's Depth is the record's 0x1a0 alone, as
+  in Mastercam - the floor stock (and break through) are not shown in it.

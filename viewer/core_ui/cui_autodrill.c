@@ -20,6 +20,11 @@ static int ad_picking;
 static Hole *ad_h; static int ad_nh;
 static CamParams ad_p; static OpHFlags ad_hf;            /* the temporary op's parameters and heights */
 static double ad_cz;                                     /* its first point's Z: what its heights were resolved against */
+/* Start Hole's run (cui_starthole.c; mcmill FUN_180092fa0 l.98705 sets sheet +0x2f04 / +0x2f05 = 1): +0x2f04 -> each op's +0x129a "made by
+   Start Hole" (FUN_18000d0f0 l.10892, record 0x1302); +0x2f05 -> each arc's ent +0x40 / +0x44 floats (ZC / ZR, store order = ad_h) give the
+   op's clearance / retract (FUN_18000f6d0 l.12565-12650, FUN_180016890 l.17562-17640) */
+static int ad_sh; static float *ad_zc, *ad_zr; static int *ad_used; static void (*ad_sh_done)(int ok);
+static char ad_lib_sh[0x105];                           /* Start Hole Basic: the dialog's library (FUN_1800936c0 l.99095 -> fd0ad), "" = the Tool Manager's */
 
 /* ---- AutoDril.prm (decomp/mcmill_all.c FUN_180013d00 l.15253: build_filename_s("AutoDril", prm_prefix, prm_suffix) - mccore's strings
    "COMMON\\PRM\\" / ".prm"; here the configuration folder, as the other .prm / .prb files (cui_wfmisc.c rg_prb; MCAMUI_PRB_DIR: tests)).
@@ -64,7 +69,8 @@ static void ad_prm_load(int metric) {
 /* FUN_180018190: the block with the sheet's options, the temporary op's heights and custom parameters, written whole */
 static void ad_prm_save(void) {
     adp_put(&ad_o);
-    if (tlib_ok) snprintf((char *)ad_img + 0x11ed, 0x105, "%s", tlib.path);   /* fd0ad: the library (the group's: ToolLibrary(), l.15311) */
+    if (ad_lib_sh[0]) snprintf((char *)ad_img + 0x11ed, 0x105, "%s", ad_lib_sh);   /* Start Hole Basic: the dialog's (l.99095) */
+    else if (tlib_ok) snprintf((char *)ad_img + 0x11ed, 0x105, "%s", tlib.path);   /* fd0ad: the library (the group's: ToolLibrary(), l.15311) */
     char p[1100]; ad_prm_path(p, sizeof p); snprintf((char *)ad_img + 0x1321, 0x104, "%s", p);   /* fd1e1: the file's own name (FUN_180013d00 writes it there) */
     LkRow r[5]; int n = ad_rows(r);
     for (int i = 0; i < n; i++) switch (r[i].id) {        /* l.18509-18521: op +0x108 / +0x110 / +0x111, +0x128 / +0x130 twice (also as +0x118 / +0x120, +0x121 = 0), +0x280 / +0x288, +0x138 / +0x140 */
@@ -118,7 +124,7 @@ int autodrill_points(void) {
     ad_norm(); show_autodrill = 1; overlay_dirty = 1;
     return 1;
 }
-void autodrill_cancel(void) { show_autodrill = 0; }
+void autodrill_cancel(void) { show_autodrill = 0; if (ad_sh) { void (*f)(int) = ad_sh_done; ad_sh = 0; ad_sh_done = NULL; if (f) f(0); } }
 
 
 static int h_ask(void *u, const char *m) { (void)u; return cui_hooks.ask_yes_no ? cui_hooks.ask_yes_no("Tool library search failed", m) : cui_script_yes; }
@@ -156,6 +162,14 @@ static int make_op(const AdrOp *a) {
             double dep = v[2] + a->dep[i];
             if (ad_hf.dep_inc ? a->dep[i] != a->depth : dep != p->final_z) { pending.holes[i].has_dep = 1; pending.holes[i].dep = dep; } }
     }
+    if (ad_sh) {                                         /* l.12633-12649: the highest of the op's points, as floats from -9999999 */
+        float fc = -9999999.0f, fr = -9999999.0f;
+        for (int i = 0; i < a->n; i++) { int k = a->pt[i]; if (fc < ad_zc[k]) fc = ad_zc[k]; if (fr < ad_zr[k]) fr = ad_zr[k]; }
+        double r = fr, c = fc;
+        if (fabs(CAM_SYS_TOL) <= fabs(r - -9999999.0)) { pp_hf.fp_inc = 0; p->r_plane = r; }   /* op +0x130 = 0, +0x128 */
+        if (fabs(CAM_SYS_TOL) <= fabs(c - -9999999.0)) { if (c <= r) c = r * 2.0; pp_hf.clr_on = 1; pp_hf.clr_inc = 0; pp_hf.clr_abs = c; }   /* +0x111 = 1, +0x110 = 0, +0x108 */
+        uint8_t one = 1; cam_rpatch_set(p, 0x1302, &one, 1);   /* op +0x129a = sheet +0x2f04 (FUN_18000d0f0 l.10892) */
+    }
     p->tip_comp = a->tip_comp; p->drill_bt = a->bt;
     cam_rpatch_set(p, 0x1260, &a->bt, 8);                /* (the save's record and a project's patch: cui_opdlg.c 25594 1338) */
     p->drill_sort = 17;
@@ -168,12 +182,21 @@ static int make_op(const AdrOp *a) {
     gen_end(&job, ok, 0);
     return F.nops > n0;
 }
+/* Start Hole's dialog ctor (FUN_180091ec0 l.97880): FUN_180013d50 (defaults + AutoDril.prm into the block), then DAT_1804fd2e8 */
+double autodrill_prm_tol(void) { ad_prm_load(mcam_is_metric(&F)); return ad_o.dia_tol; }
+/* AutoDril.prm's 0x1520 (DAT_1804fd3e0; the sheet's check box at +0x538, FUN_180019350 l.19113-19114): on, the kernel's TP record of each hole
+   names a point entity found or made at it (FUN_18000f430 "CAutoDrl1::FindDbPoint", init_tp_ent 'P', l.12584-12620), not the arc - NOT PORTED */
+int autodrill_prm_dbpoints(void) { ad_prm_load(mcam_is_metric(&F)); return ad_img[0x1520] != 0; }
+static void ad_run(void);
 void autodrill_ok(void) {
     if (!show_autodrill) return;
     ad_norm();
     if (ad_o.pre && (ad_o.pre_min < CAM_SYS_TOL)) { cui_message("Warning", "Invalid pre-drill value.  Value must be greater than zero."); ad_o.pre = 0; }   /* FUN_18001a5f0: 2645, off */
     show_autodrill = 0;
     ad_prm_save();                                       /* FUN_18000d2a0's first call (l.10953) */
+    ad_run();
+}
+static void ad_run(void) {
     AdrPt *pt = calloc((size_t)(ad_nh ? ad_nh : 1), sizeof *pt); int n = 0, warned = 0;
     for (int i = 0; i < ad_nh; i++) {
         Hole *h = &ad_h[i]; int view = ad_p.tplane > 1 ? ad_p.tplane : 1;
@@ -187,6 +210,10 @@ void autodrill_ok(void) {
         double w[3] = { h->x, h->y, h->z }, v[3]; plane_w2v(ad_p.tplane, ad_p.torg, w, v);
         pt[n++] = (AdrPt){ v[0], v[1], v[2], h->d / 2, view, i, 0 };
     }
+    /* FUN_18000d2a0 l.10966-10969: the current library kept, SetToolLibrary(fd0ad) for the run; l.11041 the kept one back. Here only when
+       Start Hole's dialog named another library (Select..., FUN_1800929b0); otherwise fd0ad is the Tool Manager's own */
+    char old_lib[sizeof tlib.path]; int swap = 0; old_lib[0] = 0;
+    if (ad_lib_sh[0] && (!tlib_ok || strcmp(ad_lib_sh, tlib.path))) { if (tlib_ok) snprintf(old_lib, sizeof old_lib, "%s", tlib.path); tm_open_lib(ad_lib_sh); swap = 1; }
     AdrCtx c; memset(&c, 0, sizeof c); c.o = ad_o; c.metric = mcam_is_metric(&F); c.tol = CAM_SYS_TOL; c.tip = cam_tool_tip_length;
     c.npart = F.ntools; c.part = calloc((size_t)F.ntools + 1, sizeof *c.part); for (int i = 0; i < F.ntools; i++) c.part[i] = adr_tool(&F.tools[i], i);
     c.nlib = tlib_ok ? tlib.n : 0; c.lib = calloc((size_t)c.nlib + 1, sizeof *c.lib); for (int i = 0; i < c.nlib; i++) c.lib[i] = adr_tool(&tlib.t[i], i);
@@ -194,10 +221,56 @@ void autodrill_ok(void) {
     c.add = h_add; c.ask = h_ask; c.warn = h_warn; c.libname = tlib_ok ? tlib.path : "";
     AdrOp *ops = NULL; int no = n ? adr_run(&c, pt, n, ad_p.tplane > 1 ? ad_p.tplane : 1, &ops) : -1, made = 0;
     if (no < 0) cui_message("Warning", "No arcs were selected or created");   /* 2537 */
-    for (int k = 0; k < no; k++) made += make_op(&ops[k]);
+    for (int k = 0; k < no; k++) { int ok = make_op(&ops[k]); made += ok; if (ok && ad_used) for (int i = 0; i < ops[k].n; i++) ad_used[ops[k].pt[i]] = 1; }
     if (no > 0) { cam_mode = 0; cam_clear_selection(); adr_free(ops, no); }
     (void)made; free(c.part); free(c.lib); free(pt);
+    if (swap && old_lib[0]) tm_open_lib(old_lib);
+    ad_lib_sh[0] = 0;
     overlay_dirty = 1;
+    if (ad_sh) { void (*f)(int) = ad_sh_done; ad_sh = 0; ad_sh_done = NULL; if (f) f(1); }
+}
+/* Start Hole (cui_starthole.c; mcmill FUN_1800936c0 l.98955-99156 and FUN_180092fa0 l.98376): the temporary Drill op on the arcs H (world, d =
+   the arc's diameter), AutoDril.prm read and these options written over it, the .prm written, then Basic: the kernel with no sheet; ADVANCED:
+   the sheet. ZC / ZR: the arcs' ent +0x40 / +0x44; USED[k] = 1 for an arc an op took. DONE(ok) when the ops are made (or the sheet cancelled). */
+int autodrill_starthole(const Hole *h, int n, float *zc, float *zr, int *used, const char *comment, int advanced, const char *lib, double tol, void (*done)(int)) {
+    if (!loaded || n <= 0) return 0;
+    ad_picking = 0;
+    cam_mode = CAM_DRILL; ncholes = 0; for (int i = 0; i < n && ncholes < 2048; i++) choles[ncholes++] = h[i];
+    drill_sort_method = 0;
+    open_params();                                       /* init_operation(2, defaults) l.98506; its dialog is not shown */
+    if (!show_params) { cam_mode = 0; return 0; }
+    show_params = 0;
+    ad_p = pending.p; ad_hf = pp_hf; ad_cz = choles[0].z;
+    free(ad_h); ad_nh = ncholes; ad_h = malloc((size_t)ad_nh * sizeof *ad_h); memcpy(ad_h, choles, (size_t)ad_nh * sizeof *ad_h);
+    pending_free(); cam_mode = 0; cam_clear_selection();
+    ad_o.keep_top = 0;                                   /* the temporary op's +0x11ec (init_operation: 0) */
+    int metric = mcam_is_metric(&F);
+    ad_prm_load(metric);                                 /* FUN_180013d50 (l.99016) */
+    /* l.99017-99101 over the block: 5 axis 0, finish breakthrough 0, chamfer size 0 / none, Create arcs on points off (fd305 = 1 as a short:
+       fd306 = 0) with diameter 0, suppress prompts 1, finish Drill, finish tip comp 0, match arc 0, arc views 1, sort / group 1, group; Basic:
+       spot off, pre-drill off, the dialog's tolerance and library. (fd304 / fd310 / fd082 are not read by our kernel: 5 axis, arc views and
+       sort / group by plane are the Top-only cases cui_starthole.c lets through, formats/ops_2d_misc.md 3.6) */
+    ad_o.fin_bt = 0; ad_o.chamfer_size = 0; ad_o.chamfer = 0; ad_o.arc_dia = 0; ad_o.make_arcs = 0; ad_o.nowarn = 1; ad_o.finish = 0; ad_o.fin_tip = 0;
+    tl6410_prepare(); ad_lib_sh[0] = 0;
+    if (!advanced) { ad_o.spot = 0; ad_o.pre = 0; ad_o.dia_tol = tol; if (lib && lib[0]) snprintf(ad_lib_sh, sizeof ad_lib_sh, "%s", lib); }
+    /* the heights (l.99021-99096 then FUN_180092fa0 l.98622-98636): clearance incremental (and on, 2 in / 20 mm, Basic), retract incremental
+       (its value the .prm's), depth 0 incremental, top 0 incremental */
+    tmpl(1);
+    lk_set(LK_TOP, LK_INC, 1); lk_set(LK_TOP, LK_VAL, 0);
+    {   double v = metric ? 20 : 2; int on = 1;             /* Basic: 0x101 (l.99085), 2 / 20 (l.99091); Advanced: the .prm's value and switch, incremental */
+        if (advanced) { memcpy(&v, ad_img + 0x108, 8); on = ad_img[0x111] != 0; }
+        lk_set(LK_CLR, LK_ON, on); pp_hf.clr_inc = 1; if (on) lk_set(LK_CLR, LK_VAL, v); }
+    { double v = 0; memcpy(&v, ad_img + 0x128, 8); lk_set(LK_RET, LK_INC, 1); lk_set(LK_RET, LK_VAL, v); }
+    lk_set(LK_DEP, LK_INC, 1); lk_set(LK_DEP, LK_VAL, 0);
+    tmpl(0);
+    memset(&ad_s, 0, sizeof ad_s); snprintf(ad_s.comment, sizeof ad_s.comment, "%s", comment ? comment : "");
+    ad_s.cust_on = ad_img[0x1521] != 0; for (int k = 0; k < 10; k++) memcpy(&ad_s.cust[k], ad_img + 0x1528 + 8 * k, 8);
+    ad_norm();
+    ad_prm_save();                                       /* FUN_180018190 (l.99154; FUN_180092fa0 l.98613 again) */
+    ad_sh = 1; ad_zc = zc; ad_zr = zr; ad_used = used; ad_sh_done = done;
+    if (advanced) { ad_s.points = 0; show_autodrill = 1; overlay_dirty = 1; return 1; }   /* the sheet (DoModal, l.98719) */
+    ad_run();                                            /* FUN_18000d2a0 (l.98708) */
+    return 1;
 }
 int cui_autodrill_script(const char *st, const char *arg) {
     static const struct { const char *k; int *i; double *d; } K[] = {

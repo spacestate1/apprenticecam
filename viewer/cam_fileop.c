@@ -393,7 +393,7 @@ static double chain_signed_area(const McamFile *f, const Chain *c, double *z) {
 /* the OP_ID record's parameters onto op->p (chains already in op: contour side and face angle look at them); cz is
    the Z of the first chain entity, for incremental heights. Offsets measured with ../tools/oracle.py. */
 /* Break Through 25599: mccore set_depths (decomp/mccore_depths.c l.369-403): with the floor stock (op +0x820 = record 0x888;
-   Facing 0x66 the constant 1e-308) below tol the depth loses the opcode's amount when its flag is on - record offsets (op +
+   Facing 0x66 the never-written global DAT_181378c50 = 0) below tol the depth loses the opcode's amount when its flag is on - record offsets (op +
    0x68): contour types 1 / 0x33-0x35 / 0x82 / 0x85 / 0x87 0x1370 / 0x1378, pocket 3 0x1460 / 0x1468, circle 0x12 0x1228 /
    0x1230, slot 0x69 0x12c8 / 0x12d0, 0x71 0x1358 / 0x1360, 2D HST 0x86 0x13d0 / 0x13d8. Returns the flag's record offset
    (amount at +8), 0 for an opcode without one */
@@ -424,7 +424,12 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     double top = D(0x2e8) + (rd32(r, rn, 0x2f0) ? cz : 0), depth = D(0x1a0);
     double fin = B(0x1a8) ? cz + depth : depth;
     { int bo = cam_bt_offset(o->opcode); p->bt_eff = bo ? cam_bt_eff(o->opcode, B(bo), D(bo + 8), D(0x888)) : 0; fin -= p->bt_eff; }   /* set_depths */
-    fin += D(0x888);
+    /* stock-leave 2026-12-10: set_depths adds the floor stock op +0x820 except for Facing (opcode 0x66), which takes the mccore global
+       DAT_181378c50 instead (decomp/mccore_depths.c l.363-367; disassembly 0x18089f76a-0x18089f77e). That global lies in .data's uninitialised
+       part and nothing in mccore writes it (Ghidra refs: one READ, in set_depths) - 0, so a Facing op's floor stock does not move its depth
+       (as cui_ops.c already had). Before: added for Facing too. The X9-made stored Facing ops with floor stock 1 (BRACKET4 op 8, bracket4-dashed
+       op 8, buckle-v8 op 41) cut at depth + 1 in their NCI: X9's behaviour, not 2017's (formats/stock_to_leave.md 2.1, question SL-1) */
+    fin += o->opcode == 0x66 ? 0.0 : D(0x888);
     p->top_z = top; p->final_z = fin;
     p->dep_inc = B(0x1a8) != 0; p->top_inc = B(0x2f0) != 0; p->dep_cz = cz;
     p->feed_plane = B(0x198) ? D(0x190) : D(0x190) - top;
@@ -1414,6 +1419,7 @@ static int rpatch_byte(const CamParams *p, int off, int dflt) {
     for (int k = 0; k < p->nrpatch; k++) if (p->rpatch[k].off == off) return p->rpatch[k].v[0];
     return dflt;
 }
+int cam_rpatch_byte(const CamParams *p, int off, int dflt) { return rpatch_byte(p, off, dflt); }
 void cam_common_drop_heights(CamParams *p) {
     int j = 0;
     for (int k = 0; k < p->nrpatch; k++) if (!p->rpatch[k].height) p->rpatch[j++] = p->rpatch[k];

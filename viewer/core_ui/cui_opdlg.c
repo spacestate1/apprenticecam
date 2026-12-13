@@ -201,10 +201,11 @@ void hf_from_op(OpHFlags *h, const CamOp *op) {
     for (int k = 0; k < p->nrpatch; k++) if (p->rpatch[k].off == 0x170 && p->rpatch[k].n == 8) { memcpy(&h->clr_abs, p->rpatch[k].v, 8); if (h->clr_inc) h->clr_abs += p->top_z; }
     /* the floor stock (record 0x888): the Cut page's edit when it was edited here (pf_apply), else the record the op is saved
        from (the defaults op, mcam_saveops.c) - the value its depth was evaluated with (heights_from_default_op adds it to
-       the bottom), so hf_apply's depth 0x1a0 = bottom - floor stock agrees with the record's 0x888. Facing: 0
-       (heights_from_default_op: opcode 0x66 takes the constant, not 0x888) */
+       the bottom), so hf_apply's depth 0x1a0 = bottom - floor stock agrees with the record's 0x888. Facing (stock-leave 2026-12-10): the
+       record's value too, but set_depths does not add it to the depth (opcode 0x66 takes the never-written global DAT_181378c50 = 0,
+       cam_fileop.c params_from_record), so hf_apply leaves it out of the depth */
     {   uint32_t dn = 0; const uint8_t *dr = cam_default_op_record(p->type, mcam_is_metric(&F), &dn);
-        if (dr && dn >= 0x888 + 8 && p->type != CAM_FACE) { memcpy(&h->fstock, dr + 0x888, 8); if (!isfinite(h->fstock)) h->fstock = 0; } }
+        if (dr && dn >= 0x888 + 8) { memcpy(&h->fstock, dr + 0x888, 8); if (!isfinite(h->fstock)) h->fstock = 0; } }
     for (int k = 0; k < p->nrpatch; k++) if (p->rpatch[k].off == 0x888 && p->rpatch[k].n == 8) memcpy(&h->fstock, p->rpatch[k].v, 8);
     h->bt = p->bt_eff;                                     /* the break through its bottom holds (cui_ops.c / cam_params_from_patches) */
 }
@@ -225,7 +226,7 @@ void hf_apply(CamParams *p, const OpHFlags *h) {
                   b = (uint8_t)h->ret_inc; rp_put(p, 0x188, &b, 1); b = (uint8_t)h->ret_on; rp_put(p, 0x189, &b, 1); }
     v = h->fp_inc ? fp_abs - top : fp_abs; rp_put(p, 0x190, &v, 8); b = (uint8_t)h->fp_inc; rp_put(p, 0x198, &b, 1);
     v = h->top_inc ? top - h->cz : top; rp_put(p, 0x2e8, &v, 8); b = (uint8_t)h->top_inc; rp_put(p, 0x2f0, &b, 1);
-    double dep = p->final_z - h->fstock + h->bt; v = h->dep_inc ? dep - h->cz : dep; rp_put(p, 0x1a0, &v, 8); b = (uint8_t)h->dep_inc; rp_put(p, 0x1a8, &b, 1);
+    double dep = p->final_z - (p->type == CAM_FACE ? 0.0 : h->fstock) + h->bt;   /* Facing: set_depths does not add 0x888 */ v = h->dep_inc ? dep - h->cz : dep; rp_put(p, 0x1a0, &v, 8); b = (uint8_t)h->dep_inc; rp_put(p, 0x1a8, &b, 1);
     p->mc_clr_on = h->clr_on; p->mc_clr_end = h->clr_end; p->mc_ret_on = h->ret_on;
     p->dep_inc = h->dep_inc != 0; p->top_inc = h->top_inc != 0; p->dep_cz = h->cz;
     p->ht_inc = (h->clr_inc ? 1 : 0) | (h->ret_inc ? 2 : 0) | (h->fp_inc ? 4 : 0);   /* batch 7: Facing's adjust_depths (cam2d_face.c) */
@@ -243,6 +244,10 @@ void hf_apply(CamParams *p, const OpHFlags *h) {
    shows incremental relative, so writing the absolute gives the same displayed value. No top / bottom of model snap
    exists in the original (the observation = AutoCursor snapping to entity points, which sit at the model's Zs). */
 int lk_pick;                                     /* a Linking page "..." button waits for a graphics point */
+/* SL-2 (stock-leave 2026-12-10, user_decisions.md): the Linking page's Depth is the record's depth 0x1a0, as Mastercam's (HSTLinkPageBase
+   MapToDlg / MapToOp move op +0x138 to / from the edit as it is); the cut's bottom = depth - break through + floor stock (mccore set_depths,
+   decomp/mccore_depths.c l.363-403; Facing without the floor stock). Before, the edit showed and set the bottom. Returns bottom - depth. */
+static double lk_dep_shift(const CamParams *p, const OpHFlags *h) { return (p->type == CAM_FACE ? 0.0 : h->fstock) - h->bt; }
 void lk_pick_z(double z) {
     CamParams *p = &pending.p; OpHFlags *h = &pp_hf;
     switch (lk_pick) {
@@ -250,7 +255,7 @@ void lk_pick_z(double z) {
     case LKP_RET: if (p->type == CAM_DRILL) p->r_plane = z; else p->retract_z = z; break;
     case LKP_FP: p->feed_plane = z - p->top_z; break;                                   /* the field stores top-relative */
     case LKP_TOP: if (p->type != CAM_DRILL) p->feed_plane += p->top_z - z; p->top_z = z; break;   /* the feed plane keeps its Z */
-    case LKP_DEPTH: p->final_z = z; break;
+    case LKP_DEPTH: p->final_z = z + lk_dep_shift(p, h); break;   /* the point's Z is the depth (SL-2) */
     }
 }
 
@@ -423,7 +428,7 @@ int lk_rows(LkRow *r) {
         ROW(LK_FP, "Feed plane...", 0, 1, top + p->feed_plane, h->fp_inc, top, LKP_FP);
     }
     ROW(LK_TOP, "Top of stock...", 0, 1, p->top_z, h->top_inc, h->cz, LKP_TOP);
-    ROW(LK_DEP, "Depth...", 0, 1, p->final_z, h->dep_inc, h->cz, LKP_DEPTH);
+    ROW(LK_DEP, "Depth...", 0, 1, p->final_z - lk_dep_shift(p, h), h->dep_inc, h->cz, LKP_DEPTH);   /* the record depth (SL-2) */
     #undef ROW
     return n;
 }
@@ -448,7 +453,7 @@ void lk_set(int row, int what, double v) {
     case LK_FP: p->feed_plane = a - top; break;                                  /* the field stores top-relative */
     case LK_TOP: { double t0 = p->top_z, fpa = top + p->feed_plane; p->top_z = a;
         if (p->top_z != t0 && !drill) p->feed_plane = fpa - p->top_z; } break;  /* the feed plane keeps its Z (absolute here) */
-    case LK_DEP: p->final_z = a; break;
+    case LK_DEP: p->final_z = a + lk_dep_shift(p, h); break;   /* SL-2: the depth typed, the bottom follows */
     }
 }
 void lk_set_clr_end(int on) { if (pp_hf.clr_on) pp_hf.clr_end = on != 0; }   /* "Use clearance only at the start and end of operation" */
@@ -671,6 +676,7 @@ void pp_title(char *out, size_t n) {
    program cannot show is never made active: ActiveNewPage 0x18088f870 falls back to SelectNewPage(s_ActivePage) when
    MakePage gives no page. A new dialog: the tree item images from IsPageDisabled (InitializeTreeStates). */
 int pp_page_shown(void) { return pp_page == PG_AXIS ? PG_AXCOMBO : pp_page; }
+void pf_pic_activate(int slot);
 void pp_frame_begin(void) {
     CamParams *p = &pending.p;
     if (!pg_has(p, pp_page) || !pg_done(p, pp_page == PG_AXIS ? PG_AXCOMBO : pp_page)) pp_page = PG_CUT;
@@ -678,6 +684,7 @@ void pp_frame_begin(void) {
     if (pp_tree_fresh) { for (int s = 0; s < PG_N; s++) pp_tstate[s] = pg_has(p, s) && pp_disabled(p, s) ? 2 : 0; pp_mp_pic = 0; pp_tree_fresh = 0; pp_type_last = -1; }
     {   int sh = pp_page_shown();                        /* OnSetActive_Page -> UpdateExampleBitmap (FUN_1801a1d20 / ToolpathTypePageBase 0x18089c300) */
         if (sh == PG_TYPE && pp_type_last != PG_TYPE) pp_type_out = p->dyn_outside ? 1 : 0;
+        if (sh != pp_type_last) pf_pic_activate(sh);    /* the 2D HST pages' pictures (OnSetActive_Page / MapToDlg) */
         pp_type_last = sh; }
 }
 /* the Toolpath Type page's style list 25468 (2D High Speed, MillToolpathTypePage): a click on item SEL.
@@ -1044,7 +1051,8 @@ static struct { uint16_t off; uint8_t n; uint8_t v[8]; } pf_ed[PF_NED]; static i
    3 (All / Each / Separate) - so on open "Separate" enables it, after a click "After each". pf_tc_click: the last click (0 none) */
 static int pf_tc_click, pf_tc_last = 1;
 static void pf_sub_reset(void);
-void pf_reset(void) { pf_ned = 0; pf_tc_click = 0; pf_sub_reset(); pf_bm_seen = 0; }
+static void pf_pic_reset(void);
+void pf_reset(void) { pf_ned = 0; pf_tc_click = 0; pf_sub_reset(); pf_bm_seen = 0; pf_pic_reset(); }
 int pf_dirty_sig(unsigned char *out, int cap) { int n = (int)sizeof pf_ed[0] * pf_ned; if (n > cap) n = cap; memcpy(out, pf_ed, n); return n; }
 static int pf_opcode(void) { int st; return mcam_opcode_for(&pending.p, &st); }
 static int pf_style(void) { int t = pending.p.type; return t == CAM_DYNAMIC ? 0 : t == CAM_AREA ? 1 : t == CAM_DYNCONTOUR ? 2 : t == CAM_PEEL ? 3 : t == CAM_BLENDMILL ? 4 : -1; }
@@ -1301,7 +1309,7 @@ static int pf_honoured(int off) {
        1359 0x6464 / 0x6465): the 2D HST generators call set_heights directly (mcmill_hst2d_dyn.c l.6061-6063, mcmill_hst2d.c
        l.13946-14491), never the tip wrapper FUN_18020d560 (heights + D/2, used only by FUN_180045770), so its one effect is the NCI
        1013 +0x30 flag through op_is_tip_comp (opcode 0x86 -> op+0x290 = rec 0x2f8), which nci_write.c tip_comp reads from the record */
-    static const uint16_t DYN[] = { 0x1660, 0x1790, 0x17c0, 0x17b0, 0x17d0, 0x16bf, 0x16b9, 0x16c0, 0x1688, 0x16bd, 0x1680, 0x16c8, 0x1690, 0x2f8, 0x892, 0x136a, 0x1370, 0x1738, 0 };   /* 0x136a.. tapered walls (formats/hst2d_taper.md) */
+    static const uint16_t DYN[] = { 0x1660, 0x1790, 0x17c0, 0x17b0, 0x17d0, 0x16bf, 0x16b9, 0x16c0, 0x1688, 0x16bd, 0x1680, 0x16c8, 0x1690, 0x2f8, 0x892, 0x136a, 0x1370, 0x1738, 0x1740, 0x1760, 0x1778, 0 };   /* 0x136a.. tapered walls, 0x1740 / 0x1760 / 0x1778 island facing / its overlap / Stock above islands (formats/hst2d_taper.md) */
     /* batch 9: Area Mill, Area Clearance (cam2d_area.c gen_area_hmm): the McHmm macro values it takes (cam_fileop.c
        cam_area_macro_params, mckernel FUN_18006b750 / FUN_18006af68, formats/area_mill.md 2-3) - MinOffset 0x1590 / MaxOffset
        0x1598, ProfileSmoothing 0x1566 with ProfileSmoothingCornerOffsetTolerance 0x15b0, LinkClimbMilling = (0x1564 == 0),
@@ -1538,8 +1546,8 @@ static int pf_bget(const PfDef *d, double *v, int *live) {
     case K(2938, 927): case K(3025, 927): case K(2940, 927): case K(2942, 927): case K(2944, 927): case K(25592, 927): case K(3205, 927): case K(379, 927): case K(2784, 927): case K(353, 927):
         *v = p->stock_xy; *live = t != CAM_FACE && !(t == CAM_CONTOUR && p->contour_type); return 1;
     /* Stock to leave on floors 928 (record 0x888): the cut's bottom = depth + floor stock (mccore set_depths) */
-    case K(2938, 928): case K(3025, 928): case K(2940, 928): case K(2944, 928): case K(25592, 928): case K(3205, 928): case K(379, 928): case K(2784, 928): case K(353, 928):
-        *v = pp_hf.fstock; return 1;
+    case K(2938, 928): case K(3025, 928): case K(2940, 928): case K(2942, 928): case K(2944, 928): case K(25592, 928): case K(3205, 928): case K(379, 928): case K(2784, 928): case K(353, 928):
+        *v = pp_hf.fstock; return 1;   /* Face 2942 (stock-leave 2026-12-10): stored in 0x888, the depth does not move (set_depths, opcode 0x66) */
     /* Contour 2938: Compensation type (this program: Computer / Off), direction, contour type, roll */
     /* 3025 = the Tab Cutoff op's Cut page (HSTCutoffCutPage, opcode 0x82): the same record fields (MapToDlg FUN_18015dab0 /
        UpdateLocalOp FUN_18015db80 read / write 0x5d0 / 0x5d2 / 0x5d3 / 0x1238 as the contour page); its functions enable / disable
@@ -1808,6 +1816,7 @@ static int pf_bset(const PfDef *d, double v) {
     case K(2938, 928): case K(3025, 928): case K(2940, 928): case K(2944, 928): case K(25592, 928): case K(3205, 928): case K(379, 928): case K(2784, 928): case K(353, 928):
         p->final_z += v - pp_hf.fstock; pp_hf.fstock = v; pf_put(0x888, PFT_F64, v); pf_bt_update(); return 1;   /* the depth (0x1a0) stays; set_depths'
                                                                                                          break through follows the floor stock */
+    case K(2942, 928): pp_hf.fstock = v; pf_put(0x888, PFT_F64, v); return 1;   /* Facing: 0x888 kept, the bottom stays (set_depths ignores it for opcode 0x66) */
     case K(2938, 1290): case K(3025, 1290): { int off = v == 4, ns = off ? SIDE_ON : p->side == SIDE_ON ? ((int)pf_rv(0x5d2, PFT_U8) ? 2 : 1) : p->side == 2 ? 2 : 1;   /* back from Off: op +0x56a's direction */
         /* Off keeps the last direction set: UpdateLocalOp FUN_180157e30 (decomp/mcmill_all.c l.240808-240811) stores both combos - type to op +0x568,
            direction to op +0x56a (local op +0x2658 / +0x265a) - whatever the type; under Off the direction combo is only greyed. Here the side is lost
@@ -2576,10 +2585,103 @@ static const char *pf_engine_nd(const PfDef *d) {
     return NULL;
 }
 
+/* ---- the 2D HST pages' big pictures that follow the focused control / a click (formats/hst2d_dialog_states.md 7).
+   Message maps read from mcmill.dll (static AFX_MSGMAP_ENTRY tables, or the run-time ones the decompiler shows as _DAT_ writes);
+   the one-instruction set-focus handlers disassembled (mov edx, id; jmp setter). */
+static int pf_pk_pic = 0xb20;   /* 2784 HSTPeelTrochoidalPage +0x14a80: InitPage FUN_180179370 l.262939 SetBitmap 0xb20; then the setter
+                                   FUN_18017a980 (ours: 0xb20 at the dialog's open - whether InitPage runs again later: NOT DECODED) */
+static int pf_dc_pic = -1;      /* 3205 HSTDynPockParamsPage +0x18f40 (setter FUN_180168a20); -1 = FUN_180168ad0's picture, which MapToDlg
+                                   FUN_180167720 l.251829 sets (ours: again at each activation of the page - inferred: MapToDlg = the page's load) */
+static int pf_tr_pic = -1;      /* 2826 HSTRoughTransitionPage +0x1580, SetControlBitmap FUN_18018af80's index; -1 = OnSetActive FUN_18018ad00
+                                   l.274458's: (Entry helix radio == 0) */
+static int pf_tr_ramp(void) { return pf_rv(0x15ca, PFT_U8) != 1; }   /* +0x6ba8 = (record 0x15ca == 1) = Entry helix (InitPage l.274227) */
+static int pf_dc_base(void) {   /* FUN_180168ad0: +0x7050 = style 0 and record 0x1567 (From outside; MapToDlg l.251779-251790); op +0x3840 = record 0x17b8 */
+    int st = pf_style(), rest = st == 0 && pf_rv(0x17b8, PFT_U8) != 0, out = st == 0 && pf_rv(0x1567, PFT_U8) != 0;
+    if (out) return rest ? 0x6411 : st == 2 ? 0x640b : 0xcbb;
+    return rest ? 0x6410 : st == 2 ? 0x640b : 0xcba;
+}
+static void pf_pic_reset(void) { pf_pk_pic = 0xb20; pf_dc_pic = -1; pf_tr_pic = -1; }
+/* a page activation (pp_frame_begin) */
+void pf_pic_activate(int slot) {
+    int dlg = pf_page_dialog(slot);
+    if (dlg == 3205) pf_dc_pic = -1;
+    if (dlg == 2826) pf_tr_pic = -1;
+}
+/* EV 0: BN_CLICKED / CBN_SELCHANGE (after the value is stored); 1: EN_SETFOCUS / CBN_SETFOCUS */
+static void pf_pic_event(int dlg, int id, int ev) {
+    int st = pf_style(), s2 = st == 2;
+    if (dlg == 2784) {   /* message map 0x180343490 */
+        if (ev) switch (id) {   /* EN_SETFOCUS 0x18017a8e0..0x18017a970 */
+            case 953: pf_pk_pic = 0x7937; break; case 616: pf_pk_pic = 0xb23; break; case 625: pf_pk_pic = 0xb24; break;
+            case 623: pf_pk_pic = 0xb25; break; case 3200: pf_pk_pic = 0x1ef; break; case 618: pf_pk_pic = 0xb2e; break;
+            case 615: case 2078: pf_pk_pic = 0xb2f; break; case 3198: case 3199: pf_pk_pic = 0x7940; break; }
+        else switch (id) {      /* BN_CLICKED FUN_180179fa0 / FUN_18017a5f0 / FUN_18017a690 / FUN_180179ff0 / FUN_18017a030 */
+            case 633: pf_pk_pic = 0xb2b; break; case 631: pf_pk_pic = 0xb2c; break; case 634: pf_pk_pic = 0xb2d; break;
+            case 1447: pf_pk_pic = 0xb24; break; case 1452: pf_pk_pic = 0xb25; break; }
+        return;
+    }
+    if (dlg == 3205) {   /* the run-time message map FUN_180166400 l.251225 (table 0x180467220) */
+        int gap = s2 ? 0x640a : 0xcbc, so = s2 ? 0x640d : 0xcbf;
+        int retr = pf_rv(0x16b9, PFT_U8) != 0 ? (s2 ? 0x640c : 0xcbe) : (s2 ? 0x640b : 0xcbd);   /* FUN_180168480 / FUN_1801687f0: combo 3202 */
+        if (ev) switch (id) {
+            case 953: pf_dc_pic = st == 0 && pf_rv(0x17b8, PFT_U8) != 0 ? 0x640f : 0xcb7; break;   /* LAB_180168790 */
+            case 2078: case 615: case 3242: pf_dc_pic = so; break;                                  /* LAB_180168910 / 1801688e0 / 180167e30 */
+            case 3199: case 3198: pf_dc_pic = s2 ? 0x640e : 0xcc0; break;                           /* LAB_180168990 / 180168960 */
+            case 3200: pf_dc_pic = 0xcb9; break; case 616: pf_dc_pic = 0xcb8; break;               /* LAB_1801687e0 / 1801687c0 */
+            case 3202: pf_dc_pic = retr; break;
+            case 986: case 3205: pf_dc_pic = gap; break;                                            /* LAB_180168880 / 1801688b0 */
+            case 1310: case 927: case 928: case 3328: pf_dc_pic = -1; break;                       /* LAB_180168950 / 180168940 / 1801689c0 / 1801687d0 */
+        }
+        else switch (id) {
+            case 3202: pf_dc_pic = retr; break;
+            case 3203: case 3204: pf_dc_pic = gap; break;   /* FUN_180168520 / FUN_1801685b0 */
+            case 3328: pf_dc_pic = -1; break;               /* FUN_180167cf0 l.251944 */
+        }
+        return;
+    }
+    if (dlg == 2826) {   /* the run-time message map at 0x180474a60 (l.274040-274160) */
+        int ramp = pf_tr_ramp(), cur = pf_tr_pic < 0 ? ramp : pf_tr_pic;
+        if (ev) switch (id) {
+            case 1004: case 1008: if (cur > 1) pf_tr_pic = ramp; break;   /* LAB_18018ad20 / LAB_18018ad80 */
+            case 1005: pf_tr_pic = ramp ? 2 : 5; break;                   /* LAB_18018ada0 */
+            case 1006: pf_tr_pic = ramp ? 3 : 6; break;                   /* LAB_18018ad40 */
+            case 1007: pf_tr_pic = ramp ? 4 : 7; break;                   /* LAB_18018ad60 */
+        }
+        else switch (id) {
+            case 25173: pf_tr_pic = 1; break;                             /* FUN_18018a9a0 */
+            case 25164: pf_tr_pic = 0; break;                             /* FUN_18018a8e0 */
+            case 25168: case 25161: if (cur > 1) pf_tr_pic = ramp; break; /* FUN_18018a940 / FUN_18018a880 */
+        }
+    }
+}
+static const PfDef *pf_def_shown(int id);
+/* ours: a control of the shown page got the keyboard focus (an edit / combo box: EN_SETFOCUS / CBN_SETFOCUS) or was clicked (a radio /
+   check box: BN_CLICKED, also on the selected radio) - the front ends' notification; only the page pictures above listen */
+void pf_focus(int id) {
+    const PfDef *d = pf_def_shown(id); if (!d) return;
+    PfShown sh[160]; int n = pf_ctls(sh, 160), live = 0;
+    for (int i = 0; i < n; i++) if (sh[i].id == id && sh[i].kind == d->kind) live = sh[i].live;
+    if (!live) return;   /* a greyed control gets neither */
+    pf_pic_event(d->dlg, id, d->kind == PFK_EDIT || d->kind == PFK_COMBO);
+}
+
 /* ---- pictures of the template statics (the existing pp_page_pic / pp_stock_bmp logic, by static id) */
 static int pf_pic(const PfDef *d, int ox, int oy, char *file, size_t fn) {
     const CamParams *p = &pending.p; int t = p->type, x, y, w, h;
     switch (d->id) {
+    case 617:
+        if (d->dlg == 2784) { snprintf(file, fn, "mcmillres_BMP_%d.png", pf_pk_pic); return 1; }
+        if (d->dlg == 3205) { snprintf(file, fn, "mcmillres_BMP_%d.png", pf_dc_pic < 0 ? pf_dc_base() : pf_dc_pic); return 1; }
+        if (d->dlg == 2833) { snprintf(file, fn, "mcmillres_BMP_%d.png", pf_style() == 4 ? 0x7934 : 0xb28); return 1; }   /* FUN_180149450 l.231140: style 4 0x7934, else 0xb28 */
+        break;   /* other pages (3003 Pocket): pp_page_pic below */
+    case 3305: if (d->dlg != 3299) return 0;   /* HSTCtourWallPage::InitPage 0x18015ced0: SetTransparent, 0xc0c0c0, SetBitmap 0x6403 */
+        snprintf(file, fn, "mcmillres_BMPK_%d.png", 0x6403); return 1;
+    case 1009: if (d->dlg != 2826) return 0;   /* SetControlBitmap FUN_18018af80 (transparent 0xc0c0c0, InitPage l.274223) */
+        { static const int B[8] = { 0x6478, 0x6480, 0x6481, 0x6483, 0x6482, 0x6479, 0x647a, 0x6482 };
+          int i = pf_tr_pic < 0 ? pf_tr_ramp() : pf_tr_pic; snprintf(file, fn, "mcmillres_BMPK_%d.png", B[i & 7]); return 1; }
+    case 3329: if (d->dlg != 3205 || pf_style() != 2) return 0;   /* FUN_180166d30 l.251506-251540: shown for style 2 only; 0xb2 Left / 0xb5 Right
+                                                                     (record 0x5d2), FUN_180167cf0 l.251948 on a change */
+        snprintf(file, fn, "mcmillres_BMP_%d.png", pf_rv(0x5d2, PFT_U8) != 0 ? 0xb5 : 0xb2); return 1;
     case 2908:   /* HST2DCutParametersPageBase::SetStockToLeaveBmp 0x180147720 (walls, floors) */
         snprintf(file, fn, "mcmillres_BMPK_%d.png", pp_stock_bmp(p->stock_xy, pp_hf.fstock)); return 1;
     case 1358:
@@ -2777,7 +2879,8 @@ static int pf_en_rule(const PfDef *d) {
     if (d->dlg == 1807 && (d->id == 1058 || d->id == 1072 || d->id == 1076)) return (int)pf_rv(eg_s_shift() + 0x13ac, PFT_S32) == 1;
     /* Dynamic Mill: Tapered walls (cam2d_dyn.c, formats/hst2d_taper.md): records 0x136a / 0x1370, live with the Depth cuts group (the angle with the check) */
     if (d->dlg == 25602 && (d->id == 1381 || d->id == 1252) && (pending.p.type == CAM_DYNAMIC || pending.p.type == CAM_DYNCONTOUR)) return pf_dc_on() && (d->id == 1381 || pf_rv(0x136a, PFT_U8));
-    if (d->dlg == 25602 && d->id == 1403 && pending.p.type == CAM_DYNAMIC) return pf_dc_on();   /* Use island depths (cam2d_dyn.c; a check inside the Depth cuts group) */
+    if (d->dlg == 25602 && d->id == 1403 && pending.p.type == CAM_DYNAMIC) return pf_dc_on();
+    if (d->dlg == 25602 && d->id == 3013 && pending.p.type == CAM_DYNAMIC) return 1;   /* Island facing (cam2d_dyn.c hst_isf_level): FUN_180148a60 enables only its children (with its check) */   /* Use island depths (cam2d_dyn.c; a check inside the Depth cuts group) */
     if (d->dlg == 25602 && d->id == 1466 && pending.p.type == CAM_DYNAMIC) return pf_dc_on() && pf_rv(0x136a, PFT_U8);
     /* Pocket: Tapered walls (cam2d_pock_taper.c; Open pocket cutting method: cam2d_pock_open.c). HSTDepthCutsPage::enable_taper_controls (l.247981-248026) with the Depth cuts group's check (enable_depthcut_controls l.247974: +0x18e8): the check 1381 (0x565, +0x3a88) is the group's buddy (l.247447),
        the angle 1252 (0x4e4) needs the group and the check. The Subprogram check 1463 (0x5b7, +0x3b60: HWND +0x3ba0): checking taper with it warns 0x95b (mcmillres 2395) and unchecks; 1463 is not live for Pocket here */
@@ -3332,7 +3435,16 @@ static void adj_copy(int to_end) {
     if (a) pf_set(to_end ? 1992 : 1990, pf_value_of(a));
     if (b) pf_set(to_end ? 1306 : 1302, pf_value_of(b));
 }
+static void pf_set_(int id, double v);
+/* a click / selection: the value, then the page pictures' BN_CLICKED / CBN_SELCHANGE handlers (pf_pic_event; a radio clicked again
+   reaches them through pf_focus) */
 void pf_set(int id, double v) {
+    const PfDef *d = pf_def_shown(id); int dlg = d ? d->dlg : 0, kind = d ? d->kind : -1, live = 0;
+    if (d && (kind == PFK_RADIO || kind == PFK_CHECK || kind == PFK_COMBO)) { PfShown sh[160]; int n = pf_ctls(sh, 160); for (int i = 0; i < n; i++) if (sh[i].id == id && sh[i].kind == kind) live = sh[i].live; }
+    pf_set_(id, v);
+    if (live) pf_pic_event(dlg, id, 0);
+}
+static void pf_set_(int id, double v) {
     PfShown sh[160]; int n = pf_ctls(sh, 160), k = -1;
     for (int i = 0; i < n; i++) if (sh[i].id == id && sh[i].kind != PFK_STATIC && sh[i].kind != PFK_PIC && sh[i].kind != PFK_GROUP) k = i;
     if (k < 0 || !sh[k].live) return;                         /* greyed / not on the page */

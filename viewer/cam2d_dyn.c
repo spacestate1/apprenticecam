@@ -60,7 +60,8 @@ static int hst_input_refused(const McamFile *f, CamOp *op, const uint8_t *rec, u
     int isl_dep = rn > 0x1740 && ((rec[0x868] && rec[0x892]) || rec[0x1740]);   /* SetParams l.9303: this+0x56 = (record 0x868 && 0x892) || 0x1740, not for style 2 */
     /* island depths without island facing: ported for Dynamic Mill (gen_dynamic_mcce). Island facing: the loop over the island tops
        (PackageSomething l.5835-6064, FUN_1801b33b0: what is outside the regions becomes islands, cut in strips at the regions' middle x) */
-    if (isl_dep && style != 2 && (style || rec[0x1740])) HST_R("2D High Speed %s is NOT DECODED here; not generated", rec[0x1740] ? "\"island facing\" (PackageSomething l.5835-6064, FUN_1801b33b0)" : "\"island depths\" for Area / Peel Mill");
+    /* island facing for Dynamic Mill: gen_dynamic_mcce (hst_isf_level; its own refusals); Area / Peel: not ported */
+    if (isl_dep && style != 2 && style) HST_R("2D High Speed %s is NOT DECODED here; not generated", rec[0x1740] ? "\"island facing\" for Area / Peel Mill (PackageSomething l.5835-6064)" : "\"island depths\" for Area / Peel Mill");
     /* prm_hem::OverrideFeedsAndSpeeds (mccore.dll 0x1806c85b0, on op +0x1698 = record 0x1700): (b3 && b2) || (b0 && b1). FUN_18029cb90 dyn l.112-125 then
        runs the engine with feed op +0x16b8 and spindle op +0x16c0: ported (iscar-hem) - cam2d.c cam_generate swaps the op's feed / spindle speed,
        hst_record the record's (hem_swap_record) */
@@ -1819,6 +1820,144 @@ static double hst_taper_off(double zref, double z, double ang, int tip, double s
 static int hst_taper_on(const uint8_t *rec, uint32_t rn, int depth_on) {
     return rn > 0x1740 && depth_on && rec[0x136a] && !(rdd_rec(rec, rn, 0x1370) < CAM_SYS_TOL && rdd_rec(rec, rn, 0x1738) < CAM_SYS_TOL);
 }
+/* ---- 2D HST island facing (formats/hst2d_taper.md, step 4) ---- */
+/* the work items' group files as verify_2d_operation_ext reads them: one group per engine run (FUN_1802b8010 writes the records, FUN_1802bd100 the
+   header at its end, mcmill.dll 0x1802b8b63-0x1802b8ba7: +0x10 = xmm11 = the work item's +0xe8 = FUN_18029cb90's param_7, the run's level z) */
+typedef struct { RmVRec **r; RmVGrp *g; int ng, cap; } HstGrps;
+static void hst_grps_free(HstGrps *G) { for (int i = 0; i < G->ng; i++) free(G->r[i]); free(G->r); free(G->g); memset(G, 0, sizeof *G); }
+/* FUN_1802b8010 "ProcessDynamicMillExt" (decomp/mcmill_hst2d_dyn.c l.3128-3414) on the engine records, as far as verify_2d_operation_ext reads them: bVar4 =
+   true before the first record (l.3166) and on a feed record after a rapid one (l.3226-3241), cleared after every record; the kind of hst_rec_kinds (cut =
+   kind != 0, +0x80); a line ('L'): with bVar4 first a line record to its start (l.3344-3363), then one to its end (type 1, or 4 with its own feed: the
+   same end for the reader); an arc ('A'): flat when it is the first record or |its end z - the previous record's end z| <= T (op +0x1220 = record
+   0x1288 + 1e-12, l.3135) - flat, or op +0x1563 = record 0x15cb set (cVar5): one arc record (FUN_1802bafe0: type 3 / 6, end, centre; FUN_18029a3e0: normal z -1 when the sweep is
+   negative); else mcce::ApxArcWithLnSegs(T, arc, pts, false) and a line record to each point (l.3296-3340). 'P' (FUN_1802bb1f0: a line record to the
+   point) does not occur in our engine output; it is refused. */
+static int hst_grps_add(HstGrps *G, double z, const McceRec *rc, int n, double T, int a1563) {
+    int cap = 2 * n + 8, m = 0; RmVRec *v = calloc((size_t)cap, sizeof *v);
+#define VR(TY, X, Y) do { if (m + 1 >= cap) { cap *= 2; v = realloc(v, sizeof *v * (size_t)cap); } memset(&v[m], 0, sizeof v[m]); v[m].type = (TY); v[m].cut = cut; v[m].p[0] = (X); v[m].p[1] = (Y); m++; } while (0)
+    int bv4 = 1, bv15 = 1;
+    for (int i = 0; i < n; i++) {
+        const McceRec *e = &rc[i]; int rap = e->ce & 1, cut = e->kind != 0;
+        if (bv15 && !rap) bv4 = 1;
+        if (e->id == 'A') {
+            int flat = i < 1 || fabs(e->z1 - rc[i - 1].z1) <= T;
+            if (a1563 || flat) { VR(3, e->cx + e->r * cos(e->sa + e->sw), e->cy + e->r * sin(e->sa + e->sw)); v[m - 1].c[0] = e->cx; v[m - 1].c[1] = e->cy; v[m - 1].nz = e->sw < 0.0 ? -1.0 : 1.0; }
+            else {   /* ApxArcWithLnSegs (decomp/mcce_all.c l.3186-3244; as cam2d_remach.c rm_hst_face_strips): FUN_1800ab630's count, the n points after the start */
+                double rr = e->r, dth; int k;
+                if (1e-12 <= rr) {
+                    if (T <= rr) { dth = acos(1.0 - T / rr) * 2.0; if (1e-12 <= dth) { if (1.5707963267948966 < dth) dth = 1.5707963267948966; } else dth = 1e-12; }
+                    else dth = 1.5707963267948966;
+                    double acc = 0.0;
+                    for (double x = fabs(e->sw); 0.0 < x; x += -3.141592653589793) acc += (3.141592653589793 < x ? 3.141592653589793 : x) / dth;
+                    k = (int)(acc + 1.0); if (k < 1) k = 1;
+                } else k = 1;
+                double ang = e->sa;
+                for (int q = 0; q < k; q++) { ang = e->sw / (double)k + ang; VR(1, cos(ang) * rr + e->cx, sin(ang) * rr + e->cy); }
+            }
+        } else if (e->id == 'L') { if (bv4) VR(1, e->x1, e->y1); VR(1, e->x2, e->y2); }
+        else { free(v); return 0; }
+        bv4 = 0; bv15 = rap;
+    }
+#undef VR
+    if (G->ng == G->cap) { G->cap = G->cap ? 2 * G->cap : 8; G->r = realloc(G->r, sizeof *G->r * (size_t)G->cap); G->g = realloc(G->g, sizeof *G->g * (size_t)G->cap); }
+    G->r[G->ng] = v; G->g[G->ng].n = m; G->g[G->ng].z = z; G->g[G->ng].r = v; G->ng++;
+    return 1;
+}
+/* the emission of one engine run as its own group (as the per-level path of gen_dynamic_mcce: hst_group_link, mcce_moves, Move.sof / dent) */
+typedef struct { MB *b; CamParams *prevp; double *prevd; int *have_prev, *down; const CamParams *pr, *p; const HstLink *lk; double fp; } HstEmit;
+static int hst_group_link(MB *b, const CamParams *pp, double dprev, const CamParams *pn, double dn, double top0, const HstLink *lk, double sx, double sy, double z);
+static double mrec_sx(const McceRec *e);
+static double mrec_sy(const McceRec *e);
+static void hst_emit_run(HstEmit *E, const McceRec *all, int nall, double z) {
+    MB *b = E->b;
+    int s0 = *E->have_prev && nall && !*E->down ? hst_group_link(b, E->prevp, *E->prevd, E->pr, z, E->p->top_z, E->lk, mrec_sx(&all[0]), mrec_sy(&all[0]), all[0].z0) : -1;
+    int nb0 = b->n;
+    mcce_moves(b, E->pr, all, nall, E->fp, E->down);
+    if (s0 >= 0 && s0 < b->n) b->m[s0].sof = 1;
+    if (g_dent_first) { if (s0 >= 0 && s0 < b->n) b->m[s0].dent |= 4; else if (nb0 == 0 && b->n) b->m[0].dent |= 4; }
+    if (nall) { *E->prevp = *E->pr; *E->prevd = z; *E->have_prev = 1; }
+    if (*E->down) { V3 l = lastp(b); mv(b, 1, l.x, l.y, E->fp, 0); *E->down = 0; }
+}
+static McceBnd hst_rest_mcce(const RmB *b) {   /* a rest bound of lines as the engine's S2 polyline (as hst_rest_level) */
+    McceBnd r; memset(&r, 0, sizeof r);
+    r.xy = malloc(sizeof(double) * 2 * (size_t)(b->n ? b->n : 1)); for (int i = 0; i < b->n; i++) { r.xy[2 * i] = b->e[i].a[0]; r.xy[2 * i + 1] = b->e[i].a[1]; }
+    r.n = b->n; r.island = b->isl; return r;
+}
+/* PackageSomething's island-facing loop for one level (decomp/mcmill_hst2d.c l.5835-6064; the call arguments from the disassembly of mcmill.dll
+   0x1802b2d7f-0x1802b2ed7): LVL = the level (dVar22), ZTOP = the level above (dVar7), RB / RZ = the raw islands (local_418) and their z, ST = record 0x1778
+   (this+0x88), REG = the raw machining region (local_448), PC0 = the level's main-run region after its wall offset (local_4c0), WALL = the wall stock
+   (ComputeOffsetsAtDepth without taper: both values = this+0x150), OVL = this+0x90 (D x record 0x1760 / 100), TOLP = this+0x48. For each top z (dVar6, lowest
+   first, while below ZTOP - tol): the islands copied (prepended: reversed), each with z + ST within tol of dVar6 moved to the tops (prepended), one below
+   dropped, one above kept (the lowest of those the next dVar6); ApplyWallStock (rm_hst_wall_stock) when WALL is above 1e-12; the tops offset by
+   WALL + OVL + 2 TOLP + 1.5 D (this+0x16b, Dynamic Mill; rm_hst_face_tops_offset); the strips (rm_hst_face_strips, keep = -TOLP > WALL); then per top
+   (HideUnhideFacingIslands: the other tops left out) the facing work item: its rest material (FUN_1802b1c10 -> FUN_18029c8c0 -> rm_hst_face_rest over the
+   groups so far), the engine run FUN_18029cb90(.., param_3 = 0 (xmm12), S2 = NULL (r9), param_5 = 0, top = the level's top (xmm11), z = dVar6) -
+   param_5 0: flags & ~0x10 | 0x40 and +0x50 = 0.1 x +0x28 (dyn l.144-147) - and its group. 1 = done, 0 = refused (op->error). */
+static int hst_isf_level(CamOp *op, const McceParm *P0, double lvl, double ztop, double ptop, const McceBnd *rb, const double *rz, int nrb, double st,
+                         const McceBnd *reg, const McceBnd *pc0, double wall, int from_out, double tolP, double D, double ovl, int metric, double chord,
+                         const McceBnd *s3, int n3, HstGrps *G, double T1220, int a1563, HstEmit *E) {
+    const double tl = CAM_SYS_TOL; const char *why = NULL; int ok = 1;
+    double d6 = lvl;
+    for (int i = 0; i < nrb; i++) { double zz = rz[i] + st; if (lvl + tl <= zz && lvl < zz && (d6 == lvl || zz < d6)) d6 = zz; }   /* l.5684-5690 */
+    double d23 = lvl;
+    while (ok && d23 < d6) {                                                            /* l.5837-6061 */
+        double d24 = d23;
+        if (d6 < ztop - tl) {
+            d23 = d6;
+            RmB *isl = NULL, *tops = NULL;
+            for (int i = nrb - 1; i >= 0; i--) {                                        /* the copies (prepended) walked from the head */
+                double zz = rz[i] + st;
+                if (zz < d6 + tl) { if (d6 - tl < zz) { RmB *t = rm_of_mcce(&rb[i], 0); t->next = tops; if (tops) tops->prev = t; tops = t; } continue; }
+                rm_b_append(&isl, rm_of_mcce(&rb[i], 0));
+                if (d6 < zz && (d23 == d6 || zz < d23)) d23 = zz;
+            }
+            RmB *rg = rm_of_mcce(reg, 0);
+            if (fabs(wall) > 1e-12 && rm_hst_wall_stock(&rg, &isl, wall, wall, 1e-12, 0, from_out, &why) < 0) ok = 0;   /* l.5936-5940 */
+            double v = wall + ovl + tolP * 2.0 + D * 1.5;                               /* l.5941-5947 */
+            if (ok && fabs(v) > 1e-12 && rm_hst_face_tops_offset(&tops, v, 1e-12, 0, &why) < 0) ok = 0;
+            if (ok && rg) {                                                             /* l.5981-5990 (style 0, this[1] clear: refused above otherwise) */
+                int rc = rm_hst_face_strips(&rg, &isl, &tops, tolP, ovl, -tolP > wall);
+                if (rc == -2) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing at Z %g: Mastercam 2017 does not return here (FUN_1801b33b0 appends without end: a later region's middle x above every earlier one, mcmill.dll 0x1801b39e3); not generated", d6); ok = 0; }
+                else if (rc == -3) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing at Z %g: Mastercam 2017 crashes here (FUN_1801b33b0: every region narrower than 2 x tolerance and no top, access violation at mcmill.dll 0x1801b36c4); not generated", d6); ok = 0; }
+                else if (rc < 0) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing: the strip walk of FUN_1801b33b0 did not end (our guard); not generated"); ok = 0; }
+            }
+            rm_b_free_list(&rg);
+            RmB *pcr = ok ? rm_of_mcce(pc0, 0) : NULL;
+            while (ok && tops) {                                                        /* l.6019-6058 */
+                RmB *t = tops; tops = t->next; if (tops) tops->prev = NULL; t->next = t->prev = NULL;
+                RmB *rest = NULL; int empty = 0;
+                if (rm_hst_face_rest(t, pcr, G->g, G->ng, d6, tolP * 2.0 + D * 1.5, D, metric, &rest, &empty, &why) < 0) { rm_b_free(t); ok = 0; break; }
+                if (!rest) { rm_b_free(t); snprintf(op->error, sizeof op->error, "Dynamic Mill island facing at Z %g: no rest material over the top - the engine's material is then the work item's slot +0xa0 (FUN_1802a5760 mm l.461494-461495), which is NOT DECODED here; not generated", d6); ok = 0; break; }
+                int ni = 0; for (RmB *q = isl; q; q = q->next) ni++;
+                int n2 = 0; for (RmB *q = rest; q; q = q->next) n2++;
+                McceBnd *sub = calloc((size_t)ni + 2, sizeof *sub), *S2 = calloc((size_t)n2 + 1, sizeof *S2); int ns = 0;
+                for (RmB *q = isl; q; q = q->next) { sub[ns] = rm_to_mcce(q, chord); sub[ns].island = 1; ns++; }   /* FUN_18029cb90 dyn l.105-110: byte +2 = 1 before the region */
+                sub[ns] = rm_to_mcce(t, chord); sub[ns].island = 0; ns++;
+                n2 = 0; for (RmB *q = rest; q; q = q->next) S2[n2++] = hst_rest_mcce(q);
+                McceParm P = *P0; P.depth = d6; P.top = ptop; P.flags = (P.flags & ~0x10u) | 0x40u; P.approach = P.R * 0.1;
+                McceRec *rc = NULL; int nrec = 0; char err[160] = "";
+                if (mcce_abort_get()) { snprintf(op->error, sizeof op->error, "cancelled"); ok = 0; }
+                else if (!mcce_calc_dyn_pock(&P, sub, ns, S2, n2, s3, n3, &rc, &nrec, err, sizeof err)) { snprintf(op->error, sizeof op->error, "%s", err); ok = 0; }
+                else {
+                    hst_rec_kinds(rc, nrec);
+                    if (getenv("MCCE_DEBUG")) fprintf(stderr, "island facing: top z %.4f, %d island(s), %d rest loop(s), %d records\n", d6, ni, n2, nrec);
+                    hst_emit_run(E, rc, nrec, d6);
+                    if (!hst_grps_add(G, d6, rc, nrec, T1220, a1563)) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing: a point record (FUN_1802bb1f0) in a group is NOT DECODED here"); ok = 0; }
+                }
+                free(rc);
+                for (int i = 0; i < ns; i++) { free(sub[i].xy); mcce_bnd_free_ents(&sub[i]); } free(sub);
+                for (int i = 0; i < n2; i++) free(S2[i].xy); free(S2);
+                rm_b_free_list(&rest); rm_b_free(t);
+            }
+            rm_b_free_list(&pcr); rm_b_free_list(&tops); rm_b_free_list(&isl);
+            d24 = d6;
+        }
+        double nd6 = d23; d23 = d24; d6 = nd6;
+    }
+    if (!ok && why && !op->error[0]) snprintf(op->error, sizeof op->error, "Dynamic Mill island facing: %s", why);
+    return ok;
+}
+
 static int gen_dynamic_mcce(const McamFile *f, CamOp *op, MB *b) {
     CamParams *p = &op->p;
     McceParm P; memset(&P, 0, sizeof P);
@@ -1865,7 +2004,9 @@ static int gen_dynamic_mcce(const McamFile *f, CamOp *op, MB *b) {
     /* island depths (SetParams l.9303: process +0x56 = record 0x868 && 0x892): dc +0x12 set = the engine runs at every level (FUN_1802ca5f0), and an
        island whose z + process +0x88 (record 0x1778, SetOperationID l.9200 p16: Stock above islands) is below level + tol is taken off
        that level's island list (PackageSomething l.5669-5702) */
-    int isld = p->type == CAM_DYNAMIC && rn > 0x1780 && rec[0x868] && rec[0x892]; double isld_st = isld ? rdd_rec(rec, rn, 0x1778) : 0;
+    int isf = p->type == CAM_DYNAMIC && rn > 0x1780 && rec[0x1740];                         /* island facing: this+0x5b = record 0x1740 (SetParams param_7, formats/dynamic.md) */
+    int isld = p->type == CAM_DYNAMIC && rn > 0x1780 && ((rec[0x868] && rec[0x892]) || isf); double isld_st = isld ? rdd_rec(rec, rn, 0x1778) : 0;   /* l.9303: +0x56 = (0x868 && 0x892) || 0x5b */
+    double isf_ovl = isf ? D * rdd_rec(rec, rn, 0x1760) / 100.0 : 0, isf_T = rdd_rec(rec, rn, 0x1288) + 1e-12; int isf_a1563 = rn > 0x15cb && rec[0x15cb];   /* this+0x90 (l.9270); FUN_1802b8010 l.3134-3135: op +0x1220 / +0x1563 = records 0x1288 / 0x15cb (its param_2 = the DatabaseRetrieve ent + 0x68, mm l.461455-461469) */
     HstLink lk = { hst_ht_byte(p, rec, rn, 0x179), hst_ht_byte(p, rec, rn, 0x319), hst_ht_byte(p, rec, rn, 0x1a9), rdd_rec(rec, rn, 0x388) };   /* group link flags (hst_group_link) */
     double p380 = 0;                                                                           /* this+0x380 (SetParams l.9338-9351, also without 0x17b8) */
     { double v = rdd_rec(rec, rn, 0x16f0); p380 = rn > 0x16fd && rec[0x16fd] == 1 && v > CAM_SYS_TOL ? v : rn > 0x16fd && rec[0x16fd] == 2 && v > CAM_SYS_TOL ? -v : 0.0; }
@@ -1983,7 +2124,12 @@ static int gen_dynamic_mcce(const McamFile *f, CamOp *op, MB *b) {
     int down = 0, okall = 1, any_skip = 0, any_region = 0; double end_clear = p->clearance;
     if (taper && !tap_bad) tap_bad = rest.on ? "with From outside / rest material (its per-level boundary)" : contained || x16e ? "with a containment chain" : NULL;
     if (isld && !tap_bad) tap_bad = rest.on ? "with From outside / rest material (its per-level boundary)" : NULL;
-    if ((taper || isld) && tap_bad) { snprintf(op->error, sizeof op->error, "Dynamic Mill %s %s are NOT DECODED here; not generated", taper ? "tapered walls" : "island depths", tap_bad); okall = 0; }
+    /* island facing: PackageSomething l.5597-5602 turns it off with this[1] (From outside, style < 2) unless this[0x389] (PackageChains l.5030-5033, NOT
+       DECODED here); the rest material / containment / P5 / P6 paths change the region list the facing loop starts from - not ported */
+    if (isf && !tap_bad) tap_bad = taper ? "with tapered walls (the FUN_18029f110 branch, l.5948-5978)" : this1 || facing ? "with From outside (this[1], PackageSomething l.5597-5602 / this[0x389])" :
+        contained || x16e || x16c || nxband ? "with containment / open machining chains" : NULL;
+    if (isf && tap_bad) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing %s is NOT DECODED here; not generated", tap_bad); okall = 0; }
+    if ((taper || isld) && tap_bad && okall) { snprintf(op->error, sizeof op->error, "Dynamic Mill %s %s are NOT DECODED here; not generated", taper ? "tapered walls" : "island depths", tap_bad); okall = 0; }
     CamParams prevp = *p; double prevd = 0; int have_prev = 0;                                 /* the last region's heights / depth (hst_group_link) */
     McceBnd *sub = calloc((nisl > tap_nrb ? nisl : 4 * tap_nrb) + 34, sizeof(McceBnd));
     g_dent_on = 1; g_dent_prevk = -1;                                                          /* Move.dent (OutputMotionToBnci's kinds, one pass over the op) */
@@ -2068,6 +2214,8 @@ static int gen_dynamic_mcce(const McamFile *f, CamOp *op, MB *b) {
             continue;
         }
         McceRec *all = NULL; int nall = 0;
+        HstGrps G; memset(&G, 0, sizeof G);                                                    /* island facing: this region's work-item groups (FUN_1802a7160's range) */
+        if (isf && np != 1) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing with a wall offset giving %d regions (local_4c0 as a list) is NOT DECODED here; not generated", np); okall = 0; }
         for (int lv = 0; lv < (per_level ? nz : 1) && okall; lv++) {
             int li = rest.on ? s2of[per_level ? lv : nz - 1] : 0;
             if (per_level) { nall = 0; P.depth = zl[lv]; P.top = lv ? zl[lv - 1] : pr.top_z; }   /* the level loop of PackageSomething: the top of stock is the previous level (l.5611, l.6073) */
@@ -2112,8 +2260,14 @@ static int gen_dynamic_mcce(const McamFile *f, CamOp *op, MB *b) {
                 if (g_dent_first) { if (s0 >= 0 && s0 < b->n) b->m[s0].dent |= 4; else if (nb0 == 0 && b->n) b->m[0].dent |= 4; }
                 if (nall) { prevp = pr; prevd = zl[lv]; have_prev = 1; }
                 if (down) { V3 l = lastp(b); mv(b, 1, l.x, l.y, fp, 0); down = 0; }
+                if (isf) {                                                                      /* the level's group, then its island tops (PackageSomething l.5835-6064) */
+                    if (!hst_grps_add(&G, zl[lv], all, nall, isf_T, isf_a1563)) { snprintf(op->error, sizeof op->error, "Dynamic Mill island facing: a point record (FUN_1802bb1f0) in a group is NOT DECODED here"); okall = 0; }
+                    HstEmit E = { b, &prevp, &prevd, &have_prev, &down, &pr, p, &lk, fp };
+                    if (okall && !hst_isf_level(op, &P, zl[lv], P.top, P.top, tap_rb, tap_z, tap_nrb, isld_st, &reg, &pc[0], p->stock_xy, facing, tolP, D, isf_ovl, metric, tol, s3, n3, &G, isf_T, isf_a1563, &E)) okall = 0;
+                }
             }
         }
+        hst_grps_free(&G);
         if (rest.on) { for (int k = 0; k < nz; k++) if (s2l[k]) hst_rest_free(s2l[k], s2n[k]); free(s2l); free(s2n); free(s2of); }
         if (per_level) { nall = 0; nz = 0; }                                                     /* (the copies below are skipped) */
         for (int k = 0; k < np; k++) { free(pc[k].xy); mcce_bnd_free_ents(&pc[k]); }
@@ -2168,7 +2322,8 @@ static int gen_dynamic_mcce(const McamFile *f, CamOp *op, MB *b) {
         snprintf(op->warning, sizeof op->warning, "At least one machining region has no remaining material.");
     }
     if (!b->n) { snprintf(op->error, sizeof op->error, "nothing to cut"); return 0; }
-    if (isld) hst_unverified(op, "Dynamic Mill island depths");   /* (no stored op with them either) */
+    if (isf) hst_unverified(op, "Dynamic Mill island facing");   /* no stored op with it (formats/hst2d_taper.md) */
+    else if (isld) hst_unverified(op, "Dynamic Mill island depths");   /* (no stored op with them either) */
     if (taper) hst_unverified(op, "Dynamic Mill tapered walls");   /* no stored op with them exists (formats/hst2d_taper.md) */
     /* P7 / P8 (formats/hst2d_entry_decode.md): no Mastercam oracle yet (recipe formats/oracle_recipes/hst2d_regions.md Part 1 ops 5 / 6) */
     if ((P.flags & 0x8000) && n3 > n3pt) hst_unverified(op, "Dynamic Mill custom entry chain");

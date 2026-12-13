@@ -36,8 +36,8 @@
  *  - the order of the passes (nearest start) and the SAFE links (the Pencil Linking Plan 0x1442 is NOT DECODED);
  *  - decoded: between two pass points the tool moves in a straight line (the pass object FUN_180118ee0 / FUN_1801194d0 / FUN_180121900, hst3d_weave_drop.c, only records the points; FUN_1801194d0 skips a point equal to the last one (FUN_18002d030) and keeps a count of the in-range flag FUN_18015e160's changes, it does not end a fragment).
  * Refused (NOT DECODED): offsets (Constant Stepover Passes From Passes 0x140d), Overthickness (the grown tool FUN_18013e330, the
- * refined marks of FUN_180162eb0 and the pre-split FUN_18015e210), tools other than a ball (the contact codes of flat / bull profiles
- * and the tool type field +0x10), unequal XY / Z stock, Zigzag, and (from hst_grid_open) Down / Up Mill, the approximate start point,
+ * refined marks of FUN_180162eb0 and the pre-split FUN_18015e210), flat tools (tool type +0x10 = 1: the flat profile's contacts and FUN_180253d20's |dz|
+ * test; bull tools and unequal XY / Z stock run since 2026-12-10, pc_bull_tri), Zigzag, and (from hst_grid_open) Down / Up Mill, the approximate start point,
  * contact angles other than 0..90, Use Z depths. Not read: check / rest surfaces. */
 #include "cam3d_pencil.h"
 
@@ -46,10 +46,11 @@ const char *pc_dump_path;
 
 /* ---------------------------------------------------------------------------------------------------------- the drop (ours) */
 typedef struct { double x, y, z, n[3]; int hit; } PcNode;   /* a tool drop: tip (x, y, z), contact normal n, hit = a contact */
-typedef struct { const C3Mesh *M; double x0, y0, bs, r; int nx, ny; int *start, *list; } PcIdx;
+typedef struct { const C3Mesh *M; double x0, y0, bs, r, a; int nx, ny; int *start, *list; } PcIdx;   /* r corner radius, a flat radius */
 
-static void pc_idx_build(PcIdx *I, const C3Mesh *M, double r) {
-    memset(I, 0, sizeof *I); I->M = M; I->r = r;
+static void pc_idx_build(PcIdx *I, const C3Mesh *M, double rc, double a) {
+    double r = rc + a;   /* the tool's radius: the buckets hold every triangle within it */
+    memset(I, 0, sizeof *I); I->M = M; I->r = rc; I->a = a;
     I->bs = fmax(r, fmax(M->hi[0] - M->lo[0], M->hi[1] - M->lo[1]) / 400.0);
     I->x0 = M->lo[0] - r; I->y0 = M->lo[1] - r;
     I->nx = (int)((M->hi[0] - M->lo[0] + 2 * r) / I->bs) + 1; I->ny = (int)((M->hi[1] - M->lo[1] + 2 * r) / I->bs) + 1;
@@ -114,15 +115,75 @@ static int pc_ball_tri(const double *P, double x, double y, double r, double *zc
     }
     return up;
 }
+/* the bull nose (flat radius a > 0, corner radius r; ours, the exact drop as pc_ball_tri: Mastercam's tool box drop FUN_180222a90 is NOT
+   DECODED): the highest tube-centre height zc (tip + r) over (x, y) touching triangle P, with the contact point c. A point at horizontal distance
+   d from the axis lifts the tip to p.z - h(d), h = 0 (d <= a), r - sqrt(r^2 - (d - a)^2) (a < d <= a + r) */
+static double pc_bull_lift(double d, double a, double r) {
+    if (d <= a) return r;
+    double e = d - a, q = r * r - e * e; return q > 0 ? sqrt(q) : 0.0;
+}
+static int pc_bull_tri(const double *P, double x, double y, double r, double a, double *zc, double *c) {
+    int up = 0; double R = a + r;
+    /* facet: the plane's touching point (contact = axis - a u - r n_xy, u the unit of n_xy), or the axis point on a horizontal facet */
+    double e1[3] = { P[3] - P[0], P[4] - P[1], P[5] - P[2] }, e2[3] = { P[6] - P[0], P[7] - P[1], P[8] - P[2] };
+    double n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+    double nl = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (nl > 1e-300) {
+        for (int k = 0; k < 3; k++) n[k] /= nl;
+        if (n[2] < 0) for (int k = 0; k < 3; k++) n[k] = -n[k];
+        if (n[2] > 1e-9) {
+            double h = hypot(n[0], n[1]), px = x, py = y;
+            if (h > 1e-12) { px = x - a * n[0] / h - r * n[0]; py = y - a * n[1] / h - r * n[1]; }
+            double den = e1[0] * e2[1] - e1[1] * e2[0];
+            if (fabs(den) > 1e-300) {
+                double qx = px - P[0], qy = py - P[1], b1 = (qx * e2[1] - qy * e2[0]) / den, b2 = (e1[0] * qy - e1[1] * qx) / den;
+                if (b1 >= -1e-12 && b2 >= -1e-12 && b1 + b2 <= 1 + 1e-12) {
+                    double pz = P[2] + b1 * e1[2] + b2 * e2[2], z = pz + (h > 1e-12 ? r * n[2] : r);
+                    if (z > *zc) { *zc = z; c[0] = px; c[1] = py; c[2] = pz; up = 1; }
+                }
+            }
+        }
+    }
+    for (int k = 0; k < 3; k++) {
+        const double *A = P + 3 * k, *B = P + 3 * ((k + 1) % 3);
+        double dx = x - A[0], dy = y - A[1], d = hypot(dx, dy);
+        if (d <= R) { double z = A[2] + pc_bull_lift(d, a, r); if (z > *zc) { *zc = z; c[0] = A[0]; c[1] = A[1]; c[2] = A[2]; up = 1; } }
+        double ux = B[0] - A[0], uy = B[1] - A[1], L = hypot(ux, uy);
+        if (L < 1e-12) continue;
+        ux /= L; uy /= L;
+        double t = dx * ux + dy * uy, w = -dx * uy + dy * ux;   /* along / across the edge in XY */
+        if (fabs(w) >= R) continue;
+        double hw = sqrt(R * R - w * w), t0 = fmax(0.0, t - hw), t1 = fmin(L, t + hw), m = (B[2] - A[2]) / L;
+        if (t0 >= t1) continue;
+        /* F(s) = z(s) + lift(d(s)) is concave on [t0, t1] (z linear, the profile height convex in d, d convex in s): golden section */
+        double lo = t0, hi = t1, g = 0.5 * (sqrt(5.0) - 1.0);
+        #define PC_F(s_) (A[2] + m * (s_) + pc_bull_lift(hypot((s_) - t, w), a, r))
+        double s1 = hi - g * (hi - lo), s2 = lo + g * (hi - lo), f1 = PC_F(s1), f2 = PC_F(s2);
+        for (int it = 0; it < 80 && hi - lo > 1e-13 * fmax(1.0, L); it++) {
+            if (f1 < f2) { lo = s1; s1 = s2; f1 = f2; s2 = lo + g * (hi - lo); f2 = PC_F(s2); }
+            else { hi = s2; s2 = s1; f2 = f1; s1 = hi - g * (hi - lo); f1 = PC_F(s1); }
+        }
+        double sb = 0.5 * (lo + hi), z = PC_F(sb);
+        #undef PC_F
+        if (z > *zc) { *zc = z; c[0] = A[0] + ux * sb; c[1] = A[1] + uy * sb; c[2] = A[2] + m * sb; up = 1; }
+    }
+    return up;
+}
 static void pc_drop(const PcIdx *I, double x, double y, PcNode *o) {
     o->x = x; o->y = y; o->hit = 0; o->n[0] = o->n[1] = 0; o->n[2] = 1; o->z = -1e30;
     pc_stats.drops++;
     int i = (int)floor((x - I->x0) / I->bs), j = (int)floor((y - I->y0) / I->bs);
     if (i < 0 || j < 0 || i >= I->nx || j >= I->ny) return;
     size_t k = (size_t)j * I->nx + i; double zc = -1e30, c[3] = { 0, 0, 0 };
-    for (int q = I->start[k]; q < I->start[k + 1]; q++) pc_ball_tri(I->M->t + 9 * I->list[q], x, y, I->r, &zc, c);
+    for (int q = I->start[k]; q < I->start[k + 1]; q++)
+        if (I->a > 0) pc_bull_tri(I->M->t + 9 * I->list[q], x, y, I->r, I->a, &zc, c); else pc_ball_tri(I->M->t + 9 * I->list[q], x, y, I->r, &zc, c);
     if (zc < -1e29) return;
     o->hit = 1; o->z = zc - I->r;
+    if (I->a > 0) {   /* the bull's contact normal: (0, 0, 1) on the flat, else (tube centre - contact) / r (FUN_1802538d0 segment 0, pencil.md 6.1) */
+        double dx = c[0] - x, dy = c[1] - y, d = hypot(dx, dy);
+        if (d <= I->a + 1e-12) { o->n[0] = o->n[1] = 0; o->n[2] = 1; return; }
+        x += I->a * dx / d; y += I->a * dy / d;   /* the tube centre's XY */
+    }
     o->n[0] = (x - c[0]) / I->r; o->n[1] = (y - c[1]) / I->r; o->n[2] = (zc - c[2]) / I->r;
     double l = sqrt(o->n[0] * o->n[0] + o->n[1] * o->n[1] + o->n[2] * o->n[2]); if (l > 0) for (int q = 0; q < 3; q++) o->n[q] /= l;
 }
@@ -355,7 +416,7 @@ static void pc_split(const PcNet *N, const PcChain *ch, PcChain **out, int *nout
     free(v2); free(c); free(S);
 }
 
-static int pc_generate(const McamFile *f, CamOp *op, MB *b, HstGrid *gp, uint8_t *rec, double D, double Rc, double szs, double bt, int other_way);
+static int pc_generate(const McamFile *f, CamOp *op, MB *b, HstGrid *gp, uint8_t *rec, double D, double Rc, double szs, double sxy, double bt, int other_way);
 static int gen_pencil(const McamFile *f, CamOp *op, MB *b) {
     memset(&pc_stats, 0, sizeof pc_stats);
     CamParams *p = &op->p; uint32_t rn = 0; HstGrid g;
@@ -373,22 +434,22 @@ static int gen_pencil(const McamFile *f, CamOp *op, MB *b) {
     if (p->file_op_id > 0 && RB(0x16bc) != 6) why = "the op is not an HST Pencil (record 0x16bc != 6)";
     else if (omode == 2 || (omode == 1 && noff >= 1)) why = "offsets (Limit # of offsets): the Constant Stepover Passes From Passes plan 0x140d is NOT DECODED";
     else if (over > 1e-9) why = "Overthickness: the grown tool (FUN_18013e330) and the refined bitangent marks (FUN_180162eb0) are not ported";
-    else if (fabs(Rc - D * 0.5) > 1e-9 * fmax(1, D)) why = "only a ball tool: the contact codes of flat / bull profiles and the tool type test (tool +0x10) are NOT DECODED";
-    else if (fabs(sxy - szs) > 1e-12) why = "unequal XY / Z stock (the stock-inflated tool is no longer a ball)";
+    else if (Rc + szs <= 0.0) why = "a flat tip (corner radius + Z stock <= 0: tool type 1, FUN_18013e200 / FUN_18013e330): the flat profile's contact codes and the |dz| test of FUN_180253d20 are NOT DECODED";
+    /* bull nose / XY != Z (stock-leave 2026-12-10): the grown tool is a bull (tool type 2): flat radius ToolShaftRadius + Z - (corner + Z) (pc_generate) */
     else if (RB(0x16bd)) why = "Zigzag (LinkDirectionStyle 1): the Pencil Linking Plan 0x1442 is NOT DECODED";
     if (why) { snprintf(op->error, sizeof op->error, "Pencil: %s", why); free(rec); hst_grid_close(&g); return 0; }
     double bt = RD(0x12d8) * 180.0 / M_PI;   /* Bitangency angle: radians in the HST record (pencil.md 1) */
     int other_way = RB(0x16d5);
     #undef RD
     #undef RB
-    return pc_generate(f, op, b, &g, rec, D, Rc, szs, bt, other_way);
+    return pc_generate(f, op, b, &g, rec, D, Rc, szs, sxy, bt, other_way);
 }
 
 /* the net, the passes and the links of both Pencil ops (HST op 132 style 6: gen_pencil; classic op 39: gen_sfpencil - both run McHmm's
    Pencil Passes Plan 0x140f, formats/surf_classic3.md 9.3 / 10). gp: the drive mesh, the containment and the feeds (hst_grid_open, or
    gen_sfpencil's own), closed here; rec is freed here; D / Rc the tool; szs = ToolThicknessZ (= ToolThicknessXY: ball tools with equal
    stock only); bt = the Bitangency angle in degrees; other_way = LinkReverseDirection. */
-static int pc_generate(const McamFile *f, CamOp *op, MB *b, HstGrid *gp, uint8_t *rec, double D, double Rc, double szs, double bt, int other_way) {
+static int pc_generate(const McamFile *f, CamOp *op, MB *b, HstGrid *gp, uint8_t *rec, double D, double Rc, double szs, double sxy, double bt, int other_way) {
     const char *why = NULL; HstGrid g = *gp;   /* closed by hst_grid_done / hst_grid_close below */
     /* parameters (pencil.md 1, 1.1) */
     PcNet N; memset(&N, 0, sizeof N);
@@ -400,13 +461,16 @@ static int pc_generate(const McamFile *f, CamOp *op, MB *b, HstGrid *gp, uint8_t
        the plan defaults below are mm values: u = part units per mm */
     double u = mcam_is_metric(f) ? 1.0 : 1.0 / 25.4;
     N.P.hmin = 0.003 * u;                                /* StepMinHorizontalChange default (scallop.md 1) */
-    double shaft = D * 0.5;                              /* ToolShaftRadius of a Mastercam tool: D / 2 [inferred] */
+    /* ToolShaftRadius = the plan default "ToolShaftRadiusUnAdjusted + (ToolThicknessXY - ToolThicknessZ)" (dis 1802fbf06, hst_linker.md 11.2;
+       mckernel's tool writer FUN_180131b70 mk l.239491 writes only ToolShaftRadiusUnAdjusted = D / 2 [inferred]) */
+    double shaft = D * 0.5 + (sxy - szs);
     N.P.cell = fmin(2.5 * u, shaft * 2.0); N.P.big = N.P.cell * 7.0;
     N.P.vstep = ((Rc + szs == 0.0) ? 0.5 : 2.0) * u;
     N.P.minfrag = 0.1 * u;
-    N.P.R = D * 0.5 + szs;
+    N.P.R = Rc + szs; N.P.flat = shaft + szs - N.P.R;
+    if (N.P.flat <= 1e-9 * fmax(1.0, D)) { N.P.flat = 0; N.P.R = shaft + szs; }   /* a ball (the tool type FUN_18013e200 sets 3 when corner == shaft) */   /* the profile FUN_18013e330(FUN_18013e200(ToolShaftRadius, corner), .., ToolThicknessZ): both + Z */
     free(g.H.z); g.H.z = NULL;
-    pc_idx_build(&N.I, &g.M, N.P.R);
+    pc_idx_build(&N.I, &g.M, N.P.R, N.P.flat);
     /* 1. the grid (the weave fibres over the Surfaces' box grown by the spacing) */
     double lo[2] = { g.M.lo[0] - N.P.big, g.M.lo[1] - N.P.big }, hi[2] = { g.M.hi[0] + N.P.big, g.M.hi[1] + N.P.big };
     int n[2]; double *pos[2];
@@ -618,7 +682,7 @@ static int pc_generate(const McamFile *f, CamOp *op, MB *b, HstGrid *gp, uint8_t
    Ported: the parameters above into the net (pc_generate). Ours, as gen_pencil's: the drop on our tessellation (at the tolerance 0x1240), the
    cell types, the pass order and the SAFE links. The containment: every chain of the op (c3_containment, ms l.13325-13337) with the classic
    tool containment offset (FUN_180128390 ms l.196444-196457: 0x12c0 + D / 2 when 0x12b8 = 0; 0x12c8 = 0 Inside / 1 Center / 2 Outside).
-   Refused: offsets, Overthickness, non-ball tools, a negative stock (FUN_18007a988 clears it under a job flag +0x38: NOT DECODED), Depth
+   Refused: offsets, Overthickness, non-ball tools, a negative stock below the corner radius (FUN_1800f1860: NOT DECODED), Depth
    limits, the approximate start point 0x1305, every link setting but the default op's (LinkClimbMilling false, LinkPencilDirectionStyle 0),
    check surfaces (with them the op takes FUN_180133f10 / FUN_1801cfb60: NOT PORTED; c3_mesh_op's classic refusal). */
 static int gen_sfpencil(const McamFile *f, CamOp *op, MB *b) {
@@ -637,7 +701,12 @@ static int gen_sfpencil(const McamFile *f, CamOp *op, MB *b) {
     else if (sr_s(r, rn, 0x1324) >= 1 && sr_d(r, rn, 0x1328) > tol) why = "Parallel passes (Number per side / Unlimited): the Constant Stepover Passes From Passes plan 0x140d is NOT DECODED";
     else if (sr_d(r, rn, 0x1340) > 1e-9) why = "Overthickness: the grown tool (FUN_18013e330) and the refined bitangent marks (FUN_180162eb0) are not ported";
     else if (fabs(Rc - D * 0.5) > 1e-9 * fmax(1, D)) why = "only a ball tool: the contact codes of flat / bull profiles and the tool type test (tool +0x10) are NOT DECODED";
-    else if (stock < 0) why = "a negative stock to leave (FUN_18007a988 clears it under the job's +0x38 flag: NOT DECODED)";
+    /* stock-leave 2026-12-10: the flag FUN_18007a988 clears a negative stock under (*(this +0x10) +0x38 = TPHSTToolPath +0x58 = hstJobIdDat +0x38,
+       mccore FUN_1809251c0 decomp/poszlo/setup.c l.15-35) is 0: mcmsurf's job block local_e8 is zeroed (local_b0 = 0, ms l.13259) and neither
+       FUN_1800199d0 (ms l.18034-18325) nor run_mchardmill_macro (decomp/poszlo/hardmill.c; FUN_180a178e0 writes +0x10..+0x27, Project only)
+       writes +0x38 - so a negative stock goes into ToolThicknessXY / Z as it is. FUN_18007bb48 (mk l.91655-91660; K = TP+0x60, K+8 = record 0x1240
+       the tolerance, K+0x40 = 0x2e0) takes the other path FUN_1800f1860 when corner radius + stock < -tolerance (strictly): NOT DECODED, refused */
+    else if (Rc + stock < -tol) why = "a negative stock to leave below the corner radius (FUN_18007bb48's FUN_1800f1860 path, mk l.91655): NOT DECODED";
     else if (sr_b(r, rn, 0x12e8)) why = "Depth limits (PosZLo / PosZHi): how the passes are cut at the Z limits is NOT DETERMINED";
     else if (sr_b(r, rn, 0x1305)) why = "the approximate start point (LinkStartX / Y) is not ported";
     else if (!both) why = "Allow negative / positive Z motion off (LinkPencilDirectionStyle 1 / 2, the contact angles 0 .. tolerance): the Pencil Linker 0x1442 is NOT DECODED";
@@ -655,7 +724,7 @@ static int gen_sfpencil(const McamFile *f, CamOp *op, MB *b) {
     g.fp = p->top_z + p->feed_plane; if (g.fp < g.M.hi[2] + szs + p->feed_plane) g.fp = g.M.hi[2] + szs + p->feed_plane;   /* ours, as hst_grid_open2 */
     g.feed = p->feed > 0 ? p->feed : 100; g.plunge = p->plunge_feed > 0 ? p->plunge_feed : g.feed; g.lo = g.M.lo[2];
     double bt = sr_d(r, rn, 0x1338);   /* degrees in the classic record (CMsPnclPg) */
-    return pc_generate(f, op, b, &g, r, D, Rc, szs, bt, 0);   /* LinkPencilDirectionStyle 0: no reversal */
+    return pc_generate(f, op, b, &g, r, D, Rc, szs, szs, bt, 0);   /* LinkPencilDirectionStyle 0: no reversal */
 }
 
 int cam3d_pencil(const McamFile *f, CamOp *op) {

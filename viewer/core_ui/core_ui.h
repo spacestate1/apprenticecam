@@ -433,6 +433,7 @@ void delete_selected_ents(void);
 void sld_part_delete(int si, int on);                  /* a part solid deleted (on = 1) / restored (cui_sel.c; formats/solid_delete.md) */
 int sld_part_users(int si);
 int sld_part_ops(int si, int *out, int cap);          /* their tree indices, ascending */
+void ops_delete_now(const int *idx, int n);           /* cui_ops.c: delete for good (DeleteListAndDB), ascending indices */
 void ops_delete_list(const int *idx, int n);           /* cui_ops.c: delete operations with no prompt (Undelete restores) */                            /* the operations that reference part solid si */
 void hide_toggle(void);                          /* OnHide (Alt+E): show only the selected entities / all again */
 int seg_hits_rect(float ax, float ay, float bx, float by, float x0, float y0, float x1, float y1);
@@ -1766,6 +1767,13 @@ int autodrill_open(void);                             /* the command: Drill Poin
 int autodrill_points(void); void autodrill_forget(void);
 void autodrill_ok(void); void autodrill_cancel(void); void ad_norm(void); int ad_is_tap(void);
 int cui_autodrill_script(const char *st, const char *arg);
+/* Start Hole (cui_starthole.c; formats/ops_2d_misc.md 3.6): dialog 732's state */
+typedef struct { double dia, depth, tol; int adv, batch; char comment[0x78]; char lib[0x105]; uint8_t sel[4096]; } ShDlg;
+extern int show_starthole; extern ShDlg sh_d;
+int starthole_open(void); void starthole_ok(void); void starthole_cancel(void); int sh_listed(int i); int cui_starthole_script(const char *st, const char *arg);
+double autodrill_prm_tol(void);
+int autodrill_starthole(const Hole *h, int n, float *zc, float *zr, int *used, const char *comment, int advanced, const char *lib, double tol, void (*done)(int));
+int autodrill_prm_dbpoints(void);                     /* cui_autodrill.c: AutoDril.prm's 0x1520 (holes as point entities) is on */
 /* the Transform operation's sheet and its ops made here (cui_xformop.c; formats/transform_toolpath.md 10) */
 extern const LmTpl XF_TPL[]; extern int show_xfop, xfop_page;
 void xfop_open(int index); void xfop_cancel(void); int xfop_post_unsafe(int i); int xfop_src_row(const TpRef *r); int xfop_sources(int i, CamOp **cam, int *ncam, const char *nm, char *err, size_t errn); void xfop_drop_tp(int id); void xfop_add_tp(int id, int uid, int chain);
@@ -2701,6 +2709,7 @@ extern int32_t mg_arrow_top;              /* the machine group whose top holds t
 int mg_new_op_tp(void);                   /* a new op's toolpath group (a new one under the machine group when the arrow is at its top) */
 void mg_tpgroup_replay(int32_t mid);      /* doc_read: MGTPG */
 void mg_fbm_group_journal(int32_t mid, int wiz); int32_t mg_fbm_group_replay(int32_t mid, int wiz);   /* FBM Drill's group in the journal / doc_read: MGTPGF */
+int32_t mg_named_group(const char *name, int *made); void mg_named_group_undo(int32_t tid); void mg_starthole_replay(int32_t par);   /* Start Hole's group (MGSH) */
 int mg_group_delete(int32_t gid, int replay);   /* Groups > Delete of group GID (formats/machine_group.md 8); REPLAY: doc_read's MGDEL, no checks */
 void mg_group_delete_cm(void);            /* Groups > Delete on the right-clicked group row */
 extern int32_t cm_gid;                    /* the right-clicked group row's id (0: the active one) */

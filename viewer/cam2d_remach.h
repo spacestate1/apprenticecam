@@ -5,6 +5,7 @@
 #define CAM2D_REMACH_H
 
 #include "mcce_ctour.h"
+#include "mcce_dyn.h"
 
 typedef struct { int rec; char id; double a[5], box[4]; double h; } RmEnt;
 typedef struct RmB {
@@ -94,5 +95,33 @@ RmEnt rm_lead_gt(const RmEnt *e, int ex, int ln, char side, double len, double r
 
 /* ccomp_pock (formats/contour_remachining.md section 3): MCCECalcContourOffset through the port; *why = reason when it refuses */
 int  rm_ccomp_pock(const RmB *bound, RmB **out, double dist, char side, double angle_arg, int p6_oneway, int p7, int p8, const char **why);
+
+/* FUN_1801b33b0 (decomp/mcmill_all.c l.302055-303150; 2D HST island facing, formats/hst2d_taper.md): everything outside the machining regions *reg (inside
+   the box of all three lists + tol + ovl + 1) cut into strips at the regions' middle x and prepended to *isl; with keep_all 0 only the largest region stays
+   (the others go to *isl); regions narrower than 2 tol dropped (none left: the first top dropped; no region at all: every top freed). The regions are
+   consumed. Returns 0, -2 where Mastercam never returns (a later region's middle x above every earlier one; lists left as they are), or -1
+   when our iteration guard stops a strip walk (ours: Mastercam would not stop), -3 where the DLL crashes (every region dropped, no top). Oracle: tools/tests/hst_isf_oracle.sh. */
+int  rm_hst_face_strips(RmB **reg, RmB **isl, RmB **tops, double tol, double ovl, int keep_all);
+/* 2D HST island facing: mcmill FUN_1801ac310(&tops, v, tol) (decomp/mcmill_all.c l.297617-297780; PackageSomething l.5913-5920 calls it with tol 1e-12):
+   each top, taken off the list in turn and prepended to the new one: |v| <= tol kept; v > tol MCCECalcOffset(1, v, top, 0x101) and the largest
+   pock_ccw value kept (no result: the top kept); v < -tol the top as an island of AddDummyOuter's box, offset by |v|, the box (largest) dropped,
+   the rest prepended (fewer than two results: the top is gone). STYLE = cur_op +0x11c0 (record 0x1228): 2 = nothing. 0 = done, -1 = the MCCE
+   port refuses an offset (*why; the list freed). Oracle: tools/tests/hst_ofs_oracle.sh. */
+/* mcmill FUN_1801ac7e0 "ApplyWallStock"(&reg, &isl, dw, di, tol) (decomp/mcmill_all.c l.297784-298170): the islands each offset by di (> tol: grown, every
+   piece an island; < -tol: shrunk through AddDummyOuter), the region list by dw (grown keeping the largest piece when (dw > 0) == FROM_OUT (cur_op +0x14ff,
+   record 0x1567), else shrunk through the dummy box keeping every piece but the box). STYLE 2 (Dynamic Contour, MCCECalcContourOffset) refused. 0 = done,
+   -1 = refused (*why). Oracle: tools/tests/hst_ofs_oracle.sh (command HSTW). */
+int  rm_hst_wall_stock(RmB **reg, RmB **isl, double dw, double di, double tol, int style, int from_out, const char **why);
+/* ours: McceBnd <-> RmB (cam2d_remach.c: the island byte, build_pock_bound_info + bbox; the chord polyline as cam2d_dyn.c hst_bnd_poly) */
+RmB *rm_of_mcce(const McceBnd *m, int isl);
+McceBnd rm_to_mcce(const RmB *b, double chord);   /* xy / ety / ent malloc'd */
+int  rm_hst_face_tops_offset(RmB **tops, double v, double tol, int style, const char **why);
+
+/* 2D HST island facing (formats/hst2d_taper.md): one 0x88-byte translate record as verify_2d_operation_ext reads it (+0x7c type, +0x80 cut, the end point,
+   the arc centre and normal z of types 3 / 6) and one group header (0x28 bytes: +0 count, +0x10 z) */
+typedef struct { int type, cut; double p[2], c[2], nz; } RmVRec;
+typedef struct { int n; double z; const RmVRec *r; } RmVGrp;
+void rm_verify_ops_ext(const RmVGrp *g, int ng, double z, double R, RmMap *m);   /* verify_2d_operation_ext's loop (mccore @1805e8bf0) */
+int  rm_hst_face_rest(const RmB *top, const RmB *reg, const RmVGrp *g, int ng, double z, double band, double D, int metric, RmB **rest, int *empty, const char **why);   /* FUN_1801ad280 ext */
 
 #endif

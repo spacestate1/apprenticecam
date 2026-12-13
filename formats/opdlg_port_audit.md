@@ -1768,7 +1768,8 @@ chamfer with control / wear is refused by the generator, ours), the marker expla
   straight move where Mastercam keeps the arc's own data). A closed contour's over-length start shortening leaves a
   zero-length move (Mastercam: element 1 + the last element = the same point); the post writes it as a bare `G1`.
 - The Linking page's Depth shows the bottom with the break through (as with the floor stock before), the record depth 0x1a0
-  is written without it.
+  is written without it. **Superseded 2026-12-10 (SL-2, user_decisions.md / stock_to_leave.md): the Depth edit is the record's 0x1a0, as
+  Mastercam's; the bottom = depth - break through + floor stock (Facing: no floor stock).**
 
 ### 9.4 Not applicable / reported
 

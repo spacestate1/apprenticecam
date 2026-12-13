@@ -112,7 +112,8 @@ static Ent *add_ent(McamFile *f, int type, int level, int color) {
     e->type = type; e->level = level; e->color = color; e->first_poly = f->npolys; e->planar = 1;
     e->crv = -1;                                  /* no curve record (an E_SPLINE gets its own: mcam_new_curve / the loader) */
     if (cur_rec) { e->idn = (int32_t)rd32(cur_rec + 0x34); e->ctime = (int32_t)rd32(cur_rec + 0x30); e->eptr = (int64_t)rd64(cur_rec + 0x20); e->cls = rd32(cur_rec);
-                   e->blanked = (rd16(cur_rec + 4) & 0x100) != 0; e->rec3c = (int32_t)rd32(cur_rec + 0x3c); e->rec_sel = rd16(cur_rec + 4); }
+                   e->blanked = (rd16(cur_rec + 4) & 0x100) != 0; e->rec3c = (int32_t)rd32(cur_rec + 0x3c); e->rec_sel = rd16(cur_rec + 4);
+                   e->tpdel = cur_rec[0x3a] != 0; memcpy(e->tpz, cur_rec + 0x40, 8); }
     return e;
 }
 
