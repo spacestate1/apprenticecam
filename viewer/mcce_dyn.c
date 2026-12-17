@@ -100,7 +100,7 @@ static Ent e_rev(const Ent *e) {   /* reversed entity: 'L' endpoints swapped, 'A
 /* min / max without the libm call (fmin / fmax are not inlined; same values for the finite inputs used here) */
 static inline double dmin(double a, double b) { return b < a ? b : a; }
 static inline double dmax(double a, double b) { return b > a ? b : a; }
-static void e_bbox(const Ent *e, double bb[4]) {
+static void e_bbox_calc(const Ent *e, double bb[4]) {
     P2 a = e_start(e), b = e_end(e);
     bb[0] = dmin(a.x, b.x); bb[1] = dmin(a.y, b.y); bb[2] = dmax(a.x, b.x); bb[3] = dmax(a.y, b.y);
     if (e->id == 'A') {   /* add the axis extremes the sweep passes */
@@ -111,6 +111,21 @@ static void e_bbox(const Ent *e, double bb[4]) {
             bb[0] = dmin(bb[0], q.x); bb[1] = dmin(bb[1], q.y); bb[2] = dmax(bb[2], q.x); bb[3] = dmax(bb[3], q.y);
         }
     }
+}
+/* ours, speed only: the boxes of the arcs seen last, keyed by the bits of the five numbers e_bbox_calc reads (a pure function of them), so a
+   hit returns exactly what it would compute. pt_in_sh asks for the same shapes' boxes once per tested point. One cache per thread. */
+typedef struct { double k[5], bb[4]; int used; } BoxMemo;
+static void box_memo(const Ent *e, double bb[4], BoxMemo *m, void (*calc)(const Ent *, double *)) {
+    double k[5] = { e->c.x, e->c.y, e->r, e->sa, e->sw }; uint64_t u[5], h = 0;
+    memcpy(u, k, sizeof u);
+    for (int i = 0; i < 5; i++) { h = (h ^ u[i]) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    m += h >> 51;   /* 8192 places */
+    if (!m->used || memcmp(m->k, k, sizeof k)) { memcpy(m->k, k, sizeof k); calc(e, m->bb); m->used = 1; }
+    memcpy(bb, m->bb, sizeof m->bb);
+}
+static void e_bbox(const Ent *e, double bb[4]) {
+    static _Thread_local BoxMemo memo[8192];
+    if (e->id == 'A') box_memo(e, bb, memo, e_bbox_calc); else e_bbox_calc(e, bb);
 }
 /* ours (speed only): a box that contains e_bbox's box - lines: e_bbox itself; arcs: the full circle box (every arc point
    c + r (cos, sin) lies in it, rounding included). A test that fails on it fails on e_bbox's box. */
@@ -4708,13 +4723,22 @@ static int gp_ent_isect(double tol, const Ent *a, const Ent *b, double ta[2], do
    records pushed last hit first; CRT qsort by X (LAB_1800074dc), dedupe FUN_180133b30 (cyclic predecessor), link
    FUN_1801349c0 (qsort_s by Y) */
 static int gp_box_ov(const double a[4], const double b[4]) { return a[0] - 1e-05 <= b[2] && b[0] <= a[2] + 1e-05 && a[1] - 1e-05 <= b[3] && b[1] <= a[3] + 1e-05; }
+/* ours, speed only: the arc's whole circle (grown by 1e-3, far above gp_box_ov's 1e-5 and the rounding) misses the box, so gp_box_ov of
+   its exact box would too - saves gp_ent_minmax's sin / cos (the DLL computes every entity box) */
+static int gp_arc_far(const Ent *e, const double o[4]) {
+    if (e->id != 'A') return 0;
+    double g = fabs(e->r) + 1e-3;
+    return o[2] < e->c.x - g || e->c.x + g < o[0] || o[3] < e->c.y - g || e->c.y + g < o[1];
+}
 static void gp_pair_isect(const Sh *A, const Sh *B, IsabL *out) {
     out->n = 0;
     if (!gp_box_ov(A->bb, B->bb)) return;
     for (int ka = 0; ka < A->n; ka++) {
+        if (gp_arc_far(&A->e[ka], B->bb)) continue;
         double ba[4]; gp_ent_minmax(&A->e[ka], ba);
         if (!gp_box_ov(ba, B->bb)) continue;
         for (int kb = 0; kb < B->n; kb++) {
+            if (gp_arc_far(&B->e[kb], ba)) continue;
             double bb[4]; gp_ent_minmax(&B->e[kb], bb);
             if (!gp_box_ov(ba, bb)) continue;
             double ta[2], tb[2]; P2 pt[2]; int k = gp_ent_isect(1e-05, &A->e[ka], &B->e[kb], ta, tb, pt);
@@ -5107,7 +5131,7 @@ static P2 gp_rot(P2 p, double a) { double c = cos(a), s = sin(a); return p2(p.x 
 /* mcce::UpdMinMaxSh (l.3249-3330): SetChnMinMax (l.9234-9395) on every entity ('L' raw ends, 'A' start, end and the
    quadrant points round(ceil(lo / (pi/2))) .. round(floor(hi / (pi/2))), 'P' the point, other types: no box (0)), the shape
    box = the first entity's box, then the running min / max (the shape's value kept on ties) */
-static void gp_ent_minmax(const Ent *e, double b[4]) {
+static void gp_ent_minmax_calc(const Ent *e, double b[4]) {
     b[0] = b[1] = b[2] = b[3] = 0;
     if (e->id == 'A') {
         double x = cos(e->sa) * e->r + e->c.x, y = sin(e->sa) * e->r + e->c.y;
@@ -5132,6 +5156,10 @@ static void gp_ent_minmax(const Ent *e, double b[4]) {
         b[0] = e->p1.x <= e->p2.x ? e->p1.x : e->p2.x; b[1] = e->p1.y <= e->p2.y ? e->p1.y : e->p2.y;
         b[2] = e->p2.x <= e->p1.x ? e->p1.x : e->p2.x; b[3] = e->p2.y <= e->p1.y ? e->p1.y : e->p2.y;
     } else if (e->id == 'P') { b[0] = b[2] = e->p1.x; b[1] = b[3] = e->p1.y; }
+}
+static void gp_ent_minmax(const Ent *e, double b[4]) {
+    static _Thread_local BoxMemo memo[8192];   /* speed only, see box_memo */
+    if (e->id == 'A') box_memo(e, b, memo, gp_ent_minmax_calc); else gp_ent_minmax_calc(e, b);
 }
 static void gp_upd_minmax(Sh *s) {
     for (int k = 0; k < s->n; k++) {

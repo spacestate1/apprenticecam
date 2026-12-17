@@ -19,6 +19,7 @@
 #include "feedspeed.h"
 #include "nc_post.h"
 #include "mp/mp_post.h"
+#include "mp/probe_posttool.h"
 #include "nci_write.h"
 #include "bnci_update.h"
 #include "nci_reverse.h"
@@ -49,6 +50,7 @@ CamOp *op_clip, *op_deleted; int op_deleted_at;   /* (unused since 2026-10-26: t
 int op_clip_cut;
 int cui_script_yes = 1, cui_script_choice = 0;
 char cui_script_flow[64];
+char cui_script_posttool[1200];   /* the Probing Post Tool's script answer (step posttool:) */
 int op_del_prompt = 1;                            /* Display Options (opmanres 821) 4061 "Prompt for toolpath deletion" = COpMgrTree +0x75a4:
                                                      1 at start (FUN_180343d50 writes 1 at its block +0x64 = this+0x75a4, decomp/dirty/
                                                      mc_dispopt.c; block +0x74 = +0x75b4); its persistence is NOT DECODED */
@@ -94,7 +96,7 @@ const CMItem cm_items[] = {
       { 1, "Transform", CM_XFOP, 0 }, { 1, "Nest", 0, 0 }, { 1, "Manual entry", CM_OP, "Manual Entry" }, { 1, "Point", 0, 0 }, { 1, "Trim", 0, 0 },
       { 1, "Wire frame", CM_NA, NULL },
         { 2, "Ruled", 0, 0 }, { 2, "Revolved", 0, 0 }, { 2, "Swept 2D", 0, 0 }, { 2, "Swept 3D", 0, 0 }, { 2, "Coons patch", 0, 0 }, { 2, "Lofted", 0, 0 },
-      S_(1), { 1, "Probe", 0, 0 },
+      S_(1), { 1, "Probe", CM_PROBE, 0 },
     /* Lathe toolpaths (MENU 780 position 1, opmanres; greyed unless the arrow's machine group is a lathe, OnRclick): Face 3680 ->
        FT lathe_face (decomp/opman_create_map.tsv) = the new Lathe Face (cui_lface.c, formats/lathe.md 8); Finish 3677 -> FT lathe_finish = the
        new Lathe Finish (cui_lface.c, formats/lathe.md 12); the other lathe ops are
@@ -165,6 +167,7 @@ int cm_leaf_ok(int act) {
     case CM_GRP_DELEMPTY: return loaded;
     case CM_OP: return 1;
     case CM_XFOP: return loaded && ops > 0;
+    case CM_PROBE: return 1;                                      /* 33462: OnRclick has no EnableMenuItem for 0x82b6 (decomp/opman_tree_all.c l.21140-21515); in the Mill / Router popups only */
     case CM_FBM: return loaded;                                   /* FBM_DrillAssoc checks the solids itself (post_warning 0x77; cui_fbmdlg.c) */
     case CM_SMOP: return loaded && F.nops > 0;
     case CM_VIEWSM: return loaded && vf_stockmodel_op() >= 0;     /* 4184: live on a Stock Model op (formats/opmanager_menu.md l.55) */
@@ -206,6 +209,7 @@ void cm_run(int i) {
     case CM_GRP_RENAME:                                       /* ask_open(CM_GRP_RENAME, "Rename", "Name:", the group's name) */
         if (cui_hooks.op_menu) cui_hooks.op_menu(m->act); break;                      /* RunToolReportForSelectedOps */
     case CM_XFOP: geo_end(); ex_mode = 0; xfop_open(-1); break;   /* 3630 -> xform_toolpath_dialog @1801a2640 (cui_xformop.c) */
+    case CM_PROBE: if (!loaded && cui_hooks.new_part) cui_hooks.new_part(); geo_end(); ex_mode = 0; probenew_open(); break;   /* mcprobe probe_interface @180003940 (cui_probenew.c) */
     case CM_SMOP: smop_open(-1); break;
     case CM_FBM: geo_end(); ex_mode = 0; fbm_command(); break;   /* FBM_DrillAssoc @1800a37a0 (cui_fbmdlg.c) */
     case CM_VIEWSM: vf_stockmodel_view(); break;             /* formats/stock_model.md 8 (ours: our Verify engine) */
@@ -918,6 +922,8 @@ static void post_ops_mp(const unsigned char *only) {
         if (only && i < 1024 && !only[i]) continue;      /* left out by dialog 977's "Do not regenerate" */
         int mine = 0; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) mine = 1;
         if (!mine && F.ops[i].stale) MP_REFUSE("Not posted: operation %d's toolpath was made for a tool that has since been changed - regenerate it first.", i + 1);
+        if (F.ops[i].opcode == 150 && F.ops[i].regen) {  /* ours: a changed Probe op whose program has a part that is NOT DECODED keeps its old path: never posted as if it were complete */
+            char pe[300] = ""; if (!probe_regen_try(i, 0, pe, sizeof pe)) MP_REFUSE("Not posted: operation %d (Probe) was changed and its toolpath cannot be made here: %s", i + 1, pe); }
     }
     NciwView v; char verr[600] = "";
     if (!nciw_view(&F, camops, ncamops, tp_metric(), &v, verr, sizeof verr)) MP_REFUSE("Not posted: %s.", verr);
@@ -936,7 +942,7 @@ static void post_ops_mp(const unsigned char *only) {
     char dir[1100]; int dl = path_dirlen(F.path); snprintf(dir, sizeof dir, "%.*s", dl, F.path);   /* "" = the current folder */
     int *grp = malloc(sizeof(int) * (size_t)(F.nops + 1)), *ops = malloc(sizeof(int) * (size_t)(F.nops + 1)), ng = 0;
     for (int i = 0; i < F.nops; i++) grp[i] = -1;
-    char names[600] = ""; int nposted = 0, nmsg_all = 0; char last_all[300] = "";
+    char names[600] = ""; int nposted = 0, nmsg_all = 0, stage1 = 0; char last_all[300] = "";
     for (int i = 0; i < F.nops; i++) {
         const Op *o = &v.G.ops[i];
         if (only && i < 1024 && !only[i]) continue;      /* 977 "Do not regenerate" */
@@ -967,6 +973,10 @@ static void post_ops_mp(const unsigned char *only) {
         if (wfail || file_replace(tmp, out) != 0) { remove(tmp); message("Post", "Writing %s failed: %s", out, strerror(errno)); break; }
         nposted += nop; nmsg_all += nmsg; if (last[0]) snprintf(last_all, sizeof last_all, "%s", last);
         size_t L = strlen(names); snprintf(names + L, sizeof names - L, "%s%s", L ? ", " : "", out);
+        /* mcmill CBatch::PostSelOps FUN_180023500: ProbeThunk CheckForProbeInfo(NC) -> RunPostProcessDlg(NC), after each file and before the
+           editor opens (formats/probe_posttool.md 1; PRB-8) */
+        if (cui_hooks.probe_posttool && ppt_check_probe_info(out)) cui_hooks.probe_posttool(out, tp_metric());
+        if (ppt_check_probe_info(out)) stage1 = 1;           /* ours: said in the status line - the file is not a finished program */
     }
     if (recs[0]) remove(recs);
     free(grp); free(ops);
@@ -974,6 +984,7 @@ static void post_ops_mp(const unsigned char *only) {
     if (names[0]) {
         if (nmsg_all) snprintf(cam_msg, sizeof cam_msg, "posted %d operation(s) to %s (Mastercam post %s; %d post message(s), last: %.120s)", nposted, names, pn, nmsg_all, last_all);
         else snprintf(cam_msg, sizeof cam_msg, "posted %d operation(s) to %s (Mastercam post %s)", nposted, names, pn);
+        if (stage1) snprintf(cam_msg, sizeof cam_msg, "NOT READY TO RUN: the probing is still in comments and needs Renishaw's post processor. Next: the Probing Post Tool in your own Mastercam, browse to this file, Process (not tested with Mastercam yet). Posted %d operation(s) to %s", nposted, names);
     }
     nciw_view_free(&v);
 }
@@ -1490,6 +1501,7 @@ static int cam_names_ent(const CamOp *c, int e) {
     for (int k = 0; k < c->nchains; k++) for (int j = 0; j < c->chains[k].n; j++) if (c->chains[k].ent[j] == e) return 1;
     for (int h = 0; h < c->nholes; h++) {
         int se = -1;
+        if (c->holes[h].kind && strchr("12MU", c->holes[h].kind)) { double t; const Ent *en = mcam_hole_src(&F, &c->holes[h], &t); if (en && en - F.ents == e) return 1; continue; }
         for (int i = 0; i < F.nents && se < 0; i++) { const Ent *en = &F.ents[i];
             if ((en->type == E_ARC && fabs(en->c.x - c->holes[h].x) < 1e-6 && fabs(en->c.y - c->holes[h].y) < 1e-6)
                 || (en->type == E_POINT && fabs(en->a.x - c->holes[h].x) < 1e-6 && fabs(en->a.y - c->holes[h].y) < 1e-6)) se = i; }
@@ -1961,6 +1973,7 @@ int fbm_regen_index(int i, char *err, size_t errn) {
         if (o) o->made_id = pid;
     } else o = fbm_op_regen(&F, i, &env, &ch, &n, err, errn);
     if (!o) return 0;
+    for (int k = 0; k < n; k++) if (ch[k]->p.drill_sort > 0 && ch[k]->nholes > 1) drill_sorted_m = ch[k]->p.drill_sort;   /* FUN_1800b8740 l.130160: its sort is FUN_1800711b0's too (DAT_1804f1868) */
     /* GroupOperations: the parent's group now - a parent made here: the group its earlier generation got (its record +0x2f4 above) */
     int32_t tp = 0; if (F.ops[i].made && F.ops[i].raw_n >= 0x5c0) memcpy(&tp, F.ops[i].raw + 0x2f4, 4);
     if (!mcam_fbm_group(&F, o, ch, n, tp, err, errn)) { for (int k = 0; k < n; k++) cam_op_free(ch[k]); free(ch); fbm_op_free(o); return 0; }
@@ -2006,6 +2019,7 @@ int fbm_new_op(int solid, const uint8_t *rec, uint32_t recn, char *err, size_t e
     CamOp **ch = NULL; int n = 0;
     FbmOp *o = fbm_op_make(&F, rec, rec ? recn : 0, solid, &env, &ch, &n, err, errn);
     if (!o) return 0;
+    for (int k = 0; k < n; k++) if (ch[k]->p.drill_sort > 0 && ch[k]->nholes > 1) drill_sorted_m = ch[k]->p.drill_sort;   /* FUN_1800b8740 l.130160: its sort is FUN_1800711b0's too (DAT_1804f1868) */
     if (o->recn != 0x2938) { for (int k = 0; k < n; k++) cam_op_free(ch[k]); free(ch); fbm_op_free(o); snprintf(err, errn, "the default op 136 record is not 0x2938 bytes"); return 0; }
     /* InitOperation's group (SetDefaultOperationGroup: the insert arrow's, mg_new_op_tp as every new op), then GroupOperations' "FBM Drill" group:
        always a new one for a new op (store_ent_assoc zeroes record +0x158, mcam_fbm_group) */
@@ -2290,7 +2304,7 @@ int cui_op_script(const char *st, const char *arg) {
             int en = atoi(q + 1);
             if (en < 0 || en >= F.nents) continue;
             if (cam_type_uses_holes(ty)) { choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; choles[ncholes].d = F.ents[en].type == E_ARC ? 2 * F.ents[en].r : 0;
-                                           choles[ncholes].z = F.ents[en].type == E_ARC ? F.ents[en].c.z : F.ents[en].a.z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; ncholes++; }
+                                           choles[ncholes].z = F.ents[en].type == E_ARC ? F.ents[en].c.z : F.ents[en].a.z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; choles[ncholes].sld = 0; choles[ncholes].kind = 0; ncholes++; }
             else if (cam_chain(&F, en, cfg_chain_tol, &cchains[ncchains])) ncchains++;   /* chain_tol (config 1001) */
         }
         open_params();
@@ -2409,7 +2423,8 @@ int cui_op_script(const char *st, const char *arg) {
     /* the Probing dialog (cui_probe.c; formats/probe.md 15): probedlg:N (op N of the tree), pdsel:K (tree row), pdset:ID=V (property
        id hex, value), pdok, pdcancel, pddump; probenci:N - op N's NCI section regenerated (probe_regen_index) */
     if (IS("probedlg") && arg) { probedlg_open(atoi(arg) - 1); return 1; }
-    if (IS("pdsel") && arg) { pd_select(atoi(arg)); return 1; }
+    if (IS("pdsel") && arg) { pd_select(atoi(arg)); for (const char *c = strchr(arg, ','); c; c = strchr(c + 1, ',')) pd_select_add(atoi(c + 1), 1); return 1; }
+    if ((!strncmp(st, "pd", 2) || !strncmp(st, "pcfg", 4)) && pd_step(st, arg)) return 1;   /* the statement commands (cui_probeedit.c pd_step) */
     if (IS("pdset") && arg) { const char *eq = strchr(arg, '='); if (eq && !pd_set_prop((uint32_t)strtoul(arg, NULL, 16), eq + 1)) printf("    pdset refused: %s\n", cam_msg); return 1; }
     if (IS("pdok")) { probedlg_ok(); return 1; }
     if (IS("pdcancel")) { probedlg_cancel(); return 1; }
@@ -2526,6 +2541,7 @@ int cui_op_script(const char *st, const char *arg) {
     /* the Toolpaths manager's Delete / Undelete / Cut / Copy / Paste on the selected ops (selops:..), the answer to its question,
        Display Options' "Prompt for toolpath deletion" (formats/align_ops.md) */
     if (IS("askyes") && arg) { cui_script_yes = atoi(arg) != 0; return 1; }
+    if (IS("posttool")) { snprintf(cui_script_posttool, sizeof cui_script_posttool, "%s", arg ? arg : ""); return 1; }   /* strip | process | exit [,RENMF] */
     if (IS("flowdata")) { snprintf(cui_script_flow, sizeof cui_script_flow, "%s", arg ? arg : ""); return 1; }   /* the Flowline data dialog's answer */
     if (IS("askchoice") && arg) { cui_script_choice = atoi(arg); return 1; }
     if (IS("delprompt") && arg) { op_del_prompt = atoi(arg) != 0; return 1; }

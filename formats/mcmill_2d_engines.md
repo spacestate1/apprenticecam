@@ -305,7 +305,8 @@ Steps:
    angle is **NOT DECODED**.
 2. A line to the centre, at the bottom feed, if that is farther than nc_tol away.
 
-**Output.** `FUN_180145ba0` (writer; its flags are **NOT DECODED**).
+**Output.** `FUN_180145ba0` (writer). Flags decoded 2026-12-15: param_3 feed the whole list from where the tool is (finish), param_7 plunge to
+record 0, param_8 retract at the end - 0 for the last roughing pass when a finish pass follows (dis 0x180143130..0x180143143).
 
 ### 2.3 Finish helix (default mode) — `FUN_180143fb0`
 - It uses the finish feed 0x12a8 (12408) and the **Z step per revolution 0x1280** (12404).
@@ -627,8 +628,21 @@ All 7 corpus thread-mill ops with stored NCI (BRACKET4 / bracket4-dashed 18 / 19
 sampling 0.01 mm): max deviation both ways 0.0082 mm on the mm parts, 0.0005 in on Thread Milling.mcam (= the sampling / our chords), length ratio 0.9997-0.9998 (the chords). B8-6 (Thread
 Milling.mcam "2.2x longer") was the oracle's sampling: orfiles.py / oracle.py used STEP 0.1 for an inch part and counted each of our
 0.04 in chords as a full step (49 vs 22 "in"); the real lengths are 22.442 vs 22.449 in.
-No corpus op has a taper, OD, several teeth, control compensation, linearize or a spindle override: those are ported from the
-decompile without an oracle.
+No corpus op has a taper, OD, several teeth, control compensation, linearize or a spindle override: checked against the DLL in 4.9 (all but
+the spindle override).
+
+### 4.9 DLL oracle (2026-12-15): the variants no part has
+`python3 tools/tests/thread_dll_oracle.py [WORK] [SEED] [N]` runs mcmill.dll's own FUN_1802374d0 (tools/peloader --tmill, mcmill_tm.c) on
+random records (ID / OD, hand, direction, 1-5 teeth, taper, linearize, multi / finish / spring passes with the finish feed, leads, helical
+ends, allowance, start angle, heights; CC=1: compensation in control / wear / reverse wear) against the NCI records we write.
+Seeds 1-3 and 4 with CC=1, 300 each: **1200 / 1200 identical** (kind, xyz, centre, feed 1e-6, code, contour flag, block). MUTATE=1: 0 / 40.
+- FIXED by it: the retract goes up at the last exit line's end or, with none, at the exit arc's P0 (local_110[max(m - 1, 0)], l.386263-386297);
+  ours used the last motion's end - elsewhere only when a tapered thread's exit radius comes out negative (some 0.01 mm).
+- KNOWN DIFFERENCE (nci_write.c `!q->cc`, not changed): a zero-length line that carries 41 / 42 / 140 is kept by ours; Mastercam's
+  ct_lin_mill drops it with its code (no exemption there), so its program would lose G41 / G42. Only with MCAM_CUTTER_COMP=1.
+- Not covered: the finish spindle override (refused here), several points in one op, a point Z other than 0, solid points.
+- No radius check in Mastercam: a tool larger than the hole gives a negative helix radius and a toolpath all the same. Ours
+  refuses it (user decision TM-1).
 
 ## 5. Drill / peck / chip break (opcode 2) — `bnci_drill` 0x180067cf0 → mccore `bnci_wr_81`
 

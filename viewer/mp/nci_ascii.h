@@ -29,7 +29,7 @@ typedef struct MpNciEnv {
                                   also the batch-mode answer) or 1000; 0 = 1002 */
     int home_set; double home[3];        /* 1003: overrides FUN_1800a0d70's home position (used when the op's view is
                                             not a reserved view 1..8, NOT DECODED) */
-    int probe_stage1;          /* ours (TEST-ONLY, formats/probe_post1.md): 1 = write probe ops (opcode 0x96) with the
+    int probe_stage1;          /* ours (formats/probe_post1.md; the app sets it, mp_cli with --probe-stage1): 1 = write probe ops (opcode 0x96) with the
                                   mcprobe stage-1 writers (nci_ascii_probe.c); 0 (default) = a probe op is skipped (counted in
                                   MpNciStats.skipped, which the app refuses). Enabling it in the app: PRB-8 (PENDING) */
     const char *rec_path;      /* ours: the file the part's ASSOC records (the planes archive) are read from; NULL = the part's own file

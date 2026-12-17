@@ -472,6 +472,25 @@ static uint8_t *tp_copy(const McwFile *m, int i, uint32_t *len) {
     n = mcam_tp_rec(m->d + m->seg[i].off + 4, n, tr + 4); w32(tr, n); *len = 4 + n;
     return tr;
 }
+/* The entity of a drill point picked at an end ('1' / '2'), a midpoint ('M') or a quadrant ('U') of a line / arc, and the aPoint's t there (init_tp_ent
+   writes it to TP +0xb8): a line 0 / 1 / 0.5 (mastercam 0x180139080); an arc's t runs 0..1 over its sweep (store_curve_pl, decomp/chain_srfedge_dl2.c l.97-115),
+   midpoint 0.5, quadrants t_on_arc as a float (l.327-386). The first entity in part order with that feature at the point: the AutoCursor's winner too
+   (dl_search_fast takes a later one only when strictly nearer) */
+const Ent *mcam_hole_src(const McamFile *F, const Hole *h, double *t) {
+    for (int i = 0; i < F->nents; i++) {
+        const Ent *e = &F->ents[i]; if (e->type != E_LINE && e->type != E_ARC) continue;
+        double ct[4]; int n = 0;
+        if (h->kind == '1') ct[n++] = 0; else if (h->kind == '2') ct[n++] = 1; else if (h->kind == 'M') ct[n++] = 0.5;
+        else if (e->type == E_ARC) for (int q = 0; q < 4; q++) {
+            double sw = fabs(e->sw), d = fmod(q * M_PI / 2 - (e->sw < 0 ? e->a0 + e->sw : e->a0), 2 * M_PI); if (d < 0) d += 2 * M_PI;
+            if (d > 0 && d < sw) ct[n++] = e->sw < 0 ? 1 - d / sw : d / sw; }
+        for (int k = 0; k < n; k++) {
+            V3 p = e->type == E_ARC ? mcam_arc_pt(e, e->a0 + e->sw * ct[k]) : (V3){ e->a.x + (e->b.x - e->a.x) * ct[k], e->a.y + (e->b.y - e->a.y) * ct[k], e->a.z + (e->b.z - e->a.z) * ct[k] };
+            if (fabs(p.x - h->x) < 1e-6 && fabs(p.y - h->y) < 1e-6 && fabs(p.z - h->z) < 1e-6) { *t = (float)ct[k]; return e; }
+        }
+    }
+    return NULL;
+}
 /* TPR-5 (formats/model_prep_toolpaths.md 6): FUN_1801ff1b0 - TP record T (SH: 0x10 for a 0x398-byte 2018 record, its fields from +0x98 on
    later) of a solid whose toolpath ops a Model Prep step moved to a brick (F->sldnew[].from_eptr): kind 4 (link +0x9a), 7 (+0x9c), 0x1b /
    0x1c (+0x2c8; their second eptr +0xd0 / id +0xc8 too when it is the solid) and 0x27 (+0x98) with the link of a moved op get the brick's
@@ -1574,6 +1593,10 @@ static int xf_nosec_op(const McamFile *F, const McwFile *m, int32_t id) {
 }
 static int inplace_op(const McamFile *F, int32_t id) { for (int i = 0; i < F->nops; i++) if (F->ops[i].id == id && F->ops[i].nci_inplace && F->ops[i].raw) return i; return -1; }
 /* the part being saved over holds an OP_ID record of op ID (a stored Stock Model op edited here, Op.made set: its record and references are written anew) */
+/* Probe ops made here (Op.made, opcode 150) */
+int (*mcam_probe_section_fn)(const McamFile *, const struct NciwPart *, int32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t, long, uint8_t **, size_t *, char *, size_t);
+typedef struct { size_t at; int op, tlk; } PrbPend;       /* its record's place in opb, F.ops index, its new tool (newtl) or -1 */
+static int prb_made(const McamFile *F) { for (int i = 0; i < F->nops; i++) if (F->ops[i].made && F->ops[i].opcode == 150) return 1; return 0; }
 static int base_has_op(const McwFile *m, int32_t id) {
     for (int i = 0; i < m->nseg; i++) { const McwSeg *sg = &m->seg[i];
         if (sg->kind == SEG_ENT && sg->cls == 0x4000 && sg->sub == 1 && sg->len >= 4 + 0xe8 && (int32_t)rd32(m->d + sg->off + 4 + 0x68) == id) return 1; }
@@ -1904,6 +1927,36 @@ int mcam_op_records_tp(const char *src, McamFile *F, CamOp **ops, int nops, uint
     free(keep);
     return ok;
 }
+/* McamFile.tpord: the point records of an op sorted in the Drill Point Manager. FUN_18006cdc0 / FUN_180071a70 (decomp/mcmill_all.c): the sorted records
+   are written over the op's records in database order, each with the eptr (+0x20) of its new place, everything else its own */
+static void tp_order_apply(McwFile *m, const McamFile *F) {
+    for (int k = 0; k < F->ntpord; k++) {
+        const struct McTpOrd *o = &F->tpord[k]; int *at = xmalloc(sizeof(int) * (size_t)(o->n + 1)), c = 0, bad = 0;
+        for (int i = 0; i < m->nseg; i++) { const McwSeg *s = &m->seg[i];
+            if (s->kind != SEG_ENT || s->cls != 0x4000 || s->sub != 2 || s->len < 4 + 0x100 || (int32_t)rd32(m->d + s->off + 4 + 0x68) != o->op) continue;
+            if (!tp_kind_point((int16_t)rd16(m->d + s->off + 4 + 0x90))) continue;
+            if (c < o->n) at[c] = i;
+            c++; }
+        for (int j = 1; c == o->n && j < c; j++) if (m->seg[at[j]].len != m->seg[at[0]].len) bad = 1;
+        if (c == o->n && !bad) {
+            size_t L = m->seg[at[0]].len; uint8_t *b = xmalloc(L * (size_t)c); int32_t *id = xmalloc(sizeof *id * (size_t)c);
+            for (int j = 0; j < c; j++) { memcpy(b + L * (size_t)j, m->d + m->seg[at[j]].off, L); id[j] = m->seg[at[j]].id; }
+            for (int j = 0; j < c; j++) { uint8_t *d = m->d + m->seg[at[j]].off; memcpy(d, b + L * (size_t)o->perm[j], L); memcpy(d + 4 + 0x20, b + L * (size_t)j + 4 + 0x20, 8); m->seg[at[j]].id = id[o->perm[j]]; }
+            free(b); free(id);
+        }
+        free(at);
+    }
+}
+/* the point records B (u32 size + record each, in the point list's order) of an op sorted without a regeneration, put back in the toolpath's order
+   for its NCI writer (the op keeps its NCI) */
+static void tp_nci_order(const CamOp *op, uint8_t *b, uint32_t n) {
+    int nh = op->nholes, any = 0; for (int h = 0; h < nh; h++) any |= op->holes[h].ord;
+    const uint32_t L = 4 + 0x388;
+    if (!any || n != L * (uint32_t)nh) return;
+    int *at = xmalloc(sizeof(int) * (size_t)nh); cam_holes_place(op, at);
+    uint8_t *c = xmalloc(n); memcpy(c, b, n); for (int j = 0; j < nh; j++) memcpy(b + L * (size_t)at[j], c + L * (size_t)j, L);
+    free(c); free(at);
+}
 static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops, int nops, char *msg, size_t msgn, SaveCapture *cap) {
     for (int k = 0; k < nops; k++) if (ops[k] && ops[k]->fbm) ops[k]->fbm->state = 0;   /* FBM Drill parents: written afresh by every save (the app saves the same ops again) */
     McwFile m; char err[300];
@@ -1915,6 +1968,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     else if (!mcw_open(&m, src, err, sizeof err)) { snprintf(msg, msgn, "%s", err); return 0; }
     if (m.from_newer) { snprintf(msg, msgn, "a part from Mastercam 2019 or newer opens here read-only: its records are not written back (Save As a project, .mcamui, keeps your changes)"); mcw_close(&m); return 0; }
     if ((fresh || !strcmp(src, F->path)) && !mga_apply(&m, F, msg, msgn)) { mcw_close(&m); return 0; }   /* the machine groups made here (machine_group.md 6) */
+    if (!fresh && !strcmp(src, F->path)) tp_order_apply(&m, F);
     /* positions and ids */
     int last_op = -1, nci_id = -1, hdr = -1, maxseq = 0, first_geo_slot = -1, first_assoc = -1;
     int64_t max_eptr = 0;
@@ -2024,7 +2078,8 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
         PrbArchive pa; char perr[300];
         if (prb_archive_parse(F->probe_body, F->probe_n, &pa, perr, sizeof perr)) { snprintf(msg, msgn, "Probe program: %s", perr); mcw_close(&m); return 0; }
         int32_t *pid = xmalloc(sizeof(int32_t) * (size_t)(F->nops + 1)); int np = 0;
-        for (int s = 0; ; s++) {                                            /* by +0xe6 order */
+        if (prb_made(F)) for (int k = 0; k < F->nops; k++) { if (F->ops[k].opcode == 150) pid[np++] = F->ops[k].id; }   /* (the +0xe6 numbers are given below, in this order) */
+        else for (int s = 0; ; s++) {                                            /* by +0xe6 order */
             int best = -1;
             for (int k = 0; k < F->nops; k++) if (F->ops[k].opcode == 150 && F->ops[k].seq >= s && (best < 0 || F->ops[k].seq < F->ops[best].seq)) best = k;
             if (best < 0) break;
@@ -2040,8 +2095,12 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             memcpy(prb_new + 4, m.d + g->off + 4, 0x68); memcpy(prb_new + 4 + 0x68, body, bn); prb_seg = i;
             break;
         }
+        if (prb_seg < 0 && F->probe_idn == 0) {   /* a part without a probe program: a new PROBE_DATA record, written with the TP records below. Its header as
+                                                     both sample parts' (ASSOC 0x22; +0x56 = 1 as the TlMgr archive record's) */
+            prb_n = 4 + 0x68 + bn; prb_new = xcalloc(prb_n, 1); w32(prb_new, (uint32_t)(0x68 + bn)); memcpy(prb_new + 4 + 0x68, body, bn); prb_seg = -2;
+        }
         free(body);
-        if (prb_seg < 0) { snprintf(msg, msgn, "Probe program: the part's PROBE_DATA record not found - not saved"); mcw_close(&m); return 0; }
+        if (prb_seg == -1) { snprintf(msg, msgn, "Probe program: the part's PROBE_DATA record not found - not saved"); mcw_close(&m); return 0; }
     }
     char toolnote[400] = "";
     if (!fresh && F->ntools) {
@@ -3117,9 +3176,11 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                 int32_t ri = (int32_t)rd32(t + 0x6c); if (ri) { refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = ri; }
                 put(&tpb, tr, trn); free(tr);
             }
-        for (int h = 0; (pts || pl3) && !nptrec && h < op->nholes; h++) {
-            const Ent *se = NULL;
-            for (int i = 0; i < F->nents && !se; i++) {
+        int *hat = xmalloc(sizeof(int) * (size_t)(op->nholes + 1)); cam_holes_place(op, hat);   /* the records in the point list's order (Hole.ord) */
+        for (int hk = 0; (pts || pl3) && !nptrec && hk < op->nholes; hk++) {
+            int h = hat[hk]; const Ent *se = NULL; double st = 0; int pk = op->holes[h].kind;
+            if (pk && strchr("12MU", pk)) se = mcam_hole_src(F, &op->holes[h], &st);   /* an AutoCursor end / midpoint / quadrant: its line / arc and its t */
+            for (int i = 0; i < F->nents && !se && !(pk && strchr("12MU", pk)); i++) {
                 const Ent *en = &F->ents[i];
                 if (en->type == E_ARC && fabs(en->c.x - op->holes[h].x) < 1e-6 && fabs(en->c.y - op->holes[h].y) < 1e-6) se = en;
                 if (fabs((en->type == E_ARC ? en->c.z : en->a.z) - op->holes[h].z) >= 1e-6) { se = NULL; continue; }   /* (the point's own Z; for a drill too,
@@ -3135,12 +3196,15 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             w32(t + 0x70, (uint32_t)(se ? se->ctime : 0)); w32(t + 0x74, 1); w32(t + 0x78, se ? se->cls : 1);
             w64(t + 0x80, (uint64_t)(se ? se->eptr : 0)); w64(t + 0xd0, (uint64_t)(se ? se->eptr : 0)); w64(t + 0x88, (uint64_t)op_eptr);
             w16(t + 0x90, 1);
-            wd(t + 0x98, op->holes[h].x); wd(t + 0xa0, op->holes[h].y); wd(t + 0xa8, se ? (se->type == E_ARC ? se->c.z : se->a.z) : op->holes[h].z);   /* TAP-2: a point with no entity keeps its own Z */
+            wd(t + 0x98, op->holes[h].x); wd(t + 0xa0, op->holes[h].y); wd(t + 0xa8, se && !(pk && strchr("12MU", pk)) ? (se->type == E_ARC ? se->c.z : se->a.z) : op->holes[h].z);   /* TAP-2: a point with no entity keeps its own Z */
             /* init_tp_ent (mccore 0x18004d5a0, decomp/mccore_tptools.c) kind 1: +0x74 = 1, +0x78 the source's class, +0xb0 the
                point-type char (toupper; 'C' in all 14 user drill points), +0xb8 / +0xc0 two values (0), +0xc8 / +0xd0 source
                idn / eptr, +0xd8 -1e38, +0xe0 1e38, +0x140..+0x158 four -1e38, +0x160 i16 -1. The name "Point n" at +0x116
-               is the user parts' (init_tp_ent leaves it empty; who names it is NOT DECODED) */
-            t[0xb0] = 'C';
+               is the user parts' (init_tp_ent leaves it empty; the selection's case 0x13 names it, decomp/mcmill_all.c l.78036) */
+            t[0xb0] = pk && strchr("12MU", pk) ? (uint8_t)pk : se && se->type == E_POINT ? 'P' : 'C';   /* 'P' on a point entity: every pick of one passes it (FUN_18006e0e0
+                  l.73751, FUN_180065d70, point_proc_ap); '1' / '2' / 'M' / 'U' with the aPoint's t at +0xb8 (a stored one: the user's mc-test01 op 4, a circle's
+                  90 degree quadrant 'U' t 0.25) */
+            wd(t + 0xb8, st);
             wd(t + 0xd8, -1e38); wd(t + 0xe0, op->holes[h].has_dep && p->type == CAM_DRILL ? op->holes[h].dep : 1e38); wd(t + 0x140, -1e38); wd(t + 0x148, -1e38); wd(t + 0x150, -1e38); wd(t + 0x158, -1e38);
             w16(t + 0x160, 0xffff);
             if (p->type == CAM_POINT) { t[0xb0] = 'P'; wd(t + 0xd8, op->holes[h].mode); }   /* FUN_1801a7dd0 (decomp/mcmill_all.c l.294740): init_tp_ent(.., 'P', ..), +0xd8 = the
@@ -3157,6 +3221,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             put(&tpb, tr, sizeof tr);
             if (se) { refs = xrealloc(refs, sizeof(int32_t) * (nref + 1)); refs[nref++] = se->idn; }
         }
+        free(hat);
         /* ---- chains: header (kind 6) + one record per entity (kind 7) ---- */
         for (int c = 0, cno = 0; !pts && c < op->nchains; c++) {
             const Chain *ch = &op->chains[c];
@@ -3255,14 +3320,14 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                 }
                 put(&tpb, tr, trn); free(tr);
             }
-        if (cap && cap->tp && tpb.n > tp0) { cap->tpn[k] = (uint32_t)(tpb.n - tp0); cap->tp[k] = xmalloc(cap->tpn[k]); memcpy(cap->tp[k], tpb.b + tp0, cap->tpn[k]); }
+        if (cap && cap->tp && tpb.n > tp0) { cap->tpn[k] = (uint32_t)(tpb.n - tp0); cap->tp[k] = xmalloc(cap->tpn[k]); memcpy(cap->tp[k], tpb.b + tp0, cap->tpn[k]); tp_nci_order(op, cap->tp[k], cap->tpn[k]); }
         /* its NCI: an op whose toolpath was computed here and not changed since (formats/nci_save.md 3: Mastercam clears op +0x94 only
            when the op's bnci_section run ended with its -3 record, mccore FUN_180103fb0; a dirty op (CamOp.dirty, an edit not computed)
            has no NCI saved, save_db l.1451) */
         if (!cap && (op->nm > 0 || op->man_text) && !op->dirty && (!op->gen_units || op->gen_units - 1 == (mcam_is_metric(F) != 0))) {
             npend = xrealloc(npend, sizeof *npend * (size_t)(nnpend + 1));
             NciPend *np = &npend[nnpend++]; np->k = k; np->rec_at = rec_at; np->recn = (tlen - 4); np->tp = NULL; np->tpn = 0;
-            if (tpb.n > tp0) { np->tpn = (uint32_t)(tpb.n - tp0); np->tp = xmalloc(np->tpn); memcpy(np->tp, tpb.b + tp0, np->tpn); }
+            if (tpb.n > tp0) { np->tpn = (uint32_t)(tpb.n - tp0); np->tp = xmalloc(np->tpn); memcpy(np->tp, tpb.b + tp0, np->tpn); tp_nci_order(op, np->tp, np->tpn); }
         }
         added++;
     }
@@ -3271,7 +3336,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     /* the Transform ops made here (core_ui cui_xformop.c; formats/transform_toolpath.md 10): the record, then one TP record of kind 0x17 per source
        (FUN_180140bd0 reads them: ent +0x90 == 0x17, +0x98 the source's op id; the rest as CHAIN BREAKER op 2's). Dirty, no NCI section (op +0x94;
        ours: Mastercam writes it too - reopened, Regenerate makes it) */
-    for (int i = 0; !cap && i < F->nops; i++) if (F->ops[i].made && F->ops[i].opcode != 0x88 && F->ops[i].raw && F->ops[i].raw_n == 0x2938) {   /* (an FBM Drill parent made here: written with its children, above) */
+    for (int i = 0; !cap && i < F->nops; i++) if (F->ops[i].made && F->ops[i].opcode != 0x88 && F->ops[i].opcode != 150 && F->ops[i].raw && F->ops[i].raw_n == 0x2938) {   /* (an FBM Drill parent made here: written with its children, above) */
         const Op *x = &F->ops[i]; CamParams zp; memset(&zp, 0, sizeof zp);
         uint8_t *r = xmalloc(4 + 0x2938); w32(r, 0x2938); memcpy(r + 4, x->raw, 0x2938); uint8_t *e = r + 4;
         int nsrc = 0, lost = 0; int32_t sids[256];
@@ -3303,6 +3368,62 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             put(&tpb, tr, sizeof tr);
         }
         added++;
+    }
+    /* the Probe ops made here (core_ui cui_probenew.c; formats/probe_newop.md 8): the record InitOperation / ShowToolDialog leave, with this
+       save's header, its place in the list and its tool's slot; a tool the part does not have: a TL_ID record, as the ops' above. The NCI
+       section follows with the others' below */
+    PrbPend *prbp = NULL; int nprbp = 0;
+    for (int i = 0; !cap && i < F->nops; i++) if ((F->ops[i].made || F->ops[i].prb_tool) && F->ops[i].opcode == 150 && F->ops[i].raw && F->ops[i].raw_n == 0x2938) {
+        const Op *x = &F->ops[i]; CamParams zp; memset(&zp, 0, sizeof zp); int kept = !x->made;   /* kept: a stored op whose probe was changed here (probe_newop.md 5) */
+        uint8_t *r = xmalloc(4 + 0x2938); w32(r, 0x2938); memcpy(r + 4, x->raw, 0x2938); uint8_t *e = r + 4;
+        if (!kept) {
+        memset(e, 0, 0x68); head(e, 0x4000, 1, 1, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 0); next_eptr += 0x3000;
+        w32(e + 0x68, (uint32_t)x->id); w16(e + 0xe6, (uint16_t)(++maxseq));
+        memset(e + 0x6e, 0, 0x78); memcpy(e + 0x6e, x->comment, strnlen(x->comment, 0x77));
+        w32(e + 0xe8, 0xffffffffu); w32(e + 0xec, 0xffffffffu); e[0xfc] = 1;
+        zp.mg_tp = (int32_t)rd32(e + 0x2f4);                             /* its group: one made here, or one of the part's */
+        if (mcam_mgroup_parent(F, zp.mg_tp) > 0 || (int32_t)rd32(e + 0x5bc) <= 0) op_groups(e, F, &zp, my_group, my_mgroup);
+        w32(e + 0x2e0 + 0x68 + 0x274, rd32(e + 0x5bc));
+        }
+        PrbPend pq; memset(&pq, 0, sizeof pq); PrbPend *pp = &pq; pq.at = opb.n; pq.op = i; pq.tlk = -1;
+        int32_t slot = (int32_t)rd32(e + 0x5ac); const Tool *tl = NULL;
+        for (int k = 0; k < F->ntools && !tl; k++) if (F->tools[k].slot == slot) tl = &F->tools[k];
+        if (tl && !slot_owner(F, pslots, npslots0, tl)) {
+            int s_ = -1;
+            for (int k = 0; k < nnewtl; k++) if (newtl[k].from == tl) { s_ = newtl[k].slot; pp->tlk = k; }
+            if (s_ < 0) {                                                /* the block = the op's (ShowToolDialog copies the new tool's back to it) */
+                s_ = open_slot(pslots, npslots); add_slot(&pslots, &npslots, s_, tl->num, tl->name);
+                newtl = xrealloc(newtl, sizeof *newtl * (nnewtl + 1)); newtl[nnewtl].num = tl->num; newtl[nnewtl].from = tl; newtl[nnewtl].slot = s_;
+                Tool tool = *tl; tool.slot = s_; tool.holder_rz = NULL; tool.holder_n = 0;
+                uint8_t tr[4 + 0x700]; memset(tr, 0, sizeof tr); w32(tr, 0x700); uint8_t *t = tr + 4;
+                head(t, 0x4000, 1, 3, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 0); next_eptr += 0x800;
+                tool_tp_tool(&tool, t + 0x68); w32(t + 0x68 + 0x274, rd32(e + 0x5bc));
+                memcpy(newtl[nnewtl].blk, t + 0x68, 0x288); newtl[nnewtl].mgroup = (int32_t)rd32(e + 0x5bc);
+                pp->tlk = nnewtl++; put(&tlb, tr, sizeof tr); ntlw++;
+            }
+            w32(e + 0x5ac, (uint32_t)s_);
+        }
+        if (kept) {                                                      /* the kept record: the tool block and the edit count (op +0xf0, +0x9c) */
+            uint32_t o8 = y18 ? 8 : 0;
+            for (int k = 0; k < m.nseg; k++) { const McwSeg *sg = &m.seg[k]; uint8_t *q = m.d + sg->off + 4;
+                if (sg->kind == SEG_ENT && sg->cls == 0x4000 && sg->sub == 1 && sg->len >= 4 + 0x2938 && (int32_t)rd32(q + 0x68) == x->id) {
+                    memcpy(q + 0x348 + o8, e + 0x348, 0x288); memcpy(q + 0x158 + o8, e + 0x158, 2); memcpy(q + 0x104 + o8, e + 0x104, 4); } }
+            free(r); continue;
+        }
+        prbp = xrealloc(prbp, sizeof *prbp * (size_t)(nprbp + 1)); prbp[nprbp++] = pq;
+        put(&opb, r, 4 + 0x2938); free(r); added++;
+    }
+    if (prb_seg == -2) {
+        head(prb_new + 4, 0x4000, 1, 34, 0x9f, 1, next_eptr, now, next_idn++, major, minor, 0); next_eptr += 0x400; prb_new[4 + 0x56] = 1;
+        put(&tpb, prb_new, prb_n); free(prb_new); prb_new = NULL; prb_seg = -1;
+    }
+    /* a Probe op is inserted at the arrow, so anywhere in the list: list_op_nslot (mccore 0x1800bf340, run by save_db) numbers the main list's ops
+       +0x7e = 1 .. n in its order. (ours: done only when a Probe op was made here; the other new ops keep their numbers after the part's) */
+    if (nprbp) for (int i = 0; i < F->nops; i++) {
+        int32_t id = F->ops[i].id; for (int k = 0; k < nops; k++) if (ops[k]->op_index == i && opid0[k + 1] > opid0[k]) id = opid0[k];
+        for (size_t o = 0; o + 4 <= opb.n; o += 4 + (size_t)rd32(opb.b + o)) if ((int32_t)rd32(opb.b + o + 4 + 0x68) == id) w16(opb.b + o + 4 + 0xe6, (uint16_t)(i + 1));
+        for (int k = 0; k < m.nseg; k++) { const McwSeg *sg = &m.seg[k];
+            if (sg->kind == SEG_ENT && sg->cls == 0x4000 && sg->sub == 1 && sg->len >= 4 + 0xe8 && (int32_t)rd32(m.d + sg->off + 4 + 0x68) == id) w16(m.d + sg->off + 4 + 0xe6, (uint16_t)(i + 1)); }
     }
     free(opid0);
     if (cap) {                                                         /* nci_write: the records only, nothing is written */
@@ -3543,7 +3664,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
     if (nnote_ed) anyattr = 1;
     for (int k = 0; k < F->nsurfs; k++) if (F->surfs[k].edited) anyattr = 1;
     int nip = 0; for (int k = 0; k < F->nops; k++) nip += F->ops[k].nci_inplace && F->ops[k].raw;
-    if (!nip && !added && !newgeo && !newdim && !newnote && !moddim && !fresh && !anydel && !nrev && !ntoolw && !F->stock_dirty && !F->grp_dirty && !F->nmga && !F->nmgov && !F->nmgdel && !anydirty && !anycmt && !anysolid && !anyattr && !lvl_new && !prb_new && !nsldw) { mcw_close(&m); free(prb_new); free(geob.b); free(sldb.b); free(opb.b); free(tpb.b); free(refs); free(tlm_new);
+    if (!nip && !added && !newgeo && !newdim && !newnote && !moddim && !fresh && !(F->ntpord && !strcmp(src, F->path)) && !anydel && !nrev && !ntoolw && !F->stock_dirty && !F->grp_dirty && !F->nmga && !F->nmgov && !F->nmgdel && !anydirty && !anycmt && !anysolid && !anyattr && !lvl_new && !prb_new && !nsldw) { mcw_close(&m); free(prb_new); free(geob.b); free(sldb.b); free(opb.b); free(tpb.b); free(refs); free(tlm_new);
         free(gone); free(mtnew.b); free(noteb.b); free(npend); for (int k = 0; tlc && k < nops; k++) free(tlc[k]); free(tlc); snprintf(msg, msgn, "nothing to add%s%s%s%s", notes[0] ? ": " : "", notes, sldwhy[0] ? "; solids not written: " : "", sldwhy); return 0; }
     /* ---- records left out: part geometry deleted here; Mastercam operations replaced by an edited version (their OP,
        TP and NCI records - NCI positions are reset when Mastercam loads, formats/mcam_write.md) ---- */
@@ -3617,6 +3738,18 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
                 const char *why = NULL; uint8_t *wb = mcam_nci_widen(ro->nci, ro->nci_n, &rn, &why);
                 if (!wb) { NOTE("%soperation %d: its rewritten toolpath is not saved (%s) - the stored one is kept", notes[0] ? "; " : "", ro->id, why); ro = NULL; }
                 else { rb = wb; if (nwide < 64) wide[nwide++] = wb; }
+            }
+            if (ro && ro->prb_tool && m.major != 0x14 && nwide < 64) {   /* a Probe op with another probe's new tool: its TL_ID's idn (given by this save) into the tool texts' +8 */
+                int32_t tid = 0, sl = 0;
+                for (int k = 0; k < m.nseg && !sl; k++) { const McwSeg *q = &m.seg[k];    /* its kept record, patched above */
+                    if (q->kind == SEG_ENT && q->cls == 0x4000 && q->sub == 1 && q->len >= 4 + 0x2938 && (int32_t)rd32(m.d + q->off + 4 + 0x68) == ro->id) sl = (int32_t)rd32(m.d + q->off + 4 + 0x5ac); }
+                for (size_t o = 0; sl > 0 && o + 4 <= tpb.n && !tid; o += 4 + (size_t)rd32(tpb.b + o)) {
+                    const uint8_t *c = tpb.b + o + 4; if (rd32(c) == 0x4000 && rd32(c + 0x2c) == 3 && (int32_t)rd32(c + 0x2cc) == sl) tid = (int32_t)rd32(c + 0x34); }
+                if (tid) {
+                    uint8_t *cb = xmalloc(rn); memcpy(cb, rb, rn); wide[nwide++] = cb; rb = cb;
+                    for (size_t o = 0; o + 14 <= rn && rd16(cb + o); o += 2 + (size_t)rd16(cb + o)) { int g = (int16_t)rd16(cb + o + 2);
+                        if (((g >= 20001 && g <= 20009 && g != 20008) || g == 20020 || g == 20021) && !rd32(cb + o + 10)) w32(cb + o + 10, (uint32_t)tid); }
+                }
             }
             if (ro) { insv[ninsv].before = -1; insv[ninsv].bytes = rb; insv[ninsv].len = rn; ninsv++; nrevw++; nprgw += ro->nci_regen != 0; nmxw += ro->nci_regen && ro->opcode == 29; nxfw += ro->nci_regen && ro->opcode == 4; }
         }
@@ -3857,7 +3990,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
        FUN_1802cfb60), +0xfc = 0 (FUN_180103fb0, decomp/mccore_filter.c l.3554-3556: op +0x94 cleared after the -3 record). An op the
        writer refuses stays as before: dirty, no section. ---- */
     int nnciw = 0, nipw = 0, nipx = 0, nci_ins = -1, add_nciid = 0;   /* nipw: of them the regenerated stored Block Drills (nci_inplace) and Transforms (nipx of them) */ Buf ncib = { 0 }; size_t nci_X = 0;
-    if (nnpend || nipseg) {
+    if (nnpend || nipseg || nprbp) {
         int at = m.nseg; for (int i = 0; i < m.nseg; i++) if (m.seg[i].kind == SEG_NCI && m.seg[i].sub == 0x7fff) { at = i; break; }
         insv = xrealloc(insv, sizeof(McwInsert) * (size_t)(ninsv + 1)); nci_ins = ninsv;
         insv[ninsv].before = at; insv[ninsv].bytes = NULL; insv[ninsv].len = 0; ninsv++;
@@ -3873,7 +4006,9 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
            one pass (formats/reverse_toolpath.md 3.3). Where an engine starts a new block is decoded for Drill only (bnci_drill: one
            bnci_wr_sof, at the first cycle, decomp/mcmill_all.c l.69999; nci_writer.md 10) and, ported with Move.sof (nci_save.md 7), for
            Pocket's section starts (wr_pock_toolpath l.316183) and the standard 2D Contour's passes (FUN_180045770 l.6732; NS-4) and the 2D High Speed Dynamic region path (nci_save.md 7.3) - CamOp.nci_blocks:
-           the op went through them - the gate is lifted for those
+           the op went through them - the gate is lifted for those,
+           and Thread Mill (FUN_180236810 l.386105: one block, at the first point's first pass; nci_save.md 7.4),
+           Facing, Circle Mill, Helix Bore and Slot Mill (nci_save.md 7.5; the last three checked against mcmill.dll, tools/tests/hs_dll_oracle.py)
            (user decision NS-1: per op type where the block placement matches every corpus section whose moves regenerate identically).
            MCAMUI_SAVE_NCI=all (ours, testing) writes every op the writer takes */
         const char *sw = getenv("MCAMUI_SAVE_NCI"); int all = sw && !strcmp(sw, "all");
@@ -3890,7 +4025,7 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             if (y18) { e = xmalloc(recn); recn = mcam_op_rec(0x14, e18, recn, e); }   /* the writer reads the 2017 layout (Op.raw's) */
             /* Manual Entry (17): bnci_manual_entry writes no section start (decomp/mcmill_all.c l.284762-284790: bnci_wr_1005 per
                line only); Point (19): bnci_point_toolpath one, at its first point (l.294030; gen_point's Move.sof, nci_blocks) */
-            if (!all && rd16(e + 0x6c) != 2 && rd16(e + 0x6c) != 17 && !((rd16(e + 0x6c) == 19 || rd16(e + 0x6c) == 3 || rd16(e + 0x6c) == 1 || rd16(e + 0x6c) == 134) && op->nci_blocks)) { nkept++; if (y18) free(e); continue; }
+            if (!all && rd16(e + 0x6c) != 2 && rd16(e + 0x6c) != 17 && !((rd16(e + 0x6c) == 19 || rd16(e + 0x6c) == 3 || rd16(e + 0x6c) == 1 || rd16(e + 0x6c) == 134 || rd16(e + 0x6c) == 100 || rd16(e + 0x6c) == 102 || rd16(e + 0x6c) == 105 || rd16(e + 0x6c) == 106 || rd16(e + 0x6c) == 18) && op->nci_blocks)) { nkept++; if (y18) free(e); continue; }
             const uint8_t *t = tlc[np->k]; uint32_t tn = t ? 0x700 : 0;   /* its new TL_ID, another op's new one of its slot, else the part's */
             for (int q = 0; !t && q < nops; q++) if (tlc[q] && rd32(tlc[q] + 0x2cc) == rd32(e + 0x5ac)) { t = tlc[q]; tn = 0x700; }
             Move *mv = xmalloc(sizeof(Move) * (size_t)op->nm); memcpy(mv, op->m, sizeof(Move) * (size_t)op->nm);
@@ -3938,6 +4073,19 @@ static int save_impl(const char *src, const char *dst, McamFile *F, CamOp **ops,
             } else { NOTE("%soperation %d: Router Block Drill toolpath not saved (%s) - it opens with the red X", notes[0] ? "; " : "", so->id, e2); e[0xfc] = 1; }
             free(sec.b);
         }
+        for (int u = 0; u < nprbp; u++) {                                /* the Probe ops made here: probe_nci.c probe_op_section on the record and the tool written above */
+            uint8_t *e = opb.b + prbp[u].at + 4; const Op *x = &F->ops[prbp[u].op]; long base = (long)(nci_X + ncib.n);
+            if (x->regen) continue;                                      /* (dirty: no NCI saved) */
+            const uint8_t *t = NULL; char e2[300] = ""; uint8_t *sec = NULL; size_t sn = 0;
+            if (prbp[u].tlk >= 0) for (size_t o = 0; o + 4 <= tpb.n; o += 4 + (size_t)rd32(tpb.b + o)) {
+                const uint8_t *c = tpb.b + o + 4; if (rd32(c) == 0x4000 && rd32(c + 0x2c) == 3 && rd32(c + 0x2cc) == rd32(e + 0x5ac)) { t = c; break; } }
+            if (y18) { NOTE("%sProbe operation %d: toolpath not saved (a 2018 part) - it opens with the red X", notes[0] ? "; " : "", prbp[u].op + 1); continue; }
+            if (!mcam_probe_section_fn) { NOTE("%sProbe operation %d: toolpath not saved (no Probe writer in this program)", notes[0] ? "; " : "", prbp[u].op + 1); continue; }
+            if (mcam_probe_section_fn(F, P, x->id, e, 0x2938, t, t ? 0x700 : 0, base, &sec, &sn, e2, sizeof e2)) { NOTE("%sProbe operation %d: toolpath not saved (%s) - it opens with the red X", notes[0] ? "; " : "", prbp[u].op + 1, e2); continue; }
+            long eos = 0; for (size_t o = 0; o + 4 <= sn; o += 2 + (size_t)rd16(sec + o)) { if ((int16_t)rd16(sec + o + 2) == -3) eos = (long)o; if (!rd16(sec + o)) break; }
+            w32(e + 0xe8, (uint32_t)base); w32(e + 0xec, (uint32_t)(base + eos)); e[0xfc] = 0; put(&ncib, sec, sn); free(sec); nnciw++;
+        }
+        free(prbp); prbp = NULL;
         nciw_part_free(P);
         if (nkept) NOTE("%s%d operation(s) written without their toolpath (where Mastercam starts a new NCI pass is NOT DECODED for their type)", notes[0] ? "; " : "", nkept);
         if (nnciw) { insv[nci_ins].bytes = ncib.b; insv[nci_ins].len = ncib.n; }

@@ -8,6 +8,7 @@
 #ifndef PROBE_MOVES_H
 #define PROBE_MOVES_H
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -40,7 +41,23 @@ typedef struct PmvConfig {
     int probe_type;       /* the Cycle's probe: IpdbProbe::ProbeType (EpdbProbeType: 1 SCANNING, 2 TOUCH_TRIGGER, 3 STRAIN_GAUGE) =
                              probe DB property 2 (pdb FUN_18002d230 -> FUN_180024830; the samples' "~2n1|k2" = 2); negative =
                              -(number of probes) when the database has several (the Cycle's probe is not resolved: probe_regen.c) */
+    const struct PmvSink *sink;   /* NULL = the moves only */
 } PmvConfig;
+
+/* what a statement's property reader / GenerateToolPath also does: marks its properties with errors and warnings and writes its computed
+   properties (formats/probe_statements.md 8) */
+typedef struct PmvSink {
+    void *u;
+    /* property PROP of statement SID in error (WARNING 1: a warning); MSG = the PP_resResources string id, FMT = its arguments' kinds:
+       p property id (int, its name), l length, a angle (double), d int, s text, q property id + " / 2",
+       P two property ids ("A + B"), N property id + length ("name (value)"), n int = a resource string's id, S the same appended to the
+       finished message after a blank */
+    void (*issue)(void *u, uint32_t sid, uint32_t prop, int warning, int32_t msg, const char *fmt, va_list ap);
+    void (*value)(void *u, uint32_t sid, uint32_t prop, const double *v, int n);    /* n 1 a number, 3 a position / vector */
+} PmvSink;
+/* pseudo property ids of PmvSink.value: the Line's +0x98 (probing vector) and [0x71] (depth direction), no properties in Renishaw's */
+#define PMV_LINE_VECTOR 0x10098u
+#define PMV_LINE_NORMAL 0x10071u
 
 /* toolpath element kinds (the 0x198-byte record +0x104; the ones mcprobe AddToolpathToMastercam turns into NCI) */
 enum {
@@ -65,6 +82,11 @@ typedef struct PmvMove { int g; double xyz[3]; double feed; } PmvMove;   /* g 0 
 int pmv_statement_path(const PmvStmt *st, const PmvStmt *parent, const PmvStmt *cycle, const PmvConfig *cfg, int usage,
                        PmvRecs *out, char *err, size_t errn);
 
+/* the class's validator (vtable slot +0x198 family: Point 131ab0, Line 120090, Arc 118590, Plane 12a960, 2D Corner 1051a0, 3D Corner 10d870,
+   Web / Pocket 13a660, PCD 125a30): GenerateToolPath's checks, then the safety plane checks FUN_1800517c0, all into cfg->sink.
+   Side / End report nothing of their own. 0 ok, -1 NOT DECODED (err) */
+int pmv_validate(const PmvStmt *st, const PmvStmt *parent, const PmvStmt *cycle, const PmvConfig *cfg, char *err, size_t errn);
+
 /* make_path (mcprobe 0x18001c400) for one op: the top-level statements, each with GenerateStatementToolpathRecursive (preorder),
    converted by AddToolpathToMastercam; the no-path rapid to home when nothing was written. *mv malloc'd. 0 ok, -1 NOT DECODED. */
 int pmv_op_moves(const PmvStmt *top, int ntop, const PmvConfig *cfg, const double home[3], PmvMove **mv, int *nmv,
@@ -73,6 +95,10 @@ int pmv_op_moves(const PmvStmt *top, int ntop, const PmvConfig *cfg, const doubl
 /* the same; *nopath (may be NULL) = 1 when nothing was written and the one move is make_path's no-path rapid (1040 / 1041) */
 int pmv_op_moves2(const PmvStmt *top, int ntop, const PmvConfig *cfg, const double home[3], PmvMove **mv, int *nmv,
                   int *nopath, char *err, size_t errn);
+
+/* a Plane's normal (+0x428 = prop 0x10) and centre (prop 0x11) as its GenerateToolPath FUN_1801306f0 computes them: 1 set, 0 the Plane
+   has an error (no toolpath: Renishaw leaves both as they were), -1 NOT DECODED (err) */
+int pmv_plane_geo(const PmvStmt *st, int inch, double n[3], double c[3], char *err, size_t errn);
 
 const PmvProp *pmv_prop(const PmvStmt *st, uint32_t id);
 

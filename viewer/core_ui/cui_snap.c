@@ -16,7 +16,7 @@
    mastercam_acinit.c / mastercam_acok.c: Origin 333 = 1, Center 334 = 2, Endpoint 336 = 3, Intersect 337 = 4,
    Midpoint 339 = 5, Point 341 = 6, Quadrant 343 = 9, Angular 352 (+ degrees edit 289) = 0x18, Tangent 345 = 0x15,
    Perpendicular 347 = 0x16, Nearest 350 = 0x17, Horizontal-Vertical 359 = 0x19, Temporary Midpoints 360 = 0x1A.
-   Fast Point 357 / power keys 362 are not ported (no AutoCursor bar). */
+   Fast Point 357 = fp_default_mode (below), power keys 362 = ac_power_keys (cui_acbar.c). */
 /* the defaults: CFastData's ctor (mccore FUN_1804de710 via the static initializer FUN_180002e50; Ghidra dump 2026-12-12): the
    bytes +0x2a..+0x47 = 1, then +0x3f..+0x42 (Tangent, Perpendicular, Nearest, Angle) = 0, +0x44 (TmpMidPnt) = 1, the Angle Value
    +0x52f0 = 15.0; FUN_1804e2bf0 (CoreStart) then reads "Auto Cursor" from the registry over them. The user's hive (NTUSER.DAT,
@@ -25,6 +25,7 @@ int ac_snap[ACS_N] = { [ACS_ORIGIN] = 1, [ACS_CENTER] = 1, [ACS_END] = 1, [ACS_M
                        [ACS_TAN] = 0, [ACS_PERP] = 0, [ACS_NEAR] = 0, [ACS_HV] = 1, [ACS_ANG] = 0, [ACS_TMID] = 1 };
 double ac_ang_step = 15.0;                       /* Angular step degrees (dialog edit 289; clamped [1e-6, 90], mastercam_acok.c:30); "Angle Value" 15.0 (CFastData +0x52f0) */
 int geo_snap_feat_ent = -1, geo_snap_feat = -1;    /* the feature pass's winner: entity, candidate index (a line's 0 start / 1 end; cui_draft.c) */
+int geo_snap_src = -1;                           /* the feature pass's winner's entity for every kind (Midpoint / Quadrant / Center too), -1 none */
 int geo_snap_sld = -1; double geo_snap_sld_r;      /* the last geo_snap hit came from a solid edge: its edge set (-1 none), a Center hit's circle radius */
 int geo_snap_kind = 99;                          /* pass kind of the last geo_snap hit (the GK_ enum at geo_snap) */
 /* captured Temporary Midpoints (mode 0x1A): two slots with the toggle / promote semantics of FUN_18001baa0
@@ -422,10 +423,10 @@ int geo_cursor_on_plane(const V3 *p) {
    decomp/mccore_tp_select_depth.c), Analyze's new position (5342), the Stock Setup origin / corner picks (FUN_1801f16f0 /
    FUN_1801f1840 point_proc), the Extrude panel's AutoCursor / direction picks (sld 905 / 485, mask 0x4003). Before, the
    marker was drawn only for the wireframe commands, so these picks showed no snap (ours: the same geo_snap as the click) */
-int cui_point_pick_active(void) { return lk_pick || az_pick || dynrot_phase == 1 || an_cmd || lco_pick || st_point_pick() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
+int cui_point_pick_active(void) { return lk_pick || az_pick || dynrot_phase == 1 || an_cmd || lco_pick || st_point_pick() || pd_pick_is_point() || (ex_mode && ex_phase && (ex_pick == 1 || ex_pick == 3 || ex_pick == 4)); }   /* ex_pick 5 = the revolve axis: a line pick, no point (SPE-8) */
 static V3 pp_cur; static int pp_on, pp_snapped; static long pp_key_seen;
 /* which pick is armed (a new / re-armed pick must not show the last pick's marker before the next mouse move) */
-static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) + 65536L * lco_pick : 0; }
+static long pp_key(void) { return cui_point_pick_active() ? 1 + lk_pick + 16L * az_pick + 256L * st_pick + 4096L * (ex_mode ? ex_pick : 0) + 65536L * lco_pick + 131072L * pd_pick : 0; }
 static int pp_live(void) { if (pp_on && pp_key() != pp_key_seen) pp_on = 0; return pp_on && pp_key(); }
 void pp_hover(const double world[3]) {
     if (cui_view_drag) return;
@@ -481,7 +482,7 @@ static int scr_nearest(const Ent *en, float sx0, float sy0, V3 *q, double *dq) {
 }
 int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
     geo_snap_sld = -1;
-    geo_snap_feat_ent = geo_snap_feat = -1;
+    geo_snap_feat_ent = geo_snap_feat = -1; geo_snap_src = -1;
     float px, py, best = 1e30f; int bk = GK_NONE; V3 bp = *p;
     float sx0, sy0;
     if (ptr_armed) { sx0 = ptr_x - vp_x; sy0 = ptr_y - vp_y; }
@@ -519,10 +520,15 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
                 if ((knd) < bk || ((knd) == bk && dd_ < best)) { best = dd_; bk = (knd); bp = (V3){ wx_, wy_, wz_ }; } } \
         } } while (0)
     int dummy_got = 0;
-    /* the feature pass (dl_search_fast): every candidate within sel_dist * 0.5, visible, strictly nearer than the best
-       so far wins - one running distance for every feature kind (local_d078, mastercam_dlsearch.c:718-790, 866-935);
-       it ranks after the tangent pass and before every later pass */
+    /* the feature pass (dl_search_fast): a candidate within sel_dist * 0.5 and visible. Point entities and end points win when strictly nearer
+       than the best so far (local_d078, mastercam_dlsearch.c:817-873) and set the rank local_d098 = -1; an entity's markers - the order of
+       store_curve_pl (mastercam 0x180340420, decomp/chain_srfedge_dl2.c l.300-393): 0 the midpoint, then an arc's quadrants inside its sweep
+       (0, 90, 180, 270 degrees), last its centre - win with a lower number than the best's whatever the distance, with the same number when
+       nearer, never over an end point (rank 100 at first; :900-935, asm 0x180133c1e-0x180133c39). So where several lie within the aperture an
+       end goes before a midpoint, that before a quadrant, that before the centre. The pass ranks after the tangent pass and before every later one */
 #define FEAT_WIN(d) ((d) < ap && bk >= GK_POINT && (bk > GK_CENTER || (d) < best))
+#define MARK_WIN(d, m) ((d) < ap && bk >= GK_POINT && ((m) < frank || ((m) == frank && (d) < best)))
+    int frank = 100;
     ICand ic[2]; int nic = 0;
     int fe_i = -1, fe_k = -1; V3 fe_p = { 0, 0, 0 };
     for (int i = 0; i < F.nents; i++) {
@@ -532,28 +538,29 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
         if (en->type == E_SURF) continue;                   /* surfaces: no AutoCursor candidates - dl_search_fast has no class 0x100 case (decomp/mastercam_dlsearch.c) */
         if (en->type == E_SPLINE) continue;                 /* spline curves: their AutoCursor points are NOT PORTED (no candidates, as
                                                                before they were entities) */
-        V3 c[8]; int kind[8], nc = 0;
-        if (en->type == E_POINT) { if (ac_snap[ACS_POINT]) { c[nc] = en->a; kind[nc++] = GK_POINT; } }
+        V3 c[8]; int kind[8], mk[8], nc = 0, nm = 0;   /* mk: the marker's number, -1 an end / a point */
+        if (en->type == E_POINT) { if (ac_snap[ACS_POINT]) { c[nc] = en->a; mk[nc] = -1; kind[nc++] = GK_POINT; } }
         else if (en->type == E_LINE) {
-            if (ac_snap[ACS_END]) { c[nc] = en->a; kind[nc++] = GK_END; c[nc] = en->b; kind[nc++] = GK_END; }
-            if (ac_snap[ACS_MID]) { c[nc] = (V3){ (en->a.x + en->b.x) / 2, (en->a.y + en->b.y) / 2, (en->a.z + en->b.z) / 2 }; kind[nc++] = GK_MID; }
+            if (ac_snap[ACS_END]) { mk[nc] = -1; c[nc] = en->a; kind[nc++] = GK_END; mk[nc] = -1; c[nc] = en->b; kind[nc++] = GK_END; }
+            if (ac_snap[ACS_MID]) { mk[nc] = 0; c[nc] = (V3){ (en->a.x + en->b.x) / 2, (en->a.y + en->b.y) / 2, (en->a.z + en->b.z) / 2 }; kind[nc++] = GK_MID; }
         }
         else {                                              /* arc */
-            if (ac_snap[ACS_END]) { c[nc] = en->a; kind[nc++] = GK_END; c[nc] = en->b; kind[nc++] = GK_END; }
+            if (ac_snap[ACS_END]) { mk[nc] = -1; c[nc] = en->a; kind[nc++] = GK_END; mk[nc] = -1; c[nc] = en->b; kind[nc++] = GK_END; }
             /* eval_curve at the mid parameter, quadrants at the arc's own (view) angles; the centre is world (view_to_world,
                mastercam_dlsearch.c l.775 / l.980) - mcam_arc_pt evaluates a view arc in its view (Ent.vw) */
-            if (ac_snap[ACS_MID]) { double a = en->a0 + en->sw / 2; c[nc] = mcam_arc_pt(en, a); kind[nc++] = GK_MID; }
-            if (ac_snap[ACS_QUAD]) for (int q = 0; q < 4 && nc < 7; q++) {   /* (a clockwise arc - sweep < 0 - from its end, as ge_arc normalises it) */
+            if (ac_snap[ACS_MID]) { double a = en->a0 + en->sw / 2; mk[nc] = 0; c[nc] = mcam_arc_pt(en, a); kind[nc++] = GK_MID; }
+            for (int q = 0; q < 4; q++) {   /* (a clockwise arc - sweep < 0 - from its end, as ge_arc normalises it) */
                 double a0 = en->sw < 0 ? en->a0 + en->sw : en->a0, sw = fabs(en->sw);
                 double a = q * M_PI / 2, d = fmod(a - a0, 2 * M_PI); if (d < 0) d += 2 * M_PI;
-                if (d <= sw + 1e-12) { c[nc] = mcam_arc_pt(en, a); kind[nc++] = GK_QUAD; }
+                if (!(d > 0 && d < sw)) continue;   /* strictly inside (l.327-386): a circle's start is its end point only */
+                nm++; if (ac_snap[ACS_QUAD] && nc < 7) { mk[nc] = nm; c[nc] = mcam_arc_pt(en, a); kind[nc++] = GK_QUAD; }
             }
-            if (ac_snap[ACS_CENTER] && nc < 8) { c[nc] = en->c; kind[nc++] = GK_CENTER; }
+            if (ac_snap[ACS_CENTER] && nc < 8) { mk[nc] = nm + 1; c[nc] = en->c; kind[nc++] = GK_CENTER; }
         }
         for (int k = 0; k < nc; k++) {
             if (!scene_to_screen(vp_w, vp_h, c[k].x, c[k].y, c[k].z, &px, &py)) continue;
             float d = hypotf(px - sx0, py - sy0);
-            if (FEAT_WIN(d) && pos_visible(c[k].x, c[k].y, c[k].z)) { best = d; bk = kind[k]; bp = c[k]; fe_i = i; fe_k = k; fe_p = c[k]; }   /* IsPosVisible(1) */
+            if ((mk[k] < 0 ? FEAT_WIN(d) : MARK_WIN(d, mk[k])) && pos_visible(c[k].x, c[k].y, c[k].z)) { best = d; bk = kind[k]; bp = c[k]; frank = mk[k]; fe_i = i; fe_k = k; fe_p = c[k]; }   /* IsPosVisible(1) */
         }
         /* the tangent / perpendicular / nearest / intersection passes work on lines and arcs in an XY-parallel
            plane (the original's DL mask 0xC8E also covers splines / conics / copious data; those entity types
@@ -818,6 +825,7 @@ int geo_snap(V3 *p, const V3 *anchor, int rb, int use_grid) {
     geo_snap_sld = sld_feat && bk >= GK_END && bk <= GK_CENTER && bp.x == sld_bp.x && bp.y == sld_bp.y && bp.z == sld_bp.z ? sld_b : -1;   /* a point on a solid (ent 0x10000) */
     geo_snap_sld_r = geo_snap_sld >= 0 && bk == GK_CENTER ? sld_r : 0;
     if (fe_i >= 0 && (bk == GK_POINT || bk == GK_END) && bp.x == fe_p.x && bp.y == fe_p.y && bp.z == fe_p.z) { geo_snap_feat_ent = fe_i; geo_snap_feat = fe_k; }
+    if (fe_i >= 0 && geo_snap_sld < 0 && bk >= GK_POINT && bk <= GK_CENTER && bp.x == fe_p.x && bp.y == fe_p.y && bp.z == fe_p.z) geo_snap_src = fe_i;
     *p = bp; geo_snap_kind = bk; return 1;
 }
 
@@ -888,16 +896,19 @@ void snap_bench(int n) {
      (mfMODE & 1, PointSelectionActive, RelativeSelectionActive), never with Alt / Ctrl / Shift down or in EmIsEditMode. The numeric pad
      0x60-0x69 counts as '0'-'9', VK_OEM_MINUS / VK_SUBTRACT as '-', VK_OEM_PERIOD / VK_DECIMAL as '.'.
      fast_data[10] ("Default to Fast Point mode", AutoCursor Settings 357, SetFastPointDefault) off: Space opens the Fast Point entry
-     empty; X / Y / Z go to the bar's coordinate fields (FUN_1800f32b0 - not ported: no AutoCursor bar here, the key is not taken, as
-     FUN_1800f32b0 answers when its field is not visible); any other key goes to the power keys (not ported).
+     empty; X / Y / Z go to the bar's coordinate fields (FUN_1800f32b0: cui_acbar.c acb_key); any other key goes to the power keys
+     (acb_key).
      On: Space opens it empty, '-' '.' '0'-'9' 'Y' 'Z' 'X' open it with that character typed (+0x17b0 -> FUN_180151b90 param_4).
    - FUN_1800f0600 posts command 0xa04f -> FUN_1800f4d80: CFastPointDlg (opmanres dialog 1588: 154 x 17 DLU, one Edit 291), modal, at
      the graphics window's top-left + 2 px. OK: parse_pnt(text, default = the bar's last fast point x / y (+0x17b8 / +0x17c0) and z = the
      construction depth); when parse_pnt reports success the result becomes the bar's last point and its locked X / Y / Z fields
      (FUN_1800f2c10(.., 1)), and a click is posted at the point's screen position (0x8030 -> get_event FUN_1804e3b90, whose
      get_AC_point returns the locked AutoCursor point) - the typed point is taken as the pick, exactly. Otherwise nothing happens. */
-int fp_default_mode;                                     /* fast_data[10]: .bss 0 (only SetFastPointDefault / the settings dialog write it) */
-static double fp_last[2];                                /* the bar's +0x17b8 / +0x17c0: NOT DECODED initial values (the bar object's ctor not dumped): 0 */
+/* fast_data[10]: CFastData's ctor (mccore FUN_1804de710, decomp/acbar/mccore_fastdata_ctor.c) writes the dword at +8 = 0x01010000 ->
+   +10 = 1; FUN_1804e2bf0 then reads "FastPoint Default" from the "Auto Cursor" registry key (the user's hive: 1). (Was 0 here, taken
+   for .bss before the ctor was dumped, 2026-12-13.) The last point is the bar's +0x17b8 / +0x17c0 (cui_acbar.c acb_last: ctor
+   FUN_1800eb420 0, then every point pick's save_AC_fast_point) */
+int fp_default_mode = 1;
 int fp_point_wanted(void) { return geo_cmd && geo_need() == 'p' && !ds_running() && !wm_rg_wait; }
 /* the key -> 0 not taken, ' ' open empty, else open with that character (FUN_1800f73c0). vk = the Windows virtual-key code */
 int fp_key(int vk, int alt, int ctrl, int shift) {
@@ -962,12 +973,16 @@ int fp_parse(const char *txt, const double def[3], double out[3], char *err, siz
 /* the dialog's OK: 1 = the point was taken */
 int fp_enter(const char *txt) {
     if (!fp_point_wanted()) return 0;
-    double def[3] = { fp_last[0], fp_last[1], constr_depth }, p[3]; char err[400];
+    double def[3] = { acb_last[0], acb_last[1], constr_depth }, p[3]; char err[400];
     char box[300];
     int ok = fp_parse(txt, def, p, err, sizeof err, box, sizeof box);
     if (box[0]) cui_message("Mastercam", "%s", box);    /* ReportError without an error string: AfxMessageBox (uictrls 0x1800167d0) */
     if (!ok) { if (err[0]) { snprintf(cam_msg, sizeof cam_msg, "%s", err); overlay_dirty = 1; } return 0; }
-    fp_last[0] = p[0]; fp_last[1] = p[1];
+    /* FUN_1800f4d80 on success: +0x17b8.. (the last point), +0x17d0.. (the AutoCursor point) and the fields = the point, each field
+       locked (FUN_1800f2c10(.., 1): soft), the click posted at it -> FUN_1804e27d0: get_AC_point(p, true) = the point, the soft locks
+       released, save_AC_fast_point */
+    for (int i = 0; i < 3; i++) { acb_last[i] = p[i]; acb_val[i] = p[i]; if (!acb_sticky[i]) acb_lock[i] = 0; }
+    acb_upd++;
     geo_snap_ent = 0; geo_snapped = 0;
     V3 q = { p[0], p[1], p[2] }; geo_point(q);
     overlay_dirty = 1;

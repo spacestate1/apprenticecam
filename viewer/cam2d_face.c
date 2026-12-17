@@ -288,6 +288,7 @@ static int face_dynamic(FW *w, CamOp *op, const Gl *bound, int last_bound, int m
         for (int i = 0; i < nrec; i++) if (!(rec[i].feed > 0)) rec[i].feed = p->feed;
         const McceRec *r0 = &rec[0];   /* FUN_180096be0: the first entity's start */
         double sx = r0->id == 'A' ? r0->cx + r0->r * cos(r0->sa) : r0->x1, sy = r0->id == 'A' ? r0->cy + r0->r * sin(r0->sa) : r0->y1;
+        if (w->b->n) { g_sof_mb = w->b; g_sof_v = 1; g_sof_dent = 0; }   /* wr_sof before every depth's plunge_move (decomp/mcmill_all.c l.101910) */
         fw_plunge(w, sx, sy, z, w->first); w->first = 0;
         int down = 1; mcce_moves(w->b, p, rec, nrec, w->init, &down); w->down = down;
         free(rec);
@@ -370,6 +371,9 @@ static int gen_face_mc(const McamFile *f, CamOp *op, MB *b) {
                     } else fw_lin(&w, linkg, su, y, z, linkf);        /* Linear / Rapid (the G1 to the previous end is a no-op) */
                 } else {
                     double sx, sy; fw_world(&w, su, y, &sx, &sy);
+                    /* wr_sof when a depth's first pass plunges (state 1 / 2 and pass 0, l.102075-102079); not at One way's later passes (pass > 0) nor
+                       with the tool kept down (state 3). The op's first block is nciw_section's own */
+                    if (state <= 2 && i == 0 && b->n) { g_sof_mb = b; g_sof_v = 1; g_sof_dent = 0; }
                     if (state <= 2) { fw_plunge(&w, sx, sy, z, w.first); w.first = 0; }
                     if (state == 3) fw_lin(&w, 1, pu, pv_, z, p->plunge_feed);   /* keep tool down: down at the previous end */
                     state = !zz;
@@ -388,5 +392,6 @@ static int gen_face_mc(const McamFile *f, CamOp *op, MB *b) {
     gls_free(&bounds);
     if (!ok) return 0;
     if (!b->n) { snprintf(op->error, sizeof op->error, "Facing: no passes"); return 0; }
+    op->nci_blocks = 1;   /* formats/nci_save.md 7.5 */
     return 1;
 }

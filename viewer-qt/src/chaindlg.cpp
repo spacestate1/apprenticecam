@@ -384,57 +384,100 @@ void PointDialog::refresh() { (point_mode ? feed_ : rap_)->setChecked(true); bac
 void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0);
     if (dia_) dia_->setText(QString::number(drill_mask_dia, 'g', 6)); if (tol_ && !tol_->hasFocus()) tol_->setText(QString::number(drill_mask_tol, 'g', 6));
     mask_->setEnabled(!drill_mask_phase);
-    sort_->setEnabled(cam_mode == CAM_DRILL && !show_drill_sort); }   /* Sorting...: the Drill op (other point ops' +0x1202 not checked) */
+    if (drill_start_phase) { un_->setEnabled(false); unall_->setEnabled(false); ok_->setEnabled(false); mask_->setEnabled(false); }   /* the sort waits for its start point */
+    if (dpm_single) mask_->setEnabled(false);            /* Reselect 1 (SetControlsState l.94770): Mask on Arc and Sorting grey */
+    sort_->setEnabled(cam_mode == CAM_DRILL && !show_drill_sort && !drill_start_phase && !dpm_single); }   /* Sorting...: the Drill op (other point ops' +0x1202 not checked) */
 
 /* ------------------------------------------------------------------------------------------------ Sorting (point_sort_dialog) */
-/* mcmill point_sort_dialog @1801f7890: the CPtSortTab sheet FUN_1801f6a40 (caption 2275 "Sorting", pages 2D sort 258 / Rotary
-   sort 348 / Cross sort 393 - the third only without product bit 0x10) with OK / Cancel / Help. The 2D page (CPtSort, ctor
-   FUN_1801f3c50, DDX FUN_1801f4110, init FUN_1801f47a0) laid out from template 258 (204 x 257): group 1513 "Sort Method",
-   the bitmap check buttons BTN1..BTN18 = ids 1515..1532 (images mcmillres 0x96f.. by FUN_1801f3e90, transparent 0xc0c0c0;
-   tooltips = the method names 2227.. FUN_1801f42a0; BTN18 disabled), picture 1636 (bitmap 0x112) + "= Start point" 1606,
-   Draw path 1549, Filter out duplicates 1551, Depth filtering 574 + combo 572 (2276 Off / 2277 lowest / 2278 highest Z).
-   A click = FUN_1801f4b20 (core_ui drill_sort_btn). Greyed here: Point to Point (BTN17: its start-point pick is not ported),
-   Draw path / Filter out duplicates / Depth filtering (their effects NOT DECODED), the Rotary / Cross pages (NOT PORTED), Help.
-   Button images from the icon pack (mcmillres_BMPK_<id>), else the method name. */
+/* mcmill point_sort_dialog @1801f7890: the CPtSortTab sheet FUN_1801f6a40 (caption 2275 "Sorting", pages 2D sort 258 / Rotary sort 348 /
+   Cross sort 393 - the third only without product bit 0x10) with OK / Cancel / Help (Apply hidden, FUN_1801f7280). The pages from their
+   templates (204 x 257, 183 x 228, 183 x 234): group 1513 "Sort Method" of bitmap check buttons - 2D 1515..1531 (images mcmillres 0x96f..,
+   FUN_1801f3e90; BTN18 1532 is hidden: ShowWindow(0) in FUN_1801f47a0), Rotary 1594..1605 (FUN_1801f5dc0), Cross 1607..1622 (FUN_1801f4ec0),
+   transparent 0xc0c0c0, tooltips = the method names 2226 + method; the start picture (bitmap 0x112) + "= Start point" 1606; Draw path and
+   Filter out duplicates (the same two on every page); 2D: Depth filtering 574 + combo 572 (2276 Off / 2277 / 2278); Rotary: "Sort start
+   angle" 1632 / 1633 / 1634 + edit 1635, live only with "Angle"; Cross: "Rotate about" 1628..1630. A click = core_ui drill_sort_btn, a page
+   change takes the method and the checks along (FUN_1801f74e0). Help is greyed. No image in the icon pack: the method's name. */
 DrillSortDialog::DrillSortDialog(QWidget *parent) : QDialog(parent) {
     setWindowTitle("Sorting");
     dlg_font(this);
-    auto R = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    auto D = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
     const int ox = 7, oy = 22;                           /* the page inside the sheet's tab control (ours) */
-    setFixedSize(R(0, 0, 240 + 2 * ox, 257 + oy + 38).size());
-    QStringList tabs = { "2D sort", "Rotary sort", "Cross sort" };
-    for (int i = 0; i < 3; i++) { auto *t = new QPushButton(tabs[i], this); t->setGeometry(R(ox + 2 + 50 * i, 6, 48, 14)); t->setCheckable(true); t->setChecked(i == 0); t->setEnabled(i == 0); }
-    auto *g = new QGroupBox("Sort Method", this); g->setGeometry(R(ox + 5, oy + 1, 170, 204));
-    static const int IMG[18] = { 0x985, 0x972, 0x976, 0x97a, 0x96f, 0x973, 0x978, 0x97c, 0x970, 0x974, 0x977, 0x97b, 0x971, 0x975, 0x979, 0x97d, 0x97e, 0x10f };
-    for (int i = 0; i < 18; i++) {
-        static const int ROWY[4] = { 15, 51, 88, 125 };
-        int x = i < 16 ? 10 + 41 * (i % 4) : i == 16 ? 10 : 133, y = i < 16 ? ROWY[i / 4] : 162;
-        auto *b = new QPushButton(this); b->setGeometry(R(ox + x, oy + y + 6, 37, 34)); b->setCheckable(true);
-        int m = drill_sort_button_method(i);
-        const char *nm = m > 0 ? drill_sort_name(m) : "";
-        QString key = QString("mcmillres_BMPK_%1").arg(IMG[i]);
-        if (Icons::hasImage(key)) { QPixmap px = Icons::image(key); b->setIcon(QIcon(px)); b->setIconSize(px.size()); }
-        else b->setText(QString(nm).simplified().replace("  ", " ").replace(' ', '\n'));
-        b->setToolTip(nm);
-        b->setEnabled(i < 16);                           /* BTN17 Point to Point: not ported; BTN18: disabled (FUN_1801f47a0) */
-        connect(b, &QPushButton::clicked, this, [this, i] { drill_sort_btn(i + 1); refresh(); });
-        btn_.append(b);
+    setFixedSize(D(0, 0, 240 + 2 * ox, 257 + oy + 38).size());
+    static const char *const TAB[3] = { "2D sort", "Rotary sort", "Cross sort" };
+    struct B { int id, x, y, img; };
+    static const B B2[17] = { { 1515, 10, 15, 0x985 }, { 1516, 51, 15, 0x972 }, { 1517, 92, 15, 0x976 }, { 1518, 133, 15, 0x97a }, { 1519, 10, 51, 0x96f }, { 1520, 51, 51, 0x973 },
+        { 1521, 92, 51, 0x978 }, { 1522, 133, 51, 0x97c }, { 1523, 10, 88, 0x970 }, { 1524, 51, 88, 0x974 }, { 1525, 92, 88, 0x977 }, { 1526, 133, 88, 0x97b },
+        { 1527, 10, 125, 0x971 }, { 1528, 51, 125, 0x975 }, { 1529, 92, 125, 0x979 }, { 1530, 133, 125, 0x97d }, { 1531, 10, 162, 0x97e } };
+    static const B BR[12] = { { 1594, 10, 15, 0x164 }, { 1595, 10, 51, 0x17c }, { 1596, 10, 88, 0x183 }, { 1597, 51, 15, 0x174 }, { 1598, 51, 51, 0x17e }, { 1599, 51, 88, 0x162 },
+        { 1600, 92, 15, 0x176 }, { 1601, 91, 51, 0x180 }, { 1602, 92, 88, 0x166 }, { 1603, 133, 15, 0x179 }, { 1604, 133, 51, 0x181 }, { 1605, 133, 88, 0x168 } };
+    static const B BC[16] = { { 1607, 10, 15, 0x1ac }, { 1608, 92, 15, 0x19d }, { 1609, 133, 15, 0x19f }, { 1610, 10, 51, 0x1a1 }, { 1611, 51, 51, 0x1a3 }, { 1612, 133, 125, 0x199 },
+        { 1613, 133, 88, 0x191 }, { 1614, 92, 125, 0x197 }, { 1615, 51, 125, 0x195 }, { 1616, 10, 125, 0x193 }, { 1617, 51, 88, 0x18d }, { 1618, 51, 15, 0x19b },
+        { 1619, 92, 51, 0x1a6 }, { 1620, 133, 51, 0x1a9 }, { 1621, 10, 88, 0x18c }, { 1622, 92, 88, 0x18f } };
+    static const struct { const B *b; int n, gh, sx, sy, px, py, dy, uy; } PG[3] = { { B2, 17, 196, 110, 205, 89, 204, 227, 240 }, { BR, 12, 184, 104, 193, 89, 193, 203, 213 }, { BC, 16, 190, 104, 199, 89, 201, 209, 219 } };
+    for (int k = 0; k < 3; k++) {
+        auto *t = new QPushButton(TAB[k], this); t->setGeometry(D(ox + 2 + 50 * k, 6, 48, 14)); t->setCheckable(true); tab_.append(t);
+        connect(t, &QPushButton::clicked, this, [this, k] { take(); drill_sort_page(k); refresh(); });
+        auto *pg = new QWidget(this); pg->setGeometry(D(ox, oy, 240, 257)); page_.append(pg);
+        auto *g = new QGroupBox("Sort Method", pg); g->setGeometry(D(5, 5, 170, PG[k].gh));
+        for (int i = 0; i < PG[k].n; i++) {
+            const B &d = PG[k].b[i]; int id = d.id, m = k == 0 ? drill_sort_button_method(id - 1515) : k == 1 ? drill_sort_rot_method(id) : drill_sort_cross_method(id);
+            auto *b = new QPushButton(pg); b->setGeometry(D(d.x, d.y, 37, 34)); b->setCheckable(true); b->setProperty("method", m);
+            const char *nm = drill_sort_name(m); QString key = QString("mcmillres_BMPK_%1").arg(d.img);
+            if (Icons::hasImage(key)) { QPixmap px = Icons::image(key); b->setIcon(QIcon(px)); b->setIconSize(px.size()); }
+            else b->setText(QString(nm).simplified().replace(' ', '\n'));
+            b->setToolTip(nm);
+            connect(b, &QPushButton::clicked, this, [this, id] { take(); drill_sort_btn(id); refresh(); });
+            btn_.append(b);
+        }
+        auto *st = new QLabel("= Start point", pg); st->setGeometry(D(PG[k].sx, PG[k].sy, 60, 9));
+        if (Icons::hasImage("mcmillres_BMPK_274")) { auto *pc = new QLabel(pg); pc->setGeometry(D(PG[k].px, PG[k].py, 13, 11)); pc->setPixmap(Icons::image("mcmillres_BMPK_274")); }
+        path_[k] = new QCheckBox("Draw path", pg); path_[k]->setGeometry(D(9, PG[k].dy, 90, 10));
+        dup_[k] = new QCheckBox("Filter out duplicates", pg); dup_[k]->setGeometry(D(9, PG[k].uy, 100, 10));
+        connect(path_[k], &QCheckBox::toggled, this, [this](bool on) { if (!filling_) dsd_path = on; });
+        connect(dup_[k], &QCheckBox::toggled, this, [this](bool on) { if (!filling_) dsd_dup = on; });
     }
-    auto *st = new QLabel("= Start point", this); st->setGeometry(R(ox + 110, oy + 210, 64, 9));
-    auto *c1 = new QCheckBox("Draw path", this); c1->setGeometry(R(ox + 9, oy + 227, 90, 10)); c1->setChecked(true); c1->setEnabled(false);   /* drill_options +4 = 1 (tp_pt_mgr l.82784) */
-    auto *c2 = new QCheckBox("Filter out duplicates", this); c2->setGeometry(R(ox + 9, oy + 240, 100, 10)); c2->setEnabled(false);
-    auto *dl = new QLabel("Depth filtering", this); dl->setGeometry(R(ox + 112, oy + 226, 80, 9)); dl->setEnabled(false);
-    auto *cb = new QComboBox(this); cb->setGeometry(R(ox + 112, oy + 238, 125, 14)); cb->addItems({ "Off", "Use entity at lowest Z depth", "Use entity at highest Z depth" }); cb->setEnabled(false);
-    int by = oy + 257 + 14;
-    auto *ok = new QPushButton("OK", this); ok->setGeometry(R(60, by, 46, 16));
-    auto *ca = new QPushButton("Cancel", this); ca->setGeometry(R(110, by, 46, 16));
-    auto *he = new QPushButton("Help", this); he->setGeometry(R(160, by, 46, 16)); he->setEnabled(false);
-    connect(ok, &QPushButton::clicked, this, [this] { drill_sort_ok(1); accept(); });
+    auto *dl = new QLabel("Depth filtering", page_[0]); dl->setGeometry(D(112, 226, 80, 9));
+    depth_ = new QComboBox(page_[0]); depth_->setGeometry(D(112, 238, 125, 14)); depth_->addItems({ "Off", "Use entity at lowest Z depth", "Use entity at highest Z depth" });
+    connect(depth_, QOverload<int>::of(&QComboBox::activated), this, [](int v) { dsd_depth = v; });
+    auto *ga = new QGroupBox("Sort start angle", page_[1]); ga->setGeometry(D(24, 138, 135, 45)); ga->lower();
+    static const char *const AN[3] = { "0 degrees", "180 degrees", "Angle" }, *const AX[3] = { "X axis", "Y axis", "Z axis" };
+    for (int k = 0; k < 3; k++) { ang_[k] = new QRadioButton(AN[k], page_[1]); ang_[k]->setGeometry(D(35, 148 + 10 * k, 57, 10)); ang_[k]->setAutoExclusive(false);
+        connect(ang_[k], &QRadioButton::clicked, this, [this, k] { take(); dsd_ang = k; refresh(); }); }
+    deg_ = new QLineEdit(page_[1]); deg_->setGeometry(D(94, 168, 40, 12));
+    auto *gx = new QGroupBox("Rotate about", page_[2]); gx->setGeometry(D(24, 164, 135, 25)); gx->lower();
+    for (int k = 0; k < 3; k++) { axis_[k] = new QRadioButton(AX[k], page_[2]); axis_[k]->setGeometry(D(29 + 45 * k, 174, 38, 10)); axis_[k]->setAutoExclusive(false);
+        connect(axis_[k], &QRadioButton::clicked, this, [this, k] { dsd_axis = k; refresh(); }); }
+    int by = 257 + oy + 14;
+    auto *ok = new QPushButton("OK", this); ok->setGeometry(D(60, by, 46, 16));
+    auto *ca = new QPushButton("Cancel", this); ca->setGeometry(D(110, by, 46, 16));
+    auto *he = new QPushButton("Help", this); he->setGeometry(D(160, by, 46, 16)); he->setEnabled(false);
+    connect(ok, &QPushButton::clicked, this, [this] { take(); drill_sort_ok(1); accept(); });
     connect(ca, &QPushButton::clicked, this, [this] { drill_sort_ok(0); reject(); });
     refresh();
 }
+void DrillSortDialog::take() {                           /* DDX of the Rotary page's angle */
+    bool k; double v = deg_->text().toDouble(&k); if (dsd_ang == 2 && k && deg_->isModified()) dsd_deg = v;
+}
 void DrillSortDialog::refresh() {
-    for (int i = 0; i < btn_.size(); i++) btn_[i]->setChecked(drill_sort_button_method(i) == dsd_method && dsd_method > 0);
+    filling_ = true;
+    for (int k = 0; k < 3; k++) {
+        tab_[k]->setChecked(k == dsd_page); page_[k]->setVisible(k == dsd_page);
+        path_[k]->setChecked(dsd_path); dup_[k]->setChecked(dsd_dup);
+        ang_[k]->setChecked(dsd_ang == k); axis_[k]->setChecked(dsd_axis == k);
+    }
+    for (auto *b : btn_) b->setChecked(dsd_method > 0 && b->property("method").toInt() == dsd_method);
+    depth_->setCurrentIndex(dsd_depth);
+    deg_->setText(QString::number(dsd_deg, 'g', 10)); deg_->setEnabled(dsd_ang == 2);
+    filling_ = false;
+}
+void DrillSortDialog::dump() const {
+    printf("    sortdlg \"%s\" page %d\n", windowTitle().toUtf8().constData(), dsd_page);
+    for (auto *b : btn_) if (b->isVisibleTo(this)) printf("    sortdlg button %d %s%s\n", b->property("method").toInt(), b->toolTip().toUtf8().constData(), b->isChecked() ? " *" : "");
+    printf("    sortdlg path %d dup %d", path_[dsd_page]->isChecked(), dup_[dsd_page]->isChecked());
+    if (dsd_page == 0) printf(" depth '%s'", depth_->currentText().toUtf8().constData());
+    if (dsd_page == 1) printf(" angle radios %d%d%d edit '%s'%s", ang_[0]->isChecked(), ang_[1]->isChecked(), ang_[2]->isChecked(), deg_->text().toUtf8().constData(), deg_->isEnabled() ? "" : " grey");
+    if (dsd_page == 2) printf(" axis radios %d%d%d", axis_[0]->isChecked(), axis_[1]->isChecked(), axis_[2]->isChecked());
+    printf("\n");
 }
 
 /* ------------------------------------------------------------------------------------------------ Chaining Options (405) */

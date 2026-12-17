@@ -1,8 +1,8 @@
 /* nci_ascii_probe.c - the probing (Renishaw Productivity+) stage-1 NCI writers: mcprobe.dll's CProbeInterface writers that
  * mccore's bnci_to_nci / bnci_convert_section call through the ProbeThunk vtable (vt @0x180cff928: +0x48 header, +0x50
  * footer, +0x58 op data, +0x60 op start). #included by nci_ascii.c (it uses Ctx / Sink / warnf). Decode and citations:
- * formats/probe_post1.md. TEST-ONLY: runs only with MpNciEnv.probe_stage1 = 1 (mp_cli --probe-stage1); the app's
- * posting path keeps refusing probe ops (formats/user_decisions.md PRB-8, answered 2026-12-05: TEST-ONLY until a Mastercam stage-1 NC exists).
+ * formats/probe_post1.md. Runs with MpNciEnv.probe_stage1 = 1: the app's post sets it (on since 2026-12-16, PRB-8), mp_cli with
+ * --probe-stage1. The output is UNVERIFIED: no Mastercam stage-1 NC to compare with.
  *
  * The probe text comes from the part's PROBE_DATA_ID record (class 0x4000 subtype 34, formats/probe.md 3.1) through
  * the minimal reader below (probe_arc_*), kept separate so that viewer/probe_data.h (branch probe-props) can replace it.
@@ -18,6 +18,7 @@
 /* ---- minimal PROBE_DATA_ID archive reader (CProbeInterface::Serialize @180017fe0, load = store layout):
    body = record +0x68: u32 count; count x {u32 op_id, u32 byte_len, UTF-16LE text}; u32 db_len; db_len bytes (the probe
    database file, 8-bit text). Returns 0 when the body does not parse. */
+#include "../probe_data.h"
 #include "../mcam_grp.h"     /* mcam_grp_block (the toolpath-group block length) */
 typedef struct { const uint8_t *b; size_t n; } ProbeArc;
 /* the record: the part file's [u32 length + entity] framing as part_index walks it, except that the toolpath-group block after the
@@ -25,6 +26,8 @@ typedef struct { const uint8_t *b; size_t n; } ProbeArc;
    early in parts whose groups have members - formats/TODO.md 2026-12-02). The first class 0x4000 record with +0x2c == 34. */
 static int probe_arc_find(const Ctx *x, ProbeArc *a) {
     const uint8_t *d = x->d; size_t len = x->len, off = 0;
+    /* the loaded record: the first PROBE_DATA_ID of the file, or the app's, with the programs edited there (core_ui cui_probe.c) */
+    if (x->c->f->probe_body) { a->b = x->c->f->probe_body; a->n = x->c->f->probe_n; return 1; }
     if (!d) return 0;
     while (off + 4 <= len) {
         uint32_t n; memcpy(&n, d + off, 4);
@@ -154,6 +157,57 @@ static void probe_write_footer(Ctx *x) {
 }
 /* CProbeInterface::WriteNCOperationStart @18001ad00 (ProbeThunk +0x60) */
 static void probe_write_op_start(Ctx *x) { prb_pair(x, 0x412, " "); }
+/* The text of a program Mastercam has only LOADED in this session (PRB-31; formats/probe_post1.md 5.4). In mcprobe the paths are
+   generated only by make_path @18001c400 (GenerateStatementToolpathRecursive, statement +0xa0), reached only through ProbeThunk +0x40
+   BNCIProbe, whose one caller in mccore is bnci_regenerate (FUN_180105130 case 0x32); the part load (Serialize @180017fe0: LoadOperation,
+   LoadDatabase, UpdateWcs(false)) and WriteProbeOperationData (StartTransactionEx, SetCurrentOperationNum, SaveOperation) generate
+   nothing. So an op not regenerated since the part was opened is saved as Renishaw's load step leaves it: prb_op_renishaw_load, except
+   for an Update (0xb == 1, 0xd != 4) naming a Web / Pocket. The Update asks the named statement's slot 75 for its axis flags, which
+   recomputes a zero probing vector (PP_prgProgram FUN_180051510 -> slot 13 -> slot 9):
+   - Point (FUN_180132ac0, slot 13 FUN_180131ab0): the vector comes from its own properties 7 / 8 (slot 101 FUN_180130b90): as generated;
+   - Web / Pocket (FUN_18013bb00, slot 9 FUN_18013ca70): only after FUN_180137200 (the Cycle's CS, prop 0x28, is in the CS manager) and
+     FUN_180136b20 (the Cycle's probe is in the database). Serialize loads the operations first (mcprobe l.16232), then the database
+     (l.16427) and the CSs (l.16432): both fail, the vector stays 0, no axis, and FUN_1801e62a0 hides 0x10 / 0x11 / 0x12 and sets them 1.
+   A Plane: refused by prb_op_renishaw_load (NOT DECODED). Oracle: the Wine stage1 text, 7 Updates (Point 2, Web / Pocket 2, other 3).
+   Returns the UTF-16LE text (malloc'd), NULL = not decoded (why) */
+static PrbProp *prb_lo_prop(PrbStatement *s, uint32_t id) { for (int i = 0; i < s->nprops; i++) if (s->props[i].id == id) return &s->props[i]; return NULL; }
+static PrbStatement *prb_lo_named(PrbStatement *s, int n, const char *nm) {
+    for (int i = 0; i < n; i++) {
+        if (s[i].name && nm && !strcmp(s[i].name, nm)) return &s[i];
+        PrbStatement *k = prb_lo_named(s[i].kids, s[i].nkids, nm); if (k) return k;
+    }
+    return NULL;
+}
+static void prb_lo_walk(PrbOp *op, PrbStatement *s, int n) {
+    for (int i = 0; i < n; i++) {
+        PrbProp *b = prb_lo_prop(&s[i], 0xb), *d = prb_lo_prop(&s[i], 0xd), *nm = prb_lo_prop(&s[i], 5);
+        if (s[i].type == 0x12030000 && b && b->ival == 1 && d && d->ival != 4 && nm) {
+            PrbStatement *t = NULL;
+            for (int l = 0; l < op->nlines && !t; l++) if (op->lines[l].rencds) t = prb_lo_named(op->lines[l].top, op->lines[l].ntop, nm->str ? nm->str : nm->raw);
+            if (t && t->type == 0x10070000)
+                for (uint32_t id = 0x10; id <= 0x12; id++) {
+                    PrbProp *p = prb_lo_prop(&s[i], id);
+                    if (p && (p->bits & 1)) { p->bits &= ~1; p->ival = 1; free(p->raw); p->raw = strdup("1"); }   /* LONG and ENUM both write "1" */
+                }
+        }
+        prb_lo_walk(op, s[i].kids, s[i].nkids);
+    }
+}
+static uint8_t *probe_loaded_text(const uint8_t *t, uint32_t n, int op_id, size_t *out, char *why, size_t nwhy) {
+    uint8_t *b = calloc(1, (size_t)n + 16), *r = NULL; uint32_t one = 1, id = (uint32_t)op_id;
+    memcpy(b, &one, 4); memcpy(b + 4, &id, 4); memcpy(b + 8, &n, 4); memcpy(b + 12, t, n);   /* an archive with this op, no database */
+    PrbArchive a; memset(&a, 0, sizeof a);
+    if (prb_archive_parse(b, (size_t)n + 16, &a, why, nwhy) == 0 && a.nops == 1 && prb_op_renishaw_load(&a.ops[0], why, nwhy) == 0) {
+        for (int l = 0; l < a.ops[0].nlines; l++) if (a.ops[0].lines[l].rencds) prb_lo_walk(&a.ops[0], a.ops[0].lines[l].top, a.ops[0].lines[l].ntop);
+        size_t bn = 0; uint8_t *nb = prb_archive_build(&a, &bn); uint32_t ln = 0;
+        if (nb && bn >= 12) memcpy(&ln, nb + 8, 4);
+        if (nb && bn >= 12 && ln <= bn - 12) { r = malloc(ln ? ln : 1); memcpy(r, nb + 12, ln); *out = ln; }
+        free(nb);
+    }
+    prb_archive_free(&a); free(b);
+    return r;
+}
+
 /* CProbeInterface::WriteProbeOperationData @18001ada0 (ProbeThunk +0x58): IprgProgram::SaveOperation's text of the loaded op
    (PRB-9 answered 2026-12-05: write it). SaveOperation (PP_prgProgram FUN_1800b2430 -> FUN_1800b0100) writes the version line as
    "v26" (0x1a); the rest of a loaded op's text comes back unchanged (Wine oracle: all 11 stored ops of Ex1 / Ex2 raw-identical to the
@@ -164,6 +218,14 @@ static void probe_write_op(Ctx *x, int op_id) {
     prb_str(x, "PP_END_OF_NC_OP");
     prb_str(x, "PP_START_OF_PROBING_OPERATION_DATA");
     uint32_t n = 0; const uint8_t *t = probe_arc_find(x, &a) ? probe_arc_op(&a, op_id, &n) : NULL;
+    uint8_t *lt = NULL; int regen = 0;                              /* regenerated in this session: the stored text is the generated one */
+    for (int i = 0; i < c->f->nops; i++) if (c->f->ops[i].id == op_id) regen = c->f->ops[i].nci_regen;
+    if (t && !regen) {
+        char why[200] = ""; size_t ln = 0;
+        lt = probe_loaded_text(t, n, op_id, &ln, why, sizeof why);
+        if (lt) { t = lt; n = (uint32_t)ln; }
+        else warnf(c, "probe op %d: the loaded-only state of its text is NOT DECODED (%s): written as stored", op_id, why);
+    }
     if (t) {
         uint8_t *v = malloc(n ? n : 1); memcpy(v, t, n);
         size_t e = 0; while (e + 1 < n && !(v[e] == ' ' && v[e + 1] == 0) && !(v[e] == '\r' && v[e + 1] == 0)) e += 2;   /* the first field */
@@ -175,6 +237,7 @@ static void probe_write_op(Ctx *x, int op_id) {
         free(v);
     }
     else warnf(c, "probe op %d: no stored op text in PROBE_DATA_ID", op_id);
+    free(lt);
     prb_str(x, "PP_END_OF_PROBING_OPERATION_DATA");
     prb_str(x, "PP_START_OF_NC_OP");
     prb_pair(x, 0x413, " ");

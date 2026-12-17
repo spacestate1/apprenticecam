@@ -522,10 +522,10 @@ mccore_tempmid.c + mccore_tempmid_at.c (Temporary Center Point / Temporary Midpo
      here); the snap point is the exact tangent point from the anchor (tang_ent_thru_pt - not dumped; the tangent
      point nearer the cursor's closest point here). No distance re-test.
   2. **Feature points** (dl_search_fast, decomp/mastercam_dlsearch.c): point entities -> endpoints -> midpoints (arc:
-     the mid-angle point) -> quadrants -> arc centres, nearest wins, aperture sel_dist * 0.5 (dVar6). (2026-10-21:
-     "nearest wins" is ONE running distance for every kind - local_d078, each candidate `d < dVar6 && d < local_d078 &&
-     IsPosVisible(1)`, mastercam_dlsearch.c:718-790 / 866-935; geo_snap ranked them by kind first until then - fixed,
-     see "AutoCursor on solids".) ONLY WHEN NO
+     the mid-angle point) -> quadrants -> arc centres, aperture sel_dist * 0.5 (dVar6), each visible. Points and
+     ends: the nearest (local_d078). Midpoint, quadrants and centre are an entity's numbered markers: the lower number wins at any
+     distance, the same number by distance, and none beats an end (rank local_d098; mastercam_dlsearch.c:817-935, asm 0x180133c1e-39;
+     corrected 2026-12-16, formats/drill_sort.md 14 - "one running distance for every kind" was wrong). ONLY WHEN NO
      feature hit (dlsearch:963,1256-1258): **intersections** of the two entities closest to the cursor
      (intersect_ents, decomp/mccore_inters.c: carrier intersection, no segment / sweep clamping in the search phase,
      the hit nearer the midpoint of the two closest-approach points; conics / solids excluded). Checkbox Intersect 337.
@@ -587,11 +587,12 @@ mccore_tempmid.c + mccore_tempmid_at.c (Temporary Center Point / Temporary Midpo
   at +0x2A, decomp/mastercam_acinit.c / mastercam_acok.c): Origin = 1, Center = 2, Endpoint = 3, Intersect = 4,
   Midpoint = 5, Point = 6, Quadrant = 9, Tangent = 0x15, Perpendicular = 0x16, Nearest = 0x17, Angular = 0x18,
   H-V = 0x19, Temp Midpoints = 0x1A. mcamui: `show_acset` in draw_key_windows; all but Fast Point 357 / power keys 362
-  are enabled (those two stay greyed); Enable / Disable All act on the ported ones (ours); the flags are session-only
-  (the original's persistence is NOT DECODED - the flags live in BSS fast_data with no config writer found). The
-  original's DEFAULT enabled set is NOT DECODED (BSS zero + only the dialog writes them; the chm pages don't say) -
-  all modes default on here. Entry point here: the keymap (doAutocursorDlg); the original's Selection Bar
-  (CAutoCursorBar) and the Screen config page button 9017 are not ported.
+  are enabled (those two stay greyed); Enable / Disable All act on the ported ones (ours); the flags are session-only.
+  [Superseded 2026-12-12 / 13: fast_data is the CFastData object (ctor mccore FUN_1804de710, registry "Auto Cursor" read
+  FUN_1804e2bf0 / written FUN_1804e6af0, decomp/acbar/mccore_acreg.c) - defaults in cui_snap.c ac_snap and "AutoCursor bar"
+  "Defaults"; 357 and 362 are live; the registry persistence itself is not ported (session-only).] Entry points here: the
+  keymap (doAutocursorDlg) and the AutoCursor bar's Config button (see "AutoCursor bar"); the Screen config page button 9017
+  is not ported.
 - **Power keys** (FUN_1800f73c0, decomp/mastercam_acinit.c:180-367): with Fast Point off / on the typed-coordinate
   handling differs (not ported - no AutoCursor bar). The key letters come from the opmanres strings after a '&'
   (FUN_1800f44f0, decomp/mastercam_acpk.c): 3329-3335 + 3341 = "&Origin" O / "Arc &Center" C / "&Endpoint" E /
@@ -761,11 +762,11 @@ decomp/align/mc_strrefs.c FUN_18026ad90, decomp/getevent/mccore_getevent_msgs.c 
   Function, Esc / other keys are posted as 0x802a / 0x802b.
 - **Fast Point** (FUN_1800f73c0): only while a point is asked for (mfMODE & 1, PointSelectionActive, RelativeSelectionActive), with
   Alt, Ctrl and Shift all up and not EmIsEditMode. The numeric pad 0x60-0x69 = '0'-'9', VK_OEM_MINUS / VK_SUBTRACT = '-', VK_OEM_PERIOD
-  / VK_DECIMAL = '.'. With fast_data[10] ("Default to Fast Point mode", settings checkbox 357; .bss 0, written only by
-  SetFastPointDefault and the dialog's OK) **off**: Space opens the entry empty; X / Y / Z go to the bar's coordinate fields
+  / VK_DECIMAL = '.'. With fast_data[10] ("Default to Fast Point mode", settings checkbox 357; 1 from CFastData's ctor and the
+  registry - see "AutoCursor bar" "Defaults", corrected 2026-12-13) **off**: Space opens the entry empty; X / Y / Z go to the bar's coordinate fields
   (FUN_1800f32b0, which declines when the field is not visible); other keys go to the power keys (fast_data[0xb]). **On**: Space opens
-  it empty; '-', '.', '0'-'9', X, Y, Z open it with that character. So with the defaults, Mastercam 2017 starts a typed point with
-  **Space**, not with a digit (the video's 2020 opens it on the digit: its mode or version differs).
+  it empty; '-', '.', '0'-'9', X, Y, Z open it with that character. With the defaults (mode on) a digit starts the typed point, as in
+  the video (the earlier reading "mode 0, Space only" took fast_data for .bss: wrong).
 - **The entry** (command 0xa04f -> FUN_1800f4d80): CFastPointDlg = opmanres dialog **1588** (154 x 17 DLU, one Edit 291, no caption),
   DoModal at the graphics window's top-left + (2, 2) px. OK: `parse_pnt(text, default, out, &ok)` with default = the bar's last fast
   point x / y (+0x17b8 / +0x17c0) and z = the construction depth; ok -> the result becomes the last point and the bar's X / Y / Z
@@ -782,9 +783,8 @@ decomp/align/mc_strrefs.c FUN_18026ad90, decomp/getevent/mccore_getevent_msgs.c 
   calculator (cui_eval.c mc_eval, report off: only ConvertUnits' syntax error shows its box). CFastPointDlg (2nd pass): DoDataExchange
   FUN_180151ce0 = DDX_Text(291) + DDV_MaxChars(**40**); OnInitDialog FUN_180151d70 = CDialog's, SetWindowPos to the rect's top-left
   (SWP_NOSIZE | SWP_NOZORDER), and, the opening character not ' ', SetWindowText(that character), EM_SETSEL(1, 1) (the caret after
-  it), EM_SCROLLCARET; returns 0; OnOK FUN_180151e70 = UpdateData + the text out. Ours / NOT DECODED: the bar's X / Y / Z fields and
-  power keys (no AutoCursor bar: those keys are not taken; see "AutoCursor bar" below); the initial last point (the bar's constructor
-  not dumped: 0, 0); other Cplanes than Top / a non-zero active origin (none here). Tests: tools/tests/vid_input_test.sh fp_space /
+  it), EM_SCROLLCARET; returns 0; OnOK FUN_180151e70 = UpdateData + the text out. The bar's fields, power keys and the last point: see "AutoCursor bar"
+  below (ported 2026-12-13); NOT DECODED: other Cplanes than Top / a non-zero active origin (none here). Tests: tools/tests/vid_input_test.sh fp_space /
   fp_digit / fp_expr / ev_fp / ev_unit / ev_syntax / ev_nd.
 - **Panel access keys** (ProcessAccessKey 0x180188fc0): not in EmIsEditMode, not while another manager edits (FUN_180187280), with a
   function panel active (DAT_18099ded8): every WM_KEYDOWN (so never with Alt held, nor F10: those are WM_SYSKEYDOWN; Ctrl / Shift are
@@ -868,15 +868,90 @@ managedui.interop.dll ExpressionEvaluatorAdapter; cncsoftware.controls Evaluator
   keeps the typed text and sets HasSyntaxError, whose look is NOT DECODED). Tests: vid_input_test.sh fp_expr / ev_fp / ev_unit /
   ev_syntax / ev_nd / ev_panel / ev_vb / ev_cue; MCAMUI_SCRIPT steps eval:TEXT / evalunits:N.
 
-## AutoCursor bar (partly decoded 2026-12-12, NOT PORTED)
-- FUN_1800f32b0 (the X / Y / Z keys with Fast Point mode off, mc_fp1.c): only when the bar's field button exists and is visible;
-  the key must be the field's own key (FUN_180485950). Shift held: the first time sets the field's +0x99 flag and focuses the next
-  field (FUN_1800f2b80), else toggles the field's lock (FUN_1800f2c10: +0x98 and the bound bool, FUN_1800ef8a0) and posts the key as
-  0x802b; no Shift: the field's edit gets the focus (FUN_1800f2b80). Power keys (FUN_1800f73c0, fast_data[0xb] "Enable power keys"
-  362): the 13 letters O C E I M P Q G ... -> GraphicsOverlayManager vtable +0x120 with the override kind 1..9 (0xa042..0xa04a), the
-  others posted as WM_COMMAND. NOT PORTED: the bar itself (CAutoCursorBar layout, its fields, their locks' effect on the pick), the
-  overlay manager's +0x120 and the one-shot override (FUN_1800ecc80) - next: dump CAutoCursorBar's ctor / OnCreate and
-  GraphicsOverlayManager +0x120.
+## AutoCursor bar (decoded and ported 2026-12-13, branch acbar)
+Ghidra dumps (decomp/acbar/, not committed: decomp/ is git-ignored): acbar_range.c (mastercam.dll 0x1800eb000-0x1800f8400, every
+CAutoCursorBar / CACLBtn / CACRealCombo / CACReal / CACMenuButton function), mainframe_bars.c (CMainFrame::OnCreate FUN_180265a20),
+mccore_override.c / mccore_ovhelp.c / mccore_quad.c (FUN_180289f40 and its handlers), mccore_acpick.c (FUN_1804df190 mouse move,
+FUN_1804e27d0 click), mccore_fastdata_ctor.c (CFastData FUN_1804de710), mccore_acreg.c (FUN_1804e2bf0 / FUN_1804e6af0, the "Auto Cursor"
+registry key), mccore_prectol.c (prec_tol, make_rstr), mccore_psa.c (PointSelectionActive). Port: core_ui cui_acbar.c (state, rules),
+viewer-qt/src/acbar.cpp (widgets), cui_geo.c geo_click / geo_cursor_update (the hooks), cui_snap.c (Fast Point shares the last point).
+Test: tools/tests/acbar_test.sh (12 cases).
+- **Layout** (FUN_1800ecdb0 / FUN_1800ecae0): title opmanres 3340 "AutoCursor"; ten buttons from table 0x1808648b0: 0xa038 X lock
+  (CACLBtn), 0xa039 X field (CACRealCombo = a BCGP combo with a CACReal = MCReal edit), 0xa03a / 0xa03b Y, 0xa03c / 0xa03d Z, 0xa03e Fast
+  Point (tooltip 1584), 0xa03f Settings (1585 "Config"), 0xa040 the override drop-down (CACMenuButton FUN_1800eeee0, 13 items), 0xa041 Help
+  (57666, get_dialog_help 0x632). Lock labels 3550 "&X" / 3551 "&Y" / 3552 "&Z" (FUN_1800f2fe0; 3553 "&D" lathe), tooltips 1581-1583
+  "X\nX coordinate" .. Drop-down: commands 0xa042..0xa04e, texts 3329 &Origin, 3330 Arc &Center, 3331 &Endpoint, 3332 &Intersection,
+  3333 &Midpoint, 361 Midpoint 2 pts, 3334 &Point, 3335 &Quadrant, 3341 Alon&g, 3336 Nearest, 3337 Relative, 3338 Tangent, 3339
+  Perpendicular; the current item DAT_180864944 = 3 (Intersection) at start. Ported: all of it as widgets; the images (mastercam.dll PNG
+  0x6414.., 0x1920.., 0x16e2..) are not in the icon pack - the buttons show their tooltip text, Help a Qt glyph and stays disabled (help
+  NOT PORTED); the combo's drop list contents NOT DECODED (a plain edit).
+- **Where / shown**: CMainFrame::OnCreate creates the bar (+0xa130) and, in its ribbon branch, ShowControlBar(.., 0) - the shown place
+  comes from the saved BCGP layout: NOT DECODED. check_AC_active (0x1800f4b30): active = mfMODE & 1 || PointSelectionActive ||
+  RelativeSelectionActive; a floating bar (IsFloating, vtable +0x308) is shown only while active; a docked bar always (+0x1410 = 1), its
+  commands enabled by FUN_1800f4370 (point entry; Settings / Help always; the drop-down = the current item's enable). **Ours**: the bar
+  floats at the graphics window's top-right corner (over the view: no layout change) and follows the floating rule (shown while a
+  point is asked for) - open question to the user (the status bar was tried first: too narrow at 1400 px once a status text shows). When the point entry ends (not active, +0x1411 == 0): FUN_1800f6ea0 clears every sticky flag and
+  releases every lock.
+- **Fields and locks**: bound values +0x17e8 / +0x17f0 / +0x17f8, lock bools +0x1800..; CACLBtn +0x98 locked, +0x99 sticky. The lock
+  button's click (FUN_1800f0650): unlocked -> locked + sticky; locked -> both = !sticky. FUN_1800f2c10 sets the lock only (a soft lock).
+  After each point pick the soft locks are released (FUN_1800f1a20). Text: make_rstr(v, prec_tol(-1)) (prec_tol: 3 places, one more
+  while 10^-n > tol, max 12). The sticky field's colour (LockedFieldBackgroundColor vs CalculatorFieldBackgroundColor, FUN_1800f3530):
+  Wd_colors values NOT DECODED, not shown.
+- **Tracking** (mccore FUN_1804df190 -> update_AC_point 0x1800f7a20 -> FUN_1800f7840): the snapped point (else the free point) minus the
+  active origin, world_to_view, z = the construction depth when the construction view is not 3D; within the fields' min / max it becomes
+  the AutoCursor point +0x17d0 and the value of each unlocked field. The rubber band goes to get_AC_point(.., false) when a field is
+  locked. +0x17a0 (a suppress flag, ctor 0) NOT DECODED, taken as 0. A field that has the focus is not rewritten here (UpdateData's
+  effect on a field being typed in: NOT DECODED).
+- **The lock on the pick** (FUN_1804e27d0): get_AC_point(p, true) (FUN_1800f5c50): the AutoCursor point with each locked coordinate =
+  its field, Z unlocked in 2D = the depth; any lock -> point kind 'K'; the soft locks released; save_AC_fast_point (FUN_1800f7030) always:
+  the last fast point +0x17b8.. = the fields. Shift+click -> 0x80f2 Relative: NOT PORTED.
+- **Typing** (CACReal::PreTranslateMessage FUN_1800f1130, the bar's FUN_1800f1180): Tab / Enter lock the field (FUN_1800f2c50). Tab:
+  all three locked -> FUN_1800f7280 (0x8029 if an override pick runs, focus to the view, a click 0x8030 posted at get_AC_point's screen
+  position = the locked point taken); else X -> Y -> Z -> X. Enter in X: Y unlocked -> Y, else Z unlocked -> Z, else the view; in Y: Z
+  unlocked -> Z, else lock X if unlocked, the view; in Z: lock X and Y, the view; then all locked -> FUN_1800f7280. Esc -> the view.
+  The commit (FUN_1800f1520 -> FUN_1800f61b0): "?" = a right click (its menu NOT PORTED); selection cues (SelectionCue) NOT PORTED;
+  else UIEdit::Evaluate(text, &v, true) (the calculator, reporting); success -> the value and make_rstr text; failure -> ClueWnd
+  "<min> to <max>" (opmanres 3231) and the old text (ours: a message; the fall-through store after it depends on Evaluate's output on
+  failure: NOT DECODED, the old value kept). Ours: the commit runs at Tab / Enter / Esc and on focus-out of a changed text (Mastercam:
+  at the kill-focus notification; which notification code takes which branch of FUN_1800f1520: NOT DECODED).
+- **Keys** (FUN_1800f73c0, decomp/mastercam_acinit.c:180-367): Fast Point mode **off**: X / Y / Z -> FUN_1800f32b0 (layout 0: X
+  +0x1808, Y +0x1820, Z +0x1838) and the key is taken (returns 1 whatever FUN_1800f32b0 does); without Shift it focuses the field's edit
+  (FUN_1800f2b80, text selected). The handler returns at once with Shift / Ctrl / Alt held, so FUN_1800f32b0's Shift branch (the first
+  time sets +0x99 and colours, else toggles the lock and posts the key as 0x802b) is **not reached from it**; its other caller
+  FUN_1800f33f0 has no reference found (CallersOf / FindPtr: pdata only) - Shift+X / Y / Z: NOT DECODED, not ported. Power keys
+  (fast_data[0xb]): the letter after '&' of each item (FUN_1800f44f0) but 0xa047 and 0xa04b..0xa04e: O C E I M P Q G ->
+  GraphicsOverlayManager +0x120(kind 1 2 3 4 5 7 8 9) -> FUN_180b3d340 runs the function-table command "Mastercam.AutoCursor_<x>" (map
+  of ctor FUN_180b356d0; the _Lock variants when IsAutoCursorLocked) -> the export AutoCursor_<x> -> FUN_1800f0ef0 -> WM_COMMAND 0xa042.. =
+  the drop-down's one-shot override; no match and the Temporary Midpoints key -> AutoCursorTemporaryMidpointOnKey.
+- **Defaults** (CFastData ctor FUN_1804de710): the dword at +8 = 0x01010000 -> fast_data[10] "FastPoint Default" = 1 and [0xb] "Use
+  Power Keys" = 1, then FUN_1804e2bf0 reads both from the registry (the user's hive: 1, 1). Ours had Fast Point mode 0 (taken for .bss):
+  fixed to 1 (cui_snap.c fp_default_mode), 362 "Enable power keys" now live (ac_power_keys). With the defaults: X / Y / Z / digits open
+  Fast Point, the other override letters are power keys.
+- **Commands** (ExecuteAutoCursorCommand FUN_1800ed5f0): only enabled ones; 0xa040 nothing (the menu opens); 0xa041 help; 0xa03f ->
+  0x80f8 -> doAutocursorDlg; 0xa03e -> Fast Point (FUN_1800f0600); the lock buttons -> FUN_1800f0720; an override -> post 0x8028(0x80ea
+  Origin, eb Center, ec Endpoint, ed Intersection, ee Midpoint, ef Midpoint 2 pts, f0 Point, f3 Quadrant, f9 Along, e9 Nearest, f2
+  Relative, f6 Tangent, f7 Perpendicular), +0x1738 = the command, FUN_1800ecc80 (current item). While an override's pick runs
+  (PointSelectionActive = the top process is 0x8050, BeginProcess in FUN_180289f40): 0x8029 is posted first (the message that ends a
+  selection: get_event posts it for Enter in a solid selection, mccore_getevent_msgs.c:285-291) and the same command again stops there
+  (so it cancels; the override lock +0x1412 / _Lock variants NOT PORTED); another command replaces the pick (FUN_18028ab90 also reposts a
+  0x200 command event as 0x8028).
+- **One-shot overrides** (mccore FUN_180289f40 from get_event's 0x8028): nested pick FUN_18028ab90 (get_event mask 0x4202, the handler's
+  selection mask | 0x400000, until an entity event 2 / solid edge 0x4000; a click on nothing is no event; Esc / cancel -> fails); then
+  update_AC_point(result), save_AC_fast_point, the rubber band to get_AC_point(.., false); success -> SetupPointEvent (the point is the
+  pick: the locks are not applied to it); failure -> overlay kind 0, reset_AC_overrideLock, the command keeps asking. Ported: Origin
+  (FUN_18028ba10: (0,0,0) + the active origin, at once), Center (FUN_18028a7e0: prompt mccoreres 10155, mask 4, FUN_180288f50 the arc's
+  centre), Endpoint (FUN_18028a980: 1880, mask 0xd8e / 0xdde, dataentr_ep: end 2 when t1 + t2 <= 2t), Midpoint (FUN_18028b520: 1880, mask
+  0xc8e, FUN_180289560 eval at (t1 + t2) / 2), Point (FUN_18028bcf0: 1872, select_ent mask 1, FUN_1802897a0), Quadrant (FUN_18028be80:
+  10155, mask 4, FUN_180289800: the 0 / 90 / 180 / 270 degree points the arc spans, also +-360, the nearest to eval(t)) - for lines and
+  arcs (and points). The pick's t: the click projected on the line / the arc's angle as a sweep fraction (select_ent takes it from the
+  display-list chords: ours). NOT PORTED: splines / surfaces / notes / solid edges in those masks; Intersection (FUN_18028ad30 two picks
+  + dataentr_inters), Midpoint 2 pts (FUN_18028b2e0), Along (sketcher_along_relative), Nearest (FUN_18028b6d0), Relative
+  (SketcherRelativePositionGnomon), Tangent / Perpendicular (FUN_18028c180 / FUN_18028bb20, need the rubber band) - chosen, they show
+  "NOT PORTED" on the prompt line; the cursor change (UpdatePointEntryModeCursor) and the overlay manager's marker.
+- **Fast Point** shares the last point: its default X / Y = +0x17b8 / +0x17c0 (0, 0 from the ctor, then every pick); on success the
+  fields = the point (soft locks), the click -> get_AC_point = the point, the soft locks released.
+- Ours / not covered: point entry = this program's geo_need() == 'p' commands through geo_click's generic point path (the commands with
+  their own click handlers - splines, drafting, slice / planes - do not see the locks); Top C-plane, origin 0; lathe layouts (+0x173c).
 
 ## Esc with no function running (decoded 2026-11-14; user report "in mastercam when I hit escape does it unselect everything")
 Ghidra dumps of this pass (scratch, not committed): mastercam.dll FUN_18026ad90, COpMgrTree::PreTranslateMessage, CMastercamApp::Run /

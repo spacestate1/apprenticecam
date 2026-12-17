@@ -227,7 +227,7 @@ static CamOp *child_op(Gen *g, const FbmToolsCtx *c, const uint8_t *rec, const F
     if (!op->nholes) { snprintf(err, errn, "an operation without points"); free(r); cam_op_free(op); return NULL; }
     int sort = rint32(b, 0x20);
     if (sort > 0 && op->nholes > 1) {
-        DsPt *s = calloc((size_t)op->nholes, sizeof *s); for (int i = 0; i < op->nholes; i++) { s[i].x = op->holes[i].x; s[i].y = op->holes[i].y; s[i].z = op->holes[i].z; s[i].id = i; }
+        DsPt *s = calloc((size_t)op->nholes, sizeof *s); for (int i = 0; i < op->nholes; i++) { s[i].x = op->holes[i].x; s[i].y = op->holes[i].y; s[i].z = op->holes[i].z; s[i].id = i; s[i].w[0] = s[i].x; s[i].w[1] = s[i].y; s[i].w[2] = s[i].z; }
         if (sort > 16 || drill_sort_2d(s, op->nholes, sort, tol) < 0) { snprintf(err, errn, "point sorting method %d is NOT PORTED", sort); free(s); free(r); cam_op_free(op); return NULL; }
         Hole *h2 = calloc((size_t)op->nholes + 1, sizeof *h2); int *a2 = calloc((size_t)op->nholes + 1, sizeof *a2);
         for (int i = 0; i < op->nholes; i++) { h2[i] = op->holes[s[i].id]; a2[i] = op->fbm_arc[s[i].id]; }

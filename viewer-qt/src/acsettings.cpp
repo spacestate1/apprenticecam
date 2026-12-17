@@ -40,11 +40,11 @@ AcSettingsDialog::AcSettingsDialog(QWidget *parent) : QDialog(parent) {
     auto *dis = new QPushButton("Disable All", this); dis->setGeometry(du(88, 110, 50, 14)); dis->setToolTip("Turn off all settings");
     connect(en, &QPushButton::clicked, this, [this] { for (auto *b : cb_) if (b) b->setChecked(true); });
     connect(dis, &QPushButton::clicked, this, [this] { for (auto *b : cb_) if (b) b->setChecked(false); });
-    /* 362 "Enable power keys": not ported (greyed) */
+    /* 362 "Enable power keys": fast_data[0xb] (core_ui ac_power_keys; FUN_1800f73c0's power keys, cui_acbar.c acb_key) */
     /* 357 "Default to Fast Point mode": fast_data[10] (mastercam_acinit.c:52 BM_SETCHECK from it, mastercam_acok.c:40 written back on OK;
        FUN_1800f73c0: with it on, digits / '-' / '.' / X / Y / Z start the Fast Point entry - core_ui fp_key) */
     auto *fp = new QCheckBox("Default to Fast Point mode", this); fp->setGeometry(du(7, 134, 153, 12)); fp->setChecked(fp_default_mode != 0); fp_ = fp;
-    auto *pk = new QCheckBox("Enable power keys", this); pk->setGeometry(du(7, 148, 153, 12)); pk->setEnabled(false);
+    auto *pk = new QCheckBox("Enable power keys", this); pk->setGeometry(du(7, 148, 153, 12)); pk->setChecked(ac_power_keys != 0); pk_ = pk;
     auto *ok = new QPushButton("&OK", this); ok->setGeometry(du(48, 177, 36, 18)); ok->setDefault(true);
     auto *cancel = new QPushButton("&Cancel", this); cancel->setGeometry(du(86, 177, 36, 18));
     auto *help = new QPushButton("&Help", this); help->setGeometry(du(124, 177, 36, 18)); help->setEnabled(false);   /* help topic NOT DECODED */
@@ -57,6 +57,7 @@ AcSettingsDialog::AcSettingsDialog(QWidget *parent) : QDialog(parent) {
 void AcSettingsDialog::accept() {
     for (int i = 0; i < ACS_N; i++) if (cb_[i]) ac_snap[i] = cb_[i]->isChecked();
     if (fp_) fp_default_mode = fp_->isChecked();
+    if (pk_) ac_power_keys = pk_->isChecked();
     double st = fabs(atof(ang_->text().toUtf8().constData()));   /* atof, as mcamui */ if (st < 1e-6) st = 1e-6; if (st > 90) st = 90; ac_ang_step = st;
     overlay_dirty = 1;
     QDialog::accept();

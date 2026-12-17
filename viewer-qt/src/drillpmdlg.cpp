@@ -15,6 +15,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QMenu>
+#include <QTimer>
 #include <cstdio>
 
 static void dpm_font(QWidget *w) { QFont f = TextFit::dialogFont(w->font()); w->setFont(f); for (QWidget *c : w->findChildren<QWidget *>()) c->setFont(f); }
@@ -26,6 +27,8 @@ DrillPtMgrDialog::DrillPtMgrDialog(QWidget *parent) : FloatDlg("Drill Point Mana
     tree_ = new QTreeWidget(b); tree_->setGeometry(R(5, 9, 117, 103)); tree_->setHeaderHidden(true); tree_->setRootIsDecorated(false);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) { if (filling_) return; dpm_select(tree_->indexOfTopLevelItem(it)); emit changed(); });
+    connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int) {   /* the label edit ended (FUN_180086aa0) */
+        if (filling_) return; dpm_rename(tree_->indexOfTopLevelItem(it), it->text(0).toUtf8().constData()); it->setFlags(it->flags() & ~Qt::ItemIsEditable); QTimer::singleShot(0, this, [this] { refresh(); }); });
     connect(tree_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) {   /* WM_CONTEXTMENU FUN_1800867f0 */
         if (QTreeWidgetItem *it = tree_->itemAt(p)) dpm_select(tree_->indexOfTopLevelItem(it));
         menu(tree_->viewport()->mapToGlobal(p)); });
@@ -66,6 +69,8 @@ void DrillPtMgrDialog::menu(const QPoint &global) {
         int id = DPM_MENU[k];
         if (!id) { m.addSeparator(); continue; }
         QAction *a = m.addAction(dpm_menu_text(id)); a->setEnabled(dpm_menu_enabled(id) != 0);
+        if (id == 21) { connect(a, &QAction::triggered, this, [this] {   /* Rename: the selected item's label edit (FUN_180087d10) */
+            if (QTreeWidgetItem *it = tree_->currentItem()) { filling_ = true; it->setFlags(it->flags() | Qt::ItemIsEditable); filling_ = false; tree_->editItem(it, 0); } }); continue; }
         connect(a, &QAction::triggered, this, [this, id] { dpm_menu(id); if (id == 12) emit sortOptions(); emit changed(); });
     }
     m.exec(global);

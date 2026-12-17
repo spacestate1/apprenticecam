@@ -745,6 +745,7 @@ int cui_mg_op_group(int i) {
         return 0;
     }
     for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == F.ops[i].id) return F.opgrp[k].tp;
+    if (F.ops[i].made && F.ops[i].opcode == 150 && F.ops[i].raw) { int32_t g; memcpy(&g, F.ops[i].raw + 0x2f4, 4); return g; }   /* a Probe op made here: its record's */
     return 0;
 }
 /* the root machine group op I is in: RetrieveRootMachineGroup(op +0x28c) as list_op_get_prev tests it (DT-1, cui_ops.c prev_op_source) -
@@ -933,6 +934,7 @@ void mg_project_replay(FILE *f) {
    and UpdateSystemFromGroup(1, the arrow's machine group) makes that group the active one (l.4637-4639). The op row, a group row,
    Properties and its pages do not move the arrow */
 void mg_arrow_after_op(int i) {
+    if (loaded) probenew_arrow(i);                      /* where a new Probe op goes (cui_probenew.c) */
     if (!loaded || !F.lgrp) return;
     int32_t tp = cui_mg_op_group(i), mid = tp > 0 ? mg_root(tp) : 0;
     if (mid > 0 && mid != tp) mg_switch(mid, tp);

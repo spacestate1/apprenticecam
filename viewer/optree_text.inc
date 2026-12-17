@@ -124,9 +124,12 @@ static void otx_desc(int i, char *out, size_t n) {         /* op_make_descriptio
     }
     snprintf(out, n, "%s", name);
 }
-static const char *SYS_PLANES[7];
-static const char *otx_plane(int id) { return id >= 1 && id <= 7 ? SYS_PLANES[id - 1] : "?"; }   /* the part's SystemPlanes
-                                       names (levels_ui.inc); user planes (ids > 7) are not read: "?" */
+static void otx_plane(const char *what, int id, char *out, size_t n) {   /* InitTvOpText (decomp/opman_tree_all.c l.4144-4216): "[WCS" / "[Tplane", then,
+                                       when GetPlanePtrByID finds the plane, ": " + its name ("?" when the name is empty), "]". The Tplane's text is
+                                       GetPlaneDescription(id, 0, 0, 0, NULL) = the name. The part's user planes (ids > 7): cui_planes.c planes_restore_part */
+    if (!plane_exists(id)) { snprintf(out, n, "[%s]", what); return; }
+    const char *nm = plane_name(id); snprintf(out, n, "[%s: %s]", what, nm[0] ? nm : "?");
+}
 static void otx_op_row(int i, char *out, size_t n) {
     const Op *o = &F.ops[i]; char d[128]; otx_desc(i, d, sizeof d);
     /* InitTvOpText: GetPlanePtrByID(op +0x738) / (op +0x5d8) = record 0x7a0 / 0x640, the op's WCS / Tplane op_view plane ids.
@@ -136,7 +139,8 @@ static void otx_op_row(int i, char *out, size_t n) {
     CamOp *c = o->raw ? NULL : otx_camop(i);
     int wcs = o->raw ? otx_s16(o, 0x7a0) : c && c->p.wcs > 0 ? c->p.wcs : 1;
     int tpl = o->raw ? otx_s16(o, 0x640) : c && c->p.tplane_rec_id > 0 ? c->p.tplane_rec_id : c && c->p.tplane > 0 ? c->p.tplane : 1;
-    snprintf(out, n, "%d - %s - [WCS: %s] - [Tplane: %s]%s%s", i + 1, d, otx_plane(wcs), otx_plane(tpl), o->comment[0] ? " - " : "", o->comment);
+    char pw[200], pt[200]; otx_plane("WCS", wcs, pw, sizeof pw); otx_plane("Tplane", tpl, pt, sizeof pt);
+    snprintf(out, n, "%d - %s - %s - %s%s%s", i + 1, d, pw, pt, o->comment[0] ? " - " : "", o->comment);
 }
 static void otx_params_row(int i, char *out, size_t n) {
     const Op *o = &F.ops[i]; int wo = o->raw ? otx_s16(o, 0x66a) : -1;

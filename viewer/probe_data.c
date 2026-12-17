@@ -4,12 +4,14 @@
  * PP_prgProgram / PP_prpPropCollection function (Renishaw Productivity+ 2.1.0.26, Ghidra dumps ~/mastercam-re/work/probe/dump/,
  * type libraries work/probe/tlbdump/) or mcprobe.dll (dump/mcprobe_all.c). */
 #include "probe_data.h"
+#include "probe_regen.h"
 
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <zlib.h>
 
 /* ---------------------------------------------------------------- small helpers */
@@ -340,6 +342,20 @@ int prb_prop_reg(uint32_t stype, uint32_t pid, uint32_t *parent, int32_t *name_i
     return 0;
 }
 
+int prb_prop_reg_item(uint32_t stype, int k, uint32_t *pid, uint32_t *parent, int32_t *name_id, int *dtype) {
+    for (size_t c = 0; c < sizeof prb_reg_classes / sizeof *prb_reg_classes; c++) {
+        if (prb_reg_classes[c].type != stype) continue;
+        if (k < 0 || k >= prb_reg_classes[c].n) return 0;
+        const PrbRegRow *r = &prb_reg_rows[prb_reg_classes[c].first + k];
+        if (pid) *pid = r->id;
+        if (parent) *parent = r->parent;
+        if (name_id) *name_id = r->name;
+        if (dtype) *dtype = r->dtype;
+        return 1;
+    }
+    return 0;
+}
+
 int prb_enum_count(uint32_t stype, uint32_t pid) {
     int n = 0;
     for (size_t i = 0; i < sizeof prb_enum_rows / sizeof *prb_enum_rows; i++) n += prb_enum_rows[i].type == stype && prb_enum_rows[i].id == pid;
@@ -564,7 +580,7 @@ char *prb_statements_build(const PrbStatement *top, int ntop) {
 }
 
 static void free_one(PrbStatement *s) {
-    free(s->name); free(s->extra); free(s->props_line); prb_props_free(s->props, s->nprops);
+    free(s->name); free(s->extra); free(s->props_line); free(s->gcode_text); prb_props_free(s->props, s->nprops);
     for (int k = 0; k < s->nkids; k++) free_one(&s->kids[k]);
     free(s->kids);
 }
@@ -577,6 +593,13 @@ int prb_statement_count(const PrbStatement *top, int ntop) {
 }
 
 /* ---------------------------------------------------------------- op text + archive (mcprobe CProbeInterface::Serialize) */
+static PrbStatement *gcode_find(PrbStatement *s, int n, uint32_t id) {
+    for (int i = 0; i < n; i++) {
+        if (s[i].gcode && s[i].id == id) return &s[i];
+        PrbStatement *r = gcode_find(s[i].kids, s[i].nkids, id); if (r) return r;
+    }
+    return NULL;
+}
 static int parse_op_text(PrbOp *op, char *err, size_t errn) {
     char *u8 = u16_to_u8(op->bytes, op->nbytes);
     if (!u8) { seterr(err, errn, "op %d: text is not UTF-16LE", op->op_id); return -1; }
@@ -601,6 +624,15 @@ static int parse_op_text(PrbOp *op, char *err, size_t errn) {
         if (parse_text(l->plain, &l->top, &l->ntop, &l->tail, err, errn)) rc = -1;
     }
     free(v);   /* the strings now belong to the lines */
+    for (int i = 0; i < n; i++) {                                   /* RENGCODE_START<id> / text / RENGCODE_END */
+        unsigned id;
+        if (op->lines[i].rencds || sscanf(op->lines[i].text, "RENGCODE_START%u", &id) != 1) continue;
+        PrbStatement *g = NULL; Sb b = { 0 };
+        for (int k = 0; k < i && !g; k++) if (op->lines[k].rencds) g = gcode_find(op->lines[k].top, op->lines[k].ntop, id);
+        for (int k = i + 1; k < n && strcmp(op->lines[k].text, "RENGCODE_END"); k++) { if (k > i + 1) sb_cat(&b, "\r\n"); sb_cat(&b, op->lines[k].text); }
+        char *t = sb_take(&b);
+        if (g && !g->gcode_text) g->gcode_text = t; else free(t);
+    }
     return rc;
 }
 
@@ -734,6 +766,7 @@ static int prop_unit_of(uint32_t stype, const PrbProp *p) {
     default: return PRB_UNIT_NONE;
     }
 }
+int prb_type_prop_unit(uint32_t stype, const PrbProp *p) { return prop_unit_of(stype, p); }
 int prb_prop_unit(const PrbProp *p) { return prop_unit_of(unit_ctx_type, p); }
 
 static char **res_str; static int32_t *res_id; static int nres = -1;
@@ -941,15 +974,17 @@ static int prb_tol_set(PrbProp *p, const char *text, char *err, size_t errn) {
 }
 
 /* the new value TEXT (a number; an enum's value in decimal; a position "x;y;z" or "x,y,z"; a string as typed; a tolerance field
-   "E:upper|lower|value=V") written into the token as PP_prpPropCollection writes it: numbers FUN_18001ad20 precision 4, ENUM "%x",
+   "E:upper|lower|value=V") written into the token as PP_prpPropCollection writes it: numbers FUN_18001ad20 precision 4 (lengths of an inch
+   statement 5: oracle inch_digits), ENUM "%x",
    LONG "%d", POSITION "%s;%s;%s" (FUN_180040700); strings prb_string_set, tolerances prb_tol_set (above) */
-int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t errn) {
-    char buf[256]; char *e;
+int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t errn) { return prb_prop_set_unit(p, stype, PRB_UNITMODE_METRIC, text, err, errn); }
+int prb_prop_set_unit(PrbProp *p, uint32_t stype, int unit_mode, const char *text, char *err, size_t errn) {
+    char buf[256]; char *e; int inch = unit_mode == PRB_UNITMODE_IMPERIAL && prop_unit_of(stype, p) == PRB_UNIT_LENGTH;
     if (!prb_prop_editable(p)) { snprintf(err, errn, "property 0x%x is read-only here", p ? p->id : 0); return -1; }
     switch (p->type) {
     case PRB_DT_LINEAR: case PRB_DT_DOUBLE: case PRB_DT_ANGLE: {
         double v = strtod(text, &e); if (e == text) goto bad;
-        prb_number(buf, sizeof buf, v, 4); p->num = strtod(buf, NULL); break; }
+        prb_number(buf, sizeof buf, v, 4 + inch); p->num = v; break; }   /* all digits kept in memory (SetPropertyDouble 180048b00); only the text is cut */
     case PRB_DT_LONG: {
         long long v = strtoll(text, &e, 10); if (e == text) goto bad;
         snprintf(buf, sizeof buf, "%lld", v); p->ival = v; break; }
@@ -964,7 +999,7 @@ int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t
     case PRB_DT_POSITION: {
         double v[3]; const char *a = text; char c[3][64];
         for (int q = 0; q < 3; q++) { v[q] = strtod(a, &e); if (e == a) goto bad; a = e; while (*a == ',' || *a == ';' || *a == ' ') a++; }
-        for (int q = 0; q < 3; q++) { prb_number(c[q], sizeof c[q], v[q], 4); p->v[q] = strtod(c[q], NULL); }
+        for (int q = 0; q < 3; q++) { prb_number(c[q], sizeof c[q], v[q], 4 + inch); p->v[q] = v[q]; }
         snprintf(buf, sizeof buf, "%s;%s;%s", c[0], c[1], c[2]); break; }
     default: goto bad;
     }
@@ -972,6 +1007,10 @@ int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t
     return 0;
 bad:
     snprintf(err, errn, "'%s' is not a value of property 0x%x", text, p->id); return -1;
+}
+void prb_prop_set_string(PrbProp *p, const char *text) {
+    Sb b = { 0 }; pd_escape(&b, text);
+    free(p->raw); p->raw = sb_take(&b); free(p->str); p->str = xstrdup(text);
 }
 /* statement NAME of op OP_ID (first in program order) */
 static PrbStatement *find_stmt(PrbStatement *s, int n, const char *name) {
@@ -1023,8 +1062,8 @@ static int pl_isvis(PrbStatement *s, uint32_t id) { PrbProp *p = pl_prop(s, id);
 static void pl_walk(PrbStatement *s, int n, PrbStatement **all, int *na, int max) {
     for (int i = 0; i < n; i++) { if (*na < max) all[(*na)++] = &s[i]; pl_walk(s[i].kids, s[i].nkids, all, na, max); }
 }
-static PrbStatement *pl_named(PrbStatement **all, int na, const char *name) {  /* FUN_18008b9b0 by name */
-    for (int i = 0; i < na; i++) if (all[i]->name && name && !strcmp(all[i]->name, name)) return all[i];
+static PrbStatement *pl_named(PrbStatement **all, int na, const char *name) {  /* FUN_18008b9b0 / FUN_18008b8e0: the lower-cased name map; unnamed statements (If, Then, ...) are not in it */
+    for (int i = 0; i < na; i++) if (all[i]->name && all[i]->name[0] && name && !strcasecmp(all[i]->name, name)) return all[i];
     return NULL;
 }
 static double pl_pow10(int p) { double r = 1.0, b = 10.0; unsigned u = (unsigned)p; for (;;) { if (u & 1) r *= b; u >>= 1; if (!u) break; b *= b; } return r; }
@@ -1042,7 +1081,7 @@ static int pl_axes(PrbStatement *t, int f[6]) {
         a = pl_prop(t, 7); b = pl_prop(t, 8);
         if (!a || !b || a->type != PRB_DT_POSITION || b->type != PRB_DT_POSITION) return 0;
         double e[3], L = 0; for (int i = 0; i < 3; i++) { e[i] = b->v[i] - a->v[i]; L += e[i] * e[i]; }
-        L = sqrt(L); if (L == 0) return 0;
+        L = sqrt(L); if (L == 0) return 1;                        /* P1 == P2: the Point is in error, its vector stays (0, 0, 0) */
         for (int i = 0; i < 3; i++) f[i] = pl_gt0(fabs(e[i] / L), p) ? -1 : 0;
         return 1; }
     case 0x10070000: {   /* Web / Pocket FUN_18013bb00: 0x1b on; x / y = |v.x| / |v.y| > 0, both when +0x36c (prop 0x12) == 2;
@@ -1050,15 +1089,25 @@ static int pl_axes(PrbStatement *t, int f[6]) {
         a = pl_prop(t, 0x21); b = pl_prop(t, 0x22);
         if (!a || !b || a->type != PRB_DT_POSITION || b->type != PRB_DT_POSITION) return 0;
         double e[3], L = 0; for (int i = 0; i < 3; i++) { e[i] = b->v[i] - a->v[i]; L += e[i] * e[i]; }
-        L = sqrt(L); if (L == 0) return 0;
+        L = sqrt(L); f[5] = -1; if (L == 0) return 1;             /* P1 == P2: in error, v stays (0, 0, 0) */
         double v0 = -e[1] / L, v1 = e[0] / L; int ends2 = pl_lv(t, 0x12) == 2;
-        f[5] = -1;
         if (pl_gt0(fabs(v0), p)) { f[0] = -1; if (ends2) f[1] = -1; }
         if (pl_gt0(fabs(v1), p)) { f[1] = -1; if (ends2) f[0] = -1; }
         return 1; }
     case 0x10030000: f[0] = f[1] = -1; return 1;                 /* Arc FUN_1801244e0 */
     case 0x12010000: case 0x12030000: case 0x10090000: case 0x100A0000: return 1;   /* FUN_180054800: all 0 */
-    default: return 0;   /* Plane FUN_18012c650 (its +0x428 normal): NOT DECODED here */
+    case 0x10040000: {   /* Plane FUN_18012c650: x / y / z = |n| > 0; 0x19..0x1b = the normal is 60..120 degrees from that axis */
+        double n[3], c[3]; char e[200];
+        int rc = prb_plane_geo(t, n, c, e, sizeof e);
+        if (rc <= 0) return rc == 0;                             /* an invalid Plane: |+0x428| = 0, all 0 */
+        double l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int i = 0; i < 3; i++) {
+            double an = acos(fmax(-1, fmin(1, n[i] / l))) * 180.0 / 3.141592653589793;
+            f[i] = pl_gt0(fabs(n[i]), p) ? -1 : 0;
+            f[3 + i] = pl_rnd(60.0, 4) - pl_rnd(an, 4) > 0.5e-4 || pl_rnd(an, 4) - pl_rnd(120.0, 4) > 0.5e-4 ? 0 : -1;
+        }
+        return 1; }
+    default: return 0;
     }
 }
 
@@ -1080,23 +1129,48 @@ static void pl_ro(PrbStatement *s, uint32_t id, int on) {        /* IrenProperty
 }
 static const char *pl_str(PrbStatement *s, uint32_t id) { PrbProp *p = pl_prop(s, id); return p ? (p->str ? p->str : p->raw) : NULL; }
 
-/* FUN_1801ebe90's Cycle copy (l.~300470 / ~300650): P = the statement whose id is F +0x44 (F = the statement prop 5 names; what +0x44
-   holds: NOT DECODED); when P is a Cycle and the original 0xd is 2 or 3, SetString(0x1f, Cycle 0x28) and 0x20 = FUN_18003cd40(0x1f)
-   (the CS manager's WCS text of that name, FUN_1800f91d0: NOT DECODED here); 0xb == 5 and original 0xd == 2 also 0x1d / 0x1e. Ported
-   only where it changes nothing: every Cycle of the op names (0x28) what 0x1f (and 0x1d) already hold - then whichever statement P
-   is, the copy rewrites the same text (the load's own 0x1e / 0x20 refresh from 0x1d / 0x1f, LAB_1801eccf4, keeps the stored WCS text
-   as the oracle cases show). Otherwise 0 = refused. When no Cycle is in the op, P is not a Cycle and FUN_1801ebe90 looks the name up
-   in the probe database (type 0x120e0000, +0x298): NOT DECODED, refused */
-static int pl_cycle_copy_noop(PrbStatement *s, PrbStatement **all, int na, int64_t b, int64_t d0) {
-    if (d0 != 2 && d0 != 3) return 1;
-    const char *f1 = pl_str(s, 0x1f), *f2 = pl_str(s, 0x1d); int nc = 0;
-    for (int i = 0; i < na; i++) {
-        if (all[i]->type != 0x12010000) continue;
-        const char *c = pl_str(all[i], 0x28); nc++;
-        if (!c || !f1 || strcmp(c, f1)) return 0;
-        if (b == 5 && d0 == 2 && (!f2 || strcmp(c, f2))) return 0;
-    }
-    return nc > 0;
+static PrbStatement *pl_parent(PrbStatement **all, int na, const PrbStatement *s) {     /* the statement +0x44 names (SetParentId FUN_180041450), NULL = the program */
+    for (int i = 0; i < na; i++) if (s >= all[i]->kids && s < all[i]->kids + all[i]->nkids) return all[i];
+    return NULL;
+}
+/* FUN_1801ebe90's Cycle copy (l.~300470 / ~300650): F = the statement prop 5 names, P = its parent (FUN_18003cd30: +0x44). P a Cycle and
+   the original 0xd 2 or 3: SetString(0x1f, Cycle 0x28) and its WCS text 0x20 (FUN_18003cd40; 0x1e / 0x20 are not saved and not
+   kept here); 0xb == 5 and original 0xd == 2 also 0x1d / 0x1e. P not a Cycle: only a Custom Macro F (0x120E0000, +0x298) gives a
+   name - NOT DECODED, 0 = refused */
+static int pl_cycle_copy(PrbStatement *s, PrbStatement **all, int na, int64_t b, int64_t d0) {
+    PrbStatement *f = pl_named(all, na, pl_str(s, 5)); if (!f) return 1;
+    PrbStatement *c = pl_parent(all, na, f);
+    if (!c || c->type != 0x12010000) return f->type != 0x120E0000;
+    const char *cs = pl_str(c, 0x28);
+    if (!cs || (d0 != 2 && d0 != 3)) return 1;
+    PrbProp *q = pl_prop(s, 0x1f); if (q) prb_prop_set_string(q, cs);
+    if (b == 5 && d0 == 2 && (q = pl_prop(s, 0x1d))) prb_prop_set_string(q, cs);
+    return 1;
+}
+
+/* the Plane's regeneration (FUN_1801306f0) as far as its saved properties go: 0x10 = the normal, 0x11 = the centre, both read-only;
+   0x13 (direction): type 3, or a normal within 75 degrees of +Z -> 5 and read-only; else item 5 is taken out (5 -> 1). 0 = NOT DECODED */
+static void pl_setpos(PrbStatement *s, uint32_t id, const double v[3]) {
+    PrbProp *p = pl_prop(s, id); if (!p || (p->type != PRB_DT_POSITION && p->type != PRB_DT_VECTOR)) return;
+    char c[3][64], b[200];
+    int inch = s->unit_mode == PRB_UNITMODE_IMPERIAL && prop_unit_of(s->type, p) == PRB_UNIT_LENGTH;
+    int same = 1;
+    for (int i = 0; i < 3; i++) { prb_number(c[i], sizeof c[i], v[i], 4 + inch); if (strtod(c[i], NULL) != p->v[i]) same = 0; }
+    if (same) return;                                /* the setters do nothing for a change below the tolerance (SetPropertyDouble 180048b00): a 0 does not become -0 */
+    for (int i = 0; i < 3; i++) p->v[i] = strtod(c[i], NULL);
+    snprintf(b, sizeof b, "%s;%s;%s", c[0], c[1], c[2]);
+    free(p->raw); p->raw = xstrdup(b);
+}
+static int pl_plane(PrbStatement *s, double n[3], char *err, size_t errn) {
+    double c[3];
+    pl_ro(s, 0x10, 1); pl_ro(s, 0x11, 1);
+    int rc = prb_plane_geo(s, n, c, err, errn);
+    if (rc <= 0) { n[0] = n[1] = n[2] = 0; return rc == 0; }
+    pl_setpos(s, 0x10, n); pl_setpos(s, 0x11, c);
+    double l = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), an = l > 0 ? acos(n[2] / l) * 180.0 / 3.141592653589793 : 0;
+    if (pl_lv(s, 5) == 3 || !(pl_rnd(an, 4) - pl_rnd(75.0, 4) > 0.5e-4)) { pl_setlong(s, 0x13, 5); pl_ro(s, 0x13, 1); }
+    else { pl_ro(s, 0x13, 0); if (pl_lv(s, 0x13) == 5) pl_setlong(s, 0x13, 1); }
+    return 1;
 }
 
 /* the Update handler FUN_1801ebe90 on (0x80, load): FUN_1801e6440 (prop 0xd from 0xb), FUN_1801e9bc0 (axis properties). 0 = refused */
@@ -1106,7 +1180,7 @@ static int pl_update(PrbStatement *s, PrbStatement **all, int na) {
     else if (b == 4) { if (d == 0 || d == 3 || d == 4) pl_setlong(s, 0xd, 2); }  /* +0x2ac 0 */
     else if (b == 2 || b == 3 || b == 5) pl_setlong(s, 0xd, 2);
     else return 0;
-    if ((b == 1 || b == 5) && !pl_cycle_copy_noop(s, all, na, b, d0)) return 0;
+    if ((b == 1 || b == 5) && !pl_cycle_copy(s, all, na, b, d0)) return 0;
     if (b == 1) { pl_ro(s, 0x20, d0 == 3); pl_ro(s, 0x1e, 0); }      /* FUN_1801ebe90 0xb == 1: 0x20 +0x108(orig 0xd == 3), 0x1e +0x108(0) */
     if (b == 5) {
         /* FUN_1801e9bc0 0xb == 5 (l.299931-300050): T = the statement prop 5 names (FUN_18008b9b0); its slot 75 gives a / b / c for
@@ -1117,10 +1191,10 @@ static int pl_update(PrbStatement *s, PrbStatement **all, int na) {
         int f[6] = { 0 };
         PrbProp *n = pl_prop(s, 5);
         PrbStatement *t = n ? pl_named(all, na, n->str ? n->str : n->raw) : NULL;
-        if (t && !pl_axes(t, f)) return 0;                          /* Plane FUN_18012c650 (regenerates the Plane): NOT DECODED */
+        if (t && !pl_axes(t, f)) return 0;                          /* a feature class whose slot 75 is not ported */
         f[0] = f[1] = f[2] = 0;
         pl_ro(s, 0x19, 0); pl_ro(s, 0x1a, 0); pl_ro(s, 0x1b, 0);
-        if (f[3] || f[4]) return 0;
+        if ((f[3] != 0) != (f[4] != 0)) return 0;                     /* the CS 0x1d's rotation decides: the planes are not known here */
         if ((f[3] != 0) + (f[4] != 0) + (f[5] != 0) == 1) {
             uint32_t id = f[3] ? 0x19 : f[4] ? 0x1a : 0x1b;
             pl_setlong(s, id, 2); pl_ro(s, id, 1);
@@ -1148,10 +1222,90 @@ static int pl_update(PrbStatement *s, PrbStatement **all, int na) {
     return 1;
 }
 
-int prb_op_renishaw_load(PrbOp *op, char *err, size_t errn) {
-    PrbStatement *all[512]; int na = 0;
-    for (int l = 0; l < op->nlines; l++) if (op->lines[l].rencds) pl_walk(op->lines[l].top, op->lines[l].ntop, all, &na, 512);
-    for (int i = 0; i < na; i++) {
+/* EndTransaction: each property's visibility rule. 0 = a control property is not stored */
+static int pl_rules(PrbStatement *s, char *err, size_t errn) {
+    for (size_t r = 0; r < sizeof prb_vis_rules / sizeof prb_vis_rules[0]; r++) {
+        const PrbVisRule *v = &prb_vis_rules[r];
+        if (v->type != s->type || !pl_prop(s, v->prop)) continue;
+        int64_t c[5]; int ok = 1;
+        for (int k = 0; k < v->nctrl; k++) ok &= pl_long(s, (uint32_t)v->ctrl[k], &c[k]);
+        /* Position Reference 0x120C0000 prop 3 and Reference 0x120D0000 prop 4: the control (2 / 3, what the named statement offers) is
+           not saved; without a name (prop 1) it has the init value and the property stays as read */
+        const char *nm = !ok && (s->type == 0x120C0000 || s->type == 0x120D0000) ? pl_str(s, 1) : NULL;
+        if (!ok && nm && !nm[0]) continue;
+        if (!ok) { snprintf(err, errn, "statement %s: a control property of 0x%x's rule is not stored (NOT DECODED)",
+                            s->name ? s->name : "", v->prop); return 0; }
+        int vis = 0;
+        for (int row = 0; row < v->nrows && !vis; row++) {
+            int m = 1; for (int k = 0; k < v->nctrl; k++) m &= v->vals[row][k] == -1 || v->vals[row][k] == c[k];
+            vis = m;
+        }
+        pl_vis(s, v->prop, vis);
+    }
+    return 1;
+}
+
+/* GenerateToolPath writes its computed properties back (SetDouble +0x100, SetPosition +0x110): Arc 9 / 0x22, Line 9 / 0x14 (FUN_1801210f0),
+   2D Corner 0x18 / 0x22 / 0x23 (1801063f0, 180108890), 3D Corner 0xb, Web / Pocket 0x17 ... Only properties in the text are kept. */
+static void pl_value(void *u, uint32_t sid, uint32_t prop, const double *v, int n) {
+    PrbStatement *s = u; PrbProp *p = pl_prop(s, prop); if (!p || sid != s->id) return;
+    if (p->type == PRB_DT_POSITION || p->type == PRB_DT_VECTOR) { if (n == 3) pl_setpos(s, prop, v); return; }
+    if (p->type == PRB_DT_LONG) { pl_setlong(s, prop, (long)v[0]); return; }
+    if (p->type != PRB_DT_LINEAR && p->type != PRB_DT_DOUBLE && p->type != PRB_DT_ANGLE) return;
+    char b[64]; prb_number(b, sizeof b, v[0], 4 + (s->unit_mode == PRB_UNITMODE_IMPERIAL && prop_unit_of(s->type, p) == PRB_UNIT_LENGTH));
+    free(p->raw); p->raw = xstrdup(b); p->num = strtod(b, NULL);
+}
+static void pl_compute(const PrbArchive *a, PrbStatement *s, int n, PrbStatement *up, PrbStatement *cycle) {
+    for (int i = 0; i < n; i++) {
+        PrbStatement *t = &s[i]; PmvSink k = { t, NULL, pl_value }; char e[200];
+        if ((t->type >> 24) == 0x10 && t->type != 0x10040000) prb_statement_validate(a, t, up, cycle, &k, e, sizeof e);   /* a Plane: pl_plane */
+        pl_compute(a, t->kids, t->nkids, t, t->type == 0x12010000 ? t : cycle);
+    }
+}
+
+/* the Calibration's handler FUN_180175190 on load, for a touch trigger probe: what can be calibrated with the artefact (FUN_180170ce0), the
+   children's order (FUN_1801732e0: a Sphere measures the length before the radius), the visible properties and the steps used
+   (FUN_180173990), the point counts of macro mode (18016d590, 18016d650), a Sphere's length position (1801710a0) */
+static void pl_calibration(PrbStatement *s) {
+    static const char *can[5] = { "", "236", "123456", "245", "1" }, pref[] = "543261";
+    int art = (int)pl_lv(s, 5), cal = (int)pl_lv(s, 9), loc = (int)pl_lv(s, 0x14); if (art < 1 || art > 4) return;
+    if (!strchr(can[art], '0' + cal)) for (const char *p = pref; *p; p++) if (strchr(can[art], *p)) { cal = *p - '0'; pl_setlong(s, 9, cal); break; }
+    if (s->nkids == 8) {
+        static const uint32_t ord[2][4] = { { 0x14020000, 0x14030000, 0x14040000, 0x12030000 }, { 0x14020000, 0x14040000, 0x12030000, 0x14030000 } };
+        for (int i = 0; i < 4; i++) for (int j = 4 + i + 1; j < 8 && s->kids[4 + i].type != ord[art == 3][i]; j++) if (s->kids[j].type == ord[art == 3][i]) {
+            PrbStatement t = s->kids[j]; memmove(&s->kids[5 + i], &s->kids[4 + i], sizeof t * (size_t)(j - 4 - i)); s->kids[4 + i] = t; }
+    }
+    int off = cal >= 2 && cal <= 5, rad = cal == 3 || cal == 5 || cal == 6, len = cal == 1 || cal == 4 || cal == 5, ring = art < 3, any = off || rad;
+    pl_vis(s, 0x14, off); pl_vis(s, 0x13, any); pl_vis(s, 6, any); pl_vis(s, 7, ring && any);
+    pl_vis(s, 0x1e, off && loc == 1); pl_vis(s, 0x1f, off && loc == 1);
+    pl_vis(s, 0xf, any && ring); pl_vis(s, 0x10, any && ring && pl_lv(s, 0xf) == 2); pl_vis(s, 0xe, any && ring);
+    pl_vis(s, 0x1a, len && art != 3);                                  /* 0x12, 0x17 .. 0x19 keep theirs: program flag DAT_180433ea0 == 0 */
+    /* run by every edit, not by the creation: a Calibration without diameter, safety plane and positions has not been edited */
+    PrbProp *D = pl_prop(s, 6), *H = pl_prop(s, 4), *C = pl_prop(s, 0x13), *L = pl_prop(s, 0x1a);
+    int edited = !D || !H || !C || !L || D->num != 0 || H->num != 0 || C->v[0] != 0 || C->v[1] != 0 || C->v[2] != 0 || L->v[0] != 0 || L->v[1] != 0 || L->v[2] != 0 || art != 2 || cal != 5;
+    if (edited && pl_lv(s, 0x12) == 1) { static const int64_t n[3] = { 4, 12, 1 }; for (uint32_t k = 0; k < 3; k++) { if (k < 2 || art == 3) { pl_setlong(s, 0x17 + k, n[k]); pl_ro(s, 0x17 + k, 1); } } }
+    if (art == 3) { PrbProp *p = pl_prop(s, 0x13), *d = pl_prop(s, 6); if (p && d) { double v[3] = { p->v[0], p->v[1], d->num * 0.5 + p->v[2] }; pl_setpos(s, 0x1a, v); } }
+    for (int i = 0; i < s->nkids; i++) { PrbStatement *k = &s->kids[i];
+        int on = k->type == 0x14010000 ? off && loc == 1 : k->type == 0x14020000 ? off : k->type == 0x14030000 ? rad : k->type == 0x14040000 ? len :
+                 k->type == 0x12030000 ? len && i > 0 && s->kids[i - 1].type == 0x14040000 : 0;
+        pl_setlong(k, 0x87, on); }
+}
+
+/* 1 = an Update of a Calibration: Renishaw's own set-up of it (FUN_18016fb10 ..), saved as created. What its load of a stored Calibration does
+   with them: no stored op to compare, left as they are */
+static int pl_calib_update(PrbStatement **all, int nop, const PrbStatement *s) {
+    if (s->type != 0x12030000) return 0;
+    for (int i = 0; i < nop; i++) if (all[i]->type == 0x14000000 && s >= all[i]->kids && s < all[i]->kids + all[i]->nkids) return 1;
+    return 0;
+}
+int prb_op_renishaw_load(PrbOp *op, char *err, size_t errn) { return prb_op_renishaw_load2(NULL, op, err, errn); }
+int prb_op_renishaw_load2(const PrbArchive *a, PrbOp *op, char *err, size_t errn) {
+    PrbStatement *all[4096]; int nop = 0, na;
+    for (int l = 0; l < op->nlines; l++) if (op->lines[l].rencds) pl_walk(op->lines[l].top, op->lines[l].ntop, all, &nop, 4096);
+    na = nop;                                                       /* names are program wide: the other ops' statements follow */
+    for (int k = 0; a && k < a->nops; k++) if (a->ops[k].op_id != op->op_id) for (int l = 0; l < a->ops[k].nlines; l++)
+        if (a->ops[k].lines[l].rencds) pl_walk(a->ops[k].lines[l].top, a->ops[k].lines[l].ntop, all, &na, 4096);
+    for (int i = 0; i < nop; i++) {
         PrbStatement *s = all[i];
         int measured = (s->type >> 24) == 0x10;
         if (measured) {                                             /* FUN_1801359c0 on 0x80: premove / retract hidden */
@@ -1166,9 +1320,11 @@ int prb_op_renishaw_load(PrbOp *op, char *err, size_t errn) {
             if (a && b && a->type == b->type && strcmp(a->raw, b->raw)) {
                 free(b->raw); b->raw = xm(strlen(a->raw) + 1); memcpy(b->raw, a->raw, strlen(a->raw) + 1); b->num = a->num; }
             break; }
+        case 0x14000000: pl_calibration(s); break;
         case 0x10010000: pl_vis(s, 0xb, 0); break;                  /* Point FUN_180131610 */
         case 0x10030000: {                                          /* Arc FUN_180114c00 */
             pl_vis(s, 0x10, 0); pl_setlong(s, 0x10, 1); pl_vis(s, 0x1b, 0);
+            pl_ro(s, 0x22, pl_lv(s, 0xf) == 3);                         /* the radius of "Start and End" is computed */
             if (pl_lv(s, 0xf) == 1 && pl_isvis(s, 0xc) && pl_lv(s, 0xc) == 2 && pl_lv(s, 5) == 1) pl_setlong(s, 5, 2);
             break; }
         case 0x10040000: {                                          /* Plane FUN_18012aba0 */
@@ -1176,6 +1332,7 @@ int prb_op_renishaw_load(PrbOp *op, char *err, size_t errn) {
             if (pl_lv(s, 5) == 3) { if (pl_lv(s, 0xf) == 3) pl_setlong(s, 0xf, 2); }
             else if (pl_lv(s, 6) == 3) pl_setlong(s, 6, 2);
             pl_vis(s, 0x12, 0);
+            double n[3]; if (!pl_plane(s, n, err, errn)) return -1;
             break; }
         case 0x10070000: {                                          /* Web / Pocket FUN_180138830 */
             pl_vis(s, 0x1a, 0); pl_vis(s, 0xb, 0); pl_setlong(s, 0xb, 1); pl_vis(s, 0x2e, 0); pl_vis(s, 0x2f, 0);
@@ -1184,26 +1341,13 @@ int prb_op_renishaw_load(PrbOp *op, char *err, size_t errn) {
             break; }
         case 0x10090000: pl_vis(s, 6, 0); break;                    /* Side FUN_1801334b0 */
         case 0x12030000:
-            if (!pl_update(s, all, na)) { snprintf(err, errn, "Update %s: load step NOT DECODED (prop 0xb %lld)", s->name ? s->name : "",
+            if (!pl_calib_update(all, nop, s) && !pl_update(s, all, na)) { snprintf(err, errn, "Update %s: load step NOT DECODED (prop 0xb %lld)", s->name ? s->name : "",
                                                    (long long)pl_lv(s, 0xb)); return -1; }
             break;
         }
     }
-    for (int i = 0; i < na; i++)                                     /* EndTransaction: the visibility rules */
-        for (size_t r = 0; r < sizeof prb_vis_rules / sizeof prb_vis_rules[0]; r++) {
-            const PrbVisRule *v = &prb_vis_rules[r];
-            if (v->type != all[i]->type || !pl_prop(all[i], v->prop)) continue;
-            int64_t c[5]; int ok = 1;
-            for (int k = 0; k < v->nctrl; k++) ok &= pl_long(all[i], (uint32_t)v->ctrl[k], &c[k]);
-            if (!ok) { snprintf(err, errn, "statement %s: a control property of 0x%x's rule is not stored (NOT DECODED)",
-                                all[i]->name ? all[i]->name : "", v->prop); return -1; }
-            int vis = 0;
-            for (int row = 0; row < v->nrows && !vis; row++) {
-                int m = 1; for (int k = 0; k < v->nctrl; k++) m &= v->vals[row][k] == -1 || v->vals[row][k] == c[k];
-                vis = m;
-            }
-            pl_vis(all[i], v->prop, vis);
-        }
+    if (a && a->db) for (int l = 0; l < op->nlines; l++) if (op->lines[l].rencds) pl_compute(a, op->lines[l].top, op->lines[l].ntop, NULL, NULL);
+    for (int i = 0; i < nop; i++) if (!pl_calib_update(all, nop, all[i]) && !pl_rules(all[i], err, errn)) return -1;   /* EndTransaction: the visibility rules */
     return 0;
 }
 
@@ -1238,11 +1382,18 @@ uint8_t *prb_record_body(const PrbArchive *a, const int32_t *ops, int nops, size
    `newop` texts) in the property collection's write order (CMap of 17 buckets, key * 16807 mod 2^31-1). */
 #include "probe_defaults.inc"
 
+/* the types a new statement is built for: every type of the Probing dialog's insert menu + the children Renishaw creates with them
+   (formats/probe_statements.md 1). Tool Setting 0x120B0000 and the Custom Macros 0x120E0000 / 0x12120000 need the chosen macro's
+   file (their properties come from it): NOT DECODED */
 static int pd_known(uint32_t type) {
-    static const uint32_t k[] = { 0x10010000, 0x10030000, 0x10040000, 0x10070000, 0x12010000, 0x10090000, 0x100A0000 };
-    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (k[i] == type) return 1;
+    static const uint32_t no_props[] = { 0x12050000, 0x12070000, 0x13020000, 0x13080000 };   /* classes whose init adds no saved property */
+    for (size_t i = 0; i < sizeof no_props / sizeof no_props[0]; i++) if (no_props[i] == type) return 1;
+    if (type == 0x13010000) return 1;                                             /* Then: prop 1 is not saved */
+    if (type == 0x10090000) return 1;                                             /* Side: none saved */
+    for (size_t i = 0; i < sizeof prb_default_props / sizeof prb_default_props[0]; i++) if (prb_default_props[i].type == type) return 1;
     return 0;
 }
+int prb_new_statement_known(uint32_t type) { return pd_known(type); }
 
 static void pd_escape(Sb *b, const char *s) {       /* FUN_18004e810: '~' -> "\$", '|' -> "\&" */
     for (; *s; s++) { if (*s == '~') sb_cat(b, "\\$"); else if (*s == '|') sb_cat(b, "\\&"); else sb_put(b, s, 1); }
@@ -1292,7 +1443,7 @@ int prb_new_statement(PrbStatement *s, uint32_t type, uint32_t id, const char *n
     char *line = prb_default_props_line(type, unit_mode, probe, plane);
     if (!line) { snprintf(err, errn, "statement type %08X: new-statement defaults NOT DECODED", type); return -1; }
     s->unit_mode = (uint32_t)unit_mode; s->type = type; s->id = id; s->name = xstrdup(name ? name : "");
-    s->props_line = line;
+    s->props_line = line; s->gcode = type == 0x12050000;
     if (prb_props_parse(line, &s->props, &s->nprops, err, errn)) return -1;
     reg_fill(s);
     return 0;
@@ -1312,19 +1463,365 @@ uint32_t prb_new_id(const PrbArchive *a) {
     return mx + 1;
 }
 
-/* Web-Pocket's children (FUN_1801382d0, vtable slot 69, after the creation): CreateStatement(Side, parent, E_INSERT_CHILD_LAST) twice,
-   then End twice; FUN_18013a7d0 names the children "%s%s%d" = parent name + base name + child index from 1. Ids FIRST_ID.. in that
-   order. S = the new Web-Pocket (kids replaced). 0 ok */
-int prb_new_webpocket_children(PrbStatement *s, uint32_t first_id, int unit_mode, char *err, size_t errn) {
-    static const uint32_t kt[4] = { 0x10090000, 0x10090000, 0x100A0000, 0x100A0000 };
-    if (s->type != 0x10070000) { snprintf(err, errn, "not a Web-Pocket"); return -1; }
-    s->kids = calloc(4, sizeof *s->kids); if (!s->kids) abort();
-    s->nkids = 0;
-    for (int k = 0; k < 4; k++) {
-        char nm[160]; snprintf(nm, sizeof nm, "%s%s%d", s->name ? s->name : "", prb_type_key(kt[k]), k + 1);
-        if (prb_new_statement(&s->kids[k], kt[k], first_id + (uint32_t)k, nm, unit_mode, NULL, NULL, err, errn)) return -1;
-        s->nkids++;
+/* ---------------------------------------------------------------------------------------------------------------------------------
+   Inserting a statement (formats/probe_statements.md 4). pi_* work on the op's statement list TOP / NTOP; ids name the statements, 0 =
+   the program itself (Renishaw's -2). PRB_INSERT_*: EprgInsertionLocation 1 before, 2 after, 3 first child, 4 last child. */
+typedef struct { PrbStatement **top; int *ntop; const PrbNewCtx *c; uint32_t next; char *err; size_t errn; } Pi;
+
+static PrbStatement *pi_at(PrbStatement **v, int *n, PrbStatement *up, uint32_t id, PrbStatement **parent, int *idx) {
+    for (int i = 0; i < *n; i++) {
+        if ((*v)[i].id == id) { if (parent) *parent = up; if (idx) *idx = i; return &(*v)[i]; }
+        PrbStatement *r = pi_at(&(*v)[i].kids, &(*v)[i].nkids, &(*v)[i], id, parent, idx);
+        if (r) return r;
     }
+    return NULL;
+}
+static PrbStatement *pi_find(Pi *p, uint32_t id, PrbStatement **parent, int *idx) { return pi_at(p->top, p->ntop, NULL, id, parent, idx); }
+
+/* GetDefaultParentType: IprgProgram +0x2b0 = FUN_1800a5180.. (PP_prgProgram l.99173-99320); 0x12000000 = the program */
+uint32_t prb_default_parent_type(uint32_t t) {
+    switch (t) {
+    case 0x10010000: case 0x10020000: case 0x10030000: case 0x10040000: case 0x10050000: case 0x10060000: case 0x10070000: case 0x10080000:
+    case 0x100B0000: case 0x11010000: case 0x11020000: case 0x11030000: case 0x11040000: case 0x11050000: case 0x11060000: case 0x11070000:
+    case 0x11080000: case 0x12060000: case 0x12080000: case 0x12090000: case 0x12120000: case 0x16040000: case 0x16050000: return 0x12010000;
+    case 0x10090000: case 0x100A0000: return 0x10070000;
+    case 0x12070000: return 0x12060000;
+    case 0x13010000: case 0x13020000: case 0x13030000: return 0x13000000;
+    case 0x14010000: case 0x14020000: case 0x14030000: case 0x14040000: case 0x14050000: case 0x14060000: return 0x14000000;
+    case 0x16010000: case 0x16020000: return 0x16000000;
+    default: return 0x12000000;
+    }
+}
+/* the class's own default parent (vtable slot 49), used when the place refuses the type: FUN_180187b80 the Cycle, FUN_18011adc0 the
+   Web-Pocket, FUN_1800d4720 the program, FUN_18015c6a0 (Then) the If, FUN_1801fc130 (Report's reference) the Report */
+static uint32_t pi_class_parent(uint32_t t) {
+    if ((t >> 24) == 0x13) return t == 0x13010000 ? 0x13000000 : 0x12000000;
+    if ((t >> 24) == 0x14) return 0x12000000;
+    if (t == 0x120C0000) return 0x11030000;                         /* Position Reference FUN_1801f0080: the constructed Circle */
+    if (t == 0x120D0000) return 0x11010000;                         /* Reference FUN_1801f3660: the constructed Point */
+    return prb_default_parent_type(t);
+}
+
+/* vtable slot 11 (+0x58): may HOLDER (NULL = the program) take a TYPE at REF / WHERE. The classes not listed: FUN_1801842a0 = no */
+static int pi_accepts(const PrbStatement *h, uint32_t t, uint32_t ref, int where) {
+    if (!h)                                                         /* CprgProgramStatement FUN_180075c80 */
+        return t == 0x12010000 || t == 0x12030000 || t == 0x12040000 || t == 0x12050000 || t == 0x120A0000 || t == 0x120B0000 ||
+               t == 0x120E0000 || t == 0x120F0000 || t == 0x12100000 || t == 0x12110000 || t == 0x13000000 || t == 0x13070000 ||
+               t == 0x13080000 || t == 0x14000000;
+    switch (h->type) {
+    case 0x12010000: {                                              /* Cycle FUN_1801df550 */
+        uint32_t g = t & 0x1f000000;
+        return g == 0x10000000 || g == 0x11000000 || t == 0x12040000 || t == 0x12060000 || t == 0x12080000 || t == 0x12090000 ||
+               t == 0x12120000 || t == 0x16000000 || t == 0x16030000 || t == 0x16040000 || t == 0x16050000; }
+    case 0x11010000: case 0x11020000: return t == 0x120D0000;       /* constructed Point / Line FUN_180156a40 */
+    case 0x11030000: case 0x11040000: return t == 0x120C0000;       /* constructed Circle / Plane */
+    case 0x12060000: return t == 0x12070000;                        /* Report FUN_1801f6640 */
+    case 0x10070000: return t == 0x10090000 || t == 0x100A0000;     /* Web-Pocket FUN_1801383c0 */
+    case 0x13010000: case 0x13020000: case 0x13030000:              /* Then / Else / ElseIf FUN_1801593f0 */
+        return t == 0x12010000 || t == 0x12030000 || t == 0x12040000 || t == 0x12050000 || t == 0x120A0000 || t == 0x120B0000 ||
+               t == 0x120E0000 || t == 0x120F0000 || t == 0x12120000 || t == 0x13000000 || t == 0x13070000 || t == 0x14000000;
+    case 0x13000000: {                                              /* If FUN_18015c0a0: Then first, ElseIf after Then / ElseIf, one Else last */
+        int els = 0, at = -1;                                       /* at = the child the new one goes after, -1 = the If itself */
+        for (int i = 0; i < h->nkids; i++) { if (h->kids[i].type == 0x13020000) els = 1; if (h->kids[i].id == ref) at = i; }
+        if (where == PRB_INSERT_BEFORE) at = at > 0 ? at - 1 : -1;
+        else if (where == PRB_INSERT_CHILD_FIRST) at = -1;
+        else if (where == PRB_INSERT_CHILD_LAST) at = h->nkids - 1;
+        if (t == 0x13010000) return at == -1;
+        if (t == 0x13020000) return !els && (h->nkids < 1 || (at != -1 && at == h->nkids - 1));
+        if (t == 0x13030000) return (at >= 0 && (h->kids[at].type == 0x13010000 || h->kids[at].type == 0x13030000)) || h->nkids == 0;
+        return 0; }
+    case 0x14000000: {                                              /* Calibration FUN_18016d300: one of each child, two Updates */
+        int n = 0;
+        if (t != 0x12030000 && (t < 0x14010000 || t > 0x14060000)) return 0;
+        for (int i = 0; i < h->nkids; i++) n += h->kids[i].type == t;
+        return n < (t == 0x12030000 ? 2 : 1); }
+    default: return 0;
+    }
+}
+
+static int pi_create(Pi *p, uint32_t type, uint32_t ref, int where, uint32_t *id);
+
+static void pi_setstr(PrbStatement *s, uint32_t id, const char *v) {       /* SetString (+0xf8) of a string property */
+    PrbProp *q = pl_prop(s, id); if (q) prb_prop_set_string(q, v);
+}
+/* the names a holder gives its children (FUN_18013a7d0 Web-Pocket "%s%s%d"; FUN_1801733c0 Calibration: "%s%s", the two Updates
+   InitialLengthUpdate / LengthUpdate (resource 0x48f / 0x48e) whose Feature (prop 5) is the ArtefactFind / Length child) */
+int prb_accepts(const PrbStatement *h, uint32_t type, uint32_t ref_id, int where) { return pi_accepts(h, type, ref_id, where); }
+static void pi_name_kids(PrbStatement *s) {
+    char nm[256]; int up = 0;
+    for (int i = 0; i < s->nkids; i++) {
+        PrbStatement *k = &s->kids[i]; const char *b = prb_type_key(k->type);
+        if (s->type == 0x10070000) snprintf(nm, sizeof nm, "%s%s%d", s->name, b, i + 1);
+        else if (s->type == 0x14000000) {
+            if (k->type == 0x12030000) b = up++ ? "LengthUpdate" : "InitialLengthUpdate";
+            snprintf(nm, sizeof nm, "%s%s", s->name, b);
+        } else return;
+        free(k->name); k->name = xstrdup(nm);
+    }
+    if (s->type != 0x14000000) return;
+    up = 0;
+    for (int i = 0; i < s->nkids; i++) {
+        if (s->kids[i].type != 0x12030000) continue;
+        uint32_t want = up++ ? 0x14040000 : 0x14010000;
+        for (int j = 0; j < s->nkids; j++) if (s->kids[j].type == want) pi_setstr(&s->kids[i], 5, s->kids[j].name);
+    }
+}
+
+/* vtable slot 69 (+0x228, called by FUN_18007b780 after the insertion): the statements a class creates with itself */
+static int pi_children(Pi *p, uint32_t id) {
+    PrbStatement *s = pi_find(p, id, NULL, NULL); uint32_t k;
+    switch (s->type) {
+    case 0x10070000: {                                              /* Web-Pocket FUN_1801382d0: Side, Side, End, End */
+        static const uint32_t kt[4] = { 0x10090000, 0x10090000, 0x100A0000, 0x100A0000 };
+        for (int i = 0; i < 4; i++) if (pi_create(p, kt[i], id, PRB_INSERT_CHILD_LAST, &k)) return -1;
+        pi_name_kids(pi_find(p, id, NULL, NULL));
+        return 0; }
+    case 0x13000000: return pi_create(p, 0x13010000, id, PRB_INSERT_CHILD_FIRST, &k);       /* If FUN_18015b300: Then */
+    case 0x13070000: {                                              /* Goto FUN_18015af40: a Label after it; the Goto names it (SetName
+                                                                       FUN_18015a820: prop 1) */
+        if (pi_create(p, 0x13080000, id, PRB_INSERT_AFTER, &k)) return -1;
+        pi_setstr(pi_find(p, id, NULL, NULL), 1, pi_find(p, k, NULL, NULL)->name);
+        return 0; }
+    case 0x14000000: {                                              /* Calibration FUN_1801757c0 */
+        static const uint32_t kt[8] = { 0x14050000, 0x14010000, 0x12030000, 0x14060000, 0x14020000, 0x14030000, 0x14040000, 0x12030000 };
+        uint32_t ids[8];
+        for (int i = 0; i < 8; i++) if (pi_create(p, kt[i], id, PRB_INSERT_CHILD_LAST, &ids[i])) return -1;
+        pi_name_kids(pi_find(p, id, NULL, NULL));
+        for (int i = 2; i < 8; i += 5) {                            /* FUN_18016fb10: the two Updates */
+            PrbStatement *u = pi_find(p, ids[i], NULL, NULL);
+            static const uint32_t off[4] = { 0x15, 0x1c, 0x17, 0x18 };   /* ClearVisibilityInfo, SetVisible(0), SetReadOnly(1) */
+            for (int j = 0; j < 4; j++) { pl_vis(u, off[j], 0); pl_ro(u, off[j], 1); }
+            pl_ro(u, 5, 1); pl_ro(u, 0xd, 1); pl_setlong(u, 0xb, 2); pl_ro(u, 0xb, 1); pl_setlong(u, 0x16, 1); pl_ro(u, 0x16, 1);
+            pl_setlong(u, 0x88, 0); pl_setlong(u, 0x98, 0);         /* +0xe0(0), +0xf0(0) */
+            if (!pl_rules(u, p->err, p->errn)) return -1;
+            for (int j = 0; j < 4; j++) pl_vis(u, off[j], 0);       /* their rules are cleared (+0x200) */
+        }
+        /* FUN_180173990 at the defaults (prop 5 = 2, prop 9 = 5, prop 0x14 = 3, offline): which children are active (FUN_18016d400: prop
+           0x87). ZeroPoint / ArtefactFind / the first Update / Scanning off */
+        for (int i = 0; i < 4; i++) pl_setlong(pi_find(p, ids[i], NULL, NULL), 0x87, 0);
+        /* FUN_180174030 sets the length Update's Feature again after its type became 2: FUN_1801e9bc0 hides its axis properties */
+        PrbStatement *u = pi_find(p, ids[7], NULL, NULL); int64_t sv[3] = { 2, 2, 2 };
+        for (uint32_t ax = 0x10; ax <= 0x12; ax++) pl_upd_axis(u, ax, 0, sv);
+        return 0; }
+    default: return 0;
+    }
+}
+
+static int pi_maxname(PrbStatement *v, int n, const char *base);
+
+/* FUN_180091bb0's step for one type + FUN_18007b780: create it (id: the largest + 1, name: base + number), insert it, its children */
+static int pi_put(Pi *p, uint32_t type, uint32_t ref, int where, uint32_t *id) {
+    PrbStatement *par = NULL, *r = NULL, s; int at = 0;
+    if (ref) {
+        r = pi_find(p, ref, &par, &at);
+        if (!r) { snprintf(p->err, p->errn, "no statement with id %u", ref); return -1; }
+        if (where >= PRB_INSERT_CHILD_FIRST) { par = r; at = where == PRB_INSERT_CHILD_FIRST ? 0 : r->nkids; }
+        else if (where == PRB_INSERT_AFTER) at++;
+    } else at = where == PRB_INSERT_CHILD_FIRST ? 0 : *p->ntop;
+    if (!pi_accepts(par, type, ref, where)) {
+        snprintf(p->err, p->errn, "%s cannot be inserted there", prb_type_key(type) ? prb_type_key(type) : "this statement"); return -1; }
+    char *nm = NULL;
+    if (!name_only_number(type) && type != 0x12070000) {              /* +0x50 name type 0 (normal) only */
+        const char *b = prb_type_key(type); char *n1 = b ? prb_new_name(p->c->a, type) : NULL;
+        if (!n1) { snprintf(p->err, p->errn, "statement type %08X: NOT DECODED", type); return -1; }
+        int m = atoi(n1 + strlen(b)), o = pi_maxname(*p->top, *p->ntop, b) + 1; char buf[96];
+        snprintf(buf, sizeof buf, "%s%d", b, m > o ? m : o); free(n1); nm = xstrdup(buf);
+    }
+    int rc = prb_new_statement(&s, type, p->next, nm, p->c->unit_mode, p->c->probe, p->c->plane, p->err, p->errn); free(nm);
+    if (rc) return -1;
+    *id = p->next++;
+    PrbStatement **v = par ? &par->kids : p->top; int *n = par ? &par->nkids : p->ntop;
+    *v = xr(*v, sizeof **v * (size_t)(*n + 1));
+    memmove(*v + at + 1, *v + at, sizeof **v * (size_t)(*n - at));
+    (*v)[at] = s; (*n)++;
+    return pi_children(p, *id);
+}
+static int pi_maxname(PrbStatement *v, int n, const char *base) {
+    int mx = 0; size_t bl = strlen(base);
+    for (int i = 0; i < n; i++) {
+        const char *nm = v[i].name; int k, x; char c;
+        if (nm && strlen(nm) > bl) {
+            int same = 1; for (size_t j = 0; j < bl && same; j++) same = tolower((unsigned char)nm[j]) == tolower((unsigned char)base[j]);
+            if (same && sscanf(nm + bl, "%d%c", &k, &c) == 1 && k > mx) mx = k;
+        }
+        x = pi_maxname(v[i].kids, v[i].nkids, base); if (x > mx) mx = x;
+    }
+    return mx;
+}
+
+/* IprgProgram::CreateStatement (+0xa8) = FUN_180096810 -> FUN_18008a020 / FUN_180091a60 / FUN_180091bb0: the type goes to REF / WHERE
+   when the holder there takes it; else its default parents are tried as well (a missing one is created); else the place climbs to
+   after REF's parents. */
+static int pi_create(Pi *p, uint32_t type, uint32_t ref, int where, uint32_t *id) {
+    uint32_t chain[8]; int nc = 1; chain[0] = type;
+    if (ref == 0) {                                                 /* param_3 = -2: the program itself */
+        for (uint32_t t = type; (t = pi_class_parent(t)) != 0x12000000 && nc < 8;) chain[nc++] = t;
+        int k = 0;
+        if (where <= PRB_INSERT_AFTER) { snprintf(p->err, p->errn, "no statement to insert next to"); return -1; }
+        while (k < nc && !pi_accepts(NULL, chain[k], 0, where)) k++;
+        if (k == nc) { snprintf(p->err, p->errn, "%s cannot be inserted there", prb_type_key(type)); return -1; }
+        uint32_t at = 0;
+        for (; k >= 0; k--, at = *id) if (pi_put(p, chain[k], at, PRB_INSERT_CHILD_LAST, id)) return -1;
+        return 0;
+    }
+    uint32_t cur = ref; int w = where, found = -1;
+    for (int pass = 0; pass < 2 && found < 0; pass++) {
+        if (pass) for (uint32_t t = type; (t = pi_class_parent(t)) != 0x12000000 && nc < 8;) chain[nc++] = t;
+        PrbStatement *h, *par; h = pi_find(p, ref, &par, NULL);
+        if (!h) { snprintf(p->err, p->errn, "no statement with id %u", ref); return -1; }
+        if (w <= PRB_INSERT_AFTER) h = par;
+        for (int k = 0; k < nc && found < 0; k++) if (pi_accepts(h, chain[k], ref, w)) found = k;
+    }
+    if (found < 0) {
+        PrbStatement *par = NULL; pi_find(p, ref, &par, NULL);
+        if (w >= PRB_INSERT_CHILD_FIRST) w = PRB_INSERT_AFTER;
+        else { if (!par) { snprintf(p->err, p->errn, "%s cannot be inserted there", prb_type_key(type)); return -1; } cur = par->id; }
+        for (;;) {
+            pi_find(p, cur, &par, NULL);
+            for (int k = 0; k < nc && found < 0; k++) if (pi_accepts(par, chain[k], cur, w)) found = k;
+            if (found >= 0) break;
+            if (!par) { snprintf(p->err, p->errn, "%s cannot be inserted there", prb_type_key(type)); return -1; }
+            cur = par->id;
+        }
+    }
+    for (int k = found; k >= 0; k--, cur = *id, w = PRB_INSERT_CHILD_LAST) if (pi_put(p, chain[k], cur, w, id)) return -1;
+    return 0;
+}
+
+static uint32_t pi_maxid(const PrbStatement *v, int n) {
+    uint32_t m = 0;
+    for (int i = 0; i < n; i++) { uint32_t k = pi_maxid(v[i].kids, v[i].nkids); if (v[i].id > m) m = v[i].id; if (k > m) m = k; }
+    return m;
+}
+static void pi_init(Pi *p, PrbStatement **top, int *ntop, const PrbNewCtx *c, char *err, size_t errn) {
+    uint32_t a = prb_new_id(c->a), b = pi_maxid(*top, *ntop) + 1;
+    p->top = top; p->ntop = ntop; p->c = c; p->next = a > b ? a : b; p->err = err; p->errn = errn;
+}
+
+int prb_create_statement(PrbStatement **top, int *ntop, const PrbNewCtx *c, uint32_t type, uint32_t ref_id, int where, uint32_t *new_id,
+                         char *err, size_t errn) {
+    Pi p; uint32_t id = 0; pi_init(&p, top, ntop, c, err, errn);
+    if (where < PRB_INSERT_BEFORE || where > PRB_INSERT_CHILD_LAST) { snprintf(err, errn, "bad insert location"); return -1; }
+    for (uint32_t t = type;;) {                                     /* refuse before anything is created */
+        if (!pd_known(t)) { snprintf(err, errn, "statement type %08X: new-statement defaults NOT DECODED", t); return -1; }
+        if ((t = pi_class_parent(t)) == 0x12000000) break;
+    }
+    if (pi_create(&p, type, ref_id, where, &id)) return -1;
+    if (new_id) *new_id = id;
+    return 0;
+}
+
+/* the Probing dialog's insert command, mcprobe FUN_1800080a0 (l.5451-5930): SEL = the (last) selected statement, 0 = none. A new Cycle
+   gets prop 8 = the safety distance and prop 9 = the probe (FUN_1800115a0 l.11768); a new Calibration's props 0x13 / 0x1a edit flags 3
+   (FUN_18000e680 l.9760-9820) */
+static int pi_mk(Pi *p, uint32_t type, uint32_t ref, int where, uint32_t *id) {
+    if (pi_create(p, type, ref, where, id)) return -1;
+    PrbStatement *s = pi_find(p, *id, NULL, NULL);
+    if (type == 0x12010000) {
+        PrbProp *q = pl_prop(s, 8); char v[64]; prb_number(v, sizeof v, p->c->safety, 10);
+        if (q && prb_prop_set(q, type, v, p->err, p->errn)) return -1;
+        pi_setstr(s, 9, p->c->cycle_probe ? p->c->cycle_probe : p->c->probe ? p->c->probe : "");
+    }
+    return 0;
+}
+static int pi_same_cs(Pi *p, uint32_t cyc) {                        /* its prop 0x28 == the current CS's name, _wcsicmp */
+    const char *a = pl_str(pi_find(p, cyc, NULL, NULL), 0x28), *b = p->c->plane ? p->c->plane : "";
+    if (!a) a = "";
+    for (; *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) ;
+    return !*a && !*b;
+}
+static int pi_under_new(Pi *p, uint32_t parent, uint32_t type, uint32_t ref, int where, uint32_t *id) {
+    uint32_t up; return pi_mk(p, parent, ref, where, &up) ? -1 : pi_mk(p, type, up, PRB_INSERT_CHILD_LAST, id);
+}
+int prb_insert_statement(PrbStatement **top, int *ntop, const PrbNewCtx *c, uint32_t type, uint32_t sel_id, uint32_t *new_id, char *err, size_t errn) {
+    const uint32_t CYC = 0x12010000; Pi p; uint32_t id = 0; int rc; pi_init(&p, top, ntop, c, err, errn);
+    if (!pd_known(type)) { snprintf(err, errn, "statement type %08X: new-statement defaults NOT DECODED", type); return -1; }
+    uint32_t par = prb_default_parent_type(type); int where = sel_id ? PRB_INSERT_AFTER : PRB_INSERT_CHILD_LAST;
+    PrbStatement *up = NULL, *s = sel_id ? pi_find(&p, sel_id, &up, NULL) : NULL;
+    if (sel_id && !s) { snprintf(err, errn, "no statement with id %u", sel_id); return -1; }
+    if (par == 0x12000000) rc = pi_mk(&p, type, sel_id, where, &id);
+    else if (!sel_id) rc = pi_under_new(&p, par, type, 0, where, &id);
+    else if (s->type == par)
+        rc = par != CYC ? pi_mk(&p, type, sel_id, PRB_INSERT_AFTER, &id) : pi_same_cs(&p, sel_id) ? pi_mk(&p, type, sel_id, PRB_INSERT_CHILD_FIRST, &id)
+           : pi_under_new(&p, par, type, sel_id, PRB_INSERT_AFTER, &id);
+    else if (!up) rc = pi_under_new(&p, par, type, sel_id, where, &id);
+    else if (up->type == par)
+        rc = par != CYC || pi_same_cs(&p, up->id) ? pi_mk(&p, type, sel_id, PRB_INSERT_AFTER, &id)
+           : pi_under_new(&p, par, type, up->id, PRB_INSERT_AFTER, &id);
+    else rc = pi_under_new(&p, par, type, up->id, PRB_INSERT_AFTER, &id);
+    if (rc) return -1;
+    if (type == 0x14000000) for (uint32_t k = 0x13; k <= 0x1a; k += 7) { PrbProp *q = pl_prop(pi_find(&p, id, NULL, NULL), k); if (q) q->edit = 3; }
+    if (new_id) *new_id = id;
+    return 0;
+}
+
+int prb_new_children(PrbStatement *s, uint32_t first_id, int unit_mode, const char *plane, char *err, size_t errn) {
+    PrbNewCtx c = { 0 }; c.unit_mode = unit_mode; c.plane = plane;
+    if (s->type == 0x13070000) return 0;                            /* a Goto's Label is its neighbour, not its child: prb_insert_statement */
+    PrbStatement *v = xm(sizeof *v); int n = 1; *v = *s;
+    Pi p = { &v, &n, &c, first_id, err, errn };
+    int rc = pi_children(&p, s->id);
+    *s = v[0]; free(v);
+    return rc;
+}
+int prb_new_webpocket_children(PrbStatement *s, uint32_t first_id, int unit_mode, char *err, size_t errn) {
+    if (s->type != 0x10070000) { snprintf(err, errn, "not a Web-Pocket"); return -1; }
+    return prb_new_children(s, first_id, unit_mode, NULL, err, errn);
+}
+
+/* ---- renaming (formats/probe_statements.md 5): IprgStatement::SetName (+0x20) = FUN_1800c7780, then the class's SetName (slot 44) */
+static int pn_taken(const PrbStatement *v, int n, uint32_t self, const char *name) {   /* FUN_18008b8e0: the program's name map, lower case */
+    for (int i = 0; i < n; i++) {
+        const char *a = v[i].name, *b = name;
+        if (a && *a && v[i].id != self && !name_only_number(v[i].type)) {
+            while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { a++; b++; }
+            if (!*a && !*b) return 1;
+        }
+        if (pn_taken(v[i].kids, v[i].nkids, self, name)) return 1;
+    }
+    return 0;
+}
+/* FUN_180041070 (prgBaseStatement.cpp): the name's checks and spelling; OUT = the stored name */
+static int pn_check(const char *name, char *out, size_t outn, char *err, size_t errn) {
+    /* DAT_180428c20: a character 0..0xff becomes its plain Latin letter or '@'; above 0xff '@' */
+    static const char map[] =
+        "@@@@@@@@@@S@C@Z@@@@@@@@@@@s@c@zY@i@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@AAAAAAACEEEEIIIIDNOOOOO@OUUUUY@saaaaaaaceeeeiiii@nooooo@ouuuuy@y";
+    char b[512]; int n = 0; uint32_t cp; const char *q = name;
+    while (*q) { q += utf8_next(q, &cp); if (++n > 0x40) { snprintf(err, errn, "The name is too long. Statement names are limited to %d characters.", 0x40); return -1; } }
+    if (!n) { snprintf(err, errn, "A statement must have a name!"); return -1; }
+    n = 0;
+    for (q = name; *q;) { q += utf8_next(q, &cp); b[n++] = cp < 0x20 || cp > 0xff ? '@' : cp < 0x80 ? (char)cp : map[cp - 0x80]; }
+    b[n] = 0;
+    for (int i = 0; i < n; i++) {
+        if (b[i] == '[') {                                          /* an index: the rest is taken as it is, closed with a ']' */
+            if (!i) break;
+            while (n && isspace((unsigned char)b[n - 1])) b[--n] = 0;
+            if (b[n - 1] != ']') { b[n++] = ']'; b[n] = 0; }
+            q = NULL; break;
+        }
+        if (!isalnum((unsigned char)b[i]) && b[i] != '_') break;
+        if (i == n - 1) q = NULL;
+    }
+    if (q) { snprintf(err, errn, "Illegal character in statement name. Statement names can only contain letters, numbers, and underscore ( _ ) characters"); return -1; }
+    if (isdigit((unsigned char)b[0])) { snprintf(err, errn, "Statement names cannot begin with a number."); return -1; }
+    snprintf(out, outn, "%s", b);
+    return 0;
+}
+int prb_rename_statement(PrbStatement **top, int *ntop, const PrbArchive *a, uint32_t id, const char *name, char *err, size_t errn) {
+    Pi p = { top, ntop, NULL, 0, err, errn }; char nm[96]; PrbStatement *s = pi_find(&p, id, NULL, NULL);
+    if (!s) { snprintf(err, errn, "no statement with id %u", id); return -1; }
+    if (s->type == 0x13000000 || s->type == 0x13030000) { pi_setstr(s, 1, name); return 0; }     /* If FUN_18015b470 / ElseIf FUN_180159730: the condition */
+    if (s->type == 0x13010000 || s->type == 0x13020000 || s->type == 0x10090000 || s->type == 0x100A0000) {
+        snprintf(err, errn, "%s: the name cannot be changed", prb_type_key(s->type)); return -1; }
+    if (s->type == 0x13070000) { int bad = pn_check(name, nm, sizeof nm, err, errn); pi_setstr(s, 1, name); return bad ? -1 : 0; }   /* FUN_18015a820: prop 1 is
+                                                                                                                                         set even when the check refuses */
+    int hit = pn_taken(*top, *ntop, id, name);
+    for (int o = 0; a && o < a->nops && !hit; o++)
+        for (int l = 0; l < a->ops[o].nlines && !hit; l++) if (a->ops[o].lines[l].rencds) hit = pn_taken(a->ops[o].lines[l].top, a->ops[o].lines[l].ntop, id, name);
+    if (hit) { snprintf(err, errn, "A statement called %s already exists", name); return -1; }
+    if (pn_check(name, nm, sizeof nm, err, errn)) return -1;
+    free(s->name); s->name = xstrdup(nm);
+    pi_name_kids(s);
     return 0;
 }
 
@@ -1333,13 +1830,43 @@ int prb_new_webpocket_children(PrbStatement *s, uint32_t first_id, int unit_mode
    2); line 2 FUN_1800ae040: "%X" = the count of the program's 0x120E0000 / 0x12120000 entries (none in a new op: "0"); line 3
    FUN_180077cc0: the program's CString +0x430 (empty from the constructor); then the statements (each +0xa0 into the memory
    stream) encoded as one RENCDS line (FUN_180214730); every line ends with CRLF (the stream's WriteLine +0x30). UTF-8, malloc'd */
-char *prb_new_op_text(const PrbStatement *top, int ntop) {
+static void gcode_sections(Sb *b, const PrbStatement *s, int n) {     /* every G-Code Block in program order, children after their parent */
+    for (int i = 0; i < n; i++) {
+        if (s[i].gcode) sb_printf(b, "RENGCODE_START%u\r\n%s\r\nRENGCODE_END\r\n", s[i].id, s[i].gcode_text ? s[i].gcode_text : "");
+        gcode_sections(b, s[i].kids, s[i].nkids);
+    }
+}
+static char *op_text(const char *head, const PrbStatement *top, int ntop) {
     char *st = prb_statements_build(top, ntop);
     size_t un; uint8_t *u = u8_to_u16(st, &un); free(st);
     char *enc = prb_rencds_encode(u, un); free(u);
     if (!enc) return NULL;
-    Sb b = { 0 }; char h[64];
-    snprintf(h, sizeof h, "v%d %X %X %X %X\r\n%X\r\n\r\n", 0x1a, (unsigned)ntop, 0u, 1u, 2u, 0u);
-    sb_cat(&b, h); sb_cat(&b, enc); sb_cat(&b, "\r\n"); free(enc);
+    Sb b = { 0 };
+    sb_cat(&b, head); sb_cat(&b, enc); sb_cat(&b, "\r\n"); free(enc);
+    size_t n0 = b.n; gcode_sections(&b, top, ntop);
+    if (b.n > n0) sb_cat(&b, "\r\n");
     return sb_take(&b);
+}
+char *prb_new_op_text(const PrbStatement *top, int ntop) {
+    char h[64];
+    /* the 4th field = the program's unit mode (oracle inch: 2) */
+    snprintf(h, sizeof h, "v%d %X %X %X %X\r\n%X\r\n\r\n", 0x1a, (unsigned)ntop, 0u, ntop ? top[0].unit_mode : 1u, 2u, 0u);
+    return op_text(h, top, ntop);
+}
+
+int prb_op_set_statements(PrbOp *op, PrbStatement *top, int ntop, char *err, size_t errn) {
+    int nr = 0, at = -1;
+    for (int l = 0; l < op->nlines; l++) if (op->lines[l].rencds) { nr++; at = l; }
+    if (nr != 1 || at != 3 || (op->lines[at].tail && op->lines[at].tail[0])) { snprintf(err, errn, "Probe op %d: unexpected program layout", op->op_id); return -1; }
+    Sb h = { 0 };
+    sb_printf(&h, "v%d", op->version);
+    for (int k = 0; k < op->nvfield; k++) sb_printf(&h, " %X", k ? op->vfield[k] : (uint32_t)ntop);
+    sb_printf(&h, "\r\n%s\r\n%s\r\n", op->lines[1].text, op->lines[2].text);
+    char *hd = sb_take(&h), *t = op_text(hd, top, ntop); free(hd);
+    if (!t) { snprintf(err, errn, "Probe op %d: the program cannot be encoded", op->op_id); return -1; }
+    PrbOp n = { 0 }; n.op_id = op->op_id; size_t un; n.bytes = u8_to_u16(t, &un); n.nbytes = (uint32_t)un; free(t);
+    if (parse_op_text(&n, err, errn)) { PrbArchive a = { 0 }; a.ops = xm(sizeof n); a.ops[0] = n; a.nops = 1; prb_archive_free(&a); return -1; }
+    PrbArchive a = { 0 }; a.ops = xm(sizeof n); a.ops[0] = *op; a.nops = 1; *op = n; prb_archive_free(&a);
+    prb_statements_free(top, ntop);
+    return 0;
 }

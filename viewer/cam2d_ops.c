@@ -151,11 +151,11 @@ static MPass mc_depths(const CamParams *p, int on, double maxstep, int nf, doubl
 
 /* motion records as the engines build them (ctour_rec / the 0x40-byte helix and circle records): 'L' line or 'A' arc
    to (x, y) at z (arcs: centre, cw, full = a whole turn back to the same point), each with its feed */
-typedef struct { char k; int cw, full; double x, y, cx, cy, z, feed; } MRec;
+typedef struct { char k; int cw, full; double x, y, cx, cy, z, feed; int fl; } MRec;   /* fl: slot_arc_rec's linearised arcs - 1 + the line's own contour flag */
 typedef struct { MRec *r; int n, cap; } MList;
 static void ml_add(MList *l, char k, double x, double y, double cx, double cy, int cw, int full, double z, double feed) {
     if (l->n == l->cap) { l->cap = l->cap ? 2 * l->cap : 64; l->r = xrealloc(l->r, l->cap * sizeof(MRec)); }
-    MRec *r = &l->r[l->n++]; r->k = k; r->x = x; r->y = y; r->cx = cx; r->cy = cy; r->cw = cw; r->full = full; r->z = z; r->feed = feed;
+    MRec *r = &l->r[l->n++]; r->k = k; r->x = x; r->y = y; r->cx = cx; r->cy = cy; r->cw = cw; r->full = full; r->z = z; r->feed = feed; r->fl = 0;
 }
 static void ml_line(MList *l, double x, double y, double z, double feed) { ml_add(l, 'L', x, y, 0, 0, 0, 0, z, feed); }
 /* FUN_180142b00: an arc record; a part arc ending where the last record ends (within nc_tol, same z) is not added */
@@ -166,7 +166,9 @@ static void ml_arc(MList *l, double x, double y, double cx, double cy, int cw, i
 }
 
 /* writer state: tool down in the cut or up (w->any: the op has plunged before) */
-typedef struct { int down, any; } MW;
+typedef struct { int down, any, slot, adj; double top; int plunge, nogo; double afeed; } MW;   /* plunge: mw_out's list starts with plunge_move with the tool down too, across at
+   afeed (op +0x310); nogo: plunge_move param_5 = 0 (Circle Mill) */
+/* adj: adjust_depths moved the incremental heights to top */   /* slot: Slot Mill's approach (mw_plunge) */
 /* mccore set_depths 0x18089f680 (decomp/mccore_depths.c): init_depth = the feed plane, at least the final depth; equal
    to it -> the retract height when on, else the clearance when on */
 static double mc_init(const CamParams *p) {
@@ -180,26 +182,38 @@ static double mc_init(const CamParams *p) {
 static void mc_feed_up(MB *b, const CamParams *p, double x, double y, double z) {
     if (p->mc_rrate > 0) mv(b, 0, x, y, z, p->mc_rrate); else mv(b, 1, x, y, z, 0);
 }
+/* the heights after adjust_depths (mccore 0x18089e310, decomp/mccore_depths.c): top_of_stock = the depth cut; the incremental feed plane (op +0x130),
+   retract (+0x120) and clearance (+0x110) follow it - as cam2d_face.c fw_adjust. Circle Mill only (bnci_circmill l.45552) */
+static double mw_init(const CamParams *p, const MW *w) { return w->adj && (p->ht_inc & 4) ? w->top + p->feed_plane : mc_init(p); }
+static double mw_ret(const CamParams *p, const MW *w) { return w->adj && (p->ht_inc & 2) ? w->top + (p->retract_z - p->top_z) : p->retract_z; }
+static double mw_clr(const CamParams *p, const MW *w) { return w->adj && (p->ht_inc & 1) ? w->top + (p->clearance - p->top_z) : p->clearance; }
 /* mccore retract_move 0x18089f390 (decomp/mccore_moves.c): feed to init_depth unless rapid retract, then rapid to the
    retract height when on, else the clearance when on, else init_depth */
 static void mw_retract(MB *b, const CamParams *p, MW *w) {
     if (w->down && b->n) {
-        V3 e = lastp(b); double z = e.z, init = mc_init(p);
+        V3 e = lastp(b); double z = e.z, init = mw_init(p, w);
         if (!p->mc_rapid_ret && z + MC_TOL < init) { mc_feed_up(b, p, e.x, e.y, init); z = init; }
-        if (p->retract_z > -1e29) { if (z + MC_TOL < p->retract_z) mv(b, 1, e.x, e.y, p->retract_z, 0); }
-        else if (p->mc_clr_on) { if (z + MC_TOL < p->clearance) mv(b, 1, e.x, e.y, p->clearance, 0); }
+        if (p->retract_z > -1e29) { if (z + MC_TOL < mw_ret(p, w)) mv(b, 1, e.x, e.y, mw_ret(p, w), 0); }
+        else if (p->mc_clr_on) { if (z + MC_TOL < mw_clr(p, w)) mv(b, 1, e.x, e.y, mw_clr(p, w), 0); }
         else if (z + MC_TOL < init) mv(b, 1, e.x, e.y, init, 0);
     }
     w->down = 0;
 }
 /* mccore clear_move 0x18089e6a0: feed to init_depth unless rapid retract, then rapid to the clearance when on, else the
    retract height when on, else (rapid retract) init_depth */
+static void mw_clear(MB *b, const CamParams *p, MW *w);
+/* clear_move to the point (x, y): Helix Bore gives the hole's centre (bnci_helix_bore local_2aa8), with the tool at the retract height. The rapid
+   changes XY and Z: up first, then across (ct_lin_mill's split) */
+static void mw_clear_at(MB *b, const CamParams *p, MW *w, double x, double y) {
+    int n0 = b->n; mw_clear(b, p, w);
+    if (b->n > n0) { V3 e = lastp(b); if (hypot(e.x - x, e.y - y) > MC_TOL) mv(b, 1, x, y, e.z, 0); }
+}
 static void mw_clear(MB *b, const CamParams *p, MW *w) {
     if (b->n) {
-        V3 e = lastp(b); double z = e.z, init = mc_init(p);
+        V3 e = lastp(b); double z = e.z, init = mw_init(p, w);
         if (!p->mc_rapid_ret && z + MC_TOL < init) { mc_feed_up(b, p, e.x, e.y, init); z = init; }
-        if (p->mc_clr_on) { if (z + MC_TOL < p->clearance) mv(b, 1, e.x, e.y, p->clearance, 0); }
-        else if (p->retract_z > -1e29) { if (z + MC_TOL < p->retract_z) mv(b, 1, e.x, e.y, p->retract_z, 0); }
+        if (p->mc_clr_on) { if (z + MC_TOL < mw_clr(p, w)) mv(b, 1, e.x, e.y, mw_clr(p, w), 0); }
+        else if (p->retract_z > -1e29) { if (z + MC_TOL < mw_ret(p, w)) mv(b, 1, e.x, e.y, mw_ret(p, w), 0); }
         else if (p->mc_rapid_ret && z + MC_TOL < init) mv(b, 1, e.x, e.y, init, 0);
     }
     w->down = 0;
@@ -210,15 +224,19 @@ static void mw_clear(MB *b, const CamParams *p, MW *w) {
    FUN_180218410 / FUN_180145ba0 l.228807 / FUN_180042070 l.46510): 0 only when the clearance is on, "only at start and
    end" (record 0x319) and this is not the first approach */
 static void mw_plunge(MB *b, const CamParams *p, MW *w, double x, double y, double z) {
-    double init = mc_init(p);
+    double init = mw_init(p, w);
     int go = !(p->mc_clr_on && p->mc_clr_end && w->any);
+    /* Slot Mill (FUN_180218410 l.367560-367590): plunge_move's param_5 = *param_4, set for the op's first ctour only; the later ones rapid across at
+       the height the tool is at (*param_8) first */
+    if (w->nogo) go = 0;
+    if (w->slot && w->any) { go = 0; if (!w->down && b->n) mv(b, 1, x, y, lastp(b).z, 0); }
     if (!w->down) {
-        if (p->mc_clr_on) { if (init + MC_TOL < p->clearance && z + MC_TOL < p->clearance && go) mv(b, 1, x, y, p->clearance, 0); }
-        else if (p->retract_z > -1e29 && init + MC_TOL < p->retract_z && z + MC_TOL < p->retract_z && go) mv(b, 1, x, y, p->retract_z, 0);
+        if (p->mc_clr_on) { if (init + MC_TOL < mw_clr(p, w) && z + MC_TOL < mw_clr(p, w) && go) mv(b, 1, x, y, mw_clr(p, w), 0); }
+        else if (p->retract_z > -1e29 && init + MC_TOL < mw_ret(p, w) && z + MC_TOL < mw_ret(p, w) && go) mv(b, 1, x, y, mw_ret(p, w), 0);
         mv(b, 1, x, y, z + MC_TOL < init ? init : z, 0);
     } else if (b->n) {
         V3 e = lastp(b);
-        if (hypot(e.x - x, e.y - y) > MC_TOL) mv(b, 0, x, y, e.z, p->feed);
+        if (hypot(e.x - x, e.y - y) > MC_TOL) mv(b, 0, x, y, e.z, w->plunge ? w->afeed : p->feed);
     }
     mv(b, 0, x, y, z, p->plunge_feed);
     w->down = w->any = 1;
@@ -260,7 +278,7 @@ static void mw_out(MB *b, const CamParams *p, MW *w, const MList *l, int force_p
     if (force_plunge) mw_retract(b, p, w);
     const MRec *r0 = &l->r[0];
     int i = 0;
-    if (!w->down) {
+    if (!w->down || w->plunge) {
         if (r0->k == 'A') mw_plunge(b, p, w, sx, sy, r0->z);
         else { mw_plunge(b, p, w, r0->x, r0->y, r0->z); i = 1; }
     }
@@ -326,10 +344,6 @@ static int slot_loop(const CPath *bnd, double d, int ccw, double nx, double ny, 
     if ((cpath_area(out) > 0) != ccw) reverse_path(out);
     rotate_to(out, bnd->xy[0] + d * nx, bnd->xy[1] + d * ny);
     return 1;
-}
-static void loop_to_ml(const CPath *L, double z, const CamParams *p, MList *ml) {   /* ctour: start record, then the loop */
-    ml_line(ml, L->xy[0], L->xy[1], z, p->plunge_feed);   /* FUN_180218410: record 1 at the plunge feed (0x380) */
-    for (int i = 1; i <= L->n; i++) ml_line(ml, L->xy[2 * (i % L->n)], L->xy[2 * (i % L->n) + 1], z, p->feed);
 }
 /* FUN_180215d90: from the last loop's end E to the new loop start S: a line to E, a half circle E -> Q = E + u st
    about (E + Q) / 2, a half circle Q -> S about (Q + S) / 2, u = unit(E - S). The distance is the actual stepover st
@@ -433,7 +447,7 @@ static void slot_lead(MList *ml, const CamParams *p, int left, const SLead *L) {
     if (in_line) { z -= p->mc_lead_dz[0]; ml_add(&o, 'L', lx, ly, 0, 0, 0, 0, z, p->feed); }
     if (in_arc) { z -= p->mc_lead_dz[1]; ml_add(&o, 'A', P0x, P0y, acx, acy, acw, 0, z, p->feed); }
     if (!in_line && !in_arc) o.r[0] = ml->r[0];
-    for (int i = 1; i < ml->n; i++) { MRec r = ml->r[i]; ml_add(&o, r.k, r.x, r.y, r.cx, r.cy, r.cw, r.full, r.z, r.feed); }
+    for (int i = 1; i < ml->n; i++) { MRec r = ml->r[i]; ml_add(&o, r.k, r.x, r.y, r.cx, r.cy, r.cw, r.full, r.z, r.feed); o.r[o.n - 1].fl = r.fl; }
     /* exit (side as is) */
     ml_pt_tan(ml, ml->n - 1, 1, &Px, &Py, &Tx, &Ty);
     z = ml->r[ml->n - 1].z;
@@ -459,6 +473,22 @@ static void slot_lead(MList *ml, const CamParams *p, int left, const SLead *L) {
 static int slot_ramp_exact(const BEnt *e, int n, int left, double d, double nx, double ny, double ang_deg, double z, double zt,
                            const CamParams *p, double gtol, MList *ml, double *ex, double *ey, char *err, size_t errn);   /* cam2d_slot_arc.c */
 /* FUN_180218e00: one chain. Returns 1 output, 0 not a slot (warning 0xa5f), -1 error (op->error set). */
+static int slot_loop_ml(const BEnt *e, int n, int left, double d, double nx, double ny, double z, const CamParams *p, double gtol, MList *ml);
+/* FUN_180218410 on one list: flag 1 on record fa, 2 on record fb (its param_9 / param_10, counted from record 1 = our record 0; record 1 repeats
+   the plunge / link feed's point and is never written). A linearised arc is one record: its lines carry FUN_1802189e0's own flags (1 the first,
+   2 the last) instead. retr = param_7: retract_move at the end */
+static void slot_out(MB *b, const CamParams *p, MW *w, const MList *l, int first, int fa, int fb, int retr) {
+    int *rec = xmalloc((l->n + 1) * sizeof(int));
+    for (int i = 0; i <= l->n; i++) rec[i] = b->n;
+    g_mw_recs = rec; mw_out(b, p, w, l, first, 0, 0); g_mw_recs = NULL;
+    for (int i = 1, q = 1; i < l->n; i++) {
+        if (l->r[i].fl != 1 && l->r[i].fl != 3) q++;                  /* (1 / 3: the same arc's next line) */
+        if (rec[i + 1] <= rec[i]) continue;
+        b->m[rec[i + 1] - 1].ctf |= l->r[i].fl ? l->r[i].fl - 1 : (q == fa) | (q == fb ? 2 : 0);
+    }
+    free(rec);
+    if (retr) mw_retract(b, p, w);
+}
 static int slot_chain(const McamFile *f, CamOp *op, const Chain *ch, MB *b, MW *w, int last) {
     CamParams *p = &op->p;
     double D = p->tool_dia;
@@ -527,10 +557,13 @@ static int slot_chain(const McamFile *f, CamOp *op, const Chain *ch, MB *b, MW *
     int nrl = (int)floor((Wr / rstep + 1) * 0.5 + 0.999999);
     double st = Wr / (nrl * 2.0 - 1);
     double zt = p->top_z;   /* the ramp's top: top of stock, then each pass's z (FUN_180218e00 dVar28 = dVar27 at the end of a pass) */
+    double gtol = cam_chain_tol(mcam_is_metric(f)) * 0.5;
+    int fa = 0, fb = 0;   /* [rbp-0x7c] / [rbp-0x70]: the flag records the finish passes and the ramp are written with (set by FUN_180216080 and a finish pass) */
     int ok = 1;
     for (int i = 0; i < nd && ok; i++) {
         double z = p->final_z + mpass_off(&dp, i);
         int first = i == 0 || !p->mc_keep_down;   /* local_1f7: rapid + plunge_move on the pass's first ctour */
+        int pend = i == nd - 1 || !p->mc_keep_down;   /* the pass's last ctour ends with retract_move (op +0x829) */
         int out_any = 0; double ex = 0, ey = 0;   /* bVar4, local_140 */
         int j0 = nrl;
         /* 8.1 ramp (0x1262): the innermost loop d = (n - 1) st + b, ramped from zt; the innermost loop is then not repeated.
@@ -551,9 +584,9 @@ static int slot_chain(const McamFile *f, CamOp *op, const Chain *ch, MB *b, MW *
                         ex = ml.r[ml.n - 1].x; ey = ml.r[ml.n - 1].y; }
                     free(L.xy);
                 } else {
-                    int r = slot_ramp_exact(e, n, left, d, nx, ny, p->ramp_deg, z, zt, p, cam_chain_tol(mcam_is_metric(f)) * 0.5, &ml, &ex, &ey, op->error, sizeof op->error);
+                    int r = slot_ramp_exact(e, n, left, d, nx, ny, p->ramp_deg, z, zt, p, gtol, &ml, &ex, &ey, op->error, sizeof op->error);
                     if (r < 0) { free(ml.r); ok = 0; break; }
-                    if (r > 0) { mw_out(b, p, w, &ml, first, 0, 0); first = 0; out_any = 1; }
+                    if (r > 0) { slot_out(b, p, w, &ml, first, fa, fb, !nf && nrl == 1 && pend); first = 0; out_any = 1; }   /* retract: dis 0x1802194d6..0x180219508 */
                 }
                 free(ml.r);
                 j0 = nrl - 1;
@@ -563,54 +596,55 @@ static int slot_chain(const McamFile *f, CamOp *op, const Chain *ch, MB *b, MW *
         for (int j = j0 - 1; j >= 0 && ok; j--) {
             double d = j * st + b0;
             if (!(d < W * 0.5 - MC_NC_TOL)) continue;
-            CPath L; MList ml = { 0 };
-            if (!slot_loop(&bnd, d, left, nx, ny, p->tol, &L)) { snprintf(op->error, sizeof op->error, "Slot Mill: offset failed (Mastercam warning 0x954)"); ok = 0; break; }
-            if (out_any) slot_connect(&ml, ex, ey, L.xy[0], L.xy[1], st, left, z, p);
-            loop_to_ml(&L, z, p, &ml);
+            MList ml = { 0 };
+            if (out_any) slot_connect(&ml, ex, ey, e[0].ax + d * nx, e[0].ay + d * ny, st, left, z, p);
+            if (!slot_loop_ml(e, n, left, d, nx, ny, z, p, gtol, &ml)) { free(ml.r); snprintf(op->error, sizeof op->error, "Slot Mill: offset failed (Mastercam warning 0x954)"); ok = 0; break; }
             if (j == 0 && nf == 0) {
                 /* last rough loop, no finish passes: exit arc r_l / a, exit line r_l (perpendicular) with 0x1261, no entry;
                    r_l = Wr x (0.5 if a <= 1.5807963 rad else 0.25); leads only when the sweep is > 1e-12 (FUN_180216080
                    param_6 = param_7 = [rsp+0x78] = (1e-12 < sweep), dis 0x18021920f / 0x18021976b) */
                 double a = sweep * 0.01745329251994329, rl = Wr * (a <= 1.5807963267948966 ? 0.5 : 0.25);
                 SLead ld = { sweep > 1e-12, 0, 0, 0, mcb(p, 0x1261) ? rl : 0, rl, a, 0, 1 };
+                fa = 2; fb = ml.n;
                 slot_lead(&ml, p, left, &ld);
             }
-            mw_out(b, p, w, &ml, first, 0, 0); first = 0; out_any = 1;
+            slot_out(b, p, w, &ml, first, 1, ml.n, j == 0 && !nf && pend); first = 0; out_any = 1;   /* (r14d = 1, the count: dis 0x180219812 / 0x180219816) */
             ex = ml.r[ml.n - 1].x; ey = ml.r[ml.n - 1].y;   /* local_140 = the last record */
-            free(ml.r); free(L.xy);
+            free(ml.r);
         }
         /* 8.3 finish passes k = 1 .. n_f at (n_f - k) f_s + c + s (the boundary itself when not > 1e-12 / not < W/2 - nc_tol) */
         for (int k = 1; k <= nf && ok; k++) {
             double d = (nf - k) * fs + c + s;
-            CPath L; MList ml = { 0 };
+            MList ml = { 0 };
             double dr = d;   /* r_l below uses the computed offset even when the boundary itself is cut */
             if (!(d > 1e-12 && d < W * 0.5 - MC_NC_TOL)) d = 0;
-            if (!slot_loop(&bnd, d, left, nx, ny, p->tol, &L)) { snprintf(op->error, sizeof op->error, "Slot Mill: offset failed (Mastercam warning 0x954)"); ok = 0; break; }
-            if (sweep <= 1e-12) {
-                if (out_any && st > 0) slot_connect(&ml, ex, ey, L.xy[0], L.xy[1], st, left, z, p);
-                loop_to_ml(&L, z, p, &ml);
-            } else {
+            if (sweep <= 1e-12 && out_any && st > 0) slot_connect(&ml, ex, ey, e[0].ax + d * nx, e[0].ay + d * ny, st, left, z, p);
+            if (!slot_loop_ml(e, n, left, d, nx, ny, z, p, gtol, &ml)) { free(ml.r); snprintf(op->error, sizeof op->error, "Slot Mill: offset failed (Mastercam warning 0x954)"); ok = 0; break; }
+            if (sweep <= 1e-12) { fa = 2; fb = ml.n; }   /* dis 0x1802199f5 */
+            else {
                 /* entry and exit arcs r_l / a, with 0x1261 entry and exit lines r_l perpendicular (op +0x891 / +0x8d9 = 1);
                    r_l = (W - 2 offset) x (0.5 / 0.25); no link from the previous loop (the pass starts with a G1 to
                    the lead start at the plunge feed, FUN_180218410) */
-                loop_to_ml(&L, z, p, &ml);
                 double a = sweep * 0.01745329251994329, rl = (W - dr * 2) * (a <= 1.5807963267948966 ? 0.5 : 0.25);
                 int pl = mcb(p, 0x1261);
                 SLead ld = { 1, pl ? rl : 0, rl, a, pl ? rl : 0, rl, a, 1, 1 };
+                int np = (ld.in_line > 1e-12) + (ld.in_r > 1e-12 && a > 1e-12);   /* FUN_180216080's entry pieces (l.366023) */
+                fa = np + 2; fb = ml.n + np;
                 slot_lead(&ml, p, left, &ld);
             }
             int from = b->n;
-            mw_out(b, p, w, &ml, first, 0, 0); first = 0;
+            slot_out(b, p, w, &ml, first, fa, fb, 0); first = 0; int mlast = b->n - 1;
+            if (k == nf && pend) mw_retract(b, p, w);
             /* FUN_180218410 on the finish passes with param_11 = param_12 = cc_in_control(0x5d0) (dis 0x180218fc4..0x180218fe8,
                0x180219b76..0x180219b82; the ramp and rough loop calls pass 0): record 2 carries cc_control_gcode (mccore
                cc_control_gcode_2: Control / Wear left 41 right 42, Reverse wear swapped) and the last record 140 (G40); with
                MCAM_CUTTER_COMP=1 only (ours, formats/post.md: without it today's computer-only output) */
-            if (cc_in_control(p->mc_comp) && nc_cutter_comp_on() && g_mw_rec1 >= from && g_mw_rec1 < b->n && b->n - 1 > g_mw_rec1) {
+            if (cc_in_control(p->mc_comp) && nc_cutter_comp_on() && g_mw_rec1 >= from && g_mw_rec1 < b->n && mlast > g_mw_rec1) {
                 int g = (p->mc_comp == 3) ? (p->mc_comp_right ? 41 : 42) : (p->mc_comp_right ? 42 : 41);
-                b->m[g_mw_rec1].cc = g; b->m[b->n - 1].cc = 140;
+                b->m[g_mw_rec1].cc = g; b->m[mlast].cc = 140;
             }
             ex = ml.r[ml.n - 1].x; ey = ml.r[ml.n - 1].y;   /* local_140; bVar4 is not set by a finish pass */
-            free(ml.r); free(L.xy);
+            free(ml.r);
         }
         zt = z;
     }
@@ -625,13 +659,18 @@ static int gen_slot(const McamFile *f, CamOp *op, MB *b) {
     CamParams *p = &op->p;
     if (!mc_common_ok(op, "Slot Mill")) return 0;
     if (!op->nchains) { snprintf(op->error, sizeof op->error, "Slot Mill needs closed slot chains"); return 0; }
-    MW w = { 0 }; int done = 0, notslot = 0;
+    MW w = { 0 }; int done = 0, notslot = 0; w.slot = 1;
     for (int ci = 0; ci < op->nchains; ci++) {
         int r = slot_chain(f, op, &op->chains[ci], b, &w, ci == op->nchains - 1);
         if (r < 0) return 0;
         if (r == 0) notslot++; else done++;
     }
     if (!done) { snprintf(op->error, sizeof op->error, "Slot Mill: no chain is a slot (%d checked: closed, two longest lines parallel; Mastercam warning 0xa5f)", notslot); return 0; }
+    /* the NCI's section-start block: FUN_180218410 writes it (FUN_1802177f0 -> nci_manager 5 -> bnci_wr_sof, l.367591-367608) when its param_4
+       is set and clears it; FUN_180218e00's param_5 (dis 0x180218e2f [rbp+0x190]) = bnci_slotmill's [rsp+0x42], set once (0x180217016): one
+       block per op, before its first move = nciw_section's. Its 1002 point's height is op +0x108 (nci_write.c). Checked against mcmill.dll
+       (tools/tests/hs_dll_oracle.py slot) */
+    op->nci_blocks = b->n > 0;
     mw_clear(b, p, &w);
     return 1;
 }
@@ -763,6 +802,28 @@ static void hb_finish(const CamParams *p, double cx, double cy, double r, double
     }
 }
 
+/* FUN_180145ba0 (decomp/mcmill_all.c l.228768): one record list out. finish = its param_3 (FUN_180143fb0 l.228290: every record fed from where
+   the tool is, no plunge), else the plunge to record 0 (FUN_180144ff0 l.228746). retr = param_8. The contour flags (record 1: 0x4000, | 1 when
+   the tool was up before the plunge; the last: 0x8000, | 2 with the retract) and, with control compensation (MCAM_CUTTER_COMP=1, as the other
+   2D ops), cc_control_gcode on record code_rec and 140 on the last record when stop is set */
+static void hb_out(MB *b, const CamParams *p, MW *w, const MList *l, int finish, int retr, int code_rec, int stop, double sx, double sy) {
+    int *rec = xmalloc((l->n + 1) * sizeof(int)), up = !w->down;
+    for (int i = 0; i <= l->n; i++) rec[i] = b->n;
+    g_mw_recs = rec; mw_out(b, p, w, l, !finish, sx, sy); g_mw_recs = NULL;
+    if (l->n > 1 && rec[2] > rec[1]) b->m[rec[1]].ctf |= 0x4000 | (!finish && up);
+    if (l->n > 1 && rec[l->n] > rec[l->n - 1]) b->m[rec[l->n] - 1].ctf |= 0x8000 | (retr ? 2 : 0);
+    if (cc_in_control(p->mc_comp) && nc_cutter_comp_on()) {
+        int g = (p->mc_comp == 3) ? (p->mc_comp_right ? 41 : 42) : (p->mc_comp_right ? 42 : 41);
+        if (code_rec >= 0 && code_rec < l->n && rec[code_rec + 1] > rec[code_rec]) b->m[rec[code_rec]].cc = g;
+        if (stop && l->n > 1) {
+            if (rec[l->n] <= rec[l->n - 1]) { V3 e = lastp(b); mv(b, 0, e.x, e.y, e.z, l->r[l->n - 1].feed); b->m[b->n - 1].ctf = 0x8000 | (retr ? 2 : 0); }   /* a last record that
+                                                                         goes nowhere is kept for its G40 (ct_lin_mill drops the line, stop_cc still runs) - as Thread Mill */
+            b->m[b->n - 1].cc = 140;
+        }
+    }
+    free(rec);
+    if (retr) mw_retract(b, p, w);
+}
 static int gen_helixbore(CamOp *op, MB *b) {
     CamParams *p = &op->p;
     if (!mc_common_ok(op, "Helix Bore")) return 0;
@@ -771,7 +832,9 @@ static int gen_helixbore(CamOp *op, MB *b) {
     int fin = p->finish_n > 0;                                        /* 0x1278 finish pass on */
     if (fin && (mcb(p, 0x12c1) || mcb(p, 0x12c0))) {
         snprintf(op->error, sizeof op->error, "Helix Bore: finish mode rec 0x%x (%s) is NOT DECODED", mcb(p, 0x12c1) ? 0x12c1 : 0x12c0, mcb(p, 0x12c1) ? "FUN_1801448f0" : "FUN_1801435a0"); return 0; }
-    MW w = { 0 }; int done = 0, skipped = 0;
+    MW w = { 0 }; int done = 0, skipped = 0, norough = 0;
+    int32_t frpm; memcpy(&frpm, p->mc_p + (0x1298 - 0x1228), 4);      /* the finish spindle speed */
+    int need = 1, lead = mcb(p, 0x1248) || mcb(p, 0x1249);            /* need = bnci_helix_bore's [rsp+0x52]: a section-start block is due */
     for (int h = 0; h < op->nholes; h++) {
         double cx = op->holes[h].x, cy = op->holes[h].y;
         /* §2.1.1 FUN_180143390: an arc gives its radius, a point 0x1240 / 2; it writes 0x1240 = 2 rh back */
@@ -787,25 +850,44 @@ static int gen_helixbore(CamOp *op, MB *b) {
         int n = mcs(p, 0x1258); double rs = mcd(p, 0x1260);          /* §2.1.5 rough passes, rough stepover */
         if (n < 1) n = 1;
         else if (n > 1 && rs > MC_TOL) { int k = (int)floor(rr / rs) + 1; if (k < n) n = k; }
+        int rk = 0;
         for (int k = 1; k <= n; k++) {
             double r = rr - (n - k) * rs;
             if (!(r > MC_TOL)) continue;
             MList ml = { 0 }; double sx, sy;
             hb_rough(p, cx, cy, r, T, zb, &ml, &sx, &sy);
-            mw_out(b, p, &w, &ml, 1, sx, sy); mw_retract(b, p, &w);   /* FUN_180145ba0 (flags NOT DECODED): one cut, retract */
+            if (need && b->n) { g_sof_mb = b; g_sof_v = 1; g_sof_dent = 0; }
+            if (need) w.any = 0;                                      /* a block due: the approach goes over the clearance plane (cVar2, l.228800-228804) */
+            need = 0; rk = 1;
+            /* retract unless the finish pass follows (dis 0x180143130..0x180143143: dl = !(0x1278 && k == n)); the code goes on record 1, the
+               140 unless the finish goes on without leads (l.228738-228745) */
+            hb_out(b, p, &w, &ml, 0, !(fin && k == n), 1, lead || !fin, sx, sy);
             free(ml.r);
         }
         if (fin) {                                                    /* §2.1.6 default finish mode */
             MList ml = { 0 }; double sx, sy;
             hb_finish(p, cx, cy, rr0, T, zf, &ml, &sx, &sy);
-            mw_out(b, p, &w, &ml, 1, sx, sy); mw_retract(b, p, &w);
+            if (!rk) norough = 1;                                     /* (Mastercam feeds from wherever the tool is; ours plunges) */
+            if (frpm != p->rpm) need = 1;                             /* l.228279-228284; it stays set for the next hole's first block */
+            if (need && b->n) {                                       /* wr_sof, then a feed to where the tool is (FUN_180145ba0 l.228816-228823) */
+                V3 q = lastp(b);
+                g_sof_mb = b; g_sof_v = 1; g_sof_dent = frpm != p->rpm ? 8 : 0;
+                mv(b, 0, q.x, q.y, q.z, ml.r[0].feed);
+            }
+            /* the code's record: 1 with a block due (0 when record 1 is an arc), else 0 (l.228805-228809, *param_7 != 0); only with leads */
+            hb_out(b, p, &w, &ml, rk, 1, !lead ? -1 : need && !(ml.n > 1 && ml.r[1].k == 'A') ? 1 : 0, 1, sx, sy);
             free(ml.r);
         }
         done++;
         /* §2.1.7 clear_move with 0x179 and 0x189 (retract on) and (0x319 = 0 or the last point) */
-        if (p->mc_clr_on && p->retract_z > -1e29 && (!p->mc_clr_end || h == op->nholes - 1)) mw_clear(b, p, &w);
+        if (p->mc_clr_on && p->retract_z > -1e29 && (!p->mc_clr_end || h == op->nholes - 1)) mw_clear_at(b, p, &w, cx, cy);
     }
     if (!done) { snprintf(op->error, sizeof op->error, "Helix Bore: no hole larger than the tool (%d skipped, Mastercam warning 0xa56)", skipped); return 0; }
+    /* the NCI's section-start blocks: FUN_180145ba0 calls wr_sof when *param_10 is set (l.228816); bnci_helix_bore's [rsp+0x52], set once
+       (dis 0x180142d4f), cleared by the first roughing pass, set again by a finish pass whose spindle speed is not the op's. Checked against
+       mcmill.dll (tools/tests/hs_dll_oracle.py helix); a finish pass with no roughing pass before it is not saved */
+    op->nci_blocks = !norough;
+    if (fin && frpm != p->rpm) op->sof_rpm[0] = frpm;                 /* nci_write.c wr_1002, nc_post.c (POST-S1) */
     mw_clear(b, p, &w);
     return 1;
 }
@@ -840,15 +922,15 @@ static int mcce_arc_ln_arc(double cx, double cy, double ex, double ey, int ccw, 
     double t3 = atan2(c2y - cy, c2x - cx), t2 = ang_pm_pi(tv + M_PI), s2 = ang_pm_pi(t3 - t2);
     if (ccw ? s2 < 0 : s2 > 0) { if (fabs(s2 * r) >= 1e-6) s2 += s2 >= 0 ? -2 * M_PI : 2 * M_PI; }
     double bx = c2x + r * cos(t2), by = c2y + r * sin(t2);
-    MRec q[3] = { { 'A', s1 < 0, 0, ax, ay, c1x, c1y, z, feed }, { 'L', 0, 0, bx, by, 0, 0, z, feed },
-                  { 'A', s2 < 0, 0, c2x + r * cos(t2 + s2), c2y + r * sin(t2 + s2), c2x, c2y, z, feed } };
+    MRec q[3] = { { 'A', s1 < 0, 0, ax, ay, c1x, c1y, z, feed, 0 }, { 'L', 0, 0, bx, by, 0, 0, z, feed, 0 },
+                  { 'A', s2 < 0, 0, c2x + r * cos(t2 + s2), c2y + r * sin(t2 + s2), c2x, c2y, z, feed, 0 } };
     double len[3] = { fabs(s1 * r), hypot(bx - ax, by - ay), fabs(s2 * r) };
     int n = 0;
     for (int i = 0; i < 3; i++) if (len[i] >= 1e-6) pc[n++] = q[i];
     if (!n) pc[n++] = q[1];
     return n;
 }
-typedef struct { int trans; double ang; int lc; } CmState;   /* DAT_1804f125c (a transition led into this circle), DAT_1804f1278;
+typedef struct { int trans; double ang; int lc, li, lo; } CmState;   /* li / lo: FUN_1800409f0's param_10 / param_11 (l.45875-45957), the contour flags' lead counts */   /* DAT_1804f125c (a transition led into this circle), DAT_1804f1278;
                                                                lc: the last circle's entry lead count (FUN_1800409f0 param_8, cm_cc_tag) */
 /* §3.3 FUN_1800409f0(c, R, z, cw, list, .., turn limit param_7 = 50 (dis 0x18004028a), .., out point param_9,
    .., next spacing param_12, first param_13, last param_14) */
@@ -871,11 +953,12 @@ static int cm_circle(CamOp *op, double cx, double cy, double R, double z, int fi
     /* param_8 (local_1e0, l.45855-45870): 0, then for an entry 1 with the centre line (local_227 = 0x1260), + 1 with the perpendicular
        line (local_228 = 0x1261), at least 1; both flags 0 without leads (l.45777-45785) */
     st->lc = (first || !st->trans) ? (ctr + perp < 1 ? 1 : ctr + perp) : 0;
+    st->li = st->lo = 0;
     if (first || !st->trans) {   /* entry */
         if (ctr) ml_line(ml, cx, cy, z, F);
         if (perp) ml_line(ml, q1x, q1y, z, F);
-        if (!ml->n || hypot(pix - ml->r[ml->n - 1].x, piy - ml->r[ml->n - 1].y) > MC_NC_TOL) ml_line(ml, pix, piy, z, F);
-        if (hypot(sx - pix, sy - piy) > MC_NC_TOL) ml_add(ml, 'A', sx, sy, q1x, q1y, cw, 0, z, F);
+        if (!ml->n || hypot(pix - ml->r[ml->n - 1].x, piy - ml->r[ml->n - 1].y) > MC_NC_TOL) { ml_line(ml, pix, piy, z, F); st->li++; }
+        if (hypot(sx - pix, sy - piy) > MC_NC_TOL) { ml_add(ml, 'A', sx, sy, q1x, q1y, cw, 0, z, F); st->li++; }
     }
     for (int k = 0; k <= turns; k++) ml_add(ml, 'A', sx, sy, cx, cy, cw, 1, z, F);   /* circle + extra turns */
     *ox = sx; *oy = sy;
@@ -887,9 +970,9 @@ static int cm_circle(CamOp *op, double cx, double cy, double R, double z, int fi
         if (n) { st->trans = tr = 1; double an = atan2(ml->r[ml->n - 1].y - cy, ml->r[ml->n - 1].x - cx); st->ang = an < 0 ? an + 2 * M_PI : an; }
     }
     if (lead && (last || !tr)) {   /* exit */
-        if (hypot(pox - ex, poy - ey) > MC_NC_TOL) ml_add(ml, 'A', pox, poy, q2x, q2y, cw, 0, z, F);
-        if (perp) ml_line(ml, q2x, q2y, z, F);
-        if (ctr && hypot(cx - ml->r[ml->n - 1].x, cy - ml->r[ml->n - 1].y) > MC_NC_TOL) ml_line(ml, cx, cy, z, F);
+        if (hypot(pox - ex, poy - ey) > MC_NC_TOL) { ml_add(ml, 'A', pox, poy, q2x, q2y, cw, 0, z, F); st->lo++; }
+        if (perp) { ml_line(ml, q2x, q2y, z, F); st->lo++; }
+        if (ctr && hypot(cx - ml->r[ml->n - 1].x, cy - ml->r[ml->n - 1].y) > MC_NC_TOL) { ml_line(ml, cx, cy, z, F); st->lo++; }
     }
     return 1;
 }
@@ -1001,11 +1084,49 @@ static void cm_cc_tag(MB *b, const CamParams *p, const int *rec, int n, int lc) 
     int k = n - lc;   /* `else if` (l.46582-46590): the record that gets the code gets no 140 (n = 2 lc: one record, the code only) */
     if (k != lc && k >= 0 && k < n && rec[k + 1] > rec[k]) b->m[rec[k + 1] - 1].cc = 140;
 }
-static void cm_out(MB *b, const CamParams *p, MW *w, const MList *l, int lc) {   /* mw_out + cm_cc_tag */
-    int *rec = xmalloc((l->n + 1) * sizeof(int));
+/* the feed / spindle overrides of FUN_180042070 (decomp/mcmill_all.c l.46445-46507) and its statics DAT_1804f1258 / 125a (the finish / circle feed is
+   on), 1259 / 125b (the speeds), 1260 / 1268 (the op's feed and rpm): cleared at the op's start only (l.45232-45235). bnci_circmill puts the op's feed
+   and rpm back after every depth but leaves the flags set (l.45556-45557), so - as Mastercam does - a later depth with no roughing in between
+   cuts at the op's feed. fin = param_17 (the XY pass is a finish pass: FUN_1800412d0's flag). Returns the rpm of a bnci_wr_4 to write, or 0 */
+typedef struct { int ff, cf, fs, cs; double feed, feed0; int rpm, rpm0; } CmOv;
+static int cm_ov(CmOv *o, const CamParams *p, int circle, int fin) {
+    int32_t crpm, frpm; memcpy(&crpm, p->mc_p + (0x12f8 - 0x1228), 4); memcpy(&frpm, p->mc_p + (0x1308 - 0x1228), 4);
+    if (!circle) {                                                    /* the roughing */
+        if (o->ff || o->cf) { o->ff = o->cf = 0; o->feed = o->feed0; }
+        if (!o->fs && !o->cs) return 0;
+        o->fs = o->cs = 0; o->rpm = o->rpm0; return o->rpm;
+    }
+    if (fin) {                                                        /* 0x130c / 0x1300, 0x130d / 0x1308 with XY multipasses (0x8a8) */
+        if (p->mc_mp_on && mcb(p, 0x130c) && !o->ff) { o->ff = 1; o->cf = 0; o->feed = mcd(p, 0x1300); }
+        if (!p->mc_mp_on || !mcb(p, 0x130d) || o->fs) return 0;
+        o->fs = 1; o->cs = 0; o->rpm = frpm; return o->rpm;
+    }
+    if (mcb(p, 0x12fc)) { if (!o->cf) { o->cf = 1; o->ff = 0; o->feed = mcd(p, 0x12f0); } }   /* 0x12fc / 0x12f0, 0x12fd / 0x12f8 */
+    else if (o->ff) { o->ff = 0; o->feed = o->feed0; }
+    if (mcb(p, 0x12fd)) { if (o->cs) return 0; o->cs = 1; o->fs = 0; o->rpm = crpm; return o->rpm; }
+    if (!o->fs) return 0;
+    o->fs = 0; o->rpm = o->rpm0; return o->rpm;
+}
+/* FUN_180042070 on one list. st = the lead counts and the transition flag (NULL: the roughing, param_4 = 0) */
+/* j0: param_6 (the depth's first circle: dis 0x18004048f..0x180040538), by plunge_move */
+static void cm_out(MB *b, const CamParams *p, MW *w, MList *l, const CmState *st, int trans, CmOv *o, int fin, int j0) {
+    int n0 = b->n, up = !w->down, rpm = cm_ov(o, p, st != NULL, fin), *rec = xmalloc((l->n + 1) * sizeof(int));
+    if (st) for (int i = 0; i < l->n; i++) l->r[i].feed = o->feed;
     for (int i = 0; i <= l->n; i++) rec[i] = b->n;
-    g_mw_recs = rec; mw_out(b, p, w, l, 0, 0, 0); g_mw_recs = NULL;
-    if (l->n) cm_cc_tag(b, p, rec, l->n, lc);
+    w->plunge = j0; w->afeed = o->feed;
+    /* record 0 is only the point the plunge / feed goes to, an arc too (l.46518-46533; the roughing starts with its whole circle when the cut is
+       above the helix's top); the loop starts at record 1, with a transition at 0 (bVar9, l.46535) */
+    if (!trans && l->n && l->r[0].k == 'A') l->r[0].k = 'L';
+    g_mw_recs = rec; mw_out(b, p, w, l, 0, l->n ? l->r[0].x : 0, l->n ? l->r[0].y : 0); g_mw_recs = NULL; w->plunge = 0;
+    for (int i = !trans; i < l->n; i++) {                             /* the contour flags (l.46529-46545) */
+        if (rec[i + 1] <= rec[i] || (i == 0 && up)) continue;
+        int fl = (i == !trans ? 0x4000 : 0) | (i == l->n - 1 ? 0x8000 : 0);
+        if (st) fl |= (i == st->li + 1 ? 1 : 0) | (i == l->n - st->lo - 1 ? 2 : 0); else fl |= i == !trans && up;
+        b->m[rec[i + 1] - 1].ctf |= fl;
+    }
+    if (st && l->n) cm_cc_tag(b, p, rec, l->n, st->lc);
+    if (rpm && b->n > n0) b->m[n0].rpm4 = rpm;
+    if (n0 == 0 && b->n) b->m[0].dent |= (o->cf ? 32 : 0) | (o->ff ? 64 : 0);   /* the op's block: its 1002 has the feed and speed of now (nci_write.c) */
     free(rec);
 }
 
@@ -1026,40 +1147,48 @@ static int gen_circlemill(CamOp *op, MB *b) {
     MPass dp = mc_depths(p, p->stepdown > 0, p->stepdown, p->mc_depth_nf, p->mc_depth_fs);
     int nd = dp.nr + dp.nf;
     /* §3.2.4 warning 0x93b: several depth passes, finish passes only, no finish at all depths (0x12e8), no roughing */
-    if (nd > 1 && !mcb(p, 0x12e8) && !mcb(p, 0x1262) && xy.nr == 0 && xy.nf > 0) { xy.nr = 1; xy.rough = 0; xy.nf -= 1; }
+    if (nd > 1 && !mcb(p, 0x12e8) && !mcb(p, 0x1262) && xy.nr == 0 && xy.nf > 0) { xy.nr = 1; xy.rough = 0; xy.nf -= 1;
+        snprintf(op->warning, sizeof op->warning, "Warning - no XY rough passes and XY finish passes output only at final depth would result in no depth cuts, so one rough XY pass is assumed."); }   /* mcmillres.dll string 2363 */
 #define NEXTSP(j) ((xy.nr + xy.nf - 1 - (j) - xy.nf) < 0 ? xy.fs : xy.rough)   /* FUN_1800412d0's flag for pass j */
-    MW w = { 0 }; int done = 0;
+    MW w = { 0 }; int done = 0; CmOv ov = { 0, 0, 0, 0, p->feed, p->feed, p->rpm, p->rpm };
+    { HemPrm h_; if (cam_hem_get(p, &h_) && hem_override(&h_)) ov.rpm = ov.rpm0 = hem_rpm_int(h_.rpm); }
     for (int h = 0; h < op->nholes; h++) {
-        int n0 = b->n;
+        int n0 = b->n; w.adj = 0;                          /* set_depths */
         double cx = op->holes[h].x, cy = op->holes[h].y;
         double R = op->holes[h].d > MC_NC_TOL ? op->holes[h].d / 2 : mcd(p, 0x1258) / 2;   /* FUN_180040830 */
         double T = p->top_z;   /* the roughing helix's top: top of stock, then the previous pass's z (bnci_circmill dVar2) */
         for (int i = 0; i < nd; i++) {
             double z = p->final_z + mpass_off(&dp, i) + zc;
             int nxy = !p->mc_mp_on || mcb(p, 0x12e8) || i == nd - 1 ? xy.nr + xy.nf : xy.nr;
-            CmState cs = { 0, 0 };
+            CmState cs = { 0, 0, 0, 0, 0 };
+            w.nogo = i > 0 || (p->mc_clr_on && p->mc_clr_end && h > 0);   /* cVar1 (l.46511-46513) */
             MList c0 = { 0 }; double ox, oy, R0 = R - mpass_off(&xy, 0);
             /* a failing circle 0 (0xa56) ends this point (*param_2 = 0, break); one of the later circles ends the op */
             if (!cm_circle(op, cx, cy, R0, z, 1, nxy < 2, NEXTSP(1), &cs, &c0, &ox, &oy)) { free(c0.r); break; }
-            int lc0 = cs.lc;
+            CmState cs0 = cs;
             int skip = 0;
             if (mcb(p, 0x1262)) {   /* §3.4 roughing spiral */
                 double r = R0 - D * 0.5 - rsp;
                 if (r > 1e-12) {
                     MList rl = { 0 };
                     if (!cm_rough(p, cx, cy, r, T, z, ox, oy, R0 - D * 0.5, &rl)) skip = 1;
-                    else mw_out(b, p, &w, &rl, 0, 0, 0);
+                    else cm_out(b, p, &w, &rl, NULL, cs0.trans, &ov, 0, 1);
                     free(rl.r);
                 }
             }
             if (skip) { free(c0.r); break; }
+            ov.feed0 = ov.feed; ov.rpm0 = ov.rpm;                     /* l.45516-45517 */
             for (int j = 0; j < nxy; j++) {
-                if (j == 0) { cm_out(b, p, &w, &c0, lc0); continue; }
+                int fin = xy.nr + xy.nf - 1 - j - xy.nf < 0;          /* FUN_1800412d0's flag: a finish pass */
+                if (j == 0) { cm_out(b, p, &w, &c0, &cs0, cs0.trans, &ov, fin, 1); continue; }
                 MList cj = { 0 }; double jx, jy;
                 if (!cm_circle(op, cx, cy, R - mpass_off(&xy, j), z, 0, j == nxy - 1, NEXTSP(j + 1), &cs, &cj, &jx, &jy)) { free(cj.r); free(c0.r); return 0; }
-                cm_out(b, p, &w, &cj, cs.lc); free(cj.r);
+                cm_out(b, p, &w, &cj, &cs, cs.trans, &ov, fin, 0); free(cj.r);
             }
             free(c0.r);
+            ov.feed = ov.feed0; ov.rpm = ov.rpm0;
+            if (nxy > 0 && (i == nd - 1 || !p->mc_keep_down)) mw_retract(b, p, &w);   /* the writer's retract on the last circle (param_7), then adjust_depths */
+            if (mcb(p, 0x1262) || nxy > 0) { w.adj = 1; w.top = z; }
             if (mcb(p, 0x1262) || nxy >= 1) T = z;
             if (!p->mc_keep_down) mw_retract(b, p, &w);   /* retract_move unless keep tool down (0x891) */
         }
@@ -1068,8 +1197,11 @@ static int gen_circlemill(CamOp *op, MB *b) {
         if (p->mc_clr_on && (!p->mc_clr_end || h == op->nholes - 1)) mw_clear(b, p, &w);   /* §3.2.6 */
     }
 #undef NEXTSP
-    if (!done || !b->n) { if (!op->error[0]) snprintf(op->error, sizeof op->error, "Circle Mill: nothing to cut"); return 0; }
-    mw_clear(b, p, &w);
+    /* the NCI's section-start block: FUN_180042070 calls wr_sof when *param_9 is set and clears it (decomp/mcmill_all.c l.46514-46517); param_9
+       = bnci_circmill's [rbp-0x7c], set once at its start (dis 0x18003fa64) and passed to the roughing too (0x18004033c): one block per op,
+       before its first move = nciw_section's. Checked against mcmill.dll (tools/tests/hs_dll_oracle.py circle) */
+    op->nci_blocks = 1;
+    if (!done || !b->n) { if (!op->error[0]) snprintf(op->error, sizeof op->error, "Circle Mill: nothing to cut"); return 0; }   /* no clear_move at the op's end: bnci_circmill has one per point (l.45567-45585) */
     return 1;
 }
 #undef PT
@@ -1311,9 +1443,10 @@ static void tm_pass(MB *b, const CamParams *p, const TmS *S, double feed) {
     else tm_arc_to(b, X.cx, X.cy, X.px, X.py, cw, zB, feed, xcc, xfl);
     for (int k = 0; k < m; k++) { mv(b, 0, qx[k], qy[k], X.z, feed); if (k == 0) b->m[b->n - 1].cc = stop; b->m[b->n - 1].ctf = k == m - 1 && S->last ? 2 : 0; }
     if (bv3) {
-        V3 e = lastp(b);
-        if (e.z < fpz && fpz < clr) { if (p->mc_rapid_ret) mv(b, 1, e.x, e.y, fpz, 0); else mv(b, 0, e.x, e.y, fpz, p->mc_rrate); }
-        e = lastp(b);
+        /* at local_110[max(m - 1, 0)] (l.386263-386297): the last exit line's end, or the exit arc's P0 itself when there is none - not the
+           last motion's end, which is elsewhere when a tapered thread's exit radius came out negative (thread_dll_oracle.py) */
+        V3 e = { m ? qx[m - 1] : X.px, m ? qy[m - 1] : X.py, X.z };
+        if (e.z < fpz && fpz < clr) { if (p->mc_rapid_ret) mv(b, 1, e.x, e.y, fpz, 0); else mv(b, 0, e.x, e.y, fpz, p->mc_rrate); e.z = fpz; }
         if ((!p->mc_clr_end || S->lpt) && e.z < clr) mv(b, 1, e.x, e.y, clr, 0);
     }
 }
@@ -1368,9 +1501,18 @@ static int gen_thread(CamOp *op, MB *b) {
     for (int h = 0; h < op->nholes; h++) {
         double dia = op->holes[h].d > 0 ? op->holes[h].d : mcd(p, 0x1298);
         if (!(dia > MC_TOL)) continue;
+        /* ours, user decision TM-1 (2026-12-15): Mastercam has no check - the helix radius goes negative and the tool through the wall */
+        if (p->thread_internal && cc_in_computer(p->mc_comp) && dia + mcd(p, 0x1268) - p->tool_dia <= MC_TOL) {
+            snprintf(op->error, sizeof op->error, "Thread Mill: the tool (diameter %g) does not fit in the hole (diameter %g) - use a smaller thread mill", p->tool_dia, dia); b->n = 0; return 0; }
         tm_point(b, p, op->holes[h].x, op->holes[h].y, dia, done == 0, h == op->nholes - 1);
         done++;
     }
     if (!done) { snprintf(op->error, sizeof op->error, "select circles or points (the hole diameter comes from the circle)"); return 0; }
+    /* the NCI's section-start block: FUN_180236810 calls wr_sof(nci, 100, 0) once, before the approach, when S +0x44 (the first point
+       generated) and S +0x42 (its first pass) are set (decomp/mcmill_all.c l.386103-386105) = nciw_section's block before the first move.
+       Not saved: compensation in control (op +0x56a is set to the pass's side before the call, l.386082-386100: the 1016's code) and a
+       finish feed override on the very first pass (op +0x310 replaced before it, l.386438-386443: the 1002's feed) - the writer takes
+       both from the record (formats/nci_save.md 7.4) */
+    op->nci_blocks = !cc_in_control(p->mc_comp) && !(p->mc_mp_on && p->mc_mp_nr < 1 && mcb(p, 0x12c4));
     return 1;
 }

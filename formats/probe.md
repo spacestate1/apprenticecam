@@ -877,6 +877,7 @@ difference is a writer-version difference, measured:
   follows the 2017 code (PRB-12 records the difference for the user).
 
 ### 15.3 Edit (phase B): the Probing dialog (mcproberes dialog 101)
+(2026-12-16: the panes, editors, toolbars and menus are decoded and ported: formats/probe_dialog.md replaces what is said here about them.)
 Mastercam: Toolpaths manager edit of a Probe op -> RunProbeDialog @180003080 (l.2036) -> CProbeInterface::ShowProbingDialog
 @180018cd0 (l.16541: the program's current operation set, CMCProbeDlg FUN_1800046c0, DoModal); OK: op +6 comment =
 GetOperationComment @1800151f0 (the first top-level statement's name), operation_manager 5 / 2, then the regeneration (15.1).
@@ -914,7 +915,7 @@ Renishaw (and so Mastercam) writes - PRB-13 stays as it is; the moves are unaffe
 visibility after an edit (Renishaw's shows / hides those properties).
 
 ### 15.4 New Probe op (phase C) and save (phase D)
-New op (Toolpaths > Utilities > Probe stays greyed, cui_ops.c): Mastercam's path is probe_interface @180003940 (l.2560-2650):
+New op (Toolpaths > Utilities > Probe, live since 2026-12-16: probe_newop.md): Mastercam's path is probe_interface @180003940 (l.2560-2650):
 init_operation(0x96), the op's tool = the main tool slot op +0x544 from the internal tool system, else CProbeInterface::ShowToolDialog
 @180019050; operation_manager 2; edit_operation -> the Probing dialog on an empty program; the comment; bnci_regenerate, the op deleted
 when that fails. NOT DECODED / not ported: the new op record's defaults for opcode 150, ShowToolDialog's probe tool selection, the
@@ -929,6 +930,7 @@ length rule was not decoded. It is now (15.7), and since the user's PRB-13 answe
 edited program's record. The project file (.mcamui) does not replay probe edits.
 
 ### 15.5 Phase C decode: new op, statement insert, defaults (2026-12-02)
+> Superseded 2026-12-16 for the statements (defaults, children, checks, moves of every insert-menu type): formats/probe_statements.md.
 - **Statement insert** = mcprobe FUN_1800080a0 (l.5451-5930; the handler of the statement menu / toolbar 32791-32822, param_2 = the
   statement type): an undo group "Statement creation" (IprgProgram +0x360), StartTransactionEx(1) (+0x88); the insertion point =
   the program viewer's selection (+0x168 / +0x160: none -> index -2 = the main program, location 4 = E_INSERT_CHILD_LAST; one or
@@ -964,6 +966,7 @@ edited program's record. The project file (.mcamui) does not replay probe edits.
   - Toolpaths > Utilities > Probe stays disabled. Real-Mastercam oracle requested: windows_checklist 17.
 
 ### 15.6 Renishaw's load step: handlers + visibility rules (2026-12-02)
+> Superseded 2026-12-16: Update 0xb == 5, Cycle copy, Plane axes and Calibration are ported; see formats/probe_statements.md 1 and 3.
 What PP_prgProgram does to an op's properties when it reads the op text - so the text we write for an edited op is the text
 Renishaw's SaveOperation writes after reading it, and the Probing dialog shows / hides properties as Renishaw does.
 Port: probe_data.c `prb_op_renishaw_load` (cam_cli probe-edit on every edited op; core_ui cui_probe.c pd_set_prop after each edit -
@@ -1018,6 +1021,7 @@ the grid lists the visible properties only).
   regeneration. Before 2026-12-03, flag off: "waits for your decision PRB-13 - not saved" (scene prb_edit now saves, 2026-12-03).
 
 ### 15.8 New statements: write order, defaults, names (2026-12-02)
+> Superseded 2026-12-16: all insert-menu types but Tool Setting / Custom Macro, and inch with an oracle; formats/probe_statements.md.
 - **Property write order** (CprpPropertyCollection::SaveToStream, PP_prpPropCollection FUN_180051550): it walks the map at +0x38
   with GetNextAssoc (FUN_18004d3c0) from position -1. The map is an MFC CMap: hash FUN_180041280 / FUN_18004fec0 = Park-Miller
   (ldiv by 0x1f31d, 0x41a7 * rem - 0xb14 * quot, + 0x7fffffff when negative = key * 16807 mod 2^31-1), bucket = hash % 17 (the
@@ -1093,7 +1097,7 @@ the grid lists the visible properties only).
   to Renishaw's; moves: Point / Plane / Circle / Cycle have no path in Renishaw and ours, 15.5). The Mastercam side does not:
   missing (1) set_op_prm_defaults(0x96) / the op record fill, (2) the probe DB read + tool creation of ShowToolDialog, (3) the
   safety-plane / approach fallback values with no registry key, (4) a Wine or real-Mastercam oracle of the record + NCI of a new
-  op, (5) Web-Pocket's child generation (15.5). **Toolpaths > Utilities > Probe stays greyed.**
+  op, (5) Web-Pocket's child generation (15.5). Toolpaths > Utilities > Probe: live since 2026-12-16 (PRB-8).
 
 ### 15.10 The new-op record: port + oracle against the stored Probe ops (2026-12-03, branch probe-newop)
 - **Port** (viewer/probe_newop.c / .h, not linked into the app yet): `prb_op_prm_defaults` = set_op_prm_defaults(0x96) (mccore
@@ -1140,7 +1144,9 @@ the grid lists the visible properties only).
 - **Status of the 15.9 list**: (1) op record fill - ported as far as decoded, 44 of the 60 table rows equal on all 13 rebuilds, the rest above is NOT PORTED / NOT
   DECODED; (2) ShowToolDialog - DB read + block + lookup ported, the new-tool add (CreateNewFromOldTool) NOT PORTED; (3) safety /
   approach - closed; (4) real-Mastercam oracle (windows_checklist 17) - open; (5) Web-Pocket child generation - unchanged (15.8:
-  ids / names ported; 15.5: the children's own properties / moves NOT DECODED); (6) inch newop oracle - open. **The Probe menu stays greyed.**
+  ids / names ported; 15.5: the children's own properties / moves NOT DECODED); (6) inch newop oracle - open. The Probe menu: live since 2026-12-16 (PRB-8).
+
+> **2026-12-16: the tool add (AddTool), the flow in the app and the machine Type given to the test (1 = mill) are in probe_newop.md 1, 5, 7.**
 
 ### 15.11 More of the new-op record ported (2026-12-03, branch probe-newop; supersedes 15.10's rows below)
 probe_newop_rec: **44 -> 51 fields equal on all 13 rebuilds** (tools/tests/probe_newop_rec_test.sh EXPECT = 51). The test now
@@ -1155,9 +1161,9 @@ reads the machine group, control pages and axis combination from the part (one c
 | +0x330 | ShowToolDialog's new tool: CreateNewFromOldTool / AddTool -> GetOpToolInfo, ported as the app's toollib.c tool_op_info on the block (prb_new_tool_block): coolant old style 8 | 13/13 | the new-tool rebuilds now differ only in the tool number (ex1: the DB's carousel 2 vs the stored 1) and GeometryFile +0xce (the install's MILL\TOOLS\LOLLIPOP.mcx-9: NOT DECODED where it is chosen); +0x54c DisplayType: ShowToolDialog's 3 vs the stored tool's 0 (GetOpToolInfo's DisplayType NOT DECODED) |
 | +0x96 | InitOperation l.1989: FUN_1800b73e0 (decomp/xformop/xform_assoc.c) = 1 when the op list is empty or an op has +0x96 | 11/13 | ex2 op 1 (the part's first op) stores 0: a later write, NOT DECODED |
 | +0xc98 | l.1860-1862 = the Tplane origin +0x5c0 after the plane step (prb_newop_planes; the views are an input - the active planes at creation are not in the file, the test passes the stored op's) | 12/13 | ex1 op 9 stores op 7's Tplane origin while its own Tplane is at 0: its Tplane was changed after creation (+0xc98 keeps the creation value) |
-| +0x868 (copies) | l.1666-1696 with the control's GetToolMT +10 (page 9 ent +0x29e + 10) = 0 in both parts: a copy keeps l.1662's 1 | 4/13 | the 9 copies store 0: a later write NOT DECODED (or the X9 control layout differs - page 9 offsets are the 2017 ones) |
+| +0x868 (copies) | l.1666-1696 with the control's GetToolMT +10 (page 9 ent +0x29e + 10) = 0 in both parts: a copy keeps l.1662's 1 | 4/13 | the 9 copies store 0: a later write NOT DECODED (or the X9 control layout differs - page 9 offsets are the 2017 ones) **Corrected 2026-12-16: 1 for a mill machine; probe_newop.md 1** |
 
-**Still not ported, with the reason:**
+**Still not ported, with the reason:** (2026-12-16: superseded by probe_newop.md: arc filter block 2, misc values and NC name 3, planes and GetMatchingWorkOffset 6)
 - **The arc filter block** op +0x2b8 .. +0x2e0 (FUN_18004c890 -> FUN_18004b6c0, decomp/mccore_filter.c l.3030): the values are the
   globals filter_max_error / _min_radius / _max_radius / _look_ahead / _create_arcs_* / _one_way / _reduce_tol_*; their only writer in
   mccore is FUN_18004dd30 (l.3067: an op's block -> the globals, run when an op's NCI is filtered), so a new op gets the block of the
@@ -1187,7 +1193,7 @@ PROBE_DATA body (probe_interface's steps after edit_operation) and a File > Open
 |---|---|---|
 | +0x6 comment | mcprobe probe_interface l.2645-2660: after edit_operation(op, 1, ..) GetOperationComment (@1800151f0, l.14004: StartTransactionEx(2), SetCurrentOperationNum, GetNextStatement(-2, -1, E_ITERATE_ALL) = the first statement, its GetName = IprgStatement +0x18) -> strcpy_s into op +6 when not empty; then bnci_regenerate(op, 0, 1, 1, 1) (failure: OMdeleteOperation) | prb_newop_after_edit; 10/13 (compared as a C string: strcpy_s leaves an older comment's tail after the NUL, as Ex2 op 8 / 13 store). Ex2 op 1 x2: a user comment ("Pick-up the top of part as Z zero"); Ex2 op 15 starts with an If (stored name empty): the If's GetName NOT DECODED (refused, comment kept) |
 | +0x95 | mccore edit_operation (decomp/mccore_edit_operation.c l.3136-3138): set after OMselectOperation = selected; list_op_select / list_op_set_by_nci / LoadOperations also use it | ported, 13/13 |
-| +0x94 | init_operation_db writes the short +0x94 = 1 (dirty, +0x95 = 0); the stored ops have 0 | the write of 0 after regeneration NOT DECODED (candidates list_op_set_by_nci, FUN_180944830, FUN_180948750, FUN_1809566d0, mastercam.dll FUN_180145b50 bnci_update branch) - 0/13 |
+| +0x94 | init_operation_db writes the short +0x94 = 1 (dirty, +0x95 = 0); the stored ops have 0 | the write of 0 after regeneration NOT DECODED (candidates list_op_set_by_nci, FUN_180944830, FUN_180948750, FUN_1809566d0, mastercam.dll FUN_180145b50 bnci_update branch) - 0/13 **Decoded 2026-12-16: probe_newop.md 1** |
 | +0x9b8 .. +0xae7 | op_paths_ok (mccore 0x1800d3a70, mccore_op_paths_ok.c l.510-526), run on every op at each File > Open: get_db -> FUN_1802d5c80 -> FUN_1802d1b60 (mccore_file_open_finish.c l.413) -> FUN_1802cc350 (mccore_open_ops_paths.c l.123) -> op_paths_ok(op, 0, .., 1). Non-wire op with the aux name +0x9b9 empty, or +0x9b8 == 0 and opcode not 0x11 / 0x4d -> memset(+0x9b8, 0, 0x130) | prb_newop_file_open (the creation value 1 survives only until the next open); 13/13. The NC name re-path (l.156-195: the folder does not exist -> path_exists, file-system state) NOT PORTED |
 
 **Session / UI state, documented (not comparable with a stored op):**
@@ -1204,7 +1210,7 @@ PROBE_DATA body (probe_interface's steps after edit_operation) and a File > Open
   Operation), probe_tool_dialog, RunProbePostProcessDlg, CheckForProbeInfo, AttachMCProbeDll, FreeProbeResourceHandle only. So in
   Mastercam 2017 the safety plane is always the Configure_Registry default (15.9). Closed.
 
-**NOT DECODED (searched; evidence in the dumps):**
+**NOT DECODED (searched; evidence in the dumps):** (2026-12-16: +0xc17, +0x868, +0x80, the tool slot / GeometryFile / DisplayType: probe_newop.md 1 and 5)
 - +0xc17: the only 2017 writer is InitOperation l.1728 (= 1); the only reader mclathe MTPg3Params::UpdateOpTplanes (with +0xc18 =
   a tplane id; mclathe_updateoptplanes.c). No clearing writer in mccore / mastercam / mcmill / mcprobe / mclathe / mcmsurf
   (mccore_disp_c17_930_9b8_868.txt, mastercam_disp_*, mcmill_disp_*, mclathe_disp_c17.txt, mcmsurf_disp_c17.txt); the stored ops have 0.
@@ -1276,6 +1282,7 @@ web_neg7 no path = no path: **5 / 5 MATCH**; probe_newop_test.sh 4 / 5 -> **5 / 
   are from the decode above). Point 0x4 (a Default tolerance): refused.
 
 ### 16.2 Apply, Help and the panes
+(2026-12-16: tree labels, icons, grid order, position display and the help texts: formats/probe_dialog.md 4, 5.)
 - **Apply (12321)**: enabled in dialog 101's resource; no command handler for it in the message map chain (CMCProbeDlg 0x180035d10 ->
   MCDialog -> UIDialog): clicking does nothing. Ported so (enabled, no action).
 - **Help (9)**: MCDialog OnHelp -> LaunchHelp -> get_dialog_help(26, 101) = "MCProbe.chm", HH_HELP_CONTEXT 101 (the chm's #IVB map:
@@ -1293,6 +1300,8 @@ web_neg7 no path = no path: **5 / 5 MATCH**; probe_newop_test.sh 4 / 5 -> **5 / 
   table is not extracted and the paint is NOT DECODED: the pane stays empty.
 
 ### 16.3 Load step: Update 0xb == 5 and the Plane axis flags
+> Superseded 2026-12-16: the Cycle copy and the Plane axes below are ported (an Update naming a Plane is no longer refused; upd_pl_b5
+> matches a new Wine run, moves and text). Still refused: an angle Update that needs the CS's rotation. formats/probe_statements.md.
 - **Update 0xb == 5** (FUN_1801e9bc0 l.299931-300050, FUN_1801ebe90): 0xd := 2 (FUN_1801e6440); T = the statement prop 5 names; its
   slot 75 gives a / b / c for 0x19 / 0x1a / 0x1b (0 when not found: Point 0, Arc 0, Web-Pocket c); SetReadOnly(0x19..0x1b, 0); a or b:
   the CS prop 0x1d names, |GetRotationAngle| > DAT_18044af68 turns both on (GetRotationAngle = acos((X.x + Y.y + Z.z - 1) / 2) 180 / pi;
@@ -1316,4 +1325,4 @@ web_neg7 no path = no path: **5 / 5 MATCH**; probe_newop_test.sh 4 / 5 -> **5 / 
 ### 16.4 Posting (PRB-9 / 10 / 11)
 SaveOperation's "v26" text, the CS manager lines (UpdateWcs, fixMatrix, OrthoNormalize, CprgCSManager::Save) and the Wine stage1 oracle:
 formats/probe_post1.md 1.5 / 1.6 / 5.3; the mcpost probe items (tool list probe entries, wrtt 1056, comment_probe$ return 2, ReadNci
-+0x24da, the past-the-end record): probe_post1.md 2.4 / 2.5 / 5. Posting stays TEST-ONLY (PRB-8).
++0x24da, the past-the-end record): probe_post1.md 2.4 / 2.5 / 5. Posting: on since 2026-12-16 (PRB-8).

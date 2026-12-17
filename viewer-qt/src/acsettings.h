@@ -15,6 +15,7 @@ protected:
 private:
     QCheckBox *cb_[14] = {};                           // indexed by ACS_*
     QCheckBox *fp_ = nullptr;                          // 357 "Default to Fast Point mode" (fast_data[10])
+    QCheckBox *pk_ = nullptr;                          // 362 "Enable power keys" (fast_data[0xb])
     QLineEdit *ang_ = nullptr;
 };
 

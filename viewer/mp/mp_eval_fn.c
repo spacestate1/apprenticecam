@@ -53,6 +53,8 @@
 /* t_list: the NCI loop's tool list (mp_nciloop_tt.c); absent -> -1 */
 extern int mp_nci_t_list(MpRun *r, int mode, int has_idx, int *idx, int *set_idx, double *status, double *value)
     __attribute__((weak));
+/* comment_fx numeric modes 5..9 (mp_nciloop_probe.c) */
+extern int mp_nci_comment_fx(MpRun *r, int mode, int a, double *res) __attribute__((weak));
 /* ---- optional hooks the interpreter may provide (weak: absent -> the NOT DECODED fallback is used) ---- */
 /* CPostFstrsel::SelectString @18009a2e0 for updstr(): select string `str` (an fstrsel target) by its selector.
    returns 1 when a string was selected */
@@ -1376,7 +1378,9 @@ static void h_variable(Fn *f)
             if ((short)mode == 2 || (short)mode == 3 || (short)mode == 4) { r_str(f, ""); return; }   /* NOT DECODED: translation table / NCI comment list */
             bad(f, 0x80000); return;
         }
-        /* NOT DECODED: numeric modes (probe comment state, comment list insertion) need the NCI reader */
+        double res = 0.0;
+        if (mp_nci_comment_fx && mp_nci_comment_fx(r, (short)mode, n, &res)) { r_num(f, res); return; }
+        /* NOT PORTED: modes 1005..1008 / 1026 / 1051..1054 / 1056 (a comment inserted in the NCI comment list) */
         r_num(f, 0.0); return;
     }
     if (!strcmp(nm, "getstrval") || !strcmp(nm, "setstrval")) {

@@ -1263,7 +1263,7 @@ static _Thread_local MB *g_sof_mb; static _Thread_local int g_sof_v;   /* a sect
 static _Thread_local int g_sof_dent;   /* Move.dent bits for that block's move (8 / 16: the 2D HST finish overrides in its 1002, nci_write.c), then cleared */
 static void mv(MB *b, int rapid, double x, double y, double z, double feed) {
     if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 1024; b->m = realloc(b->m, b->cap * sizeof(Move)); }
-    Move *m = &b->m[b->n++]; m->rapid = rapid; m->p.x = x; m->p.y = y; m->p.z = z; m->feed = feed; m->arc = 0; m->cw = 0; m->cx = m->cy = 0; m->cc = 0; m->apl = 0; m->cz = 0; m->ctf = 0; m->sof = 0; m->stopcc = 0; m->dent = 0;
+    Move *m = &b->m[b->n++]; m->rapid = rapid; m->p.x = x; m->p.y = y; m->p.z = z; m->feed = feed; m->arc = 0; m->cw = 0; m->cx = m->cy = 0; m->cc = 0; m->apl = 0; m->cz = 0; m->ctf = 0; m->sof = 0; m->rpm4 = 0; m->stopcc = 0; m->dent = 0;
     if (g_ps_pend && b == g_ps_mb) { g_ps_pend = 0; ps_mark_at(b->n - 1); }   /* Smoothing: the pending contour marker */
     /* (a rapid straight up at the last point still belongs to the retract: clear_move / retract_move write only at the current XY,
        decomp/mccore_moves.c l.8 / l.206 - the block follows them, before plunge_move's records) */
@@ -1614,6 +1614,20 @@ void cam_drill_rebase(CamParams *p, double d) {
     p->r_plane += r1 - r0; p->clearance += c1 - c0; p->final_z += dp1 - dp0;
     if (p->top_inc) p->top_z += d;
     p->dep_cz += d;
+}
+
+void cam_holes_place(const CamOp *op, int *at) {
+    int n = op->nholes, all = n > 0; for (int i = 0; i < n; i++) { at[i] = i; if (op->holes[i].ord <= 0) all = 0; }
+    if (!all) return;
+    for (int i = 1; i < n; i++) { int v = at[i], j = i; while (j > 0 && op->holes[at[j - 1]].ord > op->holes[v].ord) { at[j] = at[j - 1]; j--; } at[j] = v; }
+}
+void cam_holes_apply(CamOp *op) {
+    int n = op->nholes, any = 0; for (int i = 0; i < n; i++) any |= op->holes[i].ord;
+    if (!any) return;
+    int *at = malloc(sizeof *at * (size_t)n); Hole *h = malloc(sizeof *h * (size_t)n); cam_holes_place(op, at);
+    for (int j = 0; j < n; j++) { h[j] = op->holes[at[j]]; h[j].ord = 0; }
+    if (op->p.type == CAM_DRILL) cam_drill_rebase(&op->p, h[0].z - op->holes[0].z);
+    memcpy(op->holes, h, sizeof *h * (size_t)n); free(h); free(at);
 }
 
 /* closed_only: 1 machining chains (closed), 2 avoidance chains (closed), 0 all */
@@ -6107,6 +6121,7 @@ static int cam_generate_body(const McamFile *f, CamOp *op);
    prm +0x30 when [0] && [1] (not for RCTF). The NCI writer reads the record: nci_write.c applies the same swap (hem_swap_record). */
 int cam_generate(const McamFile *f, CamOp *op) {
     CamParams *p = &op->p; HemPrm h;
+    cam_holes_apply(op);
     if (!cam_hem_get(p, &h) || !hem_override(&h)) return cam_generate_body(f, op);
     double feed = p->feed, so = p->stepover_pct; int rpm = p->rpm;
     p->feed = h.feed; p->rpm = hem_rpm_int(h.rpm);
@@ -6586,7 +6601,7 @@ static const struct { const char *k; size_t off; char t; } PKEYS_LF[] = { PI_(lf
 static const struct { const char *k; size_t off; char t; } PKEYS_LF2[] = { PI_(lf_opcode), PI_(lf_src) };   /* written when not 0 */
 static const struct { const char *k; size_t off; char t; } PKEYS_LCO[] = { PI_(lco_type), PI_(lco_src), PD(lco_t), PD(lco_z) };   /* written when not 0 */
 /* an op made in a machine group made here (cam2d.h mg_tp; formats/machine_group.md 6): written when not 0 */
-static const struct { const char *k; size_t off; char t; } PKEYS_MG[] = { PI_(mg_tp), PI_(src_op_id), PI_(xf_uid), PI_(post_off) };   /* each written when not 0 */
+static const struct { const char *k; size_t off; char t; } PKEYS_MG[] = { PI_(mg_tp), PI_(src_op_id), PI_(xf_uid), PI_(post_off), PI_(drill_sort) };   /* each written when not 0 */
 static int planes_default(const CamParams *p) {
     if (p->tplane > 1 || p->cplane > 1 || p->wcs > 1 || p->wofs_manual || p->wwofs >= 0 || p->cwofs >= 0) return 0;
     for (int k = 0; k < 3; k++) if (p->torg[k] != 0 || p->corg[k] != 0 || p->worg[k] != 0) return 0;
@@ -6685,6 +6700,7 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             fprintf(f, "P %s %d\n", PKEYS_CT[k].k, *(const int *)((const char *)&op->p + PKEYS_CT[k].off));
         if (op->p.xf_uid) fprintf(f, "P xf_uid %d\n", op->p.xf_uid);
         if (op->p.post_off) fprintf(f, "P post_off %d\n", op->p.post_off);
+        if (op->p.drill_sort) fprintf(f, "P drill_sort %d\n", op->p.drill_sort);   /* the points' sort method (record 0x126a) */
         if (op->p.mg_tp) fprintf(f, "P %s %d\n", PKEYS_MG[0].k, op->p.mg_tp);
         if (op->p.src_op_id) fprintf(f, "P %s %d\n", PKEYS_MG[1].k, op->p.src_op_id);   /* DT-4 */
         if (op->p.lf_new) for (size_t k = 0; k < sizeof PKEYS_LF / sizeof PKEYS_LF[0]; k++)
@@ -6726,8 +6742,12 @@ int cam_write_ops(FILE *f, CamOp **ops, int nops, const McamFile *mf) {
             fprintf(f, "HOLE %.10g %.10g %.10g", op->holes[h].x, op->holes[h].y, op->holes[h].d);
             if (op->holes[h].z != 0 || op->holes[h].num) fprintf(f, " %.10g %d", op->holes[h].z, op->holes[h].num);
             if (op->holes[h].has_dep) fprintf(f, "%s DEP %.17g", op->holes[h].z != 0 || op->holes[h].num ? "" : " 0 0", op->holes[h].dep);   /* the point's own depth */
+            if (op->holes[h].kind && strchr("12MU", op->holes[h].kind)) fprintf(f, "%s KIND %c", op->holes[h].z != 0 || op->holes[h].num || op->holes[h].has_dep ? "" : " 0 0", op->holes[h].kind);   /* an end / midpoint / quadrant of its entity */
+            if (op->holes[h].name[0]) fprintf(f, " NAME %s", op->holes[h].name);   /* last: the Drill Point Manager's Rename / the part's TP name */
             fprintf(f, "\n");
         }
+        { int any = 0; for (int h = 0; h < op->nholes; h++) any |= op->holes[h].ord;   /* ours: the point list's order where it is not the toolpath's (Hole.ord) */
+          if (any) { fprintf(f, "HOLEORD"); for (int h = 0; h < op->nholes; h++) fprintf(f, " %d", op->holes[h].ord); fprintf(f, "\n"); } }
         for (int d = 0; d < op->nref; d++) {   /* 3D references: REF <class hex> <index into F.surfs / F.solids> <idn as a check> <flags hex> <link> */
             const CamRef *r = &op->ref[d]; int32_t idn = r->idn;
             if (mf && r->cls == TP_ECLS_SOLID && r->index >= 0 && r->index < mf->nsolids) idn = mf->solids[r->index].idn;
@@ -6850,8 +6870,13 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
         } else if (cur && !strncmp(line, "HOLE ", 5)) {
             cur->holes = realloc(cur->holes, (cur->nholes + 1) * sizeof(Hole));
             Hole *h = &cur->holes[cur->nholes]; memset(h, 0, sizeof *h);
+            { char *nq = strstr(line, " NAME "); if (nq) { snprintf(h->name, sizeof h->name, "%.*s", (int)strcspn(nq + 6, "\r\n"), nq + 6); *nq = 0; } }
+            { const char *kq = strstr(line, " KIND "); if (kq && kq[6] && strchr("12MU", kq[6])) h->kind = kq[6]; }
             { const char *dq = strstr(line, " DEP "); if (dq && sscanf(dq + 5, "%lf", &h->dep) == 1) h->has_dep = 1; }
             if (sscanf(line + 5, "%lf %lf %lf %lf %d", &h->x, &h->y, &h->d, &h->z, &h->num) >= 2) cur->nholes++;
+        } else if (cur && !strncmp(line, "HOLEORD ", 8)) {
+            char *q = line + 8; for (int h = 0; h < cur->nholes; h++) cur->holes[h].ord = (int)strtol(q, &q, 10);
+            cur->holes_edited = 1;
         } else if (cur && !strncmp(line, "REF ", 4)) {           /* a 3D reference (cam_write_ops); solids / surfaces by idn when the part has it, else the index */
             unsigned cls = 0, fl = 0; int ix = -1, idn = 0, link = 0, sb = -1, pos = 0;
             if (sscanf(line + 4, "%x %d %d %x %d%n", &cls, &ix, &idn, &fl, &link, &pos) == 5) {
@@ -6896,7 +6921,11 @@ int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord
                moves - Mastercam keeps every operation of a part as its record (with its dirty flag op +0x94 = record +0xfc: InitTvItem's
                red X, DirtyOperationWarning; mcam_load.c) and never computes one on open. T1 (2026-12-06): an op with references not found in the part (CamOp.lost) is kept too, dirty, not computed (cam_generate refuses it) - it was dropped before (cui_doc.c: a count only) */
             {
-                if (!cam_generate(mf, cur)) { free(cur->m); cur->m = NULL; cur->nm = 0; cur->dirty |= CAM_DIRTY_PARAMS; }
+                /* a point list sorted without a regeneration (HOLEORD): the toolpath is the one before the sort */
+                int *od = malloc(sizeof *od * (size_t)(cur->nholes + 1)); for (int h = 0; h < cur->nholes; h++) { od[h] = cur->holes[h].ord; cur->holes[h].ord = 0; }
+                int okg = cam_generate(mf, cur); for (int h = 0; h < cur->nholes; h++) cur->holes[h].ord = od[h];
+                free(od);
+                if (!okg) { free(cur->m); cur->m = NULL; cur->nm = 0; cur->dirty |= CAM_DIRTY_PARAMS; }
                 ops = xrealloc(ops, (n + 1) * sizeof(CamOp *));
                 if (ord) { *ord = xrealloc(*ord, (n + 1) * sizeof(int)); (*ord)[n] = nth; }
                 ops[n++] = cur;

@@ -76,4 +76,10 @@ int la_active_chuck_jaws(const McamFile *f, int32_t machine_group_id, int spindl
    ActiveChuckJaws): the component's Params (machine_component_type, MDEF_PARAMS_SIZE bytes: UParams = +0x4a0, the jaws' GeoParams
    0x180095070 = +0x538) to PARAMS. 1 = found; 0 = none / no machine; -1 = refused (err) */
 int la_active_comp_params(const McamFile *f, int32_t machine_group_id, int type, int spindle, uint8_t *params, char *err, size_t errn);
+/* the linear axis vectors CProbeInterface::UpdateWcs(true) takes from the active machine (mcprobe @18001a4b0 l.17803-17821;
+   mcmachinedef): CCNCMachine::AxisCombinationFromIndex(0), CAxisCombination::LinAxComp(1 / 2 / 3, NULL, NULL, 1, 1),
+   CLinearAxisComponent::GetAxisVec(v, 0, 0). Writes row k of V only when that axis is found (the others keep the caller's values: TOP's
+   rows); returns the bit mask of the rows written, 0 also without a machine / axis combination (why says so). Any machine type. */
+int la_linear_axis_rows(const McamFile *f, int32_t grp, double V[9], char *why, size_t nwhy);
+
 #endif

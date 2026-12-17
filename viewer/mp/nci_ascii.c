@@ -683,7 +683,10 @@ typedef struct {
     FileState fs;
     struct { const uint8_t *rec; int16_t g; } *tc; int ntc;   /* tool-change gcodes set by assign_tool_changes */
     struct { const uint8_t *rec; int16_t w; } *wo; int nwo;   /* 1016 +0x42 work offsets set by renumber_work_offsets */
+    uint8_t **own;                                            /* per op: our copy of a Probe op's section regenerated here (Op.nci), so that
+                                                                 tplanes_relative_to_wcs can change it as it changes a stored one; else NULL */
 } Ctx;
+static const uint8_t *op_nci(const Ctx *x, const Op *o) { const uint8_t *c = x->own ? x->own[o - x->c->f->ops] : NULL; return c ? c : o->nci; }
 
 static void wr(Ctx *x, uint8_t *r, int opcode, int p5) {          /* bnci_to_string(rec, opcode, file, 1, p5, NULL) */
     int keep = x->c->p5; x->c->p5 = p5;
@@ -697,7 +700,7 @@ static void wr_text(Ctx *x, int gcode, const char *t, size_t maxn, int opcode) {
     wr(x, r, opcode, 1);
 }
 
-#include "nci_ascii_probe.c"   /* probing stage 1: mcprobe CProbeInterface writers (TEST-ONLY, MpNciEnv.probe_stage1) */
+#include "nci_ascii_probe.c"   /* probing stage 1: mcprobe CProbeInterface writers (MpNciEnv.probe_stage1) */
 
 /* the comments a tool change / 1011 writes once per op ([C] case 1000-1002 and 0x3f3) */
 typedef struct { int m43, m46, m45, m47; } Once;
@@ -736,7 +739,7 @@ static const char *op_ncname_b(const Op *o, char *b) {         /* op +0x170: the
 /* the op's NCI section: the bytes after its -2 record (bnci_read_sos, see convert_section); 0 = none */
 static int sec_find(const Ctx *x, const Op *o, const uint8_t **dp, size_t *lenp, size_t *offp) {
     const uint8_t *d = x->d; size_t len = x->len, off = 0;
-    if (o->nci) { d = o->nci; len = o->nci_n; } else off = x->c->f->nci_off;
+    if (o->nci) { d = op_nci(x, o); len = o->nci_n; } else off = x->c->f->nci_off;
     if (!d) return 0;
     while (off + 2 <= len) {
         uint16_t sz = (uint16_t)(d[off] | d[off + 1] << 8);
@@ -1180,7 +1183,7 @@ static void tplanes_relative_to_wcs(Ctx *x, const char *sel) {
         if (!sel[i] || !op->raw) continue;
         const uint8_t *d; size_t len, off;
         if (!sec_find(x, op, &d, &len, &off)) continue;
-        int own = op->nci != NULL;                                /* ours: a section rewritten here (Op.nci) is the session's - not changed */
+        int own = op->nci != NULL && !(x->own && x->own[i]);       /* ours: a section rewritten here (Op.nci) is the session's - not changed */
         uint8_t *a = NULL, *b = NULL, *cc = NULL, *dd = NULL, *e = NULL;   /* 1013 1014 1016 1017 1027 (pnVar4..pnVar8) */
         size_t sa = 0, sb = 0, sc = 0, sd = 0, se = 0;
         while (off + 2 <= len) {
@@ -1346,7 +1349,7 @@ static void renumber_work_offsets(Ctx *x, const char *sel) {
 static int convert_section(Ctx *x, const Op *o) {
     MpNciConv *c = x->c;
     const uint8_t *d = x->d; size_t len = x->len, off = 0;
-    if (o->nci) { d = o->nci; len = o->nci_n; }                   /* ours: an op rewritten here (Reverse toolpath) */
+    if (o->nci) { d = op_nci(x, o); len = o->nci_n; }                   /* ours: an op rewritten here (Reverse toolpath) */
     else off = c->f->nci_off;
     if (!d) { warnf(c, "op %d: no stored NCI data", o->id); return 0; }
     /* bnci_read_sos @180087a10 (objdump): the -2 record at the op's NCI start with +0x1c == op id and +0x18 != 0
@@ -1601,6 +1604,9 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
             snprintf(err, errn, "operation %d is a lathe Thread: %s; not posted", i + 1, "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
             free(sel); free(data); free(rdata); free(C.pr); return 0;
         }
+    X.own = calloc((size_t)f->nops + 1, sizeof *X.own);
+    for (int i = 0; i < f->nops; i++) if (sel[i] && f->ops[i].opcode == 0x96 && f->ops[i].nci && f->ops[i].nci_n) {
+        X.own[i] = malloc(f->ops[i].nci_n); memcpy(X.own[i], f->ops[i].nci, f->ops[i].nci_n); }
     assign_tool_changes(&X, sel);
     tplanes_relative_to_wcs(&X, sel);                             /* FUN_18003add0 (post_settings[0xc], default on) */
     renumber_work_offsets(&X, sel);
@@ -1661,6 +1667,8 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
     }
 #undef SKIP_OP
     free(sel); free(data); free(rdata); free(C.pr); free(X.tc); free(X.wo);
+    for (int i = 0; i < f->nops; i++) free(X.own[i]);
+    free(X.own);
     if (stats) *stats = C.st;
     return 1;
 }

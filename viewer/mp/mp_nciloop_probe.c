@@ -332,7 +332,7 @@ static int prb_head_tail(Nci *N, int head, int again)
 }
 
 /* ProbeCommentBufferCallOnPath @180101270 (after CommentBufferCallOnPath: CommentsBufferCallOnPath @1800fe3b0 with
-   ReadNci +0x24da != 1) */
+   ReadNci +0x24da != 1, before it with 1) */
 static int prb_buffer_on_path(Nci *N)
 {
     if (N->tlkind == 0 && !(N->r->probe_opt & 0x40)) return prb_comment_output(N) != 0;
@@ -369,6 +369,22 @@ static int prb_cmd(Nci *N, int var)
         return 1;
     }
     return 0;
+}
+
+/* comment_fx(a, b, MODE) with a numeric target (SolveFormulaVariable op_comment_fx, mcpost l.80441-80480): 5 = the output order
+   +0x24d8 (a 0..5), 6 = probe comments before the others +0x24da (a 0 / 1), 7 = CommentProbeOutput, 8 / 9 = the head / tail list
+   (again = 1); result 1 done (7..9: the call's return != 0), else 0. Returns 0 = another mode */
+int mp_nci_comment_fx(MpRun *r, int mode, int a, double *res)
+{
+    Nci *N = (Nci *)r->nci;
+    if (mode < 5 || mode > 9) return 0;
+    *res = 0.0;
+    if (!N) return 1;                                      /* (mcpost: always inside a run) */
+    if (mode == 5) { if ((unsigned)a < 6) { N->comm_order = a; *res = 1.0; } }
+    else if (mode == 6) { if ((unsigned)a < 2) { N->probe_first = a; *res = 1.0; } }
+    else if (mode == 7) *res = prb_comment_output(N) != 0;
+    else *res = prb_head_tail(N, mode == 8, 1) != 0;
+    return 1;
 }
 
 static void prb_free(Nci *N)

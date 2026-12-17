@@ -219,6 +219,8 @@ static int planes_xf_list(XfPlane *out, int max) {
     return k;
 }
 __attribute__((constructor)) static void planes_xf_hook(void) { xfop_planes_fn = planes_xf_list; }
+/* Plane +0x330 of plane ID (a plane made or restored here, else the part archive's; -1 none) */
+int plane_work_offset(int id) { const McamPlaneInfo *q = part_plane(id); const UPlane *u = uplane(id); return u ? u->wofs : q ? q->wofs : -1; }
 /* cells[8]: pointers into buf */
 void planes_mgr_row(int i, char *cells[8], char *buf, int bufn) {
     int a[UPLANE_MAX + 7], n = pmgr_row_ids(a, UPLANE_MAX + 7), id = i >= 0 && i < n ? a[i] : 0, off = 0;

@@ -1,5 +1,6 @@
 #include "plseldlg.h"
 #include "testhooks.h"
+#include "probedlg.h"
 #include "stockdlg.h"
 #include "nestdlg.h"
 #include "mdefdlg.h"
@@ -20,6 +21,7 @@
 #include "backstage.h"
 #include "textfit.h"
 #include "acsettings.h"
+#include "acbar.h"
 #include <QApplication>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -36,6 +38,8 @@
 #include <QFile>
 #include <QElapsedTimer>
 #include <QMenu>
+#include <QAbstractButton>
+#include <QTreeWidgetItemIterator>
 #include <QContextMenuEvent>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
@@ -187,6 +191,7 @@ void runScript(MainWindow *w, const QString &script) {
             w->syncChain(); if (!w->chainDialog() || !w->chainDialog()->testClick(arg.toInt())) printf("    (chaining control %s not clickable)\n", arg.toUtf8().constData());
         }
         else if (st == "fldock") { w->syncFillet(); printf("    fldock '%s' mode %d\n", w->flDockTitle().toUtf8().constData(), fl_mode); }   /* ours (tests): the Constant Fillet / Chamfer panel dock title */
+        else if (st == "sortdlg") { w->syncChain(); if (auto *d = w->findChild<DrillSortDialog *>()) d->dump(); }   /* ours: the drill points' Sorting dialog */
         else if (st == "dpmdlg") { w->syncChain(); if (w->dpmDialog()) w->dpmDialog()->dump(); }   /* ours: the Drill Point Manager's controls */
         else if (st == "chaindlg") { w->syncChain(); if (w->chainDialog() && w->chainDialog()->isVisible()) w->chainDialog()->dump(); if (w->chainOptsDialog()) w->chainOptsDialog()->dump(); if (w->chainFeatDialog()) w->chainFeatDialog()->dump(); }   /* ours: the dialogs' controls */
         else if ((st == "codlgset" || st == "cmdlgset") && arg.contains('=')) {                   /* ours (tests): codlgset:ID=V - a Chaining Options (405) control,
@@ -279,7 +284,7 @@ void runScript(MainWindow *w, const QString &script) {
            az / azlevel / azcolor / azok / azcancel + ours, ecp / ecpset / ecpok + ours, ask + ours (rename, gridset, zoomwin, paste) */
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8(); const char *a = c < 0 ? nullptr : ab.constData(); QWidget *vw = w->view()->widget();
                        w->view()->withGL([&] { h = cui_bp_script(sb.constData(), a) || cui_vf_script(sb.constData(), a) || cui_az_script(sb.constData(), a)
-                                                   || cui_ecp_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_fbmdlg_script(sb.constData(), a) || cui_manual_script(sb.constData(), a) || cui_autodrill_script(sb.constData(), a) || cui_starthole_script(sb.constData(), a) || cui_xfop_script(sb.constData(), a) || cui_smop_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
+                                                   || cui_ecp_script(sb.constData(), a) || cui_probenew_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_fbmdlg_script(sb.constData(), a) || cui_manual_script(sb.constData(), a) || cui_autodrill_script(sb.constData(), a) || cui_starthole_script(sb.constData(), a) || cui_xfop_script(sb.constData(), a) || cui_smop_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
                                                    || cui_stock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a) || cui_an_script(sb.constData(), a) || cui_delhome_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
                        if (h) w->refreshAll(); return h != 0; }()) { }
         else if (st == "fsmode" && !arg.isEmpty()) { F.grp_fs_mode = arg.toInt(); F.have_grp = 1; }   /* test: machine group Feed Calculation 0-3 (mcamui) */
@@ -297,6 +302,42 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "show" && arg.startsWith("acsnap:")) { int k = arg.mid(7).section('=', 0, 0).toInt(); if (k >= 0 && k < ACS_N) ac_snap[k] = arg.section('=', 1).toInt(); }   /* show:acsnap:K=V (tests) */
         else if (st == "show" && arg.startsWith("acsang:")) { double a = fabs(arg.mid(7).toDouble()); if (a < 1e-6) a = 1e-6; if (a > 90) a = 90; ac_ang_step = a; }   /* show:acsang:DEG (tests) */
         else if (st == "show" && arg == "gallery") w->showGalleryPopup();                           /* the Toolpaths tab's first palette open */
+        else if (st == "show" && (arg == "pdlayout" || arg.startsWith("pdsize:"))) {                 /* show:pdsize:W,H (the Probing dialog's body resized); both print the size and the toolbar buttons out of sight */
+            QApplication::processEvents(); auto *d = w->findChild<ProbeDialog *>("probedlg");
+            if (QWidget *g = d && arg.startsWith("pdsize:") ? d->findChild<QWidget *>("pdgrip") : nullptr) {   /* through the corner: press, move, release */
+                QPointF a = g->mapToGlobal(QPoint(5, 5)), z = a + QPointF(arg.mid(7).section(',', 0, 0).toInt() - d->body()->width(), arg.mid(7).section(',', 1, 1).toInt() - d->body()->height());
+                QMouseEvent p(QEvent::MouseButtonPress, QPointF(5, 5), a, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier), m(QEvent::MouseMove, QPointF(5, 5) + z - a, z, Qt::NoButton, Qt::LeftButton, Qt::NoModifier),
+                            r(QEvent::MouseButtonRelease, QPointF(5, 5), z, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(g, &p); QApplication::sendEvent(g, &m); QApplication::sendEvent(g, &r); }
+            QApplication::processEvents(); printf("    pdlayout %s %s\n", d && d->isVisible() ? "shown" : "hidden", d ? d->buttonsOutside().toUtf8().constData() : "-"); }
+        else if (st == "show" && arg.startsWith("pdrow:")) {                                        /* show:pdrow:PROPHEX: the Probing dialog's grid on that row (tests) */
+            QApplication::processEvents();
+            if (auto *g = w->findChild<QTreeWidget *>("probegrid")) for (QTreeWidgetItemIterator i(g); *i; ++i) if ((*i)->data(1, Qt::UserRole).toUInt() == arg.mid(6).toUInt(nullptr, 16)) { g->setCurrentItem(*i); break; } }
+        else if (st == "show" && arg.startsWith("pdui")) {                                          /* show:pdui[:ext | :row=PROPHEX | :dbl=ROW | :pick=LINE]: "..." of the current row, a grid
+            row, a double click on a tree row, on a line of the list under the row; then what the Probing dialogs show, ids only (tests) */
+            auto settle = [] { QElapsedTimer e; e.start(); while (e.elapsed() < 100) QApplication::processEvents(QEventLoop::AllEvents, 20); };
+            settle(); QWidget *pd = w->findChild<QWidget *>("probedlg"), *sd = w->findChild<QWidget *>("probestmtdlg"), *cd = w->findChild<QWidget *>("probeconddlg");
+            auto *t = w->findChild<QTreeWidget *>("probetree"), *g = w->findChild<QTreeWidget *>(sd && sd->isVisible() ? "probestmtgrid" : "probegrid"); QString a = arg.mid(5);
+            auto list = [&] { QTreeWidget *l = g ? g->findChild<QTreeWidget *>("probeselector") : nullptr; return l && l->isVisible() ? l : nullptr; };
+            if (a == "ext" && g) { if (auto *x = g->findChild<QAbstractButton *>("probeext")) x->click(); else printf("    pdui no \"...\"\n"); }
+            else if (a.startsWith("row=") && g) { for (QTreeWidgetItemIterator i(g); *i; ++i) if ((*i)->data(1, Qt::UserRole).toUInt() == a.mid(4).toUInt(nullptr, 16)) { g->setCurrentItem(*i); break; } }
+            else if (a.startsWith("dbl=") && t) { int k = a.mid(4).toInt(); for (QTreeWidgetItemIterator i(t); *i; ++i) if (!k--) { emit t->itemDoubleClicked(*i, 0); break; } }
+            else if (a.startsWith("pick=")) { int k = a.mid(5).toInt(); if (QTreeWidget *l = list()) for (QTreeWidgetItemIterator i(l); *i; ++i) if (!k--) { emit l->itemDoubleClicked(*i, 0); break; } }
+            else if (a.startsWith("btn=")) {                        /* btn=DIALOG/BUTTON[/ANSWER]: the button by its text; the message box it brings: its title, then the button ANSWER */
+                QStringList q = a.mid(4).split('/'); QString an = q.value(2); bool seen = false;
+                auto press = [](QWidget *o, const QString &t) { for (QAbstractButton *x : o->findChildren<QAbstractButton *>()) if (x->text().remove('&') == t && x->isEnabled()) { x->click(); return true; } return false; };
+                QTimer tm; QObject::connect(&tm, &QTimer::timeout, w, [&] { QWidget *m = QApplication::activeModalWidget(); if (!m || seen) return; seen = true; tm.stop();
+                    printf("    pdui box %s\n", qPrintable(m->windowTitle())); if (an == "shot") { m->grab().save(qEnvironmentVariable("TMPDIR", ".") + "/box.png"); an = "Cancel"; } if (!press(m, an)) m->close(); });
+                tm.start(30); QWidget *o = w->findChild<QWidget *>(q.value(0)); if (!o || !o->isVisible() || !press(o, q.value(1))) printf("    pdui no button %s\n", qPrintable(q.value(1)));
+                settle(); tm.stop(); }
+            settle(); QWidget *pb = pd ? pd->findChild<QWidget *>("probetree") : nullptr;
+            printf("    pdui main %d stmt %d cond %d\n", pb && pb->isVisible() && pb->isEnabled(), sd && sd->isVisible(), cd && cd->isVisible());
+            g = w->findChild<QTreeWidget *>(sd && sd->isVisible() ? "probestmtgrid" : "probegrid");
+            if (g) for (QTreeWidgetItemIterator i(g); *i; ++i) { bool c = (*i)->isFirstColumnSpanned(); if ((*i)->foreground(c ? 0 : 1).color() == QColor(255, 0, 0)) printf("    pdui red %x%s\n", (*i)->data(1, Qt::UserRole).toUInt(), c ? " closed" : ""); }
+            if (t) { int k = 0; for (QTreeWidgetItemIterator i(t); *i; ++i, k++) if (!(*i)->toolTip(0).isEmpty()) printf("    pdui tip row %d\n", k); }
+            if (QTreeWidget *l = list()) { int n = 0; for (QTreeWidgetItemIterator i(l); *i; ++i) n++; QTreeWidgetItem *c = g->currentItem(); QRect r = c ? g->visualItemRect(c) : QRect();
+                printf("    pdui list lines %d on %d tree %d %s\n", n, l->isEnabled(), l->rootIsDecorated(), l->y() > g->viewport()->mapTo(g, r.bottomLeft()).y() ? "below" : "above"); }
+        }
         else if (st == "show" && arg.startsWith("filter:")) { }                                     /* mcamui: sets tm_text, which nothing reads (dead) */
         else if (st == "show" && arg.startsWith("sim:")) { sel = ncamops ? camops[ncamops - 1]->op_index : -1; sim = arg.mid(4).toLong(); solid_mode = 2; w->refreshAll(); }   /* as mcamui */
         else if (st == "show" && arg == "otpmenu") { g_qt_scripting = false; w->syncOps(); if (w->opDialog()) w->opDialog()->toolMenu(w->opDialog()->mapToGlobal(QPoint(120, 200))); g_qt_scripting = true; }   /* menu 1247 open (= oppopup) */
@@ -378,6 +419,9 @@ void runScript(MainWindow *w, const QString &script) {
         else if (st == "maincolor") { geo_color = arg.toInt(); printf("    (main colour %d)\n", geo_color); }   /* ours (tests): the main colour (cui_attr.c kind 0) */
         else if (st == "evalunits") { eval_metric_base = arg.toInt(); printf("    (eval units %d)\n", eval_metric_base); }   /* ours (tests): -1 part, 0 inch, 1 mm */
         else if (st == "fpmode") { fp_default_mode = arg.toInt(); printf("    (fast point mode %d)\n", fp_default_mode); }   /* ours (tests): "Default to Fast Point mode" */
+        else if (st == "pwrkeys") { ac_power_keys = arg.toInt(); printf("    (power keys %d)\n", ac_power_keys); }   /* ours (tests): "Use Power Keys" (fast_data[0xb]) */
+        else if (st == "acbar") { if (w->acBar()) { w->acBar()->sync(); w->acBar()->dump(); } }       /* ours (tests): the AutoCursor bar's state */
+        else if (st == "acbarclick") { if (!w->acBar() || !w->acBar()->testClick(arg)) printf("    (acbar %s not clickable)\n", arg.toUtf8().constData()); }   /* ours (tests): x / y / z / fp / cfg / help / ov:N / field:N */
         else if (st == "panel") { if (w->geoPanel()) w->geoPanel()->dump(); }                       /* ours: the function panel's controls */
         else if (st == "mppanel") { w->syncMpp(); if (w->mppPanel()) w->mppPanel()->dump(); }       /* ours: the From Surfaces / Thicken panel's controls (cui_sldpnl.c) */
         else if (st == "mppanelset" && arg.contains('=')) {                                           /* ours: mppanelset:K=V - its control K changed through the widget */
@@ -804,7 +848,7 @@ bool shot(MainWindow *w, const QString &path) {
             /* phase 8: Backplot / Verify / Analyze / the Edit Common / grid / keymap windows over the others, Backplot Options and
                Conditional Stops over Backplot, the Colors / Levels pickers on top (mcamui draws them last); the component sheet 1178
                over the Machine Definition Manager (its modal child) */
-            return (n == "toolManager" || n == "mdefProps") ? 1 : n == "toolWizard" ? 2 : (n == "coolant" || n == "toolFilter" || n == "renumber" || n == "toolReport") ? 3
+            return (n == "toolManager" || n == "mdefProps" || n == "probestmtdlg" || n == "probeconddlg" || n == "probecfgdlg") ? 1 : (n == "toolWizard" || n == "probedbdlg") ? 2 : (n == "probeeditdlg" || n == "coolant" || n == "toolFilter" || n == "renumber" || n == "toolReport") ? 3
                  : (n == "backplot" || n == "verify" || n == "analyze" || n == "ecp" || n == "gridset" || n == "keys" || n == "about") ? 4
                  : (n == "bpOptions" || n == "bpStops") ? 5 : (n == "colors" || n == "levels") ? 6 : 0; };
         QList<QWidget *> tls = QApplication::topLevelWidgets();

@@ -25,7 +25,7 @@ from apppaths import config_dir, seven_zip, work_dir
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 SEVENZ = seven_zip() or '7z'
-WANT = ['*.ft', '*.ft?', 'font?.fnt', 'font?.fnt.*', 'FONT?.FNT', 'FONT?.FNT.*', '*res.dll', '*res.dll.*', 'uictrls.dll', 'uictrls.dll.*', 'ubvs.dll', 'ubvs.dll.*', 'sch_*.s_t1']   # function tables + resource DLLs (MSI keys may carry .GUID); font0..7.fnt: the drafting stroke fonts (formats/drafting/text.md 2.1); uictrls: OK / Cancel / Apply / Help button bitmaps; ubvs: the Simulator icons (formats/simulator.md)
+WANT = ['*.ft', '*.ft?', 'font?.fnt', 'font?.fnt.*', 'FONT?.FNT', 'FONT?.FNT.*', '*res.dll', '*res.dll.*', 'uictrls.dll', 'uictrls.dll.*', 'PP_resResources_EN.dll', 'PP_resResources_EN.dll.*', 'ubvs.dll', 'ubvs.dll.*', 'sch_*.s_t1']   # function tables + resource DLLs (MSI keys may carry .GUID); PP_resResources_EN: the Probing statement icons; font0..7.fnt: the drafting stroke fonts (formats/drafting/text.md 2.1); uictrls: OK / Cancel / Apply / Help button bitmaps; ubvs: the Simulator icons (formats/simulator.md)
 
 
 def run(*args, **kw):

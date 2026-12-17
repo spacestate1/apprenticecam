@@ -41,7 +41,7 @@ Decoded 2026-12-05 (branch drill-pmgr) from decomp/mcmill_all.c, decomp/opman_tr
 * Re-Sort 576 (FUN_180087710): with last >= 0: options method = last, FUN_1800711b0(op, 1, 1), refill.
 * FUN_1800711b0(op, 1, 1) (every sort here): DAT_1804f1868 = -1, the options' method = op +0x1202 (opcode 2), and when it differs
   from DAT_1804f1868 and the op's list entry has +0x88 > 0, FUN_180076d20 sorts every point (method 0: its default case, no
-  sort). So a sort always uses op +0x1202, which only Sort options writes here.
+  sort). So a sort always uses op +0x1202, which only Sort options writes here. +0x88 = the TP point count (corrected 2026-12-16).
 * Context menu (FUN_180085770; ids / strings): 10 Add points... (1291), 11 Reselect all (1294), 12 Sort options... (1296),
   13 Reverse (1313) | 14 Delete points... (1297) | 15 Expand all (1309), 16 Collapse all (1311), 17 Explode pattern (1312) |
   18 Reselect 1 (1298), 19 Change at point... (1299) | 21 Rename (1303).
@@ -52,12 +52,20 @@ Decoded 2026-12-05 (branch drill-pmgr) from decomp/mcmill_all.c, decomp/opman_tr
 * 10 Add points (FUN_180082e40): busy; a method on -> options last = method, method = 0; the TP after the arrow; FUN_180071300 ->
   tp_pt_mgr(this, op, 1, 1, 1, ..) = the Drill Point Selection, its points inserted before that TP; refill with the arrow after
   them (FUN_180085bf0(this, added + arrow)); FUN_1800711b0(op, 1, 1) - which reloads the method from op +0x1202 and sorts every
-  point when it is on. The tree is not filled again after that sort.
+  point when it is on. The tree is not filled again after that sort; but the selection's own case 0x13 has already sorted the stored list
+  (DAT_1804f1868 = 0xffff) before the fill, so the rows show the **sorted** order (TAP-4, corrected 2026-12-16).
+* 11 Reselect all (FUN_180087ec0): FUN_180083780 deletes every point, then Add points.
+* 18 Reselect 1 (FUN_180087d90): the selected item deleted (FUN_180084430, with DAT_18043ed30 = 0: its sorts ask for no start point), the arrow at
+  its row, Add points in one-pick mode (DAT_1804f17ed: the selection closes itself after the pick, OnManualPb l.93888; Mask on Arc, Sorting.. grey),
+  the new point named as the old one (FUN_18007b260). With a method on it is then sorted like any added point.
+* 19 Change at point (FUN_1800833f0): the point's own heights / feeds dialog: not decoded further.
 * 12 Sort options (FUN_180088350): point_sort_dialog on the options (formats/drill_sort.md 6); op +0x1202 = the options'
   method; FUN_1800711b0(op, 1, 1); refill; a method > 0 becomes the last one.
 * 13 Reverse (FUN_180087f20): FUN_1800711b0(op, 1, 1); FUN_180077290 reverses the TP list (FUN_18006cdc0 writes it) and with a
   method on shows 2386 "Point sorting turned OFF" (title 2289 "Toolpath Point Manager"), options method = 0, DAT_1804f1868 =
-  0xffff; op dirty; FUN_1800711b0(op, 1, 1) again; refill.
+  0xffff; op dirty; FUN_1800711b0(op, 1, 1) again; refill. The second call loads the method from op +0x1202 again, and nothing here clears that
+  (FUN_18006cdc0 / FUN_180071a70 rewrite TP records only), so with a method on the reversed list is **sorted again**: only ties turn round, and the
+  message is wrong (TAP-5, decoded 2026-12-16).
 * 14 Delete points (FUN_180084350): busy; FUN_180074b90(op, 0, ..): get_event picks (2380 "Select points to delete, <ESC> to
   quit"), each the nearest point (FUN_180075e50) marked deleted; Esc ends; FUN_1800711b0(op, 1, 1); refill.
 * 21 Rename: TVM_EDITLABEL; the end (FUN_180086aa0) cuts the text at 0x28 chars and rewrites the TP's +0x116.
@@ -70,12 +78,13 @@ Decoded 2026-12-05 (branch drill-pmgr) from decomp/mcmill_all.c, decomp/opman_tr
   dialog), Reverse with the method off, Delete points (picks, Esc), OK / close. The op: ours -> its points changed in place and
   dirty; stored -> marked dirty with the changed points (op_mark_dirty_edit, CamOp.holes_edited: the save writes fresh TP
   records). A reorder that changes the first point moves the resolved heights (`cam_drill_rebase`, drill_sort.md 11).
-* Greyed (NOT PORTED): Reselect all, Reselect 1, Change at point, Rename (the TP name edit); Expand / Collapse / Explode grey by
-  the decoded rules (no pattern items are made here). Help.
-* Refused: Reverse with a method on (TAP-5). Labels: an op made here shows "Point n" (the name its save writes, mcam_saveops.c;
-  who names points in Mastercam is NOT DECODED); a stored op shows its TP names (TpRef.name), or "unnamed drill point N".
-* Deviation PENDING TAP-4: after Add points the list is filled again (Mastercam leaves the inserted order shown while the op's
-  points are sorted).
+* Since 2026-12-16: Reselect all, Reselect 1, Rename, Reverse with a method on (as decoded), Point to Point / rotary / cross sorts with their start pick
+  (the dialog waits, dpm_busy 5). Scenes dpm_rev_sorted, dpm_reselect, dpm_start_esc; step `dpmrename:TEXT`.
+* Greyed (NOT PORTED): Change at point; Expand / Collapse / Explode grey by the decoded rules (no pattern items are made here). Help.
+* The sorts nobody asked for (since 2026-12-16, user decision): section 6.
+* Ours: a Rename of a stored op's point marks the op dirty (its points are rewritten through the edit path); Mastercam does not.
+* Labels: an op made here shows "Point n" (the name its save writes, mcam_saveops.c;
+  Mastercam: the selection's case 0x13, mcmillres 2513 + a counter, mcmill_all.c l.77996-78000 / l.78036-78040); a stored op shows its TP names (TpRef.name), or "unnamed drill point N".
 * Script steps (cui_dpm_script): dpm:OP, dpmdump, dpmup / dpmdown / dpmafter / dpmshow, dpmsel:ROW, dpmresort, dpmmenu,
   dpmact:ID, dpmpick, dpmesc, dpmok, dpmclose; Qt: dpmdlg (the dialog's rows). Scenes: op_scenes.txt dpm_arrow, dpm_sortopt,
   dpm_add, dpm_delete, dpm_reverse, dpm_pick, dpm_stored.
@@ -94,3 +103,23 @@ Decoded 2026-12-05 (branch drill-pmgr) from decomp/mcmill_all.c, decomp/opman_tr
   Tolerance field is editable). The view test is views_parallel (mccore @1803418c0, decomp/xform/gaps/mc_views.c:265): |dot of
   the two views' normals| > 0.9999996. Not ported: the window corners option (2511), post_warning's window (the text goes to the status line).
   Scene drill_mask_arc. Solid hole edges are not matched (2017 does not either).
+
+## 6. Sorts without a change of the op (2026-12-16, user decision: follow Mastercam)
+FUN_1800711b0(op, .., force) (decomp/mcmill_all.c l.75776) compares op +0x1202 with DAT_1804f1868, the method of the session's **last** sort, whatever op
+that was (0xffff at first, l.82787; also after Reverse with a method on, after a close with the method changed, l.82877-82881, and before the sort of new
+picks). Not forced, it sorts only when they differ; forced, it always sorts. The op must have points (+0x88 > 0). Method 0 sorts nothing, but becomes the last one.
+The session's depth filter (> 0) runs before each of these.
+* **Opening the manager** (tp_pt_mgr l.82861): not forced. So an op whose stored order is not its method's is put in order, unless the last sort of
+  the session had the same method. A Point to Point / cross method asks for its start point before the dialog appears; Esc: not sorted.
+* **Add points cancelled** (FUN_180082e40, l.88186): forced. The list is not filled again, so the labels stay while the points behind them change.
+* **Sort options cancelled** (FUN_180088350, l.91290-91320): point_sort_dialog's result is not looked at. The old method is stored again, forced sort, refill.
+* **What the op keeps:** the sorted records are written at once (FUN_18006cdc0 -> rewrite_ent_assoc(.., 0), decomp/mccore_dbread.c), so the close box and OK both
+  keep the new order. The op is not dirty and keeps its NCI: the posted program changes only when the op is regenerated. OK marks it dirty for op +0x94
+  set, or a changed sum over the point records (FUN_18008a9b0, FUN_180089d20), taken as the dialog comes up, after the opening sort; the sum does not see an order.
+* Opening a part and regenerating call none of this: the stored order stays.
+* Ours: `drill_sorted_m` (DAT_1804f1868), `op_points_order` (cui_dirty.c). An op made here keeps its toolpath's order in `CamOp.holes` and the list's order in
+  `Hole.ord` (project line HOLEORD; a regeneration applies it). A stored op: `McamFile.tpord` (project line TPORDER); the save permutes the records, each place
+  keeping its eptr (+0x20), as FUN_180071a70 does. FBM Drill's own forced sort (FUN_1800b8740 l.130160) sets `drill_sorted_m` too.
+* Ours: points deleted by the depth filter in one of these sorts make the op dirty, as any deletion does (DeleteToolpathEntities -> delete_ent_assoc with its
+  update flag, decomp/surftrim/trim_surf_closure.c); whether that call sets op +0x94 was not followed.
+* Scenes: dpm_open_sort (a stored op: close, OK, post, save, project), dpm_open_sort_ours, dpm_open_sort_z, dpm_cancel_add, dpm_cancel_opts, dpm_open_start.

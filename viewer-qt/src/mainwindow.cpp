@@ -9,6 +9,7 @@
 #include "expanel.h"
 #include "filpanel.h"
 #include "acsettings.h"
+#include "acbar.h"
 #include "chaindlg.h"
 #include "drillpmdlg.h"
 #include "opdlg.h"
@@ -25,6 +26,7 @@
 #include "startholedlg.h"
 #include "xformopdlg.h"
 #include "probedlg.h"
+#include "probesubs.h"
 #include "plseldlg.h"
 #include "homedlg.h"
 #include "flowdlg.h"
@@ -56,6 +58,7 @@
 #include "DockWidget.h"
 #include "DockAreaWidget.h"
 #include "DockWidgetTab.h"
+#include "posttooldlg.h"
 #include <QAction>
 #include <QHBoxLayout>
 #include <QDialogButtonBox>
@@ -444,7 +447,7 @@ MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(paren
     cui_hooks.ov_chained = ov_chained; cui_hooks.clear_ops = hook_clear_ops;       /* core_ui cui_chain.c (phase 4) */
     cui_hooks.view_port = hook_view_port; cui_hooks.chain_ok = hook_chain_ok; cui_hooks.chain_ask_unselect_all = hook_chain_ask;
     cui_hooks.selrun_dialog = hook_selrun;                /* Home > Change Level / Set All (core_ui cui_attr.c) */
-    cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.flow_data = hook_flow_data; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file;
+    cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.flow_data = hook_flow_data; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file; cui_hooks.probe_posttool = posttool_run;
     sld_slow_hook = hook_sld_slow;
     cui_hooks.key_press = hook_key_press; cui_hooks.key_press_end = hook_key_press_end;
     cui_hooks.ask_real = hook_ask_real;                 /* get_angle / get_real (cui_draft_dim.c) */
@@ -595,6 +598,11 @@ bool MainWindow::localRun(const QString &t, bool probe) {
         if (!loaded || F.nops < 1) return false;
         if (probe) return true;
         view_->withGL([] { if (geo_cmd) geo_cancel(); xfop_open(-1); }); refreshAll(); return true;
+    }
+    if (rlFtSet_ && rlFt_ == "probe_interface") {             /* Toolpaths > Utilities > Probe, Mill / Router (mcprobe @180003940; core_ui cui_probenew.c): the manager menu's command (PRB-8) */
+        if (probe) return true;
+        view_->withGL([] { if (geo_cmd) geo_cancel(); for (int i = 0; i < cm_nitems; i++) if (cm_items[i].act == CM_PROBE) { cm_run(i); break; } });
+        syncGeo(); redrawView(); refreshAll(); syncMisc(); return true;
     }
     if (rlFtSet_ && rlFt_ == "stock_model_dialog") {          /* Toolpaths > Stock Model (mcmill @1801a24a0; core_ui cui_stockmodel.c) */
         if (!loaded || F.nops < 1) return false;
@@ -1085,7 +1093,7 @@ void MainWindow::buildDocks() {
     ViewInput *vin = viewInput(view_);
     /* the auto-highlight rule (core_ui cui_autohl_active): idle general selection (config 4001) unless a point pick runs */
     vin->hlActive = [this] { CuiHlState s = {}; s.blocked = stack_->currentWidget() == backstage_ || show_tm || (cdlg_open && !cdlg_picking) || (ldlg_open && !ldlg_picking) || bpo_open;
-                             s.point_pick = rotposPick_ || dynrot_phase == 1 || ex_pick || lk_pick || az_pick || (an_cmd && an_cmd != AN_AREA && (an_cmd != AN_ANGLE || an_angle_wants_pos())) || st_point_pick(); s.entity_pick = cdlg_picking || ldlg_picking || analyze_pick || (an_cmd && an_cmd != AN_AREA && !an_angle_wants_pos()) || srf_cmd || tb_pick == 1;   /* + a Surfaces command's get_event (cui_surf.c) */   /* mcamui autohl_active */
+                             s.point_pick = rotposPick_ || dynrot_phase == 1 || ex_pick || lk_pick || az_pick || (an_cmd && an_cmd != AN_AREA && (an_cmd != AN_ANGLE || an_angle_wants_pos())) || st_point_pick() || pd_pick_is_point(); s.entity_pick = cdlg_picking || ldlg_picking || analyze_pick || (an_cmd && an_cmd != AN_AREA && !an_angle_wants_pos()) || srf_cmd || tb_pick == 1;   /* + a Surfaces command's get_event (cui_surf.c) */   /* mcamui autohl_active */
                              s.ex_mode = ex_mode; s.ex_phase = ex_phase; s.cam_chaining = (cam_mode && !show_params) || geo_chaining;   /* chaining (phase 4), a wireframe chain command's chain_it */
                              s.geo_cmd = geo_cmd; s.geo_need = geo_cmd ? geo_need() : 0; return cui_autohl_active(&s) != 0; };
     /* a drawing command takes its pick where the button went down (OnLButtonDown FUN_1801ca2c0 posts 0x8030 with the
@@ -1102,6 +1110,7 @@ void MainWindow::buildDocks() {
            "%s   %.5f" (the AutoCursor bar's labels + ":"), and the Set Z Depth button's face "%.5f" of the point's Z, 0 when |Z| <= tol */
         sx_->setText(QString::asprintf("X:   %.5f", in ? x : 0.0)); sy_->setText(QString::asprintf("Y:   %.5f", in ? y : 0.0));
         if (zSet_) zSet_->setText(QString::asprintf("%.5f", in && fabs(z) > mc_systol.tol ? z : 0.0));
+        if (acbar_) acbar_->sync();                    /* update_AC_point's fields (FUN_1800f7840) */
     });
     CommandSink sink{ [this](const QString &t) { return localRun(t, true); },
                       [this](const QString &t) { UiCmd c; c.text = t; c.tip = t; invoke(c); } };
@@ -1230,6 +1239,14 @@ void MainWindow::buildStatus() {
         connect(b, &QToolButton::clicked, this, [this, i] { selBarClick(i == 1); });
         b->hide(); sb->addWidget(b); selBtn_[i] = b;
     }
+    /* the AutoCursor bar (acbar.cpp): ours a floating strip at the graphics window's top-right corner, shown while a point is asked for
+       (check_AC_active's rule for a floating bar; where Mastercam keeps it - the saved BCGP layout - NOT DECODED); over the view, so no
+       layout changes when it shows */
+    acbar_ = new AcBar(view_->widget(), [this](std::function<void()> f) { view_->withGL(f); refreshAll(); });
+    connect(acbar_, &AcBar::fastPoint, this, [this] { showFastPoint(' '); });
+    connect(acbar_, &AcBar::settings, this, [this] { showAcSettings(); });
+    connect(acbar_, &AcBar::focusView, this, [this] { view_->widget()->setFocus(Qt::OtherFocusReason); });
+    acbar_->hide();
     static const char *fn[] = { "OnStatusDisplayWireAll", "OnStatusDisplayWireDimmed", "OnStatusDisplayWireHidden", "OnStatusDisplayShadedOutlined", "OnStatusDisplayShadedAll", "OnShadeTranslucentToggle" };
     for (int i = 0; i < 6; i++) {
         auto *b = new QToolButton; b->setAutoRaise(true); b->setCheckable(true); b->setIconSize(QSize(14, 14));
@@ -1291,7 +1308,7 @@ void MainWindow::updateTitle() {
 
 void MainWindow::refreshAll() {
     tpm_->refresh(); sm_->refresh(); lm_->refresh(); rm_->refresh(recent_); backstage_->refresh(); if (pm_) pm_->refresh();
-    updateTitle(); updateEnabled(); syncHome(); updateSelBar(); redrawView();
+    updateTitle(); updateEnabled(); syncHome(); updateSelBar(); if (acbar_) acbar_->sync(); redrawView();
     for (FloatDlg *d : std::initializer_list<FloatDlg *>{ clDlg_, atDlg_ }) if (d && d->isVisible() && !selrun_dlg) d->hide();   /* closed by a script step (chlevelok / setallok): no copy left over the view */
 }
 /* Home > Attributes / Organize state: the ribbon combos show the main attributes (the selection's values in Mastercam's own combos:
@@ -1645,6 +1662,7 @@ void MainWindow::viewClickIn(float x, float y) {
     if (lk_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); lk_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* a miss = the construction depth, as mcamui */
     if (st_point_pick()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); st_pick_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* Stock Setup picks (core_ui cui_stock.c) */
     if (st_pick == ST_PICK_SOLID) { st_solid_click(x, y); refreshAll(); return; }
+    if (pd_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); view_->withGL([&] { pd_pick_click(x, y, w[0], w[1], grid_z()); }); syncMisc(); refreshAll(); return; }   /* the Probing dialog's picks (core_ui cui_probepick.c) */
     if (fbm_pick) { view_->withGL([x, y] { fbm_pick_click(x, y); }); refreshAll(); return; }   /* FBM Drill: sld_select_one_solid before the dialog (core_ui cui_fbmdlg.c) */   /* Stock Setup 528: the solid pick (core_ui cui_stock.c) */
     if (drv_pick && !show_params) {                       /* a 3D op's drive / check prompt (core_ui cui_chain.c drv_click); Shift = sld_array_pick's
                                                              GetAsyncKeyState(VK_SHIFT): a face's tangent faces */
@@ -1800,7 +1818,7 @@ void MainWindow::syncChain() {
         dpmDlg_ = new DrillPtMgrDialog(this);
         connect(dpmDlg_, &DrillPtMgrDialog::changed, this, [this] { refreshAll(); });
     }
-    if (dpm_op >= 0 && dpm_busy != 3) { dpmDlg_->refresh(); if (!dpmDlg_->isVisible()) { place(dpmDlg_); dpmDlg_->show(); } }
+    if (dpm_op >= 0 && dpm_busy != 3 && dpm_busy != 6) { dpmDlg_->refresh(); if (!dpmDlg_->isVisible()) { place(dpmDlg_); dpmDlg_->show(); } }
     else if (dpmDlg_->isVisible()) dpmDlg_->hide();
     if ((pts || dpm_busy == 4) && show_drill_sort) {     /* Sorting (point_sort_dialog, modal in Mastercam): left of the Drill Point Selection (ours) */
         if (!sortDlg_) {
@@ -2190,7 +2208,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text0 && ns_deleting && k->key() == Qt::Key_Escape) { view_->withGL([] { ns_del_end(); }); refreshAll(); return true; }   /* Nesting Results Delete: get_event returns 0 (core_ui cui_nest.c) */
         if (!text0 && psel_open && k->key() == Qt::Key_Escape) { view_->withGL([] { psel_esc(); }); refreshAll(); return true; }   /* get_plane_info: get_event returns 1 */
         if (!text0 && lco_pick && k->key() == Qt::Key_Escape) { view_->withGL([] { lco_escape(); }); refreshAll(); return true; }
-        if (!text0 && (dpm_busy == 1 || dpm_busy == 2) && k->key() == Qt::Key_Escape) { view_->withGL([] { dpm_escape(); }); refreshAll(); return true; }   /* the Drill Point Manager's picks (core_ui cui_drillpm.c) */
+        if (!text0 && (dpm_busy == 1 || dpm_busy == 2 || dpm_busy == 5 || dpm_busy == 6) && k->key() == Qt::Key_Escape) { view_->withGL([] { dpm_escape(); }); refreshAll(); return true; }   /* the Drill Point Manager's picks (core_ui cui_drillpm.c) */
         if (!text0 && zd_picking() && k->key() == Qt::Key_Escape) { view_->withGL([] { zd_pick = 0; cam_msg[0] = 0; }); refreshAll(); return true; }
         if (!text0 && selrun_kind && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Escape)) {   /* select_ents' End Selection / Esc */
             bool ok = k->key() != Qt::Key_Escape; view_->withGL([ok] { selrun_end(ok ? 1 : 0); }); refreshAll(); return true; }
@@ -2201,6 +2219,11 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text0 && !k->isAutoRepeat()) {
             int vk = qtKeyVk(k), c = vk ? fp_key(vk, (k->modifiers() & Qt::AltModifier) != 0, (k->modifiers() & Qt::ControlModifier) != 0, (k->modifiers() & Qt::ShiftModifier) != 0) : 0;
             if (c) { showFastPoint(c); return true; }
+            /* the rest of FUN_1800f73c0: X / Y / Z to the bar's fields (Fast Point mode off), the power keys (core_ui acb_key) */
+            int ak = 0; if (vk) { bool al = k->modifiers() & Qt::AltModifier, ct = k->modifiers() & Qt::ControlModifier, sh = k->modifiers() & Qt::ShiftModifier;
+                view_->withGL([&] { ak = acb_key(vk, al, ct, sh); }); }
+            if (ak == 'X' || ak == 'Y' || ak == 'Z') { if (acbar_) { acbar_->sync(); acbar_->focusField(ak - 'X'); } return true; }
+            if (ak) { refreshAll(); return true; }
             /* the Temporary Midpoints key N is FUN_1800f73c0's too (its power-key branch), so before the panel's access keys */
             if (k->key() == Qt::Key_N && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)) && geo_tmid_key()) { redrawView(); return true; }
         }
@@ -2217,6 +2240,8 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text && k->key() == Qt::Key_Escape && cm_picking()) { view_->withGL([] { cm_pick_ent(-1); }); redrawView(); refreshAll(); return true; }   /* Select from graphics ends */
         if (!text && k->key() == Qt::Key_Escape && cm_idle()) { view_->withGL([] { cm_cmd(2); }); redrawView(); refreshAll(); return true; }   /* the Chain Manager: OnCancel FUN_180205ea0 */
         if (!text && k->key() == Qt::Key_Escape && hco_idle()) { view_->withGL([] { hco_cancel(); }); redrawView(); refreshAll(); return true; }   /* the 2D HST Chain Options dialog: IDCANCEL (FUN_1802d06f0) */
+        if (!text && pd_pick && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Escape)) {   /* the Probing dialog's picks: End Selection / Esc */
+            bool ok = k->key() != Qt::Key_Escape; view_->withGL([ok] { pd_pick_end(ok ? 1 : 0); }); syncMisc(); refreshAll(); return true; }
         if (!text && k->key() == Qt::Key_Escape && st_pick) { st_pick_escape(); refreshAll(); return true; }   /* the Stock Setup's pick ends (mcamui) */
         if (!text && k->key() == Qt::Key_Escape && fbm_pick) { fbm_pick_escape(); refreshAll(); return true; }   /* FBM Drill: the solid pick cancelled (core_ui cui_fbmdlg.c) */
         if (!text && k->key() == Qt::Key_Escape && show_stock_setup) { st_cancel(); refreshAll(); return true; }   /* the sheet's Cancel */
@@ -2234,6 +2259,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text && k->key() == Qt::Key_Escape && stack_->currentWidget() == backstage_) { showBackstage(false); return true; }
         if (!text && k->key() == Qt::Key_Escape && show_gridset) { gs_close(); syncMisc(); return true; }
         if (!text && k->key() == Qt::Key_Escape && srf_cmd) { view_->withGL([] { srf_end(); }); refreshAll(); return true; }   /* a Surfaces command ends (cui_surf.c) */
+        if (!text && k->key() == Qt::Key_Escape && acb_ov) { view_->withGL([] { acb_ov_escape(); }); refreshAll(); return true; }   /* an AutoCursor override's pick ends (cui_acbar.c) */
         if (!text && k->key() == Qt::Key_Escape && geo_cmd) { view_->withGL([] { geo_escape(); }); refreshAll(); return true; }   /* Esc / Cancel (geo_live_kind) */
         /* mcamui's Esc after the command: the Extrude command (ex_escape: a drag, a pick, the chain selection from the
            panel, else Cancel), the op dialog (phase 6: show_params off, then as cam_mode), toolpath chaining (cam_mode = 0,
@@ -2300,7 +2326,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
 bool MainWindow::escIdle(QWidget *aw) const {
     if (g_regen_busy || (aw && aw != this)) return false;
     if (bp_on || vf_on || drv_pick || xdyn_on() || ds_running() || bb_selecting() || bb_dragging() || srf_solid_selecting() || chain_sketching() || wm_rg_wait
-        || plg_picking() || cm_open || lco_pick || zd_picking() || tb_pick || st_pick || show_stock_setup || geo_cmd || srf_cmd || ex_mode || fl_mode || mp_mode || ex_drag || show_params || cam_mode
+        || plg_picking() || cm_open || lco_pick || zd_picking() || tb_pick || st_pick || pd_pick || show_stock_setup || geo_cmd || srf_cmd || ex_mode || fl_mode || mp_mode || ex_drag || show_params || cam_mode
         || show_chain_opts || show_tm || tedit_index > -2 || cool.open || selrun_kind || paste_pending || ns_deleting || zoom_window || analyze_pick
         || lk_pick || pp_hide_on || az_i >= 0 || show_gridset || show_help || copyImagePick_ || rotposPick_ || stack_->currentWidget() == backstage_) return false;
     return true;
@@ -2426,8 +2452,25 @@ void MainWindow::syncMisc() {
     /* the Probing dialog of a Probe op (core_ui cui_probe.c, mcproberes 101; Mastercam: DoModal) */
     if (!probeDlg_) { probeDlg_ = new ProbeDialog(this); probeDlg_->hide(); reg(probeDlg_); connect(probeDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
                       probeDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
-    if (show_probedlg) { bool f = !probeDlg_->isVisible(); if (f) { probeDlg_->refresh(); centre(probeDlg_); probeDlg_->show(); } probeDlg_->raise(); }
-    else if (probeDlg_->isVisible()) { probeDlg_->hide(); syncOps(); refreshAll(); }
+    if (show_probedlg && !pd_pick && !probenew_tool_step()) { bool f = !probeDlg_->isVisible(); if (f) { probeDlg_->refresh(); if (!probeDlg_->property("placed").toBool()) centre(probeDlg_); probeDlg_->setProperty("placed", true); probeDlg_->show(); } probeDlg_->raise(); }
+    else if (probeDlg_->isVisible()) { probeDlg_->hide(); if (!show_probedlg) { probeDlg_->setProperty("placed", false); syncOps(); } refreshAll(); }   /* hidden during a pick (AfxSuspendWindow) */
+    /* what the Probing dialog opens (core_ui cui_probedb.c; Mastercam: DoModal, so the dialog under it is disabled) */
+    if (!probeDbDlg_) { probeDbDlg_ = new ProbeDbDialog(this); probeEditDlg_ = new ProbeEditDialog(this); probeCfgDlg_ = new ProbeCfgDialog(this);
+                        for (FloatDlg *d : { (FloatDlg *)probeDbDlg_, (FloatDlg *)probeEditDlg_, (FloatDlg *)probeCfgDlg_ }) { d->hide(); reg(d); connect(d, SIGNAL(changed()), this, SLOT(syncMiscSlot())); }
+                        probeDbDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!probeCondDlg_) { probeCondDlg_ = new ProbeCondDialog(this); probeStmtDlg_ = new ProbeStmtDialog(this);
+                          for (FloatDlg *d : { (FloatDlg *)probeCondDlg_, (FloatDlg *)probeStmtDlg_ }) { d->hide(); reg(d); connect(d, SIGNAL(changed()), this, SLOT(syncMiscSlot())); }
+                          probeCondDlg_->withGL = probeStmtDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    bool psub = show_probecfg || show_probedb || show_pdcond || show_pdstmt;
+    if (show_pdcond) { if (!probeCondDlg_->isVisible()) { probeCondDlg_->refresh(); centre(probeCondDlg_); probeCondDlg_->show(); } probeCondDlg_->raise(); } else if (probeCondDlg_->isVisible()) probeCondDlg_->hide();
+    if (show_pdstmt && !pd_pick) { if (!probeStmtDlg_->isVisible()) { probeStmtDlg_->refresh(); centre(probeStmtDlg_); probeStmtDlg_->show(); } probeStmtDlg_->raise(); } else if (probeStmtDlg_->isVisible()) probeStmtDlg_->hide();
+    probeStmtDlg_->body()->setEnabled(!show_probedb && !show_probecfg);
+    if (show_probecfg) { if (!probeCfgDlg_->isVisible()) { probeCfgDlg_->refresh(); centre(probeCfgDlg_); probeCfgDlg_->show(); } probeCfgDlg_->raise(); } else if (probeCfgDlg_->isVisible()) probeCfgDlg_->hide();
+    if (show_probedb) { if (!probeDbDlg_->isVisible()) { probeDbDlg_->refresh(); centre(probeDbDlg_); probeDbDlg_->show(); } probeDbDlg_->raise(); } else if (probeDbDlg_->isVisible()) probeDbDlg_->hide();
+    if (show_probedb && pdb_edit) { if (!probeEditDlg_->isVisible()) { probeEditDlg_->refresh(); centre(probeEditDlg_); probeEditDlg_->show(); } probeEditDlg_->raise(); }
+    else if (probeEditDlg_->isVisible()) { probeEditDlg_->hide(); probeDbDlg_->refresh(); }
+    probeDbDlg_->body()->setEnabled(!pdb_edit);
+    if (probeDlg_->body()->isEnabled() == psub) { probeDlg_->body()->setEnabled(!psub); if (!psub) QTimer::singleShot(0, probeDlg_, [this] { probeDlg_->refresh(); }); }
     /* opmanres dialog 977 (core_ui cui_dirty.c): shown while a Post / Backplot / Verify waits for it (Mastercam: DoModal) */
     if (dop_pending) { bool f = !dopDlg_->isVisible(); dopDlg_->refresh(); if (f) { centre(dopDlg_); dopDlg_->show(); } dopDlg_->raise(); }
     else if (dopDlg_->isVisible()) dopDlg_->hide();

@@ -25,6 +25,7 @@ int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t m
 int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn);   /* the same named NAME (made unique), FBM Drill's FUN_180113390 */
 int mcam_tpgroup_add_under(McamFile *F, int32_t parent, const char *name, int32_t *tid, char *msg, size_t msgn);   /* NAME as given under a machine or toolpath group (Start Hole's list_grp_add_empty) */
 /* FBM Drill's toolpath group, GroupOperations FUN_180115180 -> FUN_180113010 (fbm_probe_stock_plan.md 1.14): sets o->grp / mgrp / grp_new, the children's mg_tp */
+const Ent *mcam_hole_src(const McamFile *F, const Hole *h, double *t);   /* the entity of a point picked at an end / midpoint / quadrant (Hole.kind), its t there */
 struct FbmOp; int mcam_fbm_group(McamFile *F, struct FbmOp *o, CamOp **ch, int n, int32_t tp, char *msg, size_t msgn);
 int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of toolpath group TP (F->mga / F->lgrp), -1 none */
 int mcam_post_image(const McamFile *F, const char *path, char *msg, size_t msgn);      /* the part's records for the Mastercam post (a part without a file, or with groups changed here) */
@@ -61,4 +62,9 @@ void mcam_op_record_heights(const McamFile *F, const CamOp *op, const uint8_t *b
    OWN, else the defaults file's op of its type); 0 = a type not written here (MSG) */
 int mcam_op_dialog_record(const McamFile *F, const CamOp *op, const uint8_t *tmpl, int own, uint8_t *e, char *msg, size_t msgn);
 void mcam_fresh_views(McamFile *f);   /* File > New: the library's stored views */
+/* the NCI section of a Probe op made here (probe_nci.c sets it; NULL: written without its toolpath): F, the part, the op id, its record as
+   written, its new tool's TL_ID record or NULL, the section's file offset -> the section (malloc'd). 0 ok, -1 + the reason */
+struct NciwPart;
+extern int (*mcam_probe_section_fn)(const McamFile *, const struct NciwPart *, int32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t, long,
+                                    uint8_t **, size_t *, char *, size_t);
 #endif

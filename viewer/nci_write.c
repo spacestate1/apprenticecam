@@ -249,6 +249,8 @@ typedef struct {
     const uint8_t *op; uint32_t opn;        /* operation = record + 0x68 */
     const uint8_t *tl; uint32_t tln;        /* the TL_ID record image */
     int32_t opid; int opcode;
+    int rpm_ovr;                            /* Circle Mill: op +0x328 as FUN_180042070 left it at the op's block (Move.rpm4 of the first move), else 0 */
+    int cfeed;                              /* ... and its feed: Move.dent 32 = op +0x1288 (circle feed), 64 = op +0x1298 (finish feed) */
     int in_finish;                          /* mcmill pock_in_finish while this block is written (Pocket finish sections, Move.sof 2) */
     int dyn_entry;                          /* mccore dynEntry while this block's 1002 is written (2D High Speed, Move.dent 4) */
     int fin_ovr;                            /* 2D High Speed finish passes (Move.dent 8 / 16 >> 3): the block written while the finish overrides hold op +0x328 /
@@ -610,8 +612,9 @@ static void wr_1002(W *w, const double first[3]) {                  /* @18008d7c
        with +0x23c (op +0x145c) and op +0x328 = ctour_prm +0x238 (op +0x1458) with +0x23d (op +0x145d) for a finish ctour (marker +0x33) before its
        wr_sof; Blend Mill's FUN_1800349c0 l.37768-37776 the rpm only, before its finish block's wr_sof */
     else if ((w->fin_ovr & 1) && ob(w, 0x145d)) W32(r, 0x38, oi(w, 0x1458));
-    else W32(r, 0x38, oi(w, 0x328));
-    if ((w->fin_ovr & 2) && ob(w, 0x145c)) ocp(w, r, 0x40, 0x1450, 8); else ocp(w, r, 0x40, 0x310, 8);
+    else if ((w->fin_ovr & 1) && w->opcode == 0x6a) W32(r, 0x38, oi(w, 0x1230));   /* Helix Bore's finish pass: FUN_180143fb0 l.228279-228284 puts it in op +0x328 */
+    else W32(r, 0x38, w->rpm_ovr ? w->rpm_ovr : oi(w, 0x328));
+    if ((w->fin_ovr & 2) && ob(w, 0x145c)) ocp(w, r, 0x40, 0x1450, 8); else ocp(w, r, 0x40, w->cfeed & 64 ? 0x1298 : w->cfeed & 32 ? 0x1288 : 0x310, 8);
     W16(r, 0x48, oh(w, 0x330));
     WD(r, 0x50, first[0]); WD(r, 0x58, first[1]); WD(r, 0x60, first[2]);
     /* FUN_1800a0d70 (mill, not a transform op): make_reals_0(world_to_view(home op +0x870 - Tplane origin op +0x5c0, view op +0x572)) */
@@ -706,6 +709,10 @@ static int16_t fn_a1ea0(int op) {
         {216,109},{217,110},{218,111},{219,112},{220,101},{224,101},{225,101},{226,114},{306,3} };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (T[i][0] == op) return T[i][1];
     return 0;
+}
+static void wr_4(W *w, double dwell, double rpm) {                  /* bnci_wr_4 @180090e30 (core_wr.c l.1463-1521) */
+    uint8_t r[NB]; memset(r, 0, NB); W16(r, 0, 4); W32(r, 4, w->opid); r[0xc] = (uint8_t)rec_flag(w->opcode);
+    WD(r, 0x18, dwell); WD(r, 0x20, rpm); put(w, r);
 }
 static double misc_default(int idx) { return idx == 1 ? 2 : 0; }   /* cam_postvals.c pv_misc_value (batch 11: the post text's "//2") */
 static void sof(W *w, const double first[3]) {                     /* bnci_wr_sof @180096f30 */
@@ -1385,11 +1392,20 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
         goto eos;
     }
     double first[3] = { m[0].p.x, m[0].p.y, m[0].p.z };
+    if (w->opcode == 0x69) {                                        /* Slot Mill: FUN_1802177f0 (decomp/mcmill_all.c l.366949-366954) - the clearance height op +0x108
+                                                                       (used or not), + the first record's z when op +0x110 (incremental) */
+        double z1 = first[2]; for (int k = 0; k < nm; k++) if (!m[k].rapid) { z1 = m[k].p.z; break; }
+        first[2] = od(w, 0x108) + (ob(w, 0x110) ? z1 : 0);
+    }
     w->in_finish = nm > 0 && m[0].sof == 2;   /* pock_in_finish of the op's first section (Move.sof 2) */
     w->dyn_entry = (m[0].dent & 4) != 0;      /* dynEntry (Move.dent 4) */
     w->fin_ovr = (m[0].dent >> 3) & 3;
+    if (w->opcode == 18) {
+        if (m[0].rpm4) wr_4(w, 0, m[0].rpm4);                       /* FUN_180042070: bnci_wr_4 before wr_sof (l.46507-46517) */
+        w->rpm_ovr = m[0].rpm4; w->cfeed = m[0].dent & 96;
+    }
     sof(w, first);
-    w->dyn_entry = 0; w->fin_ovr = 0;
+    w->dyn_entry = 0; w->fin_ovr = 0; w->rpm_ovr = w->cfeed = 0;
     /* 2D High Speed entry feeds / speeds (formats/hst2d_entry_decode.md 3, 3.1): OutputMotionToBnci (decomp/mcmill_all.c l.468269-468296) reads
        LoadDynPockParm's third argument - [1] op +0x1608 (record 0x1670 Dwell before cut spindle speed), [3] op +0x1630 (record 0x1698 Ramp spindle
        speed), both 0 without op[0x1654] (record 0x16bc) - and the op rpm op +0x328; NCI 4 before the first record after an entry (Move.dent 2) when
@@ -1409,11 +1425,10 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
         if (k > 0 && q->sof) force = 1;
         if (w->opcode == 0x86 && ob(w, 0x1654) && (q->dent & 1) && !(q->dent & 4) && !(k > 0 && q->sof) && k > 0)
             ND("the ramp spindle speed of an entry that does not start a pass (FUN_180045770 drops the -10 / sets dynEntry with no wr_sof)");
+        if (k > 0 && q->rpm4) wr_4(w, 0, q->rpm4);
         if (dyn4 && (q->dent & 2)) {                                 /* bnci_wr_4(op +0x1608, (double) op rpm) @180090e30 (core_wr.c l.1463-1521) */
             if (k > 0 && q->sof) ND("an NCI 4 that is the first record of a pass (FUN_180045770 holds it until after the block, mm l.49236-49305)");
-            memset(r, 0, NB); W16(r, 0, 4); W32(r, 4, w->opid); r[0xc] = (uint8_t)rec_flag(w->opcode);
-            WD(r, 0x18, od(w, 0x1608)); WD(r, 0x20, (double)oi(w, 0x328));
-            put(w, r);
+            wr_4(w, od(w, 0x1608), (double)oi(w, 0x328));
         }
         if (w->opcode != 0x13 && !(q->arc > 0 && !q->rapid && k > 0 && q->apl == 0) && !force && have && !q->cc
             && fabs(q->p.x - px) <= ltol && fabs(q->p.y - py) <= ltol && fabs(q->p.z - pz) <= ltol) {   /* (no record) */

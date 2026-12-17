@@ -72,6 +72,24 @@ void op_mark_dirty_edit(int i, CamOp *edit) {
     }
     F.ops[i].regen = 1; xfop_mark_dependents(-1, F.ops[i].id);
 }
+/* FUN_18006cdc0 (decomp/mcmill_all.c): a sort writes op I's points back in their new order at once and leaves the op as it is - not dirty, its NCI kept -
+   until something else regenerates it. PERM[j] = the old place of the point now at j, H the points in the new order */
+void op_points_order(int i, const int *perm, const Hole *h, int n, const CamParams *tpl) {
+    if (!loaded || i < 0 || i >= F.nops || n < 2) return;
+    int k = camop_of(i), s = k < 0 ? sed_find(F.ops[i].id) : -1;
+    CamOp *o = k >= 0 ? (camops[k]->edit ? camops[k]->edit : camops[k]) : s >= 0 ? sed[s].op : NULL;
+    if (o && o->nholes != n) return;
+    if (o && k >= 0 && o == camops[k]) {               /* its toolpath stays in the array's order (the post, Backplot, the saved NCI): only the places change */
+        int *at = malloc(sizeof *at * (size_t)n), same = 1; cam_holes_place(o, at);
+        for (int j = 0; j < n; j++) if (at[perm[j]] != j) same = 0;
+        for (int j = 0; j < n; j++) { Hole *d = &o->holes[at[perm[j]]]; *d = h[j]; d->ord = same ? 0 : j + 1; }
+        free(at); o->holes_edited = 1;
+    } else if (o) {                                   /* changed parameters, not computed yet */
+        memcpy(o->holes, h, sizeof(Hole) * (size_t)n); o->holes_edited = 1;
+        o->p.r_plane = tpl->r_plane; o->p.clearance = tpl->clearance; o->p.final_z = tpl->final_z; o->p.top_z = tpl->top_z; o->p.dep_cz = tpl->dep_cz;
+    } else if (!mcam_tp_reorder(&F, F.ops[i].id, perm, n)) return;
+    doc_dirty = 1;
+}
 /* validate_toolpath (mccore, formats/align_geo.md 1.3): every op whose chain / points used entity ENT gets op +0x94 = 1 (dirty) and
    keeps its toolpath; ours: the op's CamOp dirty flag, stored ops F.ops[].regen (written as record +0xfc = 1). Its dependents
    (CDependentOperations::Detect): none here. */
@@ -160,7 +178,7 @@ int dirty_solid_users(int kind, int idx, int mark) {
     return n;
 }
 void dirty_clear_doc(void) {
-    op_buffers_reset();                                  /* the Toolpaths manager delete / cut / copy buffers (cui_ops.c) */
+    op_buffers_reset(); probenew_reset();                                  /* the Toolpaths manager delete / cut / copy buffers (cui_ops.c) */
     for (int k = 0; k < nsed; k++) cam_op_free(sed[k].op);
     nsed = 0; dop_pending = 0; dop_bypass = 0; dop_post_nskip = 0;
 }
@@ -199,13 +217,15 @@ typedef struct { int id, inplace, from_edit, ok, failed, k, bd, probe; CamOp *o;
    CProbeInterface::make_path @18001c400 writes the op's section from its Renishaw program (probe_regen_section: probe_moves.c +
    nci_write.c nciw_probe_section). The op record itself is not changed by make_path. Refused (stays dirty, its stored NCI kept) when a
    statement type / branch is NOT DECODED (the message names it). 1 = done */
-int probe_regen_index(int i, char *err, size_t errn) {
+int probe_regen_index(int i, char *err, size_t errn) { return probe_regen_try(i, 1, err, errn); }
+int probe_regen_try(int i, int keep, char *err, size_t errn) {      /* KEEP 0: only whether it can be made, nothing changed */
     struct stat sb; const char *src = F.path[0] && stat(F.path, &sb) == 0 ? F.path : NULL;
     NciwPart *P = nciw_part_load(src);
     uint8_t *sec = NULL; size_t n = 0;
     int rc = probe_regen_section(&F, P, i, NULL, 0, 0x40000000L, &sec, &n, err, errn);   /* ours: positions from 0x40000000 (nci_writer.md 7) */
     nciw_part_free(P);
     if (rc) return 0;
+    if (!keep) { free(sec); return 1; }
     mcam_op_set_nci(&F, i, sec, n);
     F.ops[i].regen = 0; F.ops[i].stale = 0; F.ops[i].nci_regen = 1;
     return 1;
@@ -489,6 +509,11 @@ static void write_edit_block(FILE *f, CamOp *e) {
 void dirty_write_project(FILE *f) {
     for (int k = 0; k < nop_gone; k++) fprintf(f, "OPGONE %d\n", op_gone_ids[k]);   /* ours: ops of the part deleted / cut here
                                                                                    (the part file is never rewritten by a project save) */
+    for (int k = 0; k < F.ntpord; k++) {                 /* ours: a stored op's points in another order (McamFile.tpord) */
+        fprintf(f, "TPORDER %d %d", F.tpord[k].op, F.tpord[k].n);
+        for (int j = 0; j < F.tpord[k].n; j++) fprintf(f, " %d", F.tpord[k].perm[j]);
+        fprintf(f, "\n");
+    }
     for (int j = 0; j < ncamops; j++) {
         if (!camops[j]->dirty) continue;
         fprintf(f, "DIRTY C%d %d\n", j, camops[j]->dirty);
@@ -523,6 +548,10 @@ void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx)
     char tmpl[1100]; snprintf(tmpl, sizeof tmpl, "%s.dirty.tmp", proj);
     while (read_line(g, &ln, &lcap)) {
         if (!strncmp(ln, "OPGONE ", 7)) { op_gone_apply(atoi(ln + 7)); continue; }
+        if (!strncmp(ln, "TPORDER ", 8)) {
+            char *q = ln + 8; int op = (int)strtol(q, &q, 10), m = (int)strtol(q, &q, 10);
+            if (m > 0 && m < 100000) { int *pm = malloc(sizeof(int) * (size_t)m); for (int j = 0; j < m; j++) pm[j] = (int)strtol(q, &q, 10); mcam_tp_reorder(&F, op, pm, m); free(pm); }
+            continue; }
         if (strncmp(ln, "DIRTY ", 6)) continue;
         char kind = ln[6]; int a = atoi(ln + 7), fl = 1; const char *sp = strchr(ln + 7, ' '); if (sp) fl = atoi(sp + 1);
         long pos = ftell(g); int hasblock = 0;

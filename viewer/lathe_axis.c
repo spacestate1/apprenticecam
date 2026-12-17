@@ -62,7 +62,7 @@ static int combos(const McamFile *f, const uint8_t *mach, Ac *out, int max) {
             int cc = rd32(cl->body);
             for (int j = 0; j < cc && a->ncomp[k] < 32 && 8 + 4 * (uint32_t)j + 4 <= cl->n; j++) {
                 const struct McMdRec *c = md(f, 12, rd32(cl->body + 8 + 4 * j));
-                if (c && c->n >= 0x520) a->comp[k][a->ncomp[k]++] = c->body;
+                if (c && c->n >= 0x640) a->comp[k][a->ncomp[k]++] = c->body;
             }
         }
     }
@@ -408,7 +408,7 @@ int la_combo_b_axis(const McamFile *f, int32_t grp, int32_t combo_id, int *b, ch
    caller's. 1 = out set */
 int la_tool_chg_pos(const McamFile *f, int32_t grp, int32_t combo_id, int metric, double out[3], char *err, size_t errn) {
     static Ac acs[AC_MAX]; int i = 0;
-    const uint8_t *mach = active_lathe_machine(f, grp, err, errn);
+    const uint8_t *mach = machine_of(f, grp, err, errn);       /* GetToolChgPos has no machine type test: a mill's too (formats/probe_newop.md) */
     if (!mach) return 0;
     if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination (GetToolChgPos returns 0)"); return 0; }
     const uint8_t *b = acs[i].b + (metric ? 0x368 : 0x78);
@@ -538,4 +538,33 @@ int la_active_comp_params(const McamFile *f, int32_t grp, int want, int spindle,
     }
     mdef_file_free(&mf);
     return rc;
+}
+
+/* ---- the machine's linear axes (lathe_axis.h la_linear_axis_rows). mcmachinedef (mdef_all.c):
+   AxisCombinationFromIndex @180061310: entry 0 of the list InitAxisCombinationsFromDb fills in id-list order (combos());
+   LinAxComp(n, .., 1, 1) @180015070: lists 0 then 1, FindListComponentsByType(k, .., 4, -1) @180013490 in list order; the first whose
+     MachineAxis (@1800a88c0 = UParams +0x198; param_5 = 1) is n or ReversedAxis(n) @1800f9350 (1 / 2 / 3 -> 7 / 8 / 9);
+   GetAxisVec(v, 0, 0) @1800a7fa0: AxisDir(0) (@1800a77c0 = UParams +0) 1 / 2 / 3 -> +X / +Y / +Z, 7 / 8 / 9 -> -X / -Y / -Z, else 0; the
+     tilt part needs param_2 != 0. UParams = Params +0x4a0 (as RotAxComp above). */
+int la_linear_axis_rows(const McamFile *f, int32_t grp, double V[9], char *why, size_t nwhy) {
+    static Ac acs[AC_MAX];
+    if (nwhy) why[0] = 0;
+    const uint8_t *mach = machine_of(f, grp, why, nwhy);
+    if (!mach) return 0;                                           /* OMgetActiveMachine() NULL */
+    if (combos(f, mach, acs, AC_MAX) < 1) { snprintf(why, nwhy, "the machine has no axis combination"); return 0; }
+    int got = 0;
+    for (int n = 1; n <= 3; n++) {
+        const uint8_t *c = NULL;
+        for (int k = 0; k < 2 && !c; k++) for (int j = 0; j < acs[0].ncomp[k] && !c; j++) {
+            const uint8_t *b = acs[0].comp[k][j];
+            int ma = ctype(b) == 4 ? rd32(b + 0x4a0 + 0x198) : 0;
+            if (ma == n || ma == n + 6) c = b;
+        }
+        if (!c) continue;
+        int d = rd32(c + 0x4a0); double *v = V + 3 * (n - 1);
+        v[0] = v[1] = v[2] = 0.0;
+        if (d >= 1 && d <= 3) v[d - 1] = 1.0; else if (d >= 7 && d <= 9) v[d - 7] = -1.0;
+        got |= 1 << (n - 1);
+    }
+    return got;
 }

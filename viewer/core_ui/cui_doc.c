@@ -237,6 +237,7 @@ int doc_write(const char *path) {
     fprintf(f, "MACHINE %s\n", machine);
     fprintf(f, "TOOLS %d\n", F.ntools);
     for (int i = 0; i < F.ntools; i++) tool_write(f, &F.tools[i]);
+    probe_project_write(f);                                  /* the Probe programs edited or made here (cui_probenew.c) */
     xfop_project_write(f);                                   /* the Transform ops made here (cui_xformop.c) */
     int ok = cam_write_ops(f, camops, ncamops, &F);
     fbm_project_write(f);                                    /* FBM Drill parents of the ops above (cui_ops.c; formats/fbm_probe_stock_plan.md 1.16) */
@@ -524,6 +525,7 @@ int doc_read(const char *proj, const char *part_override) {
         FILE *g = fopen(proj, "r"); char *ln = NULL; size_t lcap = 0;
         while (g && read_line(g, &ln, &lcap)) {
             if (!strncmp(ln, "XFOP ", 5) || !strncmp(ln, "XFSRC ", 6) || !strncmp(ln, "SMREF ", 6)) { xfop_project_read(ln); continue; }
+            if (ln[0] == 'P' && probe_project_read(ln)) continue;
             if (!strncmp(ln, "FBM", 3)) { DirtyCtx fc = { ord, n, base }; fbm_project_read(ln, dirty_camop_of_k, &fc); continue; }   /* FBMOP .. (cui_ops.c) */
             if (!strncmp(ln, "STALE ", 6)) { int id = atoi(ln + 6); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) F.ops[i].stale = 1; }
             if (!strncmp(ln, "REVERSED ", 9)) { int id = 0, k = 0; char rm[300]; sscanf(ln + 9, "%d %d", &id, &k);   /* the same NCI -> the same result */
@@ -560,6 +562,7 @@ int doc_read(const char *proj, const char *part_override) {
         free(ln);
         DirtyCtx dc = { ord, n, base };
         dirty_read_project(proj, dirty_camop_of_k, &dc);   /* DIRTY C<k> / S<id> + their D: blocks (cui_dirty.c) */
+        probe_project_done();                                /* before the Probe ops made here are regenerated */
         xfop_project_done();
         fbm_project_done();                                  /* the FBM Drill parents read above onto their children (cui_ops.c) */
         free(ord);

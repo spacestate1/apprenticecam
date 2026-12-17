@@ -73,6 +73,7 @@ public:
     // N13-8: the Selection Bar's Select body / Select face buttons (core_ui ms_selbar_*); tests: selbarclick:body|face
     void updateSelBar();
     bool selBarClick(bool face);
+    class AcBar *acBar() const { return acbar_; }      // tests
     bool selBarTestClick(bool face);                   // tests: a click on the shown button (false: hidden = not enabled)
     ToolListDialog *toolListDialog() { return tlDlg_; }
     class PlaneSelDialog *planeSel1085() { return pselDlg_; }   // the Plane Selection 1085 of get_plane_info (core_ui cui_plsel.c)
@@ -235,10 +236,11 @@ private:
     BackplotDialog *bpDlg_ = nullptr; BpVcrBar *vcr_ = nullptr; BpOptionsDialog *bpoDlg_ = nullptr; BpStopsDialog *csDlg_ = nullptr; SimulatorWindow *vfWin_ = nullptr;
     class AnMeasDialog *anDlg_ = nullptr;
     class XformOpDialog *xfopDlg_ = nullptr, *smopDlg_ = nullptr;
-    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class LmiscDialog *lmiscDlg_ = nullptr, *lmcDlg_ = nullptr; class FbmDialog *fbmDlg_ = nullptr; class ManualDialog *manDlg_ = nullptr; class AutoDrillDialog *adDlg_ = nullptr; class StartHoleDialog *shDlg_ = nullptr; class PointDialog *pointDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
+    AnalyzeDialog *azDlg_ = nullptr; ColorPicker *colDlg_ = nullptr; LevelPicker *lvlDlg_ = nullptr; EcpDialog *ecpDlg_ = nullptr; class LfaceDialog *lfDlg_ = nullptr, *lfinDlg_ = nullptr, *lrghDlg_ = nullptr, *ldrlDlg_ = nullptr, *lcutDlg_ = nullptr, *lthrDlg_ = nullptr, *lgrvDlg_ = nullptr, *lgoDlg_ = nullptr; class LmiscDialog *lmiscDlg_ = nullptr, *lmcDlg_ = nullptr; class FbmDialog *fbmDlg_ = nullptr; class ManualDialog *manDlg_ = nullptr; class AutoDrillDialog *adDlg_ = nullptr; class StartHoleDialog *shDlg_ = nullptr; class PointDialog *pointDlg_ = nullptr; class ProbeDialog *probeDlg_ = nullptr; class ProbeDbDialog *probeDbDlg_ = nullptr; class ProbeEditDialog *probeEditDlg_ = nullptr; class ProbeCfgDialog *probeCfgDlg_ = nullptr; class ProbeCondDialog *probeCondDlg_ = nullptr; class ProbeStmtDialog *probeStmtDlg_ = nullptr; GridDialog *gridDlg_ = nullptr; DirtyOpsDialog *dopDlg_ = nullptr; StockSetupDialog *stockDlg_ = nullptr; NestDialog *nestDlg_[3] = { nullptr, nullptr, nullptr }; MdefDialog *mdefDlg_ = nullptr; MdefPropsDialog *mdefPropsDlg_ = nullptr;
     AboutWindow *aboutWin_ = nullptr; KeysWindow *keysWin_ = nullptr; QTimer *play_ = nullptr; int renameShown_ = 0; bool stlBrowse_ = false;   /* the Stock Setup's STL file dialog is up */
     bool syncingMisc_ = false;
     QToolButton *shade_[6] = {};
     QToolButton *selBtn_[2] = {};                      // Select body / Select face (N13-8)
+    class AcBar *acbar_ = nullptr;                     // the AutoCursor bar (acbar.cpp, core_ui cui_acbar.c)
     bool genQueued_ = false;
 };

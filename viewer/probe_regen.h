@@ -27,6 +27,14 @@ int probe_regen_section(const McamFile *F, const struct NciwPart *P, int op_inde
 /* the same for F->ops[op_index] (a Probe op): the part's PROBE_DATA record, home = OP_ID record +0x8d8 */
 int probe_regen_op(const McamFile *F, int op_index, PmvMove **mv, int *nmv, char *err, size_t errn);
 
+/* one statement of a program checked as Renishaw's validator does (probe_moves.h pmv_validate): its errors, warnings and computed properties
+   into SINK. A = the archive whose probe database holds the tips; UP its parent statement, CYCLE its Cycle (NULL none). 0 ok, -1 NOT DECODED */
+struct PrbArchive; struct PrbStatement;
+int prb_statement_validate(const struct PrbArchive *a, const struct PrbStatement *s, const struct PrbStatement *up, const struct PrbStatement *cycle,
+                           const PmvSink *sink, char *err, size_t errn);
+/* 1 = the Cycle's tip (prop 0xa) is in the probe database */
+int prb_cycle_has_tip(const struct PrbArchive *a, const struct PrbStatement *cycle);
+
 #ifdef __cplusplus
 }
 #endif

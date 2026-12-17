@@ -92,7 +92,7 @@ Gate (section 6): by default only Drill ops (opcode 2); `MCAMUI_SAVE_NCI=all` (o
 ## 5. NOT DECODED
 - Where each mill engine starts a new section-start block + 1002 (bnci_wr_sof) and writes the markers -4..-7: Contour
   (FUN_180218410 l.367586-367611 writes one through FUN_1802177f0 when its *param_4 is set; who sets it per depth / chain / pass is
-  not traced), Pocket, 2D High Speed, Facing, Thread Mill (no call site found in mcmill; mccore ct_* not read). Drill is decoded
+  not traced), Pocket, 2D High Speed, Facing (no call site found in mcmill; mccore ct_* not read); Thread Mill DECODED 2026-12-15 (7.4), Facing, Circle Mill, Helix Bore and Slot Mill too (7.5; Facing calls wr_sof). Drill is decoded
   (bnci_drill l.69999: once, at the first cycle).
 - The 1013 Tplane-origin load check's view_to_world (not emulated by nci_save_check.py).
 - What Mastercam X9 itself writes in 20004 / 20007 / 20020 / 20021 (the save writes 2017's records into an X9 part; 2017's reader
@@ -277,3 +277,51 @@ Dynamic engine's motion (mcce port), not the links. No section regenerates move 
   (placement 36 / 40 unchanged); save oracle 21 / 21 same moves, 77179 / 77333 records within 2e-5; p95 median / worst 0.038 / 0.205
   unchanged; fileop vs master 39 / 205 (the 37 Dynamic ops + v6 / v7 op 29, as before). Dynamic Contour: chain 13 stock 0 equal;
   chain 6 stock 0.5 still parts at a boundary graze decided by last-bit differences (entry ramp split, FUN_18003e2f0).
+
+### 7.4 Thread Mill (opcode 100): one block per op (2026-12-15)
+- FUN_180236810 (one pass, decomp/mcmill_all.c l.386103-386105) calls `wr_sof(nci, 100, 0, ok)` when S +0x44 and S +0x42 are both set:
+  +0x44 = bnci_threadmill's first-point flag (cleared once a point is generated, l.385204-385207 -> FUN_1802374d0 param_3 -> local_114),
+  +0x42 = the first sub-pass of the first pass (local_116). So one block, before the first point's approach: nciw_section's block before
+  the first move; no Move.sof. (Section 5's "no call site found" was wrong: the call is wr_sof, not bnci_wr_sof.)
+- nci_pass_oracle.py, opcode 100: **7 / 7** (BRACKET4 / bracket4-dashed 18 / 19, thread-test 2 / 4, Thread Milling.mcam 1), all with the
+  same moves: NS-1's rule, the save gate is **open** (gen_thread sets CamOp.nci_blocks).
+- Kept closed (the op is saved with the red X): compensation in control (op +0x56a = the pass's side, set before the call) and a finish feed
+  override with 0 rough passes (op +0x310 replaced before the call): the writer takes both from the record, not checked.
+
+### 7.5 Facing, Circle Mill, Helix Bore, Slot Mill (2026-12-15; decomp/mcmill_all.c, dis = mcmill.dll)
+| op | rule | save gate |
+|---|---|---|
+| Facing (102) | Dynamic: a block before every depth's plunge_move (l.101910). Other styles: when pass 0 of a depth plunges (state 1 / 2, l.102075-102079): one per depth and boundary, none at One way's later passes nor with the tool kept down (state 3) | **open** |
+| Circle Mill (18) | FUN_180042070 (l.46514-46517) when *param_9 is set, then cleared; = bnci_circmill's [rbp-0x7c], set once (dis 0x18003fa64), the roughing shares it (0x18004033c): one per op | **open** |
+| Helix Bore (106) | FUN_180145ba0 (l.228817-228835) when *param_10 is set; bnci_helix_bore's [rsp+0x52], set once (0x180142d4f), cleared by the first roughing pass; FUN_180143fb0 sets it again when the finish rpm (record 0x1298) is not the op's and leaves it set (l.228279-228284): then a block before every finish pass (1002 rpm = 0x1298) and before the next hole | **open** (DLL test) |
+| Slot Mill (105) | FUN_180218410 (l.367591-367608) -> FUN_1802177f0 -> bnci_wr_sof when *param_4 is set, then cleared; FUN_180218e00's param_5 = bnci_slotmill's [rsp+0x42], set once (0x180217016): one per op. Its 1002 has the clearance height op +0x108, used or not (+ the first record's z when incremental, l.366949-366954) | **open** (DLL test) |
+- Facing: the 3 stored sections (BRACKET4 / bracket4-dashed op 8, buckle-v8 op 41) are 1 mm higher than ours by SL-1 (floor stock); with that
+  put back (tools/tests/face_ns1_oracle.py) **3 / 3 same moves, 3 / 3 blocks**. All have one depth; several depths (3 blocks; 1 with the
+  tool kept down; One way, Dynamic 3) checked against the decompile only.
+- Circle Mill: CONTROL HORN.mcx-9 op 2 (the only stored one found): same moves, block 1 / 1.
+- Helix Bore and Slot Mill have no stored op anywhere in the corpus: checked instead against Mastercam's own generators run whole
+  (mcmill.dll bnci_helix_bore / bnci_slotmill; tools/peloader --hsmill, mcmill_hs.c; tools/tests/hs_dll_oracle.py) on random
+  operation records - user decision 2026-12-15 "check against the DLL first". Compared: block count and place, and every record's kind, x / y / z,
+  centre, feed (1e-6), compensation code and contour flag. Counts: oracle_results.md.
+- What that test found in our paths, fixed 2026-12-15 (viewer/cam2d_ops.c, cam2d_slot_arc.c):
+  - Helix Bore retracted and plunged again between the last roughing pass and the finish pass. Mastercam does not: dl = 0 for that pass
+    (dis 0x180143130..0x180143143) and the finish list is fed from where the tool is (FUN_180145ba0 param_3).
+  - Helix Bore ignored the finish spindle speed 0x1298 (a NEW op stores 7000 there). Now a block of its own, and an S word in the post (POST-S1).
+  - Helix Bore's clear_move goes to the hole's centre (bnci_helix_bore local_2aa8).
+  - Slot Mill's roughing and finish loops were polygons of the arcs; now the exact line / arc loop the ramp already had.
+  - Slot Mill's later plunges go across at the current height (plunge_move param_5 = *param_4, the op's first ctour only), and the last pass
+    makes retract_move before clear_move.
+  - The contour flags (+0x40 / +0x58): 1 / 2 at the cut's ends, and 0x4000 / 0x8000 for Helix Bore's first / last record (as in X9-made Contour and
+    Pocket sections; 2017-made ones lack them).
+- nci_blocks stays 0 (red X): Helix Bore with a finish pass and no roughing pass before it (Mastercam feeds from wherever the tool is; ours plunges).
+- Circle Mill, same test (bnci_circmill, `circle`). Found and ported 2026-12-15:
+  - The feed / speed overrides (0x12fc / 0x12f0, 0x12fd / 0x12f8 circle; 0x130c / 0x1300, 0x130d / 0x1308 finish, with multipasses) were read
+    nowhere. Now cm_ov (FUN_180042070 l.46445-46507), the speed as an NCI 4 (Move.rpm4) and an S word in the post. As Mastercam: the flags are
+    not cleared between depths (l.45556-45557), so without roughing only the first depth has the overridden feed.
+  - Incremental retract / feed plane / clearance follow each depth (adjust_depths l.45552); later depths do not go up to the clearance plane
+    (cVar1 l.46511-46513); each depth's first circle starts by plunge_move at the plunge rate with the tool kept down too.
+  - Nothing is written after the last point's own clearance move (l.45567-45585): ours added one to the last cut's point.
+  - Record 0 of a list is only the point of the plunge / feed, an arc too (l.46518-46535): the roughing with its cut above the helix's top.
+  - Circle and Helix: the corner radius that lifts the cut (no tip compensation) is the op's own +0x358; ours took the tool's. Equal in all
+    476 stored ops of the user's parts, so no stored op changes.
+  - Mastercam's message 0x93b (finish passes only at the final depth, no roughing) is now given as the op's warning.

@@ -40,8 +40,8 @@ typedef struct {
     int32_t op_id;                      /* OMgetNextOpId */
     int32_t group_id;                   /* SetDefaultOperationGroup -> op +0x28c */
     int32_t mgroup_id;                  /* OMgetGrpMachineGroup(op +0x28c)'s id -> tool block +0x274 */
-    int machine_type;                   /* CCNCMachine::Type of the active machine (2 = mill; 0 = no machine) */
-    int ctrl_tool_chg;                  /* CtrlToolInfo(machine, op_is_mill(0x96) = 1) +10 (the control definition's tool-change
+    int machine_type;                   /* CCNCMachine::Type of the active machine (1 mill, 2 lathe, 3 router, 5 wire; 0 = no machine) */
+    int ctrl_tool_chg;                  /* CtrlToolInfo +10: [0] GetTool for a mill / router, [1] GetToolMT on a lathe (the control definition's tool-change
                                            setting: 2 / 1 / other; -1 = unknown) */
     int have_ctl;                       /* 1: the machine group's machine / control inputs below are known (0: those steps are skipped) */
     int32_t grp_prog;                   /* the machine group's program # (op_group +0x1178) -> op +0xf8 (OMsetOperationToMachine) */
@@ -73,9 +73,11 @@ int prb_newop_op(uint8_t *op, const PrbNewopIn *in);
 
 /* InitOperation's plane step (l.1771-1797, 1860-1862) after prb_newop_op: VIEWS = the three op_views (Tplane / Cplane / WCS, 0xb0 bytes
    each = op +0x570 .. +0x780) of the active planes as Plane::Convert writes them (the app: cam2d.c cam_planes_to_record, record = op + 0x68);
-   a Tplane work offset < 0 would get MastercamPlanes::GetMatchingWorkOffset (BuildWorkOffsetMap NOT DECODED: kept); then op +0xc98 =
+   a Tplane work offset < 0 gets MastercamPlanes::GetMatchingWorkOffset(matrix, origin, 0) = MATCH (NULL: kept); then op +0xc98 =
    the Tplane origin op +0x5c0 */
-void prb_newop_planes(uint8_t *op, const uint8_t *views);
+typedef int (*PrbMatchFn)(const double m[9], const double o[3], void *ctx);
+void prb_newop_planes(uint8_t *op, const uint8_t *views, PrbMatchFn match, void *ctx);
+void prb_arc_filter_defaults(uint8_t *blk);   /* op +0x2b8 .. +0x2d9: the arc filter block of an op made from defaults */
 
 /* ShowToolDialog's tool block (op +0x2e0, 0x288 bytes) from the op's current block and the probe (decomp mcprobe l.17065-17150) */
 void prb_tool_block_from_probe(uint8_t *blk, const PrbDbProbe *p, int32_t mgroup_id, int metric);
@@ -83,6 +85,8 @@ void prb_tool_block_from_probe(uint8_t *blk, const PrbDbProbe *p, int32_t mgroup
 /* ShowToolDialog's new tool when the tool system has none of the probe's name: CreateNewFromOldTool(BLK) / AddTool, then its
    GetOpToolInfo back into BLK (the app's toollib.c tool_op_info; slot and geometry file NOT PORTED: kept) */
 void prb_new_tool_block(uint8_t *blk);
+#include "toollib.h"
+void prb_tool_of_block(const uint8_t *blk, Tool *out);
 
 /* the Probing configuration's defaults when the registry has no "Mastercam Probing V2.1" key: CProbeInterface::Configure_Registry
    @180013860 creates the keys with Value "1.0" (inch) / MetricValue "25.0" for both Approach distance and Safety plane

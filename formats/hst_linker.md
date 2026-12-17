@@ -2636,12 +2636,29 @@ including none, with a containment (ekPlanTcb3) or without it (ekPlan3), and wit
 - Only the Spiral / Radial dialog (CSpiralPassesDlg 180790d40, built by FUN_1803954b0) raises four CMacroTerminateExceptions in
   CMachiningPassesGeneralPage's constructor (FUN_18043f310, reading CuspHeightEnabled 0x1ea5 / CuspHeightDefault 0x1ea6). Raster raises none.
 - Where the input is lost between the dialog and the evaluated plan is NOT FOUND. So no Spiral / Radial pass or link has a DLL check.
+- **SOLVED 2026-12-15: a harness error.** The plan's parameters are macro functions, parsed one by one. RadialCloseRad 0x1b34's default is the narrow
+  string "0.0" (FUN_180308c00, 0x180309093, mfc120u ordinal 290 CStringW(const char *)). ATL gives MultiByteToWideChar a buffer without room for the
+  NUL; Windows fills it and then reports the error, peloader (win32.c) wrote nothing. So the text was "real RadialCloseRad() { return ; }", a syntax
+  error that ended the library there: ConstraintBoundaries, ProtectedSurfaces, RestPassesAllowed and CuspHeight* were never compiled and
+  FUN_18028fab0 threw. win32.c now fills the buffer; the Raster macro's result is unchanged (PARALLELSTEEP, 56500 moves, byte for byte).
+
+**37.4 First DLL comparison (2026-12-15).** PARALLELSTEEP.mcam op 5's drive, D 0.25 r 0.125 (inch), `MCAM_HMM_DUMP=P MCAM_HMM_DUMP_PATCHED=1 cam_cli PART
+spiral|radial "" --dia 0.25 --set file_op_id=5,corner_r=0.125 --rec 16bc=b:9|10 [--rec 16bd=b:0] --moves P.m`, `hmm_oracle.py P`,
+`tools/tests/moves_dist.py P.m P.moves`. One part, default parameters:
+
+| | ours -> DLL p50 / p95 / p99 / max | DLL -> ours p50 / p95 / p99 / max | feed length ours / DLL | rapids ours / DLL |
+|---|---|---|---|---|
+| Radial | 0.0021 / 0.0046 / 0.0057 / 1.10 | 0.0020 / 0.0039 / 0.0048 / 0.0078 | 6604.8 / 6580.4 | 21 / 18 |
+| Spiral (one way) | 0.0024 / 0.758 / 1.137 / 1.40 | 0.0018 / 0.0041 / 0.054 / 0.113 | 2900.4 / 2501.9 | 956 / 951 |
+
+Spiral's surplus is vertical feed: 478.5 against 15.9 (ours feeds down from the retract height at every re-entry, the SAFE links); the rest of the feed
+is 2421.8 / 2486.0. Our --moves are denser (718070 against 151487 moves for Radial): the thinning of the passes is not compared.
 
 **37.3 Status.** gen_spiral / gen_radial keep every link SAFE. The test hooks were added (MCAM_HMM_DUMP, MCAM_MESH_STL and MCAM_TC in
 hst_grid_open2). Porting needs:
 - Radial: gen_raster's linker run on the radial lines, with the ring prerequisite (decoded, 37.1).
 - Spiral: FUN_18037dc90's pass joining (NOT DECODED) and the 1e6 MaxVerticalChange.
-Neither can be checked until 37.2 is solved.
+Both can be checked now (37.4).
 
 ## 38. viewer/hmm_linker.c / .h (2026-12-10, branch hst-linker3d)
 The shared linker code moved without change into viewer/hmm_linker.c, which cam3d_finish.c includes where the code used to be. It came from

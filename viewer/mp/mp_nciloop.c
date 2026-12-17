@@ -128,7 +128,8 @@ typedef struct {
     double cant[20]; int ncant;     /* +0x1170.. 1025 cantext values */
     int cd_loaded;                  /* +0x13e0 */
     int eof_synth;                  /* CPostReadNci +0x24dc */
-    int comm_order;                 /* CPostReadNci +0x24d8 */
+    int comm_order;                 /* CPostReadNci +0x24d8 (comment_fx mode 5) */
+    int probe_first;                /* CPostReadNci +0x24da (comment_fx mode 6) */
     int tool_op_rd, tool_op;        /* CPostReadNci +0x24d0 (read time) / +0x24d6 (loop) */
     /* motion points (CPostRunComponents +0x1400 .. +0x1478) */
     double p0[3], pb[3], pc[3], cen[3], p1[3]; int pflag;
@@ -149,6 +150,7 @@ typedef struct {
         double *tool; unsigned *fl; int n;   /* +0x88 entries (tool, flags), +0xe0 count */
         int e4, e8, ec, f0, f4, f9;          /* +0xe4 .. +0xf4 indices, +0xf9 first entry done */
         double *dist; int ndist;             /* +0x10 standard tool map (distinct tools) */
+        double *distp; int ndistp;           /* +0x48 probe tool map */
         int curpos;                          /* +0x8 current tool change position */
     } tl;
     double fv_init[9], fv_diff[9];  /* CPostMath::s_MatInitialView / s_MatDifferenceView */
@@ -1153,16 +1155,17 @@ static int comment_output(Nci *N, int param)
     return (short)(any + 1);
 }
 
-/* CPostReadNci::CommentBufferCallOnPath @1800fd250 + CommentsBufferCallOnPath @1800fe3b0 (ReadNci +0x24da != 1: the comment
-   buffer, then ProbeCommentBufferCallOnPath) */
+/* CPostReadNci::CommentBufferCallOnPath @1800fd250 + CommentsBufferCallOnPath @1800fe3b0: the comment buffer, then
+   ProbeCommentBufferCallOnPath; ReadNci +0x24da == 1: the probe buffer first */
 static int comments_on_path(Nci *N)
 {
+    if (N->probe_first == 1 && !prb_buffer_on_path(N)) return 0;
     if (N->comm_mode != 0 && N->tlkind == 0) {            /* CommentBufferCallOnPathFilter @1800fd2a0 */
         N->comm_state |= 4;
         if (comment_output(N, 0) == 0) return 0;
         N->comm_state &= ~4u;
     }
-    return prb_buffer_on_path(N);
+    return N->probe_first == 1 ? 1 : prb_buffer_on_path(N);
 }
 
 /* CPostReadNci::ReadLoopCommentFilter @180105110 */
@@ -3488,14 +3491,14 @@ static int read_loop(Nci *N)
             rc->fl &= ~5u;
             if (N->eof_done) {
                 N->eof_synth = 0;
-                if (rc->prb >= 0) {                       /* (+0x50 || +0x54) with +0x39b: 115c = 0, 39a = 1, 398 = 1,
-                                                             0x1150 |= 0x20, probe_active$ = 0 (only with probe comments
-                                                             here, see formats/probe_post1.md 5) */
+                if (rc->prb >= 0 || rc->com >= 0 || rc->par >= 0) {   /* LAB_1801023d6 l.147095-147113: any pending comment / parameter
+                                                             (+0x50 || +0x54) with +0x39b: 115c = 0, 39a = 1, 398 = 1 (no reader
+                                                             found), 0x1150 |= 0x20, probe_active$ = 0, then the output */
                     N->comm_mode = 0; N->tl_seen = 1;
                     N->r->probe_opt |= 0x20;
                     V("probe_active$") = 0.0;
+                    if (!rl_comments_params(N, rc)) return 0;
                 }
-                if ((rc->com >= 0 || rc->prb >= 0) && !rl_comments_params(N, rc)) return 0;
                 continue;
             }
             N->eof_synth = 1;
@@ -3685,7 +3688,7 @@ done:
     for (int i = 0; i < N->ncom; i++) free(N->com[i].text);
     for (int i = 0; i < N->npar; i++) free(N->par[i].text);
     for (int i = 0; i < N->nraw; i++) free(N->raw[i].prm);
-    free(N->raw); free(N->tl.tool); free(N->tl.fl); free(N->tl.dist);
+    free(N->raw); free(N->tl.tool); free(N->tl.fl); free(N->tl.dist); free(N->tl.distp);
     free(N->rec); free(N->com); free(N->par);
     sub_free(N);
     prb_free(N);

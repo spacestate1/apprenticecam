@@ -14,7 +14,7 @@ area_mill.md / hst_linker.md sections), and add a dated line to the history at t
 | Area Mill: Core Roughing (linker 0x1461, kind 4) | ~92% | 2026-12-11 (core-3, m53): closed-pass entries 33 / 33, leads 376 / 378, pieces 243 / 245, c3 with 0.5 mm wall stock 26 / 26 plunges, trochoidal works. Open: c2 symmetric tie, ramp on an open piece, entry / open chains, containment, MinProfileDiameter (refused). Earlier: AUDITED 2026-12-11: the earlier piece order / prerequisite / lead scores (163 / 163, 256 / 256) came from Python copies of the rule, not our C. Our C, scored on the DLL's own runs with no wall stock: order, prerequisites and leads full on c2-c6; plunges within 0.5 mm c2 22 / 22, c3 25 / 25, c4 23 / 23, c5 24 / 24, c6 37 / 37. Left: closed passes are entered at the wrong point (7 of 33 match; up to 0.47 mm off without stock, cause unknown); wall stock weak (c3 at 0.5 mm: 0 / 26 plunges); helix entry / piece below the minimum ramp diameter on a closed first piece (refused); FUN_1801ae890, FUN_1801ae2d0 and kind-5 DLL cases; model layers' heights. No corpus NCI has Core Roughing (DLL checks only) | area_mill.md, Core sections to 11.83 |
 | 3D HST Raster | ~85% | Links = DLL 136 / 140 (the 4 left are arc-chord artefacts), trims, leads, rising first approach / final exit | hst_linker.md 18-20, 28, 33 |
 | 3D HST Waterline | ~75% | Ramps 22 / 22 and retract leads = DLL; links 49 / 57. Some links still the SAFE fallback (the wander FUN_1801dde40 NOT DECODED) | hst_linker.md 21-34 |
-| 3D HST Spiral / Radial | ~40% | Linker = Raster's, ported, UNVERIFIED: the DLL harness gives ERR 5144 / 5143. Spiral pass joining (FUN_18037dc90) NOT DECODED | hst_linker.md 37 (branch hst-linker3d) |
+| 3D HST Spiral / Radial | ~40% | Linker = Raster's, ported, the DLL harness runs since 2026-12-15 (hst_linker.md 37.2, 37.4): passes agree (p95 < 0.005 in, one part), our links are still SAFE ones. Spiral pass joining (FUN_18037dc90) NOT DECODED | hst_linker.md 37 (branch hst-linker3d) |
 | 3D HST Scallop / Project / Horizontal / Pencil | ~60% | Run on the shared linker; checked on cut moves, not link by link. Pencil's offsets plan 0x140d NOT DECODED | horizontal_area.md, pencil.md |
 | Classic 3D surface ops | ~30% | Most classic ops are refused for other reasons (check surfaces), so their links are largely unchecked | surf_classic*.md, stock_to_leave.md |
 | Multiaxis Curve | ~60% | Old-style links bit-exact on TO POINT (230 / 230 records). New-style links FUN_180009020 NOT DECODED; 40 / 42 corpus Curve ops refused | mx_curve5ax.md 9 / 10 |
@@ -24,7 +24,7 @@ area_mill.md / hst_linker.md sections), and add a dated line to the history at t
 1. Area Mill to 100% (user, 2026-12-10). Two agents: area-link (start vertex, tie rule, helix cases, role 5) and area-core (linker
    0x1461, EnableTrimToBoundaries, ToolFlatRadius). Trochoidal after.
 2. Waterline wander FUN_1801dde40: removes the remaining SAFE links.
-3. The DLL harness for Spiral / Radial, so they can be checked.
+3. Spiral / Radial links (the DLL harness runs them since 2026-12-15, hst_linker.md 37.4).
 4. Multiaxis new-style links FUN_180009020.
 
 ## History

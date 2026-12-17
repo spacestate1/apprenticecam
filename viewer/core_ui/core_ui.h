@@ -100,6 +100,8 @@ typedef struct {
     /* Drafting > Note's dialog (mccoreres 452 "Note Dialog", CNoteDlg; core_ui cui_draft_note.c NOTE_452 / dn_dlg_*): TEXT (N bytes, 8-bit,
        "\r\n" line breaks) and *RADIO (0..7: the Create radios 3888..3895) in and out; 1 = OK. NULL = the script answer (notedlg step) */
     int (*note_dialog)(char *text, size_t n, int *radio);
+    /* the Probing Post Tool (mcprobe dialog 102) on the posted file NC (viewer-qt posttooldlg.cpp; viewer/mp/probe_posttool.h). NULL = not shown */
+    void (*probe_posttool)(const char *nc, int metric);
     /* a file dialog on PATH (Geometry Nesting's sessions, FUN_1800d6590): SAVE = PromptForFileToSave (the platform's overwrite
        question) else PromptForFileToOpen; TITLE, FILTER ("Label (*.a *.b)"), the default SUFFIX; 1 = OK (PATH = the file). NULL /
        scripts = Cancel (a script answers with nestfile:PATH) */
@@ -310,6 +312,7 @@ double seg_dist(float px, float py, float ax, float ay, float bx, float by);
    picks, window / polygon selection, AutoCursor and chaining picks walk only these (select_ent_univ / dbselwin / dl_search_fast) */
 #define ENT_LV_SHOWN(en) (!(en)->blanked && mcam_level_visible(&F, (en)->level))   /* + not blanked (sel bit 0x100: draw_ent / select_ent_univ) */
 int pick_entity(float mx, float my);
+extern int pick_type_mask;                       /* pick_entity: 0 any, else only these E_ types (cui_sel.c) */
 int pick_point_under(float mx, float my, double out[3]);
 void sel_grow(void);
 int is_sel(int i);
@@ -539,10 +542,39 @@ int mc_eval(const char *text, double *out, int report, char *box, size_t boxn, c
 int mc_eval_expanded(const char *text, char *buf, size_t bn);   /* tests: the text the script engine gets (or the report) */
 extern int eval_metric_base;                      /* tests: -1 = the part's units, 0 inch, 1 mm */
 int fp_enter(const char *txt);                     /* the dialog's OK: 1 = the point was taken as the pick */
+/* the AutoCursor bar (cui_acbar.c: mastercam.dll CAutoCursorBar, decomp/acbar/acbar_range.c; formats/ui.md "AutoCursor bar").
+   Commands = the bar's button ids: 0xa038 X lock, 0xa039 X field, 0xa03a / 0xa03b Y, 0xa03c / 0xa03d Z, 0xa03e Fast Point,
+   0xa03f Settings, 0xa040 the override drop-down, 0xa041 Help, 0xa042..0xa04e the drop-down's 13 overrides */
+extern int ac_power_keys;                         /* fast_data[0xb] "Use Power Keys" (AutoCursor Settings 362) */
+extern double acb_val[3];                         /* the X / Y / Z fields' values (+0x17e8 / +0x17f0 / +0x17f8) */
+extern int acb_lock[3], acb_sticky[3];            /* the lock buttons: +0x98 locked, +0x99 sticky */
+extern double acb_last[3];                        /* the last fast point (+0x17b8 / +0x17c0 / +0x17c8) */
+extern int acb_ov;                                /* the one-shot override being picked (0x80xx, 0 none) */
+extern int acb_ov_index;                          /* the drop-down's current item (DAT_180864944, 0..12) */
+extern int acb_upd;                               /* bumped on every change the bar shows */
+int acb_active(void);                             /* check_AC_active: a point is asked for */
+int acb_enabled(int cmd);                         /* FUN_1800f4370 */
+const char *acb_ov_label(int index);              /* the drop-down item's text (opmanres, '&' kept) */
+int acb_ov_cmd(int index);                        /* 0xa042 + index */
+void acb_text(int axis, char *b, size_t n);       /* the field's text (make_rstr, prec_tol places) */
+void acb_lock_click(int axis);                    /* FUN_1800f0650 */
+int acb_commit(int axis, const char *text, char *box, size_t boxn);   /* the field's text committed (FUN_1800f61b0): 1 ok */
+void acb_lock_set(int axis, int on);              /* FUN_1800f2c10 */
+int acb_all_locked(void);
+void acb_take(void);                              /* FUN_1800f7280: the click at the locked point */
+int acb_command(int cmd);                         /* ExecuteAutoCursorCommand FUN_1800ed5f0: 1 = done; 2 = open Fast Point; 3 = open the settings */
+int acb_key(int vk, int alt, int ctrl, int shift);   /* FUN_1800f73c0 past fp_key: 0 not taken, 1 taken, 'X' / 'Y' / 'Z' focus that field */
+void acb_poll(void);                              /* check_AC_active's reset when point entry ends (FUN_1800f6ea0) */
+void acb_move(V3 *cur);                           /* a mouse move: update_AC_point, the cursor / rubber band to the locked point */
+int acb_click_point(V3 *p);                       /* a point click (FUN_1804e27d0): the locks applied, the fast point saved; 1 = locked */
+int acb_ov_click(float mx, float my, const double w[3]);   /* a click while an override is picked: 1 = taken */
+int acb_ov_escape(void);                          /* Esc while an override is picked: 1 = taken */
+const char *acb_ov_prompt(void);                  /* the override's prompt, or NULL */
 extern double ac_ang_step;
 extern int geo_snap_kind;
 extern int geo_snap_sld; extern double geo_snap_sld_r;   /* the last geo_snap point lies on a solid edge: its edge set (-1 none); a Center hit's radius */
 extern int geo_snap_feat_ent, geo_snap_feat;     /* the last geo_snap's feature-pass winner when it won: entity, candidate (line 0 start / 1 end), else -1 */
+extern int geo_snap_src;                         /* the wireframe entity the last geo_snap's Point .. Center hit belongs to, -1 none */
 extern V3 ac_tmid[2]; extern int ac_tmid_ok[2];
 enum { GK_TAN, GK_POINT, GK_END, GK_MID, GK_QUAD, GK_CENTER, GK_INT, GK_ORIGIN, GK_TCTR, GK_TMID, GK_PERP, GK_GRID, GK_HV, GK_NEAR, GK_NONE = 99 };
 #define RB_TPN(rb) ((rb) == 0 || (rb) == 17 || (rb) == 35)          /* mask 0x800020001 (dlsearch_tpn:125-126, FUN_180131620:774-776) */
@@ -1267,11 +1299,14 @@ extern const char *const CHO_SORT[5]; extern const char *const CHO_SYNC[7];
 void drill_unselect(void);
 void drill_unselect_all(void);
 void drill_ok(void);
-int drill_sort_holes(Hole *hs, int n, int method, const CamParams *tpl);   /* TAP-1: sorted in TPL's Tplane coordinates; 0 sorted */
+void drill_sort_start(Hole *h, int *n, int *seq, int method, const CamParams *tpl, void (*done)(int));   /* depth filter + sort, asking for the start point when the method needs it */
+extern int drill_start_phase; int drill_start_click(float mx, float my); int drill_start_escape(void);
+void drill_overlay(float **v, int *n, int *cap);
 extern int drill_mask_phase; extern double drill_mask_dia, drill_mask_tol;   /* Mask on Arc (cui_chain.c) */
 void drill_mask_begin(void); int drill_mask_end(void); int drill_mask_click(int e);
 /* the Drill Point Manager (dialog 2074, cui_drillpm.c; formats/drill_point_manager.md) */
 extern int dpm_op, dpm_n, dpm_arrow, dpm_sel, dpm_opm, dpm_busy, dpm_menu_up, drill_sort_last; extern Hole *dpm_h;
+extern int dpm_single; extern CamParams dpm_tpl; void dpm_rename(int row, const char *text);
 extern const int DPM_MENU[];
 int dpm_open(int op_index);
 void dpm_close(int ok);                          /* 1 OK, 0 the close box */
@@ -1281,16 +1316,18 @@ void dpm_arrow_up(void); void dpm_arrow_down(void); void dpm_arrow_after(void); 
 void dpm_resort(void); void dpm_pick_begin(void);
 int dpm_menu_enabled(int id); const char *dpm_menu_text(int id); void dpm_menu(int id);
 int dpm_reverse(void);
-int dpm_click(float mx, float my); int dpm_escape(void); int dpm_add_done(void); void dpm_sort_done(void);
+int dpm_click(float mx, float my); int dpm_escape(void); int dpm_add_done(void); void dpm_sort_done(int ok);
 void dpm_dump(void);
 int cui_dpm_script(const char *st, const char *arg);
-/* its Sorting... dialog (point_sort_dialog, the "2D sort" page 258; formats/drill_sort.md): the session's method (DAT_1804f1810),
-   changed by the dialog's OK; the dialog's state */
-extern int drill_sort_method, drill_sort_changed, show_drill_sort, dsd_method;
+/* its Sorting... dialog (point_sort_dialog, formats/drill_sort.md): the session's options (DAT_1804f1810), changed by the dialog's OK; the
+   dialog's state (page 0 2D 258, 1 Rotary 348, 2 Cross 393; dsd_ang 0 / 1 / 2 = 0 / 180 degrees / Angle dsd_deg) */
+extern int drill_sorted_m; extern int drill_sort_method, drill_sort_axis, drill_path, drill_dup, drill_depth, show_drill_sort; extern double drill_sort_angle;
+extern int dsd_page, dsd_method, dsd_path, dsd_dup, dsd_depth, dsd_ang, dsd_axis; extern double dsd_deg;
+void drill_sort_page(int p);
 void drill_sort_open(void);
-void drill_sort_btn(int i);                      /* BTN1..BTN17 (1-based) */
+void drill_sort_btn(int id);                     /* a method button: 1515.., 1594.., 1607.. */
 void drill_sort_ok(int ok);                      /* 1 OK, 0 Cancel */
-int drill_pick_snap(float mx, float my);          /* a pick on a solid edge: the AutoCursor point (cui_chain.c) */
+int drill_pick_snap(float mx, float my);          /* a Manual pick: the AutoCursor's point or the cursor's (cui_chain.c) */
 extern int point_mode; void point_add(double x, double y, double z, int mk); int point_click(float mx, float my); void point_backup(void);   /* Point (opcode 19): cui_chain.c */
 int chain_points_dlg(void);                      /* the point ops: the Drill Point Selection dialog */
 int chain_points_ok_only(void);                  /* hole-type ops: the Chaining window's OK only */
@@ -1635,6 +1672,7 @@ void op_buffers_reset(void);                     /* a new / opened part */
 extern int op_del_prompt;
 extern int cui_script_yes;
 extern char cui_script_flow[64];
+extern char cui_script_posttool[1200];   /* posttool:strip|process|exit[,RENMF] */
 int cui_flow_preview(int f, int G);              /* the Flowline data dialog's lines / arrows (cui_chain.c); f < 0 clears */
 int cui_flow_arrows(void); int cui_flow_plot(void);   /* Plot edges: added to the display until the next toggle */ extern char cui_flow_err[200];
 void fl_overlay(float **pv, int *pn, int *pcap);   /* the Flowline data dialog's scripted answer: "F,G,E" (OK with these), "cancel", "" = OK unchanged */
@@ -1681,7 +1719,7 @@ enum { CM_NA = 0, CM_OP, CM_EDIT, CM_DELETE, CM_UNDO, CM_EXPAND, CM_COLLAPSE, CM
        CM_MILLPOP, CM_ALIAS, CM_HIDE, CM_CTRL, CM_NEEDOPS, CM_NEEDSEL, CM_DOCFILE, CM_RENUMTOOLS, CM_GRP_NEW, CM_GRP_RENAME, CM_GRP_DELETE, CM_GRP_DELEMPTY,
        CM_LATHEPOP, CM_LFACE, CM_LFINISH, CM_LDRILL,
        CM_LROUGH, CM_LCUTOFF, CM_LTHREAD, CM_LGROOVE,
-       CM_OP_RENAME, CM_MGRP_LATHE, CM_MGRP_MILL, CM_MGRP_ROUTER, CM_LMISC, CM_VIEWSM, CM_XFOP, CM_SMOP, CM_FBM };   /* CM_MGRP_LATHE / CM_MGRP_MILL: Groups > New Machine group > Lathe / Mill (mg_create). CM_OP_RENAME: not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
+       CM_OP_RENAME, CM_MGRP_LATHE, CM_MGRP_MILL, CM_MGRP_ROUTER, CM_LMISC, CM_VIEWSM, CM_XFOP, CM_SMOP, CM_FBM, CM_PROBE };   /* CM_MGRP_LATHE / CM_MGRP_MILL: Groups > New Machine group > Lathe / Mill (mg_create). CM_OP_RENAME: not a menu item: an op's label edit (cui_misc.c op_rename_begin; the AskBox act) */   /* the Lathe toolpaths popup (usable on a lathe machine group) and its Face (cui_lface.c) */
 typedef struct { int depth; const char *text; int act; const char *arg; } CMItem;
 extern const CMItem cm_items[]; extern const int cm_nitems;
 #define CM_N cm_nitems
@@ -1714,7 +1752,7 @@ void dirty_clear_doc(void);
 void dirty_forget_stored(int id);                /* a stored op left the list */
 int op_regen_selected(void);                     /* toolbar 800 "Regenerate all selected operations" (OMregenSelectedOperations) */
 void op_select_dirty(void);                      /* "Select all dirty operations" (OMselectDirtyOperations) */
-int probe_regen_index(int i, char *err, size_t errn);   /* a stored Probe op regenerated (cui_dirty.c; formats/probe.md 15) */
+int probe_regen_try(int op_index, int keep, char *err, size_t errn); int probe_regen_index(int i, char *err, size_t errn);   /* a stored Probe op regenerated (cui_dirty.c; formats/probe.md 15) */
 int lmisc_is_stored(int opcode);                        /* a lathe / Mill-Turn misc op regenerated by lmisc_regen_index (cui_lmisc.c) */
 /* the new Lathe misc ops (cui_lmisc.c; formats/lathe_part_handling.md 9): the page's controls (templates 2525..2530, kind 'T' title, 'G' group,
    'B' button, 'C' check / radio, 'E' edit, 'S' static; dialog units) */
@@ -1796,6 +1834,12 @@ void xfop_project_write(FILE *f); int xfop_project_read(const char *ln); void xf
 /* cui_ops.c: FBM Drill parents of the ops written k-th (FBMOP lines), read back onto the ops read (camop_of_k) - formats/fbm_probe_stock_plan.md 1.16 */
 void fbm_project_write(FILE *f); int fbm_project_read(const char *ln, CamOp *(*camop_of_k)(int, void *), void *ctx); void fbm_project_done(void);
 int cui_xfop_script(const char *st, const char *arg);
+/* cui_probenew.c: a new Probe operation (formats/probe_newop.md) */
+int probenew_open(void); int probenew_is(int op_index); int probenew_ok(int op_index, int ok); void probenew_cancel(void);
+int probenew_tool_step(void); int probenew_tool_done(const char *name); const char *pdb_selected(void); void pdb_selected_reset(void);   /* a new op's "Select probe" */
+void probe_tool_choose(const char *probe); int probe_tool_waits(int op_index); int probe_tool_follow(int op_index, char *err, size_t errn);   /* "Select probe": the op's tool */
+void probenew_arrow(int op_index); void probenew_reset(void); void probe_made_sync(int op_index); int plane_work_offset(int id);
+void probe_project_write(FILE *f); int probe_project_read(const char *line); void probe_project_done(void); int cui_probenew_script(const char *st, const char *arg);
 /* Custom Parameters... (766: GetMiscOpCustomParams 0x1800ca3e0, template 2540; cui_lmisc.c): open over the page; its edits' text, a set
    (edit VALUE; 1 OK, 2 Cancel) */
 extern int lmc_open;
@@ -1808,6 +1852,7 @@ extern int dop_pending, dop_choice;              /* dialog 977 open (the held co
 int dop_check(int action);                       /* DirtyOperationWarning: 1 = dialog 977 opened, the command waits */
 int dop_answer(int ok);                          /* 977 OK / Cancel: the command to run now (DOP_*), 0 none */
 const unsigned char *dop_post_only(unsigned char *only);   /* the post's op mask after "Do not regenerate" (NULL = all) */
+void op_points_order(int i, const int *perm, const Hole *h, int n, const CamParams *tpl);   /* a sort of op i's points with no change of the op (cui_dirty.c) */
 void dirty_write_project(FILE *f);
 void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx), void *ctx);
 int dirty_save_list(CamOp ***out);               /* the ops the .mcam save writes (edits in place of their ops) */
@@ -1837,12 +1882,49 @@ int cui_preview_script(const char *st, const char *arg);
 void op_dump(void);                              /* MCAMUI_OPDUMP=1 */
 /* the Probing dialog of a Probe op (cui_probe.c; formats/probe.md 15) */
 extern int show_probedlg, pd_op, pd_sel, pd_changed;
-int probedlg_open(int op_index); void probedlg_cancel(void); int probedlg_ok(void); void probedlg_dump(void);
-int pd_row_count(void); int pd_row_depth(int r); void pd_row_text(int r, char *t, size_t n); void pd_select(int r);
-int pd_prop_count(void); uint32_t pd_prop_id(int k); int pd_prop_editable(int k); int pd_prop_is_enum(int k);
-void pd_prop_name(int k, char *t, size_t n); void pd_prop_group(int k, char *t, size_t n); void pd_prop_value(int k, char *t, size_t n);
+int probedlg_open(int op_index); void probedlg_cancel(void); int probedlg_ok(void); void probedlg_dump(void); void pd_grid_dump(void); int pd_orig_differs(void);
+/* the tree: rows in program order; the selection may hold several (pd_sel = the last selected one) */
+int pd_row_count(void); int pd_row_depth(int r); void pd_row_text(int r, char *t, size_t n); uint32_t pd_row_type(int r);
+uint32_t pd_row_id(int r); void pd_row_name(int r, char *prefix, size_t np, char *name, size_t nn); const char *pd_string(int id);   /* a PP_resResources_EN string, NULL = no local strings */
+int pd_row_selected(int r); int pd_sel_count(void); void pd_select(int r); void pd_select_add(int r, int on); int pd_select_type(uint32_t type);
+int pd_icon(uint32_t type);                      /* index in Renishaw's statement image list (PP_resResources_EN bitmap 104) */
+struct PrbStatement; const char *pd_stmt_name(const struct PrbStatement *s);
+/* the grid: rows of the selection, categories included (pd_prop_is_cat) */
+int pd_prop_count(void); uint32_t pd_prop_id(int k); int pd_prop_is_cat(int k); int pd_prop_depth(int k); int pd_prop_closed(int k); void pd_cat_toggle(uint32_t id);
+int pd_prop_editable(int k); int pd_prop_readonly(int k); int pd_prop_extended(int k); int pd_prop_is_enum(int k); int pd_prop_type(int k);
+void pd_prop_name(int k, char *t, size_t n); void pd_prop_value(int k, char *t, size_t n);
 int pd_enum_count(int k); void pd_enum_item(int k, int e, int *value, char *t, size_t n);
 int pd_set_prop(uint32_t pid, const char *text);
+/* statement commands (cui_probeedit.c): mcproberes toolbar ids 32783..32822, the tree menu's 2201..2210 */
+int pd_cmd_enabled(int cmd); int pd_cmd(int cmd); uint32_t pd_cmd_type(int cmd); int pd_insert(uint32_t type);
+int pd_step(const char *s, const char *arg);      /* pdcmd:ID pdins:TYPE pdren:NAME pdgc:TEXT pddrop:ROW,POS[,copy] pdpt: pdln: pdarc: pdcat:ID pdtype:TYPE pdgrid */
+int pd_can_rename(void); int pd_rename(const char *name);
+int pd_drop_ok(int target_row, int pos); int pd_drop(int target_row, int pos, int copy);      /* pos 1 before, 2 after, 3 on the row */
+int pd_insert_point(const double w[3]); int pd_insert_line(const double a[3], const double b[3]); int pd_insert_arc(const double c[3], double r, double start, double sweep);
+/* graphics picks (cui_probepick.c): the dialog is hidden while pd_pick != 0 */
+enum { PD_PICK_NONE, PD_PICK_POINTS, PD_PICK_LINES, PD_PICK_ARCS, PD_PICK_EDGES, PD_PICK_POS, PD_PICK_Z, PD_PICK_DIST1, PD_PICK_DIST2, PD_PICK_ARC1 };
+extern int pd_pick; int pd_pick_cmd(int cmd); int pd_ext_enabled(uint32_t pid); int pd_ext(uint32_t pid); int pd_pick_is_point(void); int pd_pick_point(const double w[3]);
+int pd_pick_ent(int e); void pd_pick_click(float mx, float my, double wx, double wy, double gz); int pd_pick_end(int ok); int pd_pick_step(const char *s, const char *arg);
+/* cui_probedb.c: "Select probe" + "Edit Probe" on the part's probe database; Probe Configuration (kept in <config dir>/probing.cfg); the help pane */
+enum { PCFG_RENMF, PCFG_NC, PCFG_MACRO, PCFG_DB, PCFG_N };
+extern char pcfg_path[PCFG_N][1024]; extern int show_probecfg; void pcfg_load(void); double pcfg_dist(int safety); void probecfg_open(void); int probecfg_close(int ok, double approach, double safety);
+extern int show_probedb, pdb_sel, pdb_edit; int probedb_open(void); int probedb_ok(void); void probedb_cancel(void); int pdb_count(void); const char *pdb_name(int i); int pdb_prec(void); int pdb_delete(void);
+int pdb_modified(void); int pdb_discard(void); int probedb_ok_discard(void); int probedb_cancel_keep(void); int probeedit_rename_warn(void);
+void pdb_row(int i, char *name, size_t nn, char *dia, size_t nd, char *el, size_t ne); int probeedit_open(void); int probeedit_create(void); int probeedit_check(void); int probeedit_close(int ok);
+int pde_rows(void); int pde_row_cat(int k); int pde_row_name(int k); int pde_row_enum(int k); int pde_row_ro(int k); int pde_enum(int k, int e, int *val, int *sid, const char **txt);
+void pde_row_value(int k, char *t, size_t n); int pde_set(int k, const char *v); int probedb_step(const char *s, const char *arg); const char *pd_help(uint32_t pid);
+uint32_t pd_cs_prop(uint32_t pid); int pd_cs_count(void); const char *pd_cs_name(int i); const char *pd_cs_now(uint32_t pid); int pd_cs_set(uint32_t pid, const char *name);
+int pd_tol_state(int k); int pd_tol_shape(int k); int pd_tol_mark(uint32_t pid, int st, int shape); int pd_tol_can_shape(void);
+/* cui_probesel.c: the lists of other statements, the Condition Builder, Show Statement Dialog, the error / warning marks */
+typedef struct { char name[300], nominal[40]; uint32_t type, prop; int depth, leaf, has_nominal, stmt_first; } PdSelRow;
+int pd_sel_kind(uint32_t pid); int pd_sel_fill(uint32_t stmt, uint32_t pid); int pd_sel_rows(void); const PdSelRow *pd_sel_row(int i);
+const char *pd_sel_rowtext(int i, char *b, size_t n); int pd_sel_choose(uint32_t pid, int i);
+extern int show_pdcond, show_pdstmt; int pd_cond_op_item(int i, int *str); const char *pd_cond_part(int right); int pd_cond_opcode(void); uint32_t pd_cond_stmt(void);
+int pd_cond_ok(const char *left, int op, const char *right, int *title, int *text); void pd_cond_cancel(void); const char *pd_cond_refused(void);
+int pd_stmt_can(void); int pd_stmt_open(void); void pd_stmt_close(int ok); void pd_stmt_title(char *t, size_t n);
+int pd_row_mark(int r); void pd_row_tip(int r, char *t, size_t n); int pd_prop_mark(uint32_t pid, char *t, size_t n); int pd_issue_count(int warning); int pd_cat_mark(int k);
+int pd_gcode_sel(void); const char *pd_gcode_text(void); int pd_gcode_set(const char *t);
+extern double pd_safety, pd_approach;            /* the Probe Configuration's distances, < 0 = default */
 int pd_tol_fields(int k); void pd_tol_field(int k, int j, char *spec, size_t ns, char *label, size_t nl, char *val, size_t nv, int *ed);
 void probe_dump(int props);                       /* step probedump[:props] (formats/probe.md 14) */
 void op_ctl_dump(void);                          /* opctl: the shown page's controls */
@@ -1882,6 +1964,7 @@ int pp_page_pic(const CamParams *p, int pg, int *x, int *y, int *w, int *h, char
 int pp_stock_bmp(double w, double f);
 int pp_disabled(const CamParams *p, int s);
 void pp_hf_record(const uint8_t *r, uint32_t n, double cz);
+void pp_rec_detach(void);   /* cui_opdlg.c: the open dialog keeps its record when the defaults cache is dropped */
 void pp_hf_op(const CamOp *op);
 void pp_hf_apply(void);
 /* Linking rows */

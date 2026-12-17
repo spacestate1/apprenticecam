@@ -11,10 +11,12 @@
 #include "mcsurf.h"
 #include "mcsurf_nrm.h"
 #include "drill_sort.h"
+#include "scene.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <strings.h>
+static int hseq[2048], nsorted, drill_num, drill_path_n;          /* the drill points: when each was added, how many are sorted in, the drawn path's points */
 
 /* ------------------------------------------------------------------------------------------------ state */
 int cam_mode;                                   /* CAM_* while selecting chains / points, 0 otherwise */
@@ -877,7 +879,7 @@ int gallery_pick(const char *name) {             /* gallery items this program c
     drill_mask_phase = 0;
     if (cam_type_uses_holes(t)) { cui_regvar(&drill_mask_dia, 20.0, 1.0); cui_regvar(&drill_mask_tol, 0.02, 0.001); }   /* run_drill_point_selection_dialog (mcmill
                                                         0x18008e170): RegisterVariable(&DAT_180440d58, 20, 1), (&DAT_180440d60, 0.02, 0.001) (formats/units.md 12) */
-    drill_sort_method = 0; drill_sort_changed = 0; show_drill_sort = 0;   /* tp_pt_mgr: the new op's +0x1202 (the defaults' 0x126a = 0, formats/drill_sort.md) */
+    drill_sort_method = 0; show_drill_sort = 0; drill_start_phase = 0; drill_path_n = 0; nsorted = 0; drill_num = 0;   /* tp_pt_mgr: the new op's +0x1202 (the defaults' 0x126a = 0, formats/drill_sort.md) */
     point_mode = 0;                                  /* run_tp_pt_bar l.295205: DAT_1804ff900 = 0 (rapid) */
     cam_mode = t; show_params = 0; chain_win_new = 1; partial_e1 = -1; win_pending = 0; last_used = 0; partial_waiting = 0; dyn_state = 0;
     chain_dlg_init();
@@ -934,12 +936,13 @@ int chain_dlg_shown(void) {
 void chain_cancel(void) {
     if (ms_escape()) { sld_cancel(); return; }       /* a 3D op's flow (msurf_assoc's rules, above) */
     if (hst_chsel_escape()) { sld_cancel(); return; }   /* the 2D High Speed Chain geometry's Select (above) */
+    drill_start_phase = 0; drill_path_n = 0;
     sld_cancel(); ms_off(); cam_mode = 0; cam_clear_selection();
     dpm_escape();                                     /* the Drill Point Manager's Add points ends with no points */
     drill_mask_phase = 0;
 }
 /* Esc while the Chaining dialog is up: the solid selection takes it first (sld_escape) */
-int chain_escape(void) { return sld_escape(); }
+int chain_escape(void) { return drill_start_escape() || sld_escape(); }
 /* UIVertDialog::ShowExpandButton(+0x17f8 == 0) (FUN_1801f06d0): no expand icon in Solids mode */
 int chain_dlg_icon(void) { return !sld_mode; }
 
@@ -1289,6 +1292,7 @@ int chain_press_pick(void) { return (cam_mode && !show_params) || (ex_mode && !e
 /* handle_click's chaining cases before the wireframe command's (Area, Polygon / Vector points, the window start point,
    Point mode): 1 = the click was taken. (mx, my) window coordinates, vp_* set by the caller. */
 static int chain_click_pre_(float mx, float my) {
+    if (drill_start_click(mx, my)) return 1;          /* the sort's start point (FUN_180072d60 / FUN_180077480, below) */
     if (dpm_click(mx, my)) return 1;                  /* the Drill Point Manager's graphics picks (cui_drillpm.c) */
     if (sld_mode && chain_full()) return sld_click(mx, my);   /* Solids mode: the solid selection's pick (cui_sldchain.c) */
     if (chain_full() && chain_single == 4 && !cam_type_uses_holes(cam_mode)) {   /* Area (mode 4): chain_area */
@@ -1557,6 +1561,8 @@ static int chain_srf_edge(int e, float mx, float my) {
     ncchains++; chain_prompt_upd();
     return 1;
 }
+static void drill_sync(void (*done)(int));
+static int drill_add(double x, double y, double z, double d, int sld, char kind);
 int chain_click_ent(int e, float mx, float my) {
     if (point_click(mx, my)) return 1;
     if (hco_idle()) return 1;                        /* the 2D HST Chain Options dialog's get_event takes no picks (mask 0x200) */
@@ -1564,14 +1570,10 @@ int chain_click_ent(int e, float mx, float my) {
     const Ent *en = &F.ents[e];
     if (cam_type_uses_holes(cam_mode) && drill_mask_phase) return drill_mask_click(e);   /* Mask on Arc's picks */
     if (cam_type_uses_holes(cam_mode)) {
-        double x, y, d = 0;
-        double z = 0;
-        if (en->type == E_POINT && (cam_mode == CAM_DRILL || cam_mode == CAM_POINT)) { x = en->a.x; y = en->a.y; z = en->a.z; }
-        else if (en->type == E_ARC && !en->vw) { x = en->c.x; y = en->c.y; z = en->c.z; d = 2 * en->r; }   /* a view arc: no XY hole (ours) */
-        else { cam_msg[0] = 0; return 1; }
-        /* Drill Point Selection, manual mode: each pick adds its point (removing is Unselect / Unselect all; the earlier
-           click-again-to-remove was ours) */
-        if (ncholes < 2048) { choles[ncholes].x = x; choles[ncholes].y = y; choles[ncholes].d = d; choles[ncholes].z = z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; choles[ncholes].mode = point_mode; ncholes++; overlay_dirty = 1; }
+        /* Drill Point Selection, manual mode (FUN_1800705e0 -> point_proc_assoc -> point_proc_ap: get_event with mask 1, points only): what is
+           under the cursor is not looked at, the point is the AutoCursor's or the cursor's. Each pick adds its point (removing is Unselect /
+           Unselect all). The loop is the same for every tp_pt_mgr op and for the manager's Add points (FUN_180073610 case 1, l.74863) */
+        cam_msg[0] = 0; return drill_pick_snap(mx, my);
     } else if (cam_mode || (ex_mode && !ex_phase) || geo_chaining) {
         if (en->type == E_SURF) return chain_srf_edge(e, mx, my);   /* Single mode, config 6026 (chain_srf_pick) */
         double wp[3]; scene_pick(vp_x, 0, vp_w, vp_h, mx, my - vp_y, wp);
@@ -2076,15 +2078,24 @@ const char *const CHO_SYNC[7] = { "None", "by Entity", "by Branch", "by Node", "
 /* ------------------------------------------------------------------------------------------------ Drill Point Selection (2300) */
 /* mcmillres dialog 2300, CDrillPtSelection (mcmill tp_pt_mgr, decomp/mcmill_all.c @18007a6c0): Unselect (3244, the last
    point), Unselect all (3245); OK (with points) = the op dialog through cui_hooks.chain_ok */
-void drill_unselect(void) { if (ncholes > 0) { ncholes--; overlay_dirty = 1; } }
-void drill_unselect_all(void) { if (ncholes > 0) { ncholes = 0; overlay_dirty = 1; } }
+/* Unselect (FUN_180073610 cases 1, 0x13 as the pick loop ends, then 0x11): the picks are sorted as they go in (drill_sync); FUN_180076120
+   takes the point added last off (the stack DAT_1804f1800, FUN_18008e4f0), wherever the sort put it */
+static void unselect_last(int r) {
+    (void)r; if (ncholes < 1) return;
+    int k = 0; for (int i = 1; i < ncholes; i++) if (hseq[i] > hseq[k]) k = i;
+    memmove(&choles[k], &choles[k + 1], sizeof(Hole) * (ncholes - k - 1)); memmove(&hseq[k], &hseq[k + 1], sizeof(int) * (ncholes - k - 1));
+    ncholes--; nsorted = ncholes; drill_path_n = 0; overlay_dirty = 1;
+}
+void drill_unselect(void) { if (ncholes > 0 && !drill_start_phase) drill_sync(unselect_last); }
+void drill_unselect_all(void) { if (ncholes > 0 && !drill_start_phase) { ncholes = 0; nsorted = 0; drill_path_n = 0; overlay_dirty = 1; } }   /* case 0x12 (a start-point sort's prompt before it is
+                                                                                       left out: every point goes) */
 /* Mask on Arc (CDrillPtSelection::OnMaskOnArcPb @18008ca30 -> FUN_180073610 cases 8 / 9 -> FUN_18006ebc0, decomp/mcmill_all.c
    l.74047-74320; formats/drill_point_manager.md 5): the radius tolerance = (Tolerance + tol_exref) / 2 (FUN_180066e70); case 8:
    select_ent 2282 "Select arc to match" (an arc; Diameter = 2 r); case 9: select_ents 2510 "Select arcs, press Enter when
    finished" (arcs only), then every selected arc in database order whose view is parallel to the reference's (views_parallel:
    |the views' normals' dot| > 0.9999996), whose |r - r_ref| <= the radius tolerance and that is a full circle exactly when the
-   reference is one (|sweep| within tol_exref of 2 pi) adds its centre (init_tp_ent 'C'); FUN_180072f90 (duplicates) acts only
-   with Filter out duplicates (options +5, off here). None added -> post_warning 0x95f. Database arcs only (get_ent type 4): a
+   reference is one (|sweep| within tol_exref of 2 pi) adds its centre (init_tp_ent 'C') unless FUN_180072f90 finds it
+   among the points (Filter out duplicates, drill_add). None added -> post_warning 0x95f. Database arcs only (get_ent type 4): a
    solid's circle edges are not candidates. Defaults: RegisterVariable DAT_180440d58 20.0 / DAT_180440d60 0.02. Ours: the
    select_ents window option (2511) is not offered. */
 int drill_mask_phase;                                  /* 0 off, 1 the reference arc, 2 the arcs to match */
@@ -2120,49 +2131,215 @@ int drill_mask_end(void) {                             /* Enter: the selected ar
         if (rtol < fabs(a->r - rf->r)) continue;
         if (arc_full(a) != arc_full(rf)) continue;
         if (ncholes >= 2048) break;
-        choles[ncholes].x = a->c.x; choles[ncholes].y = a->c.y; choles[ncholes].z = a->c.z; choles[ncholes].d = 2 * a->r;
-        choles[ncholes].num = 0; choles[ncholes].name[0] = 0; ncholes++; added++;
+        added += drill_add(a->c.x, a->c.y, a->c.z, 2 * a->r, 0, 'C');
     }
     drill_mask_phase = 0; mask_nsel = 0; mask_ref = -1; overlay_dirty = 1; chain_prompt_upd();
     if (!added) snprintf(cam_msg, sizeof cam_msg, "%s", "No points selected ...");   /* post_warning 0x95f = mcmillres 2399 (ours: the status
                                                                                        line - post_warning's window NOT PORTED here) */
     return added;
 }
-/* Sorting... (button 336; FUN_180073610 case 0xd: point_sort_dialog with the session's drill_options DAT_1804f1810) and its
-   effect (formats/drill_sort.md): tp_pt_mgr (l.82870-82880) takes the op's method (op +0x1202 = record 0x126a) before the
-   dialog runs and, when the dialog changed it, sets DAT_1804f1868 = 0xffff so that the next FUN_1800711b0 sorts every point
-   (FUN_180076d20); points picked after a sort with the method unchanged stay where they were added (DAT_1804f1868 = the
-   method). Ours: the sort at the dialog's OK (drill_ok), in the op plane's coordinates (FUN_180072200, drill_sort_holes: TAP-1).
-   Point to Point (17) needs its start-point pick (2283): greyed here. */
-int drill_sort_method, drill_sort_changed;
-int show_drill_sort, dsd_method;                      /* the Sorting dialog (point_sort_dialog): up, its 2D page's method (+0xaf0) */
-void drill_sort_open(void) { dsd_method = drill_sort_method; show_drill_sort = 1; }   /* the page's method = the options' (CPtSortTab init FUN_1801f7280 l.345713) */
-void drill_sort_btn(int i) {                          /* a method button (1-based BTN, id 1514 + i): CPtSort FUN_1801f4b20 - the */
-    int m = drill_sort_button_method(i - 1);          /* pressed method; the pressed one again = 0 (no method) */
-    if (m <= 0 || m == DSORT_P2P) return;             /* 17: start-point pick not ported (greyed); BTN18 1532 disabled (FUN_1801f47a0) */
-    dsd_method = dsd_method == m ? 0 : m;
+/* Sorting... (button 336; CDrillPtSelection::ShowSortingDialog @18008ddd0, decomp/mcmill_all.c l.94860; formats/drill_sort.md): FUN_180073610
+   case 1, then case 0xd = point_sort_dialog on the session's drill_options (DAT_1804f1810), then case 0x13 (the picks not stored yet);
+   when the 0x38 option bytes changed (FUN_18006cac0): op +0x1202 = the method and FUN_180076ce0 -> FUN_1800711b0(op, 1, 1) = every point
+   sorted at once, with the start pick a Point to Point / cross sort needs. Case 0x13 (l.77800-78191: the Manual loop's picks stored as the
+   loop ends = any other control clicked) sets DAT_1804f1868 = 0xffff and calls FUN_1800711b0(op, 1, 0): with a method on, the whole list is
+   sorted again with the new points in it. The picks here go straight into choles; nsorted = how many of them went through case 0x13.
+   drill_options' first use (tp_pt_mgr l.82774-82786): all 0 but Draw path 1 and Filter out duplicates 1 ((product bits & 0x120) == 0); the
+   values stay for the session, only the method (op +0x1202, record 0x126a) is stored. */
+int drill_sort_method;                                /* +0 */
+int drill_sorted_m = -1;                              /* DAT_1804f1868: the method of the last sort, -1 = the next one runs in any case; for the session, whatever op it was (tp_pt_mgr l.82787) */
+double drill_sort_angle; int drill_sort_axis;         /* +8 (radians), +0x10 (0 X, 1 Y, 2 Z) */
+int drill_path = 1, drill_dup = 1, drill_depth;       /* +4, +5, +0x30 (0 Off, 1 lowest, 2 highest) */
+int show_drill_sort;                                  /* the Sorting dialog is up; its pages' values: */
+int dsd_page, dsd_method, dsd_path, dsd_dup, dsd_depth, dsd_ang, dsd_axis; double dsd_deg;
+
+/* the op's Tplane while its points are picked: an op being made = the active one (InitOperation), Add points = the op's */
+static void pick_planes(CamParams *t) { if (dpm_op >= 0) { *t = dpm_tpl; return; } memset(t, 0, sizeof *t); planes_set_active(t); }
+static const double ORG0[3] = { 0, 0, 0 };
+static DsPt ds_frame(const CamParams *t, int frame, const double w[3], int id) {   /* drill_sort_frame: 0 FUN_180072200 (wpt_to_op: view and origin), 1 the world, 2 world_to_view(op +0x572) */
+    double v[3] = { w[0], w[1], w[2] }; if (frame != 1) plane_w2v(t->tplane, frame ? ORG0 : t->torg, w, v);
+    DsPt p = { v[0], v[1], v[2], id, { w[0], w[1], w[2] } }; return p;
 }
-void drill_sort_ok(int ok) {                          /* OK: FUN_1801f6da0 (page 0: options +0 = the page's method); Cancel: unchanged */
-    if (ok && dsd_method != drill_sort_method) { drill_sort_method = dsd_method; drill_sort_changed = 1; }
-    show_drill_sort = 0;
-    dpm_sort_done();                                  /* the Drill Point Manager's Sort options (FUN_180088350) */
+/* a point into the list (FUN_1800705e0 l.75255: FUN_180072f90 with Filter out duplicates on, the points picked so far included) */
+static int drill_add(double x, double y, double z, double d, int sld, char kind) {
+    if (ncholes >= 2048) return 0;
+    if (drill_dup && ncholes && cam_mode != CAM_POINT) {
+        CamParams t; pick_planes(&t); DsPt *l = malloc(sizeof *l * ncholes), q; double w[3] = { x, y, z }; q = ds_frame(&t, 0, w, 0);
+        for (int i = 0; i < ncholes; i++) { double c[3] = { choles[i].x, choles[i].y, choles[i].z }; l[i] = ds_frame(&t, 0, c, i); }
+        int dup = drill_dup_point(l, ncholes, &q, CAM_SYS_TOL); free(l); if (dup) return 0;
+    }
+    if (nsorted > ncholes) nsorted = ncholes;
+    Hole *h = &choles[ncholes]; memset(h, 0, sizeof *h); h->x = x; h->y = y; h->z = z; h->d = d; h->mode = point_mode; h->sld = sld; h->kind = kind;
+    ncholes++; overlay_dirty = 1;
+    if (dpm_busy == 3 && dpm_single) drill_ok();     /* Reselect 1: OK after the one pick (OnManualPb l.93888) */
+    return 1;
 }
-/* a pick on no wireframe point / arc while the Drill Point Selection runs (manual mode): mcmill point_proc_assoc
-   (@1800722f0, decomp/mcmill_all.c l.76674; sld_add_last_fastPoint_toolp l.76796) takes its point from point_proc_ap = the AutoCursor point entry; a point the AutoCursor
-   found on a solid (its ent type 0x10000) is added with sld_add_last_fastPoint_toolp (the op's TP kind 27 record). The
-   AutoCursor on solids (formats/ui.md "AutoCursor on solids", cui_snap.c geo_snap): a circle edge gives its CENTRE (snap kind
-   2, mcgeomsld_snap.c:1557-1600) unless one of the edge's Endpoint / Midpoint / Quadrant points is within half the pick
-   distance - so a hole's edge gives the hole's axis point at that edge's Z (the top edge when it is the front-most one).
-   Ours keeps the point (x / y / z, TAP-2) and the circle's diameter. A pick on a solid with no edge feature near it gives no
-   point here (the AutoCursor's other kinds / a free point on a solid face: NOT PORTED). Returns 1 when it added a point. */
-int drill_pick_snap(float mx, float my) {
-    if (!cam_type_uses_holes(cam_mode) || ncholes >= 2048) return 0;
+
+/* FUN_1800711b0's work on a list: the depth filter (FUN_18006d7e0), then the dispatcher FUN_180076d20 with the method. Point to Point
+   (FUN_180077480) and the cross sorts of 2+ points (FUN_180072d60) first ask 2283 "Select sorting start point" (point_proc_assoc: the
+   AutoCursor's point or the cursor on the construction plane, no point entity made: its param_3 = 0); the cross one must be a drill point
+   (FUN_180070950 within tol_exref, else 2273 "Invalid Drill Point" and the prompt again); Esc = nothing sorted. Mastercam waits in
+   place; here DONE goes on after it: 1 sorted, 0 not (no method / Esc), -1 refused. SEQ (may be NULL) moves with the points. */
+int drill_start_phase;                                /* 1 = the start point is asked for */
+static struct { Hole *h; int *n, *seq, method; CamParams tpl; void (*done)(int); } sj;
+static DsPt *sj_points(void) {
+    int f = drill_sort_frame(sj.method); DsPt *p = malloc(sizeof *p * (*sj.n + 1));
+    for (int i = 0; i < *sj.n; i++) { double w[3] = { sj.h[i].x, sj.h[i].y, sj.h[i].z }; p[i] = ds_frame(&sj.tpl, f, w, i); }
+    return p;
+}
+static void sj_run(const double start[3]) {
+    int n = *sj.n; DsPt *p = sj_points();
+    DsOpt o; memset(&o, 0, sizeof o); o.method = sj.method; o.angle = drill_sort_angle; o.axis = drill_sort_axis;
+    if (start) memcpy(o.start, start, sizeof o.start);
+    /* FUN_180078490 l.81020-81030: the Cplane's op_view (op +0x620, its origin +0x670) turned into its own view */
+    double c[3]; plane_w2v(sj.tpl.cplane, ORG0, sj.tpl.corg, c); o.center[0] = c[0]; o.center[1] = c[1];
+    int r = drill_sort_run(p, n, &o, CAM_SYS_TOL);
+    if (!r) {
+        Hole *h = malloc(sizeof *h * (n + 1)); int *q = malloc(sizeof *q * (n + 1));
+        for (int i = 0; i < n; i++) { h[i] = sj.h[p[i].id]; if (sj.seq) q[i] = sj.seq[p[i].id]; }
+        memcpy(sj.h, h, sizeof *h * n); if (sj.seq) memcpy(sj.seq, q, sizeof *q * n);
+        free(h); free(q);
+    }
+    free(p); overlay_dirty = 1;
+    sj.done(r ? -1 : 1);
+}
+void drill_sort_start(Hole *h, int *n, int *seq, int method, const CamParams *tpl, void (*done)(int)) {
+    sj.h = h; sj.n = n; sj.seq = seq; sj.method = method; sj.tpl = *tpl; sj.done = done;
+    drill_sorted_m = -1;                               /* every caller: forced (l.75783), or after a reset (cases 0xd / 0x13) */
+    if (drill_depth > 0 && *n > 1) {
+        int m = *n, k = 0, *kind = malloc(sizeof *kind * m); double *wz = malloc(sizeof *wz * m); char *del = malloc(m); DsPt *p = malloc(sizeof *p * m);
+        for (int i = 0; i < m; i++) { double w[3] = { h[i].x, h[i].y, h[i].z }; p[i] = ds_frame(tpl, 2, w, i); wz[i] = h[i].z; kind[i] = h[i].sld ? 27 : 1; }
+        if (drill_depth_filter(p, wz, kind, m, drill_depth, CAM_SYS_TOL, del)) {
+            for (int i = 0; i < m; i++) if (!del[i]) { h[k] = h[i]; if (seq) seq[k] = seq[i]; k++; }
+            *n = k; overlay_dirty = 1;
+        }
+        free(kind); free(wz); free(del); free(p);
+    }
+    if (*n > 0) drill_sorted_m = method;               /* FUN_180076d20 l.79946 / 80034: before a start point is asked for, so also after its Esc */
+    if (method < 1 || method > DSORT_MAX || *n < 1) { done(0); return; }   /* FUN_180076d20's default; op +0x88 > 0 */
+    if (drill_sort_needs_start(method) && *n > (method == DSORT_P2P ? 0 : 1)) {
+        drill_start_phase = 1; snprintf(cam_msg, sizeof cam_msg, "%s", "Select sorting start point"); overlay_dirty = 1; return;
+    }
+    sj_run(NULL);
+}
+/* a point asked for by point_proc_ap (mccore 0x1804eabc0 -> FUN_1804eaab0 -> FUN_1804e9920 = get_event with mask 1 only): the AutoCursor's
+   point, else - FUN_1804e3b90 l.620-680, no entity or face is looked at with this mask - map_cursor_to_3d(cursor, 0): the cursor on the
+   construction plane at the construction depth (key 'K'). With the plane edge-on to the view: opmanres 1970's warning, no point.
+   Returns 0 none, 1 the AutoCursor's, 2 the free one. */
+static int point_pick(float mx, float my, V3 *p) {
     double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, mx, my - vp_y, w);
-    V3 p = { w[0], w[1], w[2] };
-    geo_snap_ptr(mx, my); int sn = geo_snap(&p, NULL, -1, 0); geo_snap_ptr_off();
-    if (!sn || geo_snap_sld < 0) return 0;
-    choles[ncholes].x = p.x; choles[ncholes].y = p.y; choles[ncholes].z = p.z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; choles[ncholes].d = 2 * geo_snap_sld_r; ncholes++; overlay_dirty = 1;
-    if (getenv("MCAMUI_OPDUMP") || getenv("MCAMUI_SCRIPT")) printf("    drill pick on solid: kind %d at %.4f,%.4f,%.4f d %.4f\n", geo_snap_kind, p.x, p.y, p.z, 2 * geo_snap_sld_r);
+    p->x = w[0]; p->y = w[1]; p->z = constr_depth;
+    geo_snap_ptr(mx, my); int sn = geo_snap(p, NULL, -1, 1); geo_snap_ptr_off();
+    if (sn) return 1;
+    /* map_cursor_to_3d (mastercam 0x18033bde0): the cursor's line of sight meets the Cplane at its view Z = the construction depth + the
+       Cplane origin's */
+    int cp = plane_active[0]; const double *org = plane_active_origin(0), *m = cam_plane_matrix(cp < 1 ? 1 : cp);
+    double h = constr_depth, oz = m[6] * org[0] + m[7] * org[1] + m[8] * org[2]; if (fabs(oz) > CAM_SYS_TOL) h += oz;
+    double det = m[6] * vmat[6] + m[7] * vmat[7] + m[8] * vmat[8]; float sx, sy;
+    if (fabs(det) < 1e-10 || !scene_to_screen(vp_w, vp_h, 0, 0, 0, &sx, &sy)) {
+        snprintf(cam_msg, sizeof cam_msg, "%s", "Warning - the construction plane is perpendicular to the graphics view"); return 0; }
+    double wpp = scene_view_height() / (vp_h > 0 ? vp_h : 1), a = (mx - vp_x - sx) * wpp, b = (sy - (my - vp_y)) * wpp, q[3];
+    for (int k = 0; k < 3; k++) q[k] = a * vmat[k] + b * vmat[3 + k];
+    double t = (h - (m[6] * q[0] + m[7] * q[1] + m[8] * q[2])) / det;
+    p->x = q[0] + t * vmat[6]; p->y = q[1] + t * vmat[7]; p->z = q[2] + t * vmat[8];
+    return 2;
+}
+int drill_start_click(float mx, float my) {
+    if (!drill_start_phase) return 0;
+    V3 p; if (!point_pick(mx, my, &p)) return 1;
+    double w[3] = { p.x, p.y, p.z }; DsPt s = ds_frame(&sj.tpl, drill_sort_frame(sj.method), w, 0); double v[3] = { s.x, s.y, s.z };
+    if (sj.method >= DSORT_CROSS) {
+        DsPt *l = sj_points(); int at = drill_sort_point_at(l, *sj.n, v, CAM_SYS_TOL); free(l);
+        if (at < 0) { snprintf(cam_msg, sizeof cam_msg, "%s", "Invalid Drill Point. Select sorting start point"); return 1; }   /* 2273, then 2283 again */
+    }
+    drill_start_phase = 0; cam_msg[0] = 0;
+    sj_run(v);
+    return 1;
+}
+int drill_start_escape(void) { if (!drill_start_phase) return 0; drill_start_phase = 0; cam_msg[0] = 0; overlay_dirty = 1; sj.done(0); return 1; }
+
+/* case 0x13: the picks since the last one go in; with them the whole list is sorted (FUN_1800711b0). DONE always runs */
+static void (*dsync_done)(int);
+static void dsynced(int r) { nsorted = ncholes; dsync_done(r); }
+static void drill_sort_now(void (*done)(int)) {
+    static int seq; CamParams t; pick_planes(&t);
+    if (nsorted > ncholes) nsorted = ncholes;
+    /* case 0x13 stores the new points in two passes (l.77985-78190): those picked on a solid (kind 27) first, then the others, each named
+       "Point n" (2513 + the counter DAT_1804f17bc, 0 as a new op's selection begins) */
+    if (ncholes > nsorted) {
+        int m = ncholes - nsorted, k = 0; Hole *t = malloc(sizeof *t * m);
+        for (int pass = 1; pass >= 0; pass--) for (int i = nsorted; i < ncholes; i++) if ((choles[i].sld != 0) == pass) t[k++] = choles[i];
+        memcpy(choles + nsorted, t, sizeof *t * m); free(t);
+        for (int i = nsorted; i < ncholes; i++) { hseq[i] = ++seq; if (dpm_busy != 3 && cam_mode != CAM_POINT) choles[i].num = ++drill_num; }
+    }
+    drill_path_n = 0; dsync_done = done;
+    drill_sort_start(choles, &ncholes, hseq, dpm_busy == 3 ? 0 : drill_sort_method, &t, dsynced);   /* Add points: sorted in the op's list (cui_drillpm.c dpm_add_done) */
+}
+static void drill_sync(void (*done)(int)) { if (nsorted != ncholes) drill_sort_now(done); else done(0); }
+
+static void sort_show(int r) {                        /* point_sort_dialog's pages from the options (CPtSortTab init FUN_1801f7280 l.345713) */
+    (void)r; if (dpm_busy == 3) drill_sort_method = dpm_opm;   /* Add points: the method is the op's again (FUN_1800711b0 l.75790) */
+    int m = drill_sort_method;                        /* opcodes 0x37 (rotary) / 0x38, 0x39 (cross) open on their page with method 0: not made here */
+    dsd_page = m >= DSORT_CROSS ? 2 : m >= DSORT_ROT ? 1 : 0; dsd_method = m; dsd_path = drill_path; dsd_dup = drill_dup; dsd_depth = drill_depth;
+    dsd_ang = fabs(drill_sort_angle) < 1e-12 ? 0 : fabs(M_PI - drill_sort_angle) < 1e-12 ? 1 : 2; dsd_deg = drill_sort_angle * 57.29577951308232; dsd_axis = drill_sort_axis;
+    drill_path_n = 0; show_drill_sort = 1; overlay_dirty = 1;
+}
+void drill_sort_open(void) { if (show_drill_sort || drill_start_phase) return; if (dpm_busy == 4) sort_show(0); else drill_sync(sort_show); }
+void drill_sort_page(int p) { if (p >= 0 && p <= 2) dsd_page = p; }   /* FUN_1801f74e0: the method and the two checks go along to the new page */
+void drill_sort_btn(int id) {                         /* a method button (FUN_1801f4b20 and the other pages'): the pressed method; the pressed one again = 0 */
+    int m = id >= 1515 && id <= 1531 ? drill_sort_button_method(id - 1515) : id >= 1594 && id <= 1605 ? drill_sort_rot_method(id) : drill_sort_cross_method(id);
+    if (m > 0) dsd_method = dsd_method == m ? 0 : m;
+}
+static void path_on(int r) { (void)r; drill_path_n = drill_path ? ncholes : 0; overlay_dirty = 1; }   /* FUN_180076ce0's tail FUN_18006c7e0(op, 0) -> FUN_18006c980(op, 0xe) */
+void drill_sort_ok(int ok) {                          /* FUN_1801f6da0: the open page's values; Cancel puts the options back */
+    if (!show_drill_sort) return;
+    show_drill_sort = 0;
+    if (ok) {
+        int m0 = drill_sort_method, l0 = drill_sort_last, a0 = drill_sort_axis, d0 = drill_depth, c0 = drill_path * 2 + drill_dup; double g0 = drill_sort_angle;
+        if (m0 > 0) drill_sort_last = m0;             /* +2 */
+        drill_sort_method = dsd_method; drill_path = dsd_path; drill_dup = dsd_dup;
+        drill_sort_angle = dsd_page != 1 || dsd_ang == 0 ? 0 : dsd_ang == 1 ? M_PI : dsd_deg * 0.01745329251994329;
+        drill_sort_axis = dsd_page == 2 ? dsd_axis : 0;
+        if (dsd_page == 0) drill_depth = dsd_depth;   /* +0x30: the 2D page only */
+        int ch = m0 != drill_sort_method || l0 != drill_sort_last || a0 != drill_sort_axis || d0 != drill_depth || c0 != drill_path * 2 + drill_dup || g0 != drill_sort_angle;
+        if (dpm_busy == 3) dpm_opm = drill_sort_method;
+        if (dpm_busy != 4 && ch) { drill_sort_now(path_on); return; }
+    }
+    dpm_sort_done(ok);                                /* the Drill Point Manager's Sort options (FUN_180088350) */
+}
+/* Draw path (+4): lines between the points in their order, colour 0xe (FUN_18006c980), after the Sorting dialog's sort until the list
+   changes (Mastercam draws them straight on the screen: gone with the next redraw) */
+void drill_overlay(float **v, int *n, int *cap) {
+    if (drill_path_n > ncholes) drill_path_n = 0;
+    if (drill_path_n < 2 || !cam_type_uses_holes(cam_mode) || show_params) return;
+    float c[3]; mc_rgb(14, c);
+    for (int i = 0; i + 1 < drill_path_n; i++) for (int k = 0; k < 2; k++) { V3 p = { choles[i + k].x, choles[i + k].y, choles[i + k].z }; ov_pt(v, n, cap, p, c[0], c[1], c[2]); }
+}
+/* a Manual pick (FUN_1800705e0 l.75242: point_proc_assoc(.., param_3 = 1, .., param_6 = 1, ..)). On a wireframe arc the AutoCursor (dl_search_fast,
+   geo_snap's feature pass) gives an end, the midpoint, a quadrant or the centre that lies within sel_dist * 0.5 of the cursor, in that rank; the branch
+   that takes the centre for a cursor anywhere on the circle (decomp/mastercam_dlsearch.c l.964-990) needs an entity handed in, which FUN_1804df190 does
+   only with DAT_1813f5f4e == 2, and nothing in 2017 sets that (writes 0x1804e56f1 / 57de / 58c3: 0 or the event's mask & 1). The point and its kind are
+   kept as they come; its diameter counts only at a centre (FUN_180040830, FUN_180143390, bnci_threadmill l.385180: TP +0xb0 == 'C'). The AutoCursor on
+   solids (formats/ui.md "AutoCursor on solids", cui_snap.c geo_snap): a circle edge gives its CENTRE (snap kind 2, mcgeomsld_snap.c:1557-1600)
+   unless one of the edge's Endpoint / Midpoint / Quadrant points is within half the pick distance - so a hole's edge gives the hole's axis
+   point at that edge's Z. Such a point (its ent type 0x10000) is added as the op's TP kind 27 record. TAP-3: nothing near the cursor - a
+   hole's wall or any face away from the edges, or empty space - gives the cursor on the construction plane (point_pick), whose key 'K' is
+   "undefined" (tp_pt_undefined @18007ae20: I K L O R V), so point_proc_assoc makes a point entity there (create_point_ent, l.76768) and adds it
+   as 'P'; the same for the AutoCursor points that are no entity's point: Intersection (I) and those
+   FUN_1804e1bb0 gives key 'K' (Origin, grid, temporary points, Nearest ..; decomp/mccore_autocursor2.c l.738-776). Returns 1 when the click was taken. */
+int drill_pick_snap(float mx, float my) {
+    if (!cam_type_uses_holes(cam_mode) || ncholes >= 2048 || drill_mask_phase || show_drill_sort) return 0;
+    V3 p; int r = point_pick(mx, my, &p), sld = r == 1 && geo_snap_sld >= 0, src = r == 1 ? geo_snap_src : -1;
+    double d = sld ? 2 * geo_snap_sld_r : src >= 0 && geo_snap_kind == GK_CENTER ? 2 * F.ents[src].r : 0;
+    if (!r) return 1;
+    int g = geo_snap_kind, mk = r == 2 || !(g == GK_POINT || g == GK_END || g == GK_MID || g == GK_QUAD || g == GK_CENTER);
+    if (mk) { V3 z0 = { 0, 0, 0 }; int from = F.nents; geo_add(E_POINT, p, p, z0, 0, 0, 0); undo_ents_added(from); doc_dirty = 1; }
+    char k = mk || g == GK_POINT ? 'P' : g == GK_END ? (geo_snap_feat == 1 ? '2' : '1') : g == GK_MID ? 'M' : g == GK_QUAD ? 'U' : 'C';
+    int a = drill_add(p.x, p.y, p.z, d, sld, k);
+    if (getenv("MCAMUI_OPDUMP") || getenv("MCAMUI_SCRIPT")) {
+        if (sld) printf("    drill pick on solid: kind %d at %.4f,%.4f,%.4f d %.4f%s\n", geo_snap_kind, p.x, p.y, p.z, d, a ? "" : " (duplicate)");
+        else printf("    drill pick: %s at %.4f,%.4f,%.4f%s%s\n", r == 2 ? "free point" : "AutoCursor", p.x, p.y, p.z, mk ? ", point entity made" : src >= 0 && k != 'P' ? (char[]){ ' ', k, 0 } : "", a ? "" : " (duplicate)");
+    }
     return 1;
 }
 /* Point (opcode 19): run_tp_pt_bar's creation loop FUN_1801a78f0.. (decomp/mcmill_all.c l.295205): the Point Toolpath dialog (opmanres 25612) up, a pick =
@@ -2183,32 +2360,19 @@ int point_click(float mx, float my) {
     return 1;
 }
 void point_backup(void) { if (cam_mode == CAM_POINT && ncholes > 0) { ncholes--; overlay_dirty = 1; } }   /* 'B' (its point entity stays) */
-/* TAP-1: FUN_180077970 sorts the points in the op's plane coordinates - FUN_180072200 = FUN_180072240 (a view-dependent point to world)
-   then wpt_to_op (mccore @1800a5950: world_to_view(p - op origin +0x5c0, op view +0x578)), decomp/mcmill_all.c l.76640-76672. Ours:
-   cam_plane_w2v with the op's Tplane and origin (TPL; an op being made: the active Tplane, InitOperation's planes_set_active). The
-   zigzag's 3D distances (FUN_180077ba0) are the same in either frame. Returns 0 (sorted), -1 for a method the engine refuses. */
-int drill_sort_holes(Hole *hs, int n, int method, const CamParams *tpl) {
-    if (n < 2) return 0;
-    if (method < 1 || method > 16) return -1;
-    DsPt *p = malloc(n * sizeof *p);
-    for (int i = 0; i < n; i++) { double w[3] = { hs[i].x, hs[i].y, hs[i].z }, v[3]; plane_w2v(tpl->tplane, tpl->torg, w, v);
-        p[i].x = v[0]; p[i].y = v[1]; p[i].z = v[2]; p[i].id = i; }
-    int r = drill_sort_2d(p, n, method, CAM_SYS_TOL);
-    if (!r) { Hole *h = malloc(n * sizeof *h); for (int i = 0; i < n; i++) h[i] = hs[p[i].id]; memcpy(hs, h, n * sizeof *h); free(h); }
-    free(p);
-    return r;
-}
-void drill_ok(void) {
+static void drill_ok2(int r) {                       /* the list is stored and sorted: OK goes on (tp_pt_mgr l.82946) */
+    (void)r; drill_path_n = 0;
     if (dpm_add_done()) return;                       /* the Drill Point Manager's Add points (cui_drillpm.c) */
     if (!ncholes || !cui_hooks.chain_ok) return;
-    if (drill_sort_changed && drill_sort_method >= 1 && drill_sort_method <= 16) {   /* DAT_1804f1868 = 0xffff: every point sorted */
-        CamParams tpl; memset(&tpl, 0, sizeof tpl); planes_set_active(&tpl);   /* the new op's Tplane (InitOperation, cui_planes.c) */
-        if (!drill_sort_holes(choles, ncholes, drill_sort_method, &tpl)) overlay_dirty = 1;
-    }
-    drill_sort_changed = 0;
-    show_drill_sort = 0;
+    int ord = 1; for (int i = 0; i < ncholes; i++) if (choles[i].num != i + 1) ord = 0;
+    if (ord) for (int i = 0; i < ncholes; i++) choles[i].num = 0;   /* 0 = its place: the save's "Point n" */
     if (autodrill_points()) return;                   /* tp_pt_mgr mode 0x10: Auto Drill's sheet (cui_autodrill.c) */
     cui_hooks.chain_ok();
+}
+void drill_ok(void) {
+    if (drill_start_phase) return;
+    show_drill_sort = 0;
+    drill_sync(drill_ok2);
 }
 /* the point ops show the Drill Point Selection dialog instead of the Chaining dialog; the hole-type ops that use the
    Chaining window's OK only (helix / circle / thread: Drill Point Manager loop, mcamui chain_dlg_body) */
@@ -2314,12 +2478,20 @@ int cui_chain_script(const char *st, const char *arg) {
     else if (!strcmp(st, "drillmasktol") && arg) drill_mask_tol = atof(arg);   /* the Tolerance field */
     else if (!strcmp(st, "drillmaskend")) printf("    drill mask: %d point(s) added\n", drill_mask_end());   /* Enter */
     else if (!strcmp(st, "drillsort")) drill_sort_open();                        /* Sorting... (336) */
-    else if (!strcmp(st, "drillsortbtn") && arg) { if (show_drill_sort) drill_sort_btn(atoi(arg)); }   /* drillsortbtn:N - BTNN (1515 + N - 1) */
+    else if (!strcmp(st, "drillsortbtn") && arg) { int i = atoi(arg); if (show_drill_sort) drill_sort_btn(i < 1000 ? 1514 + i : i); }   /* drillsortbtn:N - BTNN (1515 + N - 1), or the button id (1594.., 1607..) */
+    else if (!strcmp(st, "drillsortpage") && arg) { if (show_drill_sort) drill_sort_page(atoi(arg)); }   /* 0 2D, 1 Rotary, 2 Cross */
+    else if (!strcmp(st, "drillsortang") && arg) { dsd_ang = 2; dsd_deg = atof(arg); if (!strcmp(arg, "r0") || !strcmp(arg, "r180")) dsd_ang = arg[1] == '1'; }   /* r0 / r180 = the radios 1632 / 1633, else 1634 + edit 1635 */
+    else if (!strcmp(st, "drillsortaxis") && arg) dsd_axis = atoi(arg);       /* radios 1628 + N */
+    else if (!strcmp(st, "drillsortchk") && arg) { int v = 1; const char *e = strchr(arg, '='); if (e) v = atoi(e + 1); if (*arg == 'p') dsd_path = v; else if (*arg == 'd' && arg[1] == 'u') dsd_dup = v; else dsd_depth = v; }   /* path= / dup= / depth= */
+    else if (!strcmp(st, "drillsortesc")) drill_start_escape();               /* Esc at the start point's prompt */
     else if (!strcmp(st, "drillsortok")) { if (show_drill_sort) drill_sort_ok(1); }
     else if (!strcmp(st, "drillsortcancel")) { if (show_drill_sort) drill_sort_ok(0); }
     else if (!strcmp(st, "drillsortdump")) printf("    drill sort: method %d (%s)%s, dialog %s method %d\n", drill_sort_method,
                                                    drill_sort_name(drill_sort_method) ? drill_sort_name(drill_sort_method) : "?",
-                                                   drill_sort_changed ? " changed" : "", show_drill_sort ? "up" : "down", dsd_method);
+                                                   "", show_drill_sort ? "up" : "down", dsd_method),
+        dsd_page || drill_sort_method >= DSORT_ROT || drill_start_phase || !drill_path || !drill_dup || drill_depth || !dsd_path || !dsd_dup || dsd_depth ?
+            printf("    drill sort: page %d, angle %d / %g deg, axis %d, path %d dup %d depth %d | options angle %.6f axis %d path %d dup %d depth %d%s\n", dsd_page, dsd_ang, dsd_deg, dsd_axis, dsd_path, dsd_dup, dsd_depth,
+                   drill_sort_angle, drill_sort_axis, drill_path, drill_dup, drill_depth, drill_start_phase ? ", start point asked" : "") : 0;
     else if (!strcmp(st, "drillholes")) for (int i = 0; i < ncholes; i++) {   /* TAP-2: z when not 0 */
         printf("    drill pick %d: %.4f,%.4f d %.4f", i, choles[i].x, choles[i].y, choles[i].d);
         if (choles[i].z != 0) printf(" z %.4f", choles[i].z);

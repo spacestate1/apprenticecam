@@ -41,27 +41,42 @@ void prb_op_prm_defaults(uint8_t *op, double chain_tol, int prod_120) {
 }
 
 /* ---------------------------------------------------------------- the probe database */
+static void db_prop(PrbDbProbe *p, unsigned id, const char *v) {
+    switch (id) {
+    case 1: snprintf(p->name, sizeof p->name, "%s", v); break;
+    case 3: snprintf(p->carousel, sizeof p->carousel, "%s", v); break;
+    case 0x1a: p->tool_offset_index = atoi(v); break;
+    case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: p->stylus[id - 0x12] = atof(v); break;
+    case 0x17: p->stylus5 = atoi(v); break;
+    }
+}
+/* the installed database file ("ProbeDatabase~Version 0.8", lines ended by LF): the same property ids as "~" %x id "," digit "|" value
+   (read off the file beside the "Version 2 2" text Renishaw writes of the same probe: formats/probe_newop.md 4). 1 = such a line */
+static int db_line08(const char *l, PrbDbProbe *p) {
+    unsigned id, k; int at = 0;
+    if (sscanf(l, "~%x,%u|%n", &id, &k, &at) != 2 || !at) return 0;
+    while (*l == '~') {
+        at = 0; if (sscanf(l, "~%x,%u|%n", &id, &k, &at) != 2 || !at) return 0;
+        l += at; size_t n = strcspn(l, "~"); char v[0x100];
+        if (n >= sizeof v) return 0;
+        memcpy(v, l, n); v[n] = 0; db_prop(p, id, v); l += n;
+    }
+    return *l == 0;
+}
 int prb_db_probe(const uint8_t *db, uint32_t ndb, const char *name, PrbDbProbe *out, char *err, size_t errn) {
     memset(out, 0, sizeof *out);
     char *t = malloc(ndb + 1); if (!t) abort();
     memcpy(t, db, ndb); t[ndb] = 0;
     int found = 0;
     for (char *l = t, *nx; l && *l && !found; l = nx) {
-        nx = strstr(l, "\r\n"); if (nx) { *nx = 0; nx += 2; } else nx = NULL;
+        nx = strchr(l, '\n'); if (nx) *nx++ = 0;
+        size_t ln = strlen(l); if (ln && l[ln - 1] == '\r') l[ln - 1] = 0;
         if (l[0] != '~') continue;                     /* the probe's property line (formats/probe.md 3.2) */
-        PrbProp *pr = NULL; int np = 0; char e2[200];
+        PrbProp *pr = NULL; int np = 0; char e2[200]; PrbDbProbe p8; memset(&p8, 0, sizeof p8);
+        if (db_line08(l, &p8)) { if (!name || !strcmp(p8.name, name)) { *out = p8; found = 1; } continue; }
         if (prb_props_parse(l, &pr, &np, e2, sizeof e2)) continue;
         PrbDbProbe p; memset(&p, 0, sizeof p);
-        for (int i = 0; i < np; i++) {
-            const char *v = pr[i].raw ? pr[i].raw : "";
-            switch (pr[i].id) {
-            case 1: snprintf(p.name, sizeof p.name, "%s", v); break;
-            case 3: snprintf(p.carousel, sizeof p.carousel, "%s", v); break;
-            case 0x1a: p.tool_offset_index = atoi(v); break;
-            case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: p.stylus[pr[i].id - 0x12] = atof(v); break;
-            case 0x17: p.stylus5 = atoi(v); break;
-            }
-        }
+        for (int i = 0; i < np; i++) db_prop(&p, pr[i].id, pr[i].raw ? pr[i].raw : "");
         prb_props_free(pr, np);
         if (!name || !strcmp(p.name, name)) { *out = p; found = 1; }
     }
@@ -140,6 +155,7 @@ const PrbNewopField prb_newop_fields[] = {
     { 0x868, 1, "1 when 0 (l.1662-1665); then !(Type == 2) when not copied or CtrlToolInfo +10 == 2, 2 when +10 == 1 (l.1666-1696)" },
     { 0x890, 1, "1 (set_op_prm_defaults l.123)" },
     { 0x8d8, 1, "1 (set_op_prm_defaults l.122)" },
+    { 0x2b8, 0x28, "FUN_18004c890: the arc filter globals' initial values (from defaults only; formats/probe_newop.md 2)" },
     { 0x930, 2, "1 (from defaults only, InitOperation l.1652)" },
     { 0x938, 8, "0 (from defaults only, InitOperation l.1654-1655)" },
     { 0x940, 1, "0 (from defaults only)" },
@@ -164,6 +180,18 @@ const PrbNewopField prb_newop_fields[] = {
 };
 const int prb_newop_nfields = (int)(sizeof prb_newop_fields / sizeof prb_newop_fields[0]);
 
+/* FUN_18004c890(block, 0) (formats/probe_newop.md 2): block +0x1a = 0, then FUN_18004b6c0 copies mccore's filter_* globals. Their initial
+   values (mccore.dll .data); FUN_18004dd30 (an op's block -> the globals, when a path is filtered) is the only writer found, so a session
+   that filtered an operation before has that operation's values instead */
+void prb_arc_filter_defaults(uint8_t *b) {
+    b[0x1a] = 0;
+    w8(b + 0x00, (double)0.001f);                      /* filter_max_error, a float */
+    w8(b + 0x08, (double)0.005f);                      /* the minimum arc radius, a float */
+    w8(b + 0x10, 100.0);                               /* the maximum arc radius */
+    w2(b + 0x18, 100);                                 /* look ahead */
+    b[0x1b] = 1; b[0x1c] = 0; b[0x1d] = 0;             /* arcs in XY / XZ / YZ */
+    b[0x1e] = 0; b[0x1f] = 0; b[0x20] = 0;             /* one way, reduce type, reduced tolerance */
+}
 int prb_newop_op(uint8_t *op, const PrbNewopIn *in) {
     /* l.200-235: memset 0x28d0, +0x11b0 = 20.0 - then set_op_prm_defaults(.., 1) clears the op again (its memset, param_3 = 1), so
        +0x11b0 is 0 until the file's version is written */
@@ -195,12 +223,13 @@ int prb_newop_op(uint8_t *op, const PrbNewopIn *in) {
     if (from_defaults) {                               /* cVar13 != 0 (l.1630-1660) */
         /* +0xfc = seq_num, +0x100 = seq_num_inc (l.1648-1649): globals, overwritten by OMsetOperationToMachine below (l.2437) */
         w2(op + 0x930, 1); w8(op + 0x948, 0.1); w8(op + 0x938, 0); op[0x940] = 0; op[0x950] = 1;
-        /* local_d7c3 == 0 (default_ops_get found none): FUN_18004c890(op +0x2b8) = op +0x2d2 := (its 2nd argument), then FUN_18004b6c0(op +0x2b8): NOT DECODED */
+        prb_arc_filter_defaults(op + 0x2b8);           /* local_d7c3 == 0 (default_ops_get found none): FUN_18004c890(op +0x2b8, 0) (call at 0x180048176, edx = 0) */
     }
     if (op[0x868] == 0) op[0x868] = 1;                 /* l.1662-1665: not lathe */
-    /* l.1666-1696: Type 2 -> bVar7; op_is_mill(0x96) is true (mccore_bnci.c 0x1800c6150: 150 - 100 <= 100) so CtrlToolInfo(.., 1);
-       its +10 == 2, or neither defaults found (local_d7c3) nor copied (local_d7c0, l.409) -> GetToolChgPos(op +0x870: NOT PORTED) and
-       +0x868 = !bVar7; +10 == 1 -> 2. Type 5 (wire) does not apply to a Probe op's mill machine */
+    /* l.1666-1696: bVar7 = (CCNCMachine::Type == 2), 2 = LATHE (formats/machine_def.md 1: mill 1, lathe 2, router 3, wire 5; corrected
+       2026-12-16: 2 was taken for a mill here). op_is_mill(0x96) is true (mccore_bnci.c 0x1800c6150: 150 - 100 <= 100), so
+       CtrlToolInfo(.., 1) on a lathe; a mill / router uses CtrlToolInfo(0). Its +10 == 2, or neither defaults found (local_d7c3) nor copied
+       (local_d7c0, l.409) -> GetToolChgPos(op +0x870) and +0x868 = !bVar7; +10 == 1 -> 2. Type 5 (wire) has its own branch: not here */
     if (in->machine_type != 0 && in->machine_type != 5) {
         if (in->ctrl_tool_chg == 2 || !copied) {
             op[0x868] = in->machine_type == 2 ? 0 : 1;
@@ -259,8 +288,13 @@ void prb_new_tool_block(uint8_t *blk) {
        type +4 (0x12 -> TlToolEndmill, formats/mcam_write.md "Classes per type") -> AddTool (+0x140), then its old-format tool (+0xa8 =
        GetOpToolInfo) back into the block. Ours = the app's tool library: the block read as the loader reads a TL_ID body (mcam_load.c,
        sub 3) and written by toollib.c tool_op_info (the GetOpToolInfo port; its round trip reproduces the 62 TL_ID bodies of the
-       corpus, mcam_write.md). Not ported: the tool-system slot (+0x264, OpenSlot) and GeometryFile +0xce (the install's tool
-       geometry file, e.g. MILL\TOOLS\LOLLIPOP.mcx-9: NOT DECODED where it is chosen) - the block's values are kept */
+       corpus, mcam_write.md). The slot (+0x264, OpenSlot) is the caller's; GeometryFile +0xce = the block's (empty from
+       defaults; a file name in the sample parts comes from their own older tools: formats/probe_newop.md 5) */
+    Tool t; prb_tool_of_block(blk, &t);
+    tool_op_info(&t, blk);
+}
+/* the block read as the loader reads a TL_ID body (the new tool ShowToolDialog adds) */
+void prb_tool_of_block(const uint8_t *blk, Tool *out) {
     Tool t; memset(&t, 0, sizeof t);
     t.num = (int32_t)rd32(blk); t.type = (int16_t)rd16(blk + 4); t.rad_type = (int16_t)rd16(blk + 6);
     t.dia = r8(blk + 8); t.corner_r = r8(blk + 0x10); t.pitch = r8(blk + 0x18); t.tip_angle = r8(blk + 0x20);
@@ -270,13 +304,15 @@ void prb_new_tool_block(uint8_t *blk) {
     memcpy(t.name, blk + 0x56, sizeof t.name < 0x78 ? sizeof t.name : 0x78); t.name[sizeof t.name - 1] = 0;
     t.slot = (int32_t)rd32(blk + 0x264);
     memcpy(t.op_info, blk, PRB_TOOLBLK_N); t.has_op_info = 1;
-    tool_op_info(&t, blk);
+    *out = t;
 }
 
-void prb_newop_planes(uint8_t *op, const uint8_t *views) {
+void prb_newop_planes(uint8_t *op, const uint8_t *views, PrbMatchFn match, void *ctx) {
     memcpy(op + 0x570, views, 3 * 0xb0);               /* l.1773 InitOperationViewsToActivePlanes(Planes, op, -1) */
     /* l.1775-1784: op_has_no_view false, +0x570 != 0 and the Tplane work offset +0x602 >= 0x8000 (negative) ->
-       GetMatchingWorkOffset(matrix +0x578, origin +0x5c0, 0) -> +0x602: NOT DECODED, the view's value kept */
+       GetMatchingWorkOffset(matrix +0x578, origin +0x5c0, 0) -> +0x602: the caller's MATCH (core_ui cui_probenew.c, on mp/wo_map.inc) */
+    int16_t wo; memcpy(&wo, op + 0x602, 2);
+    if (op[0x570] && wo < 0 && match) { wo = (int16_t)match((const double *)(op + 0x578), (const double *)(op + 0x5c0), ctx); memcpy(op + 0x602, &wo, 2); }
     memcpy(op + 0xc98, op + 0x5c0, 0x18);              /* l.1860-1862 */
 }
 

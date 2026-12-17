@@ -1,11 +1,11 @@
-/* nci_ascii_probecs.c - the probing header's coordinate-system lines (TEST-ONLY with nci_ascii_probe.c; formats/probe_post1.md 1.6).
+/* nci_ascii_probecs.c - the probing header's coordinate-system lines (with nci_ascii_probe.c; formats/probe_post1.md 1.6).
  * #included by nci_ascii.c after wo_planes (it uses Ctx / WoPlane / warnf). WriteProbingHeader (mcprobe @18001b110) calls
  * CProbeInterface::UpdateWcs(true) and then writes one 1056 per line of IprgCSManager::Save (+0x40). Decode:
  *
  * mcprobe (~/mastercam-re/work/probe/dump/mcprobe_all.c):
  *   UpdateWcs @18001a4b0 (l.17687-17975): base B = Matrix33::Convert(GetPlanePtrByID(1) +0x40) (TOP's rows); with an active machine
- *     and param true the rows are replaced by the machine's axis combination 0 linear axes 1 / 2 / 3 (CLinearAxisComponent::GetAxisVec:
- *     NOT DECODED here, PRB-30). Program tx(1); CSManager DeleteAll (+0x70); GetSize(2) > 0: per plane of MastercamPlanes::GetPlanes
+ *     and param true the rows are replaced by the machine's axis combination 0 linear axes 1 / 2 / 3 (la_linear_axis_rows, lathe_axis.c: the
+ *     decode of AxisCombinationFromIndex / LinAxComp / GetAxisVec; a missing axis keeps TOP's row). Program tx(1); CSManager DeleteAll (+0x70); GetSize(2) > 0: per plane of MastercamPlanes::GetPlanes
  *     (mastercam.dll @1802b7530: the named planes, +0x120 clear, in map order = PlaneID order (class, id); wo_planes here):
  *     CreateNewCS(name +0x110) (+0x50), GetCSByIndex (+0x78), put_Origin(GetOriginInWorldCoordinates = Plane +0x140, mastercam.dll
  *     @1803daa40) (+0x20), put_WCSName("%d" @0x180036f18 of +0x330, 0 when negative) (+0x40), M = fixMatrix(+0x40 rows) @18001bd20,
@@ -112,8 +112,16 @@ static int probe_cs_lines(Ctx *x) {
     for (int i = 0; i < np; i++) if (pl[i].cls == 2 && pl[i].id == 1) top = &pl[i];
     if (!top) { warnf(c, "probe header: IprgCSManager::Save lines left out: no TOP plane (GetPlanePtrByID(1)) in the planes archive"); free(pl); return 0; }
     double B[9]; memcpy(B, top->m, sizeof B);
-    /* UpdateWcs(true): with an active machine the base rows are its linear axis vectors - NOT DECODED, TOP's rows used (PRB-30) */
-    warnf(c, "probe header: UpdateWcs(true) base = TOP's matrix (the machine's linear axis vectors CLinearAxisComponent::GetAxisVec are NOT DECODED; PENDING PRB-30)");
+    /* UpdateWcs(true): the active machine's linear axes over TOP's rows. OMgetActiveMachine @180257bc0 -> COpMgrTree::GetActiveMachine
+       @18035dc00 = the machine of GetMachineGroup() @180396fe0 (the insertion arrow's machine group, else the active group's): here the
+       part's active machine group f->stock_grp, the only one whose ops are posted (the 1020 record refuses any other). No machine / no
+       combination: TOP's rows stay, as Mastercam's NULL checks */
+    if (f->stock_rec) {
+        char why[220] = "";
+        int got = la_linear_axis_rows(f, f->stock_grp, B, why, sizeof why);
+        if (got != 7) warnf(c, "probe header: the machine gives %s of its three linear axes%s%s: TOP's rows for the others (as Mastercam)",
+                            got ? "only some" : "none", why[0] ? ": " : "", why);
+    } else warnf(c, "probe header: the part's active machine group was not read: UpdateWcs(true)'s base = TOP's rows");
     char **ln = calloc((size_t)np + 1, sizeof *ln); int n = 0, def = 0, bad = 0;
     for (int i = 0; i < np && !bad; i++) {
         const WoPlane *p = &pl[i];

@@ -101,6 +101,53 @@ def dib_to_image(data):
     return Image.open(io.BytesIO(bmp)).convert('RGBA')
 
 
+def dib32(data):
+    """dib_to_image with the alpha byte of a 32-bit bitmap (the Probing images: an XP image list draws with it)"""
+    im = dib_to_image(data)
+    if struct.unpack_from('<H', data, 14)[0] != 32:
+        return im
+    hs, w, h = struct.unpack_from('<Iii', data, 0); a = data[hs + 3:hs + w * abs(h) * 4:4]
+    al = Image.frombytes('L', (w, abs(h)), a)
+    im.putalpha(al.transpose(Image.FLIP_TOP_BOTTOM) if h > 0 else al)
+    return im
+
+
+def find_pp_res(root):
+    """PP_resResources_EN.dll (Renishaw Productivity+, side-by-side assembly Renishaw.ProdPlus.CoreRes): under ROOT or in the Windows
+    folder of ROOT's drive"""
+    p = find_dll(root, 'PP_resResources_EN.dll')
+    d = os.path.abspath(root)
+    while not p:
+        sx = os.path.join(d, 'Windows', 'WinSxS')
+        if os.path.isdir(sx):
+            for a in sorted(os.listdir(sx)):
+                f = os.path.join(sx, a, 'PP_resResources_EN.dll')
+                if a.lower().startswith('amd64_renishaw.prodplus.coreres_') and os.path.exists(f):
+                    p = f
+            break
+        if os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    return p
+
+
+def probing(root, tmp, images):
+    """the Probing dialog's images (formats/probe_dialog.md 2): mcproberes' toolbar strips (3002 / 3003 ... 24x24 cells; the 16 colour ones with
+    192,192,192 clear) and Renishaw's statement icons 104 + marks 3015 / 3017 (16x16 cells)"""
+    for p, prefix in ((find_dll(root, 'mcproberes.dll'), 'mcproberes'), (find_pp_res(root), 'ppres')):
+        if not p:
+            print('not found: the Probing images of', prefix); continue
+        d = os.path.join(tmp, 'prb_' + prefix); extract(p, d); b = os.path.join(d, 'BITMAP')
+        for f in (os.listdir(b) if os.path.isdir(b) else []):
+            if prefix == 'ppres' and f not in ('104', '3015', '3017'):
+                continue
+            try:
+                data = open(os.path.join(b, f), 'rb').read(); im = dib32(data)
+                images['%s_BMP_%s.png' % (prefix, f)] = png_bytes(im if struct.unpack_from('<H', data, 14)[0] == 32 else key_out(im, (192, 192, 192)))
+            except Exception as e:
+                print('skip', prefix, f, e)
+
+
 def key_out(im, rgb):
     px = im.load()
     for y in range(im.size[1]):
@@ -223,6 +270,7 @@ def main():
                 if os.path.exists(os.path.join(pdir, f)):
                     images['opmanres_PNG_%s.png' % f] = open(os.path.join(pdir, f), 'rb').read()
 
+        probing(root, tmp, images)
         ubvs = find_dll(root, 'ubvs.dll')               # the Simulator (WPF, formats/simulator.md): its icons as ubvs_<file>.png
         if ubvs:
             from dotnet_resources import read_resources

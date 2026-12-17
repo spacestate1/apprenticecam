@@ -501,7 +501,7 @@ int xfop_append_made(int id, uint8_t *raw) {
     F.ops = realloc(F.ops, sizeof(Op) * (size_t)(F.nops + 1)); Op *o = &F.ops[F.nops]; memset(o, 0, sizeof *o);
     int16_t oc; memcpy(&oc, raw + 0x6c, 2); o->id = id; o->opcode = oc; o->made = 1; o->raw = raw; o->raw_n = REC; o->slot = -1; o->regen = 1; o->first_poly = F.npolys;
     for (int i = 0; i < F.nops; i++) if (F.ops[i].seq < (1 << 29) && F.ops[i].seq >= o->seq) o->seq = F.ops[i].seq + 1;
-    snprintf(o->type, sizeof o->type, oc == 4 ? "Transform" : oc == 0x88 ? "FBM Drill" : "Stock model");   /* 0x88: an FBM Drill parent made here (cui_ops.c fbm_new_op) */ memcpy(o->comment, raw + 0x6e, 0x77);
+    snprintf(o->type, sizeof o->type, oc == 4 ? "Transform" : oc == 0x88 ? "FBM Drill" : oc == 150 ? "Probe" : "Stock model");   /* 0x88: an FBM Drill parent made here (cui_ops.c fbm_new_op) */ memcpy(o->comment, raw + 0x6e, 0x77);
     return F.nops++;
 }
 int xfop_new_id(void) {
@@ -569,6 +569,7 @@ int xfop_ok(void) {
 /* ---- the project file (ours): XFOP id dirty <record hex>, XFSRC id uid source-id - read before the TREE line; the toolpath is made again */
 void xfop_project_write(FILE *f) {
     for (int i = 0; i < F.nops; i++) if (F.ops[i].made && F.ops[i].raw) {
+        probe_made_sync(i);
         fprintf(f, "XFOP %d %d ", F.ops[i].id, F.ops[i].regen != 0); for (uint32_t b = 0; b < REC; b++) fprintf(f, "%02x", F.ops[i].raw[b]); fputc('\n', f);
         for (int t = 0; t < F.ntp; t++) if (F.tp[t].op_id == F.ops[i].id && F.tp[t].kind == 23) fprintf(f, "XFSRC %d %d %d\n", F.ops[i].id, F.tp[t].src_uid, F.tp[t].src_uid ? 0 : F.tp[t].chain);
         if (F.ops[i].opcode == 0x8b) fprintf(f, "SMREF %d %d %s\n", F.ops[i].id, smop_solid_of(F.ops[i].id), smop_stl(F.ops[i].id));
@@ -592,6 +593,7 @@ int xfop_project_read(const char *ln) {
 }
 void xfop_project_done(void) {                           /* after the list's order is restored: the ones saved clean are regenerated */
     for (int q = 0; q < nrd; q++) if (!rd_dirty[q]) { int i = op_by_id(rd_id[q]); if (i >= 0 && F.ops[i].opcode == 0x88) continue;   /* an FBM Drill parent: no toolpath of its own (its state: fbm_project_done, cui_ops.c) */ char e[500] = "";
+        if (i >= 0 && F.ops[i].opcode == 150) { if (!probe_regen_index(i, e, sizeof e)) printf("project: operation %d stays dirty: %s\n", i + 1, e); continue; }
         if (i >= 0 && F.ops[i].raw[PRMO + 0x67]) {                /* Create new operations: its new ops are in the project already - only its own section */
             uint8_t *s = NULL; size_t n = 0; xfop_newops_section(F.ops[i].raw + 0x68, F.ops[i].raw_n - 0x68, "Transform", &s, &n);
             mcam_op_set_nci(&F, i, s, n); F.ops[i].regen = 0; F.ops[i].stale = 0; F.ops[i].nci_regen = 1; continue; }

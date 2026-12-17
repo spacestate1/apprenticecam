@@ -2786,3 +2786,56 @@ selected", not a Mastercam string).
   regenerated here than in their stored (X9) NCI.
 - SL-2 (not a user question; coordinator 2026-12-10, the Mastercam default rule): the Linking page's Depth is the record's 0x1a0 alone, as
   in Mastercam - the floor stock (and break through) are not shown in it.
+- ACB-1 ANSWERED 2026-12-13: the AutoCursor bar floats at the graphics view's top-right and shows only while a point is asked for
+  (Mastercam's rule for a floating bar, check_AC_active); its saved toolbar position is NOT DECODED (formats/ui.md "AutoCursor bar").
+- ACB-2 ANSWERED 2026-12-13: Fast Point mode and power keys default ON, as Mastercam 2017 (mccore FUN_1804de710) and the user's own
+  registry: during point entry digits / X / Y / Z open Fast Point and O C E I M P Q G pick a one-shot override (not the panel's access keys).
+- ACB-3 ANSWERED 2026-12-13: Shift+X / Y / Z (lock toggle) stays NOT DECODED and left out (no reachable caller found).
+
+## 2026-12-15: Thread Mill and saving the toolpath of Helix Bore / Slot Mill
+- TM-1 ANSWERED 2026-12-15 (DEVIATION from Mastercam, approved): an internal Thread Mill with computer compensation whose tool is not smaller
+  than the hole is refused with a message; Mastercam has no such check and makes a path through the wall (mcmill_2d_engines.md 4.9).
+- NS-1b ANSWERED 2026-12-15: Helix Bore (106) and Slot Mill (105) have no stored op to check: they stay with the red X until their block
+  placement is checked against Mastercam's DLL (random cases, as Thread Mill); then the save gate opens (nci_save.md 7.5).
+  DONE 2026-12-15: 963 / 963 and 950 / 950 random cases identical (oracle_results.md); both save their toolpath now.
+
+## 2026-12-16: Probing is the next priority (user)
+- "lets get going on probing, lets get everything decoded and ready": decode and port what is left of Probing (probe.md, probe_post1.md), before Spiral / Radial.
+- Unchanged until a Mastercam 2017 reference exists (windows_checklist 15 / 17): the Probe menu stays greyed (a test switch may open it), probe ops are not
+  posted by the app (PRB-8).
+- G0-1, FBM-T, TP-1 and Mirror with G41 / G42: still pending, the user did not answer them.
+
+## 2026-12-16: Probing dialog, two questions (user accepted both recommendations)
+- PRB-34 ANSWERED (DEVIATION from Mastercam, approved): "..." on a length property uses the Z of the picked point, and Esc leaves the value alone. Decoded
+  Mastercam 2017 ignores the pick, stores the z of the transformed origin and writes a value on Esc too (probe_dialog.md; from the disassembly, not seen running).
+- PRB-35 ANSWERED: ProbeCatalogue.RenPC is read beside the configured Probe Database File and, when it is not there, from the user's shared Mastercam folder,
+  read-only. Nothing is written there or copied into the project.
+- PRB-30: decoded and ported 2026-12-16 (branch prb-post): the machine axes are used, the warning is gone.
+- PRB-31 ANSWERED AGAIN 2026-12-16 (replaces 2026-12-05): follow Mastercam's code: a part that was opened and not regenerated is posted with the loaded
+  text of its Updates (Wine op data 5 / 5 and 6 / 6). Only on the switched-off probe posting path.
+- PRB-36 ANSWERED: final probe NC: the app writes the stage-1 NC only; the user finishes it in their own Mastercam (Probing Post Tool, browse to our file,
+  Process). Off by default (PRB-8) until a Mastercam 2017 reference exists; that the Post Tool accepts our file is NOT tested (windows_checklist).
+- By the Mastercam default rule, no question needed: renaming a statement does not update the statements that use the old name; typed decimals are kept until saving.
+- PRB-37 ANSWERED (DEVIATION from Mastercam, approved): OK in Select probe always gives the op the chosen probe's tool, also when that probe was already
+  selected. Decoded Mastercam 2017 does nothing then, so the op can stay without a tool (probe_newop.md; from the code, not seen running).
+- PRB-8 and the greyed Probe menu ANSWERED AGAIN 2026-12-16 ("lets get it enabled for now I'll test later"; replaces the 2026-12-05 answers): the Probe menu
+  item and the stage-1 posting of probe ops are ON by default, without MCAMUI_PROBE_NEW / MCAMUI_PROBE_POST. The Windows checks (windows_checklist 15 / 17,
+  Post Tool on our file, opening our saved parts) are still to be done by the user; until then the stage-1 file keeps its "NOT READY TO RUN" message.
+
+## 2026-12-16: drill points (branch drill3) answered
+- TAP-7 ANSWERED, asked twice: the first question said wrongly that a click elsewhere on the edge still gives the centre. Asked again with the decoded rule; answer:
+  follow Mastercam exactly. The centre only for a click near the centre; near 0 / 90 / 180 / 270 degrees that point on the edge; elsewhere on the edge a loose point
+  at the cursor; Auto Drill leaves edge points out without a message (formats/drill_sort.md 14). The order end > midpoint > quadrant > centre holds for every
+  command that uses the AutoCursor.
+- TAP-8 ANSWERED: the sorts Mastercam runs unasked (Drill Point Manager opening, after a cancelled Add points / Sort options) are ported as in Mastercam.
+  For these cases this replaces the rule never to reorder a stored op.
+- TAP-5 ANSWERED AGAIN: Reverse with sorting on does what Mastercam does (message "Point sorting turned OFF", then the list is sorted again: only ties turn round).
+- TAP-9 ANSWERED (DEVIATION from Mastercam, approved): renaming a point of a stored op marks the op dirty; Mastercam does not.
+- TAP-3 decoded (no question needed): a click on a hole's wall gives the cursor's position on the construction plane and a new point entity.
+- TAP-4 corrected: after Add points Mastercam's list shows the sorted order (case 0x13 sorts before the refill); ours matches, no deviation.
+
+## 2026-12-16: Toolpaths manager drag (branch opman-drag) answered
+- OPD-1, OPD-2 by the Mastercam default rule, no question needed: dragging an unselected op moves the selected ones; Copy after of a group goes to the end of the list.
+- OPD-3 ANSWERED (DEVIATION from Mastercam, approved): after a drop, a rest op set to "The previous operation" whose previous operation changed is marked for
+  regeneration. Mastercam does not mark it.
+- OPD-4 ANSWERED: next is dropping ops into another machine group (Mastercam's ValidateDroppedOps checks); tool rows later.

@@ -1498,7 +1498,24 @@ int mcam_x9_op_update(uint8_t *e, int metric) {
     return 1;
 }
 
+int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n) {
+    int c = 0; for (int i = 0; i < f->ntp; i++) if (f->tp[i].op_id == op && tp_kind_point(f->tp[i].kind)) c++;
+    if (c != n || n < 1) return 0;
+    char *seen = calloc((size_t)n, 1); int ok = 1; for (int j = 0; j < n && ok; j++) { if (perm[j] < 0 || perm[j] >= n || seen[perm[j]]) ok = 0; else seen[perm[j]] = 1; }
+    free(seen); if (!ok) return 0;
+    TpRef *o = xmalloc(sizeof *o * (size_t)n); int *at = xmalloc(sizeof *at * (size_t)n); c = 0;
+    for (int i = 0; i < f->ntp; i++) if (f->tp[i].op_id == op && tp_kind_point(f->tp[i].kind)) { at[c] = i; o[c++] = f->tp[i]; }
+    for (int j = 0; j < n; j++) f->tp[at[j]] = o[perm[j]];
+    free(o); free(at);
+    struct McTpOrd *t = NULL; for (int k = 0; k < f->ntpord; k++) if (f->tpord[k].op == op) t = &f->tpord[k];
+    if (!t) { f->tpord = xrealloc(f->tpord, sizeof *t * (size_t)(f->ntpord + 1)); t = &f->tpord[f->ntpord++]; t->op = op; t->n = n; t->perm = xmalloc(sizeof(int) * (size_t)n); for (int j = 0; j < n; j++) t->perm[j] = j; }
+    int *q = xmalloc(sizeof(int) * (size_t)n); for (int j = 0; j < n; j++) q[j] = t->perm[perm[j]];
+    free(t->perm); t->perm = q;
+    return 1;
+}
 void mcam_free(McamFile *f) {
+    for (int k = 0; k < f->ntpord; k++) free(f->tpord[k].perm);
+    free(f->tpord);
     for (int i = 0; i < f->nops; i++) { free(f->ops[i].raw); free(f->ops[i].nci); }
     free(f->pts); free(f->polys); free(f->ops); free(f->ents); free(f->tp);
     for (int i = 0; i < f->nsolids; i++) { free(f->solids[i].xt); free(f->solids[i].brep); free(f->solids[i].xt_bak); free(f->solids[i].brep_bak); free(f->solids[i].ops_raw); free(f->solids[i].ops); }

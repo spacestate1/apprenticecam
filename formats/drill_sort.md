@@ -17,10 +17,10 @@ Code: `viewer/drill_sort.c/.h` (the engine), `viewer/core_ui/cui_chain.c` (the S
 * When the Drill Point Selection runs for opcode 2, tp_pt_mgr (l.82870-82880) loads the op's method first.
   * If the dialog changed the method, it sets DAT_1804f1868 = 0xffff and marks the op dirty. On OK it writes op +0x1202
     (l.82611).
-* FUN_1800711b0 sorts (FUN_180076d20) only when DAT_1804f1868 (the method last sorted with) differs from the op's
-  method. So points added later with the same method stay where they were added. The 2017 video shows the old points
-  not re-sorted at 6:42 (Point 8, 3, 1, 4, 5, 2, 6, 7 after Add points; the old order 3, 1, 4, 5, 2, 6 kept), but Point 8
-  is listed first although the insert arrow was at the end (re-read 2026-12-09, was: The 2017 video shows this at 6:40.)
+* FUN_1800711b0 sorts (FUN_180076d20) only when DAT_1804f1868 (the method last sorted with) differs from the op's method. Corrected
+  2026-12-16 (was: points added later stay where they were added): every time picked points are stored (FUN_180073610 case 0x13,
+  l.77800-78191) DAT_1804f1868 is set to 0xffff first, so with a method on the **whole list is sorted again**, the new points in it. That is
+  the order of the 2017 video at 6:42 (Point 8, 3, 1, 4, 5, 2, 6, 7), a guide only. Section 13.
 * Corpus (net, 1366 files):
   * Every 2017 / X9 drill op (opcodes 2 / 0x1c) has 0x126a = 0, except type 0x1c ops in the Handbook Volume 3 "DRILL
     TOOL AXIS CONTROL PLANE" (2017, X9, and 2018 at +8 = 0x1272) and "DRILL TIP CONTROL PROJECTED POINT" (X9). Those
@@ -83,7 +83,7 @@ above 0x2d are set to 0.
   is chosen by the method: 1-17 2D, 18-29 rotary, 30-45 cross.
 * CPtSort controls:
   * BTN1..BTN18 = ids 1515..1532 (bitmap check buttons). Images come from FUN_1801f3e90 (mcmillres bitmaps 0x96f..0x97e,
-    0x985, 0x10f). Tooltips are the method names (FUN_1801f42a0). BTN18 is disabled.
+    0x985, 0x10f). Tooltips are the method names (FUN_1801f42a0). BTN18 is hidden (ShowWindow 0; was: disabled).
   * Button -> method (FUN_1801f3f70): BTN1..4 = 1, 5, 9, 13; BTN5..8 = 2, 6, 11, 15; BTN9..12 = 3, 7, 10, 14;
     BTN13..16 = 4, 8, 12, 16; BTN17 = 17 (Point to Point).
   * A click (FUN_1801f4b20) presses that method. Clicking the pressed one again sets 0.
@@ -91,21 +91,14 @@ above 0x2d are set to 0.
 * In the Drill Point Selection the dialog is reached through Sorting... 336 (FUN_180073610 case 0xd). In the Drill Point
   Manager it is reached through Sort options (FUN_180088350): that stores the method into the op and re-sorts at once.
 
-## 7. Ours (2026-12-05)
-* The engine ports methods 1-16 and 17 as decoded. Rotary and cross are refused (-1).
-* The Drill Point Selection's Sorting... is live for the Drill op and opens `DrillSortDialog` (2D page only; Rotary / Cross
-  tabs greyed).
-* Greyed:
-  * Point to Point: the start-point pick is not ported.
-  * Draw path, Filter out duplicates, Depth filtering: their effects are NOT DECODED.
-  * Help.
-* At the Drill Point Selection's OK, a changed method sorts every picked point in the op plane's coordinates (TAP-1, section 10).
-* The op stores the method (record 0x126a).
-* Script steps: `drillsort`, `drillsortbtn:N`, `drillsortok`, `drillsortcancel`, `drillsortdump`.
-* The Drill Point Manager (dialog 2074) re-sorts an existing op, ours or stored: formats/drill_point_manager.md (2026-12-05).
-* Not ported:
-  * The rotary / cross sorts.
-  * The Point to Point start pick.
+## 7. Ours (2026-12-05, 2026-12-16)
+* The engine (`drill_sort_run`) ports all 45 methods, the duplicate test and the depth filter (section 13); the dialog has its three pages.
+* The op stores the method (record 0x126a; in our .mcamui project `P drill_sort`, since 2026-12-16) only: the rotary angle, the cross axis, the start point and the filters are not in the op.
+* Greyed: Help. Sorting... itself is live for the Drill op (not for the other point ops, whose method is elsewhere, section 1).
+* Script steps: `drillsort`, `drillsortpage:0|1|2`, `drillsortbtn:N` (1..18 = the 2D page's, or a button id 1594.., 1607..),
+  `drillsortang:r0|r180|DEG`, `drillsortaxis:0|1|2`, `drillsortchk:path=|dup=|depth=N`, `drillsortok`, `drillsortcancel`, `drillsortesc` (Esc at
+  the start point's prompt), `drillsortdump`; Qt: `sortdlg` (the dialog's controls). A start point is picked with `chainat:X,Y[,Z]`.
+* The Drill Point Manager (dialog 2074) re-sorts an existing op, ours or stored: formats/drill_point_manager.md.
 
 ## 8. Oracle
 `tools/tests/drillsort_oracle.py`:
@@ -113,6 +106,11 @@ above 0x2d are set to 0.
   4 / 4. These are weak checks: 3 distinct parts, and the start pick is not stored.
 * Self-checks of methods 1-16 on a 3 x 3 grid with one row's Y within tol_exref: 16 / 16. They check the decoded rules
   against the names, not Mastercam output: no 2D-sorted op exists in the corpus.
+* **Mastercam's own code** (2026-12-16): `tools/peloader/peloader mccore.dll --dsort CASES` (mcmill_dsort.c) runs mcmill.dll's dispatcher
+  FUN_180076d20 with all its comparators, zigzags and start picks, FUN_180072f90 (duplicates) and FUN_18006d7e0 (depth filter). Replaced: the TP
+  list read / write, point_proc_assoc (the case's picks), KeyPress, messages, the two matrix calls. Random sets: grids / rings with rows off by
+  about tol_exref, coincident points, tilted Tplanes with an origin, Cplane origins, angles, wrong and missing start picks: 13250 / 13250
+  equal (DSORT_N=250, seed 7); nine deliberate faults in the port each give differences (DSORT_BREAK=1).
 
 ## 9. Drill points picked on solids (2026-12-05, user request "snap to the center of holes in solids")
 * **Mastercam 2017, as decoded.** The Drill Point Selection's manual mode gets every pick from point_proc_assoc
@@ -127,15 +125,22 @@ above 0x2d are set to 0.
       :1557-1600).
   * So a click on a hole's edge gives the hole's axis point at that edge's Z: the top edge when it is the front-most edge
     under the cursor. A click near one of the edge's quadrant points gives that quadrant instead.
-  * A click on the hole's cylindrical face away from its edges gives no edge feature. What point_proc_ap then returns
-    (a free point / the face point) is NOT DECODED (TAP-3).
+  * A click on the hole's cylindrical face away from its edges (TAP-3, decoded 2026-12-16): point_proc_ap (mccore 0x1804eabc0) ->
+    FUN_1804eaab0 -> FUN_1804e9920 = get_event with mask 1 (points only). The click (FUN_1804e3b90, decomp/getevent/mccore_getevent_msgs.c
+    l.620-780) takes the AutoCursor's point when it has one; else, no entity / face bit being in the mask, **map_cursor_to_3d(cursor, 0)** =
+    the cursor on the construction plane at the construction depth (+ the Cplane origin's Z), key 'K'. The face is never looked at, and empty
+    space gives the same. The drill selection passes param_3 = 1 (l.75242), and 'K' is "undefined" (tp_pt_undefined @18007ae20: I K L O R V),
+    so point_proc_assoc makes a **point entity** there (create_point_ent) and adds it with key 'P'. The same holds for AutoCursor points keyed
+    I / K: Intersection, Origin, grid, temporary points (decomp/mccore_autocursor2.c l.738-776). With the construction plane edge-on to the
+    view: opmanres 1970 "Warning - the construction plane is perpendicular to the graphics view", no point.
   * The 2017 video (2rHWXQn4ZQ0) picks wireframe points only. The 2021 video picks holes on a solid through the 2021
     Hole Definition panel, which is not 2017.
 * **Ours:**
-  * In the Drill Point Selection, a click on no wireframe point or arc runs the AutoCursor (cui_snap.c geo_snap, which
+  * In the Drill Point Selection every click runs the AutoCursor (cui_snap.c geo_snap, which
     now reports a solid-edge winner in `geo_snap_sld` / `geo_snap_sld_r`). A winner on a solid edge (End / Mid / Quad /
-    Center) adds its point (core_ui `drill_pick_snap`), with d = the circle's diameter for a Center.
-  * A click on a wireframe point or arc keeps the existing rule: the point, or the arc's centre.
+    Center) adds its point (core_ui `drill_pick_snap`), with d = the circle's diameter for a Center. Any other click adds the AutoCursor's
+    point or the free one above (2026-12-16), with the point entity.
+  * A click on a wireframe arc: section 14 (until 2026-12-16 it gave the centre from anywhere on the arc).
   * The hole keeps its x / y / z (TAP-2, section 11): with incremental depths the posted Z follows the edge's Z.
 
 ## 10. The sort's coordinates (TAP-1, 2026-12-05)
@@ -143,8 +148,8 @@ above 0x2d are set to 0.
   then wpt_to_op (mccore @1800a5950: world_to_view(p - op origin +0x5c0, op view +0x578)), decomp/mcmill_all.c l.76640-76672.
   So every method sorts in the op's Tplane coordinates (X / Y of the Tplane, Z along its normal). The zigzag's 3D distances
   (FUN_180077ba0) are the same in any frame.
-* **Ours:** core_ui `drill_sort_holes(holes, n, method, tpl)` converts each point with `plane_w2v(tpl->tplane, tpl->torg)` and
-  calls `drill_sort_2d`. The Drill Point Selection's OK passes the new op's active Tplane (InitOperation, `planes_set_active`);
+* **Ours:** core_ui `drill_sort_start` converts each point with `plane_w2v(tpl->tplane, tpl->torg)` (other frames for 17 and the
+  cross sorts, section 13) and calls `drill_sort_run`. The Drill Point Selection passes the new op's active Tplane (InitOperation, `planes_set_active`);
   the Drill Point Manager passes the op's own planes. Sorting... is no longer limited to Top.
 
 ## 11. The points' Z (TAP-2, 2026-12-05)
@@ -193,3 +198,62 @@ above 0x2d are set to 0.
   * A click off the solid adds nothing.
   * The post drills X50 Y25 and X20 Y25.
 * **Oracle:** none from Mastercam. The net corpus has no drill op with kind 27 points (1366 files scanned).
+
+## 13. Rotary, Cross, start points, filters (2026-12-16, branch drill3; decomp/mcmill_all.c)
+* **Dispatcher** FUN_180076d20 (l.79917): the method gives MOVE and ROW codes (`axes()` in drill_sort.c). 17 -> FUN_180077480. 30..45 -> the start
+  pick FUN_180072d60 first. Then the binary insertion FUN_180077970 (section 3) with the comparator by method range; then the zigzag: 5-8, 13-16
+  FUN_180077ba0; 20, 21, 24-29 FUN_180078490; 32, 33, 36, 37, 42-45 FUN_180077fd0. Above 45: method = 0, nothing sorted.
+* **Frames**: 1-16 and 18-29 in op coordinates (wpt_to_op); 30-45 in **world** coordinates (TP +0x98); 17 with world_to_view(op +0x572), no origin.
+  The 2D zigzag's distances use TP +0x98 (world).
+* **Rotary** (FUN_18006bf80, l.72069; angle drill_pt_angle_rot @18006d100): about the op origin (0, 0), angles from the start angle (options +8), clockwise
+  for CW. By angle with ties (within tol_exref) by radius, or by radius with ties by angle. The **zigzag** pass measures about another centre: the
+  Cplane origin turned into the Cplane (op +0x620 set: +0x622 view, +0x670 origin); ours the same.
+* **Cross** (FUN_18006bde0, l.71992; drill_pt_angle_cross @18006d020): the angle about the X / Y / Z axis through the **world origin** (options +0x10) counted
+  on from the start point's, and the position along the axis.
+* **Start point** prompt 2283 "Select sorting start point" (point_proc_assoc, no point entity made):
+  * Cross: 0 points nothing, 1 point sorted without a pick; else the pick must lie within tol_exref (3D) of a drill point (FUN_180070950), otherwise
+    2273 "Invalid Drill Point" and the prompt again. Esc: nothing sorted.
+  * Point to Point: any AutoCursor or free point; Esc: nothing sorted. It asks with one point too.
+  * The start is asked **every time** the list is sorted: the Sorting dialog's OK, later picks being stored, each change in the Drill Point Manager.
+* **When the Drill Point Selection sorts** (ShowSortingDialog @18008ddd0, l.94860): Sorting... first stores and sorts the pending picks, runs the dialog,
+  and when any of the 0x38 option bytes changed stores the method and sorts at once (FUN_180076ce0). Pending picks are stored (and all sorted) when the pick
+  loop ends: any other control. Case 0x13 stores points picked on solids (kind 27) before the others and names each "Point n" (2513 + a counter from 0 for
+  a new op), so the names follow the pick order, not the sorted one (TAP-6). Unselect takes the point added **last** (a stack), wherever it was sorted to.
+* **Dialog pages** (templates 348 / 393): buttons 1594..1605 / 1607..1622 -> methods 18..29 / 30..45 (`drill_sort_rot_method` / `_cross_method`);
+  Rotary: 1632 "0 degrees", 1633 "180 degrees", 1634 "Angle" + edit 1635 in degrees, live only with 1634; Cross: 1628 / 1629 / 1630 X / Y / Z axis.
+  Opening: the method's page (1-17, 18-29, 30-45). A page change (FUN_1801f74e0) takes the method, Draw path and Filter out duplicates along. OK
+  (FUN_1801f6da0) reads the open page: 2D +8 = +0x10 = 0 and +0x30 = the combo; Rotary +8 = 0 / pi / degrees, +0x10 = 0; Cross +8 = 0, +0x10 = the axis; +2 =
+  the method before when > 0.
+* **Filter out duplicates** (+5, FUN_180072f90): a pick within tol_exref of a point already there, in op X / Y, is not added (so two points above each other
+  are duplicates). On by default. Not ported: Esc during the test turning it off.
+* **Depth filtering** (+0x30, FUN_18006d7e0) before each sort: each point with the first later one (TP kind 1) within tol_exref in X / Y; "lowest" deletes the
+  higher of the two by world Z, "highest" the lower; equal: the earlier.
+* **Draw path** (+4, FUN_18006c980): lines in colour 14 through the points in order after the Sorting dialog's sort. Ours: until the list changes or the
+  dialog opens again (Mastercam draws straight on the screen).
+* **Not ported:** the kind 27 TP record on save for a point picked on a solid (init_tp_ent kind 0x1b, l.78012-78023: +0x2c8 the solid's link and
+  +0x2ca the pick's index, filled by FUN_180067150 / sld_assign_pt_idx, not decoded): such a point is saved as a plain point (kind 1) with its
+  own Z. `Hole.sld` marks it in the session.
+* Scenes (op_scenes.txt): drill_sort_rot, _cross, _p2p, _later, _filters, _tabs, _saved, drill_pick_free, drill_pick_sldfirst.
+
+## 14. A pick on a wireframe arc (2026-12-16, user decision: follow Mastercam)
+* Route: the Manual loop FUN_1800705e0 (l.75242) -> point_proc_assoc -> point_proc_ap -> get_event mask 1 (points only). FUN_180073610 case 1 (l.74863)
+  runs it for every tp_pt_mgr user: Drill, Helix Bore, Circle Mill, Thread Mill, Auto Drill's selection (mode 0x10), the Drill Point Manager's Add points.
+  The sort's start point (FUN_180072d60) is an AutoCursor point too. Mask on Arc (FUN_18006ebc0) and the window / entities picks take the arc's centre: unchanged.
+* The rule is the AutoCursor's feature pass dl_search_fast (decomp/mastercam_dlsearch.c), shared by every point pick:
+  * Aperture: distance on the screen < sel_dist * 0.5, strictly.
+  * A point entity or an **end** wins when nearer than the best so far; its rank is -1 (l.817-873).
+  * An entity's **markers** are numbered (store_curve_pl, mastercam 0x180340420, decomp/chain_srfedge_dl2.c l.300-393): 0 the midpoint, then the quadrants
+    strictly inside the sweep in the order 0 / 90 / 180 / 270 degrees, last the centre. A marker wins with a lower number than the best's at any distance, with
+    the same number when nearer (l.900-935, asm 0x180133c1e-0x180133c39; rank 100 at first). So end > midpoint > quadrant > centre when several are in reach.
+  * A full circle: its 0 degree point is its end, its 180 degree point its midpoint, 90 and 270 degrees are quadrants.
+  * The centre is taken only with the cursor near the centre. The branch that gives it from anywhere on the circle (l.964-990) needs an entity handed in, which
+    happens only with DAT_1813f5f4e == 2; mccore.dll writes 0 or `mode & 1` there (0x1804e56f1, 0x1804e57de, 0x1804e58c3).
+  * Elsewhere on the circle: no feature, so the cursor's own point with a point entity (section 9, TAP-3).
+* The TP record: +0xb0 = the point's type char ('P' a point, '1' / '2' the ends, 'M', 'U' a quadrant, 'C'), +0xb8 = its t on the entity (0..1 over an arc's
+  sweep, a float). Evidence: the user's mc-test01.mcam op 4 has 'U' with t 0.25 for a circle's 90 degree quadrant.
+* A diameter comes from the arc only with 'C': FUN_180040830 (Circle Mill), FUN_180143390 (Helix Bore), bnci_threadmill l.385180-385213. Another point has the
+  page's diameter. Auto Drill (FUN_18000dfd0) takes only 'C' and 'P' points; the others are left out without a message.
+* Open: two stored CONTROL HORN parts (ops 3 / 4) hold 'C' records with t 0.92592. Such a t does not come out of the 2017 rule above; which version or
+  command wrote it is NOT KNOWN.
+* Ours: `Hole.kind`; project line `HOLE .. KIND c`; the save finds the entity again by its geometry (`mcam_hole_src`: the first one with that feature at the
+  point). Scenes drill_pick_quad, helix_pick_quad.

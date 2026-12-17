@@ -119,7 +119,7 @@ int autodrill_points(void) {
     pending_free(); cam_mode = 0; cam_clear_selection();
     ad_o.keep_top = 0;                                   /* the temporary op's +0x11ec (init_operation: 0) */
     ad_prm_load(mcam_is_metric(&F));                     /* FUN_180013d50 at the sheet's start: defaults + AutoDril.prm */
-    ad_s.points = 0; for (int i = 0; i < ad_nh; i++) if (!(ad_h[i].d > 0)) ad_s.points = 1;
+    ad_s.points = 0; for (int i = 0; i < ad_nh; i++) if (!(ad_h[i].d > 0) && !(ad_h[i].kind && strchr("12MU", ad_h[i].kind))) ad_s.points = 1;
     tl6410_prepare();                                    /* the group's tool library (fd0ad) */
     ad_norm(); show_autodrill = 1; overlay_dirty = 1;
     return 1;
@@ -200,9 +200,10 @@ static void ad_run(void) {
     AdrPt *pt = calloc((size_t)(ad_nh ? ad_nh : 1), sizeof *pt); int n = 0, warned = 0;
     for (int i = 0; i < ad_nh; i++) {
         Hole *h = &ad_h[i]; int view = ad_p.tplane > 1 ? ad_p.tplane : 1;
+        if (h->kind && strchr("12MU", h->kind)) continue;   /* FUN_18000dfd0: only TP kind 1 with +0xb0 'C' (an arc) or 'P' (a point) is looked at, no message */
         if (h->d > 0) { int e = arc_of(h); if (e < 0) continue; view = F.ents[e].vw > 1 ? F.ents[e].vw : F.ents[e].avw > 1 ? F.ents[e].avw : 1; }
         else if (ad_o.make_arcs && ad_o.arc_dia >= 2 * CAM_SYS_TOL && view == 1) {   /* FUN_18000f0d0: an arc there of that radius, else a new one */
-            h->d = ad_o.arc_dia;
+            h->d = ad_o.arc_dia; h->kind = 0;
             if (arc_of(h) < 0) { V3 z = { 0, 0, 0 }, c = { h->x, h->y, h->z }; geo_add(E_ARC, z, z, c, h->d / 2, 0, 6.283185307179586); }
         } else {
             if (!warned) { warned = 1; cui_message("Warning", "%s", view == 1 ? "Default arc diameter must be set greater than zero when using points" : "apprenticeCAM: arcs on points in a plane other than Top are not ported; those points are left out."); }   /* 2538 (0x9ea) */

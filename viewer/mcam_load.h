@@ -43,6 +43,8 @@ typedef struct {
                                writes its NCI section anew (nci_write.c blockdrill_section; mcam_saveops.c, Mastercam's bnci_section) */
     int nci_regen;          /* nci is a regeneration (a Probe op, core_ui cui_dirty.c probe_regen_index; formats/probe.md 15), not an NCI edit:
                                the save leaves the record's NCI-edited / dirty bytes (+0x148 / +0xfc) as they are */
+    int prb_tool;           /* a stored Probe op whose tool follows another probe chosen here (core_ui cui_probenew.c probe_tool_follow): raw's tool
+                               block (op +0x2e0, 0x288 bytes) and edit count are written into the kept record */
     int cmt_edited;         /* its comment (raw 0x6e) was changed here by the Toolpaths manager's label edit (core_ui cui_misc.c op_set_comment,
                                OnEndlabeledit @180361440): the save writes it into the record, the project file replays it (OPCOMMENT) */
     int postv, postv_groups; /* batch 11: its post values (coolant / canned text / misc values, cam_postvals.c) were edited here: raw holds
@@ -568,8 +570,14 @@ typedef struct {
        body = ent +0x68 as stored; parsed by probe_data.c prb_archive_parse (formats/probe.md 3.1, 14). NULL = none (first one kept) */
     uint8_t *probe_body; uint32_t probe_n; int32_t probe_idn;
     int probe_edited;       /* probe_body was rewritten here (core_ui cui_probe.c: an edited Probe op); the save writes it (formats/probe.md 15) */
+    /* ours: stored ops whose points (TP kinds 1 / 0x1b / 0x1c) the Drill Point Manager put in another order without changing the op (mcmill
+       FUN_18006cdc0 rewrites the records in the order of their eptrs, the op is not made dirty): tp[] is in that order already; perm[j] = the
+       file's record now at place j. The save does the same in the file it writes (mcam_saveops.c) */
+    struct McTpOrd { int32_t op; int n; int *perm; } *tpord; int ntpord;
     char path[1024];
 } McamFile;
+int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n);   /* place j takes the point now at perm[j]; 0 = the op has not N points */
+static inline int tp_kind_point(int k) { return k == 1 || k == 27 || k == 0x1c; }
 
 int  mcam_load(McamFile *f, const char *path);   /* 1 = ok */
 /* the level table: the node of LEVEL (NULL if none); LevelData::setLevel(level, vis, 1) / setName (a missing level is appended,
@@ -633,7 +641,8 @@ typedef struct { int rapid; V3 p; double feed;              /* generated toolpat
                  int ctf;
                  int sof;
                  int stopcc;
-                 int dent; } Move;   /* dent: 2D High Speed entry marks (formats/hst2d_entry_decode.md 3.1; cam2d_dyn.c, read by nci_write.c): 1 = OutputMotionToBnci
+                 int dent;
+                 int rpm4; } Move;   /* rpm4: != 0 = the NCI 4 record (bnci_wr_4: a spindle speed change to this rpm) before this move - Circle Mill's overrides (cam2d_ops.c) */   /* dent: 2D High Speed entry marks (formats/hst2d_entry_decode.md 3.1; cam2d_dyn.c, read by nci_write.c): 1 = OutputMotionToBnci
                                       writes the -10 marker before this move's record (an entry record after a non-entry one), 2 = it writes NCI 4 before
                                       it (the first record after an entry), 4 = this move's section-start block reads dynEntry (bnci_wr_1002); 0 elsewhere */   /* sof: a new NCI section-start block (bnci_wr_sof + 1002) before this move - the engine's pass start
                                       (formats/nci_save.md 7); 0 elsewhere */

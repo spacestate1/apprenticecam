@@ -871,6 +871,7 @@ static void camop_events_at(const McamFile *f, const CamOp *op, int op_id, EvLis
        into the NCI (bnci_pock / face / slotmill / circmill / HST, decomp/mcmill_all.c l.314036 / l.366671) - the sign of a CCW spindle
        is lost there too */
     { HemPrm h; if (cam_hem_get(p, &h) && hem_override(&h)) e.rpm = hem_rpm_int(h.rpm); }
+    if (op->m[0].rpm4) e.rpm = op->m[0].rpm4;                       /* Circle Mill's spindle override from the start (NCI 4 before the 1002, which has it too) */
     e.p[0] = op->m[0].p.x;
     e.p[1] = op->m[0].p.y;
     e.p[2] = op->m[0].p.z;
@@ -947,6 +948,12 @@ static void camop_events_at(const McamFile *f, const CamOp *op, int op_id, EvLis
        tools/tests/sess_post_test.sh xform / contour, 2026-12-12) */
     double ltol = mc_systol_units(mcam_is_metric(f))->tol, lx = m[0].p.x, ly = m[0].p.y, lz = m[0].p.z;
     for (int k = 1; k < n; k++) {
+        if (m[k].rpm4 && m[k].rpm4 != cur_rpm) {                    /* an NCI 4 (bnci_wr_4: Circle Mill's spindle overrides): the S word, as a section start's */
+            memset(&e, 0, sizeof e);
+            e.op = op_id; e.kind = EV_TOOL; e.tool = p->tool_num; e.rpm = cur_rpm = m[k].rpm4;
+            e.p[0] = m[k - 1].p.x; e.p[1] = m[k - 1].p.y; e.p[2] = m[k - 1].p.z;
+            ev_push(out, e);
+        }
         if (p->type != CAM_POINT && !(m[k].arc > 0 && !m[k].rapid && m[k].apl == 0) && !m[k].sof && !m[k].cc
             && fabs(m[k].p.x - lx) <= ltol && fabs(m[k].p.y - ly) <= ltol && fabs(m[k].p.z - lz) <= ltol)
             continue;

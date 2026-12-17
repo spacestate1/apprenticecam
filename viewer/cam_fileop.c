@@ -416,7 +416,9 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
        +0x1a8 depth incremental, P10068 +0x888 floor stock, P10024 +0x190 feed plane (+0x198 incremental), heights
        clearance +0x170 (+0x178 inc, +0x179 on), retract +0x180 (+0x188 inc, +0x189 on), feeds +0x378 / +0x380, rpm +0x390,
        P10010 +0x2e0 wall stock) */
-    if (D(0x350) > 0) p->tool_dia = D(0x350);
+    if (D(0x350) > 0) {
+        p->tool_dia = D(0x350); p->corner_r = D(0x358);   /* the generators read the op's own pair (set_depths' callers: zb = zf + op +0x358) */
+    }
     p->tool_num = tnum;
     p->tool_slot = rd32(r, rn, 0x5ac);
     p->post_off = rd8(r, rn, 0x150) != 0;                 /* op +0xe8 "POSTING OFF" (cam2d.h CamParams.post_off) */
@@ -1049,20 +1051,21 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
                    centred (-1.6, 1.6), r 0.25). Used when it lies at the centre or on the circle (older records may
                    carry zeros there). */
                 double dc = hypot(t->xyz[0] - a->c.x, t->xyz[1] - a->c.y);
-                if (dc < 1e-6 || fabs(dc - a->r) < 1e-6) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; }
+                if (dc < 1e-6 || fabs(dc - a->r) < 1e-6 || (t->pmode && strchr("12MU", t->pmode))) {   /* an end / midpoint / quadrant pick is never the centre (a view arc's included) */ h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; }
             }
             else if (t->kind == 1 && k >= 0 && f->ents[k].type == E_POINT) { h.x = f->ents[k].a.x; h.y = f->ents[k].a.y; h.z = f->ents[k].a.z; ok = 1; }
             else if (t->kind == 27) {                         /* picked on the solid: the smallest coaxial cylinder */
                 if (ncyl < 0) ncyl = part_cylinders(f, cyl, 512);
                 double best = 1e300;
                 for (int c = 0; c < ncyl; c++) if (hypot(cyl[3 * c] - t->xyz[0], cyl[3 * c + 1] - t->xyz[1]) < 1e-3 && cyl[3 * c + 2] < best) best = cyl[3 * c + 2];
-                h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.d = best < 1e300 ? 2 * best : 0; ok = 1;
+                h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.d = best < 1e300 ? 2 * best : 0; h.sld = 1; ok = 1;
             } else if (t->kind == 0x1c) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; h.d = 2 * t->t; ok = 1;   /* FBM Drill's child (formats/fbm_probe_stock_plan.md 1.9) */
             } else if (t->kind == 1) { h.x = t->xyz[0]; h.y = t->xyz[1]; h.z = t->xyz[2]; ok = 1; }
             /* Thread Mill: bnci_threadmill (decomp/mcmill_all.c l.385180-385213) takes the diameter of an arc (or of the solid's
                point data, kind 27) only when the point's mode byte +0xb0 is 0x43 ('C', its centre); every other point uses the
-               op's diameter rec 0x1298 (gen_thread: d = 0) */
-            if (type == CAM_THREAD && t->pmode != 0x43) h.d = 0;
+               op's diameter rec 0x1298 (gen_thread: d = 0). Circle Mill FUN_180040830 and Helix Bore FUN_180143390 have the same test */
+            if ((type == CAM_THREAD || ((type == CAM_CIRCLE || type == CAM_HELIX) && t->kind != 0x1c)) && t->pmode != 0x43) h.d = 0;
+            if (t->kind == 1 && t->pmode && strchr("CP12MU", t->pmode)) h.kind = (char)t->pmode;
             memcpy(h.name, t->name, sizeof h.name);           /* TP +0x116 (the Drill Point Manager's label) */
             if (type == CAM_DRILL && t->kind == 1 && ok) {    /* the point's own values ("change at point", TP record): the depth drills
                                                                  (bnci_drill_depth l.70302); the others are not in this program's drill op */

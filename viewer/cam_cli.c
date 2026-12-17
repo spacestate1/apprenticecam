@@ -1645,7 +1645,7 @@ static int cmd_probe_edit(McamFile *f, int argc, char **argv) {
         uint32_t pid = (uint32_t)strtoul(c2 + 1, NULL, 16); PrbProp *p = NULL;
         for (int k = 0; s && k < s->nprops; k++) if (s->props[k].id == pid) p = &s->props[k];
         if (!p) { printf("FAILED: op %s statement %s property %x not found\n", spec, c1 + 1, pid); rc = 1; continue; }
-        if (prb_prop_set(p, s->type, eq + 1, err, sizeof err)) { printf("REFUSED: %s\n", err); rc = 1; continue; }
+        if (prb_prop_set_unit(p, s->type, (int)s->unit_mode, eq + 1, err, sizeof err)) { printf("REFUSED: %s\n", err); rc = 1; continue; }
         printf("op %s %s %x = %s\n", spec, c1 + 1, pid, p->raw);
         int op_id = atoi(spec), seen = 0;
         for (int j = 0; j < nedited; j++) seen |= edited[j] == op_id;
@@ -1653,7 +1653,7 @@ static int cmd_probe_edit(McamFile *f, int argc, char **argv) {
     }
     for (int k = 0; k < a.nops; k++) {   /* Renishaw's load step on the edited ops (prb_op_renishaw_load, formats/probe.md 15.6) */
         int in = 0; for (int j = 0; j < nedited; j++) in |= a.ops[k].op_id == edited[j];
-        if (in && prb_op_renishaw_load(&a.ops[k], err, sizeof err)) printf("load step: %s\n", err);
+        if (in && prb_op_renishaw_load2(&a, &a.ops[k], err, sizeof err)) printf("load step: %s\n", err);
     }
     if (nkeep) {
         int w = 0;

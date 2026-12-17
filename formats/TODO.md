@@ -3,6 +3,54 @@
 The work queue in one place. Details live in the linked docs. The user's answers are in `user_decisions.md`.
 When an item is done, mark it done here (with the commit) and record it in the doc it links to.
 
+**Where we are now: `status_2026-12-16.md`.**
+
+
+## 2026-12-16: Probing (branches prb-op, prb-stmt, prb-ui, prb-post; NOT merged into master)
+- Done on the branches: new Probe op (MCAMUI_PROBE_NEW=1), statements + moves + conditions + validation (prb-stmt), Probing dialog + Select probe (prb-ui),
+  stage-1 posting + Probing Post Tool (MCAMUI_PROBE_POST=1). prb-ui already holds prb-op and prb-post; prb-stmt is being merged into it, with the Condition
+  Builder, the Update / Goto lists and the error marks. Then: regress3 on a test tree, bless lface_new / lface_edits / lface_project / tree_regen_planes
+  (plane names in the op rows), merge into master. Gap list: probe_video_compare.md.
+- Open: Tool Setting and Custom Macro statements; Probe database Import / Advanced; macro file wizard; the NC name of a part's first Probe op (InitFileName);
+  material / plane / group names in the saved toolpath of a part made here; op record field +0xe4; comment_fx insert modes 1005-1056; Update naming a Plane after load.
+- Needs Windows Mastercam 2017: stage-1 NC of Examples 1 and 2 (checklist 15), a new Probe op (17), whether the Post Tool takes our stage-1 NC,
+  whether it opens our saved parts.
+- New ops of every type go in at the red arrow in Mastercam; ours do so only for Probe. Separate task (changes many goldens).
+
+## 2026-12-15: Thread / Helix / Slot / Circle Mill and saved toolpaths (committed 2026-12-16, branch master)
+- New ops of Thread Mill, Facing, Circle Mill, Helix Bore and Slot Mill are saved with their toolpath. Thread, Helix, Slot and Circle checked against
+  mcmill.dll (thread_dll_oracle.py, hs_dll_oracle.py; oracle_results.md); Facing against the stored parts.
+- Open: Helix Bore's finish modes 0x12c0 / 0x12c1 and "control" compensation; a Helix finish pass with no roughing before it is not saved; Circle Mill's
+  transitions (0x1338) and its linearised roughing helix are not varied by the oracle.
+- HST Spiral / Radial: mchmm.dll runs them now (a harness error, hst_linker.md 37.2); first comparison 37.4: the passes agree, our links are SAFE ones.
+- Next (user: "after that move to the others"): port the Spiral / Radial links (Radial = Raster's linker + the ring; Spiral's pass joining FUN_18037dc90); Pencil offset passes; Area Mill / Horizontal Area leftovers; clean up this file.
+
+## 2026-12-13: int m60 - acbar (AutoCursor bar) merged (rg_m60)
+- Merged into master through int-m60 after rg_m60: every suite / oracle / fileop line equal to rg_m59 (3D oracles identical, 410 fileop
+  files identical); acbar_test all passed, vid_input_test all PASS. User decisions ACB-1..ACB-3 (user_decisions.md).
+- Start Hole: ops-2d's 15 sh_* op goldens were never blessed (MISSING in rg_m59 / rg_m60); outputs reviewed and byte-identical in both
+  runs - blessed (96979a87).
+
+## 2026-12-13: acbar - the AutoCursor bar decoded and ported (branch acbar, not merged; formats/ui.md "AutoCursor bar")
+- DONE: CAutoCursorBar decoded (decomp/acbar/, git-ignored): layout / texts, X / Y / Z fields with tracking (update_AC_point), locks
+  (sticky by the button, soft by Tab / Enter / Fast Point; get_AC_point constrains the click; soft locks released after a pick), typed
+  coordinates with Enter / Tab walking the fields and the point taken when all three are locked, the last fast point (ctor 0,0,0, then
+  every pick), the override drop-down and power keys (one shot): Origin, Arc Center, Endpoint, Midpoint, Point, Quadrant ported; Fast
+  Point and Config buttons. Port: core_ui cui_acbar.c, viewer-qt acbar.cpp, test tools/tests/acbar_test.sh (12 cases; fails when the
+  lock is broken: checked).
+- FIXED: CFastData's ctor sets "FastPoint Default" and "Use Power Keys" to 1 (was taken as .bss 0): Fast Point mode now defaults on,
+  362 "Enable power keys" live. vid_input_test fp_space now expects mode 1.
+- Suites (master 67c3144f vs acbar): wf 1/577 vs 1/577 (bbox_cyl_pushpull), misc 0/188 vs 0/188, chain 0/130 vs 0/130, op 17/1105 vs
+  17/1105 (area_tool_recalc + 15 sh_* scenes with no golden, on both), ui_text_check (wf misc chain op) 35 vs 35, same lines. No goldens
+  blessed.
+- OPEN (user): where the bar sits (ours: floating at the view's top-right, shown only while a point is asked for; Mastercam's place is
+  the saved BCGP layout, NOT DECODED); the Fast Point / power keys default change (decoded, affects keys typed in the view during point
+  entry: digits / X / Y / Z open Fast Point, O C E I M P Q G are overrides); Shift+X / Y / Z (FUN_1800f32b0's Shift branch has no
+  decoded caller); whether decomp/acbar should be committed (decomp/ is git-ignored).
+- NOT PORTED: Intersection, Midpoint 2 pts, Along, Nearest, Relative, Tangent, Perpendicular overrides; the override lock (_Lock
+  variants); splines / surfaces / solid edges in the overrides; field colours; the combo drop list; Help; "?" / selection cues in the
+  fields; other C-planes / origins.
+
 ## 2026-12-12: int m59 - the last unmerged branches merged (ops-2d, stock-leave, leftovers, mf-picks, hst-linker3d; rg_m59)
 - Merged into master through int-m59 (regress3 + the m58 extra tests + the branches' new oracles): ops-2d (island facing, Start Hole,
   ...), stock-leave (SL-1 / SL-2 and the stock-to-leave ports), leftovers (LT-1, HST page pictures, ps_oracle), mf-picks, hst-linker3d
@@ -5201,3 +5249,20 @@ wo_plane / nc, post_toggle, mp_tplane_rel PASS, xformop_test 40348 / 40352 (as b
 - Open user questions: G0-1 (interim rapid guard), FBM-T refusal (two tools share a number), Mirror with G41/G42, TP-1 left-hand taps, a Mastercam part with an FBM Drill op; GitHub release v0.3.0 or not.
 - Old failures still open: area_tool_recalc (unsteady), gp_newop_seq external golden (Mcam2017 path string), mgs_arrowtop_x9, bbox_cyl_pushpull, ex_save/ex_save_edit, tool 80, planes 36, ui_text 37, cad 3.
 - User warnings: prove out tilted / rotary / trochoidal / Transform programs; rotate copies need turned work offsets; check drill F in older posts.
+
+## 2026-12-16: drilling (branch drill3) and Probing follow-ups
+- Drilling, open: the kind 27 solid-pick record on save (+0x2c8 / +0x2ca, FUN_180067150, sld_assign_pt_idx; such points are saved as plain points with their Z);
+  Change at point (FUN_1800833f0, its dialog). Origin of the CONTROL HORN 'C' records with t 0.92592; whether
+  the depth filter's deletion sets op +0x94.
+- Probing, open: let users extract Renishaw's string table from their own DLL (as with the icons; without it properties cannot be picked from a list);
+  compare the tolerance shape switch with Renishaw; write the material / plane / group name records in a new part's NCI section;
+  Windows check of the Probing Post Tool on our NC (windows_checklist 15 / 17).
+- Toolpaths manager drag, open: other machine groups (in work, OPD-4); Make subgroup / nested groups; tool-row drop (list_op_copy mode 3); copies of Transform /
+  Stock Model / FBM / Trimmed ops.
+- Tests: re-bless planes, ex_save, ex_save_edit, bbox_cyl_pushpull after a look at each; 3 cad_compare failures.
+- DONE 2026-12-16, on master: Probing (prb-ui), gp arc box speed-up (OptiRough TUTORIAL 7 op 5 21.0 -> 7.6 s), drilling (drill3), dialog record kept when the defaults
+  cache is dropped, Pocket "Keep tool down" reaching the engine when ticked. pf_roundtrip.py repaired (364 controls, 0 FAIL) and in regress_par.sh.
+- Page test, open: rt_Contour_25_1111 (Tab edit, grey now) and rt_Dynamic_Mill_5_90007 are no longer walked: check that both are meant to be grey / hidden.
+- Sorting dialog: the two depth filter choices "Use entity at highest / lowest Z depth" are cut off by 3-9 pixels.
+- windows_checklist: an AutoCursor pick on the centre of a circle drawn smaller than 8.7 px in radius gives its 0 degree point (dl_search_fast, drill_sort.md 14):
+  seen in the code only, not in a running Mastercam.

@@ -87,22 +87,22 @@ static int slot_arc_rec(MList *ml, const Gt *g, double z0, double z1, const CamP
     for (int j = 0; j < k; j++) {
         a += s * da; rem -= da;
         ml_line(ml, g->c.x + g->r * cos(a), g->c.y + g->r * sin(a), fabs(rem) * (z0 - z1) / sw + z1, p->feed);
+        ml->r[ml->n - 1].fl = j == 0 ? 2 : j == k - 1 ? 3 : 1;   /* FUN_1802189e0's flags: 1 the first line, 2 the last, 0 between */
     }
     return 1;
 }
 
-/* the ramp of the innermost loop (offset d) from zt down to z, then one loop at z. Returns 1 output, 0 nothing (zt - z <=
-   1e-12), -1 error (err set). *ex / *ey = the end of the last record. */
-static int slot_ramp_exact(const BEnt *e, int n, int left, double d, double nx, double ny, double ang_deg, double z, double zt,
-                           const CamParams *p, double gtol, MList *ml, double *ex, double *ey, char *err, size_t errn) {
+/* the boundary moved inward by d, starting at its start moved d along the normal; d <= 0 = the boundary itself. 0 = failed (warning 0x954) */
+static int slot_offset(const BEnt *e, int n, int left, double d, double nx, double ny, double gtol, Gl *out) {
     Gl B = slot_gl(e, n);
+    if (!(d > 0)) { *out = B; return 1; }
     if (!left) gl_reverse(&B);                                   /* gls_offset: the region on the left (counter-clockwise outer) */
     Gls in = { &B, 1, 1 };
     Gls o = gls_offset(&in, -d, 0.785398, gtol);
     gl_free(&B);
     int best = -1; double ba = 0;
     for (int i = 0; i < o.n; i++) { double a = fabs(gl_area(&o.l[i])); if (!o.l[i].island && o.l[i].n && a > ba) { ba = a; best = i; } }
-    if (best < 0) { gls_free(&o); snprintf(err, errn, "Slot Mill: offset failed (Mastercam warning 0x954)"); return -1; }
+    if (best < 0) { gls_free(&o); return 0; }
     Gl L;
     if (slot_offset_convex(e, n, left, d, ba, &L)) gls_free(&o);  /* exact; starts at e[0].a + d N */
     else {
@@ -110,6 +110,26 @@ static int slot_ramp_exact(const BEnt *e, int n, int left, double d, double nx, 
         if (!left) gl_reverse(&L);
         PV q = pv(e[0].ax + d * nx, e[0].ay + d * ny), pt; int ei = 0; double t = 0; gl_closest(&L, q, &ei, &t, &pt); gl_split_start(&L, ei, t);
     }
+    *out = L; return 1;
+}
+/* a rough / finish loop's records (the ctour of ccomp_pock_from_ctour as FUN_180218410 writes it): the start at the plunge feed, then each
+   line / arc at the feed rate */
+static int slot_loop_ml(const BEnt *e, int n, int left, double d, double nx, double ny, double z, const CamParams *p, double gtol, MList *ml) {
+    Gl L;
+    if (!slot_offset(e, n, left, d, nx, ny, gtol, &L)) return 0;
+    PV q = gt_start(&L.e[0]);
+    ml_line(ml, q.x, q.y, z, p->plunge_feed);
+    for (int i = 0; i < L.n; i++) { const Gt *g = &L.e[i]; q = gt_end(g); if (g->t == 'A') ml_add(ml, 'A', q.x, q.y, g->c.x, g->c.y, g->sw < 0, 0, z, p->feed); else ml_line(ml, q.x, q.y, z, p->feed); }
+    gl_free(&L);
+    return 1;
+}
+
+/* the ramp of the innermost loop (offset d) from zt down to z, then one loop at z. Returns 1 output, 0 nothing (zt - z <=
+   1e-12), -1 error (err set). *ex / *ey = the end of the last record. */
+static int slot_ramp_exact(const BEnt *e, int n, int left, double d, double nx, double ny, double ang_deg, double z, double zt,
+                           const CamParams *p, double gtol, MList *ml, double *ex, double *ey, char *err, size_t errn) {
+    Gl L;
+    if (!slot_offset(e, n, left, d, nx, ny, gtol, &L)) { snprintf(err, errn, "Slot Mill: offset failed (Mastercam warning 0x954)"); return -1; }
     if (!(zt - z > 1e-12)) { gl_free(&L); return 0; }
     Gl R = gl_copy(&L); gl_reverse(&R);
     double tn = tan(ang_deg * 0.01745329251994329), per = gl_len(&R);

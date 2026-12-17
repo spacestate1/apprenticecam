@@ -103,6 +103,7 @@ typedef struct PrbStatement {
     PrbProp *props; int nprops;
     struct PrbStatement *kids; int nkids;   /* children (the header's %d = child list count, FUN_1800d0480(+0xf8)) */
     int gcode;                  /* a G-Code Block (0x12050000, CprgGCodeBlock FUN_1801deaa0): header only, its text in the op's clear lines */
+    char *gcode_text;           /* ... that text (lines joined with CRLF), NULL = none / not read */
 } PrbStatement;
 
 typedef struct PrbLine {
@@ -169,9 +170,13 @@ const char *prb_type_key(uint32_t type);                /* the statement type's 
 const char *prb_type_class(uint32_t type);              /* RTTI class of the type's statement object ("CprgMeasuredPoint"), NULL unknown */
 /* the class's registration of property pid: 1 found (parent / name id / data type set), 0 not registered by the class */
 int prb_prop_reg(uint32_t stype, uint32_t pid, uint32_t *parent, int32_t *name_id, int *dtype);
+/* the class's K-th registered property in registration order (= IrenPropertyCollection's child order, the order the property grid
+   lists: PP_prpPropCollection FUN_180007250 walks GetNextChildProperty). 1 found */
+int prb_prop_reg_item(uint32_t stype, int k, uint32_t *pid, uint32_t *parent, int32_t *name_id, int *dtype);
 /* the unit of a property value (PRB_UNIT_*): LINEAR / POSITION and linear tolerances = length in the statement's unit mode
    (mm when METRIC), ANGLE = degrees; formats/probe.md 3.1.2 */
 int prb_prop_unit(const PrbProp *p);
+int prb_type_prop_unit(uint32_t stype, const PrbProp *p);           /* the same with the statement type (some properties never convert) */
 /* the enum items a class gives property pid (AddEnumItem, slot 51, through the enum-item helpers; formats/probe.md 3.1.2):
    count, the k-th (value, name resource id), the name id of a value (-1 not found) */
 int prb_enum_count(uint32_t stype, uint32_t pid);
@@ -186,6 +191,11 @@ const char *prb_prop_name(uint32_t stype, uint32_t pid);/* the property's name s
 int prb_prop_editable(const PrbProp *p);
 /* TEXT (number / decimal enum value / "x;y;z") written into p->raw as PP_prpPropCollection writes it; 0 ok, -1 refused (err) */
 int prb_prop_set(PrbProp *p, uint32_t stype, const char *text, char *err, size_t errn);
+int prb_prop_set_unit(PrbProp *p, uint32_t stype, int unit_mode, const char *text, char *err, size_t errn);   /* UNIT_MODE = the
+                                                       statement's: an inch length keeps 5 decimals */
+/* SetPropertyString (+0xa0) on a string property whatever its edit flags: for values chosen in a list or a builder (an Update's Feature,
+   a Goto's Label, an If's condition), not typed */
+void prb_prop_set_string(PrbProp *p, const char *text);
 /* the first statement named NAME of op OP_ID (program order), NULL none */
 PrbStatement *prb_find_statement(PrbArchive *a, int32_t op_id, const char *name);
 
@@ -195,12 +205,16 @@ void prb_dump_op(FILE *f, const PrbOp *op, int with_props);
 /* Renishaw's load step on an op's statements: the slot-55 handlers on (0x80, load) + the visibility rules at EndTransaction
    (formats/probe.md 15.6). 0 ok, -1 NOT DECODED (err) */
 int prb_op_renishaw_load(PrbOp *op, char *err, size_t errn);
+/* the same with the whole program A (OP's other ops: an Update may name a feature of another Probe op); use this one */
+int prb_op_renishaw_load2(const PrbArchive *a, PrbOp *op, char *err, size_t errn);
+/* a Plane's normal and centre from its stored values (defined in probe_regen.c, probe_moves.c pmv_plane_geo) */
+int prb_plane_geo(const PrbStatement *s, double n[3], double c[3], char *err, size_t errn);
 /* the PROBE_DATA record body as Mastercam 2017's CProbeInterface::Serialize writes it: OPS = the opcode-150 op ids in the main op
    list's order; every op's text as SaveOperation writes it ("v26"); the database as read (formats/probe.md 15.7). NULL + err */
 uint8_t *prb_record_body(const PrbArchive *a, const int32_t *ops, int nops, size_t *n, char *err, size_t errn);
 
 /* ---- new statements (formats/probe.md 15.8) ---- */
-/* the property line of a new statement of TYPE (Cycle / Point / Arc / Plane / Web-Pocket / Side / End; NULL otherwise) as the class's
+/* the property line of a new statement of TYPE (prb_new_statement_known; NULL otherwise) as the class's
    init + visibility rules make it, unit mode 1 metric / 2 inch; PROBE / PLANE = the program's probe list item 0 name and current plane
    name (Cycle props 9 / 0x28). malloc'd */
 char *prb_default_props_line(uint32_t type, int unit_mode, const char *probe, const char *plane);
@@ -212,10 +226,43 @@ int prb_new_statement(PrbStatement *s, uint32_t type, uint32_t id, const char *n
                       const char *plane, char *err, size_t errn);
 /* the next statement id of the program (FUN_1800d3ba0: largest id + 1, 1 when none) */
 uint32_t prb_new_id(const PrbArchive *a);
-/* a new Web-Pocket's two Side and two End children (FUN_1801382d0; names FUN_18013a7d0), ids FIRST_ID.. */
+/* 1 = prb_new_statement builds TYPE with its defaults: every type of the insert menu but Tool Setting / Custom Macro, and the children */
+int prb_new_statement_known(uint32_t type);
+/* the children Renishaw creates with a statement (Web-Pocket: 2 Side + 2 End; If: Then; Calibration: 8), ids FIRST_ID.. in creation
+   order; nothing for the other types. A Goto's new Label is its neighbour: use prb_insert_statement. 0 ok */
+int prb_new_children(PrbStatement *s, uint32_t first_id, int unit_mode, const char *plane, char *err, size_t errn);
 int prb_new_webpocket_children(PrbStatement *s, uint32_t first_id, int unit_mode, char *err, size_t errn);
+
+/* ---- inserting and renaming (formats/probe_statements.md 4, 5) ----
+   TOP / NTOP = the op's statement list (malloc'd array, may be NULL / 0; pointers into it are invalid afterwards: keep ids). */
+enum { PRB_INSERT_BEFORE = 1, PRB_INSERT_AFTER = 2, PRB_INSERT_CHILD_FIRST = 3, PRB_INSERT_CHILD_LAST = 4 };   /* EprgInsertionLocation */
+typedef struct {
+    const PrbArchive *a;        /* every Probe op of the part (names and ids are program wide); may hold the edited op too, NULL none */
+    int unit_mode;              /* PRB_UNITMODE_* */
+    const char *probe, *plane;  /* the probe list's item 0 name; the current plane's name */
+    double safety;              /* a new Cycle's prop 8, in the unit mode, and */
+    const char *cycle_probe;    /* prop 9 (NULL = probe): what mcprobe FUN_1800115a0 sets */
+} PrbNewCtx;
+/* the Probing dialog's insert command with SEL_ID selected (0 = nothing): mcprobe FUN_1800080a0. Creates the Cycle / If it needs, the
+   fixed children, a Goto's Label. *NEW_ID = the new statement. 0 ok; -1 refused (err) - the list may then hold a new empty parent,
+   as Renishaw's does (an ElseIf refused under a selected If): work on a copy to undo it */
+int prb_insert_statement(PrbStatement **top, int *ntop, const PrbNewCtx *c, uint32_t type, uint32_t sel_id, uint32_t *new_id, char *err, size_t errn);
+/* IprgProgram::CreateStatement: TYPE at REF_ID (0 = the program) / WHERE (PRB_INSERT_*), climbing to a place that takes it */
+int prb_create_statement(PrbStatement **top, int *ntop, const PrbNewCtx *c, uint32_t type, uint32_t ref_id, int where, uint32_t *new_id,
+                         char *err, size_t errn);
+/* CanCreate (class vtable +0x58) of the statement H (NULL = the program) for TYPE at REF_ID / WHERE: the paste / drop rules' test */
+int prb_accepts(const PrbStatement *h, uint32_t type, uint32_t ref_id, int where);
+uint32_t prb_default_parent_type(uint32_t type);        /* IprgProgram::GetDefaultParentType; 0x12000000 = the program */
+/* IprgStatement::SetName: the name rules (1..64 letters / digits / _, no leading digit, accents dropped, "name[index]"), unique in the
+   program (any case); a Web-Pocket's / Calibration's children are renamed with it; for an If / ElseIf NAME = the condition, for a Goto
+   its Label. The statements that name this one keep the old name, as in Renishaw's 2017 code. 0 ok, -1 + Renishaw's message */
+int prb_rename_statement(PrbStatement **top, int *ntop, const PrbArchive *a, uint32_t id, const char *name, char *err, size_t errn);
 /* the whole op text of a new op holding TOP (SaveOperation FUN_1800b0100: header line, "0", "", the RENCDS line), CRLF lines */
 char *prb_new_op_text(const PrbStatement *top, int ntop);
+/* replace the program of OP by TOP / NTOP (taken over; its gcode_text included): the header's statement count, the RENCDS line and the
+   RENGCODE_START sections are written anew, the header's other fields and lines 2 and 3 stay. For an op whose statements were inserted
+   or removed. 0 ok, -1 (err; TOP stays the caller's) */
+int prb_op_set_statements(PrbOp *op, PrbStatement *top, int ntop, char *err, size_t errn);
 
 #ifdef __cplusplus
 }

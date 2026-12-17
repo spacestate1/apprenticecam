@@ -278,6 +278,7 @@ void build_overlay(void) {
             ov_pt(&v, &n, &cap, a, rgb[0], rgb[1], rgb[2]); ov_pt(&v, &n, &cap, c, rgb[0], rgb[1], rgb[2]);
         }
     }
+    drill_overlay(&v, &n, &cap);                        /* the drill points' Draw path (cui_chain.c) */
     sp_overlay(&v, &n, &cap);                           /* the Manual / Automatic spline's nodes (cui_spline.c) */
     sld_overlay(&v, &n, &cap);                          /* the solid selection's highlights (cui_sldchain.c) */
     ds_overlay(&v, &n, &cap);                           /* dyno_surf's arrow on the surface (cui_dsurf.c) */

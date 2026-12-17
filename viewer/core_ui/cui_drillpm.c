@@ -18,13 +18,19 @@
  *   moves: FUN_180084190 removes it, FUN_180082c00 inserts it at index - 1 / + 1; down not past the last row), 25228 "Position insert
  *   arrow after item" (FUN_180086ed0), 25227 "Scroll window so insert arrow is visible" (FUN_180086e20: the arrow selected), Re-Sort 576
  *   (FUN_180087710), the Sort state texts 575 / 577 (FUN_180088460 -> FUN_180070c00), the context menu (FUN_180085770, enable rules
- *   FUN_1800867f0): Add points 10 (FUN_180082e40), Sort options 12 (FUN_180088350), Reverse 13 (FUN_180087f20, see dpm_reverse),
- *   Delete points 14 (FUN_180084350 -> FUN_180074b90 picks). Greyed (NOT PORTED): Reselect all 11, Reselect 1 18, Change at point 19,
- *   Rename 21 (the label edit FUN_180086aa0 rewrites TP +0x116); Expand all 15 / Collapse all 16 / Explode pattern 17 follow the decoded
- *   rules (no pattern items here: greyed).
+ *   FUN_1800867f0): Add points 10 (FUN_180082e40), Reselect all 11 (FUN_180087ec0), Sort options 12 (FUN_180088350), Reverse 13
+ *   (FUN_180087f20, see dpm_reverse), Delete points 14 (FUN_180084350 -> FUN_180074b90 picks), Reselect 1 18 (FUN_180087d90), Rename 21
+ *   (FUN_180087d10, the label edit's end FUN_180086aa0). Greyed (NOT PORTED): Change at point 19 (FUN_1800833f0: its own dialog); Expand all
+ *   15 / Collapse all 16 / Explode pattern 17 follow the decoded rules (no pattern items here: greyed).
  *
  * Every sort is FUN_1800711b0(op, 1, 1): DAT_1804f1868 = -1 (forced), the options' method = op +0x1202, the dispatcher FUN_180076d20
- * sorts when the op has a toolpath (its list entry +0x88 > 0; ours: moves / NCI) - method 0 sorts nothing (its default case). */
+ * sorts when the op has points (its list entry +0x88 = the TP point count, l.77800-77840) - method 0 sorts nothing (its default case).
+ * Point to Point and the cross sorts ask for their start point each time (cui_chain.c drill_sort_start): the dialog waits (busy 5) and
+ * goes on after the click / Esc. As the dialog opens, tp_pt_mgr's FUN_1800711b0(op, 1, 0) (l.82861) sorts when op +0x1202 is not the method of the
+ * session's last sort (DAT_1804f1868, whatever op that was; -1 at first) - see dpm_open. A sort writes the points back at once and does not make the
+ * op dirty (FUN_18006cdc0 -> rewrite_ent_assoc(.., 0), decomp/mccore_dbread.c: no op flag): the new order stays with OK and with the close box, the
+ * toolpath stays the old one until the op is regenerated; OK makes it dirty only by what FUN_18008a9b0 (l.93131) finds: op +0x94, or the sum of the point
+ * records' bytes (FUN_180089d20) another than as the dialog came up - a mere new order has the same sum. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,9 +46,13 @@ int dpm_arrow;                        /* the insert arrow's row (0 .. dpm_n) */
 int dpm_sel = -1;                     /* the tree's selected row (-1 none; dpm_arrow = the arrow) */
 int dpm_opm;                          /* op +0x1202 while the dialog runs (FUN_180088350 writes it) */
 int drill_sort_last;                  /* the drill options +2 (DAT_1804f1812): the last method, Re-Sort's */
-int dpm_busy;                         /* +0x66ba: 1 Delete points picking, 2 the 1140 pick, 3 Add points (the Drill Point Selection), 4 Sort options */
+int dpm_busy;                         /* +0x66ba: 1 Delete points picking, 2 the 1140 pick, 3 Add points (the Drill Point Selection), 4 Sort options,
+                                         5 a sort's start point, 6 the same before the dialog is up (the opening sort) */
+int dpm_single;                       /* DAT_1804f17ed (FUN_180076740): Reselect 1 - the Drill Point Selection ends after one pick */
+static char dpm_sname[41]; static int dpm_snum, dpm_renamed;   /* DAT_1804f1848 (FUN_18007b260): the new point's name; a name changed */
 int dpm_menu_up;                      /* ours: the context menu is open (scripts) */
-static int dpm_changed;               /* the points changed (Mastercam: the TP list written at once, the op dirty) */
+static int dpm_changed;               /* points added, deleted or reversed (Mastercam: the TP list written at once, the op dirty) */
+static int *dpm_q;                    /* the sort's permutation */
 static int dpm_counter = 1;           /* +0x65a0 */
 static char (*dpm_lab)[48];           /* the rows' labels of the last fill */
 static int dpm_nlab;
@@ -70,24 +80,34 @@ const char *dpm_row_text(int r) { int i = row_point(r); return i >= 0 && i < dpm
 static int dpm_ours;                               /* the op is one made here (a CamOp) */
 static int dpm_source(int i, CamOp *out, char *err, size_t errn) {
     for (int k = 0; k < ncamops; k++) if (camops[k]->op_index == i) {
-        CamOp *c = camop_clone(camops[k]->edit ? camops[k]->edit : camops[k]); *out = *c; free(c); return 1; }
+        CamOp *c = camop_clone(camops[k]->edit ? camops[k]->edit : camops[k]); *out = *c; free(c); cam_holes_apply(out); return 1; }
     const CamOp *e = op_dirty_edit(i);
     if (e) { CamOp *c = camop_clone(e); *out = *c; free(c); return 1; }
     return cam_op_from_file(&F, i, out, err, errn);
 }
 static void op_parts_free(CamOp *o) {             /* cam_op_free without the struct (a stack copy) */
     CamOp *c = malloc(sizeof *c); *c = *o; cam_op_free(c); memset(o, 0, sizeof *o); }
-static int dpm_has_path(void) {                   /* FUN_1800711b0: the op's list entry +0x88 > 0 */
-    for (int k = 0; k < ncamops; k++) if (camops[k]->op_index == dpm_op) return camops[k]->nm > 0;
-    return F.ops[dpm_op].npts > 0;
+CamParams dpm_tpl;                                 /* the op's planes (FUN_180072200's op +0x5c0 / +0x578) */
+/* FUN_1800711b0(op, 1, 1): the options' method = op +0x1202, a forced sort with it; NEXT = what comes after it */
+static void (*dpm_next)(void); static double dpm_z0; static int dpm_n0;
+static void dpm_sorted(int r) {
+    dpm_busy = 0;
+    int moved = 0; if (r == 1 && dpm_n == dpm_n0) for (int k = 0; k < dpm_n && !moved; k++) moved = dpm_q[k] != k;
+    if (dpm_n != dpm_n0) { dpm_changed = 1; if (dpm_arrow > dpm_n) dpm_arrow = dpm_n; }   /* the depth filter */
+    if (dpm_n && dpm_h[0].z != dpm_z0) cam_drill_rebase(&dpm_tpl, dpm_h[0].z - dpm_z0);
+    if (moved && !dpm_changed) op_points_order(dpm_op, dpm_q, dpm_h, dpm_n, &dpm_tpl);   /* a changed list goes in at OK / close */
+    overlay_dirty = 1;
+    dpm_next();
 }
-static CamParams dpm_tpl;                          /* the op's planes (FUN_180072200's op +0x5c0 / +0x578) */
-/* FUN_1800711b0(op, 1, 1): the options' method = op +0x1202, a forced sort with it */
-static void dpm_sort711(void) {
-    drill_sort_method = dpm_opm;
-    if (!dpm_has_path() || dpm_opm < 1 || dpm_opm > 16 || dpm_n < 2) return;   /* method 0 / > 0x2d: FUN_180076d20's default (none); 17.. NOT PORTED */
-    double z0 = dpm_h[0].z;
-    if (!drill_sort_holes(dpm_h, dpm_n, dpm_opm, &dpm_tpl)) { dpm_changed = 1; cam_drill_rebase(&dpm_tpl, dpm_h[0].z - z0); }
+static void dpm_sort_m(void (*next)(void), int m) {
+    drill_sort_method = dpm_opm; dpm_next = next; dpm_n0 = dpm_n; dpm_z0 = dpm_n ? dpm_h[0].z : 0;
+    dpm_q = realloc(dpm_q, sizeof *dpm_q * (size_t)(dpm_n + 1)); for (int i = 0; i < dpm_n; i++) dpm_q[i] = i;
+    drill_sort_start(dpm_h, &dpm_n, dpm_q, m, &dpm_tpl, dpm_sorted);
+}
+static void dpm_sort711(void (*next)(void)) { dpm_busy = 5; dpm_sort_m(next, dpm_opm); }
+static void dpm_nothing(void) {}
+static void dpm_opened(void) {                    /* OnInitDialog: fill(-1), FUN_180084e30(this, 1) */
+    dpm_busy = 0; dpm_arrow = dpm_n; dpm_fill(); dpm_sel = dpm_arrow; overlay_dirty = 1;
 }
 
 int dpm_open(int i) {
@@ -101,9 +121,13 @@ int dpm_open(int i) {
     if (dpm_ours) for (int k = 0; k < dpm_n; k++) if (!dpm_h[k].name[0] && dpm_h[k].num <= 0) dpm_h[k].num = k + 1;   /* the save's "Point n" */
     dpm_opm = o.p.drill_sort; drill_sort_method = drill_sort_last = dpm_opm;   /* l.82870-82873 */
     op_parts_free(&o);
-    dpm_counter = 1; dpm_changed = 0; dpm_busy = 0; dpm_menu_up = 0;
-    dpm_arrow = dpm_n; dpm_fill(); dpm_sel = dpm_arrow;   /* OnInitDialog: fill(-1), FUN_180084e30(this, 1) */
-    overlay_dirty = 1;
+    dpm_counter = 1; dpm_changed = 0; dpm_renamed = 0; dpm_single = 0; dpm_busy = 0; dpm_menu_up = 0;
+    dpm_arrow = dpm_n; dpm_sel = -1; overlay_dirty = 1;
+    /* tp_pt_mgr l.82861 FUN_1800711b0(op, 1, 0), not forced: the session's depth filter (l.75800), then the sort when op +0x1202 is not DAT_1804f1868 and the
+       op has points - the start point of a Point to Point / cross sort is asked for before the dialog comes up */
+    dpm_busy = 6;
+    if (dpm_n && drill_sorted_m != dpm_opm) dpm_sort_m(dpm_opened, dpm_opm);
+    else { int m = drill_sorted_m; if (drill_depth > 0) dpm_sort_m(dpm_opened, 0); else dpm_opened(); drill_sorted_m = m; }
     return 1;
 }
 
@@ -130,7 +154,7 @@ void dpm_select(int r) { if (!dpm_busy && r >= 0 && r <= dpm_n) dpm_sel = r; }
 void dpm_resort(void) {                            /* 576 FUN_180087710: last >= 0 -> method = last, FUN_1800711b0(op, 1, 1), refill */
     if (dpm_busy || drill_sort_last < 0) return;
     drill_sort_method = drill_sort_last;
-    dpm_sort711(); dpm_refill(); overlay_dirty = 1;
+    dpm_sort711(dpm_refill);
 }
 
 /* the context menu items' enabled state (FUN_1800867f0 on WM_CONTEXTMENU; formats/drill_point_manager.md 3) */
@@ -139,12 +163,12 @@ int dpm_menu_enabled(int id) {
     int arrow = dpm_sel == dpm_arrow || dpm_sel < 0;
     switch (id) {
     case 10: case 12: case 13: return 1;           /* Add / Sort options / Reverse: the Drill Point Selection is not up (DAT_1804fbe48) */
-    case 11: return 0;                             /* Reselect all: NOT PORTED */
-    case 14: return 1;                             /* Delete points */
+    case 11: case 14: return 1;                    /* Reselect all, Delete points */
+    case 18: case 21: return !arrow;               /* Reselect 1 / Rename: grey on the arrow */
     case 15: case 16: case 17: return 0;           /* Expand / Collapse: no pattern item; Explode: the selected item is no pattern */
-    case 18: case 19: case 21: return 0;           /* Reselect 1 / Change at point / Rename: NOT PORTED (and grey on the arrow) */
+    case 19: return 0;                             /* Change at point: NOT PORTED (a drill, non-multiaxis op; grey on the arrow) */
     }
-    (void)arrow; return 0;
+    return 0;
 }
 const char *dpm_menu_text(int id) {                /* FUN_180085770: mcmillres strings */
     switch (id) { case 10: return "Add points..."; case 11: return "Reselect all"; case 12: return "Sort options..."; case 13: return "Reverse";
@@ -156,26 +180,29 @@ const int DPM_MENU[] = { 10, 11, 12, 13, 0, 14, 0, 15, 16, 17, 0, 18, 19, 0, 21,
 
 /* 12 Sort options (FUN_180088350): point_sort_dialog on the options; then op +0x1202 = the options' method, FUN_1800711b0(op, 1, 1),
    refill; a method > 0 becomes the last one. The dialog is the Drill Point Selection's (core_ui drill_sort_open / drill_sort_ok) */
+static void sort_opts_tail(void) { dpm_refill(); if (drill_sort_method > 0) drill_sort_last = drill_sort_method; }
 static void dpm_sort_options(void) { dpm_busy = 4; drill_sort_open(); }
-void dpm_sort_done(void) {                         /* drill_sort_ok's tail while dpm_busy == 4 */
+void dpm_sort_done(int ok) {                         /* drill_sort_ok's tail while dpm_busy == 4 */
     if (dpm_busy != 4) return;
-    dpm_busy = 0; drill_sort_changed = 0;
+    dpm_busy = 0;
+    (void)ok;                                          /* Cancel only puts the options back (FUN_1801f6da0): the rest of FUN_180088350 runs all the same */
     dpm_opm = drill_sort_method;
-    dpm_sort711(); dpm_refill();
-    if (drill_sort_method > 0) drill_sort_last = drill_sort_method;
-    overlay_dirty = 1;
+    dpm_sort711(sort_opts_tail);
 }
 /* 13 Reverse (FUN_180087f20): FUN_1800711b0(op, 1, 1); FUN_180077290 reverses the list (with a method on: message 2386 "Point sorting
-   turned OFF" / 2289, options method = 0, DAT_1804f1868 = 0xffff), the op dirty; FUN_1800711b0(op, 1, 1) again. With op +0x1202 = 0 both
-   sorts do nothing: ported. With a method the second call reloads op +0x1202 (FUN_180088350 is its only writer here) and sorts again;
-   whether FUN_18006cdc0 (the TP list write) changes op +0x1202 is NOT DECODED: refused (TAP-5) */
+   turned OFF" / 2289, the options' method = 0, DAT_1804f1868 = 0xffff), the op dirty; FUN_1800711b0(op, 1, 1) again. That call loads the
+   options' method from op +0x1202 once more (l.75790-75799), which nothing here cleared: the TP list writes FUN_18006cdc0 / FUN_180071a70
+   rewrite the points' records only, FUN_180088350 is the one writer of op +0x1202. So with a method on, Mastercam sorts the reversed list
+   again and the points come out sorted (only ties turn round); a start-point method asks for its start twice. */
+static void reverse_mid(void) {
+    for (int a = 0, b = dpm_n - 1; a < b; a++, b--) { Hole t = dpm_h[a]; dpm_h[a] = dpm_h[b]; dpm_h[b] = t; }
+    if (dpm_n > 1) { dpm_changed = 1; cam_drill_rebase(&dpm_tpl, dpm_h[0].z - dpm_h[dpm_n - 1].z); }
+    if (drill_sort_method > 0) snprintf(cam_msg, sizeof cam_msg, "Point sorting turned OFF");   /* 2386 (a message box there) */
+    dpm_sort711(dpm_refill);
+}
 int dpm_reverse(void) {
     if (dpm_busy) return 0;
-    if (dpm_opm != 0) { snprintf(cam_msg, sizeof cam_msg, "Reverse with point sorting on: NOT DECODED (whether the op's sort method is turned off before the re-sort, FUN_18006cdc0)"); return 0; }
-    double z0 = dpm_n ? dpm_h[0].z : 0;
-    for (int a = 0, b = dpm_n - 1; a < b; a++, b--) { Hole t = dpm_h[a]; dpm_h[a] = dpm_h[b]; dpm_h[b] = t; }
-    if (dpm_n > 1) { dpm_changed = 1; cam_drill_rebase(&dpm_tpl, dpm_h[0].z - z0); }
-    dpm_refill(); overlay_dirty = 1;
+    dpm_sort711(reverse_mid);
     return 1;
 }
 /* 14 Delete points (FUN_180084350): busy; FUN_180074b90(op, 0, ..): get_event picks (prompt 2380 "Select points to delete, <ESC> to
@@ -183,7 +210,7 @@ int dpm_reverse(void) {
 static void dpm_delete_begin(void) { dpm_busy = 1; snprintf(cam_msg, sizeof cam_msg, "Select points to delete, <ESC> to quit"); }
 static void dpm_delete_end(void) {
     dpm_busy = 0; cam_msg[0] = 0;
-    dpm_sort711(); dpm_refill(); overlay_dirty = 1;
+    dpm_sort711(dpm_refill);
 }
 /* FUN_180075e50: the point nearest the click on screen (world_to_2d in the graphics view) within sel_dist (ours: the aperture in pixels) */
 static int dpm_nearest(float mx, float my) {
@@ -215,7 +242,10 @@ int dpm_escape(void) {                            /* Esc while picking: the pick
     if (dpm_op < 0) return 0;
     if (dpm_busy == 1) { dpm_delete_end(); return 1; }
     if (dpm_busy == 2) { dpm_busy = 0; cam_msg[0] = 0; return 1; }
-    if (dpm_busy == 3) { dpm_busy = 0; ncholes = 0; cam_mode = 0; cam_clear_selection(); return 1; }
+    if (drill_start_escape()) return 1;            /* a sort's start point: not sorted */
+    if (dpm_busy == 3) {                           /* Add points cancelled: FUN_180082e40 skips the fill (the labels stay as they are) but sorts all the same (l.88186) */
+        dpm_busy = 0; dpm_single = 0; ncholes = 0; cam_mode = 0; cam_clear_selection(); show_drill_sort = 0;
+        dpm_sort711(dpm_nothing); return 1; }
     return 0;
 }
 void dpm_pick_begin(void) { if (!dpm_busy) { dpm_busy = 2; snprintf(cam_msg, sizeof cam_msg, "Select point"); } }   /* 1140 (2281) */
@@ -225,10 +255,13 @@ void dpm_pick_begin(void) { if (!dpm_busy) { dpm_busy = 2; snprintf(cam_msg, siz
    which sorts every point with op +0x1202 when it is on (the options' method is reloaded from the op) */
 static void dpm_add_begin(void) {
     if (drill_sort_method != 0) { drill_sort_last = drill_sort_method; drill_sort_method = 0; }
-    dpm_busy = 3; ncholes = 0;
+    dpm_busy = 3; ncholes = 0; show_drill_sort = 0;
     cam_mode = CAM_DRILL; show_params = 0; chain_win_new = 1; cam_clear_selection();
     snprintf(chain_prompt, sizeof chain_prompt, "%s", "");
 }
+/* the tree after FUN_180082e40: FUN_180085bf0 fills it (the Drill Point Selection has sorted the stored list by then, FUN_180073610 case 0x13 ->
+   FUN_1800711b0), so the rows show the sorted order; the arrow after as many rows as were added */
+static void add_tail(void) { dpm_fill(); dpm_sel = -1; overlay_dirty = 1; }
 /* drill_ok while dpm_busy == 3: the picks go in at the arrow */
 int dpm_add_done(void) {
     if (dpm_op < 0 || dpm_busy != 3) return 0;
@@ -238,18 +271,43 @@ int dpm_add_done(void) {
         dpm_h = realloc(dpm_h, sizeof(Hole) * (dpm_n + k + 64));
         memmove(dpm_h + dpm_arrow + k, dpm_h + dpm_arrow, sizeof(Hole) * (dpm_n - dpm_arrow));
         memcpy(dpm_h + dpm_arrow, choles, sizeof(Hole) * k);
-        if (dpm_ours) {                               /* the save's "Point n" for the new points: after the highest number (ours, see dpm_fill) */
+        if (dpm_single && k == 1) { memcpy(dpm_h[dpm_arrow].name, dpm_sname, sizeof dpm_sname); dpm_h[dpm_arrow].num = dpm_snum; }
+        else if (dpm_ours) {                               /* the save's "Point n" for the new points: after the highest number (ours, see dpm_fill) */
             int mx = 0; for (int j = 0; j < dpm_n + k; j++) if (dpm_h[j].num > mx) mx = dpm_h[j].num;
             for (int j = 0; j < k; j++) dpm_h[dpm_arrow + j].num = ++mx; }
         dpm_n += k; dpm_arrow += k; dpm_changed = 1;
         if (dpm_h[0].z != z0) cam_drill_rebase(&dpm_tpl, dpm_h[0].z - z0);
     }
-    ncholes = 0; cam_mode = 0; cam_clear_selection(); dpm_busy = 0; drill_sort_changed = 0; show_drill_sort = 0;
-    dpm_fill(); dpm_sort711();
-    dpm_fill(); dpm_sel = -1;   /* ours: FUN_180082e40 does not fill the tree after its sort (the list shows the points as inserted, the arrow
-                                   after them: FUN_180085bf0(this, added + arrow)); here the list is filled with the sorted order (TAP-4) */
-    overlay_dirty = 1;
+    dpm_single = 0;
+    ncholes = 0; cam_mode = 0; cam_clear_selection(); dpm_busy = 0; show_drill_sort = 0;
+    dpm_fill(); dpm_sort711(add_tail);
     return 1;
+}
+/* 11 Reselect all (FUN_180087ec0): FUN_180083780 deletes every point, then Add points */
+static void dpm_reselect_all(void) {
+    if (dpm_n) dpm_changed = 1;
+    dpm_n = 0; dpm_refill(); dpm_sel = dpm_arrow; overlay_dirty = 1;
+    dpm_add_begin();
+}
+/* 18 Reselect 1 (FUN_180087d90): the selected item deleted (FUN_180084430: its sorts run with DAT_18043ed30 = 0 - point_proc_assoc asks for
+   nothing, so a method with a start point does not sort there), the insert arrow at its place (FUN_180082c00), then Add points for one pick
+   (DAT_1804f17ed = 1: OnManualPb l.93888 posts OK after it), the new point with the old one's name (FUN_18007b260) */
+static void dpm_reselect_one(void) {
+    int i = row_point(dpm_sel), at = dpm_sel; if (i < 0) return;
+    double z0 = dpm_h[0].z;
+    snprintf(dpm_sname, sizeof dpm_sname, "%s", dpm_h[i].name); dpm_snum = dpm_h[i].num;
+    memmove(dpm_h + i, dpm_h + i + 1, sizeof(Hole) * (dpm_n - i - 1)); dpm_n--; dpm_changed = 1;
+    if (dpm_n && dpm_h[0].z != z0) cam_drill_rebase(&dpm_tpl, dpm_h[0].z - z0);
+    if (!drill_sort_needs_start(dpm_opm)) dpm_sort711(dpm_nothing);
+    dpm_refill(); dpm_arrow = at < dpm_n ? at : dpm_n; dpm_sel = dpm_arrow; dpm_single = 1;
+    dpm_add_begin();
+}
+/* 21 Rename (FUN_180087d10: TVM_EDITLABEL on the selected item; FUN_180086aa0 = TVN_ENDLABELEDIT: an empty text changes nothing, the text cut
+   at 0x28 characters, TP +0x116 rewritten: 0x28 bytes with the end zero). The op is not made dirty */
+void dpm_rename(int r, const char *t) {
+    int i = r >= 0 && r <= dpm_n ? row_point(r) : -1; if (i < 0 || dpm_busy || !t || !*t) return;
+    snprintf(dpm_h[i].name, 40, "%s", t); dpm_renamed = 1;
+    if (i < dpm_nlab) snprintf(dpm_lab[i], sizeof dpm_lab[i], "%.40s", t);
 }
 
 void dpm_menu(int id) {
@@ -257,6 +315,8 @@ void dpm_menu(int id) {
     if (!dpm_menu_enabled(id)) return;
     switch (id) {
     case 10: dpm_add_begin(); break;
+    case 11: dpm_reselect_all(); break;
+    case 18: dpm_reselect_one(); break;
     case 12: dpm_sort_options(); break;
     case 13: dpm_reverse(); break;
     case 14: dpm_delete_begin(); break;
@@ -268,9 +328,15 @@ void dpm_menu(int id) {
    l.82946-82952). A changed list or method: the op dirty (+0x94, l.82878-82881 / FUN_180087f20 / mark_op_dependents) */
 void dpm_close(int ok) {
     if (dpm_op < 0) return;
-    if (dpm_busy) dpm_escape();
-    int i = dpm_op, method_changed = ok && drill_sort_method != dpm_tpl.drill_sort;
-    if (dpm_changed || method_changed) {
+    while (dpm_busy && dpm_escape()) {}
+    int i = dpm_op, method_changed = drill_sort_method != dpm_tpl.drill_sort;   /* l.82877-82880: the op dirty also with the close box, the method then the old one */
+    if (method_changed) drill_sorted_m = -1;       /* DAT_1804f1868 = 0xffff */
+    if (dpm_renamed && !dpm_changed && !method_changed)   /* names only: an op made here keeps its toolpath */
+        for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i && !camops[j]->edit && camops[j]->nholes == dpm_n) {
+            int *at = malloc(sizeof *at * (size_t)(dpm_n + 1)); cam_holes_place(camops[j], at);
+            for (int q = 0; q < dpm_n; q++) { Hole *d = &camops[j]->holes[at[q]]; int od = d->ord; *d = dpm_h[q]; d->ord = od; }
+            free(at); dpm_renamed = 0; }
+    if (dpm_changed || method_changed || dpm_renamed) {
         CamOp o; char err[200];
         if (dpm_source(i, &o, err, sizeof err)) {
             free(o.holes); o.holes = malloc(sizeof(Hole) * (dpm_n ? dpm_n : 1)); memcpy(o.holes, dpm_h, sizeof(Hole) * dpm_n); o.nholes = dpm_n;
@@ -318,6 +384,7 @@ int cui_dpm_script(const char *st, const char *arg) {
     else if (!strcmp(st, "dpmresort")) dpm_resort();
     else if (!strcmp(st, "dpmmenu")) dpm_menu_up = dpm_op >= 0;
     else if (!strcmp(st, "dpmact") && arg) dpm_menu(atoi(arg));
+    else if (!strcmp(st, "dpmrename") && arg) dpm_rename(dpm_sel, arg);       /* dpmrename:TEXT - the selected row's label edit ended */
     else if (!strcmp(st, "dpmpick")) dpm_pick_begin();
     else if (!strcmp(st, "dpmesc")) dpm_escape();
     else if (!strcmp(st, "dpmok")) dpm_close(1);

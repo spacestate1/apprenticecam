@@ -4455,6 +4455,7 @@ int geo_click(float mx, float my, const double w[3], int ctrl) {
     }
     if (geo_cmd == G_CEDGEA && !ce_built && geo_face_refused(mx, my, pick_entity(mx, my))) return 1;   /* select_ents mask 0x10100 with allow_solid_surfaces (FUN_1802c4f10): solids and faces, not here */
     if (!(geo_cmd && geo_need())) return 0;
+    if (acb_ov && geo_need() == 'p' && acb_ov_click(mx, my, w)) return 1;   /* an AutoCursor override's pick runs (FUN_18028ab90, cui_acbar.c) */
     if (geo_cmd == G_CEDGE1) {                            /* FUN_1802a2940: get_event 0x1000c00a | 0x100: the surface first [the two events' order is get_event's, NOT DECODED, as Line Normal], else a solid edge (0x4000) */
         int e0 = pick_entity(mx, my), si, ei; V3 q = { w[0], w[1], w[2] };
         if (e0 >= 0 && F.ents[e0].type == E_SURF) { geo_take(e0, q); return 1; }
@@ -4496,6 +4497,7 @@ int geo_click(float mx, float my, const double w[3], int ctrl) {
         if (!sn) sn = geo_ang_snap(&p, an, geo_rb_type(), ctrl) ? -1 : 0;   /* angular only when nothing snapped (fast_data[9] == 0) */
         if (getenv("MCAMUI_SNAP_DEBUG")) fprintf(stderr, "snap: click %.3f,%.3f -> %.3f,%.3f kind=%d (anchor %d)\n", w[0], w[1], p.x, p.y, sn ? geo_snap_kind : 0, an != NULL);
         if (!cfg_constr_3d) p.z = constr_depth;           /* 2D construction: every point at the depth (cui_attr.c) */
+        if (acb_click_point(&p)) { geo_snap_ent = 0; geo_snapped = 0; }   /* the AutoCursor bar's locks (FUN_1804e27d0: 'K' = get_AC_point's point), save_AC_fast_point (cui_acbar.c) */
         geo_point(p); }
     else geo_take(pick_entity(mx, my), p);
     return 1;
@@ -4571,6 +4573,7 @@ void geo_cursor_update(const double raw[3], int ctrl, int mouse_snapped) {
     geo_snap_ptr_off();
     int ang = !geo_snap_ent && geo_ang_snap(&geo_cursor, an, geo_rb_type(), ctrl);
     geo_snapped = geo_snap_ent || ang || mouse_snapped; geo_cursor_ok = 1; overlay_dirty = 1;
+    if (geo_need() == 'p') acb_move(&geo_cursor);         /* update_AC_point; the rubber band to the locked point (FUN_1804df190, cui_acbar.c) */
     if (geo_cmd == G_LINE && geo_npick == 1 && geo_lt_e[0] >= 0 && !geo_lt_cand) geo_lt_move(geo_cursor);
     geo_apolar_rb(geo_cursor);
     if (geo_cmd == G_RECT && geo_npick == 1) {           /* the rectangle rubber band (type 2) after the first corner */
@@ -4584,10 +4587,10 @@ void geo_cursor_update(const double raw[3], int ctrl, int mouse_snapped) {
     }
 }
 /* Temporary Midpoints capture key 'N' (opmanres string 360 "Temporary Midpoi&nts" -> the letter after '&',
-   FUN_1800f44f0 decomp/mastercam_acpk.c; Alt / Ctrl / Shift all up, FUN_1800f73c0 - the UI checks the keys); gated on
-   the mode checkbox here (the original's power-keys flag 362 is not ported). 1 = taken */
+   FUN_1800f44f0 decomp/mastercam_acpk.c; Alt / Ctrl / Shift all up, FUN_1800f73c0 - the UI checks the keys); FUN_1800f73c0 reaches it
+   only in its power-key branch, with fast_data[0xb] (ac_power_keys, cui_acbar.c); gated on the mode checkbox too. 1 = taken */
 int geo_tmid_key(void) {
-    if (!(geo_cmd && geo_need() == 'p' && ac_snap[ACS_TMID])) return 0;
+    if (!(geo_cmd && geo_need() == 'p' && ac_snap[ACS_TMID] && ac_power_keys)) return 0;
     ac_tmid_capture(geo_cursor_ok ? &geo_cursor : NULL);
     return 1;
 }

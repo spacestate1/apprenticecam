@@ -134,29 +134,38 @@ static int vtc_rectify(Vtc *v, short p1, short p2, double force, double tool, in
 enum { TL_FIRST = 0x1, TL_FIRSTUSE = 0x2, TL_SAME = 0x10, TL_CHANGE = 0x100, TL_LASTPRB = 0x1000, TL_LASTCHG = 0x2000,
        TL_LAST = 0x10000, TL_LASTOFKIND = 0x20000, TL_STD = 0x10000000, TL_PROBE = 0x20000000 };
 
-static int tl_seen(Nci *N, double t)            /* FUN_180157620 (standard map +0x10): 1 = the tool was in the map */
+static int tl_seen(Nci *N, double t, int probe)  /* FUN_180157620 (map +0x48 probe / +0x10 standard): 1 = the tool was in the map */
 {
-    for (int i = 0; i < N->tl.ndist; i++) if (N->tl.dist[i] == t) return 1;
-    N->tl.dist = realloc(N->tl.dist, (size_t)(N->tl.ndist + 1) * sizeof *N->tl.dist);
-    N->tl.dist[N->tl.ndist++] = t;
+    double **d = probe ? &N->tl.distp : &N->tl.dist; int *n = probe ? &N->tl.ndistp : &N->tl.ndist;
+    for (int i = 0; i < *n; i++) if ((*d)[i] == t) return 1;
+    *d = realloc(*d, (size_t)(*n + 1) * sizeof **d);
+    (*d)[(*n)++] = t;
     return 0;
 }
-/* FUN_180156ef0 -> FUN_180157190(pos, 0) -> FUN_180157490 (standard tools only) */
+/* FUN_180157fa0: do the first / next / last tool queries count probe tools too */
+static int tl_probe(Nci *N) { unsigned o = N->r->probe_opt; return prb_on(N) && (o & (4u | 0x400000u | 0x800000u)) != 0; }
+/* FUN_180156ef0 -> FUN_180157190(pos, 0) -> FUN_180157490. The entry's probe byte (+0xc) = the list's +0xf8 (1 between a 1042 and its
+   1043, N->pr.f8) */
 static void tl_add(Nci *N, double tool, int rec)
 {
     int i = N->tl.n;
     N->tl.tool = realloc(N->tl.tool, (size_t)(i + 1) * sizeof *N->tl.tool);
     N->tl.fl = realloc(N->tl.fl, (size_t)(i + 1) * sizeof *N->tl.fl);
-    unsigned f = TL_STD;
+    int probe = N->pr.f8 != 0;
+    unsigned f = probe ? TL_PROBE : TL_STD;
     if (!N->tl.f9) f |= TL_FIRST;
-    int seen = tl_seen(N, tool);
-    if (!seen && N->tl.e4 == -1) f |= TL_FIRSTUSE;
-    if (N->tl.e4 >= 0) {
+    int seen = tl_seen(N, tool, probe);
+    if (!seen && ((probe && N->tl.e8 == -1) || N->tl.e4 == -1)) f |= TL_FIRSTUSE;
+    if (probe) {
+        if (i - 1 == N->tl.e8 && N->tl.e8 >= 0 && N->tl.tool[N->tl.e8] == tool) f |= TL_SAME;
+        else if (i >= 1) { f |= TL_CHANGE; N->tl.f4 = i; }
+        N->tl.e8 = i;
+    } else if (N->tl.e4 >= 0) {
         if (N->tl.tool[N->tl.e4] == tool) f |= TL_SAME;
         else { f |= TL_CHANGE; N->tl.ec = i; }
         if (i - 1 == N->tl.e8 && N->tl.e8 >= 0) { f |= 0x200; N->tl.f0 = i; }
     }
-    N->tl.e4 = i;
+    if (!probe) N->tl.e4 = i;
     N->tl.tool[i] = tool;
     N->tl.fl[i] = f;
     N->rec[rec].tl = i;                          /* map +0xa8: file position -> index */
@@ -194,7 +203,9 @@ static int tl_past(Nci *N, int idx)                       /* FUN_180157b30 */
     if (idx < 0) return -1;
     return idx > N->tl.n - 1;
 }
-/* FUN_180157fe0: query mode (jump table @0x18015830c); probe = FUN_180157fa0 (0 here). returns value != -1 */
+/* FUN_180157fe0: query mode (jump table @0x18015830c); probe = tl_probe (GetNextTool,
+   the finish step) or PostSupportsProbe (t_list). Mode 9 with probe = 1 searches TL_LASTPRB, which nothing in mcpost.dll sets (the only
+   `or 0x1000` of the DLL: probe comment flags, +0x1150 / +0x1154, 0xbe4, 0x289c): always -1, as Mastercam. returns value != -1 */
 static int tl_query(Nci *N, int mode, int *idx, int probe, unsigned *fo, double *out)
 {
     double v = -1.0;
@@ -221,9 +232,9 @@ static int tl_query(Nci *N, int mode, int *idx, int probe, unsigned *fo, double 
         return *out != -1.0;
     case 10: *idx = N->tl.n - 1; v = tl_back(N, idx, 0x10002000u, fo); break;
     case 11: if (!probe) return 0; *idx = N->tl.n - 1; v = tl_back(N, idx, 0x20002000u, fo); break;
-    case 12: v = (double)0 + (double)N->tl.ndist; break;          /* +0x60 (probe map) + +0x28 (standard map) */
+    case 12: v = (double)N->tl.ndistp + (double)N->tl.ndist; break;          /* +0x60 (probe map) + +0x28 (standard map) */
     case 13: v = (double)N->tl.ndist; break;
-    case 14: if (!probe) return 0; v = 0.0; break;
+    case 14: if (!probe) return 0; v = (double)N->tl.ndistp; break;
     case 15:
         if (N->tl.curpos < 0 || N->tl.curpos >= N->nrec || N->rec[N->tl.curpos].tl < 0) { *out = -1.0; return 0; }
         *idx = N->rec[N->tl.curpos].tl;
@@ -246,10 +257,10 @@ static void tl_finish(Nci *N)
         N->tl.fl[N->tl.n - 1] |= TL_LAST;
         if (N->tl.e4 >= 0) N->tl.fl[N->tl.e4] |= TL_LASTOFKIND;
         if (N->tl.e8 >= 0) N->tl.fl[N->tl.e8] |= TL_LASTOFKIND;
-        int idx = 0; unsigned fo = 0;
-        if (!tl_query(N, 0, &idx, 0, &fo, &first)) first = 0;
-        if (!tl_query(N, 9, &idx, 0, &fo, &last)) last = 0;
-        if (!tl_query(N, 12, &idx, 0, &fo, &ntools)) ntools = 0;
+        int idx = 0, pr = tl_probe(N); unsigned fo = 0;
+        if (!tl_query(N, 0, &idx, pr, &fo, &first)) first = 0;
+        if (!tl_query(N, 9, &idx, pr, &fo, &last)) last = 0;
+        if (!tl_query(N, 12, &idx, pr, &fo, &ntools)) ntools = 0;
     }
     V("first_tool$") = first;
     V("last_tool$") = last;
@@ -263,7 +274,7 @@ static void tl_finish(Nci *N)
    table is built), force = the last 1020's force_tlchg$ field (12th),
    tool = t (or 1016 lstation when uselstation$ != 0 and not wire). The read loop then takes the tool change gcode and
    flag +0x30 from that record (ReadNciData -> UpdateToolChangeFromTooltable). Records inside a probe block (1042 ..
-   1043) are not skipped here - NOT DECODED: probing. The first record's axis combination (strt_tooltable +0x38 =
+   1043) are added too, as probe entries (tl_add). The first record's axis combination (strt_tooltable +0x38 =
    CPostGcode950 +0x38 = the 950's 4th field, objdump of ReadParametersFromString @1800a4290) goes to MpRun.axcombo. Must run after read_all, before OverrideInitializeFromMDandCD. */
 static void build_tool_table(Nci *N)
 {
@@ -314,12 +325,12 @@ static void get_next_tool(Nci *N)
     V("ttblend$") = 0.0;
     int idx = N->rec[N->cur].tl, i0 = idx;
     if (idx < 0) { V("ttblend$") = 1.0; return; }
-    unsigned fo = 0;
-    if (!tl_query(N, 3, &idx, 0, &fo, VR(N->r, "next_t$", 0)) && tl_past(N, idx) == 1) {
+    unsigned fo = 0; int pr = tl_probe(N);
+    if (!tl_query(N, 3, &idx, pr, &fo, VR(N->r, "next_t$", 0)) && tl_past(N, idx) == 1) {
         V("next_t$") = V("last_tool$");
     } else {
         idx = i0;
-        if (tl_query(N, 6, &idx, 0, &fo, VR(N->r, "next_tool$", 0))) return;
+        if (tl_query(N, 6, &idx, pr, &fo, VR(N->r, "next_tool$", 0))) return;
         if (tl_past(N, idx) != 1) return;
     }
     V("next_tool$") = V("first_tool$");
@@ -334,20 +345,20 @@ int mp_nci_t_list(MpRun *r, int mode, int has_idx, int *idx, int *set_idx, doubl
     *status = -1.0; *value = -1.0; *set_idx = 0;
     if (!N || N->tl.n == 0) return 1;
     if (!has_idx || (unsigned)mode <= 2) *idx = 0;
-    unsigned fo = 0;
-    tl_query(N, mode, idx, 0, &fo, value);
+    unsigned fo = 0; int pr = prb_on(N);                  /* PostSupportsProbe (l.80217 / 80232) */
+    tl_query(N, mode, idx, pr, &fo, value);
     if (mode < 12 || (14 < mode && mode != 15)) {
         if (*value == -1.0) {
             int p = tl_past(N, *idx);
             if (p == -1) *status = -3.0;
             else if (p == 1) *status = -2.0;
         } else {
-            /* FUN_180156dd0 (probe = 0) */
-            double s = 0.0;
-            if (fo & 1) s = 1.0; else if (fo & 2) s = 2.0;
-            if (fo & 0x100) s += 10.0; else if (fo & 0x200) s += 20.0;
-            if (fo & 0x1000) s += 100.0; else if (fo & 0x2000) s += 200.0;
-            if (fo & 0x10000) s += 1000.0; else if (fo & 0x20000) s += 2000.0;
+            /* FUN_180156dd0 (disassembly 0x180156dd0: with probe the second code of each digit is 1, not 2) */
+            double s = 0.0, two = pr ? 1.0 : 2.0;
+            if (fo & 1) s = 1.0; else if (fo & 2) s = two;
+            if (fo & 0x100) s += 10.0; else if (fo & 0x200) s += 10.0 * two;
+            if (fo & 0x1000) s += 100.0; else if (fo & 0x2000) s += 100.0 * two;
+            if (fo & 0x10000) s += 1000.0; else if (fo & 0x20000) s += 1000.0 * two;
             if (fo & 0x20000000) s += 100000.0;
             *status = s;
         }

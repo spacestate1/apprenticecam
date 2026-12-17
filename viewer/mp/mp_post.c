@@ -28,7 +28,9 @@ static int post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsg
     FILE *nci = tmpfile();
     if (!nci) { mp_post_free(p); snprintf(err, errn, "cannot create a temporary NCI file"); return 0; }
     MpNciStats st; memset(&st, 0, sizeof st);
-    MpNciEnv ne; mp_nci_env_default(&ne, f); ne.rec_path = q->rec_path; ne.tap_pitch_read = mp_nci_post_reads_tap_pitch(q->pst_path);
+    MpNciEnv ne; mp_nci_env_default(&ne, f); ne.rec_path = q->rec_path;
+    ne.probe_stage1 = 1;                                /* PRB-8: Probe ops are written as stage 1 (formats/probe_posttool.md 6) */
+    ne.tap_pitch_read = mp_nci_post_reads_tap_pitch(q->pst_path);
     if (!mp_nci_write_part_env(f, &ne, q->ops, q->nops, nci, &st, stderr, e2, sizeof e2)) {
         fclose(nci); mp_post_free(p); snprintf(err, errn, "NCI: %s", e2); return 0; }
     if (st.skipped) {                                   /* never a program with an operation left out or cut short */

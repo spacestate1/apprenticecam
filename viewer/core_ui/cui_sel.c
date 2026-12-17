@@ -145,6 +145,7 @@ int srf_pick_active;
    PMESH_ID 0x100000 - formats/surface_selection.md 1.4) take surfaces and no wireframe: pick_entity_surf */
 int pick_surfs_ok(void) { return srf_pick_active || xf_selecting() || geo_cmd == G_X2NURBS || drv_pick || (!cam_mode && !geo_cmd && !geo_chaining && !ex_mode && !sld_mode && !analyze_pick && !st_pick); }
 static int pick_only_surf;
+int pick_type_mask;                                  /* 0 = any; else only the entity types whose E_ bit is set */
 int pick_entity_surf(float mx, float my) { pick_only_surf = 1; int e = pick_entity(mx, my); pick_only_surf = 0; return e >= 0 && F.ents[e].type == E_SURF ? e : -1; }
 /* solids (SOLID_ID 0x10000) in the mask: with shading on (MayBeHidden(3): render_cfg 3 / 4 opaque) select_ent_univ first calls
    FUN_180207a70 (decomp/mastercam_selpre.c, "SelectFace"): the shaded surface hit (gl_Hit_Surfs, mask 0x100), then the solid under
@@ -175,6 +176,7 @@ int pick_entity(float mx, float my) {
         const Ent *en = &F.ents[e]; if (dl_skip(en)) continue;
         if (cmask && !cam_chain_mask_pick_ok(en, 1)) continue;
         if (pick_only_surf && en->type != E_SURF) continue;
+        if (pick_type_mask && !(en->type & pick_type_mask)) continue;   /* a selection mask of entity types (cui_acbar.c acb_ov_click) */
         if (en->type == E_MESH) {                         /* FUN_180205380 (shading off): the box first, then each triangle's three edges
                                                              projected (FUN_180204f40: dist_to_finite_line), the nearest */
             if (shaded || !surfs || !mesh_pickable(en)) continue;

@@ -31,6 +31,14 @@ static void unconv(PmvStmt *d)
     free(d->kids); free(d->props);
 }
 
+int prb_plane_geo(const PrbStatement *s, double n[3], double c[3], char *err, size_t errn)   /* probe_data.h */
+{
+    PmvStmt t; conv(s, &t);
+    int rc = pmv_plane_geo(&t, s->unit_mode == PRB_UNITMODE_IMPERIAL, n, c, err, errn);
+    unconv(&t);
+    return rc;
+}
+
 /* the database's probe lines (a line starting with '~' = the probe's property line, IrenPropertyCollection format, prb_props_parse):
    property 2 = ProbeType (pdb CpdbProbe::get_ProbeType FUN_18002d230 -> FUN_180024830). One probe -> its type; none -> 0; several ->
    -(count) (picking the Cycle's probe by its name, prop 9, is not done here) */
@@ -54,8 +62,9 @@ static int db_probe_type(const uint8_t *db, uint32_t n)
     return np > 1 ? -np : type;
 }
 
-/* the database's tip lines: a line ending in '%' holding ';' = '%'-separated "%X;%g;..." records (tools/probe_moves_input.py tips) */
-static int db_tips(const uint8_t *db, uint32_t n, PmvTip **tips)
+/* the database is metric; an inch program gets its tips / 25.4 (pdb CpdbProbe::GetProbeProfile FUN_18002d7a0: unit mode 2 -> FUN_180054e30).
+   The database's tip lines: a line ending in '%' holding ';' = '%'-separated "%X;%g;..." records (tools/probe_moves_input.py tips) */
+static int db_tips(const uint8_t *db, uint32_t n, int inch, PmvTip **tips)
 {
     int nt = 0, cap = 0; *tips = NULL;
     uint32_t a = 0;
@@ -72,7 +81,7 @@ static int db_tips(const uint8_t *db, uint32_t n, PmvTip **tips)
                     if (s1) {
                         if (nt == cap) { cap = cap ? cap * 2 : 8; *tips = realloc(*tips, sizeof **tips * (size_t)cap); }
                         (*tips)[nt].id = (int)strtol(buf, NULL, 16);
-                        (*tips)[nt].radius = strtod(s1 + 1, NULL);
+                        (*tips)[nt].radius = strtod(s1 + 1, NULL) / (inch ? 25.4 : 1.0);
                         nt++;
                     }
                 }
@@ -82,6 +91,26 @@ static int db_tips(const uint8_t *db, uint32_t n, PmvTip **tips)
         a = b; while (a < n && (db[a] == '\r' || db[a] == '\n')) a++;
     }
     return nt;
+}
+
+int prb_statement_validate(const PrbArchive *a, const PrbStatement *s, const PrbStatement *up, const PrbStatement *cycle, const PmvSink *sink,
+                           char *err, size_t errn)
+{
+    PmvStmt t, u, c; PmvTip *tips = NULL; int nt = a && a->db ? db_tips(a->db, a->ndb, s->unit_mode == PRB_UNITMODE_IMPERIAL, &tips) : 0;
+    PmvConfig cfg = { tips, nt, s->unit_mode == PRB_UNITMODE_IMPERIAL, a && a->db ? db_probe_type(a->db, a->ndb) : 0, sink };
+    conv(s, &t); if (up) conv(up, &u); if (cycle) conv(cycle, &c);
+    int rc = pmv_validate(&t, up ? &u : NULL, cycle ? &c : NULL, &cfg, err, errn);
+    unconv(&t); if (up) unconv(&u);
+    if (cycle) unconv(&c);
+    free(tips);
+    return rc;
+}
+int prb_cycle_has_tip(const PrbArchive *a, const PrbStatement *cycle)
+{
+    PmvTip *tips = NULL; int nt = a && a->db ? db_tips(a->db, a->ndb, 0, &tips) : 0, ok = 0;
+    for (int i = 0; i < cycle->nprops; i++) if (cycle->props[i].id == 0xa) for (int k = 0; k < nt; k++) ok |= tips[k].id == cycle->props[i].ival;
+    free(tips);
+    return ok;
 }
 
 int probe_regen_archive(const uint8_t *body, size_t n, int32_t op_id, const double home[3], PmvMove **mv, int *nmv, char *err,
@@ -109,8 +138,8 @@ int probe_regen_archive2(const uint8_t *body, size_t n, int32_t op_id, const dou
             conv(&L->top[i], &top[k++]);
         }
     }
-    PmvTip *tips = NULL; int ntips = db_tips(A.db, A.ndb, &tips);
-    PmvConfig cfg = { tips, ntips, unit == PRB_UNITMODE_IMPERIAL, db_probe_type(A.db, A.ndb) };
+    PmvTip *tips = NULL; int ntips = db_tips(A.db, A.ndb, unit == PRB_UNITMODE_IMPERIAL, &tips);
+    PmvConfig cfg = { tips, ntips, unit == PRB_UNITMODE_IMPERIAL, db_probe_type(A.db, A.ndb), NULL };
     int rc = pmv_op_moves2(top, ntop, &cfg, home, mv, nmv, nopath, err, errn);
     for (int i = 0; i < ntop; i++) unconv(&top[i]);
     free(top); free(tips); prb_archive_free(&A);

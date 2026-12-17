@@ -177,7 +177,7 @@ typedef struct {
                                 (mccoreres 7645 + 11 n); 0 / 1 / 2 are posted (G81 / G83 / G73); 3 / 4 and a dwell only with
                                 MCAM_DRILL_CYCLES=1 (batch 8, nc_post.c) */
     int drill_sort;          /* drill: the points' sort method, record 0x126a (op +0x1202; mcmill FUN_1800711b0 / tp_pt_mgr):
-                                0 Off, 1..16 2D sort, 17 Point to Point (viewer/drill_sort.h, formats/drill_sort.md) */
+                                0 Off, 1..16 2D sort, 17 Point to Point, 18..29 Rotary, 30..45 Cross (viewer/drill_sort.h, formats/drill_sort.md) */
     double drill_dwell;      /* drill: dwell, record 0x1250 (P10112; bnci_wr_81 +0x38) - posted only with MCAM_DRILL_CYCLES=1 */
     double drill_bt;         /* drill: tip comp breakthrough amount, record 0x1260 (HSTDrillTipCompPage 1338; bnci_drill_depth
                                 0x1800694d0 subtracts it with the tip length when tip comp 0x1268 is on) */
@@ -400,7 +400,7 @@ typedef struct {
                                 (mcam_saveops.c), not from the defaults library's op; 0 = none */
 } CamParams;
 
-typedef struct { double x, y, d, z; int num; char name[41]; int mode, has_dep; double dep; } Hole;   /* has_dep: the point's own depth DEP (TP record +0xe0, op coordinates), else the op's */   /* mode: CAM_POINT - the TP's +0xd8 motion code (0 rapid, 1 feed) */   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
+typedef struct { double x, y, d, z; int num; char name[41]; int mode, has_dep; double dep; int sld; char kind; int ord; } Hole;   /* ord (ours): the point's place (1..) among the op's points when a sort in the Drill Point Manager moved them without a regeneration (the NCI keeps the array's order; cam_holes_place), 0 = the array's */   /* kind: the pick's type char (TP +0xb0): 'P' point, '1' / '2' an end, 'M' midpoint, 'U' quadrant, 'C' centre; 0 not known ('C', or 'P' on a point entity) */   /* sld: picked on a solid (TP kind 27) */   /* has_dep: the point's own depth DEP (TP record +0xe0, op coordinates), else the op's */   /* mode: CAM_POINT - the TP's +0xd8 motion code (0 rapid, 1 feed) */   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
                                 record's +0xa8, mcmill bnci_drill l.69757 takes the point's 3D position); num = its "Point n" name number
                                 (TP +0x116, mcam_saveops.c; 0 = none: the save numbers it by its place); name = the TP's own name +0x116 (the part's,
                                 read by cam_fileop; empty = none: the save writes "Point num"; the Drill Point Manager's label) */
@@ -497,6 +497,8 @@ double cam_drill_z(const CamParams *p);
    so DZ = this point's Z - the first point's (both in the op frame) */
 void cam_drill_hole_heights(const CamParams *p, double dz, double *r, double *depth, double *clr);
 void cam_drill_point_heights(const CamOp *op, int i, double *r, double *depth, double *clr);   /* point I, with its own depth */
+void cam_holes_place(const CamOp *op, int *at);   /* at[j] = the index of the point at place j of the op's point list (Hole.ord) */
+void cam_holes_apply(CamOp *op);                  /* the array put in the point list's order: a regeneration takes the points as they are stored */
 void cam_drill_rebase(CamParams *p, double d);   /* the first point's Z moved by D (a reorder): the resolved incremental heights follow */
 double cam_tool_tip_length(double dia, double ang);   /* mccore tool_tip_length (batch 8) */
 /* 2D chamfer: tool-centre offset from the chain and tip Z, or 0 + reason */

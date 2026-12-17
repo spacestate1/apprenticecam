@@ -10,6 +10,7 @@
 #include <string.h>
 #include <time.h>
 #include <strings.h>
+#include "probe_posttool.h"
 #include "mp_int.h"
 #ifdef MP_HAVE_NCI_ASCII
 #include "nci_ascii.h"
@@ -20,6 +21,14 @@ static int ends_with(const char *s, const char *e) { size_t a = strlen(s), b = s
 
 int main(int argc, char **argv)
 {
+    /* --posttool strip|join|check NC RENMF [CATALOGUE]: the Probing Post Tool's non-engine parts (probe_posttool.h); prints its log */
+    if (argc > 4 && !strcmp(argv[1], "--posttool")) {
+        PptLog l = { 0 }; const char *cat = argc > 5 ? argv[5] : "";
+        int r = !strcmp(argv[2], "strip") ? ppt_strip_nc(argv[3], argv[4], &l) : !strcmp(argv[2], "join") ? ppt_join(argv[3], argv[4], cat, NULL, &l)
+                : ppt_process(argv[3], argv[4], cat, &l);
+        char *t = ppt_log_text(&l); printf("probe info %d, result %d, %d error(s), %d warning(s)\n%s", ppt_check_probe_info(argv[3]), r, ppt_log_count(&l, 1), ppt_log_count(&l, 2), t);
+        free(t); ppt_log_reset(&l); return r ? 0 : 1;
+    }
     const char *in = NULL, *pst = NULL, *out = NULL, *ops = NULL, *nci_out = NULL, *calls = NULL;
     const char *sets[64]; int nsets = 0, trace = 0, probe1 = 0, force = 0; const char *partopt = NULL;
     MpEnv env; memset(&env, 0, sizeof env);

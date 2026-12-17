@@ -101,15 +101,22 @@ private:
     QAbstractButton *rap_, *feed_, *back_, *ok_;
 };
 
-// Sorting: mcmill point_sort_dialog (CPtSortTab sheet, caption mcmillres 2275) - the "2D sort" page 258 (CPtSort); Rotary /
-// Cross pages greyed (not ported). core_ui drill_sort_open / drill_sort_btn / drill_sort_ok (cui_chain.c, formats/drill_sort.md)
+// Sorting: mcmill point_sort_dialog (CPtSortTab sheet, caption mcmillres 2275): the pages 2D sort 258, Rotary sort 348, Cross sort 393.
+// core_ui drill_sort_open / drill_sort_page / drill_sort_btn / drill_sort_ok (cui_chain.c, formats/drill_sort.md)
 class DrillSortDialog : public QDialog {
     Q_OBJECT
 public:
     explicit DrillSortDialog(QWidget *parent);
     void refresh();
+    void dump() const;
 private:
-    QVector<QAbstractButton *> btn_;
+    void take();
+    bool filling_ = false;
+    QVector<QAbstractButton *> btn_, tab_;
+    QVector<QWidget *> page_;
+    QAbstractButton *path_[3], *dup_[3], *ang_[3], *axis_[3];
+    QComboBox *depth_;
+    QLineEdit *deg_;
 };
 
 // Chain Feature Options: mccoreres dialog 9436 (ChainFeatureDlg, mccore FUN_1801f6590 ..; core_ui cui_chainfeat.c)

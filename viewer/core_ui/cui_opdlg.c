@@ -398,6 +398,15 @@ int pp_disabled(const CamParams *p, int s) {
 /* the toolbar (InitToolBar + ToolpathDlg::AddDefaultsButtons 0x18088faa0, this[0x729c] = 0 images; tooltips mccoreres
    32932 / 32933 / 32935 / 32938 / 32939 / 403). Only Tool Manager... is live (RunToolManager -> this program's Tool Manager). */
 void pp_hf_record(const uint8_t *r, uint32_t n, double cz) { hf_from_record(&pp_hf, r, n, cz); pp_rec = r; pp_rec_n = n; pp_tree_fresh = 1; pf_reset(); }
+/* ours: the record of a new op's dialog lies in the cached defaults file. Before that cache is dropped (Save parameters to defaults, reset,
+   restore: cui_defaults.c readers_reset) the open dialog gets its own copy of the record it was opened with - it read freed memory before
+   (2026-12-16: Break Through shown on at random, scene dfl_backup_reset) */
+void pp_rec_detach(void) {
+    static uint8_t *own;
+    if (!show_params || !pp_rec || pp_rec == own) return;
+    uint8_t *c = malloc(pp_rec_n ? pp_rec_n : 1); if (!c) abort();
+    memcpy(c, pp_rec, pp_rec_n); free(own); own = c; pp_rec = own;
+}
 void pp_hf_op(const CamOp *op) { hf_from_op(&pp_hf, op); pp_rec = NULL; pp_rec_n = 0; pp_tree_fresh = 1; pf_reset(); }
 void pp_hf_apply(void) { hf_apply(&pending.p, &pp_hf); }
 
@@ -1108,6 +1117,7 @@ static void pf_put(int off, int type, double v) {
         memcpy(p->mc_p + (off - 0x1228), b, n);
     if (t == CAM_CIRCLE && off == 0x1238 && n == 1) p->mc_tip = b[0];   /* circle tip comp: mc_tip mirrors 0x1238 (cam_fileop.c) */
     if (t == CAM_FACE) cam_face_mirror(p, off, n, b);   /* batch 7: CamParams' face fields follow the record (cam_fileop.c) */
+    if (t == CAM_POCKET && off == 0x891 && n == 1) p->mc_keep_down = b[0];   /* Depth Cuts keep tool down (3030 1377): the engine ignored the box until the project was read again (cam_fileop.c; 2026-12-16, pf_roundtrip.py) */
     if (t == CAM_POCKET && off == 0x892 && n == 1) p->mc_isl_depths = b[0];   /* audit R-U3: the refusal of Use island depths follows the page (cam2d_pock_rem.c) */
     if (t == CAM_CONTOUR) cam_tab_mirror(p, off, n, b);   /* Tabs 2834: the generator's tab fields follow the record */
     /* Enter / Exit on first / last depth cut only (0x928 / 0x970) and plunge after first / retract before last move (0x992 / 0x993):

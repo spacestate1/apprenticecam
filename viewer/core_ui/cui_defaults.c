@@ -146,7 +146,7 @@ static int list_backups(const Dfl *d, char (*names)[160], int max) {
 }
 
 /* the readers' cached copies of the defaults files (cui_ops.c default_op, cam_fileop.c, mcam_saveops.c, cui_toolpage.c) */
-static void readers_reset(void) { default_op_reset(); cam_defaults_reset(); mcam_defaults_library_reset(); tl6410_mach_reset(); }
+static void readers_reset(void) { pp_rec_detach(); default_op_reset(); cam_defaults_reset(); mcam_defaults_library_reset(); tl6410_mach_reset(); }
 
 /* ---------------------------------------------------------------------------------------------- WriteOperationToDefaultsFile */
 /* TpOpList::SortOperations(7, 1, 1) on oplib_list's ops (file order: lib_list reads the file's live op records): the ops with op
