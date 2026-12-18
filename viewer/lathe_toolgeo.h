@@ -57,6 +57,10 @@ typedef struct {
     uint8_t holder_color, insert_down_color, insert_up_color;
     LtgFindOuterFn find_outer_boundary;
     LtgQuadArcsFn quadrant_bdry_arcs;
+    int more;                               /* 1 = the shapes ported for Verify (2026-12-17) as well: threading tools (THDINSERTCLASS::MakeGeo),
+                                               drills (MakeDrillingToolGeo), the polygon / parallelogram / trigon / round inserts, the straight
+                                               grooving holder. 0 = refused as before (the lathe engines' rapids: those shapes are not compared
+                                               with Mastercam's output there) */
 } LtgIn;
 
 typedef struct {

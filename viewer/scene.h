@@ -126,6 +126,7 @@ extern int scene_part_gen;                /* +1 at every load_file / new_file / 
 extern void (*scene_fit_extra)(void (*acc)(void *u, double x, double y, double z), void *u);  /* extra fit points (the stock, cui_stock.c) */
 void scene_set_user_solids(const float *tri, int ntri);   /* x y z nx ny nz per vertex, model units; then scene_reupload */                                   /* after ops were added; keeps the view */
 void scene_set_hpv(const float *tri, int nt, const float *lin, int nl, float lw);   /* the 2D HST chain preview: vertices x y z r g b a s w (scene.c) */
+void scene_set_bdry_fill(const float *v, int n);             /* the shaded lathe setup boundaries: n vertices (x y z r g b), GL_TRIANGLES, unlit */
 void scene_set_overlay(const float *v, int n);                /* n vertices (x y z r g b) drawn as GL_LINES */
 void scene_set_gnomon(const float *tri, int nt, const float *lin, int nl);   /* Transform > Dynamic's gnomon: nt vertices x y z nx ny nz r g b a (lit
                                                                triangles, blended), nl x y z r g b (lines); drawn last, over everything */

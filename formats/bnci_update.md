@@ -13,6 +13,12 @@ records (opcodes 0x84 / 0x86: ChangeFeedHmm / BackHmm2d), transform ops, 5-axis 
 or tool changes (the tool-system update after ProcessNci, this+0x344), home position / misc values / comments / canned text (batch 11
 covers misc values and canned text alone), a drill subprogram, any other difference (DontAllow's masked memcmp).
 
+## Saved (ours, 2026-12-16)
+The patched op's changed record bytes are kept (Op.xm_log) as project lines `NCIEDIT id minarc off:hex ...`, replayed in order on open (bnci_update.c bnciu_replay),
+and written into the part's OP_ID record (mcam_saveops.c nciedit_record). Before, only the NCI was kept: a reopened project went back to the old feed, and a part's
+record kept it. The "NCI edited" mark (op +0xe0, record +0x148) is no longer set for such an op: bnci_update 0x180139200 does not touch it.
+Test: tools/tests/stored_feed_test.sh.
+
 ## Tests (2026-10-26)
 - `bnciu_test` (feed 777 / plunge 111 / retract 222 / rpm 4321) on BRACKET4 ops 8 / 18, buckle-v8 41, thread-test 2, test-cube-10mm 2,
   posted with Generic Fanuc 3X Mill.pst: every motion / other line equal, only F / S words change (and the post's own S..M3 lines when

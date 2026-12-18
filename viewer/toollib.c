@@ -572,6 +572,7 @@ void tool_write(FILE *o, const Tool *t) {
        written only when set so the lines of other tools stay as they were */
     if (t->has_mfr) { fprintf(o, " mfr="); for (int i = 0; i < 16; i++) fprintf(o, "%02x", t->mfr[i]); }
     if (t->var_pitch) fprintf(o, " var_pitch=1");
+    if (t->xmg) fprintf(o, " xmg=%d", t->xmg);               /* copied by a drop into that machine group (cui_opxmach.c) */
     if (t->has_op_info) {                                    /* the op_tool_info block (mcam_load.h), hex */
         fprintf(o, " opinfo=");
         for (int i = 0; i < 0x288; i++) fprintf(o, "%02x", t->op_info[i]);
@@ -624,6 +625,7 @@ int tool_parse(const char *line, Tool *t) {
             continue;
         }
         if (!strcmp(k, "var_pitch")) { t->var_pitch = atoi(v) != 0; continue; }
+        if (!strcmp(k, "xmg")) { t->xmg = t->asm_mgroup = t->tool_mgroup = atoi(v); continue; }
 #define S(f) if (!strcmp(k, #f)) { get_esc(t->f, sizeof t->f, v); continue; }
         TOOL_STRS(S)
 #undef S

@@ -412,6 +412,7 @@ static int grp_ensure(void) {
    (ours: the label's earlier default) */
 int mg_active_tp(void);
 static int mg_rows_kept;                /* (defined below) */
+static int mg_ntp(void) { int n = 0; for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) n += F.lgrp[i].tpg && F.lgrp[i].parent != 0; return n; }   /* toolpath groups in the tree */
 void grp_name_sync(void) {
     const McamFile *s = F.grp_rec ? &F : loaded ? tl6410_mach() : NULL;
     snprintf(mach_grp_name, sizeof mach_grp_name, "%s", s && s->grp_rec ? s->grp_name : "Machine Group-1");
@@ -428,7 +429,7 @@ void grp_name_sync(void) {
         int32_t at = mg_active_tp();
         for (int i = 0; at > 0 && loaded && F.lgrp && i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].id == at) tp = i;
     }
-    if ((nm >= 2 || mg_rows_kept) && tp >= 0 && F.nmga) { tp_multi = 1;   /* (after a group delete the names stay: mg_rows_kept) */ snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[tp]); }
+    if ((nm >= 2 || mg_rows_kept || mg_ntp() >= 2) && tp >= 0 && F.nmga) { tp_multi = 1;   /* (after a group delete the names stay: mg_rows_kept) */ snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[tp]); }
     else if (tp_multi) { tp_multi = 0; snprintf(tp_grp_name, sizeof tp_grp_name, "Toolpath Group-1"); }
 }
 int32_t mg_tp_cur;                      /* the toolpath group holding the insert arrow after a switch (mg_switch), 0 = the default rule */
@@ -437,9 +438,17 @@ int32_t mg_arrow_top;                   /* the machine group whose top holds the
 /* ours: the project's group lines in the order they happened (gp_write_project): MGROUP2 / MGTPG (a group made here) and MGDEL (a group
    deleted, machine_group.md 8) - ids are handed out as the lowest unused (OpenID), so a replay must make and delete in the same order */
 static char (*mg_jl)[32]; static int nmg_jl;
+static void mg_journal3(const char *nm, int a, int b, int c) { char (*n)[32] = realloc(mg_jl, sizeof *mg_jl * (size_t)(nmg_jl + 1)); if (!n) return; mg_jl = n; snprintf(mg_jl[nmg_jl++], 32, "%s %d %d %d", nm, a, b, c); }
 static void mg_journal(const char *fmt, int v) { char (*n)[32] = realloc(mg_jl, sizeof *mg_jl * (size_t)(nmg_jl + 1)); if (!n) return; mg_jl = n; snprintf(mg_jl[nmg_jl++], 32, fmt, v); }
 static int mg_rows_kept;                /* a group was deleted here: the tree keeps the rows of every group (cui_mg_rows) */
-static void mg_part_changed(void) { mg_tp_cur = 0; mg_arrow_top = 0; nmg_views = 0; nmg_jl = 0; mg_rows_kept = 0; grp_name_sync(); }
+static void mg_part_changed(void) {
+    mg_tp_cur = 0; mg_arrow_top = 0; nmg_views = 0; nmg_jl = 0; mg_rows_kept = 0;
+    /* one machine group with several toolpath groups: LoadTree @18037e0c0 (decomp/opman_tree_all.c l.30769-30811) puts the insert arrow after the last
+       op or group row of the tree (the group's for an empty last group) */
+    int nm = 0, last = -1; for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) if (F.lgrp[i].tpg) { if (F.lgrp[i].parent) last = i; else nm++; }
+    if (nm == 1 && mg_ntp() >= 2) mg_tp_cur = F.lgrp[last].id;
+    grp_name_sync();
+}
 __attribute__((constructor)) static void grp_hook(void) { scene_part_changed = mg_part_changed; }
 /* the Toolpaths manager's Rename of the machine group (cui_misc.c ask_ok, after its OnEndlabeledit rules): the group's name */
 void grp_set_name(const char *nm) {
@@ -548,8 +557,8 @@ const uint8_t *grp_modal_record(const uint8_t *base, uint32_t n, int new_opcode)
     else {
         const uint8_t *pb = NULL; uint32_t pbn = 0;
         {   int32_t bid = c->p.file_op_id > 0 ? c->p.file_op_id : c->p.src_op_id;   /* the record its save starts from (DT-4: a copied op's source) */
-            if (bid > 0) for (int i = 0; i < F.nops; i++) if (F.ops[i].id == bid && F.ops[i].raw_n == 0x2938) { pb = F.ops[i].raw; pbn = F.ops[i].raw_n; } }   /* full OP_ID (the save's rule) */
-        if (!pb) { const Op *d = default_op(c->p.type, mcam_is_metric(&F)); if (d) { pb = d->raw; pbn = d->raw_n; } }
+            pb = mcam_op_stored_rec(&F, bid, &pbn); if (pbn != 0x2938) pb = NULL; }   /* full OP_ID (the save's rule) */
+        if (!pb) { const Op *d = default_op(cam_base_type(&c->p), mcam_is_metric(&F)); if (d) { pb = d->raw; pbn = d->raw_n; } }
         if (!pb || pbn < 0x1a0) return NULL;
         modal_pred = malloc(pbn); if (!modal_pred) return NULL;
         mcam_op_record_heights(&F, c, pb, pbn, modal_pred);
@@ -706,7 +715,9 @@ static int32_t mg_root(int32_t id) {
 int cui_mg_rows(CuiMgRow *out, int max) {
     if (!loaded || !F.lgrp) return 0;
     int nm = 0; for (int i = 0; i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent == 0) nm++;
-    if (nm < 2 && !(mg_rows_kept && nm == 1)) return 0;
+    /* one machine group: every op under the one toolpath group; with two or more toolpath groups each is a row, as LoadTree shows them */
+    if (nm < 2 && !(nm == 1 && (mg_rows_kept || mg_ntp() >= 2))) return 0;
+    int32_t dtp = mg_active_tp(); if (!dtp && nm == 1) { dtp = F.nopgrp ? F.opgrp[0].tp : 0; for (int i = 0; !dtp && i < F.nlgrp; i++) if (F.lgrp[i].tpg && F.lgrp[i].parent) dtp = F.lgrp[i].id; }   /* (cui_mg_op_group's default) */
     int n = 0;
     for (int i = 0; i < F.nlgrp && n < max; i++) {
         if (!F.lgrp[i].tpg || F.lgrp[i].parent != 0) continue;
@@ -725,7 +736,7 @@ int cui_mg_rows(CuiMgRow *out, int max) {
         for (int j = 0; j < F.nlgrp && n < max; j++) {
             if (!F.lgrp[j].tpg || F.lgrp[j].parent == 0 || mg_root(F.lgrp[j].id) != F.lgrp[i].id) continue;
             CuiMgRow *t = &out[n++]; memset(t, 0, sizeof *t);
-            t->id = F.lgrp[j].id; t->depth = 1; t->active = r->active && mg_arrow_top != F.grp_id && F.lgrp[j].id == (mg_active_tp() ? mg_active_tp() : t->id);
+            t->id = F.lgrp[j].id; t->depth = 1; t->active = r->active && mg_arrow_top != F.grp_id && F.lgrp[j].id == (dtp ? dtp : t->id);
             int made = 0; for (int a = 0; a < F.nmga; a++) if (F.mga[a].tid == t->id) made = 1;
             snprintf(t->name, sizeof t->name, "%s", t->active && made ? tp_grp_name : j < F.ngrp_names ? F.grp_names[j] : "");
         }
@@ -735,6 +746,7 @@ int cui_mg_rows(CuiMgRow *out, int max) {
 /* the toolpath group op I is shown under (its id; 0 = none known): a stored op's record +0x2f4 (as read, McamFile.opgrp, also for one
    taken over here), an op made in a group made here its CamParams.mg_tp, any other op made here the part's default group - the one the
    save writes (mcam_saveops.c my_group: the part's first op's group, else its first toolpath group) */
+static int mg_index(int32_t id);
 int cui_mg_op_group(int i) {
     if (!loaded || i < 0 || i >= F.nops) return 0;
     for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) {
@@ -746,6 +758,11 @@ int cui_mg_op_group(int i) {
     }
     for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == F.ops[i].id) return F.opgrp[k].tp;
     if (F.ops[i].made && F.ops[i].opcode == 150 && F.ops[i].raw) { int32_t g; memcpy(&g, F.ops[i].raw + 0x2f4, 4); return g; }   /* a Probe op made here: its record's */
+    if (F.ops[i].made && F.ops[i].raw && F.ops[i].raw_n >= 0x5c0) {   /* a Transform / Stock Model op made here: its record's own group (it is not in opgrp: before 2026-12-16 such an op had no row in a tree with several groups) */
+        int32_t g; memcpy(&g, F.ops[i].raw + 0x2f4, 4); if (mg_index(g) >= 0 && F.lgrp[mg_index(g)].parent != 0) return g;
+        if (F.nopgrp) return F.opgrp[0].tp;                             /* none: the part's default group, as the save writes (my_group) */
+        for (int k = 0; k < F.nlgrp; k++) if (F.lgrp[k].parent != 0) return F.lgrp[k].id;
+    }
     return 0;
 }
 /* the root machine group op I is in: RetrieveRootMachineGroup(op +0x28c) as list_op_get_prev tests it (DT-1, cui_ops.c prev_op_source) -
@@ -1075,6 +1092,7 @@ void gp_write_project(FILE *f) {
         else fprintf(f, "MGREC %d %d %d %d\n", F.mgov[o].id, F.mgov[o].stock_dirty, F.mgov[o].stock_plane_dirty, F.mgov[o].grp_dirty);
         for (int k = 0; k < 0x1ae0; k += 400) { fputs("MGH ", f); for (int j = k; j < k + 400 && j < 0x1ae0; j++) fprintf(f, "%02x", F.mgov[o].rec[j]); fputc('\n', f); }
     }
+    for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].moved) fprintf(f, "OPGRP %d %d %d\n", F.opgrp[k].id, F.opgrp[k].tp, F.opgrp[k].mg);   /* ours: a stored op dropped into another toolpath group (cui_opdrag.c) */
     if (F.grp_mppost) fprintf(f, "GRPMPPOST 1\n");           /* ours (GP_MPPOST): only when on, so older projects read the same */
     if (!F.grp_dirty || mg_switched()) return;
     fprintf(f, "GRPSET %d %d %.17g %.17g %.17g %.17g %d %d %d %d %d %d %d %d\n", F.grp_prog, F.grp_fs_mode, F.grp_rpm, F.grp_feed, F.grp_retract, F.grp_plunge,
@@ -1087,7 +1105,13 @@ void gp_write_project(FILE *f) {
 }
 int gp_read_project_line(const char *line) {
     if (!strncmp(line, "MGROUP ", 7) || !strncmp(line, "MGROUP2 ", 8) || !strncmp(line, "MGREC ", 6) || !strncmp(line, "MGH ", 4) || !strncmp(line, "MGTPG ", 6) || !strncmp(line, "MGDEL ", 6)
-        || !strncmp(line, "MGACTIVE ", 9) || !strncmp(line, "MGTPGF ", 7) || !strncmp(line, "MGSH ", 5)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
+        || !strncmp(line, "MGACTIVE ", 9) || !strncmp(line, "MGTPGF ", 7) || !strncmp(line, "MGSH ", 5) || !strncmp(line, "MGMOVE ", 7) || !strncmp(line, "MGCOPY ", 7)) return 1;   /* made by doc_read before the project's other lines (cui_doc.c, mg_project_replay) */
+    if (!strncmp(line, "OPGRP ", 6)) {
+        int id = 0, tp = 0, mg = 0;
+        if (sscanf(line + 6, "%d %d %d", &id, &tp, &mg) == 3 && mcam_mgroup_parent(&F, tp) == mg)
+            for (int k = 0; k < F.nopgrp; k++) if (F.opgrp[k].id == id) op_stored_group(id, tp, mg);
+        return 1;
+    }
     if (!strncmp(line, "GRPMPPOST ", 10)) { F.grp_mppost = atoi(line + 10) != 0; return 1; }
     if (!strncmp(line, "GRPOK ", 6)) { if (F.grp_rec) F.grp_rewrite = atoi(line + 6) != 0; return 1; }
     if (!strncmp(line, "GRPSET ", 7)) {
@@ -1287,6 +1311,52 @@ int mg_group_delete(int32_t gid, int replay) {
     grp_name_sync();
     if (!replay) { doc_dirty = 1; cam_msg[0] = 0; if (cui_hooks.ops_changed) cui_hooks.ops_changed(); }
     return 1;
+}
+/* ---- a group dragged in the Toolpaths manager (cui_opdrag.c). The group list's order is the tree's (SortGroupListToMatchTree, decomp/opman_tree_all.c
+   l.33564) and the file's (WriteFileGroups): F.lgrp / grp_names / lgrp_mach here, written by the save when F.grp_order is set */
+static int mg_list_ok(void) { return loaded && F.lgrp && F.lgrp_mach && F.grp_names && F.ngrp_names == F.nlgrp; }
+static void mg_list_move(int from, int to) {
+    struct McGrpLathe g = F.lgrp[from]; int32_t m = F.lgrp_mach[from]; char nm[sizeof F.grp_names[0]]; memcpy(nm, F.grp_names[from], sizeof nm);
+    int d = from < to ? 1 : -1;
+    for (int i = from; i != to; i += d) { F.lgrp[i] = F.lgrp[i + d]; F.lgrp_mach[i] = F.lgrp_mach[i + d]; memcpy(F.grp_names[i], F.grp_names[i + d], sizeof nm); }
+    F.lgrp[to] = g; F.lgrp_mach[to] = m; memcpy(F.grp_names[to], nm, sizeof nm);
+    F.grp_order = 1;
+}
+/* COpMgrDrop::MoveGroup @180349610 (l.8261): the group out of the list, then in at the target's place (Move before) or after it (Move after, and a
+   toolpath group dropped on its machine group: after its record = the group's first toolpath group; 180349c10-180349c28). The parent: the
+   target's (l.8599-8606; a machine group's row: the machine group, param 5), so the group can change its machine group (its ops: cui_opxmach.c);
+   nested groups are refused in cui_opdrag.c */
+int mg_group_move(int32_t src, int32_t tgt, int before, int replay) {
+    int a = mg_index(src), b = mg_index(tgt);
+    if (!mg_list_ok() || a < 0 || b < 0 || a == b) { if (!replay) cui_message("Toolpath Manager", "The group is not moved: the part's group list is not read here."); return 0; }
+    int32_t par = F.lgrp[a].parent > 0 ? mg_root(tgt) : 0, op = F.lgrp[a].parent;
+    if (par > 0 && par != op) {
+        F.lgrp[a].parent = par;
+        for (int i = 0; i < F.nmga; i++) if (F.mga[i].ng == 1 && F.mga[i].tid == src) F.mga[i].mid = par;
+    }
+    if (a < b) b--;                                                 /* the target's index without the source */
+    mg_list_move(a, before ? b : b + 1);
+    mg_journal3("MGMOVE", src, tgt, before); grp_name_sync();
+    return 1;
+}
+/* COpMgrDrop::CopyGroup @1803457b0 (l.5691) without its ops: a new group with SRC's settings and parent at the end of the list; Copy before puts it
+   in front of the target (l.5928-5948), Copy after leaves it at the end. Returns its id */
+int32_t mg_group_copy(int32_t src, int32_t tgt, int before, int replay) {
+    int32_t tid = 0; char msg[600] = "";
+    if (!mg_list_ok() || mg_index(src) < 0 || mg_index(tgt) < 0 || !mcam_tpgroup_copy(&F, src, tgt, &tid, msg, sizeof msg)) {
+        if (!replay) cui_message("Toolpath Manager", "The group is not copied: %s", msg[0] ? msg : "the part's group list is not read here"); return 0; }
+    if (!mg_tp_cur && !mg_arrow_top) mg_tp_cur = mg_active_tp() ? mg_active_tp() : mg_first_tp(F.grp_id);   /* the insert arrow stays where it is (list_grp_add_empty moves none) */
+    mcam_take_tpgroup_add(&F, &F.mga[F.nmga - 1]);
+    if (before) mg_list_move(F.nlgrp - 1, mg_index(tgt));
+    mg_journal3("MGCOPY", src, tgt, before); grp_name_sync();
+    return tid;
+}
+int32_t mg_arrow_group(void) { return mg_arrow_top == F.grp_id ? F.grp_id : mg_active_tp() ? mg_active_tp() : mg_first_tp(F.grp_id); }   /* the insert arrow's group */
+int mg_drag_replay(const char *line) {
+    int s, t, b;
+    if (sscanf(line, "MGMOVE %d %d %d", &s, &t, &b) == 3) { mg_group_move(s, t, b, 1); return 1; }
+    if (sscanf(line, "MGCOPY %d %d %d", &s, &t, &b) == 3) { mg_group_copy(s, t, b, 1); return 1; }
+    return 0;
 }
 /* the menu item (cui_ops.c CM_GRP_DELETE): the right-clicked group row */
 static int32_t mg_cm_gid(void) { return cm_group == 2 ? (cm_mgid ? cm_mgid : F.grp_id) : cm_gid ? cm_gid : (mg_active_tp() ? mg_active_tp() : mg_first_tp(F.grp_id)); }

@@ -69,7 +69,7 @@ static void r_chain(Rd *rr, SldOp *o) {
 int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char *err, size_t errn) {
     memset(o, 0, sizeof *o); o->type = type; o->fver = ver;
     if (ver < 0x19) { snprintf(err, errn, "ops version 0x%x: only >= 0x19 (64-bit) is handled", ver); return 0; }
-    if (type != SLD_OP_EXTRUDE_CUT && type != SLD_OP_EXTRUDE_BOSS && type != SLD_OP_EXTRUDE && type != SLD_OP_FILLET && type != SLD_OP_CHAMFER && type != SLD_OP_SHELL && type != SLD_OP_BODY && type != SLD_OP_PRIM_BLOCK && type != SLD_OP_PRIM_CYL && type != SLD_OP_PRIM_CONE && type != SLD_OP_PRIM_SPHERE && type != SLD_OP_PRIM_TORUS && type != SLD_OP_THICKEN && type != SLD_OP_FXF && !(type >= SLD_OP_REVOLVE_CUT && type <= SLD_OP_SWEEP) && !(type >= SLD_OP_BOOL_REMOVE && type <= SLD_OP_BOOL_ADD) && type != SLD_OP_TRIM && type != SLD_OP_DRAFT) {
+    if (type != SLD_OP_EXTRUDE_CUT && type != SLD_OP_EXTRUDE_BOSS && type != SLD_OP_EXTRUDE && type != SLD_OP_FILLET && type != SLD_OP_CHAMFER && type != SLD_OP_SHELL && type != SLD_OP_BODY && type != SLD_OP_PRIM_BLOCK && type != SLD_OP_PRIM_CYL && type != SLD_OP_PRIM_CONE && type != SLD_OP_PRIM_SPHERE && type != SLD_OP_PRIM_TORUS && type != SLD_OP_THICKEN && type != SLD_OP_FXF && !(type >= SLD_OP_REVOLVE_CUT && type <= SLD_OP_SWEEP) && !(type >= SLD_OP_BOOL_REMOVE && type <= SLD_OP_BOOL_ADD) && type != SLD_OP_TRIM && type != SLD_OP_DRAFT && type != SLD_OP_PATTERN) {
         o->cls = SLD_CLS_RAW; o->raw = malloc(n ? n : 1); memcpy(o->raw, body, n); o->nraw = n; return 1;
     }
     Rd r = { body, body + n, 0 };
@@ -123,8 +123,8 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
         o->bxt = malloc(k ? k : 1); memcpy(o->bxt, r.q, k); o->nbxt = k;
         return 1;
     }
-    if (type == SLD_OP_FILLET || type == SLD_OP_CHAMFER || type == SLD_OP_SHELL || type == SLD_OP_FXF || type == SLD_OP_TRIM || type == SLD_OP_DRAFT) {
-        int cham = type == SLD_OP_CHAMFER || type == SLD_OP_SHELL; o->cls = type == SLD_OP_FXF ? SLD_CLS_FXF : type == SLD_OP_TRIM ? SLD_CLS_TRIM : type == SLD_OP_DRAFT ? SLD_CLS_DRAFT : type == SLD_OP_SHELL ? SLD_CLS_SHELL : cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;
+    if (type == SLD_OP_FILLET || type == SLD_OP_CHAMFER || type == SLD_OP_SHELL || type == SLD_OP_FXF || type == SLD_OP_TRIM || type == SLD_OP_DRAFT || type == SLD_OP_PATTERN) {
+        int cham = type == SLD_OP_CHAMFER || type == SLD_OP_SHELL; o->cls = type == SLD_OP_PATTERN ? SLD_CLS_PATTERN : type == SLD_OP_FXF ? SLD_CLS_FXF : type == SLD_OP_TRIM ? SLD_CLS_TRIM : type == SLD_OP_DRAFT ? SLD_CLS_DRAFT : type == SLD_OP_SHELL ? SLD_CLS_SHELL : cham ? SLD_CLS_CHAMFER : SLD_CLS_FILLET;
         if (!r_base(&r, type, o, err, errn)) { sld_op_free(o); return 0; }
         /* McSldEntOp::Read FUN_180274c80 */
         o->ex90 = g8(&r);
@@ -138,6 +138,16 @@ int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char
         if (o->nb > 0 && o->exc0 && need(&r, (size_t)o->nb)) { memcpy(o->bfl, r.q, (size_t)o->nb); r.q += o->nb; }
         o->n48 = gcount(&r, 0x48); o->r48 = malloc((size_t)o->n48 * 0x48 + 1); if (o->n48) { memcpy(o->r48, r.q, (size_t)o->n48 * 0x48); r.q += (size_t)o->n48 * 0x48; }
         o->n60 = gcount(&r, 0x60); o->r60 = malloc((size_t)o->n60 * 0x60 + 1); if (o->n60) { memcpy(o->r60, r.q, (size_t)o->n60 * 0x60); r.q += (size_t)o->n60 * 0x60; }
+        if (type == SLD_OP_PATTERN) {   /* SldPatternOp::Read FUN_180284540; a layout read differently here stays raw */
+            if (need(&r, 0x90)) { memcpy(o->PT, r.q, 0x90); r.q += 0x90; }
+            o->ntool = gcount(&r, 8); o->tool = calloc(o->ntool + 1, 8); for (int i = 0; i < o->ntool; i++) o->tool[i] = g64(&r);
+            o->npf = gcount(&r, 4); o->pf = calloc(o->npf + 1, 4); for (int i = 0; i < o->npf; i++) o->pf[i] = (int32_t)g32(&r);
+            o->npx = gcount(&r, 4); o->px = calloc(o->npx + 1, 4); for (int i = 0; i < o->npx; i++) o->px[i] = (int32_t)g32(&r);
+            o->npm = gcount(&r, 0x98); o->pm = malloc((size_t)o->npm * 0x98 + 1); if (o->npm) { memcpy(o->pm, r.q, (size_t)o->npm * 0x98); r.q += (size_t)o->npm * 0x98; }
+            if (!r.bad && r.q == r.e) return 1;
+            sld_op_free(o); memset(o, 0, sizeof *o); o->type = type; o->fver = ver;
+            o->cls = SLD_CLS_RAW; o->raw = malloc(n ? n : 1); memcpy(o->raw, body, n); o->nraw = n; return 1;
+        }
         /* SldTrimOp::Read FUN_180291860 / SldDraftFaceOp::Read FUN_18027a270: the params raw, 0x48 / 0x78 bytes (file ops version > 0x14, 64-bit), nothing after them */
         if (o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT) {
             size_t k = o->cls == SLD_CLS_TRIM ? 0x48 : 0x78;
@@ -196,7 +206,7 @@ void sld_op_free(SldOp *o) {
     free(o->tp_id_off); free(o->tp_pt_off); free(o->tp_kind); free(o->tp_ent);   /* TPR-5 */
     free(o->ida); free(o->pta); free(o->idb); free(o->ptb); free(o->bfl); free(o->r48); free(o->r60);
     for (int i = 0; i < o->nvr; i++) { if (o->vra) free(o->vra[i]); if (o->vrb) free(o->vrb[i]); }
-    free(o->vrk); free(o->vra); free(o->vrb); free(o->path);
+    free(o->vrk); free(o->vra); free(o->vrb); free(o->path); free(o->pf); free(o->px); free(o->pm);
     memset(o, 0, sizeof *o);
 }
 
@@ -237,7 +247,7 @@ static void w_chain(Wb *w, const SldOp *o) {
 uint8_t *sld_op_write(const SldOp *o, size_t *n) {
     *n = 0;
     if (o->cls == SLD_CLS_RAW) { uint8_t *b = malloc(o->nraw ? o->nraw : 1); memcpy(b, o->raw, o->nraw); *n = o->nraw; return b; }
-    if ((o->cls != SLD_CLS_PRIM && o->cls != SLD_CLS_THICKEN && o->cls != SLD_CLS_FXF && o->cls != SLD_CLS_BOOL && o->cls != SLD_CLS_EXTRUDE && o->cls != SLD_CLS_FILLET && o->cls != SLD_CLS_CHAMFER && o->cls != SLD_CLS_SHELL && o->cls != SLD_CLS_BODY && o->cls != SLD_CLS_REVOLVE && o->cls != SLD_CLS_SWEEP && o->cls != SLD_CLS_TRIM && o->cls != SLD_CLS_DRAFT) || o->fver < 0x19) return NULL;
+    if ((o->cls != SLD_CLS_PRIM && o->cls != SLD_CLS_THICKEN && o->cls != SLD_CLS_FXF && o->cls != SLD_CLS_BOOL && o->cls != SLD_CLS_EXTRUDE && o->cls != SLD_CLS_FILLET && o->cls != SLD_CLS_CHAMFER && o->cls != SLD_CLS_SHELL && o->cls != SLD_CLS_BODY && o->cls != SLD_CLS_REVOLVE && o->cls != SLD_CLS_SWEEP && o->cls != SLD_CLS_TRIM && o->cls != SLD_CLS_DRAFT && o->cls != SLD_CLS_PATTERN) || o->fver < 0x19) return NULL;
     Wb w = { 0 };
     w_base(&w, o);
     if (o->cls == SLD_CLS_BOOL) { p32(&w, (uint32_t)o->ntool); for (int i = 0; i < o->ntool; i++) p64(&w, o->tool[i]); *n = w.n; return w.b; }   /* SldBooleanOp write FUN_180277930 (version >= 0x11) */
@@ -252,7 +262,7 @@ uint8_t *sld_op_write(const SldOp *o, size_t *n) {
         p32(&w, (uint32_t)o->nbxt); wput(&w, o->bxt, o->nbxt);
         *n = w.n; return w.b;
     }
-    if (o->cls == SLD_CLS_FILLET || o->cls == SLD_CLS_CHAMFER || o->cls == SLD_CLS_SHELL || o->cls == SLD_CLS_FXF || o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT) {
+    if (o->cls == SLD_CLS_FILLET || o->cls == SLD_CLS_CHAMFER || o->cls == SLD_CLS_SHELL || o->cls == SLD_CLS_FXF || o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT || o->cls == SLD_CLS_PATTERN) {
         /* McSldEntOp (the inverse of FUN_180274c80) + SldFilletOp write FUN_180281c70 */
         p8(&w, o->ex90);
         p32(&w, (uint32_t)o->na); for (int i = 0; i < o->na; i++) p64(&w, o->ida[i]);
@@ -262,6 +272,13 @@ uint8_t *sld_op_write(const SldOp *o, size_t *n) {
         p8(&w, o->exc0); if (o->nb > 0 && o->exc0) wput(&w, o->bfl, (size_t)o->nb);
         p32(&w, (uint32_t)o->n48); if (o->n48) wput(&w, o->r48, (size_t)o->n48 * 0x48);
         p32(&w, (uint32_t)o->n60); if (o->n60) wput(&w, o->r60, (size_t)o->n60 * 0x60);
+        if (o->cls == SLD_CLS_PATTERN) {   /* SldPatternOp write FUN_1802854d0 */
+            wput(&w, o->PT, 0x90); p32(&w, (uint32_t)o->ntool); for (int i = 0; i < o->ntool; i++) p64(&w, o->tool[i]);
+            p32(&w, (uint32_t)o->npf); for (int i = 0; i < o->npf; i++) p32(&w, (uint32_t)o->pf[i]);
+            p32(&w, (uint32_t)o->npx); for (int i = 0; i < o->npx; i++) p32(&w, (uint32_t)o->px[i]);
+            p32(&w, (uint32_t)o->npm); if (o->npm) wput(&w, o->pm, (size_t)o->npm * 0x98);
+            *n = w.n; return w.b;
+        }
         if (o->cls == SLD_CLS_CHAMFER || o->cls == SLD_CLS_SHELL) { wput(&w, o->FP, 0x20); *n = w.n; return w.b; }   /* SldChamferOp write FUN_1802783d0 */
         if (o->cls == SLD_CLS_TRIM || o->cls == SLD_CLS_DRAFT) { wput(&w, o->TP, o->cls == SLD_CLS_TRIM ? 0x48 : 0x78); *n = w.n; return w.b; }   /* SldTrimOp write FUN_1802921e0 / SldDraftFaceOp write FUN_18027a7d0 (version >= 0x15: the params raw) */
         if (o->cls == SLD_CLS_FXF) {   /* SldFXFOp write FUN_180282b70 */
@@ -364,4 +381,51 @@ void sld_draftp_put(uint8_t *P, const SldDraftP *p) {
     w32(P, (uint32_t)p->type); w32(P + 4, (uint32_t)p->plane_id); wdd(P + 8, p->angle);
     for (int k = 0; k < 3; k++) { wdd(P + 0x10 + 8 * k, p->dir[k]); wdd(P + 0x28 + 8 * k, p->org[k]); wdd(P + 0x40 + 8 * k, p->nrm[k]); wdd(P + 0x58 + 8 * k, p->xax[k]); }
     P[0x70] = (uint8_t)p->propagate; P[0x71] = (uint8_t)p->reverse; P[0x72] = (uint8_t)p->assoc;
+}
+/* op type -> name: GetOpInfoFromOpType (mastercam.dll 0x18022d600; source: viewer/core_ui/cui_extrude.c at SLD_OPBMP) */
+const char *const SLD_OPNAME[32] = { "Extrude Cut", "Extrude Boss", "Extrude", "Revolve Cut", "Revolve Boss", "Revolve", "Sweep Cut",
+    "Sweep Boss", "Sweep", "Fillet", "Chamfer", "Boolean Remove", "Boolean Common", "Boolean Add", "Body", "Block", "Cone", "Cylinder",
+    "Sphere", "Torus", "Shell", "Loft Cut", "Loft Boss", "Loft", "Toolpath", "Draft Face", "Trim to surface/sheet", "FBM Drill",
+    "Lathe Toolpath", "Thicken", "Face-Face Fillet", "Pattern" };                 /* opmanres 27601 .. 27630, 27657, 27669 */
+
+static int id_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+/* one op of the block at *O (type, size, bytes); 0 at the end / damaged */
+static int blk_op(const uint8_t *raw, size_t rn, size_t *o, int ver, SldOp *op, int *type, const uint8_t **body, uint32_t *z, char *err, size_t errn) {
+    if (*o + 8 > rn) { snprintf(err, errn, "the ops block is damaged"); return 0; }
+    memcpy(type, raw + *o, 4); memcpy(z, raw + *o + 4, 4); *o += 8; if (*o + *z > rn) { snprintf(err, errn, "the ops block is damaged"); return 0; }
+    *body = raw + *o; *o += *z; return sld_op_read(*type, *body, *z, ver, op, err, errn);
+}
+uint64_t *sld_opsblock_ids(const uint8_t *raw, size_t rn, int ver, size_t *n) {
+    *n = 0; if (rn < 22) return NULL;
+    int32_t nops; memcpy(&nops, raw + 18, 4); size_t o = 22, cap = 0; uint64_t *v = NULL; char e[200];
+    for (int k = 0; k < nops; k++) {
+        SldOp op; int t; const uint8_t *b; uint32_t z; if (!blk_op(raw, rn, &o, ver, &op, &t, &b, &z, e, sizeof e)) break;
+        if (*n + (size_t)op.n1 + (size_t)op.n2 > cap) { cap = 2 * cap + (size_t)op.n1 + (size_t)op.n2; v = realloc(v, 8 * cap); }
+        for (int i = 0; i < op.n1; i++) v[(*n)++] = op.e1[i].id;
+        for (int i = 0; i < op.n2; i++) v[(*n)++] = op.e2[i].id;
+        sld_op_free(&op);
+    }
+    if (*n) qsort(v, *n, 8, id_cmp);
+    return v;
+}
+uint8_t *sld_opsblock_shift(const uint8_t *raw, size_t rn, int ver, uint64_t off, size_t *on, char *err, size_t errn) {
+    *on = 0; size_t nid; uint64_t *id = sld_opsblock_ids(raw, rn, ver, &nid); if (!id) { snprintf(err, errn, "the history has no names"); return NULL; }
+    int32_t nops; memcpy(&nops, raw + 18, 4); size_t o = 22; uint8_t *r = malloc(rn); memcpy(r, raw, 22); int ok = 1;
+#define SH(x) do { uint64_t q_ = (x); if (bsearch(&q_, id, nid, 8, id_cmp)) (x) = q_ + off; } while (0)
+    for (int k = 0; k < nops && ok; k++) {
+        SldOp op; int t; const uint8_t *b; uint32_t z; if (!blk_op(raw, rn, &o, ver, &op, &t, &b, &z, err, errn)) { ok = 0; break; }
+        if (op.cls == SLD_CLS_RAW) { snprintf(err, errn, "its history has an operation that is not read (type %d)", t); ok = 0; }
+        for (int l = 0; l < 2; l++) { SldEptr *e = l ? op.e2 : op.e1; int m = l ? op.n2 : op.n1; for (int i = 0; i < m; i++) { SH(e[i].id); SH(e[i].ref1); SH(e[i].ref2); } }
+        for (int i = 0; i < op.n3; i++) SH(op.p3[i]);
+        for (int i = 0; i < op.na; i++) SH(op.ida[i]);
+        for (int i = 0; i < op.nb; i++) SH(op.idb[i]);
+        size_t wn = 0; uint8_t *w = ok ? sld_op_write(&op, &wn) : NULL; sld_op_free(&op);
+        if (ok && (!w || wn != z)) { snprintf(err, errn, "an operation of its history is not written again (type %d)", t); ok = 0; }
+        if (ok) { memcpy(r + (b - raw) - 8, b - 8, 8); memcpy(r + (b - raw), w, z); }
+        free(w);
+    }
+#undef SH
+    if (ok && o < rn) memcpy(r + o, raw + o, rn - o);
+    free(id); if (!ok) { free(r); return NULL; }
+    *on = rn; return r;
 }

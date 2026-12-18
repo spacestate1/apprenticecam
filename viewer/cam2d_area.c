@@ -862,10 +862,6 @@ static int am_gen_run(const McamFile *f, CamOp *op, CPaths region, double toff, 
     double mm = mcam_is_metric(f) ? 1.0 : 1 / 25.4, hr = 0;
     if (helix) hr = r15d0 > mc_systol_units(mcam_is_metric(f))->tol ? r15d0 : 3.0 * mm;
     int hx = 0; double hcx = 0, hcy = 0; int hccw = 1;
-    if (helix) {
-        hx = am_helix_find(&T0, &ps.p[0].loops.p[0], hr, mm, &hcx, &hcy, &hccw, op->error, sizeof op->error);
-        if (hx < 0) { area_mill_passes_free(&ps); cl_free(&T0); cl_free(&Tlink); return 0; }
-    }
     /* the passes as one list in cutting order: the candidates of the ramp fragment (FUN_1801af630 below: the target's toolpath group,
        linker +0x440 - the port treats the op's passes as one CTessToolpath, as the links) */
     int nca = 0; for (int i = 0; i < ps.n; i++) nca += ps.p[i].loops.n;
@@ -907,6 +903,12 @@ static int am_gen_run(const McamFile *f, CamOp *op, CPaths region, double toff, 
            point nearest that start (MEASURED, as before). */
         CPath *first = &ps.p[0].loops.p[0];
         am_enter_at(first, hint ? hintx : ceil(rcx / mm) * mm, hint ? hinty : ceil(rcy / mm) * mm, adv);   /* the entry point's hint (am_entry_hint) */
+        /* the entry helix's centre is looked for at that start: FUN_1801c05c0 sets it before FUN_1801a9740 tries the helix (2026-12-16: it was looked for at
+           the pass's old start - the helix ended on an arc whose end lies off its circle, which LinuxCNC refuses: tools/tests/nc_check.py, rt_area_helix) */
+        if (helix) {
+            hx = am_helix_find(&T0, first, hr, mm, &hcx, &hcy, &hccw, op->error, sizeof op->error);
+            if (hx < 0) { free(cand); area_mill_passes_free(&ps); cl_free(&T0); cl_free(&Tlink); return 0; }
+        }
         /* the ramp fragment (FUN_1801a9740 -> FUN_1801af630, area_mill.md 11.29; DLL-checked by arealink-check "ramp fragments"): the first
            pass itself when it reaches MinProfileRampDiameter, else the nearest linkable pass that does; the ramp ends at its point P nearest
            the first pass's start */

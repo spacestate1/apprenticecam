@@ -605,6 +605,11 @@ int cui_modelprep_script(const char *st, const char *arg) {
         }
         mp_dump(); return 1;
     }
+    if (!strcmp(st, "mpfaced") && arg) {                 /* mpfaced:SOLID,FACE - a double-click on it in Modify Feature (the click, then the event 0x800, as mppickd) */
+        int si = -1, f = -1; double h[3] = { 0, 0, 0 };
+        if (sscanf(arg, "%d,%d", &si, &f) == 2 && mp_mode == MP_MODFEAT && si >= 0 && si < F.nsolids && !F.solids[si].deleted && f >= 0) { for (int i = 0; i < 3; i++) { mp_mf_eb0e0(1, si, f, h, i < 2); if (mp_si < 0) break; si = mp_si; } }   /* the first click may have removed the history: the solid is a new one then */
+        mp_dump(); return 1;
+    }
     if (!strcmp(st, "mpset") && arg) {
         if (!strncmp(arg, "dist=", 5)) mp_dist = atof(arg + 5);
         else if (!strncmp(arg, "vec=", 4)) sscanf(arg + 4, "%lf,%lf,%lf", &mp_vec[0], &mp_vec[1], &mp_vec[2]);

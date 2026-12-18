@@ -158,6 +158,22 @@ int tp_list_cols(int *cols, int *w) {
     for (int k = 0; k < TM_COLS; k++) { int c = cs->ord[k]; if (c >= 2 && cs->vis[c]) { cols[nc] = c; w[nc] = cs->w[c] > 4 ? cs->w[c] : 4; nc++; } }
     return nc;
 }
+/* TOOLLIST-W1 (user request 2026-12-17, ours): the front end opens the toolpath dialog wide enough for this list's Dia. / Cor. rad.
+   columns, measured when the dialog opens. These give the list's columns and rows as tp_list_cols / tp_rows would, without
+   reading the settings into the page: tp_list_init is also the page-made flag (+0x1570) that makes OK write them (tp_list_ok).
+   The rows are not sorted (the widths do not depend on the order). */
+int tp_list_cols_peek(int *cols, int *w, TmColSet *set) {   /* SET: the column set (2) the list fills with */
+    TmColSet s3[3]; int lv = 1;
+    if (tp_list_init) memcpy(s3, tp_cs, sizeof s3); else { cs_load("toolpage.conf"); cs_read(TP_KEY, s3, &lv); cs_unload(); }
+    const TmColSet *cs = &s3[2]; int nc = 0; *set = s3[2];
+    for (int k = 0; k < TM_COLS; k++) { int c = cs->ord[k]; if (c >= 2 && cs->vis[c]) { cols[nc] = c; w[nc] = cs->w[c] > 4 ? cs->w[c] : 4; nc++; } }
+    return nc;
+}
+int tp_rows_peek(int *idx, int cap) {
+    int n = 0;
+    for (int i = 0; i < F.ntools && n < cap; i++) if (!tp_factive || tm_filter_test(0, &F.tools[i])) idx[n++] = i;
+    return n;
+}
 /* the CMillToolListCtrl defaults (ctor 0x180505e90 + InitColumns 0x1805097e0 -> ResetListCtrlColumns 0x18050a7f0) for a list that
    reads no settings (ECP's tool list 395, cui_ecp.c); LIST6A9 = list +0x6a9: 0 hides column 11 in every set */
 void tm_cs_default(TmColSet s3[3], int list6a9) {
@@ -281,7 +297,7 @@ int part_add_tool(const Tool *t) {              /* copy into the part's tool lis
     Tool *d = &F.tools[F.ntools]; tool_copy(d, t);
     /* a new assembly (TlMgr::Add): not the source's TlMgr ID / machine groups - its ID is a new GUID (CoCreateGuid), so where it falls
        in TlMgr::GetAssemblies' order is not known here (cam_fileop.c cam_tool_order, DT-2) */
-    memset(d->asm_id, 0, sizeof d->asm_id); d->has_asm_id = 0; d->asm_mgroup = d->tool_mgroup = 0;
+    memset(d->asm_id, 0, sizeof d->asm_id); d->has_asm_id = 0; d->asm_mgroup = d->tool_mgroup = d->xmg = 0;
     /* TpPartToolList::PrepareNewToolByMachine / PrepareNewAssemblyByMachine (mccore_tooladd.c l.6819 / 6942): the machine
        group's +0x11b8 (Tool Settings 1239 "Assign tool numbers sequentially", cui_grpprops.c) set -> number 1, then
        OpenToolNumber (here: the lowest number no part tool has; OpenToolNumber's search beyond its start NOT DECODED); else
@@ -518,7 +534,11 @@ static void hem_exit(CamParams *p) {
         h->rct_avail = (unsigned char)(hem_tool_rct(tp_tool()) && !h->on);
     }
     }
-    if (!memcmp(h, &was, sizeof was)) return;
+    /* the save writes the block from the record patches: with HEM or RCTF on (or switched off) the block has to be there when it is not the record's.
+       WAS holds what the page's controls put into the op already (hem_map), so such an op was saved with the switch off (2026-12-17) */
+    HemPrm rec; uint32_t rn; int st; const uint8_t *r = cam_op_base_record(&F, p, &rn, &st); int hr = r && hem_read(r, rn, &rec);
+    if (hr) { CamParams *q = malloc(sizeof *q); *q = *p; q->hem = rec; cam_hem_get(q, &rec); free(q); }   /* the record with the op's patches */
+    if (!memcmp(h, &was, sizeof was) && !(hr && (h->on || h->rct_on || rec.on || rec.rct_on) && memcmp(h, &rec, sizeof rec))) return;
     int o = hem_rec_off(hem_op(), p->hem_recn ? p->hem_recn : 0x2938); uint8_t b[0x38]; hem_store(b, h);
     tp_rp(p, o, b, 4);                                    /* the four flags (+4..+7 padding: not written) */
     for (int k = 1; k < 7; k++) tp_rp(p, o + 8 * k, b + 8 * k, 8);
@@ -751,7 +771,7 @@ void otp_menu_act(int act) {
     switch (act) {
     case OTP_SELLIB: tl6410_show(); break;
     case OTP_NEW: if (cui_hooks.tool_wizard) { otp_wait_new = F.ntools; cui_hooks.tool_wizard(-1); } break;
-    case OTP_EDIT: if (sel && cui_hooks.tool_wizard) cui_hooks.tool_wizard(tool_choice); break;
+    case OTP_EDIT: if (sel && cui_hooks.tool_wizard) { otp_wait_edit = tool_choice; cui_hooks.tool_wizard(tool_choice); } break;   /* EditTool: the end refreshes the page (cui_toolwiz.c ua_done) */
     case OTP_TM: if (cui_hooks.tool_manager) cui_hooks.tool_manager(); break;
     case OTP_REINIT: if (sel) fs_from_source(&pending.p, &F.tools[tool_choice]); break;
     }

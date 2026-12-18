@@ -130,7 +130,7 @@ Port (Move.sof: 1 = a block before this move, 2 = a Pocket finish section's bloc
 point as the 1002 first position):
 - Contour, cam2d.c pass(): the approach rapid of every pass after the first (after the previous retract); the "stays down" branch: a
   block at the plunge to a deeper depth (the l.6732 block, not cancelled: the height differs), none for a same-depth continuation
-  (cancelled). Ramp / Oscillate (ct_ramp_chain / ct_osc_chain: writer FUN_1801fe8d0), 3D contour, chamfer paths: no blocks placed.
+  (cancelled). Ramp / Oscillate (ct_ramp_chain / ct_osc_chain: writer FUN_1801fe8d0), 3D contour: no blocks placed (the 2D chamfer: as the 2D contour, 7.6).
 - 2D HS, cam2d_dyn.c hst_group_link: the first move after the retract between machining regions; depth copies inside a region none.
 - Pocket, cam2d_pock.c pk_sec_start (sections of types other than 3): the next move after the retract (a rapid straight up at the
   last point still belongs to clear_move / retract_move, decomp/mccore_moves.c l.8 / l.206); CamOp.nci_blocks = 1 when the op went
@@ -325,3 +325,16 @@ Dynamic engine's motion (mcce port), not the links. No section regenerates move 
   - Circle and Helix: the corner radius that lifts the cut (no tip compensation) is the op's own +0x358; ours took the tool's. Equal in all
     476 stored ops of the user's parts, so no stored op changes.
   - Mastercam's message 0x93b (finish passes only at the final depth, no roughing) is now given as the op's warning.
+
+### 7.6 2D chamfer contour (2026-12-17, branch chamfer-check)
+The 2D chamfer (record 0x1308 = 2) runs FUN_18005b340's contour loop with the chamfer depth / offset (contour_100_plan.md "2D chamfer:
+1:1 check") and its passes go through FUN_180045770 as the 2D contour's; ours through the same pass() (Move.sof). Evidence, the 16
+stored chamfer ops (all in the user parts; `ONLY=... tools/tests/nci_save_oracle.py`): **16 / 16 same moves**, every section
+written clean; section-start blocks 1002 **26 / 26** paired, first positions within 2e-5 (25 byte-identical, 1 at +0x58); motion
+doubles: 0 differ in 9 ops, at most 11 per op elsewhere, all <= 3.6e-15 (ulps of the offset arcs' end points). The other record
+differences are those of the 2D contour (buckle-v11 ops 4 / 6-9, test-cube op 1 measured alike): the X9 markers -4..-7 / the 2017
+writer's 20020 / 20021, 20004 / 20007, the contour flags +0x40 / +0x58 of the motion records (NOT DECODED, nci_writer.md 7), 1020's
+stock size of the parts' time (BRACKET4 / bracket4-dashed). The chamfer depth is computed as l.1100-1114 to the bit (tan(a x
+0.01745329251994329), local_11f0 = -w / t - tip; before: z 3 ulps off). Gate (NS-4) lifted for type 2 on this evidence at the user's
+request ("make sure 2D chamfer works 1 to 1 with Mastercam", 2026-12-17): CamOp.nci_blocks for contour_type 1 with record type 0 / 2
+(cam2d.c gen_contour). 3D chamfer (3) stays gated (no corpus op).

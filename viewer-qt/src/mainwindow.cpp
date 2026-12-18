@@ -13,13 +13,16 @@
 #include "chaindlg.h"
 #include "drillpmdlg.h"
 #include "opdlg.h"
+#include "latheaskdlg.h"
 #include "toolmgr.h"
 #include "toolwiz.h"
 #include "bpdlg.h"
 #include "simwin.h"
 #include "dialogs8.h"
 #include "lfacedlg.h"
+#include "ltooldlg.h"
 #include "lmiscdlg.h"
+#include "lcompdlg.h"
 #include "fbmdlg.h"
 #include "manualdlg.h"
 #include "autodrilldlg.h"
@@ -38,6 +41,7 @@
 #include <QClipboard>
 #include <QScreen>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QBitmap>
 #include <QCursor>
 #include <QMimeData>
@@ -45,6 +49,9 @@
 #include <QDropEvent>
 #include <QUrl>
 #include "core_bridge.h"
+extern "C" {
+#include "lathe_rapid.h"
+}
 #include "SARibbonBar.h"
 #include "SARibbonCategory.h"
 #include "SARibbonContextCategory.h"
@@ -78,6 +85,7 @@
 #include <QCloseEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QPointer>
@@ -102,7 +110,7 @@ extern "C" {
 #include "core_ui/core_ui.h"
 
 /* core_ui's front-end hooks (cui_hooks): message boxes, the tree after an operation change */
-static MainWindow *g_mw;
+MainWindow *g_mw;                                                       /* (also latheaskdlg.cpp) */
 static void hook_message(const char *title, const char *text) { if (g_mw) g_mw->message(QString::fromUtf8(title), QString::fromUtf8(text)); }
 static void hook_ops_changed(void) { if (g_mw) g_mw->refreshTree(); }
 static void hook_dop_resume(int a) { if (g_mw) g_mw->dopResume(a); }   /* dialog 977 answered from a script step (cui_dirty.c) */
@@ -218,6 +226,44 @@ static int hook_sld_slow(void (*fn)(void *), void *ctx, const char *what) {
     }
     delete t; return 1;
 }
+/* LOAD-1 (ours, formats/user_decisions.md): the progress window while a large part / project opens (mcam_load.h load_step): each slow step runs on
+   a worker thread while the GUI thread waits; after 350 ms from the open's start the window shows and stays until the open ends. The main window
+   is not painted meanwhile (the part is half read), and takes no input (InputHold, g_regen_busy). No Cancel: the previous part is gone already. */
+extern "C" void mcce_thread_release(void);
+static RegenProgress *g_loadProg; static QElapsedTimer g_loadT;
+static void hook_load_open(int on) {
+    if (on) { g_loadT.start(); return; }
+    if (g_loadProg) { g_loadProg->hide(); delete g_loadProg; g_loadProg = nullptr; }
+}
+static int hook_load_step(void (*fn)(void *), void *ctx, const char *what) {
+    static const bool test = getenv("MCAMUI_LOAD_TEST") != nullptr;   /* tests: in a script too, the window at once */
+    if (!g_mw || !g_mw->isVisible() || g_regen_busy || QThread::currentThread() != qApp->thread() || (g_qt_scripting && !test)) return 0;
+    QThread *t = QThread::create([fn, ctx] { fn(ctx); mcce_thread_release(); });
+    t->setStackSize(64u << 20);
+    const qint64 left = test ? 0 : 350 - g_loadT.elapsed();
+    t->start();
+    if (!g_loadProg && left > 0 && t->wait((unsigned long)left)) { delete t; return 1; }
+    g_regen_busy = true; const bool upd = g_mw->updatesEnabled(); g_mw->setUpdatesEnabled(false);
+    InputHold hold; qApp->installEventFilter(&hold);
+    if (!g_loadProg) { g_loadProg = new RegenProgress(g_mw, true, QString()); g_loadProg->setCancelButton(nullptr); g_loadProg->setMinimumWidth(340); }
+    RegenProgress &prog = *g_loadProg; hold.allow = &prog;
+    prog.setWindowTitle("Opening part"); prog.setLabelText(QString::fromUtf8(what) + "...");
+    int ticks = 0;
+    auto show = [&] { int n = __atomic_load_n(&load_total, __ATOMIC_RELAXED), d = __atomic_load_n(&load_done, __ATOMIC_RELAXED);
+                      if (n > 1) { prog.setRange(0, n); prog.setValue(qBound(0, d, n)); } else prog.setRange(0, 0); };
+    show(); if (!prog.isVisible()) { prog.show(); prog.raise(); }
+    QEventLoop loop; QTimer tick;
+    QObject::connect(t, &QThread::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&tick, &QTimer::timeout, &prog, [&] { ticks++; show();
+        static const QByteArray shot = qgetenv("MCAMUI_LOAD_SHOT"); if (!shot.isEmpty() && prog.value() > 0) prog.grab().save(QString::fromUtf8(shot)); });   /* tests: the window's picture */
+    tick.start(test ? 10 : 50);
+    if (!t->isFinished()) loop.exec();
+    t->wait(); tick.stop(); delete t;
+    if (test) printf("    load step: %s: %d of %d\n", what, load_done, load_total);
+    qApp->removeEventFilter(&hold); g_mw->setUpdatesEnabled(upd); g_regen_busy = false;
+    g_mw->view()->reGL();
+    return 1;
+}
 /* the system units changed (core_ui cui_units_set): the current configuration's items read again, then the graphics / dialogs
    (ChangeConfiguration -> ReadCfgFile; FUN_180170520 -> RefreshStatusBar) */
 static void hook_config_reload(void) { qc_reload_config(); if (g_mw) { g_mw->syncMisc(); g_mw->view()->redraw(); } }
@@ -274,6 +320,28 @@ static int hook_ask_file(char *path, size_t n, int save, const char *title, cons
     snprintf(path, n, "%s", dlg.selectedFiles().first().toUtf8().constData());
     return 1;
 }
+/* OURS (the user's request, OPD-7; not a Mastercam dialog): a warning with a list (core_ui cui_hooks.warn_ok_cancel). Cancel has the focus and is the default button; Esc and
+   closing the window are Cancel; a long list scrolls. A script: printed, the step askok answers (default Cancel) */
+static int hook_warn_ok_cancel(const char *cap, const char *text, const char *list, const char *note) {
+    if (g_qt_scripting || !g_mw) {
+        printf("    (dialog \"%s\": %s)\n", cap, cui_script_ok ? "OK" : "Cancel");
+        for (const char *t : { text, list, note }) for (const QByteArray &l : QByteArray(t).split('\n')) if (!l.trimmed().isEmpty()) printf("      | %s\n", l.constData());
+        return cui_script_ok; }
+    QDialog d(g_mw); d.setWindowTitle(QString::fromUtf8(cap)); d.setObjectName("warnOkCancel");
+    QGridLayout *g = new QGridLayout(&d); g->setColumnStretch(1, 1);
+    QLabel *ic = new QLabel(&d); ic->setPixmap(d.style()->standardIcon(QStyle::SP_MessageBoxWarning).pixmap(32, 32)); g->addWidget(ic, 0, 0, Qt::AlignTop);
+    auto lab = [&](const char *t, int row) { QLabel *l = new QLabel(QString::fromUtf8(t), &d); l->setTextFormat(Qt::PlainText); l->setWordWrap(true); l->setMinimumWidth(460); g->addWidget(l, row, 1); };
+    lab(text, 0);
+    QString ls = QString::fromUtf8(list).trimmed();
+    QPlainTextEdit *le = new QPlainTextEdit(ls, &d); le->setReadOnly(true); le->setLineWrapMode(QPlainTextEdit::NoWrap); le->setFocusPolicy(Qt::ClickFocus); g->addWidget(le, 1, 1);
+    le->setFixedHeight(qMin(12, int(ls.count('\n')) + 2) * QFontMetrics(le->font()).lineSpacing() + 12);
+    lab(note, 2);
+    QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d); g->addWidget(bb, 3, 1);
+    QPushButton *ok = bb->button(QDialogButtonBox::Ok), *no = bb->button(QDialogButtonBox::Cancel); ok->setText("OK"); no->setText("Cancel");
+    ok->setAutoDefault(false); no->setDefault(true); no->setFocus();
+    QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept); QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    return d.exec() == QDialog::Accepted;
+}
 /* a dialog of push buttons (core_ui cui_hooks.ask_choice: e.g. mccoreres 6561 "Deleting a referenced entity!"); the last button is
    Cancel (also the Esc / close answer); '&' marks the mnemonic as in the template */
 static int hook_ask_choice(const char *cap, const char *text, const char **buttons, int n) {
@@ -284,6 +352,34 @@ static int hook_ask_choice(const char *cap, const char *text, const char **butto
     mb.exec();
     int r = bs.indexOf(mb.clickedButton());
     return r < 0 ? n - 1 : r;
+}
+/* "Dropped Operation Compatibility" (core_ui cui_hooks.drop_compat; mcmachinedefres dialog 1237, 297 x 141 du, FUN_1800dea20: the group's name 632, its machine
+   definition file 635, the machine's description 637; "Details..." 641 = the error log "Machine/Operation Compatibility Errors"; Help is greyed here).
+   A script: printed, askyes answers */
+static int hook_drop_compat(const char *group, const char *mfile, const char *mname, const char *details) {
+    if (g_qt_scripting || !g_mw) {
+        printf("    (dialog \"Dropped Operation Compatibility\": %s | %s | %s: %s)\n", group, mfile, mname, cui_script_yes ? "OK" : "Cancel");
+        for (const QByteArray &l : QByteArray(details).split('\n')) if (!l.trimmed().isEmpty()) printf("      | %s\n", l.constData());
+        return cui_script_yes; }
+    QDialog d(g_mw); d.setWindowTitle("Dropped Operation Compatibility"); d.setObjectName("dropCompat");
+    QFontMetrics fm(d.font()); int ax = qMax(1, fm.averageCharWidth()), ay = fm.height();
+    auto at = [&](QWidget *w, int x, int y, int cx, int cy) { w->setGeometry(x * ax * 3 / 8, y * ay / 8, cx * ax * 3 / 8, cy * ay / 8); };   /* (du -> px, the x a little wider than 1/4 so that the texts fit) */
+    auto lab = [&](const QString &t, int x, int y, int cx, int cy) { QLabel *l = new QLabel(t, &d); at(l, x, y, cx, cy); return l; };
+    auto ro = [&](const char *t, int y) { QLineEdit *e = new QLineEdit(QString::fromUtf8(t), &d); e->setReadOnly(true); e->setCursorPosition(0); at(e, 97, y - 1, 190, 12); };
+    lab("Toolpath Group:", 7, 7, 88, 9); ro(group, 7); lab("Machine definition file:", 7, 21, 88, 9); ro(mfile, 21); lab("Machine name:", 7, 34, 88, 9); ro(mname, 34);
+    QFrame *ln = new QFrame(&d); ln->setFrameShape(QFrame::HLine); at(ln, 7, 47, 283, 2);
+    lab("Some/all of the selected operations will not run on the group's machine.", 7, 53, 283, 9); lab("They will either:", 7, 71, 72, 9);
+    lab("be modified to work properly, where possible", 82, 71, 205, 9); lab("or:", 7, 81, 60, 9); lab("removed from the selection.", 82, 81, 208, 9); lab("Continue with copy/move?", 7, 97, 215, 9);
+    QPushButton *det = new QPushButton("Details...", &d), *ok = new QPushButton("OK", &d), *no = new QPushButton("Cancel", &d), *he = new QPushButton("Help", &d);
+    at(det, 7, 118, 50, 16); at(ok, 173, 116, 36, 18); at(no, 214, 116, 36, 18); at(he, 254, 116, 36, 18); he->setEnabled(false); ok->setDefault(true);
+    QObject::connect(ok, &QPushButton::clicked, &d, &QDialog::accept); QObject::connect(no, &QPushButton::clicked, &d, &QDialog::reject);
+    QString text = QString::fromUtf8(details);
+    QObject::connect(det, &QPushButton::clicked, &d, [&d, text] {
+        QDialog e(&d); e.setWindowTitle("Machine/Operation Compatibility Errors"); QVBoxLayout *v = new QVBoxLayout(&e);
+        QPlainTextEdit *t = new QPlainTextEdit(text, &e); t->setReadOnly(true); t->setMinimumSize(520, 320); v->addWidget(t);
+        QPushButton *b = new QPushButton("OK", &e); v->addWidget(b, 0, Qt::AlignRight); QObject::connect(b, &QPushButton::clicked, &e, &QDialog::accept); e.exec(); });
+    d.setFixedSize(297 * ax * 3 / 8, 141 * ay / 8);
+    return d.exec() == QDialog::Accepted;
 }
 /* get_angle / get_real's modal input (core_ui cui_hooks.ask_real; mastercam.dll RequestRealInputModal @180327430 -> opmanres dialog 286:
    a frameless-looking 154 x 16 du box whose title is the prompt, one editable ComboBox 254; DoModal != IDCANCEL -> EvalToDouble of the
@@ -447,8 +543,9 @@ MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(paren
     cui_hooks.ov_chained = ov_chained; cui_hooks.clear_ops = hook_clear_ops;       /* core_ui cui_chain.c (phase 4) */
     cui_hooks.view_port = hook_view_port; cui_hooks.chain_ok = hook_chain_ok; cui_hooks.chain_ask_unselect_all = hook_chain_ask;
     cui_hooks.selrun_dialog = hook_selrun;                /* Home > Change Level / Set All (core_ui cui_attr.c) */
-    cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.flow_data = hook_flow_data; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file; cui_hooks.probe_posttool = posttool_run;
+    cui_hooks.ask_yes_no = hook_ask_yes_no; cui_hooks.flow_data = hook_flow_data; cui_hooks.message_check = hook_message_check; cui_hooks.ask_choice = hook_ask_choice; cui_hooks.drop_compat = hook_drop_compat; cui_hooks.warn_ok_cancel = hook_warn_ok_cancel; cui_hooks.ask_save_path = hook_ask_save_path; cui_hooks.ask_file = hook_ask_file; cui_hooks.probe_posttool = posttool_run;
     sld_slow_hook = hook_sld_slow;
+    load_step_hook = hook_load_step; load_open_hook = hook_load_open;
     cui_hooks.key_press = hook_key_press; cui_hooks.key_press_end = hook_key_press_end;
     cui_hooks.ask_real = hook_ask_real;                 /* get_angle / get_real (cui_draft_dim.c) */
     cui_hooks.note_dialog = hook_note_dialog;           /* Drafting > Note (cui_draft_note.c) */
@@ -459,6 +556,7 @@ MainWindow::MainWindow(UiLayout &ui, QWidget *parent) : SARibbonMainWindow(paren
     cui_hooks.solids_cleared = hook_solids_cleared; cui_hooks.msg_open = hook_msg_open; cui_hooks.msg_close = hook_msg_close;   /* core_ui cui_extrude.c (phase 5) */
     cui_hooks.op_menu = hook_op_menu;                    /* core_ui cui_ops.c (phase 6) */
     cui_hooks.ask_dwarn = [](double dm) { extern int engraveDepthWarning(QWidget *, double); return engraveDepthWarning(g_mw, dm); };   /* Engrave 1808 (opdlg.cpp; E-DW1) */
+    cui_hooks.ask_lathe = latheAskHook; lathe_ask_fn = cui_lathe_ask; lathe_clearance_at_gen = 0;   /* a lathe toolpath's questions (latheaskdlg.cpp) */
     cui_hooks.dop_resume = hook_dop_resume;              /* core_ui cui_dirty.c: dialog 977's held command */
     cui_hooks.config_reload = hook_config_reload;        /* core_ui cui_units_set (formats/units.md) */
     cui_hooks.tool_wizard = tw_open_part; cui_hooks.tool_manager = hook_tool_manager;   /* phase 7: menu 1247 / the op dialog's toolbar enable themselves */
@@ -1127,6 +1225,7 @@ void MainWindow::buildDocks() {
     connect(tpm_, &ToolpathsManager::geomRow, this, [this](int op) { view_->withGL([op] { if (!hco_geom_open(op) && !cm_geom_open(op)) dpm_open(op); }); refreshAll(); });   /* EditSelectedGeometry2: a 2D HST op's Chain Options (core_ui cui_hstchopt.c), a drill op's Drill Point Manager (cui_drillpm.c) */
     connect(tpm_, &ToolpathsManager::propsRow, this, [this](int page, int group) { mg_edit_group(group, page); syncMisc(); tpm_->refresh(); });   /* EditGroup (core_ui cui_stock.c / cui_grpprops.c) */
     connect(tpm_, &ToolpathsManager::menuRun, this, [this](int item) { opMenuRun(item); });
+    connect(tpm_, &ToolpathsManager::dropRun, this, [this](int code) { view_->withGL([code] { opdrag_drop(code); }); refreshAll(); });   /* a drop in the tree (core_ui cui_opdrag.c) */
     tpm_->menuHas = [](int) { return true; };          /* every front-end item exists since phase 8 (Edit Common Parameters, Rename) */
     connect(tpm_, &ToolpathsManager::renamed, this, [this] { renameShown_ = 0; refreshAll(); }, Qt::QueuedConnection);
     connect(tpm_, &ToolpathsManager::renameBegun, this, [this] { syncMisc(); });   /* the op's editor (syncMisc: beginOpRename) */   /* queued: the editor also closes while the window is destroyed */
@@ -1562,7 +1661,11 @@ void MainWindow::syncFillet() {
         const char *t = fl_cham == 1 ? "One Distance Chamfer" : fl_cham == 2 ? "Two Distance Chamfer" : "Distance and Angle Chamfer";   /* sld 912 / 913 / 914 */
         if (flDock_->windowTitle() != t) flDock_->setWindowTitle(t);
     }
-    else if (flDock_->windowTitle() != "Constant Radius Fillet") flDock_->setWindowTitle("Constant Radius Fillet");   /* FUN_1801bce60: sld 823 */
+    else {   /* the titles of the commands' panels: FUN_1801bce60 sld 823; 867, 938, 877 / 878, 945 .. 948, 942 / 936 */
+        static const char *dt[4] = { "Draft to Face", "Draft to Plane", "Draft to Edge", "Draft to Extrude" };
+        const char *t = fl_cham == FL_SHELL ? "Shell" : fl_cham == FL_BOOL ? "Boolean" : fl_cham == FL_PATC ? "Circular Pattern" : fl_cham == FL_PATR ? "Rectangular Pattern"
+                      : fl_cham == FL_DRAFT ? dt[fl_sub >= 0 && fl_sub < 4 ? fl_sub : 0] : fl_cham == FL_TRIM ? (fl_sub == 1 ? "Trim by Plane" : "Trim to Surface/Sheet") : "Constant Radius Fillet";
+        if (flDock_->windowTitle() != t) flDock_->setWindowTitle(t); }
     if (!g_qt_scripting) view_->withGL([] { fl_panel_frame(); });
     fl_->refresh();
 }
@@ -1659,9 +1762,12 @@ void MainWindow::viewClickIn(float x, float y) {
     /* Contour Tabs Position... (core_ui tb_pick): the chain entity, then the tab's place on it */
     if (tb_pick == 1) { tb_click_ent(pick_entity(x, y)); syncOps(); refreshAll(); return; }
     if (tb_pick == 2) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); tb_click_pt(w[0], w[1]); refreshAll(); return; }
+    if (lq_pick == 1) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); lq_pick_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* "Select new rapid position" (latheaskdlg.cpp) */
     if (lk_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); lk_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* a miss = the construction depth, as mcamui */
     if (st_point_pick()) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); st_pick_click(w[0], w[1], grid_z()); refreshAll(); return; }   /* Stock Setup picks (core_ui cui_stock.c) */
     if (st_pick == ST_PICK_SOLID) { st_solid_click(x, y); refreshAll(); return; }
+    if (st_pick == ST_PICK_LCENT) { lcd_pick_ent(pick_entity(x, y)); refreshAll(); return; }   /* the lathe stock's length from a line (core_ui cui_lstock.c) */
+    if (st_pick == ST_PICK_LVIEW) { st_pick_escape(); refreshAll(); return; }
     if (pd_pick) { double w[3]; scene_pick(vp_x, 0, vp_w, vp_h, x, y - vp_y, w); view_->withGL([&] { pd_pick_click(x, y, w[0], w[1], grid_z()); }); syncMisc(); refreshAll(); return; }   /* the Probing dialog's picks (core_ui cui_probepick.c) */
     if (fbm_pick) { view_->withGL([x, y] { fbm_pick_click(x, y); }); refreshAll(); return; }   /* FBM Drill: sld_select_one_solid before the dialog (core_ui cui_fbmdlg.c) */   /* Stock Setup 528: the solid pick (core_ui cui_stock.c) */
     if (drv_pick && !show_params) {                       /* a 3D op's drive / check prompt (core_ui cui_chain.c drv_click); Shift = sld_array_pick's
@@ -1950,7 +2056,7 @@ bool MainWindow::toolKey(QKeyEvent *k) {
     QWidget *fw = QApplication::focusWidget();
     bool text = qobject_cast<QLineEdit *>(fw) || qobject_cast<QTextEdit *>(fw) || qobject_cast<QPlainTextEdit *>(fw) || qobject_cast<QAbstractSpinBox *>(fw);
     if (k->key() == Qt::Key_Escape) {
-        if (cool.open) cool_cancel(); else if (tedit_index > -2) tedit_close();   /* mcamui: CoolantView IsCancel, the wizard */
+        if (cool.open) cool_cancel(); else if (tedit_index > -2) tw_cancel();   /* mcamui: CoolantView IsCancel, the wizard */
         else if (tmDlg_) tmDlg_->keyDown(Qt::Key_Escape, false); else tm_escape();
         syncTools(); syncOps(); return true;
     }
@@ -2204,6 +2310,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text0 && nomod && !k->isAutoRepeat() && vf_on && (k->key() == Qt::Key_S || k->key() == Qt::Key_B || k->key() == Qt::Key_R)) {
             view_->withGL([k] { vf_keys('A' + (k->key() - Qt::Key_A)); vf_frame(); }); refreshAll(); return true; }
         /* the Paste prompt (5457): Enter or Esc continues -> merge (core_ui paste_clip) */
+        if (ua_pending && k->key() == Qt::Key_Escape) { view_->withGL([] { ua_choice = 2; ua_answer(); }); refreshAll(); return true; }   /* 10293: TlUpdateAssemblyDlg PreTranslateMessage FUN_180862920 (Esc = 2) */
         if (!text0 && copyImagePick_ && k->key() == Qt::Key_Escape) { copyImage(true); return true; }   /* <Esc>: the entire screen (opmanres 3288) */
         if (!text0 && ns_deleting && k->key() == Qt::Key_Escape) { view_->withGL([] { ns_del_end(); }); refreshAll(); return true; }   /* Nesting Results Delete: get_event returns 0 (core_ui cui_nest.c) */
         if (!text0 && psel_open && k->key() == Qt::Key_Escape) { view_->withGL([] { psel_esc(); }); refreshAll(); return true; }   /* get_plane_info: get_event returns 1 */
@@ -2242,6 +2349,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (!text && k->key() == Qt::Key_Escape && hco_idle()) { view_->withGL([] { hco_cancel(); }); redrawView(); refreshAll(); return true; }   /* the 2D HST Chain Options dialog: IDCANCEL (FUN_1802d06f0) */
         if (!text && pd_pick && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Escape)) {   /* the Probing dialog's picks: End Selection / Esc */
             bool ok = k->key() != Qt::Key_Escape; view_->withGL([ok] { pd_pick_end(ok ? 1 : 0); }); syncMisc(); refreshAll(); return true; }
+        if (!text && k->key() == Qt::Key_Escape && lq_pick == 1) { lq_pick_escape(); refreshAll(); return true; }
         if (!text && k->key() == Qt::Key_Escape && st_pick) { st_pick_escape(); refreshAll(); return true; }   /* the Stock Setup's pick ends (mcamui) */
         if (!text && k->key() == Qt::Key_Escape && fbm_pick) { fbm_pick_escape(); refreshAll(); return true; }   /* FBM Drill: the solid pick cancelled (core_ui cui_fbmdlg.c) */
         if (!text && k->key() == Qt::Key_Escape && show_stock_setup) { st_cancel(); refreshAll(); return true; }   /* the sheet's Cancel */
@@ -2360,6 +2468,8 @@ void MainWindow::syncMisc() {
         azDlg_ = new AnalyzeDialog(this); anDlg_ = new AnMeasDialog(this); colDlg_ = new ColorPicker(this); lvlDlg_ = new LevelPicker(this); ecpDlg_ = new EcpDialog(this);
         dopDlg_ = new DirtyOpsDialog(this);
         connect(dopDlg_, &DirtyOpsDialog::answered, this, [this](int ok) { int a = dop_answer(ok); if (a) dopResume(a); refreshAll(); });   /* CDirtyOpsDlg OK / Cancel */
+        uaDlg_ = new UpdateAssemblyDialog(this);
+        connect(uaDlg_, &UpdateAssemblyDialog::answered, this, [this] { view_->withGL([] { ua_answer(); }); refreshAll(); });   /* TlUpdateAssemblyDlg OK (cui_toolwiz.c) */
         gridDlg_ = new GridDialog(this); stockDlg_ = new StockSetupDialog(this); reg(stockDlg_); aboutWin_ = new AboutWindow(this); keysWin_ = new KeysWindow(this, [](const QString &f) { return cmdLabel(f); });
         azDlg_->withGL = anDlg_->withGL = ecpDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); };   /* not while the window is destroyed (a focused edit's focus-out) */
         clDlg_ = new ChangeLevelsDlg(this); atDlg_ = new AttribsDlg(this);   /* Home > Change Level / Set All (homedlg.cpp) */
@@ -2411,13 +2521,19 @@ void MainWindow::syncMisc() {
     if (!lcutDlg_) { lcutDlg_ = new LfaceDialog(this, 0x43); lcutDlg_->hide(); reg(lcutDlg_); connect(lcutDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lcutDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (!lthrDlg_) { lthrDlg_ = new LfaceDialog(this, 0x3f); lthrDlg_->hide(); reg(lthrDlg_); connect(lthrDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lthrDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (!lgrvDlg_) { lgrvDlg_ = new LfaceDialog(this, 0x44); lgrvDlg_->hide(); reg(lgrvDlg_); connect(lgrvDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lgrvDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (!lpntDlg_) { lpntDlg_ = new LfaceDialog(this, 0x41); lpntDlg_->hide(); reg(lpntDlg_); connect(lpntDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lpntDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }   /* Lathe Point (a stored one: core_ui cui_lstored.inc) */
+    if (!lcrgDlg_) { lcrgDlg_ = new LfaceDialog(this, 0xca); lcrgDlg_->hide(); reg(lcrgDlg_); connect(lcrgDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lcrgDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }   /* Lathe Canned Rough (stored ops) */
     /* the new Lathe Groove's Grooving Options dialog 2476 (core_ui cui_lgroove.inc, CLGrooveOpt: modal before the chaining) */
     if (!lgoDlg_) { lgoDlg_ = new LfaceDialog(this, LfaceDialog::LGRVOPT); lgoDlg_->hide(); reg(lgoDlg_); connect(lgoDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lgoDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
     if (lgo_show) { bool f = !lgoDlg_->isVisible(); lgoDlg_->refresh(); if (f) { centre(lgoDlg_); lgoDlg_->show(); } lgoDlg_->raise(); } else if (lgoDlg_->isVisible()) lgoDlg_->hide();
     /* the sheet of the op being made: Face (lfDlg_), Finish (lfinDlg_, core_ui lface_opcode 0x3d), Rough (lrghDlg_, 0x3c) or Drill (ldrlDlg_, 0x40) */
-    for (LfaceDialog *d : { lfDlg_, lfinDlg_, lrghDlg_, ldrlDlg_, lcutDlg_, lthrDlg_, lgrvDlg_ }) {   /* (lcutDlg_: the new Cutoff, 0x43; lthrDlg_: the new Thread, 0x3f; lgrvDlg_: the new Groove, 0x44) */
+    for (LfaceDialog *d : { lfDlg_, lfinDlg_, lrghDlg_, ldrlDlg_, lcutDlg_, lthrDlg_, lgrvDlg_, lpntDlg_, lcrgDlg_ }) {   /* (lcutDlg_: the new Cutoff, 0x43; lthrDlg_: the new Thread, 0x3f; lgrvDlg_: the new Groove, 0x44) */
         if (show_lface && lface_opcode == d->opcode() && !lco_pick) {   /* hidden while the Cutoff page's X Tangent Point pick runs (lco_pick 2) */ bool f = !d->isVisible(); d->refresh(); if (f) { centre(d); d->show(); } d->raise(); } else if (d->isVisible()) d->hide();
     }
+    if (!ltsDlg_) { ltsDlg_ = new LatheToolDialog(this); ltsDlg_->hide(); reg(ltsDlg_); connect(ltsDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); ltsDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_lface && lts_show) { bool f = !ltsDlg_->isVisible(); ltsDlg_->refresh(); if (f) { centre(ltsDlg_); ltsDlg_->show(); } ltsDlg_->raise(); } else if (ltsDlg_->isVisible()) ltsDlg_->hide();   /* Tool Selection (cui_ltoollib.inc) */
+    if (!lsubDlg_) { lsubDlg_ = new LsubDialog(this); lsubDlg_->hide(); reg(lsubDlg_); connect(lsubDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot())); lsubDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    if (show_lface && lsub_show) { bool f = !lsubDlg_->isVisible() || lsubWas_ != lsub_show; lsubWas_ = lsub_show; lsubDlg_->refresh(); if (f) { centre(lsubDlg_); lsubDlg_->show(); } lsubDlg_->raise(); } else if (lsubDlg_->isVisible()) lsubDlg_->hide();   /* Coolant, Misc. Values, Ref. Points, Lead In/Out (cui_lsub.inc) */
     /* the new Lathe misc op sheet (core_ui cui_lmisc.c: lathe_stock_flip 0x1801a4050 .. -> edit_lathe_operation; formats/lathe_part_handling.md 9) */
     if (!fbmDlg_) { fbmDlg_ = new FbmDialog(this); fbmDlg_->hide(); reg(fbmDlg_); connect(fbmDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
                     fbmDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
@@ -2474,11 +2590,20 @@ void MainWindow::syncMisc() {
     /* opmanres dialog 977 (core_ui cui_dirty.c): shown while a Post / Backplot / Verify waits for it (Mastercam: DoModal) */
     if (dop_pending) { bool f = !dopDlg_->isVisible(); dopDlg_->refresh(); if (f) { centre(dopDlg_); dopDlg_->show(); } dopDlg_->raise(); }
     else if (dopDlg_->isVisible()) dopDlg_->hide();
+    /* mccoreres dialog 10293 (core_ui cui_toolwiz.c): shown while a tool edit waits for it (Mastercam: DoModal in the AssemblyChangedProcessor) */
+    if (ua_pending) { bool f = !uaDlg_->isVisible(); uaDlg_->refresh(); if (f) { centre(uaDlg_); uaDlg_->show(); } uaDlg_->raise(); }
+    else if (uaDlg_->isVisible()) uaDlg_->hide();
     if (show_gridset) { bool f = !gridDlg_->isVisible(); gridDlg_->refresh(); if (f) { placeRight(gridDlg_); gridDlg_->show(); } }
     else if (gridDlg_->isVisible()) gridDlg_->hide();
     /* Machine Group Properties (core_ui cui_stock.c): hidden during its graphics picks (AfxSuspendWindow / AfxResumeWindow) */
-    if (show_stock_setup && !st_pick && !st_browse) { bool f = !stockDlg_->isVisible(); stockDlg_->refresh(); if (f) { centre(stockDlg_); stockDlg_->show(); } stockDlg_->raise(); }
+    if (show_stock_setup && !st_pick && !st_browse) { bool f = !stockDlg_->isVisible(); stockDlg_->refresh(); if (f) { centre(stockDlg_); stockDlg_->show(); } if (!lcd_open) stockDlg_->raise(); }
     else if (stockDlg_->isVisible()) stockDlg_->hide();
+    /* the lathe page's Properties...: the Machine Component Manager over it (core_ui cui_lstock.c; DoModal, hidden during its picks) */
+    if (lcd_open && lcompDlg_ && !lcompDlg_->fits()) { lcompDlg_->hide(); lcompDlg_->deleteLater(); lcompDlg_ = nullptr; }
+    if (lcd_open && !lcompDlg_) { lcompDlg_ = new LcompDialog(this); lcompDlg_->hide(); reg(lcompDlg_); connect(lcompDlg_, SIGNAL(changed()), this, SLOT(syncMiscSlot()));
+                                  lcompDlg_->withGL = [this](const std::function<void()> &fn) { if (g_mw) view_->withGL(fn); }; }
+    stockDlg_->setEnabled(!lcd_open);
+    if (lcompDlg_) { if (lcd_open && show_stock_setup && !st_pick) { bool f = !lcompDlg_->isVisible(); lcompDlg_->refresh(); if (f) { centre(lcompDlg_); lcompDlg_->show(); } lcompDlg_->raise(); } else if (lcompDlg_->isVisible()) lcompDlg_->hide(); }
     if (show_stock_setup && st_pick == ST_PICK_PLANE) syncOps();
     /* Transform > Geometry Nesting (core_ui cui_nest.c): the property sheet, its Configuration dialog over it, the Results */
     if (!nestDlg_[0]) {

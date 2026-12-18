@@ -332,9 +332,10 @@ void dpm_close(int ok) {
     int i = dpm_op, method_changed = drill_sort_method != dpm_tpl.drill_sort;   /* l.82877-82880: the op dirty also with the close box, the method then the old one */
     if (method_changed) drill_sorted_m = -1;       /* DAT_1804f1868 = 0xffff */
     if (dpm_renamed && !dpm_changed && !method_changed)   /* names only: an op made here keeps its toolpath */
-        for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i && !camops[j]->edit && camops[j]->nholes == dpm_n) {
+        for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i && (!camops[j]->edit || !camops[j]->dirty) && camops[j]->nholes == dpm_n) {
             int *at = malloc(sizeof *at * (size_t)(dpm_n + 1)); cam_holes_place(camops[j], at);
-            for (int q = 0; q < dpm_n; q++) { Hole *d = &camops[j]->holes[at[q]]; int od = d->ord; *d = dpm_h[q]; d->ord = od; }
+            for (int w = 0; w < 2; w++) { CamOp *o = w ? camops[j]->edit : camops[j]; if (!o || o->nholes != dpm_n) continue;
+                for (int q = 0; q < dpm_n; q++) { Hole *d = &o->holes[at[q]]; int od = d->ord; *d = dpm_h[q]; d->ord = od; } }
             free(at); dpm_renamed = 0; }
     if (dpm_changed || method_changed || dpm_renamed) {
         CamOp o; char err[200];

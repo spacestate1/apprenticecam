@@ -67,6 +67,30 @@ tools/tests/postreg.sh are not affected (LinuxCNC post only).
 - Drill cycles: NCI 81 = first point of a cycle (+0x20 x y depth, +0x40 feed, +0x68 R plane), **100 = each further
   point** (+0x20 x y depth, +0x38 R plane, +0x50 feed), 80 = cycle end. (Before 2026-10-14 only 81 was read, so holes
   after the first were missing; buckle-v10's `G81 ... / X102.122` now matches.)
+- 2026-12-16 (branch rev-post, tools/tests/post_planes_drill_test.sh): `G98` when the hole's initial height (81: +0x98 - +0x68, 100: +0x68 - +0x38)
+  is not its R plane, else `G99` (Generic Fanuc 3X Mill.pst l.1070 initht$ <> refht$; bnci_drill's height A, decomp/mcmill_all.c l.69860-69960:
+  the clearance when it is on and not "only at the start and end"). A further hole repeats the `R` and `F` words when its own differ (pdrill_2$).
+- 2026-12-16: a stored op with a Manual work offset (1016 +0x42 >= 0) is posted with it, as is a drill made here; Automatic (-1) stays `G54`. A stored op
+  whose tool plane (1014 +0x18) tilts the tool axis against its WCS (1027 +0x18) is refused, as the ops made here were already.
+- 2026-12-17 (branch rev-post2, user decisions POST-T1 / P0b / R1 / WO1, tools/tests/post_rules_test.sh):
+  - **Tool change**: between two ops unless it is the same tool: the same number **and** the same tool id (NCI 1016 +0x60 = op record +0x5ac, the slot), as
+    CBnciPost::AssignToolChanges (mcmill FUN_180037ca0, decomp/mcmill_all.c l.39435) compares them. Two tools with one number: the whole change (`M5`,
+    `G91 G28 Z0.`, `M01`, `T2 M6`, ...) and a line each in the list at the top. Where Mastercam asks (message 0x13a4 / 0xefe) the answer is always "change".
+    One difference: with a tool of MCToolType 0x14 (a router block drill's) AssignToolChanges leaves its answer unset there; here a change. FBM Drill
+    children with a library tool of a number in use are posted now (refused before, FBM-T). The tool of a tap's pitch and `MCAM_H_OFFSET=tool`: the op's own.
+    An op moved or copied to another machine group cuts with that group's copy of the tool, which has a slot of its own (cui_opxmach.c): another tool by this
+    rule, so a change is written although the tool in the machine is the same (Mastercam asks there).
+    LinuxCNC (2.8, 2.9 ioControl.cc, EMC_TOOL_LOAD) skips the change when the number is the one already loaded: no prompt; the `M01` before it stops only
+    with optional stop on.
+  - **Peck Drill / Chip Break with first peck 0** (POST-P0b, approved deviation, this post only): plain drilling to the full depth, `G81` (with a dwell and
+    `MCAM_DRILL_CYCLES=1` `G82 P`), same R, Z, F and G98 / G99, and a warning with the ops' numbers and names (the app: a message after the program is
+    written; cam_cli: stderr). Also a peck that would be written as Q0. Mastercam's post writes `G83` / `G73 ... Q0.`, which LinuxCNC refuses ("the Q number is
+    negative or zero"); posting with a .pst still does. The op, its NCI and Backplot are unchanged.
+  - **R words, inch only**: a half circle whose half chord is longer than the written R by 0.00005 or more (interp_arc.cc arc_data_r; at the limit itself the last
+    bits decide) gets `I J`. Every other arc keeps its R; in metric programs rounding cannot reach LinuxCNC's 0.00127 mm.
+  - **Thread Mill** with an entry arc whose start and end radius differ more than LinuxCNC takes (arc_data_ijk): not posted.
+  - **Automatic work offsets** (1016 +0x42 < 0) on ops in different WCS (1027 matrix and origin): not posted, the ops named. One WCS: `G54` as before.
+  - A **Probe** op: refused as such (before: "has spindle speed 0").
 
 ## Validation (user's part files vs the programs Mastercam posted from them)
 | part | style | motion blocks matched in order | feeds | arc words | other text differences |
@@ -91,7 +115,7 @@ file (per-op check: most ops absent, i.e. regenerated after posting).
 - Dwell / tap / bore / misc cycles (NCI 81 cycle 3-7 and custom: the post refuses the op with a message; dwell, Tap and Bore #1
   with `MCAM_DRILL_CYCLES=1`, batch 8 below), 4/5-axis
   (NCI 11, 20-33), lathe, subprograms; cutter compensation from a *stored* NCI (`cc` field: refused, see above). Peck Drill (cycle 1) and Chip Break (cycle 2)
-  are written as `G99 G83` / `G99 G73 ... Q<peck>` (nc_post.c; "pchpbrk$ = ppeck$ with sg73" from the stock
+  are written as `G99 G83` / `G99 G73 ... Q<peck>` (a first peck 0: `G81` and a warning, above) (nc_post.c; "pchpbrk$ = ppeck$ with sg73" from the stock
   Generic Fanuc 3X Mill.pst, not from the user's post, which is not on disk).
 
 ## Cutter compensation in control - G41 / G42 D / G40 (op dialog batch 5, 2026-10-23; opt-in `MCAM_CUTTER_COMP=1`)

@@ -25,6 +25,9 @@ int occt_xt_edge_props(const uint8_t *xb, size_t n, double scale, int **nodes, d
    nx ny nz per vertex, metres, the surface's normal at each node), face after face in xt_faces order; (*fntri)[nface] = each face's triangle
    count, -1 = the face was not translated / meshed (the caller takes xt_mesh's). deflection in mm. Triangle count or -1 (err). */
 int occt_mesh_xt_display(const uint8_t *xb, size_t n, double deflection, float **tri, int **fntri, int *nface, char *err, size_t errn);
+/* that mesh made ahead and kept for the next occt_mesh_xt_display of the same bytes (a refusal is kept too); may run on several threads */
+void occt_mesh_xt_warm(const uint8_t *xb, size_t n, double deflection);
+int occt_mesh_xt_known(const uint8_t *xb, size_t n, double deflection);
 int occt_mesh_xt_faces(const uint8_t *xb, size_t n, double scale, double deflection, const int *nodes, int nnodes, double **tri, char *err, size_t errn);
 /* a surface entity's record (SURF_ID, class 0x100; kinds 0 NURBS and 10 trimmed on a NURBS base: base / base_n = the base
    surface's record, the one whose eptr is ent +0x100) -> triangles in model units, as occt_mesh_xt; with seg / nseg (may be

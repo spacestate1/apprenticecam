@@ -19,6 +19,7 @@ unsigned char *ent_hidden; int nent_hidden, any_hidden;
 static void stash_grow(void) { if (npoly_stash < F.npolys) { poly_stash = realloc(poly_stash, sizeof(int) * F.npolys); for (int i = npoly_stash; i < F.npolys; i++) poly_stash[i] = -1; npoly_stash = F.npolys; } }
 void ent_off(int i) {                                         /* delete (type 0) keeping what is needed to restore */
     Ent *en = &F.ents[i]; stash_grow();
+    sld_mark_ent(i);                                         /* delete_ent -> mc_op_delete_entity: the solids made here */
     for (int k = 0; k < en->npoly; k++) { int pi = en->first_poly + k; if (pi < F.npolys) { if (F.polys[pi].count) poly_stash[pi] = F.polys[pi].count; F.polys[pi].count = 0; } }
     if (en->type == E_SURF && en->srf >= 0 && en->srf < F.nsurfs) { F.surfs[en->srf].off = 1; scene_surfs_update(0); }   /* not drawn / picked */
     if (en->type == E_MESH && en->msh >= 0 && en->msh < F.nmeshes) { F.meshes[en->msh].off = 1; scene_meshes_changed(); }
@@ -128,7 +129,7 @@ void undo_ents_added(int from) {                             /* entities [from, 
 
 /* the operations made here, detached from / re-attached to the model in camops order */
 void camops_detach(void) {
-    int idx[256], n = 0;
+    int idx[MAX_CAMOPS], n = 0;
     for (int j = 0; j < ncamops; j++) idx[n++] = camops[j]->op_index;
     for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (idx[b] > idx[a]) { int t = idx[a]; idx[a] = idx[b]; idx[b] = t; }
     for (int a = 0; a < n; a++) mcam_remove_op(&F, idx[a]);
@@ -141,12 +142,12 @@ void camops_attach(void) {          /* back where they were (op_index kept acros
     char *placed = xcalloc(ncamops ? ncamops : 1, 1);
     for (int a = 0; a < n; a++) {
         CamOp *c = camops[ord[a]]; int at = c->op_index;
-        int k = mcam_add_op(&F, cam_op_type_label(&c->p), c->name, c->p.tool_num, c->m, c->nm);
+        int k = camop_to_tree(c);
         if (at > k) at = k;
         mcam_move_op(&F, k, at); c->op_index = at; placed[ord[a]] = 1;
     }
     for (int j = 0; j < ncamops; j++) if (!placed[j])        /* new ones: at the end */
-        camops[j]->op_index = mcam_add_op(&F, cam_op_type_label(&camops[j]->p), camops[j]->name, camops[j]->p.tool_num, camops[j]->m, camops[j]->nm);
+        camops[j]->op_index = camop_to_tree(camops[j]);
     free(placed);
 }
 

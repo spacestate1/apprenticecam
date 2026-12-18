@@ -10,6 +10,13 @@
 #include <map>
 #include <sstream>
 #include <algorithm>
+#ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #ifdef HAVE_OCCT
 #include <STEPControl_Reader.hxx>
@@ -17,6 +24,9 @@
 #include <IGESControl_Writer.hxx>
 #include <Interface_Static.hxx>
 #include <IGESControl_Reader.hxx>
+#include <Interface_Check.hxx>
+#include <Interface_InterfaceModel.hxx>
+#include <XSControl_WorkSession.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -68,14 +78,45 @@ static void classify(OccCad *c) {
     for (TopExp_Explorer x(c->s, TopAbs_VERTEX, TopAbs_EDGE); x.More(); x.Next()) c->verts.push_back(x.Current());
 }
 
+/* A damaged file (lost / cut lines, bad references) leaves null fields, and OpenCASCADE's translation of them reads through null
+   pointers: a crash here would take the user's open work with it. The step is tried in a child process first; only when that survives
+   is it done here. */
+template <class Fn> static bool survives(Fn fn) {
+#ifndef _WIN32
+    fflush(nullptr);
+    pid_t pid = fork();
+    if (pid < 0) return true;
+    if (!pid) {
+        struct rlimit z = { 0, 0 }; setrlimit(RLIMIT_CORE, &z);
+        for (int s : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) signal(s, SIG_DFL);
+        try { fn(); } catch (...) { }
+        _exit(0);
+    }
+    int st = 0; while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
+    return WIFEXITED(st);
+#else
+    (void)fn; return true;
+#endif
+}
+/* entities that did not load cleanly (a clean STEP file needs no trial) */
+static bool step_has_errors(STEPControl_Reader &r) {
+    if (r.WS().IsNull() || r.WS()->Model().IsNull()) return true;
+    auto m = r.WS()->Model(); if (m->GlobalCheck()->NbFails() > 0) return true;
+    for (int i = 1; i <= m->NbEntities(); i++) if (m->IsErrorEntity(i)) return true;
+    return false;
+}
 extern "C" OccCad *occt_cad_read(const char *path, int kind, double scale, char *err, size_t errn) {
     try {
         TopoDS_Shape shape;
         if (kind == OCC_STEP) {
             STEPControl_Reader r;
             if (r.ReadFile(path) != IFSelect_RetDone) { E(err, errn, "the STEP file could not be read"); return nullptr; }
+            if (step_has_errors(r) && !survives([&] { r.TransferRoots(); (void)r.OneShape(); })) { E(err, errn, "the STEP file is damaged: its geometry cannot be translated"); return nullptr; }
             r.TransferRoots(); shape = r.OneShape();
         } else {
+            /* IGESFile_Read itself crashes on a damaged global section: the whole read is tried */
+            if (!survives([&] { IGESControl_Reader t; if (t.ReadFile(path) == IFSelect_RetDone) { t.TransferRoots(); (void)t.OneShape(); } })) {
+                E(err, errn, "the IGES file is damaged: its geometry cannot be translated"); return nullptr; }
             IGESControl_Reader r;
             if (r.ReadFile(path) != IFSelect_RetDone) { E(err, errn, "the IGES file could not be read"); return nullptr; }
             r.TransferRoots(); shape = r.OneShape();
@@ -90,6 +131,8 @@ extern "C" OccCad *occt_cad_read(const char *path, int kind, double scale, char 
 extern "C" void occt_cad_free(OccCad *c) { delete c; }
 extern "C" int occt_cad_write(const char *path, int kind, const OccOut *solids, int n, int inch, char *err, size_t errn) {
     if (n < 1) { E(err, errn, "no solid to export"); return 0; }
+    /* written beside the target, which is replaced only by a complete file (a full disk must not destroy the file there) */
+    struct Tmp { std::string p; ~Tmp() { if (!p.empty()) remove(p.c_str()); } } tmp; tmp.p = std::string(path) + ".tmp";
     try {
         std::vector<TopoDS_Shape> shapes;
         for (int i = 0; i < n; i++) {
@@ -104,14 +147,18 @@ extern "C" int occt_cad_write(const char *path, int kind, const OccOut *solids, 
             Interface_Static::SetCVal("write.step.unit", "MM");     /* always millimetres: with "INCH" the writer (OCCT here) declares inches but writes the coordinates
                                                                        unconverted, 25.4 times too large (tools/tests/export_scene.sh ex_inch) */
             for (auto &s : shapes) if (w.Transfer(s, STEPControl_AsIs) != IFSelect_RetDone) { E(err, errn, "a solid could not be converted to STEP"); return 0; }
-            if (w.Write(path) != IFSelect_RetDone) { E(err, errn, "the STEP file could not be written"); return 0; }
+            if (w.Write(tmp.p.c_str()) != IFSelect_RetDone) { E(err, errn, "the STEP file could not be written"); return 0; }
         } else {
             IGESControl_Writer w(inch ? "IN" : "MM", 1);            /* 1: BRep entities (solids stay solids) */
             for (auto &s : shapes) if (!w.AddShape(s)) { E(err, errn, "a solid could not be converted to IGES"); return 0; }
             w.ComputeModel();
-            if (!w.Write(path)) { E(err, errn, "the IGES file could not be written"); return 0; }
+            if (!w.Write(tmp.p.c_str())) { E(err, errn, "the IGES file could not be written"); return 0; }
         }
-        return 1;
+#ifdef _WIN32
+        remove(path);                                           /* (rename does not replace there) */
+#endif
+        if (std::rename(tmp.p.c_str(), path) != 0) { E(err, errn, "the file could not be replaced"); return 0; }
+        tmp.p.clear(); return 1;
     } catch (Standard_Failure &f) { if (err) snprintf(err, errn, "OpenCASCADE: %s", f.GetMessageString()); return 0; }
     catch (...) { E(err, errn, "OpenCASCADE failed writing the file"); return 0; }
 }
@@ -221,6 +268,10 @@ bool occt_shape_of(const uint8_t *b, size_t n, TopoDS_Shape &s) {
     if (s.IsNull()) return false;
     cache[h] = s;
     return true;
+}
+extern "C" int occt_brep_readable(const uint8_t *b, size_t n) {
+    if (!survives([&] { std::string str((const char *)b, n); std::istringstream is(str); BRep_Builder B; TopoDS_Shape s; BRepTools::Read(s, is, B); })) return 0;
+    try { TopoDS_Shape s; return occt_shape_of(b, n, s); } catch (...) { return 0; }
 }
 static void mesh_of(const TopoDS_Shape &s, double defl) { BRepMesh_IncrementalMesh m(s, defl > 0 ? defl : 0.02, Standard_False, 0.5, Standard_False); }
 
@@ -389,4 +440,5 @@ extern "C" int occt_brep_edges(const uint8_t *, size_t, XtBEdge **, int *) { ret
 extern "C" int occt_brep_topo(const uint8_t *, size_t, BTopo *) { return 0; }
 extern "C" int occt_brep_faces(const uint8_t *, size_t, OpFace **, int *, char *err, size_t errn) { if (err) snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" int occt_brep_body_type(const uint8_t *, size_t) { return -1; }
+extern "C" int occt_brep_readable(const uint8_t *, size_t) { return 1; }
 #endif

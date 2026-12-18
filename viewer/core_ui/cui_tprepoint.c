@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "platform.h"
 #include "core_ui.h"
 #include "sldtoolp.h"
 #include "sld_names.h"
@@ -469,7 +470,7 @@ void tpr_project_write(FILE *f) {
 int tpr_project_line(const char *line) {
     if (!strncmp(line, "TPMOVE ", 7)) {
         char nm[64]; int idn, ver, dr, ns; long long ep; size_t bn, n;
-        if (sscanf(line + 7, "%63s %d %lld %d %zu %zu %d %d", nm, &idn, &ep, &ver, &bn, &n, &dr, &ns) != 8 || ns < 0 || ns > 100000) return 1;
+        if (sscanf(line + 7, "%63s %d %lld %d %zu %zu %d %d", nm, &idn, &ep, &ver, &bn, &n, &dr, &ns) != 8 || ns < 0 || ns > 100000 || n >= (1u << 28)) return 1;
         int si = -1; for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm) && F.solids[i].brep) si = i;
         if (si < 0) return 1;
         tpm = realloc(tpm, sizeof(TpmOp) * (size_t)(ntpm + 1)); TpmOp *m = &tpm[ntpm++]; memset(m, 0, sizeof *m);
@@ -481,11 +482,12 @@ int tpr_project_line(const char *line) {
     TpmOp *m = &tpm[ntpm - 1];
     if (!strncmp(line, "TPS ", 4)) {
         TpmSlot t; memset(&t, 0, sizeof t);
-        if (sscanf(line + 4, "%zu %zu %d %d %d %lf %lf %lf", &t.id_off, &t.pt_off, &t.kind, &t.list, &t.ent, &t.c[0], &t.c[1], &t.c[2]) == 8) { memcpy(t.sig + 5, t.c, sizeof t.c); m->s[m->ns++] = t; }
+        if (sscanf(line + 4, "%zu %zu %d %d %d %lf %lf %lf", &t.id_off, &t.pt_off, &t.kind, &t.list, &t.ent, &t.c[0], &t.c[1], &t.c[2]) == 8) { memcpy(t.sig + 5, t.c, sizeof t.c); m->s = xrealloc(m->s, sizeof *m->s * (size_t)(m->ns + 1)); m->s[m->ns++] = t; }
         return 1;
     }
     if (!strncmp(line, "TPH ", 4)) {
-        for (const char *h = line + 4; h[0] && h[1] && h[0] != '\n' && h[0] != '\r' && m->n < (size_t)m->src_op; h += 2) { int v; sscanf(h, "%2x", &v); m->raw[m->n++] = (uint8_t)v; }
+        if (m->src_op < 0) return 1;   /* complete: a further line is not part of it */
+        for (const char *h = line + 4; m->n < (size_t)m->src_op && hex_byte(h, &m->raw[m->n]); h += 2) m->n++;
         if (m->n == (size_t)m->src_op) { SldTpSlot sl[1]; if (sldtoolp_slots(m->raw, m->n, m->base_n, m->ver, sl, 0, &m->h) < 0) m->dropped = 1; m->src_op = -1; }
         return 1;
     }

@@ -35,6 +35,7 @@
    Ours (user decision Q19 addition): before the first write the original is kept as a pristine copy, every save first keeps a
    dated backup of the working copy, "Reset defaults file to original (ours)" and "Restore a dated backup (ours)" with a
    confirmation; the record stamp = the file's header record's (as mcam_saveops.c); the readers' caches are dropped after a write. */
+#include <limits.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,7 +80,7 @@ static int in_defaults_dir(const char *p) {
 static uint8_t *read_all(const char *p, size_t *n) {
     FILE *f = fopen(p, "rb"); if (!f) return NULL;
     long L = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if (L < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    if (L < 0 || L == LONG_MAX || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }   /* LONG_MAX: a folder */
     uint8_t *b = xmalloc((size_t)L + 1);
     if (fread(b, 1, (size_t)L, f) != (size_t)L) { fclose(f); free(b); return NULL; }
     fclose(f); *n = (size_t)L; return b;

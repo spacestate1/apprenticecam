@@ -88,6 +88,7 @@ private:
     struct Ctl { const EcpCtl *c; QWidget *w; };
     QVector<Ctl> ctls_; QListWidget *ops_ = nullptr; bool filling_ = false;
     QTableWidget *tools_ = nullptr; QVector<int> toolRows_, toolCols_;   // list 395 (core_ui ecp_tool_rows / ecp_tool_cols): row -> part tool, shown columns
+    struct WideLayout *wide_ = nullptr;                // TOOLLIST-W1 (ours): opened wider so the tool list shows its Dia. / Cor. rad. columns
 };
 
 class GridDialog : public FloatDlg {
@@ -112,6 +113,18 @@ signals:
     void answered(int ok);
 private:
     QRadioButton *regen_ = nullptr, *noregen_ = nullptr; bool filling_ = false;
+};
+
+/* mccoreres dialog 10293 "Assembly Has Changed" (TlUpdateAssemblyDlg, core_ui cui_toolwiz.c ua_*) */
+class UpdateAssemblyDialog : public FloatDlg {
+    Q_OBJECT
+public:
+    explicit UpdateAssemblyDialog(QWidget *parent);
+    void refresh();
+signals:
+    void answered();
+private:
+    QRadioButton *r_[3] = {}; bool filling_ = false;
 };
 
 class AboutWindow : public FloatDlg {

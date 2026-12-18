@@ -104,6 +104,7 @@ void mp_run_free(MpRun *r)
     if (!r) return;
     for (int i = 0; i < r->nstrs; i++) free(r->strs[i].val);
     for (int i = 1; i <= 4; i++) if (r->sub[i]) fclose(r->sub[i]);
+    for (int i = 1; i <= 4; i++) free(r->subdone[i]);
     for (int i = 0; i < r->p->nstacks; i++) {
         for (int k = 0; k < r->stk[i].n; k++) free(r->stk[i].rec[k]);
         free(r->stk[i].rec);

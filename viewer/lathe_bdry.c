@@ -2968,6 +2968,47 @@ static int GetYExt(int mode, int k, double x1, double x2, double lim, double *ou
     if (*out != none) { rc = 1; if (raw == 0) *out = P10(P) * G->wcs_y + *out; }
     return rc;
 }
+/* BdryEntMaxXPt 0x18003fe00 / BdryEntMinXPt 0x180040430: the point; untouched for other entity types */
+static void BdryEntXPt(const TP *e, int mx, double *p)
+{
+    if (e->type == 2) {
+        int end = mx ? e->s[0] <= e->e[0] : e->e[0] <= e->s[0];
+        p[0] = end ? e->e[0] : e->s[0]; p[1] = end ? e->e[1] : e->s[1];
+    } else if (e->type == 4) {
+        double pts[3 * 40];
+        int n = ent_arc_pts(e, pts);
+        p[0] = mx ? -1e+30 : 1e+30;
+        for (int i = 0; i < n; i++) { double d = pts[3 * i]; if (mx ? p[0] < d : d < p[0]) { p[0] = d; p[1] = pts[3 * i + 1]; } }
+    }
+}
+/* GetMaxX 0x180034c60 / GetMinX 0x180035a40: the extreme x of polygon k over y1 .. y2 (GetYExt with x and y swapped) */
+static int GetXExt(int mx, int k, double y1, double y2, double *out, char raw)
+{
+    double none = mx ? -1e+30 : 1e+30;
+    *out = none;
+    LbPoly *P = POLY(k);
+    if (P->n < 1) return 0;
+    if (raw == 0) { double d = P10(P) * G->wcs_y; y1 = y1 - d; y2 = y2 - d; }
+    int i = 0;
+    do {
+        double y = i == 0 ? y1 : y2, l[4] = { P->minx - 1.0, y, P->maxx + 1.0, y }, pts[100][2];
+        long n = IntersectLine(k, l, 1, 100, pts);
+        for (long j = 0; j < n; j++) if (mx ? *out < pts[j][0] : pts[j][0] < *out) *out = pts[j][0];
+        if (fabs(y1 - y2) < fabs(TOL)) { i = 3; break; }
+        i++;
+    } while (i < 2);
+    if (i != 3) {
+        for (int j = 0; j < P->n; j++) {
+            double q[2] = { 0.0, 0.0 };   /* the DLL's local is uninitialised (as in GetYExt) */
+            BdryEntXPt(&P->e[j], mx, q);
+            double y = q[1], T = fabs(TOL);
+            if ((fabs(y - y1) < T || y1 <= y) && (fabs(y - y2) < T || y <= y2) && (mx ? *out < q[0] : q[0] < *out)) *out = q[0];
+        }
+    }
+    int rc = 0;
+    if (*out != none) { rc = 1; if (raw == 0) *out = P10(P) * G->wcs_x + *out; }
+    return rc;
+}
 /* ROLN 0x18003aaa0 (d.7417): the closed point list (last = first) started at point s */
 static void ROLN(int k, int s)
 {
@@ -3700,7 +3741,7 @@ static int ArcStretch(int src, int dst, const A13 *arc, int16_t flag)
 
 #define ENTER(c) do { G = (c); } while (0)
 
-/* InitData 0x1800372c0 (bc.5913) + InitTolerances 0x180037620 (bc.6066); GL / colour fields (InitColors) left out */
+/* InitData 0x1800372c0 (bc.5913) + InitTolerances 0x180037620 (bc.6066); the colours of InitColors left out */
 int lb_init(LbClass *c, int metric, double tol, double chord_dev)
 {
     memset(c, 0, sizeof *c);
@@ -3743,6 +3784,8 @@ int lb_init(LbClass *c, int metric, double tol, double chord_dev)
     if (d <= chord_dev) d = chord_dev;
     c->t30 = d;
     c->scale = 1000.0;   /* 0x408f400000000000 */
+    /* InitColors 0x1800370a0: +0x10 (the polygon's scale) = MathScale for the component polygons (bCompBdrys2), 1.0 for the others */
+    for (int k = 0; k < LB_NPOLY; k++) SP10(&c->p[k], k < (int)sizeof bCompBdrys2 ? c->scale : 1.0);
     c->wcs_x = 0.0; c->wcs_y = 0.0;   /* this+0x1340 / +0x1348 (InitData bc.5938-5942; InitWCS 0x1800376e0 not ported) */
     return 1;
 }
@@ -3757,6 +3800,15 @@ void lb_free(LbClass *c)
 double lb_math_scale(const LbClass *c) { return c->scale; }   /* MathScale 0x180038ce0 */
 int lb_polygon_defined(const LbClass *c, int k) { return (k >= 0 && k < LB_NPOLY) ? 0 < c->p[k].n : 0; }   /* PolygonDefined 0x180039fb0 */
 void lb_dealloc(LbClass *c, int k) { ENTER(c); if (kbad(k)) return; DeAllocCtourMem(k); DeAllocPtListMem(k); }
+void lb_copy_from(LbClass *c, const LbClass *src, int k)
+{
+    ENTER(c);
+    if (kbad(k)) return;
+    DeAllocCtourMem(k); DeAllocPtListMem(k);
+    LbPoly *D = POLY(k); const LbPoly *S = &src->p[k]; TP *e = S->n > 0 ? tp_alloc(S->n) : NULL;
+    if (e) memcpy(e, S->e, (size_t)S->n * sizeof *e);
+    *D = *S; D->e = e; D->n = e ? S->n : -1; D->pt = NULL; D->npt = -1;
+}
 /* CopyGeo 0x180031e40 (bc.2225) */
 int lb_copy_geo(LbClass *c, int src, int dst)
 {
@@ -3871,6 +3923,12 @@ static double box_val(int k, double v, char raw) { if (raw == 0) v = v + G->wcs_
 double lb_min_x(LbClass *c, int k, char raw) { ENTER(c); if (kbad(k)) return 0.0; return box_val(k, POLY(k)->minx, raw); }
 double lb_max_x(LbClass *c, int k, char raw) { ENTER(c); if (kbad(k)) return 0.0; return box_val(k, POLY(k)->maxx, raw); }
 double lb_min_y(LbClass *c, int k, char raw) { ENTER(c); if (kbad(k)) return 0.0; return box_val(k, POLY(k)->miny, raw); }
+int lb_get_x_at(LbClass *c, int k, double y, int max, double *out) {
+    ENTER(c); *out = max ? -1e30 : 1e30; if (kbad(k) || POLY(k)->n < 1) return 0;
+    double l[4] = { POLY(k)->minx - 1.0, y, POLY(k)->maxx + 1.0, y }, pts[100][2]; long n = IntersectLine(k, l, 1, 100, pts);
+    for (long i = 0; i < n; i++) if (max ? pts[i][0] > *out : pts[i][0] < *out) *out = pts[i][0];
+    return fabs(*out) != 1e30;
+}
 double lb_max_y(LbClass *c, int k, char raw) { ENTER(c); if (kbad(k)) return 0.0; return box_val(k, POLY(k)->maxy, raw); }
 int lb_get_max_y(LbClass *c, int k, double x1, double x2, double lim, double *out, char raw)
 { ENTER(c); if (kbad(k)) return 0; return GetYExt(0, k, x1, x2, lim, out, raw); }   /* GetMaxY 0x180034fb0 */
@@ -3880,6 +3938,10 @@ int lb_get_min_y(LbClass *c, int k, double x1, double x2, double lim, double *ou
 { ENTER(c); if (kbad(k)) return 0; return GetYExt(2, k, x1, x2, lim, out, raw); }   /* GetMinY 0x180035db0 */
 int lb_get_min_y2(LbClass *c, int k, double x1, double x2, double *out, char raw)
 { ENTER(c); if (kbad(k)) return 0; return GetYExt(3, k, x1, x2, 0.0, out, raw); }   /* GetMinY 0x180036170 */
+int lb_get_max_x2(LbClass *c, int k, double y1, double y2, double *out, char raw)
+{ ENTER(c); if (kbad(k)) return 0; return GetXExt(1, k, y1, y2, out, raw); }   /* GetMaxX 0x180034c60 */
+int lb_get_min_x2(LbClass *c, int k, double y1, double y2, double *out, char raw)
+{ ENTER(c); if (kbad(k)) return 0; return GetXExt(0, k, y1, y2, out, raw); }   /* GetMinX 0x180035a40 */
 /* Mirror 0x1800399b0 (d.2709): how 0 about the x axis (y negated), else about the y axis (x negated; arc start angle pi - a) */
 int lb_mirror(LbClass *c, int src, int dst, uint8_t how)
 {
@@ -3994,6 +4056,7 @@ int lb_get_from_2pts(LbClass *c, int k, const double p1[2], const double p2[2])
     pt_free(&pt);
     return 1;
 }
+int lb_import_bdry_ents_as(LbClass *c, int k, const LbEnt *e, int n, double scale, uint8_t b6) { ENTER(c); return !kbad(k) && e && n > 0 ? ImportBdryEnts(k, e, n, scale, 8, b6) : 0; }
 /* GetFromBdryEnts 0x180033f80 (d.958): the entities into polygon 0x1a (ImportBdryEnts, +0x10 1, colour 0xb), scaled by MathScale
    into 0x19, FindOuterBoundary(orient), QuadrantArcs, scaled back into k */
 int lb_get_from_bdry_ents(LbClass *c, int k, const LbEnt *e, int n, int16_t orient)
@@ -4113,6 +4176,49 @@ char lb_valid(const LbClass *c, int k) { return (k >= 0 && k < LB_NPOLY) ? (char
 void lb_validate(LbClass *c, int k) { if (k >= 0 && k < LB_NPOLY) c->p[k].f50[0x10] = 1; }   /* Validate 0x18003d730 */
 void lb_invalidate(LbClass *c, int k) { if (k >= 0 && k < LB_NPOLY) c->p[k].f50[0x10] = 0; }   /* Invalidate 0x180037e40 */
 int lb_bdry_ents_to_pt_list(LbClass *c, int k) { ENTER(c); if (kbad(k)) return 0; return BdryEntsToPtList(k); }   /* 0x18002fca0 */
+/* StartAtXYLimit 0x18003c270 (d.7950): by the tool orientation: 1 / 5 least x then least y, 4 / 8 least x then greatest y, 2 / 6 greatest x then least y, else
+   greatest x then greatest y; the start values come from the spindle, top and q (as the overload 0x18003bf80), so with a wrong one nothing is taken */
+static void StartAtXYLimitO(int k, int16_t orient, uint8_t sp, int top, uint8_t q)
+{
+    LbPoly *P = POLY(k);
+    if (P->npt < 4) return;
+    int yl = (top == 0) ? (q == 1) : (q == 0), best = 0;
+    double bx = (sp == 0) ? 1e+30 : -1e+30, by = yl ? 1e+30 : -1e+30;
+    int c = (uint16_t)(orient - 1) & 0xfffb, xmax, ylow;
+    if (c == 0) { xmax = 0; ylow = 1; }
+    else if (((uint16_t)(orient - 4) & 0xfffb) == 0) { xmax = 0; ylow = 0; }
+    else if (((uint16_t)(orient - 2) & 0xfffb) == 0) { xmax = 1; ylow = 1; }
+    else { xmax = 1; ylow = 0; }
+    for (int i = 0; i < P->npt; i++) {
+        double px = P->pt[i][0], py = P->pt[i][1];
+        if (xy_take(px, py, bx, by, xmax, ylow)) { best = i; bx = px; by = py; }
+    }
+    if (best != 0) ROLN(k, best);
+}
+void lb_xy_lim_on_interval(LbClass *c, int k, int orient, int spindle, int top, double x, double y0, double y1, double lim[2])
+{
+    ENTER(c); if (kbad(k)) return;
+    BdryEntsToPtList(k);
+    StartAtXYLimitO(k, (int16_t)orient, (uint8_t)spindle, top, 1);
+    LbPoly *P = POLY(k); int n = 0, i0 = 0, i1 = 0;
+    if (4 <= P->npt) for (int i = 1; i < P->npt && n < 100; i++) {
+        const double *a = P->pt[i - 1], *b = P->pt[i];
+        if (fabs(b[0] - a[0]) < 1e-07) continue;                  /* CalcLineEqn: vertical, the slope 1e30 as the line's */
+        double tb = PtToT(x, a[0], b[0]), y = a[1] + (b[1] - a[1]) * tb, dy = fabs(y1 - y0);   /* l_ints with a vertical line (mccore 0x1804b3480, FUN .. case 2) */
+        if (dy == 0.0) continue;
+        double ta = (y - y0) / (y1 - y0), t20 = G->t20, ea = fabs(t20 < dy ? t20 / dy : t20), L = hypot(b[0] - a[0], b[1] - a[1]), eb = fabs(t20 < L ? t20 / L : t20);
+        if (fabs(ta) < ea) ta = 0.0;
+        if (fabs(ta - 1.0) < ea) ta = 1.0;
+        if (fabs(tb) < eb) tb = 0.0;
+        if (fabs(tb - 1.0) < eb) tb = 1.0;
+        if (0.0 <= ta && ta <= 1.0 && 0.0 <= tb && tb <= 1.0) { if (n++ == 0) i0 = i - 1; i1 = i - 1; }   /* StoreValidIntPt 0x18003c8e0: +0x18 the segment, +0x1c the next */
+    }
+    if (1 < n && i0 + 1 < P->npt && i1 < P->npt) {                /* GetXYLimOnInterval 0x1800369a0(i0 + 1, i1, lim, 1, 3) */
+        lim[1] = 1e+30;
+        for (int i = i0 + 1; i <= i1; i++) { if (P->pt[i][0] < lim[0]) lim[0] = P->pt[i][0]; if (P->pt[i][1] < lim[1]) lim[1] = P->pt[i][1]; }
+    }
+    DeAllocPtListMem(k);
+}
 int16_t lb_test_point(LbClass *c, int k, const double p[2], char raw) { ENTER(c); if (kbad(k)) return -1; return TestPoint(k, p, raw); }
 /* GetMaxIDRapidYCoord 0x1800348d0 (d.1074) / GetMinIDRapidYCoord 0x1800356a0 (d.1650): polygon k1 (the tool) and k2 as point
    lists, k1 started at its XY limit (StartAtXYLimit(k1, cur_op[0x541], top, 1)) and cut at k2's crossings (AddPolyPts); the
@@ -4250,3 +4356,9 @@ Cc2CtourRec *lb_bdry_ents_to_ctour_recs(LbClass *c, int k, long *cnt)   /* BdryE
 { ENTER(c); *cnt = 0; if (kbad(k)) return NULL; return BdryEntsToCtourRecs(k, cnt); }
 int lb_ctour_recs_to_bdry_ents_k(LbClass *c, int k, const Cc2CtourRec *r, long n, double scale)   /* CtourRecsToBdryEnts 0x180031f90 */
 { ENTER(c); if (kbad(k)) return 0; return CtourRecsToBdryEnts(k, r, n, scale); }
+/* CLChainAndCtour::LineArcIntersect 0x180014740 / ArcArcIntersect 0x1800110f0: line_arc_ints 0x180159630 / arc_arc_ints 0x180158bc0 on 2D data (an arc =
+   cx cy r start sweep; arc_2d_to_3d) */
+int lb_line_arc_ints(LbClass *c, const double L[4], const double A[5], double P[4], double T[4], double tl)
+{ ENTER(c); TP a; memset(&a, 0, sizeof a); arc_2d_to_3d(&a, 1, 0.0, A); return line_arc_ints(L, &a, P, T, tl); }
+int lb_arc_arc_ints(LbClass *c, const double A1[5], const double A2[5], double P[4], double T[4], int *cnt, char *conc, double tl)
+{ ENTER(c); TP a, b; memset(&a, 0, sizeof a); memset(&b, 0, sizeof b); arc_2d_to_3d(&a, 1, 0.0, A1); arc_2d_to_3d(&b, 1, 0.0, A2); return arc_arc_ints(&a, &b, P, T, cnt, conc, tl); }

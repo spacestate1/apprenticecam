@@ -17,7 +17,7 @@ Full circle / Arc, Angle, "Limit to total sweep angle", Reverse; sld 2002-2005, 
 
 ## NOT done
 - Feature (face) patterns (PK_FACE_instance_tools; which params[0] value is which is read only as "== 1 skips the original"), Manual Pattern, Results / instance suppression, patterns in a construction plane other than Top, the initial values, names and validator texts.
-- SldPatternOp (FUN_180283970, params at +0x100) is not ported: the target is saved as a brick. Qt app only.
+- Writing a new SldPatternOp is not ported: the target is saved as a brick. Qt app only.
 
 ## Checked against the original resources (2026-11-25: strings + BAML)
 - Names 878 "Rectangular Pattern" / 877 "Circular Pattern" (876 Manual); prompts 879 "Select the target body for the pattern operation.", 880 "Picking tool bodies to pattern...", 881 "Use dialog to modify the pattern settings."; validators 2002-2005 (rectangular:
@@ -79,6 +79,22 @@ Oracle: no Impression in the corpus (it leaves no op; a saved Impression is a pl
 - the same chain, the top face picked: depth 5, the same slab = 6000;
 - chain 120 x 30 at z 15 over the block's ends, body pick: slab 120 x 30 x 5 + two end pieces 10 x 30 x 10 = 24000 (one piece);
 - open chain: sld 508; a part solid (test-cube-10mm): see the scene; saved and reopened (one SldBodyOp, the same volume).
+
+## Replay of a stored Circular Pattern of features (2026-12-17, branch solid-edit; viewer/occt_solid.cpp ocs_pattern_replay, sld_names.cpp replay_pattern)
+Decoded from mcgeomsld.dll (Ghidra project ghidra_sld): SldPatternOp vtable 0x18030bc08, slot 25 (regen) FUN_180284870, slot 27 (modify) FUN_180283f70,
+sld_pattern 0x1800e7ae0, FUN_1800e6330, FUN_1800e4ad0, FUN_1800e5470, FUN_1800e3fa0.
+- P+0 == 1 (features): op +0x198 holds the patterned ops' ids. At every regen the tool solids are made again from those ops (FUN_1800e4ad0: types 0 / 1
+  Extrude FUN_1800e5470, 3 / 4 Revolve FUN_1800e5960, 6 / 7 Sweep FUN_1800e6090, 0x15 / 0x16 Loft FUN_1800e5720), the stored ones (op +0x188) deleted.
+  Tool data +8 = the op is not a Boss -> subtract, else unite.
+- Per tool, in order: PK_FACE_instance_tools with all the transforms. Instance 0 (the feature itself) is not in the list; the numbers in op +0x1a8 are
+  left out (FUN_1800e6330's first loop). Transforms: FUN_1800e3fa0 (above, "circ").
+- Names: a new face = 0x55, ref1 = the record of the face it copies, found by content (kind & 0x7ffffff, both refs) in the op's n1 list, nearest box
+  centre first, each record once, then in its n2 list; ref2 = the transform's number. The new faces' edges lose their names; at the end every edge
+  without a name = 0x54, refs = its two faces. No n2.
+- Port: only Circular patterns of Extrude Cut / Boss ops (the only ones in the corpus). **Checked:** ops 3 (a Cut) and 6 (a Boss and two Cuts) of both
+  main solids of TUTORIAL #1 TURNING TOOLPATHS give exactly the stored names (27 and 24 records). Op 17 (51 records)
+  too, since the spline chain of op 11 and the Booleans 12 - 15 replay (solid_history.md 10.14).
+- Editing the Pattern op, and an op a Pattern repeats: solid_history.md 10.14.
 
 ## Manual Pattern (2026-12-05, branch sld-impat): DECODED, NOT PORTED (the ribbon button 53592 stays greyed)
 - FT `sld_pattern_manual` -> sld_do_pattern 0x1800e84b0(2): DAT_1803b9848 = 2; SolidsPatternApp (ctor FUN_1801b0940, vtable 0x1802f6f18:

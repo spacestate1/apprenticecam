@@ -360,9 +360,67 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
                 a_int(s, I32(r, 0x18)); a_short(s, r[0x1c]);
                 break;
             case 0x4e87: case 0x4e8e: case 0x4e90: if (L) s_text(s, r, 0x18); break;
-            case 0x4e84: case 0x4e85: case 0x4e86: case 0x4e88: case 0x4e89: case 0x4e8a: case 0x4e8b: case 0x4e8c:
-            case 0x4e8d: case 0x4e8f:
-                if (L) { refusef(c, "lathe tool record %d (call-site arguments not traced)", g); return -1; }
+            /* the lathe tool records 20100 .. 20111 (flag 1 only): formatter + its call site in bnci_to_string, both read in the
+               objdump of mccore.dll (the decompile drops the stack arguments); "s8" = a signed byte, "u8" = an unsigned byte */
+            case 0x4e84:                                          /* 20100: FUN_1808cbf20, call 18008b1e5 */
+                if (!L) break;
+                a_long(s, I32(r, 0x18)); a_short(s, r[0x1c]); a_short(s, (int8_t)r[0x1d]); a_short(s, r[0x1e]); a_real(c, s, D(r, 0x20));
+                a_short(s, (int8_t)r[0x1d]);                      /* the +0x1d byte printed twice (FUN_1808cbf20 esi) */
+                a_long(s, I32(r, 0x28)); a_long(s, I32(r, 0x2c)); a_long(s, I32(r, 0x30));
+                break;
+            case 0x4e85:                                          /* 20101: FUN_1808cbd80, call 18008b24d */
+                if (!L) break;
+                a_real(c, s, D(r, 0x18)); a_short(s, (int8_t)r[0x20]); a_real(c, s, D(r, 0x28)); a_long(s, I16(r, 0x34));
+                a_short(s, (int8_t)r[0x38]); a_real(c, s, D(r, 0x40)); a_real(c, s, D(r, 0x48)); a_short(s, (int8_t)r[0x50]);
+                a_short(s, I16(r, 0x52)); a_short(s, (int8_t)r[0x54]); a_short(s, (int8_t)r[0x30]);
+                break;
+            case 0x4e86:                                          /* 20102: FUN_1808cbe60, call 18008b29f */
+                if (!L) break;
+                a_short(s, I16(r, 0x18));
+                for (int k = 0; k < 6; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+                a_short(s, (int8_t)r[0x50]);
+                a_real(c, s, 0.0);                                /* movsd DAT_1813755b0 @18008b264: a static double in .bss that no
+                                                                     instruction of mccore.dll writes (objdump: its only reference) = 0 */
+                break;
+            case 0x4e88:                                          /* 20104: FUN_1808cba00, call 18008b2fc */
+                if (!L) break;
+                a_short(s, (int8_t)r[0x18]);
+                for (int k = 0; k < 4; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+                a_short(s, I16(r, 0x40)); a_short(s, I16(r, 0x42)); a_short(s, (int8_t)r[0x44]);
+                break;
+            case 0x4e89:                                          /* 20105: FUN_1808cb350, call 18008b338 */
+                if (!L) break;
+                a_short(s, (int8_t)r[0x18]);
+                for (int k = 0; k < 6; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+                break;
+            case 0x4e8a:                                          /* 20106: FUN_1808ccc30, call 18008b38e */
+                if (!L) break;
+                a_short(s, I16(r, 0x18)); a_short(s, I16(r, 0x1c)); a_short(s, (int8_t)r[0x20]);
+                for (int k = 0; k < 8; k++) a_real(c, s, D(r, 0x28 + 8 * k));
+                a_short(s, I16(r, 0x68));
+                break;
+            case 0x4e8b:                                          /* 20107: FUN_1808cb270, call 18008b3e1 */
+                if (!L) break;
+                for (int k = 0; k < 10; k++) a_real(c, s, D(r, 0x18 + 8 * k));
+                break;
+            case 0x4e8c:                                          /* 20108: FUN_1808cb730, call 18008b451 */
+                if (!L) break;
+                a_short(s, r[0x18]);
+                for (int k = 0; k < 6; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+                a_short(s, I16(r, 0x50));
+                for (int k = 0; k < 5; k++) a_real(c, s, D(r, 0x58 + 8 * k));
+                a_short(s, r[0x80]);
+                break;
+            case 0x4e8d:                                          /* 20109: FUN_1808cb6a0, call 18008b48f */
+                if (!L) break;
+                a_short(s, r[0x18]);
+                for (int k = 0; k < 5; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+                break;
+            case 0x4e8f:                                          /* 20111: FUN_1808cb840, call 18008b503 */
+                if (!L) break;
+                a_short(s, (int8_t)r[0x18]);
+                for (int k = 0; k < 10; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+                for (int k = 0; k < 4; k++) a_short(s, (int8_t)r[0x70 + k]);
                 break;
             default: break;                                       /* Empty */
             }
@@ -370,8 +428,31 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             s_text(s, r, 0x1a);
             if (I16(r, 0x18) == 0) { size_t w = 0; for (size_t i = 0; i < s->n; i++) if (s->s[i] != '[' && s->s[i] != ']') s->s[w++] = s->s[i]; s->n = w; s->s[w] = 0; }
         } else switch (g) {                                       /* jump table 0x18008d04c / 0x18008cfa8 */
-        case 901: case 902: case 903: case 904: case 905:
-            if (L) { refusef(c, "lathe stock record %d", g); return -1; }
+        /* the lathe stock / chuck / tailstock / steady rest records (flag 1 only): formatter + call site (objdump) */
+        case 901:                                                 /* FUN_1808cbba0, call 18008a827 */
+            if (!L) break;
+            a_short(s, r[0x18]); a_real(c, s, D(r, 0x20)); a_real(c, s, D(r, 0x28));
+            for (int k = 0; k < 4; k++) a_real(c, s, D(r, 0x30 + 8 * k));
+            break;
+        case 902:                                                 /* FUN_1808cb510, call 18008a87e */
+            if (!L) break;
+            a_short(s, r[0x18]); a_short(s, r[0x19]);
+            a_real(c, s, D(r, 0x50)); a_real(c, s, D(r, 0x58)); a_real(c, s, D(r, 0x60)); a_real(c, s, D(r, 0x20)); a_real(c, s, D(r, 0x28));
+            a_real(c, s, D(r, 0x68)); a_real(c, s, D(r, 0x70));
+            for (int k = 0; k < 4; k++) a_real(c, s, D(r, 0x30 + 8 * k));
+            break;
+        case 903:                                                 /* FUN_1808cb610, call 18008a8ac */
+            if (!L) break;
+            a_short(s, r[0x18]); a_short(s, r[0x19]);
+            for (int k = 0; k < 4; k++) a_real(c, s, D(r, 0x20 + 8 * k));
+            break;
+        case 904:                                                 /* FUN_1808cbd20, call 18008a8d4 */
+            if (!L) break;
+            a_short(s, (int8_t)r[0x18]); a_real(c, s, D(r, 0x20)); a_real(c, s, D(r, 0x28));
+            break;
+        case 905:                                                 /* FUN_1808cbb50, call 18008a8f7 */
+            if (!L) break;
+            a_real(c, s, D(r, 0x18)); a_real(c, s, D(r, 0x20));
             break;
         case 911: for (int k = 0; k < 10; k++) a_real(c, s, D(r, 0x18 + 8 * k)); break;           /* FUN_1808cbb00 */
         case 912: for (int k = 0; k < 10; k++) a_long(s, I32(r, 0x18 + 4 * k)); break;            /* FUN_1808cbab0 */
@@ -417,7 +498,14 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
                 for (int k = 0; k < 6; k++) a_long(s, I32(r, 0x18 + 4 * k));
                 a_short(s, I16(r, 0x30)); a_long(s, I32(r, 0x38)); a_real(c, s, D(r, 0x40)); a_short(s, m);
                 a_p3d(c, s, r, 0x50); a_p3d(c, s, r, 0x68); a_short(s, I16(r, 0x80)); a_real(c, s, D(r, 0x88));
-            } else { refusef(c, "lathe tool change (flag 1, @18008a669)"); return -1; }
+            } else {                                              /* @18008a669: FUN_1808cd410 with the lathe record's fields (no feed reset) */
+                int16_t hd = I16(r, 0x50), m = 0;
+                if (hd == 0x10) m = 1; else if (hd == 0x20) m = 2; else if (hd == 0x40) m = 3; else if ((uint16_t)(hd - 1) <= 2) m = hd;
+                a_long(s, I32(r, 0x18)); a_long(s, I32(r, 0x1c)); a_long(s, I32(r, 0x20)); a_long(s, I32(r, 0x24)); a_long(s, I32(r, 0x28));
+                a_long(s, cvtt(D(r, 0x30)));                      /* cvttsd2si +0x30 (32 bit; out of range = 0x80000000) */
+                a_short(s, I16(r, 0x38)); a_long(s, I32(r, 0x40)); a_real(c, s, D(r, 0x48)); a_short(s, m);
+                a_p3d(c, s, r, 0x58); a_p3d(c, s, r, 0x70); a_short(s, I16(r, 0x88)); a_real(c, s, 0.0);   /* xorps: 0.0 */
+            }
             break;
         }
         case 1003:                                                /* @18008a6ea: FUN_1808cb210 */
@@ -448,6 +536,8 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
         case 1016: {                                              /* FUN_1808cbfd0 (dumped; param_2 is short *) */
             feed_reset(c);
             c->tap_have = 1; c->tap_n = D(r, 0x50); c->tap_p = D(r, 0x70);
+            { const Op *x = op_by_id(f, I32(r, 4)); if (x && x->xmach && x->nci_slot > 0) W32(r, 0x60, x->nci_slot); }   /* a drop into another machine group: the slot the save writes
+                                                                                                                  here too (mcam_saveops.c xmach_apply) */
             if (I32(r, 0x78) < 0) W32(r, 0x78, 0);
             if (I32(r, 0x78) > 0 && !op_by_id(f, I32(r, 0x78))) W32(r, 0x78, 0);
             if (I32(r, 0x64) < 1 || I32(r, 0x78) < 1) {
@@ -465,7 +555,29 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             a_long(s, I32(r, 0x18)); a_real(c, s, D(r, 0x70)); a_long(s, I32(r, 0x78));
             break;
         }
-        case 1018: case 1019: refusef(c, "subprogram record %d", g); return -1;
+        case 1018:                                                /* FUN_1808ccaf0, call 18008abd4 (objdump: +0x2a .. +0x31 are passed but not printed) */
+            feed_reset(c);
+            a_long(s, I32(r, 0x18)); a_long(s, I32(r, 0x1c)); a_long(s, I32(r, 0x20));
+            a_short(s, I16(r, 0x24)); a_short(s, I16(r, 0x26)); a_short(s, I16(r, 0x28));
+            a_short(s, I16(r, 0x32)); a_short(s, I16(r, 0x34)); a_short(s, I16(r, 0x36));
+            a_m33(c, s, r, 0x38); a_p3d(c, s, r, 0x80);
+            a_long(s, I32(r, 0x98)); a_long(s, I32(r, 0x9c)); a_long(s, I32(r, 0xa0)); a_short(s, I16(r, 0xa4));
+            {                                                     /* FUN_1800a1de0(+0xa6) (objdump 1800a1e3c..): flag bits -> a decimal code */
+                int v = I16(r, 0xa6), d = (v & 0x40) ? 10000 : 0;
+                if (v & 0x20) d += 1000;
+                if (v & 0x10) d += 100;
+                if (v & 4) d += 10;
+                if (v & 2) d += 2;                                /* (sic: add $0x2; bit 8 is not tested) */
+                if (v & 1) d += 1;
+                a_long(s, d);
+            }
+            a_short(s, I16(r, 0xa8));
+            break;
+        case 1019:                                                /* FUN_1808cca70, call 18008ac51 */
+            feed_reset(c);
+            a_long(s, I32(r, 0x18)); a_long(s, I32(r, 0x1c)); a_long(s, I32(r, 0x20));
+            a_short(s, I16(r, 0x24)); a_short(s, I16(r, 0x26)); a_short(s, I16(r, 0x28));
+            break;
         case 1020: {                                              /* @18008ac5b */
             feed_reset(c);
             if (L) {                                              /* @18008ad6e */
@@ -527,8 +639,11 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
             break;
         default: break;                                           /* Empty (18008b52e) */
         }
-    } else if (g == 900) {
-        if (L) { refusef(c, "lathe record 900"); return -1; }
+    } else if (g == 900) {                                        /* FUN_1808cbc40, call 18008a47d (flag 1 only) */
+        if (L) {
+            a_short(s, r[0x18]); a_real(c, s, D(r, 0x20)); a_real(c, s, D(r, 0x28));
+            for (int k = 0; k < 8; k++) a_real(c, s, D(r, 0x30 + 8 * k));
+        }
     } else switch (g) {                                           /* jump table 0x18008ced4 / 0x18008ce98 */
     case -9: return 0;
     case -8: c->flag_55a1 = 1; return 0;
@@ -585,8 +700,16 @@ static int b2s(MpNciConv *c, uint8_t *r, int opcode, int p4) {
         for (int k = 0; k < 9; k++) a_real(c, s, D(r, 0x80 + 8 * k));
         a_real(c, s, D(r, 0xc8));
         break;
-    case 200: case 201:
-        if (L) { refusef(c, "lathe thread record %d: thread posting (the post's rd200 / rd201) is NOT DECODED - the threads would be missing", g); return -1; }
+    case 200:                                                     /* FUN_1808ccd20, call 18008a31d (flag 1 only) */
+        if (!L) break;
+        a_short(s, I16(r, 0x18)); a_real(c, s, D(r, 0x20)); a_real(c, s, D(r, 0x28)); a_short(s, I16(r, 0x30));
+        a_real(c, s, D(r, 0x38)); a_real(c, s, D(r, 0x40)); a_short(s, I16(r, 0x48)); a_short(s, I16(r, 0x4a));
+        break;
+    case 201:                                                     /* FUN_1808ccdd0, call 18008a395 (flag 1 only) */
+        if (!L) break;
+        for (int k = 0; k < 10; k++) a_real(c, s, D(r, 0x18 + 8 * k));
+        a_short(s, (int16_t)(U16(r, 0x68) + (r[0x6a] ? 10 : 0)));   /* 18008a334..a344: +0x68, plus 10 when the byte +0x6a is set */
+        a_real(c, s, D(r, 0x70));
         break;
     default: break;                                               /* Empty (18008b52e) */
     }
@@ -1507,7 +1630,16 @@ static int convert_section(Ctx *x, const Op *o) {
         case 1012: wr(x, R, opcode, 1); continue;
         case 1014: memcpy(s1014, R, NB); wr(x, R, opcode, 1); continue;
         case 1016: memcpy(s1016, R, NB); wr(x, s1016, opcode, 1); continue;   /* written from the saved copy local_6518 (its 1016 fix-ups stay there) */
-        case 1018: case 1019: refusef(c, "op %d: subprogram record %d (FUN_180085a80 decides whether it is written)", o->id, g); continue;
+        case 1018: case 1019:
+            if (!lathe) { refusef(c, "op %d: subprogram record %d (FUN_180085a80 decides whether it is written)", o->id, g); continue; }
+            /* 1800843a2..: written when (GetProdEnableBits() & 0x120 and the section's opcode is 0xc9 / 0xca) or FUN_180085a80(rec, op, 0)
+               (objdump 180085a80, called with the section's op id local_6d40: for a 1018 / 1019 record of an op in the part, 1 exactly when
+               its short +0x2a is 0).
+               Ours: the product bits are not known here - a record with +0x2a != 0 of a canned finish / rough (0xc9 / 0xca) is refused */
+            if (I16(R, 0x2a) == 0) { wr(x, R, opcode, 1); continue; }
+            if ((unsigned)(opcode - 0xc9) < 2) refusef(c, "op %d: lathe canned cycle record %d with +0x2a = %d: written only with the product bits 0x120 "
+                                                        "(GetProdEnableBits) - NOT DECODED here", o->id, g, I16(R, 0x2a));
+            continue;
         case 1020:
             if (c->flag_55a3 && !probe) { W32(R, 0x70, 1); c->flag_55a3 = 0; }   /* l.1933: local_6818 = DAT_1813755a3 */
             wr(x, R, opcode, 1);
@@ -1542,12 +1674,43 @@ static int convert_section(Ctx *x, const Op *o) {
 
 /* FUN_1800a0d70 for a mill op (objdump; not lathe, not a mill transform): world_to_view(op +0x870 - op +0x5c0, view op
    +0x572), then make_reals_0 (@18013ac00: components with 0 < |v| < 1e-9 or |v| > 1e64 become 0) */
+/* FUN_1800a0d70's lathe branch (objdump 1800a0dbd: op_is_lathe(op +4) -> the MCLathe import CLNciFmt::get_lhome_pos_nci(pvLatheNciFmt, op,
+   NULL, out)), decomp/mclathe_all.c l.131957-132030: get_lhome_pos_sys 0x1800bf540 then wcs_to_lathe(home, op +0x6d0, op +0x570, out, false)
+   (mcmachinedef 0x1800ee4d0, objdump: view_to_world(p, A +2) - B +0x50, then world_to_view(., B +2)).
+   get_lhome_pos_sys by op +0x868: 1 = world_to_view(op +0x870, view op +0x6d2); 2 = the tool's home (LATHETOOLCLASS::GetHomePos: NOT PORTED,
+   refused); else CCNCMachine::GetToolChgPos(OMgetOpMachine, op, out, 2, NULL) (decomp/mdef_toolchgpos.c: the combination's tool change
+   position (lathe_axis.c la_tool_chg_pos) + AddWCSOriginToPt3D = + world_to_view(op +0x720, view op +0x6d2)) */
+static int lathe_home_nci(MpNciConv *c, const Op *o, double h[3]) {
+    h[0] = h[1] = h[2] = 0;
+    const uint8_t *m868 = opf(o, 0x868, 1), *p870 = opf(o, 0x870, 24), *va = opf(o, 0x6d0, 0x68), *vb = opf(o, 0x570, 0x68), *cb = opf(o, 0x11bc, 4);
+    if (!m868 || !p870 || !va || !vb || !cb || o->raw_n < 0x5c0) { refusef(c, "1003 home of lathe op %d: op fields outside the stored record", o->id); return 0; }
+    TpViews V; tpv_init(&V, c->f);
+    int ka = I16(va, 2), kb = I16(vb, 2), ok = 1;
+    if ((ka >= 2 && !tpv_m(&V, ka)) || (kb >= 2 && !tpv_m(&V, kb))) { refusef(c, "1003 home of lathe op %d: view %d / %d is not in the part", o->id, ka, kb); ok = 0; }
+    double p[3] = { D(p870, 0), D(p870, 8), D(p870, 16) }, sys[3] = { p[0], p[1], 0 };
+    if (ok && *m868 == 1) tpv_w2v(&V, p, ka, sys);
+    else if (ok && *m868 == 2) { refusef(c, "1003 home of lathe op %d: the home position from the tool (LATHETOOLCLASS::GetHomePos) is NOT PORTED", o->id); ok = 0; }
+    else if (ok) {
+        char why[220] = "";
+        if (!la_tool_chg_pos(c->f, I32(o->raw, 0x5bc), I32(cb, 0), mcam_is_metric(c->f), sys, why, sizeof why)) {
+            refusef(c, "1003 home of lathe op %d: the machine's tool change position is not known (%s)", o->id, why); ok = 0; }
+        else { double org[3] = { D(va, 0x50), D(va, 0x58), D(va, 0x60) }, w[3]; tpv_w2v(&V, org, ka, w); for (int k = 0; k < 3; k++) sys[k] += w[k]; }
+    }
+    if (ok) {
+        double w[3]; tpv_v2w(&V, sys, ka, w);
+        for (int k = 0; k < 3; k++) w[k] -= D(vb, 0x50 + 8 * k);
+        tpv_w2v(&V, w, kb, h);
+    }
+    free(V.num); free(V.m);
+    return ok;
+}
+
 static int home_pos(MpNciConv *c, const Op *o, double h[3]) {
     if (c->env.home_set) { memcpy(h, c->env.home, sizeof c->env.home); return 1; }
     const uint8_t *a = opf(o, 0x870, 24), *b = opf(o, 0x5c0, 24), *v = opf(o, 0x572, 2);
     if (!a || !b || !v) { refusef(c, "1003 home of op %d: op fields outside the stored record (0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
     if (op_is_xform(o->opcode)) { refusef(c, "1003 home of transform op %d (FUN_1800a0d70's transform branch; 0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
-    if (op_is_lathe(o->opcode)) { refusef(c, "1003 home of lathe op %d (CLNciFmt::get_lhome_pos_nci; 0 0 0 written)", o->id); h[0] = h[1] = h[2] = 0; return 0; }
+    if (op_is_lathe(o->opcode)) return lathe_home_nci(c, o, h);
     double p[3] = { D(a, 0) - D(b, 0), D(a, 8) - D(b, 8), D(a, 16) - D(b, 16) }, m[9];
     int view = I16(v, 0);
     if (view < 2) memcpy(h, p, sizeof p);                         /* world_to_view: views < 2 = identity (formats/mcam.md) */
@@ -1599,11 +1762,6 @@ int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_
     } else if (data) part_index(&C, data, X.len);
     char *sel = calloc((size_t)f->nops + 1, 1);
     for (int i = 0; i < nops; i++) if (op_index[i] >= 0 && op_index[i] < f->nops) sel[op_index[i]] = 1;
-    for (int i = 0; i < f->nops; i++)                             /* ours (safety): a selected lathe Thread (opcode 63) - not posted */
-        if (sel[i] && f->ops[i].opcode == 63) {
-            snprintf(err, errn, "operation %d is a lathe Thread: %s; not posted", i + 1, "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
-            free(sel); free(data); free(rdata); free(C.pr); return 0;
-        }
     X.own = calloc((size_t)f->nops + 1, sizeof *X.own);
     for (int i = 0; i < f->nops; i++) if (sel[i] && f->ops[i].opcode == 0x96 && f->ops[i].nci && f->ops[i].nci_n) {
         X.own[i] = malloc(f->ops[i].nci_n); memcpy(X.own[i], f->ops[i].nci, f->ops[i].nci_n); }

@@ -23,3 +23,19 @@ private:
     QVector<Ctl> ctls_; QWidget *page_[5] = {}; QTabBar *tabs_ = nullptr; QTableWidget *list_ = nullptr; bool filling_ = false;
     int opcode_ = 0x42; QWidget *okBtn_ = nullptr, *cancelBtn_ = nullptr;
 };
+/* the dialogs of the sheet's buttons: Coolant 300, Miscellaneous values 25514, Reference Points 10412, Lead In/Out 2425 with 2497 / 2498 and its Add Line
+   2496 / Entry-Exit Arc 2520 (core_ui cui_lsub.inc); one window, its controls made anew when the template changes */
+class LsubDialog : public FloatDlg {
+    Q_OBJECT
+public:
+    explicit LsubDialog(QWidget *parent);
+    void refresh();
+    std::function<void(const std::function<void()> &)> withGL;
+signals:
+    void changed();
+private:
+    struct Ctl { const LsubCtl *c; QWidget *w; };
+    void run(const std::function<void()> &fn);
+    void build();
+    QVector<Ctl> ctls_; QWidget *inner_ = nullptr; QTabBar *tabs_ = nullptr; bool filling_ = false; int shown_ = 0;
+};

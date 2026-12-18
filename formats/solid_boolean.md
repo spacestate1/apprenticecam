@@ -17,6 +17,7 @@ tool list with Add Selection / Reselect All / Remove, OK / OK-New / OK-Regen / C
 non-associative = flip, tools = frec); replay: the target body is replaced by the result (Keep original target: a new body), the tools get `Body.tool` (hidden: no mesh / edges / picks / AutoCursor / manager row)
 unless Keep original tool. The Keep options only act with Non-associative on [ASSUMED]. Tests: sld_boolean_test.sh (add 10000, remove 6000, common 2000, hole 7400, disjoint 668, empty / destroying 658, two tools 5400),
 boolean_scene.sh (the command, tools hidden, keep options, two tools, failure, validator, edit + undo).
+A stored op: Edit Parameters with its type, name and tool list, and the tools' own ops: solid_history.md 10.13.
 ## 3. Not done / not verified
 - Saving: the result has no face / edge names (Parasolid's tracking through PK_BODY_boolean_2 and FUN_18004be00 / ps_handle_imprinted_entities are NOT DECODED), so the save refuses a Boolean and says why;
   the tool solids' nesting under the op (SldBooleanOp's tool list) is not written.

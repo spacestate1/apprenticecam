@@ -1,5 +1,6 @@
 /* pgeo.c - exact line / arc loops and their offset (see pgeo.h for the model and what is decoded / substituted). */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pgeo.h"
@@ -220,20 +221,22 @@ int gl_cross(const Gl *a, const Gl *b, double tol) {
 /* ------------------------------------------------------------------------------------------------ offset */
 /* candidate offset elements: kind 0 offset line (a -> b), 1 offset arc (centre c, radius r, input sweep from sa by sw),
    2 corner arc about an input vertex (radius r, angular span from a0 by the signed turn sp) */
-typedef struct { int kind; PV a, b; PV c; double r, sa, sw; double turn; } Cand;
+typedef struct { int kind; PV a, b; PV c; double r, sa, sw; double turn; int prev, next; double ea, eb; } Cand;   /* prev / next: a corner arc's own two entities (-1 none); ea / eb: how far the polygon may run past the
+                                                        entity's start / end - the length of a corner arc there that Clipper's arc tolerance made one vertex */
 
 static int cand_dist(const Cand *k, PV q, double slack, double *dist) {
     if (k->kind == 0) {
         PV d = vsub(k->b, k->a); double L = vlen(d); if (L < 1e-15) return 0;
         double t = vdot(vsub(q, k->a), d) / (L * L);
-        if (t < -slack / L || t > 1 + slack / L) return 0;
+        if (t < -(slack + k->ea) / L || t > 1 + (slack + k->eb) / L) return 0;
         *dist = fabs(vcross(d, vsub(q, k->a))) / L; return 1;
     }
     double rq = vdist(q, k->c);
     double a = atan2(q.y - k->c.y, q.x - k->c.x);
     double rel = k->sw >= 0 ? ang_norm(a - k->sa) : ang_norm(k->sa - a), sw = fabs(k->sw);
     double angslack = k->r > 1e-12 ? slack / k->r : 0;
-    if (sw < TWO_PI - 1e-9 && rel > sw + angslack && TWO_PI - rel > angslack) return 0;
+    double xa = k->r > 1e-12 ? k->ea / k->r : 0, xb = k->r > 1e-12 ? k->eb / k->r : 0;
+    if (sw < TWO_PI - 1e-9 && rel > sw + angslack + xb && TWO_PI - rel > angslack + xa) return 0;
     *dist = fabs(rq - k->r); return 1;
 }
 
@@ -355,6 +358,26 @@ static Gl rebuild(const CPath *poly, const Cand *cd, int nc, double thr, double 
             for (int k = g; k <= e; k++) drop[k] = 1;
         g = e;
     }
+    /* What stands for the dropped runs between two kept ones is the carriers' intersection, so it must be their joint: the mitre of one corner arc between
+       its own two entities (mcce.dll FUN_1800ca460: the tangents at the arc's two ends), or for a chain of unassigned edges a point on that chain. Else
+       the runs stay: before 2026-12-17 any intersection was taken - two nearly parallel lines met 4e8 away (STEEPSHALLOW.mcam op 1), or a 3 inch
+       line was replaced by a peak 0.14 beside it */
+    char *mit = calloc(ng, 1);
+    for (int g = 0; g < ng; g++) {
+        if (drop[g] || !drop[(g + 1) % ng]) continue;
+        int cnt = 0, arcs = 0, h = (g + 1) % ng, only = h;
+        for (; drop[h] && h != g; h = (h + 1) % ng) { cnt++; arcs += rk[h] >= 0; }
+        if (h == g) continue;                                /* one run kept: no joint */
+        int ok = 0;
+        if (cnt == 1 && arcs == 1 && rk[g] >= 0 && rk[h] >= 0) { const Cand *k = &cd[rk[only]]; ok = (k->prev == rk[g] && k->next == rk[h]) || (k->prev == rk[h] && k->next == rk[g]); }
+        else if (!arcs && rk[g] >= 0 && rk[h] >= 0) {
+            PV a = PT(s0 + rs[only]), b = PT(s0 + rs[h]), x;
+            if (cand_x(&cd[rk[g]], &cd[rk[h]], vmul(vadd(a, b), 0.5), &x))
+                for (int q = only; q != h && !ok; q = (q + 1) % ng) for (int j = rs[q]; j < rs[q + 1] && !ok; j++) {
+                    Gt e = gt_line(PT(s0 + j), PT(s0 + j + 1)); ok = vdist(e.a, e.b) > 1e-12 && vdist(gt_pt(&e, gt_t_near(&e, x)), x) <= thr; }
+        }
+        if (!ok) for (int q = only; q != h; q = (q + 1) % ng) { drop[q] = 0; mit[q] = rk[q] >= 0; }
+    }
     int *G = malloc(ng * sizeof(int)), m = 0;
     for (int g = 0; g < ng; g++) if (!drop[g]) G[m++] = g;
     PV *J = malloc((m ? m : 1) * sizeof(PV));                /* J[i]: start of kept run i */
@@ -379,12 +402,21 @@ static Gl rebuild(const CPath *poly, const Cand *cd, int nc, double thr, double 
         }
         double dir = turn >= 0 ? 1 : -1;
         double a0 = cand_angle(k, A), a1 = cand_angle(k, B);
+        if (mit[g]) {                                        /* a corner below the minimum fillet angle, whole in the loop: its mitre; cut short by another entity: the arc */
+            double e0 = k->sa, e1 = k->sa + k->sw; PV p0 = vadd(k->c, pv(k->r * cos(e0), k->r * sin(e0))), p1 = vadd(k->c, pv(k->r * cos(e1), k->r * sin(e1)));
+            if ((vdist(A, p0) <= 4 * thr && vdist(B, p1) <= 4 * thr) || (vdist(A, p1) <= 4 * thr && vdist(B, p0) <= 4 * thr)) {
+                double am = (e0 + e1) / 2, rm = k->r / cos(k->sw / 2); PV M = vadd(k->c, pv(rm * cos(am), rm * sin(am)));
+                if (vdist(A, M) > 1e-12) gl_push(&out, gt_line(A, M));
+                if (vdist(M, B) > 1e-12) gl_push(&out, gt_line(M, B));
+                continue;
+            }
+        }
         double sw = dir > 0 ? ang_norm(a1 - a0) : -ang_norm(a0 - a1);
         if (m == 1 && fabs(sw) < 1e-9) sw = dir * TWO_PI;
         if (fabs(sw) * k->r > 1e-12) gl_push(&out, gt_arc(k->c, k->r, a0, sw));
     }
 #undef PT
-    free(as); free(rs); free(rk); free(G); free(J); free(drop);
+    free(as); free(rs); free(rk); free(G); free(J); free(drop); free(mit);
     (void)tol;
     return out;
 }
@@ -401,8 +433,10 @@ static Gls gls_offset_mode(const Gls *in, double d, double min_fil, double tol, 
         const Gl *l = &in->l[i];
         CPath c = gl_sample(l, st);
         if (c.n >= 3) { if (diff) isl[src.n] = l->island; src.p[src.n++] = c; } else { free(c.xy); continue; }
+        int *own = malloc(sizeof(int) * (size_t)l->n), *arc = malloc(sizeof(int) * (size_t)l->n);   /* entity j's candidate / the one of the corner at its end */
+        for (int j = 0; j < l->n; j++) own[j] = arc[j] = -1;
         for (int j = 0; j < l->n; j++) {
-            const Gt *e = &l->e[j]; Cand k; memset(&k, 0, sizeof k);
+            const Gt *e = &l->e[j]; Cand k; memset(&k, 0, sizeof k); k.prev = k.next = -1; int nc0 = nc;
             if (e->t == 'L') {
                 PV t = gt_tan(e, 0), nr = pv(t.y, -t.x);     /* right of travel = outside of the region */
                 k.kind = 0; k.a = vadd(e->a, vmul(nr, d)); k.b = vadd(e->b, vmul(nr, d)); ADDC(k);
@@ -410,6 +444,7 @@ static Gls gls_offset_mode(const Gls *in, double d, double min_fil, double tol, 
                 double r = e->r + d * (e->sw >= 0 ? 1 : -1);
                 if (r > 1e-12) { k.kind = 1; k.c = e->c; k.r = r; k.sa = e->sa; k.sw = e->sw; ADDC(k); }
             } else continue;
+            if (nc > nc0) own[j] = nc0;
             /* corner at the end of e: arc about the vertex from the end normal of e to the start normal of the next */
             const Gt *f = &l->e[(j + 1) % l->n]; if (f->t == 'P') continue;
             PV v = gt_end(e), t1 = gt_tan(e, 1), t2 = gt_tan(f, 0);
@@ -418,8 +453,13 @@ static Gls gls_offset_mode(const Gls *in, double d, double min_fil, double tol, 
             Cand q; memset(&q, 0, sizeof q); q.kind = 2; q.c = v; q.r = fabs(d); q.turn = turn;
             PV s = vmul(n1, d), e2 = vmul(n2, d);
             q.sa = atan2(s.y, s.x); double sp = atan2(vcross(s, e2), vdot(s, e2)); q.sw = sp;
-            if (fabs(d) > 1e-12) ADDC(q);
+            if (fabs(d) > 1e-12) { arc[j] = nc; ADDC(q); }
         }
+        for (int j = 0; j < l->n; j++) if (arc[j] >= 0) {
+            Cand *q = &cd[arc[j]]; int nx = own[(j + 1) % l->n]; q->prev = own[j]; q->next = nx;
+            if (q->r * (1 - cos(q->sw / 2)) <= st) { double len = q->r * fabs(q->sw); if (own[j] >= 0) cd[own[j]].eb = len; if (nx >= 0) cd[nx].ea = len; }
+        }
+        free(own); free(arc);
     }
 #undef ADDC
     CPaths o;
@@ -444,3 +484,28 @@ Gls gls_offset(const Gls *in, double d, double min_fil, double tol) { return gls
    Speed extra-loop regions of FUN_1801d00d0): the union of the non-island loops minus the union of the island loops,
    rebuilt exactly as gls_offset at distance 0 */
 Gls gls_merge(const Gls *in, double min_fil, double tol) { return gls_offset_mode(in, 0, min_fil, tol, 1); }
+
+/* ours (testing; cam_cli pgeo-test, tools/tests/rm_map_test.py): offsets of loops with nearly parallel neighbours - every point of the result lies
+   between D and the mitre's D / cos(min_fil / 2) from the source loop */
+int pgeo_offset_selftest(FILE *fo) {
+    static const struct { const char *name; int n; double p[12][2]; } C[] = {
+        { "corners of 0.015 and 0.026 rad at both ends of a long line", 9, { { 0, -1 }, { 3.6, -1 }, { 3.6, .2 }, { 3.20949, .24897 }, { 3.19477, .24957 }, { 3.17803, .25 }, { .37913, .24991 }, { .3713, .2497 }, { 0, .2 } } },
+        { "a line too short to see between two nearly parallel ones", 5, { { .88208, 1.110900001 }, { -.11867, .11015 }, { -.11892, .10987 }, { -1.1193, -.89051 }, { 1, -1 } } },
+        { "small corners one after the other", 10, { { 0, 0 }, { 2, 0 }, { 2, 1 }, { 1.5, 1.01 }, { 1.4, 1.0105 }, { 1.2, 1.0107 }, { 1, 1.0105 }, { .9, 1.01 }, { .4, 1 }, { 0, .98 } } } };
+    int ok = 1;
+    for (int c = 0; c < (int)(sizeof C / sizeof C[0]); c++) for (int s = 0; s < 2; s++) {
+        double d = s ? -0.01 : 0.01, mf = 0.785398 /* set_min_fil_angle of Roll corners "Sharp" */, lo = 1e300, hi = 0; Gl l = { 0 }; Gls in = { 0 };
+        for (int i = 0; i < C[c].n; i++) { int j = (i + 1) % C[c].n; gl_push(&l, gt_line(pv(C[c].p[i][0], C[c].p[i][1]), pv(C[c].p[j][0], C[c].p[j][1]))); }
+        gls_push(&in, gl_copy(&l));
+        Gls o = gls_offset(&in, d, mf, 1e-4);
+        for (int i = 0; i < o.n; i++) { CPath q = gl_sample(&o.l[i], 1e-4);
+            for (int k = 0; k < q.n; k++) for (int h = 0; h < 20; h++) {
+                int e = (k + 1) % q.n, ei; double u = h / 20.0, t, r; PV x, v = pv(q.xy[2 * k] + u * (q.xy[2 * e] - q.xy[2 * k]), q.xy[2 * k + 1] + u * (q.xy[2 * e + 1] - q.xy[2 * k + 1]));
+                r = gl_closest(&l, v, &ei, &t, &x); if (r < lo) lo = r; if (r > hi) hi = r; }
+            free(q.xy); }
+        int good = o.n == 1 && lo > 0.01 - 2e-4 && hi < 0.01 / cos(mf / 2) + 2e-4; ok &= good;
+        fprintf(fo, "%s %s, offset %g: %d loop(s), %.5f to %.5f from the source\n", good ? "ok  " : "FAIL", C[c].name, d, o.n, lo, hi);
+        gls_free(&o); gls_free(&in); gl_free(&l);
+    }
+    return ok;
+}

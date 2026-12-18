@@ -264,7 +264,7 @@ static uint8_t *pb; static uint32_t pb_n, pb_at; static int32_t pb_id[512]; stat
 int probe_project_read(const char *ln) {
     unsigned n;
     if (sscanf(ln, "PROBE %u", &n) == 1) { free(pb); pb = n && n < 1u << 28 ? malloc(n) : NULL; pb_n = pb ? n : 0; pb_at = 0; pb_nid = 0; return 1; }
-    if (!strncmp(ln, "PB ", 3)) { unsigned v; for (const char *h = ln + 3; pb && pb_at < pb_n && sscanf(h, "%2x", &v) == 1; h += 2) pb[pb_at++] = (uint8_t)v; return 1; }
+    if (!strncmp(ln, "PB ", 3)) { for (const char *h = ln + 3; pb && pb_at < pb_n && hex_byte(h, &pb[pb_at]); h += 2) pb_at++; return 1; }
     if (!strncmp(ln, "PROBEOP ", 8)) { if (pb_nid < 512) { const char *s = strchr(ln + 8, ' '); snprintf(pb_nm[pb_nid], sizeof pb_nm[0], "%s", s ? s + 1 : ""); pb_nm[pb_nid][strcspn(pb_nm[pb_nid], "\r\n")] = 0; pb_id[pb_nid++] = atoi(ln + 8); } return 1; }
     return 0;
 }

@@ -37,6 +37,7 @@ extern "C" {                                     /* the core headers have no C++
 #include "rpx.h"
 
 /* ------------------------------------------------------------------------------------------------ front-end hooks */
+struct LatheAsk;
 typedef struct {
     void (*message)(const char *title, const char *text);   /* a message box (mcamui message(), the Qt QMessageBox) */
     void (*clear_ops)(void);         /* doc_clear_ops: the UI's command state (chaining, op dialog, Verify ...) */
@@ -45,6 +46,10 @@ typedef struct {
     int (*message_check)(const char *title, const char *text, const char *check);   /* a message box with an OK button and a check box
                                                                 (CHECK its text); 1 = checked at OK. NULL = cui_script_check */
     int (*ask_yes_no)(const char *caption, const char *text);   /* a Yes / No question (Yes the default button); 1 = Yes. NULL = Yes */
+    int (*drop_compat)(const char *group, const char *machfile, const char *machine, const char *details);   /* dialog 1237 "Dropped Operation Compatibility"
+                                                                (cui_opxmach.c), DETAILS the text of "Details..."; 1 = OK, 0 = Cancel. NULL = cui_script_yes */
+    int (*warn_ok_cancel)(const char *caption, const char *text, const char *list, const char *note);   /* ours (OPD-7): a warning with a list: 1 = OK, 0 = Cancel (the
+                                                                default button, Esc, the window closed). NULL = cui_script_ok */
     int (*ask_choice)(const char *caption, const char *text, const char **buttons, int n);   /* a dialog of N push buttons: the index pressed
                                                                 (the last = Cancel / closed); NULL = cui_script_choice */
     /* the Flowline data dialog 141 (CEditFlow, formats/surf_flowline.md K 2.5): F = record 0x1342 (bit 0 Cut direction, bit 1 Offset),
@@ -128,9 +133,19 @@ typedef struct {
     /* Engrave's depth warning dialog 1808 (cui_opdlg.c pp_engrave_ask), asked before each regeneration that shows it (user decision
        E-DW1): 1 use the maximum, 2 return, 3 ignore. NULL = the script answer (step egdwarn:N) */
     int (*ask_dwarn)(double dmax);
+    /* a question of a lathe toolpath's computation (lathe_rapid.h LatheAsk), on the thread that computes. NULL = the script's answers (cui_latheask.c) */
+    int (*ask_lathe)(struct LatheAsk *q);
 } CuiHooks;
+struct LatheAsk;
+extern int lq_pick;                              /* cui_latheask.c: the "Select new rapid position" pick: 1 waiting, 2 picked, 3 given up */
+int cui_lathe_ask(struct LatheAsk *q); int cui_lathe_ask_script(struct LatheAsk *q); int cui_latheask_script(const char *st, const char *arg);
+void lathe_clearance_backplot(const char *only); int lathe_clearance_changed(void);   /* Backplot's clearance pass on the selected lathe ops; how many it changed */
+void lathe_clearance_post(const unsigned char *only);   /* the post's: per NC file, the ops to post (NULL = all) */
+void lathe_moves_write(FILE *f); void lathe_moves_read(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx), void *ctx);   /* what the pass left, in the project (LATHENCI / LATHERAP) */
+void lq_pick_start(void); int lq_pick_end(struct LatheAsk *q); void lq_pick_click(double wx, double wy, double gz); void lq_pick_escape(void); void lq_overlay(float **v, int *n, int *cap);
 extern CuiHooks cui_hooks;
 void cui_message(const char *title, const char *fmt, ...);
+void cui_message_named(const char *title, const char *e);   /* TITLE an op name: not repeated when E starts with it */
 extern char cui_status[300]; extern int cui_status_gen;   /* UpdateStatusBarText's pane 0 text (cui_doc.c) */
 void cui_status_text(const char *t);
 extern char cam_msg[300];                        /* the prompt line (mcamui: the status message) */
@@ -221,7 +236,8 @@ typedef struct { int *ix, n; } ExGrp;
 extern ExFeat *feats; extern int nfeats;
 extern Body *sbodies; extern int nsbodies;
 extern int feat_body[4096];
-extern int feat_fail[4096], feat_stop[4096];   /* feat_stop: the Regen rolled its solid back to before this op (ops +0x14) */
+extern int feat_fail[4096], feat_stop[4096], feat_mark[4096];   /* feat_mark: its solid's "needs regen" (ops +0x0c, sld_mark_ent) */
+void sld_mark_ent(int ent);   /* feat_stop: the Regen rolled its solid back to before this op (ops +0x14) */
 int sm_feat_stop(int b);                                              /* the op the Stop Op bar of body b stands before, -1 = after the last */
 int sm_feat_overlay(int i, char *key, size_t n);                      /* the invalid overlay (139) of a failed op, 0 none */
                                           /* solids_rebuild: 1 the op failed at its regeneration, 2 not replayed after a failed op of its solid */
@@ -421,6 +437,7 @@ int cui_delhome_script(const char *st, const char *arg);   /* deldup / delnonass
 int dim_dependent_count(int t);                  /* drafting entities that depend on entity t (DfDraftDependentOnEnt; cui_dim.c) */
 void xf_marks_reset(void);                       /* set_clr_sel_bits(0, 10, ..): the group / result marks off (cui_xform.c) */
 int cui_attr_script(const char *st, const char *arg);   /* lnstyle / ptstyle / lnwidth / defcolor / chlevel / setall / zdepth ... */                         /* a copy in place (the clipboard's rules); -1 = a type not copied */                      /* Home > 2D / 3D (cfg_constr_3d)  */                     /* the Colors dialog on a default colour (0 wireframe, 1 surfaces, 3 solids) */
+void attr_project_apply(int i, int fl, int color, int level, int ln, int pt, double w, int blanked);
 void attr_undo_apply(void *p, int undo); void attr_undo_free(void *p);
 void sel_toggle(int e);                          /* a pick on an entity in general selection */
 int sel_shift_chain(int e, double wx, double wy);   /* Shift + click at world (wx, wy): the chain through E selected / unselected, or a pending chain cut
@@ -789,6 +806,7 @@ int mpp_blocks_click(void);                      /* graphics clicks do nothing (
 void mpp_button(int code);                       /* MPP_* panel codes */
 void mpp_enter(void);                            /* the Enter key while From Surfaces / Thicken runs (mp_ok) */
 void mpp_reset(void);                            /* the command ended (mp_end) */
+int mpp_thk_edit(int si, int k, const char *name, int dir, double t1, double t2);   /* Edit Parameters on a stored Thicken op */
 int mpp_thk_pick(int part, int idx);             /* Thicken: a solid picked (mp_take_solid): the F.solids index taken, -1 refused */
 /* cui_modelprep.c's side (sld-next2) */
 extern double fs_tol, thk_t1, thk_t2; extern int fs_disp, fs_curves, fs_color, thk_dir;
@@ -1398,6 +1416,7 @@ void fl_click(float mx, float my, int shift);
 void fl_unselect_all(void);
 void fl_sel_done(void);
 void fl_add_sel(int all);
+int fl_list_fixed(void); int pe_solid_of(uint64_t eptr); uint64_t pe_eptr_of(int si); int pe_tool_cand(int si, int q);   /* a stored Pattern's fixed list; a stored Boolean's tool solids (cui_pedit.c) */
 void fl_escape(void);
 int fl_list_n(void);
 void fl_list_item(int i, char *out, size_t n, int *kind, int *k);
@@ -1555,12 +1574,17 @@ void ex_chain_click(int i, int ctrl, int on);
 /* the Solids manager (mastercam.dll HistDlg tree): rows, images, the right-click menu and its actions */
 extern const char *const SLD_OPNAME[32]; extern const int SLD_OPBMP[32];
 /* the part's solids and their history (Solids manager rows; cui_extrude.c) */
+int sm_psolid_top(int i);                         /* 0: a tool solid, listed under the op that uses it */
 const char *sm_psolid_text(int i);
 const char *sm_pop_text(int i, int k);
 int sm_pop_editable(int i, int k);
+int sm_pop_can_modify(int i, int k);               /* mc_op_canModifyParams: the Edit Parameters menu item exists */
 int prim_sldtype(int prim);                      /* the op type (opmanres 27601 + type) of a primitive feature: 15 block, 17 cylinder; prim >= 100: 15 / 17 / 18 / 16 / 19 */
 extern int srf_prim_ovr_axis; extern double srf_prim_ovr[9]; extern V3 srf_prim_edit_base;   /* its frame (A, ref, C) while the axis radio is the loaded one, its base point */
 extern int srf_prim_edit_idx;                    /* Edit Parameters of a Solids > Simple feature (cui_surf.c / cui_geo.c geo_prim_edit), -1 none */
+int geo_prim_edit_op(int si, int k, int kind, const double pv[16]);   /* the same panel on a stored SldPrimitiveOp of a part solid (cui_pedit.c) */
+int pe_prim_apply(const double pv[16], char *why, size_t wn);       /* cui_pedit.c: the panel's values into the stored op, replayed */
+extern int srf_prim_pe_fail;                     /* the last OK of a stored primitive's edit was refused (the panel stays) */
 void geo_prim_edit(int fi);                       /* sld_modify_primitive -> modify_sld_*: the feature's panel in modify mode */
 extern int srf_prim_solid;                       /* the primitive panels' Solids radio: srf_prim_exec makes a solid feature */
 void geo_set_solid(int on);
@@ -1577,7 +1601,7 @@ int sld_optype(const ExFeat *f);
 void sm_init(void);
 const char *sm_feat_text(int i);
 void sm_feat_icon(int i, int sel, char *key, size_t n);
-enum { SM_SUB_PREP = -2, SM_SUB_SOLIDS = -1, SM_NONE = 0, SM_EXTRUDE, SM_REVOLVE, SM_TRIM, SM_DRAFT, SM_PATR, SM_PATC, SM_DELETE, SM_REGEN_ALL, SM_EXPAND, SM_COLLAPSE, SM_EDITP, SM_SWEEP, SM_LOFT, SM_PEDIT, SM_MPC_CLRALL = 100, SM_MPC_CHFACE, SM_MPC_CLRFEAT, SM_MPC_SETFEAT };   /* SM_MPC_*: Model Prep > Color (cui_mpcolor.c) */
+enum { SM_SUB_PREP = -2, SM_SUB_SOLIDS = -1, SM_NONE = 0, SM_EXTRUDE, SM_REVOLVE, SM_TRIM, SM_DRAFT, SM_PATR, SM_PATC, SM_DELETE, SM_REGEN_ALL, SM_EXPAND, SM_COLLAPSE, SM_EDITP, SM_SWEEP, SM_LOFT, SM_PEDIT, SM_REGEN_SOLID, SM_REGEN_SOLID_OP, SM_MPC_CLRALL = 100, SM_MPC_CHFACE, SM_MPC_CLRFEAT, SM_MPC_SETFEAT };   /* SM_MPC_*: Model Prep > Color (cui_mpcolor.c) */
 typedef struct { const char *t; int act; int sep; } SmItem;   /* act < 0 a submenu, SM_NONE greyed; sep: a separator follows */
 extern const SmItem SM_SOLIDS[], SM_PREP[]; extern const int SM_NSOLIDS, SM_NPREP;
 int sm_menu(int row_kind, int row_feat, SmItem *it, int cap);   /* row_kind 0 background, 1 solid, 2 op */
@@ -1588,6 +1612,9 @@ int sm_dblclk(int row_kind, int row_feat);
 extern ExFeat ex_pe_f; extern int ex_pe_si, ex_pe_op;
 int pe_can_edit(int si, int k, char *why, size_t wn); /* why may be NULL */
 int pe_start(int si, int k);
+int pe_regen_solid(int si, char *why, size_t wn);   /* Regen Solid on a part solid: its history replayed (sld_regen_solid(eptr, 1)) */
+int pe_parent(int si, int *opk);                   /* the solid whose op OPK keeps tool solid SI, -1 */
+int pe_op_tools(int si, int k, int *ts, int max);  /* the tool solids listed under op K of solid SI in the Solids manager */
 int pe_preview(const ExFeat *f, char *why, size_t wn);
 void pe_preview_end(void);
 /* sld-xform-edit (cui_sldxform.c, formats/solid_xform.md): a part solid through a Transform - a new solid (Solid.xnew); -1 + why */
@@ -1653,6 +1680,7 @@ int selected_camop(void);
 void delete_selected_op(void);
 CamOp *camop_clone(const CamOp *s);
 void camop_insert(CamOp *op, int k);
+int camop_to_tree(CamOp *c);                /* an op of ours as a new entry of F.ops (its drawn path, its lathe record); the index */
 int camop_regen(CamOp *op);
 void camop_put_at(CamOp *op, int at);              /* an op made here into the list at tree row AT (put_op) */
 void op_delete_db(int i);                          /* cui_ops.c: tree op I deleted for good (DeleteListAndDB(id, true, false); no Undelete) */
@@ -1678,6 +1706,7 @@ int cui_flow_arrows(void); int cui_flow_plot(void);   /* Plot edges: added to th
 void fl_overlay(float **pv, int *pn, int *pcap);   /* the Flowline data dialog's scripted answer: "F,G,E" (OK with these), "cancel", "" = OK unchanged */
 extern int cui_script_radio;                    /* tests: the radio_dialog answer (step bosscav:N; -1 = Cancel) */
 extern double cui_script_real; extern int cui_script_real_ok;   /* tests: the value / OK scripted ask_real dialogs get (cui_draft_dim.c step dimreal:V | dimreal:cancel) */
+extern int cui_script_ok;                       /* tests: the answer to warn_ok_cancel (step askok:1 | askok:0; default 0 = Cancel) */
 extern int cui_script_choice;                   /* tests: the button scripted ask_choice dialogs get (step askchoice:N; default 0) */
 void dirty_ent_users(int ent);
 int tp_cleanup_after_undo(const int *ents, int nents);   /* Undo of a step that made entities: validate_toolpath drops the chain entries on them (cui_dirty.c) */
@@ -1746,7 +1775,9 @@ int cui_op_script(const char *st, const char *arg);   /* the MCAMUI_SCRIPT opera
 int pp_ok_quick(void);                           /* OK without computing: unchanged / post values only / marked dirty (1 = done) */
 /* dirty operations (cui_dirty.c; formats/opdlg_port_audit.md "Dirty operations"): op +0x94 */
 int op_dirty(int i);                             /* F.ops[i] is dirty (the tree's X image) */
+void op_keep_edit(int i, CamOp *edit);
 CamOp *op_dirty_edit(int i);                     /* its changed parameters waiting for regeneration, NULL = none */
+void op_mark_clean_edit(int i, CamOp *edit);     /* a lathe op's changed record that leaves it clean (cui_dirty.c) */
 void op_mark_dirty_edit(int i, CamOp *edit);     /* edit_operation's changed case: op i dirty (EDIT taken; NULL = mark only) */
 void dirty_clear_doc(void);
 void dirty_forget_stored(int id);                /* a stored op left the list */
@@ -1769,6 +1800,9 @@ int lmisc_ctl_checked(const LmTpl *t);
 void lmisc_ctl_text(const LmTpl *t, char *out, size_t n);
 int lmisc_set(unsigned id, const char *value);
 int lmisc_ok(void);
+void lmisc_open_stored(int index); int lmisc_stored_index(void);   /* cui_lmstored.inc: the parameters of a stored lathe / Mill-Turn misc op */
+int lmisc_combo_n(const LmTpl *t); void lmisc_combo_item(const LmTpl *t, int k, char *out, size_t n); int lmisc_combo_sel(const LmTpl *t); const char *lmisc_label(const LmTpl *t);
+const uint8_t *op_dirty_org(int index);               /* cui_dirty.c: the stored record before its edits (misc ops), NULL = not edited */
 void lmisc_dump(void);
 int cui_lmisc_script(const char *st, const char *arg);
 /* FBM Drill: the command and its sheet (cui_fbmdlg.c; formats/fbm_probe_stock_plan.md 1.14). FB_TPL: the pages' controls (cui_fbmdlg_tpl.inc) */
@@ -1815,7 +1849,7 @@ int autodrill_prm_dbpoints(void);                     /* cui_autodrill.c: AutoDr
 /* the Transform operation's sheet and its ops made here (cui_xformop.c; formats/transform_toolpath.md 10) */
 extern const LmTpl XF_TPL[]; extern int show_xfop, xfop_page;
 void xfop_open(int index); void xfop_cancel(void); int xfop_post_unsafe(int i); int xfop_src_row(const TpRef *r); int xfop_sources(int i, CamOp **cam, int *ncam, const char *nm, char *err, size_t errn); void xfop_drop_tp(int id); void xfop_add_tp(int id, int uid, int chain);
-int xfop_append_made(int id, uint8_t *raw); int xfop_new_id(void); void xfop_srcs_store(int id); void xfop_srcs_load(int index); int xfop_srcs_count(void);
+int xfop_append_made(int id, uint8_t *raw); void xfop_rec_new_group(uint8_t *raw); int xfop_new_id(void); void xfop_srcs_store(int id); void xfop_srcs_load(int index); int xfop_srcs_count(void);
 /* the Stock Model operation made here (cui_stockmodel.c, formats/stock_model.md 9) */
 extern const LmTpl SM_TPL[]; extern int show_smop, smop_page;
 void smop_open(int index); void smop_cancel(void); int smop_ok(void); int smop_tpl(void); int smop_set(unsigned id, const char *value); int smop_regen_made(int i, char *err, size_t errn);
@@ -1829,7 +1863,7 @@ const char *xfop_bitmap(const LmTpl *t);
 void xfop_post_off_sources(int i);   /* a Transform with Copy source + Disable posting: its sources' posting off (cui_xformop.c) */   /* the pages' MCButton pictures (icon pack name; cui_xformop.c) */
 int xfop_set(unsigned id, const char *value);
 int xfop_src_n(void); const char *xfop_src_text(int i, int *on, int *ok); void xfop_src_set(int i, int on);
-void xfop_mark_dependents(int k, int id); void xfop_check_sources(void); int xfop_regen_made(int i, char *err, size_t errn);
+void xfop_mark_dependents(int k, int id); int xfop_has_dependents(int id); int xfop_stored_cam_src(int i); void xfop_check_sources(void); int xfop_regen_made(int i, char *err, size_t errn);
 void xfop_project_write(FILE *f); int xfop_project_read(const char *ln); void xfop_project_done(void);
 /* cui_ops.c: FBM Drill parents of the ops written k-th (FBMOP lines), read back onto the ops read (camop_of_k) - formats/fbm_probe_stock_plan.md 1.16 */
 void fbm_project_write(FILE *f); int fbm_project_read(const char *ln, CamOp *(*camop_of_k)(int, void *), void *ctx); void fbm_project_done(void);
@@ -1854,6 +1888,7 @@ int dop_answer(int ok);                          /* 977 OK / Cancel: the command
 const unsigned char *dop_post_only(unsigned char *only);   /* the post's op mask after "Do not regenerate" (NULL = all) */
 void op_points_order(int i, const int *perm, const Hole *h, int n, const CamParams *tpl);   /* a sort of op i's points with no change of the op (cui_dirty.c) */
 void dirty_write_project(FILE *f);
+void regenop_project_done(const char *proj);           /* the REGENOP lines, after the sources are as saved */
 void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx), void *ctx);
 int dirty_save_list(CamOp ***out);               /* the ops the .mcam save writes (edits in place of their ops) */
 int cui_dirty_script(const char *st, const char *arg);
@@ -2047,6 +2082,7 @@ extern TmColSet tp_cs[3]; extern int tp_listview, tp_list_init;       /* the Too
 void tp_list_open(void);                         /* the op dialog opens: the page's list is made again (InitPage reads its settings) */
 void tp_list_ok(void);                           /* the dialog's OK: UpdateLocalOp -> WriteToolIconPrm */
 int tp_list_cols(int *cols, int *w);             /* the page list's visible columns >= 2 in order and their widths */
+int tp_list_cols_peek(int *cols, int *w, TmColSet *set); int tp_rows_peek(int *idx, int cap);   /* TOOLLIST-W1: the same, reading nothing into the page (unsorted rows) */
 void tp_sortlist(int c);                         /* LVN_COLUMNCLICK on 25463: OnListClickColumn -> SortList(c) */
 int tm_list_cols(int L, int *cols, int *w);     /* the visible columns >= 2 in order and their widths */
 void tm_open_lib(const char *path);
@@ -2218,6 +2254,7 @@ extern TwState tws;
 extern const char *const TW_TITLES[3];
 void tedit_open(int index, const Tool *src);
 void tedit_close(void);
+void tw_cancel(void);                            /* the wizard's Cancel (also ends a Tool page EditTool) */
 void tw_open_part(int index);
 int tw_first_page(void);
 const char *tw_title(void);
@@ -2236,6 +2273,14 @@ void tw_std_row_text(const Tool *t, int i, char *row, size_t n);
 void tw_std_choose(int i);
 void tw_warn_answer(int yes, int dont);
 void tw_finish(void);
+/* a part tool edited: dialog 10293 "Assembly Has Changed" when more than one op uses it (cui_toolwiz.c; Qt UpdateAssemblyDialog) */
+extern int ua_pending, ua_choice, ua_offs, ua_index, otp_wait_edit;
+extern Tool ua_tool;
+void ua_answer(void);                             /* its OK with ua_choice: 0 update all ops, 1 a new assembly, 2 cancel */
+void ua_done(int idx, int ok);
+int tool_users(int num);
+int tool_same_edit(const Tool *a, const Tool *b);
+void tw_update_in_place(int idx, const Tool *t);
 enum { TWP_GROUP, TWP_INT, TWP_NUM, TWP_COMBO, TWP_TEXT, TWP_BUTTON, TWP_CHECK };
 typedef struct { int kind, id; const char *label; int col; const char *tip; } TwPRow;   /* col 0 Operation, 1 General + type panel */
 int tw_materials(const char *const **items);
@@ -2367,10 +2412,11 @@ enum { VF_KEY_HOME = 1001, VF_KEY_SPACE = 1002 };
 #define VF_CMP_MAX 30                                    /* CompareWindowViewModel StepsMaximum */
 typedef struct {                                         /* mastercamsimulatordefaults.x (the keys we use) */
     int coll_holder, coll_shank, coll_shoulder, coll_flute;   /* VerifySettings Turning{Holder,Arbor,Shaft,Flute}CollCheck: the Collision Checking menu's Milling items */
+    int lcoll_holder, lcoll_insert;                      /* LatheHolderCollCheck, LatheFluteCollCheck: its Turning items (LatheToolHolderCollCheck / LatheToolInserterCollCheck) */
     int stop_enabled, stop_opchange, stop_toolchange, stop_collision, stop_toolinsp, stop_dx, stop_dy, stop_dz;
     int speed;                                           /* PerformanceIndexVerification (0..20) */
     int tool_vis, stock_vis, initial_stock_vis, workpiece_vis, toolpath_vis, fixture_vis, wire_vis, gnomon_vis, axes_vis;
-    unsigned char stock_rgb[3], flute_rgb[3], holder_rgb[3];
+    unsigned char stock_rgb[3], flute_rgb[3], holder_rgb[3], lins_rgb[3], lhold_rgb[3];   /* .. LatheInserterColor, LatheHolderColor */
     int precision, op_mode, tp_segment, show_rapid, show_points, focus, viewports;
     int loop;                                            /* LoopSimulation (the player's, not in the file) */
     double stock_to_leave;                               /* CustomSettings StockToLeave (0) */
@@ -2579,7 +2625,7 @@ int cui_ecp_script(const char *st, const char *arg);
 /* the new Lathe Face command + its dialog (cui_lface.c; mclathe lathe_face 0x1801a3290, templates 3911 / 5361; formats/lathe.md 8) */
 enum { LFR_STATIC = 1, LFR_GROUP, LFR_LIST, LFR_NA, LFR_NA_CHECK, LFR_NA_RADIO, LFR_NA_COMBO, LFR_I32, LFR_I16, LFR_F64, LFR_FEED, LFR_FEEDU,
        LFR_FFEEDU, LFR_RPM, LFR_CSS, LFR_RPMR, LFR_CHECK, LFR_COMMENT, LFR_SRCRADIO, LFR_BTN, LFR_FINZ, LFR_ROUGH, LFR_FINISH, LFR_AWAY,
-       LFR_COMBO_DIR, LFR_COMBO_ROLL,
+       LFR_COMBO_DIR, LFR_COMBO_ROLL, LFR_COMBO_CTYPE /* 852: the compensation type (op +0x568) */,
        /* the Finish sheet (formats/finish_dialog_fields.tsv): signed reals, the finish direction / 3-item comp direction combos, a sub-dialog
           button, a greyed long edit, the Plunge Cut Parameters dialog's controls (page 2) */
        LFR_F64N, LFR_COMBO_FDIR, LFR_COMBO_DIR3, LFR_SUB, LFR_NA_I32, LFR_PLG_MODE, LFR_PLG_START, LFR_PLG_FCHK, LFR_PLG_BCHK, LFR_PLG_FANG,
@@ -2599,7 +2645,8 @@ enum { LFR_STATIC = 1, LFR_GROUP, LFR_LIST, LFR_NA, LFR_NA_CHECK, LFR_NA_RADIO, 
        LFR_THR_EDIT, LFR_THR_INT, LFR_THR_CHECK, LFR_THR_RADIO, LFR_THR_COMBO, LFR_THR_BTN, LFR_THR_TEXT,
        /* the Groove sheet (formats/groove_{shape,rough,finish}_dialog_fields.tsv; pages 1 / 2 / 3) and the Grooving Options dialog (LF_GRVOPT):
           real / short / long edits, checks, radio groups, combos, buttons, a group box whose text the page sets */
-       LFR_GRV_EDIT, LFR_GRV_SHORT, LFR_GRV_LONG, LFR_GRV_CHECK, LFR_GRV_RADIO, LFR_GRV_COMBO, LFR_GRV_BTN, LFR_GRV_TEXT };
+       LFR_GRV_EDIT, LFR_GRV_SHORT, LFR_GRV_LONG, LFR_GRV_CHECK, LFR_GRV_RADIO, LFR_GRV_COMBO, LFR_GRV_BTN, LFR_GRV_TEXT,
+       LFR_LTL_CHECK, LFR_LTL_BTN };   /* the tool page: Show library tools 2229 / the filter check 276; Select library tool 1755 (cui_ltoollib.inc) */
 typedef struct { int page; unsigned id; int role; uint32_t off; int x, y, w, h; const char *text; } LfCtl;   /* page 0 tool (3911), 1 Face (5361) */
 extern const LfCtl LF_CTLS[], LF_CTLS_FIN[], LF_CTLS_RGH[];   /* Face (3911 / 5361); Finish (2452 / 2454 / 2456 as page 2); Rough (2505 / 2455 / 2456) */
 void lrough_open(void);                           /* the Rough command: lathe_rough 0x1801a3d80 (checks, the lathe chaining type 1, then the sheet) */
@@ -2608,6 +2655,15 @@ int lface_ctl_visible(const LfCtl *c);            /* 0 = the control is hidden (
 void lface_cancel_btn(void);                      /* the sheet's Cancel / close box (lface_cancel + lrough's "Error making toolpath.") */
 void lop_prompt(void);                            /* the lathe chaining's prompt by its state (RunLatheChainDlg; Rough) into chain_prompt */
 extern int lface_opcode, lface_sub;               /* the op the sheet makes (0x42 / 0x3d); 2 = the Plunge Cut Parameters dialog is up */
+/* the Tool Selection dialog (mclathe CLatheToolSelectDlg 2542; cui_ltoollib.inc, formats/lathe_tool_library.md 2.5) */
+/* a lathe tool's list picture (MakeBitmap 0x180180bc0): closed polygons in pixels of a SIZE square, holder H then insert I with their colours, the tick */
+typedef struct { int size, nh, ni, tick, h[100][2], i[100][2], t[3][2]; float hc[3], ic[3]; } LtlPicture;
+void ltl_row_picture(int row, LtlPicture *o); void lts_row_picture(int row, LtlPicture *o);
+extern int lts_show, lts_row;
+int lts_rows(void); void lts_cell(int row, int col, char *t, size_t n); const char *lts_col_name(int col); const char *lts_library(void);
+int lts_filter_on(void); void lts_set_filter(int on); void lts_set_library(const char *path); void lts_pick(int row); int lts_ok(void); void lts_cancel(void);
+void ltl_project_write(FILE *f); int ltl_project_read(const char *line);   /* the project's LTOOL / LTH lines */
+const char *lface_unit_label(const LfCtl *c);     /* a tool page control's text: the feed unit radios follow the part's units */
 const LfCtl *lface_ctls(void);                    /* the table of lface_opcode */
 const LfCtl *lface_ctls_of(int opcode);           /* the table of OPCODE (0x42 / 0x3d / 0x40) */
 void lcutoff_open(void);                          /* the Cutoff command: lathe_cutoff 0x1801a2a20 (checks, InitOperation, CLCutoffTp::lcutoff: the cut point pick, the sheet) */
@@ -2633,6 +2689,7 @@ void lop_chains_done(void);                       /* the Chaining dialog's OK wh
 void lop_chain_end(void);                         /* chain_it cancelled while lop_chaining (from geo_end) */
 extern int show_lface, lface_page;
 int lface_can_start(char *why, size_t n);
+void lface_open_stored(int index); int lface_stored(void); int lface_stored_index(void);   /* the sheet on an op that exists (cui_lstored.inc) */
 void lface_open(void); void lface_cancel(void); int lface_ok(void); void lface_set_page(int pg); void lface_pick_tool(int row);
 int lface_tool_rows(void); int lface_tool_row(void); void lface_tool_cell(int row, int col, char *t, size_t n); const char *lface_tool_col_name(int col);
 int lface_ctl_enabled(const LfCtl *c); int lface_ctl_checked(const LfCtl *c); void lface_ctl_text(const LfCtl *c, char *t, size_t n);
@@ -2640,6 +2697,15 @@ int lcut_ctl_y(const LfCtl *c); int lcut_ctl_visible(const LfCtl *c);   /* the C
 int lface_combo(const LfCtl *c, const char *const **items); int lface_combo_index(const LfCtl *c); int lface_ctl_set(const LfCtl *c, const char *val);
 void lface_dump(void);
 int lface_ctl_italic(const LfCtl *c);
+/* the dialogs of the lathe sheet's buttons (cui_lsub.inc): KIND 'G' group, 'S' static, 'B' button, 'C' check, 'R' radio, 'E' edit, 'L' drop list, 'V' report list, 'T' the tab
+   control, 'D' the dial (not drawn); PAGE the child page (Lead In/Out: 2497 / 2498); X .. H dialog units */
+typedef struct { int id; char kind; int page; short x, y, w, h; const char *text; } LsubCtl;
+extern int lsub_show, lsub_page;
+const char *lsub_title(void); const LsubCtl *lsub_ctls(int *w, int *h); int lsub_tab_text(int tab, char *t, size_t n);
+int lsub_visible(const LsubCtl *c); int lsub_enabled(const LsubCtl *c); int lsub_checked(const LsubCtl *c); void lsub_text(const LsubCtl *c, char *t, size_t n);
+int lsub_list_rows(const LsubCtl *c); int lsub_list_cols(const LsubCtl *c); int lsub_list_cur(const LsubCtl *c); void lsub_list_text(const LsubCtl *c, int row, int col, char *t, size_t n);   /* ROW -1 = the column's title */
+int lsub_combo(const LsubCtl *c, const char **it, int *cur); int lsub_set(const LsubCtl *c, const char *val);
+void lsub_cancel(void);
 extern int cui_script_check;            /* scripts: the check box state message_check answers with (step lfwarncheck:0|1) */   /* the field is shown in italics (a machine check changed it, L-12) */
 int cui_lface_script(const char *st, const char *arg);
 
@@ -2699,7 +2765,7 @@ int cui_misc_script(const char *st, const char *arg, int vw, int vh);   /* vw / 
    fields (group_pg3 = op_group +0x1228). Roles: STR_GROUP group box, STR_GROUPCHK check box drawn as a group title, ... */
 enum { STR_GROUP, STR_GROUPCHK, STR_RADIO, STR_CHECK, STR_BUTTON, STR_BMPBTN, STR_EDIT, STR_STATIC, STR_COMBO, STR_PICTURE, STR_CORNER, STR_HIDDEN,
        STR_EDITML, STR_LABEL, STR_ETCH };   /* + multi-line edit, a static showing a value (sh_text), an etched line (Files page) */
-enum { ST_PICK_ORIGIN = 1, ST_PICK_C1, ST_PICK_C2, ST_PICK_BBOX, ST_PICK_SOLID, ST_PICK_PLANE };   /* the sheet is hidden meanwhile: BBOX the Bounding
+enum { ST_PICK_ORIGIN = 1, ST_PICK_C1, ST_PICK_C2, ST_PICK_BBOX, ST_PICK_SOLID, ST_PICK_PLANE, ST_PICK_LCOMP, ST_PICK_LCENT, ST_PICK_LVIEW };   /* the sheet is hidden meanwhile: BBOX the Bounding
                                                                       Box panel runs, SOLID the solid pick (528), PLANE the Plane Selection (960) */
 typedef struct { unsigned id; int role, x, y, w, h; const char *text; } StCtl;
 typedef struct { int shape, disp, fit, shaded, axis, center, mtree, corner, mask, solid;
@@ -2736,7 +2802,7 @@ void st_solid_select(int i);
 void st_solid_click(float mx, float my);                 /* the solid pick's graphics click (window coordinates) */
 void st_from_box_world(const double a[3], const double b[3]);
 void st_open(int page);
-int st_stock_page_shown(void);           /* 0: a lathe / mill-turn group (its stock page is NOT PORTED, LMG-6; cui_stock.c) */
+int st_stock_page_shown(void);           /* 0: a mill-turn group (its stock page is NOT PORTED; cui_stock.c) */
 void st_ok(void);
 void st_cancel(void);
 int st_page_live(void);
@@ -2744,6 +2810,20 @@ int st_shown(unsigned id);
 int st_enabled(unsigned id);
 int st_checked(unsigned id);
 const StCtl *st_ctl(unsigned id);
+/* cui_lstock.c: the lathe group's Stock Setup page (template 859; cui_stock.c's sheet shows it as page 2) and the Machine Component Manager
+   (template 1178 with the stock's pages 1266 / 1277; viewer-qt lcompdlg.cpp) - formats/lathe_stock_setup.md */
+extern const StCtl LST_859[];
+int lst_group(void); void lst_open(void); void lst_close(void); void lst_ok(void); void lst_after_sheet(void); int lst_is_open(void);
+const StCtl *lst_ctl(unsigned id); int lst_shown(unsigned id); int lst_enabled(unsigned id); int lst_checked(unsigned id); char *lst_text(unsigned id);
+int lst_bitmap(unsigned id); void lst_click(unsigned id); void lst_plane_selected(int id); void lst_dump(void); int lst_shaded(void); int lst_fill(float **tri, double px_per_unit);
+int lst_draw(void (*run)(void *u, const V3 *p, int n, int color), void *u, double px_per_unit);   /* the shown boundaries, one run per entity */
+extern int lcd_open, lcd_tab;
+void lcd_open_stock(int side); void lcd_open_jaws(int side); void lcd_open_center(void); int lcd_bitmap(unsigned id, int item); void lcd_close(void); void lcd_ok(void); void lcd_cancel(void); void lcd_set_tab(int t);
+const char *lcd_title(void); int lcd_page(void); int lcd_tabs(const char **t); char *lcd_name(void); void lcd_set_name(const char *s);
+int lcd_shown(unsigned id); int lcd_enabled(unsigned id); int lcd_checked(unsigned id); const char *lcd_label(unsigned id); const char *lcd_text(unsigned id);
+int lcd_combo(unsigned id, const char **it, int *sel); void lcd_select(unsigned id, int i); void lcd_edit(unsigned id, const char *t); void lcd_click(unsigned id);
+void lcd_pick_point(double x, double y, double z); void lcd_pick_ent(int ent); void lcd_pick_escape(void); void lcd_dump(void);
+int cui_lstock_script(const char *st, const char *arg);
 char *st_text(unsigned id);
 void st_edit(unsigned id, const char *t);
 void st_click(unsigned id);
@@ -2782,6 +2862,29 @@ int mg_active_tp(void);                   /* the active group's toolpath group w
 /* the Toolpaths manager rows of a part with two or more machine groups (cui_grpprops.c; formats/machine_group.md 6); 0 = one machine group */
 typedef struct { int32_t id; int depth, active; char name[0x105], props[300]; } CuiMgRow;
 int cui_mg_rows(CuiMgRow *out, int max);
+/* drag and drop in the Toolpaths manager (cui_opdrag.c; formats/opmanager_menu.md "Drag and drop"): begin on a row, over every row the mouse
+   meets (1 = it is the target now), release (0 nothing, OPDRAG_MENU = show opdrag_menu's items, else the code), then drop(code) */
+enum { OPDRAG_OP = 1, OPDRAG_TPG, OPDRAG_MACH };      /* an op (its tree index), a toolpath group, a machine group (the id, 0 = the tree's only one) */
+enum { OPDRAG_CANCEL = 0, OPDRAG_COPY_AFTER, OPDRAG_MOVE_AFTER, OPDRAG_COPY_BEFORE, OPDRAG_MOVE_BEFORE, OPDRAG_SUB, OPDRAG_MENU = 100 };   /* GetCopyOrMoveMenu's codes */
+typedef struct { int code; const char *text; int on; } OpDragItem;   /* code 0 with an empty text: a separator */
+int opdrag_begin(int kind, int op, int gid, int right); int opdrag_over(int kind, int op, int gid); int opdrag_release(void);
+int opdrag_menu(OpDragItem *out);         /* at most 7 */
+int opdrag_drop(int code); void opdrag_end(void);
+int opdrag_active(void); int opdrag_count(void); int opdrag_item(void);
+int cui_opdrag_script(const char *st, const char *arg);
+/* a drop into another machine group (cui_opxmach.c): begin = the checks, the questions and every decision (NULL = nothing is dropped); apply to the
+   q-th op, now tree op I; end (OK = 0: the tools copied for it go) */
+typedef struct OpXm OpXm;
+enum { OPXM_MOVE, OPXM_COPY, OPXM_GMOVE, OPXM_GCOPY, OPXM_GMACH };   /* ops moved / copied, a toolpath group moved / copied / dropped on the machine group's row */
+OpXm *opxm_begin(int32_t smg, int32_t tmg, const int *idx, int n, int copy, int rev);
+void opxm_apply(OpXm *x, int q, int i); void opxm_end(OpXm *x, int ok); int opxm_gone(const OpXm *x, int q); int opxm_unchecked(const OpXm *x); const char *opxm_gone_list(const OpXm *x, const char **mg);
+int cui_opxmach_script(const char *st, const char *arg); void opxm_project_write(FILE *f); void opxm_project_read(const char *ln);
+void ops_renumber(void); void op_stored_group(int32_t id, int32_t tp, int32_t mg);
+int op_paste_group(int at, int n, int src);
+int ops_tree_order(void);                 /* the op list put in the tree's order (SortOpListToMatchTree); 1 = changed */
+CamOp *op_copy_make(int i, char *err, size_t errn);   /* a copy of tree op I, as Copy / Paste makes it (cui_ops.c), not in the list yet */
+int mg_group_move(int32_t src, int32_t tgt, int before, int replay); int32_t mg_group_copy(int32_t src, int32_t tgt, int before, int replay);   /* cui_grpprops.c */
+int32_t mg_arrow_group(void); int mg_drag_replay(const char *line);     /* doc_read: MGMOVE / MGCOPY */
 int cui_mg_op_group(int i);               /* the toolpath group id op I is shown under (0 = not known) */
 int mg_switch(int32_t mid, int32_t tp);   /* another machine group / toolpath group made the active one (machine_group.md 7) */
 int mg_switched(void);                    /* the active group is not the one the part opens with (the last) */
@@ -2845,6 +2948,8 @@ const char *sbp_label(int type); int sbp_rows(int named, int *ids, int max); voi
 typedef struct { int id; char name[64]; double m[9], org[3]; int wofs, part; int disp, coord; } UPlane;   /* part: from the part's MastercamPlanes archive (cui_planes.c planes_restore_part; not written as an UPLANE line); disp, coord: Plane +0x334 / +0x348 (Planes manager; coord -1 = NOT DECODED) */
 extern UPlane uplanes[UPLANE_MAX]; extern int nuplanes; extern int plane_active[4]; extern int plane_active_org[4];
 /* restored on open (cui_planes.c): the part's planes, active planes / origins, the construction depth, the Gview and the window; the active origin per type (GetActiveOrigin) */
+int planes_get(int id, McamPlaneInfo *q);   /* the plane ID as it is now (this session's, else the part's); 0 = none */
+int planes_add_lathe(const McamPlaneInfo *g);   /* a lathe op's generated Tplane into the part */
 void planes_restore_part(void); void planes_restore_view(void); int planes_project_active_differs(void); const double *plane_active_origin(int type); int plane_wofs(int id);
 void plane_set_active(int type, int id); void plane_set_active_org(int type, int id);   /* SetActivePlane(type, plane): the plane and its origin (cui_planes.c) */
 /* the Planes manager rows (PlanesMgrBar): count, cells of row i (Name / G / WCS / C / T / Display / Offset / Coordinate), the G column header */

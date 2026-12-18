@@ -2839,3 +2839,69 @@ selected", not a Mastercam string).
 - OPD-3 ANSWERED (DEVIATION from Mastercam, approved): after a drop, a rest op set to "The previous operation" whose previous operation changed is marked for
   regeneration. Mastercam does not mark it.
 - OPD-4 ANSWERED: next is dropping ops into another machine group (Mastercam's ValidateDroppedOps checks); tool rows later.
+
+## 2026-12-16: lathe, first step chosen
+- LV-1 (user, "1"): after the comparison with the lathe tutorial (lathe_video_compare.md) the first step is the lathe Stock Setup page with its components (branch
+  lathe-stock; replaces LMG-6 (b), which left the page out because it was not ported) and tools from the lathe library (branch lathe-tools; replaces L-10's part
+  tools only). Steps 2-4 (Rough's stock option and the greyed fields, stock update + Verify, lathe post) are not started; P4 stands for the post.
+
+## 2026-12-16: drops into another machine group (OPD-4) ported
+- OPD-5 (user, 2026-12-16: "Same as Mastercam"): a GROUP dropped when the check was cancelled or an op cannot run there is moved / copied all the same, unchecked.
+- OPD-6 (user, 2026-12-16: "Same as Mastercam"): an op made here whose feed / speed / coolant changes with the new tool is not marked dirty.
+
+## 2026-12-17: posted NC, after the review (rev-post)
+- POST-T1 (user: "Write a tool change"): two ops in a row with DIFFERENT tools of the same number: the spindle stops and T<n> M6 is written again, as Mastercam's post does
+  (AssignToolChanges, mcmill FUN_180037ca0). Also settles FBM-T's posting side.
+- POST-P0 (user: "Same as Mastercam"): Peck Drill / Chip Break with first peck 0 posts Mastercam's cycle with Q0., not G81.
+- POST-R1 (user): inch half circles whose R word LinuxCNC would refuse are written with I / J; Thread Mill entry arcs it would refuse: the post is refused. Nothing else changes.
+- POST-WO1 (user: "Refuse to post"): Automatic work offsets on ops in different WCS are refused (a reopened part too) until BuildWorkOffsetMap is ported.
+- OPD-7 (user, 2026-12-17: "yes but give a warning and an ok to proceed dialog option"): a group dropped on a machine group's row with an op that cannot run there: the op is deleted from the part as Mastercam does, after a warning with OK / Cancel that names it (the dialog is ours).
+- POST-T2 (user, 2026-12-17: "Keep M01 as Mastercam"): two tools with one number: the change stays M01 + T<n> M6, although LinuxCNC skips an M6 to the loaded number (only M01 stops, with optional stop on). The user was told.
+- POST-P0b (user, 2026-12-17: "Post G81"): replaces POST-P0 for the LinuxCNC post: a first peck of 0 posts as G81 with a warning naming the op (LinuxCNC refuses Q0.).
+- POST-T3 (user, 2026-12-17: "Keep as Mastercam"): an op moved / copied to another machine group uses that group's tool copy, so it gets its own tool change.
+- LOAD-1 (user, 2026-12-17): a progress window while a large part loads (ours).
+- LATHE-P (user, 2026-12-17: "those not ported lets get them ported"): stored lathe ops' parameter pages, the refusing lathe engines, turning in Verify.
+- OPD-7 as built (2026-12-17, 493e48e2): a group dropped on a machine group's row deletes the ops that cannot run there, as Mastercam, after our own warning (OK / Cancel, Cancel default). Copies left out of a copied group are named in a message. Open: an op to be deleted that is a lathe / wire op with a tool is still refused (Mastercam also copies its tool there: list_ltl_copy, not ported).
+
+## 2026-12-17: lathe Verify, lathe pages, group drop (AskUserQuestion)
+- LV-2 (user: "Same as Mastercam"): Verify, Spindle Move modes 3 and 4: the chuck is not moved, as Mastercam's simulator (replaces lathe-verify's own move).
+- LV-3 (user: "Same as Mastercam"): Verify, a cutoff set to transfer: the simulator does not hand the piece to the other spindle (replaces lathe-verify's hand-over).
+- LATHE-P2 (user: "Same as Mastercam"): OK on a stored lathe op's parameters also writes Mastercam's own clean-ups (clamped values etc.) when nothing was edited; to be ported.
+- OPD-7b (user: "Delete it after the warning"): a lathe / wire op with a tool that cannot run on the target machine group is deleted after the same warning; its tool is not copied.
+- LGR-8, the tool collision question and the Backplot clearance pass: done 2026-12-17 as Mastercam does, under the standing rule. Unattended answers: collision = continue
+  with a warning, clearance violation = Quit Toolpath. The clearance pass rewrites the stored NCI of the selected ops when Backplot opens, without marking them dirty.
+- LATHE-P3 (user 2026-12-17: "Keep stored value"): editing a stored lathe op, a recalculated value within 1e-12 of the stored one keeps the stored value (ours; Mastercam's text evaluator not decoded).
+- Q-LR5: lathe.mcam_8 op 2 / millturn op 8 keep the end home move that 2017 writes; the stored files come from older versions, cause unknown (lathe_nci_records.md 4.11).
+- LATHE-POST-1 (user 2026-12-17: "Yes, port lathe posting"; replaces P4 for lathe, wire stays P4): lathe and Mill-Turn operations are posted to NC exactly as
+  Mastercam 2017 posts them (the machine group's .pst through our MP engine). Status and what is still refused: formats/lathe_post.md.
+
+## 2026-12-17: Edit tool / Regen Solid (branch tool-edit-fix)
+- TE-1 (user: "(a) keep ours") - approved deviation: dialog 10293's "Create a new assembly" (10306) with "Assign tool numbers sequentially" off gives the
+  new tool the next free tool number (part_add_tool), where Mastercam keeps the old number (FUN_180a44640; two tools with one number). Ours because ops
+  find their tool by number. opdlg_port_audit.md 18.8.
+- SR-1 (user: "Same as Mastercam"): Regen All Solids replays only the solids whose ops header "needs regen" byte (+0x0c) is set (sld_regen_solids(0) ->
+  FUN_1802677f0); the extra replay of every solid made in the session is dropped. The byte is set here where decoded: Regen Solid that did not complete,
+  a failed op, an entity an op's chain uses rewritten / deleted (mc_op_modify_entity / mc_op_delete_entity, solids made here). solid_history.md 4.
+
+## 2026-12-17: tool lists wider (TOOLLIST-W1)
+- TOOLLIST-W1 (user request 2026-12-17: "can the tool list dialogs be wider to show the tool diameter columns"; approved deviation:
+  tool lists wider so the diameter column shows; Mastercam 2017's layout is narrower). A tool list that would hide its Dia. / Cor. rad.
+  columns behind the horizontal scroll bar at its template width opens that much wider, measured at each opening from the tools it
+  lists (UI-2's fitted column widths, a vertical scroll bar's width kept free; viewer-qt/src/opdlg.cpp toolListShortfall):
+  - the toolpath dialog (6544, 567 du): the Tool page's list 25463 grows; the page frame and the status line grow; OK / Cancel /
+    Apply / Help and the Tool page's controls right of the list (Tool diameter ... Comment) move right by the same amount. The tree,
+    Quick View, legend, toolbar and the controls under the list stay; the other pages keep their template width (blank on the right).
+  - the Tool List 6410 behind "Select library tool...": the list grows; Filter / Filter Active / the count / Display mode / OK / Cancel /
+    Help move right; the library row stays.
+  - Edit Common Parameters (243): the tool list 395 and its group grow; the right-hand column (Rapid Retract ... Ref point, Select
+    library tool / Tool filter, OK / Cancel / Apply / Help) moves right; the rest stays.
+  Unchanged: Mastercam's columns, their order, headers, contents and saved widths. Not changed because they already show these
+  columns: the Tool Manager (its own resizable window) and the lathe lists (no Dia. / Cor. rad. columns: Number, Type, Tool Name,
+  Insert Info, Turret). Mastercam's toolpath dialog is resizable (ToolpathDlg::InitResizerControls, CResizer table NOT DECODED);
+  ours stays fixed-size as before.
+- CHAMF-1 (user 2026-12-17: "on chamfer stuff just always do as Mastercam does"): standing rule for the 2D chamfer contour (record 0x1308 = 2).
+  Done on branch chamfer-check: the chamfer page 2996 has no edits of ours (the "Tool tip diameter" edit and the preview line are gone; the
+  tip diameter comes from the tool); Width / Depth minimum nc_tol, Tip offset minimum 0, no maximum (FUN_180156db0); compensation Off
+  offsets by dVar39 on the 0x5d2 side as FUN_18005b340 / FUN_180051990 do; ball / bull chamfer (record 0x1298 Depth, aa_ints) and the
+  drill types' tip diameter 0 (TlToolDrill::SetToOldTool) ported; the NCI saved for chamfer ops (NS-4 gate lifted, nci_save.md 7.6).
+  A difference in the user's posted NC programs still has to be shown to the user before shipping.

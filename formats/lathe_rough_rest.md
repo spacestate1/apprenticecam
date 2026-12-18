@@ -289,7 +289,15 @@ The same function is applied to the part remainder `R` in `GetSectionCriticalDep
 8. Zigzag, cut method 2, tilt, semi finish, tool inspection, chip break, pinch turn: not read (as in P / G).
 
 
-## 12 / 13: remaining-stock mode and the stock from the op's stock polygon (decoded 2026-11-28, branch lathe-subloops; not ported)
+## 12 / 13: remaining-stock mode and the stock from the op's stock polygon (decoded 2026-11-28, branch lathe-subloops; 13 ported 2026-12-17)
+
+**2026-12-17**: section 13 is ported for opcode 0x3c with op +0xb68 = 1 and no remaining-stock mode (lathe_appbdry.c `lab_rough_outer_bdry`, the lead
+lines through `lab_adjust_ctour_ee`; debug LATHE_ROUGH_DEBUG=1) and the lower turret's tool plane (rows (0,-1,0) (0,0,-1) (1,0,0): the view-frame moves
+turned by XY_to_lathe at the end). Checked: TUTORIAL #1 op 2 (.mcam / .mcx-9). Section 12 is ported too (2026-12-17, branch lathe-engines): FindOverlapAreas with its callees,
+CompStock's OptimizeCompInControl (lathe_finish.c lathe_opt_comp over ccomp_pock_from_ctour), the loop over the areas (the second and later ones approached with
+CalcRapidPts) and over the sections with the bridge (lathe_rough_passes.md 9; also for a Rough without remaining stock). millturn.mcam_8 op 7 = its stored NCI
+(63 moves, max 1.6e-10) and leaves the stored stock. Still refused: a stock that is not unimodal in y (remove_stock_undercuts).
+`LATHE_ROUGH_DEBUG=1` prints the areas.
 
 Read-only decode for millturn.mcam_8 op 7 (ID Rough, op +0xb68 = 1, prm +0x2e8 = 1, no chained stock). Section 12 = the area finder and every
 reader of `this[0x120]`; section 13 = `OuterBdryCtour` (the stock ctour from the op's stock polygon). Section / subsection numbers inside them
@@ -301,13 +309,8 @@ all of them are in its dump `~/mastercam-re/work/lathe/mdef/mdef_all.c` (`C3dLin
 `PtsTo2DArc @ 0x180046440`, `RotatePt @ 0x1800edd70`, `arc_arc_ints @ 0x180158bc0`, `line_arc_ints @ 0x180159630`, `ln_ln_ints2 @ 0x180159bf0`):
 dumped, **not read yet** [N]. `arc_2d_to_3d`, `IsMetric`, `is_turret_top`, `restrict_angle` are MCCore.dll, `world_to_view` Mastercam.dll: [N].
 
-Why op 7 stays refused (2026-11-28): besides those primitives, (1) `CompStock` in this mode always runs `OptimizeCompInControl(.., type 1, ..)`
-(12.12.4), which ends in mccore `ccomp_pock_from_ctour` - NOT PORTED for Rough (only Finish has the mcce substitute); (2) op 7's whole part has three
-sections in the cut frame (y changes direction twice): `viewer/lathe_rough.c` refuses more than one section (the section bridge, P 9, and
-`remove_stock_undercuts` on the part remainder are not ported) - seen by lifting the two remaining-stock refusals in a scratch build (no stock):
-the next refusal is "the part has 3 sections". In remaining-stock mode bnci_lrough runs per area on the area's part range, so how many sections
-each area has is not known until the area finder runs; the stored NCI (passes over the bump at Z 0.12 .. 0.2) suggests more than one [U]; (3) `CLChainAndCtour::AdjustCtourRec 0x180010bd0` (the part's ends extended to the stock, 13.0 item 2)
-is only partly read (op +0x888 branch). None of 12 / 13 is ported: a port could not be checked against op 7 until (1) - (3) are done.
+(Ported 2026-12-17, see above; the global g_distTol of the intersection primitives is taken as the system tolerance: inferred [U], the symbol's
+initialisation was not read.)
 
 Scope: everything that `this[0x120] != 0` changes in Mastercam 2017 lathe Rough (mclathe.dll), and the area finder
 `CRoughTpGeometry::FindOverlapAreas` with all its callees. Source: `decomp/mclathe_all.c` (main checkout, local only) and

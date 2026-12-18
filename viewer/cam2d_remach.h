@@ -28,7 +28,8 @@ typedef struct RmRem { unsigned char active; double start[2], end[2]; short idx;
 extern double rm_tol, rm_nc_tol, rm_chain_tol;   /* mccore tol / nc_tol / chain_tol */
 
 /* pbmap */
-int  rm_map_init(RmMap *m, double ymin, double ymax, double cell);
+#define RM_MAP_REFUSED "the boundary is too large for the map of the material (init_pbmap): Y %.6g to %.6g in rows of %.6g"
+int  rm_map_init(RmMap *m, double ymin, double ymax, double cell);   /* not 0: no map (too many rows, no memory): the caller refuses the op (RM_MAP_REFUSED) */
 void rm_map_free(RmMap *m);
 int  rm_map_copy(RmMap *dst, const RmMap *src);
 int  rm_map_diff(RmMap *a, const RmMap *b, double tol);

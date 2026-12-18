@@ -364,7 +364,10 @@ start.y -> a - pi/2.
 - `make_one_cut 0x18007f860`: A = (outer x + prm +0x28, y). The first line of the first band: a G0 (gcode 0) to A. Otherwise with the rapid flag set
   (op +0x11c0, for the first cut of a band only when prm +2 == 2): B = (prev x, A y) when prev x >= A x else (A x, prev y); `ToolTouchesComponent`
   at B (-2 = no component touched) -> a rapid (gcode -1) to B (retract feed when op +0x11c0 = 0); when |A - B| > tol the same at A. A touched
-  component makes a split at the clearance distance from prev_nc_pt (refused). Without the rapid flag but op +0x11c0 set: a rapid to B, then a G1
+  component makes a split (ported 2026-12-17, lathe_groove.c clearance_split): farther than prm +0x28 + tol from prev_nc_pt -> the rapid / retract feed
+  move ends prm +0x28 before the target (towards prev_nc_pt), then a G1 at op +0x310 goes on; at A the test is A, then B (either clear -> the plain
+  move), and the code adds the offset to B, not A (0x1800800ea: -0x80(%rbp)) - kept. The test runs on the stock as cut by the records written so far
+  (update_boundaries_*: lathe_nci.h W.cut -> lathe_rapid.c lathe_touch_cut). Checked: tien.mcam id 15 (30 moves; its start corner: lathe_oracle.md 2026-12-17). Without the rapid flag but op +0x11c0 set: a rapid to B, then a G1
   to A at op +0x310.
 - `output_groove_peck_move 0x180080710`: plunge feed = first-plunge feed (op +0x13f8, negated unless op +0x1400 = 'M') on the first cut of a band when
   op +0x13f0, else op +0x310; retract feed op +0x1408 (first cut, op +0x1401) / op +0x11c8 (op +0x11c0 = 0) / a rapid; a later peck first returns to
@@ -421,7 +424,7 @@ Also checked there (against the decoded rules, not Mastercam): rough only, backo
 GrvOuterBdryCtour (OpOuterBdryCtour's groove-type InitVars, SetGrvLeadInOutLines / AdjustCtourRec), the chain extensions, entry / exit points,
 several chains (op +0x11d8 = 4), undercuts (remove_ctour_undercuts with a rising element, the finish's op +0x15f8), arcs met by the plunge lines /
 moves, face grooves with several plunges (ProcessCutDepths), remove_step, tool inspection, dwell, ToolTouchesComponent / CalcRapidPts / the backoff
-test with components (B2TouchesB1 / LrTouch are ported for lathe groups, the clearance-distance split is not), the LATHETOOLCLASS +0xb80 clearance
+test with components (ported for lathe groups), the LATHETOOLCLASS +0xb80 clearance
 (finish with one half; the backoff amount without op +0x15b8), compensation other than computer in the finish, the slow-down, surface-speed feeds,
 the reference point, the filter, views other than Top / origins, and all of opcode 0x3e (CGrooveShape, rough_one_groove_*, finish_one_groove).
 

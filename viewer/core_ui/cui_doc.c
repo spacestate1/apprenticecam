@@ -14,6 +14,7 @@
 #include "toollib.h"
 #include "nci_reverse.h"
 #include "cam_postvals.h"
+#include "../lathe_comp.h"
 #include "core_ui.h"
 #include "cad_import.h"
 #include "occt_cad.h"
@@ -34,6 +35,11 @@ void cui_status_text(const char *t) {
     if (strcmp(cui_status, t)) { snprintf(cui_status, sizeof cui_status, "%s", t); cui_status_gen++; }
 }
 /* message boxes go to the front end (mcamui message(): the same 700-byte text) */
+/* a message titled with an op's name: a text that starts with the name ("NAME: ...") does not repeat it */
+void cui_message_named(const char *title, const char *e) {
+    size_t k = strlen(title);
+    cui_message(title, "%s", !strncmp(e, title, k) && e[k] == ':' ? e + k + 1 + strspn(e + k + 1, " ") : e);
+}
 void cui_message(const char *title, const char *fmt, ...) {
     char t[700]; va_list ap; va_start(ap, fmt); vsnprintf(t, sizeof t, fmt, ap); va_end(ap);
     if (cui_hooks.message) cui_hooks.message(title, t); else fprintf(stderr, "%s: %s\n", title, t);
@@ -116,6 +122,17 @@ static void surf_write(FILE *f, const char *tag, int e, int a, int b) {
 static uint8_t *cv_buf; static uint32_t cv_n, cv_at; static int cv_lv, cv_co;   /* the CURVE being read (its SH lines) */
 static size_t bh_at; static int bh_i = -1;
 static uint8_t *oh_buf; static size_t oh_n, oh_at; static int oh_i = -1;                 /* the SOLIDHIST being read (its OH lines) */                                       /* the OCCSOLID being read (its BH lines) */
+/* the OCCSOLID being read is at its end: a damaged one (BH lines lost or changed) is said and left without its shape */
+static void bh_done(void) {
+    if (bh_i >= 0 && bh_i < F.nsolids && F.solids[bh_i].brep) {
+        Solid *S = &F.solids[bh_i];
+        if (bh_at != S->brep_n || !occt_brep_readable(S->brep, S->brep_n)) {
+            cui_message("Open", "The project file is damaged: solid %s cannot be read back.", S->desc[0] ? S->desc : S->name);
+            free(S->brep); S->brep = NULL; S->brep_n = 0;
+        }
+    }
+    bh_i = -1;
+}
 static uint8_t *sr_buf; static uint32_t sr_n, sr_at; static int sr_a, sr_b, sr_edit;   /* the surface record being read */
 static uint8_t *mh_buf; static size_t mh_n, mh_at; static int mh_lv, mh_co, mh_np, mh_mixed;   /* the mesh being read (MESH / MH) */
 static void surf_read_done(void) {
@@ -136,6 +153,64 @@ static void surf_read_done(void) {
    the part's dimension count; 1 / no line = written before, when the entities made here came right after the part's surfaces - read
    with the indices from there on moved up by the part's note count too (cam2d.h cam_load_remap_*) */
 #define DOC_FORMAT 3
+/* ours: the line style / width / blank and the point style (since 2026-12-16) of the entity written before it */
+static void geoattr_write(FILE *f, const Ent *en) {
+    int pt = en->type == E_POINT && en->pt_style != 1;
+    if (en->ln_style != 1 || en->width != 1 || en->blanked || pt) fprintf(f, "GEOATTR -1 %d %.17g %d %d\n", en->ln_style, en->width, en->blanked, en->pt_style);
+}
+/* ours: what a tool picked from a .tooldb has beyond its TOOL line (LT-1, mcam_load.h TlLib: the library rows the part save builds the tool's archive
+   objects from) - TOOLLIB key=value .., after its TOOL line. Before 2026-12-16 a project dropped them: a part exported after reopening had the tool
+   without its library data */
+#define LIB_INT(X) X(ver) X(quantity) X(thru_coolant) X(is_catalog) X(nprof) X(nopty) X(has_grade) X(mfr_row) X(is_custom) X(display_type) X(station) X(is_scalable) X(op_class) X(cool_row)
+#define LIB_STR(X) X(name) X(catalog) X(location) X(image) X(geom) X(grade_name) X(grade_desc) X(mfr_name) X(mfr_desc)
+#define LIB_BIN(X) X(material) X(tooltype) X(source) X(opty) X(grade_id) X(grade_mfr)
+static void hex_put(FILE *f, const char *k, const void *v, size_t n) { fprintf(f, " %s=", k); for (size_t i = 0; i < n; i++) fprintf(f, "%02x", ((const uint8_t *)v)[i]); }
+static void hex_get(void *v, size_t n, const char *h) {
+    if (strspn(h, "0123456789abcdef") != 2 * n || h[2 * n]) return;
+    for (size_t i = 0; i < n; i++) { unsigned u; sscanf(h + 2 * i, "%2x", &u); ((uint8_t *)v)[i] = (uint8_t)u; }
+}
+static void toollib_write_line(FILE *f, const Tool *t) {
+    const TlLib *b = &t->lib; if (!b->ok) return;
+    fprintf(f, "TOOLLIB");
+#define X(k) if (b->k) fprintf(f, " " #k "=%d", b->k);
+    LIB_INT(X)
+#undef X
+#define X(k) if (b->k[0]) hex_put(f, #k, b->k, strlen(b->k));
+    LIB_STR(X)
+#undef X
+#define X(k) hex_put(f, #k, b->k, sizeof b->k);
+    LIB_BIN(X)
+#undef X
+    for (int i = 0; b->cool_row && i < 21; i++) fprintf(f, "%s%d", i ? "," : " cool=", b->cool[i]);
+    fprintf(f, " gauge_len=%.17g gauge_dia=%.17g true_len=%.17g stickout=%.17g tl_tip_dia=%.17g", b->gauge_len, b->gauge_dia, t->true_len, t->stickout, t->tl_tip_dia);
+    if (t->has_guid) hex_put(f, "guid", t->guid, 16);
+    if (t->assembly[0]) hex_put(f, "assembly", t->assembly, strlen(t->assembly));
+    fputc('\n', f);
+}
+static void toollib_read_line(char *line, Tool *t) {
+    TlLib *b = &t->lib; memset(b, 0, sizeof *b); b->ok = 1;
+    for (char *k = strtok(line, " "); k; k = strtok(NULL, " ")) {
+        char *v = strchr(k, '='); if (!v) continue; *v++ = 0; size_t sn = strlen(v) / 2;
+#define X(f_) if (!strcmp(k, #f_)) b->f_ = atoi(v);
+        LIB_INT(X)
+#undef X
+#define X(f_) if (!strcmp(k, #f_) && sn < sizeof b->f_) hex_get(b->f_, sn, v);
+        LIB_STR(X)
+#undef X
+#define X(f_) if (!strcmp(k, #f_)) hex_get(b->f_, sizeof b->f_, v);
+        LIB_BIN(X)
+#undef X
+        if (!strcmp(k, "cool")) for (int i = 0; i < 21 && *v; i++) { b->cool[i] = (int32_t)strtol(v, &v, 10); if (*v == ',') v++; }
+        if (!strcmp(k, "gauge_len")) b->gauge_len = atof(v);
+        if (!strcmp(k, "gauge_dia")) b->gauge_dia = atof(v);
+        if (!strcmp(k, "true_len")) t->true_len = atof(v);
+        if (!strcmp(k, "stickout")) t->stickout = atof(v);
+        if (!strcmp(k, "tl_tip_dia")) t->tl_tip_dia = atof(v);
+        if (!strcmp(k, "guid") && sn == 16) { hex_get(t->guid, 16, v); t->has_guid = 1; }
+        if (!strcmp(k, "assembly") && sn < sizeof t->assembly) hex_get(t->assembly, sn, v);
+    }
+    if (b->nopty < 0 || b->nopty > 16) b->nopty = 0;
+}
 /* write the project atomically: <path>.tmp, then the old file becomes <path>.bak and the new one replaces it */
 int doc_write(const char *path) {
     if (is_part_file(path)) { cui_message("Save", "Refusing to write %s: part files are never overwritten. Save the project as a .mcamui file.", path); return 0; }
@@ -149,6 +224,10 @@ int doc_write(const char *path) {
     /* the system units when they are not the ones opening the part gives (the header's; a new part: the program's metric start):
        ours, the project line of a units change (cui_units_set; formats/units.md) */
     if (loaded && mcam_is_metric(&F) != (part_file_units == 0 || part_file_units == 1 ? part_file_units : 1)) fprintf(f, "UNITS %d\n", mcam_is_metric(&F));
+    /* ours: the level table when it was changed here (a level made, named, shown or hidden: F.lvl_dirty, what makes the part save rewrite its
+       record): LEVEL number visible name, in the table's order, before the entities that would make the levels */
+    int lvw = 0; for (int i = 0; i < F.nlvls; i++) lvw |= F.lvls[i].name[strspn(F.lvls[i].name, " ")] || !F.lvls[i].vis || F.lvls[i].level != 1;   /* (a new part's own level 1 alone: nothing) */
+    for (int i = 0; loaded && F.lvl_dirty && lvw && i < F.nlvls; i++) fprintf(f, "LEVEL %d %d %s\n", F.lvls[i].level, F.lvls[i].vis, F.lvls[i].name);
     /* ours: the views made here (mcam_add_view, F.fviews isnew - a transformed dimension's, a view arc's): VIEW number + matrix rows, before
        the entities that use them; the save writes them as Mastercam's new view records */
     for (int i = 0; loaded && i < F.nfviews; i++) if (F.fviews[i].isnew) {
@@ -163,7 +242,7 @@ int doc_write(const char *path) {
             fprintf(f, "MESH %d %d %d %d\n", en->type ? en->level : -1, en->color, m->np, m->mixed);
             for (size_t o = 0; o < n; o += 400) { fputs("MH ", f); for (size_t k = o; k < n && k < o + 400; k++) fprintf(f, "%02x", b[k]); fputc('\n', f); }
             free(b);
-            if (en->type && (en->ln_style != 1 || en->width != 1 || en->blanked)) fprintf(f, "GEOATTR -1 %d %.17g %d\n", en->ln_style, en->width, en->blanked);
+            if (en->type) geoattr_write(f, en);
             continue;
         }
         if (en->created && en->srf >= 0 && en->srf < F.nsurfs && en->cls == 0x100) {   /* a surface made here (ours: SURF + SH hex lines) */
@@ -176,7 +255,7 @@ int doc_write(const char *path) {
             const CurveRec *c = &F.crvs[en->crv];
             fprintf(f, "CURVE %d %d %u\n", en->level, en->color, c->n);
             for (uint32_t o = 0; o < c->n; o += 400) { fputs("SH ", f); for (uint32_t k = o; k < c->n && k < o + 400; k++) fprintf(f, "%02x", c->rec[k]); fputc('\n', f); }
-            if (en->ln_style != 1 || en->width != 1 || en->blanked) fprintf(f, "GEOATTR -1 %d %.17g %d\n", en->ln_style, en->width, en->blanked);
+            geoattr_write(f, en);
             continue;
         }
         if (en->created) {   /* a view arc (Ent.vw) appends its view number (ours: older lines have none = XY) */
@@ -187,7 +266,7 @@ int doc_write(const char *path) {
                 for (int k = 0; k < 9; k++) fprintf(f, " %.17g", en->vm[k]);
             }
             fputc('\n', f);
-            if (en->ln_style != 1 || en->width != 1 || en->blanked) fprintf(f, "GEOATTR -1 %d %.17g %d\n", en->ln_style, en->width, en->blanked);   /* ours: the line style / width / blank of an imported entity */
+            geoattr_write(f, en);   /* ours: the line style / width / blank of an imported entity */
             if (en->type == E_ARC && (en->tpdel || en->tpz[0] || en->tpz[1])) fprintf(f, "GEOTP -1 %d %.9g %.9g\n", en->tpdel, en->tpz[0], en->tpz[1]);   /* ours: ent +0x3a /
                                                                       +0x40 / +0x44 of a Start Hole arc (Ent.tpdel / tpz) */
         }
@@ -196,6 +275,14 @@ int doc_write(const char *path) {
     for (int i = 0; loaded && i < F.nsurfs; i++) {          /* part surfaces whose record was edited here (ours: SURFEDIT + SH lines) */
         int e = F.surfs[i].ent;
         if (F.surfs[i].edited && e >= 0 && e < F.nents && !F.ents[e].created && F.ents[e].type) surf_write(f, "SURFEDIT", e, F.surfs[i].idn, 0);
+    }
+    for (int i = 0; loaded && i < F.nents; i++) {          /* part entities whose colour / level / styles / width or blank were changed here (Home > Attributes, Change
+                                                              Level, Analyze, Blank; ours: ENTATTR id flags colour level line-style point-style width blanked; after SURFEDIT:
+                                                              a surface's shown values too) - the save writes the same fields (mcam_saveops.c attr_edited / blank_edited) */
+        const Ent *en = &F.ents[i]; if (!en->type || en->created || !en->idn) continue;
+        int fl = (en->attr_edited ? 1 : 0) | (en->blank_edited ? 2 : 0);
+        if (en->type == E_SURF && en->srf >= 0 && en->srf < F.nsurfs && F.surfs[en->srf].edited) fl |= 4;
+        if (fl) fprintf(f, "ENTATTR %d %d %d %d %d %d %.17g %d\n", en->idn, fl, en->color, en->level, en->ln_style, en->pt_style, en->width, en->blanked);
     }
     dr_write(f);                                             /* drafting entities made here (DIM lines, cui_draft.c) */
     feats_write(f);                                          /* solids made here (Extrude features) */
@@ -208,6 +295,7 @@ int doc_write(const char *path) {
     if (planes_project_active_differs())
         fprintf(f, "ACTPLANE %d %d %d %d %d %d %d\n", plane_active[0], plane_active[1], plane_active[2], plane_active[3],
                 plane_active_org[0], plane_active_org[1], plane_active_org[3]);   /* + the active origin ids of Cplane / Tplane / WCS (SystemPlanes +0x120; 2026-11-12) */
+    lc_project_write(&F, f);                                /* the lathe Stock Setup edits (lathe_comp.c LS* lines) */
     int mg_other = mg_project_capture();                    /* another machine group active: its edits in its MGREC record (MG2-8) */
     if (F.stock_dirty && !mg_other)                          /* the Stock Setup changed here (cui_stock.c; ours: the project line) */
         fprintf(f, "STOCK %d %d %d %d %d %.17g %.17g %.17g %.17g %.17g %.17g %d %d %d %d %d %s\n", F.stock_fit, F.stock_disp, F.stock_shaded, F.stock_shape, F.stock_sel,
@@ -225,20 +313,27 @@ int doc_write(const char *path) {
         } else if (F.solids[i].deleted) { if (F.solids[i].xt_bak) fprintf(f, "SOLIDDEL %s\n", F.solids[i].name);   /* a deleted part solid (ours; imported ones are simply not written) */
         } else {
             if (F.solids[i].edited) fprintf(f, "SOLIDATTR %s %d %d %s\n", F.solids[i].name, F.solids[i].level, F.solids[i].color, F.solids[i].desc);
-            if (F.solids[i].hedit && F.solids[i].ops_raw) {   /* an op of its history edited here (cui_pedit.c; ours): the edited McOpsFile in hex - the reader replays it */
-                fprintf(f, "SOLIDHIST %s %zu\n", F.solids[i].name, F.solids[i].ops_n);
-                for (size_t o = 0; o < F.solids[i].ops_n; o += 400) { fputs("OH ", f); for (size_t k = o; k < F.solids[i].ops_n && k < o + 400; k++) fprintf(f, "%02x", F.solids[i].ops_raw[k]); fputc('\n', f); }
-            }
         }
+    /* an op of a solid's history edited here (cui_pedit.c; ours): the edited McOpsFile in hex - the reader replays it. Tool solids first, the innermost ones
+       before the ones that use them: a Boolean's replay takes its tools from their histories */
+    for (int i = 0; i < F.nsolids; i++) if (F.solids[i].hedit && F.solids[i].toolchg && !F.solids[i].deleted && !F.solids[i].xnew) fprintf(f, "SOLIDTOOL %s %d\n", F.solids[i].name, F.solids[i].tool != 0);   /* a Boolean's tool list changed here */
+    for (int lev = 8; lev >= 0; lev--) for (int i = 0; i < F.nsolids; i++) {
+        const Solid *S = &F.solids[i]; if (!S->hedit || !S->ops_raw || S->brep || S->xnew || S->deleted) continue;
+        int d = 0; for (int p = pe_parent(i, NULL); p >= 0 && d < 8; p = pe_parent(p, NULL)) d++;
+        if (d != lev) continue;
+        fprintf(f, "SOLIDHIST %s %zu\n", S->name, S->ops_n);
+        for (size_t o = 0; o < S->ops_n; o += 400) { fputs("OH ", f); for (size_t k = o; k < S->ops_n && k < o + 400; k++) fprintf(f, "%02x", S->ops_raw[k]); fputc('\n', f); }
+    }
     mpc_project_write(f);                                    /* mp-colors: face / op colours changed here (cui_mpcolor.c: SOLIDCOL / OCCCOL lines) */
     tpr_project_write(f);                                    /* TPR-5: Mastercam toolpath ops moved to a Model Prep brick (cui_tprepoint.c: TPMOVE / TPS / TPH) */
     gp_write_project(f);                                     /* Files / Tool Settings changed here (cui_grpprops.c; ours: the project lines) */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].regen) fprintf(f, "REGEN %d\n", F.ops[i].id);   /* Mark2dHSTOpsRefMachStockDef4Regen marks (ours: the project line) */
     fprintf(f, "MACHINE %s\n", machine);
     fprintf(f, "TOOLS %d\n", F.ntools);
-    for (int i = 0; i < F.ntools; i++) tool_write(f, &F.tools[i]);
+    for (int i = 0; i < F.ntools; i++) { tool_write(f, &F.tools[i]); toollib_write_line(f, &F.tools[i]); }
     probe_project_write(f);                                  /* the Probe programs edited or made here (cui_probenew.c) */
     xfop_project_write(f);                                   /* the Transform ops made here (cui_xformop.c) */
+    ltl_project_write(f);                                    /* lathe tools added here (cui_ltoollib.inc) */
     int ok = cam_write_ops(f, camops, ncamops, &F);
     fbm_project_write(f);                                    /* FBM Drill parents of the ops above (cui_ops.c; formats/fbm_probe_stock_plan.md 1.16) */
     /* the Operations Manager (= program) order: C<k> = the k-th op written above, S<id> = Mastercam's stored op */
@@ -250,6 +345,7 @@ int doc_write(const char *path) {
     fprintf(f, "\n");
     for (int i = 0; i < F.nops; i++) if (F.ops[i].stale) fprintf(f, "STALE %d\n", F.ops[i].id);   /* tool changed after Mastercam made it */
     dirty_write_project(f);                                  /* dirty ops and their changed parameters (cui_dirty.c; ours: DIRTY lines) */
+    opxm_project_write(f);                                   /* drops into another machine group (cui_opxmach.c: XMACH lines) */
     for (int i = 0; i < F.nops; i++) if (F.ops[i].nrev) fprintf(f, "REVERSED %d %d\n", F.ops[i].id, F.ops[i].nrev);   /* Reverse toolpath, replayed on open */
     /* a Mastercam op renamed in the Toolpaths manager (cui_misc.c op_set_comment): its comment, replayed on open (ours: the project line;
        an op of ours keeps its comment in its OP line) */
@@ -264,11 +360,14 @@ int doc_write(const char *path) {
         for (int q = 0; q < 3; q++) { fputc(' ', f); for (int b = 0; b < R[q][1]; b++) fprintf(f, "%02x", F.ops[i].raw[R[q][0] + b]); }
         fputc('\n', f);
     }
-    if (fflush(f) != 0 || file_sync(f) != 0) ok = 0;
+    if (ferror(f) || fflush(f) != 0 || file_sync(f) != 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
-    if (!ok) { remove(tmp); cui_message("Save failed", "Writing %s failed: %s", path, strerror(errno)); return 0; }
-    if (file_exists(path)) { remove(bak); rename(path, bak); }
-    if (rename(tmp, path) != 0) { cui_message("Save failed", "Cannot replace %s: %s", path, strerror(errno)); return 0; }
+    if (!ok) { int e = errno; remove(tmp); cui_message("Save failed", "Writing %s failed: %s", path, strerror(e)); return 0; }
+    int moved = file_exists(path) && file_replace(path, bak) == 0;
+    if (file_replace(tmp, path) != 0) {                      /* the old project goes back to its name: never left only as .bak */
+        int e = errno; if (moved) file_replace(bak, path);
+        remove(tmp); cui_message("Save failed", "Cannot replace %s: %s", path, strerror(e)); return 0;
+    }
     return 1;
 }
 
@@ -277,6 +376,48 @@ static CamOp *dirty_camop_of_k(int k, void *ctx) {        /* the op of ours writ
     DirtyCtx *c = ctx;
     for (int i = 0; i < c->n; i++) if (c->ord && c->ord[i] == k && c->base + i < ncamops) return camops[c->base + i];
     return NULL;
+}
+/* the ops whose toolpath comes from the operations before them (CamOp.gen_late: Remachining, Trim to rest material, ..), computed once every op is in
+   its place, each after the late ones it asks for, in the list's order. MADE: only those after an op whose section was made again meanwhile
+   (xfop_project_done). A copy that still has its source's toolpath (src_tp) is computed as the source: in the source's place, without the other copies */
+int cui_prev_ops(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n);   /* cui_ops.c */
+extern int prev_ops_as_source, prev_ops_at;             /* cui_ops.c */
+static int late_cam_of(int i) { for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) return j; return -1; }
+static int late_src_place(const CamOp *o) {               /* the source's place in the list, -1: not a copy with its source's toolpath, or the source is gone */
+    if (!o->p.src_tp || o->p.file_op_id > 0) return -1;
+    for (int q = 0; q < F.nops; q++) {
+        if (o->p.src_uid) { int j = late_cam_of(q); if (j >= 0 && camops[j] != o && camops[j]->p.xf_uid == o->p.src_uid) return q; }
+        else if (o->p.src_op_id > 0 && F.ops[q].id == o->p.src_op_id && F.ops[q].raw) return q; }
+    return -1;
+}
+static void late_op_generate(int i, char *done) {         /* DONE: by list place, 1 = computed, being computed, or not to be computed */
+    if (done[i]) return;
+    done[i] = 1;
+    int j = late_cam_of(i); if (j < 0) return;
+    CamOp *o = camops[j]; int src = o->p.src_tp && o->p.file_op_id <= 0, at = src ? late_src_place(o) : -1, gone = src && at < 0;
+    if (gone) at = i;                                     /* the source was deleted: in the copy's own place, still without the other copies */
+    for (int q = 0; q < (src ? at : i); q++) { int c = late_cam_of(q); if (c >= 0 && !(src && camops[c]->p.src_tp)) late_op_generate(q, done); }
+    int *od = malloc(sizeof *od * (size_t)(o->nholes + 1));
+    for (int h = 0; h < o->nholes; h++) { od[h] = o->holes[h].ord; o->holes[h].ord = 0; }   /* as cam_load_ops_ord */
+    free(o->m); o->m = NULL; o->nm = 0;
+    if (src) { prev_ops_as_source = 1; if (o->p.src_uid || gone) prev_ops_at = at; else o->p.file_op_id = o->p.src_op_id; }
+    int ok = cam_generate_load(&F, o, i);
+    if (src) { prev_ops_as_source = 0; prev_ops_at = -1; o->p.file_op_id = 0; o->p.src_tp = ok; }
+    for (int h = 0; h < o->nholes; h++) o->holes[h].ord = od[h];
+    free(od);
+    if (!ok) { free(o->m); o->m = NULL; o->nm = 0; o->dirty |= CAM_DIRTY_PARAMS; }   /* S3: kept, dirty, with its error */
+    if (o->p.type == CAM_LFACE) readd_camops();           /* the next lathe op reads its record and stock (Op.lf_raw) */
+}
+static void late_ops_generate(int made) {
+    int any = 0, seen = 0; cam_set_prev_ops_fn(cui_prev_ops);
+    char *done = malloc((size_t)F.nops + 1);
+    for (int i = 0; i < F.nops; i++) {
+        seen |= F.ops[i].made && F.ops[i].nci != NULL;
+        int j = late_cam_of(i); done[i] = !(j >= 0 && camops[j]->gen_late && (!made || seen)); any |= !done[i];
+    }
+    for (int i = 0; i < F.nops; i++) late_op_generate(i, done);
+    free(done);
+    if (any) { camops_detach(); camops_attach(); }
 }
 /* read a project (or legacy sidecar). part_override: the part to load instead of the PART line. */
 int doc_read(const char *proj, const char *part_override) {
@@ -340,6 +481,7 @@ int doc_read(const char *proj, const char *part_override) {
             else if (!strncmp(line, "MGTPG ", 6)) mg_tpgroup_replay(atoi(line + 6));   /* a toolpath group made under a machine group (7.5) */
             else if (!strncmp(line, "MGTPGF ", 7)) { int m = 0, w = 0; if (sscanf(line + 7, "%d %d", &m, &w) == 2) mg_fbm_group_replay(m, w); }   /* FBM Drill's group (cui_ops.c fbm_group_taken) */
             else if (!strncmp(line, "MGSH ", 5)) mg_starthole_replay(atoi(line + 5));   /* Start Hole's group (cui_starthole.c) */
+            else if (mg_drag_replay(line)) { }                /* MGMOVE / MGCOPY: a group dragged (cui_opdrag.c) */
             else if (!strncmp(line, "MGDEL ", 6)) mg_group_delete(atoi(line + 6), 1);   /* a group deleted (8): no checks - they passed when it was deleted */
         }
         mg_project_replay(f);                                   /* MGREC: the groups' own edits (MG2-3; the active group: the last, MG2-8) */
@@ -348,6 +490,7 @@ int doc_read(const char *proj, const char *part_override) {
     planes_restore_part();                                /* before the project's own UPLANE / ACTPLANE lines below (cui_planes.c) */
     {   /* geometry drawn / deleted here, applied in order so the chains' entity indices match */
         rewind(f); int ng = 0;
+        bh_i = -1;
         while (fgets(line, sizeof line, f)) {
             if (!strncmp(line, "VIEW ", 5)) {                 /* a view made here (doc_write) */
                 int n = 0, pos = 0; double M[9];
@@ -389,11 +532,13 @@ int doc_read(const char *proj, const char *part_override) {
                     free(mh_buf); mh_buf = NULL; ng++;
                 }
             } else if (!strncmp(line, "SH ", 3) && cv_buf) {    /* the hex of a CURVE: ends with its byte count */
-                const char *h = line + 3; for (; h[0] && h[0] != '\n' && h[0] != '\r' && cv_at < cv_n; h += 2) { int v; sscanf(h, "%2x", &v); cv_buf[cv_at++] = (uint8_t)v; }
+                const char *h = line + 3; for (; cv_at < cv_n && hex_byte(h, &cv_buf[cv_at]); h += 2) cv_at++;
                 if (cv_at >= cv_n) { int k = mcam_new_curve(&F, cv_buf, cv_n, cv_lv, cv_co); (void)k; free(cv_buf); cv_buf = NULL; ng++; }
             } else if (!strncmp(line, "SH ", 3)) {
                 for (const char *q = line + 3; sr_buf && sr_at < sr_n && q[0] && q[1] && q[0] != '\n'; q += 2) { unsigned v; if (sscanf(q, "%2x", &v) != 1) break; sr_buf[sr_at++] = (uint8_t)v; }
                 if (sr_buf && sr_at == sr_n) surf_read_done();
+            } else if (!strncmp(line, "LS", 2) && lc_project_line(&F, line)) {
+                /* the lathe Stock Setup (lathe_comp.c) */
             } else if (!strncmp(line, "STOCK ", 6)) {
                 int a[10] = { 0 }, at = 0; double v[6];   /* axis / centre on axis since 2026-10-22 (older lines have 11 fields); plane, solid, Use Machine Tree, file (16 + file) */
                 int nf = sscanf(line + 6, "%d %d %d %d %d %lf %lf %lf %lf %lf %lf %d %d %d %d %d %n", &a[0], &a[1], &a[2], &a[3], &a[4], &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &a[5], &a[6], &a[7], &a[8], &a[9], &at);
@@ -414,7 +559,7 @@ int doc_read(const char *proj, const char *part_override) {
                 char nm[64]; if (sscanf(line + 11, "%63s", nm) == 1) for (int i = F.nsolids - 1; i >= 0; i--) if (F.solids[i].xnew && !strcmp(F.solids[i].name, nm)) { F.solids[i].vfile = 1; break; }
             } else if (!strncmp(line, "XFSOLID ", 8)) {    /* XFSOLID name level colour version bytes description (ours, sld-xform-edit): a transformed solid */
                 char nm[64]; int lv, co, ver, pos = 0; size_t nb; free(oh_buf); oh_buf = NULL; oh_i = -1;
-                if (sscanf(line + 8, "%63s %d %d %d %zu%n", nm, &lv, &co, &ver, &nb, &pos) == 5 && nb > 0) {
+                if (sscanf(line + 8, "%63s %d %d %d %zu%n", nm, &lv, &co, &ver, &nb, &pos) == 5 && nb > 0 && nb < (1u << 30)) {
                     Solid *ns = realloc(F.solids, (F.nsolids + 1) * sizeof(Solid));
                     if (ns) { F.solids = ns; Solid *S = &F.solids[F.nsolids++]; memset(S, 0, sizeof *S);
                         snprintf(S->name, sizeof S->name, "%s", nm); S->level = lv; S->color = co; S->ver = ver; S->xnew = 1;
@@ -431,6 +576,7 @@ int doc_read(const char *proj, const char *part_override) {
                         snprintf(F.solids[i].desc, sizeof F.solids[i].desc, "%s", at > 0 ? line + 10 + at : "");
                         F.solids[i].desc[strcspn(F.solids[i].desc, "\r\n")] = 0;
                     }
+            } else if (ltl_project_read(line)) {             /* LTOOL / LTH (cui_ltoollib.inc) */
             } else if (gp_read_project_line(line)) {         /* GRPSET / GRPNAME / GRPCMT (cui_grpprops.c) */
             } else if (!strncmp(line, "REGEN ", 6)) {
                 int id = atoi(line + 6); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) F.ops[i].regen = 1;
@@ -450,29 +596,41 @@ int doc_read(const char *proj, const char *part_override) {
             } else if (dr_read_line(line)) {                 /* DIM: a drafting entity made here (cui_draft.c) */
             } else if (dn_read_line(line)) {                 /* NOTE: a note made here (cui_draft_note.c) */
             } else if (!strncmp(line, "CURVE ", 6)) {          /* a spline made here (the writer above) */
-                int lv, co; unsigned nb; if (sscanf(line + 6, "%d %d %u", &lv, &co, &nb) == 3) { cv_buf = malloc(nb ? nb : 1); cv_n = nb; cv_at = 0; cv_lv = lv; cv_co = co; }
+                int lv, co; unsigned nb; if (sscanf(line + 6, "%d %d %u", &lv, &co, &nb) == 3 && nb > 0 && nb < (1u << 30)) { free(cv_buf); cv_buf = xcalloc(nb, 1); cv_n = nb; cv_at = 0; cv_lv = lv; cv_co = co; }
             } else if (!strncmp(line, "OCCSOLID ", 9)) {        /* an imported solid: name level colour bytes description */
                 char nm[64]; int lv, co, pos = 0; size_t nb;
-                if (sscanf(line + 9, "%63s %d %d %zu%n", nm, &lv, &co, &nb, &pos) == 4) {
+                if (sscanf(line + 9, "%63s %d %d %zu%n", nm, &lv, &co, &nb, &pos) == 4 && nb > 0 && nb < (1u << 30)) {
                     F.solids = realloc(F.solids, (F.nsolids + 1) * sizeof(Solid)); Solid *S = &F.solids[F.nsolids++]; memset(S, 0, sizeof *S);
-                    snprintf(S->name, sizeof S->name, "%s", nm); S->level = lv; S->color = co; S->brep_n = nb; S->brep = malloc(nb + 1); bh_at = 0; bh_i = F.nsolids - 1;
+                    snprintf(S->name, sizeof S->name, "%s", nm); S->level = lv; S->color = co; S->brep_n = nb; bh_done(); S->brep = xcalloc(nb + 1, 1); bh_at = 0; bh_i = F.nsolids - 1;
                     const char *d = line + 9 + pos; while (*d == ' ') d++; snprintf(S->desc, sizeof S->desc, "%s", d); S->desc[strcspn(S->desc, "\r\n")] = 0;
                 }
             } else if (mpc_project_line(line)) {               /* mp-colors: SOLIDCOL + CH / OCCCOL (cui_mpcolor.c) */
             } else if (tpr_project_line(line)) {               /* TPR-5: TPMOVE / TPS / TPH (cui_tprepoint.c) */
+            } else if (!strncmp(line, "SOLIDTOOL ", 10)) {     /* SOLIDTOOL sld_N 0|1 (ours): a part solid made a tool body of a Boolean here, or no longer one */
+                char nm[64]; int on = 0; if (sscanf(line + 10, "%63s %d", nm, &on) == 2) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { F.solids[i].tool = on != 0; F.solids[i].toolchg = 1; break; }
             } else if (!strncmp(line, "SOLIDHIST ", 10)) {     /* SOLIDHIST sld_N bytes (ours): a part solid's history with an op edited here */
                 char nm[64]; size_t nb; free(oh_buf); oh_buf = NULL; oh_i = -1;
-                if (sscanf(line + 10, "%63s %zu", nm, &nb) == 2 && nb > 0) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { oh_i = i; oh_buf = malloc(nb); oh_n = nb; oh_at = 0; break; }
+                if (sscanf(line + 10, "%63s %zu", nm, &nb) == 2 && nb > 0 && nb < (1u << 30)) for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { oh_i = i; oh_buf = malloc(nb); oh_n = nb; oh_at = 0; break; }
             } else if (!strncmp(line, "OH ", 3)) {
-                if (oh_i >= 0 && oh_buf) { const char *h = line + 3; for (; h[0] && h[0] != '\n' && h[0] != '\r' && oh_at < oh_n; h += 2) { int v; sscanf(h, "%2x", &v); oh_buf[oh_at++] = (uint8_t)v; }
+                if (oh_i >= 0 && oh_buf) { const char *h = line + 3; for (; oh_at < oh_n && hex_byte(h, &oh_buf[oh_at]); h += 2) oh_at++;
                     if (oh_at == oh_n && oh_i < F.nsolids && F.solids[oh_i].xnew) {   /* XFSOLID: replayed once every entity is read (sxf_regen_all below) */
                         Solid *S = &F.solids[oh_i]; S->ops_raw = oh_buf; S->ops_n = oh_n; mcam_solid_reindex(S, S->ver); oh_buf = NULL; oh_i = -1; }
                     else if (oh_at == oh_n) { char w[400] = ""; if (!pe_load_ops(oh_i, oh_buf, oh_n, w, sizeof w)) { printf("project: solid %s: its edited history is not replayed (%s)\n", F.solids[oh_i].name, w); free(oh_buf); } oh_buf = NULL; oh_i = -1; } }
             } else if (!strncmp(line, "BH ", 3)) {
-                if (bh_i >= 0 && bh_i < F.nsolids) { const char *h = line + 3; Solid *S = &F.solids[bh_i]; for (; h[0] && h[0] != '\n' && h[0] != '\r' && bh_at < S->brep_n; h += 2) { int v; sscanf(h, "%2x", &v); S->brep[bh_at++] = (uint8_t)v; } }
+                if (bh_i >= 0 && bh_i < F.nsolids) { const char *h = line + 3; Solid *S = &F.solids[bh_i]; for (; bh_at < S->brep_n && hex_byte(h, &S->brep[bh_at]); h += 2) bh_at++; }
+            } else if (!strncmp(line, "LEVEL ", 6)) {           /* the level table (doc_write) */
+                int lv = 0, vis = 0, at = 0;
+                if (sscanf(line + 6, "%d %d%n", &lv, &vis, &at) == 2 && lv > 0) {
+                    char *nm = line + 6 + at; if (*nm == ' ') nm++; nm[strcspn(nm, "\r\n")] = 0;
+                    mcam_level_set(&F, lv, vis != 0); mcam_level_setname(&F, lv, nm); F.lvl_dirty = 1;
+                }
+            } else if (!strncmp(line, "ENTATTR ", 8)) {         /* a part entity's attributes changed here (doc_write) */
+                int id, fl, co, lv, ls, ps, bl; double w;
+                if (sscanf(line + 8, "%d %d %d %d %d %d %lf %d", &id, &fl, &co, &lv, &ls, &ps, &w, &bl) == 8)
+                    for (int i = 0; i < F.nents; i++) if (F.ents[i].idn == id && !F.ents[i].created && F.ents[i].type) { attr_project_apply(i, fl, co, lv, ls, ps, w, bl); ng++; break; }
             } else if (!strncmp(line, "GEOATTR ", 8)) {         /* the entity just read */
-                int ls, bl; double w; int dummy;
-                if (sscanf(line + 8, "%d %d %lf %d", &dummy, &ls, &w, &bl) == 4 && F.nents > 0) { Ent *en = &F.ents[F.nents - 1]; en->ln_style = ls; en->width = w; if (bl) mcam_ent_blank(&F, F.nents - 1, 1); }
+                int ls, bl, ps = 0; double w; int dummy;
+                if (sscanf(line + 8, "%d %d %lf %d %d", &dummy, &ls, &w, &bl, &ps) >= 4 && F.nents > 0) { Ent *en = &F.ents[F.nents - 1]; en->ln_style = ls; en->width = w; if (ps > 0) en->pt_style = ps; if (bl) mcam_ent_blank(&F, F.nents - 1, 1); }
             } else if (!strncmp(line, "GEOTP ", 6)) {           /* the arc just read: Ent.tpdel / tpz */
                 int dummy, td; float z0, z1;
                 if (sscanf(line + 6, "%d %d %f %f", &dummy, &td, &z0, &z1) == 4 && F.nents > 0) { Ent *en = &F.ents[F.nents - 1]; en->tpdel = td; en->tpz[0] = z0; en->tpz[1] = z1; }
@@ -481,6 +639,7 @@ int doc_read(const char *proj, const char *part_override) {
                 for (int i = 0; i < F.nents; i++) if (F.ents[i].idn == idn && !F.ents[i].created) mcam_delete_ent(&F, i);
             }
         }
+        bh_done();
         if (ng || newpart) { mcam_update_extents(&F); scene_reupload(); }
         if (sxf_regen_all()) { scene_remesh_solids(); scene_reupload(); }   /* sld-xform-edit: the XFSOLID histories replayed (their chain entities are read now) */
         if (F.ndnew || F.ndims) dims_refresh(1);         /* the session's dimensions and the part's (DEL lines) drawn as read (cui_dim.c) */
@@ -490,10 +649,8 @@ int doc_read(const char *proj, const char *part_override) {
     if (has_tools) {                                     /* the project's tool list replaces the part's */
         /* the part's TlMgr assemblies stay what they were: a project tool in the slot of one keeps its ID and machine groups
            (Tool.asm_id: the new op's default tool searches the assemblies in TlMgr::GetAssemblies order, cam_fileop.c) */
-        struct { int slot; unsigned char id[16]; int am, tm; } keep[256]; int nkeep = 0;
-        for (int i = 0; i < F.ntools && nkeep < 256; i++) if (F.tools[i].has_asm_id && F.tools[i].slot >= 0) {
-            keep[nkeep].slot = F.tools[i].slot; memcpy(keep[nkeep].id, F.tools[i].asm_id, 16);
-            keep[nkeep].am = F.tools[i].asm_mgroup; keep[nkeep].tm = F.tools[i].tool_mgroup; nkeep++; }
+        Tool *keep = malloc(sizeof *keep * (size_t)(F.ntools + 1)); int nkeep = 0;
+        for (int i = 0; i < F.ntools; i++) if (F.tools[i].slot >= 0) keep[nkeep++] = F.tools[i];
         for (int i = 0; i < F.ntools; i++) free(F.tools[i].holder_rz);
         F.ntools = 0;
         rewind(f);
@@ -503,16 +660,21 @@ int doc_read(const char *proj, const char *part_override) {
                 if (!strstr(line, " is_metric=")) F.tools[F.ntools].is_metric = mcam_is_metric(&F);   /* projects written before it was stored */
                 F.ntools++; } }
             else if (!strncmp(line, "THOLDER ", 8) && F.ntools) tool_read_holder(line, &F.tools[F.ntools - 1]);
+            else if (!strncmp(line, "TOOLLIB ", 8) && F.ntools) toollib_read_line(line + 8, &F.tools[F.ntools - 1]);
         }
         for (int i = 0; i < F.ntools; i++) for (int k = 0; k < nkeep; k++) if (F.tools[i].slot == keep[k].slot) {
-            memcpy(F.tools[i].asm_id, keep[k].id, 16); F.tools[i].has_asm_id = 1;
-            F.tools[i].asm_mgroup = keep[k].am; F.tools[i].tool_mgroup = keep[k].tm; break; }
+            Tool *t = &F.tools[i]; const Tool *q = &keep[k]; if (t->lib.ok) break;   /* (a library tool put in the slot here) */
+            if (q->has_asm_id) { memcpy(t->asm_id, q->asm_id, 16); t->has_asm_id = 1; t->asm_mgroup = q->asm_mgroup; t->tool_mgroup = q->tool_mgroup; }
+            /* what the TOOL line does not hold and nothing here changes: the tip diameter engrave.dll reads, the real length, stick-out, assembly name */
+            t->tl_tip_dia = q->tl_tip_dia; t->true_len = q->true_len; t->stickout = q->stickout; memcpy(t->assembly, q->assembly, sizeof t->assembly);
+            break; }
+        free(keep);
     }
     fclose(f);
-    CamOp **ops; int *ord = NULL, base = ncamops; int n = cam_load_ops_ord(proj, &F, &ops, &ord);
+    cam_load_nops = nop_lines; CamOp **ops; int *ord = NULL, base = ncamops; int n = cam_load_ops_ord(proj, &F, &ops, &ord);
     for (int i = 0; i < n; i++) if (ops[i]->p.file_op_id > 0) remove_stored_op(ops[i]->p.file_op_id);
     for (int i = 0; i < n && ncamops < MAX_CAMOPS; i++) {
-        ops[i]->op_index = mcam_add_op(&F, cam_op_type_label(&ops[i]->p), ops[i]->name, ops[i]->p.tool_num, ops[i]->m, ops[i]->nm);   /* the type name as when made (cui_ops.c add_op_at: cam_op_type_label - a new lathe op by its lf_opcode, not "Lathe Face") */
+        ops[i]->op_index = camop_to_tree(ops[i]);   /* the type name as when made (cui_ops.c camop_to_tree: cam_op_type_label - a new lathe op by its lf_opcode, not "Lathe Face") */
         camops[ncamops++] = ops[i];
         if (!mcam_tool(&F, ops[i]->p.tool_num) && F.ntools < 256) {   /* legacy sidecar: tool only known by diameter */
             tool_new(&F.tools[F.ntools], ops[i]->p.tool_type ? ops[i]->p.tool_type : 10, ops[i]->p.tool_dia, ops[i]->p.tool_num, mcam_is_metric(&F));
@@ -528,6 +690,7 @@ int doc_read(const char *proj, const char *part_override) {
             if (ln[0] == 'P' && probe_project_read(ln)) continue;
             if (!strncmp(ln, "FBM", 3)) { DirtyCtx fc = { ord, n, base }; fbm_project_read(ln, dirty_camop_of_k, &fc); continue; }   /* FBMOP .. (cui_ops.c) */
             if (!strncmp(ln, "STALE ", 6)) { int id = atoi(ln + 6); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) F.ops[i].stale = 1; }
+            if (!strncmp(ln, "XMACH ", 6) || !strncmp(ln, "NCIEDIT ", 8)) { opxm_project_read(ln); continue; }
             if (!strncmp(ln, "REVERSED ", 9)) { int id = 0, k = 0; char rm[300]; sscanf(ln + 9, "%d %d", &id, &k);   /* the same NCI -> the same result */
                 for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) for (int r = 0; r < k && r < 64; r++) nci_reverse_op(&F, i, rm, sizeof rm); }
             if (!strncmp(ln, "POSTOFF ", 8)) { int id = 0, v = 1; sscanf(ln + 8, "%d %d", &id, &v); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id && F.ops[i].raw && F.ops[i].raw_n > 0x150) { F.ops[i].raw[0x150] = v ? 1 : 0; F.ops[i].post_off_set = 1; } }
@@ -541,7 +704,7 @@ int doc_read(const char *proj, const char *part_override) {
                     for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id && F.ops[i].raw && F.ops[i].raw_n >= PV_CAN + 40) {
                         const char *h = ln + 9 + pos; int bad = 0;
                         for (int q = 0; q < 3 && !bad; q++) { while (*h == ' ') h++;
-                            for (int b = 0; b < R[q][1]; b++) { unsigned v; if (sscanf(h, "%2x", &v) != 1) { bad = 1; break; } F.ops[i].raw[R[q][0] + b] = (uint8_t)v; h += 2; } }
+                            for (int b = 0; b < R[q][1]; b++) { unsigned char v; if (!hex_byte(h, &v)) { bad = 1; break; } F.ops[i].raw[R[q][0] + b] = v; h += 2; } }
                         if (!bad && pv_nci_rewrite(&F, i, g, rm, sizeof rm)) F.ops[i].postv_groups = g;
                     }
             }
@@ -552,18 +715,24 @@ int doc_read(const char *proj, const char *part_override) {
             for (char *t = strtok(ln + 4, " "); t && pos < F.nops; t = strtok(NULL, " ")) {
                 int cur = -1;
                 if (t[0] == 'S') { int id = atoi(t + 1); for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) cur = i; }
-                else if (t[0] == 'C') { int k = atoi(t + 1); for (int i = 0; i < n; i++) if (ord && ord[i] == k && base + i < ncamops) cur = camops[base + i]->op_index; }
+                else if (t[0] == 'C') { int k = atoi(t + 1); for (int i = 0; i < n; i++) if (ord && ord[i] == k && base + i < ncamops && base + i < 1024 && ids[base + i] >= 0) for (int q = 0; q < F.nops; q++) if (F.ops[q].id == ids[base + i]) cur = q; }   /* (by id: the moves before this one have shifted op_index) */
                 if (cur < pos) continue;                     /* not here (failed / dropped) or already placed */
+                if (cur != pos) F.op_order = 1;              /* not the part's order: the save writes it (mcam_saveops.c op_order_patch) */
                 mcam_move_op(&F, cur, pos++);
             }
             for (int j = 0; j < ncamops && j < 1024; j++) if (ids[j] >= 0) for (int i = 0; i < F.nops; i++) if (F.ops[i].id == ids[j]) camops[j]->op_index = i;
+            ops_renumber();
         }
         if (g) fclose(g);
         free(ln);
         DirtyCtx dc = { ord, n, base };
         dirty_read_project(proj, dirty_camop_of_k, &dc);   /* DIRTY C<k> / S<id> + their D: blocks (cui_dirty.c) */
         probe_project_done();                                /* before the Probe ops made here are regenerated */
+        late_ops_generate(0);
         xfop_project_done();
+        late_ops_generate(1);
+        regenop_project_done(proj);
+        lathe_moves_read(proj, dirty_camop_of_k, &dc);       /* LATHENCI / LATHERAP (cui_latheask.c) */
         fbm_project_done();                                  /* the FBM Drill parents read above onto their children (cui_ops.c) */
         free(ord);
     }
@@ -617,7 +786,7 @@ static int open_cad(const char *path, int kind) {
     return 1;
 }
 
-int open_part(const char *p) {
+static int open_part_(const char *p) {
     if (!p || !p[0]) return 0;
     int units_was = mc_units_metric;                      /* IsMetric() before; ChangeConfiguration on open (cui_units_after_open) */
     char path[1100]; CP(path, p);
@@ -650,6 +819,8 @@ int open_part(const char *p) {
     recent_add(path);
     return 1;
 }
+
+int open_part(const char *p) { load_begin(); int ok = open_part_(p); load_end(); cam_load_nops = 0; return ok; }   /* LOAD-1: the progress window round it */
 
 void doc_close(void) {
     doc_clear_ops(); unload_file();

@@ -22,7 +22,8 @@
 /* ---- Define Tool / Edit Tool wizard (formats/toolmanager_ui.md section 2; logic in toolwiz.c) ----
    Window: 200 px sidebar «Current Step:» + an 800 x 520 page, buttons below (2.2). Pages (2.3): Select Tool Type,
    Define Tool Geometry, Finalize Properties; in edit mode the type page is removed. */
-Tool tedit; int tedit_index = -2;                     /* -2 closed, -1 new tool, else index into F.tools */
+Tool tedit; int tedit_index = -2;
+extern int otp_wait_edit;                     /* -2 closed, -1 new tool, else index into F.tools */
 int tm_lib_tool_edit = -1;                            /* wizard on a library tool: its index, -2 a new library tool, -1 part */
 TwState tws; int tw_page;                             /* 0 type, 1 define, 2 properties */
 const char *const TW_TITLES[3] = { "Select Tool Type", "Define Tool Geometry", "Finalize Properties" };
@@ -39,6 +40,7 @@ void tedit_open(int index, const Tool *src) {
                                is (re)made, so a scripted run without frames gets the same tool) */
 }
 void tedit_close(void) { tm_lib_tool_edit = -1; free(tedit.holder_rz); memset(&tedit, 0, sizeof tedit); tedit_index = -2; }
+void tw_cancel(void) { tedit_close(); otp_wait_edit = -1; }   /* the wizard's Cancel / close: slot 22 fails, EditTool does nothing more */
 /* the Tool page's hook (cui_hooks.tool_wizard, mcamui hook_tool_wizard): a part tool, -1 = a new one */
 void tw_open_part(int index) { tm_lib_tool_edit = -1; if (index < 0) tedit_open(-1, NULL); else tedit_open(index, &F.tools[index]); }
 int tw_first_page(void) { return tws.creating ? 0 : 1; }   /* edit mode: the type page is removed */
@@ -125,12 +127,88 @@ void tw_finish(void) {
         char d[200]; cui_tm_describe(&F.tools[clash], d, sizeof d, 0);
         message("Duplicate tool numbers!", "Duplicate tool numbers!%d\n\n%s", t->num, d); return; }
     int idx = tedit_index;
-    if (idx < 0) idx = part_add_tool(t);
-    else { int oldnum = F.tools[idx].num; free(F.tools[idx].holder_rz); tool_copy(&F.tools[idx], t);
-           for (int k = 0; k < ncamops; k++) if (camops[k]->p.tool_num == oldnum) camops[k]->p.tool_num = t->num; }
-    doc_dirty = 1;
-    if (idx >= 0) { tm_part_sel = idx; regen_ops_for_tool(F.tools[idx].num); }
+    if (idx < 0) { idx = part_add_tool(t); doc_dirty = 1; if (idx >= 0) tm_part_sel = idx; tedit_close(); return; }
+    /* a part tool edited (ToolPageBase::EditTool 0x180883900 / CToolListBoth::EditPartTool FUN_180874750 -> ToolSystem slot 23 FUN_180a9a5e0
+       with update = 1: the wizard (slot 22), then the AssemblyChangedProcessor FUN_180a449c0 (old assembly, edited one); ts23.c in the doc's
+       decomp list, formats/opdlg_port_audit.md 18.8): unchanged (TlObject::operator==) -> nothing; the ops that use the tool's slot
+       (list_op_by_toolID, FUN_180a44880): 0 or 1 -> the tool updated in place (FUN_180a44f90) and that op checked (FUN_180a45440); more ->
+       dialog 10293 "Assembly Has Changed" asks first (ua_* below) */
+    if (tool_same_edit(&F.tools[idx], t)) { tedit_close(); ua_done(idx, 1); return; }   /* (FUN_180a9a5e0 still returns 1: EditTool's refresh runs) */
+    if (tool_users(F.tools[idx].num) > 1) {
+        free(ua_tool.holder_rz); memset(&ua_tool, 0, sizeof ua_tool); tool_copy(&ua_tool, t); ua_index = idx;
+        ua_offs = t->len_off != F.tools[idx].len_off || t->dia_off != F.tools[idx].dia_off;   /* FUN_180a448e0: L / D offset numbers changed */
+        ua_pending = 1; ua_choice = 0;                    /* FUN_180862680: +0x42e0 = 0; OnInitDialog FUN_1808628e0 checks 10305 */
+        tedit_close(); return;
+    }
+    tw_update_in_place(idx, t);
     tedit_close();
+    ua_done(idx, 1);
+}
+
+/* the ops that use part tool number NUM (list_op_by_toolID over the main op list: ours by number - the ops made / taken over here and
+   Mastercam's stored ops not taken over) */
+int tool_users(int num) {
+    int n = 0;
+    for (int k = 0; k < ncamops; k++) if (camops[k]->p.tool_num == num) n++;
+    for (int i = 0; i < F.nops; i++) {
+        if (F.ops[i].tool != num) continue;
+        int mine = 0; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) mine = 1;
+        if (!mine) n++;
+    }
+    return n;
+}
+/* TlObject::operator== stand-in: the whole record and its holder outline (as the op dialog's tool_same) */
+int tool_same_edit(const Tool *a, const Tool *b) {
+    Tool x, y; memcpy(&x, a, sizeof x); memcpy(&y, b, sizeof y); x.holder_rz = y.holder_rz = NULL;
+    if (memcmp(&x, &y, sizeof x)) return 0;
+    int an = a->holder_rz ? a->holder_n : 0, bn = b->holder_rz ? b->holder_n : 0;
+    return an == bn && (!an || !memcmp(a->holder_rz, b->holder_rz, sizeof(double) * 2 * an));
+}
+/* FUN_180a44f90 (the assembly updated in place) + FUN_180a45440 for every op that uses it (regen_ops_for_tool) */
+void tw_update_in_place(int idx, const Tool *t) {
+    int oldnum = F.tools[idx].num; free(F.tools[idx].holder_rz); tool_copy(&F.tools[idx], t);
+    for (int k = 0; k < ncamops; k++) if (camops[k]->p.tool_num == oldnum) { camops[k]->p.tool_num = t->num; if (camops[k]->edit && !camops[k]->dirty) camops[k]->edit->p.tool_num = t->num; }
+    doc_dirty = 1; tm_part_sel = idx; regen_ops_for_tool(F.tools[idx].num);
+}
+
+/* mccoreres dialog 10293 "Assembly Has Changed" (TlUpdateAssemblyDlg, ctor FUN_180862680; message map 0x180df3f50: 10305 -> +0x42e0 = 0
+   (0x1808628a0), 10306 -> 1 (0x180862880), 10307 -> 2 (0x180862890), WM_CLOSE / Esc -> 2 (FUN_1808628b0 / FUN_180862920); OK ends it with
+   the value). FUN_180a449c0 then: 0 -> FUN_180a44f90 + FUN_180a45440 (every op); 1 -> FUN_180a44640 (a new assembly: ResetIDs, the machine
+   group's +0x11b8 "Assign tool numbers sequentially" set -> the lowest free tool number (ToolSystem slot 75, toolmanager_ui.md 1.5.7), else
+   the number kept, then added); 2 -> nothing (FUN_180a9a5e0 returns 0: the edit is dropped). Not 2 and the L / D offset numbers changed with
+   the control's AddToToolRegister != 1 (FUN_180a448e0) -> FUN_180a44770's notice (mccoreres 382 + "\n" + 383). Modal in Mastercam; here the
+   front end shows it while ua_pending (ua_answer = its OK). */
+int ua_pending, ua_choice, ua_offs, ua_index = -1;
+Tool ua_tool;
+int otp_wait_edit = -1;                             /* menu 1247 Edit tool... (EditTool): the op dialog's tool index while its wizard runs */
+void ua_answer(void) {
+    if (!ua_pending) return;
+    ua_pending = 0;
+    int idx = ua_index, ch = ua_choice, res = idx;
+    if (idx < 0 || idx >= F.ntools) { free(ua_tool.holder_rz); memset(&ua_tool, 0, sizeof ua_tool); otp_wait_edit = -1; return; }
+    if (ch == 0) tw_update_in_place(idx, &ua_tool);
+    else if (ch == 1) {
+        /* FUN_180a44640: TlObject::ResetIDs (a new assembly: no slot / IDs yet - given by the save) and the add; numbering as part_add_tool's
+           PrepareNewAssemblyByMachine (sequential -> lowest free number) */
+        Tool n; memset(&n, 0, sizeof n); tool_copy(&n, &ua_tool); n.slot = 0; n.has_guid = 0;
+        if (!grp_assign_seq()) n.num = ua_tool.num;       /* (the number kept; part_add_tool renumbers on a clash: ours, see opdlg_port_audit.md 18.8 question) */
+        res = part_add_tool(&n); free(n.holder_rz);
+        if (res >= 0) { tm_part_sel = res; doc_dirty = 1; } else res = idx;
+    }
+    int caddreg = F.ctl_found ? F.ctl_addreg : -1;
+    if (ch != 2 && ua_offs && caddreg >= 0 && caddreg != 1)
+        message("", "The following settings will not be modified:\n- Offsets (\"Add to tool\" currently set in control definition)");   /* mccoreres 382 / 383 */
+    free(ua_tool.holder_rz); memset(&ua_tool, 0, sizeof ua_tool); ua_index = -1;
+    ua_done(res, ch != 2);
+}
+/* the end of ToolPageBase::EditTool when the wizard was opened from the op dialog's menu 1247: on success (FUN_180a9a5e0 != 0) FillList(slot),
+   SetSelectedTool(slot) = GetToolProperty (the op's tool info from the tool: diameter, corner radius, ...) + CalcSpeedFeed (feeds / speeds from
+   the source) + RunMachineDefChecks, then SetPageDataChanged(1) (vtable +0x388). IDX = the tool the dialog now has (a new assembly: the new one) */
+void ua_done(int idx, int ok) {
+    int w = otp_wait_edit; otp_wait_edit = -1;
+    if (w < 0 || !ok || !show_params || idx < 0 || idx >= F.ntools) return;
+    tp_pick(idx);
+    pp_tstate[PG_TOOL] = 1;                             /* SetPageDataChanged(1): the Tool page's tree item, Apply */
 }
 
 /* ---- Finalize Properties (2.9, ToolPropertiesView: the Operation expander left, General + the type panel right
@@ -331,7 +409,12 @@ int cui_tw_show_step(const char *arg) {
     else if (!strncmp(arg, "cool:", 5) && cool.open) { int i = atoi(arg + 5); const char *c = strchr(arg, '='); if (c && i >= 0 && i < 3) cool_set(i, atoi(c + 1)); }
     else if (!strcmp(arg, "coolok") && cool.open) cool_ok();
     else if (!strcmp(arg, "coolcancel")) cool_cancel();
-    else if (!strcmp(arg, "twcancel")) tedit_close();
+    else if (!strcmp(arg, "twcancel")) tw_cancel();
+    else if (!strncmp(arg, "uaopt:", 6)) { if (ua_pending) ua_choice = atoi(arg + 6); }   /* ours (tests): dialog 10293's radio 10305 / 10306 / 10307 = 0 / 1 / 2 */
+    else if (!strcmp(arg, "uaok")) ua_answer();                                            /* its OK */
+    else if (!strcmp(arg, "uaesc")) { if (ua_pending) { ua_choice = 2; ua_answer(); } }     /* Esc / close: FUN_180862920 / FUN_1808628b0 -> 2 */
+    else if (!strcmp(arg, "uadump")) printf("    ua pending %d choice %d index %d users %d offs %d\n", ua_pending, ua_choice, ua_index,
+                                             ua_index >= 0 && ua_index < F.ntools ? tool_users(F.tools[ua_index].num) : 0, ua_offs);
     else if (!strcmp(arg, "twdump")) tw_dump();
     else return 0;
     return 1;

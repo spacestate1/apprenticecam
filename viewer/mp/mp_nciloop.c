@@ -37,6 +37,7 @@
  * CallReadOpInfo after 1020 (mp_run_prm.c), sprogname$ / smcext$ / strtoolext$. */
 #include "mp_int.h"
 #include <math.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -160,6 +161,7 @@ typedef struct {
     int wrtt;                       /* CPostRunComponents +0x386: wrtt pre-read active */
     short tt_plane;                 /* wrtt local_1200 (plane of the previous motion) */
     short sub_mode;                 /* CPostRunComponents +0x1210 transform-subprogram mode */
+    int rcc_save;                   /* CPostReadNci +0x98 SaveNciArray copy (ours: the record index it holds; -1 none) */
     double sub_seqno;
     void *subs;                     /* SubState (mp_nciloop_sub.c): sub-level arrays and counters +0x1218..+0x13d8 */
     double tt_p2;                   /* CPostRunComponents +0x390 = force_tlchg$ when the tool table was built */
@@ -235,6 +237,11 @@ static void SSET(MpRun *r, const char *name, const char *s)
     if (i >= 0) mp_str_set(r, i, s);
 }
 
+static const char *SGET(MpRun *r, const char *name)
+{
+    int i = mp_str_find(r, name);
+    return i >= 0 && r->strs[i].val ? r->strs[i].val : "";
+}
 static int bfind(MpRun *r, const char *name) { return mp_block_find(r, name); }
 /* "post has a body" test: *(postblock + 0x18) != 0 (e.g. ReadLoop 900 pstck_trans$, LegacyLinearPostCall mlin$) */
 static int BDEF(MpRun *r, const char *name)
@@ -391,7 +398,13 @@ static int make_contour_flags(Nci *N, double cflg)
         if (*rt == 4.0) *rt = -1.0;
         else if (*rt == 5.0) *rt = -2.0;
     }
-    /* *rt == 6 -> CPostLatheCannedTraditional::LatheCannedContourFlag60000: NOT DECODED */
+    /* *rt == 6 (v7 == 0) -> CPostLatheCannedTraditional::LatheCannedContourFlag60000 @1800a9fd0: with a sub mode
+       (+0x1210 != -1) rcc_flg$ + 1; at 6 prcc_jump_move$ (failing: MakeContourFlags returns 0) */
+    if (v7 == 0.0 && *rt == 6.0 && N->sub_mode != -1) {
+        double *rcc = VR(N->r, "rcc_flg$", 0);
+        *rcc += 1.0;
+        if (*rcc == 6.0 && !BC(N->r, "prcc_jump_move$")) return 0;
+    }
     double skp = V("skp_lead_flgs$");
     int r1000 = rest % 1000;
     N->cstart = rest / 1000;
@@ -618,8 +631,11 @@ static void rd1000(Nci *N, const char *p, double *seqno, double *seqinc)
     if (seqno) *seqno = f[1];
     if (seqinc) *seqinc = f[2];
     if (N->posttype == 2) {
-        /* NOT DECODED: lathe table 0x18029c7c0 field order (progno t tloffno maxss ... per nci_fields.txt) */
-        static const char *const nm[] = {"progno$", NULL, NULL, "t$", "tloffno$", "maxss$"};
+        /* lathe: sscanf_s(17) @18010a4b8-18010a57e: field 0 -> table 0x18029c7c0, 1 / 2 -> seqno / seqinc (r9 / rbp),
+           3..16 -> 0x18029c7d0..0x18029c8a0; the 15 table slots bind (formats/mp/nci_slot_binds.tsv) progno t tloffno
+           maxss orient ss fr coolant xr yr zr xh yh zh spdir */
+        static const char *const nm[] = {"progno$", NULL, NULL, "t$", "tloffno$", "maxss$", "orient$", "ss$", "fr$",
+                                         "coolant$", "xr$", "yr$", "zr$", "xh$", "yh$", "zh$", "spdir$"};
         assign_fields(N, f, nm, NF(nm));
         if (V("uselstation$") != 0.0) AR(N, V("lstation$"), "t$");
         AR(N, 0.0, "plane$"); AR(N, 0.0, "rotaxis$"); AR(N, 0.0, "tlngno$");
@@ -2448,8 +2464,14 @@ static int legacy_circular_process(Nci *N, const double adj[3])
     if (fabs(N->a_pitch) < tol(N, 0) || N->a_helix == 0) N->a_pitch = 0.0;
     V("arc_pitch$") = N->a_pitch;
     /* round_opt$ digit rounding of arcrad$ (UnAssembleRoundOption): NOT DECODED (first branch skipped) */
+    /* lathe (posttype 2, l.2101-2160 of decomp/mcpost_nciread.c @180034b80): for each unit slot of statement 0
+       whose round is 0, one more decimal and round 5 for these numbers (restored after) */
+    MpFs st_save = N->st0;
+    if (N->posttype == 2)
+        for (int u = 0; u < 2; u++) if (N->st0.round[u] == 0) { N->st0.ddig[u]++; N->st0.round[u] = 5; }
     for (int k = 0; k < 3; k++) { s[k] = fmtn(N, s[k]); e[k] = fmtn(N, e[k]); }
     N->a_c[0] = fmtn(N, cen[0]); N->a_c[1] = fmtn(N, cen[1]);
+    N->st0 = st_save;
     double zs0 = s[2], ze0 = e[2];
     N->a_zs = zs0; N->a_ze = ze0;
     double rs[3] = {s[0] - N->a_c[0], s[1] - N->a_c[1], 0}, re[3] = {e[0] - N->a_c[0], e[1] - N->a_c[1], 0};
@@ -3127,6 +3149,8 @@ static int get_end_gcode(Nci *N)
     return 1;
 }
 
+static void rd200(Nci *N, const char *p);
+static void rd201(Nci *N, const char *p);
 #include "mp_nciloop_tt.c"   /* tool table: CPostValidateToolChanges, PPostToolList, GetNextTool, wrtt */
 #include "mp_nciloop_sub.c"  /* subprograms: CPostSubsTraditional Case1018 / Case1019 / DoTransformSubs */
 
@@ -3267,6 +3291,8 @@ static int motion_end(Nci *N, const char *endblk)
     return 1;
 }
 
+#include "mp_nciloop_thd.c"  /* lathe threads: rd200 / rd201, CPostThread */
+
 /* one record (ReadLoop's dispatch from LAB_1801029a8). returns 1 continue, 0 status check, -1 stop (return 0) */
 static int dispatch(Nci *N)
 {
@@ -3330,10 +3356,7 @@ static int dispatch(Nci *N)
         return 1;
     }
     case 200: case 0xc9:
-        /* rd200 / rd201 + pthread0$ / CPostThread::ProcessThread / pthd_end$: NOT DECODED (lathe threading). Ours (safety): the run stops
-           with an error instead of posting the program without the thread */
-        mp_rt_error(N->r, 0, "NCI record %d (a lathe thread cycle): thread posting (the post's rd200 / rd201) is NOT DECODED - the threads would be missing - not posted", g);
-        return -1;
+        return case_thread(N, rc);                /* mp_nciloop_thd.c */
     case 900:
         if (!comments_on_path(N)) return 0;
         rd_simple(N, 900, rc->prm);
@@ -3449,6 +3472,59 @@ static int dispatch(Nci *N)
 }
 
 /* CPostReadNci::ReadLoop @180101990 (non-wire path) */
+/* CPostRunComponents +0x3b4 (GetNciArrayEnd): SetBufferedNciSize @180119740 = max(nci_buffer_size$, 250) - 1 */
+static int nci_array_end(Nci *N)
+{
+    int n = (int)(short)(int)V("nci_buffer_size$");
+    return (n < 0xfa ? 0xfa : n) - 1;
+}
+/* CPostReadNci::ReadNciProcessInhibitsSkips @180107660. Ours: the window (slot 0x19 = current, SaveNciArray /
+   RestoreNciArray of its index array) is the record index N->cur; N->rcc_save the saved one. 0 read N->cur,
+   1 skip (param_1 = 1), -1 stop. */
+static int rl_inhibits_skips(Nci *N)
+{
+    double *rcc = VR(N->r, "rcc_flg$", 0);
+    double d = *rcc;
+    if (d < 3.0 || 5.0 < d || N->sub_mode == -1) { N->cur++; return 0; }     /* ReadNextNci */
+    if (d == 3.0) {
+        if (V("tool_op$") == 208.0) {
+            set_out_nc_subs(N, 0);
+            if (!BC(N->r, "prcc_call_st$") || !BC(N->r, "prcc_call_end$")) return -1;
+        } else {
+            if (N->rcc_save < 0) N->rcc_save = N->cur;                       /* SaveNciArray @180108040 */
+            /* ShiftNciIxForward until the current record is a 1018, slots 0x19 .. GetNciArrayEnd */
+            int j = N->cur, end = nci_array_end(N);
+            for (int k = 0x19; j < N->nrec && N->rec[j].g != 0x3fa && k <= end; k++) j++;
+            if (j < N->nrec && N->rec[j].g == 0x3fa) { *rcc = 4.0; N->cur = j; return 0; }
+            N->cur = N->rcc_save; N->rcc_save = -1;                           /* RestoreNciArray @180107fd0 */
+        }
+        *rcc = 0.0;
+        return 1;
+    }
+    if (d == 5.0) {                                                           /* RestoreNciArray: the saved record again */
+        if (N->rcc_save >= 0) { N->cur = N->rcc_save; N->rcc_save = -1; }
+        return 0;
+    }
+    /* 4: ShiftNciIxForward + IncrementNciArrayIndexOffset(0); past the window (end + offset < 0x1a): restore */
+    N->cur++;
+    if (N->rcc_save >= 0 && nci_array_end(N) - (N->cur - N->rcc_save) < 0x1a) {
+        N->cur = N->rcc_save; N->rcc_save = -1;
+        *rcc = 0.0;
+        return 1;
+    }
+    return 0;
+}
+/* CPostLatheCannedTraditional::LatheCannedIncrementFirst60000 @1800aa050 (ReadLoop, before the dispatch, non-wire):
+   rcc_flg$ 1 -> 2 and, with a sub mode, SetOutputNcSubs(1) */
+static void lathe_inc_first_60000(Nci *N)
+{
+    if (N->sub_mode == -1) return;
+    double *rcc = VR(N->r, "rcc_flg$", 0);
+    if (*rcc != 1.0) return;
+    *rcc += 1.0;
+    if (N->sub_mode != 0) set_out_nc_subs(N, 1);
+}
+
 static int read_loop(Nci *N)
 {
     MpRun *r = N->r;
@@ -3479,8 +3555,12 @@ static int read_loop(Nci *N)
         if (tl_done(N)) set_tlkind(N, 0);
         V("arcrad$") = 0.0;
         V("drillcur$") = 0.0;
-        /* ReadNciProcessInhibitsSkips @180107660 -> ReadNextNci (rcc_flg$ 3..5 sub-program skipping: NOT DECODED) */
-        N->cur++;
+        {   /* CPostReadNci::ReadNciProcessInhibitsSkips @180107660 (decomp/mcpost_nciread.c l.27427-27536); returns
+               1 = skip (param_1: the caller goes to the loop end, LAB_1801024ab) */
+            int sk = rl_inhibits_skips(N);
+            if (sk < 0) return 0;
+            if (sk == 1) continue;
+        }
         if (N->cur >= N->nrec) return 1;
         NRec *rc = &N->rec[N->cur];
         if (rc->end) N->cont = 0;
@@ -3513,13 +3593,31 @@ static int read_loop(Nci *N)
             }
             int op = 0; sscanf(rc->prm, "%d", &op);
             N->tool_op = op;                              /* rd999_tool_op (operation ID: NOT DECODED) */
+            /* CPostRunNciUtil::GetPosttypeToolOp @180126d10 (tail): op 0x12d..0x132 -> 4 (1 with param_2), < 0x3a,
+               100..200, 0x1a0, 0x1b7..0x1df -> 1 (mill), 0x3c..0x48, 0xc9..0xec -> 2 (lathe), 0x4a..0x53 -> 3, else 0.
+               Its callers switch the reader to the op's posttype (Mill-Turn / C-axis ops in a lathe NCI); that switch
+               is NOT DECODED. Ours (safety): a mill op in a lathe run stops the post instead of posting it as lathe. */
+            if (N->posttype == 2) {
+                unsigned u = (unsigned)op;
+                int pt = (u - 0x12dU < 6) ? 4 : (u < 0x3a || u - 100U < 0x65 || u == 0x1a0 || u - 0x1b7U < 0x29) ? 1
+                       : (u - 0x3cU < 0xd || u - 0xc9U < 0x24) ? 2 : (u - 0x4aU < 10) ? 3 : 0;
+                if (pt != 2 && pt != 0) {
+                    char w[200];
+                    snprintf(w, sizeof w, "NCI operation type %d (a mill / C-axis operation in a lathe program): the "
+                             "Mill-Turn switch of the post type per operation (GetPosttypeToolOp callers)", op);
+                    mp_rt_refuse(N->r, w);
+                    return 0;
+                }
+            }
         }
         if (rc->fl & RF_SKIP) { prb_read_continue(N, rc); continue; }   /* ReadContinue @1801017c0 */
         prb_section(N, rc);                               /* ProbeSectionProcess @1801014c0 */
         if (!rl_comments_params(N, rc)) return 0;
         int tl = ((unsigned short)(rc->g - 1000) < 3) || N->tlkind != 0;
-        if (!prb_on(N) || N->r->out_nc_probe != 2)        /* (PostSupportsProbe && GetOutputNcProbe == 2: no scan) */
+        if (!prb_on(N) || N->r->out_nc_probe != 2) {      /* (PostSupportsProbe && GetOutputNcProbe == 2: no scan) */
             scan_for_next_move(N, tl, (int)V("getnextop$"));
+            if (N->posttype != 3) lathe_inc_first_60000(N);   /* ReadLoop l.24792 */
+        }
         int d = dispatch(N);
         if (d < 0) return 0;
         if (d == 0) { if (4 < STATUS(r)) return 0; }
@@ -3554,8 +3652,13 @@ static int nci_cmd_hook(MpRun *r, int var)
         return 1;
     }
     if (prb_cmd(N, var)) return 1;                        /* comment_probe$, probe_head$, (un)inhibit_probe$ ... */
-    if (var == vi(r, "x_tooltable$") || var == vi(r, "c_rcc_setup$")) {
-        return 1;      /* NOT DECODED: ProcessToolTableCall / prcc_setup$ */
+    if (var == vi(r, "c_rcc_setup$")) {   /* CommandVariableOutput @1800d9960 (decomp/mcpost_run.c l.11570-11581):
+                                             rcc_flg$ 1 -> prcc_setup$ */
+        if (V("rcc_flg$") == 1.0) BC(r, "prcc_setup$");
+        return 1;
+    }
+    if (var == vi(r, "x_tooltable$")) {
+        return 1;      /* NOT DECODED: ProcessToolTableCall */
     }
     return 0;
 }
@@ -3632,6 +3735,7 @@ int mp_run_nci(MpRun *r, FILE *nci)
     N->next = -1; N->out_com = -1; N->out_end = -1; N->pend_com = -1; N->pend_par = -1; N->prev_grp = -1;
     N->blk_rec = -1;
     N->pr.act394 = -1; N->pr.l80 = N->pr.l88 = -1; N->pr.p78 = -1;   /* +0x394 = -1 (BuildEnhancedToolTable) */
+    N->rcc_save = -1;
     N->posttype = r->env.product < 0 ? 0 : r->env.product;    /* InitReadLoop: CPostRunNciUtil::GetPosttypeToolOp - NOT DECODED */
     r->nci = N;
     r->cmd_hook = nci_cmd_hook;
@@ -3643,6 +3747,23 @@ int mp_run_nci(MpRun *r, FILE *nci)
     filename_to_strings(N, r->env.nci_path, "spathnci$", "snamenci$", "sextnci$", -1);
     filename_to_strings(N, r->env.pst_path, "spathpst$", "snamepst$", "sextpst$", -1);
     filename_to_strings(N, r->env.nc_path, "spathnc$", "snamenc$", "sextnc$", -1);
+    /* CPostRunFileUtil::SetDefaultSubFileNames @18011e020 (RunTraditional @180112130, before pprep$): for spg / sub /
+       aux / ext / lcc an empty spathXX$ (CreateDirectoryA fails) takes spathnc$, an empty snameXX$ snamenc$, an empty
+       sextXX$ ".spg" / ".sub" / ".aux" / ".ext" / ".lcc" (0x18021d300..d320). Ours: a non-empty path is kept as it is
+       (no directory is created; CheckPathOnly not ported). */
+    {
+        static const char *const k[] = {"spg", "sub", "aux", "ext", "lcc"};
+        for (int i = 0; i < 5; i++) {
+            char sp[16], sn[16], se[16], ext[8];
+            snprintf(sp, sizeof sp, "spath%s$", k[i]); snprintf(sn, sizeof sn, "sname%s$", k[i]); snprintf(se, sizeof se, "sext%s$", k[i]);
+            snprintf(ext, sizeof ext, ".%s", k[i]);
+            int a = mp_find_str_p(r->p, sp), b = mp_find_str_p(r->p, sn), c = mp_find_str_p(r->p, se);
+            char t[2100];
+            if (a >= 0 && (!r->strs[a].val || !r->strs[a].val[0])) { snprintf(t, sizeof t, "%s", SGET(r, "spathnc$")); SSET(r, sp, t); }
+            if (b >= 0 && (!r->strs[b].val || !r->strs[b].val[0])) { snprintf(t, sizeof t, "%s", SGET(r, "snamenc$")); SSET(r, sn, t); }
+            if (c >= 0 && (!r->strs[c].val || !r->strs[c].val[0])) SSET(r, se, ext);
+        }
+    }
     /* CPostStreams::BuildEnhancedToolTable(force_tlchg$) (tool-change part, mp_nciloop_tt.c); SetDefaultSubFileNames:
        runtime */
     N->tt_p2 = V("force_tlchg$");

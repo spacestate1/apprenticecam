@@ -44,27 +44,44 @@ static void ipt_none(LbIpt *p) { memset(p, 0, sizeof *p); p->i1 = -1; p->i2 = -1
 
 /* AngleValid 0x1800332a0 (R13.11) */
 static int angle_valid(const AB *b, double a) { return near_(a, -2.0, b->tol) || near_(a, -3.0, b->tol) || near_(a, -4.0, b->tol) || 0.0 <= a; }
-/* GetTanCutAngleFromOp 0x180035d00, groove types 0x3e / 0x44 / 0xd4: op +0x11f0 (the groove angle, degrees) in radians; restricted to [0, 2 pi),
+static int is_rough(const AB *b) { return b->opcode == 0x3c; }   /* (0xca / 0xd2 read alike; only 0x3c is called) */
+/* GetExitAngleFromOp 0x1800354f0 / GetEntryAngleFromOp 0x180035250 for opcode 0x3c (R13.11): GetOpDir = op +0x11c0, the tool's Orient(0, 1, 0) */
+static double norm_2pi(const AB *b, double r) { restrict_angle(0.0, TWO_PI, &r); return near_(r, TWO_PI, b->tol) ? 0.0 : r; }
+static double rough_exit_angle(const AB *b) {
+    int dir = rd16(b->op, 0x11c0), o = b->in->orient;
+    if (dir < 2) return norm_2pi(b, o == 1 || o == 2 || o == 5 || o == 6 ? 1.570796326794896 : 4.71238898038469);
+    return norm_2pi(b, o == 1 || o == 4 || o == 5 || o == 8 ? 0.0 : PI_);
+}
+static double rough_entry_angle(const AB *b) {
+    int dir = rd16(b->op, 0x11c0), o = b->in->orient; double r;
+    if (b->op[0x11f0]) return rough_exit_angle(b);
+    r = rdd(b->op, 0x11e8);
+    if (dir < 2) { if (o == 2 || o == 3 || o == 6 || o == 7) r += PI_; }
+    else r += o == 1 || o == 2 || o == 5 || o == 6 ? 1.570796326794896 : 4.71238898038469;
+    return norm_2pi(b, r);
+}
+/* GetTanCutAngleFromOp 0x180035d00, rough types: the entry angle (+ pi at the exit); groove types 0x3e / 0x44 / 0xd4: op +0x11f0 (the groove angle, degrees) in radians; restricted to [0, 2 pi),
    2 pi -> 0 (both arguments alike) */
-static double tan_cut_angle(const AB *b) {
+static double tan_cut_angle(const AB *b, int entry) {
+    if (is_rough(b)) { double q = rough_entry_angle(b); return norm_2pi(b, entry ? q : q + PI_); }
     double r = rdd(b->op, 0x11f0) * DEG;
     restrict_angle(0.0, TWO_PI, &r);
     if (near_(r, TWO_PI, b->tol)) r = 0.0;
     return r;
 }
-/* GetPerpCutAngleFromOp 0x180035970, groove types: no case -> -1 (left unrestricted: |r - -1| < tol) */
-static double perp_cut_angle(const AB *b) { (void)b; return -1.0; }
+/* GetPerpCutAngleFromOp 0x180035970: rough types GetExitAngleFromOp; groove types: no case -> -1 (left unrestricted: |r - -1| < tol) */
+static double perp_cut_angle(const AB *b) { return is_rough(b) ? rough_exit_angle(b) : -1.0; }
 /* DecodeAngle 0x180033770 */
 static double decode_angle(const AB *b, int entry, double a) {
     double r = a;
     if (near_(a, -2.0, b->tol)) r = entry ? b->entryTan : b->exitTan;
-    else if (near_(a, -3.0, b->tol)) r = tan_cut_angle(b);
+    else if (near_(a, -3.0, b->tol)) r = tan_cut_angle(b, entry);
     else if (near_(a, -4.0, b->tol)) r = perp_cut_angle(b);
     if (0.0 <= r) { restrict_angle(0.0, TWO_PI, &r); if (near_(r, TWO_PI, b->tol)) r = 0.0; }
     return r;
 }
-/* InitEntryAngleFromOp 0x1800363e0 / InitExitAngleFromOp 0x180036550, groove types: op +0xb68 (DAT_1804a1e48) == 3 -> -3, else -2 (R13.11) */
-static double init_ee_angle_from_op(const AB *b) { return b->op[0xb68] == 3 ? -3.0 : -2.0; }
+/* InitEntryAngleFromOp 0x1800363e0 / InitExitAngleFromOp 0x180036550, rough types: -3 / -4; groove types: op +0xb68 (DAT_1804a1e48) == 3 -> -3, else -2 (R13.11) */
+static double init_ee_angle_from_op(const AB *b, int entry) { if (is_rough(b)) return entry ? -3.0 : -4.0; return b->op[0xb68] == 3 ? -3.0 : -2.0; }
 
 /* InitEETanAngles 0x1800362a0 (the 0x3e arc start case is not this opcode's) */
 static void init_ee_tan_angles(AB *b) {
@@ -182,7 +199,7 @@ static int calc_ee_angle(AB *b, int entry, double *a) {
     *a = -1.0;
     if ((entry ? b->sI.i1 : b->eI.i1) != -1) return 1;
     double cur = entry ? b->entryAngle : b->exitAngle;
-    *a = angle_valid(b, cur) ? cur : init_ee_angle_from_op(b);
+    *a = angle_valid(b, cur) ? cur : init_ee_angle_from_op(b, entry);
     return angle_valid(b, *a);
 }
 /* CalcBdryPtsNAngles 0x180033360 (R13.10): a ray from P along the decoded angle, length 2 ((MaxY - MinY) + (MaxX - MinX)) of bdryIndex, to the
@@ -275,6 +292,7 @@ static int init_vars(AB *b, const LtcCt *part) {
     if (b->varsInit) return 1;
     /* OpIsValid 0x1800379c0: 0x44 is in the masks (R13.4) */
     b->odOp = in->od_tool;                                   /* the switch's default: ODTool(1) */
+    if (is_rough(b) && rd16(b->op, 0x11c0) < 2) b->odOp = rd16(b->op, 0x11c0) == 0;   /* type 0x3c: its direction op +0x11c0 < 2 */
     b->rhOp = in->orient == 1 || in->orient == 4 || in->orient == 5 || in->orient == 8;
     b->bdryIndex = in->spindle ? 0x1d : 0x1b;
     int ys = lb_ystatus(b->bc, b->bdryIndex);
@@ -311,6 +329,20 @@ static int init_vars(AB *b, const LtcCt *part) {
     return 1;
 }
 
+/* OpOuterBdryCtour's exit direction test for the rough types (R13.5): 1 = the part's end point stays the stock contour's last record */
+static int exit_dir_keeps_end(const AB *b, double d) {
+    double p0[2], p1[2]; const double P2_ = 1.570796326794896, P3_ = 4.71238898038469, t = b->tol;
+    lb_ent_pt2d(b->bc, &b->chain[0], 0.0, p0); lb_ent_pt2d(b->bc, &b->chain[b->nchain - 1], 1.0, p1);
+    double dx = p1[0] - p0[0], dy = p1[1] - p0[1]; int top = b->in->top, dir = rd16(b->op, 0x11c0);
+    if ((top && dir == 0) || (!top && dir == 1))
+        return (dx <= 0 && (near_(d, 0, t) || (P3_ < d && d <= TWO_PI))) || (dx > 0 && (near_(d, PI_, t) || (PI_ <= d && d < P3_)));
+    if ((top && dir == 1) || (!top && dir == 0))
+        return (dx <= 0 && (near_(d, 0, t) || (0 <= d && d < P2_))) || (dx > 0 && (near_(d, PI_, t) || (P2_ < d && d <= PI_)));
+    if (dir == 2) return (dy <= 0 && (near_(d, P2_, t) || (P2_ <= d && d < PI_))) || (dy > 0 && (near_(d, P3_, t) || (PI_ < d && d <= P3_)));
+    if (dir == 3) return (dy <= 0 && (near_(d, P2_, t) || (0 < d && d <= P2_))) || (dy > 0 && (near_(d, P3_, t) || (P3_ <= d && d < TWO_PI)));
+    return 0;
+}
+static double ln_len(const Ln *l) { double dx = l->e[0] - l->s[0], dy = l->e[1] - l->s[1], dz = l->e[2] - l->s[2]; return sqrt(dx * dx + dy * dy + dz * dz); }
 /* SetGrvLeadInOutLines 0x180039200 */
 static void set_grv_lead_in_out_lines(AB *b, LabLines *ln) {
     ln->entry_ang = -1.0; ln->exit_ang = -1.0; ln->entry_len = 0.0; ln->exit_len = 0.0;
@@ -330,6 +362,41 @@ static void set_grv_lead_in_out_lines(AB *b, LabLines *ln) {
     }
 }
 
+/* OuterBdryCtour 0x1800381a0 -> OpOuterBdryCtour 0x180037a50 for Lathe Rough (opcode 0x3c, R13): header lathe_appbdry.h */
+int lab_rough_outer_bdry(const LabIn *in, const LtcCt *part, LtcCt *out, LabLines *ln, char *err, size_t errn) {
+    AB *b = calloc(1, sizeof *b);
+    b->in = in; b->bc = in->bc; b->op = in->op; b->opcode = rd16(in->op, 4); b->tol = in->tol;
+    b->entryAngle = b->exitAngle = b->entryTan = b->exitTan = -1.0;
+    ipt_none(&b->sI); ipt_none(&b->eI);
+    ln->entry_ang = ln->exit_ang = -1.0; ln->entry_len = ln->exit_len = 0.0;
+    int rc = 0, r, keep = 0;
+    if (b->opcode != 0x3c) { snprintf(err, errn, "OuterBdryCtour: opcode %d", b->opcode); rc = -1; goto done; }
+    if (!init_vars(b, part)) goto done;
+    for (int k = 0; k < 2 && (k == 0 || b->last < 2); k++) {  /* FindOuterBdry, again by DrawOuterBdry when lastOuterBdryRec < 2 (R13.3.1) */
+        r = find_outer_bdry(b);
+        if (r < 0) { snprintf(err, errn, "%s", b->err); rc = -1; goto done; }
+        if (!r) goto done;
+    }
+    double dx = decode_angle(b, 0, b->exitAngle);
+    if (angle_valid(b, b->entryAngle)) { memmove(&b->ob[1], &b->ob[2], (size_t)(b->last - 1) * sizeof *b->ob); b->last--; }
+    if (angle_valid(b, b->exitAngle)) { keep = exit_dir_keeps_end(b, dx); if (!keep) b->last--; }
+    if (b->last < 1) goto done;
+    out->n = b->last; out->cap = b->last + 8; out->r = calloc((size_t)out->cap + 2, sizeof *out->r);
+    for (int i = 1; i <= b->last; i++) {
+        out->r[i] = b->ob[i];
+        out->r[i].x += in->org[0]; out->r[i].y += in->org[1];   /* AddWCSOriginToPt */
+        if (out->r[i].t == 'A') { out->r[i].cx += in->org[0]; out->r[i].cy += in->org[1]; }
+    }
+    /* SetRghLeadInOutLines 0x180039640: only the valid angles give a line with a length (R13.13) */
+    if (angle_valid(b, b->entryAngle)) { ln->entry_ang = decode_angle(b, 1, b->entryAngle); ln->entry_len = ln_len(&b->entryLn); }
+    if (angle_valid(b, b->exitAngle) && !keep) { ln->exit_ang = dx; ln->exit_len = ln_len(&b->exitLn); }
+    wrd(b->op, 0xb58, b->entryAngle); wrd(b->op, 0xb60, b->exitAngle);
+    rc = 1;
+done:
+    lb_dealloc(b->bc, 0x19);
+    free(b->stock); free(b->chain); free(b->ob); free(b);
+    return rc;
+}
 int lab_grv_outer_bdry(const LabIn *in, const LtcCt *part, LtcCt *out, int *entry_ok, int *exit_ok, LabLines *ln, char *err, size_t errn) {
     AB *b = calloc(1, sizeof *b);
     b->in = in; b->bc = in->bc; b->op = in->op; b->opcode = rd16(in->op, 4); b->tol = in->tol;
@@ -397,11 +464,105 @@ static void add_line_to_ctour_rec(LtcCt *c, double len, double a, int entry, dou
     c->n = n;
     free(old);
 }
-void lab_adjust_ctour_rec(LtcCt *part, const LabLines *ln, double tol) {
-    /* AdjustCtourRec 0x180010bd0 (R13.14): op +0x888's extensions need one of the groove's four flags (refused by the caller); then the two
-       bdry lines, each when its angle >= 0 and |length| >= tol (FindTangentVector's vector is not read by AddLineToCtourRec) */
-    if (part->n < 2) return;
-    if (!(0.0 <= ln->entry_ang) && !(0.0 <= ln->exit_ang)) return;
-    if (0.0 <= ln->entry_ang && (fabs(tol) < fabs(ln->entry_len) || fabs(ln->entry_len) == fabs(tol))) add_line_to_ctour_rec(part, ln->entry_len, ln->entry_ang, 1, tol);
-    if (0.0 <= ln->exit_ang && (fabs(tol) < fabs(ln->exit_len) || fabs(ln->exit_len) == fabs(tol))) add_line_to_ctour_rec(part, ln->exit_len, ln->exit_ang, 0, tol);
+/* FindTangentVector 0x180011950: the direction of record TO's element at its start (AT_START) / end: a line's vector, an arc's radius vector turned by
+   +90 deg (-90 for cw) */
+static void find_tangent(const LtcRec *from, const LtcRec *to, int at_start, double t[2]) {
+    t[0] = t[1] = 0;
+    if (to->t == 'L') { t[0] = to->x - from->x; t[1] = to->y - from->y; return; }
+    if (to->t != 'A') return;
+    const LtcRec *p = at_start ? from : to;
+    double a = to->cw ? -1.570796326794896 : 1.570796326794896, x = p->x - to->cx, y = p->y - to->cy;
+    t[0] = x * cos(a) - y * sin(a); t[1] = x * sin(a) + y * cos(a);
 }
+static void rot_about(double px, double py, double cx, double cy, double a, double *x, double *y) {   /* RotatePt mccore */
+    double dx = px - cx, dy = py - cy, co = cos(a), si = sin(a);
+    *x = dx * co + cx - dy * si; *y = dx * si + cy + dy * co;
+}
+/* calc_ext_pt 0x180016dc0: the contour's end (ENTRY: record 1, else record n) moved by LEN along its element away from the contour; an arc goes on along
+   its circle (its sweep at most 180 deg afterwards), and only when the compensation is on (op +0x568 != 4) and is not on the arc's inner side (side 0
+   with a cw arc, side 1 with a ccw one: the point stays) */
+static void calc_ext_pt(const LtcCt *c, int entry, double len, int cc, int side, const double tan[2], double tol, double *x, double *y) {
+    const LtcRec *P = entry ? &c->r[1] : &c->r[c->n], *from = entry ? &c->r[1] : &c->r[c->n - 1], *el = entry ? &c->r[2] : &c->r[c->n];
+    *x = P->x; *y = P->y;
+    if (!(tol <= len)) return;
+    if (el->t == 'A') {
+        double A[5];
+        if (cc == 4 || (side == 0 && el->cw) || (side == 1 && !el->cw)) return;
+        if (!ltc_constr_ns_arc(&from->x, &el->x, &el->cx, el->cw, tol, tol, A)) return;
+        double sw = A[4] + (A[4] == 0.0 ? 0.0 : 0.0 <= A[4] ? 1.0 : -1.0) * (len / A[2]);
+        if (3.141592653589793 < fabs(sw)) sw = (sw == 0.0 ? 0.0 : 0.0 <= sw ? 1.0 : -1.0) * 3.141592653589793;
+        if (entry) rot_about(el->x, el->y, el->cx, el->cy, -sw, x, y);
+        else rot_about(from->x, from->y, el->cx, el->cy, sw, x, y);
+        return;
+    }
+    double l = sqrt(tan[0] * tan[0] + tan[1] * tan[1]);
+    if (tol < l) { double k = len / l; if (entry) k = -k; *x = tan[0] * k + P->x; *y = tan[1] * k + P->y; }
+}
+/* ShortenCtourRec 0x1800152e0: LEN cut off the contour's start (ENTRY) or end: whole elements while their lengths add up to less, then the next one at
+   the rest of the distance; nothing when the whole contour is not longer than LEN */
+static void shorten_ctour_rec(LtcCt *c, double len, int entry, double tol) {
+    int i = entry ? 2 : c->n - 1, s = entry ? 1 : -1, last = entry ? c->n : 1;
+    double before = 0, sum = 0, cur = 0;                     /* before = dVar18, sum = dVar6, cur = dVar4 */
+    if (len > 0) while (cur = sum, fabs(tol) <= fabs(sum - len)) {
+        const LtcRec *a = entry ? &c->r[i - 1] : &c->r[i], *b = entry ? &c->r[i] : &c->r[i + 1];
+        double l;
+        if (b->t == 'L') l = sqrt((a->x - b->x) * (a->x - b->x) + (a->y - b->y) * (a->y - b->y));
+        else {                                               /* CalcVAngle 0x1800ed870: the angle between the two radius vectors (its sign dropped) x the radius at the end */
+            double ux = a->x - b->cx, uy = a->y - b->cy, vx = b->x - b->cx, vy = b->y - b->cy;
+            double lu = sqrt(ux * ux + uy * uy), lv = sqrt(vx * vx + vy * vy), m = lu * lv;
+            l = lu > 1e-7 && lv > 1e-7 ? fabs(atan2(fabs(ux * vy - uy * vx) / m, (ux * vx + uy * vy) / m)) * lv : 1e30;
+        }
+        cur = sum + l;
+        if (i == last && (cur < len || fabs(cur - len) < fabs(tol))) cur = 1e30;
+        before = sum;
+        if (len <= cur) break;
+        sum = cur;
+        if (fabs(tol) <= fabs(cur - len)) i += s;
+    }
+    if (!(fabs(tol) <= fabs(cur - 1e30))) return;
+    int k = i - 2 * s;                                       /* records dropped at the start / the new count + 1 at the end */
+    if (entry) { if (k > 0) memmove(&c->r[1], &c->r[1 + k], (size_t)(c->n - k) * sizeof *c->r); c->n -= k; }
+    else c->n = k - 1;
+    double rest = len - before;
+    if (entry) {
+        LtcRec *a = &c->r[1], *b = &c->r[2]; double x, y, A[5]; a->t = 'L';
+        if (b->t == 'L') { double t = rest / sqrt((b->x - a->x) * (b->x - a->x) + (b->y - a->y) * (b->y - a->y)); x = a->x + t * (b->x - a->x); y = a->y + t * (b->y - a->y); }
+        else { if (!ltc_constr_ns_arc(&a->x, &b->x, &b->cx, b->cw, tol, tol, A)) return;
+               rot_about(a->x, a->y, b->cx, b->cy, (rest / A[2]) * (A[4] == 0.0 ? 0.0 : 0.0 <= A[4] ? 1.0 : -1.0), &x, &y); }
+        a->x = x; a->y = y;
+        if (c->n > 1 && sqrt((b->x - a->x) * (b->x - a->x) + (b->y - a->y) * (b->y - a->y)) < tol) { memmove(a, b, (size_t)(c->n - 1) * sizeof *a); c->n--; }
+    } else {
+        LtcRec *b = &c->r[c->n], *a = b - 1; double x, y, A[5];
+        if (b->t == 'L') { double t = rest / sqrt((a->x - b->x) * (a->x - b->x) + (a->y - b->y) * (a->y - b->y)); x = b->x + t * (a->x - b->x); y = b->y + t * (a->y - b->y); }
+        else { if (!ltc_constr_ns_arc(&a->x, &b->x, &b->cx, b->cw, tol, tol, A)) return;
+               rot_about(a->x, a->y, b->cx, b->cy, A[4] - (rest / A[2]) * (A[4] == 0.0 ? 0.0 : 0.0 <= A[4] ? 1.0 : -1.0), &x, &y); }
+        b->x = x; b->y = y;
+        if (c->n > 1 && sqrt((a->x - b->x) * (a->x - b->x) + (a->y - b->y) * (a->y - b->y)) < tol) c->n--;
+    }
+}
+/* AdjustCtourRec 0x180010bd0(ctour, n, op, lead): with op +0x888 the lead block's contour extensions (+0x48 on, +0x40 the amount: calc_ext_pt; negative:
+   ShortenCtourRec) at the start (LEAD) and the end (LEAD + 0xa0), then the bdry lines LN (entry, each when its angle >= 0 and |length| >= tol) and
+   the lead blocks' own lines (+0x90 on, +0x80 length > tol, +0x88 angle), in the order start boundary / start line / end line / end boundary
+   (FindTangentVector's vector is not read by AddLineToCtourRec). SIDE = op +0x56a (0 / 1, resolved). OP NULL: the bdry lines only */
+void lab_adjust_ctour_ee(LtcCt *part, const uint8_t *op, uint32_t lead, int side, const LabLines *ln, double tol) {
+    if (part->n < 2) return;
+    const uint8_t *e1 = op && op[0x888] ? op + lead : NULL, *e2 = e1 ? e1 + 0xa0 : NULL; double v, t[2], x, y;
+    if (e1 && e1[0x48]) {
+        memcpy(&v, e1 + 0x40, 8);
+        if (v < 0.0) shorten_ctour_rec(part, fabs(v), 1, tol);
+        else { find_tangent(&part->r[1], &part->r[2], 1, t); calc_ext_pt(part, 1, v, rd16(op, 0x568), side, t, tol, &x, &y); part->r[1].x = x; part->r[1].y = y; }
+    }
+    if (e2 && e2[0x48] && part->n >= 2) {
+        memcpy(&v, e2 + 0x40, 8);
+        if (v < 0.0) shorten_ctour_rec(part, fabs(v), 0, tol);
+        else { int n = part->n; find_tangent(&part->r[n - 1], &part->r[n], 0, t); calc_ext_pt(part, 0, v, rd16(op, 0x568), side, t, tol, &x, &y); part->r[n].x = x; part->r[n].y = y; }
+    }
+    if (ln && 0.0 <= ln->entry_ang && fabs(tol) <= fabs(ln->entry_len)) add_line_to_ctour_rec(part, ln->entry_len, ln->entry_ang, 1, tol);
+    for (int k = 0; k < 2; k++) {
+        const uint8_t *e = k ? e2 : e1; double a;
+        if (e && e[0x90] && (memcpy(&v, e + 0x80, 8), tol < v)) { memcpy(&a, e + 0x88, 8); add_line_to_ctour_rec(part, v, a, !k, tol); }
+    }
+    if (ln && 0.0 <= ln->exit_ang && fabs(tol) <= fabs(ln->exit_len)) add_line_to_ctour_rec(part, ln->exit_len, ln->exit_ang, 0, tol);
+}
+/* the groove's call: its lead flags (op +0x14b0 / +0x14f8 / +0x1550 / +0x1598) are refused by the caller */
+void lab_adjust_ctour_rec(LtcCt *part, const LabLines *ln, double tol) { lab_adjust_ctour_ee(part, NULL, 0, 0, ln, tol); }

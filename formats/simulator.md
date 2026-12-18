@@ -326,7 +326,8 @@ Live (wired to cui_verify.c):
 - **Playback:** all 8 bar buttons, the position slider, the Speed slider (0..20), keys S / B / R / N / P / Home / Space /
   Numpad + and -.
 - **Stop Conditions:** the toggle, Operation Change, Tool Change, X / Y / Z Change.
-- **Visibility:** Toolpath, Tool, Stock, Wireframe, Axes.
+- **Visibility:** Toolpath, Tool, Stock, Fixtures (a lathe's, section 14), Wireframe, Axes.
+- **Collision Checking:** the Milling items (section 12) and the Turning ones, Holder and Insert (section 14).
 - **View tab:** Fit, Isometric, Top, Right, Front, Bottom, Left, Back. These run our `view_std` / `view_fit` on the
   camera shared with the main window (ours; Mastercam syncs the view through `UpdateViewFromMcam`).
 - **Mode:** Verify (checked).
@@ -339,7 +340,7 @@ Live (wired to cui_verify.c):
 Greyed, with tips saying "not supported by apprenticeCAM's Verify engine (ours)" or "NOT DECODED":
 - **Backstage:** Save Stock as STL, Help, Print, Options.
 - **Home:** Backplot mode (apprenticeCAM's Backplot is the classic one), Tool Inspection stop,
-  Specify Values, Collision Checking > Turning, Material Cutting, Tool Components, Workpiece / Initial Stock / Fixtures / Gnomon,
+  Specify Values, Material Cutting, Tool Components, Workpiece / Initial Stock / Gnomon,
   Focus x3, Save / Reset to Defaults, Record, Recording Options.
 - **View:** the 2 / 4 viewport modes, Restore default view, Motion Controller, Sync views.
 - **Verify tab:** everything except Analyze > Compare (section 8): Operations, Toolpath, Display, Vectors, the other Analyze
@@ -506,7 +507,8 @@ operations first. An operation that cannot be cut is **left out whole** and name
 
 | left out | found by |
 |---|---|
-| lathe operations | opcode (mccore op_is_lathe 0x1800c6060) or a 1013 record that turns the lathe frame on (NcMotion.spec NCS_LATHE) |
+| a lathe operation whose tool shape is not known, with rotary moves or moves outside the lathe's X-Z plane; the ones that move the part, a chuck, the tailstock or the steady rest (opcodes 214-219, records 900-905) | `lv_unsup` (section 14) |
+| turning, spindle clamping (232) and spindle move (233) **after** a milling operation | their order in the selection (ours: the milling stock cannot go back to the turning engine) |
 | C-axis operations (51-57), wire EDM (op_is_wire 0x1800c76c0), probing (150) | opcode |
 | 5-axis moves | any motion with has_ax (g 11, formats/mx_display.md 3) |
 | rotary-axis moves | the tool change record's +0x80 rotary code, `mcam_nci_rot_type` (formats/mx_display.md 10) |
@@ -520,7 +522,7 @@ operations first. An operation that cannot be cut is **left out whole** and name
 - All left out: a message with the same lines, and no window.
 - Reproduced before the fix (2026-12-10): TUTORIAL #1 TURNING ops 1 + 2 and SWARF 5 AXIS op 1 opened a normal Simulator
   window, "removed 0.00 in3", no word; the two-plane drill part cut 1.28 in3 of nonsense.
-- Scenes: misc_scenes.txt `verify_lathe_refused`, `verify_5ax_refused`, `verify_5ax_mixed`.
+- Scenes: misc_scenes.txt `verify_lathe` (section 14), `verify_5ax_refused`, `verify_5ax_mixed`.
 
 ## 11. The stock (VFY-1 step 3)
 
@@ -533,7 +535,7 @@ operations first. An operation that cannot be cut is **left out whole** and name
 | box in Iso, cylinder, solid, STL | the model the main window shades (`stock_model`, the port of CreateShadedStockModel 0x180158770: cylinder facets within gl_tolerance, the solid's or the STL file's triangles in the stock plane) turned into columns (`vf_stock_mesh`: each column's vertical line crosses the mesh in pairs) |
 | none set | a box around the toolpaths, **ours**; the status line says "stock: a box around the toolpaths (no Stock Setup)" |
 
-- **Set but not usable** (STL file missing or empty, solid gone, a plane that is not a standard one, a lathe group): a box around
+- **Set but not usable** (STL file missing or empty, solid gone, a plane that is not a standard one): a box around
   the toolpaths, and the red bar says so with the reason. Never silently.
 - A model that is not closed: the columns with an odd number of crossings are left out and the bar says how much is missing.
 - No extents at all: mcverifyres 163 "Unable to estimate stock extents.  Please use Stock Setup."
@@ -546,6 +548,7 @@ operations first. An operation that cannot be cut is **left out whole** and name
 - **Checks:** scenes tools/tests/stockplanes_scenes.txt. `st_verify_cyl` (a 10 x 5 slot beside the axis: by hand 1913.2, measured 1912.5),
   `st_verify_cyl_x` (lying: 3305.8 / 3297.8), `st_verify_stl` (500 / 500.00), `st_verify_solid` (a finished part as its own stock: 0
   removed), `st_verify_iso`, `st_verify_nostock`; volumes of cylinders and a turned box in tools/tests/verify_test.sh.
+- A lathe or mill-turn machine group's stock: section 14.
 - NOT DECODED: which group's stock Mastercam takes when the operations are in another group than the active one.
 
 ## 12. Tool collisions (VFY-1 step 4)
@@ -572,7 +575,7 @@ outline on top of the overall length, where Backplot draws it. The colliding par
   deviation** (VFY-2, the user, 2026-12-11: keep ours).
 - **What is not checked is said** in an amber bar (`vf_notes`): tools without holder data, Holder switched off, Shank / Shoulder on
   for a tool without lengths, tools cut as a plain cylinder because their shape is not known.
-- Not live: Turning Holder / Insert, Material Cutting, fixtures, tool against the finished part.
+- Turning Holder / Insert: section 14. Not live: Material Cutting, collisions with fixtures, tool against the finished part.
 - **Checks:** tools/tests/verify_test.sh (holder 1 mm and 0.1 mm in: found; touching, 0.1 mm above, 0.5 mm beside: not; the same
   in the Front plane; shank; rapid). Scenes `verify_holder_crash`, `verify_holder_miss`, `verify_holder_unknown`,
   `verify_stop_collision`. Breaking the rule turns the unit test red: never hitting 9 lines, hitting 1 mm early 3, shank not thinned 2.
@@ -619,3 +622,85 @@ volume by the divergence theorem (closed, faces outward). Scenes `verify_side_pl
 `verify_planes` (+ a Top pocket), `verify_tilted_stored` (AEROSPACE, view 25).
 
 **Backplot** shows these operations through the same planes since 2026-12-11: formats/backplot.md 16.
+## 14. Turning (2026-12-17)
+
+Verify cuts lathe operations from their toolpaths (stored or made here). **The material removal is ours**; what is cut from what, the shapes of the tools,
+the fixtures, the colours and what the part handling steps do are Mastercam's.
+
+| file | what |
+|---|---|
+| viewer/turnsim.c (ours) | the stock as a profile in the Z-X half plane: slabs along Z, each a list of [inner, outer] radius with straight sides. A convex polygon is taken away exactly (faces that cross a cut split the slab). Volumes by cone frustums |
+| viewer/lathe_simtool.c | insert and holder outline of the op's stored tool (lathe_toolgeo.c `LtgIn.more`), the components an op sees (GetPrvOpBdrys) |
+| viewer/lathe_thdsim.c | thread records 200 / 201 as passes: CSimulateThread::MakeThreadPoints 0x180259d90 |
+| viewer/lathe_verify.c | the run: stock per spindle, cuts, clamp / move records, cutoff, what is drawn |
+| viewer/core_ui/cui_verify.c | the window's model: turning first, then the milling engine |
+
+### 14.1 Decoded (mcverify.dll, ubvs.dll, mwsimstreammanager.dll)
+- **Stock and fixtures:** components 0..5 (left / right stock, left / right chuck, tailstock, steady rest) as the first selected operation sees them
+  (FUN_18000f460, FUN_180007600 -> LATHEPROJECTCLASS::GetPrvOpBdrys), turned around the axis (FUN_180008370). Palette colours chuck 109, tailstock 178,
+  steady rest 40. At the start each chuck holds its own stock, closed (FUN_18000fda0).
+- **No lathe stock:** a cylinder along the axis around the toolpaths, diameter = twice the greatest radius (FUN_180029e80, FUN_180028e40).
+  Which moves count is ours (the feeds). The red bar says so.
+- **The insert and the holder both cut** (LatheFluteCut / LatheHolderCut, SetDefaults l.795-803); the holder is checked against the stock
+  (LatheHolderCollCheck), the insert only on a rapid (LatheFluteCollCheck): GetToolbehaviour l.474. Both on by default. They are the menu's Turning Holder
+  and Insert. Tool colours LatheInserterColor #DDBB00, LatheHolderColor #336699.
+- **Part handling** (dispatch FUN_18000fff0): 922 Spindle Clamping (FUN_180010900: close / open, eject the stock, take over the stock), 923 Spindle Move
+  (FUN_180010af0: the chuck, and what it holds while it is closed, move by +0x38, **only in modes 0 and 2**: it returns when (+0x1a & 0xfffd) != 0, so the
+  approaches 3 and 4 move nothing, though the toolpath side FUN_1802114f0 moves the chuck there; decision LV-2); 924 Sync, 925, 926 Turret Park do nothing (FUN_180010d20 / d30 / d40).
+- **Cutoff** (opcode 67, at its end) with op +0xb80 = 1: the pieces that touch no fixture's bounding box go, tolerance half of d = the stock's greatest side / 50
+  (FUN_180024f00 -> FUN_180038e40; VerificationHelper.cs l.476-640). A chuck counts only while it is closed.
+- **Cutoff with +0xb80 = 2 (the part goes to the other spindle): nothing** (FUN_180024f00 is true for 1 alone, and it is the one test before the only call of
+  FUN_180038e40: exports.c l.4071). Both pieces stay one stock; a chuck that holds it moves both (decision LV-3). The toolpath side does hand the piece over
+  (+0xb40 / +0xb44 of the op and the next ones), so the operations after it are out of step with the picture, see 14.6.
+- **Threads:** one turn per lead (FUN_18002bd50).
+
+### 14.2 Ours
+- Chords within 0.001 mm / 0.00004 in; a contact below 0.0025 mm / 0.0001 in is no collision.
+- **Threads are cut as rings one lead apart**, not as a helix (an amber line says so). At one angle of the part the profile is the real one.
+- A cutoff where no chuck, tailstock or steady rest is there: both pieces stay and an amber line says so. Mastercam calls DeleteChunksNotTouching there too, with
+  an empty list (VerificationHelper.cs l.629); the managed wrapper (McamVerification.cs l.8890) hands it as it is to ModuleWorks' native verifier. What that does
+  with it is NOT DECODED (third-party engine, not to be decompiled).
+- **Milling after turning:** the first milling motion turns the stock as it is then into the columns of section 13 (the turned faces keep their cut colours).
+  A round side then shows the grid's steps. The grid has about 80000 columns whatever the bar's proportions (a square box: section 13's diagonal / 400). Turning after milling is refused (section 10).
+- **Operations made or regenerated here:** their entry in the operation list has no record. Verify and Backplot take the tool, the tool plane and the feeds from
+  the record the toolpath was computed from (`CamOp.lrec`). Their moves are the NCI's points (x = lathe Z, y = lathe X); the tool plane's rows 2 and 0
+  turn them into the world (a lower turret's lathe X is -Y). Before, such a groove was shown on the other side and its feeds per revolution as rapids.
+- The tool is a plate of our own thickness (only its outline is decoded); a drill is drawn round.
+- Compare while turning: a grid made for the display.
+
+### 14.3 The moves (viewer/nc_post.c, also Backplot)
+- In a lathe operation's NCI the record tells rapid (0) from feed (1). A feed below 0 is per revolution. Before, the sign of the feed decided: rapids were shown
+  as feeds and feeds as rapids. The tool change record 1002 has its own offsets there (speed +0x40, feed +0x48, first point +0x58; formats/lathe_nci_records.md 2.2).
+- Feeds per revolution are turned into feeds per minute; at a constant surface speed from the mean radius of the move. The machine's greatest rpm is
+  not looked at (ours), so Feed Time is too short near the centre.
+- Posting lathe operations stays refused (decision P4).
+
+### 14.4 Checks
+- `tools/tests/turnsim_test.sh`: face, OD turn, taper, groove, cutoff, nose radius, L-shaped holder, a thread with finished crests, the mesh; against volumes worked out
+  by hand, each at Z above and below 0, under the sanitizers. A tool 1 % too small fails it.
+- `tools/tests/lathe_verify_test.sh`: the stored toolpaths of five parts. After each operation our stock against **the stock Mastercam stored for that
+  operation**: TUTORIAL #1 and lathe.mcam_8 within 0.00004 in, millturn.mcam_8 within 0.0012 in. tien.mcam finished: every step, groove and thread crest on
+  its drawing. Inserts moved out by 0.02 in / 0.5 mm fail it.
+- The same suite checks TUTORIAL #1's pick-off op by op: where the stock and the chucks are, the number of pieces, the last op's hits (14.6).
+- tien.mcam's stored stocks are not compared whole. Its canned roughs (opcode 202) differ by 0.14 mm at the fillets: that is
+  Mastercam's stored stock, not the toolpath. Mastercam's own stock engine (BOUNDARYCLASS::ArcStretch + DiffB1B2, ported in lathe_bdry.c), run on the same
+  moves, gives exactly its stored stock; its sweep of the insert along an arc leaves 0.14 mm more at the ends of a fillet than the insert really does. After the thread (op 16)
+  Mastercam stored only six grooves, at z -43, -41, -39, -37 and -30, -28; ours has all of them. Root radius (16.6675) and lead (2) are the same, and the
+  root is checked.
+- Scenes: misc_scenes.txt `verify_lathe`, `verify_lathe_tut`, `verify_millturn`, `verify_lathe_cutoff`, `verify_lathe_regen`, `verify_lathe_new`, `verify_mill_after_turn`.
+
+### 14.5 Not done
+Records 900-905 (part / chuck / tailstock / steady rest moves: no sample part); collisions with the chucks, tailstock and steady rest (shown only); C-axis
+operations 51-57; grooving inserts G R P V p u, grooving holders I / F, general holders a / b / X, custom tools.
+
+### 14.6 What that does to TUTORIAL #1 (decisions LV-2, LV-3)
+| op | Verify shows |
+|---|---|
+| 9, 10 Spindle Move (modes 3, 4) | nothing moves. The right chuck stays at its home, away from the bar |
+| 11 Spindle Clamping, take over | the right chuck holds the bar without touching it |
+| 13 Spindle Move (pull, mode 0) | bar and right chuck move by 4.95 |
+| 16 Cutoff | the groove is cut through; one stock, two pieces |
+| 18 Spindle Move (clearance, mode 2) | both pieces move by 22.8167 with the right chuck: the bar leaves the left chuck (which is closed) |
+| 21 Lathe Face on the right spindle | the part is faced where it should be, but the bar is 0.125 in beside it: insert and holder cut 5.30 in3 off the bar's end, one rapid hit, holder collisions |
+
+Where the right chuck is at the end: 27.7667 from its home (the approaches' -27.7667 are missing). No operation is refused.

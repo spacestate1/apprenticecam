@@ -37,6 +37,13 @@ int cam_op_tool_index(const McamFile *f, int op_index) {
     const Tool *t = op_tool(f, o, rd32_(o->raw, o->raw_n, 0x348));
     return t ? (int)(t - f->tools) : -1;
 }
+const Tool *cam_params_tool(const McamFile *f, const CamParams *p) {
+    for (int k = 0; p->tool_slot > 0 && k < f->ntools; k++) if (f->tools[k].slot == p->tool_slot && f->tools[k].num == p->tool_num) return &f->tools[k];
+    const Tool *t = mcam_tool(f, p->tool_num);
+    if (t && (t->dia != p->tool_dia || t->type != p->tool_type))
+        for (int k = 0; k < f->ntools; k++) if (f->tools[k].num == p->tool_num && f->tools[k].dia == p->tool_dia && f->tools[k].type == p->tool_type) return &f->tools[k];
+    return t;
+}
 #include "xt_mesh.h"
 
 static double rdd(const uint8_t *r, uint32_t n, uint32_t o) { double v = 0; if (o + 8 <= n) memcpy(&v, r + o, 8); return v; }
@@ -60,6 +67,7 @@ int cam_fileop_type(const Op *o) {
     case 416: return CAM_ENGRAVE;   /* Engrave (engrave.dll C-hook, viewer/engrave.c) */
     case 64: return CAM_LFACE;      /* Lathe Drill (CLDrillTp, viewer/lathe_finish.c lathe_drill_gen; formats/lathe_thread_drill.md 2) */
     case 60: return CAM_LFACE;      /* Lathe Rough (CLRoughTp, viewer/lathe_rough.c; formats/lathe_rough_*.md) */
+    case 202: return CAM_LFACE;     /* Lathe Canned Rough (CLCanRoughTp, viewer/lathe_rough.c lathe_canrough_gen; formats/lathe_canned_rough.md) */
     case 61: return CAM_LFACE;      /* Lathe Finish (CLFinishTp, viewer/lathe_finish.c; formats/lathe_finish.md): regenerated under the lathe op type, gen_lathe_face dispatches on the record's opcode */
     case 65: return CAM_LFACE;      /* Lathe Point (CLPointTp::bnci_lpoint, cam2d.c gen_lathe_point; formats/lathe_thread_drill.md 3) */
     case 63: return CAM_LFACE;      /* Lathe Thread (CLThreadTp, viewer/lathe_thread.c; formats/lathe_thread_drill.md 1) */
@@ -423,7 +431,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     p->tool_slot = rd32(r, rn, 0x5ac);
     p->post_off = rd8(r, rn, 0x150) != 0;                 /* op +0xe8 "POSTING OFF" (cam2d.h CamParams.post_off) */
     p->hem_ok = cam_hem_opcode(type) != 0 && hem_read(r, rn, &p->hem); p->hem_recn = rn;   /* ISCAR HEM prm_hem (formats/iscar_hem.md 2) */
-    double top = D(0x2e8) + (rd32(r, rn, 0x2f0) ? cz : 0), depth = D(0x1a0);
+    double top = D(0x2e8) + (B(0x2f0) ? cz : 0), depth = D(0x1a0);
     double fin = B(0x1a8) ? cz + depth : depth;
     { int bo = cam_bt_offset(o->opcode); p->bt_eff = bo ? cam_bt_eff(o->opcode, B(bo), D(bo + 8), D(0x888)) : 0; fin -= p->bt_eff; }   /* set_depths */
     /* stock-leave 2026-12-10: set_depths adds the floor stock op +0x820 except for Facing (opcode 0x66), which takes the mccore global
@@ -442,7 +450,9 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     p->clearance = B(0x179) ? clr : (B(0x189) ? ret : top + p->feed_plane);
     if (D(0x378) > 0) p->feed = D(0x378);
     if (D(0x380) > 0) p->plunge_feed = D(0x380);
-    if (rd32(r, rn, 0x390) > 0) p->rpm = rd32(r, rn, 0x390);
+    if (type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL || type == CAM_BLENDMILL || cam_type_is_3d(type) || type == CAM_ENGRAVE || type == CAM_DRILL) p->mc_rrate = D(0x388);   /* the other types: in their blocks. The Tool page of
+                                                                               such a stored op showed a retract rate of 0 (2026-12-17) */
+    if (rd32(r, rn, 0x390) != 0) p->rpm = rd32(r, rn, 0x390);   /* < 0: CCW (M4); a regenerated CCW op took the default speed, CW */
     p->coolant = S16(0x398) == 0x10;   /* regen-consistency 2026-11-19: the op's coolant word (op +0x330, cam_postvals.h PV_COOL_OLD: 8 off, 0x10
                                           flood), which mcam_saveops.c writes from CamParams.coolant; was the tool's (always 0 for a part tool) */
     p->stock_xy = D(0x2e0);
@@ -460,13 +470,15 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
 #define LEADS(ct) do { p->lead_pct = 0; p->lead_on = B(0x8f0); p->lead_xflags = (B(0x928) ? 1 : 0) | (B(0x929) ? 2 : 0) | (B(0x970) ? 4 : 0) | (B(0x971) ? 8 : 0) | (B(0x992) ? 16 : 0) | (B(0x993) ? 32 : 0) | (B(0x92a) ? 64 : 0) | (B(0x972) ? 128 : 0); p->lead_in_on = B(0x8f8); p->lead_out_on = B(0x940); \
         p->lead_in_perp = B(0x8f9); p->lead_out_perp = B(0x941); p->lead_ovl = D(0x988); p->lead_gouge = B(0x991); \
         p->lead_xlen = D(0x948); p->lead_xr = D(0x958); p->lead_xsw = D(0x960); p->lead_xlen_pct = D(0x978); p->lead_xr_pct = D(0x980); \
-        p->lead_sw_rec = B(0x8f0) ? 3 : 2;   /* the sweeps read here: 0 = no arc (cam2d.h) */ \
+        p->lead_sw_rec = 3;   /* the sweeps read here: 0 = no arc (cam2d.h) */ \
         p->mc_lead_dz[0] = D(0x908); p->mc_lead_dz[1] = D(0x920); p->mc_lead_dz[2] = D(0x950); p->mc_lead_dz[3] = D(0x968); \
-        if (B(0x8f0)) { p->lead_len = D(0x900); p->lead_r = D(0x910); p->lead_sw = D(0x918); p->lead_mid = (ct) ? B(0x990) : 1; \
-            p->lead_pct = 1; p->lead_len_pct = D(0x930); p->lead_r_pct = D(0x938); \
+        /* the values also with Lead In/Out off, where nothing uses them (lead_on): the dialog of such an op showed an entry of 0, and switching the \
+           leads on in it made an op without a lead in (2026-12-17) */ \
+        p->lead_len = D(0x900); p->lead_r = D(0x910); p->lead_sw = D(0x918); p->lead_mid = (ct) ? B(0x990) : 1; \
+        p->lead_pct = 1; p->lead_len_pct = D(0x930); p->lead_r_pct = D(0x938); \
+        if (B(0x8f0)) { \
             if (B(0x8f8)) { p->lead_len = p->lead_len_pct * 0.01 * p->tool_dia; p->lead_r = p->lead_r_pct * 0.01 * p->tool_dia; } \
-            if (B(0x940)) { p->lead_xlen = p->lead_xlen_pct * 0.01 * p->tool_dia; p->lead_xr = p->lead_xr_pct * 0.01 * p->tool_dia; } } \
-        else { p->lead_len = 0; p->lead_r = 0; p->lead_mid = 0; } } while (0)
+            if (B(0x940)) { p->lead_xlen = p->lead_xlen_pct * 0.01 * p->tool_dia; p->lead_xr = p->lead_xr_pct * 0.01 * p->tool_dia; } } } while (0)
     if (type == CAM_CONTOUR) {
         int comp = S16(0x5d0), left = B(0x5d2) == 0, off = comp == 4;
         p->roll = B(0x5d3);                              /* CamParams.roll: Mastercam's 1335 = u8 0x5d3 (UpdateLocalOp FUN_180157e30) */
@@ -516,7 +528,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
         p->ct_rmode = S16(0x12c0); p->ct_rang = D(0x12c8); p->ct_rdep = D(0x12d0); p->ct_r1way = B(0x12d8); p->ct_rlin = B(0x12d9);
         p->ct_rtol = D(0x12e0); p->ct_rfinal = B(0x12e8); p->ct_ovl = D(0x988);
         p->ct_omode = S16(0x1408); p->ct_odist = D(0x1410); p->ct_odep = D(0x1418);
-        p->chamfer_w = D(0x1288); p->chamfer_tip = D(0x1290);  /* chamfer width / tip offset (used by type 2) */
+        p->chamfer_w = D(0x1288); p->chamfer_tip = D(0x1290); p->chamfer_dep = D(0x1298);  /* chamfer width / tip offset / ball-bull Depth (type 2; ctour_prm +0x60 / +0x68 / +0x70) */
         /* 3D chamfer (3) on flat chains is a chamfer as 2D chamfer: FUN_180053480 (decomp/mcmill_ctour.c l.9883) tests type 2 or 3; 3D (1)
            cuts as 2D (the contour loop tests only 4 / 6, l.1191-1199); the 3D types' one other use (FUN_180045770 l.6672) is refused by
            gen_contour where it can act; 3D chains are refused there */
@@ -562,7 +574,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
         p->tip_comp = B(0x1268);                             /* u8: HSTDrillTipCompPage::MapToOpEnt 0x180165720 writes one byte */
         p->drill_bt = D(0x1260);                              /* batch 8: breakthrough (op +0x11f8, bnci_drill_depth 0x1800694d0) */
         p->drill_dwell = D(0x1250);                           /* batch 8: dwell (op +0x11e8 = bnci_wr_81's +0x38, decomp mccore) */
-        p->r_plane = D(0x190) + (rd32(r, rn, 0x198) ? top : 0);
+        p->r_plane = D(0x190) + (B(0x198) ? top : 0);
         p->mc_clr_on = B(0x179);                              /* TAP-2: bnci_drill's C (op +0x111) for the per-point heights */
     }
     if (type == CAM_FACE) {
@@ -802,6 +814,7 @@ void cam_params_from_patches(CamParams *p) {
         if (n == 1 && o == 0x1a8) p->dep_inc = b != 0;           /* hf_apply's depth / top flags (gen_contour3d) */
         if (n == 1 && o == 0x2f0) p->top_inc = b != 0;
         if (n == 1 && (o == 0x178 || o == 0x188 || o == 0x198)) { int bit = o == 0x178 ? 1 : o == 0x188 ? 2 : 4; p->ht_inc = b ? p->ht_inc | bit : p->ht_inc & ~bit; }   /* hf_apply */
+        if (n == 1) { if (o == 0x179) p->mc_clr_on = b; else if (o == 0x319) p->mc_clr_end = b; else if (o == 0x189) p->mc_ret_on = b; }   /* as hf_apply, for every type: a Contour / Drill lost them in a reopened project (2026-12-17) */
         if (mc && p->mc_ok && o >= 0x1228 && o + n <= 0x1228 + (int)sizeof p->mc_p) memcpy(p->mc_p + (o - 0x1228), v, n);
         if (t == CAM_FACE) cam_face_mirror(p, o, n, v);
         if (t == CAM_POCKET) {                                 /* params_from_record's pocket rules */
@@ -958,12 +971,13 @@ static int op_from_file_3d(McamFile *f, const Op *o, int op_index, int type, Cam
         snprintf(err, errn, "operation %d: %d chain(s) cannot be rebuilt here (missing geometry); it stays as stored", op_index + 1, lost); return 0; }
     return 1;
 }
-int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t errn) {
+static int op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t errn) {
     memset(op, 0, sizeof *op);
     if (op_index < 0 || op_index >= f->nops) { snprintf(err, errn, "no such operation"); return 0; }
     const Op *o = &f->ops[op_index];
     const uint8_t *r = o->raw; uint32_t rn = o->raw_n;
     int type = cam_fileop_type(o);
+    if (o->opcode == 202 && r && rn >= 0x2938) type = CAM_LFACE;   /* Lathe Canned Rough: its parameters only (core_ui cui_lstored.inc); cam2d.c gen_lathe_face refuses it */
     if (!r) { snprintf(err, errn, "operation %d has no parameter record", op_index + 1); return 0; }
     /* Op 139 Stock Model: mccore CStockModel::Regen -> mckernel TPStockModel::Compute -> tpiftools ComputeMCSweep -> ifsweep.dll + the Interfacial
        DLLs (third party, 16.8 MB, not ported); op 107 Restmill: its rest source is that model, the earlier ops' temp files, or a roughing
@@ -995,7 +1009,7 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
         cam_defaults_base(p, type, f);
         p->tool_num = rd32(r, rn, 0x348); p->tool_dia = 2 * rdd(r, rn, 0x520 + 8); p->tool_type = 0;
         p->feed = rdd(r, rn, 0x378); p->rpm = rd32(r, rn, 0x390);
-        p->file_op_id = o->id; p->tplane = 5; p->cplane = 0; p->wcs = 0; p->tplane_rec_id = rd16(r, rn, 0x5d8 + 0x68);
+        p->file_op_id = o->id; p->lf_stored = o->opcode; p->tplane = 5; p->cplane = 0; p->wcs = 0; p->tplane_rec_id = rd16(r, rn, 0x5d8 + 0x68);
         snprintf(op->name, sizeof op->name, "%s", o->comment);   /* the stored op's own comment (op +6), none = none: decision L-5 */
         return 1;
     }
@@ -1141,6 +1155,25 @@ int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t err
 #undef B
     return 1;
 }
+static void rpatch_set(CamParams *p, int off, const void *v, int n, int height);
+/* ... an op dropped into another machine group here (core_ui cui_opxmach.c): the save's template is the stored record, so the fields that drop
+   changed and no parameter holds go along as record patches: its axis combination (op +0x11b8 / +0x11bc) and the corrections of op_compat.c */
+int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t errn) {
+    if (!op_from_file(f, op_index, op, err, errn)) return 0;
+    const Op *o = &f->ops[op_index];
+    if (!o->xmach || !o->raw || o->raw_n < 0x1228) return 1;
+    rpatch_set(&op->p, 0x1220, o->raw + 0x1220, 4, 0); rpatch_set(&op->p, 0x1224, o->raw + 0x1224, 4, 0);
+    if (o->xmach & 4) {                                /* (its group was moved: OMsetOperationToMachine) */
+        for (int k = 0x160; k < 0x16c; k += 4) rpatch_set(&op->p, k, o->raw + k, 4, 0);
+        snprintf(op->p.nci_name, sizeof op->p.nci_name, "%.260s", (const char *)o->raw + 0x1d8);
+    }
+    if (o->xmach & 2) {
+        static const int B1[] = { 0xa10, 0xb50, 0xba3, 0xc82, 0xc84 };
+        for (int k = 0; k < 5; k++) rpatch_set(&op->p, B1[k], o->raw + B1[k], 1, 0);
+        for (int k = 0; k < 20; k++) rpatch_set(&op->p, 0xb52 + 2 * k, o->raw + 0xb52 + 2 * k, 2, 0);
+    }
+    return 1;
+}
 
 /* Mastercam's operation defaults: the first operation of this type in the shared Mill_MM / Mill_Inch.mcam-defaults
    (the file Mastercam fills a new operation's parameters from), mapped like a stored op. The tool stays the caller's
@@ -1225,6 +1258,22 @@ const uint8_t *cam_default_op_record(int type, int metric, uint32_t *n) {
     }
     *n = o->raw_n; return o->raw;
 }
+int cam_base_type(const CamParams *p) {
+    static const int T[5] = { CAM_DYNAMIC, CAM_AREA, CAM_DYNCONTOUR, CAM_PEEL, CAM_BLENDMILL };
+    return p->hst_base >= 1 && p->hst_base <= 5 && cam_hem_opcode(p->type) == 0x86 ? T[p->hst_base - 1] : p->type;
+}
+const uint8_t *cam_op_base_record(const McamFile *f, const CamParams *p, uint32_t *n, int *stored) {
+    *stored = 0; *n = 0;
+    if (p->file_op_id > 0) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == p->file_op_id && f->ops[i].raw) { *stored = 1; *n = f->ops[i].raw_n; return f->ops[i].raw; }
+    if (p->file_op_id <= 0 && p->src_op_id > 0) {          /* a copy (Paste, a dropped copy, InitOperation's previous op): before 2026-12-17 the engines that read
+                                                               the record took the defaults op's here, so a copy was cut with other values than its source */
+        uint32_t rn; const uint8_t *r = mcam_op_stored_rec(f, p->src_op_id, &rn);
+        if (r && rn >= 0x2938) { Op o; memset(&o, 0, sizeof o); o.raw = (uint8_t *)r; o.raw_n = rn; o.opcode = (int16_t)(r[0x6c] | r[0x6d] << 8);
+            if ((cam_type_is_3d(p->type) ? cam_fileop_type3d(&o) : cam_fileop_type(&o)) == p->type || (o.opcode == 0x86 && cam_hem_opcode(p->type) == 0x86)) {   /* (a 2D High Speed copy given another style: the same record) */
+                *stored = 2; *n = rn; return r; } }
+    }
+    return cam_default_op_record(cam_base_type(p), mcam_is_metric(f), n);
+}
 /* lathe defaults (cam_fileop.h cam_lathe_default_record) - loaded once per unit under cdf_lock */
 static McamFile ldf[2]; static int ldf_tried[2], ldf_ok[2]; static char ldf_path[1100];
 void cam_lathe_defaults_set(const char *path) {
@@ -1297,7 +1346,7 @@ static int dt_find(const Tool *t, const int *ord, int n, int type, double dia, d
     double tol = fabs(CAM_SYS_TOL);
     for (int k = 0; k < n; k++) {
         const Tool *a = &t[ord[k]]; DtInfo d = dt_tool(a);
-        if (a->has_asm_id) {                                         /* (a tool without the TlMgr data: not tested, DT-2) */
+        if (a->has_asm_id || a->xmg) {                               /* (a tool without the TlMgr data: not tested, DT-2) */
             if (!(G > 0 || a->asm_mgroup != 9999)) continue;          /* 0 < +8 || GetMachineGroup != 9999 */
             if (G > 0 && a->tool_mgroup != G) continue;               /* +8 == op_tool_info +0x274 */
         }
@@ -1310,6 +1359,16 @@ static int dt_find(const Tool *t, const int *ord, int n, int type, double dia, d
     }
     return -1;
 }
+/* TlMgr::FindId(op_tool_info, machine group)'s tests of one tool A against the block B (mccore 0x18073f360; below, rule 1) */
+int cam_tool_like(const Tool *a, const uint8_t *B) {
+    int qm = B[0x258] != 0, qt = dt_s(B, 4), qr = dt_s(B, 6), qf = dt_s(B, 0x52); DtInfo d = dt_tool(a);
+    double tol = fabs(CAM_SYS_TOL), qd = dt_d(B, 8), qc = dt_d(B, 0x10), q18 = dt_d(B, 0x18), q20 = dt_d(B, 0x20);
+    if (qm != d.metric || qt != d.type || qr != d.radt || qf != d.flutes) return 0;
+    if (fabs(qd - d.dia) > tol || fabs(qc - d.cr) > tol) return 0;
+    if ((qt == 4 || qt == 5 || qt == 24) && fabs(q18 - d.f18) > tol) return 0;
+    if (qt <= 0x15 && ((0x231000u >> qt) & 1) && fabs(q20 - d.f20) > tol) return 0;
+    return 1;
+}
 int cam_default_tool(const McamFile *f, const Tool *t, int n, int type, int opcode, int32_t G, int *rule) {
     *rule = 0;
     uint32_t rn = 0; const uint8_t *r = cam_default_op_record(type, mcam_is_metric(f), &rn);
@@ -1317,7 +1376,6 @@ int cam_default_tool(const McamFile *f, const Tool *t, int n, int type, int opco
                                                       FindId finds nothing, FUN_18004bcf0 returns at once (tool system +0x120) */
     int *ord = malloc(sizeof *ord * (size_t)n); cam_tool_order(t, n, ord);
     const uint8_t *B = r + 0x348;                  /* the defaults op's op_tool_info (op +0x2e0 = record +0x348) */
-    double tol = fabs(CAM_SYS_TOL);
     /* rule 1. default_ops_get (decomp/mccore_grpsettings.c l.4930-5047): tool system +0x158 (FUN_180a9ae20) = the part's
        TlMgr::FindId(op_tool_info, machine group) (mccore 0x18073f360; asm 0x18073f4e0-0x18073f5b0): the first assembly in
        GetAssemblies order of that machine group (0 = any) whose tool's GetOpToolInfo has the defaults op's IsMetric, type, radius
@@ -1325,17 +1383,11 @@ int cam_default_tool(const McamFile *f, const Tool *t, int n, int type, int opco
        the op's tool block is that tool's (GetOpToolInfo, so op +0x544 = its slot) and InitOperation's slot lookup (tool system
        +0x30 FUN_180a9b380 = TlMgr::IDBySlot) finds it; not found: op +0x544 = the part's lowest free mill slot (+0x250 ->
        PartToolMgr +0x78 FUN_180ab35c0), which IDBySlot cannot find */
-    int qm = B[0x258] != 0, qt = dt_s(B, 4), qr = dt_s(B, 6), qf = dt_s(B, 0x52);
-    double qd = dt_d(B, 8), qc = dt_d(B, 0x10), q18 = dt_d(B, 0x18), q20 = dt_d(B, 0x20);
-    int pick = -1;
+    int pick = -1; double qd = dt_d(B, 8), qc = dt_d(B, 0x10);
     for (int k = 0; k < n && pick < 0; k++) {
-        const Tool *a = &t[ord[k]]; DtInfo d = dt_tool(a);
-        if (G != 0 && a->has_asm_id && a->asm_mgroup != G) continue;
-        if (qm != d.metric || qt != d.type || qr != d.radt || qf != d.flutes) continue;
-        if (fabs(qd - d.dia) > tol || fabs(qc - d.cr) > tol) continue;
-        if ((qt == 4 || qt == 5 || qt == 24) && fabs(q18 - d.f18) > tol) continue;
-        if (qt <= 0x15 && ((0x231000u >> qt) & 1) && fabs(q20 - d.f20) > tol) continue;
-        pick = ord[k];
+        const Tool *a = &t[ord[k]];
+        if (G != 0 && (a->has_asm_id || a->xmg) && a->asm_mgroup != G) continue;
+        if (cam_tool_like(a, B)) pick = ord[k];
     }
     if (pick >= 0) { *rule = 1; free(ord); return pick; }
     /* rule 2. FUN_18004bcf0: the search by type (by opcode), the defaults op's D (+0x2e8) and corner radius (+0x2f0), the machine
@@ -1358,7 +1410,7 @@ int cam_default_tool_fit(const Tool *t, int n, int32_t G, int need_mill, int nee
     int pick = -1;
     for (int k = 0; k < n && pick < 0; k++) {
         const Tool *a = &t[ord[k]];
-        if (G > 0 && a->has_asm_id && a->asm_mgroup != G) continue;
+        if (G > 0 && (a->has_asm_id || a->xmg) && a->asm_mgroup != G) continue;
         if (need_mill && !tool_is_mill(a->type)) continue;
         if (need_drill && !tool_is_drill(a->type)) continue;
         pick = ord[k];

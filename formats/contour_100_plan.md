@@ -485,8 +485,56 @@ tip diameter / 2 - D/2 (l.1101-1115) = chamfer_geometry's R - D/2. Wear / Revers
 R - D/2 (the path lies on the other side of the chain; the control adds the radius back); the cc codes as the 2D contour (pass_cc_tag).
 Optimize cutter comp in control 2144 is live for 2D chamfer too (FUN_180158ac0: Control and type 2D / 2D chamfer / Ramp / Remachining).
 cam2d.c gen_contour, cui_opdlg.c pf_cc_ok. Behind MCAM_CUTTER_COMP=1 as the 2D contour (user decisions Q29 / B7-4); the LinuxCNC post
-keeps refusing Wear / Reverse wear (Q29). Scenes rt_comp_chamfer / _wear / _opt. (Not touched: 2D chamfer with compensation Off cuts on
-the chain here, where FUN_18005b340 l.1643-1655 would still add dVar39 - no stored op has it, left as it was.)
+keeps refusing Wear / Reverse wear (Q29). Scenes rt_comp_chamfer / _wear / _opt. (Compensation Off: see the next paragraph - fixed
+2026-12-17.)
+
+**2D chamfer: 1:1 check (2026-12-17, branch chamfer-check).** Stored 2D chamfer ops (record 0x1308 = 2; scan of the 17 user parts,
+local/test-parts mill-downloaded / mastercam-samples / emastercam-training-all, 1387 files, 18 unreadable): 16, all in the user parts
+(test-cube-10mm 3 / 4, BRACKET4 and bracket4-dashed 11 / 12 / 20 / 21, buckle-v9-back 1, buckle-v10-back 1, buckle-v11 / v12 20 / 21);
+none in the sample corpus, no type 3. All: chamfer mill T10 D4 45 deg, compensation Computer, no wall stock, no multi passes; 14 with
+depth cuts on (one level: w / tan a below the max step), 2 with leads, buckle-v11 / v12 op 21 with a tab. `tab_nci_cmp.py --dedup` and
+`--writer`: **16 / 16 exact** (kind + XYZ, feeds 0 differ); sampled oracle (ORACLE_FILEOP=1 ORACLE_STEP=0.01) max 0.006 mm both ways
+(the sampling of arc records). Ported from FUN_18005b340 (decomp/mcmill_ctour.c) where ours differed (no stored op exercises these;
+`tools/tests/chamfer_formula_test.py` pins them on patched copies of test-cube op 3):
+- compensation Off: not cc_in_computer, so the pass offset is dVar39 = tip offset x tan a + dt / 2 - D / 2 (+ wall stock + multipass
+  spacings, l.1643-1672), and FUN_180051990 offsets the chain by it on the side op +0x56a (record 0x5d2, 'L' / 'R' DAT_1804f16f8,
+  decomp/mcmill_all.c l.62049-62052) whatever the compensation type - only a zero offset is skipped (l.56089-56137; param_16 = the
+  type is read only for Control's optimize and the zero-offset ok). Ours cut on the chain. Now: the tool centre D / 2 - R_eff on the
+  other side of the chain from 0x5d2 (R_eff = dt / 2 + tip x tan a): the chain is taken as the path the control would compensate.
+  Needs the chain directions (side_rel); cam_cli --comp-type off now keeps --comp's 0x5d2 against the chain direction.
+- depth cuts: calc_depth_cuts gets the bottom top_of_stock - w / tan a (dVar40 = top_of_stock - local_11c8, l.1519-1537), so its
+  range is w / tan a, and the levels count up from the tip depth (l.1540-1549). Ours cut one level always. The 14 stored ops with
+  depth cuts on have w / tan a <= the max step: one level, as stored.
+- Multi Passes: the chamfer offset adds the rough / finish spacings as the 2D contour (l.1656-1660); ours dropped the finish passes.
+- width: wider than (D - dt) / 2 - tan a x tip offset is set to that maximum, written back to ctour_prm +0x60 (record 0x1288) with
+  warning 0x934 (mcmillres 2356 "Warning - tool too small to create chamfer.  Chamfer width will be maximum possible with this tool.",
+  l.1103-1109); ours refused the op.
+- tool types (op +0x2e4): 2 / 3 / 9 / 12 / 13 / 17 / 21 (mask 0x22320c, l.984); angle as stored for 12 / 13 / 17 / 21 (mask 0x223000),
+  halved for 2 / 3 / 9 (l.1090-1098; ours halved all but 12); 11 / 19 (ball / bull) take the corner-radius chamfer (l.1140-1170,
+  ported 2026-12-17 under CHAMF-1): aa_ints (mccore, decomp/mccore_inters.c l.1813-1880) of the circles of radius op +0x2f0 (record
+  0x358) about (-w, 0) and (0, -Depth ctour_prm +0x70 = record 0x1298); the higher point (x, y), none or a coordinate below -tol:
+  warning 0x935 (mcmillres 2357 "Warning - tool corner radius too small to create chamfer") and the op fails; dVar39 = x - rc,
+  local_11f0 = y (- rc with tip comp 0x1231), the depth cuts' range local_11c8 = the Depth. Record 0x1298 read / saved / on page 2996
+  (25140), cam_cli --chamfer-depth; any other type: warning 0x936 (mcmillres 2358
+  "Warning - invalid tool type for chamfer. Use chamfer, spherical or bull mill.") and the op fails, as ours now. Tip diameter: the
+  tool's old-tool block +0x3f8 for 12 / 13 / 17 / 21 (local_e48[0x7f]; cam2d.c cam_params_from_tool now copies it for 13 / 17 / 21 too),
+  +0x408 for 2 / 3 / 9 (local_e48[0x81]): local_e48 is the main tool's tp_tool (vtable +0x98 into local_7a8, 0x698 bytes, l.1032-
+  1070) and TlToolDrill::SetToOldTool (the class of 2 / 3 / 9) writes +0x408 = 0 (decomp/mccore_tooladd.c l.10286): tip diameter 0
+  (ported 2026-12-17).
+- the Cut page (2938): Stock to leave on walls 927 live for 2D chamfer (FUN_180158ac0, decomp/mcmill_all.c l.241375-241470, enables
+  only 0x4c7 / 0x860 / 0x4ba / 0x4bb, never 0x39f; the pass adds op +0x278 = record 0x2e0 for every type, l.1663-1672); Depth Cuts /
+  Tabs pages no longer greyed for 2D chamfer (ours had; the loop runs them for the chamfer). The chamfer child 2996
+  (HSTContourChamferPage MapToDlg FUN_180156db0, l.240170-240200): tip offset 1702 / 1796 shown for a pointed tool, Depth 25140 / 1798
+  for a Ball / Bull Endmill (ShowWindow), the bitmap 0x6546 ball / 0x6548 bull / 0x6547 other; width min nc_tol, tip offset min 0
+  (MCReal bounds, ported under CHAMF-1: width / depth min nc_tol, tip offset min 0, no maximum; ours clamped 0.01..50 / 0..20). Ours'
+  "Tool tip diameter" edit and preview line on 2996 removed (CHAMF-1: Mastercam has neither, the tip diameter is the tool's).
+- the save: a chamfer's depth cuts (0x868 / 0x870) are counted over w / tan a (mcam_saveops.c; the reader puts the top at the final
+  Z, so top - final was 0 and a new op's depth cuts were saved off).
+- the NCI save: the NS-4 gate is lifted for type 2 (nci_save.md 7.6: the 16 stored ops save the same moves, section blocks 26 / 26,
+  z bit-equal after computing tan(a x 0.01745329251994329) in l.1100-1114's order).
+Not 1:1 yet (no corpus op, formula-checked only): ball / bull chamfer and the drill types (chamfer_formula_test.py new-op cases);
+3D chamfer (type 3) stays gated / unchecked. When no tool assembly is found (l.1024-1028) Mastercam uses the angle unhalved and tip 0:
+ours always has the op's tool.
 
 **Multi Passes spindle speed override (done: decoded to write nothing).** The contour loop swaps op +0x328 for the finish passes
 (FUN_18005b340 l.1744-1748, restored l.1843-1845; the depth writer FUN_180045770 l.6968-6973 / 6193-6197). In the pass writer

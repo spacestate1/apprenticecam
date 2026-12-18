@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -31,6 +32,7 @@
 extern "C" {
 #include "mcam_load.h"
 #include "sld_ops.h"
+#include "mcsurf.h"
 #include "xt_mesh.h"
 #include "occt_mesh.h"
 #include "sld_names.h"
@@ -50,6 +52,7 @@ int find_ent(const McamFile *F, uint64_t eptr) {
 /* an entity's reference as a record stores it: its eptr, or (made here) its session token */
 uint64_t ent_ref(const McamFile *F, int64_t v) { return v >= 0 && v < F->nents ? (F->ents[v].eptr ? (uint64_t)F->ents[v].eptr : (1ull << 62) | (uint64_t)v) : 0; }
 void sample(const OcsSeg &s, double u, double p[3]) {
+    if (s.type == 3) { double o[3][3]; mcs_eval_nurbs(s.nb, 0, s.t0 + (s.t1 - s.t0) * u, o); for (int k = 0; k < 3; k++) p[k] = o[0][k]; return; }
     if (s.type == 1) { for (int k = 0; k < 3; k++) p[k] = s.p0[k] + (s.p1[k] - s.p0[k]) * u; return; }
     double t = s.t0 + (s.t1 - s.t0) * u, Y[3] = { s.ax[1] * s.xd[2] - s.ax[2] * s.xd[1], s.ax[2] * s.xd[0] - s.ax[0] * s.xd[2], s.ax[0] * s.xd[1] - s.ax[1] * s.xd[0] };
     for (int k = 0; k < 3; k++) p[k] = s.c[k] + s.r * (cos(t) * s.xd[k] + sin(t) * Y[k]);
@@ -63,9 +66,11 @@ bool inside(const std::vector<double> &poly, double x, double y) {
     return in;
 }
 /* the kinds whose ref1 is a chain entity's eptr (solid_history.md 3.2: 1, 4 / 5 / 6 / 0x12, 0x1f / 0x20 / 0x21 / 0x2b, and the profile kinds 2 / 3 / 0x10) */
-/* + the revolve's (FUN_180039730 mode 1, 7.11): 7 / 8 / 9 / 0x11 (profile edges) and 0x22 / 0x23 / 0x24 / 0x2c (swept faces), ref1 = the entity */
+/* + the revolve's (FUN_180039730 mode 1, 7.11): 7 / 8 / 9 / 0x11 (profile edges) and 0x22 / 0x23 / 0x24 / 0x2c (swept faces), ref1 = the entity;
+   the sweep's (FUN_1800fa300): 0xa / 0xb / 0xc (the section edges' copies) and 0x25 / 0x26 / 0x27 (side faces) */
 bool entref(uint32_t kind) { uint32_t b = kind & 0x7ffffff; return b == 1 || b == 4 || b == 0x1f || b == 5 || b == 6 || b == 0x12 || b == 0x20 || b == 0x21 || b == 0x2b || b == 2 || b == 3 || b == 0x10
-                                                         || b == 7 || b == 8 || b == 9 || b == 0x11 || b == 0x22 || b == 0x23 || b == 0x24 || b == 0x2c; }
+                                                         || b == 7 || b == 8 || b == 9 || b == 0x11 || b == 0x22 || b == 0x23 || b == 0x24 || b == 0x2c
+                                                         || b == 0xa || b == 0xb || b == 0xc || b == 0x25 || b == 0x26 || b == 0x27; }
 }
 
 struct SldNames {
@@ -87,6 +92,7 @@ struct SldNames {
     std::string sig_stored(uint64_t id, int depth);
     std::string sig_entry(const SldEptr *e, int depth);
     std::string sig_replay(int rec, int depth);
+    std::vector<uint64_t> rec_ids();                                     /* per record of BODY the stored id of the op list entry it is (0 = in no list) */
     std::unordered_map<uint64_t, int> eidx;                              /* find_ent's answer per eptr (the first entity), made once */
     int find(uint64_t eptr);
 };
@@ -106,7 +112,8 @@ std::string SldNames::sig_entry(const SldEptr *e, int depth) {
         for (SldNames *T : tools) if (T->byid.count(r)) return depth > 64 ? std::string("R?") : T->sig_stored(r, depth + 1);   /* a tool solid's record (7.15) */
         snprintf(t, sizeof t, "V%llx", (unsigned long long)r); return t;
     };
-    a = one(e->ref1); b = entref(e->kind) ? (e->ref2 ? one(e->ref2) : std::string("0")) : one(e->ref2);
+    a = one(e->ref1); b = entref(e->kind) ? std::string("0") : one(e->ref2);
+    if (entref(e->kind) && e->ref2) { char t[40]; snprintf(t, sizeof t, "V%llx", (unsigned long long)e->ref2); b = t; }   /* a spline's piece number (FUN_180038be0) */
     if (b < a) std::swap(a, b);                            /* two-ref kinds in either order (FUN_18002abd0) */
     return h + a + "," + b + ")";
 }
@@ -134,6 +141,19 @@ std::string SldNames::sig_replay(int rec, int depth) {
     std::string a = one(r->r1t, r->r1), b = one(r->r2t, r->r2);
     if (b < a) std::swap(a, b);
     std::string s = h + a + "," + b + ")"; rsig[rec] = s; return s;
+}
+
+/* a replay whose names equal the stored ones: each op's stored entries paired with its replayed records by content, the k-th of a content with the
+   k-th (FUN_1802645c0, as sld_names_rewrite pairs them) */
+std::vector<uint64_t> SldNames::rec_ids() {
+    std::vector<uint64_t> id((size_t)std::max(ocs_nrecs(body), 1), 0);
+    for (size_t j = 0; j < replayed.size(); j++) { const SldOp &op = ops[replayed[j]];
+        for (int l = 0; l < 2; l++) {
+            const int *ix; int m = ocs_op_list(body, (int)j, l, &ix); int sn = l == 0 ? op.n1 : op.n2; const SldEptr *se = l == 0 ? op.e1 : op.e2;
+            std::unordered_map<std::string, std::vector<uint64_t>> by; for (int i = sn - 1; i >= 0; i--) by[sig_entry(&se[i], 0)].push_back(se[i].id);
+            for (int q = 0; q < m; q++) { auto it = by.find(sig_replay(ix[q], 0)); if (it == by.end() || it->second.empty()) continue; if (ix[q] >= 0 && !id[ix[q]]) id[ix[q]] = it->second.back(); it->second.pop_back(); }
+        } }
+    return id;
 }
 
 /* a stored McSldEntOp pick on the current replayed body: the record's entity (FUN_180274280 after the replay's content match), several with its name:
@@ -257,6 +277,47 @@ static OcsBody *replay_more(SldNames *N, const SldOp &op, std::string &w) {
     if (!ocs_draft2(N->body, &p, F2.data(), (int)F2.size(), d.angle * M_PI / 180.0, &out, err, sizeof err)) { w = std::string("the draft failed (") + err + ")"; return nullptr; }
     return out;
 }
+/* an op's closed chains as groups: each outer loop and its holes nested in the plane of the first chain (ours: the plane by Newell's normal of the chain
+   points). L / GCH hold what G points to */
+static bool closed_groups(SldNames *N, const SldOp &op, std::vector<Loop> &L, std::vector<std::vector<OcsChain>> &gch, std::vector<OcsGroup> &G, std::string &w) {
+    const McamFile *F = N->F; std::vector<std::vector<OcsSeg>> S(op.nch); std::vector<std::vector<double>> P3(op.nch);
+    for (int c = 0; c < op.nch; c++) {
+        for (int e = 0; e < op.cnt[c]; e++) {
+            int i = find_ent(F, op.ent[c][e]); OcsSeg sg;
+            if (i < 0 || !ocs_seg_of_ent(&F->ents[i], op.rev[c][e], i, &sg)) { w = "a chain entity is not in the part / not a line or arc"; return false; }
+            S[c].push_back(sg);
+        }
+        for (auto &sg : S[c]) for (int q = 0; q < 16; q++) { double pt[3]; sample(sg, sg.rev ? 1 - q / 16.0 : q / 16.0, pt); for (int k = 0; k < 3; k++) P3[c].push_back(pt[k]); }
+    }
+    if (op.nch < 1) { w = "no chain"; return false; }
+    double n[3] = { 0, 0, 0 }; const std::vector<double> &Q = P3[0]; size_t m = Q.size() / 3;
+    for (size_t i = 0; i < m; i++) { size_t j = (i + 1) % m; const double *a = &Q[3 * i], *b = &Q[3 * j];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]); }
+    double nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]); if (nl < 1e-12) { w = "the profile is not planar / closed"; return false; }
+    for (double &v : n) v /= nl;
+    double u[3] = { 1, 0, 0 }; if (std::abs(n[0]) > 0.9) { u[0] = 0; u[1] = 1; }
+    double d = u[0] * n[0] + u[1] * n[1] + u[2] * n[2]; for (int k = 0; k < 3; k++) u[k] -= d * n[k];
+    double ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); for (double &x : u) x /= ul;
+    double v[3] = { n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0] };
+    L.resize(op.nch);
+    for (int c = 0; c < op.nch; c++) {
+        L[c].s = S[c];
+        for (size_t i = 0; i < P3[c].size() / 3; i++) { const double *q = &P3[c][3 * i]; L[c].poly.push_back(q[0] * u[0] + q[1] * u[1] + q[2] * u[2]); L[c].poly.push_back(q[0] * v[0] + q[1] * v[1] + q[2] * v[2]); }
+        double ar = 0; size_t mm = L[c].poly.size() / 2; for (size_t i = 0; i < mm; i++) { size_t j = (i + 1) % mm; ar += L[c].poly[2 * i] * L[c].poly[2 * j + 1] - L[c].poly[2 * j] * L[c].poly[2 * i + 1]; }
+        L[c].area = std::abs(ar / 2);
+    }
+    for (int i = 0; i < op.nch; i++) { double best = 1e300;
+        for (int j = 0; j < op.nch; j++) if (i != j && L[j].area > L[i].area && inside(L[j].poly, L[i].poly[0], L[i].poly[1]) && L[j].area < best) { best = L[j].area; L[i].parent = j; } }
+    for (auto &l : L) { int dd = 0; for (int q = l.parent; q >= 0; q = L[q].parent) dd++; l.depth = dd; }
+    for (int i = 0; i < op.nch; i++) {
+        if (L[i].depth % 2) continue;
+        std::vector<OcsChain> chs; chs.push_back({ L[i].s.data(), (int)L[i].s.size(), 1 });
+        for (int j = 0; j < op.nch; j++) if (L[j].parent == i && L[j].depth % 2) chs.push_back({ L[j].s.data(), (int)L[j].s.size(), 1 });
+        gch.push_back(chs); OcsGroup g; g.ch = nullptr; g.nch = (int)chs.size(); for (int q = 0; q < 3; q++) g.dir[q] = n[q]; G.push_back(g);
+    }
+    for (size_t i = 0; i < G.size(); i++) G[i].ch = gch[i].data();
+    return true;
+}
 /* sld-names2 (formats/surface_selection.md 7.11): a SldRevolveOp (types 5 Create / 3 Cut / 4 Boss) on ocs_extrude's revolve. SLD_REVOLVE_PARAMS as
    stored (measured on the corpus' 30 revolves against their chains): +0x10 the axis line's eptr, +0x18 the pick parameter on it (FUN_180111cb0: the
    axis runs from the end nearest the pick, >= 0.5 from its second end), +0x20 / +0x28 start / end angle (radians), +0x40 / +0x48 the thin
@@ -275,43 +336,7 @@ static OcsBody *replay_revolve(SldNames *N, const SldOp &op, std::string &w) {
     int ai = find_ent(F, axe);
     if (ai < 0 || F->ents[ai].type != E_LINE) { w = "the revolve's axis is not a line of the part"; return nullptr; }
     const Ent &A = F->ents[ai];
-    std::vector<std::vector<OcsSeg>> S(op.nch); std::vector<std::vector<double>> P3(op.nch);
-    for (int c = 0; c < op.nch; c++) {
-        for (int e = 0; e < op.cnt[c]; e++) {
-            int i = find_ent(F, op.ent[c][e]); OcsSeg sg;
-            if (i < 0 || !ocs_seg_of_ent(&F->ents[i], op.rev[c][e], i, &sg)) { w = "a chain entity is not in the part / not a line or arc"; return nullptr; }
-            S[c].push_back(sg);
-        }
-        for (auto &sg : S[c]) for (int q = 0; q < 16; q++) { double pt[3]; sample(sg, sg.rev ? 1 - q / 16.0 : q / 16.0, pt); for (int k = 0; k < 3; k++) P3[c].push_back(pt[k]); }
-    }
-    if (op.nch < 1) { w = "no chain"; return nullptr; }
-    double n[3] = { 0, 0, 0 }; const std::vector<double> &Q = P3[0]; size_t m = Q.size() / 3;
-    for (size_t i = 0; i < m; i++) { size_t j = (i + 1) % m; const double *a = &Q[3 * i], *b = &Q[3 * j];
-        n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]); }
-    double nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]); if (nl < 1e-12) { w = "the profile is not planar / closed"; return nullptr; }
-    for (double &v : n) v /= nl;
-    double u[3] = { 1, 0, 0 }; if (std::abs(n[0]) > 0.9) { u[0] = 0; u[1] = 1; }
-    double d = u[0] * n[0] + u[1] * n[1] + u[2] * n[2]; for (int k = 0; k < 3; k++) u[k] -= d * n[k];
-    double ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); for (double &x : u) x /= ul;
-    double v[3] = { n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0] };
-    std::vector<Loop> L(op.nch);
-    for (int c = 0; c < op.nch; c++) {
-        L[c].s = S[c];
-        for (size_t i = 0; i < P3[c].size() / 3; i++) { const double *q = &P3[c][3 * i]; L[c].poly.push_back(q[0] * u[0] + q[1] * u[1] + q[2] * u[2]); L[c].poly.push_back(q[0] * v[0] + q[1] * v[1] + q[2] * v[2]); }
-        double ar = 0; size_t mm = L[c].poly.size() / 2; for (size_t i = 0; i < mm; i++) { size_t j = (i + 1) % mm; ar += L[c].poly[2 * i] * L[c].poly[2 * j + 1] - L[c].poly[2 * j] * L[c].poly[2 * i + 1]; }
-        L[c].area = std::abs(ar / 2);
-    }
-    for (int i = 0; i < op.nch; i++) { double best = 1e300;
-        for (int j = 0; j < op.nch; j++) if (i != j && L[j].area > L[i].area && inside(L[j].poly, L[i].poly[0], L[i].poly[1]) && L[j].area < best) { best = L[j].area; L[i].parent = j; } }
-    for (auto &l : L) { int dd = 0; for (int q = l.parent; q >= 0; q = L[q].parent) dd++; l.depth = dd; }
-    std::vector<std::vector<OcsChain>> gch; std::vector<OcsGroup> G;
-    for (int i = 0; i < op.nch; i++) {
-        if (L[i].depth % 2) continue;
-        std::vector<OcsChain> chs; chs.push_back({ L[i].s.data(), (int)L[i].s.size(), 1 });
-        for (int j = 0; j < op.nch; j++) if (L[j].parent == i && L[j].depth % 2) chs.push_back({ L[j].s.data(), (int)L[j].s.size(), 1 });
-        gch.push_back(chs); OcsGroup g; g.ch = nullptr; g.nch = (int)chs.size(); for (int q = 0; q < 3; q++) g.dir[q] = n[q]; G.push_back(g);
-    }
-    for (size_t i = 0; i < G.size(); i++) G[i].ch = gch[i].data();
+    std::vector<Loop> L; std::vector<std::vector<OcsChain>> gch; std::vector<OcsGroup> G; if (!closed_groups(N, op, L, gch, G, w)) return nullptr;
     OcsParams p; memset(&p, 0, sizeof p);
     p.type = op.type == 5 ? 0 : op.type == 3 ? 1 : 2; p.single = 1; p.rev = 1;
     double P0[3] = { A.a.x, A.a.y, A.a.z }, P1[3] = { A.b.x, A.b.y, A.b.z };
@@ -319,6 +344,36 @@ static OcsBody *replay_revolve(SldNames *N, const SldOp &op, std::string &w) {
     for (int k = 0; k < 3; k++) { p.rax[k] = P0[k]; p.rax[3 + k] = P1[k]; }
     p.ra0 = a0 * 180 / M_PI; p.ra1 = a1 * 180 / M_PI;
     if (p.type != 0 && !N->body) { w = "a revolve cut / boss with no body before it"; return nullptr; }
+    OcsBody **out = nullptr; int nout = 0, eid, ecap; char err[256] = "";
+    if (!ocs_extrude(p.type == 0 ? nullptr : N->body, G.data(), (int)G.size(), &p, mc_systol.tol, mcam_is_metric(F), &out, &nout, &eid, &ecap, err, sizeof err) || nout != 1) {
+        for (int i = 0; i < nout; i++) ocs_unref(out[i]); free(out);
+        w = std::string("the replay failed (") + (nout > 1 ? "several bodies" : err) + ")"; return nullptr; }
+    OcsBody *r = out[0]; free(out); return r;
+}
+/* a Sweep / Sweep Cut / Sweep Boss (types 8 / 6 / 7, SldSweepOpV8; formats/solid_sweep.md): the section chains, the path's entities in order (op +0xe8), the first
+   one's direction (+0xf4 = CHAIN_ENT +0x18: 1 = from its end to its start, as the chains' own), the others' by connecting to the one before. The
+   path is closed when its ends meet (CHAIN +8). A spline path (FUN_1800f9680, PORT 5 AXIS) is not replayed */
+static OcsBody *replay_sweep(SldNames *N, const SldOp &op, std::string &w) {
+    const McamFile *F = N->F; std::vector<Loop> L; std::vector<std::vector<OcsChain>> gch; std::vector<OcsGroup> G;
+    if (!closed_groups(N, op, L, gch, G, w)) return nullptr;
+    std::vector<OcsSeg> P; double e0[3] = { 0, 0, 0 }, e1[3] = { 0, 0, 0 };
+    auto dist = [](const double *a, const double *b) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); };
+    double tol = 10 * mc_systol.tol;
+    for (int i = 0; i < op.npath; i++) {
+        int k = N->find(op.path[i]); OcsSeg sg;
+        if (k < 0) { w = "a path entity is not in the part"; return nullptr; }
+        if (F->ents[k].type != E_LINE && F->ents[k].type != E_ARC) { w = "its path runs along a spline (not replayed here: only lines and arcs)"; return nullptr; }
+        int rev = i == 0 ? op.path0 == 1 : 0;
+        if (!ocs_seg_of_ent(&F->ents[k], rev, k, &sg)) { w = "a path entity is not a line or arc"; return nullptr; }
+        double a[3], b[3]; sample(sg, rev ? 1 : 0, a); sample(sg, rev ? 0 : 1, b);
+        if (i && dist(a, e1) > tol) { if (dist(b, e1) > tol || !ocs_seg_of_ent(&F->ents[k], 1, k, &sg)) { w = "its path is not connected"; return nullptr; } std::swap(a, b); }
+        if (i == 0) memcpy(e0, a, sizeof e0);
+        memcpy(e1, b, sizeof e1); P.push_back(sg);
+    }
+    if (P.empty()) { w = "no path"; return nullptr; }
+    OcsChain path = { P.data(), (int)P.size(), dist(e0, e1) <= tol };
+    OcsParams p; memset(&p, 0, sizeof p); p.type = op.type == SLD_OP_SWEEP ? 0 : op.type == SLD_OP_SWEEP_CUT ? 1 : 2; p.single = 1; p.sweep = 1; p.path = &path;
+    if (p.type != 0 && !N->body) { w = "a sweep cut / boss with no body before it"; return nullptr; }
     OcsBody **out = nullptr; int nout = 0, eid, ecap; char err[256] = "";
     if (!ocs_extrude(p.type == 0 ? nullptr : N->body, G.data(), (int)G.size(), &p, mc_systol.tol, mcam_is_metric(F), &out, &nout, &eid, &ecap, err, sizeof err) || nout != 1) {
         for (int i = 0; i < nout; i++) ocs_unref(out[i]); free(out);
@@ -396,8 +451,10 @@ std::string hc_key(SldNames *N, const SldOp &op, int parent) {
     hc_put(k, &parent, 4); hc_put(k, &m, 4); hc_put(k, &fzi, 4); hc_put(k, &mc_systol.tol, 8); hc_put(k, &op.type, 4); hc_put(k, &op.cls, 4); hc_put(k, &n, sizeof n); hc_put(k, b, n); free(b);
     auto ent = [&](int i) { hc_put(k, &i, 4); if (i < 0) return; const Ent &e = F->ents[i];
         hc_put(k, &e.type, sizeof e.type); hc_put(k, &e.a, sizeof e.a); hc_put(k, &e.b, sizeof e.b); hc_put(k, &e.c, sizeof e.c); hc_put(k, &e.r, sizeof e.r);
-        hc_put(k, &e.a0, sizeof e.a0); hc_put(k, &e.sw, sizeof e.sw); hc_put(k, &e.vw, sizeof e.vw); hc_put(k, e.vm, sizeof e.vm); };
-    if (op.cls == SLD_CLS_EXTRUDE || op.cls == SLD_CLS_REVOLVE) for (int q = 0; q < op.nch; q++) for (int e = 0; e < op.cnt[q]; e++) ent(N->find(op.ent[q][e]));
+        hc_put(k, &e.a0, sizeof e.a0); hc_put(k, &e.sw, sizeof e.sw); hc_put(k, &e.vw, sizeof e.vw); hc_put(k, e.vm, sizeof e.vm);
+        if (e.type == E_SPLINE && e.crv >= 0 && e.crv < F->ncrvs && F->crvs[e.crv].n > 0x68) hc_put(k, F->crvs[e.crv].rec + 0x68, F->crvs[e.crv].n - 0x68); };
+    if (op.cls == SLD_CLS_EXTRUDE || op.cls == SLD_CLS_REVOLVE || op.cls == SLD_CLS_SWEEP) for (int q = 0; q < op.nch; q++) for (int e = 0; e < op.cnt[q]; e++) ent(N->find(op.ent[q][e]));
+    if (op.cls == SLD_CLS_SWEEP) for (int q = 0; q < op.npath; q++) ent(N->find(op.path[q]));
     if (op.cls == SLD_CLS_REVOLVE) { uint64_t ax; memcpy(&ax, op.RP + 0x10, 8); ent(N->find(ax)); }
     for (int i = 0; i < op.na; i++) { k += op.ida[i] ? N->sig_stored(op.ida[i], 0) : "0"; k += ';'; }
     for (int i = 0; i < op.nb; i++) { k += op.idb[i] ? N->sig_stored(op.idb[i], 0) : "0"; k += ';'; }
@@ -419,6 +476,87 @@ int hc_set(const std::string &k, const OcsBody *b) {      /* called right after 
     int id = hc_next++; hc[k] = { c, id, ++hc_tick }; return id;
 }
 }
+/* an Extrude / Cut / Boss op's chains as the kernel's groups (each root loop with its holes) and its params; L and GCH hold what G points to */
+static bool ext_groups(SldNames *N, const SldOp &op, std::vector<Loop> &L, std::vector<std::vector<OcsChain>> &gch, std::vector<OcsGroup> &G, OcsParams &p, std::string &w) {
+    const McamFile *F = N->F;
+    SldExtP P; sld_extp_get(op.P, &P);
+    L.assign(op.nch, Loop());
+    for (int c = 0; c < op.nch; c++) {
+        for (int e = 0; e < op.cnt[c]; e++) {
+            int i = N->find(op.ent[c][e]); OcsSeg s, s2[2];
+            if (i >= 0 && F->ents[i].type == E_SPLINE) {   /* a NURBS curve; a parametric spline (class 8: convert_spline_to_nb) occurs in no Extrude of the samples */
+                int cr = F->ents[i].crv, n2 = cr >= 0 && cr < F->ncrvs ? ocs_nurbs_segs(&F->ents[i], &F->crvs[cr], op.rev[c][e], i, s2) : 0;
+                if (!n2) { w = "its chain has a spline that is not a NURBS curve"; return false; }
+                if (P.draft || P.thin) { w = "a spline chain with Draft / Thin wall"; return false; }
+                for (int q = 0; q < n2; q++) L[c].s.push_back(s2[q]);
+                continue; }
+            if (i < 0 || !ocs_seg_of_ent(&F->ents[i], op.rev[c][e], i, &s)) { w = "a chain entity is not in the part / not a line or arc"; return false; }
+            L[c].s.push_back(s);
+        }
+        /* the loops' nesting in the chain's plane (SLD_EXT_CHAIN_DATA: normal +6, x axis +9; sld-xform-edit: a transformed solid's chains need not lie
+           in XY) - the stored Top plane gives the x / y of before */
+        const double *nz = op.cdata ? op.cdata[c] + 6 : nullptr, *nx = op.cdata ? op.cdata[c] + 9 : nullptr; double ux[3] = { 1, 0, 0 }, uy[3] = { 0, 1, 0 };
+        if (nz && std::abs(nz[0] * nz[0] + nz[1] * nz[1] + nz[2] * nz[2] - 1) < 1e-6 && std::abs(nx[0] * nx[0] + nx[1] * nx[1] + nx[2] * nx[2] - 1) < 1e-6) {
+            for (int q = 0; q < 3; q++) ux[q] = nx[q];
+            uy[0] = nz[1] * nx[2] - nz[2] * nx[1]; uy[1] = nz[2] * nx[0] - nz[0] * nx[2]; uy[2] = nz[0] * nx[1] - nz[1] * nx[0]; }
+        for (auto &s : L[c].s) for (int q = 0; q < 16; q++) { double p[3]; double u = s.rev ? 1 - q / 16.0 : q / 16.0; sample(s, u, p);
+            L[c].poly.push_back(p[0] * ux[0] + p[1] * ux[1] + p[2] * ux[2]); L[c].poly.push_back(p[0] * uy[0] + p[1] * uy[1] + p[2] * uy[2]); }
+        double ar = 0; size_t m = L[c].poly.size() / 2; for (size_t i = 0; i < m; i++) { size_t j = (i + 1) % m; ar += L[c].poly[2 * i] * L[c].poly[2 * j + 1] - L[c].poly[2 * j] * L[c].poly[2 * i + 1]; }
+        L[c].area = std::abs(ar / 2);
+    }
+    for (int i = 0; i < op.nch; i++) { double best = 1e300;
+        for (int j = 0; j < op.nch; j++) if (i != j && L[j].area > L[i].area && inside(L[j].poly, L[i].poly[0], L[i].poly[1]) && L[j].area < best) { best = L[j].area; L[i].parent = j; } }
+    for (auto &l : L) { int d = 0; for (int p = l.parent; p >= 0; p = L[p].parent) d++; l.depth = d; }
+    gch.clear(); G.clear();
+    for (int i = 0; i < op.nch; i++) {
+        if (L[i].depth % 2) continue;
+        std::vector<OcsChain> chs; chs.push_back({ L[i].s.data(), (int)L[i].s.size(), 1 });
+        for (int j = 0; j < op.nch; j++) if (L[j].parent == i && L[j].depth % 2) chs.push_back({ L[j].s.data(), (int)L[j].s.size(), 1 });
+        gch.push_back(chs); OcsGroup g; g.ch = nullptr; g.nch = (int)chs.size(); for (int q = 0; q < 3; q++) g.dir[q] = op.cdata[i][q]; G.push_back(g);
+    }
+    for (size_t i = 0; i < G.size(); i++) G[i].ch = gch[i].data();
+    memset(&p, 0, sizeof p);
+    p.type = P.type; p.method = P.method; p.reverse = P.reverse; p.both = P.both; p.split = P.split; p.draft = P.draft; p.draft_rev = P.draft_rev; p.single = 1;
+    p.thin = P.thin; p.thin_dir = P.thin_dir; p.draft_ends = P.draft_ends; p.dist = P.dist; p.draft_ang = P.draft_ang; p.thick = P.thick; p.thick2 = P.thick2;
+    return true;
+}
+/* a stored Pattern (SldPatternOp, type 0x1f) of features, replayed: formats/solid_pattern.md "Replay". Only Circular (P+8 == 1, FUN_1800e3fa0) patterns of
+   Extrude Cut / Boss ops: the other kinds and feature ops occur in no part here (no oracle for their names) */
+static OcsBody *replay_pattern(SldNames *N, const SldOp &op, std::string &w) {
+    auto i32 = [&](int o) { int32_t v; memcpy(&v, op.PT + o, 4); return v; }; auto dbl = [&](int o) { double v; memcpy(&v, op.PT + o, 8); return v; };
+    if (!N->body) { w = "a Pattern with no body before it"; return nullptr; }
+    if (i32(0) != 1) { w = "a Pattern of solid bodies is not replayed here"; return nullptr; }
+    if (i32(8) != 1) { w = "only a Circular Pattern is replayed here (not Rectangular / Manual)"; return nullptr; }
+    int nf = op.npf; std::vector<std::vector<Loop>> L(nf); std::vector<std::vector<std::vector<OcsChain>>> gch(nf); std::vector<std::vector<OcsGroup>> G(nf); std::vector<OcsPatFeat> pf(nf);
+    for (int i = 0; i < nf; i++) {
+        int j = -1; for (size_t q = 0; q < N->replayed.size(); q++) if ((int32_t)N->ops[N->replayed[q]].id == op.pf[i]) j = (int)q;
+        if (j < 0) { w = "a patterned op is not before the Pattern"; return nullptr; }
+        const SldOp &fo = N->ops[N->replayed[j]];
+        if (fo.type != SLD_OP_EXTRUDE_CUT && fo.type != SLD_OP_EXTRUDE_BOSS) { w = "a Pattern of other ops than Extrude Cut / Boss is not replayed here"; return nullptr; }
+        if (!ext_groups(N, fo, L[i], gch[i], G[i], pf[i].p, w)) return nullptr;
+        pf[i].g = G[i].data(); pf[i].ng = (int)G[i].size(); pf[i].opi = j;
+    }
+    /* FUN_1800e3fa0: the axis = P+0x40 (the plane's Z) through u (P+0x58) x X (P+0x10) + v (P+0x60) x Y (P+0x28); step = 360 / n when full (P+0x78), angle /
+       (n - 1) when limited to the sweep (P+0x79, n >= 2), else the angle (P+0x70, degrees), reversed by P+0x7a; instance 0 is the feature itself (P+0 == 1).
+       The transforms are numbered from 0 without it; the numbers in op +0x1a8 are left out (FUN_1800e6330's first loop) */
+    int n = i32(0x68); double ang = dbl(0x70); if (n < 2 || n > 4096) { w = "a Pattern with no instance"; return nullptr; }
+    double st = (op.PT[0x78] ? 360.0 / n : op.PT[0x79] ? ang / (n - 1) : ang) * 0.01745329251994329; if (op.PT[0x7a]) st = -st;
+    double o[3], z[3]; for (int q = 0; q < 3; q++) { o[q] = dbl(0x58) * dbl(0x10 + 8 * q) + dbl(0x60) * dbl(0x28 + 8 * q); z[q] = dbl(0x40 + 8 * q); }
+    double zl = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]); if (!(zl > 0)) { w = "the Pattern's plane is empty"; return nullptr; } for (double &q : z) q /= zl;
+    std::vector<std::array<double, 12>> M; std::vector<int> ix;
+    for (int i = 1; i < n; i++) {
+        bool off = false; for (int q = 0; q < op.npx; q++) if (op.px[q] == i - 1) off = true;
+        if (off) continue;
+        double a = i * st, c = std::cos(a), s = std::sin(a), R[3][3];
+        for (int u = 0; u < 3; u++) for (int v = 0; v < 3; v++) { double k = u == v ? 0 : ((v - u + 3) % 3 == 1 ? -z[3 - u - v] : z[3 - u - v]); R[u][v] = (u == v ? c : 0) + (1 - c) * z[u] * z[v] + s * k; }
+        std::array<double, 12> m; for (int u = 0; u < 3; u++) { for (int v = 0; v < 3; v++) m[4 * u + v] = R[u][v]; m[4 * u + 3] = o[u] - (R[u][0] * o[0] + R[u][1] * o[1] + R[u][2] * o[2]); }
+        M.push_back(m); ix.push_back(i - 1);
+    }
+    if (M.empty()) { w = "a Pattern with no instance"; return nullptr; }
+    OcsBody *out = nullptr; char e[300] = "";
+    if (!ocs_pattern_replay(N->body, pf.data(), nf, (const double (*)[12])M.data(), ix.data(), (int)M.size(), mc_systol.tol, mcam_is_metric(N->F), &out, e, sizeof e)) { w = std::string("the Pattern failed (") + e + ")"; return nullptr; }
+    return out;
+}
 static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const uint8_t *raw, size_t rawn, int upto, int strict, int depth, char *why, size_t wn, bool bodyonly) {
     SldNames *N = new SldNames; N->F = F; N->depth = depth; N->bodyonly = bodyonly;
     auto fail = [&](const std::string &w) -> SldNames * { snprintf(why, wn, "%s", w.c_str()); sld_names_free(N); return nullptr; };
@@ -431,6 +569,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
         if (!sld_op_read(t, b + o, sz, S->ver, &op, err, sizeof err)) return fail(std::string("op ") + std::to_string(k) + ": " + err);
         o += sz; N->ops.push_back(op);
     }
+    auto opn = [&](int k) { int t = N->ops[k].type; return "op " + std::to_string(k) + " (" + (t >= 0 && t < 32 ? SLD_OPNAME[t] : "unknown") + ")"; };
     int n = (int)N->ops.size(); if (upto < 0 || upto > n) upto = n;
     if (S->pos != S->nops && upto > S->pos) upto = S->pos;   /* a rolled-back history: the body is the one at the position (FUN_18026c170) */
     for (int k = n - 1; k >= 0; k--) {                       /* FUN_18026a240: the ops from the last to the first, each op's n1 then n2 */
@@ -446,94 +585,71 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
         int hid = 0; OcsBody *hb = hc_get(hk, &hid);
         if (hb) { if (N->body) ocs_unref(N->body); N->body = hb; }
         else if (op.cls == SLD_CLS_FILLET || op.cls == SLD_CLS_CHAMFER || op.cls == SLD_CLS_FXF) {   /* SS-5 follow-up (user 2026-11-29): the blends */
-            if (!N->body) return fail("op " + std::to_string(k) + ": a blend with no body before it");
+            if (!N->body) return fail(opn(k) + ": a blend with no body before it");
             /* ours: a blend that failed fails again with the same input (a preview retries with the rewritten history): not computed twice */
             static std::mutex fmu; static std::unordered_map<std::string, std::string> fails;
             std::string w; OcsBody *nb = nullptr; bool known = false;
             if (!hk.empty()) { std::lock_guard<std::mutex> l(fmu); auto it = fails.find(hk); if (it != fails.end()) { w = it->second; known = true; } }
             if (!known) { nb = replay_blend(N, op, w);
                 if (!nb && !hk.empty() && !ocs_aborted()) { std::lock_guard<std::mutex> l(fmu); if (fails.size() >= 32) fails.clear(); fails[hk] = w; } }
-            if (!nb) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): " + w);
+            if (!nb) return fail(opn(k) + ": " + w);
             ocs_unref(N->body); N->body = nb;
         } else if (op.cls == SLD_CLS_BODY) {   /* sld-names2: a SldBodyOp - its own body copy, named as FUN_1802656b0 over FUN_18004a8f0's list (7.10) */
-            if (N->body) return fail("op " + std::to_string(k) + ": a body op after other ops (NOT DECODED: which body it replaces)");
+            if (N->body) return fail(opn(k) + ": a body op after other ops (NOT DECODED: which body it replaces)");
             XtSchema *xs = op.bxt ? xt_schema_for(op.bxt, op.nbxt) : nullptr; int *en = nullptr, *fn = nullptr, ne = 0, nfn = 0; char e2[256] = "";
-            if (!xs || !xt_body_order_nodes(xs, op.bxt, op.nbxt, 1, &en, &ne, &fn, &nfn, e2)) return fail("op " + std::to_string(k) + ": the body op's own copy: " + (xs ? e2 : "no schema / no copy"));
+            if (!xs || !xt_body_order_nodes(xs, op.bxt, op.nbxt, 1, &en, &ne, &fn, &nfn, e2)) return fail(opn(k) + ": the body op's own copy: " + (xs ? e2 : "no schema / no copy"));
             double sc0 = mcam_is_metric(F) ? 1000.0 : 1000.0 / 25.4;
             OcsBody *nb = ocs_brick_from_xt(op.bxt, op.nbxt, sc0, en, ne, fn, nfn, e2, sizeof e2);
             free(en); free(fn);
-            if (!nb) return fail("op " + std::to_string(k) + ": the body op's copy: " + e2);
+            if (!nb) return fail(opn(k) + ": the body op's copy: " + e2);
             N->body = nb;
         } else if (op.cls == SLD_CLS_BOOL) {   /* SLD-N3 (formats/surface_selection.md 7.15): Boolean Remove / Common / Add (types 11 / 12 / 13) */
-            if (!N->body) return fail("op " + std::to_string(k) + ": a Boolean with no body before it");
-            if (!N->tools.empty()) return fail("op " + std::to_string(k) + ": a second Boolean op in one history (not handled here: the record copies number the tools of one op)");
-            if (depth > 8) return fail("op " + std::to_string(k) + ": Boolean tools nested too deep");
+            if (!N->body) return fail(opn(k) + ": a Boolean with no body before it");
+            if (depth > 8) return fail(opn(k) + ": Boolean tools nested too deep");
             /* the tool solids (SldBooleanOp's list = the tool solids' eptrs, formats/solid_boolean_save.md 1; a solid's eptr = its ops header
                +0x0a, solid_history.md 2.1), each replayed from its own history (a tool solid keeps it, sld_solid_is_tool) */
-            std::vector<OcsBody *> tb; std::vector<int64_t> te;
+            std::vector<OcsBody *> tb; std::vector<int64_t> te; int tb0 = (int)N->tools.size();   /* several Booleans in one history: the tools numbered through (solid_history.md 10.13) */
             for (int i = 0; i < op.ntool; i++) {
                 const Solid *TS = nullptr;
                 for (int si = 0; si < F->nsolids && !TS; si++) { const Solid *X = &F->solids[si]; uint64_t e = 0; if (X->ops_raw && X->ops_n >= 18) memcpy(&e, X->ops_raw + 10, 8); if (e && e == op.tool[i] && X != S) TS = X; }
-                if (!TS) return fail("op " + std::to_string(k) + ": a Boolean tool solid is not in the part");
+                if (!TS) return fail(opn(k) + ": a Boolean tool solid is not in the part");
                 char w2[300] = ""; SldNames *T = sld_names_make_raw_d(F, TS, TS->ops_raw, TS->ops_n, -1, 0, depth + 1, w2, sizeof w2);
-                if (!T) return fail("op " + std::to_string(k) + ": the Boolean's tool solid " + TS->name + " is not replayed (" + w2 + ")");
+                if (!T) return fail(opn(k) + ": the Boolean's tool solid " + TS->name + " is not replayed (" + w2 + ")");
                 N->tools.push_back(T);
-                for (int q = 0; q < ocs_nrecs(T->body); q++) if (ocs_rec(T->body, q)->op < 0) return fail("op " + std::to_string(k) + ": a Boolean tool made by another Boolean (not handled here)");
+                for (int q = 0; q < ocs_nrecs(T->body); q++) if (ocs_rec(T->body, q)->op < 0) return fail(opn(k) + ": a Boolean tool made by another Boolean (not handled here)");
                 tb.push_back(T->body); te.push_back((int64_t)op.tool[i]);
             }
             OcsBody *nb = nullptr; char e2[300] = "";
             hk = hc_key(N, op, N->node); hb = nb = hc_get(hk, &hid);
-            if (!nb && !ocs_boolean_replay(N->body, tb.data(), te.data(), (int)tb.size(), op.type, &nb, e2, sizeof e2)) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): the boolean failed (" + e2 + ")");
+            if (!nb && !ocs_boolean_replay(N->body, tb.data(), te.data(), (int)tb.size(), tb0, op.type, &nb, e2, sizeof e2)) return fail(opn(k) + ": the boolean failed (" + e2 + ")");
             ocs_unref(N->body); N->body = nb;
         } else if (op.cls == SLD_CLS_PRIM || op.cls == SLD_CLS_THICKEN || op.cls == SLD_CLS_SHELL || op.cls == SLD_CLS_DRAFT) {   /* sld-xform-edit (formats/solid_xform.md 5) */
             std::string w; OcsBody *nb = replay_more(N, op, w);
-            if (!nb) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): " + w);
+            if (!nb) return fail(opn(k) + ": " + w);
+            if (N->body) ocs_unref(N->body);
+            N->body = nb;
+        } else if (op.cls == SLD_CLS_PATTERN) {   /* formats/solid_pattern.md "Replay" */
+            std::string w; OcsBody *nb = replay_pattern(N, op, w);
+            if (!nb) return fail(opn(k) + ": " + w);
+            ocs_unref(N->body); N->body = nb;
+        } else if (op.cls == SLD_CLS_SWEEP) {
+            std::string w; OcsBody *nb = replay_sweep(N, op, w);
+            if (!nb) return fail(opn(k) + ": " + w);
             if (N->body) ocs_unref(N->body);
             N->body = nb;
         } else if (op.cls == SLD_CLS_REVOLVE) {   /* sld-names2 (7.11): Revolve / Revolve Cut / Revolve Boss (types 5 / 3 / 4) */
             std::string w; OcsBody *nb = replay_revolve(N, op, w);
-            if (!nb) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + "): " + w);
+            if (!nb) return fail(opn(k) + ": " + w);
             if (N->body) ocs_unref(N->body);
             N->body = nb;
         } else {
-        if (op.cls != SLD_CLS_EXTRUDE) return fail("op " + std::to_string(k) + " (type " + std::to_string(op.type) + ") is not replayed here: only Extrude / Cut / Boss, Revolve, Boolean, the body op, Fillet, Chamfer, Face to Face Fillet, Shell, Thicken, Draft, the primitives");
-        SldExtP P; sld_extp_get(op.P, &P);
-        std::vector<Loop> L(op.nch);
-        for (int c = 0; c < op.nch; c++) {
-            for (int e = 0; e < op.cnt[c]; e++) {
-                int i = N->find(op.ent[c][e]); OcsSeg s;
-                if (i < 0 || !ocs_seg_of_ent(&F->ents[i], op.rev[c][e], i, &s)) return fail("op " + std::to_string(k) + ": a chain entity is not in the part / not a line or arc");
-                L[c].s.push_back(s);
-            }
-            /* the loops' nesting in the chain's plane (SLD_EXT_CHAIN_DATA: normal +6, x axis +9; sld-xform-edit: a transformed solid's chains need not lie
-               in XY) - the stored Top plane gives the x / y of before */
-            const double *nz = op.cdata ? op.cdata[c] + 6 : nullptr, *nx = op.cdata ? op.cdata[c] + 9 : nullptr; double ux[3] = { 1, 0, 0 }, uy[3] = { 0, 1, 0 };
-            if (nz && std::abs(nz[0] * nz[0] + nz[1] * nz[1] + nz[2] * nz[2] - 1) < 1e-6 && std::abs(nx[0] * nx[0] + nx[1] * nx[1] + nx[2] * nx[2] - 1) < 1e-6) {
-                for (int q = 0; q < 3; q++) ux[q] = nx[q];
-                uy[0] = nz[1] * nx[2] - nz[2] * nx[1]; uy[1] = nz[2] * nx[0] - nz[0] * nx[2]; uy[2] = nz[0] * nx[1] - nz[1] * nx[0]; }
-            for (auto &s : L[c].s) for (int q = 0; q < 16; q++) { double p[3]; double u = s.rev ? 1 - q / 16.0 : q / 16.0; sample(s, u, p);
-                L[c].poly.push_back(p[0] * ux[0] + p[1] * ux[1] + p[2] * ux[2]); L[c].poly.push_back(p[0] * uy[0] + p[1] * uy[1] + p[2] * uy[2]); }
-            double ar = 0; size_t m = L[c].poly.size() / 2; for (size_t i = 0; i < m; i++) { size_t j = (i + 1) % m; ar += L[c].poly[2 * i] * L[c].poly[2 * j + 1] - L[c].poly[2 * j] * L[c].poly[2 * i + 1]; }
-            L[c].area = std::abs(ar / 2);
-        }
-        for (int i = 0; i < op.nch; i++) { double best = 1e300;
-            for (int j = 0; j < op.nch; j++) if (i != j && L[j].area > L[i].area && inside(L[j].poly, L[i].poly[0], L[i].poly[1]) && L[j].area < best) { best = L[j].area; L[i].parent = j; } }
-        for (auto &l : L) { int d = 0; for (int p = l.parent; p >= 0; p = L[p].parent) d++; l.depth = d; }
-        std::vector<std::vector<OcsChain>> gch; std::vector<OcsGroup> G;
-        for (int i = 0; i < op.nch; i++) {
-            if (L[i].depth % 2) continue;
-            std::vector<OcsChain> chs; chs.push_back({ L[i].s.data(), (int)L[i].s.size(), 1 });
-            for (int j = 0; j < op.nch; j++) if (L[j].parent == i && L[j].depth % 2) chs.push_back({ L[j].s.data(), (int)L[j].s.size(), 1 });
-            gch.push_back(chs); OcsGroup g; g.ch = nullptr; g.nch = (int)chs.size(); for (int q = 0; q < 3; q++) g.dir[q] = op.cdata[i][q]; G.push_back(g);
-        }
-        for (size_t i = 0; i < G.size(); i++) G[i].ch = gch[i].data();
-        OcsParams p; memset(&p, 0, sizeof p);
-        p.type = P.type; p.method = P.method; p.reverse = P.reverse; p.both = P.both; p.split = P.split; p.draft = P.draft; p.draft_rev = P.draft_rev; p.single = 1;
-        p.thin = P.thin; p.thin_dir = P.thin_dir; p.draft_ends = P.draft_ends; p.dist = P.dist; p.draft_ang = P.draft_ang; p.thick = P.thick; p.thick2 = P.thick2;
+        if (op.cls != SLD_CLS_EXTRUDE) return fail(opn(k) + " is not replayed here: only Extrude / Cut / Boss, Revolve, Sweep, Boolean, the body op, Fillet, Chamfer, Face to Face Fillet, Shell, Thicken, Draft, the primitives");
+        std::vector<Loop> L; std::vector<std::vector<OcsChain>> gch; std::vector<OcsGroup> G; OcsParams p; std::string gw;
+        if (!ext_groups(N, op, L, gch, G, p, gw)) return fail(opn(k) + ": " + gw);
         OcsBody **out = nullptr; int nout = 0, eid, ecap; char err[256] = "";
-        if (!ocs_extrude(P.type == 0 ? nullptr : N->body, G.data(), (int)G.size(), &p, mc_systol.tol, mcam_is_metric(F), &out, &nout, &eid, &ecap, err, sizeof err) || nout != 1) {
+        if (!ocs_extrude(p.type == 0 ? nullptr : N->body, G.data(), (int)G.size(), &p, mc_systol.tol, mcam_is_metric(F), &out, &nout, &eid, &ecap, err, sizeof err) || nout != 1) {
             for (int i = 0; i < nout; i++) ocs_unref(out[i]); free(out);
-            return fail("op " + std::to_string(k) + ": the replay failed (" + (nout > 1 ? "several bodies" : err) + ")"); }
+            return fail(opn(k) + ": the replay failed (" + (nout > 1 ? "several bodies" : err) + ")"); }
         if (N->body) ocs_unref(N->body);
         N->body = out[0]; free(out);
         }
@@ -541,7 +657,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
         if (ocs_aborted()) return fail("cancelled");
         N->replayed.push_back(k);
         int my = ocs_nops(N->body) - 1; char nw[128];
-        if (!ocs_op_named(N->body, my, nw, sizeof nw)) return fail("op " + std::to_string(k) + ": its names are NOT DECODED here (" + nw + ")");
+        if (!ocs_op_named(N->body, my, nw, sizeof nw)) return fail(opn(k) + ": its names are NOT DECODED here (" + nw + ")");
         /* the op's names against the stored ones (contents as multisets; FUN_18026b6b0's matching) */
         for (int l = 0; l < 2; l++) {
             const int *ix; int m = ocs_op_list(N->body, my, l, &ix);
@@ -554,8 +670,9 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
                 fprintf(stderr, "op %d list %d\n", k, l);
                 std::vector<std::string> ra, sb; std::set_difference(A.begin(), A.end(), B.begin(), B.end(), std::back_inserter(ra)); std::set_difference(B.begin(), B.end(), A.begin(), A.end(), std::back_inserter(sb));
                 for (auto &x : ra) fprintf(stderr, "  replay only %s\n", x.c_str());
-                for (auto &x : sb) fprintf(stderr, "  stored only %s\n", x.c_str()); }
-            if (A != B && strict >= 0) return fail("op " + std::to_string(k) + ": the replayed names differ from the stored ones (list " + (l ? "n2" : "n1") + ")");
+                for (auto &x : sb) fprintf(stderr, "  stored only %s\n", x.c_str());
+                if (atoi(getenv("SLDNAMES_DEBUG")) > 1) { for (auto &x : A) fprintf(stderr, "    replay %s\n", x.c_str()); for (auto &x : B) fprintf(stderr, "    stored %s\n", x.c_str()); } }
+            if (A != B && strict >= 0) return fail(opn(k) + ": the replayed names differ from the stored ones (list " + (l ? "n2" : "n1") + ")");
         }
         if (strict > 0) {                                    /* op+0x80: the ids of the records the op removed (solid_history.md 3.2.1 n3) */
             const int *ix; int m = ocs_op_list(N->body, my, 2, &ix);
@@ -563,7 +680,7 @@ static SldNames *sld_names_make_raw_d(const McamFile *F, const Solid *S, const u
             for (int i = 0; i < m; i++) A.push_back(N->sig_replay(ix[i], 0));
             for (int i = 0; i < op.n3; i++) B.push_back(N->sig_stored(op.p3[i], 0));
             std::sort(A.begin(), A.end()); std::sort(B.begin(), B.end());
-            if (A != B) return fail("op " + std::to_string(k) + ": the records it removes differ from the stored ones (list n3)");
+            if (A != B) return fail(opn(k) + ": the records it removes differ from the stored ones (list n3)");
         }
     }
     if (!N->body) return fail("no op to replay");
@@ -696,6 +813,7 @@ extern "C" uint8_t *sld_names_rewrite(const McamFile *F, const Solid *S, const u
     auto fail = [&](const std::string &w) -> uint8_t * { snprintf(why, wn, "%s", w.c_str()); sld_names_free(N); return nullptr; };
     uint64_t top = 0;
     for (auto &op : N->ops) { for (int i = 0; i < op.n1; i++) top = std::max(top, op.e1[i].id); for (int i = 0; i < op.n2; i++) top = std::max(top, op.e2[i].id); }
+    for (SldNames *T : N->tools) for (auto &op : T->ops) { for (int i = 0; i < op.n1; i++) top = std::max(top, op.e1[i].id); for (int i = 0; i < op.n2; i++) top = std::max(top, op.e2[i].id); }   /* (a new id must not read as a tool solid's record) */
     int nrec = ocs_nrecs(N->body);
     std::vector<uint64_t> rid(nrec > 0 ? nrec : 1, 0);
     std::vector<char> taken(nrec > 0 ? nrec : 1, 0);
@@ -716,6 +834,14 @@ extern "C" uint8_t *sld_names_rewrite(const McamFile *F, const Solid *S, const u
             if (m != sn) changed = 1;
         }
     }
+    /* the copies of the Booleans' tool records (OCS_FOREIGN_OP): the ids the tool solids' own histories give them - a 0x3d / 0x3e / 0x43 / 0x44 record's
+       ref1 names the tool solid's record (7.15); each tool's records were copied in order, one block per tool */
+    { std::vector<std::vector<uint64_t>> tid; for (SldNames *T : N->tools) tid.push_back(T->rec_ids());
+      std::vector<int> b0(N->tools.size(), -1);
+      for (int r = 0; r < nrec; r++) { const OcsRec *R = ocs_rec(N->body, r); if (!R || R->op > OCS_FOREIGN_OP) continue;
+          int ti = (OCS_FOREIGN_OP - R->op) / OCS_FOREIGN_TOOL; if (ti >= (int)tid.size()) continue;
+          if (b0[ti] < 0) b0[ti] = r;
+          if (r - b0[ti] < (int)tid[ti].size()) rid[r] = tid[ti][(size_t)(r - b0[ti])]; } }
     std::vector<char> inl(nrec > 0 ? nrec : 1, 0);
     for (size_t j = 0; j < N->replayed.size(); j++) for (int l = 0; l < 3; l++) { const int *ix; int m = ocs_op_list(N->body, (int)j, l, &ix); for (int q = 0; q < m; q++) if (ix[q] >= 0 && ix[q] < nrec) inl[ix[q]] = 1; }
     for (int r = 0; r < nrec; r++) if (!rid[r]) { int used = inl[r];

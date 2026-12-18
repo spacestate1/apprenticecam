@@ -392,8 +392,8 @@ its first), `filter_points 0x180017690` (nc_tol), the record replaced by copies 
   `max(raw y, top) + r`; S translated by `(0, +-r)` (the sign table of 3.2 step 9); OptimizeCompInControl only for `cc_in_control` and op +0x56c.
 - `WriteCutList 0x1801f6c60`: for `cc_in_computer` every cut-list point and the part contour are moved by `-(ltool +0x30, +0x38)` rotated into the cut
   frame (`rotate_pt` with this+0x170 / +0x178); the part is moved back after the pass.
-- Not decoded (refused): `FindCutPoints`' cc-computer replacement of a 'C' (stock) cut end by the farthest raw-stock hit `'S'` (lathe_rough_passes.md 3.2,
-  only reached with a stock chain whose cut ends on the stock).
+- `FindCutPoints`' cc-computer replacement of a 'C' (stock) cut end by the last raw-stock hit `'S'`: ported 2026-12-17 (lathe_rough_geometry.md 9;
+  checked with TUTORIAL #1 op 2).
 
 ### 16.5 Port and check
 `viewer/lathe_toolcomp.c` ports sections 3 - 8 for modes other than 'F' (LatheCutterComp0 with OffsetCtourInfo, the loop removal 7 including

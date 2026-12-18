@@ -14,13 +14,15 @@ typedef struct OcsBody OcsBody;        /* a solid body + the names of its faces 
 
 /* one chain entity, exact (the chain's line / arc entities; formats/extrude.md 4.9: ps_arc_to_ps_arc's circle) */
 typedef struct {
-    int type;                          /* 1 line, 2 arc */
+    int type;                          /* 1 line, 2 arc, 3 NURBS curve (class 0x80 record) */
     double p0[3], p1[3];               /* line: the entity's start / end (its own direction) */
     double c[3], ax[3], xd[3], r;      /* arc: centre, circle axis, parameter-0 direction, radius (ps_arc_to_ps_arc: axis = view Z, negated
                                           for a negative sweep; xd = view X) */
     double t0, t1;                     /* arc: the entity's interval on that circle, t0 < t1 (t1 - t0 = 2 pi: a full circle) */
     int rev;                           /* traversed end -> start in the chain */
     int ent;                           /* the entity (F.ents index): ref1 of its names (written as its eptr) */
+    const unsigned char *nb;           /* type 3: the entity's record (F.crvs), its part t0 .. t1 (its parameters) */
+    int pc;                            /* type 3: the number of this piece of the entity (a closed curve is two edges), ref2 of its profile edge's name */
 } OcsSeg;
 typedef struct { const OcsSeg *s; int n; int closed; } OcsChain;
 /* one chain group (sec. 4.5): ch[0] the root loop, then its holes (not thin); thin: the group's closed and open chains */
@@ -174,9 +176,15 @@ void ocs_op_unname(OcsBody *b, int op, const char *why);
 int ocs_boolean(const OcsBody *target, OcsBody *const *tools, int nt, int type, OcsBody **out, int *eid, char *err, size_t errn);
 /* SLD-N3 (formats/surface_selection.md 7.15): a stored Boolean op replayed with Mastercam's names (sld_names.cpp): all tools in one boolean, the tool
    entities named 0x3d / 0x3e / 0x43 / 0x44 (ref1 = the tool record, ref2 = VAL the tool solid's eptr TEPTR[i]). The tools' records are copied into
-   the result with op = OCS_FOREIGN_OP - (the record's op index in tool i's body) - OCS_FOREIGN_TOOL * i. 0 on failure. */
+   the result with op = OCS_FOREIGN_OP - (the record's op index in tool i's body) - OCS_FOREIGN_TOOL * (tbase + i): tbase = the tools the
+   history's earlier Boolean ops used (0 for the first). 0 on failure. */
 enum { OCS_FOREIGN_OP = -1000000, OCS_FOREIGN_TOOL = 10000 };
-int ocs_boolean_replay(const OcsBody *target, OcsBody *const *tools, const int64_t *teptr, int nt, int type, OcsBody **out, char *err, size_t errn);
+int ocs_boolean_replay(const OcsBody *target, OcsBody *const *tools, const int64_t *teptr, int nt, int tbase, int type, OcsBody **out, char *err, size_t errn);
+/* a stored Pattern of features (SldPatternOp with P+0 == 1; formats/solid_pattern.md "Replay"): per patterned Extrude Cut / Boss op its groups + params
+   (the tool is made again, FUN_1800e5470) and OPI = its index in the body's op list; M[i] = instance i's 3 x 4 matrix, IX[i] its number in the
+   pattern. The instances' faces are named 0x55 (ref1 = the feature op's record of the face, ref2 = VAL IX), the edges without a name 0x54. 0 on failure */
+typedef struct { const OcsGroup *g; int ng; OcsParams p; int opi; } OcsPatFeat;
+int ocs_pattern_replay(const OcsBody *target, const OcsPatFeat *f, int nf, const double (*m)[12], const int *ix, int nx, double tol, int metric, OcsBody **out, char *err, size_t errn);
 int ocs_edge_smooth(const OcsBody *b, int edge);
 int ocs_face_edges(const OcsBody *b, int face, int **out);        /* PK_FACE_ask_edges (no seams / degenerated edges); malloc'd */
 int ocs_edge_faces(const OcsBody *b, int edge, int f[2]);         /* ps_get_edge_faces: the count (0..2) */

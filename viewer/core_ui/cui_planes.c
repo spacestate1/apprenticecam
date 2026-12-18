@@ -53,6 +53,7 @@
  * post is 3-axis), Contour's set_ctour_type after a plane change (UpdateLocalOp). */
 #include "../cam_xformop.h"
 #include "core_ui.h"
+#include "../lathe_axis.h"
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -218,7 +219,37 @@ static int planes_xf_list(XfPlane *out, int max) {
     }
     return k;
 }
-__attribute__((constructor)) static void planes_xf_hook(void) { xfop_planes_fn = planes_xf_list; }
+/* lathe_axis.c: the planes made here that are not in F.planes_list */
+static int planes_la_list(McamPlaneInfo *out, int max) {
+    int n = 0;
+    for (int i = 0; i < nuplanes && n < max; i++) if (!uplanes[i].part) {
+        McamPlaneInfo *q = &out[n++]; memset(q, 0, sizeof *q); q->cls = 2; q->is_plane = 1; q->id = uplanes[i].id; q->wofs = uplanes[i].wofs; q->ptype = 1;
+        memcpy(q->m, uplanes[i].m, sizeof q->m); memcpy(q->org, uplanes[i].org, sizeof q->org); snprintf(q->name, sizeof q->name, "%s", uplanes[i].name); }
+    return n;
+}
+/* a lathe op's generated Tplane (lathe_axis.c la_generated_tplane) into the part: MastercamPlanes::Add; the save writes it (McamPlaneInfo.made). 0 = no room */
+int planes_add_lathe(const McamPlaneInfo *g) {
+    if (uplane(g->id)) return 1;
+    if (nuplanes >= UPLANE_MAX || !cam_plane_register(g->id, g->m)) return 0;
+    McamPlaneInfo *q = realloc(F.planes_list, (size_t)(F.nplanes_list + 1) * sizeof *q); if (!q) return 0;
+    F.planes_list = q; q[F.nplanes_list] = *g; q[F.nplanes_list++].made = 1;
+    if (!F.planes_ok) { F.planes_ok = 1; for (int t = 0; t < 4; t++) F.planes_act[t] = F.planes_org[t] = 1; }   /* a new part */
+    if (F.planes_maxcls < 2) F.planes_maxcls = 2;
+    if (F.planes_maxcls == 2 && g->id > F.planes_hi2) F.planes_hi2 = g->id;
+    F.planes_n++;
+    UPlane *u = &uplanes[nuplanes++]; memset(u, 0, sizeof *u); u->id = g->id; u->part = 1; u->wofs = g->wofs; u->disp = g->disp; u->coord = g->coord;
+    snprintf(u->name, sizeof u->name, "%s", g->name); memcpy(u->m, g->m, sizeof u->m); memcpy(u->org, g->org, sizeof u->org);
+    return 1;
+}
+__attribute__((constructor)) static void planes_xf_hook(void) { xfop_planes_fn = planes_xf_list; la_session_planes = planes_la_list; }
+/* the plane ID: made or changed in this session, else the part's. 0 = none, *Q as it was */
+int planes_get(int id, McamPlaneInfo *q) {
+    const McamPlaneInfo *p = part_plane(id); const UPlane *u = uplane(id);
+    if (p) *q = *p; if (!u) return p != NULL;
+    if (!p) { memset(q, 0, sizeof *q); q->cls = 2; q->is_plane = 1; q->id = id; }
+    memcpy(q->m, u->m, sizeof q->m); memcpy(q->org, u->org, sizeof q->org); q->wofs = u->wofs; q->disp = u->disp; q->coord = u->coord; snprintf(q->name, sizeof q->name, "%s", u->name);
+    return 1;
+}
 /* Plane +0x330 of plane ID (a plane made or restored here, else the part archive's; -1 none) */
 int plane_work_offset(int id) { const McamPlaneInfo *q = part_plane(id); const UPlane *u = uplane(id); return u ? u->wofs : q ? q->wofs : -1; }
 /* cells[8]: pointers into buf */

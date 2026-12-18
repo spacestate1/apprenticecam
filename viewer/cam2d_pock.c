@@ -1287,8 +1287,9 @@ static int gen_pocket_v2(const McamFile *f, CamOp *op, MB *b) {
         if (method == 1) {
             { const McSysTol *st = mc_systol_units(mcam_is_metric(f)); rm_tol = st->tol; rm_nc_tol = st->nc_tol; rm_chain_tol = st->chain_tol; }   /* mccore tol / nc_tol / chain_tol of the part units, as gen_remach */
             Gls orb = gls_copy(&q->rb); pk_ps_rb_start(&orb, regc, regoff);            /* the entity 0 of the first pass, as the other spiral methods */
-            int rok = pk_ov_loops(&orb, p->tool_dia, step, p->stepover_pct, pkd(p, 0x1270), pkb(p, 0x123a), in2out, p->lead_on, nctol, &q->loops, op->warning, sizeof op->warning);
+            int rok = pk_ov_loops(&orb, p->tool_dia, step, p->stepover_pct, pkd(p, 0x1270), pkb(p, 0x123a), in2out, p->lead_on, nctol, &q->loops, op->warning, sizeof op->warning, op->error, sizeof op->error);
             gls_free(&orb);
+            if (rok < 0) goto fail;
             if (!rok) { q->skip = 1; continue; }
         }
         else if (method == 5) { if (!pk_ts_loops(&q->rb, step, p->pk_ok ? pkb(p, 0x123a) : 1, in2out, tol, nctol, &q->loops, op->error, sizeof op->error)) goto fail; }

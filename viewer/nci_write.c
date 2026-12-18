@@ -1655,6 +1655,16 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
     struct stat sb; const char *src = F->path[0] && stat(F->path, &sb) == 0 ? F->path : NULL;
     char msg[700] = "";
     int ok = !n || mcam_op_records_tp(src, F, mine, n, rec, recn, tl, tln, tp, tpn, msg, sizeof msg);
+    /* OPD-6 (cam2d.h CamOp.edit): a clean op whose record has other values than its NCI - the section from the op, its record as the save writes it */
+    uint8_t **vrec = calloc((size_t)n + 1, sizeof *vrec); int nkv = 0; CamOp **kv = malloc(sizeof *kv * (size_t)(n + 1)); int *kat = malloc(sizeof(int) * (size_t)(n + 1));
+    for (int k = 0; k < n; k++) if (mine[k]->edit && !mine[k]->dirty) { mine[k]->edit->op_index = mine[k]->op_index; kv[nkv] = mine[k]->edit; kat[nkv++] = k; }
+    if (ok && nkv) {
+        uint8_t **r2 = calloc((size_t)nkv, sizeof *r2), **t2 = calloc((size_t)nkv, sizeof *t2); uint32_t *rn2 = calloc((size_t)nkv, 4), *tn2 = calloc((size_t)nkv, 4);
+        ok = mcam_op_records(src, F, kv, nkv, r2, rn2, t2, tn2, msg, sizeof msg);
+        for (int q = 0; q < nkv; q++) { if (ok && !r2[q]) ok = 0; vrec[kat[q]] = r2[q]; free(t2[q]); }
+        free(r2); free(t2); free(rn2); free(tn2);
+    }
+    free(kv); free(kat);
     NciwPart *P = nciw_part_load(src);
     long base = 0x40000000L;                                         /* ours: positions past any stored record */
     for (int k = 0; ok && k < n; k++) {
@@ -1686,6 +1696,7 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
         free(m);
         if (!r) { free(sec.b); snprintf(err, errn, "operation %d (%s): %s", i + 1, cam_op_label(op), e2); ok = 0; break; }
         W32(rec[k], 0xe8, (int32_t)base); W32(rec[k], 0xec, (int32_t)(base + st.eos_off));   /* op +0x80 / +0x84 (bnci_wr_sos / _eos) */
+        if (vrec[k]) mcam_op_vals_copy(rec[k], vrec[k]);
         Op *o = &v->G.ops[i];
         o->raw = rec[k]; o->raw_n = recn[k]; o->id = I32(rec[k], 0x68); o->opcode = (uint16_t)I16(rec[k], 0x6c);
         o->nci = sec.b; o->nci_n = sec.n; o->stale = 0;
@@ -1696,11 +1707,11 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
     }
     /* the Transform ops made here (core_ui cui_xformop.c): their source references by the ids of the records above, and their sections written
        anew from those ops' sections (Mastercam's bnci_section -> BnciXform reads the sources' NCI); the part itself is not changed */
-    int nmade = 0; for (int i = 0; i < F->nops; i++) nmade += F->ops[i].made && F->ops[i].opcode == 4;
+    int nmade = 0; for (int i = 0; i < F->nops; i++) nmade += F->ops[i].raw && F->ops[i].opcode == 4;   /* a stored Transform too: its source may have been regenerated here */
     if (ok && nmade && F->ntp) {
         TpRef *tr = malloc(sizeof *tr * (size_t)F->ntp); memcpy(tr, F->tp, sizeof *tr * (size_t)F->ntp); keep_buf(v, tr); v->G.tp = tr;
         for (int t = 0; t < F->ntp; t++) {
-            int md = 0; for (int i = 0; i < F->nops; i++) md |= F->ops[i].made && F->ops[i].id == tr[t].op_id;
+            int md = 0; for (int i = 0; i < F->nops; i++) md |= (F->ops[i].made || (F->ops[i].raw && F->ops[i].opcode == 4)) && F->ops[i].id == tr[t].op_id;
             if (!md || tr[t].kind != 23) continue;
             if (tr[t].src_uid) tr[t].chain = -1;                          /* its source gone: refused in from_part */
             for (int k = 0; k < n; k++) if (tr[t].src_uid ? mine[k]->p.xf_uid == tr[t].src_uid : (mine[k]->p.file_op_id > 0 && mine[k]->p.file_op_id == tr[t].chain))
@@ -1712,7 +1723,8 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
             v->G.ops[i].nci = xs; v->G.ops[i].nci_n = xn; keep_buf(v, xs);
         }
     }
-    for (int k = 0; k < n; k++) { free(rec[k]); free(tp[k]); if (tl[k]) keep_buf(v, tl[k]); }
+    for (int k = 0; k < n; k++) { free(rec[k]); free(tp[k]); free(vrec[k]); if (tl[k]) keep_buf(v, tl[k]); }
+    free(vrec);
     free(tp); free(tpn); free(rec); free(tl); free(recn); free(tln); free(mine); free(at); nciw_part_free(P);
     if (!ok) { if (!err[0]) snprintf(err, errn, "%s", msg); nciw_view_free(v); return 0; }
     return 1;

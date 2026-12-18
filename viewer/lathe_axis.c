@@ -6,9 +6,12 @@
  * +0x7c / +0 / +4 - matched to every record of lathe.mcam_8 / millturn.mcam_8), a component's Params (CMachineComponent::Params)
  * is its body (Type = Params +0x7c, as nci_write.c reads it). */
 #include "lathe_axis.h"
+#include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include "mdef_read.h"
 
 static int32_t rd32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
 static int16_t rd16(const uint8_t *p) { int16_t v; memcpy(&v, p, 2); return v; }
@@ -37,11 +40,28 @@ static const uint8_t *machine_of(const McamFile *f, int32_t grp, char *err, size
     return m->body;
 }
 
+/* a component stored as an archive (ClassEnt, ASSOC 0x25..0x28: MdComponent::Serialize mccore 0x180186b70; formats/machine_def.md 2.2) as its Params
+   struct (mdef_read.c mdef_a38_params: the layout of an ASSOC 12 body; UParams +0x4a0 is not read there and stays 0). The shared "Lathe Default MM"
+   machine keeps its turrets so: without them its tool lists have no tool component. Only tool side components (type 200..0x133) are taken */
+static const uint8_t *arch_params(const McamFile *f, int32_t id) {
+    static _Thread_local struct { const uint8_t *key; uint8_t p[MDEF_PARAMS_SIZE]; } C[64]; static _Thread_local int nx;
+    const struct McMdRec *r = NULL; for (int s = 0x25; s <= 0x28 && !r; s++) r = md(f, s, id);
+    if (!r) return NULL;
+    int k = 0; while (k < 64 && C[k].key != r->body) k++;
+    if (k == 64) { k = nx; nx = (nx + 1) % 64; }
+    uint8_t *e = calloc(1, 0x68 + (size_t)r->n); if (!e) return NULL;
+    memcpy(e + 0x34, &id, 4); memcpy(e + 0x68, r->body, r->n);
+    int ok = mdef_a38_params(e, 0x68 + r->n, C[k].p); free(e);
+    C[k].key = ok ? r->body : NULL;
+    int t = rd32(C[k].p + 0x7c);
+    return ok && t >= 200 && t <= 0x133 ? C[k].p : NULL;
+}
+
 /* ---- the machine's axis combinations (CCNCMachine::InitAxisCombinationsFromDb 0x1800628d0: the id list (ASSOC 15: +0 count, +8 ids)
    named by AxisComboList_ent_idn 0x180061a20 = machine this+0xf14 = body +0xe3c, in list order; each a CAxisCombination built from
    its ASSOC 26 record (GetFromDb 0x180013ab0); InitSuccf (this+0x3dbc) taken as set for a record that exists) */
-typedef struct { const uint8_t *b; int32_t id; const uint8_t *grp[2]; const uint8_t *comp[2][32]; int ncomp[2]; } Ac;
-#define AC_MAX 32
+typedef LaAc Ac;   /* (lathe_axis.h: op_compat.c reads them too) */
+#define AC_MAX LA_AC_MAX
 static int combos(const McamFile *f, const uint8_t *mach, Ac *out, int max) {
     const struct McMdRec *l = md(f, 15, rd32(mach + 0xe3c));
     if (!l || l->n < 8) return 0;
@@ -63,6 +83,7 @@ static int combos(const McamFile *f, const uint8_t *mach, Ac *out, int max) {
             for (int j = 0; j < cc && a->ncomp[k] < 32 && 8 + 4 * (uint32_t)j + 4 <= cl->n; j++) {
                 const struct McMdRec *c = md(f, 12, rd32(cl->body + 8 + 4 * j));
                 if (c && c->n >= 0x640) a->comp[k][a->ncomp[k]++] = c->body;
+                else if (!c) { const uint8_t *q = arch_params(f, rd32(cl->body + 8 + 4 * j)); if (q) { a->comp[k][a->ncomp[k]++] = q; a->arch = 1; } }
             }
         }
     }
@@ -72,11 +93,14 @@ static int ctype(const uint8_t *c) { return rd32(c + 0x7c); }   /* CMachineCompo
 /* CompListIsPart 0x1800126e0: the list's last component's type in [100, 108]; CompListIsTool 0x1800127a0: [200, 207] or [300, 307] */
 static int list_is_part(const Ac *a, int k) { if (!a->ncomp[k]) return 0; int t = ctype(a->comp[k][a->ncomp[k] - 1]); return t > 99 && t < 0x6d; }
 static int list_is_tool(const Ac *a, int k) { if (!a->ncomp[k]) return 0; int t = ctype(a->comp[k][a->ncomp[k] - 1]); return (t >= 200 && t <= 0xcf) || (t >= 300 && t <= 0x133); }
+/* CompListIsTooling 0x180012890: the last component's type in [400, 0x194] */
+static int list_is_tooling(const Ac *a, int k) { if (!a->ncomp[k]) return 0; int t = ctype(a->comp[k][a->ncomp[k] - 1]); return t >= 400 && t <= 0x194; }
 /* GroupByClass 0x180014480: class 1 -> the group of the part list, 2 -> of the tool list (list 0 first); -1 none */
 static int group_by_class(const Ac *a, int cls) {
     if (cls == 1) return list_is_part(a, 0) ? 0 : list_is_part(a, 1) ? 1 : -1;
     if (cls == 2) return list_is_tool(a, 0) ? 0 : list_is_tool(a, 1) ? 1 : -1;
-    return -1;   /* class 3 (CompListIsTooling): not needed here */
+    if (cls == 3) return list_is_tooling(a, 0) ? 0 : list_is_tooling(a, 1) ? 1 : -1;
+    return -1;
 }
 /* CComponentGroup::MatchParams 0x1800a11e0 / IsClassAndType 0x1800a0940: the group's params chain (InitParamListFromDb 0x1800a0390:
    head = group this+0x84 = body +0x7c, each ASSOC 21 record: +0 class (CComponentGroupParams::Class = this+8), +4 type (+0xc), +0xc the
@@ -125,13 +149,16 @@ static void fill(const McamFile *f, const Ac *a, int index, LaCombo *o) {
     for (int k = 0; k < 2; k++) for (int j = 0; j < a->ncomp[k]; j++)
         if (ctype(a->comp[k][j]) == 5) { int w = rd32(a->comp[k][j] + 0x4a0 + 0x7c); if (w == 3 || w == 9) o->rot39 = 1; }
 }
-static int combo_lookup(const McamFile *f, int32_t grp, int p1, int p2, LaCombo *out, Ac *acs, int *nac, char *err, size_t errn) {
+/* EXT 1: a machine from MC extensions (CCNCMachine::FromMCExtensions, this +0x1c8 = body +0xf0) as well - LatheACTplanes::InitAll asks it the same way. The tool
+   pick does not (CLtlPgCmn::GetToolProperty 0x1801ab7f0: there the op keeps its own combination, lathe_newop.c) */
+static int combo_from_id(const McamFile *f, const uint8_t *mach, int32_t id, Ac *acs, int *idx);
+static int combo_lookup(const McamFile *f, int32_t grp, int p1, int p2, int ext, LaCombo *out, Ac *acs, int *nac, char *err, size_t errn) {
     const uint8_t *mach = machine_of(f, grp, err, errn);
     if (!mach) return 0;
-    if (rd32(mach) != 2) { snprintf(err, errn, "the machine is not a lathe (CCNCMachine::Type %d)", rd32(mach)); return 0; }
-    if (mach[0xf0]) { snprintf(err, errn, "a machine from MC extensions (CCNCMachine::FromMCExtensions, this+0x1c8): its axis-combination / Tplane branches are NOT DECODED"); return 0; }
+    if (rd32(mach) != 2) { snprintf(err, errn, "the machine is not a lathe (type %d)", rd32(mach)); return 0; }
+    if (mach[0xf0] && !ext) { snprintf(err, errn, "new lathe operations in a Mill-Turn machine group are not supported yet"); return 0; }
     int n = combos(f, mach, acs, AC_MAX); *nac = n;
-    for (int i = 0; i < n; i++) if (is_mapped(f, &acs[i])) { snprintf(err, errn, "axis combination %d is mapped (CAxisCombination::IsMapped): NOT DECODED", acs[i].id); return 0; }
+    for (int i = 0; i < n; i++) if (is_mapped(f, &acs[i])) { snprintf(err, errn, "axis combination %d is mapped to another one, which is not supported yet", acs[i].id); return 0; }   /* CAxisCombination::IsMapped NOT DECODED */
     /* AxisComboFromLatheToolInfo 0x180066d60 (p1 = spindle, p2 = turret, fallback 1) */
     int part = p1 == 0 ? 1000 : 0x3e9, tt[3];
     int top = ((unsigned)(p2 - 1) & 0xfd) == 0;
@@ -147,7 +174,7 @@ static int combo_lookup(const McamFile *f, int32_t grp, int p1, int p2, LaCombo 
 }
 int la_axis_combo_tp(const McamFile *f, int32_t grp, int spindle, int turret, LaCombo *out, char *err, size_t errn) {
     static Ac acs[AC_MAX]; int n;
-    return combo_lookup(f, grp, spindle, turret, out, acs, &n, err, errn);
+    return combo_lookup(f, grp, spindle, turret, 0, out, acs, &n, err, errn);
 }
 int la_axis_combo_for_tool(const McamFile *f, int32_t grp, const uint8_t *ltl, uint32_t n, LaCombo *out, char *err, size_t errn) {
     if (!ltl || n < 0x75b) { snprintf(err, errn, "the lathe tool record is short"); return 0; }
@@ -165,6 +192,15 @@ static int op_is_notool(int c) {   /* mccore op_is_notool: feedspeed.c's port of
     case 0x8b: case 0x9a: case 0xd6: case 0xd7: case 0xd9: case 0xda: case 0xdb: case 0xe6: case 0xe8: case 0xe9: case 0xea:
     case 0xeb: case 0xec: return 1; }
     return 0;
+}
+/* a Mill-Turn group's own Tplane of a combination: MTPg3Params::AxisComboTplaneVId 0x180249770 = TplaneVId 0x180252f50 (0, ACToIndex): the four plane ids
+   of the group's MC Extensions block (op_group +0x18a0) +0x90, by spindle and turret: left / lower, left / upper, right / lower, right / upper. -1 when the
+   machine is not from MC extensions, or the combination has no spindle / turret */
+static int mt_tplane(const McamFile *f, int32_t grp, const LaCombo *c) {
+    char e[200]; const uint8_t *mach = machine_of(f, grp, e, sizeof e);
+    if (!mach || !mach[0xf0] || c->spindle < 0 || c->turret < 0) return -1;
+    for (int i = 0; i < f->nlgrp; i++) if (f->lgrp[i].id == grp) return rd16(f->lgrp[i].mcx + 0x90 + 2 * ((c->spindle ? 2 : 0) + (c->turret == 1)));
+    return -1;
 }
 /* MTPg3Params::PrevTurningOpSpindleReference 0x1802509c0 (disassembly 0x180250a50..0x180250b25): from the new op's index in the main op
    list downwards; an op that is not of this machine group / not lathe / has no tool / another axis combination steps the index down
@@ -189,7 +225,7 @@ static int prev_turning_ref(const McamFile *f, int32_t grp, int idx, const LaCom
         if ((int16_t)si != -1) return (int16_t)si;
         si = -1;
     }
-    return -1;   /* then (machine FromMCExtensions) AxisComboTplaneVId: not reached (refused above) */
+    return mt_tplane(f, grp, c);
 }
 /* LatheACTplanes::GetACMatrix 0x1802b3c00: Z row = the axis vector of LinAxComp(1, .., 1, 0) (0x180015070: the first linear axis
    component (type 4) of lists 0, 1 whose WCSAxis (UParams +0) is 1 or ReversedAxis(1) = 7), X row = that of LinAxComp(2) (2 / 8),
@@ -219,18 +255,44 @@ static int m_eq(const double *a, const double *b) { for (int i = 0; i < 9; i++) 
 static int m_zero(const double *a) { for (int i = 0; i < 9; i++) if (a[i] != 0) return 0; return 1; }
 /* the part's planes in MastercamPlanes::GetPlanes order (class 2, id order: formats/planes_archive.md "Planes manager"; Plane +0x120
    hidden is not stored, taken 0) */
+int (*la_session_planes)(McamPlaneInfo *out, int max);   /* the planes made in this session that the part's list does not have (core_ui cui_planes.c) */
 static int planes_sorted(const McamFile *f, const McamPlaneInfo **out, int max) {
-    int n = 0;
+    static _Thread_local McamPlaneInfo ses[256]; int n = 0, ns = la_session_planes ? la_session_planes(ses, 256) : 0;
+    for (int i = 0; i < ns && n < max; i++) out[n++] = &ses[i];
     for (int i = 0; i < f->nplanes_list && n < max; i++) if (f->planes_list[i].cls == 2 && f->planes_list[i].is_plane) out[n++] = &f->planes_list[i];
     for (int i = 1; i < n; i++) { const McamPlaneInfo *k = out[i]; int j = i - 1; while (j >= 0 && out[j]->id > k->id) { out[j + 1] = out[j]; j--; } out[j + 1] = k; }
     return n;
 }
-int la_default_tplane(const McamFile *f, int32_t grp, int insert_index, const LaCombo *c, const double cm[9], const double co[3],
-                      int *plane_id, double m[9], double org[3], char *err, size_t errn) {
+/* LatheACTplanes::GenerateDefaultLatheTplane 0x1802b36d0 (InitAll 0x1802b41d0: for a list that has no plane): CCNCMachine::AxisComboTurningTplane 0x18007eab0
+   with the op's Cplane (Top at the origin here) = TurningTplaneFromComponents 0x180082210: X row = LinAxComp(2), Z row = LinAxComp(1), Y = Z x X (the matrix
+   ac_matrix gives); find_view_m's view other than 5 / 6 / 13 / 14 shows the warning 0x6a0 (refused here). Plane(matrix, PlaneType 1), SetName(GetReservedName
+   (TypeID)): ReservedPlanes::BuildLatheTplaneNames 0x18041fce0, TypeID -> opmanres string, per ACToIndex: 0x1d 3186, 0x1b 3185, 0x1e 3188, 0x1c 3187 (the
+   VTL names 0x29 / 0x27 / 0x2a / 0x28 are not read); work offset -1; MastercamPlanes::Add: id = GetNextID(2) = GetHighID(2) + 1 (formats/planes_archive.md
+   4); origin = the active Cplane origin; coordinate display 0. CLToolPropBase::OnOK 0x180264530 removes the generated planes the op does not use, OnCancel
+   0x1802632d0 all: so a plane is in the part only once an op is made (la_generated_tplane, core_ui) */
+static int gen_tplane(const McamFile *f, int32_t grp, const double am[9], int ci, const McamPlaneInfo *const *pl, int np, int before, McamPlaneInfo *g, char *err, size_t errn) {
+    static const char *NM[4] = { "Lathe lower left", "Lathe upper left", "Lathe lower right", "Lathe upper right" };
+    if (!f->planes_ok && f->path[0]) { snprintf(err, errn, "the part's planes were not read (its MastercamPlanes archive): no lathe Tplane can be added"); return 0; }
+    const uint8_t *mach = machine_of(f, grp, err, errn); if (!mach) return 0;
+    if (mach[4]) { snprintf(err, errn, "the machine is a vertical lathe: its tool planes are not supported yet"); return 0; }   /* CCNCMachine::VTL NOT DECODED */
+    if (fabs(fabs(am[6]) - 1) > 1e-9 || fabs(fabs(am[1]) - 1) > 1e-9) { snprintf(err, errn, "the tool plane of the axis combination is not one of the four lathe planes, which is not supported yet"); return 0; }   /* views 5, 6, 13, 14; TurningTplaneFromComponents warns 0x6a0: NOT PORTED */
+    int hi = 0x33; if (np && !(f->planes_ok && f->planes_maxcls > 2) && pl[np - 1]->id > hi) hi = pl[np - 1]->id;
+    memset(g, 0, sizeof *g); g->cls = 2; g->is_plane = 1; g->id = hi + 1 + before; g->wofs = -1; g->disp = 1; g->ptype = 1; g->made = 1;
+    if (g->id >= 0x8000) { snprintf(err, errn, "the part has too many planes to add one"); return 0; }   /* GetNextID above 0x8000: NOT PORTED */
+    for (int k = 0; k < 9; k++) g->m[k] = am[k] == 0 ? 0 : am[k];
+    char nm[0x70]; snprintf(nm, sizeof nm, "%s", NM[ci]);
+    snprintf(g->name, sizeof g->name, "%s", nm);                        /* EnsureUniqueName 0x1802b4ea0 */
+    for (int n = 1, taken = 1; taken && n < 10000; n++) { taken = 0; for (int i = 0; i < np; i++) if (!strcmp(pl[i]->name, g->name)) taken = 1; if (taken) snprintf(g->name, sizeof g->name, "%s-%d", nm, n); }
+    return 1;
+}
+static McamPlaneInfo la_gen; static int la_have_gen;
+int la_generated_tplane(int id, McamPlaneInfo *out) { if (!la_have_gen || la_gen.id != id) return 0; *out = la_gen; return 1; }
+/* the combination's ACT plane list (GetACTplaneListPtr): its planes to ACT (max 512), in id order. 0 = refused (ERR) */
+static int act_list(const McamFile *f, int32_t grp, const LaCombo *c, const double cm[9], const double co[3], const McamPlaneInfo **act, char *err, size_t errn) {
     static Ac acs[AC_MAX]; int nac = 0; LaCombo q[4];
     /* LatheACTplanes::InitAll 0x1802b41d0: the combinations (spindle, turret) (0,0) (0,1) (1,0) (1,1) = list indices 0..3 (ACToIndex
        0x1802b3660: spindle 0 -> (turret != 0), else 2 + (turret != 0)); a list whose AC matrix equals an earlier one's is that one */
-    for (int i = 0; i < 4; i++) if (!combo_lookup(f, grp, i >> 1, i & 1, &q[i], acs, &nac, err, errn)) return 0;
+    for (int i = 0; i < 4; i++) if (!combo_lookup(f, grp, i >> 1, i & 1, 1, &q[i], acs, &nac, err, errn)) return 0;
     const Ac *qa[4] = { 0 };
     for (int i = 0; i < 4; i++) for (int k = 0; k < nac; k++) if (acs[k].id == q[i].id) qa[i] = &acs[k];
     double am[4][9]; int map[4];
@@ -242,20 +304,38 @@ int la_default_tplane(const McamFile *f, int32_t grp, int insert_index, const La
     if (c->spindle < 0 || c->turret < 0) { snprintf(err, errn, "axis combination %d has no spindle / turret group", c->id); return 0; }
     int li = map[ci];
     /* InitACTplaneList 0x1802b4030: GetPlanes, ACSupportsToolplane 0x1802b3490 (plane +0x118 off, PlaneType +0x368 != 3, the plane
-       minus the op's Cplane (op +0x6d8 / +0x720; Plane::operator-= NOT DECODED: only the Cplane Top at the origin is taken, where it
-       leaves the plane as it is) has the AC matrix (Matrix33::operator!= tolerance NOT DECODED: 1e-9, the matrices here are exact)) */
+       minus the op's Cplane (op +0x6d8 / +0x720) has the AC matrix. Plane::operator-= (mastercam.dll 0x1803d74d0) = SubtractPlane 0x1803df620 ->
+       0x1803df470: the transformation that takes the Cplane's frame to Top at the origin, applied to the plane: with the Cplane's axes = Top's the
+       plane's matrix stays and only its origin moves - and only the matrix is compared, so the Cplane's origin does not matter. A turned Cplane is
+       refused. Matrix33::operator!= 0x180428020: IsEqual with the matrix's own tolerance (GetTol): 1e-9 here, the matrices are exact) */
     static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    if (!m_eq(cm, ID) || co[0] != 0 || co[1] != 0 || co[2] != 0) { snprintf(err, errn, "the op's Cplane is not Top at the origin: Plane::operator-= (LatheACTplanes::ACSupportsToolplane) is NOT DECODED"); return 0; }
-    const McamPlaneInfo *pl[512], *act[512]; int np = planes_sorted(f, pl, 512), na = 0;
+    if (!m_eq(cm, ID)) { snprintf(err, errn, "the operation's construction plane is not parallel to Top: choosing the tool plane for it is not supported yet"); return 0; }
+    const McamPlaneInfo *pl[512]; int np = planes_sorted(f, pl, 512), na = 0;
     if (!m_zero(am[li])) for (int i = 0; i < np; i++) if (!pl[i]->b118 && pl[i]->ptype != 3 && m_eq(pl[i]->m, am[li])) act[na++] = pl[i];
-    /* GetDefaultACTplaneId 0x1802b3ee0 */
+    la_have_gen = 0;
+    if (!na) {                                             /* InitAll: the empty lists get a generated plane, in list order */
+        int before = 0;
+        for (int i = 0; i <= li; i++) {
+            if (map[i] != i) continue;
+            if (m_zero(am[i])) { snprintf(err, errn, "axis combination %d has no X / Z axis component", q[i].id); return 0; }
+            int have = 0; for (int k = 0; k < np; k++) if (!pl[k]->b118 && pl[k]->ptype != 3 && m_eq(pl[k]->m, am[i])) have = 1;
+            if (have) continue;
+            if (i == li && (co[0] != 0 || co[1] != 0 || co[2] != 0)) { snprintf(err, errn, "the part has no tool plane for the axis combination, and adding one for a construction plane away from the origin is not supported yet"); return 0; }
+            if (i == li) { if (!gen_tplane(f, grp, am[i], i, pl, np, before, &la_gen, err, errn)) return 0; la_have_gen = 1; act[na++] = &la_gen; }
+            before++;
+        }
+    }
+    return na;
+}
+int la_default_tplane(const McamFile *f, int32_t grp, int insert_index, const LaCombo *c, const double cm[9], const double co[3],
+                      int *plane_id, double m[9], double org[3], char *err, size_t errn) {
+    const McamPlaneInfo *act[512]; int na = act_list(f, grp, c, cm, co, act, err, errn); if (!na) return 0;
+    /* GetDefaultACTplaneId 0x1802b3ee0 (an MC extensions machine asks the group's own ids once more: as prev_turning_ref's end) */
     int id = prev_turning_ref(f, grp, insert_index, c);
     if (id == -1) {
-        if (!na) { snprintf(err, errn, "axis combination %d has no lathe Tplane in the part: LatheACTplanes::GenerateDefaultLatheTplane 0x1802b36d0 is NOT DECODED", c->id); return 0; }
         id = act[0]->id;                                   /* LatheTplane::GetIDLong 0x1802b4a30 (+0x44): taken as the plane's id */
     }
-    /* GetACTplanePtr 0x1802b3e50: that id in the list (an empty list: InitAll appends GenerateDefaultLatheTplane's - NOT DECODED) */
-    if (!na) { snprintf(err, errn, "axis combination %d has no lathe Tplane in the part: LatheACTplanes::GenerateDefaultLatheTplane 0x1802b36d0 is NOT DECODED", c->id); return 0; }
+    /* GetACTplanePtr 0x1802b3e50: that id in the list */
     for (int i = 0; i < na; i++) if (act[i]->id == id) {
         *plane_id = id; memcpy(m, act[i]->m, 9 * sizeof *m); memcpy(org, act[i]->org, 3 * sizeof *org);
         return 1;                                          /* LatheTplane::GetOpTplane 0x1802b4ab0 = Plane::Convert into op +0x570 */
@@ -263,6 +343,50 @@ int la_default_tplane(const McamFile *f, int32_t grp, int insert_index, const La
     *plane_id = id;
     return 2;
 }
+
+int la_act_planes(const McamFile *f, int32_t grp, const LaCombo *c, const double cm[9], const double co[3], McamPlaneInfo *out, int max, char *err, size_t errn) {
+    const McamPlaneInfo *act[512]; int na = act_list(f, grp, c, cm, co, act, err, errn);
+    if (na > max) na = max;
+    for (int i = 0; i < na; i++) out[i] = *act[i];
+    return na;
+}
+/* the plane ID (the part's, the session's or the one last generated). 1 = *OUT */
+int la_plane(const McamFile *f, int id, McamPlaneInfo *out) {
+    const McamPlaneInfo *pl[512]; int np = planes_sorted(f, pl, 512);
+    for (int i = 0; i < np; i++) if (pl[i]->id == id) { *out = *pl[i]; return 1; }
+    return la_generated_tplane(id, out);
+}
+/* the machine's combinations in its own order */
+int la_combo_list(const McamFile *f, int32_t grp, LaCombo *out, int max) {
+    static Ac acs[AC_MAX]; char e[200]; const uint8_t *mach = machine_of(f, grp, e, sizeof e);
+    int n = mach ? combos(f, mach, acs, AC_MAX) : 0; if (n > max) n = max;
+    for (int i = 0; i < n; i++) fill(f, &acs[i], i, &out[i]);
+    return n;
+}
+/* CCNCMachine::AxisCombinationsFromOpType 0x180066bb0 for a lathe op: the combinations with a part holding component (the last of the part list, 0x180017260)
+   and a tool storage component (0x180018b40), not mapped, with enough axes (EnoughMachineAxes 0x1800689a0, op_is_lathe: an X and a Y axis) */
+int la_combos_for_lathe(const McamFile *f, int32_t grp) {
+    static Ac acs[AC_MAX]; char e[200]; double v[3]; const uint8_t *mach = machine_of(f, grp, e, sizeof e);
+    int n = mach ? combos(f, mach, acs, AC_MAX) : 0, r = 0;
+    for (int i = 0; i < n; i++) r += (list_is_part(&acs[i], 0) || list_is_part(&acs[i], 1)) && (list_is_tool(&acs[i], 0) || list_is_tool(&acs[i], 1)) && !is_mapped(f, &acs[i])
+                                     && lin_vec(&acs[i], 1, v) && lin_vec(&acs[i], 2, v);
+    return r;
+}
+/* CCNCMachine::SetOpAlternateTurretIndexPosition(SPINDLE, op) 0x18006d700: op +0x2b3 for the combination: 0 without a turret that has an alternate index position
+   (CAxisCombination::HasAlternateIndexPositionTurret 0x1800147a0: the tool storage component a turret 0x12f / 0x133, SupportsAlternateIndexPosition 0x1800cf8f0:
+   its RotaryAxis UParams +0 is 2 or 8); else by the first turret's IndexedToolAxis (UParams +4): 1 -> SPINDLE != 1, 7 -> SPINDLE != 0, other 0 */
+int la_alt_turret(const McamFile *f, int32_t grp, int32_t combo_id, int spindle) {
+    static Ac acs[AC_MAX]; int i = 0; char e[200]; const uint8_t *mach = machine_of(f, grp, e, sizeof e);
+    if (!mach || rd32(mach) != 2 || !combo_from_id(f, mach, combo_id, acs, &i)) return 0;
+    const Ac *a = &acs[i]; int k = list_is_tool(a, 0) ? 0 : list_is_tool(a, 1) ? 1 : -1; if (k < 0) return 0;
+    const uint8_t *t = a->comp[k][a->ncomp[k] - 1]; int ty = ctype(t), ro = rd32(t + 0x4a0);
+    if ((ty != 0x12f && ty != 0x133) || (ro != 2 && ro != 8)) return 0;
+    static const int TY[2] = { 0x12f, 0x133 };
+    for (int l = 0; l < 2; l++) for (int q = 0; q < 2; q++) for (int j = 0; j < a->ncomp[l]; j++) if (ctype(a->comp[l][j]) == TY[q]) {
+        int ax = rd32(a->comp[l][j] + 0x4a4); return ax == 1 ? spindle != 1 : ax == 7 ? spindle != 0 : 0; }
+    return 0;
+}
+int la_from_mcx(const McamFile *f, int32_t grp) { char e[200]; const uint8_t *m = machine_of(f, grp, e, sizeof e); return m && m[0xf0] != 0; }
 
 /* ---- spindle speed and feed limits of the machine (L-12; formats/lathe.md 9) */
 /* CCNCMachine::AxisCombinationFromID(id, '\0') 0x180061250: AxisComboIndexFromID, else (param_2 == 0) AxisCombinationFromIndex(0);
@@ -298,14 +422,14 @@ int la_lathe_rpm_limits(const McamFile *f, int32_t grp, int32_t combo_id, long *
         for (int j = 0; j < a->ncomp[k]; j++) if (ctype(a->comp[k][j]) == 0x6a) { v = rd32(a->comp[k][j] + 0x4a4); if (v != 0x7fffffff) break; }
         for (int j = 0; j < a->ncomp[k]; j++) if (ctype(a->comp[k][j]) == 0x6a) { w = rd32(a->comp[k][j] + 0x4a0); if (w != -1) break; }
         if (w == -1) w = 0;
-        if (v == -1) { snprintf(err, errn, "axis combination %d: a chuck's maximum speed -1 sends MaxLatheSpindleRPM to the part group (CComponentGroup::MaxLatheSpindleRPM / FindComponentsByType: NOT DECODED)", a->id); return 0; }
+        if (v == -1) { snprintf(err, errn, "axis combination %d: the chuck has no maximum speed of its own, which is not supported yet", a->id); return 0; }   /* -1 sends MaxLatheSpindleRPM to the part group, CComponentGroup::MaxLatheSpindleRPM / FindComponentsByType: NOT DECODED */
         *mx = v; *mn = w;
         return 1;
     }
     /* no part list: PartGroup 0x1800171b0 of an unmapped combination = GroupByClass(1), the part list's group: NULL as well ->
        MaxLatheSpindleRPM(CComponentGroup *NULL) 0x18006b770 = 0x7fffffff, MinLatheSpindleRPM 0x18006bc30 = 0. A mapped one takes
        its class-100 group: CComponentGroup::MaxLatheSpindleRPM 0x1800a1370 (FindComponentsByType over the group's tree) NOT DECODED */
-    if (is_mapped(f, a)) { snprintf(err, errn, "axis combination %d is mapped: its spindle speed limits (CComponentGroup::MaxLatheSpindleRPM / FindComponentsByType) are NOT DECODED", a->id); return 0; }
+    if (is_mapped(f, a)) { snprintf(err, errn, "axis combination %d is mapped to another one: its spindle speed limits are not supported yet", a->id); return 0; }
     *mx = 0x7fffffff; *mn = 0;
     return 1;
 }
@@ -324,19 +448,20 @@ int la_tool_spindle_max(const McamFile *f, int32_t grp, int32_t combo_id, long *
     const Ac *a = &acs[i];
     int k = list_is_tool(a, 0) ? 0 : list_is_tool(a, 1) ? 1 : -1;
     if (k < 0) {
-        if (is_mapped(f, a)) { snprintf(err, errn, "axis combination %d is mapped: its tool group's spindle speed (CComponentGroup::MaxToolSpindleRPM / FindComponentsByType) is NOT DECODED", a->id); return 0; }
+        if (is_mapped(f, a)) { snprintf(err, errn, "axis combination %d is mapped to another one: its tool spindle speed limit is not supported yet", a->id); return 0; }   /* CComponentGroup::MaxToolSpindleRPM / FindComponentsByType NOT DECODED */
         *mx = 0x7fffffff; return 1;   /* GroupByClass(2) = NULL -> MaxToolSpindleRPM(NULL group) */
     }
     long v = 0x7fffffff;
     for (int j = 0; j < a->ncomp[k]; j++) {
         int t = ctype(a->comp[k][j]); long w = 0x7fffffff;
+        if (a->arch && t != 0x130 && t != 0x131) { snprintf(err, errn, "axis combination %d: the speed limit of its tool spindle cannot be read yet", a->id); return 0; }   /* a tool component stored as an archive, UParams */
         if (t == 0x12d) w = rd32(a->comp[k][j] + 0x4a4);
         else if (t == 0x130 || t == 0x131) w = 100000;
         else if (t == 0xcb || t == 0xcc) w = rd32(a->comp[k][j] + 0x4a4);                 /* CMultiHeadComponent / CMultiHeadPiggyComponent::MaxRPM: UParams (Params +0x4a0) +4 */
         else if (t == 0x12f || t == 0x133) w = rd32(a->comp[k][j] + 0x4a0 + 0x84);        /* CTurretComponent::MaxLiveToolRPM 0x1800ceae0: UParams (Params +0x4a0) +0x84 */
         if (w != 0x7fffffff) { v = w; break; }
     }
-    if (v == -1) { snprintf(err, errn, "axis combination %d: a tool spindle's maximum speed -1 sends the clamp to the tool group (FindComponentsByType: NOT DECODED)", a->id); return 0; }
+    if (v == -1) { snprintf(err, errn, "axis combination %d: the tool spindle has no maximum speed of its own, which is not supported yet", a->id); return 0; }   /* -1 sends the clamp to the tool group, FindComponentsByType NOT DECODED */
     *mx = v; return 1;
 }
 /* an op's machine group for the post (bnci_to_string @18008ac83: OMgetOpMachineGroup(op id)): op +0x554 = OP_ID record +0x5bc, as
@@ -365,6 +490,14 @@ int la_combo_spindle(const McamFile *f, int32_t grp, int32_t combo_id, int *spin
     *spindle = ac_spindle(f, &acs[i]);                          /* CAxisCombination::ActiveSpindle 0x180011a90 */
     return 1;
 }
+int la_combo_turret(const McamFile *f, int32_t grp, int32_t combo_id, int *turret, char *err, size_t errn) {   /* ActiveTurret 0x180011b90 of it */
+    static Ac acs[AC_MAX]; int i = 0;
+    const uint8_t *mach = active_lathe_machine(f, grp, err, errn);
+    if (!mach) return 0;
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination"); return 0; }
+    *turret = ac_turret(f, &acs[i]);
+    return 1;
+}
 /* CCNCMachine::OpFeedPerMin(metric) 0x180077500 (+8 = the max) for any machine type - ToolPageHEM::GetHemCtrls / UpdateHemPrmsOnExit pass it to
    CalcHemFeedSpeed (formats/iscar_hem.md 3.1): OpFeedRates(metric) 0x180077550 = this +0x218 (inch) / +600 (metric) = record body +0x140 / +0x180
    (body = this +0xd8, as la_machine_feed_limits) -> the max at body +0x148 / +0x188. 0 = no machine record (the callers then use FLT_MAX) */
@@ -385,6 +518,15 @@ int la_machine_feed_limits(const McamFile *f, int32_t grp, int metric, double li
     memcpy(&lim[1][0], b, 8); memcpy(&lim[1][1], b + 8, 8);
     lim[2][0] = 0; lim[2][1] = 1e30;
     return 1;
+}
+/* AxisCombinationFromID(op +0x11bc, 0) with everything the tool page reads of it (fill); the machine Type() in *TYPE */
+int la_combo_info(const McamFile *f, int32_t grp, int32_t combo_id, LaCombo *c, int *type, char *err, size_t errn) {
+    static Ac acs[AC_MAX]; int i = 0;
+    const uint8_t *mach = machine_of(f, grp, err, errn);
+    if (!mach) return 0;
+    *type = rd32(mach);
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination"); return 0; }
+    fill(f, &acs[i], i, c); return 1;
 }
 /* Cnc::Tool::TurningOpUsesBAxis 0x1801780f0 (mclathe): a lathe op with a tool whose combination AxisCombinationFromID(op +0x11bc, 0)
    has RotAxComp(3) or RotAxComp(9) (fill's rot39) */
@@ -410,7 +552,7 @@ int la_tool_chg_pos(const McamFile *f, int32_t grp, int32_t combo_id, int metric
     static Ac acs[AC_MAX]; int i = 0;
     const uint8_t *mach = machine_of(f, grp, err, errn);       /* GetToolChgPos has no machine type test: a mill's too (formats/probe_newop.md) */
     if (!mach) return 0;
-    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination (GetToolChgPos returns 0)"); return 0; }
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(err, errn, "the machine has no axis combination"); return 0; }   /* GetToolChgPos returns 0 */
     const uint8_t *b = acs[i].b + (metric ? 0x368 : 0x78);
     for (int k = 0; k < 3; k++) memcpy(&out[k], b + 0xf8 + 0x20 * k, 8);
     return 1;
@@ -504,7 +646,6 @@ int la_back_face_stock(const McamFile *f, int32_t grp, int spindle, double *v, c
    (CComponentGroup::IsClassAndType over the group's ASSOC 21 params). Group(comp): the group whose first component (group ent +0xe8) is
    the component's top ancestor below the machine base (cui_mdef_file.c fill's derivation). The type: chuckjaws_component_type +0x90 =
    Params +0x4a0 +0x90 (CChuckJawsComponent::UParams 0x180098200 = Params +0x4a0). */
-#include "mdef_read.h"
 int la_active_chuck_jaws(const McamFile *f, int32_t grp, int spindle, int *type, char *err, size_t errn) {
     static uint8_t pr[MDEF_PARAMS_SIZE];
     *type = -1;
@@ -512,10 +653,38 @@ int la_active_chuck_jaws(const McamFile *f, int32_t grp, int spindle, int *type,
     if (rc == 1) *type = pr[0x530];
     return rc;
 }
+/* the same from the records in memory (f->mdrec): a part not saved yet, or one whose components were edited here (lathe_comp.c, the lathe Stock
+   Setup). ASSOC 12 = the params + links at +0x230; a ClassEnt archive (ASSOC 37 .. 40) as mdef_read.c comp_links. 1 found */
+static int mem_comp(const McamFile *f, const uint8_t *mach, int32_t id, const uint8_t *grp, int sib, int want, int spindle, uint8_t *params, int depth) {
+    for (int hop = 0; id && hop < 512 && depth < 256; hop++) {
+        const struct McMdRec *c = md(f, 12, id); static uint8_t pr[MDEF_PARAMS_SIZE]; int32_t next, child;
+        for (int s = 0x25; !c && s <= 0x28; s++) c = md(f, s, id);
+        if (!c) return 0;
+        if (c->sub == 12) { if (c->n < MDEF_PARAMS_SIZE) return 0; memcpy(pr, c->body, MDEF_PARAMS_SIZE); next = rd32(c->body + 0x234); child = rd32(c->body + 0x23c); }
+        else {
+            uint8_t *e = calloc(1, (size_t)c->n + 0x68); if (!e) return 0;
+            memcpy(e + 0x34, &c->idn, 4); memcpy(e + 0x68, c->body, c->n);
+            int u = mdef_a38_uid_off(e, c->n + 0x68), ok = u >= 0 && mdef_a38_params(e, c->n + 0x68, pr);
+            next = ok ? rd32(e + u + 0x20) : 0; child = ok ? rd32(e + u + 0x24) : 0; free(e); if (!ok) return 0;
+        }
+        const uint8_t *own = group_first_of(f, mach, id), *g = own ? own : grp;
+        if (rd32(pr + 0x7c) == want) {
+            int s = !g ? 0xff : (grp_has(f, g, 1, 1000) || grp_has(f, g, 2, 0x3ea) || grp_has(f, g, 2, 0x3eb)) ? 0 : (grp_has(f, g, 1, 0x3e9) || grp_has(f, g, 2, 1000) || grp_has(f, g, 2, 0x3e9)) ? 1 : 0xff;
+            if (s == spindle) { memcpy(params, pr, MDEF_PARAMS_SIZE); return 1; }
+        }
+        if (mem_comp(f, mach, child, g, 1, want, spindle, params, depth + 1)) return 1;
+        id = sib ? next : 0;
+    }
+    return 0;
+}
 int la_active_comp_params(const McamFile *f, int32_t grp, int want, int spindle, uint8_t *params, char *err, size_t errn) {
     static mdef_file mf; static mdef_machine m;
     int k = -1; for (int i = 0; i < f->nlgrp; i++) if (f->lgrp[i].id == grp) k = i;
     if (k < 0 || !f->lgrp_mach || !f->lgrp_mach[k]) return 0;  /* no machine: CalcChuckAutoUnClampDist's OMgetOpMachine NULL */
+    if (!f->path[0] || f->nlsc) {
+        const uint8_t *mach = machine_of(f, grp, err, errn); if (!mach) return -1;
+        return mem_comp(f, mach, rd32(mach + 0xe30), NULL, 0, want, spindle, params, 0);
+    }
     if (!mdef_part_load(&mf, f->path, err, errn)) return -1;
     if (!mdef_machine_read_ro(&m, &mf, f->lgrp_mach[k])) { snprintf(err, errn, "the machine definition: %s", m.err); mdef_file_free(&mf); return -1; }
     int rc = 0;
@@ -567,4 +736,24 @@ int la_linear_axis_rows(const McamFile *f, int32_t grp, double V[9], char *why, 
         got |= 1 << (n - 1);
     }
     return got;
+}
+/* ---- for op_compat.c (the checks of an op dropped into another machine group) */
+const uint8_t *la_machine_body(const McamFile *f, int32_t grp, char *err, size_t errn) { return machine_of(f, grp, err, errn); }
+int la_ac_list(const McamFile *f, const uint8_t *mach, LaAc *out, int max) { return combos(f, mach, out, max); }
+int la_ac_group(const LaAc *a, int cls) { return group_by_class(a, cls); }
+int la_ac_grp_has(const McamFile *f, const uint8_t *g, int cls, int type) { return grp_has(f, g, cls, type); }
+int la_ac_mapped(const McamFile *f, const LaAc *a) { return is_mapped(f, a); }
+int la_ac_stream(const LaAc *a) { int s = rd32(a->b + 0x1e74); return s < 0 ? 0 : s > 7 ? 7 : s; }   /* StreamIdx 0x180018950 (fill) */
+const struct McMdRec *la_mdrec(const McamFile *f, int sub, int32_t idn) { return md(f, sub, idn); }
+/* GroupsMatchByClassAndType(int, CAxisCombination *) 0x1800146f0: a params record of class CLS of G1's chain whose type G2 has (MatchParams) */
+int la_ac_grp_share(const McamFile *f, const uint8_t *g1, const uint8_t *g2, int cls) {
+    if (!g1 || !g2) return 0;
+    int32_t id = rd32(g1 + 0x7c);
+    for (int hop = 0; id && hop < 64; hop++) {
+        const struct McMdRec *p = md(f, 21, id);
+        if (!p || p->n < 0x10) return 0;
+        if (rd32(p->body) == cls && grp_has(f, g2, cls, rd32(p->body + 4))) return 1;
+        id = rd32(p->body + 0xc);
+    }
+    return 0;
 }

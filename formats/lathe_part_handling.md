@@ -441,3 +441,8 @@ For every stored op with copies (op +0xb40 / +0xb44 nonzero): the components it 
 - Select 1516..1519 / 1526 / 1528 / 1565 / 1570 (point picks: lathe-cutoff4's pick, not merged here), Chuck Position... 1513 / 1650, Diameter only 1551: still greyed.
 - Stock Advance Use tool stop / Pull stock (home / rapid code: lathe-cutoff4).
 - LPH-6.
+
+## 13 Parameters of stored part handling operations (2026-12-17)
+Turret Park, Spindle Sync, Spindle Clamping, Spindle Move and the six lathe misc ops open on their stored record and are saved: formats/lathe.md 19.3.
+Greyed, value kept: Turret Park's turret 5489 and Destination 2099 (their lists NOT DECODED), an axis whose type is a travel limit or none, Spindle Move's
+Select... 776; the lathe misc ops' Z / diameter values with a WCS origin other than 0. CAxisCombination::StationMax (the station's upper limit) is not checked.

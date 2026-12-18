@@ -12,8 +12,6 @@
 #define LFN_REC 0x2938                  /* the OP_ID record (ent), 2017 layout */
 #define LFN_OP 0x68                     /* op +X = record +X + 0x68 */
 
-/* the part's lathe tools the tool page lists (CLtlPgCmn::InitToolList 0x1801ac400): indices into f->ltl, in list order */
-int lfn_tools(const McamFile *f, int *idx, int max);
 /* the active machine group (the last machine group, mcam_load.c stock_grp) as a lathe group: its McGrpLathe, NULL + WHY */
 const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t whyn);
 /* lathe_face's checks before the op is made (the menu item / ribbon command): 1 = a new Face can be started, else 0 + WHY
@@ -38,6 +36,8 @@ typedef struct {
     int lock;            /* ToolPgPrm +0x2928 = mccore EnableFeedRateLock: config 17027 "Lock Feedrates?" (ReadCfgFile setter FUN_1801bac10
                             case 0x4283; default true, FUN_1803bc8e0); MCAMUI_TEST_CFG17027 (ours, tests) stands in for the file's value */
     int edited;          /* ToolPgPrm +0x2929: (newOp == 0) at the ctor; 1 after the feed / finish feed / rpm / finish rpm edits (OnKillfocus*) */
+    int upd;             /* ToolPrmBase +0x30: the pages' UpdateCtrlData ran (ToolOrientChanged was called) */
+    int prv_ok; uint8_t prv[0x288];   /* PrvTool: the op_tool_info before the last tool pick (prv_ok 0: none, the op's own) */
 } LfnSpeedSt;
 /* lfn_build with the page state: CHECKS 1 = the dialog's opening (MapToDlg's clamps, the spindle check of the tool pick,
    UpdateToolFeedInfo; the record lfn_build gives), 0 = none (the tool pick's raw values; *ST still filled) */
@@ -55,6 +55,16 @@ int lfn_repick_checks(const McamFile *f, const uint8_t *old, uint8_t *rec, LfnSp
 extern const char LFN_TOOLMOD_TEXT[];
 /* the record of a new Face op made here (CamParams.lf_new): lfn_build with its tool slot, planes and record patches */
 int lfn_record(const McamFile *f, const CamParams *p, uint8_t **rec, char *err, size_t errn);
+/* an op that exists, opened in the sheet (newOp 0): its machine group (type 1 or 6) and id for lfn_lathe_group and the stock functions below, 0, 0 = a new
+   op again; a tool picked for it, on its own record; the tool page's state (formats/lathe.md 19) */
+void lfn_stored_ctx(int32_t group, int32_t op_id);
+int lfn_stored_pick(const McamFile *f, int ltl, uint8_t *rec, LfnSpeedSt *st, int *tplane, char *err, size_t errn);
+int lfn_axis_combo_ok(const McamFile *f, uint8_t *rec, int32_t combo_id, int plane, const double org[3], LfnSpeedSt *st, char *err, size_t errn);   /* the Axis Combination dialog's OK */
+void lfn_stored_state(const McamFile *f, const uint8_t *rec, LfnSpeedSt *st);
+/* the tool page of an op that exists, without an edit (formats/lathe.md 19.2): _open = what its OnInitDialog / MapToDlg changes before anything is typed,
+   _ok = its MapToOp. On REC in place; 1 = done, 0 = a part was left out (NOTE says which: a machine limit or a tool NOT DECODED) */
+int lfn_stored_tool_open(const McamFile *f, uint8_t *rec, char *note, size_t nn);
+int lfn_stored_tool_ok(const McamFile *f, uint8_t *rec, char *note, size_t nn);
 /* the LTL index of tool slot SLOT, -1 none */
 int lfn_ltl_of_slot(const McamFile *f, int32_t slot);
 /* the Face page's Finish Z when it opens (CLFaceProp::OnInitDialog -> InitZFinEd(1e30), lathe_face_z_init) and the edit's
@@ -89,6 +99,9 @@ int lfn_recalc_fs(const McamFile *f, uint8_t *op, int opcode, char *err, size_t 
 /* Lathe Drill (formats/lathe.md 14): the planes the drill code takes (lathe_drill_gen's measured ones), 1 = yes; PolygonDefined for the Drill page:
    1 / 0, -1 = refused (ERR) */
 int lnop_drill_planes_ok(const uint8_t *rec);
+int lnop_planes_ok(const uint8_t *rec);                                     /* the conversions below hold: the WCS Top, the tool plane any */
+double lnop_wcsX_latheZ(const uint8_t *rec, double v, int org), lnop_wcsY_latheX(const uint8_t *rec, double v), lnop_latheX_wcsY(const uint8_t *rec, double v), lnop_latheZ_wcsX(const uint8_t *rec, double v);
+void lnop_world_lathe(const uint8_t *rec, const double w[3], double l[3]), lnop_lathe_world(const uint8_t *rec, const double l[3], double w[3]);
 int lnop_stock_defined(const McamFile *f, const uint8_t *rec, char *err, size_t errn);
 /* Lathe Cutoff (formats/lathe.md 15): CutoffPgPrm::ValidateFeedrate 0x1801b7760 / ValidateSpindleSpeed 0x1801b79b0 on the page's secondary feed
    (FMODE 0 per rev, 1 per minute) and spindle speed (RMODE 0 CSS, 1 RPM) - ToolPrmBase::ValidateFeedrate / ValidateSpindleSpeed with MAX =

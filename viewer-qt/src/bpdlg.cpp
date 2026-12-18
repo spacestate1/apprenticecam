@@ -196,22 +196,22 @@ void BpVcrBar::paintEvent(QPaintEvent *) {
         if (!en) p.fillRect(r, QColor(240, 240, 240, 150));
     }
     if (width() <= 30) return;
-    QRect ps = posRect();
+    QRect ps = chan(posRect());
     if (ps.width() > 20) {                                  /* position slider 15001 + the conditional stops' ticks; run speed 15006 */
         p.setPen(Qt::NoPen); p.setBrush(QColor(210, 210, 210)); p.drawRoundedRect(QRect(ps.x(), ps.y() + 10, ps.width(), 6), 2, 2);
         p.setPen(QColor(90, 90, 90));
         for (int k = 0; k < bpl.nstops; k++) { int tx = ps.x() + (int)(bp_stop_tick(k) * ps.width()); p.drawLine(tx, ps.y() + 18, tx, ps.y() + 24); }
         int hx = ps.x() + (int)(bp_slider_pos() * ps.width());
         p.setPen(Qt::NoPen); p.setBrush(QColor(60, 110, 180)); p.drawRoundedRect(QRect(hx - 4, ps.y() + 4, 8, 18), 1, 1);
-        QRect sr = speedRect();
+        QRect sr = chan(speedRect());
         p.setBrush(QColor(210, 210, 210)); p.drawRoundedRect(QRect(sr.x(), sr.y() + 10, sr.width(), 6), 2, 2);
         int sx = sr.x() + bp_speed_pos * sr.width() / 100;
         p.setBrush(QColor(60, 110, 180)); p.drawRoundedRect(QRect(sx - 3, sr.y() + 4, 6, 18), 1, 1);
     }
 }
 void BpVcrBar::slide(QPoint p) {
-    if (drag_ == 1) { QRect ps = posRect(); if (bpl.vis1 > bpl.vis0) bp_slider_seek((double)(p.x() - ps.x()) / ps.width()); }
-    else if (drag_ == 2) { QRect sr = speedRect(); double f = (double)(p.x() - sr.x()) / sr.width(); bp_speed_pos = (int)lround((f < 0 ? 0 : f > 1 ? 1 : f) * 100); }
+    if (drag_ == 1) { QRect ps = chan(posRect()); if (bpl.vis1 > bpl.vis0) bp_slider_seek((double)(p.x() - ps.x()) / ps.width()); }
+    else if (drag_ == 2) { QRect sr = chan(speedRect()); double f = (double)(p.x() - sr.x()) / sr.width(); bp_speed_pos = (int)lround((f < 0 ? 0 : f > 1 ? 1 : f) * 100); }
     update(); emit changed();
 }
 void BpVcrBar::mousePressEvent(QMouseEvent *e) {

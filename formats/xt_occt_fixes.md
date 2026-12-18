@@ -355,3 +355,12 @@ Builds: `make -C viewer -j4 all`, `make -C viewer/mp`, Qt (viewer-qt/build, the 
 - RASTER.mcam's BRepCheck-invalid XT faces (ACC_XTFACES=1): 11 -> 8 (B-surface 10443 and tori 10995 / 11019 now valid - the tolerant
   edges' own fin curves, 8.1); left: blend fits 2461 / 2610 / 4190 / 6096 / 8546, planes 2578 / 3311, cylinder 9429. The 2 untriangulated
   blend faces 6096 / 8546 remain (plane-torus blends whose fit runs back on itself near a terminator, 6.).
+
+## 8.13 A hole on the seam of a cylinder / cone (2026-12-17, branch solid-edit)
+Parasolid has no seam; ours lies at the surface's u = 0. Where a hole of the face spans u = 0, ShapeFix_Face::FixMissingSeam joined it to the outer boundary inside out: its
+area was added instead of taken away, and BRepCheck called the face valid (TUTORIAL #1 TURNING sld_56, a pocket in the outside cone: area 4.150 for 3.901, the body's volume
+0.12% too large; also drawn and used as a drive so). Now the seam goes to the middle of the widest stretch of u that no hole spans (seam_u: the same surface turned
+about its axis); only for such faces. A face whose holes leave no free stretch keeps the old way.
+
+Area, centroid and volume of a face with a free-form surface or edge: `occt/face_ints.h` (ours; Gauss between the knots of the surface and of the 2D curves). BRepGProp
+does not split at those knots: 0.06% off on a swept spline, 0.3% on a plane bounded by one, 6% on a cone with intersection curves. Used for both sides of the replay <-> stored XT match.

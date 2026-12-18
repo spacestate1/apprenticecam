@@ -7,6 +7,9 @@
  * lmset:766 opens Custom Parameters (template 2540), lmcset:ID=VALUE its edits, lmcset:1 OK / lmcset:2 Cancel. */
 #include "core_ui.h"
 #include "../lathe_misc.h"
+#include "../lathe_opcmp.h"
+#include "../lathe_axis.h"
+#include "../lathe_comp.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +28,7 @@ const LmTpl LM_TPL[] = {
 #include "cui_lmisc_tpl.inc"
     { 0, 0, 0, 0, 0, 0, 0, NULL }
 };
-int lmisc_template(int opcode) { return opcode >= 0xd6 && opcode <= 0xdb ? 2525 + (opcode - 0xd6) : 0; }
+int lmisc_template(int opcode) { return opcode >= 0xd6 && opcode <= 0xdb ? 2525 + (opcode - 0xd6) : opcode == 232 ? 5363 : opcode == 233 ? 5342 : opcode == 234 ? 5343 : opcode == 236 ? 5344 : 0; }
 
 /* the page's bindings (DoDataExchange joined to the template; MapToOp: CLStockXfer::MapToOp 0x18012d2b0, CLStockFlip::MapToOp 0x18012b340,
    CLBarFeed::MapToOp 0x180006130, CLChuckClamp::MapToOp 0x1800097f0, CLTailstock::MapToOp 0x180133fb0, CLSteadyRest::MapToOp 0x180129f90;
@@ -36,7 +39,10 @@ int lmisc_template(int opcode) { return opcode >= 0xd6 && opcode <= 0xdb ? 2525 
    block, the 1651 check's prm offset - the OnCustomPb handlers' GetMiscOpCustomParams(opcode, prm + OFF): CLStockXfer 0x18012d590 +0x88,
    CLStockFlip 0x18012b750 +0x60, CLBarFeed 0x1800064e0 +0x80, CLChuckClamp 0x180009d50 +0x28, CLTailstock 0x1801341a0 +0x20, CLSteadyRest
    0x18012a0d0 +0x10) */
-enum { LB_U8 = 1, LB_RAD8, LB_RAD32, LB_REAL, LB_DIAM, LB_I32, LB_I16, LB_GREY, LB_PUSH, LB_TSTOP, LB_MODE, LB_EJECT, LB_TAUTO, LB_CUST };
+enum { LB_U8 = 1, LB_RAD8, LB_RAD32, LB_REAL, LB_DIAM, LB_I32, LB_I16, LB_GREY, LB_PUSH, LB_TSTOP, LB_MODE, LB_EJECT, LB_TAUTO, LB_CUST,
+       /* the Mill-Turn pages (cui_lmstored.inc): an i16 radio, the Rapid / Feed radios, the drop lists, reals from 0, the motion's feed / position, the RPM, the
+          tool number, an axis coordinate, the comment, a list that only shows (its choices NOT DECODED) */
+       LB_RAD16, LB_RAPID, LB_STREAM, LB_MOTION, LB_DIR, LB_SYNC, LB_MTYPE, LB_CLAMP, LB_REAL0, LB_MFEED, LB_MPOS, LB_RPM, LB_STN, LB_AXV, LB_TEXT, LB_KEEP };
 typedef struct { int opc; unsigned id; int kind, off, val; } LmBind;
 #define GEO(o, tg, lv, of, opt, bl) { o, 1524, LB_U8, tg, 0 }, { o, 1522, LB_I32, lv, 0 }, { o, 1523, LB_I16, of, 0 }, { o, 1530, LB_RAD32, opt, 0 }, \
     { o, 1531, LB_RAD32, opt, 1 }, { o, 1532, LB_RAD32, opt, 2 }, { o, 1537, LB_U8, bl, 0 }, { o, 1513, LB_GREY, 0, 0 }
@@ -69,6 +75,20 @@ static const LmBind LMB[] = {
     { 0xda, 1514, LB_REAL, 0x08, 0 }, { 0xda, 1515, LB_REAL, 0x10, 0 }, { 0xda, 1651, LB_U8, 0x20, 0 }, { 0xda, 766, LB_CUST, 0x20, 0 },
     /* 0xdb Steady Rest (2530) */
     SEL(0xdb), { 0xdb, 1514, LB_REAL, 0x00, 0 }, { 0xdb, 1515, LB_REAL, 0x08, 0 }, { 0xdb, 1651, LB_U8, 0x10, 0 }, { 0xdb, 766, LB_CUST, 0x10, 0 },
+    /* 232 Spindle Clamping (5363): CMtSpindleGripPg::MapToOp 0x180214cf0 */
+    { 232, 1539, LB_RAD16, 0x00, 0 }, { 232, 1540, LB_RAD16, 0x00, 1 }, { 232, 25477, LB_CLAMP, 0x02, 0 }, { 232, 5301, LB_U8, 0x03, 0 }, { 232, 5391, LB_U8, 0x10, 0 },
+    { 232, 5392, LB_REAL0, 0x08, 0 }, { 232, 1915, LB_STREAM, -8, 0 }, { 232, 260, LB_TEXT, 0, 0 },
+    /* 233 Spindle Move (5342): CMtSpindleMovePg::MapToOp 0x180216160 */
+    { 233, 5400, LB_RAD16, 0x00, 0 }, { 233, 5401, LB_RAD16, 0x00, 1 }, { 233, 1910, LB_MOTION, 0x02, 0 }, { 233, 1933, LB_RAPID, 0x04, 1 }, { 233, 1935, LB_RAPID, 0x04, 0 },
+    { 233, 1937, LB_MFEED, 0, 0 }, { 233, 5415, LB_MPOS, 0, 0 }, { 233, 776, LB_GREY, 0, 0 }, { 233, 2004, LB_DIR, 0x38, 0 }, { 233, 1915, LB_STREAM, -8, 0 }, { 233, 260, LB_TEXT, 0, 0 },
+    /* 234 Spindle Sync (5343): CMtSpindleSyncPg::MapToOp 0x180217f30 */
+    { 234, 25477, LB_SYNC, 0x00, 0 }, { 234, 1539, LB_RAD16, 0x2e, 0 }, { 234, 1540, LB_RAD16, 0x2e, 1 }, { 234, 5397, LB_REAL0, 0x08, 0 }, { 234, 5398, LB_REAL0, 0x10, 0 },
+    { 234, 1933, LB_RAPID, 0x18, 1 }, { 234, 1935, LB_RAPID, 0x18, 0 }, { 234, 1937, LB_REAL0, 0x20, 0 }, { 234, 5406, LB_RPM, 0x28, 0 }, { 234, 5263, LB_RAD16, 0x2c, 1 },
+    { 234, 5262, LB_RAD16, 0x2c, 0 }, { 234, 5442, LB_U8, 0x30, 0 }, { 234, 1538, LB_U8, 0x31, 0 }, { 234, 1915, LB_STREAM, -8, 0 }, { 234, 260, LB_TEXT, 0, 0 },
+    /* 236 Turret Park (5344): CMtTurretPg::MapToOp 0x180219670 */
+    { 236, 5489, LB_KEEP, 0, 0 }, { 236, 2099, LB_KEEP, 0, 0 }, { 236, 5451, LB_U8, 0xc9, 0 }, { 236, 1910, LB_MTYPE, 0xca, 0 }, { 236, 5433, LB_AXV, 0x00, 0 },
+    { 236, 5434, LB_AXV, 0x20, 0 }, { 236, 5435, LB_AXV, 0x40, 0 }, { 236, 5436, LB_AXV, 0x80, 0 }, { 236, 5452, LB_U8, 0xc8, 0 }, { 236, 5421, LB_U8, 0xc0, 0 },
+    { 236, 5158, LB_STN, 0xc4, 0 }, { 236, 260, LB_TEXT, 0, 0 },
     { 0, 0, 0, 0, 0 }
 };
 static const LmBind *bind_of(unsigned id) { for (const LmBind *b = LMB; b->opc; b++) if (b->opc == lmisc_opcode && b->id == id) return b; return NULL; }
@@ -77,6 +97,7 @@ static double rd(int off) { double v; memcpy(&v, PRM(off), 8); return v; }
 static void wd(int off, double v) { memcpy(PRM(off), &v, 8); }
 static int32_t ri(int off) { int32_t v; memcpy(&v, PRM(off), 4); return v; }
 static const char *ttl(void) { return lmisc_name(lmisc_opcode); }
+static void ttl_msg(const char *e) { cui_message_named(ttl(), e); }
 
 /* the active planes (InitOperationViewsToActivePlanes; as cui_lface.c planes_now) */
 static void planes_now(LfnPlanes *p) {
@@ -103,6 +124,7 @@ static void ts_enable(void) {
         lm_ta1599 = 0;
     }
 }
+#include "cui_lmstored.inc"
 /* the command: the checks (refusals as Mastercam's post_warning strings), newOp = 1, init_operation, edit_lathe_operation's sheet */
 void lmisc_open(int opcode) {
     char why[400];
@@ -126,7 +148,7 @@ void lmisc_open(int opcode) {
     }
     show_lmisc = 1; cam_msg[0] = 0;
 }
-void lmisc_cancel(void) { show_lmisc = 0; lmc_open = 0; free(lm_rec); free(lm_base); lm_rec = lm_base = NULL; }
+void lmisc_cancel(void) { lms_close(); show_lmisc = 0; lmc_open = 0; free(lm_rec); free(lm_base); lm_rec = lm_base = NULL; }
 
 /* ---- Custom Parameters (lathe-parthandling4): GetMiscOpCustomParams 0x1800ca3e0 (opcode, op_misc *blk): a CBCGPDialog (FUN_1800c9ef0,
    template 0x9ec = 2540) with +0x12710 the opcode and +0x12718 BLK (asm 0x1800ca42e / 0x1800ca435), DoModal, IDOK -> 1. OnInitDialog
@@ -156,7 +178,7 @@ int lmc_set(unsigned id, const char *value) {
     if (id == 1) { memcpy(PRM(lmc_off), lmc_blk, sizeof lmc_blk); lmc_open = 0; return 1; }   /* FUN_1800ca7f0 (the flag byte +0 kept) */
     if (id == 2) { lmc_open = 0; return 1; }
     int real, k = lmc_slot(id, &real);
-    if (k < 0) { snprintf(cam_msg, sizeof cam_msg, "Custom Parameters: control %u %s", id, id == 9 ? "(Help) NOT DECODED" : "is not an edit"); return 0; }
+    if (k < 0) { snprintf(cam_msg, sizeof cam_msg, "Custom Parameters: control %u %s", id, id == 9 ? "(Help) is not supported yet" : "is not an edit"); return 0; }
     if (real) { double v = atof(value ? value : "0"); memcpy(lmc_blk + 0x30 + 8 * k, &v, 8); }
     else {
         long v = strtol(value ? value : "0", NULL, 10);
@@ -181,8 +203,10 @@ void lmc_dump(void) {
 int lmisc_ctl_enabled(const LmTpl *t) {
     const LmBind *b = bind_of(t->id);
     if (!lm_rec) return 0;
-    if (!b) return t->kind != 'E' && t->kind != 'C' && t->kind != 'B';
-    if (b->kind == LB_GREY) return 0;
+    if (!b) return t->kind != 'E' && t->kind != 'C' && t->kind != 'B' && t->kind != 'L' && t->kind != 'K';
+    if (b->kind == LB_GREY || b->kind == LB_KEEP || lms_grey(t, b)) return 0;
+    if (lms.on && !lmisc_is_lathe(lmisc_opcode)) return 1;
+    if (lms.on && (t->id == 1539 || t->id == 1540)) return 1;                  /* (lms_grey's rule) */
     if (b->kind == LB_RAD8 && (t->id == 1539 || t->id == 1540)) return lm_both_stocks;
     const LmBind *tg = bind_of(1524), *opt = bind_of(1530);
     if (tg && t->id != 1524 && (t->id == 1537 || (t->id >= 1530 && t->id <= 1532) || t->id == 1522 || t->id == 1523) && !*PRM(tg->off)) return 0;
@@ -202,6 +226,8 @@ int lmisc_ctl_checked(const LmTpl *t) {
     switch (b->kind) {
     case LB_U8: return *PRM(b->off) != 0;
     case LB_RAD8: return *PRM(b->off) == b->val;
+    case LB_RAD16: return ri16(b->off) == b->val;
+    case LB_RAPID: return (*PRM(b->off) != 0) == b->val;
     case LB_RAD32: return ri(b->off) == b->val;
     case LB_PUSH: return b->val ? *PRM(b->off) == 2 : *PRM(b->off) != 2;
     case LB_TSTOP: return lm_tstop;
@@ -215,6 +241,7 @@ void lmisc_ctl_text(const LmTpl *t, char *out, size_t n) {
     out[0] = 0;
     const LmBind *b = bind_of(t->id);
     if (!b || !lm_rec || t->kind != 'E') return;
+    if (lms_text(b, out, n)) return;
     switch (b->kind) {
     case LB_REAL: snprintf(out, n, "%.4f", rd(b->off)); break;
     case LB_DIAM: snprintf(out, n, "%.4f", fabs(rd(b->off)) * 2.0); break;   /* MapToDlg: |y| * 2 */
@@ -231,7 +258,8 @@ int lmisc_set(unsigned id, const char *value) {
     for (const LmTpl *k = LM_TPL; k->text; k++) if ((int)k->tpl == lmisc_template(lmisc_opcode) && k->id == id) t = *k;
     if (!b || !t.tpl) { snprintf(cam_msg, sizeof cam_msg, "%s: control %u is not on the page", ttl(), id); return 0; }
     if (!lmisc_ctl_enabled(&t)) { snprintf(cam_msg, sizeof cam_msg, "%s: control %u (%s) is greyed%s", ttl(), id, t.text,
-                                           b->kind == LB_GREY ? " (its action is NOT DECODED)" : ""); return 0; }
+                                           b->kind == LB_GREY ? " (not supported yet)" : ""); return 0; }
+    { int r = lms_set(b, &t, value); if (r >= 0) return r; }
     double v = value ? atof(value) : 0;
     switch (b->kind) {
     case LB_U8: *PRM(b->off) = !*PRM(b->off); break;
@@ -258,9 +286,10 @@ int lmisc_set(unsigned id, const char *value) {
 int lmisc_ok(void) {
     if (!show_lmisc || !lm_rec) return 0;
     if (lmc_open) { snprintf(cam_msg, sizeof cam_msg, "the Custom Parameters dialog is open (modal)"); return 0; }
+    if (lms.on) return lms_ok();
     /* AddWCSOriginToX / AddWCSOriginToPt (MapToOp): the WCS origin in the Cplane view - with a WCS origin other than 0 NOT DECODED here */
     { double w[3]; memcpy(w, lm_rec + LFN_OP + 0x720, sizeof w);
-      if (w[0] != 0 || w[1] != 0 || w[2] != 0) { cui_message(ttl(), "%s: the WCS origin is not 0 (MapToOp's AddWCSOriginToX): NOT DECODED", ttl()); return 0; } }
+      if (w[0] != 0 || w[1] != 0 || w[2] != 0) { cui_message(ttl(), "Not supported with a WCS origin other than 0." /* MapToOp's AddWCSOriginToX */); return 0; } }
     if (lmisc_opcode == 0xda && lm_tzok) {   /* CLTailstock::MapToOp 0x180133fb0: the Auto flags only when CalcTailstockZPos found z */
         if (!PRM(0)[0]) { PRM(0x18)[0] = (uint8_t)(lm_ta1598 != 0); PRM(0x19)[0] = 0; }
         else { PRM(0x18)[0] = (uint8_t)(lm_ta1599 != 0); PRM(0x19)[0] = (uint8_t)(lm_ta1598 != 0); }
@@ -290,13 +319,15 @@ int lmisc_ok(void) {
 }
 void lmisc_dump(void) {
     if (!show_lmisc) { printf("    opdlg lmisc closed\n"); return; }
+    if (lms.on) printf("    opdlg lmisc stored op %d id %d\n", lms.index + 1, lms.id);
     printf("    opdlg lmisc %s (opcode 0x%x, template %d) src %d\n", ttl(), lmisc_opcode, lmisc_template(lmisc_opcode), lm_src);
     for (const LmTpl *t = LM_TPL; t->text; t++) {
         if ((int)t->tpl != lmisc_template(lmisc_opcode) || t->kind == 'T' || t->kind == 'S' || t->kind == 'G') continue;
         char v[64]; lmisc_ctl_text(t, v, sizeof v);
         printf("      ctl %u %s%s", t->id, lmisc_ctl_enabled(t) ? "" : "(grey) ", t->text);
         if (t->kind == 'E') printf(" = %s", v);
-        if (t->kind == 'C') printf(" [%d]", lmisc_ctl_checked(t));
+        if (t->kind == 'L') { char q[0x60]; lmisc_combo_item(t, lmisc_combo_sel(t), q, sizeof q); printf(" <%d/%d %s>", lmisc_combo_sel(t), lmisc_combo_n(t), q); }
+        if (t->kind == 'C' || t->kind == 'K') printf(" [%d]", lmisc_ctl_checked(t));
         printf("\n");
     }
     lmc_dump();

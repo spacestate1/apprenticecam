@@ -18,8 +18,9 @@ typedef struct {
     int (*touch)(void *ctx, double x, double y);   /* TOOLPATHOPCLASS::ToolTouchesComponent at a view point: -2 = none, -3 = refused;
                                                        NULL = no components defined (ComponentsDefined 0: never touches) */
     void *tctx;
-    int (*rapid)(void *ctx, double fx, double fy, double tx, double ty, double o[2][2], char *err, size_t errn);   /* add_rapid_pts' CalcRapidPts with
+    int (*rapid)(void *ctx, double fx, double fy, double *tx, double *ty, double o[3][2], int *picked, char *err, size_t errn);   /* add_rapid_pts' CalcRapidPts with
                                                        components (lathe_touch_rapid_pts; NULL with touch NULL) */
+    void (*cut)(void *ctx, const LfinMove *mv, int have_prev, double px, double py);   /* the stock cut by every record written (lathe_touch_cut) */
     int (*backoff)(void *ctx, double px, double py, double ang, double d);   /* check_backoff_collision's component test (1 = clear) */
     int (*backoff_move)(void *ctx, double x, double y);                     /* CheckGrooveBackoffMove (1 = clear) */
     const char *touch_err;             /* the components could not be loaded (why): refused where they are needed */

@@ -32,6 +32,12 @@ typedef struct {
     char type[48];          /* from opcode */
     int first_poly, npolys; /* polylines of this op (toolpaths are grouped per op after loading) */
     long npts;              /* toolpath points of this op */
+    uint8_t *lf_raw; int32_t lf_id; int lf_nm; double lf_end[2];   /* ours: a lathe op made or regenerated here (an op of core_ui in its place): its record
+                                       as it is now (0x2938 bytes), its part id (made here: CamOp.lf_uid), its move count and last point - what the lathe engines read of it
+                                       (cam2d.c gen_lathe_face); NULL otherwise */
+    uint8_t *lf_lb[6]; uint32_t lf_lbn[6];   /* with lf_raw: the LBDRY bodies of the components it left (cam2d.h CamOp.lb), named by lf_raw's op +0xb40 .. as LF_LB_ID */
+    #define LF_UID0 0x800000        /* the first number of a lathe op made here: above the part's op ids */
+    #define LF_LB_ID(op_, slot_) (0x40000000 + (op_) * 8 + (slot_))
     uint8_t *raw; uint32_t raw_n;   /* the OP_ID record as read (parameters: ../formats/mcam.md, cam_fileop.c); NULL for new ops */
     int stale;              /* its tool was changed here after Mastercam made the stored toolpath: not posted */
     int regen;              /* dirty (op +0x94): record +0xfc as read, or marked here (Mark2dHSTOpsRefMachStockDef4Regen / a changed op, cui_dirty.c): the save writes
@@ -55,6 +61,10 @@ typedef struct {
     int post_off_set;       /* its record's +0x150 (op +0xe8 "POSTING OFF", raw[0x150]) was changed here (a Transform's Disable posting, core_ui cui_xformop.c;
                                the Toolpaths manager's posting toggle, cui_dirty.c op_toggle_posting): the save writes raw[0x150] into the kept record,
                                the project file replays it (POSTOFF id [0]) */
+    int xmach;              /* a drop into another machine group (core_ui cui_opxmach.c) changed its record: raw holds the fields of MCAM_XMACH (mcam_saveops.h) as
+                               the save writes them, slot its tool. Bits: 1 changed, 2 with op_compat.c's corrections, 4 its group was moved */
+    int nci_slot;           /* ... the slot its NCI's 1016 records get (MoveOperation's loop; a moved group's ops keep theirs), 0 = as they are */
+    char *xm_log;           /* those changes as project lines (XMACH; NCIEDIT: bnci_update.h), replayed in order on open */
 } Op;
 
 typedef struct {            /* a TP_ID record: an operation's reference to geometry (kinds: 4 surface / solid / mesh / CAD file, 6 chain
@@ -193,6 +203,7 @@ typedef struct {            /* a cutting tool: from the part (TL_ID record) or a
     unsigned char asm_id[16]; int has_asm_id;   /* its TlObject ID: TlMgr::GetAssemblies returns the assemblies in TlID::operator< order */
     int asm_mgroup;         /* TlAssembly::GetMachineGroup (+0x4c) */
     int tool_mgroup;        /* TlTool +0x138 MachineGroup = op_tool_info +0x274 (TlTool::GetOpToolInfo) */
+    int xmg;                /* the machine group of a tool copied by a drop into it (core_ui cui_opxmach.c), 0 = not one: the save adds its TL_ID record */
     TlLib lib;              /* LT-1: the library rows of a .tooldb tool (copied with the tool into the part) */
 } Tool;
 
@@ -306,6 +317,7 @@ typedef struct {            /* embedded Parasolid solid (binary XT), see xt_*.c 
     int hedit;              /* ours (cui_pedit.c): an op of its history edited here - xt / ops_raw hold the replayed solid and the edited history;
                                the save rewrites its SOLIDXMT tail (the XT, the ops) and its SOLID_ID box (hbox: lo[3], hi[3] in part units) */
     double hbox[6];
+    int toolchg;            /* ours (cui_pedit.c): the tool flag changed here by a Boolean's tool list (with hedit): the save writes SOLID_ID +0x70 bit 4 from `tool` */
     int xnew;               /* ours (sld-xform-edit, cui_sldxform.c): made here by a Transform of a solid - not in the file yet; xt = the replayed body,
                                ops_raw = its history with session tokens (MCAM_EPTR_TOKEN chain entities); the save writes it as a solid made here (SldNew) */
     int vfile;              /* ours (sld-next2, decision SLN-5): its history was made here (pe_brick_hist: From Surfaces / Remove Faces / an import, then
@@ -377,6 +389,8 @@ typedef struct {
     V3 *pts; int npts, cappts;
     Poly *polys; int npolys, cappolys;
     Op *ops; int nops;
+    struct { int id; uint8_t *raw; uint32_t n; } *orec; int norec;   /* ours: the records of stored ops no longer in ops[] (taken over by a regeneration
+                                                                        here, deleted): mcam_op_stored_rec */
     Ent *ents; int nents;
     Tool tools[256]; int ntools;
     Solid *solids; int nsolids;
@@ -435,6 +449,7 @@ typedef struct {
        +4 add to tool # for length offsets, +6 for diameter offsets (CCNCMachine::LOfsAmt / DOfsAmt), +0xc use head
        (UseHeadForTool); ctl_found 0 = no control page in the file */
     int ctl_found, ctl_lofs, ctl_dofs, ctl_head;
+    int ctl0_found, ctl0_addreg, ctl0_lofs, ctl0_bofs;   /* page 9 +0x18a: the lathe tool registers, AddToToolRegister(0) / TlOfsAmt(0) / BOfsAmt(0) (mccontrol nc_path_tool_ctrl(0)) */
     int ctl_addreg;         /* +0 of that struct: CCNCMachine::AddToToolRegister(1) (mcmachinedef @180071e30 = CtrlToolInfo(1) u16 +0,
                                decomp/mdef_addtotoolregister.c; 0 in every user part and both defaults libraries) */
     /* the active (last) machine group's tool settings (op_group +0x1178, formats/feeds_speeds.md): Feed Calculation mode (0 tool,
@@ -470,7 +485,7 @@ typedef struct {
     int mach_cool_ok, mach_cool_frompost;
     char mach_cool_base[10][0x51], mach_cool_on[10][0x29], mach_cool_off[10][0x29], mach_cool_btn[0x29];
     int ctl_pgfb;           /* bit p: page p found only by the file-order fallback (resolve_machine; reported by gpdump) */
-    char ctl_ncpath[0x105], ctl_oplib[2][0x105], ctl_opdef[2][0x105];   /* page 2 (file_ctrl = ent +0x80 in 2017 / 2018 files, +0x8e in X9: mcam_load.c):
+    char ctl_ncpath[0x105], ctl_ncipath[0x105], ctl_oplib[2][0x105], ctl_opdef[2][0x105];   /* page 2 (file_ctrl = ent +0x80 in 2017 / 2018 files, +0x8e in X9: mcam_load.c):
                                  NC path file_ctrl +6, OpLibFile +0x416 / +0x51a, OpDfltsFile +0x61e / +0x722 */
     char ctl_ncsuffix[0x105]; /* page 2 file_ctrl +0xc36: CCNCMachine::NCSuffix (mcmachinedef @180077080); "" = not read (nci_write.c, Q24 naming) */
     double ctl_seq[3];      /* page 8 nc_output_ctrl (ent +0x80): +0 StartSeqNum, +8 SeqNumInc, +0x10 the maximum */
@@ -537,11 +552,25 @@ typedef struct {
                                             in CreateGroup; the parts' other groups hold 0 - formats/machine_group.md 6) */
                         int lock;        /* op_group +0x1ab8: a locked group (MtMiscOpMgr::MakeOperations @18022ee80 sets it on the Mill-Turn
                                             misc ops' group; DeleteGroup asks to delete such a group with its ops, machine_group.md 8.3) */
+                        /* the lathe Stock Setup of the group (formats/lathe_stock_setup.md 2): group_pg3 +0x1228 Fit screen to boundaries, +0x1260
+                           (any boundary shown), +0x1264; ls = the bytes +0x16a8 .. +0x189f (Use Machine Tree, the six boundary ids, the display
+                           flags +0x16dc.., the two barstock blocks +0x16e8 / +0x1738); ls_gv = the stock plane group_view +0x8a8 */
+                        uint8_t ls_fit, ls_disp; int32_t ls_shape; uint8_t ls[0x1f8], ls_gv[0x68];
+                        uint8_t mcx[0x100];   /* op_group +0x18a0: the Mill-Turn group's MC Extensions block (MTPg3Params::InitMCExtensions 0x18024e230: this +0x46d0); mcx + 0x90 = the four Tplane ids by spindle / turret (TplaneVId 0x180252f50) */
                       } *lgrp; int nlgrp;
+    /* ours: the lathe Stock Setup edits made here (lathe_comp.c; core_ui cui_lstock.c). The live values are in lgrp / lbdry / mdrec (a record
+       made here has a provisional ent idn >= LC_PROV); lsed lists what the save must write (mcam_lathecomp.inc): the groups edited (with the
+       boundary ids the part's record holds), the machine components made / changed / deleted, the lathe ops' boundary copies replaced */
+    struct McLsGrp { int32_t gid; int32_t orig[6]; int plane; } *lsg; int nlsg;
+    struct McLsComp { int32_t gid, idn; int st; } *lsc; int nlsc;        /* st: 1 made here, 2 its parameters changed, 3 links only, 4 deleted */
+    struct McLsOp { int32_t op; int slot; int32_t orig, idn; } *lso; int nlso;   /* op +0xb40 / b44 / b48 / b4c / b50 / b84: ORIG's record -> IDN's */
+    int32_t ls_next;        /* the next provisional id - LC_PROV */
     int32_t *lgrp_mach;     /* lgrp[k]'s op_group +0x1170: its machine record's ent id (lathe_axis.c: OMgetOpMachine) */
     /* the part's lathe tools (LTL_ID: ASSOC subtype 8, LATHETOOL body = ent +0x68, 0xa48 bytes; LATHETOOLCLASS::SetInfo 0x180158390
        copies it to this+8), in file order */
-    struct McLtl { int32_t idn; uint8_t *body; uint32_t n; } *ltl; int nltl;
+    struct McLtl { int32_t idn; uint8_t *body; uint32_t n;
+                   uint8_t lib, made, edited; } *ltl; int nltl;   /* ours (formats/lathe_tool_library.md 3): LIB a library tool the open lathe sheet lists
+                       ("Show library tools"; never the part's), MADE a tool added here (no LTL_ID record in the file yet), EDITED its numbers written at a sheet's OK */
     /* machine-definition records (lathe_axis.c, formats/lathe.md 8) and the part's materials (sub 4, body 0x3a0; lathe.md 11): ASSOC subtypes 12 component, 13 component group, 15 id list,
        21 component-group params, 22 machine, 26 axis combination; body = ent +0x68, in file order */
     struct McMdRec { int sub; int32_t idn; uint8_t *body; uint32_t n; } *mdrec; int nmdrec;
@@ -565,7 +594,12 @@ typedef struct {
     int32_t *mgdel; int nmgdel;
     /* every stored op's groups as read (OP_ID record +0x2f4 toolpath group, +0x5bc machine group; 2017 layout), in file order: the
        Toolpaths manager's rows of a part with two or more machine groups (core_ui cui_grpprops.c cui_mg_rows) */
-    struct McOpGrp { int32_t id, tp, mg; } *opgrp; int nopgrp;
+    struct McOpGrp { int32_t id, tp, mg; int moved; } *opgrp; int nopgrp;   /* moved: dropped into another toolpath group here (core_ui
+                               cui_opdrag.c); the save writes the two ids into the stored record */
+    /* ours: the Toolpaths manager's drag and drop (core_ui cui_opdrag.c, formats/opmanager_menu.md "Drag and drop"): the list order of the
+       ops / of the groups was changed here, so the save writes it (mcam_saveops.c op_order_patch: op +0x7e = 1..n in the list's order,
+       list_op_nslot; mga_apply: the group records in the order of lgrp) */
+    int op_order, grp_order;
     /* the Probe ops' Renishaw programs: the PROBE_DATA_ID record (ASSOC subtype 34; mcprobe CProbeInterface::Serialize 0x180017fe0),
        body = ent +0x68 as stored; parsed by probe_data.c prb_archive_parse (formats/probe.md 3.1, 14). NULL = none (first one kept) */
     uint8_t *probe_body; uint32_t probe_n; int32_t probe_idn;
@@ -606,7 +640,9 @@ extern int mc_main_level_vis;   /* mccore main_level_vis: the main level kept vi
    Plane +0x358 (second CString) and +0x360 (the bool after it). Returns the count listed, -1 when the archive is not read to its end */
 typedef struct McamPlaneInfo { int cls, id, is_plane, b360; char name[0x80], s358[0x80];
     double m[9], org[3];      /* PlaneBase +0x40 matrix rows; Plane +0x130 origin (PlanePoint +0x10, GetPointInWorldCoordinates 0x1800a9270, world coordinates; a class 1 PlaneBase has none: 0) */
-    int wofs, disp, coord, ptype; int b118; } McamPlaneInfo;   /* b118: PlaneBase +0x118 bool (formats/planes_archive.md; LatheACTplanes::ACSupportsToolplane skips a plane with it set) */
+    int wofs, disp, coord, ptype; int b118;
+    int made;                 /* ours: made here (a lathe op's Tplane, lathe_axis.c la_generated_tplane): the save adds it to the archive (planes_write.c) */
+    } McamPlaneInfo;   /* b118: PlaneBase +0x118 bool (formats/planes_archive.md; LatheACTplanes::ACSupportsToolplane skips a plane with it set) */
 /* Plane +0x330 work offset, +0x334 Display, +0x348 Coordinate, +0x368 PlaneType (Plane::Serialize 0x1803ddb80, PlanesMgrBar::SetPlanesListIcons 0x180412640) */
 int mcam_planes_list(const uint8_t *archive, size_t n, McamPlaneInfo *out, int max);
 int mcam_spline_planar(const CurveRec *c, double z);   /* the record's points at z (mcam_load.c spline_planar) */
@@ -664,6 +700,7 @@ typedef struct { int rapid; V3 p; double feed;              /* generated toolpat
                                                                 line. Display code may ignore it (the chords are the path). */
 /* append a generated operation (moves are polylines; returns the new op index, ops keep Operations Manager order) */
 void mcam_remove_op(McamFile *f, int index);
+const uint8_t *mcam_op_stored_rec(const McamFile *f, int id, uint32_t *n);   /* a stored op's record, also after an op made here took its place */
 void mcam_move_op(McamFile *f, int from, int to);          /* reorder F.ops (the operation keeps its id) */
 /* geometry editing (File > New parts, Wireframe commands) */
 void mcam_new_empty(McamFile *f);                           /* an empty part (like Mastercam's File > New) */
@@ -765,5 +802,15 @@ void mcam_op_set_nci(McamFile *f, int index, uint8_t *sec, size_t n);
 /* the X9 (file major 0x12) -> 2017 op record update Mastercam applies as it reads an X9 part (mcprvverfile.dll FUN_18005e7f0) on
    E (an ASSOC 1 record, 0x2938 bytes: ent + op); METRIC = the part's units. 0 = not decoded for this opcode (nothing changed) */
 int mcam_x9_op_update(uint8_t *e, int metric);
+
+/* ours (LOAD-1, formats/user_decisions.md): the progress window while a large part / project opens. The slow steps of an open run through
+   load_step(FN, CTX, WHAT): with the GUI's hook on a worker thread while the window is kept painted, else (no GUI, a script) called at once.
+   A step sets load_total and counts load_done (load_tick; any thread). load_begin / load_end: round one open (nested calls count). */
+extern int (*load_step_hook)(void (*fn)(void *), void *ctx, const char *what);   /* 1 = run, 0 = the caller runs it */
+extern void (*load_open_hook)(int on);       /* 1 = an open begins, 0 = it ended (the window goes) */
+extern int load_done, load_total;            /* through load_tick / load_count only */
+void load_begin(void); void load_end(void); void load_tick(void);
+void load_step(void (*fn)(void *), void *ctx, const char *what, int total);
+void load_step_at(void (*fn)(void *), void *ctx, const char *what, int done, int total);   /* one of TOTAL equal steps: DONE were before it */
 
 #endif

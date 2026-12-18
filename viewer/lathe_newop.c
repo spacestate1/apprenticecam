@@ -23,7 +23,7 @@ static double rdd(const uint8_t *p) { double v; memcpy(&v, p, 8); return v; }
 static void wdd(uint8_t *p, double v) { memcpy(p, &v, 8); }
 #define OP(r, o) ((r) + LFN_OP + (o))
 
-static const char *opname(int opcode) { return opcode == 0x3c ? "Lathe Rough" : opcode == 0x3d ? "Lathe Finish" : opcode == 0x42 ? "Lathe Face" : opcode == 0x40 ? "Lathe Drill" : opcode == 0x43 ? "Lathe Cutoff" : opcode == 0x3f ? "Lathe Thread" : opcode == 0x44 ? "Lathe Groove" : "Lathe operation"; }
+static const char *opname(int opcode) { return opcode == 0x3c ? "Lathe Rough" : opcode == 0x3d ? "Lathe Finish" : opcode == 0x42 ? "Lathe Face" : opcode == 0x40 ? "Lathe Drill" : opcode == 0x43 ? "Lathe Cutoff" : opcode == 0x3f ? "Lathe Thread" : opcode == 0x44 ? "Lathe Groove" : opcode == 0x41 ? "Lathe Point" : "Lathe operation"; }
 int lnop_supported(int opcode) { return opcode == 0x42 || opcode == 0x3d || opcode == 0x3c || opcode == 0x40 || opcode == 0x43 || opcode == 0x3f || opcode == 0x44; }
 /* the opcode InitOperation makes the op with: a Groove is made as 0x3e (lathe_groove 0x1801a3530: IsLatheOpSupported(1, 0x3e), init_operation(op,
    0x3e)) and becomes 0x44 when its definition is a chain (CGrooveShape::get_groove_geometry 0x180085070, radio 4: 0x3e -> 0x44; formats/
@@ -62,8 +62,8 @@ int lnop_source(const McamFile *f, int opcode, const CamOp *const *camops, int n
     if (!g) return 0;
     if (!cfg_17028(mcam_is_metric(f))) return 1;                   /* 17028 = n: local_d7c7 = 0 -> default_ops_get (l.1397-1416) */
     for (int i = 0; i < ncamops; i++) if (op_class_new(camops[i], lnop_init_opcode(opcode))) {
-        snprintf(why, whyn, "%s: a new op after one of its type made here takes that op's parameters (InitOperation list_op_get_prev, config 17028 = y); "
-                 "the record of an op made here is not kept for that (NOT PORTED)", opname(opcode)); return 0; }
+        snprintf(why, whyn, "%s: a second new operation of this type is not supported yet while the configuration takes the parameters from the previous one.",
+                 opname(opcode));   /* InitOperation list_op_get_prev, config 17028 = y: the record of an op made here is not kept for that */ return 0; }
     int best = -1;
     for (int i = 0; i < f->nops; i++) {
         const Op *o = &f->ops[i];
@@ -99,7 +99,27 @@ int32_t lnop_prev_tool_slot(const McamFile *f, int opcode, const CamOp *const *c
     return slot;
 }
 
+/* the sheet of an op that exists is open (core_ui cui_lstored.inc; formats/lathe.md 19): edit_operation makes the op's own machine group the active
+   one before edit_lathe_operation (a Mill-Turn group, type 6, as well: CLTpSheet takes GetActiveLatheGroup 0x1801c4000, types 1 and 6), and the stock
+   the pages ask for is the one that op sees (lathe_toolpaths_start -> GetPrvOpBdrys), of its spindle */
+static _Thread_local int32_t ctx_grp, ctx_op;
+static _Thread_local int32_t ctx_at;    /* the dialog of an op made here: its number in the engines' op list (Op.lf_id, LF_UID0 ..); the ops before it made the stock */
+void lfn_stored_ctx(int32_t group, int32_t op_id) { ctx_grp = group; ctx_op = op_id < LF_UID0 ? op_id : 0; ctx_at = op_id < LF_UID0 ? 0 : op_id; }
+/* the stock the dialog's op sees: after the ops made or regenerated here too (cam2d.h cam_lathe_part_now) */
+static int op_stock(const McamFile *f, int comp, double tol, LsBdry *b, int *src, char *err, size_t errn) {
+    int any = 0; for (int i = 0; i < f->nops && !any; i++) any = f->ops[i].lf_raw != NULL;
+    if (!any) return lathe_op_stock_comp(f, ctx_op, comp, tol, b, src, err, errn);
+    McamFile *g = cam_lathe_part_now(f); int ok = lathe_op_stock_comp(g, ctx_op ? ctx_op : ctx_at, comp, tol, b, src, err, errn);
+    cam_lathe_part_free(g); return ok;
+}
+
 const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t whyn) {
+    if (ctx_grp) for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == ctx_grp && (f->lgrp[k].gtype == 1 || f->lgrp[k].gtype == 6)) {
+        if (!f->have_grp || f->grp_id != ctx_grp) return &f->lgrp[k];
+        static _Thread_local struct McGrpLathe own;
+        own = f->lgrp[k]; own.g119c = f->grp_fs_mode; own.g11a0 = f->grp_feed; own.g11b0 = f->grp_rpm;
+        return &own;
+    }
     /* GetActiveLatheGroup (reset_lathe_op_prm_defaults 0x1801d3170): the active machine group = the last top-level machine group
        (op_group +0x134 == 1; COpMgrTree::LoadTree / COperationsArray::InitGroups; mcam_load.c stock_grp) when its type op_group +0x19e8
        is 1 (lathe) */
@@ -121,7 +141,7 @@ const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t wh
             live = *g; live.g119c = f->grp_fs_mode; live.g11a0 = f->grp_feed; live.g11b0 = f->grp_rpm;
             return &live;
         }
-        if (why) snprintf(why, whyn, g->gtype == 6 ? "the active machine group is a Mill-Turn group (its menu 1119 and machine definition are NOT DECODED)"
+        if (why) snprintf(why, whyn, g->gtype == 6 ? "new lathe operations in a Mill-Turn machine group are not supported yet"   /* its menu 1119 and machine definition are NOT DECODED */
                                                 : "the active machine group is not a lathe group (op_group +0x19e8 = %d)", g->gtype);
         return NULL;
     }
@@ -129,13 +149,6 @@ const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t wh
     return NULL;
 }
 
-int lfn_tools(const McamFile *f, int *idx, int max) {
-    /* CLtlPgCmn::InitToolList 0x1801ac400 / FillListCtrl: TlMgr::GetLatheTools - the part's LTL_ID records (lathe.md 8.1); the
-       "Show library tools" check (2229) is off for a new op (page +0x22370 = 0) so the library is not read */
-    int n = 0;
-    for (int i = 0; i < f->nltl && n < max; i++) if (f->ltl[i].n >= LT_BODY_SIZE) idx[n++] = i;
-    return n;
-}
 int lfn_ltl_of_slot(const McamFile *f, int32_t slot) {
     for (int i = 0; i < f->nltl; i++) if (f->ltl[i].n >= LT_BODY_SIZE && r32(f->ltl[i].body) == slot) return i;
     return -1;
@@ -153,7 +166,7 @@ static int lfn_material(const McamFile *f, const uint8_t **out, uint32_t *outn, 
         if (f->mdrec[i].n < 0x3a0) { snprintf(err, errn, "material '%s' is a 0x%x-byte record of an older minor version (X9): its conversion to the 0x3a0 layout is not decoded (L-16)", f->grp_material, f->mdrec[i].n); return 0; }
         *out = f->mdrec[i].body; *outn = f->mdrec[i].n; return 1;
     }
-    snprintf(err, errn, "material '%s' is not in the part (import_matl_ent from the group's library and the material picker are NOT PORTED for the lathe)", f->grp_material);
+    snprintf(err, errn, "material '%s' is not in the part, and taking it from the material library is not supported for lathe operations yet", f->grp_material);   /* import_matl_ent, the material picker: NOT PORTED */
     return 0;
 }
 
@@ -170,7 +183,7 @@ int lnop_can_start(const McamFile *f, int opcode, const CamOp *const *camops, in
     if (!lnop_source(f, opcode, camops, ncamops, &src, why, whyn)) return 0;
     /* ToolPrmBase::CutParamToolType 0x1801b3450: with machine group +0x11c0 != 0 FacePgPrm::UpdateCutParams 0x1801b6750 / FinishPgPrm::
        UpdateCutParams 0x1801b6830 take the insert's GTBINSERTCLASS DOC values (this +0x998 block: NOT DECODED) */
-    if (g->g11c0 != 0) { snprintf(why, whyn, "%s: the machine group takes the cut parameters from the tool's insert (group +0x11c0 = %d: GTBINSERTCLASS RghDOC / FinDOC / XOvercut / Retr are NOT DECODED)", on, g->g11c0); return 0; }
+    if (g->g11c0 != 0) { snprintf(why, whyn, "%s: the machine group takes the cut parameters from the tool's insert (setting %d), which is not supported yet", on, g->g11c0); return 0; }   /* group +0x11c0: GTBINSERTCLASS RghDOC / FinDOC / XOvercut / Retr are NOT DECODED */
     /* ToolPgPrm::UpdateToolFeedInfo -> ToolPrmBase::GetToolFeedInfo 0x1801b37b0: the tool page's feeds / speeds come from group
        +0x119c's source - 0 the tool, 2 the defaults file op, 3 the group's +0x11a0 / +0x11b0 (ported, L-13), 1 From material
        (LATHETOOLCLASS::CalcFeedSpeed: NOT DECODED) */
@@ -240,6 +253,96 @@ static void cutoff_ee_defaults(uint8_t *op, int metric) {
     b[0xd8] = 1; b[0xf8] = 'S'; wdd(b + 0x100, metric ? 0.5 : 0.02);
 }
 
+/* the sheet's UpdateCtrlData on the op: each page's PgPrm (PREV = PrvTool; FIRST = ToolOrientChanged has not run in this sheet yet, its +0x30) */
+static int page_steps(int opcode, const uint8_t *body, uint32_t bn, LtCtx cx, const uint8_t *prev, uint8_t *op, int first, char *err, size_t errn) {
+    /* FacePgPrm::UpdateCtrlData 0x1801b5d10: OKToUpdate (op +0x531 == 0); ToolOrientChanged 0x1801b5960 (its first call: 1) ->
+       SetDefaultCC 0x1801b5460 (op +0x56a) + SetEEVectors 0x1801b56e0 (IntelliSetEEVector on op +0x1218 / +0x1288);
+       UpdateCutParams: group +0x11c0 == 0 (lfn_can_start) -> CutParamToolType -1, nothing.
+       FinishPgPrm::UpdateCtrlData 0x1801b5e20 (not canned): OKToUpdate; ToolOrientChanged -> CutDirFromTool into the page's +0x7364 and
+       SetDefaultCC 0x1801b55d0 into the page's +0x7360 (page members: core_ui cui_lface.c applies them while the Finish page exists - its
+       OnInitDialog reloads both from the op), SetEEVectors(op +0x11e8, op +0x1288) on the op; UpdateCutParams 0x1801b6830: CutParamToolType
+       (group +0x11c0 == 0: -1), ToolType 2 / 0x34 -> page +0x8560 = ToolOfs, else page +0x7960 = 0 (page members, as above) */
+    if (op[0x531] == 0 && opcode == 0x3d) {
+        int ch = lt_orient_changed(prev, body, bn, &cx, first, err, errn);
+        if (ch < 0) return 0;
+        if (ch) for (int w = 0; w < 2; w++) {
+            uint32_t at = w ? 0x1288 : 0x11e8;
+            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
+            if (!lt_intelli_ee_vector(body, bn, &cx, 0x3d, w, vv)) { snprintf(err, errn, "Lathe Finish: the automatic lead in / lead out is not supported for this custom tool yet"); return 0; }   /* IntelliSetEEVector: custom tool NOT DECODED */
+            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
+        }
+    }
+    /* RoughPgPrm::UpdateCtrlData 0x1801b6170: OKToUpdate (op +0x531 == 0; the page pointers are set by InitPtrs 0x1801b4560 from the CLRoughProp
+       ctor on), SetLToolAngles, ToolOrientChanged -> CutDirFromTool into the page's +0xd808 (rough direction) and vfunc +0x10 = SetDefaultCC
+       0x1801b56a0 into the page's +0xd804 (comp direction, when its index < 2) - page members, applied by core_ui cui_lface.c while the Rough
+       page exists (CLRoughProp::OnInitDialog reloads both from the op) -, then (not canned) SetEEVectors(op +0x1218, op +0x12b8); UpdateCutParams
+       0x1801b6ee0: CutParamToolType -1 (group +0x11c0 == 0, lnop_can_start) -> nothing */
+    if (op[0x531] == 0 && opcode == 0x3c) {
+        int ch = lt_orient_changed(prev, body, bn, &cx, first, err, errn);
+        if (ch < 0) return 0;
+        if (ch) for (int w = 0; w < 2; w++) {
+            uint32_t at = w ? 0x12b8 : 0x1218;
+            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
+            if (!lt_intelli_ee_vector(body, bn, &cx, 0x3c, w, vv)) { snprintf(err, errn, "Lathe Rough: the automatic lead in / lead out is not supported for this custom tool yet"); return 0; }   /* IntelliSetEEVector: custom tool NOT DECODED */
+            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
+        }
+    }
+    /* CutoffPgPrm::UpdateCtrlData 0x1801b5bf0: OKToUpdate 0x1801b4b50 (ToolPrmBase's + the five page pointers InitPtrs 0x1801b3cf0 sets from the
+       CLCutoffProp ctor: the sheet's page object exists from the sheet's start), SetLToolAngles, ToolOrientChanged -> vfunc +0x18 (vtable 0x180318668
+       +0x18 = CutoffPgPrm::SetDefaultCC 0x1801b53a0: the page's comp direction member +0x17ba0 - applied by core_ui cui_lcutoff.inc while the
+       Cutoff page exists, CLCutoffProp::OnInitDialog reloads it from the op) and SetEEVectors(op +0x1270, op +0x1310) on the op */
+    if (op[0x531] == 0 && opcode == 0x43) {
+        int ch = lt_orient_changed(prev, body, bn, &cx, first, err, errn);
+        if (ch < 0) return 0;
+        if (ch) for (int w = 0; w < 2; w++) {
+            uint32_t at = w ? 0x1310 : 0x1270;
+            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
+            if (!lt_intelli_ee_vector(body, bn, &cx, 0x43, w, vv)) { snprintf(err, errn, "Lathe Cutoff: the automatic lead in / lead out is not supported for this custom tool yet"); return 0; }   /* IntelliSetEEVector: custom tool NOT DECODED */
+            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
+        }
+    }
+    if (op[0x531] == 0 && opcode == 0x42) {
+        int ch = lt_orient_changed(prev, body, bn, &cx, first, err, errn);
+        if (ch < 0) return 0;
+        if (ch) {
+            int idx = op[0x56a], v = idx;
+            if (lt_face_default_cc(body, bn, &cx, op[0x1210] != 0, &idx, &v)) op[0x56a] = (uint8_t)v;
+            for (int w = 0; w < 2; w++) {
+                double vv[2] = { rdd(op + (w ? 0x1288 : 0x1218)), rdd(op + (w ? 0x1288 : 0x1218) + 8) };
+                if (!lt_intelli_ee_vector(body, bn, &cx, 0x42, w, vv)) { snprintf(err, errn, "Lathe Face: the automatic lead in / lead out is not supported for this custom tool yet"); return 0; }
+                wdd(op + (w ? 0x1288 : 0x1218), vv[0]); wdd(op + (w ? 0x1288 : 0x1218) + 8, vv[1]);
+            }
+        }
+    }
+    /* a chain Groove (0x44; formats/lathe_groove_new.md 4): the sheet's three PgPrms (CLTpSheet ctor 0x1801e13b0: shape +0x8ae0, rough +0xbd10,
+       finish +0x9738), each gated by OKToUpdate (op +0x531 == 0):
+       GrooveShapePgPrm::UpdateCtrlData 0x1801b5fb0 -> SetLToolAngles, CalcGrooveAngle 0x1801b32b0 (every pick, no ToolOrientChanged): Orient(1, 1,
+       0) 1 / 2 -> 90, 3 / 4 -> -90, 5 / 8 -> 0, 6 / 7 -> 180, other unchanged; + TurretAngle(0, 1) (degrees: +0x768, the +0xbc8 / OffsetAngle
+       terms 0 as lathe_tool.c turret_angle) unless OpIsEasy (0xd2..0xd4) / OpIsCanned (mccore op_is_lathe_canned 0x1800c6080: 0xc9..0xd1); wrapped to (-180, 180] -> the page value and op +0x11f0.
+       GrooveFinishPgPrm::UpdateCtrlData 0x1801b5ec0 -> ToolOrientChanged -> SetEEVectors(op +0x1468, op +0x1508) = IntelliSetEEVector's groove
+       branch (op +0x1431). GrooveRoughPgPrm::UpdateCtrlData 0x1801b5f70 / the finish's UpdateCutParams: CutParamToolType -1 for a lathe group
+       (group +0x11c0 == 0) -> page members only; their rapid-retract rule (op +0x11c0) is applied with the pages (core_ui cui_lgroove.inc) */
+    if (op[0x531] == 0 && opcode == 0x44) {
+        double a = rdd(op + 0x11f0);
+        if (!lt_groove_angle(body, bn, &cx, 1, &a)) { snprintf(err, errn, "Lathe Groove: the groove angle is not supported for this custom tool yet"); return 0; }   /* CalcGrooveAngle: CUSTOMLTOOLCLASS NOT DECODED */
+        wdd(op + 0x11f0, a);
+        cx.grv_dir = op[0x1431] != 0;
+        int ch = lt_orient_changed(prev, body, bn, &cx, first, err, errn);
+        if (ch < 0) return 0;
+        if (ch) for (int w = 0; w < 2; w++) {
+            uint32_t at = w ? 0x1508 : 0x1468;
+            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
+            if (!lt_intelli_ee_vector(body, bn, &cx, 0x44, w, vv)) { snprintf(err, errn, "Lathe Groove: the automatic lead in / lead out is not supported for this custom tool yet"); return 0; }   /* IntelliSetEEVector: custom tool NOT DECODED */
+            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
+        }
+    }
+    return 1;
+}
+/* the op's place in the operation list (TpOpList::IndexByID): the sheet's op that exists, else a new op, appended */
+static int op_place(const McamFile *f) {
+    if (ctx_op) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == ctx_op) return i;
+    return f->nops;
+}
 /* CLtlPgCmn::GetToolProperty 0x1801ab7f0 for the picked tool + the sheet's UpdateCtrlData -> FacePgPrm::UpdateCtrlData 0x1801b5d10 */
 typedef struct { int tplane; double torg[3]; int spindle_changed; } LfnToolStep;
 static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe *g, const uint8_t *body, uint32_t bn, const uint8_t *prev, uint8_t *op,
@@ -254,14 +357,29 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
     cx.tol = mc_systol_units(cx.metric)->tol;
     /* a drill tool (type 4) for Face / Finish: Make_op_tool's drill branch is ported (lathe_tool.c) but those pages' updates and engines with
        a drill (LDRILLTOOLCLASS) are not checked here - refused as before */
-    if (opcode != 0x40 && lt_tool_type(body, bn) == 4) { snprintf(err, errn, "lathe tool: drill / tap / reamer (LDRILLTOOLCLASS) NOT DECODED"); return 0; }   /* the text it had */
+    if (opcode != 0x40 && lt_tool_type(body, bn) == 4) { snprintf(err, errn, "a drill, tap or reamer is not supported in this operation yet"); return 0; }   /* the text it had */   /* LDRILLTOOLCLASS NOT DECODED */
     if (!lt_make_op_tool(body, bn, &cx, op + 0x2e0, err, errn)) return 0;          /* Make_op_tool(op +0x2e0) */
     /* op +0x520 / +0x528 / +0x530 / +0x531 = pclsLTool +0xbc8 / +0xbd0 / +0xbd8 / +0xbd9 (SetOpAngles, Make_op_tool's Get_ltool_rec quadrant) */
     { double c8 = 0, d0 = 0; int q8 = 0, q9 = 0; lt_op_angles(body, bn, &cx, &c8, &d0, &q8, &q9);
       wdd(op + 0x520, c8); wdd(op + 0x528, d0); op[0x530] = (uint8_t)q8; op[0x531] = (uint8_t)q9; }
-    /* (LATHE_NEWOP_TEST_MILLTURN=1, TESTS ONLY, PENDING LGN-2: on the Mill-Turn group the machine comes from MC extensions, whose axis
-       combination / Tplane branches are NOT DECODED - skipped, the op keeps the defaults file's combination, planes and spindle / turret) */
-    if (g->gtype == 6) { /* only reached with the test stand-in (lfn_lathe_group) */ }
+    /* (LATHE_NEWOP_TEST_MILLTURN=1, TESTS ONLY, PENDING LGN-2: a new op on the Mill-Turn group keeps the defaults file's combination, planes and spindle /
+       turret) */
+    if (g->gtype == 6 && !ctx_grp) { /* only reached with the test stand-in (lfn_lathe_group) */ }
+    else if (r32(body) != r32(prev + 0x264) && la_from_mcx(f, g->id)) {
+        /* a machine from MC extensions (a Mill-Turn group). The tool's ActiveTurret (LATHETOOL +0x759) is the one of the tool before (op_tool_info +0x260 =
+           op +0x540): nothing more. Another turret: the combination is AxisCombinationFromID(op +0x11bc) - the op's own, never the tool's: its id and the
+           Tplane stay -, and the rest of the step (GetToolProperty 0x1801ab7f0) is run with it: spindle, turret and stream from the combination,
+           SetOpAlternateTurretIndexPosition where it has such a turret, the tool angles 0 without a rotary component 3 / 9 */
+        if (body[0x759] != prev[0x260]) {
+            LaCombo c; int type = 0;
+            if (!la_combo_info(f, g->id, r32(op + 0x11bc), &c, &type, err, errn)) return 0;
+            if (c.spindle >= 0) op[0x541] = (uint8_t)c.spindle;
+            if (c.turret >= 0) op[0x540] = (uint8_t)c.turret;
+            { int32_t st = c.stream; memcpy(op + 0x11b8, &st, 4); }
+            op[0x2b3] = (uint8_t)la_alt_turret(f, g->id, c.id, c.spindle);
+            if (!c.rot39) { memset(op + 0x520, 0, 0x10); op[0x530] = 0; }
+        }
+    }
     else if (r32(body) != r32(prev + 0x264)) {      /* Slot(pclsLTool) != PrvTool +0x264: the axis combination of the tool */
         /* FromMCExtensions of the group's machine: 0 for a lathe group here (set only by InitFromMCExtensionsFile 0x180058790, the
            Mill-Turn import; mill-turn groups are refused, lfn_lathe_group) -> AxisComboFromLatheToolInfo */
@@ -279,7 +397,7 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
             for (int k = 0; k < 9; k++) cm[k] = rdd(op + 0x6d8 + 8 * k);
             for (int k = 0; k < 3; k++) co[k] = rdd(op + 0x720 + 8 * k);
             int pid = 0; double m[9], org[3];
-            int rr = la_default_tplane(f, g->id, f->nops, &c, cm, co, &pid, m, org, err, errn);   /* SetOpDefaultTplane 0x1801af890 */
+            int rr = la_default_tplane(f, g->id, op_place(f), &c, cm, co, &pid, m, org, err, errn);   /* SetOpDefaultTplane 0x1801af890 */
             if (!rr) return 0;
             if (rr == 1) { ts->tplane = pid; memcpy(ts->torg, org, sizeof org); }
         }
@@ -289,88 +407,7 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
         { int32_t st = c.stream; memcpy(op + 0x11b8, &st, 4); }
         if (!c.rot39) { memset(op + 0x520, 0, 0x10); op[0x530] = 0; }   /* no rotary component 3 / 9: op +0x520 / +0x528 / +0x530 = 0 */
     }
-    /* FacePgPrm::UpdateCtrlData 0x1801b5d10: OKToUpdate (op +0x531 == 0); ToolOrientChanged 0x1801b5960 (its first call: 1) ->
-       SetDefaultCC 0x1801b5460 (op +0x56a) + SetEEVectors 0x1801b56e0 (IntelliSetEEVector on op +0x1218 / +0x1288);
-       UpdateCutParams: group +0x11c0 == 0 (lfn_can_start) -> CutParamToolType -1, nothing.
-       FinishPgPrm::UpdateCtrlData 0x1801b5e20 (not canned): OKToUpdate; ToolOrientChanged -> CutDirFromTool into the page's +0x7364 and
-       SetDefaultCC 0x1801b55d0 into the page's +0x7360 (page members: core_ui cui_lface.c applies them while the Finish page exists - its
-       OnInitDialog reloads both from the op), SetEEVectors(op +0x11e8, op +0x1288) on the op; UpdateCutParams 0x1801b6830: CutParamToolType
-       (group +0x11c0 == 0: -1), ToolType 2 / 0x34 -> page +0x8560 = ToolOfs, else page +0x7960 = 0 (page members, as above) */
-    if (op[0x531] == 0 && opcode == 0x3d) {
-        int ch = lt_orient_changed(prev, body, bn, &cx, 1, err, errn);
-        if (ch < 0) return 0;
-        if (ch) for (int w = 0; w < 2; w++) {
-            uint32_t at = w ? 0x1288 : 0x11e8;
-            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
-            if (!lt_intelli_ee_vector(body, bn, &cx, 0x3d, w, vv)) { snprintf(err, errn, "Lathe Finish: IntelliSetEEVector refused this tool (custom tool: NOT DECODED)"); return 0; }
-            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
-        }
-    }
-    /* RoughPgPrm::UpdateCtrlData 0x1801b6170: OKToUpdate (op +0x531 == 0; the page pointers are set by InitPtrs 0x1801b4560 from the CLRoughProp
-       ctor on), SetLToolAngles, ToolOrientChanged -> CutDirFromTool into the page's +0xd808 (rough direction) and vfunc +0x10 = SetDefaultCC
-       0x1801b56a0 into the page's +0xd804 (comp direction, when its index < 2) - page members, applied by core_ui cui_lface.c while the Rough
-       page exists (CLRoughProp::OnInitDialog reloads both from the op) -, then (not canned) SetEEVectors(op +0x1218, op +0x12b8); UpdateCutParams
-       0x1801b6ee0: CutParamToolType -1 (group +0x11c0 == 0, lnop_can_start) -> nothing */
-    if (op[0x531] == 0 && opcode == 0x3c) {
-        int ch = lt_orient_changed(prev, body, bn, &cx, 1, err, errn);
-        if (ch < 0) return 0;
-        if (ch) for (int w = 0; w < 2; w++) {
-            uint32_t at = w ? 0x12b8 : 0x1218;
-            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
-            if (!lt_intelli_ee_vector(body, bn, &cx, 0x3c, w, vv)) { snprintf(err, errn, "Lathe Rough: IntelliSetEEVector refused this tool (custom tool: NOT DECODED)"); return 0; }
-            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
-        }
-    }
-    /* CutoffPgPrm::UpdateCtrlData 0x1801b5bf0: OKToUpdate 0x1801b4b50 (ToolPrmBase's + the five page pointers InitPtrs 0x1801b3cf0 sets from the
-       CLCutoffProp ctor: the sheet's page object exists from the sheet's start), SetLToolAngles, ToolOrientChanged -> vfunc +0x18 (vtable 0x180318668
-       +0x18 = CutoffPgPrm::SetDefaultCC 0x1801b53a0: the page's comp direction member +0x17ba0 - applied by core_ui cui_lcutoff.inc while the
-       Cutoff page exists, CLCutoffProp::OnInitDialog reloads it from the op) and SetEEVectors(op +0x1270, op +0x1310) on the op */
-    if (op[0x531] == 0 && opcode == 0x43) {
-        int ch = lt_orient_changed(prev, body, bn, &cx, 1, err, errn);
-        if (ch < 0) return 0;
-        if (ch) for (int w = 0; w < 2; w++) {
-            uint32_t at = w ? 0x1310 : 0x1270;
-            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
-            if (!lt_intelli_ee_vector(body, bn, &cx, 0x43, w, vv)) { snprintf(err, errn, "Lathe Cutoff: IntelliSetEEVector refused this tool (custom tool: NOT DECODED)"); return 0; }
-            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
-        }
-    }
-    if (op[0x531] == 0 && opcode == 0x42) {
-        int ch = lt_orient_changed(prev, body, bn, &cx, 1, err, errn);
-        if (ch < 0) return 0;
-        if (ch) {
-            int idx = op[0x56a], v = idx;
-            if (lt_face_default_cc(body, bn, &cx, op[0x1210] != 0, &idx, &v)) op[0x56a] = (uint8_t)v;
-            for (int w = 0; w < 2; w++) {
-                double vv[2] = { rdd(op + (w ? 0x1288 : 0x1218)), rdd(op + (w ? 0x1288 : 0x1218) + 8) };
-                if (!lt_intelli_ee_vector(body, bn, &cx, 0x42, w, vv)) { snprintf(err, errn, "Lathe Face: IntelliSetEEVector refused this tool (custom tool: NOT DECODED)"); return 0; }
-                wdd(op + (w ? 0x1288 : 0x1218), vv[0]); wdd(op + (w ? 0x1288 : 0x1218) + 8, vv[1]);
-            }
-        }
-    }
-    /* a chain Groove (0x44; formats/lathe_groove_new.md 4): the sheet's three PgPrms (CLTpSheet ctor 0x1801e13b0: shape +0x8ae0, rough +0xbd10,
-       finish +0x9738), each gated by OKToUpdate (op +0x531 == 0):
-       GrooveShapePgPrm::UpdateCtrlData 0x1801b5fb0 -> SetLToolAngles, CalcGrooveAngle 0x1801b32b0 (every pick, no ToolOrientChanged): Orient(1, 1,
-       0) 1 / 2 -> 90, 3 / 4 -> -90, 5 / 8 -> 0, 6 / 7 -> 180, other unchanged; + TurretAngle(0, 1) (degrees: +0x768, the +0xbc8 / OffsetAngle
-       terms 0 as lathe_tool.c turret_angle) unless OpIsEasy (0xd2..0xd4) / OpIsCanned (mccore op_is_lathe_canned 0x1800c6080: 0xc9..0xd1); wrapped to (-180, 180] -> the page value and op +0x11f0.
-       GrooveFinishPgPrm::UpdateCtrlData 0x1801b5ec0 -> ToolOrientChanged -> SetEEVectors(op +0x1468, op +0x1508) = IntelliSetEEVector's groove
-       branch (op +0x1431). GrooveRoughPgPrm::UpdateCtrlData 0x1801b5f70 / the finish's UpdateCutParams: CutParamToolType -1 for a lathe group
-       (group +0x11c0 == 0) -> page members only; their rapid-retract rule (op +0x11c0) is applied with the pages (core_ui cui_lgroove.inc) */
-    if (op[0x531] == 0 && opcode == 0x44) {
-        double a = rdd(op + 0x11f0);
-        if (!lt_groove_angle(body, bn, &cx, 1, &a)) { snprintf(err, errn, "Lathe Groove: CalcGrooveAngle of a custom tool (CUSTOMLTOOLCLASS) is NOT DECODED"); return 0; }
-        wdd(op + 0x11f0, a);
-        cx.grv_dir = op[0x1431] != 0;
-        int ch = lt_orient_changed(prev, body, bn, &cx, 1, err, errn);
-        if (ch < 0) return 0;
-        if (ch) for (int w = 0; w < 2; w++) {
-            uint32_t at = w ? 0x1508 : 0x1468;
-            double vv[2] = { rdd(op + at), rdd(op + at + 8) };
-            if (!lt_intelli_ee_vector(body, bn, &cx, 0x44, w, vv)) { snprintf(err, errn, "Lathe Groove: IntelliSetEEVector refused this tool (custom tool: NOT DECODED)"); return 0; }
-            wdd(op + at, vv[0]); wdd(op + at + 8, vv[1]);
-        }
-    }
-    return 1;
+    return page_steps(opcode, body, bn, cx, prev, op, 1, err, errn);
 }
 
 /* ---- the tool page's machine checks (L-12, formats/lathe.md 9; mclathe.dll ToolPgBase.cpp / ToolPrmClass.cpp) */
@@ -482,7 +519,7 @@ static int tool_feed_info(Chk *k, const uint8_t *dflt_op, int keep_fmode) {
         w = k->g->g11a0; k->op[0x32e] = keep_fmode == 2; wdd(k->op + 0x310, keep_fmode == 0 ? -fabs(w) : fabs(w));
     } else if (k->g->g119c == 0 || k->g->g119c == 1) {   /* 1: CalcFeedSpeed changed the picked tool (lfn_build_st), then the mode-0 reads */
         v = rpm_get(k->op); w = fabs(rdd(k->op + 0x310));
-    } else { snprintf(k->err, k->errn, "%s: feed calculation %d (group +0x119c) is NOT DECODED", opname(chk_opcode(k)), k->g->g119c); return 0; }
+    } else { snprintf(k->err, k->errn, "%s: the machine group's feed calculation setting %d is not supported yet", opname(chk_opcode(k)), k->g->g119c); return 0; }   /* group +0x119c NOT DECODED */
     if (!vsp(k, &v, rpm_mode(k->op), k->st->prm34, 1, LFS_RPM)) return 0;
     rpm_set(k->op, v);
     if (!vfr(k, &w, feed_mode(k->op), LFS_FEED)) return 0;
@@ -672,6 +709,7 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
         if (tplane) *tplane = ts.tplane;
         if (ts.tplane > 0) {                                                         /* SetOpDefaultTplane -> LatheTplane::GetOpTplane */
             pl.tplane = ts.tplane; memcpy(pl.torg, ts.torg, sizeof pl.torg);
+            { McamPlaneInfo gp; if (la_generated_tplane(ts.tplane, &gp)) cam_plane_register(gp.id, gp.m); }   /* not in the part yet (GenerateDefaultLatheTplane) */
             cam_planes_to_record(r, &pl);
         }
         st->raw_rpm = rpm_get(op); st->raw_css = op[0x32d]; st->raw_feed = rdd(op + 0x310);
@@ -696,7 +734,189 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
     return 1;
 }
 
+/* a Drill op of a Mill-Turn group: the tool angles by the combination's spindle and turret (CLToolPropBase::MapToDlg 0x180261ba0 / OnAxisComboPb 0x180262ef0) */
+static void drill_angles(uint8_t *op, const LaCombo *c) {
+    wdd(op + 0x528, 0.0); wdd(op + 0x520, c->spindle == 1 ? 180.0 : 0.0);
+    op[0x530] = (uint8_t)(c->spindle == 1 ? (c->turret != 1) + 2 : c->turret == 1 ? 1 : 4);
+}
+/* LatheTplane::GetOpTplane 0x1802b4ab0 (Plane::Convert): the Tplane block op +0x570 (0xb0 bytes) := plane ID (world origin ORG) */
+static void tplane_to_op(const McamFile *f, const uint8_t *rec, uint8_t *op, int id, const double org[3]) {
+    CamParams *pl = calloc(1, sizeof *pl); pl->wofs = pl->cwofs = pl->wwofs = -1; pl->tplane = id; memcpy(pl->torg, org, sizeof pl->torg);
+    McamPlaneInfo gp; if (la_generated_tplane(id, &gp)) cam_plane_register(gp.id, gp.m);
+    if (la_plane(f, id, &gp) && gp.wofs >= 0) { pl->wofs_manual = 1; pl->wofs = gp.wofs; }      /* Plane::Convert: the plane's work offset */
+    uint8_t *t = malloc(LFN_REC); memcpy(t, rec, LFN_REC); cam_planes_to_record(t, pl); memcpy(op + 0x570, t + LFN_OP + 0x570, 0xb0); free(t); free(pl);
+}
+/* CLToolPropBase::MapToOp 0x1802624a0, the rpm: IsCCW 0 -> negated; the tool's spindle not the op's -> negated; |op +0x528| >= 90 or op +0x2b3 -> negated (the
+   last two not for a Drill op with a drill tool) */
+static void rpm_sign(uint8_t *op, const uint8_t *body, int oc) {
+    int32_t v = rpm_get(op); int drl = oc == 0x40 && lt_tool_type(body, LT_BODY_SIZE) == 4;
+    if (r32(body + 0x800) == 0) v = -v;
+    if (!drl && body[0x75a] != op[0x541]) v = -v;
+    if (!drl && (fabs(rdd(op + 0x528)) >= 90.0 || op[0x2b3])) v = -v;
+    memcpy(op + 0x328, &v, 4);
+}
+/* the Axis Combination / Spindle Origin dialog's OK on the record REC: its MapToOp FUN_18026ec10 (op +0x11bc = the combination's id, the Tplane block op +0x570 =
+   the plane chosen), then - the id changed - CLToolPropBase::OnAxisComboPb 0x180262ef0 and, for a Mill-Turn group, CLToolPropMt::OnAxisComboPb 0x180267720:
+   op +0x2b3 SetOpAlternateTurretIndexPosition, +0x11b8 the stream, +0x540 the turret (+0x541 the spindle: the Mill-Turn page; the other writes it at its MapToOp),
+   the tool angles op +0x520 / +0x528 / +0x530 (0 without a rotary component 3 / 9; a Drill op of a Mill-Turn group by spindle and turret), another spindle:
+   ValidateSpindleSpeeds 0x180266810. (UpdateCtrlData: the pages' own steps, by the caller.) 0 + ERR = refused, REC as it was */
+int lfn_axis_combo_ok(const McamFile *f, uint8_t *rec, int32_t combo_id, int plane, const double org[3], LfnSpeedSt *st, char *err, size_t errn) {
+    const struct McGrpLathe *g = lfn_lathe_group(f, err, errn); if (!g) return 0;
+    uint8_t *r = malloc(LFN_REC), *op = r + LFN_OP; memcpy(r, rec, LFN_REC);
+    LaCombo c; int type = 0, olds = -1; int32_t old = r32(op + 0x11bc); int16_t oc; memcpy(&oc, op + 4, 2);
+    if (!la_combo_info(f, g->id, combo_id, &c, &type, err, errn) || !la_combo_spindle(f, g->id, old, &olds, err, errn)) { free(r); return 0; }
+    memcpy(op + 0x11bc, &c.id, 4);
+    tplane_to_op(f, rec, op, plane, org);
+    LfnSpeedSt s = *st;
+    if (old != c.id) {
+        op[0x2b3] = (uint8_t)la_alt_turret(f, g->id, c.id, c.spindle);
+        op[0x11b8] = (uint8_t)c.stream;
+        if (type == 2 && c.turret >= 0) op[0x540] = (uint8_t)c.turret;
+        if (type == 2 && c.spindle >= 0) op[0x541] = (uint8_t)c.spindle;
+        if (!c.rot39) { memset(op + 0x520, 0, 0x10); op[0x530] = 0; }
+        else if (g->gtype == 6 && oc == 0x40) drill_angles(op, &c);
+        if (c.spindle != olds) { Chk k = { f, g, op, &s, 0, err, errn }; if (!vss(&k, 1, 1, 1)) { free(r); return 0; } }
+        /* CLtlPgCmn::UpdateCtrlData: the pages with the op's tool (PrvTool = the op_tool_info before the last pick) */
+        int ltl = lfn_ltl_of_slot(f, r32(op + 0x544));
+        if (ltl >= 0 && f->ltl[ltl].n >= LT_BODY_SIZE) {
+            const uint8_t *body = f->ltl[ltl].body; LtCtx cx; memset(&cx, 0, sizeof cx); cx.metric = mcam_is_metric(f); cx.machine_group = g->id;
+            if (!la_lt_ctx_angles(f, g->id, op, body, LT_BODY_SIZE, &cx, err, errn)) { free(r); return 0; }
+            cx.op_flip = op[0x2b3]; cx.op_axis_combo = c.id; cx.keep_268 = (uint32_t)r32(op + 0x2e0 + 0x268); cx.tol = mc_systol_units(cx.metric)->tol;
+            if (!page_steps(oc, body, LT_BODY_SIZE, cx, s.prv_ok ? s.prv : op + 0x2e0, op, !s.upd, err, errn)) { free(r); return 0; }
+            if (op[0x531] == 0) s.upd = 1;
+            rpm_sign(op, body, oc);
+        }
+    }
+    *st = s; memcpy(rec, r, LFN_REC); free(r); return 1;
+}
+
+/* a tool picked in the list of an op that exists (newOp 0; CLToolPropBase::OnClickToolbmpsLb 0x180263460 -> GetToolProperty 0x1801ab7f0): on the op's own
+   record REC - only what the pick writes changes. ST: edited = 1 (ToolPgPrm ctor: newOp == 0). 0 + ERR = refused, REC as it was */
+int lfn_stored_pick(const McamFile *f, int ltl, uint8_t *rec, LfnSpeedSt *st, int *tplane, char *err, size_t errn) {
+    const struct McGrpLathe *g = lfn_lathe_group(f, err, errn); if (!g) return 0;
+    int16_t oc; memcpy(&oc, rec + 0x6c, 2); const char *on = opname(oc);
+    *tplane = 0;
+    if (ltl < 0 || ltl >= f->nltl || f->ltl[ltl].n < LT_BODY_SIZE) { snprintf(err, errn, "%s: lathe tool %d is not in the part", on, ltl); return 0; }
+    const uint8_t *body = f->ltl[ltl].body; uint8_t calc[LT_BODY_SIZE];
+    if (g->g119c == 1) {
+        const uint8_t *mat; uint32_t matn; char e2[300];
+        if (!lfn_material(f, &mat, &matn, e2, sizeof e2)) { snprintf(err, errn, "%s: feed calculation From material: %s", on, e2); return 0; }
+        memcpy(calc, body, LT_BODY_SIZE);
+        if (!lt_calc_feed_speed(calc, LT_BODY_SIZE, mat, matn, oc, 5e-5, e2, sizeof e2)) { snprintf(err, errn, "%s: feed calculation From material: %s", on, e2); return 0; }
+        body = calc;
+    }
+    uint8_t *r = malloc(LFN_REC), prev[LT_OPTOOL_SIZE]; memcpy(r, rec, LFN_REC);
+    uint8_t *op = r + LFN_OP; memcpy(prev, op + 0x2e0, sizeof prev);
+    LfnToolStep ts; memset(&ts, 0, sizeof ts); LfnSpeedSt s = *st;
+    if (!lfn_tool_step(f, oc, g, body, LT_BODY_SIZE, prev, op, &ts, err, errn)) { free(r); return 0; }
+    if (ts.tplane > 0) {                                       /* SetOpDefaultTplane: the Tplane block op +0x570 alone */
+        tplane_to_op(f, r, op, ts.tplane, ts.torg);
+        *tplane = ts.tplane;
+    }
+    s.raw_rpm = rpm_get(op); s.raw_css = op[0x32d]; s.raw_feed = rdd(op + 0x310);
+    if (!lfn_repick_checks(f, rec, r, &s, err, errn)) { free(r); return 0; }
+    memcpy(s.prv, prev, sizeof s.prv); s.prv_ok = 1; if (op[0x531] == 0) s.upd = 1;
+    memcpy(rec, r, LFN_REC); free(r); *st = s;
+    return 1;
+}
+/* the tool page's state for an op that exists: ToolPgPrm's ctor (+0x34 MaxLatheSpindleRPM, +0x2928 the lock, +0x2929 = newOp == 0) and MapToDlg's
+   finish feed radio. A machine whose limits are NOT DECODED: no limit here, the first edit's check says why */
+void lfn_stored_state(const McamFile *f, const uint8_t *rec, LfnSpeedSt *st) {
+    memset(st, 0, sizeof *st);
+    char v[32], e[300]; const char *t = getenv("MCAMUI_TEST_CFG17027");
+    if (!t) t = mcam_config_value(mcam_is_metric(f), 17027, v, sizeof v);
+    st->lock = (t && t[0]) ? (t[0] == 'y' || t[0] == 'Y' || atoi(t) != 0) : 1; st->edited = 1;
+    const uint8_t *op = rec + LFN_OP; int16_t oc; memcpy(&oc, op + 4, 2);
+    const LnopFF *ff = lnop_ffeed(oc); st->ffeed_mode = ff ? op[ff->mode] != 'R' : 0;
+    long mn = 0, mx = 0; const struct McGrpLathe *g = lfn_lathe_group(f, NULL, 0);
+    st->prm34 = g && la_lathe_rpm_limits(f, g->id, r32(op + 0x11bc), &mn, &mx, e, sizeof e) ? mx : 0x7fffffff;
+}
+
+/* ---- the tool page on an op that exists, its own clean-ups (user decision LATHE-P2; formats/lathe.md 19.2) */
+static double clampd(double v, const double l[2]) { if (v < l[0]) v = l[0]; if (l[1] < v) v = l[1]; return v; }
+/* CLToolProp::OnInitDialog 0x1801a6eb0 (a Lathe group's page) / CLToolPropMt::OnInitDialog 0x1802678b0 (Mill-Turn): op +0x570 = 1, op +0x11bc = the id of
+   AxisCombinationFromID(op +0x11bc, 0) (one the machine does not hold: its first); Lathe alone: the combo 0 .. 2 of op +0x868 (another value: 0; written
+   back by CLToolProp::MapToOp 0x1801a6de0). Then CLToolPropBase::MapToDlg 0x180261ba0: the feed into [GetFeedMin, GetFeedMax] of its mode (its value here
+   keeps the op's sign, MapToOp writes both back), case 0x3c the plunge feed, cases 0x42 / 0x3e / 0x44 / 0xd0 the finish feed (their rpm MCLong 0 ..
+   0x7fffffff); the maximum speed 0 or above GetSpeedMax -> GetSpeedMax; without a rotary component 3 / 9 in the combination op +0x520 / +0x528 / +0x530 = 0,
+   else a Drill op of a Mill-Turn group by the combination's spindle and turret */
+int lfn_stored_tool_open(const McamFile *f, uint8_t *rec, char *note, size_t nn) {
+    uint8_t *op = rec + LFN_OP; int16_t oc; memcpy(&oc, op + 4, 2); int ok = 1; char e[300] = "";
+    const struct McGrpLathe *g = lfn_lathe_group(f, e, sizeof e); if (!g) { snprintf(note, nn, "%s", e); return 0; }
+    op[0x570] = 1;
+    LaCombo c; int type = 0, hc = la_combo_info(f, g->id, r32(op + 0x11bc), &c, &type, e, sizeof e);
+    if (!hc) { ok = 0; snprintf(note, nn, "%s", e); } else memcpy(op + 0x11bc, &c.id, 4);
+    if (g->gtype != 6 && op[0x868] > 2) op[0x868] = 0;
+    double lim[3][2];
+    if (la_machine_feed_limits(f, g->id, mcam_is_metric(f), lim, e, sizeof e)) {
+        feed_set(op, clampd(fabs(rdd(op + 0x310)), lim[feed_mode(op)]));
+        if (oc == 0x3c) { int m = lnop_pfeed_mode(op); lnop_pfeed_set(op, m, clampd(fabs(rdd(op + 0x1210)), lim[m])); }
+        const LnopFF *ff = lnop_ffeed(oc);
+        if (ff) { wdd(op + ff->val, clampd(rdd(op + ff->val), lim[op[ff->mode] != 'R'])); if (r32(op + ff->rpm) < 0) memset(op + ff->rpm, 0, 4); }
+    } else { ok = 0; snprintf(note, nn, "%s", e); }
+    Chk k = { f, g, op, NULL, 0, e, sizeof e }; long mn = 0, mx = 0;
+    if (speed_lim(&k, &mn, &mx)) { int32_t v = r32(op + 0x548); if (v == 0 || mx < v) { v = (int32_t)mx; memcpy(op + 0x548, &v, 4); } }
+    else { ok = 0; snprintf(note, nn, "%s", e); }
+    if (hc && !c.rot39) { memset(op + 0x520, 0, 0x10); op[0x530] = 0; }
+    else if (hc && g->gtype == 6 && oc == 0x40) {
+        drill_angles(op, &c);
+    }
+    return ok;
+}
+/* CLToolPropBase::MapToOp 0x1802624a0 = CLToolPropMt::MapToOp 0x180267710 on the fields the record holds: the op_tool_info op +0x2e0 (0x288 bytes) made anew
+   from the part's tool (SetInfo by the op's slot; SetLToolAngles, Make_op_tool; op +0x330 kept; op +0x520 / +0x528 / +0x530 / +0x531 from the tool class),
+   then the page's values over it: tool number / offset / station, the thread's feed, rpm with its sign, CSS, max, feed and its mode. The spindle /
+   turret / stream of the axis combination (mcmachinedef SetOpActiveSpindleFromAxisCombo 0x18006d610, ..TurretFrom.. 0x18006d680, ..StreamFrom.. 0x18006d8a0),
+   SetOpAlternateTurretIndexPosition 0x18006d700 (op +0x2b3: 0 stays 0; a set one is kept as a 1 here, the turret's IndexedToolAxis is not read). The checks
+   as 0 / 1; op +0xb92 for Lathe Point only; op +0xae8 = the canned text bytes op +0xaea (0x28) not all 0; the comment padded with zeros (strcpy0) */
+int lfn_stored_tool_ok(const McamFile *f, uint8_t *rec, char *note, size_t nn) {
+    uint8_t *op = rec + LFN_OP; int16_t oc; memcpy(&oc, op + 4, 2); int ok = 1; char e[300] = "";
+    const struct McGrpLathe *g = lfn_lathe_group(f, e, sizeof e); if (!g) { snprintf(note, nn, "%s", e); return 0; }
+    int ltl = lfn_ltl_of_slot(f, r32(op + 0x544)); const uint8_t *body = ltl >= 0 && f->ltl[ltl].n >= LT_BODY_SIZE ? f->ltl[ltl].body : NULL;
+    if (body) {
+        LtCtx cx; memset(&cx, 0, sizeof cx); cx.metric = mcam_is_metric(f); cx.machine_group = g->id;
+        uint8_t t[LT_OPTOOL_SIZE];
+        if (la_lt_ctx_angles(f, g->id, op, body, LT_BODY_SIZE, &cx, e, sizeof e)) {
+            cx.op_flip = op[0x2b3]; cx.op_axis_combo = r32(op + 0x11bc); cx.keep_268 = (uint32_t)r32(op + 0x2e0 + 0x268); cx.tol = mc_systol_units(cx.metric)->tol;
+            if (lt_make_op_tool(body, LT_BODY_SIZE, &cx, t, e, sizeof e)) {
+                uint8_t o[LT_OPTOOL_SIZE]; memcpy(o, op + 0x2e0, sizeof o); memcpy(op + 0x2e0, t, sizeof t);
+                static const struct { short at, n; } KEEP[] = { { 0x2e0, 4 }, { 0x30c, 4 }, { 0x53c, 4 }, { 0x330, 2 }, { 0x310, 8 }, { 0x32e, 1 }, { 0x32f, 1 }, { 0x328, 4 }, { 0x32d, 1 } };
+                for (unsigned q = 0; q < sizeof KEEP / sizeof *KEEP; q++) memcpy(op + KEEP[q].at, o + KEEP[q].at - 0x2e0, (size_t)KEEP[q].n);
+                double c8 = 0, d0 = 0; int q8 = 0, q9 = 0; lt_op_angles(body, LT_BODY_SIZE, &cx, &c8, &d0, &q8, &q9);
+                wdd(op + 0x520, c8); wdd(op + 0x528, d0); op[0x530] = (uint8_t)q8; op[0x531] = (uint8_t)q9;
+            } else { ok = 0; snprintf(note, nn, "%s", e); }
+        } else { ok = 0; snprintf(note, nn, "%s", e); }
+    }
+    else { ok = 0; snprintf(note, nn, "tool slot %d is not among the part's lathe tools read here", r32(op + 0x544)); }
+    LaCombo c; int type = 0;
+    if (la_combo_info(f, g->id, r32(op + 0x11bc), &c, &type, e, sizeof e)) {
+        if (type == 2 && c.spindle >= 0) op[0x541] = (uint8_t)c.spindle;
+        if (type == 2 && c.turret >= 0) op[0x540] = (uint8_t)c.turret;
+        op[0x11b8] = (uint8_t)c.stream;
+        if (type == 2) op[0x2b3] = op[0x2b3] != 0;
+    } else { ok = 0; snprintf(note, nn, "%s", e); }
+    if (body) rpm_sign(op, body, oc);
+    op[0x32d] = op[0x32d] != 0;
+    { int m = feed_mode(op); feed_set(op, rdd(op + 0x310)); op[0x32e] = (uint8_t)(m == 2); }
+    op[0x291] = op[0x291] != 0; op[0x289] = op[0x289] != 0;
+    op[0xb92] = oc == 0x41 && op[0xb92];
+    if (oc == 0x3c) { int m = lnop_pfeed_mode(op); op[0x1378] = op[0x1378] != 0; lnop_pfeed_set(op, m, rdd(op + 0x1210)); }
+    const LnopFF *ff = lnop_ffeed(oc);
+    if (ff) { op[ff->chk] = op[ff->chk] != 0; op[ff->mode] = op[ff->mode] == 'R' ? 'R' : 'M'; op[ff->rchk] = op[ff->rchk] != 0; op[ff->css] = op[ff->css] == 1; }
+    { uint8_t *z = memchr(op + 6, 0, 0x78); if (z) memset(z, 0, (size_t)(op + 6 + 0x78 - z)); }
+    op[0x930] = op[0x930] != 0;
+    { int any = 0; for (int q = 0; q < 0x28; q++) any |= op[0xaea + q]; op[0xae8] = any != 0; }
+    return ok;
+}
+
+static int record_of(const McamFile *f, const CamParams *p, uint8_t **rec, char *err, size_t errn);
+/* (the generators' record: never with an open sheet's group) */
 int lfn_record(const McamFile *f, const CamParams *p, uint8_t **rec, char *err, size_t errn) {
+    int32_t g = ctx_grp, o = ctx_op, a = ctx_at; ctx_grp = ctx_op = ctx_at = 0;
+    int ok = record_of(f, p, rec, err, errn);
+    ctx_grp = g; ctx_op = o; ctx_at = a; return ok;
+}
+static int record_of(const McamFile *f, const CamParams *p, uint8_t **rec, char *err, size_t errn) {
     int ltl = lfn_ltl_of_slot(f, p->lf_slot);
     if (ltl < 0) { *rec = NULL; snprintf(err, errn, "%s: its lathe tool (slot %d) is not in the part", opname(p->lf_opcode ? p->lf_opcode : 0x42), p->lf_slot); return 0; }
     return lfn_build(f, ltl, NULL, p, rec, NULL, err, errn);
@@ -705,7 +925,7 @@ int lfn_record(const McamFile *f, const CamParams *p, uint8_t **rec, char *err, 
 int lfn_finish_z(const McamFile *f, const uint8_t *rec, double *z, double *lo, double *hi, char *err, size_t errn) {
     double tol = mc_systol_units(mcam_is_metric(f))->tol;
     LsBdry st; int src = 0;
-    if (!lathe_op_stock(f, 0, tol, &st, &src, err, errn)) return 0;   /* lathe_toolpaths_start: GetPrvOpBdrys (a new op: appended) */
+    if (!op_stock(f, ctx_op && rec[LFN_OP + 0x541] ? 1 : 0, tol, &st, &src, err, errn)) return 0;   /* lathe_toolpaths_start: GetPrvOpBdrys (a new op: appended) */
     LfIn in; memset(&in, 0, sizeof in);
     in.rec = rec; in.rn = LFN_REC; in.tol = tol; in.stock = &st;
     int ok = lathe_face_z_init(&in, z, lo, hi);
@@ -760,6 +980,42 @@ int lnop_drill_planes_ok(const uint8_t *rec) {
     for (int k = 0; k < 3; k++) if (rdd(rec + 0x738 + 0x50 + 8 * k) != 0 || rdd(rec + 0x5d8 + 0x50 + 8 * k) != 0) return 0;
     return 1;
 }
+/* the lathe coordinate conversions of mcmachinedef.dll on the op's planes (REC a record: the WCS op_view op +0x6d0, the tool plane op +0x570; rows at +8,
+   origin +0x50), from its machine code: wcs_to_lathe 0x1800ee4d0 = world_to_view(view_to_world(p, wcs) - tp origin, tp) and with the last argument set
+   (0x1800edaf0) the WCS origin added; lathe_to_wcs 0x1800ee270 = world_to_view(view_to_world(p, tp) + tp origin, wcs). wcsX_to_latheZ 0x1800ee450
+   (v,0,0) -> z, wcsY_to_latheX 0x1800ee490 (0,v,0) -> x, latheX_to_wcsY 0x1800ee1c0 (v,0,0) -> y, latheZ_to_wcsX 0x1800ee200 (0,0,v) -> x,
+   world_to_lathe 0x1800ee560 = world_to_view(p - tp origin, tp), lathe_to_world 0x1800ee310 = view_to_world(p, tp) + tp origin. The view table is not
+   in a record: the WCS view is taken when it is Top (its matrix in the record the identity), the tool plane by its rows. */
+int lnop_planes_ok(const uint8_t *rec) {
+    static const double ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    int16_t v; memcpy(&v, rec + 0x738 + 2, 2);
+    if (v != 1) return 0;
+    for (int k = 0; k < 9; k++) if (rdd(rec + 0x738 + 8 + 8 * k) != ID[k]) return 0;
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {             /* the tool plane's rows: orthonormal */
+        double s = 0; for (int k = 0; k < 3; k++) s += rdd(rec + 0x5d8 + 8 + 8 * (3 * i + k)) * rdd(rec + 0x5d8 + 8 + 8 * (3 * j + k));
+        if (fabs(s - (i == j)) > 1e-9) return 0;
+    }
+    return 1;
+}
+static double tp_row(const uint8_t *rec, int i, const double p[3]) { double s = 0; for (int k = 0; k < 3; k++) s += rdd(rec + 0x5d8 + 8 + 8 * (3 * i + k)) * p[k]; return s; }
+double lnop_wcsX_latheZ(const uint8_t *rec, double v, int org) {
+    double p[3] = { v, 0, 0 }; for (int k = 0; k < 3; k++) p[k] += (org ? rdd(rec + 0x738 + 0x50 + 8 * k) : 0) - rdd(rec + 0x5d8 + 0x50 + 8 * k);
+    return tp_row(rec, 2, p);
+}
+double lnop_wcsY_latheX(const uint8_t *rec, double v) {
+    double p[3] = { 0, v, 0 }; for (int k = 0; k < 3; k++) p[k] -= rdd(rec + 0x5d8 + 0x50 + 8 * k);
+    return tp_row(rec, 0, p);
+}
+double lnop_latheX_wcsY(const uint8_t *rec, double v) { return v * rdd(rec + 0x5d8 + 8 + 8 * 1) + rdd(rec + 0x5d8 + 0x50 + 8); }
+double lnop_latheZ_wcsX(const uint8_t *rec, double v) { return v * rdd(rec + 0x5d8 + 8 + 8 * 6) + rdd(rec + 0x5d8 + 0x50); }
+void lnop_world_lathe(const uint8_t *rec, const double w[3], double l[3]) {
+    double p[3]; for (int k = 0; k < 3; k++) p[k] = w[k] - rdd(rec + 0x5d8 + 0x50 + 8 * k);
+    for (int i = 0; i < 3; i++) l[i] = tp_row(rec, i, p);
+}
+void lnop_lathe_world(const uint8_t *rec, const double l[3], double w[3]) {
+    double p[3] = { l[0], l[1], l[2] };
+    for (int k = 0; k < 3; k++) { w[k] = rdd(rec + 0x5d8 + 0x50 + 8 * k); for (int i = 0; i < 3; i++) w[k] += p[i] * rdd(rec + 0x5d8 + 8 + 8 * (3 * i + k)); }
+}
 /* ---- Lathe Cutoff (opcode 0x43, formats/lathe.md 15) */
 int lnop_cutoff_validate(const McamFile *f, const uint8_t *rec, long max, double *feed, int fmode, int *rpm, int rmode, int *changed, char *err, size_t errn) {
     const struct McGrpLathe *g = lfn_lathe_group(f, err, errn);
@@ -787,7 +1043,7 @@ int lnop_cutoff_xtangent(const McamFile *f, const uint8_t *rec, double px, doubl
     double tol = mc_systol_units(mcam_is_metric(f))->tol;
     /* StockDefined(0) / (1) (PolygonDefined 0 / 2): component 0 = the left stock, 1 = the right stock (Q-LNC3: lathe_op_stock_comp) */
     LsBdry st[2]; int have[2], src = 0; char e2[200];
-    for (int k = 0; k < 2; k++) have[k] = lathe_op_stock_comp(f, 0, k, tol, &st[k], &src, e2, sizeof e2);
+    for (int k = 0; k < 2; k++) have[k] = op_stock(f, k, tol, &st[k], &src, e2, sizeof e2);
     if (!have[0] && !have[1]) return 1;                                                  /* neither defined: nothing */
     double x = px;
     int sp = -1;                                     /* PartMinX(0) < x < PartMaxX(0) -> 0, else PartMinX(1) < x < PartMaxX(1) -> 1 (undefined: MinX +1e30) */
@@ -800,7 +1056,7 @@ int lnop_cutoff_xtangent(const McamFile *f, const uint8_t *rec, double px, doubl
     }
     for (int k = 0; k < 2; k++) if (have[k]) ls_free(&st[k]);
     if (sp < 0) return 1;
-    if (!ok) { snprintf(err, errn, "Lathe Cutoff: InitializeXTangent: the %s stock is not above the centre line (YStatus: the mirrored polygon) - NOT PORTED", sp ? "right" : "left"); return 0; }
+    if (!ok) { snprintf(err, errn, "Lathe Cutoff: the X tangent point cannot be found: the %s stock is not above the centre line, which is not supported yet", sp ? "right" : "left"); return 0; }   /* InitializeXTangent, YStatus: the mirrored polygon NOT PORTED */
     if (tol <= fabs(fabs(r) - 1e30)) { *set = 1; *xt = r; }
     return 1;
 }
@@ -808,9 +1064,9 @@ int lnop_cutoff_xtangent(const McamFile *f, const uint8_t *rec, double px, doubl
    stock polygon the new op sees (lathe_toolpaths_start -> GetPrvOpBdrys; lathe_stock.c lathe_op_stock, as the Face page's GetOpStockBoundary).
    1 = defined, 0 = none, -1 = the right spindle's polygon 2 (NOT PORTED: ERR) */
 int lnop_stock_defined(const McamFile *f, const uint8_t *rec, char *err, size_t errn) {
-    if (rec[LFN_OP + 0x541] != 0) { snprintf(err, errn, "Lathe Drill: the op's tool works on the right spindle (op +0x541 = 1): its stock polygon 2 is NOT PORTED"); return -1; }
+    if (rec[LFN_OP + 0x541] != 0 && !ctx_op) { snprintf(err, errn, "Lathe Drill: the tool works on the right spindle: its stock is not supported for a new drill operation yet"); return -1; }   /* op +0x541 = 1: stock polygon 2 NOT PORTED */
     LsBdry st; int src = 0; char e2[200];
-    if (!lathe_op_stock(f, 0, mc_systol_units(mcam_is_metric(f))->tol, &st, &src, e2, sizeof e2)) return 0;
+    if (!op_stock(f, rec[LFN_OP + 0x541] != 0, mc_systol_units(mcam_is_metric(f))->tol, &st, &src, e2, sizeof e2)) return 0;
     ls_free(&st);
     return 1;
 }

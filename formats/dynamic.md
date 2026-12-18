@@ -340,6 +340,11 @@ l.15660-15665) - styles 3 / 4 (Peel / Blend) take chain_edit (case 1, l.15402); 
 MarkDependentOps). Ours: core_ui hco_geom_open / cui_ops.c pp_geom_commit; the Qt Geometry row; script step `hcogeom:N`.
 NOT PORTED: Enter with the focus off OK (moves the focus to 0xd1a); the dialog's position.
 
+**A changed style keeps the record (2026-12-17).** FUN_1801a1f40 and what it calls (UpdateParentTree, OnTypeChanged 0x180894b80) write the style byte
+(record 0x1228) and nothing else, so the other fields stay those of the defaults op the new op was made from: Peel Mill 25 % given the style Blend
+Mill shows and cuts 25 %, not Blend Mill's default 50 %. Ours: CamParams.hst_base names that defaults op; the pages, the engines, the post and the
+part's record all start from it (cam_fileop.c cam_base_type). Before, the pages and the part took the new style's defaults, the toolpath the old values.
+
 ### The Toolpath Type page's style list and picture (ported 2026-12-09, branch hst-dialogs)
 mcmillres 2783 (MillToolpathTypePage, ctor FUN_1801a11b0 0xadf): list 25468 at (3, 3, 283 x 149), style 0x5881000c (LVS_ICON |
 LVS_SINGLESEL | LVS_SHOWSELALWAYS, created disabled; OnInitDialog FUN_1801a1a40 enables it), picture 2201 (7, 160, 277 x 154,

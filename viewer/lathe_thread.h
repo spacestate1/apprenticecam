@@ -41,6 +41,11 @@ typedef struct { const uint8_t *rec; uint32_t rn; double tol; } LthIn;   /* the 
    0 = refused or no NCI (err says which) */
 int lathe_thread_gen(const LthIn *in, LfinMove **out, int *nout, Lthr200 *r200, Lthr201 *r201, char *err, size_t errn);
 
+/* the straight cuts wr_thread_cycle 0x1800c2c50 takes out of the stock (update_boundaries_linear, gcode 1) between the thread start and the records:
+   the first one or two teeth, the last few, the way out - points from calc_thd_pts 0x1800be7c0. CLEAR2 = the tool's +0xb80. *SEG = x1 y1 x2 y2 each
+   (free()), in the op's view; returns the count */
+int lathe_thread_cuts(const Lthr200 *a, const Lthr201 *b, double clear2, double tol, double (**seg)[4]);
+
 /* the parts of bnci_lthread the tests check one by one (lathe_thread_test.c) */
 double lthr_quad(double a, double b, double c);    /* CLThreadTp::quad 0x18013fb40 */
 double lthr_area(double k, double w, double d);    /* CLThreadTp::thdarea 0x18013fbd0 */

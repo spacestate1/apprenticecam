@@ -15,6 +15,7 @@
  *     2/3 arc (+0x18 plane, +0x20 end, +0x38 centre, plane-local u,v,depth), 1000-1002 tool change
  *     (+0x24 tool number, +0x50 first position), 81 drill point (+0x20 x, y, depth, +0x68 R plane)
  */
+#include <limits.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include "platform.h"
@@ -646,10 +647,10 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
         int sub = (int32_t)rd32(rec + 0x2c);
         if (sub == 8 && n > 0x68) {                                           /* LTL_ID (lathe tool; mcam_load.h ltl) */
             f->ltl = xrealloc(f->ltl, sizeof *f->ltl * (size_t)(f->nltl + 1));
-            struct McLtl *t = &f->ltl[f->nltl++];
+            struct McLtl *t = &f->ltl[f->nltl++]; memset(t, 0, sizeof *t);
             t->idn = (int32_t)rd32(rec + 0x34); t->n = n - 0x68; t->body = xmalloc(t->n); memcpy(t->body, rec + 0x68, t->n);
         }
-        if ((sub == 4 || sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26) && n > 0x68) {   /* machine definition (mcam_load.h mdrec); sub 4 = the part's materials (TpMatList, MATL ents) */
+        if ((sub == 4 || sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26 || sub == 29 /* CDataStreams */ || (sub >= 0x25 && sub <= 0x28)) && n > 0x68) {   /* machine definition (mcam_load.h mdrec; 0x25..0x28: components stored as archives, lathe_axis.c arch_params); sub 4 = the part's materials (TpMatList, MATL ents) */
             f->mdrec = xrealloc(f->mdrec, sizeof *f->mdrec * (size_t)(f->nmdrec + 1));
             struct McMdRec *d = &f->mdrec[f->nmdrec++];
             d->sub = sub; d->idn = (int32_t)rd32(rec + 0x34); d->n = n - 0x68; d->body = xmalloc(d->n); memcpy(d->body, rec + 0x68, d->n);
@@ -1019,11 +1020,13 @@ static void resolve_machine(McamFile *f) {
     if (pg[10] && pgn[10] >= 0x3a6 + 0x25) { f->ctl_lcyc_ok = 1; memcpy(f->ctl_lcyc, pg[10] + 0x3a6, 0x25); }   /* page 10: the lathe canned cycles */
     if (pg[9] && pgn[9] >= 0x29e + 0xd) {                    /* control page 9 (NC path): the mill tool registers */
         f->ctl_found = 1; f->ctl_addreg = rd16(pg[9] + 0x29e); f->ctl_lofs = (int16_t)rd16(pg[9] + 0x29e + 4); f->ctl_dofs = (int16_t)rd16(pg[9] + 0x29e + 6); f->ctl_head = pg[9][0x29e + 0xc];
+        f->ctl0_found = 1; f->ctl0_addreg = (int16_t)rd16(pg[9] + 0x18a); f->ctl0_lofs = (int16_t)rd16(pg[9] + 0x18a + 2); f->ctl0_bofs = (int16_t)rd16(pg[9] + 0x18a + 8);
     } else if (!have_ctl)
         for (int i = 0; i < nmcr && !f->ctl_found; i++)
             if (mcr[i].sub == 24 && mcr[i].n >= 0x29e + 0xd && (int32_t)rd32(mcr[i].r + 0x68) == 9) {
                 const uint8_t *r = mcr[i].r;
                 f->ctl_found = 1; f->ctl_addreg = rd16(r + 0x29e); f->ctl_lofs = (int16_t)rd16(r + 0x29e + 4); f->ctl_dofs = (int16_t)rd16(r + 0x29e + 6); f->ctl_head = r[0x29e + 0xc];
+                f->ctl0_found = 1; f->ctl0_addreg = (int16_t)rd16(r + 0x18a); f->ctl0_lofs = (int16_t)rd16(r + 0x18a + 2); f->ctl0_bofs = (int16_t)rd16(r + 0x18a + 8);
             }
     if (pg[2] && pg[8] && pg[9] && pgn[2] >= 0x7b0 + 0x104 && pgn[8] >= 0x1ae && pgn[9] >= 0xa36) {
         f->ctl_ok = 1;
@@ -1036,6 +1039,7 @@ static void resolve_machine(McamFile *f) {
            record on read; ours: the base by version */
         size_t fc = f->major >= 0x13 ? 0x80 : 0x8e;
         cstr(f->ctl_ncpath, sizeof f->ctl_ncpath, pg[2] + fc + 6, 0x104);                                   /* NCPrefix: file_ctrl +6 */
+        cstr(f->ctl_ncipath, sizeof f->ctl_ncipath, pg[2] + fc + 0x10a, 0x104);                              /* NCIPrefix (@180076d60): file_ctrl +0x10a, read into the control +0x353a (ctrl_read.c) */
         if (pgn[2] >= fc + 0xc36 + 0x104) cstr(f->ctl_ncsuffix, sizeof f->ctl_ncsuffix, pg[2] + fc + 0xc36, 0x104);   /* file_ctrl +0xc36 (NCSuffix) */
         if (f->major == 0x13 && pgn[2] >= 0xdc9 + 15) { f->ctl_post_ok = 1; memcpy(f->ctl_post, pg[2] + 0xdc9, 15); }   /* post_dlg_settings (mc-test01.mcam) */
         cstr(f->ctl_oplib[0], sizeof f->ctl_oplib[0], pg[2] + fc + 0x416, 0x104); cstr(f->ctl_oplib[1], sizeof f->ctl_oplib[1], pg[2] + fc + 0x51a, 0x104);
@@ -1188,6 +1192,11 @@ static void lvl_record(McamFile *f, const uint8_t *rec, uint32_t n) {
 }
 
 static int mcam_load_(McamFile *f, const char *path);
+/* the lathe Stock Setup bytes of op_group record G (mcam_load.h McGrpLathe.ls; formats/lathe_stock_setup.md 2) */
+static void grp_lathe_setup(struct McGrpLathe *q, const uint8_t *g) {
+    q->ls_fit = g[0x1228]; q->ls_disp = g[0x1260]; q->ls_shape = (int32_t)rd32(g + 0x1264);
+    memcpy(q->ls, g + 0x16a8, sizeof q->ls); memcpy(q->ls_gv, g + 0x8a8, sizeof q->ls_gv); memcpy(q->mcx, g + 0x18a0, sizeof q->mcx);
+}
 int mcam_load(McamFile *f, const char *path) { g_in_load = 1; load_code = MCAM_ERR_NONE; int r = mcam_load_(f, path); g_in_load = 0;
     if (!r && load_code == MCAM_ERR_NONE) load_code = MCAM_ERR_OTHER;
     return r; }
@@ -1199,7 +1208,7 @@ static int mcam_load_(McamFile *f, const char *path) {
     if (!fp) { snprintf(load_err, sizeof load_err, "cannot open %s: %s", path, strerror(errno)); return 0; }
     long flen = -1;
     if (fseek(fp, 0, SEEK_END) == 0) flen = ftell(fp);
-    if (flen < 0 || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); snprintf(load_err, sizeof load_err, "%s: not a regular file", path); return 0; }
+    if (flen < 0 || flen == LONG_MAX || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); snprintf(load_err, sizeof load_err, "%s: not a regular file", path); return 0; }
     size_t len = (size_t)flen;
     { struct stat st; if (stat(path, &st) == 0) { f->file_size = (long long)st.st_size; f->file_mtime = (long long)st.st_mtime; } }
     if (len < 0x9c) { fclose(fp); snprintf(load_err, sizeof load_err, "%s: too small to be a part file (%zu bytes)", path, len); return 0; }
@@ -1285,7 +1294,7 @@ static int mcam_load_(McamFile *f, const char *path) {
                             for (int t = 0; t < 4; t++) q->view[t] = (int16_t)rd16(gr[k] + 0x708 + 0x68 * t);
                             for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(gr[k] + 0x16ac + 8 * c);
                             f->lgrp_mach[f->nlgrp - 1] = (int32_t)rd32(gr[k] + 0x1170);
-                            memcpy(q->g1698, gr[k] + 0x1698, 8); memcpy(q->g16a0, gr[k] + 0x16a0, 8); q->g11c0 = (int32_t)rd32(gr[k] + 0x11c0); q->g119c = (int32_t)rd32(gr[k] + 0x119c); q->g11a0 = rdd(gr[k] + 0x11a0); q->g11b0 = rdd(gr[k] + 0x11b0); q->g1709 = gr[k][0x1709]; q->g1720 = rdd(gr[k] + 0x1720); q->g1778 = rdd(gr[k] + 0x1778);   /* reset_lathe_op_prm_defaults 0x1801d3170: op +0xb70 / +0xb78 */
+                            grp_lathe_setup(q, gr[k]); memcpy(q->g1698, gr[k] + 0x1698, 8); memcpy(q->g16a0, gr[k] + 0x16a0, 8); q->g11c0 = (int32_t)rd32(gr[k] + 0x11c0); q->g119c = (int32_t)rd32(gr[k] + 0x119c); q->g11a0 = rdd(gr[k] + 0x11a0); q->g11b0 = rdd(gr[k] + 0x11b0); q->g1709 = gr[k][0x1709]; q->g1720 = rdd(gr[k] + 0x1720); q->g1778 = rdd(gr[k] + 0x1778);   /* reset_lathe_op_prm_defaults 0x1801d3170: op +0xb70 / +0xb78 */
                         }
                     }
                     if (!f->grp_rec) {                      /* Files / Tool Settings (formats/grpprops_tabs.md 2.1 / 3.1; mcam_load.h) */
@@ -1516,7 +1525,9 @@ int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n) {
 void mcam_free(McamFile *f) {
     for (int k = 0; k < f->ntpord; k++) free(f->tpord[k].perm);
     free(f->tpord);
-    for (int i = 0; i < f->nops; i++) { free(f->ops[i].raw); free(f->ops[i].nci); }
+    for (int i = 0; i < f->nops; i++) { free(f->ops[i].raw); free(f->ops[i].lf_raw); for (int k = 0; k < 6; k++) free(f->ops[i].lf_lb[k]); free(f->ops[i].nci); free(f->ops[i].xm_log); }
+    for (int i = 0; i < f->norec; i++) free(f->orec[i].raw);
+    free(f->orec);
     free(f->pts); free(f->polys); free(f->ops); free(f->ents); free(f->tp);
     for (int i = 0; i < f->nsolids; i++) { free(f->solids[i].xt); free(f->solids[i].brep); free(f->solids[i].xt_bak); free(f->solids[i].brep_bak); free(f->solids[i].ops_raw); free(f->solids[i].ops); }
     for (int i = 0; i < f->ntools; i++) free(f->tools[i].holder_rz);
@@ -1532,7 +1543,7 @@ void mcam_free(McamFile *f) {
     for (int i = 0; i < f->nmdrec; i++) free(f->mdrec[i].body);
     free(f->ltl); free(f->mdrec); free(f->lgrp_mach); free(f->probe_body);
     for (int i = 0; i < f->nmga; i++) free(f->mga[i].recs);
-    free(f->mga); free(f->mgov); free(f->opgrp); free(f->mgdel);
+    free(f->lsg); free(f->lsc); free(f->lso); free(f->mga); free(f->mgov); free(f->opgrp); free(f->mgdel);
     for (int i = 0; i < f->nmeshes; i++) free(f->meshes[i].p);
     free(f->meshes);
     memset(f, 0, sizeof *f);
@@ -1543,11 +1554,11 @@ void mcam_take_mgroup(McamFile *d, McamFile *s) {
     CP_(stock); CP_(stock_org); CP_(stock_sel); CP_(stock_grp); CP_(stock_rec); CP_(stock_fit); CP_(stock_disp); CP_(stock_shaded); CP_(stock_shape);
     CP_(stock_solid); CP_(stock_axis); CP_(stock_center); CP_(stock_mtree); CP_(stock_dirty); CP_(stock_file); CP_(stock_vid); CP_(stock_vno);
     CP_(stock_vm); CP_(stock_vo); CP_(stock_plane_dirty); CP_(stock_gtype); CP_(stock_lines); CP_(stock_arc); CP_(stock_arc_r); CP_(stock_arc_view);
-    CP_(ctl_found); CP_(ctl_lofs); CP_(ctl_dofs); CP_(ctl_head); CP_(ctl_addreg);
+    CP_(ctl_found); CP_(ctl_lofs); CP_(ctl_dofs); CP_(ctl_head); CP_(ctl_addreg); CP_(ctl0_found); CP_(ctl0_addreg); CP_(ctl0_lofs); CP_(ctl0_bofs);
     CP_(grp_fs_mode); CP_(grp_material); CP_(grp_plunge); CP_(grp_retract); CP_(grp_feed); CP_(grp_rpm); CP_(have_grp); CP_(matlib);
     CP_(toollib); CP_(mach_type); CP_(mach_ok); CP_(mach_id); CP_(mach_comment); CP_(mach_ctrl); CP_(mach_post); CP_(mach_minarc);
     CP_(ctl_id); CP_(ctl_ok); CP_(mach_cool_ok); CP_(mach_cool_frompost); CP_(mach_cool_base); CP_(mach_cool_on); CP_(mach_cool_off);
-    CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
+    CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_ncipath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
     CP_(ctl_arcfeed); CP_(ctl_prm); CP_(ctl_lcyc_ok); CP_(ctl_lcyc); CP_(ctl_post_ok); CP_(ctl_post);
     CP_(grp_rec); CP_(grp_dirty); CP_(grp_rewrite); CP_(grp_id); CP_(grp_mach); CP_(grp_name); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
 #undef CP_
@@ -1579,11 +1590,11 @@ static void take_active_fields(McamFile *d, const McamFile *s) {   /* the active
     CP_(stock); CP_(stock_org); CP_(stock_sel); CP_(stock_rec); CP_(stock_fit); CP_(stock_disp); CP_(stock_shaded); CP_(stock_shape);
     CP_(stock_solid); CP_(stock_axis); CP_(stock_center); CP_(stock_mtree); CP_(stock_dirty); CP_(stock_file); CP_(stock_vid); CP_(stock_vno);
     CP_(stock_vm); CP_(stock_vo); CP_(stock_plane_dirty); CP_(stock_gtype); CP_(stock_lines); CP_(stock_arc); CP_(stock_arc_r); CP_(stock_arc_view);
-    CP_(ctl_found); CP_(ctl_lofs); CP_(ctl_dofs); CP_(ctl_head); CP_(ctl_addreg);
+    CP_(ctl_found); CP_(ctl_lofs); CP_(ctl_dofs); CP_(ctl_head); CP_(ctl_addreg); CP_(ctl0_found); CP_(ctl0_addreg); CP_(ctl0_lofs); CP_(ctl0_bofs);
     CP_(grp_fs_mode); CP_(grp_material); CP_(grp_plunge); CP_(grp_retract); CP_(grp_feed); CP_(grp_rpm); CP_(have_grp); CP_(matlib);
     CP_(toollib); CP_(mach_type); CP_(mach_ok); CP_(mach_comment); CP_(mach_ctrl); CP_(mach_post); CP_(mach_minarc);
     CP_(ctl_ok); CP_(mach_cool_ok); CP_(mach_cool_frompost); CP_(mach_cool_base); CP_(mach_cool_on); CP_(mach_cool_off);
-    CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
+    CP_(mach_cool_btn); CP_(ctl_pgfb); CP_(ctl_ncpath); CP_(ctl_ncipath); CP_(ctl_oplib); CP_(ctl_opdef); CP_(ctl_ncsuffix); CP_(ctl_seq); CP_(ctl_ncout);
     CP_(ctl_arcfeed); CP_(ctl_prm); CP_(ctl_lcyc_ok); CP_(ctl_lcyc); CP_(ctl_post_ok); CP_(ctl_post);
     CP_(grp_rec); CP_(grp_dirty); CP_(grp_rewrite); CP_(grp_mdef); CP_(grp_comment); CP_(grp_prog); CP_(grp_ovr); CP_(grp_tcfg);
 #undef CP_
@@ -1602,7 +1613,7 @@ void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
         q->id = (int32_t)rd32(g); q->parent = (int32_t)rd32(g + 0x10c); q->gtype = g[0x19e8]; q->tpg = (int16_t)rd16(g + 0x134) == 1;
         for (int t = 0; t < 4; t++) q->view[t] = (int16_t)rd16(g + 0x708 + 0x68 * t);
         for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(g + 0x16ac + 8 * c);
-        memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0); q->g1709 = g[0x1709]; q->g1720 = rdd(g + 0x1720); q->g1778 = rdd(g + 0x1778);
+        grp_lathe_setup(q, g); memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0); q->g1709 = g[0x1709]; q->g1720 = rdd(g + 0x1720); q->g1778 = rdd(g + 0x1778);
         d->lgrp_mach[d->nlgrp++] = (int32_t)rd32(g + 0x1170);
     }
     /* the machine records (mdrec's subtypes, as the loader keeps them) */
@@ -1610,7 +1621,7 @@ void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
         uint32_t n = rd32(a->recs + o); const uint8_t *rec = a->recs + o + 4;
         if (!n || o + 4 + n > a->recsn) break;
         int sub = n >= 0x38 ? (int32_t)rd32(rec + 0x2c) : -1;
-        if ((sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26) && n > 0x68) {
+        if ((sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26 || (sub >= 37 && sub <= 40)) && n > 0x68) {
             d->mdrec = xrealloc(d->mdrec, sizeof *d->mdrec * (size_t)(d->nmdrec + 1));
             struct McMdRec *r = &d->mdrec[d->nmdrec++];
             r->sub = sub; r->idn = (int32_t)rd32(rec + 0x34); r->n = n - 0x68; r->body = xmalloc(r->n); memcpy(r->body, rec + 0x68, r->n);
@@ -1630,7 +1641,7 @@ void mcam_take_tpgroup_add(McamFile *d, const struct McMgAdd *a) {
     q->id = (int32_t)rd32(g); q->parent = (int32_t)rd32(g + 0x10c); q->gtype = g[0x19e8]; q->tpg = (int16_t)rd16(g + 0x134) == 1;
     for (int t = 0; t < 4; t++) q->view[t] = (int16_t)rd16(g + 0x708 + 0x68 * t);
     for (int c = 0; c < 6; c++) q->comp[c] = (int32_t)rd32(g + 0x16ac + 8 * c);
-    memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0);
+    grp_lathe_setup(q, g); memcpy(q->g1698, g + 0x1698, 8); memcpy(q->g16a0, g + 0x16a0, 8); q->g11c0 = (int32_t)rd32(g + 0x11c0); q->g119c = (int32_t)rd32(g + 0x119c); q->g11a0 = rdd(g + 0x11a0); q->g11b0 = rdd(g + 0x11b0);
     d->lgrp_mach[d->nlgrp++] = (int32_t)rd32(g + 0x1170);
 }
 void mcam_group_forget(McamFile *f, int32_t gid) {
@@ -1703,13 +1714,26 @@ void mcam_move_op(McamFile *f, int from, int to) {     /* Operations Manager ord
     f->ops[to] = o;
 }
 
+/* the record of the part's op ID: a stored op's, also when it is no longer in ops[] (an op made here took its place, or it was deleted); NULL = none */
+const uint8_t *mcam_op_stored_rec(const McamFile *f, int id, uint32_t *n) {
+    *n = 0; if (id <= 0) return NULL;
+    for (int i = 0; i < f->nops; i++) if (f->ops[i].id == id && f->ops[i].raw) { *n = f->ops[i].raw_n; return f->ops[i].raw; }
+    for (int i = 0; i < f->norec; i++) if (f->orec[i].id == id) { *n = f->orec[i].n; return f->orec[i].raw; }
+    return NULL;
+}
+
 void mcam_remove_op(McamFile *f, int index) {
     if (index < 0 || index >= f->nops) return;
     int id = f->ops[index].id, k = 0;
     for (int i = 0; i < f->npolys; i++)                      /* drop its polylines (their points stay unused) */
         if (f->polys[i].kind == K_GEOM || f->polys[i].op != id) f->polys[k++] = f->polys[i];
     f->npolys = k;
-    free(f->ops[index].raw); free(f->ops[index].nci);
+    if (f->ops[index].raw) {                                 /* its record kept: the op made here in its place / copied from it is saved from it */
+        int r = 0; while (r < f->norec && f->orec[r].id != id) r++;
+        if (r == f->norec) { f->orec = xrealloc(f->orec, (size_t)(f->norec + 1) * sizeof *f->orec); f->norec++; } else free(f->orec[r].raw);
+        f->orec[r].id = id; f->orec[r].raw = f->ops[index].raw; f->orec[r].n = f->ops[index].raw_n;
+    }
+    free(f->ops[index].nci); free(f->ops[index].lf_raw); for (int b = 0; b < 6; b++) free(f->ops[index].lf_lb[b]);
     memmove(f->ops + index, f->ops + index + 1, (f->nops - index - 1) * sizeof(Op));
     f->nops--;
     for (int o = 0; o < f->nops; o++) {                      /* polylines of each op are contiguous: re-find them */
@@ -2084,4 +2108,18 @@ int mcam_add_view(McamFile *f, const double M[9], double tol) {
     f->fviews = xrealloc(f->fviews, (f->nfviews + 1) * sizeof *f->fviews);
     f->fviews[f->nfviews].n = hi + 1; memcpy(f->fviews[f->nfviews].m, M, sizeof f->fviews[f->nfviews].m); f->fviews[f->nfviews].isnew = 1;
     return f->fviews[f->nfviews++].n;
+}
+
+/* ---- the progress of an open (ours: LOAD-1, mcam_load.h) */
+int (*load_step_hook)(void (*fn)(void *), void *ctx, const char *what);
+void (*load_open_hook)(int on);
+int load_done, load_total;
+static int load_depth;
+void load_begin(void) { if (!load_depth++ && load_open_hook) load_open_hook(1); }
+void load_end(void) { if (load_depth > 0 && !--load_depth && load_open_hook) load_open_hook(0); }
+void load_tick(void) { __atomic_fetch_add(&load_done, 1, __ATOMIC_RELAXED); }
+void load_step(void (*fn)(void *), void *ctx, const char *what, int total) { load_step_at(fn, ctx, what, 0, total); }
+void load_step_at(void (*fn)(void *), void *ctx, const char *what, int done, int total) {
+    __atomic_store_n(&load_done, done, __ATOMIC_RELAXED); __atomic_store_n(&load_total, total, __ATOMIC_RELAXED);
+    if (!load_depth || !load_step_hook || !load_step_hook(fn, ctx, what)) fn(ctx);
 }

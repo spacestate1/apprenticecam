@@ -861,3 +861,12 @@ In the NCI the link is the same kind of move as ours (FINISHSCALLOP level -1.495
 at the level to the finish pass's closest corner (-1.4096, -1.6646), then the pass); no level of ours matches one of Mastercam's exactly
 (FINISHSCALLOP: -1.51 / -1.6071 ... against -1.4950 / -1.5813 ...; the op 10 levels and regions are sr_levels / c3_slice,
 formats/surf_rough.md 2.6), so the remaining deviations are not measured per link.
+
+## gls_offset's joints (2026-12-17)
+Ours (pgeo.c rebuild): the offset polygon's runs are matched to the offset entities; runs without one and corner arcs below the minimum fillet angle were
+replaced by the intersection of the two entities kept beside them, whatever they were. Two faults: (1) the arc's own neighbour was too short to show in
+the polygon, so two nearly parallel lines further out were intersected (STEEPSHALLOW.mcam op 4: -4.1e8, the crash of Constant Overlap Spiral); (2) where Clipper
+makes a small corner arc one vertex, the long line beside it ended up to the arc's length past its own end and matched nothing, so it was bridged by a peak (0.14 in
+beside a 3 in line). Now a corner's mitre is made between its own two entities only, else it is the decoded one (mcce.dll FUN_1800ca460, l.109144-109262: the tangents
+at the arc's own two ends, two lines to the point r / cos(turn / 2) from the corner); an entity may run on by that arc's length; a bridge of unmatched runs must lie on
+them, else they stay. Test: tools/tests/rm_map_test.py.

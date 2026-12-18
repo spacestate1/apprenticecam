@@ -243,7 +243,7 @@ static const LfCtl LF_GRV_PAGES[] = {
     { 3, 1095, LFR_GRV_EDIT, 0x1460, 265, 272, 40, 14, "" },
     { 3, 850, LFR_STATIC, 0x0, 324, 17, 50, 8, "Compensation" },
     { 3, 886, LFR_STATIC, 0x0, 324, 25, 48, 8, "type:" },
-    { 3, 852, LFR_NA_COMBO, 0x568, 324, 35, 75, 66, "" },
+    { 3, 852, LFR_COMBO_CTYPE, 0x568, 324, 35, 75, 66, "" },
     { 3, 5330, LFR_GRV_CHECK, 0x56c, 324, 54, 63, 10, "Optimize cutter" },
     { 3, 5331, LFR_STATIC, 0x0, 336, 64, 49, 8, "comp in control" },
     { 3, 854, LFR_STATIC, 0x0, 324, 76, 99, 8, "Roll cutter around corners:" },
@@ -296,7 +296,8 @@ static void lg_rapid_retract(void) {
 static void lg_rest_ctrls(int first) {
     double z, lo, hi; char e[200];
     lg.poly = lfn_finish_z(&F, lf_rec, &z, &lo, &hi, e, sizeof e) != 0;
-    if (!lg.poly) { *OPB(0xb68) = 0; lg.use_stock = 0; }
+    if (ls.on) { if (first) lg.use_stock = *OPB(0xb68) != 0; }                /* newOp 0: the check = the op's */
+    else if (!lg.poly) { *OPB(0xb68) = 0; lg.use_stock = 0; }
     else if (first) lg.use_stock = 1;
     lg.stock_tan = *OPB(0xb68) == 4;
 }
@@ -312,7 +313,7 @@ static void lg_shape_init(void) {                                             /*
 }
 static void lg_rough_init(void) {                                             /* CLGrooveRgh::OnInitDialog 0x180075540 / MapToDlg 0x1800744d0 */
     int metric = mcam_is_metric(&F); double t = lg_tol();
-    lg.rap_sel = 0;                                                           /* m_rapRetrSel = (newOp == 0) */
+    lg.rap_sel = ls.on;                                                       /* m_rapRetrSel = (newOp == 0) */
     lg_rapid_retract();
     if (*OPB(0x1322) > 2) *OPB(0x1322) = 1;
     if (rdd(OPB(0x13f8)) < 2 * t) wdd(OPB(0x13f8), metric ? 0.1 : 0.005);
@@ -320,7 +321,7 @@ static void lg_rough_init(void) {                                             /*
     lg.step1 = rdd(OPB(0x1318)); lg.step2 = rdd(OPB(0x13e8));
 }
 static void lg_finish_init(void) {                                            /* CLGrooveFin::OnInitDialog 0x18006e6e0 / MapToDlg 0x18006d780 */
-    lg.rap_sel = 0;
+    lg.rap_sel = ls.on;
     if (*OPB(0x1311)) *OPB(0x1455) = 1;
     if (r16(OPB(0x1432)) < 1) w16(OPB(0x1432), 1);
     if (*OPB(0x15b8) != 1 && *OPB(0x15b8) != 2) {                             /* the wall backoff default */
@@ -401,7 +402,6 @@ static int lg_enabled(const LfCtl *c) {
         case 1105: case 1096: return f && *OPB(0x15e9) == 0;
         case 1107: case 820: case 1414: return 0;                             /* Select Overlap (FUN_180065760) / GetEEPrm / CLTpFilter: NOT DECODED */
         case 5330: case 5331: return f && r16(OPB(0x568)) == 1;               /* localOp && comp type index 1 */
-        case 852: return 0;                                                   /* CCutterCompComboBox items: NOT DECODED */
         case 1699: return f;
         default: return f;
         }
@@ -507,7 +507,7 @@ static int lg_set(const LfCtl *c, const char *val) {
     case LFR_GRV_CHECK:
         if (c->page == 1 && c->id == 468) { lg.use_stock = i != 0; return 1; }   /* OnUsestockCb 0x180289530 (op +0xb68 at MapToOp) */
         if (c->page == 1 && (c->id == 1192 || c->id == 1195)) {
-            if (i) { snprintf(cam_msg, sizeof cam_msg, "Adjust Start / End Of Contour: checking opens CLAdjCtour (FUN_180003be0), NOT DECODED"); return 0; }
+            if (i) { snprintf(cam_msg, sizeof cam_msg, "Adjust Start / End Of Contour is not supported yet" /* opens CLAdjCtour (FUN_180003be0), NOT DECODED */); return 0; }
             if (c->id == 1192) lg.adj1 = 0; else lg.adj2 = 0; return 1; }
         *OPB(c->off) = (uint8_t)(i != 0);
         return 1;
@@ -537,7 +537,7 @@ static int lg_set(const LfCtl *c, const char *val) {
         case 1286: *OPB(0x1322) = (uint8_t)(i < 0 ? 0 : i > 2 ? 2 : i); return 1;   /* OnSelchangeRghstepCombo (the edit shows the stored step of the index) */
         case 908: *OPB(0x56b) = (uint8_t)(i < 0 ? 0 : i > 2 ? 2 : i); return 1;
         case 1699:
-            if (i + 1 != *OPB(0x15b8)) { snprintf(cam_msg, sizeof cam_msg, "Wall backoff: the change converts the value with the tool width (0x18006ecf0) - NOT DECODED"); return 0; }
+            if (i + 1 != *OPB(0x15b8)) { snprintf(cam_msg, sizeof cam_msg, "Wall backoff: changing its unit is not supported yet" /* converts the value with the tool width (0x18006ecf0), NOT DECODED */); return 0; }
             return 1;
         }
         return 0;
@@ -548,7 +548,7 @@ static int lg_set(const LfCtl *c, const char *val) {
         case 1042: wdd(OPB(0x11f0), 0.0); return 1;                           /* OnFacePb */
         case 1044: wdd(OPB(0x11f0), 180.0); return 1;                         /* OnBackPb */
         }
-        snprintf(cam_msg, sizeof cam_msg, "%s: NOT DECODED / NOT PORTED here (formats/groove_*_dialog_fields.tsv)", c->text);
+        snprintf(cam_msg, sizeof cam_msg, "%s: not supported yet" /* formats/groove_*_dialog_fields.tsv */, c->text);
         return 0;
     }
     return 0;
@@ -572,7 +572,7 @@ static int lg_ok(char *err, size_t errn) {
     }
     if (lg.fin_seen) {
         *OPB(0x56a) = 2;                                                      /* MapToOp: op +0x56a = 2 every time */
-        if (*OPB(0x15b9)) { snprintf(err, errn, "Lathe Groove: a corner dwell (op +0x15b9) depends on AnalyzeGrooveFloorCorners, NOT DECODED"); return 0; }
+        if (*OPB(0x15b9)) { snprintf(err, errn, "Lathe Groove: dwell at the corners is not supported yet." /* op +0x15b9: AnalyzeGrooveFloorCorners, NOT DECODED */); return 0; }
     }
     return 1;
 }

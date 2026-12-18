@@ -252,12 +252,12 @@ static int calc_tool_center(const uint8_t *b, const LtCtx *cx, const Ls *s, P2 *
             ishape = idx < len ? b[B_INS + 1 + idx] : 'Z';
         }
         if (comp == 3 && (ishape == 'P' || ishape == 'H' || ishape == 'O')) {
-            snprintf(err, errn, "lathe tool: two-point compensation of a P / H / O insert (CalcToolCenter 0x18014d0f0) NOT PORTED"); return 0;
+            snprintf(err, errn, "two-point tool compensation with this insert shape is not supported yet"); return 0;   /* P / H / O insert, CalcToolCenter 0x18014d0f0 NOT PORTED */
         }
         if (comp == 4) a = 0;                              /* LTipComp */
     } else if (ty == 2) {
         if (comp != 4) a = cr;
-        else { snprintf(err, errn, "lathe tool: groove tool with lead-tip compensation (CalcToolCenter 0x18014d0f0) NOT PORTED"); return 0; }
+        else { snprintf(err, errn, "a groove tool with this compensation point is not supported yet"); return 0; }   /* lead-tip compensation, CalcToolCenter 0x18014d0f0 NOT PORTED */
         rr = cr;
     } else if (ty == 1) {                                  /* THDINSERTCLASS::ThdType 5 / 6: FlatWidth() * -0.5, else 0; rr = CornerRad() */
         int tt = bi(b, B_THD + 4);
@@ -265,7 +265,7 @@ static int calc_tool_center(const uint8_t *b, const LtCtx *cx, const Ls *s, P2 *
         rr = cr;
     } else if (ty == 4) {
         a = 0; rr = 0;                                     /* CalcToolCenter: no branch for type 4 - the centre offsets stay 0 */
-    } else { snprintf(err, errn, "lathe tool: tool type %d (CalcToolCenter 0x18014d0f0) NOT DECODED", ty); return 0; }
+    } else { snprintf(err, errn, "lathe tools of type %d are not supported yet", ty); return 0; }
     switch (orient_s(b, cx, s, 1, 1, 0)) {
     case 1: c->x = a; c->y = rr; break;
     case 2: c->x = -a; c->y = rr; break;
@@ -391,8 +391,8 @@ int lt_tool_xlate_vector(const uint8_t *b, uint32_t n, const LtCtx *cx, double v
 int lt_make_op_tool(const uint8_t *b, uint32_t n, const LtCtx *cx, uint8_t *o, char *err, size_t errn) {
     if (!b || n < LT_BODY_SIZE) { snprintf(err, errn, "lathe tool: record shorter than 0x%x bytes", LT_BODY_SIZE); return 0; }
     int ty = tool_type(b);
-    if (ty == 5) { snprintf(err, errn, "lathe tool: custom tool (CUSTOMLTOOLCLASS) NOT DECODED"); return 0; }
-    if (ty == 4 && b[B_DRL] > 6) { snprintf(err, errn, "lathe tool: a tap (DrillType %d > 6: Make_op_tool's Pitch / NumThreads branch) is NOT PORTED", b[B_DRL]); return 0; }
+    if (ty == 5) { snprintf(err, errn, "custom lathe tools are not supported here yet"); return 0; }   /* CUSTOMLTOOLCLASS NOT DECODED */
+    if (ty == 4 && b[B_DRL] > 6) { snprintf(err, errn, "taps (drill type %d) are not supported here yet", b[B_DRL]); return 0; }   /* DrillType > 6: Make_op_tool's Pitch / NumThreads branch NOT PORTED */
     if (ty != 0 && ty != 1 && ty != 4 && ty != 2 && ty != 3) { snprintf(err, errn, "lathe tool: tool type %d unknown", ty); return 0; }
     int met = cx->metric != 0; double m = met ? 25.4 : 1.0;
     memset(o, 0, LT_OPTOOL_SIZE); wi(o, 0x268, (int32_t)cx->keep_268);       /* memset 0x288, +0x268 kept */
@@ -585,8 +585,8 @@ int lt_intelli_ee_vector(const uint8_t *b, uint32_t n, const LtCtx *cx, int opco
 int lt_calc_feed_speed(uint8_t *b, uint32_t n, const uint8_t *m, uint32_t mn, int opcode, double tol, char *err, size_t errn) {
     if (!b || n < LT_BODY_SIZE || !m || mn < 0x3a0) { snprintf(err, errn, "no material record of the 0x3a0 layout"); return 0; }
     int t = tool_type(b);
-    if (t == 4) { snprintf(err, errn, "From material for a drill tool (LDRILLTOOLCLASS fields) is NOT DECODED"); return 0; }
-    if (opcode == 0x3f || opcode == 0x40) { snprintf(err, errn, "From material for opcode 0x%x (thread: the op's +0x11d8; drill) is NOT DECODED", opcode); return 0; }
+    if (t == 4) { snprintf(err, errn, "feeds and speeds from the material are not supported for drills yet"); return 0; }   /* LDRILLTOOLCLASS fields NOT DECODED */
+    if (opcode == 0x3f || opcode == 0x40) { snprintf(err, errn, "feeds and speeds from the material are not supported for this operation (0x%x) yet", opcode); return 0; }   /* thread: the op's +0x11d8; drill: NOT DECODED */
     uint32_t ix; memcpy(&ix, b + 0x1e4, 4); int i = ix > 5 ? 0 : (int)ix;
     double base_css = bd(m, 0x238), base_fr = bd(m, 0x268);
     int metric_mat = (int16_t)(m[0xc8] | (m[0xc9] << 8)) != 0;

@@ -195,7 +195,7 @@ Numbering and D/H offsets when a tool is added to the PART (Library->Part) are d
 definition (Machine Group Properties / defaults "Assign tool numbers sequentially"); offsets either from tool number (or tool number + N, "Add to tool", computed only when the tool is first chosen) or from the tool definition (Control Definition Tool page).
 
 Dialog 10293 "Assembly Has Changed" (246x117): Static "The tool and holder in this operation do not match the tool and holder specified for the selected tool number";
-radio-like buttons 10305 "Update assembly and all operations that use the assembly", 10306 "Create a new assembly", 10307 "Cancel assembly changes"; OK (1), Help (9). (When shown: NOT DECODED.)
+radio-like buttons 10305 "Update assembly and all operations that use the assembly", 10306 "Create a new assembly", 10307 "Cancel assembly changes"; OK (1), Help (9). When shown (decoded 2026-12-17): after the Edit Tool wizard (an op's Tool page menu 1247 or the Tool Manager's Edit tool) changed a tool that more than one operation uses - the AssemblyChangedProcessor FUN_180a449c0 (mccore); 10305 = 0 (default), 10306 = 1, 10307 / close / Esc = 2. Full decode and port: opdlg_port_audit.md 18.8.
 
 ### 1.4 Tool List Filter (mccoreres dialog 25519)
 

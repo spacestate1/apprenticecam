@@ -6,6 +6,7 @@
 #include <QKeyEvent>
 #include <QCloseEvent>
 #include <QWindow>
+#include <QPointer>
 #include <QApplication>
 #include <functional>
 #include <climits>
@@ -37,6 +38,7 @@ private:
 
 // The hold: every user input event (mouse, keys, wheel, shortcuts, drag and drop, window close) is dropped unless it
 // goes to the progress window - a QWidget inside it or its QWindow (Qt delivers input to the QWidgetWindow first).
+extern QPointer<QWidget> g_ask_allow;                     // latheaskdlg.cpp
 class InputHold : public QObject {
 public:
     QWidget *allow = nullptr;
@@ -46,6 +48,12 @@ public:
         case QEvent::KeyPress: case QEvent::KeyRelease: case QEvent::Wheel: case QEvent::Shortcut: case QEvent::ShortcutOverride:
         case QEvent::TouchBegin: case QEvent::TouchUpdate: case QEvent::TouchEnd: case QEvent::TabletPress: case QEvent::ContextMenu:
         case QEvent::DragEnter: case QEvent::DragMove: case QEvent::Drop: case QEvent::Close: {
+            if (g_ask_allow) {                            /* a question of the computation (latheaskdlg.cpp): its window, or the main window for a pick */
+                if (QWidget *w = qobject_cast<QWidget *>(o)) { if (w->window() == g_ask_allow) return false; }
+                else if (QWindow *win = qobject_cast<QWindow *>(o)) { if (win == g_ask_allow->windowHandle()) return false; }
+                else if (e->type() == QEvent::Shortcut || e->type() == QEvent::ShortcutOverride) {
+                    QWidget *pw = qobject_cast<QWidget *>(o->parent()); if (pw && pw->window() == g_ask_allow) return false; }
+            }
             if (allow) {
                 if (QWidget *w = qobject_cast<QWidget *>(o)) { if (w->window() == allow) return false; }
                 else if (QWindow *win = qobject_cast<QWindow *>(o)) { if (win == allow->windowHandle()) return false; }

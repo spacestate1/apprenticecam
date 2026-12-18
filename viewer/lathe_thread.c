@@ -5,7 +5,7 @@
  *
  * What mclathe.dll writes for a thread op: lwr_sof, ONE G0 (wr_lin_move gcode 0) to the start point, the records 200 + 201, SendLToolHome.
  * The passes (G32 long hand / G76 canned / ...) are made by the post from 200 / 201. calc_thd_pts 0x1800be7c0 (the zigzag wr_thread_cycle
- * draws, update_boundaries_linear / draw_llin_move) writes no NCI and is not ported (the display / stock update only).
+ * draws, update_boundaries_linear / draw_llin_move) writes no NCI: lathe_thread_cuts below has the part that cuts the stock.
  *
  * Refused: a record other than the 2017 layout; planes other than the measured ones (view Top, the lathe tool plane rows (0,1,0) (0,0,1)
  * (1,0,0), both origins 0: world_to_view / view_to_world of other views as lathe_finish.c's lathe_drill_gen); the thread's start = end
@@ -179,4 +179,62 @@ int lathe_thread_gen(const LthIn *in, LfinMove **out, int *nout, Lthr200 *r200, 
     *out = w.m; *nout = w.n;
     return 1;
 #undef REF
+}
+
+static double sgn(double v) { return v == 0.0 ? 0.0 : 0.0 <= v ? 1.0 : -1.0; }
+/* CLNciFmt::calc_thd_pts 0x1800be7c0(r1, r2, r3, zs, ze, lead, accel, clearance, a1, a2, nctype, starts, face, pulloff): the zigzag of the last pass, N + 2
+   points (root points where i has N's parity, the point off the thread last) -> N; V = the vector from outside the thread to a root point. z / r index
+   by the cut type (face: x = the radius) */
+static int calc_thd_pts(double r1, double r2, double r3, double zs, double ze, double lead, double accel, double clr, double a1, int nctype, int starts, int face,
+                        double pulloff, double clear2, double tol, double V[2], double (**out)[2]) {
+    const int z = face ? 1 : 0, r = !z; double S[2], E[2], F[2], d2 = r2 - r1;
+    if (starts < 1) starts = 1;
+    if (lead <= 0.0) lead = fabs(1.0 / lead);
+    double pitch = lead / (double)starts;
+    while (a1 > 1.570796326794896) a1 -= 6.283185307179586;             /* restrict_angle (0 .. pi / 2) */
+    while (a1 < 0.0) a1 += 6.283185307179586;
+    S[r] = r1; S[z] = zs; E[r] = (r1 - r2) + r3; E[z] = ze;
+    F[0] = E[0] - S[0]; F[1] = E[1] - S[1];
+    F[z] = 0.0 <= F[z] ? accel + F[z] : F[z] - accel;
+    F[r] = (F[z] / (E[z] - S[z])) * F[r];
+    double dir = F[z]; S[0] = E[0] - F[0]; S[1] = E[1] - F[1];
+    double lz = E[z] - S[z], lr = E[r] - S[r];
+    V[r] = d2; V[z] = nctype == 2 || fabs(a1 - 1.570796326794896) < fabs(tol) ? 0.0 : fabs(d2) * sgn(dir) * tan(a1);
+    int n = (int)((fabs(lz) / pitch) * 2.0); if (n < 1) n = 1;
+    double (*P)[2] = calloc((size_t)(n + 2), sizeof *P), rest = (fabs(lz) - pitch * 0.5 * (double)n) * sgn(lz);
+    if (fabs(tol) <= fabs(rest)) { F[z] = rest + S[z]; F[r] = (rest / lz) * lr + S[r]; } else { F[0] = S[0]; F[1] = S[1]; }
+    double l = E[z] - F[z], po = pulloff < tol || fabs(l) < pulloff ? -1.0 : pulloff;
+    for (int i = 0; i <= n; i++) {
+        double d = (double)i * pitch * 0.5;
+        S[z] = sgn(dir) * d + F[z];
+        if ((n & 1) == (i & 1)) {
+            S[r] = ((double)i * lr) / (double)n + d2 + F[r];
+            if (fabs(l) - po < d) S[r] = (1.0 - (fabs(l) - d) / po) * (-d2 - sgn(d2) * clear2) + S[r];
+        } else S[r] = ((double)i * lr) / (double)n + F[r];
+        P[i][0] = S[0]; P[i][1] = S[1];
+    }
+    P[n + 1][r] = E[r] - sgn(d2) * clr; P[n + 1][z] = E[z];
+    *out = P;
+    return n;
+}
+int lathe_thread_cuts(const Lthr200 *a, const Lthr201 *b, double clear2, double tol, double (**seg)[4]) {
+    const int z = b->face ? 1 : 0, r = !z, starts = abs(a->starts) > 1 ? abs(a->starts) : 1; int ns = 0;
+    double zs = b->c, ze = b->d, r2 = b->b, r3 = b->e, V[2], (*P)[2] = NULL, (*S)[4];
+    int n = calc_thd_pts(b->a, r2, r3, zs, ze, b->lead, b->accel, a->clearance, b->a1, b->nctype, starts, b->face, a->pulloff, clear2, tol, V, &P);
+    *seg = S = malloc((size_t)(n + 5) * sizeof *S);
+    double len = ze - zs, sg = sgn(len), pitch = (b->lead <= 0.0 ? fabs(1.0 / b->lead) : b->lead) / (double)starts, p[2]; int k = 0;
+    p[z] = zs; p[r] = r2;
+    do {                                                               /* the first tooth, and the second when the thread is longer than a pitch + the pull off */
+        S[ns][0] = p[0] - V[0]; S[ns][1] = p[1] - V[1]; S[ns][2] = p[0]; S[ns++][3] = p[1];
+        if (fabs(len) - pitch <= a->pulloff) k = 2;
+        else { p[z] = sg * pitch + p[z]; p[r] = (pitch / fabs(len)) * (r3 - r2) + p[r]; }
+    } while (++k < 2);
+    double lim = (double)(k == 2 ? 2 : 1) * sg * pitch + zs;
+    for (int i = 0; i <= n; i++) {                                     /* the last teeth: the tool put at the root points past the first ones */
+        if ((n & 1) != (i & 1) || i < n - 6) continue;
+        if (sg < 0.0 ? P[i][z] < lim + tol : sg > 0.0 && lim - tol < P[i][z]) { S[ns][0] = S[ns][2] = P[i][0]; S[ns][1] = S[ns][3] = P[i][1]; ns++; }
+    }
+    if (!(hypot(P[n][0] - P[n + 1][0], P[n][1] - P[n + 1][1]) < tol)) { S[ns][0] = P[n][0]; S[ns][1] = P[n][1]; S[ns][2] = P[n + 1][0]; S[ns++][3] = P[n + 1][1]; }
+    free(P);
+    return ns;
 }

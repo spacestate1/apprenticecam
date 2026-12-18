@@ -6,7 +6,7 @@
  *                [--tool N (part tool number)] [--lib LIB.tooldb|.tools --libtool NAME-or-index]
  *                [--tipcomp] [--coolant]
  * ops: contour pocket drill face slot helix circle thread dynamic area dyncontour peel
- *      [--chamfer W --chamfer-tip T | --engrave] [--pitch P --major D --external --lh --passes N --single]
+ *      [--chamfer W --chamfer-tip T --chamfer-depth D | --engrave] [--pitch P --major D --external --lh --passes N --single]
  *      [--outside --wall W --width W --minrad PCT] [--oneway --angle DEG --box X0 Y0 X1 Y1]
  * CHAIN = index printed by `list`.
  * ours (test tooling, cli-opts 2026-11-19) - each sets an operation record field with its decoded meaning:
@@ -51,7 +51,9 @@
 #include "backplot.h"
 #include "probe_data.h"
 #include "probe_regen.h"
+#include "lathe_comp.h"
 #include "lathe_misc.h"
+#include "lathe_bdry.h"
 #include "verify.h"
 #include "nci_reverse.h"
 #include "area_mill.h"
@@ -60,6 +62,7 @@
 #include "mcce_ctour.h"
 #include "mcce_dyn.h"   /* mcce_encoff_file */
 #include "lathe_axis.h"
+#include "op_compat.h"
 #include "feedspeed.h"
 #include "mx_curve5ax_regen.h"
 
@@ -464,7 +467,7 @@ static const struct { const char *name; size_t off; int dbl; } PFIELDS[] = {
     PF(tab_h, 1), PF(arcs, 0),
     PF(cleanup, 0), PF(tool_type, 0), PF(corner_r, 1), PF(tip_angle, 1), PF(coolant, 0), PF(tip_comp, 0),
     PF(contour_type, 0),
-    PF(chamfer_w, 1), PF(chamfer_tip, 1), PF(tip_dia, 1), PF(flute_len, 1), PF(helix_pitch, 1), PF(thread_major, 1),
+    PF(chamfer_w, 1), PF(chamfer_tip, 1), PF(chamfer_dep, 1), PF(tip_dia, 1), PF(flute_len, 1), PF(helix_pitch, 1), PF(thread_major, 1),
     PF(thread_pitch, 1),
     PF(thread_depth, 1), PF(thread_internal, 0), PF(thread_rh, 0), PF(thread_passes, 0), PF(thread_full, 0),
     PF(thread_step, 1), PF(thread_up, 0), PF(face_style, 0), PF(face_along, 1),
@@ -1283,6 +1286,48 @@ static int cmd_fileop(McamFile *f, int argc, char **argv) {
     for (int i = 4; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--moves-rec"))
             write_moves_rec(argv[++i], &op);
+    /* --stock-after (ours, tools/tests/lathe_oracle.py): the components the lathe op leaves against the copies Mastercam stored with it (op +0xb40 ..): per
+       copy the entity counts and the largest distance of an end point / arc centre when they agree; "none" = not computable here */
+    for (int i = 4; i < argc; i++)
+        if (!strcmp(argv[i], "--stock-after")) {
+            static const int off[6] = { 0xb40, 0xb44, 0xb48, 0xb4c, 0xb50, 0xb84 };
+            for (int k = 0; k < 6; k++) {
+                int32_t id = 0;
+                const struct McLbdry *b = NULL;
+                memcpy(&id, f->ops[idx].raw + 0x68 + off[k], 4);
+                for (int q = 0; id && q < f->nlbdry; q++)
+                    if (f->lbdry[q].idn == id)
+                        b = &f->lbdry[q];
+                if (!b && !op.lb[k])
+                    continue;
+                int32_t n0 = 0, n1 = 0;
+                double sc = 1, mx = 0;
+                if (b) {
+                    memcpy(&n0, b->rec, 4);
+                    memcpy(&sc, b->rec + 0x28, 8);
+                }
+                if (op.lb[k])
+                    memcpy(&n1, op.lb[k], 4);
+                for (int e = 0; b && op.lb[k] && n0 == n1 && e < n0; e++)
+                    for (int c = 0; c < 2; c++) {
+                        LbEnt s, o;
+                        memcpy(&s, b->rec + 0x90 + 0x78 * e, sizeof s);
+                        memcpy(&o, op.lb[k] + 0x90 + 0x78 * e, sizeof o);
+                        mx = fmax(mx, fmax(fabs(s.s[c] - o.s[c]), fabs(s.e[c] - o.e[c])) / sc);
+                    }
+                printf("stock-after %d: ours %d stored %d entities", k, op.lb[k] ? n1 : -1, b ? n0 : -1);
+                if (b && op.lb[k] && n0 == n1)
+                    printf(", max %.3e", mx);
+                printf("\n");
+                if (getenv("LATHE_STOCK_DEBUG"))
+                    for (int w = 0; w < 2; w++)
+                        for (int e = 0; e < (w ? n1 : n0); e++) {
+                            LbEnt s;
+                            memcpy(&s, (w ? op.lb[k] : b->rec) + 0x90 + 0x78 * e, sizeof s);
+                            printf("  %s %d t%d (%.4f %.4f)-(%.4f %.4f)\n", w ? "ours" : "stored", e, s.type, s.s[0] / sc, s.s[1] / sc, s.e[0] / sc, s.e[1] / sc);
+                        }
+            }
+        }
     /* --lthread F (ours, tools/tests/lathe_oracle.py): a Lathe Thread's cycle records, "200" + its 8 fields, "201" + its 13 (17 digits) */
     for (int i = 4; i + 1 < argc; i++)
         if (!strcmp(argv[i], "--lthread")) {
@@ -2086,6 +2131,8 @@ static int op_parse_options(McamFile *f, CamOp *op, OpCli *cli, int argc, char *
             op->p.chamfer_w = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--chamfer-tip")) {
             op->p.chamfer_tip = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--chamfer-depth")) {   /* record 0x1298: the ball / bull chamfer's Depth */
+            op->p.chamfer_dep = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--engrave")) {
             op->p.contour_type = 2;
         } else if (!strcmp(argv[i], "--pitch")) {
@@ -2176,6 +2223,8 @@ static void op_apply_record_options(CamOp *op, int type, const OpCli *cli) {
     }
     if (type == CAM_CONTOUR && cli->cli_comp_off > 0) {
         op->p.side = SIDE_ON;   /* 0x5d0 = 4 (params_from_record: off -> SIDE_ON) */
+        op->p.side_rel = 1;     /* 0x5d2 (--comp) against each chain's direction, as params_from_record's known-direction branch: the 2D
+                                   chamfer still offsets to that side under Off (cam2d.c gen_contour cham_off) and the save keeps 0x5d2 */
     } else if (type == CAM_CONTOUR && (cli->cli_comp_dir || cli->cli_comp_off < 0)) {
         /* 0x5d2 (ct_off_right, after the patches) against each chain's direction: params_from_record's known-direction
            branch */
@@ -2402,6 +2451,8 @@ static int cmd_operation(McamFile *f, int argc, char **argv) {
 /* ----------------------------------------------------------------------------------------------------- main */
 
 int cam3d_chktrim_selftest(FILE *fo);   /* cam3d_checktrim.c (through cam2d.c) */
+int rm_map_selftest(FILE *fo);          /* cam2d_remach.c */
+int pgeo_offset_selftest(FILE *fo);     /* pgeo.c */
 
 int main(int argc, char **argv) {
     /* ---- the subcommands without a part */
@@ -2414,6 +2465,10 @@ int main(int argc, char **argv) {
     /* ours (testing): mcce.dll MCCECalcEncasedOffset unit oracle, port side (tools/tests/encoff_oracle.sh; formats/mcce_encased_offset.md) */
     if (argc == 4 && !strcmp(argv[1], "encoff"))
         return mcce_encoff_file(argv[2], argv[3]);
+    /* ours (testing): the size check of the material map (tools/tests/rm_map_test.py) */
+    if (argc == 2 && !strcmp(argv[1], "rmmap-test")) return rm_map_selftest(stdout) ? 0 : 1;
+    /* ours (testing): offsets of loops with nearly parallel neighbours (same test) */
+    if (argc == 2 && !strcmp(argv[1], "pgeo-test")) return pgeo_offset_selftest(stdout) ? 0 : 1;
     /* ours (testing): Edit Passes to Surfaces 0x141f on analytic cases */
     if (argc == 2 && !strcmp(argv[1], "chktrim-test"))
         return cam3d_chktrim_selftest(stdout) ? 1 : 0;
@@ -2595,6 +2650,36 @@ int main(int argc, char **argv) {
         printf("  (part order:"); for (int i = 0; i < f.ntools; i++) printf(" T%d", f.tools[i].num); printf(") grp %d\n", f.grp_id);
         return 0;
     }
+    if (!strcmp(argv[2], "opcompat")) {   /* every op against every machine group's machine (op_compat.c): level / data level, combination, codes */
+        printf("part T%d\n", f.mach_type);
+        for (int g = 0; g < f.nlgrp; g++) if (f.lgrp[g].parent == 0) {
+            char e[200] = ""; LaAc ac[LA_AC_MAX]; const uint8_t *m = la_machine_body(&f, f.lgrp[g].id, e, sizeof e);
+            printf("group %d: %s", f.lgrp[g].id, m ? "" : e);
+            if (m) {
+                int n = la_ac_list(&f, m, ac, LA_AC_MAX), t; memcpy(&t, m, 4); printf("type %d mcx %d seqtools %d", t, m[0xf0], f.grp_tcfg[0]);
+                for (int i = 0; i < n; i++) printf(" [%d \"%.40s\"%s]", ac[i].id, (const char *)ac[i].b, la_ac_mapped(&f, &ac[i]) ? " mapped" : "");
+            }
+            printf("\n");
+        }
+        for (int g = 0; g < f.nlgrp; g++) if (f.lgrp[g].parent == 0) {
+            static McamFile t; mcam_load_active_grp = f.lgrp[g].id; int ok = mcam_load(&t, argv[1]); mcam_load_active_grp = 0;
+            if (!ok) { printf("load: %s\n", mcam_error()); continue; }
+            for (int i = 0; i < f.nops; i++) if (f.ops[i].raw) {
+                int32_t tp; memcpy(&tp, f.ops[i].raw + 0x2f4, 4); int32_t mg = la_machine_group_of(&f, tp);
+                if (mg == f.lgrp[g].id) continue;
+                OpCompat c; op_compat(&f, &t, mg, f.lgrp[g].id, f.ops[i].raw, f.ops[i].raw_n, &c);
+                printf("op %d (0x%x) %d -> %d: ", f.ops[i].id, f.ops[i].opcode, mg, f.lgrp[g].id);
+                if (c.nd[0]) printf("refused: %s", c.nd);
+                else { printf("level %d data %d", c.level, c.data); if (c.has_combo) printf(" combination %d \"%s\" stream %d", c.combo_id, c.combo, c.stream);
+                    for (int k = 0; k < c.ncode; k++) printf(" %d%s%s%s", c.code[k].code, c.code[k].combo[0] ? "(" : "", c.code[k].combo, c.code[k].combo[0] ? ")" : "");
+                    const uint32_t (*r)[2]; int nr = op_compat_ranges(&r);
+                    for (int k = 0; k < nr; k++) if (memcmp(c.cor + r[k][0], f.ops[i].raw + r[k][0], r[k][1])) printf(" ~%x", r[k][0]); }
+                printf("\n"); op_compat_free(&c);
+            }
+            mcam_free(&t);
+        }
+        return 0;
+    }
     if (!strcmp(argv[2], "ltoolctx") && argc > 3)
         return cmd_ltoolctx(&f, atoi(argv[3]));
     if (!strcmp(argv[2], "lbackstock") && argc > 3) {   /* SetBackFaceStock (lathe_axis.c la_back_face_stock) on the active group, SPINDLE */
@@ -2720,6 +2805,59 @@ int main(int argc, char **argv) {
         }
         printf("hem: %d same, %d differ\n", same, diff);
         return 0;
+    }
+    if (!strcmp(argv[2], "lathe-stock-set") && argc > 7) {   /* ours (tests): lathe-stock-set OUT SIDE OD ID LENGTH Z [LEFT RIGHT OD ID margins]: the stock component of the first lathe group, as its dialog's OK */
+        struct McGrpLathe *q = NULL; for (int g = 0; g < f.nlgrp && !q; g++) if (!f.lgrp[g].parent && (f.lgrp[g].gtype == 1 || f.lgrp[g].gtype == 6)) q = &f.lgrp[g];
+        static LcComp c[512]; char e[300] = "no lathe group", msg[1200] = ""; int side = atoi(argv[4]), have, par, n = q ? lc_tree(&f, q->id, c, 512, e, sizeof e) : 0;
+        if (!n || !lc_stock_place(&f, c, n, side, &have, &par, e, sizeof e)) { printf("lathe-stock-set: REFUSED %s\n", e); return 1; }
+        uint8_t p[LC_PARAMS]; if (have >= 0) memcpy(p, c[have].p, LC_PARAMS); else lc_stock_new(&f, q->id, c, n, side, p);
+        double v[8] = { 0 }; for (int k = 5; k < argc && k < 13; k++) v[k - 5] = atof(argv[k]);
+        double r = v[0] / 2, ri = v[1] / 2; memcpy(p + 0x250, &r, 8); memcpy(p + 0x258, &v[2], 8); memcpy(p + 0x278, &v[3], 8); memcpy(p + 0x290, &ri, 8);
+        uint8_t *b = LC_BAR(q, side); b[0x21] = argc > 9; if (argc > 9) { memcpy(b + 0x38, &v[4], 8); memcpy(b + 0x40, &v[5], 8); memcpy(b + 0x28, &v[6], 8); memcpy(b + 0x30, &v[7], 8); }
+        int32_t gid = q->id; lc_touch_group(&f, gid);
+        if (have >= 0) lc_set_comp(&f, gid, c[have].idn, p); else lc_add_comp(&f, gid, c[par].idn, p);
+        LbClass *bc = lc_bc_open(&f, gid); if (!lc_make_bdry(bc, LC_K(side), p, b, 0, e, sizeof e)) { printf("lathe-stock-set: no boundary: %s\n", e); return 1; }
+        lc_map_group_stock(q, side, p); *LC_G(q, 0x16dc + side) = 1; q->ls_disp = 1;
+        int nop = lc_save_bdrys(&f, gid, bc); lc_bc_free(bc);
+        int ok = mcam_save_part(f.path, argv[3], &f, NULL, 0, msg, sizeof msg);
+        printf("lathe-stock-set: %s the stock of spindle %d, %d lathe operations' copies; save %s%s%s\n", have >= 0 ? "edited" : "made", side, nop, ok ? "ok" : "FAILED", msg[0] ? ": " : "", msg);
+        return !ok;
+    }
+    if (!strcmp(argv[2], "lathe-comp-check")) {   /* ours (formats/lathe_stock_setup.md): the boundary made from each stored component vs the group's stored one */
+        int same = 0, diff = 0, ref = 0;
+        for (int g = 0; g < f.nlgrp; g++) {
+            static LcComp c[512]; char e[300] = ""; int32_t gid = f.lgrp[g].id;
+            if (f.lgrp[g].parent) continue;
+            int any = 0; for (int s = 0; s < 6; s++) any |= f.lgrp[g].comp[s];
+            if (!any) continue;
+            int n = lc_tree(&f, gid, c, 512, e, sizeof e);
+            if (!n) { printf("group %d: REFUSED %s\n", gid, e); ref++; continue; }
+            for (int i = 0; i < n; i++) {
+                int sl = c[i].type == LC_STOCK ? c[i].spindle : c[i].type == LC_JAWS ? 2 + c[i].spindle : c[i].type == LC_CENTER ? 4 : c[i].type == LC_STEADY ? 5 : -1;
+                if (sl < 0 || sl > 5) continue;
+                int32_t id = f.lgrp[g].comp[sl]; const struct McLbdry *b = NULL;
+                for (int k = 0; id && k < f.nlbdry; k++) if (f.lbdry[k].idn == id) b = &f.lbdry[k];
+                printf("group %d component %d (type %d, geometry %d) boundary %d: ", gid, c[i].idn, c[i].type, *(const int32_t *)(c[i].p + 0x248), sl);
+                if (!b) { printf("not stored\n"); continue; }
+                LbClass *bc = lc_bc_open(&f, 0); e[0] = 0;
+                if (!lc_make_bdry(bc, LC_K(sl), c[i].p, sl < 2 ? LC_BAR(&f.lgrp[g], sl) : NULL, sl == 2 || sl == 3 ? lc_chuck_len(&f, gid, c, i) : sl == 4 ? lc_center_sign(c, lc_parent_of_type(c, i, LC_TAIL)) : 0, e, sizeof e)) { printf("REFUSED %s\n", e); ref++; lc_bc_free(bc); continue; }
+                uint32_t bn = 0; uint8_t *r = lmisc_lbdry_body(bc, LC_K(sl), 0x7fffffff, &bn); int nd = 0, at = -1;
+                int lo = 0;   /* body +0x8c (an X8 part has 2, the 2017 parts 0): shown, not counted */
+                for (uint32_t k = 0; r && k < bn && k < b->n; k++) if (r[k] != b->rec[k]) { if (k == 0x8c) { lo = b->rec[k]; continue; } if (at < 0) at = (int)k; nd++; }
+                if (r && bn == b->n && !nd) { printf("equal (%u bytes%s)\n", bn, lo ? ", but the head byte +8c" : ""); same++; }
+                else { printf("DIFFERS (%u / %u bytes, %d differ, first at %x)\n", bn, b->n, nd, (unsigned)at); diff++; }
+                free(r); lc_bc_free(bc);
+                if (sl < 4) {                          /* the group's own copy of the parameters (MapToGroupStock / MapToGroupChuck) */
+                    struct McGrpLathe *q = &f.lgrp[g]; uint8_t was[0x50], now[0x50], *blk = sl < 2 ? LC_BAR(q, sl) : LC_GCHUCK(q, sl - 2); memcpy(was, blk, 0x50);
+                    if (sl < 2) lc_map_group_stock(q, sl, c[i].p); else lc_map_group_chuck(q, sl - 2, c[i].p);
+                    memcpy(now, blk, 0x50); memcpy(blk, was, 0x50); int md = 0, mf = -1; for (int k = 0; k < 0x50; k++) if (was[k] != now[k]) { if (mf < 0) mf = k; md++; }
+                    if (md) { printf("    the group's block: %d bytes DIFFER, first at +%x\n", md, mf); diff++; } else { printf("    the group's block: equal\n"); same++; }
+                }
+                if (sl == 2 || sl == 3) { double d; bc = lc_bc_open(&f, gid); if (lc_jaws_offset(&f, gid, bc, c, n, i, &d)) printf("    machine position off by %g\n", d); lc_bc_free(bc); }
+            }
+        }
+        printf("lathe-comp-check: %d equal, %d differ, %d refused\n", same, diff, ref);
+        return diff ? 1 : 0;
     }
     if (!strcmp(argv[2], "lbdry-check")) {   /* ours (formats/lathe_part_handling.md 11): the LBDRY writer vs every stored op's copies */
         int same = 0, diff = 0;

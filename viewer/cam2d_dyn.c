@@ -736,10 +736,10 @@ static int hst_patch_off(int off) { return off >= 0x1228 || off == 0x5d2 || off 
 static uint8_t *hst_record(const McamFile *f, const CamParams *p, const Op **fo_out, uint32_t *n_out) {
     const Op *fo = NULL;
     if (p->file_op_id > 0) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == p->file_op_id && f->ops[i].raw) { fo = &f->ops[i]; break; }
-    uint8_t *rec; uint32_t rn;
+    uint8_t *rec; uint32_t rn; int st = 0;
     if (fo) { rn = fo->raw_n; rec = malloc(rn ? rn : 1); memcpy(rec, fo->raw, rn); }
     else {
-        uint32_t dn = 0; const uint8_t *dr = cam_default_op_record(p->type, mcam_is_metric(f), &dn);
+        uint32_t dn = 0; const uint8_t *dr = cam_op_base_record(f, p, &dn, &st);   /* a copied op's source, else the defaults op */
         rn = dr && dn > 0x1800 ? dn : 0x1800;
         rec = calloc(rn, 1);
         if (dr) memcpy(rec, dr, dn < rn ? dn : rn);
@@ -767,6 +767,15 @@ static uint8_t *hst_record(const McamFile *f, const CamParams *p, const Op **fo_
                     cut with the default op's feed where the saved op cut with its own */
         int32_t rpm = p->rpm;
         memcpy(rec + 0x378, &p->feed, 8); memcpy(rec + 0x380, &p->plunge_feed, 8); if (p->mc_rrate > 0) memcpy(rec + 0x388, &p->mc_rrate, 8); memcpy(rec + 0x390, &rpm, 4);
+    }
+    else {   /* a stored op: its record's, with what was changed in the dialog (Tool page: not record patches). Until 2026-12-17 its regeneration cut the
+                entry and the first passes with the old feed and spindle speed (and another tool picked there with the old diameter). CamParams holds the record's own value when nothing was changed */
+        double v; int32_t s;
+        memcpy(&v, rec + 0x378, 8); if (v > 0 && p->feed > 0 && v != p->feed) memcpy(rec + 0x378, &p->feed, 8);
+        memcpy(&v, rec + 0x380, 8); if (v > 0 && p->plunge_feed > 0 && v != p->plunge_feed) memcpy(rec + 0x380, &p->plunge_feed, 8);
+        memcpy(&v, rec + 0x388, 8); if (p->mc_rrate > 0 && v != p->mc_rrate) memcpy(rec + 0x388, &p->mc_rrate, 8);
+        memcpy(&v, rec + 0x350, 8); if (v > 0 && p->tool_dia > 0 && (v != p->tool_dia || memcmp(rec + 0x358, &p->corner_r, 8))) { memcpy(rec + 0x350, &p->tool_dia, 8); memcpy(rec + 0x358, &p->corner_r, 8); }
+        memcpy(&s, rec + 0x390, 4); if (s != 0 && p->rpm != 0 && s != p->rpm) { s = p->rpm; memcpy(rec + 0x390, &s, 4); }
     }
     /* ISCAR HEM (formats/iscar_hem.md 5): the engine's feed / spindle speed (record 0x378 / 0x390) are the prm_hem ones while it runs
        (FUN_18029cb90 l.455777: op +0x310 := op +0x16b8, op +0x328 := (int) round(op +0x16c0)); a new op's are already swapped (cam_generate) */
@@ -1588,7 +1597,7 @@ static int hst_rest_level(const McamFile *f, const CamOp *op, const CPath *reg, 
     for (int i = 0; i < reg->n; i++) { double y = reg->xy[2 * i + 1]; if (y < ymin) ymin = y; if (y > ymax) ymax = y; }
     double y0 = ymin - (R->tolP + R->p7), y1 = ymax + R->tolP + R->p7, w = (y1 - y0) * 0.5714285714285714; y0 -= w; y1 += w;
     RmMap cut, fill; memset(&cut, 0, sizeof cut); memset(&fill, 0, sizeof fill);
-    rm_map_init(&cut, y0, y1, cell); rm_map_init(&fill, y0, y1, cell);
+    if (rm_map_init(&cut, y0, y1, cell) || rm_map_init(&fill, y0, y1, cell)) { snprintf(err, errn, "Trim to rest material: " RM_MAP_REFUSED, y0, y1, cell); rm_map_free(&cut); return 0; }
     CamPrevOp *pv = NULL; int npv = 0;
     if (!g_prev_ops_fn || !g_prev_ops_fn(f, op, &pv, &npv)) { snprintf(err, errn, "Trim to rest material: the operation list is not available here"); rm_map_free(&cut); rm_map_free(&fill); return 0; }
     int bad = 0;

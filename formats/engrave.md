@@ -375,7 +375,8 @@ the shipped EST_DAT.TXT has exactly these): the op's feeds reach only the moves 
 - Reading back (FUN_180041910): every tool block named "BIGTOOL" (the LG1 header name, sec. 4) is skipped when remachining - in the
   engine's output that is the BIGTOOL slot and also the roughing slot 10, whose header names the last row's tool (FUN_00517c20 /
   eg_tool_header). PORTED (engrave_generate names the blocks by slot, eg_lg1_to_moves skips them).
-- "Previous operation" (S+0xbc = 0): FUN_18001abd0 above; FUN_180219960's choice of the operation is NOT DECODED -> refused.
+- "Previous operation" (S+0xbc = 0): FUN_18001abd0 above; the operation is (decoded 2026-12-16: FUN_180219960 calls FUN_1802197a0 with
+  the op's opcode, its list number +0x7e and an empty name) the Engrave op with the highest list number below the op's own. Not in the generator yet: refused.
 - The engine (EStamp7) with 2 / 3 tools: "rest machining" with tools in ascending radius order (FUN_00529b50's check, engraveres 230
   "Tool tip radiuses or angles must be in ascending order"); the port's engine (viewer/engrave.c, the engine stream) loops over the slots,
   verified under Wine (below); before that it was gated by MCAM_ENGRAVE_REMACH=1 (2026-11-19: runs for the 2-tool lists and for 3 tools at depth; 3 tools on top stop in the engine port at

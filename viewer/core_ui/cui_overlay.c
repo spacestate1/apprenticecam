@@ -6,6 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_ui.h"
+/* lst_draw's runs (points, then one count / colour per entity) kept for the stipple pass */
+typedef struct { V3 *p; int *n, *c, nr, np, cr, cp; } LstRuns;
+static void lst_collect(void *u, const V3 *p, int n, int color) {
+    LstRuns *r = u;
+    if (r->np + n > r->cp) { r->cp = (r->np + n) * 2; r->p = realloc(r->p, sizeof *r->p * (size_t)r->cp); }
+    if (r->nr + 1 > r->cr) { r->cr = r->cr ? r->cr * 2 : 64; r->n = realloc(r->n, sizeof *r->n * (size_t)r->cr); r->c = realloc(r->c, sizeof *r->c * (size_t)r->cr); }
+    memcpy(r->p + r->np, p, sizeof *p * (size_t)n); r->np += n; r->n[r->nr] = n; r->c[r->nr++] = color;
+}
 
 int overlay_dirty = 1;
 int cfg_select_color = 14, cfg_back_color = 111;   /* config 5033 Select color, 5007 gr_back_color (read from the user's config) */
@@ -287,6 +295,7 @@ void build_overlay(void) {
     srf_ov(&v, &n, &cap);                               /* a Surfaces command's normal arrow (cui_surf.c) */
     tb_overlay(&v, &n, &cap);                           /* Contour Tabs Position... (cui_opdlg.c draw_tabs) */
     bb_ov(&v, &n, &cap);                                /* the Bounding Box panel's preview (cui_bbox.c; ours: an outline, not the live solid) */
+    lq_overlay(&v, &n, &cap);                           /* a lathe toolpath's question: the tool, its move (cui_latheask.c) */
     pv_overlay(&v, &n, &cap);                           /* Q20: the op dialog's Preview toolpath (cui_preview.c) */
     fl_overlay(&v, &n, &cap);                           /* the Flowline data dialog's lines and arrows (cui_chain.c) */
     an_overlay(&v, &n, &cap);                           /* Analyze Distance's temp line (cui_anmeas.c) */
@@ -340,6 +349,17 @@ void build_overlay(void) {
                     }
                     ST_RUN(q, NC + 1);
                 }
+            {   /* a lathe group's setup boundaries (COMPONENTCLASS::Draw 0x18000c0d0, cui_lstock.c lst_draw): GL_LINES in line style 4 */
+                float ux0, uy0, ux1, uy1; double ppu = 1;
+                if (scene_to_screen(view_w, view_h, 0, 0, 0, &ux0, &uy0) && scene_to_screen(view_w, view_h, 1, 0, 0, &ux1, &uy1)) ppu = hypot(ux1 - ux0, uy1 - uy0);
+                if (scene_to_screen(view_w, view_h, 0, 1, 0, &ux1, &uy1)) ppu = fmax(ppu, hypot(ux1 - ux0, uy1 - uy0));
+                static LstRuns lr; lr.nr = lr.np = 0;
+                lst_draw(lst_collect, &lr, ppu); unsigned short keep_pat = pat; if (lst_shaded()) pat = 0xffff;   /* Shade boundaries: line style 1 */
+                { float *ft; int fn = lst_fill(&ft, ppu); scene_set_bdry_fill(ft, fn); free(ft); }
+                float keep_rgb[3] = { rgb[0], rgb[1], rgb[2] }; V3 *at = lr.p;
+                for (int i = 0; i < lr.nr; i++) { mc_rgb(lr.c[i], rgb); ST_RUN(at, lr.n[i]); at += lr.n[i]; }
+                memcpy(rgb, keep_rgb, sizeof rgb); pat = keep_pat;
+            }
             /* shapes 2 / 3 (the solid / STL model, CreateShadedStockModel): draw_stock's OpenGL branch draws each triangle as
                one GL_LINE_STRIP p0 p1 p2 p0 in style 4 (one stipple run per triangle), read from the model in place (ours: no
                copy); with the Solid display (+0x1261) and a model, FUN_18033fe70 draws the model shaded instead of any lines */

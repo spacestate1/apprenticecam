@@ -13,6 +13,7 @@
 #include <QTreeWidget>
 #include <QTableWidget>
 #include <QHeaderView>
+#include <QScrollBar>
 #include <QLabel>
 #include <QPushButton>
 #include <QToolButton>
@@ -130,6 +131,23 @@ QTableWidget *toolTable(QWidget *parent, const QRect &r) {
     pal.setColor(QPalette::Inactive, QPalette::Highlight, QColor(51, 153, 255)); pal.setColor(QPalette::Inactive, QPalette::HighlightedText, Qt::white); t->setPalette(pal);
     return t;
 }
+/* TOOLLIST-W1 (user request 2026-12-17: "can the tool list dialogs be wider to show the tool diameter columns"; ours, Mastercam 2017's
+   layout is narrower): the tool lists that hide their Dia. / Cor. rad. columns behind the horizontal scroll bar at the template width
+   open that much wider - the dialog and the list grow, the controls on the list's right move with the dialog's right edge, the rest
+   stays at its template position. Mastercam's columns, their order, headers and contents are unchanged (UI-2's fitted widths). */
+int toolListShortfall(const QTableWidget *t, const QVector<int> &cols, int baseW) {
+    int last = -1; for (int k = 0; k < cols.size(); k++) if (cols[k] == 6 || cols[k] == 7) last = k;   /* tm_head 6 "Dia.", 7 "Cor. rad." */
+    if (last < 0) return 0;
+    int end = 0; for (int k = 0; k <= last && k < t->columnCount(); k++) if (!t->isColumnHidden(k)) end += t->columnWidth(k);
+    int need = end + 2 * t->frameWidth() + t->verticalScrollBar()->sizeHint().width();
+    return qMax(0, need - baseW);
+}
+bool WideLayout::apply(FloatDlg *d, int px) {
+    if (px == wide) return false;
+    for (const It &i : it) if (i.w) i.w->setGeometry(i.mode == MOVE ? i.r.translated(px, 0) : i.mode == GROW ? i.r.adjusted(0, 0, px, 0) : i.r);
+    d->setBodySize(body + QSize(px, 0)); wide = px;
+    return true;
+}
 /* tw_edit_txt's rule (a commit on Enter / leaving the box): a plain number >= 0, else the old value stays */
 static bool plainNum(const QString &s, double *out) {
     QByteArray b = s.toUtf8(); char *e; double d = strtod(b.constData(), &e); while (*e == ' ') e++;
@@ -191,7 +209,7 @@ OpDialog::OpDialog(QWidget *parent) : FloatDlg("", parent) {
       mk<QLabel>(b, du(t1.x, t1.y, t1.w, t1.h + 2))->setText("= edited"); mk<QLabel>(b, du(t2.x, t2.y, t2.w, t2.h + 2))->setText("= disabled"); }
     { const PpRect &r = PP_FRAME[PPF_PAGE]; page_ = mk<QWidget>(b, du(r.x, r.y, r.w, r.h)); }   /* the page frame 3667 */
     { const PpRect &r = PP_FRAME[PPF_STATUS];          /* ours, user decision UI-5: a longer message wraps and scrolls (the full text in its tooltip) */
-      auto *sa = mk<QScrollArea>(b, du(r.x, r.y, r.w, r.h)); sa->setFrameShape(QFrame::NoFrame); sa->setWidgetResizable(true);
+      auto *sa = mk<QScrollArea>(b, du(r.x, r.y, r.w, r.h)); sa->setFrameShape(QFrame::NoFrame); sa->setWidgetResizable(true); statusBox_ = sa;
       sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); sa->setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }");
       status_ = new QLabel; dlgFont(status_); status_->setWordWrap(true); status_->setAlignment(Qt::AlignLeft | Qt::AlignTop); sa->setWidget(status_); }
     /* OK / Cancel / Apply / Help (core_ui PP_BUTTONS): the uictrls bitmaps (40 x 20) with the captions as tooltips; no pack:
@@ -323,9 +341,31 @@ void OpDialog::testInput(QWidget *prog) {
     });
 }
 
+/* TOOLLIST-W1 (see toolListShortfall): at each opening the Tool page's list 25463 (tp_ctls: 7,17 209 du wide) is filled hidden with
+   the part's tools in the page's own column set; when it would hide Dia. / Cor. rad., the dialog opens that much wider than
+   6544's 567 du: the page frame 3667 and the status line grow, OK / Cancel / Apply / Help move right (the tree, quick view, legend
+   and toolbar stay). On the Tool page the list takes the width and the controls right of it move with it (buildTool); the other
+   pages keep their template width (buildPage). Mastercam's frame is resizable (ToolpathDlg::InitResizerControls 0x180891ba0:
+   CResizer over 13 controls, its table DAT_18130d6a0 NOT DECODED) - this dialog is not, as before. */
+void OpDialog::fitWide() {
+    int cols[TM_COLS], w[TM_COLS], idx[4096]; TmColSet set;
+    int nc = tp_list_cols_peek(cols, w, &set), nr = tp_rows_peek(idx, 4096);
+    QRect lr = du(7, 17, 209, 162);
+    QTableWidget *t = toolTable(page_, lr); t->hide();
+    fillToolRows(t, 0, idx, nr, -1, cols, w, nc, &set);
+    int px = toolListShortfall(t, QVector<int>(cols, cols + nc), lr.width());
+    delete t;
+    if (px == wide_) return;
+    wide_ = px;
+    { const PpRect &r = PP_FRAME[PPF_PAGE]; page_->setGeometry(du(r.x, r.y, r.w, r.h).adjusted(0, 0, px, 0)); }
+    { const PpRect &r = PP_FRAME[PPF_STATUS]; statusBox_->setGeometry(du(r.x, r.y, r.w, r.h).adjusted(0, 0, px, 0)); }
+    for (int i = 0; i < 4; i++) { const PpRect &r = PP_FRAME[PP_BUTTONS[i].rect]; btn_[i]->setGeometry(du(r.x, r.y, r.w, r.h).translated(px, 0)); }
+    setBodySize(du(0, 0, PP_W, PP_H).size() + QSize(px, 0));
+}
 void OpDialog::refresh() {
     OpDiagram::updateAll();                              /* ours (LP-4): the no-pack diagrams follow the edited values */
     if (!show_params) return;
+    if (!isVisible()) fitWide();                         /* TOOLLIST-W1: an opening (or the dialog back after a pick) */
     filling_ = true;
     pp_frame_begin();
     char t[160]; pp_title(t, sizeof t); setTitle(QString::fromUtf8(t));
@@ -506,7 +546,7 @@ void OpDialog::buildPage() {
         QWidget *pic = picLabel(page_, du(px, py, pw, ph), QString::fromUtf8(pf));
         linkDiag_ = pg == PG_LINK && !Icons::packLoaded() ? pic : nullptr;   /* ours (LP-3): its leaders go to the rows */
         PpRect g = pp_wrap_rect(px, py, pw, ph); box->setGeometry(du(g.x, g.y, g.w, g.h));
-    } else box->setGeometry(0, 0, page_->width(), page_->height());
+    } else box->setGeometry(0, 0, page_->width() - (pg == PG_TOOL ? 0 : wide_), page_->height());   /* TOOLLIST-W1: only the Tool page takes the width */
     box->show();
     if (pf_active(pg)) { buildTemplate(box); return; }   /* its pictures are its statics */
     if (pg == PG_TOOL) { buildTool(box); return; }
@@ -576,6 +616,8 @@ void OpDialog::buildTool(QWidget *box) {
     TpCtl c[64]; int n = tp_ctls(c, 64);
     for (int i = 0; i < n; i++) {
         const TpCtl k = c[i]; QRect r = du(k.x, k.y, k.w, k.h); char v[160] = "";
+        if (k.kind == TPK_LIST && k.id == 25463) r.setWidth(r.width() + wide_);   /* TOOLLIST-W1 (fitWide): the list takes the extra width, */
+        else if (k.x >= 216) r.translate(wide_, 0);                                /* the controls right of it (x >= 7 + 209) move with it */
         switch (k.kind) {
         case TPK_LIST: {
             /* batch 12: the rows = core_ui tp_rows (the part's tools, Filter Active 25263 applied); a row -> its part tool */
@@ -935,6 +977,11 @@ ToolListDialog::ToolListDialog(QWidget *parent) : FloatDlg("Tool List", parent) 
             rb->setEnabled(false); rb->setProperty("mode", k.id - 10408); radio_.append(rb); } break;
         }
     }
+    /* TOOLLIST-W1 (toolListShortfall): the list 1762 grows, the controls right of it (x >= 7 + 310 du: Filter, Display mode, OK /
+       Cancel / Help) move with the dialog's right edge, the library row above stays */
+    wide_ = new WideLayout; wide_->body = du(0, 0, TL6410_W, TL6410_H).size();
+    for (QObject *o : b->children()) if (auto *w = qobject_cast<QWidget *>(o))
+        wide_->add(w, w == list_ ? WideLayout::GROW : w->geometry().x() >= du(317, 0, 0, 0).x() ? WideLayout::MOVE : WideLayout::STAY);
 }
 void ToolListDialog::refresh() {
     filling_ = true;
@@ -950,6 +997,7 @@ void ToolListDialog::refresh() {
         for (int k = 0; k < nc; k++) cols_.append(cols[k]);
         fillToolRows(list_, 1, idx, nr, tl6410_sel, cols, w, nc, tl6410_set());
     } else list_->setRowCount(0);
+    if (!isVisible()) wide_->apply(this, toolListShortfall(list_, cols_, du(0, 0, 310, 0).width()));   /* TOOLLIST-W1: at each opening */
     filling_ = false;
 }
 void ToolListDialog::dump() const {

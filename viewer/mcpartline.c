@@ -359,6 +359,7 @@ static void pl_seams(const Surf *s, PlPts *pp)
             double lo = k ? v0 : u0, hi = k ? v1 : u1;
             for (int e = 0; e < 2; e++) {
                 int a = e ? st + n - 1 : st, b = e ? st + n - 2 : st + 1;   /* the first node and its neighbour, then the last and its neighbour */
+                if (b < 0) continue;                   /* ours: a first chain of one node has no node before it (the read was before the array) */
                 double x = UV[2 * a + k], y = UV[2 * b + k];
                 if (fabs(x - lo) < 1e-8 && !(fabs(y - lo) <= fabs(hi - y))) UV[2 * a + k] = hi;
                 else if (fabs(x - hi) < 1e-8 && fabs(lo - y) < fabs(y - hi)) UV[2 * a + k] = lo;

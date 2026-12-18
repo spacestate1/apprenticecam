@@ -6,6 +6,15 @@ When an item is done, mark it done here (with the commit) and record it in the d
 **Where we are now: `status_2026-12-16.md`.**
 
 
+## 2026-12-17: tool-edit-fix - Edit tool from an op's Tool page, Regen Solid on part solids (branch tool-edit-fix, NOT merged)
+- [x] Edit tool... (menu 1247) / Tool Manager Edit tool: dialog 10293 when more than one op uses the tool (AssemblyChangedProcessor FUN_180a449c0),
+  the op dialog refreshed after the edit (SetSelectedTool / GetToolProperty: the stale diameter). opdlg_port_audit.md 18.8. Test tool_edit_test.
+- [x] Solids manager: Regen Solid / Regen All Solids enabled as Mastercam's menu on part solids; Regen Solid replays the stored history
+  (pe_regen_solid). solid_history.md 4.
+- [x] TE-1 (keep ours) and SR-1 (Regen All as Mastercam: only marked solids) answered 2026-12-17, user_decisions.md.
+- [ ] NOT PORTED: the needs-regen mark on a part solid's op when its geometry changes; Solid.regen set here is not saved.
+- [ ] NOT DECODED: FUN_180a44f90's slot 0x200 branch; ACP with no machine group; the new assembly's D / H offsets (slot 1 add).
+
 ## 2026-12-16: Probing (branches prb-op, prb-stmt, prb-ui, prb-post; NOT merged into master)
 - Done on the branches: new Probe op (MCAMUI_PROBE_NEW=1), statements + moves + conditions + validation (prb-stmt), Probing dialog + Select probe (prb-ui),
   stage-1 posting + Probing Post Tool (MCAMUI_PROBE_POST=1). prb-ui already holds prb-op and prb-post; prb-stmt is being merged into it, with the Condition
@@ -2279,11 +2288,11 @@ int-m21 after rg_m21 ran), fileop 205 / 205 identical, lathe tests as rg_m21 (gr
   pe_both_dist. Revolve / Sweep / Loft panels: no AutoOpType checkbox (BAML). Guard: an edit whose written XT does not read back is refused.
 - NOT DECODED (refused): a revolve's new / reversed axis (the Revolve app's panel -> SLD_REVOLVE_PARAMS +0x10 / +0x18 / +0x30 mapping), its chain
   data (new chains / a reversed chain), the +0x30..+0x3f flags; the Revolve view model's EnableCutBoss / EnableSelectTargetBody (ours: the
-  Extrude rules); editing a SldBodyOp.
+  Extrude rules). (SldBodyOp: decoded 2026-12-17, see "2026-12-17: Edit Parameters on stored solid ops".)
 - XT writer (occt_xt, not this branch): replayed revolves of CAMSHAFT / WORM GEAR / CUSTOM APPLICATION PORT EXPERT are written with an edge curve
   off its surface (5.4e-4 / 1.5e-4 / 1.1e-4 > tol 3.9e-5) even unedited; FLOW TOOL AXIS CONTROL SURFACE's revolve cuts need the lemon torus. Their
   edits are refused until the writer handles them.
-- WAITING for a replay: Sweep, Loft, Boolean, Trim, Pattern (2026-12-03 sld-xform-edit: Shell, Thicken, Draft faces types 0-2, the primitives replayed - formats/solid_xform.md 5) (refused with pe_can_edit's message).
+- (Boolean, Pattern, Sweep DONE 2026-12-17, see "Edit Parameters on stored solid ops") WAITING for a replay: Loft, Trim (2026-12-03 sld-xform-edit: Shell, Thicken, Draft faces types 0-2, the primitives replayed - formats/solid_xform.md 5) (refused with pe_can_edit's message).
 - DONE 2026-11-30 (2) (branch chain-masks): the Entity / Color / Level mask dialogs (6466 / 1066 / 6459) and the masks' effects - the
   chaining entity mask (joints, picks, Window / Area), the colour / level masks on picks (ent_matches_mask via get_current_sel_mask) and
   in Window / Area (FUN_1801f9e90); formats/chaining.md "Entity / colour / level masks"; chain scenes cm_*.
@@ -2516,13 +2525,13 @@ User: "I also cannot select solids still" (the solids made in the app). formats/
   lathe.mcam_8 op 1 (the stored X 5.0 retract), millturn 2 / 4 / 5 (none, as stored). lathe_oracle.md "2026-11-28 later".
 - Open: (1) lathe.mcam_8 op 2: the rule writes one end G0 (Z 3.76439, X 4.032; the same corner as its stored start move) where the stored op has
   none - not explained (the cut right stock has the stored after-stock's entity count; SendLToolHome is unconditional in bnci_lrough; the clearance
-  pass does not apply: op[0xe8] = 0, op[0x95] = 1; AdjustHomeClearanceMoves only adjusts the op before the regenerated one). The oracle shows
-  DIFFERS for it (it showed MATCH while the end moves were refused); (2) GetVirtualPoint for ID (ComputeWeirdIDCase 0x1801da260; millturn 8's
-  end) and with a tailstock; (3) tool outlines of drill / groove / thread / custom tools (Drill ops keep their moves without rapids); (4)
-  SetCutoffState for Face feed moves (LATHETOOLCLASS::LHTool) - Face ops keep their moves without rapids; (5) FixBdry's fillet repair (mccadutil
-  simple_fillet_gt); (6) FUN_1801147c0 (CalcRapidPts -1 detour), the interactive prompts (GetClearInitPoint / FUN_180113f20 /
-  PostToolCrashPrompt), start / end reference points, op[0xb3c] = 0 (GetCurOpBdrys); (7) AdjustHomeClearanceMoves (the regeneration of op N
-  strips / rewrites op N-1's home clearance moves) is not run by fileop.
+  pass runs on it - op[0xe8] = 0, op[0x95] = 1 is the condition FOR it, an earlier text here had that the wrong way round - and would add the retract).
+  2026-12-17: millturn.mcam_8 op 8 is the same case, its stored after-stock was not cut by the move either (lathe_nci_records.md 4.8). Both DIFFERS.
+  (2) DONE 2026-12-17: GetVirtualPoint for ID (ComputeWeirdIDCase); open: with a tailstock; (3) DONE: the drill / groove / thread outlines;
+  open: custom tools; (4) DONE: SetCutoffState for Face; (5) FixBdry's fillet repair (mccadutil simple_fillet_gt); (6) DONE 2026-12-17: the
+  questions (FUN_1801147c0, GetClearInitPoint, FUN_180113f20, PostToolCrashPrompt: 4.10), the start / end reference points; open: op[0xb3c] = 0
+  (GetCurOpBdrys); (7) AdjustHomeClearanceMoves (the regeneration of op N strips / rewrites op N-1's home clearance moves) is not run by
+  fileop nor by the app; Backplot's clearance pass makes the same moves again.
 - Q-LR5 answered (user_decisions.md): keep the computed end move; DIFFERS until the cause is found. Investigation 2026-11-28, ruled out:
   (a) the stock: after replaying op 2's moves the cut right stock (polygon 2) equals op 2's stored after-stock lathe_bdry 175 entity by entity
       (5 lines, endpoints equal to 1e-6 in); the start stock = op 1's 171 (the 4-line rectangle Z 4..8, X 0.5..2). Its mirror (3) likewise.
@@ -5266,3 +5275,67 @@ wo_plane / nc, post_toggle, mp_tplane_rel PASS, xformop_test 40348 / 40352 (as b
 - Sorting dialog: the two depth filter choices "Use entity at highest / lowest Z depth" are cut off by 3-9 pixels.
 - windows_checklist: an AutoCursor pick on the centre of a circle drawn smaller than 8.7 px in radius gives its 0 degree point (dl_search_fast, drill_sort.md 14):
   seen in the code only, not in a running Mastercam.
+
+## 2026-12-16: lathe tutorial UGglae0T2IE
+- Compared with ours: formats/lathe_video_compare.md (stock setup, library tools, use stock for Rough, stock update, Verify, post are missing; metric labels bug).
+
+## 2026-12-16: Toolpaths manager drag, second part (opman-drag merged)
+- FIXED: a stored op's feed / plunge / speed edited in its dialog was lost in a project and stayed old in the part's op record (bnci_update.md "Saved").
+- Drops into another machine group: the refused cases are in opmanager_menu.md 8.3. Paste still stays inside its machine group.
+- A 2D High Speed op regenerated here opens dirty from a project.
+- Copied 2D chamfer contours are saved in a part without their toolpath (the save says so).
+- pl_bottom_save_reopen / pl_view_arc_right: the saved part differs between two runs of the same build (5 to 1789 bytes): find out why.
+
+## 2026-12-17 (int-m66: review follow-ups, large parts)
+
+- A copied drill op on a solid loses its points' tie to the solid on save (BRACKET4 op 19, TP kinds 0x1b / 0x1c / 0x27); the holes are in the right place. Mastercam: list_op_copy, formats/solid_history.md section 11.
+- LOAD-1 (the progress window while a part opens): not shown for a part given on the command line (the main window is not up yet) nor for a STEP / CAD import.
+- POST-WO2: Automatic offsets with one WCS but different tool plane origins still all post as G54 (not checked).
+- Some post refusals name the op id instead of its number in the list (check_values and others).
+- planes suite: three .mcx-9 files differed on rev-save2 before 08d7f031 (same size, 5 to 1776 bytes), cause not looked at.
+
+## 2026-12-17 (lathe-engines: the questions, the clearance pass, remaining stock, threads, new ops)
+- DONE: "Tool Collision" / "Tool Clearance Violation" are asked while a lathe toolpath is computed, Regenerate too (PostToolCrashPrompt, FUN_18000b3c0: lathe_nci_records.md
+  4.10). LGR-8 is the second one. Nobody to ask: a collision goes on, a clearance violation stops the op.
+- DONE: the clearance pass runs when Backplot opens, on the selected ops, in their stored NCI (4.9). Mastercam runs it too before a batch post and a setup sheet, not
+  before Verify: our post and setup sheet do not run it yet (an op posted without a Backplot has the rapids of its generation).
+- DONE: remaining stock in Lathe Rough with several areas and sections (lathe_rough_rest.md; millturn op 7 MATCH); end moves of ID ops; the stock a Thread cuts
+  (lathe_thread_drill.md 1.7; tien op 16's stored stock); ops made here get start / end moves, the questions, the stock and the end point of the one before and
+  hand on theirs; the save writes their stock copies (lathe.md 19.9).
+- Open: Q-LR5 (lathe.mcam_8 op 2, millturn op 8: one end rapid more than stored); C-axis drills: FUN_1800698a0 NOT PORTED (lathe_oracle.md);
+  the tool picture in the questions is its outline only; the order of an op's questions (4.10); AdjustHomeClearanceMoves at regeneration is not run.
+  (Q-LR5, entry points after a pick, the project: see the next 2026-12-17 lathe-engines section.)
+
+## 2026-12-17 (lathe-engines: the rapids decoded, lathe_nci_records.md 4.11)
+- DONE: the clearance pass at the post (CBatch::PostSelectedOperations: per NC file name, that file's ops selected, after the NC question), before the lathe
+  post is refused (P4); a project (.mcamui) keeps a stored op's section changed by the pass (LATHENCI) and our ops' changed rapids (LATHERAP); the
+  approach after a picked point with entry points (the pick goes into the chain's entry list) and the rapid lead after a pick (code -1, not a feed);
+  the Finish's armed rapid before every pass / chain (CutAllSections +0x2940: CalcRapidPts on the stock as cut, 0x200).
+- Q-LR5 decided "cause unknown" with the evidence (4.11 step 7): the files are converted from X5 .. pre-release X9; 2017 writes the move.
+- Open: the setup sheet does not exist in the app (its pass to be added with it); lathe posting (P4) - the pass only changes the stored toolpath now;
+  no part on hand has a Finish with entry points and a question (home in the stock makes every pick unclear): the picked entry point is untested;
+  C-axis drills FUN_1800698a0 NOT PORTED; AdjustHomeClearanceMoves at regeneration not run; the order of an op's questions (4.10).
+
+## 2026-12-17: group drops, what is left (OPD-7b done, c7fc871f)
+- Lathe / wire ops in a group moved before / after a toolpath group unchanged (list_ltl_copy) and the lathe / wire compatibility checks: still refused.
+- The tree can show two active toolpath groups after a drop on a machine group's row.
+- Group drops have no undo (as in Mastercam; the warning says so).
+- Wire ops in OPD-7b: same code as lathe, no scene.
+- Opening TUTORIAL #1 TURNING takes about 14 s, 13.5 s of it mesh_solids (20 solids): the solids are meshed one after another.
+## 2026-12-17: Edit Parameters on stored solid ops (branch solid-edit; formats/solid_history.md 10.12 - 10.15)
+- DONE: Body, Boolean (type, name, tool list), circular Pattern of ops, Shell, Thicken, Draft faces, primitives, Sweep; an op of a Boolean's tool solid (the solids above are
+  rebuilt); an op a Pattern repeats; ops without a stored name; a changed name in every panel. Solids of a part are meshed side by side.
+- Not replayed, so every op of that solid stays refused: Loft (one sample, the airfoil: Parasolid's smooth surface through several sections, and its stored body is refused by our XT reader
+  too, so nothing to compare with); Trim; a Sweep along a spline (FUN_1800f9680; PORT 5 AXIS); WORM GEAR's 20 Sweep cuts (OpenCASCADE finds no intersection of the swept groove with the
+  cylinder, the cut changes nothing); a Boolean whose tool was itself made by a Boolean.
+- Left in the panels: a Pattern's removed instances (FUN_180284fb0, op+0x1a8); Non-associative on a stored Boolean; other sections of a stored Sweep.
+- Differs from Mastercam: an edit that leaves a solid above a tool body unbuildable is refused (Mastercam marks the op invalid); the preview does not hide a body just added as a tool; the type's
+  name given to an op without one is not kept after Cancel.
+- Untested, no sample: a tool body inside a tool body.
+- Time: each of the four B-spline Booleans of TUTORIAL #1 TURNING takes 2 - 3 s (OpenCASCADE), so one replay of a main solid takes about 10 s on a quiet machine; the first edit in the app
+  (double-click: the check replay, then OK: the edit replay, XT written, read back, meshed) took 16 s at load 10 (2026-12-17). Not looked at: keeping the check replay for the OK. HOUSING COVER opens in about 20 s: one solid,
+  sampled blend surfaces, then refused (BLENDED_EDGE 447 is 0.147 mm off) and drawn by the other mesher.
+- Accuracy: of 1160 replayed bodies, only the main solids of the TUTORIAL #1 TURNING parts are written with tolerant edges after an edit, three each: 0.0083, 0.0173, 0.0184 mm (occt_xt.md 14).
+- Parts saved here give every ordinary solid's records the same ids (cui_sldsave.c body_base 0; Mastercam's are addresses): worked around when a solid becomes a tool (sld_opsblock_shift).
+- sld_names_test was in no suite list, so its golden went stale from 2026-12-04 (71782273 made more faces match): in regress_par.sh now.
+- No thread-sanitizer run of the solid meshing threads (the safety argument is in occt_mesh.cpp's comments).

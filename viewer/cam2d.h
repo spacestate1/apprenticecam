@@ -280,7 +280,7 @@ typedef struct {
     int coolant;             /* 1 = flood (M8 / M9) */
     int tip_comp;            /* drill: depth is where the full diameter reaches (adds the tip length) */
     /* contour type: 0 2D, 1 2D chamfer (chamfer mill / spot drill / countersink), 2 engrave (on the line, no leads) */
-    int contour_type; double chamfer_w, chamfer_tip, tip_dia;
+    int contour_type; double chamfer_w, chamfer_tip, tip_dia, chamfer_dep;   /* chamfer_dep: record 0x1298 (ball / bull chamfer Depth) */
     int ct_rmode, ct_r1way, ct_rlin, ct_rfinal; double ct_rang, ct_rdep, ct_rtol, ct_ovl;   /* Ramp contour (type 4, child page 2997 FUN_18015ae90,
                                 MapToDlg FUN_18015b220): 0x12c0 ramp motion 0 Angle / 1 Depth / 2 Plunge, 0x12c8 ramp angle (deg), 0x12d0 ramp depth,
                                 0x12d8 one way ramping for open contours, 0x12d9 linearize helixes, 0x12e0 its tolerance, 0x12e8 make pass at final
@@ -326,11 +326,14 @@ typedef struct {
                                 its dialog's Face page was not opened (no CLFaceProp::OnOK: the bnci path makes the face points), 2 = it
                                 was (OnOK 0x180042c40 made them from Finish Z); lf_slot = the part lathe tool picked (LTL_ID body +0 Slot).
                                 0 = not such an op (a stored op, or cam_cli's `lface -` test path from the defaults record) */
+    int lf_clean;            /* ours, set by the save's list only (core_ui cui_dirty.c dirty_save_list): a stored op whose changed record is not dirty any more */
+    int lf_stored;           /* a STORED lathe op regenerated / edited here: its opcode (60-68 ..), for its name only (cam_op_type_label); 0 = not one.
+                                Until 2026-12-17 every such op was listed as "Lathe Face". Project line `P lf_stored` (written when not 0) */
     int lf_opcode, lf_src;   /* with lf_new: the lathe opcode made (0 = 0x42 Face, 0x3d Finish: lathe_newop.c lnop_*) and the stored op InitOperation
                                 copied (list_op_get_prev with config 17028 = y; 0 = the defaults file's op). Project lines `P lf_opcode` / `P lf_src`
                                 (written only when not 0) */
     int lco_type, lco_src;   /* a new Lathe Cutoff's cut point TP (tp_pick.c tpp_assoc, formats/lathe.md 15.8): 0 / 'P' = a new point entity at
-                                holes[0] (z lco_z); '1' / '2' = the line with idn lco_src kept, t lco_t. Project lines `P lco_*` (written when not 0) */
+                                holes[0] (z lco_z); '1' / '2' = the line with idn lco_src kept (a line drawn here: -(its index + 1), it gets its idn at the save), t lco_t. Project lines `P lco_*` (written when not 0) */
     double lco_t, lco_z;
     /* dynamic family */
     int dyn_outside;         /* 1 = material can be entered from outside the chains (open edges) */
@@ -392,12 +395,19 @@ typedef struct {
     int eg_dwarn;            /* Engrave: the answer to the depth warning dialog 1808 asked at this regeneration (engrave.dll FUN_18001bb30, the
                                 globals DAT_1806da108 / 109 / 110; not stored in the op): 0 not asked, 1 use the maximum depth, 2 return
                                 (error 14), 3 ignore (formats/engrave.md 2.4) */
+    char nci_name[0x105];    /* ours: op +0x170 (record +0x1d8), the NCI file name, when a group dragged into another machine group changed it (core_ui cui_opxmach.c) */
     int mg_tp;               /* ours: an op made while a machine group made here was the active one (formats/machine_group.md 6): that group's
                                 toolpath group id (InitOperation -> SetDefaultOperationGroup: the insert arrow's group), written into its
                                 record +0x2f4 / +0x5bc by the save; 0 = the part's default group (mcam_saveops.c my_group) */
     int src_op_id;           /* ours (DT-4, formats/default_tool.md 7): a new op copied from a stored op (InitOperation's list_op_get_prev
                                 copy, core_ui cui_ops.c prev_op_copy) - that op's id: the save starts the new op's record from its record
                                 (mcam_saveops.c), not from the defaults library's op; 0 = none */
+    int src_tp;              /* ours: 1 = a pasted / dropped copy that still has the toolpath of its stored source (src_op_id), as list_op_copy copies
+                                the NCI (formats/opmanager_menu.md 340): the project makes it again in the source's place in the list, not in
+                                the copy's (cui_doc.c late_ops_generate). Any computation of the op itself clears it (cam_generate) */
+    int hst_base;            /* ours: 1 + the 2D High Speed style (0 Dynamic .. 4 Blend) whose defaults op the op's record stands on, when the Toolpath Type
+                                page gave it another style since (MillToolpathTypePage FUN_1801a1f40 writes the style byte alone, record 0x1228); 0 = its own */
+    int src_uid;             /* ours, with src_tp: the source was an op made here - its xf_uid (no stored op: src_op_id 0) */
 } CamParams;
 
 typedef struct { double x, y, d, z; int num; char name[41]; int mode, has_dep; double dep; int sld; char kind; int ord; } Hole;   /* ord (ours): the point's place (1..) among the op's points when a sort in the Drill Point Manager moved them without a regeneration (the NCI keeps the array's order; cam_holes_place), 0 = the array's */   /* kind: the pick's type char (TP +0xb0): 'P' point, '1' / '2' an end, 'M' midpoint, 'U' quadrant, 'C' centre; 0 not known ('C', or 'P' on a point entity) */   /* sld: picked on a solid (TP kind 27) */   /* has_dep: the point's own depth DEP (TP record +0xe0, op coordinates), else the op's */   /* mode: CAM_POINT - the TP's +0xd8 motion code (0 rapid, 1 feed) */   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
@@ -443,6 +453,8 @@ typedef struct CamOp_ {
                                          refused at generate until the engines take single faces (cam2d.c cam_generate; stage S7) */
     char warning[200];                /* decisions batch dec1: set by an engine that generated with a known stand-in (dec1: Pocket's
                                          Minimize tool burial fallback link, gone since medax); cleared by cam_generate; shown by the front end (ours) */
+    int tp_quit;                      /* a lathe op: its last computation was stopped by the user (lathe_rapid.h LATHE_ASK_*: the question answered with Cancel /
+                                         Quit Toolpath, or the other spindle's stock hit): no toolpath. Cleared by cam_generate */
     int ccomp_fail;                   /* Contour: passes whose cutter compensation offset failed (FUN_18005b340 l.1826-1840 / 2416-2428: the
                                          pass is not written, post_warning mcmillres 2388 "Cutter compensation not successful" each time,
                                          local_125c = 1 -> bnci_ctour's third argument); cleared by cam_generate, shown by the front end */
@@ -450,9 +462,14 @@ typedef struct CamOp_ {
        CAM_DIRTY_PARAMS = its parameters were changed at OK (mccore edit_operation l.2582-2588), CAM_DIRTY_TOOL = its tool was
        changed (FUN_180a45440: IsDifferentEnoughToDirtyOp); the toolpath (m) is the one computed before, as Mastercam keeps the old
        NCI until the op is regenerated. EDIT = the op as changed, not computed yet (no moves; NULL = no parameter change): the
-       next regeneration computes it and it replaces this op. Owned: cam_op_free frees it. */
+       next regeneration computes it and it replaces this op. Owned: cam_op_free frees it.
+       DIRTY 0 with an EDIT (OPD-6, core_ui cui_opxmach.c): the op is clean and keeps its NCI, its record has other feeds / speed / coolant / offsets
+       (Mastercam changes them without touching the NCI when an op is dropped into another machine group): this op = what the NCI holds (posted),
+       EDIT = what the record holds (shown, saved). */
     int dirty;
     struct CamOp_ *edit;
+    struct CamOp_ *nci_op; const unsigned char *nci_rec;   /* in the list of one part save only (dirty_save_list), on such an EDIT: the op its NCI section is
+                                         written from and that op's record; both not owned */
     int sof_rpm[2];                   /* the rpm a section-start block's 1002 carries (nci_write.c wr_1002) when it differs from the op's: [0] Move.dent 8
                                          (2D HST finish override, record 0x14c0 with 0x14c5), [1] Move.dent 4 (Dynamic Mill dynEntry, record 0x1698 with
                                          0x16bc); 0 = none. Read by the LinuxCNC post (nc_post.c, user decision POST-S1) */
@@ -464,16 +481,26 @@ typedef struct CamOp_ {
     int lthr;                         /* a Lathe Thread (opcode 63): 1 = lthr_rec holds the records 200 / 201 written after the G0 in m (lathe_thread.c;
                                          formats/lathe_nci_records.md 2.3): [0..7] = 200's fields, [8..20] = 201's, in the writers' argument order */
     double lthr_rec[21];
+    uint8_t lrec[0x2938]; int lrec_n; /* a lathe op: the OP_ID record its moves were computed from (the list entry of an op made here has none; a regenerated
+                                         one's stored entry is gone): its tool plane, tool, machine group for Verify / Backplot. 0 = none */
+    uint8_t *lb[6]; uint32_t lbn[6];  /* a lathe op: the components after its moves (left / right stock, chucks, tailstock, steady rest; LBDRY bodies, malloc'd): what
+                                         UpdateOpStock / SaveComponentsToDb stores as op +0xb40 / b44 / b48 / b4c / b50 / b84. NULL = none / not computable here */
+    int lf_uid;                       /* ours: a lathe op made here: the number it has in the op list the lathe engines get (Op.lf_id, camop_to_tree); 0 = not placed */
     char *lost; int nlost;            /* T1 (2026-12-06, ours): references of the project's op not found in the part on load (a CHAIN line whose
                                          entity is gone, a REF / RFACE / DRIVE / DSURF that does not resolve): NLOST of them; LOST = those lines
                                          as read (malloc'd, each with its "\n"), written back unchanged by cam_write_ops. An op with any is kept
                                          (it was dropped before) and not computed: cam_generate refuses it. Owned: cam_op_free frees it */
     char *man_text;                   /* Manual Entry (CAM_MANUAL): the 1005 / 1006 lines its generation made (cam2d.c gen_manual), each ended by '\n'.
                                          Owned: cam_op_free frees it */
+    int gen_prev;                     /* ours: its last computation asked for the operations before it (core_ui cui_prev_ops) */
+    int gen_late;                     /* ours: read from a project and its generation asks for the operations before it (cam_set_prev_ops_fn: Remachining, Trim to
+                                         rest material, ..): not computed by cam_load_ops_ord - the list is not there yet - but once every op is (cui_doc.c) */
     int holes_edited;                 /* the Drill Point Manager / a sort changed the points of a stored op (order or set): the save writes
                                          fresh TP point records (mcam_saveops.c; else a stored op keeps its own records when the count matches) */
     struct FbmOp *fbm; int *fbm_arc;  /* a new FBM Drill's child Drill op (viewer/fbm_op.h): its parent (not owned) and, per hole, the parent's arc (owned) */
 } CamOp;
+McamFile *cam_lathe_part_now(const McamFile *f); void cam_lathe_part_free(McamFile *g);   /* a copy of the part's op / boundary tables in which the lathe ops
+                                         regenerated here stand with their records and stock (cam2d.c gen_lathe_face) */
 int cam_engrave_dwarn(const McamFile *f, const CamOp *op, double *dmax);   /* Engrave: 1 when generating OP asks the depth warning 1808
                                                                              (cam2d_engrave.c; engrave.dll FUN_18001bb30), *dmax its value */
 /* CamOp.name is the op comment (op +6 = record 0x6e; the Toolpaths manager row's " - comment", COpMgrTree::InitTvOpText
@@ -497,13 +524,20 @@ double cam_drill_z(const CamParams *p);
    so DZ = this point's Z - the first point's (both in the op frame) */
 void cam_drill_hole_heights(const CamParams *p, double dz, double *r, double *depth, double *clr);
 void cam_drill_point_heights(const CamOp *op, int i, double *r, double *depth, double *clr);   /* point I, with its own depth */
+double cam_drill_initial(const CamParams *p, double r, double clr);   /* the height between the holes: R, or the clearance (G98) */
 void cam_holes_place(const CamOp *op, int *at);   /* at[j] = the index of the point at place j of the op's point list (Hole.ord) */
 void cam_holes_apply(CamOp *op);                  /* the array put in the point list's order: a regeneration takes the points as they are stored */
 void cam_drill_rebase(CamParams *p, double d);   /* the first point's Z moved by D (a reorder): the resolved incremental heights follow */
 double cam_tool_tip_length(double dia, double ang);   /* mccore tool_tip_length (batch 8) */
 /* 2D chamfer: tool-centre offset from the chain and tip Z, or 0 + reason */
-int chamfer_preview(const CamParams *p, double *r_eff, double *z_tip, char *err, size_t errn);                    /* final drill Z including tip compensation */
+int chamfer_cut_range(const CamParams *p, double *range);   /* 2D chamfer: the depth cuts' range (FUN_18005b340 local_11c8) */
 int cam_generate(const McamFile *f, CamOp *op);
+/* a lathe op's moves (x = lathe Z, y = lathe X: the NCI's points) in the world: the axes M (x, y, z rows) and the origin of its tool plane (CamOp.lrec); 0 = not a
+   lathe op with a record. _world: the moves in the world (malloc'd), NULL = as they are */
+int cam_lathe_frame(const CamOp *op, double m[9], double org[3]);
+void cam_lathe_lb_free(CamOp *op);                 /* CamOp.lb */
+Move *cam_lathe_world(const CamOp *op);
+int cam_lathe_end(const CamOp *op, double pt[2]);  /* the op's last tool point as the next op reads it from the NCI, in the world (Op.lf_end) */
 /* Area Mill From outside (mode 0, McHmm Core Roughing): the decoded pass geometry (region box, passes, trim; cam2d_area.c) printed to FP -
    the op itself is not generated (the Core Roughing linker 0x1461 is NOT DECODED). _model: on tools/hmm_area_oracle.py's model file (mm).
    0 = printed, 1 = refused / error (the reason printed) */
@@ -518,7 +552,7 @@ int cam_area_link_check(const char *hmm, const char *model, double D, double plr
    them sets the callback; without it sources 0 / 1 are refused. An entry: a generated op (moves, its tool's diameter) or a stored op's NCI section (malloc'd; freed by the caller
    of the callback, gen_remach). */
 typedef struct { const Move *m; int nm; double dia; int control; uint8_t *nci; size_t nci_n; int xlate; double xv[3]; int opcode; int pk_fin_ctl; int pocket_1340;
-                 const struct CamOp_ *cop; } CamPrevOp;   /* cop: the op made in this session (NULL: a stored op) - lathe_misc.c lmisc_gen's chain */   /* pk_fin_ctl: a Pocket op whose finish passes are in control (FUN_1801ebc60 refusal) */
+                 const struct CamOp_ *cop; int id; } CamPrevOp;   /* id: F.ops[].id (cui_opdrag.c compares it) */   /* cop: the op made in this session (NULL: a stored op) - lathe_misc.c lmisc_gen's chain */   /* pk_fin_ctl: a Pocket op whose finish passes are in control (FUN_1801ebc60 refusal) */
 typedef int (*CamPrevOpsFn)(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n);
 void cam_set_prev_ops_fn(CamPrevOpsFn fn);
 CamPrevOpsFn cam_get_prev_ops_fn(void);
@@ -572,6 +606,9 @@ static inline int cam_load_ent_remap(int i) {
     if (cam_load_remap_by2 && i >= cam_load_remap_from2) i += cam_load_remap_by2;
     return i;
 }
+extern int cam_load_nops; int cam_generate_load(const McamFile *f, CamOp *op, int k);   /* LOAD-1 (cam2d.c) */
+extern int cam_load_nogen;                /* ours: 1 = the ops read are not computed: the changed parameters of a dirty op, whose toolpath nobody uses
+                                             (cui_dirty.c read_edit_block) */
 int cam_load_ops_ord(const char *path, McamFile *mf, CamOp ***ops_out, int **ord);   /* + each op's position in the file */                        /* the OP..END blocks only */
 void cam_op_free(CamOp *op);                                                 /* frees a heap CamOp and its arrays */
 void cam_op_lost_add(CamOp *op, const char *line);                        /* T1: a reference not found on load (CamOp.lost); LINE NULL = counted only */

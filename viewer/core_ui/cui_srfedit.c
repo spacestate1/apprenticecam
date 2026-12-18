@@ -584,9 +584,10 @@ int srf_rb_exec(int e, double u, double v) {
         else {
             memcpy(t + 0x109, s->rec + 0x109, 3); memcpy(t + 0x118, s->rec + 0x118, 0x10);   /* the old record's trim fields */
             t[0x6e] = (uint8_t)((t[0x6e] & ~4) | (s->rec[0x6e] & 4));                    /* store_new_trim_surf_ext: the normal bit */
+            uint8_t at[0x10]; memcpy(at, s->rec + 0x10, 0x10);                           /* (mcam_new_surf moves F.surfs: s is stale after it) */
             mod_begin();
             int ne = mcam_new_surf(&F, t, tn, s->level, s->color); free(t);
-            if (ne >= 0 && ne < F.nents) { Surf *ns = &F.surfs[F.ents[ne].srf]; memcpy(ns->rec + 0x10, s->rec + 0x10, 0x10); }   /* the old attributes (+0x10 / +0x18) */
+            if (ne >= 0 && ne < F.nents) { Surf *ns = &F.surfs[F.ents[ne].srf]; memcpy(ns->rec + 0x10, at, 0x10); }   /* the old attributes (+0x10 / +0x18) */
             int assoc = tp_assoc(e);
             mod_del(e);
             if (assoc && ne >= 0 && ne < F.nents) tp_substitute(e, ne);   /* store_new_trim_surf_ext: add_undo_eptr_reference(5) + tp_substitute_ent(old, new, 0, 1) */

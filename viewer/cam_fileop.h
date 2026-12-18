@@ -7,6 +7,9 @@ int cam_fileop_type(const Op *o);                     /* CAM_* type this program
 /* F.ops[op_index] as a CamOp ready for cam_generate (p.file_op_id = its op id); 0 + err if not possible.
    F is not const: chains of solid edges append their edges to F.ents. */
 int cam_op_tool_index(const McamFile *f, int op_index);   /* the stored op's tool in f->tools (op_tool: slot, then number), -1 none */
+/* the tool in f->tools of an op made here: by its slot and number (CamParams.tool_slot), else by its number - the one with its diameter and
+   type when several have that number; NULL none */
+const Tool *cam_params_tool(const McamFile *f, const CamParams *p);
 int cam_op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t errn);
 /* a chain from file entity ids (ent_idn) in order; rev[k] 0/1 from the chain records, -1 unknown */
 int cam_chain_from_idns(McamFile *f, const int32_t *idn, const int *rev, int n, Chain *out);
@@ -23,12 +26,17 @@ int cam_solid_face_loops(const McamFile *f, int idn, XtEdge **out, int *loop_n, 
 int cam_defaults_from_file(CamParams *p, int type, int metric, const Tool *tool);
 /* the raw OP_ID record of that default operation (NULL if the defaults file is not readable); *n = its length */
 const uint8_t *cam_default_op_record(int type, int metric, uint32_t *n);
+/* the record an op's parameters P stand on: its stored op's (file_op_id), the stored op's it was copied from (src_op_id, the same op type: what its save
+   starts from, mcam_saveops.c from_src), else the defaults op's. *STORED: 1 = its own stored record, 2 = the copied op's, 0 = the defaults' / none */
+int cam_base_type(const CamParams *p);                   /* the op type whose defaults op the record of P stands on: its own, or the style it was made with (hst_base) */
+const uint8_t *cam_op_base_record(const McamFile *f, const CamParams *p, uint32_t *n, int *stored);
 const uint8_t *cam_default_rec_opcode(int opcode, int style, int metric, uint32_t *n);   /* by opcode (style >= 0: op 132's byte 0x16bc) */
 /* a new op's default tool (mccore InitOperation, formats/default_tool.md): T / N = the part's tools, TYPE = the op's type (its defaults
    op: cam_default_op_record), OPCODE = its Mastercam opcode, G = the active machine group's id (0 = not known). Rule 1 (the part tool
    equal to the defaults op's tool) and rule 2 (the part tool of the type and D the opcode and defaults op give): the index in T, *RULE
    = 1 / 2; -1 (*RULE 0) = neither. cam_default_tool_fit = rule 3: the first tool that fits the op (NEED_MILL / NEED_DRILL: op_is_mill /
    op_is_drill), -1 = none. cam_tool_order: T's indices in TlMgr::GetAssemblies order (IDX holds N); returns N */
+int cam_tool_like(const Tool *a, const uint8_t *op_tool_info);   /* TlMgr::FindId(op_tool_info, group)'s tool tests */
 int cam_default_tool(const McamFile *f, const Tool *t, int n, int type, int opcode, int32_t G, int *rule);
 int cam_default_tool_fit(const Tool *t, int n, int32_t G, int need_mill, int need_drill);
 int cam_tool_order(const Tool *t, int n, int *idx);

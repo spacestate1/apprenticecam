@@ -98,6 +98,7 @@ typedef struct {
     /* nc_path_comp_ctrl (page 9 +0xabc = ent +0xb3c, CtrlToolComp): +8 / +9 the bytes InitOperation copies to a new op's
        +0x1309 (GetProdEnableBits & 0x10) / +0x56c "Optimize cutter comp in control" (mccore_ops.c l.1465-1476) */
     int comp8, comp9;
+    int comp_ctrl, comp_wear, comp_revwear;   /* its +2 / +4 / +5: CCNCMachine::SupportsCtrlComp @18007b510 / SupportsWearComp @18007b730 / SupportsReverseWearComp @18007b6a0 */
     int linear0[2];                  /* nc_path_linear_ctrl +0 (page 9 +0x332 / +0x440 = ent +0x3b2 / +0x4c0: GetLinear / GetLinearMT) */
     int arcfeed;                     /* nc_path_feed_ctrl (mill, ent +0xa28) +0xd (AdjustArcFeedrates(1)) */
     int ncout_ok;                    /* page 8 read */
@@ -116,6 +117,7 @@ static inline void ctrl_params(const CtrlView *v, CtrlParams *p) {   /* inline: 
             p->tool[k].home = (int16_t)(t[0xa] | t[0xb] << 8); p->tool[k].head = t[0xc];
         }
         p->comp8 = q[0xabc + 8]; p->comp9 = q[0xabc + 9];
+        p->comp_ctrl = q[0xabc + 2] != 0; p->comp_wear = q[0xabc + 4] != 0; p->comp_revwear = q[0xabc + 5] != 0;
         p->linear0[0] = (int16_t)(q[0x332] | q[0x333] << 8); p->linear0[1] = (int16_t)(q[0x440] | q[0x441] << 8);
         p->arcfeed = q[0x9b5];
     }

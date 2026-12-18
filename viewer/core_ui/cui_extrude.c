@@ -620,7 +620,10 @@ void ex_accept(int apply) {
         /* edit (sec. 1.7): OK with unchanged parameters does not rebuild; otherwise the op is replaced with the
            panel's values and the history replayed. The original's regen messages are NOT DECODED: a failing replay
            reports its error and the edit is kept open. */
-        if (ex_unchanged()) { ex_end(1, 0); return; }
+        int named = ex_edit_feat() && strcmp(ex_edit_feat()->name, ex_name);   /* slot 27 stores the panel's name whatever else changed (FUN_180265610 after SolidExtrudeWithUI) */
+        if (ex_unchanged() && !(named && ex_edit_idx == EX_PE_IDX)) {
+            if (named && ex_edit_idx < nfeats) { snprintf(feats[ex_edit_idx].name, sizeof feats[ex_edit_idx].name, "%s", ex_name); doc_dirty = 1; }   /* (as fl_accept) */
+            ex_end(1, 0); return; }
         if (ex_edit_idx == EX_PE_IDX) {                  /* a part solid's op (cui_pedit.c): a failure keeps the edit open with its reason */
             ExFeat cur = ex_cur_feat(); char w[400] = "";
             if (!pe_accept(&cur, w, sizeof w)) { cui_message("Edit Parameters", w); return; }
@@ -1070,14 +1073,10 @@ void ex_chain_click(int i, int ctrl, int on) {
  * description field is not read either, so they show "Solid"). Working menu items: Solids > Extrude..., Delete on the
  * last feature, Regen All Solids, Expand all / Collapse all, Edit Parameters on a feature row (loads the op back into
  * the Extrude command, formats/extrude.md 1.7); the others are greyed. (Moved from viewer/solidsmgr_ui.inc.) */
-/* op type -> name: GetOpInfoFromOpType (mastercam.dll 0x18022d600) loads the string id of the short table 0x18087e4e0 (read from
+/* op type -> name (SLD_OPNAME, viewer/sld_ops.c): GetOpInfoFromOpType (mastercam.dll 0x18022d600) loads the string id of the short table 0x18087e4e0 (read from
    the image: 27601 + type for types 0 .. 29, 27657 "Face-Face Fillet" for 0x1e, 27669 "Pattern" for 0x1f); image = type * 4 + 8,
    selected type * 4 + 10, from the per-type bitmaps of the table 0x18087e520 (FUN_18022dbd0 adds them after bitmaps 749 and 754,
    4 cells each: cell 0 / 2) */
-const char *const SLD_OPNAME[32] = { "Extrude Cut", "Extrude Boss", "Extrude", "Revolve Cut", "Revolve Boss", "Revolve", "Sweep Cut",
-    "Sweep Boss", "Sweep", "Fillet", "Chamfer", "Boolean Remove", "Boolean Common", "Boolean Add", "Body", "Block", "Cone", "Cylinder",
-    "Sphere", "Torus", "Shell", "Loft Cut", "Loft Boss", "Loft", "Toolpath", "Draft Face", "Trim to surface/sheet", "FBM Drill",
-    "Lathe Toolpath", "Thicken", "Face-Face Fillet", "Pattern" };                 /* opmanres 27601 .. 27630, 27657, 27669 */
 const int SLD_OPBMP[32] = { 730, 736, 733, 745, 743, 740, 730, 736, 733, 738, 719, 713, 713, 713, 711, 709, 722, 724, 750, 757, 747,
     730, 736, 733, 755, 727, 758, 755, 755, 753, 738, 4173 };                     /* 0x18087e520 types 0 .. 31 */
 unsigned char sm_body_open[512] = { 0 }; int sm_body_init;
@@ -1105,13 +1104,20 @@ void sm_feat_icon(int i, int sel, char *key, size_t n) { snprintf(key, n, "#stri
    -> FUN_180232b00: text sld_get_description = SOLID_ID +0xb8, which sld_read_solids fills from the name after the XT; empty ->
    opmanres 27600 "Solid"), then each op (HistDlg_addOp -> FUN_1802326e0: text mc_op_getName = op +0x20, empty -> the type name;
    image type * 4 + 8; an op that is not editable shows its selected image type * 4 + 10 as both images), the tool solids of an op
-   (vfunc 0x130, Boolean ops: none in the user parts, NOT PORTED), then "Stop Op" (HistDlg_addStop -> FUN_180232d00: opmanres 27640,
+   (vfunc 0x130 = slot 38, pe_op_tools: mc_add_tool_to_dialog, each with its own ops; a tool solid has no row of its own at the top), then "Stop Op" (HistDlg_addStop -> FUN_180232d00: opmanres 27640,
    image 0x8c = 140 = the single cell of opmanres bitmap 759 in FUN_18022dbd0's list: 749 / 754 / 32 x 4 / 113 / 25011 / 760 x 2 /
    759) after the history position (header +0x14) ops; the solid row expanded by header +0x0e (HistDlg_ExpandSolid).
    Toolpath ops (type 24): sld_get_toolp_name ("N - " + the toolpath op's description, via CAssocUtils::GetOperationsByGeometry and
    the op's vfunc 0x148) is NOT DECODED - the type name is shown (FUN_1802326e0's text when it finds no toolpath op). The dirty /
    invalid overlays (op +9 / +0xa -> overlay images 138 / 139) are NOT SHOWN: their image states (UITreeCtrl state bits) are not
    ported; Mastercam also sets op +9 on every op after a load (FUN_180268520). */
+/* a part solid with a row of its own: mc_add_solid_to_dialog skips a tool solid (SOLID_ID +0x70 bit 4); it is listed under the op that uses it */
+int sm_psolid_top(int i) { return i >= 0 && i < F.nsolids && !F.solids[i].deleted && !F.solids[i].tool; }
+static void sm_dump_tools(int i, int k, int ind) {   /* tests (smrows): the tool solids under op K with their ops */
+    int ts[64], n = ind < 24 ? pe_op_tools(i, k, ts, 64) : 0;
+    for (int j = 0; j < n; j++) { const Solid *T = &F.solids[ts[j]]; printf("      %*srow tool solid '%s'\n", ind - 6, "", sm_psolid_text(ts[j]));
+        for (int q = 0; T->hist_ok && q < T->nops; q++) { printf("      %*srow pop %d '%s' editable %d\n", ind - 4, "", q, sm_pop_text(ts[j], q), sm_pop_editable(ts[j], q)); sm_dump_tools(ts[j], q, ind + 4); } }
+}
 const char *sm_psolid_text(int i) { return i >= 0 && i < F.nsolids && F.solids[i].desc[0] ? F.solids[i].desc : "Solid"; }
 static int pop_type_ok(int t) { return t >= 0 && t < 32; }
 const char *sm_pop_text(int i, int k) {
@@ -1120,10 +1126,19 @@ const char *sm_pop_text(int i, int k) {
     return pop_type_ok(o->type) ? SLD_OPNAME[o->type] : "";     /* FUN_180267440: another type -> sld 278 "Unknown operation." */
 }
 /* mc_op_isEditable -> FUN_180264080: op id < the history position and op +0x10 == 0, and the solid has a body (SOLID_ID +0x68:
-   every loaded solid with an XT) or it is the first op (the rolled-back branch, SOLID_ID +0x70 bit 4, is not read here) */
+   every loaded solid with an XT) or it is the first op; a tool solid (SOLID_ID +0x70 bit 4): the op that uses it decides */
 int sm_pop_editable(int i, int k) {
     const Solid *s = &F.solids[i]; const SolidOp *o = &s->ops[k];
-    return o->id < s->pos && o->x10 == 0 && (s->xt_size > 0 || o->id == 0);
+    if (!(o->id < s->pos && o->x10 == 0)) return 0;
+    if (s->tool) { int q = -1, p = pe_parent(i, &q); if (p >= 0) return sm_pop_editable(p, q); }   /* a tool solid's op: as the op that uses the solid (FUN_180269f20) */
+    return s->xt_size > 0 || o->id == 0;
+}
+/* mc_op_canModifyParams (mcgeomsld 0x18002be40) -> the op's virtual slot 29 (+0xe8): the types whose vtable has the stub returning 0
+   (FUN_180262e50): SldBodyOp 0xe (vtable 0x180309c90), SldToolPOp 0x18, the FBM Drill op 0x1b, the Lathe Toolpath op 0x1c; every other dumped
+   type returns 1 (formats/solid_history.md 10.12) */
+int sm_pop_can_modify(int i, int k) {
+    if (i < 0 || i >= F.nsolids || k < 0 || k >= F.solids[i].nops) return 0;
+    int t = F.solids[i].ops[k].type; return t != 0xe && t != 0x18 && t != 0x1b && t != 0x1c;
 }
 /* FUN_180233ca0 (mastercam.dll, the image of an op row): the image + 1 (cell 1 / 3) when the op is suppressed (op +0xc; the tree item's +0x21 flag is
    the same state, set by the suppress path FUN_18026cc90); the selected image is the normal one when the op is not editable */
@@ -1181,15 +1196,47 @@ int sm_menu(int row_kind, int row_feat, SmItem *it, int cap) {
         ADD("Delete", SM_NONE, 0); ADD("Rename", SM_NONE, 0); ADD("Duplicate Solid", SM_NONE, 0); ADD("Attributes", SM_NONE, 0);
         ADD("Check solid...", SM_NONE, 0); ADD("Remove solid history", SM_NONE, 1);
     }
-    ADD("Regen Solid", SM_NONE, 0); ADD("Regen All Solids", nfeats ? SM_REGEN_ALL : SM_NONE, 0); ADD("Expand all", SM_EXPAND, 0);
+    /* FUN_180230a10: Regen Solid 0x8115 greyed when no row is under the click or the row's solid is a Boolean's tool solid (mc_opfile_isTool,
+       SOLID_ID +0x70 bit 4); Regen All Solids 0x81b2 always enabled. Part solid rows: kind 3 / 5 / 6 = the solid's index, kind 4 = solid * 1024 + op */
+    int psi = row_kind == 4 ? (row_feat >= 0 ? row_feat >> 10 : -1) : (row_kind == 3 ? row_feat : -1);
+    int rs = SM_NONE;
+    if (row_kind == 1 || row_kind == 2) rs = SM_REGEN_SOLID;                 /* a body made here (ours: its replay is the session's, solids_rebuild) */
+    else if (psi >= 0 && psi < F.nsolids && !F.solids[psi].tool) rs = row_kind == 4 ? SM_REGEN_SOLID_OP : SM_REGEN_SOLID;
+    ADD("Regen Solid", rs, 0); ADD("Regen All Solids", SM_REGEN_ALL, 0); ADD("Expand all", SM_EXPAND, 0);
     ADD("Collapse all", SM_COLLAPSE, 0); ADD("Auto-Highlight", SM_NONE, 0);
-    if (row_kind == 4) ADD("Edit Parameters", pe_can_edit(row_feat >> 10, row_feat & 1023, NULL, 0) ? SM_PEDIT : SM_NONE, 0);   /* cui_pedit.c: a stored Extrude / Cut / Boss of a solid that replays here */
+    if (row_kind == 4 && sm_pop_can_modify(row_feat >> 10, row_feat & 1023))   /* FUN_180230a10: the item is only there when mc_op_canModifyParams (a Body / Toolpath op has none) */
+        ADD("Edit Parameters", pe_can_edit(row_feat >> 10, row_feat & 1023, NULL, 0) ? SM_PEDIT : SM_NONE, 0);   /* cui_pedit.c */
     if (row_kind == 2) ADD("Edit Parameters", row_feat >= 0 && row_feat < nfeats && feats[row_feat].prim && feats[row_feat].prim < 100 ? SM_NONE : SM_EDITP, 0);   /* a Bounding Box Block / Cylinder: its panel's modify mode is NOT PORTED; Solids > Simple: geo_prim_edit */
     ADD("Recreate trimmed bodies", SM_NONE, 0);
 #undef ADD
     return n;
 }
 void feat_delete_last(void);
+/* Regen Solid (0x8115 -> FUN_180231d60 / FUN_180233700 -> sld_regen_solid(eptr, 1)) on part solid SI; MADE: a row of a body made here (ours: the
+   session's features replayed, solids_rebuild). The refusal's reason in a message (ours) */
+void sm_regen_solid(int si, int made) {
+    if (made || si < 0) { solids_rebuild(); return; }
+    char why[400] = "";
+    if (!pe_regen_solid(si, why, sizeof why) && why[0] && strcmp(why, "cancelled")) cui_message("Regen Solid", "The solid was not regenerated: %s.", why);
+}
+/* Regen All Solids (0x81b2 -> FUN_180231d30 -> sld_regen_solids(0), mcgeomsld 0x1800c5440, decomp/mcgeomsld_read.c l.1020; user decision SR-1
+   2026-12-17: as Mastercam): every solid with sld_regen_solid(eptr, 0) - FUN_1802677f0 replays a history only when its ops header "needs regen"
+   byte (+0x0c) is set, so a solid nothing has marked is left as it is (a part just read: none). What sets the byte (FUN_18026c590(ops, 1)):
+   Regen Solid (sld_regen_solid(eptr, 1)); an op whose replay failed (SldExtrudeOp FUN_18027c0c0, decomp/sld_regen/extrude_regen.c l.89 -
+   FUN_1802677f0 clears it only after a good replay, h1_read_save_regen.c l.1132 / 1182); an op edit (solidthk FUN_180287c20, sld_trimdraft
+   FUN_1802917a0 ...); geometry under an op changed (FUN_18026bbb0 / FUN_18026d820 via mc_op_modify_entity / mc_reset_invalid_eptrs). Here: a
+   part solid's Solid.regen (as read; set by a Regen Solid that did not complete, pe_regen_solid); the solids made here: a failed op
+   (feat_fail 1) or an entity their chains use rewritten / deleted (feat_mark, sld_mark_ent) - then solids_rebuild replays them (all the
+   session's features: one history here). NOT PORTED: that mark on a part solid's op (its chains are not followed to F.ents here) */
+void sm_regen_all(void) {
+    int sess = 0; for (int i = 0; i < nfeats && i < 4096; i++) if (feat_fail[i] == 1 || feat_mark[i]) sess = 1;
+    if (sess) solids_rebuild();
+    for (int i = F.nsolids - 1; loaded && i >= 0; i--) {             /* (sld_regen_solids walks its solid list from the end) */
+        if (F.solids[i].deleted || !F.solids[i].regen) continue;
+        char why[400] = "";
+        if (!pe_regen_solid(i, why, sizeof why) && why[0] && strcmp(why, "cancelled")) cui_message("Regen All Solids", "Solid %d was not regenerated: %s.", i + 1, why);
+    }
+}
 void sm_menu_act(int act, int row_feat) {
     sm_init();                                     /* the open flags exist before the first tree draw (scripted runs) */
     if (act == SM_EXTRUDE) ex_start();
@@ -1206,7 +1253,8 @@ void sm_menu_act(int act, int row_feat) {
     else if (act >= SM_MPC_CLRALL && act <= SM_MPC_SETFEAT) mp_start(MP_CLRALL + act - SM_MPC_CLRALL);   /* mp-colors: Model Prep > Color (cui_mpcolor.c) */
     else if (act == SM_PEDIT) pe_start(row_feat >> 10, row_feat & 1023);   /* mc_op_modifyOpParams on a stored op (cui_pedit.c) */
     else if (act == SM_DELETE) feat_delete_last();
-    else if (act == SM_REGEN_ALL) solids_rebuild();
+    else if (act == SM_REGEN_ALL) sm_regen_all();
+    else if (act == SM_REGEN_SOLID || act == SM_REGEN_SOLID_OP) sm_regen_solid(act == SM_REGEN_SOLID_OP ? row_feat >> 10 : row_feat, row_feat < 0);
     else if (act == SM_EXPAND) { memset(sm_body_open, 1, sizeof sm_body_open); memset(sm_psolid_open, 1, sizeof sm_psolid_open); }
     else if (act == SM_COLLAPSE) { memset(sm_body_open, 0, sizeof sm_body_open); memset(sm_psolid_open, 0, sizeof sm_psolid_open); }
 }
@@ -1221,9 +1269,12 @@ void sm_menu_act(int act, int row_feat) {
    solid): its edit when cui_pedit.c can do it (stored Extrude / Cut / Boss of a solid that replays), else the reason. 1 = the edit opened */
 int sm_dblclk(int row_kind, int row_feat) {
     if (row_kind == 4) {                                 /* an op of a part solid (cui_pedit.c): editable here or the reason */
-        int was = ex_mode || fl_mode || geo_cmd;
+        int was = ex_mode || fl_mode || geo_cmd || mp_mode;
+        /* a Body / Toolpath op: mc_op_modifyOpParams (0x18002cdf0 -> FUN_18026a9c0) calls slot 27, the McOperation stub FUN_1802649a0 (xor al, al;
+           ret) and does nothing more: no panel, no message (solid_history.md 10.12) */
+        if (!sm_pop_can_modify(row_feat >> 10, row_feat & 1023)) return 0;
         pe_start(row_feat >> 10, row_feat & 1023);
-        return !was && (ex_mode || fl_mode);            /* (a fillet / chamfer op: the fillet command, SPE-2 item 1) */
+        return !was && (ex_mode || fl_mode || geo_cmd || mp_mode);   /* (a fillet / chamfer op: the fillet command, SPE-2 item 1) */
     }
     if (row_kind != 2) return 0;
     SmItem it[24]; int n = sm_menu(2, row_feat, it, 24), ok = 0;
@@ -1449,10 +1500,17 @@ int cui_extrude_script(const char *st, const char *arg) {
     if (!strcmp(st, "smact") && arg) {               /* ours: smact:LABEL[,FEAT] - a Solids manager menu item by label */
         char lab[64]; snprintf(lab, sizeof lab, "%s", arg); int fi = -1; char *c = strrchr(lab, ',');
         if (c) { fi = atoi(c + 1); *c = 0; }
-        SmItem it[24]; int n = sm_menu(fi >= 0 ? 2 : 0, fi, it, 24), act = -99;
+        int kind = fi >= 0 ? 2 : 0; char *c2 = strrchr(lab, ','); if (c2 && fi >= 0) { kind = atoi(c2 + 1); *c2 = 0; }   /* LABEL,KIND,FEAT (ours: a part solid's row) */
+        SmItem it[24]; int n = sm_menu(kind, fi, it, 24), act = -99;
         for (int i = 0; i < n; i++) if (!strcmp(it[i].t, lab)) act = it[i].act;
         for (int i = 0; i < SM_NSOLIDS; i++) if (!strcmp(SM_SOLIDS[i].t, lab)) act = SM_SOLIDS[i].act;
         if (act > 0) sm_menu_act(act, fi); else printf("    (solids menu item %s %s)\n", lab, act == -99 ? "not found" : "greyed");
+        return 1;
+    }
+    if (!strcmp(st, "smregen") && arg) {             /* ours (tests): smregen:SOLID sets a part solid's ops header "needs regen" byte (+0x0c); prints the marks */
+        int si = atoi(arg); if (si >= 0 && si < F.nsolids) F.solids[si].regen = 1;
+        int sess = 0; for (int i = 0; i < nfeats && i < 4096; i++) if (feat_fail[i] == 1 || feat_mark[i]) sess = 1;
+        printf("    needs regen: session %d part", sess); for (int i = 0; i < F.nsolids; i++) if (F.solids[i].regen) printf(" %d", i); printf("\n");
         return 1;
     }
     if (!strcmp(st, "smflag") && arg) {              /* ours (tests): smflag:SOLID,OP,DIRTY,INVALID,SUPPRESSED sets op +9 / +0xa / +0xc */
@@ -1474,9 +1532,11 @@ int cui_extrude_script(const char *st, const char *arg) {
     if (!strcmp(st, "smrows")) {                     /* ours: the Solids manager rows */
         sm_init();
         for (int i = 0; i < F.nsolids; i++) {
+            if (!sm_psolid_top(i)) continue;
             printf("    row solid (part) '%s'\n", sm_psolid_text(i));
             for (int k = 0; F.solids[i].hist_ok && k < F.solids[i].nops; k++) { char key[80], ok[80]; sm_pop_icon(i, k, 0, key, sizeof key); int ov = sm_pop_overlay(i, k, ok, sizeof ok);
-                printf("      row pop %d '%s' %s overlay %d%s%s\n", k, sm_pop_text(i, k), key, ov, ov ? " " : "", ov ? ok : ""); }
+                printf("      row pop %d '%s' %s overlay %d%s%s\n", k, sm_pop_text(i, k), key, ov, ov ? " " : "", ov ? ok : "");
+                sm_dump_tools(i, k, 8); }
             for (int k = 0; k < sm_brick_nrows(i); k++) { char key[80]; sm_brick_icon(k, 0, key, sizeof key); printf("      row brick %d '%s' %s\n", k, sm_brick_text(k), key); }   /* TPR-8 */
         }
         for (int b = 0; b < nsbodies; b++) {

@@ -1144,8 +1144,8 @@ static int chain_step(const McamFile *f, const uint8_t *rec, uint8_t *prev[6], u
 /* the copies GetPrvOpBdrys 0x18010dc40 gives the next new op after the ops OPS (in list order) made in this session: the mcam_saveops.c chain
    (lm_prev / lm_broken) run ahead of the save - each new lathe misc op's components after its moves (chain_step) from the previous one's,
    the first from the file's. Stored ops (file_op_id > 0) and non-lathe ops are skipped (they come before the new ones in the save /
-   have no lathe boundaries). *HAVE 0 = the file's (no new misc op, or the chain broken: a new non-misc lathe op, whose copies -
-   UpdateOpStock - are NOT DECODED, or a misc op refused; WARN says which). *NNEW = the new ops counted (the save's ids follow them) */
+   have no lathe boundaries). *HAVE 0 = the file's (no new lathe op, or the chain broken: a cutting op without its stock after
+   (CamOp.lb), or a misc op refused; WARN says which). *NNEW = the new ops counted (the save's ids follow them) */
 int lmisc_chain(const McamFile *f, const CamOp *const *ops, int n, int32_t first_id, uint8_t *prev[6], uint32_t prevn[6], int *have, int *nnew,
                 char *warn, size_t warnn) {
     *have = 0; *nnew = 0; if (warn && warnn) warn[0] = 0;
@@ -1156,8 +1156,9 @@ int lmisc_chain(const McamFile *f, const CamOp *const *ops, int n, int32_t first
         if (!c || c->p.file_op_id > 0) continue;
         (*nnew)++;
         if (broken || c->p.type != CAM_LFACE || !c->p.lf_new) continue;
-        if (!lmisc_is_lathe(c->p.lf_opcode)) {
-            broken = 1; if (warn) snprintf(warn, warnn, "the components are the part's, not those after %s (its stock-after copies, UpdateOpStock, are NOT DECODED)", cam_op_label(c));
+        if (!lmisc_is_lathe(c->p.lf_opcode)) {                  /* a cutting op: the components after its moves (CamOp.lb) */
+            if (c->lb[0] || c->lb[1]) { for (int s = 0; s < 6; s++) { free(prev[s]); prev[s] = NULL; prevn[s] = 0; if (c->lb[s]) { prev[s] = malloc(c->lbn[s]); memcpy(prev[s], c->lb[s], c->lbn[s]); prevn[s] = c->lbn[s]; } } *have = 1; continue; }
+            broken = 1; if (warn) snprintf(warn, warnn, "the components are the part's, not those after %s (the stock after it was not computed)", cam_op_label(c));
             continue;
         }
         uint8_t *r2 = NULL; char e2[400] = "";
@@ -1200,6 +1201,10 @@ int lmisc_gen(const McamFile *f, CamOp *op) {
     double setup[3];
     if (ok) ok = setup_stock_size(f, rec + LFN_OP, setup, &nsi, e, sizeof e);
     g_prev = NULL; g_prevn = NULL;
+    cam_lathe_lb_free(op); op->lrec_n = 0;
+    if (ok && chain_step(f, rec, prev, prevn, &have, (char[200]){ 0 }, 200)) {   /* the components after it, for the next lathe op (cui_ops.c lathe_op_place) */
+        for (int s = 0; s < 6; s++) { op->lb[s] = prev[s]; op->lbn[s] = prevn[s]; prev[s] = NULL; prevn[s] = 0; }
+        memcpy(op->lrec, rec, sizeof op->lrec); op->lrec_n = sizeof op->lrec; }
     lmisc_chain_free(prev, prevn);
     free(rec);
     if (!ok) { snprintf(op->error, sizeof op->error, "%s", e); return 0; }

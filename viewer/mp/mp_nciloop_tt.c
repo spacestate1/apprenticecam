@@ -563,8 +563,15 @@ static int wrtt(Nci *N, int cmdvar)
                 break;
             }
             case 0x53: break;                            /* rd83: NOT DECODED (bdrl_* fields) */
-            case 200: case 0xc9:
-                if (g == 0xc9 && bvar4) done = 1;        /* rd200 / rd201 (lathe thread): NOT DECODED */
+            case 200: rd200(N, p); break;                /* wrtt @1800cd4b0 l.17353-17373 */
+            case 0xc9:
+                rd201(N, p);
+                if (bvar4) { done = 1; break; }
+                if (pass == 0) {
+                    set_min_max(N, V("thdx1$"), 0.0, V("thdz1$"), mx, mn);
+                    set_min_max(N, V("thdx2$"), 0.0, V("thdz1$"), mx, mn);
+                    set_min_max(N, V("thdx3$"), 0.0, V("thdz2$"), mx, mn);
+                }
                 break;
             case 900: case 901: case 902: case 903: case 904: case 905:
                 rd_simple(N, g, p);

@@ -113,6 +113,12 @@ static void constr_ns_arc(P2 p1, P2 p2, P2 c, int cw, double tolp, double *A, in
     if (TWO_PI < A[4]) { *ok = 0; return; }
     if (cw) { A[3] = A[4] + A[3]; A[4] = -A[4]; }
 }
+/* constr_ns_arc for the other lathe files: A = cx cy r start sweep; returns ok */
+int ltc_constr_ns_arc(const double p1[2], const double p2[2], const double c[2], int cw, double tolp, double tol, double A[5]) {
+    int ok = 0; g_tol = tol;
+    constr_ns_arc((P2){ p1[0], p1[1] }, (P2){ p2[0], p2[1] }, (P2){ c[0], c[1] }, cw, tolp, A, &ok);
+    return ok;
+}
 /* ofs_gt mccore 0x180169a90: a line moved by d to side s (l_offset 0x1804b3980 towards the point start + s (dy, -dx); proj_pt_ln is the foot of the
    perpendicular [U: proj_pt_ln not dumped, used as named]); an arc's radius changed by d s (negated for a CW arc), ok = (new radius >= nc_tol) */
 static void ofs_gt(Gt *g, double d, double s, int *ok) {

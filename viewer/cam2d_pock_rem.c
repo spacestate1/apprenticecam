@@ -369,6 +369,8 @@ static int pk_rem_gen(const McamFile *f, CamOp *op, MB *b, double minfil, double
         { double w = (ymax - ymin) * 0.5714285714285714; ymin -= w; ymax += w; }
         RmB *chains = pk_rem_list(&cp);
         RmMap cut, reach, rest2; memset(&cut, 0, sizeof cut); memset(&reach, 0, sizeof reach); memset(&rest2, 0, sizeof rest2);
+        if (rm_map_init(&cut, ymin, ymax, cell)) { snprintf(err, errn, "pocket Remachining: " RM_MAP_REFUSED, ymin, ymax, cell); rm_b_free_list(&chains); gls_free(&cp); fail = 1; break; }
+        rm_map_free(&cut);
         if (src < 2) {                                          /* FUN_1801ebc60 (source, ymin, ymax, cell, 1, -1, -1, depth, 0.0, map), disassembly 0x1801ec5dc-0x1801ec61c */
             rm_map_init(&cut, ymin, ymax, cell);
             if (!rm_prev_cut(f, op, src, depth0, &cut, 1, err, errn)) { rm_map_free(&cut); rm_b_free_list(&chains); gls_free(&cp); fail = 1; break; }

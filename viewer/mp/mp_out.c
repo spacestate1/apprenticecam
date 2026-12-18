@@ -151,10 +151,121 @@ static FILE *stream_for(MpRun *r, int *which)
     int so = (int)getv(r, "subout$");
     *which = so;
     if (so >= 1 && so <= 4) {
-        if (!r->sub[so]) r->sub[so] = tmpfile();   /* CPostSubFiles::NewSubAuxExtLcc (ours: temporary file) */
+        if (!r->sub[so]) {
+            /* CPostSubFiles::NewSubAuxExtLcc @18014fdc0 (ours: a temporary file): subprg$ / auxprg$ / extprg$ / lccprg$
+               2 opens the file with modeNoTruncate (0xb002) and seeks to its end, else creates it empty (0x9002) */
+            static const char *const prg[] = {"", "subprg$", "auxprg$", "extprg$", "lccprg$"};
+            r->sub[so] = tmpfile();
+            if (r->sub[so] && getv(r, prg[so]) == 2.0 && r->subdone[so]) fwrite(r->subdone[so], 1, r->subdone_n[so], r->sub[so]);
+            free(r->subdone[so]); r->subdone[so] = NULL; r->subdone_n[so] = 0;
+        }
         return r->sub[so];
     }
     return r->nc;
+}
+/* fclose("file") on a sub / aux / ext / lcc stream (mp_eval_fn.c h_file; which 1..4): the CFile is closed, its text
+   kept (ours, in memory) for rbuf / merge / remove. The NC stream (0) is not closed here. */
+int mp_out_close_stream(MpRun *r, int which)
+{
+    if (which < 1 || which > 4 || !r->sub[which]) return 0;
+    FILE *f = r->sub[which];
+    fflush(f); long n = ftell(f); rewind(f);
+    free(r->subdone[which]);
+    r->subdone[which] = malloc(n > 0 ? (size_t)n + 1 : 1); r->subdone_n[which] = 0;
+    if (n > 0) r->subdone_n[which] = fread(r->subdone[which], 1, (size_t)n, f);
+    r->subdone[which][r->subdone_n[which]] = 0;
+    fclose(f); r->sub[which] = NULL;
+    return 1;
+}
+static const char *sval(MpRun *r, const char *name)
+{
+    int i = mp_find_str_p(r->p, name);
+    return i >= 0 && i < r->nstrs && r->strs[i].val ? r->strs[i].val : "";
+}
+static void upcase_s(char *s) { for (; *s; s++) if (*s >= 'a' && *s <= 'z') *s -= 32; }
+/* the sub / aux / ext / lcc stream whose snameXX$ + sextXX$ holds the base name of PATH (the fclose rule of
+   mp_eval_fn.c: CString::Find of the upper-case name); 0 none */
+int mp_out_stream_of_path(MpRun *r, const char *path)
+{
+    const char *base = strrchr(path, '/'), *b2 = strrchr(path, '\\');
+    if (b2 && (!base || b2 > base)) base = b2;
+    base = base ? base + 1 : path;
+    if (!base[0]) return 0;
+    char nm[512]; snprintf(nm, sizeof nm, "%s", base); upcase_s(nm);
+    static const char *const pairs[5][2] = { {"", ""}, {"snamesub$", "sextsub$"}, {"snameaux$", "sextaux$"},
+                                             {"snameext$", "sextext$"}, {"snamelcc$", "sextlcc$"} };
+    for (int w = 1; w <= 4; w++) {
+        char cand[1024]; snprintf(cand, sizeof cand, "%s%s", sval(r, pairs[w][0]), sval(r, pairs[w][1])); upcase_s(cand);
+        if (strstr(cand, nm)) return w;
+    }
+    return 0;
+}
+/* remove("file") of a closed sub / aux / ext / lcc stream: its text is dropped (ours: the file is not on disk).
+   returns -1 when PATH is not such a stream */
+int mp_out_remove_stream(MpRun *r, const char *path)
+{
+    int w = mp_out_stream_of_path(r, path);
+    if (!w || (!r->subdone[w] && !r->sub[w])) return -1;
+    if (r->sub[w]) { fclose(r->sub[w]); r->sub[w] = NULL; }
+    free(r->subdone[w]); r->subdone[w] = NULL; r->subdone_n[w] = 0;
+    return 1;
+}
+/* CPostRunBuffers::OpenBufferFile @180113e10 -> ConvertTextToBinaryBuffer @1801134a0 (fbuf read flag): the file is
+   sbufnameN$ (empty: spathnci$ + snamenci$ + ".txN", ".tx0" for 10); each line (CStdioFile::ReadString, 0x400) with
+   CR / LF stripped is one record: a string buffer pads / cuts it to the record size (cut: message 0x2712 flag 0x200),
+   a number buffer sscanf's up to 50 numbers and keeps the record size of them. Ours: a closed sub / aux / ext / lcc
+   stream of this run is read from memory; any other file from disk (read only). 0 = the file cannot be opened. */
+int mp_buf_text_in(MpRun *r, int b)
+{
+    char nm[32]; snprintf(nm, sizeof nm, "sbufname%d$", b);
+    char path[2048]; snprintf(path, sizeof path, "%s", sval(r, nm));
+    if (!path[0]) snprintf(path, sizeof path, "%s%s.tx%d", sval(r, "spathnci$"), sval(r, "snamenci$"), b % 10);
+    const MpFbufDef *d = NULL;
+    for (int i = 0; i < r->p->nfbufs; i++) if (r->p->fbufs[i].num == b) { d = &r->p->fbufs[i]; break; }
+    if (!d) return 0;
+    int size = (short)(int)d->p[1];
+    int isstr = d->p[3] != 0 || d->str;
+    char *text = NULL; size_t n = 0;
+    int w = mp_out_stream_of_path(r, path);
+    if (w && r->subdone[w]) { text = malloc(r->subdone_n[w] + 1); memcpy(text, r->subdone[w], r->subdone_n[w]); n = r->subdone_n[w]; }
+    else if (w && r->sub[w]) {
+        FILE *f = r->sub[w]; fflush(f); long e = ftell(f); rewind(f);
+        text = malloc(e > 0 ? (size_t)e + 1 : 1); n = e > 0 ? fread(text, 1, (size_t)e, f) : 0; fseek(f, e, SEEK_SET);
+    } else {
+        FILE *f = fopen(path, "rb");
+        if (!f) { mp_rt_error(r, 0, "buffer %d: cannot open %s (CPostMessages 0x2712)", b, path); return 0; }
+        fseek(f, 0, SEEK_END); long e = ftell(f); rewind(f);
+        text = malloc(e > 0 ? (size_t)e + 1 : 1); n = e > 0 ? fread(text, 1, (size_t)e, f) : 0; fclose(f);
+    }
+    text[n] = 0;
+    for (char *ln = text; *ln;) {
+        char *nl = strchr(ln, '\n'); size_t L = nl ? (size_t)(nl - ln) : strlen(ln);
+        char line[0x400]; if (L > sizeof line - 1) L = sizeof line - 1;
+        memcpy(line, ln, L); line[L] = 0;
+        while (L && (line[L - 1] == '\r' || line[L - 1] == '\n')) line[--L] = 0;
+        if (isstr) {
+            if ((int)L >= size) { mp_rt_error(r, 0, "buffer %d: line longer than the record (CPostMessages 0x2712 0x200)", b); line[size > 0 ? size : 0] = 0; }
+            if (r->buf[b].cs <= r->buf[b].ns) { r->buf[b].cs = r->buf[b].ns + 16; r->buf[b].s = realloc(r->buf[b].s, r->buf[b].cs * sizeof(char *)); }
+            r->buf[b].s[r->buf[b].ns++] = strdup(line);
+        } else {
+            double v[50] = {0};
+            sscanf(line, "%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf "
+                         "%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf",
+                   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &v[12], &v[13], &v[14],
+                   &v[15], &v[16], &v[17], &v[18], &v[19], &v[20], &v[21], &v[22], &v[23], &v[24], &v[25], &v[26], &v[27],
+                   &v[28], &v[29], &v[30], &v[31], &v[32], &v[33], &v[34], &v[35], &v[36], &v[37], &v[38], &v[39], &v[40],
+                   &v[41], &v[42], &v[43], &v[44], &v[45], &v[46], &v[47], &v[48], &v[49]);
+            MpDbuf *db = &r->buf[b].num;
+            for (int k = 0; k < size && k < 50; k++) {
+                if (db->n >= db->cap) { db->cap = db->cap ? db->cap * 2 : 64; db->v = realloc(db->v, db->cap * sizeof(double)); }
+                db->v[db->n++] = v[k];
+            }
+        }
+        if (!nl) break;
+        ln = nl + 1;
+    }
+    free(text);
+    return 1;
 }
 void mp_out_raw(MpRun *r, const char *s)
 {
@@ -245,6 +356,10 @@ static int command_var(MpRun *r, int var, char *out, size_t n)
     for (int i = 0; i < 4; i++) {
         if (!strcmp(nm, mrg[i])) {         /* CPostSubFiles::MergeToNcSubAuxExtLcc: copy the file into the current stream */
             FILE *src = r->sub[i + 1];
+            if (!src && r->subdone[i + 1]) {       /* a file closed by fclose(): its text (ours, kept in memory) */
+                int which; FILE *dst = stream_for(r, &which);
+                if (dst) fwrite(r->subdone[i + 1], 1, r->subdone_n[i + 1], dst);
+            }
             if (src) {
                 fflush(src); long end = ftell(src); rewind(src);
                 char b[4096]; long left = end;

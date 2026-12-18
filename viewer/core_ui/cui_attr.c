@@ -43,6 +43,14 @@ static void attr_put(const AttrVal *v) {
     }
     if (e->type == E_DIM) dim_attr_put((int)(e - F.ents));  /* the D_ID record's header (cui_dim.c) */
 }
+/* a project's ENTATTR line (cui_doc.c): part entity I with the values it had (FL 1 attributes, 2 blank, 4 a surface whose record the project's
+   SURFEDIT already rewrote: only what is shown) */
+void attr_project_apply(int i, int fl, int color, int level, int ln, int pt, double w, int blanked) {
+    Ent *e = &F.ents[i];
+    if (fl & 5) { AttrVal v = { i, color, level, ln, pt, w }; int was = e->attr_edited; attr_put(&v); if (!(fl & 1)) e->attr_edited = was; }
+    if (fl & 6) { mcam_ent_blank(&F, i, blanked); if (fl & 2) e->blank_edited = 1;
+        if (e->type == E_SURF && e->srf >= 0 && e->srf < F.nsurfs) F.surfs[e->srf].blanked = blanked; }
+}
 void attr_undo_apply(void *p, int undo) {
     AttrUndo *u = p; if (!u) return;
     for (int k = 0; k < u->n; k++) attr_put(undo ? &u->a[k] : &u->b[k]);

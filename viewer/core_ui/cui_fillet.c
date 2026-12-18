@@ -16,6 +16,7 @@
 #include "sld_ops.h"
 int pe_fl_apply_cb(int commit, int (*fill)(SldOp *op, char *why, size_t wn), char *why, size_t wn);   /* cui_pedit.c */
 int pe_read_stored_op(int si, int k, SldOp *op, char *why, size_t wn);
+int pe_bool_tools(const SldOp *op, OcsBody **tb, int max, int *nt, char *why, size_t wn);   /* cui_pedit.c */
 #include "../mcsrfcrv.h"
 #include "../mcsurf.h"
 
@@ -278,7 +279,7 @@ int fil_apply(Body **bs, int *nb, ExFeat *f, ExErr *e) {
                539 / 553 / 554); when the decoded boolean fails where it did not, its result is kept with the op unnamed (saved as a brick) */
             int64_t te[256]; for (int k = 0; k < nT; k++) te[k] = (int64_t)SLD_TOOL_TOKEN(ti[k]);
             OcsBody *o2 = NULL; char e2[300] = "";
-            if (ocs_boolean_replay(ob, tl, te, nT, bl_optype(q->overflow), &o2, e2, sizeof e2)) { ocs_unref(out); out = o2; }
+            if (ocs_boolean_replay(ob, tl, te, nT, 0, bl_optype(q->overflow), &o2, e2, sizeof e2)) { ocs_unref(out); out = o2; }
             else { ex_log("boolean (decoded names): %s", e2); char w[360]; snprintf(w, sizeof w, "the Boolean's decoded names (ocs_boolean_replay: %s)", e2); ocs_op_unname(out, ocs_nops(out) - 1, w); }
         }
         int tag = feat_tag(f);
@@ -531,15 +532,47 @@ void fl_edit(int fi) {
    fl_edit (SldFilletOp / SldChamferOp slot 27 -> SolidConstantFilletWithUI / the chamfer command): the op's P and name, its picks resolved on
    the body before the op (here: the stored history replayed up to it, cui_pedit.c pe_body_before) from the stored record ids + box centres
    (FUN_180269310 = sld_names_of_id_pt; entries that do not resolve are dropped, FUN_180276390) */
+static char pe_pat_nm[64][64];                       /* a stored Pattern's list: the names of the ops it repeats */
+static int pe_dr_ref0 = -1;                          /* a stored Draft to Face op's reference face on the body before it (pe_fill: a new one picked) */
 static FilSess pe_fl_o; static int pe_fl_cham; static struct SldNames *pe_N;   /* the replay before the op (names / box centres of new picks, SPE-3) */
 static Body *pe_bodies; static int npe_bodies;        /* a part solid's op (fl_edit_part): its body before the op */
 static Body *pe_bodies_set(OcsBody *b);
+static int find_pick(int kind, int body, int idx);
 static int pe_fl_picks(int *whole, int *na, uint64_t *ida, double (*pta)[3], int *nb, uint64_t *idb, double (*ptb)[3], char *why, size_t wn);
 /* SPE-3 (2): the panel's values (and picks / items when they changed) into the stored op (pe_fl_apply_cb) - the fields sld_fillet / sld_chamfer /
    sld_face_face_fillet store (formats/solid_fillet.md 6 / 12 / 13, solid_chamfer.md 1; cui_sldsave.c writes the same for a new op) */
+#define PE_NBSI 256
+static int pe_bsi[PE_NBSI + 1];                       /* a stored Boolean's edit: the part solid of pe_bodies[i] (1 ..), -1 none */
+/* Add Selection / Reselect All of a stored Boolean's tool bodies (FUN_1801a1980's pick, sld 935: any body): the part's other solids can be picked too */
+static void pe_bool_cands(void) {
+    for (int q = 0; q < F.nsolids; q++) { int have = 0; for (int i = 1; i < npe_bodies && i <= PE_NBSI; i++) have |= pe_bsi[i] == q;
+        if (have || npe_bodies > PE_NBSI || !pe_tool_cand(ex_pe_si, q)) continue;
+        char e[200]; const Solid *S = &F.solids[q]; OcsBody *b = ocs_from_xt(S->xt, S->xt_size, feat_xt_scale(), e, sizeof e); if (!b) continue;
+        pe_bodies = realloc(pe_bodies, sizeof(Body) * (size_t)(npe_bodies + 1)); pe_bodies[npe_bodies] = body_of_occ(b, "Solid"); pe_bsi[npe_bodies++] = q; }
+}
 static int pe_fill(SldOp *op, char *why, size_t wn) {
     int newpk = fl_sel_changed;
-    if (op->cls == SLD_CLS_CHAMFER) { SldChamP cp; sld_champ_get(op->FP, &cp); cp.type = fl_cham - 1; cp.d1 = fl_p.radius; cp.d2 = fl_p.d2; cp.b18 = fl_p.mitered; cp.b19 = fl_p.propagate; sld_champ_put(op->FP, &cp); }
+    if (op->cls == SLD_CLS_BOOL) {                       /* SldBooleanOp slot 27 FUN_180276e70 -> SolidBooleanWithUI(bodies, type, ..): the op's type 0xb / 0xc / 0xd from the panel; its tool list (op+0x98) */
+        int nt = 0; uint64_t *t = calloc((size_t)fl_npk[0] + 1, 8); for (int i = 0; i < fl_npk[0]; i++) { int b = fl_pk[0][i].body; if (b >= 1 && b <= PE_NBSI && pe_bsi[b] >= 0) t[nt++] = pe_eptr_of(pe_bsi[b]); }
+        if (!nt || nt != fl_npk[0]) { free(t); snprintf(why, wn, "a tool body of the list is not a solid of the part"); return 0; }
+        free(op->tool); op->tool = t; op->ntool = nt;         /* the list (op+0x90 / +0x98) as FUN_1801a1ed0 stores it on OK (FUN_1802776a0); pe_commit_raw sets the solids' tool flags */
+        if (fl_flip) { snprintf(why, wn, "\"Non-associative\" is not done here for a Boolean stored in the part; switch it off."); return 0; }
+        op->type = bl_optype(fl_p.overflow); snprintf(op->name, sizeof op->name, "%s", fl_name); return 1; }
+    if (op->cls == SLD_CLS_PATTERN) {                    /* SldPatternOp slot 27 FUN_180283f70 -> SolidPatternWithUI(op+0xf0 = P, name, .., op+0x198 the ops, op+0x1a8 the removed instances, ..) */
+        /* the list of operations stays as stored: Add Selection / Reselect All are greyed in modify mode (BAML IsEnabled = !ModifyParams), the app's OK does
+           nothing to it there (FUN_1801b15c0 at 0x1801b1878) and FUN_180283f70 drops it; FUN_180284dc0 (op+0x198) is called for a new op only (sld_pattern) */
+        int32_t ni = (int32_t)fl_pat[0]; int fg = (int)fl_pat[6]; memcpy(op->PT + 0x68, &ni, 4); memcpy(op->PT + 0x58, &fl_pat[1], 16); memcpy(op->PT + 0x70, &fl_pat[3], 8);
+        op->PT[0x78] = fl_pat[4] != 0; op->PT[0x79] = (fg >> 1) & 1; op->PT[0x7a] = fg & 1;
+        snprintf(op->name, sizeof op->name, "%s", fl_name); return 1; }
+    if (strcmp(op->name, fl_name)) snprintf(op->name, sizeof op->name, "%s", fl_name);   /* every slot 27 stores the panel's name afterwards (FUN_180265610) */
+    if (op->cls == SLD_CLS_SHELL) {                      /* SldShellOp slot 27 FUN_180289d20: SolidShellWithUI(bodies, faces, op+0xf0 = P, name), then list A from the faces, op+0x90 = a body was picked */
+        SldShellP sp; sld_shellp_get(op->FP, &sp); sp.dir = fl_p.overflow; sp.t1 = fl_p.radius; sp.t2 = fl_p.d2; sld_shellp_put(op->FP, &sp); }
+    else if (op->cls == SLD_CLS_DRAFT) {                 /* SldDraftFaceOp slot 27 FUN_180279eb0: SolidDraftWithUI(.., op+0xf0 = P, ..), the reference face appended to list A last (type 0), list B = type 2's edges */
+        SldDraftP d0, d; memset(&d0, 0, sizeof d0); sld_draftp_get(op->TP, &d0); d = d0; d.angle = fl_p.radius; d.propagate = fl_p.propagate; d.reverse = fl_flip;
+        for (int k = 0; k < 3; k++) { d.dir[k] = dr_dpl[k]; d.org[k] = dr_dpl[3 + k]; d.nrm[k] = dr_dpl[6 + k]; d.xax[k] = dr_dpl[9 + k]; }
+        if (memcmp(&d, &d0, sizeof d)) sld_draftp_put(op->TP, &d);
+        if (!fl_sub && dr_have_ref && dr_ref.idx != pe_dr_ref0) newpk = 1; }
+    else if (op->cls == SLD_CLS_CHAMFER) { SldChamP cp; sld_champ_get(op->FP, &cp); cp.type = fl_cham - 1; cp.d1 = fl_p.radius; cp.d2 = fl_p.d2; cp.b18 = fl_p.mitered; cp.b19 = fl_p.propagate; sld_champ_put(op->FP, &cp); }
     else if (op->cls == SLD_CLS_FXF) { SldFxfP xp; sld_fxfp_get(op->XP, &xp); xp.type = fx_type; xp.hold = fx_hold; xp.radius = fl_p.radius; xp.width = fx_width; xp.ratio = fx_ratio;
         xp.propagate = fl_p.propagate; xp.curv = fx_curv; sld_fxfp_put(op->XP, &xp); op->xhelp = fx_help ? 1 : 0; memcpy(op->xhp, fx_hp, sizeof op->xhp); }
     else { SldFilP fp; sld_filp_get(op->FP, &fp); if (fl_cham == FL_VAR) fp.type = vr_flow ? 2 : 1; fp.radius = fl_p.radius; fp.overflow = fl_p.overflow; fp.mitered = fl_p.mitered; fp.propagate = fl_p.propagate; sld_filp_put(op->FP, &fp); }
@@ -551,6 +584,11 @@ static int pe_fill(SldOp *op, char *why, size_t wn) {
                 uint64_t id = sld_names_id(pe_N, 0, q->idx, w, sizeof w); if (!id) { snprintf(why, wn, "a picked face has no name of its own: %s", w); return 0; }
                 ida[na] = id; sld_names_center(pe_N, 0, q->idx, pta[na]); na++; }
             op->xn1 = fl_npk[1]; whole = 0;
+        }
+        if (op->cls == SLD_CLS_DRAFT && !fl_sub) {       /* Draft to Face: the reference face last (FUN_180279eb0: FUN_1800312c0(list, n, ref) before FUN_180275970) */
+            char w[300] = ""; uint64_t id = dr_have_ref ? sld_names_id(pe_N, 0, dr_ref.idx, w, sizeof w) : 0;
+            if (!id) { snprintf(why, wn, "the reference face has no name of its own: %s", w); return 0; }
+            ida[na] = id; sld_names_center(pe_N, 0, dr_ref.idx, pta[na]); na++;
         }
         free(op->ida); free(op->pta); free(op->idb); free(op->ptb); free(op->bfl);
         op->ex90 = whole ? 1 : 0;
@@ -595,6 +633,13 @@ int fl_edit_part(int si, int k, char *why, size_t wn) {
     if (!b) { free(ida); free(pta); free(idb); free(ptb); return 0; }
     geo_end(); cam_mode = 0; show_params = 0; cam_clear_selection();
     bodies_free(&pe_bodies, &npe_bodies); pe_bodies_set(b);
+    if (cham == FL_BOOL) {                               /* the tool solids, made again from their own histories (FUN_180276e70: mc_recreate_tool per tool) */
+        SldOp bo; OcsBody *tb[256]; int nt = 0;
+        if (!pe_read_stored_op(si, k, &bo, why, wn)) { free(ida); free(pta); free(idb); free(ptb); sld_names_free(N); return 0; }
+        int ok = pe_bool_tools(&bo, tb, 256, &nt, why, wn); sld_op_free(&bo);
+        SldOp b2; if (ok && pe_read_stored_op(si, k, &b2, why, wn)) { for (int i = 0; i <= PE_NBSI; i++) pe_bsi[i] = -1; for (int i = 0; i < b2.ntool && i < PE_NBSI; i++) pe_bsi[i + 1] = pe_solid_of(b2.tool[i]); sld_op_free(&b2); }
+        if (ok) { pe_bodies = realloc(pe_bodies, sizeof(Body) * (size_t)(nt + 1)); for (int i = 0; i < nt; i++) pe_bodies[i + 1] = body_of_occ(tb[i], "Solid"); npe_bodies = nt + 1; }
+        else { free(ida); free(pta); free(idb); free(ptb); sld_names_free(N); bodies_free(&pe_bodies, &npe_bodies); return 0; } }
     fl_edit_idx = FL_PE_IDX; fl_cham = cham; fl_flip = 0; bl_target = -1; bl_stage = 1; fl_sub = 0;
     fl_p.radius = radius; fl_p.d2 = d2; fl_p.overflow = overflow; fl_p.mitered = mitered; fl_p.propagate = propagate;
     pe_fl_o = fl_p; pe_fl_cham = cham;
@@ -606,16 +651,26 @@ int fl_edit_part(int si, int k, char *why, size_t wn) {
        the hold lines, P 0x28 + the help point, formats/solid_fillet.md 12 / 13) */
     SldOp sop; int have = pe_read_stored_op(si, k, &sop, why, wn);
     if (!have) { free(ida); free(pta); free(idb); free(ptb); sld_names_free(N); return 0; }
-    int fxf = sop.cls == SLD_CLS_FXF, var = 0;
+    if (sop.cls == SLD_CLS_PATTERN) for (int i = 0; i < sop.npf && i < 64; i++) {   /* the list = the ops it repeats (op+0x198), by name */
+        const Solid *S = &F.solids[si]; const char *nm = ""; for (int q = 0; q < S->nops; q++) if ((int32_t)S->ops[q].id == sop.pf[i]) nm = S->ops[q].name[0] ? S->ops[q].name : S->ops[q].type >= 0 && S->ops[q].type < 32 ? SLD_OPNAME[S->ops[q].type] : "";
+        snprintf(pe_pat_nm[i], sizeof pe_pat_nm[i], "%s", nm); FlPick *p = &fl_pk[0][fl_npk[0]++]; memset(p, 0, sizeof *p); p->body = i + 1; p->idx = -1; p->rec = -1; }
+    int fxf = sop.cls == SLD_CLS_FXF, var = 0, drf = -1;   /* drf: list A's entry that is the Draft to Face's reference face (the last) */
+    dr_have_ref = 0; dr_pickref = 0; dr_stage = 0; pe_dr_ref0 = -1;
+    if (sop.cls == SLD_CLS_DRAFT) {                          /* P as FUN_180279eb0 hands it to SolidDraftWithUI: the angle in degrees, the direction, the plane, +0x70 / +0x71 */
+        SldDraftP d; sld_draftp_get(sop.TP, &d); fl_sub = d.type; fl_flip = d.reverse;
+        for (int k2 = 0; k2 < 3; k2++) { dr_dpl[k2] = d.dir[k2]; dr_dpl[3 + k2] = d.org[k2]; dr_dpl[6 + k2] = d.nrm[k2]; dr_dpl[9 + k2] = d.xax[k2]; }
+        if (d.type == 0) drf = sop.na - 1; }
     if (fxf) { SldFxfP xp; sld_fxfp_get(sop.XP, &xp); fl_cham = FL_FXF; fx_type = xp.type; fx_hold = xp.hold; fl_p.radius = xp.radius; fx_width = xp.width; fx_ratio = xp.ratio;
                fl_p.propagate = xp.propagate; fx_curv = xp.curv; fx_help = sop.xhelp; memcpy(fx_hp, sop.xhp, sizeof fx_hp); fx_stage = 0; pe_fl_o = fl_p; pe_fl_cham = FL_FXF; }
     else if (sop.cls == SLD_CLS_FILLET) { SldFilP fp; sld_filp_get(sop.FP, &fp); if (fp.type != 0) { var = 1; fl_cham = FL_VAR; vr_flow = fp.type == 2 ? 1 : 0; pe_fl_cham = FL_VAR; } }
     if (var) vr_reset();
+    if (cham == FL_BOOL) { bl_target = 0; for (int i = 1; i < npe_bodies && fl_npk[0] < FL_MAXPICK; i++) { FlPick *p = &fl_pk[0][fl_npk[0]++]; memset(p, 0, sizeof *p); p->body = i; p->idx = -1; p->rec = -1; } whole = 0; }
     if (whole && fl_npk[0] < FL_MAXPICK) { FlPick *p = &fl_pk[0][fl_npk[0]++]; memset(p, 0, sizeof *p); p->body = 0; p->idx = -1; p->rec = -1; }
     for (int t = 0; t < 2; t++) { int n = t ? nb : na; uint64_t *id = t ? idb : ida; double (*pt)[3] = t ? ptb : pta;
         for (int i = 0; i < n; i++) { int kind = -1; char w[200];
             int x = sld_names_of_id_pt(N, id[i], pt[i], &kind, w, sizeof w);
             if (x < 0 || kind != t) continue;                  /* FUN_180276390: an entry that does not resolve is dropped */
+            if (t == 0 && i == drf) { memset(&dr_ref, 0, sizeof dr_ref); dr_ref.body = 0; dr_ref.idx = x; dr_ref.rec = -1; memcpy(dr_ref.pt, pt[i], sizeof dr_ref.pt); dr_have_ref = 1; pe_dr_ref0 = x; continue; }
             int L = fxf && t == 0 && i >= sop.xn1 ? 0 : t + 1; /* Face to Face: selection 2 in fl_pk[0] (as faces) */
             if (fl_npk[L] >= FL_MAXPICK) continue;
             FlPick *p = &fl_pk[L][fl_npk[L]++]; memset(p, 0, sizeof *p); p->body = 0; p->idx = x; p->rec = -1; memcpy(p->pt, pt[i], sizeof p->pt);
@@ -817,9 +872,12 @@ void fl_sel_done(void) {
     fl_phase = 1; fl_prompt(); overlay_dirty = 1;
     ex_log("fillet: panel up (bodies %d faces %d edges %d)", fl_npk[0], fl_npk[1], fl_npk[2]);
 }
+/* a stored Pattern's list: not changed in modify mode (solidscircularpatternmanagerview.baml: Add Selection / Reselect All IsEnabled = !ModifyParams; see pe_fill) */
+int fl_list_fixed(void) { return FL_IS_PAT(fl_cham) && fl_edit_idx == FL_PE_IDX; }
 void fl_add_sel(int all) {                     /* 0x322: Add Selection (0) / Reselect All (1), FUN_1801bd2d0 */
-    if (!fl_mode || fl_phase != 1) return;
+    if (!fl_mode || fl_phase != 1 || fl_list_fixed()) return;
     memcpy(fl_save, fl_pk, sizeof fl_save); memcpy(fl_nsave, fl_npk, sizeof fl_nsave);
+    if (fl_cham == FL_BOOL && fl_edit_idx == FL_PE_IDX) pe_bool_cands();
     if (all) fl_clear_sel();
     if (FL_BL(fl_cham)) bl_stage = 1;
     fl_adding = all ? 2 : 1; fl_phase = 0; fl_prompt(); overlay_dirty = 1;
@@ -847,11 +905,13 @@ int fl_list_n(void) { return fl_npk[0] + fl_npk[1] + fl_npk[2]; }
 void fl_list_item(int i, char *out, size_t n, int *kind, int *k) {
     static const char *nm[3] = { "Body", "Face", "Edge" };      /* sld 686 / 687 / 688 (Boolean: the tool bodies listed by name) */
     int t = 0; while (t < 2 && i >= fl_npk[t]) { i -= fl_npk[t]; t++; }
+    if (FL_IS_PAT(fl_cham) && fl_edit_idx == FL_PE_IDX && t == 0 && i < 64 && fl_pk[0][i].body >= 1 && fl_pk[0][i].body <= 64) { snprintf(out, n, "%s", pe_pat_nm[fl_pk[0][i].body - 1]); *kind = 0; *k = i; return; }
     snprintf(out, n, "%s %d", fl_cham == FL_FXF && t == 0 ? "Face" : nm[t], i + 1); *kind = t; *k = i;
 }
 void fl_list_select(int i, int on) { int t, k; char b[32]; if (i < 0 || i >= fl_list_n()) return; fl_list_item(i, b, sizeof b, &t, &k); fl_lsel[t][k] = on ? 1 : 0; overlay_dirty = 1; }
 int fl_list_selected(int i) { int t, k; char b[32]; if (i < 0 || i >= fl_list_n()) return 0; fl_list_item(i, b, sizeof b, &t, &k); return fl_lsel[t][k]; }
 void fl_remove_sel(void) {                     /* 0x323 per selected entry (FUN_1801bd110) */
+    if (fl_list_fixed()) return;
     for (int t = 0; t < 3; t++) for (int i = fl_npk[t] - 1; i >= 0; i--) if (fl_lsel[t][i]) { del_pick(t, i); fl_sel_changed = 1; }
     if (fl_cham == FL_VAR) vr_sync();     /* FUN_1801c42d0: the edge's item and markers go with it */
     overlay_dirty = 1;

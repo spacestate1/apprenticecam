@@ -67,8 +67,8 @@ ToolWizardDialog::ToolWizardDialog(QWidget *parent) : FloatDlg("Define Tool", pa
     connect(btn_[0], &QPushButton::clicked, this, [this] { act([] { tw_back(); }); });
     connect(btn_[1], &QPushButton::clicked, this, [this] { act([] { tw_next(); }); });
     connect(btn_[2], &QPushButton::clicked, this, [this] { act([] { tw_finish(); }); });   /* Finish: CanFinish = !IsReadOnly; an invalid tool does not disable it */
-    connect(btn_[3], &QPushButton::clicked, this, [this] { act([] { tedit_close(); }); });
-    connect(this, &FloatDlg::closeClicked, this, [this] { act([] { tedit_close(); }); });
+    connect(btn_[3], &QPushButton::clicked, this, [this] { act([] { tw_cancel(); }); });
+    connect(this, &FloatDlg::closeClicked, this, [this] { act([] { tw_cancel(); }); });
     /* ToolWizardWarningView (2.10): StdSizeOverwritingToolGeometry */
     warn_ = mk<QFrame>(b); warn_->setFrameShape(QFrame::Box); warn_->setAutoFillBackground(true); warn_->setGeometry(300, 200, 420, 150); warn_->hide();
     label(warn_, "Tool Manager")->setGeometry(10, 6, 400, 18);

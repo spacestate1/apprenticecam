@@ -29,6 +29,7 @@
 #include <QScrollArea>
 #include <QAction>
 #include <QMenu>
+#include <QScrollBar>
 #include <QApplication>
 extern "C" {
 #include "scene.h"
@@ -116,13 +117,8 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
     /* the right-click (mcamui draw_manager): an op row selects the operation first (a selected one keeps the set), the
        machine / toolpath group rows set the group the Groups items act on (cm_group 2 / 1), Ctrl held shows Solid Drill */
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(tree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pt) {
-        QTreeWidgetItem *it = tree_->itemAt(pt); int op = it ? it->data(0, ROLE_OP).toInt() : -9;
-        setGroupOf(it);
-        if (it && op >= 0) { if (op_selected(op)) msel_owner = op; else msel_owner = -9; sel = op; sim = -1; refresh(); emit selectionChanged(); }
-        cm_ctrl = (QApplication::keyboardModifiers() & Qt::ControlModifier) != 0;
-        popupMenu(tree_->viewport()->mapToGlobal(pt));
-    });
+    connect(tree_, &QTreeWidget::customContextMenuRequested, this, &ToolpathsManager::contextMenuAt);
+    tree_->viewport()->installEventFilter(this);       /* the drags */
     /* the label edit ends (OnEndlabeledit, core_ui ask_end): Enter / the focus leaving = the text, Esc = no change */
     connect(tree_->itemDelegate(), &QAbstractItemDelegate::closeEditor, this, [this](QWidget *ed, QAbstractItemDelegate::EndEditHint hint) {
         if (!ask.act) return;
@@ -132,6 +128,118 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
         emit renamed();
     });
     updateEnabled();
+}
+/* the right-click menu at PT (the tree's viewport) */
+void ToolpathsManager::contextMenuAt(const QPoint &pt) {
+    QTreeWidgetItem *it = tree_->itemAt(pt); int op = it ? it->data(0, ROLE_OP).toInt() : -9;
+    setGroupOf(it);
+    if (it && op >= 0) { if (op_selected(op)) msel_owner = op; else msel_owner = -9; sel = op; sim = -1; refresh(); emit selectionChanged(); }
+    cm_ctrl = (QApplication::keyboardModifiers() & Qt::ControlModifier) != 0;
+    popupMenu(tree_->viewport()->mapToGlobal(pt));
+}
+/* ---- the drags: operations and groups with the left or the right button (core_ui cui_opdrag.c has the rules and the drop; formats/opmanager_menu.md
+   "Drag and drop"). The tree control starts a drag when the mouse leaves the press by the system's drag distance (TVN_BEGINDRAG / TVN_BEGINRDRAG;
+   ours: QApplication::startDragDistance); then every move looks for a row that takes the drop (COpMgrTree::OnMouseMove @1803619c0) and the
+   button's release drops (OnLButtonUp @1803618a0 = OnRButtonUp). A right press opens its menu on the release, when it was no drag (NM_RCLICK) */
+static bool dragRow(QTreeWidgetItem *it, int *kind, int *op, int *gid) {
+    int r = it ? it->data(0, ROLE_OP).toInt() : -9; *op = -1; *gid = 0;
+    if (r >= 0) { *kind = OPDRAG_OP; *op = r; return true; }
+    if (r == -1 || r == -32) *kind = OPDRAG_TPG;
+    else if (it && !it->parent() && (r == -2 || r == -30)) *kind = OPDRAG_MACH;
+    else return false;
+    *gid = it->data(0, ROLE_GRP).toInt();
+    return true;
+}
+bool ToolpathsManager::eventFilter(QObject *o, QEvent *e) {
+    if (o != tree_->viewport()) return QWidget::eventFilter(o, e);
+    auto *m = static_cast<QMouseEvent *>(e);
+    switch (e->type()) {
+    case QEvent::ContextMenu:                          /* X11 / Wayland send it with the press: the release opens the menu */
+        return static_cast<QContextMenuEvent *>(e)->reason() == QContextMenuEvent::Mouse;
+    case QEvent::MouseButtonPress:
+        if (dragging_) return true;
+        if (m->button() != Qt::LeftButton && m->button() != Qt::RightButton) break;
+        pressBtn_ = m->button(); pressPos_ = m->position().toPoint(); pressItem_ = tree_->itemAt(pressPos_);
+        if (pressBtn_ == Qt::RightButton) { tree_->setFocus(Qt::MouseFocusReason); return true; }
+        break;
+    case QEvent::MouseMove: {
+        if (dragging_) { dragMove(m->position().toPoint()); return true; }
+        if (pressBtn_ == Qt::NoButton || !(m->buttons() & pressBtn_) || !pressItem_) break;
+        int kind, op, gid;
+        if ((m->position().toPoint() - pressPos_).manhattanLength() >= QApplication::startDragDistance() && !ask.act && dragRow(pressItem_, &kind, &op, &gid)
+            && opdrag_begin(kind, op, gid, pressBtn_ == Qt::RightButton)) {
+            editTimer_->stop(); editOp_ = -999;
+            dragging_ = true;
+            /* the drag image (OnBegindrag l.19737..): the row's image and text, several operations image 0x12; no mouse cursor */
+            QTreeWidgetItem *src = opdrag_item() >= 0 ? findRole(tree_, opdrag_item()) : pressItem_; if (!src) src = pressItem_;
+            if (!dragImage_) { dragImage_ = new QLabel(tree_->viewport()); dragImage_->setAttribute(Qt::WA_TransparentForMouseEvents); }
+            QIcon ic = opdrag_count() > 1 ? tvIcon(18) : src->icon(0); QString t = opdrag_count() > 1 ? QString() : src->text(0);
+            QFontMetrics fm(tree_->font()); int h = qMax(16, fm.height());
+            QPixmap pm(18 + fm.horizontalAdvance(t) + 2, h); pm.fill(Qt::transparent);
+            { QPainter p(&pm); p.setOpacity(0.6); p.drawPixmap(0, (h - 16) / 2, ic.pixmap(16, 16)); p.setFont(tree_->font()); p.setPen(tree_->palette().color(QPalette::Text)); p.drawText(QRect(18, 0, pm.width() - 18, h), Qt::AlignVCenter, t); }
+            dragImage_->setPixmap(pm); dragImage_->resize(pm.size());
+            tree_->viewport()->setCursor(Qt::BlankCursor);
+            dragMove(m->position().toPoint());
+        }
+        return true;                                   /* (no rubber-band selection: the tree control has none) */
+    }
+    case QEvent::MouseButtonRelease: {
+        if (dragging_) { if (m->button() == pressBtn_) { pressBtn_ = Qt::NoButton; dragDrop(m->globalPosition().toPoint()); } return true; }
+        bool menu = m->button() == Qt::RightButton && pressBtn_ == Qt::RightButton; QPoint pt = m->position().toPoint();
+        pressBtn_ = Qt::NoButton; pressItem_ = nullptr;
+        if (menu) { contextMenuAt(pt); return true; }
+        break;
+    }
+    default: break;
+    }
+    return QWidget::eventFilter(o, e);
+}
+void ToolpathsManager::dragMove(const QPoint &pt) {
+    QWidget *vp = tree_->viewport(); QTreeWidgetItem *it = vp->rect().contains(pt) ? tree_->itemAt(pt) : nullptr;
+    int kind, op, gid;
+    if (it) {                                          /* a row that takes the drop: highlighted (TVGN_DROPHILITE); over another one the last stays */
+        if (it != dropItem_ && dragRow(it, &kind, &op, &gid) && opdrag_over(kind, op, gid)) {
+            auto paint = [&](QTreeWidgetItem *w, bool on) { filling_ = true; w->setBackground(0, on ? QBrush(tree_->palette().color(QPalette::Highlight)) : QBrush()); w->setForeground(0, on ? QBrush(tree_->palette().color(QPalette::HighlightedText)) : QBrush()); filling_ = false; };
+            if (dropItem_) paint(dropItem_, false);
+            paint(dropItem_ = it, true);
+        }
+    } else {                                           /* outside the tree: it scrolls (l.20594-20671) - 3 steps sideways, the row before the first / after the last shown */
+        QScrollBar *h = tree_->horizontalScrollBar();
+        if (pt.x() >= vp->width()) h->setValue(h->value() + 3 * h->singleStep());
+        else if (pt.x() < 0) h->setValue(h->value() - 3 * h->singleStep());
+        if (pt.y() < 0) { if (QTreeWidgetItem *f = tree_->itemAt(1, 1)) if (QTreeWidgetItem *a = tree_->itemAbove(f)) tree_->scrollToItem(a, QAbstractItemView::EnsureVisible); }
+        else if (pt.y() >= vp->height()) { if (QTreeWidgetItem *l = tree_->itemAt(1, vp->height() - 1)) { QTreeWidgetItem *b = tree_->itemBelow(l); tree_->scrollToItem(b ? b : l, QAbstractItemView::EnsureVisible); } }
+    }
+    dragImage_->move(pt + QPoint(8, 4)); dragImage_->show(); dragImage_->raise();
+}
+void ToolpathsManager::dragDrop(const QPoint &global) {
+    if (dragImage_) dragImage_->hide();
+    tree_->viewport()->unsetCursor();
+    int code = opdrag_release();
+    if (!code) { dragEnd(); return; }
+    if (code != OPDRAG_MENU) { emit dropRun(code); dragEnd(); return; }
+    OpDragItem it[8]; int n = opdrag_menu(it);
+    QMenu *mu = new QMenu(this); mu->setObjectName("opDragMenu"); mu->setAttribute(Qt::WA_DeleteOnClose);
+    for (int k = 0; k < n; k++) {
+        if (!it[k].code && !it[k].text[0]) { mu->addSeparator(); continue; }
+        QAction *a = mu->addAction(QString::fromLatin1(it[k].text)); a->setEnabled(it[k].on != 0);
+        int c = it[k].code; connect(a, &QAction::triggered, this, [this, c] { emit dropRun(c); dragEnd(); });
+    }
+    connect(mu, &QMenu::aboutToHide, this, [this] { QTimer::singleShot(0, this, [this] { if (dragging_) dragEnd(); }); });   /* closed without an answer: code 0 (the hide comes before an item's triggered) */
+    mu->popup(global);
+}
+void ToolpathsManager::dragEnd() { dragging_ = false; pressItem_ = dropItem_ = nullptr; opdrag_end(); refresh(); emit selectionChanged(); }
+void ToolpathsManager::expandRow(const QString &row) { QPoint q; if (rowCentre(row, &q)) if (QTreeWidgetItem *it = tree_->itemAt(tree_->viewport()->mapFrom(window(), q))) it->setExpanded(true); }
+bool ToolpathsManager::rowCentre(const QString &row, QPoint *at) const {
+    int k = row.mid(1).section('.', 0, 0).toInt(), sub = row.section('.', 1, 1).toInt(), n = 0;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        int kind, op, gid; if (!dragRow(*it, &kind, &op, &gid)) continue;
+        if (kind != (row[0] == 'o' ? OPDRAG_OP : row[0] == 'g' ? OPDRAG_TPG : OPDRAG_MACH) || ++n != k) continue;
+        QTreeWidgetItem *w = sub ? (*it)->child(sub - 1) : *it; if (!w) return false;
+        QRect r = tree_->visualItemRect(w); if (r.isEmpty()) return false;
+        *at = tree_->viewport()->mapTo(window(), QPoint(qMin(r.left() + 30, tree_->viewport()->width() - 2), r.center().y())); return true;
+    }
+    return false;
 }
 /* 3585 Rename = TVM_EDITLABEL on the clicked group (formats/opmanager_menu.md; mcamui tree_rename_row) */
 void ToolpathsManager::beginRename(int group) {
@@ -244,6 +352,7 @@ void ToolpathsManager::fillOp(QTreeWidgetItem *opIt, int i) {
 
 void ToolpathsManager::refresh() {
     filling_ = true;
+    pressItem_ = dropItem_ = nullptr;                  /* (the rows are made again) */
     /* the rows' expansion, kept by key (mcamui: mach_open 1, props_open 0, grp_open 1, the ops closed) */
     QHash<QString, bool> was;
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) { QString k = (*it)->data(0, ROLE_KEY).toString(); if (!k.isEmpty()) was.insert(k, (*it)->isExpanded()); }
@@ -355,6 +464,7 @@ SolidsManager::SolidsManager(QWidget *p) : QWidget(p) {
     });
     auto openFlag = [this](QTreeWidgetItem *it, bool on) {
         int kind = it->data(0, ROLE_SMK).toInt(), b = it->data(0, ROLE_SMI).toInt();
+        if (!filling_ && kind == 4 && loaded && (b >> 10) < F.nsolids && (b & 1023) < F.solids[b >> 10].nops) F.solids[b >> 10].ops[b & 1023].f11 = on;   /* an op row with tool solids: kept over the rebuild of the rows */
         if (filling_ || (kind != 1 && kind != 3) || b < 0 || b >= 512) return;
         if (kind == 1) sm_body_open[b] = on; else sm_psolid_open[b] = on;
     };
@@ -386,7 +496,7 @@ SolidsManager::SolidsManager(QWidget *p) : QWidget(p) {
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pt) {
         QTreeWidgetItem *it = tree_->itemAt(pt);
         int k = it ? it->data(0, ROLE_SMK).toInt() : 0;   /* row kinds: 1 body made here, 2 its feature, 3 part solid, 4 its op, 5 its Stop Op, 6 a brick row (TPR-8) */
-        QMenu *m = popupMenu(k == 5 || k == 6 ? 3 : k, k == 2 || k == 4 ? it->data(0, ROLE_SMI).toInt() : -1, tree_->viewport()->mapToGlobal(pt));
+        QMenu *m = popupMenu(k == 5 || k == 6 ? 3 : k, k >= 2 ? it->data(0, ROLE_SMI).toInt() : -1, tree_->viewport()->mapToGlobal(pt));   /* kinds 3 / 5 / 6: the part solid's index (Regen Solid) */
         (void)m;
     });
 }
@@ -429,9 +539,9 @@ void SolidsManager::refresh() {
     sm_init();
     tree_->clear();
     QIcon solid = Icons::icon("#strip:opmanres_BMP_749.png:0");
-    for (int i = 0; loaded && i < F.nsolids; i++) {          /* the part's solids and their history (core_ui sm_psolid_* / sm_pop_*) */
-        if (F.solids[i].deleted) continue;                   /* a deleted part solid (sld_delete drops it; here hidden until Undo: cui_sel.c / Model Prep) */
-        auto *it = new QTreeWidgetItem(tree_, QStringList(QString::fromUtf8(sm_psolid_text(i)))); it->setIcon(0, solid);
+    /* a part solid's row with its history (core_ui sm_psolid_* / sm_pop_*); UNDER: the op row whose tool it is (mc_add_tool_to_dialog), else the tree */
+    std::function<void(int, QTreeWidgetItem *, int)> addPart = [&](int i, QTreeWidgetItem *under, int depth) {
+        auto *it = under ? new QTreeWidgetItem(under, QStringList(QString::fromUtf8(sm_psolid_text(i)))) : new QTreeWidgetItem(tree_, QStringList(QString::fromUtf8(sm_psolid_text(i)))); it->setIcon(0, solid);
         it->setData(0, ROLE_SMK, 3); it->setData(0, ROLE_SMI, i);
         if (sm_sel_kind == 3 && sm_sel_idx == i) it->setSelected(true);
         const Solid *so = &F.solids[i];
@@ -449,6 +559,9 @@ void SolidsManager::refresh() {
                 pt.drawPixmap(0, 0, Icons::icon(QString::fromUtf8(ok)).pixmap(16, 16)); pt.end(); c->setIcon(0, QIcon(base)); } }
             c->setData(0, ROLE_SMK, 4); c->setData(0, ROLE_SMI, key_i);
             if (sel) c->setSelected(true);
+            int ts[64], nt = depth < 8 ? pe_op_tools(i, k, ts, 64) : 0;   /* the tool solids of the op (slot 38) */
+            for (int j = 0; j < nt; j++) addPart(ts[j], c, depth + 1);
+            if (nt) c->setExpanded(so->ops[k].f11 != 0);      /* mc_op_isExpanded: op +0xb */
         }
         for (int k = 0, nb = sm_brick_nrows(i); k < nb; k++) {   /* TPR-8: a brick made here - Body and the toolpath ops Model Prep moved to it (no actions: kind 6) */
             char key[80]; sm_brick_icon(k, 0, key, sizeof key);
@@ -457,7 +570,8 @@ void SolidsManager::refresh() {
             if (k == nb - 1) { auto *s = new QTreeWidgetItem(it, QStringList(QString::fromUtf8(SM_STOP_TEXT))); s->setIcon(0, Icons::icon(QString::fromUtf8(SM_STOP_ICON))); s->setData(0, ROLE_SMK, 6); s->setData(0, ROLE_SMI, i); }
         }
         it->setExpanded(i < 512 && sm_psolid_open[i]);
-    }
+    };
+    for (int i = 0; loaded && i < F.nsolids; i++) if (sm_psolid_top(i)) addPart(i, nullptr, 0);   /* (a deleted part solid - sld_delete drops it - is hidden until Undo; a tool solid is under its op) */
     for (int b = 0; b < nsbodies; b++) {                      /* bodies made here */
         if (!SM_LISTED(&sbodies[b])) continue;                /* a Boolean's tool solid: hidden (sld_solid_is_tool); a deleted solid (sld_delete); a solid whose first op failed at its regeneration stays (solid25.h nobody) */
         auto *it = new QTreeWidgetItem(tree_, QStringList("Solid")); it->setIcon(0, solid);

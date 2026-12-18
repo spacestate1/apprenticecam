@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 #include <strings.h>
 #include "probe_posttool.h"
@@ -72,8 +73,13 @@ int main(int argc, char **argv)
     /* product from the post folder / name when not given (ours) */
     if (env.product < 0) {
         env.product = 0;
+        /* lathe: the post's name or a folder named "lathe" (shared lathe/Posts) - not any path holding the word */
+        const char *bn = strrchr(pst, '/'); bn = bn ? bn + 1 : pst;
+        char dn[600]; snprintf(dn, sizeof dn, "/%s", pst);
+        for (char *c = dn; *c; c++) *c = (char)tolower((unsigned char)*c);
+        int lathe = strcasestr(bn, "lathe") || strcasestr(bn, "MPLFAN") || strstr(dn, "/lathe/");
         if (strcasestr(pst, "router")) env.product = 1;
-        else if (strcasestr(pst, "lathe") || strcasestr(pst, "MPLFAN")) env.product = 2;
+        else if (lathe) env.product = 2;
         else if (strcasestr(pst, "wire") || strcasestr(pst, "MPWFANUC")) env.product = 3;
     }
     if (env.metric < 0) env.metric = 0;

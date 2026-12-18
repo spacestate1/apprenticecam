@@ -201,7 +201,7 @@ cui_modelprep.c's frame (mp_start / picks / dialog 1428 / mp_ok -> mp_replace = 
   the original healed by the Remove path + committed as option 1 (toolpaths re-checked the same way), the feature bodies (Boolean
   differences of the healed body and the original) added as new import-style bricks at the main level / solid colour; Create body adds
   them only. Differences from Parasolid: MF-1..MF-6 (answered). Ctrl matching holes, the other-body message 836 and the set toggle:
-  ported 2026-12-09 (sec. 9.2.6); the double-click feature pick: decoded, NOT PORTED (sec. 9.2.7, MF-7).
+  ported 2026-12-09 (sec. 9.2.6); the double-click feature pick: ported 2026-12-09 (sec. 9.2.7, MF-7).
 
 ### 8.4 Find Features, Optimize, Repair Small Faces (decoded, NOT PORTED - MP-15 / MP-13 / MP-14)
 
@@ -549,6 +549,12 @@ scratch copy mf-remove-create/ff720.txt; r_blend.c 3540-3689 is Ghidra's text of
   smooth (1 degree) edges (MP-6 (b)'s rule); class 0xfa4's surface type is NOT DECODED (between cone and torus): no OCCT face gets it, nor
   0xfa7 (OCCT has no blend surfaces); spheres / cones / others are "other". PK_EDGE_is_smooth: the outward normals at 5 points along the
   edge; PK_FIN_find_surf_parameters: the edge's p-curve on the face at the fin interval's start / middle / end.
+- **A double-click that finds no face (checked 2026-12-17 in the disassembly of FUN_1801eb0e0 / FUN_1801ebdc0):** Mastercam shows nothing. With no
+  boundary loop around the face (FUN_1801eaac0) the empty set goes through FUN_1801ebdc0, which changes nothing and returns 0; when
+  FUN_1801ea8d0 fails (the feature would be the whole body) nothing is called at all. There is no message in either branch, and the double-click's
+  first half has already taken back the single click's face: nothing stays selected. So an outer face of a plain block, or any face of a lone
+  Revolve, gives no feature. Corpus: TUTORIAL #4 PINCH TURN face 4 -> 0 faces; TUTORIAL #1 TURNING TOOLPATHS solid 5 face 4 -> 5 faces (scenes
+  pe2_pinch_modfeat, pe2_tutorial1).
 
 ### 9.3. Find Features (53626, sld_do_feature_detect 0x1801cfc50; r_ff.c 570-1000)
 

@@ -128,7 +128,17 @@ int mdef_a38_params(const uint8_t *e, uint32_t len, uint8_t *p) {
         if (o + F[i].n > len) return 0;
         memcpy(p + F[i].off, e + o, F[i].n); o += F[i].n;
     }
-    return i32(p + 0x230) == i32(e + 0x34);                               /* the own ent idn = the record's (as mdef_a38_uid_off) */
+    if (i32(p + 0x230) != i32(e + 0x34)) return 0;                        /* the own ent idn = the record's (as mdef_a38_uid_off) */
+    /* a turret: CTurretComponent::Serialize 0x1800cedb0 goes on after MdComponent's part; its first eleven members into UParams = Params +0x4a0 (0x1800cfc20).
+       The stream functions: FUN_1800cb110 a double, FUN_1800cb030 an int, FUN_1800caf50 a short */
+    if (tag_skip(e, len, &o, "CTurretComponent")) {
+        static const struct { uint16_t off, n; } T[] = { { 0xb0, 8 }, { 0x18, 8 }, { 0x30, 8 }, { 0x28, 2 }, { 0x20, 8 }, { 0x04, 4 }, { 0x08, 8 }, { 0x14, 4 }, { 0x88, 2 }, { 0x10, 2 }, { 0x00, 4 } };
+        for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+            if (o + T[i].n > len) return 1;
+            memcpy(p + 0x4a0 + T[i].off, e + o, T[i].n); o += T[i].n;
+        }
+    }
+    return 1;
 }
 int mdef_comp_params(const mdef_comp *c, uint8_t *p) {
     if (MDEF_CLASSENT_SUB(c->r->sub)) return mdef_a38_params(c->r->ent, c->r->len, p);

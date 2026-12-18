@@ -133,10 +133,11 @@ int pg_has(const CamParams *p, int s) {
     return 0;
 }
 /* pages this program fills; the others are listed greyed. Every page with a decoded template is shown (pf_dlg, the
-   "template pages" below: live where this program's generators take the value, greyed otherwise); the 2D chamfer
-   contour keeps Depth Cuts and Tabs greyed as before (its generator has no depth / tab steps) */
+   "template pages" below: live where this program's generators take the value, greyed otherwise) */
 int pg_done(const CamParams *p, int s) {
-    if ((s == PG_DEPTH || s == PG_TABS) && p->type == CAM_CONTOUR && p->contour_type == 1) return 0;
+    /* 2D chamfer: Depth Cuts and Tabs as the 2D contour - the contour loop runs the chamfer through calc_depth_cuts (range w / tan a,
+       decomp/mcmill_ctour.c l.1519-1549) and the tab code alike (cam2d.c gen_contour; buckle-v11 / v12 op 21, a chamfer with a tab,
+       NCI-exact) */
     if (pf_dlg(p, s)) return 1;
     switch (s) {
     case PG_TOOL: case PG_CUT: case PG_LINK: case PG_COOL: return 1;
@@ -204,9 +205,11 @@ void hf_from_op(OpHFlags *h, const CamOp *op) {
        the bottom), so hf_apply's depth 0x1a0 = bottom - floor stock agrees with the record's 0x888. Facing (stock-leave 2026-12-10): the
        record's value too, but set_depths does not add it to the depth (opcode 0x66 takes the never-written global DAT_181378c50 = 0,
        cam_fileop.c params_from_record), so hf_apply leaves it out of the depth */
-    {   uint32_t dn = 0; const uint8_t *dr = cam_default_op_record(p->type, mcam_is_metric(&F), &dn);
+    {   uint32_t dn = 0; const uint8_t *dr = cam_default_op_record(cam_base_type(p), mcam_is_metric(&F), &dn);
         if (dr && dn >= 0x888 + 8) { memcpy(&h->fstock, dr + 0x888, 8); if (!isfinite(h->fstock)) h->fstock = 0; } }
     for (int k = 0; k < p->nrpatch; k++) if (p->rpatch[k].off == 0x888 && p->rpatch[k].n == 8) memcpy(&h->fstock, p->rpatch[k].v, 8);
+    if (p->type == CAM_THREAD) { h->thr_clr_on = 1; h->thr_clr = p->clearance; }   /* Thread Mill's clearance has no on switch (0x1230). Until 2026-12-17 the
+                                    dialog of an op made here showed the feed plane there, and OK after any change made that the op's clearance: 50 -> 5 */
     h->bt = p->bt_eff;                                     /* the break through its bottom holds (cui_ops.c / cam_params_from_patches) */
 }
 void rp_put(CamParams *p, int off, const void *v, int n) {      /* as cam_fileop.c rpatch_set, height entries */
@@ -707,7 +710,15 @@ static void hst_style_pick(int sel) {
     static const int T[5] = { CAM_DYNAMIC, CAM_AREA, CAM_DYNCONTOUR, CAM_PEEL, CAM_BLENDMILL };
     CamParams *p = &pending.p;
     if (sel < 0 || sel > 4 || p->type == T[sel]) return;
+    if (p->file_op_id <= 0 && p->src_op_id <= 0) {       /* the op keeps its record: the defaults op it was made from stays its base (hst_base); before 2026-12-17 the
+                                                            pages showed the new style's defaults after OK (Blend Mill 50 %), the toolpath kept the old values (25 %) */
+        if (!p->hst_base) for (int i = 0; i < 5; i++) if (T[i] == p->type) p->hst_base = i + 1;
+        if (p->hst_base == sel + 1) p->hst_base = 0; }
     p->type = T[sel]; cam_mode = p->type;
+    if (p->type == CAM_AREA && !p->am_ok) {              /* the am_* values Area Mill's pages ask for (XY stepover was grey until OK) */
+        uint32_t rn = 0; int st = 0; const uint8_t *r = cam_op_base_record(&F, p, &rn, &st);
+        uint8_t *c = r && rn > 0x1228 ? malloc(rn) : NULL;   /* (with the new style in it) */
+        if (c) { memcpy(c, r, rn); c[0x1228] = 1; cam_area_macro_params(p, c, rn, mcam_is_metric(&F)); free(c); } }
     pp_type_out = p->dyn_outside ? 1 : 0;               /* UpdateExampleBitmap */
     for (int q = 0; q < PG_N; q++) { int dis = pg_has(p, q) && pp_disabled(p, q); if (dis) pp_tstate[q] = 2; else if (pp_tstate[q] == 2) pp_tstate[q] = 0; }
     pp_tstate[PG_TYPE] = 1;                              /* SetPageDataChanged(1) */
@@ -808,7 +819,7 @@ static void pp_cut_page(const PpOps *ops, void *u, CamParams *p) {
         if (p->drill_cycle == 1 || p->drill_cycle == 2) pp_prop(ops, u, "#1st peck", &p->peck, 0, 100, 0.1);
     }
     P_ROW(22, 1);
-    if (t != CAM_DRILL && t != CAM_FACE && t != CAM_THREAD && !(t == CAM_CONTOUR && p->contour_type)) pp_prop(ops, u, "#Stock to leave on walls", &p->stock_xy, -10, 10, 0.05);
+    if (t != CAM_DRILL && t != CAM_FACE && t != CAM_THREAD && !(t == CAM_CONTOUR && p->contour_type && p->contour_type != 1)) pp_prop(ops, u, "#Stock to leave on walls", &p->stock_xy, -10, 10, 0.05);
     if ((t == CAM_CONTOUR && !p->contour_type) || t == CAM_POCKET || t == CAM_SLOT) {
         /* static 2908 beside the walls / floors stock fields: SetStockToLeaveBmp (walls, floors = record 0x888) */
         char nm[40]; snprintf(nm, sizeof nm, "mcmillres_BMPK_%d.png", pp_stock_bmp(p->stock_xy, pp_hf.fstock));
@@ -847,12 +858,12 @@ static void pp_cut_page(const PpOps *ops, void *u, CamParams *p) {
         }
         P_ROW(22, 1);
         if (p->contour_type == 1) {
-            pp_prop(ops, u, "#Chamfer width:", &p->chamfer_w, 0.01, 50, 0.05);
-            pp_prop(ops, u, "#Tip offset:", &p->chamfer_tip, 0, 20, 0.05);
-            pp_prop(ops, u, "#Tool tip diameter:", &p->tip_dia, 0, 50, 0.05);
-            double re, zt; char err[160];
-            if (chamfer_preview(p, &re, &zt, err, sizeof err)) { char l[160]; snprintf(l, sizeof l, "tip at Z%.3f, centre %.3f from the chain", zt, re); ops->label(u, l, 0); }
-            else ops->label(u, err, 1);
+            /* HSTContourChamferPage (FUN_180156aa0 / FUN_180156db0): Width (min nc_tol), Tip offset (min 0) for a pointed tool, Depth
+               (min nc_tol) for ball / bull; no tip diameter edit and no preview (user decision CHAMF-1: as Mastercam) */
+            double nt = mc_systol_units(mcam_is_metric(&F))->nc_tol;
+            pp_prop(ops, u, "#Width:", &p->chamfer_w, nt, 1e6, 0.05);
+            if (p->tool_type == 11 || p->tool_type == 19) pp_prop(ops, u, "#Depth:", &p->chamfer_dep, nt, 1e6, 0.05);
+            else pp_prop(ops, u, "#Tip offset:", &p->chamfer_tip, 0, 1e6, 0.05);
         }
     }
     if (t == CAM_FACE) {
@@ -1081,7 +1092,7 @@ static int pf_off(const PfDef *d) {                       /* the control's recor
 }
 static const uint8_t *pf_src(uint32_t *n) {
     if (pp_rec) { *n = pp_rec_n; return pp_rec; }
-    return cam_default_op_record(pending.p.type, mcam_is_metric(&F), n);
+    return cam_default_op_record(cam_base_type(&pending.p), mcam_is_metric(&F), n);
 }
 static int pf_raw(int off, int n, uint8_t *v) {
     for (int k = pf_ned - 1; k >= 0; k--) if (pf_ed[k].off == off && pf_ed[k].n == n) { memcpy(v, pf_ed[k].v, n); return 1; }
@@ -1554,7 +1565,10 @@ static int pf_bget(const PfDef *d, double *v, int *live) {
     switch (K(d->dlg, d->id)) {
     /* Stock to leave on walls 927 (record 0x2e0, written by mcam_saveops.c from stock_xy): live where the row-laid page had it */
     case K(2938, 927): case K(3025, 927): case K(2940, 927): case K(2942, 927): case K(2944, 927): case K(25592, 927): case K(3205, 927): case K(379, 927): case K(2784, 927): case K(353, 927):
-        *v = p->stock_xy; *live = t != CAM_FACE && !(t == CAM_CONTOUR && p->contour_type); return 1;
+        /* 2D chamfer (contour_type 1): live - the Cut page's enable function FUN_180158ac0 (decomp/mcmill_all.c l.241375-241470)
+           enables / disables 0x4c7 / 0x860 / 0x4ba / 0x4bb only, never 927 (0x39f), whatever the contour type; the chamfer pass
+           offset adds op +0x278 (record 0x2e0) as the 2D contour's (decomp/mcmill_ctour.c l.1663-1672, cam2d.c gen_contour) */
+        *v = p->stock_xy; *live = t != CAM_FACE && !(t == CAM_CONTOUR && p->contour_type && p->contour_type != 1); return 1;
     /* Stock to leave on floors 928 (record 0x888): the cut's bottom = depth + floor stock (mccore set_depths) */
     case K(2938, 928): case K(3025, 928): case K(2940, 928): case K(2942, 928): case K(2944, 928): case K(25592, 928): case K(3205, 928): case K(379, 928): case K(2784, 928): case K(353, 928):
         *v = pp_hf.fstock; return 1;   /* Face 2942 (stock-leave 2026-12-10): stored in 0x888, the depth does not move (set_depths, opcode 0x66) */
@@ -1590,6 +1604,7 @@ static int pf_bget(const PfDef *d, double *v, int *live) {
     case K(2997, 1446): *v = p->ct_rlin; return 1;
     case K(2996, 1695): *v = p->chamfer_w; return 1;
     case K(2996, 1702): *v = p->chamfer_tip; return 1;
+    case K(2996, 25140): *v = p->chamfer_dep; return 1;
     case K(2940, 1335): *v = p->pk_ok ? p->pk_roll : 1; *live = p->pk_ok; return 1;
     case K(3002, 1284): *v = pf_rv(0x1398, PFT_F64); *live = (int)pf_rv(0x13fa, PFT_S16) == 2; return 1;   /* FUN_18017e260 l.266177: EnableWindow(0x504, flag +0x5da0: 1 = Island facing) */
     /* Face 2942 Style (batch 7): Mastercam's codes S16 0x1228 (FUN_18016ba50 MapToDlg: 0 Zigzag, 3 One pass, 5 Dynamic, any
@@ -1870,8 +1885,12 @@ static int pf_bset(const PfDef *d, double v) {
     case K(2997, 2067): p->ct_r1way = v != 0; pf_put(0x12d8, PFT_U8, v != 0); return 1;
     case K(2997, 1450): p->ct_rfinal = v != 0; pf_put(0x12e8, PFT_U8, v != 0); return 1;
     case K(2997, 1446): p->ct_rlin = v != 0; pf_put(0x12d9, PFT_U8, v != 0); return 1;
-    case K(2996, 1695): p->chamfer_w = pf_clamp(v, 0.01, 50); return 1;
-    case K(2996, 1702): p->chamfer_tip = pf_clamp(v, 0, 20); return 1;
+    /* HSTContourChamferPage MapToDlg FUN_180156db0 (decomp/mcmill_all.c l.240152-240165): the MCReals' minimums - Width 1695
+       (+0x25c0) and Depth 25140 (+0x33b8) nc_tol, Tip offset 1702 (+0x17c8) 0; no maximum set (user decision CHAMF-1: as Mastercam;
+       was ours 0.01..50 / 0..20). 1e6: the bound this file gives an MCReal without one */
+    case K(2996, 1695): p->chamfer_w = pf_clamp(v, mc_systol_units(mcam_is_metric(&F))->nc_tol, 1e6); return 1;
+    case K(2996, 1702): p->chamfer_tip = pf_clamp(v, 0, 1e6); return 1;
+    case K(2996, 25140): p->chamfer_dep = pf_clamp(v, mc_systol_units(mcam_is_metric(&F))->nc_tol, 1e6); return 1;
     case K(2940, 1335): p->pk_roll = (int)v; pf_put(0x5d3, PFT_U8, v); return 1;
     case K(2942, 1855): p->face_style = (int)v; pf_put(0x1228, PFT_S16, v); return 1;   /* MapToOp FUN_18016bcb0: index -> 0 / 4 / 3 / 5 */
     /* the record fields mcam_saveops.c does not write from CamParams are patched with the edit (only then): % fields as
@@ -2458,9 +2477,11 @@ static int pf_hidden(const PfDef *d) {
     case 3219: {  /* FUN_180169600: by the entry method 0x16bb */
         int m = (int)pf_rv(0x16bb, PFT_U8);
         return (id == 3210 && m != 2) || (id == 3211 && m != 4 && m != 5) || (id == 3226 && m != 0); }
-    case 2996:    /* the chamfer child's Depth 25140 / label 1798 overlap 1702 in the template: shown by a handler that is
-                     NOT DECODED (ours: hidden) */
-        return id == 25140 || id == 1798;
+    case 2996: {  /* HSTContourChamferPage MapToDlg FUN_180156db0 (decomp/mcmill_all.c l.240170-240200): ShowWindow (Ordinal_13643)
+                     tip offset 1702 (0x6a6) + label 1796 (0x704) for a pointed tool, Depth 25140 (0x6234) + label 1798 (0x706) for a
+                     Ball (11) / Bull (19) Endmill (op +0x2e4 - 0xb & 0xfff7 == 0) - the two pairs overlap in the template */
+        int bb = pending.p.tool_type == 11 || pending.p.tool_type == 19;
+        return ((id == 25140 || id == 1798) && !bb) || ((id == 1702 || id == 1796) && bb); }
     }
     return 0;
 }
@@ -2734,12 +2755,8 @@ static void pf_ours(PfCtx *c, int dlg, int ox, int oy) {
     CamParams *p = &pending.p; int t = p->type; PfShown *s;
     char l[160];
     switch (dlg) {
-    case 2996:   /* 2D chamfer: the tool tip diameter and the preview (ours; was the row-laid Cut page) */
-        pf_ours_edit(c, PFO_TIPDIA, ox + 7, oy + 106, 116, "Tool tip diameter:", p->tip_dia);
-        { double re, zt; char err[160];
-          if (chamfer_preview(p, &re, &zt, err, sizeof err)) { snprintf(l, sizeof l, "tip at Z%.3f, centre %.3f from the chain", zt, re); s = pf_add(c, PFK_STATIC, PFO_CHPREV, ox + 7, oy + 124, 180, 10, l); if (s) s->ours = 1; }
-          else { s = pf_add(c, PFK_STATIC, PFO_CHPREV, ox + 7, oy + 124, 180, 20, err); if (s) { s->ours = 1; s->nd = 2; } } }   /* nd 2: the error colour */
-        break;
+    /* 2996 (2D chamfer): nothing of ours - the tool tip diameter edit and the preview line were removed (user decision CHAMF-1,
+       2026-12-17: as Mastercam; the tip diameter is the tool's) */
     case 2942:   /* Facing without chains: the machine group stock's rectangle (make_facing_pock_bound) */
         if (p->use_box) { snprintf(l, sizeof l, "stock box %.2f x %.2f", p->box[2] - p->box[0], p->box[3] - p->box[1]); s = pf_add(c, PFK_STATIC, PFO_BOX, 24, 272, 200, 10, l); if (s) s->ours = 1; }
         break;
@@ -2778,7 +2795,6 @@ static void pf_ours(PfCtx *c, int dlg, int ox, int oy) {
 static void pf_ours_set(int id, double v) {
     CamParams *p = &pending.p;
     switch (id) {
-    case PFO_TIPDIA: p->tip_dia = pf_clamp(v, 0, 50); break;
     case PFO_THDEPTH: p->thread_depth = pf_clamp(v, 0, 20); break;
     case PFO_THFULL: p->thread_full = v != 0; break;
     case PFO_REGION: p->dyn_outside = v != 0; break;

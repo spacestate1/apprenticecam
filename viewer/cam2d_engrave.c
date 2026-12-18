@@ -23,11 +23,8 @@ typedef struct { uint8_t *rec; EngraveIn in; EgChain *ch; double **pts; int nch,
 static void eg_prep_free(EgPrep *q) { for (int i = 0; i < q->nch; i++) free(q->pts[i]); free(q->pts); free(q->ch); free(q->rec); memset(q, 0, sizeof *q); }
 static int eg_prep(const McamFile *f, const CamOp *op, EgPrep *q, char *err, size_t errn) {
     const CamParams *p = &op->p;
-    const Op *fo = NULL;
     memset(q, 0, sizeof *q);
-    if (p->file_op_id > 0) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == p->file_op_id && f->ops[i].raw) { fo = &f->ops[i]; break; }
-    uint32_t rn = 0; const uint8_t *src = fo ? fo->raw : cam_default_op_record(CAM_ENGRAVE, mcam_is_metric(f), &rn);
-    if (fo) rn = fo->raw_n;
+    uint32_t rn = 0; int st; const uint8_t *src = cam_op_base_record(f, p, &rn, &st);
     if (!src || !rn) { snprintf(err, errn, "Engrave: no Engrave operation in the defaults library to start from"); return 0; }
     uint8_t *rec = malloc(rn); memcpy(rec, src, rn); q->rec = rec;
     for (int k = 0; k < p->nrpatch; k++) {                    /* the op dialog's edits (pf_apply) */

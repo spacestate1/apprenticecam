@@ -99,10 +99,22 @@ OP <type> <name>                     an operation made / edited here, then:
   P <key> <value>                    every CamParams field by name (cam2d.c PKEYS table)
   CHAIN <closed> [A] [T<cut0>,<cut1>] (<ent>:<rev>@<type>,<ax>,<ay>,<bx>,<by>)* | S<solid idn>
   HOLE x y d   |  TAB x y  |  RP <record offset> <height> <hex bytes>
+      (HOLE, optional and in this order: z num, DEP d, KIND c, MODE n = a Point op's motion code, SLD 1, NAME text)
+  P src_tp 1                         a copy that still has its stored source's toolpath (src_op_id): made again in the source's place in the list
+  P src_uid <n>                      with src_tp: the source is an op made here, the one whose xf_uid is n (no src_op_id)
+  P hst_base <n>                     a 2D High Speed op given another Toolpath Type: 1 + the style whose defaults op its record stands on
+  PX <key> <value> | PXB <key> <hex> | PXD <record offset>
+                                     only where reading the lines above would not give the op's own value (an op taken over from a
+                                     Mastercam record): applied last; PXD = a patch of the new op's this op does not have
 END
 TREE C<k>|S<id> ...                  Operations Manager order (C = k-th OP block, S = stored op id)
 STALE <op id>                        a stored op whose tool was changed here
 REVERSED <op id> <count>             Reverse toolpath applied count times (replayed on open)
+DIRTY C<k> <flags> [0] | S<id> 1      a dirty op (0 = it has no toolpath); its changed parameters follow as "D:" lines, read without computing them; flags 0: clean, the lines = the values its record shows (opmanager_menu.md 8.3)
+REGENOP <op id>                      a stored op regenerated here whose section is not in the file: made again on open, after its sources
+LEVEL <number> <visible> <name>      the level table, when changed here
+ENTATTR <idn> <flags> <colour> <level> <line style> <point style> <width> <blanked>      a part entity's attributes / blank changed here
+TOOLLIB key=value ...                after a TOOL line: the library rows of a tool picked from a .tooldb (Tool.lib)
 ```
 Chains carry the entity's type and end points so a moved index is found again; an op whose geometry is gone is
 dropped with a message ("N operation(s) could not be regenerated"). Older files: `P drill_cycle` absent -> peck > 0

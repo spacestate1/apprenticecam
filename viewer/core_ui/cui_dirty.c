@@ -16,8 +16,10 @@
 #include <unistd.h>
 #include "platform.h"
 #include "cam_fileop.h"
+#include "mcam_saveops.h"
 #include "nci_write.h"   /* the Router Block Drill regeneration (nciw_section) */
 #include "core_ui.h"
+#include "nci_reverse.h"
 #include "mcce_dyn.h"   /* mcce_thread_release (the regeneration workers) */
 #include "nci_write.h"
 #include "probe_regen.h"
@@ -31,13 +33,23 @@ static unsigned char dop_post_skip[1024]; static int dop_post_nskip;   /* "Do no
 
 /* the changed parameters of stored ops (op id -> the op as changed, no moves): owned here */
 #define SED_MAX 1024
-static struct { int id; CamOp *op; } sed[SED_MAX]; static int nsed;
+static struct { int id; CamOp *op; uint8_t *org; } sed[SED_MAX];   /* org: a misc op's record before its edits (F.ops[].raw has them: lmed_apply) */
+static int nsed;
 
 static int camop_of(int i) { for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) return j; return -1; }
 static int sed_find(int id) { for (int k = 0; k < nsed; k++) if (sed[k].id == id) return k; return -1; }
+/* a stored lathe / Mill-Turn misc op (class B: no CamOp, its section is written from F.ops[].raw): the changed record bytes go into raw, the entry stays
+   in the table after the regeneration too - the project and the save need the bytes (formats/lathe.md 19.3) */
+static int lmed(int i) { return lmisc_is_stored(F.ops[i].opcode) && F.ops[i].raw && !F.ops[i].made; }
+static void lmed_apply(int i, int s) {
+    Op *o = &F.ops[i]; const CamOp *e = sed[s].op;
+    if (!sed[s].org) { sed[s].org = malloc(o->raw_n); memcpy(sed[s].org, o->raw, o->raw_n); } else memcpy(o->raw, sed[s].org, o->raw_n);
+    for (int k = 0; k < e->p.nrpatch; k++) if ((uint32_t)e->p.rpatch[k].off + e->p.rpatch[k].n <= o->raw_n) memcpy(o->raw + e->p.rpatch[k].off, e->p.rpatch[k].v, e->p.rpatch[k].n);
+    if (strncmp((const char *)o->raw + 0x6e, e->name, 0x77)) { memset(o->raw + 0x6e, 0, 0x78); snprintf((char *)o->raw + 0x6e, 0x78, "%s", e->name); }
+}
 static CamOp *sed_take(int id) {                 /* removes the entry; the caller owns the op */
     int k = sed_find(id); if (k < 0) return NULL;
-    CamOp *o = sed[k].op; sed[k] = sed[--nsed]; return o;
+    CamOp *o = sed[k].op; o->p.lf_clean = 0; free(sed[k].org); sed[k] = sed[--nsed]; return o;
 }
 
 int op_dirty(int i) {
@@ -54,36 +66,51 @@ CamOp *op_dirty_edit(int i) {
 }
 /* edit_operation's changed case (decomp/mccore_edit_operation.c l.2582-2588): op +0x94 = 1 (not for opcode 0x11 with +0x14b2,
    none made here), +0x97 = 0; the op keeps its NCI. EDIT (taken) = the op with the dialog's parameters */
-void op_mark_dirty_edit(int i, CamOp *edit) {
+static void op_take_edit(int i, CamOp *edit, int dirty) {
     if (!loaded || i < 0 || i >= F.nops) { cam_op_free(edit); return; }
     if (edit) { free(edit->m); edit->m = NULL; edit->nm = 0; edit->dirty = 0; cam_op_free(edit->edit); edit->edit = NULL; }
     int k = camop_of(i);
     if (k >= 0) {
         CamOp *o = camops[k];
         if (edit) { cam_op_free(o->edit); o->edit = edit; }
-        o->dirty |= CAM_DIRTY_PARAMS; xfop_mark_dependents(k, 0);
+        if (dirty) { o->dirty |= CAM_DIRTY_PARAMS; xfop_mark_dependents(k, 0); }
         return;
     }
     if (edit) {
         int s = sed_find(F.ops[i].id);
         if (s >= 0) { cam_op_free(sed[s].op); sed[s].op = edit; }
-        else if (nsed < SED_MAX) { sed[nsed].id = F.ops[i].id; sed[nsed].op = edit; nsed++; }
+        else if (nsed < SED_MAX) { s = nsed; sed[nsed].id = F.ops[i].id; sed[nsed].org = NULL; sed[nsed].op = edit; nsed++; }
         else { cam_op_free(edit); snprintf(cam_msg, sizeof cam_msg, "too many changed operations (%d)", SED_MAX); return; }   /* ours */
+        if (lmed(i)) lmed_apply(i, s);
+        if (lmed(i) || edit->p.type == CAM_LFACE) snprintf(F.ops[i].comment, sizeof F.ops[i].comment, "%s", edit->name);   /* the tree row's text: the record's op +6 */
+        if (!lmed(i) && edit->p.type == CAM_LFACE) F.ops[i].tool = edit->p.tool_num;   /* (its tool number: op +0x2e0) */
     }
-    F.ops[i].regen = 1; xfop_mark_dependents(-1, F.ops[i].id);
+    if (dirty) { F.ops[i].regen = 1; xfop_mark_dependents(-1, F.ops[i].id); }
 }
+void op_mark_dirty_edit(int i, CamOp *edit) { op_take_edit(i, edit, 1); }
+/* edit_lathe_operation's changed case without the dirty mark (viewer/lathe_opcmp.h LOC_RECORD): the record gets EDIT's values, the op's toolpath and NCI
+   stay valid; an op that is dirty already stays so */
+void op_mark_clean_edit(int i, CamOp *edit) { op_take_edit(i, edit, 0); }
+/* OPD-6: op I (made here, clean) keeps its toolpath and its NCI; EDIT (taken) = the op with the values its record holds now (cam2d.h CamOp.edit) */
+void op_keep_edit(int i, CamOp *edit) {
+    int k = camop_of(i); if (k < 0) { cam_op_free(edit); return; }
+    free(edit->m); edit->m = NULL; edit->nm = 0; edit->dirty = 0; cam_op_free(edit->edit); edit->edit = NULL;
+    cam_op_free(camops[k]->edit); camops[k]->edit = edit;
+}
+const uint8_t *op_dirty_org(int i) { int s = loaded && i >= 0 && i < F.nops ? sed_find(F.ops[i].id) : -1; return s >= 0 ? sed[s].org : NULL; }
 /* FUN_18006cdc0 (decomp/mcmill_all.c): a sort writes op I's points back in their new order at once and leaves the op as it is - not dirty, its NCI kept -
    until something else regenerates it. PERM[j] = the old place of the point now at j, H the points in the new order */
 void op_points_order(int i, const int *perm, const Hole *h, int n, const CamParams *tpl) {
     if (!loaded || i < 0 || i >= F.nops || n < 2) return;
     int k = camop_of(i), s = k < 0 ? sed_find(F.ops[i].id) : -1;
-    CamOp *o = k >= 0 ? (camops[k]->edit ? camops[k]->edit : camops[k]) : s >= 0 ? sed[s].op : NULL;
+    CamOp *o = k >= 0 ? (camops[k]->edit && camops[k]->dirty ? camops[k]->edit : camops[k]) : s >= 0 ? sed[s].op : NULL;
     if (o && o->nholes != n) return;
     if (o && k >= 0 && o == camops[k]) {               /* its toolpath stays in the array's order (the post, Backplot, the saved NCI): only the places change */
         int *at = malloc(sizeof *at * (size_t)n), same = 1; cam_holes_place(o, at);
         for (int j = 0; j < n; j++) if (at[perm[j]] != j) same = 0;
         for (int j = 0; j < n; j++) { Hole *d = &o->holes[at[perm[j]]]; *d = h[j]; d->ord = same ? 0 : j + 1; }
         free(at); o->holes_edited = 1;
+        if (o->edit && o->edit->nholes == n) { memcpy(o->edit->holes, o->holes, sizeof(Hole) * (size_t)n); o->edit->holes_edited = 1; }
     } else if (o) {                                   /* changed parameters, not computed yet */
         memcpy(o->holes, h, sizeof(Hole) * (size_t)n); o->holes_edited = 1;
         o->p.r_plane = tpl->r_plane; o->p.clearance = tpl->clearance; o->p.final_z = tpl->final_z; o->p.top_z = tpl->top_z; o->p.dep_cz = tpl->dep_cz;
@@ -94,6 +121,7 @@ void op_points_order(int i, const int *perm, const Hole *h, int n, const CamPara
    keeps its toolpath; ours: the op's CamOp dirty flag, stored ops F.ops[].regen (written as record +0xfc = 1). Its dependents
    (CDependentOperations::Detect): none here. */
 void dirty_ent_users(int ent) {
+    sld_mark_ent(ent);                                    /* replace_ent -> mc_op_modify_entity: the solids made here */
     for (int j = 0; j < ncamops; j++) {
         const CamOp *o = camops[j]; int hit = 0;
         for (int c = 0; c < o->nchains && !hit; c++) for (int k = 0; k < o->chains[c].n; k++) if (o->chains[c].ent[k] == ent) { hit = 1; break; }
@@ -179,7 +207,7 @@ int dirty_solid_users(int kind, int idx, int mark) {
 }
 void dirty_clear_doc(void) {
     op_buffers_reset(); probenew_reset();                                  /* the Toolpaths manager delete / cut / copy buffers (cui_ops.c) */
-    for (int k = 0; k < nsed; k++) cam_op_free(sed[k].op);
+    for (int k = 0; k < nsed; k++) { cam_op_free(sed[k].op); free(sed[k].org); }
     nsed = 0; dop_pending = 0; dop_bypass = 0; dop_post_nskip = 0;
 }
 /* a stored op left the list (taken over / removed): its edit goes with it */
@@ -230,6 +258,7 @@ int probe_regen_try(int i, int keep, char *err, size_t errn) {      /* KEEP 0: o
     F.ops[i].regen = 0; F.ops[i].stale = 0; F.ops[i].nci_regen = 1;
     return 1;
 }
+static int rg_lathe;                                /* the batch has a lathe op: every op of it is computed so, since a question answered with Cancel ends the batch there */
 static int regen_prep(int i, RgJob *j) {
     memset(j, 0, sizeof *j); j->id = F.ops[i].id; j->k = -1;
     if (F.ops[i].opcode == 150 && camop_of(i) < 0) { j->probe = 1; return 1; }
@@ -269,7 +298,7 @@ static int regen_prep(int i, RgJob *j) {
     if (k >= 0 && !camops[k]->edit) {               /* ours, parameters unchanged: in place */
         CamOp *o = camops[k];
         if (o->dirty & CAM_DIRTY_TOOL) tool_refresh(&o->p);
-        free(o->m); o->m = NULL; o->nm = 0;           /* camop_regen */
+        if (!rg_lathe) { free(o->m); o->m = NULL; o->nm = 0; }   /* camop_regen (a batch with a lathe op: in regen_gen, which a stop may not reach) */
         j->inplace = 1; j->o = o; return 1;
     }
     if (k >= 0) { CamOp *e = camops[k]->edit; j->work = *e; free(e); camops[k]->edit = NULL; j->from_edit = 1;
@@ -285,11 +314,25 @@ static int regen_prep(int i, RgJob *j) {
 int cui_prev_ops(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n);
 static void regen_gen(RgJob *j) { cam_set_prev_ops_fn(cui_prev_ops);
     if (j->probe) return;                             /* done in regen_finish (it changes F) */
+    if (j->inplace && rg_lathe && !j->failed && !j->bd) { free(j->o->m); j->o->m = NULL; j->o->nm = 0; }
     if (!j->failed && !j->bd) j->ok = cam_generate(&F, j->inplace ? j->o : &j->work); }
+/* a lathe op: computed after the lathe ops before it in this batch are in their places, on the stock they leave (bnci_regenerate goes through the list op by op) */
+static int regen_seq(const RgJob *j) { return !j->probe && !j->failed && !j->bd && rg_lathe; }
+static int cmp_place(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static int regen_par(const RgJob *j) {               /* the Dynamic engine's ops (mcce_dyn.c / cam2d_dyn.c: thread-local state) */
     const CamParams *p = j->inplace ? &j->o->p : &j->work.p;
     if (j->probe) return 0;
     return !j->failed && (p->type == CAM_DYNAMIC || p->type == CAM_DYNCONTOUR || p->type == CAM_PEEL || (p->type == CAM_AREA && !(p->am_ok && p->am_mode == 1)));
+}
+/* a lathe op whose computation the user stopped (CamOp.tp_quit, lathe_rapid.h): mccore's BNCISection (FUN_180105130) has deleted the op's NCI before it
+   computes (bnci_delete_section 0x180085840), the generator's ok = 0 leaves nothing saved and the op dirty (bnci_regenerate 0x180087bc0 set +0x94 = 1);
+   bnci_regenerate then posts mccoreres 5410 with the op's description (post_op_warning 0x18001f970: "%s\n\n%s") and leaves its loop: the selected ops after
+   it are not computed */
+static int rg_stop;
+static void quit_report(int i) {
+    char d[200] = ""; if (i >= 0) cui_otx_op_row(i, d, sizeof d);   /* GetOperationDescription: NOT DECODED (ours: the tree row text, as dialog 977's) */
+    cui_message("Mastercam", "ERROR - Error Regenerating Operation!\n\n%s", d);
+    rg_stop = 1;
 }
 static int regen_finish(RgJob *j, char *err, size_t errn) {
     if (j->failed) { snprintf(err, errn, "%s", j->err); cui_message("apprenticeCAM", "apprenticeCAM: not regenerated - %s", j->err[0] ? j->err : "(no reason given)"); return 0; }   /* T1-2: ours, labelled */
@@ -301,8 +344,9 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
         int i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) i = q;
         if (i < 0) return 1;
         char e[300] = "";
-        if (!(j->probe == 5 ? fbm_regen_index(i, e, sizeof e) : j->probe == 4 && (F.ops[i].made || F.ops[i].opcode == 0x8b) ? xfop_regen_made(i, e, sizeof e) : j->probe == 4 ? xfop_regen_index(&F, i, e, sizeof e) : j->probe == 3 ? mx_c5_regen_index(&F, i, e, (int)sizeof e) : j->probe == 2 ? lmisc_regen_index(i, e, sizeof e) : probe_regen_index(i, e, sizeof e))) { snprintf(err, errn, "operation %d: %s", i + 1, e); cui_message("apprenticeCAM", "apprenticeCAM: operation %d was not regenerated: %s", i + 1, e); return 0; }   /* T1-2 */
+        if (!(j->probe == 5 ? fbm_regen_index(i, e, sizeof e) : j->probe == 4 && (F.ops[i].made || F.ops[i].opcode == 0x8b || xfop_stored_cam_src(i)) ? xfop_regen_made(i, e, sizeof e) : j->probe == 4 ? xfop_regen_index(&F, i, e, sizeof e) : j->probe == 3 ? mx_c5_regen_index(&F, i, e, (int)sizeof e) : j->probe == 2 ? lmisc_regen_index(i, e, sizeof e) : probe_regen_index(i, e, sizeof e))) { snprintf(err, errn, "operation %d: %s", i + 1, e); cui_message("apprenticeCAM", "apprenticeCAM: operation %d was not regenerated: %s", i + 1, e); return 0; }   /* T1-2 */
         if (i >= F.nops || F.ops[i].id != j->id) { xfop_mark_dependents(-1, j->id); doc_dirty = 1; return 1; }   /* deleted: Create new operations with Keep off (xfop_new_ops) */
+        F.ops[i].nrev = 0;                            /* a section written anew is not reversed (the project's REVERSED line) */
         if (j->probe == 4 && !F.ops[i].made && F.ops[i].opcode == 4) xfop_post_off_sources(i);   /* a stored Transform's CreateBnci: Disable posting */
         xfop_mark_dependents(-1, j->id);
         doc_dirty = 1; return 1;
@@ -311,6 +355,10 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
         CamOp *o = j->o; int live = 0; for (int q = 0; q < ncamops; q++) live |= camops[q] == o;
         if (!live) return 1;                          /* a Tab Cutoff op deleted by its parent's regeneration in this batch (cutoff_children) */
         /* mcmillres 2388 (cui_ops.c gen_end): posted while the op is computed, so also before a failure (T1, 2026-12-06) */
+        if (o->tp_quit) {                             /* stopped by the user: no toolpath, dirty */
+            snprintf(err, errn, "%s: %s", cam_op_label(o), o->error);
+            o->dirty = CAM_DIRTY_PARAMS; camops_detach(); camops_attach(); doc_dirty = 1; scene_reupload();
+            quit_report(o->op_index); return 0; }
         gen_report(o, j->ok);                         /* T1: mcmillres 2388 boxes; T1-2 our box for an undecoded failure */
         if (!j->ok) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(o), o->error); snprintf(err, errn, "%s", cam_msg); return 0; }
         if (o->warning[0]) snprintf(cam_msg, sizeof cam_msg, "%s: warning: %s", cam_op_label(o), o->warning);   /* dec1 (ours) */
@@ -325,6 +373,14 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
     int k = i >= 0 ? camop_of(i) : -1;
     /* an op regenerated with its dirty edit (the user's test1 op 3: OK on its edited parameters leaves it dirty, Regenerate computes
        it here): the boxes as on the other paths (mcmillres 2388, FUN_18005b340 l.1831-1837) - before T1 this path showed none */
+    if (!j->failed && j->work.tp_quit) {             /* stopped by the user: the op stays with its parameters, without a toolpath, dirty */
+        snprintf(err, errn, "%s: %s", cam_op_label(&j->work), j->work.error);
+        pending_free(); pending = j->work; edit_camop = k;
+        gen_commit();
+        int c = -1; for (int q = 0; q < ncamops; q++) if (camops[q]->op_index == sel) c = q;
+        if (c >= 0) camops[c]->dirty = CAM_DIRTY_PARAMS;
+        quit_report(sel); return 0;
+    }
     if (!j->failed) gen_report(&j->work, j->ok);   /* T1 */
     if (!j->ok) {
         snprintf(err, errn, "%s: %s", cam_op_label(&j->work), j->work.error);
@@ -332,7 +388,7 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
         if (j->from_edit) {                           /* back where it was: the op stays dirty with its edit */
             CamOp *e = malloc(sizeof *e); *e = j->work;
             if (k >= 0) camops[k]->edit = e;
-            else if (nsed < SED_MAX) { sed[nsed].id = j->id; sed[nsed].op = e; nsed++; } else cam_op_free(e);
+            else if (nsed < SED_MAX) { sed[nsed].id = j->id; sed[nsed].org = NULL; sed[nsed].op = e; nsed++; } else cam_op_free(e);
         } else { for (int c = 0; c < j->work.nchains; c++) cam_chain_free(&j->work.chains[c]); free(j->work.chains); free(j->work.holes); }
         return 0;
     }
@@ -360,29 +416,43 @@ static int regen_threads(int njobs) {
    +0x74 = 0; no dialog control or registry value sets it), so bnci_regenerate marks every selected op dirty first (+0x94 = 1)
    and regenerates them all - dirty or not (decomp/dirty/core_regen.c bnci_regenerate l.704-724, the loop's test l.829-834). The
    selection stays. Returns the count regenerated; cam_msg = the first failure (ours: Mastercam's per-op error box is not traced). */
+/* a job not run after a stop: its op as it was (still dirty; its edit back) */
+static void regen_drop(RgJob *j) {
+    if (j->inplace) { if (j->o) { j->o->dirty = j->o->dirty ? j->o->dirty : CAM_DIRTY_PARAMS; } return; }
+    int i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == j->id) i = q;
+    if (i >= 0) F.ops[i].regen = 1;                  /* bnci_regenerate marked every selected op dirty before its loop */
+    if (j->failed || j->bd || j->probe) return;
+    if (j->from_edit) { CamOp *e = malloc(sizeof *e); *e = j->work; int k = i >= 0 ? camop_of(i) : -1;
+        if (k >= 0) camops[k]->edit = e; else if (nsed < SED_MAX) { sed[nsed].id = j->id; sed[nsed].org = NULL; sed[nsed].op = e; nsed++; } else cam_op_free(e); }
+    else { for (int c = 0; c < j->work.nchains; c++) cam_chain_free(&j->work.chains[c]); free(j->work.chains); free(j->work.holes); free(j->work.m); }
+}
 static int regen_mask(const unsigned char *mask) {
     /* by identity: an op taken over keeps its index (takeover_index), ours keep theirs (readd_camops) */
     CamOp *mine[MAX_CAMOPS]; int ids[1024], nm = 0, ni = 0;
     for (int i = 0; i < F.nops && i < 1024; i++) if (mask[i]) { int k = camop_of(i); if (k >= 0) mine[nm++] = camops[k]; else ids[ni++] = F.ops[i].id; }
     RgJob *jobs = calloc((size_t)(nm + ni) + 1, sizeof *jobs); int nj = 0;
-    for (int a = 0; a < nm; a++) { int i = mine[a]->op_index; if (i < 0) continue; regen_prep(i, &jobs[nj++]); }
+    int at[MAX_CAMOPS + 1024], na = 0, lathe = 0;
+    for (int a = 0; a < nm; a++) if (mine[a]->op_index >= 0) { at[na++] = mine[a]->op_index; lathe |= mine[a]->p.type == CAM_LFACE; }
     for (int a = 0; a < ni; a++) { int i = -1; for (int j = 0; j < F.nops; j++) if (F.ops[j].id == ids[a]) i = j;
-                                   if (i < 0) continue; regen_prep(i, &jobs[nj++]); }
+                                   if (i < 0) continue; at[na++] = i; lathe |= cam_fileop_type(&F.ops[i]) == CAM_LFACE; }
+    if (lathe) qsort(at, (size_t)na, sizeof *at, cmp_place);   /* lathe ops: in the list's order, each on the stock the one before left */
+    rg_lathe = lathe;
+    for (int a = 0; a < na; a++) regen_prep(at[a], &jobs[nj++]);
     for (int a = 0; a < nj; a++) if (!jobs[a].failed && !jobs[a].probe) pp_engrave_ask(jobs[a].inplace ? jobs[a].o : &jobs[a].work);   /* Engrave 1808 before the
                                                      computation, on this thread (E-DW1) */
-    int npar = 0; for (int a = 0; a < nj; a++) npar += regen_par(&jobs[a]);
+    int npar = 0; for (int a = 0; a < nj && !lathe; a++) npar += regen_par(&jobs[a]);
     int nt = regen_threads(npar);
     if (nt > 1) {                                     /* the Dynamic ops on nt workers while this thread does the others */
         pthread_t th[16]; int started = 0;
         rg_jobs = jobs; rg_n = nj; atomic_store(&rg_next, 0);
         for (int t = 0; t < nt; t++) if (!pthread_create(&th[started], NULL, rg_worker, NULL)) started++;
-        for (int a = 0; a < nj; a++) if (!regen_par(&jobs[a]) || !started) regen_gen(&jobs[a]);
+        for (int a = 0; a < nj; a++) if (!regen_seq(&jobs[a]) && (!regen_par(&jobs[a]) || !started)) regen_gen(&jobs[a]);
         for (int t = 0; t < started; t++) pthread_join(th[t], NULL);
         rg_jobs = NULL; rg_n = 0;
-    } else for (int a = 0; a < nj; a++) regen_gen(&jobs[a]);
-    int n = 0; char first[300] = "", err[300];
-    for (int a = 0; a < nj; a++) { err[0] = 0; if (regen_finish(&jobs[a], err, sizeof err)) n++; else if (!first[0]) snprintf(first, sizeof first, "%s", err); }
-    free(jobs);
+    } else for (int a = 0; a < nj; a++) if (!regen_seq(&jobs[a])) regen_gen(&jobs[a]);
+    int n = 0; char first[300] = "", err[300]; rg_stop = 0;
+    for (int a = 0; a < nj; a++) { err[0] = 0; if (rg_stop) { regen_drop(&jobs[a]); continue; } if (regen_seq(&jobs[a])) regen_gen(&jobs[a]); if (regen_finish(&jobs[a], err, sizeof err)) n++; else if (!first[0]) snprintf(first, sizeof first, "%s", err); }
+    free(jobs); rg_lathe = 0;
     if (n) { doc_dirty = 1; scene_reupload(); }
     if (first[0]) snprintf(cam_msg, sizeof cam_msg, "%s", first);
     return n;
@@ -506,7 +576,10 @@ static void write_edit_block(FILE *f, CamOp *e) {
     while (read_line(m, &ln, &cap)) fprintf(f, "D:%s\n", ln);
     free(ln); fclose(m);
 }
+static void regenop_write(FILE *f);
 void dirty_write_project(FILE *f) {
+    regenop_write(f);
+    lathe_moves_write(f);                                /* the lathe ops' rapids as Backplot / the post left them (cui_latheask.c) */
     for (int k = 0; k < nop_gone; k++) fprintf(f, "OPGONE %d\n", op_gone_ids[k]);   /* ours: ops of the part deleted / cut here
                                                                                    (the part file is never rewritten by a project save) */
     for (int k = 0; k < F.ntpord; k++) {                 /* ours: a stored op's points in another order (McamFile.tpord) */
@@ -515,14 +588,38 @@ void dirty_write_project(FILE *f) {
         fprintf(f, "\n");
     }
     for (int j = 0; j < ncamops; j++) {
-        if (!camops[j]->dirty) continue;
-        fprintf(f, "DIRTY C%d %d\n", j, camops[j]->dirty);
+        if (!camops[j]->dirty && !camops[j]->edit) continue;   /* DIRTY C<k> 0: clean, its record's values in the block (OPD-6) */
+        fprintf(f, "DIRTY C%d %d%s\n", j, camops[j]->dirty, camops[j]->nm ? "" : " 0");   /* 0: without a toolpath */
         if (camops[j]->edit) write_edit_block(f, camops[j]->edit);
     }
     for (int k = 0; k < nsed; k++) {
-        fprintf(f, "DIRTY S%d 1\n", sed[k].id);
+        int cl = 0; for (int q = 0; q < F.nops; q++) cl |= F.ops[q].id == sed[k].id && (sed[k].org || sed[k].op->p.type == CAM_LFACE) && !F.ops[q].regen;   /* a misc op regenerated with its edit: REGENOP makes its section */
+        fprintf(f, "DIRTY S%d %d\n", sed[k].id, cl ? 0 : 1);
         write_edit_block(f, sed[k].op);
     }
+}
+/* a stored op whose regeneration is its NCI section written anew (regen_prep's probe 2 / 3 / 4: lathe / Mill-Turn misc, Multiaxis Curve, Transform)
+   or by the save (a Router Block Drill): the section is not in the project, only REGENOP <id> (ours) - made again on open, after its source ops'
+   edits. Before 2026-12-16 the project came back with the part's old section: a Transform regenerated after its source's feed was dirty again */
+static int regenop_kind(int i) {
+    const Op *o = &F.ops[i]; if (o->made || o->regen || !o->raw || camop_of(i) >= 0) return 0;
+    if (o->nci_inplace) return 1;
+    return o->nci_regen && (lmisc_is_stored(o->opcode) || o->opcode == MX_C5_OPCODE || o->opcode == 4) ? 2 : 0;
+}
+static void regenop_write(FILE *f) { for (int i = 0; i < F.nops; i++) if (regenop_kind(i)) fprintf(f, "REGENOP %d\n", F.ops[i].id); }
+void regenop_project_done(const char *proj) {
+    FILE *g = fopen(proj, "r"); if (!g) return;
+    char *ln = NULL; size_t lcap = 0;
+    while (read_line(g, &ln, &lcap)) if (!strncmp(ln, "REGENOP ", 8)) {
+        int id = atoi(ln + 8), i = -1; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == id && !F.ops[q].made && F.ops[q].raw && camop_of(q) < 0) i = q;
+        if (i < 0) continue;
+        if (F.ops[i].opcode == 0x132) { F.ops[i].nci_inplace = 1; F.ops[i].regen = 0; continue; }
+        char e[300] = "", rm[300]; int nrev = F.ops[i].nrev;
+        int ok = F.ops[i].opcode == 4 ? (xfop_stored_cam_src(i) ? xfop_regen_made(i, e, sizeof e) : xfop_regen_index(&F, i, e, sizeof e)) : F.ops[i].opcode == MX_C5_OPCODE ? mx_c5_regen_index(&F, i, e, sizeof e) : lmisc_regen_index(i, e, sizeof e);
+        if (!ok) { F.ops[i].regen = 1; printf("project: operation %d stays dirty: %s\n", i + 1, e); continue; }
+        F.ops[i].nrev = 0; for (int r = 0; r < nrev && r < 64; r++) nci_reverse_op(&F, i, rm, sizeof rm);   /* reversed after it (REVERSED) */
+    }
+    free(ln); fclose(g);
 }
 /* after the ops are placed (doc_read): CAMOP_OF_K(k) = our op written as the k-th, or NULL */
 static CamOp *read_edit_block(FILE *g, char **ln, size_t *lcap, char *tmpl) {
@@ -535,7 +632,8 @@ static CamOp *read_edit_block(FILE *g, char **ln, size_t *lcap, char *tmpl) {
         fprintf(t, "%s\n", *ln + 2); pos = ftell(g);
     }
     fclose(t);
-    CamOp **ops = NULL; int n = cam_load_ops_ord(path, &F, &ops, NULL);
+    CamOp **ops = NULL; cam_load_nogen = 1;              /* (until 2026-12-17 the project's open computed them: minutes for a 3D op that was only marked dirty) */
+    int n = cam_load_ops_ord(path, &F, &ops, NULL); cam_load_nogen = 0;
     remove(path);
     CamOp *e = n > 0 ? ops[0] : NULL;
     for (int i = 1; i < n; i++) cam_op_free(ops[i]);
@@ -544,8 +642,11 @@ static CamOp *read_edit_block(FILE *g, char **ln, size_t *lcap, char *tmpl) {
 }
 void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx), void *ctx) {
     FILE *g = fopen(proj, "r"); if (!g) return;
-    char *ln = NULL; size_t lcap = 0, n = 0; (void)n;
+    char *ln = NULL; size_t lcap = 0, n = 0; (void)n; int drop = 0;
     char tmpl[1100]; snprintf(tmpl, sizeof tmpl, "%s.dirty.tmp", proj);
+    {   FILE *t = fopen(tmpl, "w");                          /* a project in a folder that cannot be written: the changed parameters were dropped without a word */
+        const char *td = getenv("TMPDIR");
+        if (t) { fclose(t); remove(tmpl); } else snprintf(tmpl, sizeof tmpl, "%s/apprenticecam-%ld.dirty.tmp", td && *td ? td : "/tmp", (long)getpid()); }
     while (read_line(g, &ln, &lcap)) {
         if (!strncmp(ln, "OPGONE ", 7)) { op_gone_apply(atoi(ln + 7)); continue; }
         if (!strncmp(ln, "TPORDER ", 8)) {
@@ -554,6 +655,7 @@ void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx)
             continue; }
         if (strncmp(ln, "DIRTY ", 6)) continue;
         char kind = ln[6]; int a = atoi(ln + 7), fl = 1; const char *sp = strchr(ln + 7, ' '); if (sp) fl = atoi(sp + 1);
+        int notp = 0; { int f_, z_; if (sp && sscanf(sp, "%d %d", &f_, &z_) == 2) notp = z_ == 0; }
         long pos = ftell(g); int hasblock = 0;
         if (read_line(g, &ln, &lcap) && !strncmp(ln, "D:", 2)) hasblock = 1;
         fseek(g, pos, SEEK_SET);
@@ -561,14 +663,16 @@ void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx)
         if (kind == 'C') {
             CamOp *o = camop_of_k(a, ctx);
             if (!o) { cam_op_free(e); continue; }
-            o->dirty = fl ? fl : CAM_DIRTY_PARAMS;
+            if (fl || !e) o->dirty = fl ? fl : CAM_DIRTY_PARAMS;   /* (DIRTY C<k> 0 + a block: clean, OPD-6; one that could not be computed on open stays dirty) */
+            if (notp) { free(o->m); o->m = NULL; o->nm = 0; o->gen_late = 0; drop = 1; }   /* (a copy that had nothing left to cut where it was made) */
             if (e) { e->dirty = 0; cam_op_free(o->edit); o->edit = e; }
         } else if (kind == 'S') {
             int i = -1; for (int j = 0; j < F.nops; j++) if (F.ops[j].id == a && camop_of(j) < 0) i = j;
             if (i < 0) { cam_op_free(e); continue; }
-            if (e) { e->p.file_op_id = a; op_mark_dirty_edit(i, e); } else F.ops[i].regen = 1;
+            if (e) { e->p.file_op_id = a; int lth = e->p.type == CAM_LFACE; op_mark_dirty_edit(i, e); if (!fl && (lmed(i) || lth)) F.ops[i].regen = 0; } else F.ops[i].regen = 1;
         } else cam_op_free(e);
     }
+    if (drop) { camops_detach(); camops_attach(); }
     free(ln); fclose(g);
 }
 
@@ -576,9 +680,22 @@ void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx)
    parameters; every op of ours is written dirty, +0xfc = 1), and the stored ops with an edit as an edited op (its own
    record, dirty). OUT = malloc'd list; returns its count. */
 int dirty_save_list(CamOp ***out) {
+    static uint8_t **kr; static int nkr; for (int k = 0; k < nkr; k++) free(kr[k]);   /* the records of the last list */
+    free(kr); kr = calloc((size_t)ncamops + 1, sizeof *kr); nkr = 0;
     CamOp **l = malloc(sizeof(CamOp *) * (size_t)(ncamops + nsed + 1)); int n = 0;
-    for (int j = 0; j < ncamops; j++) l[n++] = camops[j]->edit ? camops[j]->edit : camops[j];
-    for (int k = 0; k < nsed; k++) l[n++] = sed[k].op;
+    for (int j = 0; j < ncamops; j++) if (camops[j]->edit) {
+        CamOp *c = camops[j], *e = c->edit; e->nci_op = NULL; e->nci_rec = NULL;
+        e->p.post_off = c->p.post_off; e->p.xf_uid = c->p.xf_uid; e->p.ct_uid = c->p.ct_uid;   /* set on the op alone (posting toggle, Transform, Tab Cutoff) */
+        if (c->dirty) continue;
+        uint8_t *rec = NULL, *tl = NULL; uint32_t rn = 0, tn = 0; char m[700] = "";   /* OPD-6: the section written from C with C's values */
+        if (mcam_op_records(F.path[0] ? F.path : NULL, &F, &c, 1, &rec, &rn, &tl, &tn, m, sizeof m) && rec) { kr[nkr++] = rec; e->nci_op = c; e->nci_rec = rec; } else free(rec);
+        free(tl);
+    }
+    for (int j = 0; j < ncamops; j++) { l[n] = camops[j]->edit ? camops[j]->edit : camops[j]; l[n++]->op_index = camops[j]->op_index; }   /* (the place in the list: mcam_saveops.c op_order_patch) */
+    for (int k = 0; k < nsed; k++) {
+        if (sed[k].org || sed[k].op->p.type == CAM_LFACE) { sed[k].op->p.lf_clean = 0; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == sed[k].id) sed[k].op->p.lf_clean = !F.ops[q].regen; }
+        l[n++] = sed[k].op;
+    }
     *out = l; return n;
 }
 
@@ -587,6 +704,7 @@ int dirty_save_list(CamOp ***out) {
 int cui_dirty_script(const char *st, const char *arg) {
     #define IS(S_) (!strcmp(st, S_))
     if (IS("tpseldirty")) { op_select_dirty(); return 1; }
+    if (cui_latheask_script(st, arg)) return 1;
     if (IS("tpregen")) { op_regen_selected(); return 1; }
     if (IS("fbmnew") && arg) { char e[400] = ""; if (!fbm_new_op(atoi(arg), NULL, 0, e, sizeof e)) { printf("    fbmnew: %s\n", e); snprintf(cam_msg, sizeof cam_msg, "FBM Drill: %s", e); } return 1; }   /* ours (tests): FBM Drill without its dialog */
     if (IS("tpregendirty")) { op_regen_dirty(); return 1; }
@@ -605,6 +723,14 @@ int cui_dirty_script(const char *st, const char *arg) {
             FILE *fo = fopen(fn, "w"); if (!fo) continue;
             for (int k = 0; k < o->nm; k++) fprintf(fo, "%.6f %.6f %.6f %d %.4f\n", o->m[k].p.x, o->m[k].p.y, o->m[k].p.z, o->m[k].rapid, o->m[k].feed);
             fclose(fo); printf("    movesout op [%d] %d moves -> %s\n", o->op_index + 1, o->nm, fn); }
+        return 1;
+    }
+    if (IS("pathbox") && arg) {                          /* ours (tests): what the main window draws of operation N's path: polylines, points, their box in the world */
+        int i = atoi(arg) - 1, n = 0; double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+        if (i < 0 || i >= F.nops) { printf("    pathbox: no operation %s\n", arg); return 1; }
+        for (int k = 0; k < F.npolys; k++) { const Poly *q = &F.polys[k]; if (q->kind == K_GEOM || q->op != F.ops[i].id) continue;
+            for (int v = q->first; v < q->first + q->count; v++, n++) for (int c = 0; c < 3; c++) { double x = (&F.pts[v].x)[c]; if (x < lo[c]) lo[c] = x; if (x > hi[c]) hi[c] = x; } }
+        printf("    pathbox op [%d] %d points", i + 1, n); if (n) printf(" x %.4f %.4f y %.4f %.4f z %.4f %.4f", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]); printf("\n");
         return 1;
     }
     if (IS("dirtyopt") && arg) { if (dop_pending) dop_choice = atoi(arg) ? 1 : 0; return 1; }

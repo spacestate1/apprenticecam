@@ -46,6 +46,9 @@ void ltc_break_arcs_into_q(LtcCt *c, double tol, double nc_tol);
    returns the count (0 when the two radii differ by more than nc_tol) */
 int ltc_break_arc_q(const double s[2], const double e[2], const double c[2], int cw, double tol, double nc_tol, double (*out)[2], int max);
 
+/* constr_ns_arc mccore 0x1804b5c00: the arc p1 -> p2 about c (cw = clockwise), A = cx cy r start sweep (negative for cw); 0 = the radii differ by more than TOLP */
+int ltc_constr_ns_arc(const double p1[2], const double p2[2], const double c[2], int cw, double tolp, double tol, double A[5]);
+
 /* cc_in_computer (mccore 0x18009de10): compensation types 0 / 2 / 3 */
 int ltc_cc_in_computer(int cc);
 /* CLToolComp::test_if_backside 0x1800b64c0 on the ltool_rec L: P = (px, py), Q = (qx, qy); *front / *back */

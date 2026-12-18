@@ -536,7 +536,20 @@ void ub_sync(void) {
      before the regen) and the history position ops +0x14 = that op - here the body as it was before the regen, and feat_stop marks the op
      the Solids manager's "Stop Op" bar stands before (HistDlg_addStop at the history position, sm_feat_stop). On a project read
      (param_2 0) the rollback goes to the mark but ops +0x14 is not set: no feat_stop then. */
-int feat_fail[4096], feat_stop[4096];
+int feat_fail[4096], feat_stop[4096], feat_mark[4096];
+/* the ops header's "needs regen" byte (+0x0c) of the solids made here, per feature (ours: the session's features are one history): an entity
+   a feature's chain / path uses was rewritten (replace_ent -> mc_op_modify_entity 0x18002ce50 -> FUN_18026d5e0: op vfunc 0x50 "uses it" ->
+   FUN_18026c590(ops, 1, 0)) or deleted (delete_ent -> mc_op_delete_entity 0x18002c300 -> FUN_18026b340: op vfunc 0x30 -> ops +0x0c = 1;
+   Ghidra mcgeomsld; the decompile in the 2026-12-17 session scratch tool-edit/mark.c, see formats/opdlg_port_audit.md 18.8). Read by Regen All Solids (sld_regen_solids(0)); cleared by a replay that
+   completes (FUN_1802677f0). Called from dirty_ent_users (validate_toolpath's rewrite) and ent_off (the delete). */
+void sld_mark_ent(int ent) {
+    for (int i = 0; i < nfeats && i < 4096; i++) {
+        const ExFeat *f = &feats[i]; int hit = 0;
+        for (int c = 0; c < f->nch && !hit; c++) for (int k = 0; k < f->ch[c].n; k++) if (f->ch[c].ent[k] == ent) { hit = 1; break; }
+        for (int k = 0; !hit && k < f->path.n; k++) if (f->path.ent[k] == ent) hit = 1;
+        if (hit) feat_mark[i] = 1;
+    }
+}
 int solids_rebuild_open;
 void solids_rebuild(void) {
     Body *old = sbodies; int nold = nsbodies; sbodies = NULL; nsbodies = 0; ExErr e;   /* the bodies before the regen (FUN_18004f970's mark) */
@@ -545,7 +558,7 @@ void solids_rebuild(void) {
         ExFeat *f = &feats[i];
         int creates = !f->delb && !f->fl && (f->prim || f->p.type == EX_CREATE);
         int tb = creates ? -1 : f->p.target;
-        if (i < 4096) feat_fail[i] = feat_stop[i] = 0;
+        if (i < 4096) feat_fail[i] = feat_stop[i] = feat_mark[i] = 0;   /* (a failed op keeps its solid marked: feat_fail 1) */
         if (tb >= 0 && tb < nsbodies && tb < nstop && stop && stop[tb]) { if (i < 4096) { feat_body[i] = tb; feat_fail[i] = 2; } continue; }
         int nb0 = nsbodies, ok = feat_apply(&sbodies, &nsbodies, f, &e);
         if (i < 4096) feat_body[i] = nsbodies > nb0 ? nb0 : f->p.target;   /* a new body, else the cut / boss target */
@@ -621,7 +634,7 @@ FeatPack *feats_commit(ExFeat *fs, int nf, Body *before, int nbefore, Body *tmp,
     FeatPack *k = calloc(1, sizeof *k); struct FeatSnap *q = calloc(1, sizeof *q);
     if (!k || !q) { free(k); free(q); bodies_free(&before, &nbefore); bodies_free(&tmp, &nt); for (int i = 0; i < nf; i++) feat_push(&fs[i]); solids_rebuild(); return NULL; }
     q->b[0] = before; q->nb[0] = nbefore; q->nf[0] = nfeats < 4096 ? nfeats : 4096; q->fb[0] = malloc(sizeof(int) * (q->nf[0] + 1)); memcpy(q->fb[0], feat_body, sizeof(int) * q->nf[0]);
-    for (int i = 0; i < nf; i++) { feat_push(&fs[i]); if (nfeats - 1 < 4096) { feat_body[nfeats - 1] = fbody ? fbody[i] : -1; feat_fail[nfeats - 1] = feat_stop[nfeats - 1] = 0; } }
+    for (int i = 0; i < nf; i++) { feat_push(&fs[i]); if (nfeats - 1 < 4096) { feat_body[nfeats - 1] = fbody ? fbody[i] : -1; feat_fail[nfeats - 1] = feat_stop[nfeats - 1] = feat_mark[nfeats - 1] = 0; } }
     bodies_free(&sbodies, &nsbodies); sbodies = tmp; nsbodies = nt;
     q->nb[1] = nt; q->b[1] = malloc(sizeof(Body) * (nt ? nt : 1)); for (int i = 0; i < nt; i++) q->b[1][i] = body_copy(&tmp[i]);
     q->nf[1] = nfeats < 4096 ? nfeats : 4096; q->fb[1] = malloc(sizeof(int) * (q->nf[1] + 1)); memcpy(q->fb[1], feat_body, sizeof(int) * q->nf[1]);

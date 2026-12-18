@@ -836,6 +836,7 @@ static void cplane_vec(const double v[3], double w[3]) {
 /* Edit Parameters of a Solids > Simple feature (SldPrimitiveOp slot 27 FUN_1802878a0 -> sld_modify_primitive -> mccad modify_sld_*: the same panel
    loop in modify mode, started from the op's values and its own frame - origin, axis, ref and C, FUN_18000abf0 writes them back): the feature
    index, the frame kept until another axis radio is chosen (the panel's axis events FUN_180014ba0 set a new frame), the base point */
+int srf_prim_pe_fail;
 int srf_prim_edit_idx = -1, srf_prim_ovr_axis = -1; double srf_prim_ovr[9]; V3 srf_prim_edit_base;
 void srf_prim_frame(int kind, int axis, double A[3], double X[3], double Y[3]) {
     double tol = mc_systol_units(mcam_is_metric(&F))->tol;
@@ -941,6 +942,11 @@ int srf_prim_exec(int kind, V3 base, const double p[6], int axis, int level, int
         for (int k = 0; k < 3; k++) { f.pv[k] = org[k]; f.pv[3 + k] = A[k]; f.pv[6 + k] = ref[k]; }
         for (int k = 0; k < 5; k++) f.pv[9 + k] = d[k];
         f.pv[14] = negA ? -1 : 0;                         /* the axis negated for a negative height: C keeps the frame's (cui_sldsave.c build_prim_op) */
+        if (srf_prim_edit_idx == EX_PE_IDX) {             /* a stored SldPrimitiveOp of a part solid (cui_pedit.c) */
+            if (srf_prim_ovr_axis == axis) { double C[3]; cross(A, ref, C); f.pv[14] = C[0] * srf_prim_ovr[6] + C[1] * srf_prim_ovr[7] + C[2] * srf_prim_ovr[8] < 0 ? -1 : 0; }   /* the stored C's side of the kept frame */
+            char w[400] = ""; if (!pe_prim_apply(f.pv, w, sizeof w)) { cui_message("Edit Parameters", "%s", w); snprintf(msg, msgn, "%s", w); return 0; }
+            srf_prim_pe_fail = 0; return 1;
+        }
         if (srf_prim_edit_idx >= 0 && srf_prim_edit_idx < nfeats && feats[srf_prim_edit_idx].prim == f.prim) {   /* Edit Parameters: the op replaced, one undo step */
             int ix = srf_prim_edit_idx; ExFeat old = feats[ix];
             if (srf_prim_ovr_axis == axis && old.pv[14] < 0 && !negA) f.pv[14] = -1;   /* the stored frame already holds the negated axis */

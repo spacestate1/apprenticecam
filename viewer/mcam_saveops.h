@@ -22,12 +22,16 @@ int mcam_mgroup_base_write(int type, int metric, const char *path, char *msg, si
    fields are the caller's (mcam_take_mgroup_add). 1 ok, else 0 and MSG says why */
 int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn);
 int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group under machine group MID (machine_group.md 7.5) */
+int mcam_nci_dir(const McamFile *T, char *out, size_t n);   /* the NCI folder of T's active machine group's control */
+int mcam_tpgroup_copy(McamFile *F, int32_t src, int32_t tgt, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group with group SRC's settings beside group TGT (COpMgrDrop::CopyGroup) */
 int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn);   /* the same named NAME (made unique), FBM Drill's FUN_180113390 */
 int mcam_tpgroup_add_under(McamFile *F, int32_t parent, const char *name, int32_t *tid, char *msg, size_t msgn);   /* NAME as given under a machine or toolpath group (Start Hole's list_grp_add_empty) */
 /* FBM Drill's toolpath group, GroupOperations FUN_180115180 -> FUN_180113010 (fbm_probe_stock_plan.md 1.14): sets o->grp / mgrp / grp_new, the children's mg_tp */
 const Ent *mcam_hole_src(const McamFile *F, const Hole *h, double *t);   /* the entity of a point picked at an end / midpoint / quadrant (Hole.kind), its t there */
 struct FbmOp; int mcam_fbm_group(McamFile *F, struct FbmOp *o, CamOp **ch, int n, int32_t tp, char *msg, size_t msgn);
 int32_t mcam_mgroup_parent(const McamFile *F, int32_t tp);   /* the machine group of toolpath group TP (F->mga / F->lgrp), -1 none */
+#define MCAM_NXMACH 13
+extern const uint32_t mcam_xmach_rng[MCAM_NXMACH][2];   /* the record fields (offset, bytes) the save takes from F.ops[].raw of an Op.xmach op */
 int mcam_post_image(const McamFile *F, const char *path, char *msg, size_t msgn);      /* the part's records for the Mastercam post (a part without a file, or with groups changed here) */
 int mcam_mgroup_image(McamFile *F, const char *path, char *msg, size_t msgn);   /* the part with the active group's edits kept, for switching the active group (machine_group.md 7) */
 /* a 2017 part's content (major >= 0x13) under a .mcx-9 name (user decision 2026-11-19, formats/user_decisions.md; ours, no Mastercam
@@ -42,6 +46,8 @@ int mcam_op_records(const char *src, McamFile *F, CamOp **ops, int nops, uint8_t
    tpn[k], NULL / 0 when none) */
 int mcam_op_records_tp(const char *src, McamFile *F, CamOp **ops, int nops, uint8_t **rec, uint32_t *recn, uint8_t **tl, uint32_t *tln,
                        uint8_t **tp, uint32_t *tpn, char *msg, size_t msgn);
+/* the record fields an op dropped into another machine group can get other values of while its NCI is kept (offsets, feeds, speed, coolant) */
+void mcam_op_vals_copy(uint8_t *dst, const uint8_t *src);
 int mcam_save_with_ops(const char *src, const char *dst, const McamFile *F, CamOp **ops, int nops, char *msg, size_t msgn);
 int mcam_default_op_rec(int metric, int opcode, uint8_t rec[0x2938]);   /* the defaults library's record of an opcode (2017 layout); 0 = none */
 const McwFile *mcam_defaults_library(int metric);   /* config 2303 (its saved copy, paths.h defaults_read); a router group: its control's OpDfltsFile (hook below) */

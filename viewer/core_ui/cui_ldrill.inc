@@ -92,7 +92,7 @@ static const char *const LD_CTAB[20] = { "Simple drill custom parameters", "Peck
 static struct {
     int seen, cust_seen, clr_on, tip, d_inc, r_inc, c_inc, cyc, fs_clr, fs_r, en_fs_clr, en_fs_r, c5d9, c5da, poly;
     double depth, r, clr, x, z, brk;
-    int16_t view_no; double view_org[3];
+    LfView view;
 } ld;
 static int ld_cyc(void) { int c = r16(OPB(0x11c0)); return c < 0 ? 0 : c > 19 ? 19 : c; }
 
@@ -114,36 +114,45 @@ void ldrill_open(void) {
 }
 
 /* CLDrillProp::OnInitDialog FUN_180028fd0: the combo's items (FUN_18002a580), FUN_1800282c0 (the members from the op), the breakthrough MCReal
-   (Init(op +0x11f8, 0, 1e30)), the tip check = op +0x1200 (1272 / 1274 enabled with it). The absolute values: wcsX_to_latheZ (identity on the
-   planes lnop_drill_planes_ok takes). The TP point (tp_get_1st_ent): a new op has none -> X / Z = op +0x1210 / +0x1208, +0xc5da = 1 */
+   (Init(op +0x11f8, 0, 1e30)), the tip check = op +0x1200 (1272 / 1274 enabled with it). The absolute values: wcsX_to_latheZ (a new op:
+   identity on the planes lnop_drill_planes_ok takes). The TP point (tp_get_1st_ent): a new op has none -> X / Z = op +0x1210 / +0x1208, +0xc5da = 1 */
 static int ld_init(void) {
-    if (!lnop_drill_planes_ok(lf_rec)) { cui_message(ttl(), "Lathe Drill: the op's Cplane / Tplane are not the Top view and the lathe plane at the origin: wcsX_to_latheZ / lathe_to_world for them are NOT DECODED here"); return 0; }
-    memcpy(&ld.view_no, OPB(0x572), 2); memcpy(ld.view_org, OPB(0x5c0), sizeof ld.view_org);
-    ld.clr_on = *OPB(0x111) != 0; ld.c_inc = *OPB(0x110) != 0; ld.clr = rdd(OPB(0x108));
-    ld.r_inc = *OPB(0x130) != 0; ld.r = rdd(OPB(0x128));
-    ld.d_inc = *OPB(0x140) != 0; ld.depth = rdd(OPB(0x138));
+    if (ls.on ? !lnop_planes_ok(lf_rec) : !lnop_drill_planes_ok(lf_rec)) { cui_message(ttl(), ls.on ? "Not supported for an operation whose WCS is not the Top view." /* wcsX_to_latheZ through the view table */ : "A new Drill is only supported with the Top construction plane and the lathe tool plane at the origin."); return 0; }
+    lf_view_take(&ld.view);
+    ld.clr_on = *OPB(0x111) != 0; ld.c_inc = *OPB(0x110) != 0; ld.clr = rdd(OPB(0x108)); if (!ld.c_inc) ld.clr = lnop_wcsX_latheZ(lf_rec, ld.clr, 0);
+    ld.r_inc = *OPB(0x130) != 0; ld.r = rdd(OPB(0x128)); if (!ld.r_inc) ld.r = lnop_wcsX_latheZ(lf_rec, ld.r, 0);
+    ld.d_inc = *OPB(0x140) != 0; ld.depth = rdd(OPB(0x138)); if (!ld.d_inc) ld.depth = lnop_wcsX_latheZ(lf_rec, ld.depth, 0);
     ld.cyc = r16(OPB(0x11c0));
     ld.z = rdd(OPB(0x1208)); ld.x = rdd(OPB(0x1210)); ld.c5da = 1;
+    if (ls.on && ls.npt) { double l[3]; lnop_world_lathe(lf_rec, ls.pt[0], l); ld.z = l[2]; ld.x = l[0]; ld.c5da = 0; }   /* tp_get_1st_ent -> world_to_lathe(the point) */
+    if (ls.on) ld.c5d9 = 1;                                                  /* newOp 0 (FUN_18002a640): the From stock checks = the op's */
     ld.brk = rdd(OPB(0x11f8)); ld.tip = *OPB(0x1200) != 0;
     return 1;
 }
 /* OnSetActive FUN_18002a210: FUN_18002a640 (the From stock checks: PolygonDefined(OpActiveSpindle ? 2 : 0) enables both; none -> both 0; else
    not newOp or +0xc5d9 -> op +0x126a / +0x1269, else (a new op's first time) both 1 and +0xc5d9 = 1; op +0x130 == 0 greys 1376, op +0x110 == 0
    greys 1375 - the op's bytes, not the radios), UpdateData(FALSE), FUN_180028090 (the op's Tplane changed since: MapPtBetweenViews of the
-   members - NOT PORTED, refused), the combo's selection = +0xa764, OnSelchangeCycleCombo FUN_180029d70 (op +0x11c0 = the selection; the labels /
+   members), the combo's selection = +0xa764, OnSelchangeCycleCombo FUN_180029d70 (op +0x11c0 = the selection; the labels /
    enables / tab texts of the cycle's post text) */
-static int ld_view_changed(void) { int16_t v; memcpy(&v, OPB(0x572), 2); return v != ld.view_no || memcmp(ld.view_org, OPB(0x5c0), sizeof ld.view_org) != 0; }
+/* FUN_180028090: the absolute depth (+0x8970), retract (+0x5190) and clearance (+0x19b0), the point's X / Z (+0x9768 / +0xa560) into the op's Tplane when it changed */
+static void ld_map_points(void) {
+    if (!lf_view_changed(&ld.view)) return;
+    double *z[3] = { &ld.depth, &ld.r, &ld.clr }; int inc[3] = { ld.d_inc, ld.r_inc, ld.c_inc };
+    for (int k = 0; k < 3; k++) if (!inc[k]) { double p[3] = { 0, 0, *z[k] }; lf_view_map(&ld.view, p); *z[k] = p[2]; }
+    double p[3] = { ld.x, 0, ld.z }; lf_view_map(&ld.view, p); ld.x = p[0]; ld.z = p[2];
+    lf_view_take(&ld.view);
+}
 static int ld_activate(void) {
     char err[300];
     int p = lnop_stock_defined(&F, lf_rec, err, sizeof err);
-    if (p < 0) { cui_message(ttl(), "%s", err); return 0; }
+    if (p < 0) { ttl_msg(err); return 0; }
     ld.poly = p; ld.en_fs_clr = ld.en_fs_r = p;
     if (!p) { ld.fs_clr = ld.fs_r = 0; }
     else if (ld.c5d9) { ld.fs_r = *OPB(0x126a) != 0; ld.fs_clr = *OPB(0x1269) != 0; }    /* (newOp is 1 here) */
     else { ld.fs_r = ld.fs_clr = 1; ld.c5d9 = 1; }
     if (*OPB(0x130) == 0) ld.en_fs_r = 0;
     if (*OPB(0x110) == 0) ld.en_fs_clr = 0;
-    if (ld_view_changed()) { cui_message(ttl(), "Lathe Drill: the op's Tplane changed since the Drill page was made (FUN_180028090: MapPtBetweenViews of its values) - NOT PORTED"); return 0; }
+    ld_map_points();
     w16(OPB(0x11c0), (int16_t)ld.cyc);
     return 1;
 }
@@ -162,9 +171,9 @@ void lface_tab_text(int pg, char *t, size_t n) {
     if (lface_opcode == 0x43) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : "Cutoff parameters"); return; }   /* CLTpSheet case 0x43: mclatheres 0x836 = 2102 */
     if (lface_opcode == 0x3f) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : pg == 1 ? "Thread shape parameters" : "Thread cut parameters"); return; }   /* CLTpSheet case 0x3f: 2105 / 2107 */
     if (lface_opcode == 0x44) { snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : pg == 1 ? "Groove shape parameters" : pg == 2 ? "Groove rough parameters" : "Groove finish parameters"); return; }   /* CLTpSheet case 0x3e / 0x44: 2109 / 2113 / 2116 */
-    snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : lface_opcode == 0x3d ? "Finish Parameters" : "Face Parameters");
+    snprintf(t, n, "%s", pg == 0 ? "Toolpath parameters" : lface_opcode == 0x3c ? "Rough Parameters" : lface_opcode == 0xca ? "Canned rough parameters" : lface_opcode == 0x3d ? "Finish Parameters" : "Face Parameters");
 }
-int lface_npages(void) { return lface_opcode == 0x44 ? 4 : lface_opcode == 0x40 || lface_opcode == 0x3f ? 3 : 2; }
+int lface_npages(void) { return lface_opcode == 0x41 ? 1 : lface_opcode == 0x44 ? 4 : lface_opcode == 0x40 || lface_opcode == 0x3f ? 3 : 2; }
 
 static int ld_enabled(const LfCtl *c) {
     if (c->page == 2) return c->role == LFR_DCU_CHECK ? 1 : *OPB(0x1268) != 0;   /* OnCustomDrillCb / SetDialogText: with the check (the post's enable: 1) */
@@ -242,9 +251,9 @@ static int ld_set(const LfCtl *c, const char *val) {
         return 1;
     }
     if (c->role == LFR_DRL_PICK || c->id == 1248) {
-        snprintf(cam_msg, sizeof cam_msg, c->id == 784 ? "Drill Point...: the point pick (FUN_1800295b0: point_proc_assoc, its associated entity) is NOT PORTED here; type X / Z"
-                 : c->id == 1248 ? "Depth Calculator (CsinkDepthDlg) is NOT DECODED"
-                 : "the point pick (FUN_18002a750: point_proc_2d + XY_to_lathe) is NOT PORTED here; type the value");
+        snprintf(cam_msg, sizeof cam_msg, c->id == 784 ? "Drill Point: picking the point is not supported yet; type X / Z" /* FUN_1800295b0: point_proc_assoc, its associated entity */
+                 : c->id == 1248 ? "Depth Calculator is not supported yet" /* CsinkDepthDlg NOT DECODED */
+                 : "Picking the point is not supported yet; type the value" /* FUN_18002a750: point_proc_2d + XY_to_lathe */);
         return 0;
     }
     return 0;
@@ -254,18 +263,18 @@ static int ld_set(const LfCtl *c, const char *val) {
    init_tp_ent + store_ent_assoc: the generator / the save make them from op +0x1208 / +0x1210), then MapToOp FUN_1800286f0 */
 static int ld_ok(char *err, size_t errn) {
     if (!ld.seen) return 1;
-    if (ld_view_changed()) { snprintf(err, errn, "Lathe Drill: the op's Tplane changed since the Drill page was made (FUN_180028090: MapPtBetweenViews) - NOT PORTED"); return 0; }
-    if (!lnop_drill_planes_ok(lf_rec)) { snprintf(err, errn, "Lathe Drill: the op's planes are not the ones the drill code here takes (lathe_to_world NOT DECODED for them)"); return 0; }
-    *OPB(0x94) = 1; w32(OPB(0x88), 1);
+    ld_map_points();                                                      /* FUN_180029810 */
+    if (ls.on ? !lnop_planes_ok(lf_rec) : !lnop_drill_planes_ok(lf_rec)) { snprintf(err, errn, "Lathe Drill: not supported with this operation's planes." /* lathe_to_world NOT DECODED for them */); return 0; }
+    if (ld.c5da) { *OPB(0x94) = 1; if (r32(OPB(0x88)) == 0) w32(OPB(0x88), 1); }
     /* MapToOp FUN_1800286f0: UpdateData(TRUE); op +0x111 = the 934 check, +0x110 / +0x108, +0x130 / +0x128, +0x140 / +0x138 (latheZ_to_wcsX for
        the absolute ones: identity here), +0x280 = 0, +0x288 = 1, +0x1210 = X, +0x1208 = Z, +0x11c0 = the combo, +0x11c8 / +0x11d0 / +0x11d8,
        +0x11e0 (only when it differs by more than 1e-12), +0x11e8, +0x11f0, +0x1200 = the 915 check and with it +0x11f8; the From stock checks:
        either on -> PolygonDefined -> op +0x126a / +0x1269 = them, else both 0 (the warning 0x1269 with tpOKClicked: not reached - the checks
        are 0 with no polygon, FUN_18002a640) */
     *OPB(0x111) = (uint8_t)ld.clr_on;
-    *OPB(0x110) = (uint8_t)ld.c_inc; wdd(OPB(0x108), ld.clr);
-    *OPB(0x130) = (uint8_t)ld.r_inc; wdd(OPB(0x128), ld.r);
-    *OPB(0x140) = (uint8_t)ld.d_inc; wdd(OPB(0x138), ld.depth);
+    *OPB(0x110) = (uint8_t)ld.c_inc; wdd(OPB(0x108), ld.c_inc ? ld.clr : lnop_latheZ_wcsX(lf_rec, ld.clr));
+    *OPB(0x130) = (uint8_t)ld.r_inc; wdd(OPB(0x128), ld.r_inc ? ld.r : lnop_latheZ_wcsX(lf_rec, ld.r));
+    *OPB(0x140) = (uint8_t)ld.d_inc; wdd(OPB(0x138), ld.d_inc ? ld.depth : lnop_latheZ_wcsX(lf_rec, ld.depth));
     wdd(OPB(0x280), 0.0); *OPB(0x288) = 1;
     wdd(OPB(0x1210), ld.x); wdd(OPB(0x1208), ld.z);
     w16(OPB(0x11c0), (int16_t)ld.cyc);

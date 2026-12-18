@@ -17,6 +17,7 @@ signals:
 private:
     void buildPage(int pg);
     QWidget *pages_[3] = { nullptr, nullptr, nullptr }; QTabBar *tabs_ = nullptr; QLabel *pic_ = nullptr; QWidget *marker_ = nullptr;
+    const void *tbl2_ = nullptr;                          // the template table page 2 was built from
     QPushButton *ok_ = nullptr, *cancel_ = nullptr;
     QMap<unsigned, QWidget *> w_[3]; bool filling_ = false;
 };

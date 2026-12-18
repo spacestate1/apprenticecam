@@ -1,5 +1,47 @@
 # Lathe ports checked against Mastercam-stored toolpaths (2026-11-26, local parts 2026-11-27)
 
+## 2026-12-17: the local lathe parts, all ops (branch lathe-engines)
+Suite: `tools/tests/lathe_stored_test.sh` (lathe_oracle.py over local/test-parts/lathe-with-toolpaths against a list of expected results; in
+regress_par.sh). lathe_oracle.py now reads 2018 parts (record length 0x2940, NCI records 8 bytes longer) and prints `SKIPPED` with the reason for a part
+it cannot read; it adds the tool plane's origin to the stored side (the NCI is written without it, lathe_nci_records.md 1.1) and compares the profile
+section of a canned rough. tien.mcam was posted by Mastercam to codetien.NC (diameter X) as well.
+
+| part: op | before | after |
+|---|---|---|
+| lathe.mcam_8 1 Rough | MATCH 107 | MATCH 107 |
+| lathe.mcam_8 2 Rough | DIFFERS 84 / 85 | the same (user decision Q-LR5, see below) |
+| millturn.mcam_8 1, 2, 3, 4, 5, 8, 14 | MATCH | MATCH |
+| millturn.mcam_8 7 Rough | refused | refused (remaining stock mode); later that day MATCH 63, max 1.6e-10 |
+| tien 1 - 6 Canned rough | refused | MATCH 11, 271, 211, 133, 90, 49 (+ profiles), max 5.5e-13 |
+| tien 7 Finish (face) | refused | MATCH 4 |
+| tien 8 - 11 Finish, 13 Cutoff, 14 Groove, 16 Thread | MATCH (read by hand before) | MATCH |
+| tien 12 Finish | refused | MATCH 7 |
+| tien 15 Groove | refused | stored 30 / ours 31: MATCH after the clearance pass with only this op selected |
+| TUTORIAL #1 .mcam 1 Face | refused | MATCH 11 |
+| TUTORIAL #1 .mcam 2 Rough | refused | MATCH 24 |
+| TUTORIAL #1 .mcam 3 Finish | refused | MATCH 5 |
+| TUTORIAL #1 .mcam 4 Groove, 6 Point | MATCH | MATCH 58, 1 |
+| TUTORIAL #1 .mcam 16 Cutoff | DIFFERS 8 / 9, max 8.625 | MATCH 8 |
+| TUTORIAL #1 .mcam 21 Face | refused | MATCH 3 |
+| TUTORIAL #1 .mcx-9 1, 2, 4, 23 | refused | MATCH 11, 24, 5, 11 |
+| TUTORIAL #1 .mcx-9 6, 8, 18 | MATCH | MATCH 58, 1, 6 |
+
+- The stock each op leaves is compared too (the copies Mastercam stores with the op, op +0xb40 .. +0xb50, +0xb84): 38 ops have the same entities within 1e-12.
+  Not compared: millturn 8 (2026-12-17: its computed end rapid, which the stored op does not have, is cut too). tien 16 (a thread) and millturn 7 are.
+- Cutoff op 16: the stored toolpath has been through Mastercam's lathe clearance pass (lathe_nci_records.md 4.9), which takes the corner of the first
+  rapid away after a forced tool change. Ported.
+- tien 15: as generated (op 14 before it, the same tool) the op starts with a 0x200 corner; the stored one has none, which is what the clearance pass
+  leaves when op 15 is selected, with op 14 or without (it is not in codetien.NC either): the two ops have different NC files (op +0x170), so CompareOpsTC
+  makes a tool change of it. Neither op is stored as selected, so the test asks for the pass by hand: result MATCH-ALONE.
+  Its pull-backs (0.05 mm, flush with the slot) count as a tool collision in DiffB1B2; Mastercam asks, the port goes on with a warning.
+- lathe.mcam_8 op 2: ours writes one more rapid to the home position at the end (Z 3.76439 X 4.032, flag 0x800). WriteHomePosPts, CalcHomePosPts,
+  SendLToolHome and the clearance pass with this part's data all give it. The pass would leave it out with a following operation of the same tool
+  selected (retract mode 5); whether that was so when the part was saved cannot be seen in the file.
+- The C-axis drill ops of millturn.mcam_8 (9, 10, 11) stay refused. `bnci_drill 0x180067cf0` sends a drill with rotary axis type 2 / 3 (op +0x958, +0x95a) to
+  its own engine FUN_1800698a0 (1100 lines: a tool plane per hole from get_drill_direction 0x18006f650, retracts between holes, records 1018 / 1019 / 1025),
+  NOT PORTED. FUN_1800733d0 / FUN_180076750, named here before, are the point picking's test for a hole already chosen, not part of the generation.
+- millturn.mcam_8 op 8: since the ID end moves are computed (2026-12-17) one end rapid more than stored, as lathe.mcam_8 op 2 (lathe_nci_records.md 4.8).
+
 ## 2026-11-28: Lathe Groove (Chain) (branch lathe-groove, from lathe-new-cutoff)
 Run: as below (the three parts), after `make -C viewer -j4 cam_cli`. lathe.mcam_8 1 / 2 and millturn 1 / 2 / 3 / 4 / 5 / 8 / 14 MATCH, millturn 7 refused
 (unchanged). lathe_oracle.py now lists opcode 68 ("Groove (chain)"): the tutorial's op 4 is REFUSED unpatched (the stock boundary op +0xb68:
@@ -55,7 +97,7 @@ With update_boundaries_linear / _arc -> ToolDiffLinArc ported, SendLToolHome wor
 |---|---|---|---|---|
 | lathe.mcam_8 | 1 | Rough | MATCH | made: the 0x800 G0 to X 5.0 (as stored) |
 | lathe.mcam_8 | 2 | Rough | **DIFFERS** (was MATCH with the end refused) | made: one 0x800 G0 to (Z 3.76439, X 4.032); **the stored op has none**. Start (0x1000 point) still matches; the cut stock has the stored after-stock's entity count (5). Not explained yet (open item, TODO.md) |
-| millturn.mcam_8 | 1 | Face | MATCH | rapids refused: SetCutoffState of a Face feed move (LHTool) not ported; moves as before |
+| millturn.mcam_8 | 1 | Face | MATCH | rapids refused then: SetCutoffState of a Face feed move (LHTool); ported 2026-12-17 |
 | millturn.mcam_8 | 2 | Rough | MATCH | made: none (as stored) |
 | millturn.mcam_8 | 3, 14 | Drill | MATCH | rapids refused (drill tool outline) |
 | millturn.mcam_8 | 4 | Finish | MATCH | made: none (as stored) |

@@ -198,6 +198,9 @@ struct MpRun {
                                                         tooltable$ ...); returns 1 handled */
     /* deferred eof/subprogram files (mergesub$ ...) */
     FILE *sub[5]; char *subpath[5];
+    char *subdone[5]; size_t subdone_n[5];           /* ours: the text of a sub / aux / ext / lcc file closed by fclose()
+                                                        (mcpost closes the CFile; the file stays on disk for rbuf / merge /
+                                                        remove - ours keeps it in memory, nothing is written to disk) */
     long long tick;           /* ours: loop guard */
     int tlchg_kind;           /* CPostRunComponents +0x382: 1 start of file, 2 tool change, other = null tool change */
     int tlchg_done;           /* +0x384: the delayed tool change postblock has been called */

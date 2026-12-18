@@ -44,6 +44,10 @@ public:
     QRect btnRect(int k) const;
     QRect speedRect() const { return QRect(198, 2, 100, 26); }
     QRect posRect() const { return QRect(298, 2, width() - 346, 26); }
+    // the channel (groove) of a slider control: a Windows trackbar draws it inset from the control's ends by about half its thumb
+    // (+ a margin), so the run-speed slider 15006 and the position slider 15001 - two controls side by side (FUN_66d1ff40) - show
+    // as two bars with a gap; the thumb moves within the channel. Ours: 8 px each end.
+    static QRect chan(QRect r) { return r.adjusted(8, 0, -8, 0); }
 signals:
     void changed();
 protected:

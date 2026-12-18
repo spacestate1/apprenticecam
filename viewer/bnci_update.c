@@ -296,4 +296,38 @@ int bnciu_apply(McamFile *f, int index, const uint8_t *newrec, uint32_t newn, do
     memcpy(o->raw, newrec, newn);
     return 1;
 }
-#endif
+
+/* ---- ours: the edit kept for the project and the part (before 2026-12-16 only the NCI was: a project reopened with the old feed, a part's op record kept it) */
+int bnciu_apply_logged(McamFile *f, int index, const uint8_t *newrec, uint32_t newn, double minarc, BnciuStats *st, char *msg, size_t msgn) {
+    if (index < 0 || index >= f->nops || !f->ops[index].raw) return bnciu_apply(f, index, newrec, newn, minarc, st, msg, msgn);
+    uint32_t on = f->ops[index].raw_n; uint8_t *old = malloc(on ? on : 1); memcpy(old, f->ops[index].raw, on);
+    int ok = bnciu_apply(f, index, newrec, newn, minarc, st, msg, msgn);
+    if (ok) {
+        Op *o = &f->ops[index]; size_t nd = 0, l0 = o->xm_log ? strlen(o->xm_log) : 0;
+        for (uint32_t b = 0; b < on; b++) nd += old[b] != o->raw[b];
+        if (nd) {
+            char *s = realloc(o->xm_log, l0 + 100 + 12 * nd); o->xm_log = s; s += l0;       /* at most " off:hh" per byte */
+            s += sprintf(s, "NCIEDIT %d %a", o->id, minarc);
+            for (uint32_t b = 0; b < on; b++) if (old[b] != o->raw[b]) {
+                s += sprintf(s, " %u:", b);
+                for (; b < on && old[b] != o->raw[b]; b++) s += sprintf(s, "%02x", o->raw[b]); }
+            strcpy(s, "\n");
+        }
+    }
+    free(old);
+    return ok;
+}
+int bnciu_replay(McamFile *f, int index, const char *line, char *msg, size_t msgn) {
+    int id = 0, pos = 0; double ma = 0;
+    if (sscanf(line, "NCIEDIT %d %la%n", &id, &ma, &pos) < 2 || index < 0 || index >= f->nops || !f->ops[index].raw) { snprintf(msg, msgn, "not applied"); return 0; }
+    uint32_t n = f->ops[index].raw_n, off; uint8_t *r = malloc(n ? n : 1); memcpy(r, f->ops[index].raw, n);
+    const char *p = line + pos, *h; size_t nh; int bad = 0, any = 0;
+    while (bnciu_log_run(&p, &off, &h, &nh)) { any = 1;
+        if (off > n || nh / 2 > n - off) { bad = 1; break; }
+        for (size_t k = 0; k < nh / 2; k++) { unsigned v; sscanf(h + 2 * k, "%2x", &v); r[off + k] = (uint8_t)v; } }
+    while (*p == ' ' || *p == '\r' || *p == '\n') p++;
+    BnciuStats st; int ok = 0;
+    if (bad || !any || *p) snprintf(msg, msgn, "a damaged line"); else ok = bnciu_apply_logged(f, index, r, n, ma, &st, msg, msgn);
+    free(r); return ok;
+}
+#endif   /* BNCIU_NO_APP (tools/tests/bnciu_test.sh) */

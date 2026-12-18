@@ -790,9 +790,10 @@ static int stl_suffix_ok(const char *p) {                  /* VerifyFileSuffix(p
     return !strcasecmp(d, ".stl");
 }
 /* the sheet's Stock Setup page: CGroupPg0's ctor FUN_1801df8d0 (decomp/mastercam_grpsheet.c) builds the mill page CGroupPg3 (1590) for a mill
-   group; a lathe / mill-turn group (op_group +0x19e8 = 1 / 6) gets the lathe stock / chuck / tailstock page, which is NOT PORTED: it is left
-   out (user decision LMG-6, 2026-12-02), the sheet keeps Files and Tool Settings */
-int st_stock_page_shown(void) { return F.stock_gtype != 1 && F.stock_gtype != 6; }
+   group; a lathe group (op_group +0x19e8 = 1) gets CGroupPg3Lathe (cui_lstock.c, template 859); a mill-turn group's page (0x195b) is NOT
+   PORTED: left out, the sheet keeps Files and Tool Settings */
+static int st_lathe(void) { return F.stock_gtype == 1; }
+int st_stock_page_shown(void) { return F.stock_gtype != 6; }
 void st_open(int page) {
     if (!st_stock_page_shown() && page == 2) page = 0;
     memset(&stp, 0, sizeof stp);
@@ -813,6 +814,7 @@ void st_open(int page) {
     st_snap.shape = F.stock_shape; st_snap.vno = F.stock_rec ? F.stock_vno : 1; st_snap.axis = F.stock_axis; st_snap.solid = F.stock_solid;
     for (int k = 0; k < 3; k++) { st_snap.org[k] = F.stock_org[k]; st_snap.size[k] = F.stock[k]; }
     snprintf(st_snap.file, sizeof st_snap.file, "%s", F.stock_file);
+    if (st_lathe()) lst_open();
     show_stock_setup = 1; st_page = page >= 0 && page < 3 ? page : 2; st_pick = 0; st_q2d = 0; st_browse = 0;
     gp_open(); gp_visit(st_page);                          /* Files / Tool Settings (cui_grpprops.c); EditGroup's page (FUN_1801e1950) */
 }
@@ -860,6 +862,7 @@ int stock_regen_mark(void) {
 /* after the sheet (EditGroupPropertiesDlg, OK or Cancel): mill groups run stock_ok(1) (stock_calc_geom: the lines and the
    model) and, when FUN_1801e1a20 sees a change against the copies taken before the sheet, Mark2dHSTOpsRefMachStockDef4Regen */
 static void st_after_sheet(void) {
+    if (lst_is_open()) { lst_after_sheet(); return; }
     stock_calc_store();
     if (st_changed()) stock_regen_mark();
     overlay_dirty = 1;
@@ -871,7 +874,8 @@ static void st_after_sheet(void) {
    DECODED, nothing here) */
 void st_ok(void) {
     gp_ok();                                               /* the Files / Tool Settings pages' OnOK (FUN_1801e5590 / FUN_1801ec1b0) */
-    if (st_page_live()) {
+    if (st_lathe()) { if (st_page_live()) lst_ok(); }
+    else if (st_page_live()) {
         F.stock_shape = stp.shape; F.stock_axis = stp.axis; F.stock_center = stp.center;
         snprintf(F.stock_file, sizeof F.stock_file, "%s", stp.file); F.stock_solid = stp.solid;
         F.stock_disp = stp.disp; F.stock_fit = stp.fit; F.stock_shaded = stp.shaded;
@@ -890,20 +894,20 @@ void st_cancel(void) { show_stock_setup = 0; st_pick = 0; st_q2d = 0; st_browse 
 int st_page_live(void) { return gp_visited(2); }       /* the Stock Setup page was shown: its OnOK runs (MFC PSN_APPLY to the
                                                           pages that were created) */
 /* the sheet's pages for the front ends: 0 / 1 cui_grpprops.c, 2 this page */
-const StCtl *sh_table(int page) { return page == 2 ? ST_1590 : gp_table(page); }
-const StCtl *sh_ctl(int page, unsigned id) { return page == 2 ? st_ctl(id) : gp_ctl(page, id); }
-int sh_shown(int page, unsigned id) { return page == 2 ? st_shown(id) : gp_shown(page, id); }
-int sh_enabled(int page, unsigned id) { return page == 2 ? st_enabled(id) : gp_enabled(page, id); }
-int sh_checked(int page, unsigned id) { return page == 2 ? st_checked(id) : gp_checked(page, id); }
-char *sh_text(int page, unsigned id) { return page == 2 ? st_text(id) : gp_text(page, id); }
+const StCtl *sh_table(int page) { return page == 2 ? (st_lathe() ? LST_859 : ST_1590) : gp_table(page); }
+const StCtl *sh_ctl(int page, unsigned id) { return page == 2 ? (st_lathe() ? lst_ctl(id) : st_ctl(id)) : gp_ctl(page, id); }
+int sh_shown(int page, unsigned id) { return page == 2 ? (st_lathe() ? lst_shown(id) : st_shown(id)) : gp_shown(page, id); }
+int sh_enabled(int page, unsigned id) { return page == 2 ? (st_lathe() ? lst_enabled(id) : st_enabled(id)) : gp_enabled(page, id); }
+int sh_checked(int page, unsigned id) { return page == 2 ? (st_lathe() ? lst_checked(id) : st_checked(id)) : gp_checked(page, id); }
+char *sh_text(int page, unsigned id) { return page == 2 ? (st_lathe() ? lst_text(id) : st_text(id)) : gp_text(page, id); }
 /* the statics drawn with SS_PATHELLIPSIS (0x8000): opmanres dialog 815's 604 (the post, style 0x50008000) and 625 / 627 / 623 (the tool /
    operation library / defaults paths, 0x50028200) - `PE_CSTYLE=1 tools/pe_dialogs.py opmanres.dll`; no other static of dialogs 815 /
    1589 / 1590 has an ellipsis bit (0xC000). UILabel (uictrls.dll, the 604 / 625.. class) only sets the window text (SetLabelText
    @180022200 -> CWnd::SetWindowText) and colours (CtlColor): the static control draws it (user32: DrawText with DT_PATH_ELLIPSIS) */
 int sh_path_ellipsis(int page, unsigned id) { return page == 0 && (id == 604 || id == 625 || id == 627 || id == 623); }
-void sh_edit(int page, unsigned id, const char *t) { if (page == 2) st_edit(id, t); else gp_edit(page, id, t); }
-void sh_click(int page, unsigned id) { if (page == 2) st_click(id); else gp_click(page, id); }
-int sh_bitmap(int page, unsigned id) { return page == 2 ? (id == 960 ? 938 : id == 1253 ? 929 : 831) : gp_bitmap(page, id); }   /* FUN_1801ef9d0 / FUN_1801e4410 */
+void sh_edit(int page, unsigned id, const char *t) { if (page == 2) { if (!st_lathe()) st_edit(id, t); } else gp_edit(page, id, t); }
+void sh_click(int page, unsigned id) { if (page == 2) { if (st_lathe()) lst_click(id); else st_click(id); } else gp_click(page, id); }
+int sh_bitmap(int page, unsigned id) { return page == 2 && st_lathe() ? lst_bitmap(id) : page == 2 ? (id == 960 ? 938 : id == 1253 ? 929 : 831) : gp_bitmap(page, id); }   /* FUN_1801ef9d0 / FUN_1801e4410 */
 
 /* FUN_1801ed700 (mill template, Use Machine Tree off) + what is not ported here */
 int st_shown(unsigned id) {
@@ -1145,6 +1149,8 @@ void st_browse_done(const char *path) {
 void st_plane_selected(int id) {
     st_pick = 0;
     double M[9]; if (id < 1 || id > 7 || !view_std_matrix(id, M)) return;
+    if (lst_is_open()) {                                   /* a lathe group's page (FUN_1801f5b90): its group_view */
+        F.stock_vid = id; F.stock_vno = id; memcpy(F.stock_vm, M, sizeof M); F.stock_vo[0] = F.stock_vo[1] = F.stock_vo[2] = 0; lst_plane_selected(id); return; }
     if (!F.stock_rec) F.stock_rec = 1;                    /* ours: a part without a machine group record (File > New here) gets one;
                                                               FUN_1801f1d70 needs the group (+0x4d8), which Mastercam always has */
     F.stock_vid = id; F.stock_vno = id; memcpy(F.stock_vm, M, sizeof M); F.stock_vo[0] = F.stock_vo[1] = F.stock_vo[2] = 0;
@@ -1190,6 +1196,7 @@ void st_pick_click(double wx, double wy, double gz) {
     if (!geo_snap(&p, NULL, -1, 0) && !geo_cursor_on_plane(&p)) {   /* a view along the construction plane and nothing snapped:
         point_proc's map_cursor_to_3d result there is NOT DECODED - the click is refused (ours) */
         snprintf(cam_msg, sizeof cam_msg, "No point: pick a snapped point in this view"); return; }
+    if (st_pick == ST_PICK_LCOMP) { lcd_pick_point(p.x, p.y, p.z); overlay_dirty = 1; return; }   /* the component dialog's points (cui_lstock.c) */
     if (st_pick == ST_PICK_ORIGIN) { double w[3] = { p.x, p.y, p.z }; stock_w2v(w, stp.org); fill_texts(); st_pick = 0; cam_msg[0] = 0; }   /* FUN_1801f16f0: world_to_view(p - plane origin) */
     else if (st_pick == ST_PICK_C1) { stp.c1[0] = p.x; stp.c1[1] = p.y; stp.c1[2] = p.z; st_pick = ST_PICK_C2;
         snprintf(cam_msg, sizeof cam_msg, "Select second stock corner point"); }   /* opmanres 1448 */
@@ -1204,6 +1211,7 @@ void st_pick_click(double wx, double wy, double gz) {
 void st_pick_escape(void) {
     if (st_pick == ST_PICK_BBOX) { geo_cancel(); return; }   /* the Bounding Box panel runs: Esc = its Cancel (cui_bbox.c) */
     if (st_pick == ST_PICK_PLANE) { pls_cancel(); return; }
+    if (st_pick >= ST_PICK_LCOMP) { lcd_pick_escape(); return; }
     if (st_pick == ST_PICK_C2) {
         double *q = stp.c1, w[3], v[3], o[3] = { 0, 0, 0 };
         if (F.stock_rec) for (int k = 0; k < 3; k++) o[k] = F.stock_vo[k];
@@ -1215,7 +1223,7 @@ void st_pick_escape(void) {
 }
 /* a graphics point pick of the page is waiting (the Bounding Box panel's run hides the sheet too, but its clicks are the
    panel's entity selection, not a point pick; the solid pick / Plane Selection are not point picks either) */
-int st_point_pick(void) { return st_pick == ST_PICK_ORIGIN || st_pick == ST_PICK_C1 || st_pick == ST_PICK_C2; }
+int st_point_pick(void) { return st_pick == ST_PICK_ORIGIN || st_pick == ST_PICK_C1 || st_pick == ST_PICK_C2 || st_pick == ST_PICK_LCOMP; }
 /* create_boundingshape_either_method's success and its caller mc:FUN_1801f1150 (spec bboxpanel 5): rect -> the spans with
    |span| >= 1e38 zeroed, at least one span >= tol; the box (view coordinates of the stock view = world, Top) -> FUN_1801edd80
    (st_from_box: size + the origin by the page's corner) + FUN_1801f2e60 (Display + Fit screen); cylinder (r > tol) -> axis
@@ -1259,7 +1267,8 @@ void st_dump(void) {
                                     F.stock[0], F.stock[1], F.stock[2], F.stock_org[0], F.stock_org[1], F.stock_org[2], F.stock_sel, F.stock_disp, F.stock_shaded, F.stock_shape, F.stock_fit, F.stock_dirty); st_dump_more(); return; }
     printf("    stocksetup page %d shape %d disp %d fit %d shaded %d corner %d org '%s' '%s' '%s' size '%s' '%s' '%s' plane '%s' pick %d q2d %d bmp %d\n",
            st_page, stp.shape, stp.disp, stp.fit, stp.shaded, stp.corner, stp.org_t[0], stp.org_t[1], stp.org_t[2], stp.size_t_[0], stp.size_t_[1], stp.size_t_[2], stp.plane, st_pick, st_q2d, st_picture_bmp());
-    if (!st_stock_page_shown()) printf("    stocksetup stock page not shown (lathe group, LMG-6)\n");
+    if (!st_stock_page_shown()) printf("    stocksetup stock page not shown (mill-turn group)\n");
+    if (lst_is_open()) { lst_dump(); if (st_page < 2) gp_dump(); return; }
     printf("    stocksetup enabled:");
     for (const StCtl *c = ST_1590; c->text; c++) if (st_enabled(c->id)) printf(" %u", c->id);
     printf("\n");

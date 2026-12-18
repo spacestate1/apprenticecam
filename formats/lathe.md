@@ -335,7 +335,8 @@ edge, +0x50 / +0x58 back edge (`FUN_1801c20e0` / `FUN_1801c2290`, not read), +0x
   coordinates within tol / 10 of the previous point's snap to it; shorter than tol not written (unless after the tool change).
 - NCI point (`XY_to_lathe`, mccore, not decoded): measured on millturn op 1 (view Top, tool plane rows (0,1,0) (0,0,1) (1,0,0) at
   the origin, plane id 9 "LATHE UPPER LEFT 1"): NCI (X, Y, Z) = (y, 0, x) - the tool plane's rows applied to world (x, y, 0).
-  X is the radius here (stock diameter 1.673: 0.8365 + lead-in 0.1 = X 0.9365). Other views / planes refused.
+  X is the radius here (stock diameter 1.673: 0.8365 + lead-in 0.1 = X 0.9365). 2026-12-17: origins of the view and of the tool plane are
+  accepted (formats/lathe_nci_records.md 1.1; TUTORIAL #1 ops 1 and 21, left and right spindle: the stock component by spindle); other plane rows refused.
 - NOT DECODED, taken as measured (**CORRELATED**, 6.7a: the first move): the first entry's `add_rapid_from_prev_pt` home branch (fmt+0x2940 set by lwr_sof: home
   position `get_lhome_pos_sys`, `calc_lathe_ref_pt`, `add_rapid_pts`, `WriteHomePosPts`, components op+0xb3c) - millturn op 1
   writes nothing there (the G0 to rec 1 follows the tool change, whose first position is rec 1); fmt+0x293c (prev point = home)
@@ -511,8 +512,7 @@ insert's (`GTBINSERTCLASS` at LATHETOOLCLASS+0xad8) RghDOC -> op+0x11c8, FinDOC 
 op+0x11f8 (unless the op is canned). `FacePgPrm::SetDefaultCC 0x1801b5460` (on a tool orientation change): comp direction
 op+0x56a = (op+0x1210 != 0) for a right-hand tool on the top turret or a left-hand tool not on it, else (op+0x1210 == 0);
 then `SetEEVectors(op+0x1218, op+0x1288)`.
-NOT DECODED: the comp type combo's item texts (CCutterCompComboBox vfunc +0x300), the Lead In/Out (2425), Filter and Corner
-sub-dialogs, `MTPg3Params::GetPartFaceZ` (mccore/mcmachinedef: which group field is the part face), SetEEVectors,
+(The comp type items and the Lead In/Out dialog: section 19.) NOT DECODED: the Filter and Corner sub-dialogs, `MTPg3Params::GetPartFaceZ` (mccore/mcmachinedef: which group field is the part face), SetEEVectors,
 `ToolPrmBase::ToolOrientChanged`, the GTBINSERTCLASS DOC fields of the lathe tool records.
 
 ### 7.5 Lathe tools (decode only)
@@ -549,7 +549,8 @@ sub-dialogs, `MTPg3Params::GetPartFaceZ` (mccore/mcmachinedef: which group field
   spindle 5195 / 232 / radio -> op+0x13a9 / +0x13ac / +0x13b0, comment 260 -> op+6, home combo 1372 -> op+0x868, force tool
   change -> op+0x289, to batch -> op+0x291, stock update -> op+0xb3c, tool display -> op+0x930.
 - NOT DECODED: LATHETOOL (0xa48) field layout / `LATHETOOLCLASS::SetInfo`, Rotate_ltool_rec / Xlate_t_center, the list sort
-  order, `ToolLibrary(group)` field, "Select library tool..." and the tool-definition dialogs, axis-combination rules.
+  order, `ToolLibrary(group)` field, "Select library tool..." and the tool-definition dialogs, axis-combination rules. (2026-12-16: the library, the sort
+  and "Select library tool..." are decoded: lathe_tool_library.md.)
 
 ### 7.6 Port (stage 1, engine only) and checks
 - `viewer/lathe_stock.c` (new): LBDRY -> polygon 0x1b (`ls_from_lbdry`: GetFrom_lbdry + Scale), extents, YStatus, GetMaxY / GetMinY,
@@ -577,7 +578,7 @@ sub-dialogs, `MTPg3Params::GetPartFaceZ` (mccore/mcmachinedef: which group field
 - Stage 2 (UI): the Lathe toolpaths > Face command (7.1: no chaining; the active machine group must be a lathe group), the two-page
   dialog (tool page 3911, Face page 5361; control -> field map formats/face_dialog_fields.tsv, 51 rows), the lathe tool list (LTL_ID
   records, Lathe_Inch.tooldb TlToolLathe) and Make_op_tool, saving the new op with its two point entities (`LfIn.made`) and its own
-  stock copies (op +0xb40.., the stock after the op: LATHEPROJECTCLASS::UpdateOpStock - NOT DECODED).
+  stock copies (op +0xb40.., the stock after the op: written since 2026-12-17, 19.9).
 
 ## 8 New Lathe Face: the UI path (L-6 stage 2, L-8, 2026-11-16)
 Status: PORT (the menu / ribbon command, the two-page dialog, the tool pick, the planes, Finish Z, the save) - SELF-CONSISTENCY,
@@ -634,9 +635,9 @@ InitOperation(0x42): the defaults file's Face (default_ops_get), op +6 cleared (
   polygon. So the default Finish Z on lathe.mcam_8 = 0.0 (range -3.998 .. 0 for T0101).
 - OK: lf_new 2 (the page was opened: CLFaceProp::OnOK -> GetFaceBoundaryFromStock(op, PointsDefined, 0) at Finish Z) / 1 (never
   opened: no OnOK, the bnci path GetAllGeometry). Point picks (Select Points 1338: GetFaceBoundary; Finish Z... 1343:
-  point_proc_2d + XY_to_lathe) are refused with a NOT DECODED message; the sub-dialogs (2425 Lead In/Out, Filter, Corner, Coolant,
-  Misc values, Tool display, Stock update, Ref points, Canned text, Library origin, Tool angle, Axis combination, Define home,
-  Select library tool, Tool filter) and the comp type / home combos' texts are greyed.
+  point_proc_2d + XY_to_lathe) are refused with a NOT DECODED message; the sub-dialogs (Filter, Corner, Tool display, Stock update, Canned text,
+  Library origin, Tool angle, Define home, Tool filter) and the home combo's texts are greyed. (Axis combination: 19.10. Lead In/Out, Coolant, Misc.
+  Values, Ref. Points and the comp type work since 2026-12-17: 19.6.) ("Select library tool..." works since 2026-12-16.)
 - Refused at OK (gen): the tool's combination on the right spindle (op +0x541 = 1: polygon 0x1d NOT PORTED), plus stage 1's.
 
 ### 8.5 The op made here (CamParams.lf_new, lf_slot; project lines `P lf_new` / `P lf_slot`)
@@ -647,7 +648,7 @@ the generator (cam2d.c gen_lathe_face) and the save rebuild it from those, so a 
 The record as built (new op id / ent id / eptr / seq, the comment, OMsetOperationToMachine's +0x160..+0x168, dirty op +0x94, op
 +0x11a8 = 0, op +0x88 = op +0xd4 = 2, op +0xb68 = 1, the base's groups), two point entities (create_point_ent) and two TP kind 1
 records 'P' (init_tp_ent(.., 1, 1, 'P'), store_ent_assoc; name "unnamed drill point" as millturn op 1's - measured). No NCI (the
-op is dirty, as every op saved here). NOT DECODED, not written: the op's stock-after-op copies (op +0xb40.. LBDRY records;
+op is dirty, as every op saved here). The op's stock-after-op copies (written since 2026-12-17, 19.9; before: not: op +0xb40.. LBDRY records;
 `LATHEPROJECTCLASS::UpdateOpStock 0x180112400` stores the BOUNDARYCLASS polygons 0 / 2 that the stock update computes - that
 computation is not decoded); the save's note says so.
 
@@ -660,8 +661,8 @@ combination 48 is on the right spindle: refused), lface_mill_grey (BRACKET4: the
 ### 8.8 Open questions (deviations to approve)
 - "Show library tools" (2229): Mastercam's default is on (ReadToolPageDisplayInfo, no registry key) - the library's lathe tools
   (Lathe_Inch.tooldb TlToolLathe, not read here) would join the list and may tie with T0101 on the sort key (the tool system's
-  "already in part" check vfunc +0x170 NOT DECODED). Here: part tools only, the check greyed.
-- The stock-after-op copies are not written (8.6); Mastercam regenerating the op would make them.
+  "already in part" check vfunc +0x170 NOT DECODED). Here: part tools only, the check greyed. DONE 2026-12-16: lathe_tool_library.md 2.
+- The stock-after-op copies (8.6): written since 2026-12-17 (19.9).
 - Max spindle speed / ValidateSpindleSpeeds: DECODED and PORTED 2026-11-17 (L-12, section 9).
 
 ## 9 The tool page's machine checks: spindle speed clamp, the spindle-change check, feed limits (L-12, 2026-11-17)
@@ -941,7 +942,7 @@ CutDirFromTool / SetDefaultCC / UpdateCutParams write page members (12.5).
   op +0x14e4 = 0 (groove tools refused).
 - OK: CLFinishProp::OnOK -> MapToOp 0x18004dda0 (the record holds the controls); not opened: no MapToOp (the page members' tool-pick values are
   lost: OnInitDialog would have reloaded them from the op).
-- Greyed, NOT DECODED: the comp type combo's items (CCutterCompComboBox vfunc +0x300), Corner Break..., Down cutting..., Lead In/Out (2425),
+- (Comp type and Lead In/Out...: 19.6.) Greyed, NOT DECODED: Corner Break..., Down cutting...,
   Filter (CLTpFilter), Tool Inspection (check + dialog), Extend contour to stock / Adjust Contour Ends (CAppBdry), Tool back offset (post text).
   Linearization tolerance (1047 / 1048) is shown only for chains with splines (check_chains_spline): never here.
 
@@ -957,8 +958,7 @@ Here a modal page 2 over the sheet's page area (Qt: the tabs and the sheet's OK 
   patches (the dialog's bytes against the tool pick's record); CamOp.chains = the chained list (points included). Project lines `P lf_opcode` /
   `P lf_src` (only when not 0) and the CHAIN lines.
 - Generation (cam2d.c gen_lathe_finish_new -> lfin_run, shared with the stored ops): the record (lnop_record) + the chains -> lathe_finish.c.
-  No start / end-of-operation rapids for a new op (it is not in the stored op list: lathe_rapid.c needs it there) - as a new Face; after a save and
-  reopen it is a stored op and goes through them.
+  Its start / end rapids: cam2d.c lathe_rapids_new (2026-12-17: the new op appended to the machine group's list, then the stored ops' code).
 - Save (mcam_saveops.c): the record, op +0x88 = TP records, op +0x8c = chains, op +0xd4 = records - chains, record +0xf0 / +0xf4 / +0xf8 (as
   millturn op 4: 7 / 1 / 6 and 7 / 1 / 1), one kind 6 header + kind 7 per entity per chain (the mill ops' layout), op +0x94 dirty (no NCI), the
   stock-after copies not written (as Face). **Refused**: an op with entry / exit point chains (save_chain_op's records for a point chain: NOT
@@ -1058,8 +1058,8 @@ the op (IntelliSetEEVector, the general branch); UpdateCutParams 0x1801b6ee0: Cu
   direction = DefaultCCFromCutDir (index < 2).
 - OK: `OnOK 0x180121f30 -> MapToOp 0x180120b80`: op +0x11e1 = 0; the stock recognition index 3 -> op +0xb68 = 0, +0x14a8 = 0 (other indices run
   CAppBdry::InitVars first: refused); Incremental -> op +0x1390 = min(op +0x14b0, op +0x14b8). Not opened: no MapToOp.
-- Greyed, NOT DECODED: Overlap... (FUN_18011f050), Angle... (FUN_180117ba0), the comp type combo's items (CCutterCompComboBox vfunc +0x300), Semi
-  Finish... (CLSemiFinish 0x9da), Lead In/Out... (2425), Filter... (CLTpFilter), Tool Inspection (check + dialog), Chip Break... (FUN_18029a980),
+- Greyed, NOT DECODED: Overlap... (FUN_18011f050), Angle... (FUN_180117ba0), Semi
+  Finish... (CLSemiFinish 0x9da), Filter... (CLTpFilter), Tool Inspection (check + dialog), Chip Break... (FUN_18029a980),
   Stock Recognition 1381 / Adjust Stock... / Shorten pass (CAppBdry::InitVars). The pictures 822 / 941 and the rough direction bitmaps are not
   shown ([0]..[3]); Linearization tolerance only for splines (refused): left out.
 
@@ -1150,7 +1150,8 @@ lnop_stock_defined), lathe_tool.c (the drill branch), cam2d.c gen_lathe_drill_ne
 - A drill tool for a Face / Finish op stays refused (its pages' updates with a drill are not checked). DrillPgPrm::UpdateCtrlData
   0x1801b5c60 -> UpdateCutParams 0x1801b6620: CutParamToolType is -1 with group +0x11c0 == 0 (lnop_can_start's rule) -> nothing.
 - millturn.mcam_8's T2020 (slot 310, the stored op 3's tool, bottom turret): its axis combination 1805 has no lathe Tplane in the part
-  (LatheACTplanes::GenerateDefaultLatheTplane NOT DECODED): the pick is refused (the pre-existing refusal of la_default_tplane).
+  (LatheACTplanes::GenerateDefaultLatheTplane NOT DECODED): the pick is refused (the pre-existing refusal of la_default_tplane). Since 2026-12-16 such
+  a pick gets a generated plane (lathe_tool_library.md 3.2).
 
 ### 14.5 The Drill page (template 2453) and the custom page (2471)
 - Members / DDX (FUN_1800279f0) and the handlers (message map 0x1802e7c20): drill_dialog_fields.tsv. OnInitDialog `FUN_180028fd0`: the combo
@@ -1169,8 +1170,8 @@ lnop_stock_defined), lathe_tool.c (the drill branch), cam2d.c gen_lathe_drill_ne
 - Custom page: check 1343 = op +0x1268 (OnInitDialog reads op +0x1258, OnSetActive then op +0x1268), 10 edits op +0x1218 + 8k (OnSetActive /
   OnKillActive), enabled with the check (the post's enable: default on); labels "c+1-Drill parameter #k+1".
 - Greyed: Depth... / Clearance... / Retract Plane... (FUN_18002a750: point_proc_2d + XY_to_lathe: NOT PORTED), Drill Point... (point_proc_assoc:
-  NOT PORTED), Depth Calculator (CsinkDepthDlg: NOT DECODED). Not ported: op +0xf4 by OnSetPageFocus (FUN_18002a2b0 / CLDrlCust: from a page's
-  second activation op +0xf4 = 1 / 2; the tool page's is not found - Face / Finish do not set it either). The planes: the page and the save
+  NOT PORTED), Depth Calculator (CsinkDepthDlg: NOT DECODED). Op +0xf4 by OnSetPageFocus (FUN_18002a2b0 / CLDrlCust: from a page's
+  second activation op +0xf4 = 1 / 2, the tool page 0 at once): for an op that exists (19.2), NOT PORTED for a new op. The planes: the page and the save
   take only the planes of the stored drill ops (Cplane Top, Tplane the lathe plane at the origin: lnop_drill_planes_ok); there
   wcsX_to_latheZ / latheZ_to_wcsX keep a value and lathe_to_world((X, 0, Z)) = world (Z, X, 0); other planes refused.
 
@@ -1191,7 +1192,7 @@ the generic `P lf_new` / `P lf_opcode` / `P lf_slot` / record patches. Reopened,
 
 ### 14.8 Checks
 - `tools/tests/lathe_newop_oracle.py OUT --save` drill cases (feed workaround as 12.8: the group set to From tool, the stored feed typed):
-  drl3 (op 3) **MATCH** 2 moves, also after export / reopen / regenerate - with T0303: the slot-310 tool pick is refused (14.4); the moves do not
+  drl3 (op 3) **MATCH** 2 moves, also after export / reopen / regenerate - with T0303: the slot-310 tool pick is refused (14.4; since 2026-12-16 the pick is taken and the Drill page refuses its lower plane, the case picks T0303); the moves do not
   depend on the tool with tip comp off. drl14 (op 14) **MATCH** 3 moves (T0303 = its own tool), also saved + regenerated. drl14_copy (17028 = y,
   op 14 copied, opens on the Drill page by its op +0xf4 = 1): refused - the copy keeps op 14's axis combination, the pick sets no Tplane, the
   op's Tplane stays the active Top (the same finding as Finish's copy case, 12.8). Finish cases unchanged.
@@ -1277,9 +1278,9 @@ lathe_tool.c on that part (Q-LNC7), not of the cutoff code.
   returns to the home position!" (a notice; the op is made). The page never opened: no MapToOp, the defaults' values stand.
 - Greyed: X Tangent Point... (point_proc_2d, prompt 2164: NOT PORTED), Back Face Stock (SetBackFaceStock 0x18001ee40: the group's stock margins
   +0x1709 / +0x1720 / +0x1778: NOT PORTED), Parameters... (CCutChamferDlg 2465), Clearance Cut... (CLClearanceCut 2479), Peck... (GetPeckParams),
-  Canned text... (get_cutoff_cantxt), Lead In/Out... (2425), Filter... (CLTpFilter 2513) - NOT DECODED; the From stock checks 5297 / 5298 (PartDefined /
+  Canned text... (get_cutoff_cantxt), Filter... (CLTpFilter 2513) - NOT DECODED (Lead In/Out...: 19.6); the From stock checks 5297 / 5298 (PartDefined /
   PtToStockDist NOT PORTED; OnInitDialog's clearing of op +0x15a0..2 with no part is not ported: the engine refuses them set); the comp type combo (its
-  items NOT DECODED, the index shown). The pictures 912 / 913 / 941 are left out. Not ported: op +0xf4 by OnSetPageFocus (as Drill, Q-LND6); the
+  items: 19.6). The pictures 912 / 913 / 941 are left out. Not ported: op +0xf4 by OnSetPageFocus (as Drill, Q-LND6); the
   Tplane changed since the page was made (MapPointsToTplane): refused.
 
 ### 15.5 InitializeXTangent, InitSecondaryFeedSpeed
@@ -1351,7 +1352,7 @@ Cutoff (gen_lathe_cutoff: its TP point).
   with 'K' = any AutoCursor point, its position; clean_pt = a repaint; world_to_view(GetActiveViewNo(3) = the WCS)), V2ToV3, wcs_to_lathe(op +0x6d0,
   op +0x570) -> its X into the page's +0x12658 (902). Here (lco_pick 2, the sheet hidden): the op's planes are the measured ones (lc_init), the WCS
   must be Top (else refused), X = the point's y. Escape keeps the value.
-- Back Face Stock and Parameters... (2465): 15.10 (lathe-cutoff3). Clearance Cut... (2479), Peck..., Canned text..., Lead In/Out... (2425),
+- Back Face Stock and Parameters... (2465): 15.10 (lathe-cutoff3). Clearance Cut... (2479), Peck..., Canned text...,
   Filter... (2513), the From stock checks: still greyed (their dialogs / PtToStockDist NOT DECODED; the engine refuses their switches).
 
 ### 15.10 Additions 2026-12-03 (branch lathe-cutoff3)
@@ -1584,8 +1585,7 @@ Every control, its member, range, handler and MapToOp line: thread_dialog_fields
 
 ### 17.6 Generation
 cam2d.c: a new op (lf_opcode 0x3f) -> lfn_record -> `gen_lathe_thread` (the stored ops' path: lathe_thread_gen, the G0 + records 200 / 201 in CamOp.lthr_rec),
-no start / end-of-operation rapids (not in the stored op list). Reopened, the op is a stored Thread (the rapids refused at OpType / the threading tool's
-outline: a warning, the moves kept). Script `lfmoves:N` lists the two records after the moves.
+the start / end-of-operation rapids since 2026-12-17 (19.9). Reopened, the op is a stored Thread (the rapids as any lathe op's). Script `lfmoves:N` lists the two records after the moves.
 
 ### 17.7 Save / project / reopen
 mcam_saveops.c: the record as Drill's, **no TP records** (no geometry), op +0x88 / +0x8c / +0xd4 = 0 and record +0xf0 / +0xf4 / +0xf8 = 0 (the defaults'
@@ -1628,3 +1628,174 @@ the 0x3e defaults op, the tool pick (CalcGrooveAngle, IntelliSetEEVector's groov
 three pages 2467 / 2468 / 2469 (formats/groove_*_dialog_fields.tsv), gen_lathe_groove_new and the save. Oracle: a new Groove on TUTORIAL #1
 TURNING TOOLPATHS.mcam with op 4's chain, tool and overlap = op 4's 58 stored moves (tools/tests/lathe_groove_new_test.sh, with test-only
 stand-ins: the Mill-Turn group PENDING LGN-2, op 4's tool plane made active, the view origin 0, no components).
+
+## 19 The parameters of an operation that exists (2026-12-17, branch lathe-pages)
+
+Double click, the Parameters node and the context menu on a stored lathe / Mill-Turn operation: `edit_operation -> edit_lathe_operation 0x1801c7480`
+with newOp 0 (cui_ops.c open_op_params; until this branch "the lathe pages are NOT PORTED"). The pages are those of sections 7, 12-18 and
+lathe_part_handling.md 10, on the op's own OP_ID record.
+
+### 19.1 Opening
+- cui_lstored.inc `lface_open_stored`: opcodes 0x3c Rough, 0x3d Finish, 0x3f Thread, 0x40 Drill, 0x41 Point, 0x42 Face, 0x43 Cutoff, 0x44 Groove, 0xca Canned
+  Rough; cui_lmstored.inc `lmisc_open_stored`: 0xd6..0xdb and 232 / 233 / 234 / 236. The sheet starts on the page op +0xf4 names (CLTpSheet::InitTabPages).
+- The op's machine group is the active one while the sheet is open (edit_operation); the op's library slot (op +0x544) is the selected list row.
+- Lathe Point has the tool page only. Where newOp == 0 differs from a new op the page code tests `ls.on` and cites the function.
+
+### 19.2 OK, Cancel
+The sheet works on a copy of the record; opening and Cancel change nothing. OK writes what the pages that were shown hold, their own clean-ups too
+(user decision LATHE-P2, "Same as Mastercam"). A page that was never shown has no window and writes nothing (CLTpSheet::InitTabPages 0x1801e4170 makes
+only the page op +0xf4 names).
+
+**Is the op changed, is it dirty** (viewer/lathe_opcmp.c): edit_lathe_operation 0x1801c7480 after the sheet's OK:
+- changed = `memcmp_op`(old, new, 1, 0) (mccore 0x1800c2060), or the comment op +6 differs, or the three values op +0xba5 / +0xbad / +0xbb5 do (asm
+  0x1801c83bc). Not changed: the op in the part stays as it was, clean-ups included. Equal within tol (p-values, feeds, Face's +0x13b8) is no change.
+- changed: the whole record is written, op +0x97 = 0. `FUN_1800c3bb0` decides the rest: op +0x94 = 1 (dirty; asm 0x1801c88e9, the C text has lost it), with
+  op +0xb39 = +0xb3a = 1 for a misc op; or the NCI is patched in place (FUN_1800ad6d0: only tool numbers, feeds, speeds, Misc. Values or coolant
+  differ) - NOT PORTED for the lathe, so the op is dirty here; or neither: the op stays clean (only op +0xf4, the comment, op +0x170 .. differ).
+
+**What a page rewrites without an edit**
+
+| Page | op + | Function |
+|---|---|---|
+| any, from its second activation | 0xf4 = the page number; the tool page at once 0 | OnSetPageFocus: Face 0x180043160, Finish 0x18004f2c0, Rough 0x180122750, Canned Rough 0x18011adc0, Cutoff 0x18001e9b0, Drill FUN_18002a2b0 / 0x1800272a0, Thread 0x18013bcb0 / 0x180137a20, Groove FUN_1800f32e0 / 0x180075b70 / 0x18006eef0, tool page 0x1802653a0 |
+| any: enabled, visible real edits | the value = its text, 6 places (Face's Finish Z: n_places_an, config 29003) | DDX_ProcessEditReal 0x1804dbd20, UIEditReal::Validate (uictrls 0x180013de0) |
+| tool page, opening | 0x570 = 1; 0x11bc = its combination's id; 0x868 > 2 -> 0 (lathe group); 0x310, Rough 0x1210, the finish feed of Face / Groove into the machine's feed limits; 0x548 0 or above GetSpeedMax -> GetSpeedMax; no rotary axis 3 / 9: 0x520 = 0x528 = 0x530 = 0; Mill-Turn Drill: by spindle and turret | 0x1801a6eb0 / 0x1802678b0, MapToDlg 0x180261ba0 |
+| tool page, OK | 0x2e0 .. 0x568 made anew from the part's tool (numbers, feed, speed kept); 0x520 / 0x528 / 0x530 / 0x531; 0x540 / 0x541 / 0x11b8 of the combination; the sign of 0x328; 0xb92; 0xae8; checks as 0 / 1; the comment's tail 0; Thread 0x1258 | MapToOp 0x1802624a0 / 0x180267710, 0x1802603c0 |
+| Face | 0x11e0 >= 1; 0x568 outside 0..3 -> 4; 0x56b <= 2; 0x13b8 from the points; 0xb68 by points / stock; checks | 0x1800426d0, 0x180041d90, 0x180043710, 0x180042070 |
+| Finish | 0x11c0 >= 1; 0x568; 0x56a; 0x56b; 0x1348 0..3; 0x11e0 >= tol; 0x14e4 0 without a groove tool; checks | 0x18004e890, 0x18004dda0 |
+| Rough | 0x11c0 0..3; 0x568; 0x56b; 0x1208, 0x14b0, 0x14b8, 0x14c8 defaults; 0x11e1 = 0; Incremental: 0x1390 = min(0x14b0, 0x14b8); no stock recognition: 0xb68 = 0x14a8 = 0; checks | 0x180121400, 0x180120b80 |
+| Canned Rough | 0x11c2 0..3; 0x568; 0x56b; 0x1348; checks | 0x18011a370 |
+| Cutoff, Thread, Drill, Groove | as 14, 15, 17 and lathe_groove_new.md (MapToDlg / MapToOp); Drill op +0x94 = 1 only with X / Z touched | |
+| Mill-Turn pages | the stream, the spindle without a second chuck, the motion of a chuck without a linear axis, the sync checks by type | 19.3 |
+
+Ours: a value that differs from the stored one in its last bits only (<= 1e-12) stays as stored: the expression evaluator behind the edits is NOT DECODED
+and our arithmetic has its own last bits (tien.mcam op 13 has op +0x15b0 = 12.250000000000002 after Mastercam's own OK).
+
+Not found or not ported, so not written: the stock checks' state through CAppBdry::InitVars (op +0xb68 / +0x14a8 of Finish, Rough with stock
+recognition, Canned Rough: kept); ToolOfs for Finish op +0x14e0 = 0; op +0x2b3 other than 0 / 1 (the turret's IndexedToolAxis); a custom tool's
+block; the edits' places in Misc. Values, Reference Points and the Canned Rough lead tab; Groove with corner dwell is still refused. Outside the op record:
+CLtlPgCmn::OnOK 0x1801ad840 gives the part's tool the op's number, offset and station, and CLToolPropBase::OnOK 0x180264530 evens out the work
+offsets of the lathe planes and drops unused generated ones.
+
+A tool picked: `lfn_stored_pick` (Make_op_tool on the op's record); Mill-Turn groups: 19.10. Not ported: CalcToolNumUsed 0x18014d760 (group with
+sequential tool numbers, op_group +0x11b8, on - TUTORIAL #1 - and no op uses the tool's slot: the tool gets the first free number of the turret); the tool
+keeps its number.
+
+### 19.3 The lathe misc and Mill-Turn part handling ops
+- CMtSpindleGripPg 5363 (232), CMtSpindleMovePg 5342 (233), CMtSpindleSyncPg 5343 (234), CMtTurretPg 5344 (236): MapToDlg / EnableControls / MapToOp as
+  cited in cui_lmstored.inc. Parameters start at op +0x11c0. New Mill-Turn misc ops still have no command (L-17).
+- They have no toolpath of their own: the section is made from the record, which takes the change at once (op_dirty_org keeps the original).
+
+### 19.4 Points
+Drill X / Z and the Face Finish Z are not in the record but in the op's TP points (CLDrillProp::OnOK FUN_180029810, CLFaceProp::OnOK ->
+GetFaceBoundaryFromStock, when they differ by tol or more). They go into CamOp.holes, and gen_lathe_face (cam2d.c) hands the engines a copy of the part's tables with them.
+
+An op regenerated here stays readable for the ops after it (Op.lf_raw: its record with the changes, its last point for their rapids), but without its lathe
+boundaries op +0xb40 / +0xb44: they hold the stock its old toolpath left, the new one is not computed. A later op then takes the stock before it.
+
+### 19.5 Saving
+mcam_saveops.c: the stored OP_ID record with the patches written over it, every other byte kept. A project (.mcamui) holds the same patches. An engine that
+refuses to regenerate does not matter for the save: the op stays dirty with its values.
+
+### 19.6 The sheet's dialogs (cui_lsub.inc, cui_lsub_tpl.inc from tools/gen_lsub_tpl.py)
+| Dialog | Button | Template | Decompiled |
+|---|---|---|---|
+| Coolant | 1735 | mcmill 300 | run_coolant_dialog 0x18004b380 |
+| Misc. Values | 451 | mcmill 25514 | CCfgMiscVal 0x1801a47d0 |
+| Reference Points | 448, check 268 | mccore 10412 | CoreLatheRefPoints2dDlg 0x180a46850 |
+| Lead In/Out | 820, Cutoff 911 | 2425 + 2497 / 2498 | GetEEPrm 0x18003b510 |
+| Lead In/Out, Canned Rough | 820 | 2511 + 2509 / 2510 | FUN_18003b300, CLCanEEVec 0x18003aa30 / 0x18003ad70 |
+| New Contour Line | 1262 | 2496 | FUN_180030de0 |
+| Entry/Exit Arc | from the lead tab | 2520 | FUN_180031690 |
+
+- The two lead blocks (0xa0 bytes each, entry then exit) start at op +0x1218 (Face, Rough), +0x11e8 (Finish, Canned Rough), +0x1270 (Cutoff), +0x1468 (Groove).
+- Compensation type 852: CCutterCompComboBox::InitLathe (mccore 0x18016b690): Computer, Control, Wear, Reverse Wear, Off.
+- OK writes every value of the dialog (19.2): Misc. Values' OK sets op +0x780 = 1 (OnMiscvalPb 0x18016a550), Lead In/Out saves both tabs (EEVectorsOK
+  0x180040ac0). Reference point X is shown as a radius (Mastercam doubles it for CoordDisp 2 only).
+- Greyed: Misc. Values' 1640 / 1641 / 1642 (the post's text page and defaults are not read; the labels are the numbered ones); Reference Points' Select...
+  (10488 / 10501) and From Machine (10504: MapRefPtsToOp NOT PORTED); the lead tab's dial 137 / resolution 239; New Contour Line's Define... (1190).
+
+### 19.7 Canned Rough (opcode 0xca, CLCanRgh 0x180119a40 .. 0x18011b1d0, template 2475, tab text 2123)
+| Control | op + |
+|---|---|
+| 112 Depth of cut / 818, 819 Stock to leave X, Z | 0x11c8 / 0x11d0, 0x11d8 |
+| 2069, 5335 Clearance X, Z / 5351 Exit length | 0x1368, 0x1370 / 0x1328 |
+| 5387 Rough Direction (s16, 0..3) | 0x11c2 |
+| 852, 846, 908, 5330 compensation | 0x568, 0x56a, 0x56b, 0x56c |
+| 816 Lead In/Out / 820 | 0x888 / blocks 0x11e8, 0x1288 |
+| 1046 Plunge Parameters | 0x1348, 0x1340, 0x1358, 0x1338, 0x1349, 0x1360 |
+
+Greyed, values kept: 5332 Extend contour to stock (+0xb68, CAppBdry::InitVars NOT DECODED), 1092 PERMANENTLY change to longhand (+0x11c0,
+change_lcanrgh_to_lrough NOT PORTED), 271 Adjust Contour Ends, 5360 Display profile. Not shown: the post's output line 5356 (UpdateFormatLabel),
+1048 Linearization tolerance (+0x11e0; Mastercam shows it only for chains with splines).
+
+### 19.8 Checks
+tools/tests/lathe_params_test.sh (in regress_par.sh), on copies of TUTORIAL #1 (2017), millturn / lathe .mcam-8 and tien.mcam (2018): every stored lathe sheet
+on all its pages: opening and Cancel (nothing to save), OK without an edit (exactly the bytes the script lists, each with its function); per op kind and per dialog an edit, saved as a part and through
+a project, with lathe_rec_cmp.py `--expect` proving that only the listed bytes of that one op differ; a tool change; a regeneration with and without an
+engine. Only in the saved bytes checked, not against Mastercam: nothing here was run in Mastercam.
+
+(The engines' refusals seen here - TUTORIAL #1 ops 2 and 3, Finish direction 2 - are gone since branch lathe-engines, 2026-12-17.)
+
+### 19.9 Regenerating a stored op (2026-12-17, branch lathe-engines)
+- Again: the generated op takes the stored one's place, so it keeps that one's record (Op.lf_raw, lf_id, lf_nm); the next Regenerate reads the record from
+  there. Every way one of our ops enters the part goes through `camop_to_tree` (Regenerate, undo, project load, copy).
+- Side: the engine's moves are in the tool plane (x = lathe Z, y = lathe X); a lower turret's plane has X pointing down. `cam_lathe_world` turns them
+  with the op's tool plane (op +0x570: rows +8, origin +0x50) for the drawing, Verify and the previous op's end point; the post has its own path.
+- Stock for later ops: the op's components after its moves (`CamOp.lb`, checked against Mastercam's stored copies, lathe_oracle.md 2026-12-17) are in the
+  part as LBDRY bodies (ids LF_LB_ID) that its record's +0xb40 .. point to. Ops of one Regenerate are made one after the other in list order, so that each
+  sees the stock and the end point of the one before. An op without one (refused) leaves +0xb40 empty; later ops then take an earlier op's.
+- Ops MADE here (2026-12-17) are in that list too: their record is CamOp.lrec, their number CamOp.lf_uid (from LF_UID0 up; a copy gets its own), their machine
+  group the active lathe group's until the save. So a new op gets the start / end-of-operation moves, the questions, the stock and the previous tool point like a
+  stored one; computed again it sees the ops before its place (cam2d.c gen_lathe_face). The dialogs read the same stock (lathe_newop.c op_stock).
+  The save writes the stock copies of each (mcam_saveops.c LATHE_LB). The lathe misc ops made here (a stock flip, ..) hand on their components the same way
+  (lathe_misc.c lmisc_gen), and take a cutting op's (lmisc_chain).
+- A new op stopped at a question (Cancel / Quit): mccore FUN_1801031c0's "Toolpath generation failed.  Do you want to save operation?" (mccoreres 4425): Yes
+  keeps it without a toolpath, dirty; No leaves nothing.
+- Saving: no NCI of a lathe op is written (nci_write.c); the file keeps the op's old NCI and the op is marked dirty.
+- A regenerated canned rough draws its passes only; Mastercam's stored drawing also has the profile of the cycle.
+- Questions (tool collision, no way clear of the components) and what their Cancel / Quit leaves: lathe_nci_records.md 4.10. Backplot's clearance pass on the
+  selected ops: lathe_nci_records.md 4.9. Checks of both: tools/tests/lathe_ask_test.sh.
+- Checks: tools/tests/lathe_regen_test.sh (in regress_par.sh): five regenerations with a project save and reopen between equal cam_cli's, drawn on the
+  stored side (two lower-turret ops); every lathe op of TUTORIAL #1 and tien.mcam regenerated twice, the same moves.
+
+### 19.10 Mill-Turn: the tool change and the Axis Combination dialog (2026-12-17, branch lathe-pages)
+The machine of a Mill-Turn group comes from MC extensions (`CCNCMachine::FromMCExtensions`: the machine body +0xf0, stored in the part's own copy of the
+machine definition; neither the .mcam-mmd nor the tooldb is needed). What a tool change of such an op does, `CLtlPgCmn::GetToolProperty 0x1801ab7f0`:
+
+- The axis combination is the OP's, never the tool's: `AxisCombinationFromID(op +0x11bc)`. A tool change therefore never moves an op to another spindle
+  or turret, and the Tplane stays: the list shows only the tools of the combination's turret. Another spindle / turret is chosen with the button 1740.
+- Tool slot unchanged, or the new tool's turret (LATHETOOL +0x759) = the old one's (op +0x540): op_tool_info +0x2e0 .. and the angles only.
+- Another turret (an op that has a tool of the other turret; both are listed then): op +0x541 / +0x540 / +0x11b8 / +0x2b3 from the combination,
+  op +0x520 / +0x528 / +0x530 = 0 without a rotary component 3 / 9. Then the pages' UpdateCtrlData, as in a lathe group.
+- The list: `CLToolPropMt::OnInitDialog 0x1802678b0` (ShowUpperOnly / ShowLowerOnly / ShowUpperAndLower, MatchTopTurret 0x18016cf80); cui_ltoollib.inc
+  `llb_turret`. Only with the list's filter on.
+
+**Dialog 6461 "Axis Combination / Spindle Origin"** (FUN_18026e2d0, d0d0, e490, f1d0, f730, f880, ec10; cui_lsub.inc LS_AXIS; lathe groups have it too):
+- Left list 5450: the machine's combinations in its order, as Lower / Upper Left / Right; a spindle's are listed by the bytes +2, +0x98 and +0xba of the
+  group's MC Extensions block (op_group +0x18a0, `McGrpLathe.mcx`; a block of zeros lists all).
+- Right list 2010: the planes of the combination (LatheACTplanes: not hidden, not a WCS, the matrix of the combination's axes; the op's Cplane taken off:
+  Plane::operator-= = SubtractPlane, mastercam.dll 0x1803df620 - its origin does not matter, a turned Cplane is refused). Another combination selects
+  its default plane: the previous op's of the same combination, else the group's own plane id (mcx +0x90: lower left, upper left, lower right, upper right;
+  `AxisComboTplaneVId`), else the first.
+- OK (FUN_18026ec10): op +0x11bc; op +0x570 (0xb0 bytes) = Plane::Convert of the plane: view number (FindView over the 18 built-in views: 13 for the
+  lower turret), matrix, origin, id +0x5d8, work offset +0x602. With another combination, `CLToolPropBase::OnAxisComboPb 0x180262ef0` /
+  `CLToolPropMt::OnAxisComboPb 0x180267720`: op +0x2b3, +0x11b8, +0x540, +0x541; the angles 0 without a rotary component 3 / 9 (Mill-Turn Drill: +0x528 0,
+  +0x520 180 / 0, the quadrant +0x530); another spindle: ValidateSpindleSpeeds(1, 1); UpdateCtrlData of the pages; another turret: the list is
+  filtered, the tool is kept if it is listed, else the first row is picked; none left: OK ends as Cancel. op +0x328 takes its sign at the sheet's OK
+  (MapToOp 0x1802624a0: the tool's spindle is not the op's).
+- A tool for the other spindle keeps its angle: op 21 of TUTORIAL #1 has op +0x528 = 180 from the Tool Angle dialog, which is not ported.
+- Shown, not editable (they change the plane itself, for every op that uses it): X / Z, Select..., work offset, display mode, the context menu. Without a
+  plane for the combination and with the Cplane away from the origin, OK is refused.
+
+A page opened before the Tplane changed converts its points: `MapPtBetweenViews 0x1800edaf0` (Cutoff 914 0x18001ce70, Drill FUN_180028090, Thread
+0x180139be0; `lf_view_map`).
+
+Checked against the stored ops (tools/tests/lathe_axis_test.sh): from each op's own combination the turret, spindle, stream, +0x2b3 and the default Tplane (id,
+matrix, origin) are the record's in 7 of 7 ops of TUTORIAL #1 2017 and 7 of 7 of X9. millturn.mcam_8 (a lathe group of an old version): 8 of 8 but the
+plane id, every op there has its own copy of the plane. lathe_params_test.sh: op 1 moved to the lower left combination has op 2's Tplane block and tool
+block byte by byte, moved to the upper right one op 21's Tplane block.
+
+KNOWN (engine, not the pages): a regenerated Lathe Face on the right spindle is drawn and verified one tool plane origin too far (TUTORIAL #1 op 21, unedited:
+stored X 22.969 .. 23.069, regenerated 50.735 .. 50.835): lathe_face.c leaves its moves in the world, `cam_lathe_world` (cam2d.c) adds op +0x5c0 again.
+Rough and Finish give tool plane coordinates and are right. Regenerating after a combination change stays refused where the engine does not take the plane.

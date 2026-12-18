@@ -31,7 +31,13 @@ typedef struct { double entry_ang, entry_len, exit_ang, exit_len; } LabLines;
       op +0xb58 / +0xb60 written; 0: NULL (InitVars / FindOuterBdry failed - Mastercam goes on without the stock: op +0xb68 := 0), *LN = none;
    -1: refused (ERR: a branch NOT DECODED / NOT PORTED) */
 int lab_grv_outer_bdry(const LabIn *in, const LtcCt *part, LtcCt *out, int *entry_ok, int *exit_ok, LabLines *ln, char *err, size_t errn);
+/* OuterBdryCtour 0x1800381a0 for Lathe Rough (opcode 0x3c, op +0xb68, no chained stock): PART = the chain contour with the lead block's extensions
+   (InitVars' own build_lctour). Returns as lab_grv_outer_bdry (0 = NULL: Mastercam goes on without a stock contour) */
+int lab_rough_outer_bdry(const LabIn *in, const LtcCt *part, LtcCt *out, LabLines *ln, char *err, size_t errn);
 /* CLChainAndCtour::AdjustCtourRec 0x180010bd0 with op +0x888's extensions off (the groove's four flags op +0x14b0 / +0x14f8 / +0x1550 /
    +0x1598 clear): the bdry* entry / exit lines added to the part contour (AddLineToCtourRec 0x1800106a0) */
 void lab_adjust_ctour_rec(LtcCt *part, const LabLines *ln, double tol);
+/* the same with the op's lead block (op + LEAD: lead in, + 0xa0: lead out): the extensions / shortenings (+0x48 / +0x40) and added lines (+0x90 / +0x80 /
+   +0x88) of the contour; SIDE = the compensation side 0 / 1; LN = the bdry lines or NULL */
+void lab_adjust_ctour_ee(LtcCt *part, const uint8_t *op, uint32_t lead, int side, const LabLines *ln, double tol);
 #endif

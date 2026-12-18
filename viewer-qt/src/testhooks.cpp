@@ -3,6 +3,7 @@
 #include "probedlg.h"
 #include "stockdlg.h"
 #include "nestdlg.h"
+#include "lcompdlg.h"
 #include "mdefdlg.h"
 #include "mainwindow.h"
 #include "viewwidget.h"
@@ -22,6 +23,7 @@
 #include "textfit.h"
 #include "acsettings.h"
 #include "acbar.h"
+#include <QAbstractButton>
 #include <QApplication>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -285,7 +287,7 @@ void runScript(MainWindow *w, const QString &script) {
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8(); const char *a = c < 0 ? nullptr : ab.constData(); QWidget *vw = w->view()->widget();
                        w->view()->withGL([&] { h = cui_bp_script(sb.constData(), a) || cui_vf_script(sb.constData(), a) || cui_az_script(sb.constData(), a)
                                                    || cui_ecp_script(sb.constData(), a) || cui_probenew_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_fbmdlg_script(sb.constData(), a) || cui_manual_script(sb.constData(), a) || cui_autodrill_script(sb.constData(), a) || cui_starthole_script(sb.constData(), a) || cui_xfop_script(sb.constData(), a) || cui_smop_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
-                                                   || cui_stock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a) || cui_an_script(sb.constData(), a) || cui_delhome_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
+                                                   || cui_stock_script(sb.constData(), a) || cui_lstock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a) || cui_an_script(sb.constData(), a) || cui_delhome_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
                        if (h) w->refreshAll(); return h != 0; }()) { }
         else if (st == "fsmode" && !arg.isEmpty()) { F.grp_fs_mode = arg.toInt(); F.have_grp = 1; }   /* test: machine group Feed Calculation 0-3 (mcamui) */
         /* ours: the Simulator window (simwin.cpp): simdump, simset:ID=V (a control by its UBVS id; V empty = press), simshot:PNG */
@@ -690,6 +692,11 @@ void runScript(MainWindow *w, const QString &script) {
                 QApplication::processEvents(); w->syncMisc();
             }
         }
+        else if (st == "lcdlgset") {                                                                   /* ours: lcdlgset:ID=V - a control of the lathe Machine Component Manager through its widget (ok, cancel, tab=K) */
+            int e = arg.indexOf('='); QString k = e < 0 ? arg : arg.left(e), v = e < 0 ? QString() : arg.mid(e + 1);
+            g_qt_scripting = false; w->syncMisc(); QApplication::processEvents();
+            if (!w->lcompDialog() || !w->lcompDialog()->isVisible() || !w->lcompDialog()->testSet(k, v)) printf("    (component dialog control %s refused)\n", k.toUtf8().constData());
+            w->syncMisc(); w->refreshAll(); }
         else if (st == "nestset" || st == "nestdlg") {                                                 /* ours: nestset:ID=V (a control of the top Nesting window through its widget:
                                                                                                          tab=K, menu=LIST,CMD; V "#k" = a combo item), nestdlg = the open windows' controls */
             g_qt_scripting = false; w->syncMisc(); QApplication::processEvents();
@@ -748,6 +755,40 @@ static void sendMouse(MainWindow *w, QEvent::Type type, int x, int y, Qt::MouseB
     if (type == QEvent::MouseButtonRelease) { g_buttons &= ~b; if (!g_buttons) g_grab = nullptr; }
 }
 
+/* ours (tests): F:boxbtn:BUTTON[,FILE.png] - an answer for a modal dialog that opens later (give it before the event that opens it: the events wait in the
+   dialog): its title and boxes are printed, a picture is saved, the button pressed; one entry per dialog / press, in order. BUTTON <esc> | <enter> | <close>: the key, the
+   window closed */
+static QStringList g_box;
+static void boxNext(MainWindow *w) {
+    QWidget *m = QApplication::activeModalWidget(); if (g_box.isEmpty()) return;
+    if (!m) for (QWidget *t : QApplication::topLevelWidgets()) if (t->objectName() == "latheAsk" && t->isVisible()) m = t;   /* (modeless: latheaskdlg.cpp) */
+    if (g_box.first().startsWith("<pick")) {             /* <pick X Y>: a click in the window while Select New Point waits for its point (latheaskdlg.cpp) */
+        if (lq_pick != 1) { QTimer::singleShot(50, w, [w] { boxNext(w); }); return; }
+        QStringList q = g_box.takeFirst().remove('>').split(' '); int x = q.value(1).toInt(), y = q.value(2).toInt();
+        printf("    pick %d %d\n", x, y);
+        if (!g_box.isEmpty()) QTimer::singleShot(150, w, [w] { boxNext(w); });
+        for (QEvent::Type t : { QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) sendMouse(w, t, x, y, Qt::LeftButton);
+        return;
+    }
+    if (!m) { QTimer::singleShot(50, w, [w] { boxNext(w); }); return; }
+    QStringList q = g_box.takeFirst().split(',');
+    if (q[0] == "<esc>" || q[0] == "<enter>" || q[0] == "<close>") {   /* the key to the dialog's focus widget / the window's close box in place of a button */
+        printf("    box \"%s\": %s\n", m->windowTitle().toUtf8().constData(), q[0].toUtf8().constData()); if (q.size() > 1) m->grab().save(q[1]);
+        if (!g_box.isEmpty()) QTimer::singleShot(150, w, [w] { boxNext(w); });
+        QPointer<QWidget> t(m->focusWidget() ? m->focusWidget() : m), b(m); QString k = q[0];
+        QTimer::singleShot(0, m, [t, b, k] { if (k == "<close>") { if (b) b->close(); return; }
+            for (QEvent::Type y : { QEvent::KeyPress, QEvent::KeyRelease }) if (t) { QKeyEvent e(y, k == "<esc>" ? Qt::Key_Escape : Qt::Key_Return, Qt::NoModifier); QApplication::sendEvent(t, &e); } });
+        return;
+    }
+    printf("    box \"%s\"", m->windowTitle().toUtf8().constData());
+    for (QLineEdit *e : m->findChildren<QLineEdit *>(QString(), Qt::FindDirectChildrenOnly)) printf(" | %s", e->text().toUtf8().constData());
+    QAbstractButton *hit = nullptr; for (QAbstractButton *k : m->findChildren<QAbstractButton *>()) if (k->text().remove('&') == q[0]) hit = k;
+    printf(": %s%s\n", q[0].toUtf8().constData(), hit ? "" : " (no such button)"); if (q.size() > 1) m->grab().save(q[1]);
+    if (!g_box.isEmpty()) QTimer::singleShot(150, w, [w] { boxNext(w); });
+    if (!hit) { if (QDialog *d = qobject_cast<QDialog *>(m)) d->reject(); return; }
+    QTimer::singleShot(0, hit, [hit] { hit->click(); });
+}
+
 /* mcamui.c ev_push: the steps of tick F */
 void pushEvents(MainWindow *w, const QString &events, int tick) {
     for (const QString &t : events.split(';', Qt::SkipEmptyParts)) {
@@ -761,7 +802,27 @@ void pushEvents(MainWindow *w, const QString &events, int tick) {
             QPoint g = vw->mapTo(w, QPoint((int)lroundf(sx), (int)lroundf(sy))); x = g.x(); y = g.y();
             a = a == "clickw" ? "click" : a == "movew" ? "move" : a == "downw" ? "down" : a == "dblclickw" ? "dblclick" : "up";
         }
+        if (f == tick && (a == "rowdown" || a == "rowrdown" || a == "rowmove" || a == "rowup" || a == "rowrup")) {   /* ours (tests): a Toolpaths manager row by name (oN / gN / mN / oN.K) in place of X,Y */
+            QPoint q; if (!w->toolpathsManager()->rowCentre(b, &q)) { printf("    (no row %s)\n", b.toUtf8().constData()); continue; }
+            x = q.x(); y = q.y(); a = a.mid(3);
+        }
+        if (f == tick && a == "rowexpand") { w->toolpathsManager()->expandRow(b); continue; }
         Qt::MouseButton btn = Qt::LeftButton;
+        if (a == "rdown") { btn = Qt::RightButton; a = "down"; }
+        if (a == "rup") { btn = Qt::RightButton; a = "up"; }
+        if (f == tick && a == "dropmenu") {              /* ours (tests): the open drop menu's items; F:dropmenu:TEXT clicks the item, F:dropmenu:esc closes it */
+            QMenu *mu = nullptr; for (QWidget *tl : QApplication::topLevelWidgets()) if (tl->objectName() == "opDragMenu" && tl->isVisible()) mu = qobject_cast<QMenu *>(tl);
+            if (!mu) { printf("    dropmenu (none)\n"); continue; }
+            printf("    dropmenu"); QAction *hit = nullptr;
+            for (QAction *ac : mu->actions()) { printf(" [%s]%s", ac->isSeparator() ? "-" : ac->text().toUtf8().constData(), ac->isEnabled() ? "" : "(g)"); if (!ac->isSeparator() && ac->text() == b) hit = ac; }
+            putchar('\n');
+            QPoint c = hit ? mu->actionGeometry(hit).center() : QPoint(); QPointer<QMenu> g(mu);
+            if (hit) for (QEvent::Type ty : { QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) { if (!g) break;
+                QMouseEvent me(ty, QPointF(c), QPointF(g->mapToGlobal(c)), ty == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, ty == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(g, &me); }
+            else if (b == "esc") { QKeyEvent d(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier); QApplication::sendEvent(mu, &d); }
+            continue;
+        }
+        if (f == tick && a == "boxbtn") { if (g_box.isEmpty()) QTimer::singleShot(50, w, [w] { boxNext(w); }); g_box << b; continue; }
         if (a == "rclick") { btn = Qt::RightButton; a = "click"; }
         if (a == "mdown") { btn = Qt::MiddleButton; a = "down"; }
         if (a == "mup") { btn = Qt::MiddleButton; a = "up"; }
@@ -848,7 +909,7 @@ bool shot(MainWindow *w, const QString &path) {
             /* phase 8: Backplot / Verify / Analyze / the Edit Common / grid / keymap windows over the others, Backplot Options and
                Conditional Stops over Backplot, the Colors / Levels pickers on top (mcamui draws them last); the component sheet 1178
                over the Machine Definition Manager (its modal child) */
-            return (n == "toolManager" || n == "mdefProps" || n == "probestmtdlg" || n == "probeconddlg" || n == "probecfgdlg") ? 1 : (n == "toolWizard" || n == "probedbdlg") ? 2 : (n == "probeeditdlg" || n == "coolant" || n == "toolFilter" || n == "renumber" || n == "toolReport") ? 3
+            return (n == "toolManager" || n == "mdefProps" || n == "lcomp" || n == "probestmtdlg" || n == "probeconddlg" || n == "probecfgdlg" || n == "ltsel" || n == "lsub") ? 1 : (n == "toolWizard" || n == "probedbdlg") ? 2 : (n == "probeeditdlg" || n == "coolant" || n == "toolFilter" || n == "renumber" || n == "toolReport") ? 3
                  : (n == "backplot" || n == "verify" || n == "analyze" || n == "ecp" || n == "gridset" || n == "keys" || n == "about") ? 4
                  : (n == "bpOptions" || n == "bpStops") ? 5 : (n == "colors" || n == "levels") ? 6 : 0; };
         QList<QWidget *> tls = QApplication::topLevelWidgets();

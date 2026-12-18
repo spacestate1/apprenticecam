@@ -12,7 +12,7 @@ int cam_prev_op_entry(const McamFile *f, int i, CamPrevOp *e) {
     memset(e, 0, sizeof *e);
     if (!mcam_op_nci_section(f, i, &e->nci, &e->nci_n)) return 0;
     const uint8_t *r = f->ops[i].raw; uint32_t rn = f->ops[i].raw_n;
-    e->opcode = f->ops[i].opcode;
+    e->opcode = f->ops[i].opcode; e->id = f->ops[i].id;
     if (r && rn >= 0x5d2) e->control = (int16_t)(r[0x5d0] | r[0x5d1] << 8) == 1;
     if (r && rn > 0x13a9 && e->opcode == 3) e->pocket_1340 = (int16_t)(r[0x13a8] | r[0x13a9] << 8) == 1;   /* record 0x13a8 = op +0x1340: the Trim to rest stop of FUN_1802cb260 */
     if (r && rn > 0x13a9 && e->opcode == 3) e->pk_fin_ctl = r[0x1239] && (int16_t)(r[0x13a8] | r[0x13a9] << 8) == 1;   /* mcmill l.338082-338083: op +0x11d1, op +0x1340 */
@@ -169,6 +169,8 @@ static int rm_compute(const McamFile *f, const CamOp *op, const CamParams *p, co
     for (RmB *b = bound; b; b = b->next) { if (b->bbox[1] <= ymin && ymin != b->bbox[1]) ymin = b->bbox[1]; if (ymax <= b->bbox[3] && b->bbox[3] != ymax) ymax = b->bbox[3]; }
     double w = D * 2.142857142857143; ymin -= w; ymax += w;
     RmMap cut, reach, rest2; memset(&cut, 0, sizeof cut); memset(&reach, 0, sizeof reach); memset(&rest2, 0, sizeof rest2);
+    if (rm_map_init(&reach, ymin, ymax, cell)) { snprintf(err, errn, "Remachining: " RM_MAP_REFUSED, ymin, ymax, cell); rm_b_free_list(&tofree); return 0; }
+    rm_map_free(&reach);
     int src = p->rm_src;
     if (src < 2) {                                               /* FUN_180053a70 l.57212-57488 */
         rm_map_init(&cut, ymin, ymax, cell);

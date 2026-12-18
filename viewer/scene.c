@@ -7,6 +7,8 @@
 #include "platform.h"
 #include <limits.h>
 #include <time.h>
+#include <pthread.h>
+#include <unistd.h>
 #include "scene.h"
 #include "toollib.h"
 #include "xt_mesh.h"
@@ -283,7 +285,7 @@ int bp_lines_on; const float *bp_lv[2]; int bp_ln[2];
 int bp_draw_cutter, bp_draw_holder, bp_tool_shaded; float bp_tool_rgba[4] = { 1, 1, 1, 1 }, bp_holder_rgba[4] = { 1, 0, 0, 1 }; double bp_spin_deg;
 const float *bp_ep; int bp_nep;
 static GLint *firsts; static GLsizei *counts; static int capdraw;
-static GLint *gfirst; static int capgfirst;         /* per polyline: first vertex in the GPU buffer (Poly.first indexes F.pts) */
+static GLint *gfirst; static int capgfirst, ngfirst;         /* per polyline: first vertex in the GPU buffer (Poly.first indexes F.pts) */
 char path_buf[1024]; char status[256];
 
 /* Mastercam's 256-colour palette: mastercam.dll @0x8a6440 (4-byte RGB entries), ../formats/mastercam_palette.tsv */
@@ -338,6 +340,7 @@ static GLuint gn_prog, gn_vao, gn_vbo; static GLint ugn_mvp, ugn_light;
 /* the 2D HST chain preview (core_ui cui_hstprvw.c; CncGaf::GrMachineRegion, decomp/chn_prvw/grmachineregion.c): vertices x y z r g b a s w
    (s > 0: a 45 deg hatch, period s and line width w in pixels - SetHatchSpace(2) scales the HatchInfo by the pixel size); the outline
    segments (object 0, drawn first) with line width hpv_lw, then the triangles. The hatch from gl_FragCoord (its phase is ours) */
+static float *bfl_v; static int bfl_n;             /* scene_set_bdry_fill */
 static float *hpv_t, *hpv_l; static int hpv_tn, hpv_ln; static float hpv_lw = 1;
 static GLuint hp_prog, hp_vao, hp_vbo; static GLint uhp_mvp;
 static float *dashv; static int ndash; static float dash_ctr[3];   /* dashed line-style geometry (same layout), stored relative to
@@ -361,6 +364,7 @@ static void upload(void) {
     if (ext <= 0) ext = 10;
     float *v = malloc((size_t)(F.npts ? F.npts : 1) * 6 * sizeof(float));
     if (F.npolys > capgfirst) { capgfirst = F.npolys; gfirst = realloc(gfirst, capgfirst * sizeof(GLint)); }
+    ngfirst = F.npolys;
     int k = 0;
     for (int i = 0; i < F.npolys; i++) {
         Poly *p = &F.polys[i];
@@ -555,11 +559,9 @@ static void upload_surf_wire(void) {
 }
 /* one surface's display triangles, appended to surf_tri (ctri: its capacity) */
 static int surf_ctri;
-static void mesh_one_surf(int i, double defl) {
+static void add_surf_mesh(int i, double *t, int nt) {   /* surface i's triangles T (mcs_mesh; freed here) after those of the surfaces before it */
     surf_tfirst[i] = surf_ntri; surf_tn[i] = 0;
     if (F.surfs[i].blanked) return;                  /* blanked (sel bit 0x100): not drawn, not picked */
-    double *t = NULL; char e[160];
-    int nt = mcs_mesh(&F, &F.surfs[i], defl, &t, NULL, NULL, e, sizeof e);
     if (nt < 0) { surf_nskip++; return; }
     if (surf_ntri + nt > surf_ctri) { surf_ctri = (surf_ntri + nt) * 2; surf_tri = realloc(surf_tri, (size_t)surf_ctri * 18 * sizeof(float)); }
     for (int k = 0; k < nt; k++) {
@@ -573,6 +575,38 @@ static void mesh_one_surf(int i, double defl) {
     }
     surf_ntri += nt; surf_tn[i] = nt;
     free(t);
+}
+/* surfaces I0 .. F.nsurfs - 1 meshed: each from its own record alone (mcs_mesh only reads the part), so on several threads (ours), then added in
+   order - the same arrays as one after the other (tools/tests/load_mesh_test.sh; MCAM_MESH_THREADS=1: one thread) */
+typedef struct { int i0, n, next; double defl; double **t; int *nt; } SurfJobs;
+static void surf_jobs_run(SurfJobs *J) {
+    for (;;) {
+        int k = __atomic_fetch_add(&J->next, 1, __ATOMIC_RELAXED); if (k >= J->n) return;
+        const Surf *s = &F.surfs[J->i0 + k]; char e[160];
+        if (!s->blanked) J->nt[k] = mcs_mesh(&F, s, J->defl, &J->t[k], NULL, NULL, e, sizeof e);
+        load_tick();
+    }
+}
+static void *surf_jobs_thread(void *p) { surf_jobs_run(p); return NULL; }
+static void surf_jobs_all(void *p) {
+    SurfJobs *J = p; const char *ev = getenv("MCAM_MESH_THREADS");
+    long nc = ev ? atol(ev) : sysconf(_SC_NPROCESSORS_ONLN); int nth = nc > 8 ? 8 : nc < 1 ? 1 : (int)nc; if (nth > J->n) nth = J->n;
+    pthread_t th[8]; int nrun = 0;
+    if (nth > 1 && J->n >= 8) {
+        pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64u << 20);
+        for (int k = 1; k < nth; k++) if (!pthread_create(&th[nrun], &at, surf_jobs_thread, J)) nrun++;
+        pthread_attr_destroy(&at);
+    }
+    surf_jobs_run(J);
+    for (int k = 0; k < nrun; k++) pthread_join(th[k], NULL);
+}
+static void mesh_surfs_from(int i0, double defl) {
+    int n = F.nsurfs - i0; if (n <= 0) return;
+    SurfJobs J = { i0, n, 0, defl, calloc((size_t)n, sizeof(double *)), calloc((size_t)n, sizeof(int)) };
+    if (!J.t || !J.nt) { free(J.t); free(J.nt); for (int i = i0; i < F.nsurfs; i++) { surf_tfirst[i] = surf_ntri; surf_tn[i] = 0; surf_nskip++; } return; }
+    load_step(surf_jobs_all, &J, "Building surfaces", n);
+    for (int k = 0; k < n; k++) add_surf_mesh(i0 + k, J.t[k], J.nt[k]);
+    free(J.t); free(J.nt);
 }
 static int surf_color(int i) { int e = F.surfs[i].ent; return e >= 0 && e < F.nents ? F.ents[e].color : F.surfs[i].color; }   /* the entity's (a colour change here) */
 /* one GAF face drawn with its look (bits as scene_srf_look: 1 AutoHighlighted, 2 Selected, 4 StippleHighlight), the mesh program and the
@@ -707,7 +741,15 @@ static void mesh_surfs(void) {
     /* the shading tolerance gl_tolerance: config 7004 "Chord height?" (ReadCfgFile -> mccore FUN_1801ba530 case 0x1b5c; defaults
        mastercam.dll FUN_1801b4070 0.025 mm / 0.001 inch, decomp/mastercam_gltol.c): McSysTol; the tessellator is OCCT's (ours) */
     double defl = mc_systol_units(mcam_is_metric(&F))->gl_tolerance;
-    for (int i = 0; i < F.nsurfs; i++) mesh_one_surf(i, defl);
+    struct timespec q0, q1; clock_gettime(CLOCK_MONOTONIC, &q0);
+    mesh_surfs_from(0, defl);
+    if (getenv("MCAM_MESH_TIME")) {                  /* tests (load_mesh_test.sh): the arrays' checksum (FNV-1a) */
+        clock_gettime(CLOCK_MONOTONIC, &q1); uint64_t h = 1469598103934665603ull;
+        for (size_t k = 0; k < (size_t)surf_ntri * 72; k++) h = (h ^ ((const uint8_t *)surf_tri)[k]) * 1099511628211ull;
+        for (int i = 0; i < F.nsurfs; i++) { h = (h ^ (uint32_t)surf_tfirst[i]) * 1099511628211ull; h = (h ^ (uint32_t)surf_tn[i]) * 1099511628211ull; }
+        fprintf(stderr, "mesh_surfs: %d surfaces, %d triangles, %d skipped, sum %016llx, %.3f s\n", F.nsurfs, surf_ntri, surf_nskip, (unsigned long long)h,
+                (double)(q1.tv_sec - q0.tv_sec) + (q1.tv_nsec - q0.tv_nsec) * 1e-9);
+    }
     if (surf_ntri) {        /* the surfaces in the model extents */
         double a[3] = { 1e300, 1e300, 1e300 }, b[3] = { -1e300, -1e300, -1e300 };
         for (int v = 0; v < surf_ntri * 3; v++) for (int k = 0; k < 3; k++) { double q = surf_tri[v * 6 + k]; if (q < a[k]) a[k] = q; if (q > b[k]) b[k] = q; }
@@ -730,7 +772,7 @@ static int mesh_new_surfs(void) {                    /* 1 when surfaces were add
     surf_tfirst = realloc(surf_tfirst, sizeof(int) * F.nsurfs); surf_tn = realloc(surf_tn, sizeof(int) * F.nsurfs);
     double defl = mc_systol_units(mcam_is_metric(&F))->gl_tolerance;
     int t0 = surf_ntri;
-    for (int i = surf_nmeshed; i < F.nsurfs; i++) mesh_one_surf(i, defl);
+    mesh_surfs_from(surf_nmeshed, defl);
     surf_nmeshed = F.nsurfs;
     for (int v = t0 * 3; v < surf_ntri * 3; v++) for (int k = 0; k < 3; k++) {   /* the new surfaces in the model extents (fit) */
         double q = surf_tri[v * 6 + k]; if (q < (&F.lo.x)[k]) (&F.lo.x)[k] = q; if (q > (&F.hi.x)[k]) (&F.hi.x)[k] = q; }
@@ -865,7 +907,7 @@ static int mesh_xt_occt(int i, const XtSchema *sc) {
     XtMesh m; memset(&m, 0, sizeof m);
     if (miss && (!xt_mesh(sc, S->xt, S->xt_size, &m) || m.nfaces != nfc || !m.fntri)) { xt_mesh_free(&m); free(t); free(fn); return 0; }
     int tot = 0; for (int f = 0; f < nfc; f++) tot += fn[f] >= 0 ? fn[f] : m.fntri[f];
-    float *nb = realloc(solid_tri, (size_t)(solid_ntri + tot) * 18 * sizeof(float));
+    float *nb = realloc(solid_tri, (size_t)(solid_ntri + tot + 1) * 18 * sizeof(float));   /* + 1: no triangle so far = a size of 0, which frees the block and returns NULL */
     if (!nb) { xt_mesh_free(&m); free(t); free(fn); return 0; }
     solid_tri = nb;
     float *dst = solid_tri + (size_t)solid_ntri * 18; const float *so = t, *sx = m.tri;
@@ -883,8 +925,38 @@ static int mesh_xt_occt(int i, const XtSchema *sc) {
     xt_mesh_free(&m); free(t); free(fn);
     return 1;
 }
-static void mesh_solids(void) {
-    int mtime = getenv("MCAM_MESH_TIME") != NULL; clock_t mt0 = clock();
+/* the XT solids' meshes made ahead on several threads (ours; LOAD-1b): each from its own XT alone (occt_mesh_xt_warm), the largest first; mesh_solids_run
+   then takes them one after the other as before, so the arrays are the same (tools/tests/load_mesh_test.sh; MCAM_MESH_THREADS=1: none ahead).
+   A part with one solid to mesh has nothing to share out. DONE[i]: solid i was made here (its step of the progress is counted) */
+typedef struct { int *ix, n, next; double defl; char *done; } SolidJobs;
+static void *solid_jobs_run(void *p) {
+    SolidJobs *J = p;
+    for (;;) {
+        int k = __atomic_fetch_add(&J->next, 1, __ATOMIC_RELAXED); if (k >= J->n) return NULL;
+        const Solid *s = &F.solids[J->ix[k]]; occt_mesh_xt_warm(s->xt, s->xt_size, J->defl); J->done[J->ix[k]] = 1; load_tick();
+    }
+}
+static char *solid_jobs_all(double defl) {
+    char *done = calloc((size_t)F.nsolids + 1, 1); SolidJobs J = { malloc(sizeof(int) * ((size_t)F.nsolids + 1)), 0, 0, defl, done };
+    const char *ev = getenv("MCAM_MESH_THREADS"); long nc = ev ? atol(ev) : sysconf(_SC_NPROCESSORS_ONLN); int nth = nc > 8 ? 8 : nc < 1 ? 1 : (int)nc;
+    if (!done || !J.ix || nth < 2 || getenv("MCAM_XT_MESH")) { free(J.ix); return done; }
+    for (int i = 0; i < F.nsolids; i++) {
+        const Solid *s = &F.solids[i]; if (s->deleted || s->brep || !s->xt || !s->xt_size || occt_mesh_xt_known(s->xt, s->xt_size, defl)) continue;
+        int k = J.n++; while (k > 0 && F.solids[J.ix[k - 1]].xt_size < s->xt_size) { J.ix[k] = J.ix[k - 1]; k--; }
+        J.ix[k] = i;
+    }
+    if (nth > J.n) nth = J.n;
+    if (nth >= 2) {
+        pthread_t th[8]; int nrun = 0; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64u << 20);
+        for (int k = 1; k < nth; k++) if (!pthread_create(&th[nrun], &at, solid_jobs_run, &J)) nrun++;
+        pthread_attr_destroy(&at); solid_jobs_run(&J);
+        for (int k = 0; k < nrun; k++) pthread_join(th[k], NULL);
+    }
+    free(J.ix); return done;
+}
+static void mesh_solids_run(void *unused) {
+    (void)unused;
+    int mtime = getenv("MCAM_MESH_TIME") != NULL; clock_t mt0 = clock(); struct timespec q0, q1; clock_gettime(CLOCK_MONOTONIC, &q0);
     free(solid_tri); solid_tri = NULL; solid_ntri = solid_faces = solid_meshed = solids_ok = 0; solid_msg[0] = 0;
     free(solid_f0); free(solid_nf); free(sf_first); free(sf_n); sf_first = sf_n = NULL; sf_tot = 0;
     free(sf_col); free(solid_fcol); sf_col = NULL; solid_fcol = calloc(F.nsolids + 1, sizeof(int));   /* mp-colors */
@@ -893,7 +965,9 @@ static void mesh_solids(void) {
     solid_nmeshed = solid_tfirst && solid_tn ? F.nsolids : 0;
     if (!solid_nmeshed) { free(solid_tfirst); free(solid_tn); solid_tfirst = solid_tn = NULL; }
     int nfail = 0; char err[128] = "";
+    char *ahead = solid_jobs_all(mcam_is_metric(&F) ? 0.02 : 0.0254);
     for (int i = 0; i < F.nsolids; i++) {
+        if (!ahead || !ahead[i]) load_tick();
         if (solid_tfirst) solid_tfirst[i] = solid_ntri;
         if (F.solids[i].deleted) continue;          /* Delete: no geometry (sld_part_delete) */
         if (F.solids[i].brep) {        /* an imported solid (STEP): OCCT's mesh, model units -> metres like the XT's (solid_scale below) */
@@ -920,6 +994,7 @@ static void mesh_solids(void) {
         solid_ntri += m.ntri; if (solid_tn) solid_tn[i] = m.ntri;
         xt_mesh_free(&m);
     }
+    free(ahead);
     /* XT is in metres; choose mm (x1000) or inch (x39.37) by matching the part's other extents */
     double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 };
     for (int v = 0; v < solid_ntri * 3; v++) for (int k = 0; k < 3; k++) {
@@ -951,8 +1026,16 @@ static void mesh_solids(void) {
     }
     snprintf(solid_msg, sizeof solid_msg, "solids: %d/%d meshed, %d/%d faces, %d triangles%s%s", solids_ok, F.nsolids,
              solid_meshed, solid_faces, solid_ntri, nfail ? " - " : "", nfail ? err : "");
-    if (mtime) fprintf(stderr, "mesh_solids: %d solids, %d triangles, %.3f s cpu\n", F.nsolids, solid_ntri, (double)(clock() - mt0) / CLOCKS_PER_SEC);
+    if (mtime) {                                     /* tests (load_mesh_test.sh): the arrays' checksum (FNV-1a), as mesh_surfs' */
+        clock_gettime(CLOCK_MONOTONIC, &q1); uint64_t h = 1469598103934665603ull;
+        for (size_t k = 0; k < (size_t)solid_ntri * 72; k++) h = (h ^ ((const uint8_t *)solid_tri)[k]) * 1099511628211ull;
+        for (int i = 0; i < solid_nmeshed; i++) { h = (h ^ (uint32_t)solid_tfirst[i]) * 1099511628211ull; h = (h ^ (uint32_t)solid_tn[i]) * 1099511628211ull; }
+        for (int i = 0; i < sf_tot; i++) { h = (h ^ (uint32_t)sf_first[i]) * 1099511628211ull; h = (h ^ (uint32_t)sf_n[i]) * 1099511628211ull; }
+        fprintf(stderr, "mesh_solids: %d solids, %d triangles, sum %016llx, %.3f s cpu, %.3f s\n", F.nsolids, solid_ntri, (unsigned long long)h,
+                (double)(clock() - mt0) / CLOCKS_PER_SEC, (double)(q1.tv_sec - q0.tv_sec) + (q1.tv_nsec - q0.tv_nsec) * 1e-9);
+    }
 }
+static void mesh_solids(void) { if (F.nsolids) load_step(mesh_solids_run, NULL, "Building solids", F.nsolids); else mesh_solids_run(NULL); }
 
 /* drafting entities (dimensions / notes / labels / leaders, viewer/draft.c - mccore GetDraftWireframe): world lines and filled
    arrowheads in the entity's colour (draw_dimension / draw_note: find_color of the entity), drawn with the geometry. The stroke
@@ -1445,7 +1528,7 @@ void draw_scene(int x, int y, int w, int h) {
     int m = 0, mgeom = 0;
     long budget = sim >= 0 ? sim : LONG_MAX;
     V3 toolpos = { 0 }; int have_tool = 0, curtool = 0;
-    for (int i = 0; i < F.npolys && i < capgfirst; i++) {   /* capgfirst: polys added since the last upload have no GPU offset yet */
+    for (int i = 0; i < F.npolys && i < ngfirst; i++) {   /* ngfirst: polys added since the last upload have no GPU offset yet (until 2026-12-17 the array's size, left large by the part before: the driver read past the new buffer) */
         const Poly *p = &F.polys[i];
         if (p->kind == K_GEOM) { if (show_geom && p->count > 0 && GEOM_SHOWN(p) && !dashed_style(p->ln_style) && p->width <= 1) { firsts[m] = gfirst[i]; counts[m++] = p->count; mgeom = m; } continue; }   /* count 0 = deleted (undo ent_off): an all-deleted part left an empty buffer that the GL driver crashed on */
         if (!show_tp || bp_lines_on) break;                 /* Backplot draws its own motions (below) */
@@ -1564,6 +1647,13 @@ void draw_scene(int x, int y, int w, int h) {
         glBindVertexArray(vfao); glDrawArrays(GL_TRIANGLES, 0, vf_n);
         glUseProgram(prog);
     }
+    if (bfl_n && wp == 1) {                       /* the lathe setup boundaries, shaded (glu_Polygon_Tesselation: set_gl_color, unlit) */
+        float *tv = malloc((size_t)bfl_n * 24);
+        if (tv) {
+            for (int i = 0; i < bfl_n; i++) { memcpy(tv + i * 6, bfl_v + i * 6, 24); tv[i * 6] -= (float)ctrx; tv[i * 6 + 1] -= (float)ctry; tv[i * 6 + 2] -= (float)ctrz; }
+            glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1, 1); draw_dynamic(tv, bfl_n, GL_TRIANGLES); glDisable(GL_POLYGON_OFFSET_FILL); free(tv);
+        }
+    }
     if (user_nedge && scene_render_cfg() != 3) {  /* Shaded (render_cfg 3): no edges - its GAF draw sequence DAT_18099fec8 (FUN_1801c11d0)
                                                      has only the triangle items (user masks 0xc / 0x34), render_cfg 4's DAT_18099fea8
                                                      adds the line items 0xa / 0x32; sld_draw_solid's translucent outline (0xc9) is for
@@ -1593,7 +1683,7 @@ void draw_scene(int x, int y, int w, int h) {
     if (show_geom) {                                 /* wider entities (ent +0x10, set_gl_width: the overload's own scaling NOT DECODED -
                                                         ours: this program's base width + (width - 1) px) */
         float base = theme ? 1.8f : 1.4f;
-        for (int i = 0; i < F.npolys && i < capgfirst; i++) { const Poly *p = &F.polys[i];
+        for (int i = 0; i < F.npolys && i < ngfirst; i++) { const Poly *p = &F.polys[i];
             if (p->kind != K_GEOM) break;
             if (p->width > 1 && p->count > 0 && GEOM_SHOWN(p) && !dashed_style(p->ln_style)) { glLineWidth(base + p->width - 1); glDrawArrays(GL_LINE_STRIP, gfirst[i], p->count); } }
         glLineWidth(base);
@@ -2235,6 +2325,10 @@ void scene_set_gnomon(const float *tri, int nt, const float *lin, int nl) {
     free(gnt_v); gnt_v = NULL; gnt_n = 0; free(gnl_v); gnl_v = NULL; gnl_n = 0;
     if (nt > 0 && (gnt_v = malloc((size_t)nt * 40))) { memcpy(gnt_v, tri, (size_t)nt * 40); gnt_n = nt; }
     if (nl > 0 && (gnl_v = malloc((size_t)nl * 24))) { memcpy(gnl_v, lin, (size_t)nl * 24); gnl_n = nl; }
+}
+void scene_set_bdry_fill(const float *v, int n) {
+    free(bfl_v); bfl_v = NULL; bfl_n = 0;
+    if (n > 0 && v && (bfl_v = malloc((size_t)n * 24))) { memcpy(bfl_v, v, (size_t)n * 24); bfl_n = n; }
 }
 void scene_set_hpv(const float *tri, int nt, const float *lin, int nl, float lw) {
     free(hpv_t); hpv_t = NULL; hpv_tn = 0; free(hpv_l); hpv_l = NULL; hpv_ln = 0; hpv_lw = lw > 0 ? lw : 1;

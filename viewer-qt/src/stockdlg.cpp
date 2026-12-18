@@ -92,6 +92,7 @@ StockSetupDialog::StockSetupDialog(QWidget *parent) : FloatDlg(ST_SHEET_TITLE, p
 }
 
 void StockSetupDialog::buildPage(int pg) {
+    if (pg == 2) tbl2_ = sh_table(2);
     QWidget *page = pages_[pg]; QMap<unsigned, QWidget *> &wm = w_[pg];
     auto act = [this, pg](unsigned id) { sh_click(pg, id); refresh(); emit changed(); };
     /* the picture first: the controls it holds lie above it */
@@ -151,7 +152,11 @@ void StockSetupDialog::buildPage(int pg) {
 
 void StockSetupDialog::refresh() {
     filling_ = true;
-    tabs_->setTabVisible(2, st_stock_page_shown() != 0);   /* a lathe group: no Stock Setup tab (core_ui cui_stock.c st_stock_page_shown, LMG-6) */
+    if (sh_table(2) != tbl2_) {                            /* a mill group's page 1590 / a lathe group's 859 (core_ui cui_lstock.c) */
+        const QRect g = pages_[2]->geometry(); delete pages_[2]; w_[2].clear(); pic_ = nullptr; marker_ = nullptr;
+        pages_[2] = new QWidget(body()); pages_[2]->setGeometry(g); buildPage(2); bp_widget_font(pages_[2]);
+    }
+    tabs_->setTabVisible(2, st_stock_page_shown() != 0);   /* a mill-turn group: no Stock Setup tab (core_ui cui_stock.c st_stock_page_shown) */
     int cur = st_page >= 0 && st_page < 3 ? st_page : 2;
     tabs_->setCurrentIndex(cur);
     for (int k = 0; k < 3; k++) pages_[k]->setVisible(k == cur);
@@ -179,7 +184,7 @@ void StockSetupDialog::refresh() {
         if (m->on) m->corner = w_[2][bt]->geometry().translated(-m->x(), -m->y());
         m->raise(); m->update();
     }
-    for (auto it = w_[2].begin(); it != w_[2].end(); ++it) { const StCtl *c = st_ctl(it.key()); if (c && c->role == STR_CORNER) it.value()->raise(); }
+    for (auto it = w_[2].begin(); it != w_[2].end(); ++it) { const StCtl *c = sh_ctl(2, it.key()); if (c && c->role == STR_CORNER) it.value()->raise(); }
     filling_ = false;
 }
 

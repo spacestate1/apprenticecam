@@ -157,16 +157,19 @@ int tm_colmenu_ok(int L, int c) { return !(L == 1 && tm_dispmode == 0 && (c == 3
 
 /* ---- the library file: <file>bup backup (FUN_18087ca80), restore (FUN_1808753c0) / drop (FUN_180875370) ---- */
 static int tm_copy_file(const char *a, const char *b) {
-    FILE *in = fopen(a, "rb"), *out = in ? fopen(b, "wb") : NULL; char buf[65536]; size_t k; int ok = in && out;
+    char tmp[1200]; snprintf(tmp, sizeof tmp, "%s.tmp", b);   /* B is replaced only by a complete copy: a full disk must not cut the library (or its backup) */
+    FILE *in = fopen(a, "rb"), *out = in ? fopen(tmp, "wb") : NULL; char buf[65536]; size_t k; int ok = in && out;
     while (ok && (k = fread(buf, 1, sizeof buf, in)) > 0) if (fwrite(buf, 1, k, out) != k) ok = 0;
+    if (in && ferror(in)) ok = 0;
     if (in) fclose(in); if (out && fclose(out) != 0) ok = 0;
+    if (ok && file_replace(tmp, b) != 0) ok = 0;
+    if (!ok && out) remove(tmp);
     return ok;
 }
 static void tm_lib_backup(void) {                     /* FUN_18087ca80: <library>bup (made before our first write, not at open) */
     if (tm_bup_done || !tlib_ok || !file_exists(tlib.path)) return;
     char b[1100]; snprintf(b, sizeof b, "%sbup", tlib.path);
-    tm_copy_file(tlib.path, b);
-    tm_bup_done = 1;
+    tm_bup_done = tm_copy_file(tlib.path, b) ? 1 : 2;  /* 2: no backup made (disk full ..): an older <library>bup left there must never be put back */
 }
 static void tm_lib_reload(void) {                     /* FUN_18087c600: GetTools again, then the machine-group combo */
     if (!tlib_ok || !tlib.path[0] || !file_exists(tlib.path)) return;
@@ -175,7 +178,8 @@ static void tm_lib_reload(void) {                     /* FUN_18087c600: GetTools
     toollib_free(&tlib); tlib = nl;
 }
 static void tm_lib_finish(int restore) {              /* FUN_1808753c0 (restore = copy bup over the library) / FUN_180875370 (delete bup) */
-    if (tm_bup_done && tlib_ok) {
+    if (restore && tm_bup_done == 2 && tlib_ok) message("Tool Libraries Error", "The changes stay in %s: its backup copy could not be written.", tlib.path);
+    if (tm_bup_done == 1 && tlib_ok) {
         char b[1100]; snprintf(b, sizeof b, "%sbup", tlib.path);
         if (restore && tm_copy_file(b, tlib.path)) { remove(b); tm_lib_reload(); } else if (!restore) remove(b);
     }
@@ -381,7 +385,8 @@ static void tm_switch_lib(const char *path, int act) { /* Browse FUN_180876f70 /
             McamFile *pf = calloc(1, sizeof *pf);
             if (pf && mcam_load(pf, tm_after_path2)) { for (int i = 0; i < pf->ntools; i++) toollib_add(&nl, &pf->tools[i]); }
             if (pf) { mcam_free(pf); free(pf); }
-            if (file_exists(path)) { ToolLib ex; if (toollib_load(path, &ex, err, sizeof err)) { for (int i = 0; i < nl.n; i++) toollib_add(&ex, &nl.t[i]); toollib_free(&nl); nl = ex; } }
+            if (file_exists(path)) { ToolLib ex; if (!toollib_load(path, &ex, err, sizeof err)) { toollib_free(&nl); message("Tool Libraries Error", "Unable to add tool to tool list"); return; }   /* (6515, as tm_save_to: an unreadable library is never overwritten) */
+                { for (int i = 0; i < nl.n; i++) toollib_add(&ex, &nl.t[i]); toollib_free(&nl); nl = ex; } }
             CP(tm_imp_last, tm_after_path2);
         }
         int ok = ends_with_ci(path, ".tooldb") ? toollib_save_tooldb(path, &nl, err, sizeof err) : toollib_save(path, &nl);
@@ -693,6 +698,7 @@ int op_tool_index(int i) {
     int k = -1; for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) k = j;
     int slot = k >= 0 ? camops[k]->p.tool_slot : (F.ops[i].raw && F.ops[i].raw_n >= 0x5b0 ? (int)(F.ops[i].raw[0x5ac] | F.ops[i].raw[0x5ad] << 8 | F.ops[i].raw[0x5ae] << 16 | F.ops[i].raw[0x5af] << 24) : 0);
     int num = k >= 0 ? camops[k]->p.tool_num : F.ops[i].tool;
+    for (int t = 0; slot > 0 && t < F.ntools; t++) if (F.tools[t].xmg && F.tools[t].slot == slot && F.tools[t].num == num) return t;   /* a copy a drop made (cui_opxmach.c) */
     if (slot > 0 && slot <= F.ntools && F.tools[slot - 1].num == num) return slot - 1;
     for (int t = 0; t < F.ntools; t++) if (F.tools[t].num == num) return t;
     return -1;
@@ -804,7 +810,7 @@ void rn_apply(void) {
     for (int j = 0; j < ncamops; j++) {
         int t = op_tool_index(camops[j]->op_index);
         if (t < 0 || t >= 256 || newnum[t] == INT32_MIN) continue;
-        CamOp *op = camops[j]; op->p.tool_num = newnum[t]; op->p.tool_slot = t + 1;
+        CamOp *op = camops[j]; op->p.tool_num = newnum[t]; op->p.tool_slot = t + 1; if (op->edit && !op->dirty) { op->edit->p.tool_num = newnum[t]; op->edit->p.tool_slot = t + 1; }
         if (rn_head) { int32_t h = newnum[t]; int k = 0; while (k < op->p.nrpatch && op->p.rpatch[k].off != 0x5a4) k++;
             if (k == op->p.nrpatch && op->p.nrpatch < CAM_NRPATCH) op->p.nrpatch++; else if (k == op->p.nrpatch) cam_rpatch_full(0x5a4);
             if (k < op->p.nrpatch) { op->p.rpatch[k].off = 0x5a4; op->p.rpatch[k].n = 4; op->p.rpatch[k].height = 0; memcpy(op->p.rpatch[k].v, &h, 4); } }

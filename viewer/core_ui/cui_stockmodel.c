@@ -265,7 +265,7 @@ int smop_ok(void) {
     memset(raw + 0x6e, 0, 0x78); memcpy(raw + 0x6e, sm_name, strlen(sm_name)); raw[0xfc] = 1;
     sf(raw, 0x1260, 0);                                                              /* UpdateLocalOp: page +0x32e8 = 0 */
     TpRef *otp = NULL; int notp = 0; uint8_t *oldraw = NULL; int oldregen = 0, oldmade = 0; char opath[512] = "";
-    if (isnew) { int id = xfop_new_id(); memcpy(raw + 0x68, &id, 4); i = xfop_append_made(id, raw); }
+    if (isnew) { int id = xfop_new_id(); memcpy(raw + 0x68, &id, 4); xfop_rec_new_group(raw); i = xfop_append_made(id, raw); }
     else {
         i = op_by_id(sm_edit); if (i < 0) { free(raw); show_smop = 0; return 0; }
         otp = malloc(sizeof *otp * (size_t)(F.ntp + 1)); for (int t = 0; t < F.ntp; t++) if (F.tp[t].op_id == sm_edit && (F.tp[t].kind == 23 || F.tp[t].kind == 4)) otp[notp++] = F.tp[t];
@@ -287,7 +287,7 @@ int smop_ok(void) {
                for (int t = 0; t < notp; t++) { xfop_add_tp(id, 0, 0); F.tp[F.ntp - 1] = otp[t]; } }
         free(otp); snprintf(cam_msg, sizeof cam_msg, "%s", err); cui_message("Stock Model", "apprenticeCAM: the operation was not made - %s", err); return 0;
     }
-    free(oldraw); free(otp); show_smop = 0; doc_dirty = 1; cam_msg[0] = 0; if (isnew) { sel = i; msel_owner = -9; }
+    free(oldraw); free(otp); show_smop = 0; doc_dirty = 1; cam_msg[0] = 0; if (isnew) { if (ops_tree_order()) i = op_by_id(id); sel = i; msel_owner = -9; }
     sim = -1; scene_reupload(); return 1;
 }
 static void dump(void) {

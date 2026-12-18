@@ -230,6 +230,12 @@ static inline int read_line(FILE *f, char **buf, size_t *cap) {
     (*buf)[n] = 0; return 1;
 }
 /* flush a written file to disk */
+/* two hex digits at H -> *O; 0 when they are not two hex digits (a cut or damaged project line: never read past its end) */
+static inline int hex_byte(const char *h, unsigned char *o) {
+    int v = 0;
+    for (int k = 0; k < 2; k++) { char c = h[k]; int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; if (d < 0) return 0; v = v * 16 + d; }
+    *o = (unsigned char)v; return 1;
+}
 static inline int file_sync(FILE *f) {
 #ifdef _WIN32
     return _commit(_fileno(f));

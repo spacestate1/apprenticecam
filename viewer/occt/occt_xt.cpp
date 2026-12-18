@@ -15,6 +15,11 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
+#include <ShapeAnalysis_Surface.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2dConvert.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BSplCLib.hxx>
 #include <Standard_Failure.hxx>
 #include <GProp_GProps.hxx>
@@ -679,11 +684,49 @@ bool Writer::run(const TopoDS_Shape &shape) {
         st.set(regions[k], "previous", k ? regions[k - 1] : 0);
     }
 
+    /* --- tolerant edges (2026-12-17; formats/occt_xt.md 14): an edge between two B-surfaces whose curve leaves one of them by more than 1e-6 m (ours: what
+       our reader refuses of an accurate edge; a Boolean of B-spline bodies whose faces nearly meet) is written as Parasolid stores it in the same
+       body (TUTORIAL #1 TURNING sld_56, 8 edges): EDGE.curve null + a tolerance, and on each fin a TRIMMED_CURVE of an SP_CURVE on that fin's own
+       face (ref p.21-22, 46, 50). Its vertices get a tolerance just above their largest edge's (as stored), the accurate edges there a TRIMMED_CURVE (ref p.95) */
+    struct Pc { Handle(Geom2d_BSplineCurve) c; Handle(Geom_Surface) s; double f, l; };
+    std::map<const void *, double> etol, vtol;
+    std::map<const void *, std::map<const void *, Pc>> epc;                   /* edge -> face -> its 2D curve */
+    if (!sheet) for (auto &kv : uses) {
+        double f, l; Handle(Geom_Curve) gc = BRep_Tool::Curve(edge_of[kv.first], f, l); if (gc.IsNull()) continue;
+        bool ok = true; double off = 0; std::map<const void *, Pc> pcs; std::vector<gp_Pnt> q[2]; int k = 0;
+        for (auto &u : kv.second) { auto t = BRepAdaptor_Surface(u.first, Standard_False).GetType(); if (t < GeomAbs_BezierSurface || t > GeomAbs_SurfaceOfExtrusion) ok = false; }
+        if (!ok || kv.second[0].first.IsSame(kv.second[1].first)) continue;
+        for (auto &u : kv.second) {
+            double a, b; Pc P; P.s = BRep_Tool::Surface(u.first); Handle(Geom2d_Curve) c2 = BRep_Tool::CurveOnSurface(edge_of[kv.first], u.first, a, b); if (c2.IsNull()) { ok = false; break; }
+            ShapeAnalysis_Surface A(P.s);
+            for (int j = 0; j <= 400; j++) { double w = j / 400.0; gp_Pnt2d uv = c2->Value(a + (b - a) * w); q[k].push_back(P.s->Value(uv.X(), uv.Y()));
+                if (j % 4 == 0) { gp_Pnt e = gc->Value(f + (l - f) * w); double d = e.Distance(q[k].back()); if (d > off) off = std::max(off, std::min(d, e.Distance(A.Value(A.NextValueOfUV(uv, e, 1e-9))))); } }
+            try { P.c = Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(c2, a, b)); } catch (...) { ok = false; break; }
+            P.f = a; P.l = b; pcs[key(u.first)] = P; k++;
+        }
+        if (!ok || off * S <= 1e-6) continue;
+        /* the tolerance: the largest distance between the two fins' curves (ref p.21), not under 2.5e-7 m (the smallest stored in sld_56) */
+        double d = 0;
+        for (int w = 0; w < 2; w++) for (auto &P : q[w]) { double best = 1e300; auto &O = q[1 - w];
+            for (size_t j = 0; j + 1 < O.size(); j++) { gp_Vec e(O[j], O[j + 1]), v(O[j], P); double n2 = e.SquareMagnitude(), t = n2 > 0 ? std::min(1.0, std::max(0.0, v.Dot(e) / n2)) : 0; best = std::min(best, (v - e * t).SquareMagnitude()); }
+            d = std::max(d, std::sqrt(best)); }
+        double tl = std::max(d * S * 1.001 + 1e-9, 2.5e-7); etol[kv.first] = tl; epc[kv.first] = pcs;
+        auto en = ends[kv.first];
+        for (const void *v : { en.first, en.second }) if (v) { double vt = tl + 1e-10; gp_Pnt V = BRep_Tool::Pnt(vert_of[v]);
+            for (int w = 0; w < 2; w++) vt = std::max(vt, std::min(V.Distance(q[w].front()), V.Distance(q[w].back())) * S * 1.001);
+            vtol[v] = std::max(vtol[v], vt); }
+        r.notes.push_back("edge " + std::to_string(off * S) + " m off a face: written as a tolerant edge, tolerance " + std::to_string(tl));
+    }
+    std::map<int, std::vector<int>> geo_owner;                               /* shared geometry -> the nodes using it */
+    auto trimmed = [&](int basis, int owner, const gp_XYZ &p1, const gp_XYZ &p2, double t1, double t2) {
+        int t = st.add("TRIMMED_CURVE"); st.set(t, "sense", '+'); st.set(t, "basis_curve", basis); st.set(t, "owner", owner);
+        st.setv(t, "point_1", p1); st.setv(t, "point_2", p2); st.set(t, "parm_1", t1); st.set(t, "parm_2", t2);
+        st.set(basis, "owner", body); geo_owner[basis].push_back(t); curves_n.push_back(t); return t; };
     /* --- vertices + points */
     for (auto &kv : vedges) {
         int v = st.add("VERTEX"), p = st.add("POINT");
         vnode[kv.first] = v; node_shape[v] = vert_of[kv.first];
-        st.set(v, "point", p); st.set(v, "tolerance", NULL_DOUBLE); st.set(v, "owner", body);
+        st.set(v, "point", p); st.set(v, "tolerance", vtol.count(kv.first) ? vtol[kv.first] : NULL_DOUBLE); st.set(v, "owner", body);
         st.set(p, "owner", v); st.setv(p, "pvec", m(BRep_Tool::Pnt(vert_of[kv.first]).XYZ()));
         verts_n.push_back(v); points_n.push_back(p);
     }
@@ -691,6 +734,11 @@ bool Writer::run(const TopoDS_Shape &shape) {
     for (auto &kv : edge_of) {
         double f, l;
         Handle(Geom_Curve) gc = BRep_Tool::Curve(kv.second, f, l);
+        if (etol.count(kv.first)) {              /* tolerant: its curves are the fins' (below) */
+            int e = st.add("EDGE"); enode[kv.first] = e; node_shape[e] = kv.second;
+            st.set(e, "tolerance", etol[kv.first]); st.set(e, "curve", 0); st.set(e, "owner", body);
+            edges_n.push_back(e); attribute(e); entinfo(e, 0); continue;
+        }
         if (gc.IsNull()) { r.unmapped.push_back("edge without a 3D curve"); continue; }
         {   /* SPE-4: ref p.35 "CLOSED B-CURVES ... closed non-periodic curves are not able to be attached to topology" - a periodic B-curve
                needs at least tangent continuity at the closure (ref p.35 "PERIODIC B-CURVES"). OpenCASCADE's closed intersection curves (e.g. a
@@ -715,7 +763,16 @@ bool Writer::run(const TopoDS_Shape &shape) {
         enode[kv.first] = e; node_shape[e] = kv.second;
         st.set(e, "tolerance", NULL_DOUBLE); st.set(e, "curve", c); st.set(e, "owner", body);
         st.set(c, "owner", e);
-        edges_n.push_back(e); curves_n.push_back(c);
+        edges_n.push_back(e);
+        { auto en = ends[kv.first];
+          if (vtol.count(en.first) || vtol.count(en.second)) {   /* accurate, a tolerant vertex: a trimmed curve */
+              double k = xc.kind == xtref::Curve::LINE ? S : 1, a = f * k, b = l * k; gp_XYZ A = xc.eval(a), B = xc.eval(b);
+              double per = gc->IsPeriodic() ? gc->Period() : 0;  /* ref p.46: parm_1 in the base range */
+              if (per > 0) { double b0 = gc->FirstParameter(), sh = std::floor((a - b0) / per) * per; a -= sh; b -= sh; }
+              st.set(e, "curve", trimmed(c, e, A, B, a, b));
+              for (int w = 0; w < 2; w++) { const void *v = w ? en.second : en.first; if (v && vtol.count(v) && (m(BRep_Tool::Pnt(vert_of[v]).XYZ()) - (w ? B : A)).Modulus() > vtol[v]) r.unmapped.push_back("an edge's end outside its vertex' tolerance"); }
+          } }
+        curves_n.push_back(c);
         attribute(e);
         entinfo(e, 0);                          /* FUN_18026fa70: FUN_180050bb0(edge, 0, 0, ...) */
         /* vertices on the XT curve (ours, self-check) */
@@ -743,6 +800,7 @@ bool Writer::run(const TopoDS_Shape &shape) {
         xtref::Surface xs;
         int sn = surface(gs, F, xs);
         if (!sn) continue;
+        Handle(Geom_BSplineSurface) fbs = last_bs;
         int sense = offset_nodes.count(sn) ? (F.Orientation() == TopAbs_FORWARD ? '+' : '-')   /* SLN-4: an offset surface's normal is its basis' (OCCT and ref p.63) */
                                            : face_sense(F, gs, xs);
         if (!sense) continue;
@@ -806,6 +864,22 @@ bool Writer::run(const TopoDS_Shape &shape) {
                 st.set(h, "loop", ln); st.set(h, "edge", enode[t.ek]); st.set(h, "curve", 0);
                 st.set(h, "sense", t.fwd ? '+' : '-');
                 st.set(h, "vertex", t.ve ? vnode[t.ve] : 0);          /* the fin's forward vertex (ref 21, 92) */
+                if (etol.count(t.ek)) {                                /* the fin's own curve, along the fin: a '-' SP_CURVE runs against its 2D curve */
+                    Pc &P = epc[t.ek][key(F)]; auto &c2 = P.c; int nb = st.add("NURBS_CURVE"), bn = st.add("B_CURVE"), sp = st.add("SP_CURVE"), cd = st.add("CURVE_DATA");
+                    bool rat = c2->IsRational(); std::vector<double> v, kk; std::vector<int> mm;
+                    for (int q = 1; q <= c2->NbPoles(); q++) { double w = rat ? c2->Weight(q) : 1; v.push_back(c2->Pole(q).X() * w); v.push_back(c2->Pole(q).Y() * w); if (rat) v.push_back(w); }
+                    for (int q = 1; q <= c2->NbKnots(); q++) { kk.push_back(c2->Knot(q)); mm.push_back(c2->Multiplicity(q)); }
+                    if (c2->IsPeriodic()) r.unmapped.push_back("a tolerant edge with a periodic 2D curve");
+                    nurbs_put(nb, c2->Degree(), false, false, rat, rat ? 3 : 2, v, kk, mm, "");
+                    st.set(cd, "self_int", 1); st.set(cd, "analytic_form", 0);
+                    st.set(bn, "nurbs", nb); st.set(bn, "data", cd); st.set(bn, "sense", '+'); st.set(bn, "owner", 0); st.set(bn, "next", 0); st.set(bn, "previous", 0);
+                    st.set(sp, "surface", sn); st.set(sp, "b_curve", bn); st.set(sp, "original", 0); st.set(sp, "tolerance_to_original", NULL_DOUBLE); st.set(sp, "sense", t.fwd ? '+' : '-');
+                    geo_owner[sn].push_back(sp);
+                    double a = t.fwd ? c2->FirstParameter() : c2->LastParameter(), b = t.fwd ? c2->LastParameter() : c2->FirstParameter();
+                    auto at = [&](double x) { gp_Pnt2d u = c2->Value(x); return fbs->Value(u.X(), u.Y()); };
+                    for (int q = 0; q <= 16; q++) { double x = a + (b - a) * q / 16; gp_Pnt2d u = c2->Value(x); if (at(x).Distance(P.s->Value(u.X(), u.Y())) * S > 1e-9) { r.unmapped.push_back("a tolerant edge on a face whose written surface has other parameters"); break; } }
+                    st.set(h, "curve", trimmed(sp, h, m(at(a).XYZ()), m(at(b).XYZ()), a, b)); curves_n.push_back(sp);
+                }
                 fins_of_edge[t.ek].push_back(h);
                 if (t.ve) fins_at_vertex[t.ve].push_back(h);
             }
@@ -871,6 +945,12 @@ bool Writer::run(const TopoDS_Shape &shape) {
         if (worst > 1e-8) r.unmapped.push_back("an edge of an offset face " + std::to_string(worst) + " m off its surface (more than Parasolid's 1e-8 m; Mastercam's are INTERSECTION curves: NOT PORTED)");
     }
     if (!r.unmapped.empty()) { r.error = "geometry that cannot be written exactly"; return false; }
+    if (!geo_owner.empty() && !offset_nodes.empty()) { r.error = "a body with offset faces and tolerant edges (not written)"; return false; }
+    for (auto &kv : geo_owner) {                  /* GEOMETRIC_OWNER rings, as the offsets' bases */
+        std::vector<int> go; for (int d : kv.second) { int g = st.add("GEOMETRIC_OWNER"); st.set(g, "owner", d); st.set(g, "shared_geometry", kv.first); go.push_back(g); }
+        for (size_t k = 0; k < go.size(); k++) { st.set(go[k], "next", go[(k + 1) % go.size()]); st.set(go[k], "previous", go[(k + go.size() - 1) % go.size()]); }
+        st.set(kv.first, "geometric_owner", go[0]);
+    }
     /* --- face chains in shells: back faces next / previous, front faces next_front / previous_front (ref 90) */
     for (auto &kv : back_faces) {
         std::vector<int> v; for (auto &F : kv.second) v.push_back(fnode[key(F)]);

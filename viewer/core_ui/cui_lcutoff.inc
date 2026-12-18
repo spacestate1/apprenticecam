@@ -46,7 +46,7 @@ static const LfCtl LF_CUT_PAGE[] = {
     { 1, 420, LFR_CUT_RADIO, 0, 265, 240, 38, 10, "CSS" }, { 1, 421, LFR_CUT_RADIO, 1, 305, 240, 40, 10, "RPM" },
     { 1, 206, LFR_GROUP, 0, 366, 3, 92, 120, "Tool Compensation" },
     { 1, 853, LFR_STATIC, 0, 374, 17, 50, 8, "Compensation" }, { 1, 886, LFR_STATIC, 0, 374, 25, 48, 8, "type:" },
-    { 1, 852, LFR_NA_COMBO, 0x568, 374, 35, 75, 66, "" },
+    { 1, 852, LFR_COMBO_CTYPE, 0x568, 374, 35, 75, 66, "" },
     { 1, 855, LFR_STATIC, 0, 374, 53, 51, 8, "Compensation" }, { 1, 799, LFR_STATIC, 0, 374, 61, 52, 8, "direction:" },
     { 1, 846, LFR_CUT_COMBO, 0x56a, 374, 72, 48, 42, "" },
     { 1, 856, LFR_STATIC, 0, 372, 89, 50, 8, "Roll cutter" }, { 1, 916, LFR_STATIC, 0, 372, 97, 50, 8, "around corners:" },
@@ -111,7 +111,7 @@ static struct {
     int retr, corner, cutto, clr, use_feed, use_spd, fmode2, smode2, spd2, cantxt, peck, ee, filter, ctype, cdir, roll, fs_entry, fs_retr, clr_fs;
     double ch_ang, ch_size, ch_top, ch_bot, clr_x, clr_z, clr_in; uint8_t ch_hflag;
     uint8_t clr_peck[0x48], peckblk[0x48];
-    int16_t view_no; double view_org[3];
+    LfView view;
 } lc;
 /* the Cutoff Chamfer dialog's members (CCutChamferDlg 0x180007020): the MCReals 935 angle (degrees) +0x1550, 944 height +0x2348, 931 width +0x3140,
    939 top radius +0x3f38, 937 bottom radius +0x4d30; +0x5d78 the height mode (op +0x1258) */
@@ -231,7 +231,7 @@ void lco_escape(void) { lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1; }
 static void lco_xtan_click(double x, double y, double z) {
     V3 p = { x, y, z };
     geo_snap(&p, NULL, -1, 0);
-    if (plane_active[3] != 1 && plane_active[3] != 0) { snprintf(cam_msg, sizeof cam_msg, "X Tangent Point...: world_to_view with a WCS other than Top is NOT PORTED here"); return; }
+    if (plane_active[3] != 1 && plane_active[3] != 0) { snprintf(cam_msg, sizeof cam_msg, "X Tangent Point: not supported with a WCS other than Top; type the value" /* world_to_view NOT PORTED */); return; }
     lc.xtan = p.y;
     lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1;
 }
@@ -256,9 +256,9 @@ void lco_click(double x, double y, double z) {
 
 /* CLCutoffProp::OnInitDialog 0x18001db20 (the page made on its first activation), as it reaches the op and its members (cutoff_dialog_fields.tsv) */
 static int lc_init(void) {
-    if (!lnop_drill_planes_ok(lf_rec)) { cui_message(ttl(), "Lathe Cutoff: the op's Cplane / Tplane are not the Top view and the lathe plane at the origin: wcsY_to_latheX / latheX_to_wcsY for them are NOT DECODED here"); return 0; }
+    if (ls.on ? !lnop_planes_ok(lf_rec) : !lnop_drill_planes_ok(lf_rec)) { cui_message(ttl(), ls.on ? "Not supported for an operation whose WCS is not the Top view." /* wcsY_to_latheX through the view table */ : "A new Cutoff is only supported with the Top construction plane and the lathe tool plane at the origin."); return 0; }
     double tol = mc_systol_units(mcam_is_metric(&F))->tol;
-    memcpy(&lc.view_no, OPB(0x572), 2); memcpy(lc.view_org, OPB(0x5c0), sizeof lc.view_org);   /* op +0x570.. -> page +0x184d8 */
+    lf_view_take(&lc.view);   /* op +0x570.. -> page +0x184d8 */
     lc.peck = *OPB(0x11f0) != 0; lc.ee = *OPB(0x888) != 0;
     lc.filter = *OPB(0x2d2) != 0;                                              /* op +0x2d2 == 0: 1414 off, the check as the template (off) */
     lc.ch_ang = rdd(OPB(0x1250)); lc.ch_hflag = *OPB(0x1258); lc.ch_size = rdd(OPB(0x1260)); lc.ch_top = rdd(OPB(0x1240)); lc.ch_bot = rdd(OPB(0x1248));
@@ -271,12 +271,12 @@ static int lc_init(void) {
     /* PartDefined(OpActiveSpindle) == 0 -> op +0x15a0 / +0x15a1 / +0x15a2 = 0: COMPONENTCLASS::Defined (polygons [0x420] / [0x421] and +0x1b) is not
        ported as such here; the From stock checks are greyed (PtToStockDist NOT DECODED) and the engine refuses them set */
     /* newOp -> InitializeXTangent 0x18001cc40 */
-    { int set = 0; double xt = 0; char err[300];
-      if (!lnop_cutoff_xtangent(&F, lf_rec, lco_pt.x, lco_pt.y, &set, &xt, err, sizeof err)) { cui_message(ttl(), "%s", err); return 0; }
+    if (!ls.on) { int set = 0; double xt = 0; char err[300];
+      if (!lnop_cutoff_xtangent(&F, lf_rec, lco_pt.x, lco_pt.y, &set, &xt, err, sizeof err)) { ttl_msg(err); return 0; }
       if (set) wdd(OPB(0x11c0), xt); }
-    lc.xtan = rdd(OPB(0x11c0));                                                 /* wcsY_to_latheX: identity on these planes */
+    lc.xtan = lnop_wcsY_latheX(lf_rec, rdd(OPB(0x11c0)));
     lc.entry = rdd(OPB(0x11d0)); lc.fs_entry = *OPB(0x15a0) != 0;
-    lc.rabs = rdd(OPB(0x11e0)); lc.rinc = rdd(OPB(0x11e8)); lc.fs_retr = *OPB(0x15a1) != 0;
+    lc.rabs = lnop_wcsY_latheX(lf_rec, rdd(OPB(0x11e0))); lc.rinc = rdd(OPB(0x11e8)); lc.fs_retr = *OPB(0x15a1) != 0;
     lc.retr = r16(OPB(0x11d8)); if (lc.retr != 2) lc.fs_retr = 0;
     lc.clr = *OPB(0x13b0) != 0; memcpy(lc.clr_peck, OPB(0x13d0), 0x48); lc.clr_in = rdd(OPB(0x13c8)); lc.clr_fs = *OPB(0x15a2);
     lc.cutto = *OPB(0x11c8) != 0;
@@ -287,27 +287,30 @@ static int lc_init(void) {
     /* InitSecondaryFeedSpeed 0x18001c8c0: the cut point's |Y| (world_to_view, RemoveWCSOriginFromPt3D: origin 0 here) = the radius's max; newOp and
        |op +0x15b0| < tol -> op +0x15b0 = |Y| * 0.5; above the max -> the max (both written to cur_op) */
     double maxy = 1e30;
-    if (lco_pt.have) { maxy = fabs(lco_pt.y); if (fabs(rdd(OPB(0x15b0)) - 0.0) < fabs(tol)) wdd(OPB(0x15b0), fabs(lco_pt.y) * 0.5); }
+    if (lco_pt.have) { maxy = fabs(lco_pt.y - rdd(OPB(0x728))); if (!ls.on && fabs(rdd(OPB(0x15b0)) - 0.0) < fabs(tol)) wdd(OPB(0x15b0), fabs(lco_pt.y) * 0.5); }
     if (maxy <= rdd(OPB(0x15b0)) && rdd(OPB(0x15b0)) != maxy) wdd(OPB(0x15b0), maxy);
     lc.rad2 = rdd(OPB(0x15b0));
     lc.use_feed = *OPB(0x15b8) != 0;
     lc.fmode2 = 0.0 < rdd(OPB(0x15c0)) || rdd(OPB(0x15c0)) == 0.0; lc.feed2 = fabs(rdd(OPB(0x15c0)));
-    if (fabs(lc.feed2 - 0.0) < fabs(tol)) { lc.feed2 = fabs(rdd(OPB(0x310))); lc.fmode2 = 0.0 < rdd(OPB(0x310)) || rdd(OPB(0x310)) == 0.0; }
+    if (!ls.on && fabs(lc.feed2 - 0.0) < fabs(tol)) { lc.feed2 = fabs(rdd(OPB(0x310))); lc.fmode2 = 0.0 < rdd(OPB(0x310)) || rdd(OPB(0x310)) == 0.0; }
     lc.use_spd = *OPB(0x15b9) != 0;
     lc.spd2 = abs(r32(OPB(0x15c8))); lc.smode2 = *OPB(0x15cc) == 0;
-    if (lc.spd2 == 0) { lc.spd2 = abs(r32(OPB(0x328))); lc.smode2 = *OPB(0x32d) == 0; }
+    if (!ls.on && lc.spd2 == 0) { lc.spd2 = abs(r32(OPB(0x328))); lc.smode2 = *OPB(0x32d) == 0; }
     /* CutoffPgPrm::ValidateSpindleSpeed(prm, prm +0x34, false) / ValidateFeedrate: the CutoffPgPrm's +0x34 taken as the tool page's (both ToolPrmBase
        ctors read MaxLatheSpindleRPM(cur_op) at the sheet's construction; whether either changes later is NOT TRACED) */
     { char err[300]; int ch = 0;
-      if (!lnop_cutoff_validate(&F, lf_rec, lf_st.prm34, &lc.feed2, lc.fmode2, &lc.spd2, lc.smode2, &ch, err, sizeof err)) { cui_message(ttl(), "%s", err); return 0; } }
+      if (!lnop_cutoff_validate(&F, lf_rec, lf_st.prm34, &lc.feed2, lc.fmode2, &lc.spd2, lc.smode2, &ch, err, sizeof err)) { ttl_msg(err); return 0; } }
     return 1;
 }
-/* CLCutoffProp::MapPointsToTplane 0x18001ce70 (OnSetActive): the op's Tplane changed since the page was made -> MapPtBetweenViews of 914: NOT PORTED */
-static int lc_view_changed(void) { int16_t v; memcpy(&v, OPB(0x572), 2); return v != lc.view_no || memcmp(lc.view_org, OPB(0x5c0), sizeof lc.view_org) != 0; }
+/* CLCutoffProp::MapPointsToTplane 0x18001ce70 (OnSetActive): the op's Tplane changed since the page was made -> MapPtBetweenViews of 914 (+0x10a68) */
+static void lc_map_points(void) {
+    if (!lf_view_changed(&lc.view)) return;
+    double p[3] = { lc.rabs, 0, 0 }; lf_view_map(&lc.view, p); lc.rabs = p[0]; lf_view_take(&lc.view);
+}
 static int lc_set_page(int pg) {
     if (pg == 1) {
         if (!lc.seen) { if (!lc_init()) return 0; lc.seen = 1; }
-        if (lc_view_changed()) { cui_message(ttl(), "Lathe Cutoff: the op's Tplane changed since the Cutoff page was made (MapPointsToTplane: MapPtBetweenViews) - NOT PORTED"); return 0; }
+        lc_map_points();
     }
     lface_page = pg ? 1 : 0;
     return 1;
@@ -319,7 +322,7 @@ static int cut_page_tool_update(const uint8_t *old_tool, char *err, size_t errn)
     if (!lc.seen || lf_row < 0 || *OPB(0x531) != 0) return 1;
     const uint8_t *b = F.ltl[lf_ltl[lf_row]].body; uint32_t bn = F.ltl[lf_ltl[lf_row]].n;
     LtCtx cx = tool_ctx(); cx.keep_268 = (uint32_t)r32(old_tool + 0x268);
-    int ch = lt_orient_changed(old_tool, b, bn, &cx, 0, err, errn);
+    int ch = lt_orient_changed(old_tool, b, bn, &cx, lf_upd1, err, errn);
     if (ch < 0) return 0;
     if (ch && lc.cdir < 2) {
         LtInfo t; lt_info(b, bn, &t);
@@ -456,7 +459,7 @@ static int lc_set(const LfCtl *c, const char *val) {
         case 923: lcc.hmode = 1; lcc.height = lcc_h_from_w(lcc.width, lcc.ang); return 1;   /* OnHeightRb 0x180007760 */
         case 1: lcc_ok(); return 1;
         case 2: lface_sub = 0; return 1;
-        case 1043: snprintf(cam_msg, sizeof cam_msg, "Select Chamfer Line...: OnChamflinePb 0x180007610 (select_ent, \"Select line defining cutoff chamfer:\") is NOT PORTED"); return 0;
+        case 1043: snprintf(cam_msg, sizeof cam_msg, "Select Chamfer Line is not supported yet" /* OnChamflinePb 0x180007610 (select_ent, "Select line defining cutoff chamfer:") NOT PORTED */); return 0;
         }
         double *m = lcc_member(c->id); if (!m) return 0;
         double hi = c->id == 935 ? 90.0 : 1e30;                          /* MCReal::Init ranges of OnInitDialog: angle [0, 90], the rest [0, 1e30] */
@@ -500,7 +503,7 @@ static int lc_set(const LfCtl *c, const char *val) {
         double lo = -1e30, hi = 1e30;
         if (c->id == 851 || c->id == 1158) lo = 0;
         else if (c->id == 903) { lo = -1e38; hi = 1e38; }
-        else if (c->id == 225) { lo = 0; hi = lco_pt.have ? fabs(lco_pt.y) : 1e30; }
+        else if (c->id == 225) { lo = 0; hi = lco_pt.have ? fabs(lco_pt.y - rdd(OPB(0x728))) : 1e30; }
         if (d < lo || d > hi) { snprintf(cam_msg, sizeof cam_msg, "the value must be %g .. %g", lo, hi); return 0; }
         double *m = lc_member(c->id); if (m) *m = d;
         return 1;
@@ -520,9 +523,8 @@ static int lc_set(const LfCtl *c, const char *val) {
         if (c->id == 898) { lcc_open(); return 1; }
         if (c->id == 904) { lcl_open(); return 1; }                       /* OnClrCutPb 0x18001d8c0 */
         if (c->id == 900) { lcp_open(lc.peckblk, 0); return 1; }          /* OnPeckBtn 0x18001e5e0: GetPeckParams(0, +0x18598) */
-        snprintf(cam_msg, sizeof cam_msg, c->id == 972 ? "Canned text...: get_cutoff_cantxt is NOT DECODED"
-                 : c->id == 911 ? "Lead In/Out...: the Lead In/Out dialog (2425, GetEEPrm / CLEEVectorDlg) is NOT DECODED"
-                 : "Filter...: the Filter settings dialog (2513, CLTpFilter) is NOT DECODED");
+        snprintf(cam_msg, sizeof cam_msg, c->id == 972 ? "Canned text is not supported yet" /* get_cutoff_cantxt NOT DECODED */
+                 : "Filter is not supported yet" /* dialog 2513, CLTpFilter NOT DECODED */);
         return 0;
     }
     return 0;
@@ -531,13 +533,12 @@ static int lc_set(const LfCtl *c, const char *val) {
    post_warning(0x1266) = mclatheres 4710 (a notice; the op is made) */
 static int lc_ok(char *err, size_t errn) {
     if (!lc.seen) return 1;
-    if (lc_view_changed()) { snprintf(err, errn, "Lathe Cutoff: the op's Tplane changed since the Cutoff page was made (MapPointsToTplane) - NOT PORTED"); return 0; }
     double tol = mc_systol_units(mcam_is_metric(&F))->tol;
     w16(OPB(0x568), (int16_t)lc.ctype); *OPB(0x56a) = (uint8_t)lc.cdir; *OPB(0x56b) = (uint8_t)lc.roll;
     *OPB(0x888) = (uint8_t)lc.ee; *OPB(0x11c8) = (uint8_t)lc.cutto; w16(OPB(0x11d8), (int16_t)lc.retr);
-    if (fabs(rdd(OPB(0x11e0)) - lc.rabs) > tol) wdd(OPB(0x11e0), lc.rabs);     /* latheX_to_wcsY (identity here), only when it differs by more than tol */
+    { double v = lnop_latheX_wcsY(lf_rec, lc.rabs); if (fabs(rdd(OPB(0x11e0)) - v) > tol) wdd(OPB(0x11e0), v); }   /* only when it differs by more than tol */
     wdd(OPB(0x11e8), lc.rinc); *OPB(0x15a1) = (uint8_t)lc.fs_retr; wdd(OPB(0x11d0), lc.entry); *OPB(0x15a0) = (uint8_t)lc.fs_entry;
-    if (fabs(rdd(OPB(0x11c0)) - lc.xtan) > tol) wdd(OPB(0x11c0), lc.xtan);
+    { double v = lnop_latheX_wcsY(lf_rec, lc.xtan); if (fabs(rdd(OPB(0x11c0)) - v) > tol) wdd(OPB(0x11c0), v); }
     wdd(OPB(0x15a8), lc.bstock);
     *OPB(0x11f0) = (uint8_t)lc.peck; *OPB(0x2d2) = (uint8_t)lc.filter;
     wdd(OPB(0x15b0), lc.rad2); *OPB(0x15b8) = (uint8_t)lc.use_feed;

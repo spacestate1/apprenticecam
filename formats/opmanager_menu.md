@@ -293,3 +293,179 @@ Rules are ActiveReports 3's as stated in the rpx.c header; page = Letter 8.5 x 1
 empty). Only what Mastercam's shipped templates use is read (Detail sections; Label / Field / Line / Subreport). Not
 measured against the real viewer; NOT DECODED: ASSY-NAME / HOLDER-NAME values, the viewer window (title, toolbar,
 zoom); one UI font is used for every report font (twips -> px at 96 dpi, 1/15).
+
+## 8. Drag and drop (2026-12-16)
+Source: mastercam.dll `COpMgrTree` / `COpMgrDrop` (decomp/opman_tree_all.c, "l." = its line), mccore (addresses given), opmanres menus.
+Code: `viewer/core_ui/cui_opdrag.c` (rules, drop), `cui_grpprops.c` `mg_group_move` / `mg_group_copy`, `mcam_saveops.c` `op_order_patch` /
+`mga_apply`, `viewer-qt/src/managers.cpp` (mouse).
+
+### 8.1 Mastercam [code]
+**Start** (OnBegindrag l.19629; OnBeginrdrag l.19938 the same). No drag: product bits & 6, the insert arrow in a disabled Mill-Turn group, a
+list-only tree, the toolpath row (-6). No operation selected: the dragged one is selected. A selection that does not hold the dragged op: the
+FIRST SELECTED op becomes the dragged item (l.19705-19722) - the selection moves, not the op under the mouse. Several ops: drag image 0x12, else
+the row's own image. Neither Ctrl nor Shift is read; no Esc cancel was found.
+
+**Move** (OnMouseMove l.20533): `CanDropOnItem(row, right button)`; allowed = the row is highlighted (TVGN_DROPHILITE) and is the target. Over a
+refused row nothing changes: the last allowed row receives the drop. There is no line marker. Outside the rows the tree scrolls: 3 steps left /
+right, the row before the first / after the last shown one (the cursor is also set back by 10 px).
+
+**Where** (CanDropOnItem l.10485)
+
+| dragged | allowed target |
+|---|---|
+| op(s) | an op or a toolpath group (parent > 0) that is not locked (+0x1ab8); never a machine group. Left button: not the dragged row itself, and not when a selected op is in a locked group |
+| toolpath group | a group row with a root of the same machine type, not inside itself; itself only with the right button |
+| machine group | a machine group; itself only with the right button |
+| tool (-4), Properties rows (-0xf..-0x12), -7 | the same kind of row of another op / group |
+| Parameters (-3) | the same, and the same opcode |
+| geometry (-5, surface branches -8..-0x1c) | a group, or a compatible op / its geometry row |
+| insert arrow (-0xe) | an op, a group, Properties |
+
+**Menu** (GetCopyOrMoveMenu l.7978, opmanres 798): Move before 3604, Move after 3605, Copy before 3602, Copy after 3603, separator, Make subgroup
+3703, Cancel 3606. Ops with the LEFT button: no menu, Move after. Groups: the menu with either button; a toolpath group on a machine group: no
+menu (it becomes that group's child). Items are deleted, not greyed:
+
+| deleted | when |
+|---|---|
+| Make subgroup | ops; a machine group; a group on itself |
+| Move before, Copy before | ops dropped on a group |
+| Move before, Move after | a group on itself; a selected op is in a locked group |
+
+Tool / parameter / geometry rows with the right button: menus 799 (Accept, Cancel) and 801 (Add, Replace, Replace All Selected, Cancel).
+
+**Drop** (DropIt l.6117)
+- ops whose machine group is not the dragged item's are taken out (l.10026).
+- on an op (DropOnOperation l.7221): before / after it, in its group, the dropped ops in their order. An op dropped on itself stays.
+- on a group (DropOnGroup l.6533): before the group's first op (MoveOperation(op, 0, 2, group), reversed); an empty group takes them.
+- copies: list_op_copy mode 1 (as Copy / Paste): new id; the NCI section of a clean op is copied, a dirty op's is not, so its copy stays dirty.
+  Ops trimmed by a selected Trim op (0x67) are left out (RemoveTrimmedOpIDs, mcmill_all.c l.414702).
+- another machine group: the checks and changes of 8.3. The same machine group: no check.
+- a group: MoveGroup l.8261 (its place in the group list), CopyGroup l.5691 (new groups "Toolpath Group-N" with the source's bytes +0x148..+0x1a68,
+  the ops copied into them). Copy after leaves the new group at the END of the list, not after the target. A machine group is not copied:
+  opmanres 166 "Machine Groups cannot be copied."
+- after it: LoadTree -> SortOpListToMatchTree: **the op list is always the tree's order** (groups as listed, each group's ops). Measured: none of
+  428 parts (PARTS and the 2017 training files) holds its ops (+0xe6) in another order. list_op_nslot(1) numbers
+  op +0x7e 1..n. The results are selected; the arrow stays at its op / group.
+- no undo record: operations are not on Mastercam's undo stack (align_ops.md 4).
+
+**Dirty marks.** For each result op mark_op_dependents (1800c0ff0; not for a group inside one machine group, l.6462-6467): the ops that name it
+(Transform, Stock Model), and from FUN_1800ac1a0: the op itself if it is a 2D rest material op (contour type 5, pocket type 3) and every later
+rest material op with source "All previous operations". The test for "The previous operation" compares an index with itself + 1 (1800ac32f) and
+never holds, so that op is not marked (ours marks it, 8.2). Lathe ops: from the first place where the list changed on, all dirty (MarkLOpsDirty l.8169).
+
+### 8.2 Ported
+Ops and groups as above, both buttons, with the menu, auto scroll and the dirty marks. A drop is prepared completely (all copies made) before
+the list is touched; a refused or cancelled one changes nothing. Ours:
+- the tree lists every toolpath group of a part with ONE machine group when it has two or more (LoadTree always does; before 2026-12-16 all
+  ops were shown under one group). The insert arrow of such a part starts in the last group (LoadTree l.30769-30811). A new op goes to the end of
+  its group, in the list too.
+- save: +0xe6 is written as 1..n only when the list's order differs from the records' own order, the changed groups into +0x2f4 / +0x5bc (2018: 8
+  later), the group records in the list's order. A mid-list paste, lost by the save before, is kept by the same code.
+- project: TREE (the order, as before), OPGRP (a stored op's new group), MGMOVE / MGCOPY (in the group journal).
+- the cursor is not set back during auto scroll.
+- **deviation, approved (OPD-3, user 2026-12-16)**: an op set to "The previous operation" is marked for regeneration when a drop gives it another
+  previous op than it had before the drop (compared by op id; a previous op that stays the same marks nothing). `od_prev_op` in cui_opdrag.c:
+
+| op type | setting | its previous op |
+|---|---|---|
+| 2D contour Remachining | mcmillres 2999, radio 1954, record 0x124a = 1 | the last op before it in the list, over all groups (FUN_180053a70 l.57339-57405) = the last entry of the generator's list `cui_prev_ops` |
+| Pocket Remachining | 3146, radio 1954, record 0x13b2 = 1 | the same (FUN_1801ebc60 l.338072 on) |
+| Engrave Remachining | engraveres 1807, radio 1105, S+0xbc = 0 | the op of the same opcode with the highest list number below its own (FUN_1802197a0, called by FUN_180219960 with the op's opcode and +0x7e). Generating from it stays refused (engrave.c) |
+| 2D High Speed, 3D High Speed rest material, Surface Rest Mill | 1337, 1340, 234 | no such setting: all previous ops, one op named by its id, a roughing tool or an STL file. The 3D types therefore need no mark |
+
+Refused with a message, nothing changed: the cases listed in 8.3; Make subgroup and drops into / of nested groups; copies of Transform, Stock Model,
+FBM Drill, Trimmed ops and of stored ops this program cannot compute. Not draggable: the rows under an op, the Properties rows. The insert arrow
+has no row here; a drop ON it is a stub in Mastercam (l.7203).
+
+Why tool rows are not ported: DropOnOperationTool (l.7744) runs list_op_copy mode 3, which replaces the op's whole 0x288-byte tool block (tool,
+feeds, speeds, offsets, coolant) and marks it dirty. The values of that block are spread over CamParams here; a field missed would leave a
+feed or an offset of the old tool.
+
+Found on the way and corrected: a Transform / Stock Model op made in a part with several groups had no row in the tree (its group was set only by the
+save; now the insert arrow's group when it is made, as any new op); a project with several own ops moved among each other could reopen in another
+order (the TREE line's replay used row numbers the moves before had changed).
+
+Also by the same routine: an op pasted in the middle of the list kept its place on screen but was saved (and after reopening posted) at the end; the
+save now writes the place, and Paste puts the ops into the group of the op above (section 4, Paste), not across machine groups.
+
+Tests: `tools/tests/opdrag_compare.sh OUTDIR` (`opdrag_scenes.txt`): m_* = real presses, moves and releases on the rows (events `rowdown / rowrdown /
+rowmove / rowup / rowrup:ROW`, `dropmenu:ITEM`), the others = steps (`opdrag:SRC:TGT:CODE`, `opmenu:SRC:TGT`, `oporder`, `grplock:ID`). It also checks
+without golden files that the NC posted after a save or a project reopen is the NC posted before it, and that the group tree is the same.
+
+### 8.3 Into another machine group (OPD-4, 2026-12-16)
+Code: `viewer/op_compat.c` (the checks), `viewer/core_ui/cui_opxmach.c` (the drop), `mcam_saveops.c` `xmach_apply`. md = mcmachinedef.dll.
+
+**Checks** [code]. ValidateDroppedOps (md 1800fb400) -> ValidatePastedOps (md 1800fb900) on all dropped ops BEFORE anything moves. Per op
+PastedOpCompatibility (md 18006cb90) gives a level and its reasons: 5 runs as it is; 4 parameters must be changed (feed, spindle, plunge, coolant limits of
+the machine); 3 changed and regenerated (compensation type, rotary axis zero / substitution); 2, 1, 0 cannot run (no such axes, opcode
+not for this machine type). All 5: no question. Else dialog 1237 "Dropped Operation Compatibility" (md 1800dea20) with the error log behind "Details...":
+Cancel = nothing is dropped; OK goes on with the LOWEST level, and below 2 all ops are taken out (RemoveAll) - one op that cannot run there stops the drop.
+
+**Changes** [code], in this order:
+
+| step | op moved (MoveOperation l.9210-9990) | op copied (list_op_copy, 1800bb680) | group moved (MoveGroup l.8261) | group copied (CopyGroup l.5691) |
+|---|---|---|---|---|
+| group | +0x28c | +0x28c | the group's parent +0x10c = the target's machine group; its other fields stay | new group under the target's parent, settings of the source |
+| before the tool | - | - | OMsetOperationToMachine (1803259d0): program #, start / increment of the sequence numbers, NCI folder (control "NCI folder"), coolant | - |
+| tool | cloned for the machine group; per op | one clone per tool and drop | one clone per tool and drop | per op |
+| tool block +0x2e0 | the tool's: feeds, speeds, coolant, offsets | the op's feeds / speeds / coolant stay when Lock Feedrates is on or the group takes them from the user; D / H from the control's registers | the tool's | as op copied |
+| stored NCI | the slot in every 1016 record, nothing else | (ours: the copied section is written with the new slot) | unchanged | as op copied |
+| 2D High Speed (0x86) | dirty when rec 0x1228 < 2 and 0x17c8 is set | - | - | - |
+
+The clone (FUN_180a98a10): when the target group has a similar tool the question "A similar tool already exists in the tool list" comes (Yes = that tool).
+A moved op's STORED toolpath so keeps its old feeds and spindle speed until it is regenerated, as in Mastercam.
+
+Then the checks run once more with the new tool, and CMachineOpCompatibility::UpdateOperations changes the op: level 4 - the corrected values, the NCI
+patched (bnci_update; when that cannot be done: dirty), level 3 - the corrected values, dirty. UpdateAxisCombinations: op +0x11bc = the machine's axis
+combination, +0x11b8 its stream, +0x97 = 0. Dependents are marked as for any drop (8.1).
+
+**A whole group after Cancel, or with an op that cannot run there** (OPD-5, as Mastercam) [code]. DropOnGroup (l.6655-6747) has all op ids in this+0x10 and gives
+ValidateDroppedOps a copy; Cancel / a level below 2 empties only the copy, which the group branches do not look at:
+
+| drop | what follows |
+|---|---|
+| group moved before / after a group | this+0x10 is emptied too, MoveGroup runs whole: parent, NCI name, program / sequence numbers, coolant, tool clone and tool block. The second check has no ops: no corrected values, axis combination (+0x11bc, +0x11b8, +0x97) as it was, dependents not marked |
+| group copied | CopyGroup puts the copies into this+0x10: checked and changed as after OK. UpdateOperations(1) deletes (TpPartOpList::DeleteListAndDB) the copies of level 0 / 1; their tool clones stay. None left: an empty group |
+| group on the machine group's row | this+0x10 is never emptied: as after OK. UpdateOperations(1) deletes the MOVED ops of level 0 / 1 from the part, also after Cancel in dialog 1237. Ours: a warning first (below) |
+
+Dropped OPS (not a group): Cancel / below 2 changes nothing.
+
+**Ops deleted by a group drop** (OPD-7, the user 2026-12-17: as Mastercam, with a warning first). CMachineOpCompatibility::UpdateOperations(1) (mcmachinedef
+1801018d0): level 0 / 1 -> TpPartOpList::DeleteListAndDB(id, true, false) @180907f50: out of the list and the database, not into the delete buffer; param_3 false =
+mark_op_dependents is not called. MoveGroup ran before it, so the copy of such an op's tool stays in the target group's tool list. Here `ops_delete_now` (cui_ops.c) after
+the move; a Transform / Stock Model made here that loses a source is marked dirty, as after our other deletes (xfop_check_sources).
+- The warning is OURS (no such dialog in Mastercam; it comes after dialog 1237 and after every check that can refuse the drop): every op with number, type and
+  comment, the machine group, the Transforms / Stock Models that lose a source, and that it cannot be undone (neither Undo nor Undelete). Cancel is the default
+  button; Esc and closing the window are Cancel; Cancel changes nothing.
+- A copied group: the copies that cannot run there are left out, as in Mastercam; a message (ours) then names them.
+- A lathe / wire op with a tool among them (OPD-7b, the user 2026-12-17): deleted / left out in the same way, its tool is NOT copied into the target group. An approved
+  deviation: Mastercam leaves a copy there (MoveGroup / CopyGroup, list_ltl_copy) that no op uses. The copy of a mill / router op's tool stays, as in Mastercam.
+  Such a drop is rare: a group goes only onto a machine group of the same type (CanDropOnItem, +0x19e8), and a lathe op runs on every lathe machine type checked there.
+
+**Ops made here** (OPD-6, as Mastercam) are not dirty when the new tool or machine changes their values: the record gets the new feeds / speed / coolant / D / H, the NCI
+keeps the ones it was made with, and level 4 patches it (bnci_update: a value is replaced where the NCI holds the op's old one). Ours: CamOp with `edit` and `dirty` 0
+(cam2d.h): the op itself = what the NCI holds (posted), `edit` = what the record holds (shown, saved, regenerated). At level 4 the op's values are
+patched by the same rule and its toolpath computed from them, accepted only when its section is byte for byte the section bnci_update.c patches;
+else the op is dirty, as when bnci_update fails. Project: `DIRTY C<k> 0` + the block; part: the section written with the old values, the record with the new.
+
+**Saved.** Part: `mcam_xmach_rng` (record fields), the 1016 slots, a TL_ID record per cloned tool, the group's parent. Project: XMACH lines (the fields of
+a stored op, replayed in order), `xmg=` on a tool, MGMOVE / MGCOPY, OPGRP; NCINAME on an op made here.
+
+**Refused, nothing changed** (with the reason): lathe / wire machines and ops, machines of other product types, axis combinations that would have to be mapped;
+Mastercam 2018 parts; Transform and Stock Model ops made here; FBM Drill and its children; a cross / face op at level 3; a copy or an op made here at level 3;
+a stored op with changed parameters below level 5 (regenerate it first); a new tool when "Assign tool numbers sequentially" is on (its
+renumbering is not decoded); an op (moved or copied) whose existing tool has another number than its toolpath (bnci_copy_section 180085370 keeps the number); a copy whose feeds would be calculated again from
+material or defaults; multiaxis ops of a moved group (FixOpRotAxes); lathe / wire ops with a tool in an unchecked group (moved
+before / after a group; list_ltl_copy), and those that can run there (their checks are not ported); groups inside groups.
+
+Ours:
+- the NCI folder stays as it was when this computer does not know the user's Mastercam folder (paths.conf `user`); whether the folder exists is not asked.
+- the insert arrow stays in a moved group, so that group's machine group becomes the active one.
+- a 2D High Speed op regenerated here opens dirty from a project (so on master too, without any drop).
+- the Mastercam post still refuses ops of a machine group that is not the active one; the LinuxCNC post takes all ops.
+
+Found on the way and corrected: a project lost values that a copy of a stored op has only in its parameters (incremental heights, exit lead, tab
+settings, contour type, the pocket / hole blocks): its retract heights and chamfers changed after reopening. Now in the project (P lines, BLK).
+
+Tests: scenes xm_* and m_xm_* of opdrag_scenes.txt; `opxm` prints the fields, `opxmset` / `opxmlim` make parts whose ops do not fit the machine; event
+`boxbtn:BUTTON` (also `<esc>`, `<enter>`, `<close>`) answers the real dialog, the step `askok:1` the scripted deletion warning (default Cancel). The slots in the saved toolpath are compared with the op's tool as well (the NC does not show them). `cam_cli PART opcompat` lists the levels of every op against every machine group.

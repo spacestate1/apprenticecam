@@ -176,6 +176,10 @@ static int one_pass(W *w, const LfIn *in, const G *g, double offset, int rough, 
 }
 
 /* CFaceTpGeometry::GetOpStockFace 0x1801e9e10 (TopTurret = the op's turret byte op +0x540: CORRELATED, lathe.md 6.3 / 6.7a) */
+/* the origins of the op's view (op +0x720) and tool plane (op +0x5c0), Top view (checked): the contour frame and the stock polygons are the
+   view's without its origin (GetAllGeometry / SetMaxMinPtsFromOp: point - op +0x720; OutputOnePass adds it back) */
+static double org_a(const LfIn *in, int k) { return od(in, 0x720 + 8 * k); }
+static double org_b(const LfIn *in, int k) { return od(in, 0x5c0 + 8 * k); }
 static int top_turret(const LfIn *in) { int t540 = ob(in, 0x540); return ((unsigned)(t540 - 1) & 0xfc) == 0 && t540 != 2; }
 static double stock_face(const LfIn *in) {
     int top = top_turret(in), ccdir = ob(in, 0x56a), away = ob(in, 0x1210);
@@ -197,8 +201,9 @@ static void set_max_min_pts(const LfIn *in, SG *s) {
         else if (s->g88 < lo || hi < s->g88) s->g88 = hi;
         s->g98 = hi;
         s->g90 = in->stock->miny; s->ga0 = in->stock->maxy;     /* (idx - 0x1b & 0xfd) == 0: MinY / MaxY */
-    } else {                                      /* the first two points (tp_get_all), - op +0x720 (0: checked), Top view */
-        double p1x = in->pts[0][0], p1y = in->pts[0][1], p2x = in->pts[1][0], p2y = in->pts[1][1];
+    } else {                                      /* the first two points (tp_get_all), - op +0x720, Top view */
+        double ax = org_a(in, 0), ay = org_a(in, 1);
+        double p1x = in->pts[0][0] - ax, p1y = in->pts[0][1] - ay, p2x = in->pts[1][0] - ax, p2y = in->pts[1][1] - ay;
         int two = p2x <= p1x;
         if (stock_face(in) == -1.0) { s->g88 = two ? p2x : p1x; s->g98 = two ? p1x : p2x; }
         else { s->g88 = two ? p1x : p2x; s->g98 = two ? p2x : p1x; }
@@ -209,7 +214,8 @@ static void set_max_min_pts(const LfIn *in, SG *s) {
 }
 /* CLFaceProp::InitZFinEd 0x180041d90 as the Face page's OnInitDialog 0x1800426d0 calls it (param 1e30) on the page's fresh
    CFaceTpGeometry (ctor 0x1801e8450: +0x88 = 0): SetMaxMinPtsFromOp (no op points: +0x88 kept inside GetOpXStockLimits, else the
-   near / far end by op +0x56a), the limits through wcsX_to_latheZ (the measured plane: lathe Z = wcs x, lathe_face_gen checks it),
+   near / far end by op +0x56a), the limits through wcsX_to_latheZ(.., true) (mcmachinedef 0x1800ee450 -> MapPtBetweenViews 0x1800edaf0: wcs x +
+   the view's origin - the tool plane's; the measured plane: lathe Z = world x, lathe_face_gen checks it),
    the value snapped to an end within 1e-7 (disassembly 0x180041ec7..0x180041f05; the rounded value only widens the max). The edit
    range the MCReal gets (vfunc +0x348) is [*lo - tol, *hi + tol]. 0 = no stock polygon */
 int lathe_face_z_init(const LfIn *in, double *z, double *lo, double *hi) {
@@ -219,21 +225,22 @@ int lathe_face_z_init(const LfIn *in, double *z, double *lo, double *hi) {
     set_max_min_pts(&q, &s);
     double a, b; x_limits(in, &a, &b);
     if (b < a) { double t = a; a = b; b = t; }
-    double v = s.g88;
+    double v = s.g88, sh = org_a(in, 0) - org_b(in, 0);
+    v += sh; a += sh; b += sh;
     if (fabs(v - a) < 1e-7) v = a;
     if (fabs(v - b) < 1e-7) v = b;
     *z = v; *lo = a; *hi = b;
     return 1;
 }
 /* GetAllGeometry 0x1801e8990, stock branch (op +0xb68 1 and GetOpStockBoundary != 0xff) -> GetFaceBoundaryFromStock 0x1801e9410: the
-   two face point entities it makes, A = (+0x88, +0x90) and B = (+0x98, +0xa0), view_to_world(Top) + op +0x720 (0) */
+   two face point entities it makes, A = (+0x88, +0x90) and B = (+0x98, +0xa0), view_to_world(Top) + op +0x720 */
 static int stock_points(const LfIn *in, double pts[2][3], char *err, size_t errn) {
     SG s = { 0, 0, 1e30, 1e30 };                 /* the CFaceTpGeometry ctor 0x1801e8450: +0x88 = +0x90 = 0, +0x98 = +0xa0 = 1e30 */
     double tol = in->tol, lo, hi;
     if (in->dialog_ok) {                          /* CLFaceProp::OnOK: geom +0x88 = latheZ_to_wcsX(Finish Z); GetFaceBoundaryFromStock(op,
                                                      PointsDefined, 0): +0x88 clamped to GetOpXStockLimits, no SetMaxMinPtsFromOp */
         set_max_min_pts(in, &s);                  /* (InitZFinEd / SetRestCtrls ran it on the page's geom before) */
-        s.g88 = in->finish_x;
+        s.g88 = in->finish_x + org_b(in, 0) - org_a(in, 0);   /* latheZ_to_wcsX(.., true) 0x1800ee200: MapPtBetweenViews */
         x_limits(in, &lo, &hi);
         if (s.g88 < lo) s.g88 = lo;
         if (hi < s.g88) s.g88 = hi;
@@ -247,8 +254,9 @@ static int stock_points(const LfIn *in, double pts[2][3], char *err, size_t errn
     if (top) { ok1 = ls_get_max_y(in->stock, a, b, 1e30, tol, &s.ga0); ok2 = ls_get_min_y(in->stock, a, b, -1e30, tol, &s.g90); }
     else { ok1 = ls_get_min_y(in->stock, a, b, -1e30, tol, &s.ga0); ok2 = ls_get_max_y(in->stock, a, b, 1e30, tol, &s.g90); }
     if (!ok1 || !ok2) { snprintf(err, errn, "Lathe Face: the stock has no edge at the face (x %g .. %g: BOUNDARYCLASS::GetMaxY / GetMinY find nothing)", a, b); return 0; }
-    pts[0][0] = s.g88; pts[0][1] = s.g90; pts[0][2] = 0;
-    pts[1][0] = s.g98; pts[1][1] = s.ga0; pts[1][2] = 0;
+    for (int k = 0; k < 3; k++) pts[0][k] = pts[1][k] = org_a(in, k);
+    pts[0][0] += s.g88; pts[0][1] += s.g90;
+    pts[1][0] += s.g98; pts[1][1] += s.ga0;
     return 1;
 }
 /* CLFaceTp::GetStockStartEndHeight 0x180044240: op +0xb68 and the stock polygon (this[0x93]); over x in [X, XPREV]: YStatus 1 -> start
@@ -275,7 +283,9 @@ int lathe_face_gen(const LfIn *in, LfMove **out, int *nout, char *err, size_t er
     /* ---- refusals: what bnci_lface reaches that is not decoded here */
     /* GetAllGeometry: the stock branch when op +0xb68 and a stock polygon (GetOpStockBoundary 0x1801e9d60: the left spindle -
        OpActiveSpindle taken as 0, CORRELATED lathe.md 7.3 - and the top turret: 0x1b when YStatus(0x1b) == 1, else the mirrored 0x1c).
-       Without it the op's own points (GetFaceBoundaryFromStock(op, 1, 1) returns at once when op +0xb68 is 0; op +0x88 is not read) */
+       The right spindle (OpActiveSpindle != 0): 0x1d / 0x1e the same way, the caller passes
+       that stock (cam2d.c gen_lathe_face: lathe_op_stock_comp 1); SetMaxMinPtsFromOp's 0x1d branch sets another +0x98, which
+       GetFaceBoundaryFromStock overwrites. Without it the op's own points (GetFaceBoundaryFromStock(op, 1, 1) returns at once when op +0xb68 is 0; op +0x88 is not read) */
     int from_stock = ob(in, 0xb68) && in->stock && in->stock->n > 0;
     if (from_stock && !top_turret(in)) { snprintf(err, errn, "Lathe Face: the face from the stock with a bottom-turret tool (the mirrored stock polygon 0x1c: BOUNDARYCLASS::Mirror) is NOT PORTED"); return 0; }
     if (from_stock && ls_ystatus(in->stock, tol) != 1) { snprintf(err, errn, "Lathe Face: the stock is not above the centre line (YStatus %d: the mirrored polygon 0x1c) - NOT PORTED", ls_ystatus(in->stock, tol)); return 0; }
@@ -294,16 +304,15 @@ int lathe_face_gen(const LfIn *in, LfMove **out, int *nout, char *err, size_t er
     if (ob(in, PRM + 0x10) && ob(in, 0x139a) && ob(in, 0x13a8) == 0x53) { snprintf(err, errn, "Lathe Face: the finish feed override in surface feed (op +0x13a8 'S') is NOT DECODED"); return 0; }
     if (ob(in, PRM + 0x10) && ob(in, 0x13a9)) { snprintf(err, errn, "Lathe Face: the finish spindle speed override (op +0x13a9: wr_dwell_ss record) is NOT PORTED"); return 0; }
     /* op +0x292 (the return to the end reference point): SendLToolHome 0x180114f90 after the engine - lathe_rapid.c (calc_lathe_ref_pt, 2026-12-03) */
-    /* planes: the op's view (op +0x6d0, ent 0x738) Top at the origin (world_to_view = identity; op +0x720 = 0), the tool plane
-       (op +0x570, ent 0x5d8) the one measured (rows (0,1,0) (0,0,1) (1,0,0) at the origin: XY_to_lathe NOT DECODED for others) */
+    /* planes: the op's view (op +0x6d0, ent 0x738) Top (world_to_view = identity), the tool plane's rows (op +0x570, ent 0x5d8) the measured ones
+       (rows (0,1,0) (0,0,1) (1,0,0)). Their origins: the view's is taken off the points and added to the pass (GetAllGeometry 0x1801e8990,
+       OutputOnePass 0x180044760); the tool plane's enters only XY_to_lathe -> wcs_to_lathe 0x1800ee4d0 (param_5 false: world - op +0x5c0, then
+       the rows), so the moves here keep it (the view frame, as every lathe engine's); cam2d.c lathe_moves_to_nci takes it off for the op's moves (= the NCI) */
     {
         static const double TP[9] = { 0, 1, 0, 0, 0, 1, 1, 0, 0 }, ID[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         int okv = r16(R, 0x738 + 2) == 1;
         for (int k = 0; k < 9; k++) { if (rd(R, 0x738 + 8 + 8 * k) != ID[k]) okv = 0; if (rd(R, 0x5d8 + 8 + 8 * k) != TP[k]) okv = 0; }
-        /* a view origin (op +0x720): OutputOnePass adds it (below), but the Face's other inputs with it are not traced - TUTORIAL #1 op 1 (origin
-           -1.5434) came out 71 moves against 11 stored with only that (2026-12-03): still refused */
-        for (int k = 0; k < 3; k++) { if (rd(R, 0x738 + 0x50 + 8 * k) != 0 || rd(R, 0x5d8 + 0x50 + 8 * k) != 0) okv = 0; }
-        if (!okv) { snprintf(err, errn, "Lathe Face: the op's view / tool plane are not the ones measured (Top view, lathe tool plane at the origin); XY_to_lathe for others is NOT DECODED"); return 0; }
+        if (!okv) { snprintf(err, errn, "Lathe Face: the op's view / tool plane are not the ones measured (the Top view, a lathe tool plane with the rows (0,1,0) (0,0,1) (1,0,0)): a lower turret's tool plane is NOT PORTED"); return 0; }
     }
     int rough = ob(in, PRM), fin = ob(in, PRM + 0x10);
     if (!rough && !fin) { snprintf(err, errn, "Lathe Face: neither rough nor finish is on (CLFaceTp::InitVariables assert)"); return 0; }
@@ -323,7 +332,7 @@ int lathe_face_gen(const LfIn *in, LfMove **out, int *nout, char *err, size_t er
     }
 
     /* ---- CFaceTpGeometry::GetAllGeometry 0x1801e8990: the two points (- op +0x720, world_to_view: Top) */
-    G g; double x1 = sp[0][0], y1 = sp[0][1], x2 = sp[1][0], y2 = sp[1][1];
+    G g; double x1 = sp[0][0] - org_a(in, 0), y1 = sp[0][1] - org_a(in, 1), x2 = sp[1][0] - org_a(in, 0), y2 = sp[1][1] - org_a(in, 1);
     g.a8 = x2 < x1 ? x1 : x2;                    /* +0xa8 the larger x, +0xb8 the smaller */
     g.b8 = x1 <= x2 ? x1 : x2;
     /* GetOpStockFace 0x1801e9e10: TopTurret (pclsLTool +0x761 = is_turret_top, mccore 0x1800344b0: 1, 3, 4).

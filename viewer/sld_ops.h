@@ -35,6 +35,7 @@ enum { SLD_OP_REVOLVE_CUT = 3, SLD_OP_REVOLVE_BOSS = 4, SLD_OP_REVOLVE = 5, SLD_
 enum { SLD_OP_BOOL_REMOVE = 0xb, SLD_OP_BOOL_COMMON = 0xc, SLD_OP_BOOL_ADD = 0xd };
 /* SldDraftFaceOp (type 0x19, ctor FUN_180279b00) and SldTrimOp (type 0x1a, ctor FUN_180290ba0): McSldEntOp + their params (formats/solid_draft.md, solid_trim_plane.md) */
 enum { SLD_OP_DRAFT = 0x19, SLD_OP_TRIM = 0x1a };
+enum { SLD_OP_PATTERN = 0x1f, SLD_CLS_PATTERN = 0x1f };   /* SldPatternOp (ctor FUN_180283970; formats/solid_pattern.md) */
 enum { SLD_CLS_DRAFT = 20, SLD_CLS_TRIM = 21 };
 enum { SLD_OP_PRIM_BLOCK = 0xf, SLD_OP_PRIM_CONE = 0x10, SLD_OP_PRIM_CYL = 0x11, SLD_OP_PRIM_SPHERE = 0x12, SLD_OP_PRIM_TORUS = 0x13 };   /* SldPrimitiveOp (FUN_180285cd0; formats/solid_primitive_save.md) */
 enum { SLD_OP_THICKEN = 0x1d, SLD_CLS_THICKEN = 0x1d };   /* SldThickenOp (FUN_18028c0b0; formats/solid_thicken.md): the base + SLD_THICKEN_PARAMS 0x20 bytes in FP */
@@ -100,6 +101,10 @@ typedef struct {
     /* SldTrimOp (read FUN_180291860, write FUN_1802921e0, size FUN_1802913c0): McSldEntOp, then SLD_TRIM_PARAMS 0x48 bytes raw (op +0xf0; file ops version > 0x14,
        64-bit). SldDraftFaceOp (read FUN_18027a270, write FUN_18027a7d0, size FUN_180279bf0): McSldEntOp, then SLD_DRAFTFACE_PARAMS 0x78 bytes raw (op +0xf0) */
     uint8_t TP[0x78];
+    /* SldPatternOp (read slot 20 FUN_180284540, write slot 21 FUN_1802854d0): McSldEntOp, SLD_PATTERN_PARAMS 0x90 bytes (op +0xf0), i32 n + the tool
+       solids' eptrs (op +0x188; in TOOL), i32 n + the patterned feature ops' ids (op +0x198), i32 n + i32 (op +0x1a8: the instances removed), i32 n +
+       n x 0x98 bytes (op +0x1b8: Manual Pattern's instances) */
+    uint8_t PT[0x90]; int npf; int32_t *pf; int npx; int32_t *px; int npm; uint8_t *pm;
     /* SLD_CLS_RAW: the op's bytes after the type / size */
     uint8_t *raw; size_t nraw;
     /* TPR-5 (formats/model_prep_toolpaths.md 6): an SldToolPOp a Model Prep step moved to a brick (core_ui cui_tprepoint.c), kept as its bytes: the
@@ -120,12 +125,18 @@ typedef struct {
 
 /* read one op (body = the bytes after u32 type / u32 size); 64-bit file, ops version `ver` >= 0x19. An extrude op that does not consume
    its bytes exactly is an error (Mastercam's own size check, sld 259 / 225). Other types are kept raw (cls SLD_CLS_RAW). 1 = ok */
+extern const char *const SLD_OPNAME[32];   /* op type -> name, "Extrude Cut" .. "Pattern" */
 int sld_op_read(int type, const uint8_t *body, size_t n, int ver, SldOp *o, char *err, size_t errn);
 /* the op's bytes (without type / size), malloc'd; *n = size. NULL on an unsupported layout */
 uint8_t *sld_op_write(const SldOp *o, size_t *n);
 void sld_op_free(SldOp *o);
 /* the whole ops block: header, count, the ops (type, size, bytes); malloc'd */
 uint8_t *sld_opsfile_write(const SldOpsHdr *h, const SldOp *ops, int nops, size_t *n);
+/* the record ids of an ops block's lists n1 / n2 (malloc'd, *n of them), and the block with every one of them - and every reference to one: ref1 / ref2,
+   n3, the picks' lists A / B - OFF higher (malloc'd, *on bytes; NULL + err: an op kept raw). Ids are only names (Mastercam writes each record's address at save
+   time, FUN_18026c690); two solids of a Boolean must not share them (core_ui cui_pedit.c) */
+uint64_t *sld_opsblock_ids(const uint8_t *raw, size_t rn, int ver, size_t *n);
+uint8_t *sld_opsblock_shift(const uint8_t *raw, size_t rn, int ver, uint64_t off, size_t *on, char *err, size_t errn);
 
 /* SLD_EXTRUDE_PARAMS field access (formats/extrude.md sec. 0; offsets P+x) */
 typedef struct {

@@ -10,6 +10,7 @@
 #include <functional>
 #include <chrono>
 
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepLib.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -215,10 +216,11 @@ bool parse(const Schema &s, const uint8_t *b, size_t len, Model &m, std::string 
 /* ------------------------------------------------------------------------------------------- build */
 namespace {
 
-std::set<const Geom_Surface *> g_xtfix_surfs;   /* xtfix: surfaces of the new types (CONE ... BLENDED_EDGE) of the body being built */
-bool g_timed_out = false;                        /* xtfix: Ctx::tick ran out of time */
+/* the state of the body being built, one per thread: scene.c translates several solids at once (LOAD-1b, occt_mesh_xt_warm) */
+thread_local std::set<const Geom_Surface *> g_xtfix_surfs;   /* xtfix: surfaces of the new types (CONE ... BLENDED_EDGE) of the body being built */
+thread_local bool g_timed_out = false;                        /* xtfix: Ctx::tick ran out of time */
 bool g_prof = getenv("XTOCC_PROF") != nullptr;   /* xtfix2: profiling of Ctx::foot (testing) */
-std::map<std::string, std::pair<long, double>> g_prof_t;
+thread_local std::map<std::string, std::pair<long, double>> g_prof_t;
 
 struct Ctx {
     const Model &m;
@@ -1342,17 +1344,17 @@ static Handle(Geom2d_Curve) pcurve0(const Handle(Geom_Curve) &gc, const Handle(G
     why = "no pcurve rule for this curve/surface pair";
     return nullptr;
 }
-std::map<const Geom_Curve *, std::pair<const Geom_Surface *, Handle(Geom2d_Curve)>> *g_sp_pc;   /* 3drough: Ctx::sp_pc */
-std::map<std::pair<const Geom_Curve *, const Geom_Surface *>, Handle(Geom2d_Curve)> *g_fin_pc;     /* xtfix2: Ctx::fin_pc */
-std::map<std::pair<const Geom_Curve *, const Geom_Surface *>, double> *g_fin_vt;                    /* xtfix2: Ctx::fin_vt */
-bool g_new_types;                                                                                  /* 3drough: the body uses them */
+thread_local std::map<const Geom_Curve *, std::pair<const Geom_Surface *, Handle(Geom2d_Curve)>> *g_sp_pc;   /* 3drough: Ctx::sp_pc */
+thread_local std::map<std::pair<const Geom_Curve *, const Geom_Surface *>, Handle(Geom2d_Curve)> *g_fin_pc;     /* xtfix2: Ctx::fin_pc */
+thread_local std::map<std::pair<const Geom_Curve *, const Geom_Surface *>, double> *g_fin_vt;                    /* xtfix2: Ctx::fin_vt */
+thread_local bool g_new_types;                                                                                  /* 3drough: the body uses them */
 
 /* the pcurve, accepted only if surface(pcurve(t)) stays within tol of curve(t) over [t0, t1] (Parasolid's own data
    is exact only to its resolution BODY.res_linear: e.g. buckle-v12 sld_401 has a line 8.5e-9 rad off its plane) */
-double g_max_cs_gap = 0;
-double g_pc_tol = 0;          /* xtfix2: the tolerance the last pcurve() result needs on its face (> tol only for a tolerant edge's stored fin curve) */
-double g_fin_ratio = 0;       /* xtfix2: the largest (stored fin curves' separation) / EDGE.tolerance accepted */
-double g_interp_gap = -1;     /* xtfix2: interp_pcurve's failure: the curve point's distance to the surface */
+thread_local double g_max_cs_gap = 0;
+thread_local double g_pc_tol = 0;          /* xtfix2: the tolerance the last pcurve() result needs on its face (> tol only for a tolerant edge's stored fin curve) */
+thread_local double g_fin_ratio = 0;       /* xtfix2: the largest (stored fin curves' separation) / EDGE.tolerance accepted */
+thread_local double g_interp_gap = -1;     /* xtfix2: interp_pcurve's failure: the curve point's distance to the surface */
 static Handle(Geom2d_Curve) interp_pcurve(const Handle(Geom_Curve) &gc, const Handle(Geom_Surface) &gs, double t0, double t1, double tol) {
     Handle(ShapeAnalysis_Surface) sa = new ShapeAnalysis_Surface(gs);
     bool up = gs->IsUPeriodic(), vp = gs->IsVPeriodic(); double UP = up ? gs->UPeriod() : 0, VP = vp ? gs->VPeriod() : 0;
@@ -1652,6 +1654,31 @@ static bool build_impl(const Model &m, double S, Result &r) {
         TopoDS_Vertex a, b; TopExp::Vertices(c.edge[t.ei], a, b);
         return t.o == TopAbs_FORWARD ? a : b;
     };
+    /* ours: where a cylinder / cone face's seam may go: 0 (the u = 0 line, its x_axis) unless a hole of the face spans it, then the middle of the widest
+       stretch of u no hole spans (no such stretch: 0). A seam through a hole: ShapeFix's missing-seam fix turned the hole inside out, its area
+       added (TUTORIAL #1 TURNING sld_56: a pocket of the outside cone, area 4.150 for 3.901) */
+    auto seam_u = [&](std::vector<LoopT> &Ls, const Handle(Geom_Surface) &gs) -> double {
+        std::vector<std::pair<double, double>> iv; bool hit = false;
+        for (auto &L : Ls) { if (L.wraps) continue;
+            double lo = 1e300, hi = -1e300, prev = NAN, first = NAN; std::string w;
+            for (auto &t : L.seq) {
+                double t0 = c.erange[t.ei].first, t1 = c.erange[t.ei].second, etl = std::max(c.tol, 1e-6 * c.S + 2 * c.max_fit), et = m.dbl(m.node(t.ei), "tolerance"); if (et > 0) etl = std::max(etl, et * c.S);
+                Handle(Geom2d_Curve) pc = pcurve(c.ecurve[t.ei], gs, 0, etl, w, t0, t1); if (pc.IsNull()) return 0;
+                for (int k = 0; k <= 16; k++) { double u = pc->Value(t.o == TopAbs_FORWARD ? t0 + (t1 - t0) * k / 16 : t1 - (t1 - t0) * k / 16).X();
+                    if (!std::isnan(prev)) u = prev + std::remainder(u - prev, 2 * M_PI);
+                    if (std::isnan(first)) first = u;
+                    prev = u; lo = std::min(lo, u); hi = std::max(hi, u); }
+            }
+            if (hi < lo || std::abs(prev - first) > M_PI) continue;                    /* (a cone's wrapping loop: LoopT::wraps is the cylinder's) */
+            double k = std::floor(lo / (2 * M_PI)) * 2 * M_PI; lo -= k; hi -= k;       /* lo in [0, 2 pi) */
+            if (lo < 1e-9 || hi > 2 * M_PI - 1e-9) hit = true;
+            iv.push_back({lo, hi}); }
+        if (!hit) return 0;
+        std::sort(iv.begin(), iv.end());
+        double best = 0, at = 0, end = iv[0].second;
+        for (size_t i = 1; i <= iv.size(); i++) { double nx = i < iv.size() ? iv[i].first : iv[0].first + 2 * M_PI; if (nx - end > best) { best = nx - end; at = (nx + end) / 2; } if (i < iv.size()) end = std::max(end, iv[i].second); }
+        return best > 1e-3 ? std::remainder(at, 2 * M_PI) : 0;
+    };
     /* ours: a cylinder face whose two loops wrap round the axis needs a seam in OCCT (Parasolid has none). The seam is
        an axial line through a vertex V: both rings -> the cylinder's u = 0 line; a ring + a loop with vertices -> the
        loop's vertex nearest (in height) to the ring, and the ring edge's vertex is moved there. */
@@ -1671,7 +1698,7 @@ static bool build_impl(const Model &m, double S, Result &r) {
         gp_Pnt V;
         if (other->ring) {      /* both rings: the seam on the cylinder's u = 0 line (its x_axis) */
             gp_Circ C = Handle(Geom_Circle)::DownCast(c.ecurve[other->seq[0].ei])->Circ();
-            V = C.Location().Translated(gp_Vec(cy->Position().XDirection()) * C.Radius());
+            V = C.Location().Translated(gp_Vec(cy->Position().XDirection()).Rotated(cy->Position().Axis(), seam_u(Ls, cy)) * C.Radius());
             int eo = other->seq[0].ei;
             auto it = c.ring_at.find(eo);
             if (it != c.ring_at.end() && it->second.Distance(V) > c.tol) { r.notes.push_back("ring edge " + std::to_string(eo) + " needed by two seams"); continue; }
@@ -1710,6 +1737,12 @@ static bool build_impl(const Model &m, double S, Result &r) {
         c.B.MakeFace(F, gs, c.tol);
         std::vector<LoopT> Ls;
         if (!tshape_loops(fn, Ls)) return false;
+        /* a face without a loop is its whole closed surface (a complete sphere / torus): OpenCASCADE needs the seam and the poles as edges,
+           without them the face has no triangle (a Sphere primitive reopened from a part was not drawn and was no drive, until 2026-12-17) */
+        if (Ls.empty() && (!Handle(Geom_SphericalSurface)::DownCast(gs).IsNull() || !Handle(Geom_ToroidalSurface)::DownCast(gs).IsNull())) {
+            BRepBuilderAPI_MakeFace whole(gs, c.tol);
+            if (whole.IsDone()) F = whole.Face();
+        }
         std::string why;
         /* pcurves of a TShape-ordered fin sequence, continuous in u from ustart (NaN = as computed) */
         auto put = [&](const std::vector<TF> &seq, double ustart, TopoDS_Wire *W) {
@@ -1793,6 +1826,13 @@ static bool build_impl(const Model &m, double S, Result &r) {
                 r.seams_added++;
             } else fallback = true;
         } else if (!w.empty()) fallback = true;
+        auto co = Handle(Geom_ConicalSurface)::DownCast(gs);
+        if (fallback && Ls.size() > 1 && (!cy.IsNull() || !co.IsNull())) {    /* FixMissingSeam cuts at the surface's own u = 0: the same surface turned so that no hole spans it */
+            double u0 = seam_u(Ls, gs);
+            if (u0 != 0) { gp_Ax3 ax = cy.IsNull() ? co->Position() : cy->Position(); ax.Rotate(ax.Axis(), u0);
+                if (cy.IsNull()) gs = new Geom_ConicalSurface(ax, co->SemiAngle(), co->RefRadius()); else gs = new Geom_CylindricalSurface(ax, cy->Radius());
+                c.B.MakeFace(F, gs, c.tol); }
+        }
         for (auto &L : Ls) {
             if (seamed && L.wraps) continue;
             TopoDS_Wire W;
@@ -1811,6 +1851,12 @@ static bool build_impl(const Model &m, double S, Result &r) {
             /* SPE-4 (ours): ShapeFix throws "Bnd_Box is void" on a cylinder bounded by two periodic B-curve rings (our writer's FLOW TOOL AXIS
                CONTROL SURFACE sld_7); caught - the face stays without the seam as when the fix fails (the body read back valid, same volume) */
             bool fixed = false; try { fixed = sff.FixMissingSeam(); } catch (Standard_Failure &e) { if (getenv("XTOCC_DEBUG")) fprintf(stderr, "face %d: FixMissingSeam: %s\n", fi, e.GetMessageString()); }
+            if (fixed) {   /* the fix can return a face of the two seam edges alone, the rings lost (a spherical cap bounded by two half circles, as a
+                              STEP import writes it): ShapeFix_Face::Perform below ran into a null pointer on it. Not taken: the face as it was */
+                int n0 = 0, n1 = 0; for (TopExp_Explorer x(F, TopAbs_EDGE); x.More(); x.Next()) n0++;
+                for (TopExp_Explorer x(sff.Face(), TopAbs_EDGE); x.More(); x.Next()) n1++;
+                if (n1 <= n0) { fixed = false; r.notes.push_back("face " + std::to_string(fi) + ": FixMissingSeam lost the boundary, not used"); }
+            }
             if (fixed) {
                 r.seams_added++;
                 r.notes.push_back("face " + std::to_string(fi) + ": seam added by ShapeFix_Face::FixMissingSeam");

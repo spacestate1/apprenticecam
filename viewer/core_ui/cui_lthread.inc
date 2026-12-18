@@ -86,7 +86,7 @@ static struct {
     double lead, major, minor, taper, start, end, tol, ma_, mi_, depth, inc, ang;
     int type, negx, pitch_r, dia_r, prev_type, allow, en_allow_chk, show_minor, show_negx;
     int16_t name_ix, allow_ix;
-    int16_t view_no; double view_org[3];
+    LfView view; double org[3];
     /* the cut page */
     double clr, accel, fin, first, last, leadin, pull, over;
     int spring, ncuts, acc_r, over_r, pull_r, eqd, mode, ms, nc, compute, en_compute, en_accel;
@@ -144,18 +144,28 @@ static void lt_swap(void) {
 /* EnableDiameterLocationCtrls 0x180139ab0: 1473 / 1470 / 1472 enabled unless Face or |taper| < tol; Face -> the radio 0 */
 static int lt_dia_enabled(void) { return !(lt.type == 2 || fabs(lt.taper - 0.0) < fabs(lt_tol())); }
 static void lt_enable_dia(void) { if (lt.type == 2) lt.dia_r = 0; }
-static int lt_view_changed(void) { int16_t v; memcpy(&v, OPB(0x572), 2); return v != lt.view_no || memcmp(lt.view_org, OPB(0x5c0), sizeof lt.view_org) != 0; }
+/* CLThreadShape::MapPointsToTplane 0x180139be0 (OnSetActive, OnOK): Start (+0x4b08) and End (+0x5900) from the page's Tplane into the op's when it changed -
+   the Z, for Face the X. The origin +0xb768 MapToOp adds: OnInitDialog's, and OnSetActive's after the mapping */
+static void lt_map_points(void) {
+    if (!lf_view_changed(&lt.view)) return;
+    double *v[2] = { &lt.start, &lt.end }; int a = lt.type > 1 ? 0 : 2;
+    for (int k = 0; k < 2; k++) { double p[3] = { 0, 0, 0 }; p[a] = *v[k]; lf_view_map(&lt.view, p); *v[k] = p[a]; }
+    lf_view_take(&lt.view);
+}
 
+/* the tool plane's origin +0xb768 (x, y, z in the WCS view, Top) that Start / End are shown from: its x, with op +0x11c8 > 1 (Face) its z
+   (+0xb778) */
+static double lt_org(void) { return 1 < lt.type ? lt.org[2] : lt.org[0]; }
 /* OnInitDialog 0x18013afd0 (the page made on its first activation) */
 static int lt_init(void) {
-    if (!lnop_drill_planes_ok(lf_rec)) { cui_message(ttl(), "Lathe Thread: the op's Cplane / Tplane are not the Top view and the lathe plane at the origin: world_to_view / MapPointsToTplane for them are NOT DECODED here"); return 0; }
-    memcpy(&lt.view_no, OPB(0x572), 2); memcpy(lt.view_org, OPB(0x5c0), sizeof lt.view_org);   /* the Tplane copy +0xb780; the origin +0xb768 is 0 here */
+    if (ls.on ? !lnop_planes_ok(lf_rec) : !lnop_drill_planes_ok(lf_rec)) { cui_message(ttl(), ls.on ? "Not supported for an operation whose WCS is not the Top view." /* world_to_view through the view table */ : "A new Thread is only supported with the Top construction plane and the lathe tool plane at the origin."); return 0; }
+    lf_view_take(&lt.view); memcpy(lt.org, OPB(0x5c0), sizeof lt.org);   /* the Tplane copy +0xb780; +0xb768 = its origin, world_to_view(op +0x6d2): lt_org */
     lt.type = r16(OPB(0x11c8)); lt.prev_type = lt.type;
     lt.lead = fabs(rdd(OPB(0x11d0))); lt.pitch_r = 0.0 < rdd(OPB(0x11d0));
     lt_set_position_text();                                              /* (SetDialogText) */
     lt.major = rdd(OPB(0x11d8)); lt.minor = rdd(OPB(0x11e0));
     lt.depth = lt.type < 2 ? (lt.major - lt.minor) * 0.5 : lt.major - lt.minor;
-    lt.start = rdd(OPB(0x11e8)); lt.end = rdd(OPB(0x11f0));               /* minus the view origin (0 on these planes) */
+    lt.start = rdd(OPB(0x11e8)) - lt_org(); lt.end = rdd(OPB(0x11f0)) - lt_org();   /* minus the view origin */
     lt.taper = rdd(OPB(0x11f8)) * 57.29577951308233;
     lt.ang = rdd(OPB(0x1220)); lt.inc = rdd(OPB(0x1228));
     lt.ma_ = rdd(OPB(0x1208)); lt.mi_ = rdd(OPB(0x1210)); lt.tol = rdd(OPB(0x1218));
@@ -169,7 +179,8 @@ static int lt_init(void) {
 }
 static int lt_activate(void) {                                          /* OnSetActive 0x18013bbb0 */
     lt_set_position_text();
-    if (lt_view_changed()) { cui_message(ttl(), "Lathe Thread: the op's Tplane changed since the Thread shape page was made (MapPointsToTplane 0x180139be0: MapPtBetweenViews) - NOT PORTED"); return 0; }
+    memcpy(lt.org, OPB(0x5c0), sizeof lt.org);                          /* +0xb768 = world_to_view(op +0x5c0, op +0x6d2) */
+    lt_map_points();
     lt_swap(); lt_enable_dia();
     return 1;
 }
@@ -407,10 +418,10 @@ static int lt_set(const LfCtl *c, const char *val) {
         return 1;
     }
     if (c->role == LFR_THR_BTN) {
-        snprintf(cam_msg, sizeof cam_msg, "%s", c->id == 154 ? "Select from table... (CLThreadTable: the thread table file) is NOT PORTED"
-                 : c->id == 155 ? "Compute from formula... (CLThreadFml) is NOT PORTED" : c->id == 895 ? "Draw Thread... (OnDrawPb) is NOT PORTED"
-                 : c->id == 279 ? "Select From Table... (CAllowanceClass) is NOT DECODED" : c->id == 1772 ? "Multi Start... (FUN_180138ea0) is NOT DECODED"
-                 : "the point pick is NOT PORTED here; type the value");
+        snprintf(cam_msg, sizeof cam_msg, "%s", c->id == 154 ? "Select from table is not supported yet" /* CLThreadTable: the thread table file */
+                 : c->id == 155 ? "Compute from formula is not supported yet" /* CLThreadFml */ : c->id == 895 ? "Draw Thread is not supported yet" /* OnDrawPb */
+                 : c->id == 279 ? "Select From Table is not supported yet" /* CAllowanceClass */ : c->id == 1772 ? "Multi Start is not supported yet" /* FUN_180138ea0 */
+                 : "Picking the point is not supported yet; type the value");
         return 0;
     }
     return 0;
@@ -419,11 +430,11 @@ static int lt_set(const LfCtl *c, const char *val) {
    CLThreadCut::OnOK 0x180137750 (MapToOp 0x180136b70) */
 static int lt_ok(char *err, size_t errn) {
     if (lt.seen) {
-        if (lt_view_changed()) { snprintf(err, errn, "Lathe Thread: the op's Tplane changed since the Thread shape page was made (MapPointsToTplane: MapPtBetweenViews) - NOT PORTED"); return 0; }
+        lt_map_points();
         wdd(OPB(0x11d8), lt.major); wdd(OPB(0x11e0), lt.minor);
         if (1e-12 < fabs(rdd(OPB(0x11f8)) - lt.taper * 0.01745329251994329)) wdd(OPB(0x11f8), lt.taper * 0.01745329251994329);
         w16(OPB(0x11c8), (int16_t)lt.type);
-        wdd(OPB(0x11e8), lt.start); wdd(OPB(0x11f0), lt.end);           /* + the view origin (0 here) */
+        wdd(OPB(0x11e8), lt.start + lt_org()); wdd(OPB(0x11f0), lt.end + lt_org());   /* + the view origin */
         wdd(OPB(0x1220), lt.ang);
         {   /* UpdateFeedrate 0x18013c990: t = threads per length (the edit, or 1 / it with inches/thread); |t| >= tol -> op +0x310 = (op +0x310 > 0 ? the
                tool page's spindle speed (CLTpSheet::SpindleSpeed: the tool page's rpm, |op +0x328| here) : -1) / t */
@@ -468,11 +479,11 @@ static int thr_page_tool_update(const uint8_t *old_tool, char *err, size_t errn)
     if (!lt.seen || lf_row < 0 || *OPB(0x531) != 0) return 1;
     const uint8_t *b = F.ltl[lf_ltl[lf_row]].body; uint32_t bn = F.ltl[lf_ltl[lf_row]].n;
     LtCtx cx = tool_ctx(); cx.keep_268 = (uint32_t)r32(old_tool + 0x268);
-    int ch = lt_orient_changed(old_tool, b, bn, &cx, 0, err, errn);
+    int ch = lt_orient_changed(old_tool, b, bn, &cx, lf_upd1, err, errn);
     if (ch < 0) return 0;
     if (ch) {
         int o = 0, top = 0;
-        if (!lt_orient_top(b, bn, &cx, &o, &top)) { snprintf(err, errn, "Lathe Thread: Orient of a custom tool (CUSTOMLTOOLCLASS) is NOT DECODED"); return 0; }
+        if (!lt_orient_top(b, bn, &cx, &o, &top)) { snprintf(err, errn, "Lathe Thread: the orientation of this custom tool is not supported yet"); return 0; }   /* CUSTOMLTOOLCLASS NOT DECODED */
         lt.type = (o < 1 || o > 4) ? 2 : o < 3 ? top != 0 : top == 0;
         lt.negx = top == 0;
     }

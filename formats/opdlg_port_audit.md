@@ -2753,6 +2753,51 @@ next dialog), rt_b12_force_tc (`ENV:MCAM_FORCE_TOOL_CHANGE=1`: second same-tool 
 `G43 H0 Z25.`), rt_b12_force_tc_default (same without the switch: no tool change). Screenshot
 screenshots/2026-10-24_opdlg_b12_toolpage_filter_apply.png.
 
+### 18.8 Edit tool... on an op's Tool page / the Tool Manager: what Mastercam does (2026-12-17, branch tool-edit-fix)
+
+User report: "Edit Tool (from an operation's Tool page) applies the change to every operation using that tool number. It also leaves the
+operation's diameter at the old value." Decompiles: decomp/mccore_toolpage.c (ToolPageBase::EditTool 0x180883900, GetToolProperty
+0x1808850f0), decomp/b12/acp.c / acp2.c (SetSelectedTool 0x18088cc00, CalcSpeedFeed 0x180882ea0, AssemblyChangedProcessor FUN_180a449c0 and its
+helpers), decomp/toolmgr/tm_native/c.c (CToolListBoth::EditPartTool FUN_180874750), new: ToolSystem slot 23 FUN_180a9a5e0 and TlUpdateAssemblyDlg
+(Ghidra mccore; decomp/ is git-ignored decompiled vendor code, so these stay in the session scratch: <scratch> (FUN_180a9a5e0), tlupd.c (TlUpdateAssemblyDlg), mark.c (mcgeomsld FUN_18026d5e0 / FUN_18026b340); message map 0x180df3f50 read from the image).
+
+| step | Mastercam | source |
+|---|---|---|
+| Edit tool... 32973 (menu 1247) | EditTool(slot): a mill tool (not a block drill 0x14 / aggregate) -> TlAssembly::Clone, ToolSystem vtable +0xb8 (slot 23) with (clone, update = 1, dlg +0x729c, 0, the page) | EditTool l.3663-3668 |
+| Tool Manager's Edit tool | CToolListBoth::EditPartTool: the same slot 23 call (assembly, 1, 0), then FillList | FUN_180874750 |
+| slot 23 FUN_180a9a5e0 | (GetProdEnableBits & 6 -> refused); the assembly found by ID (slot +0x38); slot +0xb0 = the Edit Tool wizard on its main tool; wizard OK + update -> the edited tool set as the main tool (OnSetMainTool), a clone handed to the AssemblyChangedProcessor (this[1] vtable 0 = FUN_180a449c0) with (old, new, &result, page); result 1 -> the caller's assembly becomes the new one; result 2 -> returns 0 (nothing more) | ts23.c |
+| FUN_180a449c0 | only when both assemblies are valid, the same slot, **different** (TlObject::operator==) and the active machine group has a machine. Ops that use the slot (list_op_by_toolID, FUN_180a44880): **0** -> the part tool updated in place (FUN_180a44f90: slot 0x200 then 0x58 Update, else a new assembly); **1** -> unless the Multi-Threading Manager runs it (OperationInProcess: mccoreres 5327 yes / no -> a new assembly / cancel), in place + FUN_180a45440 for that op; **more** -> any of them in process -> 5327; else **dialog 10293**: 0 = in place + FUN_180a45440 for every op, 1 = FUN_180a44640 a new assembly, 2 = nothing; then (not 2) and the L / D offset numbers changed while the control's AddToToolRegister != 1 (FUN_180a448e0) -> FUN_180a44770: MCMessageBox(mccoreres 382 + "\n" + 383) | acp2.c l.3-225 |
+| dialog 10293 | TlUpdateAssemblyDlg (ctor FUN_180862680: result +0x42e0 = 0); OnInitDialog FUN_1808628e0 checks 10305; message map 0x180df3f50: 10305 -> 0, 10306 -> 1, 10307 -> 2 (0x1808628a0 / 0x180862880 / 0x180862890), WM_CLOSE (FUN_1808628b0) and Esc (PreTranslateMessage FUN_180862920) -> 2; Enter = OK | tlupd.c, image bytes |
+| FUN_180a45440 | per op: IsDifferentEnoughToDirtyOp -> record +0xfc = 1 (dirty, not regenerated), else BnciUpdate::Update (dirty if it fails) | 19.1 "tool edit" |
+| FUN_180a44640 (new assembly) | group +0x11b8 ("Assign tool numbers sequentially", grp_tcfg[0]) set -> ToolSystem slot 75 (the lowest free number from 1, toolmanager_ui.md 1.5.7) else the number kept; ResetIDs; added (slot 1) | acp2.c l.733-815 |
+| after the edit (Tool page) | FUN_180a9a5e0 != 0 -> FillList(slot), SetSelectedTool(slot) = list selection + **GetToolProperty** (the dialog's op tool info at dlg +0x23d0 / op +0x2e0 from the tool: number, diameter, corner radius, coolant ...) + CalcSpeedFeed (SetFeedsAndSpeedsFromSource unless op_is_wire) + RunMachineDefChecks; then vtable +0x388 = ToolpathPageBase::SetPageDataChanged(1) | EditTool l.3794-3802, acp.c l.903-918 |
+
+So: **the edit is the machine group's shared tool** - with one op (or none) it applies in place without a question; with two or more
+Mastercam asks (10293), and its default answer (10305) is "Update assembly and all operations that use the assembly": every op that uses the
+tool gets the new tool and is marked dirty when the change is different enough (FUN_180a45440). That is what this program did, minus the
+question. **The stale diameter was a bug here**: the op dialog's own op kept its tool values (CamParams tool_dia, corner radius, feeds; the
+quick view's "Tool Diameter") because nothing ran GetToolProperty after the wizard.
+
+Ported (core_ui cui_toolwiz.c tw_finish / tool_users / ua_answer / ua_done, cui_toolpage.c OTP_EDIT, Qt dialogs8.cpp UpdateAssemblyDialog +
+mainwindow.cpp): an unchanged tool -> nothing; ops using it <= 1 -> in place (as before); more -> 10293 (radios 10305 / 10306 / 10307, OK,
+close / Esc = 2, Help greyed); 0 = in place + every op checked (regen_ops_for_tool, as before), 1 = a new tool (part_add_tool: slot / IDs
+reset, sequential numbering when the group asks for it) that only the dialog's op takes, 2 = the edit dropped; 382 / 383 when the offsets
+changed and the control's AddToToolRegister(1) (ctl_addreg) != 1. Opened from the op dialog's menu 1247 (otp_wait_edit): the dialog then
+selects the tool (tp_pick = OnItemSelect: the op's tool number / diameter / corner radius / type and the feeds from the source) and marks the
+Tool page changed (Apply). Scripts (ours): show:uaopt:N, show:uaok, show:uaesc, show:uadump. Test: tools/tests/tool_edit_test.sh.
+
+Ours / NOT PORTED: the count is by tool number (list_op_by_toolID goes by slot; here ops reference tools by number); the Multi-Threading
+check (5327) - no op is generated in the background while a dialog is open here; FUN_180a44f90's slot 0x200 branch (an assembly the
+system will not update in place -> a new one) NOT DECODED, taken as in place; no machine group -> Mastercam's processor does nothing (an
+edit then reaches no op, NOT DECODED what the wizard's result does): here the edit applies; RunMachineDefChecks NOT PORTED (as for a list
+click); the new assembly's D / H offsets: part_add_tool's tp_tool_offset rule (Mastercam's slot 1 add NOT DECODED).
+
+Goldens changed (2026-12-17): op hem_mcam_reopen / lib_mcam_reopen (the wizard finished with no change: FUN_180a449c0 needs the assemblies to differ - no longer dirty / STALE); tool tm_edit_part_dbl / wiz_edit_number (tramming-rod: 4 ops use T2 -> 10293, answered with show:uaok; wiz_edit_number also shows 382 / 383 - the H / D numbers follow the new tool number while AddToToolRegister is not 1); solid ex_sm_menu / pe2_body (Regen Solid / Regen All Solids enabled, solid_history.md 4). tool otp_edit_tool already differed before this branch (rg_m70: the op name), not blessed here; its new lines are this fix (the dialog's diameter 11 and the Tool page "(edited)").
+
+**TE-1 (user decision 2026-12-17, user_decisions.md: keep ours):** "Create a new assembly" with "Assign tool numbers sequentially" off keeps the
+tool number in Mastercam (two tools with one number, told apart by their slot). Here ops find tools by number, so part_add_tool gives the new tool
+the next free number - an approved deviation.
+
 ## 19. Dirty operations (2026-10-24)
 
 User request: "when toolpath parameters are changed after they exist mastercam puts an x through them and makes it so they need to

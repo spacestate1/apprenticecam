@@ -297,6 +297,28 @@ un-replayed solid whose faces carry empty attributes; the records only matter on
 - **Regen Solid / Regen All** (Solids manager): `sld_regen_solid(eptr, 1)` -> `FUN_18026c590(ops, 1)` sets the
   dirty byte, then the same replay. `sld_regen_solids(1)` also does this for solids that depend on each other
   (`FUN_18026b260`, boolean tool bodies).
+- **The Solids manager's menu and handlers** (decoded 2026-12-17, branch tool-edit-fix; decomp/mastercam_solidsmgr.c, message map read from
+  mastercam.dll): the context menu FUN_180230a10 greys **Regen Solid** (0x8115) only when no row is under the click or the row's solid is a
+  Boolean's tool solid (`mc_opfile_isTool`); **Regen All Solids** (0x81b2) is always enabled. 0x81b2 -> FUN_180231d30 -> `sld_regen_solids(0)`:
+  each solid with `sld_regen_solid(eptr, 0)`, so only histories whose header byte +0x0c is set are replayed (a part just read: none - nothing
+  happens). 0x8115 -> FUN_180231d60: for each selected row the solid (a solid row; an op row -> FUN_180233700 walks up to its solid) ->
+  `sld_regen_solid(eptr, 1)` (dirty byte set, the history replayed; the toolpaths that use the solid re-checked, 10.1).
+  Ported (core_ui cui_extrude.c sm_menu / sm_regen_solid / sm_regen_all, cui_pedit.c `pe_regen_solid`, Qt managers.cpp passes the part solid's
+  index for its rows): Regen Solid on a part solid = the stored history replayed as an edit's OK replays it (pe_commit_raw with nothing changed:
+  sld_names replay, the XT and history replaced, one undo step, the solids that use it rebuilt, toolpaths re-checked); a history this program
+  cannot replay is refused with the reason in a message "The solid was not regenerated: ..." (the op kinds 10.7-10.15 list; ours - Mastercam's
+  own failure path is sld 255 / the rollback above). Regen All Solids (user decision SR-1, as Mastercam): only the solids whose "needs regen"
+  byte is set. What sets it in Mastercam (FUN_18026c590(ops, 1) / ops +0x0c = 1): sld_regen_solid(eptr, 1); an op whose replay failed
+  (SldExtrudeOp FUN_18027c0c0, decomp/sld_regen/extrude_regen.c l.89; FUN_1802677f0 clears the byte only after a replay that completes); an op
+  edit (solidthk FUN_180287c20 / FUN_18028c430, sld_trimdraft FUN_1802917a0 ...); an entity an op uses rewritten (replace_ent ->
+  mc_op_modify_entity -> FUN_18026d5e0, op vfunc 0x50) or deleted (delete_ent -> mc_op_delete_entity -> FUN_18026b340, op vfunc 0x30);
+  FUN_18026bbb0 / FUN_18026d820 (mc_reset_invalid_eptrs). Here: a part solid's Solid.regen (as read; set by pe_regen_solid, cleared when the
+  replay completes); the solids made here: feat_fail (a failed op) or feat_mark (cui_feat.c sld_mark_ent, from dirty_ent_users = the rewrite and
+  ent_off = the delete). A marked session solid is replayed with solids_rebuild, which replays all the session's features (ours: one history).
+  NOT PORTED: the rewrite / delete mark on a part solid's op (its chains are not followed to F.ents here); a part solid's Solid.regen set here is
+  not written by the save (the stored ops block is written as read).
+  Until 2026-12-17 both items were greyed on a part solid's rows ("Regen Solid" always, "Regen All Solids" without features made here).
+  Test tools/tests/tool_edit_test.sh (TUTORIAL #1 TURNING TOOLPATHS: solid 20 replayed, the same box; solid 1 = a tool solid, greyed).
 - **The failure, decoded 2026-12-11/12** (`FUN_1802677f0`, decomp/solid_history/h1_read_save_regen.c l.1048-1180; replay `FUN_18026b6b0`,
   h5_postload_replay.c l.186-330): the replay loop runs `do { .. op vfunc 200 .. } while (ok)` - it stops at the first op that fails; the op's own
   regen shows its box first (SldExtrudeOp FUN_18027c0c0: sld 288 "Problem regenerating chain.", caption 201). Then, Regen (param_2 = 1):
@@ -654,8 +676,8 @@ these ops replay, so their edits run. Still refused through the replay: Both + D
 corpus solid with a Both-directions op replays (its later ops: boolean splits / spline chains / other op kinds), so the Both edit is tested on a
 part written here.
 The other op kinds (item 3): the replay (sld_names.cpp) covers Extrude / Cut / Boss, Revolve, the blends (10.3 / 10.5) and SldBodyOp; editing a
-SldBodyOp (a brick: its own XT copy, no parameters) is NOT DECODED and stays refused, as do Sweep, Loft, Shell, Thicken, Draft faces, Boolean,
-Trim, Pattern and the Simple primitives (no replay; pe_can_edit's message).
+SldBodyOp (a brick: its own XT copy): nothing to edit, as in Mastercam (decoded 2026-12-17, 10.12). Shell, Thicken, Draft faces, the primitives: 10.12;
+Boolean: 10.13; Pattern: 10.14. Sweep, Loft, Trim stay refused (no replay; pe_can_edit's message).
 Tests (solid_scenes.txt): `pe_rev_pinch` (TUTORIAL #4 PINCH TURN.mcam: Revolve 0 .. 360 -> 0 .. 180, undo / redo, saved, reopened: replays with its
 own names), `pe_rev_project` (start 90, project round trip, saved), `pe_rev_refused` (Reverse Axis, Create -> Cut, a reversed chain: refused),
 `pe_rev_boss_xt` (FLOW TOOL AXIS CONTROL SURFACE solid 4: Revolve Cut -> Boss: the written op is read back as a Boss and replays, then
@@ -750,3 +772,94 @@ reopened), `pe_rev_selaxis` (a second line picked as the axis of a part solid's 
 `pe_rev_axis_refused` (a line drawn after opening: refused with the reason); `pe_rev_refused` no longer contains Reverse Axis.
 SPE-8 (user, 2026-11-30): the two-point axis mode is removed - the Revolve axis is a line only, as FUN_180151660; `rv_axis_points` dropped. The
 thin-wall thicknesses are written 0.1 / 0.1 in both units, from the stored data.
+
+### 10.12 A stored Body op, and Shell / Draft / Thicken / primitive edits (2026-12-17, branch solid-edit; core_ui cui_pedit.c, cui_fillet.c, cui_sldpnl.c, cui_geo.c, cui_surf.c, cui_extrude.c)
+**SldBodyOp (0xe): Mastercam has nothing to edit** (decoded from mcgeomsld.dll). vtable 0x180309c90: slot 27 (modify parameters) = FUN_1802649a0,
+`xor al, al; ret`; slot 29 (can modify parameters) = FUN_180262e50, returns 0; slot 30 returns 0. mc_op_modifyOpParams 0x18002cdf0 ->
+FUN_18026a9c0 does nothing more with that result: no panel, no message. The Solids manager (mastercam.dll):
+- the double-click (FUN_18022d2b0 -> FUN_18022d320) asks only mc_op_isEditable, so it runs the stub: nothing happens, silently;
+- the right-click menu (FUN_180230a10) adds "Edit Parameters" only when mc_op_canModifyParams (0x18002be40 -> slot 29) is true and exactly one
+  row is selected; greyed when not mc_op_isEditable. So a Body op has no such item.
+The same stub answers 0 for the Toolpath op 0x18, the FBM Drill op 0x1b and the Lathe Toolpath op 0x1c; every other op type returns 1.
+Port: sm_pop_can_modify (cui_extrude.c), used by sm_menu and sm_dblclk.
+
+**Slot 27 of the others** (every one stores the panel's name afterwards, FUN_180265610 + HistDlg_setOpName):
+- SldShellOp FUN_180289d20: SolidShellWithUI(bodies, faces, P = op+0xf0, name); then list A from the faces, op+0x90 = a body was picked.
+- SldDraftFaceOp FUN_180279eb0: SolidDraftWithUI(.., P = op+0xf0); type 0 (to face): list A's last entry is the reference face.
+- SldThickenOp FUN_18028c1f0: SolidThickenWithUI 0x18016ae20 (P loaded by FUN_18016e0c0, stored by FUN_18016d140).
+- SldPrimitiveOp FUN_1802878a0: sld_modify_primitive(P = op+0x90).
+Port: the panels these ops already had, opened on the op (fl_edit_part, mpp_thk_edit, geo_prim_edit_op), OK through pe_fl_apply_cb: the op read,
+filled, written, the history replayed, the XT read back, one undo step. An OK that leaves the op byte for byte as stored rebuilds nothing. A
+primitive's number given back within 1e-12 of the stored one keeps its stored bytes (ours). Refused as before: Draft to Extrude (type 3), a
+history that does not replay to the stored names, an XT that does not read back.
+
+### 10.13 A stored Boolean op, and several Booleans in one history (2026-12-17, branch solid-edit; viewer/sld_names.cpp, occt_solid.cpp, cui_fillet.c, cui_pedit.c)
+SldBooleanOp slot 27 FUN_180276e70: the op type 0xb / 0xc / 0xd -> the panel's Remove / Common / Add; each tool solid made again from its own
+history (mc_recreate_tool; a failure marks the op invalid, op+10 = 1); SolidBooleanWithUI(bodies, type, .., name). Port: fl_edit_part with the
+target before the op (body 0) and the replayed tools (bodies 1 ..); the type, the name and the tool list are written.
+**The tool list** (the panel's Add Selection / Reselect All and the list's Remove; Select Target Body is greyed, BAML IsEnabled = !ModifyParams): the app's OK in modify
+mode, FUN_1801a1ed0, makes every listed body a tool (sld_solid_is_tool 0x1800ccef0: SOLID_ID +0x70 |= 4), stores the list (FUN_1802776a0: op+0x90 count, +0x98 eptrs) and
+gives the bodies taken off it back (sld_solid_is_not_tool 0x1800ccdd0: the bit cleared, the solid listed at the top level again); slot 27 itself ignores the list it gets back.
+Port: pe_tools_apply, in the same undo step. A body taken off the list gets its own XT again (Mastercam's parts keep a tool's history only). Can be added: any solid of the part
+with a history that is not a tool, and not one that itself uses the target (ours: a circle). Ours: the parts saved here give the records of every ordinary body the
+same ids (cui_sldsave.c body_base; Mastercam's are addresses), so an added body whose ids clash gets them shifted (sld_opsblock_shift). Saved: the flag bit (Solid.toolchg);
+project line SOLIDTOOL. Not ported: "Non-associative" on a stored op; the preview does not hide an added body. Test `pe2_tools`.
+**The name**: slot 27 takes it from FUN_180263c40: the stored one (op+0x20), or when that is empty the type's name (GetOpInfoFromOpType), which it stores in the op at once
+(FUN_180265610). Every slot 27 does, so no panel ever opens with a blank name; "Name cannot be blank" (sld 2001, validator FUN_180216e00) only tests the box. After the dialog the
+panel's name is stored always. Port: pe_opname; the type's name is stored with the OK (ours: Mastercam keeps it in memory after a Cancel too). An edit that changes names only
+replays nothing (hedit 2, the SOLID_ID box as stored). Tests `pe2_noname`, `pe2_rename`.
+Several Booleans in one history replay now: the copies of the tool solids' records are numbered through the whole history (ocs_boolean_replay's
+tbase; before, 7.15 refused a second one). When an edit renames records, a 0x3d / 0x3e / 0x43 / 0x44 record's ref1 is the id in the tool solid's own
+stored list (SldNames::rec_ids).
+**An op of a tool solid** (listed in the tree under the op that uses it: mc_add_solid_to_dialog 0x18002af00 leaves tools out at the top level, op slot 38 gives them - Boolean
+FUN_180276e10; a Pattern of ops none, FUN_180283f40). FUN_18026a9c0: the op is dirty (+9 = 1), FUN_18026c590 asks slot 5 of every op of the other histories whether it uses the
+dirty solid (Boolean FUN_1802770f0, Pattern FUN_180284460) and marks those dirty; OK-Regen (FUN_18026a640) goes up to the outermost solid that is no tool and regenerates it, the
+Boolean's regen FUN_180277340 making each tool again (mc_recreate_tool -> FUN_18026bb40). Port: the tool's history is edited, then every solid above it is rebuilt from its own
+history (pe_chain_up), one undo step. Ours: when one of those does not rebuild, nothing is changed and the reason is shown (Mastercam leaves the op marked invalid). Refused: a
+solid that is the copy a Pattern keeps of an operation (edit the operation). Tests `pe2_tool`, `pe2_tool_fail`. No sample has a tool inside a tool: more than one level is untested.
+A guard (ours): the strict replay compares names, which carry no
+sizes; for a history with a Boolean or a Sweep the replayed volume (1e-5) and box (1e-4 of its size) must be the stored body's too (pe_bool_geom), so a part
+already saved in that state is refused instead of being rebuilt with another shape.
+An op that a later Pattern repeats: 10.14.
+
+### 10.14 Spline chains, a stored Pattern, and the ops it repeats (2026-12-17, branch solid-edit; viewer/occt_solid.cpp, occt_solid_ent.h, sld_names.cpp, cui_pedit.c, cui_fillet.c)
+**A spline in an Extrude's chain** (FUN_180038be0, one sheet per chain): ps_chain_to_ps_curves gives one curve per entity; a NURBS curve (class 0x80)
+goes through ps_nurb_to_ps_nurb 0x18004d020 (degree +0xd0, doubles per pole +0xd1, knots at +0xd8, then the poles; trimmed to +0x98 / +0xa0). The
+imprinted edges of an entity of class 8 / 0x80 are named 2 instead of 1 (ref1 = the entity, ref2 = the number of the edge), the swept edge 5 instead of
+4, the side face 0x20 instead of 0x1f (ps_sweep_sheet, decomp/solid_history/h10_sweep_naming.c). A **closed** curve is two edges: cut at the middle of
+its range (measured, the stored XT of both main solids of TUTORIAL #1 TURNING: range 0 .. 4, side edges at 0 and 2); stored names 2 (entity, 0) and
+2 (entity, 1), both swept edges and faces (entity, 0). [inferred] number 0 = the first half. Port: OcsSeg type 3. Checked: op 11 of both main solids, and op 1 of
+"Solids_6 EXERCISE" sld_39 (13 lines / arcs + 2 open curves) give the stored names. Refused: a parametric spline (class 8; none in an Extrude of the
+samples), a spline chain with Draft or Thin wall (PROJECTLETTERS op 2).
+**An extrude direction that is not the chain plane's normal** (the same op 1: 5 degrees off): the profile lies in the chain's own plane, swept along the vector.
+**Seams**: a new edge that runs along OpenCASCADE's seam of a revolved face (a pocket wall through the axis: op 12) is a real edge (on_seam: a seam has
+only one face). Volumes: face by face (volume_of).
+So all 18 ops of both main solids of both TUTORIAL #1 TURNING parts (X9 and 2017) replay to exactly the stored names (88 faces); the four Booleans with
+B-spline tool bodies take about 5 s each, on all cores.
+**SldPatternOp, slot 27 FUN_180283f70**: SolidPatternWithUI(P = op+0xf0, name, the patterned ops op+0x198, the removed instances op+0x1a8, the manual
+transforms op+0x1b8), then the lists and the name stored. Port: the Circular Pattern panel on the op; instances, centre, angle, full circle, limit, reverse and
+the name are written. **Which ops it repeats cannot be changed** in Mastercam either: Add Selection / Reselect All are greyed in modify mode (solidscircularpatternmanagerview.baml,
+IsEnabled = !ModifyParams), the app's OK does nothing then (FUN_1801b15c0 at 0x1801b1878 skips to 0x1801b1a5e), slot 27 writes back only P, the removed instances, the manual
+transforms and the name, and FUN_180284dc0 (op+0x198) is called for a new op only. Greyed here too. Not ported: the removed instances; Rectangular / Manual patterns and patterns of bodies (no replay).
+**An op a Pattern repeats**: Mastercam makes the Pattern's tool solids again at each regen (FUN_1800e4ad0; FUN_1800e5470: the op's chains and parameters
+with P+0 = 0 Create) and deletes the old ones. Measured on the 6 parts: a stored tool solid (no XT) holds one SldExtrudeOp = the patterned op with type 2,
+id 0, P+0 = 0, the same name, chains and the other P bytes; its records carry the patterned op's id. Port (ours in keeping the solid): the tool solid keeps its eptr and
+record ids and gets the new parameters and name, in the same undo step (pe_pat_sync); saved as its history without an XT, as it was. Refused: other chains, and
+options that change the number or kinds of the tool's records.
+Saving such an edit: the Booleans' edges off one of their faces are written as tolerant edges (occt_xt.md 14); reading the stored body: xt_occt_fixes.md 8.13.
+Tests (solid_scenes.txt, TUTORIAL #1 TURNING): `pe2_pattern` (op 3: 4 -> 2 instances, the name; the list stays as it is), `pe2_pat_feat` (op 2, which op 3 repeats: depth 0.25
+-> 0.2, the tool solid too), `pe2_spline` (op 11); each: OK unchanged, Cancel, changed, the part saved and reopened; pe2_pat_feat also undo / redo and the project.
+
+### 10.15 A stored Sweep (2026-12-17, branch solid-edit; viewer/occt_solid.cpp sweep_tool, sld_names.cpp replay_sweep, cui_pedit.c pe_sw_patch)
+Geometry and names: solid_sweep.md "Names and replay". Port: the Solid Sweep panel on the op (type, the sections, the path op+0xe8 with the first entity's direction op+0xf4). Written: the
+name, Cut <-> Boss, another path. Refused: other sections (their chain data is NOT DECODED), a path with a spline (FUN_1800f9680 makes it from sections and B-surfaces, not ported).
+The names do not say which way the path runs: volume and box are compared too (10.13). Test `pe2_sweep` (Multiaxis Essentials TUTORIAL 3). Loft: not replayed (solid_sweep.md).
+
+## 11. A copied operation's SldToolPOp (2026-12-17)
+list_op_copy (mccore 0x1800b8700; also InitOperation's previous op) calls `sld_copy_toolp(solid, link, &new)` (mcgeomsld 0x1800b2680) for every TP record
+of kind 4 or 7 that names a solid, and writes the new link into the copy's record; when it fails the link stays the source's.
+sld_copy_toolp: FUN_18026a5c0 finds the op of that link, `FUN_180268570(opsfile, op, &new, 0, 0, 0)`: a new op of the same class, all fields copied
+(FUN_180262b90 case 0x18 = FUN_1802628a0, then slot 39 FUN_18028c950: own copies of the lists), link = FUN_18026a080 (the highest + 1), inserted at the
+source's op id + 1; the history position +1 when it was at or behind that place; every later op gets its new index as op id (FUN_1802654e0: +0x34 and
+the op id in each of its four lists' entity records). Ported in mcam_saveops.c (sld_copy_link / sld_put_copies; a brick of the session: the SldNew
+branch). A later op with entity records of its own: not renumbered here, the copy keeps the source's link.

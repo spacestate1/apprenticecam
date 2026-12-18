@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include "cam2d_remach.h"
 
 double rm_tol = 1e-4, rm_nc_tol = 2e-3, rm_chain_tol = 2e-3;
@@ -22,8 +23,12 @@ static void norm2(double *x, double *y) { double l = sqrt(*x * *x + *y * *y); if
 
 /* ---- map ---- */
 int rm_map_init(RmMap *m, double ymin, double ymax, double cell) {   /* init_pbmap pb l.626 / FUN_1805cd760 */
-    m->cell = cell; m->y0 = ymin; m->nrows = (int)((ymax - ymin) / cell);
+    double n = (ymax - ymin) / cell;
+    m->cell = cell; m->y0 = ymin; m->nrows = 0; m->rows = NULL;
+    if (!(n < 2147483647.0)) return -2;                              /* more rows than the count holds (or NaN): the cast gave any number, and fill() wrote outside the table */
+    m->nrows = n > 0.0 ? (int)n : 0;                                 /* (no bounds at all: an empty map) */
     m->rows = calloc((size_t)(m->nrows > 0 ? m->nrows : 1), sizeof(RmRow *));
+    if (!m->rows) m->nrows = 0;                                      /* (every user of the map then finds no row) */
     return m->rows ? 0 : -2;
 }
 void rm_map_free(RmMap *m) {
@@ -31,8 +36,22 @@ void rm_map_free(RmMap *m) {
     for (int i = 0; i < m->nrows; i++) if (m->rows[i]) { free(m->rows[i]->p); free(m->rows[i]); }
     free(m->rows); m->rows = NULL;
 }
+/* ours (testing, tools/tests/rm_map_test.py): maps whose row count an int does not hold, then a line into them; 1 = all refused and nothing written */
+int rm_map_selftest(FILE *fo) {
+    static const double T[][3] = { { -4.1e8, 4, 0.0125 }, { 0, 2147483647.0, 1 }, { 0, 1e300, 1e-3 }, { 0, NAN, 1 }, { 1e38, -1e38, 1 }, { 0, 10, 0.5 } };
+    int ok = 1;
+    for (int i = 0; i < 6; i++) {
+        RmMap m; int rc = rm_map_init(&m, T[i][0], T[i][1], T[i][2]), want = i < 4 ? -2 : 0, n = i == 5 ? 20 : 0; double l[4] = { 0, 1, 5, 2 };
+        rm_verify_line(l, 0.5, &m);
+        fprintf(fo, "rm_map %g %g %g: rc %d rows %d\n", T[i][0], T[i][1], T[i][2], rc, m.nrows);
+        ok &= rc == want && m.nrows == n;
+        rm_map_free(&m);
+    }
+    return ok;
+}
 int rm_map_copy(RmMap *d, const RmMap *s) {                          /* copy_pbmap_ext pb l.23 */
     *d = *s; d->rows = calloc((size_t)(s->nrows > 0 ? s->nrows : 1), sizeof(RmRow *));
+    if (!d->rows) { d->nrows = 0; return -2; }
     for (int i = 0; i < s->nrows; i++) if (s->rows[i]) {
         d->rows[i] = malloc(sizeof(RmRow)); *d->rows[i] = *s->rows[i];
         d->rows[i]->p = malloc((size_t)s->rows[i]->cap * sizeof(RmPt));

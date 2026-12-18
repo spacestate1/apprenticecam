@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "platform.h"
 #include "core_ui.h"
 #include "../sld_color.h"
 #include "../sld_names.h"
@@ -407,13 +408,13 @@ int mpc_project_line(const char *line) {
     }
     if (!strncmp(line, "SOLIDCOL ", 9)) {
         char nm[64]; size_t xn, on; free(ch_buf); ch_buf = NULL; ch_i = -1;
-        if (sscanf(line + 9, "%63s %zu %zu", nm, &xn, &on) == 3 && xn && on)
+        if (sscanf(line + 9, "%63s %zu %zu", nm, &xn, &on) == 3 && xn && on && xn < (1u << 28) && on < (1u << 28))
             for (int i = 0; i < F.nsolids; i++) if (!strcmp(F.solids[i].name, nm)) { ch_i = i; ch_n = xn + on; ch_xn = xn; ch_at = 0; ch_buf = malloc(ch_n); break; }
         return 1;
     }
     if (!strncmp(line, "CH ", 3)) {
         if (ch_i < 0 || !ch_buf) return 1;
-        for (const char *h = line + 3; h[0] && h[0] != '\n' && h[0] != '\r' && ch_at < ch_n; h += 2) { int v; sscanf(h, "%2x", &v); ch_buf[ch_at++] = (uint8_t)v; }
+        for (const char *h = line + 3; ch_at < ch_n && hex_byte(h, &ch_buf[ch_at]); h += 2) ch_at++;
         if (ch_at == ch_n && ch_i < F.nsolids) {
             Solid *S = &F.solids[ch_i];
             S->xt = malloc(ch_xn); memcpy(S->xt, ch_buf, ch_xn); S->xt_size = ch_xn;

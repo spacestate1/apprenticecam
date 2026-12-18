@@ -35,6 +35,8 @@ public:
     void slowClickGroup(int group);                    // the slow click on a group row: its label edit (core_ui grp_rename_begin; 2 machine, 1 toolpath group)                            // the click on the label of the selected op: its label edit (core_ui op_rename_begin)
     bool clickPropsRow(int page);                      // tests (ours): a click on the Properties child of that page (itemClicked)
     bool triggerTool(const QString &tip);              // tests (ours): the toolbar button with this tooltip (prefix), as a click
+    void expandRow(const QString &row);                // tests (ours)
+    bool rowCentre(const QString &row, QPoint *at) const;   // tests (ours): the centre of row oN / gN / mN / oN.K (its K-th child) on the window
     void dumpOps() const;                              // tests (ours): each op row's image index, its toolpath row text and its own text
 signals:
     void renamed();                                    // the label edit ended (core_ui ask_end)
@@ -46,8 +48,14 @@ signals:
     void propsRow(int page, int group);                // a Properties child: Machine Group Properties at that page (core_ui mg_edit_group:
                                                        // GROUP = another machine group's id, 0 the active one)
     void menuRun(int item);                            // a menu item (core_ui cm_run)
+    void dropRun(int code);                            // a drag's drop (core_ui opdrag_drop)
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;  // the tree's drags (core_ui cui_opdrag.c)
 private:
     void fillOp(QTreeWidgetItem *it, int i);
+    void contextMenuAt(const QPoint &pt);
+    void dragMove(const QPoint &pt); void dragDrop(const QPoint &global); void dragEnd();
+    Qt::MouseButton pressBtn_ = Qt::NoButton; QPoint pressPos_; QTreeWidgetItem *pressItem_ = nullptr, *dropItem_ = nullptr; bool dragging_ = false; class QLabel *dragImage_ = nullptr;
     QTreeWidget *tree_; QList<QToolBar *> bars_; CommandSink sink_;
     QList<QPair<class QAction *, QString>> acts_;
     bool filling_ = false;

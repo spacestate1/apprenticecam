@@ -300,3 +300,18 @@ by the BODY (blend spines etc.).
   6 faces / 12 edges; saved as .mcam and reopened: 450.000000. The written XT read with xt_parse: OFFSET_SURF {owner the face (sense '-'),
   check 'U', true_offset 0, offset -0.0015, scale null} over the B_SURFACE of the sheet face (sense '+'), GEOMETRIC_OWNER {owner the
   OFFSET_SURF, next = previous = itself, shared_geometry the B_SURFACE} - WORM GEAR's layout. `fs_checks`: 20 x 15 x 2 = 600.000000.
+
+## 14. Tolerant edges (2026-12-17, branch solid-edit)
+A Boolean of B-spline bodies can leave an edge that lies on one face but not on the other (TUTORIAL #1 TURNING's main solids, ops 12 - 15: three edges where two tool
+bodies nearly meet, up to 1.45e-5 m off). Parasolid stores the same body with 8 tolerant edges; measured on its XT (nodes 611, 713, 602, 179, 198) with the reference:
+- EDGE: `curve` null, `tolerance` 2.5e-7 .. 1.07e-5 m. Each fin: `curve` = TRIMMED_CURVE (owner the fin, sense '+', point_1 / parm_1 the fin's start, point_2 / parm_2 its
+  forward vertex) over an SP_CURVE (owner the body, `surface` = the fin's own face's, `b_curve` a 2D B_CURVE with no owner and not chained, `original` null,
+  `tolerance_to_original` null; sense '-' when the fin runs against the 2D curve, then parm_2 < parm_1; ref p.21, 46, 50).
+- VERTEX: a tolerance just above its largest edge's (8.36402e-6 for 8.364e-6). An accurate edge at such a vertex has a TRIMMED_CURVE (owner the edge) over its LINE /
+  INTERSECTION (owner the body) (ref p.95). Every shared SP_CURVE / basis curve / surface has a GEOMETRIC_OWNER ring.
+Written the same way for an edge between two B-surfaces that is more than 1e-6 m off one of them (ours: the limit at which our reader refuses an accurate edge; such a body
+was refused before, so no other body is written differently). The tolerance: the largest distance between the two fins' curves, at least 2.5e-7 m. Read back: 88 faces, the
+volume equal to 2.8e-6. Not written: such an edge on a plane / cylinder / cone, a periodic 2D curve, together with offset faces: refused as before.
+**Which bodies get them** (2026-12-17): every solid of the samples that replays was written (1160 bodies: local/test-parts 526, the sample corpus of sld_names_test 634; none refused by the writer);
+only the main solids of the TUTORIAL #1 TURNING parts (all four files, 2017 and X9) have tolerant edges, three each:
+1.45e-5 m off the face -> tolerance 1.73e-5 m; 4.92e-6 -> 8.29e-6; 4.41e-6 -> 1.84e-5 (0.0173, 0.0083, 0.0184 mm). Parasolid's own for the same body: 2.5e-7 .. 1.07e-5 m.

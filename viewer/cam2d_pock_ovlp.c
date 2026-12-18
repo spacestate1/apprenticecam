@@ -77,8 +77,8 @@ static void pk_ov_append_rev(GlList *out, const GlList *tmp) {
     }
 }
 
-/* FUN_1801e8650 for one pocket; rb is modified (turned). 0 + err when Mastercam refuses (warning, no roughing for the pocket). */
-static int pk_ov_loops(Gls *rb, double D, double stepov, double step_pct, double ov_pct, int climb, int in2out, int lead_on, double nctol, GlList *out, char *warn, size_t warnn) {
+/* FUN_1801e8650 for one pocket; rb is modified (turned). 0 + warn when Mastercam refuses (warning, no roughing for the pocket); -1 + err: no map (ours), the op is refused */
+static int pk_ov_loops(Gls *rb, double D, double stepov, double step_pct, double ov_pct, int climb, int in2out, int lead_on, double nctol, GlList *out, char *warn, size_t warnn, char *err, size_t errn) {
     memset(out, 0, sizeof *out);
     double ovl = 0.01 * D * ov_pct;                                                  /* +0x50 = D x 0x1270 %, recompute_tool_dia_dependent_fields l.314927 */
     if (stepov <= ovl) { snprintf(warn, warnn, "The constant overlap spiral tolerance must be less than the stepover. The toolpath will not be created."); return 0; }   /* post_warning 0x964 (mcmillres 2404), l.335938 */
@@ -105,10 +105,10 @@ static int pk_ov_loops(Gls *rb, double D, double stepov, double step_pct, double
     double ymin = 1e38, ymax = -1e38;
     for (RmB *b = blist; b; b = b->next) { if (b->bbox[1] < ymin) ymin = b->bbox[1]; if (ymax < b->bbox[3]) ymax = b->bbox[3]; }   /* +0x28 / +0x38 */
     RmMap base, cur; memset(&base, 0, sizeof base); memset(&cur, 0, sizeof cur);
-    rm_map_init(&base, ymin - R, ymax + R, ovl);
+    if (rm_map_init(&base, ymin - R, ymax + R, ovl)) { snprintf(err, errn, "pocket Constant Overlap Spiral: " RM_MAP_REFUSED, ymin - R, ymax + R, ovl); gll_free(out); free(done); rm_b_free_list(&blist); return -1; }
     double rv = dV3 - ovl; if (rv < 0.0) rv = 0.0;
     rm_verify_bounds(blist, rv, &base);
-    rm_map_copy(&cur, &base);
+    if (rm_map_copy(&cur, &base)) { snprintf(err, errn, "pocket Constant Overlap Spiral: " RM_MAP_REFUSED, ymin - R, ymax + R, ovl); rm_map_free(&base); gll_free(out); free(done); rm_b_free_list(&blist); return -1; }
     GlList tmp = { 0 };
     int sv = 0, fp = 0; double last_a = 0.0; PV lastp_v = pv(0, 0);
     for (int it = 0; it < 100000; it++) {

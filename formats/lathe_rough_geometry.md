@@ -233,6 +233,8 @@ nP / nC = counts of 'P' / 'C' records in the list; list count cnt.
 - s == 1: cnt < 2 -> `filter_by_section_cut`. Else if nP != 0 or nC != 2: if rec 1 is 'P' -> general path (below); else C0 = rec 1, C1 = rec 2, found. Else (nP == 0 and nC == 2): C0 = the first 'C', C1 = the last 'C', found.
 - s > 1 (and the s == 1 general path): cnt < 2, or rec cnt is 'P': `filter_by_section_cut`. Otherwise (rec cnt not 'P'): if the last section (index nsec) is rising and s == nsec - 1, or the last section is not rising and s == nsec: C0 = rec cnt - 1, C1 = rec cnt, found; else `filter_by_section_cut`.
 - found and |C1 - C0| < tol: found = 0. If C1 is 'C' and cc is in computer (and one way): the stock translated by r (S) is intersected with the same height (`find_ctour_hline_inters(S, h, 'S')`) and C1 := the last 'S' hit when that hit lies on the same side of C0 as C1 (x compare); final |C1 - C0| < tol -> found = 0. (zigzag start-side twin: not target.)
+  Ported 2026-12-17 (lathe_rough.c find_cut_points). In RoughOnePass `cutFound = 1` without FindCutPoints is for k == N only; until then the port set it for
+  every pass, also where FindCutPoints finds no cut.
 
 ## 10. RoughOnePass 0x1801f4720 (one way, no tilt; pass k of N; entry height e, cut height c, exit height x; section s)
 1. **Entry record E**: `find_inters_4_boundary(e)`. If s == 1 and cnt > 1 and rec 1 is not 'P': E = rec 1 (found). Else `filter_by_section_entr(s, k == N)`; if not found: if section.max - tol < e and section.max - tol < start-record.y (this+0x230): E = the section start record (found).

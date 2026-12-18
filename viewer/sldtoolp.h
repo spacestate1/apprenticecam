@@ -96,7 +96,7 @@ size_t sldtoolp_write(uint8_t *out, int64_t solid_eptr, int op_id, int ver, cons
    its loop, ps_get_loop_from_edge); id_off = the u64 id, pt_off = the 3 doubles of the entity's box centre. Returns the slot count (up to
    max filled), -1 = does not parse. h: whole (+0x90), kind (+0xf0), link (+0xf4), the base's solid eptr / op id offsets (0 = unknown) */
 typedef struct { size_t id_off, pt_off; int kind, list; } SldTpSlot;   /* list: 0 faces +0x94, 1 edges +0xa8, 2 loop inputs +0xd0, 3 +0xe0 entries */
-typedef struct { int whole, kind, link; size_t eptr_off, opid_off; int body_type, ntypes; size_t types_off; } SldTpHead;   /* + the +0x148 body type, the +0x14c face types (i16 each at types_off; 0 = none) */
+typedef struct { int whole, kind, link; size_t eptr_off, opid_off; int body_type, ntypes; size_t types_off, link_off; } SldTpHead;   /* + the +0x148 body type, the +0x14c face types (i16 each at types_off; 0 = none) */
 int sldtoolp_slots(const uint8_t *body, size_t n, size_t base_n, int V, SldTpSlot *out, int max, SldTpHead *h);
 /* op k of s read as an SldToolPOp whatever its link / kind: 1 = ok, 0 = not type 0x18, -1 = does not parse (err) */
 int sldtoolp_at(const Solid *s, int k, SldToolP *out, char *err);

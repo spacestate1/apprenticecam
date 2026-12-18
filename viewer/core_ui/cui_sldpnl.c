@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_ui.h"
+#include "sld_ops.h"
+int pe_fl_apply_cb(int commit, int (*fill)(SldOp *op, char *why, size_t wn), char *why, size_t wn);   /* cui_pedit.c */
 
 /* 0: the command's selection (select_ents / sld_select_one_solid), 1: the panel, 2: From Surfaces' Add Selection / Reselect All
    (select_ents with the panel suspended, AfxSuspendThisWindow), 3: Thicken's Select Target (sld_select_one_solid, the panel suspended) */
@@ -29,11 +31,12 @@ static int *ls_s, ls_ns, ls_sh[256], ls_nsh;
 static double pv_tol; static int pv_orig, pv_curves, pv_color;
 /* Thicken: SLD_THICKEN_PARAMS app+0x2bf0 (+4 direction, +8 Direction 1, +0x10 Direction 2), the name app+0x61 (64 bytes), the target name */
 static int pt_dir; static double pt_t1, pt_t2; static char pt_name[64], pt_target[64]; static int pt_prev = -1;
+static int pt_edit;                                      /* app+0x20: a stored SldThickenOp is edited (ex_pe_si / ex_pe_op) */
 
 static void msg(const char *cap, const char *t) { if (cui_hooks.message) cui_hooks.message(cap, t); else printf("    MESSAGE: %s\n", t); ex_log("sldpnl: %s", t); }
 int mpp_on(void) { return (mp_mode == MP_STITCH || mp_mode == MP_THICK) && ph == 1; }
 int mpp_blocks_click(void) { return mp_mode == MP_STITCH && ph == 1; }   /* get_event(.., 0x208, ..): panel events and keys only */
-void mpp_reset(void) { ph = 0; reselall = 0; free(ls_s); ls_s = NULL; ls_ns = 0; ls_nsh = 0; pt_prev = -1; lay++; }
+void mpp_reset(void) { ph = 0; reselall = 0; free(ls_s); ls_s = NULL; ls_ns = 0; ls_nsh = 0; pt_prev = -1; if (pt_edit) { pt_edit = 0; ex_pe_si = ex_pe_op = -1; } lay++; }
 
 /* ---- From Surfaces */
 /* FUN_1801d5a20 on the selection: surfaces and sheet solids kept, a closed solid unselected */
@@ -109,6 +112,20 @@ int mpp_thk_pick(int part, int idx) {
     ph = 1; lay++; thk_prompt(); overlay_dirty = 1;
     return idx;
 }
+/* Edit Parameters on a stored SldThickenOp (slot 27 FUN_18028c1f0 -> SolidThickenWithUI 0x18016ae20 with the op: the same app, FUN_18016e0c0 loads
+   P, FUN_180165270 the name; no selection). Its OK: FUN_18016d140 writes the panel's P back (FUN_18016c420 stores it in the statics too; with the
+   op - app+0x20 set - OK-New does not start the command again). 1 = the panel is up */
+int mpp_thk_edit(int si, int k, const char *name, int dir, double t1, double t2) {
+    mp_start(MP_THICK);
+    if (!mp_load_solid(si)) { mp_end(); return 0; }
+    pt_dir = dir; pt_t1 = t1; pt_t2 = t2; snprintf(pt_name, sizeof pt_name, "%s", name); snprintf(pt_target, sizeof pt_target, "%s", "Target face");
+    ex_pe_si = si; ex_pe_op = k; pt_edit = 1; ph = 1; lay++; thk_prompt(); overlay_dirty = 1;
+    return 1;
+}
+static int thk_fill(SldOp *op, char *why, size_t wn) {   /* FUN_18016d140 / FUN_1801650b0: direction, Direction 1 / 2, the name */
+    (void)why; (void)wn; int32_t d = pt_dir; memcpy(op->FP + 4, &d, 4); memcpy(op->FP + 8, &pt_t1, 8); memcpy(op->FP + 0x10, &pt_t2, 8);
+    snprintf(op->name, sizeof op->name, "%s", pt_name); return 1;
+}
 static void thk_validate(const char **e) {   /* SolidsFaceThickenManagerValidator FUN_18021d5a0 / FUN_18021da50 (tol_exref) */
     const char *s = pt_name; while (*s == ' ') s++; const char *t = pt_target; while (*t == ' ') t++;
     e[0] = !*s ? "Name cannot be blank" : NULL;                                                   /* sld 0x7d1 = 2001 (Name) */
@@ -121,6 +138,11 @@ static int thk_valid(void) { const char *e[4]; thk_validate(e); for (int i = 0; 
    in the statics when it was built (+0x130) and posts sld_do_thicken again for OK-New (+0xb0) */
 static void thk_ok(int again) {
     if (!thk_valid()) return;
+    if (pt_edit) {
+        char w[400] = ""; int r = pe_fl_apply_cb(1, thk_fill, w, sizeof w);
+        if (!r) { cui_message("Edit Parameters", "%s", w); return; }   /* ours: the edit stays open with the reason, as the other stored ops */
+        thk_dir = pt_dir; thk_t1 = pt_t1; thk_t2 = pt_t2; mp_end(); return;
+    }
     ph = 0; lay++;
     int made = mp_thk_apply(pt_dir, pt_t1, pt_t2, pt_name);
     if (made) { thk_dir = pt_dir; thk_t1 = pt_t1; thk_t2 = pt_t2; }
@@ -148,6 +170,7 @@ void mpp_button(int code) {
         if (code == MPP_OK) thk_ok(0);
         else if (code == MPP_OKNEW) thk_ok(1);
         else if (code == MPP_CANCEL) { ph = 0; mp_end(); }   /* 0x2be */
+        else if (code == MPP_SELTARGET && pt_edit) return;
         else if (code == MPP_SELTARGET) {                /* 0x321 -> FUN_18016d5c0 */
             pt_prev = mp_cur_solid(); mp_drop_solid(); ph = 3; lay++; thk_prompt(); overlay_dirty = 1;
         } else if (code == MPP_REVERSE) {                /* SolidsFaceThickenManagerViewModel.OnReverseCommand */
@@ -205,7 +228,7 @@ static void src_body(const CuiPanelOps *ops, void *u) {
         ops->radio(u, "_Direction 1", &pt_dir, 0, 1); ops->radio(u, "Di_rection 2", &pt_dir, 1, 1); ops->radio(u, "_Both", &pt_dir, 2, 1);
         if (ops->text) ops->text(u, "_Target:", "thktarget", pt_target, sizeof pt_target, 1);
         err_row(ops, u, e[1]);
-        ops->toggle(u, "Select Target Body", 1, MPP_SELTARGET);
+        ops->toggle(u, "Select Target Body", !pt_edit, MPP_SELTARGET);   /* ours: a stored op keeps its solid (what edit mode does with it is NOT DECODED) */
         ops->end(u);
     }
     if (ops->exp(u, "Thicken")) {

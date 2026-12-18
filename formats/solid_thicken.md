@@ -86,7 +86,7 @@ a function or that data; **NOT DECODED / [inferred] / ours** marked.
     corpus OFFSET_SURFs (RASTER.mcam: check 'U', true_offset 0, scale null, owner = the body) are blend spines, not face surfaces). Refused with
     the writer's message (scene fs_checks).
   - Both (direction 2) is replayed unnamed (section 3) -> refused by the replay.
-  - Edit of the op from the Solids manager (SolidThickenWithUI): NOT PORTED.
+  - Edit of the op from the Solids manager (SolidThickenWithUI): ported 2026-12-17 (solid_history.md 10.12).
 - [changed 2026-12-05, SLN-5: section 6] Op version: the brick op takes the part's version (0x1c for a 2017 file, 0x1a for X9; sld_save_solids' table); a new part (an X9 template)
   gives 0x1a ops even when saved as .mcam - as a solid made in X9 and opened in 2017 (Mastercam 2017 itself would write 0x1c: sld_new_thicken
   passes 0x1c).

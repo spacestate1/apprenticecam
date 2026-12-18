@@ -356,13 +356,18 @@ EcpDialog::EcpDialog(QWidget *parent) : FloatDlg("Edit Common Parameters (Mill/R
     }
     connect(this, &FloatDlg::closeClicked, this, [this] { ecp_cancel(); emit changed(); });   /* the title bar X = Cancel */
     bp_widget_font(this);
+    /* TOOLLIST-W1 (opdlg.cpp toolListShortfall): the tool list 395 and its group (274,243) grow, the right-hand column (x >= 362 du:
+       Rapid Retract ... Ref point, Select library tool / Tool filter, OK / Cancel / Apply / Help) moves with the dialog's right edge */
+    wide_ = new WideLayout; wide_->body = chainDu(this, 0, 0, 531, 383).size();
+    for (const Ctl &k : ctls_) wide_->add(k.w, k.c->id == 395 || (k.c->role == ECR_GROUP && k.c->x == 274) ? WideLayout::GROW : k.c->x >= 362 ? WideLayout::MOVE : WideLayout::STAY);
 }
 void EcpDialog::refresh() {
     filling_ = true;
     if (ops_->count() != F.nops) { ops_->clear(); for (int i = 0; i < F.nops; i++) { char t[200]; ecp_op_row(i, t, sizeof t); ops_->addItem(QString::fromUtf8(t)); } }
     { int idx[4096], nr = ecp_tool_rows(idx, 4096), cols[TM_COLS], w[TM_COLS], nc = ecp_tool_cols(cols, w);
       toolRows_.clear(); toolCols_.clear(); for (int i = 0; i < nr; i++) toolRows_.append(idx[i]); for (int k = 0; k < nc; k++) toolCols_.append(cols[k]);
-      fillToolRows(tools_, 0, idx, nr, ecp_tool, cols, w, nc, &ecp_cs[2]); }
+      fillToolRows(tools_, 0, idx, nr, ecp_tool, cols, w, nc, &ecp_cs[2]);
+      if (!isVisible() || ecp_new) wide_->apply(this, toolListShortfall(tools_, toolCols_, chainDu(this, 0, 0, 238, 0).width())); }   /* TOOLLIST-W1: at each opening */
     for (int i = 0; i < ops_->count(); i++) ops_->item(i)->setSelected(i == ecp_list);
     tools_->setEnabled(ecp_on_toolsel != 0);
     for (const Ctl &k : ctls_) {
@@ -431,6 +436,36 @@ DirtyOpsDialog::DirtyOpsDialog(QWidget *parent) : FloatDlg("Warning: Dirty Opera
 void DirtyOpsDialog::refresh() {
     filling_ = true;
     regen_->setChecked(dop_choice == 0); noregen_->setChecked(dop_choice == 1);
+    filling_ = false;
+}
+
+/* mccoreres dialog 10293 "Assembly Has Changed" (246 x 117 du, tools/pe_dialogs.py; decomp/b12/dlg10293.tsv): the static text (7,5 233x21),
+   buttons 10305 "Update assembly and all operations that use the assembly" (6,26 234x16), 10306 "Create a new assembly" (6,46 206x16),
+   10307 "Cancel assembly changes" (6,66 206x16), OK 1 (163,92 36x18), Help 9 (204,92). TlUpdateAssemblyDlg (mccore ctor FUN_180862680,
+   DDX FUN_180862790, message map 0x180df3f50): a click on 10305 / 10306 / 10307 sets +0x42e0 = 0 / 1 / 2, OnInitDialog checks 10305
+   (BM_SETCHECK), Esc and the close box give 2. Modal (DoModal from AssemblyChangedProcessor FUN_180a449c0); here it holds the edit
+   (ua_pending) and the main window shows it. Help greyed (Mastercam's help file). */
+UpdateAssemblyDialog::UpdateAssemblyDialog(QWidget *parent) : FloatDlg("Assembly Has Changed", parent) {
+    setObjectName("updasm10293");
+    setBodySize(chainDu(this, 0, 0, 246, 117).size());
+    QWidget *b = body();
+    auto *t = new QLabel("The tool and holder in this operation do not match the tool and holder specified for the selected tool number", b);
+    t->setWordWrap(true); t->setAlignment(Qt::AlignLeft | Qt::AlignTop); t->setGeometry(chainDu(this, 7, 5, 233, 21));
+    static const char *const TX[3] = { "Update assembly and all operations that use the assembly", "Create a new assembly", "Cancel assembly changes" };
+    static const int Y[3] = { 26, 46, 66 }, W[3] = { 234, 206, 206 };
+    for (int i = 0; i < 3; i++) {
+        r_[i] = new QRadioButton(TX[i], b); r_[i]->setGeometry(chainDu(this, 6, Y[i], W[i], 16)); r_[i]->setAutoExclusive(false);
+        connect(r_[i], &QRadioButton::clicked, this, [this, i] { if (filling_) return; ua_choice = i; refresh(); });
+    }
+    auto *ok = new QPushButton("OK", b); ok->setGeometry(chainDu(this, 163, 92, 36, 18)); ok->setDefault(true);
+    auto *help = new QPushButton("Help", b); help->setGeometry(chainDu(this, 204, 92, 36, 18)); help->setEnabled(false);
+    connect(ok, &QPushButton::clicked, this, [this] { emit answered(); });
+    connect(this, &FloatDlg::closeClicked, this, [this] { ua_choice = 2; emit answered(); });   /* FUN_1808628b0: 2 */
+    bp_widget_font(this);
+}
+void UpdateAssemblyDialog::refresh() {
+    filling_ = true;
+    for (int i = 0; i < 3; i++) r_[i]->setChecked(ua_choice == i);
     filling_ = false;
 }
 

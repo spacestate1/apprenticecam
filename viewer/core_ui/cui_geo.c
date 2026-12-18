@@ -916,6 +916,7 @@ static void geo_cand_show(void) {
 void geo_point(V3 p) { geo_take(-1, p); }
 
 void geo_end(void) {
+    if (srf_prim_edit_idx == EX_PE_IDX) ex_pe_si = ex_pe_op = -1;
     srf_prim_edit_idx = -1;                               /* Edit Parameters of a Simple primitive ends with the panel (geo_prim_edit) */
     if (bb_on()) bb_abort();                              /* the Bounding Box panel left without its OK: Cancel (cui_bbox.c) */
     if (xf_on()) xf_abort();                              /* a Transform dialog left without OK / Cancel: Cancel (cui_xform.c) */
@@ -1677,19 +1678,19 @@ static void divide_hits(int e0, P2 k0, double *tl, double *tr) {
    (FUN_180049680 / FUN_180049bf0: store_ent per piece, the original deleted), 0 = the piece at the entity's start keeps the record
    (FUN_18004c400 / FUN_18004bca0 mode 1: the original rewritten up to the point; Break Circles: the first piece) */
 static int split_at_keep(int e, const double *t, int n, int keep) {
-    GE g = ent_ge(e), pc[130]; int np = 0; double lo = 0, eps = 1e-9;
+    GE g = ent_ge(e), *pc = malloc(sizeof(GE) * (size_t)(n + 2)); int np = 0; double lo = 0, eps = 1e-9;   /* every piece (130 at most until 2026-12-17: the rest of a circle was lost) */
     int rev = F.ents[e].type == E_ARC && F.ents[e].sw < 0;   /* a clockwise arc's start is the GE's end */
     if (ge_is_circle(&g)) {
-        if (n < 1) return 0;
+        if (n < 1) { free(pc); return 0; }
         double la = 0;                                     /* FUN_180049680 break_at_inters.c:1040-1056: the pieces run t1 -> t -> ... -> t2, the seam stays a break: n hits -> n + 1 arcs (a hit within eps of the seam makes no piece) */
-        for (int k = 0; k <= n && np < 128; k++) { double b = k < n ? t[k] : 1; if (b - la > eps) { pc[np++] = ge_sub(&g, la, b); la = b; } }
-        if (!np) return 0;
-        replace_keep(e, pc, np, keep < 0 ? -1 : 0); return 1;
+        for (int k = 0; k <= n; k++) { double b = k < n ? t[k] : 1; if (b - la > eps) { pc[np++] = ge_sub(&g, la, b); la = b; } }
+        if (!np) { free(pc); return 0; }
+        replace_keep(e, pc, np, keep < 0 ? -1 : 0); free(pc); return 1;
     }
-    for (int k = 0; k < n && np < 128; k++) { if (t[k] <= lo + eps || t[k] >= 1 - eps) continue; pc[np++] = ge_sub(&g, lo, t[k]); lo = t[k]; }
-    if (!np) return 0;
+    for (int k = 0; k < n; k++) { if (t[k] <= lo + eps || t[k] >= 1 - eps) continue; pc[np++] = ge_sub(&g, lo, t[k]); lo = t[k]; }
+    if (!np) { free(pc); return 0; }
     pc[np++] = ge_sub(&g, lo, 1);
-    replace_keep(e, pc, np, keep < 0 ? -1 : rev ? np - 1 : 0); return 1;
+    replace_keep(e, pc, np, keep < 0 ? -1 : rev ? np - 1 : 0); free(pc); return 1;
 }
 static int split_at(int e, const double *t, int n) { return split_at_keep(e, t, n, -1); }
 /* nearest intersection of the carriers of a and b to point k (0 if none) */
@@ -1842,9 +1843,9 @@ static int geo_chain_live(const Chain *c) {
 /* fillet / chamfer every corner of a chain: kind 0 fillet (radius gp.r), 1 chamfer (distance gp.dist) */
 /* create_chain_fillets (decomp/wfacc/mccadutil_kern3.c:3, FUN_18005f380 :1966): for each joint (cur, next) not tangent (check_tangency) - the pick on each curve 1.1 R from the joint (creep_along_ent, clamped to the curve), find_fil_gt(param_8 = 1), trim_ent_to_t, the trimmed curve re-read for the next joint; filters by the corner direction (use_fil_dir / fil_dir). Lines and arcs here (a spline in the chain: find_fil_ent not ported, that joint stays). The re-fillet of the chain's arcs tangent at both ends (the first pass and askrefillet, mccadutil_kern3.c:128-176, :268-400) is NOT PORTED: as answering No there, with a message. */
 static void fillet_chain(const Chain *c) {
-    GE g[512]; int rev[512], n = chain_ges(c, g, rev, 512); Ent M[512];
+    size_t cap = (size_t)c->n + 1; GE *g = malloc(sizeof(GE) * cap), *add = malloc(sizeof(GE) * cap); Ent *M = malloc(sizeof(Ent) * cap); int *rev = malloc(sizeof(int) * cap), n = chain_ges(c, g, rev, c->n);   /* the whole chain (its first 512 entities until 2026-12-17) */
     for (int i = 0; i < n; i++) M[i] = F.ents[c->ent[i]];
-    GE add[512]; int nadd = 0, joints = c->closed ? n : n - 1, ud = gp.dir != 0, fd = gp.dir == 1 ? 0 : 1;   /* uVar5: 2 (all) when +4 = 0, else +4 != 1 (sketcher_fillet_2.c :477-480) */
+    int nadd = 0, joints = c->closed ? n : n - 1, ud = gp.dir != 0, fd = gp.dir == 1 ? 0 : 1;   /* uVar5: 2 (all) when +4 = 0, else +4 != 1 (sketcher_fillet_2.c :477-480) */
     for (int j = 0; j < joints; j++) {
         int a = j, b = (j + 1) % n;
         if ((M[a].type != E_LINE && M[a].type != E_ARC) || (M[b].type != E_LINE && M[b].type != E_ARC)) continue;
@@ -1865,16 +1866,17 @@ static void fillet_chain(const Chain *c) {
           if (p < 0 || q < 0) continue; P2 d0 = tr_dir(&g[p], rev[p], 1), s0 = tr_dir(&g[i], rev[i], 0), d1 = tr_dir(&g[i], rev[i], 1), s1 = tr_dir(&g[q], rev[q], 0);
           if (fabs(d0.x * s0.x + d0.y * s0.y) > 0.99985 && fabs(d1.x * s1.x + d1.y * s1.y) > 0.99985 && !(F.ents[c->ent[p]].type == E_ARC && F.ents[c->ent[p]].r < F.ents[c->ent[i]].r) && !(F.ents[c->ent[q]].type == E_ARC && F.ents[c->ent[q]].r < F.ents[c->ent[i]].r)) nrf++; }
       if (nrf) geo_msg("Fillet Chains: %d tangent arc(s) kept: the re-fillet (askrefillet) is NOT PORTED", nrf); }
-    if (!nadd) return;
+    if (!nadd) goto out;
     if (gp.trim) { add_ge_keep0 = 1; for (int i = 0; i < n; i++) { GE q = mc_ge(&M[i]); replace_ent(c->ent[i], &q, 1); } add_ge_keep0 = 0; }   /* FUN_18005f380 :2151-2169: replace_ent with no length test (a line used up keeps its zero-length record) */
     geo_live_marked = 1;
     for (int i = 0; i < nadd; i++) geo_live_mark(add_ge(&add[i]));
     doc_dirty = 1;
+out: free(g); free(add); free(M); free(rev);
 }
 static void corner_chain(const Chain *c, int kind) {
     if (kind == 0) { fillet_chain(c); return; }
-    GE g[512]; int rev[512], n = chain_ges(c, g, rev, 512);
-    double lo[512], hi[512]; GE add[512]; int nadd = 0, done = 0;
+    size_t cap = (size_t)c->n + 1; GE *g = malloc(sizeof(GE) * cap), *add = malloc(sizeof(GE) * cap); int *rev = malloc(sizeof(int) * cap), n = chain_ges(c, g, rev, c->n);
+    double *lo = malloc(sizeof(double) * cap), *hi = malloc(sizeof(double) * cap); int nadd = 0, done = 0;
     for (int i = 0; i < n; i++) { lo[i] = 0; hi[i] = 1; }
     int joints = c->closed ? n : n - 1;
     for (int j = 0; j < joints; j++) {
@@ -1906,13 +1908,14 @@ static void corner_chain(const Chain *c, int kind) {
             add[nadd++] = ge_line(pa, pb, g[a].z); done++;
         }
     }
-    if (!done) { cam_msg[0] = 0; return; }
+    if (!done) { cam_msg[0] = 0; goto out; }
     /* inside the caller's mod_begin / mod_end: every chain of the list in one undo step (the worker's one
        UndoTransStart, FUN_18027d7d0 / FUN_1802114b0) */
     for (int i = 0; i < n; i++) if (lo[i] > 1e-12 || hi[i] < 1 - 1e-12) { GE p = ge_sub(&g[i], lo[i], hi[i]); replace_ent(c->ent[i], &p, 1); }
     geo_live_marked = 1;                               /* the live result: the fillets / chamfers, not the trimmed pieces */
     for (int k = 0; k < nadd; k++) geo_live_mark(add_ge(&add[k]));
     cam_msg[0] = 0;
+out: free(g); free(add); free(rev); free(lo); free(hi);
 }
 
 /* Offset Chains: FUN_18001bc50 -> FUN_18001c220 (decomp/mccad_cmds/do_xform_offset_ctour.c:1299) per chain and side: chain_to_pock_bound, set_min_fil_angle(corners - 1), then for copy k = 1 ..
@@ -3339,20 +3342,22 @@ void geo_apply(void) {
         int *with = l, nw = n, *all = NULL;
         if (geo_cmd == G_BREAKPTS) { nw = sel_list(&all, 1); with = all; }   /* points anywhere break the selected entities */
         mod_begin();
-        int n0 = n;
+        int n0 = n, tcap = 2 * nw + 2;   /* at most two hits with each curve (cuts_on) */
+        if (geo_cmd == G_BRKCIRC && gp.n > tcap) tcap = gp.n;
+        double *t = malloc(sizeof(double) * (size_t)tcap);
         double **px_t = NULL; int *px_n = NULL;
         if (geo_cmd == G_BREAKX) {           /* break_at_inters: every intersection recorded first (FUN_1800492d0), then
                                                 all curves broken (FUN_180049680) - breaking as we go hides the originals */
-            px_t = malloc(sizeof(double *) * n0); px_n = calloc(n0, sizeof(int));
+            px_t = calloc(n0, sizeof(double *)); px_n = calloc(n0, sizeof(int));
             for (int i = 0; i < n0; i++) { int e = l[i]; if (!F.ents[e].type || F.ents[e].type == E_POINT) continue;
-                px_t[i] = malloc(sizeof(double) * 256); px_n[i] = cuts_on(e, with, nw, px_t[i], 256); }
+                px_n[i] = cuts_on(e, with, nw, t, tcap); px_t[i] = malloc(sizeof(double) * (size_t)(px_n[i] + 1)); memcpy(px_t[i], t, sizeof(double) * (size_t)px_n[i]); }
         }
         for (int i = 0; i < n0; i++) {
             int e = l[i]; if (!F.ents[e].type || F.ents[e].type == E_POINT) continue;
-            GE g = ent_ge(e); double t[256]; int nt = 0;
+            GE g = ent_ge(e); int nt = 0;
             if (geo_cmd == G_BREAKX) { nt = px_n[i]; if (nt) memcpy(t, px_t[i], nt * sizeof(double)); }
             else if (geo_cmd == G_BREAKPTS) { const Ent *E_ = &F.ents[e]; double tl_ = mc_systol.tol;   /* FUN_18004f9f0 param_7 1 (BreakAtPoints.c:237-404): no break within tol of an end; FUN_18004fec0 / FUN_18004f180: on the curve within tol, t inside [tol, 1 - tol] */
-                for (int j = 0; j < nw; j++) if (F.ents[with[j]].type == E_POINT && nt < 256) { V3 P_ = F.ents[with[j]].a; if (d3v(P_, E_->a) < tl_ || d3v(P_, E_->b) < tl_ || !ge_on(&g, xy(P_), tl_)) continue;
+                for (int j = 0; j < nw; j++) if (F.ents[with[j]].type == E_POINT && nt < tcap) { V3 P_ = F.ents[with[j]].a; if (d3v(P_, E_->a) < tl_ || d3v(P_, E_->b) < tl_ || !ge_on(&g, xy(P_), tl_)) continue;
                     double q_ = ge_param(&g, xy(P_)), z_ = E_->type == E_LINE ? E_->a.z + (E_->b.z - E_->a.z) * q_ : E_->c.z; if (fabs(P_.z - z_) > tl_ || q_ < tl_ || 1 - tl_ < q_) continue; t[nt++] = q_; }
                 qsort(t, nt, sizeof(double), dcmp_ui); }
             else if (geo_cmd == G_BRKCIRC) { if (F.ents[e].type != E_ARC || !(fabs(fabs(F.ents[e].sw) - 2 * M_PI) < 1e-5)) continue;   /* break_circles.c:82 */ int pcs = gp.n < 2 ? 2 : gp.n; for (int k = 0; k < pcs; k++) t[nt++] = (double)k / pcs; }
@@ -3363,7 +3368,7 @@ void geo_apply(void) {
             if (nt && split_at_keep(e, t, nt, geo_cmd == G_BRKCIRC ? 0 : -1)) done++;   /* break_circles: the circle becomes the first piece */
         }
         if (geo_cmd == G_PROJECT) for (int i = 0; i < n0; i++) { int e = l[i]; if (F.ents[e].type == E_POINT) { GE g = ent_ge(e); g.z = gp.z; add_ge_lc(&g, F.ents[e].level, F.ents[e].color); if (gp.move) mod_del(e); done++; } }
-        if (px_t) { for (int i = 0; i < n0; i++) free(px_t[i]); free(px_t); free(px_n); }
+        free(t); if (px_t) { for (int i = 0; i < n0; i++) free(px_t[i]); free(px_t); free(px_n); }
         free(all); mod_end(); break; }
     case G_CLOSEARC:                                     /* close_arc.c:61 select_ents mask 4, :70-89 last first: sweep < 2pi -> +2pi (<= 0: -2pi), start kept, replace_ent */
         mod_begin();
@@ -4217,11 +4222,10 @@ static void geo_let_apply(void) {
    the panel loop in modify mode with the op's values (sizes, angles; the cone in Top radius mode when the top radius > tol), its origin as the base
    point and its frame; a new base point may be picked; OK rebuilds the op (FUN_18000abf0 writes the values back). The block's anchor is its
    centre (the origin is the base face's centre). Not decoded: what else modify mode changes in the panels (their enables) - shown as in create mode */
-void geo_prim_edit(int fi) {
-    if (fi < 0 || fi >= nfeats || feats[fi].prim < 100 || feats[fi].prim > 104) return;
+static int prim_edit_open(int kind, const double *pv) {
     static const char *const NM[5] = { "Block", "Cylinder", "Sphere", "Cone", "Torus" };
-    const double *pv = feats[fi].pv, *d = pv + 9; int kind = feats[fi].prim - 100;
-    if (!geo_start(NM[kind])) return;
+    const double *d = pv + 9;
+    if (!geo_start(NM[kind])) return 0;
     geo_set_solid(1);
     if (kind == 0) { gp.v_len = d[0]; gp.v_w = d[1]; gp.v_h = d[2]; gp.rot = 0; gp.mode = 5; gp.dir = 0; }
     else if (kind == 1) { gp.v_r = d[0]; gp.v_h = d[1]; gp.sa = d[2]; gp.ea = d[3]; gp.dir = 0; }
@@ -4231,14 +4235,25 @@ void geo_prim_edit(int fi) {
     double C[3] = { pv[4] * pv[8] - pv[5] * pv[7], pv[5] * pv[6] - pv[3] * pv[8], pv[3] * pv[7] - pv[4] * pv[6] };
     if (pv[14] < 0) for (int k = 0; k < 3; k++) C[k] = -C[k];
     memcpy(srf_prim_ovr, pv + 3, 24); memcpy(srf_prim_ovr + 3, pv + 6, 24); memcpy(srf_prim_ovr + 6, C, 24);
-    srf_prim_ovr_axis = gp.cmode; srf_prim_edit_idx = fi; srf_prim_edit_base.x = pv[0]; srf_prim_edit_base.y = pv[1]; srf_prim_edit_base.z = pv[2];
-    overlay_dirty = 1;
+    srf_prim_ovr_axis = gp.cmode; srf_prim_edit_base.x = pv[0]; srf_prim_edit_base.y = pv[1]; srf_prim_edit_base.z = pv[2];
+    return 1;
+}
+void geo_prim_edit(int fi) {
+    if (fi < 0 || fi >= nfeats || feats[fi].prim < 100 || feats[fi].prim > 104) return;
+    if (!prim_edit_open(feats[fi].prim - 100, feats[fi].pv)) return;
+    srf_prim_edit_idx = fi; overlay_dirty = 1;
+}
+/* the same on a stored SldPrimitiveOp of part solid SI (FUN_1802878a0 hands sld_modify_primitive the op's own P): OK -> pe_prim_apply */
+int geo_prim_edit_op(int si, int k, int kind, const double pv[16]) {
+    if (kind < 0 || kind > 4 || !prim_edit_open(kind, pv)) return 0;
+    ex_pe_si = si; ex_pe_op = k; srf_prim_edit_idx = EX_PE_IDX; overlay_dirty = 1; return 1;
 }
 void geo_panel_button(int code) {
     if (ds_running()) return;
     if (srf_prim_edit_idx >= 0 && geo_cmd >= G_SBLOCK && geo_cmd <= G_STOR) {   /* Edit Parameters: OK rebuilds the op from the panel, Cancel leaves it */
-        if (code == 0 || code == 1) { geo_reset_picks(); geo_pick[0] = srf_prim_edit_base; geo_pick_ac[0] = 1; geo_npick = 1; geo_rebuilding = 1; geo_run(); geo_rebuilding = 0; geo_reset_picks(); }
-        srf_prim_edit_idx = -1; srf_prim_ovr_axis = -1; geo_end(); return;
+        if (code == 0 || code == 1) { geo_reset_picks(); geo_pick[0] = srf_prim_edit_base; geo_pick_ac[0] = 1; geo_npick = 1; geo_rebuilding = 1; srf_prim_pe_fail = 1; geo_run(); geo_rebuilding = 0; geo_reset_picks();
+                                        if (srf_prim_edit_idx == EX_PE_IDX && srf_prim_pe_fail) return; }   /* a stored op's refused edit stays open (the message said why), as the other stored ops */
+        srf_prim_ovr_axis = -1; geo_end(); return;       /* (geo_end resets the edited op) */
     }                           /* AfxSuspendThisWindow while dyno_surf runs (FUN_180282390) */
     if ((geo_cmd == G_CDYN || geo_cmd == G_CCONST || geo_cmd == G_CFLOW) && (code == 0 || code == 1)) cd_built = 0;
     if (geo_cmd == G_CEDGE1 && (code == 0 || code == 1)) ce_prompt1 = ce_ba_on = 0;

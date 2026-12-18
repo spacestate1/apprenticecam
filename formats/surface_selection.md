@@ -883,7 +883,7 @@ ops (kinds 0, 0x34, 0x13 - 0x18, 0x1f, 0x2d, 0x2e, 0x33, ...); every 0x2d / 0x33
 are copied into the result (op = OCS_FOREIGN_OP - op index - OCS_FOREIGN_TOOL x tool, so a record's content - kind, the TOOL solid's op id,
 refs - stays comparable); named_boolean in Boolean mode names the tool entities 0x3d / 0x3e / 0x43 / 0x44 (ref2 = VAL the tool's eptr) and
 writes no n2; a stored ref1 that names another solid's record is read through that tool's replay (sig_entry). Refused: a tool solid that does
-not replay, a tool made by another Boolean, a second Boolean op in one history (the record copies number the tools of one op).
+not replay, a tool made by another Boolean. (A second Boolean op in one history: refused until 2026-12-17, replayed since - solid_history.md 10.13.)
 **Not decoded:** which entity survives a merge (7.14) and Parasolid's tag order (FUN_18004b550's choice), as for the Cut / Boss.
 **Not changed:** the Solids > Boolean command (ocs_boolean) and its save keep their ASSUMED names (tools 0x34 / 0x18, solid_boolean_save.md 2):
 the decoded kinds above refer to another solid's records, which the save does not write yet - a follow-up (TODO.md). **Done 2026-11-30 (SLD-N5,

@@ -68,6 +68,8 @@ extern int mp_buf_text_out(MpRun *r, int b) __attribute__((weak));
 /* fclose("name.ext"): close the NC / sub / aux / ext / lcc stream whose snameXX$+sextXX$ matches (which: 0 nc, 1 sub,
    2 aux, 3 ext, 4 lcc). return 1 closed */
 extern int mp_out_close_stream(MpRun *r, int which) __attribute__((weak));
+/* remove("file") of a sub / aux / ext / lcc stream of this run: -1 not one */
+extern int mp_out_remove_stream(MpRun *r, const char *path) __attribute__((weak));
 /* CPostOutput +0x1c0: the end-of-line string appended by AppendEndOfBlock @1800d9660 */
 extern const char *mp_out_eol(MpRun *r) __attribute__((weak));
 
@@ -793,9 +795,34 @@ static void prm_free(PrmSet *p) { for (int i = 0; i < p->n; i++) free(p->val[i])
 
 static void h_fprm(Fn *f)
 {
-    /* GetStandardFprmMethod() is never true in mcpost (CPostComponents +0xe0 is 0 from the constructor and only
-       SetStandardFprmMethod(0) is called - CPostNciPreProcess::wrtt @1800cd4b0): the table / source path is the one used */
+    /* CPostFormulaSolver fprm (mcpost_parse.c l.26606-26660) */
     if (!tgt_real(f)) { bad(f, 0x80000); return; }
+    if (f->r->std_fprm) {
+        /* GetStandardFprmMethod (CPostComponents +0xe0, set around pparameter$ / pmachineinfo$ / pwrttparam$ by
+           SetStandardFprmMethod: ReadLoopParameterOutput @1801066a0, ReadOpInfoLoop @180124640, ReadCDInfoLoop
+           @180122b90, wrtt @1800cd4b0): CPostMath::TableParameter @1800c1960 (table A, prmcode$, sparameter$).
+           No table: 0. An empty table: 0 (flag 0x20000). Each row whose code is prmcode$: a string row takes
+           sparameter$, a number row its sscanf "%lf" (none: flag 0x40000, result 0); the prv_ row (0x321, +0x18) is
+           not kept by the parser. Otherwise 1. */
+        int tbl = ms_int(gv(f, A(f, 0), 0));
+        const MpPrmtbl *t = NULL;
+        for (int i = 0; i < f->r->p->nprmtbls; i++) if (f->r->p->prmtbls[i].num == tbl) { t = &f->r->p->prmtbls[i]; break; }
+        if (!t) { r_num(f, 0.0); return; }
+        if (t->n <= 0) { f->st |= 0x20000; r_num(f, 0.0); return; }
+        int pi = mp_var_find(f->r, "prmcode$"), si = mp_find_str_p(f->r->p, "sparameter$");
+        int code = pi >= 0 ? (int)f->r->vars[pi].v[0] : 0;
+        const char *sp = si >= 0 && si < f->r->nstrs && f->r->strs[si].val ? f->r->strs[si].val : "";
+        for (int i = 0; i < t->n; i++) {
+            if (t->code[i] != code) continue;
+            if (t->isstr[i]) mp_set_strv(f->r, t->var[i], sp);
+            else {
+                double v;
+                if (sscanf(sp, "%lf", &v) != 1) { f->st |= 0x40000; r_num(f, 0.0); return; }
+                if (t->var[i] >= 0 && t->var[i] < f->r->nvars) f->r->vars[t->var[i]].v[0] = v;
+            }
+        }
+        r_num(f, 1.0); return;
+    }
     int tbl = ms_int(gv(f, A(f, 0), 0)), src = ms_int(gv(f, A(f, 1), 0));
     long extra = f->n > 2 ? (long)gv(f, A(f, 2), 0) : 0;
     const MpPrmtbl *t = NULL;
@@ -1689,7 +1716,12 @@ static void h_file(Fn *f)
     MpRun *r = f->r;
     if (!tgt_real(f)) { bad(f, 0x80000); return; }
     if (!strcmp(nm, "rename")) { rename(gs(f, A(f, 0)), gs(f, A(f, 1))); r_num(f, 1.0); return; }
-    if (!strcmp(nm, "remove")) { r_num(f, remove(gs(f, A(f, 0))) == 0 ? 1.0 : 0.0); return; }
+    if (!strcmp(nm, "remove")) {
+        /* a sub / aux / ext / lcc file of this run (mp_out.c: kept in memory, never on disk) is dropped there */
+        int k = mp_out_remove_stream ? mp_out_remove_stream(r, gs(f, A(f, 0))) : -1;
+        if (k >= 0) { r_num(f, (double)k); return; }
+        r_num(f, remove(gs(f, A(f, 0))) == 0 ? 1.0 : 0.0); return;
+    }
     if (!strcmp(nm, "fexist")) { FILE *fp = fopen(gs(f, A(f, 0)), "r"); if (fp) fclose(fp); r_num(f, fp ? 1.0 : 0.0); return; }
     if (!strcmp(nm, "fclose")) {
         /* the operator slot labelled op_directory in the decompile (slot 0x1802e700c) */

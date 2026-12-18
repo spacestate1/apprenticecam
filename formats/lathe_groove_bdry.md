@@ -46,6 +46,10 @@ AngleValid(exitAngle); End.
 
 AdjustCtourRec: the op +0x888 extensions need one of the lead block's four flags (op +0x14b0 / +0x14f8 / +0x1550 / +0x1598 for the groove: refused
 when set, as before); then the bdry lines: bdryEntryAng >= 0 && |Lgth| >= tol -> AddLineToCtourRec(Lgth, Ang, entry), the exit alike.
+2026-12-17 (lathe_appbdry.c `lab_adjust_ctour_ee`): the op's own extensions are ported. Lead block at P (0x11e8 finish, 0x1218 rough, 0x11e8 canned
+rough), entry vec P, exit vec P + 0xa0, only with op +0x888: +0x48 on -> the end point moved along the contour's tangent by +0x40 (calc_ext_pt;
+negative: ShortenCtourRec); then the lines in the order bdry entry, the entry vec's own (+0x90 on, +0x80 length > tol, +0x88 angle), the exit vec's
+own, bdry exit. Checked: TUTORIAL #1 op 3 (exit +0.05), tien ids 7 / 12 (exit +2).
 AddLineToCtourRec: n < 2 -> nothing; Q = (entry ? rec 1 : rec n) + L (cos a, sin a); d = 1e30, and when the neighbour record (entry: rec 2; exit:
 rec n) is a line d = dist_pt_l(the end point, the line Q -> (entry: rec 2 / exit: rec n - 1)); d > tol -> one record more; exit: rec n = Q 'L';
 entry: rec 1 = Q 'L', followed by the old records from index (d <= tol ? 2 : 1). dist_pt_l mccore 0x1804b32a0 (decomp/mdef_bdry_core.c): a line
@@ -79,7 +83,7 @@ PORTED). The view origin stand-ins (--rp 0x788:0, LATHE_GROOVE_TEST_ORIGIN0) are
   second; only that point meets the ignore-the-ends tests.
 - wr_contour_groove_finish 0x1801d0e00: an arc record -> wr_arc_move(point, centre, the finish feed, direction).
 - TestPointWRTCtour 0x1801cdc50: polygon 0x18 through BOUNDARYCLASS::CtourRecsToBdryEnts (arcs: PtsTo2DArc); fewer than 3 records -> -1.
-- add_rapid_pts 0x1800be1a0 with components: CalcRapidPts (lathe_rapid.c, CalcRapidPtsOdId; RhLh refused); -1 -> FUN_1801147c0 (NOT DECODED,
+- add_rapid_pts 0x1800be1a0 with components: CalcRapidPts (lathe_rapid.c, CalcRapidPtsOdId / RhLh); -1 -> FUN_1801147c0 (NOT DECODED,
   refused); 1 / 2 points written as G0. Needs LATHEPROJECTCLASS::OpType for the groove opcodes 0x3e / 0x44 / 0xd0 / 0xd4 (op +0x11f0) and 0xe0 /
   0xe1 (op +0x11d8): OpTypeFromGrooveAngle 0x18010fdf0 (outside (-135, -45) by tol: [45, 135] -> TopTurret == 0; else p1: (-45, 45) -> 2, else 3;
   !p1: top -> Orient(0, 1, 0) in {1, 2, 5, 6} ? 0 : 1, bottom the opposite; inside: TopTurret != 0), and GetPlungeDirection 0x1800bcb30's groove

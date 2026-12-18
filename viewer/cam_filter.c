@@ -516,10 +516,7 @@ static int ff_params(const McamFile *f, const CamParams *p, FFilt *F) {
        below); before, a stored op was filtered only after an edit of the page or with MCAM_ARC_FILTER=1 (that switch is now
        unnecessary and ignored). No user op has 0x33a on (205 / 205, formats/opdlg_port_audit.md 14), so their output is unchanged. */
     uint8_t rec[0x1200]; memset(rec, 0, sizeof rec);
-    const Op *fo = NULL;
-    if (p->file_op_id > 0) for (int i = 0; i < f->nops; i++) if (f->ops[i].id == p->file_op_id && f->ops[i].raw) { fo = &f->ops[i]; break; }
-    if (fo) memcpy(rec, fo->raw, fo->raw_n < sizeof rec ? fo->raw_n : sizeof rec);
-    else { uint32_t dn = 0; const uint8_t *dr = cam_default_op_record(p->type, mcam_is_metric(f), &dn); if (dr) memcpy(rec, dr, dn < sizeof rec ? dn : sizeof rec); }
+    { uint32_t dn = 0; int st; const uint8_t *dr = cam_op_base_record(f, p, &dn, &st); if (dr) memcpy(rec, dr, dn < sizeof rec ? dn : sizeof rec); }
     for (int k = 0; k < p->nrpatch; k++) {
         int o = p->rpatch[k].off, n = p->rpatch[k].n;
         if (!p->rpatch[k].height && ff_patch_off(o) && o + n <= (int)sizeof rec) memcpy(rec + o, p->rpatch[k].v, n);

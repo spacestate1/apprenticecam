@@ -514,6 +514,18 @@ static int do_retract_move(G *g, V pos, const LtcCt *c2, double top, int first, 
     *prev = R; *have = 1;
     return 1;
 }
+/* make_one_cut's split before a move to TO (view frame) that the tool makes inside a component: when the previous NC point (prev_nc_pt) is farther than
+   prm +0x28 (+ tol), a move at the retract feed / rapid to BASE + prm +0x28 towards it. BASE = TO for the move above the plunge; for the plunge's own
+   start the code adds the vector to the point before (local_128, 0x1800800ea: -0x80(%rbp), not the target at -0x70(%rbp)) - kept as it is */
+static int clearance_split(G *g, V to, V base) {
+    double c = rdd(g->P, 0x28);
+    if (!g->w.have_prev) FAIL("Lathe Groove: make_one_cut's split at the clearance distance without a previous NC point: NOT DECODED");
+    double dx = g->w.prev.x - to.x, dy = g->w.prev.y - to.y, d = sqrt(dx * dx + dy * dy);
+    if (!(c + g->tol < d)) return 1;
+    V q = { dx / d * c + base.x, dy / d * c + base.y };
+    q = rotp(q, -g->a);                                      /* (wr turns it back) */
+    return g->O[0x11c0] ? wr(g, -1, q, 0) : wr(g, 1, q, retract_feed(g));
+}
 /* CLGrooveTp::make_one_cut 0x18007f860 */
 static int make_one_cut(G *g, double dy, V outer, V floor_, int peck, const LtcCt *c1, const LtcCt *c2, double top, double dirv,
                         V *prev, int *have, int rapid, int first, double *retx) {
@@ -530,15 +542,19 @@ static int make_one_cut(G *g, double dy, V outer, V floor_, int peck, const LtcC
                 if (*have) {
                     B = prev->x < A.x ? (V){ A.x, prev->y } : (V){ prev->x, A.y }; bset = 1;
                     int k = touches(g, B); if (g->bad) return 0;
-                    if (k != -2) FAIL("Lathe Groove: the move to the next plunge touches component polygon %d: make_one_cut's split at the clearance distance (prev_nc_pt) is NOT PORTED", k);
-                    if (!(O[0x11c0] == 0 ? wr(g, 1, B, retract_feed(g)) : wr(g, -1, B, 0))) return 0;
+                    if (k == -2) { if (!(O[0x11c0] == 0 ? wr(g, 1, B, retract_feed(g)) : wr(g, -1, B, 0))) return 0; }
+                    else {                                   /* the tool in a component at B: the retract feed / rapid only to prm +0x28 before B, then the op's feed */
+                        V Bv = rotp(B, g->a);
+                        if (!clearance_split(g, Bv, Bv) || !wr(g, 1, B, rdd(O, 0x310))) return 0;
+                    }
                 }
                 V Ap = rotp(A, g->a), Bp = bset ? rotp(B, g->a) : (V){ 0, 0 };
                 double d = hypot(Bp.y - Ap.y, Bp.x - Ap.x);
                 if (g->tol <= d && d != g->tol) {
                     int k = touches(g, A); if (g->bad) return 0;
-                    if (k != -2) FAIL("Lathe Groove: the approach touches component polygon %d: make_one_cut's split at the clearance distance (prev_nc_pt) is NOT PORTED", k);
-                    if (!(O[0x11c0] ? wr(g, -1, A, 0) : wr(g, 1, A, retract_feed(g)))) return 0;
+                    int kb = k == -2 ? -2 : touches(g, B); if (g->bad) return 0;
+                    if (k == -2 || kb == -2) { if (!(O[0x11c0] ? wr(g, -1, A, 0) : wr(g, 1, A, retract_feed(g)))) return 0; }
+                    else if (!clearance_split(g, Ap, Bp) || !wr(g, 1, A, rdd(O, 0x310))) return 0;
                 }
             }
         } else if (!wr(g, 0, A, 0)) return 0;
@@ -699,21 +715,21 @@ static int groove_plunge_dir(G *g) {
 }
 /* CLNciFmt::add_rapid_from_prev_pt 0x1800bdc90 -> add_rapid_pts 0x1800be1a0 -> TOOLPATHOPCLASS::CalcRapidPts 0x1801d8dd0: with no components,
    BreakRapidMove's corner (a G0), the caller then writes the G0 to the target (view-frame point Tp) */
-static int add_rapid_from_prev(G *g, V Tp) {
+static int add_rapid_from_prev(G *g, V *T, int *picked) {
+    V Tp = *T; *picked = 0;
     if (!g->w.have_prev) FAIL("Lathe Groove: a finish pass with no previous NCI point (add_rapid_from_prev_pt's start-of-operation branch) is NOT PORTED here");
     if (g->in->touch_err) FAIL("Lathe Groove: the rapid to a finish pass (CalcRapidPts) needs the machine group's components: %s", g->in->touch_err);
     V f = { g->w.prev.x, g->w.prev.y }; double t1b8 = g->in->metric ? 0.001 : 1e-4;
     if (g->in->touch) {
-        /* components defined: add_rapid_pts -> CalcRapidPts (lathe_rapid.c CalcRapidPtsOdId; RhLh refused there); n == -1 -> FUN_1801147c0
-           (NOT DECODED); n > 0 / n > 1: gr_lin_move G0 to out1 / out2 (flag 0x200). UNVERIFIED: no stored groove with components and a
+        /* components defined: add_rapid_pts with its question when no rapid clears the parts (lathe_rapid.c lathe_touch_rapid_pts):
+           gr_lin_move G0 to each point (flag 0x200). UNVERIFIED: no stored groove with components and a
            non-grooving tool (a grooving tool's outline, MakeGroovingToolGeo, is NOT PORTED) */
         if (!g->in->rapid) FAIL("Lathe Groove: the rapid to a finish pass with components: CalcRapidPts not available");
-        double o[2][2]; char e3[300];
-        int n = g->in->rapid(g->in->tctx, f.x, f.y, Tp.x, Tp.y, o, e3, sizeof e3);
+        double o[3][2]; char e3[300];
+        int n = g->in->rapid(g->in->tctx, f.x, f.y, &T->x, &T->y, o, picked, e3, sizeof e3);
         if (n == -3) FAIL("Lathe Groove: %s", e3);
-        if (n == -1) FAIL("Lathe Groove: the rapid to a finish pass found no clear corner (CalcRapidPts -1): add_rapid_pts' FUN_1801147c0 detour NOT DECODED");
-        if (n > 0) lnw_wr_lin(&g->w, 0, (P2){ o[0][0], o[0][1] }, 0, 0);
-        if (n > 1) lnw_wr_lin(&g->w, 0, (P2){ o[1][0], o[1][1] }, 0, 0);
+        if (n == -4) FAIL("Lathe Groove: %s", e3);   /* Quit Toolpath: "stopped: " and the question */
+        for (int i = 0; i < n; i++) lnw_wr_lin(&g->w, 0, (P2){ o[i][0], o[i][1] }, 0, 0);
         return 1;
     }
     if (fabs(f.y - Tp.y) < fabs(g->tol) || fabs(f.x - Tp.x) < fabs(g->tol) || (fabs(f.x - Tp.x) <= t1b8 && fabs(f.y - Tp.y) <= t1b8) || fabs(f.x - Tp.x) < fabs(t1b8 * 2.0)) return 1;
@@ -745,9 +761,15 @@ static int enter_contour(G *g, const LtcCt *c, int side, const uint8_t *ee) {
     V t; if (!calc_tan_vector(g, c, 1, &t)) return 0;
     int s4 = 0, rapid = 1; V Q = p0;
     if (bvec && ee[0x38]) { V v; s4 = calc_manual_ee_vector(g, t, side, ee, 1, &v); if (s4) Q = (V){ p0.x - v.x, p0.y - v.y }; rapid = ee[0x49]; }
-    if (!add_rapid_from_prev(g, s4 ? Q : p0)) return 0;
+    V at = s4 ? Q : p0; int picked = 0;                   /* (a copy, as Mastercam's: a target replaced by the question is not used here) */
+    if (!add_rapid_from_prev(g, &at, &picked)) return 0;
     double feed = ee[0x58] == 'S' ? rdd(O, 0x310) : (ee[0x58] == 'R' ? -fabs(rdd(ee, 0x50)) : fabs(rdd(ee, 0x50)));
     if (ee[0x58] == 'S' && O[0x32e]) FAIL("Lathe Groove: a surface-speed finish feed (op +0x32e) is NOT DECODED");
+    if (picked) {                                         /* fmt +0x293e = 1 (a picked point was written): feed moves on to the contour */
+        double pf = bvec ? feed : rdd(O, 0x310);
+        if (s4 && !wrv(g, 1, Q, pf)) return 0;
+        return wrv(g, s4 && rapid && !ee[0x59] ? -1 : 1, p0, pf);   /* the second move is not changed by the pick (wr_lin_move resets +0x293e) */
+    }
     if (s4 == 0) return wrv(g, 0, p0, 0);   /* fmt +0x293e = 0xffff -> the call's gcode 0 (formats/lathe_rough_passes.md 7.1) */
     if (!wrv(g, 0, Q, 0)) return 0;
     return wrv(g, rapid && !ee[0x59] ? -1 : 1, p0, feed);
@@ -1060,7 +1082,7 @@ int lathe_groove_gen(const LgrIn *in, LfinMove **out, int *nout, char *err, size
     if (B[3] != 0 || B[4] != 0 || fabs(B[5]) != 1) REF("Lathe Groove: a tool plane whose Y axis is not the view's normal (XY_to_lathe would give a lathe Y): NOT PORTED");
     if (!in->e || in->ne < 1) REF("Lathe Groove: the operation has no groove chain");
     g->tol = in->tol; g->t228 = rd16(O, 0x135a);
-    g->w.tol = in->tol; g->w.rec = R; g->w.dir = 0; g->w.ttype = rd16(O, 0x4b8);
+    g->w.cut = in->cut; g->w.cctx = in->tctx; g->w.tol = in->tol; g->w.rec = R; g->w.dir = 0; g->w.ttype = rd16(O, 0x4b8);
     double r = rdd(O, 0x4c0), a = g->a;
     char e1[300];
     /* bnci_plunge_rough_single 0x180079df0: op +0xb68 -> GrvOuterBdryCtour(op id, op, op +0x1468, op +0x11e0, NULL, 0, &n, this+0x40c8,

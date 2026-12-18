@@ -90,9 +90,9 @@ FilletPanel::FilletPanel(QWidget *parent) : QWidget(parent) {
         for (int i = 0; i < list_->count(); i++) fl_list_select(base + i, list_->item(i)->isSelected()); edited(); });
     connect(list_, &QListWidget::customContextMenuRequested, this, [this](const QPoint &p) {
         QMenu m(this);
-        m.addAction("Remove", this, [this] { fl_remove_sel(); edited(); })->setEnabled(!list_->selectedItems().isEmpty());
-        m.addAction("Add", this, [this] { fl_add_sel(0); edited(); });
-        m.addAction("Reselect all", this, [this] { fl_add_sel(1); edited(); });
+        m.addAction("Remove", this, [this] { fl_remove_sel(); edited(); })->setEnabled(!list_->selectedItems().isEmpty() && !fl_list_fixed());
+        m.addAction("Add", this, [this] { fl_add_sel(0); edited(); })->setEnabled(!fl_list_fixed());
+        m.addAction("Reselect all", this, [this] { fl_add_sel(1); edited(); })->setEnabled(!fl_list_fixed());
         m.exec(list_->mapToGlobal(p)); });
     connect(addSel_, &QPushButton::clicked, this, [this] { if (fl_cham == FL_FXF) fx_add(0, 0); else fl_add_sel(0); edited(); });
     connect(reselAll_, &QPushButton::clicked, this, [this] { if (fl_cham == FL_FXF) fx_add(0, 1); else fl_add_sel(1); edited(); });
@@ -215,6 +215,7 @@ void FilletPanel::refresh() {
     }
     overflow_->setCurrentIndex(fl_p.overflow);
     ovLab_->setText(bl ? "Type:" : shell ? "Direction:" : "Overflow:");
+    addSel_->setEnabled(!fl_list_fixed()); reselAll_->setEnabled(!fl_list_fixed());   /* BAML: IsEnabled = !ModifyParams */
     nonassoc_->setVisible(bl); nonassoc_->setChecked(fl_flip != 0);
     prop_->setVisible(!shell); mitre_->setVisible(!shell); bEdge_->setVisible(!shell && !bl); bFace_->setVisible(!bl);   /* Trim: set below */
     if (bl) { prop_->setText("Keep original tool solid"); mitre_->setText("Keep original target solid"); prop_->setEnabled(fl_flip != 0); mitre_->setEnabled(fl_flip != 0); }
@@ -227,6 +228,7 @@ void FilletPanel::refresh() {
     if (trim) { bl = false; nonassoc_->setVisible(true); nonassoc_->setText("Reverse All"); nonassoc_->setChecked(fl_flip != 0); prop_->setVisible(false); mitre_->setVisible(true); mitre_->setText("Split solid"); mitre_->setEnabled(true);
                 ovLab_->setVisible(false); overflow_->setVisible(false); bEdge_->setVisible(false); bFace_->setVisible(false); }
     else nonassoc_->setText("Non-associative");
+    overflow_->setEnabled(true);
     bool pat = FL_IS_PAT(fl_cham), circ = fl_cham == FL_PATC;
     patGroup_->setVisible(pat);
     if (pat) {
@@ -241,6 +243,7 @@ void FilletPanel::refresh() {
           patFlag_[1]->setEnabled(!circ || fl_pat[4] == 0); }
         if (comboMode_ != 3) { comboMode_ = 3; overflow_->clear(); overflow_->addItems({ "Solid body boss", "Solid body cut" }); }
         overflow_->setCurrentIndex(fl_p.overflow); ovLab_->setText("Type:"); ovLab_->setVisible(true); overflow_->setVisible(true);
+        overflow_->setEnabled(fl_edit_idx != FL_PE_IDX);   /* a stored Pattern of ops: each op's own boss / cut counts (FUN_1800e5470), not this */
         nonassoc_->setVisible(false); prop_->setVisible(false); mitre_->setVisible(false); bEdge_->setVisible(false); bFace_->setVisible(false);
     }
     bool draft = fl_cham == FL_DRAFT;

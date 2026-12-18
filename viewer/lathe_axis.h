@@ -38,6 +38,20 @@ int la_axis_combo_tp(const McamFile *f, int32_t machine_group_id, int spindle, i
 int la_default_tplane(const McamFile *f, int32_t machine_group_id, int insert_index, const LaCombo *c, const double cplane_m[9],
                       const double cplane_org[3], int *plane_id, double m[9], double org[3], char *err, size_t errn);
 
+/* the planes of a combination (its ACT list as above, id order) to OUT; 0 = refused (err) */
+int la_act_planes(const McamFile *f, int32_t machine_group_id, const LaCombo *c, const double cplane_m[9], const double cplane_org[3], McamPlaneInfo *out, int max,
+                  char *err, size_t errn);
+int la_plane(const McamFile *f, int id, McamPlaneInfo *out);                            /* the plane ID: the part's, the session's, the last generated */
+int la_combo_list(const McamFile *f, int32_t machine_group_id, LaCombo *out, int max);   /* the machine's combinations in its order */
+int la_combos_for_lathe(const McamFile *f, int32_t machine_group_id);                    /* AxisCombinationsFromOpType of a lathe op: the count */
+int la_alt_turret(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int spindle);   /* SetOpAlternateTurretIndexPosition: op +0x2b3 */
+int la_from_mcx(const McamFile *f, int32_t machine_group_id);                            /* CCNCMachine::FromMCExtensions (a Mill-Turn machine) */
+
+/* the plane la_default_tplane's last call generated (GenerateDefaultLatheTplane: the part has no plane of the combination) when its id is ID: the caller adds it
+   to the part when the op is made. 1 = *OUT set */
+int la_generated_tplane(int id, McamPlaneInfo *out);
+extern int (*la_session_planes)(McamPlaneInfo *out, int max);   /* set by core_ui: planes made in the session, not in F->planes_list */
+
 /* the machine group (root of the +0x10c parent chain) of the group with id GID; 0 = none */
 int32_t la_machine_group_of(const McamFile *f, int32_t gid);
 
@@ -53,10 +67,12 @@ int la_op_axis_comb_id(const McamFile *f, const uint8_t *raw, uint32_t raw_n, in
 int la_lathe_rpm_limits(const McamFile *f, int32_t machine_group_id, int32_t combo_id, long *mn, long *mx, char *err, size_t errn);
 /* CAxisCombination::ActiveSpindle of AxisCombinationFromID(COMBO_ID, 0) (an id not in the machine: its first combination) */
 int la_combo_spindle(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *spindle, char *err, size_t errn);
+int la_combo_turret(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *turret, char *err, size_t errn);   /* ActiveTurret of the same: 1 upper, 0 lower, -1 */
 /* the machine's feed limits lim[mode] = {min, max} (mode 0 per rev, 1 per minute, 2 none): ToolPrmBase::GetFeedMin / GetFeedMax */
 int la_machine_feed_max(const McamFile *f, int32_t machine_group_id, int metric, double *mx, char *err, size_t errn);
 int la_machine_feed_limits(const McamFile *f, int32_t machine_group_id, int metric, double lim[3][2], char *err, size_t errn);
 /* TurningOpUsesBAxis 0x1801780f0 for an op of combination COMBO_ID: *b = 1 when it has a rotary axis 3 / 9. 1 = ok */
+int la_combo_info(const McamFile *f, int32_t machine_group_id, int32_t combo_id, LaCombo *c, int *type, char *err, size_t errn);   /* AxisCombinationFromID; *TYPE = the machine's Type() */
 int la_combo_b_axis(const McamFile *f, int32_t machine_group_id, int32_t combo_id, int *b, char *err, size_t errn);
 /* CCNCMachine::GetToolChgPos(op, out, 2, NULL) 0x180069b20 for an op of combination COMBO_ID: the tool change position in the op's
    view before AddWCSOriginToPt3D (lathe view: x = Z, y = X). 1 = out set; 0 = err */
@@ -82,4 +98,17 @@ int la_active_comp_params(const McamFile *f, int32_t machine_group_id, int type,
    rows); returns the bit mask of the rows written, 0 also without a machine / axis combination (why says so). Any machine type. */
 int la_linear_axis_rows(const McamFile *f, int32_t grp, double V[9], char *why, size_t nwhy);
 
+/* ---- for op_compat.c: the machine's axis combinations (CCNCMachine::InitAxisCombinationsFromDb): the record body, its ent id, the two
+   component groups' records and the components (Params) of its two lists */
+typedef struct { const uint8_t *b; int32_t id; const uint8_t *grp[2]; const uint8_t *comp[2][32]; int ncomp[2];
+               int arch; /* a component of an archive: its UParams are not known */ } LaAc;
+#define LA_AC_MAX 32
+const uint8_t *la_machine_body(const McamFile *f, int32_t machine_group_id, char *err, size_t errn);   /* CCNCMachine +0xd8; NULL = none */
+int la_ac_list(const McamFile *f, const uint8_t *mach, LaAc *out, int max);
+int la_ac_group(const LaAc *a, int cls);                                              /* GroupByClass 0x180014480: 0 / 1, -1 none */
+int la_ac_grp_has(const McamFile *f, const uint8_t *g, int cls, int type);            /* IsClassAndType / MatchParams (type -1: the class) */
+int la_ac_grp_share(const McamFile *f, const uint8_t *g1, const uint8_t *g2, int cls);   /* GroupsMatchByClassAndType 0x1800146f0 */
+int la_ac_mapped(const McamFile *f, const LaAc *a);                                   /* IsMapped 0x180014940 */
+int la_ac_stream(const LaAc *a);                                                      /* StreamIdx 0x180018950 */
+const struct McMdRec *la_mdrec(const McamFile *f, int sub, int32_t idn);
 #endif

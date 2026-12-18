@@ -59,7 +59,7 @@ nci_dump: $(OBJ)/nci_dump.o $(OBJ)/nci_ascii.o $(OBJ)/v_probe_data.o $(OBJ)/v_pr
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 # interpreter objects depend on the private header (interpreter agent)
 $(OBJ)/mp_parse.o $(OBJ)/mp_parse_tables.o $(OBJ)/mp_run.o $(OBJ)/mp_run_prm.o $(OBJ)/mp_eval.o $(OBJ)/mp_eval_fn.o $(OBJ)/mp_eval_fnstub.o $(OBJ)/mp_out.o $(OBJ)/mp_cli.o $(OBJ)/mp_parsecheck.o $(OBJ)/mp_nciloop.o: mp_int.h mp.h mp_fmt.h mp_parse_tables.h
-$(OBJ)/mp_nciloop.o: mp_nciloop_tt.c mp_nciloop_sub.c mp_nciloop_probe.c
+$(OBJ)/mp_nciloop.o: mp_nciloop_tt.c mp_nciloop_sub.c mp_nciloop_probe.c mp_nciloop_thd.c
 $(OBJ)/nci_ascii.o: nci_ascii_probe.c nci_ascii_probecs.c
 $(OBJ)/probe_posttool.o $(OBJ)/mp_cli.o: probe_posttool.h
 $(OBJ)/mp_nciloop.o: mp_nciloop_sub.c mp_nciloop_probe.c

@@ -68,6 +68,9 @@ private:
     QByteArray sig_;
     QByteArray treeSig_;                               // perf: the page tree's rows as shown (refresh skips an unchanged tree)
     QVector<int> tpCols_;                              // the Tool page list's shown columns (core_ui tp_list_cols)
+    // TOOLLIST-W1 (ours): the extra width (px) the dialog opened with so the Tool page's list shows its Dia. / Cor. rad. columns
+    int wide_ = 0; QWidget *statusBox_ = nullptr;
+    void fitWide();                                    // measured while the dialog is hidden (an opening): the frame laid out again
 };
 
 class ToolListDialog : public FloatDlg {
@@ -85,6 +88,7 @@ private:
     QList<QRadioButton *> radio_;                      // Display mode 10408-10410 (greyed)
     QVector<int> rows_, cols_;                         // the shown rows (library tool index) and columns (core_ui tl6410_rows / tl6410_cols)
     bool filling_ = false;
+    struct WideLayout *wide_ = nullptr;                // TOOLLIST-W1 (ours): opened wider so the list shows its Dia. / Cor. rad. columns
 };
 
 class QRadioButton;
@@ -106,3 +110,14 @@ private:
 // a CMillToolListCtrl list outside the Tool Manager (opdlg.cpp): the table, and list L's tools idx[0..n) in its column set s
 QTableWidget *toolTable(QWidget *parent, const QRect &r);
 void fillToolRows(QTableWidget *t, int L, const int *idx, int n, int cur, const int *cols, const int *w, int nc, const TmColSet *s);
+// TOOLLIST-W1 (user request 2026-12-17, ours): the pixels a list BASEW wide lacks to show its columns up to Dia. / Cor. rad. (the
+// later of tm columns 6 / 7 among COLS) without scrolling sideways, a vertical scroll bar's width kept free
+int toolListShortfall(const QTableWidget *t, const QVector<int> &cols, int baseW);
+// a dialog at template positions that opens wider by some pixels: each widget's template rectangle and what it does with them
+struct WideLayout {
+    enum { STAY, MOVE, GROW };
+    struct It { QPointer<QWidget> w; QRect r; int mode; };
+    QVector<It> it; QSize body; int wide = 0;
+    void add(QWidget *w, int mode) { if (w) it.append({ w, w->geometry(), mode }); }
+    bool apply(FloatDlg *d, int px);                   // false: already that wide
+};

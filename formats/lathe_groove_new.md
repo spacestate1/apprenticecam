@@ -105,10 +105,10 @@ Every control and its field are in the three tsv files. What the port does on to
 ## 6 Generation and save
 
 - cam2d.c gen_lathe_groove_new: the op's chains (one part chain; a second chain / point chains refused as gen_lathe_groove does), ToolTouchesComponent
-  through lathe_touch_open(f, NULL, ..) (the new op is appended after every stored op), lathe_groove_gen. No start / end-of-operation rapids (a new
-  op is not in the stored op list - as the new Finish / Rough).
+  through lathe_touch_open(f, NULL, ..) (the new op is appended after every stored op), lathe_groove_gen, then the start / end
+  rapids (lathe_rapids_new, 2026-12-17).
 - Save (mcam_saveops.c): the new Finish / Rough branch. TUTORIAL #1 op 4 (one chain of 3 entities): op +0x88 / +0x8c / +0x90 / +0xd4 = 4 / 1 / 1 / 3,
-  record +0xf0 / +0xf4 / +0xf8 the same; a kind 6 chain header + one kind 7 record per entity. The stock-after-op copies are not written (L-11).
+  record +0xf0 / +0xf4 / +0xf8 the same; a kind 6 chain header + one kind 7 record per entity. The stock-after-op copies: lathe.md 19.9.
 - Engine refusals met on real lathe parts (not new): lathe.mcam_8's Rough chains give "an arc in a groove contour met by a plunge line
   (intersect_hline_ctour la_ints / pt_on_arc): NOT PORTED" and "the rapid to a finish pass with components defined (CalcRapidPtsOdId / RhLh)
   NOT PORTED"; with a stock polygon the default Use stock for outer boundary gives op +0xb68 = 3 -> "the stock boundary (GrvOuterBdryCtour)

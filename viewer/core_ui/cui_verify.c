@@ -18,16 +18,38 @@
 #include <string.h>
 #include "paths.h"
 #include "core_ui.h"
+#include <limits.h>
 #include "opcodes.h"
 #include "cam_fileop.h"
 #include "verify.h"
 #include "cam2d.h"
 #include "stockmodel.h"
+#include "lathe_verify.h"
+#include "lathe_axis.h"
+#include "lathe_misc.h"
 
 /* optree_text.inc's helpers (the op's own tool data): a stored op's record short, the op made here with that index */
 static int otx_s16(const Op *o, int off) { return o->raw && off + 2 <= (int)o->raw_n ? (int16_t)(o->raw[off] | o->raw[off + 1] << 8) : 0; }
 static CamOp *otx_camop(int i) { for (int k = 0; k < ncamops; k++) if (camops[k]->op_index == i) return camops[k]; return NULL; }
 
+/* the part with the lathe ops made or regenerated here as stored ones: in F.ops they have no opcode and no record (CamOp.lrec has it). Valid while Verify
+   starts; VT keeps the op list for the opcodes */
+static McamFile *vf_lf;
+static void vf_lf_free(void) { if (vf_lf) free(vf_lf->ops); free(vf_lf); vf_lf = NULL; }
+static void vf_lf_make(void) {
+    vf_lf_free(); vf_lf = malloc(sizeof *vf_lf); if (!vf_lf) abort();
+    *vf_lf = F; vf_lf->ops = malloc(sizeof(Op) * (size_t)(F.nops + 1)); if (!vf_lf->ops) abort();
+    memcpy(vf_lf->ops, F.ops, sizeof(Op) * (size_t)F.nops);
+    for (int j = 0; j < ncamops; j++) {
+        CamOp *c = camops[j]; if (c->p.type != CAM_LFACE || c->op_index < 0 || c->op_index >= F.nops) continue;
+        Op *o = &vf_lf->ops[c->op_index];
+        if (c->lrec_n && !lmisc_is_lathe(c->p.lf_opcode)) { o->raw = c->lrec; o->raw_n = (uint32_t)c->lrec_n; o->opcode = (int16_t)(c->lrec[0x6c] | c->lrec[0x6d] << 8); }
+        else o->opcode = c->p.lf_opcode ? c->p.lf_opcode : c->p.lf_stored ? c->p.lf_stored : 0x42;
+        o->seq = INT_MIN;                                    /* (it was added with the highest number: its place in the list counts) */
+    }
+    for (int i = 0; i < F.nops; i++) if (vf_lf->ops[i].seq == INT_MIN) vf_lf->ops[i].seq = i ? vf_lf->ops[i - 1].seq : INT_MIN;
+}
+static const Op *vf_op(int i) { return &(vf_lf ? vf_lf : &F)->ops[i]; }
 int vf_on, vf_newwin, vf_playing, vf_pos, vf_dirty;
 int vf_run;                                             /* VF_RUN_*: the player job running (MachineSimulationPlayer) */
 int vf_last_stop;                                       /* VF_STOP_* bits of the last stop (SimulationStateChangedEventArgs) */
@@ -46,6 +68,14 @@ static VfSnap *vf_snaps; static int *vf_snap_m, *vf_snap_w, vf_nsnap, vf_cap_sna
    key of WorkpieceDrawMode 3 "Operation") and, per operation, ToolpathInfo.ComputeToolColorIndex's toolColorIdx (the
    colour of WorkpieceDrawMode 2 "Toolnumber") */
 static int *vf_opseq, *vf_toolci, vf_nop;
+/* ---- turning (formats/simulator.md 14): VT (lathe_verify.h) cuts the turning ops' motions and takes the part handling records; the first milling
+   motion hands the turned shape over to VF, a grid made of it then (VF is NULL until then, but for Compare's: vf_grid_from_turned) */
+static LVf *vt; static int vt_done;                     /* VT_DONE 1 = handed over */
+static int vt_on(void) { return vt && !vt_done; }
+static double vf_mincell; static LvState *vt_snaps; static signed char *vt_snap_lv;   /* per snapshot: 1 = VT_SNAPS holds it */
+static int vf_nwarn(void) { return (vt ? vt->st.nwarn : 0) + (vf && !vt_on() ? vf->nwarn : 0); }
+static double vf_removed(void) { return (vt ? lv_removed(vt) : 0) + (vf && !vt_on() ? vf_volume_removed(vf) : 0); }
+static int vf_turns(const NcMotion *m) { return m->op_index >= 0 && m->op_index < F.nops && (lv_is_lathe(vf_op(m->op_index)->opcode) || lv_part_op(vf_op(m->op_index)->opcode)); }
 static void vf_build_opseq(void) {
     free(vf_opseq); free(vf_toolci); vf_opseq = vf_toolci = NULL; vf_nop = 0;
     if (vfnm <= 0) return;
@@ -53,7 +83,7 @@ static void vf_build_opseq(void) {
     for (int i = 0; i < vfnm; i++) { if (i == 0 || vfm[i].op_index != vfm[i - 1].op_index) vf_nop++; vf_opseq[i] = vf_nop - 1; }
     int *tool = malloc(vf_nop * sizeof(int)); vf_toolci = malloc(vf_nop * sizeof(int));
     for (int k = 0; k < vf_nop; k++) tool[k] = -1;      /* ?NoTool@VerificationOperation@ModuleWorks@@2HB = -1 (-Module-.cs: data FF FF FF FF) */
-    for (int i = 0; i < vfnm; i++) if (vfm[i].kind != NCM_TOOL && tool[vf_opseq[i]] < 0) tool[vf_opseq[i]] = vfm[i].tool;
+    for (int i = 0; i < vfnm; i++) if (vfm[i].kind != NCM_TOOL && tool[vf_opseq[i]] < 0) tool[vf_opseq[i]] = vfm[i].tool + (vf_turns(&vfm[i]) && vfm[i].tool >= 0 ? 100000 : 0);   /* (a lathe tool and a mill tool of one number are two) */
     /* mwsimstreammanager ToolpathInfo.ComputeToolColorIndex: an operation whose tool is the same as an earlier operation's
        (the first such, scanning from 0) takes that one's index; else 1 + the highest index so far (NoTool = -1 to start).
        IsTheSameTool (ModuleWorks' tool-definition compare) -> ours: the same tool number. An operation without a tool keeps
@@ -71,8 +101,36 @@ static void vf_build_opseq(void) {
 static void vf_take_snap(int midx) {                    /* at an op boundary (backward seek restores here) */
     if (vf_nsnap == vf_cap_snap) { vf_cap_snap = vf_cap_snap ? vf_cap_snap * 2 : 16;
         vf_snaps = realloc(vf_snaps, vf_cap_snap * sizeof *vf_snaps); vf_snap_m = realloc(vf_snap_m, vf_cap_snap * sizeof(int));
-        vf_snap_w = realloc(vf_snap_w, vf_cap_snap * sizeof(int)); }
-    vf_snap_m[vf_nsnap] = midx; vf_snap_w[vf_nsnap] = vf->nwarn; vf_snap(vf, &vf_snaps[vf_nsnap]); vf_nsnap++;
+        vf_snap_w = realloc(vf_snap_w, vf_cap_snap * sizeof(int)); vt_snaps = realloc(vt_snaps, vf_cap_snap * sizeof *vt_snaps); vt_snap_lv = realloc(vt_snap_lv, vf_cap_snap); }
+    vf_snap_m[vf_nsnap] = midx; vf_snap_w[vf_nsnap] = vf && !vt_on() ? vf->nwarn : 0; vt_snap_lv[vf_nsnap] = vt_on() != 0;
+    if (vt_on()) { memset(&vf_snaps[vf_nsnap], 0, sizeof *vf_snaps); lv_state_copy(&vt_snaps[vf_nsnap], &vt->st); }
+    else vf_snap(vf, &vf_snaps[vf_nsnap]);
+    vf_nsnap++;
+}
+static void vf_cut_snaps(int n) {                       /* the first N stay */
+    for (int i = n; i < vf_nsnap; i++) { if (vt_snap_lv[i]) lv_state_free(&vt_snaps[i]); else vf_snap_free(&vf_snaps[i]); memset(&vf_snaps[i], 0, sizeof *vf_snaps); }
+    if (n < vf_nsnap) vf_nsnap = n;
+}
+static void vf_to_start(void) {                         /* the uncut stock */
+    vf_cut_snaps(0); vf_pos = 0;
+    if (vt) { lv_state_set(vt, &vt->start); vt_done = 0; vf_free(vf); vf = NULL; } else vf_reset(vf);
+}
+static void vf_cmp_retarget(void);
+/* the milling engine's grid of the shape VT holds now. Its faces keep the colours of the turning ops' cuts. 0 = nothing is left of the part */
+static int vf_grid_from_turned(void) {
+    double *t = NULL, b[6] = { 1e300, 1e300, 1e300, -1e300, -1e300, -1e300 }; int nt = 0; size_t cap = 0;
+    lv_tris(vt, &t, &nt, &cap);
+    for (int i = 0; i < 3 * nt; i++) for (int k = 0; k < 3; k++) { b[k] = fmin(b[k], t[3 * (size_t)i + k]); b[3 + k] = fmax(b[3 + k], t[3 * (size_t)i + k]); }
+    if (nt <= 0) { free(t); lv_box(vt, b); }
+    double cell = fmax(sqrt((b[3] - b[0]) * (b[4] - b[1]) / 80000), vf_mincell);   /* a square box: the milling grid's diagonal / 400; a long bar gets as many columns */
+    vf_free(vf); vf = vf_new(b[0], b[1], b[3], b[4], b[5], b[2], cell);
+    vf_stock_mesh(vf, t, nt); free(t);
+    for (int j = 0; j < vf->ny; j++) for (int i = 0; i < vf->nx; i++) {
+        VfCol *c = &vf->c[(size_t)j * vf->nx + i]; double p[3] = { vf->x0 + (i + 0.5) * vf->cell, vf->y0 + (j + 0.5) * vf->cell, 0 };
+        for (int k = 0; k < c->n; k++) { VfSeg *s = c->n > 1 ? &c->more[k] : &c->s; p[2] = s->lo; s->klo = lv_key_at(vt, p); p[2] = s->hi; s->khi = lv_key_at(vt, p); }
+    }
+    vf_cmp_retarget();
+    return nt > 0;
 }
 static const double vf_ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 static void vf_world(const NcMotion *m, const double p[3], double w[3]) {   /* a point of the motion's tool plane in the world */
@@ -95,10 +153,8 @@ static void vf_print_warning(void) {                    /* (the dumps) */
     char w[sizeof vf_warning]; snprintf(w, sizeof w, "%s", vf_warning);
     for (char *l = strtok(w, "\n"); l; l = strtok(NULL, "\n")) printf("    verify warning: %s\n", l);
 }
-static int vf_is_lathe(int c) { return (unsigned)(c - 0x3c) <= 0xc || (unsigned)(c - 0xc9) <= 0x23; }   /* mccore op_is_lathe 0x1800c6060 */
 /* an opcode this engine cannot cut (NULL = it may) */
 static const char *vf_opcode_unsup(int c) {
-    if (vf_is_lathe(c)) return "a lathe operation (turning is not simulated)";
     if ((unsigned)(c - 0x33) <= 6) return "a C-axis operation (the turning spindle is not simulated)";
     if ((unsigned)(c - 0x4a) <= 9) return "a wire EDM operation";       /* op_is_wire 0x1800c76c0 */
     if (c == 150) return "a probing operation (not simulated)";
@@ -122,7 +178,7 @@ static const char *vf_motions_unsup(const NcMotion *m, int n, int i) {
         cuts = 1;
         if (m[k].has_ax) return "5-axis moves (not simulated)";
         if (m[k].spec & NCS_ROTARY) return "rotary axis moves (not simulated)";
-        if (m[k].spec & NCS_LATHE) return "lathe moves (turning is not simulated)";
+        if (m[k].spec & NCS_LATHE) return "lathe moves in an operation that is not a lathe one";
         if (m[k].spec & NCS_BAD_VIEW) return "a tool plane that could not be read";
         if (vf_tool_of(&m[k], &fb)->dia <= 0 || m[k].tool < 0 || m[k].tool >= 256) return "its tool has no usable definition";
     }
@@ -133,7 +189,7 @@ static unsigned char *vf_hits;                          /* per motion: the VFE_*
 static int vf_check_bits(void) { return (vf_set.coll_holder ? VFE_HOLDER : 0) | (vf_set.coll_shank ? VFE_SHANK : 0) | (vf_set.coll_shoulder ? VFE_SHOULDER : 0) | (vf_set.coll_flute ? VFE_FLUTE : 0); }
 static void vf_build_tools(void) {                      /* every motion's tool, at the launch (the notes need to know them all) */
     Tool fb;
-    for (int i = 0; i < vfnm; i++) { const NcMotion *m = &vfm[i]; if (m->kind == NCM_TOOL || m->tool < 0 || m->tool >= 256 || vf_tl_ok[m->tool]) continue;
+    for (int i = 0; i < vfnm; i++) { const NcMotion *m = &vfm[i]; if (m->kind == NCM_TOOL || vf_turns(m) || m->tool < 0 || m->tool >= 256 || vf_tl_ok[m->tool]) continue;
         vf_tl_ok[m->tool] = vf_tool(vf_tool_of(m, &fb), &vf_tl[m->tool]) ? 1 : -1; }
 }
 /* the Collision Report's rows: the motions with collisions up to the current one, runs of the same ones as one
@@ -168,9 +224,24 @@ void vf_coll_goto(int r) {
 void vf_coll_changed(void) {
     if (!vf_on) return;
     int at = vf_pos;
-    for (int i = 0; i < vf_nsnap; i++) vf_snap_free(&vf_snaps[i]);
-    vf_nsnap = 0; vf_reset(vf); vf_pos = 0;
+    vf_to_start();
     vf_seek(at);
+}
+/* the turning half's */
+static void vf_turn_notes(char *o, size_t n) {
+    char h[400] = "", fx[120] = ""; int thread = 0;
+#define NOTE(...) do { size_t k = strlen(o); if (k && k + 2 < n) { o[k++] = '\n'; o[k] = 0; } snprintf(o + k, n - k, __VA_ARGS__); } while (0)
+    for (int i = 0; i < vt->ntl; i++) { const LvTool *t = &vt->tl[i]; char id[24]; snprintf(id, sizeof id, "T%d", t->t.num);
+        if (!t->nhold && !strstr(h, id)) { size_t k = strlen(h); snprintf(h + k, sizeof h - k, "%s%s", k ? ", " : "", id); } }
+    for (int i = 0; i < vfnm; i++) if (vfm[i].lead > 0) thread = 1;
+    static const char *const FN[4] = { "left chuck", "right chuck", "tailstock", "steady rest" };
+    for (int c = 2; c < 6; c++) if (vt->has[c]) { size_t k = strlen(fx); snprintf(fx + k, sizeof fx - k, "%s%s", k ? ", " : "", FN[c - 2]); }
+    if (!vf_set.lcoll_holder) NOTE("Turning: holder collisions are NOT checked (switched off).");
+    else if (h[0]) NOTE("Turning: holder collisions are NOT checked for lathe %s: the holder's shape is not known.", h);
+    if (fx[0]) NOTE("Shown, but collisions with it are NOT checked: %s.", fx);
+    if (thread) NOTE("Threads are cut as rings one lead apart, not as a helix.");
+    if (vt->st.kept_loose) NOTE("A cut off part stays: no chuck, tailstock or steady rest is there to tell which piece goes.");
+#undef NOTE
 }
 /* what the run does not check or only approximates (ours), shown as long as the window is open: a tool without holder data must not look clear */
 void vf_notes(char *o, size_t n) {
@@ -190,10 +261,16 @@ void vf_notes(char *o, size_t n) {
     size_t k = strlen(o);
     if (c[0]) { snprintf(o + k, n - k, "%sShank / shoulder collisions are NOT checked for %s: no tool lengths.", k ? "\n" : "", c); k = strlen(o); }
     if (b[0]) snprintf(o + k, n - k, "%sThe shape of %s is not known: cut as a plain cylinder.", k ? "\n" : "", b);
+    if (vt) vf_turn_notes(o, n);
 }
 static void vf_apply(int i) {                           /* cut motion i with its tool */
     const NcMotion *m = &vfm[i];
-    if (m->kind == NCM_TOOL) return;
+    if (vt_on() && vf_turns(m)) {                       /* turning, part handling (a tool change record may stand before either) */
+        vf_hits[i] = (unsigned char)lv_apply(vt, vfm, vfnm, vfr, i, (vf_set.lcoll_holder ? LV_HOLDER : 0) | (vf_set.lcoll_insert ? LV_RAPID : 0), vf_opseq ? vf_opseq[i] : 0, vf_nop);
+        return;
+    }
+    if (vt_on()) { vf_grid_from_turned(); vt_done = 1; }
+    if (m->kind == NCM_TOOL || vf_turns(m)) return;     /* (turning after milling was left out: vf_start_x) */
     Tool fb; const Tool *tl = vf_tool_of(m, &fb);
     if (tl->dia <= 0 || m->tool < 0 || m->tool >= 256) return;
     if (!vf_tl_ok[m->tool]) vf_tl_ok[m->tool] = vf_tool(tl, &vf_tl[m->tool]) ? 1 : -1;
@@ -207,8 +284,11 @@ void vf_seek(int target) {                              /* motions [0, target) a
     if (target < 0) target = 0; if (target > vfnm) target = vfnm;
     if (target < vf_pos) {
         int s = -1; for (int k = 0; k < vf_nsnap; k++) if (vf_snap_m[k] <= target) s = k;
-        if (s >= 0) { vf_restore(vf, &vf_snaps[s]); vf_pos = vf_snap_m[s]; vf->nwarn = vf_snap_w[s]; vf_nsnap = s + 1; }
-        else { vf_reset(vf); vf_pos = 0; vf_nsnap = 0; }
+        if (s >= 0) {
+            if (vt_snap_lv[s]) { lv_state_set(vt, &vt_snaps[s]); vt_done = 0; vf_free(vf); vf = NULL; }
+            else { vf_restore(vf, &vf_snaps[s]); vf->nwarn = vf_snap_w[s]; }
+            vf_pos = vf_snap_m[s]; vf_cut_snaps(s);     /* (taken again at once: the loop below) */
+        } else vf_to_start();
     }
     while (vf_pos < target) {
         if (vf_pos == 0 || vfm[vf_pos].op_index != vfm[vf_pos - 1].op_index) vf_take_snap(vf_pos);
@@ -228,9 +308,15 @@ VfCmpItem vf_cmp_items[16];
 static double *vf_cmp_top;                              /* the target's top per cell (NULL = no target) */
 static double vf_cmp_off;                               /* DeviationOffset (the applied stock to leave) */
 static int vf_cmp_an; static double vf_cmp_aend[VF_CMP_MAX]; static float vf_cmp_argb[VF_CMP_MAX][3];   /* the applied colour scheme */
-static void vf_cmp_set_target_tris(const double *t, int n) {
+static double *vf_cmp_tri; static int vf_cmp_ntri;      /* the target itself (a grid made later needs it again) */
+static void vf_cmp_retarget(void) {
     free(vf_cmp_top); vf_cmp_top = NULL;
-    if (vf && t && n > 0) vf_cmp_top = vf_target_top(vf, t, n);
+    if (vf && vf_cmp_ntri > 0) vf_cmp_top = vf_target_top(vf, vf_cmp_tri, vf_cmp_ntri);
+}
+static void vf_cmp_set_target_tris(const double *t, int n) {
+    free(vf_cmp_tri); vf_cmp_tri = NULL; vf_cmp_ntri = 0;
+    if (t && n > 0 && (vf_cmp_tri = malloc((size_t)n * 9 * sizeof *t))) { memcpy(vf_cmp_tri, t, (size_t)n * 9 * sizeof *t); vf_cmp_ntri = n; }
+    vf_cmp_retarget();
     vf_cmp_need_refresh = 1;                            /* NeedRefresh = true */
     vf_dirty = 1;
 }
@@ -244,7 +330,7 @@ static int vf_cmp_workpiece_tris(double **out) {        /* ours: the part solids
 }
 static void vf_cmp_setup(void) {                        /* the combo at setup: Browse..., plus Workpiece (inserted at 0, selected) */
     vf_cmp_nitems = 0; vf_cmp_sel = -1; vf_cmp_applied = 0; vf_cmp_need_refresh = 0; vf_cmp_off = 0;
-    free(vf_cmp_top); vf_cmp_top = NULL;
+    vf_cmp_set_target_tris(NULL, 0); vf_cmp_need_refresh = 0;
     const float *a; int has_wp = scene_part_tris(&a) + scene_user_tris(&a) > 0;
     if (has_wp) { vf_cmp_items[vf_cmp_nitems].kind = VF_CMP_WORKPIECE; vf_cmp_items[vf_cmp_nitems].path[0] = 0; vf_cmp_nitems++; }
     vf_cmp_items[vf_cmp_nitems].kind = VF_CMP_BROWSE; vf_cmp_items[vf_cmp_nitems].path[0] = 0; vf_cmp_nitems++;
@@ -330,7 +416,8 @@ static float *vf_cmp_colors(void) {                      /* per cell: the applie
 void vf_cmp_dump(void) {
     printf("    compare open %d items", vf_cmp_open);
     for (int i = 0; i < vf_cmp_nitems; i++) printf(" [%s%s]", vf_cmp_items[i].kind == VF_CMP_BROWSE ? "Browse..." : vf_cmp_items[i].kind == VF_CMP_WORKPIECE ? "Workpiece" : vf_cmp_items[i].path, i == vf_cmp_sel ? "*" : "");
-    printf(" stl %g need_refresh %d applied %d target %d\n", vf_set.stock_to_leave, vf_cmp_need_refresh, vf_cmp_applied, vf_cmp_top != NULL);
+    printf(" stl %g need_refresh %d applied %d target %d\n", vf_set.stock_to_leave, vf_cmp_need_refresh, vf_cmp_applied, vf_cmp_ntri > 0);
+    if (vt_on() && vf_cmp_open && vf_cmp_applied && !vf) vf_grid_from_turned();
     for (int r = 0; r < vf_set.cmp_n; r++) { char a[32], b[32]; unsigned char c[3]; vf_cmp_row(r, a, sizeof a, b, sizeof b, c);
         printf("    compare row %d #%02X%02X%02X %s .. %s\n", r, c[0], c[1], c[2], a, b); }
     if (vf && vf_cmp_open && vf_cmp_applied && vf_cmp_top) {   /* the cells per applied band */
@@ -360,6 +447,21 @@ static const unsigned char *vf_cut_rgb(int key) {
 }
 /* ours (tests): vfcolors - the cells per drawn colour */
 static void vf_colors_dump(void) {
+    if (vt_on()) {                                      /* the turned surface per colour */
+        float *kc = malloc((vf_nop + 1) * 3 * sizeof(float)), *mv = NULL, sc[3]; int nv = 0, nt = 0; size_t cap = 0; struct { float c[3]; double a; } t[VF_SCHEME_MAX + 2];
+        for (int k = 0; k <= vf_nop; k++) for (int c = 0; c < 3; c++) kc[3 * k + c] = vf_cut_rgb(k)[c] / 255.f;
+        for (int c = 0; c < 3; c++) sc[c] = vf_set.stock_rgb[c] / 255.f;
+        lv_mesh(vt, kc, vf_nop + 1, sc, &mv, &nv, &cap);
+        for (int i = 0; i + 2 < nv; i += 3) { const float *a = mv + 9 * (size_t)i, *b = a + 9, *c = a + 18; double u[3], w[3];
+            for (int k = 0; k < 3; k++) { u[k] = b[k] - a[k]; w[k] = c[k] - a[k]; }
+            double ar = sqrt(pow(u[1] * w[2] - u[2] * w[1], 2) + pow(u[2] * w[0] - u[0] * w[2], 2) + pow(u[0] * w[1] - u[1] * w[0], 2)) / 2;
+            int k = 0; while (k < nt && memcmp(t[k].c, a + 6, 12)) k++;
+            if (k == nt) { if (nt > VF_SCHEME_MAX + 1) continue; memcpy(t[nt].c, a + 6, 12); t[nt++].a = 0; }
+            t[k].a += ar; }
+        printf("    verify colours: color loop %d by %s, turned surface;", vf_set.color_loop, vf_set.loop_by_tool ? "Toolnumber" : "Operation");
+        for (int k = 0; k < nt; k++) printf(" #%02X%02X%02X %.2f", (int)lroundf(t[k].c[0] * 255), (int)lroundf(t[k].c[1] * 255), (int)lroundf(t[k].c[2] * 255), t[k].a);
+        printf("\n"); free(kc); free(mv); return;
+    }
     if (!vf) return;
     size_t nc = (size_t)vf->nx * vf->ny; int ncut = 0;
     struct { unsigned char c[3]; int n; } t[VF_SCHEME_MAX + 1]; int nt = 0;
@@ -381,17 +483,29 @@ static void vf_colors_dump(void) {
 void vf_push_mesh(void) {
     if (!vf_dirty) return;
     vf_dirty = 0;
+    if (vt_on()) { vf_free(vf); vf = NULL; if (vf_cmp_open && vf_cmp_applied && vf_cmp_ntri) vf_grid_from_turned(); }   /* (Compare needs the cells) */
     float *cc = vf_cmp_colors(), rgb[3] = { 1, 1, 1 };  /* the colours are in the mesh: the Compare bands', or the cut / stock colours by cut key */
     float *kc = malloc((vf_nop + 1) * 3 * sizeof(float));
     for (int k = 0; k <= vf_nop; k++) for (int c = 0; c < 3; c++) kc[3 * k + c] = vf_cut_rgb(k)[c] / 255.f;
     float side[3] = { vf_set.stock_rgb[0] / 255.f, vf_set.stock_rgb[1] / 255.f, vf_set.stock_rgb[2] / 255.f };   /* RenderingSettings StockColor */
-    float *mv = NULL; int vn = vf_mesh(vf, cc, kc, vf_nop + 1, side, &mv);
+    float *mv = NULL; int vn = 0; size_t cap = 0;
+    if (vf) { vn = vf_mesh(vf, cc, kc, vf_nop + 1, side, &mv); cap = (size_t)vn * 9; }
+    else if (vt && vf_set.stock_vis) lv_mesh(vt, kc, vf_nop + 1, side, &mv, &vn, &cap);
     free(kc);
+    if (vt) {                                           /* the fixtures and the lathe tool go with the mesh */
+        if (!vf_set.stock_vis) vn = 0;
+        /* FUN_18000f460: lathe_cfg_chuck_color 109, lathe_cfg_tailstock_color 178, lathe_cfg_steadyrest_color 40 (palette) */
+        float fx[3][3]; static const int FC[3] = { 109, 178, 40 }; for (int i = 0; i < 3; i++) mc_col(FC[i], fx[i]);
+        if (vf_set.fixture_vis) lv_mesh_fix(vt, fx, &mv, &vn, &cap);
+        const NcMotion *m = vfnm ? &vfm[vf_pos ? vf_pos - 1 : 0] : NULL;
+        if (vf_set.tool_vis && m && vt_on() && vf_turns(m)) { float a[3], b[3]; for (int i = 0; i < 3; i++) { a[i] = vf_set.lins_rgb[i] / 255.f; b[i] = vf_set.lhold_rgb[i] / 255.f; }
+            lv_mesh_tool(vt, m, vfr, a, b, &mv, &vn, &cap); }
+    }
     if (getenv("MCAMUI_VF_DEBUG")) { float lo = 1e30f, hi = -1e30f; for (int i = 0; i < vn; i++) { if (mv[i * 6] < lo) lo = mv[i * 6]; if (mv[i * 6] > hi) hi = mv[i * 6]; }
         fprintf(stderr, "vf_push_mesh: %d verts, x %.2f..%.2f (ctr %.2f %.2f %.2f)\n", vn, lo, hi, ctrx, ctry, ctrz); }
     /* Stock checkbox (RenderingSettings StockVis): hidden = no mesh (ours: scene_set_verify n = 0) */
     /* no depth tint (ours, 2026-11-14): the colours are Mastercam's (cut / stock, or the Compare bands), not darkened */
-    if (vf_set.stock_vis) scene_set_verify(mv, vn, rgb, 0, 0); else scene_set_verify(NULL, 0, NULL, 0, 0);
+    if (vf_set.stock_vis || (vt && vn)) scene_set_verify(mv, vn, rgb, 0, 0); else scene_set_verify(NULL, 0, NULL, 0, 0);
     free(mv); free(cc);
 }
 /* ---- the Simulator settings (formats/simulator.md 5) ------------------------------------------------------------------
@@ -413,6 +527,8 @@ static void vf_settings_builtin(void) {
     vf_set.stock_rgb[0] = 0xF6; vf_set.stock_rgb[1] = 0x6D; vf_set.stock_rgb[2] = 0x6D;   /* StockColor #F66D6D */
     vf_set.flute_rgb[0] = 0xDD; vf_set.flute_rgb[1] = 0xBB; vf_set.flute_rgb[2] = 0x00;   /* MillingFluteColor #DDBB00 */
     vf_set.holder_rgb[0] = 0x33; vf_set.holder_rgb[1] = 0x66; vf_set.holder_rgb[2] = 0x99; /* MillingHolderColor #336699 */
+    vf_set.lins_rgb[0] = 0xDD; vf_set.lins_rgb[1] = 0xBB; vf_set.lins_rgb[2] = 0x00;      /* LatheInserterColor #DDBB00 (l.1022-1027) */
+    vf_set.lhold_rgb[0] = 0x33; vf_set.lhold_rgb[1] = 0x66; vf_set.lhold_rgb[2] = 0x99;   /* LatheHolderColor #336699 (l.1010-1015) */
     vf_set.precision = 5;                               /* VerifySettings PrecisionIndex 5 */
     vf_set.op_mode = 0; vf_set.tp_segment = 1;          /* BackplotSettings showOperation AllOperations, showToolpathSegment Follow */
     vf_set.show_rapid = 1; vf_set.show_points = 0;      /* showRapidMoves True, showPoints False */
@@ -422,6 +538,7 @@ static void vf_settings_builtin(void) {
        (SetDefaults); LoopSimulation: MachineSimulationPlayer's field default (false), not a setting */
     vf_set.coll_holder = vf_set.coll_flute = 1;         /* VerifySettings TurningHolderCollCheck / TurningFluteCollCheck True, Arbor / Shaft False (SetDefaults l.775-833) */
     vf_set.coll_shank = vf_set.coll_shoulder = 0;
+    vf_set.lcoll_holder = vf_set.lcoll_insert = 1;      /* LatheHolderCollCheck / LatheFluteCollCheck True (l.825-833) */
     /* UbvsCustomSettings StockToLeave 0, ToleranceUnit Imperial, StockCompareColors: -0.04 DarkRed, -0.02 Red, -0.01 Yellow,
        0.01 Green, 0.02 LightBlue, 0.04 Blue, +inf DarkBlue (System.Windows.Media.Colors) */
     static const double E[7] = { -0.04, -0.02, -0.01, 0.01, 0.02, 0.04, INFINITY };
@@ -480,6 +597,7 @@ int vf_settings_read(const char *path) {
         xml_int(a, e, "PrecisionIndex", &vf_set.precision);
         xml_bool(a, e, "TurningHolderCollCheck", &vf_set.coll_holder); xml_bool(a, e, "TurningArborCollCheck", &vf_set.coll_shank);
         xml_bool(a, e, "TurningShaftCollCheck", &vf_set.coll_shoulder); xml_bool(a, e, "TurningFluteCollCheck", &vf_set.coll_flute);
+        xml_bool(a, e, "LatheHolderCollCheck", &vf_set.lcoll_holder); xml_bool(a, e, "LatheFluteCollCheck", &vf_set.lcoll_insert);
     }
     if ((a = xml_sect(x, "BackplotSettings", &e))) {
         char t[48];
@@ -495,6 +613,7 @@ int vf_settings_read(const char *path) {
         xml_bool(a, e, "ShowCoordinateSystem", &vf_set.axes_vis);
         xml_col(a, e, "StockColor", vf_set.stock_rgb); xml_col(a, e, "MillingFluteColor", vf_set.flute_rgb);
         xml_col(a, e, "MillingHolderColor", vf_set.holder_rgb);
+        xml_col(a, e, "LatheInserterColor", vf_set.lins_rgb); xml_col(a, e, "LatheHolderColor", vf_set.lhold_rgb);
         char t[32]; if (xml_val(a, e, "autoFocus", t, sizeof t)) vf_set.focus = !strcmp(t, "CF_TOOL") ? 1 : !strcmp(t, "CF_STOCK") ? 2 : 0;
     }
     if ((a = strstr(x, "<CustomSettings")) && (e = strstr(a, "</CustomSettings>"))) {   /* <CustomSettings xsi:type="UbvsCustomSettings"> */
@@ -557,6 +676,7 @@ int vf_set_named(const char *nv) {
         { "CoordinateSystemVisibility", &vf_set.axes_vis }, { "LoopSimulation", &vf_set.loop }, { "IsColorLoop", &vf_set.color_loop },
         { "StopOnCollision", &vf_set.stop_collision }, { "CollMillHolder", &vf_set.coll_holder }, { "CollMillShank", &vf_set.coll_shank },
         { "CollMillShoulder", &vf_set.coll_shoulder }, { "CollMillCuttingLength", &vf_set.coll_flute },
+        { "CollLatheHolder", &vf_set.lcoll_holder }, { "CollLatheInsert", &vf_set.lcoll_insert }, { "FixtureVisibility", &vf_set.fixture_vis },
         { "drawMode", &vf_set.loop_by_tool } };   /* drawMode: 0 Operation, 1 Toolnumber (ours: the Options page is not ported) */
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (!strcmp(n, T[i].n)) { *T[i].p = v; vf_apply_visibility(); if (!strncmp(n, "Coll", 4)) vf_coll_changed(); return 1; }
     return 0;
@@ -602,7 +722,9 @@ int vf_moveinfo(char out[][2][128]) {
     ROW("Operation Name", "%s", op ? (op->comment[0] ? op->comment : op->type) : "");   /* ours: the comment, else the type (mcverify's OperationName NOT DECODED) */
     if (op) ROW("Operation Number", "ID: %d (%d of %d)", op->id, opk, nops); else ROW("Operation Number", "%s", "");   /* MoveStatsOperationNumberFormat */
     const Tool *tl = m ? mcam_tool(&F, m->tool) : NULL;
-    if (m && m->kind != NCM_TOOL) ROW("Tool Number", "#%d - %s", m->tool, tl ? tl->name : ""); else ROW("Tool Number", "%s", "");   /* ToolNumberFormat */
+    const LvTool *lt = m && vt && vf_turns(m) ? lv_tool_at(vt, m->op_index) : NULL;
+    if (lt) ROW("Tool Number", "#%d - %s", lt->t.num, lt->t.name);
+    else if (m && m->kind != NCM_TOOL && !vf_turns(m)) ROW("Tool Number", "#%d - %s", m->tool, tl ? tl->name : ""); else ROW("Tool Number", "%s", "");   /* ToolNumberFormat */
     ROW("Tool Orientation", "%s", "");                                      /* ours: not tracked by our motions */
     char x[3][48]; if (m) { double w[3]; vf_world(m, m->b, w); for (int i = 0; i < 3; i++) vf_n3(x[i], sizeof x[i], w[i]); ROW("Tool Tip Position", "%s; %s; %s", x[0], x[1], x[2]); }
     else ROW("Tool Tip Position", "%s", "");                                /* VectorFormat "{0:N3}; {1:N3}; {2:N3}" */
@@ -629,15 +751,15 @@ int vf_moveinfo(char out[][2][128]) {
 }
 void vf_stop(void) {
     if (!vf_on) return;
-    vf_free(vf); vf = NULL; free(vfm); vfm = NULL; vfnm = 0; vf_pos = 0; free(vfr); vfr = NULL; vfrn = 0; vf_warning[0] = 0; free(vf_hits); vf_hits = NULL;
+    vf_cut_snaps(0);
+    vf_free(vf); vf = NULL; lv_free(vt); vt = NULL; vt_done = 0; vf_lf_free(); free(vt_snaps); free(vt_snap_lv); vt_snaps = NULL; vt_snap_lv = NULL; free(vfm); vfm = NULL; vfnm = 0; vf_pos = 0; free(vfr); vfr = NULL; vfrn = 0; vf_warning[0] = 0; free(vf_hits); vf_hits = NULL;
     free(vf_opseq); free(vf_toolci); vf_opseq = vf_toolci = NULL; vf_nop = 0;
-    for (int i = 0; i < vf_nsnap; i++) vf_snap_free(&vf_snaps[i]);
     free(vf_snaps); vf_snaps = NULL; free(vf_snap_m); free(vf_snap_w); vf_snap_m = vf_snap_w = NULL; vf_nsnap = vf_cap_snap = 0;
     for (int i = 0; i < 256; i++) if (vf_tl_ok[i] == 1) vf_tool_free(&vf_tl[i]);
     memset(vf_tl_ok, 0, sizeof vf_tl_ok);
     memcpy(bp_tool_m, vf_ident, sizeof bp_tool_m);
     vf_on = 0; vf_playing = 0; vf_run = 0; bp_tool_on = 0;
-    free(vf_cmp_top); vf_cmp_top = NULL; vf_cmp_open = 0; vf_cmp_applied = 0; vf_cmp_nitems = 0; vf_cmp_sel = -1;
+    free(vf_cmp_top); vf_cmp_top = NULL; free(vf_cmp_tri); vf_cmp_tri = NULL; vf_cmp_ntri = 0; vf_cmp_open = 0; vf_cmp_applied = 0; vf_cmp_nitems = 0; vf_cmp_sel = -1;
     solid_mode = vf_solid_was;
     show_tp = vf_show_was[0]; show_geom = vf_show_was[1]; show_axes = vf_show_was[2];   /* the Simulator's visibility toggles end */
     scene_set_verify(NULL, 0, NULL, 0, 0);
@@ -725,17 +847,24 @@ static void vf_start_x(int smi, const StockModelOp *sm, const double *smbox, dou
     /* the Backplot rule (COpMgrTree::BackplotSelected @180352030): no selected op -> opmanres 3964 */
     if (!any) { cui_message("apprenticeCAM", "No operations were selected.  Please select at least one operation."); free(only); return; }
     if (!sm && dop_check(DOP_VERIFY)) { free(only); return; }     /* BackplotSelected / VerifySelected -> DirtyOperationWarning (dialog 977, cui_dirty.c) */
-    vf_warning[0] = 0;
+    vf_warning[0] = 0; vf_lf_make();
     int nsel = 0, nleft = 0;
     for (int i = 0; i < F.nops; i++) if (only[i]) {
-        int c = F.ops[i].opcode; const char *why;
+        int c = vf_op(i)->opcode; const char *why;
         if (c == 0x8b || c == 17) { only[i] = 0; continue; }   /* a Stock model (mcverify FUN_180030940 skips it too), a Manual entry: nothing to cut */
         nsel++;
-        if ((why = vf_opcode_unsup(c))) { vf_warn_op(i, why); only[i] = 0; nleft++; }
+        why = vf_opcode_unsup(c);
+        if (!why && sm && (lv_is_lathe(c) || lv_part_op(c))) why = "a lathe operation (a stock model of turning is not computed)";
+        if (why) { vf_warn_op(i, why); only[i] = 0; nleft++; }
     }
-    NcMotion *m = NULL; NcFrame *fr = NULL; int nfr = 0, n = nsel > nleft ? nc_motions_fr(&F, camops, ncamops, only, &m, &fr, &nfr) : 0, left0 = nleft;
-    for (int i = 0; i < F.nops; i++) if (only[i]) { const char *why = vf_motions_unsup(m, n, i); if (why) { vf_warn_op(i, why); only[i] = 0; nleft++; } }
-    if (nleft > left0) { free(m); free(fr); m = NULL; fr = NULL; n = nsel > nleft ? nc_motions_fr(&F, camops, ncamops, only, &m, &fr, &nfr) : 0; }
+    int lathe = -1, mill = -1;                          /* the first turning (or part handling) op; the first milling op */
+    NcMotion *m = NULL; NcFrame *fr = NULL; int nfr = 0, n = nsel > nleft ? nc_motions_fr(vf_lf, camops, ncamops, only, &m, &fr, &nfr) : 0, left0 = nleft;
+    for (int i = 0; i < F.nops; i++) if (only[i]) { int tu = lv_is_lathe(vf_op(i)->opcode), ph = lv_part_op(vf_op(i)->opcode); const char *why = tu || ph ? lv_unsup(vf_lf, m, n, fr, i) : vf_motions_unsup(m, n, i);
+        /* the turning engine cannot take a milled part back (ours): a chuck or stock that moves, and every cut, after milling */
+        if (!why && mill >= 0 && (tu || vf_op(i)->opcode == 232 || vf_op(i)->opcode == 233)) why = tu ? "turning after a milling operation (only turning before milling is simulated)" : "it clamps or moves the part after a milling operation (not simulated)";
+        if (!why) { if (!tu && !ph) { if (mill < 0) mill = i; } else if (lathe < 0) lathe = i; }
+        if (why) { vf_warn_op(i, why); only[i] = 0; nleft++; } }
+    if (nleft > left0) { free(m); free(fr); m = NULL; fr = NULL; n = nsel > nleft ? nc_motions_fr(vf_lf, camops, ncamops, only, &m, &fr, &nfr) : 0; }
     if (n <= 0) {
         free(m); free(fr); free(only);
         if (vf_warning[0]) cui_message("apprenticeCAM", "None of the selected operations can be verified:\n\n%s", vf_warning);
@@ -747,10 +876,11 @@ static void vf_start_x(int smi, const StockModelOp *sm, const double *smbox, dou
         free(w);
     }
     double maxr = 0, mind = 1e300;
-    for (int i = 0; i < n; i++) { const Tool *tl = mcam_tool(&F, m[i].tool); if (tl && tl->dia > 0) {
+    for (int i = 0; i < n; i++) { const Tool *tl = vf_turns(&m[i]) ? NULL : mcam_tool(&F, m[i].tool); if (tl && tl->dia > 0) {
         if (tl->dia / 2 > maxr) maxr = tl->dia / 2; if (tl->dia < mind) mind = tl->dia; } }
     double ztop = 0; int have_top = 0;                  /* the selected ops' highest top of stock */
-    for (int i = 0; i < F.nops; i++) if (only[i]) {
+    int first = -1; for (int i = F.nops - 1; i >= 0; i--) if (only[i]) first = i;
+    for (int i = 0; i < F.nops; i++) if (only[i] && !lv_is_lathe(vf_op(i)->opcode) && !lv_part_op(vf_op(i)->opcode)) {
         CamOp *c = otx_camop(i); double tz;
         if (c) { if (!cam_op_top(&c->p)) continue; tz = c->p.top_z; }   /* (an op in another plane: its top of stock is not a world height) */
         else { CamOp t; char e[64]; if (!cam_op_from_file(&F, i, &t, e, sizeof e)) continue; tz = t.p.top_z; int top = cam_op_top(&t.p);
@@ -759,22 +889,37 @@ static void vf_start_x(int smi, const StockModelOp *sm, const double *smbox, dou
         if (!have_top || tz > ztop) ztop = tz; have_top = 1;
     }
     free(only);
-    double box[6], *tri; int nt, set; const char *shape = vf_shape_name(), *why = NULL;
-    if (sm) { memcpy(box, smbox, sizeof box); tri = NULL; nt = 0; set = 1; if (smtri && (tri = malloc((size_t)smnt * 9 * sizeof *tri))) { memcpy(tri, smtri, (size_t)smnt * 9 * sizeof *tri); nt = smnt; } } else why = vf_stock_setup(&set, box, &tri, &nt);
+    double box[6], *tri = NULL; int nt = 0, set = 0; const char *shape = vf_shape_name(), *why = NULL;
+    vf_mincell = mind < 1e200 ? mind / 20 : 0;
+    /* a lathe machine group's stock (also for its milling ops): the turning engine holds it until the first milling motion (formats/simulator.md 14) */
+    int gid = la_machine_group_of(&F, cui_mg_op_group(first));
+    LVf *lv = !sm && (lathe >= 0 || lv_lathe_group(&F, gid)) ? lv_open(vf_lf, first, gid, m, n, fr) : NULL;
+    if (lv && ((lv->box_stock && lathe < 0) || !lv_box(lv, box))) { lv_free(lv); lv = NULL; }   /* (no lathe stock and nothing turned: as a milling part) */
+    if (lathe >= 0 && !lv) { free(m); free(fr); cui_message("apprenticeCAM", "Unable to estimate stock extents.  Please use Stock Setup."); return; }   /* mcverifyres 163 */
+    if (lv) {
+        set = 1;
+        if (lv->box_stock) vf_add_warning("No stock is set in the lathe Stock Setup: a cylinder around the toolpaths is cut instead.");
+        char b4[300] = "";                              /* (the starting stock is a stored one: what was computed here since is not in it) */
+        for (int i = 0; i < first; i++) if (lv_is_lathe(vf_op(i)->opcode) && (F.ops[i].made || otx_camop(i)) && la_machine_group_of(&F, cui_mg_op_group(i)) == gid) { size_t k = strlen(b4); snprintf(b4 + k, sizeof b4 - k, "%s%d", k ? ", " : "", i + 1); }
+        if (b4[0]) vf_add_warning("The stock at the start does not have the cuts of operation %s (made or regenerated here, not selected): select it too.", b4);
+        if (lv->comp_err[0]) vf_add_warning("Not read from the lathe Stock Setup - %s.", lv->comp_err);
+    } else if (sm) { memcpy(box, smbox, sizeof box); tri = NULL; nt = 0; set = 1; if (smtri && (tri = malloc((size_t)smnt * 9 * sizeof *tri))) { memcpy(tri, smtri, (size_t)smnt * 9 * sizeof *tri); nt = smnt; } } else why = vf_stock_setup(&set, box, &tri, &nt);
     if (set && !why && !(box[3] - box[0] > 1e-9 && box[4] - box[1] > 1e-9 && box[5] - box[2] > 1e-9)) { why = "it has no volume"; free(tri); tri = NULL; }
-    if (!set || why) {
+    if (!lv && (!set || why)) {
         if (!vf_stock_box(&F, m, n, fr, maxr, have_top ? ztop : NAN, 0, box)) { free(m); free(fr); cui_message("apprenticeCAM", "Unable to estimate stock extents.  Please use Stock Setup."); return; }   /* mcverifyres 163 */
         if (set) vf_add_warning("The stock in Stock Setup (%s) cannot be used: %s. A box around the toolpaths is cut instead.", shape, why);
     }
     double cell = hypot(box[3] - box[0], box[4] - box[1]) / 400;      /* resolution: ours (NOT DECODED in Mastercam) */
     if (mind < 1e200 && mind / 20 > cell) cell = mind / 20;
-    vf = vf_new(box[0], box[1], box[3], box[4], box[5], box[2], cell);
+    vt = lv; vt_done = 0;
+    if (!vt) vf = vf_new(box[0], box[1], box[3], box[4], box[5], box[2], cell);
     if (tri) {
         int open = vf_stock_mesh(vf, tri, nt);
         if (open) vf_add_warning("The stock's model is not closed: %.1f%% of it is missing here.", 100.0 * (open < 0 ? 1 : (double)open / ((double)vf->nx * vf->ny)));
         free(tri);
     }
-    snprintf(vf_stock_text, sizeof vf_stock_text, !set ? "stock: a box around the toolpaths (no Stock Setup)" : why ? "stock: a box around the toolpaths" : sm ? "Stock Model, computed by our Verify engine (not Mastercam's)" : "stock: %s from Stock Setup", shape);
+    if (vt) snprintf(vf_stock_text, sizeof vf_stock_text, vt->box_stock ? "stock: a cylinder around the toolpaths (no lathe Stock Setup)" : "stock: %s from the lathe Stock Setup", vt->has[0] && vt->has[1] ? "left and right spindle" : vt->has[1] ? "right spindle" : "left spindle");
+    else snprintf(vf_stock_text, sizeof vf_stock_text, !set ? "stock: a box around the toolpaths (no Stock Setup)" : why ? "stock: a box around the toolpaths" : sm ? "Stock Model, computed by our Verify engine (not Mastercam's)" : "stock: %s from Stock Setup", shape);
     if (sm) vf_add_warning("Stock Model \"%s\": computed by apprenticeCAM's own Verify engine, not by Mastercam's stock model engine. Display only: no operation uses it.", sm->name);
     vfm = m; vfnm = n; vf_pos = 0; vfr = fr; vfrn = nfr;
     vf_build_opseq();
@@ -888,6 +1033,7 @@ void vf_prev_op(void) {
 void vf_sync_tool(void) {                         /* the tool at the current motion's end (scene globals of Backplot) */
     if (!vf_on || !vfnm) { bp_tool_on = 0; return; }
     const NcMotion *m = &vfm[vf_pos ? vf_pos - 1 : 0];
+    if (vf_turns(m)) { bp_tool_on = 0; return; }        /* a lathe tool is drawn with the stock (vf_push_mesh) */
     vf_world(m, m->b, bp_tool_pos);
     memcpy(bp_tool_m, m->frame ? vfr[m->frame].m : vf_ident, sizeof bp_tool_m);   /* the tool stands along its plane's Z */
     bp_tool_num = m->tool;
@@ -957,9 +1103,9 @@ int vf_status(char *l1, size_t n1, char *l2, size_t n2) {
     bp_num(tx, 64, w[0]); bp_num(ty, 64, w[1]); bp_num(tz, 64, w[2]);
     snprintf(l1, n1, "%s   X:%s  Y:%s  Z:%s   motion %d/%d", opn, tx, ty, tz, vf_pos, vfnm);
     int coll = vf_coll_rows(NULL, 0);
-    snprintf(l2, n2, "removed %.2f %s, %d rapid-collision warning(s)", vf_volume_removed(vf), mcam_is_metric(&F) ? "mm3" : "in3", vf ? vf->nwarn : 0);
+    snprintf(l2, n2, "removed %.2f %s, %d rapid-collision warning(s)", vf_removed(), mcam_is_metric(&F) ? "mm3" : "in3", vf_nwarn());
     if (coll) { size_t k = strlen(l2); snprintf(l2 + k, n2 - k, ", %d collision(s): see the Collision Report", coll); }
-    return (vf && vf->nwarn) || coll;
+    return vf_nwarn() || coll;
 }
 void vf_dump(void) {
     if (!vf_on) return;
@@ -980,9 +1126,9 @@ int cui_vf_script(const char *st, const char *arg) {
 #define IS(x) (!strcmp(st, x))
     if (IS("verify")) {                                     /* Verify the selection */
         vf_start(); if (vf_on) vf_frame_still(); else vf_print_warning(); return 1; }
-    if (IS("vfseek") && arg) { if (vf_on) { vf_seek(atoi(arg)); printf("    verify at motion %d/%d, %d warning(s)\n", vf_pos, vfnm, vf->nwarn); vf_frame_still(); } return 1; }
+    if (IS("vfseek") && arg) { if (vf_on) { vf_seek(atoi(arg)); printf("    verify at motion %d/%d, %d warning(s)\n", vf_pos, vfnm, vf_nwarn()); vf_frame_still(); } return 1; }
     if (IS("vfplay")) { if (vf_on) vf_job(VF_RUN_PLAY); return 1; }
-    if (IS("stockmodel")) { vf_stockmodel_view(); if (vf_on) { vf_frame_still(); printf("    stock model: %s, %d motions, removed %.6f\n", vf_stock_text, vfnm, vf_volume_removed(vf)); } return 1; }   /* ours: View Stock Model of the selected op */
+    if (IS("stockmodel")) { vf_stockmodel_view(); if (vf_on) { vf_frame_still(); printf("    stock model: %s, %d motions, removed %.6f\n", vf_stock_text, vfnm, vf_removed()); } return 1; }   /* ours: View Stock Model of the selected op */
     if (!vf_on) return 0;
     if (IS("vfbtn") && arg) { vf_btn(atoi(arg)); vf_frame_still(); return 1; }
     if (IS("vfslider") && arg) { vf_slider_seek(atof(arg)); vf_frame_still(); return 1; }
@@ -995,6 +1141,14 @@ int cui_vf_script(const char *st, const char *arg) {
     if (IS("vfmoves")) { char l[VF_MI_N][2][128]; int n = vf_moveinfo(l); for (int i = 0; i < n; i++) printf("    move list %s = %s\n", l[i][0], l[i][1]); return 1; }
     if (IS("vfcoll") && arg) { vf_coll_goto(atoi(arg)); vf_frame_still(); return 1; }   /* ours (tests): vfcoll:ROW - double click a Collision Report row */
     if (IS("vfclose")) { vf_stop(); return 1; }
+    if (IS("vfbox")) {                                    /* ours (tests, lathe_regen_test.sh): per operation the box of its cutting motions' end points (not the rapids) in the world as Verify
+                                                             cuts them (NcMotion.b through its frame: vf_world) */
+        for (int o = 0; o < F.nops; o++) { double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 }; int n = 0, fr = -1;
+            for (int i = 0; i < vfnm; i++) if (vfm[i].op_index == o && vfm[i].kind != NCM_TOOL && vfm[i].kind != NCM_RAPID) { double w[3]; vf_world(&vfm[i], vfm[i].b, w); n++; fr = vfm[i].frame;
+                for (int c = 0; c < 3; c++) { if (w[c] < lo[c]) lo[c] = w[c]; if (w[c] > hi[c]) hi[c] = w[c]; } }
+            if (n) printf("    vfbox op [%d] %d motions frame %d x %.4f %.4f y %.4f %.4f z %.4f %.4f\n", o + 1, n, fr, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]); }
+        return 1;
+    }
     /* ours (tests): the Compare tool window - vfcmp:show|hide|refresh|sel=N|stl=PATH|tol=V|opt=V|end=ROW,V|start=ROW,V|dump */
     if (IS("vfcmp") && arg) {
         if (!strcmp(arg, "show")) vf_cmp_show(1); else if (!strcmp(arg, "hide")) vf_cmp_show(0);

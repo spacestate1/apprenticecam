@@ -157,7 +157,7 @@ int sldtoolp_slots(const uint8_t *body, size_t n, size_t base_n, int V, SldTpSlo
     if (V > 3) { int32_t n4 = g32(&r); const uint8_t *E = gskip(&r, cnt(n4, 0x60));
         for (int i = 0; E && i < n4; i++) SLOT(E + 0x60 * (size_t)i, E + 0x60 * (size_t)i + 8, 1, 3); }
 #undef SLOT
-    h->kind = g32(&r); h->link = g32(&r);
+    h->kind = g32(&r); h->link_off = (size_t)(r.q - body); h->link = g32(&r);
     if (V > 2) {
         int32_t a = g32(&r); gskip(&r, cnt(a, 1));
         a = g32(&r); gskip(&r, cnt(a, 1));

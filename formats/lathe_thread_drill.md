@@ -29,7 +29,7 @@ ordinal 9786, `l201@@YAXNNNNNNNNNNFDNPEAD@Z` 9787, `l81@@YAXPEAUent@@AEAVp_2d@@1
 `l82@@YAXPEAUent@@PEANPEAD@Z` 9791); **they are not in any dump here, so the byte layout of records 200 / 201 / 81 / 82 of a
 lathe op is NOT DECODED.** What is decoded below is every argument that reaches them (the "port the engine" part).
 The long-hand point list `CLNciFmt::calc_thd_pts` is computed in `wr_thread_cycle` but only feeds the boundary update /
-display (`update_boundaries_linear`, `draw_llin_move`); it writes no NCI.
+display (`update_boundaries_linear`, `draw_llin_move`); it writes no NCI (the boundary update is ported 2026-12-17: 1.7).
 
 ## 1 Thread (opcode 63)
 
@@ -150,6 +150,13 @@ C = (Ze, R3) (radial axis index = !face, Z axis index = face), picked as a = A[a
 (as the decompile selects them; the axis-index bookkeeping `local_222` / `local_224` is read, not verified). Also
 `wr_thread_cycle` runs `calc_thd_pts 0x1800be7c0` (long-hand infeed zigzag points per pass, number n = 2 x depth span / (p / starts)) for
 the stock / boundary update only. Record byte layouts: NOT DECODED (mccore).
+
+### 1.7 The stock a Thread cuts (2026-12-17) [D, ported: lathe_thread.c lathe_thread_cuts]
+`wr_thread_cycle 0x1800c2c50` before the records, with the previous point put back after it: the root at the start, and one pitch further when the thread is
+longer than a pitch + the pull-off (op +0x1280), each with `update_boundaries_linear(1, point - V, point)`, V = calc_thd_pts' step from outside to the root
+along the lead-in side (angle a1; straight for the infeed type 2 or a1 = 90); then the zigzag's root points among its last six that lie past those two,
+`(1, p, p)`; then the last point to the point off the thread. The tool outline is THDINSERTCLASS::MakeGeo 0x180185690; OpType 0x18010f9c0 for opcode
+63: IDTool 0x18014ffb0 of a threading tool. Oracle: the stock tien.mcam op 16 leaves.
 
 ## 2 Lathe Drill (opcode 64)
 

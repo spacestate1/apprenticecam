@@ -5,6 +5,7 @@
  * What the engine refuses is greyed with the note under the pages (NOT DECODED / NOT PORTED): Source Geometry / Create new operations, Disable posting,
  * Subprogram, Assign new work offsets, Mirror by line / its plane, To plane, 3D delta.
  * Script: xfop (open), xtset:ID[=VALUE] (a control on the shown page), xtpage:0|1, xtsrc:N,N (tree rows), xtok, xtcancel, xtdump. */
+#include "platform.h"
 #include "core_ui.h"
 #include "../cam_xformop.h"
 #include "../nci_write.h"
@@ -252,6 +253,15 @@ void xfop_mark_dependents(int k, int id) {
         if (hit) for (int i = 0; i < F.nops; i++) if (F.ops[i].id == r->op_id && F.ops[i].raw && camop_at(i) < 0 && (F.ops[i].opcode == 4 || F.ops[i].opcode == 0x8b)) F.ops[i].regen = 1;
     }
 }
+/* 1 when a Transform in the list takes the stored op of id ID as a source: BnciUpdate::DontAllow (mccore 0x180a5c530, decomp/dirty/core_bnciupd.c:
+   CDependentOperations::Detect > 0) refuses to patch such an op's NCI - the op and its dependents are marked dirty instead */
+int xfop_has_dependents(int id) {
+    for (int t = 0; t < F.ntp; t++) {
+        const TpRef *r = &F.tp[t]; if (r->kind != 23 || r->src_uid || r->chain != id) continue;
+        for (int i = 0; i < F.nops; i++) if (F.ops[i].id == r->op_id && F.ops[i].raw && camop_at(i) < 0 && (F.ops[i].opcode == 4 || F.ops[i].opcode == 0x8b)) return 1;
+    }
+    return 0;
+}
 /* a made op's sources: CAM[] the session ops among them; 0 + ERR when one is gone or dirty */
 /* the tree row of a made op's kind 23 reference, -1 */
 int xfop_src_row(const TpRef *r) {
@@ -452,8 +462,15 @@ static int xfop_new_ops(int i, char *err, size_t errn) {
     doc_dirty = 1; scene_reupload();
     return 1;
 }
+/* 1 when stored Transform I has a source regenerated / edited here (a CamOp in the stored op's place): its section is in no file, so the Transform is
+   computed as one made here (xfop_regen_made; before 2026-12-17 xfop_regen_index refused: "has no source operations") */
+int xfop_stored_cam_src(int i) {
+    if (i < 0 || i >= F.nops || F.ops[i].made || F.ops[i].opcode != 4 || !F.ops[i].raw || F.ops[i].raw_n < PRMO + PRMN || F.ops[i].raw[PRMO + 0x67]) return 0;
+    for (int t = 0; t < F.ntp; t++) if (F.tp[t].op_id == F.ops[i].id && F.tp[t].kind == 23) { int q = xfop_src_row(&F.tp[t]); if (q >= 0 && camop_at(q) >= 0) return 1; }
+    return 0;
+}
 int xfop_regen_made(int i, char *err, size_t errn) {
-    if (i < 0 || i >= F.nops || !(F.ops[i].made || F.ops[i].opcode == 0x8b)) { snprintf(err, errn, "not a Transform operation made here"); return 0; }
+    if (i < 0 || i >= F.nops || !(F.ops[i].made || F.ops[i].opcode == 0x8b || xfop_stored_cam_src(i))) { snprintf(err, errn, "not a Transform operation made here"); return 0; }
     nciw_xform_fn = xfop_from_view;
     static CamOp *cam[MAX_CAMOPS]; int nc = 0;
     if (F.ops[i].opcode == 0x8b) return smop_regen_made(i, err, errn);
@@ -495,6 +512,13 @@ static int new_uid(void) {
     static int last; for (int j = 0; j < ncamops; j++) if (camops[j]->p.xf_uid > last) last = camops[j]->p.xf_uid;
     for (int t = 0; t < F.ntp; t++) if (F.tp[t].src_uid > last) last = F.tp[t].src_uid;
     return ++last;
+}
+int xfop_new_uid(void) { return new_uid(); }
+/* a new Transform / Stock Model op's groups: InitOperation -> SetDefaultOperationGroup, the insert arrow's toolpath group, as any other new op
+   (mg_new_op_tp; before 2026-12-16 only the save set them and the op had no row in a tree with several groups) */
+void xfop_rec_new_group(uint8_t *raw) {
+    int32_t tp = mg_new_op_tp(), mg = tp > 0 ? mcam_mgroup_parent(&F, tp) : 0;
+    if (mg > 0) { memcpy(raw + 0x2f4, &tp, 4); memcpy(raw + 0x5bc, &mg, 4); }
 }
 /* an op with record RAW (taken) appended to the list */
 int xfop_append_made(int id, uint8_t *raw) {
@@ -540,7 +564,7 @@ int xfop_ok(void) {
         int id = xfop_new_id(); memcpy(raw + 0x68, &id, 4);
         memset(raw + 0x6e, 0, 0x78); raw[0xfc] = 1;
         for (int q = F.nops - 1; q >= 0; q--) if (F.ops[q].raw && F.ops[q].raw_n >= 0x1d8 + 0x104 && F.ops[q].raw[0x1d8]) { memcpy(raw + 0x1d8, F.ops[q].raw + 0x1d8, 0x104); break; }   /* InitOperation: the NC name of the op before */
-        i = xfop_append_made(id, raw);
+        xfop_rec_new_group(raw); i = xfop_append_made(id, raw);
     } else {
         i = op_by_id(xf_edit); if (i < 0) { show_xfop = 0; return 0; }
         memcpy(old, F.ops[i].raw, REC); snprintf(oldc, sizeof oldc, "%s", F.ops[i].comment); oldregen = F.ops[i].regen;
@@ -560,8 +584,9 @@ int xfop_ok(void) {
         snprintf(cam_msg, sizeof cam_msg, "%s", err);
         cui_message("Toolpath Transform", "apprenticeCAM: the operation was not made - %s", err); return 0;
     }
+    if (made_new && ops_tree_order()) i = op_by_id(oid);
     show_xfop = 0; doc_dirty = 1; if (!prm[0x67]) cam_msg[0] = 0;     /* (Create new operations: its count / warnings stay in cam_msg) */
-    if (made_new && i < F.nops && F.ops[i].id == oid) { sel = i; msel_owner = -9; }   /* (not when Keep off deleted it: xfop_new_ops) */
+    if (made_new && i >= 0 && i < F.nops && F.ops[i].id == oid) { sel = i; msel_owner = -9; }   /* (not when Keep off deleted it: xfop_new_ops) */
     sim = -1; scene_reupload();
     return 1;
 }
@@ -579,8 +604,8 @@ static int rd_dirty[256], rd_id[256], nrd;
 int xfop_project_read(const char *ln) {
     int id, d, pos = 0, u, c;
     if (sscanf(ln, "XFOP %d %d %n", &id, &d, &pos) == 2 && pos) {
-        uint8_t *raw = malloc(REC); const char *h = ln + pos; unsigned v;
-        for (uint32_t b = 0; b < REC; b++, h += 2) { if (sscanf(h, "%2x", &v) != 1) { free(raw); return 1; } raw[b] = (uint8_t)v; }
+        uint8_t *raw = malloc(REC); const char *h = ln + pos;
+        for (uint32_t b = 0; b < REC; b++, h += 2) if (!hex_byte(h, &raw[b])) { free(raw); return 1; }
         int at = op_by_id(id);          /* a stored op of the base part edited here (Stock Model): its record replaced in place */
         if (at >= 0 && F.ops[at].opcode == 0x8b && F.ops[at].raw && camop_at(at) < 0) { free(F.ops[at].raw); F.ops[at].raw = raw; F.ops[at].raw_n = REC; F.ops[at].made = F.ops[at].regen = 1; memcpy(F.ops[at].comment, raw + 0x6e, 0x77); xfop_drop_tp(id); }
         else { camops_detach(); xfop_append_made(id, raw); camops_attach(); }   /* the session ops' numbers again above every stored one */

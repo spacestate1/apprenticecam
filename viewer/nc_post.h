@@ -8,6 +8,8 @@ typedef struct {
     const char *style;        /* "r180" (2024+ programs: R arcs, pieces <= 180 deg) or "ij-quad" (I/J, quadrant pieces) */
     const char *progname;     /* program name in the header (default: the part file name) */
     const char *only;         /* NULL = all ops; else only[i] != 0 posts F.ops[i] */
+    char *warn;               /* a warning about the program written, "" none (WARNN bytes); NULL: it goes to stderr */
+    size_t warnn;
 } NcPostOpts;
 /* 1 = written; 0 + err otherwise. Ops in F.ops order; camops[j]->op_index says which ones were made / edited here. */
 /* cutter compensation in control (G41 / G42 D / G40, batch 5): only with the environment switch MCAM_CUTTER_COMP=1 (ours, like
@@ -23,6 +25,8 @@ int nc_coolant_on(void);
 int nc_force_tc_on(void);           /* batch 12: MCAM_FORCE_TOOL_CHANGE=1 (formats/post.md "Force tool change") */
 /* the drill page's post text (page 0x27, entry cycle x 12 + k): the label, *on = 0 when the post disables the control */
 const char *nc_drill_text(int cyc, int k, int *on);
+/* 1 when op OP (F.ops index I) made here can go through this 3-axis post: its tool plane is its WCS, its work offset known; else 0 + ERR */
+int nc_op_postable(const CamOp *op, char *err, size_t errn, int i);
 int nc_post_part(FILE *out, McamFile *f, CamOp **camops, int ncamops, const NcPostOpts *o, char *err, size_t errn);
 /* Backplot motion list (formats/backplot.md): the post's own motions, in program order */
 enum { NCM_RAPID = 0, NCM_LINE = 1, NCM_CW = 2, NCM_CCW = 3, NCM_DRILL = 4, NCM_TOOL = 5 };
@@ -34,6 +38,9 @@ typedef struct {
     int has_ax; double ax[3];         /* a stored g 11 move: its tool-axis point (world; formats/mx_display.md 3) */
     int frame;                        /* nc_motions_fr: the motion's tool plane, an index into its frames (0 = world) */
     int spec;                         /* nc_motions_fr: NCS_* of a stored op's records */
+    double lead;                      /* nc_motions_fr / _bp: above 0 = a threading pass (NCI 200 / 201, lathe_thdsim.h) and its lead */
+    int part, pa[4]; double pd;       /* nc_motions_fr: a part handling record (NCI 922 Spindle Clamping .. 926 Turret Park: PART = its code, kind NCM_TOOL,
+                                         no motion of the tool): +0x18 i16 spindle, +0x1a i16, +0x1b u8, +0x28 u8; +0x38 the distance (formats/lathe_part_handling.md 6.2) */
 } NcMotion;
 /* a tool plane: world = m^T p + o (rows of m = the plane's X / Y / Z axes in the world) */
 typedef struct { double m[9], o[3]; } NcFrame;

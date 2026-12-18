@@ -85,6 +85,7 @@ void bp_start(void) {
     /* COpMgrTree::BackplotSelected @180352030: no selected op -> post_warning(opmanres 3964) */
     if (!any) { cui_message("apprenticeCAM", "No operations were selected.  Please select at least one operation."); return; }
     if (dop_check(DOP_BACKPLOT)) return;                     /* BackplotSelected / VerifySelected -> DirtyOperationWarning (dialog 977, cui_dirty.c) */
+    lathe_clearance_backplot(only);                          /* AdjustLatheClearanceMoves (cui_latheask.c) */
     NcMotion *m; NcFrame *fr; int nfr, n = nc_motions_bp(&F, camops, ncamops, only, &m, &fr, &nfr);
     if (n <= 0) { free(m); free(fr); return; }                     /* no motion: Mastercam's handling NOT DECODED, nothing said */
     bp_toggles_load(); bp_init(&bpl, m, n); bp_planes(&bpl, fr, nfr); bp_on = 1; bp_exp = 0; bp_tab = 0; bp_new = 1; bp_playing = 0;

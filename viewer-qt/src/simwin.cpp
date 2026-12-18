@@ -149,7 +149,7 @@ void SimulatorWindow::buildRibbon() {
     sc->setMenu(scm);
     g->addSmallAction(sc, QToolButton::MenuButtonPopup);
     /* CollisionCheckingPopupButton (formats/simulator.md 12): MillHolder / MillShank / MillShoulder / MillCuttingLength checkboxes ->
-       VerifySettings Turning{Holder,Arbor,Shaft,Flute}CollCheck, the Turning ones LatheHolder / LatheFlute (no lathe here) */
+       VerifySettings Turning{Holder,Arbor,Shaft,Flute}CollCheck, the Turning ones LatheHolder / LatheInsert -> LatheHolderCollCheck / LatheFluteCollCheck */
     QAction *cc = act("CollisionChecking", "Collision Checking", "collision16", 16, "Indicates collisions between selected tool components and material. The collision displays in red and adds an entry into the Collision Report.", true);
     QMenu *ccm = new QMenu(this);
     ccm->addSection("Milling");
@@ -162,8 +162,8 @@ void SimulatorWindow::buildRibbon() {
     coll("CollMillShoulder", "Shoulder", "", &vf_set.coll_shoulder);
     coll("CollMillCuttingLength", "Cutting Length", "Includes the section of the mill tool from the tip to the top of the flutes when checking for collisions with material.", &vf_set.coll_flute);
     ccm->addSection("Turning");
-    ccm->addAction(checkAct("CollLatheHolder", "Holder", "", 16, "", false, nullptr));
-    ccm->addAction(checkAct("CollLatheInsert", "Insert", "", 16, "", false, nullptr));
+    coll("CollLatheHolder", "Holder", "", &vf_set.lcoll_holder);
+    coll("CollLatheInsert", "Insert", "", &vf_set.lcoll_insert);
     cc->setMenu(ccm);
     g->addSmallAction(cc, QToolButton::InstantPopup);
     QAction *mc = act("MaterialCutting", "Material Cutting", "materialcutting16", 16, "Material Cutting (Milling Holder / Shank / Shoulder / Cutting Length, Turning Holder / Insert)", false);
@@ -177,7 +177,7 @@ void SimulatorWindow::buildRibbon() {
     check(g, "WorkpieceVisibility", "Workpiece", "Workpiece (IsEnabled = IsWorkpieceSet: no workpiece is passed)", nullptr, false);
     check(g, "StockVisibility", "Stock", "", &vf_set.stock_vis, true);
     check(g, "InitialStockVisibility", "Initial Stock", "", nullptr, false);
-    check(g, "FixtureVisibility", "Fixtures", "", nullptr, false);
+    check(g, "FixtureVisibility", "Fixtures", "", &vf_set.fixture_vis, true);   /* the lathe chucks, tailstock, steady rest (formats/simulator.md 14); a milling job has none here */
     check(g, "WireframeGeometryVisibility", "Wireframe", "", &vf_set.wire_vis, true);
     check(g, "GnomonVisibility", "Gnomon", "", nullptr, false);
     check(g, "CoordianteSystemVisibility", "Axes", "", &vf_set.axes_vis, true);

@@ -67,6 +67,7 @@ int occt_brep_drive_faces(const uint8_t *b, size_t n, double deflection, const i
 int occt_brep_edges(const uint8_t *b, size_t n, XtBEdge **out, int *nskip);   /* lines and circles, as xt_brep_edges */
 int occt_brep_topo(const uint8_t *b, size_t n, BTopo *t);                     /* over occt_brep_edges' numbers; returns the face count, 0 on failure */
 int occt_brep_faces(const uint8_t *b, size_t n, OpFace **out, int *nout, char *err, size_t errn);
+int occt_brep_readable(const uint8_t *b, size_t n);                           /* 1: the text is a whole BRep (tried in a child process: OpenCASCADE crashes on a damaged one) */
 int occt_brep_body_type(const uint8_t *b, size_t n);                          /* 1 solid, 3 sheet (a solid made of open shells) */
 #ifdef __cplusplus
 }
