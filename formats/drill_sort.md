@@ -9,6 +9,10 @@ Code: `viewer/drill_sort.c/.h` (the engine), `viewer/core_ui/cui_chain.c` (the S
 ## 1. Where the method lives
 * Each op has a method (short) at **op +0x1202**, which is **record 0x126a** (record = op struct + 0x68). Opcode 0x12 uses
   +0x12d2 and opcode 0x6a uses +0x125a instead (FUN_1800711b0 l.75774).
+* The other point ops (2026-12-21, TMUI-1, branch threadmill-ui2): the Sorting button is live for every op of the Drill Point Selection
+  (SetControlsState greys it only with DAT_1804f17ed); FUN_1800711b0 loads the session's method from the op's field at every store and
+  ShowSortingDialog writes the dialog's method into it, so Circle Mill keeps it at record 0x133a, Helix Bore at 0x12c2 and Thread Mill at
+  0x126a = bytes 2-3 of its allowance double 0x1268 (ours: core_ui cui_chain.c pt_sort_rec / pt_sort_to_op, a record patch).
 * The session's `drill_options` is DAT_1804f1810:
   * +0 method, +2 last method (set at the Sorting dialog's OK when > 0; Re-Sort in the Drill Point Manager uses it).
   * +4 Draw path, +5 Filter out duplicates, +8 rotary angle (radians), +0x10 the cross-sort value, +0x30 Depth filtering

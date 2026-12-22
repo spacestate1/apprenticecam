@@ -62,6 +62,12 @@
 #include "mcce_ctour.h"
 #include "mcce_dyn.h"   /* mcce_encoff_file */
 #include "lathe_axis.h"
+#include "lathe_simtool.h"
+#include "lathe_rapid.h"
+#include "post_text.h"
+#include "lathe_nciw.h"
+#include "ctrl_mdef.h"
+#include "paths.h"
 #include "op_compat.h"
 #include "feedspeed.h"
 #include "mx_curve5ax_regen.h"
@@ -718,6 +724,12 @@ static int cmd_bpinfo(McamFile *f) {
             k[mo[i].kind]++;
     printf("motions %d (rapid %d line %d cw %d ccw %d drill %d tool %d), path %.3f\n", nm, k[0], k[1], k[2], k[3],
            k[4], k[5], bp.total);
+    if (getenv("BPINFO_DRILL"))   /* ours (tests): each drill motion's cycle values (Verify's expansion, verify.c mw_drill_cycle) */
+        for (int i = 0; i < nm; i++)
+            if (mo[i].kind == NCM_DRILL)
+                printf("drill op %d at %.4f %.4f %.4f cyc %d peck %.6g peck2 %.6g clr %.6g cbr %.6g dwell %.6g init %.6g r %.6g\n", mo[i].op_index + 1,
+                       mo[i].b[0], mo[i].b[1], mo[i].b[2], mo[i].cyc, mo[i].peck, mo[i].peck2, mo[i].peck_clr, mo[i].cb_retract, mo[i].dwell,
+                       mo[i].init, mo[i].rplane);
     printf("feed length %.3f rapid length %.3f feed time %.2f s;"
            " X %.3f..%.3f Y %.3f..%.3f Z %.3f..%.3f; feed %.1f..%.1f\n",
            in.feed_len, in.rapid_len, in.feed_time_s, in.lo[0], in.hi[0], in.lo[1], in.hi[1], in.lo[2], in.hi[2],
@@ -823,8 +835,9 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
     VF *v = vf_new(box[0], box[1], box[3], box[4], box[5], box[2], cell);
     printf("vsim: stock %.3f..%.3f x %.3f..%.3f, z %.3f..%.3f; %d x %d cells of %.4f\n",
            box[0], box[3], box[1], box[4], box[2], box[5], v->nx, v->ny, cell);
-    static VfTool vt[256];
-    int have[256] = { 0 };         /* by tool number */
+    /* the tools built, by their index in the part's tool list (was by tool number < 256, ours: T256+ were not cut) */
+    VfTool *vt = calloc((size_t)(f->ntools > 0 ? f->ntools : 1), sizeof *vt);
+    int *have = calloc((size_t)(f->ntools > 0 ? f->ntools : 1), sizeof *have);   /* 0 not built, 1 ok, -1 failed */
     int curop = -1;
     double vol0 = 0;
     for (int i = 0; i < nm; i++) {
@@ -837,12 +850,13 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
             curop = mo[i].op_index;
         }
         const Tool *tl = mcam_tool(f, mo[i].tool);
-        if (!tl || tl->num < 0 || tl->num >= 256)
+        if (!tl || tl->num < 0)
             continue;
-        if (!have[tl->num])
-            have[tl->num] = vf_tool(tl, &vt[tl->num]);
-        if (have[tl->num])
-            vf_cut(v, &vt[tl->num], &mo[i], mo[i].frame ? &fr[mo[i].frame] : NULL);
+        int ti = (int)(tl - f->tools);
+        if (!have[ti])
+            have[ti] = vf_tool(tl, &vt[ti]) ? 1 : -1;
+        if (have[ti] == 1)
+            vf_cut(v, &vt[ti], &mo[i], mo[i].frame ? &fr[mo[i].frame] : NULL);
     }
     printf("vsim: removed %.2f total, %d rapid-collision warning(s)\n", vf_volume_removed(v), v->nwarn);
     for (int i = 0; i < v->nwarn && i < 8; i++)
@@ -859,6 +873,8 @@ static int cmd_vsim(McamFile *f, int argc, char **argv) {
     }
     if (getenv("VSIM_MESH"))
         vsim_mesh_report(v);
+    for (int i = 0; i < f->ntools; i++) if (have[i] == 1) vf_tool_free(&vt[i]);
+    free(vt); free(have);
     vf_free(v);
     free(mo);
     free(fr);
@@ -897,6 +913,7 @@ static int cmd_nci_filterpost(McamFile *f, char **argv) {
     return 0;
 }
 
+extern int mp_nci_op_machine_group(const McamFile *f, int op_index) __attribute__((weak));
 /* post [OUT.nc] [--style r180|ij-quad]: the LinuxCNC post, all ops. Returns the exit code. */
 static int cmd_post(McamFile *f, int argc, char **argv) {
     NcPostOpts po = { "r180", NULL, NULL };
@@ -920,6 +937,42 @@ static int cmd_post(McamFile *f, int argc, char **argv) {
             po.only = only;
         } else {
             outp = argv[i];
+        }
+    }
+    /* user decision POST-MG5: several machine groups -> one program per group, as the app (POST-MG3), named by POST-MG4: OUT's
+       stem + " - <machine group name>" + OUT's extension (to stdout: the programs one after another). Ours: no group is made the
+       active one here (the app switches to it): the LinuxCNC post reads no group setting but the material (NcPostOpts.mat_from). */
+    {
+        static char all[4096], m[4096]; int32_t g[64]; int ng = 0;
+        for (int i = 0; i < f->nops && i < (int)sizeof all; i++) {
+            all[i] = !po.only || po.only[i];
+            int32_t id = all[i] && mp_nci_op_machine_group ? mp_nci_op_machine_group(f, i) : 0; if (!id) continue;
+            int k = 0; while (k < ng && g[k] != id) k++;
+            if (k == ng && ng < 64) g[ng++] = id;
+        }
+        if (ng > 1) {
+            NciwPart *P = nciw_part_load(f->path[0] ? f->path : NULL);
+            int rc = 0;
+            for (int k = 0; k < ng && !rc; k++) {
+                for (int i = 0; i < f->nops && i < (int)sizeof m; i++) m[i] = all[i] && mp_nci_op_machine_group(f, i) == g[k];
+                char gname[0x105], sfx[0x120], path[1400]; nciw_part_group_name(P, g[k], gname, sizeof gname);
+                nc_post_group_suffix(gname, k + 1, sfx, sizeof sfx);
+                FILE *o = stdout;
+                if (outp) {
+                    const char *sl = strrchr(outp, '/'), *dot = strrchr(outp, '.');
+                    if (!dot || (sl && dot < sl)) dot = outp + strlen(outp);
+                    snprintf(path, sizeof path, "%.*s%s%s", (int)(dot - outp), outp, sfx, *dot ? dot : ".nc");
+                    if (!(o = fopen(path, "w"))) { fprintf(stderr, "cannot write %s\n", path); rc = 1; break; }
+                }
+                NcPostOpts pg = po; pg.only = m; pg.mat_from = all;
+                char err[200];
+                int ok = nc_post_part(o, f, NULL, 0, &pg, err, sizeof err);
+                if (outp) { fclose(o); if (!ok) remove(path); }   /* no empty program for a refused group (the app writes a .tmp first) */
+                if (!ok) { fprintf(stderr, "post: machine group %d (%s): %s\n", (int)g[k], gname, err); rc = 1; }
+                else if (outp) printf("posted machine group %d (%s) to %s\n", (int)g[k], gname, path);
+            }
+            nciw_part_free(P);
+            return rc;
         }
     }
     FILE *o = outp ? fopen(outp, "w") : stdout;
@@ -1019,12 +1072,14 @@ static int cmd_nciw_replace(McamFile *f, char **argv) {
             printf("op %d: FAILED %s\n", id, err[0] ? err : op.error);
             rc = 1;
         } else {
-            moves_to_view(&op);
+            int lathe = f->ops[idx].raw && f->ops[idx].raw_n >= 0x2938 && f->ops[idx].opcode < 0x100 && ((uint16_t)(f->ops[idx].opcode - 0x3c) <= 12 || (uint16_t)(f->ops[idx].opcode - 0xc9) <= 0x23);
+            if (!lathe) moves_to_view(&op);                          /* a lathe op's moves are in the NCI frame (CamOp.lrec) */
             NciwOp no = { f->ops[idx].raw, f->ops[idx].raw_n, NULL, 0, f, mcam_is_metric(f), 0 };
             NciwBuf b = { 0 };
             NciwStats st;
             memset(&st, 0, sizeof st);
-            if (!nciw_section(P, &no, op.m, op.nm, &b, &st, err, sizeof err)) {
+            if (lathe ? !lnciw_section(f, P, &no, op.m, op.nm, &LNCIW_EXTRA(&op), getenv("LTN_MCAMDIR") ? getenv("LTN_MCAMDIR") : LNCIW_MCAMDIR_2017, &b, &st, err, sizeof err)   /* POST-LNCI: as the app's post */
+                      : !nciw_section(P, &no, op.m, op.nm, &b, &st, err, sizeof err)) {
                 printf("op %d: REFUSED %s\n", id, err);
                 rc = 1;
                 free(b.b);
@@ -1081,7 +1136,15 @@ static int cmd_nciw(McamFile *f, int argc, char **argv) {
             return 1;
         }
         moves_to_view(&op);
+        /* the record patches also go into the record the writer reads (as the save writes them: mcam_saveops), test tooling */
+        uint8_t *rc = NULL;
+        if (op.p.nrpatch) {
+            rc = malloc(f->ops[idx].raw_n); memcpy(rc, f->ops[idx].raw, f->ops[idx].raw_n);
+            for (int k = 0; k < op.p.nrpatch; k++) if (op.p.rpatch[k].off + op.p.rpatch[k].n <= f->ops[idx].raw_n) memcpy(rc + op.p.rpatch[k].off, op.p.rpatch[k].v, op.p.rpatch[k].n);
+            no.rec = rc;
+        }
         ok = nciw_section(P, &no, op.m, op.nm, &b, &st, err, sizeof err);
+        free(rc);
     }
     if (ok) {
         FILE *o = fopen(argv[4], "wb");
@@ -1410,6 +1473,206 @@ static int cmd_ltoolctx(McamFile *f, int id) {
     }
     printf("ERR no op %d\n", id);
     return 1;
+}
+
+/* ltoolnci [OPID] (ours, testing; POST-LNCI, tools/tests/lathe_toolnci_test.sh): each lathe op's tool records 20001 20002 20100 .. 20112 as
+   LATHETOOLCLASS::SetBNciInfo writes them (lathe_tool.c lt_bnci_records) against the first ones of its stored NCI section, byte for byte
+   (the record's first bnci_bytes - 2 bytes, less +0x10 / +0x14: bnci_write_to_disk's file position and size; text records up to their NUL).
+   +8 = the tool's LTL_ID entity id; the 20112 tool folder (ToolPrefix) is taken from the stored record. Prints one line per op ("op N same 15/15" or the records that differ).
+   lsof-nci: also the section start up to the first 1002 (nciw_lathe_sof); lsec-nci: the whole section, the op computed here (cam_generate) and its
+   moves written by nciw_lathe_moves, record by record against the stored one (LTN_V=1: the differing bytes) */
+static uint8_t g_sof_r[80], g_sof_i[40];
+static int32_t I32cli(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
+static double sof_misc_int(int page, int idx) { (void)page; int32_t v; memcpy(&v, g_sof_i + 4 * (idx - 1), 4); return v; }
+static double sof_misc_real(int page, int idx) { (void)page; double v; memcpy(&v, g_sof_r + 8 * (idx - 12), 8); return v; }
+/* LTN_PT: 1011 / 1012 as InitToPostText reads them (post_text.c): machine group MG's machine - its CtrlDefFile (record +0x8ac), its
+   PostProcFile (+0x9b1, host_path), MachTypeToCtrlType (ctrl_mdef.c) - into g_sof_i / g_sof_r */
+static int cli_post_misc(const McamFile *f, int32_t mg, int opcode, char *err, size_t errn) {
+    int k = -1; for (int i = 0; i < f->nlgrp; i++) if (f->lgrp[i].id == mg) k = i;
+    if (k < 0 || !f->lgrp_mach || !f->lgrp_mach[k]) { snprintf(err, errn, "no machine for group %d", mg); return 0; }
+    static mdef_file mf; static mdef_machine m;
+    if (!mdef_part_load(&mf, f->path, err, errn)) return 0;
+    if (!mdef_machine_read_ro(&m, &mf, f->lgrp_mach[k]) || !m.mach || m.mach->len < 0xab6) { snprintf(err, errn, "the machine definition: %s", m.err); mdef_file_free(&mf); return 0; }
+    char ctl[0x106], pst[0x106], hp[2048];
+    snprintf(ctl, sizeof ctl, "%.*s", 0x104, (const char *)m.mach->ent + 0x8ac); snprintf(pst, sizeof pst, "%.*s", 0x104, (const char *)m.mach->ent + 0x9b1);
+    if (m.mach->ent[0x158]) {   /* CCNCMachine::FromMCExtensions (object +0x1c8, mcmachinedef 0x180075dc0): the part's read (mccore DbProcess
+                                   FUN_1802d4c70: SuppressMTPostTextChange) ends in FUN_1802cd740: AllowMTPostTextChange, then for an active
+                                   MC-extensions machine PostTextGroupChange -> CPostText +0x418 = 1: ScanForMajorHeaderInFile / ScanForTextInFile
+                                   return before reading, so every misc value is 0 (post_text.h) */
+        memset(g_sof_i, 0, 40); memset(g_sof_r, 0, 80); mdef_file_free(&mf);
+        if (getenv("LTN_M")) fprintf(stderr, "PT MC extensions machine [%s]: 0\n", ctl);
+        return 1; }
+    int ct = ctrl_mdef_ctrl_type(&m);
+    host_path(pst, hp, sizeof hp);
+    int32_t iv[10]; double rv[10];
+    int ok = pt_misc_values(ct, ctl, hp, pt_pick_lathe_page(opcode) ? 0x26 : 0x25, mcam_is_metric(f) == 1, iv, rv, err, errn);
+    if (getenv("LTN_M")) { int32_t st1; memcpy(&st1, g_sof_i, 4); double sr; memcpy(&sr, g_sof_r, 8);
+        fprintf(stderr, "PT type %d ctrl [%s] post [%s] -> [%s] ok %d ints %d %d %d stored %d reals %g stored %g\n", ct, ctl, pst, hp, ok, iv[0], iv[1], iv[2], st1, rv[0], sr); }
+    if (ok) { memcpy(g_sof_i, iv, 40); memcpy(g_sof_r, rv, 80); }
+    mdef_file_free(&mf);
+    return ok;
+}
+static int cmd_ltoolnci(McamFile *f, const char *path, int only, int sof_mode) {
+    int bad = 0, nop = 0; NciwPart *P = sof_mode ? nciw_part_load(path) : NULL;
+    for (int i = 0; i < f->nops; i++) {
+        const Op *o = &f->ops[i];
+        if ((only && o->id != only) || !o->raw || o->raw_n < 0x2938) continue;
+        const uint8_t *op = o->raw + 0x68; int32_t slot, gid; memcpy(&slot, op + 0x544, 4); memcpy(&gid, op + 0x28c, 4);
+        const struct McLtl *tl = NULL;
+        for (int k = 0; k < f->nltl; k++) if (f->ltl[k].n >= 4 && !memcmp(f->ltl[k].body, &slot, 4)) { tl = &f->ltl[k]; break; }
+        if (!tl) continue;                                       /* not a lathe tool op */
+        uint8_t *sec = NULL; size_t sn = 0;
+        if (!mcam_op_nci_section(f, i, &sec, &sn)) { printf("op %d no stored NCI\n", o->id); continue; }
+        const uint8_t *st[LT_BNCI_N] = { 0 }; size_t stn[LT_BNCI_N] = { 0 };
+        static const int16_t codes[LT_BNCI_N] = { 20001, 20002, 20100, 20101, 20102, 20103, 20104, 20105, 20106, 20107, 20108, 20109, 20110, 20111, 20112 };
+        for (size_t off = 0; off + 2 <= sn;) {
+            uint16_t sz = (uint16_t)(sec[off] | sec[off + 1] << 8);
+            if (!sz || off + 2 + sz > sn) break;
+            int16_t g; memcpy(&g, sec + off + 2, 2);
+            for (int k = 0; k < LT_BNCI_N; k++) if (codes[k] == g && !st[k]) { st[k] = sec + off + 2; stn[k] = sz; }
+            off += 2u + sz;
+        }
+        if (!st[2]) { printf("op %d no stored 20100\n", o->id); free(sec); continue; }
+        if (getenv("LTN_SOF")) {                                 /* the stored 1011 / 1012 against the op's misc values (op +0x780 / +0x784 / +0x7b0) */
+            const uint8_t *r11 = NULL, *r12 = NULL;
+            for (size_t off = 0; off + 2 <= sn;) { uint16_t sz = (uint16_t)(sec[off] | sec[off + 1] << 8); if (!sz || off + 2 + sz > sn) break;
+                int16_t g; memcpy(&g, sec + off + 2, 2); if (g == 1011 && !r11) r11 = sec + off + 2; if (g == 1012 && !r12) r12 = sec + off + 2; off += 2u + sz; }
+            printf("op %d code %d set %d\n  1012", o->id, o->opcode, op[0x780]);
+            for (int k = 0; k < 10 && r12; k++) { int32_t v; memcpy(&v, r12 + 0x18 + 4 * k, 4); printf(" %d", v); }
+            printf("\n  op   "); for (int k = 0; k < 10; k++) { int32_t v; memcpy(&v, op + 0x784 + 4 * k, 4); printf(" %d", v); }
+            printf("\n  1011"); for (int k = 0; k < 10 && r11; k++) { double v; memcpy(&v, r11 + 0x18 + 8 * k, 8); printf(" %g", v); }
+            printf("\n  op   "); for (int k = 0; k < 10; k++) { double v; memcpy(&v, op + 0x7b0 + 8 * k, 8); printf(" %g", v); }
+            printf("\n");
+        }
+        nop++;
+        LtCtx cx; memset(&cx, 0, sizeof cx); char err[300] = "";
+        cx.metric = mcam_is_metric(f); memcpy(&cx.op_axis_combo, op + 0x11bc, 4); cx.op_flip = op[0x2b3]; cx.tol = mc_systol_units(cx.metric)->tol;
+        int32_t mg = la_machine_group_of(f, gid);
+        if (!la_lt_ctx_angles(f, mg ? mg : f->stock_grp, op, tl->body, tl->n, &cx, err, sizeof err)) { printf("op %d ERR %s\n", o->id, err); bad++; free(sec); continue; }
+        int32_t r8 = tl->idn;                                    /* the tool system record +0x34 = the LTL_ID entity id (all corpus ops) */
+        char pre[0x104] = "";
+        if (st[14] && stn[14] > 0x18) {                          /* the stored 20112 less its "NONE" */
+            size_t L = strnlen((const char *)st[14] + 0x18, stn[14] - 0x18); if (L > sizeof pre - 1) L = sizeof pre - 1;
+            memcpy(pre, st[14] + 0x18, L); pre[L] = 0; if (L >= 4 && !strcmp(pre + L - 4, "NONE")) pre[L - 4] = 0;
+        }
+        if (getenv("LTN_MCAMDIR")) {                             /* ToolPrefix(NULL) as Mastercam computes it (lt_tool_prefix): the machine's
+                                                                    tool library folder, %MCAMDIR% = the writing install's shared folder */
+            char e2[300]; if (!lt_tool_prefix(f->toollib[mcam_is_metric(f) == 1], getenv("LTN_MCAMDIR"), pre, sizeof pre, e2, sizeof e2)) {
+                printf("op %d refused: %s\n", o->id, e2); bad++; free(sec); continue; } }
+        static uint8_t rec[LT_BNCI_N][LT_BNCI_REC];
+        static LstTool lt; lst_free(&lt);
+        if (!lst_tool(f, o->raw, (uint32_t)o->raw_n, &lt) && !lt.have_cls) { printf("op %d MakeGeo refused: %s\n", o->id, lt.err); bad++; free(sec); continue; }
+        if (!lt_bnci_records(lt.cls, sizeof lt.cls, lt.hld_trim, &cx, o->id, r8, pre, rec, err, sizeof err)) { printf("op %d refused: %s\n", o->id, err); bad++; free(sec); continue; }
+        int same = 0; char msg[2000] = ""; size_t ml = 0;
+        for (int k = 0; k < LT_BNCI_N; k++) {
+            if (!st[k]) { ml += (size_t)snprintf(msg + ml, sizeof msg - ml, " %d:missing", codes[k]); continue; }
+            size_t sz = nciw_bytes(codes[k]) - 2; if (sz > stn[k]) sz = stn[k];
+            int d0 = -1, d1 = -1;
+            int txt = codes[k] == 20001 || codes[k] == 20002 || codes[k] == 20103 || codes[k] == 20110 || codes[k] == 20112;
+            if (txt) { size_t e = 0x18; while (e < sz && st[k][e]) e++; if (e < sz) sz = e + 1; }   /* the text and its NUL: after it, X8-era parts
+                                                                    have the 0xfe fill of a debug _mbsnbcpy_s, 2017 zeros */
+            for (size_t b = 0; b < sz; b++) { if (b >= 0x10 && b < 0x18) continue; if (rec[k][b] != st[k][b]) { if (d0 < 0) d0 = (int)b; d1 = (int)b; } }
+            if (d0 < 0) { same++; continue; }
+            if (ml < sizeof msg - 200) ml += (size_t)snprintf(msg + ml, sizeof msg - ml, " %d:+0x%x..0x%x", codes[k], d0, d1);
+            if (getenv("LTN_V")) {                               /* the differing bytes, ours / stored */
+                printf("  %d ours  ", codes[k]); for (int b = d0; b <= d1; b++) printf("%02x", rec[k][b]);
+                printf("\n  %d store ", codes[k]); for (int b = d0; b <= d1; b++) printf("%02x", st[k][b]); printf("\n");
+            }
+        }
+        printf("op %d code %d tool %d type %d r8 %d idn %d same %d/%d%s\n", o->id, o->opcode, slot, lt_tool_type(tl->body, tl->n), r8, tl->idn, same, LT_BNCI_N, msg);
+        if (sof_mode) {                                          /* lsof-nci: the section start up to its first 1002 (nciw_lathe_sof) */
+            NciwLathe L; memset(&L, 0, sizeof L); L.tool = &rec[0][0]; L.ntool = LT_BNCI_N; int nsi = 0;
+            if (!lmisc_setup_stock_size(f, op, L.setup, &nsi, err, sizeof err)) { printf("  sof: setup stock size: %s\n", err); bad++; free(sec); continue; }
+            L.mat = nciw_op_material(P, op);
+            const uint8_t *s1002 = NULL, *s1011 = NULL, *s1012 = NULL; size_t end = 0;
+            for (size_t off = 0; off + 2 <= sn;) { uint16_t sz = (uint16_t)(sec[off] | sec[off + 1] << 8); if (!sz || off + 2 + sz > sn) break;
+                int16_t g; memcpy(&g, sec + off + 2, 2); if (g == 1011 && !s1011) s1011 = sec + off + 2; if (g == 1012 && !s1012) s1012 = sec + off + 2;
+                off += 2u + sz; if (g == 1002) { s1002 = sec + off - sz; end = off; break; } }
+            if (!s1002) { printf("  sof: no stored 1002\n"); bad++; free(sec); continue; }
+            /* taken from the stored records (not decoded here): the 1002's first point (the first move) and home (get_lhome_pos_nci), the
+               post text's misc values (InitToPostText of the part's post) */
+            memcpy(L.first, s1002 + 0x58, 24); memcpy(L.home, s1002 + 0x70, 24);
+            static CamOp gop; int have_gop = 0;
+            if (sof_mode == 2) {                                 /* lsec-nci: the op computed here; the 1002's first point = its first tool point
+                                                                    (UpdateToolChangeRapid 0x18020c600 / add_rapid_to_tool_change: XY_to_lathe of it) */
+                char ge[200] = "";
+                if (!cam_op_from_file(f, i, &gop, ge, sizeof ge) || !cam_generate(f, &gop)) { printf("  sec: not computed: %s\n", ge[0] ? ge : gop.error); bad++; free(sec); continue; }
+                have_gop = 1;
+                if (gop.nm < 1) { printf("  sec: no moves\n"); bad++; free(sec); continue; }
+                L.first[0] = gop.m[0].p.y; L.first[1] = gop.m[0].arc ? -0.0 : 0.0; L.first[2] = gop.m[0].p.x;
+                if (!lr_home_nci(f, mg ? mg : f->stock_grp, op, L.home, ge, sizeof ge)) { printf("  sec: home: %s\n", ge); bad++; free(sec); continue; }
+                end = sn;                                        /* compare through the -3 */
+            }
+            if (s1011) memcpy(g_sof_r, s1011 + 0x18, 80); if (s1012) memcpy(g_sof_i, s1012 + 0x18, 40);
+            if (getenv("LTN_PT")) { char pe[300] = "";
+                if (!cli_post_misc(f, mg ? mg : f->stock_grp, I32cli(op + 4), pe, sizeof pe)) { printf("  sof: post text: %s\n", pe); bad++; free(sec); continue; } }
+            L.misc_int = sof_misc_int; L.misc_real = sof_misc_real; if (have_gop && gop.lthr) L.thr = gop.lthr_rec; if (have_gop && gop.ldrl) L.drl_hz = &gop.ldrl_hz; if (have_gop) { L.prof = gop.lcan; L.nprof = gop.nlcan; }
+            NciwOp no = { o->raw, (uint32_t)o->raw_n, NULL, 0, f, mcam_is_metric(f), (long)(sec[2 + 0x10] | sec[2 + 0x11] << 8 | sec[2 + 0x12] << 16 | (uint32_t)sec[2 + 0x13] << 24), NULL, 0 };
+            NciwBuf b = { 0 }; NciwStats ns; memset(&ns, 0, sizeof ns);
+            if (!nciw_lathe_sof(P, &no, &L, &b, &ns, err, sizeof err)) { printf("  sof: refused: %s\n", err); bad++; free(sec); continue; }
+            double rf = 0;
+            if (getenv("LTN_D")) {   /* the op's view ids and origins (op +0x6d2 / +0x720, tool plane +0x572 / +0x5c0), signed zeros shown */
+                int16_t va, vb; memcpy(&va, op + 0x6d2, 2); memcpy(&vb, op + 0x572, 2); printf("    D op view %d tplane %d:", va, vb);
+                for (uint32_t k = 0; k < 6; k++) { double v; memcpy(&v, op + (k < 3 ? 0x720 : 0x5c0 - 0x18) + 8 * k, 8); printf(" %s%g", v == 0 && signbit(v) ? "-" : "", v); }
+                printf("\n");
+                for (int vi = 0; vi < f->nfviews; vi++) if (f->fviews[vi].n == vb || f->fviews[vi].n == va) { printf("    D view %d:", f->fviews[vi].n);
+                    for (int k = 0; k < 9; k++) { double v = f->fviews[vi].m[k]; printf(" %s%g", v == 0 && signbit(v) ? "-" : "", v); } printf("\n"); } }
+            if (have_gop && !la_rapid_feedrate(f, mg ? mg : f->stock_grp, I32cli(op + 0x11bc), mcam_is_metric(f) == 1, 0, &rf, err, sizeof err)) { printf("  sec: RapidFeedrate: %s\n", err); bad++; free(sec); free(b.b); continue; }
+            if (have_gop && err[0]) printf("  sec: note: %s\n", err);
+            if (have_gop && !nciw_lathe_moves(P, &no, &L, gop.m, gop.nm, rf, &b, &ns, err, sizeof err)) { printf("  sec: refused: %s\n", err); bad++; free(sec); free(b.b); continue; }
+            if (have_gop && getenv("LTN_APP")) {                 /* the section as the app's post writes it (lathe_nciw.c lnciw_section: every fact computed,
+                                                                    the 20112 folder with LTN_MCAMDIR or Mastercam 2017's) */
+                b.n = 0; memset(&ns, 0, sizeof ns);
+                const char *md = getenv("LTN_MCAMDIR") ? getenv("LTN_MCAMDIR") : LNCIW_MCAMDIR_2017;
+                if (!lnciw_section(f, P, &no, gop.m, gop.nm, &LNCIW_EXTRA(&gop), md, &b, &ns, err, sizeof err)) { printf("  sec: app refused: %s\n", err); bad++; free(sec); free(b.b); continue; }
+                if (ns.note[0]) printf("  sec: app note: %s\n", ns.note);
+            }
+            size_t a = 0, q = 0; int nrec = 0, ndiff = 0; char kinds[600] = ""; size_t kl = 0;
+            while (a + 2 <= b.n || q + 2 <= end) {
+                int ha = a + 2 <= b.n, hb = q + 2 <= end;
+                uint16_t la = ha ? (uint16_t)(b.b[a] | b.b[a + 1] << 8) : 0, lb = hb ? (uint16_t)(sec[q] | sec[q + 1] << 8) : 0;
+                int16_t ga = 0, gb = 0; if (ha) memcpy(&ga, b.b + a + 2, 2); if (hb) memcpy(&gb, sec + q + 2, 2);
+                int same2 = ha && hb && la == lb && ga == gb; int nd = 0; char bytes[400] = ""; size_t bl = 0;
+                for (size_t k = 0; same2 && k < la; k++) {
+                    if (k >= 0x10 && k < 0x18) continue;                 /* file position / size */
+                    if (ga == -2 && k >= 0x24 && k < 0x28) continue;     /* sos +0x24 (op record +0x30) */
+                    if (ga == -3 && k >= 0x1c && k < 0x20) continue;     /* eos +0x1c (_time32) */
+                    if (b.b[a + 2 + k] != sec[q + 2 + k]) { nd++; if (bl < 380 && nd <= 16) bl += (size_t)snprintf(bytes + bl, sizeof bytes - bl, " +%zx %02x/%02x", k, b.b[a + 2 + k], sec[q + 2 + k]); }
+                }
+                if (nd || !same2) { ndiff++; if (kl < sizeof kinds - 40) kl += (size_t)snprintf(kinds + kl, sizeof kinds - kl, " %d%s", hb ? gb : ga, same2 ? "" : (ha && hb ? "(gcode/len)" : ha ? "(extra)" : "(missing)"));
+                    if (getenv("LTN_V")) printf("    rec %d g %d/%d len %u/%u:%s\n", nrec + 1, ga, gb, la, lb, bytes); }
+                if (getenv("LTN_G")) printf("    G %d stored %d ours %s%d\n", nrec + 1, hb ? gb : 0, ha ? "" : "-", ha ? ga : 0);   /* the record sequence */
+                if (getenv("LTN_D") && hb && atoi(getenv("LTN_D")) == gb) {   /* the stored record's doubles from +0x18, signed zeros shown */
+                    printf("    D %d g %d:", nrec + 1, gb);
+                    for (uint32_t k = 0x18; k + 8 <= lb; k += 8) { double v; memcpy(&v, sec + q + 2 + k, 8); printf(" +%x=%s%g", k, v == 0 && signbit(v) ? "-" : "", v); }
+                    printf("\n"); }
+                if (getenv("LTN_X") && atoi(getenv("LTN_X")) == nrec + 1) {   /* record N's bytes, stored and ours */
+                    printf("    X %d stored:", nrec + 1); for (size_t k = 0; hb && k < lb; k++) printf("%s%02x", k % 8 ? "" : " ", sec[q + 2 + k]);
+                    printf("\n    X %d ours  :", nrec + 1); for (size_t k = 0; ha && k < la; k++) printf("%s%02x", k % 8 ? "" : " ", b.b[a + 2 + k]); printf("\n"); }
+                if (getenv("LTN_F") && hb && gb >= 0 && gb <= 3) {      /* the stored move's flag word (and ours) */
+                    int fo = gb <= 1 ? 0x40 : 0x58; uint16_t fs = (uint16_t)(sec[q + 2 + fo] | sec[q + 3 + fo] << 8), fa = 0;
+                    if (ha && ga == gb) fa = (uint16_t)(b.b[a + 2 + fo] | b.b[a + 3 + fo] << 8);
+                    double x, z; memcpy(&x, sec + q + 2 + 0x20, 8); memcpy(&z, sec + q + 2 + (gb <= 1 ? 0x30 : 0x28), 8);
+                    printf("    F %d g %d stored %04x ours %04x  X %.4f Z %.4f", nrec + 1, gb, fs, fa, x, z);
+                    if (ha && ga >= 0 && ga <= 3) { double xa, za; memcpy(&xa, b.b + a + 2 + 0x20, 8); memcpy(&za, b.b + a + 2 + (ga <= 1 ? 0x30 : 0x28), 8);
+                        printf("  ours g %d X %.4f Z %.4f", ga, xa, za); }   /* our record at the same position */
+                    printf("\n");
+                }
+                nrec++;
+                if (ha) a += 2u + la;
+                if (hb) q += 2u + lb;
+            }
+            printf("  %s: %d records, %d differ%s\n", have_gop ? "sec" : "sof", nrec, ndiff, kinds);
+            if (ndiff) bad++;
+            free(b.b);
+            if (have_gop) { free(gop.m); gop.m = NULL; }   /* the moves (the rest as fileop leaves it: a test tool) */
+        }
+        if (same != LT_BNCI_N) bad++;
+        free(sec);
+    }
+    printf("%s: %d ops, %d differ\n", sof_mode == 2 ? "lsec-nci" : sof_mode ? "lsof-nci" : "ltoolnci", nop, bad);
+    if (P) nciw_part_free(P);
+    return bad ? 1 : 0;
 }
 
 /* tprefs (ours, testing): the parsed TP references of every op - kind 4 as CamRefs (cam_refs_from_tp), kinds 6 / 7 /
@@ -2550,6 +2813,16 @@ int main(int argc, char **argv) {
         if (idx < 0 || !cam_op_from_file(&f, idx, &op, err, sizeof err)) { printf("op %s: %s\n", argv[3], err[0] ? err : "no such op"); return 1; }
         return cam_area_core_dump(&f, &op, stdout);
     }
+    if (!strcmp(argv[2], "params-load") && argc > 3) {   /* ours (tests): params-load FILE - the ops of an operations file (fileop --params) read
+                                                           back as a project's are (cam_load_ops, not computed): the drill values kept in
+                                                           the op keys (PX lines) */
+        CamOp **ops = NULL; cam_load_nogen = 1;
+        int n = cam_load_ops(argv[3], &f, &ops);
+        for (int i = 0; i < n; i++)
+            printf("op %d type %d drill_cycle %d peck %.17g drill_peck2 %.17g drill_cb_retract %.17g drill_dwell %.17g\n", i + 1, ops[i]->p.type,
+                   ops[i]->p.drill_cycle, ops[i]->p.peck, ops[i]->p.drill_peck2, ops[i]->p.drill_cb_retract, ops[i]->p.drill_dwell);
+        return n > 0 ? 0 : 1;
+    }
     if (!strcmp(argv[2], "nciw-replace") && argc > 4)
         return cmd_nciw_replace(&f, argv);
     if (!strcmp(argv[2], "nciw") && argc > 4)
@@ -2680,6 +2953,8 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (!strcmp(argv[2], "ltoolnci") || !strcmp(argv[2], "lsof-nci") || !strcmp(argv[2], "lsec-nci"))
+        return cmd_ltoolnci(&f, argv[1], argc > 3 ? atoi(argv[3]) : 0, !strcmp(argv[2], "lsec-nci") ? 2 : !strcmp(argv[2], "lsof-nci"));
     if (!strcmp(argv[2], "ltoolctx") && argc > 3)
         return cmd_ltoolctx(&f, atoi(argv[3]));
     if (!strcmp(argv[2], "lbackstock") && argc > 3) {   /* SetBackFaceStock (lathe_axis.c la_back_face_stock) on the active group, SPINDLE */

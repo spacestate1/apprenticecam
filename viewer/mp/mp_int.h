@@ -66,6 +66,7 @@ typedef struct MpItem {
     struct MpItem *body; /* EL_IF / EL_WHILE / EL_GROUP */
     struct MpItem *els;  /* EL_IF else branch */
     int has_else;
+    int bslot, bfail;    /* EL_IF / EL_WHILE: the boolean's result slot (MpRun.bres), 1 = its formula was dropped (WriteFormula) */
     struct MpItem *next;
     int line;            /* .pst line number (1-based) */
 } MpItem;
@@ -85,6 +86,7 @@ typedef struct {
     int predef;           /* 1 = predefined (mp_variables.tsv), registration order = index */
     int inpost;           /* post declares / initialises it (CPostComponents::VariableInPost) */
     int incvar;           /* +0x58 incremental companion variable or -1 */
+    int fmtdecl;          /* a fmt statement of the post gave .fmt (a second one is not taken: mp_parse.c decl_fmt) */
 } MpVar;
 
 typedef struct {
@@ -144,6 +146,7 @@ struct MpPost {
     MpVar *vars; int nvars, cvars, npredef_vars;
     MpStrVar *strs; int nstrs, cstrs, npredef_strs;
     MpBlock *blocks; int nblocks, cblocks, npredef_blocks;
+    int nbool;                             /* EL_IF / EL_WHILE items (their result slots) */
     MpFmt *fmts; int nfmts, cfmts;
     MpFs fs[MP_FSMAX - MP_FSMIN];          /* indexed by number - MP_FSMIN */
     MpFstrsel *fstrsels; int nfstrsels;
@@ -175,6 +178,11 @@ struct MpRun {
     /* fstack run lists (CPostRunStack: the stack entry +0x10 = CList of CArray<double> records, head first) */
     struct { double **rec; int n, cap; } *stk;
     FILE *nc;                 /* current NC stream */
+    int posttype;             /* CPostComponents +0x39e: the reader's post type (mp_nciloop.c InitReadLoop / rd1011); BlockCall's tool-change blocks
+                                 m* / l* / p* follow it (mp_run.c tlchg_dispatch) */
+    int is_metric;            /* CPostComponents +0xe6: SetIsMetric(IsMetric) at the start (mp_run.c), then each 1016's met_tool$
+                                 (rd1016, mp_nciloop.c); GetIsMetric = the output formats' unit (mp_out.c) and SetMtolerance's */
+    int nc_closed, nc_removed;  /* fclose / remove of the NC file by the post (mp_out.c; the Fadal Format_1 post's peof$) */
     FILE *nc_main;
     /* CPostOutput state */
     char *line; int linelen, linecap;      /* this+8 line under construction */
@@ -189,6 +197,7 @@ struct MpRun {
     char err[512];
     int nerrors;
     char refuse_msg[300];
+    char warn_msg[400];       /* ours: mp_rt_warn - the program is written, the app / mp_cli say WARN_MSG (the first one) */
     int refused;              /* ours: a NOT DECODED case was met - the program must not be used (mp_rt_refuse) */
     /* buffers (fbuf) */
     struct { int defined; double p[4]; MpDbuf num; char **s; int ns, cs; FILE *f; } buf[11];
@@ -202,6 +211,7 @@ struct MpRun {
                                                         (mcpost closes the CFile; the file stays on disk for rbuf / merge /
                                                         remove - ours keeps it in memory, nothing is written to disk) */
     long long tick;           /* ours: loop guard */
+    unsigned char *bres;      /* per boolean (MpItem.bslot): its result byte +0x3a (SetValue 700 @180087320), 1 at the start */
     int tlchg_kind;           /* CPostRunComponents +0x382: 1 start of file, 2 tool change, other = null tool change */
     int tlchg_done;           /* +0x384: the delayed tool change postblock has been called */
     int std_fprm;             /* CPostComponents::SetStandardFprmMethod */
@@ -255,7 +265,8 @@ const MpFs *mp_fs_get(MpRun *r, int num);
 
 /* ---- mp_run.c ---- */
 void mp_rt_error(MpRun *r, int line, const char *fmt, ...);   /* report a run error (ours) */
-void mp_rt_refuse(MpRun *r, const char *what);                 /* ours: WHAT is NOT DECODED - the run goes on, the program is refused */
+void mp_rt_refuse(MpRun *r, const char *what);
+void mp_rt_warn(MpRun *r, const char *what);                   /* ours: posted, with WHAT said as a warning (the first one kept) */                 /* ours: WHAT is NOT DECODED - the run goes on, the program is refused */
 int  mp_exec(MpRun *r, MpItem *it);           /* execute an item list; 0 = stop */
 int  mp_process_block(MpRun *r, int idx);     /* CPostRunPostTable::ProcessBlockCall (no BlockCall special cases) */
 /* hooks for the NCI loop (mp_nciloop.c) */

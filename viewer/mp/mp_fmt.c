@@ -39,6 +39,7 @@
 #include <math.h>
 #include <limits.h>
 #include <ctype.h>
+#include <stdint.h>
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* MSVCR120 number -> digits                                                                                     */
@@ -54,9 +55,21 @@ static int i10_output17(double v, char man[24], int *exp, int *neg)
         *exp = 0;
         return 1;
     }
-    if (!isfinite(v)) {                   /* NOT DECODED: $I10_OUTPUT special values ("1#INF"/"1#QNAN" path) */
-        man[0] = 0;
-        *exp = 0;
+    if (!isfinite(v)) {
+        /* $I10_OUTPUT 18007e90b-18007e9d5 (exponent 0x7fff of the 80-bit value): exp 1, the sign char, ManLen 5 / 6, the text
+           "1#SNAN" (a NaN without the quiet bit 62), "1#IND" (negative, mantissa 0xc0000000:00000000 - the default NaN of
+           0 * inf, inf - inf), "1#INF" (mantissa 0x80000000:00000000), else "1#QNAN" (.rdata 0x1800b0a6c / a74 / a7c / a84);
+           returns 0 (_fltout2 18007d1aa keeps it in the STRFLT flag, which _fpcvt / _fptostr do not read) */
+        uint64_t bits; memcpy(&bits, &v, 8);
+        uint64_t m = bits & 0xfffffffffffffULL;
+        uint32_t hi = 0x80000000u | (uint32_t)(m >> 21), lo = (uint32_t)(m << 11);
+        const char *t;
+        if (!(hi == 0x80000000u && lo == 0) && !(hi & 0x40000000u)) t = "1#SNAN";
+        else if (*neg && hi == 0xc0000000u && lo == 0) t = "1#IND";
+        else if (hi == 0x80000000u && lo == 0) t = "1#INF";
+        else t = "1#QNAN";
+        strcpy(man, t);
+        *exp = 1;
         return 0;
     }
     /* exact decimal expansion of the binary value (ours: glibc printf is exact at this precision; a double has at
@@ -100,7 +113,7 @@ int mp_ms_fcvt_s(char *buf, size_t sz, double v, int ndec, int *decpt, int *sign
     buf[0] = 0;
     char man[24];
     int e10, neg;
-    if (!i10_output17(v, man, &e10, &neg)) return 22;   /* NOT DECODED (inf/nan); ours: report EINVAL */
+    i10_output17(v, man, &e10, &neg);                  /* 0 for inf / nan: their text goes on as the digits (above) */
     long digits = (long)e10 + ndec;                      /* 18003e718 */
     if (ndec > 0 && e10 > 0 && digits < ndec) digits = INT_MAX;
     /* _fpcvt 18003e3a4: size check, clamp */
@@ -328,10 +341,6 @@ static int formatted_number_string(const MpFs *fs, int metric, double v, const M
     char buf[0x15d + 8];
     int dec = 0, sign = 0;
     buf[0] = 0;
-    if (isnan(d)) {                       /* NOT DECODED ($I10_OUTPUT NaN text); ours: empty output */
-        if (out && n) out[0] = 0;
-        return 0;
-    }
     if (d == 0.0) {
         buf[0] = 0; dec = 0; sign = 0;
     } else {

@@ -173,12 +173,15 @@ typedef struct {
     double helix_r, helix_zclr;   /* zigzag entry helix: radius (0 = tool diameter), start height above the top */
     double r_plane;          /* drill: absolute R plane */
     double peck;             /* drill: 1st peck (op +0x1230), used by cycles 1 / 2 */
+    double drill_peck2, drill_cb_retract;   /* drill: subsequent peck (record 0x1238 = op +0x11d0, NCI 81 +0x50) and chip-break
+                                               retract (record 0x1248 = op +0x11e0, NCI 81 +0x60); a new op: the tool's
+                                               TlHolemakingOpParams Peck2 / ChipBreak (Tool.peck2 / chipbreak) */
     int drill_cycle;         /* drill: Mastercam cycle (op +0x1228): 0 Drill/Counterbore, 1 Peck Drill, 2 Chip Break, 3 Tap, ...
-                                (mccoreres 7645 + 11 n); 0 / 1 / 2 are posted (G81 / G83 / G73); 3 / 4 and a dwell only with
+                                (mccoreres 7645 + 11 n); 0 / 1 / 2 are posted (G81 / G83 / G73); 3 / 4 only with
                                 MCAM_DRILL_CYCLES=1 (batch 8, nc_post.c) */
     int drill_sort;          /* drill: the points' sort method, record 0x126a (op +0x1202; mcmill FUN_1800711b0 / tp_pt_mgr):
                                 0 Off, 1..16 2D sort, 17 Point to Point, 18..29 Rotary, 30..45 Cross (viewer/drill_sort.h, formats/drill_sort.md) */
-    double drill_dwell;      /* drill: dwell, record 0x1250 (P10112; bnci_wr_81 +0x38) - posted only with MCAM_DRILL_CYCLES=1 */
+    double drill_dwell;      /* drill: dwell, record 0x1250 (P10112; bnci_wr_81 +0x38) - G82 P on cycle 0 (POST-G82), G89 P on Bore #1 with MCAM_DRILL_CYCLES=1 */
     double drill_bt;         /* drill: tip comp breakthrough amount, record 0x1260 (HSTDrillTipCompPage 1338; bnci_drill_depth
                                 0x1800694d0 subtracts it with the tip length when tip comp 0x1268 is on) */
     double tol;              /* chordal tolerance for arcs / offsets */
@@ -408,9 +411,21 @@ typedef struct {
     int hst_base;            /* ours: 1 + the 2D High Speed style (0 Dynamic .. 4 Blend) whose defaults op the op's record stands on, when the Toolpath Type
                                 page gave it another style since (MillToolpathTypePage FUN_1801a1f40 writes the style byte alone, record 0x1228); 0 = its own */
     int src_uid;             /* ours, with src_tp: the source was an op made here - its xf_uid (no stored op: src_op_id 0) */
+    int sub_on, sub_n, sub_status; int32_t sub_id[64];   /* TMUI-5: a drill op made a subprogram op by the Drill Point Selection's Subprograms...
+                                (FUN_180073610 case 0x10): its points deleted (tp_del_all), the ids of the drill ops it references (add_opid_op: one TP
+                                kind 0x17 record each), the status op +0x34 (1 Absolute, 2 Incremental). Its toolpath: NOT DECODED (cam2d.c gen_drill refuses) */
 } CamParams;
 
-typedef struct { double x, y, d, z; int num; char name[41]; int mode, has_dep; double dep; int sld; char kind; int ord; } Hole;   /* ord (ours): the point's place (1..) among the op's points when a sort in the Drill Point Manager moved them without a regeneration (the NCI keeps the array's order; cam_holes_place), 0 = the array's */   /* kind: the pick's type char (TP +0xb0): 'P' point, '1' / '2' an end, 'M' midpoint, 'U' quadrant, 'C' centre; 0 not known ('C', or 'P' on a point entity) */   /* sld: picked on a solid (TP kind 27) */   /* has_dep: the point's own depth DEP (TP record +0xe0, op coordinates), else the op's */   /* mode: CAM_POINT - the TP's +0xd8 motion code (0 rapid, 1 feed) */   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
+/* a drill point's own values (TMUI-5; the TP point record's fields that "Drill change at point" writes - mcmillres 2299, mcmill FUN_18007bbb0 /
+   FUN_1802c9ea0; formats/drill_point_manager.md 7). SET bits: 1 jump height +0xd8, 2 clearance +0x140, 4 retract +0x148, 8 feed +0x150, 16 dwell
+   +0x158, 32 coolant +0x160 (i16); unset = the record's -1e38 (coolant -1). The depth +0xe0 is Hole.has_dep / dep. All 0 = none (memset) */
+typedef struct {
+    int set; double jump, clr, ret, feed, dwell; int16_t cool;
+    char stop;               /* +0x162 */
+    char man; char man_text[0x15f]; int16_t man_pos; char man_code;   /* manual entry +0x163, its text +0x164, +0x2c4 0 before / 1 with / 2 after, +0x2c6 0 as comment / 1 as code */
+    char canned; uint8_t canned_blk[0x28];   /* canned text +0xed, its block +0xee..+0x115 */
+} HoleOwn;
+typedef struct { double x, y, d, z; int num; char name[41]; int mode, has_dep; double dep; int sld; char kind; int ord; HoleOwn own; } Hole;   /* ord (ours): the point's place (1..) among the op's points when a sort in the Drill Point Manager moved them without a regeneration (the NCI keeps the array's order; cam_holes_place), 0 = the array's */   /* kind: the pick's type char (TP +0xb0): 'P' point, '1' / '2' an end, 'M' midpoint, 'U' quadrant, 'C' centre; 0 not known ('C', or 'P' on a point entity) */   /* sld: picked on a solid (TP kind 27) */   /* has_dep: the point's own depth DEP (TP record +0xe0, op coordinates), else the op's */   /* mode: CAM_POINT - the TP's +0xd8 motion code (0 rapid, 1 feed) */   /* d = circle diameter (0 for a point); z = the point's world Z (TAP-2: the TP
                                 record's +0xa8, mcmill bnci_drill l.69757 takes the point's 3D position); num = its "Point n" name number
                                 (TP +0x116, mcam_saveops.c; 0 = none: the save numbers it by its place); name = the TP's own name +0x116 (the part's,
                                 read by cam_fileop; empty = none: the save writes "Point num"; the Drill Point Manager's label) */
@@ -481,6 +496,9 @@ typedef struct CamOp_ {
     int lthr;                         /* a Lathe Thread (opcode 63): 1 = lthr_rec holds the records 200 / 201 written after the G0 in m (lathe_thread.c;
                                          formats/lathe_nci_records.md 2.3): [0..7] = 200's fields, [8..20] = 201's, in the writers' argument order */
     double lthr_rec[21];
+    Move *lcan; int nlcan;            /* a Lathe Canned Rough (opcode 202): the profile section's moves (write_canned_profile 0x1801d12a0: the start, the start again
+                                         after the 1018, the profile; hidden: 1040 .. 1041), written by nci_write.c after the op's moves; not displayed */
+    int ldrl; double ldrl_hz;         /* a Lathe Drill (opcode 64): 1 = ldrl_hz is the hole's lathe Z (wr_ldrill_cycle's param_3.y: the 81 record's A / R sign rule) */
     uint8_t lrec[0x2938]; int lrec_n; /* a lathe op: the OP_ID record its moves were computed from (the list entry of an op made here has none; a regenerated
                                          one's stored entry is gone): its tool plane, tool, machine group for Verify / Backplot. 0 = none */
     uint8_t *lb[6]; uint32_t lbn[6];  /* a lathe op: the components after its moves (left / right stock, chucks, tailstock, steady rest; LBDRY bodies, malloc'd): what
@@ -498,9 +516,15 @@ typedef struct CamOp_ {
     int holes_edited;                 /* the Drill Point Manager / a sort changed the points of a stored op (order or set): the save writes
                                          fresh TP point records (mcam_saveops.c; else a stored op keeps its own records when the count matches) */
     struct FbmOp *fbm; int *fbm_arc;  /* a new FBM Drill's child Drill op (viewer/fbm_op.h): its parent (not owned) and, per hole, the parent's arc (owned) */
+    int nopref; int opref_at[16]; int32_t opref_id[16];   /* a stored point op's TP kind 0x17 records ("points from operation" +0x98 = the op id: tp_get_just_opid
+                                         @mccore 180037690, op_is_opid op +0x28b; formats/post_gaps.md 6.1 item 64), in file order: OPREF_AT the number of
+                                         holes before each, OPREF_ID its +0x98 as loaded. The save copies the op's own records back in those places
+                                         (mcam_saveops.c); the engines do not read them (nci_write.c does, from the saved records) */
 } CamOp;
 McamFile *cam_lathe_part_now(const McamFile *f); void cam_lathe_part_free(McamFile *g);   /* a copy of the part's op / boundary tables in which the lathe ops
                                          regenerated here stand with their records and stock (cam2d.c gen_lathe_face) */
+McamFile *cam_lathe_part_now_op(const McamFile *f, int uid, int32_t id);   /* as cam_lathe_part_now, with the engines' op UID (Op.lf_id, CamParams.lf_uid)
+                                                                            under the file id ID: the op whose record a writer writes */
 int cam_engrave_dwarn(const McamFile *f, const CamOp *op, double *dmax);   /* Engrave: 1 when generating OP asks the depth warning 1808
                                                                              (cam2d_engrave.c; engrave.dll FUN_18001bb30), *dmax its value */
 /* CamOp.name is the op comment (op +6 = record 0x6e; the Toolpaths manager row's " - comment", COpMgrTree::InitTvOpText
@@ -515,6 +539,8 @@ void cam_defaults(CamParams *p, int type, const McamFile *f);       /* base + Ma
 void cam_defaults_base(CamParams *p, int type, const McamFile *f);  /* built-in values only */
 /* take tool number, diameter, shape, speeds / feeds, coolant and (drill) peck from a tool */
 void cam_params_from_tool(CamParams *p, const Tool *t);
+int cam_init_op_tool_drill(CamParams *p, const Tool *t, int opcode, int grp_flag, double rec[6]);   /* init_op_tool_info's drill branch */
+int cam_init_op_tool_thread(CamParams *p, const Tool *t, int opcode, int *teeth);   /* init_op_tool_info's thread mill branch */
 void cam_lead_recalc(CamParams *p);   /* lead lengths / radii from their % of D (each side that is on, lead_pct) */
 double cam_drill_z(const CamParams *p);
 /* TAP-2: one drill point's heights in the op's frame (mcmill bnci_drill l.69825-69860 + bnci_drill_depth @1800694d0): HZ = the
@@ -525,6 +551,22 @@ double cam_drill_z(const CamParams *p);
 void cam_drill_hole_heights(const CamParams *p, double dz, double *r, double *depth, double *clr);
 void cam_drill_point_heights(const CamOp *op, int i, double *r, double *depth, double *clr);   /* point I, with its own depth */
 double cam_drill_initial(const CamParams *p, double r, double clr);   /* the height between the holes: R, or the clearance (G98) */
+/* TMUI-6: the drill op's motion as bnci_drill's loop writes it (mcmill bnci_drill @180067cf0, decomp/mcmill_all.c l.69734-70282; nci_write.c
+   drill_section is the record-for-record port): STEP_PT = a cycle point (81 the first of a cycle / 100 a further one) of hole I with its
+   initial height, R plane, depth, feed and dwell (a point's own +0x150 / +0x158 else the op's); STEP_END = the cycle's end (80); STEP_RAPID =
+   a rapid (bnci_wr_lin / bnci_wr_0) to P. gen_drill makes the moves from them, nc_post.c the drill events */
+enum { CAM_DSTEP_PT, CAM_DSTEP_END, CAM_DSTEP_RAPID };
+typedef struct { int kind, hole, first, approach; double p[3], az, init, r, depth, feed, dwell; } CamDrillStep;   /* az: PT's approach height (the op's first point: its clearance) */
+int cam_drill_steps(const CamOp *op, CamDrillStep **out);   /* the steps (malloc'd), their count */
+/* TMUI-6: the points of the op with id ID for a subprogram drill op (Subprograms...: tp_get_all @mccore 1800360e0 expands its kind 0x17
+   references into the referenced ops' TP records): *OUT malloc'd (*N), *TYPE its CamOpType; 0 = no such op. Set by the front end (core_ui) */
+typedef int (*CamOpPointsFn)(const McamFile *f, int32_t id, Hole **out, int *n, int *type);
+void cam_set_op_points_fn(CamOpPointsFn fn);
+/* TMUI-6: the points a drill op drills (tp_get_all @mccore 1800360e0): its own and its references' (a Subprograms... op's sub_id, a stored op's
+   opref_*) in record order. *OUT NULL (1 returned) = no references: the op's own holes; RF[k] = reference k (op id, its first point in *OUT,
+   its count; malloc'd, may be NULL). 0 = refused, ERR says why */
+typedef struct { int32_t id; int at, n; } CamDrillRef;
+int cam_drill_expand(const McamFile *f, const CamOp *op, Hole **out, int *n, CamDrillRef **rf, int *nrf, char *err, size_t errn);
 void cam_holes_place(const CamOp *op, int *at);   /* at[j] = the index of the point at place j of the op's point list (Hole.ord) */
 void cam_holes_apply(CamOp *op);                  /* the array put in the point list's order: a regeneration takes the points as they are stored */
 void cam_drill_rebase(CamParams *p, double d);   /* the first point's Z moved by D (a reorder): the resolved incremental heights follow */

@@ -984,6 +984,20 @@ deferred via timer, §2.5) → `FUN_66d53280` (view slot 0x28/0x30 refresh); the
 (`FUN_66d0a0f0`); `FUN_66d0a1c0` rebuilds when the operation changes and flag 0xb is **off**. backplotbnci emits
 `NWD::SimpleVerifyParams` (`FUN_67dccd40`), consumed in `FUN_66d9bb70`. What geometry quick verify draws (swept stock / colours):
 NOT DECODED (next: `FUN_66d9bb70`, `FUN_67dccd40` callees `FUN_67dcc1f0`, `FUN_67dcefc0`, `FUN_67dce3c0`).
+**TMUI-6 (2026-12-22): decoded (not ported).** Mill: no stock model, no ModuleWorks / NWD verify - `NWD::WorldTransformPipe` (vtable 66de28c8) draws
+a flat band before each motion's own line / arc, only with flag 0xb on and the motion not suppressed (pipe +0x8d, RenderSuppress): arcs always
+(`FUN_66d9d300` -> `FUN_66d9d4c0`), lines (`FUN_66d9d3f0` -> `FUN_66d9e750`) not when the motion carried a RapidFlag (rapids / home: none).
+Width = tool +0x50 (tool_dia) + 2 x tool +0x110 (wire overburn, 0 for mill) (`FUN_66da0030`); none below 0.01 or with line colour 0 (black and
+white). Colour: 19011 off -> `bp_verify_color` 138 = RGB(255,102,0) (the video's orange); on -> the path colour 50 % to white (`FUN_66d83510`:
+c + (int)((255 - c) * 0.5f)); RenderStyle {1.0, colour, type 2} (triangle strips, alpha 1). Line (h = width / 2, tool axis A, direction d):
+longer than 1e-4 and within 0.01 rad of perpendicular to A -> the rectangle S +- (d x A) h .. E +- (d x A) h + a half disk at E; else only a
+disk of radius h at E; never a start cap. Arc: its normal within 0.01 deg of A (or >= 179.99) -> the strip r - h .. r + h + a disk at the end;
+else the end disk. Tessellation `FUN_66d70bf0`: step acos((r - 0.01) / r), 1..120 segments. Drawn for the motions drawn as toolpath (Run: to the
+current motion, Trace: all); `glPolygonOffset(1.25, 1.5)` pushes the part back (`FUN_66d78280`), not the bands. Block drill: one band per
+spindle (`SimpleVerifyParams` from NCI 83, `FUN_67dccd40`: the spindle mask). Lathe: `LatheVerifyView` / `LatheSimpleVerifyPipe` (op record +0x68
+and tool +0x60 set) - `TOOLPATHOPCLASS::ToolDiffLin(1, ..)` / `ToolDiffArc` per motion (`FUN_66d08bc0` / `FUN_66d08b50`), the 0.5 s refresh
+(`FUN_66d1e9f0`), `MakeDisplayLists`. NOT DECODED: BlockPrep +0x50 / +0x70 (the tool axis; default (0,0,-1)), `FUN_66d6eda0`'s scaling, where
+the polygon offset ends and the strip / line order, the lathe stock colour. Ours: 31006 greyed (cui_backplot.c bp_tgl_enabled), no band.
 
 ### 13.6 Rapid time (Info tab)
 Formula (mcmachinedef `RapidMoveTime` @1800ffc80, §6) — restated with the data sources:
@@ -1003,11 +1017,15 @@ Where the axis feeds come from: `CLinearAxisComponent::InitDflts` (@1800a83c0) d
 `CCNCMachine::MaxLinearFeedrate` (machine **+0x1f8 inch / +0x200 metric**), or 1000.0 / 25000.0 when there is no machine;
 `FeedratesFromOwnerMachine` (@1800a7d80) overwrites both with the machine values when `UseMaxLinearFeedrate` (machine **+0x210**) is set.
 `SetMaxFeedrate` ignores values ≤ 0. The machine definition (components + control) is the one stored with the machine group in the
-part (machine record class 0x4000, record +0x2c = 22, see formats/feeds_speeds.md); **the byte offsets of these fields inside the
-part's machine record (serialisation of `CCNCMachine` / `CLinearAxisComponent`) are NOT DECODED** (next: the CCNCMachine and
-CMachineComponent `Serialize` functions in mcmachinedef.dll), and so is the meaning of `nc_path_linear_ctrl` beyond its first short
-and of machine `Type() == 2`.
-Tool change time (§6) is added to the rapid bucket: `avg_tool_change / 60 · C4` per tool change.
+part (machine record class 0x4000, record +0x2c = 22, see formats/feeds_speeds.md). **Read since 2026-12-18 (SIM-TIME1,
+`lathe_axis.c la_rapid_rates`, `cui_backplot.c bp_machine_fill`):** the op's machine group (op +0x554; an op made here: its group's machine),
+axis combination op +0x11bc, the linear axis component records of the combination (a component's record body = its Params, so MachineAxis at
+body +0x4a0+0x198 and MaxFeedrate at body +0x4a0+0x1a0 / +0x1a8), machine Type = machine record body +0, the control's first short =
+`ctl_prm.linear0[Type == 2]` (control page 9). Not applied: FeedratesFromOwnerMachine (the machine's +0x1f8 / +0x200 when UseMaxLinearFeedrate
++0x210 is set) - when it runs is NOT DECODED; the component's stored values are taken. An axis stored as an archive (no UParams read) or a
+part without the control page: no rapid time (the reason in the test dump, `bp_rate_why`).
+Tool change time (§6) is added to the rapid bucket: `avg_tool_change / 60 · C4` per tool change. `avg_tool_change` is a zero-filled BSS double
+that nothing in the install writes (simulator.md 15.6): 0.
 
 ### 13.7 Details tab: editing
 **Mastercam 2017 shows the per-move pages read-only.** Evidence: every edit control of pages 4000–4013 in backplotres.dll has
@@ -1062,7 +1080,7 @@ drill / tool change, start `a`, end `b`, centre `c`, feed, plane, op index, tool
 | `bp_step(mode, count)` | FUN_66d84250: first / last, back / forward one motion per step or count x Step increment along the path when Interpolate (FUN_66d627c0), prev / next stop (FUN_66d84030) | §2.5 |
 | `bp_compute_stops` | FUN_66d62070: stop at the first motion, then op change (FUN_66d8b1f0), tool change (FUN_66d8b400), step counter / XYZ value / XYZ change (FUN_66d8b260); tolerance 1e-5 | §3 |
 | `bp_info` | Info tab sums over the visible motions: feed / rapid length, feed time L / F x 60, XYZ min / max, feed min / max | §6 |
-| `bp_info_rapid` + `BpMachine` | rapid time = sum of RapidMoveTime, tool change time avg / 60 per tool change; only when the machine inputs are known - `known` is always 0 here (machine record offsets NOT DECODED), so no rapid / total time is shown | §6, §13.6 |
+| `bp_info_rapid` + `BpMachine` | rapid time = sum of RapidMoveTime, tool change time avg / 60 per tool change; only when the machine inputs are known (`BpRate.known` per op, filled by `bp_machine_fill`, §13.6) | §6, §13.6 |
 | `bp_rapid_move_time` | RapidMoveTime @1800ffc80: independent axes (ctrl0 0) or vector move at the smallest axis rate, x 60 | §13.6 |
 | `BpOptions`, `BP_OPT_FACTORY`, `bp_opt_cfg` | the mccore [BACKPLOT] globals 19000-19040 + config 1000 tol; factory defaults FUN_1803ba450 (U = 0 branch, flag 0x1813eb30c NOT DECODED); key -> global FUN_1801b7980 for "NNNNN. label? value" lines | §12.1, §13.1 |
 

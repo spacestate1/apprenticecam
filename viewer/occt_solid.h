@@ -57,6 +57,7 @@ OcsBody *ocs_copy(const OcsBody *b);                  /* a copy with its own fac
 void ocs_abort_set(int on);                           /* 1: the running boolean / blend stops ("cancelled"); 0: cleared before a run */
 int ocs_aborted(void);
 double ocs_progress(void);                            /* 0..1 of the running boolean / blend */
+int ocs_xt_cancelled(void);                           /* FUZZ-F8: this thread's last XT -> OCCT translation was cancelled (keep no verdict) */
 void ocs_unref(OcsBody *b);
 double ocs_volume(const OcsBody *b);
 int ocs_bbox(const OcsBody *b, double lo[3], double hi[3]);      /* the tight box (BRepBndLib::AddOptimal); 0 = empty */

@@ -1243,7 +1243,16 @@ static void fl_pick_at(int kind, const double w[3], int shift) {
             double d = (c[0] - w[0]) * (c[0] - w[0]) + (c[1] - w[1]) * (c[1] - w[1]) + (c[2] - w[2]) * (c[2] - w[2]);
             if (d < bd) { bd = d; bb = i; bi = j; } }
     }
-    if (bb < 0) { for (int si = 0; si < F.nsolids; si++) if (F.solids[si].xt && !F.solids[si].deleted) { if (fl_new_part(si) > 0) fl_pick_at(kind, w, shift); break; } return; }   /* only part solids there: the first one (sld-xform-edit, fl_new_part) */
+    if (bb < 0) { int pick = -1;   /* only part solids there (ours, the script): the one whose shaded triangles' box holds W, else the first one */
+        for (int si = 0; si < F.nsolids && pick < 0; si++) { const Solid *S = &F.solids[si]; if (!S->xt || S->deleted) continue;
+            const float *t; int nt = scene_part_solid_tris(si, &t); double lo[3] = { 1e300, 1e300, 1e300 }, hi[3] = { -1e300, -1e300, -1e300 };
+            for (int k = 0; k < nt * 3; k++) for (int a = 0; a < 3; a++) { double v = t[6 * k + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
+            int in = nt > 0; for (int a = 0; a < 3; a++) if (w[a] < lo[a] - 1e-3 || w[a] > hi[a] + 1e-3) in = 0;
+            if (getenv("MCAMUI_FL_DEBUG")) printf("    flpart %d box %g %g %g / %g %g %g\n", si, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+            if (in) pick = si; }
+        for (int si = 0; si < F.nsolids && pick < 0; si++) if (F.solids[si].xt && !F.solids[si].deleted) pick = si;
+        if (pick >= 0 && fl_new_part(pick) > 0) fl_pick_at(kind, w, shift);
+        return; }   /* only part solids there: the first one (sld-xform-edit, fl_new_part) */
     if (FL_BL(fl_cham)) { bl_pick_body(bb); return; }
     if (fl_cham == FL_DRAFT && fl_sub) { fl_draft_pick2(bs, bb, kind == 1 ? bi : -1, kind == 2 ? bi : -1, shift); return; }
     if (fl_cham == FL_DRAFT) { if (kind == 1) fl_draft_pick(bs, bb, bi, shift); return; }

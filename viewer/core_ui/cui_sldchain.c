@@ -274,7 +274,7 @@ static int pick(float mx, float my, int mask, int body, int *b, int *idx, double
     for (int k = 0; k < 3; k++) d[k] = o2[k] - o[k];
     int nsets = ac_solid_sets(), bb = -1, bf = -1; double bt = sld_b_back ? -1e300 : 1e300;
     for (int s = 0; s < nsets; s++) {
-        if (body >= 0 && s != body) continue;
+        if ((body >= 0 && s != body) || ac_set_blanked(s)) continue;
         const BTopo *T = topo(s); if (!T) continue;
         for (int f = 0; f < T->nface; f++) for (int k = 0; k < T->face[f].ntri; k++) {
             const float *A = T->face[f].tri + 9 * k, *B = A + 3, *C = A + 6;

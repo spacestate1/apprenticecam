@@ -896,7 +896,8 @@ Test: tools/tests/acbar_test.sh (12 cases).
   button's click (FUN_1800f0650): unlocked -> locked + sticky; locked -> both = !sticky. FUN_1800f2c10 sets the lock only (a soft lock).
   After each point pick the soft locks are released (FUN_1800f1a20). Text: make_rstr(v, prec_tol(-1)) (prec_tol: 3 places, one more
   while 10^-n > tol, max 12). The sticky field's colour (LockedFieldBackgroundColor vs CalculatorFieldBackgroundColor, FUN_1800f3530):
-  Wd_colors values NOT DECODED, not shown.
+  config 5049 (0x13b9, default colour 12) / 5050 (0x13ba, default colour 18) as Mastercam colour numbers (mccore FUN_1801d3400 l.49 /
+  112, setter FUN_1801b8500; Bolt Circle's combos use 5050: formats/wireframe.md); not shown here.
 - **Tracking** (mccore FUN_1804df190 -> update_AC_point 0x1800f7a20 -> FUN_1800f7840): the snapped point (else the free point) minus the
   active origin, world_to_view, z = the construction depth when the construction view is not 3D; within the fields' min / max it becomes
   the AutoCursor point +0x17d0 and the value of each unlocked field. The rubber band goes to get_AC_point(.., false) when a field is
@@ -1072,7 +1073,7 @@ relative to the centre), the Mastercam view state and the drawing.
 | `upload` | one vertex buffer: geometry in entity colour, toolpaths in config 5045 feed / 5046 rapid colour; solids mesh | config [COLORS] |
 | `mesh_solids` | part solids meshed from Parasolid XT (xt_mesh); XT metres scaled x1000 or x1000/25.4 by matching the part's extents (ours, formats/robustness_review.md notes it); `solid_msg` summary | ours |
 | `scene_set_user_solids`, `user_stock` | the Extrude bodies' triangles; `stock_lo` / `stock_hi` = bounding box of all solids (used only by Facing without chains; not drawn) | ours |
-| `draw_point_markers` | point styles per entity: 1 world X/Y/Z lines +-vht/72, 3 plus, 4 X, 5 circle 21 x 18 deg, 6 square +-vht*0.01; width 1, entity colour; style 2 a 1 px point (size FUN_18021b780 NOT DECODED), 7 / 8 glyphs NOT DECODED | draw_3d_point_style @1803301c0, decomp/mastercam_pointstyle.c |
+| `draw_point_markers` | point styles per entity: 1 world X/Y/Z lines +-vht/72, 3 plus, 4 X, 5 circle 21 x 18 deg, 6 square +-vht*0.01; width 1, entity colour; style 2 a 1 px point (size FUN_18021b780 NOT DECODED), 7 / 8 = the point + the thread / cut glyph (segment tables DAT_1808866a0 6 rows / DAT_180886960 14 rows x 0.01 vht in the view's x / y) | draw_3d_point_style @1803301c0, decomp/mastercam_pointstyle.c; draw_thread_point_no_off / draw_cut_point_no_off, decomp/mastercam_point_thread_cut.c (PP-1) |
 | `bp_draw_tool`, `bp_draw_endpoints`, `bp_lv` / `bp_ln` | Backplot tool / holder, endpoints, motions | formats/backplot.md 13.3 / 13.4 / 14 |
 | `draw_scene` | gradient background (config 5007 / 5009), F9 info axes, origin axes, grid (config 5032, dashed drop line to a floor grid), geometry + toolpaths, solids (config 5052; translucent mode alpha 0.38 NOT DECODED), backplot, simulation tool, overlay, corner view indicator | config [COLORS], formats/backplot.md |
 | `scene_pick`, `scene_pixel_to_world`, `scene_to_screen`, `view_px_to_view`, `view_to_world3`, `world_to_view3` | cursor <-> world (on the grid / Z plane), V orthonormal | ours |
@@ -1134,3 +1135,68 @@ paths.conf points at a copy of the shared folder. Scenes (stockplanes): lp_stl_d
 @D@/box_bin.stl is shown as box_bin.stl, stored and saved as "C:\box_bin.stl" - `stocksetup file stored` line, the saved part reopened;
 an untouched second save is byte-identical), lp_stl_nodrive (a path under no mount: stored as typed), lp_files_nodrive (MCAMUI_DRIVE_C
 empty: the toolpath directory stays "C:\...", the %MCAMDIR% paths still map).
+
+## Where floating dialogs open (UI-1b, 2026-12-19, branch video-1yGH-d)
+
+[code] MCDialog::OnInitDialog (mastercam 0x1802ec930), MCVertDialog::OnInitDialog (0x1802f5080) and MCPropertySheet::OnInitDialog
+(0x1802f4730) end the same way: after UIDialog::OnInitDialog (its RestoreWindowPosition included) a dialog that is not WS_CHILD and
+has UIDialog +0x1328 == 0 (only UIDialog's ctors write it: 0) is moved with SetWindowPos(NULL, left, top, 0, 0, SWP_NOSIZE |
+SWP_NOZORDER) to the top-left of a window rect; if SetWindowPos fails, CenterWindow. The window: get_MainFrame() + 0xa140
+(FUN_180262fd0, the managers' container) + 0x10 (FUN_18031a100) = the first MCDialogBar that FUN_180319630 creates (template 0x1434;
+five more at +0xa6c8, +0xc3a0, +0xcc78, +0x18960, +0x209e8). FUN_180319c90 docks it (CBCGPFrameWnd::DockControlBar) and attaches
+the other five to it (vtable +0x6d0 AttachToTabWnd), so its window rect is the managers' tab page. When the bar IsFloating (vtable
++0x308) or IsAutoHideMode (+0x3e0) (MCDialogBar vftable{for_CWnd}, Ghidra VtSlot) the main frame's window at +0x7e0 is used.
+That is the frame's splitter: CMainFrame derives from CBCGPFrameWnd (an SDI frame, not MDI; ctor FUN_18025ea40 calls
+CBCGPFrameWnd::CBCGPFrameWnd, bcgcbpro2430120.dll 0x1801b9360, whose own members end at +0x7a0), constructs a CSplitter (a
+CBCGPSplitterWnd, ctor FUN_18012aa40) at +0x7a0, and +0x7e0 is that window's CWnd::m_hWnd (+0x40, as the frame's own
+*(HWND *)(this + 0x40) in the same functions). CMainFrame::OnCreateClient FUN_1802670f0 creates it as the frame's client: a dynamic
+splitter, at most 2 x 2 panes, style 0x50000001, id 0xe900 (AFX_IDW_PANE_FIRST), around the graphics view - ours: the graphics view.
+The video 1yGH_giV-mQ (f_0412) shows Bolt Circle over the managers at the left, about 28 x 25 px further in than the pane's corner
+(~(28,113) against ~(0,88) in the 1152 x 720 capture): unexplained - the code has no offset, the port follows the code.
+
+Ours: MainWindow::placeMc / mcPanePos (the managers' dock area's current page). Dialogs whose OnInitDialog was checked to call one of
+the three (Ghidra CallersOfQ over mastercam / mccore / mccad, 2026-12-19): Bolt Circle (mccad FUN_180063460, every Create), the
+Chaining dialog (mccore FUN_1801ecfc0 -> MCVertDialog; afterwards the rect its DestroyWindow FUN_1801ec0c0 keeps in DAT_1813c4bb8,
+for the session), Chain Manager CChainMgr (FUN_180206a20) and its Start point mover CChainStPt (FUN_180214570), Plane Selection
+(FUN_180238a20; its own kept rect after the first), Toolpath parameters (ToolpathDlg::OnInitDialog mccore 0x180893000), the tool
+filter (CToolFilt::OnInitDialog 0x180864970), Edit Common Parameters (mastercam FUN_180143a10), Assembly Has Changed 10293 (mccore
+FUN_1808628e0).
+
+The check (2026-12-19, video-1yGH-e): Ghidra RttiBases (each class's base classes from its RTTI hierarchy) and DlgInit (the
+function in vtable slot 95 = CDialog::OnInitDialog - MCDialog / MCVertDialog have theirs there - or slot 92 of a sheet's
+CPropertySheet vtable = MCPropertySheet::OnInitDialog, with the calls it makes) over mastercam / mccore / mccad / mccadutil /
+mcgeomsld / mcmill / mclathe / mcmsurf / mcmachinedef / nesting (scripts in decomp/ui_dialog_place.c). Moved to the pane rule
+(each: class, OnInitDialog -> base; extra moves after it noted):
+- Chaining: Ref. face SRefFaceDlg FUN_18005d5e0 (mcgeomsld); Chaining Options CChainOptions FUN_1801f9470; Chain Feature Options
+  ChainFeatureDlg FUN_1801f7340; the masks CEntMaskDlg FUN_1801f9500 / CSelMaskColorDlg FUN_18064df00 / CSelMaskLevelDlg
+  FUN_18065baa0 (all mccore -> MCDialog).
+- Drill points: Point toolpath PointToolpathDlg FUN_1804193c0 (mastercam -> MCVertDialog); Drill Point Selection
+  CDrillPtSelection::OnInitDialog (mcmill -> MCVertDialog); Drill Point Manager CDrillPtMgr FUN_180086bc0; Sorting CPtSortTab
+  FUN_1801f7280 (-> MCPropertySheet).
+- Tools / ops: Tool list CToolList FUN_18086c4b0, Tool Manager CToolListBoth FUN_180879770 (mccore); Renumber CRenumbTl
+  FUN_1804572a0; Dirty ops CDirtyOpsDlg FUN_18012f1a0; plane lists PlaneSelectListDlg FUN_18043d3d0 (842) / CUpdateViewDialog::
+  OnInitDialog (10269); FBM Drill CFBM_DrillDlg FUN_1800ca2f0 (-> ToolpathDlg::OnInitDialog); Manual Entry CManEntry FUN_180199f10;
+  Auto Drill's sheet CDrilProp FUN_180090860 (its ctor FUN_1800900e0 makes the CAutoDrl1 page; -> MCPropertySheet); Start Hole
+  CDrlStart FUN_180092680; Transform CXformPg0 FUN_18025fcd0 / MtXformPropertySheet FUN_1802c6fd0 (-> MCPropertySheet); Stock Setup
+  CGroupPg0 FUN_1801e09e0 (-> MCPropertySheet); HST chain options CHST2DChnOptionsDlg FUN_1802d0750 / colours CHST2DChnColorsDlg
+  FUN_1802d0350; Flowline CEditFlow FUN_1800373d0 (mcmsurf).
+- Lathe: the op sheets CLTpSheet::OnInitDialog 0x1801e5db0 / MtMiscOpPropSht FUN_180231590 (-> MCPropertySheet); Groove options
+  CLGrooveOpt::OnInitDialog; Tool Selection CLatheToolSelectDlg::OnInitDialog; custom misc op CLMiscOpsCustom FUN_1800ca960; the
+  sheet's buttons: CCfgMiscVal::OnInitDialog (mcmill), CCoolantDlg FUN_1800481d0 (mcmill), CLRefPt FUN_180a47330 (mccore, made by
+  FUN_180a465b0), CLLeadInOut / CLLineDlg / CLEEArcDlg / CCanEntryExitDlg / MTAxisComboToolOriginDlg (mclathe); machine definition
+  CMachineToolMgr FUN_18010e090 and CComponentDlg -> CTabDialog::OnInitDialog 0x18016ac10 (MCDialog's, then SetWindowPositions:
+  its own SetWindowPos has flags 0x42 = SWP_NOMOVE).
+- Analyze: every CAnalyze* dialog -> CAnalyzeDlg::OnInitDialog FUN_18007ea60 (mccadutil) -> MCDialog (Line / Arc / Spline then
+  SetWindowPos with their own left / top: a height change only); Analyze Distance CAnalyzeDistance FUN_18007cf70 -> FUN_18007ea60.
+- Pickers: Colors CColorDlg FUN_180119b30 (its first SetWindowPos is the child sheet's; then MCDialog::OnInitDialog; +0x140c0 = 0
+  from sel_color_dialog, so no AlignWindowWithStatusBarPane); Levels CSelLevel FUN_1804769b0; Change Level CChangeLevelDlg
+  FUN_180108590; Set All CAttrdlg FUN_1800e77f0 (its own SetWindowPos: flags 0x16 = SWP_NOMOVE).
+- Nesting: CNestPropSht FUN_180066ba0 (-> MCPropertySheet), CCfgDlg FUN_18000bec0, CResultDlg FUN_18007f060.
+- Fillet surface options CFilSurfOptDlg FUN_1800a6410: MCDialog's place, then the rect its OK (FUN_1800a6540, focus on OK)
+  kept with GetWindowRect in DAT_1806a4850 when not empty (session only; Cancel does not keep it) - ours the same.
+Left at the right-hand edge (UI-1), class not confirmed: Stock Model (stock_model_dialog -> stock_model_assoc ->
+RunStockModelDialog: its dialog class not found; page 25600's OnInitDialog FUN_180221eb0 is only referenced from data), Screen Grid
+(the Configuration page 1589), the probe dialogs (mcprobe.dll and Renishaw's PP_*.dll are not in the Ghidra projects), the Tool
+wizard and Coolant (WPF windows, not MCDialog), the tool report viewer (ActiveReports, not a dialog); ours: About / Keys. Backplot /
+Verify dialogs are another branch's. No clamping to the screen (Mastercam has none either).
+

@@ -58,7 +58,7 @@ Decoded 2026-12-05 (branch drill-pmgr) from decomp/mcmill_all.c, decomp/opman_tr
 * 18 Reselect 1 (FUN_180087d90): the selected item deleted (FUN_180084430, with DAT_18043ed30 = 0: its sorts ask for no start point), the arrow at
   its row, Add points in one-pick mode (DAT_1804f17ed: the selection closes itself after the pick, OnManualPb l.93888; Mask on Arc, Sorting.. grey),
   the new point named as the old one (FUN_18007b260). With a method on it is then sorted like any added point.
-* 19 Change at point (FUN_1800833f0): the point's own heights / feeds dialog: not decoded further.
+* 19 Change at point (FUN_1800833f0): the point's own heights / feeds dialog (CDrillChangeAtPt 2299, +0x1560 = 1): section 7.
 * 12 Sort options (FUN_180088350): point_sort_dialog on the options (formats/drill_sort.md 6); op +0x1202 = the options'
   method; FUN_1800711b0(op, 1, 1); refill; a method > 0 becomes the last one.
 * 13 Reverse (FUN_180087f20): FUN_1800711b0(op, 1, 1); FUN_180077290 reverses the TP list (FUN_18006cdc0 writes it) and with a
@@ -80,7 +80,7 @@ Decoded 2026-12-05 (branch drill-pmgr) from decomp/mcmill_all.c, decomp/opman_tr
   records). A reorder that changes the first point moves the resolved heights (`cam_drill_rebase`, drill_sort.md 11).
 * Since 2026-12-16: Reselect all, Reselect 1, Rename, Reverse with a method on (as decoded), Point to Point / rotary / cross sorts with their start pick
   (the dialog waits, dpm_busy 5). Scenes dpm_rev_sorted, dpm_reselect, dpm_start_esc; step `dpmrename:TEXT`.
-* Greyed (NOT PORTED): Change at point; Expand / Collapse / Explode grey by the decoded rules (no pattern items are made here). Help.
+* Greyed (NOT PORTED): Expand / Collapse / Explode grey by the decoded rules (no pattern items are made here). Help.
 * The sorts nobody asked for (since 2026-12-16, user decision): section 6.
 * Ours: a Rename of a stored op's point marks the op dirty (its points are rewritten through the edit path); Mastercam does not.
 * Labels: an op made here shows "Point n" (the name its save writes, mcam_saveops.c;
@@ -123,3 +123,54 @@ The session's depth filter (> 0) runs before each of these.
 * Ours: points deleted by the depth filter in one of these sorts make the op dirty, as any deletion does (DeleteToolpathEntities -> delete_ent_assoc with its
   update flag, decomp/surftrim/trim_surf_closure.c); whether that call sets op +0x94 was not followed.
 * Scenes: dpm_open_sort (a stored op: close, OK, post, save, project), dpm_open_sort_ours, dpm_open_sort_z, dpm_cancel_add, dpm_cancel_opts, dpm_open_start.
+
+## 7. Edit... / Change at point: Drill change at point (2299) (threadmill-ui5-dps, TMUI-5; core_ui cui_drillchg.c, Qt chaindlg.cpp DrillChgDialog)
+
+* Edit... (CDrillPtSelection::OnEditPb @18008c410, l.94011; greyed only by Reselect 1): the picks stored first (case 0x13), FUN_180075be0
+  (l.79047) prompt 2286 "Select point to edit", FUN_180075e50 (l.79168) the list's nearest point (sel_dist; Esc = none); its record among the
+  op's kind 1 records (a solid point 0x1b never matches: nothing); the selection hidden, CDrillChangeAtPt (FUN_18007b4e0, without product bit 8)
+  with +0x1560 = 0. Drill Point Manager 19 (FUN_1800833f0, l.88358): the selected item (kinds 1 / 3 / 5), the manager suspended, +0x1560 = 1,
+  afterwards DAT_1804fbdfd = the dialog's changed flag. Menu enable (FUN_1800867f0 l.90448): op_is_drill and not op_is_multiax, not on the arrow.
+* Template 2299 (188 x 449): checks 273 Jump height / 1349 Clearance / 282 Retract / 1401 Depth / 292 Feedrate / 1411 Dwell, edits 270 / 279 / 285 /
+  314 / 290 / 316, toggles 276 / 1345 / 287 / 1100 / 289 / 294 (+0xc820..+0xc825; handlers flip and FUN_1802c99d0 redraws: on = BMP 0x10c 268
+  "subsequent", off = 0x10a 266 "selected"), labels 390 / 392 / 394 (2552 Abs / 2553 Incr from op +0x110 / +0x130 / +0x140, FUN_1802c8e60), 1355
+  Stop, 378 Coolant, Manual Entry 297 + text 299 + Before / With / After 301 / 303 / 305 + As comment / As code 307 / 309, 311 + Canned Text 312.
+  Message maps read from mcmill.dll (0x180313720 / base 0x180379cc0).
+* Load (FUN_18007c2a0 -> FUN_1802c95f0): checks and toggles off; each value the record's when set (+0xd8 jump > -1e38 else 0, +0x140 / +0x148 /
+  +0x150 / +0x158 else op +0x108 / +0x128 / +0x310 / +0x11e8, +0xe0 < 1e38 else op +0x138, with op +0x140 shown minus the point's view Z);
+  1349 greyed when op +0x111 off or op +0x2b1 on; stop +0x162, coolant +0x160, canned block +0xee (check on when its first short is set).
+* Enable (FUN_1802c8fb0 + FUN_18007c1f0): edit + toggle with their check; Feedrate / Dwell / Manual Entry / Stop / Coolant only with +0x1560;
+  Canned Text with 311.
+* OK (FUN_18007bbb0 / FUN_1802c9ea0): from the picked record on, each checked field into the picked record and, with its toggle on, into every
+  later one; Stop / coolant / manual entry / canned text into the picked record only; a check off clears nothing; changed = values or toggles
+  differ from the load.
+* Ours: Hole.own (cam2d.h HoleOwn) + has_dep / dep; saved into the TP point record (mcam_saveops.c tp_own_write) and the project file (HOLEOWN
+  line). Toolpath: own clearance / retract honoured (cam_drill_point_heights, as bnci_drill l.69830-69833 and nci_write.c drill_section's d_ovr);
+  **TMUI-6**: own jump height / feed / dwell ported (cam2d.c cam_drill_steps = bnci_drill's loop l.69734-70282: a jump point stays in its cycle,
+  drilled from B, then 80 and the rapids at the jump height over it and the next point, back to the previous height over the next; feed / dwell
+  into its 81 / 100), used by gen_drill and the LinuxCNC post's events. Checked through the Mastercam post (MPFAN.pst, scene tmui6_pp): point 2
+  "( HELLO )" (manual entry as comment, before), "X40. F123." (own feed), "G80 / Z30. / X70. / Z25." (jump 30) then a new G81 - the LinuxCNC
+  post writes the same motion. Own coolant / stop / manual entry / canned text: no motion; written by nci_write.c for a Mastercam post; the
+  LinuxCNC post refuses an op with them (stored_events marks the 1005-1007 / 1026 / 1025 records after the op's first 81, a 100's +0x70 stop /
+  coolant bits, an 81's +0xa0 other than 0x4001; camop_events_at's op of ours by its HoleOwn) - question TMUI-6b. Coolant (run_coolant_dialog) and Canned Text
+  (CannedTextDialog) buttons greyed: NOT PORTED. A stored op whose points have own values is still refused by cam_fileop ("stays as stored").
+  The defaults shown for a new op: the defaults op record of its type (the op in Mastercam is InitOperation's).
+
+## 8. Subprograms... (threadmill-ui5-dps, TMUI-5; core_ui cui_drillchg.c, Qt chaindlg.cpp SelOpDialog)
+
+* OnSubprogramsPb @18008d010 (l.94446) -> FUN_180073610 case 1, case 0x10 (l.77608-77777); enable = case 0xf (l.77590-77598): op given, list
+  empty or DAT_1804f17a6 (tp_pt_mgr's 4th argument, 1 from the manager's Add points), not tp_pt_mgr mode 0x10 (Toolpath Type page Select,
+  Auto Drill), op_is_drill or opcode 0x4b. Rule failed: post_warning 2512 "Drilling operation is required".
+* oplist_dialog @1801a96b0 (l.295817): not opened with fewer than 2 opcode-2 ops counting the op (or none without it); CSelOpDlg template 320
+  "Select drill operations" (tree 1987 filtered to opcode 2, radios 541 Absolute / 542 Incremental, Incremental first: FUN_1801a9330); OK
+  FUN_1801a9580: the ids, status 1 Absolute / 2 Incremental.
+* OK: tp_del_all (every TP record of the op), add_opid_op (one kind 0x17 record per op: +0x68 op id, +0x88 op eptr, +0x98 the referenced id),
+  set_subpgm_status (NOT DECODED), op +0x34 = status (short, record 0x9c), then case 0x13 and the selection closes. Cancel (result 0): nothing,
+  the selection stays.
+* Ours: CamParams sub_on / sub_n / sub_id / sub_status, the 0x17 records in the save, SUBPGM line in the project file. **TMUI-6** (decoded:
+  formats/threadmill_video_compare.md 7 row 2): the 0x17 records' +0x9c = the status (add_opid_op @1800d69a0), the op's +0x13c / +0x2f2 / +0x2f3;
+  set_subpgm_status @1800d7030 on the referenced ops (record patches 0x1300 / 0x1301, the ops dirty: Mastercam regenerates them at once -
+  ours leaves them dirty); the toolpath = the op's cycle over the referenced ops' points (tp_get_all @1800360e0; cam2d.c gen_drill via
+  cam_set_op_points_fn). Posting: the Mastercam post path still refuses it (nci_write.c op_is_opid: section E not ported), the LinuxCNC post refuses
+  it (question TMUI-6a). Not ported: the earlier choice's pre-selection (DAT_1804ff928 from the list case
+  0x10 frees), the tree's group nodes (ours a flat list of the part's opcode-2 ops), Subprograms in the manager's Add points (greyed).

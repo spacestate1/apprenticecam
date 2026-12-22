@@ -1,5 +1,6 @@
 #include "flowdlg.h"
 #include "bpdlg.h"
+#include "chaindlg.h"
 #include <QLineEdit>
 #include <QLabel>
 #include <QPushButton>
@@ -53,7 +54,7 @@ int FlowDataDlg::run(int *F, int *G, double *E, int ndrive) {
     F_ = *F; G_ = *G; ndrive_ = ndrive; result_ = -1;
     tol_->setText(QString::number(*E, 'f', 4));
     QWidget *p = parentWidget();
-    adjustSize(); if (p) move((p->width() - width()) / 2, (p->height() - height()) / 2);   /* its position: NOT DECODED (centred) */
+    (void)p; adjustSize(); place_mc_dialog(this);       /* CEditFlow OnInitDialog FUN_1800373d0 (mcmsurf) -> MCDialog::OnInitDialog's place (UI-1b) */
     show(); raise(); show_();
     QEventLoop loop;
     while (result_ < 0 && isVisible()) loop.processEvents(QEventLoop::WaitForMoreEvents);

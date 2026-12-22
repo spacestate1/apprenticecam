@@ -39,6 +39,9 @@ void manual_open_new(void) {
     if (s >= 0) { const CamOp *o = camops[s]->edit ? camops[s]->edit : camops[s]; mp_p = o->p; if (o->p.file_op_id > 0) mp_p.src_op_id = o->p.file_op_id; }
     else if (s < -1) { const CamOp *ed = op_dirty_edit(-2 - s); if (ed) mp_p = ed->p; mp_p.src_op_id = F.ops[-2 - s].id; }
     mp_p.type = CAM_MANUAL; mp_p.file_op_id = 0; mp_p.op_seq = 0; mp_p.mg_tp = 0;
+    /* TMUI-6: manual_entry_assoc -> init_operation(0x11) (decomp/mcmill_all.c l.285099) -> InitOperation's init_operation_nci_path: the NC name and
+       the "Enter new NC name" prompt by the rules (cui_ncname.c), after step 1's copy of the previous op */
+    ncn_begin(CAM_MANUAL); ncn_apply(&mp_p);
     planes_set_active(&mp_p);
     man_load();
 }

@@ -14,6 +14,9 @@ typedef struct { uint8_t *b; size_t n, cap; } NciwBuf;   /* section bytes: u16 s
 typedef struct NciwPart NciwPart;
 NciwPart *nciw_part_load(const char *path);               /* NULL path / unreadable file: an empty index (never NULL) */
 void nciw_part_free(NciwPart *P);
+const uint8_t *nciw_part_data(const NciwPart *P, size_t *n);   /* the file's bytes as loaded (NULL / 0: none) */
+/* the name (op_group +4, 0x104 bytes) of group ID in the part file, "" if none (OUT N bytes) */
+void nciw_part_group_name(const NciwPart *P, int32_t id, char *out, size_t n);
 /* the TL_ID record (ent image, record +0x68 = tp_tool) of tool slot SLOT (record +0x2cc), NULL if none */
 const uint8_t *nciw_part_tl(const NciwPart *P, int32_t slot, uint32_t *n);
 
@@ -58,6 +61,25 @@ enum { NCIW_SOF_MT = 1, NCIW_SOF_LMISC = 2 };
 int nciw_manual_section(const NciwPart *P, const NciwOp *o, const char *lines, NciwBuf *out, NciwStats *st, char *err, size_t errn);   /* Manual Entry (formats/ops_2d_misc.md 1) */
 int nciw_misc_section(const NciwPart *P, const NciwOp *o, int sof, const double setup[3], const char *mat, const uint8_t *recs, int nrecs,
                       NciwBuf *out, NciwStats *st, char *err, size_t errn);
+/* the start of a lathe op's section (POST-LNCI; CLNciFmt::lwr_sof_opcode 0x1800c0960, formats/lathe_nci_records.md 3.1): -2, 1011 1012 1013
+   1014 1016 1017 1025 1027 1020, TOOL (NTOOL x 0x370: lathe_tool.c lt_bnci_records), 20010 .., 20800, 1002 (FIRST = its first point, which
+   add_rapid_to_tool_change writes from the first move; HOME = get_lhome_pos_nci). MISC_INT / MISC_REAL = CPostText::GetMisc*ValueFromIndex of
+   post text page MISC_PAGE (InitToPostText: 0x26 when PickLathePage, else 0x25), NULL = 0 */
+typedef struct {
+    const uint8_t *tool; int ntool;
+    double setup[3]; const char *mat;
+    double first[3], home[3];
+    int misc_page; double (*misc_int)(int page, int idx); double (*misc_real)(int page, int idx);
+    const double *drl_hz;                /* a Drill: the hole's lathe Z (CamOp.ldrl_hz) for the 82 / 81 written after the move with Move.dent 81 */
+    const Move *prof; int nprof;         /* a Canned Rough: the profile section's moves (CamOp.lcan), written after the op's moves */
+    const double *thr;                   /* a Thread: the 200 / 201 values (CamOp.lthr_rec, lathe_thread.c) written after the move with Move.dent 200 */
+} NciwLathe;
+int nciw_lathe_sof(const NciwPart *P, const NciwOp *o, const NciwLathe *L, NciwBuf *out, NciwStats *st, char *err, size_t errn);
+/* the moves of a lathe op computed here (NCI frame: p.x = lathe Z, p.y = lathe X) as 0 / 1 / 2 / 3 records, then -3 (POST-LNCI 3); RAPID_FEED =
+   RapidFeedrate(op) (lathe_axis.c la_rapid_feedrate) for a G0 with feed 0. OUT holds the section's start (nciw_lathe_sof): its 1002's first point
+   becomes the first move's (add_rapid_to_tool_change). A move with Move.sof (lathe: a lwr_sof_opcode block, LfinMove.blk) gets the block's
+   1011 .. 1002 before it, written from L (NULL: refused) */
+int nciw_lathe_moves(const NciwPart *P, const NciwOp *o, const NciwLathe *L, const Move *m, int nm, double rapid_feed, NciwBuf *out, NciwStats *st, char *err, size_t errn);
 /* the 1020's material name of an op (OP = record + 0x68): its machine group's (+0x11d0), NULL = none */
 const char *nciw_op_material(const NciwPart *P, const uint8_t *op);
 

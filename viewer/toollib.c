@@ -344,6 +344,18 @@ static void load_lib_rows(sqlite3 *db, ToolLib *L) {
         b->is_scalable = col_i(s, 18) == 1;
         b->nprof = col_i(s, 21); b->nopty = col_i(s, 22);
         sqlite3_stmt *q;
+        /* the stored profile (TlProfileData, ToolProfileGenerator.RetrieveProfile: x0 .. SweepAngle GetValueOrDefault(0.0), ordered by
+           Segment; the native TlAssemblyItem reader FUN_1807f4b50 the same rows) */
+        if (b->nprof > TL_PROF_MAX) b->prof_over = 1;
+        else if (b->nprof > 0 && sqlite3_prepare_v2(db, "select Type, Color, x0, y0, x1, y1, radius, StartAngle, SweepAngle from TlProfileData where ItemID = ?"
+                                                    " order by Segment", -1, &q, NULL) == SQLITE_OK) {
+            sqlite3_bind_blob(q, 1, g, 16, SQLITE_TRANSIENT); int k = 0; TlProfSeg rows[TL_PROF_MAX];
+            while (k < b->nprof && sqlite3_step(q) == SQLITE_ROW) {
+                TlProfSeg *r = &rows[k++]; memset(r, 0, sizeof *r); r->type = col_i(q, 0); r->color = col_i(q, 1);
+                r->x0 = col_d(q, 2); r->y0 = col_d(q, 3); r->x1 = col_d(q, 4); r->y1 = col_d(q, 5); r->r = col_d(q, 6); r->a0 = col_d(q, 7); r->sw = col_d(q, 8);
+            }
+            tl_prof_set(b, rows, k); sqlite3_finalize(q);
+        }
         /* the manufacturer row (FUN_1807f7d90 / FUN_1807e5e30) */
         if ((x = sqlite3_column_blob(s, 14)) && sqlite3_column_bytes(s, 14) == 16 &&
             sqlite3_prepare_v2(db, "select Name, Description from TlManufacturer where ID = ?", -1, &q, NULL) == SQLITE_OK) {
@@ -438,6 +450,8 @@ static int load_tooldb(const char *path, ToolLib *L, char *err, int errn) {
         snprintf(t.name, sizeof t.name, "%s", nm ? (const char *)nm : "");
         t.num = col_i(s, 1); t.type = col_i(s, 3); t.dia = col_d(s, 4);
         t.flute_len = col_d(s, 5); t.shoulder_len = col_d(s, 6); t.oal = col_d(s, 7);
+        t.true_len = t.oal;                       /* TlToolMill FUN_1807dd800: OverallLength -> +0x7f0 and +0x870 TruePhysicalLength (the
+                                                     arbor's L in machsim @18084a820, mw_engine.md 10.ar / 10.bc) */
         t.shoulder_dia = col_d(s, 8); t.arbor_dia = col_d(s, 9); t.flutes = col_i(s, 10);
         t.dia_off = col_i(s, 11); t.len_off = col_i(s, 12);
         t.corner_r = col_d(s, 13); t.tip_angle = col_d(s, 14); t.pitch = col_d(s, 15);
@@ -925,6 +939,40 @@ static int write_cols(sqlite3 *db, const Tool *t, const unsigned char *id, const
             sqlite3_bind_blob(s, 1, t->mfr, 16, SQLITE_STATIC); sqlite3_bind_blob(s, 2, id, 16, SQLITE_STATIC);
             int okm = sqlite3_step(s) == SQLITE_DONE; sqlite3_finalize(s);
             if (!okm) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
+        }
+    }
+    /* the custom profile (TMUI-5, formats/toolmanager_ui.md 2.5a) when the wizard changed it (TlLib.prof_edit): TlTool.IsCustom /
+       CustomDisplayType, TlToolMill.IsScalable / ToolFileName, TlAssemblyItem.GeometryFile (UpdateToolData sets both to the file) and the
+       TlProfileData rows (TlToolViewModel's TlProfileDatas collection: the item's rows replaced, Segment = the index; SqlScripts.
+       CreateToolDatabase.sql l.510-522, PK (ItemID, Segment)) */
+    if (t->lib.prof_edit) {
+        const TlLib *L = &t->lib;
+        struct { const char *sql; int kind, i; const char *s; } P[] = {
+            { "update TlTool set IsCustom = ? where ID = ?", 1, L->is_custom != 0, 0 },
+            { "update TlTool set CustomDisplayType = ? where ID = ?", 1, L->display_type, 0 },
+            { "update TlToolMill set IsScalable = ? where ID = ?", 1, L->is_scalable != 0, 0 },
+            { "update TlToolMill set ToolFileName = ? where ID = ?", 2, 0, L->geom },
+            { "update TlAssemblyItem set GeometryFile = ? where ID = ?", 2, 0, L->geom },
+            { "delete from TlProfileData where ItemID = ?", 3, 0, 0 } };
+        for (size_t k = 0; k < sizeof P / sizeof *P; k++) {
+            sqlite3_stmt *q; if (sqlite3_prepare_v2(db, P[k].sql, -1, &q, NULL) != SQLITE_OK) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
+            int b = 1;
+            if (P[k].kind == 1) sqlite3_bind_int(q, b++, P[k].i); else if (P[k].kind == 2) sqlite3_bind_text(q, b++, P[k].s, -1, SQLITE_STATIC);
+            sqlite3_bind_blob(q, b, id, 16, SQLITE_STATIC);
+            int okp = sqlite3_step(q) == SQLITE_DONE; sqlite3_finalize(q);
+            if (!okp) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
+        }
+        for (int k = 0; L->prof && k < L->nprof && k < TL_PROF_MAX && !L->prof_over; k++) {
+            const TlProfSeg *r = &L->prof[k]; sqlite3_stmt *q;
+            if (sqlite3_prepare_v2(db, "insert into TlProfileData (ItemID, Segment, Type, Color, x0, y0, x1, y1, radius, StartAngle, SweepAngle)"
+                                       " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", -1, &q, NULL) != SQLITE_OK) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
+            sqlite3_bind_blob(q, 1, id, 16, SQLITE_STATIC); sqlite3_bind_int(q, 2, k); sqlite3_bind_int(q, 3, r->type); sqlite3_bind_int(q, 4, r->color);
+            /* tlcore ProfileUtilities.ConvertToExtensionsProfileSegments (tlcoreapi TlCore.Interop/ProfileUtilities.cs): a line sets
+               x0 y0 x1 y1, an arc x0 y0 radius StartAngle SweepAngle - the others stay NULL */
+            double v[7] = { r->x0, r->y0, r->x1, r->y1, r->r, r->a0, r->sw }; int line = r->type == 2;
+            for (int c = 0; c < 7; c++) { if (line ? c >= 4 : c == 2 || c == 3) sqlite3_bind_null(q, 5 + c); else sqlite3_bind_double(q, 5 + c, v[c]); }
+            int okp = sqlite3_step(q) == SQLITE_DONE; sqlite3_finalize(q);
+            if (!okp) { snprintf(err, errn, "%s", sqlite3_errmsg(db)); return 0; }
         }
     }
     /* OpToolInfo: Mastercam applies the blob, then the columns (2.4); patch the offsets 3.5 decodes so it is not stale */

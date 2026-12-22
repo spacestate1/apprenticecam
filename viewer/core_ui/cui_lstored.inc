@@ -101,6 +101,8 @@ void lface_open_stored(int index) {
     if (lface_opcode != 0x3c && lface_opcode != 0x3d && (lface_opcode < 0x3f || lface_opcode > 0x44) && lface_opcode != 0xca) {
         cui_message("Lathe operation", "operation %d: the parameter pages of this type of lathe operation (%d) are not supported yet", index + 1, lface_opcode); free(o); free(s); return; }
     ls_close(); lchains_free(); lf_8c = 0;
+    lco_command(0);                                  /* FUZZ-F18 (decoded: EditLatheOperation is a command, cui_lcutoff.inc lco_command): a new Cutoff waiting for
+                                                        its point ends as its Esc (no op); its later pick opened the new sheet over this one (open_op_params did it already) */
     ls.on = 1; ls.index = index; ls.made = src && src->p.file_op_id <= 0; ls.id = ls.made ? 0 : src ? src->p.file_op_id : F.ops[index].id; ls.o = o; ls.s = s;
     lfn_stored_ctx(la_machine_group_of(&F, r32(s + LFN_OP + 0x28c)), ls.made ? src->lf_uid : ls.id);
     /* its TP points */

@@ -201,6 +201,7 @@ static int xa_flat_in(const XArc *q, int v) {
     double z0 = xa_w2v(R, p[0]).z, z1 = xa_w2v(R, p[1]).z, z2 = xa_w2v(R, p[2]).z;
     return fabs(z0 - z1) <= XF_TOL && fabs(z1 - z2) <= XF_TOL && fabs(z2 - z0) <= XF_TOL;
 }
+int xf_allow_add_view;                                   /* 1: an arc's transformed plane in no view gets one (AddMCView) */
 static int xf_arc_views(const Ent *en, const XM *M, int *view, double vm[9], double *a0, double *sw) {
     int ov = en->vw ? en->vw : 1; double V[9], Rm[9];
     if (en->vw) memcpy(V, en->vm, sizeof V); else if (!xv_rows(1, V)) return 0;
@@ -220,8 +221,12 @@ static int xf_arc_views(const Ent *en, const XM *M, int *view, double vm[9], dou
             if (same) { nv = v; break; }                  /* the image is that view: offset 0, no flip */
             if (cand < 0 && fabs(1 - (Rm[6] * W[6] + Rm[7] * W[7] + Rm[8] * W[8])) < 1e-10) cand = v;
         }
+        if (nv < 0 && cand < 0 && xf_allow_add_view) {    /* AddMCView (mastercam.dll 0x18031df40; mcam_add_view): the image's rows as a new view -
+                                                             only for the callers that set xf_allow_add_view (Bolt Circle's rotate_silent_just_one) */
+            int v = mcam_add_view(&F, Rm, 2e-7); if (v > 0) nv = v;
+        }
         if (nv < 0) {
-            if (cand < 0) return 0;                        /* AddMCView (mastercam.dll 0x18031df40: a new plane in MastercamPlanes): NOT PORTED */
+            if (cand < 0) return 0;                        /* AddMCView (mastercam.dll 0x18031df40: a new plane in MastercamPlanes): NOT PORTED here */
             double W[9]; xv_rows(cand, W);
             double ex = Rm[0] * W[0] + Rm[1] * W[1] + Rm[2] * W[2], ey = Rm[0] * W[3] + Rm[1] * W[4] + Rm[2] * W[5];
             if (ex * ex + ey * ey >= 1e-12) { ofs = atan2(ey, ex); if (ofs < 0) ofs += 2 * M_PI; }

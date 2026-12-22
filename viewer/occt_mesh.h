@@ -17,6 +17,9 @@ extern "C" {
    (model units), angular deflection 0.5 rad. Returns the triangle count (>= 0) or -1 with err filled. *tri malloc'd. */
 int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double deflection, double **tri, char *err, size_t errn);
 int occt_mesh_available(void);
+/* MW-SOLID: a solid stock for Verify, BRepMesh at Parasolid's options of mcgeomsld FUN_180052730 (tol = chord and plane tolerance, model
+   units; chord angle pi / 2, plane angle 1.0 rad): an approved approximation of Mastercam's faceting (occt_mesh.cpp) */
+int occt_mesh_xt_stock(const uint8_t *xb, size_t n, double scale, double tol, double **tri, char *err, size_t errn);
 /* N13-6: the same for the XT FACE nodes given (node indices, xt_faces()) only - a solid's picked faces */
 int occt_xt_centres(const uint8_t *xb, size_t n, double scale, int kind, double **c, char *err, size_t errn);   /* SS-5: faces / edges' box centres, node order */
 int occt_xt_face_props(const uint8_t *xb, size_t n, double scale, const int *nodes, int nnodes, double **props, char *err, size_t errn);   /* SS-5 */
@@ -36,6 +39,9 @@ typedef int (*occt_surf_eval_fn)(void *ctx, double u, double v, double p[3]);   
 /* ev / ectx: the positions of the (base) surface when it is not NURBS (mcsurf.c), meshed through a degree 1 B-spline at
    Mastercam's own parameters over its ent +0x70 range */
 int occt_mesh_surf(const uint8_t *rec, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, double **tri, double **seg, int *nseg, char *err, size_t errn);
+/* the same for the shaded display (FUZZ-F9, ours): a huge surface's triangle count capped by a coarser deflection, refused when its mesh
+   would not fit the memory left; the same triangles as occt_mesh_surf for every other surface */
+int occt_mesh_surf_display(const uint8_t *rec, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, double **tri, double **seg, int *nseg, char *err, size_t errn);
 /* the XT's BODY.body_type (1 solid, 3 sheet), -1 when it cannot be read (or built without OpenCASCADE) */
 int occt_xt_body_type(const uint8_t *xb, size_t n);
 #ifdef __cplusplus

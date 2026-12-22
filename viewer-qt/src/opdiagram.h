@@ -6,6 +6,7 @@
 #pragma once
 #include <QRect>
 #include <QString>
+#include <QPixmap>
 class QWidget;
 
 namespace OpDiagram {
@@ -13,6 +14,8 @@ namespace OpDiagram {
 QWidget *make(QWidget *parent, const QRect &r, const QString &file);
 // the Linking diagram: the page's row for level i (0 Clearance, 1 Retract, 2 Feed plane, 3 Top of stock, 4 Depth)
 void setRow(QWidget *diagram, int i, QWidget *row);
+// the point-based Toolpath Type page's list images (opmanres PNG 25062..25066), drawn; null for any other id
+QPixmap typeIcon(int opmanresId);
 // repaint every diagram (the dialog's refresh after an edit)
 void updateAll();
 }

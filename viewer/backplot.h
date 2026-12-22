@@ -77,9 +77,14 @@ void bp_point(const Backplot *b, double *p);        /* current tool position */
 enum { BP_FIRST = 0, BP_PREV_STOP = 1, BP_BACK = 2, BP_FWD = 3, BP_NEXT_STOP = 4, BP_LAST = 5 };
 void bp_step(Backplot *b, int mode, int count);     /* FUN_66d84250 */
 void bp_compute_stops(Backplot *b);                 /* FUN_66d62070 */
+typedef struct {                 /* RapidMoveTime's machine inputs for one operation (13.6): its machine's axis max feedrates, the first
+                                    short of the control's nc_path_linear_ctrl; KNOWN 0 = not read (no rapid time is shown then) */
+    int known; double feed[3]; int ctrl0;
+} BpRate;
 typedef struct {                 /* the machine definition inputs of RapidMoveTime / the tool change time (13.6, 6) */
-    int known;                   /* 0: the part's machine record fields are NOT DECODED -> no rapid time */
-    double feed[3]; int ctrl0; double avg_tool_change, tol;
+    const BpRate *op; int nop;   /* by NcMotion.op_index */
+    int tc_known; double avg_tool_change; /* mccore avg_tool_change (seconds); TC_KNOWN 0 = not read -> no rapid time */
+    double tol;                  /* the system tolerance */
 } BpMachine;
 void bp_info(const Backplot *b, BpInfo *inf);       /* FUN_66d5e740 accumulation (feed / rapid parts) */
 void bp_info_rapid(const Backplot *b, const BpMachine *mc, BpInfo *inf);   /* + rapid / tool change time (FUN_67da5c00, FUN_67dbb350) */

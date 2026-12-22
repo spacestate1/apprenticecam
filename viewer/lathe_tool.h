@@ -78,4 +78,19 @@ int lt_calc_feed_speed(uint8_t *body, uint32_t n, const uint8_t *mat, uint32_t m
    +0xbd8 / +0xbd9). 0 = refused (custom tool) */
 int lt_op_angles(const uint8_t *body, uint32_t n, const LtCtx *cx, double *a520, double *a528, int *q530, int *f531);
 int lt_orient_top(const uint8_t *b, uint32_t n, const LtCtx *cx, int *orient, int *top);   /* Orient(1, 1, 0), TopTurret (ThreadShapePgPrm) */
+/* LATHETOOLCLASS::SetBNciInfo 0x180156570: the tool's NCI records of an op, in order 20001 20002 20100 .. 20112 (20000 is filled, not
+   written), each a 0x370-byte bnci record: +0 code, +4 OP_ID, +8 R8 (the tool system's record +0x34: the
+   tool's LTL_ID entity id in every corpus op), +0xc 1, the payload from +0x18.
+   BODY = the classes' state after MakeGeo (lathe_toolgeo.h LtgTool.cls: MakeGeo's CalcEndCE / SideCE / chamfers and SetToolCenter change
+   them), HLD_TRIM its HOLDERCLASS +0x71c; CX = the op's SetOpAngles context (as for Make_op_tool); TOOL_PREFIX = ToolPrefix(NULL) (20112).
+   Returns LT_BNCI_N; 0 = refused (ERR) */
+#define LT_BNCI_N 15
+#define LT_BNCI_REC 0x370
+int lt_bnci_records(const uint8_t *body, uint32_t n, int hld_trim, const LtCtx *cx, int32_t op_id, int32_t r8, const char *tool_prefix,
+                    uint8_t rec[LT_BNCI_N][LT_BNCI_REC], char *err, size_t errn);
+/* ToolPrefix(NULL) (mastercam.dll 0x180161690 -> FUN_180157980 case 0xb): the machine's CCNCMachine::ToolLibFile(IsMetric())
+   (mcmachinedef 0x18007bb00: object +0xb26 inch / +0xc2b mm = machine record +0xab6 / +0xbbb, mcam_load.h toollib) as the loaded
+   machine holds it (TokenToPath: a leading "%MCAMDIR%" = MCAMDIR, the install's shared folder), cut by reduce_filename to its
+   folder (up to and with the last '\'). No machine: CSystemProductFile::FullPath(toolLib) - not ported (refused). 0 = refused (ERR) */
+int lt_tool_prefix(const char *toollib, const char *mcamdir, char *out, size_t n, char *err, size_t errn);
 #endif

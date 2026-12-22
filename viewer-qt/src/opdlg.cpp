@@ -1,5 +1,6 @@
 #include "retire.h"
 #include "textfit.h"
+#include "mgrtree.h"
 #include <QScrollArea>
 #include "opdlg.h"
 #include "cp1252.h"
@@ -35,6 +36,7 @@
 #include <QProgressDialog>
 #include <QThread>
 #include <QTimer>
+#include <QToolTip>
 #include <QEventLoop>
 #include <QApplication>
 #include <atomic>
@@ -62,10 +64,32 @@ template <class T> static T *mk(QWidget *parent, const QRect &r) { T *w = new T(
 /* a picture at its own size with its top left at r (MCUIBitmap / UIPNGImage statics are sized to the bitmap); no image
    in the pack: a blank frame of the rectangle (mcamui pp_pic) */
 /* no pack: a picture with a LABEL (the legend's "Edited" / "Disabled") shows that label's pictogram (Icons::fallback), any other a frame with a small image glyph */
-static QWidget *picLabel(QWidget *parent, const QRect &r, const QString &file, const QString &label = QString()) {
+/* a disabled UIBitmap (uictrls UIBitmap::DrawItem 0x1800019d0 -> RenderDisabledBitmap 0x180001ea0: the client rect filled in
+   COLOR_BTNFACE, the picture through mfc120 ordinal 2129 = AfxDrawGrayBitmap 0x18027dd68 (memDC, 0, 0, bitmap, BTNFACE), StretchBlt
+   over the client rect). AfxDrawGrayBitmap: mask M = the pixel is neither the (0,0) pixel's colour nor white (two BitBlts SRCCOPY /
+   NOTSRCERASE into a 1-bit bitmap); FillSolidRect(crBackground); BitBlt DSPDxax of M with the COLOR_BTNHIGHLIGHT brush at (+1, +1),
+   then with the COLOR_BTNSHADOW brush at (0, 0). The system colours: this palette's Button / Light / Dark roles */
+static QPixmap grayBitmap(const QImage &src, const QPalette &pal) {
+    QImage in = src.convertToFormat(QImage::Format_RGB32); const int w = in.width(), h = in.height();
+    if (w <= 0 || h <= 0) return QPixmap();
+    const QRgb c0 = in.pixel(0, 0) & 0xffffff;
+    auto M = [&](int x, int y) { QRgb c = in.pixel(x, y) & 0xffffff; return c != c0 && c != 0xffffff; };
+    const QRgb face = pal.color(QPalette::Button).rgb(), hi = pal.color(QPalette::Light).rgb(), sh = pal.color(QPalette::Dark).rgb();
+    QImage out(w, h, QImage::Format_RGB32);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        out.setPixel(x, y, M(x, y) ? sh : x >= 1 && y >= 1 && M(x - 1, y - 1) ? hi : face);
+    return QPixmap::fromImage(out);
+}
+static QWidget *picLabel(QWidget *parent, const QRect &r, const QString &file, const QString &label = QString(), bool disabled = false) {
     QPixmap pm = Icons::image("#file:" + file);
     if (pm.isNull() && !Icons::packLoaded() && label.isEmpty())   /* ours (LP-4): with no pack, a diagram drawn from the op's values */
-        if (QWidget *d = OpDiagram::make(parent, r, file)) return d;
+        if (QWidget *d = OpDiagram::make(parent, r, file)) {
+            if (!disabled) return d;
+            /* disabled: our drawing through the same gray rule as the pack's bitmap */
+            QPixmap g = grayBitmap(d->grab().toImage(), parent->palette()); QRect gr = d->geometry(); d->deleteLater();
+            auto *l = new QLabel(parent); l->setPixmap(g); l->setGeometry(gr); l->show(); return l;
+        }
+    if (!pm.isNull() && disabled) pm = grayBitmap(pm.toImage(), parent->palette());
     auto *l = new QLabel(parent);
     if (pm.isNull() && !Icons::packLoaded() ) {
         int sz = qMin(qMin(r.width(), r.height()), label.isEmpty() ? 20 : 16);
@@ -188,8 +212,12 @@ OpDialog::OpDialog(QWidget *parent) : FloatDlg("", parent) {
     dflBtn_ = mk<QToolButton>(b, QRect(0, 0, 150, 33)); dflBtn_->setText("Defaults file (ours)"); dflBtn_->setAutoRaise(true);
     dflBtn_->setToolTip("apprenticeCAM's own commands for the defaults file \"Save parameters to defaults file\" writes (not Mastercam's)");
     connect(dflBtn_, &QToolButton::clicked, this, [this] { defaultsMenu(); });
-    tree_ = mk<QTreeWidget>(b, du(PP_FRAME[PPF_TREE].x, PP_FRAME[PPF_TREE].y, PP_FRAME[PPF_TREE].w, PP_FRAME[PPF_TREE].h));
-    tree_->setHeaderHidden(true); tree_->setIndentation(16); tree_->setIconSize(QSize(16, 16)); tree_->setRootIsDecorated(false);
+    /* the page tree 25455 (mccoreres dialog 6544, style 0x50910037 = TVS_HASBUTTONS | HASLINES | LINESATROOT | DISABLEDRAGDROP |
+       SHOWSELALWAYS): lines, root column and +/- buttons drawn by MgrTree (mgrtree.h; no colour settings), the selection on the
+       label only; the pages open as FUN_18014a700 inserts them (TVIS_EXPANDED, ExpandedState) - expandAll below */
+    tree_ = new MgrTree(MgrTree::TVS_HASBUTTONS | MgrTree::TVS_HASLINES | MgrTree::TVS_LINESATROOT, -1, b); dlgFont(tree_);
+    tree_->setGeometry(du(PP_FRAME[PPF_TREE].x, PP_FRAME[PPF_TREE].y, PP_FRAME[PPF_TREE].w, PP_FRAME[PPF_TREE].h)); tree_->show();
+    tree_->setHeaderHidden(true); tree_->setIndentation(16); tree_->setIconSize(QSize(16, 16));
     tree_->setUniformRowHeights(true); tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
         if (filling_) return;
@@ -212,7 +240,9 @@ OpDialog::OpDialog(QWidget *parent) : FloatDlg("", parent) {
       auto *sa = mk<QScrollArea>(b, du(r.x, r.y, r.w, r.h)); sa->setFrameShape(QFrame::NoFrame); sa->setWidgetResizable(true); statusBox_ = sa;
       sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); sa->setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }");
       status_ = new QLabel; dlgFont(status_); status_->setWordWrap(true); status_->setAlignment(Qt::AlignLeft | Qt::AlignTop); sa->setWidget(status_); }
-    /* OK / Cancel / Apply / Help (core_ui PP_BUTTONS): the uictrls bitmaps (40 x 20) with the captions as tooltips; no pack:
+    /* OK / Cancel / Apply / Help (core_ui PP_BUTTONS): the uictrls bitmaps (40 x 20) with the captions as tooltips - UIDialog::AddDefaultBitmapButtons
+       0x1800094f0 loads 7003 / 7005 / 7004 / 7006 from the module +0x14d8, which both UIDialog ctors set from uictrls' own extension-module record
+       (DllMain -> AfxInitExtensionModule, mfc120 ordinal 2187): uictrls.dll itself (TMUI-6); no pack:
        the tooltip text; Apply (batch 12) = core_ui pp_apply, enabled by pp_apply_enabled in refresh(); Help not ported */
     for (int i = 0; i < 4; i++) {
         const PpButton &bt = PP_BUTTONS[i]; const PpRect &r = PP_FRAME[bt.rect];
@@ -246,6 +276,7 @@ void OpDialog::runJob(CamOp &job, const std::function<void(int, int)> &runEnd, Q
     RegenProgress prog(parent ? parent : this, canc, gen_can_cancel() ? "This operation type cannot be interrupted here (ours)"
                                                      : "A new tool was added to the part for this operation: it cannot be cancelled (ours)");
     hold.allow = &prog;
+    hold.onRefuse = [&] { if (!prog.isVisible()) { prog.show(); prog.raise(); prog.activateWindow(); } };   /* a press in the first 400 ms: the window now (2026-12-21) */
     bool cancelled = false;
     prog.onCancel = [&] { if (!cancelled) { cancelled = true; mcce_abort_set(1); prog.setLabelText("Cancelling..."); } };
     QTimer showT; showT.setSingleShot(true); connect(&showT, &QTimer::timeout, &prog, [&] { prog.show(); prog.raise(); prog.activateWindow(); }); showT.start(400);
@@ -406,7 +437,7 @@ void OpDialog::refresh() {
     }
     tree_->expandAll(); } }
     /* Quick View Settings (core_ui pp_quickview_rows) */
-    { const char *nm[10]; char v[10][64]; int nq = pp_quickview_rows(nm, v);
+    { const char *nm[16]; char v[16][64]; int nq = pp_quickview_rows(nm, v);
     qv_->setRowCount(nq);
     for (int i = 0; i < nq; i++) for (int c = 0; c < 2; c++) {   /* perf: a cell only when its text changed */
         QString t = QString::fromUtf8(c ? v[i] : nm[i]); QTableWidgetItem *it = qv_->item(i, c);
@@ -719,7 +750,7 @@ void OpDialog::buildTemplate(QWidget *box) {
         case PFK_STATIC: { auto *l = mk<QLabel>(box, r.adjusted(0, -1, 0, 3)); l->setText(QString::fromUtf8(k.text));
             if (k.nd == 2) l->setStyleSheet(textCss(box, QColor(180, 30, 30)));   /* nd 2: this program's error text */
             if (k.tip[0]) { l->setStyleSheet(textCss(box, QColor(150, 90, 0))); l->setToolTip(QString::fromUtf8(k.tip)); } } break;   /* "(ours)" marker */
-        case PFK_PIC: picLabel(box, r, QString::fromUtf8(k.pic)); break;
+        case PFK_PIC: picLabel(box, r, QString::fromUtf8(k.pic), QString(), !k.live); break;
         case PFK_GROUP: if (pageDlg == 999 && id == 915) {   /* owner-drawn button: CMsRPocPg OnDrawItem FUN_1800dbc40 l.143243-310 draws
                                                                     mcmsurfres bitmap 165 (UI-5) */
             QWidget *pl = picLabel(box, r, "mcmsurfres_BMP_165.png"); pl->setProperty("coreText", QString::fromUtf8(k.text)); break; }
@@ -732,7 +763,9 @@ void OpDialog::buildTemplate(QWidget *box) {
         case PFK_EDIT: { auto *e = mk<QLineEdit>(box, r); e->setText(QString::fromUtf8(k.text)); e->setEnabled(k.live != 0);
             /* commits only a text that differs from the shown one (mcamui pf_edit_txt); the shown text is tmplShown_[i] (an
                in-place update replaces it) */
-            if (k.live) connect(e, &QLineEdit::editingFinished, this, [this, change, e, id, i] { if (!e->isModified() || (i < tmplShown_.size() && e->text() == tmplShown_[i])) return; bool ok; double d = e->text().toDouble(&ok);
+            if (k.live) connect(e, &QLineEdit::editingFinished, this, [this, change, e, id, i, pageDlg] { if (!e->isModified() || (i < tmplShown_.size() && e->text() == tmplShown_[i])) {
+                    if (pageDlg == 2837) change([id] { pf_killfocus(id); });   /* TMUI-4: EN_KILLFOCUS without a change (FUN_180193bc0) */
+                    return; } bool ok; double d = e->text().toDouble(&ok);
                 if (ok && std::isfinite(d)) change([id, d] { pf_set(id, d); }); else e->setModified(false); });
             if (k.live) e->installEventFilter(new PfFocusFilter(e, id, focus));
             ctls_.append({ 0, key, e, -1e30, 1e30 }); } break;
@@ -751,7 +784,9 @@ void OpDialog::buildTemplate(QWidget *box) {
             }
             for (int q = 0; q < k.nitems; q++) {
                 auto *it = new QListWidgetItem(QString::fromUtf8(k.items[q]), l);
-                if (k.iconfmt[0]) { QPixmap pm = Icons::image("#file:" + QString::asprintf(k.iconfmt, k.icon0 + q)); if (!pm.isNull()) it->setIcon(QIcon(pm)); }
+                if (k.iconfmt[0]) { QPixmap pm = Icons::image("#file:" + QString::asprintf(k.iconfmt, k.icon0 + q));
+                    if (pm.isNull() && !Icons::packLoaded()) pm = OpDiagram::typeIcon(k.icon0 + q);   /* no pack: ours, drawn (2800's type list) */
+                    if (!pm.isNull()) it->setIcon(QIcon(pm)); }
             }
             if (k.cur >= 0) l->setCurrentRow(k.cur);
             l->setEnabled(k.live != 0);
@@ -801,6 +836,10 @@ void OpDialog::buildTemplate(QWidget *box) {
                 QRect g = w->geometry(); w->setGeometry(g.x() + u.dx, g.y() + u.dy, g.width() + u.dw, g.height()); }
     }
     for (QGroupBox *g : groups) g->lower();             /* frames under their controls */
+    if (pageDlg == 2837)                                 /* Thread Mill Linking: the drawn picture's tags beside the rows (OpDiagram tmlink) */
+        for (int i = 0; i < n; i++) if (c[i].kind == PFK_PIC && tmpl_[i].wid)
+            for (int j = 0; j < n; j++) { const int L = c[j].id == 1650 ? 0 : c[j].id == 1651 ? 2 : c[j].id == 1653 ? 3 : c[j].id == 1654 ? 4 : -1;
+                if (L >= 0 && c[j].kind == PFK_EDIT && tmpl_[j].wid) OpDiagram::setRow(tmpl_[i].wid, L, tmpl_[j].wid); }
     /* user decision UI-3: an "(ours)" marker colours the control to its left on its row (the closest) and gives it the note as
        tooltip; with none, the marker static is shown as before */
     for (int m : oursMarks) {
@@ -821,6 +860,16 @@ void OpDialog::buildTemplate(QWidget *box) {
         }
         if (best >= 0) TextFit::markOurs(tmpl_[best].wid, QString::fromUtf8(k.tip));
         else if (QWidget *w = tmpl_[m].wid) { QRect r = du(k.x, k.y, k.w, k.h); w->setGeometry(r.adjusted(0, -1, 0, 3)); w->show(); }
+    }
+    /* TMUI-4: UIErrorTip::Show at the edit InvalidRealField failed on (core_ui pf_errtip), once per exchange */
+    static int tipSeq = 0;
+    if (pf_errtip[0] && pf_errtip_seq != tipSeq) {
+        tipSeq = pf_errtip_seq;
+        for (int j = 0; j < n; j++) if (c[j].id == pf_errtip_id && c[j].kind == PFK_EDIT && tmpl_[j].wid) {
+            QWidget *w = tmpl_[j].wid; const QString t = QString::fromUtf8(pf_errtip);
+            QTimer::singleShot(0, w, [w, t] { if (w->isVisible()) QToolTip::showText(w->mapToGlobal(QPoint(0, w->height())), t, w); });
+            w->setProperty("errTip", t);
+        }
     }
 }
 /* perf: the controls of a refresh against the page shown: the same when every control keeps its kind, id, rectangle,
@@ -845,7 +894,7 @@ void OpDialog::tmplUpdate(const PfShown *c, int n) {
         const PfShown &k = c[i]; QWidget *w = tmpl_[i].wid; if (!w) continue;
         if (k.kind == PFK_PIC) {   /* the 2D HST page pictures follow the focus: a new picture widget, the page's other widgets (and the focus) stay */
             QString f = QString::fromUtf8(k.pic); if (f == tmpl_[i].pic) continue;
-            QWidget *nw = picLabel(tmplBox_, du(k.x, k.y, k.w, k.h), f); nw->stackUnder(w); retireWidget(w);
+            QWidget *nw = picLabel(tmplBox_, du(k.x, k.y, k.w, k.h), f, QString(), !k.live); nw->stackUnder(w); retireWidget(w);
             tmpl_[i].wid = nw; tmpl_[i].pic = f; continue;
         }
         const QSignalBlocker blk(w);

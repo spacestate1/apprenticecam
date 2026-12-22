@@ -403,7 +403,20 @@ static uint8_t *pe_regen(int si, uint8_t **rawp, size_t *rnp, size_t *xn, double
 static void pe_reshow(void) { scene_remesh_solids(); scene_reupload(); overlay_dirty = 1; }
 static int pe_tools_apply(int si, const uint8_t *raw, size_t rn, int commit, char *why, size_t wn); static void pe_tx_back(int t0); static int pe_tx_n(void);
 /* the preview (ex_preview in edit mode): the solid shown with the edited history's XT; the stored XT is kept and restored by pe_preview_end */
+/* a new op appended by pe_append_op: the number of the history's toolpath ops (SldToolPOp 0x18) that Mastercam's add regenerates
+   (FUN_180267170, decomp/sld_regen/regen_rename.c l.1102-1222): the op goes in at FUN_180268fd0 (decomp/mcgeomsld_basic_primitive.c) = the
+   active count, stepped back over the trailing toolpath ops when config 8000 (sldAddBeforeToolp, cui_dirty.c cfg_sld_add_before_toolp) is
+   set; every op after it below the active count that is a toolpath op is regenerated (vfunc 200 = FUN_18028f030 -> list_op_check_ent: the
+   solid's users dirty). -1 = not a new op (an edit: the replay's rule, pe_dirty_toolpaths). Ours: the op is still appended at the end of the
+   block, after the toolpath ops (NOT PORTED: the insert before them and the renumbering of the later ops' records, FUN_1802654e0) */
+static int pe_new_regen = -1;
+static int pe_new_regen_of(const Solid *S) {
+    int a = S->pos < S->nops ? S->pos : S->nops, i = a;
+    if (cfg_sld_add_before_toolp()) while (i > 0 && S->ops[i - 1].type == 0x18) i--;
+    return a - i;
+}
 static int pe_preview_raw(int si, uint8_t *raw, size_t rn, char *why, size_t wn) {   /* takes RAW */
+    pe_new_regen = -1;
     int t0 = pe_tx_n(); if (!pe_tools_apply(si, raw, rn, 0, why, wn)) { free(raw); return 0; }
     size_t xn = 0; uint8_t *xt = pe_regen(si, &raw, &rn, &xn, NULL, why, wn); free(raw); pe_tx_back(t0); if (!xt) return 0;
     Solid *S = &F.solids[si];
@@ -558,7 +571,7 @@ static int pe_names_only(const Solid *S, const uint8_t *raw, size_t rn) {
    marked invalid, FUN_180277340 op +0xa) */
 static int pe_force;                                 /* Regen Solid: the history replayed although nothing in it changed (pe_regen_solid) */
 static int pe_commit_raw(int si, uint8_t *raw, size_t rn, char *why, size_t wn) {
-    Solid *S = &F.solids[si]; int t0 = npe_tx, names = !pe_force && pe_names_only(S, raw, rn);
+    Solid *S = &F.solids[si]; int t0 = npe_tx, names = !pe_force && pe_names_only(S, raw, rn), newr = pe_new_regen; pe_new_regen = -1;
     size_t xn = 0; double box[6]; uint8_t *xt;
     if (!names && !pe_tools_apply(si, raw, rn, 1, why, wn)) { free(raw); return 0; }   /* a Boolean's changed tool list: the solids' flags (and names) first */
     if (names) { xt = S->xt; xn = S->xt_size; memcpy(box, S->hbox, sizeof box); pe_inval = 0; if (!pe_replays(si, why, wn)) { free(raw); return 0; } }
@@ -578,7 +591,9 @@ static int pe_commit_raw(int si, uint8_t *raw, size_t rn, char *why, size_t wn) 
     }
     pe_tx[t0].more = npe_tx - t0 - 1;
     URec r; memset(&r, 0, sizeof r); r.kind = U_PEDIT; r.idx = t0; undo_push(r);
-    pe_dirty_toolpaths(si); for (int i = 0; i < npar; i++) pe_dirty_toolpaths(par[i]);
+    if (newr >= 0) { if (newr > 0) dirty_solid_users(0, si, 1); }   /* a new op: FUN_180267170 (pe_new_regen) */
+    else pe_dirty_toolpaths(si);
+    for (int i = 0; i < npar; i++) pe_dirty_toolpaths(par[i]);
     doc_dirty = 1; pe_reshow();
     if (inval) cui_message(ex_sld(201), "%s", ex_sld(307));   /* FUN_18028f030: message_box_ok(0x133, 0xc9) - "Toolpath input edge(s)/face(s) not found." */
     return 1;
@@ -804,6 +819,7 @@ static int pe_new_blend(const Solid *S, SldOp *op, char *why, size_t wn) {
     return 1;
 }
 static uint8_t *pe_append_op(const Solid *S, const SldOp *op, size_t *n, char *why, size_t wn) {
+    pe_new_regen = pe_new_regen_of(S);
     size_t bn = 0; uint8_t *body = sld_op_write(op, &bn);
     if (!body) { snprintf(why, wn, "the op is not writable"); return NULL; }
     if (S->ops_n < 22) { free(body); snprintf(why, wn, "no history block"); return NULL; }

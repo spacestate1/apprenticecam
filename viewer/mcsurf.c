@@ -237,6 +237,12 @@ int mcs_mesh(const McamFile *f, const Surf *s, double defl, double **tri, double
     McsCtx x = { f, b ? b : s };
     return occt_mesh_surf(s->rec, s->n, b ? b->rec : NULL, b ? b->n : 0, mcs_ev, &x, defl, tri, seg, nseg, err, errn);
 }
+/* the shaded display's (scene.c): occt_mesh_surf_display - a huge surface shaded coarser (FUZZ-F9, ours) */
+int mcs_mesh_display(const McamFile *f, const Surf *s, double defl, double **tri, char *err, size_t errn) {
+    const Surf *b = s->kind == 10 && s->n >= 0x108 ? mcs_surf(f, rd64(s->rec + 0x100)) : NULL;
+    McsCtx x = { f, b ? b : s };
+    return occt_mesh_surf_display(s->rec, s->n, b ? b->rec : NULL, b ? b->n : 0, mcs_ev, &x, defl, tri, NULL, NULL, err, errn);
+}
 
 /* ------------------------------------------------------------------------------------------------ wireframe display */
 /* surf_division (mccore 0x1806f9530, decomp/surfdraw/surfdiv_core.c l.3): the flowline spacing (*s3) and sample step (*s4) for a pass

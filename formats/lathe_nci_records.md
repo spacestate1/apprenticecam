@@ -47,9 +47,19 @@ Common: `+0` i16 gcode, `+4` i32 op id, `+0xc` u8 = 1 (lathe flag; the mill vers
 | +0 | i16 | gcode argument (callers pass only 0 or 1: `gr_lin_move` passes `gcode & 0xffff`; `wr_lin_move` maps its gcodes 0 / -1 / -3 / -4 to 0, others to 1) |
 | +4 | i32 | cur_op |
 | +0x18 | i16 | cutter comp argument (`gr_lin_move`'s `param_5`, the raw argument, not the one zeroed for non-control comp) |
-| +0x20 / +0x28 / +0x30 | f64 x 3 | **X, Y, Z = `XY_to_lathe(p)`** (Y is 0 for a plain XZ lathe) |
+| +0x20 / +0x28 / +0x30 | f64 x 3 | **X, Y, Z = `XY_to_lathe(p)`** (Y is 0 for a plain XZ lathe, but a signed zero: world_to_view 0x180341b30 sums `(m[3] w.x + m[4] w.y) + m[5] w.z`, so 0 times a negative coordinate is -0 - TUTORIAL op 2, tool plane 13 rows (0,-1,0)(0,0,-1)(1,0,0), w.z = +0: Y = -0 exactly where Z < 0; an arc's +0x30 = -Y. Checked 2026-12-19, nci_write.c lathy) |
 | +0x38 | f64 | feed (rapid moves: `RapidFeedrate(op)` when gcode 0 and feed 0; negative feed = per rev, as the op's op+0x310) |
 | +0x40 | i16 | flag word argument (`*param_6`, cleared to 0 after the write). Values seen at call sites: 0x200 rapid path points (`add_rapid_pts`), 0x400 clearance / home path (`SendLToolHome`, home moves), 0x800 / 0x1000 home-position points (`WriteHomePosPts`; 0x1000 = point at the home position), and 1 / 2 (second / last entry record, formats/lathe.md 6.5) [D values, meaning U] |
+Checked 2026-12-19 (Ghidra DecompAt of mccore 0x180094fb0 / 0x180094ce0; nci_write.c nciw_lathe_moves; cam_cli PART lsec-nci): both writers copy
+their arguments as listed (+0xc = 1, +4 cur_op, larc +0x18 = 2); the flag word is the caller's. Its bits as stored: 1 / 2 (the pass's 2nd /
+last record), 0x100 (enter_contour 0x18003f7d0 / exit_contour 0x180040080: the lead line when the vector has one, this +0x18), 0x400
+(exit_contour's G0 after the lead, the engines' retracts), 0x200 / 0x800 / 0x1000 (4.x), 0x2000 (canned), 0x4000 / 0x8000
+(**CLNciFmt::AddCtourFlagsLathe 0x1800bc7b0(pos0, pos1)**: reads the records back from pos0 to pos1 and adds 0x4000 to the first 1 / 2 / 3
+record, 0x8000 to the last - one record gets 0xc000; called by every engine: bnci_lface / bnci_lrough / make_cutoff_toolpath over the whole op,
+CLFinishTp::CutOneChain per chain, the groove and canned writers per cut / groove / profile). wr_lin_move's corner (a move in both axes, not
+gcode 1 / -1): the corner record gets (flag & 1), the move (flag & 0x2000) | (flag & 0x80). The rapid feed: **RapidFeedrate 0x1800ffaa0**
+(mcmachinedef, decomp/mdef_lrapid.c) = the smallest CLinearAxisComponent::MaxFeedrate(metric) (UParams +0x1a0 + 8 * metric) of the op's axis
+combination's LinAxComp(1) / (2) (and (3) for a mill op), default 300 / 7500 - TUTORIAL #1: 1181 (axis 2; axis 1 1299, axis 3 1024 not read).
 `gr_lin_move 0x1800bf810` writes it only when |each of the 3 coordinates| <= 1e9 (else assert 0x987) and after `update_boundaries_linear`; then `prev_nc_pt := p`, fmt+0x2930 := fmt+0x292e, **fmt+0x292e := (gcode != 0)** (0 = last record was rapid, 1 = feed). If fmt+0x292e == 0x3ea (tool change just written) `add_rapid_to_tool_change` runs first (4.3).
 
 **`bnci_wr_larc 0x180094ce0`**, record 0x62 bytes (mill arc layout without the +0x48 copy of the end z):
@@ -161,7 +171,7 @@ Both records sit before the post's own canned-cycle generation; the cycle expans
 | 1008 (0x3f0) | `bnci_wr_l1008 0x1800931f0` | +4 op id, +0xc 1, text at +0x18 (copied with `_mbsnbcpy_s(.., 0x79, text, 0x2ee)`: 120 chars); 0x93 bytes (operation comment) |
 | 1011 (0x3f3) | `bnci_wr_l1011 0x180093300` | +4 / +8 op id, +0xc 1, +0x18 .. +0x68 = op+0x7b0 .. (10 doubles) when op[0x780] else `CMiscInit::InitToPostText(opcode)` reals |
 | 1012 (0x3f4) | `bnci_wr_l1012 0x180093490` | same pattern, +0x18 .. = op+0x784 .. ints / `InitToPostText` ints |
-| 1013 (0x3f5) | `bnci_wr_l1013 0x180093600` | +0x18 `cc_control_gcode(op+0x568)`, +0x20 f64 op+0x4c0, +0x32 i16 view op+0x572, +0x38 `world_to_view(op+0x5c0, view op+0x572)`, +0x50 `FUN_1800a1ea0(opcode)`, +0x52 string op+0x336 ("" -> the empty default), +0x158 op id. **Differs from the mill 1013** (mill: +0x20 op+0x2e8 16 bytes, +0x30 tip comp, ...). [Note: the opcode temporarily put into op+4 by `lwr_sof_opcode`, 3.2] |
+| 1013 (0x3f5) | `bnci_wr_l1013 0x180093600` | +4 op id (no +8), +0xc 1, +0x18 `cc_control_gcode(op+0x568)`, +0x20 f64 op+0x4c0, +0x32 i16 view op+0x572, +0x38 `world_to_view(op+0x5c0, view op+0x572)`, +0x50 `FUN_1800a1ea0(opcode)`, +0x52 string op+0x336 ("" -> the empty default), +0x158 op id. **Differs from the mill 1013** (mill: +0x20 op+0x2e8 16 bytes, +0x30 tip comp, ...). [Note: the opcode temporarily put into op+4 by `lwr_sof_opcode`, 3.2] |
 | 1014 (0x3f6) | `bnci_wr_l1014 0x1800937a0` | +4 / +8 op id, +0x18 .. +0x58 = the 9 doubles of view `mcViews[op+0x572]` (+8 .. +0x48 of the view record) |
 | 1016 (0x3f8) | `bnci_wr_l1016 0x180093900` | as the mill 1016 (formats/nci_writer.md section 3: +0x1c op+0x2e4, +0x1e opcode, +0x20 matrix of op+0x628, +0x40 cc_computer_gcode, +0x44 IsMetric, +0x48 op[0x541], +0x5c op[0x540], +0x60 op+0x544, +0x68 op+0x5d8 (plane id), +0x70 TapPitchCalculate ...) |
 | 1017 (0x3f9) | `bnci_wr_l1017 0x180093bd0` | +4 / +8 op id, +0x18 .. = the 9 doubles of `mcViews[1]` (the Top view, +8 .. of its record) |
@@ -169,13 +179,90 @@ Both records sit before the post's own canned-cycle generation; the cycle expans
 | 1025 (0x401) | `bnci_wr_l1025 0x1800941e0(op, char flag, short *src, ok)` | +4 / +8 op id, +0xc 1, **+0x18 .. +0x3f = 40 bytes copied from `src` (five 8-byte chunks at src+0, +8, +0x10, +0x18, +0x20; callers pass op+0xaea) only when flag (op[0xae8]) != 0**, else zeros; 0x42 bytes |
 | 1027 (0x403) | `bnci_wr_l1027 0x180094310` | wrapper: the mill `bnci_wr_1027(op, ok)` |
 | 20800 (0x5140) | `bnci_wr_l20800 0x180094700` | +0xc `FUN_18007bc90(opcode)`, +4 / +8 op id, +0x18 f64 = 0 (the mill 20800 writes `FUN_1800a1280` here); 0x22 bytes |
-| 1040 / 1041 | `bnci_wr_1040 / 1041` (via `CLNciFmt::set_hidden_toolpath 0x1800c0fc0`) | hidden-toolpath start / end markers: written when fmt+0x292c changes 0 -> 1 / 1 -> 0 [D: calls only; layouts NOT read] |
+| 1040 / 1041 | `bnci_wr_1040 0x1800903b0 / bnci_wr_1041 0x1800904b0` (mccore; via `CLNciFmt::set_hidden_toolpath 0x1800c0fc0`) | hidden-toolpath ("ignore block") start / end: written when fmt+0x292c changes 0 -> 1 / 1 -> 0; +4 / +8 = op id, +0xc = 0, nothing else [D: decomp/nciw/core_wr_1040.c, Ghidra DumpDecomp 2026-12-19]. FixClearanceCFlags skips a 1040 .. 1041 block (bnci_read_ignore_end, decomp l.367230) |
 `bnci_wr_views` (20010 .. 20019) is the shared mill / lathe writer. **Tool records** `Cnc::Tool::WriteLToolInfoToNci 0x18015d6f0` -> `LATHETOOLCLASS::SetBNciInfo 0x180156570(op)`: reads the tool (`GetInternalToolSystem`, slot op+0x544) and writes in this order
 20001 (0x4e21), 20002 (0x4e22), 20100 .. 20112 (0x4e84 .. 0x4e90; 20100 after `SetOpAngles(op)`; some written only for the tool type from `ToolType`: 20105 for types 0 / 3 / '2' / '5', 20106 for 1 / '3', 20107 for 2 / '4',
 20108 / 20109 for 4 / '6', 20110 for 5, 20111 / 20112 for 5 ...). Record 20000 (0x4e20) is filled by `SetBNci20000` but **no write of 20000 is visible** in the function (the buffer is cleared again before the first write; the write may be inside `SetBNci20000`) [N]. Field layouts of all these: [N] (`SetBNci20000/20001/20002/20100..`).
 
+**2.5.1 The tool record fields (2026-12-19, decomp/mclathe_all.c l.235886-236300, Cnc::Tool::LATHETOOLCLASS / INSERTCLASS)** [D; ported, see the last lines]
+- 20000 (SetBNci20000 @180155860): ToolType 5 (custom): CUSTOMLTOOLCLASS::GeoPath + GeoFile (0x103 bytes); else ToolPrefix(NULL) + "NONE".
+- 20001 (@180155940): Name(), 0x78 bytes.  20002 (@180155970): MfgCode() with all spaces stripped, "NONE" when that is empty, 0x78.
+- 20100 (@180155a20): +0 long Slot; +4 byte ToolType(0,1); +5 ActiveTurret; +6 ActiveSpindle; +0x10 long ToolNum; +0x14 ToolOfs (longs);
+  +8 double TurretAngle(0,1) computed with the op angles cleared (ClearOpAngles, then this +0xbb8 .. +0xbe0 restored).
+- 20101 (@180155b40): +0 / +8 GetFastFR (LATHEFR: double + byte), +0x10 / +0x18 GetSlowFR, +0x1c long SpdlSpeed, +0x20 byte CSS,
+  +0x28 PctMatlCSS, +0x30 PctMatlFdRev, +0x38 byte IsCCW, +0x3a short Coolant, +0x3c byte Metric.
+- 20102 (@180155bf0): +0 short Orient(0,1,0); +8 / +0x10 GetAngles; +0x18 Width; +0x20 Height; +0x28 p_2d GetToolCenter; +0x38 byte
+  CenterComp.
+- 20103 (INSERTCLASS @180155c60): the insert's name (this +0xa4) with spaces stripped, else the string @18030f9e0, 0x78.
+- 20104: INSERTCLASS::SetBNciGenPrm @180156520 (+0 byte Shape, +0x28 short MatlIndex (> 5 -> 0), +0x2a short Type, +0x2c byte Metric),
+  then +8 ICDiameter (GTB @180155d60; THD @180155e10: Style 2 only; GRV @180155d10 / LDRILL @180155dc0: 0), +0x10 Length (THD: Style 1
+  only), +0x18 CornerRad, +0x20 Thickness. By ToolType(): 0 / 3 GTB, 1 THD, 2 GRV, 4 LDRILL; 5 (custom): nothing (written zero).
+- 20105 GTBINSERTCLASS @180155ea0 (ToolType(0,1) 0 / 3 with flag 0; '2' / '5' (custom turning / boring) flag 1: +0 'X', +8 0): +0 byte
+  XSection, +8 ReliefAngle, +0x10 RghDOC, +0x18 FinDOC, +0x20 OverlapAmt, +0x28 Retr, +0x30 XOvercut.
+- 20106 THDINSERTCLASS @180155f30 (1 flag 0; '3' flag 1: only Pitch and the DOCs): +0 int Style, +4 int ThdType, +8 byte External,
+  +0x10 Pitch (< tol -> 1.0), +0x18 PointLoc (Style 1, else 0), +0x20 Height, +0x28 FlatWidth, +0x30 FirstDOC, +0x38 LastDOC,
+  +0x40 FinPassAllowance, +0x48 Pulloff, +0x50 short NSpringCuts.
+- 20107 GRVINSERTCLASS @180156020 (2 flag 0; '4' flag 1: the first five 0): +0 CutLgth, +8 ShankWd, +0x10 EndLgth, +0x18 PointLoc
+  (Shape 'P'), +0x20 Angle (Shape 'V'), +0x28 RghDOC, +0x30 FinDOC, +0x38 StockClr, +0x40 BackoffPct.
+- 20108 LDRILLTOOLCLASS @180156100 (4 / '6', flag 0): memset 0x70; +0 DrillType, +8 Diameter, +0x10 ShankDia, +0x18 TipAngle (not
+  DrillType 4 / 5 / 6), +0x20 FluteLgth, +0x28 CutLgth, +0x30 FluteAng, +0x38 int NumFlutes, +0x40 ChamferHt (6 / 7 / 8), +0x48 TipDia /
+  +0x50 TipLgth (2 / 4), +0x58 ShoulderAng (2, else 0), +0x60 Pitch / +0x68 TapType (7 / 8; Pitch < tol is set to tol).
+- 20109 LDRILLTOOLCLASS @1801562c0 (4 / '6'): +0 Cycle, +8 Peck1, +0x10 Peck2, +0x18 PeckClr, +0x20 Retr, +0x28 Dwell.
+- 20110 HOLDERCLASS @180156330: the holder name (+0xc0) unstripped, "NONE" when blank; ToolType 5: "NONE".
+- 20111 HOLDERCLASS @1801563e0 (not 5; ToolType 4 first sets Width / ShankHt / ShankWd 0 and RoundShank): +0 byte Shape, +8 Length
+  (halved when +0x71c), +0x10 Width, +0x18 ShankWd, +0x20 ShankHt, +0x28 HeadLen, +0x30 HeadWd, +0x38 ChamfWd, +0x40 ChamfHt, +0x48
+  EndCE, +0x50 SideCE (degrees), +0x58 RoundShank, +0x59 LH, +0x5a Vertical, +0x5b Metric.
+- 20112: custom: CUSTOMLTOOLCLASS::SetBNci20112 (this +0xad0); else ToolPrefix(NULL) (a mastercam.dll CString: the lathe tool folder) +
+  "NONE", 0x103.
+  ToolPrefix (mastercam.dll 0x180161690, decoded 2026-12-19) = FUN_180157980(&DAT_18099db80, group, 0, 0, 0, 0xb): with a machine
+  (FUN_1801585c0) CCNCMachine::ToolLibFile(IsMetric()) (mcmachinedef 0x18007bb00: object +0xb26 inch / +0xc2b mm = machine record
+  +0xab6 / +0xbbb), else CSystemProductFile::FullPath(toolLib / dfltInch- / dfltMetricToolLib); reduce_filename leaves the folder
+  (with its last '\'). The loaded machine's path has "%MCAMDIR%" expanded (TokenToPath), so the folder is the writing install's.
+  Checked (lathe_toolnci_test.sh pfx): 32 ops of 4 parts identical with MCAMDIR = that release's shared folder; millturn.mcam_8 stores
+  C:\mcamx8\, not its machine's tool library folder (another library on the machine that wrote it). Ported: lathe_tool.c lt_tool_prefix
+  (the no-machine branch refused).
+- Correction to the lines above: 20002 / 20103 / 20110 strip the spaces of a 0x50 copy only to test for blank; the name copied is the
+  unstripped one ("CNMG 12 04 08" in tien.mcam).
+- Lengths: the no-argument getters scale inches by 25.4 by their class's Metric (LATHETOOLCLASS +0x810, INSERTCLASS +0x148, HOLDERCLASS
+  +0x11c; GetToolCenter by INSERTCLASS's). Body offsets: LATHETOOLCLASS +X = body +X-8, INSERTCLASS +X = body +0xa0+X, the insert
+  subclasses' +0x998 record +X = body +0x1f8+X, HOLDERCLASS +X = body +0x310+X.
+- Header: +4 op id, +8 = the tool system's record (GetInternalToolSystem vfunc +0x168(op +0x544)) +0x34 = the tool's LTL_ID entity id
+  (all 40 corpus ops), +0xc = 1. The class state is the one MakeGeo left (pclsLTool after MakeLToolGeo: CalcEndCE / SideCE / chamfers, SetToolCenter's
+  inch conversion): with the raw LTL body 20102's centre and 20111's holder angles / chamfers differ.
+- Port: viewer/lathe_tool.c `lt_bnci_records` (custom tools refused); checked by `cam_cli PART ltoolnci` against the stored records
+  (tools/tests/lathe_toolnci_test.sh).
+
+### 2.5.3 The canned rough's profile section (write_canned_profile 0x1801d12a0; ported 2026-12-19, nci_write.c nciw_lathe_moves)
+After the op's moves and SendLToolHome, inside the same -2 .. -3: 1040; **999** (+4 op id, +0x18 op id, +0x1c 0xc9, +0x1e op[0x11b8]; +0xc not set
+by the 2017 writer - tien's 2018-written records have 1); the start chain of lwr_sof_opcode(0xc9, first 0) with op +4 = 0xc9 (1013 / 1016 carry
+0xc9); the G0 to the profile's start (it completes the 1002); **1018** (bnci_wr_l1018 0x180093d30: +8 op id, +0xc 1, +0x18.. the 0xa8-byte
+nci_mill_1018 argument: +0x1c op id, +0x28 1); the same G0 again (get_previous_move + bnci_write_to_disk); the profile (flags 1 / 2 + 0x4000 /
+0x8000: AddCtourFlagsLathe from the 999); **1019** (bnci_wr_l1019 0x180093ea0: the argument's first 0x14 bytes at +0x18: +0x1c op id, +0x28 1);
+1041. [D]
+
 ### 2.6 Byte counts (`nciw_bytes`)
 0 / 1: 0x4a, 2 / 3: 0x62, 4: 0x32, 0x51: 0xb2, 0x52: 0xba, 200: 0x52, 201: 0x7a, 1002 / 1000 / 999..: 0x92 (1002), 1003: 0x32, 1005: 0x309, 1008: 0x93, 1025: 0x42, 20800: 0x22.
+
+### 2.5.2 1011 / 1012 from the post text (CMiscInit::InitToPostText, decoded 2026-12-19)
+With op[0x780] = 0 the lathe 1011 / 1012 carry `CMiscInit::InitToPostText(opcode)` (mcmill 0x1801a29b0): the CPostText is
+`pCPosttxtCD` (the Control Definition manager's) else `pCPosttxt`, the machine group's (OMsetPostText 0x180325bd0 ->
+`CPostText::PostTextGroupChange` mcpost 0x18002cfb0: key file +0x408 = the machine's **CtrlDefFile**, text +0x410 = its
+**PostProcFile** read by CParsePost::OpenPostFile, type +0x42a = `CCNCMachine::MachTypeToCtrlType` mcmachinedef 0x180076420:
+lathe 2, with rotary axes 4 (mill-turn), router 1, wire 3, else 0). Page 0x26 when `PickLathePage(opcode)` (0x3c..0x48, 0xc9..0xec),
+else 0x25; ints = GetMiscIntValueFromIndex(page, 1..10), reals = GetMiscReal{Inch,Metric}ValueFromIndex(page, 12..21) by IsMetric().
+Page 0x26 is filled by `ManageTextMisc_L` 0x18002abb0 for type 2 / 4 only: `SetControlTypeKey` 0x18002e920 makes
+`[CTRL_LATHE|KEY]` (type 4: `CTRL_MT_LATHE`) with KEY = the control file's name upper-cased without extension (`DEFAULT` when it is
+NONE) and `[...|DEFAULT]`; `ScanForMajorHeaderInFile` 0x18002ddb0 marks which are there (line prefix); `InitSetMiscTextArrayIx`
+0x18001e010 (merge default off) scans the key's header if found, else DEFAULT's; `ArrayIndexToColumnRow` (11 rows a column): index i
+= row i % 11 of `[misc integers]` / `[misc reals]`; `ScanForTextInFile` 0x18002e040: after the major header the minor one (a `[CTRL_`
+line ends the search), then the line whose number is the row (a `[` line ends it); `CPostStringUtil::ParseTextLine` 0x18014d600:
+`N. "text"//v`, reals `//inch//metric`; no value = 0. A machine **FromMCExtensions** (CCNCMachine +0x1c8 = record +0x158): the
+part's read starts with SuppressMTPostTextChange (mccore DbProcess FUN_1802d4c70) and ends in FUN_1802cd740: AllowMTPostTextChange
+(+0x428 = 1, also CPostText::InitClass's default) and PostTextGroupChange for an active MC-extensions machine -> +0x418 = 1, and
+ScanForMajorHeaderInFile / ScanForTextInFile return before reading: every value 0 (decoded 2026-12-19; the tutorials' stored 0).
+Ported: viewer/post_text.c (page 0x26); tools/tests/post_text_test.sh (MPLFAN / DEFAULT / type 4 = tien's stored 2 0 ...; Generic
+Fanuc 2X Lathe 2; NONE.pst 0; the rules). cam_cli PART lsof-nci / lsec-nci with LTN_PT=1 take them from the post text: the corpus parts'
+machines are a NONE post (lathe.mcam_8, millturn.mcam_8: 0 = stored), MC extensions (the tutorials: refused) or not readable (tien).
 
 ### 2.7 Comparison with the mill writers (decomp/nciw/core_wr.c)
 - 81 / 82: identical field order (cycle index +0x18, first point +0x20, dwell +0x38, feed +0x40, pecks +0x48..+0x60, A +0x68 / R +0x70, shift +0x80, second point +0x88); lathe differs in: +0xc = 1, first / second points are (X, 0, Z) from p_2d, +0x78 = 0, +0xa0 / +0xa4 = 0 (mill 0x4001 | flag, caller value), dwell and feed are read from the ent (no override arguments), A / R not reduced; 82 copies its ten doubles only when ent[0x12d0] != 0 and sets +8 = ent+0x34 (as the mill).
@@ -557,4 +644,5 @@ The 40 stored lathe ops (tools/tests/lathe_stored_test.sh, 2026-12-17). Start / 
 
 ## 5 What a port can write exactly now / open
 **Can write exactly (field layout + source of every value):** `llin` 0 / 1 and `larc` 2 / 3 records (2.1); 1002 (2.2) with its first position taken from the first following record (4.3); `l4` dwell with the rev -> seconds rules (2.2); 200 / 201 (2.3, argument values per lathe_thread_drill.md); 81 / 82 (2.4); the start chain order (3.1) and field sources for 1011 / 1012 / 1014 / 1017 / 1013 / 1016 / 1003 / 1005 / 1008 / 1025 / 20800 (2.5). NCI X is the **radius**; the NCI point of a contour (x = Z, y = X) is `R_B (R_A^T (x, y, zorigin) + A.origin - B.origin)` = (X, 0, Z) for the measured tool plane. The first move of an op with no components and no reference point is the plain G0 (4.1); the last is nothing (4.5). A start reference point (op[0x150]) gives a G0 to it, then the `BreakRapidMove` corner, then the first move (4.1, 4.6).
-**Open:** (a) the 20000 / 20001 / 20002 / 20100 .. 20112 tool record field layouts (`SetBNci200xx`), whether 20000 is written; (b) the lathe 1020 / 1013 offsets only partly listed (2.5), check against the mill versions before writing; (c) the meaning of the ten doubles of 82, and `CalcRapidPts` with components, `WriteHomePosPts` internals, `GetPlungeDirection` for the remaining opcodes (4.6); (d) who writes the lathe section's `-2` / `-3` records (not mclathe: the caller of `bnci_lface` etc., not found in the dumps); (e) the arc plane code 2 / (X, Z, -Y) permutation and the l4 `radius` argument are not checked against an NCI oracle; (f) the units are the part's (no conversion in any writer); sign of Z / X is whatever `XY_to_lathe` yields for the tool plane (the stored plane id 9 "LATHE UPPER LEFT 1" is measured, other planes refused by the port).
+**Open:** (a) DONE 2026-12-19 (2.5.1; 20000 is not written); the start chain 3.1 is ported (nci_write.c nciw_lathe_sof) and byte-identical
+on the 2017 / X9 corpus parts up to the 1002 (its first point / home and the post text misc values taken from the stored records); (b) the lathe 1020 / 1013 offsets only partly listed (2.5), check against the mill versions before writing; (c) the meaning of the ten doubles of 82, and `CalcRapidPts` with components, `WriteHomePosPts` internals, `GetPlungeDirection` for the remaining opcodes (4.6); (d) who writes the lathe section's `-2` / `-3` records (not mclathe: the caller of `bnci_lface` etc., not found in the dumps); (e) the arc plane code 2 / (X, Z, -Y) permutation and the l4 `radius` argument are not checked against an NCI oracle; (f) the units are the part's (no conversion in any writer); sign of Z / X is whatever `XY_to_lathe` yields for the tool plane (the stored plane id 9 "LATHE UPPER LEFT 1" is measured, other planes refused by the port).

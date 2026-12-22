@@ -25,8 +25,8 @@
  * NOT DECODED (kept minimal, see the report): CPostRunFiveAxis (setmap/toolpl/load_matm/fiveax/parse_rev5 - tool plane
  * matrices are left as the post/NCI set them), CPostMath::find_angle (move_ang$), BreakLines for
  * 5-axis moves (gnci$ 11, BreakLinesPostCallUVW) and the breaks() function path (param_5 0/1: pbreaks_in$/out$,
- * BreakLinesOperationPostCall), long-hand drill cycles (CPostProcessDrill::peck), 5-axis drilling
- * (Setup5axisLegacyDrill), probing (everything behind PostSupportsProbe / +0x1150), the rest of the enhanced tool
+ * BreakLinesOperationPostCall), long-hand drill cycles (CPostProcessDrill::peck),
+ * probing (everything behind PostSupportsProbe / +0x1150), the rest of the enhanced tool
  * table (CPostToolTable query functions opinfo/opchng/..., stream info, lathe canned data), lathe canned / thread
  * cycles, wire (product 3) G60/immediate taper handling, the per-level sub files of transform modes 3/4
  * (CPostSubsTraditional::FileNewSub / MergeSubFiles).
@@ -117,11 +117,13 @@ typedef struct {
     int tl_seen;                    /* +0x39a */
     int eof_done;                   /* +0x39b */
     int posttype;                   /* +0x39e */
+    int mtol_set;                   /* CPostComponents +0xe7 (set by SetMtolerance; +0xe6 = MpRun.is_metric) */
     int cstart, cend;               /* +0x3a0 / +0x3a4 */
     int comm_mode;                  /* +0x115c */
     unsigned comm_state;            /* +0x115e */
     int tlop_flag;                  /* +0x1161 */
     int blk, blk_rec;               /* +0x1162 / +0x1164 */
+    int lead;                       /* CPostReadNci +0xa0: the record copied by ReadLoop (l.24758) - the first 81 / 100 after an 83 */
     int canceldc;                   /* +0x1166 */
     int candrl;                     /* +0x1167 */
     int arcres;                     /* +0x1168 */
@@ -697,10 +699,24 @@ static void rd_list(Nci *N, const char *p, const char *const *nm, int n)
     scan_d(p, f, n);
     assign_fields(N, f, nm, n);
 }
-/* rd1011 @18010b870 (posttype re-read via GetPosttypeToolOp: NOT DECODED, kept) */
+/* CPostRunNciUtil::GetPosttypeToolOp @180126d10 (mcpost_nciread.c l.33400), the class of an NCI operation type: 0x12d..0x132 -> 4
+   (1 with P2), < 0x3a, 100..200, 0x1a0, 0x1b7..0x1df -> 1 (mill), 0x3c..0x48, 0xc9..0xec -> 2 (lathe), 0x4a..0x53 -> 3 (wire), else 0.
+   (Its scan form - the type of the next 999 - is done by the callers here.) */
+static int posttype_tool_op(int op, int p2)
+{
+    unsigned u = (unsigned)op;
+    if (u - 0x12dU < 6) return p2 ? 1 : 4;
+    if (u < 0x3a || u - 100U < 0x65 || u == 0x1a0 || u - 0x1b7U < 0x29) return 1;
+    if (u - 0x3cU < 0xd || u - 0xc9U < 0x24) return 2;
+    if (u - 0x4aU < 10) return 3;
+    return 0;
+}
+/* rd1011 @18010b870 (mcpost_nciread.c l.29545): +0x39e = GetPosttypeToolOp(the op type of the last 999 (util +0x78), 1, 0, 0),
+   posttype$ = it - the reader takes the mill / lathe / wire tables of each operation (a Mill-Turn C-axis op in a lathe program) */
 static void rd1011(Nci *N, const char *p)
 {
     static const char *const nm[] = {"mr1$", "mr2$", "mr3$", "mr4$", "mr5$", "mr6$", "mr7$", "mr8$", "mr9$", "mr10$"};
+    N->posttype = posttype_tool_op(N->tool_op, 1); N->r->posttype = N->posttype;
     AR(N, (double)N->posttype, "posttype$");
     rd_list(N, p, nm, 10);
 }
@@ -716,8 +732,10 @@ static void rd1013(Nci *N, const char *p)
     double f[9] = {0};
     scan_d(p, f, 9);
     if (N->posttype == 2) {
-        static const char *const nm[] = {"cc$", "tcr$", "tldia$", "tlplnno$", "tox$", "toy$", "toz$", "opcode$"};
-        assign_fields(N, f, nm, 8);
+        /* rd1013 @18010ba50 lathe sscanf_s (objdump 18010bb74-18010bbe3): the 4th value goes to a local (the mill's cctotip$ place) -
+           the 8 table slots (0x18029cc70..) take values 1-3 and 5-9 (was: 1-8, so tlplnno$ .. opcode$ one field early) */
+        static const char *const nm[] = {"cc$", "tcr$", "tldia$", NULL, "tlplnno$", "tox$", "toy$", "toz$", "opcode$"};
+        assign_fields(N, f, nm, 9);
         AR(N, f[2] * 0.5, "tlrad$");
         AR(N, f[2] * 0.5 - f[1], "trflat$");
     } else {
@@ -741,6 +759,7 @@ static void rd1015(Nci *N, const char *p)   /* rd1015 @18010c100 */
         "reg9$", "reg10$"};
     rd_list(N, p, nm, 20);
 }
+static void set_mtolerance(Nci *N, int metric);
 /* rd1016 @18010c240 (mill: 19 fields; nesting_op_id$ zeroed before the scan) */
 static void rd1016(Nci *N, const char *p)
 {
@@ -751,7 +770,10 @@ static void rd1016(Nci *N, const char *p)
     scan_d(p, f, 19);
     assign_fields(N, f, nm, 19);
     if (V("nesting_op_id$") <= 0.0) V("nesting_op_id$") = V("op_id$");
-    /* +0xe6 metric flag / CPostMath::SetMtolerance: NOT DECODED (runtime's met_tool$ handling) */
+    /* mcpost_nciread.c l.29858: +0xe6 = (char)met_tool$; SetMtolerance(+0xe6) while +0xe7 is 0 (the first 1016 read - the tool-table
+       pre-read's - before the run's own SetMtolerance(GetIsMetric)) */
+    N->r->is_metric = (char)(int)V("met_tool$");
+    if (!N->mtol_set) set_mtolerance(N, N->r->is_metric != 0);
 }
 static void rd1017(Nci *N, const char *p)   /* rd1017 @18010c940 */
 {
@@ -1361,7 +1383,9 @@ static int check_drill_scan(Nci *N)
     return V("nextdc$") == -1.0 && (op == 3.0 || op == 16.0 || op == 105.0);
 }
 
-static void get_next_move(Nci *N, int *found, int *drlscan, int k, int idx)
+static void rd83(Nci *N, const char *p);
+/* TLCHG = ScanForNextMove's param_1 (GetNextMove's param_1) */
+static void get_next_move(Nci *N, int tlchg, int *found, int *drlscan, int k, int idx)
 {
     NRec *rc = &N->rec[idx];
     int g = rc->g;
@@ -1400,7 +1424,10 @@ static void get_next_move(Nci *N, int *found, int *drlscan, int k, int idx)
         rd81_next(N, rc->prm, *found);
         *found = 1; *drlscan = 0;
         return;
-    case 0x53:
+    case 0x53:                                     /* l.22986: at a tool change the block drill record is read ahead */
+        if (!tlchg) return;
+        *drlscan = check_drill_scan(N);
+        if (*drlscan) rd83(N, rc->prm);
         return;
     case 100:
         if (!*found) rd100_next(N, rc->prm);
@@ -1420,19 +1447,18 @@ static void scan_for_next_move(Nci *N, int tlchg, int getnextop)
     if (!getnextop) {
         if (N->next < 0) { V("nextcflg$") = 0.0; return; }
         V("nextop$") = (double)N->rec[N->next].g;
-        get_next_move(N, &found, &drlscan, 1, N->next);
+        get_next_move(N, tlchg, &found, &drlscan, 1, N->next);
         return;
     }
     V("nextcflg$") = 0.0; V("nextop$") = -1.0; V("nextdc$") = -1.0; V("nextplane$") = 0.0; V("nextccomp$") = 0.0;
     V("nextx$") = 9999.0; V("nexty$") = 9999.0; V("nextz$") = 9999.0; V("nextxc$") = 9999.0; V("nextyc$") = 9999.0;
     V("nextu$") = 9999.0; V("nextv$") = 9999.0; V("nextw$") = 9999.0; V("nextwc$") = -1.0;
     if (V("immediate$") != 0.0) V("immediate$") = 1.0;
-    (void)tlchg;
     for (int k = 1; ; k++) {
         int idx = N->cur + k;
         if (idx >= N->nrec || N->rec[idx].end) break;
         if (!found) V("nextop$") = (double)N->rec[idx].g;
-        get_next_move(N, &found, &drlscan, k, idx);
+        get_next_move(N, tlchg, &found, &drlscan, k, idx);
         if (found && N->posttype != 3 /* +0x3e2 == 0 */ && N->rec[idx - 1].line == N->rec[idx].line) found = 0;
         if (k == 1) {
             static const char *const nx[] = {"nextop$", "nextccomp$", "nextdc$", "nextcflg$", "nextx$", "nexty$",
@@ -1475,6 +1501,7 @@ static void set_mtolerance(Nci *N, int metric)
     N->st0.ddig[0] = N->st0.ddig[1] = dd;
     N->st0.round[0] = N->st0.round[1] = rd;
     N->st0.flags = MP_FS_PT_IN | MP_FS_PT_MM;
+    N->mtol_set = 1;                               /* +0xe7 = 1 (mcpost_run.c l.6270) */
 }
 /* CPostMath::FormattedNumber(value, FindStatement(0), metric, 1) */
 static double fmtn(Nci *N, double v)
@@ -1663,6 +1690,113 @@ static void restrict_angle(double lo, double hi, double *a)
     while (hi < *a) *a -= 6.283185307179586;
     while (*a < lo) *a += 6.283185307179586;
 }
+/* CPostMath::plane_map @1800c73d0 (dir 1 / dir 0: the inverse of each other) */
+static void plane_map(double *x, double *y, double *z, int plane, int dir)
+{
+    double t;
+    if (!dir) {
+        if (plane == 1) { t = *z; *z = *x; *x = *y; *y = t; }
+        else if (plane == 2) { t = *y; *y = *z; *z = t * -1.0; }
+    } else {
+        if (plane == 1) { t = *x; *x = *z; *z = *y; *y = t; }
+        else if (plane == 2) { t = *y; *y = *z * -1.0; *z = t; }
+    }
+}
+static double fa_atan(double y, double x)               /* find_angle's angle: 0 below 1e-12, else atan2 in 0 .. 2 pi */
+{
+    if (!(1e-12 <= y * y + x * x)) return 0.0;
+    double a = atan2(y, x);
+    return a < 0.0 ? a + 6.283185307179586 : a;
+}
+/* CPostMath::FindMoveAngle @1800bc310 -> CPostMath::find_angle @1800c3790 (decomp/mcpost_run.c l.2590 / l.7622) with FindMoveAngle's
+   arguments: param_1 / param_2 1 (formatted), gcode$ (previous / current), nextop$, full_arc_flg$ / nextfullarcflg$, plane 0 / plane$ /
+   nextplane$, x$ (previous / current), nextx$, xc$, nextxc$, mtol$ (met_mtol$: GetVarRefTolerance(+0xe6, 0)), move_ang_pln$; the previous
+   and current points not plane mapped (param_30 / param_31 1), the next point and both centres mapped. Sets move_ang$ / move_ang3$
+   (9999: no move; -9999: a gcode past 3 but 11; 8888: not in the move_ang_pln$ plane) */
+static void find_move_angle(Nci *N)
+{
+    double *ma = VR(N->r, "move_ang$", 0), *ma3 = VR(N->r, "move_ang3$", 0), *mpl = VR(N->r, "move_ang_pln$", 0);
+    int sel = (short)(int)*mpl;
+    if (3 < sel) return;
+    *ma = 0.0; *ma3 = 0.0;
+    int pt = (short)(int)V("posttype$");
+    int g0 = (short)(int)VP("gcode$"), g1 = (short)(int)V("gcode$"), g2 = (short)(int)V("nextop$");
+    int fa1 = (signed char)(int)V("full_arc_flg$") != 0, fa2 = (signed char)(int)V("nextfullarcflg$") != 0;
+    int pl1 = (short)(int)V("plane$"), pl2 = (short)(int)V("nextplane$");
+    double tol = N->r->is_metric ? V("met_mtol$") : V("mtol$");
+    if (pt == 3) {
+        int *g[3] = {&g0, &g1, &g2};
+        for (int k = 0; k < 3; k++) { if ((unsigned short)(*g[k] - 0x14) < 4) *g[k] -= 0x14; if ((unsigned short)(*g[k] - 0x1e) < 4) *g[k] -= 0x1e; }
+    }
+    if ((3 < (unsigned short)g0 && g0 != 0xb) || (3 < (unsigned short)g1 && g1 != 0xb) || (3 < (unsigned short)g2 && g1 != 0xb)) {   /* (the third test reads g1: as decompiled) */
+        *ma = -9999.0; *ma3 = -9999.0; return; }
+    double p0[3], p1[3], p2[3], c1[3], c2[3];
+    fill3(N->r, "x$", 1, p0); fill3(N->r, "x$", 0, p1); fill3(N->r, "nextx$", 0, p2); fill3(N->r, "xc$", 0, c1); fill3(N->r, "nextxc$", 0, c2);
+    int arc1 = (unsigned short)(g1 - 2) < 2, arc2 = (unsigned short)(g2 - 2) < 2;
+    if (arc1) plane_map(&c1[0], &c1[1], &c1[2], pl1, 1);
+    if (arc2) { plane_map(&p2[0], &p2[1], &p2[2], pl2, 1); plane_map(&c2[0], &c2[1], &c2[2], pl2, 1); }
+    for (int k = 0; k < 3; k++) { p0[k] = fmtn(N, p0[k]); p1[k] = fmtn(N, p1[k]); p2[k] = fmtn(N, p2[k]); c1[k] = fmtn(N, c1[k]); c2[k] = fmtn(N, c2[k]); }
+    double d1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]}, d2[3] = {p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]};
+    if ((fabs(d1[0]) < tol && fabs(d1[1]) < tol && fabs(d1[2]) < tol && !fa1) || (fabs(d2[0]) < tol && fabs(d2[1]) < tol && fabs(d2[2]) < tol && !fa2)) {
+        *ma = 9999.0; *ma3 = 9999.0; return; }
+    if (sel >= 0) { if (sel == 0) sel = 1; }
+    else { sel = pt == 2 ? 3 : 1; *mpl = (double)-sel; }
+    int off = 0, none = 0;                                  /* off: bVar3 (8888); none: LAB_1800c40e5 (9999) */
+    if (sel == 1) {
+        if (!arc1) pl1 = 0;
+        if (!arc2) pl2 = 0;
+        if (pl1 != 0 || pl2 != 0 || tol < fabs(d1[2]) || tol < fabs(d2[2])) off = 1;
+        else if (fabs(d1[0]) < tol && fabs(d1[1]) < tol && !fa1) none = 1;
+        else if (fabs(d2[0]) < tol && fabs(d2[1]) < tol && !fa2) none = 1;
+    } else if (sel == 2) {
+        if (!arc1) pl1 = 1;
+        if (!arc2) pl2 = 1;
+        if (pl1 != 1 || pl2 != 1 || tol < fabs(d1[0]) || tol < fabs(d2[0])) off = 1;
+        else if (fabs(d1[1]) < tol && fabs(d1[2]) < tol && !fa1) none = 1;
+        else if (fabs(d2[1]) < tol && fabs(d2[2]) < tol && !fa2) none = 1;
+    } else if (sel == 3) {
+        if (!arc1) pl1 = 2;
+        if (!arc2) pl2 = 2;
+        if (pl1 != 2 || pl2 != 2 || tol < fabs(d1[1]) || tol < fabs(d2[1])) off = 1;
+        else if (fabs(d1[0]) < tol && fabs(d1[2]) < tol && !fa1) none = 1;
+        else if (fabs(d2[0]) < tol && fabs(d2[2]) < tol && !fa2) none = 1;
+    } else none = 1;
+    if (none) { *ma = 9999.0; *ma3 = 9999.0; return; }
+    if (off) *ma = 8888.0;
+    /* the arcs' tangents at the current point: (centre - point) in the arc plane turned left (vlh @1800c8a90: (-y, x)) for G2 or right
+       (vrh @1800c8ab0: (y, -x)) for G3 - G2 / G3 swapped in plane 2 - and mapped back */
+    double t1[3] = {0, 0, 0}, t2[3] = {0, 0, 0};
+    for (int a = 0; a < 2; a++) {
+        if (!(a ? arc2 : arc1)) continue;
+        int pl = a ? pl2 : pl1, g = a ? g2 : g1; const double *c = a ? c2 : c1; double *t = a ? t2 : t1;
+        if (pl == 2) g = 5 - g;
+        double q[3] = {p1[0], p1[1], p1[2]}, cc[3] = {c[0], c[1], c[2]};
+        plane_map(&q[0], &q[1], &q[2], pl, 0); plane_map(&cc[0], &cc[1], &cc[2], pl, 0);
+        double rx = cc[0] - q[0], ry = cc[1] - q[1];
+        if (g == 2) { t[0] = -ry; t[1] = rx; } else { t[0] = ry; t[1] = -rx; }
+        t[2] = 0.0; plane_map(&t[0], &t[1], &t[2], pl, 1);
+    }
+    if (!off) {
+        const double *u = arc1 ? t1 : d1, *v = arc2 ? t2 : d2; double a1, a2;
+        if (sel == 1) { a1 = fa_atan(u[1], u[0]); a2 = fa_atan(v[1], v[0]); }
+        else if (sel == 2) { a1 = fa_atan(u[2], u[1]); a2 = fa_atan(v[2], v[1]); }
+        else { a1 = fa_atan(u[0], u[2]); a2 = fa_atan(v[0], v[2]); }
+        restrict_angle(0.0, 6.283185307179586, &a1);
+        restrict_angle(0.0, 6.283185307179586, &a2);
+        double da = a2 - a1;
+        restrict_angle(-3.141592653589793, 3.141592653589793, &da);
+        *ma = da * 57.29577951308233;
+    }
+    {   /* move_ang3$: the angle between the two directions (|u x v|, u . v) */
+        const double *u = arc1 ? t1 : d1, *v = arc2 ? t2 : d2;
+        double cx = u[1] * v[2] - u[2] * v[1], cy = v[0] * u[2] - u[0] * v[2], cz = u[0] * v[1] - v[0] * u[1];
+        double dt = u[0] * v[0] + v[1] * u[1] + u[2] * v[2];
+        double n = sqrt(cy * cy + cx * cx + cz * cz), a = 0.0;
+        if (1e-12 <= n * n + dt * dt) { a = atan2(n, dt); if (a < 0.0) a += 6.283185307179586; }
+        restrict_angle(-3.141592653589793, 3.141592653589793, &a);
+        *ma3 = a * 57.29577951308233;
+    }
+}
 /* CPostMath::GetVarRefArcs @1800bd810: selector -> (mill / lathe) variable by arc plane */
 static double arcs_var(Nci *N, int sel, int plane)
 {
@@ -1769,7 +1903,7 @@ static int legacy_linear_post_call(Nci *N, const double d[3], int zblock)
     if (rt == 4.0 && !BC(N->r, "ptplane$")) return 0;
     if (!moved && N->tlkind == 0 && skip != 1.0 && (skip != -1.0 || V("mill5$") == 0.0)) return 1;
     dirtest(N, d);
-    /* CPostMath::FindMoveAngle @1800bc310 -> find_angle: NOT DECODED (move_ang$, move_ang3$ not updated) */
+    find_move_angle(N);                                   /* CPostMath::FindMoveAngle @1800bc310 */
     motst = V("motst$");
     int z = N->posttype < 2 && motst == 4.0 && zblock;
     if (whatno == 1.0 || 6.0 <= rt) {
@@ -2276,7 +2410,7 @@ static int legacy_circular_post_call(Nci *N, const double d[3])
     last_point_update(N);
     if (!moved && V("skipmotest$") == 0.0 && N->tlkind == 0) return 1;
     dirtest(N, d);
-    /* FindMoveAngle: NOT DECODED */
+    find_move_angle(N);                                   /* CPostMath::FindMoveAngle @1800bc310 */
     if (V("whatno$") == 1.0 || 6.0 <= V("rotaxtyp$")) return call_mlp(N, "mcir$", "lcir$", "pcir$");
     int w = post_round(V("whatline$"));
     const char *b = w == 1 ? "pcir1$" : w == 2 ? "pcir2$" : (w == 3 && N->posttype == 3) ? "pcir3$" : "pcir$";
@@ -2463,7 +2597,17 @@ static int legacy_circular_process(Nci *N, const double adj[3])
     else N->a_pitch = (e[2] - s[2]) * (360.0 / fabs(N->arc_sweep));
     if (fabs(N->a_pitch) < tol(N, 0) || N->a_helix == 0) N->a_pitch = 0.0;
     V("arc_pitch$") = N->a_pitch;
-    /* round_opt$ digit rounding of arcrad$ (UnAssembleRoundOption): NOT DECODED (first branch skipped) */
+    /* round_opt$ (CPostMath::UnAssembleRoundOption @1800c1b50 of (long)round_opt$, decomp/mcpost_nciread.c l.2053-2069): its ones digit
+       ((r % 1000) % 100) % 10 > 0 -> the radius (+0x108, arcrad$) and arcrad_end$ from the points BEFORE they are formatted:
+       sqrt((sy - cy)^2 + (sx - cx)^2), sqrt((ey - cy)^2 + (ex - cx)^2); else from the formatted ones below (l.2183) */
+    long ro = (long)V("round_opt$");
+    int ro_raw = ((ro % 1000) % 100) % 10 > 0;
+    double rad_raw = 0.0, rad_end_raw = 0.0;
+    if (ro_raw) {
+        double dx = e[0] - cen[0], dy = e[1] - cen[1];
+        rad_raw = sqrt((s[1] - cen[1]) * (s[1] - cen[1]) + (s[0] - cen[0]) * (s[0] - cen[0]));
+        rad_end_raw = sqrt(dy * dy + dx * dx);
+    }
     /* lathe (posttype 2, l.2101-2160 of decomp/mcpost_nciread.c @180034b80): for each unit slot of statement 0
        whose round is 0, one more decimal and round 5 for these numbers (restored after) */
     MpFs st_save = N->st0;
@@ -2475,10 +2619,16 @@ static int legacy_circular_process(Nci *N, const double adj[3])
     double zs0 = s[2], ze0 = e[2];
     N->a_zs = zs0; N->a_ze = ze0;
     double rs[3] = {s[0] - N->a_c[0], s[1] - N->a_c[1], 0}, re[3] = {e[0] - N->a_c[0], e[1] - N->a_c[1], 0};
-    N->a_rad = sqrt(rs[1] * rs[1] + rs[0] * rs[0]);
-    V("arcrad$") = N->a_rad;
-    V("arcrad_end$") = sqrt(re[1] * re[1] + re[0] * re[0]);
-    double sa = atan2(rs[1], rs[0]), ea = atan2(re[1], re[0]);
+    if (ro_raw) { N->a_rad = rad_raw; V("arcrad$") = rad_raw; V("arcrad_end$") = rad_end_raw; }
+    else {
+        N->a_rad = sqrt(rs[1] * rs[1] + rs[0] * rs[0]);
+        V("arcrad$") = N->a_rad;
+        V("arcrad_end$") = sqrt(re[1] * re[1] + re[0] * re[0]);
+    }
+    /* CPostMath::atn2 @1800c2590 (LegacyCircularProcess @180034b80: atn2(y, x) of the formatted start / end minus the centre): 0..2pi,
+       x within 1e-12 -> 4.712388980384688 / 1.570796326794896 (not atan2: a start straight below the centre gave 270.00000000000006
+       degrees instead of 269.99999999999994, and a helix's quadrant Z .15649999999999989 -> .156 where Mastercam gives .157) */
+    double sa = post_atn2(rs[1], rs[0]), ea = post_atn2(re[1], re[0]);
     get_start_end_sweep(N, N->arc_sweep, &sa, &ea, isfull);
     double sa0 = V("sa$"), ea0 = V("ea$"), sw = N->arc_sweep;
     int lin = N->a_lin != 0 || N->arcres < 5;
@@ -2645,11 +2795,47 @@ static int drill_skewed(Nci *N, const double v[3])
     V("drl_plane$") = 0.0;
     return 1;
 }
-/* rd81_proc @1800fc340 / rd100_proc @1800fb020 (common top-plane part; drill matrices / 5-axis: NOT DECODED) */
+/* FUN_180086520 @180086520: the unit vector (0 0 0 stays) */
+static void unit_vec(double v[3])
+{
+    double l = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (int k = 0; k < 3; k++) v[k] = l == 0.0 ? 0.0 : v[k] / l;
+}
+/* FUN_180086600 @180086600: V turned by A (radians) about the unit axis X (Rodrigues, the decomp's term order) */
+static void rot_about(double v[3], const double x[3], double a)
+{
+    double d = x[0] * v[0] + x[1] * v[1] + x[2] * v[2];
+    double py = v[1] - x[1] * d, pz = v[2] - x[2] * d, px = v[0] - x[0] * d, c = cos(a), sn = sin(a);
+    double o0 = (x[1] * pz - x[2] * py) * sn + px * c + x[0] * d;
+    double o1 = (x[2] * px - x[0] * pz) * sn + py * c + x[1] * d;
+    double o2 = (x[0] * py - x[1] * px) * sn + pz * c + x[2] * d;
+    v[0] = o0; v[1] = o1; v[2] = o2;
+}
+/* CPostMath::CopyMatrix(dst, src, 0): the nine variables from SRC's */
+static void copy_matrix_vars(Nci *N, const char *dst, const char *src)
+{
+    int di = vi(N->r, dst), si = vi(N->r, src);
+    for (int k = 0; di >= 0 && si >= 0 && k < 9; k++) *VRi(N->r, di + k, 0) = *VRi(N->r, si + k, 0);
+}
+/* CPostProcessDrill::Setup5axisLegacyDrill @1800f7480 (tool_op$ 28, mcpost_nciread.c l.18531): `skew` is the drill vector the
+   caller read before this record's GetDrillPositions (rd100: drl_vtoolx$ before it, rd81: drl_vtoolx$ index 1); `from81` = its
+   param_4 0 (rd81_proc: drillcyc$ = drill cycle + 100, which drill() turns into drill5$) */
+static void setup_5axis_legacy_drill(Nci *N, const double skew[3], double dist, int from81)
+{
+    if (V("rotaxtyp$") == 2.0) tpmap(N, "drl_vtoolx$", NULL, 3);
+    drill_skewed(N, skew);
+    V("depth$") = fabs(V("drl_sel_ini$")) - dist;
+    if (6.0 < V("rotaxtyp$")) { V("tosz$") = V("drl_sel_tos$"); V("initht$") = V("drl_sel_ini$"); }
+    if (from81) V("drillcyc$") = (double)N->drlcyc + 100.0;
+    copy3(N->r, "u$", "drl_ref_x$");
+}
+/* rd81_proc @1800fc340 / rd100_proc @1800fb020 (common top-plane part) */
 static int drill_proc(Nci *N, double cflg, int is100)
 {
-    double vec[3], dist;
+    double vec[3], dist, skew[3];
+    if (is100) fill3(N->r, "drl_vtoolx$", 0, skew);           /* rd100_proc: Fill3dPoint(drl_vtoolx$, 0) before GetDrillPositions */
     get_drill_positions(N, vec, &dist);
+    if (!is100) fill3(N->r, "drl_vtoolx$", 1, skew);          /* rd81_proc: Fill3dPoint(drl_vtoolx$, 1) after it */
     int ok = setup_legacy_drill(N, vec);
     if (is100) {                    /* rd100_proc, mcpost_nciread.c l.20618-20653: drl_m1$ (from s_MatDrillView81 when a
                                        row is not a unit vector) -> m1$ */
@@ -2665,7 +2851,7 @@ static int drill_proc(Nci *N, double cflg, int is100)
     }
     V("drl_skewed$") = 0.0;
     if (V("tool_op$") == 28.0) {
-        mp_rt_refuse(N->r, "a 5-axis drill point (Setup5axisLegacyDrill)");
+        setup_5axis_legacy_drill(N, skew, dist, !is100);       /* rd100 l.20649 (goto the feed / contour tail) / rd81 l.21092 */
     } else {
         if (!is100) {               /* rd81_proc @1800fc340, l.21095-21101: drl_m1$, s_MatDrillView, ..81 <- m1$ */
             int di = vi(N->r, "drl_m1$");
@@ -2673,17 +2859,46 @@ static int drill_proc(Nci *N, double cflg, int is100)
             memcpy(N->dv81, N->dv, sizeof N->dv);
             for (int k = 0; di >= 0 && k < 9; k++) *VRi(N->r, di + k, 0) = N->dv[k];
         }
-        if (is100 && 1.0 < V("rotary_type$") && V("ra_translated$") == 0.0)   /* l.20658 */
-            mp_rt_refuse(N->r, "rotary positioning / rolldie of a drill point (rotary_type$ 2, 3; rd100_proc l.20658)");
-        if (is100 && ok == 0 && vec_is_z(vec)) {
-            V("zdrl$") = V("drl_init_z$") - V("drl_sel_ini$");
-            V("refht$") = V("zdrl$") + V("drl_sel_ref$");
-            V("initht$") = V("drl_init_z$");
-            V("tosz$") = V("zdrl$") + V("drl_sel_tos$");
-            V("depth$") = V("drl_depth_z$");
-            if (V("rotaxtyp$") < 6.0) axis_subst(N, V("xnci$"), V("ynci$"));
-            V("znci$") = (N->tlkind != 0 || 6.0 <= V("rotaxtyp$")) ? V("drl_init_z$") : V("drl_depth_z$");
-            ok = 1;
+        if (is100 && 1.0 < V("rotary_type$") && V("ra_translated$") == 0.0) {   /* l.20652-20908: rotary positioning of the point */
+            copy_matrix_vars(N, "m1$", "drl_m1$");
+            double ra = V("rotary_axis$");
+            if (ra < 1.0 || 3.0 < ra) {                  /* CPostMessages 0x2711 + _MCAssert (PPostProcessDrill.cpp 0x21c) */
+                mp_rt_error(N->r, 0, "rotary_axis$ %g is not 1, 2 or 3 (CPostMessages 0x2711): taken as 1", ra);
+                V("rotary_axis$") = 1.0; ra = 1.0;
+            }
+            if (ra == 1.0 || ra == 2.0) {
+                /* axis 1 (l.20708): angle atn2(-y, z) of the drill vector, m7$ / m4$ about the unit m1$ row, the points about X (the
+                   s_MatTopView row 0); axis 2 (l.20792): atn2(x, z), m7$ / m1$ about the unit m4$ row, the points about Y (row 1).
+                   FUN_180086520 = unit vector, FUN_180086600(out, v, axis, a) = v turned by a about the axis */
+                static const double ax[2][3] = {{1, 0, 0}, {0, 1, 0}};
+                int a1 = ra == 1.0;
+                double ang = a1 ? post_atn2(-vec[1], vec[2]) : post_atn2(vec[0], vec[2]);
+                double u[3], v[3];
+                fill3(N->r, a1 ? "m1$" : "m4$", 0, u); unit_vec(u);
+                fill3(N->r, "m7$", 0, v); rot_about(v, u, ang); set3(N->r, "m7$", 0, v);
+                fill3(N->r, a1 ? "m4$" : "m1$", 0, v); rot_about(v, u, ang); set3(N->r, a1 ? "m4$" : "m1$", 0, v);
+                /* the drill points: drl_vtoolx$, drl_init_x$, drl_zdrl_x$, drl_ref_x$, drl_zdrl_x$ again (objdump 1800fbbae / 1800fbc74:
+                   var_drl_zdrl_x$ both times - drl_tos_x$ is not turned), drl_depth_x$ */
+                static const char *const pts[] = {"drl_vtoolx$", "drl_init_x$", "drl_zdrl_x$", "drl_ref_x$", "drl_zdrl_x$", "drl_depth_x$"};
+                for (int k = 0; k < 6; k++) { fill3(N->r, pts[k], 0, v); rot_about(v, ax[a1 ? 0 : 1], ang); set3(N->r, pts[k], 0, v); }
+                copy3(N->r, "xnci$", "drl_depth_x$");
+                copy3(N->r, "u$", "drl_init_x$");
+            }
+            /* the C-axis tool change side (M23 / C0. / the cross-drill R of corpus millturn.mcam_8) is the tool table pass's post type
+               (mp_nciloop_tt.c wrtt case 1011) and BlockCall's m* / l* tool-change blocks (mp_run.c tlchg_dispatch): millturn.mcam_8 =
+               mp.dll through the five lathe posts. User decision POST-ROT1: posted, with a warning (rotary output is not proved on a machine) */
+            mp_rt_warn(N->r, "the program has rotary positioning of drill points (C-axis / rotary axis, rotary_type$ 2 or 3): the same as "
+                       "Mastercam's post (mp.dll) but not proved on a machine - check it before running it");
+            if (vec_is_z(skew)) {                       /* l.20885: eq_vec_tol(the drill vector read before GetDrillPositions, Z) */
+                V("zdrl$") = V("drl_init_z$") - V("drl_sel_ini$");
+                V("refht$") = V("zdrl$") + V("drl_sel_ref$");
+                V("initht$") = V("drl_init_z$");
+                V("tosz$") = V("zdrl$") + V("drl_sel_tos$");
+                V("depth$") = V("drl_depth_z$");
+                if (V("rotaxtyp$") < 6.0) axis_subst(N, V("xnci$"), V("ynci$"));
+                V("znci$") = (N->tlkind != 0 || 6.0 <= V("rotaxtyp$")) ? V("drl_init_z$") : V("drl_depth_z$");
+                ok = 1;
+            }
         }
         if (is100 && V("tooltable$") == -1.0) {     /* l.20911-20962: the hole's plane is not the last hole's */
             double m[9];
@@ -2774,6 +2989,236 @@ static __attribute__((unused)) int drill_canned(Nci *N, int g)
     last_point_update(N);
     return 1;
 }
+/* CPostProcessDrill::peckxyz @1800fa8e0 (decomp mcpost_all.c l.142683-142760): one long-hand drill move to P along the hole
+   axis (G = 0 rapid, 1 feed, 4 the dwell / spindle block pdwl_spd$), bug9$ = the move's place in the cycle */
+static int peckxyz(Nci *N, int g, const double p[3], int bug9)
+{
+    V("gcode$") = (double)g;
+    N->gcode = g;
+    V("bug9$") = (double)bug9;
+    V("xnci$") = p[0]; V("ynci$") = p[1]; V("znci$") = p[2];
+    if (N->gcode < 4)
+        V("fr$") = N->gcode == 0 ? (V("posttype$") == 2.0 ? V("pst_rpd_fr$") : -2.0) : V("frplunge$");
+    get_speed(N, V("ss$"));
+    get_feed(N, V("fr$"));
+    if (N->gcode == 4) return BC(N->r, "pdwl_spd$");
+    double t[3];
+    fill3(N->r, "vtoolx$", 0, t);
+    set_var_value(N, "u$", t[0] + p[0]);
+    set_var_value(N, "v$", t[1] + p[1]);
+    set_var_value(N, "w$", t[2] + p[2]);
+    return legacy_linear_process(N);
+}
+/* CPostProcessDrill::peckz @1800fac00 (decomp l.142763-142880): one long-hand drill move to Z (zdrill$) with feed FR
+   (the rpd_typ_v7$ path: pdrill3$ / pdrill30$, pdrill5$ / pdrill50$ when the post has them) */
+static int peckz(Nci *N, int g, double z, double fr, int bug9)
+{
+    double *wl = VR(N->r, "whatline$", 0);
+    if (*wl < 4.0) *wl += 1.0;
+    V("gcode$") = (double)g;
+    N->gcode = g;
+    V("zdrill$") = z;
+    V("fr$") = fr;
+    V("bug9$") = (double)bug9;
+    get_feed(N, V("fr$"));
+    double rt = V("rotaxtyp$");
+    if (V("drill5$") == 0.0) {
+        if (!BDEF(N->r, "pdrill3$") || 6.0 <= rt) {
+            V("znci$") = z;
+            double x = V("xnci$"), y = V("ynci$");
+            if (rt < 6.0) tpmap(N, "xnci$", NULL, 3);
+            if (!legacy_linear_process(N)) return 0;
+            V("xnci$") = x; V("ynci$") = y;
+            return 1;
+        }
+        V("x$") = V("xnci$"); V("y$") = V("ynci$"); V("z$") = z;
+        if (rt < 6.0) tpmap(N, "x$", NULL, 3);
+        BC(N->r, "pdrill30$");                      /* BlockCall's result is not looked at (l.142857 / l.142878) */
+        BC(N->r, "pdrill3$");
+        return 1;
+    }
+    if (6.0 <= rt) {
+        V("znci$") = z;
+        return legacy_linear_process(N);
+    }
+    BC(N->r, "pdrill50$");
+    if (!BDEF(N->r, "pdrill5$")) {
+        V("znci$") = z;
+        return legacy_linear_process(N);
+    }
+    BC(N->r, "pdrill5$");
+    return 1;
+}
+/* CPostProcessDrill::peck @1800f93f0 (decomp l.141975-142675, disassembly 1800f93f0..1800fa8d0): the drill cycle written
+   long-hand when the post / control definition does not use the canned cycle (usecan*$ / lusecan*$ != 1). drl_cycle$ 0 drill,
+   1 peck, 2 chip break, 3 tap, 4 bore 1, 5 / 6 bore 2 / misc 1. rotaxtyp$ >= 6 or rpd_typ_v7$ 0: moves along the hole axis
+   (drl_init_x$ -> drl_ref_x$ -> drl_depth_x$, peckxyz); else Z moves (initht$ / refht$ / depth$, peckz). The run messages 0x2711
+   (0x80 no peck depths, 0x100 a peck below a tenth of the first) are printed. */
+static int peck(Nci *N)
+{
+    double *nx0 = VR(N->r, "nextop$", 0), *nx1 = VR(N->r, "nextop$", 1);
+    double *dwp = VR(N->r, "dwell$", 0), *ssp = VR(N->r, "ss$", 0), *sdp = VR(N->r, "spdir$", 0);
+    double *dcp = VR(N->r, "drl_cycle$", 0);
+    double sv_nx0 = *nx0, sv_nx1 = *nx1;
+    *nx0 = 81.0;
+    double frpl = V("frplunge$"), depth = V("depth$"), initht = V("initht$"), refht = V("refht$");
+    double acel = V("peckacel$"), retr = fabs(V("retr$")), clr = fabs(V("peckclr$"));
+    double pk1 = V("peck1$"), pk2 = V("peck2$");
+    double g1 = fabs(pk1), g2 = fabs(pk2);          /* DAT_1802e8700 / DAT_1802e8708 */
+    int posttype2 = V("posttype$") == 2.0;
+    if (6.0 <= V("rotaxtyp$") || V("rpd_typ_v7$") == 0.0) {
+        double ini[3], ref[3], dep[3], r2[3], d[3], u[3], p[3];
+        fill3(N->r, "drl_init_x$", 0, ini);
+        fill3(N->r, "drl_ref_x$", 0, ref);
+        fill3(N->r, "drl_depth_x$", 0, dep);
+        fill3(N->r, "drl_ref_x$", 0, r2);
+        for (int a = 0; a < 3; a++) d[a] = dep[a] - r2[a];
+        double len = sqrt(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]);
+        if (len == 0.0) u[0] = u[1] = u[2] = 0.0;
+        else for (int a = 0; a < 3; a++) u[a] = d[a] / len;
+        double acc = 0.0, sv_ss = *ssp, sv_sd = *sdp, sv_dw = *dwp;
+        *dwp = 0.0;
+        if (g1 < 0.0001) g1 = g2;
+        if (g2 < 0.0001) g2 = g1;
+        if (acel == 0.0) acel = 1.0;
+        double g2first = g2;                         /* -0x50(%rbp) */
+        double e0 = ref[0] - ini[0], e1 = ref[1] - ini[1], e2 = ref[2] - ini[2];
+        int same = sqrt(e1 * e1 + e0 * e0 + e2 * e2) < 5e-05;   /* the initial point is the reference point */
+        if (!same && !peckxyz(N, 0, ini, 1)) return 0;
+        if (!peckxyz(N, 0, ref, 1)) return 0;
+        for (;;) {
+            double dc;
+            do {
+                if (*dcp == 1.0 || *dcp == 2.0) {
+                    acc += g1;
+                    g1 = g2;
+                    g2 *= acel;
+                    double tl = N->r->is_metric ? V("met_mtol$") : V("mtol$");   /* CPostComponents +0xe6 */
+                    if (g2 < tl) g2 = tl;
+                    if (g2 < 1e-05) g2 = 1e-05;
+                    if (acc == 0.0 || len - g2first * 0.1 < acc) acc = len;
+                } else acc = len;
+                p[0] = ref[0] + u[0] * acc; p[1] = u[1] * acc + ref[1]; p[2] = u[2] * acc + ref[2];
+                if (!peckxyz(N, 1, p, 2)) return 0;
+                if (5e-05 < fabs(sv_dw)) {
+                    *dwp = sv_dw;
+                    if (!peckxyz(N, 4, p, 3)) return 0;
+                    *dwp = 0.0;
+                }
+                if (*dcp == 3.0) {
+                    *dwp = 0.0;
+                    if (posttype2) { *ssp = sv_ss; *sdp = -sv_sd; }
+                    else *ssp = -sv_ss;
+                    if (!peckxyz(N, 4, p, 3)) return 0;
+                }
+                if (*dcp == 5.0 || *dcp == 6.0) {
+                    *dwp = 0.0; *ssp = 0.0;
+                    if (posttype2) *sdp = 0.0;
+                    if (!peckxyz(N, 4, p, 3)) return 0;
+                }
+                if (len <= acc) {                  /* at the depth: out of the hole */
+                    dc = *dcp;
+                    int g = dc == 3.0 || dc == 4.0;
+                    /* the way out: to the initial point, or to the reference point (rtnrefht$, or a tap / bore 1 whose
+                       initial point is the reference point) - the whole point (disassembly 1800fa655..1800fa6f5) */
+                    if (V("rtnrefht$") == 0.0 && (!g || !same)) {
+                        memcpy(p, ini, sizeof p);
+                        *nx0 = sv_nx0; *nx1 = sv_nx1;
+                    } else memcpy(p, ref, sizeof p);
+                    if (!peckxyz(N, g, p, 6)) return 0;
+                    if (*dcp == 3.0) {
+                        if (5e-05 < fabs(sv_dw)) {
+                            *dwp = sv_dw;
+                            if (!peckxyz(N, 4, p, 7)) return 0;
+                            *dwp = 0.0;
+                        }
+                        *ssp = sv_ss;
+                        if (posttype2) *sdp = sv_sd;
+                        if (!peckxyz(N, 4, p, 7)) return 0;
+                    }
+                    if (*dcp == 5.0 || *dcp == 6.0) {
+                        *ssp = sv_ss;
+                        if (posttype2) *sdp = sv_sd;
+                        if (!peckxyz(N, 4, p, 7)) return 0;
+                    }
+                    if (V("rtnrefht$") != 0.0 && !same) {
+                        memcpy(p, ini, sizeof p);
+                        *nx0 = sv_nx0; *nx1 = sv_nx1;
+                        if (!peckxyz(N, 0, p, 8)) return 0;
+                    }
+                    *dwp = sv_dw;
+                    return 1;
+                }
+                dc = *dcp;
+                if (dc == 1.0) memcpy(p, ref, sizeof p);
+                else if (5e-05 < retr) {
+                    double b = acc - retr;
+                    p[0] = ref[0] + u[0] * b; p[1] = u[1] * b + ref[1]; p[2] = u[2] * b + ref[2];
+                }
+                if (dc == 1.0 || (dc == 2.0 && 5e-05 < retr))
+                    if (!peckxyz(N, 0, p, 4)) return 0;
+            } while (*dcp != 1.0 && (*dcp != 2.0 || fabs(retr - clr) <= 5e-05));
+            double b = acc - clr;
+            p[0] = ref[0] + u[0] * b; p[1] = u[1] * b + ref[1]; p[2] = u[2] * b + ref[2];
+            if (!peckxyz(N, 0, p, 5)) return 0;
+        }
+    }
+    /* rpd_typ_v7$ != 0 and rotaxtyp$ < 6: Z moves */
+    double a = g1;                                    /* |peck1$|, or |peck2$| when below 0.0001 */
+    if (a < 0.0001) { g1 = g2; a = g2; }
+    double b = g2;
+    if (g2 < 0.0001) {
+        b = a;
+        if (a < 0.0001 && (*dcp == 1.0 || *dcp == 2.0)) {
+            g2 = g1 = fabs(depth - refht);
+            mp_rt_error(N->r, 0, "long-hand peck without peck depths: one peck of %g (CPostMessages 0x2711 0x80)", g1);
+            b = g2;
+        }
+    }
+    double rel = depth - refht, sg = rel < 0.0 ? -1.0 : 1.0, acc = 0.0;
+    if (acel <= 0.051) acel = 0.051;
+    else if (1.0 < acel) acel = 1.0;
+    g2 = b;
+    V("whatline$") = 0.0; V("cc$") = 0.0; V("fr$") = 0.0;
+    double *rf = VR(N->r, "pst_rpd_fr$", 0);
+    if (!peckz(N, 0, initht, posttype2 ? *rf : -2.0, 1)) return 0;
+    int bore = *dcp == 4.0;
+    if (!peckz(N, 0, refht, posttype2 ? *rf : -2.0, 2)) return 0;
+    if (*dcp == 1.0 || *dcp == 2.0) {
+        int done = 0;
+        for (;;) {
+            if (acc != 0.0 && !peckz(N, 0, (acc - clr) * sg + refht, posttype2 ? *rf : -2.0, 3)) return 0;
+            acc += g1;
+            g1 = g2;
+            g2 *= acel;
+            double mn = b * 0.1;
+            if (g2 < mn) {
+                mp_rt_error(N->r, 0, "long-hand peck %g below a tenth of the first (CPostMessages 0x2711 0x100): %g", g2, mn);
+                g2 = mn;
+            }
+            if (fabs(rel) - mn < acc) { done = 1; acc = fabs(rel); }
+            if (!peckz(N, 1, acc * sg + refht, frpl, 0x2c)) return 0;
+            double q = acc - retr;
+            if ((!done && 0.0 <= q && *dcp != 1.0) || (q = 0.0, !done || 1e-12 <= fabs(refht - initht)))
+                if (!peckz(N, 0, q * sg + refht, posttype2 ? *rf : -2.0, 0x37)) return 0;
+            if (done) break;
+        }
+    } else {
+        double f = frpl;
+        if (!peckz(N, 1, depth, f, 4)) return 0;
+        if (1e-12 < fabs(refht - initht)) {
+            int g = 0;
+            if (bore) g = 1;
+            else f = posttype2 ? *rf : -2.0;
+            if (!peckz(N, g, refht, f, 5)) return 0;
+        }
+    }
+    *nx0 = sv_nx0; *nx1 = sv_nx1;
+    if (*dcp == 4.0) { if (!peckz(N, 1, initht, frpl, 6)) return 0; }   /* the bore's way out: frplunge$ */
+    else if (!peckz(N, 0, initht, posttype2 ? *rf : -2.0, 6)) return 0;
+    V("bug9$") = 0.0;
+    return 1;
+}
 /* CPostProcessDrill::drill @1800f8210 (vtable slot 0) */
 static int drill(Nci *N)
 {
@@ -2787,7 +3232,7 @@ static int drill(Nci *N)
     if (!N->candrl) {
         if (V("drill5$") == 0.0 || N->gcode != 0x51) {
             V("drl_cycle_actv$") = 0.0;
-            /* NOT DECODED: CPostProcessDrill::peck (long-hand drill cycles, @1800f9xxx) */
+            peck(N);                                /* its result is not looked at (l.141412) */
         }
         goto tail;
     }
@@ -2811,7 +3256,7 @@ static int drill(Nci *N)
         fill3(N->r, "x$", 1, b);
         delta_change(N, b, a, d);
         motion_test(N, d);
-        /* FindMoveAngle: NOT DECODED */
+        find_move_angle(N);                               /* CPostMath::FindMoveAngle @1800bc310 (mcpost_nciread.c l.19109 / 19302) */
         static const char *const m1[8] = {"mdrill$", "mpeck$", "mchpbrk$", "mtap$", "mbore1$", "mbore2$", "mmisc1$",
                                           "mmisc2$"};
         static const char *const l1[8] = {"ldrill$", "lpeck$", "lchpbrk$", "ltap$", "lbore1$", "lbore2$", "lmisc1$",
@@ -2884,7 +3329,7 @@ static int five_rot5(Nci *N, const double *pt, const double *vt)
     BC(N->r, "pmx0$");
     return 1;
 }
-static void five_motion_data(Nci *N)                    /* fiveax_motion_data @18011ffb0 (FindMoveAngle: NOT DECODED) */
+static void five_motion_data(Nci *N)                    /* fiveax_motion_data @18011ffb0 */
 {
     double a[3], b[3], d[3];
     fill3(N->r, "x$", 0, a);
@@ -2892,6 +3337,7 @@ static void five_motion_data(Nci *N)                    /* fiveax_motion_data @1
     delta_change(N, b, a, d);
     motion_test(N, d);
     dirtest(N, d);
+    find_move_angle(N);                                   /* CPostMath::FindMoveAngle @1800bc310 */
 }
 /* FUN_180086600: v turned about the unit axis k by a */
 static void rot_vec(const double *v, const double *k, double a, double *o)
@@ -3043,17 +3489,60 @@ static int call_case11(Nci *N, int read)
     return 1;
 }
 static int toolchange_end_call(Nci *N);
+/* CPostReadNci::rd81_100_bdrl @18010fdc0: "%lf %lf %lf %lf" of the 81 / 100 line, values 2-4 -> bdrl_x2$ bdrl_y2$ bdrl_z2$
+   (slots 0x18029d9e0.., formats/mp/nci_slot_binds.tsv l.552) */
+static void rd81_100_bdrl(Nci *N, const char *p)
+{
+    double f[4] = {0};
+    scan_d(p, f, 4);
+    AR(N, f[1], "bdrl_x2$"); AR(N, f[2], "bdrl_y2$"); AR(N, f[3], "bdrl_z2$");
+}
+/* CPostReadNci::rd83 @1801100b0: the block drill record, 20 values (slots 0x18029bec0.., nci_slot_binds.tsv l.118-137) */
+static void rd83(Nci *N, const char *p)
+{
+    static const char *const nm[] = {"bdrl_x$", "bdrl_y$", "bdrl_z$", "bdrl_ofs_x$", "bdrl_ofs_y$", "bdrl_ofs_z$", "bdrl_tool_grp$",
+        "bdrl_wrk_ofs$", "bdrl_u$", "bdrl_v$", "bdrl_w$", "bdrl_tool_no$", "bdrl_tool_no2$", "bdrl_tool_no3$", "bdrl_tool_no4$",
+        "bdrl_tool_no5$", "bdrl_tool_no6$", "bdrl_tool_no7$", "bdrl_tool_no8$", "bdrl_tool_no9$"};
+    rd_list(N, p, nm, 20);
+}
+/* case81_proc / case100_proc (l.18814 / l.18896), a record of a block drill group: bdrl_use_lead$ -> the point from the 83 */
+static void bdrl_lead_point(Nci *N)
+{
+    if (V("bdrl_use_lead$") == 0.0) return;
+    copy3(N->r, "drl_depth_x$", "bdrl_x$");
+    copy3(N->r, "drl_init_x$", "bdrl_u$");
+    V("xnci$") = V("bdrl_x$"); V("ynci$") = V("bdrl_y$"); V("depth$") = V("bdrl_z$");
+}
+/* the record ReadLoop copies to CPostReadNci +0xa0 (l.24758: a record with flag 0x200000, posttype != 3) */
+static void bdrl_take_lead(Nci *N)
+{
+    if ((N->rec[N->cur].fl & RF_BDRL1) && N->posttype != 3) N->lead = N->cur;
+}
 /* CPostProcessDrill::case81_proc @1800f7db0 / Case81 @1800f6cb0 */
+static int case81_proc(Nci *N, double *cflg);
 static int case81(Nci *N, double *cflg)
 {
     NRec *rc = &N->rec[N->cur];
+    bdrl_take_lead(N);
     if (rc->fl & RF_BDRL) {
-        /* rd81_100_bdrl + pblockdrl$: NOT DECODED (bdrl_* fields) */
+        rd81_100_bdrl(N, rc->prm);
         if (!BC(N->r, "pblockdrl$")) return 0;
     }
     if ((rc->fl & RF_BDRL) && !(rc->fl & RF_BDRLEND)) return 1;
+    return case81_proc(N, cflg);
+}
+static int case81_proc(Nci *N, double *cflg)
+{
+    NRec *rc = &N->rec[N->cur];
     if (!comments_on_path(N)) return 0;
-    if (!rd81(N, rc->prm, cflg, 0)) return 0;
+    if (!(rc->fl & RF_BDRL) || N->lead < 0) {
+        if (!rd81(N, rc->prm, cflg, 0)) return 0;
+    } else {                                    /* l.18888: gcode$ = gnci$ = the lead's gcode, rd81(the lead, 1), rd81_proc */
+        N->gcode = N->rec[N->lead].g; V("gnci$") = V("gcode$") = (double)N->gcode;
+        if (!rd81(N, N->rec[N->lead].prm, cflg, 1)) return 0;
+        bdrl_lead_point(N);
+        if (!drill_proc(N, *cflg, 0)) return 0;
+    }
     get1025(N);
     V("drillcur$") = 1.0;
     if (6.0 <= V("rotaxtyp$") && V("tool_op$") == 28.0) V("drill5$") = 1.0;
@@ -3075,11 +3564,19 @@ static int case81(Nci *N, double *cflg)
 static int case100(Nci *N, double *cflg)
 {
     NRec *rc = &N->rec[N->cur];
+    bdrl_take_lead(N);
     if (!(rc->fl & RF_BDRL) && V("drl_cycle_actv$") == 0.0) V("drl_cycle_actv$") = -1.0;
-    if (rc->fl & RF_BDRL) { if (!BC(N->r, "pblockdrl$")) return 0; }
+    if (rc->fl & RF_BDRL) { rd81_100_bdrl(N, rc->prm); if (!BC(N->r, "pblockdrl$")) return 0; }
     if ((rc->fl & RF_BDRL) && !(rc->fl & RF_BDRLEND)) return 1;
+    if ((rc->fl & RF_BDRLEND) && N->lead >= 0 && N->rec[N->lead].g == 0x51) return case81_proc(N, cflg);   /* l.18116 */
     if (!comments_on_path(N)) return 0;
-    if (!rd100(N, rc->prm, cflg, 0)) return 0;
+    if (!(rc->fl & RF_BDRL) || N->lead < 0) {
+        if (!rd100(N, rc->prm, cflg, 0)) return 0;
+    } else {                                    /* case100_proc l.18814: rd100(the lead, 1), the 83's point, rd100_proc */
+        if (!rd100(N, N->rec[N->lead].prm, cflg, 1)) return 0;
+        bdrl_lead_point(N);
+        if (!drill_proc(N, *cflg, 1)) return 0;
+    }
     V("drillcur$") = 1.0;
     get1025(N);
     V("drillcur$") = 1.0;
@@ -3348,7 +3845,7 @@ static int dispatch(Nci *N)
         return 1;
     case 0x53:
         if (!comments_on_path(N)) return 0;
-        /* rd83 (bdrl_*): NOT DECODED beyond the field names in nci_fields.txt */
+        rd83(N, rc->prm);                          /* ReadLoop l.25088 */
         return 1;
     case 100: {
         double cflg = 0;
@@ -3593,22 +4090,7 @@ static int read_loop(Nci *N)
             }
             int op = 0; sscanf(rc->prm, "%d", &op);
             N->tool_op = op;                              /* rd999_tool_op (operation ID: NOT DECODED) */
-            /* CPostRunNciUtil::GetPosttypeToolOp @180126d10 (tail): op 0x12d..0x132 -> 4 (1 with param_2), < 0x3a,
-               100..200, 0x1a0, 0x1b7..0x1df -> 1 (mill), 0x3c..0x48, 0xc9..0xec -> 2 (lathe), 0x4a..0x53 -> 3, else 0.
-               Its callers switch the reader to the op's posttype (Mill-Turn / C-axis ops in a lathe NCI); that switch
-               is NOT DECODED. Ours (safety): a mill op in a lathe run stops the post instead of posting it as lathe. */
-            if (N->posttype == 2) {
-                unsigned u = (unsigned)op;
-                int pt = (u - 0x12dU < 6) ? 4 : (u < 0x3a || u - 100U < 0x65 || u == 0x1a0 || u - 0x1b7U < 0x29) ? 1
-                       : (u - 0x3cU < 0xd || u - 0xc9U < 0x24) ? 2 : (u - 0x4aU < 10) ? 3 : 0;
-                if (pt != 2 && pt != 0) {
-                    char w[200];
-                    snprintf(w, sizeof w, "NCI operation type %d (a mill / C-axis operation in a lathe program): the "
-                             "Mill-Turn switch of the post type per operation (GetPosttypeToolOp callers)", op);
-                    mp_rt_refuse(N->r, w);
-                    return 0;
-                }
-            }
+            /* the reader's post type follows the op from its 1011 (rd1011: GetPosttypeToolOp) */
         }
         if (rc->fl & RF_SKIP) { prb_read_continue(N, rc); continue; }   /* ReadContinue @1801017c0 */
         prb_section(N, rc);                               /* ProbeSectionProcess @1801014c0 */
@@ -3733,13 +4215,21 @@ int mp_run_nci(MpRun *r, FILE *nci)
     N->r = r;
     N->zidx = mp_var_find(r, "z$");
     N->next = -1; N->out_com = -1; N->out_end = -1; N->pend_com = -1; N->pend_par = -1; N->prev_grp = -1;
-    N->blk_rec = -1;
+    N->blk_rec = -1; N->lead = -1;
     N->pr.act394 = -1; N->pr.l80 = N->pr.l88 = -1; N->pr.p78 = -1;   /* +0x394 = -1 (BuildEnhancedToolTable) */
     N->rcc_save = -1;
-    N->posttype = r->env.product < 0 ? 0 : r->env.product;    /* InitReadLoop: CPostRunNciUtil::GetPosttypeToolOp - NOT DECODED */
+    N->posttype = r->env.product < 0 ? 0 : r->env.product;    /* (the product until InitReadLoop below) */
     r->nci = N;
     r->cmd_hook = nci_cmd_hook;
     read_all(N, nci);
+    /* InitReadLoop @180100210 (l.23426): process mode -2 (wire) -> 3, else GetPosttypeToolOp(0, 1, 1, 0): the class of the first 999's
+       op type (rd999_tool_op_ID; none: type 0 -> 1) */
+    if (N->posttype != 3) {
+        int op0 = 0;
+        for (int i = 0; i < N->nrec; i++) if (N->rec[i].g == 999) { sscanf(N->rec[i].prm, "%d", &op0); break; }
+        N->posttype = posttype_tool_op(op0, 1);
+    }
+    r->posttype = N->posttype;
     int ok = 0;
     /* Read1050NciHeader @180101600: the first record must be readable (rd1050 when it is a 1050) */
     if (N->nrec <= 1) goto done;
@@ -3770,11 +4260,13 @@ int mp_run_nci(MpRun *r, FILE *nci)
     build_tool_table(N);
     N->comm_mode = comment_in_postblock(r) ? 1 : 0;
     if (mp_run_override_md_cd) N->cd_loaded = mp_run_override_md_cd(r) == 1;
-    if (N->posttype != 3) set_mtolerance(N, r->env.metric > 0);   /* SetMtolerance(GetIsMetric) */
+    if (N->posttype != 3) set_mtolerance(N, r->is_metric != 0);   /* SetMtolerance(GetIsMetric) - +0xe6, the last 1016's met_tool$ after the
+                                                                    tool-table pre-read (else SetIsMetric's IsMetric) */
     /* CPostInitPreDefs::ReInitializeArgsFromMDandCD: runtime */
     /* OverrideInitializeFromPost @1801111d0 */
     V("param_read$") = N->cd_loaded ? 1.0 : 3.0;
-    /* pst_mode$ = GetMcamPostMode, ApplyControlDefaultTypeValue, SetNciArrayEnum: runtime / NOT DECODED */
+    V("pst_mode$") = (double)(short)r->env.post_mode;   /* l.15648: pst_mode$ = (int)GetMcamPostMode (mp.h MpEnv.post_mode) */
+    /* ApplyControlDefaultTypeValue, SetNciArrayEnum: runtime / NOT DECODED */
     if (!BC(r, "pprep$") && STATUS(r) == 6) goto done;
     /* OverrideInitializeFromPprep @180111290 */
     if (V("canceldc$") == 1.0) N->canceldc = 1;

@@ -55,7 +55,7 @@ static int post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsg
     MpEnv env; memset(&env, 0, sizeof env);
     time_t now = time(NULL); struct tm *lt = localtime(&now);   /* the posting time (mp_cli: the same) */
     env.day = lt->tm_mday; env.mon = lt->tm_mon + 1; env.year = lt->tm_year + 1900; env.hour = lt->tm_hour; env.min = lt->tm_min; env.sec = lt->tm_sec;
-    env.metric = q->metric; env.product = q->product; env.eol = q->eol;
+    env.metric = q->metric; env.product = q->product; env.eol = q->eol; env.post_mode = 2;   /* OpMgrPostX's post_mode (mp.h) */
     env.part_path = f->path; env.prm_ctx = (void *)f;
     env.nc_path = q->nc_path; env.pst_path = q->pst_path; env.nci_path = f->path;   /* mp_cli: nci_path = its input (the part) */
     MpRun *r = mp_run_new(p, &env, out, e2, sizeof e2);
@@ -69,6 +69,7 @@ static int post_part(const McamFile *f, const MpPostReq *q, FILE *out, int *nmsg
     }
     if (!ok) snprintf(err, errn, "the post stopped: %s", mp_run_error(r) ? mp_run_error(r) : "run error");
     else if (r->refused) { ok = 0; snprintf(err, errn, "%s is NOT DECODED in our post engine", r->refuse_msg); }
+    if (ok && q->warn && q->warnn) snprintf(q->warn, q->warnn, "%s", r->warn_msg);
     mp_run_free(r); mp_post_free(p);
     return ok;
 }

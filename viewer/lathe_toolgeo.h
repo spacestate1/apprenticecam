@@ -83,6 +83,10 @@ typedef struct {
     double center_part[2];                  /* GetToolCenter(IsMetric()) 0x18014ef40: the same in part units */
     uint8_t col_insert, col_holder;         /* LATHETOOLCLASS +0xb72 / +0xb73 (FUN_1801b8670) */
     int comp;                               /* CompStatus 0x18014dc90 (body +0x840, 0 -> 2) */
+    /* the classes after MakeGeo (have_cls = 1 once PositionGeo ran, even when MakeInsertnHolderTPEnts is then refused), as a LATHETOOL body:
+       LATHETOOLCLASS this+8 .. with the INSERTCLASS info (+8, 0x1f0 bytes) at body +0xa8 and the HOLDERCLASS info (+8, 0x150) at +0x318
+       (InfoPtr 0x1801501a0 / 0x180150190): what SetBNciInfo 0x180156570 reads (lathe_tool.c lt_bnci_records); hld_trim = HOLDERCLASS +0x71c */
+    int have_cls; uint8_t hld_trim; uint8_t cls[0xa48];
     char err[256];                          /* refusal reason (return 0) */
 } LtgTool;
 

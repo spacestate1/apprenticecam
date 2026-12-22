@@ -22,7 +22,7 @@ int *sh_used;                                            /* the arcs an op took 
 #define GRP_NAME "Drill Start Holes"                      /* mcmillres 2540 (0x9ec), FUN_1800936c0 l.98928 */
 
 static int op_is_drill(int c) { return ((unsigned)c < 0x3a && (0x380000010000004ull >> (c & 0x3f) & 1)) || c == 0x132; }   /* mccore @1800c5e80 */
-static int op_is_no_nci(int c) { return c == 0x68 || (unsigned)(c - 0x88) <= 2 || c == 0x51 || c == 0x67 || c == 0x8b; }      /* @1800c6930 + op_is_solid_ctrl @1800c7000 */
+int op_is_no_nci(int c) { return c == 0x68 || (unsigned)(c - 0x88) <= 2 || c == 0x51 || c == 0x67 || c == 0x8b; }      /* @1800c6930 + op_is_solid_ctrl @1800c7000 */
 /* an op's Mastercam opcode: a session op's from its type (mcam_save_opcode_for, what the save writes), else the stored one */
 static int sh_opcode(int i) {
     for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) { int st; int c = mcam_save_opcode_for(&camops[j]->p, &st); if (c) return c; }

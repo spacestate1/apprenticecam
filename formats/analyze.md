@@ -306,7 +306,7 @@ AnalyzeStart (F4) -> `az_start` (the pre-selection, else pick an entity, prompt 
 |---|---|---|
 | `az_fill` | entity -> dialog (slot 115); values "%.*f" with config 29003 places, trailing zeros cut | sec. 2 |
 | `az_apply` | dialog -> entity (slot 116) on kill-focus; the first changed field wins (line / arc rules), then refill | sec. 4, 6 |
-| `az_rewrite` | rewrites the entity as a new record (mod_del + new) in one mod transaction | sec. 2 |
+| `az_rewrite` | Mastercam rewrites the same record (FUN_180082f30 rewrite_ent, first.c:653-667; OK first.c:283-290 list_op_check_ent + mc_op_test_and_modify_entity): here a new record that takes the id and the users - the ops' chains and points, the solid features' chains (mod_pair; a second Apply mod_repair). Fixed 2026-12-21 (regen-f4): it was a plain mod_del + new, so an Extrude Cut on the edited circle failed with sld 288 at Regen and a Thread Mill kept the old diameter | sec. 2 |
 | `az_close(commit)` | OK / Esc commit (one undo step); Cancel / X restore the original | sec. 1 |
 | `az_step` | Previous / Next: commit, next list entry with wrap; hidden for one entity | sec. 5 |
 | `az_propagate` | level (and a changed colour) to the other listed entities | sec. 2 |

@@ -167,7 +167,8 @@ int Model::ival(const Node *n, const char *f) const {
 }
 
 bool parse(const Schema &s, const uint8_t *b, size_t len, Model &m, std::string &err) {   /* viewer/xt_mesh.c parse */
-    m.s = &s;
+    m.s = &s; m.blob = b; m.blob_n = len;
+    if (!b || !len) { err = "no XT header"; return false; }   /* a solid without XT bytes (FUZZ-F12: Analyze of such a solid; memmem(NULL) is UB): the message memmem gave */
     const uint8_t *h = (const uint8_t *)memmem(b, len, "END_OF_HEADER", 13);
     if (!h) { err = "no XT header"; return false; }
     const uint8_t *q = (const uint8_t *)memchr(h, '\n', b + len - h);
@@ -219,6 +220,7 @@ namespace {
 /* the state of the body being built, one per thread: scene.c translates several solids at once (LOAD-1b, occt_mesh_xt_warm) */
 thread_local std::set<const Geom_Surface *> g_xtfix_surfs;   /* xtfix: surfaces of the new types (CONE ... BLENDED_EDGE) of the body being built */
 thread_local bool g_timed_out = false;                        /* xtfix: Ctx::tick ran out of time */
+thread_local bool g_cancelled = false;                        /* FUZZ-F8: Ctx::tick saw abort_hook */
 bool g_prof = getenv("XTOCC_PROF") != nullptr;   /* xtfix2: profiling of Ctx::foot (testing) */
 thread_local std::map<std::string, std::pair<long, double>> g_prof_t;
 
@@ -545,7 +547,9 @@ struct Ctx {
     std::chrono::steady_clock::time_point t_start = std::chrono::steady_clock::now();
     double time_limit = getenv("XTOCC_TIME_LIMIT") ? atof(getenv("XTOCC_TIME_LIMIT")) : 120;
     struct TimeLimit {};
-    void tick() { if (g_timed_out || std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count() > time_limit) { g_timed_out = true; throw TimeLimit(); } }
+    void tick() {
+        if (g_cancelled || (abort_hook && abort_hook())) { g_cancelled = true; throw TimeLimit(); }   /* FUZZ-F8: Cancel */
+        if (g_timed_out || std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count() > time_limit) { g_timed_out = true; throw TimeLimit(); } }
     void dev(const std::string &k, double d) { auto &x = r.accuracy[k]; x.n++; if (d > x.max) x.max = d; }
     void refuse(int idx, const std::string &why) {
         if (failed.insert(idx).second) r.unmapped.push_back(std::string(m.tname(m.node(idx))) + " " + std::to_string(idx) + ": " + why);
@@ -1477,11 +1481,37 @@ Handle(Geom2d_Curve) pcurve(const Handle(Geom_Curve) &gc, const Handle(Geom_Surf
 }  // namespace
 
 static bool build_impl(const Model &m, double S, Result &r);
-bool build(const Model &m, double S, Result &r) {
-    g_timed_out = false;
+int (*run_hook)(void (*fn)(void *), void *ctx);
+int (*abort_hook)(void);
+void (*progress_hook)(double);
+static bool build_here(const Model &m, double S, Result &r);
+static thread_local bool t_last_cancelled;
+bool last_cancelled() { return t_last_cancelled; }
+static bool build_run(const Model &m, double S, Result &r);
+bool build(const Model &m, double S, Result &r) { bool ok = build_run(m, S, r); t_last_cancelled = r.cancelled; return ok; }
+static bool build_run(const Model &m, double S, Result &r) {
+    if (run_hook && m.s && m.blob && m.blob_n) {
+        /* FUZZ-F8: on the app's worker; everything it reads is its own copy, everything it makes its own Result */
+        struct Job { Schema sc; std::vector<uint8_t> xb; double S; Result res; bool ok = false, ran = false; } j;
+        j.sc = *m.s; j.xb.assign(m.blob, m.blob + m.blob_n); j.S = S; j.res.check = r.check;
+        auto fn = [](void *p) {
+            Job &x = *(Job *)p; x.ran = true; Model m2; std::string e;
+            if (!parse(x.sc, x.xb.data(), x.xb.size(), m2, e)) { x.res.error = "XT: " + e; x.ok = false; return; }
+            x.ok = build_here(m2, x.S, x.res);
+        };
+        if (run_hook(fn, &j)) {
+            if (!j.ran) { r.error = "cancelled"; r.cancelled = true; return false; }   /* not run: the action was cancelled already */
+            r = std::move(j.res); return j.ok;
+        }
+    }
+    return build_here(m, S, r);
+}
+static bool build_here(const Model &m, double S, Result &r) {
+    g_timed_out = false; g_cancelled = false;
     bool ok = false;
     try { ok = build_impl(m, S, r); } catch (Standard_Failure &e) { ok = false; if (r.error.empty()) r.error = std::string("OCCT exception: ") + (e.DynamicType() ? e.DynamicType()->Name() : "") + " " + (e.GetMessageString() ? e.GetMessageString() : ""); } catch (...) { ok = false; if (r.error.empty()) r.error = "OCCT exception"; }
     if (g_prof) for (auto &kv : g_prof_t) fprintf(stderr, "prof %-60s calls %8ld  %.2f s\n", kv.first.c_str(), kv.second.first, kv.second.second);
+    if (g_cancelled) { r.error = "cancelled"; r.cancelled = true; r.shape.Nullify(); return false; }
     if (g_timed_out) {
         r.error = "time limit exceeded fitting the blend / intersection geometry (XTOCC_TIME_LIMIT, default 120 s)";
         r.shape.Nullify(); return false;
@@ -1581,7 +1611,8 @@ static bool build_impl(const Model &m, double S, Result &r) {
         if (!sn) { r.error = "face without surface"; return false; }
         if (ssense.count(si)) continue;
         Handle(Geom_Surface) g;
-        try { g = c.surface(si); } catch (...) { g.Nullify(); c.refuse(si, "OCCT exception"); }
+        if (g_cancelled) return false;
+        try { c.tick(); g = c.surface(si); } catch (...) { g.Nullify(); c.refuse(si, "OCCT exception"); }
         if (g.IsNull()) { ssense[si] = 1; continue; }
         if (c.newsurf) g_new_types = true;
         ssense[si] = m.chr(sn, "sense") == '-' ? -1 : 1;
@@ -1592,11 +1623,14 @@ static bool build_impl(const Model &m, double S, Result &r) {
     /* edges */
     g_sp_pc = &c.sp_pc; g_fin_pc = &c.fin_pc; g_fin_vt = &c.fin_vt;
     std::vector<int> edges;
+    const int nedges = r.counts.count("EDGE") ? r.counts["EDGE"] : 0;
     for (size_t i = 0; i < m.by_idx.size(); i++)
         if (m.by_idx[i].p && m.is(&m.by_idx[i], "EDGE")) {
             edges.push_back((int)i);
+            if (progress_hook && nedges > 0) progress_hook(0.9 * (double)edges.size() / nedges);   /* FUZZ-F8: the edges (the fits) are the long part */
             bool ok = false;
-            try { ok = c.make_edge((int)i); } catch (...) { r.error = "edge " + std::to_string(i) + ": OCCT exception"; }
+            try { c.tick(); ok = c.make_edge((int)i); } catch (...) { r.error = "edge " + std::to_string(i) + ": OCCT exception"; }
+            if (g_cancelled) return false;
             if (!ok && !r.error.empty()) return false;
         }
     if (c.newsurf) g_new_types = true;

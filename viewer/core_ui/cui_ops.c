@@ -286,6 +286,16 @@ void heights_from_default_op(CamParams *p, int type, int metric, double cz) {
 /* the same from any op record InitOperation starts the new op from (BASE, N bytes, opcode OPCODE): the defaults file's op
    (heights_from_default_op) or, config 17028 = y, list_op_get_prev's op (DT-1, prev_op_copy below) - its heights at the new op's
    chain Z CZ, after the machine group's modal override (l.2086-2122 run on both paths: LAB_180048cda) */
+/* get_chain_depth_op (mccore 0x18089eb70, decomp/mccore_chain_depth_op.c), which the chaining commands run on the new op right
+   after its chains are picked - ctour_toolpaths (decomp/mcmill_ctour.c l.550), face_assoc, pock_assoc, slotmill, the 2D High
+   Speed / Blend chainers FUN_1801ba400 / FUN_1801ba4c0 / FUN_1802cddc0 (decomp/mcmill_all.c l.102541, 317187, 368461, 306322,
+   306350, 488680): an ABSOLUTE depth (op +0x140 = record 0x1a8 off) becomes the chain's Z (op +0x138 = the first chain's start
+   in op coordinates), and an absolute top of stock (op +0x288 = record 0x2f0 off) is raised to calc_top_of_stock's value
+   (the stock's top; no stock: the chain's Z) when that is higher. Before (ours, video-7V3VMkKbsn8): the record's absolute
+   depth was kept - Mastercam 2020's tutorial shows Depth -0.02 Absolute for a chain at Z -0.02. hf_gcdo: set by the callers
+   for those op types with chains */
+static int hf_gcdo;
+static int gcdo_type(int t) { return (t == CAM_CONTOUR || t == CAM_POCKET || t == CAM_FACE || t == CAM_SLOT || t == CAM_DYNAMIC || t == CAM_AREA || t == CAM_DYNCONTOUR || t == CAM_PEEL || t == CAM_BLENDMILL); }
 void heights_from_record(CamParams *p, int type, int opcode, const uint8_t *base, uint32_t n, double cz) {
     { static const uint8_t z[0x300]; pp_tp_record(z, sizeof z); }   /* Tool page switches: off unless the record has them */
     {
@@ -305,7 +315,8 @@ void heights_from_record(CamParams *p, int type, int opcode, const uint8_t *base
            absolute top of stock (op +0x288 = record 0x2f0 off) takes calc_top_of_stock = the machine group stock's top
            when stock_ok (cui_stock.c stock_top) */
         else if (F.nops == 0) { double zs; if (stock_top(&zs)) top = zs; }
-        double fin = (r[0x1a8] ? cz : 0) + RD(0x1a0);
+        if (hf_gcdo && !r[0x2f0]) { double zs; if (!stock_top(&zs)) zs = cz; if (zs > top) top = zs; }   /* get_chain_depth_op (above) */
+        double fin = (r[0x1a8] ? cz : 0) + (hf_gcdo && !r[0x1a8] ? cz : RD(0x1a0));
         /* floor stock op +0x820 (record 0x888); Facing (opcode 0x66) takes the mccore global DAT_181378c50 (uninitialised .data, never written: 0; cam_fileop.c params_from_record)
            instead; below tol the opcode's own offset is subtracted when its flag is set (op offsets of the switch) */
         double fstock = o->opcode == 0x66 ? 0 : RD(0x888);
@@ -340,15 +351,17 @@ void pp_seed_heights(void) {
     const Chain *c0 = pending.nchains ? &pending.chains[0] : NULL;
     if (cam_mode == CAM_DYNAMIC || cam_mode == CAM_AREA || cam_mode == CAM_DYNCONTOUR) {
         c0 = NULL; for (int i = 0; i < pending.nchains && !c0; i++) if (!pending.chains[i].avoid && pending.chains[i].role == 0) c0 = &pending.chains[i]; }
-    if (c0 && c0->n) { const Ent *e0 = &F.ents[c0->ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+    if (c0 && c0->n) { cz = chain_depth_pt(c0)->z; }
     else if (cam_mode == CAM_FACE && stock_facing_box(fbox, &ftop)) cz = ftop;   /* make_facing_pock_bound: the boundary at the stock's top (cui_stock.c) */
     else if (pending.nholes) cz = pending.holes[0].z;   /* TAP-2: the first point's own Z (was: the Z of the first wireframe point / arc
                                                          at its X / Y - the same for a wireframe pick; a solid pick has no entity) */
     pp_hf_op(&pending);                                  /* this program's convention, unless the default op gives its flags */
+    hf_gcdo = c0 && c0->n && gcdo_type(cam_mode);      /* get_chain_depth_op after the chaining (heights_from_record) */
     if (pc_on) {                                         /* DT-1: the copied op's record (prev_op_copy) - e.g. again after 2D HST's Chain Options */
         heights_from_record(&pending.p, cam_mode, pc_oc, pc_rec, pc_recn, cz);
         for (int j = 0; pc_sop && j < ncamops; j++) if (camops[j] == pc_sop || camops[j]->edit == pc_sop) { pp_tp_op(pc_sop); break; }
     } else heights_from_default_op(&pending.p, cam_mode, mcam_is_metric(&F), cz);
+    hf_gcdo = 0;
 }
 /* a new op's parameters from the defaults (InitOperation): cam_defaults + the active planes, the Linking / Tool page flags and heights
    from the Mill_MM / Mill_Inch defaults op at the chain's Z, the contour variant, Facing's stock boundary. Reads the pending op's
@@ -434,7 +447,7 @@ void open_params(void) {
         memcpy(pending.chains[i].ent, cchains[i].ent, cchains[i].n * sizeof(int)); memcpy(pending.chains[i].rev, cchains[i].rev, cchains[i].n * sizeof(int));
     }
     pending.nchains = ncchains;
-    pending.holes = malloc((ncholes ? ncholes : 1) * sizeof(Hole)); memcpy(pending.holes, choles, ncholes * sizeof(Hole)); pending.nholes = ncholes;
+    pending.holes = malloc((ncholes ? ncholes : 1) * sizeof(Hole)); if (ncholes) memcpy(pending.holes, choles, ncholes * sizeof(Hole)); pending.nholes = ncholes;
     mg_first_op();                                       /* InitOperation's SetDefaultOperationGroup -> OMgetActiveGroup(1): the first toolpath of a part
                                                             without a machine group makes the mill group (cui_grpprops.c, formats/machine_group.md) */
     pp_seed_params();
@@ -448,7 +461,9 @@ void open_params(void) {
         }
         if (copied) pp_seed_variant();
     }
-    if (pending.p.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;   /* tp_pt_mgr on OK: op +0x1202 = DAT_1804f1810 (l.82611) */
+    if (pending.p.type == CAM_DRILL) dsub_apply(&pending.p);   /* TMUI-5: Subprograms... (cui_drillchg.c) */
+    if (pending.p.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;   /* tp_pt_mgr on OK: op +0x1202 = DAT_1804f1810 (l.82946-82949, op_is_drill) */
+    else pt_sort_to_op(&pending.p);                  /* the other point ops: the field the Sorting dialog wrote (cui_chain.c, TMUI-1) */
     if (copied) {   /* the copied op's tool (InitOperation l.2124-2127: its slot in the part), else rule 3 (l.2172+; not in a router group);
                        rules 1 and 2 need default_ops_get (local_d7c3), which this path does not call */
         int need_mill, need_drill, st, oc = mcam_opcode_for(&pending.p, &st);
@@ -479,6 +494,7 @@ void open_params(void) {
     }
     pending.nref = 0; pending.nrface = 0;               /* 3D ops: their references come from the msurf flow (cui_chain.c ms_to_dialog) */
     if (script_newop_tool >= 0 && script_newop_tool < F.ntools) { tool_choice = script_newop_tool; fs_from_source(&pending.p, &F.tools[script_newop_tool]); script_newop_tool = -1; }   /* ours (tests) */
+    ncn_apply(&pending.p);                               /* op +0x170: init_operation_nci_path's name (cui_ncname.c ncn_begin) */
     pending.name[0] = 0;   /* the comment (op +6) of a new op is empty: InitOperation clears it (formats/contour_3d_tabcutoff.md), every
                               op of Mill_MM.mcam-defaults has none. Before L-7 (2026-11-16) ours named it "<type> <n>" */
     show_params = 1; pp_ok_forget(); tp_list_open();   /* a new op: OK always generates; the Tool page made again */
@@ -512,6 +528,54 @@ int pp_reload_defaults(void) {
     else { pending.p.tool_num = old.tool_num; pending.p.tool_dia = old.tool_dia; pending.p.tool_type = old.tool_type; }   /* a custom tool (gen_begin registers it) */
     if (old.type == CAM_CONTOUR) pending.p.contour_type = old.contour_type;
     pp_ok_forget();                                      /* the replaced op is regenerated at OK (Mastercam: a new, dirty op) */
+    return 1;
+}
+
+/* TMUI-4: the point-based Toolpath Type page's type list (HSTPtBasedPage, mcmillres 2800): a new type -> CheckForType FUN_180186950
+   (vtable +0x418: dialog +0x20f4 = the opcode) -> TreeStyleDlgBase::UpdateTree (mccore 0x18090a790) -> ChangeOperationType (mccore
+   0x180909ab0) for any opcode but 0x84 / 0x86: the NC prompt off (DAT_181377450 = 0, OpMgrFileNamingRules kept), init_operation(new op,
+   opcode, 1, &ok) = InitOperation(op, opcode, planes 1, 1, -1, read defaults 0, ok) - the new op as any new op of the type: the previous
+   op of the opcode with config 17028 = y (DT-1, prev_op_copy) else the defaults file's op (pp_seed_params) -; the old op's tool put on it
+   (TlToolSystem vtable +0x30 lookup of old op +0x544, found -> vtable +0x118; else list_op_copy(old, new, 3)), its geometry
+   (list_op_copy(old, new, 4): the points / arcs), and then the new op takes the old op's id (op +0), its tool info block op +0x2e0..+0x568
+   (record 0x348..0x5d0: tool number / diameter / type, feed 0x378, plunge 0x380, retract 0x388, spindle 0x390, coolant 0x398), its holder
+   block (op +0x1198..+0x11ac) and its NC name (op +0x170); bnci_delete_section (no toolpath), the old op removed, the new one in its place
+   (list_op_move); the pages made again but the type page (slot 1). Ours: pending.p re-seeded as open_params seeds a new op, the tool kept
+   (tool_choice) with the old op's tool-block fields, the holes kept; the tree fresh, the page kept, OK regenerates.
+   Point as the new type: the points rapids (below). Not decoded: op_geom_compatible (list_op_copy case 4's check, mccore, no decompile) - taken
+   as compatible for these five types (the page lists them all). An op with a stored Mastercam record (file_op_id > 0) keeps its id; its save (mcam_saveops.c, TMUI-5 retype) starts from the new type's
+   base and takes the old record's place, tool info block, holder block and NC name. */
+int pp_change_type(int newtype) {
+    CamParams old = pending.p;
+    if (!show_params || newtype == old.type) return 0;
+    OpHFlags hf0 = pp_hf; const uint8_t *rec0 = pp_rec; uint32_t recn0 = pp_rec_n; int mode0 = cam_mode;
+    cam_mode = newtype;
+    pending.p.type = newtype;
+    pc_on = 0;
+    pp_seed_params();
+    int prev_tool = -1, copied; char why[300] = "";
+    copied = prev_op_copy(&prev_tool, why, sizeof why);
+    if (copied < 0) {
+        pending.p = old; pp_hf = hf0; pp_rec = rec0; pp_rec_n = recn0; cam_mode = mode0; pc_on = 0;
+        snprintf(cam_msg, sizeof cam_msg, "The new operation copies the previous one of its type (config 17028 = y), which cannot be read here: %s", why);
+        return 0;
+    }
+    if (copied) pp_seed_variant(); else pending.p.src_op_id = 0;   /* (a copy's record is of the old type: the defaults op of the new one) */
+    pending.p.file_op_id = old.file_op_id; pending.p.op_seq = old.op_seq;   /* the old op's id */
+    pending.p.tool_num = old.tool_num; pending.p.tool_dia = old.tool_dia; pending.p.tool_type = old.tool_type;   /* the tool info block */
+    pending.p.corner_r = old.corner_r; pending.p.flute_len = old.flute_len; pending.p.tip_angle = old.tip_angle; pending.p.tip_dia = old.tip_dia;
+    pending.p.feed = old.feed; pending.p.plunge_feed = old.plunge_feed; pending.p.mc_rrate = old.mc_rrate; pending.p.rpm = old.rpm; pending.p.coolant = old.coolant;
+    /* TMUI-5, Point as the new type: list_op_copy(old, new, 4) (mccore 0x1800b8700, decomp/align/core_oplist.c l.1934-2256) leaves a point TP's
+       +0xd8 as the Drill Point Selection made it - init_tp_ent's -1e38 (mccore 0x18004d5a0, decomp/mccore_tptools.c l.171; the selection's store,
+       mcmill l.78017 / 78057 / 78162, writes no motion code) - and bnci_point_toolpath (@1801a6d90, l.294036) takes (int)+0xd8 & 0xffff as the
+       G code: -1e38 -> 0x80000000 -> 0, a rapid. The 'C' diameter (+0xb8) and the depth (+0xe0) are not read there. So every point a rapid
+       (Hole.mode 0); a Point op's own points keep their codes into the other types (only the point is read) */
+    if (newtype == CAM_POINT && old.type != CAM_POINT) for (int i = 0; i < pending.nholes; i++) pending.holes[i].mode = 0;
+    for (int q = 0; q < PG_N; q++) pp_tstate[q] = pg_has(&pending.p, q) && pp_disabled(&pending.p, q) ? 2 : 0;   /* the pages made again (pp_frame's fresh tree) */
+    pp_tstate[PG_TYPE] = 1;                              /* SetPageDataChanged(1) */
+    pp_tree_fresh = 0; pp_mp_pic = 0;
+    pp_ok_forget();
+    cam_msg[0] = 0;
     return 1;
 }
 
@@ -755,6 +819,7 @@ static int pp_ok_quick_s(void) {
    closes the dialog writes it to the op (op_set_comment: the record's 0x6e, the project's OPCOMMENT line, the tree). A computed op takes
    pending.name itself */
 int pp_ok_quick(void) {
+    pf_tlk_mapop();                                      /* TMUI-4: ToolpathDlg::OnOK -> OnKillActive_Page(s_ActivePage) / OnOK_Pages -> the Thread Mill Linking page's MapToOp UpdateData */
     char nm[sizeof pending.name], was[sizeof pending.name]; memcpy(nm, pending.name, sizeof nm); memcpy(was, pp_open.name, sizeof was);
     int i = -1;
     if (pp_open.ok && strcmp(nm, was)) {
@@ -810,7 +875,7 @@ int gen_begin(CamOp *job) {
     pf_apply(&pending.p);                                /* ... and the template pages' edited record fields (cui_opdlg.c) */
     *job = pending;
     job->chains = gen_dup_chains(pending.chains, pending.nchains);
-    job->holes = malloc((pending.nholes ? pending.nholes : 1) * sizeof(Hole)); memcpy(job->holes, pending.holes, pending.nholes * sizeof(Hole));
+    job->holes = malloc((pending.nholes ? pending.nholes : 1) * sizeof(Hole)); if (pending.nholes) memcpy(job->holes, pending.holes, pending.nholes * sizeof(Hole));   /* FUZZ-F17: NULL with 0 */
     job->m = NULL; job->nm = 0;
     return 1;
 }
@@ -855,7 +920,7 @@ int cui_prev_ops(const McamFile *f, const CamOp *op, CamPrevOp **out, int *n) {
      with the op and the reason. Not for the all-passes-failed case, whose message is 2388 above. */
 int gen_report_quiet;                                   /* pv_commit: the preview already reported this computation */
 /* the op's error without the op's name in front when the label before it is that name already ("Lathe Face: Lathe Face: ...") */
-static const char *gen_err(const CamOp *op) {
+const char *gen_err(const CamOp *op) {
     const char *l = cam_op_label(op), *e = op->error; size_t k = strlen(l);
     return k && !strncmp(e, l, k) && e[k] == ':' ? e + k + 1 + strspn(e + k + 1, " ") : e;
 }
@@ -865,6 +930,23 @@ void gen_report(const CamOp *op, int ok) {
     if (!ok && !(op->ccomp_fail && !strcmp(op->error, "Cutter compensation not successful")))
         cui_message("apprenticeCAM", "apprenticeCAM: %s was not generated: %s", cam_op_label(op), op->error[0] ? gen_err(op) : "(no reason given)");
 }
+/* TMUI-6: the points of op ID for a subprogram drill op (cam2d.c gen_drill; tp_get_all's expansion of the kind 0x17 references): an op made here
+   (or its pending edit), else the part's TP records (cam_op_from_file) */
+static int cui_op_points(const McamFile *f, int32_t id, Hole **out, int *n, int *type) {
+    (void)f; *out = NULL; *n = 0; *type = -1;
+    for (int i = 0; i < F.nops; i++) if (F.ops[i].id == id) {
+        int c = cui_ops_cam_of(i); const CamOp *src = c >= 0 ? camops[c] : op_dirty_edit(i);
+        if (src) { *type = src->p.type; *n = src->nholes; *out = malloc(sizeof **out * (size_t)(src->nholes + 1)); memcpy(*out, src->holes, sizeof **out * (size_t)src->nholes); return 1; }
+        CamOp *tmp = calloc(1, sizeof *tmp); char err[200];   /* on the heap: a CamOp is large */
+        if (!tmp || !cam_op_from_file(&F, i, tmp, err, sizeof err)) { free(tmp); return 0; }
+        *type = tmp->p.type; *n = tmp->nholes; *out = tmp->holes; tmp->holes = NULL;
+        for (int ci = 0; ci < tmp->nchains; ci++) cam_chain_free(&tmp->chains[ci]);
+        free(tmp->chains); free(tmp->m); free(tmp);
+        return 1;
+    }
+    return 0;
+}
+__attribute__((constructor)) static void cui_op_points_init(void) { cam_set_op_points_fn(cui_op_points); }
 int gen_run(CamOp *job) { cam_set_prev_ops_fn(cui_prev_ops); return cam_generate(&F, job); }
 void gen_end(CamOp *job, int ok, int cancelled) {
     if (cancelled && gen_cancellable) { gen_free_parts(job); memcpy(&pending.p, &gen_before, sizeof gen_before); ms_gen_end(0, 1); return; }   /* the op as before OK */
@@ -947,6 +1029,9 @@ void gen_commit(void) {
    control says otherwise (P3); mill, router and (LATHE-POST-1) lathe machines; wire: P4. ONLY = dialog 977's "Do not regenerate" mask (cui_dirty.c;
    NULL = every op). */
 static int nc_target(char *out, size_t outn, const char *suffix);
+static void post_ops_mp_groups(const unsigned char *only);
+static void post_ops_lcnc(const unsigned char *only, int gn);
+static const unsigned char *s_lcnc_mat_from;               /* POST-MG3: set while post_ops posts the groups one by one */
 static void post_ops_mp(const unsigned char *only) {
     #define MP_REFUSE(...) do { message("Post", __VA_ARGS__); return; } while (0)
     if (!F.mach_ok || !F.mach_post[0])
@@ -982,17 +1067,17 @@ static void post_ops_mp(const unsigned char *only) {
     char dir[1100]; int dl = path_dirlen(F.path); snprintf(dir, sizeof dir, "%.*s", dl, F.path);   /* "" = the current folder */
     int *grp = malloc(sizeof(int) * (size_t)(F.nops + 1)), *ops = malloc(sizeof(int) * (size_t)(F.nops + 1)), ng = 0;
     for (int i = 0; i < F.nops; i++) grp[i] = -1;
-    char names[600] = ""; int nposted = 0, nmsg_all = 0, stage1 = 0; char last_all[300] = "";
+    char names[600] = ""; int nposted = 0, nmsg_all = 0, stage1 = 0; char last_all[300] = "", warn_all[480] = "";
     for (int i = 0; i < F.nops; i++) {
         const Op *o = &v.G.ops[i];
         if (only && i < 1024 && !only[i]) continue;      /* 977 "Do not regenerate" */
         if (grp[i] >= 0 || !o->raw || o->raw_n <= 0x1d8 + 0x104 || o->raw[0x150]) continue;
-        char ni[0x106]; memcpy(ni, o->raw + 0x1d8, 0x104); ni[0x104] = 0;
+        char ni[0x420]; ncn_rebase_op(o->raw, o->raw_n, ni, sizeof ni);   /* TMUI-6: FUN_1802a8ce0's rewrite at open (cui_ncname.c) */
         int nop = 0;
         for (int k = i; k < F.nops; k++) {
-            const Op *q = &v.G.ops[k]; char nk[0x106];
+            const Op *q = &v.G.ops[k]; char nk[0x420];
             if (!q->raw || q->raw_n <= 0x1d8 + 0x104 || q->raw[0x150] || grp[k] >= 0 || (only && k < 1024 && !only[k])) continue;
-            memcpy(nk, q->raw + 0x1d8, 0x104); nk[0x104] = 0;
+            ncn_rebase_op(q->raw, q->raw_n, nk, sizeof nk);
             if (strcasecmp(ni, nk)) continue;
             grp[k] = ng; ops[nop++] = k;
         }
@@ -1003,15 +1088,17 @@ static void post_ops_mp(const unsigned char *only) {
                snprintf(out, sizeof out, "%s%s%s-mcamui.nc", dir, dir[0] ? "/" : "", base); }
         if (!nc_target(out, sizeof out, sfx[0] ? sfx : ".nc")) continue;   /* N1: Cancel skips this program, no message */
         snprintf(tmp, sizeof tmp, "%s.tmp", out);   /* the previous program is replaced only by a complete one */
-        FILE *fo = fopen(tmp, "wb");                 /* binary: the post's line ends (MpEnv.eol) */
+        FILE *fo = fopen(tmp, "w+b");                /* binary: the post's line ends (MpEnv.eol); update: a post may read its NC file back (mp_out.c) */
         if (!fo) { message("Post", "Not posted: cannot write %s", tmp); break; }
-        MpPostReq q = { pst, out, "\n", tp_metric(), F.mach_type == 3 ? 1 : F.mach_type == 2 ? 2 : 0, ops, nop, recs[0] ? recs : NULL };   /* IsMetric() (tp_metric); product: router 1, lathe 2 (posttype 2: the lathe NCI tables of mcpost's readers) */
+        char pwarn[400] = "";
+        MpPostReq q = { pst, out, "\n", tp_metric(), F.mach_type == 3 ? 1 : F.mach_type == 2 ? 2 : 0, ops, nop, recs[0] ? recs : NULL, pwarn, sizeof pwarn };   /* IsMetric() (tp_metric); product: router 1, lathe 2 (posttype 2: the lathe NCI tables of mcpost's readers) */
         char perr[600] = "", last[300] = ""; int nmsg = 0;
         int okw = mp_post_part(&v.G, &q, fo, &nmsg, last, sizeof last, perr, sizeof perr);
         int wfail = fflush(fo) != 0 || file_sync(fo) != 0; if (fclose(fo) != 0) wfail = 1;
         if (!okw) { remove(tmp); message("Post", "Not posted (%s): %s%s", path_base(out), perr, perr[0] && perr[strlen(perr) - 1] == '.' ? "" : "."); break; }
         if (wfail || file_replace(tmp, out) != 0) { remove(tmp); message("Post", "Writing %s failed: %s", out, strerror(errno)); break; }
         nposted += nop; nmsg_all += nmsg; if (last[0]) snprintf(last_all, sizeof last_all, "%s", last);
+        if (pwarn[0] && !warn_all[0]) snprintf(warn_all, sizeof warn_all, "%s (%s)", pwarn, path_base(out));   /* POST-ROT1 */
         size_t L = strlen(names); snprintf(names + L, sizeof names - L, "%s%s", L ? ", " : "", out);
         /* mcmill CBatch::PostSelOps FUN_180023500: ProbeThunk CheckForProbeInfo(NC) -> RunPostProcessDlg(NC), after each file and before the
            editor opens (formats/probe_posttool.md 1; PRB-8) */
@@ -1024,6 +1111,7 @@ static void post_ops_mp(const unsigned char *only) {
     if (names[0]) {
         if (nmsg_all) snprintf(cam_msg, sizeof cam_msg, "posted %d operation(s) to %s (Mastercam post %s; %d post message(s), last: %.120s)", nposted, names, pn, nmsg_all, last_all);
         else snprintf(cam_msg, sizeof cam_msg, "posted %d operation(s) to %s (Mastercam post %s)", nposted, names, pn);
+        if (warn_all[0]) cui_message("Post", "Warning: %s.", warn_all);   /* user decision POST-ROT1: posted with this warning */
         if (stage1) snprintf(cam_msg, sizeof cam_msg, "NOT READY TO RUN: the probing is still in comments and needs Renishaw's post processor. Next: the Probing Post Tool in your own Mastercam, browse to this file, Process (not tested with Mastercam yet). Posted %d operation(s) to %s", nposted, names);
     }
     nciw_view_free(&v);
@@ -1045,12 +1133,44 @@ static int nc_target(char *out, size_t outn, const char *suffix) {
     if (!cui_hooks.ask_save_path) return cui_script_yes;  /* tests: the default name accepted (askyes:0 = Cancel) */
     return cui_hooks.ask_save_path(out, outn, suffix);
 }
+/* CBatch::PostSelectedOperations (FUN_180023fa0, decomp/mcmill_all.c l.26100-26330): the machine groups of the selected ops (in the order of
+   their first op, l.58-88 of the function: OMgetOpMachineGroup), then for each: OMmoveInsertItemIntoMachineGroup (the group made the active one)
+   and its ops posted with its machine (OMgetGrpMachine -> PostProcFile, its control's NC settings) - one program per group (user decision
+   POST-MG1). Ours: mg_switch makes the group active (cui_grpprops.c, as the Toolpaths manager's click); the group the part was in is made
+   active again at the end (the function's saved insert location, l.47 / l.91-92). A group's refusal stops the rest. */
+static int post_groups(const unsigned char *only, int32_t g[64]) {   /* the machine groups of the ops to post, in the order of their first op */
+    int ng = 0;
+    for (int i = 0; i < F.nops && i < 1024; i++) {
+        if (only && !only[i]) continue;
+        int32_t m = cui_mg_op_machine(i); if (!m) continue;
+        int k = 0; while (k < ng && g[k] != m) k++;
+        if (k == ng && ng < 64) g[ng++] = m;
+    }
+    return ng;
+}
+static void post_ops_mp_groups(const unsigned char *only) {
+    int32_t g[64]; int ng = post_groups(only, g);
+    if (ng <= 1) { post_ops_mp(only); return; }
+    int32_t home = F.grp_id; char msgs[sizeof cam_msg] = "";
+    unsigned char m[1024];
+    for (int k = 0; k < ng; k++) {
+        if (g[k] != F.grp_id && (!mg_switch(g[k], 0) || F.grp_id != g[k])) { snprintf(cam_msg, sizeof cam_msg, "not posted: machine group %d could not be made the active one", (int)g[k]); break; }
+        memset(m, 0, sizeof m);
+        for (int i = 0; i < F.nops && i < 1024; i++) m[i] = (!only || only[i]) && cui_mg_op_machine(i) == g[k];
+        cam_msg[0] = 0;
+        post_ops_mp(m);
+        if (strncmp(cam_msg, "posted", 6)) break;          /* refused / cancelled: its message stays */
+        size_t L = strlen(msgs); snprintf(msgs + L, sizeof msgs - L, "%s%s", L ? "; " : "", cam_msg);
+        if (k == ng - 1) snprintf(cam_msg, sizeof cam_msg, "%s", msgs);
+    }
+    if (F.grp_id != home) mg_switch(home, 0);
+}
 void post_ops(void) {
     if (!F.nops) { snprintf(cam_msg, sizeof cam_msg, "nothing to post: the part has no operations"); return; }
     /* COpMgrTree::PostSelected -> DirtyOperationWarning (dialog 977, cui_dirty.c): a dirty op holds the post until it is answered */
     if (dop_check(DOP_POST)) return;
     unsigned char only_m[1024]; const unsigned char *only = dop_post_only(only_m);   /* 977 "Do not regenerate": ops without a toolpath left out */
-    if (F.grp_mppost) { post_ops_mp(only); return; }    /* the Mastercam post (ours, P2): its own NC files (Q24) */
+    if (F.grp_mppost) { post_ops_mp_groups(only); return; }   /* the Mastercam post (ours, P2): its own NC files (Q24), each machine group with its own (MG1) */
     /* ours: a Transform Rotate by Tool plane computed here is not posted as if it were in the source's plane (cui_xformop.c xfop_post_unsafe;
        with Assign new it is posted, XF-ROT 2026-12-12) */
     for (int i = 0; i < F.nops; i++) if ((!only || only[i]) && xfop_post_unsafe(i)) {
@@ -1058,19 +1178,44 @@ void post_ops(void) {
             snprintf(cam_msg, sizeof cam_msg, "not posted: operation %d (Transform Rotate by Tool plane)", i + 1); return; }
         cui_message("Post", "Warning: operation %d is a Transform Rotate with Method \"Tool plane\". Each copy is in its own rotated tool plane and the LinuxCNC post does not turn the machine: check the program, the copies can all be in the same place.", i + 1);
     }
-    char out[1100], base[256];
+    /* user decision POST-MG3: one NC file per machine group, each posted with its group active (as post_ops_mp_groups / CBatch::
+       PostSelectedOperations); a part with one group is posted as before. Ours: the file of group N (its place among the groups posted)
+       is "<part> - <machine group name>.nc" (user decision POST-MG4, an approved deviation) */
+    int32_t g[64]; int ng = post_groups(only, g);
+    if (ng <= 1) { post_ops_lcnc(only, 0); return; }
+    int32_t home = F.grp_id; char msgs[sizeof cam_msg] = "";
+    unsigned char m[1024]; static unsigned char all[1024];
+    for (int i = 0; i < 1024; i++) all[i] = i < F.nops && (!only || only[i]);
+    s_lcnc_mat_from = all;                               /* the material line as the one program of all groups had it (NcPostOpts.mat_from) */
+    for (int k = 0; k < ng; k++) {
+        if (g[k] != F.grp_id && (!mg_switch(g[k], 0) || F.grp_id != g[k])) { snprintf(cam_msg, sizeof cam_msg, "not posted: machine group %d could not be made the active one", (int)g[k]); break; }
+        memset(m, 0, sizeof m);
+        for (int i = 0; i < F.nops && i < 1024; i++) m[i] = (!only || only[i]) && cui_mg_op_machine(i) == g[k];
+        cam_msg[0] = 0;
+        post_ops_lcnc(m, k + 1);
+        if (strncmp(cam_msg, "posted", 6)) break;
+        size_t L = strlen(msgs); snprintf(msgs + L, sizeof msgs - L, "%s%s", L ? "; " : "", cam_msg);
+        if (k == ng - 1) snprintf(cam_msg, sizeof cam_msg, "%s", msgs);
+    }
+    if (F.grp_id != home) mg_switch(home, 0);
+}
+/* the LinuxCNC post of the ops in ONLY (NULL = all) to <part>-mcamui.nc, or, GN > 0 (one machine group of several, POST-MG3), to
+   "<part> - <machine group name>.nc" (POST-MG4) */
+static void post_ops_lcnc(const unsigned char *only, int gn) {
+    char out[1100], base[256], gs[0x120] = "-mcamui";
+    if (gn > 0) nc_post_group_suffix(F.grp_name, gn, gs, sizeof gs);   /* POST-MG4: " - <machine group name>" (the active group: posted with it active) */
     extern char cad_doc_name[]; const char *fp = F.path[0] ? F.path : cad_doc_name;   /* an imported file: its name (geo_filename) */
     const char *b = path_sep_r(fp) ? path_sep_r(fp) + 1 : fp;
     snprintf(base, sizeof base, "%s", b); char *dot = strrchr(base, '.'); if (dot) *dot = 0;
     int dl = (int)(b - fp);
-    snprintf(out, sizeof out, "%.*s%s-mcamui.nc", dl, fp, base);
+    snprintf(out, sizeof out, "%.*s%s%s.nc", dl, fp, base, gs);
     if (!nc_target(out, sizeof out, ".nc")) { cam_msg[0] = 0; return; }   /* N1: Cancel - not posted, no message */
     lathe_clearance_post(only);   /* CBatch::PostSelectedOperations FUN_180023fa0: after the NC question (Cancel: no pass), PostSelOps FUN_180023500 ->
                                      AdjustLatheClearanceMoves before any post (cui_latheask.c): lathe ops only; a lathe post is then refused (nc_post.c, P4) */
     char tmp[1200]; snprintf(tmp, sizeof tmp, "%s.tmp", out);   /* the previous program is replaced only by a complete one */
     const char *mode = "w";
     FILE *fo = fopen(tmp, mode);
-    if (!fo) { snprintf(out, sizeof out, "%s-mcamui.nc", base); snprintf(tmp, sizeof tmp, "%s.tmp", out); fo = fopen(tmp, mode); }
+    if (!fo) { snprintf(out, sizeof out, "%s%s.nc", base, gs); snprintf(tmp, sizeof tmp, "%s.tmp", out); fo = fopen(tmp, mode); }
     if (!fo) { snprintf(cam_msg, sizeof cam_msg, "cannot write %s", tmp); return; }
     for (char *q = base; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
     /* the LinuxCNC post (nc_post.c): every operation in tree order - Mastercam's from its stored toolpath, ours from
@@ -1078,6 +1223,7 @@ void post_ops(void) {
     pv_set_machine_fallback(tl6410_mach);                 /* batch 11: a new part's coolant style = the defaults library's machine (cam_postvals.c) */
     NcPostOpts po = { getenv("MCAM_POST_STYLE") ? getenv("MCAM_POST_STYLE") : "r180", base, (const char *)only, NULL, 0 };
     char pwarn[1000] = ""; po.warn = pwarn; po.warnn = sizeof pwarn;
+    if (gn > 0) po.mat_from = (const char *)s_lcnc_mat_from;
     /* the children of an FBM Drill made / regenerated here (CamOp.fbm): posted from the NCI section the save writes for them (nciw_view:
        the OP_ID record mcam_op_records gives + nciw_section = mcmill bnci_drill), as Mastercam posts them and as cam_cli posts the saved part.
        Their moves (camop_events) are not Mastercam's cycle: bnci_drill's F is the op's feed op +0x310 (record 0x378, nci_write.c drill
@@ -1183,7 +1329,7 @@ static int pp_hf_own(const CamOp *src) {
     if (!mcam_op_dialog_record(&F, src, r, 1, e, why, sizeof why)) { free(e); return 0; }
     for (int k = 0; k < src->p.nrpatch; k++) if ((uint32_t)src->p.rpatch[k].off + src->p.rpatch[k].n <= n) memcpy(e + src->p.rpatch[k].off, src->p.rpatch[k].v, src->p.rpatch[k].n);
     free(own); own = e;
-    double cz = 0; if (src->nchains && src->chains[0].n) { const Ent *e0 = &F.ents[src->chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+    double cz = 0; if (src->nchains && src->chains[0].n) { cz = chain_depth_pt(&src->chains[0])->z; }
     pp_hf_record(own, n, cz); pp_tp_record(own, n); pp_tp_op(src);
     return 1;
 }
@@ -1191,6 +1337,7 @@ static int pp_hf_own(const CamOp *src) {
 /* Parameters of an operation: ops created here open the params dialog filled in (Regenerate replaces the op);
    toolpaths stored in the part show what is known about them, read-only */
 void open_op_params(int op_index) {
+    lco_command(0);                                      /* EditOperation / EditLatheOperation (post_FT_command) end the Cutoff's cut point pick (FUZZ-F18, cui_lcutoff.inc) */
     pv_clear();                                          /* Q20: a new dialog has no preview */
     int k = -1;
     for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == op_index) k = j;
@@ -1215,7 +1362,7 @@ void open_op_params(int op_index) {
         pending_free(); cam_clear_selection();
         CamOp *c = camop_clone(ed); pending = *c; free(c); pending.edit = NULL; pending.dirty = 0;
         free(pending.m); pending.m = NULL; pending.nm = 0;
-        {   double cz = 0; if (pending.nchains && pending.chains[0].n) { const Ent *e0 = &F.ents[pending.chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+        {   double cz = 0; if (pending.nchains && pending.chains[0].n) { cz = chain_depth_pt(&pending.chains[0])->z; }
             pp_hf_record(prec, prec_n, cz); pp_tp_record(prec, prec_n);
             if (pp_hf.thr_clr_on) pp_hf.thr_clr = ed->p.clearance; }   /* Thread Mill's clearance as changed (no record patch) */
         tool_choice = F.ntools;
@@ -1236,7 +1383,7 @@ void open_op_params(int op_index) {
         cam_clear_selection();
         pending = tmp;
         {   /* Linking page flags: the stored record's (cz = the first chain's Z, as params_from_record) */
-            double cz = 0; if (tmp.nchains && tmp.chains[0].n) { const Ent *e0 = &F.ents[tmp.chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+            double cz = 0; if (tmp.nchains && tmp.chains[0].n) { cz = chain_depth_pt(&tmp.chains[0])->z; }
             pp_hf_record(F.ops[op_index].raw, F.ops[op_index].raw_n, cz);
             pp_tp_record(F.ops[op_index].raw, F.ops[op_index].raw_n);   /* the Tool page's switches: the stored record's */
         }
@@ -1258,7 +1405,7 @@ void open_op_params(int op_index) {
     pending.chains = calloc(src->nchains ? src->nchains : 1, sizeof(Chain));
     for (int i = 0; i < src->nchains; i++) pending.chains[i] = chain_dup(&src->chains[i]);
     pending.nchains = src->nchains;
-    pending.holes = malloc((src->nholes ? src->nholes : 1) * sizeof(Hole)); memcpy(pending.holes, src->holes, src->nholes * sizeof(Hole));
+    pending.holes = malloc((src->nholes ? src->nholes : 1) * sizeof(Hole)); if (src->nholes) memcpy(pending.holes, src->holes, src->nholes * sizeof(Hole));
     pending.nholes = src->nholes;
     if (!pp_hf_own(src)) {
         pp_hf_op(src);
@@ -1849,13 +1996,14 @@ CamOp *camop_clone(const CamOp *s) {
     CamOp *d = malloc(sizeof *d); *d = *s;
     d->chains = malloc(sizeof(Chain) * (s->nchains ? s->nchains : 1));
     for (int i = 0; i < s->nchains; i++) d->chains[i] = chain_dup(&s->chains[i]);
-    d->holes = malloc(sizeof(Hole) * (s->nholes ? s->nholes : 1)); memcpy(d->holes, s->holes, sizeof(Hole) * s->nholes);
-    d->m = malloc(sizeof(Move) * (s->nm ? s->nm : 1)); memcpy(d->m, s->m, sizeof(Move) * s->nm);
+    d->holes = malloc(sizeof(Hole) * (s->nholes ? s->nholes : 1)); if (s->nholes) memcpy(d->holes, s->holes, sizeof(Hole) * s->nholes);   /* FUZZ-F17: NULL with 0 */
+    d->m = malloc(sizeof(Move) * (s->nm ? s->nm : 1)); if (s->nm) memcpy(d->m, s->m, sizeof(Move) * s->nm);
     d->edit = camop_clone(s->edit);                      /* a dirty op's changed parameters go with it */
     d->nci_op = NULL; d->nci_rec = NULL;
     d->man_text = s->man_text ? strdup(s->man_text) : NULL;
     for (int k = 0; k < 6; k++) if (s->lb[k]) { d->lb[k] = malloc(s->lbn[k]); memcpy(d->lb[k], s->lb[k], s->lbn[k]); }
     d->lost = s->lost ? strdup(s->lost) : NULL;          /* T1: references not found on load */
+    if (s->lcan) { d->lcan = malloc(sizeof(Move) * (size_t)s->nlcan); memcpy(d->lcan, s->lcan, sizeof(Move) * (size_t)s->nlcan); }
     return d;
 }
 /* put an operation into the list at camops index k (it gets a tree entry), one undo step */
@@ -2003,7 +2151,11 @@ static int prev_op_copy(int *tool, char *why, size_t whyn) {
     pending.p.file_op_id = 0; pending.p.op_seq = 0; pending.p.xf_uid = pending.p.ct_uid = pending.p.ct_parent_uid = pending.p.ct_cutoff_op = 0; pending.p.mg_tp = 0;
     pending.p.ntab_xy = 0; memset(pending.p.tab_xy, 0, sizeof pending.p.tab_xy); memset(pending.p.tab_ed, 0, sizeof pending.p.tab_ed); memset(pending.p.tab_own, 0, sizeof pending.p.tab_own);
     planes_set_active(&pending.p);                       /* InitOperationViewsToActivePlanes (l.1773) */
+    {   const Chain *c0 = pending.nchains ? &pending.chains[0] : NULL;   /* get_chain_depth_op runs after the chaining on this path too */
+        if (type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR) { c0 = NULL; for (int i = 0; i < pending.nchains && !c0; i++) if (!pending.chains[i].avoid && pending.chains[i].role == 0) c0 = &pending.chains[i]; }
+        hf_gcdo = c0 && c0->n && gcdo_type(type); }
     heights_from_record(&pending.p, type, oc, pc_rec, pc_recn, cz);
+    hf_gcdo = 0;
     if (sop) pp_tp_op(sop);                              /* the Tool page switches: then its own patches (as open_op_params) */
     return 1;
 }
@@ -2031,7 +2183,7 @@ static int cutoff_source(const CamOp *par, CamParams *out, char *why, size_t why
         } else { snprintf(why, whyn, "no contour operation to copy"); return 0; }   /* not reached: the parent is one */
     } else {
         double cz = 0;   /* the chain Z as pp_seed_params takes it */
-        if (par->nchains && par->chains[0].n) { const Ent *e0 = &F.ents[par->chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+        if (par->nchains && par->chains[0].n) { cz = chain_depth_pt(&par->chains[0])->z; }
         OpHFlags hf = pp_hf; const uint8_t *rec = pp_rec; uint32_t recn = pp_rec_n; int fresh = pp_tree_fresh;   /* the dialog's state, kept */
         cam_defaults(out, CAM_CONTOUR, &F);
         heights_from_default_op(out, CAM_CONTOUR, mcam_is_metric(&F), cz);
@@ -2349,7 +2501,7 @@ void op_dump(void) {
            tp_rapid, tp_ftc, tp_batch);
     PpTreeRow tr[64]; int nt = pp_tree_rows(tr, 64);
     printf("    opdlg tree:"); for (int i = 0; i < nt; i++) printf(" %s%d:%s%s%s", tr[i].slot == pp_page ? "*" : "", tr[i].depth, tr[i].title, tr[i].done ? "" : "(grey)", tr[i].state == 1 ? "(edited)" : tr[i].state == 2 ? "(disabled)" : ""); printf("\n");
-    const char *qn[10]; char qv[10][64]; int nq = pp_quickview_rows(qn, qv);
+    const char *qn[16]; char qv[16][64]; int nq = pp_quickview_rows(qn, qv);
     printf("    opdlg qv:"); for (int i = 0; i < nq; i++) printf(" %s=%s;", qn[i], qv[i]); printf("\n");
 }
 
@@ -2437,15 +2589,16 @@ void op_ctl_dump(void) {
             printf("      tctl %s %d at %d,%d %dx%d \"%s\"", KN[s[i].kind], s[i].id, s[i].x, s[i].y, s[i].w, s[i].h, s[i].text);
             if (s[i].kind == PFK_CHECK || s[i].kind == PFK_RADIO || s[i].kind == PFK_CGROUP) printf(" = %d", s[i].on);
             if (s[i].kind == PFK_COMBO || s[i].kind == PFK_LIST) { printf(" = %d of", s[i].cur); for (int k = 0; k < s[i].nitems; k++) printf(" %s;", s[i].items[k]); }
-            if (s[i].kind == PFK_PIC) printf(" %s", s[i].pic);
+            if (s[i].kind == PFK_PIC) printf(" %s%s", s[i].pic, s[i].live ? "" : " (disabled)");   /* drawn as a disabled UIBitmap */
             printf("%s%s%s\n", s[i].kind != PFK_STATIC && s[i].kind != PFK_PIC && s[i].kind != PFK_GROUP && !s[i].live ? " (grey)" : "", s[i].nd == 1 ? " NOT DECODED" : "", s[i].ours ? " (ours)" : "");
         }
+        if (pf_errtip[0]) printf("      errtip %d \"%s\"\n", pf_errtip_id, pf_errtip);   /* TMUI-4: InvalidRealField's tip */
     } else { PpListU lu = { 0 }; pp_page_body(pg, &PL_OPS, &lu); }
 }
 
 /* the MCAMUI_SCRIPT steps of the operations and the op dialog (moved from mcamui.c run_script: gen, libtool, usetool,
    edittool, delop, post, camops, recalc, reverse, editop, params, setdepth, regen, lkpick, lkval, menu, group, tools,
-   docfile, show:page:N; ours, both apps: opdump, probedump[:props], opctl, oppage:SLOT (a tree click), opset:LABEL=V, pfset:ID=V (a template page control), pffocus:ID (its focus / click), lkset:ROW,WHAT=V,
+   docfile, show:page:N; ours, both apps: opdump, probedump[:props], opctl, oppage:SLOT (a tree click), opset:LABEL=V, pfset:ID=V (a template page control), pffocus:ID (its focus / click), pfkill:ID (an edit loses the focus unchanged), lkset:ROW,WHAT=V,
    tpset:ID=V, tpcomment:TEXT, tppick:I, tpsort:C, tpmenu:ACT, tl6410:open|sel=I|ok|cancel|sort=C|rows, opok, opcancel, delete (the Delete key's
    rule), lkclick:X,Y,Z, snapw:X,Y,Z; dirty operations through cui_dirty_script: tpseldirty, tpregen, tpregendirty, dirtyopt:0|1,
    dirtyok, dirtycancel, dirtydump). 1 = handled. */
@@ -2455,6 +2608,7 @@ int cui_op_script(const char *st, const char *arg) {
     if (cui_cm_script(st, arg)) return 1;              /* cmgeom / cmrole / cm / cmclick / cmdrop / cmrename / cmpick / cmdump (cui_chainmgr.c) */             /* hco:ID[=V] / hcodump / hcoshow (cui_hstchopt.c) */
     if (cui_planes_script(st, arg)) return 1;          /* plsel / plrow / plok / plcopy / plwofs / upl* / pldump (cui_planes.c) */
     if (cui_dirty_script(st, arg)) return 1;
+    if (ncn_script(st, arg)) return 1;                 /* ncname:TEXT / ncnameok / ncnamecancel / ncrule:KEY=V / ncnamedump (cui_ncname.c) */
     if (cui_opdrag_script(st, arg)) return 1;          /* opdrag / opmenu / oporder (cui_opdrag.c) */
     if (cui_defaults_script(st, arg)) return 1;          /* Q19: dflsave / dflreset / dflrestore:N / dflyes / dflno / dfldump (cui_defaults.c) */
     if (cui_preview_script(st, arg)) return 1;           /* Q20: oppreview / pvdump (cui_preview.c) */           /* tpseldirty / tpregen / tpregendirty / dirtyopt / dirtyok / dirtycancel / dirtydump (cui_dirty.c) */
@@ -2468,7 +2622,7 @@ int cui_op_script(const char *st, const char *arg) {
         for (const char *q = colon; q && *q; q = strchr(q + 1, ',')) {
             int en = atoi(q + 1);
             if (en < 0 || en >= F.nents) continue;
-            if (cam_type_uses_holes(ty)) { choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; choles[ncholes].d = F.ents[en].type == E_ARC ? 2 * F.ents[en].r : 0;
+            if (cam_type_uses_holes(ty)) { memset(&choles[ncholes], 0, sizeof choles[ncholes]); choles[ncholes].x = F.ents[en].c.x; choles[ncholes].y = F.ents[en].c.y; choles[ncholes].d = F.ents[en].type == E_ARC ? 2 * F.ents[en].r : 0;
                                            choles[ncholes].z = F.ents[en].type == E_ARC ? F.ents[en].c.z : F.ents[en].a.z; choles[ncholes].num = 0; choles[ncholes].name[0] = 0; choles[ncholes].sld = 0; choles[ncholes].kind = 0; ncholes++; }
             else if (cam_chain(&F, en, cfg_chain_tol, &cchains[ncchains])) ncchains++;   /* chain_tol (config 1001) */
         }
@@ -2651,6 +2805,11 @@ int cui_op_script(const char *st, const char *arg) {
         pp_frame_begin();
         if (!pf_active(pp_page_shown())) { printf("    (page %d is not a template page)\n", pp_page); return 1; }
         pf_focus(atoi(arg)); return 1;
+    }
+    if (IS("pfkill") && arg && show_params) {   /* pfkill:ID (ours) - a template edit loses the focus unchanged (pf_killfocus, TMUI-4) */
+        pp_frame_begin();
+        if (!pf_active(pp_page_shown())) { printf("    (page %d is not a template page)\n", pp_page); return 1; }
+        pf_killfocus(atoi(arg)); return 1;
     }
     if (IS("recpatch") && arg && show_params) {   /* recpatch:OFF=T:V (ours, testing; as cam_cli --rec): a record field of the pending op with no control
                                                      here, e.g. the HST stock to leave on the checks 0x12a8 (scene s4_check_trim_stock) - T b / s / i / d */

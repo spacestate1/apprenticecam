@@ -340,10 +340,17 @@ int op_tplane_is_wcs(const CamParams *p) {
     int t = p->tplane <= 0 ? 1 : p->tplane, w = p->wcs <= 0 ? 1 : p->wcs;
     return t == w && !memcmp(p->torg, p->worg, sizeof p->torg);
 }
-/* the chain depth in the op frame (get_chain_depth_op -> wpt_to_op of the first entity / point) */
+/* the chain depth in the op frame (get_chain_depth_op -> wpt_to_op of the chain's start point, decomp/mccore_chain_depth_op.c:
+   chain_endpoint(chain, 0) = the first chain curve's ENTERED end - FUN_1801e61d0(ent, CHAIN_ENT +0x18) reads ent +0x80 (a line's
+   end) when the curve is traversed reversed (our Chain.rev), else ent +0x68 (its start). An arc keeps its centre here, as before
+   (its +0x80 when reversed: the arc's layout there NOT DECODED) */
+const V3 *chain_depth_pt(const Chain *c) {
+    const Ent *e0 = &F.ents[c->ent[0]];
+    return e0->type == E_ARC ? &e0->c : e0->type == E_LINE && c->rev && c->rev[0] ? &e0->b : &e0->a;
+}
 double op_chain_depth(const CamParams *p, const Chain *ch, int nch, const Hole *h, int nh) {
     double w[3] = { 0, 0, 0 }, v[3];
-    if (nch && ch[0].n) { const Ent *e0 = &F.ents[ch[0].ent[0]]; const V3 *q = e0->type == E_ARC ? &e0->c : &e0->a; w[0] = q->x; w[1] = q->y; w[2] = q->z; }
+    if (nch && ch[0].n) { const V3 *q = chain_depth_pt(&ch[0]); w[0] = q->x; w[1] = q->y; w[2] = q->z; }
     else if (nh) { w[0] = h[0].x; w[1] = h[0].y; w[2] = h[0].z; }   /* TAP-2: the point's own Z */
     else return 0;
     plane_w2v(p->tplane, p->torg, w, v);

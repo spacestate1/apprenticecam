@@ -4,6 +4,8 @@
 #define MCAM_LOAD_H
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include "ctrl_read.h"
 
 typedef struct { double x, y, z; } V3;
@@ -117,6 +119,13 @@ enum { TP_ECLS_SURF = 0x100, TP_ECLS_SOLID = 0x10000, TP_ECLS_MESH = 0x100000, T
    (TlToolLibrarySQL loaders / readers: TlAssemblyItem FUN_1807f68f0 / FUN_1807e5600, TlTool FUN_1807f8710 / FUN_1807e0d30, TlToolMill
    FUN_1807fa200 / FUN_1807dd800, TlManufacturer FUN_1807f7d90 / FUN_1807e5e30, op params FUN_1807f48c0, TlCoolant FUN_1807f6a90).
    Fixed size: Tool stays copyable by struct assignment. ok = 0: not from a .tooldb (no archive objects are built for it). */
+/* a stored tool profile segment (TMUI-5 2026-12-21, formats/toolmanager_ui.md 2.5a): a .tooldb TlProfileData row (SqlScripts.
+   CreateToolDatabase.sql l.510-522: ItemID, Segment, Type, Color, x0, y0, x1, y1, radius, StartAngle, SweepAngle) = a part archive
+   TlProfileLineSegment / TlProfileArcSegment (part_tools.md 3.7). x = radius >= 0, y = height, 0 at the tip. type 2 a line
+   (x0, y0) -> (x1, y1); any other type an arc (ToolProfileGenerator.RetrieveProfile: Type == 2 ? line : arc; the writers use 4):
+   centre (x0, y0), radius r, start a0 / sweep sw in radians */
+typedef struct { int type, color; double x0, y0, x1, y1, r, a0, sw; } TlProfSeg;
+#define TL_PROF_MAX 128                /* rows kept per tool (fixed: Tool stays copyable); a tool with more keeps only the count */
 typedef struct {
     int ok, ver;                       /* read by toollib.c; _Header.version of the library (the loaders' column sets depend on it) */
     char name[128];                    /* TlObject Name (col 1 of the TlAssemblyItem row; Tool.name may be shorter) */
@@ -125,7 +134,15 @@ typedef struct {
     int quantity, thru_coolant, is_catalog;                     /* +0x80, +0x85, +0x86 (IsCatalogItem NULL -> true) */
     unsigned char material[16], tooltype[16], source[16];        /* +0x88 TlToolMaterialID, +0xa0 TlToolTypeID, +0xb8 TlSourceID */
     double gauge_len, gauge_dia;                                /* +0xd8, +0xd0 */
-    int nprof;                         /* TlProfileData rows of the tool (a stored profile: not built, refused) */
+    int nprof;                         /* TlProfileData rows of the tool / the stored TlProfile's segments (TlAssemblyItem +0xe0) */
+    const TlProfSeg *prof;             /* those rows in Segment order (nprof <= TL_PROF_MAX; more: not kept, prof_over set). An
+                                          immutable heap block shared by every copy of the Tool (Tool is copied by assignment: undo,
+                                          the wizard's tedit, McamFile.tools[256] inline - an inline array made McamFile ~3 MB and
+                                          overflowed stack copies); changed only by tl_prof_set, never freed */
+    int prof_over;
+    int geom_level;                    /* TlTool +0x14c GeometryLevel = the wizard's CustomLevel (no .tooldb column: part archive only) */
+    int prof_edit;                     /* ours: the wizard changed the custom profile data (IsCustom, CustomDisplayType, IsScalable,
+                                          ToolFileName / GeometryFile, the rows): the .tooldb save writes them (toollib.c write_cols) */
     int nopty;                         /* TlToolToTlOpType rows: AddOpTypeID (+0x8c0, serialized) and AddToolTypeID (+0x8d8) each (FUN_1807dd800) */
     unsigned char opty[16][16];        /* their TlOpTypeIDs in query order ("SELECT TlOpTypeID FROM TlToolToTlOpType WHERE TlToolID=?",
                                           FUN_1807fe810); more than 16: not added */
@@ -302,6 +319,9 @@ typedef struct {            /* embedded Parasolid solid (binary XT), see xt_*.c 
     uint32_t sid;           /* the solid id N written after the XT */
     int level, color;       /* its SOLID_ID record's level (+0x08) and colour (+0x06) */
     int tool;               /* its SOLID_ID flags (+0x70) have 4: a Boolean's tool solid (sld_solid_is_tool @1800ccef0, ~/mastercam-re/work/sldnext/d1.c 4285-4335) */
+    int blanked;            /* its SOLID_ID record's sel bit 0x100 (+0x04, the entity header every record shares: as Surf / Mesh .blanked);
+                               not drawn or picked (draw_ent 0x1803312e0's UnBlanking gate before its solid branch, scene.c solid_hidden) and
+                               skipped by the Verify fixtures (machsim FUN_180832d30 skips blanked entities) */
     int edited;             /* description / level / colour changed here (Analyze's solid dialog): written back on save */
     char desc[256];         /* the name after the id (0x40 / 0x100 bytes); sld_get_description = SOLID_ID +0xb8 = this */
     /* the ops (history) block = McOpsFile (formats/solid_history.md 2.1), kept byte for byte for the writer */
@@ -399,7 +419,7 @@ typedef struct {
     McMesh *meshes; int nmeshes;   /* polygonal meshes (PMESH_ID, E_MESH) */
     CurveRec *crvs; int ncrvs;
     int nfviews; struct { int n; double m[9]; int isnew; } *fviews;   /* the part's stored views (DB_ID subtype 0: number + matrix rows) */
-    int32_t (*sld_ids)[5]; int nsld_ids;   /* SOLID_ID records: ent_idn (+0x34), solid id N (+0xa8), level (+0x08), colour (+0x06), flags (+0x70 u16) */
+    int32_t (*sld_ids)[6]; int nsld_ids;   /* SOLID_ID records: ent_idn (+0x34), solid id N (+0xa8), level (+0x08), colour (+0x06), flags (+0x70 u16), sel (+0x04 u16) */
     TpRef *tp; int ntp;     /* geometry references of the operations, in file order */
     size_t nci_off;         /* file offset of the first binary NCI record (0 = none) */
     int from_newer;         /* a 2019+ part read through its frames (mcam_unwrap_2020): the writer refuses it */
@@ -568,12 +588,20 @@ typedef struct {
     int32_t *lgrp_mach;     /* lgrp[k]'s op_group +0x1170: its machine record's ent id (lathe_axis.c: OMgetOpMachine) */
     /* the part's lathe tools (LTL_ID: ASSOC subtype 8, LATHETOOL body = ent +0x68, 0xa48 bytes; LATHETOOLCLASS::SetInfo 0x180158390
        copies it to this+8), in file order */
+    /* the operations' holder records (ASSOC subtype 31: tp_holder = ent +0x68, the op's ent +0x1210 names it; mccore HolderGetEnt
+       0x18071aaf0; formats/mw_engine.md 10.aj), the body as read; read-only (viewer/mcam_holder.c) */
+    struct McHold { int32_t idn; uint8_t *body; uint32_t n; } *hold; int nhold;
     struct McLtl { int32_t idn; uint8_t *body; uint32_t n;
                    uint8_t lib, made, edited; } *ltl; int nltl;   /* ours (formats/lathe_tool_library.md 3): LIB a library tool the open lathe sheet lists
                        ("Show library tools"; never the part's), MADE a tool added here (no LTL_ID record in the file yet), EDITED its numbers written at a sheet's OK */
     /* machine-definition records (lathe_axis.c, formats/lathe.md 8) and the part's materials (sub 4, body 0x3a0; lathe.md 11): ASSOC subtypes 12 component, 13 component group, 15 id list,
        21 component-group params, 22 machine, 26 axis combination; body = ent +0x68, in file order */
     struct McMdRec { int sub; int32_t idn; uint8_t *body; uint32_t n; } *mdrec; int nmdrec;
+    /* the fixtures of Backplot/Verify Options > Fixtures (FixtureEnt, ASSOC 0x29; formats/simulator.md 15): a ClassEnt archive at ent +0x68 -
+       FixtureEnt::Serialize (mccore @18035f430): the class tag (u16 0xffff, u16 schema, u16 name length, "FixtureEnt"), then i32 +0x1c kind,
+       i32 +0x20 level, i32 +0x24 entity id, schema >= 1 the CString +0x28 file name, schema 2 the u8 +0x30 on / off. KIND 1 a level, 2 a
+       solid / surface / mesh by id, 3 an STL file, 4 the Fixtures on / off flag. In file order; fix_dirty = changed here (the save writes them) */
+    struct McFixt { int32_t idn; int kind, level, ent, on, schema; char file[260]; } *fixt; int nfixt, fix_dirty;
     int new_mgroup;         /* ours: a new part whose machine group is the one made here, 1 + its type (1 mill, 2 lathe; formats/machine_group.md:
                                Machine > Mill / Lathe, New Machine group > Mill / Lathe, the first toolpath's group): the save starts from that
                                group's base (mcam_saveops.c new_base) */
@@ -604,16 +632,31 @@ typedef struct {
        body = ent +0x68 as stored; parsed by probe_data.c prb_archive_parse (formats/probe.md 3.1, 14). NULL = none (first one kept) */
     uint8_t *probe_body; uint32_t probe_n; int32_t probe_idn;
     int probe_edited;       /* probe_body was rewritten here (core_ui cui_probe.c: an edited Probe op); the save writes it (formats/probe.md 15) */
-    /* ours: stored ops whose points (TP kinds 1 / 0x1b / 0x1c) the Drill Point Manager put in another order without changing the op (mcmill
-       FUN_18006cdc0 rewrites the records in the order of their eptrs, the op is not made dirty): tp[] is in that order already; perm[j] = the
-       file's record now at place j. The save does the same in the file it writes (mcam_saveops.c) */
+    /* ours: stored ops whose point list the Drill Point Manager wrote back without changing the op (a sort / Reverse: mcmill FUN_18006cdc0
+       writes the sorted points over the op's point and control records in the order of their eptrs, the op is not made dirty): tp[] holds
+       the result already; the slots are the op's point and control records (tp_kind_point / tp_kind_control) in file order, perm[s] = the
+       file's slot whose record slot s now holds (a slot past the points keeps its own: DPM-17, a value may repeat). The save does the same
+       in the file it writes (mcam_saveops.c tp_order_apply) */
     struct McTpOrd { int32_t op; int n; int *perm; } *tpord; int ntpord;
     char path[1024];
 } McamFile;
-int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n);   /* place j takes the point now at perm[j]; 0 = the op has not N points */
-static inline int tp_kind_point(int k) { return k == 1 || k == 27 || k == 0x1c; }
+int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n);   /* FUN_18006cdc0 with the point now at perm[j] j-th: 1 written; 0 = the op
+                                                                           has not N points or other records (no write); -1 = not ported here */
+int mcam_tp_slots_apply(McamFile *f, int32_t op, const int *src, int ns);   /* slot s takes the record slot src[s] holds now (McTpOrd); 0 = not NS slots */
+void tp_slots_write(int ns, const int *pt, int np, const int *ord, int *src);   /* FUN_18006cdc0's slot rule (mcam_load.c) */
+static inline int tp_kind_point(int k) { return k == 1 || k == 27 || k == 0x1c; }   /* FUN_18006caf0's point records (decomp/mcmill_all.c l.72577) */
+static inline int tp_kind_ctl(int k) { return k == 2 || k == 3 || k == 5 || k == 6 || k == 0x16 || k == 0x17 || k == 0x29; }   /* tp_ent_is_control @1800799c0 */
 
 int  mcam_load(McamFile *f, const char *path);   /* 1 = ok */
+/* a tool's profile rows := a new immutable copy of ROWS[0..N) (NULL for N <= 0); the old block stays (other Tool copies share it) */
+/* a tool's profile rows (TlLib.prof): immutable shared blocks, never freed (a few KB per import / load). Inline: toollib.c, part_tools.c
+   and mcam_load.c call it, and the tests link those files in different sets (probe_newop_rec_test: toollib.o without mcam_load.o) */
+static inline void tl_prof_set(TlLib *b, const TlProfSeg *rows, int n) {
+    TlProfSeg *p = NULL;
+    if (n > 0) { p = (TlProfSeg *)malloc(sizeof *p * (size_t)n); if (!p) abort();
+                 if (rows) memcpy(p, rows, sizeof *p * (size_t)n); else memset(p, 0, sizeof *p * (size_t)n); }
+    b->prof = p; b->nprof = n > 0 ? n : 0;
+}
 /* the level table: the node of LEVEL (NULL if none); LevelData::setLevel(level, vis, 1) / setName (a missing level is appended,
    visible as LevelNode's ctor) / getName (" " when none); mccore set_levname @1803cfc10: at most 300 characters, leading /
    trailing blanks removed (del_lt_spaces), then setName; a named level = name not " " and not empty */
@@ -675,9 +718,10 @@ typedef struct { int rapid; V3 p; double feed;              /* generated toolpat
                  int cc;
                  int apl; double cz;
                  int ctf;
-                 int sof;
+                 int sof;     /* a lathe op (cam2d.c from LfinMove.blk): != 0 = the opcode of a lwr_sof_opcode section-start block before this move */
                  int stopcc;
-                 int dent;
+                 int dent;    /* a lathe op (cam2d.c from LfinMove.aft): 200 = the thread cycle records 200 / 201 (CamOp.lthr_rec) after this move,
+                                 81 = the drill cycle records 82 / 81 (CamOp.ldrl_hz) after it, -1 = displayed only (no record) */
                  int rpm4; } Move;   /* rpm4: != 0 = the NCI 4 record (bnci_wr_4: a spindle speed change to this rpm) before this move - Circle Mill's overrides (cam2d_ops.c) */   /* dent: 2D High Speed entry marks (formats/hst2d_entry_decode.md 3.1; cam2d_dyn.c, read by nci_write.c): 1 = OutputMotionToBnci
                                       writes the -10 marker before this move's record (an entry record after a non-entry one), 2 = it writes NCI 4 before
                                       it (the first record after an entry), 4 = this move's section-start block reads dynEntry (bnci_wr_1002); 0 elsewhere */   /* sof: a new NCI section-start block (bnci_wr_sof + 1002) before this move - the engine's pass start
@@ -812,5 +856,9 @@ extern int load_done, load_total;            /* through load_tick / load_count o
 void load_begin(void); void load_end(void); void load_tick(void);
 void load_step(void (*fn)(void *), void *ctx, const char *what, int total);
 void load_step_at(void (*fn)(void *), void *ctx, const char *what, int done, int total);   /* one of TOTAL equal steps: DONE were before it */
+/* FUZZ-LOAD (ours, the user's answer 2b): a step that may be cancelled - the window's Cancel calls CANCEL (on the GUI thread, while FN runs on
+   the worker); load_step_cancel is the running step's (NULL: none, the window has no Cancel as before) */
+extern void (*load_step_cancel)(void);
+void load_step_c(void (*fn)(void *), void *ctx, const char *what, int total, void (*cancel)(void));
 
 #endif

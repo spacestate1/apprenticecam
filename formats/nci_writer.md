@@ -101,7 +101,9 @@ Mill.pst and MPFAN.pst): **8 / 8 programs equal** (BRACKET4 / bracket4-dashed 23
 - The engines' section markers -4 .. -7 and the contour flags (+0x40 lines, +0x58 arcs; gr_lin_mill / ct_arc_mill param from each
   mcmill engine): none / 0 - except Thread Mill (threadmill 2026-10-26: Move.ctf from FUN_180236810, mcmill_2d_engines.md 4.4; its ops'
   motion records now all equal). bnci_to_nci skips the markers; the flags only reach `pos` of the ASCII line (the NC is the same).
-- Drill (section 10), refused: rotary axis (op +0x958: unroll / FUN_1800698a0), subprograms (+0x1298: set_n1018 / 1018 / 1019), points
+- Drill (section 10), refused (since post-lnci-23 / -26 the rotary types 1 / 2 / 3 and the subprograms are ported, checked by
+  tools/tests/drill_dll_oracle.py against mcmill.dll; still refused: other rotary types, the points' source by idn - fill_in_ent_idn - and
+  a bolt / arc view the session renumbers), points
   from another op (op_is_opid: +0x28b), the approach point (+0x150: FUN_180096820's position test + bnci_drill's first-point rapid),
   drill entities other than points (kinds 4 / 8 of the 5-axis drill, solid points 0x1b, solid arcs 0x1c: get_solid_arc_point /
   tp_is_solid are mccore exports not decompiled), a view-dependent point with tp +0xec (tp_is_solid), a bolt circle / grid point of an op

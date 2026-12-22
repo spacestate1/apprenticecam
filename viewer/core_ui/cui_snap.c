@@ -173,7 +173,8 @@ static void pg_sync(const float *t, int nt) {
 static int part_hit(const double o[3], const double d[3], double *tout) {
     const float *t; int nt = scene_part_tris(&t); double best = 1e300;
     pg_sync(t, nt);
-    int lo = 0, hi = nt; const int *ix = NULL;
+    int lo = 0, hi = nt, anyb = 0; const int *ix = NULL;
+    for (int i = 0; i < F.nsolids; i++) if (F.solids[i].blanked) anyb = 1;   /* a blanked solid hides nothing: it is not drawn */
     if (pg.ok) {                                           /* the cell of the ray's point (o lies on it: o = point + L vz) */
         double x = pg.v[0] * o[0] + pg.v[1] * o[1] + pg.v[2] * o[2], y = pg.v[3] * o[0] + pg.v[4] * o[1] + pg.v[5] * o[2];
         int cx = (int)floor((x - pg.x0) / pg.sx), cy = (int)floor((y - pg.y0) / pg.sy);
@@ -182,6 +183,7 @@ static int part_hit(const double o[3], const double d[3], double *tout) {
     }
     for (int j = lo; j < hi; j++) {
         int i = ix ? ix[j] : j;
+        if (anyb && scene_part_tri_blanked(i)) continue;
         const float *A = t + 18 * i, *B = A + 6, *C = A + 12;
         double e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
         double p[3] = { d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0] };
@@ -219,14 +221,23 @@ static int pos_visible(double x, double y, double z) {
    10 / get_x_scr_scl (get_x_scr_scl = view +0x768 = pixels per unit, decomp/mastercam_viewrot.c:332) = 10 px; each
    edge hit keeps the point of the edge nearest the ray (psHit +0x10) and its distance from the ray's start in front
    of the view (psHit +0x28: the depth order). Here: the edge's screen distance <= 10 px, the point at the closest
-   screen parameter (parallel view), sorted front to back. PK's own result order and its 30-hit cap are NOT DECODED
+   screen parameter (parallel view), sorted by that distance (SHit.key). PK's own result order and its 30-hit cap are NOT DECODED
    (sld_search_fast's / sld_select's sorts make it front to back; all hits are kept here). */
 #define SLD_PICK_PX 10.0
 static V3 arc_pt(const BEdge *E, double t);
 static int arc_nearest(const BEdge *E, float sx0, float sy0, double *tout, double *dpx);
-typedef struct { int b, e; double depth, dpx; V3 cp; } SHit;
+/* key / kback: psHit +0x28 = |hit point - the ray's start| (ps_select, decomp/mcgeomsld_snap.c l.291-297 / 365-371: sqrt of the
+   squared differences from local_3d0 = map_cursor_to_3d(cursor, view, 10000 m) l.144-145, the start BEHIND the pick with
+   From back l.131-141: -10000 m), sorted ascending by sld_select (l.1838-1873, strict <: the first of equal ones kept) and
+   sld_search_fast (l.1316-1370). Not the bare view depth (ours before video-7V3VMkKbsn8): two edges at the same depth -
+   a 45 degree chamfer's two edges seen in the isometric view - are told apart by their distance from the ray, the edge
+   under the cursor first. */
+typedef struct { int b, e; double depth, dpx; V3 cp; double key, kback; } SHit;
 static int shit_cmp(const void *x, const void *y) {
-    const SHit *p = x, *q = y; return p->depth != q->depth ? (p->depth > q->depth ? -1 : 1) : (p->b != q->b ? p->b - q->b : p->e - q->e);
+    const SHit *p = x, *q = y; return p->key != q->key ? (p->key < q->key ? -1 : 1) : (p->b != q->b ? p->b - q->b : p->e - q->e);
+}
+static int shit_cmp_back(const void *x, const void *y) {
+    const SHit *p = x, *q = y; return p->kback != q->kback ? (p->kback < q->kback ? -1 : 1) : (p->b != q->b ? p->b - q->b : p->e - q->e);
 }
 /* the world box of each edge set (ours, for sld_solid_extents' cull below): every edge point, a circle edge's whole circle */
 static double (*es_box)[6]; static int es_box_n, es_box_gen = -1;
@@ -276,24 +287,35 @@ static int sld_edge_hits(int body, float sx0, float sy0, SHit **out) {
 static int sld_edge_hits_all(float sx0, float sy0, SHit **out) {
     SHit *h = NULL; int nh = 0, cap = 0;
     es_box_sync();
+    double rvx, rvy, rD = mcam_is_metric(&F) == 0 ? 10000 * 39.37007874015748 : 10000 * 1000.0;   /* the ray's start: 10000 m (IsMetric: x 1000 / x 39.37) */
+    view_px_to_view(sx0, sy0, &rvx, &rvy);
     for (int b = 0; b < es_n(); b++) {
-        if (!es_box_near(b, sx0, sy0)) continue;
+        if (!es_box_near(b, sx0, sy0) || ac_set_blanked(b)) continue;
         int nE; const BEdge *EB = es(b, &nE);
         for (int e = 0; e < nE; e++) {
-            const BEdge *E = &EB[e]; double bd = 1e30; V3 bc = { 0, 0, 0 };
+            const BEdge *E = &EB[e]; double bd = 1e30; V3 bc = { 0, 0, 0 }; int bk = -1;
             for (int k = 0; k + 1 < E->np; k++) {
                 const double *A = E->pts + 3 * k, *B = A + 3; float ax, ay, bx, by;
                 if (!scene_to_screen(vp_w, vp_h, A[0], A[1], A[2], &ax, &ay) || !scene_to_screen(vp_w, vp_h, B[0], B[1], B[2], &bx, &by)) continue;
                 double ex = bx - ax, ey = by - ay, l2 = ex * ex + ey * ey, u = l2 > 0 ? ((sx0 - ax) * ex + (sy0 - ay) * ey) / l2 : 0;
                 if (u < 0) u = 0; if (u > 1) u = 1;
                 double dd = hypot(ax + u * ex - sx0, ay + u * ey - sy0);
-                if (dd < bd) { bd = dd; bc = (V3){ A[0] + u * (B[0] - A[0]), A[1] + u * (B[1] - A[1]), A[2] + u * (B[2] - A[2]) }; }
+                if (dd < bd) { bd = dd; bk = k; bc = (V3){ A[0] + u * (B[0] - A[0]), A[1] + u * (B[1] - A[1]), A[2] + u * (B[2] - A[2]) }; }
+            }
+            if (bk >= 0 && !E->arc) {                /* the nearest point again in double view coordinates (the screen floats move it
+                                                        along the edge by ~1e-7, which shows in the key's depth part) */
+                const double *A = E->pts + 3 * bk, *B = A + 3; double va[3], vb[3]; world_to_view3(A, va); world_to_view3(B, vb);
+                double ex = vb[0] - va[0], ey = vb[1] - va[1], l2 = ex * ex + ey * ey, u = l2 > 0 ? ((rvx - va[0]) * ex + (rvy - va[1]) * ey) / l2 : 0;
+                if (u < 0) u = 0; if (u > 1) u = 1;
+                bc = (V3){ A[0] + u * (B[0] - A[0]), A[1] + u * (B[1] - A[1]), A[2] + u * (B[2] - A[2]) };
             }
             if (E->arc) { double t, d; if (arc_nearest(E, sx0, sy0, &t, &d)) { bd = d; bc = arc_pt(E, t); } }   /* psHit +0x10 on the true curve */
             if (bd > SLD_PICK_PX) continue;
             if (nh == cap) { int nc = cap ? cap * 2 : 16; SHit *nh_ = realloc(h, sizeof(SHit) * nc); if (!nh_) break; h = nh_; cap = nc; }
             double cv[3], c3[3] = { bc.x, bc.y, bc.z }; world_to_view3(c3, cv);
-            h[nh++] = (SHit){ b, e, cv[2], bd, bc };
+            double lat2 = (cv[0] - rvx) * (cv[0] - rvx) + (cv[1] - rvy) * (cv[1] - rvy);
+            double af = rD - cv[2], ab = rD + cv[2];   /* sqrt(a^2 + lat2) as a + lat2 / (a + sqrt(a^2 + lat2)): the lateral part survives */
+            h[nh++] = (SHit){ b, e, cv[2], bd, bc, af + lat2 / (af + sqrt(af * af + lat2)), ab + lat2 / (ab + sqrt(ab * ab + lat2)) };
         }
     }
     if (nh > 1) qsort(h, nh, sizeof(SHit), shit_cmp);
@@ -308,8 +330,11 @@ static int arc_visible(const BEdge *E, V3 q);
 int sld_edge_pick(float sx0, float sy0, int body, int back, int *bo, int *eo, double *depth, double *cp, int max) {
     part_edges_sync();
     SHit *h; int nh = sld_edge_hits(body, sx0, sy0, &h), no = 0;
+    if (back && nh > 1) qsort(h, nh, sizeof(SHit), shit_cmp_back);   /* From back: the start behind the view (ps_select l.131-141) */
     for (int k = 0; k < nh; k++) {
-        int i = back ? nh - 1 - k : k; int nE; const BEdge *E = &es(h[i].b, &nE)[h[i].e];
+        int i = k; int nE; const BEdge *E = &es(h[i].b, &nE)[h[i].e];
+        if (getenv("MCAMUI_SNAP_DEBUG")) fprintf(stderr, "  sldpick b %d e %d cp %.4f %.4f %.4f depth %.6f dpx %.3f key %.9f vis %d\n", h[i].b, h[i].e, h[i].cp.x, h[i].cp.y, h[i].cp.z, h[i].depth, h[i].dpx, back ? h[i].kback : h[i].key,
+                                                 E->arc ? arc_visible(E, h[i].cp) : pos_visible(h[i].cp.x, h[i].cp.y, h[i].cp.z));
         if (!(E->arc ? arc_visible(E, h[i].cp) : pos_visible(h[i].cp.x, h[i].cp.y, h[i].cp.z))) continue;
         if (no < max) { bo[no] = h[i].b; eo[no] = h[i].e; depth[no] = h[i].depth; cp[3 * no] = h[i].cp.x; cp[3 * no + 1] = h[i].cp.y; cp[3 * no + 2] = h[i].cp.z; no++; }
     }
@@ -318,6 +343,9 @@ int sld_edge_pick(float sx0, float sy0, int body, int back, int *bo, int *eo, do
 /* the edge sets (Extrude bodies first, then the part's solids) for solid chaining: their count, the body of set b
    (NULL = a part solid: F.solids[b - nbodies]) and a counter that changes whenever the sets are rebuilt */
 int ac_solid_sets(void) { part_edges_sync(); return es_n(); }
+/* set b is a blanked part solid: not drawn, so not picked / snapped (draw_ent's sel bit 0x100 rule; select_ent_univ skips blanked entities,
+   decomp/mastercam_seluniv.c 360-368) */
+int ac_set_blanked(int b) { return b >= sn_nb && b - sn_nb < F.nsolids && F.solids[b - sn_nb].blanked; }
 const Body *ac_solid_body(int b) { return b >= 0 && b < sn_nb ? &sn_b[b] : NULL; }
 int ac_solid_nbodies(void) { return sn_nb; }
 int ac_solids_gen;

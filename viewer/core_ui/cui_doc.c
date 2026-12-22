@@ -211,6 +211,33 @@ static void toollib_read_line(char *line, Tool *t) {
     }
     if (b->nopty < 0 || b->nopty > 16) b->nopty = 0;
 }
+/* ours (TMUI-5): a tool's custom profile (TlLib is_custom .. prof, formats/toolmanager_ui.md 2.5b) - TOOLPROF custom display level
+   scalable edit over n, per row type,color,x0,y0,x1,y1,r,a0,sw, then g=GeometryFile to the line end - after its TOOL / TOOLLIB lines;
+   written for any tool that has one (a part tool or a tool made in the wizard has no TOOLLIB line) */
+static void toolprof_write_line(FILE *f, const Tool *t) {
+    const TlLib *b = &t->lib;
+    if (!b->is_custom && !b->nprof && !b->display_type && !b->geom_level && !b->prof_edit) return;
+    fprintf(f, "TOOLPROF %d %d %d %d %d %d %d", b->is_custom, b->display_type, b->geom_level, b->is_scalable, b->prof_edit, b->prof_over, b->nprof);
+    for (int k = 0; b->prof && !b->prof_over && k < b->nprof && k < TL_PROF_MAX; k++) {
+        const TlProfSeg *r = &b->prof[k];
+        fprintf(f, " %d,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g", r->type, r->color, r->x0, r->y0, r->x1, r->y1, r->r, r->a0, r->sw);
+    }
+    fprintf(f, " g=%s\n", b->geom);
+}
+static void toolprof_read_line(char *line, Tool *t) {
+    TlLib *b = &t->lib; int n = 0, k = 0;
+    if (sscanf(line, "%d %d %d %d %d %d %d", &b->is_custom, &b->display_type, &b->geom_level, &b->is_scalable, &b->prof_edit, &b->prof_over, &n) != 7) return;
+    TlProfSeg rows[TL_PROF_MAX];
+    b->nprof = n < 0 ? 0 : n;
+    char *g = strstr(line, " g="); b->geom[0] = 0;
+    if (g) { snprintf(b->geom, sizeof b->geom, "%s", g + 3); *g = 0; }
+    char *p = line; for (int skip = 0; skip < 7 && p; skip++) p = strchr(p + 1, ' ');   /* past the 7 numbers */
+    for (; p && k < TL_PROF_MAX; p = strchr(p + 1, ' ')) {
+        TlProfSeg *r = &rows[k]; memset(r, 0, sizeof *r);
+        if (sscanf(p + 1, "%d,%d,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &r->type, &r->color, &r->x0, &r->y0, &r->x1, &r->y1, &r->r, &r->a0, &r->sw) == 9) k++;
+    }
+    if (!b->prof_over) tl_prof_set(b, rows, k); else b->prof = NULL;
+}
 /* write the project atomically: <path>.tmp, then the old file becomes <path>.bak and the new one replaces it */
 int doc_write(const char *path) {
     if (is_part_file(path)) { cui_message("Save", "Refusing to write %s: part files are never overwritten. Save the project as a .mcamui file.", path); return 0; }
@@ -330,7 +357,7 @@ int doc_write(const char *path) {
     for (int i = 0; i < F.nops; i++) if (F.ops[i].regen) fprintf(f, "REGEN %d\n", F.ops[i].id);   /* Mark2dHSTOpsRefMachStockDef4Regen marks (ours: the project line) */
     fprintf(f, "MACHINE %s\n", machine);
     fprintf(f, "TOOLS %d\n", F.ntools);
-    for (int i = 0; i < F.ntools; i++) { tool_write(f, &F.tools[i]); toollib_write_line(f, &F.tools[i]); }
+    for (int i = 0; i < F.ntools; i++) { tool_write(f, &F.tools[i]); toollib_write_line(f, &F.tools[i]); toolprof_write_line(f, &F.tools[i]); }
     probe_project_write(f);                                  /* the Probe programs edited or made here (cui_probenew.c) */
     xfop_project_write(f);                                   /* the Transform ops made here (cui_xformop.c) */
     ltl_project_write(f);                                    /* lathe tools added here (cui_ltoollib.inc) */
@@ -661,6 +688,7 @@ int doc_read(const char *proj, const char *part_override) {
                 F.ntools++; } }
             else if (!strncmp(line, "THOLDER ", 8) && F.ntools) tool_read_holder(line, &F.tools[F.ntools - 1]);
             else if (!strncmp(line, "TOOLLIB ", 8) && F.ntools) toollib_read_line(line + 8, &F.tools[F.ntools - 1]);
+            else if (!strncmp(line, "TOOLPROF ", 9) && F.ntools) toolprof_read_line(line + 9, &F.tools[F.ntools - 1]);
         }
         for (int i = 0; i < F.ntools; i++) for (int k = 0; k < nkeep; k++) if (F.tools[i].slot == keep[k].slot) {
             Tool *t = &F.tools[i]; const Tool *q = &keep[k]; if (t->lib.ok) break;   /* (a library tool put in the slot here) */

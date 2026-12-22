@@ -166,9 +166,9 @@ static int lms_set(const LmBind *b, const LmTpl *t, const char *value) {
 }
 static int lms_text(const LmBind *b, char *out, size_t n) {
     switch (b->kind) {
-    case LB_REAL0: case LB_AXV: snprintf(out, n, "%.4f", rd(b->off)); return 1;
-    case LB_MFEED: snprintf(out, n, "%.4f", rd(mt_feed_off())); return 1;
-    case LB_MPOS: snprintf(out, n, "%.4f", mt_pos_off() < 0 ? 0.0 : rd(mt_pos_off())); return 1;
+    case LB_REAL0: case LB_AXV: mcreal_text(out, n, rd(b->off), 6); return 1;   /* DDX MCReals, Init(.., -1): 6 places (TMUI-3a, lathe.md 19.11) */
+    case LB_MFEED: mcreal_text(out, n, rd(mt_feed_off()), 6); return 1;
+    case LB_MPOS: mcreal_text(out, n, mt_pos_off() < 0 ? 0.0 : rd(mt_pos_off()), 6); return 1;
     case LB_RPM: case LB_STN: snprintf(out, n, "%d", ri(b->off)); return 1;
     case LB_TEXT: snprintf(out, n, "%.119s", (const char *)lm_rec + LFN_OP + 6); return 1;
     }

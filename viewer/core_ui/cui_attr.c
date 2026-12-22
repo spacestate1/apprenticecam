@@ -85,7 +85,7 @@ static int attr_apply_sel(AttrSet fn, int val, double dval) {
 /* FUN_1804670d0 kind 1 / FUN_180467430 kind 2 / FUN_1804670d0 kind 3; v = -1: the main attribute's own value */
 void attr_line_style(int v) { if (v == -1) v = cfg_ln_style; if (v < 1) return; if (attr_apply_sel(set_lstyle, v, 0) < 0) cfg_ln_style = v; }
 void attr_line_width(int v) { if (v == -1) v = (int)cfg_ln_width; if (v < 1) return; if (attr_apply_sel(set_width, v, 0) < 0) cfg_ln_width = v; }
-void attr_point_style(int v) { if (v == -1) v = cfg_pt_style; if (v < 1) return; if (attr_apply_sel(set_pstyle, v, 0) < 0) cfg_pt_style = v; }
+void attr_point_style(int v) { if (v == -1) v = cfg_pt_style; if (v < 1) return; if (attr_apply_sel(set_pstyle, v, 0) < 0) { cfg_pt_style = v; geo_pt_style_changed(); } }
 /* FUN_180469e70(kind, mask, colour): the default of the kind (0 wireframe = main_color, 1 surfaces = surfaceFrontColor, 3 solids =
    solidColor), then the selection's colour (every selected entity, whatever its type - the mask is 0x1f1fff for all three) */
 void attr_default_color(int kind, int c) {
@@ -272,3 +272,26 @@ const BsCtl ADLG_192[] = {   /* opmanres dialog 192 at its template positions (e
     { 27015, 1, 24, 280, 12, 14, "" }, { 1276, 1, 40, 260, 50, 14, "Same as..." }, { 1, 1, 9, 302, 36, 18, "OK" },
     { 2, 1, 46, 302, 36, 18, "Cancel" }, { 9, 1, 83, 302, 36, 18, "Help" }, { 1278, 8, 4, 223, 121, 30, "Surface Density" },
     { 1280, 4, 10, 236, 12, 12, "" }, { 1287, 2, 22, 236, 96, 12, "" }, { 444, 0, 9, 169, 110, 10, "(Active level is always visible)" }, { 0, 0, 0, 0, 0, 0, NULL } };
+
+/* ------------------------------------------------------------------------------------------------ the status changes (get_event 0x8000) */
+/* NotifyUserApp(code, true) (mastercam 0x322940 2271): PostMessage(0, 0x8034, code) + SendMessage to the main frame; get_event hands
+   it to the running function as event 0x8000 with that code (decomp/getevent/mccore_dispatchev.c l.64). The posters (Ghidra
+   ArgOfCalls over NotifyUserApp, 2026-12-18): FUN_1803b0c70 (the status bar's poll: +0x50c point style -> 0x10, +0x510 line style
+   -> 0x11, +0x518 line width -> 0x12, the construction depth -> 0xd, constr_view_is_3d -> 0xa, the main level -> 0xc, the colour
+   table's values -> 0xb), FUN_1803af160 (main / solid / surface front colour -> 0xb), OnScreenAttributes -> 0xe, the WCS commands
+   -> 0x13, the Cplane commands (OnCPlane*) -> 0x15, the Tplane ones -> 0x16, the Gview ones -> 0x14. Ours: one poll of the same values
+   (called after every UI change); 0xe is not sent (the attributes the dialog sets reach the poll one by one) */
+void status_poll(void) {
+    static int init, pt, ln, lv, d3, col, cpl, wcs; static double w, z;
+    int c = geo_color * 65536 + srf_front_color * 256 + cfg_solid_color;
+    if (!init) { init = 1; pt = cfg_pt_style; ln = cfg_ln_style; w = cfg_ln_width; z = constr_depth; d3 = cfg_constr_3d; lv = geo_level; col = c; cpl = plane_active[0]; wcs = plane_active[3]; return; }
+    if (pt != cfg_pt_style) { pt = cfg_pt_style; bc_status(0x10); }
+    if (ln != cfg_ln_style) { ln = cfg_ln_style; bc_status(0x11); }
+    if (w != cfg_ln_width) { w = cfg_ln_width; bc_status(0x12); }
+    if (z != constr_depth) { z = constr_depth; bc_status(0xd); }
+    if (d3 != cfg_constr_3d) { d3 = cfg_constr_3d; bc_status(0xa); }
+    if (lv != geo_level) { lv = geo_level; bc_status(0xc); }
+    if (col != c) { col = c; bc_status(0xb); }
+    if (wcs != plane_active[3]) { wcs = plane_active[3]; bc_status(0x13); }
+    if (cpl != plane_active[0]) { cpl = plane_active[0]; bc_status(0x15); }
+}

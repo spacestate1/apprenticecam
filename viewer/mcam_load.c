@@ -419,6 +419,25 @@ static void par_plane(PAr *a, int *cls, int *id, ParNames *nm) {
     }
 }
 /* the archive's planes: f != NULL fills planes_ok / maxcls / hi2 / n (mcam_load); out != NULL lists them (mcam_planes_list) */
+/* FixtureEnt::Serialize (mccore @18035f430), load branch: CArchive::ReadClass, then by the schema (GetObjectSchema) 0: kind, level, id;
+   1: + the file name (CString: u8 length, 0xff -> u16, 0xffff -> u32); 2: + the u8 on / off. A record that does not read is left out */
+static void mcam_fixture_parse(McamFile *f, int32_t idn, const uint8_t *b, size_t n) {
+    static const char nm[] = "FixtureEnt";
+    size_t o = 0;
+    if (n < 6 + sizeof nm - 1 + 12 || b[0] != 0xff || b[1] != 0xff || (b[4] | b[5] << 8) != sizeof nm - 1 || memcmp(b + 6, nm, sizeof nm - 1)) return;
+    int schema = b[2] | b[3] << 8; o = 6 + sizeof nm - 1;
+    struct McFixt x; memset(&x, 0, sizeof x); x.idn = idn; x.schema = schema; x.on = 1;
+    x.kind = (int32_t)rd32(b + o); x.level = (int32_t)rd32(b + o + 4); x.ent = (int32_t)rd32(b + o + 8); o += 12;
+    if (schema >= 1) {
+        if (o >= n) return;
+        size_t L = b[o++];
+        if (L == 0xff) { if (o + 2 > n) return; L = b[o] | b[o + 1] << 8; o += 2; if (L == 0xffff) { if (o + 4 > n) return; L = rd32(b + o); o += 4; } }
+        if (o + L > n) return;
+        size_t c = L < sizeof x.file - 1 ? L : sizeof x.file - 1; memcpy(x.file, b + o, c); x.file[c] = 0; o += L;
+    }
+    if (schema >= 2) { if (o >= n) return; x.on = b[o] != 0; }
+    f->fixt = xrealloc(f->fixt, sizeof *f->fixt * (size_t)(f->nfixt + 1)); f->fixt[f->nfixt++] = x;
+}
 static int planes_archive_x(McamFile *f, const uint8_t *b, size_t n, McamPlaneInfo *out, int max);
 static void planes_archive(McamFile *f, const uint8_t *b, size_t n) { planes_archive_x(f, b, n, NULL, 0); }
 int mcam_planes_list(const uint8_t *b, size_t n, McamPlaneInfo *out, int max) { return planes_archive_x(NULL, b, n, out, max); }
@@ -640,7 +659,7 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
     } else if (cls == 0x10000 && n >= 0xac) {                                           /* SOLID_ID: its XT blob is "sld_N" */
         f->sld_ids = xrealloc(f->sld_ids, (f->nsld_ids + 1) * sizeof *f->sld_ids);
         f->sld_ids[f->nsld_ids][0] = (int32_t)rd32(rec + 0x34); f->sld_ids[f->nsld_ids][1] = (int32_t)rd32(rec + 0xa8);
-        f->sld_ids[f->nsld_ids][2] = (int32_t)rd32(rec + 8); f->sld_ids[f->nsld_ids][3] = rec[6]; f->sld_ids[f->nsld_ids][4] = rd16(rec + 0x70); f->nsld_ids++;
+        f->sld_ids[f->nsld_ids][2] = (int32_t)rd32(rec + 8); f->sld_ids[f->nsld_ids][3] = rec[6]; f->sld_ids[f->nsld_ids][4] = rd16(rec + 0x70); f->sld_ids[f->nsld_ids][5] = rd16(rec + 4); f->nsld_ids++;
     } else if (cls == 0x4000 && n > 0x68 && (int32_t)rd32(rec + 0x2c) == 36 && rec[0x56] && !f->planes_ok) {   /* MastercamPlanes */
         planes_archive(f, rec + 0x68, n - 0x68);
     } else if (cls == 0x4000 && n >= 0x70) {
@@ -650,11 +669,17 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
             struct McLtl *t = &f->ltl[f->nltl++]; memset(t, 0, sizeof *t);
             t->idn = (int32_t)rd32(rec + 0x34); t->n = n - 0x68; t->body = xmalloc(t->n); memcpy(t->body, rec + 0x68, t->n);
         }
-        if ((sub == 4 || sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26 || sub == 29 /* CDataStreams */ || (sub >= 0x25 && sub <= 0x28)) && n > 0x68) {   /* machine definition (mcam_load.h mdrec; 0x25..0x28: components stored as archives, lathe_axis.c arch_params); sub 4 = the part's materials (TpMatList, MATL ents) */
+        if ((sub == 4 || sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26 || sub == 29 /* CDataStreams */ || (sub >= 0x25 && sub <= 0x28) || sub == 0x2a) && n > 0x68) {   /* machine definition (mcam_load.h mdrec; 0x25..0x28: components stored as archives, lathe_axis.c arch_params; 0x2a: a Mastercam 2018 part's linear axes, mdef_read.h MDEF_CLASSENT_SUB); sub 4 = the part's materials (TpMatList, MATL ents) */
             f->mdrec = xrealloc(f->mdrec, sizeof *f->mdrec * (size_t)(f->nmdrec + 1));
             struct McMdRec *d = &f->mdrec[f->nmdrec++];
             d->sub = sub; d->idn = (int32_t)rd32(rec + 0x34); d->n = n - 0x68; d->body = xmalloc(d->n); memcpy(d->body, rec + 0x68, d->n);
         }
+        if (sub == 31 && n > 0x68) {                                          /* a holder (mcam_load.h hold) */
+            f->hold = xrealloc(f->hold, sizeof *f->hold * (size_t)(f->nhold + 1));
+            struct McHold *h = &f->hold[f->nhold++];
+            h->idn = (int32_t)rd32(rec + 0x34); h->n = n - 0x68; h->body = xmalloc(h->n); memcpy(h->body, rec + 0x68, h->n);
+        }
+        if (sub == 0x29 && n > 0x68) mcam_fixture_parse(f, (int32_t)rd32(rec + 0x34), rec + 0x68, n - 0x68);   /* FixtureEnt (mcam_load.h fixt) */
         if (sub == 34 && n > 0x68 && !f->probe_body) {                       /* PROBE_DATA_ID (mcam_load.h probe_body) */
             f->probe_n = n - 0x68; f->probe_body = xmalloc(f->probe_n); memcpy(f->probe_body, rec + 0x68, f->probe_n);
             f->probe_idn = (int32_t)rd32(rec + 0x34);
@@ -684,6 +709,10 @@ static void entity_rec(McamFile *f, const uint8_t *rec, uint32_t n) {
             if (n >= 0x68 + 0x480) {     /* tp_tool tail, TlToolMill::SetFromOldTool (decomp/mccore_tooladd.c); the TlMgr
                                             values (part_tools_apply) replace these when the archive has the tool */
                 t->req_pilot_dia = rdd(b + 0x288); t->flute_len = rdd(b + 0x290); t->oal = rdd(b + 0x298);
+                /* TruePhysicalLength: TlToolMill::SetFromOldTool (mccore 0x841d00, decomp/mccore_tooladd.c l.10919): +0x7f0 = tp_tool
+                   +0x298; +0x86c (adjusted for stick-out) clear on the new tool -> +0x870 = that OverallLength (TlMgr::Add 0x73bbd0 ->
+                   CreateNewFromOldTool for a TL_ID the archive does not have) */
+                t->true_len = t->oal;
                 t->shoulder_len = rdd(b + 0x2a0); t->arbor_dia = rdd(b + 0x2a8); t->shoulder_dia = rdd(b + 0x470); t->taper_len = rdd(b + 0x478);
                 t->tl_tip_dia = rdd(b + 0x3f8);   /* engrave.dll FUN_18001bb30: the tip diameter of a chamfer mill / engrave tool */
                 /* regen-consistency 2026-11-19: and the tool's own tip diameter - TlToolEndmill::SetFromOldTool (decomp/mccore_tooladd.c
@@ -1124,6 +1153,7 @@ static void note_collect(Note *nt) {
         note_add_mt(nt, nx); wl = nx->p; avail = nx->n;
     }
 }
+/* (tl_prof_set: static inline in mcam_load.h - toollib.c / part_tools.c / mcam_load.c call it and tests link those files in different sets) */
 /* ---- the level table (mcam_load.h) */
 struct McLevel *mcam_level(McamFile *f, int level) { for (int i = 0; i < f->nlvls; i++) if (f->lvls[i].level == level) return &f->lvls[i]; return NULL; }
 static struct McLevel *lvl_append(McamFile *f, int level, int vis) {   /* a LevelNode (ctor: name " ", visible 1) at the list end */
@@ -1424,7 +1454,7 @@ static int mcam_load_(McamFile *f, const char *path) {
     for (int i = 0; i < f->nsolids; i++)
         for (int k = 0; k < f->nsld_ids; k++) {
             char nm[32]; snprintf(nm, sizeof nm, "sld_%d", f->sld_ids[k][1]);
-            if (!strcmp(f->solids[i].name, nm)) { f->solids[i].idn = f->sld_ids[k][0]; f->solids[i].level = f->sld_ids[k][2]; f->solids[i].color = f->sld_ids[k][3]; f->solids[i].tool = (f->sld_ids[k][4] & 4) != 0; }
+            if (!strcmp(f->solids[i].name, nm)) { f->solids[i].idn = f->sld_ids[k][0]; f->solids[i].level = f->sld_ids[k][2]; f->solids[i].color = f->sld_ids[k][3]; f->solids[i].tool = (f->sld_ids[k][4] & 4) != 0; f->solids[i].blanked = (f->sld_ids[k][5] & 0x100) != 0; }
         }
     group_by_op(f);
     /* the surfaces as entities (E_SURF), after every wireframe entity: the wireframe keeps the indices it had before surfaces
@@ -1507,20 +1537,53 @@ int mcam_x9_op_update(uint8_t *e, int metric) {
     return 1;
 }
 
-int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n) {
-    int c = 0; for (int i = 0; i < f->ntp; i++) if (f->tp[i].op_id == op && tp_kind_point(f->tp[i].kind)) c++;
-    if (c != n || n < 1) return 0;
-    char *seen = calloc((size_t)n, 1); int ok = 1; for (int j = 0; j < n && ok; j++) { if (perm[j] < 0 || perm[j] >= n || seen[perm[j]]) ok = 0; else seen[perm[j]] = 1; }
-    free(seen); if (!ok) return 0;
-    TpRef *o = xmalloc(sizeof *o * (size_t)n); int *at = xmalloc(sizeof *at * (size_t)n); c = 0;
-    for (int i = 0; i < f->ntp; i++) if (f->tp[i].op_id == op && tp_kind_point(f->tp[i].kind)) { at[c] = i; o[c++] = f->tp[i]; }
-    for (int j = 0; j < n; j++) f->tp[at[j]] = o[perm[j]];
+/* FUN_18006cdc0 @18006cdc0 (decomp/mcmill_all.c l.72673-72760), the Drill Point Manager's write of a sorted / reversed point list: FUN_18006caf0
+   (l.72508) reads the op's point records (kinds 1 / 0x1b / 0x1c) and its control records (tp_ent_is_control); FUN_180071a70 (l.76216) takes the
+   eptrs of both and sorts them ascending (the database order = file order here: SLOT 0 .. NS-1); the k-th sorted point is written with the k-th
+   eptr (rewrite_ent_assoc, l.72745). A slot past the last point is not written and keeps its record (a control, or the stale copy of a point
+   that moved: DPM-17). PT[j] = the slot of the j-th point now, ORD[k] = the point (j) now k-th; SRC[s] = the slot whose record slot s holds after.
+   Not here: the view-dependent points ('B' / 'G', tp_pt_is_viewdep), which first give a slot to their own control (FUN_18006dab0). */
+void tp_slots_write(int ns, const int *pt, int np, const int *ord, int *src) {
+    for (int s = 0; s < ns; s++) src[s] = s;
+    for (int k = 0; k < np && k < ns; k++) src[k] = pt[ord[k]];
+}
+static int tp_op_slots(const McamFile *f, int32_t op, int *slot, int *nall) {
+    int ns = 0; *nall = 0;
+    for (int i = 0; i < f->ntp; i++) if (f->tp[i].op_id == op) { (*nall)++; if (tp_kind_point(f->tp[i].kind) || tp_kind_ctl(f->tp[i].kind)) { if (slot) slot[ns] = i; ns++; } }
+    return ns;
+}
+int mcam_tp_slots_apply(McamFile *f, int32_t op, const int *src, int ns) {
+    int nall, n = tp_op_slots(f, op, NULL, &nall);
+    if (n != ns || ns < 1) return 0;
+    for (int s = 0; s < ns; s++) if (src[s] < 0 || src[s] >= ns) return 0;
+    int *at = xmalloc(sizeof *at * (size_t)ns); tp_op_slots(f, op, at, &nall);
+    TpRef *o = xmalloc(sizeof *o * (size_t)ns); for (int s = 0; s < ns; s++) o[s] = f->tp[at[s]];
+    for (int s = 0; s < ns; s++) f->tp[at[s]] = o[src[s]];
     free(o); free(at);
     struct McTpOrd *t = NULL; for (int k = 0; k < f->ntpord; k++) if (f->tpord[k].op == op) t = &f->tpord[k];
-    if (!t) { f->tpord = xrealloc(f->tpord, sizeof *t * (size_t)(f->ntpord + 1)); t = &f->tpord[f->ntpord++]; t->op = op; t->n = n; t->perm = xmalloc(sizeof(int) * (size_t)n); for (int j = 0; j < n; j++) t->perm[j] = j; }
-    int *q = xmalloc(sizeof(int) * (size_t)n); for (int j = 0; j < n; j++) q[j] = t->perm[perm[j]];
+    if (!t) { f->tpord = xrealloc(f->tpord, sizeof *t * (size_t)(f->ntpord + 1)); t = &f->tpord[f->ntpord++]; t->op = op; t->n = ns; t->perm = xmalloc(sizeof(int) * (size_t)ns); for (int s = 0; s < ns; s++) t->perm[s] = s; }
+    int *q = xmalloc(sizeof(int) * (size_t)ns); for (int s = 0; s < ns; s++) q[s] = t->perm[src[s]];
     free(t->perm); t->perm = q;
     return 1;
+}
+int mcam_tp_reorder(McamFile *f, int32_t op, const int *perm, int n) {
+    int nall, ns = tp_op_slots(f, op, NULL, &nall), np = 0, nc = 0, vd = 0, other = 0, oc = -1;
+    for (int k = 0; k < f->nops; k++) if (f->ops[k].id == op) oc = f->ops[k].opcode;
+    for (int i = 0; i < f->ntp; i++) if (f->tp[i].op_id == op) {
+        if (tp_kind_point(f->tp[i].kind)) { np++; vd |= f->tp[i].kind == 1 && (f->tp[i].pmode == 0x42 || f->tp[i].pmode == 0x47); }
+        else if (tp_kind_ctl(f->tp[i].kind)) { nc++; other |= f->tp[i].kind != 0x17; } }
+    if (np != n || n < 1) return 0;
+    if (nall != ns && oc != 0x1c && oc != 0x71) return 0;   /* l.72721: op +0xf0 = points + controls, else nothing is written */
+    if (nc && (vd || other)) return -1;                     /* a view-dependent point's control (FUN_18006dab0) / controls our CamOp does not keep */
+    char *seen = calloc((size_t)n, 1); int ok = 1; for (int j = 0; j < n && ok; j++) { if (perm[j] < 0 || perm[j] >= n || seen[perm[j]]) ok = 0; else seen[perm[j]] = 1; }
+    free(seen); if (!ok) return 0;
+    int *at = xmalloc(sizeof *at * (size_t)ns), *pt = xmalloc(sizeof *pt * (size_t)n), *src = xmalloc(sizeof *src * (size_t)ns), k = 0;
+    tp_op_slots(f, op, at, &nall);
+    for (int s = 0; s < ns; s++) if (tp_kind_point(f->tp[at[s]].kind)) pt[k++] = s;
+    tp_slots_write(ns, pt, n, perm, src);
+    int r = mcam_tp_slots_apply(f, op, src, ns);
+    free(at); free(pt); free(src);
+    return r;
 }
 void mcam_free(McamFile *f) {
     for (int k = 0; k < f->ntpord; k++) free(f->tpord[k].perm);
@@ -1540,8 +1603,10 @@ void mcam_free(McamFile *f) {
     for (int i = 0; i < f->nlbdry; i++) free(f->lbdry[i].rec);
     free(f->lbdry); free(f->lgrp);
     for (int i = 0; i < f->nltl; i++) free(f->ltl[i].body);
+    for (int i = 0; i < f->nhold; i++) free(f->hold[i].body);
+    free(f->hold);
     for (int i = 0; i < f->nmdrec; i++) free(f->mdrec[i].body);
-    free(f->ltl); free(f->mdrec); free(f->lgrp_mach); free(f->probe_body);
+    free(f->ltl); free(f->mdrec); free(f->lgrp_mach); free(f->probe_body); free(f->fixt);
     for (int i = 0; i < f->nmga; i++) free(f->mga[i].recs);
     free(f->lsg); free(f->lsc); free(f->lso); free(f->mga); free(f->mgov); free(f->opgrp); free(f->mgdel);
     for (int i = 0; i < f->nmeshes; i++) free(f->meshes[i].p);
@@ -1621,7 +1686,7 @@ void mcam_take_mgroup_add(McamFile *d, McamFile *s, const struct McMgAdd *a) {
         uint32_t n = rd32(a->recs + o); const uint8_t *rec = a->recs + o + 4;
         if (!n || o + 4 + n > a->recsn) break;
         int sub = n >= 0x38 ? (int32_t)rd32(rec + 0x2c) : -1;
-        if ((sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26 || (sub >= 37 && sub <= 40)) && n > 0x68) {
+        if ((sub == 12 || sub == 13 || sub == 15 || sub == 21 || sub == 22 || sub == 26 || (sub >= 37 && sub <= 40) || sub == 42) && n > 0x68) {
             d->mdrec = xrealloc(d->mdrec, sizeof *d->mdrec * (size_t)(d->nmdrec + 1));
             struct McMdRec *r = &d->mdrec[d->nmdrec++];
             r->sub = sub; r->idn = (int32_t)rd32(rec + 0x34); r->n = n - 0x68; r->body = xmalloc(r->n); memcpy(r->body, rec + 0x68, r->n);
@@ -2122,4 +2187,10 @@ void load_step(void (*fn)(void *), void *ctx, const char *what, int total) { loa
 void load_step_at(void (*fn)(void *), void *ctx, const char *what, int done, int total) {
     __atomic_store_n(&load_done, done, __ATOMIC_RELAXED); __atomic_store_n(&load_total, total, __ATOMIC_RELAXED);
     if (!load_depth || !load_step_hook || !load_step_hook(fn, ctx, what)) fn(ctx);
+}
+void (*load_step_cancel)(void);
+void load_step_c(void (*fn)(void *), void *ctx, const char *what, int total, void (*cancel)(void)) {
+    void (*c0)(void) = load_step_cancel; load_step_cancel = cancel;
+    load_step_at(fn, ctx, what, 0, total);
+    load_step_cancel = c0;
 }

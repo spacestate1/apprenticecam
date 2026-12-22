@@ -1799,3 +1799,54 @@ block byte by byte, moved to the upper right one op 21's Tplane block.
 KNOWN (engine, not the pages): a regenerated Lathe Face on the right spindle is drawn and verified one tool plane origin too far (TUTORIAL #1 op 21, unedited:
 stored X 22.969 .. 23.069, regenerated 50.735 .. 50.835): lathe_face.c leaves its moves in the world, `cam_lathe_world` (cam2d.c) adds op +0x5c0 again.
 Rough and Finish give tool plane coordinates and are right. Regenerating after a combination change stays refused where the engine does not take the plane.
+
+### 19.11 The pages' number text: MCReal places (TMUI-3a, 2026-12-21, branch threadmill-ui4-lathe)
+An MCReal edit shows make_mcreal_str(value, places) (mccore 0x1804dd8d0: "%.*f", trailing zeros cut to one after the point; |v| >= 1e38
+"$$$$$$$$$$$$$$$"), places = MCReal +0xd94 (DDX_ProcessEditReal mccore 0x1804dbd20). MCReal::MCReal(void) (mccore 0x18050f570) sets 6, the virtual
+Init(v, min, max, short places) (vtable +0x348, mccore 0x18050faa0) the 4th argument when > 0 (-1 keeps 6), SetPrecision 0x180510820 1..16.
+Ours: mcreal_text (cui_ecp.c) - cui_lface.c fmt_d (all lathe sheets and their sub-dialogs) / fmt_finz, cui_lmisc.c, cui_lmstored.inc. Was "%.4f"
+(zeros cut in cui_lface.c, not cut in cui_lmisc.c). The values typed are parsed as before; the OK-time rounding to these places (ls_r, cui_lstored.inc)
+was already there.
+
+mclathe as a whole (decomp/mclathe_all.c, Ghidra mc2017 / mclathe.dll; scratchpad script VcallArgs.java: every CALL [reg + 0x348] with the RCX load
+and the [RSP + 0x20] store before it, the stored register traced back): 524 call sites, every places argument a register set by `OR reg, -1` (= -1,
+the 18 stores before a branch checked in the disassembly: InitFRCtrls 0x18003d45f, MapToDlg 0x1800688b8 / 0x18006a609 / 0x18006dc95, OnInitDialog
+0x1800a7d04, ReInitDialog 0x1800a8546, MapToDlg 0x180215b10 / UpdateMotion 0x180216cd0 (DI)), except two: CLFaceProp::InitZFinEd 0x180041d90 (asm
+0x180041fa8 `MOVZX EDX, word ptr [n_places_an]`) and CLFaceProp::SetRestCtrls 0x180043710 (asm 0x180043b19), both on CLFaceProp +0x1038 = Finish Z
+1342. The 27 direct MCReal::Init calls all pass -1; mclathe imports no SetPrecision, no MCReal(.., places) constructor (NNNF / NNNDDF) and no
+MCRealAn; every numeric edit on these pages is DDX_ProcessEditReal (MCReal) or an integer DDX (MCInt / MCShort / MCLong: "%d", unchanged); the
+DDX_Text (Ordinal_3646) ones are the comment and other strings. So: 6 places everywhere, Finish Z n_places_an (config 29003; ours cfg_places, 4
+when not read - as ls_r).
+
+| Page (ours) | Control ids (real edits) | DDX (MCReal) | Init (places) | Places |
+|---|---|---|---|---|
+| Tool page 3911 / 2452 / 2505 (all ops) | 224 feed, 1302 plunge feed, 5191 finish feed | CLToolProp 0x1801a67b0, CLToolPropBase 0x180260750, CLToolPropMt 0x180267060 | -1: CLToolPropBase::MapToDlg 0x180261eef / 0x180262020 | 6 |
+| Face 5361 | 795 787 796 800 802 790 | CLFaceProp::DoDataExchange 0x180041810 | -1: OnInitDialog 0x18004288a .. 0x180042a04 | 6 |
+| Face 5361 | 1342 Finish Z | CLFaceProp +0x1038 | *n_places_an: InitZFinEd 0x180041fb0, SetRestCtrls 0x180043b28 | n_places_an |
+| Finish 2454 | 796 818 819 | CLFinishProp 0x18004d750 | -1: OnInitDialog 0x18004ea27 .. 0x18004ed7b | 6 |
+| Rough 2455 | 112 821 113 200 823 818 819 5352 1299 1300 1161 (angle, degrees) | CLRoughProp 0x18011fef0 | -1: OnInitDialog 0x180121639 .. 0x180121cae | 6 |
+| Canned Rough 2475 | 819 818 2069 5335 112 5351 | CLCanRgh 0x180119280 | -1: OnInitDialog 0x18011a435 .. 0x18011a7d5 | 6 |
+| Plunge Cut Parameters 2456 | 140 139 | CLPlungeParamsDlg 0x1800e0400 | none in the class (ctor 6; any Init in mclathe -1) | 6 |
+| Cutoff 2462 | 851 914 918 902 903 1158 225 224 (231 MCLong) | CLCutoffProp 0x18001c410 | -1: OnInitDialog 0x18001de63 .., InitSecondaryFeedSpeed 0x18001ca67 | 6 |
+| Cutoff Chamfer 2465 | 931 944 935 939 937 | CCutChamferDlg 0x180007470 | none in the class (6) | 6 |
+| Clearance Cut 2479 | 865 942 943 | CLClearanceCut 0x18000ab70 | none in the class (6) | 6 |
+| Peck Parameters 2466 | 954 956 1164 979 (952 MCShort) | CLathePeck 0x1800d9710 | -1: OnInitDialog 0x1800d9d37 .. 0x1800d9eb1 | 6 |
+| Drill 2453 | 750 777 779 901 748 1272 751 752 753 755 757 770 | FUN_1800279f0 (CLDrillProp) | -1: FUN_1800282c0 0x18002843b .., FUN_180028fd0 0x18002907f | 6 |
+| Drill custom 2471 | 1168 1170 1171 1173 1174 1176 1178 1179 1180 1182 | CLDrlCust 0x180026c80 | none in the class (6) | 6 |
+| Groove Shape 2467 | 870 1048 / 866 873 868 876 875 871 878 931 | TurnShapePropertyPageBase 0x180287990 / GrvShapePropertyPageBase 0x180284c50 | -1: CLGrooveShape MapToDlg 0x180089219 (R14D), Grv MapToDlg 0x180285b3e .. | 6 |
+| Groove Rough 2468 | 1052 1053 1054 1057 1055 1056 1124 1133 1138 979 5447 5448 | CLGrooveRgh 0x180073630 | -1: MapToDlg 0x1800746cc .. 0x180074bea | 6 |
+| Groove Finish 2469 | 1097 1098 1099 1124 979 1096 1095 1700 | CLGrooveFin 0x18006ca60 | -1: MapToDlg 0x18006d988 .., OnDwellRevsRb / OnDwellTimeRb | 6 |
+| Thread Shape | 827 831 832 828 829 833 836 837 838 883 881 882 | CLThreadShape 0x180139640 | -1: OnInitDialog 0x18013b17e .. 0x18013b3d5 | 6 |
+| Thread Cut | 849 848 862 800 859 860 851 858 | CLThreadCut 0x180136550 | -1: OnInitDialog 0x1801371ee .. 0x180137373 | 6 |
+| Lead In/Out 2425 (+ 2497 / 2498) | 1177 189 183 169 257 (239 MCShort) | CLLeadInOut 0x18003c550 | -1: InitCtrls 0x18003d0c1, InitEditBoxesRect 0x18003d3b3, InitFRCtrls 0x18003d46e | 6 |
+| Canned Lead In/Out 2511 | 1177 | CLCanEEVec 0x18003a9b0 | none in the class (6) | 6 |
+| New Contour Line 2496 / Entry/Exit Arc 2520 | 1183 1185 / 863 867 | CLLineDlg 0x180030f20 / CLEEArcDlg 0x180031630 | none in the class (6) | 6 |
+| Axis Combination / Spindle Origin 6461 | 5433 5435 | FUN_18026de50 | (6; any Init in mclathe -1) | 6 |
+| Misc. Values (mcmill 25514) | 1579 .. 1591 (1568 .. 1578 MCInt) | CCfgMiscVal::DoDataExchange (mcmill 0x1801a3480) | CCfgMiscVal calls no Init / SetPrecision (decomp/mcmill_all.c); ctor 6 | 6 |
+| Reference Points (mccore 10412) | 10483 10486 10496 10499 | FUN_180a46aa0 (CLRefPt, ctor FUN_180a465b0) | none: the values written straight into the MCReals (+0x4400 / +0x51f8 / +0x5ff0 / +0x6de8, FUN_180a46f60 by WldXYZToNCXZ); no MCReal::Init / SetPrecision / vtable +0x348 call in the dialog's functions 0x180a465b0 .. 0x180a47b00 (Ghidra ghidra_core/mccore dump, 2026-12-21); ctor 6 | 6 |
+| Stock transfer / flip / advance, Chuck, Tailstock, Steady rest (misc ops, cui_lmisc.c) | 1514 1515 1553 .. 1569 / 1543 1544 1547 1548 / 1052 1634 1635 | CLStockXfer 0x18012c690, CLStockFlip 0x18012a960, CLBarFeed 0x1800055d0, CLChuckClamp 0x180009080, CLTailstock 0x180133a90, CLSteadyRest 0x180129de0 | -1: each class's MapToDlg (e.g. 0x18012d056, 0x18012b0a9, 0x18000602f, 0x18000972a, 0x180133e70, 0x180129efa) | 6 |
+| Custom Parameters 2540 | 1679 1682 .. 1698 (1654 .. 1675 MCInt) | FUN_1800ca200 | -1: FUN_1800ca4c0 0x1800ca669 .. 0x1800ca7c8 | 6 |
+| Mill-Turn Spindle grip / move / sync, Turret (stored ops, cui_lmstored.inc) | 5392 / 1937 5415 / 5397 5398 1937 / 5433 .. 5436 | CMtSpindleGripPg 0x1802147c0, CMtSpindleMovePg 0x1802157b0, CMtSpindleSyncPg 0x180217520, FUN_180242a70 (the only DDX of 5433 .. 5436) | -1: MapToDlg 0x180214ccc, 0x180215d3c .., UpdateMotion 0x180216da4 .., 0x180217d87 .. | 6 |
+
+NOT DECODED: none - every real edit the lathe pages / dialogs of ours show is in the table. Not checked here (no fmt_d there): the Stock setup / chuck dialogs
+(cui_lstock.c prints only) and the lathe tool library (cui_ltoollib.inc).

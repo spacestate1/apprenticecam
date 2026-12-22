@@ -13,7 +13,9 @@
 #include "mcam_saveops.h"
 #include "nc_post.h"
 #include "cam_postvals.h"
+#include "lathe_axis.h"
 static int pf_dlg(const CamParams *p, int s);
+int pt_type_sel(int t);
 int pv_qv_coolant(void);
 
 /* The operation parameter dialog (mcmill ToolpathDlg) - included by mcamui.c.
@@ -197,7 +199,7 @@ void hf_from_op(OpHFlags *h, const CamOp *op) {
     PB(0x178, h->clr_inc); PB(0x179, h->clr_on); PB(0x319, h->clr_end); PB(0x188, h->ret_inc); PB(0x189, h->ret_on);
     PB(0x198, h->fp_inc); PB(0x2f0, h->top_inc); PB(0x1a8, h->dep_inc);
     #undef PB
-    if (op->nchains && op->chains[0].n) { const Ent *e0 = &F.ents[op->chains[0].ent[0]]; h->cz = e0->type == E_ARC ? e0->c.z : e0->a.z; }
+    if (op->nchains && op->chains[0].n) { h->cz = chain_depth_pt(&op->chains[0])->z; }
     h->clr_abs = p->clearance;
     for (int k = 0; k < p->nrpatch; k++) if (p->rpatch[k].off == 0x170 && p->rpatch[k].n == 8) { memcpy(&h->clr_abs, p->rpatch[k].v, 8); if (h->clr_inc) h->clr_abs += p->top_z; }
     /* the floor stock (record 0x888): the Cut page's edit when it was edited here (pf_apply), else the record the op is saved
@@ -318,7 +320,11 @@ int pp_page_pic(const CamParams *p, int pg, int *x, int *y, int *w, int *h, char
                          style - 0 Dynamic Mill 0x644e / 1 Area Mill 0x644a, minus 1 with the panel's From outside (+0xc2c0); 2 0xce2,
                          3 0xb22, 4 0x157. Run on page activation (OnSetActive_Page) and a style change (UpdateParentTree), not by the
                          radios (FUN_1802ce740 / FUN_1802cede0: UpdateData only): pp_type_out is the radio as it was then */
-        if (!pp_hst(p)) return 0;
+        if (!pp_hst(p)) {   /* the point ops' page 2800 (HSTPtBasedPage): static 2201 (7, 153, 277 x 154), UpdateExampleBitmap FUN_180187920
+                               (vtable +0x458) by the opcode - 2 0x654e, 0x12 0x654f, 0x13 0x6550, 0x6a 0x6551, 100 0x6552 */
+            static const int PIC[5] = { 25934, 25935, 25936, 25937, 25938 };
+            int q = pt_type_sel(t); if (q < 0) return 0;
+            AT(7, 153, 277, 154); png = 1; id = PIC[q]; break; }
         AT(7, 160, 277, 154); png = 1;
         { int st = t == CAM_DYNAMIC ? 0 : t == CAM_AREA ? 1 : t == CAM_DYNCONTOUR ? 2 : t == CAM_PEEL ? 3 : 4;
           id = st == 0 ? 25678 - (pp_type_out != 0) : st == 1 ? 25674 - (pp_type_out != 0) : st == 2 ? 3298 : st == 3 ? 2850 : 0x157; } break;
@@ -350,6 +356,7 @@ int pp_stock_bmp(double w, double f) {
 /* IsPageDisabled overrides (vtable +0x3e8; the base ToolpathPageBase 0x180898fa0 returns 0): ToolpathDlg::
    InitializeTreeStates 0x180892490 posts state 2 for these at open */
 static int pf_opcode(void);
+static void pf_put(int off, int type, double v);
 int pp_disabled(const CamParams *p, int s) {
     int t = p->type;
     if (s == PG_BREAK) {   /* HSTBreakThruPage::IsPageDisabled 0x180150dd0: the page of every factory's slot 0xb (ChainBased FUN_18026c800 but
@@ -601,11 +608,26 @@ const PpButton PP_BUTTONS[4] = { { PPF_OK, 1, 7003, 1, "OK" }, { PPF_CANCEL, 2, 
    changes nothing of the op by itself; who reads this[0x734c] is NOT DECODED (no reader in ToolpathDlg). Here the pages write the
    pending op as the user edits (pp_note_change marks the item dirty), so Apply = the tree clean and Apply disabled; "enabled" =
    some item dirty since the dialog opened / the last Apply (the same moments as Mastercam's EnableWindow). */
+/* SetPageDataChanged(v) of page slot S (vtable +0x388). The base ToolpathPageBase::SetPageDataChanged 0x180899190 posts V unchanged
+   (UWM_PAGE_DATA_CHANGED -> OnPageDataChanged 0x180893c70: 1 SetTreeDirty, 2 SetTreeDisabled, else SetTreeClean; Apply enabled only by 1).
+   The Thread Mill Multi Passes page (template 2825) overrides it: FUN_180194820 (decomp/mcmill_all.c ~l.280890, vftable 0x18034d988
+   +0x388) acts only once the page has a window (+0x1570) and posts 2 while its group check 2945 (UIGroupbox +0x1c40) is off, else V.
+   Its callers: InitPage FUN_1801941a0 (0, the first show), 2945 / 586 / 588 clicks FUN_180194650 / FUN_180194620 / FUN_180194680 (1),
+   the edits' EN_CHANGE FUN_1801948c0 (1), Apply's SetAllPagesDataChanged(0) 0x1808967d0 (0). */
+static unsigned pp_made;                                 /* the pages made (shown once) since the dialog opened */
+static int pf_group_on(int dlg, int gid);
+static int pp_mp2825(int s) { return s == PG_MULTI && pending.p.type == CAM_THREAD; }
+static void pp_page_changed(int s, int v) {
+    if (pp_mp2825(s)) { if (!(pp_made >> s & 1)) return; pp_tstate[s] = pf_group_on(2825, 2945) ? v : 2; return; }
+    pp_tstate[s] = v;
+}
 int pp_apply_enabled(void) { for (int s = 0; s < PG_N; s++) if (pp_tstate[s] == 1) return 1; return 0; }
 void pp_apply(void) {
     if (!show_params || !pp_apply_enabled()) return;
+    pf_tlk_mapop();                                      /* TMUI-4: OnOK_Pages -> MapToOp FUN_180193a40 */
     const CamParams *p = &pending.p;
     for (int s = 0; s < PG_N; s++) pp_tstate[s] = pg_has(p, s) && pp_disabled(p, s) ? 2 : 0;   /* SetAllPagesDataChanged(0) + InitializeTreeStates */
+    if (pp_mp2825(PG_MULTI)) pp_page_changed(PG_MULTI, 0);   /* 2825: SetAllPagesDataChanged(0) -> FUN_180194820 */
 }
 /* batch 12: Hide dialog 10320 = OnHideDialogPb 0x180892f20 (this[0x729c] = 0): GetCoreString(0x6c37) = mccoreres 27703 "Press <ESC>
    when done", AfxSuspendWindow(dialog, 0, 6) (the dialog hidden, the graphics usable), HistDlg_enable(1), get_key(prompt) until it
@@ -693,10 +715,11 @@ void pp_frame_begin(void) {
     CamParams *p = &pending.p;
     if (!pg_has(p, pp_page) || !pg_done(p, pp_page == PG_AXIS ? PG_AXCOMBO : pp_page)) pp_page = PG_CUT;
     if (p->type == CAM_BLENDMILL && pp_page == PG_CUT) pf_bm_seen = 1;
-    if (pp_tree_fresh) { for (int s = 0; s < PG_N; s++) pp_tstate[s] = pg_has(p, s) && pp_disabled(p, s) ? 2 : 0; pp_mp_pic = 0; pp_tree_fresh = 0; pp_type_last = -1; }
+    if (pp_tree_fresh) { for (int s = 0; s < PG_N; s++) pp_tstate[s] = pg_has(p, s) && pp_disabled(p, s) ? 2 : 0; pp_mp_pic = 0; pp_tree_fresh = 0; pp_type_last = -1; pp_made = 0; }
     {   int sh = pp_page_shown();                        /* OnSetActive_Page -> UpdateExampleBitmap (FUN_1801a1d20 / ToolpathTypePageBase 0x18089c300) */
         if (sh == PG_TYPE && pp_type_last != PG_TYPE) pp_type_out = p->dyn_outside ? 1 : 0;
         if (sh != pp_type_last) pf_pic_activate(sh);    /* the 2D HST pages' pictures (OnSetActive_Page / MapToDlg) */
+        if (!(pp_made >> sh & 1)) { pp_made |= 1u << sh; if (pp_mp2825(sh)) pp_page_changed(sh, 0); }   /* InitPage FUN_1801941a0 ends with SetPageDataChanged(0) */
         pp_type_last = sh; }
 }
 /* the Toolpath Type page's style list 25468 (2D High Speed, MillToolpathTypePage): a click on item SEL.
@@ -706,6 +729,18 @@ void pp_frame_begin(void) {
    FUN_1801a12d0 (the panel's enable, FUN_1802ce0b0), UWM_TYPE_CHANGED to the dialog (ToolpathDlg::OnTypeChanged 0x180894b80: the
    page tree again by the style - pg_has) and SetPageDataChanged(1). product_level_ok_no_warn(4) (styles 0 / 2 / 3 refused below the
    Mill level): not ported (ours: every level). Style 4 = Blend Mill (cam2d_blendmill.c, formats/hst2d_blend_mill.md) */
+/* the point-based Toolpath Type page (HSTPtBasedPage, mcmillres 2800): InitMethodMap FUN_180186eb0 - items 0..4 = opcodes 2, 0x12, 0x13,
+   0x6a, 100; their names (FillTypeList FUN_180186c10) mccoreres 5022 Drill, 4343 Circle Mill, 4423 Point, 4397 Helix Bore, 4394 Thread
+   Mill. -1: not a type of this page */
+static const int PT_TYPES[5] = { CAM_DRILL, CAM_CIRCLE, CAM_POINT, CAM_HELIX, CAM_THREAD };
+int pt_type_sel(int t) { for (int q = 0; q < 5; q++) if (PT_TYPES[q] == t) return q; return -1; }
+/* a click on item SEL (LVN_ITEMCHANGED FUN_180187790 -> OnItemChanged -> vtable +0x450 FUN_180187af0 -> UpdateParentTree:
+   UpdateExampleBitmap, CheckForType FUN_180186950 = the type change (cui_ops.c pp_change_type), UWM_TYPE_CHANGED (the tree again),
+   SetPageDataChanged(1)); a refused change keeps the selection (ours: the message) */
+static void pt_type_pick(int sel) {
+    if (sel < 0 || sel > 4) return;
+    pp_change_type(PT_TYPES[sel]);
+}
 static void hst_style_pick(int sel) {
     static const int T[5] = { CAM_DYNAMIC, CAM_AREA, CAM_DYNCONTOUR, CAM_PEEL, CAM_BLENDMILL };
     CamParams *p = &pending.p;
@@ -752,6 +787,7 @@ int pp_tree_rows(PpTreeRow *out, int cap) {
 void pp_tree_click(int slot) {
     if (slot > 0 && slot < PG_N && pg_has(&pending.p, slot) && pg_done(&pending.p, slot == PG_AXIS ? PG_AXCOMBO : slot)) {
         if (pp_page == PG_TOOL && slot != PG_TOOL) tp_hem_page(0);   /* ToolPageHEM::OnKillActive_Page (iscar_hem.md 3.1) */
+        if (slot != pp_page && pf_page_dialog(pp_page_shown()) == 2837) pf_tlk_mapop();   /* TMUI-4: ToolPageBase::OnKillActive_Page UpdateData(TRUE) */
         if (pp_page != PG_TOOL && slot == PG_TOOL) tp_hem_page(1);   /* ... OnSetActive_Page */
         pp_page = slot; if (pending.p.type == CAM_BLENDMILL && slot == PG_CUT) pf_bm_seen = 1;   /* the Planes page: InitPage's RefreshData (Manual = Tplane +0x92 >= 0) holds already for the op as opened (MapToOp / the loader) */
     }
@@ -759,15 +795,19 @@ void pp_tree_click(int slot) {
 /* ToolpathPageBase::SetPageDataChanged 0x180899190 (1) from the page's handlers -> OnPageDataChanged 0x180893c70:
    SetTreeDirty on the page's item; here: the page changed the op while the user was typing / clicking */
 void pp_note_change(const CamParams *before, const OpHFlags *hbefore) {
-    if (memcmp(before, &pending.p, sizeof *before) || memcmp(hbefore, &pp_hf, sizeof *hbefore)) pp_tstate[pp_page] = 1;
+    if (memcmp(before, &pending.p, sizeof *before) || memcmp(hbefore, &pp_hf, sizeof *hbefore)) pp_page_changed(pp_page, 1);
 }
 /* Quick View Settings (ToolpathDlg::InitQuickViewList 0x1808917e0: 2 columns 45 % / 53 %, name + QuickViewData::
    GetDisplayString 0x1805ee500 = "%d" / "%ld" / "%g" / On 5130 / Off 5126 / the string). Items in slot order from the
    pages' GetCustomizableData: ToolPageBase 0x1808840e0 (0 Tool 7517 = the tool name, 1 Tool Diameter 7532, 2 Corner Radius
-   7533, 3 Feed Rate 7518, 4 Spindle Speed 7537, 7 Length Offset 7543, 8 Diameter Offset 7544; 6 Tool Length 7542 NOT
-   DECODED - left out), CoolantPageBase 0x180232ef0 (5 Coolant 7538, any coolant on), PlanesPageBase 0x1805c4b90 (9 Cplane /
+   7533, 3 Feed Rate 7518, 4 Spindle Speed 7537, 6 Tool Length 7542, 7 Length Offset 7543, 8 Diameter Offset 7544; Tool Length
+   = the stack double [rbp+0x268] = +0x298 of the 0x698-byte tool record GetMainTool(assembly)->vtable+0x98 fills
+   (decomp/mccore_tpdlg_qvdata.c l.80-150, dis. 0x180884223-0x180884294) = the overall length (Tool.oal, mcam_load.c), "%g";
+   0 when the tool is not found (the buffer memset)), HSTAxisComboSelectPage 0x1803b0d80 (12 Axis Combination 8536 = mccoreres 0x2158;
+   pp_axcombo_name), CoolantPageBase 0x180232ef0 (5 Coolant 7538, any coolant on), PlanesPageBase 0x1805c4b90 (9 Cplane /
    Tplane 7545: GetPlaneName of the Tplane, op +0x5d8; PlanesPageBase::RefreshData 0x1805c69e0 (InitPage) then sets row 9
    to the Cplane's name this +0xea20 when it differs - the value shown), HSTDrillTipCompPage FUN_180165190 (13 Tip comp mcmillres 319, 2287 / 2288). */
+static int pp_axcombo_name(char *out, size_t n);
 int pp_quickview_rows(const char **nm, char (*v)[64]) {
     const CamParams *p = &pending.p;
     const Tool *tl = tool_choice >= 0 && tool_choice < F.ntools ? &F.tools[tool_choice] : NULL;
@@ -775,7 +815,9 @@ int pp_quickview_rows(const char **nm, char (*v)[64]) {
     #define QV(N_, ...) do { nm[n] = N_; snprintf(v[n], 64, __VA_ARGS__); n++; } while (0)
     QV("Tool", "%s", tl ? tl->name : ""); QV("Tool Diameter", "%g", p->tool_dia); QV("Corner Radius", "%g", tl ? tl->corner_r : 0.0);
     QV("Feed Rate", "%g", p->feed); QV("Spindle Speed", "%ld", (long)p->rpm); QV("Coolant", "%s", pv_qv_coolant() ? "On" : "Off");   /* batch 11: IsCoolantEnabled */
+    QV("Tool Length", "%g", tl ? tl->oal : 0.0);
     QV("Length Offset", "%d", tl ? tl->len_off : 0); QV("Diameter Offset", "%d", tl ? tl->dia_off : 0); QV("Cplane / Tplane", "%s", plane_name(p->cplane));   /* RefreshData's rewrite (cui_planes.c) */
+    { char ac[64]; if (pp_axcombo_name(ac, sizeof ac)) QV("Axis Combination", "%s", ac); }   /* TMUI-6: slot 12, HSTAxisComboSelectPage::GetCustomizableData */
     if (p->type == CAM_DRILL) QV("Tip comp", "%s", p->tip_comp ? "On" : "Off");
     #undef QV
     return n;
@@ -816,7 +858,8 @@ static void pp_cut_page(const PpOps *ops, void *u, CamParams *p) {
         } else { static const char *cn[] = { "Drill/Counterbore", "Peck Drill", "Chip Break", "Tap", "Bore #1", "Bore #2", "Misc. #1", "Misc. #2" };
             char l[64]; snprintf(l, sizeof l, "%s (not posted)", p->drill_cycle < 8 ? cn[p->drill_cycle] : "Custom cycle"); ops->label(u, l, 0); }
         P_ROW(22, 1);
-        if (p->drill_cycle == 1 || p->drill_cycle == 2) pp_prop(ops, u, "#1st peck", &p->peck, 0, 100, 0.1);
+        if (p->drill_cycle == 1 || p->drill_cycle == 2) { double was = p->peck; pp_prop(ops, u, "#1st peck", &p->peck, 0, 100, 0.1);
+            if (p->peck != was && p == &pending.p) pf_put(0x1230, 1 /* PFT_F64, below */, p->peck); }   /* record 0x1230 (a new op's tool value is a patch) */
     }
     P_ROW(22, 1);
     if (t != CAM_DRILL && t != CAM_FACE && t != CAM_THREAD && !(t == CAM_CONTOUR && p->contour_type && p->contour_type != 1)) pp_prop(ops, u, "#Stock to leave on walls", &p->stock_xy, -10, 10, 0.05);
@@ -918,14 +961,7 @@ static void pp_cut_page(const PpOps *ops, void *u, CamParams *p) {
         ops->label(u, "Machining direction", 0);
         { static const char *md[] = { "Top to bottom", "Bottom to top" }; p->thread_up = ops->combo(u, md, 2, p->thread_up ? 1 : 0, 200, 80); }
     }
-    if (holes) {
-        char l[200]; int n = 0; double dmin = 1e300, dmax = 0;
-        for (int i = 0; i < pending.nholes; i++) if (pending.holes[i].d > 0) { n++; dmin = fmin(dmin, pending.holes[i].d); dmax = fmax(dmax, pending.holes[i].d); }
-        if (n && dmax > dmin) snprintf(l, sizeof l, "%d circle(s), diameter %.3f - %.3f", n, dmin, dmax);
-        else if (n) snprintf(l, sizeof l, "%d circle(s), diameter %.3f", n, dmin);
-        else snprintf(l, sizeof l, "0 points defined!");   /* mcmillres 2397 (tp_pt_mgr warning) */
-        P_ROW(20, 1); ops->label(u, l, 0);
-    }
+    (void)holes;   /* the ours "N circle(s)" / "0 points defined!" row: removed (gap 11, as pf_ours 25592 / 2824) */
 }
 /* the controls of page PG (pp_page_shown(); not the Tool page or the Linking page, which have their own models): the
    row-laid pages - since 2026-10-22 only those without a template (Coolant, Planes); the others are template pages
@@ -1026,7 +1062,7 @@ static int pf_dlg(const CamParams *p, int s) {
         : t == CAM_DRILL ? 25595 : t == CAM_CIRCLE || t == CAM_HELIX ? 25592 : t == CAM_THREAD ? 2824
         : t == CAM_AREA ? 379 : t == CAM_PEEL ? 2784 : t == CAM_BLENDMILL ? 353 : hst ? 3205 : 0;   /* 379 HSTCoreRoughPage, 2784 HSTPeelTrochoidalPage,
                                                                        353 HSTBlendPage (factory FUN_18026e210 slot 5 style 4), 3205 styles 0 / 2 */
-    case PG_TYPE: return hst ? 657 : 0;                             /* 2D HST: MillToolpathTypePage 2783's Chain geometry panel, mcmill dialog 657
+    case PG_TYPE: return hst ? 657 : pt_type_sel(t) >= 0 ? 2800 : 0;   /* the point ops: HSTPtBasedPage (ctor FUN_180186790, template 0xaf0) */                             /* 2D HST: MillToolpathTypePage 2783's Chain geometry panel, mcmill dialog 657
                                                                        (FUN_1802ccdc0 created in 2783's static 3443, l.290430-290434); the style
                                                                        list 25468 / example picture 2201: pf_ctls */
     case PG_DEPTH: return t == CAM_POCKET ? 3030 : hst ? 25602 : 25598;
@@ -1111,6 +1147,18 @@ static double pf_rv(int off, int type) {
         case PFT_S16: { int16_t s; memcpy(&s, b, 2); return s; } case PFT_S32: { int32_t s; memcpy(&s, b, 4); return s; } }
     return 0;
 }
+/* TMUI-6: the QV row 12 (HSTAxisComboSelectPage::GetCustomizableData 0x1803b0d80, decomp/mccore_tpdlg_qvdata.c l.435-512): only when the dialog
+   has a machine (+0x20b8); CAxisCombination::Name (mcmachinedef 0x180016680: the ASSOC 26 record body +0) of AxisCombinationFromID(machine,
+   op +0x11bc = record 0x1224, 0) - the id's, else the machine's first (index 0, not the first compatible one). Ours: the active machine
+   group's machine (la_combo_list); a machine without combinations: no row (Mastercam's Name(NULL) is not guarded) */
+static int pp_axcombo_name(char *out, size_t n) {
+    static LaCombo L[64]; int nc = F.grp_id ? la_combo_list(&F, F.grp_id, L, 64) : 0;
+    if (nc < 1) return 0;
+    int32_t id = (int32_t)pf_rv(0x1224, PFT_S32); int k = 0;
+    for (int i = 0; i < nc; i++) if (L[i].id == id) { k = i; break; }
+    snprintf(out, n, "%s", L[k].name);
+    return 1;
+}
 /* ours: a record byte as the dialog holds it (its edits, the op's patches, the record) - the Qt diagrams (opdiagram.cpp) */
 int pf_rec_u8(int off) { return (int)pf_rv(off, PFT_U8); }
 double pf_rec_f64(int off) { return pf_rv(off, PFT_F64); }   /* ISCAR HEM (cui_toolpage.c): the 2D HST stepover % 0x1580 */
@@ -1187,7 +1235,7 @@ int pf_sub_ok(char *msg, size_t n) {
     if (!pf_sub) return 1;
     if (pf_sub == 1805) { double v = pf_rv(eg_s_shift() + 0x13a0, PFT_F64); if (!(v >= 10.0 && v <= 90.0)) { if (msg) snprintf(msg, n, "Please enter a number between 10 and 90."); return 0; } }
     if (pf_sub == 10502) { double v = pf_rv(eg_s_shift() + 0x13e0, PFT_F64); if (!(v >= 1e-06 && v <= 99999.0)) { if (msg) snprintf(msg, n, "Please enter a number between 1e-006 and 99999."); return 0; } }
-    if (pf_ned != pf_sub_ned || memcmp(pf_ed, pf_sub_ed, sizeof pf_ed[0] * (size_t)pf_ned)) pp_tstate[pp_page] = 1;   /* SetPageDataChanged */
+    if (pf_ned != pf_sub_ned || memcmp(pf_ed, pf_sub_ed, sizeof pf_ed[0] * (size_t)pf_ned)) pp_page_changed(pp_page, 1);   /* SetPageDataChanged */
     pf_sub = 0;
     return 1;
 }
@@ -1586,11 +1634,22 @@ static int pf_bget(const PfDef *d, double *v, int *live) {
     case K(2938, 1223): *v = !p->ct_nolook; *live = (p->side != SIDE_ON && p->ct_comp != 1) || (p->side != SIDE_ON && p->ct_comp == 1 && p->ct_ccopt) || pf_mp_on() || p->stock_xy != 0.0 || p->contour_type == 1 || p->ct_rtype == 2 || p->ct_rtype == 3; return 1;
     case K(3025, 1223): *v = !p->ct_nolook; return 1;
     case K(2938, 1310): case K(3025, 1310): *v = p->ct_tipcomp; *live = 1; return 1;
-    case K(2938, 1210): *v = p->ct_crnd; *live = p->side != SIDE_ON && p->contour_type == 0 && p->ct_comp != 1; return 1;
-    case K(2938, 1211): *v = p->ct_cbrk; *live = p->side != SIDE_ON && p->contour_type == 0 && p->ct_comp != 1; return 1;
-    case K(2938, 1274): case K(3025, 1274): if (p->side == SIDE_ON) { *v = pf_rv(0x5d2, PFT_U8); *live = 0; } else *v = p->side == 2; return 1;
+    /* FUN_180158ac0 (decomp/mcmill_all.c l.241450-241468): 0x4ba / 0x4bb enabled unless the compensation combo is Control (1), the
+       contour type Remachining (5) or the op manager holds a defaults file (none here) - Off and the 2D chamfer included (2026-12-18,
+       user: as Mastercam; was ours: 2D with Computer / Wear / Reverse wear only). The engine: FUN_180051990 rounds / breaks with a zero
+       offset too (l.56085-56087; cam2d.c gen_contour ct0_off) */
+    case K(2938, 1210): *v = p->ct_crnd; *live = (p->side == SIDE_ON || p->ct_comp != 1) && p->ct_rtype != 5; return 1;
+    case K(2938, 1211): *v = p->ct_cbrk; *live = (p->side == SIDE_ON || p->ct_comp != 1) && p->ct_rtype != 5; return 1;
+    /* Compensation direction 1274 (0x4fa): FUN_180158ac0 / FUN_180158db0 never disable it (Off shows the Off bitmap only); under Off
+       it edits record 0x5d2 (op +0x56a, UpdateLocalOp FUN_180157e30 l.240808-240811), the side FUN_180051990 offsets / puts the leads
+       on (cam2d.c chain_offset, ct0_off). Was greyed here under Off (ours) */
+    case K(2938, 1274): case K(3025, 1274): if (p->side == SIDE_ON) { *v = pf_rv(0x5d2, PFT_U8); *live = 1; } else *v = p->side == 2; return 1;
     case K(2938, 2064): *v = p->contour_type == 1 ? 2 : p->contour_type == 0 && p->ct_rtype != 0 && p->ct_rtype != 2 ? p->ct_rtype : 0; *live = 1; return 1;
-    case K(2938, 1335): case K(3025, 1335): *v = p->roll; return 1;
+    /* Roll cutter around corners 1335 (0x537, with 0x50c / 0x538): FUN_180158ac0 (mcmill.dll 0x180158b80-0x180158c50, r8b) enables it
+       when cc_in_computer(the compensation combo) or op +0x2930 (Multi Passes on, as for 1223) or the wall stock (page +0x2188) != 0;
+       3025: always (its functions enable nothing) */
+    case K(2938, 1335): *v = p->roll; *live = (p->side != SIDE_ON && p->ct_comp != 1) || pf_mp_on() || p->stock_xy != 0.0; return 1;
+    case K(3025, 1335): *v = p->roll; return 1;
     /* Ramp contour child 2997 (FUN_18015ae90; MapToDlg FUN_18015b220 / MapToOp FUN_18015b2c0 - no enable rule in the page's methods) */
     case K(2998, 597): case K(2998, 598): *v = p->ct_omode; return 1;   /* Oscillate child 2998 (HSTContourOscillatePage) */
     case K(2998, 599): *v = p->ct_odep; return 1;
@@ -1623,9 +1682,9 @@ static int pf_bget(const PfDef *d, double *v, int *live) {
     case K(25595, 1056): *v = p->drill_cycle; *live = p->drill_cycle >= 0 && p->drill_cycle <= 19; return 1;   /* batch 8: a stored cycle
                                                     the post refuses can be changed to a posted one (the items: pf_bitems) */
     case K(25595, 1072): *v = p->peck; *live = (p->drill_cycle == 1 || p->drill_cycle == 2) && pf_drill_pt(7); return 1;
-    /* batch 8: Dwell (record 0x1250, bnci_wr_81 +0x38): enabled by the post text (entry 3, nc_drill_text) and posted only with
-       MCAM_DRILL_CYCLES=1 (G82 / G89 P), so live only with the switch and a cycle the post writes */
-    case K(25595, 1089): *v = p->drill_dwell; *live = pf_drill_pt(3) && nc_drill_cycles_on() && (p->drill_cycle == 0 || p->drill_cycle == 4); return 1;
+    /* batch 8: Dwell (record 0x1250, bnci_wr_81 +0x38): enabled by the post text (entry 3, nc_drill_text) and live for a cycle the
+       post writes it with: Drill/Counterbore (G82 P, by default since POST-G82), Bore #1 (G89 P, MCAM_DRILL_CYCLES=1) */
+    case K(25595, 1089): *v = p->drill_dwell; *live = pf_drill_pt(3) && (p->drill_cycle == 0 || (nc_drill_cycles_on() && p->drill_cycle == 4)); return 1;
     case K(25594, 3019): *v = p->tip_comp; return 1;
     case K(25594, 1338): *v = p->drill_bt; *live = p->tip_comp != 0; return 1;   /* batch 8: buddy of 3019 (InitPage 0x180165440) */
     case K(25594, 1339): *v = pf_drill_tip_len(); *live = 0; return 1;       /* batch 8: tool_tip_length(D, tip angle) (MapToDlg 0x1801655c0) */
@@ -1872,7 +1931,8 @@ static int pf_bset(const PfDef *d, double v) {
     case K(2834, 1213): p->tab_ang = pf_clamp(v, 0.01 * M_PI / 180, 89.99 * M_PI / 180); pf_put(0x13b0, PFT_F64, p->tab_ang); return 1;
     case K(25599, 1220): { int bo = cam_bt_offset(pf_opcode()); if (!bo) return 0; pf_put(bo, PFT_U8, v != 0); pf_bt_update(); return 1; }
     case K(25599, 1338): { int bo = cam_bt_offset(pf_opcode()); if (!bo) return 0; pf_put(bo + 8, PFT_F64, pf_clamp(v, 0, 1e6)); pf_bt_update(); return 1; }
-    case K(2938, 1274): case K(3025, 1274): { int ns = v ? 2 : 1; if (ns != p->side) { p->side = ns; p->side_rel = 1; if (pf_has_patch(0x5d2)) cd_dir_put(p, ns == 2); } return 1; }   /* a 0x5d2 patch (Off above) follows the direction (UpdateLocalOp l.240810-240811) */
+    case K(2938, 1274): case K(3025, 1274): { if (p->side == SIDE_ON) { cd_dir_put(p, v != 0); return 1; }   /* Off: record 0x5d2 itself */
+        int ns = v ? 2 : 1; if (ns != p->side) { p->side = ns; p->side_rel = 1; if (pf_has_patch(0x5d2)) cd_dir_put(p, ns == 2); } return 1; }   /* a 0x5d2 patch (Off above) follows the direction (UpdateLocalOp l.240810-240811) */
     case K(2938, 2064): p->contour_type = v == 2 ? 1 : 0; p->ct_rtype = v == 2 ? 2 : v == 4 ? 4 : v == 5 ? 5 : v == 6 ? 6 : 0; return 1;   /* + Ramp / Remachining / Oscillate */
     case K(2938, 1335): case K(3025, 1335): p->roll = (int)pf_clamp(v, 0, 2); return 1;
     case K(2998, 597): case K(2998, 598): p->ct_omode = (int)pf_clamp(v, 0, 1); pf_put(0x1408, PFT_S16, p->ct_omode); return 1;
@@ -1907,7 +1967,7 @@ static int pf_bset(const PfDef *d, double v) {
     case K(2823, 2158): case K(2823, 2160): { int po = d->id == 2158 ? 0x1268 : 0x12a0;
         pf_put(po + 8, PFT_F64, v); if (p->feed > 1e-12) pf_put(po, PFT_F64, v * 100 / p->feed); return 1; }
     case K(25595, 1056): p->drill_cycle = (int)v; if (!p->drill_cycle) p->peck = 0; return 1;
-    case K(25595, 1072): p->peck = pf_clamp(v, 0, 100); return 1;
+    case K(25595, 1072): p->peck = pf_clamp(v, 0, 100); pf_put(0x1230, PFT_F64, p->peck); return 1;   /* record 0x1230 (op +0x11c8) */
     case K(25595, 1089): p->drill_dwell = pf_clamp(v, 0, 1e5); pf_put(0x1250, PFT_F64, p->drill_dwell); return 1;   /* batch 8 */
     case K(25594, 3019): p->tip_comp = v != 0; return 1;
     case K(25594, 1338): p->drill_bt = v; pf_put(0x1260, PFT_F64, v); return 1;   /* batch 8: the depth moves with it (cam_drill_z) */
@@ -2631,12 +2691,42 @@ static int pf_dc_base(void) {   /* FUN_180168ad0: +0x7050 = style 0 and record 0
     if (out) return rest ? 0x6411 : st == 2 ? 0x640b : 0xcbb;
     return rest ? 0x6410 : st == 2 ? 0x640b : 0xcba;
 }
-static void pf_pic_reset(void) { pf_pk_pic = 0xb20; pf_dc_pic = -1; pf_tr_pic = -1; }
+/* Thread Mill pages (formats/threadmill_video_compare.md gap 4; message maps read from mcmill.dll, the EN_SETFOCUS handlers disassembled:
+   `add rcx, <bitmap>; mov edx, <id>; jmp MCUIBitmap::SetBitmap`). Ours like 2784: the InitPage picture at the dialog's open. */
+static int pf_tmc_pic = 0x651f;   /* 2824 HSTThreadmillCutPage MCUIBitmap +0x6fa8 (DDX 0xb80): InitPage FUN_180192050 l.279176 SetBitmap 0x651f */
+static int pf_tml_pic = 0x652a;   /* 2969 HSTThreadmillLeadIOPage MCUIBitmap +0x3180 (DDX 0xb7e): InitPage FUN_180193140 SetBitmap 0x652a */
+static int pf_tmm_pic = -1;       /* 2825 HSTThreadmillMultipassPage MCUIBitmap +0x7e38 (DDX 0xb7d): InitPage FUN_1801941a0 0x648b, then its
+                                     MapToDlg FUN_1801943b0 0x648c when Multi Passes 0x8a8 is on; -1 = not shown yet (that pair at the first show) */
+/* Thread Mill Cut 2824: the Thread pitch edit 1659 read-only (EM_SETREADONLY 0xcf on page +0x1870, the HWND of MCReal +0x1830):
+   OnSetActive FUN_180192720 (l.279483): teeth (page +0x181c) > 1; the teeth EN_KILLFOCUS / Enter FUN_180192570 (l.279327, PreTranslateMessage
+   FUN_180192ab0): the op's tool type (op +0x2e4) == 24 (Thread Mill) and teeth > 1; UWM_TOOL_CHANGED FUN_1801928d0 (pf_thread_tool_changed).
+   -1 = the OnSetActive rule */
+static int pf_tm_ro = -1;
+static int pf_tm_pitch_ro(void) { return pf_tm_ro < 0 ? (int)pf_rv(0x1228, PFT_S16) > 1 : pf_tm_ro; }
+/* TMUI-4: Thread Mill Linking 2837 (HSTThreadmillLinkPage, ctor FUN_180193610): four MCReal edits, DoDataExchange FUN_180193790 in the
+   order 1650 clearance (+0x1658), 1651 feed plane (+0x2450), 1653 Top of thread (+0x3248), 1654 Thread depth (+0x4040); each MCReal::MCReal
+   (mccore 0x18050f570) has the bounds -1e38 / +1e38 (+0xbf0 / +0xbf8) and no Init call changes them. EN_KILLFOCUS of any of the four
+   (message map 0x18034d7f0) -> FUN_180193bc0: UpdateData(TRUE); Top's minimum = Thread depth's value (+0x4c40 -> +0x3e38); depth > top ->
+   Ordinal_12994 on Top (UpdateWindow); SetPageDataChanged(1) (vtable +0x388). The exchange (DDX_ProcessEditReal mccore 0x1804dbd20) of an
+   edit: UIEditReal::Validate (uictrls 0x180013de0): non-empty text, UIEdit::Evaluate, "%.12f" of it matching "\\d.\\d", min <= v <= max ->
+   the value (+0xc00); else InvalidRealField (mccore 0x1804dd1c0): the error tip (UIEditReal::DisplayErrorTip) "<min> to <max>" - each
+   make_mcreal_str(bound, 12 places, sign flag +0xd88, trim 1), -1e38 / +1e38 as "-1.0E38" / "+1.0E38" (or the edit's own message +0xc10,
+   none here), the text back to the value, then CDataExchange::Fail: the edits after it are not read (their typed text stays in the
+   window, ours: pf_tlk_txt). UpdateData(TRUE) also runs at the page's OnKillActive_Page (ToolpathPageBase 0x180899050: the result is
+   ignored, the page change / OK go on) and in its MapToOp FUN_180193a40 (OK / Apply: the members as they are after it). */
+static double pf_tlk_topmin = -1e+38;
+static int pf_tlk_txt_on[4]; static double pf_tlk_txt[4];
+static const int PF_TLK_ID[4] = { 1650, 1651, 1653, 1654 };
+char pf_errtip[160]; int pf_errtip_id, pf_errtip_seq;
+static int pf_tlk_made;   /* the page was made in this dialog (InitPage ran: +0x1570) */
+static void pf_tlk_reset(void) { pf_tlk_topmin = -1e+38; memset(pf_tlk_txt_on, 0, sizeof pf_tlk_txt_on); pf_errtip[0] = 0; pf_errtip_id = 0; pf_tlk_made = 0; }
+static void pf_pic_reset(void) { pf_pk_pic = 0xb20; pf_dc_pic = -1; pf_tr_pic = -1; pf_tmc_pic = 0x651f; pf_tml_pic = 0x652a; pf_tmm_pic = -1; pf_tm_ro = -1; pf_tlk_reset(); }
 /* a page activation (pp_frame_begin) */
 void pf_pic_activate(int slot) {
     int dlg = pf_page_dialog(slot);
     if (dlg == 3205) pf_dc_pic = -1;
     if (dlg == 2826) pf_tr_pic = -1;
+    if (dlg == 2824) pf_tm_ro = -1;   /* OnSetActive FUN_180192720 */
 }
 /* EV 0: BN_CLICKED / CBN_SELCHANGE (after the value is stored); 1: EN_SETFOCUS / CBN_SETFOCUS */
 static void pf_pic_event(int dlg, int id, int ev) {
@@ -2668,6 +2758,30 @@ static void pf_pic_event(int dlg, int id, int ev) {
             case 3203: case 3204: pf_dc_pic = gap; break;   /* FUN_180168520 / FUN_1801685b0 */
             case 3328: pf_dc_pic = -1; break;               /* FUN_180167cf0 l.251944 */
         }
+        return;
+    }
+    if (dlg == 2824) {   /* static message map 0x180478090 */
+        if (ev) switch (id) {   /* EN_SETFOCUS 0x180192800..0x180192880 */
+            case 1647: pf_tmc_pic = 0x651f; break; case 1659: pf_tmc_pic = 0x6520; break; case 1660: pf_tmc_pic = 0x6521; break;
+            case 1661: pf_tmc_pic = 0x6522; break; case 1723: pf_tmc_pic = 0x6523; break; }
+        else switch (id) {      /* BN_CLICKED: 1677 FUN_180192530, 1678 FUN_1801926a0 (FUN_180192530, then 0x6525), 1690 FUN_1801926e0, 1691 FUN_180192610 */
+            case 1677: pf_tmc_pic = 0x6524; break; case 1678: pf_tmc_pic = 0x6525; break;
+            case 1690: pf_tmc_pic = 0x6526; break; case 1691: pf_tmc_pic = 0x6527; break; }
+        return;
+    }
+    if (dlg == 2969) {   /* static message map 0x18034d180 */
+        if (ev) switch (id) {   /* EN_SETFOCUS 0x1801934e0 / 0x180193500 */
+            case 1668: pf_tml_pic = 0x652a; break; case 1670: pf_tml_pic = 0x652b; break; }
+        else switch (id) {      /* BN_CLICKED: 1714 FUN_180193550, 1711 FUN_1801933f0, 1645 FUN_180193590, 1671 FUN_180193390 */
+            case 1714: pf_tml_pic = 0x652c; break; case 1711: pf_tml_pic = 0x652d; break;
+            case 1645: pf_tml_pic = 0x652e; break; case 1671: pf_tml_pic = 0x652f; break; }
+        return;
+    }
+    if (dlg == 2825) {   /* static message map 0x18034dda0: only EN_SETFOCUS changes it (0x180194780..0x180194800); the clicks
+                            586 / 588 / 2945 (FUN_180194620 / FUN_180194680 / FUN_180194650 = FUN_180194910) do not */
+        if (ev) switch (id) {
+            case 1264: pf_tmm_pic = 0x648a; break; case 1267: pf_tmm_pic = 0x6485; break; case 1271: pf_tmm_pic = 0x6488; break;
+            case 1275: pf_tmm_pic = 0x6489; break; case 580: pf_tmm_pic = 0x6484; break; }
         return;
     }
     if (dlg == 2826) {   /* the run-time message map at 0x180474a60 (l.274040-274160) */
@@ -2713,6 +2827,22 @@ static int pf_pic(const PfDef *d, int ox, int oy, char *file, size_t fn) {
     case 3329: if (d->dlg != 3205 || pf_style() != 2) return 0;   /* FUN_180166d30 l.251506-251540: shown for style 2 only; 0xb2 Left / 0xb5 Right
                                                                      (record 0x5d2), FUN_180167cf0 l.251948 on a change */
         snprintf(file, fn, "mcmillres_BMP_%d.png", pf_rv(0x5d2, PFT_U8) != 0 ? 0xb5 : 0xb2); return 1;
+    case 1793: if (d->dlg != 2996) return 0;   /* HSTContourChamferPage: DDX 0x701 -> MCUIBitmap +0x1578 (FUN_180156c00, decomp/mcmill_all.c l.240071), MapToDlg
+                                                  FUN_180156db0 (l.240177-240186; FUN_180156f60 l.240300-240308 the same): Ball Endmill (op +0x2e4 = 11) 0x6546,
+                                                  Bull (19) 0x6548, else 0x6547. Ours had no picture (video-7V3VMkKbsn8) */
+        snprintf(file, fn, "mcmillres_BMP_%d.png", p->tool_type == 11 ? 0x6546 : p->tool_type == 19 ? 0x6548 : 0x6547); return 1;
+    case 2944: if (d->dlg != 2824) break;   /* Thread Mill Cut Parameters (pf_tmc_pic) */
+        snprintf(file, fn, "mcmillres_BMP_%d.png", pf_tmc_pic); return 1;
+    case 2942: if (d->dlg != 2969) break;   /* Thread Mill Lead In/Out (pf_tml_pic) */
+        snprintf(file, fn, "mcmillres_BMP_%d.png", pf_tml_pic); return 1;
+    case 2940: if (d->dlg != 2837) break;   /* Thread Mill Linking: HSTThreadmillLinkPage InitPage FUN_1801938e0 (decomp/mcmill_all.c l.280327)
+                                               SetBitmap 0x6530 on MCUIBitmap +0x4f20 (DDX 0xb7c = 2940, FUN_180193790) when the page is first
+                                               initialised; its message map (0x18034d7f0) has only the four EN_KILLFOCUS entries, no picture change */
+        snprintf(file, fn, "mcmillres_BMP_%d.png", 0x6530); return 1;
+    case 2941: if (d->dlg != 2825) break;   /* Thread Mill Multi Passes (pf_tmm_pic) */
+        if (pf_tmm_pic < 0) pf_tmm_pic = p->mc_mp_on ? 0x648c : 0x648b;   /* InitPage + MapToDlg: once, when the page is first shown
+                                                                              (ToolpathDlg::ActiveNewPage creates a page on its first activation) */
+        snprintf(file, fn, "mcmillres_BMP_%d.png", pf_tmm_pic); return 1;
     case 2908:   /* HST2DCutParametersPageBase::SetStockToLeaveBmp 0x180147720 (walls, floors) */
         snprintf(file, fn, "mcmillres_BMPK_%d.png", pp_stock_bmp(p->stock_xy, pp_hf.fstock)); return 1;
     case 1358:
@@ -2746,7 +2876,51 @@ static PfShown *pf_add(PfCtx *c, int kind, int id, int x, int y, int w, int h, c
     snprintf(s->text, sizeof s->text, "%s", text ? text : "");
     return s;
 }
-static void pf_num(char *o, size_t n, double v, int type) { if (type == PFT_S16 || type == PFT_S32 || type == PFT_U8) snprintf(o, n, "%d", (int)v); else snprintf(o, n, "%.6g", v); }
+/* page 2800 (HSTPtBasedPage): the type list 25468 (7, 9, 278 x 138; LVM_SETIMAGELIST normal = icon view) with its image list (24 x 24
+   ILC_COLOR32, the PNGs 0x61e6..0x61ea of GetMastercamResourceHandle = opmanres, InitPage), the selection = the op's type; the example
+   picture 2201 (pp_page_pic). OnInitDialog FUN_1801875c0: EnableControl(25468, 1) unless in_defaults_dlg (ours: always) */
+static void pt_type_ctls(PfCtx *c) {
+    static const char *NM[5] = { "Drill", "Circle Mill", "Point", "Helix Bore", "Thread Mill" };   /* mccoreres 5022 / 4343 / 4423 / 4397 / 4394 */
+    PfShown *s = pf_add(c, PFK_LIST, 25468, 7, 9, 278, 138, "");
+    if (s) { s->nitems = 5; for (int q = 0; q < 5; q++) s->items[q] = NM[q];
+             s->cur = pt_type_sel(pending.p.type);
+             s->icon0 = 25062; snprintf(s->iconfmt, sizeof s->iconfmt, "opmanres_PNG_%%d.png"); }
+    int x, y, w, h; char f[64];
+    if (pp_page_pic(&pending.p, PG_TYPE, &x, &y, &w, &h, f, sizeof f) && (s = pf_add(c, PFK_PIC, 2201, x, y, w, h, ""))) snprintf(s->pic, sizeof s->pic, "%s", f);
+}
+/* the counts (FUN_180187b20): 1166 = "(%i)" of the point count (dialog +0x21c4 = op +0xd4) when op_is_point(opcode) or opcode 0x13,
+   1167 the same when op_is_point (2, 0x12, 100, 0x6a, 0x71: mccore @1800c6f80) - for Point 0x13 its CString stays empty (ctor
+   FUN_180186790 Ordinal_316) */
+static void pt_type_count(int id, char *out, size_t n) {
+    int t = pending.p.type, isp = t == CAM_DRILL || t == CAM_CIRCLE || t == CAM_HELIX || t == CAM_THREAD;
+    if (id == 1167 && !isp) { out[0] = 0; return; }
+    snprintf(out, n, "(%i)", pending.nholes);
+}
+/* the Select / Remove buttons (message map 0x180348bd0): 880 FUN_1801874b0 (0x13: run_tp_pt_bar; else tp_pt_mgr(page, op, 0, 1, ..)),
+   881 FUN_1801872c0 (0x13: run_tp_pt_delete_bar; else tp_pt_mgr(.., 2, ..)), 882 FUN_1801873c0 (tp_pt_mgr(mainframe, op, 0x10, 0, ..)),
+   883 FUN_1801871f0 (tp_pt_mgr(.., 2, ..)); 882 / 883 enabled unless the type is Point (FUN_1801878c0: EnableControl(0x372 / 0x373, sel != Point)),
+   880 / 881 always. tp_pt_mgr modes 0 / 2 = the Drill Point Manager (cui_drillpm.c dpm_open_pending), mode 0x10 = the Drill Point Selection and the
+   Point bars (cui_chain.c pp_ptsel_begin) */
+static int pt_type_push_live(int id) { return id == 880 || id == 881 || pending.p.type != CAM_POINT; }
+static void pt_type_push(int id) {
+    if (!pt_type_push_live(id)) return;
+    int pt = pending.p.type == CAM_POINT;
+    if (id == 882) pp_ptsel_begin(PPS_SEL);
+    else if (pt) pp_ptsel_begin(id == 880 ? PPS_PT : PPS_DEL);
+    else dpm_open_pending();
+}
+/* an edit's text: the integers (MCByte / MCShort / MCInt / MCLong) "%d"; every real an MCReal (DDX_ProcessEditReal: 590 in
+   mcmill, 291 in mcmsurf, none DDX_ProcessEditRealAn) with 6 places - the default ctor / MCReal::Init(.., -1); the only other
+   precision on these pages is 3 (pf_places) - as make_mcreal_str (mcreal_text, TMUI-3; was "%.6g") */
+static int pf_places(int dlg, int id) {
+    if ((dlg == 3299 && (id == 3306 || id == 3307)) || (dlg == 3301 && (id == 3314 || id == 3316))) return 3;   /* HSTCtourWallPage::InitPage
+       0x18015ced0 (l.244398 / 244405: vtable +0x348 Init(.., 0, 1e38, 3) on +0x17d0 / +0x25c8 = DDX 0xcea / 0xceb, l.244227) and
+       HSTFinCtourPage::InitPage 0x18016d410 (+0x22f0 / +0x30f0 = DDX 0xcf2 / 0xcf4, l.254918); every other vtable +0x348 call of
+       mcmill / mcmsurf passes -1 (the disassembly's [rsp+0x20] where the decompile drops it: FUN_180167050, FUN_180179370 ...) */
+    return 6;
+}
+static void pf_num(char *o, size_t n, double v, int type) { if (type == PFT_S16 || type == PFT_S32 || type == PFT_U8) snprintf(o, n, "%d", (int)v); else mcreal_text(o, n, v, 6); }
+static void pf_numd(char *o, size_t n, double v, int type, int dlg, int id) { if (type == PFT_S16 || type == PFT_S32 || type == PFT_U8) pf_num(o, n, v, type); else mcreal_text(o, n, v, pf_places(dlg, id)); }
 static void pf_ours_edit(PfCtx *c, int id, int x, int y, int lw, const char *label, double v) {
     PfShown *s = pf_add(c, PFK_STATIC, -1, x, y + 2, lw, 10, label); if (s) s->ours = 1;
     s = pf_add(c, PFK_EDIT, id, x + lw + 2, y, 40, 14, ""); if (s) { s->ours = 1; pf_num(s->text, sizeof s->text, v, PFT_F64); }
@@ -2763,18 +2937,8 @@ static void pf_ours(PfCtx *c, int dlg, int ox, int oy) {
     case 25595:
         if (!(p->drill_cycle >= 0 && p->drill_cycle <= pf_drill_maxcyc())) { s = pf_add(c, PFK_STATIC, PFO_NOTPOSTED, 53, 148, 195, 10, "(not posted)"); if (s) s->ours = 1; }   /* batch 8: 3 / 4 with MCAM_DRILL_CYCLES=1 */
         break;
-    case 25592: case 2824: {   /* the picked circles (and mcmillres 2397 "0 points defined!", tp_pt_mgr warning) */
-        int n = 0; double dmin = 1e300, dmax = 0;
-        for (int i = 0; i < pending.nholes; i++) if (pending.holes[i].d > 0) { n++; dmin = fmin(dmin, pending.holes[i].d); dmax = fmax(dmax, pending.holes[i].d); }
-        if (n && dmax > dmin) snprintf(l, sizeof l, "%d circle(s), diameter %.3f - %.3f", n, dmin, dmax);
-        else if (n) snprintf(l, sizeof l, "%d circle(s), diameter %.3f", n, dmin);
-        else snprintf(l, sizeof l, "0 points defined!");
-        if (dlg == 25592) { s = pf_add(c, PFK_STATIC, PFO_HOLES, 20, 130, 250, 10, l); if (s) s->ours = 1; }
-        else {
-            s = pf_add(c, PFK_STATIC, PFO_HOLES, 160, 262, 270, 10, l); if (s) s->ours = 1;
-            /* threadmill: the "Thread depth" / "Full-profile tool" controls (ours) are gone - gen_thread never read them */
-        }
-        break; }
+    /* 25592 / 2824: ours had a status line "N circle(s), diameter D" / "0 points defined!" here (PFO_HOLES) - Mastercam's pages have
+       none, and on a stored op whose points take 0x1298 it said "0 points defined!" (threadmill_video_compare.md gap 11): removed */
     case 3205: {
         int y = 246;
         /* (dyn-video 2026-12-05: the Dynamic Mill "Machining region strategy" combo (ours) is gone - the radios 3433 / 3434 of the
@@ -3104,10 +3268,12 @@ static void hst_push(int id) {
     for (int i = 0; i < pending.nchains; i++) { if (hst_crole(&pending.chains[i]) == rm) cam_chain_free(&pending.chains[i]); else pending.chains[k++] = pending.chains[i]; }
     pending.nchains = k;
 }
+static int pf_tlk_text(int dlg, int id, double *v);
 static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
     for (int i = 0; i < (int)(sizeof PF_DEF / sizeof PF_DEF[0]); i++) {
         const PfDef *d = &PF_DEF[i];
         if (d->dlg != dlg || pf_hidden(d)) continue;
+        if (dlg == 2800 && (d->id == 25468 || d->id == 2201)) continue;   /* the type list / example picture: pf_ctls (pt_type_ctls) */
         char file[64] = "";
         int kind = dlg == 3219 && d->id == 3207 ? PFK_STATIC : d->kind;   /* 3207: a text static (FUN_18016afd0 sets it), not a picture */
         if (kind == PFK_PIC) { if (!pf_pic(d, ox, oy, file, sizeof file)) continue; }   /* a picture this program has none for: not drawn */
@@ -3117,6 +3283,8 @@ static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
         snprintf(s->pic, sizeof s->pic, "%s", file);
         /* captions set by code */
         if (dlg == 657 && hst_cnt_role(d->id) >= 0) snprintf(s->text, sizeof s->text, "(%i)", hst_role_count(hst_cnt_role(d->id)));   /* FUN_1802cf8d0: "(%i)" */
+        if (dlg == 2800 && (d->id == 1166 || d->id == 1167)) pt_type_count(d->id, s->text, sizeof s->text);
+        if (dlg == 2825 && d->id == 2941) s->live = pf_group_on(2825, 2945);   /* the picture (MCUIBitmap 2941) greyed with the Multi Passes group 2945 (UIGroupbox: its buddies disabled) - drawn as a disabled UIBitmap */
         if (dlg == 3219 && d->id == 3207) snprintf(s->text, sizeof s->text, "(%i)", hst_role_count(5));   /* FUN_18016afd0 l.253670: the entry chains, "(%i)" */
         if (dlg == 3205 && d->id == 3327) snprintf(s->text, sizeof s->text, "%s", pf_style() == 2 ? "Compensation direction" : "Cutting method");   /* mcmillres 363 / 362 (FUN_180167720) */
         if (dlg == 2942 && d->id == 2028) snprintf(s->text, sizeof s->text, "%s", pending.p.face_style == 0 ? "Even number of passes" : "Reverse direction of last pass");   /* 2710 / 2711 */
@@ -3125,6 +3293,11 @@ static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
             if (k) snprintf(s->text, sizeof s->text, "%s", nc_drill_text(pending.p.drill_cycle, k, NULL));
         }
         if (dlg == 2824 && d->id == 1412) snprintf(s->text, sizeof s->text, "%s", pending.p.thread_internal ? "Major thread diameter" : "Minor thread diameter");   /* 2643 / 2644 (FUN_180192db0) */
+        if (dlg == 2824 && d->id == 1422) {   /* FUN_180192d70: mcmillres 0xa52 - FUN_180192c50 -> 2641 "Climb milling" / 2642 "Conventional milling";
+                                                 FUN_180192c50 = (hand +0x52c0 = 0x12a0 == 1) ^ (direction +0x53a8 = 0x12a2 == 1) ^ (ID / OD +0x51d8 = 0x1290 == 1) */
+            int climb = (!pending.p.thread_rh) ^ (pending.p.thread_up != 0) ^ (!pending.p.thread_internal);
+            snprintf(s->text, sizeof s->text, "%s", climb ? "Climb milling" : "Conventional milling");
+        }
         if (dlg == 6555 && misc_desc_idx(d->id)) {   /* batch 11: SetDialogText - the post text's description (read only) */
             int ix = misc_desc_idx(d->id); const char *t = pv_misc_text(ix, NULL);
             snprintf(s->text, sizeof s->text, "%s", t ? t : ""); s->live = 0; s->nd = t ? 0 : 1;
@@ -3143,6 +3316,7 @@ static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
             s->live = pending.p.type == CAM_CONTOUR && pending.p.lead_on && (d->id == 25502 ? pending.p.lead_in_on : pending.p.lead_out_on); continue; }
         if (d->kind == PFK_PUSH && pending.p.type == CAM_ENGRAVE) { int lv = eg_push_live(dlg, d->id); if (lv >= 0) { s->live = lv; continue; } }
         if (d->kind == PFK_PUSH && dlg == 657) { s->live = hst_push_live(d->id, s->tip, sizeof s->tip); continue; }
+        if (d->kind == PFK_PUSH && dlg == 2800) { s->live = pt_type_push_live(d->id); continue; }
         /* Entry Motion 3219's chain buttons (message map FUN_180169750 l.252900): 3209 De-select... FUN_18016a430 l.253254 = delete_op_chain(op, 5),
            enabled always (FUN_180169600 does not touch it); 3208 Select... FUN_18016a800 l.253451 = chain_edit(this, 5) - the Chain Manager, NOT DECODED */
         if (d->kind == PFK_PUSH && dlg == 3219 && d->id == 3209) { s->live = 1; continue; }
@@ -3162,6 +3336,8 @@ static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
         if (dlg == 10318 && ((d->id == 10368 && !pf_group_on(10318, 10385)) || (d->id == 10382 && !pf_group_on(10318, 10386)))) v = 0;   /* batch 10:
                                                     InitPage 0x1809a8810 shows a tolerance only while its group is on */
         s->live = live; s->nd = !live && d->nd;
+        if (dlg == 2824 && d->id == 1659 && live && pf_tm_pitch_ro()) {   /* read only (pf_tm_ro) */
+            s->live = 0; snprintf(s->tip, sizeof s->tip, "read only with more than one active tooth (EM_SETREADONLY: FUN_180192720 / FUN_180192570 / FUN_1801928d0)"); }
         if (dlg == 25595 && d->id == 1089 && bound) s->nd = 0;   /* batch 8: the dwell's unit is the post's (P word, seconds in LinuxCNC) */
         { const char *why = pf_engine_nd(d);   /* batch 9: a leading "N:" = decoded, greyed for the posted-NC rule (no NOT DECODED marker) */
           if (why) { int nn = !strncmp(why, "N:", 2); s->live = 0; s->nd = !nn; snprintf(s->tip, sizeof s->tip, "%s", why + (nn ? 2 : 0)); } }
@@ -3169,7 +3345,7 @@ static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
             int k = d->id == 1089 ? 3 : d->id == 1072 ? 7 : d->id == 1077 ? 8 : d->id == 1082 ? 9 : d->id == 1087 ? 10 : d->id == 1131 ? 11 : 0;
             if (k && !pf_drill_pt(k)) snprintf(s->tip, sizeof s->tip, "disabled by the post text for this cycle (Generic Fanuc 3X Mill.pst page "
                                                "[CTRL_MILL|GENERIC FANUC 3X MILL], entry %d; DrillCyclePageBase::EnableControls)", k);
-            else if (k == 3) snprintf(s->tip, sizeof s->tip, "the dwell (G82 / G89 P) is posted only with MCAM_DRILL_CYCLES=1 (formats/post.md)");
+            else if (k == 3) snprintf(s->tip, sizeof s->tip, "the dwell is posted with Drill/Counterbore (G82 P) and, with MCAM_DRILL_CYCLES=1, Bore #1 (G89 P) (formats/post.md)");
             else if (k == 11) snprintf(s->tip, sizeof s->tip, "Fine Bore (shift): the post's G76 is LinuxCNC's threading cycle - not posted");
             else if (d->id == 1951 || (d->id >= 1696 && d->id <= 1734)) snprintf(s->tip, sizeof s->tip, "custom drill cycles (8-19) are not posted; "
                                                "their parameters are the post's (text page 42)");
@@ -3187,7 +3363,8 @@ static void pf_emit(PfCtx *c, int dlg, int ox, int oy) {
             continue;
         }
         switch (d->kind) {
-        case PFK_EDIT: pf_num(s->text, sizeof s->text, pf_rad(d) ? v * 180 / M_PI : v, bound ? PFT_F64 : d->type);
+        case PFK_EDIT: { double tv; if (pf_tlk_text(d->dlg, d->id, &tv)) v = tv; }   /* TMUI-4: a typed text not read (pf_tlk_txt) */
+            pf_numd(s->text, sizeof s->text, pf_rad(d) ? v * 180 / M_PI : v, bound ? PFT_F64 : d->type, d->dlg, d->id);
             if (bound && (d->type == PFT_S16 || d->type == PFT_S32)) snprintf(s->text, sizeof s->text, "%d", (int)v);
             break;
         case PFK_CHECK: case PFK_CGROUP: case PFK_RADIO:
@@ -3224,10 +3401,16 @@ static int pf_entry_child(void) { int on = (int)pf_rv(0x12a0, PFT_U8), ty = (int
    decomp/mccore_toolpage.c l.5426-5433) posts it when HSTRecalculateValues (default 1, mccore_tooledit.c l.11976; no setting here: 1)
    and the picked tool's info changed; ToolpathDlg::OnToolChanged 0x180894a20 (decomp/b12/tpdlg_all.c l.4532-4555) passes it on only
    to pages whose +0x1570 is set, i.e. pages whose MapToDlg ran (FUN_180188b20 l.273122). Ours: the page was shown in this dialog
-   (pf_area_mapped, reset when the dialog opens). Whether Mastercam maps the Cut page before the user opens it is NOT DECODED, so an
-   unshown page keeps the record's values (the unmapped case). Handler FUN_180189520 (l.273499-273514): machine group +0x11c0 ("Use
+   (pf_area_mapped, reset when the dialog opens). A page that was never shown has no window and no +0x1570 (TMUI-1 b, decoded
+   2026-12-21): ToolpathDlg::OnInitDialog 0x180893000 -> MakePages (TreeStyleDlgBase 0x18090a700 -> ToolpathDlg 0x1808926a0) only adds the
+   page objects (AddPage, vtable +0x538 = 0x180895050 -> the factory +0x548; no window), its InitPages(0) 0x180891780 -> TreeStyleDlgBase::
+   InitPage 0x18090a480 skips a page without IsWindow; the window is made when the page is activated: ActiveNewPage 0x18088f870 (+0x1570
+   == 0 -> MakePage vtable +0x550 = Create, then InitPage (.., 0)); GetPage 0x180890540 makes none. So an unshown page keeps the record's
+   values. Handler FUN_180189520 (l.273499-273514): machine group +0x11c0 ("Use
    tool's step, peck, coolant", F.grp_tcfg[2]) == 0 -> FUN_180189aa0 (l.273764-273780); else the op's own values (unchanged here). */
 int pf_area_mapped;
+/* the same for the Thread Mill Cut page 2824 (pf_thread_tool_changed) */
+int pf_thread_mapped;
 /* the same for the Dynamic / Dynamic Contour Cut page 3205 (FUN_180167720 / FUN_180167a40) */
 int pf_dyn_mapped;
 /* ToolPageBase::Recalc (mccore 0x18088adc0, decomp/mccore_toolpage.c l.9132-9372), called by GetToolProperty (l.5411-5414, for a picked
@@ -3262,9 +3445,23 @@ void pf_tool_recalc(void) {
    (tool system +0x118, asm 0x180048c6f / 0x180048ebd / 0x1800491c8) pass it to init_op_tool_info (mccore 0x18004c100, decomp/mccore_toolfilt.c
    l.5586-5592), which calls SetOpStepover(op, D, tool +0x3d8 / +0x3e0 / +0x3e8 / +0x3f0: the tool's Rough XY / Z, Finish XY / Z steps in %)
    (0x180049950; case 0x86): op +0x1518 = Rough XY, +0x11e8 = +0x1530 = that % x D, +0x1528 = 0.55 of it, +0x1720 = Finish XY, +0x808 / +0x818
-   = the Z steps. Records = op + 0x68. The GetToolProperty of a click assigns to a copy whose steps are dropped, so this is for a new op only. */
-void pf_newop_tool_steps(void) {
-    if (pf_opcode() != 0x86 || F.grp_tcfg[2] != 1 || tool_choice < 0 || tool_choice >= F.ntools) return;
+   = the Z steps. Records = op + 0x68. A tool picked on the Tool page runs the same call (pf_pick_tool_steps below). */
+/* the machine group's +0x11c0 ("Use tool's step, peck, coolant"): the part's group, or for a new part (no group record yet) the one
+   it gets (cui_grpprops.c grp_ensure: the operation defaults library's, tl6410_mach) */
+static int pf_grp_tool_steps(void) {
+    if (F.grp_rec) return F.grp_tcfg[2];
+    const McamFile *s = tl6410_mach();
+    return s && s != &F && s->grp_rec ? s->grp_tcfg[2] : 0;
+}
+static void pf_tool_steps(int flag) {
+    if (tool_choice >= 0 && tool_choice < F.ntools) {   /* init_op_tool_info's drill branch (l.5594-5608, cam2d.c cam_init_op_tool_drill) */
+        double rec[6]; int teeth;
+        if (cam_init_op_tool_drill(&pending.p, &F.tools[tool_choice], pf_opcode(), flag, rec))
+            for (int k = 0; k < 6; k++) pf_put(0x1230 + 8 * k, PFT_F64, rec[k]);
+        /* its thread mill branch (l.5575-5586, cam2d.c cam_init_op_tool_thread): teeth 0x1228 / pitch 0x1258 */
+        if (cam_init_op_tool_thread(&pending.p, &F.tools[tool_choice], pf_opcode(), &teeth)) { pf_put(0x1228, PFT_S16, teeth); pf_put(0x1258, PFT_F64, pending.p.thread_pitch); }
+    }
+    if (pf_opcode() != 0x86 || flag != 1 || tool_choice < 0 || tool_choice >= F.ntools) return;
     const Tool *t = &F.tools[tool_choice]; double D = t->dia, tl = mc_systol_units(mcam_is_metric(&F))->tol;
     if (t->step_rxy > tl) { double mx = t->step_rxy / 100.0 * D; pf_put(0x1580, PFT_F64, t->step_rxy); pf_put(0x1250, PFT_F64, mx); pf_put(0x1598, PFT_F64, mx);
                             pf_put(0x1590, PFT_F64, mx * 0.55); if (pending.p.type == CAM_AREA) pending.p.stepover_pct = t->step_rxy; }
@@ -3272,9 +3469,35 @@ void pf_newop_tool_steps(void) {
     if (t->step_rz > tl) pf_put(0x870, PFT_F64, t->step_rz / 100.0 * D);
     if (t->step_fz > tl) pf_put(0x880, PFT_F64, t->step_fz / 100.0 * D);
 }
+/* UWM_TOOL_CHANGED on the Thread Mill Cut page 2824 (formats/threadmill_video_compare.md gap 3): HSTThreadmillCutPage's run-time message
+   map FUN_180191fd0 (l.279121) -> FUN_1801928d0 (l.279511-279552): when the op's tool type (op +0x2e4 = dialog op +0x23d4) is 0x18 (Thread
+   Mill), the op's tool (Cnc::Tool::GetInternalToolSystem by op +0x544 = record 0x5ac, GetMainTool): teeth (page +0x181c -> record 0x1228 at
+   MapToOp FUN_1801923d0) = (short)ceil(GetCuttingDepth / thread pitch (TlToolMill +0x970)); only when teeth > 1 the pitch (page +0x2430 ->
+   record 0x1258) = the tool's pitch; the pitch edit read only iff teeth > 1. Only a page whose InitPage ran gets it (ToolpathDlg::OnToolChanged,
+   as pf_area_mapped). Ours: a tool without a pitch is left alone (Mastercam divides by it). */
+static void pf_thread_tool_changed(void) {
+    CamParams *p = &pending.p;
+    if (p->type != CAM_THREAD || !pf_thread_mapped || tool_choice < 0 || tool_choice >= F.ntools || p->tool_type != 24) return;
+    const Tool *t = &F.tools[tool_choice];
+    if (!(t->pitch > 0)) return;
+    int n = (int16_t)(int)ceil(t->flute_len / t->pitch);
+    pf_put(0x1228, PFT_S16, n);
+    if (n > 1) { p->thread_pitch = t->pitch; pf_put(0x1258, PFT_F64, t->pitch); }
+    pf_tm_ro = n > 1;
+}
+void pf_newop_tool_steps(void) { pf_tool_steps(pf_grp_tool_steps()); }
+/* A tool picked on the Tool page: ToolPageBase::GetToolProperty @1808850f0 (from OnItemSelect @180888460 / SetSelectedTool @18088cc00,
+   once InitPage has cleared page +0x359f0) copies the op (dlg +0x20f0, 0x28d0 bytes: asm 0x1808854e2..0x180885573) to a local, calls the
+   tool system +0x118 (FUN_180a96b50 -> +0x110 FUN_180a979e0 -> init_op_tool_info) on it with r9 1, 1, (group +0x11c0 == 1), group +0x119c, 1
+   (asm 0x1808856e6..0x18088571d) and copies it back into the op (asm 0x1808857e7..0x180885873), before Recalc / the feeds / UWM_TOOL_CHANGED.
+   So with the group's "Use tool's step, peck, coolant" on, the picked tool's cycle / pecks / dwell (drill) and steps (0x86) replace the
+   op's; the drill page shows them when it is next activated (DrillCyclePageBase::OnSetActive_Page @18028c6e0 -> MapToDlg; neither
+   drill page has a handler of its own for a tool change: message maps 0x180373720 / 0x18033e3d0 hold only control notifications). */
+void pf_pick_tool_steps(void) { pf_tool_steps(pf_grp_tool_steps() == 1); }
 void pf_area_tool_changed(void) {
     CamParams *p = &pending.p;
     pf_tool_recalc();   /* GetToolProperty: Recalc first, then the posted UWM_TOOL_CHANGED (below) */
+    pf_thread_tool_changed();
     if (p->type != CAM_AREA || !pf_area_mapped || F.grp_tcfg[2] || tool_choice < 0 || tool_choice >= F.ntools) return;
     const Tool *t = &F.tools[tool_choice]; double D = t->dia;                       /* the op's tool D (op +0x23d8) */
     double pct = 45.0;                                                               /* +0x420 FUN_180189b40 l.273785: % = 45.0 */
@@ -3304,7 +3527,15 @@ int pf_ctls(PfShown *out, int cap) {
     if (!dlg) return 0;
     if (dlg == 3205) pf_dyn_mapped = 1;
     if (dlg == 379) pf_area_mapped = 1;   /* MapToDlg ran: page +0x1570 (pf_area_tool_changed) */
+    if (dlg == 2824) pf_thread_mapped = 1;   /* InitPage FUN_180192050 sets +0x1570 (l.279186) */
+    if (dlg == 2837) pf_tlk_made = 1;        /* InitPage FUN_1801938e0 sets +0x1570 (TMUI-4, pf_tlk_mapop) */
     PfCtx c = { out, cap, 0 };
+    if (dlg == 2800) {   /* the point-based Toolpath Type page: list 25468 and picture 2201 by code, then the template */
+        pt_type_ctls(&c);
+        pf_emit(&c, 2800, 0, 0);
+        pf_marks(&c, dlg);
+        return c.n;
+    }
     if (dlg == 657) {   /* the Toolpath Type page 2783 (MillToolpathTypePage): list 25468 (3, 3, 283 x 149; SysListView32 style 0x5881000c =
                            LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS), picture 2201 (7, 160, 277 x 154), panel 657 in static 3443 (288, 0) */
         static const char *ST[5] = { "Dynamic Mill", "Area Mill", "Dynamic Contour", "Peel Mill", "Blend Mill" };   /* FUN_1801a14f0: 2777 / 2773 / 2818 / 2703 / 2713 */
@@ -3424,6 +3655,63 @@ static double pf_value_of(const PfDef *d) {
 /* ours: the value control ID of the shown page holds (pf_value_of: angles in degrees), for the Qt diagrams (opdiagram.cpp);
    0 when the page shows no such control */
 int pf_shown_value(int id, double *v) { const PfDef *d = pf_def_shown(id); if (!d) return 0; *v = pf_value_of(d); return 1; }
+/* TMUI-4 (see pf_tlk_topmin): the Linking page 2837's UpdateData(TRUE) over its four MCReals in DDX order. An edit's text is its typed
+   value (pf_tlk_txt) or the value as the page shows it (make_mcreal_str at the page's places - the value read back is that text's, as
+   DDX_ProcessEditReal does). 0 = an edit failed: InvalidRealField's tip, the edits after it not read */
+static const PfDef *pf_def_of(int dlg, int id) {
+    for (int i = 0; i < (int)(sizeof PF_DEF / sizeof PF_DEF[0]); i++) if (PF_DEF[i].dlg == dlg && PF_DEF[i].id == id) return &PF_DEF[i];
+    return NULL;
+}
+static int pf_tlk_exchange(void) {
+    for (int i = 0; i < 4; i++) {
+        const PfDef *d = pf_def_of(2837, PF_TLK_ID[i]);
+        if (!d) continue;
+        double cur = pf_value_of(d), v;
+        if (pf_tlk_txt_on[i]) v = pf_tlk_txt[i];
+        else { char t[64]; mcreal_text(t, sizeof t, cur, pf_places(2837, PF_TLK_ID[i])); v = strtod(t, NULL); if (fabs(cur) >= 1e38) v = cur; }
+        double mn = PF_TLK_ID[i] == 1653 ? pf_tlk_topmin : -1e+38, mx = 1e+38;
+        pf_tlk_txt_on[i] = 0;                            /* InvalidRealField puts the value back as the text; a success shows the new one */
+        if (!(mn <= v && v <= mx)) {
+            char a[64], b[64];
+            if (mn == -1e+38) snprintf(a, sizeof a, "-1.0E38"); else mcreal_text(a, sizeof a, mn, 12);
+            if (mx == 1e+38) snprintf(b, sizeof b, "+1.0E38"); else mcreal_text(b, sizeof b, mx, 12);
+            snprintf(pf_errtip, sizeof pf_errtip, "%s to %s", a, b); pf_errtip_id = PF_TLK_ID[i]; pf_errtip_seq++;
+            return 0;                                    /* CDataExchange::Fail */
+        }
+        if (v != cur) {   /* the member (pf_set_'s store, without its page-shown test) */
+            double bv; int bl, off = pf_off(d);
+            if (d->val == PFV_CUSTOM && !pf_bget(d, &bv, &bl)) pf_custom_set(d, v);
+            else if (!pf_bset(d, v) && off >= 0) pf_put(off, d->type, v);
+        }
+    }
+    return 1;
+}
+/* EN_KILLFOCUS of 1650 / 1651 / 1653 / 1654 -> FUN_180193bc0 (TYPED: the edit's text was changed to V) */
+static void pf_tlk_kill(int id, int typed, double v) {
+    CamParams before = pending.p; OpHFlags hb = pp_hf;
+    pf_errtip[0] = 0; pf_errtip_id = 0;                  /* ours: the tip of an earlier exchange is gone (UIErrorTip's own timing NOT DECODED) */
+    for (int i = 0; i < 4; i++) if (typed && PF_TLK_ID[i] == id) { pf_tlk_txt[i] = v; pf_tlk_txt_on[i] = 1; }
+    pf_tlk_exchange();
+    const PfDef *dd = pf_def_of(2837, 1654);
+    if (dd) pf_tlk_topmin = pf_value_of(dd);              /* Top's MCReal +0xbf0 = Thread depth's value */
+    pp_page_changed(pp_page, 1);                         /* SetPageDataChanged(1), also when nothing changed */
+    (void)before; (void)hb;
+}
+static int pf_tlk_is(int id) { return id == 1650 || id == 1651 || id == 1653 || id == 1654; }
+/* the front ends: an edit of the shown page lost the focus without a change (EN_KILLFOCUS; a changed one goes through pf_set) */
+void pf_killfocus(int id) {
+    const PfDef *d = pf_def_shown(id);
+    if (!d || d->dlg != 2837 || !pf_tlk_is(id)) return;
+    pf_tlk_kill(id, 0, 0);
+}
+/* OnKillActive_Page / MapToOp FUN_180193a40 (page change, OK, Apply): UpdateData(TRUE) once more when the page was made */
+void pf_tlk_mapop(void) { if (pf_tlk_made && pending.p.type == CAM_THREAD) { pf_errtip[0] = 0; pf_tlk_exchange(); } }
+/* the text an edit of 2837 holds when it is not its value (a failed exchange stopped before it): 1 + *v */
+static int pf_tlk_text(int dlg, int id, double *v) {
+    if (dlg != 2837) return 0;
+    for (int i = 0; i < 4; i++) if (PF_TLK_ID[i] == id && pf_tlk_txt_on[i]) { *v = pf_tlk_txt[i]; return 1; }
+    return 0;
+}
 /* Contour Lead In/Out 3013 copy buttons: "->" 25502 FUN_180172f40 / "<-" 25504 FUN_180172d70 (decomp/mcmill_all.c; the page's message
    map is built at run time, l.256848 / l.256850): with the source side's group on, the other group is switched on and the side's
    values copied over - the Perpendicular / Tangent radio, line length % / absolute, ramp height, arc radius % / absolute, sweep, helix
@@ -3467,8 +3755,15 @@ static void pf_set_(int id, double v);
 void pf_set(int id, double v) {
     const PfDef *d = pf_def_shown(id); int dlg = d ? d->dlg : 0, kind = d ? d->kind : -1, live = 0;
     if (d && (kind == PFK_RADIO || kind == PFK_CHECK || kind == PFK_COMBO)) { PfShown sh[160]; int n = pf_ctls(sh, 160); for (int i = 0; i < n; i++) if (sh[i].id == id && sh[i].kind == kind) live = sh[i].live; }
+    if (dlg == 2837 && kind == PFK_EDIT && pf_tlk_is(id)) {   /* TMUI-4: the edit's EN_KILLFOCUS with its new text (FUN_180193bc0) */
+        PfShown sh[160]; int n = pf_ctls(sh, 160), ok = 0;
+        for (int i = 0; i < n; i++) if (sh[i].id == id && sh[i].kind == PFK_EDIT) ok = sh[i].live;
+        if (ok) pf_tlk_kill(id, 1, v);
+        return;
+    }
     pf_set_(id, v);
     if (live) pf_pic_event(dlg, id, 0);
+    if (dlg == 2824 && id == 1647) pf_tm_ro = pending.p.tool_type == 24 && (int)pf_rv(0x1228, PFT_S16) > 1;   /* FUN_180192570 (pf_tm_ro) */
 }
 static void pf_set_(int id, double v) {
     PfShown sh[160]; int n = pf_ctls(sh, 160), k = -1;
@@ -3477,6 +3772,7 @@ static void pf_set_(int id, double v) {
     if (!pf_sub && id == 3242 && sh[k].kind == PFK_COMBO) {   /* ISCAR HEM: CBN_SELCHANGE LAB_180167de0 (formats/iscar_hem.md 3.2) */
         static const double D[3] = { 5, 7, 10 }; int i = (int)v; if (i < 0 || i > 2 || i == sh[k].cur) return;
         CamParams before = pending.p; OpHFlags hb = pp_hf; tp_hem_set_so(D[i]); pp_note_change(&before, &hb); return; }
+    if (!pf_sub && id == 25468 && sh[k].kind == PFK_LIST && pf_page_dialog(pp_page) == 2800) { pt_type_pick((int)v); return; }
     if (!pf_sub && id == 25468 && sh[k].kind == PFK_LIST) { hst_style_pick((int)v); return; }   /* the Toolpath Type page's style list */
     if (pf_sub == 25671 && (sh[k].kind == PFK_PUSH || id == 3355)) {   /* the 2D HST Chain Options dialog (cui_hstchopt.c) */
         if (id == 1) hco_ok(); else if (id == 2) hco_cancel(); else if (id == 3355) hco_dont_set(v != 0); else hst_push(id);
@@ -3491,6 +3787,7 @@ static void pf_set_(int id, double v) {
         if ((id == 25502 || id == 25504) && pf_page_dialog(pp_page) == 3013) lead_copy(id == 25502);
         if ((id == 1391 || id == 1392) && pf_page_dialog(pp_page) == 3013) adj_copy(id == 1391);
         if (pf_page_dialog(pp_page) == 657) hst_push(id);
+        if (pf_page_dialog(pp_page) == 2800) pt_type_push(id);   /* the point ops' Select / Remove (above) */
         if (id == 3208 && pf_page_dialog(pp_page) == 3219) cm_role_open(5);   /* Select... FUN_18016a800 l.253451: chain_edit(this, 5) */
         if (id == 3209 && pf_page_dialog(pp_page) == 3219) hst_push(1188);   /* De-select... FUN_18016a430: delete_op_chain(op, 5) = 657's Entry chain Remove */
         return; }   /* the live buttons' handlers */
@@ -3559,7 +3856,7 @@ static void pf_set_(int id, double v) {
             if (d->dlg == 6555 && d->id == 2252 && rv == 0) misc_post_values();   /* batch 11: OnAutoMiscCb -> HideDisableButtons -> OnPostValsPb */
         }
     }
-    if (memcmp(&before, &pending.p, sizeof before) || memcmp(&hb, &pp_hf, sizeof hb) || ned != pf_ned || memcmp(edb, pf_ed, sizeof pf_ed)) pp_tstate[pp_page] = 1;   /* SetPageDataChanged */
+    if (memcmp(&before, &pending.p, sizeof before) || memcmp(&hb, &pp_hf, sizeof hb) || ned != pf_ned || memcmp(edb, pf_ed, sizeof pf_ed)) pp_page_changed(pp_page, 1);   /* SetPageDataChanged */
 }
 #undef K
 

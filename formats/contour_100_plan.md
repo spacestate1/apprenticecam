@@ -488,6 +488,32 @@ cam2d.c gen_contour, cui_opdlg.c pf_cc_ok. Behind MCAM_CUTTER_COMP=1 as the 2D c
 keeps refusing Wear / Reverse wear (Q29). Scenes rt_comp_chamfer / _wear / _opt. (Compensation Off: see the next paragraph - fixed
 2026-12-17.)
 
+**2D contour, compensation Off: wall stock (2026-12-18, branch ctour-off-stock; user: "Same as Mastercam").** FUN_18005b340's pass
+offset is dVar42 = (cc_in_computer ? D/2 : 0) + the multipass spacings (op +0x840 on, l.1656-1660) + the wall stock op +0x278 (record
+0x2e0; the tapered stock FUN_1800569a0 with tapered walls, l.1661-1672) for every contour type, and FUN_180051990 offsets the chain by
+it on the side op +0x56a (record 0x5d2, 'L' / 'R' DAT_1804f16f8, decomp/mcmill_all.c l.62049-62052) whatever the compensation type;
+only |d| <= 1e-12 leaves the chain itself (l.56089-56137). Ours cut a type-0 contour with compensation Off on the chain whatever its
+stock / multi passes. Now (cam2d.c gen_contour ct0_off): with a nonzero stock, tapered walls or multi passes with a nonzero spacing,
+the passes go through the offset (no D/2) on the 0x5d2 side, as the 2D chamfer's compensation Off. `tools/tests/contour_off_stock_test.py`
+(regress_par.sh) pins it on patched copies of test-cube op 1 (stock both sides, multi passes, both). Corpus: the 23 stored type-0
+Off ops of the user parts (A001 1-12, buckle-v6 / v7 / v8, buckle-v10-back 2) have no stock and multi passes off - unchanged
+(tab_nci_cmp --dedup 144 / 149 as before: A001 1 / 7 / 8 / 10 / 11 the known writer-rule ops; postreg 0 / 16). Not checked against a
+stored op (none with Off + stock). Our dialog greys the Multi Passes page with Off (not checked against Mastercam's page rules); a
+stored op with it on is now cut as the loop does.
+Same day (coordinator, Mastercam-default rule): (1) the leads under Off: FUN_180051990 with a zero offset skips the offset and runs the
+same lead code (l.56089-56154 then LAB_1800520c8: gouge bound ccomp_pock(.., param_19) l.56186-56217, pieces FUN_1801c24a0(.., param_19)
+l.56277 / 56365, 'R' = right l.311679), param_19 = op +0x56a: ours put an Off pass's leads on the chain's left always; now on the 0x5d2
+side (cam2d.c chain_offset). Closed chains with Off do get leads here (the earlier "no leads" scene was the gouge check). Corner
+rounding / break (0x1450 / 0x1468) > tol also goes through the offset code with d = 0 (l.56085-56125): ct0_off includes them (inside:
+the convex corners rounded by r; outside: out by r and back, the sharp corner). (2) the Cut page 2938 rules of FUN_180158ac0
+(l.241375-241470, mcmill.dll 0x180158b80-0x180158c50): Compensation direction 1274 never disabled (ours greyed it under Off; under Off
+it now edits 0x5d2); corner rounding 1210 / break 1211 enabled unless Control, Remachining or a defaults file (ours: 2D with
+Computer / Wear / Reverse wear only); Roll cutter 1335 (+ 0x50c / 0x538) enabled when cc_in_computer, Multi Passes on or wall stock
+!= 0 (ours: always); 2144 / 1223 / 927 already as Mastercam. Pages: HSTMultiPassPage::IsPageDisabled (l.261387) = op +0x840 off only,
+no compensation dependence - ours already so (the "(disabled)" in the tree is that switch). No stored Off contour has leads, corner
+rounding / break, stock or multi passes (the 23: all 0): tab_nci_cmp 144 / 149 unchanged, postreg 0 / 16. Tests: contour_off_stock_test.py
+crnd_in / crnd_out / lead_left / lead_right.
+
 **2D chamfer: 1:1 check (2026-12-17, branch chamfer-check).** Stored 2D chamfer ops (record 0x1308 = 2; scan of the 17 user parts,
 local/test-parts mill-downloaded / mastercam-samples / emastercam-training-all, 1387 files, 18 unreadable): 16, all in the user parts
 (test-cube-10mm 3 / 4, BRACKET4 and bracket4-dashed 11 / 12 / 20 / 21, buckle-v9-back 1, buckle-v10-back 1, buckle-v11 / v12 20 / 21);

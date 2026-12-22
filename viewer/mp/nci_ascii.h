@@ -67,11 +67,27 @@ int mp_nci_record_ascii(MpNciConv *cv, const uint8_t *nci_bin, size_t n, int opc
 MpNciConv *mp_nci_conv_new(const McamFile *f, const MpNciEnv *env);
 void mp_nci_conv_free(MpNciConv *cv);
 
+/* The session's view table after File > Open of F (mcViews: DbViewMap::Build, nci_ascii.c tpv_build), for the NCI writer's rotary drill
+   (viewer/nci_write.c). find = find_view_m(m, &v, create 1) (adds n_views + 1); m = the view's matrix (the identity for an unassigned
+   number; returns 0 past the array's end); old = FindByOldViewNo (the op view renumbering FUN_1802a9560 applies at File > Open). */
+typedef struct MpSessViews MpSessViews;
+MpSessViews *mp_session_views_new(const McamFile *f);
+void mp_session_views_free(MpSessViews *S);
+int mp_session_views_find(MpSessViews *S, const double m[9]);
+int mp_session_views_n(const MpSessViews *S);
+int mp_session_views_old(const MpSessViews *S, int v);
+int mp_session_views_gnv(const MpSessViews *S, int old);   /* DbViewMap::GetNewViewNo: an entity's view after File > Open (0 none, -1 NOT DECODED) */
+int mp_session_views_m(const MpSessViews *S, int v, double m[9]);
+
 /* The whole .nci text bnci_to_nci writes for the operations F.ops[op_index[0..nops-1]] (0-based indexes; they are
    written in Operations Manager order = F.ops order). env NULL = mp_nci_env_default. stats / warn may be NULL;
    warn receives one line per NOT DECODED item. Returns 1 ok, 0 error (err). */
 int mp_nci_write_part_env(const McamFile *f, const MpNciEnv *env, const int *op_index, int nops, FILE *out,
                           MpNciStats *stats, FILE *warn, char *err, size_t errn);
 int mp_nci_write_part(const McamFile *f, const int *op_index, int nops, FILE *out, char *err, size_t errn);
+int mp_nci_op_machine_group(const McamFile *f, int op_index);   /* OMgetOpMachineGroup(op, 1) as nci_ascii takes it: the op's machine group id, 0 none */
+/* RenumberWorkOffsets (CBnciPost FUN_180039940) without writing: WO[i] (F.nops entries) = the number the selected op i's Automatic 1016
+   records get (-1 none, -2 several different); 0 + ERR when the pre-pass refused something (user decision POST-WO2: the LinuxCNC post) */
+int mp_nci_work_offsets(const McamFile *f, const MpNciEnv *env, const int *op_index, int nops, int *wo, double (*wcs)[12], char *err, size_t errn);   /* WCS[i] (may be NULL): the WCS (1027 matrix, origin) of that 1016 */
 
 #endif

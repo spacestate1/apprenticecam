@@ -241,7 +241,7 @@ static int prim_step(int k) { return k == 0 ? 0 : k == 1 && prim_need(1) ? 1 : 2
 static int prim_top_pick;
 static int ss_selecting;                            /* From Solid: the body selection runs (FUN_1803112e0) until Enter */
 int srf_solid_selecting(void) { return geo_cmd == G_SSOLID && ss_selecting; }
-int geo_has_panel(int c) { return c != G_SRMBND && c != G_LDR && c != G_WIT; }   /* RemoveBoundary has no function panel (decision S-5); Leader /
+int geo_has_panel(int c) { return c != G_SRMBND && c != G_LDR && c != G_WIT && c != G_BOLT; }   /* RemoveBoundary has no function panel (decision S-5); Leader /
                                                            Witness Line create none (FUN_18003caa0 / FUN_1800408f0: point_proc_ap only) */
 #define SN_CMD() (geo_cmd == G_SNSET || geo_cmd == G_SNORIENT)
 void geo_set_solid(int on) { if (geo_cmd >= G_SBLOCK && geo_cmd <= G_STOR) gp.surf = on ? 0 : 1; }
@@ -306,7 +306,7 @@ const char *geo_prompt(void) {
     case G_PT_DYN: return k ? "Cursor select point position" : "";                                            /* sketcher_point_2: 8930 */
     case G_PT_SEG: return geo_nent ? "Enter number, distance, or select a new entity." : "Create point along an entity: Select an entity";   /* sketcher_point_4.c:331 0x16ca (5834) */
     case G_PT_SMALL: return "Select arcs/circles, press Enter when done.";                                     /* sketcher_point_6: 5837 */
-    case G_BOLT: return "Select position of base point";                                                       /* OnBoltCircle: 5844 */
+    case G_BOLT: return bc_prompt();                                                                         /* OnBoltCircle (cui_bolt.c) */
     case G_RSHAPE: return k ? "Enter width and height or select position of corner." : "Select position of base point";   /* create_rectangle: 5845 / 5844 */
     case G_RECT: return k ? (gp.anchor_ctr ? "Enter width and height or select position of corner." : "Select position of second corner")
                           : gp.anchor_ctr ? "Select position of base point" : "Select position of first corner";   /* sketcher_rect.c: after the first corner 0x16d0 (5840) / 0x16d5 (5845) with Anchor to center (:619-623); 5847 "Select new position for second corner" is the Points button 2 (code 5, :682) only; start 5839 / 5844 */
@@ -454,6 +454,11 @@ int geo_find(const char *name) {
     return 0;
 }
 static int geo_sext_mode;                              /* Extend: the Mode radio as last seen (code 6; geo_live_update) */
+/* Point Position's Mode (PP-1; decomp/mccad_cmds/sketcher_point_1.c FUN_180196d20): the panel's radio (vtable +0x48 set / +0x40 get) is
+   the main attribute's point style main_attrib +0xc: 7 = Thread Point, 8 = Cut Point, any other = Point (l.172-180 at the start, l.253-261
+   on an attribute change). The radio as last applied (pp_mode): a change is the panel's code 5 (SetModeCommand, l.290-307) */
+static int pp_mode;
+static int pp_mode_of_style(int st) { return st == 7 ? 1 : st == 8 ? 2 : 0; }
 int geo_start(const char *name) {
     int c = geo_find(name);                              /* not ported (geo_unsupported / unknown): greyed in the ribbon */
     if (!c) return 0;
@@ -463,6 +468,7 @@ int geo_start(const char *name) {
     if (si_cmd(geo_cmd)) si_end();
     if (pln_cmd(geo_cmd)) pln_end();
     if (sp_cmd(geo_cmd)) sp_end();
+    if (geo_cmd == G_BOLT) bc_end();                     /* OnBoltCircle's get_event 2 -> case 100: dropped (cui_bolt.c) */
     if (dr_cmd(geo_cmd)) dr_end();                       /* a drafting command's loop exit (cui_draft.c) */
     if (do_cmd(geo_cmd)) do_end();                       /* an ordinate command's exit (cui_draft_ord.c) */
     if (geo_live_prefix) geo_live_drop(); else geo_live_commit();   /* another command: the running one's loop exit commits its live result */
@@ -484,6 +490,8 @@ int geo_start(const char *name) {
     if (c == G_CVIEWS) { geo_cmd = G_NONE; wm_combine_views(); return 1; }   /* combine_views: no panel; 1986 / the message box (cui_wfmisc.c) */
     if (c == G_LETTERS) { wm_let_begin(); let_chs_free(); }   /* create_letters :36-62; ours, LET-1: no live placement yet */
     if (c == G_RGROOVE) wm_rg_begin();                   /* MakeReliefGrooves: dialog init (cui_wfmisc.c) */
+    if (c == G_BOLT) bc_begin();                          /* OnBoltCircle: the parameters, the dialog 10266, the base point prompt (cui_bolt.c, BC-1) */
+    if (c == G_POINT) gps[c].cmode = pp_mode = pp_mode_of_style(cfg_pt_style);   /* FUN_180196d20 l.172-180: SetMode(7 -> 1, 8 -> 2, else 0) */
     if (c == G_BBOX) bb_begin(0);                        /* FUN_180343ae0's start: settings, entity step, first compute (cui_bbox.c) */
     if (sl_cmd(c)) sl_begin(c);
     if (si_cmd(c)) si_begin(c);
@@ -563,6 +571,7 @@ int geo_need(void) {
     if (geo_chain_cmd(geo_cmd)) return (geo_cmd == G_OFFSETC || geo_cmd == G_XROLL) && !geo_chaining && geo_nchains ? 'e' : 0;
     if (geo_cmd == G_BBOX) return bb_face_pickable() ? 'e' : 0;   /* a face of the live solid (event 0x2000, cui_bbox.c) */
     if (xf_cmd(geo_cmd)) return xf_need();               /* a dialog button's pick / Stretch's window (cui_xform.c) */
+    if (geo_cmd == G_BOLT) return bc_need();             /* OnBoltCircle's get_event masks (cui_bolt.c) */
     if (sl_cmd(geo_cmd)) return sl_need();
     if (si_cmd(geo_cmd)) return si_need();
     if (pln_cmd(geo_cmd)) return pln_need();
@@ -603,10 +612,6 @@ static int geo_live_kind(int c) {
                                                                   commits :303-306; code 2 / Esc break -> exit commit :324-327; no rebuild */
     case G_PT_SEG: return LV_LIVE | LV_REBUILD;                /* FUN_18020b240 sketcher_point_4.c:426-475 Terminate + delete_ent + create
                                                                   again; new entity pick commits :288-292; code 2 -> exit commit :512-515 */
-    case G_BOLT: return LV_LIVE | LV_REBUILD | LV_ESC_DROP | LV_PICK_MOVES;   /* FUN_180062970 store_ent(live_entity_color);
-                                                                  FUN_1800611c0 rebuilds on a dialog change or a centre pick; FUN_180061750
-                                                                  commits on 0x66 Apply / 0x68 OK; code 100 / Esc: FUN_1800642b0
-                                                                  UndoTransTerminate (OnBoltCircle.c:236-239) */
     case G_LINE: return LV_LIVE | LV_REBUILD;                  /* FUN_1801913b0 sketcher_line_1.c:634-647; replace_ent rebuild
                                                                   (FUN_180190f30 / FUN_1801904e0); next pick :1589-1596; Cancel -> exit
                                                                   commit :2111-2116; multi-line commits each line at once :742-753 */
@@ -729,6 +734,7 @@ static void geo_view_arc_msg(void) { snprintf(cam_msg, sizeof cam_msg, "An arc i
 static int sel_view_arc(const int *l, int n) { for (int i = 0; i < n; i++) if (F.ents[l[i]].type == E_ARC && F.ents[l[i]].vw) return 1; return 0; }
 static int geo_lt_take(int e, V3 w);
 void geo_take(int e, V3 w) {
+    if (geo_cmd == G_BOLT) { bc_take(e, w); return; }   /* OnBoltCircle's get_event (cui_bolt.c) */
     if (sl_cmd(geo_cmd)) { sl_take(e, w); return; }
     if (si_cmd(geo_cmd)) { si_take(e, w); return; }
     if (pln_cmd(geo_cmd)) { pln_take(e, w); return; }
@@ -889,6 +895,9 @@ void geo_take(int e, V3 w) {
         geo_cand_show();
     }
     if (geo_cmd) snprintf(cam_msg, sizeof cam_msg, "%s", geo_prompt()[0] ? geo_prompt() : geo_name(geo_cmd));
+    /* Bolt Circle: get_event's prompt string is set to "" after every event (Ordinal_1502 = CString operator= with &DAT_18040a2d8 "", mccad
+       disasm 180065701-18006570d; decomp/mccad_cmds/OnBoltCircle.c 126-127) and a
+       base point pick (event 1, :143-160) builds without loading it again: no prompt until Apply (:224) */
     overlay_dirty = 1;
 }
 /* the SelectArcToKeep candidates once their defining picks are in: Arc Tangent modes 0 / 1 / 2 (sketcher_arc_6.c), Arc Endpoints with
@@ -940,6 +949,7 @@ void geo_end(void) {
     if (geo_cmd == G_SFILP) srf_filp_end();              /* FUN_18009f470 LAB_1800a131e (cui_srftrim.c) */
     if (ifk_cmd_is(geo_cmd)) ifk_end();
     if (geo_cmd == G_LNORM) wm_ln_end();
+    if (geo_cmd == G_BOLT) bc_end();                     /* cui_bolt.c */
     geo_cmd = G_NONE; geo_reset_picks(); geo_phase = 0; geo_live_prefix = 0; overlay_dirty = 1; cam_msg[0] = 0; ac_tmid_clear();
     geo_xmod = geo_xround2 = 0;                          /* Offset Chains / Roll: the dialog's +0x5090 / the Apply round end with the command (the next
                                                             command's first dialog starts from its ctor / OnInitDialog: geo_chains_done) */
@@ -948,9 +958,22 @@ void geo_end(void) {
    command ends on the document it was started on - its entity indices (a Note being dragged, live results, picks, chains, the
    Transform lists) mean nothing in the next one (a crash / a part entity turned off by the next click's undo step otherwise; ours:
    File > New / Open are commands of their own in Mastercam, so the command running before them has ended). An open Analyze dialog
-   is cancelled the same way. */
+   is cancelled the same way, and so are Analyze Distance / Position / Angle / 2D Area (cui_anmeas.c: their picks hold pointers into
+   the part's entities - a pick after File > New read the freed table, found by tools/tests/ui_fuzz.sh, formats/ui_fuzz.md F3).
+   The Solids commands end the same way (Cancel): Fillet / Chamfer / Shell / Boolean / Draft / Trim / Pattern, Extrude / Revolve /
+   Sweep / Loft and Model Prep keep their picks and an edited part solid's number (ex_pe_si) - a Chamfer added to a part solid,
+   File > New, Enter applied it to the freed solids (F5). The Chain Manager goes as a Cancel of its edit (F7). */
 static void geo_part_closing(void) {
     if (az_i >= 0) az_close(0);
+    an_end();
+    if (fl_mode) fl_cancel();
+    if (ex_mode) ex_cancel();
+    if (mp_mode) mp_end();
+    if (srf_cmd) srf_end();
+    cm_part_closing();                                   /* the Chain Manager (F7) */
+    if ((cam_mode || ms_phase != MS_OFF || sld_mode || drill_start_phase || drill_mask_phase) && (getenv("MCAMUI_FUZZ") || getenv("MCAMUI_FUZZ_REPLAY")))   /* tests (ui_fuzz case t01) */
+        fprintf(stderr, "part closing: a new op's chaining ended (cam_mode %d, ms_phase %d, sld_mode %d, drill %d/%d)\n", cam_mode, ms_phase, sld_mode, drill_start_phase, drill_mask_phase);
+    chain_part_closing();                                /* a new op's toolpath chaining (cui_chain.c) */
     analyze_pick = 0;
     if (geo_cmd || geo_chaining) geo_end();
 }
@@ -1034,7 +1057,7 @@ void geo_filopt_done(int trim) {
     else { geo_filp_hash = geo_param_hash(); srf_filp_changed(gp.sf_auto, 1, 0); }
     overlay_dirty = 1;
 }
-void geo_ce_enter(void) { if (filopt_open) return; if (ifk_cmd_is(geo_cmd)) { ifk_enter(); return; } if (geo_cmd == G_STRIMP) { srf_trimp_enter(); return; } if (geo_cmd == G_STRIMC) { if (srf_trimc_enter()) geo_trimc_chain(); return; } if (geo_cmd == G_SFILP) { srf_filp_enter(); return; } if (geo_cmd == G_CEDGEA) ce_enter(); else if (geo_cmd == G_STRIMS && srf_trims_phase() < 2) { srf_trims_enter(cam_msg, sizeof cam_msg); overlay_dirty = 1; }
+void geo_ce_enter(void) { if (filopt_open) return; if (geo_cmd == G_BOLT) { bc_enter(); return; } if (ifk_cmd_is(geo_cmd)) { ifk_enter(); return; } if (geo_cmd == G_STRIMP) { srf_trimp_enter(); return; } if (geo_cmd == G_STRIMC) { if (srf_trimc_enter()) geo_trimc_chain(); return; } if (geo_cmd == G_SFILP) { srf_filp_enter(); return; } if (geo_cmd == G_CEDGEA) ce_enter(); else if (geo_cmd == G_STRIMS && srf_trims_phase() < 2) { srf_trims_enter(cam_msg, sizeof cam_msg); overlay_dirty = 1; }
     else if (geo_cmd == G_SFILS) { srf_fils_enter(cam_msg, sizeof cam_msg); overlay_dirty = 1; } }   /* FUN_1800a3860: select_multi_surfs' Enter, then the loop's (0x6d) */
 void geo_ds_key(int code) { if (ds_running() && ds_event(code, NULL, NULL)) geo_ds_done(); }
 /* the Esc key (ours: apart from the panel's Cancel - the Transform dialogs end as OK while dlg +0x5090 is set, cui_xform.c xf_escape) */
@@ -1050,6 +1073,7 @@ void geo_escape(void) {
 }
 void geo_cancel(void) {                            /* Esc / Cancel: geo_live_kind */
     if (ds_running()) { geo_ds_key(0xb); return; }      /* dyno_surf: get_event 2 / Esc ends it as Enter does (dyno_get_event: code 0xb) */
+    if (geo_cmd == G_BOLT) { bc_esc(); return; }         /* OnBoltCircle: get_event 2 -> 100; the removal loop's own (cui_bolt.c) */
     if (wm_rg_wait) { wm_rg_enter(); return; }           /* RunPump returned: the preview removed (Esc: NOT DECODED beyond the message pump) */
     if (geo_cmd == G_BBOX && bb_dragging()) { bb_drag_end(1); return; }   /* Esc during an arrow drag: code 6 (cancel the drag) */
     if (geo_cmd == G_BBOX && bb_on()) { bb_button(2); return; }   /* the Bounding Box panel's Cancel (result 3, cui_bbox.c) */
@@ -2280,18 +2304,6 @@ void geo_exec(void) {
                    else { double an = M_.a0 + t * M_.sw; v = (V3){ M_.c.x + M_.r * cos(an), M_.c.y + M_.r * sin(an), M_.c.z }; } }
             if (!cfg_constr_3d) v.z = constr_depth;
             geo_add(E_POINT, v, v, z0, 0, 0, 0); }
-        break; }
-    case G_BOLT: {
-        /* FUN_180061900 / FUN_180060e60: instance i at start + i * step, step = angleBetween (360 / n with Full Circle);
-           reference circle (keepBoltCircle): start = startAngle, sweep 360 (full) or (n - 1) * step capped to 360 */
-        double step = gp.full ? 360.0 / (gp.n > 0 ? gp.n : 1) : gp.v_ang;
-        for (int k = 0; k < gp.n; k++) {
-            double a = (gp.sa + step * k) * M_PI / 180; V3 c = { p0.x + gp.bolt_r * cos(a), p0.y + gp.bolt_r * sin(a), p0.z };
-            if (gp.pts) geo_add(E_POINT, c, c, z0, 0, 0, 0);
-            if (gp.circles && gp.hole_dia > 0) geo_add(E_ARC, z0, z0, c, gp.hole_dia / 2, 0, 2 * M_PI);
-        }
-        if (gp.ctr) geo_add(E_POINT, p0, p0, z0, 0, 0, 0);
-        if (gp.refcirc) { double sw = gp.full ? 360 : fmin(360, (gp.n - 1) * fabs(step)); if (sw > 1e-9) geo_add(E_ARC, z0, z0, p0, gp.bolt_r, gp.sa * M_PI / 180, (step < 0 ? -sw : sw) * M_PI / 180); }
         break; }
     /* ---- lines */
     case G_LINE: {
@@ -3550,9 +3562,6 @@ static void geo_defaults(int c, int metric) {
     case G_PT_SEG: g->v_dist = 0; g->v_n = 0; break;     /* Distance 0 (key), Number FUN_1800e8dc0(0, 1) */
     case G_PT_SMALL: g->maxr = MI(1.0, 0.1); g->partial = 0; g->del = 0; break;   /* MaximumRadius: RegisterVariable(&DAT_18064e190, 1.0, 0.1) (mccad FUN_1800f1ef0, formats/units.md 12;
                                                            was 0.1 both units: wireframe.md read the image's inch value); bools 0 */
-    case G_BOLT:                                         /* BoltCircleParams FUN_18005f660 */
-        g->bolt_r = MI(100, 5); g->full = 1; g->n = 8; g->sa = 0; g->v_ang = 45; g->pts = 0; g->circles = 1; g->ctr = 0; g->refcirc = 0;
-        g->hole_dia = 2 * MI(5.0, 0.25); break;
     case G_LINE: g->v_len = TOL2; g->v_ang = 0; g->entmode = 0; g->multi = 0; g->tangent = 1; break;   /* FUN_1800bfd20: Tangent bool 1 */
     case G_LPAR: g->v_dist = 0; g->tangent = 0; g->dir = 0; break;
     case G_LPERP: g->v_len = MI(25, 1); g->tangent = 0; g->dir = 0; break;
@@ -3636,10 +3645,28 @@ static void geo_defaults(int c, int metric) {
 }
 
 /* the values the geometry reads, from the panel model (each frame and on start) */
+/* sktcher_updt_attrib(the live point) (FUN_180196d20 l.304 / l.257): the live point takes the main point style again */
+static void geo_pt_updt_attrib(void) {
+    for (int k = 0; geo_live && k < geo_live_n; k++) { int i = geo_live_l[k]; if (i >= 0 && i < F.nents && F.ents[i].type == E_POINT) F.ents[i].pt_style = cfg_pt_style; }
+    overlay_dirty = 1;
+}
+/* the main attributes changed while Point Position runs (event 0x8000 with code 0xc / 0xe / 0x10, FUN_180196d20 l.249-262): with a live
+   point, its attributes again and the Mode radio from the point style (no live point: nothing) */
+void geo_pt_style_changed(void) {
+    if (geo_cmd != G_POINT || !geo_live || geo_live_n <= 0) return;
+    geo_pt_updt_attrib(); gps[G_POINT].cmode = pp_mode = pp_mode_of_style(cfg_pt_style);
+}
 void geo_panel_sync(void) {
     GeoParams *g = &gp;
     switch (geo_cmd) {
     case G_PT_SEG: g->n = g->v_n; g->dist = g->v_dist; break;
+    case G_POINT:                                        /* code 5 (FUN_180196d20 l.290-307): GetMode 0 -> a point style 7 / 8 becomes 1, 1 -> 7, 2 -> 8;
+                                                           then sktcher_updt_attrib(the live point): the main attributes again */
+        if (g->cmode != pp_mode) { pp_mode = g->cmode;
+            if (pp_mode == 0) { if (cfg_pt_style == 7 || cfg_pt_style == 8) cfg_pt_style = 1; }
+            else cfg_pt_style = pp_mode == 1 ? 7 : 8;
+            geo_pt_updt_attrib(); }
+        break;
     case G_LINE: g->horiz = g->entmode == 1; g->vert = g->entmode == 2; g->ang = g->v_ang; g->cont = g->multi;
         /* FUN_18018f480: length and angle locked -> p1 + L (cos a, sin a); Horizontal / Vertical + length locked -> +-L */
         g->len = g->lk_len && (g->entmode || g->lk_ang) ? g->v_len : 0; break;
@@ -3691,7 +3718,7 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
     case G_SPLCURV: sp_curv_panel(ops, u); break;
     case G_POINT:
         if (fp_exp(ctx, "Entity")) { fp_label(ctx, "Mode:"); fp_radio(ctx, "_Point", &g->cmode, 0, 1);
-            fp_radio(ctx, "_Thread Point", &g->cmode, 1, 0); fp_radio(ctx, "_Cut Point", &g->cmode, 2, 0); fp_toggle(ctx, "_Reselect", 1, -1); FP_END; }
+            fp_radio(ctx, "_Thread Point", &g->cmode, 1, 1); fp_radio(ctx, "_Cut Point", &g->cmode, 2, 1); fp_toggle(ctx, "_Reselect", 1, -1); FP_END; }
         break;
     case G_PT_DYN:
         if (fp_exp(ctx, "Position")) { fp_toggle(ctx, "_Reselect", 1, -1); FP_END; }
@@ -3836,16 +3863,6 @@ void geo_panel_body(const CuiPanelOps *ops, void *u) {
         if (fp_exp(ctx, "Direction")) { fp_radio(ctx, "_Selected side", &g->dir, 0, 1); fp_radio(ctx, "_Opposite side", &g->dir, 1, 1); FP_END; }
         break;
     /* ---- MFC dialog commands: field names from the decoded parameter structs (formats/wireframe.md) */
-    case G_BOLT:
-        if (fp_exp(ctx, "Radius of Guide Circle")) { fp_num(ctx, NULL, "br", &g->bolt_r, NULL, 1, 1e-6, 1e6); FP_END; }
-        if (fp_exp(ctx, "Pattern")) { fp_check(ctx, "Full Circle", &g->full, 1);
-            fp_int(ctx, "Number of stops around bolt circle", "n", &g->n, NULL, 1, 1, 30000);
-            fp_num(ctx, "Angle swept between stops", "step", &g->v_ang, NULL, !g->full, -360, 360);
-            fp_num(ctx, "Start angle", "sa", &g->sa, NULL, 1, -360, 360); FP_END; }
-        if (fp_exp(ctx, "Create Entities")) { fp_check(ctx, "Points", &g->pts, 1); fp_check(ctx, "Arcs", &g->circles, 1);
-            double hr = g->hole_dia / 2; fp_num(ctx, NULL, "hr", &hr, NULL, g->circles, 0, 1e6); g->hole_dia = 2 * hr;   /* holeRadius +0x50 */
-            fp_check(ctx, "Center Point", &g->ctr, 1); fp_check(ctx, "Reference Circle", &g->refcirc, 1); FP_END; }
-        break;
     case G_POLY:
         if (fp_exp(ctx, "Polygon")) { fp_int(ctx, "sides", "n", &g->v_n, NULL, 1, 3, 360); fp_num(ctx, "radius", "r", &g->v_r, &g->lk_r, 1, 0, 1e6);
             fp_radio(ctx, "Corner", &g->flat, 0, 1); fp_radio(ctx, "Flat", &g->flat, 1, 1);
@@ -4625,6 +4642,7 @@ void set_main_from_entity(void) {
 int cui_geo_script(const char *st, const char *arg_in) {
     char argbuf[1024]; const char *arg = NULL;
     if (arg_in) { snprintf(argbuf, sizeof argbuf, "%s", arg_in); arg = argbuf; }
+    if (bc_script(st, arg)) return 1;                    /* boltdump / boltclick / boltcombo / boltsel / boltspin / boltenter / boltesc (cui_bolt.c) */
     if (!strncmp(st, "draw", 4) && arg) {             /* draw:CMD|x,y|x,y...  e.g. draw:Rectangle|0,0|100,50 */
         char a2[512]; snprintf(a2, sizeof a2, "%s", arg); char *bar = strchr(a2, '|'); if (bar) *bar++ = 0;
         /* picks: x,y = a point; eN@x,y = entity N picked at x,y; cN = the chain through entity N (the chain commands: a
@@ -4645,6 +4663,7 @@ int cui_geo_script(const char *st, const char *arg_in) {
                        V3 p = { x, y, z }; geo_point(p); }
                 if (*q == '|') q++; else break; }
                             if (geo_chaining && ncchains) chain_act(1);
+                            if (geo_cmd == G_BOLT && (!bar || !strstr(bar, "keep"))) bc_msg(0x66);   /* tests: Bolt's Apply (an end from outside drops, BC-3) */
                             if (!bar || !strstr(bar, "keep")) geo_end(); }
         else printf("    (unknown drawing command %s)\n", a2);
     }
@@ -4724,7 +4743,9 @@ int cui_geo_script(const char *st, const char *arg_in) {
         else if (geo_line_rb_seg(c, &a, &b)) printf("    rb (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f)\n", a.x, a.y, a.z, b.x, b.y, b.z); else printf("    rb none\n");
     }
     else if (!strcmp(st, "geolive")) {                     /* geolive: the live result list and the colours of the ents after N0 (geolive:N0) */
-        printf("    live %d cmd '%s' n %d:", geo_live, geo_name(geo_cmd), geo_live ? geo_live_n : 0);
+        const int *bl = NULL; int bn = geo_cmd == G_BOLT ? bc_live_list(&bl) : 0;   /* Bolt Circle: its own transaction (cui_bolt.c): the entity list, then the reference arc */
+        if (geo_cmd == G_BOLT) { printf("    live %d cmd '%s' n %d:", bn > 0, geo_name(geo_cmd), bn); for (int k = 0; k < bn; k++) printf(" %d", bl[k]); if (bc_ref_ent() >= 0) printf(" ref %d", bc_ref_ent()); }
+        else printf("    live %d cmd '%s' n %d:", geo_live, geo_name(geo_cmd), geo_live ? geo_live_n : 0);
         for (int k = 0; geo_live && k < geo_live_n; k++) printf(" %d", geo_live_l[k]);
         printf("\n");
         for (int i = arg ? atoi(arg) : 0; i < F.nents; i++) if (F.ents[i].type) printf("    col %d = %d\n", i, F.ents[i].color);

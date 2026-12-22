@@ -3,7 +3,7 @@
  *   - an MFC CArchive stream (spec 2): class / object tags, map indices shared by classes and objects, one level tag
  *     per inheritance level (X::Serialize = Base::Serialize, SerializeClass(X), X's own fields)
  *   - root TlMgr::DeserializeV5 (mccore 0x18073dc60): n x { GUID key, ReadObject }, slot table, lathe slot table
- *   - X9 class versions (DeserializeVn readers) and the 2017 ones (Serialize writers), spec 3
+ *   - X9 class versions (DeserializeVn readers) and the 2017 ones (Serialize writers), spec 3; the X8 ones (reader only), spec 14
  *   - a TL_ID tool is linked by slot (op_tool_info +0x264 = TL_ID ent +0x2cc) -> slot table -> TlAssembly ->
  *     MainToolID / MainHolderID (spec 1.1); its fields go to Tool per spec 4
  * Every read is bounds-checked; any unknown class, schema or overrun rejects the whole archive.
@@ -35,7 +35,7 @@ static const char *const LEV[NLEV] = {
     "TlProfileArcSegment", "TlOpParams", "TlMillingOpParams", "TlHolemakingOpParams", "TlCoolant", "TlManufacturer",
     "TlToolGrade", "TlLocator", "TlGraphicsFileCollection", "TlAccessoryCollection"   /* the last three: 2018 parts only (spec 12) */
 };
-enum { K_ASSY = 1, K_HOLDER, K_TOOL, K_SEG, K_OPP, K_EMB, K_OTHER };    /* object kinds */
+enum { K_ASSY = 1, K_HOLDER, K_TOOL, K_SEG, K_OPP, K_EMB, K_OTHER, K_PROF };    /* object kinds */
 
 /* leaf class -> inheritance levels, base first (spec 2, from each Serialize's base call) */
 #define OB L_TlObject
@@ -63,6 +63,10 @@ static const struct { int kind; signed char lv[7]; } CHAIN[] = {
        TlAssemblyItem v9 +0xf0 TlManufacturer (0x18000a0b0), TlToolMill v12 +0x8a8 TlToolGrade (0x18000fc6d) */
     { K_OTHER,  { OB, L_TlManufacturer, -1 } },
     { K_OTHER,  { OB, L_TlToolGrade, -1 } },
+    /* X8 parts (pre-X9 schemas): a TlProfile / TlCoolant read as an object (operator>> = ReadObject): TlHolder::DeserializeV3
+       0x180727b20 (mccore_deserialize.c l.8219, the holder outline), TlToolMill::DeserializeV9 0x18083c200 (l.22205, the coolant) */
+    { K_PROF,   { OB, L_TlProfile, -1 } },
+    { K_OTHER,  { OB, L_TlCoolant, -1 } },
     { K_EMB,    { OB, L_TlProfile, -1 } },              /* embedded members: Serialize only, no object index */
     { K_EMB,    { OB, L_TlCoolant, -1 } },
     /* 2018 parts (spec 12, measured): embedded members of TlAssemblyItem v12 / TlTool v17 / TlHolder v7 / TlAssembly v12 */
@@ -72,7 +76,7 @@ static const struct { int kind; signed char lv[7]; } CHAIN[] = {
 };
 #undef OB
 #undef TM
-enum { CH_PROFILE = 20, CH_COOLANT = 21, CH_LOCATOR = 22, CH_GFILES = 23, CH_ACCESS = 24 };
+enum { CH_PROFILE = 22, CH_COOLANT = 23, CH_LOCATOR = 24, CH_GFILES = 25, CH_ACCESS = 26 };
 static int chain_of(int leaf) {                 /* the chain whose last level is LEAF (embedded ones excluded) */
     for (int i = 0; i < CH_PROFILE; i++) {
         int k = 0; while (CHAIN[i].lv[k + 1] >= 0) k++;
@@ -88,7 +92,10 @@ typedef struct Obj {
     uint8_t mfr[16]; int has_mfr;                                   /* TlAssemblyItem +0xf0 manufacturer's TlObject ID (formats/iscar_hem.md 6) */
     int var_pitch;                                                  /* TlToolMill +0x86a GetIsVariablePitch (3.4 #27) */
     double *prof; int nprof, prof_arc;                              /* stored TlProfile (3.7): nprof lines (x0, y0, x1, y1) */
-    int is_line; double seg[5];                                     /* TlProfileLine / ArcSegment (3.7) */
+    int is_line; double seg[5]; int color;                          /* TlProfileLine / ArcSegment (3.7), TlProfileSegment +0x48 colour */
+    TlProfSeg *rs; int nrs;                                         /* the stored TlProfile's segments as stored (TMUI-5: the tool's custom profile) */
+    int is_custom, disp, glevel, scalable; char geom[260];          /* TlTool +0x148 IsCustom, +0x150 DisplayType, +0x14c GeometryLevel,
+                                                                       TlToolMill +0x86b IsScalable, TlAssemblyItem CString #4 GeometryFile */
     const uint8_t *legacy; int num, station; char mfg[128];         /* TlTool (3.3) */
     struct Obj *op;                                                 /* TlToolMill +0x888 op params (3.4) */
     double oal, sl, fl, dia, da, dsh, tl, dn, true_len, req_pilot, helix_angle;
@@ -173,6 +180,38 @@ static int level(Ar *a, int want) {                 /* ReadClass for a level tag
 }
 
 static void serialize(Ar *a, Obj *o, int ch);
+/* an object the reader makes itself (not in the stream, no map index): the X8 tools' op params (TlToolMill::DeserializeV9
+   sets the feeds on the tool's TlOpParams; TlToolEndmill V4 / TlToolDrill V2 replace it with a milling / holemaking copy) */
+static Obj *made_object(Ar *a, int kind, int leaf) {
+    Obj *o = xcalloc(1, sizeof *o);
+    o->kind = kind; o->leaf = leaf; o->slot = -1;
+    a->all = xrealloc(a->all, sizeof *a->all * (a->nall + 1)); a->all[a->nall++] = o;
+    return o;
+}
+/* TlToolMill::CleanUpPoorlyDefinedTools(bool zero_taper, bool fix_shoulder) 0x180834d00 (mccore_deserialize.c l.60511); tol = tol_exref
+   (config 1000, mcam_load.h mc_systol). DeserializeV9 calls it (false, true) (l.22781), V10 / V12 (false, false) */
+static void cleanup_poorly_defined(Obj *o, int zero_taper, int fix_shoulder) {
+    const double tol = mc_systol.tol;
+    if (fix_shoulder && ((unsigned)(o->mc_type - 10) & 0xfffffff6u) == 0) {    /* MCToolType 10, 11, 18, 19 */
+        if (o->mc_type == 0x12) {
+            double r = o->dia * 0.5, h = sqrt(r * r - o->dsh * 0.5 * o->dsh * 0.5) + r;
+            if (o->sl <= h && h != o->sl) o->sl = ceil(h * 1000.0) / 1000.0;
+        } else {
+            double fl = o->fl;
+            o->dsh = o->dia;                                            /* +0x818 = +0x808 */
+            if (o->sl <= fl && fl != o->sl) o->sl = fl;
+        }
+        o->dn = o->dsh;                                                 /* +0x830 = +0x818 */
+    }
+    if (zero_taper && o->mc_type != 0x12) o->tl = 0;
+    if (o->shank == 2) {
+        if (tol <= fabs(o->da - o->dsh)) return;
+        if (tol <= fabs(o->da - o->dn)) return;
+    } else if ((tol < o->tl || tol == o->tl) && tol <= o->da - o->dsh) {
+        o->shank = 1; return;
+    }
+    o->tl = 0; o->shank = 0;
+}
 static Obj *read_object(Ar *a) {                    /* ReadObject: NULL (null tag or error: see a->err), back-ref, new */
     uint32_t bit, t = tag(a, &bit);
     if (a->err || t == 0) return NULL;
@@ -200,6 +239,7 @@ static void stored_profile(Ar *a, Obj *o) {
     if (a->depth >= MAX_DEPTH) { a->err = 1; return; }
     a->depth++; serialize(a, &p, CH_PROFILE); a->depth--;
     free(o->prof); o->prof = p.prof; o->nprof = p.nprof; o->prof_arc = p.prof_arc;
+    free(o->rs); o->rs = p.rs; o->nrs = p.nrs;
 }
 
 /* an embedded member of chain CH (Serialize only, no map index): its levels into a scratch object (2018 parts, spec 12) */
@@ -207,7 +247,7 @@ static void embedded(Ar *a, int ch) {
     Obj e; memset(&e, 0, sizeof e); e.slot = -1;
     if (a->depth >= MAX_DEPTH) { a->err = 1; return; }
     a->depth++; serialize(a, &e, ch); a->depth--;
-    free(e.prof);
+    free(e.prof); free(e.rs);
 }
 
 /* ---- levels (spec 3); every schema not seen in the files (or written by the 2017 writer) is rejected ---- */
@@ -230,33 +270,75 @@ static void lev(Ar *a, Obj *o, int l, int v) {
             embedded(a, CH_LOCATOR); embedded(a, CH_GFILES); u8(a);
             return;
         }
-        if (v != 7 && v != 9) break;
-        for (int k = 0; k < 4; k++) cstr(a, NULL, 0);                     /* catalog id, location, image, geometry file */
+        if (v != 6 && v != 7 && v != 9) break;  /* v6 (X8 parts): tlcore DeserializeV6 0x18000443a (tlcore_tlserialize.c l.364) = V5 + the
+                                                   two gauge f64 (lambdas 4cade806 / 7d4d4f32); V7 l.79 = V6 + the model data blob */
+        for (int k = 0; k < 4; k++) cstr(a, k == 3 ? o->geom : NULL, k == 3 ? sizeof o->geom : 0);   /* catalog id, location, image, geometry file (+0x60) */
         i32(a); o->is_metric = u8(a);                                       /* +0x80 quantity, +0x84 IsMetric */
-        raw(a, NULL, v == 7 ? 48 : 32);                                     /* GUIDs +0x88, (+0x118,) +0xa0 */
-        if (v == 7) {                                                       /* V2 tail: the manufacturer ID; non-null = the object at +0xf0 with that ID */
+        raw(a, NULL, v <= 7 ? 48 : 32);                                     /* GUIDs +0x88, (+0x118,) +0xa0 */
+        if (v <= 7) {                                                       /* V2 tail: the manufacturer ID; non-null = the object at +0xf0 with that ID */
             static const uint8_t z[16]; raw(a, o->mfr, 16); o->has_mfr = memcmp(o->mfr, z, 16) != 0; }
         guid_list(a);                                                       /* +0x100 */
         u8(a); raw(a, NULL, 16); u8(a); f64(a); f64(a);                     /* +0x85, +0xb8, +0x86, gauge dia / length */
-        { int32_t k = i32(a); if (k > 0) raw(a, NULL, (size_t)k); }         /* +0x68 model data */
+        if (v != 6) { int32_t k = i32(a); if (k > 0) raw(a, NULL, (size_t)k); }   /* +0x68 model data (V7 on) */
         if (v == 9) {                                                       /* +0xe0 stored profile, +0xf0 manufacturer (a TlManufacturer: its TlObject ID) */
             stored_profile(a, o);
             if (u8(a)) { Obj *m = read_object(a); if (m) { memcpy(o->mfr, m->id, 16); o->has_mfr = 1; } }
         }
         return;
-    case L_TlTool:              /* 3.3 v13 TlTool::DeserializeV13 0x1807511b0; v15 writer 0x1807547b0; v17 (2018, spec 12) = v15 + embedded TlAccessoryCollection */
+    case L_TlTool:              /* X8 parts: v12 DeserializeV12 0x180751030 (mccore_deserialize.c l.10215) = V11 0x180750cf0 (l.10073; not
+                                   via V10) + a CString (lambda d052d527 -> +0x140 MfgToolCode). V11: the embedded stored TlProfile, the
+                                   0x288 op_tool_info -> vfunc +0xb0 TlTool::SetOpToolInfo 0x180754ef0 (mccore_tooladd.c l.12380: +0x158
+                                   block, SetSlot(+0x264), +0x134 = +0x25c, +0x130 = +0x0, +0x138 = +0x274), long (lambda 74ebc0d0 ->
+                                   +0x130), bool (627165ff -> +0x148), 4 bytes -> +0x150 */
+        if (v == 11 || v == 12) {
+            stored_profile(a, o);
+            if (need(a, LEGACY_N)) {
+                const uint8_t *q = o->legacy = a->b + a->p;
+                o->slot = (int32_t)(q[0x264] | q[0x265] << 8 | q[0x266] << 16 | (uint32_t)q[0x267] << 24);
+                o->station = (int32_t)(q[0x25c] | q[0x25d] << 8 | q[0x25e] << 16 | (uint32_t)q[0x25f] << 24);
+                o->mgroup = (int32_t)(q[0x274] | q[0x275] << 8 | q[0x276] << 16 | (uint32_t)q[0x277] << 24);
+            }
+            raw(a, NULL, LEGACY_N);
+            o->num = i32(a); o->is_custom = u8(a) != 0; o->disp = i32(a);   /* +0x130, +0x148 IsCustom, +0x150 */
+            if (v == 12) cstr(a, o->mfg, sizeof o->mfg);
+            return;
+        }
+        /* 3.3 v13 TlTool::DeserializeV13 0x1807511b0; v15 writer 0x1807547b0; v17 (2018, spec 12) = v15 + embedded TlAccessoryCollection */
         if (v != 13 && v != 15 && v != 17) break;
         if (v == 13) stored_profile(a, o);
         if (need(a, LEGACY_N)) o->legacy = a->b + a->p;
         raw(a, NULL, LEGACY_N);
         if (v == 13) o->slot = i32(a);                                      /* TlObject::SetSlot */
         o->num = i32(a); o->station = i32(a); o->mgroup = i32(a);           /* +0x130 ToolNumber, +0x134 ToolStation, +0x138 MachineGroup */
-        cstr(a, o->mfg, sizeof o->mfg); u8(a); i32(a);                      /* +0x140 MfgToolCode, +0x148 IsCustom, +0x150 */
-        if (v >= 15) i32(a);                                                /* +0x14c GeometryLevel */
+        cstr(a, o->mfg, sizeof o->mfg); o->is_custom = u8(a) != 0; o->disp = i32(a);   /* +0x140 MfgToolCode, +0x148 IsCustom, +0x150 DisplayType */
+        if (v >= 15) o->glevel = i32(a);                                    /* +0x14c GeometryLevel */
         if (v == 17) embedded(a, CH_ACCESS);
         return;
     case L_TlToolMill:          /* 3.4 v10 TlToolMill::DeserializeV10 0x1808351b0; v12 writer 0x1808410f0; v13 (2018, spec 12): the v12 layout */
         if (v == 13) v = 12;
+        if (v == 9) {           /* X8 parts: DeserializeV9 0x18083c200 (mccore_deserialize.c l.22041-22792); the lambdas resolved by
+                                   LambdaCalls.java (decomp/part_tools/gscripts) on mccore.dll; the fields it does not read keep
+                                   TlTool::SetOpToolInfo's / TlToolMill::Initialize's (0x180840c40: +0x820 / +0x830 0) */
+            Obj *c = read_object(a);                                        /* TlCoolant -> SetCoolant (l.22205) */
+            if (a->err || !c || c->leaf != L_TlCoolant) { a->err = 1; return; }
+            o->op = made_object(a, K_OPP, L_TlOpParams);
+            f64(a); f64(a);                                                 /* +0x878 / +0x880 (lambdas ff5e4c14 / 9363a328) */
+            o->oal = f64(a); o->sl = f64(a); o->fl = f64(a); o->dia = f64(a); o->da = f64(a);   /* +0x7f0 +0x7f8 +0x800 +0x808 +0x810 */
+            f64(a); f64(a); f64(a); i32(a);                                 /* feed, plunge, retract rate, spindle speed (op params) */
+            o->req_pilot = f64(a);                                          /* +0x838 (b0bdf578) */
+            o->op->sfm_adj = f64(a); o->op->fpt_adj = f64(a);               /* SetMaterialSFMAdjust / SetMaterialFPTAdjust */
+            o->flutes = (int16_t)u16(a);                                    /* +0x858 (5cd8be53, FUN_180778c20: a short) */
+            o->mc_type = (int16_t)u16(a);                                   /* +0x8b8 = (int)short */
+            i32(a); i32(a);                                                 /* +0x850 / +0x854 (9bb95c48 / 7b16fce8) */
+            cstr(a, NULL, 0); cstr(a, o->chuck, sizeof o->chuck);           /* SetGeometryFile (9e2379b7), +0x848 (acaeed61) */
+            u8(a); o->spindle = i32(a);                                     /* +0x868 (87d4e2fa), +0x840 (979c4f8a) */
+            raw(a, NULL, 0x78); guid_list(a);                               /* +0x8f0, +0x8c0 */
+            u8(a); o->var_pitch = u8(a) != 0;                               /* +0x869 (a59b333d), +0x86a (7ea17161) */
+            o->dsh = f64(a); o->tl = f64(a);                                /* +0x818 (2da94438), +0x828 (8ac32086) */
+            u8(a); u8(a); o->true_len = f64(a); i32(a);                     /* +0x86b (83b889f8), +0x86c (200da6dc), +0x870 (8cc53541), +0x14c (a96dc8df) */
+            cleanup_poorly_defined(o, 0, 1);                                /* l.22781 */
+            return;
+        }
         if (v != 10 && v != 12) break;
         o->op = read_object(a);                                             /* +0x888 */
         if (o->op && o->op->kind != K_OPP) { a->err = 1; return; }
@@ -266,7 +348,7 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         o->shank = i32(a); o->tl = f64(a); o->dn = f64(a); o->spindle = i32(a);     /* +0x820 +0x828 +0x830 +0x840 */
         u8(a); o->true_len = f64(a); o->req_pilot = f64(a);                 /* +0x86c, +0x870 TruePhysicalLength, +0x838 */
         if (v == 10) { cstr(a, NULL, 0); i32(a); }                          /* SetGeometryFile, +0x14c GeometryLevel */
-        u8(a);                                                              /* +0x86b IsScalable */
+        o->scalable = u8(a) != 0;                                           /* +0x86b IsScalable */
         o->mc_type = i32(a); i32(a); i32(a);                                /* +0x8b8 MCToolType, +0x850, +0x854 */
         o->flutes = (int16_t)u16(a); o->helix_type = i32(a); o->helix_angle = f64(a);   /* +0x858 +0x85c +0x860 */
         cstr(a, o->chuck, sizeof o->chuck);                                 /* +0x848 */
@@ -274,13 +356,35 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         raw(a, NULL, v == 10 ? 0x10 + 0x78 : 0x78);                         /* (discarded 16,) +0x8f0 */
         guid_list(a);                                                       /* +0x8c0 */
         if (v == 12 && u8(a)) read_object(a);                               /* +0x8a8 tool grade */
+        cleanup_poorly_defined(o, 0, 0);                                    /* V10 l.18740 / V12 */
         return;
     case L_TlToolEndmill:       /* 3.5 DeserializeV5 0x180766b00 */
+        if (v == 4) {           /* X8 parts: DeserializeV4 0x180766110 (mccore_deserialize.c l.14064): the milling op params (+0x88 / +0x89
+                                   rough / finish, 4 steps) as a TlMillingOpParams copy of the tool's (FUN_180644f50) */
+            Obj *m = made_object(a, K_OPP, L_TlMillingOpParams);
+            if (o->op) { m->sfm_adj = o->op->sfm_adj; m->fpt_adj = o->op->fpt_adj; }
+            m->is_rough = u8(a); m->is_finish = u8(a);
+            o->corner_r = f64(a); o->taper_angle = f64(a); o->tip_dia = f64(a);    /* +0x988, +0x968 (22aa93d4), +0x970 (4a82ab51) */
+            for (int k = 0; k < 4; k++) m->step[k] = f64(a);
+            o->radius_type = i32(a); o->helix_angle = f64(a);                       /* +0x978 (34b62d4f), +0x860 (3b6a290b) */
+            o->helix_type = i32(a) + 1; o->chamfer_len = f64(a);                    /* +0x85c = value + 1, +0x980 (a4d4fcc0) */
+            o->op = m;
+            return;
+        }
         if (v != 5) break;
         o->corner_r = f64(a); o->taper_angle = f64(a); o->tip_dia = f64(a);    /* +0x988 +0x968 +0x970 */
         o->radius_type = i32(a); o->chamfer_len = f64(a);                       /* +0x978 +0x980 */
         return;
     case L_TlToolDrill:         /* 3.5 DeserializeV3 0x18075e3a0 */
+        if (v == 2) {           /* X8 parts: DeserializeV2 0x18075dd50 (mccore_deserialize.c l.12858): +0x978, +0x968 (43209108), +0x970
+                                   (9a3d82d3), then the holemaking op params (+0x88 = (int)short cycle, +0x90..+0xb0) as a copy (FUN_18075c440) */
+            Obj *m = made_object(a, K_OPP, L_TlHolemakingOpParams);
+            if (o->op) { m->sfm_adj = o->op->sfm_adj; m->fpt_adj = o->op->fpt_adj; }
+            o->corner_r = f64(a); o->tip_angle = f64(a); o->shoulder_angle = f64(a);
+            m->cycle = (int16_t)u16(a); m->peck1 = f64(a); m->peck2 = f64(a); m->peck_clear = f64(a); m->chipbreak = f64(a); m->dwell = f64(a);
+            o->op = m;
+            return;
+        }
         if (v != 3) break;
         o->corner_r = f64(a); o->tip_angle = f64(a); o->shoulder_angle = f64(a);    /* +0x978 +0x968 +0x970 */
         return;
@@ -317,6 +421,16 @@ static void lev(Ar *a, Obj *o, int l, int v) {
         if (v != 1) break;
         o->barrel_len = f64(a); o->profile_r = f64(a); o->corner_r = f64(a); return;   /* +0x968 +0x970 +0x978 */
     case L_TlHolder:            /* 3.6 v4 TlHolder::DeserializeV4 0x1807281f0; v5 writer 0x18072add0; v7 (2018, spec 12) = v5 + embedded TlAccessoryCollection */
+        if (v == 3) {           /* X8 parts: DeserializeV3 0x180727b20 (mccore_deserialize.c l.8153): the outline as an object (operator>>
+                                   -> SetStoredProfile), +0x130 (8b1ef09c), +0x138 (ce1f993a), two u32 -> +0x140 / +0x150 (as text,
+                                   FUN_18072f760), +0x148 (86d22519) / +0x158 (72d18935) connection types */
+            Obj *p = read_object(a);
+            if (a->err || !p || p->kind != K_PROF) { a->err = 1; return; }
+            free(o->prof); o->prof = p->prof; o->nprof = p->nprof; o->prof_arc = p->prof_arc; p->prof = NULL; p->nprof = 0;
+            free(o->rs); o->rs = p->rs; o->nrs = p->nrs; p->rs = NULL; p->nrs = 0;
+            cstr(a, NULL, 0); i32(a); u32(a); u32(a); i32(a); i32(a);
+            return;
+        }
         if (v != 4 && v != 5 && v != 7) break;
         if (v == 4) stored_profile(a, o);                                   /* the holder outline */
         cstr(a, NULL, 0); i32(a); cstr(a, NULL, 0); cstr(a, NULL, 0);       /* +0x130 library, +0x138, +0x140, +0x150 */
@@ -341,6 +455,10 @@ static void lev(Ar *a, Obj *o, int l, int v) {
             Obj *s = read_object(a);
             if (a->err) return;
             if (!s || s->kind != K_SEG) { a->err = 1; return; }
+            o->rs = xrealloc(o->rs, sizeof *o->rs * (o->nrs + 1));          /* as stored (TMUI-5): line type 2, arc 4 */
+            { TlProfSeg *r = &o->rs[o->nrs++]; memset(r, 0, sizeof *r); r->color = s->color;
+              if (s->is_line) { r->type = 2; r->x0 = s->seg[0]; r->y0 = s->seg[1]; r->x1 = s->seg[2]; r->y1 = s->seg[3]; }
+              else { r->type = 4; r->a0 = s->seg[0]; r->sw = s->seg[1]; r->r = s->seg[2]; r->x0 = s->seg[3]; r->y0 = s->seg[4]; } }
             if (!s->is_line) {      /* an arc: a_2d {cx +0x58, cy +0x60, r +0x68, start +0x70, sweep +0x78} (GetArc), as 100
                                        lines, as tlcore TlProfileArcSegment::LinearizeArc 0x180005461 does it */
                 double cx = s->seg[3], cy = s->seg[4], r = s->seg[2], a0 = s->seg[0], sw = s->seg[1];
@@ -359,7 +477,7 @@ static void lev(Ar *a, Obj *o, int l, int v) {
     }
     case L_TlProfileSegment:    /* 3.7 0x180003f21: u8 +0x48 Color */
         if (v != 1) break;
-        u8(a); return;
+        o->color = u8(a); return;
     case L_TlProfileLineSegment:    /* 3.7 0x18000c351: (x0 = radius, y0 = height, x1, y1) */
         if (v != 1) break;
         for (int k = 0; k < 4; k++) o->seg[k] = f64(a);
@@ -416,7 +534,7 @@ static void serialize(Ar *a, Obj *o, int ch) {
 }
 
 static void ar_free(Ar *a) {
-    for (int i = 0; i < a->nall; i++) { free(a->all[i]->prof); free(a->all[i]); }
+    for (int i = 0; i < a->nall; i++) { free(a->all[i]->prof); free(a->all[i]->rs); free(a->all[i]); }
     free(a->all); free(a->m); free(a->item); free(a->st);
 }
 
@@ -533,6 +651,12 @@ static void fill(Tool *t, const Obj *T, const Obj *H, const Obj *A) {
             t->holder_rz[2 * H->nprof] = H->prof[4 * H->nprof - 2]; t->holder_rz[2 * H->nprof + 1] = H->prof[4 * H->nprof - 1];
         }
     }
+    /* the tool's custom profile (TMUI-5, formats/toolmanager_ui.md 2.5a): IsCustom / DisplayType / GeometryLevel, IsScalable,
+       GeometryFile and the stored TlProfile (TlAssemblyItem +0xe0) as stored */
+    t->lib.is_custom = T->is_custom; t->lib.display_type = T->disp; t->lib.geom_level = T->glevel; t->lib.is_scalable = T->scalable;
+    scpy(t->lib.geom, sizeof t->lib.geom, T->geom);
+    t->lib.nprof = T->nrs; t->lib.prof_over = T->nrs > TL_PROF_MAX;
+    t->lib.prof = NULL; if (!t->lib.prof_over && T->nrs) tl_prof_set(&t->lib, T->rs, T->nrs);
     t->has_extras = 1;
 }
 
@@ -1058,8 +1182,12 @@ static int tf_apply(WO *o, const TF *t, const Tool *now, const Tool *base) {
 /* CoCreateGuid (TlObject::TlObject 0x180006bd6, tlcore_tlserialize.c l.3357): a random (version 4) GUID */
 static void new_guid(uint8_t g[16]) {
     static uint64_t s; size_t got = 0;
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (f) { got = fread(g, 1, 16, f); fclose(f); }
+    /* MCAMUI_TEST_TIME (tests only, golden_lib.sh - as mcam_saveops.c save_time): the splitmix64 sequence below from that value, so two
+       saves of the same scene are byte-identical (the suites compare saved parts); otherwise random as CoCreateGuid */
+    const char *tt = getenv("MCAMUI_TEST_TIME");
+    if (tt && *tt) { if (!s) s = (uint64_t)strtoll(tt, NULL, 10) | 1; }
+    else { FILE *f = fopen("/dev/urandom", "rb");
+           if (f) { got = fread(g, 1, 16, f); fclose(f); } }
     if (got != 16) {                        /* no /dev/urandom (Windows build): splitmix64 over time and a counter */
         if (!s) s = (uint64_t)time(NULL) ^ ((uint64_t)clock() << 32) ^ (uint64_t)(uintptr_t)g;
         for (int k = 0; k < 2; k++) {
@@ -1083,6 +1211,35 @@ static WO *new_line(WM *w, int obj_schema, const double *xy) {
     L = &g->lv[g->nlv++]; L->lev = L_TlProfileLineSegment; L->schema = 1;
     for (int k = 0; k < 4; k++) wi_bytes(wl_add(L, W_F64, 0x58 + 8 * k), &xy[k], 8);
     return g;
+}
+/* a new TlProfileArcSegment (TMUI-5): the same TlObject / TlProfileSegment levels as new_line, then the arc level as the v1 writer
+   0x180003a8a (tlcore_tlserialize.c l.191-206) stores it: start +0x70, sweep +0x78, r +0x68, centre +0x58 / +0x60 */
+static WO *new_seg(WM *w, int obj_schema, const TlProfSeg *r) {
+    if (r->type == 2) { double xy[4] = { r->x0, r->y0, r->x1, r->y1 }; WO *g = new_line(w, obj_schema, xy);
+                        uint8_t c = (uint8_t)r->color; w_set(g, L_TlProfileSegment, 0x48, &c, 1); return g; }
+    WO *g = wo_new(w, L_TlProfileArcSegment);
+    WL *L = &g->lv[g->nlv++]; L->lev = L_TlObject; L->schema = obj_schema;
+    uint8_t id[16]; new_guid(id);
+    wi_bytes(wl_add(L, W_GUID, 0x30), id, 16); wi_bytes(wl_add(L, W_CSTR, 0x18), "", 0); wi_bytes(wl_add(L, W_CSTR, 0x20), "", 0);
+    if (obj_schema == 2) { uint8_t m1[4] = { 0xff, 0xff, 0xff, 0xff }; wi_bytes(wl_add(L, W_I32, M_SLOT), m1, 4); }
+    L = &g->lv[g->nlv++]; L->lev = L_TlProfileSegment; L->schema = 1;
+    { uint8_t c = (uint8_t)r->color; wi_bytes(wl_add(L, W_U8, 0x48), &c, 1); }
+    L = &g->lv[g->nlv++]; L->lev = L_TlProfileArcSegment; L->schema = 1;
+    double v[5] = { r->a0, r->sw, r->r, r->x0, r->y0 }; static const int off[5] = { 0x70, 0x78, 0x68, 0x58, 0x60 };
+    for (int k = 0; k < 5; k++) wi_bytes(wl_add(L, W_F64, off[k]), &v[k], 8);
+    return g;
+}
+/* a stored TlProfile object's segment list := the rows (TlAssemblyItem::SetStoredProfile: new segment objects) */
+static void set_prof_rows(WM *w, WO *prof, int obj_schema, const TlProfSeg *rows, int n) {
+    WI *si = prof ? w_item(prof, L_TlProfile, M_SEGS) : NULL; if (!si) return;
+    free(si->v); si->v = xmalloc(sizeof *si->v * (n ? n : 1)); si->nv = 0;
+    for (int k = 0; k < n; k++) si->v[si->nv++] = new_seg(w, obj_schema, &rows[k]);
+}
+static int prof_differs(const TlLib *a, const TlLib *b) {
+    return a->is_custom != b->is_custom || a->display_type != b->display_type || a->geom_level != b->geom_level || a->is_scalable != b->is_scalable
+        || strcmp(a->geom, b->geom) || a->nprof != b->nprof || a->prof_over != b->prof_over
+        || (!a->prof_over && a->nprof > 0 && a->nprof <= TL_PROF_MAX && a->prof != b->prof
+            && (!a->prof || !b->prof || memcmp(a->prof, b->prof, sizeof *a->prof * a->nprof)));
 }
 /* the holder outline (radius, height) points -> its stored profile (spec 3.7: line k = point k -> point k + 1). The
    lines keep their objects (TlProfileLineSegment::SetLine) when the count is unchanged and the profile has no arcs;
@@ -1166,6 +1323,16 @@ static int apply_edit(WM *w, PtEdit *e) {
     WI *bi = w_item(T, L_TlTool, 0x158);                                   /* the op_tool_info block (spec 1.1) */
     if (bi && bi->n == LEGACY_N && e->block_now && e->block_base)
         for (int k = 0; k < LEGACY_N; k++) if (e->block_now[k] != e->block_base[k]) { bi->p[k] = e->block_now[k]; n++; }
+    /* the custom profile (TMUI-5): TlTool +0x148 IsCustom (u8), +0x150 DisplayType, +0x14c GeometryLevel, TlToolMill +0x86b IsScalable,
+       TlAssemblyItem +0x60 GeometryFile and its stored TlProfile +0xe0 (rows kept here only: prof_over leaves the segments) */
+    if (prof_differs(&now->lib, &base->lib)) {
+        const TlLib *L = &now->lib; uint8_t b1 = L->is_custom != 0, b2 = L->is_scalable != 0;
+        w_set(T, L_TlTool, 0x148, &b1, 1); w_seti(T, L_TlTool, 0x150, L->display_type); w_seti(T, L_TlTool, 0x14c, L->geom_level);
+        w_set(T, L_TlToolMill, 0x86b, &b2, 1); w_sets(T, L_TlAssemblyItem, 0x60, L->geom);
+        WI *pi = w_item(T, L_TlAssemblyItem, 0xe0); if (!pi || !pi->o) pi = w_item(T, L_TlTool, 0xe0);   /* X8: TlTool v11/12's embedded one */
+        if (pi && pi->o && !L->prof_over && (L->prof || !L->nprof)) set_prof_rows(w, pi->o, T->lv[0].schema, L->prof, L->nprof);
+        n++;
+    }
     if (n) r |= PT_TOOL;
     if (H) {
         if (strcmp(now->holder, base->holder) && now->holder[0]) { w_sets(H, L_TlObject, 0x18, now->holder); r |= PT_HOLDER; }
@@ -1388,7 +1555,8 @@ static int nb_item(NB *b, int kind, int lev, WI *i) {
             case 0x140: wi_str(i, t->mfg_code); return 1;
             case 0x148: wi_u8(i, L->is_custom); return 1;
             case 0x150: wi_i32(i, L->display_type); return 1;
-            case 0x14c: wi_i32(i, 0); return 1;                       /* TlTool::Initialize 0x1807546e0: +0x14c = 0 */
+            case 0x14c: wi_i32(i, L->geom_level); return 1;           /* TlTool::Initialize 0x1807546e0: +0x14c = 0 (no .tooldb column); a level
+                                                                         set here by the wizard's Save to level (TMUI-5) */
             }
         if (lev == L_TlToolMill) switch (off) {
             case 0x888: i->o = b->op; return 1;
@@ -1469,7 +1637,7 @@ const char *part_tools_add_why(int r) {
     switch (r) {
     case PTN_YEAR: return "the part's tool archive is not a Mastercam 2017 one (the X9 / 2018 objects of a library tool: NOT DECODED)";
     case PTN_OLDLIB: return "its tool library is older than version 18 (the old TlToolMill row layout: not ported)";
-    case PTN_PROFILE: return "the library tool has a stored profile (TlProfileData: not built here)";
+    case PTN_PROFILE: return "the library tool's stored profile has more TlProfileData rows than are kept here (TL_PROF_MAX)";
     case PTN_OPTYPE: return "the library tool has more than 16 TlToolToTlOpType rows (not kept here)";
     case PTN_OPP: return "the library tool has no op params row (TlToolMill()'s default op params FUN_180762b60: NOT DECODED)";
     case PTN_CLASS: return "its tool class has no 2017 layout here";
@@ -1488,7 +1656,7 @@ int part_tools_add(const uint8_t *rec, size_t n, int major, PtNew *nw, int nn, d
     for (int k = 0; k < nn; k++) {
         PtNew *e = &nw[k]; const Tool *t = e->t; const TlLib *L = &t->lib;
         int cls = class_of_type(t->type), ch = cls >= 0 ? chain_of(cls) : -1;
-        e->result = !y17 ? PTN_YEAR : L->ver < 18 ? PTN_OLDLIB : L->nprof ? PTN_PROFILE : L->nopty > 16 ? PTN_OPTYPE
+        e->result = !y17 ? PTN_YEAR : L->ver < 18 ? PTN_OLDLIB : L->prof_over ? PTN_PROFILE : L->nopty > 16 ? PTN_OPTYPE
                   : !L->op_class ? PTN_OPP : ch < 0 || CHAIN[ch].kind != K_TOOL ? PTN_CLASS : 0;
         for (int s = 0; s < w.nslots && !e->result; s++) { int32_t v; memcpy(&v, w.slots + 20 * s, 4); if (v == e->slot) e->result = PTN_SLOT; }
         if (e->result) continue;
@@ -1517,6 +1685,8 @@ int part_tools_add(const uint8_t *rec, size_t n, int major, PtNew *nw, int nn, d
             si->v = xmalloc(sizeof *si->v * 3); si->nv = 0;
             for (int s = 0; s < 3; s++) si->v[si->nv++] = new_line(&w, y17_schema(L_TlObject), xy[s]);
         }
+        /* the tool's stored profile: its TlProfileData rows (FUN_1807f4b50 -> SetStoredProfile; TMUI-5) */
+        if (L->nprof > 0 && L->prof) set_prof_rows(&w, b.tprof, y17_schema(L_TlObject), L->prof, L->nprof);
         WO *obj[3] = { A, T, H }; const uint8_t *key[3] = { b.aid, b.tid, b.hid };
         w.item = xrealloc(w.item, sizeof *w.item * (w.nitem + 3));
         for (int q = 0; q < 3; q++) { memcpy(w.item[w.nitem].key, key[q], 16); w.item[w.nitem].o = obj[q]; w.nitem++; }

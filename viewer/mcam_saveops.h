@@ -23,6 +23,7 @@ int mcam_mgroup_base_write(int type, int metric, const char *path, char *msg, si
 int mcam_mgroup_add(McamFile *F, int type, const char *gbase, char *msg, size_t msgn);
 int mcam_tpgroup_add(McamFile *F, int32_t mid, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group under machine group MID (machine_group.md 7.5) */
 int mcam_nci_dir(const McamFile *T, char *out, size_t n);   /* the NCI folder of T's active machine group's control */
+extern void (*mcam_nci_rebase_fn)(const char *rec, size_t max, int32_t mg, char *out, size_t n);   /* an op record's +0x1d8 (machine group MG, record +0x5bc) as the part's open rewrote it (NULL: kept) */
 int mcam_tpgroup_copy(McamFile *F, int32_t src, int32_t tgt, int32_t *tid, char *msg, size_t msgn);   /* a toolpath group with group SRC's settings beside group TGT (COpMgrDrop::CopyGroup) */
 int mcam_tpgroup_add_named(McamFile *F, int32_t mid, const char *name, int32_t *tid, char *msg, size_t msgn);   /* the same named NAME (made unique), FBM Drill's FUN_180113390 */
 int mcam_tpgroup_add_under(McamFile *F, int32_t parent, const char *name, int32_t *tid, char *msg, size_t msgn);   /* NAME as given under a machine or toolpath group (Start Hole's list_grp_add_empty) */

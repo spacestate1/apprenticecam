@@ -6,7 +6,9 @@ the installed program folder; pulls out only the resource DLLs and writes ~/.con
 (tools/extract_icons.py; Windows: %APPDATA%\\apprenticeCAM\\icons.pack). Without the pack apprenticeCAM draws
 letter tiles. Also writes gallery_tips.tsv (the palette tooltips' description texts; tools/gen_gallery_tips.py)
 from the extracted ribbon - or, when present, from the repo's formats/ui_ribbon.json - and copies the drafting stroke fonts
-font0..7.fnt to OUT_DIR/fonts (viewer/draft.c; dimensions and notes are drawn without text when they are missing).
+font0..7.fnt to OUT_DIR/fonts (viewer/draft.c; dimensions and notes are drawn without text when they are missing) and writes
+OUT_DIR/ui/ft_inline.tsv, the function tables' INLINE flags (tools/gen_ft_inline.py: which commands run inside a function that waits
+for a pick; without it such a command runs as before).
 
 With --layout DIR it also regenerates the menu / ribbon layout files that ship in viewer/ui/ (for developers):
   layout.txt  (ui_pack.py)   cmd_labels.tsv  (gen_cmd_labels.py)   icon_map.tsv  (gen_icon_map.py)
@@ -137,6 +139,11 @@ def main():
                 if fnmatch.fnmatch(f.lower(), 'sch_*.s_t1'):
                     os.makedirs(sdir, exist_ok=True); shutil.copyfile(os.path.join(root, f), os.path.join(sdir, f.lower())); ns += 1
         print('Parasolid schemas:', ns, 'copied to', sdir)
+        inl = os.path.join(out, 'ui', 'ft_inline.tsv')     # the function tables' INLINE flags: what a command does while a function waits for a pick
+        if any(fnmatch.fnmatch(f.lower(), 'mastercam.ft') for _, _, names in os.walk(files) for f in names):   # (viewer/core_ui/cui_ftgate.c)
+            run(PY, os.path.join(HERE, 'gen_ft_inline.py'), files, inl)
+        else:
+            print('no mastercam.ft: no', inl, '(a command during a pick then runs as before)')
         print('building the icon pack')
         run(PY, os.path.join(HERE, 'extract_icons.py'), files, os.path.join(out, 'icons.pack'))
         tips = rjson if rjson else os.path.join(HERE, '..', 'formats', 'ui_ribbon.json')

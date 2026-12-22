@@ -18,6 +18,7 @@ typedef struct {
     const int *ops; int nops; /* 0-based F.ops indexes (written in F.ops order, nci_ascii) */
     const char *rec_path;     /* the file the machine / control / group / plane records are read from (NULL = the part's own file): a
                                  part without a file or with groups changed here (mcam_saveops.h mcam_post_image) */
+    char *warn; size_t warnn; /* out (may be NULL): the run's warning (mp_rt_warn), "" none */
 } MpPostReq;
 
 /* posts into OUT. Returns 1 ok (*nmsgs = the run messages the post printed, see stderr; *last_msg the last one, may be

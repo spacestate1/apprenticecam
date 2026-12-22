@@ -1,4 +1,5 @@
 #include "plseldlg.h"
+#include "boltdlg.h"
 #include "testhooks.h"
 #include "probedlg.h"
 #include "stockdlg.h"
@@ -11,6 +12,8 @@
 #include "geopanel.h"
 #include "expanel.h"
 #include "managers.h"
+#include "mgrtree.h"
+#include <QDialogButtonBox>
 #include "chaindlg.h"
 #include "drillpmdlg.h"
 #include "opdlg.h"
@@ -25,6 +28,7 @@
 #include "acbar.h"
 #include <QAbstractButton>
 #include <QApplication>
+#include <QDialog>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QKeyEvent>
@@ -132,11 +136,41 @@ void runScript(MainWindow *w, const QString &script) {
             printf("\n");
         }
         else if (st == "lmgr" || st == "lmgrset") {                                                   /* ours: the Levels manager through its widgets: lmgr = dump;
-                                                                                                         lmgrset:num=N | name=TEXT (typed key by key) | radio=K */
+                                                                                                         lmgrset:num=N | name=TEXT (typed key by key) | radio=K | dblclick=N */
             LevelsManager *lm = w->levelsManager();
             if (st == "lmgrset" && !(lm && lm->testSet(arg.section('=', 0, 0), arg.section('=', 1)))) printf("    lmgrset %s: refused\n", arg.toUtf8().constData());
             if (st == "lmgrset") w->refreshAll();
             if (lm) lm->dump();
+        }
+        else if (st == "mgrcol" || st == "mgrcoldump" || st == "mgrcoldlg") {                        /* ours (MGR-COL-1): mgrcol:toolpaths.background=#rrggbb|default
+                                                                                                         (set + stored, as the dialog's OK); mgrcoldlg: the dialog opened
+                                                                                                         (its buttons listed); mgrcoldlg:NAME clicks a button by object name
+                                                                                                         (toolpaths.text.default ...), :ok / :cancel / :defaults; mgrcoldump */
+            if (st == "mgrcol") {
+                QString k = arg.section('=', 0, 0), v = arg.section('=', 1);
+                int m = -1, r = -1;
+                for (int i = 0; i < MgrColours::NMGR; i++) for (int j = 0; j < MgrColours::NROLE; j++)
+                    if (k == QString("%1.%2").arg(MgrColours::mgrKey(i), MgrColours::roleKey(j))) { m = i; r = j; }
+                QColor col = v == "default" ? QColor() : QColor::fromString(v);
+                if (m < 0 || (v != "default" && !col.isValid())) printf("    mgrcol %s: refused\n", arg.toUtf8().constData());
+                else { MgrColours::set(m, r, col); MgrColours::save(); }
+            } else if (st == "mgrcoldlg") {
+                QWidget *d = MgrColours::dialog();
+                if (!d) { MgrColours::openDialog(w, false); d = MgrColours::dialog(); }
+                if (d && c >= 0) {
+                    auto *bb = d->findChild<QDialogButtonBox *>();
+                    QAbstractButton *b = arg == "ok" ? (QAbstractButton *)bb->button(QDialogButtonBox::Ok) : arg == "cancel" ? (QAbstractButton *)bb->button(QDialogButtonBox::Cancel)
+                                       : arg == "defaults" ? (QAbstractButton *)bb->button(QDialogButtonBox::RestoreDefaults) : d->findChild<QAbstractButton *>(arg);
+                    if (b) b->click(); else printf("    mgrcoldlg %s: no such button\n", arg.toUtf8().constData());
+                }
+                if ((d = MgrColours::dialog()) && d->isVisible()) {
+                    printf("    mgrcoldlg '%s'", d->windowTitle().toUtf8().constData());
+                    for (QAbstractButton *b : d->findChildren<QAbstractButton *>()) if (!b->objectName().isEmpty() && !b->objectName().endsWith(".default"))
+                        printf(" %s=%s", b->objectName().toUtf8().constData(), b->text().toUtf8().constData());
+                    printf("\n");
+                } else printf("    mgrcoldlg closed\n");
+            }
+            MgrColours::dump();
         }
         else if (st == "nestescat") {                                                                  /* ours: nestescat:N - an Esc key-down arrives before the N-th
                                                                                                          KeyPress call of the next run (mainwindow.cpp hook_key_press; 0 = none) */
@@ -165,6 +199,26 @@ void runScript(MainWindow *w, const QString &script) {
         /* the Plane Selection 1085 (core_ui cui_plsel.c): psel / pselp / pselnw / pselctl / pseltext / pseledit / pselpt / pselent / pselesc /
            pseldump (cui_psel_script); ours (Qt): pseldlg = the widgets' dump, pseldlgset:btn=ID | edit=I:TEXT through the widgets,
            pselclickw:X,Y,Z = a left click at a world point's screen position (the view's click path) */
+        /* the Bolt Circle 10266 (core_ui cui_bolt.c; the core steps boltdump / boltclick / boltcombo / boltsel / boltspin): ours (Qt):
+           boltdlg = the widgets' dump, boltdlgset:click=ID | combo=ID:TEXT | sel=ID:INDEX | spin=ID:up|dn through the widgets */
+        else if (st == "boltdlg" || st == "boltdlgset") {
+            g_qt_scripting = false; w->refreshAll();
+            BoltCircleDialog *d = w->bolt10266();
+            if (st == "boltdlg") { if (d && d->isVisible()) d->dump(); else printf("    (no bolt circle dialog)\n"); }
+            else if (!d || !d->testSet(arg.section('=', 0, 0), arg.section('=', 1))) printf("    (bolt circle control %s not settable)\n", arg.toUtf8().constData());
+            w->refreshAll(); g_qt_scripting = true;
+        }
+        else if (st == "dlgpos") {                        /* ours (UI-1b): MCDialog's place and the shown dialogs' top-left corners */
+            g_qt_scripting = false; w->refreshAll();
+            QPoint p = w->mcPanePos(); printf("    dlgpos pane %d,%d", p.x(), p.y());
+            const std::pair<const char *, QWidget *> D[] = { { "bolt", w->bolt10266() }, { "chain", w->chainDialog() }, { "psel", w->planeSel1085() } };
+            for (const auto &d : D) if (d.second && d.second->isVisible()) printf(" %s %d,%d", d.first, d.second->x(), d.second->y());
+            printf("\n");
+            for (QWidget *t : QApplication::topLevelWidgets())   /* every shown floating dialog: its class and top-left */
+                if (t->isVisible() && (dynamic_cast<FloatDlg *>(t) || qobject_cast<QDialog *>(t)) && t != w)
+                    printf("    dlgpos %s %d,%d\n", t->metaObject()->className(), t->x(), t->y());
+            g_qt_scripting = true;
+        }
         else if (st == "pseldlg" || st == "pseldlgset") {
             g_qt_scripting = false; w->refreshAll();
             PlaneSelDialog *d = w->planeSel1085();
@@ -266,7 +320,7 @@ void runScript(MainWindow *w, const QString &script) {
             QString k = arg.section('=', 0, 0), v = arg.section('=', 1); bool ok = true, open = true;
             if (st == "tmdlg") { if (show_tm && w->toolManager()) w->toolManager()->dump(); else open = false; }
             else if (st == "tmdlgset") { ok = show_tm && w->toolManager() && w->toolManager()->testSet(k, v); }
-            else if (st == "twdlg") { if (tedit_index > -2 && w->toolWizard()) w->toolWizard()->dump(); else open = false; }
+            else if (st == "twdlg") { if (tedit_index > -2 && w->toolWizard()) w->toolWizard()->dump(arg == "gaf"); else open = false; }
             else if (st == "twdlgset") { ok = tedit_index > -2 && w->toolWizard() && w->toolWizard()->testSet(k, v); }
             else if (st == "tfdlg") { if (tmf_open && w->toolFilter()) w->toolFilter()->dump(); else open = false; }
             else if (st == "tfdlgset") { ok = tmf_open && w->toolFilter() && w->toolFilter()->testSet(k, v); }
@@ -286,16 +340,25 @@ void runScript(MainWindow *w, const QString &script) {
            az / azlevel / azcolor / azok / azcancel + ours, ecp / ecpset / ecpok + ours, ask + ours (rename, gridset, zoomwin, paste) */
         else if ([&] { int h = 0; QByteArray sb = st.toUtf8(), ab = arg.toUtf8(); const char *a = c < 0 ? nullptr : ab.constData(); QWidget *vw = w->view()->widget();
                        w->view()->withGL([&] { h = cui_bp_script(sb.constData(), a) || cui_vf_script(sb.constData(), a) || cui_az_script(sb.constData(), a)
-                                                   || cui_ecp_script(sb.constData(), a) || cui_probenew_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_fbmdlg_script(sb.constData(), a) || cui_manual_script(sb.constData(), a) || cui_autodrill_script(sb.constData(), a) || cui_starthole_script(sb.constData(), a) || cui_xfop_script(sb.constData(), a) || cui_smop_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
+                                                   || cui_ecp_script(sb.constData(), a) || cui_probenew_script(sb.constData(), a) || cui_lface_script(sb.constData(), a) || cui_lmisc_script(sb.constData(), a) || cui_fbmdlg_script(sb.constData(), a) || cui_manual_script(sb.constData(), a) || cui_autodrill_script(sb.constData(), a) || cui_starthole_script(sb.constData(), a) || cui_xfop_script(sb.constData(), a) || cui_smop_script(sb.constData(), a) || cui_vfo_script(sb.constData(), a) || cui_misc_script(sb.constData(), a, vw->width(), vw->height())
                                                    || cui_stock_script(sb.constData(), a) || cui_lstock_script(sb.constData(), a) || cui_attr_script(sb.constData(), a) || cui_an_script(sb.constData(), a) || cui_delhome_script(sb.constData(), a); });   /* Stock Setup (core_ui cui_stock.c) */
                        if (h) w->refreshAll(); return h != 0; }()) { }
         else if (st == "fsmode" && !arg.isEmpty()) { F.grp_fs_mode = arg.toInt(); F.have_grp = 1; }   /* test: machine group Feed Calculation 0-3 (mcamui) */
         /* ours: the Simulator window (simwin.cpp): simdump, simset:ID=V (a control by its UBVS id; V empty = press), simshot:PNG */
+        else if (st == "simcats") { if (vf_on && w->verifyWindow()) w->verifyWindow()->dumpCategories(); else printf("    (no simulator)\n"); }
         else if (st == "simdump") { if (vf_on && w->verifyWindow()) { w->verifyWindow()->refresh(); w->verifyWindow()->dump(); } else printf("    (no simulator)\n"); }
         else if (st == "simset") { QString id = arg.section('=', 0, 0), v = arg.section('=', 1);
                                    if (!vf_on || !w->verifyWindow() || !w->verifyWindow()->testSet(id, v)) printf("    (simset %s not settable)\n", arg.toUtf8().constData());
                                    QApplication::processEvents(); }
         else if (st == "simshot") { if (vf_on && w->verifyWindow()) { bool ok = w->verifyWindow()->grabWindow().save(arg); printf("%s %s\n", ok ? "wrote" : "cannot write", arg.toUtf8().constData()); } }
+        else if (st == "simview") {   /* ours: what the main view and the Simulator's viewport drew (scene_drawn; formats/simulator.md 6); simview:PNG also writes the main view's image */
+            QImage mv = w->view()->grabView(); if (c >= 0 && !arg.isEmpty()) printf("    %s %s\n", mv.save(arg) ? "wrote" : "cannot write", arg.toUtf8().constData());
+            bool sw = vf_on && w->verifyWindow(); if (sw) w->verifyWindow()->grabWindow();
+            for (int k = 0; k < (sw ? 2 : 1); k++) { const int *d = scene_drawn[k];
+                char pb[32]; if (d[SCENE_DRAWN_SOLID] < 0) snprintf(pb, sizeof pb, "none"); else snprintf(pb, sizeof pb, "solid mode %d", d[SCENE_DRAWN_SOLID]);
+                printf("    verify %s view: stock triangles %d, stock edge lines %d, tool %d, toolpaths %d, wireframe %d, axes %d, part bodies %s, wireframe polylines %d, dash vertices %d\n", k ? "simulator" : "main",
+                       d[SCENE_DRAWN_VF_TRIS], d[SCENE_DRAWN_VF_LINES], d[SCENE_DRAWN_TOOL], d[SCENE_DRAWN_TOOLPATHS], d[SCENE_DRAWN_WIRE], d[SCENE_DRAWN_AXES], pb, d[SCENE_DRAWN_GEOM], d[SCENE_DRAWN_DASH]); }
+            if (!sw) printf("    (no simulator)\n"); }
         else if (st == "paritydump") w->parityDump();                                                /* ours: every command and its state (parity_check.sh) */
         else if (st == "show" && arg == "gridset") { show_gridset = 1; w->syncMisc(); }              /* as mcamui */
         else if (st == "show" && arg == "backstage-new") w->showBackstagePage(-1);
@@ -546,7 +609,7 @@ void runScript(MainWindow *w, const QString &script) {
         }
         else if (st == "ents") {                                                                     /* the live geometry (mcamui) */
             for (int i = 0; i < F.nents; i++) { const Ent *E = &F.ents[i]; if (!E->type || E->type == E_SURF || ENT_DRAFTING(E->type) || E->type == E_MESH) continue;   /* surfaces: srfdump, notes: notedump, meshes: meshdump */
-                if (E->type == E_POINT) printf("      %d point (%.4f,%.4f,%.4f)\n", i, E->a.x, E->a.y, E->a.z);
+                if (E->type == E_POINT) printf("      %d point (%.4f,%.4f,%.4f)%s\n", i, E->a.x, E->a.y, E->a.z, E->pt_style == 7 ? " thread point" : E->pt_style == 8 ? " cut point" : "");   /* point style 7 / 8 (PP-1): shown only for these, the other goldens unchanged */
                 else if (E->type == E_LINE) printf("      %d line (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f) style %d\n", i, E->a.x, E->a.y, E->a.z, E->b.x, E->b.y, E->b.z, E->ln_style);
                 else if (E->type == E_SPLINE) printf("      %d spline class 0x%x (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f) style %d\n", i, E->cls, E->a.x, E->a.y, E->a.z, E->b.x, E->b.y, E->b.z, E->ln_style);
                 else if (E->type == E_SCRV) { int np = 0; for (int p = E->first_poly; p < E->first_poly + E->npoly && p < F.npolys; p++) np += F.polys[p].count;   /* a surface curve (CONS, Curve Surface): ends, uv points, drawn points */

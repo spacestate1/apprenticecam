@@ -88,6 +88,7 @@ int autodrill_open(void) {
     ad_picking = 1;
     return 1;
 }
+int autodrill_picking(void) { return ad_picking; }      /* tp_pt_mgr mode 0x10 runs (TMUI-5: Subprograms grey, FUN_180073610 case 0xf) */
 void autodrill_forget(void) { ad_picking = 0; }          /* gallery_pick: another command */
 static void tmpl(int in) {                               /* the temporary op in / out of PENDING: the Linking rows (lk_*) work on it */
     static CamParams kp; static OpHFlags kh;
@@ -149,6 +150,11 @@ static int make_op(const AdrOp *a) {
     if (!show_params) return 0;
     show_params = 0;
     CamParams *p = &pending.p;
+    if (a->tool >= 0 && a->tool < F.ntools) {   /* FUN_18000d0f0 l.10884: init_op_tool_info(op, tool, 1, 1, param_5 = 1) - the tool's cycle / pecks
+                                                    whatever the group's "Use tool's step, peck, coolant" (cam2d.c cam_init_op_tool_drill) */
+        double rec[6];
+        if (cam_init_op_tool_drill(p, &F.tools[a->tool], 2, 1, rec)) for (int k = 0; k < 6; k++) cam_rpatch_set(p, 0x1230 + 8 * k, &rec[k], 8);
+    }
     pp_hf = ad_hf; pp_hf.cz = choles[0].z;
     p->r_plane = ad_p.r_plane; p->clearance = ad_p.clearance; p->final_z = ad_p.final_z; p->top_z = ad_p.top_z;
     {   /* an incremental height follows the op's own first point */

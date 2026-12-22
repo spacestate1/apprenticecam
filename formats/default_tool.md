@@ -175,6 +175,13 @@ last in the tree: the newest made. The whole op (0x28d0 bytes) is copied.
   (as the Tab Cutoff op and the lathe ops do).
 - the Tab Cutoff op's source (cutoff_source) now uses the same finder, so it also tests the machine group.
 
+**After the chaining: get_chain_depth_op** (mccore 0x18089eb70, decomp/mccore_chain_depth_op.c, 2026-12-18): the chaining commands
+(ctour_toolpaths decomp/mcmill_ctour.c l.550, face_assoc, pock_assoc, slotmill, the 2D High Speed / Blend chainers; decomp/mcmill_all.c
+l.102541, 317187, 368461, 306322, 306350, 488680) run it on the new op: the first chain's start in op coordinates; an ABSOLUTE depth
+(op +0x140 = record 0x1a8 off) becomes that Z (op +0x138); an absolute top of stock (op +0x288 off) is raised to calc_top_of_stock's
+value (the stock's top; no stock: the chain's Z) when that is higher. Ported: cui_ops.c heights_from_record (hf_gcdo, set by
+pp_seed_heights / prev_op_copy for those op types with a chain). Test: op scene gcdo_abs_depth.
+
 **Not ported:** the NC name copy, init_misc_values, the tool change position, op +0x990 / +0xc1c / +0xb98 / +0xc17 (no fields
 here; as for the Tab Cutoff op); the 3D ops and Engrave (DT-3). The record the new op is saved from: section 7 (DT-4).
 

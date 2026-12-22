@@ -895,6 +895,7 @@ static int sld_tag_hover(int pm, float mx, float my, int *si, int *f, int *kind)
     return 1;
 }
 int cui_hover_update(float mx, float my, int active) {
+    if (cm_sp_dyn_on()) return cm_sp_dyn_move(mx, my);   /* the Chain Manager's Move dynamic (FUN_180220db0): the arrow follows the cursor */
     int sb = ex_mode && ex_pick == 2 ? ex_pick_body(mx, my) : -1, ch = 0;
     if (sb != sld_hover_body) {
         sld_hover_body = sb; overlay_dirty = 1; ch = 1;
@@ -1010,6 +1011,16 @@ int op_selected(int i) {
     return sel == i;
 }
 int op_nselected(void) { int n = 0; for (int i = 0; i < F.nops; i++) n += op_selected(i); return n; }
+/* edit_selected (cui_ops.c) on the ops with ids IDS instead of the selected ones; the selection is put back afterwards */
+int op_edit_ids(const int32_t *ids, int n, int (*fn)(CamOp *op, const uint8_t *raw, uint32_t rawn, void *ctx), void *ctx) {
+    static unsigned char keep[1024]; memcpy(keep, op_msel, sizeof keep); int ks = sel, ko = msel_owner, first = -1;
+    memset(op_msel, 0, sizeof op_msel);
+    for (int i = 0; i < F.nops && i < 1024; i++) for (int k = 0; k < n; k++) if (F.ops[i].id == ids[k]) { op_msel[i] = 1; if (first < 0) first = i; }
+    int r = 0;
+    if (first >= 0) { sel = first; msel_owner = first; r = edit_selected(fn, ctx, NULL); }
+    memcpy(op_msel, keep, sizeof keep); sel = ks; msel_owner = ko;
+    return r;
+}
 void op_click(int i, int ctrl, int shift) {    /* ctrl / shift = the keys held at the click */
     if (i >= 1024) { sel = i; return; }
     if (msel_owner != sel || sel < 0) { memset(op_msel, 0, sizeof op_msel); if (sel >= 0 && sel < 1024) op_msel[sel] = 1; }

@@ -52,6 +52,8 @@ int lgo_checked(const LfCtl *c) {
 
 int lgroove_can_start(char *why, size_t n) { return loaded && lnop_can_start(&F, 0x44, (const CamOp *const *)camops, ncamops, why, n); }
 void lgroove_open(void) {
+    lco_command(0);                                  /* FUZZ-F18: the Cutoff's pending cut point pick ends as Esc (cui_lcutoff.inc) */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x44;
     /* IsLatheOpSupported(1, 0x3e) / MtJobSetupComplete / CheckInsertInLockedGroup (NOT DECODED: taken as passed, as the other new lathe ops) ->

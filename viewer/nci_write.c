@@ -19,11 +19,13 @@
 #include "mcam_grp.h"
 #include "toollib.h"
 #include "feedspeed.h"
+#include "mp/nci_ascii.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 #include <ctype.h>
 #include <time.h>
 
@@ -159,6 +161,16 @@ struct NciwPart {
     McamPlaneInfo *pl; int npl;                                   /* the planes archive */
     const uint8_t **ent; int nent;                                /* every entity record (ent +0x20 = its eptr: get_ent_from_eptr) */
 };
+/* the op's TP records as the drill writers read them (the 2017 layout): a Mastercam 2018 part's 0x398-byte record (its fields from +0x98 on
+   0x10 later, mcam_load.c mcam_tp_rec) narrowed into a copy - read in place before post-lnci-20, so a regenerated drill op of a 2018 part
+   (Handbook BLOCK.mcam ops 4-6) took its points and heights 0x10 off (Z -1e20) */
+static void tp_push(const uint8_t ***tps, int *ntp, const uint8_t *e, uint32_t n) {
+    if (n == 0x398) { uint8_t *c = malloc(0x388); mcam_tp_rec(e, n, c); e = c; }
+    else { uint8_t *c = malloc(0x388); memcpy(c, e, 0x388); e = c; }
+    *tps = realloc(*tps, sizeof **tps * (size_t)(*ntp + 1)); (*tps)[(*ntp)++] = e;
+}
+static void tps_free(const uint8_t **tps, int ntp) { for (int i = 0; i < ntp; i++) free((void *)tps[i]); free(tps); }
+const uint8_t *nciw_part_data(const NciwPart *P, size_t *n) { *n = P ? P->len : 0; return P ? P->d : NULL; }
 NciwPart *nciw_part_load(const char *path) {
     NciwPart *P = calloc(1, sizeof *P);
     FILE *in = path && path[0] ? fopen(path, "rb") : NULL;
@@ -231,6 +243,11 @@ static const uint8_t *group_by_id(const NciwPart *P, int32_t id) {             /
     for (int i = 0; i < P->ngrp; i++) if (I32(P->grp[i], 0) == id) return P->grp[i];
     return NULL;
 }
+void nciw_part_group_name(const NciwPart *P, int32_t id, char *out, size_t n) {
+    if (!n) return; out[0] = 0;
+    const uint8_t *g = P ? group_by_id(P, id) : NULL;
+    if (g) { size_t k = 0; while (k + 1 < n && k < 0x104 && g[4 + k]) { out[k] = (char)g[4 + k]; k++; } out[k] = 0; }
+}
 /* OMgetGrpMachineGroup: the group's machine group = the root of its +0x10c parent chain (mcam_saveops.c "a nested toolpath
    group's root: follow the parents"; formats/mcam_write.md 2) */
 static const uint8_t *machine_group_of(const NciwPart *P, int32_t id) {
@@ -255,6 +272,10 @@ typedef struct {
     int dyn_entry;                          /* mccore dynEntry while this block's 1002 is written (2D High Speed, Move.dent 4) */
     int fin_ovr;                            /* 2D High Speed finish passes (Move.dent 8 / 16 >> 3): the block written while the finish overrides hold op +0x328 /
                                                op +0x310 (formats/hst2d_finish_passes.md 6): 1 = rpm op +0x1458 when op +0x145d, 2 = feed op +0x1450 when op +0x145c */
+    long sec0;                              /* op +0x80: the file position of the section's start (its -2, sos), -1 before it */
+    double unroll_ang;                      /* bnci_drill local_2be0: unroll_x / unroll_y's previous angle (0 at the op's start) */
+    MpSessViews *V;                         /* the rotary drill (FUN_1800698a0): the session's mcViews (find_view / world_to_view / view_to_world
+                                               read it instead of the reserved views and the op's matrices); NULL elsewhere */
 } W;
 static void nd(W *w, const char *fmt, const char *what) {         /* ours: a stand-in value */
     w->st->not_decoded++;
@@ -300,6 +321,7 @@ static void put(W *w, uint8_t *r) {
    1e-9; any other matrix: the op_view's stored number at VNO_OFF [ND: Mastercam's session view table / new view numbers] */
 static int find_view(W *w, int moff, int vno_off) {
     double m[9]; for (int k = 0; k < 9; k++) m[k] = od(w, moff + 8 * k);
+    if (w->V) return mp_session_views_find(w->V, m);              /* the session table (find_view_m create, mastercam 180337b10) */
     for (int v = 1; v <= 8; v++) {
         double s[9]; if (!mcam_std_view(v, s)) continue;
         int eq = 1; for (int k = 0; k < 9 && eq; k++) eq = fabs(s[k] - m[k]) < 1e-9;
@@ -313,11 +335,14 @@ static int find_view(W *w, int moff, int vno_off) {
 static void world_to_view(W *w, int vno, const double p[3], double out[3], int moff) {
     double m[9];
     if (vno < 2) { memcpy(out, p, 3 * sizeof *p); return; }
-    if (!mcam_std_view(vno, m)) for (int k = 0; k < 9; k++) m[k] = od(w, moff + 8 * k);   /* [ND] a session view: the op's matrix */
+    if (w->V) mp_session_views_m(w->V, vno, m);                   /* mcViews[vno] (the identity past the table) */
+    else if (!mcam_std_view(vno, m)) for (int k = 0; k < 9; k++) m[k] = od(w, moff + 8 * k);   /* [ND] a session view: the op's matrix */
     for (int i = 0; i < 3; i++) out[i] = m[3 * i] * p[0] + m[3 * i + 1] * p[1] + m[3 * i + 2] * p[2];
 }
-static void make_reals_0(double *p) { for (int k = 0; k < 3; k++) if (fabs(p[k]) < 5e-5) p[k] = 0; }   /* @18013ac10 [ND: its
-                                                                        tolerance; nci_ascii.c uses the same for the 1003 home] */
+/* make_reals_0(double *, n) @mccore 18013ac10 (objdump 18013ac10-18013ac6a; the p_3d / matrix_33 overloads @18013ac00 / 18013abe0 jump to it with
+   n 3 / 9): each value with 0 < |v| < 1e-9 (the double @0x180cf41e8) or |v| > 1e64 (@0x180d0d968) becomes +0; an exact zero (also -0) stays */
+static void make_reals_n(double *p, int n) { for (int k = 0; k < n; k++) { double a = fabs(p[k]); if ((a < 1e-9 && a > 0) || a > 1e64) p[k] = 0; } }
+static void make_reals_0(double *p) { make_reals_n(p, 3); }
 
 /* ------------------------------------------------------------------------------------------------ the section start */
 static void wr_1011(W *w) {                                         /* @18008e240 */
@@ -575,9 +600,18 @@ static void wr_views(W *w) {                                         /* bnci_wr_
     if (mg) {
         const char *mat = (const char *)mg + 0x11d0;
         W16(r, 0, 20016); mbcpy(r + 0x18, mat, 0x78); put(w, r);
-        /* the material's comment: TpMatList::MaterialByName(name) +0x50, else "" [ND: the material table is not read: ""] */
-        if (mat[0]) ND("20017 material comment (the part's material table)");
-        W16(r, 0, 20017); mbcpy(r + 0x18, "", 0x78); put(w, r);
+        /* the material's comment: TpMatList::MaterialByName(name) +0x50, else "". The part's list = its ASSOC sub 4 records (McamFile.mdrec,
+           name at +0, the comment at +0x50; IndexByName = _mbsicmp: formats/lathe.md 11) */
+        const char *cm = "";
+        if (mat[0] && w->o->f) {
+            const McamFile *f = w->o->f; char nm[0x51]; snprintf(nm, sizeof nm, "%.*s", 0x50, mat);
+            for (int i = 0; i < f->nmdrec; i++) {
+                if (f->mdrec[i].sub != 4 || f->mdrec[i].n < 0xa0) continue;
+                char b[0x51]; snprintf(b, sizeof b, "%.*s", 0x50, (const char *)f->mdrec[i].body);
+                if (!strcasecmp(b, nm)) { cm = (const char *)f->mdrec[i].body + 0x50; break; }
+            }
+        } else if (mat[0]) ND("20017 material comment (no part loaded: the material table)");
+        { char c[0x51]; snprintf(c, sizeof c, "%.*s", 0x50, cm); W16(r, 0, 20017); mbcpy(r + 0x18, c, 0x78); put(w, r); }
         memset(r, 0, NB); W16(r, 0, 20018); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid);   /* +8 not set again: 0 */
         const uint8_t *g = group_by_id(w->P, oi(w, 0x28c));
         char t[0x400] = "";
@@ -715,6 +749,33 @@ static void wr_4(W *w, double dwell, double rpm) {                  /* bnci_wr_4
     WD(r, 0x18, dwell); WD(r, 0x20, rpm); put(w, r);
 }
 static double misc_default(int idx) { return idx == 1 ? 2 : 0; }   /* cam_postvals.c pv_misc_value (batch 11: the post text's "//2") */
+/* wpt_to_op @1800a5950 (decomp/mccore_opview.c l.96-123): world_to_view(p - op +0x5c0, find_view_m(op +0x578)), make_reals_0 */
+static void wpt_to_op(W *w, const double p[3], double out[3]) {
+    int v = find_view(w, 0x578, 0x572);
+    double d[3] = { p[0] - od(w, 0x5c0), p[1] - od(w, 0x5c8), p[2] - od(w, 0x5d0) };
+    world_to_view(w, v, d, out, 0x578); make_reals_0(out);
+}
+/* DAT_1813755a4: set once, by the first bnci_wr_sof of the session, to the bytes from that op's section start to the end of its section
+   start block (file position - op +0x80); mccore never resets it. Ours: the first sof of this process */
+static long nciw_first_sof;
+/* FUN_180096820(op, approach) (decomp/nciw/core_wr.c l.2554-2620, "bnci_wr_refpt"): the approach (op[0x150], point op +0x158, feed -3)
+   or retract (op[0x292], point op +0x298, feed -4) reference point as a G0 record: +4 / +8 the op id, +0xc 0, the point wpt_to_op,
+   +0x38 the feed field. Not for op_is_no_refpt / lathe ops (and the product bits 6, not here). The approach point only while the file
+   position - op +0x80 <= bnci_bytes(0) + DAT_1813755a4 (op +0x80 >= 0): written by the op's first section start block, not by a
+   later pass's */
+static void wr_refpt(W *w, int approach) {
+    if (op_is_no_refpt(w->opcode) || op_is_lathe(w->opcode)) return;
+    if (!approach) { if (!ob(w, 0x292)) return; }
+    else {
+        if (!ob(w, 0x150)) return;
+        if (w->sec0 >= 0) { long pos = (long)(w->o->base + (long)w->out->n); if ((long)nciw_bytes(0) + nciw_first_sof < pos - w->sec0) return; }
+    }
+    double p[3] = { od(w, approach ? 0x158 : 0x298), od(w, approach ? 0x160 : 0x2a0), od(w, approach ? 0x168 : 0x2a8) }, q[3];
+    wpt_to_op(w, p, q);
+    uint8_t r[NB]; memset(r, 0, NB); W32(r, 4, w->opid); W32(r, 8, w->opid);
+    WD(r, 0x20, q[0]); WD(r, 0x28, q[1]); WD(r, 0x30, q[2]); WD(r, 0x38, approach ? -3.0 : -4.0);
+    put(w, r);
+}
 static void sof(W *w, const double first[3]) {                     /* bnci_wr_sof @180096f30 */
     wr_1011(w); wr_1012(w, misc_default);
     wr_1013(w, fn_a1ea0(w->opcode));
@@ -728,15 +789,15 @@ static void sof(W *w, const double first[3]) {                     /* bnci_wr_so
     wr_20800(w);
     wr_1002(w, first);
     if (op_is_drill(w->opcode) && !op_is_multiax(w->opcode) && !ob(w, 0x150)) wr_0(w, first);
-    /* FUN_180096820(op, 1): the approach reference point (op[0x150]) - [ND] wpt_to_op not ported */
-    if (!op_is_multiax(w->opcode) && !op_is_no_refpt(w->opcode) && !op_is_lathe(w->opcode) && ob(w, 0x150)) ND("the approach reference point (FUN_180096820)");
+    if (nciw_first_sof < 1 && w->sec0 >= 0) nciw_first_sof = (long)(w->o->base + (long)w->out->n) - w->sec0;   /* DAT_1813755a4 */
+    if (!op_is_multiax(w->opcode)) wr_refpt(w, 1);   /* FUN_180096820(op, 1) (or msurf_use_old_rotary4ax with opcode 0x2e: multiaxis, not written here) */
 }
 /* ISCAR HEM (formats/iscar_hem.md 5): the engines write their NCI while the op holds the prm_hem feed / spindle speed (bnci_pock, bnci_face,
    bnci_slotmill, bnci_circmill, the 2D High Speed writers swap op +0x310 / +0x328 before and restore them after) - the record read here is
    a copy with the same swap (feedspeed.c hem_swap_record); one per thread, kept for the next op */
 static _Thread_local uint8_t *hem_rec; static _Thread_local uint32_t hem_cap;
 static void w_init(W *w, const NciwPart *P, const NciwOp *o, NciwBuf *out, NciwStats *st) {
-    memset(w, 0, sizeof *w); w->P = P; w->o = o; w->out = out; w->st = st;
+    memset(w, 0, sizeof *w); w->P = P; w->o = o; w->out = out; w->st = st; w->sec0 = -1;
     w->op = o->rec && o->recn > 0x68 ? o->rec + 0x68 : NULL; w->opn = w->op ? o->recn - 0x68 : 0;
     if (w->op) {
         HemPrm h;
@@ -750,6 +811,7 @@ static void w_init(W *w, const NciwPart *P, const NciwOp *o, NciwBuf *out, NciwS
     if (!w->tl && w->op) w->tl = nciw_part_tl(P, oi(w, 0x544), &w->tln);
 }
 static void sos(W *w) {                                             /* bnci_wr_sos @180097170 (+0x18 = 1: the section is valid) */
+    w->sec0 = (long)(w->o->base + (long)w->out->n);                 /* op +0x80 */
     uint8_t r[NB]; memset(r, 0, NB);
     W16(r, 0, -2); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); r[0x18] = 1; W32(r, 0x1c, w->opid);
     W16(r, 0x20, (int16_t)w->opcode); W32(r, 0x24, I32(w->o->rec, 0x30));
@@ -766,14 +828,23 @@ void nciw_sof(const NciwPart *P, const NciwOp *o, const double first[3], NciwBuf
    op_is_opid @1800c6f30 (decomp/ncidrill/core_opid.c). bnci_drill's ent offsets are the op's + 0x68 (written here as op offsets).
    The path ported: opcode 2 (Drill), points (tp kind 1) - from geometry or a bolt circle / grid (view-dependent) - with their own
    depths / feeds / retract / clearance / initial heights (tp +0xd8), canned text (tp +0xed: 1025) and manual entries (tp +0x163:
-   1005 / 1006 / 1007 / 1026). Refused (formats/nci_writer.md 7): a rotary axis (op +0x958), subprograms (+0x1298), points from another
-   op (op_is_opid: +0x28b), the approach point (+0x150), entities other than points, a view-dependent point with tp +0xec. */
+   1005 / 1006 / 1007 / 1026). Since post-lnci-23 also the rotary axis of type 1 (op +0x958 / +0x95a 1:
+   unroll_x / unroll_y) and the subprogram records (+0x1298: 1018 / 1019), checked against mcmill.dll's bnci_drill by
+   tools/tests/drill_dll_oracle.py. Since post-lnci-26 the rotary types 2 / 3 (drill_section_rot); post-lnci-27 points from another op
+   (op_is_opid: +0x28b, the referenced sections' records walked beside the points: drill_ref_list). Refused (formats/nci_writer.md 7):
+   other rotary types, points from another op with a rotary type 2 / 3, entities other than points, a view-dependent point with tp +0xec. */
 #define DTOL (mc_systol.tol)                                        /* tol_exref (config 1000: McSysTol, mcam_load.h) */
 static int dne(double a, double b) { return fabs(a - b) >= DTOL; }  /* the decompile's ABS(tol) < ABS(a - b) || == */
 static int d_unset(double v, double s) { return fabs(v - s) < DTOL; }   /* ABS(v - s) <= tol && != tol */
 static double d_ovr(double v, double dflt) { return v == 0.0 || v >= 1e38 || v <= -1e38 ? dflt : v; }   /* a point's own value */
 static int32_t rec_idn(const uint8_t *e) { return I32(e, 0x34); }  /* ent +0x34 (the record's ent idn) */
 
+static void wr_1018(W *w, const uint8_t *n) {                       /* bnci_wr_1018 @18008f440 */
+    uint8_t r[NB]; rec0(w, r, 0x3fa); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 8, w->opid); memcpy(r + 0x18, n, 0xa8); put(w, r);
+}
+static void wr_1019(W *w, const uint8_t *n) {                       /* bnci_wr_1019 @18008f590 */
+    uint8_t r[NB]; rec0(w, r, 0x3fb); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 8, w->opid); memcpy(r + 0x18, n, 0x14); put(w, r);
+}
 static void wr_80(W *w) {                                           /* bnci_wr_80: +8 the op's ent idn */
     uint8_t r[NB]; memset(r, 0, NB); W16(r, 0, 0x50); W32(r, 4, w->opid); W32(r, 8, rec_idn(w->o->rec)); put(w, r);
 }
@@ -863,7 +934,8 @@ static void wr_100(W *w, const uint8_t *tp, const double p[3], const double q[3]
     W16(r, 0x70, fl);
     WD(r, 0x78, top - pz);
     double m[9]; for (int k = 0; k < 9; k++) m[k] = od(w, 0x578 + 8 * k);   /* ent +0x5e0: the Tplane matrix */
-    for (int k = 0; k < 9; k++) { if (fabs(m[k]) < 5e-5) m[k] = 0; WD(r, 0x80 + 8 * k, m[k]); }   /* make_reals_0(matrix) [ND tol: as make_reals_0] */
+    make_reals_n(m, 9);                                             /* make_reals_0(matrix_33 &) @18013abe0 */
+    for (int k = 0; k < 9; k++) WD(r, 0x80 + 8 * k, m[k]);
     WD(r, 0xc8, dia);                                               /* the last real: bnci_drill 0, bnci_multi_drill the hole's diameter */
     put(w, r);
     pt_text_after(w, tp);                                           /* core_wr.c l.851-854 */
@@ -872,7 +944,8 @@ static void wr_100(W *w, const uint8_t *tp, const double p[3], const double q[3]
 static void view_to_world(W *w, int vno, const double p[3], double out[3], int moff) {
     double m[9];
     if (vno < 2) { memcpy(out, p, 3 * sizeof *p); return; }
-    if (!mcam_std_view(vno, m)) for (int k = 0; k < 9; k++) m[k] = od(w, moff + 8 * k);   /* [ND] a session view: the op's matrix */
+    if (w->V) mp_session_views_m(w->V, vno, m);                   /* mcViews[vno] (the identity past the table) */
+    else if (!mcam_std_view(vno, m)) for (int k = 0; k < 9; k++) m[k] = od(w, moff + 8 * k);   /* [ND] a session view: the op's matrix */
     for (int i = 0; i < 3; i++) out[i] = m[i] * p[0] + m[3 + i] * p[1] + m[6 + i] * p[2];
 }
 /* tp_pt_is_viewdep(tp_point = tp + 0x98, 0) @18007a5e0 (decomp/mcmill_all.c l.82558): the point type char tp +0xb0 is 'B' (bolt
@@ -900,9 +973,69 @@ static int viewdep1(W *w, const uint8_t *tp, int *amb) {
 }
 /* the point in the Tplane (bnci_drill l.69757-69766, l.69825-69831): world = tp +0x98, a view-dependent point's view_to_world(tp +0x98,
    op +0x572); p = world_to_view(world - op +0x5c0, op +0x572) */
+/* get_solid_arc_point(tp_entity, out, NULL) @180070a10 (decomp/mcmill_all.c l.75371-75486) and FUN_180066990 @180066990 (l.68484):
+   only a kind 0x1c point (tp +0x90) whose op's parent (op +0xd0) is an op of opcode 0x68 or 0x88 ((opcode - 0x68) & 0xffdf == 0):
+   0x88 -> view_to_world(tp +0x98, the short tp +0x302); 0x68 -> the same with Z = op +0x138 when op[0x140] is 0, else tp +0x2e8 when
+   the parent's +0x11ec is 0 and the tool type op +0x2e4 != 2, else tp +0x2e0. Returns 1 (out = the world point) or 0 (not taken:
+   the caller's tp +0x98 / view-dependent rule). -1: the view is a session view other than the op's (its matrix is not read here) */
+static int parent_opcode(W *w, const uint8_t **rec) {
+    int32_t id = oi(w, 0xd0); *rec = NULL;
+    if (!id) return 0;
+    for (int j = 0; j < w->P->npr; j++) if (w->P->pr[j].sub != 2 && w->P->pr[j].n > 0x1258 && I32(w->P->pr[j].r, 0x68) == id) {
+        *rec = w->P->pr[j].r; return (uint16_t)I16(w->P->pr[j].r, 0x6c); }
+    return 0;
+}
+static int solid_arc_point(W *w, const uint8_t *tp, double out[3]) {
+    if (I16(tp, 0x90) != 0x1c) return 0;
+    const uint8_t *par; int pc = parent_opcode(w, &par);
+    if (((pc - 0x68) & 0xffdf) != 0 || !par) return 0;
+    double p[3] = { D(tp, 0x98), D(tp, 0xa0), D(tp, 0xa8) };
+    if (pc != 0x88) {                                               /* l.75461-75477 */
+        p[2] = D(tp, 0x2e0);
+        if (!ob(w, 0x140)) p[2] = od(w, 0x138);
+        else if (!par[0x11ec + 0x68] && oh(w, 0x2e4) != 2) p[2] = D(tp, 0x2e8);
+    }
+    int v = I16(tp, 0x302); double m[9];
+    if (v >= 2 && !mcam_std_view(v, m) && v != oh(w, 0x572)) return -1;
+    view_to_world(w, v, p, out, 0x578);
+    return 1;
+}
+/* mccore unroll_x @1805fd620 / unroll_y @1805fd8d0 (decomp/xform/mccore_roll.c l.392-620): the point in view VNO, its angle about the view's
+   y (unroll_x: atan2(x, z)) or x axis (unroll_y: atan2(y, z)) less pi/2 (negated when NEG), taken within pi of *PREV (when *PREV < 1e38), then
+   the unrolled coordinate (+-1 by DIR) x R x angle - R x ZERO, the other one kept, z = the distance from the axis - R; each coordinate |v| < 1e-12
+   -> 0; back to world. R < 1e-12: the point as it is */
+static void unroll_xy(W *w, int ax_y, const double p[3], double out[3], double R, int dir, double zero, int vno, double *prev, int neg) {
+    if (!(1e-12 <= R)) { out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; return; }
+    double v[3]; world_to_view(w, vno, p, v, 0x578);
+    double d = ax_y ? sqrt(v[1] * v[1] + v[2] * v[2]) : sqrt(v[2] * v[2] + v[0] * v[0]);
+    double s = dir ? 1.0 : -1.0;
+    double a = (ax_y ? atan2(v[1], v[2]) : atan2(v[0], v[2])) - 1.570796326794896;
+    if (neg) a = -a;
+    if (*prev < 1e+38) {
+        for (; a - *prev < -3.141592653589793; a += 6.283185307179586) ;
+        for (; 3.141592653589793 < a - *prev; a += -6.283185307179586) ;
+    }
+    *prev = a;
+    double q[3];
+    if (ax_y) { q[0] = v[0]; q[1] = s * R * a; } else { q[0] = s * R * a; q[1] = v[1]; }
+    q[2] = d - R;
+    for (int k = 0; k < 3; k++) if (fabs(q[k]) <= 1e-12 && fabs(q[k]) != 1e-12) q[k] = 0.0;
+    if (ax_y) q[1] = q[1] - R * zero; else q[0] = q[0] - R * zero;
+    view_to_world(w, vno, q, out, 0x578);
+}
 static void drill_pt(W *w, const uint8_t *tp, int vd, double out[3]) {
     double wp[3] = { D(tp, 0x98), D(tp, 0xa0), D(tp, 0xa8) };
-    if (vd) { double v[3] = { wp[0], wp[1], wp[2] }; view_to_world(w, oh(w, 0x572), v, wp, 0x578); }
+    if (solid_arc_point(w, tp, wp) == 1) ;                          /* bnci_drill l.69757-69766 */
+    else if (vd) { double v[3] = { wp[0], wp[1], wp[2] }; view_to_world(w, oh(w, 0x572), v, wp, 0x578); }
+    /* l.69767-69820: rotary type 1 (op +0x958, +0x95a == 1) with unroll (+0x9a8): the point less the WCS origin (op +0x720 = the op_view at +0x6d0, +0x50) unrolled by
+       unroll_x (+0x99a == 1) or unroll_y, radius +0x990 / 2, direction +0x998, zero angle +0x9a0 (CCNCMachine::FromMCExtensions 0: every
+       machine definition here), the op's view +0x572, negated by +0xc1c; then the origin back. Without +0x9a8 only an MCExtensions machine
+       (FUN_180274e20 / FUN_180276120) moves the point - not one of ours */
+    if (ob(w, 0x958) && oh(w, 0x95a) == 1 && ob(w, 0x9a8)) {
+        double q[3] = { wp[0] - od(w, 0x720), wp[1] - od(w, 0x728), wp[2] - od(w, 0x730) }, u[3];
+        unroll_xy(w, oh(w, 0x99a) != 1, q, u, od(w, 0x990) * 0.5, ob(w, 0x998) != 0, od(w, 0x9a0), oh(w, 0x572), &w->unroll_ang, ob(w, 0xc1c) != 0);
+        wp[0] = u[0] + od(w, 0x720); wp[1] = u[1] + od(w, 0x728); wp[2] = u[2] + od(w, 0x730);
+    }
     double p[3] = { wp[0] - od(w, 0x5c0), wp[1] - od(w, 0x5c8), wp[2] - od(w, 0x5d0) };
     world_to_view(w, oh(w, 0x572), p, out, 0x578);
 }
@@ -918,10 +1051,18 @@ static double tip_length(double dia, double ang) {
 static double drill_depth(W *w, const uint8_t *tp, int vd) {
     if (!d_unset(D(tp, 0xe0), 1e38)) return D(tp, 0xe0);            /* the point's own depth (tp_entity +0x78) */
     double z = od(w, 0x138);
-    if (ob(w, 0x140)) {                                             /* incremental: from the point */
-        if (vd) z += D(tp, 0xa8);
+    if (ob(w, 0x140)) {                                             /* incremental: from the point (get_solid_arc_point's or tp +0x98) */
+        double wp[3] = { D(tp, 0x98), D(tp, 0xa0), D(tp, 0xa8) };
+        solid_arc_point(w, tp, wp);
+        /* l.70374-70404: rotary type 1 with unroll - the same unroll as the point's (drill_pt), its angle starting at 0 for each call (local_118) */
+        if (ob(w, 0x958) && oh(w, 0x95a) == 1 && ob(w, 0x9a8)) {
+            double q[3] = { wp[0] - od(w, 0x720), wp[1] - od(w, 0x728), wp[2] - od(w, 0x730) }, u[3], a0 = 0.0;
+            unroll_xy(w, oh(w, 0x99a) != 1, q, u, od(w, 0x990) * 0.5, ob(w, 0x998) != 0, od(w, 0x9a0), oh(w, 0x572), &a0, ob(w, 0xc1c) != 0);
+            wp[0] = u[0] + od(w, 0x720); wp[1] = u[1] + od(w, 0x728); wp[2] = u[2] + od(w, 0x730);
+        }
+        if (vd) z += wp[2];
         else {
-            double p[3] = { D(tp, 0x98) - od(w, 0x5c0), D(tp, 0xa0) - od(w, 0x5c8), D(tp, 0xa8) - od(w, 0x5d0) }, v[3];
+            double p[3] = { wp[0] - od(w, 0x5c0), wp[1] - od(w, 0x5c8), wp[2] - od(w, 0x5d0) }, v[3];
             world_to_view(w, oh(w, 0x572), p, v, 0x578); z += v[2];
         }
     }
@@ -953,15 +1094,113 @@ static void world_to_op(W *w, const uint8_t *tp, double out[3], int *nd) {
         make_reals_0(out);
     } (void)nd;
 }
+/* ---- points from another operation (op_is_opid @mccore 1800c6f30: op +0x28b for a Drill; decomp/ncidrill/core_opid.c) */
+/* TpOpList::OpByID: the op's record (OP_ID, record from byte 0) - the session's (w->o->f: Op.raw) or the part's */
+static const uint8_t *op_rec_by_id(W *w, int32_t id, uint32_t *n, const Op **so) {
+    *so = NULL;
+    if (w->o->f) for (int j = 0; j < w->o->f->nops; j++) if (w->o->f->ops[j].id == id && w->o->f->ops[j].raw) {
+        *so = &w->o->f->ops[j]; *n = w->o->f->ops[j].raw_n; return w->o->f->ops[j].raw; }
+    for (int j = 0; j < w->P->npr; j++) if (w->P->pr[j].sub != 2 && w->P->pr[j].n >= 0x2938 && I32(w->P->pr[j].r, 0) == 0x4000 && I32(w->P->pr[j].r, 0x68) == id) {
+        *n = w->P->pr[j].n; return w->P->pr[j].r; }
+    return NULL;
+}
+/* bnci_drill_section(id, &list, &n) @mcmill 18006b510 (decomp/mcmill_all.c l.71566-71700): the referenced op's section read from its -2
+   (bnci_read_sos @mccore 180087a10, decomp/xformop/xform_assoc.c: DatabaseRetrieve, the record's +0xe8 session file position (< 0: fails),
+   a -2 with +0x1c == id and +0x18 != 0; else FUN_180085cc0 searches the file - NOT PORTED: refused) with bnci_read_from_disk @180087720 (decomp/mccore_bnci_io.c l.425: u16 n, n bytes
+   into a zeroed 0x370 buffer, memcpy(rec, buf, buf +0x14) - the record buffer keeps the bytes past a shorter record - and +0x10 = the u16's
+   position) up to the -3 or a failed read; every record from an 81 (0x51) up to the next 80 (0x50, not kept) appended (0x370 bytes each).
+   A dirty op (op +0x94) is regenerated first (bnci_regenerate_op): ours takes the section rewritten here (Op.nci), else refuses. 1 ok, 0
+   bnci_drill_section returns 0 (no section: *FAIL = 1, bnci_drill then frees the list twice - refused by the caller), -1 refused (ERR) */
+static int drill_ref_section(W *w, int32_t id, const uint8_t *r, const Op *so, uint8_t **rl, int *nrl, int *fail, char *err, size_t errn) {
+    const uint8_t *sec = NULL; size_t secn = 0, pos0 = 0; *fail = 0;
+    if (so && so->nci) { sec = so->nci; secn = so->nci_n; }
+    else {
+        if ((so && so->regen) || r[0xfc]) { snprintf(err, errn, "drill points from operation %d, which is dirty: Mastercam regenerates it first (bnci_regenerate_op) - not here", id); return -1; }
+        /* the stored record's +0xe8 is no position here: File > Open's FUN_1802cfb60 sets it to -1 (decomp/mccore_tooladd.c, formats/mcam_write.md
+           4) and bnci_restore @180133f40 (decomp/mccore_bnci.c) gives it the -2's place in the session NCI file it copies the part's sections
+           into (l.3878-3915 of the dump: the -2 / -3 positions, the op's records). So the op's section: the part's NCI tail (after the NCI_ID
+           record, ASSOC sub 5) from its first -2 with +0x18 != 0 and +0x1c == the id (bnci_restore's search, l.1578-1585) - the session file's
+           copy of it read in order (bnci_restore's main copy loop: NOT DECODED in full) */
+        const uint8_t *d = w->P->d; size_t L = w->P->len, at = 0; int have = 0;
+        for (int i = 0; i < w->P->npr && !have; i++) if (w->P->pr[i].sub == 5) { at = (size_t)(w->P->pr[i].r - d) + w->P->pr[i].n; have = 1; }
+        int found = 0;
+        while (have && at + 2 <= L) {
+            uint16_t u; memcpy(&u, d + at, 2);
+            if (!u || u > 0x6e0 || at + 2 + u > L) break;
+            if (u >= 0x20 && I16(d + at + 2, 0) == -2 && d[at + 2 + 0x18] && I32(d + at + 2, 0x1c) == id) { found = 1; break; }
+            at += 2 + (size_t)u;
+        }
+        if (!found) { *fail = 1; return 0; }                            /* bnci_read_sos fails: no section */
+        sec = d + at; secn = L - at; pos0 = at;
+    }
+    uint8_t buf[NB]; memset(buf, 0, sizeof buf);
+    size_t o = 0; int first = 1, on = 0;
+    while (o + 2 <= secn) {
+        uint16_t u; memcpy(&u, sec + o, 2);
+        if (!u || u > 0x6e0 || o + 2 + u > secn) break;                 /* a failed read: the list so far */
+        uint8_t t[NB]; memset(t, 0, sizeof t); memcpy(t, sec + o + 2, u < NB ? u : NB);
+        uint32_t sz = (uint32_t)I32(t, 0x14); memcpy(buf, t, sz < NB ? sz : NB); W32(buf, 0x10, (int32_t)(pos0 + o));
+        o += 2 + u;
+        if (first) {                                                    /* bnci_read_sos: the op's -2 */
+            first = 0;
+            if (!(I32(buf, 0x1c) == id && buf[0x18] && I16(buf, 0) == -2)) { snprintf(err, errn, "drill points from operation %d: its section is not at its record's place (bnci_read_sos's search FUN_180085cc0 is NOT PORTED)", id); return -1; }   /* (a section rewritten here: Op.nci) */
+            continue;
+        }
+        int16_t g = I16(buf, 0);
+        if (g == -3) break;
+        if (g == 0x51) on = 1;
+        else if (g == 0x50) { on = 0; continue; }
+        if (!on) continue;
+        *rl = realloc(*rl, (size_t)(*nrl + 1) * NB); memcpy(*rl + (size_t)*nrl * NB, buf, NB); (*nrl)++;
+    }
+    if (first) { *fail = 1; return 0; }                                 /* no -2: bnci_read_sos fails */
+    return 1;
+}
+/* bnci_drill l.69665-69712: tp_get_just_opid(op id, 1, 1, ..) @mccore 180037690 - the op's tp records of kind 0x17 (+0x90), their op ids
+   (+0x98) without duplicates, in list order (an id whose op is missing stays listed on a Mill product) - then for each: OpByID must be a drill
+   op (op_is_drill) else *ok = 0 (the writers after it set ok again: NOT DECODED, refused); a referenced op without its subprogram (op[0x1298] 0)
+   is switched on (DatabaseRetrieve, +0x94 dirty, +0x1298 = 1, +0x1299 = subs_get_status(this op) == 2, rewrite_ent_assoc) and this write
+   fails: Mastercam regenerates the referenced op and comes back (the caller's order: NOT DECODED, refused); else bnci_drill_section.
+   1 the list (RL / NRL, possibly empty), 0 a section not found before any record (local_2c68 cleared), -1 refused (ERR) */
+static int drill_ref_list(W *w, const uint8_t **tps, int ntp, uint8_t **rl, int *nrl, char *err, size_t errn) {
+    int32_t ids[256]; int nid = 0;
+    for (int i = 0; i < ntp; i++) {
+        if (I16(tps[i], 0x90) != 0x17) continue;
+        int32_t id = I32(tps[i], 0x98), dup = 0;
+        for (int k = 0; k < nid; k++) dup |= ids[k] == id;              /* param_3: id_exists_in_array */
+        if (!dup && nid < 256) ids[nid++] = id;
+    }
+    for (int k = 0; k < nid; k++) {
+        uint32_t n = 0; const Op *so; const uint8_t *r = op_rec_by_id(w, ids[k], &n, &so);
+        if (!r || !op_is_drill(I16(r, 0x6c))) { snprintf(err, errn, "drill points from operation %d, which is %s: bnci_drill sets *ok = 0 and writes on (NOT DECODED)", ids[k], r ? "not a drill operation" : "not in the part"); return -1; }
+        if (!r[0x68 + 0x1298]) { snprintf(err, errn, "drill points from operation %d, which has no subprogram: Mastercam turns it on and regenerates it first (the caller's order is NOT DECODED)", ids[k]); return -1; }
+        int fail = 0, q = drill_ref_section(w, ids[k], r, so, rl, nrl, &fail, err, errn);
+        if (q < 0) return -1;
+        if (fail) {                                                     /* l.69703-69707: local_2c68 = 0, free(list), break - the list freed again
+                                                                           at the end (l.70300 on): harmless only when it is still NULL */
+            if (*rl) { snprintf(err, errn, "drill points from operation %d, which has no NCI section: bnci_drill_section fails after another op's records (Mastercam frees the list twice)", ids[k]); return -1; }
+            return 0;                                                   /* the points as a drill of its own (local_2c63 stays 1) */
+        }
+    }
+    return 1;
+}
+static int drill_section_rot(W *w, const uint8_t **tps, int ntp, const int *use, char *err, size_t errn);
 static int drill_section(W *w, char *err, size_t errn) {
     if (w->opcode != 2) { snprintf(err, errn, "drill operation type %d: only Drill (2) is ported (bnci_drill)", w->opcode); return 0; }
     /* bnci_drill l.69657-69673: op[0x958] with the rotary type +0x95a 2 / 3 (or FromMCExtensions with +0xc1d / +0xb98) -> FUN_1800698a0;
        type 1: unroll_x / unroll_y of every point (l.69767-69820) */
-    if (ob(w, 0x958)) { snprintf(err, errn, "drill with a rotary axis: NOT DECODED (bnci_drill unroll / FUN_1800698a0)"); return 0; }
-    /* op[0x1298] (ent +0x1300): set_n1018 / bnci_wr_1018 / bnci_wr_1019 subprogram records (local_2c63 / 2c65 / 2c5b paths) */
-    if (ob(w, 0x1298)) { snprintf(err, errn, "drill subprogram: NOT DECODED (bnci_drill 1018 / 1019, set_n1018, subs_get_status)"); return 0; }
-    /* op_is_opid: tp_get_just_opid + bnci_drill_section of the referenced ops (l.69683-69726, the local_2c50 record list) */
-    if (ob(w, 0x28b)) { snprintf(err, errn, "drill points from another operation (op_is_opid): NOT DECODED"); return 0; }
+    const int rot = ob(w, 0x958) && (uint16_t)(oh(w, 0x95a) - 2) < 2;   /* FUN_1800698a0 (opcode 2 here, not 0x37; FromMCExtensions 0) */
+    if (ob(w, 0x958) && oh(w, 0x95a) != 1 && !rot) { snprintf(err, errn, "drill with a rotary axis of type %d: NOT DECODED (get_drill_direction / "
+        "drill_view_to_op_view's rotary views)", oh(w, 0x95a)); return 0; }
+    if (rot && !w->o->f) { snprintf(err, errn, "drill with a rotary axis of type %d: the session's views are not known here (no part)", oh(w, 0x95a)); return 0; }
+    /* op[0x1298] (ent +0x1300): the subprogram records. set_n1018(op, op +0x1299, -1) @mccore 1800a4a60 (decomp/xformop/wo.c l.3-45):
+       subpgm_n1018 (0xa8 bytes) zeroed, +4 the op id, +0x1a = op +0x1299 != 0, +0x1c = -1 (bnci_drill's local_2bf0); +0xc counts the
+       1018s. bnci_wr_1018 @18008f440: 0x3fa, +0xc FUN_18007bc90, +4 / +8 the op id, +0x18 .. +0xc0 = subpgm_n1018; bnci_wr_1019 @18008f590:
+       0x3fb, the same header, +0x18 .. +0x2c = its first 0x14 bytes (decomp/nciw/core_wr.c l.1101-1257) */
+    uint8_t n1018[0xa8]; memset(n1018, 0, sizeof n1018); W32(n1018, 4, w->opid); W16(n1018, 0x1a, ob(w, 0x1299) != 0); W16(n1018, 0x1c, -1);
+    /* local_2c68 op_is_opid (+0x28b), local_2c63 (l.69666-69667: subprogram on, or points from another op), local_2c65 (a 1018 is open) */
+    int c68 = ob(w, 0x28b) != 0; const int c63 = ob(w, 0x1298) != 0 || c68; int c65 = 0;
+    if (c68 && rot) { snprintf(err, errn, "drill points from another operation with a rotary axis of type %d (FUN_1800698a0 l.70624-70675): NOT PORTED", oh(w, 0x95a)); return 0; }
     /* op[0x150] (ent +0x1b8): bnci_wr_sof's FUN_180096820 reference point (wpt_to_op of op +0x158) and bnci_drill's rapid at the first
        point when the clearance op +0x108 != 0 and <= its start height (l.69936-69942); ours: FUN_180096820's position test against the
        section start (op +0x80, DAT_1813755a4) is not decoded */
@@ -975,19 +1214,18 @@ static int drill_section(W *w, char *err, size_t errn) {
         if (rp && oi(w, 0x328) == 0) { snprintf(err, errn, "a tapping cycle with spindle speed 0"); return 0; }
         if (rp * oi(w, 0x328) < 0) { snprintf(err, errn, "a %s-hand tap with the spindle turning %s", rp < 0 ? "left" : "right", rp < 0 ? "clockwise (set a negative spindle speed)" : "counterclockwise"); return 0; }
     }
-    if (ob(w, 0x150)) { snprintf(err, errn, "drill with an approach point (op +0x150): NOT DECODED (FUN_180096820)"); return 0; }
     /* the op's tp entities in list order: the save's (o->tp) or the part's records */
     const uint8_t **tps = NULL; int ntp = 0;
     if (w->o->tp) {
         for (uint32_t off = 0; off + 4 <= w->o->tpn; ) {
             uint32_t n = (uint32_t)I32(w->o->tp, (int)off); if (!n || off + 4 + n > w->o->tpn) break;
             const uint8_t *e = w->o->tp + off + 4;
-            if (n >= 0x388 && I32(e, 0) == 0x4000 && I32(e, 0x2c) == 2 && I32(e, 0x68) == w->opid) { tps = realloc(tps, sizeof *tps * (size_t)(ntp + 1)); tps[ntp++] = e; }
+            if (n >= 0x388 && I32(e, 0) == 0x4000 && I32(e, 0x2c) == 2 && I32(e, 0x68) == w->opid) { tp_push(&tps, &ntp, e, n); }
             off += 4 + n;
         }
     } else for (int i = 0; i < w->P->npr; i++) {
         const PRec *q = &w->P->pr[i];
-        if (q->n >= 0x388 && q->sub == 2 && I32(q->r, 0x68) == w->opid) { tps = realloc(tps, sizeof *tps * (size_t)(ntp + 1)); tps[ntp++] = q->r; }
+        if (q->n >= 0x388 && q->sub == 2 && I32(q->r, 0x68) == w->opid) { tp_push(&tps, &ntp, q->r, q->n); }
     }
     int16_t last = -1;                                              /* local_2c24: the points (tp +0x90 == 1) - 1 */
     for (int i = 0; i < ntp; i++) if (I16(tps[i], 0x90) == 1) last++;
@@ -998,13 +1236,10 @@ static int drill_section(W *w, char *err, size_t errn) {
     for (int i = 0; i < ntp; i++) {
         int16_t k = I16(tps[i], 0x90);
         if (tp_kind_control(k)) continue;
-        if (k == 0x1c) {   /* a feature-based drill point: get_solid_arc_point @180070a10 (l.75371): its op's parent (op +0xd0) an op 0x88 -> FUN_180066990
-                              @180066990: view_to_world(tp +0x98, the short tp +0x302) - Top (1) alone here, where that is tp +0x98; no parent -> tp +0x98.
-                              A parent of opcode 0x68 takes its Z elsewhere */
-            for (int j = 0; oi(w, 0xd0) && j < w->P->npr; j++) if (w->P->pr[j].sub != 2 && w->P->pr[j].n > 0x70 && I32(w->P->pr[j].r, 0x68) == oi(w, 0xd0) && (uint16_t)I16(w->P->pr[j].r, 0x6c) == 0x68) {
-                snprintf(err, errn, "drill: the points of a feature-based op of opcode 0x68 are NOT DECODED here"); goto refuse; }
-            if (I16(tps[i], 0x302) != 1) { snprintf(err, errn, "drill: a solid arc point in view %d (not Top) is NOT DECODED here", I16(tps[i], 0x302)); goto refuse; }
-        } else if (k != 1) { snprintf(err, errn, "drill: a drill entity of kind %d (not a point) is NOT DECODED here", k); goto refuse; }
+        if (k == 0x1c && !rot) {   /* a feature-based drill point: solid_arc_point (get_solid_arc_point @180070a10; FUN_1800698a0 does not call it) */
+            double tmp[3];
+            if (solid_arc_point(w, tps[i], tmp) < 0) { snprintf(err, errn, "drill: a solid arc point in session view %d (not the op's Tplane): its matrix is not read here", I16(tps[i], 0x302)); goto refuse; }
+        } else if (k != 1 && k != 0x1c) { snprintf(err, errn, "drill: a drill entity of kind %d (not a point) is NOT DECODED here", k); goto refuse; }
         int amb = 0;
         vd[i] = viewdep1(w, tps[i], &amb);
         if (amb) { snprintf(err, errn, "drill: a bolt circle / grid point (tp +0xb0) whose source entity is not in the part file: NOT DECODED"); goto refuse; }
@@ -1012,17 +1247,36 @@ static int drill_section(W *w, char *err, size_t errn) {
         use[i] = 1; npt++;
     }
     if (!npt) { snprintf(err, errn, "drill: no points"); goto refuse; }
+    /* op_is_opid: tp_get_just_opid + bnci_drill_section of the referenced ops (l.69665-69712): the local_2c50 / local_2c60 record list */
+    uint8_t *rl = NULL; int nrl = 0;
+    if (c68) { int q = drill_ref_list(w, tps, ntp, &rl, &nrl, err, errn); if (q < 0) { free(rl); goto refuse; } if (!q) c68 = 0; }
+    if (rot) {
+        int ok = drill_section_rot(w, tps, ntp, use, err, errn);
+        tps_free(tps, ntp); free(vd); free(use);
+        return ok;
+    }
 
     /* bnci_drill's loop (l.69734-70226). c28 local_2c28 (points since the last cycle restart), c54 local_2c54 (no point taken yet),
        c48 local_2c48 (sof written), c5a local_2c5a (the point's own initial height), up / down local_2c67 / local_2c64, b78
        local_2b78 (the tool's height before a change). A dVar35 (start height), B dVar3 (the tool's height), C dVar32 (clearance),
        R dVar8 (retract), top dVar9, pz dVar1; cur local_2c18, prev local_2b58, q local_2c40. drill_view_to_op_view (non-rotary: the
-       same view) leaves the points as they are. Not ported paths (refused above): local_2c63 / 2c68 / 2c65 (subprogram, opid) */
+       same view) leaves the points as they are.
+       Points from another op (c68): the referenced ops' records RL (NRL of them) walked beside the points - ir iVar27 (the last record
+       taken, -1 at the start), i26 iVar26, i28 iVar28 (the record index the end reads); c5b local_2c5b (a 1018 of the list is open), c62
+       local_2c62 (a 1019 of the list was taken), b10 bVar10 (the 81 taken was followed by a 1018 of the list). A cycle restarts where the
+       list's does (its 1019 / 81 after the last record) and goes on (a 100) while a list 1018 is open (l.69970-69990); the 81 needs the
+       list's 81 next, the 100 its 100 (else the loop stops: break, l.69924-69926 / 70143-70147); the 1018 / 1019 written are the list's
+       records with +4 = this op's id (subpgm_n1018 +4) and the 1018's +0x14 = the list op's id (+0x1c's short), l.70160-70169 / 70182-70189.
+       FAIL (LAB_1800692d4, *ok = 0): the end finds no record after the last (l.70236-70237) or a list 1018 closed by no list 1019 */
+#define RG(k) I16(rl + (size_t)(k) * NB, 0)
+#define RP(k) (rl + (size_t)(k) * NB)
     int c28 = 0, c54 = 1, c48 = 0, up = 0, down = 0, ndw = 0;
+    int ir = -1, i26 = -1, i28 = -1, c5b = 0, c62 = 0, b10 = 0;
     double A = 0, B = 0, C = 0, b78 = 0;
     double cur[3] = { 0, 0, 0 }, prev[3], q[3] = { 0, 0, 0 };
     for (int i = 0; i < ntp; i++) {
         const uint8_t *tp = tps[i];
+        i28 = ir;
         if (!use[i]) continue;
         c28++;
         const int cann = tp[0xed] != 0;                             /* local_2ba8 = tp[0xed] ? tp + 0xee : NULL */
@@ -1045,11 +1299,15 @@ static int drill_section(W *w, char *err, size_t errn) {
             int ne = dne(B, A);
             if (ne) b78 = B;
             down = ne && A < B; up = ne && B <= A;
-            newc = (newc || !ne) ? 0 : 1;                           /* own height or the same height: local_2c63 && tp[0x92] (0 here) */
+            newc = (newc || !ne) ? (c63 && tp[0x92]) : 1;           /* own height or the same height: local_2c63 && tp[0x92] (l.69900-69906) */
         }
+        if (c68 && !newc && !(nrl - 1 <= ir || (RG(ir + 1) != 0x3fb && RG(ir + 1) != 0x51))) newc = 1;   /* l.69971-69976: the list restarts here */
+        if (newc && c5b && ir < nrl - 1 && RG(ir + 1) != 0x3fb) { up = down = 0; A = B; newc = 0; }   /* l.69979-69985: a list 1018 open */
         if (!newc) {                                                /* LAB_1800686e3: the next point of the cycle */
             if (cann) wr_1025_pt(w, tp);
             int16_t lastf = last <= (int16_t)i ? (int16_t)-0x7ffe : 0;
+            i26 = ir;
+            if (c68) { i26 = ir + 1; if (nrl <= i26) { i28 = i26; goto end; } if (RG(i26) != 100) { i28 = ir; goto end; } }   /* l.69924-69926 */
             q[0] = cur[0]; q[1] = cur[1];
             if (up || down) q[2] = B; else { q[2] = A; B = A; }
             wr_100(w, tp, cur, q, B, R, pz, lastf, top, 0.0);
@@ -1057,13 +1315,30 @@ static int drill_section(W *w, char *err, size_t errn) {
             if (!c48) {
                 c48 = 1; q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
                 sof(w, q);
-                B = A;                                              /* l.69944-69960: B = C when C == A, a rapid to R when ... */
+                /* decomp/mcmill_all.c l.70003-70008: opcode 2 / 0x37 with the approach point (op[0x150]) and a clearance op +0x108 != 0
+                   at or below the section start point: a G0 at that point */
+                if ((w->opcode == 2 || w->opcode == 0x37) && ob(w, 0x150) && od(w, 0x108) != 0 && od(w, 0x108) <= q[2]) wr_rapid(w, q);
+                B = A;                                              /* l.69944-69960 / 70010-70015: B = C when C == A, a rapid to R when ... */
                 if (!dne(C, A)) {
                     B = C;
-                    if ((!ob(w, 0x111) || ob(w, 0x2b1)) && oi(w, 0x88) != 1 && dne(R, C)) { q[2] = R; wr_rapid(w, q); B = R; }
+                    if ((!ob(w, 0x111) || ob(w, 0x2b1)) && (oi(w, 0x88) != 1 || (c68 && !c65)) && dne(R, C)) { q[2] = R; wr_rapid(w, q); B = R; }
                 }
             }
             if (!c54) {                                             /* l.69962-70119 */
+                if (c68) {                                          /* l.70025-70035 */
+                    if (nrl <= ir + 1) { i28 = ir + 1; goto end; }
+                    if (RG(ir + 1) == 0x3fb) { c62 = 1; ir++; } else c62 = 0;
+                }
+                if (c65) {                                          /* l.70038-70054 */
+                    c65 = 0;
+                    if (c63) {
+                        const uint8_t *pn = n1018;
+                        if (c68 && b10) { W32(RP(ir), 0x1c, I32(n1018, 4)); pn = RP(ir) + 0x18; }
+                        wr_1019(w, pn);
+                        if (c68 && b10 && !c62) goto fail;
+                        c5b = c62 = b10 = 0;
+                    }
+                }
                 wr_80(w);
                 if (!c5a) {
                     if (up) {
@@ -1079,8 +1354,30 @@ static int drill_section(W *w, char *err, size_t errn) {
             }
             if (cann) wr_1025_pt(w, tp);
             wr_81(w, tp, cur, q, B, R, top, pz, 0.0);
+            i26 = ir;
+            if (c68) {                                              /* l.70143-70156: the list's 81 next, then its 1018 or not */
+                if (nrl <= ir + 1 || RG(ir + 1) != 0x51) { i28 = ir + 1; goto end; }
+                if (nrl <= ir + 2) { i28 = ir + 2; goto end; }
+                if (RG(ir + 2) == 0x3fa) { b10 = 1; i26 = ir + 2; } else { b10 = 0; i26 = ir + 1; }
+            }
+            if (c63 && !c65) {                                      /* l.70157-70172 */
+                if (!c68 || !b10) { W16(n1018, 0xc, I16(n1018, 0xc) + 1); wr_1018(w, n1018); }
+                else {
+                    uint8_t *x = RP(i26); W16(x, 0x2c, I16(x, 0x1c)); W32(x, 0x1c, I32(n1018, 4));
+                    wr_1018(w, x + 0x18); c5b = 1;
+                }
+                c65 = 1;
+            }
         }
-        if (up || down) {                                           /* l.70157-70193: back up at this point, over to the next */
+        if (up || down) {                                           /* l.70175-70222: back up at this point, over to the next */
+            if (c65) {
+                c65 = 0;
+                if (c63) {
+                    const uint8_t *pn = n1018;
+                    if (c68 && b10) { W32(RP(i26), 0x1c, I32(n1018, 4)); pn = RP(i26) + 0x18; }
+                    wr_1019(w, pn); c5b = c62 = b10 = 0;
+                }
+            }
             wr_80(w);
             q[2] = A; wr_0_ent(w, tp, q);                           /* q[2]: FUN_18000b7e0(&local_2c40, 2) (objdump 0x18006911e) */
             if (i < oi(w, 0x88) - 1 && i + 1 < ntp) {
@@ -1092,9 +1389,24 @@ static int drill_section(W *w, char *err, size_t errn) {
             c28 = 0; up = down = 0;
         }
         c54 = 0;
+        ir = i26; i28 = ir;
     }
+end:
     if (ndw) ND("world_to_op of a solid arc point (kind 0x1c)");
-    if (c28 > 0) {                                                  /* l.70253-70282 */
+    {                                                               /* l.70234-70262 */
+        int c12 = c62;
+        if (c68) {
+            if (nrl <= i28 + 1) goto fail;
+            if (RG(i28 + 1) == 0x3fb) { i28++; c12 = 1; } else c12 = 0;
+        }
+        if (c65 && c63) {
+            const uint8_t *pn = n1018;
+            if (c68 && b10) { W32(RP(i28), 0x1c, I32(n1018, 4)); pn = RP(i28) + 0x18; }
+            wr_1019(w, pn);
+            if (c68 && b10 && !c12) goto fail;
+        }
+    }
+    if (c28 > 0) {                                                  /* l.70263-70292 */
         wr_80(w);
         if ((ob(w, 0x111) && ob(w, 0x2b1)) || up) {
             q[0] = cur[0]; q[1] = cur[1]; q[2] = C;
@@ -1102,10 +1414,15 @@ static int drill_section(W *w, char *err, size_t errn) {
             if (up && dne(B, A)) { q[0] = cur[0]; q[1] = cur[1]; q[2] = A; wr_rapid(w, q); }
         }
     }
-    free(tps); free(vd); free(use);
+    tps_free(tps, ntp); free(vd); free(use); free(rl);
     return 1;
+fail:
+    snprintf(err, errn, "drill points from another operation: bnci_drill fails (*ok = 0, LAB_1800692d4) - the referenced section's records do not follow these points");
+#undef RG
+#undef RP
+    free(rl);
 refuse:
-    free(tps); free(vd); free(use);
+    tps_free(tps, ntp); free(vd); free(use);
     return 0;
 }
 
@@ -1118,6 +1435,320 @@ static const uint8_t *ent_by_eptr(const NciwPart *P, int64_t e) {   /* get_ent_f
     if (!e) return NULL;
     for (int i = 0; i < P->nent; i++) { int64_t q; memcpy(&q, P->ent[i] + 0x20, 8); if (q == e) return P->ent[i]; }
     return NULL;
+}
+/* ------------------------------------------------------------------------------------------------ the rotary drill (types 2 / 3) */
+/* Port of mcmill FUN_1800698a0 @1800698a0 (decomp/mcmill_all.c l.70449-71560), entered from bnci_drill l.69643-69657 when op[0x958] and
+   the rotary type op +0x95a is 2 or 3 (opcode not 0x37; CCNCMachine::FromMCExtensions 0 - every machine definition here), with
+   get_drill_direction @18006f650 (l.74498-74725), FUN_18006de60 (l.73463: the axis against the Tplane's rows), FUN_18007a550 (l.82531:
+   the point's source entity), get_bolt_grid_view_n @18006f300 (l.74330), get_drill_depth @18006f430 (l.74401), drill_view_to_op_view
+   @18006d620's rotary branch (l.73106-73183), FUN_18002dca0 (l.32752: normalise), MCMachineDef RemoveWCSOriginFromPt3D @1800edc50
+   (decomp/mdef_lrapid.c l.53), SysTypes operator*(ret, a, b) @180002a10 (objdump: ret_ij = ((0 + b_i0 a_0j) + b_i1 a_1j) + b_i2 a_2j).
+   The views are the session's mcViews (w->V: the table after File > Open, nci_ascii.c tpv_build; find_view_m with create adds n + 1).
+   ent offsets of the decompile are the op's + 0x68 (written here as op offsets); the op views are rewritten in a copy of the op record
+   (Mastercam: the op ent bnci_drill was given - whether its caller keeps them is not decoded; the record saved here is the original). */
+static _Thread_local MpSessViews *rv_cache; static _Thread_local const McamFile *rv_f; static _Thread_local long long rv_mt, rv_sz;
+static _Thread_local char rv_path[1024];
+static MpSessViews *rv_views(const McamFile *f) {               /* one table per loaded part: views added by one op's writer stay (mcViews) */
+    if (rv_cache && rv_f == f && rv_mt == (long long)f->file_mtime && rv_sz == (long long)f->file_size && !strcmp(rv_path, f->path)) return rv_cache;
+    mp_session_views_free(rv_cache);
+    rv_cache = mp_session_views_new(f); rv_f = f; rv_mt = (long long)f->file_mtime; rv_sz = (long long)f->file_size;
+    snprintf(rv_path, sizeof rv_path, "%s", f->path);
+    if (getenv("NCIW_SESSION_VIEWS")) {                           /* the table for tools/tests/drill_dll_oracle.py (the DLL's mcViews) */
+        FILE *o = fopen(getenv("NCIW_SESSION_VIEWS"), "w");
+        if (o) {
+            int n = mp_session_views_n(rv_cache);
+            fprintf(o, "NVIEWS %d\n", n);
+            for (int v = 1; v <= n; v++) { double m[9]; mp_session_views_m(rv_cache, v, m); fprintf(o, "VIEW %d", v); for (int k = 0; k < 9; k++) fprintf(o, " %.17g", m[k]); fputc('\n', o); }
+            fclose(o);
+        }
+    }
+    return rv_cache;
+}
+static double rv_dot(const double *a, const double *b) { return a[1] * b[1] + a[0] * b[0] + a[2] * b[2]; }   /* the decompile's order */
+static void rv_norm(double *p) {                                  /* FUN_18002dca0 */
+    double l = sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+    if (l == 0.0) { p[0] = p[1] = p[2] = 0.0; return; }
+    p[0] = p[0] / l; p[1] = p[1] / l; p[2] = p[2] / l;
+}
+static void rv_m(W *w, int v, double m[9]) { mp_session_views_m(w->V, v, m); }
+static void rv_w2v(W *w, const double p[3], int v, double out[3]) { world_to_view(w, v, p, out, 0x578); }
+static void rv_v2w(W *w, const double p[3], int v, double out[3]) { view_to_world(w, v, p, out, 0x578); }
+/* ent +0x5d8 / +0x688 (op +0x570 Tplane, +0x620 Cplane op_views): flag 1, number V, matrix mcViews[V] +8 (0x48 bytes); the origins stay */
+static void rv_set_views(W *w, uint8_t *op, int v) {
+    double m[9]; rv_m(w, v, m);
+    op[0x570] = 1; W16(op, 0x572, (int16_t)v); memcpy(op + 0x578, m, sizeof m);
+    op[0x620] = 1; W16(op, 0x622, (int16_t)v); memcpy(op + 0x628, m, sizeof m);
+}
+/* drill_view_to_op_view(p, v, op, out), rotary branch: world = view_to_world(p, v); find_view_m(op +0x578, create) -> u (op +0x572 = u
+   when it differs and u > 1); out = world_to_view(world, u) */
+static void rv_d2o(W *w, uint8_t *op, const double p[3], int v, double out[3]) {
+    double wp[3]; rv_v2w(w, p, v, wp);
+    double m[9]; memcpy(m, op + 0x578, sizeof m);
+    int u = mp_session_views_find(w->V, m);
+    if (u != I16(op, 0x572) && u > 1) W16(op, 0x572, (int16_t)u);
+    rv_w2v(w, wp, u, out);
+}
+/* FUN_18006de60(wcs view, tool view, a): a = view_to_world(a, wcs view); 1 / 2 / 3 when a is the tool view's row 0 / 1 / 2 (dot >
+   0.9999996; < -0.9999996: a negated, the same class), else 0 */
+static int rv_axis_class(W *w, int wv, int tv, double a[3]) {
+    double t[3]; rv_v2w(w, a, wv, t); memcpy(a, t, sizeof t);
+    double m[9]; rv_m(w, tv, m);
+    for (int r = 0; r < 3; r++) {
+        double d = rv_dot(a, m + 3 * r);
+        if (d <= 0.9999996) {
+            if (-0.9999996 <= d) continue;
+            a[0] = a[0] * -1.0; a[1] = a[1] * -1.0; a[2] = a[2] * -1.0;
+        }
+        return r + 1;
+    }
+    return 0;
+}
+/* get_bolt_grid_view_n(tp_point, &v): the source (tp +0xd0) a tp record (0x4000, +0x2c 2) of kind (+0x90) 2 / 3 -> its +0xd8 view, in the
+   session's numbering: File > Open's FUN_1802a9560 (mccore; post-lnci-24 scratch core_remap.c l.363-375 / 450-460) collects each op's tp
+   records of kinds 2 / 3 (+0xd8), 0x1c (+0x302), 0x27 (+0x184), 0x28 (+0xb0) and rewrites them by FindByOldViewNo as the op views (tpv_old).
+   Returns 1 (a bolt / grid source), 0 (none) */
+static int rv_bolt_view(W *w, const uint8_t *tp, int *v) {
+    int64_t e; memcpy(&e, tp + 0xd0, 8);
+    const uint8_t *s = ent_by_eptr(w->P, e);
+    if (!s || I32(s, 0) != 0x4000 || I32(s, 0x2c) != 2 || (I16(s, 0x90) != 2 && I16(s, 0x90) != 3)) return 0;
+    *v = mp_session_views_old(w->V, I16(s, 0xd8));
+    return 1;
+}
+/* the point in world (FUN_1800698a0 l.70753-70768, get_drill_depth l.74455-74461): a bolt circle / grid point's view_to_world */
+static int rv_world_pt(W *w, const uint8_t *tp, double out[3]) {
+    double p[3] = { D(tp, 0x98), D(tp, 0xa0), D(tp, 0xa8) }; int bv;
+    int b = rv_bolt_view(w, tp, &bv);
+    if (b < 0) return -1;
+    if (b) rv_v2w(w, p, bv, out); else memcpy(out, p, sizeof p);
+    return 0;
+}
+/* get_drill_direction(op, tool view, tp_point, &view) - the rotary branch (op[0x958], opcode != 0x37, type != 1; GetProdEnableBits 0,
+   no MCExtensions machine): 0 ok, -1 refused (ERR) */
+static int rv_direction(W *w, uint8_t *op, int tv, const uint8_t *tp, int *view, char *err, size_t errn) {
+    double a[3] = { D(op, 0x978) - D(op, 0x960), D(op, 0x980) - D(op, 0x968), D(op, 0x988) - D(op, 0x970) };
+    rv_norm(a);
+    int cls = rv_axis_class(w, I16(op, 0x6d2), tv, a);
+    *view = 1;
+    /* FUN_18007a550: the source entity by tp +0xd0 (get_ent_from_eptr); its idn +0x34 != tp +0xc8 or not found -> fill_in_ent_idn */
+    int64_t e; memcpy(&e, tp + 0xd0, 8);
+    if (!e) return 0;                                             /* found 0: view 1 */
+    const uint8_t *s = ent_by_eptr(w->P, e);
+    /* fill_in_ent_idn(tp +0xc8, ..) @mccore 180033fc0 -> find_ent_idn(idn, ent, 0, &ok) @180033fd0 (decomp/ncidrill/core_fillidn.c): get_raw_ent
+       -> get_db_ent @1802c8450 (core_getdbent.c) from db_start with the mask 0x19058f and sel 1: the first DB entity (ours: the part's records
+       in file order, as loaded) whose type & 0x19058f, type != 0x4000, (u16 +4 & 1) == 1 and +0x34 == the idn; none: found 0 -> view 1 */
+    if (!s || I32(s, 0x34) != I32(tp, 0xc8)) {
+        s = NULL;
+        for (int i = 0; i < w->P->nent && !s; i++) {
+            const uint8_t *q = w->P->ent[i]; uint32_t t = (uint32_t)I32(q, 0);
+            if ((t & 0x19058f) && t != 0x4000 && (I16(q, 4) & 1) && I32(q, 0x34) == I32(tp, 0xc8)) s = q;
+        }
+        if (!s) return 0;
+    }
+    double M[9];
+    if (I32(s, 0) == 4 && I16(op, 0x95a) == 2) {                   /* an arc and type 2: the arc's view */
+        /* the arc's view as File > Open gives it: FUN_1802d3ad0 (decomp/mccore_dbread.c l.3555-3568) GetNewViewNo(+0xc8), not a valid number -> 1 */
+        int av = mp_session_views_gnv(w->V, I16(s, 0xc8));
+        if (av < 0) { snprintf(err, errn, "rotary drill: an arc view number the part gives two matrices (GetNewViewNo's FUN_1803e56c0 order: NOT DECODED)"); return -1; }
+        if (av < 1) av = 1;                                         /* 0: "unable to find new view" (ValidViewNumber(0) false) */
+        double n[9]; rv_m(w, av, n); const double *z = n + 6;
+        if (4e-07 < fabs(rv_dot(a, z)) || cls == 3) { *view = av; return 0; }
+        if (cls < 2) {
+            M[0] = a[0]; M[1] = a[1]; M[2] = a[2];
+            M[3] = z[1] * a[2] - z[2] * a[1]; M[4] = z[2] * a[0] - z[0] * a[2]; M[5] = z[0] * a[1] - z[1] * a[0];
+            rv_norm(M + 3);
+        } else {
+            M[3] = a[0]; M[4] = a[1]; M[5] = a[2];
+            M[0] = z[2] * a[1] - z[1] * a[2]; M[1] = z[0] * a[2] - z[2] * a[0]; M[2] = z[1] * a[0] - z[0] * a[1];
+            rv_norm(M);
+        }
+        M[6] = z[0]; M[7] = z[1]; M[8] = z[2];
+        *view = mp_session_views_find(w->V, M);
+        double p[3] = { D(tp, 0x98) - D(op, 0x720), D(tp, 0xa0) - D(op, 0x728), D(tp, 0xa8) - D(op, 0x730) }, q[3];
+        rv_w2v(w, p, *view, q);
+        if (0.0 <= q[2]) return 0;
+        /* operator*(ret, M, diag(1, -1, -1)) = diag . M, summed as SysTypes does */
+        static const double Dg[9] = { 1, 0, 0, 0, -1, 0, 0, 0, -1 };
+        double R[9];
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { double x = 0.0; for (int k = 0; k < 3; k++) x += M[3 * k + j] * Dg[3 * i + k]; R[3 * i + j] = x; }
+        memcpy(M, R, sizeof M);
+    } else {                                                      /* the direction from the axis to the point */
+        double p[3] = { D(tp, 0x98), D(tp, 0xa0), D(tp, 0xa8) }, v[3], o[3], r[3];
+        int wv = I16(op, 0x6d2);
+        rv_w2v(w, p, wv, v);
+        double org[3] = { D(op, 0x720), D(op, 0x728), D(op, 0x730) };
+        rv_w2v(w, org, wv, o);                                    /* RemoveWCSOriginFromPt3D(v, op_view +0x6d0) */
+        v[0] = v[0] - o[0]; v[1] = v[1] - o[1]; v[2] = v[2] - o[2];
+        int ax = I16(op, 0x95c);
+        if (ax == 1) v[0] = 0.0; else if (ax == 2) v[1] = 0.0; else v[2] = 0.0;
+        rv_v2w(w, v, wv, r);
+        double l = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        if (l == 0.0) r[0] = r[1] = r[2] = 0.0; else { r[0] = r[0] / l; r[1] = r[1] / l; r[2] = r[2] / l; }
+        if (sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) < DTOL || cls == 3) { *view = I16(op, 0x572); return 0; }
+        if (cls < 2) {
+            M[0] = a[0]; M[1] = a[1]; M[2] = a[2];
+            M[3] = a[2] * r[1] - a[1] * r[2]; M[4] = a[0] * r[2] - a[2] * r[0]; M[5] = a[1] * r[0] - a[0] * r[1];
+            rv_norm(M + 3);
+        } else if (cls == 2) {
+            M[3] = a[0]; M[4] = a[1]; M[5] = a[2];
+            M[0] = a[1] * r[2] - a[2] * r[1]; M[1] = a[2] * r[0] - a[0] * r[2]; M[2] = a[0] * r[1] - a[1] * r[0];
+            rv_norm(M);
+        } else return 0;
+        M[6] = r[0]; M[7] = r[1]; M[8] = r[2];
+    }
+    *view = mp_session_views_find(w->V, M);
+    return 0;
+}
+static int drill_section_rot(W *w, const uint8_t **tps, int ntp, const int *use, char *err, size_t errn) {
+    uint8_t *op = malloc(w->opn); memcpy(op, w->op, w->opn);
+    const uint8_t *op0 = w->op; w->op = op;
+    w->V = rv_views(w->o->f);
+    /* FUN_1802a9560 at File > Open: the op's view numbers by FindByOldViewNo (as nci_ascii.c home_pos) */
+    static const int vo[3] = { 0x572, 0x622, 0x6d2 };
+    for (int k = 0; k < 3; k++) W16(op, vo[k], (int16_t)mp_session_views_old(w->V, I16(op, vo[k])));
+    int ok = 0;
+    const int tv = I16(op, 0x572);                                /* local_2b20 = GetOperationViewNo(op_view +0x570) */
+    uint8_t n1018[0xa8]; memset(n1018, 0, sizeof n1018); W32(n1018, 4, w->opid); W16(n1018, 0x1a, ob(w, 0x1299) != 0); W16(n1018, 0x1c, -1);   /* set_n1018 */
+    const int sub = ob(w, 0x1298) != 0; int c65 = 0;              /* local_2bbc, local_2bbd */
+    int16_t last = -1;                                            /* local_2b80 */
+    for (int i = 0; i < ntp; i++) if (I16(tps[i], 0x90) == 1) last++;
+    int n = 0, view = 1, pview = 1, sofw = 0, up = 0, down = 0;   /* local_2ba8, local_2bc4, local_2bba, local_2bb1, local_2bbe, local_2bb3 */
+    double cur[3] = { 0, 0, 0 }, prv[3] = { 0, 0, 0 }, q[3] = { 0, 0, 0 }, qq[3], pp[3];   /* local_2b70, local_2ae0, local_2ba0, local_2af8, local_2ab8 */
+    double H = 0, A = 0, C = 0, R = 0, top = 0, pz = 0, depth = 0;   /* dVar8, dVar9, dVar2, dVar6, dVar7, dVar3, local_2ac8 */
+    for (int i = 0; i < ntp; i++) {
+        const uint8_t *tp = tps[i];
+        if (!use[i]) continue;
+        n++;
+        const int cann = tp[0xed] != 0;
+        memcpy(prv, cur, sizeof prv); pview = view;
+        if (rv_direction(w, op, tv, tp, &view, err, errn) < 0) goto out;
+        if (n == 1) rv_set_views(w, op, view);
+        double wp[3];
+        if (rv_world_pt(w, tp, wp) < 0) { snprintf(err, errn, "rotary drill: a bolt circle / grid view the session renumbers (not decoded for tp records)"); goto out; }
+        double d[3] = { wp[0] - D(op, 0x5c0), wp[1] - D(op, 0x5c8), wp[2] - D(op, 0x5d0) };
+        rv_w2v(w, d, view, cur);
+        pz = cur[2];
+        top = D(op, 0x280); if (d_unset(top, -1e38)) top = 0;
+        if (op[0x288]) top = top + pz;
+        R = d_ovr(D(tp, 0x148), D(op, 0x128)); if (op[0x130]) R = R + top;
+        C = R;
+        if (op[0x111]) { C = d_ovr(D(tp, 0x140), D(op, 0x108)); if (op[0x110]) C = C + top; }
+        /* get_drill_depth(op, tp_entity, view, top, &depth) */
+        if (d_unset(D(tp, 0xe0), 1e38)) {
+            double g[3], gv[3];
+            if (rv_world_pt(w, tp, g) < 0) { snprintf(err, errn, "rotary drill: a bolt circle / grid view the session renumbers"); goto out; }
+            double e[3] = { g[0] - D(op, 0x5c0), g[1] - D(op, 0x5c8), g[2] - D(op, 0x5d0) };
+            rv_w2v(w, e, view, gv);
+            depth = D(op, 0x138);
+            if (op[0x140]) depth = depth + gv[2];
+            double c = 0.0;
+            if (op[0x1200]) {
+                int16_t tt = I16(op, 0x2e4);
+                c = !tool_is_drill(tt) || (uint16_t)(tt - 6) < 3 ? D(op, 0x11f8) : tip_length(D(op, 0x2e8), D(op, 0x300)) + D(op, 0x11f8);
+            }
+            depth = depth - c;
+        } else depth = D(tp, 0xe0);
+        cur[2] = depth;
+        A = D(tp, 0xd8);
+        if (d_unset(D(tp, 0xd8), -1e38)) { A = R; if (op[0x111] && (!op[0x2b1] || n == 1)) A = C; }
+        int newc;
+        if (n == 1) { newc = 1; pview = view; memcpy(prv, cur, sizeof prv); H = A; }
+        else {
+            up = down = 0;
+            if (!dne(H, A)) {
+                if (sub && tp[0x92]) newc = 1;
+                else if (!op[0x958] || I16(op, 0x95a) != 2) newc = 0;
+                else {                                            /* type 2: a new cycle when the tool axis turns (l.70847-70907) */
+                    double ax[3] = { D(op, 0x978) - D(op, 0x960), D(op, 0x980) - D(op, 0x968), D(op, 0x988) - D(op, 0x970) }, mc[9], mp[9];
+                    rv_m(w, view, mc); rv_m(w, pview, mp);
+                    double dc = fabs(rv_dot(ax, mc + 6));
+                    if (4e-07 <= dc) {
+                        newc = 1;
+                        if (0.9999996 < dc && 0.9999996 < fabs(rv_dot(ax, mp + 6))) newc = rv_dot(mc + 6, mp + 6) <= 0.9999996;
+                    } else newc = 4e-07 <= fabs(rv_dot(ax, mp + 6));
+                }
+            } else if (H <= A) { up = 1; newc = 1; }
+            else { down = 1; newc = 1; }
+        }
+        if (newc) {                                               /* LAB_18006a2ce */
+            if (!sofw) {
+                sofw = 1;
+                q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
+                rv_d2o(w, op, q, view, qq); sof(w, qq);
+                H = A;
+                if (!dne(C, A)) {
+                    H = C;
+                    if ((!op[0x111] || (op[0x2b1] && I32(op, 0x88) != 1)) && dne(R, C)) {
+                        q[2] = R; rv_d2o(w, op, q, view, qq); wr_rapid(w, qq); H = R;
+                    }
+                }
+            }
+            if (n > 1) {
+                if (c65) { c65 = 0; if (sub) wr_1019(w, n1018); }
+                wr_80(w);
+                if (!up) {
+                    q[0] = cur[0]; q[1] = cur[1];
+                    if (!down) {
+                        q[2] = A; H = A;
+                        if (view != pview) { rv_set_views(w, op, view); sof(w, q); }
+                    } else {
+                        q[2] = H;
+                        if (view == pview) wr_rapid(w, q); else { rv_set_views(w, op, view); sof(w, q); }
+                        q[2] = A; wr_rapid(w, q); H = A;
+                    }
+                } else {
+                    q[0] = prv[0]; q[1] = prv[1]; q[2] = A;
+                    if (view == pview) { wr_rapid(w, q); H = A; }
+                    else { rv_set_views(w, op, pview); sof(w, q); }
+                    q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
+                    if (view == pview) wr_rapid(w, q); else { rv_set_views(w, op, view); sof(w, q); }
+                    H = A;
+                }
+            }
+            if (cann) wr_1025_pt(w, tp);
+            wr_81(w, tp, cur, q, H, R, top, pz, 0.0);
+            if (sub && !c65) { W16(n1018, 0xc, I16(n1018, 0xc) + 1); wr_1018(w, n1018); c65 = 1; }
+        } else {                                                  /* LAB_18006a309: the next point of the cycle */
+            if (cann) wr_1025_pt(w, tp);
+            int16_t lastf = last <= (int16_t)i ? (int16_t)-0x7ffe : 0;
+            q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
+            rv_d2o(w, op, q, view, qq); rv_d2o(w, op, cur, view, pp);
+            wr_100(w, tp, pp, qq, A, R, pz, lastf, top, 0.0);
+            H = A;
+        }
+    }
+    if (c65 && sub) wr_1019(w, n1018);                            /* l.71377-71392 */
+    if (n > 0) {                                                  /* l.71393-71540 */
+        wr_80(w);
+        if ((!op[0x111] || !op[0x2b1]) && !up) {
+            if (op[0x292] && view != pview) {
+                rv_set_views(w, op, view);
+                double p2[3] = { cur[0], cur[1], H }, p3[3];
+                sof(w, p2);
+                rv_d2o(w, op, p2, view, p3); wr_rapid(w, p3);
+            }
+        } else {
+            q[0] = cur[0]; q[1] = cur[1]; q[2] = C;
+            rv_d2o(w, op, q, view, qq);
+            if (op[0x111] && op[0x2b1] && A < C) {
+                if (view == pview) { wr_rapid(w, qq); H = C; }
+                else {
+                    rv_set_views(w, op, view);
+                    double p2[3] = { cur[0], cur[1], H }, p3[3];
+                    sof(w, p2);
+                    if (op[0x292]) wr_rapid(w, p2);
+                    rv_d2o(w, op, q, view, p3); wr_rapid(w, p3);
+                }
+            }
+            if (up && dne(H, A)) {
+                q[0] = cur[0]; q[1] = cur[1]; q[2] = A;
+                rv_d2o(w, op, q, view, qq); wr_rapid(w, qq);
+            }
+        }
+    }
+    ok = 1;
+out:
+    w->op = op0; w->V = NULL; free(op);
+    return ok;
 }
 static int bd_teq(double a, double b, double t, int metric) {       /* FUN_18019d610: t < 1e-4 -> 1e-4 inch / 0.002 mm; |a - b| < t */
     if (t < 0.0001) t = metric ? 0.002 : 0.0001;
@@ -1212,12 +1843,12 @@ static int blockdrill_section(W *w, char *err, size_t errn) {
         for (uint32_t off = 0; off + 4 <= w->o->tpn; ) {
             uint32_t n = (uint32_t)I32(w->o->tp, (int)off); if (!n || off + 4 + n > w->o->tpn) break;
             const uint8_t *e = w->o->tp + off + 4;
-            if (n >= 0x388 && I32(e, 0) == 0x4000 && I32(e, 0x2c) == 2 && I32(e, 0x68) == w->opid) { tps = realloc(tps, sizeof *tps * (size_t)(ntp + 1)); tps[ntp++] = e; }
+            if (n >= 0x388 && I32(e, 0) == 0x4000 && I32(e, 0x2c) == 2 && I32(e, 0x68) == w->opid) { tp_push(&tps, &ntp, e, n); }
             off += 4 + n;
         }
     } else for (int i = 0; i < w->P->npr; i++) {
         const PRec *q = &w->P->pr[i];
-        if (q->n >= 0x388 && q->sub == 2 && I32(q->r, 0x68) == w->opid) { tps = realloc(tps, sizeof *tps * (size_t)(ntp + 1)); tps[ntp++] = q->r; }
+        if (q->n >= 0x388 && q->sub == 2 && I32(q->r, 0x68) == w->opid) { tp_push(&tps, &ntp, q->r, q->n); }
     }
     /* l.373-417: a tp whose entity no head spindle drills is deleted from the op (delete_ent_assoc); full circles (A_ID 4) of a spindle's
        diameter (FUN_18019d610 with the head's tolerance), op +0x53c == the tool's +0x25c, active (+0x43c), the tool's +0x440 the arc's
@@ -1359,10 +1990,10 @@ static int blockdrill_section(W *w, char *err, size_t errn) {
         }
     }
     bd_free(blk, nb);
-    free(tps); free(pts); free(H);
+    tps_free(tps, ntp); free(pts); free(H);
     return 1;
 refuse:
-    free(tps); free(pts); free(H);
+    tps_free(tps, ntp); free(pts); free(H);
     return 0;
 }
 
@@ -1475,6 +2106,7 @@ int nciw_section(const NciwPart *P, const NciwOp *o, const Move *m, int nm, Nciw
         if (q->cc == 140 || q->stopcc) { uint8_t z[NB]; rec0(w, z, 0x3ec); W32(z, 8, w->opid); put(w, z); }
     }
 eos:                                                                /* bnci_wr_eos @180092820 */
+    if (!op_is_multiax(w->opcode)) wr_refpt(w, 0);                  /* FUN_180096820(op, 0), the retract reference point, before bnci_wr_eos (mccore_filter.c l.3539-3546) */
     st->eos_off = (long)out->n;
     memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
     W32(r, 0x1c, nciw_eos_time());                              /* _time32 */
@@ -1520,6 +2152,7 @@ int nciw_probe_section(const NciwPart *P, const NciwOp *o, const NciwPt *m, int 
             put(w, r);
         }
     }
+    if (!op_is_multiax(w->opcode)) wr_refpt(w, 0);                  /* FUN_180096820(op, 0), the retract reference point, before bnci_wr_eos (mccore_filter.c l.3539-3546) */
     st->eos_off = (long)out->n;                                     /* bnci_wr_eos @180092820 */
     memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
     W32(r, 0x1c, nciw_eos_time());
@@ -1539,6 +2172,7 @@ int nciw_manual_section(const NciwPart *P, const NciwOp *o, const char *lines, N
     int g = oh(w, 0x14b8) == 0x3ee ? 0x3ee : 0x3ed;
     sos(w);
     while (*lines) { const char *e = strchr(lines, '\n'); size_t n = e ? (size_t)(e - lines) : strlen(lines); wr_1005(w, g, (const uint8_t *)lines, n); lines += n + (e != NULL); }
+    if (!op_is_multiax(w->opcode)) wr_refpt(w, 0);                  /* FUN_180096820(op, 0), the retract reference point, before bnci_wr_eos (mccore_filter.c l.3539-3546) */
     st->eos_off = (long)out->n;
     memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
     W32(r, 0x1c, nciw_eos_time());
@@ -1592,12 +2226,261 @@ int nciw_misc_section(const NciwPart *P, const NciwOp *o, int sofk, const double
     if (sofk == NCIW_SOF_LMISC) wr_1025(w);
     wr_l1020(w, setup, mat);
     for (int k = 0; k < nrecs; k++) { memcpy(r, recs + (size_t)k * NB, NB); put(w, r); }
+    if (!op_is_multiax(w->opcode)) wr_refpt(w, 0);                  /* FUN_180096820(op, 0), the retract reference point, before bnci_wr_eos (mccore_filter.c l.3539-3546) */
     st->eos_off = (long)out->n;                                     /* bnci_wr_eos @180092820 */
     memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
     W32(r, 0x1c, nciw_eos_time());
     put(w, r);
     return 1;
 }
+/* ------------------------------------------------------------------------------------------------ the lathe section start (POST-LNCI) */
+/* CLNciFmt::lwr_sof_opcode 0x1800c0960 (formats/lathe_nci_records.md 3.1): 1011 1012 1013 1014 1016 1017 1025 1027 1020, the tool records
+   (WriteLToolInfoToNci), bnci_wr_views, 20800, 1002 - each lathe writer of decomp/nciw/core_lathe_wr.c */
+static void wr_l1011(W *w, const NciwLathe *L) {                    /* bnci_wr_l1011 0x180093300 */
+    uint8_t r[NB]; rec0(w, r, 0x3f3); r[0xc] = 1; W32(r, 8, w->opid);
+    if (ob(w, 0x780)) ocp(w, r, 0x18, 0x7b0, 80);
+    else for (int i = 0; i < 10; i++) WD(r, 0x18 + 8 * i, L->misc_real ? L->misc_real(L->misc_page, i + 12) : 0);   /* InitToPostText 12-21 */
+    put(w, r);
+}
+static void wr_l1012(W *w, const NciwLathe *L) {                    /* bnci_wr_l1012 0x180093490 */
+    uint8_t r[NB]; rec0(w, r, 0x3f4); r[0xc] = 1; W32(r, 8, w->opid);
+    if (ob(w, 0x780)) ocp(w, r, 0x18, 0x784, 40);
+    else for (int i = 0; i < 10; i++) W32(r, 0x18 + 4 * i, L->misc_int ? (int32_t)L->misc_int(L->misc_page, i + 1) : 0);   /* InitToPostText 1-10 */
+    put(w, r);
+}
+static void wr_l1013(W *w, int opc) {                               /* bnci_wr_l1013 0x180093600 (op +4 := OPC around it: lwr_sof_opcode's param_3) */
+    uint8_t r[NB]; rec0(w, r, 0x3f5); r[0xc] = 1;
+    W16(r, 0x18, cc_control_gcode(oh(w, 0x568), ob(w, 0x56a)));
+    ocp(w, r, 0x20, 0x4c0, 8);
+    char t[0x106]; size_t n = 0; while (n < 0x104 && ob(w, 0x336 + (int)n)) { t[n] = (char)ob(w, 0x336 + (int)n); n++; } t[n] = 0;   /* "" -> DAT_180d00db4 */
+    mbcpy(r + 0x52, t, 0x103);
+    int v = oh(w, 0x572);
+    double org[3] = { od(w, 0x5c0), od(w, 0x5c8), od(w, 0x5d0) }, ov[3]; world_to_view(w, v, org, ov, 0x578);
+    WD(r, 0x38, ov[0]); WD(r, 0x40, ov[1]); WD(r, 0x48, ov[2]);
+    W16(r, 0x32, (int16_t)v);
+    W16(r, 0x50, fn_a1ea0(opc));                                    /* FUN_1800a1ea0(op +4 = the dispatch opcode) */
+    W32(r, 0x158, w->opid);
+    put(w, r);
+}
+static void wr_l1014(W *w, int gcode) {                             /* bnci_wr_l1014 0x1800937a0 (mcViews[op +0x572]) / l1017 0x180093bd0 (mcViews[1]) */
+    uint8_t r[NB]; rec0(w, r, gcode); r[0xc] = 1; W32(r, 8, w->opid);
+    if (gcode == 0x3f6) ocp(w, r, 0x18, 0x578, 72);                 /* ours: the op's Tplane matrix for view op +0x572 */
+    else { static const double I3[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; for (int k = 0; k < 9; k++) WD(r, 0x18 + 8 * k, I3[k]); }
+    put(w, r);
+}
+static void wr_l1025(W *w) {                                        /* bnci_wr_l1025 0x1800941e0(op, op[0xae8], op +0xaea) */
+    uint8_t r[NB]; rec0(w, r, 0x401); r[0xc] = 1; W32(r, 8, w->opid);
+    if (ob(w, 0xae8)) ocp(w, r, 0x18, 0xaea, 40);
+    put(w, r);
+}
+static void wr_l20800(W *w) {                                       /* bnci_wr_l20800 0x180094700: +0x18 = 0 */
+    uint8_t r[NB]; rec0(w, r, 20800); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 8, w->opid);
+    put(w, r);
+}
+static void wr_l1002(W *w, const double first[3], const double home[3], double ss, int16_t dir) {   /* bnci_wr_l1002 0x180092d60 */
+    uint8_t r[NB]; rec0(w, r, 0x3ea); r[0xc] = 1;
+    W32(r, 0x18, oi(w, 0xf8)); W32(r, 0x1c, oi(w, 0xfc)); W32(r, 0x20, oi(w, 0x100)); W32(r, 0x24, oi(w, 0x2e0)); W32(r, 0x28, oi(w, 0x30c));
+    WD(r, 0x30, oi(w, 0x548) < 1 ? 5000.0 : (double)oi(w, 0x548));
+    W16(r, 0x38, oh(w, 0x4b8)); W32(r, 0x40, (int32_t)ss); ocp(w, r, 0x48, 0x310, 8); W16(r, 0x50, oh(w, 0x330));
+    WD(r, 0x58, first[0]); WD(r, 0x60, first[1]); WD(r, 0x68, first[2]);
+    WD(r, 0x70, home[0]); WD(r, 0x78, home[1]); WD(r, 0x80, home[2]);   /* CLNciFmt::get_lhome_pos_nci 0x1800bf4d0: the caller's */
+    W16(r, 0x88, dir);
+    put(w, r);
+}
+/* lwr_sof_opcode's records (decomp/mclathe_all.c l.132769: 1011 1012 1013 (op +4 := OPC) 1014 1016 1017 1025 1027 1020, WriteLToolInfoToNci,
+   bnci_wr_views, code_ss, 20800, fmt +0x2938 := GetPosition, 1002 with FIRST); returns the 1002's offset in the section (add_rapid_to_tool_change
+   rewrites its +0x58 .. from the next move) */
+static long lsof_body(W *w, const NciwLathe *L, int opc, const double first[3]) {
+    uint8_t r[NB];
+    wr_l1011(w, L); wr_l1012(w, L); wr_l1013(w, opc); wr_l1014(w, 0x3f6); wr_l1016(w, w->o->metric); wr_l1014(w, 0x3f9);
+    wr_l1025(w); wr_1027(w); wr_l1020(w, L->setup, L->mat);
+    for (int k = 0; k < L->ntool; k++) { memcpy(r, L->tool + (size_t)k * NB, NB); put(w, r); }
+    wr_views(w);
+    /* code_ss 0x1800bf030(op +0x328 rpm, op[0x32d] css): ss = |rpm|, negative for CSS; dir = the sign of rpm */
+    int32_t rpm = oi(w, 0x328); double ss = rpm < 0 ? -(double)rpm : (double)rpm; if (ob(w, 0x32d)) ss = -ss;
+    int16_t dir = rpm < 0 ? -1 : rpm > 0 ? 1 : 0;
+    wr_l20800(w);
+    long at = (long)w->out->n;
+    wr_l1002(w, first, L->home, ss, dir);
+    return at;
+}
+int nciw_lathe_sof(const NciwPart *P, const NciwOp *o, const NciwLathe *L, NciwBuf *out, NciwStats *st, char *err, size_t errn) {
+    W ww, *w = &ww; w_init(w, P, o, out, st);
+    if (!w->op || w->opn < 0x1588) { snprintf(err, errn, "no operation record"); return 0; }
+    sos(w);
+    lsof_body(w, L, w->opcode, L->first);
+    return 1;
+}
+
+/* the lathe section's moves and its end (POST-LNCI 3). M in the NCI frame of a lathe op computed here (CamOp.lrec: p.x = lathe Z, p.y = lathe X,
+   lathe_rapid.c lr_plane); each move one record (formats/lathe_nci_records.md 2.1): bnci_wr_llin 0x180094fb0 - 0 / 1, +0x18 the cutter comp
+   argument, +0x20 / +0x28 / +0x30 XY_to_lathe (X, 0, Z), +0x38 feed, +0x40 the flag word; bnci_wr_larc 0x180094ce0 - 2 CW / 3 CCW, +0x18 the plane
+   code 2, +0x1a the comp argument, +0x20 / +0x28 / +0x30 the end (X, Z, -Y), +0x38 / +0x40 the centre (X, Z), +0x50 feed, +0x58 the flag word.
+   Then -3 bnci_wr_eos @180092820. The other records the engines write between the moves (Move carries none of them: canned 1025 / 4 / 1009,
+   200 / 201, 81 / 82, the canned rough's records) are refused */
+/* XY_to_lathe 0x1800ee0e0 (mcmachinedef; flag false) = wcs_to_lathe 0x1800ee4d0: out = world_to_view(view_to_world(p, A) - B.origin, B), p lifted
+   to z0 = world_to_view(A.origin, A).z (A = op +0x6d0, B = the tool plane op +0x570). Its Y (record +0x28; an arc's +0x30 = -Y, wr_arc_move) is
+   0 for a lathe plane, but its SIGN is IEEE's: world_to_view 0x180341b30 sums (m[3] w.x + m[4] w.y) + m[5] w.z (view_to_world 0x180341520 the
+   identity for A < 2), so 0 * a negative coordinate gives -0 (TUTORIAL op 2, tool plane 13 = rows (0,-1,0)(0,0,-1)(1,0,0): Y = -0 exactly where
+   Z < 0). Here w is rebuilt from the record's X / Z (the rows of a lathe tool plane are signed unit vectors, so exactly) and w.z = z0 - B.origin.z.
+   Returns 0 when the planes are not of that form (Y then +0, as before) */
+typedef struct { int ok; double m[9]; int c0, c2; double s0, s2, wz; } LathY;
+static void lathy_init(W *w, LathY *L) {
+    memset(L, 0, sizeof *L);
+    int va = oh(w, 0x6d2), vb = oh(w, 0x572);
+    if (va >= 2) return;                                             /* view_to_world of a view >= 2: not needed by the corpus [ND] */
+    if (vb < 2) { double I[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; memcpy(L->m, I, sizeof I); }
+    else if (!mcam_std_view(vb, L->m)) for (int k = 0; k < 9; k++) L->m[k] = od(w, 0x578 + 8 * k);
+    double ao[3] = { od(w, 0x720), od(w, 0x728), od(w, 0x730) }, az[3];
+    world_to_view(w, va, ao, az, 0x6d8);
+    L->wz = az[2] - od(w, 0x5d0);
+    L->c0 = L->c2 = -1;
+    for (int c = 0; c < 3; c++) { if (fabs(L->m[c]) == 1) { L->c0 = c; L->s0 = L->m[c]; } if (fabs(L->m[6 + c]) == 1) { L->c2 = c; L->s2 = L->m[6 + c]; } }
+    if (L->c0 < 0 || L->c2 < 0 || L->c0 == 2 || L->c2 == 2 || L->c0 == L->c2 || fabs(L->m[5]) != 1) return;
+    for (int c = 0; c < 3; c++) { if (c != L->c0 && L->m[c] != 0) return; if (c != L->c2 && L->m[6 + c] != 0) return; if (c != 2 && L->m[3 + c] != 0) return; }
+    L->ok = 1;
+}
+static double lathy(const LathY *L, double X, double Z) {
+    if (!L->ok) return 0.0;
+    double v[3]; v[2] = L->wz;
+    v[L->c0] = X == 0 ? 0.0 : L->s0 * X; v[L->c2] = Z == 0 ? 0.0 : L->s2 * Z;   /* (a zero of w: +0, x - x in round to nearest) */
+    return L->m[3] * v[0] + L->m[4] * v[1] + L->m[5] * v[2];
+}
+static void wr_lmove(W *w, const Move *mv, double rapid_feed, int16_t ctf, const LathY *L) {
+    uint8_t r[NB];
+    if (!mv->arc) {
+        rec0(w, r, mv->rapid ? 0 : 1); r[0xc] = 1;
+        W16(r, 0x18, (int16_t)mv->cc);
+        double fd = mv->rapid && mv->feed == 0.0 ? rapid_feed : mv->feed;   /* gr_lin_move 0x1800bf810: gcode 0 and feed 0 -> RapidFeedrate(op) */
+        WD(r, 0x20, mv->p.y); WD(r, 0x28, lathy(L, mv->p.y, mv->p.x)); WD(r, 0x30, mv->p.x); WD(r, 0x38, fd); W16(r, 0x40, ctf);
+    } else {
+        rec0(w, r, mv->cw ? 2 : 3); r[0xc] = 1;
+        W16(r, 0x18, 2); W16(r, 0x1a, (int16_t)mv->cc);
+        WD(r, 0x20, mv->p.y); WD(r, 0x28, mv->p.x); WD(r, 0x30, -lathy(L, mv->p.y, mv->p.x)); WD(r, 0x38, mv->cy); WD(r, 0x40, mv->cx);
+        WD(r, 0x50, mv->feed); W16(r, 0x58, ctf);
+    }
+    put(w, r);
+}
+/* the op record as CLGrooveTp::finish_one_cut 0x180063f90 has it while it calls lwr_sof_opcode(op, machine, 0x3d, 1) (decomp/mclathe_all.c
+   l.71160-71192): op +0x30c := prm_groove_finish +0x20 in the cases of prm +0x24 (NOT PORTED: the engine refuses it), else op +0x30c; op[0x15d0]:
+   op +0x310 := op +0x15d8 (sign bit flipped when op[0x15e0] == 'R'), op[0x32e] := (op[0x15e0] == 'S'); op[0x15e1]: op +0x328 := op +0x15e4,
+   negated when the old op +0x328 < 0, op[0x32d] := op[0x15e8]. 0 = refused (ERR) */
+static int groove_finish_rec(const NciwOp *o, uint8_t *cp, char *err, size_t errn) {
+    memcpy(cp, o->rec, o->recn); uint8_t *O = cp + 0x68;
+    if (O[0x1430 + 0x24]) { snprintf(err, errn, "Lathe Groove finish block: the finish's second tool offset (prm +0x24) NOT PORTED"); return 0; }
+    if (O[0x15d0]) { double f = D(O, 0x15d8); if (O[0x15e0] == 'R') f = -f; memcpy(O + 0x310, &f, 8); O[0x32e] = O[0x15e0] == 'S'; }
+    if (O[0x15e1]) { int32_t r = I32(O, 0x15e4); if (I32(O, 0x328) < 0) r = -r; memcpy(O + 0x328, &r, 4); O[0x32d] = O[0x15e8]; }
+    return 1;
+}
+/* the offset of the section's last 1002 record (the one fmt +0x2938 points at), -1 none */
+static long last_1002(const NciwBuf *b) {
+    long at = -1;
+    for (size_t k = 0; k + 4 <= b->n;) { uint16_t u; memcpy(&u, b->b + k, 2); if (I16(b->b + k + 2, 0) == 0x3ea) at = (long)k; k += 2u + u; }
+    return at;
+}
+int nciw_lathe_moves(const NciwPart *P, const NciwOp *o, const NciwLathe *Lt, const Move *m, int nm, double rapid_feed, NciwBuf *out, NciwStats *st, char *err, size_t errn) {
+    W ww, *w = &ww; w_init(w, P, o, out, st);
+    if (!w->op || w->opn < 0x1588) { snprintf(err, errn, "no operation record"); return 0; }
+    for (int i = 0; i < nm; i++) {
+        if (m[i].rpm4 || m[i].stopcc || (m[i].dent && m[i].dent != 200 && m[i].dent != 81 && m[i].dent != -1)) { snprintf(err, errn, "move %d: a record other than a lathe move (rpm4 / stopcc / dent) NOT PORTED", i + 1); return 0; }
+        if (m[i].dent == 200 && (!Lt || !Lt->thr)) { snprintf(err, errn, "move %d: the thread cycle's values are missing", i + 1); return 0; }
+        if (m[i].dent == 81 && (!Lt || !Lt->drl_hz)) { snprintf(err, errn, "move %d: the drill cycle's hole Z is missing", i + 1); return 0; }
+        if (m[i].sof && (m[i].sof != 0x3d || w->opcode != 0x44)) { snprintf(err, errn, "move %d: a section-start block with opcode %d in an op %d NOT PORTED", i + 1, m[i].sof, w->opcode); return 0; }
+    }
+    /* FixClearanceCFlags (CTpLatheClearance 0x180209bf0) is run when the op is made, before any clearance pass: lathe_rapid.c
+       lathe_fix_clearance_cflags; the moves come here with its flags (cam2d.c lathe_start_end_rapids) */
+    LathY L; lathy_init(w, &L);
+    uint8_t r[NB];
+    long tc = last_1002(out);                                        /* fmt +0x2938, fmt +0x292e = 0x3ea: the 1002 the next move completes */
+    uint8_t *cp = NULL;
+    for (int i = 0; i < nm; i++) {
+        if (m[i].dent == -1) continue;                               /* wr_ldrill_cycle's Zc -> Zr and Zr -> depth lines: draw_llin_move only */
+        if (m[i].sof) {                                              /* a block inside the section (LfinMove.blk; lathe_groove.c finish_one_cut) */
+            if (!Lt) { snprintf(err, errn, "move %d: a section-start block without the section's start records", i + 1); free(cp); return 0; }
+            if (!cp) cp = malloc(o->recn);
+            if (!groove_finish_rec(o, cp, err, errn)) { free(cp); return 0; }
+            const uint8_t *op0 = w->op; w->op = cp + 0x68;
+            static const double z3[3] = { 0, 0, 0 };                 /* bnci_wr_l1002's first position (0, 0, 0) until add_rapid_to_tool_change */
+            tc = lsof_body(w, Lt, m[i].sof, z3);
+            w->op = op0;
+        }
+        int16_t ctf = (int16_t)m[i].ctf;
+        wr_lmove(w, &m[i], rapid_feed, ctf, &L);
+        if (tc >= 0) {                                               /* add_rapid_to_tool_change 0x1800be5e0 (gr_lin_move / wr_arc_move while fmt +0x292e
+                                                                        == 0x3ea): the 1002's +0x58 .. +0x68 := XY_to_lathe(the move's point) */
+            double v[3] = { m[i].p.y, lathy(&L, m[i].p.y, m[i].p.x), m[i].p.x };
+            memcpy(out->b + tc + 2 + 0x58, v, 24);
+            tc = -1;
+        }
+        if (m[i].dent == 200) {                                      /* CLNciFmt::wr_thread_cycle 0x1800c2c50 after its G0: bnci_wr_l200 0x1800943b0, bnci_wr_l201
+                                                                        0x180094520 (decomp/nciw/core_lathe_wr.c l.1374 / l.1452; +4 cur_op, +0xc 1) */
+            const double *t = Lt->thr;
+            rec0(w, r, 200); r[0xc] = 1;
+            W16(r, 0x18, (int16_t)t[0]); WD(r, 0x20, t[1]); WD(r, 0x28, t[2]); W16(r, 0x30, (int16_t)t[3]); WD(r, 0x38, t[4]); WD(r, 0x40, t[5]);
+            W16(r, 0x48, (int16_t)(int8_t)t[6]); W16(r, 0x4a, (int16_t)t[7]);
+            put(w, r);
+            rec0(w, r, 0xc9); r[0xc] = 1;
+            for (int k = 0; k < 10; k++) WD(r, 0x18 + 8 * k, t[8 + k]);
+            W16(r, 0x68, (int16_t)t[18]); r[0x6a] = (uint8_t)(int8_t)t[19]; WD(r, 0x70, t[20]);
+            put(w, r);
+        }
+        if (m[i].dent == 81) {                                       /* CLNciFmt::wr_ldrill_cycle 0x1800c2150 (decomp/mclathe_all.c l.133709) after its G0 to (Zc, X):
+                                                                        bnci_wr_l82(ent, ent +0x1280) then bnci_wr_l81(ent, (depth, X), (Zc, X), A, R) (formats/lathe_nci_records.md 2.4) */
+            /* the displayed lines after it (Move.dent -1): Zc -> Zr rapid, Zr -> depth feed; a zero-length one is not there */
+            int k = 0; while (i + 1 + k < nm && m[i + 1 + k].dent == -1 && k < 2) k++;
+            const uint8_t *O = w->op; double X = m[i].p.y, zc = m[i].p.x, zr = zc, dp = zc, hz = *Lt->drl_hz;
+            if (k == 2) { zr = m[i + 1].p.x; dp = m[i + 2].p.x; }
+            else if (k == 1 && m[i + 1].rapid) zr = dp = m[i + 1].p.x;
+            else if (k == 1) dp = m[i + 1].p.x;
+            rec0(w, r, 82); W32(r, 8, I32(o->rec, 0x34)); r[0xc] = 1;
+            if (O[0x1268]) memcpy(r + 0x18, O + 0x1218, 80);          /* the ten doubles only when ent[0x12d0] */
+            put(w, r);
+            /* A / R: |Zc| / |Zr|, the sign flipped when (v - hole Z) * (v - depth) <= -1e-12 (GetProdEnableBits() bit 8 clear: as measured) */
+            double A = fabs(zc), R = fabs(zr);
+            if ((zc - hz) * (zc - dp) <= -1e-12) A = -A;
+            if ((zr - hz) * (zr - dp) <= -1e-12) R = -R;
+            rec0(w, r, 81); r[0xc] = 1;
+            W16(r, 0x18, I16(O, 0x11c0)); WD(r, 0x20, X); WD(r, 0x28, 0.0); WD(r, 0x30, dp); WD(r, 0x38, D(O, 0x11e8)); WD(r, 0x40, D(O, 0x310));
+            for (int k = 0; k < 4; k++) WD(r, 0x48 + 8 * k, D(O, 0x11c8 + 8 * k));
+            WD(r, 0x68, A); WD(r, 0x70, R); WD(r, 0x80, D(O, 0x11f0)); WD(r, 0x88, X); WD(r, 0x90, 0.0); WD(r, 0x98, zc);
+            put(w, r);
+            i += k;
+        }
+    }
+    if (Lt && Lt->nprof > 0) {
+        /* CLatheToolpath::write_canned_profile 0x1801d12a0 (decomp/mclathe_all.c, after bnci_lcanrgh's SendLToolHome l.194547-194565):
+           set_hidden_toolpath(op, 1) 0x1800c0fc0 -> bnci_wr_1040 0x1800903b0 (fmt +0x292c was 0); the 999 record (+0x18 op id, +0x1c 0xc9, +0x1e
+           op[0x11b8]); op +4 := 0xc9 around lwr_sof_opcode(op, machine, 0xc9, 0) (the start chain, its 1002 completed by the next move:
+           add_rapid_to_tool_change); prev_nc_pt := 1e38; enter_contour's move to the start; get_previous_move, bnci_wr_l1018 0x180093d30
+           (+0x1c op id, +0x28 1), that move written again; the profile (vftable +0x30); exit_contour; bnci_wr_l1019 0x180093ea0 (the same
+           fields); AddCtourFlagsLathe (in CamOp.lcan's flags); set_hidden_toolpath(op, 0) -> bnci_wr_1041 0x1800904b0.
+           bnci_wr_1040 / 1041 (decomp/nciw/core_wr_1040.c): +4 / +8 op id, +0xc 0 */
+        const Move *pf = Lt->prof; int np = Lt->nprof;
+        if (np < 2 || !pf[0].rapid || !pf[1].rapid) { snprintf(err, errn, "the canned profile section does not start with its start point twice"); free(cp); return 0; }
+        rec0(w, r, 0x410); W32(r, 8, w->opid); put(w, r);
+        rec0(w, r, 999); W32(r, 0x18, w->opid); W16(r, 0x1c, 0xc9); W16(r, 0x1e, ob(w, 0x11b8)); put(w, r);
+        if (!cp) cp = malloc(o->recn);
+        memcpy(cp, o->rec, o->recn); W16(cp + 0x68, 4, 0xc9);
+        const uint8_t *op0 = w->op; int opc0 = w->opcode; w->op = cp + 0x68; w->opcode = 0xc9;
+        static const double z3[3] = { 0, 0, 0 };
+        tc = lsof_body(w, Lt, 0xc9, z3);
+        for (int i = 0; i < np; i++) {
+            wr_lmove(w, &pf[i], rapid_feed, (int16_t)pf[i].ctf, &L);
+            if (tc >= 0) { double v[3] = { pf[i].p.y, lathy(&L, pf[i].p.y, pf[i].p.x), pf[i].p.x }; memcpy(out->b + tc + 2 + 0x58, v, 24); tc = -1; }
+            if (i == 0) { rec0(w, r, 0x3fa); W32(r, 8, w->opid); r[0xc] = 1; W32(r, 0x1c, w->opid); W16(r, 0x28, 1); put(w, r); }
+        }
+        rec0(w, r, 0x3fb); W32(r, 8, w->opid); r[0xc] = 1; W32(r, 0x1c, w->opid); W16(r, 0x28, 1); put(w, r);
+        w->op = op0; w->opcode = opc0;
+        rec0(w, r, 0x411); W32(r, 8, w->opid); put(w, r);
+    }
+    free(cp);
+    st->eos_off = (long)out->n;                                     /* bnci_wr_eos @180092820 */
+    memset(r, 0, NB); W16(r, 0, -3); r[0xc] = (uint8_t)rec_flag(w->opcode); W32(r, 4, w->opid); W32(r, 0x18, w->opid);
+    W32(r, 0x1c, nciw_eos_time());
+    put(w, r);
+    return 1;
+}
+
 /* the material name of the machine group (the root of the op's group op +0x28c; OMgetOpMaterialName's body is not dumped - the stored
    misc ops (op +0x554 = 0) carry their machine group's material, cam_cli lmisc-nci) +0x11d0; NULL = none */
 const char *nciw_op_material(const NciwPart *P, const uint8_t *op) {
@@ -1642,6 +2525,29 @@ void nciw_view_free(NciwView *v) {
 static void keep_buf(NciwView *v, void *p) { v->bufs = realloc(v->bufs, sizeof *v->bufs * (size_t)(v->nbufs + 1)); v->bufs[v->nbufs++] = p; }
 int (*nciw_xform_fn)(McamFile *g, McamFile *vf, int index, uint8_t **out, size_t *outn, char *err, size_t errn);   /* cam_xformop.c xfop_from_view (set by core_ui
    cui_xformop.c: the command line tools make no Transform ops) */
+extern int mcam_post_image(const McamFile *F, const char *path, char *msg, size_t msgn) __attribute__((weak));
+#include "lathe_nciw.h"
+/* TMUI-6: the part's open finish FUN_1802d1b60 -> FUN_1802a8ce0 (decomp/mccore_dbread.c l.7096-7166) rewrote every stored op's +0x170
+   (record +0x1d8) whose folder is not its own machine group's NCI folder (GetRootGroup(op +0x28c) -> CCNCMachine::NCIPrefix(1)) in the
+   database (SetOperation(op, 0, 1)), so everything that reads op +0x170 after it - bnci_to_nci's NC file grouping (mp/nci_ascii.c,
+   [N] _mbsicmp(op +0x170)), AssignToolChanges, the post's 15107, InitOperation's copy into a new op - sees the rewritten name. Ours keeps
+   the part's records as read (the save writes them unchanged); the view carries the rewritten name (mcam_nci_rebase_fn = core_ui
+   cui_ncname.c ncn_rebase_stored: each op with its own machine group's folder; a new op's name is in that folder already). Without it a
+   stored op named in another machine's folder and a new op named in this host's were two NC files in one stream (the stored ops' 1003 /
+   end of program, then the new op without its start: stockplanes gp_mppost_refused) */
+static void nciw_view_rebase(NciwView *v) {
+    if (!mcam_nci_rebase_fn) return;
+    for (int i = 0; i < v->G.nops; i++) {
+        Op *o = &v->G.ops[i]; char nb[0x420];
+        if (!o->raw || o->raw_n < 0x5c0) continue;
+        int32_t g = (int32_t)(o->raw[0x5bc] | o->raw[0x5bd] << 8 | o->raw[0x5be] << 16 | (uint32_t)o->raw[0x5bf] << 24);   /* its machine group */
+        mcam_nci_rebase_fn((const char *)o->raw + 0x1d8, 0x104, g, nb, sizeof nb);
+        if (strnlen(nb, 0x104) >= 0x104 || !strncmp(nb, (const char *)o->raw + 0x1d8, 0x104)) continue;
+        uint8_t *c = malloc(o->raw_n); memcpy(c, o->raw, o->raw_n);
+        memset(c + 0x1d8, 0, 0x104); memcpy(c + 0x1d8, nb, strlen(nb));
+        keep_buf(v, c); o->raw = c;
+    }
+}
 int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v, char *err, size_t errn) {
     memset(v, 0, sizeof *v);
     v->G = *F;
@@ -1649,7 +2555,7 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
     int n = 0; CamOp **mine = malloc(sizeof *mine * (size_t)(ncamops + 1)); int *at = malloc(sizeof(int) * (size_t)(ncamops + 1));
     for (int i = 0; i < F->nops; i++) for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i) { mine[n] = camops[j]; at[n++] = i; }
     int nmade0 = 0; for (int i = 0; i < F->nops; i++) nmade0 += F->ops[i].made && F->ops[i].opcode == 4;
-    if (!n && !nmade0) { free(mine); free(at); return 1; }
+    if (!n && !nmade0) { free(mine); free(at); nciw_view_rebase(v); return 1; }
     uint8_t **rec = calloc((size_t)n, sizeof *rec), **tl = calloc((size_t)n, sizeof *tl); uint32_t *recn = calloc((size_t)n, 4), *tln = calloc((size_t)n, 4);
     uint8_t **tp = calloc((size_t)n, sizeof *tp); uint32_t *tpn = calloc((size_t)n, 4);   /* drill points (bnci_drill's tp list) */
     struct stat sb; const char *src = F->path[0] && stat(F->path, &sb) == 0 ? F->path : NULL;
@@ -1665,7 +2571,16 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
         free(r2); free(t2); free(rn2); free(tn2);
     }
     free(kv); free(kat);
+    /* the groups / planes the writers read: a new part, or machine groups made / changed here - the save's image without its ops
+       (mcam_post_image, as mcam_saveops.c does for the save's own sections) */
+    char pimg[600] = "";
+    if (mcam_post_image && (!src || (F->nmga || F->grp_dirty))) {
+        const char *td = getenv("TMPDIR"); char im[300];
+        snprintf(pimg, sizeof pimg, "%s/apprenticecam-nciv-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+        if (mcam_post_image(F, pimg, im, sizeof im)) src = pimg; else pimg[0] = 0;
+    }
     NciwPart *P = nciw_part_load(src);
+    if (pimg[0]) remove(pimg);
     long base = 0x40000000L;                                         /* ours: positions past any stored record */
     for (int k = 0; ok && k < n; k++) {
         CamOp *op = mine[k]; int i = at[k];
@@ -1679,7 +2594,7 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
         for (int q = 0; !t && q < n; q++) if (tl[q] && I32(tl[q], 0x2cc) == I32(rec[k], 0x5ac)) { t = tl[q]; tn = tln[q]; }
         /* op +0x170: InitOperation (mccore_ops.c l.1416-1430) copies the previous op's NC name (list_op_get_prev of the active
            machine) into a new op; ours: the op before it in the tree that has one; an edited Mastercam op keeps its own */
-        if (op->p.file_op_id <= 0) {
+        if (op->p.file_op_id <= 0 && !op->p.nci_name[0]) {   /* (a name init_operation_nci_path gave it: kept, core_ui cui_ncname.c) */
             char b[0x106];
             for (int q = i - 1; q >= 0; q--) {
                 const Op *po = &v->G.ops[q];
@@ -1687,12 +2602,22 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
             }
         }
         Move *m = malloc(sizeof(Move) * (size_t)op->nm); memcpy(m, op->m, sizeof(Move) * (size_t)op->nm);
-        if (!cam_op_top(&op->p)) for (int q = 0; q < op->nm; q++) {   /* world -> op coordinates (nc_post.c camop_events) */
+        int lathe = op_is_lathe((uint16_t)I16(rec[k], 0x6c)) && op->p.type != CAM_MANUAL;   /* its moves are in the NCI frame already (CamOp.lrec) */
+        if (!lathe && !cam_op_top(&op->p)) for (int q = 0; q < op->nm; q++) {   /* world -> op coordinates (nc_post.c camop_events) */
             double w[3] = { m[q].p.x, m[q].p.y, m[q].p.z }, c[3]; cam_plane_w2v(op->p.tplane, op->p.torg, w, c);
             m[q].p.x = c[0]; m[q].p.y = c[1]; m[q].p.z = c[2]; }
         NciwOp no = { rec[k], recn[k], t, tn, F, metric, base, tp[k], tpn[k] };
         NciwBuf sec = { 0 }; NciwStats st; memset(&st, 0, sizeof st); char e2[300] = "";
-        int r = op->p.type == CAM_MANUAL ? nciw_manual_section(P, &no, op->man_text, &sec, &st, e2, sizeof e2) : nciw_section(P, &no, m, op->nm, &sec, &st, e2, sizeof e2);
+        int r;
+        if (op->p.type == CAM_MANUAL) r = nciw_manual_section(P, &no, op->man_text, &sec, &st, e2, sizeof e2);
+        else if (lathe) {                                            /* POST-LNCI: CLNciFmt's section (lathe_nciw.c); the tool folder of 20112 with
+                                                                        Mastercam 2017's %MCAMDIR% */
+            McamFile *G = cam_lathe_part_now_op(F, op->lf_uid, I32(rec[k], 0x68));   /* the part as the engines saw it: a regenerated
+                                                                        stored lathe op is core_ui's own op in its place (Op.lf_raw / lf_id; lathe_misc.c
+                                                                        finds it by its id), this op under its id in this record */
+            r = lnciw_section(G, P, &no, m, op->nm, &LNCIW_EXTRA(op), LNCIW_MCAMDIR_2017, &sec, &st, e2, sizeof e2);
+            cam_lathe_part_free(G);
+        } else r = nciw_section(P, &no, m, op->nm, &sec, &st, e2, sizeof e2);
         free(m);
         if (!r) { free(sec.b); snprintf(err, errn, "operation %d (%s): %s", i + 1, cam_op_label(op), e2); ok = 0; break; }
         W32(rec[k], 0xe8, (int32_t)base); W32(rec[k], 0xec, (int32_t)(base + st.eos_off));   /* op +0x80 / +0x84 (bnci_wr_sos / _eos) */
@@ -1727,6 +2652,7 @@ int nciw_view(McamFile *F, CamOp **camops, int ncamops, int metric, NciwView *v,
     free(vrec);
     free(tp); free(tpn); free(rec); free(tl); free(recn); free(tln); free(mine); free(at); nciw_part_free(P);
     if (!ok) { if (!err[0]) snprintf(err, errn, "%s", msg); nciw_view_free(v); return 0; }
+    nciw_view_rebase(v);
     return 1;
 }
 

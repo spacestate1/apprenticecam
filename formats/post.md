@@ -202,10 +202,12 @@ starts at the centre with no line) and a G41 / G42 line not longer than the tool
 Reverse wear cut as computer, no codes (as before).
 
 ## Drill cycles: dwell, Tap, Bore #1 (op dialog batch 8, 2026-10-23; opt-in `MCAM_DRILL_CYCLES=1`)
-**Default:** G81 / G83 Q / G73 Q only; cycles 3-7 and custom are refused; since decisions batch dec1 (formats/user_decisions.md
-B8-2) a drill op **with a dwell** (NCI 81 +0x38 / record 0x1250 != 0) is **refused** with a message naming the switch (before: G81 /
-G83 / G73 written without the dwell). No user op has a dwell (postreg 0/16 unchanged). Every user drill
-op is cycle 0 with dwell 0, so the switch changes none of the user's programs either (postreg with the switch 0/16).
+**Default:** G81 / G83 Q / G73 Q, and since POST-G82 (user 2026-12-21) a Drill/Counterbore op **with a dwell** (NCI 81 +0x38 /
+record 0x1250 != 0; also a Peck Drill / Chip Break posted as plain drilling, POST-P0b) as `G99 G82 ... P<dwell> F..` (the switch's
+block below); cycles 3-7 and custom are refused. A Peck Drill / Chip Break op with a dwell is still refused without the switch (G83 /
+G73 have no P: the dwell would be dropped). Before POST-G82 (decisions batch dec1, B8-2) every drill op with a dwell was refused
+without the switch. No user op has a dwell (postreg 0/16 unchanged). Every user drill op is cycle 0 with dwell 0, so the switch
+changes none of the user's programs either (postreg with the switch 0/16).
 
 **With the switch** (the Generic Fanuc 3X Mill.pst drill blocks, l.1071-1247; the user's own .pst is not on disk, so these are the stock
 post's words in this post's format):
@@ -228,7 +230,7 @@ post's words in this post's format):
 - Refused even with the switch: Bore #2 (pbore2$ writes G86 without P - LinuxCNC refuses G86 without P), Fine Bore / Misc #1 (the post
   writes G76, LinuxCNC's G76 is a lathe threading cycle), Rigid Tapping / Misc #2 (M29 - not in LinuxCNC), custom cycles 8-19.
 - Dwell / bore / tap read from a stored NCI 81 record (+0x18 cycle, +0x38 dwell) as well as from ops made here (CamParams.drill_dwell).
-- The dialog: Dwell is live only with the switch; the cycle combo offers Tap / Bore #1 only with it.
+- The dialog: Dwell is live for Drill/Counterbore (and, with the switch, Bore #1); the cycle combo offers Tap / Bore #1 only with the switch.
 
 ## Arc filter: Mastercam's Line/Arc filter (op dialog batch 10, 2026-10-23; opt-in `MCAM_ARC_FILTER_PLANES=1`; `MCAM_ARC_FILTER=1` no longer needed, dec2)
 The Arc Filter / Tolerance page (mccoreres 10318) turns on Mastercam's Line/Arc filter (record 0x33a): after the engine, the op's

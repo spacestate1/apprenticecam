@@ -1,6 +1,7 @@
 /* cui_undo.c - undo / redo (Ctrl+Z / Ctrl+Y; keymap UndoEvent / RedoEvent): the URec records of geometry added /
    deleted / edited, operations added / deleted / edited (the hooks for the op records: camops in cui_doc.c) and solid
    features (feat_undo in cui_feat.c). Moved from viewer/mcamui.c. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,9 +18,10 @@ int *poly_stash; int npoly_stash;                    /* poly counts of entities 
 unsigned char *ent_hidden; int nent_hidden, any_hidden;
 
 static void stash_grow(void) { if (npoly_stash < F.npolys) { poly_stash = realloc(poly_stash, sizeof(int) * F.npolys); for (int i = npoly_stash; i < F.npolys; i++) poly_stash[i] = -1; npoly_stash = F.npolys; } }
+int ent_mark_hold;
 void ent_off(int i) {                                         /* delete (type 0) keeping what is needed to restore */
     Ent *en = &F.ents[i]; stash_grow();
-    sld_mark_ent(i);                                         /* delete_ent -> mc_op_delete_entity: the solids made here */
+    if (!ent_mark_hold) sld_mark_ent(i);                                        /* delete_ent -> mc_op_delete_entity: the solids made here */
     for (int k = 0; k < en->npoly; k++) { int pi = en->first_poly + k; if (pi < F.npolys) { if (F.polys[pi].count) poly_stash[pi] = F.polys[pi].count; F.polys[pi].count = 0; } }
     if (en->type == E_SURF && en->srf >= 0 && en->srf < F.nsurfs) { F.surfs[en->srf].off = 1; scene_surfs_update(0); }   /* not drawn / picked */
     if (en->type == E_MESH && en->msh >= 0 && en->msh < F.nmeshes) { F.meshes[en->msh].off = 1; scene_meshes_changed(); }
@@ -75,11 +77,57 @@ void mod_unblank(int i) {
    original's id (xform_swap_idn) and the references (tp_change_eptr re-points the ops' TP records; ours: the CamOp chains), and
    every op using it gets op +0x94 = 1 (no warning) */
 static int *mpair_o, *mpair_m, nmpair;
+/* the point ops' points on an entity that is rewritten (TYPE: its type; E: its geometry before): Mastercam's point records keep the entity's eptr,
+   the pick's type char (TP +0xb0) and its t (+0xb8), and the op's regeneration reads them again - bnci_threadmill tp_get_assoc_ent + tp_calc_pt,
+   the diameter 2 r of an arc picked at its centre ('C', ent +0xb0), decomp/mcmill_all.c l.385223-385236; Circle Mill FUN_180040830 and Helix
+   Bore FUN_180143390 the same (formats/drill_sort.md). Ours: a point made here holds no entity, so it is found on E by its pick (as the save's
+   mcam_hole_src / centre test, mcam_saveops.c) and moved to the same feature of N - centre (and diameter), point, end, midpoint or the same t.
+   1 = moved */
+static int hole_follow(Hole *h, int type, const Ent *e, const Ent *n) {
+    const double q = 1e-6; int kd = h->kind;
+    if (h->sld) return 0;
+    if (type == E_ARC && (!kd || kd == 'C')) {
+        if (fabs(e->c.x - h->x) >= q || fabs(e->c.y - h->y) >= q || fabs(e->c.z - h->z) >= q) return 0;
+        h->x = n->c.x; h->y = n->c.y; h->z = n->c.z; if (h->d > 0) h->d = 2 * n->r; return 1;
+    }
+    if (type == E_POINT && (!kd || kd == 'P')) {
+        if (fabs(e->a.x - h->x) >= q || fabs(e->a.y - h->y) >= q || fabs(e->a.z - h->z) >= q) return 0;
+        h->x = n->a.x; h->y = n->a.y; h->z = n->a.z; return 1;
+    }
+    if ((type != E_LINE && type != E_ARC) || !kd || !strchr("12MU", kd)) return 0;
+    double ct[4]; int nt = 0;
+    if (kd == '1') ct[nt++] = 0; else if (kd == '2') ct[nt++] = 1; else if (kd == 'M') ct[nt++] = 0.5;
+    else if (type == E_ARC) for (int k = 0; k < 4; k++) {      /* the quadrants inside the sweep (mcam_hole_src) */
+        double sw = fabs(e->sw), d = fmod(k * M_PI / 2 - (e->sw < 0 ? e->a0 + e->sw : e->a0), 2 * M_PI); if (d < 0) d += 2 * M_PI;
+        if (d > 0 && d < sw) ct[nt++] = e->sw < 0 ? 1 - d / sw : d / sw; }
+    for (int k = 0; k < nt; k++) {
+        double t = ct[k];
+        V3 p = type == E_ARC ? mcam_arc_pt(e, e->a0 + e->sw * t) : (V3){ e->a.x + (e->b.x - e->a.x) * t, e->a.y + (e->b.y - e->a.y) * t, e->a.z + (e->b.z - e->a.z) * t };
+        if (fabs(p.x - h->x) >= q || fabs(p.y - h->y) >= q || fabs(p.z - h->z) >= q) continue;
+        V3 r = type == E_ARC ? mcam_arc_pt(n, n->a0 + n->sw * t) : (V3){ n->a.x + (n->b.x - n->a.x) * t, n->a.y + (n->b.y - n->a.y) * t, n->a.z + (n->b.z - n->a.z) * t };
+        h->x = r.x; h->y = r.y; h->z = r.z; return 1;
+    }
+    return 0;
+}
 static void chains_repoint(int from, int to) {
     for (int j = 0; j < ncamops; j++) {
         CamOp *ops[2] = { camops[j], camops[j]->edit };
         for (int w = 0; w < 2; w++) if (ops[w]) for (int c = 0; c < ops[w]->nchains; c++)
             for (int k = 0; k < ops[w]->chains[c].n; k++) if (ops[w]->chains[c].ent[k] == from) ops[w]->chains[c].ent[k] = to;
+    }
+    for (int k = 0; k < sed_count(); k++) { CamOp *o = sed_op_at(k);   /* a stored op's pending edit: its regeneration computes this copy (Mastercam re-reads
+                                                                          the op's TP records by entity: its chains / points follow the record) */
+        if (o) for (int c = 0; c < o->nchains; c++) for (int q = 0; q < o->chains[c].n; q++) if (o->chains[c].ent[q] == from) o->chains[c].ent[q] = to; }
+    if (from >= 0 && to >= 0 && from < F.nents && to < F.nents && from != to) {   /* the points on it follow (hole_follow); the op gets dirty */
+        Ent e = F.ents[from], n = F.ents[to]; int type = n.type ? n.type : e.type;
+        for (int j = 0; j < ncamops; j++) {
+            CamOp *ops[2] = { camops[j], camops[j]->edit }; int hit = 0;
+            for (int w = 0; w < 2; w++) if (ops[w]) for (int h = 0; h < ops[w]->nholes; h++) hit |= hole_follow(&ops[w]->holes[h], type, &e, &n);
+            if (hit && !ent_mark_hold) camops[j]->dirty |= CAM_DIRTY_PARAMS;
+        }
+        for (int k = 0; k < sed_count(); k++) { CamOp *o = sed_op_at(k); int hit = 0;
+            if (o) for (int h = 0; h < o->nholes; h++) hit |= hole_follow(&o->holes[h], type, &e, &n);
+            if (hit && !ent_mark_hold) sed_mark_at(k); }
     }
     /* the solid features made here: Mastercam's solid ops keep the chain eptrs (op+0xb0, formats/solid_history.md), and the moved entity
        is the same record (xform_store_ent rewrites it in place), so Regen rebuilds from the moved geometry - ours: the chains follow */
@@ -88,13 +136,41 @@ static void chains_repoint(int from, int to) {
         for (int k = 0; k < feats[i].path.n; k++) if (feats[i].path.ent[k] == from) feats[i].path.ent[k] = to;
     }
 }
+/* list_op_check_ent + mc_op_test_and_modify_entity on ENT (Analyze's OK, decomp/analyze/first.c l.289-290): the ops whose chains use it and the solids
+   made here (dirty_ent_users), and the ops with a point on it (hole_follow on its own geometry: the points made here hold no entity) */
+void ent_users_mark(int ent) {
+    if (ent < 0 || ent >= F.nents || !F.ents[ent].type) return;
+    dirty_ent_users(ent);
+    const Ent *e = &F.ents[ent];
+    for (int j = 0; j < ncamops; j++) {
+        CamOp *ops[2] = { camops[j], camops[j]->edit }; int hit = 0;
+        for (int w = 0; w < 2; w++) if (ops[w]) for (int h = 0; h < ops[w]->nholes; h++) { Hole t = ops[w]->holes[h]; hit |= hole_follow(&t, e->type, e, e); }
+        if (hit) camops[j]->dirty |= CAM_DIRTY_PARAMS;
+    }
+    for (int k = 0; k < sed_count(); k++) { CamOp *o = sed_op_at(k); int hit = 0;
+        if (o) for (int h = 0; h < o->nholes; h++) { Hole t = o->holes[h]; hit |= hole_follow(&t, e->type, e, e); }
+        if (hit) sed_mark_at(k); }
+}
 void mod_pair(int orig, int moved) {
     if (orig < 0 || moved < 0 || orig >= F.nents || moved >= F.nents) return;
     mpair_o = realloc(mpair_o, sizeof(int) * (size_t)(nmpair + 1)); mpair_m = realloc(mpair_m, sizeof(int) * (size_t)(nmpair + 1));
     mpair_o[nmpair] = orig; mpair_m[nmpair] = moved; nmpair++;
     F.ents[moved].idn = F.ents[orig].idn;                    /* xform_swap_idn: the moved entity keeps the original's id */
     chains_repoint(orig, moved);
-    dirty_ent_users(moved);                                  /* tp_change_eptr(.., 1, 1): op +0x94 = 1, +0xf2 = 1, +0x97 = 0 */
+    if (!ent_mark_hold) dirty_ent_users(moved);              /* tp_change_eptr(.., 1, 1): op +0x94 = 1, +0xf2 = 1, +0x97 = 0 */
+}
+/* a rewrite_ent of an entity the open edit already rewrote (Analyze: every Apply rewrites the entity, FUN_180083000 -> FUN_180082f30
+   rewrite_ent(ent, 0), decomp/analyze/first.c l.653-667): CUR, made in this edit, is switched off without an undo entry (type 0 in the step's
+   new range: it stays off, mod_end / undo_apply) and MOVED takes its place in CUR's pair, so the step still pairs the original with the last
+   record (id, chains, points) */
+void mod_repair(int cur, int moved) {
+    if (cur < 0 || moved < 0 || cur >= F.nents || moved >= F.nents) return;
+    int q = -1; for (int k = 0; k < nmpair; k++) if (mpair_m[k] == cur) q = k;
+    if (q < 0) { mod_pair(cur, moved); return; }
+    mpair_m[q] = moved;
+    F.ents[moved].idn = F.ents[cur].idn;
+    chains_repoint(cur, moved);
+    if (!ent_mark_hold) dirty_ent_users(moved);
 }
 /* rewrite_ent outside any undo transaction (the Chaining dialog's Dynamic break, cui_chain.c dyn_break): MOVED takes ORIG's id and its
    users as mod_pair does, nothing recorded for undo */

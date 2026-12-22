@@ -31,10 +31,14 @@
  */
 #include "toolwiz.h"
 #include "toollib.h"
+#include "toolprofile.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 #define TW_PI 3.14159265358979323846   /* System.Math.PI */
 #define TOL 5E-05
@@ -1380,4 +1384,89 @@ void tw_std_size(Tool *t, TwState *st, const TwStdRow *r) {
         if (r->name) { snprintf(st->seed, sizeof st->seed, "%s", r->name); tw_autoname(t, st); }
         break;
     }
+}
+
+/* ===================================================================================================== preview dimension line
+   formats/toolmanager_ui.md 2.5a. The box -> DimensionType map is the WizardEditBoxBehavior.DimensionType attribute of each box
+   in its view baml (threadmillview: ThreadPer ThreadPitch, CuttingDiameter, OverallLength, CuttingLength; noncuttinggeometryview:
+   ShoulderLength, ShoulderDiameter, ShankDiameter, ChamferAngle ShoulderTaper, ChamferLength ShoulderTaperLength, editors:TextBox_1
+   NeckDiameter, editors:TextBox_2 ShoulderTaperLength; endmill / barrelmill / feedmill / boring / dovemill / slotmill views:
+   CuttingDiameter, OverallLength, CuttingLength, and boring / dove / slot ShankDiameter, ShoulderLength). */
+int tw_dim_type(int type, int field) {
+    int ncg = type == 10 || type == 11 || type == 19 || type == 18 || type == 24 || type == 25 || type == 23;   /* NCG_ROWS views */
+    int ovl = type == 10 || type == 11 || type == 19 || type == 24 || type == 25 || type == 23 || type == 7 || type == 16 || type == 14;
+    int sh2 = type == 7 || type == 16 || type == 14;                     /* their own ShankDiameter / ShoulderLength boxes */
+    switch (field) {
+    case TWF_DIA: return ovl ? TWD_CUT_DIA : TWD_NONE;
+    case TWF_OAL: return ovl ? TWD_OAL : TWD_NONE;
+    case TWF_CUTLEN: return ovl ? TWD_CUT_LEN : TWD_NONE;
+    case TWF_THREAD_INFO: return type == 24 ? TWD_THREAD_PITCH : TWD_NONE;
+    case TWF_SHLEN: return ncg || sh2 ? TWD_SH_LEN : TWD_NONE;
+    case TWF_SHANK_DIA: return ncg || sh2 ? TWD_SHANK_DIA : TWD_NONE;
+    case TWF_SHOULDER_DIA: return ncg ? TWD_SHOULDER_DIA : TWD_NONE;
+    case TWF_SH_TAPER_ANGLE: return ncg ? TWD_SH_TAPER : TWD_NONE;
+    case TWF_SH_TAPER_LEN: case TWF_NECK_LEN: return ncg ? TWD_SH_TAPER_LEN : TWD_NONE;
+    case TWF_NECK_DIA: return ncg ? TWD_NECK_DIA : TWD_NONE;
+    }
+    return TWD_NONE;
+}
+/* ToolWizardPageViewModel.FindMaxRadius (literal: an arc whose normalized start / end straddle 0 gives X0 + R, else the cosines
+   of its ends; X0 = the arc centre) */
+static double max_radius(const TpSeg *s, int n) {
+    double num = 0.0;
+    for (int i = 0; i < n; i++) {
+        if (s[i].type == 2) { num = fmax(num, s[i].x0); num = fmax(num, s[i].x1); }
+        else if (s[i].type == 4) {
+            double v = 0.0, v2 = 0.0, a = s[i].a0;
+            while (a > 2 * M_PI) a -= 2 * M_PI;
+            while (a < -2 * M_PI) a += 2 * M_PI;
+            double e = a + s[i].sw;
+            if ((a >= 0.0 && e < 0.0) || (e >= 0.0 && a < 0.0)) num = fmax(num, s[i].cx + s[i].r);
+            else { v = s[i].cx + s[i].r * cos(a); v2 = s[i].cx + s[i].r * cos(e); }
+            num = fmax(num, v); num = fmax(num, v2);
+        }
+    }
+    return num;
+}
+double tw_profile_max_radius(const void *seg, int n) { return max_radius((const TpSeg *)seg, n); }
+/* ToolProfile.AddLengthDimension / AddDiameterDimension (both overloads skip a distance <= 5e-5) */
+static void dim_len(TwDim *d, double xs, double ys, double dist, int off, int len, int mode) {
+    if (dist <= 5e-5) return;
+    d->kind = 1; d->x1 = xs; d->y1 = ys; d->x2 = xs; d->y2 = ys + dist; d->offset = off; d->length = len; d->mode = mode;
+}
+static void dim_dia(TwDim *d, double ys, double dist, int below, int off, int len, int mode) {
+    if (dist <= 5e-5) return;
+    d->kind = 1; d->x1 = below ? -dist / 2 : dist / 2; d->y1 = ys; d->x2 = below ? dist / 2 : -dist / 2; d->y2 = ys;
+    d->offset = off; d->length = len; d->mode = mode;
+}
+/* ToolProfile.AddUpwardAngleDimension(startRadius, startRadiusHeight, endRadius, angle, included = false, -10, -20) */
+static void dim_up_angle(TwDim *d, double r0, double h0, double r1, double ang) {
+    if (r1 - r0 < 5e-5 || ang < 5e-5) return;
+    double t = tan(ang * (M_PI / 180.0)), y = h0 + t * (r1 - r0), cy = h0 - r0 * t;
+    d->kind = 2; d->clockwise = 1; d->cx = r0; d->cy = cy; d->x1 = r0; d->y1 = y; d->x2 = r1; d->y2 = y;
+    d->mode = 2; d->offset = -10; d->length = -20;                     /* GR_LEADER_OUT */
+}
+/* ToolWizardPageViewModel.AddDimensionLines (TW/ViewModels.ToolPages/ToolWizardPageViewModel.cs): YStartPosition = 0 (the
+   ToolProfile ctor; InitializeProfile does not set it); num2 = the largest FindMaxRadius of the cutting / shoulder / non-cutting
+   parts = that of the whole profile */
+int tw_dim_line(const Tool *t, int dim, const void *tpseg, int nseg, TwDim *d) {
+    memset(d, 0, sizeof *d);
+    double num2 = max_radius((const TpSeg *)tpseg, nseg), ys = 0.0;
+    switch (dim) {
+    case TWD_CUT_LEN: dim_len(d, num2, ys, t->flute_len, 10, 20, 0); break;
+    case TWD_CUT_DIA: dim_dia(d, ys, t->dia, 1, 10, 20, 0); break;
+    case TWD_SHANK_DIA: dim_dia(d, t->oal, t->arbor_dia, 0, 10, 20, 0); break;
+    case TWD_SHOULDER_DIA: dim_dia(d, t->shoulder_len - (t->shoulder_len - t->dia) / 2.0, t->shoulder_dia, 0, 0, 0, 2); break;   /* literal */
+    case TWD_SH_LEN: dim_len(d, num2, ys, t->shoulder_len, 10, 20, 0); break;
+    case TWD_OAL: dim_len(d, num2, ys, t->oal, 10, 20, 0); break;
+    case TWD_SH_TAPER: {
+        double r0 = t->shoulder_dia / 2.0, r1 = t->arbor_dia / 2.0;
+        if (!(r1 - r0 < 5e-5) && !(t->taper_len < 5e-5))
+            dim_up_angle(d, r0, ys + t->shoulder_len, r1, 90.0 - atan((r1 - r0) / t->taper_len) * (180.0 / M_PI));
+        break; }
+    case TWD_SH_TAPER_LEN: dim_len(d, num2, ys + t->shoulder_len, t->taper_len, 10, 20, 0); break;
+    case TWD_THREAD_PITCH: if (t->type == 4 || t->type == 5 || t->type == 24) dim_len(d, num2, ys, t->pitch, 10, 20, 0); break;   /* TlToolThreading */
+    case TWD_NECK_DIA: dim_dia(d, t->shoulder_len + t->taper_len / 2.0, t->neck_dia, 0, 0, 0, 2); break;
+    }
+    return d->kind;
 }

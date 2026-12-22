@@ -4,6 +4,7 @@
 #include "icons.h"
 #include <QWindow>
 #include <QPainter>
+#include <QPainterPath>
 #include <QMouseEvent>
 #include <QAbstractButton>
 #include <QPushButton>
@@ -34,6 +35,74 @@ extern "C" {
    BS_DY 1.625, the same values); Qt's measured line height for the UI font (Noto Sans 13 px: 18 px with its line gap)
    would make the 428-unit expanded Chaining dialog taller than the window, so these dialogs use the template's units */
 /* the templates' font itself: MS Shell Dlg 8 pt = 11 px at 96 dpi (the UI font's family, which the base units above fit) */
+/* ---- ours (threadmill-ui3): the Drill Point Selection / Sorting pictures with no icon pack (default icons), drawn here - never
+   Mastercam's bitmaps: the same idea at the bitmap's size. Pack bitmaps keyed 0xc0c0c0 (the dialogs' SetTransparencyColor) */
+static QPixmap keyedPack(int id) {
+    QImage im = Icons::image(QString("#file:mcmillres_BMPK_%1.png").arg(id)).toImage();
+    if (im.isNull()) {
+        im = Icons::image(QString("#file:mcmillres_BMP_%1.png").arg(id)).toImage(); if (im.isNull()) return QPixmap();
+        im = im.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < im.height(); y++) { QRgb *row = (QRgb *)im.scanLine(y); for (int x = 0; x < im.width(); x++) if ((row[x] & 0xffffff) == 0xc0c0c0) row[x] = 0; }
+    }
+    return QPixmap::fromImage(im);
+}
+static void genPlus(QPainter &g, QPointF c, double r, const QColor &col) { g.setPen(QPen(col, 2)); g.drawLine(c - QPointF(r, 0), c + QPointF(r, 0)); g.drawLine(c - QPointF(0, r), c + QPointF(0, r)); }
+/* a sort method's picture: sample points sorted by core drill_sort_run (the decoded sorts, drill_sort.h) and joined in their order, the
+   first point red - 2D: a 4 x 3 grid; Rotary: two rings of four about the centre; Cross: points around a cylinder seen at a slant */
+static QPixmap genSortPic(int method, int w, int h) {
+    DsPt pt[16]; int n = 0; DsOpt o{}; o.method = method;
+    auto add = [&](double x, double y, double z) { DsPt &q = pt[n]; q.x = x; q.y = y; q.z = z; q.id = n; q.w[0] = x; q.w[1] = y; q.w[2] = z; n++; };
+    const int fam = method >= DSORT_CROSS ? 2 : method >= DSORT_ROT ? 1 : 0;
+    if (fam == 0) { for (int j = 0; j < 3; j++) for (int i = 0; i < 4; i++) add(i, j, 0); o.start[0] = 0; o.start[1] = 0; }
+    else if (fam == 1) { for (int r = 1; r <= 2; r++) for (int a = 0; a < 4; a++) add(r * std::cos(a * M_PI / 2 + (r == 2 ? M_PI / 4 : 0)), r * std::sin(a * M_PI / 2 + (r == 2 ? M_PI / 4 : 0)), 0); }
+    else { o.axis = 0; for (int i = 0; i < 3; i++) for (int a = 0; a < 4; a++) add(i, std::cos(a * M_PI / 3), std::sin(a * M_PI / 3)); o.start[0] = pt[0].x; o.start[1] = pt[0].y; o.start[2] = pt[0].z; }
+    drill_sort_run(pt, n, &o, 1e-4);
+    auto map = [&](const DsPt &q) {   /* to the picture: 2D / rotary plan, cross oblique */
+        double u = q.x, v = q.y;
+        if (fam == 2) { u = q.y + q.x * 0.45; v = q.z - q.x * 0.3; }   /* the cylinder about X seen from its end, slanted */
+        return QPointF(u, v); };
+    double x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < n; i++) { QPointF m = map(pt[i]); x0 = std::min(x0, m.x()); x1 = std::max(x1, m.x()); y0 = std::min(y0, m.y()); y1 = std::max(y1, m.y()); }
+    const double pad = 6, sc = std::min((w - 2 * pad) / std::max(1e-6, x1 - x0), (h - 2 * pad) / std::max(1e-6, y1 - y0));
+    const double ox = (w - (x1 - x0) * sc) / 2, oy = (h - (y1 - y0) * sc) / 2;
+    auto P = [&](const DsPt &q) { QPointF m = map(q); return QPointF(ox + (m.x() - x0) * sc, h - (oy + (m.y() - y0) * sc)); };
+    QPixmap pm(w, h); pm.fill(Qt::transparent); QPainter g(&pm); g.setRenderHint(QPainter::Antialiasing);
+    if (fam == 2) {   /* the cylinder: its two end arcs */
+        g.setPen(QPen(QColor(40, 150, 170), 1)); for (int i : { 0, 2 }) { QPainterPath a; for (int k = 0; k <= 12; k++) { double f = k * M_PI / 12;
+            DsPt q{}; q.x = i; q.y = std::cos(f); q.z = std::sin(f); QPointF m = P(q); if (!k) a.moveTo(m); else a.lineTo(m); } g.drawPath(a); }
+    }
+    g.setPen(QPen(QColor(20, 20, 20), 1));
+    for (int i = 1; i < n; i++) g.drawLine(P(pt[i - 1]), P(pt[i]));
+    if (n >= 2) { QPointF a = P(pt[0]), b = P(pt[1]), d = b - a; double l = std::hypot(d.x(), d.y());
+        if (l > 1e-6) { d /= l; QPointF m = a + d * std::min(l * 0.6, 9.0), nrm(-d.y(), d.x()); QPolygonF t; t << m << m - d * 5 + nrm * 3 << m - d * 5 - nrm * 3; g.setBrush(QColor(20, 20, 20)); g.drawPolygon(t); g.setBrush(Qt::NoBrush); } }
+    for (int i = n - 1; i >= 0; i--) genPlus(g, P(pt[i]), 3, i == 0 ? QColor(220, 30, 30) : QColor(30, 120, 120));
+    return pm;
+}
+/* the manual pick button's picture (Mastercam: bitmap 2436, a pointer): an arrow pointer */
+static QPixmap genPointer(int w, int h) {
+    QPixmap pm(w, h); pm.fill(Qt::transparent); QPainter g(&pm); g.setRenderHint(QPainter::Antialiasing);
+    const double s = std::min(w, h) / 16.0; g.translate(w / 2.0 - 5 * s, h / 2.0 - 7 * s); g.scale(s, s);
+    QPolygonF a; a << QPointF(0, 0) << QPointF(0, 13) << QPointF(3.2, 10) << QPointF(5.6, 15) << QPointF(7.4, 14.2) << QPointF(5, 9.4) << QPointF(9.2, 9.4);
+    g.setPen(QPen(QColor(20, 20, 20), 1.0 / s * 0.9)); g.setBrush(Qt::white); g.drawPolygon(a);
+    return pm;
+}
+/* the pattern's position picture (Mastercam: bitmap 283): a target - a circle in quarters */
+static QPixmap genTarget(int w, int h) {
+    QPixmap pm(w, h); pm.fill(Qt::transparent); QPainter g(&pm); g.setRenderHint(QPainter::Antialiasing);
+    const double r = std::min(w, h) / 2.0 - 2; const QPointF c(w / 2.0, h / 2.0); QRectF b(c.x() - r, c.y() - r, 2 * r, 2 * r);
+    g.setPen(Qt::NoPen); g.setBrush(QColor(70, 110, 170)); g.drawPie(b, 0, 90 * 16); g.drawPie(b, 180 * 16, 90 * 16);
+    g.setBrush(QColor(235, 238, 242)); g.drawPie(b, 90 * 16, 90 * 16); g.drawPie(b, 270 * 16, 90 * 16);
+    g.setPen(QPen(QColor(40, 50, 60), 1)); g.setBrush(Qt::NoBrush); g.drawEllipse(b);
+    return pm;
+}
+/* the title bar's expand / contract icon (Mastercam: uictrls icons 7021 / 7022): an arrow down / up */
+static void genExpandArrow(QPainter &p, const QRect &r, bool up) {
+    p.save(); p.setRenderHint(QPainter::Antialiasing); p.setPen(QPen(QColor(60, 70, 80), 1)); p.setBrush(QColor(235, 238, 242)); p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 2, 2);
+    const double cx = r.center().x() + 0.5, t = r.top() + 3, b = r.bottom() - 2;
+    QPolygonF a; if (up) a << QPointF(cx, t) << QPointF(cx + 5, t + 6) << QPointF(cx + 2, t + 6) << QPointF(cx + 2, b) << QPointF(cx - 2, b) << QPointF(cx - 2, t + 6) << QPointF(cx - 5, t + 6);
+    else a << QPointF(cx, b) << QPointF(cx + 5, b - 6) << QPointF(cx + 2, b - 6) << QPointF(cx + 2, t) << QPointF(cx - 2, t) << QPointF(cx - 2, b - 6) << QPointF(cx - 5, b - 6);
+    p.setBrush(QColor(40, 70, 150)); p.drawPolygon(a); p.restore();
+}
+
 static void dlg_font(QWidget *w) {                       /* the window and its controls (the ribbon theme's style sheet stops the inheritance) */
     QFont f = TextFit::dialogFont(w->font()); w->setFont(f);
     for (QWidget *c : w->findChildren<QWidget *>()) c->setFont(f);
@@ -70,6 +139,7 @@ void FloatDlg::paintEvent(QPaintEvent *) {
     if (!icon_.isEmpty()) {                             /* the title-bar icon (no icon pack image: an outline, as mcamui) */
         QRect ir = iconRect();
         if (Icons::hasImage(icon_)) p.drawPixmap(ir, Icons::icon(icon_, 16, 16).pixmap(16, 16));
+        else if (icon_.endsWith("uictrls_ICO_7021.png") || icon_.endsWith("uictrls_ICO_7022.png")) genExpandArrow(p, ir, icon_.endsWith("7022.png"));   /* ours, no pack */
         else { p.setPen(QColor(90, 90, 90)); p.drawRect(ir.adjusted(0, 0, -1, -1)); }
         tx = ir.right() + 8;
     }
@@ -320,42 +390,69 @@ bool FilOptDialog::testSet(const QString &key, const QString &v) {
    picked points are drawn in colour 0xe, FUN_18006c980(op, 0xe), and back to the background colour after). Controls
    and texts from the template; DDX (FUN_18008b700): Mask on Arc diameter 0x175 / tolerance 0x177, the Pattern edits
    0x15d .. 0x16e. Live here: the manual picks (2954, the default: each pick adds its point - an arc gives its centre),
-   Unselect (3244, the last point), Unselect all (3245), OK, Sorting..., Mask on Arc + its Tolerance (core_ui drill_mask_begin;
-   formats/drill_point_manager.md 5). Greyed (not ported): Automatic, Entities, Window Points, Subprograms..., Last, Edit..., Pattern / Create points, Grid, Bolt Circle and their edits,
-   Help. The manual button's image (2954 has no caption) is NOT DECODED. (mcamui chaindlg_ui.inc drill_sel_body) */
+   Unselect (3244, the last point), Unselect all (3245), OK, Sorting..., Last (core_ui drill_last), Mask on Arc + its Tolerance (core_ui drill_mask_begin;
+   formats/drill_point_manager.md 5), Entities / Window Points (core_ui drill_ents_begin). Greyed (not ported): Automatic, Subprograms..., Edit..., Pattern / Create points, Grid, Bolt Circle and their edits,
+   Help. The manual button's image: SetButtonBitmaps (below). Collapsed / expanded: DrillDialog::rebuild. */
 DrillDialog::DrillDialog(QWidget *parent) : FloatDlg("Drill Point Selection", parent) {
-    setBodySize(chainDu(this, 0, 0, 152, 434).size());
+    connect(this, &FloatDlg::iconClicked, this, [this] { drill_dlg_toggle(); rebuild(); emit changed(); });   /* OnExpandBtn @18008c6b0 */
+    rebuild();
+}
+/* collapsed = mcmillres 277 (152 x 236), expanded = 2300 (152 x 434): CDrillPtSelection::newDialog @18008e050 takes 0x115 / 0x8fc by +0xc650
+   (core_ui drill_dlg_exp). The upper half is the same in both; 277 has the six buttons at x 12 / 75 and OK / Help at y 211. The title icon
+   and its tooltip are UIVertDialog's, as the Chaining dialog's (SetState(+0xc650 != 0)). The manual button 2954 (UIBitmapCheckbox +0xa118)
+   and the expanded form's Pattern position button 344 (+0xb690) show mcmillres bitmap 0x984 (2436), transparent colour 0xc0c0c0, and the
+   static 3010 (+0xb438) bitmap 0x11b (283): SetButtonBitmaps @18008d5e0. */
+void DrillDialog::rebuild() {
+    for (QObject *o : body()->children()) if (auto *w = qobject_cast<QWidget *>(o)) retireWidget(w);
+    exp_ = drill_dlg_exp != 0;
+    setTitleIcon(exp_ ? "#file:uictrls_ICO_7022.png" : "#file:uictrls_ICO_7021.png", exp_ ? "Contract dialog" : "Expand dialog");
+    setBodySize(chainDu(this, 0, 0, 152, exp_ ? 434 : 236).size());
     QWidget *b = body();
     auto R = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
     auto group = [&](int x, int y, int w, int h) { auto *g = new QGroupBox(b); g->setGeometry(R(x, y, w, h)); return g; };
     auto btn = [&](int x, int y, int w, int h, const char *t, bool live) { auto *p = new QPushButton(t, b); p->setGeometry(R(x, y, w, h)); p->setEnabled(live); return p; };
     auto stat = [&](int x, int y, int w, int h, const char *t) { auto *l = new QLabel(t, b); l->setGeometry(R(x, y, w, h)); l->setEnabled(false); };
-    auto edit = [&](int x, int y, int w, int h) { auto *e = new QLineEdit(b); e->setGeometry(R(x, y, w, h)); e->setEnabled(false); };
+    auto edit = [&](int x, int y, int w, int h) { auto *e = new QLineEdit(b); e->setGeometry(R(x, y, w, h)); e->setEnabled(false); return e; };
     auto radio = [&](int x, int y, int w, int h, const char *t, bool on) { auto *r = new QRadioButton(t, b); r->setGeometry(R(x, y, w, h)); r->setAutoExclusive(false); r->setChecked(on); r->setEnabled(false); };
-    group(14, 78, 121, 69); group(14, 206, 121, 194);
-    { auto *m = btn(42, 7, 60, 14, " ", true); m->setCheckable(true); m->setChecked(true); }   /* 2954: manual picking (active) */
-    btn(42, 25, 60, 14, "Automatic", false); btn(42, 43, 60, 14, "Entities", false); btn(42, 62, 60, 14, "Window Points", false);
+    auto bmp = [&](QAbstractButton *p) { const QString nm = "#file:mcmillres_BMP_2436.png"; p->setText(QString());
+        if (Icons::hasImage(nm)) p->setIcon(Icons::icon(nm, 16, 16)); else p->setIcon(QIcon(genPointer(16, 16))); };   /* no pack: ours (genPointer) */
+    group(14, 78, exp_ ? 121 : 119, 69);
+    { auto *m = btn(42, 7, 60, 14, " ", true); m->setCheckable(true); m->setChecked(true); m->setToolTip("Manual"); bmp(m); }   /* 2954: manual picking (active; tip 0xa7b) */
+    auto_ = btn(42, 25, 60, 14, "Automatic", true);   /* 2955 OnAutomaticPb @18008c180 (core_ui drill_auto_begin: three point picks, FUN_18006e0e0) */
+    connect(auto_, &QAbstractButton::clicked, this, [this] { drill_auto_begin(); emit changed(); });
+    ents_ = btn(42, 43, 60, 14, "Entities", true); win_ = btn(42, 62, 60, 14, "Window Points", true);   /* OnEntitiesPb / OnWindowPtsPb (core_ui drill_ents_begin;
+                                                                                                          Enter ends the Entities selection) */
+    connect(ents_, &QAbstractButton::clicked, this, [this] { drill_ents_begin(0); emit changed(); });
+    connect(win_, &QAbstractButton::clicked, this, [this] { drill_ents_begin(1); emit changed(); });
     mask_ = btn(42, 88, 60, 14, "Mask on Arc", true);   /* OnMaskOnArcPb (core_ui drill_mask_begin; Enter ends the arc selection) */
     connect(mask_, &QAbstractButton::clicked, this, [this] { drill_mask_begin(); emit changed(); });
-    stat(28, 112, 45, 8, "Diameter:"); edit(78, 109, 40, 14); stat(28, 130, 45, 8, "Tolerance:"); edit(78, 127, 40, 14);
-    { auto es = b->findChildren<QLineEdit *>(); dia_ = es.value(0); tol_ = es.value(1);   /* 0x2308 / 0x3100 (MCReal; DDX FUN_18008b700) */
-      if (tol_) { tol_->setEnabled(true); connect(tol_, &QLineEdit::editingFinished, this, [this] { bool ok; double v = tol_->text().toDouble(&ok); if (ok && v >= 0) drill_mask_tol = v; refresh(); }); } }
-    btn(15, 153, 60, 14, "Subprograms...", false); btn(78, 153, 60, 14, "Last", false);
-    sort_ = btn(15, 170, 60, 14, "Sorting...", false); btn(78, 170, 60, 14, "Edit...", false);
+    stat(28, 112, 45, 8, "Diameter:"); dia_ = edit(78, 109, 40, 14); stat(28, 130, 45, 8, "Tolerance:"); tol_ = edit(78, 127, 40, 14);   /* 0x2308 / 0x3100 (MCReal; DDX FUN_18008b700) */
+    tol_->setEnabled(true); connect(tol_, &QLineEdit::editingFinished, this, [this] { bool ok; double v = tol_->text().toDouble(&ok); if (ok && v >= 0) drill_mask_tol = v; refresh(); });
+    int x0 = exp_ ? 15 : 12, x1 = exp_ ? 78 : 75;
+    subs_ = btn(x0, 153, 60, 14, "Subprograms...", false); last_ = btn(x1, 153, 60, 14, "Last", false);
+    connect(subs_, &QAbstractButton::clicked, this, [this] { drill_subs_begin(); emit changed(); });   /* 332: OnSubprogramsPb @18008d010 (core_ui drill_subs_begin) */
+    connect(last_, &QAbstractButton::clicked, this, [this] { drill_last(); emit changed(); });   /* 334: OnLastPb (core_ui drill_last) */
+    sort_ = btn(x0, 170, 60, 14, "Sorting...", false); edit_ = btn(x1, 170, 60, 14, "Edit...", false);
+    connect(edit_, &QAbstractButton::clicked, this, [this] { drill_edit_begin(); emit changed(); });   /* 25157: OnEditPb @18008c410 (core_ui drill_edit_begin) */
     connect(sort_, &QAbstractButton::clicked, this, [this] { drill_sort_open(); emit changed(); });   /* 336: FUN_180073610 case 0xd */
-    un_ = btn(15, 187, 60, 14, "Unselect", false); unall_ = btn(78, 187, 60, 14, "Unselect all", false);
-    radio(19, 215, 48, 10, "Pattern", true); radio(73, 215, 52, 10, "Create points", false);
-    radio(19, 233, 48, 10, "Grid", true); radio(72, 233, 61, 10, "Bolt Circle", false);
-    edit(91, 255, 20, 18);
-    stat(63, 281, 12, 8, "#"); stat(84, 280, 38, 8, "Distance");
-    stat(42, 296, 12, 8, "X"); edit(58, 293, 20, 14); edit(82, 293, 40, 14);
-    stat(42, 314, 12, 8, "Y"); edit(58, 311, 20, 14); edit(82, 311, 40, 14);
-    stat(18, 332, 60, 8, "Radius:"); edit(82, 329, 40, 14); stat(18, 350, 60, 8, "Start angle:"); edit(82, 346, 40, 14);
-    stat(18, 367, 60, 8, "Angle between:"); edit(82, 363, 40, 14); stat(18, 384, 60, 8, "# of holes:"); edit(82, 381, 40, 14);
-    ok_ = btn(65, 409, 36, 18, "OK", false); btn(105, 409, 36, 18, "Help", false);
+    un_ = btn(x0, 187, 60, 14, "Unselect", false); unall_ = btn(x1, 187, 60, 14, "Unselect all", false);
+    if (exp_) {
+        group(14, 206, 121, 194);
+        radio(19, 215, 48, 10, "Pattern", true); radio(73, 215, 52, 10, "Create points", false);
+        radio(19, 233, 48, 10, "Grid", true); radio(72, 233, 61, 10, "Bolt Circle", false);
+        { auto *pp = btn(91, 255, 20, 18, "", false); bmp(pp); }   /* 344 Pattern position (tip 0xa7c) */
+        { const QString nm = "#file:mcmillres_BMP_283.png"; auto *l = new QLabel(b); l->setGeometry(R(38, 253, 22, 21)); if (Icons::hasImage(nm)) l->setPixmap(Icons::icon(nm, l->width(), l->height()).pixmap(l->size())); else l->setPixmap(genTarget(l->width(), l->height())); l->setEnabled(false); }   /* 3010 (no pack: genTarget) */
+        stat(63, 281, 12, 8, "#"); stat(84, 280, 38, 8, "Distance");
+        stat(42, 296, 12, 8, "X"); edit(58, 293, 20, 14); edit(82, 293, 40, 14);
+        stat(42, 314, 12, 8, "Y"); edit(58, 311, 20, 14); edit(82, 311, 40, 14);
+        stat(18, 332, 60, 8, "Radius:"); edit(82, 329, 40, 14); stat(18, 350, 60, 8, "Start angle:"); edit(82, 346, 40, 14);
+        stat(18, 367, 60, 8, "Angle between:"); edit(82, 363, 40, 14); stat(18, 384, 60, 8, "# of holes:"); edit(82, 381, 40, 14);
+    }
+    ok_ = btn(exp_ ? 65 : 62, exp_ ? 409 : 211, 36, 18, "OK", false); btn(exp_ ? 105 : 101, exp_ ? 409 : 211, 36, 18, "Help", false);
     connect(un_, &QAbstractButton::clicked, this, [this] { drill_unselect(); emit changed(); });
     connect(unall_, &QAbstractButton::clicked, this, [this] { drill_unselect_all(); emit changed(); });
     connect(ok_, &QAbstractButton::clicked, this, [this] { emit ok(); });
+    for (QObject *o : b->children()) if (auto *w = qobject_cast<QWidget *>(o)) w->show();
     dlg_font(this);
     refresh();
 }
@@ -381,12 +478,20 @@ PointDialog::PointDialog(QWidget *parent) : FloatDlg("Point Toolpath", parent) {
     connect(c, &QAbstractButton::clicked, this, [this] { emit closeClicked(); });
 }
 void PointDialog::refresh() { (point_mode ? feed_ : rap_)->setChecked(true); back_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0); }
-void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0);
+void DrillDialog::refresh() { if ((drill_dlg_exp != 0) != exp_) { rebuild(); return; }
+    un_->setEnabled(ncholes > 0); unall_->setEnabled(ncholes > 0); ok_->setEnabled(ncholes > 0);
     if (dia_) dia_->setText(QString::number(drill_mask_dia, 'g', 6)); if (tol_ && !tol_->hasFocus()) tol_->setText(QString::number(drill_mask_tol, 'g', 6));
-    mask_->setEnabled(!drill_mask_phase);
+    mask_->setEnabled(!drill_mask_phase && !drill_ent_phase);
+    { bool idle = !drill_mask_phase && !drill_ent_phase && !drill_start_phase && !show_drill_sort && !dpm_single; ents_->setEnabled(idle); win_->setEnabled(idle); }
     if (drill_start_phase) { un_->setEnabled(false); unall_->setEnabled(false); ok_->setEnabled(false); mask_->setEnabled(false); }   /* the sort waits for its start point */
     if (dpm_single) mask_->setEnabled(false);            /* Reselect 1 (SetControlsState l.94770): Mask on Arc and Sorting grey */
-    sort_->setEnabled(cam_mode == CAM_DRILL && !show_drill_sort && !drill_start_phase && !dpm_single); }   /* Sorting...: the Drill op (other point ops' +0x1202 not checked) */
+    last_->setEnabled(!drill_start_phase && !drill_mask_phase && !show_drill_sort && !dpm_single);   /* 334: grey only with DAT_1804f17ed (SetControlsState) */
+    sort_->setEnabled(!show_drill_sort && !drill_start_phase && !dpm_single);
+    {   bool busy = drill_mask_phase || drill_ent_phase || drill_auto_phase || drill_edit_phase || drill_start_phase || show_drill_sort || dcp.up || dsub.up;
+        auto_->setEnabled(!busy && !dpm_single);           /* SetControlsState (l.94770): Reselect 1 greys 2955 */
+        edit_->setEnabled(!busy && !dpm_single);           /* 25157: greyed only by Reselect 1 */
+        subs_->setEnabled(!busy && drill_subs_enabled());  /* 332: FUN_180073610 case 0xf */
+        if (drill_auto_phase || drill_edit_phase) { un_->setEnabled(false); unall_->setEnabled(false); ok_->setEnabled(false); } } }   /* Sorting... 336: SetControlsState greys it only with DAT_1804f17ed (l.94770-94790), every point op (cui_chain.c pt_sort_rec) */
 
 /* ------------------------------------------------------------------------------------------------ Sorting (point_sort_dialog) */
 /* mcmill point_sort_dialog @1801f7890: the CPtSortTab sheet FUN_1801f6a40 (caption 2275 "Sorting", pages 2D sort 258 / Rotary sort 348 /
@@ -396,7 +501,7 @@ void DrillDialog::refresh() { un_->setEnabled(ncholes > 0); unall_->setEnabled(n
    transparent 0xc0c0c0, tooltips = the method names 2226 + method; the start picture (bitmap 0x112) + "= Start point" 1606; Draw path and
    Filter out duplicates (the same two on every page); 2D: Depth filtering 574 + combo 572 (2276 Off / 2277 / 2278); Rotary: "Sort start
    angle" 1632 / 1633 / 1634 + edit 1635, live only with "Angle"; Cross: "Rotate about" 1628..1630. A click = core_ui drill_sort_btn, a page
-   change takes the method and the checks along (FUN_1801f74e0). Help is greyed. No image in the icon pack: the method's name. */
+   change takes the method and the checks along (FUN_1801f74e0). Help is greyed. The pictures: the pack's keyed bitmaps; no pack, ours (genSortPic). */
 DrillSortDialog::DrillSortDialog(QWidget *parent) : QDialog(parent) {
     setWindowTitle("Sorting");
     dlg_font(this);
@@ -422,15 +527,18 @@ DrillSortDialog::DrillSortDialog(QWidget *parent) : QDialog(parent) {
         for (int i = 0; i < PG[k].n; i++) {
             const B &d = PG[k].b[i]; int id = d.id, m = k == 0 ? drill_sort_button_method(id - 1515) : k == 1 ? drill_sort_rot_method(id) : drill_sort_cross_method(id);
             auto *b = new QPushButton(pg); b->setGeometry(D(d.x, d.y, 37, 34)); b->setCheckable(true); b->setProperty("method", m);
-            const char *nm = drill_sort_name(m); QString key = QString("mcmillres_BMPK_%1").arg(d.img);
-            if (Icons::hasImage(key)) { QPixmap px = Icons::image(key); b->setIcon(QIcon(px)); b->setIconSize(px.size()); }
-            else b->setText(QString(nm).simplified().replace(' ', '\n'));
+            const char *nm = drill_sort_name(m);
+            QPixmap px = keyedPack(d.img);   /* the pack's bitmap d.img (keyed); none: ours, the method run on sample points (genSortPic) */
+            if (px.isNull()) px = genSortPic(m, D(0, 0, 37, 34).width() - 6, D(0, 0, 37, 34).height() - 6);
+            b->setIcon(QIcon(px)); b->setIconSize(px.size());
             b->setToolTip(nm);
             connect(b, &QPushButton::clicked, this, [this, id] { take(); drill_sort_btn(id); refresh(); });
             btn_.append(b);
         }
         auto *st = new QLabel("= Start point", pg); st->setGeometry(D(PG[k].sx, PG[k].sy, 60, 9));
-        if (Icons::hasImage("mcmillres_BMPK_274")) { auto *pc = new QLabel(pg); pc->setGeometry(D(PG[k].px, PG[k].py, 13, 11)); pc->setPixmap(Icons::image("mcmillres_BMPK_274")); }
+        { auto *pc = new QLabel(pg); pc->setGeometry(D(PG[k].px, PG[k].py, 13, 11)); QPixmap sp = keyedPack(274);   /* the start picture (bitmap 0x112); no pack: a red plus */
+          if (sp.isNull()) { sp = QPixmap(pc->size()); sp.fill(Qt::transparent); QPainter g(&sp); genPlus(g, QPointF(sp.width() / 2.0, sp.height() / 2.0), std::min(sp.width(), sp.height()) / 2.0 - 2, QColor(220, 30, 30)); }
+          pc->setPixmap(sp); }
         path_[k] = new QCheckBox("Draw path", pg); path_[k]->setGeometry(D(9, PG[k].dy, 90, 10));
         dup_[k] = new QCheckBox("Filter out duplicates", pg); dup_[k]->setGeometry(D(9, PG[k].uy, 100, 10));
         connect(path_[k], &QCheckBox::toggled, this, [this](bool on) { if (!filling_) dsd_path = on; });
@@ -592,7 +700,8 @@ void ChainOptsDialog::openMask(int kind) {
     for (auto &c : checks_) *c.second = c.first->isChecked();   /* (the checks as UpdateData(1) would have them) */
     mask_ = new ChainMaskDialog(this, kind, &o_); mask_->setAttribute(Qt::WA_DeleteOnClose);
     connect(mask_, &QObject::destroyed, this, [this] { mask_ = nullptr; });
-    mask_->move(x() + 20, y() + 20);
+    place_mc_dialog(mask_);                              /* CEntMaskDlg / CSelMaskColorDlg / CSelMaskLevelDlg OnInitDialog FUN_1801f9500 / FUN_18064df00 /
+                                                            FUN_18065baa0 -> MCDialog::OnInitDialog's place (UI-1b) */
     mask_->open();                                       /* DoModal over the options */
 }
 /* the mask dialog's DoModal returned: IDOK -> its result is already in o_.mask (cmask_ok), then UpdateData(0) (Ordinal_13906(this, 0)) */
@@ -878,4 +987,118 @@ bool ChainFeatDialog::testSet(const QString &key, const QString &v) {
     case 10108: { fromCtl(); bool r = cf_opts_load(v.toUtf8().constData(), &o_); toCtl(); return r; }
     }
     return false;
+}
+
+/* ------------------------------------------------------------------------------------------------ Drill change at point (2299) */
+/* ours (default icons): the two legend / toggle pictures with no icon pack - never Mastercam's bitmaps 266 / 268. "Apply to selected
+   point": one point marked; "Apply to subsequent points": the marked point and an arrow on to two more */
+static QPixmap genApplyPic(bool subsequent, int w, int h) {
+    QPixmap pm(w, h); pm.fill(Qt::transparent); QPainter g(&pm); g.setRenderHint(QPainter::Antialiasing);
+    const QColor mark(220, 30, 30), pt(30, 120, 120);
+    if (!subsequent) { const QPointF c(w / 2.0, h / 2.0); g.setPen(QPen(mark, 1.2)); g.setBrush(Qt::NoBrush); double r = std::min(w, h) / 2.0 - 2; g.drawEllipse(c, r, r); genPlus(g, c, r * 0.55, pt); }
+    else {
+        const double y = h / 2.0, x0 = w * 0.2, x1 = w * 0.55, x2 = w * 0.85;
+        genPlus(g, QPointF(x0, y), std::min(w, h) * 0.18, mark);
+        g.setPen(QPen(QColor(20, 20, 20), 1)); g.drawLine(QPointF(x0 + 3, y), QPointF(x2, y));
+        QPolygonF t; t << QPointF(x1 + 3, y) << QPointF(x1 - 1, y - 2.5) << QPointF(x1 - 1, y + 2.5); g.setBrush(QColor(20, 20, 20)); g.drawPolygon(t);
+        genPlus(g, QPointF(x2, y), std::min(w, h) * 0.14, pt);
+    }
+    return pm;
+}
+static QPixmap applyPic(bool subsequent, int w, int h) {   /* the pack's 0x10a (266) / 0x10c (268), keyed 0xc0c0c0 (FUN_1802c93b0); none: ours */
+    QPixmap px = keyedPack(subsequent ? 268 : 266);
+    return px.isNull() ? genApplyPic(subsequent, w, h) : px;
+}
+/* template 2299 (188 x 449), its controls by id (decomp: FUN_1802c93b0 / FUN_1802c8fb0 / FUN_18007c1f0 / FUN_1802c8e60; cui_drillchg.c) */
+DrillChgDialog::DrillChgDialog(QWidget *parent) : QDialog(parent) {
+    setWindowTitle("Drill change at point");
+    dlg_font(this);
+    auto D = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    setFixedSize(D(0, 0, 188, 449).size());
+    auto stat = [&](int x, int y, int w, int h, const char *t) { auto *l = new QLabel(t, this); l->setGeometry(D(x, y - 1, w, h + 2)); return l; };   /* 1 du more above / below: the font's ink (text check) */
+    {   auto *a = new QLabel(this); a->setGeometry(D(14, 7, 20, 20)); a->setPixmap(applyPic(false, a->width(), a->height())); w_[263] = a;
+        auto *b = new QLabel(this); b->setGeometry(D(14, 25, 15, 13)); b->setPixmap(applyPic(true, b->width(), b->height())); w_[265] = b;
+        stat(34, 9, 150, 8, "= Apply to selected point"); stat(34, 27, 150, 8, "= Apply to subsequent points"); }
+    static const struct { int chk, edit, tog, lab, y; const char *t; } ROW[6] = {
+        { 273, 270, 276, 0, 46, "Jump height" }, { 1349, 279, 1345, 390, 67, "Clearance" }, { 282, 285, 287, 392, 88, "Retract" },
+        { 1401, 314, 1100, 394, 109, "Depth" }, { 292, 290, 289, 0, 130, "Feedrate" }, { 1411, 316, 294, 0, 151, "Dwell" } };
+    for (int k = 0; k < 6; k++) {
+        auto *c = new QCheckBox(ROW[k].t, this); c->setGeometry(D(13, ROW[k].y, 74, 10)); w_[ROW[k].chk] = c;
+        const int id = ROW[k].chk; connect(c, &QCheckBox::clicked, this, [this, id] { if (!filling_) { dcp_click(id); refresh(); } });
+        auto *e = new QLineEdit(this); e->setGeometry(D(92, ROW[k].y - 2, 40, 14)); w_[ROW[k].edit] = e;
+        const int eid = ROW[k].edit; connect(e, &QLineEdit::editingFinished, this, [this, e, eid] { if (filling_) return; bool ok; double v = e->text().toDouble(&ok); if (ok) dcp_set(eid, v); refresh(); });
+        auto *t = new QPushButton(this); t->setGeometry(D(137, ROW[k].y - 2, 14, 14)); w_[ROW[k].tog] = t;
+        const int tid = ROW[k].tog; connect(t, &QPushButton::clicked, this, [this, tid] { dcp_click(tid); refresh(); });
+        if (ROW[k].lab) w_[ROW[k].lab] = stat(156, ROW[k].y + 1, 24, 8, "Abs");
+    }
+    {   auto *c = new QCheckBox("Stop", this); c->setGeometry(D(13, 172, 60, 10)); w_[1355] = c; connect(c, &QCheckBox::clicked, this, [this] { if (!filling_) { dcp_click(1355); refresh(); } });
+        auto *cl = new QPushButton("Coolant", this); cl->setGeometry(D(13, 192, 50, 14)); w_[378] = cl; cl->setToolTip("run_coolant_dialog: NOT PORTED");
+        auto *g = new QGroupBox(this); g->setGeometry(D(6, 209, 176, 185));
+        auto *m = new QCheckBox("Manual Entry", this); m->setGeometry(D(13, 218, 80, 10)); w_[297] = m; connect(m, &QCheckBox::clicked, this, [this] { if (!filling_) { dcp_click(297); refresh(); } });
+        auto *te = new QLineEdit(this); te->setGeometry(D(13, 234, 160, 95)); te->setAlignment(Qt::AlignLeft | Qt::AlignTop); w_[299] = te;
+        connect(te, &QLineEdit::editingFinished, this, [this, te] { if (!filling_) { dcp_set_text(te->text().toUtf8().constData()); refresh(); } });
+        auto *g1 = new QGroupBox(this); g1->setGeometry(D(13, 334, 67, 55)); auto *g2 = new QGroupBox(this); g2->setGeometry(D(88, 334, 86, 42)); (void)g; (void)g1; (void)g2;
+        static const struct { int id, x, y; const char *t; } RB[5] = { { 301, 18, 343, "Before" }, { 303, 18, 357, "With" }, { 305, 18, 371, "After" }, { 307, 93, 343, "As comment" }, { 309, 93, 357, "As code" } };
+        for (const auto &r : RB) { auto *b = new QRadioButton(r.t, this); b->setGeometry(D(r.x, r.y, 60, 10)); b->setAutoExclusive(false); w_[r.id] = b;
+            const int id = r.id; connect(b, &QRadioButton::clicked, this, [this, id] { if (!filling_) { dcp_click(id); refresh(); } }); }
+        auto *cc = new QCheckBox(this); cc->setGeometry(D(13, 404, 10, 10)); w_[311] = cc; connect(cc, &QCheckBox::clicked, this, [this] { if (!filling_) { dcp_click(311); refresh(); } });
+        auto *ct = new QPushButton("Canned &Text", this); ct->setGeometry(D(28, 403, 54, 14));   /* 50 du in the template: 4 more for the UI font (text check) */ w_[312] = ct; ct->setToolTip("CannedTextDialog: NOT PORTED");
+    }
+    auto *ok = new QPushButton("OK", this); ok->setGeometry(D(67, 425, 36, 18)); ok->setObjectName("ok"); ok->setDefault(true);
+    auto *cn = new QPushButton("Cancel", this); cn->setGeometry(D(106, 425, 36, 18)); cn->setObjectName("cancel");
+    auto *hp = new QPushButton("Help", this); hp->setGeometry(D(145, 425, 36, 18)); hp->setEnabled(false);
+    connect(ok, &QPushButton::clicked, this, [this] { for (int id : { 270, 279, 285, 314, 290, 316 }) if (auto *e = qobject_cast<QLineEdit *>(w_[id]); e && e->isModified()) { bool k; double v = e->text().toDouble(&k); if (k) dcp_set(id, v); }
+        if (auto *te = qobject_cast<QLineEdit *>(w_[299]); te && te->isModified()) dcp_set_text(te->text().toUtf8().constData());
+        accept(); });   /* OK: MainWindow's finished -> dcp_ok(1) */
+    connect(cn, &QPushButton::clicked, this, [this] { reject(); });
+    refresh();
+}
+void DrillChgDialog::refresh() {
+    filling_ = true;
+    static const int CHK[6] = { 273, 1349, 282, 1401, 292, 1411 }, ED[6] = { 270, 279, 285, 314, 290, 316 }, TG[6] = { 276, 1345, 287, 1100, 289, 294 };
+    for (auto it = w_.begin(); it != w_.end(); ++it) if (it.key() != 263 && it.key() != 265 && it.key() != 390 && it.key() != 392 && it.key() != 394) it.value()->setEnabled(dcp_enabled(it.key()) != 0);
+    for (int k = 0; k < 6; k++) {
+        qobject_cast<QCheckBox *>(w_[CHK[k]])->setChecked(dcp.chk[k]);
+        auto *e = qobject_cast<QLineEdit *>(w_[ED[k]]); if (!e->hasFocus()) { e->setText(QString::number(dcp.val[k], 'f', 4)); e->setModified(false); }
+        auto *t = qobject_cast<QPushButton *>(w_[TG[k]]); QPixmap px = applyPic(dcp.tog[k] != 0, t->width() - 4, t->height() - 4);   /* FUN_1802c99d0 */
+        t->setIcon(QIcon(px)); t->setIconSize(px.size()); t->setToolTip(dcp.tog[k] ? "Apply to subsequent points" : "Apply to selected point");
+    }
+    for (int k = 0; k < 3; k++) qobject_cast<QLabel *>(w_[390 + 2 * k])->setText(dcp.inc[k] ? "Incr" : "Abs");   /* 2553 / 2552 (FUN_1802c8e60) */
+    qobject_cast<QCheckBox *>(w_[1355])->setChecked(dcp.stop); qobject_cast<QCheckBox *>(w_[297])->setChecked(dcp.man); qobject_cast<QCheckBox *>(w_[311])->setChecked(dcp.canned);
+    { auto *te = qobject_cast<QLineEdit *>(w_[299]); if (!te->hasFocus()) { te->setText(QString::fromUtf8(dcp.man_text)); te->setModified(false); } }
+    for (int k = 0; k < 3; k++) qobject_cast<QRadioButton *>(w_[301 + 2 * k])->setChecked(dcp.man_pos == k);
+    qobject_cast<QRadioButton *>(w_[307])->setChecked(!dcp.man_code); qobject_cast<QRadioButton *>(w_[309])->setChecked(dcp.man_code != 0);
+    filling_ = false;
+}
+
+/* ------------------------------------------------------------------------------------------------ Select drill operations (320) */
+/* template 320 (224 x 265): static 550, the op tree 1987 (ours: a list of the part's opcode-2 ops with check marks - the tree's own items
+   (machine group / toolpath group nodes, OpMgr tree) NOT PORTED), group 540 "Subprogram" with 541 Absolute / 542 Incremental, OK / Cancel / Help */
+SelOpDialog::SelOpDialog(QWidget *parent) : QDialog(parent) {
+    setWindowTitle("Select drill operations");
+    dlg_font(this);
+    auto D = [this](int x, int y, int w, int h) { return chainDu(this, x, y, w, h); };
+    setFixedSize(D(0, 0, 224, 265).size());
+    auto *l = new QLabel("Select operations", this); l->setGeometry(D(8, 11, 208, 9));
+    list_ = new QListWidget(this); list_->setGeometry(D(9, 26, 208, 159));
+    connect(list_, &QListWidget::itemChanged, this, [this](QListWidgetItem *it) { if (filling_) return; int r = list_->row(it); if ((it->checkState() == Qt::Checked) != (dsub.sel[r] != 0)) dsub_toggle(r); });
+    auto *g = new QGroupBox("Subprogram", this); g->setGeometry(D(11, 194, 90, 39)); (void)g;
+    abs_ = new QRadioButton("Absolute", this); abs_->setGeometry(D(16, 205, 70, 10)); inc_ = new QRadioButton("Incremental", this); inc_->setGeometry(D(16, 218, 70, 10));
+    connect(abs_, &QRadioButton::toggled, this, [this](bool on) { if (!filling_ && on) dsub.status = 1; });
+    connect(inc_, &QRadioButton::toggled, this, [this](bool on) { if (!filling_ && on) dsub.status = 2; });
+    auto *ok = new QPushButton("OK", this); ok->setGeometry(D(103, 240, 36, 18)); ok->setObjectName("ok"); ok->setDefault(true);
+    auto *cn = new QPushButton("Cancel", this); cn->setGeometry(D(142, 240, 36, 18)); cn->setObjectName("cancel");
+    auto *hp = new QPushButton("Help", this); hp->setGeometry(D(181, 240, 36, 18)); hp->setEnabled(false);
+    connect(ok, &QPushButton::clicked, this, [this] { accept(); });   /* MainWindow's finished -> dsub_ok */
+    connect(cn, &QPushButton::clicked, this, [this] { reject(); });
+    refresh();
+}
+void SelOpDialog::refresh() {
+    filling_ = true;
+    if (list_->count() != dsub.n) { list_->clear();
+        for (int k = 0; k < dsub.n; k++) { const Op &o = F.ops[dsub.op[k]]; auto *it = new QListWidgetItem(QString("%1%2%3").arg(o.id).arg(o.comment[0] ? " - " : "").arg(QString::fromLatin1(o.comment))   /* the op id and comment (the tree's own item text NOT PORTED) */, list_);
+            it->setFlags(it->flags() | Qt::ItemIsUserCheckable); } }
+    for (int k = 0; k < dsub.n && k < list_->count(); k++) list_->item(k)->setCheckState(dsub.sel[k] ? Qt::Checked : Qt::Unchecked);
+    abs_->setChecked(dsub.status == 1); inc_->setChecked(dsub.status != 1);
+    filling_ = false;
 }

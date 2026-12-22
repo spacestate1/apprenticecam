@@ -109,9 +109,14 @@ extern "C" OccCad *occt_cad_read(const char *path, int kind, double scale, char 
     try {
         TopoDS_Shape shape;
         if (kind == OCC_STEP) {
+            /* the read itself crashes on some damaged files too (Interface_FileReaderTool::LoadedEntity -> InterfaceModel::AddEntity
+               on a null entity: a duplicated, cut "#70 = ( GEOMETRIC_REPRESENTATION_CONTEXT(2)" line, bad_input_test 2026-12-21; it
+               depends on the heap left by earlier reads, so the same file read alone survived): the read and, for a file with
+               errors, the translation are tried in one child, then done here */
+            if (!survives([&] { STEPControl_Reader t; if (t.ReadFile(path) == IFSelect_RetDone && step_has_errors(t)) { t.TransferRoots(); (void)t.OneShape(); } })) {
+                E(err, errn, "the STEP file is damaged: its geometry cannot be translated"); return nullptr; }
             STEPControl_Reader r;
             if (r.ReadFile(path) != IFSelect_RetDone) { E(err, errn, "the STEP file could not be read"); return nullptr; }
-            if (step_has_errors(r) && !survives([&] { r.TransferRoots(); (void)r.OneShape(); })) { E(err, errn, "the STEP file is damaged: its geometry cannot be translated"); return nullptr; }
             r.TransferRoots(); shape = r.OneShape();
         } else {
             /* IGESFile_Read itself crashes on a damaged global section: the whole read is tried */
@@ -273,7 +278,13 @@ extern "C" int occt_brep_readable(const uint8_t *b, size_t n) {
     if (!survives([&] { std::string str((const char *)b, n); std::istringstream is(str); BRep_Builder B; TopoDS_Shape s; BRepTools::Read(s, is, B); })) return 0;
     try { TopoDS_Shape s; return occt_shape_of(b, n, s); } catch (...) { return 0; }
 }
-static void mesh_of(const TopoDS_Shape &s, double defl) { BRepMesh_IncrementalMesh m(s, defl > 0 ? defl : 0.02, Standard_False, 0.5, Standard_False); }
+extern "C++" double occt_display_deflection(const TopoDS_Shape &F, double defl, double ang, char *err, size_t errn);   /* occt_mesh.cpp (FUZZ-F9) */
+/* FUZZ-F9 (ours): a huge shape shaded coarser (display only), not meshed when its mesh would not fit the memory left (no triangles) */
+static void mesh_of(const TopoDS_Shape &s, double defl) {
+    char e[200] = ""; double d = occt_display_deflection(s, defl > 0 ? defl : 0.02, 0.5, e, sizeof e);
+    if (!(d > 0)) { fprintf(stderr, "solid display: %s\n", e); return; }
+    BRepMesh_IncrementalMesh m(s, d, Standard_False, 0.5, Standard_False);
+}
 
 extern "C" int occt_brep_mesh(const uint8_t *b, size_t n, double deflection, float **tri, char *err, size_t errn) {
     return occt_brep_mesh_faces(b, n, deflection, tri, nullptr, nullptr, err, errn);

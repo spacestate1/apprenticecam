@@ -24,6 +24,8 @@ public:
     bool cmdOk(const UiCmd &c);                        // mcamui.c cmd_ok
     void invoke(const UiCmd &c);                       // mcamui.c invoke
     bool mcFunction(const QString &fn, bool probe);    // mcamui.c run_mc_function (the ported part)
+    bool ftGate(const QString &ft);
+    bool sheetModal() const;                           // a lathe op's sheet is up and takes the commands (FUZZ-F18 / FUZZ-GE)                    // a command while a function waits in get_event (core_ui cui_ftgate.c ft_command): false = dropped
     // document (core_ui cui_doc.c): every action that drops the document asks first when it has unsaved changes
     enum { ACT_NONE, ACT_NEW, ACT_OPEN, ACT_OPEN_PATH, ACT_CLOSE, ACT_EXIT };   // mcamui.c request / do_action
     void request(int act, const QString &path = QString());
@@ -62,6 +64,9 @@ public:
     // the toolpath dialog (core_ui cui_ops.c / cui_opdlg.c / cui_toolpage.c): OpDialog (6544) follows show_params, the Tool List (6410) tl6410_open
     void syncOps();
     void placeRight(QWidget *d);                         // ours: a dialog's first position, at the program's right-hand edge
+    void placeMc(QWidget *d);                            // UI-1b: MCDialog::OnInitDialog's place (the managers' pane top-left)
+    QPoint mcPanePos();
+    QPoint chainPos_; bool chainHasPos_ = false;         // the Chaining dialog's rect kept by its DestroyWindow (FUN_1801ec0c0)
     void openOpParams(int op);                         // the tree's Parameters row / a double click
     void opMenuRun(int item);                          // a Toolpaths manager menu item (core_ui cm_run)
     void treeExpand(bool on);                          // the menu's Expand / Collapse
@@ -76,8 +81,10 @@ public:
     class AcBar *acBar() const { return acbar_; }      // tests
     bool selBarTestClick(bool face);                   // tests: a click on the shown button (false: hidden = not enabled)
     ToolListDialog *toolListDialog() { return tlDlg_; }
+    class BoltCircleDialog *bolt10266() { return boltDlg_; }   // the Bolt Circle 10266 of OnBoltCircle (core_ui cui_bolt.c)
     class PlaneSelDialog *planeSel1085() { return pselDlg_; }   // the Plane Selection 1085 of get_plane_info (core_ui cui_plsel.c)
     void syncPlaneSel();
+    void syncBolt();                                     // the Bolt Circle 10266 (core_ui cui_bolt.c)
     class FilOptDialog *filOpt1111() { return filOptDlg_; }   // Fillet - Surface Options 1111 (core_ui cui_srftrim.c filopt_*)
     void syncFilOpt();
     PlanesDialog *planeSelectDialog() { return plsDlg_; }   // the Planes page's Plane Selection 842 / Update Plane 10269 (core_ui cui_planes.c)
@@ -106,6 +113,7 @@ public:
     BackplotDialog *backplotDialog() { return bpDlg_; }
     BpVcrBar *vcrBar() { return vcr_; }
     BpOptionsDialog *bpOptions() { return bpoDlg_; }
+    class VfOptionsDialog *vfOptions() { return vfoDlg_; }
     AnalyzeDialog *analyzeDialog() { return azDlg_; }
     class AnMeasDialog *anMeasDialog() { return anDlg_; }
     ColorPicker *colorPicker() { return colDlg_; }
@@ -122,6 +130,7 @@ public:
     SimulatorWindow *verifyWindow() { return vfWin_; }
     bool printNow();                                   // OnFilePrint (INTENTIONAL: a BMP of the window next to the part)
     void showGalleryPopup();
+    QList<QPair<QAction *, QString>> fuzzGallery() const;   // the UI fuzzer (FOCUS=toolpaths): the enabled gallery items of the active machine's tabs, with their keys
     void showBackstagePage(int item);                  // tests: show:backstage:N (-1 = as it was)
     void openDialogShown();                            // tests: show:open - the Open dialog, not modal                           // tests: the Toolpaths tab's first gallery's palette open (show:gallery)
     // the Extrude command (core_ui cui_extrude.c): its panel dock follows ex_mode && ex_phase
@@ -187,6 +196,7 @@ private:
     QString msg_;
     QString rlFt_;                                     // the FT function of the command being probed / run (localRun's File labels)
     bool rlFtSet_ = false;
+    bool gateDone_ = false;                            // invoke passed ft_command already (its mcFunction call)
     bool rlNoGeo_ = false;                             // the command is another module's with a wireframe name (mcamui rl_nogeo)
     int confirmAct_ = 0; QString confirmPath_;         // the unsaved-changes prompt (scripted runs keep it open: answer:)
     int afterSaveAct_ = 0; QString afterSavePath_;     // the action that waits for the Save
@@ -196,17 +206,19 @@ private:
     QStackedWidget *stack_ = nullptr; Backstage *backstage_ = nullptr;
     ads::CDockManager *dock_ = nullptr;
     QList<ads::CDockWidget *> mgrDocks_;
+    int lastMgr_ = 0;                                   // the manager tab shown last
+    int panelFrom_ = -1;                                // the manager tab shown when a function panel opened (it goes back there on close)
     ads::CDockAreaWidget *mgrArea_ = nullptr;
     ads::CDockWidget *geoDock_ = nullptr; GeoPanel *geo_ = nullptr; int shownLayout_ = 0, shownGeo_ = 0;
     ads::CDockWidget *mppDock_ = nullptr; GeoPanel *mpp_ = nullptr; int shownMpp_ = 0, shownMppLay_ = 0;
     ads::CDockWidget *exDock_ = nullptr; ExtrudePanel *ex_ = nullptr; bool shownEx_ = false;
     ads::CDockWidget *flDock_ = nullptr; class FilletPanel *fl_ = nullptr; bool shownFl_ = false;
     bool msgShown_ = false; QByteArray msgT_, msgX_;   /* the last message box (mcamui show_msg / msg_title / msg_text) */
-    OpDialog *opDlg_ = nullptr; ToolListDialog *tlDlg_ = nullptr; PlanesDialog *plsDlg_ = nullptr, *uplDlg_ = nullptr; class PlaneSelDialog *pselDlg_ = nullptr; class FilOptDialog *filOptDlg_ = nullptr;
+    OpDialog *opDlg_ = nullptr; ToolListDialog *tlDlg_ = nullptr; PlanesDialog *plsDlg_ = nullptr, *uplDlg_ = nullptr; class PlaneSelDialog *pselDlg_ = nullptr; class BoltCircleDialog *boltDlg_ = nullptr; class FilOptDialog *filOptDlg_ = nullptr;
     bool opSuspended_ = false;                          /* hidden for a Linking "..." pick (AfxSuspendWindow) */
     ToolManagerDialog *tmDlg_ = nullptr; ToolFilterDialog *tfDlg_ = nullptr; ReportWindow *tlrWin_ = nullptr; RenumberDialog *rnDlg_ = nullptr;
     ToolWizardDialog *twDlg_ = nullptr; CoolantDialog *coolDlg_ = nullptr; int tlrShown_ = 0;
-    ChainDialog *chainDlg_ = nullptr; DrillDialog *drillDlg_ = nullptr; class DrillPtMgrDialog *dpmDlg_ = nullptr; DrillSortDialog *sortDlg_ = nullptr; RefFaceDialog *refDlg_ = nullptr; ChainOptsDialog *optsDlg_ = nullptr; ChainFeatDialog *featDlg_ = nullptr; int chainLastN_ = -1;
+    ChainDialog *chainDlg_ = nullptr; DrillDialog *drillDlg_ = nullptr; class DrillPtMgrDialog *dpmDlg_ = nullptr; DrillSortDialog *sortDlg_ = nullptr; class DrillChgDialog *dcpDlg_ = nullptr; class SelOpDialog *dsubDlg_ = nullptr; RefFaceDialog *refDlg_ = nullptr; ChainOptsDialog *optsDlg_ = nullptr; ChainFeatDialog *featDlg_ = nullptr; int chainLastN_ = -1;
     QList<QPair<QAction *, QString>> galActs_;
     QStringList galKeys_;                              // tests: each gallery action's "Tab@Context|Gallery|Item[#n]" (invokeGalleryItem)
     QList<QPair<QString, class SARibbonGallery *>> gals_;   // tab (context/name) -> its galleries
@@ -220,7 +232,7 @@ private:
     QString planeFace(int i) const;                    // their face text (FUN_1800769f0)
     class PlanesManager *pm_ = nullptr;
     // Home > Attributes / Organize (core_ui cui_attr.c): the dialogs, the ribbon combos, the status bar's 2D / 3D
-    class ChangeLevelsDlg *clDlg_ = nullptr; class AttribsDlg *atDlg_ = nullptr;
+    class ChangeLevelsDlg *clDlg_ = nullptr; class AttribsDlg *atDlg_ = nullptr; class VfOptionsDialog *vfoDlg_ = nullptr;
     class FlowDataDlg *flowDlg_ = nullptr;
     QVector<QPair<int, class QComboBox *>> homeCombos_;   // ribbon id -> combo (53409 point style, 53410 line style, 53411 width, 53422 Z, 53424 level)
     class QToolButton *d3_ = nullptr;

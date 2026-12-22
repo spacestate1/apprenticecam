@@ -67,7 +67,7 @@ void syncHstChainOpt(QWidget *parent, const std::function<void(const std::functi
     if (hco_idle()) {
         bool fresh = !d->isVisible();
         d->refresh();
-        if (fresh) {   /* its position: NOT DECODED (ours: the top right of the window, as the program's other dialogs) */
-            d->adjustSize(); d->move(parent->width() - d->width() - 8, 40); d->show(); d->raise(); }
+        if (fresh) {   /* CHST2DChnOptionsDlg OnInitDialog FUN_1802d0750 (mcmill) -> MCDialog::OnInitDialog's place (UI-1b) */
+            d->adjustSize(); place_mc_dialog(d); d->show(); d->raise(); }
     } else if (d->isVisible()) d->hide();
 }

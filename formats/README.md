@@ -79,6 +79,7 @@ symbols, NCI fields), `opparams/*.tsv` (op parameter ids / offsets), `img/` (com
 | (removed 2026-10-22) viewer/mcamui.c, levels_ui / opparams_ui / chaindlg_ui / solidsmgr_ui / geopanel_ui / toolmgr_ui / backplot_ui.inc, mcamgl.c | the nuklear apps, deleted in qt_port_plan.md phase 9 (copy: ~/mastercam-re/backups/pre_nuklear_removal_2026-10-22.tgz); their specs (mcamui_dialogs.md, level_picker.md, chaining.md, extrude.md 6, wireframe.md "Code", program_structure.md 2) describe the behaviour now in core_ui + the Qt dialogs |
 | viewer/toolmgr_ui.inc | toolmanager_ui.md 1.5.10 |
 | viewer/backplot_ui.inc, backplot.c / .h | backplot.md 14 |
+| viewer-qt/src/mgrtree.cpp / .h (the managers' tree lines / buttons; our manager colours MGR-COL-1, managers.conf), tools/tests/mgr_colours_test.sh | mcamui_dialogs.md 5a, user_decisions.md MGR-COL-1 |
 | viewer-qt/src/simwin.*, viewer/core_ui/cui_verify.c, viewer/verify.c / .h, tools/dotnet_resources.py | simulator.md |
 | viewer/scene.c / .h | ui.md "Code", backplot.md 14 (tool drawing), provenance_audit.md (colours, point styles) |
 | viewer/geo2d.c / .h | wireframe.md "Code" |

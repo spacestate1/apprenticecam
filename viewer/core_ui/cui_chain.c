@@ -11,11 +11,14 @@
 #include "mcsurf.h"
 #include "mcsurf_nrm.h"
 #include "drill_sort.h"
+#include "mcam_saveops.h"
 #include "scene.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <strings.h>
+static int pp_ptdel_click(float mx, float my);
+static void pt_sort_new_op(int t);   /* below: a point op's sort method field */
 static int hseq[2048], nsorted, drill_num, drill_path_n;          /* the drill points: when each was added, how many are sorted in, the drawn path's points */
 
 /* ------------------------------------------------------------------------------------------------ state */
@@ -454,6 +457,7 @@ static void ms_to_dialog(void) {
            the references just stored, before the op dialog. Not ported yet: the flow goes straight on. */
     }
     /* op 0x84: FUN_180009270 (l.5745: the drive's XY box centre / half diagonal into op +0x1388 / +0x1390 / +0x13a0) NOT PORTED */
+    ncn_begin(ms_cam);                             /* init_operation_surface -> InitOperation: the NC name (cui_ncname.c) */
     open_params();                                 /* init_operation_surface + the op dialog's seed (cui_ops.c) */
     for (int i = 0; i < pending.nchains && i < nch; i++) pending.chains[i].role = 2;   /* FUN_18001cff0's save_chain role 2 */
     pending.nref = ms_nref; memcpy(pending.ref, ms_ref, sizeof(CamRef) * ms_nref);
@@ -868,7 +872,7 @@ int gallery_pick(const char *name) {             /* gallery items this program c
     if (!t || !loaded) return 0;
     if (prod_design()) return 0;                     /* the Design product: no toolpath command (no Toolpaths tab; InitOperation returns at once,
                                                         decomp/mccore_ops.c l.201-202; cui_grpprops.c prod_design) */
-    autodrill_forget();
+    autodrill_forget(); ncn_forget();
     if (geo_chaining) geo_end();                     /* a wireframe chain command's chaining ends (it shares the chain list) */
     cam_clear_selection();
     ms_off();
@@ -876,13 +880,17 @@ int gallery_pick(const char *name) {             /* gallery items this program c
     if (cam_type_is_3d(t)) { ms_begin(t); return 1; }   /* msurf_assoc (above) */
     if (t == CAM_MANUAL) { cam_mode = 0; show_params = 0; manual_open_new(); return 1; }   /* manual_entry_assoc (cui_manual.c): no geometry */
     cam_variant = t == CAM_CONTOUR && !strcasecmp(name, "Chamfer") ? 1 : 0;   /* "Engrave" is CAM_ENGRAVE now (engrave.dll, not a contour variant) */
-    drill_mask_phase = 0;
+    drill_mask_phase = 0; drill_ent_phase = 0;
     if (cam_type_uses_holes(t)) { cui_regvar(&drill_mask_dia, 20.0, 1.0); cui_regvar(&drill_mask_tol, 0.02, 0.001); }   /* run_drill_point_selection_dialog (mcmill
                                                         0x18008e170): RegisterVariable(&DAT_180440d58, 20, 1), (&DAT_180440d60, 0.02, 0.001) (formats/units.md 12) */
-    drill_sort_method = 0; show_drill_sort = 0; drill_start_phase = 0; drill_path_n = 0; nsorted = 0; drill_num = 0;   /* tp_pt_mgr: the new op's +0x1202 (the defaults' 0x126a = 0, formats/drill_sort.md) */
+    if (t == CAM_DRILL) drill_sort_method = 0;       /* tp_pt_mgr l.82870-82873: opcode 2 only loads the new op's +0x1202 (the defaults' 0x126a = 0, formats/drill_sort.md) */
+    pt_sort_new_op(t);                               /* the new op's own method field (InitOperation's default op), FUN_1800711b0 loads it at the first store */
+    show_drill_sort = 0; drill_start_phase = 0; drill_path_n = 0; nsorted = 0; drill_num = 0;
     point_mode = 0;                                  /* run_tp_pt_bar l.295205: DAT_1804ff900 = 0 (rapid) */
     cam_mode = t; show_params = 0; chain_win_new = 1; partial_e1 = -1; win_pending = 0; last_used = 0; partial_waiting = 0; dyn_state = 0;
     chain_dlg_init();
+    ncn_begin(t);                                    /* InitOperation before the chaining / Drill Point Selection: the NC name and the
+                                                        "Enter new NC name" prompt (cui_ncname.c, TMUI-2) */
     if (hco_new_op(t)) return 1;                     /* hmm_2d: Dynamic Mill / Area Mill / Dynamic Contour - the Chain Options dialog 25671 (cui_hstchopt.c) */
     /* chaining prompt: Mastercam's string where the op's start code was traced (mcmill.dll, decomp/mcmill_all.c):
        ctour_toolpaths chain_it_point(4267), slotmill chain_it(mcmillres 2808), 2D HST FUN_1802cddc0(10208), pock_assoc ->
@@ -930,26 +938,81 @@ int chain_dlg_shown(void) {
     if (ms_live() && ms_phase != MS_CONT && ms_phase != MS_POSTCH) return 0;   /* a 3D op's flow: only its chainings show the dialog */
     if (hco_idle()) return 0;                        /* the 2D HST Chain Options dialog waits (get_event mask 0x200: no picks) */
     if (cm_open && !hst_chsel) return 0;             /* the Chain Manager waits (its loop: get_event mask 0x200) */
+    if (pp_ptsel == PPS_DEL) return 0;               /* run_tp_pt_delete_bar: picks only, no bar */
     return ((cam_mode && !drv_pick) || (ex_mode && !ex_phase) || geo_chaining) && !show_params;
 }
 /* Esc / the window's close box during toolpath chaining (mcamui: cam_mode = 0; cam_clear_selection) */
 void chain_cancel(void) {
+    if (pp_ptsel_escape()) return;                   /* the Toolpath Type page's selection: the op dialog back, no picks added */
     if (ms_escape()) { sld_cancel(); return; }       /* a 3D op's flow (msurf_assoc's rules, above) */
     if (hst_chsel_escape()) { sld_cancel(); return; }   /* the 2D High Speed Chain geometry's Select (above) */
     drill_start_phase = 0; drill_path_n = 0;
-    sld_cancel(); ms_off(); cam_mode = 0; cam_clear_selection();
+    sld_cancel(); ms_off(); cam_mode = 0; cam_clear_selection(); ncn_forget();
     dpm_escape();                                     /* the Drill Point Manager's Add points ends with no points */
-    drill_mask_phase = 0;
+    drill_mask_phase = 0; drill_ent_phase = 0; drill_auto_phase = 0; drill_edit_phase = 0; dsub_pending_on = 0;   /* (TMUI-5) */
+    if (dcp.up && !dcp.from_dpm) dcp_ok(0); if (dsub.up) dsub_ok(0);
+}
+/* the part is closed or replaced (File > New / Open / Close: cui_geo.c geo_part_closing, before the part is freed) while a new op's toolpath
+   chaining runs: it ends as nothing (ours: Mastercam's chaining is modal, no part closes under it - NOT DECODED, made safe). Not chain_cancel:
+   its Esc rules (ms_escape) would ask the 3D op's keep question or open its dialog again; the pending op is dropped (ms_drop_op: nothing of it
+   stays), the selection, the solid selection and the drill picks end with it */
+void chain_part_closing(void) {
+    if (ms_phase != MS_OFF) { ms_off(); ms_drop_op(); }
+    last_used = 0;                                   /* (Last's chains stay: lastchn.tmp is not touched by a part's closing - F19, chain_last_file_delete) */
+    if (!cam_mode && !sld_mode && !drill_start_phase && !drill_mask_phase && !drill_path_n) return;
+    if (cam_mode && !show_params) { pending_free(); edit_camop = -1; }   /* a chaining (not the op dialog: modal, closed by doc_clear_ops' hook) */
+    drill_start_phase = 0; drill_path_n = 0; drill_mask_phase = 0;
+    sld_cancel(); cam_mode = 0; cam_clear_selection();
 }
 /* Esc while the Chaining dialog is up: the solid selection takes it first (sld_escape) */
-int chain_escape(void) { return drill_start_escape() || sld_escape(); }
+int chain_escape(void) { if (dcp.up) { dcp_ok(0); return 1; } if (dsub.up) { dsub_ok(0); return 1; } if (drill_edit_escape()) return 1;
+    if (drill_ent_phase) { drill_ents_cancel(); return 1; } if (drill_auto_phase) { drill_auto_cancel(); return 1; } return drill_start_escape() || sld_escape(); }
 /* UIVertDialog::ShowExpandButton(+0x17f8 == 0) (FUN_1801f06d0): no expand icon in Solids mode */
 int chain_dlg_icon(void) { return !sld_mode; }
 
-/* Last (FUN_1801ed6b0 / FUN_1801e7be0): keep this chaining's chains for the next chaining (mcamui open_params) */
-void chain_keep_last(void) {
+/* Last's chains = Mastercam's lastchn.tmp in the temp folder (FUZZ-F19, decomp/mccore_chain_range.c):
+   - written by cleanup_chaining (0x1801e15f0) at the end of a chaining -> FUN_1801ea2b0 (l.13674): only when the list has chains
+     (number_of_chains != 0; an empty chaining leaves the previous file), the count, 0x50 / 0x40, then every CHAIN (0x50 bytes) and its
+     CHAIN_ENT records (0x40 bytes: the entity's DB eptr, not a copy of the entity);
+   - emptied by delete_last_chain_file (0x1801e1c00, l.7213: the file rewritten with a count of 0), called only from mastercam.dll init_db
+     (0x18033ae30, decomp/mastercam_filenew.c l.154): File > New, and an Open that goes through an importer (FUN_180345830 ->
+     init_db, ~/mastercam-re/work/cadimp/dump/core_import.c l.184: a CAD file, or a part of an older release - DoFileOpen 0x1803475b0,
+     decomp/mastercam_filedlg.c l.789-852, version below the current one -> LAB_180347d55 -> FUN_1803463b0 -> FUN_180345830);
+   - NOT emptied by the Open of a part of the current release (DoFileOpen -> FUN_1803509a0 -> dbinit, decomp/levels/mccore_dbinit_open.c:
+     neither touches it): the file keeps the closed part's eptrs;
+   - read by Last (FUN_1801ed6b0 -> FUN_1801e7be0, l.11906): no file or a count of 0 -> post_warning 0x105a (mccoreres 4186 "There are no
+     entities in the last chain"); a curve record whose entity does not read back (get_ent_from_eptr fails) or is not live (sel bit 1 off:
+     deleted) -> 0x1057 (4183 "The last chain is invalid") and nothing is added (append_chains only after the whole file); otherwise the
+     chains are appended to the dialog's list.
+   Ours: chain_keep_last = FUN_1801ea2b0, chain_last_file_delete = delete_last_chain_file (scene.c new_file / load_file call it, weak),
+   chain_last_read = FUN_1801e7be0. The records name entities by their index here; last_gen is the part they belong to. After an Open of a
+   current-release part Mastercam reads the closed database's eptrs (freed memory: what it then reads is undefined, not mirrorable) -
+   ours takes the reader's own failure branch for an entity that does not read back (4183, nothing added). */
+static int last_gen = -1;
+void chain_last_file_delete(void) {
     for (int i = 0; i < nlast_chains; i++) cam_chain_free(&last_chains[i]);
     nlast_chains = 0;
+}
+/* FUN_1801e7be0: 0 = added, 4186 / 4183 = the warning posted, nothing added */
+static int chain_last_read(void) {
+    if (!nlast_chains) return 4186;
+    if (last_gen != scene_part_gen) return 4183;     /* another part's records (see above) */
+    for (int i = 0; i < nlast_chains; i++) {
+        for (int k = 0; k < last_chains[i].n; k++) { int e = last_chains[i].ent[k];
+            if (e < 0 || e >= F.nents || F.ents[e].type == 0 || F.ents[e].gen) return 4183; }   /* get_ent_from_eptr / sel bit 1 (l.11994-11995) */
+    }
+    for (int i = 0; i < nlast_chains && ncchains < 256; i++) { Chain *d = &cchains[ncchains++]; *d = last_chains[i];
+        d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, last_chains[i].ent, d->n * sizeof(int)); memcpy(d->rev, last_chains[i].rev, d->n * sizeof(int));
+        d->mark = NULL; d->nmark = 0; for (int m = 0; m < last_chains[i].nmark; m++) cam_chain_add_mark(d, last_chains[i].mark[m].at, last_chains[i].mark[m].type, last_chains[i].mark[m].v, 0); }
+    return 0;
+}
+/* Last (FUN_1801ed6b0 / FUN_1801e7be0): keep this chaining's chains for the next chaining (mcamui open_params) - FUN_1801ea2b0 */
+void chain_keep_last(void) {
+    int n = 0;
+    for (int i = 0; i < ncchains; i++) if (!cchains[i].sld) n++;
+    if (!n) return;                                  /* FUN_1801ea2b0: number_of_chains 0 -> the file is not written (the previous one stays) */
+    for (int i = 0; i < nlast_chains; i++) cam_chain_free(&last_chains[i]);
+    nlast_chains = 0; last_gen = scene_part_gen;
     for (int i = 0; i < ncchains; i++) { if (cchains[i].sld) continue;   /* the dialog's CHAINs only (solid chains come after chain_it) */
         Chain *d = &last_chains[nlast_chains++]; *d = cchains[i];
         d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, cchains[i].ent, d->n * sizeof(int)); memcpy(d->rev, cchains[i].rev, d->n * sizeof(int));
@@ -1291,8 +1354,12 @@ int chain_press_pick(void) { return (cam_mode && !show_params) || (ex_mode && !e
 /* ------------------------------------------------------------------------------------------------ graphics picks */
 /* handle_click's chaining cases before the wireframe command's (Area, Polygon / Vector points, the window start point,
    Point mode): 1 = the click was taken. (mx, my) window coordinates, vp_* set by the caller. */
+static int drill_win_click(float mx, float my);
 static int chain_click_pre_(float mx, float my) {
     if (drill_start_click(mx, my)) return 1;          /* the sort's start point (FUN_180072d60 / FUN_180077480, below) */
+    if (drill_edit_click(mx, my)) return 1;          /* Edit...'s pick (FUN_180075e50, cui_drillchg.c) */
+    if (drill_win_click(mx, my)) return 1;            /* Window Points' corners (drill_ents_begin) */
+    if (pp_ptsel == PPS_DEL) return pp_ptdel_click(mx, my);   /* the Toolpath Type page's Remove for a Point op (run_tp_pt_delete_bar) */
     if (dpm_click(mx, my)) return 1;                  /* the Drill Point Manager's graphics picks (cui_drillpm.c) */
     if (sld_mode && chain_full()) return sld_click(mx, my);   /* Solids mode: the solid selection's pick (cui_sldchain.c) */
     if (chain_full() && chain_single == 4 && !cam_type_uses_holes(cam_mode)) {   /* Area (mode 4): chain_area */
@@ -1562,13 +1629,16 @@ static int chain_srf_edge(int e, float mx, float my) {
     return 1;
 }
 static void drill_sync(void (*done)(int));
-static int drill_add(double x, double y, double z, double d, int sld, char kind);
+static int drill_add(double x, double y, double z, double d, int sld, char kind); static int drill_is_dup(double x, double y, double z);
 int chain_click_ent(int e, float mx, float my) {
     if (point_click(mx, my)) return 1;
     if (hco_idle()) return 1;                        /* the 2D HST Chain Options dialog's get_event takes no picks (mask 0x200) */
     if (cm_open && !hst_chsel) return 1;             /* the Chain Manager's loop: no chaining picks */
     const Ent *en = &F.ents[e];
     if (cam_type_uses_holes(cam_mode) && drill_mask_phase) return drill_mask_click(e);   /* Mask on Arc's picks */
+    if (cam_type_uses_holes(cam_mode) && drill_ent_phase == 1) return drill_ents_click(e);   /* Entities' picks */
+    if (cam_type_uses_holes(cam_mode) && drill_auto_phase) return drill_auto_click(e);   /* Automatic's three picks */
+    if (cam_type_uses_holes(cam_mode) && drill_ent_phase >= 2) return 1;   /* Window Points: the corners come through chain_click_pre */
     if (cam_type_uses_holes(cam_mode)) {
         /* Drill Point Selection, manual mode (FUN_1800705e0 -> point_proc_assoc -> point_proc_ap: get_event with mask 1, points only): what is
            under the cursor is not looked at, the point is the AutoCursor's or the cursor's. Each pick adds its point (removing is Unselect /
@@ -1934,9 +2004,9 @@ static void chain_act_(int id) {
     case 540: chain_wait = !chain_wait; if (!chain_wait) partial_waiting = 0; break;   /* FUN_1801ee230 */
     case 525:                                            /* Last (FUN_1801ed6b0): warning 4211 when Last was used and chains are selected */
         if (last_used && ncchains) { cui_message("apprenticeCAM", "The last chain was already selected"); break; }
-        for (int i = 0; i < nlast_chains && ncchains < 256; i++) { Chain *d = &cchains[ncchains++]; *d = last_chains[i];
-            d->ent = malloc(d->n * sizeof(int)); d->rev = malloc(d->n * sizeof(int)); memcpy(d->ent, last_chains[i].ent, d->n * sizeof(int)); memcpy(d->rev, last_chains[i].rev, d->n * sizeof(int));
-            d->mark = NULL; d->nmark = 0; for (int m = 0; m < last_chains[i].nmark; m++) cam_chain_add_mark(d, last_chains[i].mark[m].at, last_chains[i].mark[m].type, last_chains[i].mark[m].v, 0); }
+        { int w = chain_last_read();                 /* FUN_1801e7be0; +0x1f2b4 is set after it whatever it found */
+          if (w == 4186) cui_message("apprenticeCAM", "There are no entities in the last chain");
+          else if (w == 4183) cui_message("apprenticeCAM", "The last chain is invalid"); }
         last_used = 1; overlay_dirty = 1; break;
     case 12321:                                          /* End chain (FUN_1801ecb70) */
         if (sync_end_chain()) { chain_prompt_upd(); break; }   /* a manual sync mode: FUN_180215c30 */
@@ -2089,6 +2159,39 @@ static void unselect_last(int r) {
 void drill_unselect(void) { if (ncholes > 0 && !drill_start_phase) drill_sync(unselect_last); }
 void drill_unselect_all(void) { if (ncholes > 0 && !drill_start_phase) { ncholes = 0; nsorted = 0; drill_path_n = 0; overlay_dirty = 1; } }   /* case 0x12 (a start-point sort's prompt before it is
                                                                                        left out: every point goes) */
+/* Last (334; CDrillPtSelection::OnLastPb @18008c940 -> FUN_180073610 cases 1, 7, 0x13; case 7 = FUN_18006fe50(op, 5), decomp/mcmill_all.c
+   l.74866-75056): list_op_get_prev(prev, op id, opcode, .., 0, -1) (mccore 0x1800be800: of every op with the op's opcode, any machine
+   group, the one with the greatest op id below the op's) - none: nothing happens; that op dirty (op +0x94): post_warning 0x95e (mcmillres
+   2398); else tp_get_all on it and each point record (kind 1) not already in the list (FUN_180072f90(.., 1): drill_add) goes in after the
+   points so far; case 0x13 then stores them (the sort, drill_sort_now). Ours: the op's points as dpm_source gives them (an op made or
+   changed here first). The line / arc records (kinds 2 / 3) the same loop keeps go to FUN_18006fe50's own list: not ported.
+   TMUI-5: the copy loop (l.74880-75056) takes only kind-1 records (TP +0x90 == 1, whatever the pick char 'P' / 'E' / 'C' / 'B' / 'G'): the points
+   picked on a solid (kind 0x1b, Hole.sld) and every other kind are not copied (they were before). The duplicate check FUN_180072f90(.., i, 1)
+   shows 2293 "Checking for duplicate points" only for i < 5 (the status line: not shown here). */
+static void last_done(int r) { (void)r; overlay_dirty = 1; }
+static int last_opcode(int i) {                      /* an op made here: its record has no opcode yet (F.ops[i].opcode 0) - its type's */
+    for (int k = 0; k < ncamops; k++) if (camops[k]->op_index == i) { int st; return mcam_opcode_for(&camops[k]->p, &st); }
+    return F.ops[i].opcode;
+}
+void drill_last(void) {
+    if (!loaded || drill_start_phase || drill_mask_phase || show_drill_sort || dpm_single || !cam_type_uses_holes(cam_mode) || cam_mode == CAM_POINT) return;
+    CamParams q; memset(&q, 0, sizeof q); q.type = cam_mode; int st, oc = mcam_opcode_for(&q, &st);
+    int cur = dpm_op >= 0 && dpm_op < F.nops ? F.ops[dpm_op].id : 0x7fffffff, best = -1;   /* a new op: the greatest id */
+    if (dpm_op < 0) for (int k = ncamops - 1; k >= 0; k--) if (camops[k]->op_index < 0 && camops[k]->p.type == cam_mode) {   /* ops made here, not in the part yet: the newest ids */
+        const CamOp *c = camops[k]->edit ? camops[k]->edit : camops[k];
+        if (camops[k]->dirty) { snprintf(cam_msg, sizeof cam_msg, "Previous drill operation needs to be regenerated!"); return; }
+        for (int j = 0; j < c->nholes; j++) { const Hole *h = &c->holes[j]; if (!h->sld) drill_add(h->x, h->y, h->z, h->d, 0, h->kind); }   /* kind 1 only */
+        drill_sync(last_done); return;
+    }
+    for (int i = 0; i < F.nops; i++) if (last_opcode(i) == oc && F.ops[i].id < cur && (best < 0 || F.ops[i].id > F.ops[best].id)) best = i;
+    if (best < 0) return;
+    if (op_dirty(best)) { snprintf(cam_msg, sizeof cam_msg, "Previous drill operation needs to be regenerated!"); return; }   /* 0x95e */
+    CamOp o; char err[200] = "";
+    if (!dpm_source(best, &o, err, sizeof err)) { snprintf(cam_msg, sizeof cam_msg, "operation %d: %s", best + 1, err); return; }
+    for (int k = 0; k < o.nholes; k++) { const Hole *h = &o.holes[k]; if (!h->sld) drill_add(h->x, h->y, h->z, h->d, 0, h->kind); }   /* kind 1 only (not 0x1b) */
+    dpm_op_free(&o);
+    drill_sync(last_done);                           /* case 0x13 */
+}
 /* Mask on Arc (CDrillPtSelection::OnMaskOnArcPb @18008ca30 -> FUN_180073610 cases 8 / 9 -> FUN_18006ebc0, decomp/mcmill_all.c
    l.74047-74320; formats/drill_point_manager.md 5): the radius tolerance = (Tolerance + tol_exref) / 2 (FUN_180066e70); case 8:
    select_ent 2282 "Select arc to match" (an arc; Diameter = 2 r); case 9: select_ents 2510 "Select arcs, press Enter when
@@ -2138,6 +2241,146 @@ int drill_mask_end(void) {                             /* Enter: the selected ar
                                                                                        line - post_warning's window NOT PORTED here) */
     return added;
 }
+/* Entities (2952? the template's "Entities" button; CDrillPtSelection::OnEntitiesPb @18008c5a0) and Window Points (OnWindowPtsPb @18008d400):
+   FUN_180073610 cases 1, 5 / 6, 0x13 (DAT_1804f17a8 = the case, l.77506); 5 -> FUN_18006fe50(op, 3) -> FUN_180065d70(op, .., 0, ..), 6 ->
+   FUN_18006fe50(op, 4) -> FUN_180065d70(op, 1, 1, ..) (decomp/mcmill_all.c l.74871-74876, l.67960-68570). param_4 = run_drill_point_selection_dialog's
+   param_3 (tp_pt_mgr mode 0x10: multi_drill_assoc / FUN_180090e80, not these ops) = 0 here, so the masks are 0x8f / 7 (else 5).
+   Entities: the prompt mccadres 2380 "Select entities" + 4847 ", " + 8924 "Press <Enter> when done." (GetCoreString 0x94c / 0x12ef / 0x22dc),
+   SelectEntsOrdered(mask 0x8f: point, line, arc, spline 8, NURBS 0x80) - the entities in the order they were picked, Enter ends (0 = OK).
+   Window Points: mcmillres 2511 "Pick window corners", get_window_corners, mark_window_sm(p1, p2, bit 4, .., sel_mask_type with type mask on and
+   type word 1 = points only (formats/chaining.md sel_mask_type), Inside (mode 1)), then get_ent over the database (bit 4, mask 7): the points
+   in the window in database order. Each entity (l.68385-68470): a point -> 'P' at its point; a line / spline / NURBS -> its two ends 'E'
+   (curve_endpoints; TP +0xb8 = 0 at the start, 1 at the other end when they are apart); an arc -> 'C' its centre (view_to_world) when the case
+   is 5 (Entities) or the arc is a full circle (||sweep| - 2 pi| < 1e-5), else its two ends 'E'; anything else skipped. Each point: with Filter out
+   duplicates (DAT_1804f1815) FUN_180072f90 (drill_add); more than the room (DAT_1804f17b8) -> post_warning 0x962 (mcmillres 2402 "Maximum amount
+   of drill points exceeded") and the list as it was before; none in the list at the end -> 0x95f (2399 "No points selected ..."); then case 0x13
+   stores them (drill_sync). Ours: an arc's centre keeps the diameter 2 r as a manual centre pick does; Esc ends the selection with nothing
+   added. NOT PORTED: a solid's edges (ps_edge_to_mc_curve_struct / sld_add_drill_toolp), the End Selection / Clear Selection buttons of the
+   selection bar, the 2293 "Checking for duplicate points" message. */
+int drill_ent_phase;                                   /* 0 off, 1 Entities (ordered picks, Enter), 2 / 3 Window Points (first / second corner) */
+static int *dent_sel, dent_n; static float dwin[2];
+static int dent_type_ok(int t) { return t == E_POINT || t == E_LINE || t == E_ARC || t == E_SPLINE; }   /* mask 0x8f (E_SPLINE: classes 8 and 0x80) */
+static void dent_done(int r) { (void)r; overlay_dirty = 1; }
+void drill_ents_begin(int window) {
+    if (!cam_type_uses_holes(cam_mode) || cam_mode == CAM_POINT || drill_mask_phase || drill_start_phase || show_drill_sort || dpm_single) return;
+    drill_ent_phase = window ? 2 : 1; dent_n = 0;
+    snprintf(cam_msg, sizeof cam_msg, "%s", window ? "Pick window corners" : "Select entities, Press <Enter> when done.");
+}
+static int dent_take(const Ent *e, int entities) {     /* one entity's points (l.68385-68470); 0 = the room ran out */
+    double pt[2][3]; int n = 0; char k = 'E'; double d = 0;
+    if (e->type == E_POINT) { pt[0][0] = e->a.x; pt[0][1] = e->a.y; pt[0][2] = e->a.z; n = 1; k = 'P'; }
+    else if (e->type == E_ARC && (entities || fabs(fabs(e->sw) - 2 * M_PI) < 1e-5)) { pt[0][0] = e->c.x; pt[0][1] = e->c.y; pt[0][2] = e->c.z; n = 1; k = 'C'; d = 2 * e->r; }
+    else if (e->type == E_LINE || e->type == E_ARC || e->type == E_SPLINE) {
+        pt[0][0] = e->a.x; pt[0][1] = e->a.y; pt[0][2] = e->a.z; pt[1][0] = e->b.x; pt[1][1] = e->b.y; pt[1][2] = e->b.z; n = 2; }
+    for (int i = 0; i < n; i++) { if (ncholes >= 2048) return 0; drill_add(pt[i][0], pt[i][1], pt[i][2], d, 0, k); }
+    return 1;
+}
+static void dent_run(const int *list, int n, int entities) {
+    int before = ncholes, ok = 1;
+    for (int i = 0; i < n && ok; i++) if (list[i] >= 0 && list[i] < F.nents) ok = dent_take(&F.ents[list[i]], entities);
+    if (!ok) { ncholes = before; if (nsorted > ncholes) nsorted = ncholes; snprintf(cam_msg, sizeof cam_msg, "%s", "Maximum amount of drill points exceeded "); }   /* 0x962 */
+    else if (ncholes < 1) snprintf(cam_msg, sizeof cam_msg, "%s", "No points selected ...");   /* 0x95f (ours: the status line) */
+    else cam_msg[0] = 0;
+    overlay_dirty = 1; drill_sync(dent_done);           /* case 0x13 */
+}
+int drill_ents_click(int e) {                          /* Entities: an entity picked (SelectEntsOrdered keeps the pick order) */
+    if (drill_ent_phase != 1 || e < 0 || e >= F.nents || !dent_type_ok(F.ents[e].type)) return 1;
+    for (int k = 0; k < dent_n; k++) if (dent_sel[k] == e) return 1;
+    dent_sel = realloc(dent_sel, sizeof(int) * (dent_n + 1)); dent_sel[dent_n++] = e;
+    return 1;
+}
+int drill_ents_selected(int e) { if (drill_ent_phase != 1) return 0; for (int k = 0; k < dent_n; k++) if (dent_sel[k] == e) return 1; return 0; }
+void drill_ents_end(void) {                            /* Enter */
+    if (drill_ent_phase != 1) return;
+    drill_ent_phase = 0; int n = dent_n; dent_n = 0;
+    if (n > 0) dent_run(dent_sel, n, 1); else cam_msg[0] = 0;   /* nothing picked: FUN_180065d70 does nothing (l.68284: local_55e8 == 0) */
+    chain_prompt_upd();
+}
+void drill_ents_cancel(void) { if (drill_ent_phase) { drill_ent_phase = 0; dent_n = 0; cam_msg[0] = 0; chain_prompt_upd(); } }
+static int drill_win_click(float mx, float my) {       /* Window Points: get_window_corners' two picks (screen positions) */
+    if (drill_ent_phase == 2) { dwin[0] = mx; dwin[1] = my; drill_ent_phase = 3; return 1; }
+    if (drill_ent_phase != 3) return 0;
+    drill_ent_phase = 0;
+    if (cui_hooks.view_port) cui_hooks.view_port();
+    char *w = window_select(dwin[0], dwin[1], mx, my, 1);   /* mark_window_sm Inside */
+    int *l = malloc(sizeof(int) * (F.nents ? F.nents : 1)), n = 0;
+    if (w) for (int e = 0; e < F.nents; e++) if (w[e] && F.ents[e].type == E_POINT) l[n++] = e;   /* the type mask: points; database order */
+    free(w); dent_run(l, n, 0); free(l); chain_prompt_upd();
+    return 1;
+}
+/* Automatic (2955; CDrillPtSelection::OnAutomaticPb @18008c180 -> FUN_180073610 cases 1, 4, 0x13; case 4 = FUN_18006fe50(op, 2) -> FUN_18006e0e0,
+   decomp/mcmill_all.c l.73605-74047). No dialog. set_clr_sel_bits(0, 0x40) clears the marks; then select_ent(prompt, .., 1, mask 1 = point entities,
+   1, ok) three times, Esc at any of them ends with nothing added: mcmillres 2382 "Select the first point", 2383 "Select the second point" - the two
+   asked again, from the first, while the second is the first's entity (the do-while on ent +0x34) -, 2384 "Select the last point". After the last
+   pick the first and the second each go through FUN_180072f90(pos, op, 0, 1) (Filter out duplicates, drill_is_dup) and become init_tp_ent(ent, 1,
+   1, 'P', pos, pick, op) - the first into the list's slot 0, the second into slot 1 (DAT_1804f17ac counts only the ones taken: a duplicate
+   first leaves slot 0 empty (zeros) and the count one short, as decompiled; ours the same with choles[base ..]). The last pick being the first
+   or second entity: no search, the two stay. Search (l.73861-74037): the first and second marked (sel bit 0x40), 2385 "Finding the remaining
+   points"; prev = slot 0, cur = the second's slot (slot 0 when it was a duplicate); each round dir = unit(cur - prev) (FUN_18002dca0: a zero
+   vector stays zero), every point entity in database order (get_ent(.., 0, mask 1): blanked ones skipped, as get_ent_univ does) not marked:
+   v = P - cur, dist = |v|, proj = dir . v; dist < tol_exref -> marked, skipped; else a candidate when 1.5 dist - 0.5 proj < best (1e38 at first)
+   and (|last - P| < tol, or P is the last entity, or |proj + dist| > tol); none -> the end; else the best marked, its duplicate check
+   FUN_180072f90(pos, op, 0) and, kept, 'P' with the pick (0, 0) into the slot after cur (prev = cur, cur = it; a duplicate leaves both); the
+   end once that point is within tol of the last point or is the last entity. Then set_clr_sel_bits(0, 0x40). A full list (DAT_1804f17b8, ours
+   2048): the function ends there (Mastercam leaves the marks set; ours has no marks to leave). No sort here: case 0x13 stores (drill_sync). */
+int drill_auto_phase;                                  /* 1 / 2 / 3: the first / second / last point is asked for */
+static int dauto_e[3];
+static const char *const DAUTO_PROMPT[3] = { "Select the first point", "Select the second point", "Select the last point" };   /* 2382..2384 */
+void drill_auto_begin(void) {
+    if (!cam_type_uses_holes(cam_mode) || cam_mode == CAM_POINT || drill_mask_phase || drill_start_phase || drill_ent_phase || show_drill_sort || dpm_single) return;
+    drill_auto_phase = 1; snprintf(cam_msg, sizeof cam_msg, "%s", DAUTO_PROMPT[0]);
+}
+void drill_auto_cancel(void) { if (drill_auto_phase) { drill_auto_phase = 0; cam_msg[0] = 0; chain_prompt_upd(); } }
+static int dauto_pt_ok(int e) { const Ent *en = &F.ents[e]; return en->type == E_POINT && !en->blanked && ENT_LV_SHOWN(en) && !en->gen; }
+static void dauto_hole(Hole *h, const Ent *e) { memset(h, 0, sizeof *h); h->x = e->a.x; h->y = e->a.y; h->z = e->a.z; h->kind = 'P'; }   /* init_tp_ent(.., 1, 1, 'P', ..) */
+static void dauto_run(void) {
+    const int e0 = dauto_e[0], e1 = dauto_e[1], e2 = dauto_e[2], base = ncholes; const double tol = CAM_SYS_TOL;
+    if (base < 2048) memset(choles + base, 0, sizeof(Hole) * (size_t)(2048 - base));   /* memset of the list's free part (l.73727) */
+    const Ent *E0 = &F.ents[e0], *E1 = &F.ents[e1], *L = &F.ents[e2];
+    int cs = base, ps = base;
+    if (!drill_is_dup(E0->a.x, E0->a.y, E0->a.z)) { if (ncholes >= 2048) goto end; ncholes++; dauto_hole(&choles[base], E0); }
+    if (!drill_is_dup(E1->a.x, E1->a.y, E1->a.z)) { if (ncholes >= 2048 || base + 1 >= 2048) goto end; ncholes++; dauto_hole(&choles[base + 1], E1); cs = base + 1; }
+    if (e2 == e0 || e2 == e1) goto end;
+    char *mk = calloc((size_t)F.nents + 1, 1); mk[e0] = mk[e1] = 1;
+    snprintf(cam_msg, sizeof cam_msg, "%s", "Finding the remaining points");   /* write_msg 2385 */
+    for (;;) {
+        const Hole *c = &choles[cs], *pv = &choles[ps];
+        double dir[3] = { c->x - pv->x, c->y - pv->y, c->z - pv->z }, dl = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        for (int k = 0; k < 3; k++) dir[k] = dl == 0 ? 0 : dir[k] / dl;   /* FUN_18002dca0 */
+        double best = 1e38; int bi = -1;
+        for (int e = 0; e < F.nents; e++) {
+            if (mk[e] || !dauto_pt_ok(e)) continue;
+            const Ent *P = &F.ents[e]; double v[3] = { P->a.x - c->x, P->a.y - c->y, P->a.z - c->z };
+            double dist = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), proj = dir[0] * v[0] + dir[1] * v[1] + dir[2] * v[2], sc = dist * 1.5 - proj * 0.5;
+            double dlast = sqrt((L->a.x - P->a.x) * (L->a.x - P->a.x) + (L->a.y - P->a.y) * (L->a.y - P->a.y) + (L->a.z - P->a.z) * (L->a.z - P->a.z));
+            if (tol <= dist) { double pd = fabs(proj + dist); if (sc < best && (dlast < tol || e == e2 || (tol <= pd && pd != tol))) { best = sc; bi = e; } }
+            else mk[e] = 1;                            /* within tol of cur: marked, never a candidate */
+        }
+        if (bi < 0) break;
+        mk[bi] = 1;
+        const Ent *B = &F.ents[bi]; int ns = cs;
+        if (!drill_is_dup(B->a.x, B->a.y, B->a.z)) {
+            if (ncholes >= 2048 || cs + 1 >= 2048) { free(mk); goto end; }
+            ncholes++; dauto_hole(&choles[cs + 1], B); ns = cs + 1; ps = cs;   /* pick (0, 0) */
+        }
+        double dlast = sqrt((L->a.x - B->a.x) * (L->a.x - B->a.x) + (L->a.y - B->a.y) * (L->a.y - B->a.y) + (L->a.z - B->a.z) * (L->a.z - B->a.z));
+        if (dlast < tol || bi == e2) break;
+        cs = ns;
+    }
+    free(mk);
+end:
+    cam_msg[0] = 0; overlay_dirty = 1;
+    drill_sync(dent_done);                              /* case 0x13 */
+}
+int drill_auto_click(int e) {                          /* select_ent(.., mask 1): a point entity, else nothing */
+    if (!drill_auto_phase || e < 0 || e >= F.nents || !dauto_pt_ok(e)) return 1;
+    dauto_e[drill_auto_phase - 1] = e;
+    if (drill_auto_phase == 2 && e == dauto_e[0]) drill_auto_phase = 1;   /* the do-while (ent +0x34 equal): both again */
+    else if (drill_auto_phase < 3) drill_auto_phase++;
+    else { drill_auto_phase = 0; dauto_run(); chain_prompt_upd(); return 1; }
+    snprintf(cam_msg, sizeof cam_msg, "%s", DAUTO_PROMPT[drill_auto_phase - 1]);
+    return 1;
+}
 /* Sorting... (button 336; CDrillPtSelection::ShowSortingDialog @18008ddd0, decomp/mcmill_all.c l.94860; formats/drill_sort.md): FUN_180073610
    case 1, then case 0xd = point_sort_dialog on the session's drill_options (DAT_1804f1810), then case 0x13 (the picks not stored yet);
    when the 0x38 option bytes changed (FUN_18006cac0): op +0x1202 = the method and FUN_180076ce0 -> FUN_1800711b0(op, 1, 1) = every point
@@ -2146,12 +2389,58 @@ int drill_mask_end(void) {                             /* Enter: the selected ar
    sorted again with the new points in it. The picks here go straight into choles; nsorted = how many of them went through case 0x13.
    drill_options' first use (tp_pt_mgr l.82774-82786): all 0 but Draw path 1 and Filter out duplicates 1 ((product bits & 0x120) == 0); the
    values stay for the session, only the method (op +0x1202, record 0x126a) is stored. */
+/* the dialog's form: CDrillPtSelection +0xc650 = DAT_1804fbe51 (bss: collapsed, template 277, at the session's first selection; expanded =
+   2300), taken by the ctor @18008b4d0 (l.93547-93551: forced collapsed, the saved state too, while DAT_1804f17ed - Reselect 1, dpm_single),
+   flipped by OnExpandBtn @18008c6b0 (SaveDialogData, then newDialog re-creates the dialog) and kept by SaveDialogData @18008d510 */
+int drill_dlg_exp;
+void drill_dlg_toggle(void) { if (!drill_mask_phase && !drill_start_phase) drill_dlg_exp = !drill_dlg_exp; }
 int drill_sort_method;                                /* +0 */
 int drill_sorted_m = -1;                              /* DAT_1804f1868: the method of the last sort, -1 = the next one runs in any case; for the session, whatever op it was (tp_pt_mgr l.82787) */
 double drill_sort_angle; int drill_sort_axis;         /* +8 (radians), +0x10 (0 X, 1 Y, 2 Z) */
 int drill_path = 1, drill_dup = 1, drill_depth;       /* +4, +5, +0x30 (0 Off, 1 lowest, 2 highest) */
 int show_drill_sort;                                  /* the Sorting dialog is up; its pages' values: */
 int dsd_page, dsd_method, dsd_path, dsd_dup, dsd_depth, dsd_ang, dsd_axis; double dsd_deg;
+
+/* The op's own sort method field (TMUI-1, formats/drill_sort.md 1): FUN_1800711b0 (l.75789-75798, every store of picked points) loads
+   the session's method from it, CDrillPtSelection::ShowSortingDialog (l.94886-94896) and the Sorting case of FUN_180073610 (l.91549-91557)
+   write the dialog's method into it (and mark the op dirty): opcode 0x12 (Circle Mill) op +0x12d2 = record 0x133a, opcode 0x6a (Helix Bore)
+   +0x125a = 0x12c2, every other point op +0x1202 = 0x126a. For Thread Mill (opcode 100) 0x126a is bytes 2-3 of the allowance double 0x1268
+   (HSTThreadmillCutPage 1661): Mastercam stores the method there, so ours does too (pt_sort_to_op). tp_pt_mgr's write at the end
+   (l.82946-82949) is op_is_drill only. Values above 45 sort as 0 (FUN_180076d20) and are read here as 0 (how point_sort_dialog shows a
+   larger value is NOT DECODED). Drill keeps its own CamParams.drill_sort (cui_ops.c, cam_fileop.c). */
+static int pt_op_sort, pt_op_sort_type, pt_op_sort_set;
+int pt_sort_rec(int t) { return t == CAM_CIRCLE ? 0x133a : t == CAM_HELIX ? 0x12c2 : 0x126a; }
+static int pt_sort_clamp(int m) { return m < 0 || m > 45 ? 0 : m; }
+static void pt_sort_new_op(int t) {
+    pt_op_sort_type = t; pt_op_sort = 0; pt_op_sort_set = 0;
+    if (t == CAM_DRILL || t == CAM_POINT) return;
+    uint32_t n = 0; const uint8_t *r = cam_default_op_record(t, mcam_is_metric(&F), &n); int off = pt_sort_rec(t);
+    if (r && (uint32_t)off + 2 <= n) { int16_t v; memcpy(&v, r + off, 2); pt_op_sort = v; }
+}
+/* the method in an op's own field (FUN_1800711b0 l.75789-75798: opcode 0x12 +0x12d2, 0x6a +0x125a, else +0x1202), as the op holds it: its
+   record patches (pt_sort_to_op's, an allowance edit's for Thread Mill), else REC (its stored record, N bytes), else the defaults op's record.
+   Drill: CamParams.drill_sort */
+int pt_sort_of(const CamParams *p, const uint8_t *rec, uint32_t n) {
+    if (p->type == CAM_DRILL) return p->drill_sort;
+    int off = pt_sort_rec(p->type), po = p->type == CAM_THREAD ? 0x1268 : off, pn = p->type == CAM_THREAD ? 8 : 2;
+    uint8_t b[8]; int got = 0;
+    for (int k = 0; k < p->nrpatch && !got; k++) if (p->rpatch[k].off == po && p->rpatch[k].n == pn) { memcpy(b, p->rpatch[k].v, pn); got = 1; }
+    if (got) { int16_t v; memcpy(&v, b + (off - po), 2); return pt_sort_clamp(v); }
+    if (!rec) rec = cam_default_op_record(cam_base_type(p), mcam_is_metric(&F), &n);
+    if (rec && (uint32_t)off + 2 <= n) { int16_t v; memcpy(&v, rec + off, 2); return pt_sort_clamp(v); }
+    return 0;
+}
+/* the new op made at the selection's OK (cui_ops.c): the method the Sorting dialog wrote into the op, as a record patch over the op's field */
+void pt_sort_to_op(CamParams *p) {
+    if (!pt_op_sort_set || p->type != pt_op_sort_type || p->type == CAM_DRILL || p->type == CAM_POINT) return;
+    int16_t m = (int16_t)pt_op_sort;
+    if (p->type != CAM_THREAD) { cam_rpatch_set(p, pt_sort_rec(p->type), &m, 2); return; }
+    uint8_t b[8]; int k = 0;                         /* the op's allowance as it stands (a patch, else the default op's), bytes 2-3 replaced */
+    while (k < p->nrpatch && !(p->rpatch[k].off == 0x1268 && p->rpatch[k].n == 8)) k++;
+    if (k < p->nrpatch) memcpy(b, p->rpatch[k].v, 8);
+    else { uint32_t n = 0; const uint8_t *r = cam_default_op_record(cam_base_type(p), mcam_is_metric(&F), &n); if (r && n >= 0x1270) memcpy(b, r + 0x1268, 8); else memset(b, 0, 8); }
+    memcpy(b + 2, &m, 2); cam_rpatch_set(p, 0x1268, b, 8);
+}
 
 /* the op's Tplane while its points are picked: an op being made = the active one (InitOperation), Add points = the op's */
 static void pick_planes(CamParams *t) { if (dpm_op >= 0) { *t = dpm_tpl; return; } memset(t, 0, sizeof *t); planes_set_active(t); }
@@ -2161,13 +2450,15 @@ static DsPt ds_frame(const CamParams *t, int frame, const double w[3], int id) {
     DsPt p = { v[0], v[1], v[2], id, { w[0], w[1], w[2] } }; return p;
 }
 /* a point into the list (FUN_1800705e0 l.75255: FUN_180072f90 with Filter out duplicates on, the points picked so far included) */
+static int drill_is_dup(double x, double y, double z) {   /* FUN_180072f90: Filter out duplicates on, the list so far (DAT_1804f17ac entries) */
+    if (!drill_dup || !ncholes || cam_mode == CAM_POINT) return 0;
+    CamParams t; pick_planes(&t); DsPt *l = malloc(sizeof *l * ncholes), q; double w[3] = { x, y, z }; q = ds_frame(&t, 0, w, 0);
+    for (int i = 0; i < ncholes; i++) { double c[3] = { choles[i].x, choles[i].y, choles[i].z }; l[i] = ds_frame(&t, 0, c, i); }
+    int dup = drill_dup_point(l, ncholes, &q, CAM_SYS_TOL); free(l); return dup;
+}
 static int drill_add(double x, double y, double z, double d, int sld, char kind) {
     if (ncholes >= 2048) return 0;
-    if (drill_dup && ncholes && cam_mode != CAM_POINT) {
-        CamParams t; pick_planes(&t); DsPt *l = malloc(sizeof *l * ncholes), q; double w[3] = { x, y, z }; q = ds_frame(&t, 0, w, 0);
-        for (int i = 0; i < ncholes; i++) { double c[3] = { choles[i].x, choles[i].y, choles[i].z }; l[i] = ds_frame(&t, 0, c, i); }
-        int dup = drill_dup_point(l, ncholes, &q, CAM_SYS_TOL); free(l); if (dup) return 0;
-    }
+    if (drill_is_dup(x, y, z)) return 0;
     if (nsorted > ncholes) nsorted = ncholes;
     Hole *h = &choles[ncholes]; memset(h, 0, sizeof *h); h->x = x; h->y = y; h->z = z; h->d = d; h->mode = point_mode; h->sld = sld; h->kind = kind;
     ncholes++; overlay_dirty = 1;
@@ -2272,10 +2563,12 @@ static void drill_sort_now(void (*done)(int)) {
         memcpy(choles + nsorted, t, sizeof *t * m); free(t);
         for (int i = nsorted; i < ncholes; i++) { hseq[i] = ++seq; if (dpm_busy != 3 && cam_mode != CAM_POINT) choles[i].num = ++drill_num; }
     }
+    if (dpm_busy != 3 && cam_mode != CAM_DRILL && cam_mode == pt_op_sort_type) drill_sort_method = pt_sort_clamp(pt_op_sort);   /* FUN_1800711b0 l.75789-75798 (Drill: the same value, kept in drill_sort_method) */
     drill_path_n = 0; dsync_done = done;
     drill_sort_start(choles, &ncholes, hseq, dpm_busy == 3 ? 0 : drill_sort_method, &t, dsynced);   /* Add points: sorted in the op's list (cui_drillpm.c dpm_add_done) */
 }
 static void drill_sync(void (*done)(int)) { if (nsorted != ncholes) drill_sort_now(done); else done(0); }
+void drill_sync_then(void (*done)(int)) { drill_sync(done); }   /* cui_drillchg.c: Edit...'s case 0x13 first */
 
 static void sort_show(int r) {                        /* point_sort_dialog's pages from the options (CPtSortTab init FUN_1801f7280 l.345713) */
     (void)r; if (dpm_busy == 3) drill_sort_method = dpm_opm;   /* Add points: the method is the op's again (FUN_1800711b0 l.75790) */
@@ -2303,6 +2596,7 @@ void drill_sort_ok(int ok) {                          /* FUN_1801f6da0: the open
         if (dsd_page == 0) drill_depth = dsd_depth;   /* +0x30: the 2D page only */
         int ch = m0 != drill_sort_method || l0 != drill_sort_last || a0 != drill_sort_axis || d0 != drill_depth || c0 != drill_path * 2 + drill_dup || g0 != drill_sort_angle;
         if (dpm_busy == 3) dpm_opm = drill_sort_method;
+        else if (dpm_busy != 4 && ch && cam_mode == pt_op_sort_type) { pt_op_sort = drill_sort_method; pt_op_sort_set = 1; }   /* ShowSortingDialog l.94886-94896 */
         if (dpm_busy != 4 && ch) { drill_sort_now(path_on); return; }
     }
     dpm_sort_done(ok);                                /* the Drill Point Manager's Sort options (FUN_180088350) */
@@ -2329,6 +2623,7 @@ void drill_overlay(float **v, int *n, int *cap) {
    FUN_1804e1bb0 gives key 'K' (Origin, grid, temporary points, Nearest ..; decomp/mccore_autocursor2.c l.738-776). Returns 1 when the click was taken. */
 int drill_pick_snap(float mx, float my) {
     if (!cam_type_uses_holes(cam_mode) || ncholes >= 2048 || drill_mask_phase || show_drill_sort) return 0;
+    if (drill_ent_phase || drill_auto_phase) return 1;   /* Entities / Window Points / Automatic take no manual picks */
     V3 p; int r = point_pick(mx, my, &p), sld = r == 1 && geo_snap_sld >= 0, src = r == 1 ? geo_snap_src : -1;
     double d = sld ? 2 * geo_snap_sld_r : src >= 0 && geo_snap_kind == GK_CENTER ? 2 * F.ents[src].r : 0;
     if (!r) return 1;
@@ -2360,17 +2655,80 @@ int point_click(float mx, float my) {
     return 1;
 }
 void point_backup(void) { if (cam_mode == CAM_POINT && ncholes > 0) { ncholes--; overlay_dirty = 1; } }   /* 'B' (its point entity stays) */
+/* ---- the Toolpath Type page's selections on the dialog's op (HSTPtBasedPage, mcmillres 2800; message map 0x180348bd0). Each handler writes the dialog's op
+   to its entity (UpdateOperationEntity(dlg, 1)), suspends the dialog (AfxSuspendWindow(parent, 0, 6)), runs the pick, AfxResumeWindow(0, 9),
+   UpdateOperationEntity(dlg, 0), the counts (FUN_180187b20) and SetPageDataChanged(1):
+   PPS_SEL  882 Arc geometry Select FUN_1801873c0: tp_pt_mgr(mainframe, op, 0x10, 0, ..) -> run_drill_point_selection_dialog(.., op, 1, ..) (l.82820): the
+            Drill Point Selection; its store (FUN_180073610 case 0x13, l.77800-77820) adds the new picks to the op's points (+0x88 += picks - the count at
+            the start). Its Subprograms grey (param 4 of FUN_180073610 cases 0xf / 0x10). The method: the op's own field as it stands (FUN_1800711b0);
+            what the Sorting dialog writes there is kept for a drill op only (tp_pt_mgr l.82946-82949; for the others the op is read back from its
+            entity at l.82881-82937, see cui_drillpm.c dpm_close)
+   PPS_PT   880 for a Point op FUN_1801874b0: run_tp_pt_bar(1, op, ..) (l.295205): the Point Toolpath bar, its picks added to the op's points
+   PPS_DEL  881 for a Point op FUN_1801872c0: run_tp_pt_delete_bar(op, ..) (l.295424) -> FUN_1801a7230 (l.294235): prompt mcmillres 0xa01 (2561) "Select
+            point to delete", FUN_1801a8250 a pick, FUN_1801a73b0 the picked point deleted, again while the op has points (FUN_1801a7fc0); Esc ends.
+            Ours: the nearest of the op's points within the pick aperture (as cui_drillpm.c dpm_nearest) */
+int pp_ptsel;
+static int pps_show;
+int pp_ptsel_begin(int what) {
+    if (!show_params || pp_ptsel || dpm_op >= 0) return 0;
+    int t = pending.p.type;
+    if (what == PPS_SEL && (t == CAM_POINT || !cam_type_uses_holes(t))) return 0;
+    if ((what == PPS_PT || what == PPS_DEL) && t != CAM_POINT) return 0;
+    if (what == PPS_DEL && pending.nholes <= 0) return 0;
+    pp_ptsel = what; pps_show = show_params; show_params = 0;      /* AfxSuspendWindow */
+    ncholes = 0; nsorted = 0; drill_num = 0; drill_path_n = 0; show_drill_sort = 0; cam_clear_selection(); cam_mode = t; chain_win_new = 1;
+    if (what == PPS_SEL) {                                         /* the method the selection's store loads: the op's field (FUN_1800711b0) */
+        pt_op_sort_type = t; pt_op_sort = pt_sort_of(&pending.p, pp_rec, pp_rec_n); pt_op_sort_set = 0;
+        drill_sort_method = pt_op_sort;
+    }
+    if (what == PPS_PT) point_mode = 0;                            /* run_tp_pt_bar l.295205: DAT_1804ff900 = 0 (rapid) */
+    if (what == PPS_DEL) snprintf(cam_msg, sizeof cam_msg, "Select point to delete");   /* mcmillres 2561 */
+    overlay_dirty = 1;
+    return 1;
+}
+static void pp_ptsel_end(int ok) {
+    int what = pp_ptsel;
+    if (ok && what != PPS_DEL && ncholes > 0) {                    /* case 0x13 / run_tp_pt_bar: the picks after the op's points */
+        int n0 = pending.nholes; pending.holes = realloc(pending.holes, sizeof(Hole) * (size_t)(n0 + ncholes));
+        memcpy(pending.holes + n0, choles, sizeof(Hole) * ncholes); pending.nholes = n0 + ncholes;
+        for (int i = n0; i < pending.nholes; i++) pending.holes[i].num = 0;   /* their place: the save's "Point n" */
+        if (pending.p.file_op_id > 0) pending.holes_edited = 1;
+    }
+    if (ok && what == PPS_SEL && pending.p.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;   /* tp_pt_mgr l.82946-82949 (op_is_drill) */
+    ncholes = 0; nsorted = 0; drill_path_n = 0; show_drill_sort = 0; cam_clear_selection();
+    cam_msg[0] = 0;                                                /* clearprompt */
+    pp_ptsel = 0; show_params = pps_show; cam_mode = pending.p.type;   /* AfxResumeWindow(0, 9) */
+    pp_tstate[PG_TYPE] = 1;                                        /* SetPageDataChanged(1) */
+    overlay_dirty = 1;
+}
+int pp_ptsel_escape(void) { if (!pp_ptsel) return 0; pp_ptsel_end(0); return 1; }
+/* PPS_DEL: a click deletes the nearest point (FUN_1801a73b0); the loop ends when none is left (FUN_1801a7fc0 == 0) */
+static int pp_ptdel_click(float mx, float my) {
+    int best = -1; double bd = (double)SEL_APERTURE_PX * SEL_APERTURE_PX;
+    for (int i = 0; i < pending.nholes; i++) {
+        float sx, sy; const Hole *h = &pending.holes[i]; if (!scene_to_screen(vp_w, vp_h, h->x, h->y, h->z, &sx, &sy)) continue;
+        sx += vp_x; sy += vp_y; double d = (sx - mx) * (sx - mx) + (sy - my) * (sy - my); if (d < bd) { bd = d; best = i; }
+    }
+    if (best < 0) return 1;
+    memmove(pending.holes + best, pending.holes + best + 1, sizeof(Hole) * (size_t)(pending.nholes - best - 1)); pending.nholes--;
+    if (pending.p.file_op_id > 0) pending.holes_edited = 1;
+    overlay_dirty = 1;
+    if (pending.nholes <= 0) pp_ptsel_end(1);
+    return 1;
+}
 static void drill_ok2(int r) {                       /* the list is stored and sorted: OK goes on (tp_pt_mgr l.82946) */
     (void)r; drill_path_n = 0;
     if (dpm_add_done()) return;                       /* the Drill Point Manager's Add points (cui_drillpm.c) */
-    if (!ncholes || !cui_hooks.chain_ok) return;
+    if (pp_ptsel == PPS_SEL || pp_ptsel == PPS_PT) { pp_ptsel_end(1); return; }   /* the Toolpath Type page's Select (above) */
+    if ((!ncholes && !dsub_pending_on) || !cui_hooks.chain_ok) return;   /* Subprograms...: an op with no points (cui_drillchg.c) */
     int ord = 1; for (int i = 0; i < ncholes; i++) if (choles[i].num != i + 1) ord = 0;
     if (ord) for (int i = 0; i < ncholes; i++) choles[i].num = 0;   /* 0 = its place: the save's "Point n" */
     if (autodrill_points()) return;                   /* tp_pt_mgr mode 0x10: Auto Drill's sheet (cui_autodrill.c) */
     cui_hooks.chain_ok();
 }
+void drill_subs_close(void) { show_drill_sort = 0; drill_ok2(0); }   /* Subprograms' OK: case 0x13 (no points), +0xc653 = 1, ExitDialog */
 void drill_ok(void) {
-    if (drill_start_phase) return;
+    if (drill_start_phase || dcp.up || dsub.up || drill_edit_phase) return;
     show_drill_sort = 0;
     drill_sync(drill_ok2);
 }
@@ -2455,6 +2813,7 @@ int cui_chain_script(const char *st, const char *arg) {
     if (!strcmp(st, "ptmode") && arg) { point_mode = atoi(arg) != 0; return 1; }
     if (!strcmp(st, "ptback")) { point_backup(); return 1; }
     if (!strcmp(st, "ptok")) { if (cam_mode == CAM_POINT) drill_ok(); return 1; }
+    if (!strcmp(st, "ppselesc")) { pp_ptsel_escape(); return 1; }   /* Esc during the Toolpath Type page's Select / Remove (tests) */
     if (!strcmp(st, "chainmode") && arg) { if (!gallery_pick(arg)) printf(prod_design() ? "    (no toolpath %s: the Design product)\n" : "    (unknown op %s)\n", arg); }   /* chainmode:Contour - start chaining like the gallery */
     else if (!strcmp(st, "chainopt") && arg) { chain_single = atoi(arg); partial_e1 = -1; }   /* chainopt:0|1|2 = Chain / Single / Partial */
     else if (!strcmp(st, "chainopts")) show_chain_opts = 1;   /* open the Chaining Options dialog (screenshots) */
@@ -2477,6 +2836,17 @@ int cui_chain_script(const char *st, const char *arg) {
     else if (!strcmp(st, "drillmask")) drill_mask_begin();                     /* ours (tests): Mask on Arc (OnMaskOnArcPb) */
     else if (!strcmp(st, "drillmasktol") && arg) drill_mask_tol = atof(arg);   /* the Tolerance field */
     else if (!strcmp(st, "drillmaskend")) printf("    drill mask: %d point(s) added\n", drill_mask_end());   /* Enter */
+    else if (!strcmp(st, "drillents")) drill_ents_begin(0);                     /* Entities (OnEntitiesPb) */
+    else if (!strcmp(st, "drillwin")) drill_ents_begin(1);                      /* Window Points (OnWindowPtsPb) */
+    else if (!strcmp(st, "drillentpick") && arg) drill_ents_click(atoi(arg)); /* an entity picked (by index) */
+    else if (!strcmp(st, "drillentsend")) { drill_ents_end(); printf("    drill entities: %d point(s), msg \"%s\"\n", ncholes, cam_msg); }   /* Enter */
+    else if (!strcmp(st, "drillwinpts") && arg) { float a[4] = { 0 }; sscanf(arg, "%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3]);   /* the two corners (screen) */
+        drill_win_click(a[0], a[1]); drill_win_click(a[2], a[3]); printf("    drill window: %d point(s), msg \"%s\"\n", ncholes, cam_msg); }
+    else if (!strcmp(st, "drillauto")) drill_auto_begin();                     /* Automatic (OnAutomaticPb) */
+    else if (!strcmp(st, "drillautopick") && arg) { drill_auto_click(atoi(arg)); printf("    drill automatic: phase %d, %d point(s), msg \"%s\"\n", drill_auto_phase, ncholes, cam_msg); }   /* a point entity picked (by index) */
+    else if (!strcmp(st, "drillautoesc")) drill_auto_cancel();               /* Esc at its prompt */
+    else if (!strcmp(st, "drillexpand")) drill_dlg_toggle();
+    else if (!strcmp(st, "drilllast")) drill_last();                            /* Last (334) */                    /* the title icon (OnExpandBtn) */
     else if (!strcmp(st, "drillsort")) drill_sort_open();                        /* Sorting... (336) */
     else if (!strcmp(st, "drillsortbtn") && arg) { int i = atoi(arg); if (show_drill_sort) drill_sort_btn(i < 1000 ? 1514 + i : i); }   /* drillsortbtn:N - BTNN (1515 + N - 1), or the button id (1594.., 1607..) */
     else if (!strcmp(st, "drillsortpage") && arg) { if (show_drill_sort) drill_sort_page(atoi(arg)); }   /* 0 2D, 1 Rotary, 2 Cross */
@@ -2486,6 +2856,8 @@ int cui_chain_script(const char *st, const char *arg) {
     else if (!strcmp(st, "drillsortesc")) drill_start_escape();               /* Esc at the start point's prompt */
     else if (!strcmp(st, "drillsortok")) { if (show_drill_sort) drill_sort_ok(1); }
     else if (!strcmp(st, "drillsortcancel")) { if (show_drill_sort) drill_sort_ok(0); }
+    else if (!strcmp(st, "drilldlgdump")) printf("    drill dialog: %s, op sort field 0x%x = %d (written %d)\n", drill_dlg_exp ? "expanded 2300" : "collapsed 277",
+                                                  pt_sort_rec(cam_mode), pt_op_sort, pt_op_sort_set);
     else if (!strcmp(st, "drillsortdump")) printf("    drill sort: method %d (%s)%s, dialog %s method %d\n", drill_sort_method,
                                                    drill_sort_name(drill_sort_method) ? drill_sort_name(drill_sort_method) : "?",
                                                    "", show_drill_sort ? "up" : "down", dsd_method),

@@ -86,7 +86,7 @@ The launcher `FUN_18003b1e0`:
 | selected ops not in the active machine group | mccore 33010 + checkbox 33011 |
 | stock extents fail | mcverifyres 163 "Unable to estimate stock extents. Please use Stock Setup." |
 | progress title | 182 "Processing NCI data..." |
-| an already-running Backplot / Verify | silent no-op |
+| an already-running Backplot / Verify | silent no-op: `runVerifyDlg` @18000d110 runs only when `!BackplotActive() && !*verify_active` (sim_decomp/exports.c l.158-162), else returns 0 with no message. Ours (2026-12-20): Verify does nothing while our (classic) Backplot is on (`bp_on`, after the selection and dirty-op checks as in `VerifySelected`) |
 
 **Return.** The NCI is streamed synchronously under the progress dialog, then EndSession, then `m_shutdown`. Mastercam
 takes control back while the WPF window **stays open (not modal)**. Session values are copied back into the `verify_*`
@@ -301,7 +301,7 @@ product (layout file names).
 | ToolpathVis | CV_HIDE | `show_tp` |
 | ShowWireframeGeometries | True | `show_geom` |
 | ShowCoordinateSystem | True | `show_axes` |
-| InitialStockVis / WorkpieceVis | CV_HIDE | the boxes stay greyed |
+| InitialStockVis / WorkpieceVis | CV_HIDE | Initial Stock drawn when on / translucent (15.4); Workpiece when set (8) |
 | FixtureVis / ShowGnomon | CV_SHOW / True | greyed: no fixtures, gnomon not separate |
 | StockColor | #F66D6D | the uncut stock's colour (section 9) |
 | MillingFluteColor | #DDBB00 | cutter colour (the tool only, not the cut stock) |
@@ -340,7 +340,7 @@ Live (wired to cui_verify.c):
 Greyed, with tips saying "not supported by apprenticeCAM's Verify engine (ours)" or "NOT DECODED":
 - **Backstage:** Save Stock as STL, Help, Print, Options.
 - **Home:** Backplot mode (apprenticeCAM's Backplot is the classic one), Tool Inspection stop,
-  Specify Values, Material Cutting, Tool Components, Workpiece / Initial Stock / Gnomon,
+  Specify Values, Material Cutting, Tool Components, Workpiece / Gnomon,
   Focus x3, Save / Reset to Defaults, Record, Recording Options.
 - **View:** the 2 / 4 viewport modes, Restore default view, Motion Controller, Sync views.
 - **Verify tab:** everything except Analyze > Compare (section 8): Operations, Toolpath, Display, Vectors, the other Analyze
@@ -349,9 +349,55 @@ Greyed, with tips saying "not supported by apprenticeCAM's Verify engine (ours)"
 - **Hidden as in Mastercam:** MachineSimulation (`IsCNCSimVisible` false), Axis Control, Debug Tools.
 
 **Ours** (beyond the engine):
-- The viewport draws the main window's scene off-screen at its own size (`renderSceneImage` in viewwidget.cpp). Camera,
-  toolpath / geometry toggles and the verify mesh are therefore shared with the main window; the toggles are restored at
-  close.
+- The viewport draws the main window's scene off-screen at its own size (`renderSceneImage` in viewwidget.cpp). Only the
+  **camera** is shared with the main window (Mastercam shares it too: below).
+- **The main graphics window while the Simulator is open (decoded 2026-12-20).** Mastercam's main view goes on drawing the
+  part and its toolpaths as before; the stock, the cut result and the Simulator's tool appear only in the Simulator's own
+  viewport. Sources:
+  - `COpMgrTree::VerifySelected` @180368c80 (`~/mastercam-re/work/sim_decomp/mc_verify.c` l.1-100): `startUpUBVS` +
+    `runVerifyDlg(info, 0, 0, 1, 0)`, then only for a lathe machine group (+0x19e8 = 1 / 6) `ShowCurrentLatheBoundaries` +
+    `rebuild_graphics`. Nothing hides, dims or repaints the main view: the classic Backplot path in `backplot` @1800f8bb0
+    (same file l.330-460) is the one that clears `repaint_toolpath`, sets `graphics_support` / `disableRepaint` and restores
+    them; the UBVS branch of that function skips all of it.
+  - `runVerifyDlg` @18000d110 (sim_decomp/exports.c l.98-250): the progress dialog, the NCI stream, the planes saved and
+    restored (`MakeNewActivePlaneSaveRestoreAll`); no graphics call.
+  - The Simulator draws in its own WPF window with its own ModuleWorks renderer (`ubvs` MainWindow `viewportContainer`,
+    `McamDataProviderTag.Rendering`, `~/mastercam-re/dotnet/ubvs/UBVS/MainWindow.cs` `CleanupOld`). Its only links back to
+    the main view are the camera (`IMcamUbvsEventListener.UpdateViewToMcam` / `SetUpdateViewFromMcamCallback`, MainWindow.cs
+    `UpdateViewFromMcam` / `mainViewport_CameraViewChanged`, gated by `IsEnabledSyncViewFromMcam` / `IsEnabledSyncViewToMcam`)
+    and the explicit "Save Toolpath / Tool as geometry" (`SaveToolpath` / `SaveTool`, mwsimstreammanager
+    `IMcamUbvsEventListener.cs`). No stock or mesh goes to Mastercam's view.
+  - **Ours, the same:** the verify stock mesh, its edge lines and its tool are drawn only in the Simulator's pass
+    (`scene_sim_pass` / `scene_tool_sim`, viewer/scene.c `draw_scene`). The Simulator's Toolpath / Wireframe / Axes boxes
+    apply to its pass only (`simPass` in simwin.cpp; also around its View tab's Fit / standard views); the main view keeps its
+    own `show_tp` / `show_geom` / `show_axes` / `solid_mode`, so nothing needs restoring at close (before 2026-12-20 the main
+    view drew the Simulator's stock and toggles: "a mirror of the verify behind the verify window").
+  - **The part in the Simulator** comes only through its Workpiece box: MachSim sends the part's surfaces, solids and polygon
+    meshes as the workpiece (`mcamMachSimParams::GetWorkpieceAllEnts` -> `AddWorkpiece`, cui_verify.c `vf_wp_build`, drawn with
+    the verify mesh while WorkpieceVis is on). So the Simulator's pass draws none of the part's own solids, surfaces, polygon
+    meshes or their wireframe (`parts` in `draw_scene`); our old rule (the part solid hidden while verifying, `solid_mode = 0`)
+    is gone. The pass changes no display mode, so the surface wireframe (`build_surf_wire`) is built for the main view only and
+    is not rebuilt per frame.
+  - **The Wireframe box (decoded 2026-12-20, MachSim.DLL; Ghidra project `~/mastercam-re/ghidra_machsim`, functions created
+    by a scratch script):** `FUN_18082fb70` walks `get_ent(.., 0x8f, level FUN_180817e10)` = points, lines, arcs, splines and
+    NURBS curves (the chaining mask, formats/chaining.md), skips hidden ones (`FUN_1808336e0`) and hands each to
+    `FUN_18082e870`: a line width over 5 shows a message box once (its text: resource strings, NOT DECODED, not ported), then
+    `FUN_18082e2d0` makes the geometry by class (1 point, 2 line, 4 arc, 8 spline only when ent +0xb5 == 3, 0x80 NURBS only
+    when its +0xd1 / +0xd2 order test passes - ours: every spline / NURBS curve, those tests NOT DECODED) with the colour
+    `FUN_180817cf0(ent +6)` and width ent +0x10. They reach the window through `AddGeometries` as `mcamWireframeGeo` (curve,
+    mwColor +16, width +28: **no line style**; mwubvsproxy `MachsimObjectBVListenerSimulationStream.AddGeometries`) and
+    `WireframeRendering.Draw` draws them as plain polylines grouped by colour and width while `GetShowWireframeGeometries`.
+    So the Simulator's pass draws the visible wireframe entities in their colour and width, dashed styles **solid**, and none
+    of: drafting entities, lathe setup boundaries, the Stock Setup display, the grid, the F9 axes, previews, the selection
+    overlay, the gnomon (`parts` in `draw_scene`). This also settles the dashes: they are baked for the main view's size
+    (core_ui `build_overlay`) and the Simulator never draws dashes, so no layout per viewport is needed.
+    `get_wire_on_sim` / `get_wire_level` (FUN_180804460 / FUN_1808044b0 / FUN_180804640) gate something by level: NOT DECODED.
+  - **Backplot and the Simulator together:** classic `backplot` @1800f8bb0 (reached from `BackplotSelected` @180352030 through
+    `post_FT_command("Mastercam", "backplot")`, mc_verify.c l.102-280) checks only its own running flag (DAT_1808d6a58), not
+    Verify: Backplot runs in the main view with the Simulator left open. The reverse is refused (section 2). Ours: both may be
+    open; the shared tool globals are synced per view (`vf_sync_tool` before the Simulator's pass, `bp_sync_tool` after it;
+    `scene_tool_sim`), and a refused Verify launch leaves the open Simulator as it was (`vf_stop` after the checks).
+  - Test step `simview[:PNG]` prints what each view last drew; scene `sim_mainview`.
 - The status line under the bar (removed volume, rapid-collision warnings).
 - A menu instead of the Backstage page.
 - The Qt look (SARibbon Office 2013 theme, QDockWidget tabs).
@@ -365,9 +411,12 @@ Test steps (testhooks.cpp, cui_verify.c):
 - `vfkey:K`;
 - `vfwait`: runs the job to its stop, unpaced;
 - `vfmoves`;
-- `vfset:NAME=V`.
+- `vfset:NAME=V`;
+- `vfbar` (the position bar's intervals and value).
 
-Scenes: tools/tests/misc_scenes.txt `sim_window`, `sim_runmodes`, `sim_stops`, `sim_visibility`.
+- `simview[:PNG]` (what the main view and the Simulator's viewport last drew; PNG = the main view's image).
+
+Scenes: tools/tests/misc_scenes.txt `sim_window`, `sim_runmodes`, `sim_stops`, `sim_visibility`, `sim_mainview`.
 
 ## 7. NOT DECODED / not done
 - The ModuleWorks engine: cutting, collision, the true 3D Compare distance (ours: vertical, section 8), precision, chips, clipping, Accurate Zoom, Turbo, True
@@ -427,13 +476,47 @@ Scenes: tools/tests/misc_scenes.txt `sim_window`, `sim_runmodes`, `sim_stops`, `
   - Remove Color (`ApplyRemoveStockCompareColor`) only edits the view's collection and has no button in the baml: not ported.
 
 **Ours.**
-- **The deviation.** ModuleWorks' `McamVerification.SetTarget` / `DeviationOffset` are not portable.
+- **The deviation through the port (mw-engine-36, mw_engine.md 10.bc).** While the ported field holds the stock, Compare is
+  ModuleWorks' own: SetTarget (slot 51) builds the field comparer; per nail top P (@1803bffa0) the signed 3D distance to the target
+  (CalcDistance @1803bf830: the closest point @1808873a0 over every triangle, + when P is on or above the highest target surface
+  under it, - below; at or below the stock bottom none), packed into the nail's +4 word (@18005eb50); the colour = the band of
+  (deviation - Stock to leave) (@1801b42d0 type 16). `mw_mesh.c mw_target_build / mw_field_deviations`, `verify.c mw_mesh_out`.
+  The previous rule below stays for our engine's columns (a cut that went through our engine).
+- **The deviation (our engine's columns).** ModuleWorks' `McamVerification.SetTarget` / `DeviationOffset` were not ported here.
   - Ours is per cell of our height-map: stock top minus (the target's highest triangle at the cell centre (`vf_target_top`) +
     the applied offset).
   - No target under a cell gives +inf.
   - So it is vertical only: hole walls and undercuts are not measured as ModuleWorks would.
-- **The Workpiece.** machsim.dll builds it from an entity list (`GetMesh`: get_raw_ent + wr_stl into a temp file). Which
-  entities go in is NOT DECODED. Ours: the part's solids plus the solids made here, set as the target from the start.
+- **The Workpiece.** machsim.dll builds it in `mcamMachSimParams::CreateWorkpiece` (@1800c9f10), by `GetWorkpieceDefinition`
+  (+0x118, @1800d2830; `DefaultMachSimSettings` @1800cb090 sets it from 0x18132ef74 = 0, a zeroed global no code writes):
+  - 0: `GetWorkpieceAllEnts` (@1800d24b0) -> FUN_180832d30, the walk the fixtures use (simulator.md 15.4): every entity of mask 0x110100
+    (surfaces, solids, polygonal meshes), not blanked, a solid not a Boolean's tool (FUN_180833710), minus an id list and a level list,
+    each meshed by FUN_180831560 at the mesh tolerance (`ComputeMeshTolerance`); with +0x298 clear it is written as an STL instead
+    (`WriteSTLFile` @1800dc3f0 -> wr_stl);
+  - 1: the selected entities (`GetSelectedWorkpieceParts` -> FUN_180832500 by id; `WriteWorkpice` @1800dcf60);
+  - 2: a level (FUN_1808328a0; `WriteSTLFileFromSelectedLayer`); 3: (not read); 4: an STL file (`GetWorkpieceStlFileName`).
+  - CreateWorkpiece is Machine Simulation's (`ExtractMeshes` @1800cb990; slot 45 of the mwMachsimObject* vtables, FUN_180146870, is never
+    called through +0x168). **Verify / Backplot (SIM-WP1, decoded 2026-12-19, round 6):** the session handler (mwSessionHandler vtable
+    0x180ce1788 slot 7 = FUN_180195290, the session's run) calls FUN_1801958d0 -> mwMachsimObjectBVNet slot 122 (+0x3d0) = FUN_1801efb40,
+    next to the fixtures' slot 124 (FUN_1801ef5b0):
+    - +0x4e8 (BVNet slot 72 reads it) clear: `GetWorkpieceAllEnts(spindle 1, flag 0, tol = +0x2b8 the workpiece tolerance, excluded ids =
+      the fixture list when its kind is 2, excluded levels = the fixture list when its kind is 1, no level list)` -> FUN_180832d30 with
+      get_ent (type 1 from the stub FUN_180817e10, mask 0x110100) = mccore get_ent_univ @1802c0ee0: a visible level
+      (LevelData::isVisible), mask_level 0 or the entity's level, not blanked (`UnBlanking() == sel bit 0x100`), the mask's types; then
+      not hidden (FUN_1808336e0: eptr_to_dl +0 == 1 skipped), not a Boolean's tool solid (FUN_180833710); each meshed by FUN_180831560.
+    - +0x4e8 set (session start FUN_1801967d0 via BVNet slot 73: the start parameters' flag or the ini value `ForceDumpModeOn`, read
+      at 0x1800b0f93): an STL file (+0x4f0) instead - the dump / replay mode, not a user setting.
+    - FUN_1801f1290 moves each mesh as the fixtures' (slot 0x270 matrix), FUN_18017cd30 splits them by spindle, and each goes to the
+      listener's AddWorkpiece = mwMachsimObjectBVListener slot 31 (+0xf8; mwubvsproxy's vtable slot 31 thunk 0x1804d0cb0 -> method token
+      0x60003cf = mwMachsimObjectBVListenerProxy.AddWorkpiece, the 31st of its methods after the destructor) unless its box is degenerate:
+      volume (FUN_1801f0a40) and 2 x the faces' area (FUN_1801f0900) both below the STL mesh tolerance (+0x2b0, BVNet slot 44).
+    - Managed: SimulationStream.AddWorkpiece -> KinematicTree.AddWorkpiece; MachineSimulationPlayer.TryToSetTargets: Workpieces.Count != 0
+      -> SetTargets, IsWorkpieceSet (SetupCompletedEventArgs). Drawn by CNCSimHelper (l.7108-7139) in WorkpieceColor (#BFBFBF), hidden at
+      CV_HIDE (the default WorkpieceVis), WorkpieceAlpha (0.5) at CV_TRANSPARENT.
+  - Ours (`cui_verify.c vf_wp_build`): built once at the session's start for a mill session; the Workpiece box is live when it is set and
+    the Compare item "Workpiece" is that mesh (it was the part's solids plus the solids made here). Solids keep the display's facets (as the
+    fixtures), the solids made here are included, surfaces / meshes hidden here (Surf / McMesh .off) are left out. Not done: a turning
+    session (its spindle split), the dump mode's STL.
 - **The colours.**
   - They show while the window is open, after a Refresh (the applied scheme is kept until the next Refresh).
   - Walls take the high side's colour.
@@ -496,7 +579,9 @@ deviation.
   natively. Ours (`viewer/scene.c` mesh shader, `tintz` = 1): the height map's tops are drawn unshaded, so cut tops are exactly
   #FFFF00 and uncut tops #F66D6D; walls keep a light headlight shade (0.55 + 0.45 x |n.light|) so the shape reads.
 - Read from the XML: `IsColorLoop`, `drawMode`, `Scheme/SchemeColor` (names or #RRGGBB).
-- Not ported: the position bar's colour intervals (our slider is a plain QSlider), the Options page.
+- The position bar's colour intervals: ported 2026-12-18 (video c2Yh0e5WCF8; formats/sim_video_compare.md "Fixed"): `vf_bar` (cui_verify.c,
+  UpdateOperationSlider) and `SimColorBar` (simwin.cpp, ColorProgressBar + ModuleWorks.Util.ColorConversion for the light shade) under the
+  slider; GrayOutPosition (Restrict Drawing) stays null. Step `vfbar`, scene `sim_posbar`. Not ported: the Options page.
 - Test steps: `vfcolors` (cells per drawn colour), `simset:ColorLoop=1` / `vfset:IsColorLoop=1`.
 - Scenes: tools/tests/misc_scenes.txt `sim_cutcolor`, `sim_colorloop`.
 
@@ -704,3 +789,157 @@ operations 51-57; grooving inserts G R P V p u, grooving holders I / F, general 
 | 21 Lathe Face on the right spindle | the part is faced where it should be, but the bar is 0.125 in beside it: insert and holder cut 5.30 in3 off the bar's end, one rapid hit, holder collisions |
 
 Where the right chuck is at the end: 27.7667 from its home (the approaches' -27.7667 are missing). No operation is refused.
+
+## 15. Backplot/Verify Options and the fixtures (SIM-OPT1, SIM-FIX1; 2026-12-18)
+
+Toolbar 800 button 33521 "Backplot/Verify Options" -> `OMUBVSOptions` (opman_toolbar.c case 0x82f1) -> mccore `RunUBVSOptionsDlg` @180a1e2f0.
+Ported in `viewer/core_ui/cui_vfopts.c` (state, rules, storage) and `viewer-qt/src/vfoptsdlg.cpp` (the dialog). Decompiles:
+`~/mastercam-re/work/sim_decomp/ubvsopt/` (mccore_ubvsopt_all.c, mccore_fixt.c, mccore_stockcalc.c, mcverify_opts.c, mcverify_fixmesh.c, ms_move.c).
+
+### 15.1 The sheet
+Dialog 10455 (388 x 387): property sheet UBVSOptionsSheet at +0x1550 in the frame static 10583 (OnInit FUN_180a1e0c0), OK FUN_180a1e280 (each page's
+vtbl+0x308 OK, then UIDialog::OnOK), Help not ported. Message map 0x180e43d80. The pages' own OK / Cancel / Help (1 / 2 / 9) are not shown.
+
+### 15.2 Stock page (UBVSOptionsStock, dialog 25615)
+- Radios (DDX_Radio 0x1f6 -> +0x4e0): Stock Setup 502, Box 2253, Cylinder 2255, Solid 256, File 2678, Stock model 482. +0x4e0 = (+0xa224 "use Stock
+  Setup") ? 0 : shape + 1, shape +0x4e4: 0 box, 1 cylinder, 2 solid, 3 file, 4 stock model.
+- Edits (DDX FUN_180a1e770, MCReal value at +0xc00): min / max / margin X 372 / 322 / 380, Y 323 / 374 / 406, Z 376 / 378 / 407 (the box +-1e38, the
+  margins 0..1e38), diameter 511 (0..1e38), tolerances curve 230, STL 232, workpiece 235. Cylinder axis 2257-2259 (DDX_Radio 0x8d1), Center on axis 512,
+  solid button 255 (bitmap 0xe74), file 509 + Browse 510, stock-model combo 480, Cutter comp in control 10454 (`verify_cc_in_control`).
+- Init FUN_180a20b10: the stored values (the +-1e38 "not set" become 0); the tolerances of the part's unit clamped (out of range -> the top of the range):
+  inch curve [5e-6, 0.008], STL [1e-4, 0.1], workpiece [2e-5, 0.02]; metric [1e-4, 0.2], [0.0025, 2.5], [5e-4, 0.5]. Radio 0 or values saved for
+  another part (FUN_180a20a20: "MCX file name" != geo_filename) -> the Stock Setup's values (FUN_180a21220 = GetStockSetupValuesInForUBVS(.., 1)).
+- Enable FUN_180a1f750 + FUN_180a205c0: Stock Setup: everything off; Box: the edits, statics 513-518, Scan / Use Stock Setup values / Pick; Cylinder: those
+  plus axis, diameter, centre, and only the edits of the axis' row; Solid: 255; File: 509 / 510; Stock model: combo 480. No stock-model operation: radio
+  482 and combo 480 off. (The Mill-Turn branch, FromMCExtensions: no such machine here.)
+- Buttons: Scan toolpath(s) = CalculateStockBoundariesFromNCIData (get_bnci_extents; ours: the end points of every op's motions in the world - the stock WCS
+  when the WCS is not Top is NOT DECODED here), Use Stock Setup values = CalculateStockBoundariesFromJobSetup (the Stock Setup's box), Pick stock corners =
+  CalculateStockBoundariesFrom2Points (two points, min / max sorted). The cylinder variants give the diameter from the box across the axis (X: max(dY, dZ) ..).
+- OK FUN_180a21460: the values -> verifyVars, "MCX file name" = the part, cutter comp, the tolerances of the unit; WriteVerifyVarsToRegistry,
+  SetUseVerifyRegistryValuesFlag(1), SetMachineGroupEntIDNWithRegistryValues(0).
+- **Storage (ours, the BPT2-1 precedent):** `verify.conf` in our config folder, one `Configurations\Variables\Verify\<value name>=<value>` line per
+  registry value of FUN_18002f750 ("Initial stock source", "Stock shape", "Stock solid IDN", "Stock model IDN", "Cylinder axis", "Cylinder diameter",
+  "Cylinder centered", "Stock min X" .. "Margin Z", "STL file name", "MCX file name", the six tolerances, "Use values from options dialog"). Defaults
+  FUN_18002f650: source 1, ids -1, shape 0, centred, tolerances 0.001 / 0.025, 0.001 / 0.025, 0.002 / 0.05.
+
+### 15.3 What Verify does with them (mcverify FUN_1800260a0, FUN_18002de40, FUN_180031bc0, FUN_18002aca0)
+- FUN_18002de40: used when the key reads, "MCX file name" equals geo_filename and the saved machine group is 0 or the active one; else the flag is cleared.
+- Source 2 (Options): Box = min / max as they are. **The margins are not applied:** FUN_180031bc0 reads them into +0x590.. and later overwrites them from its
+  third argument (0x180060690 +0x60..), whose writers are NOT DECODED. Cylinder: diameter, axis, centred; ours: the axis through the box's centre of the
+  other two coordinates (0 when centred: GetStockSetupValuesInForUBVS's mapping). **Facets (decoded 2026-12-19, replaces the 64 sides of round 2):**
+  mcverify FUN_18003dad0 hands the cylinder (origin, axis, length, radius ID / OD; log text FUN_180037a40) to the listener's stock interface
+  (machsim object +0x30, vtable 0x180ce2070, slot +0x10 = FUN_1801985c0) -> FUN_1801a2020 -> FUN_1801a25a0 (OD and length >= 0.001, else an error)
+  -> FUN_180191730: the (r, z) profile [ID,0] (OD,0) (OD,len) [ID,len] revolved in steps of 360 / n degrees, n = FUN_1803bcf30(tol): R = the largest
+  radius, a = 2 acos(1 - tol / R) (FUN_18042c5e0, tol / R clamped to 0..1, a >= 1e-12), n = max(10, (int)(2 pi / a) * 5), then (int)(2 pi R / tol)
+  when smaller and > 0, at most 360; 10 when R <= tol. tol = the project's +0x2b0 (FUN_1801f0820 -> FUN_1800983b0), set by FUN_1801f1540 from the
+  reset session's STL mesh tolerance (machsim FUN_180195bd0: xmm2 = struct +0x18; mcverify FUN_18003aea0 <- FUN_180022ac0: +0x798 + metric * 8 =
+  "Tolerance - STL mesh"). `cui_vfopts.c vfo_rev_segments`. E.g. R 1 in, tol 0.001: n = 350. **The cylinder to machsim (decoded 2026-12-21,
+  mw-engine-35):** FUN_180029e80 (shape 1): with "centred" (+0xc6) the box's other two coordinates become -1 .. 1; FUN_180028420: both
+  ends at the centre of the other two coordinates (the axis coordinate min / max kept), a diameter (+0x470) of 0 -> twice the corner's
+  distance from the axis; a diameter < nc_tol -> nc_tol; FUN_18003dad0(base = min, direction = (max - min) / |max - min|, length
+  |max - min|, inner 0, radius = diameter * 0.5). machsim's mesh (mw_engine.md 10.ba) goes to the engine as floats: FUN_18024ebf0 ->
+  FUN_18017a420 -> FUN_18017b240 -> FUN_180178a80 (cvtpd2ps per coordinate and normal component = a C cast; FUN_180387840 drops a mesh
+  with no triangle of half cross product > 1e-6). Ported: `cui_vfopts.c vfo_cyl_stock` for Options and for Stock Setup (a Top stock
+  plane: GetStockSetupValuesInForUBVS's box = origin .. origin + length along the axis, +- diameter / 2 across), the port's field from
+  it (verify.h `mw_mesh_mc`). Every stock plane the same way (mw-engine-36): GetStockSetupValuesInForUBVS never rotates the origin or the
+  axis by the stock view, so a non-Top stock plane's cylinder reaches Verify unrotated, as in Mastercam (the main window draws it rotated).
+  **Solid (MW-SOLID, user decision 2026-12-21):** FUN_180029bc0 -> FUN_18002e400 / FUN_18002e260: wr_stl(tol = 0.001 in / 0.02 mm, at
+  least nc_tol, %TEMP%\STL_stock_for_<part>.stl, the solid's idn, ..) -> sld_to_stl -> Parasolid PK_TOPOL_render_facet with mcgeomsld
+  FUN_180052730's options (chord / plane tolerance = tol, chord angle pi / 2, plane angle 1.0 rad, max facet width / chord 1000 m,
+  triangles), then FUN_18003e050 hands machsim the file. Ours: OCCT BRepMesh at those tolerances (`occt_mesh_xt_stock`, edges Deflection /
+  Angle = chord tol / angle, faces DeflectionInterior / AngleInterior = plane tol / angle) - **an approved approximation of Parasolid's
+  faceting, not Mastercam's triangles** - through the ported engine (`vfo_solid_stock_tris`; a solid OCCT cannot mesh whole keeps the
+  display's facets and our engine). File: the STL.
+  Stock model: **ours** - the stock model's initial stock (cui_stockmodel.c smop_stock) cut by its source operations with our Verify engine
+  (`vf_precut`, the faces keep the stock colour), then the selected operations; an amber line says so. Mastercam reads its stock model engine's result.
+- The tolerances and Cutter comp in control are stored and shown; our engine does not use them (its resolution is its own, section 13).
+- FUN_180031bc0 also overwrites the solid / stock-model IDN (+0x480 / +0x484) from 0x180060690 +0x24 / +0x28 and limits shape 3 by FUN_180018cf0 /
+  GetProdEnableBits: NOT DECODED; ours uses the stored ones.
+
+### 15.4 Fixtures page (UBVSOptionsFixtures, dialog 25616) and FixtureEnt
+- Controls: Fixtures check 10597 (+0x4e0), radios Levels 10593 / Solids 10585 / File 10587 (+0x4e4 0/1/2), list view 10595 (grid lines, check boxes;
+  "Number", "Name": every level of the level table sorted by number), solids button 10586, file 10588 + Browse 10589. Enable FUN_180a21fe0.
+- Init FUN_180a221d0 = FindDatabaseFixtureEntities (mcverify @18002e5d0): kind 1 -> levels, 2 -> entity ids, 3 -> file, kind 4's +0x30 = on.
+- Solids... (FUN_180a21d10 -> FUN_1803606e0): select_ents, mask 0x110100 (surfaces, solids, meshes), prompt "Select surfaces, solids or polygonal meshes";
+  unless cancelled SaveSelectedFixturesToDB FUN_180360260 at once: a kind-2 entity per selected entity, the ones no longer selected deleted. Ours: click
+  toggles a surface / mesh / part solid, Enter ends, Esc cancels; the selection is not highlighted (ours).
+- OK FUN_180a22700: on / off changed -> the kind-4 entity (FUN_180360a80); Levels: kinds 1-3 deleted, one kind 1 per checked row; Solids: kinds 1 and 3
+  deleted; File: kinds 1-3 deleted, a kind 3 when the file exists (FUN_180360190).
+- **FixtureEnt** (ClassEnt, ASSOC class 0x4000 sub 0x29, object 0x38): +0x1c kind, +0x20 level, +0x24 entity IDN, +0x28 CString file, +0x30 enabled
+  (default 1). Serialize @18035f430: WriteClass ("FixtureEnt", schema 2), i32 kind, i32 level, i32 id, CString, u8 enabled; load: schema 0 = the three
+  ints, 1 + the file, 2 + enabled. Read in mcam_load.c (`mcam_fixture_parse`). **Not written (SIM-FIX2, 2026-12-19):** no part written by Mastercam
+  with a FixtureEnt was available (none of local/test-parts has one), so the save keeps the part's own FixtureEnt records as read and writes none
+  (`mcam_saveops.c FIX_WRITE 0`; the writer stays in the code, off); the fixtures set here live for the session, and the save's message says
+  so. Switch it on when a Mastercam-saved part with fixtures confirms the record.
+- **How a fixture becomes meshes (SIM-FIX3, decoded 2026-12-19):** FUN_18003f070's virtual call is the machsim listener (SetPtrToModuleWorksListenerFunc
+  <- machsim m_getListenerPtr; object FUN_18018ee20, vtable 0x180cdf388; +0x10 -> FUN_180193770 object, vtable 0x180ce0dd8, +0x10 -> FUN_180193320
+  object, vtable 0x180ce08a8, slot 0 = +0x18 = the fixture interface FUN_1800afb40, vtable 0x180cbd050, slot 0 = FUN_1800b0060): it only keeps
+  kind + list + file in the project settings (+0x238 of FUN_1801f4ce0). FUN_1801ef5b0 makes the meshes: kind 1 FUN_180832fc0 -> FUN_180832d30 walks the
+  database (get_raw_ent, mask 0x110100 = surfaces, solids, polygonal meshes), skips blanked entities (sel bit 0x100), keeps those whose level is in the
+  list, drops a solid with SOLID_ID +0x70 bit 4 (FUN_180833710: a Boolean's tool solid / rolled back), and tessellates each (FUN_180831560: solid
+  FUN_180831c00, mesh FUN_180831a00, surface FUN_180831e00) at the settings' +0x2b8 = the reset session's workpiece tolerance; kind 2 FUN_180832500
+  the same mask by entity id, not blanked; kind 3 FUN_180832c10 the STL. Ours (`vf_fix_build`): the same choice of entities; a blanked solid is
+  skipped too since 2026-12-19 (the loader keeps the SOLID_ID record's sel word +0x04 - the entity header every record shares, as the surfaces'
+  and meshes' - `McSolid.blanked`). Since round 5 (2026-12-19) a blanked solid is not drawn or picked in the main view either: draw_ent
+  (mastercam.dll 0x1803312e0, decomp/surfdraw/drawent.c l.52-54) tests `UnBlanking() != !(sel & 0x100)` before its solid branch (type 0x10000 ->
+  sld_draw_solid), as for the wireframe, surfaces and meshes (scene.c `solid_hidden`: draw, highlight, face / edge picks, the hidden-point test;
+  UnBlank's selection inverts it while it runs, cui_delhome.c ub_swap). Blank / Unblank of a solid itself is still not ported.
+- **The mesher (SIM-MESH1, decoded 2026-12-19):** FUN_180831560(mesh, ent, tol) branches on the entity: a solid (FUN_180833c40) -> FUN_180831c00, a
+  polygonal mesh (FUN_180833c30) -> FUN_180831a00, else a surface -> FUN_180831e00.
+  - Solid and mesh: FUN_180832430(ent +0x34 idn, tol) -> FUN_180833730 builds a temp file name and calls mccore
+    `wr_stl(tol, file, name, idn, 0 = binary, 1 = quiet, 0 = no view, 1, 0)` (import 0x180ca09a0, call at 0x18083399a), then FUN_180832c10 reads that
+    STL back (the kind-3 reader). In wr_stl (decomp/interfacial/mccore_wr_stl.c) the filter idn takes the one entity; a solid goes to sld_to_stl
+    (mcgeomsld ps_stl_output -> Parasolid PK_TOPOL_render_facet at tol): the Parasolid kernel, **not portable** - ours keeps the display's facets
+    and the amber note says so per solid. A polygonal mesh goes to copyPmeshToStlFile (mccore @1806cfbd0 -> 0x1806cf480): each polygon of
+    MCLoadSTLMesh::GetSTLPoly, as floats, the tolerance unused - ours: the mesh's own triangles (the same).
+  - Surface: init_poly_space, `generate_surf_triangles(ent, tol, &idx, &pts)` (mccore @1806fbc60 = make_surf_polygons(1, 0, ent, tol, 0, 0, ..)
+    @1806fbda0, 0 triangles when it reports a failure), free_poly_space; FUN_180830f10 makes the mesh from the index triples. Ours: plm_mesh
+    (mcpartline_mesh.c, the make_surf_polygons port, oracle-checked by tools/tests/ifk_surfpoly_oracle.sh) for untrimmed NURBS surfaces and
+    trimmed surfaces on a NURBS base; another surface kind keeps the display's facets, counted in the amber note.
+  - tol = the reset session's workpiece tolerance ("Tolerance - workpiece" of the job's units, `vfo_workpiece_tol`). The mesh is cached
+    (`vf_fix_build`) until the fixture list, the tolerance or the part changes. Script step `vffixdump` (tests).
+- **Drawing (decoded 2026-12-19):** FixtureRendering.cs draws each fixture node through RenderableMesh.Draw: alpha = GetAlpha() = FixtureVisAlpha only
+  while the visibility is CV_TRANSPARENT, else 1; CV_TRANSPARENT items go to the transparent list drawn after the rest (RenderingComponent.RenderItem).
+  The ribbon's Fixtures box is three-state (mainwindow.baml IsThreeState="True", bound to FixtureVisibility bool?: MainWindowViewModel.ConvertVisibility
+  true = CV_SHOW, null = CV_TRANSPARENT, false = CV_HIDE; a click cycles on -> translucent -> off, WPF ToggleButton.OnToggle). The shipped default is
+  CV_SHOW, so a fixture is **opaque** by default; the middle state draws it at FixtureVisAlpha 0.5. Ours: `vf_set.fixture_vis` 0 / 1 / 2 (FixtureVis
+  CV_TRANSPARENT read from the defaults file), the fixtures go last in the verify mesh and `scene_set_verify_alpha` draws them blended without depth
+  writes after the opaque part; the lathe chucks / tailstock / steady rest (AddFixture) too. Hiding the stock no longer hides the fixtures.
+- **Tool / Workpiece / Stock / Initial Stock (SIM-VIS1, 2026-12-19):** three-state as Fixtures (mainwindow.xaml l.210-215 IsThreeState, their
+  ScreenTipDescription texts from UbvsResources.MainWindowXaml.resx; ToolVisibility / StockVisibility / InitialStockVisibility / WorkpieceVisibility
+  -> RenderingSettings Tool / StockVis / InitialStockVis / WorkpieceVis through ConvertVisibility). Alphas (SimulationSettings.SetDefaults
+  l.1067-1088, all 0.5): MillingToolAlpha (RenderableMillingToolPartMesh.GetAlpha, WireToolToRenderHolder), LatheToolAlpha
+  (RenderableLatheToolPartMesh), StockAlpha (SimStreamAbstractRenderer.UpdateRenderSettings: the verifier's mesh colour alpha only at
+  CV_TRANSPARENT), InitialStockAlpha / WorkpieceAlpha (RenderableKinematicNode). Ours: the stock, the initial stock, the lathe tool and the
+  fixtures are ranges of the verify mesh, each translucent at its own alpha (`scene_set_verify_alpha(first, n, alpha)`, drawn after the opaque
+  items with the milling tool when that is translucent: the transparent list). Initial Stock: the IsStock kinematic node (KinematicTree.AddStock's
+  mesh = the stock before cutting) in InitialStockColor Goldenrod; ours meshes our engine's stock at the start once (after a stock model's
+  precut). Its box has no IsEnabled binding: live now. Workpiece (IsEnabled = IsWorkpieceSet) is live since round 6 (section 8 "The
+  Workpiece"; WorkpieceColor #BFBFBF, WorkpieceAlpha), three-state. The Compare window's Show Stock (ApplyToggleStockVisibility: a value -> its negation,
+  translucent -> off) was already so.
+
+### 15.5 Check against fixture (SIM-FIX1): decoded only up to ModuleWorks
+UbvsCustomSettings.MwSimCollCheckAgainstFixture (Simulator Options window). CollisionCheckerHelper.Init adds every kinematic node mesh that is not stock
+or workpiece to McamCollisionChecker; pairs tool / holder vs fixture, checked in MoveToPosition (Move +96 flag), between moves, tolerance
+GetCollisionTolerance. The intersection itself is native ModuleWorks (McamCollisionChecker): NOT DECODED, so not ported, and no check of ours (SIM-FIX1).
+
+### 15.6 Rapid / total time (SIM-TIME1)
+- Backplot Info (4602 / 4603): RapidMoveTime @1800ffc80 per op from its machine group's machine: axis n's MaxFeedrate (LinAxComp UParams +0x1a0 inch /
+  +0x1a8 mm, the type-4 component whose MachineAxis +0x198 is n or n+6), machine Type (body +0), control `nc_path_linear_ctrl` first short
+  (ctl_prm.linear0[Type == 2]) - `lathe_axis.c la_rapid_rates`, `cui_backplot.c bp_machine_fill`. An op whose machine has no such component, or a part
+  without the control page: the times stay blank (`bp_rate_why`).
+  On the test parts (generic mill machines) the rapids come out at about 12 500 mm/min = 500 in/min, the rate the video's Move List shows
+  for its rapids (23:45). Goldens bp_info_tab, w_bp_tab, bp_tilted_* re-blessed for the new Rapid / Total values.
+- `avg_tool_change` (mccore ?avg_tool_change@@3NA, RVA 0x142bb28) lies past .data's raw size: a zero-filled BSS double. No writer in the install: mccore's
+  only RIP references are the two reads in FUN_18038f370, the importers backplotbnci (FUN_67dbb350) and mcpost (0x180006688) only read it. So a tool
+  change adds 0.
+- Simulator Move List Rapid / Total Time (SIM-TIME2, decoded 2026-12-19): ToolpathInfo.cs adds, per move, its geometry's length /
+  EnrichedMove::GetFeedRate to RapidLength / RapidTime (IsRapid) or FeedLength / FeedTime, and to TotalLength / TotalTime. GetFeedRate (the mixed-mode
+  body in -Module-.cs) = the move's mwCNCMove +0x30 (+48), 0 without one. For a rapid move that is the feed mcverify sends: FUN_180019400 keeps
+  `RapidFeedrate(op, OMgetOpMachine(op))` per operation at +0x860; FUN_18002c360 / FUN_180025320 copy it to the sim object's +0x58 (the feed to +0x60),
+  and FUN_1800398a0 sends a linear move with +0x58 when rapid, else +0x60 (the move struct's +0x38 "Feedrate", log text FUN_180035fc0).
+  RapidFeedrate (mcmachinedef @1800ffaa0, decomp/mdef_lrapid.c l.195-262): no machine or no axis combination -> 300 in/min / 7500 mm/min; else the
+  smallest CLinearAxisComponent::MaxFeedrate of LinAxComp(1..2) (lathe) or (1..3) (op_is_mill), from 1e30, an axis that is not there skipped; still
+  1e30 -> 300 / 7500. Ours: `lathe_axis.c la_rapid_feedrate`, `cui_verify.c vf_rapid_feed` / `vf_moveinfo` (Rapid Time, Total Time, and a rapid
+  move's Feed Rate row); the test parts' generic mill gives 12 500 mm/min. Left: a machine whose axis is stored as an archive (its UParams are not
+  read) leaves the rows blank; the move geometry's length is ours (`vf_mlen`: arcs sampled).

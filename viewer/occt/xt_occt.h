@@ -47,6 +47,7 @@ std::shared_ptr<Schema> load_schema(const std::string &path);   /* nullptr on fa
 struct Node { int type = 0; const uint8_t *p = nullptr; uint32_t count = 0; };
 struct Model {                                     /* a parsed XT blob; the blob must outlive the model */
     const Schema *s = nullptr;
+    const uint8_t *blob = nullptr; size_t blob_n = 0;   /* the blob parsed (FUZZ-F8: build's worker parses its own copy) */
     std::vector<Node> by_idx;                      /* index = XT node index */
     const Node *node(int idx) const;               /* NULL for null pointers (1) / missing nodes */
     const char *tname(const Node *n) const;
@@ -83,9 +84,21 @@ struct Result {
     bool check = false;
     bool new_geometry = false;                     /* xtfix: the body has CONE / SPHERE / TORUS / OFFSET_SURF / BLENDED_EDGE / INTERSECTION geometry */
     std::vector<std::string> refused;              /* xtfix: faces not built (face index: reason); the body is refused if non-empty */
+    bool cancelled = false;                        /* FUZZ-F8: stopped by abort_hook (the progress window's Cancel); error "cancelled" */
 };
 /* scale: model units per metre (1000 = mm). Returns false (and Result::error) if the body cannot be built. */
 bool build(const Model &m, double scale, Result &out);
+
+/* FUZZ-F8 (ours, formats/user_decisions.md, formats/ui_fuzz.md): the hooks the app sets (occt_solid.cpp). build() hands the
+   whole translation to run_hook when one is set: run_hook(fn, ctx) runs fn(ctx) to its end - the app: on a worker thread with a
+   progress / Cancel window, the GUI thread waiting - and returns 1, or returns 0 when it does not (another thread, a script,
+   another computation running): build then translates in place. The worker translates its own copies of the blob and the schema
+   into its own Result, moved into OUT by the calling thread after the worker ended (nothing shared is touched from it).
+   abort_hook != 0: the translation stops at its next check (Result::cancelled, error "cancelled"); progress_hook: 0..1. */
+extern int (*run_hook)(void (*fn)(void *), void *ctx);
+extern int (*abort_hook)(void);
+extern void (*progress_hook)(double);
+bool last_cancelled();                             /* the calling thread's last build() was cancelled (its callers' caches keep no verdict) */
 
 }  // namespace xtocc
 #endif

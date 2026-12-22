@@ -621,6 +621,12 @@ the pass Z (args dis 0x1802369b0..0x180236a0b / 0x180236fd3..0x180237016). Centr
 | 2837 1650 clearance, 1059 only at start / end, 1651 feed plane, 1653 top, 1654 depth, 1655 / 1656 abs / inc | 0x1230 / 0x319 / 0x1238 / 0x1240 / 0x1248 / 0x1250 | yes | honoured; a new op keeps the defaults op's 0x1230 (was ours: the Linking flags' clearance) |
 | 2824 "Thread depth", "Full-profile tool", the "Radial passes" row (ours) | - | - | removed (never read by the engine) |
 
+Teeth / pitch from the tool (threadmill-ui 2026-12-21): a new op takes init_op_tool_info's (mccore 0x18004c100, decomp/mccore_toolfilt.c
+l.5575-5586) thread branch - tool type 0x18 and opcode 100: teeth 0x1228 = (short)ceil(cutting length / tool pitch), pitch 0x1258 = the
+tool's (1 / TPI in inch). A later tool pick reaches the Cut page by UWM_TOOL_CHANGED (FUN_1801928d0) only when the page was created in the
+dialog: teeth again, pitch only when teeth > 1. The pitch edit 1659 is read only when teeth > 1 (OnSetActive FUN_180192720, teeth
+kill-focus FUN_180192570). Caption 1422 = 2641 / 2642 by FUN_180192c50 (hand ^ direction ^ OD). Pictures: threadmill_video_compare.md 5.
+
 ### 4.8 Oracle (2026-10-26)
 All 7 corpus thread-mill ops with stored NCI (BRACKET4 / bracket4-dashed 18 / 19, thread-test 2 / 4, Thread Milling.mcam 1; all ID,
 1 tooth, computer compensation, no taper): **every NCI motion record equal** to Mastercam's (nciw_oracle.py: 26 / 26, 30 / 30, 18 / 18,

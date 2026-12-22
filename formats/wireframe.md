@@ -24,7 +24,7 @@ NB_ID 0x80 (NURBS), SURF_ID 0x100, CONS_ID 0x400, CD_ID 0x800. Extra decompiles 
 - Input: repeated position picks (`get_event` mask 0x10008009). Each pick creates one point (`createPoint(p_3d)`), wrapped in an undo transaction; Apply (panel button 1) commits; OK = 0, Cancel = 2. [code]
 - Panel struct (`FUN_1800e5540`): `+0 bool` = "edit last point" flag (panel vfunc 0x38 == 0); `+4 int` = point-style option 0/1/2. [code]
   - When the edit flag is set and a point exists, the next pick moves the last-created point instead of creating a new one (`FUN_180196c60`: rewrite P_ID with new xyz). [code]
-  - Style option: 0 -> main attribute point style (main_attrib+0xc) reset to 1 if it was 7/8; 1 -> style 7; 2 -> style 8. `sketcher_point_1(1)` / `(2)` force style 7 / 8 for the session and restore afterwards. [code] Meaning of styles 7/8 not determined. [unknown]
+  - Style option: 0 -> main attribute point style (main_attrib+0xc) reset to 1 if it was 7/8; 1 -> style 7; 2 -> style 8. `sketcher_point_1(1)` / `(2)` force style 7 / 8 for the session and restore afterwards. [code] Styles 7 / 8 = the **Thread Point / Cut Point** (Wire EDM's, see below) (PP-1, 2026-12-18): an ordinary point entity whose point style (the entity's attribute, saved in the .mcam like styles 1-6) is 7 / 8; drawn as the point + the thread / cut glyph (draw_thread_point_no_off / draw_cut_point_no_off, tables DAT_1808866a0 / DAT_180886960, decomp/mastercam_point_thread_cut.c; viewer/scene.c PT_THREAD_SEG / PT_CUT_SEG). The panel's Mode radio follows the main point style (FUN_180196d20 l.172-180 at the start, l.249-262 on the 0x8000 attribute codes 0xc / 0xe / 0x10 with a live point, code 5 l.290-307 on a radio change; sktcher_updt_attrib makes the live point follow). Who uses them (PP-2, 2026-12-18): **Wire EDM, not Lathe**. GetProdEnableBits() & 0x10 is the Wire product: SetProdEnableBitsFromMachineType (mastercam 0x180258560) maps machine type 1 -> 8 (Mill), 2 -> 0x20 (Lathe; 0x100 with its second argument), 3 -> 0x40 (Router), **5 -> 0x10 (Wire)** (machine types: formats/machine_def.md). Every thread / cut point path is behind that bit: chain_manager change_thrd_cut FUN_18021ed20 (the chain's record kind 0x1a) and Reset FUN_18021f3e0's set_wire_chg_pts, run_chain_dlg's verify_assoc_thread_points / move_assoc_thread_points_closest_to_chains and config 6010 (DAT_1813c4ca6, mccore run_chain_dlg / FUN_1801f00d0: only with bit 0x10), the mcmill pocket writer wr_pock_toolpath (thread_position / cut_position from the NCI's 0xffa5 record, only with bit 0x10). The importers of the mccore globals / functions (objdump, 2026-12-18): mcwire.dll (set_chained_thrd_cut, bnci_get_thrd_cut, add / get / set_wire_chg_pt(s), thread_position, cut_position, thrd_distance), mcmill.dll (thread_position, cut_position, change_at_pt) and mastercam.dll (thread_position, cut_position, change_at_pt_op); **mclathe.dll imports none of them** (its make_thread_points / CSimulateThread::AddThreadPoint are the thread toolpath's simulation points, struct thread_pt_rec - another thing). So no Lathe (or Mill / Router: bit 0x10 off) operation reads the point styles 7 / 8: nothing to port while Wire is not ported. [code]
 - Output: P_ID points at picked position (snap/autocursor result). [code]
 
 ## Point Dynamic
@@ -103,6 +103,66 @@ NB_ID 0x80 (NURBS), SURF_ID 0x100, CONS_ID 0x400, CD_ID 0x800. Extra decompiles 
   - Points: P_ID at each position (if createPoints). Circles: full A_ID (start 0, sweep 2*pi) radius holeRadius at each position (if createCircles). Centre point: P_ID at center (if createCenterPoint).
   - Bolt (reference) circle: A_ID radius R, start = startAngle, sweep = 360 (fullCircle) or (n-1)*angleBetween capped to 360; created in color 15 and purged unless keepBoltCircle. Fails with warning (msg 0x8145) if sweep <= tol.
   - Requires n >= 1 and (createPoints or createCircles).
+- The dialog (decoded 2026-12-18, video-1yGH; mccad FUN_1800612a0 DDX, FUN_180063460 OnInitDialog, FUN_1800650d0 sync): combo 0x2e4 =
+  boltRadius as typed (0 .. 1e6); combo 0x2e5 = the hole **diameter** (holeRadius x 2.0 shown, the value x 0.5 stored: FUN_1800637a0);
+  0x2819 = n (0 .. 32000); 0x281a = angleBetween, 0x281b = startAngle (0 .. 360). Check boxes 0x2814 Points, 0x2815 Arcs, 0x238 Center
+  Point, 0x2818 Full Circle, 0x239 Reference Circle, 0x23a Rotary Axis. Radios 0x2828 / 0x2829 (+0x14228, 0 at every open): with Full
+  Circle, 0 = n typed and the angle = 360 / n, 1 = the angle typed and n = ceil(360 / angle); 360 - angle < tol -> 360; the n combo is
+  enabled when !Full or 0, the angle combo when !Full or 1, the radios only with Full. Points and Arcs both off -> Arcs checked again.
+- The loop's prompt: get_event(prompt) then prompt = "" after every event; Apply (0x66 / 0x67) loads 5844 again - so no prompt after
+  the base point pick or a dialog change until Apply (OnBoltCircle.c 122-229, disasm 180065701).
+- **Ported as Mastercam's floating dialog (BC-1, 2026-12-18, branch video-1yGH-b)**: core viewer/core_ui/cui_bolt.c (the params, the
+  build, the dialog model and its rules), Qt viewer-qt/src/boltdlg.cpp (dialog mccadres 10266, 141 x 444 du, its icon fields' bitmaps
+  from the core / CAD icon packs); decompiles decomp/mccad_cmds/BoltCircleDlg.c (message map in its header) + OnBoltCircle.c. [code]
+  - Suspension: the picks (base point 0x65, Line 0x69, Two points 0x6a, Remove Item 0x6b) call AfxSuspendWindow (mccore 0x18001caf0:
+    disable, re-enable the parent, SW_MINIMIZE) - ours hides the dialog until the pick ends; the first base point pick also starts
+    suspended.
+  - Build FUN_180062970: centre point first (createCenterPoint), then FUN_180061900 (the first stop), FUN_180060e60 / FUN_180060700
+    (points / arcs: stop 0 at base + R (cos sa, sin sa) in the axis view, the others the first rotated by i x step - so a copy's arc
+    reads "from 45, 90 ..."; a leading removed stop rotates the first in place; a stop on an earlier one (FUN_1800623d0) is skipped),
+    FUN_180060c60 the reference arc (a0 = startAngle **also when reversed** - Mastercam's own; sweep (n-1) x signed step capped at
+    +-360 or 360 with Full; colour 15, line style 2 unless kept); failure -> message 33093 with the sweep **in radians** as printed.
+  - Rotary Axis (0x23a, +0x08): radios X / Y / Z (0x2816 / 0x2817 / 0x281f), Line (0x2820 -> 0x69, prompt 5881), Two points (0x2824 ->
+    0x6a, 5871 / 5872); FUN_180061bd0 builds the plane, find_view_k finds or adds the view (AddMCView; cui_xform.c xf_allow_add_view).
+  - Reverse 0x247 (+0x90, the bitmap 1124 shown flipped as 1123); Remove Item 0x2826 (0x6b, prompt 1534: a picked live point / arc ->
+    its stop into +0x98 / +0xd0, Enter ends); Reset Items 0x2827 clears both lists.
+  - Combos: each value typed and left (CBN_KILLFOCUS) is added to the combo's list if new (formatted like MakeDoubleString: 5
+    places, trailing zeros trimmed, "x.0"). Spins: number +-1, the others spin_inch_float / spin_metric_float (config 32001 /
+    32004); start / radius spins commit without UpdateData (as Mastercam).
+  - **BC-3 (2026-12-18, branch video-1yGH-c)** [code]:
+    - Expressions: UpdateData(TRUE) = DDX FUN_1800612a0 (740, 741, 10265, 10267, 10266): DDX_ProcessSkRLCombo -> FUN_180483c20 /
+      DDX_ProcessSkILCombo -> FUN_1804839e0 (mastercam): enabled and visible combos only; "?" -> the right-click menu (NOT PORTED);
+      UIEdit::Evaluate(text, report) (= the calculator, core_ui mc_eval: "2*3", units, #Pi ...); out of range or failed -> ClueWnd at
+      the combo "-1.0E38 to +1.0E38" (opmanres 3231 "to"; the number: "%d to %d" INT_MIN / INT_MAX), the old value's text, and
+      CDataExchange::Fail (the later combos not read). Success: the value, the text make_rstr(v, prec_tol) (the number: (int)v, "%d").
+      mccore str_to_real (0x1806f4420, used on the list items) is only 'D' -> 'E' + atof.
+    - Field colour: CSkCmb's brush Wd_colors[CalculatorFieldBackgroundColor] (ctor 0x18047f260; OnCtlColor 0x180480ef0 / 0x180480e40
+      while enabled) = config 5050, default colour 18 (255, 255, 128): the yellow of the video.
+    - OK / Apply / Help: UIDialog's default bitmap buttons (uictrls AddDefaultBitmapButtons 0x1800094f0 table 0x180094010: 7003 OK,
+      7004 Apply, 7006 Help; SetBitmapButtons 0x18000ac10). Help stays greyed (LaunchHelp NOT PORTED).
+    - Recent lists: CSkRLCombo / CSkILCombo::addRecentCombo return at once (no lock flags) but FUN_180060470 (the killfocus
+      FUN_1800615a0 and the spin's UWM_SPINKILLFOCUS FUN_180063700) sets +0x1658, and the dialog's destructor FUN_18005f8a0 then calls
+      CSkCmb::saveRecentCombo(0x281a) for the five combos (FUN_1800643c0): REG_KEY\GUI\Sketcher History\CMB-10266-<id>, Input0..n-1
+      = every list item; OnInitDialog's loadRecentCombo reads the first numValuesInMRUList (4). The save opens REG_KEY\GUI KEY_READ
+      (mccore RegOpen 0x1805f82d0) and creates "Sketcher History" through that handle (CreateNewKey 0x1805f63d0): Win32 does not create
+      a missing subkey through a handle without KEY_CREATE_SUB_KEY, no other code names the key, and the user's hive has none - in
+      practice nothing is kept. Ours: the file "Sketcher History.conf" in the config folder = that key: written only when present.
+    - Status codes: get_event 0x8000 (NotifyUserApp) codes 0xa 2D/3D, 0xb colours, 0xc level, 0xd Z depth, 0xe attributes, 0x10 / 0x11
+      / 0x12 point / line style / width, 0x13 WCS, 0x15 Cplane (when GetActiveViewNo(0) changed) rebuild (OnBoltCircle.c l.278-295).
+      Ours: cui_attr.c status_poll (the status bar's poll FUN_1803b0c70 and the posters' codes) after every UI change.
+    - The end from outside (another command): get_event 2 -> case 100: the dialog destroyed, the live result dropped (no .prm).
+  - OK (0x68): commit (FUN_180061750: the ents recoloured to the main colour, the reference arc recoloured if kept, else purged),
+    save the params, end. Apply (0x66): commit, a new base point. Esc / close (100): UndoTransTerminate of the preview (FUN_1800642b0).
+  - The ents list is kept across Apply commits (Mastercam's +0x14 list is not cleared): the removal pick finds only the current
+    build's copies (ours: bc_ents0).
+  - Persistence: `BoltCircleParams.prm` (123 bytes, CArchive layout version 0: FUN_180064300 save on **OK only**, FUN_180062870 load
+    at the start: reverse reset to 0, axisMode > 2 -> 0, removal lists cleared). %TEMP% is mapped to our config folder
+    (config_file(), override MCAMUI_PRB_DIR - like AutoDril.prm), not the per-process temp folder of QW-5, so it persists between
+    sessions as in Mastercam. The Reference Circle check (0x239) is not set from the loaded keep flag at init (FUN_180063460 sets
+    0x238 / 0x2818 / 0x23a / 0x2814 / 0x2815 only) - faithful.
+  - NOT DECODED: the Cplane when not Rotary (Top assumed; GetActiveViewNo(3)); the dialog opens where MCDialog::OnInitDialog puts it at every
+    Create: the managers' pane top-left (formats/ui.md "Where floating dialogs open", UI-1b).
+  - Tests: tools/tests/bolt_pp_check.sh, vid_drawing_check.sh sections 2 / 3 (regress_par.sh).
 
 ## Bounding Box
 

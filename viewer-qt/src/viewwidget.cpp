@@ -23,6 +23,10 @@ extern "C" {
 }
 #include "core_ui/core_ui.h"
 #include "core_bridge.h"
+/* FUZZ-F8 (ours): the scene is being drawn (a paint / render); a long solid computation asked for meanwhile runs in place (mainwindow.cpp
+   hook_sld_slow: no event loop inside a paint) */
+int g_paint_depth;
+namespace { struct PaintDepth { PaintDepth() { g_paint_depth++; } ~PaintDepth() { g_paint_depth--; } }; }
 
 static bool g_glew_done;
 static void glew_once() {
@@ -42,6 +46,7 @@ ViewOverlay::ViewOverlay(QWidget *parent, ViewInput *in) : QWidget(parent), in_(
     setGeometry(parent->rect());
 }
 void ViewOverlay::paintEvent(QPaintEvent *) {
+    PaintDepth pd;
     QPainter p(this);
     if (loaded && ((ncchains && chain_dlg_shown()) || cm_open)) {   /* (the Chain Manager: FUN_180210560 DrawChainArrow per root item) */
         /* chain direction arrows (core_ui chain_arrows: draw_chain_direction / draw_chain_end_direction -> DisplayChainArrow,
@@ -372,11 +377,13 @@ void GLView::initializeGL() {
     pending_.clear();
 }
 void GLView::paintGL() {
+    PaintDepth pd;
     view_w = width(); view_h = height();             /* graphics view size (window pixels) */
     qreal r = devicePixelRatioF();
     glClearColor(.93f, .94f, .96f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     vp_x = 0; vp_y = 0; vp_w = width(); vp_h = height();
     if (loaded) build_overlay();                     /* core_ui: selection / hover stripes, dash buffer (mcamui: every frame) */
+    if (scene_tool_sim && bp_on) bp_sync_tool();      /* Backplot's tool back in the shared bp_tool_* globals after the Simulator's (formats/simulator.md 6) */
     draw_scene(0, 0, (int)(width() * r), (int)(height() * r));
     in_->overlay()->update();
 }
@@ -424,6 +431,7 @@ void EglView::withGL(const std::function<void()> &fn) {
 }
 void EglView::reGL() { if (ok_) eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_ctx); }
 QImage EglView::render() {
+    PaintDepth pd;
     if (!ok_ || width() <= 0 || height() <= 0) return QImage();
     eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_ctx);
     qreal r = devicePixelRatioF(); int w = (int)(width() * r), h = (int)(height() * r);
@@ -442,6 +450,7 @@ QImage EglView::render() {
     glClearColor(.93f, .94f, .96f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     vp_x = 0; vp_y = 0; vp_w = width(); vp_h = height();
     if (loaded) build_overlay();                     /* core_ui: selection / hover stripes, dash buffer (mcamui: every frame) */
+    if (scene_tool_sim && bp_on) bp_sync_tool();      /* Backplot's tool back in the shared bp_tool_* globals after the Simulator's (formats/simulator.md 6) */
     draw_scene(0, 0, w, h);
     QImage im(w, h, QImage::Format_RGBA8888);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
@@ -456,6 +465,7 @@ QImage EglView::grabView() { return render(); }
    viewport shares the one scene (scene.c globals, the main view's GL context). Call inside ViewApi::withGL. The view size
    globals (view_w / view_h, vp_*) and the bound framebuffer / viewport are restored afterwards. */
 QImage renderSceneImage(int lw, int lh, qreal r) {
+    PaintDepth pd;
     static unsigned fbo = 0, rb[2] = { 0, 0 }; static int fw = 0, fh = 0;
     int w = (int)(lw * r), h = (int)(lh * r);
     if (w <= 0 || h <= 0) return QImage();

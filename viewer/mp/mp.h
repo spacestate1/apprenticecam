@@ -28,6 +28,10 @@ typedef struct {
     const char *part_path;    /* smcpath$ / smcname$ / smcext$ */
     int product;              /* 0 mill, 1 router, 2 lathe, 3 wire (CPostComponents product / post type) */
     int metric;               /* initial met_tool$ / IsMetric */
+    int post_mode;            /* pst_mode$ (CPostRun l.15648: GetMcamPostMode = CPostComponents +0xe2, set by mp.dll FUN_180003910 from
+                                 Mastercam's post_mode, decomp/mp_driver.c l.1402 / 1865): the Operations Manager's Post (COpMgrTree::PostSelected,
+                                 OMpostOperations -> OpMgrPostX(.., 1, 2, ..), decomp/mastercam_post_dirty.c l.693, OpMgrPostX l.25467) = 2,
+                                 the app's; mp_cli 1 = tools/peloader's (?post_mode@@3FA = 1) unless --post-mode */
     int day, mon, year, hour, min, sec;   /* posting time (date$ / time$ ...); ours: supplied by the caller */
     void *prm_ctx;            /* opaque context for mp_prm callbacks (const McamFile * etc.) */
     const char *eol;          /* the standard end of block AppendEndOfBlock @1800d9660 appends when omitcrlf$ == 0: NULL = mcpost's

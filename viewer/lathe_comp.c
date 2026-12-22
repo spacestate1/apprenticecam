@@ -26,7 +26,7 @@ static struct McMdRec *md(const McamFile *f, int sub, int32_t idn) {
    archive's uid offset +0x18 (own, previous, next, child, machine; mdef_read.c comp_links) */
 static struct McMdRec *comp_md(const McamFile *f, int32_t idn) {
     struct McMdRec *r = md(f, 12, idn);
-    for (int s = 0x25; !r && s <= 0x28; s++) r = md(f, s, idn);
+    for (int s = 0x25; !r && s <= 0x2a; s = MDEF_CLASSENT_NEXT(s)) r = md(f, s, idn);
     return r;
 }
 /* the record as mdef_read.c wants it (the body is the record from +0x68 on) */

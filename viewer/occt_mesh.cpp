@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <chrono>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -17,6 +18,10 @@ extern "C" {
 
 #ifdef HAVE_OCCT
 #include "occt/xt_occt.h"
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <sys/resource.h>
+#include <unistd.h>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <TopoDS_Edge.hxx>
@@ -53,7 +58,25 @@ extern "C" {
 
 extern "C" int occt_mesh_available(void) { return 1; }
 
+static int mesh_xt_p(const uint8_t *xb, size_t n, double scale, double deflection, const IMeshTools_Parameters *prm, double **tri, char *err, size_t errn);
 extern "C" int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double deflection, double **tri, char *err, size_t errn) {
+    return mesh_xt_p(xb, n, scale, deflection, nullptr, tri, err, errn);
+}
+/* MW-SOLID (user decision 2026-12-21, an approved approximation): a solid stock for Verify. Mastercam writes it with mcverify
+   FUN_18002e400 -> FUN_18002e260 -> mccore wr_stl(tol, file, "STL_stock_for_<part>", idn, ..) -> mcgeomsld sld_to_stl ->
+   ps_stl_output -> Parasolid PK_TOPOL_render_facet with FUN_180052730's options; tol = FUN_180029bc0's 0.001 in / 0.02 mm
+   (raised to nc_tol). The options (PK_TOPOL_facet_mesh_o_t): max_facet_sides 3 (+0x20), max_facet_width 1000 m (+0x38),
+   curve_chord_tol = tol (+0x48, tol / 39.37 or / 1000: metres), curve_chord_max 1000 m (+0x58), curve_chord_ang pi / 2 (+0x68),
+   surface_plane_tol = tol (+0x78), surface_plane_ang 1.0 rad (+0x88). Parasolid's faceter is not portable: OCCT's BRepMesh is
+   given the same tolerances (edges: Deflection = the chord tolerance, Angle = the chord angle; faces: DeflectionInterior = the
+   plane tolerance, AngleInterior = the plane angle). NOT Mastercam's triangles. */
+extern "C" int occt_mesh_xt_stock(const uint8_t *xb, size_t n, double scale, double tol, double **tri, char *err, size_t errn) {
+    IMeshTools_Parameters p;
+    p.Deflection = tol; p.Angle = 1.5707963267948966; p.DeflectionInterior = tol; p.AngleInterior = 1.0;
+    p.Relative = Standard_False; p.InParallel = Standard_False;
+    return mesh_xt_p(xb, n, scale, tol, &p, tri, err, errn);
+}
+static int mesh_xt_p(const uint8_t *xb, size_t n, double scale, double deflection, const IMeshTools_Parameters *prm, double **tri, char *err, size_t errn) {
     *tri = nullptr;
     char path[2200] = "";
     if (!xt_schema_find(xb, n, path, sizeof path) || !path[0]) { snprintf(err, errn, "no Parasolid schema file for this solid"); return -1; }
@@ -69,7 +92,8 @@ extern "C" int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double de
             std::string u; for (auto &s : res.unmapped) { if (u.find(s) == std::string::npos) u += (u.empty() ? "" : ", ") + s; }
             snprintf(err, errn, "solid not translated (%s%s%s)", res.error.c_str(), u.empty() ? "" : ": ", u.c_str()); return -1; }
         if (!(deflection > 0)) deflection = 0.01;
-        BRepMesh_IncrementalMesh mesh(res.shape, deflection, Standard_False, 0.5, Standard_False);
+        if (prm) BRepMesh_IncrementalMesh pm(res.shape, *prm);
+        else BRepMesh_IncrementalMesh mesh(res.shape, deflection, Standard_False, 0.5, Standard_False);
         std::vector<double> out;
         int nskip = 0, nface = 0;
         for (TopExp_Explorer ex(res.shape, TopAbs_FACE); ex.More(); ex.Next()) {
@@ -176,7 +200,7 @@ static bool face_tris_display(const TopoDS_Face &F, std::vector<float> &out, dou
 }
 /* the meshes made, by the XT's bytes + deflection: mesh_solids re-meshes every solid after each solid edit / colour change, and the
    translation of a body with many intersection / blend curves takes seconds (xt_occt icurve_build) */
-struct DisplayMesh { std::vector<float> tri; std::vector<int> fn; int nt = -1; std::string err; };      /* nt -1: not translated (err), kept too */
+struct DisplayMesh { std::vector<float> tri; std::vector<int> fn; int nt = -1; std::string err; bool cancelled = false; };      /* nt -1: not translated (err), kept too */
 static std::map<std::pair<uint64_t, double>, DisplayMesh> g_display_cache;
 static size_t g_display_cache_floats;
 static std::mutex g_display_mu;                  /* the two above */
@@ -215,7 +239,7 @@ static DisplayMesh display_build(const uint8_t *xb, size_t n, double deflection)
     }
     xtocc::Result res;
     try {
-        if (!xtocc::build(m, 1000, res)) return no("solid not translated (" + res.error + ")");
+        if (!xtocc::build(m, 1000, res)) { d.cancelled = res.cancelled; return no("solid not translated (" + res.error + ")"); }
         if (!(deflection > 0)) deflection = 0.02;
         BRepMesh_IncrementalMesh mesh(res.shape, deflection, Standard_False, OCCT_DISPLAY_ANGLE, Standard_False);
         std::vector<float> out; int nt = 0;
@@ -233,7 +257,7 @@ static DisplayMesh display_build(const uint8_t *xb, size_t n, double deflection)
     } catch (...) { return no("OpenCASCADE failed on this solid"); }
 }
 static void display_keep(const std::pair<uint64_t, double> &key, DisplayMesh &&d) {      /* (g_display_mu held) */
-    if (g_display_cache.count(key)) return;
+    if (d.cancelled || g_display_cache.count(key)) return;                                /* FUZZ-F8: a cancelled translation is no verdict */
     if (g_display_cache_floats + d.tri.size() > ((size_t)64 << 20)) { g_display_cache.clear(); g_display_cache_floats = 0; }   /* 256 MB at most */
     g_display_cache_floats += d.tri.size();
     g_display_cache[key] = std::move(d);
@@ -256,8 +280,6 @@ extern "C" void occt_mesh_xt_warm(const uint8_t *xb, size_t n, double deflection
 }
 /* SS-5: the box centres (ps_get_bbox_center's port: BRepBndLib::Add, the box's middle - as ocs_sub_center) of an XT's faces (kind 0) / edges (1) in XT
    node index order; returns the count, *c malloc'd 3 per entity (a node the translator left out: NaN) */
-#include <BRepBndLib.hxx>
-#include <Bnd_Box.hxx>
 extern "C" int occt_xt_centres(const uint8_t *xb, size_t n, double scale, int kind, double **c, char *err, size_t errn) {
     *c = nullptr;
     char path[2200] = "";
@@ -432,7 +454,66 @@ static Handle(Geom_BSplineSurface) any_surface(const uint8_t *g, size_t gn, occt
     double d[4]; for (int k = 0; k < 4; k++) memcpy(&d[k], g + 0x70 + 8 * k, 8);
     return eval_surface(ev, ctx, d, defl, err, errn);
 }
+/* FUZZ-F9 (ours, formats/user_decisions.md; formats/ui_fuzz.md F9): the shaded display of a huge surface. At Mastercam's shading chord
+   height (scene.c mesh_surfs) a surface thousands of units across needs tens of millions of triangles: OpenCASCADE's mesher ran out of
+   memory and crashed (its block allocator does not check the allocation). For the display only (occt_mesh_surf_display; the geometry and
+   every toolpath mesh stay exact), a surface whose box diagonal is more than SURF_DISPLAY_RATIO deflections is first meshed coarsely: the
+   count grows at most as 1 / deflection, so the deflection that keeps it under SURF_DISPLAY_MAX_TRI (and under what the mesher makes in
+   SURF_DISPLAY_SECONDS at the trial's rate: it runs on the GUI thread) follows; the surface is then shaded
+   at that coarser deflection. A mesh that would not fit the memory left (MemAvailable, the address-space limit) is refused (not shaded,
+   err), never attempted. Smaller surfaces (every test part) are meshed exactly as before. */
+static const double SURF_DISPLAY_RATIO = 2e5;
+static const long SURF_DISPLAY_MAX_TRI = 500000;
+static const double SURF_MESH_BYTES_PER_TRI = 1000;   /* BRepMesh's working memory, generous */
+static const double SURF_DISPLAY_SECONDS = 1;
+static long shape_ntri(const TopoDS_Shape &S) {
+    long n = 0;
+    for (TopExp_Explorer x(S, TopAbs_FACE); x.More(); x.Next()) { TopLoc_Location l; Handle(Poly_Triangulation) T = BRep_Tool::Triangulation(TopoDS::Face(x.Current()), l); if (!T.IsNull()) n += T->NbTriangles(); }
+    return n;
+}
+static double mem_left_bytes() {                        /* the smaller of MemAvailable and the address space left under RLIMIT_AS */
+    double avail = 1e300;
+    if (FILE *f = fopen("/proc/meminfo", "r")) { char l[200]; while (fgets(l, sizeof l, f)) { long kb; if (sscanf(l, "MemAvailable: %ld kB", &kb) == 1) { avail = kb * 1024.0; break; } } fclose(f); }
+    struct rlimit rl; if (!getrlimit(RLIMIT_AS, &rl) && rl.rlim_cur != RLIM_INFINITY) {
+        long pages = 0; if (FILE *f = fopen("/proc/self/statm", "r")) { if (fscanf(f, "%ld", &pages) != 1) pages = 0; fclose(f); }
+        double left = (double)rl.rlim_cur - (double)pages * sysconf(_SC_PAGESIZE); avail = std::min(avail, left); }
+    return avail;
+}
+/* the deflection to shade F at (>= DEFL; BRepMesh's angle ANG); 0 = refused (no memory for it), with err. Also the solids made here
+   (occt_solid.cpp ocs_mesh_faces: a huge Solids > Torus, the same crash) */
+double occt_display_deflection(const TopoDS_Shape &F, double defl, double ang, char *err, size_t errn) {
+    static const bool off = getenv("MCAM_SURF_NOCAP") != nullptr;   /* tests: the uncapped mesh (F9's crash) */
+    if (off) return defl;
+    Bnd_Box bb; BRepBndLib::Add(F, bb, false); if (bb.IsVoid()) return defl;
+    double diag = std::sqrt(bb.SquareExtent()); if (!(diag / defl > SURF_DISPLAY_RATIO)) return defl;
+    double d = diag / 500, dt = 0; long nt = 0;
+    for (;;) {                                         /* coarse trial meshes, finer until one is large enough to extrapolate from */
+        BRepTools::Clean(F); auto t0 = std::chrono::steady_clock::now();
+        { BRepMesh_IncrementalMesh m(F, d, Standard_False, ang, Standard_False); }
+        dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); nt = shape_ntri(F);
+        if (nt >= 5000 || d / 4 <= defl) break;
+        d /= 4;
+    }
+    BRepTools::Clean(F);
+    /* the count allowed: SURF_DISPLAY_MAX_TRI, and no more than the mesher makes in SURF_DISPLAY_SECONDS at the last trial's rate (an
+       evaluated surface meshes at ~10000 triangles a second: the F9 torus' 500000 took 50 s on the GUI thread) */
+    double cap = SURF_DISPLAY_MAX_TRI;
+    if (dt > 0 && nt > 0) cap = std::min(cap, std::max(5000.0, nt * SURF_DISPLAY_SECONDS / dt));
+    double est = (double)nt * d / defl, want = defl;
+    if (est > cap) want = std::max(defl, d * (double)nt / cap);
+    double need = (double)nt * d / want * SURF_MESH_BYTES_PER_TRI;
+    if (need > 0.5 * mem_left_bytes()) { snprintf(err, errn, "the surface is too large to shade (about %.0f MB for its mesh)", need / 1048576); return 0; }
+    if (want > defl) fprintf(stderr, "display mesh: %.3g across, about %.0f triangles at the chord height %g: shaded at %g (FUZZ-F9)\n", diag, est, defl, want);
+    return want;
+}
+static int mesh_surf(const uint8_t *r, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, bool display, double **tri, double **seg, int *nseg, char *err, size_t errn);
 extern "C" int occt_mesh_surf(const uint8_t *r, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, double **tri, double **seg, int *nseg, char *err, size_t errn) {
+    return mesh_surf(r, n, base, base_n, ev, ectx, deflection, false, tri, seg, nseg, err, errn);
+}
+extern "C" int occt_mesh_surf_display(const uint8_t *r, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, double **tri, double **seg, int *nseg, char *err, size_t errn) {
+    return mesh_surf(r, n, base, base_n, ev, ectx, deflection, true, tri, seg, nseg, err, errn);
+}
+static int mesh_surf(const uint8_t *r, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, bool display, double **tri, double **seg, int *nseg, char *err, size_t errn) {
     *tri = nullptr; if (seg) *seg = nullptr; if (nseg) *nseg = 0;
     if (n < 0x69) { snprintf(err, errn, "surface record too short"); return -1; }
     if (!(deflection > 0)) deflection = 0.01;
@@ -487,7 +568,13 @@ extern "C" int occt_mesh_surf(const uint8_t *r, size_t n, const uint8_t *base, s
               ShapeFix_Shape sfs(f0); sfs.SetPrecision(1e-6); sfs.SetMaxTolerance(1e-3); sfs.Perform();
               TopExp_Explorer fx(sfs.Shape(), TopAbs_FACE); F = fx.More() ? TopoDS::Face(fx.Current()) : f0; }
         }
-        BRepMesh_IncrementalMesh mesh(F, deflection, Standard_False, 0.5, Standard_False);
+        double md = deflection;                        /* (the surface's own sampling above stays at DEFLECTION) */
+        auto tq = std::chrono::steady_clock::now();
+        if (display && !(md = occt_display_deflection(F, deflection, 0.5, err, errn))) return -1;
+        auto tq1 = std::chrono::steady_clock::now();
+        BRepMesh_IncrementalMesh mesh(F, md, Standard_False, 0.5, Standard_False);
+        if (display && md > deflection) fprintf(stderr, "display mesh: %ld triangles at %g (trial meshes %.1f s, the mesh %.1f s)\n", shape_ntri(F), md,
+            std::chrono::duration<double>(tq1 - tq).count(), std::chrono::duration<double>(std::chrono::steady_clock::now() - tq1).count());
         std::vector<double> out;
         if (!face_tris(F, out)) { snprintf(err, errn, "BRepMesh left the surface without triangles"); return -1; }
         if (seg && nseg) {   /* the face's boundary edges as segments (6 doubles each), from the edges' polygons on the triangulation */
@@ -602,12 +689,16 @@ extern "C" int occt_mesh_available(void) { return 0; }
 extern "C" int occt_mesh_surf(const uint8_t *r, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, double **tri, double **seg, int *nseg, char *err, size_t errn) {
     (void)r; (void)n; (void)base; (void)base_n; (void)ev; (void)ectx; (void)deflection; *tri = nullptr; if (seg) *seg = nullptr; if (nseg) *nseg = 0; snprintf(err, errn, "built without OpenCASCADE"); return -1;
 }
+extern "C" int occt_mesh_surf_display(const uint8_t *r, size_t n, const uint8_t *base, size_t base_n, occt_surf_eval_fn ev, void *ectx, double deflection, double **tri, double **seg, int *nseg, char *err, size_t errn) {
+    (void)r; (void)n; (void)base; (void)base_n; (void)ev; (void)ectx; (void)deflection; *tri = nullptr; if (seg) *seg = nullptr; if (nseg) *nseg = 0; snprintf(err, errn, "built without OpenCASCADE"); return -1;
+}
 extern "C" int occt_mesh_xt(const uint8_t *xb, size_t n, double scale, double deflection, double **tri, char *err, size_t errn) {
     (void)xb; (void)n; (void)scale; (void)deflection; *tri = nullptr;
     snprintf(err, errn, "built without OpenCASCADE (the 3D toolpaths need it: viewer/Makefile OCC_INC, formats/hst3d_port_plan.md 6)");
     return -1;
 }
 extern "C" int occt_mesh_xt_faces(const uint8_t *, size_t, double, double, const int *, int, double **tri, char *err, size_t errn) { *tri = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
+extern "C" int occt_mesh_xt_stock(const uint8_t *, size_t, double, double, double **tri, char *err, size_t errn) { *tri = nullptr; snprintf(err, errn, "built without OpenCASCADE"); return -1; }
 extern "C" void occt_mesh_xt_warm(const uint8_t *, size_t, double) {}
 extern "C" int occt_mesh_xt_known(const uint8_t *, size_t, double) { return 1; }
 extern "C" int occt_mesh_xt_display(const uint8_t *, size_t, double, float **tri, int **fntri, int *nface, char *err, size_t errn) { *tri = nullptr; *fntri = nullptr; *nface = 0; snprintf(err, errn, "built without OpenCASCADE"); return -1; }

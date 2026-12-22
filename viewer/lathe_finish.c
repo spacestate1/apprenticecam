@@ -29,6 +29,16 @@ static int rda16(const uint8_t *r, uint32_t o) { int16_t v; memcpy(&v, r + o, 2)
 #include "lathe_cutoff.h"
 #include "lathe_appbdry.h"
 
+/* CLNciFmt::AddCtourFlagsLathe 0x1800bc7b0 (decomp/mclathe_all.c l.130119): of the records an engine wrote between two file positions, the first
+   1 / 2 / 3 record's flag word + 0x4000 and the last one's + 0x8000 (16-bit adds on the record as read back: one record gets both, 0xc000).
+   Here: the moves FROM .. TO - 1 (records other than moves, nci != 0, and rapids are not 1 / 2 / 3) */
+void lnw_ctour_flags(LfinMove *m, int from, int to) {
+    int first = -1, last = -1;
+    for (int i = from; i < to; i++) if (!m[i].nci && !m[i].rapid) { if (first < 0) first = i; last = i; }
+    if (first < 0) return;
+    m[first].ctf = (uint16_t)(m[first].ctf + 0x4000);
+    m[last].ctf = (uint16_t)(m[last].ctf + 0x8000);
+}
 void lnw_push(W *w, LfinMove mv) {
     if (w->n == w->cap) { w->cap = w->cap ? 2 * w->cap : 64; w->m = realloc(w->m, (size_t)w->cap * sizeof *w->m); }
     if (w->cut) w->cut(w->cctx, &mv, w->have_prev, w->prev.x, w->prev.y);
@@ -71,8 +81,8 @@ void lnw_wr_lin(W *w, int g, P2 p, double feed, int ctf) {
         if (pd == 0) b = p.y <= w->prev.y; else if (pd == 1) b = w->prev.y < p.y;
         else if (pd == 2) b = p.x <= w->prev.x; else b = w->prev.x < p.x;
         P2 mid = b ? (P2){ w->prev.x, p.y } : (P2){ p.x, w->prev.y };
-        lnw_gr_lin(w, g01, mid, feed, ctf & 1);
-        lnw_gr_lin(w, g01, p, feed, 0);
+        lnw_gr_lin(w, g01, mid, feed, ctf & 1);           /* wr_lin_move 0x1800c27c0: the corner gets (flag & 1), the move (flag & 0x2000) | (flag & 0x80) */
+        lnw_gr_lin(w, g01, p, feed, ctf & 0x2080);
         return;
     }
     lnw_gr_lin(w, g01, p, feed, ctf);
@@ -255,6 +265,7 @@ int lathe_finish_gen(const LfinIn *in, LfinMove **out, int *nout, char *err, siz
     W0.tol = tol; W0.rec = R; W0.dir = dir; W0.ttype = rd16(R, 0x4b8); W0.cut = in->cut; W0.cctx = in->tctx;
     int comp = cc == 0;                                    /* cc_in_computer: types 0 / 2 / 3; only 0 here */
     for (int c = 0; c < in->nch; c++) {
+        int chain0 = W0.n;                                   /* CLFinishTp::CutOneChain 0x180054340: GetPosition before the passes */
         const LfinChain *C = &in->ch[c];
         if (C->n < 1) REFUSE("Lathe Finish: chain %d is empty", c + 1);
         /* bnci_lfinish, per chain: apply_maximum_plunge_angle (prm +0x168 = op +0x1328, the front angle prm +0x200 and its off byte +0x208, direction
@@ -310,17 +321,18 @@ int lathe_finish_gen(const LfinIn *in, LfinMove **out, int *nout, char *err, siz
             P2 p0 = leadin ? (P2){ s0.x - vin.x, s0.y - vin.y } : s0; int pk = 0;
             if (!fin_rapid(in, &W0, p0, &pk, err, errn)) { free(ents); free(E); free(W0.m); return 0; }
             lnw_wr_lin(&W0, pk, p0, pk ? feed : 0, 0);             /* after a picked point (fmt +0x293e = 1): a feed move (the forms of the lead not refused have the op's feed) */
-            if (leadin) lnw_wr_lin(&W0, 1, s0, feed, 0);
+            if (leadin) lnw_wr_lin(&W0, 1, s0, feed, 0x100);     /* enter_contour 0x18003f7d0: the lead line's flag word 0x100 (this +0x18, sVar4 > 0) */
             for (int i = 0; i < ne; i++) {
                 P2 s, t; ent_end(&ents[i], &s, &t);
                 int ctf = (i == 0 ? 1 : 0) | (i == ne - 1 ? 2 : 0);   /* rec 2 = the first entity's end, the last rec */
                 if (ents[i].id == 'L') lnw_wr_lin(&W0, 1, t, feed, ctf);
                 else lnw_wr_arc(&W0, t, (P2){ ents[i].a[0], ents[i].a[1] }, ents[i].a[4] < 0, feed, ctf);
             }
-            if (leadout) { P2 s, t; ent_end(&ents[ne - 1], &s, &t); lnw_wr_lin(&W0, 1, (P2){ t.x + vout.x, t.y + vout.y }, feed, 0); }
+            if (leadout) { P2 s, t; ent_end(&ents[ne - 1], &s, &t); lnw_wr_lin(&W0, 1, (P2){ t.x + vout.x, t.y + vout.y }, feed, 0x100); }   /* exit_contour 0x180040080: 0x100 */
             free(ents);
         }
         free(E);
+        lnw_ctour_flags(W0.m, chain0, W0.n);                 /* CutOneChain: AddCtourFlagsLathe(before the passes, after CutFinalPass) */
     }
     for (int i = 0; i < in->nexit; i++) lnw_wr_lin(&W0, 0, (P2){ in->exitp[i][0], in->exitp[i][1] }, 0, 0);
     *out = W0.m; *nout = W0.n;
@@ -539,7 +551,7 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
         if (!ok) REF("Lathe Cutoff: the clearance cut failed (Mastercam's ok = 0)");
     }
     /* enter_contour (prm +0xb0): a rapid to rec 1 (with a lead in: to rec 1 - v, then a feed move to rec 1) */
-    if (leadin > 0) { lnw_wr_lin(&w, 0, (P2){ c.r[1].x - vin.x, c.r[1].y - vin.y }, 0, 0); lnw_wr_lin(&w, 1, (P2){ c.r[1].x, c.r[1].y }, feed, 0); }
+    if (leadin > 0) { lnw_wr_lin(&w, 0, (P2){ c.r[1].x - vin.x, c.r[1].y - vin.y }, 0, 0); lnw_wr_lin(&w, 1, (P2){ c.r[1].x, c.r[1].y }, feed, 0x100); }   /* enter_contour: the lead line 0x100 */
     else lnw_wr_lin(&w, 0, (P2){ c.r[1].x, c.r[1].y }, 0, 0);
     /* this +0x90 = 1, wr_cutoff_ctour 0x180024450 (records 1 .. n, the peck at the end) */
     T.f90 = 1;
@@ -549,7 +561,7 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
     if (!ok) REF("Lathe Cutoff: wr_cutoff_ctour failed (Mastercam's ok = 0)");
     for (int i = w.n - 1; i >= n0; i--) if (!w.m[i].nci && !w.m[i].rapid) { w.m[i].ctf |= 2; break; }   /* (AddCtourFlagsLathe: the last move of the cut) */
     /* add_end_cut_position / exit_contour (prm +0x150: a feed move to rec n + v) */
-    if (leadout > 0) lnw_wr_lin(&w, 1, (P2){ c.r[n].x + vout.x, c.r[n].y + vout.y }, feed, 0);
+    if (leadout > 0) lnw_wr_lin(&w, 1, (P2){ c.r[n].x + vout.x, c.r[n].y + vout.y }, feed, 0x100);   /* exit_contour: the lead line 0x100 */
     /* the retract after the cut (prm +0x18): 1 = y |prm +0x20| * Up, 2 = |prm +0x28| * Up + P.y (+ the stock distance with prm +0x3e1: refused
        above); wr_cutoff_move G0 at prev_nc_pt's x */
     int rt = rd16(R, 0x11d8);
@@ -559,6 +571,7 @@ int lathe_cutoff_gen(const LcoIn *in, LfinMove **out, int *nout, char *err, size
         if (T.refused) REF("%s", T.refused);
     }
     free(c.r);
+    lnw_ctour_flags(w.m, 0, w.n);                  /* CLCutoffTp::make_cutoff_toolpath 0x1800220e0: AddCtourFlagsLathe(before lwr_sof, after the retract) */
     *out = w.m; *nout = w.n;
     return 1;
 #undef REF
@@ -594,8 +607,12 @@ int lathe_drill_gen(const LdrIn *in, LfinMove **out, int *nout, char *err, size_
     W w; memset(&w, 0, sizeof w); w.tol = tol; w.rec = R; w.dir = 0; w.ttype = rd16(R, 0x4b8);
     double feed = rdd(R, 0x310);
     lnw_wr_lin(&w, 0, (P2){ zc, X }, 0, 0);                                                    /* wr_ldrill_cycle: G0 to (Zc, X) */
-    lnw_gr_lin(&w, 0, (P2){ zr, X }, 0, 0);                                                    /* the displayed Zc -> Zr (rapid) and Zr -> depth (feed) lines */
-    lnw_gr_lin(&w, 1, (P2){ depth, X }, feed, 0);
+    if (w.n < 1) REF("Lathe Drill: the clearance point is the previous point (wr_ldrill_cycle's gr_lin_move branch) - NOT PORTED");
+    w.m[w.n - 1].aft = 81;                                                                     /* bnci_wr_l82 + bnci_wr_l81 after it (wr_ldrill_cycle 0x1800c2150) */
+    int n0 = w.n;
+    lnw_gr_lin(&w, 0, (P2){ zr, X }, 0, 0);                                                    /* the displayed Zc -> Zr (rapid) and Zr -> depth (feed) lines: */
+    lnw_gr_lin(&w, 1, (P2){ depth, X }, feed, 0);                                              /* draw_llin_move only, no NCI record (aft -1); a zero-length one is not a move */
+    for (int k = n0; k < w.n; k++) w.m[k].aft = -1;
     *out = w.m; *nout = w.n;
     return 1;
 #undef REF

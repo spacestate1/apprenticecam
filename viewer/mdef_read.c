@@ -101,21 +101,37 @@ static int tag_skip(const uint8_t *e, uint32_t len, uint32_t *o, const char *nam
     if (*o + 6 + n > len || n != strlen(name) || memcmp(e + *o + 6, name, n)) return 0;
     *o += 6 + n; return 1;
 }
+/* the MdComponent class tag's schema: 0 in every Mastercam 2017 archive on the disc, 2 in the Mastercam 2018 part's (tien.mcam ASSOC 38 / 42);
+   -1 not an archive this walk reads */
+int mdef_a38_schema(const uint8_t *e, uint32_t len) {
+    uint32_t o = 0x68;
+    if (len < 0x70 || !tag_skip(e, len, &o, "CMachineComponent") || o + 6 > len || r16(e + o) != 0xffff) return -1;
+    int s = r16(e + o + 2);
+    return tag_skip(e, len, &o, "MdComponent") ? s : -1;
+}
 int mdef_a38_uid_off(const uint8_t *e, uint32_t len) {
     if (len < 0x70) return -1;
     uint32_t o = 0x68;
+    int sch = mdef_a38_schema(e, len);
     /* the archive is the record's body (ClassEnt: ent +0x56 set) */
     if (!tag_skip(e, len, &o, "CMachineComponent") || !tag_skip(e, len, &o, "MdComponent")) return -1;
+    if (sch != 0 && sch != 2) return -1;
     if (!cstr_skip(e, len, &o) || !cstr_skip(e, len, &o)) return -1;
-    o += 4 + 4 + 1 + 18 * 8 + 1 + 2 + 1;
+    /* schema 2 (Mastercam 2018 records; from 2018 records, no decompile - user decision POST-2018): the u8 after the u16 view (2017's
+       +0x184) is not there; the MdComponentId follows the view (tien.mcam ASSOC 38 / 42: the own ent idn then lands on the record's) */
+    o += 4 + 4 + 1 + 18 * 8 + 1 + 2 + (sch == 0);
     if (o + 0x2c > len) return -1;
     if (i32(e + o + 0x18) != i32(e + 0x34)) return -1;   /* the own ent idn = the record's */
     return (int)o;
 }
 
+static int a42_params(const uint8_t *e, uint32_t len, uint8_t *p);
 int mdef_a38_params(const uint8_t *e, uint32_t len, uint8_t *p) {
     memset(p, 0, MDEF_PARAMS_SIZE);
     if (len < 0x70) return 0;
+    int sch = mdef_a38_schema(e, len);
+    if (sch == 2) return a42_params(e, len, p);
+    if (sch != 0) return 0;
     uint32_t o = 0x68;
     if (!tag_skip(e, len, &o, "CMachineComponent") || !tag_skip(e, len, &o, "MdComponent")) return 0;
     if (!cstr_skip(e, len, &o)) return 0;                                 /* CString this +0xa50 */
@@ -139,6 +155,57 @@ int mdef_a38_params(const uint8_t *e, uint32_t len, uint8_t *p) {
         }
     }
     return 1;
+}
+/* ---- the Mastercam 2018 archive (MdComponent schema 2; tien.mcam's ASSOC 38 turrets and ASSOC 42 linear axes). From 2018 records, no
+   decompile (user decision POST-2018; formats/machine_def.md 2.4): each field put at its 2017 Params / UParams offset where the 2017
+   layout has one (mcmachinedef CLinearAxisComponent accessors, mdef_all.c l.132860-134729); fields not mapped are left 0.
+     CMachineComponent / MdComponent tags; CString (2017's this+0xa50: empty in the 2018 records); CString name -> +0; u32 +0x78; u32 +0x7c
+     type; u8 +0x80; 18 doubles +0x88 .. +0x118; u8 +0x181; u16 +0x182; (2017's u8 +0x184: not there); MdComponentId +0x218 (24);
+     the ent idns own, prev, next, child +0x230 [0], [2], [1], [3]; u32 +0x240 machine; 5 bytes (2017 writes 6 here: u8 +0x244, u8 +0x245,
+     u32 +0x248 - which one is missing does not show in the records: not mapped); u32 count + bytes (2017's +0x250 blob: not read, as
+     2017); f64 (2018 only, 0.1 in every record: not mapped); then the derived class:
+     "CLinearAxisComponent" (UParams = Params +0x4a0): CString -> +0x120, CString -> +0x15c (AxisLabel(0 / 1); the records hold the
+     same letter twice), then per Common(k) (UParams + 0x90 k, k = 0, 1): i32 -> +0 (WCSAxis / AxisDir: Z 1, X 2, Y 3 - the 2017
+     records' values), 33 bytes (0: not mapped), i32 (2 in every record: not mapped), 4 f64 -> +0x18 .. +0x30 (TravelLimits: inch min,
+     max, metric min, max); 2 bytes (0: not mapped); i32 -> +0x198 (MachineAxis: Z 3, X 1, Y 2 - as 2017); f64 -> +0x1a0 / +0x1a8
+     (MaxFeedrate inch / metric: 1000 / 25000 = tien's stored rapid feed 25000). The archive must end there.
+   Other derived classes (CTurretComponent): the MdComponent part only. Returns 2 when the UParams were read, 1 for the MdComponent
+   part only, 0 not read */
+static int a42_params(const uint8_t *e, uint32_t len, uint8_t *p) {
+    uint32_t o = 0x68;
+    if (!tag_skip(e, len, &o, "CMachineComponent") || !tag_skip(e, len, &o, "MdComponent")) return 0;
+    if (!cstr_skip(e, len, &o)) return 0;
+    uint32_t s = o; if (!cstr_skip(e, len, &o)) return 0;
+    { uint32_t q = s, k = e[q++]; if (k == 0xff) { k = r16(e + q); q += 2; } if (k > 0x77) k = 0x77; memcpy(p, e + q, k); }
+    static const struct { uint16_t off, n; } F[] = {
+        { 0x78, 4 }, { 0x7c, 4 }, { 0x80, 1 }, { 0x88, 24 }, { 0xa0, 24 }, { 0xb8, 24 }, { 0xd0, 72 }, { 0x181, 1 }, { 0x182, 2 },
+        { 0x218, 0x18 }, { 0x230, 16 }, { 0x240, 4 } };
+    for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) {
+        if (o + F[i].n > len) return 0;
+        memcpy(p + F[i].off, e + o, F[i].n); o += F[i].n;
+    }
+    if (i32(p + 0x230) != i32(e + 0x34)) return 0;
+    o += 5;
+    if (o + 4 > len) return 1;
+    uint32_t nb = r32(e + o); o += 4;
+    if (nb > len - o) return 1;
+    o += nb + 8;
+    if (!tag_skip(e, len, &o, "CLinearAxisComponent")) return 1;
+    uint8_t u[0x1b0]; memset(u, 0, sizeof u);
+    for (int k = 0; k < 2; k++) {
+        uint32_t q = o; if (!cstr_skip(e, len, &o)) return 1;
+        uint32_t n = e[q++]; if (n == 0xff) { n = r16(e + q); q += 2; } if (n > 0x3b) n = 0x3b;
+        memcpy(u + 0x120 + 0x3c * k, e + q, n);
+    }
+    for (int k = 0; k < 2; k++) {
+        if (o + 4 + 33 + 4 + 32 > len) return 1;
+        memcpy(u + 0x90 * k, e + o, 4); o += 4 + 33 + 4;
+        memcpy(u + 0x90 * k + 0x18, e + o, 32); o += 32;
+    }
+    if (o + 2 + 4 + 16 != len) return 1;
+    o += 2; memcpy(u + 0x198, e + o, 4); o += 4; memcpy(u + 0x1a0, e + o, 16);
+    memcpy(p + 0x4a0, u, sizeof u);
+    return 2;
 }
 int mdef_comp_params(const mdef_comp *c, uint8_t *p) {
     if (MDEF_CLASSENT_SUB(c->r->sub)) return mdef_a38_params(c->r->ent, c->r->len, p);
@@ -170,7 +237,7 @@ static int read_comps(mdef_machine *m, int32_t id, int depth, int parent) {
     while (id) {
         const mdef_rec *r = mdef_find(m->f, 12, id);
         if (!r) r = mdef_find(m->f, 38, id);
-        for (int s2 = 0x25; !r && s2 <= 0x28; s2++) r = mdef_find(m->f, s2, id);   /* MDEF_CLASSENT_SUB: 38 first as before, then the others */
+        for (int s2 = 0x25; !r && s2 <= 0x2a; s2 = MDEF_CLASSENT_NEXT(s2)) r = mdef_find(m->f, s2, id);   /* MDEF_CLASSENT_SUB: 38 first as before, then the others */
         if (!r) { snprintf(m->err, sizeof m->err, "component %d not in the file", id); return 0; }
         if (m->ncomp >= 256) { snprintf(m->err, sizeof m->err, "more than 256 components"); return 0; }
         int uo = MDEF_CLASSENT_SUB(r->sub) ? mdef_a38_uid_off(r->ent, r->len) : -1;

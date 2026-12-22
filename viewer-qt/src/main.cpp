@@ -1,10 +1,12 @@
 // apprenticecam - the Qt 6 Widgets UI of apprenticeCAM (formats/qt_port_plan.md).
 //   ./apprenticecam [PART.mcam|.mcx-9] [--ui DIR] [--shot OUT.png --size WxH] [--tab NAME] [--mcp]
+#include "mgrtree.h"
 #include "icons.h"
 #include "mainwindow.h"
 #include "testhooks.h"
 #include "textfit.h"
 #include "mcpserver.h"
+#include "uifuzz.h"
 #include "viewwidget.h"
 #include "uilayout.h"
 #include "core_bridge.h"
@@ -23,6 +25,7 @@
 #include <QThread>
 #include <QTimer>
 #include <cstdio>
+#include <cstdlib>
 extern "C" {
 #include "scene.h"
 #include "contrast.h"
@@ -114,13 +117,20 @@ int main(int argc, char **argv) {
        the system units (FUN_1801cc690: SetUnits(item 1 of the file read)) before the configuration is read */
     mc_units_metric = cui_startup_units_load(qEnvironmentVariableIsSet("MCAMUI_SCRIPT") || qEnvironmentVariableIsSet("MCAMUI_EVENTS") || !shot.isEmpty()
                                              || qEnvironmentVariableIsSet("MCAMUI_TEST") || qEnvironmentVariableIsSet("MCAMUI_CLICKTEST"));
+    /* ours (MGR-COL-1): the managers' colours (mgrtree.h, <config dir>/managers.conf; test runs: the defaults, as startup.conf) */
+    MgrColours::init(qEnvironmentVariableIsSet("MCAMUI_SCRIPT") || qEnvironmentVariableIsSet("MCAMUI_EVENTS") || !shot.isEmpty()
+                     || qEnvironmentVariableIsSet("MCAMUI_TEST") || qEnvironmentVariableIsSet("MCAMUI_CLICKTEST"));
     qc_load_config();
     cui_units_startup();
     qc_recent_load();
+    /* the Tool Manager options (GeneralOptions.RenderImportedToolInWizard): read once at the start, written at the exit, as Mastercam's
+       MastercamExtensionsInterop InitializeInterop / FinalizeInterop (core_ui cui_toolwiz.c tw_options_load / tw_options_save) */
+    tw_options_load(); std::atexit(tw_options_save);
     MainWindow w(ui);
     w.resize(W, H);
     w.show();
     QApplication::processEvents();
+    UiFuzz::beforeOpen();                             /* ours (tests): MCAMUI_FUZZ: the open's message boxes answered (uifuzz.cpp) */
     if (!file.isEmpty()) w.openPath(file);
     w.startup();
     if (!want_tab.isEmpty()) w.setTabByName(want_tab);
@@ -174,5 +184,6 @@ int main(int argc, char **argv) {
         return TestHooks::shot(&w, shot) ? 0 : 1;
     }
     McpServer::maybeStart(&w, args);                  /* ours: --mcp / APPRENTICECAM_MCP=1 (mcpserver.cpp) */
+    UiFuzz::maybeStart(&w);                           /* ours (tests): MCAMUI_FUZZ=SEED / MCAMUI_FUZZ_REPLAY=LOG (uifuzz.cpp, tools/tests/ui_fuzz.sh) */
     return app.exec();
 }

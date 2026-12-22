@@ -18,6 +18,8 @@ extern "C" {
 
 class QLabel; class QToolButton; class QCheckBox; class QRadioButton; class QComboBox; class QLineEdit; class QAbstractButton;
 
+void place_mc_dialog(QWidget *d);   // mainwindow.cpp MainWindow::placeMc (UI-1b), for the dialogs placed outside MainWindow
+
 // a tool window with a drawn title strip (the nuklear windows' title; the Chaining dialog's UIVertDialog icon sits in it)
 class FloatDlg : public QWidget {
     Q_OBJECT
@@ -80,12 +82,37 @@ class DrillDialog : public FloatDlg {
 public:
     explicit DrillDialog(QWidget *parent);
     void refresh();
+    void rebuild();                                     // from the template now (collapsed 277 / expanded 2300)
 signals:
     void changed();
     void ok();
 private:
-    QAbstractButton *un_ = nullptr, *unall_ = nullptr, *ok_ = nullptr, *sort_ = nullptr, *mask_ = nullptr;
+    QAbstractButton *un_ = nullptr, *unall_ = nullptr, *ok_ = nullptr, *sort_ = nullptr, *mask_ = nullptr, *last_ = nullptr, *ents_ = nullptr, *win_ = nullptr;
+    QAbstractButton *auto_ = nullptr, *subs_ = nullptr, *edit_ = nullptr;   // 2955 Automatic, 332 Subprograms..., 25157 Edit... (TMUI-5)
     QLineEdit *dia_ = nullptr, *tol_ = nullptr;          // Mask on Arc's Diameter / Tolerance
+    bool exp_ = false;
+};
+
+// Drill change at point: mcmillres 2299 (CDrillChangeAtPt, FUN_18007b4e0); core_ui dcp_* (cui_drillchg.c). Modal while dcp.up
+class DrillChgDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit DrillChgDialog(QWidget *parent);
+    void refresh();
+private:
+    QHash<int, QWidget *> w_;            // control id -> widget
+    bool filling_ = false;
+};
+
+// Select drill operations: mcmillres 320 (CSelOpDlg, oplist_dialog @1801a96b0); core_ui dsub_* (cui_drillchg.c). Modal while dsub.up
+class SelOpDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit SelOpDialog(QWidget *parent);
+    void refresh();
+private:
+    class QListWidget *list_ = nullptr; QRadioButton *abs_ = nullptr, *inc_ = nullptr;
+    bool filling_ = false;
 };
 
 // Point Toolpath: opmanres 25612 (mastercam.dll DisplayPointToolpathDialog @180418f00); core_ui point_* (cui_chain.c, formats/ops_2d_misc.md 2)

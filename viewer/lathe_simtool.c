@@ -91,6 +91,7 @@ int lst_tool_body(const McamFile *f, const uint8_t *rec, uint32_t n, const uint8
     lb_init(bc, metric, st->tol, st->curve_chord_dev); g_bc = bc; in.find_outer_boundary = hook_outer; in.quadrant_bdry_arcs = hook_qarcs;
     LtgTool g; memset(&g, 0, sizeof g);
     int ok = ltg_make(&in, &g);
+    if (g.have_cls) { memcpy(t->cls, g.cls, sizeof t->cls); t->hld_trim = g.hld_trim; t->have_cls = 1; }
     double tol = metric ? 1e-3 : 4e-5, eps = metric ? 2.54e-2 : 1e-3;
     if (ok) {
         ok = lb_poly(g.ents, g.n_insert, tol, eps, &t->insert);

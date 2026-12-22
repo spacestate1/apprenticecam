@@ -1200,7 +1200,8 @@ int sm_menu(int row_kind, int row_feat, SmItem *it, int cap) {
        SOLID_ID +0x70 bit 4); Regen All Solids 0x81b2 always enabled. Part solid rows: kind 3 / 5 / 6 = the solid's index, kind 4 = solid * 1024 + op */
     int psi = row_kind == 4 ? (row_feat >= 0 ? row_feat >> 10 : -1) : (row_kind == 3 ? row_feat : -1);
     int rs = SM_NONE;
-    if (row_kind == 1 || row_kind == 2) rs = SM_REGEN_SOLID;                 /* a body made here (ours: its replay is the session's, solids_rebuild) */
+    if (row_kind == 1 || row_kind == 2) rs = SM_REGEN_MADE;                   /* a body made here or one of its features (ours: its replay is the session's,
+                                                                               solids_rebuild; a feature row's index is no part solid's) */
     else if (psi >= 0 && psi < F.nsolids && !F.solids[psi].tool) rs = row_kind == 4 ? SM_REGEN_SOLID_OP : SM_REGEN_SOLID;
     ADD("Regen Solid", rs, 0); ADD("Regen All Solids", SM_REGEN_ALL, 0); ADD("Expand all", SM_EXPAND, 0);
     ADD("Collapse all", SM_COLLAPSE, 0); ADD("Auto-Highlight", SM_NONE, 0);
@@ -1254,7 +1255,8 @@ void sm_menu_act(int act, int row_feat) {
     else if (act == SM_PEDIT) pe_start(row_feat >> 10, row_feat & 1023);   /* mc_op_modifyOpParams on a stored op (cui_pedit.c) */
     else if (act == SM_DELETE) feat_delete_last();
     else if (act == SM_REGEN_ALL) sm_regen_all();
-    else if (act == SM_REGEN_SOLID || act == SM_REGEN_SOLID_OP) sm_regen_solid(act == SM_REGEN_SOLID_OP ? row_feat >> 10 : row_feat, row_feat < 0);
+    else if (act == SM_REGEN_MADE) sm_regen_solid(-1, 1);
+    else if (act == SM_REGEN_SOLID || act == SM_REGEN_SOLID_OP) sm_regen_solid(act == SM_REGEN_SOLID_OP ? row_feat >> 10 : row_feat, 0);
     else if (act == SM_EXPAND) { memset(sm_body_open, 1, sizeof sm_body_open); memset(sm_psolid_open, 1, sizeof sm_psolid_open); }
     else if (act == SM_COLLAPSE) { memset(sm_body_open, 0, sizeof sm_body_open); memset(sm_psolid_open, 0, sizeof sm_psolid_open); }
 }

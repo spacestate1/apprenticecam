@@ -218,8 +218,13 @@ static void tokenize(Toks *k, const char *s, int line)
             tok_push(k, T_STR, s, n, 0, q, sp, line); s += n + (e ? 1 : 0); sp = 0; continue;
         }
         if (isdigit((unsigned char)*s) || (*s == '.' && isdigit((unsigned char)s[1]))) {   /* ParsePostDouble @18014d170 */
-            char *e; double v = strtod(s, &e);
-            if (e > s && (e[-1] == 'e' || e[-1] == 'E')) e--;
+            /* ParsePostDouble: the number is the run of s_SimpleNumericCharMap characters (the digits, .rdata "0123456789"
+               @180214c20) with one '.' (bVar4); anything else ends it - no exponent ("1e3" is 1, then the label e3) */
+            const char *e = s; int dot = 0;
+            while (isdigit((unsigned char)*e) || (*e == '.' && !dot)) { if (*e == '.') dot = 1; e++; }
+            char nb[128]; size_t nl = (size_t)(e - s) < sizeof nb - 1 ? (size_t)(e - s) : sizeof nb - 1;
+            memcpy(nb, s, nl); nb[nl] = 0;
+            double v = atof(nb);
             /* a label may start with digits only when it continues with letters (e.g. none in stock posts) */
             tok_push(k, T_NUM, s, (size_t)(e - s), v, 0, sp, line); s = e; sp = 0; continue;
         }
@@ -273,7 +278,7 @@ enum { OPI_SPACE = 6, OPI_COLON = 7, OPI_ASSIGN2 = 8, OPI_ASSIGN = 9, OPI_NEG = 
        OPI_PLUS = 14, OPI_MINUS = 15, OPI_SPACE2 = 16, OPI_EQ = 17, OPI_GT = 18, OPI_LT = 19, OPI_GE = 20, OPI_LE = 21,
        OPI_NE = 22, OPI_AND = 23, OPI_OR = 24 };
 
-typedef struct { Toks *k; MpPost *p; int err; int line; } EP;
+typedef struct { Toks *k; MpPost *p; int err; int line; int blk; int fail; } EP;   /* blk: in a postblock; fail: the formula is unreadable */
 static MpExpr *ep_low(EP *e);
 
 /* stop tokens for an expression at paren depth 0: ',' ']' '[' EOL END (CPostPostTable::GetFormulaEnded @1800eb900) */
@@ -325,8 +330,11 @@ static MpExpr *ep_primary(EP *e)
         }
         if (kind == LK_VAR) { MpExpr *x = ex_new(EX_VAR); x->idx = idx; x->prv = prv; return x; }
         if (kind == LK_STR) { MpExpr *x = ex_new(EX_STRVAR); x->idx = idx; return x; }
-        /* undeclared label in a formula (the stock 5-axis posts read e.g. n_tpln_mch / cuttype that nothing declares):
-           mcpost accepts the post; ours: create a numeric variable (value 0) and keep a warning. NOT DECODED */
+        /* undeclared label in a postblock formula: ParseFormulaItem @18014c510 returns -1 (no variable / string / operator
+           label) -> ProcessFormula's UnreadableFormula: the formula is dropped (e->fail; a condition keeps its previous
+           result, see mp_run.c EL_IF) */
+        if (e->blk) { warn(e->p, e->line, "unreadable formula: undeclared label '%s'", t->s); e->fail = 1; return ex_new(EX_NUM); }
+        /* outside a postblock (declarations, global formulas): ours, as before - a numeric variable (value 0). NOT DECODED */
         warn(e->p, e->line, "undeclared label '%s' in formula (created)", t->s);
         MpExpr *x = ex_new(EX_VAR); x->idx = add_var(e->p, prv ? rest : t->s); x->prv = prv; return x;
     }
@@ -390,6 +398,60 @@ static MpExpr *ep_formula(EP *e, int target_kind, int target_idx, int prv, int o
     return x;
 }
 
+/* ------------------------------------------------------------------ formula types
+   CPostFormula::WriteFormula @180081780 (decomp/mcpost_parse.c l.20774-21634) checks each operator's operands when the post table
+   is built; a mismatch removes the formula (RemoveFormulaInstructionsOnFail). The operator row's words (AddOperator @1800d0e50:
+   node +0x24 = mp_operators.tsv's 2nd immediate = MpOpDef.w2 "A", +0x28 = the 1st = w1 "B"). Operand codes: a number / numeric
+   variable 0xf10 (0x32b / 0x32c / 0x329 / 0x32a), a string variable / literal 0xf20 (0x32f..0x332), an operator's result
+   (A & ~0x40) | 0x20 (0x32e) when (A & 0x10) == 0 and (A & 0x20 or the first operand's kind > 0x32d), else | 0x10 (0x327).
+   Ported checks (the type bits; the size classes 0x100..0x800 always pass for these operands):
+     operand 1: B & 0x10 with a string, B & 0x20 with a number -> fail (0x80000)
+     operand 2: B & 0x1000 without a number, B & 0x2000 without a string -> fail; A & 2 and the two operands of different types -> fail
+     the root '=' / ':' / ':=' (A & 1, top precedence level): a numeric target with a string value or a string target with a number
+     -> fail (0x400)
+   Checked for the operators and the one-argument math functions (groups 0xfa4 / 0xfa5); any other function only gives its result
+   type (A & 0x10 / 0x20; A & 0x40 "either" with other arguments: NOT PORTED - left unchecked, TY_UNK). */
+enum { TY_UNK = 0, TY_N = 0x10, TY_S = 0x20 };
+static int tc_op(int op, int t1, int t2, int nops, int *fail)
+{
+    int n; const MpOpDef *tab = mp_op_table(&n);
+    if (op < 0 || op >= n) return TY_UNK;
+    unsigned A = tab[op].w2, B = tab[op].w1;
+    if (t1) { if (((B & 0x10) && t1 == TY_S) || ((B & 0x20) && t1 == TY_N)) *fail = 1; }
+    if (nops >= 2 && t2) {
+        if (((B & 0x1000) && t2 != TY_N) || ((B & 0x2000) && t2 != TY_S)) *fail = 1;
+        if ((A & 2) && t1 && t1 != t2) *fail = 1;
+    }
+    if (A & 0x10) return TY_N;
+    if (A & 0x20) return TY_S;
+    return t1;
+}
+static int tc_expr(MpPost *p, MpExpr *x, int *fail)
+{
+    if (!x) return TY_UNK;
+    int n; const MpOpDef *tab = mp_op_table(&n);
+    switch (x->kind) {
+    case EX_NUM: case EX_VAR: return TY_N;
+    case EX_STRVAR: case EX_STRLIT: return TY_S;
+    case EX_UNOP: return tc_op(x->op, tc_expr(p, x->a, fail), TY_UNK, 1, fail);
+    case EX_BINOP: { int a = tc_expr(p, x->a, fail), b = tc_expr(p, x->b, fail); return tc_op(x->op, a, b, 2, fail); }
+    case EX_ASSIGN: {
+        int tt = x->a && x->a->kind == EX_STRVAR ? TY_S : TY_N, v = tc_expr(p, x->b, fail);
+        if (v && v != tt) *fail = 1;
+        return tt;
+    }
+    case EX_FUNC: {
+        int ty[3] = {0, 0, 0};
+        for (int i = 0; i < x->nargs; i++) { int t = tc_expr(p, x->args[i], fail); if (i < 3) ty[i] = t; }
+        if (x->op >= 0 && x->op < n && (tab[x->op].group == 0xfa4 || tab[x->op].group == 0xfa5) && x->nargs == 1)
+            return tc_op(x->op, ty[0], TY_UNK, 1, fail);
+        if (x->op >= 0 && x->op < n) { unsigned A = tab[x->op].w2; if (A & 0x10) return TY_N; if (A & 0x20) return TY_S; }
+        return TY_UNK;
+    }
+    }
+    return TY_UNK;
+}
+
 /* ------------------------------------------------------------------ post table (postblock bodies) */
 typedef struct { Toks *k; MpPost *p; int block; } BP;
 static MpItem *it_new(int code, int line) { MpItem *i = xrealloc(NULL, sizeof *i); memset(i, 0, sizeof *i); i->code = code; i->line = line; i->idx = -1; return i; }
@@ -431,19 +493,24 @@ static MpItem *bp_element(BP *b)
     Tok *n = tk(b->k);
     /* formula: label followed by '=' (ParseOutputItem returns 9 / 0xb / 10 when the next delimiter is '=' (0x11)) */
     if (!mod && (isop(n, "=") || isop(n, ":") || isop(n, ":="))) {
-        if (kind == LK_NONE) {
-            /* undeclared formula target in a postblock: created as a numeric variable (the stock 5-axis posts assign
-               'result' without declaring it; mcpost accepts them - creation point NOT DECODED, ours: append) */
-            idx = (rest[0] == 's' || rest[0] == 'S') && tk1(b->k)->t == T_STR ? add_str(b->p, rest) : add_var(b->p, rest);
-            kind = (rest[0] == 's' || rest[0] == 'S') && tk1(b->k)->t == T_STR ? LK_STR : LK_VAR;
-        }
+        /* an undeclared formula target is not created: ParseFormulaItem @18014c510 finds no variable / string / operator
+           label (-1) and ProcessFormula @1800ee380 takes the default case, UnreadableFormula @1800f5ba0 (the formula is
+           dropped, message 0x138a). mp.dll: `zz = 2` then `vn = zz + 1` leaves vn as it was (post_oracle_test ty4) */
+        if (kind == LK_NONE) warn(b->p, line, "unreadable formula: undeclared target '%s'", t->s);
         if (kind != LK_VAR && kind != LK_STR) { warn(b->p, line, "formula target '%s' is not a variable", t->s); kind = LK_NONE; }
         int op = isop(n, "=") ? OPI_ASSIGN : isop(n, ":") ? OPI_COLON : OPI_ASSIGN2;
         b->k->i++;
-        EP e = {b->k, b->p, 0, line};
+        EP e = {b->k, b->p, 0, line, 1, 0};
         MpItem *it = it_new(EL_FORMULA, line);
         if (kind == LK_NONE) { ep_low(&e); free(it); return NULL; }
         it->expr = ep_formula(&e, kind, idx, prv, op);
+        /* a formula with an unknown label or operands of the wrong type is dropped (ProcessFormula's UnreadableFormula,
+           WriteFormula @180081780's RemoveFormulaInstructionsOnFail: the formula's list holds only instruction 6000, which
+           SolveFormula @1800893f0 / SetLevelOffsetAndValidate @180086bd0 refuse - the target keeps its value) */
+        if (e.fail || tc_expr(b->p, it->expr, &e.fail) < 0 || e.fail) {
+            warn(b->p, line, "formula dropped (unreadable / types): %s", t->s);
+            free(it); return NULL;
+        }
         return it;
     }
     if (kind == LK_NONE) {
@@ -505,9 +572,11 @@ static MpItem *bp_items2(BP *b, MpItem **last_if_out, int stop_at_else)
         if ((isname(t, "if") || isname(t, "while")) && !(tk1(b->k)->t == T_OP && (isop(tk1(b->k), "=") || isop(tk1(b->k), ":")))) {
             int w = isname(t, "while"); int line = t->line;
             b->k->i++;
-            EP e = {b->k, b->p, 0, line};
+            EP e = {b->k, b->p, 0, line, 1, 0};
             it = it_new(w ? EL_WHILE : EL_IF, line);
             it->expr = ep_low(&e);
+            it->bslot = b->p->nbool++;
+            if (e.fail || tc_expr(e.p, it->expr, &e.fail) < 0 || e.fail) { it->bfail = 1; warn(b->p, line, "%s condition dropped (unreadable / types)", w ? "while" : "if"); }
             if (isop(tk(b->k), ",")) b->k->i++;
             else if (!(tk(b->k)->t == T_EOL || tk(b->k)->t == T_END)) warn(b->p, line, "expected ',' after %s condition", w ? "while" : "if");
             MpItem *inner = NULL;
@@ -654,8 +723,14 @@ static void decl_fmt(MpPost *p, const char *s, int line)
         }
         vi = add_var(p, rest);
     }
+    /* a variable given a fmt twice: the first fmt stays (mp.dll, test post dup d1 / d2 in post_oracle_test.sh). CPostFmt::ParseFmt's
+       caller @18007f4xx (mcpost_all.c l.66841-66940): the variable's assignment +0x40 is overwritten only while ParseFmt reports no
+       type message 8; with message 8 a new assignment is added (AddAssignment) without being made the variable's (+0x38 / +0x40
+       untouched). The overwrite path is the predefined variables' label assignment (CheckAndAddDecVariable @180160f70 AddAssignment) */
+    if (p->vars[vi].fmtdecl) { warn(p, line, "%s: second fmt statement ignored (the first one stays)", rest); free(f.prefix); free(f.suffix); return; }
     if (p->nfmts == p->cfmts) { p->cfmts = p->cfmts ? p->cfmts * 2 : 256; p->fmts = xrealloc(p->fmts, p->cfmts * sizeof(MpFmt)); }
     p->fmts[p->nfmts] = f;
+    p->vars[vi].fmtdecl = 1;
     p->vars[vi].fmt = p->nfmts++;
     p->vars[vi].fs = f.fs;              /* FmtIncremental / ParseFmtAddUpdateAssignment: the variable's fs = fmt's fs */
     p->vars[vi].inpost = 1;
@@ -765,22 +840,8 @@ MpPost *mp_post_load(const char *pst_path, char *err, size_t errn)
         }
         if (!*s) continue;
         if (is_body_line(s)) {
-            /* formula targets inside postblocks are known before the post table is built (5-axis posts use variables
-               above the postblock that assigns them); ours: declare them here in file order (creation point NOT DECODED) */
-            if (mode != K_BLOCK) continue;
-            Toks k; memset(&k, 0, sizeof k); k.p = p; tokenize(&k, s, no);
-            for (k.i = 0; k.i < k.n; k.i++) {
-                Tok *t = &k.t[k.i];
-                int start = k.i == 0 || isop(&k.t[k.i - 1], ",") || isop(&k.t[k.i - 1], "[");
-                if (!start || t->t != T_NAME || !isop(tk1(&k), "=")) continue;
-                if (isname(t, "if") || isname(t, "while") || isname(t, "else")) continue;
-                const char *rest; strip_prv(t->s, &rest);
-                int dummy; if (resolve(p, rest, &dummy, 0) != LK_NONE) continue;
-                Tok *v = k.i + 2 < k.n ? &k.t[k.i + 2] : NULL;
-                if ((rest[0] == 's' || rest[0] == 'S') && v && (v->t == T_STR || (v->t == T_NAME && mp_find_str_p(p, v->s) >= 0))) add_str(p, rest);
-                else add_var(p, rest);
-            }
-            toks_free(&k);
+            /* postblock lines declare nothing (CPostFindVars::Process @18007ab00 cases 4 / 0x1d: a body line is only
+               recorded, PostLineRecord 0x40); a label first met there is unknown to the post table (see bp_element) */
             continue;
         }
         if (s[0] == '[') {
@@ -956,8 +1017,28 @@ MpPost *mp_post_load(const char *pst_path, char *err, size_t errn)
                 Tok *t0 = tk(&k);
                 if (t0->t == T_NUM || (t0->t == T_OP && !strcmp(t0->s, "-"))) isstr = 0;
             }
+            /* a variable / string initialised twice (':' / ':=' on two lines): the first initialisation stays, the later line is not
+               taken (mp.dll on the test posts dup d1 / d2, post_oracle_test.sh: `va : 1` `va : 2` -> 1, `ve := 7` `ve : 8` -> 7,
+               `ltol$ : 0.25` `ltol$ : 0.5` -> .25, `sx : "first"` `sx : "second"` -> first). A global formula ('=') is not an
+               initialisation: `vc : 3` `vc = 4` -> 4 */
+            if (op != OPI_ASSIGN && (isstr ? si >= 0 && p->strs[si].init != NULL : vi >= 0 && p->vars[vi].init != NULL)) {
+                warn(p, no, "%s initialised twice: the first initialisation stays", rest);
+                toks_free(&k); continue;
+            }
             MpExpr *x = ep_formula(&e, isstr ? LK_STR : LK_VAR, isstr ? si : vi, prv, op);
             if (tk(&k)->t != T_END && !e.err) warn(p, no, "trailing text after declaration: %s", s);
+            if (op != OPI_ASSIGN && isstr && si >= 0 && p->strs[si].gformula) {
+                /* a string with a global formula initialised on a later line: the initialisation becomes its formula (mp.dll, test post
+                   dup d4: `sc = sb` `sc : "i3"` -> i3, still i3 after `sc = "y"` in a postblock; a number keeps its formula: d1 `vd = 5`
+                   `vd : 6` -> 5). Where: CPostBuildTable::Process @180040990 (decomp/mcpost_parse.c l.10390-10393) stores the entry
+                   ProcessPostFormula @1800f3a50 just added (table 0x260 / 0x262 for a ':' line record 0x8000, 0x261 for '=' 0x10000,
+                   l.50108-50150) into the object's +0x38 for both line kinds, unconditionally (the 0x800 / 0x2000 kinds into +0x48 /
+                   +0x50 only without message 8), so a later ':' replaces the '=' formula +0x38 that a string's GetString / op_updgbl
+                   (SolveFormulaVariable l.29439-29441: types 0x25f..0x261 read +0x38) solves */
+                p->strs[si].gformula = x;
+                p->gforms = xrealloc(p->gforms, (p->ngforms + 1) * sizeof(MpExpr *)); p->gforms[p->ngforms++] = x;
+                toks_free(&k); continue;
+            }
             if (op == OPI_ASSIGN) {
                 /* global formula: re-solved whenever the variable is read (GetValue / IsGlobalFormula) */
                 if (isstr) p->strs[si].gformula = x;

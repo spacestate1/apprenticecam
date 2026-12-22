@@ -42,19 +42,29 @@ static const uint8_t *machine_of(const McamFile *f, int32_t grp, char *err, size
 
 /* a component stored as an archive (ClassEnt, ASSOC 0x25..0x28: MdComponent::Serialize mccore 0x180186b70; formats/machine_def.md 2.2) as its Params
    struct (mdef_read.c mdef_a38_params: the layout of an ASSOC 12 body; UParams +0x4a0 is not read there and stays 0). The shared "Lathe Default MM"
-   machine keeps its turrets so: without them its tool lists have no tool component. Only tool side components (type 200..0x133) are taken */
+   machine keeps its turrets so: without them its tool lists have no tool component. Only tool side components (type 200..0x133) are taken,
+   and the linear axes (type 4) of a Mastercam 2018 part (ASSOC 0x2a; their UParams read from 2018 records, no decompile - user decision
+   POST-2018, mdef_read.c a42_params): tien.mcam's combination 412 lists its Z / X / Y axes 377 .. 379 so (RapidFeedrate 25000 = the
+   stored rapids) */
+static _Thread_local struct { const uint8_t *key; uint8_t up; uint8_t p[MDEF_PARAMS_SIZE]; } ArchC[64];
 static const uint8_t *arch_params(const McamFile *f, int32_t id) {
-    static _Thread_local struct { const uint8_t *key; uint8_t p[MDEF_PARAMS_SIZE]; } C[64]; static _Thread_local int nx;
-    const struct McMdRec *r = NULL; for (int s = 0x25; s <= 0x28 && !r; s++) r = md(f, s, id);
+    static _Thread_local int nx;
+    const struct McMdRec *r = NULL; for (int s = 0x25; s <= 0x2a && !r; s = MDEF_CLASSENT_NEXT(s)) r = md(f, s, id);
     if (!r) return NULL;
-    int k = 0; while (k < 64 && C[k].key != r->body) k++;
+    int k = 0; while (k < 64 && ArchC[k].key != r->body) k++;
     if (k == 64) { k = nx; nx = (nx + 1) % 64; }
     uint8_t *e = calloc(1, 0x68 + (size_t)r->n); if (!e) return NULL;
     memcpy(e + 0x34, &id, 4); memcpy(e + 0x68, r->body, r->n);
-    int ok = mdef_a38_params(e, 0x68 + r->n, C[k].p); free(e);
-    C[k].key = ok ? r->body : NULL;
-    int t = rd32(C[k].p + 0x7c);
-    return ok && t >= 200 && t <= 0x133 ? C[k].p : NULL;
+    int ok = mdef_a38_params(e, 0x68 + r->n, ArchC[k].p); free(e);
+    ArchC[k].key = ok ? r->body : NULL; ArchC[k].up = ok == 2;
+    int t = rd32(ArchC[k].p + 0x7c);
+    return ok && ((t >= 200 && t <= 0x133) || (t == 4 && ok == 2)) ? ArchC[k].p : NULL;
+}
+/* the component's UParams are known: an ASSOC 12 body long enough (0x4a0 + 0x1b0), or an archive whose UParams were read (arch_params) */
+static int uparams_known(const McamFile *f, const uint8_t *c) {
+    for (int k = 0; k < 64; k++) if (ArchC[k].key && ArchC[k].p == c) return ArchC[k].up;
+    for (int q = 0; q < f->nmdrec; q++) if (f->mdrec[q].body == c) return f->mdrec[q].n >= 0x4a0 + 0x1b0;
+    return 0;
 }
 
 /* ---- the machine's axis combinations (CCNCMachine::InitAxisCombinationsFromDb 0x1800628d0: the id list (ASSOC 15: +0 count, +8 ids)
@@ -83,7 +93,7 @@ static int combos(const McamFile *f, const uint8_t *mach, Ac *out, int max) {
             for (int j = 0; j < cc && a->ncomp[k] < 32 && 8 + 4 * (uint32_t)j + 4 <= cl->n; j++) {
                 const struct McMdRec *c = md(f, 12, rd32(cl->body + 8 + 4 * j));
                 if (c && c->n >= 0x640) a->comp[k][a->ncomp[k]++] = c->body;
-                else if (!c) { const uint8_t *q = arch_params(f, rd32(cl->body + 8 + 4 * j)); if (q) { a->comp[k][a->ncomp[k]++] = q; a->arch = 1; } }
+                else if (!c) { const uint8_t *q = arch_params(f, rd32(cl->body + 8 + 4 * j)); if (q) { a->comp[k][a->ncomp[k]++] = q; if (rd32(q + 0x7c) != 4) a->arch = 1; } }
             }
         }
     }
@@ -658,7 +668,7 @@ int la_active_chuck_jaws(const McamFile *f, int32_t grp, int spindle, int *type,
 static int mem_comp(const McamFile *f, const uint8_t *mach, int32_t id, const uint8_t *grp, int sib, int want, int spindle, uint8_t *params, int depth) {
     for (int hop = 0; id && hop < 512 && depth < 256; hop++) {
         const struct McMdRec *c = md(f, 12, id); static uint8_t pr[MDEF_PARAMS_SIZE]; int32_t next, child;
-        for (int s = 0x25; !c && s <= 0x28; s++) c = md(f, s, id);
+        for (int s = 0x25; !c && s <= 0x2a; s = MDEF_CLASSENT_NEXT(s)) c = md(f, s, id);
         if (!c) return 0;
         if (c->sub == 12) { if (c->n < MDEF_PARAMS_SIZE) return 0; memcpy(pr, c->body, MDEF_PARAMS_SIZE); next = rd32(c->body + 0x234); child = rd32(c->body + 0x23c); }
         else {
@@ -756,4 +766,69 @@ int la_ac_grp_share(const McamFile *f, const uint8_t *g1, const uint8_t *g2, int
         id = rd32(p->body + 0xc);
     }
     return 0;
+}
+
+/* ---- RapidMoveTime's machine inputs (mcmachinedef RapidMoveTime @1800ffc80; formats/backplot.md 13.6) for the machine group GRP and
+   the axis combination COMBO_ID (op +0x11bc; AxisCombinationFromID falls back to the first one). FEED[n-1] = the max feedrate of
+   LinAxComp(n, .., 1, 1) - the first linear axis component (type 4) of list 0 then 1 whose MachineAxis (UParams +0x198) is n or
+   ReversedAxis(n) (n + 6) - CLinearAxisComponent::MaxFeedrate(metric) @1800a8ab0 = UParams +0x1a0 (inch) / +0x1a8 (metric),
+   UParams = Params +0x4a0; 0 when that axis is not there (RapidMoveTime skips an axis with a max feed <= 0). *TYPE =
+   CCNCMachine::Type() (machine +0xd8 = body +0), which picks GetLinear / GetLinearMT for the control's first short.
+   0 = no machine / combination, or the axis is a component kept as an archive (its UParams are not read: arch_params). */
+static int la_rates(const McamFile *f, int32_t grp, int32_t combo_id, int metric, double feed[3], int *have, int *type, char *why, size_t nwhy);
+int la_rapid_rates(const McamFile *f, int32_t grp, int32_t combo_id, int metric, double feed[3], int *type, char *why, size_t nwhy) {
+    int have = 0; return la_rates(f, grp, combo_id, metric, feed, &have, type, why, nwhy);
+}
+/* RapidFeedrate(op, machine) 0x1800ffaa0 (mcmachinedef, decomp/mdef_lrapid.c l.195-262): the default 300 in/min / 7500 mm/min
+   (0x4072c000 / 0x40bd4c00 <<32) by IsMetric; the op's machine, AxisCombinationFromID(op +0x11bc, 0) (none: the default);
+   LinAxComp(n, NULL, NULL, 1, 0) 0x180015070 for n = 1 .. 3, the first linear axis component (type 4) of list 0 then 1 whose
+   WCSAxis(0) 0x1800a9c60 (UParams +0; param_5 = 0 - not MachineAxis, which RapidMoveTime's la_rapid_rates uses) is n or ReversedAxis(n)
+   (n + 6); the smallest CLinearAxisComponent::MaxFeedrate(metric) 0x1800a8ab0 (UParams +0x1a0 + 8 * metric) of axes 1 .. 2, 1 .. 3 when
+   op_is_mill(opcode) (MILL); still 1e30 (within tol) -> the default. UParams = Params +0x4a0. 1 = *FEED set; 0 = not known (WHY): no
+   readable machine record, or a matching axis kept as an archive (its UParams are not read) */
+int la_rapid_feedrate(const McamFile *f, int32_t grp, int32_t combo_id, int metric, int mill, double *feed, char *why, size_t nwhy) {
+    static Ac acs[AC_MAX]; int i = 0;
+    double dflt = metric ? 7500.0 : 300.0, mn = 1e30;
+    if (nwhy) why[0] = 0;
+    *feed = dflt;
+    const uint8_t *mach = machine_of(f, grp, why, nwhy);
+    if (!mach) return 1;                                       /* OMgetOpMachine NULL: the default */
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) return 1;  /* no combination: the default */
+    for (int n = 1; n <= (mill ? 3 : 2); n++) {
+        const uint8_t *c = NULL;
+        for (int k = 0; k < 2 && !c; k++) for (int j = 0; j < acs[i].ncomp[k] && !c; j++) {
+            const uint8_t *b = acs[i].comp[k][j]; if (ctype(b) != 4) continue;
+            int w = rd32(b + 0x4a0); if (w == n || w == n + 6) c = b;
+        }
+        if (!c) continue;
+        if (!uparams_known(f, c)) { snprintf(why, nwhy, "RapidFeedrate: axis %d's component is stored as an archive: its max feedrate is not read", n); return 0; }
+        double v; memcpy(&v, c + 0x4a0 + 0x1a0 + 8 * (metric != 0), 8);
+        if (v < mn) mn = v;
+    }
+    *feed = mn != 1e30 ? mn : dflt;                            /* ABS(tol) <= ABS(m - 1e30): doubles next to 1e30 are ~1e14 apart */
+    if (mn == 1e30 && nwhy)   /* as Mastercam, but noted */
+        snprintf(why, nwhy, "RapidFeedrate: no linear axis component in axis combination %d as read here: the default %g", combo_id, dflt);
+    return 1;
+}
+static int la_rates(const McamFile *f, int32_t grp, int32_t combo_id, int metric, double feed[3], int *have, int *type, char *why, size_t nwhy) {
+    static Ac acs[AC_MAX]; int i = 0; *have = 0;
+    if (nwhy) why[0] = 0;
+    feed[0] = feed[1] = feed[2] = 0;
+    const uint8_t *mach = machine_of(f, grp, why, nwhy);
+    if (!mach) return 0;
+    *type = rd32(mach);
+    if (!combo_from_id(f, mach, combo_id, acs, &i)) { snprintf(why, nwhy, "the machine has no axis combination"); return 0; }
+    for (int n = 1; n <= 3; n++) {
+        const uint8_t *c = NULL;
+        for (int k = 0; k < 2 && !c; k++) for (int j = 0; j < acs[i].ncomp[k] && !c; j++) {
+            const uint8_t *b = acs[i].comp[k][j];
+            int ma = ctype(b) == 4 ? rd32(b + 0x4a0 + 0x198) : 0;
+            if (ma == n || ma == n + 6) c = b;
+        }
+        if (!c) continue;
+        if (!uparams_known(f, c)) { snprintf(why, nwhy, "axis %d's component is stored as an archive: its max feedrate is not read", n); *have = -1; return 0; }
+        double v; memcpy(&v, c + 0x4a0 + 0x1a0 + (metric ? 8 : 0), 8);
+        feed[n - 1] = v; *have |= 1 << (n - 1);
+    }
+    return 1;
 }

@@ -262,6 +262,12 @@ Checked against the tutorial bs5zE-IUq14 17:48-19:02 (Mastercam 2020: guide only
 - **Name 1313** = the main level's name. EN_UPDATE of a modified edit (FUN_180477b20 d2 599-705) renames the Number's level at every
   keystroke (only when that level has a row), trimmed, the level set kept as "~~~" + set; Enter / kill focus the same (FUN_180476bb0).
   core_ui `level_mgr_rename`.
+- **Double-click** on a row's Number cell (subitem 0; LevelListCtl::OnNMDblclk FUN_180248f50 posts OnDoubleClick, CSelLevel
+  FUN_180479c20 d3 1268-1300 in manager mode): Number / Name / Level set from the row, SetMainLevel(n), the row's Visible cell drawn on
+  (FUN_180249e00(row, 1, 1), mastercam.dll 180479d28), FUN_180474f60 (only-main-visible restore: the check box is not ported),
+  UpdateData(FALSE). core_ui `level_mgr_dblclick` (video-1yGH 2026-12-18). Other subitems start the in-place edit (not ported).
+- A new part (init_db -> LevelData::resetLevels, decomp/mastercam_filenew.c 441-462): the list emptied, main_level 1, setLevel(1, 1, 1),
+  so level 1 is listed visible (scene.c new_file).
 - NOT PORTED (greyed / absent, said in the code): Level set 1315 (Enter posts UWM_ENDLABELEDIT to the row, FUN_180476d80), the in-place
   edits, the toolbar, the main-level-visible / only-main-visible check boxes, the right-click menus, the Delete key, the open-time cleanup
   of empty unnamed levels (FUN_18047b6b0 d3 216-224).

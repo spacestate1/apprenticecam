@@ -17,9 +17,9 @@
  *    header +0xa4, 40 characters);
  *  - Select from graphics (3.2): a pick on a chain's entity selects its row;
  *  - closing (5): OK / Esc / the close box, the 4263 warning once more when an open chain is left (closed-only).
+ *  - Start point (20, 2026-12-18): move_chain_start's mover CChainStPt (below, "the start point mover").
  * Greyed, NOT DECODED / NOT PORTED: Resync all (13: no handler in CChainMgr's map), Sort options (14: run_chain_sort_dlg), Analyze chains
- * (17: analyze_chain), Rechain single (16: chain_replace), Start point (20: move_chain_start), Edit tabs (21: FUN_180221150), Change at
- * point (18: change_at_pt); the GetProdEnableBits 0x10 items (Multi-Select 25 / Reset Chain 26) are not built (the port takes the bit as
+ * (17: analyze_chain), Rechain single (16: chain_replace), Edit tabs (21: FUN_180221150), Change at point (18: change_at_pt); the GetProdEnableBits 0x10 items (Multi-Select 25 / Reset Chain 26) are not built (the port takes the bit as
  * off). The Sync Mode combo is hidden: op_is_synced is NULL for every op type that reaches the manager here (2.2: only opcodes 0x15,
  * 0x18-0x1b, 0x30, 0x4f, 0x6d and 0x86 style 4 Blend have one). Solid chains are rows like wire chains (no face / edge / loop children:
  * AddSolidChildrenToTree is NOT DECODED in detail).
@@ -134,7 +134,8 @@ int cm_role_open(int role) {
     begin(role, 0, hco_open ? 1 : 0);
     return 1;
 }
-int cm_idle(void) { return cm_open && !hst_chsel && !cm_pick; }
+static int csp_on;                   /* the start point mover runs (DAT_1813c7888, below) */
+int cm_idle(void) { return cm_open && !hst_chsel && !cm_pick && !csp_on; }
 int cm_role_get(void) { return cm_role; }
 
 /* DestroyWindow FUN_180203000 / the loop's code 200 */
@@ -148,6 +149,17 @@ static void cm_close(int ok) {
         int d = pp_geom_commit(chg);
         printf("    (chain manager from Geometry: chains %s -> %s)\n", chg ? "changed" : "unchanged", d ? "op dirty" : "op unchanged");
     } else show_params = ret == 0;
+}
+
+/* the document is closed or replaced while the dialog is up (cui_geo.c geo_part_closing; ours: its chains are the old part's
+   entities - an arrow drawn after File > New read past the new part's table, formats/ui_fuzz.md F7): the dialog goes as Cancel
+   of the whole edit - nothing committed, the op dialog it came from (or returns to) dropped as pp_cancel drops it */
+void cm_part_closing(void) {
+    if (!cm_open) return;
+    csp_on = 0; cm_open = 0; cm_pick = 0; cm_add_pos = -1; overlay_dirty = 1; chain_prompt[0] = 0;
+    if (cm_ret == 1) hco_forget();
+    if (edit_camop >= 0) { pending_free(); edit_camop = -1; }
+    show_params = 0; cam_mode = 0; cam_clear_selection();
 }
 
 /* ------------------------------------------------------------------------------------------ the rows */
@@ -236,7 +248,11 @@ int cm_menu_live(int id, char *tip, size_t tn) {
     case 15: return ns > 0;                          /* Delete chain */
     case 16: ND("Rechain single: chain_replace - NOT DECODED");
     case 19: return sel_has_a2(0);                   /* Reverse chain: a chain-level item without +0xa2, the op not synced */
-    case 20: ND("Start point: move_chain_start - NOT DECODED");
+    case 20: {                                       /* kind 1 (a wire chain's header) with +0xa2 == 0, the op not synced: one selected item */
+        if (ns != 1) return 0;
+        for (int i = 0; i < pending.nchains; i++) if (cm_sel[i] && in_role(&pending.chains[i])) { const Chain *c = &pending.chains[i];
+            return !chain_a2(c) && c->n > 0 && !(c->solid_idn > 0 || c->sld); }   /* a solid chain is a kind-2 item: only its kind-5 loops (NOT PORTED) */
+        return 0; }
     case 21: ND("Edit tabs: the tab editor FUN_180221150 / GetProdEnableBits - NOT DECODED");
     case 18: ND("Change at point: change_at_pt - NOT DECODED");
     case 24: return ns == 1;                         /* Rename */
@@ -297,8 +313,143 @@ int cm_take_chains(Chain *nw, int n) {
     return 1;
 }
 
+/* ------------------------------------------------------------------------------------------ the start point mover (20) */
+/* FUN_180201770 -> FUN_1802017c0 (decomp/chain_manager/range_1fc000_212000.c): the tree's selected item (TVM_GETNEXTITEM caret), the
+   manager hidden (FUN_18020f190(1, ..)), move_chain_start(dlg, header, &ok) (mccore 0x180225de0, decomp/mccore_move_chain_start.c), ok ->
+   +0x6872 and the item's eptr = the rewritten header; shown again. move_chain_start: a header 0x4000 sub 2 whose first record is not from
+   a solid (assoc kind 0x10000: debug_str only, l.133); the chain's records (not kind 6, op id / chain number matching) copied into an
+   array; MIN = 1 when the first record is kind 0x1a, else 0 (ours: no such record - MIN 0); MAX = count - 1; the start index S = MIN, the
+   end index E = MAX; the start / end parameters SP / EP = header +0xd0 / +0xd8 (here Chain.cut0 / cut1: the part of the first / last
+   entity left out, a fraction along the chain - the raw parameter's "> 1e-12" test is the same one, cam2d.c cam_chain_dynamic).
+   The mover is the modeless dialog CChainStPt (FUN_180213df0, template mccoreres 1072 "Chaining", 143 x 145 du), DAT_1813c7888; the
+   get_event(prompt "" (Ordinal_316), mask 0x200) loop runs until the dialog posts 0x8028 (FUN_1802140f0). Its message map
+   (mccore 0x180d2c880):
+     795 Move start backward (FUN_180214950)  SP > 1e-12: SP = 0 only; else S - 1 when S > MIN, else S = E.
+     799 Move start forward  (FUN_180214a50)  S + 1 when S < E, else S = MIN; SP = 0.
+     803 Move dynamic        (FUN_180214240 -> FUN_180220db0): prompt 5437 "Position arrow and click to accept"; every mouse event
+                             the nearest record's curve within sel_dist (proj_2d_pt_to_curve) gives S and SP (the arrow follows);
+                             a click ends it (S / SP as last found), Esc restores S and SP. Enabled when GetProdEnableBits & 0x10
+                             is clear (the port takes the bit as off).
+     807 Move end backward   (FUN_180214380)  EP > 1e-12: EP = 0 only; else E - 1 when S < E, else E = MAX.
+     809 Move end forward    (FUN_180214480)  E + 1 when E < MAX, else E = S; EP = 0.
+     1 OK (FUN_180214940: vtable +0xd0 = FUN_1802140f0, DestroyWindow + the 0x8028 post).
+     2 Esc / WM_CLOSE (vtable +0x310 = FUN_180214210 -> FUN_180214220): S = MIN, then the same close - the END index and the
+                             parameters are kept (literal).
+   OnInitDialog FUN_180214570: bitmaps 1071 (backward) / 1070 (forward) / 5705 (dynamic), tooltips 327 / 329 / 331 / 332 / 333;
+   FUN_180214ba0: the end buttons disabled when header +0xa1 (closed) is set. A changed parameter is written into the header at once
+   (rewrite_ent_assoc). After the loop: S == MIN and E == MAX -> ok = 0 (nothing else); else the records S..E are stored again in
+   order (renumbered), header +0x80 = record S, +0xd0 = SP, an open chain's count = E - S + 1; MIN..S-1 are deleted (open chain)
+   or stored after them (closed: the chain starts at S); E+1..MAX are deleted; the tabs re-indexed (ours: no tabs on the manager's
+   chains); ok = 1. Ours: an open chain left with S > E (a Dynamic pick past the end: Mastercam would delete every record and keep
+   the header) is not changed. */
+static int csp_ci, csp_min, csp_max, csp_s, csp_e, csp_dyn, csp_s0;
+static double csp_sp, csp_ep, csp_sp0;
+static Chain csp_prev;               /* the chain as the mover would leave it (the arrows) */
+int cm_sp_on(void) { return cm_open && csp_on; }
+int cm_sp_dyn_on(void) { return cm_open && csp_on && csp_dyn; }
+int cm_sp_closed(void) { return csp_on && csp_ci >= 0 && csp_ci < pending.nchains && pending.chains[csp_ci].closed; }
+/* the chain built from S..E as move_chain_start's exit does (OUT owns new arrays); 0 = it would be refused (ours: S > E, open) */
+static int csp_build(const Chain *c, Chain *out) {
+    *out = *c;
+    int n = c->closed ? csp_max - csp_min + 1 : csp_e - csp_s + 1;
+    if (n < 1 || csp_s > csp_max) return 0;
+    out->ent = malloc(sizeof(int) * (size_t)n); out->rev = malloc(sizeof(int) * (size_t)n); out->n = 0;
+    for (int i = csp_s; i <= csp_e; i++) { out->ent[out->n] = c->ent[i]; out->rev[out->n++] = c->rev[i]; }
+    if (c->closed) for (int i = csp_min; i < csp_s; i++) { out->ent[out->n] = c->ent[i]; out->rev[out->n++] = c->rev[i]; }   /* stored after them */
+    out->cut0 = csp_sp; out->cut1 = csp_ep;
+    out->mark = NULL; out->nmark = 0;
+    return 1;
+}
+static void csp_preview(void) {
+    free(csp_prev.ent); free(csp_prev.rev); memset(&csp_prev, 0, sizeof csp_prev);
+    if (csp_on && csp_ci >= 0 && csp_ci < pending.nchains && !csp_build(&pending.chains[csp_ci], &csp_prev)) memset(&csp_prev, 0, sizeof csp_prev);
+    overlay_dirty = 1;
+}
+static void csp_begin(void) {
+    csp_ci = -1;
+    for (int i = 0; i < pending.nchains; i++) if (cm_sel[i] && in_role(&pending.chains[i])) { csp_ci = i; break; }
+    if (csp_ci < 0) return;
+    const Chain *c = &pending.chains[csp_ci];
+    if (c->solid_idn > 0 || c->sld) { printf("    (move_chain_start(); cannot move st. pt. of chain from solid!)\n"); return; }   /* debug_str l.133 */
+    csp_min = 0; csp_max = c->n - 1; csp_s = csp_min; csp_e = csp_max; csp_sp = c->cut0; csp_ep = c->cut1; csp_dyn = 0;
+    csp_on = 1; chain_prompt[0] = 0;                 /* get_event's prompt: the empty CString */
+    csp_preview();
+}
+static void csp_end(int ok) {
+    if (!csp_on) return;
+    if (csp_dyn) return;                             /* the dialog is suspended (AfxSuspendWindow) while Move dynamic runs */
+    if (!ok) csp_s = csp_min;                        /* FUN_180214220 */
+    csp_on = 0; chain_prompt[0] = 0;
+    Chain *c = csp_ci >= 0 && csp_ci < pending.nchains ? &pending.chains[csp_ci] : NULL;
+    if (c) {
+        c->cut0 = csp_sp; c->cut1 = csp_ep;          /* written into the header while the mover ran */
+        if (csp_s != csp_min || csp_e != csp_max) {
+            Chain nw;
+            if (csp_build(c, &nw)) { free(c->ent); free(c->rev); c->ent = nw.ent; c->rev = nw.rev; c->n = nw.n; }   /* the item's eptr = the header (+0x6872) */
+            else printf("    (start point: the start lies after the end of the open chain - not changed (ours))\n");
+        }
+    }
+    if (c) { printf("    (start point %s: chain %d ents", ok ? "OK" : "Esc", csp_ci); for (int k = 0; k < c->n; k++) printf(" %d%s", c->ent[k] + 1, c->rev[k] ? "r" : "");
+        printf(" cut0 %.6g cut1 %.6g)\n", c->cut0, c->cut1); }   /* (tests) */
+    free(csp_prev.ent); free(csp_prev.rev); memset(&csp_prev, 0, sizeof csp_prev);
+    overlay_dirty = 1;
+}
+/* a CChainStPt button: 795 / 799 / 803 / 807 / 809, 1 OK, 2 Esc / close */
+void cm_sp_cmd(int id) {
+    if (!cm_sp_on() || csp_dyn) return;
+    const Chain *c = &pending.chains[csp_ci];
+    switch (id) {
+    case 795: if (!(csp_sp > 1e-12)) { if (csp_min < csp_s) csp_s--; else csp_s = csp_e; } csp_sp = 0; break;
+    case 799: if (csp_s < csp_e) csp_s++; else csp_s = csp_min; csp_sp = 0; break;
+    case 803: csp_dyn = 1; csp_s0 = csp_s; csp_sp0 = csp_sp; snprintf(chain_prompt, sizeof chain_prompt, "Position arrow and click to accept"); break;   /* 5437 */
+    case 807: if (c->closed) return; if (!(csp_ep > 1e-12)) { if (csp_s < csp_e) csp_e--; else csp_e = csp_max; } csp_ep = 0; break;
+    case 809: if (c->closed) return; if (csp_e < csp_max) csp_e++; else csp_e = csp_s; csp_ep = 0; break;
+    case 1: csp_end(1); return;
+    case 2: csp_end(0); return;
+    default: return;
+    }
+    csp_preview();
+}
+/* FUN_180220db0 per mouse event: the nearest of the chain's curves within sel_dist (the aperture) - S and SP; 1 = one was found */
+static int csp_track(float mx, float my) {
+    const Chain *c = &pending.chains[csp_ci];
+    int best = -1; double bd = SEL_APERTURE_PX; V3 bp = { 0 };
+    for (int k = 0; k < c->n; k++) {
+        const Ent *en = &F.ents[c->ent[k]];
+        for (int pi = en->first_poly; pi < en->first_poly + en->npoly; pi++) {
+            const Poly *p = &F.polys[pi]; float ax = 0, ay = 0; V3 pa = { 0 };
+            for (int q = 0; q < p->count; q++) {
+                V3 v = F.pts[p->first + q]; float sx, sy;
+                if (!scene_to_screen(vp_w, vp_h, v.x, v.y, v.z, &sx, &sy)) continue;
+                sx += vp_x; sy += vp_y;
+                if (q) { double d = seg_dist(mx, my, ax, ay, sx, sy);
+                    if (d < bd) { double ux = sx - ax, uy = sy - ay, l2 = ux * ux + uy * uy, t = l2 > 0 ? ((mx - ax) * ux + (my - ay) * uy) / l2 : 0;
+                        t = t < 0 ? 0 : t > 1 ? 1 : t; bd = d; best = k; bp = (V3){ pa.x + (v.x - pa.x) * t, pa.y + (v.y - pa.y) * t, pa.z + (v.z - pa.z) * t }; } }
+                ax = sx; ay = sy; pa = v;
+            }
+        }
+    }
+    if (best < 0) return 0;
+    const Ent *en = &F.ents[c->ent[best]];
+    /* ours: the parameter is measured in the XY plane (cam2d.c cam_ent_pick_t), as the Chaining dialog's Dynamic does (cui_chain.c) */
+    if (cam_ent_tilted(en)) return 0;
+    double t = cam_ent_pick_t(&F, c->ent[best], bp.x, bp.y); if (t < 0) t = 0; if (t > 1) t = 1;
+    double u = c->rev[best] ? 1 - t : t;
+    csp_s = best; csp_sp = u > 1e-12 ? u : 0;
+    return 1;
+}
+int cm_sp_dyn_move(float mx, float my) {
+    if (!cm_sp_dyn_on()) return 0;
+    if (csp_track(mx, my)) { csp_preview(); return 1; }
+    return 0;
+}
+/* a click ends Move dynamic (accepted: S / SP as last found); END 0 = Esc: S / SP restored (FUN_180214240) */
+void cm_sp_dyn_click(float mx, float my) { if (!cm_sp_dyn_on()) return; csp_track(mx, my); csp_dyn = 0; chain_prompt[0] = 0; csp_preview(); }
+void cm_sp_dyn_esc(void) { if (!cm_sp_dyn_on()) return; csp_s = csp_s0; csp_sp = csp_sp0; csp_dyn = 0; chain_prompt[0] = 0; csp_preview(); }
+
 void cm_cmd(int id) {
     if (!cm_open) return;
+    if (csp_on) { cm_sp_cmd(id); return; }
     if (id == 1 || id == 2) { if (cm_idle()) cm_close(id == 1); return; }
     if (!cm_idle()) return;
     int n = nrows();
@@ -337,6 +488,7 @@ void cm_cmd(int id) {
             if (cm_sel[i] && in_role(&pending.chains[i]) && !chain_a2(&pending.chains[i]) && !pending.chains[i].solid_res) chain_reverse(&pending.chains[i]);   /* a resolved
                                                                stored Solid Chain: the solid reverse FUN_180209dd0 / sld_reverse_chain_toolp is NOT DECODED - left */
         overlay_dirty = 1; break;
+    case 20: csp_begin(); break;                        /* FUN_1802017c0: move_chain_start */
     case 24: break;                                     /* Rename: TVM_EDITLABEL - the front end edits, cm_rename ends it */
     default: break;
     }
@@ -386,7 +538,8 @@ int cm_ov_color(int e, float rgb[3]) {
 int cm_arrow_chains(const Chain **out, int cap) {
     if (!cm_open || hst_chsel) return 0;
     int k = 0;
-    for (int i = 0; i < pending.nchains && k < cap; i++) if (in_role(&pending.chains[i])) out[k++] = &pending.chains[i];
+    for (int i = 0; i < pending.nchains && k < cap; i++) if (in_role(&pending.chains[i]))   /* the mover: DrawChainArrow at S / SP and E */
+        out[k++] = csp_on && i == csp_ci && csp_prev.n > 0 ? &csp_prev : &pending.chains[i];
     return k;
 }
 
@@ -403,6 +556,8 @@ void cm_dump(void) {
         printf("      row %d \"%s\" #%d role %d ents %d %s%s img %d%s\n", i, r[i].text, r[i].number, crole(c), c->n, c->closed ? "closed" : "open",
                c->n && c->rev[0] ? " rev0" : "", r[i].image, r[i].sel ? " SELECTED" : "");
     }
+    if (csp_on) printf("      startpt 1072 chain %d S %d E %d (min %d max %d) SP %.6g EP %.6g%s%s\n", csp_ci, csp_s, csp_e, csp_min, csp_max, csp_sp, csp_ep,
+                       cm_sp_closed() ? " closed (807 / 809 grey)" : "", csp_dyn ? " (Move dynamic)" : "");
     printf("      menu");
     for (int k = 0; k < CM_NMENU; k++) { if (!CM_MENU[k]) { printf(" |"); continue; } char tip[200]; printf(" %d%s", CM_MENU[k], cm_menu_live(CM_MENU[k], tip, sizeof tip) ? "" : "(grey)"); }
     printf("\n");
@@ -416,5 +571,11 @@ int cui_cm_script(const char *st, const char *arg) {
     if (!strcmp(st, "cmrename") && arg) { const char *c = strchr(arg, ','); if (c) cm_rename(atoi(arg), c + 1); return 1; }
     if (!strcmp(st, "cmpick") && arg) { cm_pick_ent(atoi(arg) - 1); return 1; }
     if (!strcmp(st, "cmdump")) { cm_dump(); return 1; }
+    if (!strcmp(st, "cspat") && arg) {               /* ours: a Move dynamic mouse event at world X,Y,Z (",click" ends it) */
+        double w[3] = { 0, 0, 0 }; float sx, sy; sscanf(arg, "%lf,%lf,%lf", &w[0], &w[1], &w[2]);
+        if (!cm_sp_dyn_on() || !scene_to_screen(vp_w, vp_h, w[0], w[1], w[2], &sx, &sy)) { printf("    (cspat: no Move dynamic)\n"); return 1; }
+        if (strstr(arg, "click")) cm_sp_dyn_click(sx + vp_x, sy + vp_y); else cm_sp_dyn_move(sx + vp_x, sy + vp_y);
+        return 1; }
+    if (!strcmp(st, "cspesc")) { cm_sp_dyn_esc(); return 1; }
     return 0;
 }

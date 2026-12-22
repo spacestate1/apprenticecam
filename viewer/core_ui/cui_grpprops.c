@@ -448,6 +448,7 @@ static void mg_part_changed(void) {
     int nm = 0, last = -1; for (int i = 0; loaded && F.lgrp && i < F.nlgrp; i++) if (F.lgrp[i].tpg) { if (F.lgrp[i].parent) last = i; else nm++; }
     if (nm == 1 && mg_ntp() >= 2) mg_tp_cur = F.lgrp[last].id;
     grp_name_sync();
+    if (loaded) ncn_groups_open();                       /* the open's FUN_1802a8ce0: the active group's NCI folder (cui_ncname.c) */
 }
 __attribute__((constructor)) static void grp_hook(void) { scene_part_changed = mg_part_changed; }
 /* the Toolpaths manager's Rename of the machine group (cui_misc.c ask_ok, after its OnEndlabeledit rules): the group's name */
@@ -842,6 +843,7 @@ static int mg_load(int32_t mid, int32_t tp) {
     for (int a = 0; a < F.nmga; a++) if (F.mga[a].tid == tp)  /* a toolpath group made here: its label (mg_add) */
         for (int i = 0; i < F.nlgrp && i < F.ngrp_names; i++) if (F.lgrp[i].id == tp) snprintf(tp_grp_name, sizeof tp_grp_name, "%s", F.grp_names[i]);
     grp_name_sync();
+    ncn_group_note();                                    /* its control's NCI folder, for its stored ops' names (cui_ncname.c, FUN_1802a8ce0) */
     /* the document is not marked changed, as in Mastercam: its modified flag (DAT_1813cad29 in mccore: has_db_changed @1802c50f0,
        read by SaveDbIfChanged @180328480) is set only by db_has_changed @1802c4750 (Ghidra RefsTo: its one writer besides dbinit /
        set_db_unchanged). On the switch (MoveInsertItem -> UpdateSystemFromGroup -> SetGroupViews) and around the sheet

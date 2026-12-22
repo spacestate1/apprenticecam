@@ -76,8 +76,21 @@ void ov_seg_pat(float **pv, int *pn, int *pcap, V3 a, V3 b, unsigned short pat, 
     float ax, ay, bx, by; double px = stipple_px();
     if (!scene_to_screen(view_w, view_h, a.x, a.y, a.z, &ax, &ay) || !scene_to_screen(view_w, view_h, b.x, b.y, b.z, &bx, &by)) return;
     double Lpx = hypot(bx - ax, by - ay), off = 0; if (Lpx < 1e-9) return;
-    while (off < Lpx) {
-        double nxt = (floor(*pos / px) + 1) * px - *pos; if (off + nxt > Lpx) nxt = Lpx - off;
+    /* FUZZ-F14 (ours, nothing visible changes): only the part of the segment on the screen (a 2 px margin) gets dashes - a rubber band
+       millions of pixels long (a Rectangle of a huge size typed) made 2 points per dash, 3.5 GB of overlay; the pattern position still
+       advances over the parts off the screen, so the dashes on it stay where the whole-length walk put them */
+    double c0 = 0, c1 = 1, dx = bx - ax, dy = by - ay;
+    const double lo[2] = { -2, -2 }, hi[2] = { view_w + 2.0, view_h + 2.0 }, sp[2] = { ax, ay }, dd[2] = { dx, dy };
+    for (int k = 0; k < 2; k++) {
+        if (fabs(dd[k]) < 1e-12) { if (sp[k] < lo[k] || sp[k] > hi[k]) { *pos += Lpx; return; } continue; }
+        double u0 = (lo[k] - sp[k]) / dd[k], u1 = (hi[k] - sp[k]) / dd[k]; if (u0 > u1) { double t = u0; u0 = u1; u1 = t; }
+        if (u0 > c0) c0 = u0;
+        if (u1 < c1) c1 = u1;
+    }
+    if (c0 >= c1) { *pos += Lpx; return; }
+    double end = c1 * Lpx; off = c0 * Lpx; *pos += off;
+    while (off < end) {
+        double nxt = (floor(*pos / px) + 1) * px - *pos; if (off + nxt > end) nxt = end - off;
         if ((pat >> ((int)(*pos / px) & 15)) & 1) {
             double t0 = off / Lpx, t1 = (off + nxt) / Lpx;
             V3 p0 = { a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0, a.z + (b.z - a.z) * t0 }, p1 = { a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1, a.z + (b.z - a.z) * t1 };
@@ -85,6 +98,7 @@ void ov_seg_pat(float **pv, int *pn, int *pcap, V3 a, V3 b, unsigned short pat, 
         }
         off += nxt; *pos += nxt;
     }
+    *pos += Lpx - end;
 }
 void ov_entity_pat(float **pv, int *pn, int *pcap, const Ent *en, unsigned short pat, const float rgb[3]) {
     double pos = 0; int dbg0 = *pn; double px = stipple_px();

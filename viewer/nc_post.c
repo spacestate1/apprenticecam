@@ -31,6 +31,13 @@
 #include "cam_postvals.h"
 #include "cam_fileop.h"
 #include "feedspeed.h"
+#include "nci_write.h"
+#include "mp/nci_ascii.h"
+/* weak: programs that link nc_post.c without viewer/mp (tests) refuse the renumbering instead (POST-WO2) */
+extern int mp_nci_work_offsets(const McamFile *f, const MpNciEnv *env, const int *op_index, int nops, int *wo, double (*wcs)[12], char *err, size_t errn) __attribute__((weak));
+extern void mp_nci_env_default(MpNciEnv *e, const McamFile *f) __attribute__((weak));
+#include "mcam_saveops.h"
+#include <unistd.h>
 
 /* ------------------------------------------------------------------------------------------------ constants */
 
@@ -92,7 +99,11 @@ typedef struct {
     double c[3];             /* arc centre (world; the depth axis is unused) */
     int plane;               /* arcs: 0 XY, 1 YZ, 2 XZ (Mastercam NCI planes) */
     double feed, rplane, peck;
+    double peck2, cb_retract;  /* EV_DRILL: NCI 81 +0x50 subsequent peck / +0x60 chip-break retract (bnci_wr_81 copies op ent +0x1230
+                                  .. +0x124f to +0x48 .. +0x67); NcMotion.peck2 / cb_retract (Verify's drill expansion) */
     double init;             /* EV_DRILL: the initial height (the tool's height before the cycle: G98 goes back there when it is not the R plane) */
+    double peck_clr;         /* EV_DRILL of a stored 81: +0x58 peck clearance (op ent +0x1240); not read by this post */
+    int next;                /* EV_DRILL of a stored NCI 100 (a further point of the 81's cycle): the motions take the 81's cycle values */
     int cyc;                 /* drill: Mastercam cycle (1 Peck Drill G83, 2 Chip Break G73) */
     double dwell;            /* drill: NCI 81 +0x38 (bnci_wr_81: per-point override or record 0x1250) /
                                 CamParams.drill_dwell (batch 8) */
@@ -114,6 +125,10 @@ typedef struct {
     double lead;             /* EV_FEED of a threading pass (push_thread): the thread's lead */
     int part, pa[4]; double pd;   /* EV_PART (Verify only): NcMotion.part */
     int has_wo, wo;          /* EV_TOOL of a Transform with Assign new work offsets (post_collect_events): the run's 1016 +0x42 (-1 = Automatic) */
+    int hole;                /* EV_DRILL of an op made here: its hole + 1 (op->holes; TMUI-6: the point's own coolant / stop / text), 0 = none */
+    const HoleOwn *own;      /* EV_DRILL of an op made here: that point's own values (TMUI-6b: its manual entry), NULL = none */
+    int pstop, pcool;        /* EV_DRILL (TMUI-6b): the point's own Stop (only a further point's: bnci_wr_100 +0x70 bit 1; bnci_wr_81 has none) and
+                                coolant (tp +0x160: 8 off, 0x10 flood, 0x20 mist, 0x40 tool; 0 none) */
 } Ev;
 
 /* The op's compensation type, decisions batch dec2 (Q29): 0 Computer, 1 Control, 2 Wear, 3 Reverse wear, 4 Off.
@@ -405,6 +420,8 @@ typedef struct {
        - AT = the index of the event that starts that op */
     struct { int at; char text[0x50]; } xc[16];
     int nxc;
+    struct EvText { int at; char t[256]; } *ptx;   /* TMUI-6b: a drill point's own manual entry lines (1005 inside its cycle), written before event AT */
+    int nptx;
 } EvList;
 
 /* The index of the plane M (rows) / O (its origin, world) in FS; added when new. */
@@ -695,6 +712,7 @@ static void stored_events(const McamFile *f, const uint8_t *d, size_t len, size_
     int wo = -1;                                             /* the last 1016's work offset (+0x42, bnci_wr_1016) */
     int lspeed = 0;                                          /* a lathe op's speed: rpm, below 0 = surface speed (ft / min, m / min) */
     uint8_t r200[0x52]; int have200 = 0; double tfeed = 0;   /* the last record 200, the last tool change's feed */
+    int d81 = 0;                                             /* TMUI-6: an 81 came in this op's section (a point's own text / flags follow) */
     while (off + 2 <= len) {
         uint16_t sz = (uint16_t)(d[off] | d[off + 1] << 8);  /* record size */
         if (sz == 0 || sz > NCI_REC_MAX || off + 2 + sz > len)
@@ -713,6 +731,21 @@ static void stored_events(const McamFile *f, const uint8_t *d, size_t len, size_
             continue;
         if (g == NCI_OP_END) {
             in_op = 0;
+            continue;
+        }
+        /* TMUI-6: a drill point's own manual entry (1005 / 1006 / 1007 / 1026) or canned text (1025) between its cycle's records (bnci_drill:
+           nci_write.c pt_text / wr_1025_pt) - after the op's first 81; the op-level ones come before it. Marked on the drill event before it
+           (the check refuses: no decided LinuxCNC form, question TMUI-6b) */
+        if (d81 && g == 1005 && sz > 0x18) {                  /* TMUI-6b: a comment (pcomment2), before the next event */
+            out->ptx = realloc(out->ptx, sizeof *out->ptx * (size_t)(out->nptx + 1));
+            struct EvText *x = &out->ptx[out->nptx++]; size_t n = 0;
+            while (n < sizeof x->t - 1 && 0x18 + n < sz && 0x18 + n < sizeof buf - 1 && buf[0x18 + n]) n++;
+            x->at = out->n; memcpy(x->t, buf + 0x18, n); x->t[n] = 0;
+            if (strpbrk(x->t, "()")) for (int k = out->n - 1; k >= 0; k--) if (out->e[k].op == op_id && out->e[k].kind == EV_DRILL) { out->e[k].hole = -1; break; }
+            continue;
+        }
+        if (d81 && (g == 1006 || g == 1007 || g == 1026 || g == 1025)) {
+            for (int k = out->n - 1; k >= 0; k--) if (out->e[k].op == op_id && out->e[k].kind == EV_DRILL) { out->e[k].hole = -1; break; }
             continue;
         }
         Ev e;
@@ -849,6 +882,9 @@ static void stored_events(const McamFile *f, const uint8_t *d, size_t len, size_
             if (g == NCI_DRILL_FIRST) {   /* bnci_wr_81 (mccore): +0x18 cycle (op +0x1228), +0x48 1st peck */
                 e.cyc = rd_h(buf, 0x18);
                 e.peck = e.cyc == CYC_PECK || e.cyc == CYC_CHIP_BREAK ? rd_d(buf, 0x48) : 0;
+                e.peck2 = rd_d(buf, 0x50);
+                e.peck_clr = rd_d(buf, 0x58);
+                e.cb_retract = rd_d(buf, 0x60);
                 e.dwell = rd_d(buf, 0x38);                   /* batch 8: dwell (formats/mcmill_2d_engines.md 5.3) */
                 /* backplotbnci E_nci_mill_81 = this record - 8 (cycle +0x10, hole +0x18, feed +0x38, R +0x60 / +0x68,
                    S +0x80) */
@@ -858,6 +894,14 @@ static void stored_events(const McamFile *f, const uint8_t *d, size_t len, size_
                 e.s[2] = rd_d(buf, 0x98);
                 e.rdist = rd_d(buf, 0x68) - rd_d(buf, 0x70);
             }
+            e.next = g == NCI_DRILL_NEXT;
+            /* TMUI-6: a point's own Stop / coolant: bnci_wr_100 +0x70 = tp[0x162] ? last | 1 : last, or coolant | last; bnci_wr_81 +0xa0 =
+               coolant | 0x4001 (nci_write.c wr_81 / wr_100; last = -0x7ffe or 0) */
+            {   uint16_t fl = (uint16_t)rd_h(buf, g == NCI_DRILL_NEXT ? 0x70 : 0xa0), rest = (uint16_t)(fl & (g == NCI_DRILL_NEXT ? 0x7ffd : 0xbffe));
+                e.pcool = fl & 0x78;                         /* TMUI-6b: the coolant bits (pos_to_ascii: 8 / 0x10 / 0x20 / 0x40 -> coolant$) */
+                e.pstop = g == NCI_DRILL_NEXT && !e.pcool && (fl & 1);   /* the Stop (wr_100: tp[0x162] ? last | 1, unless a coolant is given) */
+                if (rest & ~(0x78 | 1)) e.hole = -1; }       /* any other bit: not decoded - refused (check_drill_cycles) */
+            if (g == NCI_DRILL_FIRST) d81 = 1;
             cur[0] = e.p[0];
             cur[1] = e.p[1];
             cur[2] = e.rplane;
@@ -950,8 +994,18 @@ static void camop_events_at(const McamFile *f, const CamOp *op, int op_id, EvLis
    to_op = 0: world */
 static void camop_events(const McamFile *f, const CamOp *op, int op_id, EvList *out, char tnames[][TOOL_NAME_LEN],
                          PostTool *tnums, int *ntn, int to_op) {
-    if (!to_op || cam_op_top(&op->p)) {
+    if (cam_op_top(&op->p)) {
         camop_events_at(f, op, op_id, out, tnames, tnums, ntn);
+        return;
+    }
+    if (!to_op) {   /* world: the arc centres of an op in another plane are in op coordinates (cam2d.c PL-1): lines, the arcs refitted */
+        CamOp c = *op;
+        c.m = malloc((op->nm ? op->nm : 1) * sizeof(Move));
+        memcpy(c.m, op->m, op->nm * sizeof(Move));
+        for (int i = 0; i < c.nm; i++) { c.m[i].arc = 0; c.m[i].apl = 0; }
+        c.filtered = 0;
+        camop_events_at(f, &c, op_id, out, tnames, tnums, ntn);
+        free(c.m);
         return;
     }
     /* a copy of the op with its moves and holes mapped to op coordinates */
@@ -1011,59 +1065,42 @@ static void camop_events_at(const McamFile *f, const CamOp *op, int op_id, EvLis
     ev_push(out, e);
     tool_list_add(tnums, tnames, ntn, &e, tl ? tl->name : "");
 
-    /* a drill op: one drill point per hole, the cycle end, a rapid to the clearance height over the last hole */
+    /* a drill op: bnci_drill's steps (cam2d.c cam_drill_steps, as gen_drill: TMUI-6) - each cycle point a drill event, each cycle end
+       a drill end, the rapids between */
     if (p->type == CAM_DRILL) {
-        double clr = p->clearance, rp = 0;
-        for (int h = 0; h < op->nholes; h++) {
-            double rr, z;
-            cam_drill_point_heights(op, h, &rr, &z, &clr);   /* TAP-2: the point's own heights (cam2d.c gen_drill) */
-            double r = cam_drill_initial(p, rr, clr);        /* the height between the holes */
-            if (h > 0 && fabs(r - rp) >= CAM_SYS_TOL) {   /* the initial height changes: bnci_drill ends the cycle (80) and moves up / down
-                                                             (cam2d.c gen_drill, l.69962-70119), then a new cycle (81) */
-                memset(&e, 0, sizeof e);
-                e.op = op_id;
-                e.kind = EV_DRILL_END;
-                ev_push(out, e);
-                memset(&e, 0, sizeof e);
-                e.op = op_id;
-                e.kind = EV_RAPID;
-                e.feed = -1;
-                e.p[0] = rp <= r ? op->holes[h - 1].x : op->holes[h].x;
-                e.p[1] = rp <= r ? op->holes[h - 1].y : op->holes[h].y;
-                e.p[2] = rp <= r ? r : rp;
-                ev_push(out, e);
-                e.p[0] = op->holes[h].x;
-                e.p[1] = op->holes[h].y;
-                e.p[2] = r;
-                ev_push(out, e);
-            }
-            rp = r;
+        CamDrillStep *st;
+        int ns = cam_drill_steps(op, &st);
+        for (int k = 0; k < ns; k++) {
+            const CamDrillStep *q = &st[k];
             memset(&e, 0, sizeof e);
             e.op = op_id;
-            e.kind = EV_DRILL;
-            e.p[0] = op->holes[h].x;
-            e.p[1] = op->holes[h].y;
-            e.p[2] = z;
-            e.feed = p->feed;   /* as gen_drill */
-            e.rplane = rr;
-            e.init = r;
-            e.peck = p->drill_cycle == CYC_PECK || p->drill_cycle == CYC_CHIP_BREAK ? p->peck : 0;
-            e.cyc = p->drill_cycle;
-            e.dwell = p->drill_dwell;
+            if (q->kind == CAM_DSTEP_END) {
+                e.kind = EV_DRILL_END;
+            } else if (q->kind == CAM_DSTEP_RAPID) {
+                e.kind = EV_RAPID;
+                e.feed = -1;
+                for (int c = 0; c < 3; c++)
+                    e.p[c] = q->p[c];
+            } else {
+                e.kind = EV_DRILL;
+                e.p[0] = q->p[0];
+                e.p[1] = q->p[1];
+                e.p[2] = q->depth;
+                e.feed = q->feed;
+                e.rplane = q->r;
+                e.init = q->init;
+                e.peck = p->drill_cycle == CYC_PECK || p->drill_cycle == CYC_CHIP_BREAK ? p->peck : 0;
+                e.peck2 = p->drill_peck2;
+                e.cb_retract = p->drill_cb_retract;
+                e.cyc = p->drill_cycle;
+                e.dwell = q->dwell;
+                e.hole = q->hole + 1;
+                e.own = q->hole >= 0 && q->hole < op->nholes ? &op->holes[q->hole].own : NULL;
+                if (e.own) { e.pstop = !q->first && e.own->stop && !(e.own->set & 32); e.pcool = (e.own->set & 32) ? e.own->cool : 0; }   /* as nci_write.c wr_81 / wr_100 write them */
+            }
             ev_push(out, e);
         }
-        memset(&e, 0, sizeof e);
-        e.op = op_id;
-        e.kind = EV_DRILL_END;
-        ev_push(out, e);
-        memset(&e, 0, sizeof e);
-        e.op = op_id;
-        e.kind = EV_RAPID;
-        e.feed = -1;
-        e.p[0] = op->holes[op->nholes - 1].x;
-        e.p[1] = op->holes[op->nholes - 1].y;
-        e.p[2] = clr;
-        ev_push(out, e);
+        free(st);
         return;
     }
 
@@ -1337,7 +1374,9 @@ static void words(W *w, int g, const double *xyz, const char *extra, const doubl
 /* ------------------------------------------------------------------------------------------------ planes / work offset
    The op's planes on this 3-axis post: the Tplane must be the WCS (else rotary / multi-axis output, not supported); the
    work offset: Manual n -> the Generic Fanuc 3X Mill.pst pwcs rule (workofs$ < 6: G(54 + n), else G54.1 P(n - 5));
-   Automatic: G54 when the WCS is Top (every program so far), else NOT DECODED (BuildWorkOffsetMap) - refused */
+   Automatic: G54 when every Automatic op is in one WCS (as before); else user decision POST-WO2 (supersedes POST-WO1): the numbers
+   Mastercam's Post command gives them - CBnciPost::RenumberWorkOffsets FUN_180039940 (viewer/mp/nci_ascii.c renumber_work_offsets,
+   mp_nci_work_offsets) on the ops to post, ops made here through the NCI the save writes for them (nci_write.c nciw_view) */
 
 /* 1 when the op's tool plane is its WCS: the same plane: matrix (system id) and origin */
 static int op_tplane_wcs(const CamParams *p) {
@@ -1351,11 +1390,6 @@ int nc_op_postable(const CamOp *op, char *err, size_t errn, int i) {
     if (!op_tplane_wcs(p)) {
         snprintf(err, errn, "operation %d: its tool plane (%d) is not its WCS (%d) - this 3-axis post has no rotary / "
                  "multi-axis output", i + 1, p->tplane <= 0 ? 1 : p->tplane, p->wcs <= 0 ? 1 : p->wcs);
-        return 0;
-    }
-    if (!p->wofs_manual && p->wcs > 1) {
-        snprintf(err, errn, "operation %d: an Automatic work offset for a WCS other than Top is not decoded - set a "
-                 "Manual work offset on its Planes page", i + 1);
         return 0;
     }
     return 1;
@@ -1481,15 +1515,54 @@ static void section_auto_wcs(const uint8_t *d, size_t len, size_t off, int op_id
     }
 }
 
+/* User decision POST-WO2: WO[i] = the work offset Mastercam's Post command gives op i's Automatic 1016 records - RenumberWorkOffsets
+   (CBnciPost FUN_180039940, viewer/mp/nci_ascii.c) over the ops to post (IDX), the ops made here through the NCI the save writes
+   (nciw_view, as core_ui post_ops_mp), the planes / groups from the part file or the save's image (mcam_post_image, the same rule as
+   post_ops_mp). 0 + ERR when it cannot be numbered. */
+static int post_auto_wo(const McamFile *f, CamOp **camops, int ncamops, int inch, const int *idx, int nidx, int *wo, double (*wcs)[12], char *err, size_t errn) {
+    if (!mp_nci_work_offsets || !mp_nci_env_default) {
+        snprintf(err, errn, "Automatic work offsets in several WCS: this build has no RenumberWorkOffsets (viewer/mp) - set Manual work offsets");
+        return 0;
+    }
+    NciwView v; char verr[600] = "";
+    if (!nciw_view((McamFile *)f, camops, ncamops, !inch, &v, verr, sizeof verr)) {
+        snprintf(err, errn, "Automatic work offsets in several WCS: %s", verr);
+        return 0;
+    }
+    char recs[1100] = "";
+    int need = !f->path[0] || !f->nci_off || f->nmga || f->nmgov || f->nmgdel || f->nlsg || f->nlsc || f->stock_dirty || f->grp_dirty;
+    for (int i = 0; i < f->nops; i++) need |= f->ops[i].xmach;
+    for (int i = 0; i < f->ntools; i++) need |= f->tools[i].xmg != 0;
+    if (need) {
+        const char *td = getenv("TMPDIR"); char im[400] = "";
+        snprintf(recs, sizeof recs, "%s/apprenticecam-wo-%d.mcam", td && td[0] ? td : "/tmp", (int)getpid());
+        if (!mcam_post_image(f, recs, im, sizeof im)) {
+            remove(recs); nciw_view_free(&v);
+            snprintf(err, errn, "Automatic work offsets in several WCS: the part's planes are not read (%s)", im);
+            return 0;
+        }
+    }
+    MpNciEnv env; mp_nci_env_default(&env, &v.G); env.rec_path = recs[0] ? recs : NULL;
+    char e2[400] = "";
+    int ok = mp_nci_work_offsets(&v.G, &env, idx, nidx, wo, wcs, e2, sizeof e2);
+    if (recs[0]) remove(recs);
+    nciw_view_free(&v);
+    if (!ok) snprintf(err, errn, "Automatic work offsets in several WCS: Mastercam's numbering (RenumberWorkOffsets) refused: %s", e2);
+    return ok;
+}
+
 /* The events of the ops to post (O->only picks them) into EV, in Operations Manager order (F.ops order): ours from
    their moves, Mastercam's from the stored NCI (D / LEN = the part file from post_read_part). Fills the tool list and
    the material as stored_events. Returns the count of ops posted; 0 + ERR (EV freed) when an op is refused or has no
    toolpath. */
+static char s_wo_warn[400];                              /* POST-WO3: the warning of the last post_collect_events ("" none) */
 static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, const NcPostOpts *o, int inch,
                                const uint8_t *d, size_t len, EvList *ev, char tnames[][TOOL_NAME_LEN], PostTool *tnums,
                                int *ntn, char *material, size_t mn, char *err, size_t errn) {
+    s_wo_warn[0] = 0;
     int nposted = 0, nmissing = 0, npostoff = 0, d_failed = f->path[0] && f->nci_off && !d;
     AutoWcsList aw = { 0 };
+    int auto_nontop = 0;                                 /* POST-WO2: an op made here with an Automatic work offset and a WCS other than Top */
     int xf_com_op = 0;                                   /* a kept Transform's comment waiting for the next op (index + 1) */
     char missing[200] = "";                              /* the ops without a toolpath: "3, 5" */
     for (int i = 0; i < f->nops; i++) {
@@ -1517,7 +1590,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         if (xf_wo && !f->ops[i].raw[0x1228 + 0x68] &&
             !(f->ops[i].nci ? section_tplanes_about_z(f->ops[i].nci, f->ops[i].nci_n, 0, f->ops[i].id)
                             : d && section_tplanes_about_z(d, len, f->nci_off, f->ops[i].id))) {
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d: Transform work offsets \"Assign new\" with Method \"Tool plane\": a copy's tool plane tilts the tool "
                      "axis (not a turn about Z) - this 3-axis post has no rotary output", i + 1);
             return 0;
@@ -1528,7 +1601,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
                             : d && section_wo_planes_distinct(d, len, f->nci_off, f->ops[i].id, &wsame))) {
             char wc[24];
             wcs_num(wsame, wc, sizeof wc);
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d: Transform work offsets \"Assign new\" with Method \"Tool plane\": copies in different tool planes "
                      "share %s: they would be cut in the same place - change Start / Increment", i + 1, wc);
             return 0;
@@ -1538,7 +1611,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
            lathe opcodes: mccore op_is_lathe @1800c6060 (nci_write.c) */
         if ((mine && mine->p.type == CAM_LFACE)
             || (!mine && ((uint16_t)(f->ops[i].opcode - 0x3c) <= 12 || (uint16_t)(f->ops[i].opcode - 0xc9) <= 0x23))) {
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             if ((mine && (mine->lthr || mine->p.lf_opcode == 0x3f)) || f->ops[i].opcode == 63) {   /* ours (safety): name the thread */
                 snprintf(err, errn, "operation %d is a lathe Thread: %s (lathe posts: decision P4) - not posted",
                          i + 1, "thread posting (NCI 200 / 201: the post's rd200 / rd201) is NOT DECODED - the threads would be missing");
@@ -1552,32 +1625,52 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         /* a Manual Entry (opcode 17 / 0x4d): its 1005 / 1006 lines go through a Mastercam post (.pst, viewer/mp); this LinuxCNC writer
            has no decoded form for them (ours: refused, never left out) */
         if (mine ? mine->p.type == CAM_MANUAL : f->ops[i].opcode == 0x11 || f->ops[i].opcode == 0x4d) {
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d is a Manual Entry: its text is posted with a Mastercam post only (Machine Group Properties > Files, "
                      "\"Post with Mastercam post (.pst)\")", i + 1);
             return 0;
         }
+        /* TMUI-6: a drill op of this program with Subprograms... (kind 0x17 references): Mastercam writes NCI 1018 / 1019 for its post
+           (nci_write.c drill_section); the LinuxCNC o-word form (user decision TMUI-6a) waits for Mastercam's NCI of such an op (section E,
+           formats/threadmill_video_compare.md 8): refused, never left out. A point's own Stop / coolant / manual entry as a comment before or
+           after it post (TMUI-6b, post_drill_point); its manual entry with the move or as code, and its canned text, have no decided form */
+        if (mine && mine->p.type == CAM_DRILL) {
+            const char *why = mine->p.sub_on || mine->nopref ? "it drills the points of other drill operations (Subprograms...)" : NULL;
+            int hh = 0;
+            for (int h = 0; !why && h < mine->nholes; h++) {
+                const HoleOwn *o = &mine->holes[h].own; hh = h + 1;
+                why = o->man && (o->man_pos == 1 || o->man_code) ? "a point with a manual entry with the move or as code"
+                    : o->man && strpbrk(o->man_text, "()") ? "a point whose manual entry holds a parenthesis (it would end the LinuxCNC comment)"
+                    : o->canned ? "a point with its own canned text" : NULL;
+            }
+            if (why) {
+                free(ev->e); free(ev->ptx);
+                if (mine->p.sub_on || mine->nopref) snprintf(err, errn, "operation %d: %s - posted with a Mastercam post only (Machine Group Properties > Files, \"Post with Mastercam post (.pst)\")", i + 1, why);
+                else snprintf(err, errn, "operation %d: drill point %d is %s - posted with a Mastercam post only (Machine Group Properties > Files, \"Post with Mastercam post (.pst)\")", i + 1, hh, why);
+                return 0;
+            }
+        }
         if (!mine && f->ops[i].opcode == 150) {            /* a Probe op (mcprobe 0x96): its blocks are the probe post's macro calls (formats/probe_post1.md);
                                                               ours: refused by name (before: "spindle speed 0", or its moves without the probing) */
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d is a Probe operation: this LinuxCNC post has no probing output - leave it out of the post", i + 1);
             return 0;
         }
         int before = ev->n;
         if (!mine && f->ops[i].stale) {                    /* its tool was changed after Mastercam computed it */
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d's toolpath was made for a tool that has since been changed - regenerate "
                      "it first", i + 1);
             return 0;
         }
         if (mine && !nc_op_postable(mine, err, errn, i)) {
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             return 0;
         }
         if (mine && mine->gen_units && mine->gen_units - 1 != !inch) {
             /* computed before a units change (CamOp.gen_units). Mastercam keeps such an op as it is - not dirty,
                parameters not converted (formats/units.md 9); its NCI keeps the units it was made in (1016 +0x44) */
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d's toolpath was computed in %s and the part is now in %s - regenerate it "
                      "first%s", i + 1,
                      mine->gen_units == 2 ? "mm" : "inch", inch ? "inch" : "mm",
@@ -1588,7 +1681,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
             /* a stored toolpath keeps the units Mastercam made it in (1016 met_tool); after a units change
                (cui_units_set) it is not converted (no conversion of operations is decoded, formats/units.md) - refused,
                never posted at the wrong scale */
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d's toolpath is in %s and the part is now in %s - regenerate it first",
                      i + 1, f->nci_metric ? "mm" : "inch", inch ? "inch" : "mm");
             return 0;
@@ -1596,13 +1689,17 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         if (!mine && f->ops[i].opcode != 4 &&             /* as nc_op_postable for the ops made here (a Transform: its own tests above) */
             (f->ops[i].nci ? section_axis_tilted(f->ops[i].nci, f->ops[i].nci_n, 0, f->ops[i].id)
                            : d && section_axis_tilted(d, len, f->nci_off, f->ops[i].id))) {
-            free(ev->e);
+            free(ev->e); free(ev->ptx);
             snprintf(err, errn, "operation %d: its tool plane tilts the tool axis against its WCS - this 3-axis post has no rotary / "
                      "multi-axis output", i + 1);
             return 0;
         }
-        if (mine)
+        if (mine) {
             camop_events(f, mine, f->ops[i].id, ev, tnames, tnums, ntn, 1);
+            /* POST-NEXT 1: the material its section gets (nci_write.c wr_views: 20016 = its machine group's +0x11d0, bnci_wr_views
+               @180099bf0) - the active group's: the ops posted are one machine group's, posted with it active (POST-MG3) */
+            if (material && !material[0] && f->have_grp && f->grp_material[0]) snprintf(material, mn, "%s", f->grp_material);
+        }
         else if (f->ops[i].nci)                          /* rewritten here (Reverse toolpath, nci_reverse.c) */
             stored_events(f, f->ops[i].nci, f->ops[i].nci_n, 0, f->ops[i].id, ev, tnames, tnums, ntn, material, mn);
         else if (d)
@@ -1615,7 +1712,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
             }
             else if (ev->e[k].kind == EV_TOOL && ev->e[k].wo < 0) {   /* below 0: -1 + Mastercam's warning 0x71 (FUN_18011be20); what its post
                                                               makes of -1 there (the pst's pwcs would give G53) is NOT DECODED */
-                free(ev->e);
+                free(ev->e); free(ev->ptx);
                 snprintf(err, errn, "operation %d: a Transform copy's \"Assign new\" work offset is below 0 (Mastercam: -1 + a warning; "
                          "its post's -1 NOT DECODED) - change Start / Increment", i + 1);
                 return 0;
@@ -1623,7 +1720,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         for (int k = before; k < ev->n; k++)
             if (ev->e[k].kind == EV_5AX) {                 /* decision M-3: toolpath + backplot only, no 4 / 5-axis post
                                                               (before: the op came out as its tool change only) */
-                free(ev->e);
+                free(ev->e); free(ev->ptx);
                 snprintf(err, errn, "operation %d is a multiaxis operation (5-axis moves): there is no 4 / 5-axis post "
                          "(decision M-3) - leave it out of the post", i + 1);
                 return 0;
@@ -1631,7 +1728,8 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         if (ev->n > before) {
             if (mine ? !mine->p.wofs_manual : 1) {
                 static const double I9[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, O3[3] = { 0, 0, 0 };
-                if (mine) auto_wcs_add(&aw, I9, O3, i + 1);   /* made here: Top (nc_op_postable) */
+                if (mine && mine->p.wcs > 1) auto_nontop = 1;
+                else if (mine) auto_wcs_add(&aw, I9, O3, i + 1);   /* made here, WCS Top */
                 else if (f->ops[i].nci) section_auto_wcs(f->ops[i].nci, f->ops[i].nci_n, 0, f->ops[i].id, i + 1, &aw);
                 else section_auto_wcs(d, len, f->nci_off, f->ops[i].id, i + 1, &aw);
             }
@@ -1653,7 +1751,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
                l.286-287). User decision XF-KEEP (2026-12-12): this LinuxCNC post writes it the same way; post_op_start prints it. No later op
                to carry it (peof$ has no comment$): refused below */
             if (!(f->ops[i].nci ? section_comments(f->ops[i].nci, f->ops[i].nci_n, 0, -1, ev) : section_comments(d, len, f->nci_off, f->ops[i].id, ev))) {
-                free(ev->e);
+                free(ev->e); free(ev->ptx);
                 snprintf(err, errn, "operation %d: too many kept Transform comment lines in a row for this post", i + 1);
                 return 0;
             }
@@ -1667,7 +1765,7 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         }
     }
     if (!nposted) {
-        free(ev->e);
+        free(ev->e); free(ev->ptx);
         /* bnci_to_nci: no op posted (local_3328 == 0, the ops with op +0xe8 set not counted) -> post_warning(0xf7c) = mccoreres 3964
            (decomp/mccore_bnci_nci.c l.535-538); ours keeps its own text when no op was left out for POSTING OFF */
         if (npostoff && !nmissing) snprintf(err, errn, "No operations were selected.  Please select at least one operation.");
@@ -1675,23 +1773,66 @@ static int post_collect_events(const McamFile *f, CamOp **camops, int ncamops, c
         return 0;
     }
     if (nmissing) {                                      /* never a program with operations silently left out */
-        free(ev->e);
+        free(ev->e); free(ev->ptx);
         snprintf(err, errn, "operation(s) %s have no toolpath to post%s - regenerate them or leave them out",
                  missing, d_failed ? " (the part file could not be read again)" : "");
         return 0;
     }
-    if (aw.n > 1) {                                      /* POST-WO1 */
-        free(ev->e);
-        snprintf(err, errn, "operations %s and %s have Automatic work offsets in different WCS: all would be G54 - set a Manual work offset on "
-                 "the Planes page of those of one WCS", aw.w[0].ops, aw.w[1].ops);
-        return 0;
+    if (aw.n > 1 || auto_nontop) {                       /* POST-WO2 (before: refused, POST-WO1); one WCS of Automatic ops stays G54 as before */
+        int *wo = malloc(sizeof(int) * (size_t)(f->nops + 1)), *posted_i = malloc(sizeof(int) * (size_t)(f->nops + 1)), nposted_i = 0;
+        for (int i = 0; i < f->nops; i++)                /* the ops posted (those with events), F.ops order */
+            for (int k = 0; k < ev->n; k++) if (ev->e[k].op == f->ops[i].id) { posted_i[nposted_i++] = i; break; }
+        double (*wcs)[12] = calloc((size_t)f->nops + 1, sizeof *wcs);
+        if (!post_auto_wo(f, (CamOp **)camops, ncamops, inch, posted_i, nposted_i, wo, wcs, err, errn)) { free(wo); free(wcs); free(posted_i); free(ev->e); free(ev->ptx); return 0; }
+        for (int a = 0; a < nposted_i && !s_wo_warn[0]; a++)   /* user decision POST-WO3: Mastercam's numbers, with a warning when two different WCS
+                                                                    share one (each Tplane is compared with its own WCS: Top/Top and Bottom/Bottom are both G54) */
+            for (int b = a + 1; b < nposted_i && !s_wo_warn[0]; b++) {
+                int i = posted_i[a], j = posted_i[b], same = 1;
+                if (wo[i] < 0 || wo[i] != wo[j]) continue;
+                for (int q = 0; q < 12; q++) same &= fabs(wcs[i][q] - wcs[j][q]) < 2e-7;
+                if (same) continue;
+                char wc[24]; wcs_num(wo[i], wc, sizeof wc);
+                snprintf(s_wo_warn, sizeof s_wo_warn, "Warning: operations %d and %d have Automatic work offsets in different WCS and Mastercam's numbering "
+                         "(RenumberWorkOffsets, with Output Tplanes relative to WCS) gives both %s: both are cut from the same work offset - check the "
+                         "program, or set a Manual work offset on the Planes page", i + 1, j + 1, wc);
+            }
+        free(wcs);
+        for (int k = 0; k < ev->n; k++) {
+            Ev *e = &ev->e[k];
+            if (e->kind != EV_TOOL || e->has_wo) continue;  /* Manual / Transform Assign new: their own 1016 number */
+            int i = 0;
+            while (i < f->nops && f->ops[i].id != e->op) i++;
+            const CamOp *mine = NULL;
+            for (int j = 0; j < ncamops && i < f->nops; j++) if (camops[j]->op_index == i) mine = camops[j];
+            if (i == f->nops || (mine && mine->p.wofs_manual)) continue;
+            if (wo[i] < 0) {
+                snprintf(err, errn, "operation %d: Automatic work offset: %s", i + 1, wo[i] == -2 ? "its tool changes got different numbers from "
+                         "Mastercam's RenumberWorkOffsets - set a Manual work offset" : "RenumberWorkOffsets gave it no number");
+                free(wo); free(posted_i); free(ev->e); free(ev->ptx); return 0;
+            }
+            e->has_wo = 1; e->wo = wo[i];
+        }
+        free(wo); free(posted_i);
     }
     if (xf_com_op) {                                     /* XF-KEEP: no op after it - its comment's place at the end (peof$ has no comment$,
                                                             Generic Fanuc 3X Mill.pst; the MP's end-of-file comment flush) is NOT DECODED */
-        free(ev->e);
+        free(ev->e); free(ev->ptx);
         snprintf(err, errn, "operation %d is a kept Transform with posting on and no operation is posted after it: where Mastercam's post writes "
                  "its comment then is NOT DECODED - turn its posting off", xf_com_op);
         return 0;
+    }
+    if (material && !material[0] && o->mat_from && nposted > 0) {   /* POST-MG3: see NcPostOpts.mat_from */
+        char (*tn)[TOOL_NAME_LEN] = calloc(MAX_TOOLS, sizeof *tn); PostTool *tt = calloc(MAX_TOOLS, sizeof *tt);
+        for (int i = 0; tn && tt && i < f->nops && !material[0]; i++) {
+            int mine = 0;
+            for (int j = 0; j < ncamops; j++) mine |= camops[j]->op_index == i;
+            if (!o->mat_from[i] || mine) continue;
+            EvList t = { 0 }; int nt = 0;
+            if (f->ops[i].nci) stored_events(f, f->ops[i].nci, f->ops[i].nci_n, 0, f->ops[i].id, &t, tn, tt, &nt, material, mn);
+            else if (d) stored_events(f, d, len, f->nci_off, f->ops[i].id, &t, tn, tt, &nt, material, mn);
+            free(t.e); free(t.ptx);
+        }
+        free(tn); free(tt);
     }
     return nposted;
 }
@@ -1864,6 +2005,12 @@ static int check_thread_arcs(const McamFile *f, CamOp **camops, int ncamops, con
 
 /* Drill cycles: by default only G81 / G83 / G73; with DCYC (MCAM_DRILL_CYCLES=1) Tap and Bore #1 too. */
 static int check_drill_cycles(const EvList *ev, int dcyc, char *err, size_t errn) {
+    for (int i = 0; i < ev->n; i++)                    /* TMUI-6: stored_events' mark (a point's own Stop / coolant / text) */
+        if (ev->e[i].kind == EV_DRILL && ev->e[i].hole == -1) {
+            snprintf(err, errn, "operation %d: a drill point has its own canned text, a manual entry with the move / as code / with a parenthesis, or a flag not decoded - posted with a Mastercam post only "
+                     "(Machine Group Properties > Files, \"Post with Mastercam post (.pst)\")", ev->e[i].op);
+            return 0;
+        }
     for (int i = 0; i < ev->n; i++)
         if (ev->e[i].kind == EV_DRILL && (ev->e[i].cyc > (dcyc ? 4 : 2) || ev->e[i].cyc < 0)) {
             static const char *cn[] = { "", "", "", "Tap", "Bore #1", "Bore #2", "Misc. #1", "Misc. #2" };
@@ -1888,16 +2035,20 @@ static int check_drill_cycles(const EvList *ev, int dcyc, char *err, size_t errn
     return 1;
 }
 
-/* decisions batch dec1 (formats/user_decisions.md B8-2): a drill op with a dwell (NCI 81 +0x38 / record 0x1250) is
-   refused without MCAM_DRILL_CYCLES=1 - before, the default post wrote G81 (or G83 / G73) and dropped the dwell
-   silently */
-static int check_drill_dwell(const EvList *ev, int dcyc, char *err, size_t errn) {
+/* decisions batch dec1 (formats/user_decisions.md B8-2) refused every drill op with a dwell without MCAM_DRILL_CYCLES=1;
+   POST-G82 (user 2026-12-21): a Drill/Counterbore op (cycle 0, or a peck cycle posted as plain drilling, POST-P0b) with a dwell
+   is posted as G82 ... P<dwell> by default (post_drill_point; the Generic Fanuc 3X Mill.pst sg81d block). A Peck Drill /
+   Chip Break op with a dwell is still refused without the switch: G83 / G73 have no P word (LinuxCNC 2.9 interp_cycles.cc),
+   so the dwell would be dropped silently. */
+static int peck_is_zero(const Ev *e, int dec);
+static int check_drill_dwell(const EvList *ev, int dcyc, int dec, char *err, size_t errn) {
     if (!dcyc)
         for (int i = 0; i < ev->n; i++)
-            if (ev->e[i].kind == EV_DRILL && ev->e[i].dwell != 0) {
-                snprintf(err, errn, "operation %d has a dwell of %g s: the default post would write the cycle "
-                         "without it; set MCAM_DRILL_CYCLES=1 to post it (G82 / G89 P, formats/post.md \"Drill "
-                         "cycles\") or set the dwell to 0", ev->e[i].op, ev->e[i].dwell);
+            if (ev->e[i].kind == EV_DRILL && ev->e[i].dwell != 0 && ev->e[i].cyc != CYC_DRILL
+                && !peck_is_zero(&ev->e[i], dec)) {
+                snprintf(err, errn, "operation %d has a dwell of %g s on a %s cycle: G83 / G73 have no dwell, so the post "
+                         "would write the cycle without it; set the dwell to 0 or use the Drill/Counterbore cycle (G82 P)",
+                         ev->e[i].op, ev->e[i].dwell, ev->e[i].cyc == CYC_PECK ? "Peck Drill" : "Chip Break");
                 return 0;
             }
     return 1;
@@ -2019,6 +2170,7 @@ typedef struct {
     int tool, slot, ti;      /* the tool in the spindle: number (-1 none), slot, index in f->tools (Ev) */
     int last_op;             /* the op of the last tool change event */
     double prev[3];          /* where the tool is */
+    int pcool;               /* TMUI-6b: a drill point's own coolant (tp +0x160: 8 off, 0x10 flood, 0x20 mist, 0x40 tool) for the next rapid / feed block, 0 none */
     int cmask, v9on;         /* batch 11 (MCAM_COOLANT=1): X-style coolants on (bit k), V9 coolant on (1 flood,
                                 2 mist) */
     int wpl;                 /* batch 10: the plane of the last G18 / G19 arc (0 = G17) */
@@ -2073,6 +2225,7 @@ static void post_op_start(Post *P, const Ev *e) {
     W *w = &P->w;
     const McamFile *f = P->f;
     char line[256], t1[24], t2[24], t3[24];
+    P->pcool = 0;   /* TMUI-6b: a point's coolant still due at the op's end: the next op's tool change sets its own (MPFAN.pst ptlchg$: coolant$ of that op) */
     const char *comment = "";
     const Op *so = stored_op_by_id(f, e->op);
     if (so)
@@ -2240,9 +2393,24 @@ static void peck_warning(const McamFile *f, CamOp **camops, int ncamops, const E
 }
 
 /* A drill point: the cycle block at the first point of a cycle, X / Y moves at the others. */
+/* TMUI-6b: a drill point's own manual entry as comments (bnci_drill: nci_write.c pt_text - one 1005 per line of the text, before the point's
+   81 / 100 for position 0, after it for 2; the post's pcomment2 writes "(" ucase(scomm$) ")" e$ - MPFAN.pst l.824-826, mp.dll's NC
+   "( HELLO )" on its own line before the point's block) */
+static void post_point_text(Post *P, const HoleOwn *o, int pos) {
+    if (!o || !o->man || o->man_code || o->man_pos != pos) return;
+    const char *c = o->man_text, *end = o->man_text + sizeof o->man_text;
+    while (c < end && *c) {
+        char t[sizeof o->man_text + 1]; size_t n = 0;
+        while (c < end && *c && *c != '\n' && *c != '\r') t[n++] = *c++;
+        while (c < end && (*c == '\n' || *c == '\r')) c++;
+        t[n] = 0; upcase(t);
+        if (n) fprintf(P->out, "( %s )\n", t);
+    }
+}
 static void post_drill_point(Post *P, const Ev *e) {
     W *w = &P->w;
     char line[256];
+    post_point_text(P, e->own, 0);
     char xs[24], ys[24], zs[24], rs[24], fs[24], qs[24], wds[140] = "";
     fmtn(xs, e->p[0], w->dec);
     fmtn(ys, e->p[1], w->dec);
@@ -2271,7 +2439,7 @@ static void post_drill_point(Post *P, const Ev *e) {
            drillcyc$ x 2 -> sg81 / sg81d G82 / sg85 G85 / sg85d G89, Tap fsg1(-ss$): sg84 G84 / sg84d G74; pdrill$ /
            pbore1$: ... R, dwell$ ("P" fs2 11: 3 decimals), F; ptap$: a G94 block, then ... R, F = pitch x speed (fs2
            17: inch 2 / metric 3 decimals)) */
-        else if (P->dcyc && (e->cyc == CYC_DRILL || nopeck) && e->dwell != 0) {
+        else if ((e->cyc == CYC_DRILL || nopeck) && e->dwell != 0) {   /* POST-G82: by default too */
             fmtn(ps, e->dwell, 3);
             snprintf(line, sizeof line, "%s G82%s Z%s R%s P%s F%s", ref, wds, zs, rs, ps, fs);
         } else if (P->dcyc && e->cyc == CYC_BORE1) {
@@ -2320,6 +2488,10 @@ static void post_drill_point(Post *P, const Ev *e) {
             strcat(wds, " F");
             strcat(wds, fs);
         }
+        /* user decision TMUI-7b (2026-12-22): a further point's own dwell (bnci_wr_100 +0x48) is not written - MPFAN.pst pdrill_2$ writes no
+           dwell$ (the cycle's P stays the first point's) */
+        if (e->pstop) strcat(wds, " M0");             /* TMUI-6b / user decision TMUI-7a: the point's own Stop at the end of its block (MPFAN.pst pcan1 / pdrill_2$: cstop$ ->
+                                                         strcantext + sm00; Mastercam's NCI gives it as bit 1, which MPFAN does not write) */
         if (wds[0])
             blk(w, wds + 1);
     }
@@ -2332,6 +2504,8 @@ static void post_drill_point(Post *P, const Ev *e) {
     P->prev[0] = e->p[0];
     P->prev[1] = e->p[1];
     P->prev[2] = w->g98 ? e->init : e->rplane;
+    post_point_text(P, e->own, 2);
+    if (e->pcool && P->ncool) P->pcool = e->pcool;   /* TMUI-6b: its own coolant, on the next rapid / feed block */
 }
 
 /* The end of a drill cycle: G80 (and G94 after a tap). */
@@ -2376,6 +2550,13 @@ static void post_line(Post *P, const Ev *e) {
     words(w, e->kind, e->p, NULL, e->kind == EV_FEED ? &e->feed : NULL, line);
     words_pre = NULL;
     words_plane = NULL;
+    if (P->pcool) {   /* TMUI-6b: a drill point's own coolant - the V9 coolant$ (NCI 81 / 100 flag bits 8 / 0x10 / 0x20 / 0x40, pos_to_ascii) that MPFAN.pst
+                         writes with pscool on the next rapid / feed block, when it changed (fstrsel sm09 coolant$: M9 / M8 / M7 here as the op's V9 coolant) */
+        int c = P->pcool, v = (c & 8) ? 0 : (c & 0x10) ? 1 : (c & 0x20) ? 2 : (c & 0x40) ? 1 : -1;
+        P->pcool = 0;
+        if (v >= 0 && v != P->v9on && line[0]) { strcat(line, v == 0 ? " M9" : v == 2 ? " M7" : " M8"); P->v9on = v; }
+        else if (v >= 0 && v != P->v9on) P->pcool = c;   /* no block here: the next one */
+    }
     if (line[0])
         blk(w, line);
     memcpy(P->prev, e->p, sizeof P->prev);
@@ -2539,10 +2720,10 @@ int nc_post_part(FILE *out, McamFile *f, CamOp **camops, int ncamops, const NcPo
         || !check_cutter_comp(f, camops, ncamops, &ev, err, errn)
         || !check_thread_arcs(f, camops, ncamops, &ev, inch, err, errn)
         || !check_drill_cycles(&ev, dcyc, err, errn)
-        || !check_drill_dwell(&ev, dcyc, err, errn)
+        || !check_drill_dwell(&ev, dcyc, inch ? 4 : 3, err, errn)
         || !check_coolant(f, camops, ncamops, &ev, ncool, err, errn)
         || !check_tap_pitch(f, &ev, dcyc, err, errn)) {
-        free(ev.e);
+        free(ev.e); free(ev.ptx);
         return 0;
     }
 
@@ -2575,6 +2756,8 @@ int nc_post_part(FILE *out, McamFile *f, CamOp **camops, int ncamops, const NcPo
     for (int i = 0; i < ev.n; i++) {
         const Ev *e = &ev.e[i];
         P.cur = i;
+        for (int k = 0; P.started && k < ev.nptx; k++) if (ev.ptx[k].at == i) {   /* TMUI-6b: a drill point's own manual entry (1005): pcomment2 "(" ucase ")" */
+            char t[sizeof ev.ptx[k].t]; snprintf(t, sizeof t, "%s", ev.ptx[k].t); upcase(t); fprintf(P.out, "( %s )\n", t); }
         if (e->kind == EV_TOOL && e->op == P.last_op && same_tool(e->tool, e->slot, e->ti, P.tool, P.slot, P.ti)) {   /* depth-pass tool records (another tool in the op - a Transform of sources with several tools: a tool change) */
             if (e->has_wo && P.started) {                  /* a Transform's next copy under another work offset (ptlchg0$) */
                 char wc[24];
@@ -2610,11 +2793,12 @@ int nc_post_part(FILE *out, McamFile *f, CamOp **camops, int ncamops, const NcPo
         post_end(&P);
     char warn[1000];
     peck_warning(f, camops, ncamops, &ev, P.w.dec, warn, sizeof warn);
+    if (s_wo_warn[0]) { size_t L = strlen(warn); snprintf(warn + L, sizeof warn - L, "%s%s", L ? "; " : "", s_wo_warn); }
     if (o->warn)
         snprintf(o->warn, o->warnn, "%s", warn);
     else if (warn[0])
         fprintf(stderr, "post: %s\n", warn);
-    free(ev.e);
+    free(ev.e); free(ev.ptx);
     return nposted;                                       /* > 0 = the count of operations posted */
 }
 
@@ -2744,10 +2928,13 @@ static int motions(const McamFile *f, CamOp **camops, int ncamops, const char *o
         else if (d)
             stored_events(f, d, len, f->nci_off, f->ops[i].id, &ev, tnames, tnums, &ntn, material, sizeof material);
         int tool = -1, rpm = 0;
+        const Ev *e81 = NULL;   /* the stored cycle's 81: its values for the 100 points after it (mcverify FUN_18001b6f0: the pecks +0x5d8 / +0x5e0 /
+                                   +0x5e8 are set at the 81 @18002128f, the 100 @1800212e8 sets only +0x5d0; mw_engine.md 10.as) */
         for (int k = 0; k < ev.n; k++) {
             const Ev *e = &ev.e[k];
-            if (e->kind == EV_DRILL_END)
-                continue;
+            if (e->kind == EV_DRILL && !e->next) e81 = e;
+            if (e->kind == EV_DRILL_END) { e81 = NULL;
+                continue; }
             if (e->kind == EV_PART) {                       /* a step without motion: the tool stays where it is */
                 NcMotion *q = motion_new(&m, n, &cap);
                 q->op_index = i;
@@ -2843,8 +3030,14 @@ static int motions(const McamFile *f, CamOp **camops, int ncamops, const char *o
             } else if (e->kind == EV_DRILL) {
                 q->kind = NCM_DRILL;
                 q->rplane = e->rplane;
-                q->peck = e->peck;
-                q->cyc = e->cyc;
+                q->init = e->init;
+                const Ev *c81 = e->next && e81 ? e81 : e;   /* a stored 100: its 81's cycle values */
+                q->peck = c81->peck;
+                q->peck2 = c81->peck2;
+                q->cb_retract = c81->cb_retract;
+                q->peck_clr = c81->peck_clr;
+                q->dwell = c81->dwell;
+                q->cyc = c81->cyc;
             } else
                 continue;
             q->tool = tool;
@@ -2876,7 +3069,7 @@ static int motions(const McamFile *f, CamOp **camops, int ncamops, const char *o
             have = 1;
             n++;
         }
-        free(ev.e);
+        free(ev.e); free(ev.ptx);
     }
     free(d);
     *out = m;
@@ -3251,7 +3444,7 @@ int nc_extents(const McamFile *f, CamOp **camops, int ncamops, const int *top_in
             EvList ev = { 0 };
             camop_events(f, op, o->id, &ev, tnames, tnums, &ntn, 0);
             if (!ev.n) {
-                free(ev.e);
+                free(ev.e); free(ev.ptx);
                 continue;
             }
             s.active = 1;                                  /* -2 */
@@ -3278,7 +3471,7 @@ int nc_extents(const McamFile *f, CamOp **camops, int ncamops, const int *top_in
             }
             xs_cap(&s);                                    /* -3 */
             s.active = 0;
-            free(ev.e);
+            free(ev.e); free(ev.ptx);
         } else if (o->nci)
             xs_stored(&s, o->nci, o->nci_n, 0, o->id, o->raw, o->raw_n);
         else if (d)
@@ -3305,4 +3498,11 @@ int nc_extents(const McamFile *f, CamOp **camops, int ncamops, const int *top_in
     if (undecoded)
         *undecoded = s.undec;
     return s.ntc > 0 ? s.seen : 0;
+}
+
+void nc_post_group_suffix(const char *name, int gn, char *out, size_t n) {   /* POST-MG4, see nc_post.h */
+    char t[0x110]; snprintf(t, sizeof t, "%s", name ? name : "");
+    size_t L = strlen(t); while (L && (t[L - 1] == ' ' || t[L - 1] == '.')) t[--L] = 0;
+    for (char *q = t; *q; q++) if ((unsigned char)*q < 32 || strchr("/\\:*?\"<>|", *q)) *q = '_';
+    if (!t[0]) snprintf(out, n, " - Machine Group %d", gn); else snprintf(out, n, " - %s", t);
 }

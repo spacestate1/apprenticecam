@@ -46,6 +46,8 @@ typedef struct {
     int skipA, skipB;           /* this+0x40ca, this+0x40cb */
     int e40c8, e40c9;           /* this+0x40c8 / +0x40c9: GrvOuterBdryCtour's AngleValid(entryAngle / exitAngle) (0 without the stock contour) */
     int t228;                   /* this+0x228 = op +0x135a (the peck type) */
+    int f40e6;                  /* this+0x40e6: the flag short every wr_lin_move of the groove code passes (gr_lin_move writes it, then zeroes it) */
+    int pk_at;                  /* this+0x40e0: output_groove_peck_move's file position (here: the index of the next move; -1 = 0 = none, the ctor l.83578) */
     LbClass *bc;                /* BOUNDARYCLASS for TestPointWRTCtour (polygon 0x18) */
     char err[400]; int bad;
 } G;
@@ -305,7 +307,17 @@ static int wr(G *g, int gc, V p, double feed) {
     V q = rotp(p, g->a);
     if (gc == 0 && g->w.have_prev && fabs(g->w.prev.y - q.y) >= fabs(g->tol) && fabs(g->w.prev.x - q.x) >= fabs(g->tol))
         FAIL("Lathe Groove: a G0 that moves along both axes (wr_lin_move -> GetPlungeDirection for opcode %d) is NOT DECODED", rd16(g->O, 4));
-    lnw_wr_lin(&g->w, gc, (P2){ q.x, q.y }, gc == 1 ? feed : 0.0, 0);
+    int n0 = g->w.n;
+    lnw_wr_lin(&g->w, gc, (P2){ q.x, q.y }, gc == 1 ? feed : 0.0, g->f40e6);
+    if (g->w.n != n0) g->f40e6 = 0;
+    return 1;
+}
+/* wr with the caller's own flag word FLAG (not this+0x40e6) */
+static int wrf(G *g, int gc, V p, double feed, int flag) {
+    V q = rotp(p, g->a);
+    if (gc == 0 && g->w.have_prev && fabs(g->w.prev.y - q.y) >= fabs(g->tol) && fabs(g->w.prev.x - q.x) >= fabs(g->tol))
+        FAIL("Lathe Groove: a G0 that moves along both axes (wr_lin_move -> GetPlungeDirection for opcode %d) is NOT DECODED", rd16(g->O, 4));
+    lnw_wr_lin(&g->w, gc, (P2){ q.x, q.y }, gc == 1 ? feed : 0.0, flag);
     return 1;
 }
 static double retract_feed(const G *g) { double f = rdd(g->O, 0x11c8); return g->O[0x11d0] != 'M' ? -f : f; }   /* op +0x11c8, 'M' per minute */
@@ -410,6 +422,7 @@ static int add_collision_avoidance_moves(G *g, const LtcCt *c1, V A, V prev, dou
 /* CLGrooveTp::output_groove_peck_move 0x180080710 */
 static int output_groove_peck_move(G *g, V *pt, int doRetract, int last, V *prev, int *have, int first, V lastpeck, int notfirst) {
     const uint8_t *O = g->O;
+    g->pk_at = g->w.n;                                   /* GetPosition -> this+0x40e0, this+0x40e4 = 1 (decomp l.89823-89825) */
     double pf = (first && O[0x13f0]) ? (O[0x1400] != 'M' ? -rdd(O, 0x13f8) : rdd(O, 0x13f8)) : rdd(O, 0x310);
     int useFeed; double rf = 0;
     if (first && O[0x1401]) { rf = O[0x1410] != 'M' ? -rdd(O, 0x1408) : rdd(O, 0x1408); useFeed = 1; }
@@ -533,11 +546,15 @@ static int make_one_cut(G *g, double dy, V outer, V floor_, int peck, const LtcC
     if (floor_.x - g->tol <= top) {
         V A = { rdd(g->P, 0x28) + outer.x, outer.y };
         if (*have && !add_collision_avoidance_moves(g, c1, A, *prev, rdd(g->P, 0x28), rapid)) return 0;
+        int s40e6 = g->f40e6;                            /* make_one_cut: sVar3 = this+0x40e6, restored before cut_current_plunge; its own moves
+                                                            0 (the first cut's G0, the rapid + feed branch) or 0x400 (the other branch) */
         if (!(g->firstband && first)) {
             if (!rapid && O[0x11c0]) {
+                g->f40e6 = 0;
                 if (*have) { V B = prev->x < A.x ? (V){ A.x, prev->y } : (V){ prev->x, A.y }; if (!wr(g, -1, B, 0)) return 0; }
                 if (!wr(g, 1, A, rdd(O, 0x310))) return 0;
             } else {
+                g->f40e6 = 0x400;
                 V B = { 0, 0 }; int bset = 0;
                 if (*have) {
                     B = prev->x < A.x ? (V){ A.x, prev->y } : (V){ prev->x, A.y }; bset = 1;
@@ -557,7 +574,8 @@ static int make_one_cut(G *g, double dy, V outer, V floor_, int peck, const LtcC
                     else if (!clearance_split(g, Ap, Bp) || !wr(g, 1, A, rdd(O, 0x310))) return 0;
                 }
             }
-        } else if (!wr(g, 0, A, 0)) return 0;
+        } else { g->f40e6 = 0; if (!wr(g, 0, A, 0)) return 0; }
+        g->f40e6 = s40e6;
         if (!cut_current_plunge(g, outer, floor_, peck, prev, have, first)) return 0;
     }
     /* prm +0xb0 (stair-step cleanup: remove_step) is refused up front */
@@ -740,7 +758,10 @@ static int add_rapid_from_prev(G *g, V *T, int *picked) {
     return 1;
 }
 /* view-frame writes (the finish works on view-frame contours) */
-static int wrv(G *g, int gc, V q, double feed) {
+static int wrvf(G *g, int gc, V q, double feed, int flag);
+static int wrv(G *g, int gc, V q, double feed) { return wrvf(g, gc, q, feed, -1); }
+/* FLAG = the flag word the caller passes (-1: this+0x40e6, the groove code's own short) */
+static int wrvf(G *g, int gc, V q, double feed, int flag) {
     if (gc == 0 && g->w.have_prev && fabs(g->w.prev.y - q.y) >= fabs(g->tol) && fabs(g->w.prev.x - q.x) >= fabs(g->tol)) {
         int d = groove_plunge_dir(g); if (g->bad) return 0;   /* wr_lin_move's split (formats/lathe_rough_passes.md 6.5) with the groove's plunge direction */
         V f = { g->w.prev.x, g->w.prev.y };
@@ -750,7 +771,10 @@ static int wrv(G *g, int gc, V q, double feed) {
         lnw_gr_lin(&g->w, 0, (P2){ q.x, q.y }, 0, 0);
         return 1;
     }
-    lnw_wr_lin(&g->w, gc, (P2){ q.x, q.y }, gc == 1 ? feed : 0.0, 0);
+    if (flag >= 0) { lnw_wr_lin(&g->w, gc, (P2){ q.x, q.y }, gc == 1 ? feed : 0.0, flag); return 1; }
+    int n0 = g->w.n;
+    lnw_wr_lin(&g->w, gc, (P2){ q.x, q.y }, gc == 1 ? feed : 0.0, g->f40e6);
+    if (g->w.n != n0) g->f40e6 = 0;
     return 1;
 }
 /* CLEntryExit::enter_contour 0x18003f7d0 (gcode 0; no arc / extension / CalcEEPoints; the cut's contour c, view frame) */
@@ -768,11 +792,12 @@ static int enter_contour(G *g, const LtcCt *c, int side, const uint8_t *ee) {
     if (picked) {                                         /* fmt +0x293e = 1 (a picked point was written): feed moves on to the contour */
         double pf = bvec ? feed : rdd(O, 0x310);
         if (s4 && !wrv(g, 1, Q, pf)) return 0;
-        return wrv(g, s4 && rapid && !ee[0x59] ? -1 : 1, p0, pf);   /* the second move is not changed by the pick (wr_lin_move resets +0x293e) */
+        /* the lead line: CLEntryExit::enter_contour 0x18003f7d0 passes this +0x18 = 0x100 when sVar4 > 0 (as lathe_rough.c / lathe_finish.c) */
+        return s4 ? wrvf(g, rapid && !ee[0x59] ? -1 : 1, p0, pf, 0x100) : wrv(g, 1, p0, pf);   /* the second move is not changed by the pick (wr_lin_move resets +0x293e) */
     }
     if (s4 == 0) return wrv(g, 0, p0, 0);   /* fmt +0x293e = 0xffff -> the call's gcode 0 (formats/lathe_rough_passes.md 7.1) */
     if (!wrv(g, 0, Q, 0)) return 0;
-    return wrv(g, rapid && !ee[0x59] ? -1 : 1, p0, feed);
+    return wrvf(g, rapid && !ee[0x59] ? -1 : 1, p0, feed, 0x100);
 }
 /* CLToolComp::lthcc2_finish 0x1800b03d0 (cc in the computer): the contour moved by v = -(ltool +0x30, +0x38), its ends by special_case (code -1) /
    the last element's rules, a turned-back first element deleted */
@@ -957,9 +982,10 @@ static int groove_finish_retract(G *g, const LtcCt *c, const LtcCt *cut, double 
     int bo = check_groove_finish_backoff(g, &t, k == 1, P, b11, &B); free(t.r);
     if (g->bad) return 0;
     const uint8_t *O = g->O;
-    if (bo) { if (!wr(g, 1, B, rdd(O, 0x310))) return 0; P = B; }
+    if (bo) { if (!wrf(g, 1, B, rdd(O, 0x310), 0)) return 0; P = B; }
     V R = { ht, P.y };
-    return O[0x11c0] ? wr(g, -1, R, 0) : wr(g, 1, R, retract_feed(g));
+    /* the rapid retract: local_res10 = 0x400 (decomp/mclathe_all.c GrooveFinishRetract 0x180063210), the feed retract 0 */
+    return O[0x11c0] ? wrf(g, -1, R, 0, 0x400) : wrf(g, 1, R, retract_feed(g), 0);
 }
 /* CLGrooveTp::finish_one_cut 0x180063f90 (k = 1 / 2; E = the retract reference point) */
 static int finish_one_cut(G *g, const LtcCt *c, const LtcCt *cut, int k, int pass, V E) {
@@ -974,21 +1000,31 @@ static int finish_one_cut(G *g, const LtcCt *c, const LtcCt *cut, int k, int pas
     }
     int ok = 0;
     if (O[0x32e]) { snprintf(g->err, sizeof g->err, "Lathe Groove: a surface-speed finish feed (op +0x15e0 'S' / op +0x32e) is NOT DECODED"); g->bad = 1; goto out; }
+    /* local_7c = GetPosition, then CLNciFmt::lwr_sof_opcode(op, machine, 0x3d, first = 1) with op +0x30c / +0x310 / +0x32e / +0x328 / +0x32d
+       as set above (decomp/mclathe_all.c l.71185-71192): a whole section-start block (1011 .. 20800, 1002) before the cut's records - marked on
+       the cut's first move (LfinMove.blk; nci_write.c nciw_lathe_moves writes it, the overrides from the op record) */
+    int sof_at = g->w.n;
+    g->w.last_tc = 1;                                  /* fmt +0x292e := 0x3ea (lwr_sof_opcode's end): the next record is written even when short */
     if (!enter_contour(g, cut, side, ee)) goto out;
     /* CLatheToolpath::wr_contour_groove_finish 0x1801d0e00: records 1 .. n at the finish feed (op +0x15d0: op +0x15d8, 'R' negated, 'M' as is;
        else op +0x310); the slow-down / dwell of the last pass (op +0x15b9) refused up front */
     double feed = rdd(O, 0x310);
     if (O[0x15d0]) { if (O[0x15e0] == 'M') feed = rdd(O, 0x15d8); else if (O[0x15e0] == 'R') feed = -rdd(O, 0x15d8); else { snprintf(g->err, sizeof g->err, "Lathe Groove: finish feed type %d (op +0x15e0)", O[0x15e0]); g->bad = 1; goto out; } }
     for (int i = 1; i <= cut->n; i++) {
+        /* the flag word (the low short of param_4, decomp/mclathe_all.c l.329150-329160): 0, 1 on record 2, (record 2) | 2 on the last */
+        int fl = i == 2 ? 1 : 0; if (i == cut->n) fl = (i == 2) | 2;
         /* an arc record: CLNciFmt::wr_arc_move(its point, its centre, the feed, its direction) (wr_contour_groove_finish 0x1801d0e00) */
-        if (cut->r[i].t != 'L') { lnw_wr_arc(&g->w, (P2){ cut->r[i].x, cut->r[i].y }, (P2){ cut->r[i].cx, cut->r[i].cy }, cut->r[i].cw, feed, 0); continue; }
-        if (!wrv(g, 1, (V){ cut->r[i].x, cut->r[i].y }, feed)) goto out;
+        if (cut->r[i].t != 'L') { lnw_wr_arc(&g->w, (P2){ cut->r[i].x, cut->r[i].y }, (P2){ cut->r[i].cx, cut->r[i].cy }, cut->r[i].cw, feed, fl); continue; }
+        if (!wrvf(g, 1, (V){ cut->r[i].x, cut->r[i].y }, feed, fl)) goto out;
     }
     /* CLGrooveTp::FindRetrHt 0x180063150: max of the groove-frame x of the cut's start and of E */
     V a1 = rotp((V){ cut->r[1].x, cut->r[1].y }, -g->a), a2 = rotp(E, -g->a);
     double ht = a1.x <= a2.x ? a2.x : a1.x;
     if (!groove_finish_retract(g, c, cut, ht, k, b11)) goto out;
     (void)pass;
+    /* adjust_cancel_cc (cc in computer, local_84 != -1: wr_contour_groove_finish's cancel record - the compensation in control is refused in
+       finish_chain_grv), then AddCtourFlagsLathe(local_7c, GetPosition) over the block and the cut (l.71222-71228) */
+    if (sof_at < g->w.n) { g->w.m[sof_at].blk = 0x3d; lnw_ctour_flags(g->w.m, sof_at, g->w.n); }
     ok = 1;
 out:
     wrd(O, 0x310, f310); O[0x32e] = c32e;
@@ -1050,7 +1086,7 @@ static int modify_tool_for_roughing(G *g, uint8_t *L) {
 
 int lathe_groove_gen(const LgrIn *in, LfinMove **out, int *nout, char *err, size_t errn) {
     *out = NULL; *nout = 0;
-    G *g = calloc(1, sizeof *g); g->in = in; g->tol = in->tol; g->nc = in->nc_tol;
+    G *g = calloc(1, sizeof *g); g->in = in; g->pk_at = -1; g->tol = in->tol; g->nc = in->nc_tol;
     LtcCt c1 = { 0 }, c2 = { 0 }, cf = { 0 };
     int ok = 0;
 #define REF(...) do { snprintf(g->err, sizeof g->err, __VA_ARGS__); goto done; } while (0)
@@ -1141,7 +1177,15 @@ int lathe_groove_gen(const LgrIn *in, LfinMove **out, int *nout, char *err, size
         lthcc2_groove_rough(&c2, Lt, g->tol);
         /* lwr_sof (op +0x568 0 around it); the entry points: none */
         ct_rotd(&c1, -a); ct_rotd(&c2, -a);
+        int sof_at = g->w.n;                               /* GetPosition before lwr_sof (decomp l.86541) */
+        g->f40e6 = 1;                                      /* this+0x40e6 = 1 before groove_nc (l.86566): the first plunge's 1 */
         if (!groove_nc(g, &c1, &c2, dir)) { free(R); goto done; }
+        /* add_end_cut_at_fpos(this+0x40e0, this+0x40e4 = 1, 2) 0x1800bd760: the record at the last peck move's position, flag word +0x40
+           (gcode < 2) | 2 (= 2 when negative); then AddCtourFlagsLathe(the lwr_sof position, the end) (l.86576-86586) */
+        if (g->pk_at >= 0 && g->pk_at < g->w.n) { LfinMove *pm = &g->w.m[g->pk_at];
+            if (pm->arc) REF("Lathe Groove: add_end_cut_at_fpos on an arc record (its +0x40 is the centre) is NOT PORTED");
+            pm->ctf = (int16_t)pm->ctf < 0 ? 2 : (pm->ctf | 2); }
+        lnw_ctour_flags(g->w.m, sof_at, g->w.n);
         ct_rotd(&c1, a); ct_rotd(&c2, a);
         memcpy(O + 0x4b8, in->rec + OPB + 0x4b8, 0x80);   /* the tool record restored (bnci: when ModifyLToolRecForRoughing changed it) */
         memcpy(O + 0x568, in->rec + OPB + 0x568, 4);

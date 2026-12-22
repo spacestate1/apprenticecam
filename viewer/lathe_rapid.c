@@ -1124,14 +1124,35 @@ static int cmp_seq(const void *a, const void *b) {
 static const uint8_t *opr(const Op *o) { return o->raw && o->raw_n >= 0x68 + 0x1400 ? o->raw + 0x68 : NULL; }
 
 /* CLNciFmt::get_lhome_pos_sys 0x1800bf540 */
-static int home_pos(Lr *r, const McamFile *f, int32_t grp, const uint8_t *op, P *h) {
-    *h = (P){ rdd(op + 0x870), rdd(op + 0x878) };
+/* CLNciFmt::get_lhome_pos_sys 0x1800bf540 (formats/lathe_nci_records.md 4.4): op[0x868] 1 = world_to_view(op +0x870 as p_3d, view op +0x6d2),
+   2 = the tool's GetHomePos (not ported), else CCNCMachine::GetToolChgPos + AddWCSOriginToPt3D(view op +0x6d0) */
+static int home_pos3(Lr *r, const McamFile *f, int32_t grp, const uint8_t *op, double h[3]) {
+    h[0] = rdd(op + 0x870); h[1] = rdd(op + 0x878); h[2] = rdd(op + 0x880);
     if (op[0x868] == 1) { if (rd16(op + 0x6d2) != 1) { refuse(r, "lathe rapids: home position in a view other than Top (world_to_view) NOT PORTED"); return 0; } return 1; }
     if (op[0x868] == 2) { refuse(r, "lathe rapids: the home position from the tool (LATHETOOLCLASS::GetHomePos) NOT PORTED"); return 0; }
     /* CCNCMachine::GetToolChgPos(machine, op, out, 2, NULL) (lathe_axis.c la_tool_chg_pos) + AddWCSOriginToPt3D (view op +0x6d0) */
     double o[3]; char e2[200];
     if (!la_tool_chg_pos(f, grp, rd32(op + 0x11bc), mcam_is_metric(f), o, e2, sizeof e2)) { char m2[300]; snprintf(m2, sizeof m2, "lathe rapids: GetToolChgPos: %s", e2); refuse(r, m2); return 0; }
-    *h = (P){ o[0] + rdd(op + 0x6d0 + 0x50), o[1] + rdd(op + 0x6d0 + 0x58) };
+    for (int k = 0; k < 3; k++) h[k] = o[k] + rdd(op + 0x6d0 + 0x50 + 8 * k);
+    return 1;
+}
+static int home_pos(Lr *r, const McamFile *f, int32_t grp, const uint8_t *op, P *h) {
+    double v[3]; if (!home_pos3(r, f, grp, op, v)) return 0;
+    *h = (P){ v[0], v[1] };
+    return 1;
+}
+/* CLNciFmt::get_lhome_pos_nci 0x1800bf4d0: wcs_to_lathe(get_lhome_pos_sys, A = op +0x6d0, B = op +0x570, false) = R_B (R_A^T p - B.origin)
+   (formats/lathe_nci_records.md 1.1; the rows of A: op +0x6d8, of B: op +0x578, B's origin op +0x5c0) - the home of the lathe 1002 (+0x70) */
+int lr_home_nci(const McamFile *f, int32_t grp, const uint8_t *op, double out[3], char *err, size_t errn) {
+    Lr *r = calloc(1, sizeof *r); if (!r) { snprintf(err, errn, "out of memory"); return 0; }
+    double p[3]; int ok = home_pos3(r, f, grp, op, p);
+    if (!ok) snprintf(err, errn, "%s", r->err);
+    free(r);
+    if (!ok) return 0;
+    double A[9], B[9], w[3];
+    for (int k = 0; k < 9; k++) { A[k] = rdd(op + 0x6d8 + 8 * k); B[k] = rdd(op + 0x578 + 8 * k); }
+    for (int c = 0; c < 3; c++) w[c] = A[c] * p[0] + A[3 + c] * p[1] + A[6 + c] * p[2] - rdd(op + 0x5c0 + 8 * c);
+    for (int k = 0; k < 3; k++) out[k] = B[3 * k] * w[0] + B[3 * k + 1] * w[1] + B[3 * k + 2] * w[2];
     return 1;
 }
 
@@ -1468,6 +1489,20 @@ static void lr_frame(const double M[4], LfinMove *m, int n, int dir) {
     }
 }
 static int lathe_rapid_apply_view(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn);
+/* FixClearanceCFlags 0x209b40 -> CTpLatheClearance::FixClearanceCFlags 0x180209bf0 (decomp/mclathe_all.c l.367157), run on every lathe op right
+   after it is made (mccore FUN_180103fb0, decomp/mccore_filter.c l.3710: op_is_lathe -> AddToolInspectionComment -> FixClearanceCFlags) - so
+   before any clearance pass (AdjustLatheClearanceMoves runs later, at Backplot / post: its approach / retract runs keep their own flags; tien.mcam
+   op 15: the generation's G0 after the 0x200 corner gets 0x400 here, the pass then takes the corner out). Not for opcodes 0x3f..0x41 / 0x43.
+   From the record after the first tool point (GetFirstOpToolPt 0x18020a030: the first 0..3 record; every move here is one) up to, not
+   including, the last (GetLastOpToolPt 0x18020a2b0): each G0 whose flag word is 0 or has 0x200 / 0x1000 / 0x800 loses those three bits and
+   gains 0x400. (Was applied by the NCI writer, after the pass.) */
+void lathe_fix_clearance_cflags(LfinMove *m, int nm, int opcode) {
+    if (nm < 2 || (opcode >= 0x3f && opcode <= 0x41) || opcode == 0x43) return;
+    for (int i = 1; i < nm - 1; i++) {
+        int16_t ctf = (int16_t)m[i].ctf;
+        if (m[i].rapid && !m[i].arc && (ctf == 0 || (ctf & 0x1a00))) m[i].ctf = (int16_t)((ctf & ~0x1a00) | 0x400);
+    }
+}
 int lathe_rapid_apply(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn) {
     double M[4];
     if (n < 0x2938 || *nm < 1) { snprintf(err, errn, "lathe rapids: no moves / short record"); return 0; }
@@ -1778,9 +1813,9 @@ end_done:;
     {
         int nend = r->nout - nstart, nn = nstart + (*nm - skip0) + nend;
         LfinMove *o = malloc(sizeof *o * (size_t)(nn > 0 ? nn : 1)), *src = *m;
-        memcpy(o, r->out, sizeof *o * (size_t)nstart);
-        memcpy(o + nstart, src + skip0, sizeof *o * (size_t)(*nm - skip0));
-        memcpy(o + nstart + (*nm - skip0), r->out + nstart, sizeof *o * (size_t)nend);
+        if (nstart > 0) memcpy(o, r->out, sizeof *o * (size_t)nstart);   /* FUZZ-F17: the copies only with a count (r->out / *m NULL when empty) */
+        if (*nm - skip0 > 0) memcpy(o + nstart, src + skip0, sizeof *o * (size_t)(*nm - skip0));
+        if (nend > 0) memcpy(o + nstart + (*nm - skip0), r->out + nstart, sizeof *o * (size_t)nend);
         free(*m); *m = o; *nm = nn;
     }
     if (bad(r) && !err[0]) snprintf(err, errn, "%s", r->err);                          /* (a question of the end moves' own records answered with Cancel) */
@@ -1788,6 +1823,7 @@ end_done:;
         snprintf(err, errn, "tool collision: the G%d to Z %.4f X %.4f runs the tool into %s (%d such move%s). Mastercam asks here whether to go on; nobody to ask: the toolpath is made as after OK",
                  r->crash_g, r->crash_p.x, r->crash_p.y, r->crash_k < 4 ? "the stock" : "a component (chuck / tailstock / steady rest)", r->ncrash, r->ncrash == 1 ? "" : "s");
     rc = 1;
+    lathe_fix_clearance_cflags(*m, *nm, r->opcode);               /* the op is made (FixClearanceCFlags), then the pass */
     if (!r->end_refused) {   /* the clearance pass on the generated records; refused: they stay, ERR = why (the op's warning) */
         int k = *nm; LfinMove *c = malloc(sizeof *c * (size_t)k); memcpy(c, *m, sizeof *c * (size_t)k);
         if (!clearance_pass(f, fo, rec, n, m, nm, err, errn)) { free(*m); *m = c; *nm = k; } else free(c);

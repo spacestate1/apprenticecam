@@ -55,7 +55,7 @@ prm_dump: $(OBJ)/prm_dump.o $(PRM_DEPS)
 # ---- nci_ascii (binary NCI -> ASCII .nci, port of mccore bnci_to_nci) + nci_dump CLI ----
 BINS += nci_dump
 all: nci_dump
-nci_dump: $(OBJ)/nci_dump.o $(OBJ)/nci_ascii.o $(OBJ)/v_probe_data.o $(OBJ)/v_probe_regen.o $(OBJ)/v_probe_moves.o $(OBJ)/v_lathe_axis.o $(OBJ)/v_mdef_read.o $(OBJ)/v_mcam_load.o $(OBJ)/v_mcspline.o $(OBJ)/v_part_tools.o
+nci_dump: $(OBJ)/nci_dump.o $(OBJ)/nci_ascii.o $(OBJ)/mp_prm.o $(OBJ)/v_probe_data.o $(OBJ)/v_probe_regen.o $(OBJ)/v_probe_moves.o $(OBJ)/v_lathe_axis.o $(OBJ)/v_mdef_read.o $(OBJ)/v_mcam_load.o $(OBJ)/v_mcspline.o $(OBJ)/v_part_tools.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 # interpreter objects depend on the private header (interpreter agent)
 $(OBJ)/mp_parse.o $(OBJ)/mp_parse_tables.o $(OBJ)/mp_run.o $(OBJ)/mp_run_prm.o $(OBJ)/mp_eval.o $(OBJ)/mp_eval_fn.o $(OBJ)/mp_eval_fnstub.o $(OBJ)/mp_out.o $(OBJ)/mp_cli.o $(OBJ)/mp_parsecheck.o $(OBJ)/mp_nciloop.o: mp_int.h mp.h mp_fmt.h mp_parse_tables.h

@@ -63,8 +63,7 @@ void mp_set_var(MpRun *r, int idx, int prv, double d)
     MpVar *v = &r->vars[idx];
     if (v->f68 & (prv ? 0x8 : 0x4)) return;
     v->v[prv ? 1 : 0] = d;
-    /* NOT DECODED: linked variables (flag 0x20, linklvar$ / linktolvar$ / linkplnvar$ -> CPostMath::SetLinkedVarTolerance /
-       SetLinkedVarPlanes / SetLinkedVarLathe) are not propagated */
+    /* linked variables (flag 0x20): assign() below, as SolveFormulaMathOperator does after SetValue */
 }
 const char *mp_get_str(MpRun *r, int idx)
 {
@@ -81,14 +80,15 @@ void mp_set_strv(MpRun *r, int idx, const char *s)
 
 static double val_d(const MpVal *v)
 {
-    if (v->t == MPV_STR) return v->s ? atof(v->s) : 0;   /* NOT DECODED: GetValue on a string operand */
+    if (v->t == MPV_STR) return 0;   /* CPostFormulaSolver::GetValue @1800858e0 (mcpost_parse.c l.22020): no case for the string kinds
+                                        0x25f..0x261 / 0x32f..0x332 - 0.0 (gv.pst in post_oracle_test: `va = sx` with sx "12.5" -> 0, = mp.dll) */
     return v->v[0];
 }
 static char *val_s(const MpVal *v)
 {
     if (v->t == MPV_STR) return sdup(v->s);
-    char b[64]; snprintf(b, sizeof b, "%.15g", v->v[0]);   /* NOT DECODED: GetString on a numeric operand */
-    return sdup(b);
+    return sdup("");   /* CPostFormulaSolver::GetString @1800855b0 (mcpost_parse.c l.21916): only the string kinds and 0x32e - else the empty
+                          CString it starts with (Ordinal_316) */
 }
 
 /* argument value types from the operator table word 1 (formats/mp.md): nibble 2+2k = type of argument k
@@ -116,6 +116,49 @@ static int eval_arg(MpRun *r, MpExpr *e, int want, MpArg *a)
     return mp_eval(r, e, &a->val);
 }
 
+/* CPostMath::GetVarRef(name, k) = v (no read-only test: the linked writers set the slots directly) */
+static void link_set(MpRun *r, const char *name, int prv, double v)
+{
+    int k = mp_var_find(r, name);
+    if (k >= 0) r->vars[k].v[prv ? 1 : 0] = v;
+}
+/* CPostMath::SetLinkedVarPlanes @1800c0890 (decomp mcpost_all.c l.109932-110090): a plane-specific variable set for XY gives
+   its XZ / YZ twins the value; with linklvar$ == 1 (LATHE) the l-forms of all three too. nobrk$ / arctype$ / arcoutput$ /
+   breakarcs$ / do_full_arc$: NAME + "xz" / "yz"; do_xy_arcs$: do_xz_arcs$ / do_yz_arcs$. */
+static void link_planes(MpRun *r, const char *name, double v, int lathe, int prv)
+{
+    static const char *const b[] = {"nobrk", "arctype", "arcoutput", "breakarcs", "do_full_arc"};
+    char n[3][40];
+    if (!strcmp(name, "do_xy_arcs$")) {
+        snprintf(n[0], 40, "do_xy_arcs$"); snprintf(n[1], 40, "do_xz_arcs$"); snprintf(n[2], 40, "do_yz_arcs$");
+    } else {
+        size_t i = 0;
+        for (; i < sizeof b / sizeof *b; i++) { size_t l = strlen(b[i]); if (!strncmp(name, b[i], l) && !strcmp(name + l, "$")) break; }
+        if (i == sizeof b / sizeof *b) return;
+        snprintf(n[0], 40, "%s$", b[i]); snprintf(n[1], 40, "%sxz$", b[i]); snprintf(n[2], 40, "%syz$", b[i]);
+    }
+    char l[48];
+    if (lathe) { snprintf(l, sizeof l, "l%s", n[0]); link_set(r, l, prv, v); }
+    for (int k = 1; k < 3; k++) {
+        link_set(r, n[k], prv, v);
+        if (lathe) { snprintf(l, sizeof l, "l%s", n[k]); link_set(r, l, prv, v); }
+    }
+}
+/* CPostMath::SetLinkedVarLathe @1800c0050 (decomp l.109609-109930): the lathe form ("l" + NAME) of the variable just set,
+   for the names listed there */
+static void link_lathe(MpRun *r, const char *name, double v, int prv)
+{
+    static const char *const n[] = {"nobrk$", "nobrkxz$", "nobrkyz$", "arctype$", "arctypexz$", "arctypeyz$", "arcoutput$",
+        "arcoutputxz$", "arcoutputyz$", "breakarcs$", "breakarcsxz$", "breakarcsyz$", "do_full_arc$", "do_full_arcxz$",
+        "do_full_arcyz$", "do_xy_arcs$", "do_xz_arcs$", "do_yz_arcs$", "convert_rpd$", "cutmode$", "arccheck$", "linarc$",
+        "usecandrill$", "usecanpeck$", "usecanchip$", "usecantap$", "usecanbore1$", "usecanbore2$", "usecanmisc1$",
+        "usecanmisc2$"};
+    for (size_t i = 0; i < sizeof n / sizeof *n; i++) if (!strcmp(name, n[i])) {
+        char l[48]; snprintf(l, sizeof l, "l%s", name); link_set(r, l, prv, v);
+        return;
+    }
+}
+
 /* assignment (SolveFormulaMathOperator op_space / op_colon / op_assign / op_eq branch): string target -> SetString,
    else SetValue; vector / matrix results fill consecutive variables (SolveFormula3dVectorMath SetValue loop) */
 static void assign(MpRun *r, MpExpr *t, MpVal *v)
@@ -123,7 +166,33 @@ static void assign(MpRun *r, MpExpr *t, MpVal *v)
     if (t->kind == EX_STRVAR) { char *s = val_s(v); mp_set_strv(r, t->idx, s); free(s); return; }
     if (t->kind != EX_VAR) return;
     int m = v->t == MPV_VEC ? 3 : v->t == MPV_MAT ? 9 : 1;
-    if (m == 1) { mp_set_var(r, t->idx, t->prv, val_d(v)); return; }
+    if (m == 1) {
+        mp_set_var(r, t->idx, t->prv, val_d(v));
+        /* a linked variable (+0x68 0x20): with linktolvar$ == 1, CPostMath::SetLinkedVarTolerance @1800c0cd0 gives the value just
+           set (GetValue of the target) to its metric twin in the same slot - mtol$ / chord_tol$ / vert_tol$ / ltol$ / arc_tol$ /
+           helix_tol$ / minarc$ / minrad$ / maxrad$ / xtol$ -> met_* (techno 4X router: `ltol$ = ltol_m` makes met_ltol$ .05).
+           (extend$ is set without this branch.) Then (SolveFormulaMathOperator l.77543-77551) linkplnvar$ == 1 ->
+           SetLinkedVarPlanes @1800c0890 and linklvar$ == 1 -> SetLinkedVarLathe @1800c0050 (link_planes / link_lathe) */
+        MpVar *tv = &r->vars[t->idx];
+        if ((tv->f68 & 0x20) && strcmp(tv->name, "extend$") != 0) {
+            double dv = mp_get_var(r, t->idx, t->prv);
+            int ll = mp_var_find(r, "linklvar$"), lp = mp_var_find(r, "linkplnvar$");
+            int lathe = ll >= 0 && r->vars[ll].v[0] == 1.0;
+            int lt = mp_var_find(r, "linktolvar$");
+            if (lt >= 0 && r->vars[lt].v[0] == 1.0) {
+                static const char *const tw[][2] = {{"mtol$", "met_mtol$"}, {"chord_tol$", "met_chord_tol$"}, {"vert_tol$", "met_vert_tol$"},
+                    {"ltol$", "met_ltol$"}, {"arc_tol$", "met_arc_tol$"}, {"helix_tol$", "met_helix_tol$"}, {"minarc$", "met_minarc$"},
+                    {"minrad$", "met_minrad$"}, {"maxrad$", "met_maxrad$"}, {"xtol$", "met_xtol$"}};
+                for (size_t i = 0; i < sizeof tw / sizeof *tw; i++) if (!strcmp(tv->name, tw[i][0])) {
+                    int k = mp_var_find(r, tw[i][1]); if (k >= 0) r->vars[k].v[t->prv ? 1 : 0] = dv;
+                    break;
+                }
+            }
+            if (lp >= 0 && r->vars[lp].v[0] == 1.0) link_planes(r, tv->name, dv, lathe, t->prv);
+            if (lathe) link_lathe(r, tv->name, dv, t->prv);
+        }
+        return;
+    }
     for (int i = 0; i < m && t->idx + i < r->nvars; i++) mp_set_var(r, t->idx + i, t->prv, v->v[i]);
 }
 

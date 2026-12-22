@@ -7,6 +7,11 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 #include "mp_int.h"
 
 /* --------------------------------------------------------------- small helpers */
@@ -34,7 +39,7 @@ static void pad(MpRun *r)
 static void bump(MpRun *r) { r->writecount++; r->wrote = 1; }     /* BumpWriteCount @1800d9820 + SetPostBlockWrote(1,1) */
 
 static MpFmtCtx fctx(MpRun *r) { MpFmtCtx c; c.round_opt = getv(r, "round_opt$"); return c; }
-static int metric(MpRun *r) { return r->env.metric != 0; }   /* CPostComponents +0xe6 (GetIsMetric) */
+static int metric(MpRun *r) { return r->is_metric != 0; }   /* CPostComponents +0xe6 (GetIsMetric) */
 
 /* FormattedNumber with the output's format statement: this+0x170 = the variable's fs, else the default (fs 0, this+0x168
    = component +0xe8; CPostOutput::Initialize). The flag passed is !(+0x68 & 4) - NOT DECODED: read-only values are rounded
@@ -77,7 +82,12 @@ static int dressed(MpRun *r, int code, int var, char *out, size_t n, int *nopad)
     int dbg = code == EL_VAR_DEBUG || code == EL_VAR_DBGPRV;
     size_t k = 0;
     if (v->fmt < 0) {
-        if (dbg) k = snprintf(out, n, "%s ", v->name);
+        /* no fmt: a post's own variable got one from CPostVariable::CheckAndAddDecVariable @180160f70 when it was added -
+           CPostFmt::AddAssignment(prefix = name + DAT_18020dc24 " ", suffix = DAT_18020d4db ""), so it is output as
+           "name value" (mp.dll: `"TV", tstv, e$` -> `TV tstv 1.`). A predefined one has the label PreDefineVar gave it (the
+           fmt made in mp_parse.c from mp_variables.tsv other_names, "mi1$ " / "X"); here only those with none (mtol$:
+           mp.dll `*mtol$` -> `.0001`), output without a prefix but in debug (0x387 / 0x388: name + " ") */
+        if (dbg || !v->predef) k = snprintf(out, n, "%s ", v->name);
         k += snprintf(out + k, n - k, "%s", num);
     } else {
         MpFmt *f = &r->fmts[v->fmt];
@@ -96,7 +106,7 @@ int mp_fmt_var_text(MpRun *r, int var, double v, char *out, size_t n, int with_p
     double save = r->vars[var].v[0]; r->vars[var].v[0] = v; int np;
     int k = dressed(r, EL_VAR, var, out, n, &np);
     r->vars[var].v[0] = save;
-    if (!with_prefix && r->vars[var].fmt >= 0) {
+    if (!with_prefix) {
         char num[128]; MpFmtCtx c = fctx(r);
         k = mp_fmt_number_ex(mp_var_fs(r, var), metric(r), v, &c, 0, num, sizeof num, NULL, NULL);
         snprintf(out, n, "%s", num);
@@ -164,9 +174,13 @@ static FILE *stream_for(MpRun *r, int *which)
     return r->nc;
 }
 /* fclose("file") on a sub / aux / ext / lcc stream (mp_eval_fn.c h_file; which 1..4): the CFile is closed, its text
-   kept (ours, in memory) for rbuf / merge / remove. The NC stream (0) is not closed here. */
+   kept (ours, in memory) for rbuf / merge / remove. which 0: the NC file (SolveFormulaFile @18008a320 calls the NC CFile's
+   Close when it is open): ours keeps writing into the caller's FILE - it is only flushed and marked closed, so that rbuf /
+   remove / rename of the NC file name act on it (the Fadal Format_1 4X post's peof$ renumbering: rbuf the NC file, write
+   it to the .aux, fclose / remove the NC file, rename the .aux to the NC file - mp_out_remove_stream / mp_out_rename_stream) */
 int mp_out_close_stream(MpRun *r, int which)
 {
+    if (which == 0) { if (r->nc) fflush(r->nc); r->nc_closed = 1; return 1; }
     if (which < 1 || which > 4 || !r->sub[which]) return 0;
     FILE *f = r->sub[which];
     fflush(f); long n = ftell(f); rewind(f);
@@ -200,10 +214,63 @@ int mp_out_stream_of_path(MpRun *r, const char *path)
     }
     return 0;
 }
-/* remove("file") of a closed sub / aux / ext / lcc stream: its text is dropped (ours: the file is not on disk).
-   returns -1 when PATH is not such a stream */
+/* PATH names the NC file: the fclose rule (CString::Find of the upper-case name + extension in snamenc$ + sextnc$,
+   SolveFormulaFile @18008a320 - the NC file is tested first) */
+int mp_out_nc_of_path(MpRun *r, const char *path)
+{
+    const char *base = strrchr(path, '/'), *b2 = strrchr(path, '\\');
+    if (b2 && (!base || b2 > base)) base = b2;
+    base = base ? base + 1 : path;
+    if (!base[0]) return 0;
+    char nm[512], cand[1024]; snprintf(nm, sizeof nm, "%s", base); upcase_s(nm);
+    snprintf(cand, sizeof cand, "%s%s", sval(r, "snamenc$"), sval(r, "sextnc$")); upcase_s(cand);
+    return strstr(cand, nm) != NULL;
+}
+/* the text of the NC file written so far (OpenBufferFile reads the file from disk in Mastercam; ours: the caller's FILE,
+   opened for update - mp_cli, core_ui post_ops_mp). NULL when it cannot be read back. */
+static char *nc_text(MpRun *r, size_t *n)
+{
+    *n = 0;
+    if (!r->nc) return NULL;
+    fflush(r->nc); long e = ftell(r->nc);
+    if (e < 0 || fseek(r->nc, 0, SEEK_SET)) return NULL;
+    char *t = malloc((size_t)e + 1);
+    size_t k = e > 0 ? fread(t, 1, (size_t)e, r->nc) : 0;
+    clearerr(r->nc); fseek(r->nc, e, SEEK_SET);
+    if ((long)k != e) { free(t); return NULL; }
+    t[k] = 0; *n = k;
+    return t;
+}
+static int nc_truncate(MpRun *r)
+{
+    if (!r->nc) return 0;
+    fflush(r->nc); if (fseek(r->nc, 0, SEEK_SET)) return 0;
+#ifdef _WIN32
+    return _chsize(_fileno(r->nc), 0) == 0;
+#else
+    return ftruncate(fileno(r->nc), 0) == 0;
+#endif
+}
+/* rename("from", "to"): a closed sub / aux / ext / lcc stream onto the NC file name. Mastercam's CRT rename fails when the
+   NC file still exists (Windows), else the stream's file becomes the NC file. -1: not this case (the caller renames on disk) */
+int mp_out_rename_stream(MpRun *r, const char *from, const char *to)
+{
+    if (!mp_out_nc_of_path(r, to)) return -1;
+    int w = mp_out_stream_of_path(r, from);
+    if (w < 1 || w > 4) return -1;
+    if (!r->nc_removed) return 0;                                /* the target exists: rename() fails, nothing changes */
+    if (r->sub[w]) mp_out_close_stream(r, w);
+    if (r->subdone[w] && r->subdone_n[w]) { fwrite(r->subdone[w], 1, r->subdone_n[w], r->nc); fflush(r->nc); }
+    free(r->subdone[w]); r->subdone[w] = NULL; r->subdone_n[w] = 0;
+    r->nc_removed = 0;
+    return 1;
+}
+/* remove("file") of a closed sub / aux / ext / lcc stream: its text is dropped (ours: the file is not on disk); of the NC
+   file: its text is dropped (Mastercam deletes the file; ours: the caller's FILE is emptied - never a file on disk, which in
+   the app would be the previous program of that name). returns -1 when PATH is neither */
 int mp_out_remove_stream(MpRun *r, const char *path)
 {
+    if (mp_out_nc_of_path(r, path)) { int ok = nc_truncate(r); if (ok) r->nc_removed = 1; return ok; }
     int w = mp_out_stream_of_path(r, path);
     if (!w || (!r->subdone[w] && !r->sub[w])) return -1;
     if (r->sub[w]) { fclose(r->sub[w]); r->sub[w] = NULL; }
@@ -227,7 +294,11 @@ int mp_buf_text_in(MpRun *r, int b)
     int isstr = d->p[3] != 0 || d->str;
     char *text = NULL; size_t n = 0;
     int w = mp_out_stream_of_path(r, path);
-    if (w && r->subdone[w]) { text = malloc(r->subdone_n[w] + 1); memcpy(text, r->subdone[w], r->subdone_n[w]); n = r->subdone_n[w]; }
+    if (!w && mp_out_nc_of_path(r, path)) {                     /* the NC file itself (ours: read back from the caller's FILE) */
+        text = nc_text(r, &n);
+        if (!text) { mp_rt_error(r, 0, "buffer %d: cannot read the NC file back (CPostMessages 0x2712)", b); return 0; }
+    }
+    else if (w && r->subdone[w]) { text = malloc(r->subdone_n[w] + 1); memcpy(text, r->subdone[w], r->subdone_n[w]); n = r->subdone_n[w]; }
     else if (w && r->sub[w]) {
         FILE *f = r->sub[w]; fflush(f); long e = ftell(f); rewind(f);
         text = malloc(e > 0 ? (size_t)e + 1 : 1); n = e > 0 ? fread(text, 1, (size_t)e, f) : 0; fseek(f, e, SEEK_SET);
@@ -480,6 +551,16 @@ static int select_string(MpRun *r, int target, int update_mode)
         if (oor) mp_rt_error(r, 0, "string select %s: selector %s = %g out of range", r->strs[target].name, r->vars[sv].name, d);
     }
     return sv;
+}
+
+/* updstr() (CPostFormulaSolver::SolveFormulaStringSelect @180091c80, op_updstr): CPostFstrsel::SelectString with update mode 0
+   (no global formula solved for the selector); SelectString returns 1 whenever the fstrsel has its strings, also out of range
+   (decomp l.86020-86040: the messages, then return 1) - mp_eval_fn.c h_select's hook (it was never defined: updstr selected nothing) */
+int mp_fstrsel_update(MpRun *r, int str)
+{
+    if (str < 0 || str >= r->nstrs || r->strs[str].sel < 0) return 0;
+    select_string(r, str, 0);
+    return 1;
 }
 
 static void out_string(MpRun *r, MpItem *it)

@@ -434,6 +434,7 @@ int xt_props(const uint8_t *x, size_t n, double sc, int kind, const int *nodes, 
     e.n = kind ? occt_xt_edge_props(x, n, sc, en, out, e2, sizeof e2) : occt_xt_face_props(x, n, sc, nodes, nn, out, e2, sizeof e2);
     snprintf(e.err, sizeof e.err, "%s", e2); snprintf(err, errn, "%s", e2);
     if (e.n > 0) { e.p.assign(*out, *out + 5 * (size_t)e.n); if (kind) e.en.assign(*en, *en + e.n); }
+    if (e.n <= 0 && ocs_xt_cancelled()) return e.n;                                      /* FUZZ-F8: cancelled, no verdict kept */
     std::lock_guard<std::mutex> l(xtp_mu); xtp.push_back(e); if (xtp.size() > 8) xtp.erase(xtp.begin());
     return e.n;
 }

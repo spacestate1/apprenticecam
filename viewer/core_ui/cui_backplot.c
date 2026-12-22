@@ -24,6 +24,7 @@
 #include "paths.h"
 #include "core_ui.h"
 #include "opcodes.h"
+#include "lathe_axis.h"
 
 /* optree_text.inc's helpers (the op's own tool data): a stored op's record short, the op made here with that index */
 static int otx_s16(const Op *o, int off) { return o->raw && off + 2 <= (int)o->raw_n ? (int16_t)(o->raw[off] | o->raw[off + 1] << 8) : 0; }
@@ -114,6 +115,7 @@ void bp_keys(int key) {                              /* VCR accelerators (FUN_66
    drawn. Spin (bp_spin_tool): 360 deg per second of wall-clock time about the tool axis; the sign comes from tool
    entity +0xa8 (NOT DECODED here: not negated). */
 void bp_sync_tool(void) {                            /* tool drawn at the position when display flag 7 (tool) or 8 (holder) */
+    scene_tool_sim = 0;                                 /* (Backplot's tool: the main view's, scene.h) */
     if (!bp_on) { bp_tool_on = 0; return; }
     static const double ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; int tf = bpl.n ? bpl.m[bpl.pos].frame : 0;
     memcpy(bp_tool_m, tf > 0 && tf < bpl.nfr ? bpl.fr[tf].m : ident, sizeof bp_tool_m);   /* the tool is turned by the plane's matrix (FUN_66d78a00, backplot.md 16) */
@@ -569,11 +571,33 @@ const BpCtl *bp_det_page(void) {
     return m->kind == NCM_RAPID ? BP_PG4000 : m->kind == NCM_LINE || m->kind == NCM_DRILL ? BP_PG4001 : m->kind == NCM_CW || m->kind == NCM_CCW ? BP_PG4002 : NULL;
 }
 static BpInfo bp_inf;
-/* the machine definition inputs of the rapid time (13.6): their location in the part's machine record is NOT DECODED */
-static const BpMachine bp_machine = { 0 };
+/* the machine definition inputs of the rapid time (13.6): per operation its machine group's machine (op +0x554; an op made here:
+   the group it is shown under) and axis combination (op +0x11bc; made here: AxisCombinationFromID's fallback, the first one), the
+   control's first short of nc_path_linear_ctrl (GetLinear, GetLinearMT when CCNCMachine::Type() == 2: ctl_prm.linear0) */
+static BpMachine bp_machine; static BpRate *bp_rates; static int bp_nrates;
+char bp_rate_why[200];                                  /* why the rapid time is not shown (tests, the status) */
+void bp_machine_fill(int metric) {
+    free(bp_rates); bp_rates = calloc((size_t)F.nops + 1, sizeof *bp_rates); bp_nrates = bp_rates ? F.nops : 0; bp_rate_why[0] = 0;
+    for (int i = 0; i < bp_nrates; i++) {
+        const uint8_t *raw = F.ops[i].raw; int32_t grp, combo = -1; int type = 0; char why[200] = "";
+        if (raw && F.ops[i].raw_n >= 0x68 + 0x11bc + 4) { memcpy(&grp, raw + 0x68 + 0x554, 4); memcpy(&combo, raw + 0x68 + 0x11bc, 4); }
+        else grp = la_machine_group_of(&F, cui_mg_op_group(i));
+        BpRate *r = &bp_rates[i];
+        if (!la_rapid_rates(&F, grp, combo, metric, r->feed, &type, why, sizeof why)) { if (!bp_rate_why[0]) snprintf(bp_rate_why, sizeof bp_rate_why, "operation %d: %s", i + 1, why); continue; }
+        if (!F.ctl_prm.ok) { if (!bp_rate_why[0]) snprintf(bp_rate_why, sizeof bp_rate_why, "the part has no control definition page 9 (nc_path_linear_ctrl)"); continue; }
+        r->ctrl0 = F.ctl_prm.linear0[type == 2]; r->known = 1;
+    }
+    bp_machine.op = bp_rates; bp_machine.nop = bp_nrates; bp_machine.tol = bp_opt.tol;
+    /* avg_tool_change (mccore ?avg_tool_change@@3NA, .data RVA 0x142bb28): past the section's raw data, so a zero-filled BSS double. Nothing
+       in the install writes it: mccore's only RIP references are the two reads in FUN_18038f370 (0x18038f3c5, 0x18038f3df), and of the
+       DLLs that import it (backplotbnci, mcpost, cimcoedit_v9) backplotbnci FUN_67dbb350 and mcpost (0x180006688) only read it
+       (formats/backplot.md 13.6). So Mastercam 2017 adds 0 per tool change */
+    bp_machine.tc_known = 1; bp_machine.avg_tool_change = 0;
+}
 /* the Info tab's sums (computed on demand when shown); returns 1 when the cycle time statics are hidden (total exactly 0, or
    the feed time is invalid) */
 int bp_info_refresh(void) {
+    bp_machine_fill(mcam_is_metric(&F) != 0);
     bp_info(&bpl, &bp_inf); bp_info_rapid(&bpl, &bp_machine, &bp_inf);
     double tot = bp_inf.feed_time_s + bp_inf.rapid_time_s;
     return !isfinite(bp_inf.feed_time_s) || tot == 0;    /* total exactly 0 (NaN feed -> 0): the cycle time statics are hidden */
@@ -613,6 +637,7 @@ void bp_dump(void) {
     const BpCtl *pg = bp_tab == 0 ? bp_det_page() : BP_PG4006; int hide = bp_tab == 1 ? bp_info_refresh() : 0;
     if (pg) { printf("      bppage %s:", bp_tab ? "Info" : "Details");
         for (const BpCtl *c = pg; c->t; c++) if (c->id && !c->s && !bp_page_hidden(c->id, hide)) { const char *v = bp_tab ? bp_info_val(c->id, b) : bp_det_val(c->id, b); printf(" %d=%s", c->id, v); }
+        if (bp_tab == 1 && !bp_inf.have_rapid_time) printf(" (no rapid time: %s)", bp_rate_why[0] ? bp_rate_why : "a tool change time is not known");
         printf("\n"); }
 }
 /* script steps (as mcamui run_script): bp, bpstep:MODE,COUNT, bptool, bpplay, bpopt, bptog:BYTE, bptab:N, bph:H, bpset:KEY=V,

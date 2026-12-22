@@ -5,6 +5,186 @@ When an item is done, mark it done here (with the commit) and record it in the d
 
 **Where we are now: `status_2026-12-16.md`.**
 
+## 2026-12-22: session wind-down - where each line of work stops (all merged into master 021fe5f3; rg_m108 clean)
+- Posting: next is post-lnci-31's list in formats/post_gaps.md 6.1 ("post-lnci-31" paragraph): DPM sort with bolt / grid points
+  (FUN_18006dab0, answer (b): as Mastercam), depth filter / Add / Delete writers, Rough Z noise, breaks() with a user postblock,
+  `vb = 1e3 + 2`, ApplyControlDefaultTypeValue / SetNciArrayEnum, the lathe home DLL harness; bug: cam_fileop.c reads a bolt /
+  grid point's +0x98 as world (it is the view frame).
+- Thread Mill video: formats/threadmill_video_compare.md 8 (TMUI-6a o-word subs blocked on nci_write.c drill_section using
+  tp_get_all for Subprograms / 0x17 ops; point values lost in cam_op_from_file; not-started list there). TMUI-6c: check with a real
+  Mastercam open + save whether the open-time NC name rewrite (FUN_1802a8ce0) is saved into untouched ops (ours: not saved).
+- ModuleWorks DataModel 3: formats/mw_engine.md 10.bn (slice 2 cuts next, then GetMesh / Render, cylinder / revolved fills,
+  turning, the DM1/DM3 choice FUN_180030940).
+- UI fuzz: formats/ui_fuzz.md (campaigns FOCUS=toolpaths / opdlg / toolmgr / none, EXIT=N, ASan toolpaths not run; scripts in
+  the session scratch fuzz5). Open: INTERRUPT_INLINE reader 0x18016ce20 (wireframe sketch commands end a pick as decoded now).
+  The user's live config has no ui/ft_inline.tsv until tools/setup_from_install.py is rerun (the gate is then off: as before).
+- Flaky: bad_input_test ".step files 0..9 together HANG" under full-run load (rg_m108); passes alone in 24 s (rg_m108b).
+
+## 2026-12-19: planes suite traced (formats/planes_suite_trace.md; branch planes-suite, NOT merged)
+- [x] 40/43 -> 2/43: 21 explained causes blessed; the chain depth now follows the chain's direction (chain_endpoint, R1); saved parts
+  byte-reproducible under MCAMUI_TEST_TIME (tool GUIDs, XT DATE: E1).
+- [x] R2 (done 2026-12-19, post-full-7 0a43320b, PL-1 (a)): ops in a Tplane other than Top lose their arc records (cam2d.c drops the tags after the plane mapping; the session post
+  refits, the NCI writer writes chords). Mastercam keeps the arcs (NS-3). Then re-bless planes pl_view_arc_right / pl_bottom_save_reopen
+  NC (the latter's golden already holds the expected program). Question PL-1.
+
+
+## 2026-12-21: threadmill-video - thread milling tutorial QbnapVCwDZ8 (Mastercam Mill 2017, inch; formats/threadmill_video_compare.md; branch threadmill-video, NOT merged; comparison only)
+- [x] Cut Parameters 1422 caption Climb / Conventional (FUN_180192d70 / FUN_180192c50, strings 0xa51 / 0xa52) - threadmill-ui (section 5 of the doc).
+- [x] New tool from the op's Tool page (Define Tool > Finish) selected in the op (AddNewTool) - threadmill-ui.
+- [x] Teeth / pitch from a thread-mill tool: init_op_tool_info (new op) and the Cut page's UWM_TOOL_CHANGED FUN_1801928d0 (pick); the uncited
+  pitch line removed - threadmill-ui. Open: whether the Cut page is mapped before it is shown (the video's 2nd op).
+- [x] Thread Mill page pictures 2824 / 2969 / 2825 - threadmill-ui; the ours "0 points defined!" line removed.
+- [x] Drill Point Selection: Sorting for every point op (TMUI-1: the method in the op's own field, Thread Mill = bytes 2-3 of the
+  allowance 0x1268), collapsed 277 / expanded 2300, Last, the manual button bitmap - threadmill-ui2. "Enter new NC name" decoded
+  (PromptNewNciPath, config 22012 / 22013), not ported: question TMUI-2. Op dialog reals "%.6g" vs MCReal "%.*f": question TMUI-3.
+- [x] TMUI-3 op page reals as make_mcreal_str (6 places; 3 on 3299 / 3301; Tool page) - threadmill-ui3. TMUI-1 (b) decoded: the Cut page exists
+  only once shown (ActiveNewPage), ours already. Drill Point Selection Entities / Window Points - threadmill-ui3.
+- [x] TMUI-4 (threadmill-ui4): Linking "Top of thread" minimum = Thread depth (UIEditReal::Validate / InvalidRealField tip); point ops'
+  Toolpath Type page 2800 (type list, picture, counts, type switch = ChangeOperationType; drawn icons / pictures with no pack).
+  Left on it: Point as the new type, a stored op's type change (its save), the Select / Remove buttons (tp_pt_mgr modes 0 / 2 / 0x10).
+- [x] TMUI-5 (threadmill-ui5): Toolpath Type page Select / Remove (tp_pt_mgr 0 / 2 / 0x10, run_tp_pt_bar / run_tp_pt_delete_bar),
+  switch to Point, a stored op's type change; Drill Point Manager for Circle Mill / Helix Bore / Thread Mill; Drill Point Selection
+  Automatic / Edit... / Change at point / Subprograms... (dialog + records), Last kind 1 only; "Enter new NC name" + InitFileName(2)
+  naming rules (TMUI-2); Multi Passes tree disabled state (FUN_180194820), QV Tool Length, disabled picture (AfxDrawGrayBitmap);
+  Backplot part colour decoded as not existing (one tool colour; the orange = Quick verify).
+- [x] TMUI-6 (threadmill-ui6, threadmill_video_compare.md 7): per-point jump / feed / dwell in the drill toolpath + LinuxCNC post (cam_drill_steps =
+  bnci_drill); Subprograms references saved as Mastercam + set_subpgm_status + toolpath over the referenced points; stored NCI names rebased
+  to the group's folder (FUN_1802a8ce0), IncrementFileName, Manual Entry named at start; QV Axis Combination row; Apply bitmap module = uictrls.
+- [x] TMUI-7 (threadmill-ui7, threadmill_video_compare.md 8): int-m66 merged (kind 0x17 both models); TMUI-6b ported on the LinuxCNC post (a
+  point's manual entry as comment before / after, Stop as M0 on a further point's block, coolant M9 / M8 / M7 on the next rapid / feed block;
+  a further point's dwell not written, TMUI-7b); a Subprograms op saved (its 0x17 records are its items); the rebased NC names saved (withdrawn by ship-fix: TMUI-6c).
+- [ ] TMUI-6c: does Mastercam's save write the names FUN_1802a8ce0 rewrote at open (SetOperation(op, 0, 1)) into untouched stored ops?
+  Check with a Mastercam open + save of an X9 part from another machine (peloader or the user's Mastercam); ours keeps the stored bytes.
+- [ ] TMUI-6 open: nci_write.c drill_section's point list for a Subprograms / 0x17 op must be tp_get_all's expansion (posting agent's file;
+  "drill: no points" / "the referenced section's records do not follow these points") - then TMUI-6a (LinuxCNC o-word subs, mirroring
+  Mastercam's 1018 / 1019 order; still refused); TMUI-7a (M0 kept) / TMUI-7b (no P on further points) decided; still refused on LinuxCNC: 1006 / 1007 / 1026 manual entry, canned text, parentheses; cam_op_from_file
+  does not load a stored op's points' own values (TP +0x150..+0x2c6: cam_cli fileop / nciw-replace drop them); set_subpgm_status's regenerate
+  of the referenced ops (ours leaves them dirty); Coolant / Canned Text buttons of "Drill change at point"; NC naming: mode 1 (default machine
+  definition Comment), mill-turn (+0x250), ProdBits & 0x10, the rebase message box 5028 / 5253 / 5217, the NC folder at post (NCPrefix), prompt
+  hooks for Auto Drill / Start Hole / FBM ops / lathe / Probe; Axis Combination page 6569 (decoded; SetOp*FromAxisCombo NOT DECODED);
+  FUN_1801879e0 (decoded, not ported); tool profile import from level / file; Backplot Quick verify (decoded, backplot.md 13.5: port the band).
+- [x] TMUI-5 (threadmill-ui5-twiz, toolmanager_ui.md 2.5b): preview scale bar + backdrop, RenderImportedToolInWizard kept, custom tool
+  profiles stored (.tooldb / part archive / project), drawn, imported from .dxf, saved to a level.
+- [ ] TMUI-6 tool profiles (toolmanager_ui.md 2.5c): tlcore gaps checked against tlcore.dll (bottom connector ported); save-to-level = hidden
+  level (as ours) + 300-char name; Import from level and Mastercam file import decoded, not ported; STEP import decoded (silhouette kernel +
+  STEP reader needed); DXF: layer names exact "CUT" / "NOCUT" case-insensitive, entity / unit / error-code rules decoded, the mcce.dll union
+  (MCCECalcPockUnion) + ~7 helpers NOT DECODED, so ours still takes entities directly; row colours after a sort; delete_tool leaves
+  TlProfileData rows; a wizard-made new tool is not written into an exported .mcam (0 new tools: existing limit).
+- [x] Verify position bar coloured per operation (GrayOutColorProgressBar / UpdateOperationSlider; vf_bar, SimColorBar; scene sim_posbar).
+- [x] **Backplot/Verify Options** ported 2026-12-18 (branch video-c2Yh-b, SIM-OPT1; formats/simulator.md 15). Left: the margins of source 2
+  (FUN_180031bc0 overwrites them from 0x180060690, its writers NOT DECODED), how mcverify turns fixture levels into meshes (FUN_18003f070's
+  virtual call; ours: the surfaces / solids / meshes on the levels), FixtureVisAlpha 0.5 (opaque here), the stock WCS of Scan toolpath(s) when
+  the WCS is not Top, Mastercam's own stock model result (ours cuts its sources), a part written by Mastercam with a FixtureEnt to check the record,
+  the fixture selection's highlight. Check against fixture (SIM-FIX1): ModuleWorks' McamCollisionChecker NOT DECODED - nothing until it is.
+- [ ] Simulator Options window (options.baml): General (moves before / after, collision tolerance, check against fixture / workpiece,
+  engine, interpolation step, adaptive quality, auto start) and Graphics. Decodable (baml + resx), not ported.
+- [ ] Rapid / Total Time in the Simulator's Move List: ToolpathInfo.cs adds length / EnrichedMove::GetFeedRate - native mwsimstreammanager code,
+  NOT DECODED (Backplot's Info shows them since 2026-12-18, SIM-TIME1: simulator.md 15.6).
+- [ ] Workpiece / Tool Components / Initial Stock visibility (greyed): the workpiece entity list MachSim sends is NOT DECODED.
+- [ ] Move List categories "Move Info / Toolpath Info / Verbose" (PropertyGrid categories in the video) - ours is a flat table.
+## 2026-12-18: video-1yGH - basic drawing tutorial (Mastercam Design 2017, inch; formats/drawing_video_compare.md; branch video-1yGH, NOT merged)
+- [x] Bolt Circle: the Arcs field is the hole DIAMETER (combo 0x2e5 = holeRadius x 2, FUN_1800637a0 / OnInitDialog FUN_180063460); master
+  showed the radius.
+- [x] Bolt Circle: Full Circle sync (FUN_1800650d0): angle = 360 / n with the number radio, n = ceil(360 / angle) with the angle radio
+  (the two untexted radios 0x2828 / 0x2829, reset to the number radio at every start), Points and Arcs both off -> Arcs on.
+- [x] Bolt Circle prompt: none after the base point pick, "Select position of base point" again after Apply (OnBoltCircle get_event
+  sets its prompt to "" after every event; Apply reloads 5844).
+- [x] Level Manager: double-click on a row's Number cell makes that level main (FUN_180248f50 -> FUN_180479c20).
+- [x] A new part lists level 1 visible (init_db -> LevelData::resetLevels setLevel(1, 1, 1)); master showed it unchecked until an
+  entity was stored.
+- Test: tools/tests/vid_drawing_check.sh (regress_par.sh).
+- [x] Point Position: Thread Point / Cut Point modes = point styles 7 / 8 (PP-1, video-1yGH-b; formats/wireframe.md Points, glyphs
+  decomp/mastercam_point_thread_cut.c). Test: tools/tests/bolt_pp_check.sh 8.
+- [ ] Thread / cut points in lathe ops (chain bit 0x10, chaining config 6010, change_thrd_cut FUN_18021ed20) NOT DECODED.
+- [x] Bolt Circle as Mastercam's floating dialog 10266 (BC-1, video-1yGH-b): Rotary Axis group, removal lists, Reverse, the combos'
+  typed values, BoltCircleParams.prm (config folder). Test: tools/tests/bolt_pp_check.sh.
+- [x] Bolt Circle leftovers (BC-3, video-1yGH-c): OK / Apply / Help bitmaps, field colour config 5050, expressions (Evaluate DDX +
+  clue), recent lists (saveRecentCombo: kept only when the Sketcher History key exists), 0x8000 rebuild codes (status_poll), the
+  outside end drops. formats/wireframe.md Bolt Circle. Test: tools/tests/bolt_pp_check.sh 9-12.
+- [ ] Bolt Circle NOT DECODED: the Cplane when not Rotary.
+- [x] UI-1b (video-1yGH-d): MCDialog / MCVertDialog / MCPropertySheet::OnInitDialog's place = the managers' first bar's top-left
+  (formats/ui.md "Where floating dialogs open"): Bolt Circle, Chaining (+ its kept rect), Chain Manager + Start point, Plane
+  Selection (first time), Toolpath parameters, Tool filter, Edit Common Parameters, Assembly Has Changed. Test bolt_pp_check.sh 13.
+- [x] UI-1b (video-1yGH-e): every other floating dialog checked (RTTI + OnInitDialog slot, formats/ui.md "Where floating dialogs
+  open"); +0x7e0 = CMainFrame's CSplitter window around the graphics view (confirmed).
+- [ ] UI-1b leftovers, class not confirmed (right-hand edge, UI-1): Stock Model (RunStockModelDialog's class), Screen Grid (Config
+  page 1589), probe dialogs (mcprobe / Renishaw DLLs not in Ghidra), WPF Tool wizard / Coolant (their WindowStartupLocation).
+- [x] Thread / Cut Points (PP-2): Wire EDM only (GetProdEnableBits 0x10 = machine type 5), mclathe imports none of it - nothing to port
+  for Lathe; formats/wireframe.md Points.
+- [ ] Planes manager: the fields under the list (Work offset, Color, X / Y / Z origin, Comment) NOT DECODED.
+## 2026-12-18: video-c2Yh - simulation tutorial c2Yh0e5WCF8 (Mastercam Mill 2017, inch; formats/sim_video_compare.md; branch video-c2Yh, NOT merged)
+- [x] Verify position bar coloured per operation (GrayOutColorProgressBar / UpdateOperationSlider; vf_bar, SimColorBar; scene sim_posbar).
+- [x] **Backplot/Verify Options** ported 2026-12-18 (branch video-c2Yh-b, SIM-OPT1; formats/simulator.md 15). Left: the margins of source 2
+  (FUN_180031bc0 overwrites them from 0x180060690, its writers NOT DECODED), the stock WCS of Scan toolpath(s) when the WCS is not Top,
+  Mastercam's own stock model result (ours cuts its sources; SIM-SM1: kept with the amber note), the fixture selection's highlight. Check against
+  fixture (SIM-FIX1): ModuleWorks' McamCollisionChecker NOT DECODED - nothing until it is.
+- [x] Round 3 (branch video-c2Yh-c, 2026-12-19; simulator.md 15.3 / 15.4 / 15.6): SIM-FIX2 FixtureEnt writing switched off (`FIX_WRITE 0`);
+  SIM-FIX3 the levels -> meshes rule decoded (machsim FUN_180832d30: mask 0x110100, not blanked, level in the list, no Boolean tool solid) and
+  followed; fixtures three-state (CV_SHOW opaque = the default, CV_TRANSPARENT at FixtureVisAlpha 0.5); the cylinder's facet count decoded
+  (FUN_1803bcf30 at the STL mesh tolerance); SIM-TIME2 Move List Rapid / Total Time = length / RapidFeedrate(op) (mcverify +0x860 -> sim +0x58).
+- [ ] **Switch FixtureEnt writing back on** (`mcam_saveops.c FIX_WRITE`) once the user sends a part saved by Mastercam with fixtures and the record
+  checks out against it (SIM-FIX2).
+- [x] Fixture tessellation (SIM-MESH1, video-c2Yh-d; simulator.md 15.4): FUN_180831560 decoded - surfaces = generate_surf_triangles
+  (make_surf_polygons) at the workpiece tolerance (ported: plm_mesh), meshes = their own triangles (copyPmeshToStlFile), solids = wr_stl ->
+  sld_to_stl (Parasolid PK_TOPOL_render_facet). Blanked solids skipped (SOLID_ID sel +0x04).
+- [ ] Fixture solids: Parasolid's facetting (sld_to_stl) is not portable - ours keeps the display's facets (amber note per solid). Surfaces of
+  a kind other than NURBS / trimmed-on-NURBS: make_surf_polygons for them is NOT PORTED (plm_mesh) - display facets, counted in the note.
+- [ ] Simulator Options window (options.baml): General (moves before / after, collision tolerance, check against fixture / workpiece,
+  engine, interpolation step, adaptive quality, auto start) and Graphics. Decodable (baml + resx), not ported.
+- [x] Rapid / Total Time in the Simulator's Move List (SIM-TIME2, video-c2Yh-c): GetFeedRate = mwCNCMove +0x30 = RapidFeedrate(op) for rapids
+  (simulator.md 15.6). Left: an axis stored as an archive leaves them blank.
+- [x] The Simulator's three-state boxes Tool / Stock / Initial Stock (SIM-VIS1, video-c2Yh-d): on / translucent / off with their alphas; Initial
+  Stock drawn (Goldenrod). Workpiece: three-state but greyed (IsWorkpieceSet: the workpiece entities MachSim sends are NOT DECODED).
+- [x] Workpiece (SIM-WP1, video-c2Yh-f; simulator.md 8 "The Workpiece"): the Verify session's AddWorkpiece decoded (BVNet slot 122
+  FUN_1801efb40) and ported (vf_wp_build): box live, drawn, the Compare target.
+- [ ] Workpiece in a turning session (FUN_18017cd30's spindle split) and the dump mode's STL (+0x4f0): not ported.
+- [x] Blanked part solids hidden in the main view (round 5, video-c2Yh-e): draw_ent's UnBlanking gate (drawent.c l.52-54); draw, highlight,
+  picks, hidden-point test. Left: Blank / Unblank of solids themselves (cui_delhome.c blank_type has no solid).
+- [ ] Move List categories "Move Info / Toolpath Info / Verbose" (PropertyGrid categories in the video) - ours is a flat table.
+
+## 2026-12-18: video-7V3VMkKbsn8 - chamfer / deburring tutorial (Mastercam 2020, inch; formats/chamfer_video_compare.md; branch video-7V3VMkKbsn8, NOT merged)
+- [x] External corner break radius (0x1468) did nothing whenever the contour offset port ran: ctoff_port now breaks the chain entities first
+  (two ccomp_pock_from_ctour offsets, FUN_180051990 l.56099-56113). Scene rt_cbrk_out (outside cut, b 3: corners R8). c09b6db2.
+- [x] 2D chamfer page 2996: the tool picture 1793 (FUN_180156db0: 0x6546 / 0x6548 / 0x6547). c09b6db2.
+- [x] BUG (ours): Verify refused ops whose tool number is >= 256 ("its tool has no usable definition"; cui_verify.c vf_tl[256] by tool
+  number; cam_cli vsim had the same table and skipped those tools). Now a sorted table by tool number (vf_tl_at) / by tool index in
+  cam_cli. Misc scenes verify_t319 / verify_t319_as_t1: T319 from the shared inch library verifies, 0.41 in3 removed as with T1.
+  Audited: Backplot, the stock model and the lathe Verify keep no table by tool number (the renumber dialog's [256] tables are by tool
+  index, F.tools holds at most 256 tools).
+- [x] Solid chaining pick order: psHit +0x28 = |edge point - the ray's start at 10000 m in front of the view| sorted ascending
+  (ps_select decomp/mcgeomsld_snap.c l.144-145 / 291-297 / 365-371, sld_select l.1838-1873); ours sorted by the view depth only, so
+  the two edges of a 45 degree chamfer seen in the isometric view tied and the upper one won by its index. cui_snap.c SHit.key / kback
+  (From back: the start behind the view). Chain scenes sc_chamfer_lower_edge / sc_chamfer_upper_edge.
+- [x] get_chain_depth_op (mccore 0x18089eb70, decomp/mccore_chain_depth_op.c): after the chaining of Contour / Facing / Pocket / Slot /
+  2D HST / Blend an ABSOLUTE depth becomes the chain's Z and an absolute top of stock is raised to calc_top_of_stock (no stock: the
+  chain's Z). Ours kept the record's absolute depth: cui_ops.c hf_gcdo. Op scene gcdo_abs_depth. (2020's "-0.02 Absolute" = its
+  defaults op has an absolute depth; 2017's inch defaults op has 0 incremental - version.)
+- [x] Chain Manager: Rechain all and Reverse chain on solid chains work as in the video (the op dirty, regenerated from the other end).
+- [x] (video-7V3-b) Toolpaths dirty after a NEW solid op (the tutorial's chamfer at 1:31): the new op is added by FUN_180262b50 ->
+  FUN_180267170 (decomp/sld_regen/regen_rename.c l.1102-1222) at FUN_180268fd0's index - before the trailing toolpath ops (SldToolPOp,
+  one per solid chain) when config 8000 sldAddBeforeToolp is set (default 1, mcgeomsld .data 0x1803baa63; the user's config: y) - and
+  every active toolpath op after it is regenerated (FUN_18028f030 -> list_op_check_ent): every op using that solid goes dirty, the ops on
+  other solids do not. cui_dirty.c dirty_after_new_sld_op (bodies made here, from feats_commit) / cui_pedit.c pe_new_regen (part solids).
+  Solid scenes newfeat_dirty_8000y / _8000n. Open: a part solid's new op is still appended after its toolpath ops in the saved history
+  (FUN_180267170's insert + FUN_1802654e0's renumbering of the later ops' records NOT PORTED); no test part with a stored SldToolPOp
+  whose solid rebuilds here (buckle-v8 solids 7 / 11: the replayed XT does not read back).
+- [x] (video-7V3-b) Chain Manager Start point (20) on a wire chain: move_chain_start's mover CChainStPt (mccoreres 1072) decoded and
+  ported (formats/chain_manager.md 3.1 "20 Start point"; cui_chainmgr.c, Qt chainmgrdlg.cpp ChainStPtDlg; op scenes csp_closed /
+  csp_open / csp_open_dyn / csp_solid_grey). Solid chains: the item is greyed (kind-2 item); a solid loop's Start point
+  (sld_move_loop_start) NOT PORTED. Open: Move dynamic measures the parameter in XY (as the Chaining dialog's Dynamic), a chain's
+  kind-0x1a first record (MIN = 1) does not exist here, AfxSuspendWindow shown as a disabled dialog.
+- [ ] Not tried: Backplot stepping (6:23).
+- Checks round 2: postreg 0/16, chamfer_formula ALL PASS, sess_post 0/10, save_reopen 0/52, verify_test / lathe_verify_test / stockmodel
+  / stockmodel_ui OK, op / chain / misc / solid / wf / planes only baseline differences after blessing the get_chain_depth_op top-of-stock
+  changes (chamfer_video_compare.md "Checks (round 2)").
+- Differs by version (no action): Optimize cutter comp in control unchecked in 2020 (the 2017 inch defaults op has it on); the 2020
+  chamfer page's Top / Bottom offset radios (2017: Tip offset); the corner fields greyed for 2D chamfer on master - fixed on int-m66
+  (ctour-off-stock 9c3e4167); this branch cherry-picks cleanly onto int-m66.
+- Checks (c09b6db2): postreg 0/16 (master tree and int-m66 + c09b6db2), chamfer_formula_test ALL PASS (both), contour_off_stock_test
+  ALL PASS (int-m66 + c09b6db2), sess_post 0/10, save_reopen 0/52, op 8/1196: area_tool_recalc .nc / .txt (as rg_m69) and six 2D chamfer
+  dialog dumps (dlg_comp_off, gen_chamfer, rt_comp_chamfer{,_opt,_wear}, rt_taper_chamfer: only the new "pic 1793" line, re-blessed);
+  new scene rt_cbrk_out blessed (BLESS=name).
+
 
 ## 2026-12-17: tool-edit-fix - Edit tool from an op's Tool page, Regen Solid on part solids (branch tool-edit-fix, NOT merged)
 - [x] Edit tool... (menu 1247) / Tool Manager Edit tool: dialog 10293 when more than one op uses the tool (AssemblyChangedProcessor FUN_180a449c0),
@@ -5339,3 +5519,215 @@ wo_plane / nc, post_toggle, mp_tplane_rel PASS, xformop_test 40348 / 40352 (as b
 - Parts saved here give every ordinary solid's records the same ids (cui_sldsave.c body_base 0; Mastercam's are addresses): worked around when a solid becomes a tool (sld_opsblock_shift).
 - sld_names_test was in no suite list, so its golden went stale from 2026-12-04 (71782273 made more faces match): in regress_par.sh now.
 - No thread-sanitizer run of the solid meshing threads (the safety argument is in occt_mesh.cpp's comments).
+
+## 2026-12-19: ModuleWorks engine (SIM-MW1, branch mw-engine; formats/mw_engine.md)
+- DONE (mw-engine-2): grid init, cube / box-mesh fill, volume decoded and ported (viewer/mw_field.c; mw_field_oracle.sh 7/7 identical); --mwv NAILS / BOXMESH / STL.
+- DONE (mw-engine-3): flat end mill linear cut, all kernels and both views (viewer/mw_cut.c; mw_cut_oracle.sh 23/23 nail-identical); verify.c hook behind MCAM_MW_ENGINE=1 (mw_engine.md 10).
+- DONE (mw-engine-4): Mastercam's Verify precision (KinematicTree.UpdatePrecision, mw_precision; index 5 / factor 1 defaults); ball end mill linear cut, both views (mw_cut.c MW_BALL; mw_cut_oracle.sh 42/42 incl. after the end stamp); hook takes ball tools (profile test ours).
+- Bull (mwvSolidTorusIntersector @180a99848): map in mw_engine.md 10.y (variant @1804e0540 -> ebdb0 / e5400 / e13b0, stamp @1804f1a60, 0x18-byte masks); decode + port next, same oracle cases.
+- DONE (mw-engine-5): the Simulator's tool conversion (machsim @1808357b0 by tool type; mw_engine.md 10.z): VfTool.mw_kind replaces the profile test.
+- mw_field_volume vs the engine's "current" (about 0.003 % on some stocks with identical nails): probably the change listener (+0x60) accumulating; not on the Verify path.
+- PrecisionIndex 10 (adaptive, PrecisionAdjustmentFactor, DataModel 3): not handled (taken as 5).
+- DONE (mw-engine-6): the Verify window's Precision slider (MainWindowViewModel.PrecisionIndex + ConfirmSimulationReset; mw_engine.md 10.z).
+- Tool parts (MW-7, mw-engine-6): Mastercam's per-part behaviour (GetToolbehaviour, slot 141) and machsim's shaft / holder construction decoded (mw_engine.md 10.aa); next: oracle TOOL with parts, the sweepers (mwvToolPartContourToSISweepers @180a9d848), port, then the hook for np > 0.
+- The "Cut" part settings (TurningFluteCut / ShaftCut / ArborCut / HolderCut, Lathe*Cut; all default true): no UI here yet.
+- DONE (mw-engine-5): MW is Verify's default (MCAM_MW_ENGINE=0 = off); but moves with a tool part stamp (np > 0) still go to our engine, which in practice is most app tools (decision asked).
+- DONE (mw-engine-5): arcs for flat + ball (CircularSweepCut linearised as the engine does, mw_cyl_arc; mw_engine.md 10.w; mw_cut_oracle.sh 78/78).
+- Arc ArcData source (mwHelixMoveCreator: normal / sweep sign / CW flag +72): the hook's convention is ours (+n of the plane, signed sweep). Not found in the managed code (mwubvsproxy / mwsimstreammanager only copy or deserialise ArcData); it is filled natively in machsim's move stream (mwPostedTPCreator vtable @180cbcc18: its slots are not functions in the ghidra_machsim analysis). The oracle gives the same nails for sweep -a about +n and +a about -n, so the choice does not change the cut.
+- DONE (mw-engine-7): trace snap @180329060 for linear moves (mw_engine.md 10.ab). Open: whether the arc chords go through it too.
+- Tool parts (mw-engine-7): oracle TOOLS / BEHAV / CUTSIMLOG; the shaft = OneSide intersector with a cone sweeper (mwvConeSweeper @180a9b9e0) — port next; then the holder (mwHolderDefinition profile: @180372da0 contour @1803c3f50) in the oracle; moves whose parts stay above the stock already go through the port.
+  2026-12-20 (mw-engine-12): the shrink of a collision-checked part = its element's collision tolerance (shaft: slot 103/104);
+  Mastercam's UpdateParameters sets CollisionTolerance 0.006 (flute / shaft / arbor) and HolderCollisionTolerance 0. The cone
+  sweeper's structure is mapped (mw_engine.md 10.ae); the port is not started. Open: are the 0.006 / 0 scaled for inch parts?
+- DONE (mw-engine-12): ShowEdges lines (mw_mesh.c; mw_mesh_oracle compares the line groups) and the Verify ribbon's Show Edges.
+- DONE (mw-engine-13): collision tolerances by units (CreateDefaults: 0.006 in = 0.1524 mm, holder 0; vf_set.coll_tol), MeshQuality
+  (only a resend on change; mw_mesh_oracle 38/38), the edge lines drawn as SimStreamAbstractRenderer does (polygon offset 1, 1 on the
+  faces, glLineWidth(LineWidthScale)); the shaft cone's call map + tools/tests/mw_cone_cases (mw_engine.md 10.af). Next: the cone port
+  (10.af handoff), then the shaft through the port in verify.c, the holder, the bull, the stock rasterizer.
+- DONE (mw-engine-14): the shaft cone for moves along X / Y, vertical moves and turns (viewer/mw_cone.c, oracle-only;
+  tools/tests/mw_cone_oracle.sh 24/28, diagonals / ramps TODO: the plane normals' rotation @1805ccdf0 / @18054d8f0); Mastercam's shaft
+  (GetCuttingDepth + 1e-7) is the flute's cylinder in the engine, so a shoulder that is not collision-checked no longer keeps a move
+  out of the port (mw_engine.md 10.ag). Next: the holder / arbor, the bull, the stock rasterizer.
+- DONE (mw-engine-15): the arbor Mastercam sends (machsim @18084a2f0 / @18084a820: shank type 0 a cylinder of ArborDiameter,
+  L − ShoulderLength high above the mill's length), tools of several elements in the port (mw_cut.c MwTool: element order
+  @18007f120, the whole-tool move filter @180053640 / @1802589d0), the chords' tolerance extent max(lx, ly) (@18011ae20 /
+  @18039be60); tools/tests/mw_arbor_oracle.sh 31/31; verify.c runs flute + shaft + arbor through the port, an unchecked straight
+  arbor no longer keeps a move out (mw_engine.md 10.ah). Second round: the history keeps the unsnapped move, the block clip,
+  the material test @1803ebad0 and slot 1's early exit ported (mw_arbor_oracle 40/40, mw_mesh 42/42); a negative arbor (no
+  true length), a shoulder diameter 0 and rapids whose shaft / arbor reach the stock go through our engine (not decoded). Next:
+  the holder (collision tolerance 0) + collision checking, arbors of cones (shank types 1 / 2), the bull, the stock rasterizer.
+- Move history (FUN_180269b60 from @1800ff580) and the upstream move filter (trace box vs stock, vertical retract): the nail's move word and Cut's result.
+- DONE (mw-engine-15): block grid (field +0x50: max @1802fc5f0, clip @1802f9c30 -> @1802f9310 in the four ported kernels, material test @1803ebad0 / @1802fb530, early exit @1805beff0 / @1805beea0); the other clip callers come with their kernels.
+- PARTLY (mw-engine-16): the holder (mw_engine.md 10.ai): oracle HOLDER (Mastercam's convertor + transform), mw_holder_cyls (cylinders,
+  removing material: tools/tests/mw_holder_oracle.sh 35 / 42). OPEN before verify.c may use it: the collision-checked element path
+  (@1800ff580 flags +0x92 / +0x93, FUN_18032ddd0, the nail callback; Mastercam's default holder is checked), the ASSOC 31 holder record
+  Mastercam sends (tp_holder entries: points or {d1, d2, h}?), holder cones, TPL > OAL (general intersectors), the inch VOLUME case.
+- PARTLY (mw-engine-19): the shaft / holder cone sweeper (mw_engine.md 10.al): constructor, side planes and the half rings decoded
+  (viewer/mw_cone.c; X / Y / diagonal moves in the plane, vertical moves; mw_cone_oracle 24 / 28). OPEN: the two bottom disks
+  (@180551fc0, @1804fe3d0, @1805c51b0) for cases_diag, the turn path @1805caae0 (still fitted), ramps (@1805c8ae0 path), cone arcs;
+  then cone holders / tapered arbors through the port in verify.c.
+- PARTLY (mw-engine-20): the cone's bottom disks (start, swept, turn, finish) and the turn path @1805caae0 decoded, the fitted turn
+  order gone (mw_engine.md 10.am; mw_cone_oracle 34 / 37, diagonal turns included). OPEN, in order: ramps (mwvSIConeSweepProjection
+  @1805c8ae0 / @1805c7650 and the three swept-cap surfaces @180551250 / @180551720 / @180550be0, dumped in work/mw/v_ramp.c), cone
+  arcs (sweeper not mapped), then cone holders / tapered arbors through the port (decision: only once turns, ramps and arcs are all
+  ported), then 10.ak's list.
+- DONE (mw-engine-21): the cone's ramps (@1805c8ae0 with @1805c7650 / @1805c8130 / @1805c8970 / @1805cba90 and the X / Y / diagonal
+  swept-circle writers @180520e60 / @180522250 / @18052b380), the checked shaft's shrunk cone (@180339130), the id switch
+  (@1804bc150) and arcs (the arcs' intersector's own cone sweeper): mw_cone_oracle 66 / 66 (mw_engine.md 10.an). OPEN, in order:
+  cone holders and tapered / reduced-neck arbors through the port in verify.c (an MwTool element backed by MwCone; inverted cones
+  @1805c66f0 not ported; tramming-rod's holder against mwverifier.dll), then 10.ak's list. Flagged: @18052b380's 4-wide normal
+  block not compared with the disassembly; the writers' scanner range clipped to the field (gdb: the move's box).
+- DONE (mw-engine-23): cone solids in their own OneSide intersectors with a sweeper list (one intersector per solid), holder cones and
+  tapered / reduced-neck arbors through the port in verify.c (inverted cones still ours), tramming-rod's holder = mwverifier.dll, the
+  chamfer mill (type 12, mwChamferMill @180377600) through the port, degenerate disks (mw_engine.md 10.ap; mw_chamfer_oracle 23/28).
+  buckle-v12: 3 moves left in our engine (a drill cycle + 2 retracts), BRACKET4: 121 (the type 24 thread mill). OPEN, in order
+  (MW-9 / MW-10): drill canned cycles; the PCR racks (stock from a solid / STL, drill first); the thread mill; the chamfer's flute <= h
+  split and the line chord tolerance of a checked chamfer element; a cutting cone's line after an arc (1-ulp normals); the CUT / ARC
+  rc of short arcs (buckle replay: 240 results differ, volume 5438.81885 vs 5438.81836); inverted cones; bull; rapids + collision;
+  Compare; 10.ak's rest. misc goldens verify_holder_miss / verify_stop_collision changed (the chamfer mill now through the port; not
+  blessed: see the mw-engine-23 report).
+- DONE (mw-engine-27): the border grid's epsilon (@18048b910, 1e-4 on the racks) and the face rasterizers' lane spacing dx'
+  (@1804fde70 / @1804fe680): both racks' nails and rc = mwverifier.dll (the 96 rack's edge nail and the side-plane residual); a
+  straight-shank end mill with a TaperLength value through the port (the racks' T5). Left (mw_engine.md 10.at): rapids whose shaft /
+  arbor / holder reach the stock (rapid mode's element set-up, the checked shaft's shrink: racks 18 / 16, tramming-rod 3, buckle 2,
+  BRACKET4 3); inverted cones (reversed-axis cone faces); the thread mill (machsim @18083ef80 / @18083dc20, BRACKET4 T8); buckle's
+  short-arc rc; old tools' pending moves on screen; chamfer short / x_deep_c / arbor_c; chip-break pecks (NCI 81 +0x50 / +0x60, needs
+  more than one nc_post.c line: asked); a stored op's peck 81; bull; Compare; 10.ak's rest.
+- DONE (mw-engine-28): rapids through the port (@1800809d0 / @1802b1d30 split, @1802b6ba0 rapid tolerance, shrunk collision parts,
+  rapidCollisionReportSuppressed); the engine's default collision tolerances 0.006 (x_deep_c / arbor_c pass); the chamfer's short flute;
+  chip-break pecks (cycle 2, from bee42612's NcMotion.peck2 / cb_retract); Render's stamping of pending moves found (not taken: ids
+  only). mw_rapid_oracle 24/24, mw_chamfer 28/28, mw_drill 22/24 (chipbreak known). Parts: only BRACKET4's thread mill (118) and the
+  96 rack's 2 T6 rapids are ours. Left (mw_engine.md 10.au): inverted cones; the thread mill (machsim @18083ef80 / @18083dc20);
+  short-arc rc / the chip-break's last rc; the general intersectors' shrink; a stored op's peck 81; .mcamui drill_peck2 /
+  drill_cb_retract (posting agent's PKEYS); bull; Compare; stock from solid / STL; 10.ak's rest.
+- DONE (mw-engine-29 / -30): inverted cones, the thread mill, settings slot 0x150 (the collision tolerance as @18083daa0's x), the
+  general factory's shrink of a one-cylinder element, Render's stamping on a full redraw, SmoothAnimation's stamping (buckle's
+  short-arc rc, chip-break). All six pcr-sorter / mine parts: 0 ours, volume, rc and every nail = DLL (mw_engine.md 10.aw). Left:
+  helix_c (a full-turn helix's trace end); a stored op's peck 81 (nc_post.c, posting agent); bull; Compare; stock from solid / STL;
+  the general factory's cones / steps; the other local/test-parts mill parts; 10.ak's rest.
+- DONE (mw-engine-31): the op's holder on a profile tool (thread-test 0 ours), tools tp_build refuses through the port (approx), the
+  ball peek crash (RASTER / HORIZONTAL), the stock from a mesh (@1805a7690 Rasterizer<2>: mw_stock_oracle 9/9; TUTORIAL 7 x2 and
+  Thread Milling 0 ours = DLL); every local mill part through Verify with reasons (mw_engine.md 10.ax). Left: bull (4 training
+  parts), center drill / tap (BLOCK, CONTROL HORN), X8 tools with ShoulderDiameter 0 (question), RESTMATERIAL outline, helix_c,
+  general factory cones / steps, Compare, peck 81, 10.ak's rest. The mesh stock is behind MCAM_MW_MESH_STOCK=1 (OUR faceting of a
+  solid / cylinder, not Parasolid's; the field's volume with empty nails): open question.
+- DONE (mw-engine-32): the bull end mill (mwvSolidTorusIntersector, checked / shrunk torus included; mw_bull_oracle 41/41); the four
+  bull parts (SWARF x2, CURVE 5 AXIS REVIEW, RASTER) 0 ours, replays = DLL (mw_engine.md 10.ay). Started: center drill / tap
+  (oracle TOOLCD / TOOLTAP; the center drill's profile not explained yet). Left: center drill / tap (BLOCK, CONTROL HORN), mesh stock
+  (STL on; Parasolid's faceting), X8 ShoulderDiameter 0 upgrade, RESTMATERIAL outline, helix_c, general factory cones / steps,
+  Compare, peck 81, 4/5-axis, 10.ak's rest.
+- DONE (mw-engine-33): center drill (mwCenterDrill @180378de0 / @180706e70) and tap (@18037d310, general intersectors, holder, the
+  walker's disk classifier @1805c43c0) through the port; STL stock as a mesh without the env; RESTMATERIAL (shank type 0 from the
+  fields); a stored op's peck 81 checked (55145850). BLOCK / CONTROL HORN / RESTMATERIAL 0 ours, replays = DLL (mw_engine.md 10.az).
+  Left: X8 ShoulderDiameter 0 (TlMgr v6 archive; question), helix_c, the tap's corner (radius type 1), the plunge/level id tie,
+  general factory cones / steps, Compare, 4/5-axis, solid / cylinder stock faceting, 10.ak's rest.
+- DONE (mw-engine-35): machsim's double -> float stock mesh cast decoded (FUN_180178a80 cvtpd2ps); the cylinder stock (Options and Stock
+  Setup, Top plane) as machsim's mesh through the port without MCAM_MW_MESH_STOCK; MW-VOL (no removed volume on the status line);
+  MW-SOLID (a solid stock = OCCT BRepMesh at Parasolid's options of mcgeomsld FUN_180052730, approved approximation) (mw_engine.md
+  10.bb). Left: Compare (mwvTargetComparisonHandler map in 10.bb), 4/5-axis (MULTIAXIS ROUGHING FALSE FLOOR: Handbook Volume 3
+  Files), helix_c (not the end frame), the tap's corner, the id tie, the general factory's cones / steps, a cylinder in another
+  stock plane, 10.ak's rest.
+- DONE (mw-engine-36): a Stock Setup cylinder in any stock plane goes to Verify unrotated (GetStockSetupValuesInForUBVS); library
+  tools' TruePhysicalLength = OverallLength (TlToolMill FUN_1807dd800) and shank 1 / 2 tools with the arbor contour through the port
+  (st_verify_cyl's FLAT END MILL - 10); Compare's deviation decoded and ported for the port's field (mw_mesh.c, mw_compare_oracle.sh;
+  mw_engine.md 10.bc). Left: Compare's residual (<= 6.1e-5 on some nails: Pulldown / kd-tree pruning), the type-16 display mesh's
+  wall / bottom colours, the Workpiece target's tessellation; 4/5-axis (FALSE FLOOR); helix_c; the tap's corner; the id tie; the
+  general factory's cones / steps; 10.ak's rest (lathe stock, machine simulation, stock save / load, remaining Verify options).
+- DONE (mw-engine-43): the long rapid (b6.case): the engine's tolerances are box-relative (@1800f5550's block: the elements' and the
+  split length L = the larger of SetCollisionTolerance and the box's largest side x 1e-4 (@1800f5c10), +0x18 = the box's largest
+  coordinate x 1e-5); the general chamfer mill's contour (mwChamferMillApproximation @1808035f0) through the walker and
+  mw_gen_offset (@1806525d0's short point removal, pieces below the cut): its rapids on the port. Left (mw_engine.md 10.bj, Next):
+  lathe Verify on the engine (spindle mode slots 37 / 40 / 42 / 44 / 50, the lathe tools; the app's lathe_verify.c is another
+  agent's), stock files (STL / .ssf, slots 266 / 267), remaining Verify options, machine simulation; the offsetter's near-collinear
+  removal / arcs / overlaps stay guards.
+- DONE (mw-engine-42): the general factory's shrink for the walker's contours (mw2dPolygonOffseter @1807a19a0 for a convex contour
+  offset inwards: the raw lines, the arrangement's crossing parameters @18069d260, the axis split @1804c3360, the profile builder
+  @1806fe4f0; mw_cut.c mw_gen_offset): every tap's rapid runs on the port (mw_tap_oracle +22 rapid cases); the stock's tolerance
+  (@18011a3f0, 1e-6f x the box's largest side) for the rapid block's +0x10 / eps (was 6e-05 fixed). Left (mw_engine.md 10.bi): a long
+  rapid at PRECISION 1.3 differs also for an end mill (scratch b6.case); the general chamfer mill's shrink (its contour in doubles: the
+  sweepers are made from floats in verify.c); the offsetter's arcs / overlaps; 10.ak's rest (lathe stock, machine simulation, stock
+  save / load, remaining Verify options).
+- DONE (mw-engine-41): helix_c (an arc's trace never drills along the axis: IsDrillingAlongOrientation's sweep-helix slot is empty;
+  mw_thread_oracle 34/34); the tap's corner radius (mwTapRHApproximation's contour, the arc polygonized with PRECISION x 0.1, cadcam's
+  trig, the walker @18054bf90 as mw_tool_walk, the cone's ramp caps gated by the walker's exposure; mw_tap_oracle 32/32, the app ports
+  it). PARKED (ENG-MX): 4/5-axis (use5axis / DataModel 3, MULTIAXIS ROUGHING FALSE FLOOR); oracle CUTQ kept. Left (mw_engine.md
+  10.bh): the general factory's cones / steps (mw2dPolygonOffseter @1807a19a0: every tap's rapid is ours); 10.ak's rest (lathe stock,
+  machine simulation, stock save / load, remaining Verify options).
+- DONE (mw-engine-40): maxHandles' n decoded (the Pulldown output's triangle vector); Compare's type-16 display colours (cell
+  colours compared as integers, @1802d1bd0 for multi-colour / steep triangles): mw_compare_oracle 18/18; the plunge / level id tie
+  (tap 22/22, cdrill 20/20). 4/5-axis: SelectEngine's use5axis traced to mcamConvertors::mwSessionHandler slot 3 @1801960b0 (caller
+  not found); both DataModels cut tilted moves in the oracle (CUTQ). Left (mw_engine.md 10.bg): use5axis's source, then the tilted
+  path (DataModel 1 nail field and / or DataModel 3 mwvExtFieldWorkpiece) for FALSE FLOOR; helix_c; general factory cones / steps;
+  10.ak's rest (lathe stock, machine simulation, stock save / load, remaining Verify options).
+- PARTLY DONE (mw-engine-38): Compare's Pulldown pass - stage 1 (the consistency fixer @18063beb0 / @180638670) ported bit for bit
+  (mw_mesh.c mw_pull_fix; tools/tests/mw_pulldown_oracle.sh 15/15); stages 2-5 decoded (mw_engine.md 10.be: face types by the 0.015
+  band, components / seeds / region growing @18046cd50, the 3 filtered meshes with type-2 regions reversed, curtains per boundary
+  edge @18046d450, join @1802ea9a0). Left: the boundary-edge container FUN_18046bba0 / FUN_1804743d0 and the face normal FUN_1802efbd0,
+  then port stages 2-5 + feed the comparer; the kd-tree @18088dad0 + leaf cache; type-16 wall colours; fixtures via OCCT (answered:
+  same mesher as the workpiece, MW-SOLID); 4/5-axis; helix_c, tap corner, plunge/level id tie, general factory cones / steps; 10.ak.
+- DONE (mw-engine-37): Compare's residual decomposed (mw_engine.md 10.bd): the comparer measures against the Pulldown pass's OUTPUT
+  mesh (@180475b70: consistency fixer @18063beb0, regions, curtains, @1802ea9a0) through DistCalcMesh's kd-tree with a per-leaf
+  triangle bound cache (@180891280, decoded); with the DLL's own Pulldown mesh (oracle PULLDUMP) + that cache all 9 known cases are
+  identical. Workpiece target / workpiece solids = MW-SOLID's OCCT mesh at the workpiece tolerance. Left, in order: port the Pulldown
+  pass stage by stage (PULLDUMP files), the kd-tree build @18088dad0 + leaf cache, the type-16 wall colours; the fixtures' solids
+  (same mesher: question); 4/5-axis (FALSE FLOOR); helix_c, tap corner, plunge/level id tie, general factory cones / steps; 10.ak's rest.
+- verify.c bridge: the display mesh from the nails (MW-3) instead of nearest-nail columns (nearest nail kept as the bridge, Q2).
+  - MW-8 (2026-12-19, mw-engine-8): ModuleWorks' display triangulation is ported (viewer/mw_mesh.c, mw_engine.md 10.ac):
+    tools/tests/mw_mesh_oracle.sh 15 of 15 renders with the same triangles, positions and colours as mwverifier's Render.
+    Open: (1) @1802d77b0's normal for steep triangles from the cutting move (the port uses the face normal; on a ball floor
+    more than half the vertices); (2) the colour scheme (@1801b5c60 / @1801b42d0); (3) the edge lines (ShowEdges; done mw-engine-12);
+    (4) verify.c: show and measure the field through mw_mesh.c instead of the columns (not hooked up yet).
+    Decided 2026-12-19 (coordinator): Q1 (a) field only while every cut went through the port; Q2 (b) decode the colour scheme
+    first; Q3 (b) port @1802d77b0 + the tool trace list first; also the re-sent sub-volumes and ShowEdges. Order and addresses:
+    mw_engine.md 10.ac "Handoff".
+- Mesh rasterizer for non-box stock meshes (@1805a7690 / @1805a5c50).
+- Oracle: tool axes other than +Z.
+- The mwgeolib Ghidra import (~/mastercam-re/ghidra_mw) was stopped part-way: re-run before decoding geometry.
+- DONE (mw-engine-24): general intersectors for a tool without a true length (negative arbor; both PCR racks): flat + chamfer, the cylinder sweeper, moves of no length, the shared snap map (fixes the 1-ulp line-after-arc residual), old tools' pending moves stamped by the volume getter (mw_engine.md 10.aq; mw_general_oracle.sh 49/49). All six parts' replays: VOLUME = DLL.
+- Open (mw-engine-24): drill tools / canned cycles (racks' T1, buckle op 7); thread mill type 24 (BRACKET4); PCR chamfer side-plane rows <= 3.4e-5 (@18052a060 lanes); buckle one ARC rc (move 12); general path for ball / bull (walker arcs); when Mastercam stamps an old tool's pending moves on screen.
+- DONE (mw-engine-25): the racks' TruePhysicalLength 0 was our loader's (TL_ID tools: SetFromOldTool sets +0x870 = OverallLength); narrower shoulder (no neck / taper) stays in the 3-axis port (mw_engine.md 10.ar). Open: shoulder taper (racks' T5), drills first.
+- DONE (mw-engine-26): drill tools (type 3) in the port, canned cycles expanded as mcverify does (rapids, R, Peck Drill pecks; mw_engine.md 10.as); racks' T1 and buckle op 7 no longer ours. Open: an edge nail of a plunge (@1805c54c0 row crossing, 10.as), chip break pecks (cycle 2: +0x60 not in NcMotion), a stored op's peck 81 (nc_post E_nci_mill_81 has no pecks), drill arbor_c (checked shaft shrink); next the shoulder taper (T5).
+- MW lathe Verify (mw-engine-44, mw_engine.md 10.bk): oracle SETI / GETI / CALL0 (spindle slots) done; a revolved mill tool cuts the same in every spindle mode. What Mastercam sends for a lathe tool decoded (an extruded insert contour, thickness vector; machsim mwToolConvertorRevExt). Next: oracle TOOLEXT, the engine's turning cut of an extruded tool (SolidDispatcher @180a1ca28), SetLatheSpinState, port + lathe_verify.c hook + lathe rows in the per-part table; then stock STL / .ssf.
+- MW lathe Verify (mw-engine-45, mw_engine.md 10.bl): oracle TOOLEXT builds the extruded lathe tool through machsim's converter (MCCore chaining answered in the harness). Turning happens only in DataModel 3 (dexel), and Mastercam picks DataModel 3 for every job with a lathe op (mcverify FUN_180030940, also multi-plane / rotary / slot-mill / solid-stock mill jobs). Next: check the six mill parts against that rule; DataModel 3 + turning port needs a user decision (ENG-MX parks DataModel 3 for mill); SetLatheSpinState -> listener +0xf0, SetLatheDefinition matrix; then stock STL / .ssf.
+- MW-DM3 DataModel 3 port (mw-engine-46 / -47, mw_engine.md 10.bm / 10.bn): viewer/mw_dexel.c - Init, cube / box-mesh fill, the mesh import (@1805a0290, one thread) and AddVolume's box clip, volume - identical to the DLL record by record (tools/tests/mw_dexel_oracle.sh 21/21). The oracle has a real GL context (tools/peloader/mwv_gl.c): Render's triangles are the same with and without (one path to port). Next, in order: 3-axis cuts (the hit record into @180408010 decoded; the kernels' upper surface, the subtraction @1802f1e70 / @1802f11f0, the x / y fields); the dexel stock's GetMesh / Render (mwvExtFieldRenderManager); cylinder / revolved fills; turning (@1801eb360); the op-scan selection in verify.c / cui_verify.c (FUN_180030940, stock shape +0x1264, DAT_18005ff40); lathe_verify.c hook; DM3 rows in the per-part table.
+
+## 2026-12-18: posting, second part (branch post-full-2; formats/post_gaps.md 5 / 6)
+- POST-LNCI (in progress, post-full-5): the lathe NCI writer for lathe ops made / edited here. Done: the tool records (lt_bnci_records)
+  and the section start to the first 1002 (nciw_lathe_sof), byte-identical on the corpus; the whole section (nciw_lathe_moves, home,
+  RapidFeedrate, AddCtourFlagsLathe, lead flags) identical for the tutorial's Point / Face / Cutoff ops (lathe_toolnci_test.sh). Left
+  (formats/post_gaps.md 6 (a)-(g)): Rough / Face / Groove flag words, multi-block sections, non-move records, float noise, tien's
+  RapidFeedrate; then mp.dll and the app's post (lathe ops still "Not posted"). 2026-12-19: 20112 ToolPrefix (lt_tool_prefix) and the
+  1011 / 1012 post text values (post_text.c, page 0x26) decoded and ported; open there: AllowMTPostTextChange's callers (MC extensions
+  machines), the mill page 0x25 (cam_postvals.c still a Fanuc stand-in).
+  2026-12-19 (post-full-7): FixClearanceCFlags' 0x400 (Face op 1 identical), Rough's lead 0x100, Groove's rough-block flags (this+0x40e6,
+  add_end_cut_at_fpos) done; the Y (+0x28) signed zero (nci_write.c lathy) done. Next: Groove's finish blocks (decoded 2026-12-19:
+  lwr_sof_opcode 0x1800c0960 = lwr_sof's records with 1013 written under opcode 0x3d and the 1002 at (0,0,0) until add_rapid_to_tool_change;
+  finish_one_cut overrides op +0x30c / +0x310 +0x32e (op +0x15d0) / +0x328 +0x32d (op +0x15e1) around it) (finish_one_cut: lwr_sof_opcode 0x3d per cut - a Move block mark and the
+  block's op overrides through to nciw_lathe_moves), tien's canned rough (1040), the non-move records, then mp.dll / the app's post.
+  2026-12-19 (post-lnci-10): Groove finish blocks, thread 200 / 201, drill 82 / 81, the canned rough's profile section (1040 .. 1041) done;
+  the app's post writes lathe ops (nciw_view -> lathe_nciw.c). Open (post_gaps.md 6.1 items 4-7): tien's 2018 ASSOC 42 machine
+  components (RapidFeedrate / InitToPostText; user decision), Rough's Z noise, the save of regenerated stored lathe ops, the X8 Rough's
+  last G0; mp_cli's coolant words M8 / M9 that mp.dll leaves out on the tutorial parts (MP engine).
+- The shared GX golden pl_bottom.mcx-9 (planes, outside the repository) holds the chorded NCI from before PL-1: re-bless it (the
+  saved part now carries the Contour's arc records).
+- DONE (post-lnci-20, nci_write.c tp_push: the 2018 TP records narrowed; post_gaps 6.1 item 39): the 4 made-here drill ops of the 2018 Handbook BLOCK.mcam regenerate with heights of -1e20 (post_coverage_made.sh): not a quick
+  find (the 2018 op's height fields as our drill engine reads them) - an engine / loader gap, not a posting one.
+- METRIC_TUTORIAL_9 (2018): its tool / construction plane record names view 55, which the file does not store (Mastercam makes it
+  in its session - where is NOT DECODED: the planes archive at load / AddMCView?). Still refused by nci_ascii (Tplanes relative to WCS).
+- mp.dll writes an output variable that has no fmt with its name ("gcode$ 1001."), ours writes the value only ("1001.") - checked
+  2026-12-19 with copies of MPLFAN (forced `*var` in a normal postblock and in pwrtt$): every such variable gets "name value". Our
+  DressedFormattedNumberString (mp_out.c dressed) writes the name only for the `~` debug codes 0x387 / 0x388, as the decomp of
+  @1800bb9a0 does (no fmt: the name only for those codes) - so mp.dll must give such a variable a fmt (prefix = its name?) or the
+  debug code at parse time (ProcessPostBlock case 0xf, decomp/mcpost_parse.c l.48754: the modifier class '4' -> 0x387): NOT FOUND
+  in a time-boxed look. No post on disk outputs an unformatted variable (post_coverage: 0 differences).
+- DONE (post-full-4): POST-MG4 / MG5 (per-group names, cam_cli split), POST-NEXT 1 (material of made ops; a new part's sections
+  get 20010 .. 20019), POST-NEXT 2 for posting (the capture of solid-chain ops). STILL OPEN: the save writing an op on solid-picked
+  chains into the file (its SldToolPOp in the solid's history, NOT DECODED for writing).
+- DONE (post-full-3): Q5 / Q6 / Q7 = POST-WO3 (warning), POST-MG2 (as Mastercam already), POST-MG3 (LinuxCNC: one file per group).
+
+## Simulator view leftovers (sim-mainview, 2026-12-20; formats/simulator.md 6)
+- SIMWF-1: decode MachSim FUN_18082e2d0's spline filter (ent +0xb5 == 3) and NURBS order test (+0xd1/+0xd2); ours sends every curve.
+- SIMWF-2: the line-width > 5 message box (FUN_18082e870): decode its resource text, then port.
+- SIMWF-3: the level gate get_wire_on_sim / get_wire_level (FUN_1808044b0 / FUN_180804640): decode, port.
+- SIMWF-4: the Simulator's starting view (bracket4-dashed opens zoomed in with a large tool disc at move 0): decode
+  UpdateViewFromMcam's initial fit and follow it (shared camera today).

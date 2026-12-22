@@ -1099,6 +1099,7 @@ static int setup_stock_size(const McamFile *f, const uint8_t *op, double s[3], i
     ls_free(&st);
     return 1;
 }
+int lmisc_setup_stock_size(const McamFile *f, const uint8_t *op, double s[3], int *nsi, char *err, size_t errn) { return setup_stock_size(f, op, s, nsi, err, errn); }
 
 int lmisc_section(const McamFile *f, const NciwPart *P, const uint8_t *rec, uint32_t recn, const uint8_t *stored, size_t sn, long base,
                   uint8_t **sec, size_t *secn, int *nstandin, char *err, size_t errn) {

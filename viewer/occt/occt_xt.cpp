@@ -1038,7 +1038,9 @@ static std::string schema_key(const Options &o) { return o.pk == 28 ? "SCH_28001
 
 std::string header(const Options &o) {          /* byte for byte as Mastercam's blobs (survey2.py: 108 identical) */
     std::string date = o.date;
-    if (date.empty()) { time_t t = time(nullptr); char b[64]; strftime(b, sizeof b, "%a %b %d %H:%M:%S %Y", localtime(&t)); date = b; }
+    if (date.empty()) {   /* MCAMUI_TEST_TIME (tests only, golden_lib.sh): that time (UTC), so two saves of a scene are byte-identical */
+        const char *tt = getenv("MCAMUI_TEST_TIME"); time_t t = tt && *tt ? (time_t)strtoll(tt, nullptr, 10) : time(nullptr);
+        char b[64]; strftime(b, sizeof b, "%a %b %d %H:%M:%S %Y", tt && *tt ? gmtime(&t) : localtime(&t)); date = b; }
     std::string file = o.key;
     for (auto &c : file) c = (char)toupper((unsigned char)c);
     std::string h;

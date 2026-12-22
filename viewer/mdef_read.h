@@ -125,9 +125,15 @@ int mdef_file_patch(const mdef_file *f, const mdef_saved *s, uint8_t **data, siz
 #define MDEF_PARAMS_SIZE 0xa10
 /* (lathe-parthandling4) the component ent subtypes: ASSOC 12 and 0x25..0x28 (CCNCMachine's component-ent switches, mcmachinedef
    mdef_all.c l.62111-62118 / l.195105-195108: case 0xc, 0x25, 0x26, 0x27, 0x28). 0x25..0x28 hold the ClassEnt archive (38 the one met
-   first; 39 measured: the Mill-Turn tutorial parts' "Lower Turret" ... components, the same CMachineComponent / MdComponent archive) */
-#define MDEF_CLASSENT_SUB(s) ((s) >= 0x25 && (s) <= 0x28)
+   first; 39 measured: the Mill-Turn tutorial parts' "Lower Turret" ... components, the same CMachineComponent / MdComponent archive);
+   42 (0x2a): the Mastercam 2018 part's linear axes (tien.mcam; MdComponent schema 2 + CLinearAxisComponent, from 2018 records, no
+   decompile - user decision POST-2018). MDEF_CLASSENT_NEXT steps over 0x29 (FixtureEnt) */
+#define MDEF_CLASSENT_SUB(s) (((s) >= 0x25 && (s) <= 0x28) || (s) == 0x2a)
+#define MDEF_CLASSENT_NEXT(s) ((s) == 0x28 ? 0x2a : (s) + 1)
+/* 1 ok (2: the Mastercam 2018 linear axis archive, its UParams too: mdef_read.c a42_params), 0 not read */
 int mdef_a38_params(const uint8_t *ent, uint32_t len, uint8_t *params);
+/* the archive's MdComponent schema (0 = 2017, 2 = 2018 records), -1 not an archive */
+int mdef_a38_schema(const uint8_t *ent, uint32_t len);
 /* a component's machine_component_type (CMachineComponent::Params, object +0x20): ASSOC 12 = the body at ent +0x68 (copied, the
    record's length bounded), ClassEnt = mdef_a38_params. 1 ok */
 int mdef_comp_params(const mdef_comp *c, uint8_t *params);

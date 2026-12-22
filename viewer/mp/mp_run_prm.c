@@ -28,7 +28,24 @@ int mp_run_override_md_cd(MpRun *r)
         if ((o->flags & MPO_INTERNAL) && !strcmp(o->var, "@+0x13e2")) {   /* InitialAssignFromCD: +0x13e2 = file_ctrl +4 */
             r->rc13e2 = (unsigned short)(int)o->value; prev = 0; continue;
         }
-        if (o->flags & (MPO_INTERNAL | MPO_COMMFILTER)) { prev = 0; continue; }   /* NOT DECODED here: component fields, comm_filter$ packing */
+        if (o->flags & MPO_COMMFILTER) {
+            /* InitialAssignFromCD (decomp/mcpost_all.c l.102757-102785): when comm_filter$'s +0x68 0x1000 is clear,
+               CPostComponents::UnAssembleCommentFilter @180052190 splits the current value into its 10 decimal-digit flags
+               (output 1 = 10^9 .. 10 = 10^0), outputs 3 / 4 / 5 / 7 become nc_output_ctrl [0x12b] / [0x12a] / [0x12d] / [0x129]
+               == 0, AssembleCommentFilter @18004af40 writes the sum back (GetVarRef: no message) */
+            int vi = mp_var_find(r, "comm_filter$");
+            if (vi >= 0 && !(r->vars[vi].f68 & 0x1000) && o->arg >= 1 && o->arg <= 10) {
+                long cur = (long)r->vars[vi].v[0], out = 0, q = 1000000000L;
+                for (int k = 1; k <= 10; k++, q /= 10) {
+                    int fl = k == 1 ? cur / q != 0 : cur % (q * 10) / q != 0;
+                    if (k == o->arg) fl = o->value != 0;
+                    if (fl) out += q;
+                }
+                r->vars[vi].v[0] = (double)out;
+            }
+            prev = 0; continue;
+        }
+        if (o->flags & MPO_INTERNAL) { prev = 0; continue; }   /* NOT DECODED here: component fields */
         char nm[128]; int elem = 0;
         snprintf(nm, sizeof nm, "%s", o->var);
         char *br = strchr(nm, '['); if (br) { elem = atoi(br + 1); *br = 0; }

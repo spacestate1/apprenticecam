@@ -7,6 +7,7 @@
  * Generated / IsDeleted) stand in for Parasolid's tracking; chain gaps closed by one shared vertex per joint (formats/occt_xt.md 5);
  * the order of names inside a kind group (Parasolid's PK_BODY_ask_edges / ask_faces order is NOT DECODED); the display mesh / edge
  * discretisation; draft and thin wall geometry conventions that extrude.md marks NOT DECODED keep this program's earlier choices. */
+#include <pthread.h>
 #include "occt_solid.h"
 #include "occt/face_ints.h"
 #include <cstdio>
@@ -1446,9 +1447,27 @@ std::shared_ptr<xtocc::Schema> schema_for(int pk) {
 
 }  // namespace
 
+/* FUZZ-F8 (ours, formats/user_decisions.md): an XT -> OpenCASCADE translation asked for on the GUI thread (every caller of xtocc::build: Model Prep,
+   the Solids edits, the face / edge queries, the display mesh made there) runs on the GUI's worker with the progress / Cancel window (sld_slow_run ->
+   the app's sld_slow_hook: nothing shown for 250 ms, then the window, input to it alone, the main window's commands refused). The worker translates
+   its own copies (xt_occt build); Cancel stops it at its next check, the caller's translation then fails with "cancelled" and the GUI thread goes on
+   only after the worker ended (no other OpenCASCADE call of the GUI runs meanwhile but the windows' painting). Other threads (the op computation,
+   LOAD-1b's display meshes) and a translation inside a slow run translate in place, as before. */
+extern "C" int sld_slow_run(void (*fn)(void *), void *ctx, const char *what);
+namespace {
+const pthread_t g_main_thread = pthread_self();   /* (static initialisation runs on the main thread) */
+int xt_run_on_worker(void (*fn)(void *), void *ctx) {
+    if (!pthread_equal(pthread_self(), g_main_thread)) return 0;
+    sld_slow_run(fn, ctx, "Converting the solid...");
+    return 1;
+}
+struct XtHooks { XtHooks() { xtocc::run_hook = xt_run_on_worker; xtocc::abort_hook = [] { return g_abort.load(); }; xtocc::progress_hook = [](double v) { g_prog = v; }; } } g_xt_hooks;
+}  // namespace
+
 /* ================================================================ C API */
 extern "C" {
 
+int ocs_xt_cancelled(void) { return xtocc::last_cancelled() ? 1 : 0; }   /* FUZZ-F8: this thread's last XT translation was cancelled */
 void ocs_abort_set(int on) { g_abort = on ? 1 : 0; if (on) return; g_prog = 0; }
 int ocs_aborted(void) { return g_abort.load(); }
 double ocs_progress(void) { return g_prog.load(); }
@@ -1710,10 +1729,15 @@ int ocs_valid(const OcsBody *b) { try { return b && BRepCheck_Analyzer(b->s).IsV
 /* ours: the display tessellation (Mastercam's ps_gen_disp_list tolerance is not used here) */
 int ocs_mesh(const OcsBody *b, double defl, float **out) { return ocs_mesh_faces(b, defl, out, nullptr, nullptr); }
 /* ours: the faces in TopExp order - the order occt_xt.cpp writes the XT FACE nodes, so xt_brep_topo's face f (the solid pick's topology) = entry f */
+extern "C++" double occt_display_deflection(const TopoDS_Shape &F, double defl, double ang, char *err, size_t errn);   /* occt_mesh.cpp (FUZZ-F9) */
 int ocs_mesh_faces(const OcsBody *b, double defl, float **out, int **fntri, int *nface) {
     *out = nullptr; if (fntri) *fntri = nullptr; if (nface) *nface = 0; if (!b || b->s.IsNull()) return 0;
     try {
-        BRepMesh_IncrementalMesh m(b->s, defl > 0 ? defl : 0.01, Standard_False, 0.35, Standard_False);
+        /* FUZZ-F9 (ours): a huge body (Solids > Torus of radius 1000) shaded coarser, refused when its mesh would not fit the memory left;
+           every other body meshed as before */
+        char e[200] = ""; double d = occt_display_deflection(b->s, defl > 0 ? defl : 0.01, 0.35, e, sizeof e);
+        if (!(d > 0)) { fprintf(stderr, "solid display: %s\n", e); return 0; }
+        BRepMesh_IncrementalMesh m(b->s, d, Standard_False, 0.35, Standard_False);
         std::vector<float> v; int nt = 0; std::vector<int> fc;
         for (TopExp_Explorer x(b->s, TopAbs_FACE); x.More(); x.Next()) {
             const TopoDS_Face &F = TopoDS::Face(x.Current()); TopLoc_Location loc;
@@ -3161,6 +3185,7 @@ int ocs_trim_sheet(const OcsBody *, const OcsNurbs *, const OcsBody *, int, int,
 OcsBody *ocs_moved(const OcsBody *, const double *) { return nullptr; }
 OcsBody *ocs_copy(const OcsBody *) { return nullptr; }
 void ocs_abort_set(int) {}
+int ocs_xt_cancelled(void) { return 0; }
 int ocs_aborted(void) { return 0; }
 double ocs_progress(void) { return 0; }
 void ocs_op_unname(OcsBody *, int, const char *) { }

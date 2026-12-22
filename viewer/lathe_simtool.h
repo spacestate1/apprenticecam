@@ -12,6 +12,7 @@ typedef struct {
     int type;                               /* LATHETOOLCLASS::ToolType: 0 turning, 1 threading, 2 grooving, 3 boring, 4 drilling */
     int slot, num; char name[124];
     char err[256], holder_err[256];         /* why there is no insert outline / no holder outline */
+    int have_cls; uint8_t hld_trim; uint8_t cls[0xa48];   /* the tool classes after MakeGeo as a body (lathe_toolgeo.h LtgTool.cls) */
 } LstTool;
 /* the outline of the op's tool (REC = the OP_ID record, N bytes; its tool slot op +0x544). 1 = there is an insert outline */
 int lst_tool(const McamFile *f, const uint8_t *rec, uint32_t n, LstTool *t);

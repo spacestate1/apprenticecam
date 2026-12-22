@@ -14,6 +14,7 @@ typedef struct {
                                                      (gr_lin_move -> update_boundaries_linear 0x1800c14d0, the arcs' _arc 0x1800c1280); NULL = no components */
 } W;
 void lnw_push(W *w, LfinMove mv);
+void lnw_ctour_flags(LfinMove *m, int from, int to);   /* CLNciFmt::AddCtourFlagsLathe 0x1800bc7b0 on moves FROM .. TO - 1 (lathe_finish.c) */
 void lnw_gr_lin(W *w, int g01, P2 p, double feed, int ctf);
 int lnw_plunge_dir(const W *w, double py0, double py1);
 void lnw_wr_lin(W *w, int g, P2 p, double feed, int ctf);

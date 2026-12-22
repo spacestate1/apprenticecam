@@ -142,7 +142,7 @@ void tm_settings_write(void) {                 /* FUN_18087d480 "CToolListBoth::
 #define TP_KEY "GUI\\Mill Tool Display\\Tool List Settings"
 TmColSet tp_cs[3]; int tp_listview = 1, tp_list_init;
 static void hem_open(void);
-void tp_list_open(void) { tp_list_init = 0; pf_area_mapped = pf_dyn_mapped = 0; hem_open(); }   /* a dialog opens: no page mapped yet */
+void tp_list_open(void) { tp_list_init = 0; pf_area_mapped = pf_dyn_mapped = pf_thread_mapped = 0; hem_open(); }   /* a dialog opens: no page mapped yet */
 static void tp_list_read(void) { cs_load("toolpage.conf"); cs_read(TP_KEY, tp_cs, &tp_listview); cs_unload(); tp_list_init = 1; }
 void tp_list_ok(void) {
     if (!tp_list_init) return;                        /* the page was not made (+0x1570 clear) */
@@ -664,23 +664,23 @@ const Tool *tp_tool(void) { return tool_choice >= 0 && tool_choice < F.ntools ? 
 void tp_ctl_text(int id, char *v, size_t n) {
     const CamParams *p = &pending.p; const Tool *t = tp_tool(); v[0] = 0;
     switch (id) {
-    case 3561: if (t) snprintf(v, n, "%.4f", t->dia); break;
-    case 3563: if (t) snprintf(v, n, "%.4f", t->corner_r); break;
+    case 3561: if (t) mcreal_text(v, n, t->dia, 6); break;   /* TMUI-3: the page's MCReals (DDX_ProcessEditReal 0xde9 ... 0xea3, decomp/mccore_toolpage.c l.3258-3279; default ctors l.2551-2581: 6 places) */
+    case 3563: if (t) mcreal_text(v, n, t->corner_r, 6); break;
     case 3565: if (t) snprintf(v, n, "%s", t->name); break;
     case 3566: if (t) snprintf(v, n, "%d", t->num); break;
     case 3568: if (t) snprintf(v, n, "0"); break;
     case 3567: if (t) snprintf(v, n, "%d", t->len_off); break;
     case 3569: if (t) snprintf(v, n, "%d", t->dia_off); break;
-    case 3575: snprintf(v, n, "%.4g", p->feed); break;
-    case 3747: snprintf(v, n, "%.5g", tp_fpt(p, t)); break;
-    case 3579: snprintf(v, n, "%.4g", p->plunge_feed); break;
+    case 3575: mcreal_text(v, n, p->feed, 6); break;
+    case 3747: mcreal_text(v, n, tp_fpt(p, t), 6); break;
+    case 3579: mcreal_text(v, n, p->plunge_feed, 6); break;
     case 3577: snprintf(v, n, "%.0f", (double)abs(p->rpm)); break;
-    case 3743: snprintf(v, n, "%.5g", tp_sfm(p)); break;
-    case 3581: snprintf(v, n, "%.4g", p->mc_rrate); break;
+    case 3743: mcreal_text(v, n, tp_sfm(p), 6); break;
+    case 3581: mcreal_text(v, n, p->mc_rrate, 6); break;
     case 3583: snprintf(v, n, "%s", pending.name); break;
     case 10160: snprintf(v, n, "%.2f", th_factor); break;                           /* "%.2f" DAT_180df8e00 (GetHemCtrls / OnHScroll) */
     case 10165: snprintf(v, n, "%d", hem_rpm_int(th_factor * 100.0)); break;         /* TBM_SETPOS round(factor x 100) */
-    case 10210: snprintf(v, n, "%.4g", th_chip); break;                              /* MCReal, last arg 4 (its format NOT DECODED: %.4g as 3747) */
+    case 10210: mcreal_text(v, n, th_chip, 4); break;                                 /* MCReal: ToolPageHEM::InitHemCtrls 0x18087fcd0 Init(.., 0, 1e38, 4) (l.789-790) */
     case 10211: snprintf(v, n, "%d", th_sfm); break;                                 /* MCInt */
     }
 }
@@ -733,10 +733,10 @@ int tm_list_cols(int L, int *cols, int *w) {
 /* ToolPageBase::OnItemSelect (mccore 0x180888460) is NM_CLICK on the list 25463 (message map 0x180df98c0: WM_NOTIFY code -2; no LVN_ITEMCHANGED
    entry): any click on a row, the tool already selected included, runs GetToolProperty; the tool the dialog opens with does not (InitPage /
    OnSetActive_Page only FillList). So Recalc runs on every click, UWM_TOOL_CHANGED only when op_tool_info_changed (formats/area_mill.md 11.56) */
-void tp_pick(int i) { if (i >= 0 && i < F.ntools) { int ch = i != tool_choice; tool_choice = i; fs_from_source(&pending.p, &F.tools[i]); if (ch) pf_area_tool_changed(); else pf_tool_recalc(); } }
+void tp_pick(int i) { if (i >= 0 && i < F.ntools) { int ch = i != tool_choice; tool_choice = i; pf_pick_tool_steps(); fs_from_source(&pending.p, &F.tools[i]); if (ch) pf_area_tool_changed(); else pf_tool_recalc(); } }
 /* AddNewTool (0x180882990): after a successful add FillList + SetSelectedTool(new slot); the front end calls this when
    the Define Tool wizard has closed */
-void tp_new_tool_done(void) { if (otp_wait_new >= 0) { if (F.ntools > otp_wait_new) { tool_choice = F.ntools - 1; fs_from_source(&pending.p, &F.tools[tool_choice]); pf_area_tool_changed(); } otp_wait_new = -1; } }
+void tp_new_tool_done(void) { if (otp_wait_new >= 0) { if (F.ntools > otp_wait_new) { tool_choice = F.ntools - 1; pf_pick_tool_steps(); fs_from_source(&pending.p, &F.tools[tool_choice]); pf_area_tool_changed(); } otp_wait_new = -1; } }
 
 /* menu 1247 (mccoreres; ToolPageBase::OnContextMenu 0x180887930 / ProcessContextMenu 0x18088a4e0). Removed as decoded:
    Get block drill 32974 (needs product bit 0x40 and opcode 0x132), Load tool on machine 33001 (CCNCMachine::
@@ -803,7 +803,7 @@ void tl6410_prepare(void) {
 }
 void tl6410_count_text(char *b, size_t n) { int k = tlib_ok ? tlib.n : 0; snprintf(b, n, "%d of %d tools displayed", k, k); }
 void tl6410_ok(void) {
-    if (tlib_ok && tl6410_sel >= 0 && tl6410_sel < tlib.n) { int k = part_add_tool(&tlib.t[tl6410_sel]); if (k >= 0) { tool_choice = k; fs_from_source(&pending.p, &F.tools[k]); pf_area_tool_changed(); } }
+    if (tlib_ok && tl6410_sel >= 0 && tl6410_sel < tlib.n) { int k = part_add_tool(&tlib.t[tl6410_sel]); if (k >= 0) { tool_choice = k; pf_pick_tool_steps(); fs_from_source(&pending.p, &F.tools[k]); pf_area_tool_changed(); } }
     tl6410_open = 0; tl_list_write();                  /* DestroyWindow 0x18086a0a0 -> WriteParameters 0x18086dd30 */
 }
 void tl6410_cancel(void) { tl6410_open = 0; tl_list_write(); }

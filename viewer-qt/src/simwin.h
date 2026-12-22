@@ -39,6 +39,7 @@ public:
     SimulatorWindow(ViewApi *mainView, QWidget *owner);
     void refresh();                                   // the controls from vf_* (after every change / play tick)
     void dump() const;                                // tests: the window's state (simdump step)
+    void dumpCategories();                            // tests: the Move List category rows (simcats step)
     bool testSet(const QString &id, const QString &v); // tests: press / set a control by its UBVS id (simset step)
     QImage grabWindow();                              // tests: the window alone (simshot step)
     SimViewport *viewport() { return vp_; }
@@ -51,7 +52,7 @@ protected:
 private:
     QAction *act(const QString &id, const QString &label, const QString &icon, int size, const QString &tip, bool live);
     QAction *checkAct(const QString &id, const QString &label, const QString &icon, int size, const QString &tip, bool live, int *flag);
-    QCheckBox *check(SARibbonPanel *p, const QString &id, const QString &label, const QString &tip, int *flag, bool enabled);
+    QCheckBox *check(SARibbonPanel *p, const QString &id, const QString &label, const QString &tip, int *flag, bool enabled, bool three = false);
     void buildRibbon();
     void buildWorkspace();
     void buildDocks();
@@ -61,6 +62,7 @@ private:
     void run(int btn);
     ViewApi *main_; SimViewport *vp_ = nullptr;
     QSlider *pos_ = nullptr, *speed_ = nullptr, *prec_ = nullptr; QToolButton *vcr_[8] = {};
+    QWidget *bar_ = nullptr;                          // the position bar under the slider (SimColorBar)
     QLabel *status_ = nullptr, *warn_ = nullptr, *note_ = nullptr; QTableWidget *ctab_ = nullptr;
     QDockWidget *moves_ = nullptr, *coll_ = nullptr; QTableWidget *grid_ = nullptr;
     QDockWidget *cmp_ = nullptr; QTableWidget *cgrid_ = nullptr; QComboBox *csrc_ = nullptr; QDoubleSpinBox *cstl_ = nullptr;

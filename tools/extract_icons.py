@@ -25,8 +25,14 @@ Images produced (names = what viewer-qt/src/icons.cpp (formerly viewer/mcamui.c)
   mcmachinedefres  every BITMAP; the Machine Definition Manager's toolbar / button images also as _BMPK_ (192,192,192 clear)
                and its tree images as mcmachinedefres_BMPW_<ID>.png (255,255,255 clear)
   mcmillres    every PNG resource as mcmillres_PNG_<ID>.png (UIPNGImage pictures, e.g. the Lead In/Out page)
-  opmanres     PNG 25057-25061 as opmanres_PNG_<ID>.png (the Mill Toolpath Type page's 2D HST style icons)
+  opmanres     PNG 25057-25066 as opmanres_PNG_<ID>.png (the Mill Toolpath Type page's 2D HST style icons 25057-25061, the point
+               ops' Toolpath Type page 2800 type icons 25062-25066)
   uictrls      GROUP_ICON 7021 / 7022 as uictrls_ICO_<ID>.png (UIVertDialog title-bar expand / contract icon)
+  uxsharedresources.dll  the Define Tool wizard's WPF icons (UXSharedResources.g.resources "icons/bitmaps.toolmanager/*.png": the
+               Define Tool Geometry page's GAF toolbar, the shank-style buttons, LinkedFields; the resource keys the wizard's baml uses,
+               e.g. ImageLinkProfileFromLevel16, map to these files in icons/icons.toolmanager.baml) as uxshared_<lower-case file name>.png
+  gafcontrolres.dll  the Define Tool wizard preview's backdrop (GAFControlWindow::SetBackdropPosition: GrBitmap::Load(140, or 141 for
+               position 1)): PNG 140 / 141 as gafcontrolres_PNG_<ID>.png
   ubvs.dll     the Simulator's WPF icons (UBVS.g.resources "resources/icons/*", tools/dotnet_resources.py) as
                ubvs_<lower-case file name>.png (.ico: the largest frame)
 
@@ -201,6 +207,19 @@ def group_icon(d, gid):
     return out + b''.join(datas)
 
 
+def uxshared_icons(root, images):
+    """the Define Tool wizard's icons (formats/toolmanager_ui.md 2.5 / 2.6.x: tooldefinepageview.baml GAF toolbar,
+    noncuttinggeometryview.baml shank styles) from uxsharedresources.dll's WPF resources -> uxshared_<file>.png"""
+    ux = find_dll(root, 'uxsharedresources.dll')
+    if not ux:
+        print('not found: uxsharedresources.dll (the Define Tool wizard icons are left out)'); return
+    from dotnet_resources import read_resources
+    for name, tc, val in read_resources(ux):
+        low = name.lower()
+        if low.startswith('icons/bitmaps.toolmanager/') and low.endswith('.png') and isinstance(val, bytes):
+            images['uxshared_%s.png' % os.path.splitext(os.path.basename(low))[0]] = val
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__); sys.exit(1)
@@ -266,11 +285,22 @@ def main():
                 images['mcmillres_PNG_%s.png' % f] = open(os.path.join(pdir, f), 'rb').read()
         if 'opmanres.dll' in dlls:                    # the Mill Toolpath Type page's style icons (FUN_1801a1a40: CBCGPPngImage 0x61e1-0x61e5
             pdir = os.path.join(dlls['opmanres.dll'], 'PNG')   # with GetMastercamResourceHandle = opmanres)
-            for f in ('25057', '25058', '25059', '25060', '25061'):
+            for f in ('25057', '25058', '25059', '25060', '25061',
+                      '25062', '25063', '25064', '25065', '25066'):   # + the point ops' type page 2800 (FUN_1801875c0: 0x61e6-0x61ea)
                 if os.path.exists(os.path.join(pdir, f)):
                     images['opmanres_PNG_%s.png' % f] = open(os.path.join(pdir, f), 'rb').read()
 
         probing(root, tmp, images)
+        uxshared_icons(root, images)
+        gcr = find_dll(root, 'gafcontrolres.dll')     # the GAF preview's backdrop (formats/toolmanager_ui.md 2.5a): PNG 140 / 141
+        if gcr:
+            d = os.path.join(tmp, 'gafcontrolres'); extract(gcr, d)
+            for f in ('140', '141'):
+                p = os.path.join(d, 'PNG', f)
+                if os.path.exists(p):
+                    images['gafcontrolres_PNG_%s.png' % f] = open(p, 'rb').read()
+        else:
+            print('not found: gafcontrolres.dll (the tool preview backdrop is left out)')
         ubvs = find_dll(root, 'ubvs.dll')               # the Simulator (WPF, formats/simulator.md): its icons as ubvs_<file>.png
         if ubvs:
             from dotnet_resources import read_resources

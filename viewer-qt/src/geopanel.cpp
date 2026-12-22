@@ -69,6 +69,9 @@ static QString numTxt(double v, bool) { char b[64]; return QString::fromUtf8(cui
 static QHash<int, bool> g_closed;
 
 static GeoPanel *P(void *u) { return static_cast<GeoPanel *>(u); }
+/* the widget of walk item K when it is of that kind (FUZZ-F16: a body whose rows change during a walk - Create Letters' TrueType note
+   appears with the font - shifts the items after it until the panel is rebuilt (geo_panel_layout); those are left as they are) */
+static bool itemIs(GeoPanel *p, int k, int kind) { return k >= 0 && k < p->items_.size() && p->items_[k]->kind == kind; }
 static QVBoxLayout *cur(GeoPanel *p) { return p->stack_.last(); }
 
 static int op_exp(void *u, const char *h) {
@@ -99,7 +102,7 @@ static bool isCell(const char *t) { return t && !strncmp(t, "#cell:", 6); }
 static void op_label(void *u, const char *t) {
     GeoPanel *p = P(u); int k = p->k_++;
     if (p->mode_ == 0) { auto *it = new GeoPanel::Item; it->kind = IT_LABEL; it->w = new QLabel(isImg(t) ? QString() : fpTxt(t)); cur(p)->addWidget(it->w); p->items_.append(it); }
-    if (isImg(t) && k < p->items_.size()) { QPixmap x = Icons::image("#file:" + QString::fromUtf8(t + 5) + ".png"); auto *l = static_cast<QLabel *>(p->items_[k]->w); if (!x.isNull()) l->setPixmap(x); else l->setText(QString::fromUtf8(t + 5)); }
+    if (isImg(t) && itemIs(p, k, IT_LABEL)) { QPixmap x = Icons::image("#file:" + QString::fromUtf8(t + 5) + ".png"); auto *l = static_cast<QLabel *>(p->items_[k]->w); if (!x.isNull()) l->setPixmap(x); else l->setText(QString::fromUtf8(t + 5)); }
 }
 static int op_radio(void *u, const char *t, int *var, int val, int en) {
     GeoPanel *p = P(u); int k = p->k_++, ret = 0;
@@ -115,7 +118,7 @@ static int op_radio(void *u, const char *t, int *var, int val, int en) {
         else cur(p)->addWidget(rb);
         p->items_.append(it);
     } else if (p->mode_ == 1 && p->pend_.k == k && en && *var != val) { *var = val; ret = 1; }
-    if (k < p->items_.size()) { auto *rb = static_cast<QRadioButton *>(p->items_[k]->w); QSignalBlocker b(rb); rb->setChecked(*var == val); rb->setEnabled(en != 0);
+    if (itemIs(p, k, IT_RADIO)) { auto *rb = static_cast<QRadioButton *>(p->items_[k]->w); QSignalBlocker b(rb); rb->setChecked(*var == val); rb->setEnabled(en != 0);
         if (isImg(t)) { QPixmap x = Icons::image("#file:" + QString::fromUtf8(t + 5) + ".png"); if (!x.isNull()) { rb->setIcon(QIcon(x)); rb->setIconSize(x.size()); } else rb->setText(QString::fromUtf8(t + 5)); } }
     return ret;
 }
@@ -128,7 +131,7 @@ static void op_check(void *u, const char *t, int *var, int en) {
         it->akey = akeyOf(t);
         it->w = cb; cur(p)->addWidget(cb); p->items_.append(it);
     } else if (p->mode_ == 1 && p->pend_.k == k && en) *var = p->pend_.i;
-    if (k < p->items_.size()) { auto *cb = static_cast<QCheckBox *>(p->items_[k]->w); QSignalBlocker b(cb); cb->setChecked(*var != 0); cb->setEnabled(en != 0); }
+    if (itemIs(p, k, IT_CHECK)) { auto *cb = static_cast<QCheckBox *>(p->items_[k]->w); QSignalBlocker b(cb); cb->setChecked(*var != 0); cb->setEnabled(en != 0); }
 }
 /* Reselect / 1 / 2 / 3 ToggleButtons (mcamui fp_toggle): code < 0 = not ported (greyed); code >= 0 = a live button that
    posts that panel code (the chain commands' Reselect, 4: GeoPanel::button -> core_ui geo_panel_button) */
@@ -164,7 +167,7 @@ static void op_tbtn(void *u, const char *t, int n, int *var, int none, int en) {
         hl->addStretch(1);
         it->w = row; cur(p)->addWidget(row); p->items_.append(it);
     } else if (p->mode_ == 1 && p->pend_.k == k && (en >> p->pend_.i & 1)) *var = *var == p->pend_.i ? none : p->pend_.i;
-    if (k < p->items_.size()) {
+    if (itemIs(p, k, IT_TBTN)) {
         auto bl = p->items_[k]->w->findChildren<QPushButton *>();
         for (int i = 0; i < bl.size(); i++) { QSignalBlocker sb(bl[i]); bl[i]->setChecked(*var == i); bl[i]->setEnabled((en >> i & 1) != 0); }
     }
@@ -212,7 +215,7 @@ static void op_num(void *u, const char *label, const char *id, double *v, int *l
     GeoPanel *p = P(u); int k = p->k_++;
     if (p->mode_ == 0) { auto *it = new GeoPanel::Item; it->kind = IT_NUM; it->lo = lo; it->hi = hi; numRow(p, k, it, label, lk != nullptr, false); }
     else if (p->mode_ == 1 && p->pend_.k == k && en) { if (p->pend_.lock >= 0) lockWrite(lk, p->pend_.lock); else *v = p->pend_.d; }
-    if (k < p->items_.size()) {
+    if (itemIs(p, k, IT_NUM)) {
         GeoPanel::Item *it = p->items_[k]; auto *le = static_cast<QLineEdit *>(it->w);
         if (!le->hasFocus() || p->mode_ == 1) { QSignalBlocker b(le); le->setText(numTxt(*v, en != 0)); }
         le->setEnabled(en != 0);
@@ -224,7 +227,7 @@ static void op_inum(void *u, const char *label, const char *id, int *v, int *lk,
     GeoPanel *p = P(u); int k = p->k_++;
     if (p->mode_ == 0) { auto *it = new GeoPanel::Item; it->kind = IT_INUM; it->ilo = lo; it->ihi = hi; numRow(p, k, it, label, lk != nullptr, true); }
     else if (p->mode_ == 1 && p->pend_.k == k && en) { if (p->pend_.lock >= 0) lockWrite(lk, p->pend_.lock); else *v = p->pend_.i; }
-    if (k < p->items_.size()) {
+    if (itemIs(p, k, IT_INUM)) {
         GeoPanel::Item *it = p->items_[k]; auto *le = static_cast<QLineEdit *>(it->w);
         if (!le->hasFocus() || p->mode_ == 1) { QSignalBlocker b(le); le->setText(QString::number(*v)); }
         le->setEnabled(en != 0);
@@ -242,7 +245,7 @@ static void op_combo(void *u, const char **items, int n, int *ix, int greyed) {
         QObject::connect(cb, &QComboBox::currentIndexChanged, cb, [p, k](int i) { p->edited(k, 0, i, -1); });
         it->w = cb; cur(p)->addWidget(cb); p->items_.append(it);
     } else if (p->mode_ == 1 && p->pend_.k == k) *ix = p->pend_.i;
-    if (k < p->items_.size()) { auto *cb = static_cast<QComboBox *>(p->items_[k]->w); QSignalBlocker b(cb); cb->setCurrentIndex(*ix); }
+    if (itemIs(p, k, IT_COMBO)) { auto *cb = static_cast<QComboBox *>(p->items_[k]->w); QSignalBlocker b(cb); cb->setCurrentIndex(*ix); }
 }
 /* a tab's start (core_ui geo_panel_tabs order): every tab is walked, each into its own page under the body (shown for the
    tab bar's current tab); not an item (k_ unchanged) */
@@ -268,7 +271,7 @@ static void op_text(void *u, const char *label, const char *, char *buf, int n, 
         });
         it->w = le; cur(p)->addWidget(le); p->items_.append(it);
     } else if (p->mode_ == 1 && p->pend_.k == k && en) { QByteArray b = p->pend_.s.toUtf8(); snprintf(buf, (size_t)n, "%s", b.constData()); }
-    if (k < p->items_.size()) {
+    if (itemIs(p, k, IT_TEXT)) {
         auto *le = static_cast<QLineEdit *>(p->items_[k]->w);
         if (!le->hasFocus() || p->mode_ == 1) { QSignalBlocker b(le); le->setText(QString::fromUtf8(buf)); }
         le->setEnabled(en != 0);
@@ -328,6 +331,10 @@ void GeoPanel::walk(int mode) {
 
 void GeoPanel::rebuild() {
     cmd_ = curCmd();
+    /* the previous body's signals off before its items go: taking it out of the scroll area hides it, and a box with the focus
+       sends editingFinished, whose handler reads its item (use after free, found by tools/tests/ui_fuzz.sh: formats/ui_fuzz.md F4;
+       a value typed into the old command's box is not applied - ours, the switch's order is NOT DECODED) */
+    if (QWidget *old = scroll_->widget()) { old->blockSignals(true); for (QObject *o : old->findChildren<QObject *>()) o->blockSignals(true); }
     for (Item *it : items_) delete it;
     items_.clear();
     title_->setText(QString::fromUtf8(src_ ? (cmd_ ? src_->name(cmd_) : "") : geo_panel_title(cmd_)));

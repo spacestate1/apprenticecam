@@ -210,6 +210,8 @@ static double *lcc_member(unsigned id) {
 
 int lcutoff_can_start(char *why, size_t n) { return loaded && lnop_can_start(&F, 0x43, (const CamOp *const *)camops, ncamops, why, n); }
 void lcutoff_open(void) {
+    if (lco_command(1)) return;                      /* FUZZ-F18: Cutoff again while its own pick runs: a beep, the pick goes on */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x43;
     /* IsLatheOpSupported(1, 0x43) / MtJobSetupComplete / CheckInsertInLockedGroup (NOT DECODED: taken as passed, as Face / Finish / Drill) ->
@@ -223,6 +225,23 @@ void lcutoff_open(void) {
 }
 /* point_proc_assoc's Esc: *ok = 0 -> lcutoff deletes the op; the X Tangent Point pick's (lco_pick 2): point_proc_2d's ok 0 -> OnTangentBtn keeps the value */
 void lco_escape(void) { lco_pick = 0; cam_msg[0] = 0; overlay_dirty = 1; }
+/* FUZZ-F18 (decoded 2026-12-22, decomp/getevent/mastercam_runpump_ft.c, mastercam_ftcmd_mainfrm.c, mccore_pointproc_process.c): the cut point
+   pick is get_event mask 1 (lathe_cutoff 0x1801a2a20 -> CLCutoffTp::lcutoff 0x180021780 -> get_cutoff_boundary 0x180021180 -> point_proc_assoc ->
+   point_proc_ap -> FUN_1804eaab0). A command while it runs (a ribbon button: WM_COMMAND 0xa06b+n -> the frame's range handler 0x180268390 posts
+   0x8015; the Operations Manager's Parameters row: COpMgrTree::Selchanged case -3 -> EditSelectedOperation 0x18035c6b0 -> post_FT_command
+   "EditOperation" / "EditLatheOperation") reaches get_event's pump RunPump (mastercam 0x180236b30) -> FUN_180236950: a command that is not
+   INLINE (mastercam.ft: lathe_cutoff, the lathe toolpaths, EditOperation / EditLatheOperation are not) and is not the running one ->
+   set_ft_requesting_exit, get_event returns 2: point_proc's ok 0 -> lcutoff deletes the new op (DeleteListAndDB, error_return, newOp 0,
+   no message: Esc's path) and the queued 0x8015 runs the command after (FUN_180268220 -> FUN_18016a760). The same command again
+   (GetCurrentProcessID == GetFTProcessID): removed, 0x8016 -> MessageBeep(0), the pick goes on. SAME = the command is Cutoff; 1 = it
+   is not run. NOT DONE: the other ribbon commands (their INLINE flag is not in the program's data: see formats/ui_fuzz.md F18) */
+int lco_command(int same) {
+    if (lco_pick != 1) return 0;
+    int fz = getenv("MCAMUI_FUZZ") || getenv("MCAMUI_FUZZ_REPLAY");   /* tests (ui_fuzz cases f18*) */
+    if (same) { if (fz) fprintf(stderr, "cutoff pick: the same command again (beep)\n"); if (cui_hooks.beep) cui_hooks.beep(); return 1; }
+    if (fz) fprintf(stderr, "cutoff pick: ended by another command (as Esc)\n");
+    lco_escape(); return 0;
+}
 /* CLCutoffProp::OnTangentBtn 0x18001ea00 (lco_pick 2, the sheet hidden while it runs): point_proc_2d (mclathe 0x1800267a0) with the prompt
    mclatheres 0x874 = 2164 = point_proc(.., 'K', ..) (any AutoCursor point, its position only), clean_pt (a repaint), world_to_view(GetActiveViewNo(3) =
    the active WCS: the rotation only); V2ToV3 (z 0); wcs_to_lathe(op +0x6d0, op +0x570) -> its X into the page's X tangent (+0x12658, 902). The op's
@@ -238,6 +257,7 @@ static void lco_xtan_click(double x, double y, double z) {
 void lco_click(double x, double y, double z) {
     if (!lco_pick) return;
     if (lco_pick == 2) { lco_xtan_click(x, y, z); return; }
+    if (show_lface) { lco_escape(); return; }          /* FUZZ-F18 (ours, defensive: cannot happen in Mastercam - a command ends the pick before its sheet opens, lco_command): no new sheet over another */
     V3 p = { x, y, z };
     int sn = geo_snap(&p, NULL, -1, 0);
     int e = geo_snap_feat_ent;

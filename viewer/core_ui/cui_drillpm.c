@@ -53,6 +53,7 @@ static char dpm_sname[41]; static int dpm_snum, dpm_renamed;   /* DAT_1804f1848 
 int dpm_menu_up;                      /* ours: the context menu is open (scripts) */
 static int dpm_changed;               /* points added, deleted or reversed (Mastercam: the TP list written at once, the op dirty) */
 static int *dpm_q;                    /* the sort's permutation */
+static int dpm_rat[16], dpm_nr; static int32_t dpm_rid[16];   /* DPM-17: the op's kind 0x17 records in the list (CamOp.opref_*) */
 static int dpm_counter = 1;           /* +0x65a0 */
 static char (*dpm_lab)[48];           /* the rows' labels of the last fill */
 static int dpm_nlab;
@@ -78,7 +79,7 @@ const char *dpm_row_text(int r) { int i = row_point(r); return i >= 0 && i < dpm
 
 /* the source op: its CamOp (changed parameters first), a stored op's changed parameters, else the op made from the part's record */
 static int dpm_ours;                               /* the op is one made here (a CamOp) */
-static int dpm_source(int i, CamOp *out, char *err, size_t errn) {
+int dpm_source(int i, CamOp *out, char *err, size_t errn) {
     for (int k = 0; k < ncamops; k++) if (camops[k]->op_index == i) {
         CamOp *c = camop_clone(camops[k]->edit ? camops[k]->edit : camops[k]); *out = *c; free(c); cam_holes_apply(out); return 1; }
     const CamOp *e = op_dirty_edit(i);
@@ -87,15 +88,27 @@ static int dpm_source(int i, CamOp *out, char *err, size_t errn) {
 }
 static void op_parts_free(CamOp *o) {             /* cam_op_free without the struct (a stack copy) */
     CamOp *c = malloc(sizeof *c); *c = *o; cam_op_free(c); memset(o, 0, sizeof *o); }
+void dpm_op_free(CamOp *o) { op_parts_free(o); }
 CamParams dpm_tpl;                                 /* the op's planes (FUN_180072200's op +0x5c0 / +0x578) */
 /* FUN_1800711b0(op, 1, 1): the options' method = op +0x1202, a forced sort with it; NEXT = what comes after it */
 static void (*dpm_next)(void); static double dpm_z0; static int dpm_n0;
+/* DPM-17: FUN_18006cdc0's write of the list with 0x17 records (cui_dirty.c holes_slot_write); Q[k] = the place before of the point now k-th */
+static void dpm17_write(const int *q) {
+    int n0 = dpm_n, n = n0, nr = dpm_nr, rat[16]; int32_t rid[16]; memcpy(rat, dpm_rat, sizeof rat); memcpy(rid, dpm_rid, sizeof rid);
+    Hole *h = malloc(sizeof *h * (size_t)(n0 + 1)); for (int k = 0; k < n0; k++) h[q[k]] = dpm_h[k];
+    holes_slot_write(&h, &n, 64, rat, rid, &nr, q);
+    int r = dpm_changed ? 1 : op_points_slots(dpm_op, q, n0, h, n, rat, rid, nr, &dpm_tpl);
+    if (r > 0) { free(dpm_h); dpm_h = h; dpm_n = n; dpm_nr = nr; memcpy(dpm_rat, rat, sizeof rat); memcpy(dpm_rid, rid, sizeof rid); return; }
+    free(h);
+    if (r < 0) snprintf(cam_msg, sizeof cam_msg, "operation %d: its point list holds control records the Drill Point Manager's write is not ported for; the sort is not stored", dpm_op + 1);
+}
 static void dpm_sorted(int r) {
     dpm_busy = 0;
     int moved = 0; if (r == 1 && dpm_n == dpm_n0) for (int k = 0; k < dpm_n && !moved; k++) moved = dpm_q[k] != k;
     if (dpm_n != dpm_n0) { dpm_changed = 1; if (dpm_arrow > dpm_n) dpm_arrow = dpm_n; }   /* the depth filter */
     if (dpm_n && dpm_h[0].z != dpm_z0) cam_drill_rebase(&dpm_tpl, dpm_h[0].z - dpm_z0);
-    if (moved && !dpm_changed) op_points_order(dpm_op, dpm_q, dpm_h, dpm_n, &dpm_tpl);   /* a changed list goes in at OK / close */
+    if (r == 1 && dpm_nr && dpm_n == dpm_n0) dpm17_write(dpm_q);   /* every sort writes (FUN_180077970 l.80607 ...), moved or not */
+    else if (moved && !dpm_changed) op_points_order(dpm_op, dpm_q, dpm_h, dpm_n, &dpm_tpl);   /* a changed list goes in at OK / close */
     overlay_dirty = 1;
     dpm_next();
 }
@@ -110,17 +123,36 @@ static void dpm_opened(void) {                    /* OnInitDialog: fill(-1), FUN
     dpm_busy = 0; dpm_arrow = dpm_n; dpm_fill(); dpm_sel = dpm_arrow; overlay_dirty = 1;
 }
 
+int dpm_pend;                                       /* the op dialog's op (pending): the Toolpath Type page's Select / Remove */
+static int dpm_pend_show;                          /* show_params before (the op dialog suspended: AfxSuspendWindow(.., 0, 6)) */
+/* the opcodes tp_pt_mgr takes (l.82764-82766: op_is_point, 0x4b, op_is_chook) and EditSelectedGeometry sends here (2, 0x12, 100, 0x6a; Point 0x13 has
+   its own bars) */
+static int dpm_type_ok(int t) { return t == CAM_DRILL || t == CAM_CIRCLE || t == CAM_HELIX || t == CAM_THREAD; }
+static void dpm_load_method(const CamParams *p, const uint8_t *rec, uint32_t n);
+static int dpm_start(void);
 int dpm_open(int i) {
     if (!loaded || i < 0 || i >= F.nops || dpm_op >= 0) return 0;
     CamOp o; char err[200] = "";
     if (!dpm_source(i, &o, err, sizeof err)) { snprintf(cam_msg, sizeof cam_msg, "operation %d: %s", i + 1, err); return 0; }
-    if (o.p.type != CAM_DRILL) { op_parts_free(&o); return 0; }   /* the other point ops' +0x12d2 / +0x125a methods: not ported */
+    if (!dpm_type_ok(o.p.type)) { op_parts_free(&o); return 0; }
+    dpm_pend = 0;
     dpm_op = i; dpm_n = o.nholes; dpm_h = malloc(sizeof(Hole) * (dpm_n + 64)); memcpy(dpm_h, o.holes, sizeof(Hole) * dpm_n);
     dpm_tpl = o.p;
     dpm_ours = 0; for (int k = 0; k < ncamops; k++) if (camops[k]->op_index == i) dpm_ours = 1;
     if (dpm_ours) for (int k = 0; k < dpm_n; k++) if (!dpm_h[k].name[0] && dpm_h[k].num <= 0) dpm_h[k].num = k + 1;   /* the save's "Point n" */
-    dpm_opm = o.p.drill_sort; drill_sort_method = drill_sort_last = dpm_opm;   /* l.82870-82873 */
+    dpm_load_method(&o.p, F.ops[i].raw, F.ops[i].raw ? (uint32_t)F.ops[i].raw_n : 0);
+    dpm_nr = o.nopref; memcpy(dpm_rat, o.opref_at, sizeof dpm_rat); memcpy(dpm_rid, o.opref_id, sizeof dpm_rid);
     op_parts_free(&o);
+    return dpm_start();
+}
+/* the method as tp_pt_mgr finds it: FUN_1800711b0(op, 1, 0) (l.75789-75798) - the session's method (DAT_1804f1810) = the op's own field (opcode 0x12
+   +0x12d2, 0x6a +0x125a, else +0x1202: cui_chain.c pt_sort_of); for opcode 2 also the last method (+2) = +0x1202 (l.82870-82873) */
+static int dpm_opm0;                               /* the method as the dialog came up */
+static void dpm_load_method(const CamParams *p, const uint8_t *rec, uint32_t n) {
+    dpm_opm = dpm_opm0 = pt_sort_of(p, rec, n);
+    drill_sort_method = dpm_opm; if (p->type == CAM_DRILL) drill_sort_last = dpm_opm;
+}
+static int dpm_start(void) {
     dpm_counter = 1; dpm_changed = 0; dpm_renamed = 0; dpm_single = 0; dpm_busy = 0; dpm_menu_up = 0;
     dpm_arrow = dpm_n; dpm_sel = -1; overlay_dirty = 1;
     /* tp_pt_mgr l.82861 FUN_1800711b0(op, 1, 0), not forced: the session's depth filter (l.75800), then the sort when op +0x1202 is not DAT_1804f1868 and the
@@ -129,6 +161,26 @@ int dpm_open(int i) {
     if (dpm_n && drill_sorted_m != dpm_opm) dpm_sort_m(dpm_opened, dpm_opm);
     else { int m = drill_sorted_m; if (drill_depth > 0) dpm_sort_m(dpm_opened, 0); else dpm_opened(); drill_sorted_m = m; }
     return 1;
+}
+/* the Toolpath Type page's Select / Remove (HSTPtBasedPage, mcmillres 2800; message map 0x180348bd0): 880 FUN_1801874b0 = tp_pt_mgr(page, op, 0, 1, ..),
+   881 FUN_1801872c0 / 883 FUN_1801871f0 = tp_pt_mgr(page, op, 2, 1, ..) for every opcode but Point 0x13 - op = the dialog's op (ToolpathDlg +0x20f0), written
+   to its entity first (UpdateOperationEntity(dlg, 1)), the dialog suspended (AfxSuspendWindow(parent, 0, 6)). tp_pt_mgr's modes 0 and 2 take the same
+   branch (l.82859: neither 1 nor 0x10): FUN_1800711b0(op, 1, 0), then the Drill Point Manager (FUN_18008b0d0 -> CDrillPtMgr). After it AfxResumeWindow(0, 9),
+   UpdateOperationEntity(dlg, 0), the counts (FUN_180187b20) and SetPageDataChanged(1) (vtable +0x388) whatever happened. Ours: the manager on pending's
+   points; its close writes them back to pending (dpm_close) */
+int dpm_open_pending(void) {
+    if (!show_params || dpm_op >= 0 || !dpm_type_ok(pending.p.type)) return 0;
+    int i = -1;
+    if (pending.p.file_op_id > 0) for (int k = 0; k < F.nops; k++) if (F.ops[k].id == pending.p.file_op_id) i = k;
+    if (i < 0 && edit_camop >= 0 && edit_camop < ncamops) i = camops[edit_camop]->op_index;
+    dpm_pend = 1; dpm_pend_show = show_params; show_params = 0;   /* AfxSuspendWindow: the op dialog hidden while the manager runs */
+    dpm_op = i >= 0 ? i : F.nops;                     /* an op not in the part yet: no stored op (Last takes the newest ops made here) */
+    dpm_n = pending.nholes; dpm_h = malloc(sizeof(Hole) * (dpm_n + 64)); memcpy(dpm_h, pending.holes, sizeof(Hole) * dpm_n);
+    dpm_tpl = pending.p;
+    dpm_ours = pending.p.file_op_id <= 0;
+    if (dpm_ours) for (int k = 0; k < dpm_n; k++) if (!dpm_h[k].name[0] && dpm_h[k].num <= 0) dpm_h[k].num = k + 1;
+    dpm_load_method(&pending.p, pp_rec, pp_rec_n);
+    return dpm_start();
 }
 
 /* the Sort state (FUN_180070c00): 575 = 2287 "On" / 2288 "Off"; 577 = the method's name, or with Off the last method's (2226 + last;
@@ -159,14 +211,15 @@ void dpm_resort(void) {                            /* 576 FUN_180087710: last >=
 
 /* the context menu items' enabled state (FUN_1800867f0 on WM_CONTEXTMENU; formats/drill_point_manager.md 3) */
 int dpm_menu_enabled(int id) {
-    if (dpm_busy) return 0;
+    if (dpm_busy || dcp.up) return 0;             /* (dcp: the manager suspended while Change at point is up, AfxSuspendWindow) */
     int arrow = dpm_sel == dpm_arrow || dpm_sel < 0;
     switch (id) {
     case 10: case 12: case 13: return 1;           /* Add / Sort options / Reverse: the Drill Point Selection is not up (DAT_1804fbe48) */
     case 11: case 14: return 1;                    /* Reselect all, Delete points */
     case 18: case 21: return !arrow;               /* Reselect 1 / Rename: grey on the arrow */
     case 15: case 16: case 17: return 0;           /* Expand / Collapse: no pattern item; Explode: the selected item is no pattern */
-    case 19: return 0;                             /* Change at point: NOT PORTED (a drill, non-multiaxis op; grey on the arrow) */
+    case 19: return !arrow && dpm_tpl.type == CAM_DRILL;   /* Change at point (FUN_1800867f0 l.90448-90456: op_is_drill and not op_is_multiax -
+                                                      of ours Drill, opcode 2; grey on the arrow); cui_drillchg.c dcp_open_dpm */
     }
     return 0;
 }
@@ -197,6 +250,9 @@ void dpm_sort_done(int ok) {                         /* drill_sort_ok's tail whi
 static void reverse_mid(void) {
     for (int a = 0, b = dpm_n - 1; a < b; a++, b--) { Hole t = dpm_h[a]; dpm_h[a] = dpm_h[b]; dpm_h[b] = t; }
     if (dpm_n > 1) { dpm_changed = 1; cam_drill_rebase(&dpm_tpl, dpm_h[0].z - dpm_h[dpm_n - 1].z); }
+    if (dpm_n && dpm_nr) {                         /* DPM-17: FUN_180077290 writes the reversed list (l.80262) */
+        dpm_changed = 1; int *q = malloc(sizeof *q * (size_t)dpm_n); for (int k = 0; k < dpm_n; k++) q[k] = dpm_n - 1 - k;
+        dpm17_write(q); free(q); }
     if (drill_sort_method > 0) snprintf(cam_msg, sizeof cam_msg, "Point sorting turned OFF");   /* 2386 (a message box there) */
     dpm_sort711(dpm_refill);
 }
@@ -248,6 +304,7 @@ int dpm_escape(void) {                            /* Esc while picking: the pick
         dpm_sort711(dpm_nothing); return 1; }
     return 0;
 }
+void dpm_points_changed(int changed) { if (changed) { dpm_changed = 1; overlay_dirty = 1; } }   /* Change at point's OK: DAT_1804fbdfd (FUN_1800833f0) */
 void dpm_pick_begin(void) { if (!dpm_busy) { dpm_busy = 2; snprintf(cam_msg, sizeof cam_msg, "Select point"); } }   /* 1140 (2281) */
 
 /* 10 Add points (FUN_180082e40): busy; a method on -> options last = method, method = 0; the TP after the arrow found; FUN_180071300 ->
@@ -256,7 +313,8 @@ void dpm_pick_begin(void) { if (!dpm_busy) { dpm_busy = 2; snprintf(cam_msg, siz
 static void dpm_add_begin(void) {
     if (drill_sort_method != 0) { drill_sort_last = drill_sort_method; drill_sort_method = 0; }
     dpm_busy = 3; ncholes = 0; show_drill_sort = 0;
-    cam_mode = CAM_DRILL; show_params = 0; chain_win_new = 1; cam_clear_selection();
+    cam_mode = dpm_tpl.type; show_params = 0;   /* tp_pt_mgr(this, op, 1, ..): the Drill Point Selection for the op's own opcode */
+    chain_win_new = 1; cam_clear_selection();
     snprintf(chain_prompt, sizeof chain_prompt, "%s", "");
 }
 /* the tree after FUN_180082e40: FUN_180085bf0 fills it (the Drill Point Selection has sorted the stored list by then, FUN_180073610 case 0x13 ->
@@ -299,7 +357,7 @@ static void dpm_reselect_one(void) {
     memmove(dpm_h + i, dpm_h + i + 1, sizeof(Hole) * (dpm_n - i - 1)); dpm_n--; dpm_changed = 1;
     if (dpm_n && dpm_h[0].z != z0) cam_drill_rebase(&dpm_tpl, dpm_h[0].z - z0);
     if (!drill_sort_needs_start(dpm_opm)) dpm_sort711(dpm_nothing);
-    dpm_refill(); dpm_arrow = at < dpm_n ? at : dpm_n; dpm_sel = dpm_arrow; dpm_single = 1;
+    dpm_refill(); dpm_arrow = at < dpm_n ? at : dpm_n; dpm_sel = dpm_arrow; dpm_single = 1; drill_dlg_exp = 0;   /* the dialog's ctor l.93547-93550 */
     dpm_add_begin();
 }
 /* 21 Rename (FUN_180087d10: TVM_EDITLABEL on the selected item; FUN_180086aa0 = TVN_ENDLABELEDIT: an empty text changes nothing, the text cut
@@ -320,6 +378,7 @@ void dpm_menu(int id) {
     case 12: dpm_sort_options(); break;
     case 13: dpm_reverse(); break;
     case 14: dpm_delete_begin(); break;
+    case 19: dcp_open_dpm(); break;
     }
 }
 
@@ -329,8 +388,23 @@ void dpm_menu(int id) {
 void dpm_close(int ok) {
     if (dpm_op < 0) return;
     while (dpm_busy && dpm_escape()) {}
-    int i = dpm_op, method_changed = drill_sort_method != dpm_tpl.drill_sort;   /* l.82877-82880: the op dirty also with the close box, the method then the old one */
+    int i = dpm_op, method_changed = drill_sort_method != dpm_opm0;   /* l.82877-82880: the op dirty also with the close box, the method then the old one */
     if (method_changed) drill_sorted_m = -1;       /* DAT_1804f1868 = 0xffff */
+    /* the other point ops: FUN_180088350 wrote the method into the op in memory (+0x12d2 / +0x125a / +0x1202), but tp_pt_mgr's end (l.82881-82937: the op
+       compared with its copy from the start, memcmp 0x28d0, and read again from its entity when it differs) puts the entity's op back, and only an
+       opcode-2 op gets the method into its record (op_is_drill, l.82946-82949): for them the method is not kept, and the dirty flag of l.82880 goes too */
+    if (dpm_tpl.type != CAM_DRILL) method_changed = 0;
+    if (dpm_pend) {                                /* the op dialog's op: its points as the manager left them (written to its entity as they changed) */
+        free(pending.holes); pending.holes = malloc(sizeof(Hole) * (dpm_n ? dpm_n : 1)); memcpy(pending.holes, dpm_h, sizeof(Hole) * dpm_n); pending.nholes = dpm_n;
+        pending.p.r_plane = dpm_tpl.r_plane; pending.p.clearance = dpm_tpl.clearance; pending.p.final_z = dpm_tpl.final_z; pending.p.top_z = dpm_tpl.top_z; pending.p.dep_cz = dpm_tpl.dep_cz;
+        if (ok && dpm_tpl.type == CAM_DRILL) pending.p.drill_sort = drill_sort_method;
+        if (dpm_changed || method_changed || dpm_renamed) pending.holes_edited = 1;
+        free(dpm_h); dpm_h = NULL; dpm_n = 0; free(dpm_lab); dpm_lab = NULL; dpm_nlab = 0;
+        dpm_op = -1; dpm_sel = -1; dpm_busy = 0; dpm_menu_up = 0; overlay_dirty = 1; dpm_pend = 0;
+        show_params = dpm_pend_show; cam_mode = pending.p.type;   /* AfxResumeWindow(0, 9) */
+        pp_tstate[PG_TYPE] = 1;                    /* SetPageDataChanged(1) (FUN_1801874b0 / FUN_1801872c0 / FUN_1801871f0 end) */
+        return;
+    }
     if (dpm_renamed && !dpm_changed && !method_changed)   /* names only: an op made here keeps its toolpath */
         for (int j = 0; j < ncamops; j++) if (camops[j]->op_index == i && (!camops[j]->edit || !camops[j]->dirty) && camops[j]->nholes == dpm_n) {
             int *at = malloc(sizeof *at * (size_t)(dpm_n + 1)); cam_holes_place(camops[j], at);
@@ -341,6 +415,7 @@ void dpm_close(int ok) {
         CamOp o; char err[200];
         if (dpm_source(i, &o, err, sizeof err)) {
             free(o.holes); o.holes = malloc(sizeof(Hole) * (dpm_n ? dpm_n : 1)); memcpy(o.holes, dpm_h, sizeof(Hole) * dpm_n); o.nholes = dpm_n;
+            o.nopref = dpm_nr; memcpy(o.opref_at, dpm_rat, sizeof dpm_rat); memcpy(o.opref_id, dpm_rid, sizeof dpm_rid);   /* DPM-17 */
             o.p.r_plane = dpm_tpl.r_plane; o.p.clearance = dpm_tpl.clearance; o.p.final_z = dpm_tpl.final_z; o.p.top_z = dpm_tpl.top_z; o.p.dep_cz = dpm_tpl.dep_cz;
             if (ok) o.p.drill_sort = drill_sort_method;
             o.holes_edited = 1;
@@ -367,6 +442,7 @@ void dpm_dump(void) {
         if (i < 0) printf("    dpm row %d: -> (insert arrow)%s\n", r, r == dpm_sel ? " *" : "");
         else printf("    dpm row %d: %s  %.4f,%.4f,%.4f%s\n", r, dpm_row_text(r), dpm_h[i].x, dpm_h[i].y, dpm_h[i].z, r == dpm_sel ? " *" : "");
     }
+    for (int j = 0; j < dpm_nr; j++) printf("    dpm ref %d: points from op %d before point %d\n", j, dpm_rid[j], dpm_rat[j]);   /* DPM-17: the 0x17 records */
     if (dpm_menu_up) { printf("    dpm menu:"); for (int k = 0; DPM_MENU[k] >= 0; k++) { if (!DPM_MENU[k]) { printf(" |"); continue; }
         printf(" %d %s%s;", DPM_MENU[k], dpm_menu_text(DPM_MENU[k]), dpm_menu_enabled(DPM_MENU[k]) ? "" : " (grey)"); } printf("\n"); }
 }
@@ -390,6 +466,6 @@ int cui_dpm_script(const char *st, const char *arg) {
     else if (!strcmp(st, "dpmesc")) dpm_escape();
     else if (!strcmp(st, "dpmok")) dpm_close(1);
     else if (!strcmp(st, "dpmclose")) dpm_close(0);
-    else return 0;
+    else return cui_drillchg_script(st, arg);         /* Edit... / Change at point / Subprograms... (cui_drillchg.c) */
     return 1;
 }

@@ -610,6 +610,72 @@ static int write_pass(R *r, char *err, size_t errn) {
         for (int i = 1; i <= r->P.n; i++) { r->P.r[i].x -= shx; r->P.r[i].y -= shy; r->P.r[i].cx -= shx; r->P.r[i].cy -= shy; }
     return rc_;
 }
+/* p2Equal 0x1800ee380 (as lathe_bdry.c) */
+static int p2eq(double ax, double ay, double bx, double by, double t) {
+    double dx = ax - bx;
+    if (dx <= t && (-t < dx || -t == dx)) { double dy = ay - by; if (dy <= t && (-t < dy || -t == dy)) return dy * dy + dx * dx < t * t; }
+    return 0;
+}
+/* RotatePt mccore (lathe_appbdry.c rot_about) */
+static void rot_pt(double px, double py, double cx, double cy, double a, double *x, double *y) {
+    double dx = px - cx, dy = py - cy, co = cos(a), si = sin(a);
+    *x = dx * co + cx - dy * si; *y = dx * si + cy + dy * co;
+}
+/* CLRoughTp::ExtendBufferedPassStart 0x1801f1c50 (mclathe_all.c l.351801): skipped when the pass starts on the part (this +0x268), prm +0x30 (op
+   +0x11f0) is set or prm +0x1b0 (op +0x1370) < tol. Record 0 (the start, an 'L' ctour_rec of its point) and record 1: the tangent
+   TOOLPATHOPCLASS::CalcTanVector 0x1801d99a0 (param 1: at the start), the point CLChainAndCtour::calc_ext_pt 0x180016dc0 (entry, op +0x568 /
+   +0x56a, at the start); the same as record 0 (p2Equal tol): calc_ext_pt_cutdir 0x180017040 (prm +0 dir, prm +0x28), the same again: unchanged.
+   Record 1 a line: record 0 moves there; an arc: an 'L' record of that point is put in front (FUN_1801f3f80 InsertAt 0: gcode 1, feed op +0x310,
+   flag 0 / code 0 - as BufferMoveLinear's records but for the flag) */
+static int ext_pass_start(R *r) {
+    const uint8_t *R_ = r->rec; const double tol = r->tol, len = rdd(R_, 0x1370);
+    if (r->start_on_part || rdb(R_, 0x11f0) || (len <= tol && tol != len)) return 1;
+    if (r->npb < 2) return 0;
+    const PB *a = &r->pb[0], *b = &r->pb[1];
+    double tx = 0, ty = 0;
+    if (b->t == 'L') { tx = b->x - a->x; ty = b->y - a->y; }
+    else if (b->t == 'A') { double ang = b->cw ? -1.570796326794896 : 1.570796326794896; rot_pt(a->x - b->cx, a->y - b->cy, 0, 0, ang, &tx, &ty); }
+    double ox = a->x, oy = a->y;                                       /* calc_ext_pt: param_8 1 -> the element = record 1, from record 0 */
+    if (tol <= len) {
+        if (b->t == 'A') {
+            int cc = rd16(R_, 0x568), side = rdb(R_, 0x56a);
+            if (cc != 4 && !(side == 0 && b->cw) && !(side == 1 && !b->cw)) {
+                double A[5];
+                if (ltc_constr_ns_arc(&a->x, &b->x, &b->cx, b->cw, tol, tol, A)) {
+                    double sw = (A[4] == 0.0 ? 0.0 : 0.0 <= A[4] ? 1.0 : -1.0) * (len / A[2]) + A[4];
+                    if (3.141592653589793 <= fabs(sw) && fabs(sw) != 3.141592653589793) sw = (sw == 0.0 ? 0.0 : 0.0 <= sw ? 1.0 : -1.0) * 3.141592653589793;
+                    rot_pt(b->x, b->y, b->cx, b->cy, -sw, &ox, &oy);
+                }
+            }
+        } else {
+            double l = sqrt(tx * tx + ty * ty);
+            if (tol < l) { double k = len / l; k = -k; double ny = ty * k + a->y; ox = tx * k + a->x; oy = ny; }
+        }
+    }
+    if (p2eq(a->x, a->y, ox, oy, tol)) {                               /* calc_ext_pt_cutdir */
+        double dx = b->x - a->x, dy = b->y - a->y, th = rdd(R_, 0x11e8);
+        if (rd16(R_, 0x11c0) < 2) {
+            if (fabs(dx - 0.0) <= fabs(tol) && fabs(tol) != fabs(dx - 0.0) && b->t == 'A') {
+                double A[5];
+                if (ltc_constr_ns_arc(&a->x, &b->x, &b->cx, b->cw, tol, tol, A)) { double ang = 0.5 * A[4] + A[3]; dx = cos(ang) * A[2] + A[0] - b->cx; }
+            }
+            if (0.0 < dx) th = th + 3.141592653589793;
+        } else {
+            if (fabs(dy - 0.0) <= fabs(tol) && fabs(tol) != fabs(dy - 0.0) && b->t == 'A') {
+                double A[5];
+                if (ltc_constr_ns_arc(&a->x, &b->x, &b->cx, b->cw, tol, tol, A)) { double ang = 0.5 * A[4] + A[3]; dy = sin(ang) * A[2] + A[1] - b->cy; }
+            }
+            th = 0.0 < dy ? th + 4.71238898038469 : th + 1.570796326794896;
+        }
+        ox = cos(th) * len + a->x; oy = sin(th) * len + a->y;           /* RThetaToXY */
+        if (p2eq(a->x, a->y, ox, oy, tol)) return 1;
+    }
+    if (b->t == 'L') { r->pb[0].x = ox; r->pb[0].y = oy; return 1; }
+    if (b->t != 'A') return 0;                                         /* _MCAssert l.0x609 */
+    PB n = { 'L', ox, oy, 0, 0, 0, rdd(R_, 0x310), 0 };
+    pb_add(r, n); memmove(&r->pb[1], &r->pb[0], (size_t)(r->npb - 1) * sizeof *r->pb); r->pb[0] = n;
+    return 1;
+}
 static int write_pass_body(R *r, char *err, size_t errn) {
     const double tol = r->tol; const uint8_t *R_ = r->rec;
     r->npb = 0;
@@ -625,12 +691,7 @@ static int write_pass_body(R *r, char *err, size_t errn) {
             buf_along_ctour(r, eidx, ex, ey);
         }
     }
-    double ext = rdd(R_, 0x1370);                                                            /* ExtendBufferedPassStart 0x1801f1c50 */
-    if (!r->start_on_part && ext > tol && r->npb >= 2) {
-        if (r->pb[1].t == 'A') { snprintf(err, errn, "Lathe Rough: the pass starts on an arc (the start extension of an arc, calc_ext_pt, is NOT PORTED)"); return 0; }
-        double dx = r->pb[1].x - r->pb[0].x, dy = r->pb[1].y - r->pb[0].y, l = hypot(dx, dy);
-        if (l > 0) { r->pb[0].x -= dx / l * ext; r->pb[0].y -= dy / l * ext; }
-    }
+    if (!ext_pass_start(r)) { snprintf(err, errn, "Lathe Rough: the pass start extension (ExtendBufferedPassStart) failed"); return 0; }
     /* enter_contour 0x18003f7d0 */
     P2 p1 = { r->pb[0].x, r->pb[0].y }, p2 = p1; int have2 = 0; double t = 0;
     for (int i = 1; i < r->npb; i++) if (dist(r->pb[i].x, r->pb[i].y, p1.x, p1.y) > tol) { p2 = (P2){ r->pb[i].x, r->pb[i].y }; have2 = 1; t = r->pb[i].t == 'L' ? dist(p2.x, p2.y, p1.x, p1.y) : dist(p1.x, p1.y, r->pb[i].cx, r->pb[i].cy); break; }
@@ -644,7 +705,7 @@ static int write_pass_body(R *r, char *err, size_t errn) {
     if (hasv) {
         double f = rdb(R_, 0x1218 + 0x58) == 0x53 ? r->ofeed : (rdb(R_, 0x1218 + 0x58) == 0x52 ? -fabs(rdd(R_, 0x1218 + 0x50)) : fabs(rdd(R_, 0x1218 + 0x50)));
         lnw_wr_lin(&r->w, picked, (P2){ p1.x - vx, p1.y - vy }, picked ? f : 0, 0);
-        lnw_wr_lin(&r->w, rdb(R_, 0x1218 + 0x49) ? -1 : 1, p1, f, 0);   /* code 0xffff (no corner) / 1; not changed by a picked point: wr_lin_move's own add_rapid_from_prev_pt has reset +0x293e */
+        lnw_wr_lin(&r->w, rdb(R_, 0x1218 + 0x49) ? -1 : 1, p1, f, 0x100);   /* the lead line: this +0x18 = 0x100 (enter_contour, sVar4 > 0; as lathe_finish.c); code 0xffff (no corner) / 1; not changed by a picked point: wr_lin_move's own add_rapid_from_prev_pt has reset +0x293e */
     } else lnw_wr_lin(&r->w, picked, p1, picked ? r->ofeed : 0, 0);
     for (int i = 0; i < r->npb; i++) {
         const PB *b = &r->pb[i]; int ctf = b->flag;
@@ -660,7 +721,7 @@ static int write_pass_body(R *r, char *err, size_t errn) {
     if (obvec && hypot(ox, oy) >= tol && tl >= tol) {
         double f = rdb(R_, 0x12b8 + 0x58) == 0x53 ? r->ofeed : (rdb(R_, 0x12b8 + 0x58) == 0x52 ? -fabs(rdd(R_, 0x12b8 + 0x50)) : fabs(rdd(R_, 0x12b8 + 0x50)));
         int g = (rdb(R_, 0x12b8 + 0x59) == 0 && rdb(R_, 0x12b8 + 0x49)) ? -1 : 1;
-        lnw_wr_lin(&r->w, g, (P2){ q2.x + ox, q2.y + oy }, f, 0);
+        lnw_wr_lin(&r->w, g, (P2){ q2.x + ox, q2.y + oy }, f, 0x100);   /* exit_contour: *pCVar1 = 0x100 for the lead line */
     }
     return 1;
 }
@@ -1125,7 +1186,10 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
     { double xa, xi, ya, yi; ct_range(&Praw, &xa, &xi, &ya, &yi);
       int above = fabs(ya - yi) >= 1e-12 ? fabs(yi) < fabs(ya) : ya > 0;
       int flip = r.dir == 0 ? !above : above;                                                  /* a = angle + pi: 'U' */
-      r.ac = flip ? -1 : 1; r.as = 0; r.sidec = flip ? 'U' : 'D'; }
+      /* CRoughTpGeometry::GetAllGeometry 0x1801ed430 (mclathe_all.c l.348306-348314): the angle's cos / sin through the CRT - with the
+         angle 0 + pi (3.141592653589793) sin is 1.2246467991473532e-16, not 0 (the rough's last-ulp Z noise of the stored passes) */
+      double a_ = flip ? 0.0 + 3.141592653589793 : 0.0;
+      r.ac = cos(a_); r.as = sin(a_); r.sidec = flip ? 'U' : 'D'; }
     /* CompPart / CompStock / FindRemainingStock */
     {   /* CompPart 0x1801ebd30: the comp part is the raw part after apply_maximum_plunge_angle (prm +0x198 = op +0x1358, the front angle op +0x1480 and its
            off byte op +0x1488, direction prm +0); lthcc1 follows only for compensation in the computer (refused above) */
@@ -1165,6 +1229,7 @@ int lathe_rough_gen(const LroIn *in, LfinMove **out, int *nout, char *err, size_
     if (warnn) snprintf(warn, warnn, "Lathe Rough: the start / end-of-operation rapids are not made (add_rapid_from_prev_pt from the previous operation's end; WriteHomePosPts / SendLToolHome with components: NOT DECODED)");
     if (lower) for (int i = 0; i < r.w.n; i++) {                       /* XY_to_lathe 0x1800ee0e0, the view frame -> the NCI's (as lathe_groove.c) */
         LfinMove *m = &r.w.m[i]; m->y = -m->y; if (m->arc) { m->cy = -m->cy; m->cw = !m->cw; } }
+    lnw_ctour_flags(r.w.m, 0, r.w.n);                                  /* CLRoughTp::bnci_lrough 0x180126a80: AddCtourFlagsLathe(before the roughing, after SendLToolHome) */
     *out = r.w.m; *nout = r.w.n; r.w.m = NULL; rc = 1;
 fail:
     ct_free(&Praw); ct_free(&Sraw); ct_free(&Pc); ct_free(&Sc); ct_free(&r.P); ct_free(&r.S); ct_free(&r.K);
@@ -1383,6 +1448,8 @@ int lathe_canrough_gen(const LroIn *in, LfinMove **out, int *nout, LfinMove **pr
     for (int i = 2; i <= P.n; i++) { const Rec *q = &P.r[i]; int ctf = (i == 2 ? 1 : 0) | (i == P.n ? 2 : 0);
         if (q->t == 'L') lnw_wr_lin(&wp, 1, (P2){ q->x, q->y }, r.ofeed, ctf);
         else lnw_wr_arc(&wp, (P2){ q->x, q->y }, (P2){ q->cx, q->cy }, q->cw, r.ofeed, ctf); }
+    lnw_ctour_flags(r.w.m, 0, r.w.n);       /* CLCanRoughTp::bnci_lcanrgh 0x18011bb20: AddCtourFlagsLathe(before lwr_sof, after SendLToolHome) (decomp l.194552) */
+    lnw_ctour_flags(wp.m, 0, wp.n);         /* write_canned_profile 0x1801d12a0: AddCtourFlagsLathe(the 999's position, after the 1019) */
     *out = r.w.m; *nout = r.w.n; r.w.m = NULL; *prof = wp.m; *nprof = wp.n; wp.m = NULL; rc = 1;
 fail:
     ct_free(&P); ct_free(&r.P); ct_free(&r.S); ct_free(&r.K); free(R2); free(wp.m);

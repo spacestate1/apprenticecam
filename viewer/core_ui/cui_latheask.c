@@ -54,6 +54,7 @@ static int script_answer(LatheAsk *q) {
     printf("\n");
     return a;
 }
+int lathe_ask_open(void) { return lq != NULL; }
 int cui_lathe_ask(LatheAsk *q) {
     lq = q; overlay_dirty = 1;
     int a = cui_hooks.ask_lathe ? cui_hooks.ask_lathe(q) : script_answer(q);

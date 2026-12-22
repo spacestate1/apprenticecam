@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QPainter>
 #include <QFrame>
+#include <QGroupBox>
 #include "core_ui/core_ui.h"
 
 extern bool g_qt_scripting;
@@ -155,10 +156,61 @@ void syncChainMgr(QWidget *parent, const std::function<void(const std::function<
     if (cm_idle()) {
         bool fresh = !d->isVisible();
         d->refresh();
-        if (fresh) { d->adjustSize(); d->move(parent->width() - d->width() - 8, 40); d->show(); d->raise(); }   /* its position: NOT DECODED */
+        if (fresh) { d->adjustSize(); place_mc_dialog(d); d->show(); d->raise(); }   /* OnInitDialog -> MCDialog::OnInitDialog's place (UI-1b) */
     } else if (d->isVisible()) d->hide();
 }
 
+/* ------------------------------------------------------------------------------------------------ the Start point mover 1072 */
+ChainStPtDlg::ChainStPtDlg(QWidget *parent) : FloatDlg("Chaining", parent) {
+    setObjectName("chainStPt");
+    setBodySize(chainDu(this, 0, 0, 143, 145).size());
+    bp_widget_font(this);
+    /* the two group boxes (BS_GROUPBOX 0x50000007): "Start" 31,11 80 x 36, "End" 31,73 80 x 36 (the template's trailing blanks dropped) */
+    struct G { const char *t; int x, y, w, h; };
+    static const G gs[] = { { "Start", 31, 11, 80, 36 }, { "End", 31, 73, 80, 36 } };
+    for (const G &g : gs) { auto *f = new QGroupBox(QString::fromUtf8(g.t), body()); f->setGeometry(chainDu(this, g.x, g.y, g.w, g.h)); f->lower(); }
+    /* OnInitDialog FUN_180214570: bitmaps 1071 (backward) / 1070 (forward) / 5705 (dynamic) by BM_SETIMAGE; tooltips 327 / 329 / 331 / 332 / 333 */
+    struct B { int id, bmp, x, y, w, h; const char *tip; };
+    static const B bs[] = { { 795, 1071, 36, 26, 30, 16, "Move start backward" }, { 799, 1070, 77, 26, 30, 16, "Move start forward" },
+                            { 803, 5705, 56, 53, 30, 16, "Move dynamic" }, { 807, 1071, 36, 87, 30, 16, "Move end backward" },
+                            { 809, 1070, 76, 87, 30, 16, "Move end forward" } };
+    for (const B &b : bs) {
+        auto *pb = new QPushButton(body()); pb->setObjectName(QString("csp%1").arg(b.id)); pb->setGeometry(chainDu(this, b.x, b.y, b.w, b.h)); pb->setToolTip(b.tip);
+        QString nm = QString("#file:mccoreres_BMP_%1.png").arg(b.bmp);
+        if (Icons::hasImage(nm)) { QPixmap px = Icons::image(nm); pb->setIcon(QIcon(px)); pb->setIconSize(px.size()); }
+        if (b.id == 807) end_[0] = pb; if (b.id == 809) end_[1] = pb;
+        int id = b.id;
+        connect(pb, &QPushButton::clicked, this, [this, id] { run([id] { cm_sp_cmd(id); }); });
+    }
+    auto *ok = new QPushButton("OK", body()); ok->setObjectName("csp1"); ok->setGeometry(chainDu(this, 30, 116, 36, 18)); ok->setDefault(true);
+    /* the template's OK (1) / Help (9) have empty captions: MCDialog fills them (as the Chaining dialog's, chaindlg.cpp) */
+    connect(ok, &QPushButton::clicked, this, [this] { run([] { cm_sp_cmd(1); }); });
+    auto *help = new QPushButton("Help", body()); help->setObjectName("csp9"); help->setGeometry(chainDu(this, 76, 116, 36, 18));
+    help->setEnabled(false); help->setToolTip("Help: MCDialog's help topic - NOT PORTED");
+    connect(this, &FloatDlg::closeClicked, this, [this] { run([] { cm_sp_cmd(2); }); });   /* WM_CLOSE FUN_180214220 */
+    hide();
+}
+void ChainStPtDlg::run(const std::function<void()> &fn) {
+    QTimer::singleShot(0, this, [this, fn] { if (withGL) withGL(fn); else fn(); emit changed(); });
+}
+void ChainStPtDlg::refresh() {
+    bool closed = cm_sp_closed() != 0;                 /* FUN_180214ba0: header +0xa1 set -> 807 / 809 disabled */
+    for (auto *b : end_) if (b) b->setEnabled(!closed);
+    body()->setEnabled(!cm_sp_dyn_on());               /* AfxSuspendWindow while Move dynamic runs */
+}
+void syncChainStPt(QWidget *parent, const std::function<void(const std::function<void()> &)> &withGL, const std::function<void()> &after) {
+    static ChainStPtDlg *d = nullptr;
+    if (g_qt_scripting) return;
+    if (!d) {
+        d = new ChainStPtDlg(parent); d->withGL = withGL;
+        QObject::connect(d, &ChainStPtDlg::changed, parent, [after] { if (after) after(); });
+    }
+    if (cm_sp_on()) {
+        bool fresh = !d->isVisible();
+        d->refresh();
+        if (fresh) { d->adjustSize(); place_mc_dialog(d); d->show(); d->raise(); }   /* OnInitDialog -> MCDialog::OnInitDialog's place (UI-1b) */
+    } else if (d->isVisible()) d->hide();
+}
 /* ------------------------------------------------------------------------------------------------ Preview Chains Colors 25672 */
 /* uictrls UIColorPickerBrushButton (owner-drawn FUN_180005e20): the rect inset 2 px filled with Mastercam colour IDX, a COLOR_BTNFACE frame
    inset 1 px, black when it is the bar's current index (+0x138), blue (COLORREF 0xff0000) while hovered (WM_MOUSEMOVE / WM_MOUSELEAVE) */
@@ -253,7 +305,7 @@ void syncHstColors(QWidget *parent, const std::function<void(const std::function
         QObject::connect(d, &HstColorsDlg::changed, parent, [after] { if (after) after(); });
     }
     if (hcd_open) {
-        if (!d->isVisible()) { d->adjustSize(); d->move((parent->width() - d->width()) / 2, (parent->height() - d->height()) / 2); d->show(); }   /* its position: NOT DECODED (MFC centres a modal dialog on its owner) */
+        if (!d->isVisible()) { d->adjustSize(); place_mc_dialog(d); d->show(); }   /* CHST2DChnColorsDlg OnInitDialog FUN_1802d0350 (mcmill) -> MCDialog::OnInitDialog's place (UI-1b) */
         d->refresh();                                    /* (after the move: the drop-down is placed under its button) */
         if (!cdlg_open) d->raise();
     } else if (d->isVisible()) d->hide();

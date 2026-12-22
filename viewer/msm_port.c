@@ -15,6 +15,7 @@
 /* the loader's links this tool does not use (as ifk/ifk_stl_port.c) */
 const McSysTol *mc_systol_units(int metric) { (void)metric; return &mc_systol; }
 int occt_mesh_surf() { return -1; }
+int occt_mesh_surf_display() { return -1; }
 int part_tools_apply() { return -1; }
 int part_tools_list() { return -1; }
 

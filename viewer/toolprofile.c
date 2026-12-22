@@ -722,3 +722,236 @@ const char *tp_err_name(int c) {
     default: return "?";
     }
 }
+
+/* ---- custom (stored / imported) profiles (TMUI-5, formats/toolmanager_ui.md 2.5a): tlcore TlProfile's operations on the rows ----
+   Segments here are TpSeg (TlProfileEnt). Arc end points: GetEndpoint1 = the point at the start angle, GetEndpoint2 = at start + sweep
+   (TlProfileArcSegment::GetEndpoint1 0x18000ae48 / GetEndpoint2 0x18000a349: GetPointAtAngle(SweepsTo)), centre + r (cos, sin). */
+static void tpc_ends(TpSeg *s) {
+    if (s->type != 2) { s->x0 = s->cx + s->r * cos(s->a0); s->y0 = s->cy + s->r * sin(s->a0); s->x1 = s->cx + s->r * cos(s->a0 + s->sw); s->y1 = s->cy + s->r * sin(s->a0 + s->sw); }
+}
+void tpc_from_rows(const TlProfSeg *r, int n, TpSeg *s) {
+    for (int i = 0; i < n; i++) {
+        TpSeg *q = &s[i]; memset(q, 0, sizeof *q);
+        if (r[i].type == 2) { q->type = 2; q->x0 = r[i].x0; q->y0 = r[i].y0; q->x1 = r[i].x1; q->y1 = r[i].y1; }   /* Type 2 line, else arc */
+        else { q->type = 4; q->cx = r[i].x0; q->cy = r[i].y0; q->r = r[i].r; q->a0 = r[i].a0; q->sw = r[i].sw; tpc_ends(q); }
+    }
+}
+void tpc_to_rows(const TpSeg *s, int n, TlProfSeg *r, int color) {
+    for (int i = 0; i < n; i++) {
+        TlProfSeg *q = &r[i]; memset(q, 0, sizeof *q); q->color = color;
+        if (s[i].type == 2) { q->type = 2; q->x0 = s[i].x0; q->y0 = s[i].y0; q->x1 = s[i].x1; q->y1 = s[i].y1; }
+        else { q->type = 4; q->x0 = s[i].cx; q->y0 = s[i].cy; q->r = s[i].r; q->a0 = s[i].a0; q->sw = s[i].sw; }   /* ConvertToExtensionsProfileSegments: 'A' -> 4 */
+    }
+}
+/* FUN_18012fe30 (tl_all.c l.237613): TOL, divided by 10 while a segment's chord (start -> end) is shorter than it and longer than 1e-10,
+   not below 1e-10 */
+double tpc_tol(const TpSeg *s, int n, double tol) {
+    for (int i = 0; i < n; i++) {
+        double d = hypot(s[i].x1 - s[i].x0, s[i].y1 - s[i].y0);
+        if (d < tol && 1e-10 < d) { double t2; do { t2 = tol / 10.0; if (t2 <= 1e-10) break; tol = t2; } while (d < t2); }
+    }
+    return tol;
+}
+/* TlProfileLineSegment::Reverse 0x180006479 (swap the ends) / TlProfileArcSegment::Reverse 0x1800055b5 (start += sweep, sweep = -sweep) */
+static void tpc_reverse(TpSeg *s) {
+    if (s->type == 2) { double x = s->x0, y = s->y0; s->x0 = s->x1; s->y0 = s->y1; s->x1 = x; s->y1 = y; }
+    else { s->a0 += s->sw; s->sw = -s->sw; tpc_ends(s); }
+}
+/* TlProfile::SwapSegments 0x18000571d: swap I and J, then reverse the one now at I */
+static void tpc_swap(TpSeg *s, int i, int j, int rev) { TpSeg t = s[i]; s[i] = s[j]; s[j] = t; if (rev) tpc_reverse(&s[i]); }
+/* TlProfile::SortProfile 0x18000a1cd (tl_all.c l.32933; the export TlProfileSort FUN_180134e70 l.241076): tol = FUN_18012fe30(1e-6, the
+   TlProfile ctor's +0x68 0x180002bd5). The start: a segment with one end touching another segment (within tol) and the other end free; its
+   free end's y the lowest (start free: y of the start, kept as it is; end free: y of the end, reversed; ties keep the first). Then for
+   k = 1.. the first segment from k on whose start (as it is) or end (reversed; the end test wins) touches segment k - 1's end goes to k.
+   0 = no start found or a gap (SortProfile false) */
+int tpc_sort(TpSeg *s, int n) {
+    if (n <= 0) return 0;
+    double tol = tpc_tol(s, n, 1e-6), best = 1e38; int idx = 0, rev = 0;
+    for (int i = 0; i < n; i++) {
+        int sc = 0, ec = 0;
+        for (int j = 0; j < n; j++) {
+            if (j == i) continue;                                        /* TlObject::operator== (the same segment) */
+            if (hypot(s[j].x0 - s[i].x0, s[j].y0 - s[i].y0) < tol) sc = 1;
+            if (hypot(s[j].x1 - s[i].x0, s[j].y1 - s[i].y0) < tol) sc = 1;
+            if (hypot(s[j].x0 - s[i].x1, s[j].y0 - s[i].y1) < tol) ec = 1;
+            if (hypot(s[j].x1 - s[i].x1, s[j].y1 - s[i].y1) < tol) ec = 1;
+        }
+        if (!sc) { if (ec && !(best <= s[i].y0)) { best = s[i].y0; rev = 0; idx = i; } }
+        else if (!ec && s[i].y1 < best) { best = s[i].y1; rev = 1; idx = i; }
+    }
+    if (best == 1e38) return 0;
+    tpc_swap(s, 0, idx, rev);
+    for (int k = 1; k < n; k++) {
+        int j = k, found = 0, r = 0;
+        for (; j < n; j++) {
+            if (hypot(s[j].x0 - s[k - 1].x1, s[j].y0 - s[k - 1].y1) < tol) { found = 1; r = 0; }
+            if (hypot(s[j].x1 - s[k - 1].x1, s[j].y1 - s[k - 1].y1) < tol) { found = 1; r = 1; }
+            if (found) break;
+        }
+        if (!found) return 0;
+        tpc_swap(s, k, j, r);
+    }
+    return 1;
+}
+/* TlProfile::ValidateProfileQuadrant 0x18000f7b8 (l.54985): segments and each one's ValidateQuadrant (segment tol +0x50 = 1e-6,
+   TlProfileSegment ctor 0x180006cfd). Line 0x180003d6e (l.10086): both end x >= -tol. Arc 0x18000a6e1 (l.34704): |sweep| <= 2 pi - tol, then
+   cx - r >= -tol, or both end x >= -tol with one >= tol and the sweep within the half plane (the start normalised into [0, 2 pi] for the
+   sums, pi - the raw start for the bounds - as there) */
+int tpc_valid_quadrant(const TpSeg *s, int n) {
+    const double tol = 1e-6, PI = 3.141592653589793, TWO = 6.283185307179586;
+    if (n <= 0) return 0;
+    for (int i = 0; i < n; i++) {
+        const TpSeg *q = &s[i];
+        if (q->type == 2) { if (!(-tol <= q->x0 && -tol <= q->x1)) return 0; continue; }
+        if (!(fabs(q->sw) <= TWO - tol)) return 0;
+        if (-tol <= q->cx - q->r) continue;
+        if (!(-tol <= q->x0 && -tol <= q->x1 && (tol <= q->x0 || tol <= q->x1))) return 0;
+        double a = q->a0; while (a < 0.0) a += TWO; while (TWO < a) a -= TWO;
+        double sw = q->sw, d = PI - q->a0; int ok;
+        if (0.0 <= d) ok = 0.0 <= sw ? sw <= d : -PI <= sw + a;
+        else ok = 0.0 <= sw ? sw + a <= 9.42477796076938 : d <= sw;
+        if (!ok) return 0;
+    }
+    return 1;
+}
+/* TlProfileBuilderDXF::OrientProfile 0x18000a196 (l.32809): (x, y) -> (y, M - x); an arc's centre the same, start += 3 pi / 2
+   (4.71238898038469), its end points from the new start / sweep */
+void tpc_orient(TpSeg *s, int n, double m) {
+    for (int i = 0; i < n; i++) {
+        TpSeg *q = &s[i];
+        if (q->type == 2) { double x = q->x0; q->x0 = q->y0; q->y0 = m - x; x = q->x1; q->x1 = q->y1; q->y1 = m - x; }
+        else { double x = q->cx; q->cx = q->cy; q->cy = m - x; q->a0 += 4.71238898038469; tpc_ends(q); }
+    }
+}
+
+/* ---- TlProfile split / trim / extend (tl_all.c; the spec of each step is cited at it). Arcs: x = cx + r cos a, y = cy + r sin a,
+   a from a0 to a0 + sw. Rules the decompile lost are named NOT DECODED and taken as the code around them implies, said so there. */
+static double tpc_maxc(const TpSeg *s, int y) {   /* Line MaxY / MaxX l.36760: max of the ends; Arc MaxY l.22333: cy + r if the arc passes pi/2 */
+    double e = y ? fmax(s->y0, s->y1) : fmax(s->x0, s->x1);
+    if (s->type == 2) return e;
+    double a = y ? 1.5707963267948966 : 0.0, lo = fmin(s->a0, s->a0 + s->sw), hi = fmax(s->a0, s->a0 + s->sw);
+    double k = ceil((lo - a) / 6.283185307179586); if (a + k * 6.283185307179586 <= hi) return (y ? s->cy : s->cx) + s->r;
+    return e;
+}
+static double tpc_minc(const TpSeg *s, int y) {   /* MinY l.18420 / MinX: 3 pi / 2 (pi) and min */
+    double e = y ? fmin(s->y0, s->y1) : fmin(s->x0, s->x1);
+    if (s->type == 2) return e;
+    double a = y ? 4.71238898038469 : 3.141592653589793, lo = fmin(s->a0, s->a0 + s->sw), hi = fmax(s->a0, s->a0 + s->sw);
+    double k = ceil((lo - a) / 6.283185307179586); if (a + k * 6.283185307179586 <= hi) return (y ? s->cy : s->cx) - s->r;
+    return e;
+}
+static int tpc_eq(double ax, double ay, double bx, double by, double tol) { return hypot(ax - bx, ay - by) < tol; }
+static double tpc_len(const TpSeg *s) { return s->type == 2 ? hypot(s->x1 - s->x0, s->y1 - s->y0) : fabs(s->sw) * s->r; }
+/* SplitArcAtAngle l.52038: the arc's own angle A' = A + 2 pi k inside the sweep; start -> A' and A' -> end */
+static int tpc_arc_split(const TpSeg *s, double a, TpSeg *p, TpSeg *q) {
+    double lo = fmin(s->a0, s->a0 + s->sw), hi = fmax(s->a0, s->a0 + s->sw), k = ceil((lo - a) / 6.283185307179586), ak = a + k * 6.283185307179586;
+    if (ak > hi) return 0;
+    *p = *s; p->sw = ak - s->a0; tpc_ends(p);
+    *q = *s; q->a0 = ak; q->sw = s->a0 + s->sw - ak; tpc_ends(q);
+    return 1;
+}
+/* the arc's root of coordinate (Y: y, else x) = V: the arcs reaching here are monotonic in it (pre-split at the extreme) - ours by
+   bisection on the angle, Mastercam by GetYValueIntersectionAngles (the closed form; the same angle to rounding) */
+static double tpc_arc_root(const TpSeg *s, int y, double v) {
+    double t0 = 0, t1 = 1, f0 = (y ? s->y0 : s->x0) - v;
+    for (int it = 0; it < 200; it++) {
+        double tm = 0.5 * (t0 + t1), a = s->a0 + s->sw * tm, fm = (y ? s->cy + s->r * sin(a) : s->cx + s->r * cos(a)) - v;
+        if ((fm < 0) == (f0 < 0)) { t0 = tm; f0 = fm; } else t1 = tm;
+    }
+    return s->a0 + s->sw * 0.5 * (t0 + t1);
+}
+/* DoTrimAtYValue / DoTrimAtXValue (line l.3219 / l.47710, arc l.29531): KEEPLOW keeps the part with the coordinate <= V */
+static TpSeg tpc_trim_at(const TpSeg *s, int y, double v, int keeplow) {
+    TpSeg r = *s;
+    double c0 = y ? s->y0 : s->x0, c1 = y ? s->y1 : s->x1;
+    int b = keeplow == (c1 < c0);                    /* b: the start moves */
+    if (s->type == 2) {
+        double t = fabs(c1 - c0) > 1e-300 ? (v - c0) / (c1 - c0) : 0, px = s->x0 + (s->x1 - s->x0) * t, py = s->y0 + (s->y1 - s->y0) * t;
+        if (y) py = v; else px = v;
+        if (b) { r.x0 = px; r.y0 = py; } else { r.x1 = px; r.y1 = py; }
+        return r;
+    }
+    double a = tpc_arc_root(s, y, v), e = s->a0 + s->sw;
+    if (b) { r.a0 = a; r.sw = e - a; } else r.sw = a - s->a0;
+    tpc_ends(&r); return r;
+}
+/* AddSegmentToProfile l.17109: a line from the previous end to SEG's start when they differ (tol), then SEG unless it is degenerate */
+static void tpc_add(TpSeg *o, int *n, int max, const TpSeg *seg, double tol) {
+    if (*n > 0 && !tpc_eq(o[*n - 1].x1, o[*n - 1].y1, seg->x0, seg->y0, tol) && *n < max) {
+        TpSeg l = { 2, o[*n - 1].x1, o[*n - 1].y1, seg->x0, seg->y0, 0, 0, 0, 0, 0 }; o[(*n)++] = l;
+    }
+    if (tpc_len(seg) > tol && !tpc_eq(seg->x0, seg->y0, seg->x1, seg->y1, tol) && *n < max) o[(*n)++] = *seg;
+}
+/* SplitAtYValue @180002446 l.4669 / SplitAtXValue @1800025bd l.5182 into LO (<= V) and HI; the Y split ends with
+   AddHorizontalConnectors (l.14065; body 0x18012d830, asm checked TMUI-6) on both: the bottom one first - when the first start P has
+   |P.x| >= tol, AddToBottomOfProfile (0x18012dc00) of Line(0, 0, P.x, 0): the clone moved by (0, MinY of the old first segment), the
+   profile moved by (0, the clone's MaxY before the move) only when that is >= tol (0 here: never), inserted at index 0 - then the top
+   one (a line from the last end E to (0, E.y) when |E.x| >= tol, AddToTopOfProfile = push_back) */
+static void tpc_split_seg(const TpSeg *s, int y, double v, double tol, TpSeg *lo, int *nlo, TpSeg *hi, int *nhi, int max, int depth) {
+    double mx = tpc_maxc(s, y), mn = tpc_minc(s, y);
+    int below = mx - v < -tol || (y && s->type == 2 && fabs(mx - v) < tol && fabs(mn - v) < tol);   /* IsSegmentCompletelyBelow{Y,X}Value */
+    if (below) { tpc_add(lo, nlo, max, s, tol); return; }
+    if (!(mx - v > -1e-6 && mn - v < 1e-6)) { tpc_add(hi, nhi, max, s, tol); return; }   /* Crosses{Y,X}Value: segment tol +0x50 1e-6 */
+    if (s->type != 2 && depth < 64) {              /* IsSegmentAnArcCrossing90 / 270 (Y), 180 / 360 (X): the extreme inside the arc; Mastercam
+                                                      recurses without a limit (ours: 64, a safety bound - a half's extreme is at its end) */
+        double c = y ? s->cy : s->cx, e0 = y ? s->y0 : s->x0, e1 = y ? s->y1 : s->x1, a = -1;
+        if (fabs(mx - (c + s->r)) < tol && fabs(e0 - (c + s->r)) >= tol && fabs(e1 - (c + s->r)) >= tol) a = y ? 1.5707963267948966 : 0.0;
+        else if (fabs(mn - (c - s->r)) < tol && fabs(e0 - (c - s->r)) >= tol && fabs(e1 - (c - s->r)) >= tol) a = y ? 4.71238898038469 : 3.141592653589793;
+        TpSeg p, q;   /* the split angle (asm 0x18013185f / 0x1801313cf): Y - Crossing90 tested again, pi/2 (.rdata 0x1801f1bb0) else 3pi/2
+                         (0x1801f1bd0); X - Crossing360, 0.0 (xorps) else pi (0x1801f1bc0) */
+        if (a >= 0 && tpc_arc_split(s, a, &p, &q)) { tpc_split_seg(&p, y, v, tol, lo, nlo, hi, nhi, max, depth + 1); tpc_split_seg(&q, y, v, tol, lo, nlo, hi, nhi, max, depth + 1); return; }
+    }
+    /* SplitSegmentAt{Y,X}ValueIntoProfiles (0x1801316a0 / 0x180131210, asm 0x180131737 / 0x18013174a): TrimAt(V, true) -> LO, TrimAt(V, false)
+       -> HI, HI added unless TlObject::operator== (by value: ours memcmp) */
+    TpSeg p = tpc_trim_at(s, y, v, 1), q = tpc_trim_at(s, y, v, 0);
+    tpc_add(lo, nlo, max, &p, tol);
+    if (memcmp(&p, &q, sizeof p)) tpc_add(hi, nhi, max, &q, tol);
+}
+static int tpc_split(TpSeg *s, int n, int y, double v, int keeplow, int max) {
+    if (n <= 0) return 0;
+    int all_hi = 1, all_lo = 1;
+    for (int i = 0; i < n; i++) { if (!(v < tpc_minc(&s[i], y))) all_hi = 0; if (!(tpc_maxc(&s[i], y) < v)) all_lo = 0; }
+    if (all_hi) return keeplow ? 0 : n;            /* everything above: HI = the profile (no connectors) */
+    if (all_lo) return keeplow ? n : 0;
+    double tol = tpc_tol(s, n, 1e-6);
+    static TpSeg lo[2048], hi[2048]; int nlo = 0, nhi = 0, cap = max < 2048 ? max : 2048;
+    for (int i = 0; i < n; i++) tpc_split_seg(&s[i], y, v, tol, lo, &nlo, hi, &nhi, cap, 0);
+    TpSeg *o = keeplow ? lo : hi; int no = keeplow ? nlo : nhi;
+    if (y && no > 0 && fabs(o[0].x0) >= 1e-6 && no < cap) {          /* AddHorizontalConnectors (TlProfile tol +0x68): the bottom */
+        double m = tpc_minc(&o[0], 1);
+        memmove(o + 1, o, sizeof *o * no); no++;
+        TpSeg l = { 2, 0.0, m, o[1].x0, m, 0, 0, 0, 0, 0 }; o[0] = l;
+    }
+    if (y && no > 0 && fabs(o[no - 1].x1) >= 1e-6 && no < cap) {   /* the top */
+        TpSeg l = { 2, o[no - 1].x1, o[no - 1].y1, 0.0, o[no - 1].y1, 0, 0, 0, 0, 0 }; o[no++] = l;
+    }
+    memcpy(s, o, sizeof *s * no); return no;
+}
+/* TrimToXValue(x, keep) @18000fdd5 l.56159 / TrimToYValue(y, keep) @180002856 l.5856: keep = the low side */
+int tpc_trim_x(TpSeg *s, int n, double x, int keeplow, int max) { return tpc_split(s, n, 0, x, keeplow, max); }
+int tpc_trim_y(TpSeg *s, int n, double y, int keeplow, int max) { return tpc_split(s, n, 1, y, keeplow, max); }
+/* ExtendToYValue @180002d51 l.7197 (body 0x18012e760, asm checked TMUI-6): P = the last segment's end; PointsEqualTol(P, (0, P.y), tol)
+   (sqrt(dx^2 + dy^2) <= tol, asm 0x18012e843) -> the last segment replaced by a line from its start (xs, ys) up to (xs, Y); else
+   (0x18012e8e9-0x18012e93c) a line (P.x, P.y) to (P.x, Y) appended */
+int tpc_extend_y(TpSeg *s, int n, double y, int max) {
+    if (n <= 0) return n;
+    TpSeg *e = &s[n - 1];
+    if (hypot(e->x1, 0.0) <= 1e-6) { TpSeg l = { 2, e->x0, e->y0, e->x0, y, 0, 0, 0, 0, 0 }; *e = l; return n; }
+    if (n < max) { TpSeg l = { 2, e->x1, e->y1, e->x1, y, 0, 0, 0, 0, 0 }; s[n++] = l; }
+    return n;
+}
+/* GetHeight: line y1 - y0 (l.8534), arc MaxY - MinY (l.27654); the profile's: the largest */
+static double tpc_height(const TpSeg *s, int n) { double h = -1e300; for (int i = 0; i < n; i++) { double v = s[i].type == 2 ? s[i].y1 - s[i].y0 : tpc_maxc(&s[i], 1) - tpc_minc(&s[i], 1); if (v > h) h = v; } return h; }
+/* TrimOrExtendToYValue l.44257 (export FUN_180134f80 sorts first, its result ignored) */
+int tpc_trim_or_extend_y(TpSeg *s, int n, double y, int max) {
+    tpc_sort(s, n);
+    double h = tpc_height(s, n);
+    if (fabs(h - y) < 1e-6) return n;
+    return h > y ? tpc_trim_y(s, n, y, 1, max) : tpc_extend_y(s, n, y, max);
+}
+/* TlProfile::Scale l.25473: every segment by [[s,0],[0,s]] about the origin */
+void tpc_scale(TpSeg *s, int n, double f) {
+    for (int i = 0; i < n; i++) { TpSeg *q = &s[i]; q->x0 *= f; q->y0 *= f; q->x1 *= f; q->y1 *= f; q->cx *= f; q->cy *= f; q->r *= f; }
+}
+double tpc_max_x(const TpSeg *s, int n) { double m = -1e300; for (int i = 0; i < n; i++) m = fmax(m, tpc_maxc(&s[i], 0)); return m; }
+double tpc_max_y(const TpSeg *s, int n) { double m = -1e300; for (int i = 0; i < n; i++) m = fmax(m, tpc_maxc(&s[i], 1)); return m; }

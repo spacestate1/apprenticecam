@@ -106,7 +106,7 @@ template 6519 is not; Chain Feature: ported 2026-11-30, see "Chain Feature" belo
 ported 2026-11-30, see "Entity / colour / level masks" below; Break entities in Dynamic and the sync modes: ported 2026-11-30,
 see "Break entities in Dynamic" / "Sync modes" below), section angle (surface edges of trimmed surfaces only; see "Surfaces in the
 Chaining dialog" below), lathe-only paths
-(GetProdEnableBits & 0x10: thread points, chain_sort_options_assoc), the nested-order optimisers.
+(GetProdEnableBits & 0x10 = the Wire product, machine type 5 (SetProdEnableBitsFromMachineType mastercam 0x180258560): thread points, chain_sort_options_assoc), the nested-order optimisers.
 
 UI state machine (dialog modes, picks, Window / Polygon / Vector / Area / Point / Partial / Dynamic, Last, Options 405,
 Drill Point Selection 2300, arrows): viewer/core_ui/cui_chain.c (moved from mcamui.c / chaindlg_ui.inc, qt_port_plan.md phase 4).
@@ -398,7 +398,11 @@ Partial loop: toggle; off -> edges off; Face: toggle; From back: toggle.
   continue from last end point." while DAT_1803e8114 is set (a Linked edge did not touch), 450 "Select edge for
   end-of-loop" (the partial loop's second pick).
 - Pick mask: 6 (edges + faces) with Edges checked else 4, faces dropped without Faces. sld_select: edges within 10 px
-  first (front to back; the From back button flips the ray, ps_select), then faces; hidden candidates dropped
+  first (front to back; the From back button flips the ray, ps_select), then faces; **the order** (2026-12-18, video-7V3VMkKbsn8): psHit +0x28
+  = |the hit's point - the ray's start|, the start = the cursor at view depth +10000 m (-10000 m with From back; ps_select
+  decomp/mcgeomsld_snap.c l.131-145, 291-297, 365-371), sorted ascending by sld_select (l.1838-1873, strict <) - so of two edges at
+  the same depth (a 45 degree chamfer's two edges in the isometric view) the one nearer the ray wins (cui_snap.c SHit.key; was the
+  bare view depth, ties by edge index); hidden candidates dropped
   (IsPosVisible). Hit kind: face -> face pick; edge -> loop pick when Loops is on (partial loop when Partial is on),
   else an edge pick.
 - Toggles: an edge already selected, the start edge of a selected loop, or a selected face picked again is removed.

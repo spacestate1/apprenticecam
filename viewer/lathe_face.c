@@ -405,6 +405,12 @@ int lathe_face_gen(const LfIn *in, LfMove **out, int *nout, char *err, size_t er
     if (!npass) { free(w.m); snprintf(err, errn, "Lathe Face: no pass to cut (bnci_lface: warning 0x1281)"); return 0; }
     /* SendLToolHome 0x180114f90: op +0x292 0 (checked) - its components branch (ComponentsDefined -> WriteHomePosPts) is NOT
        DECODED; millturn op 1 ends at the retract */
+    {   /* CLFaceTp::bnci_lface 0x180045c80: AddCtourFlagsLathe 0x1800bc7b0 (before GenerateRough, after SendLToolHome): the first feed record + 0x4000,
+           the last + 0x8000 (lathe_finish.c lnw_ctour_flags) */
+        int a = -1, b = -1;
+        for (int i = 0; i < w.n; i++) if (!w.m[i].rapid) { if (a < 0) a = i; b = i; }
+        if (a >= 0) { w.m[a].ctf = (uint16_t)(w.m[a].ctf + 0x4000); w.m[b].ctf = (uint16_t)(w.m[b].ctf + 0x8000); }
+    }
     *out = w.m; *nout = w.n;
     return 1;
 }

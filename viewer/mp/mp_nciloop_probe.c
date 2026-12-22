@@ -387,6 +387,14 @@ int mp_nci_comment_fx(MpRun *r, int mode, int a, double *res)
     return 1;
 }
 
+/* comment_fx modes 3 / 4 (mp_eval_fn.c): the comment list (CPostRunComponents +0x18) / the probe comment list (+0x88) - their lengths */
+int mp_nci_comment_list(MpRun *r, int probe)
+{
+    Nci *N = (Nci *)r->nci;
+    if (!N) return 0;
+    return probe ? N->pr.nlst : N->ncom;
+}
+
 static void prb_free(Nci *N)
 {
     for (int i = 0; i < N->pr.nlst; i++) free(N->pr.lst[i].text);

@@ -40,6 +40,12 @@ extern __thread int lathe_quit;
    end-of-operation moves were left out (the start ones made); 0 = refused (ERR: what is NOT DECODED / NOT PORTED), the moves are
    left as they were. */
 int lathe_rapid_apply(const McamFile *f, const Op *fo, const uint8_t *rec, uint32_t n, LfinMove **m, int *nm, char *err, size_t errn);
+/* FixClearanceCFlags 0x180209bf0 on a just-made lathe op's moves (lathe_rapid_apply runs it before its clearance pass; the callers when it
+   fails, so every made lathe op has it once) */
+void lathe_fix_clearance_cflags(LfinMove *m, int nm, int opcode);
+/* the home position as the lathe 1002 carries it (+0x70): CLNciFmt::get_lhome_pos_nci 0x1800bf4d0 of op OP (the entity record + 0x68) in machine group
+   GRP; 0 = refused (ERR: op +0x868 = 2, the tool's home, is not ported) */
+int lr_home_nci(const McamFile *f, int32_t grp, const uint8_t *op, double out[3], char *err, size_t errn);
 /* ToolTouchesComponent for the groove (lathe_groove.c): open (NULL = err), comps = ComponentsDefined, test(x, y) = -2 none / the component
    polygon the tool touches at the view point (x, y) / -3 refused (a polygon routine NOT PORTED) */
 typedef struct LrTouch LrTouch;

@@ -97,6 +97,8 @@ static int lt_nplaces(void) { return cfg_places >= 0 ? cfg_places : 4; }
 int lthread_can_start(char *why, size_t n) { return loaded && lnop_can_start(&F, 0x3f, (const CamOp *const *)camops, ncamops, why, n); }
 static void lt_set_page(int pg);
 void lthread_open(void) {
+    lco_command(0);                                  /* FUZZ-F18: the Cutoff's pending cut point pick ends as Esc (cui_lcutoff.inc) */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x3f;
     /* IsLatheOpSupported(1, 0x3f) / MtJobSetupComplete / CheckInsertInLockedGroup (NOT DECODED: taken as passed, as Face / Finish / Drill) -> newOp = 1,

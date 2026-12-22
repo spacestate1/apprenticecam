@@ -109,4 +109,20 @@ typedef struct {
     const char *name, *size;  /* "Name" / "Size" attributes (NULL = absent) */
 } TwStdRow;
 void tw_std_size(Tool *t, TwState *st, const TwStdRow *r);
+
+/* ---- the Define page preview's dimension line (formats/toolmanager_ui.md 2.5a) ----
+   ToolWizardPageViewModel.DimensionType (the C# enum values) of the focused box: WizardEditBoxBehavior.DimensionType in the
+   view baml. tw_dim_type maps a box to it for the views whose attributes are read (thread mill, the non-cutting geometry view,
+   the CuttingDiameter / OverallLength / CuttingLength / ShankDiameter / ShoulderLength boxes of the end mill, barrel, feed,
+   boring, dove and slot views); any other box: TWD_NONE (their DimensionType / code-behind DimensionEditboxGotFocus NOT MAPPED). */
+enum { TWD_NONE = 0, TWD_CUT_LEN = 1, TWD_CUT_DIA = 2, TWD_SHANK_DIA = 4, TWD_SH_TAPER = 5, TWD_SH_LEN = 6, TWD_OAL = 7,
+       TWD_SHOULDER_DIA = 20, TWD_SH_TAPER_LEN = 21, TWD_THREAD_PITCH = 30, TWD_NECK_DIA = 31 };
+int tw_dim_type(int type, int field);
+/* AddDimensionLines -> ToolProfile.AddLengthDimension / AddDiameterDimension (DimensionLine) / AddUpwardAngleDimension
+   (DimensionAngle), in profile coordinates (x = radius, y = height above the tip; YStartPosition 0). kind 0 = nothing drawn,
+   1 = a line (x1, y1) -> (x2, y2), 2 = an angle (centre cx, cy; ends x1, y1 / x2, y2; clockwise). offset / length = the
+   leader offset / length in pixels, mode = GrLeaderMode (0 auto, 1 in, 2 out). */
+typedef struct { int kind; double x1, y1, x2, y2, cx, cy; int offset, length, mode, clockwise; } TwDim;
+int tw_dim_line(const Tool *t, int dim, const void *tpseg, int nseg, TwDim *d);   /* tpseg = the TpSeg[] of tp_build */
+double tw_profile_max_radius(const void *tpseg, int nseg);                       /* FindMaxRadius over all segments */
 #endif

@@ -838,6 +838,7 @@ typedef struct { int opt[11]; double jtol; int del, which; } FoVals;
 static FoVals fo_app, fo_mem;                    /* the app's struct (local_81e8 / local_81f8), the dialog's members */
 static int fo_ctl[11], fo_rad_del, fo_rad_which; /* the controls' states (what the window shows) */
 int filopt_open, filopt_mode, filopt_upd;        /* DoModal running; +0x2d4c; counts UpdateData(FALSE) */
+int filopt_rect_saves;                           /* counts FUN_1800a6540's GetWindowRect into DAT_1806a4850 (the front end keeps the position) */
 char filopt_text[64], filopt_errtip[160];
 static int fo_ok;                                /* the dialog ended with OK */
 static int fo_trim_yes;                          /* the value FUN_1800a62a0 was last called with */
@@ -916,6 +917,8 @@ void filopt_click(unsigned id) {
         if (0.0 <= fo_mem.jtol) g->sf_jtol = fo_mem.jtol;   /* +0x2b38 <= +0x2b48: DAT_18064d1b0 */
         for (int i = 0; i < 11; i++) g->sf_opt[i] = fo_mem.opt[i];   /* FUN_1800a6700 */
         g->sf_del = fo_mem.del; g->sf_which = fo_mem.which;
+        filopt_rect_saves++;                       /* GetWindowRect(dlg, &DAT_1806a4850), before UIDialog::OnOK: kept for the session; OnInitDialog
+                                                      FUN_1800a6410 moves there after MCDialog::OnInitDialog when it is not empty */
         if (!fo_update_true()) return;             /* UIDialog::OnOK -> CDialog::OnOK: UpdateData(TRUE); a failed exchange keeps the dialog */
         fo_end();
     }

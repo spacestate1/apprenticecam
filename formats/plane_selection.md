@@ -62,8 +62,8 @@ Edits: DDX_ProcessEditReal over the MCReal values at dialog +0x5090 / +0x5e88 / 
 InitializeAutoTips, the window at the remembered position (DAT_1813c7988, the window rect saved by DestroyWindow FUN_180238590 -
 **the only thing remembered between calls**), EnableBuddyCtl(-100, 100) on the three edits (uictrls 0x18000f210: an up-down control,
 style 0x50000024 = UDS_ALIGNRIGHT | UDS_ARROWKEYS, buddy = the edit), the bitmaps, UpdateData(FALSE). The first opening (the rect empty):
-MCDialog::OnInitDialog (mastercam.dll 0x1802ec930) puts it at the top left of a main-frame pane (FUN_18031a100: identity NOT
-DECODED) or centres it; the port opens it at the program's right-hand edge (user decision UI-1) and keeps its position afterwards.
+MCDialog::OnInitDialog (mastercam.dll 0x1802ec930) puts it at the top left of the managers' pane (formats/ui.md "Where floating
+dialogs open", UI-1b) or centres it; the port does the same and keeps its position afterwards.
 The dialog's MCReals (MCReal::MCReal(void) 0x18050f570): 6 places (+0xd94), trailing zeros cut (+0xd9c 1), no sign (+0xd88 0), not an
 angle (+0xd84 0), selection cues on (+0xd80 1), bounds -1e38 .. 1e38.
 
@@ -251,6 +251,6 @@ through the Qt widgets (`pseldlg`, `pseldlgset:btn=ID` / `edit=I:TEXT` / `spin=I
 - Refused with a message: a surface picked by a click (the display-list (u, v), FUN_18013cbc0, not ported - see 4.5); solid edges
   (event 0x4000); solid faces of a solid made in this session; selection cues other than X / Y / Z typed into an edit; expressions in
   the edits (UIEdit::Evaluate's evaluator object, not decoded) - InvalidRealField as for any text Validate refuses; the edit's '?' menu.
-- NOT DECODED: FUN_18031a100 (the pane MCDialog::OnInitDialog places a first-time dialog at; the port: the right-hand edge, UI-1).
+- FUN_18031a100 = the managers' first bar (formats/ui.md "Where floating dialogs open", UI-1b, 2026-12-19).
 - Not ported: cross hatch (no cross hatching here), the PlaneEventData copy and cmd != 0 (no caller passes them), Help, the
   MessageBeep of a non-planar solid face; GrTemp's line width 2 (the overlay's 2.5 px); GetProdEnableBits taken as 0.

@@ -876,3 +876,41 @@ That rebuilds the tool from the 0x288 block and loses the library columns: the m
   - ValidateCoolant's canned-text / machine coolant mapping: the coolant row is written as read, with OldStyle taken from the TL_ID block;
   - TlAssembly MaxRamp (+0xa0): left uninitialised by TlAssembly::Initialize 0x180716da0; 0 is written (accepted deviation, user decision TLA-1).
 
+
+## 14. X8 parts: the pre-X9 schemas (MW-9 answer (a), mw-engine-34, 2026-12-21)
+
+Mastercam 2017 reads an X8 part's archive with the old DeserializeVn of each level (the Serialize load branches dispatch on the
+stored schema). Seen in the X8 samples (mill.mcam_8, router.mcam_8, millturn.mcam_8; mastercam-samples): TlMgr 5, TlAssembly 8,
+TlObject 1, TlAssemblyItem 6, TlTool 12, TlToolMill 9, TlToolEndmill 4, TlToolDrill 2, TlHolder 3, TlProfile 2 (+ segments 1),
+TlCoolant 1 (millturn / lathe: lathe classes, still refused). The setter lambdas were resolved with LambdaCalls.java (hashes from the
+decompile; Ghidra mccore.dll) - offsets below are the lambdas' stores.
+
+- **TlAssemblyItem v6** (tlcore DeserializeV6 0x18000443a, tlcore_tlserialize.c l.364): V5 + the two gauge f64 (lambdas
+  4cade806 / 7d4d4f32); V7 (l.79) = V6 + the model blob. So v6 = the v7 layout without the +0x68 blob.
+- **TlTool v12** (0x180751030, mccore_deserialize.c l.10215) = **V11** (0x180750cf0, l.10073; it does not call V10): embedded stored
+  TlProfile; the 0x288 op_tool_info -> vfunc +0xb0 = TlTool::SetOpToolInfo 0x180754ef0 (mccore_tooladd.c l.12380: the +0x158 block,
+  SetSlot(+0x264), +0x134 = +0x25c, +0x130 = +0x0, +0x138 = +0x274; TlToolMill::SetOpToolInfo 0x180841f90 +0x808, +0x858, +0x8b8 ...);
+  long -> +0x130 (74ebc0d0); bool -> +0x148 (627165ff); 4 bytes -> +0x150; v12 adds a CString -> +0x140 (d052d527).
+- **TlToolMill v9** (0x18083c200, l.22041-22792): ReadObject TlCoolant (-> the op params' coolant); f64 +0x878, +0x880, +0x7f0, +0x7f8,
+  +0x800, +0x808, +0x810 (ff5e4c14, 9363a328, 60750255, d18e3c1a, 1582e60e, 26366158, cb57d1c2); f64 feed, plunge, retract, long spindle
+  speed (inline, SetFeedRate ...); f64 +0x838 (b0bdf578); f64 SFM / FPT adjust (inline); short +0x858 (5cd8be53 via FUN_180778c20);
+  short -> (int) +0x8b8; long +0x850, +0x854 (9bb95c48, 7b16fce8); CString SetGeometryFile (9e2379b7), CString +0x848 (acaeed61);
+  bool +0x868 (87d4e2fa); 4 bytes +0x840 (979c4f8a); 0x78 bytes +0x8f0; i32 n + n GUIDs +0x8c0; bool +0x869 (a59b333d), +0x86a
+  (7ea17161); f64 **+0x818 ShoulderDiameter** (2da94438), +0x828 (8ac32086); bool +0x86b (83b889f8), +0x86c (200da6dc); f64 +0x870
+  (8cc53541); int +0x14c (a96dc8df); then **CleanUpPoorlyDefinedTools(false, true)** (0x180834d00, l.60511). +0x820 / +0x830 are not
+  read: TlToolMill::Initialize 0x180840c40 (mccore_tooledit.c l.8767) leaves them 0.
+- **CleanUpPoorlyDefinedTools(zero_taper, fix_shoulder)**: fix_shoulder and MCToolType in {10, 11, 18, 19}: 18 (lollipop): SL = ceil(1000
+  (D/2 + sqrt((D/2)^2 - (SD/2)^2))) / 1000 when that is above SL; else SD = D and SL = max(SL, FL); then +0x830 = SD. zero_taper (and
+  not 18): +0x828 = 0. Then shank type 2: kept when |AD - SD| >= tol or |AD - ND| >= tol; shank != 2: shank 1 when TL >= tol and AD - SD
+  >= tol; otherwise TL = 0, shank 0 (tol = tol_exref, config 1000). V10 / V12 call it (false, false) too: now applied (the 2017 / X9
+  tools were stored clean, so it changes nothing there).
+- **TlToolEndmill v4** (0x180766110, l.14064): u8 rough, u8 finish, f64 +0x988, +0x968 (22aa93d4), +0x970 (4a82ab51), 4 f64 steps, 4
+  bytes +0x978 (34b62d4f), f64 +0x860 (3b6a290b), i32 -> +0x85c = value + 1, f64 +0x980 (a4d4fcc0); the op params become a
+  TlMillingOpParams copy (FUN_180644f50) with rough / finish / steps.
+- **TlToolDrill v2** (0x18075dd50, l.12858): f64 +0x978, +0x968 (43209108), +0x970 (9a3d82d3); short cycle, 5 f64 (pecks, chip break,
+  dwell) -> a TlHolemakingOpParams copy (FUN_18075c440).
+- **TlHolder v3** (0x180727b20, l.8153): ReadObject TlProfile (SetStoredProfile), CString +0x130 (8b1ef09c), int +0x138 (ce1f993a),
+  u32 / u32 -> +0x140 / +0x150 as text (FUN_18072f760), 4 bytes +0x148 (86d22519), 4 bytes +0x158 (72d18935).
+
+Port: part_tools.c lev() (reader only; the writer still refuses these schemas: a tool edit on an X8 part is not written, as before).
+mill.mcam_8 / router.mcam_8: every tool now has its archive values (the end mills' ShoulderDiameter = Diameter from the clean-up).

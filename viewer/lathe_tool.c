@@ -630,3 +630,191 @@ int lt_op_angles(const uint8_t *b, uint32_t n, const LtCtx *cx, double *a520, do
     *a520 = s.bc8; *a528 = s.bd0; *q530 = s.bd8; *f531 = s.bd9;
     return 1;
 }
+
+/* ================================================================== the tool's NCI records (POST-LNCI; formats/lathe_nci_records.md 2.5.1)
+   LATHETOOLCLASS::SetBNciInfo 0x180156570 (mclathe_all.c l.236685; called by Cnc::Tool::WriteLToolInfoToNci 0x18015d6f0 with pclsLTool, whose
+   SetInfo 0x180158390 copied the LATHETOOL body to this+8). Class offsets -> body: LATHETOOLCLASS this+X = body+X-8; its INSERTCLASS
+   (this+0xaf0 / the GTB +0xad8 / THD +0xae0 / GRV +0xae8 / LDRILL +0xaf8 views of it) +X = body+0xa0+X, the insert subclasses' +0x998 record
+   (INSERTCLASS +0x158) +X = body+0x1f8+X; HOLDERCLASS (this+0xb00) +X = body+0x310+X. */
+#define TC(o) ((o) - 8)                 /* LATHETOOLCLASS */
+#define IC(o) (0xa0 + (o))              /* INSERTCLASS */
+#define SC(o) (0x1f8 + (o))             /* the GTB / THD / GRV / LDRILL record (INSERTCLASS +0x998 -> +0x158) */
+#define HC(o) (0x310 + (o))             /* HOLDERCLASS */
+static double m25(double v, int m) { return m ? v * 25.4 : v; }
+/* _mbsnbcpy_s(dst, 0x78, src, count) of a name, after StripAllSpaces of a 0x50 copy found it non-empty; else DEF (SetBNci20002 0x180155970 "NONE",
+   SetBNci20103 0x180155c60 / SetBNci20110 0x180156330 DAT_18030f9e0 = "NONE"): the UNSTRIPPED name is copied */
+static void name_or(uint8_t *dst, const uint8_t *src, size_t srcmax, const char *def) {
+    int any = 0; for (size_t i = 0; i < srcmax && i < 0x4f && src[i]; i++) if (src[i] != ' ') { any = 1; break; }
+    size_t k = 0;
+    if (!any) { while (def[k]) { dst[k] = (uint8_t)def[k]; k++; } }
+    else while (k < 0x77 && k < srcmax && src[k]) { dst[k] = src[k]; k++; }
+    dst[k] = 0;
+}
+static char ins_shape(const uint8_t *b) {                       /* INSERTCLASS::Shape 0x18015c8c0 */
+    int ty = b[IC(0x150)];
+    if (ty == 1) return 'T';
+    if (ty == 4) return 'D';
+    int len = 0; while (len < 0x50 && b[IC(8) + len]) len++;
+    int i = bi(b, IC(0x58));
+    return i < len ? (char)b[IC(8) + i] : 'Z';
+}
+static void gen_prm(const uint8_t *b, uint8_t *p) {             /* INSERTCLASS::SetBNciGenPrm 0x180156520 */
+    p[0] = (uint8_t)ins_shape(b);
+    uint32_t mi = (uint32_t)bi(b, IC(0x144)); if (5 < mi) mi = 0;   /* MatlIndex 0x1801529c0 (> 5: assert, 0) */
+    ws(p, 0x28, (int16_t)mi);
+    ws(p, 0x2a, (int16_t)b[IC(0x150)]);                          /* Type 0x18015ceb0 */
+    p[0x2c] = (uint8_t)bi(b, IC(0x148));                         /* Metric 0x180152a20 */
+}
+int lt_bnci_records(const uint8_t *body0, uint32_t n, int hld_trim, const LtCtx *cx, int32_t op_id, int32_t r8, const char *tool_prefix,
+                    uint8_t rec[LT_BNCI_N][LT_BNCI_REC], char *err, size_t errn) {
+    if (!body0 || n < LT_BODY_SIZE) { snprintf(err, errn, "no lathe tool body"); return 0; }
+    if (tool_type(body0) == 5) { snprintf(err, errn, "a custom lathe tool (CUSTOMLTOOLCLASS: its 20103 .. 20112 sources) is NOT DECODED"); return 0; }
+    uint8_t b[LT_BODY_SIZE]; memcpy(b, body0, LT_BODY_SIZE);   /* LDRILLTOOLCLASS::Pitch and HOLDERCLASS::Set* write the class; ours a copy */
+    static const int16_t code[LT_BNCI_N] = { 20001, 20002, 20100, 20101, 20102, 20103, 20104, 20105, 20106, 20107, 20108, 20109, 20110, 20111, 20112 };
+    int ty = tool_type(b);                                       /* ToolType() 0x18015cd60 (and ToolType(0, 1) 0x18015cd30: the same for 0 .. 4) */
+    int tm = bi(b, TC(0x810)), im = bi(b, IC(0x148)), hm = bi(b, HC(0x11c));   /* Metric: LATHETOOLCLASS / INSERTCLASS / HOLDERCLASS */
+    for (int k = 0; k < LT_BNCI_N; k++) {
+        uint8_t *r = rec[k]; memset(r, 0, LT_BNCI_REC);
+        ws(r, 0, code[k]); wi(r, 4, op_id); wi(r, 8, r8); wi(r, 0xc, 1);
+    }
+    uint8_t *p;
+    /* 20001 SetBNci20001 0x180155940: Name() (this+0xc, leading / trailing spaces stripped), 0x78 */
+    p = rec[0] + 0x18; {
+        const uint8_t *s = b + TC(0xc); size_t a = 0, e = 0; while (e < 0x78 && s[e]) e++;
+        while (a < e && s[a] == ' ') a++;
+        while (e > a && s[e - 1] == ' ') e--;
+        size_t m = e - a; if (m > 0x77) m = 0x77; memcpy(p, s + a, m); p[m] = 0;
+    }
+    /* 20002 SetBNci20002 0x180155970: MfgCode (this+0x5c) or "NONE" */
+    name_or(rec[1] + 0x18, b + TC(0x5c), 0x50, "NONE");
+    /* 20100 SetBNci20100 0x180155a20 (after SetOpAngles(op)): Slot, ToolType(0, 1), ActiveTurret, ActiveSpindle, ToolNum, ToolOfs(long *);
+       TurretAngle(0, 1) 0x18015cda0 with ClearOpAngles 0x18014dc10 (+0xbc8 = 0, quadrant +0xbd8 = 0: OffsetAngle of key 0 = 0) = this+0x768 degrees */
+    p = rec[2] + 0x18;
+    wi(p, 0, bi(b, B_SLOT)); p[4] = (uint8_t)ty; p[5] = b[B_TURRET]; p[6] = b[B_SPINDLE];
+    wd(p, 8, bd(b, TC(0x768)));
+    wi(p, 0x10, bi(b, TC(0x774))); wi(p, 0x14, bi(b, TC(0x778))); wi(p, 0x18, bi(b, TC(0x77c)));
+    /* 20101 SetBNci20101 0x180155b40 */
+    p = rec[3] + 0x18;
+    wd(p, 0, m25(bd(b, TC(0x790)), tm)); p[8] = b[TC(0x798)] == 'R' ? 'R' : 'M';        /* GetFastFR 0x18014e860 */
+    wd(p, 0x10, m25(bd(b, TC(0x7c0)), tm)); p[0x18] = b[TC(0x7c8)] == 'R' ? 'R' : 'M';  /* GetSlowFR 0x18014eda0 */
+    {   int css = bi(b, TC(0x7f4)), rpm = bi(b, TC(0x7f0));                              /* SpdlSpeed() 0x18015c9f0 */
+        wi(p, 0x1c, (tm && css) ? d_round((double)rpm * 0.3048) : d_round((double)rpm));
+        p[0x20] = (uint8_t)css; }
+    wd(p, 0x28, bd(b, TC(0x7f8))); wd(p, 0x30, bd(b, TC(0x800)));                         /* PctMatlCSS / PctMatlFdRev */
+    p[0x38] = (uint8_t)bi(b, TC(0x808)); ws(p, 0x3a, (int16_t)bs(b, TC(0x80c))); p[0x3c] = (uint8_t)tm;   /* IsCCW, Coolant, Metric */
+    /* 20102 SetBNci20102 0x180155bf0: Orient(0, 1, 0) (the op's angles from SetOpAngles in CX), GetAngles, Width(), Height(), GetToolCenter(),
+       CenterComp */
+    p = rec[4] + 0x18;
+    ws(p, 0, (int16_t)orient(b, cx, 0, 1));
+    wd(p, 8, bd(b, TC(0x818))); wd(p, 0x10, bd(b, TC(0x820)));
+    wd(p, 0x18, m25(bd(b, TC(0x828)), tm)); wd(p, 0x20, m25(bd(b, TC(0x830)), tm));
+    {   int cm = bi(b, TC(0x1f0));                                /* GetToolCenter() 0x18014eec0: not custom -> this+0x1f0 (= INSERTCLASS::Metric) */
+        wd(p, 0x28, m25(bd(b, TC(0x838)), cm)); wd(p, 0x30, m25(bd(b, TC(0x840)), cm)); }
+    p[0x38] = bi(b, TC(0x848)) == 1;                              /* CenterComp 0x18014db20 */
+    /* 20103 INSERTCLASS::SetBNci20103 0x180155c60: the insert's name (+0xa4) or "NONE" */
+    name_or(rec[5] + 0x18, b + IC(0xa4), 0x50, "NONE");
+    /* 20104 by ToolType(): 0 / 3 GTBINSERTCLASS 0x180155d60, 1 THD 0x180155e10, 2 GRV 0x180155d10, 4 LDRILL 0x180155dc0 */
+    p = rec[6] + 0x18; {
+        gen_prm(b, p);
+        double ic = m25(bd(b, IC(0x60)), im), len = m25(bd(b, IC(0x70)), im);           /* ICDiameter() / Length() */
+        int style = bi(b, SC(0));                                                         /* THDINSERTCLASS::Style 0x18015ca80 */
+        wd(p, 8, ty == 0 || ty == 3 ? ic : ty == 1 ? (style == 2 ? ic : 0.0) : 0.0);
+        wd(p, 0x10, ty == 1 ? (style == 1 ? len : 0.0) : len);
+        wd(p, 0x18, m25(bd(b, IC(0x88)), im));                                            /* CornerRad() */
+        wd(p, 0x20, m25(bd(b, IC(0x98)), im));                                            /* Thickness() */
+    }
+    /* 20105 GTBINSERTCLASS::SetBNci20105 0x180155ea0 (flag 0) for ToolType(0, 1) 0 / 3; written empty otherwise */
+    if (ty == 0 || ty == 3) {
+        p = rec[7] + 0x18;
+        p[0] = b[SC(bi(b, SC(0x50)))];                                                    /* XSection 0x18015dcc0 */
+        wd(p, 8, bd(b, SC(0x58)));                                                        /* ReliefAngle */
+        wd(p, 0x10, m25(bd(b, SC(0x68)), im)); wd(p, 0x18, m25(bd(b, SC(0x70)), im));    /* RghDOC / FinDOC */
+        wd(p, 0x20, m25(bd(b, SC(0x78)), im)); wd(p, 0x28, m25(bd(b, SC(0x80)), im));    /* OverlapAmt / Retr */
+        wd(p, 0x30, m25(bd(b, SC(0x88)), im));                                            /* XOvercut */
+    }
+    /* 20106 THDINSERTCLASS::SetBNci20106 0x180155f30 (flag 0) for 1 */
+    if (ty == 1) {
+        p = rec[8] + 0x18; int style = bi(b, SC(0));
+        wi(p, 0, style); wi(p, 4, (int16_t)bi(b, SC(4))); p[8] = (uint8_t)bi(b, SC(8));   /* Style, ThdType, External */
+        double pitch = m25(bd(b, SC(0x10)), im); if (pitch < cx->tol) pitch = 1.0;       /* Pitch() 0x180154310 */
+        wd(p, 0x10, pitch);
+        wd(p, 0x18, style == 1 ? m25(bd(b, SC(0x18)), im) : 0.0);                        /* PointLoc */
+        wd(p, 0x20, m25(bd(b, SC(0x20)), im)); wd(p, 0x28, m25(bd(b, SC(0x28)), im));    /* Height / FlatWidth */
+        wd(p, 0x30, m25(bd(b, SC(0x30)), im)); wd(p, 0x38, m25(bd(b, SC(0x38)), im));    /* FirstDOC / LastDOC */
+        wd(p, 0x40, m25(bd(b, SC(0x40)), im)); wd(p, 0x48, m25(bd(b, SC(0x48)), im));    /* FinPassAllowance / Pulloff */
+        ws(p, 0x50, (int16_t)bs(b, SC(0x50)));                                            /* NSpringCuts */
+    }
+    /* 20107 GRVINSERTCLASS::SetBNci20107 0x180156020 (flag 0) for 2 */
+    if (ty == 2) {
+        p = rec[9] + 0x18; char sh = ins_shape(b);
+        wd(p, 0, m25(bd(b, SC(0)), im)); wd(p, 8, m25(bd(b, SC(8)), im)); wd(p, 0x10, m25(bd(b, SC(0x10)), im));   /* CutLgth / ShankWd / EndLgth */
+        wd(p, 0x18, sh == 'P' ? m25(bd(b, SC(0x18)), im) : 0.0);                          /* PointLoc */
+        wd(p, 0x20, sh == 'V' ? bd(b, SC(0x20)) : 0.0);                                   /* Angle */
+        wd(p, 0x28, m25(bd(b, SC(0x28)), im)); wd(p, 0x30, m25(bd(b, SC(0x30)), im));    /* RghDOC / FinDOC */
+        wd(p, 0x38, m25(bd(b, SC(0x38)), im)); wd(p, 0x40, bd(b, SC(0x40)));             /* StockClr / BackoffPct */
+    }
+    /* 20108 / 20109 LDRILLTOOLCLASS::SetBNci20108 0x180156100 (flag 0) / SetBNci20109 0x1801562c0 for 4 */
+    if (ty == 4) {
+        p = rec[10] + 0x18; int dt = b[SC(0)];
+        p[0] = (uint8_t)dt; wd(p, 8, m25(bd(b, SC(8)), im)); wd(p, 0x10, m25(bd(b, SC(0x10)), im));   /* DrillType, Diameter, ShankDia */
+        if (dt != 4 && dt != 5 && dt != 6) wd(p, 0x18, bd(b, SC(0x18)));                 /* TipAngle(0) */
+        wd(p, 0x20, m25(bd(b, SC(0x20)), im)); wd(p, 0x28, m25(bd(b, SC(0x28)), im));    /* FluteLgth / CutLgth */
+        wd(p, 0x30, bd(b, SC(0x30))); wi(p, 0x38, (int16_t)bi(b, SC(0x38)));             /* FluteAng(0), NumFlutes */
+        if (dt == 6 || dt == 7 || dt == 8) wd(p, 0x40, m25(bd(b, SC(0x40)), im));        /* ChamferHt */
+        if (dt == 2 || dt == 4) { wd(p, 0x48, m25(bd(b, SC(0x48)), im)); wd(p, 0x50, m25(bd(b, SC(0x50)), im)); }   /* TipDia / TipLgth */
+        wd(p, 0x58, dt == 2 ? bd(b, SC(0x58)) : 0.0);                                     /* ShoulderAng(0) */
+        if (dt == 7 || dt == 8) {
+            double pt = bd(b, SC(0x60)); if (!(cx->tol <= fabs(pt - 0.0))) pt = cx->tol;  /* Pitch() 0x180154260: |v| < tol -> tol (written back) */
+            wd(p, 0x60, m25(pt, im)); p[0x68] = b[SC(0x68)];                              /* TapType */
+        }
+        p = rec[11] + 0x18;
+        p[0] = b[SC(0x98)];                                                                /* Cycle */
+        wd(p, 8, m25(bd(b, SC(0x70)), im)); wd(p, 0x10, m25(bd(b, SC(0x78)), im));       /* Peck1 / Peck2 */
+        wd(p, 0x18, m25(bd(b, SC(0x80)), im)); wd(p, 0x20, m25(bd(b, SC(0x88)), im));    /* PeckClr / Retr */
+        wd(p, 0x28, bd(b, SC(0x90)));                                                     /* Dwell */
+    }
+    /* 20110 HOLDERCLASS::SetBNci20110 0x180156330: the holder's name (+0xc0) or "NONE" */
+    name_or(rec[12] + 0x18, b + HC(0xc0), 0x50, "NONE");
+    /* 20111 HOLDERCLASS::SetBNci20111 0x1801563e0; ToolType 4 first SetWidth / SetShankHt / SetShankWd(0) (0x18015c570 / 0x18015a460 /
+       0x18015a550: stored when |old - 0| >= tol) and SetRoundShank 0x18015a3b0 (+0x110 = 1) */
+    if (ty == 4) {
+        if (cx->tol <= fabs(bd(b, HC(0x78)))) wd(b, HC(0x78), 0.0);
+        if (cx->tol <= fabs(bd(b, HC(0x88)))) wd(b, HC(0x88), 0.0);
+        if (cx->tol <= fabs(bd(b, HC(0x80)))) wd(b, HC(0x80), 0.0);
+        wi(b, HC(0x110), 1);
+    }
+    p = rec[13] + 0x18; {
+        uint32_t si = (uint32_t)bi(b, HC(0x68));
+        p[0] = si < 0x50 ? b[HC(9) + si] : 0;                                              /* Shape 0x18015c8a0 */
+        double len = m25(bd(b, HC(0x70)), hm); if (hld_trim) len *= 0.5;                   /* Length() 0x180150d30 (+0x71c) */
+        wd(p, 8, len);
+        wd(p, 0x10, m25(bd(b, HC(0x78)), hm)); wd(p, 0x18, m25(bd(b, HC(0x80)), hm));    /* Width / ShankWd */
+        wd(p, 0x20, m25(bd(b, HC(0x88)), hm)); wd(p, 0x28, m25(bd(b, HC(0x90)), hm));    /* ShankHt / HeadLen */
+        wd(p, 0x30, m25(bd(b, HC(0x98)), hm)); wd(p, 0x38, m25(bd(b, HC(0xa0)), hm));    /* HeadWd / ChamfWd */
+        wd(p, 0x40, m25(bd(b, HC(0xa8)), hm));                                            /* ChamfHt */
+        wd(p, 0x48, bd(b, HC(0xb0))); wd(p, 0x50, bd(b, HC(0xb8)));                      /* EndCE(0) / SideCE(0) (degrees) */
+        p[0x58] = (uint8_t)bi(b, HC(0x110)); p[0x59] = (uint8_t)bi(b, HC(0x114));         /* RoundShank / LH */
+        p[0x5a] = (uint8_t)bi(b, HC(0x118)); p[0x5b] = (uint8_t)hm;                       /* Vertical / Metric */
+    }
+    /* 20112: not custom -> ToolPrefix(NULL) (a CString of mastercam.dll: the lathe tool folder) + "NONE", 0x103 */
+    {   p = rec[14] + 0x18; size_t k = 0;
+        for (const char *s = tool_prefix ? tool_prefix : ""; *s && k < 0x102; s++) p[k++] = (uint8_t)*s;
+        for (const char *s = "NONE"; *s && k < 0x102; s++) p[k++] = (uint8_t)*s;
+        p[k] = 0; }
+    return LT_BNCI_N;
+}
+
+/* ToolPrefix(NULL) - lathe_tool.h */
+int lt_tool_prefix(const char *toollib, const char *mcamdir, char *out, size_t n, char *err, size_t errn) {
+    if (!toollib || !toollib[0]) { snprintf(err, errn, "the machine has no tool library (ToolPrefix with no machine: CSystemProductFile::FullPath(toolLib) is NOT PORTED)"); return 0; }
+    char t[0x400];
+    if (!strncmp(toollib, "%MCAMDIR%", 9)) {                      /* TokenToPath(buf, 0, 0, 3), mastercam.dll 0x180161300 */
+        if (!mcamdir || !mcamdir[0]) { snprintf(err, errn, "the tool library %s needs %%MCAMDIR%% (the shared Mastercam folder), not set", toollib); return 0; }
+        snprintf(t, sizeof t, "%s%s", mcamdir, toollib + 9);
+    } else snprintf(t, sizeof t, "%s", toollib);
+    char *bs = strrchr(t, '\\');                                  /* reduce_filename: the folder part */
+    if (!bs) { snprintf(err, errn, "the tool library %s has no folder", t); return 0; }
+    bs[1] = 0;
+    if (strlen(t) + 1 > n) { snprintf(err, errn, "the tool folder is too long"); return 0; }
+    memcpy(out, t, strlen(t) + 1); return 1;
+}

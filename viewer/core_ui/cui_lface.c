@@ -509,8 +509,9 @@ static void sheet_open(void) {
     if (lf_nltl > 0 && !pick_row(row0, 0)) { llb_close(); return; }
     if (lf_nltl == 0) {
         char err[300]; uint8_t *r = NULL;
-        if (!lnop_build_st(&F, lface_opcode, lf_src, -1, &lf_act, NULL, &r, NULL, &lf_st, 1, err, sizeof err)) { llb_close(); ttl_msg(err); return; }
-        lf_rec = r; lf_base = malloc(LFN_REC); memcpy(lf_base, r, LFN_REC);
+        int tp0 = 0;   /* the page's OnInitDialog SetOpDefaultTplane (lathe_newop.c) runs without a tool too */
+        if (!lnop_build_st(&F, lface_opcode, lf_src, -1, &lf_act, NULL, &r, &tp0, &lf_st, 1, err, sizeof err)) { llb_close(); ttl_msg(err); return; }
+        lf_rec = r; lf_base = malloc(LFN_REC); memcpy(lf_base, r, LFN_REC); lf_tplane = tp0;
     }
     if (lface_opcode == 0x42) { double z; char e[200]; lf_stock = lfn_finish_z(&F, lf_rec, &z, &lf_zlo, &lf_zhi, e, sizeof e); }   /* GetOpStockBoundary (SetRestCtrls); the range InitZFinEd will give */
     lface_page = 0; show_lface = 1;
@@ -518,6 +519,8 @@ static void sheet_open(void) {
 }
 /* the command (lathe_face 0x1801a3290): the op made (InitOperation), the sheet opened on the tool page */
 void lface_open(void) {
+    lco_command(0);                                  /* FUZZ-F18: the Cutoff's pending cut point pick ends as Esc (cui_lcutoff.inc) */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x42;
     if (!lface_can_start(why, sizeof why)) { cui_message("Lathe Face", "%s", loaded ? why : "No part is open."); return; }
@@ -569,6 +572,8 @@ static void lop_chain_begin(void) {
     cfg_chain_mode = keep;
 }
 void lfinish_open(void) {
+    lco_command(0);                                  /* FUZZ-F18: the Cutoff's pending cut point pick ends as Esc (cui_lcutoff.inc) */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x3d;
     /* IsLatheOpSupported(1, 0x3d) / MtJobSetupComplete / CheckInsertInLockedGroup (NOT DECODED: taken as passed) -> newOp = 1, init_operation(op,
@@ -585,6 +590,8 @@ void lfinish_open(void) {
    edit_lathe_operation(0, op, 1, ..) (the sheet); every failure - the chaining cancelled or ended without chains, the sheet cancelled - ends in
    post_warning(0x1281) = mclatheres 4737 "Error making toolpath." and DeleteListAndDB (lrough l.202350-202356) */
 void lrough_open(void) {
+    lco_command(0);                                  /* FUZZ-F18: the Cutoff's pending cut point pick ends as Esc (cui_lcutoff.inc) */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x3c;
     if (!lrough_can_start(why, sizeof why)) { cui_message("Lathe Rough", "%s", loaded ? why : "No part is open."); return; }
@@ -861,7 +868,14 @@ int lface_ctl_checked(const LfCtl *c) {
     default: return 0;
     }
 }
-static void fmt_d(char *t, size_t n, double v) { snprintf(t, n, "%.4f", v); char *e = t + strlen(t); while (e > t + 1 && e[-1] == '0' && strchr(t, '.') && e[-2] != '.') *--e = 0; }
+/* a real edit's text (TMUI-3a; was "%.4f", zeros cut): make_mcreal_str at the MCReal's places (mcreal_text, cui_ecp.c). Every real edit of the
+   lathe pages / dialogs here is DDX_ProcessEditReal on an MCReal (MCReal::MCReal(void): 6 places) and every MCReal::Init of mclathe passes
+   places -1 (= 6): the 524 vtable +0x348 call sites' [rsp+0x20] (disassembly, ORed -1 registers) and the 27 direct MCReal::Init(.., -1) calls;
+   mclathe calls no SetPrecision nor MCReal(.., places) ctor and has no MCRealAn. The one exception: Face's Finish Z 1342 (LFR_FINZ, CLFaceProp
+   +0x1038), Init(.., *n_places_an) by CLFaceProp::InitZFinEd 0x180041d90 (asm 0x180041fa8) and SetRestCtrls 0x180043710 (asm 0x180043b19).
+   Field table: formats/lathe.md 19.11. */
+static void fmt_d(char *t, size_t n, double v) { mcreal_text(t, n, v, 6); }
+static void fmt_finz(char *t, size_t n, double v) { mcreal_text(t, n, v, cfg_places >= 0 ? cfg_places : 4); }   /* n_places_an = config 29003 (as ls_r at OK) */
 void lface_ctl_text(const LfCtl *c, char *t, size_t n) {
     t[0] = 0; if (!lf_rec) return;
     if (c->page == 0 && c->id == 1735) { lsub_btn_text(t, n); return; }
@@ -877,7 +891,7 @@ void lface_ctl_text(const LfCtl *c, char *t, size_t n) {
     case LFR_NA_I32: snprintf(t, n, "%d", r32(OPB(c->off))); break;
     case LFR_PLG_FANG: fmt_d(t, n, lf_plg.fdeg); break;
     case LFR_PLG_BANG: fmt_d(t, n, lf_plg.bdeg); break;
-    case LFR_FINZ: fmt_d(t, n, rdd(OPB(c->off))); break;
+    case LFR_FINZ: fmt_finz(t, n, rdd(OPB(c->off))); break;
     case LFR_FEED: fmt_d(t, n, fabs(rdd(OPB(c->off)))); break;               /* MCReal page +0x1c468 = |feed| */
     case LFR_RPM: snprintf(t, n, "%d", abs(r32(OPB(c->off)))); break;        /* |rpm| */
     case LFR_COMMENT: snprintf(t, n, "%.*s", 0x78, (const char *)OPB(6)); break;
@@ -1185,6 +1199,8 @@ int lface_ok(void) {
     /* the op's planes: the record's (the active planes; the Tplane SetOpDefaultTplane set) */
     { McamPlaneInfo gp; if (lf_tplane > 0 && la_generated_tplane(lf_tplane, &gp) && !planes_add_lathe(&gp)) { cui_message(ttl(), "the lathe Tplane could not be added to the part"); cam_op_free(op); return 0; } }
     op->p.tplane = lf_tplane > 0 ? lf_tplane : lf_act.tplane; memcpy(op->p.torg, lf_act.torg, sizeof op->p.torg);
+    { McamPlaneInfo tpl; if (lf_tplane > 0 && la_plane(&F, lf_tplane, &tpl)) memcpy(op->p.torg, tpl.org, sizeof op->p.torg); }   /* the origin of the
+       Tplane SetOpDefaultTplane gave (LatheTplane::GetOpTplane: the plane's own), not the active Tplane's (post-lnci-20: a Top active with an origin) */
     op->p.cplane = lf_act.cplane; memcpy(op->p.corg, lf_act.corg, sizeof op->p.corg);
     op->p.wcs = lf_act.wcs; memcpy(op->p.worg, lf_act.worg, sizeof op->p.worg);
     op->p.wofs = op->p.cwofs = op->p.wwofs = -1;

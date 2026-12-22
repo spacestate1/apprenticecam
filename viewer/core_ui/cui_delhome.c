@@ -230,6 +230,11 @@ static void ub_swap(int on) {
         else { if (!ub_orig[e]) continue; b = (ub_orig[e] & 2) != 0; }
         if (en->type == E_SURF) surf_blank_set(e, b, 0); else mcam_ent_blank(&F, e, b);
     }
+    /* the part solids too (draw_ent's rule shows only the blanked ones while UnBlanking; their Blank / Unblank itself is not ported) */
+    static unsigned char *sb_orig; static int sb_n;
+    if (on) { free(sb_orig); sb_n = F.nsolids; sb_orig = calloc((size_t)(sb_n ? sb_n : 1), 1);
+              for (int i = 0; i < sb_n && sb_orig; i++) { sb_orig[i] = (unsigned char)(F.solids[i].blanked != 0); F.solids[i].blanked = !sb_orig[i]; } }
+    else { for (int i = 0; i < sb_n && i < F.nsolids && sb_orig; i++) F.solids[i].blanked = sb_orig[i]; free(sb_orig); sb_orig = NULL; sb_n = 0; }
     if (!on) { free(ub_orig); ub_orig = NULL; ub_n = 0; }
     scene_reupload(); scene_surfs_update(1); overlay_dirty = 1;
 }

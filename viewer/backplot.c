@@ -143,17 +143,19 @@ void bp_info(const Backplot *b, BpInfo *inf) {
     }
 }
 
-/* Rapid / tool change time (section 6 FUN_67da5c00 / FUN_67dbb350, RapidMoveTime 13.6). Needs the machine definition's
-   axis rapid rates; their place in the part's machine record is NOT DECODED, so MC->known is 0 and nothing is added. */
+/* Rapid / tool change time (section 6 FUN_67da5c00 / FUN_67dbb350, RapidMoveTime 13.6): every visible rapid's RapidMoveTime with its
+   operation's machine inputs, every tool change avg_tool_change / 60. Shown only when all of them are known. */
 void bp_info_rapid(const Backplot *b, const BpMachine *mc, BpInfo *inf) {
     inf->rapid_time_s = 0; inf->have_rapid_time = 0;
-    if (!mc || !mc->known) return;
+    if (!mc) return;
     for (int i = b->vis0; i < b->vis1; i++) {
         const NcMotion *m = &b->m[i];
-        if (m->kind == NCM_TOOL) { inf->rapid_time_s += mc->avg_tool_change / 60.0; continue; }   /* every tool change entity, x C4 = 1.0 */
+        if (m->kind == NCM_TOOL) { if (!mc->tc_known) return; inf->rapid_time_s += mc->avg_tool_change / 60.0; continue; }   /* every tool change entity, x C4 = 1.0 */
         if (m->kind != NCM_RAPID) continue;
+        if (m->op_index < 0 || m->op_index >= mc->nop || !mc->op[m->op_index].known) return;
+        const BpRate *r = &mc->op[m->op_index];
         double d[3] = { m->b[0] - m->a[0], m->b[1] - m->a[1], m->b[2] - m->a[2] };
-        inf->rapid_time_s += bp_rapid_move_time(d, mc->feed, mc->ctrl0, mc->tol);                   /* x C3 = 1.0 */
+        inf->rapid_time_s += bp_rapid_move_time(d, r->feed, r->ctrl0, mc->tol);                     /* x C3 = 1.0 */
     }
     inf->have_rapid_time = 1;
 }

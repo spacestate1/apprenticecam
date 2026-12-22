@@ -81,8 +81,8 @@ A probe changed in the dialog after the tool step leaves the first one's tool in
 - .mcam (viewer/mcam_saveops.c): the record, a TL_ID for a new tool, a PROBE_DATA record (ASSOC 34) when the part has none, the program's ops in list order,
   +0x7e renumbered 1..n for all ops (list_op_nslot 0x1800bf340), the NCI section (probe_nci.c). 2018 parts: no toolpath saved, with a note.
 - .mcamui: "PROBE n" + "PB" lines = the program record when it was edited; "PROBEOP id [probe]" = stored ops to regenerate; new ops are XFOP lines.
-- A limit of every new op, not only Probe: in a part made here the NCI section lacks the part's material name and the plane / group names
-  (1020, 20010 - 20019), because the writer reads them from the source file and a new part has none.
+- (Fixed 2026-12-19, POST-NEXT 1 / 2) A part made here used to save NCI sections without the part's material name and the plane / group names
+  (1020, 20010 - 20019); the save now writes them as Mastercam does, and probe_newpath_test.sh expects the saved section = the regeneration.
 
 ## 9. Tests
 tools/tests/probe_newapp_test.sh (the app offscreen, the saved file read back), probe_newpath_test.sh (a part's first op from Select probe to the reopened

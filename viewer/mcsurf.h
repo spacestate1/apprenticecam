@@ -13,6 +13,7 @@ void mcs_surf_domain(const Surf *s, double d[4]);                               
 int mcs_surf_kind_ok(const Surf *s);                                                   /* the kind can be meshed */
 /* triangles (9 doubles each) and boundary segments (6 each, seg / nseg may be NULL) in model units; -1 with err */
 int mcs_mesh(const McamFile *f, const Surf *s, double defl, double **tri, double **seg, int *nseg, char *err, size_t errn);
+int mcs_mesh_display(const McamFile *f, const Surf *s, double defl, double **tri, char *err, size_t errn);   /* the shaded display's (FUZZ-F9) */
 /* surf_division (the flowline spacing / sample step of a pass) and the surface's wireframe polylines (FUN_180238320 / FUN_180238ee0):
    wk = the view height in model units, xs / ys pixels per unit, tol the system tolerance; shaded_outline = render_cfg 4 (the
    untrimmed surfaces' boundary only). pts: x y z floats, cnt: points per polyline (malloc'd). */

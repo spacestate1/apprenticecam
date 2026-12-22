@@ -187,9 +187,17 @@ static int r_pt3(const NsIni *f, const char *sec, const char *key, double *p) { 
 
 /* ------------------------------------------------------------------------------------------------ the CParam block */
 #define CPB(p, o) ((p)->cp[o])
-#define CPI(p, o) (*(int32_t *)((p)->cp + (o)))
-#define CPS(p, o) (*(int16_t *)((p)->cp + (o)))
-#define CPD(p, o) (*(double *)((p)->cp + (o)))
+/* the block's fields sit at the DLL's offsets, some odd (0x165, 0x169, 0x1bd): accessed through 1-byte-aligned, aliasing types */
+#ifdef __GNUC__
+typedef int32_t __attribute__((aligned(1), may_alias)) cp_i32;
+typedef int16_t __attribute__((aligned(1), may_alias)) cp_i16;
+typedef double __attribute__((aligned(1), may_alias)) cp_f64;
+#else
+typedef int32_t cp_i32; typedef int16_t cp_i16; typedef double cp_f64;
+#endif
+#define CPI(p, o) (*(cp_i32 *)((p)->cp + (o)))
+#define CPS(p, o) (*(cp_i16 *)((p)->cp + (o)))
+#define CPD(p, o) (*(cp_f64 *)((p)->cp + (o)))
 /* the named fields <-> the block (their offsets: §3.1) */
 static void ns_pull(NsParams *p) {
   p->trueshape = CPB(p, 0x1f); p->resolution = CPD(p, 0x20); p->rescbox = CPI(p, 0x28); p->resuser = CPD(p, 0x30);

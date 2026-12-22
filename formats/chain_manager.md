@@ -284,6 +284,21 @@ close_solid_chains_temp_file. (Some call sites show fewer arguments in the decom
   selected chain-level item with header +0xa2 == 0 and the op not synced: **reverse_op_chain(&cur_op, 1, header)**, item eptr updated,
   kind 2 -> FUN_1802106e0 (children rebuilt); +0x6872; show. Then click-select again, re-highlight, arrows.
 - **20 Start point** FUN_180201770 (R l.3725): chain-level -> **FUN_1802017c0** (R l.3747): hide; **move_chain_start(dlg, header, &ok)**;
+  move_chain_start (mccore 0x180225de0, decomp/mccore_move_chain_start.c, 2026-12-18): a chain whose first record is from a solid
+  (assoc kind 0x10000) is refused with only debug_str "cannot move st. pt. of chain from solid!" (l.133) - nothing changes; a wire
+  chain runs the modeless mover **CChainStPt** (2026-12-18, mccore FUN_180213df0 ctor, template mccoreres 1072 "Chaining" 143 x 145 du:
+  groups "Start" / "End", buttons 795 / 799 / 803 / 807 / 809, OK, Help; DAT_1813c7888; message map 0x180d2c880): MIN = 1 when the first
+  record is kind 0x1a else 0, MAX = count - 1, S = MIN, E = MAX, SP / EP = header +0xd0 / +0xd8. 795 Move start backward
+  (FUN_180214950): SP > 1e-12 -> SP = 0 only, else S - 1 if S > MIN else S = E. 799 forward (FUN_180214a50): S + 1 if S < E else S = MIN;
+  SP = 0. 807 / 809 the same on E (FUN_180214380: E - 1 if S < E else E = MAX; FUN_180214480: E + 1 if E < MAX else E = S; EP = 0),
+  disabled when header +0xa1 (closed) is set (FUN_180214ba0). 803 Move dynamic (FUN_180214240 -> FUN_180220db0, prompt 5437 "Position
+  arrow and click to accept"; enabled when GetProdEnableBits & 0x10 is clear): every mouse event takes the nearest record curve within
+  sel_dist (proj_2d_pt_to_curve) as S / SP and redraws the arrow, a click ends (accepted), Esc restores S / SP. Changed parameters are
+  rewritten into the header at once. OK = vtable +0xd0 (FUN_1802140f0: post 0x8028 + DestroyWindow); Esc / close (vtable +0x310 =
+  FUN_180214210 -> FUN_180214220): S = MIN, then the same close (E and the parameters kept). Tooltips 327 / 329 / 331 / 332 / 333,
+  bitmaps 1071 / 1070 / 5705 (OnInitDialog FUN_180214570). The exit: S == MIN and E == MAX -> ok 0; else records S..E stored again in
+  order, header +0x80 = record S, +0xd0 = SP, an open chain's count = E - S + 1, MIN..S-1 deleted (open) or appended (closed), E+1..MAX
+  deleted, the tabs re-indexed; ok 1. Ported: core_ui cui_chainmgr.c (cm_sp_*), Qt chainmgrdlg.cpp ChainStPtDlg; scenes csp_*;
   ok -> item eptr = the rewritten header's, +0x6872; show. Kind 5 loop (one selected, +0x30 == 0) -> FUN_1802018c0:
   sld_show_loop_arrow + **sld_move_loop_start**, FUN_18020c250 (CChainMgr::UpdateSldData).
 - **21 Edit tabs** FUN_180203440 (R l.4919-4982): Tabs off (op +0x1318; wire op +0x1579) -> run_tab_dlg_no_edit (mcmill
@@ -376,7 +391,7 @@ ones in the select colour, the start / end arrows (cui_chain.c chain_arrows). Gr
   no chain name (mcam_saveops.c l.2909 writes "Chain n" / "Solid Chain n" from the index), no +0xa2 flag; op->chains order = chain
   number. Reverse inner chains / start at point exist only as Chaining options (cam_chain_reverse_inner, cam_chain_start_at_point).
 - Not ported: change_at_pt, tabs editor (FUN_180221150), analyze_chain, run_chain_sort_dlg / sort_chains, chain_replace,
-  move_chain_start, reverse_op_chain, resync_op_chains / chain_replace_names, DrawChainArrow, draw_chn_ent colours.
+  reverse_op_chain, resync_op_chains / chain_replace_names, DrawChainArrow, draw_chn_ent colours (move_chain_start: ported 2026-12-18).
 
 ## NOT DECODED
 
@@ -386,7 +401,7 @@ ones in the select colour, the start / end arrows (cui_chain.c chain_arrows). Gr
 4. The solid-chain parts: AddAChild FUN_1801feb50, solid Delete FUN_180201fd0, RechainSelectedChild FUN_180208a90, RechainAllSolid
    FUN_180208350 (no caller found in R), solid reverse FUN_180209dd0 / FUN_18020a600, FUN_180205240 (sub-item drop), UpdateSldData
    FUN_18020c250, AddSolidChildrenToTree FUN_180200540, FUN_1802002a0's loop / partial-loop choice, FUN_180203190 (solid arrows).
-5. Internals of the mccore calls: save_chain, replace_op_chain, delete_tp_chain, reverse_op_chain, chain_replace, move_chain_start,
+5. Internals of the mccore calls: save_chain, replace_op_chain, delete_tp_chain, reverse_op_chain, chain_replace,
    resync_op_chains, chain_replace_names, analyze_chain, run_chain_sort_dlg / sort_chains / chain_sort_options_assoc, change_at_pt /
    wchange_at_pt, FUN_180221150 (tab editing), FUN_18021ed20, DrawChainArrow; which of them set op +0x94, and the exact condition in
    delete_op_chain.
@@ -410,7 +425,8 @@ ones in the select colour, the start / end arrows (cui_chain.c chain_arrows). Gr
 | Rechain all / single | chain_redo / chain_replace: re-chain and replace (names carried over) - needs chain_replace decoded |
 | Reverse chain / Reverse chains order / drag & drop / Rename | reverse Chain (ent order + rev flags; reverse_op_chain NOT DECODED for partial / cut0 / cut1), reorder op->chains, name field |
 | Change side | toggle the op's comp direction (op +0x56a) and mark dirty |
-| Start point / Change at point / Edit tabs / Analyze / Sort options | each needs its own decode (NOT DECODED list) - grey them until then |
+| Start point | PORTED 2026-12-18 (3.1 "20 Start point": the CChainStPt mover) |
+| Change at point / Edit tabs / Analyze / Sort options | each needs its own decode (NOT DECODED list) - grey them until then |
 | Sync Mode combo | 4200-4206; applied at OK through resync_op_chains (cui_chain.c sync code) |
 | graphics | while open: draw the role's chain entities in tp_linear_color, selected ones in select_color; start arrow per chain, end arrow for open chains |
 | close | OK / Esc / close box; op dirty when chains changed (EditSelectedGeometry2's MarkDependentOps path already exists in the op tree code) |

@@ -59,4 +59,18 @@ int tp_polyline(const TpSeg *s, int n, double *r, double *z, int max, double arc
    the .tooldb columns (Tool.has_extras); a part-file tool has only the common record (tip / taper angle +0x20). */
 void tp_params_from_tool(const Tool *t, TpParams *p);
 const char *tp_err_name(int code);
+/* custom (stored / imported) profiles: tlcore TlProfile's operations (toolprofile.c, cited there; formats/toolmanager_ui.md 2.5a) */
+void tpc_from_rows(const TlProfSeg *r, int n, TpSeg *s);
+void tpc_to_rows(const TpSeg *s, int n, TlProfSeg *r, int color);
+double tpc_tol(const TpSeg *s, int n, double tol);          /* FUN_18012fe30 */
+int tpc_sort(TpSeg *s, int n);                              /* TlProfile::SortProfile: 1 = chained */
+int tpc_valid_quadrant(const TpSeg *s, int n);              /* TlProfile::ValidateProfileQuadrant */
+void tpc_orient(TpSeg *s, int n, double m);                 /* TlProfileBuilderDXF::OrientProfile */
+int tpc_trim_x(TpSeg *s, int n, double x, int keeplow, int max);   /* TrimToXValue: the count kept */
+int tpc_trim_y(TpSeg *s, int n, double y, int keeplow, int max);   /* TrimToYValue */
+int tpc_extend_y(TpSeg *s, int n, double y, int max);              /* ExtendToYValue */
+int tpc_trim_or_extend_y(TpSeg *s, int n, double y, int max);      /* TlProfileTrimOrExtendToYValue */
+void tpc_scale(TpSeg *s, int n, double f);                         /* TlProfile::Scale */
+double tpc_max_x(const TpSeg *s, int n);
+double tpc_max_y(const TpSeg *s, int n);
 #endif

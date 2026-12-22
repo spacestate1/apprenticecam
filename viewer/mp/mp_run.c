@@ -26,6 +26,7 @@ void mp_rt_refuse(MpRun *r, const char *what)
     if (!r->refused) snprintf(r->refuse_msg, sizeof r->refuse_msg, "%s", what);
     r->refused = 1;
 }
+void mp_rt_warn(MpRun *r, const char *what) { if (!r->warn_msg[0]) snprintf(r->warn_msg, sizeof r->warn_msg, "%s", what); }
 
 /* ------------------------------------------------------------------ symbols (mp.h) */
 int mp_var_find(const MpRun *r, const char *name) { return mp_find_var_p(r->p, name); }
@@ -49,6 +50,9 @@ MpRun *mp_run_new(const MpPost *p, const MpEnv *env, FILE *nc_out, char *err, si
     (void)err; (void)errn;
     MpRun *r = calloc(1, sizeof *r);
     r->p = p; r->env = *env; r->nc = r->nc_main = nc_out;
+    r->bres = malloc(p->nbool + 1); memset(r->bres, 1, p->nbool + 1);
+    r->posttype = env->product < 0 ? 0 : env->product;
+    r->is_metric = env->metric > 0;                               /* CPostComponents::SetIsMetric @1800514f0 (the part's IsMetric) */
     r->nvars = p->nvars; r->vars = malloc(r->nvars * sizeof(MpVar)); memcpy(r->vars, p->vars, r->nvars * sizeof(MpVar));
     r->nstrs = p->nstrs; r->strs = malloc(r->nstrs * sizeof(MpStrVar)); memcpy(r->strs, p->strs, r->nstrs * sizeof(MpStrVar));
     for (int i = 0; i < r->nstrs; i++) r->strs[i].val = strdup(p->strs[i].val ? p->strs[i].val : "");
@@ -69,9 +73,17 @@ MpRun *mp_run_new(const MpPost *p, const MpEnv *env, FILE *nc_out, char *err, si
         setall(r, "time$", env->min * 0.01 + env->hour + env->sec * 0.0001);
         setall(r, "date$", t.tm_wday); setall(r, "day$", env->day); setall(r, "month$", env->mon); setall(r, "mon$", env->mon);
         setall(r, "year$", env->year - 2000.0);
-        if (env->product == 3) { setall(r, "mtol$", 1e-05); setall(r, "met_mtol$", 0.0001); }
-        /* NOT DECODED: chord_tol$ / arc_tol$ / minarc$ / minrad$ / xtol$ run-time dependent defaults (dVar mix in
-           SetDefaultValues), sim_no$ / sim_type$ */
+        /* the post-type dependent tolerances (GetPostType() == 3, wire; decomp/mcpost_parse.c l.60810-61230, checked against
+           mp.dll 2026-12-18 for the non-wire values, which are the table defaults - tools/mp_gen_tables.py DEFAULTS) */
+        if (env->product == 3) {
+            setall(r, "mtol$", 1e-05); setall(r, "met_mtol$", 0.0001);
+            setall(r, "chord_tol$", 0.0001); setall(r, "met_chord_tol$", 0.001);
+            setall(r, "arc_tol$", 1e-05); setall(r, "met_arc_tol$", 0.0001);
+            setall(r, "minarc$", 0.0001); setall(r, "met_minarc$", 0.001);
+            setall(r, "minrad$", 1e-05); setall(r, "met_minrad$", 0.0001);
+            setall(r, "xtol$", 1e-05); setall(r, "met_xtol$", 0.0001);
+        }
+        /* NOT DECODED: sim_no$ / sim_type$ (run time) */
     }
     mp_run_init_values(r);
     return r;
@@ -110,11 +122,27 @@ void mp_run_free(MpRun *r)
         free(r->stk[i].rec);
     }
     free(r->stk); free(r->fstrsels);
-    free(r->strs); free(r->vars); free(r->fmts); free(r->line); free(r->upd);
+    free(r->strs); free(r->vars); free(r->fmts); free(r->line); free(r->upd); free(r->bres);
     free(r);
 }
 
 /* ------------------------------------------------------------------ execution */
+/* a boolean's result: CPostOutput::Boolean @1800d9750 -> SolveFormula; SetValue 700 @180087320 sets +0x3a = |v| >= 5e-8. The
+   boolean formula is op_space2 + the condition (ProcessPostBoolean @1800f35e0); SolveFormulaMathOperator @18008e100: space2 / eq2 with
+   one string argument = 1 when the string is not empty (Ordinal_7744 IsEmpty). A dropped formula (MpItem.bfail: SolveFormula
+   @1800893f0 returns at SetLevelOffsetAndValidate's instruction 6000) leaves +0x3a as it was: 1 at the start (mp.dll, test posts
+   ty7 / ty8 in post_oracle_test; the writer of the first value not found), else what SetNextLinkedBoolean put there. */
+static int mp_bool(MpRun *r, const MpItem *it)
+{
+    if (it->bfail) return r->bres[it->bslot];
+    int c;
+    if (it->expr && it->expr->kind == EX_STRVAR) c = mp_get_str(r, it->expr->idx)[0] != 0;
+    else if (it->expr && it->expr->kind == EX_STRLIT) c = it->expr->str && it->expr->str[0];
+    else c = fabs(mp_eval_num(r, it->expr)) >= 5e-08;
+    r->bres[it->bslot] = (unsigned char)c;
+    return c;
+}
+
 /* CPostRunPostTable::ProcessBlockCall @18012a8c0: walk the post table of one postblock */
 int mp_exec(MpRun *r, MpItem *it)
 {
@@ -128,14 +156,17 @@ int mp_exec(MpRun *r, MpItem *it)
             break;
         }
         case EL_IF: {                                            /* 0x7d5: CPostOutput::Boolean, SetValue 700: |v| >= 5e-8 */
-            double c = mp_eval_num(r, it->expr);
-            if (fabs(c) >= 5e-08) { if (!mp_exec(r, it->body)) return 0; }
+            int c = mp_bool(r, it);
+            /* CPostRunPostTable::SetNextLinkedBoolean @18012b2f0: the boolean at this one's false target gets its result
+               (read only if that one's formula was dropped) */
+            if (it->next && (it->next->code == EL_IF || it->next->code == EL_WHILE)) r->bres[it->next->bslot] = (unsigned char)c;
+            if (c) { if (!mp_exec(r, it->body)) return 0; }
             else if (it->has_else) { if (!mp_exec(r, it->els)) return 0; }
             break;
         }
         case EL_WHILE: {
             long guard = 0;
-            while (fabs(mp_eval_num(r, it->expr)) >= 5e-08) {
+            while (mp_bool(r, it)) {
                 if (!mp_exec(r, it->body)) return 0;
                 if (++guard > 10000000) { mp_rt_error(r, it->line, "while loop runaway"); r->stopped = 1; return 0; }
             }
@@ -185,10 +216,11 @@ void mp_run_set_tlchg_done(MpRun *r, int v) { r->tlchg_done = v; }
 /* CPostComponents::SetStandardFprmMethod: NOT DECODED effect on fprm() (kept as a flag) */
 void mp_run_set_std_fprm(MpRun *r, int on) { r->std_fprm = on; }
 
-/* the tool-change part of BlockCall (+0x382: 1 start of file, 2 tool change, else null tool change; product +0x39e) */
+/* the tool-change part of BlockCall @180129c70 (+0x382: 1 start of file, 2 tool change, else null tool change; the post type +0x39e,
+   decomp/mcpost_run.c l.20980 / l.21039 - per operation since rd1011: a Mill-Turn C-axis op calls msof$ / mtlchg$ in a lathe post) */
 static int tlchg_dispatch(MpRun *r)
 {
-    int prod = r->env.product, b = -1;
+    int prod = r->posttype, b = -1;
     if (r->tlchg_kind == 1) {
         if (getv(r, "t$") == 0 && getv(r, "tool_zero$") != 0 && getv(r, "rotaxtyp$") < 6) {
             if (prod < 2 && mp_block_defined(r, pbi(r, "msof0$"))) b = pbi(r, "msof0$");

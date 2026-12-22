@@ -16,7 +16,7 @@
 namespace {
 
 enum Kind { K_NONE, K_LINK, K_DEPTH, K_LEAD, K_MULTI, K_TABS, K_STOCK, K_COMP, K_DIR, K_PKROUGH, K_PKFIN, K_FACE, K_DRILL,
-            K_TIP, K_SLOT, K_HELIX };
+            K_TIP, K_SLOT, K_HELIX, K_TMCUT, K_TMLEAD, K_TMMULTI, K_PTTYPE };
 
 // which diagram goes where a page asks for mcmillres picture ID (cui_opdlg.c pp_page_pic / pf_pic name them)
 Kind kindOf(const QString &file) {
@@ -38,6 +38,16 @@ Kind kindOf(const QString &file) {
     if (id == 25811) return K_TIP;
     if (id == 25783 || id == 25784) return K_SLOT;
     if (id == 25879) return K_HELIX;
+    // Thread Mill (threadmill-ui3): the pictures its pages switch by the focused control (core_ui cui_opdlg.c pf_tmc_pic / pf_tml_pic /
+    // pf_tmm_pic, from the 2824 / 2969 / 2825 message maps) - Cut 0x651f..0x6527, Lead In/Out 0x652a..0x652f, Multi Passes 0x6484..0x648c;
+    // Linking 2837: 0x6530 (HSTThreadmillLinkPage InitPage FUN_1801938e0)
+    if (id >= 25887 && id <= 25895) return K_TMCUT;
+    if (id >= 25898 && id <= 25903) return K_TMLEAD;
+    if (id >= 25732 && id <= 25740) return K_TMMULTI;
+    if (id == 25904) return K_LINK;
+    // the point-based Toolpath Type page 2800's example picture (core_ui pp_page_pic, UpdateExampleBitmap FUN_180187920): 0x654e..0x6552
+    // Drill / Circle Mill / Point / Helix Bore / Thread Mill
+    if (id >= 25934 && id <= 25938) return K_PTTYPE;
     return K_NONE;
 }
 
@@ -127,7 +137,7 @@ class Diagram : public QWidget {
 public:
     Diagram(QWidget *parent, const QRect &r, Kind k, int id) : QWidget(parent), k_(k), id_(id) {
         setGeometry(r); setAttribute(Qt::WA_TransparentForMouseEvents);
-        if (k == K_LINK && id != 25782) loadPhoto();
+        if (k == K_LINK && id != 25782 && id != 25904) loadPhoto();
         QFont f = font(); f.setPixelSize(9); setFont(f);
         all().append(this); show();
     }
@@ -152,6 +162,10 @@ protected:
         case K_TIP: tip(g, p, W, H); break;
         case K_SLOT: slot(g, p, W, H); break;
         case K_HELIX: helix(g, p, W, H); break;
+        case K_TMCUT: tmcut(g, p, W, H); break;
+        case K_TMLEAD: tmlead(g, p, W, H); break;
+        case K_TMMULTI: tmmulti(g, p, W, H); break;
+        case K_PTTYPE: pttype(g, W, H); break;
         default: break;
         }
     }
@@ -173,6 +187,7 @@ private:
 
     // ---- Linking: schematic levels, the tool, the moves, leaders to tags beside each row (live row positions)
     void link(QPainter &g, const CamParams &p, double W, double H) {
+        if (id_ == 25904) { tmlink(g, p, W, H); return; }
         const bool dr = id_ == 25782 || p.type == CAM_DRILL;
         const double kx = W / 183.0, ky = H / 453.0;
         auto P = [&](double x, double y) { return QPointF(x * kx, y * ky); };
@@ -548,6 +563,280 @@ private:
         text(g, QPointF(3, yt - 2 > 9 ? yt - 2 : 10), known ? QString("%1 turn%2, pitch %3").arg(turns).arg(turns == 1 ? "" : "s").arg(num(pitch))
                                                           : QString("Pitch %1").arg(num(pitch)));
     }
+
+    // ======== Thread Mill (threadmill-ui3). Values: the shown page's controls (V), else the op's (pending.p)
+    // a tapped hole (ID) or a stud (OD) in section between YT and YB: crests / roots one pitch PP (px) apart, thread depth DP (px);
+    // the hole / stud half width R at the top, narrowing by TT (px per px down) for a taper
+    void threadBody(QPainter &g, bool id, double cx, double R, double yt, double yb, double pp, double dp, double tt, double W) {
+        auto wallX = [&](double y, int side, bool crest) {            // side -1 left wall, +1 right wall
+            double r = R - (y - yt) * tt; return cx + side * (id ? (crest ? r - dp : r) : (crest ? r : r - dp)); };
+        for (int side = -1; side <= 1; side += 2) {
+            QPainterPath m;
+            if (id) { m.moveTo(QPointF(side < 0 ? 3 : W - 3, yt)); m.lineTo(QPointF(wallX(yt, side, false), yt)); }
+            else { m.moveTo(QPointF(cx, yt)); m.lineTo(QPointF(wallX(yt, side, true), yt)); }
+            for (double y = yt; y < yb - 1e-6; y += pp) {
+                double ym = std::min(yb, y + pp / 2), y1 = std::min(yb, y + pp);
+                m.lineTo(QPointF(wallX(y, side, !id), y)); m.lineTo(QPointF(wallX(ym, side, id), ym)); m.lineTo(QPointF(wallX(y1, side, !id), y1));
+            }
+            if (id) m.lineTo(QPointF(side < 0 ? 3 : W - 3, yb)); else m.lineTo(QPointF(cx, yb));
+            m.closeSubpath(); material(g, m);
+        }
+        if (id) material(g, poly({ QPointF(3, yb), QPointF(W - 3, yb), QPointF(W - 3, std::min(yb + 12, yb + (yb - yt) * 0.08)), QPointF(3, std::min(yb + 12, yb + (yb - yt) * 0.08)) }));
+    }
+    // the tool's centre helix between YT and YB: TURNS turns of half width RX, ellipse height RY; RH = right hand (the near side rises
+    // to the right); front solid, back dotted, in C
+    void threadHelix(QPainter &g, double cx, double rx, double ry, double yt, double yb, int turns, bool rh, const QColor &c) {
+        QPainterPath front, back; const double dy = (yb - yt) / std::max(1, turns);
+        for (int t = 0; t < turns; t++) {
+            const double y0 = yb - t * dy;                           // bottom up (Mastercam's default direction)
+            for (int k = 0; k <= 20; k++) {                          // near half: one side to the other, rising half a pitch
+                double f = M_PI * k / 20, x = rh ? cx - rx * std::cos(f) : cx + rx * std::cos(f);
+                QPointF q(x, y0 - dy * 0.5 * k / 20 + ry * std::sin(f)); if (!k) front.moveTo(q); else front.lineTo(q);
+            }
+            for (int k = 0; k <= 20; k++) {
+                double f = M_PI * k / 20, x = rh ? cx + rx * std::cos(f) : cx - rx * std::cos(f);
+                QPointF q(x, y0 - dy * 0.5 - dy * 0.5 * k / 20 - ry * std::sin(f)); if (!k) back.moveTo(q); else back.lineTo(q);
+            }
+        }
+        g.setPen(pen1(c, Qt::DotLine)); g.setBrush(Qt::NoBrush); g.drawPath(back); movePath(g, front, c);
+    }
+    // a thread mill from the side: shank, a body with N teeth (V profiles) on both sides, its lowest tooth at TIP
+    void threadTool(QPainter &g, QPointF tip, double w, double toothH, int n, double shankH, bool mark) {
+        n = std::clamp(n, 1, 12);
+        const double bodyH = toothH * n, x0 = tip.x() - w / 2, x1 = tip.x() + w / 2, yb = tip.y(), yt = yb - bodyH;
+        QPainterPath b; b.moveTo(QPointF(x0 + w * 0.15, yt));
+        for (int i = 0; i < n; i++) { double y = yt + i * toothH; b.lineTo(QPointF(x0 + w * 0.15, y)); b.lineTo(QPointF(x0, y + toothH / 2)); b.lineTo(QPointF(x0 + w * 0.15, y + toothH)); }
+        b.lineTo(QPointF(x1 - w * 0.15, yb));
+        for (int i = n - 1; i >= 0; i--) { double y = yt + i * toothH; b.lineTo(QPointF(x1 - w * 0.15, y + toothH)); b.lineTo(QPointF(x1, y + toothH / 2)); b.lineTo(QPointF(x1 - w * 0.15, y)); }
+        b.closeSubpath();
+        QRectF shank(tip.x() - w * 0.3, yt - shankH, w * 0.6, shankH);
+        QLinearGradient gr(QPointF(x0, 0), QPointF(x1, 0)); gr.setColorAt(0, STEEL2); gr.setColorAt(0.45, STEEL1); gr.setColorAt(1, STEEL2);
+        g.setPen(pen1(OUTL)); g.setBrush(gr); g.drawRect(shank); g.drawPath(b); g.setBrush(Qt::NoBrush);
+        if (mark) {                                                   // the active teeth: a bracket with a tick at each
+            g.setPen(pen1(NEGC)); const double bx = x0 - 8;
+            g.drawLine(QPointF(bx, yt + toothH / 2), QPointF(bx, yb - toothH / 2));
+            for (int i = 0; i < n; i++) g.drawLine(QPointF(bx, yt + toothH * (i + 0.5)), QPointF(x0 - 1, yt + toothH * (i + 0.5)));
+        }
+    }
+    // a plan view: the hole (ID: the material around a circle; OD: the stud), the thread's major circle radius R at C
+    void threadPlan(QPainter &g, bool id, QPointF c, double R, double W, double H) {
+        QPainterPath m;
+        if (id) { m.addRect(QRectF(3, 3, W - 6, H - 6)); QPainterPath h; h.addEllipse(c, R, R); m = m.subtracted(h); }
+        else m.addEllipse(c, R, R);
+        material(g, m);
+    }
+    // an arc of radius r about c from a0 to a1 (radians, screen y down = clockwise positive)
+    static QPainterPath arcPath(QPointF c, double r, double a0, double a1) {
+        QPainterPath a; const int n = std::max(4, (int)(std::fabs(a1 - a0) * 12));
+        for (int k = 0; k <= n; k++) { double f = a0 + (a1 - a0) * k / n; QPointF q = c + QPointF(r * std::cos(f), r * std::sin(f)); if (!k) a.moveTo(q); else a.lineTo(q); }
+        return a;
+    }
+
+    // ---- Cut Parameters 2824: which value the focused control shows (id_ = the page's picture, pf_tmc_pic)
+    void tmcut(QPainter &g, const CamParams &p, double W, double H) {
+        const bool id = p.thread_internal != 0, rh = p.thread_rh != 0;
+        const double pitch = std::max(1e-6, V(1659, p.thread_pitch)), ta = V(1723, 0);
+        switch (id_) {
+        case 25887: {   // 1647 Number of active teeth
+            const int n = std::max(1, (int)V(1647, 1));
+            const double th = std::min(H * 0.6 / std::min(n, 12), W * 0.12);
+            threadTool(g, QPointF(W * 0.55, H * 0.85), W * 0.36, th, n, H * 0.85 - th * std::min(n, 12) - 6, true);
+            text(g, QPointF(3, 11), QString("%1 active %2").arg(n).arg(n == 1 ? "tooth" : "teeth"));
+            return; }
+        case 25889: case 25890: {   // 1660 Thread start angle / 1661 Allowance: plan views
+            const QPointF c(W / 2, H * 0.52); const double R = std::min(W, H) * 0.36, tr = R * 0.45;
+            threadPlan(g, id, c, R, W, H);
+            if (id_ == 25889) {
+                const double a = V(1660, 0) * M_PI / 180, pr = id ? R - tr : R + tr;
+                g.setPen(pen1(FEED)); g.setBrush(Qt::NoBrush); g.drawEllipse(c, pr, pr);
+                QPointF s = c + QPointF(pr * std::cos(-a), pr * std::sin(-a));
+                g.setPen(pen1(INK)); g.drawLine(c, c + QPointF(R + 8, 0));
+                g.setPen(pen1(NEGC)); g.drawLine(c, s); QPainterPath arc = arcPath(c, R * 0.35, 0, -a);
+                if (std::fabs(a) > 1e-6) movePath(g, arc, NEGC);
+                toolTop(g, s, tr * 0.7);
+                text(g, QPointF(3, 11), QString("Start angle %1").arg(num(V(1660, 0))));
+            } else {
+                const double al = V(1661, 0), pr = id ? R - tr : R + tr,
+                         sh = std::fabs(al) < 1e-9 ? 0.0 : std::copysign(std::clamp(std::fabs(al) * 40, 4.0, tr * 0.6), al);   // shown enlarged
+                g.setPen(pen1(LEVEL, Qt::DotLine)); g.setBrush(Qt::NoBrush); g.drawEllipse(c, pr, pr);
+                g.setPen(pen1(FEED)); g.drawEllipse(c, pr + (id ? sh : -sh), pr + (id ? sh : -sh));
+                QPointF a0 = c + QPointF(R * 0.70710678, -R * 0.70710678), d = (a0 - c) / R;
+                if (std::fabs(al) > 1e-9) { stroke(g, a0 + d * 14, a0 + d * 2, NEGC, false); stroke(g, a0 - d * 14, a0 - d * 2, NEGC, false); }
+                text(g, QPointF(3, 11), QString("Allowance %1").arg(num(al)));
+            }
+            return; }
+        default: break;
+        }
+        // section views: 25888 pitch, 25891 taper, 25892 / 25893 ID / OD, 25894 / 25895 right / left hand
+        const double yt = H * 0.14, yb = H * 0.86, cx = W / 2, R = W * 0.33;
+        const int turns = std::clamp(std::max(3, (int)std::lround(std::max(0.0, p.top_z - p.final_z) / pitch)), 3, 6);
+        const double pp = (yb - yt) / turns, dp = std::min(pp * 0.45, R * 0.18);
+        const double tt = id_ == 25891 ? std::tan(std::clamp(ta, -30.0, 30.0) * M_PI / 180) : 0;
+        const bool showId = id_ == 25892 ? true : id_ == 25893 ? false : id;
+        const bool showRh = id_ == 25894 ? true : id_ == 25895 ? false : rh;
+        threadBody(g, showId, cx, R, yt, yb, pp, dp, std::fabs(tt), W);
+        const double hr = showId ? R - dp * 1.5 : R + dp * 0.5;
+        const QColor hc = (id_ >= 25892) ? NEGC : FEED;
+        threadHelix(g, cx, std::min(hr, W / 2 - 4), std::min(pp * 0.3, hr * 0.2), yt + pp * 0.25, yb - pp * 0.25, turns, showRh, hc);
+        if (id_ == 25888) dim(g, QPointF(W - 10, yt + pp * 0.25), QPointF(W - 10, yt + pp * 1.25), num(pitch), true);
+        if (id_ == 25891) {
+            g.setPen(pen1(INK, Qt::DashLine)); g.drawLine(QPointF(cx, yt - 6), QPointF(cx, yb + 4));
+            const double xs = cx - R, xe = cx - R + (yb - yt) * std::fabs(tt);
+            g.setPen(pen1(NEGC)); g.drawLine(QPointF(xs, yt - 6), QPointF(xs, yb)); g.drawLine(QPointF(xs, yt - 6), QPointF(xe, yb));
+        }
+        QString cap = id_ == 25888 ? QString("Pitch %1").arg(num(pitch)) : id_ == 25891 ? QString("Taper %1°").arg(num(ta))
+                    : id_ == 25892 ? QString("ID thread") : id_ == 25893 ? QString("OD thread") : id_ == 25894 ? QString("Right-hand") : QString("Left-hand");
+        text(g, QPointF(3, 11), cap);
+    }
+
+    // ---- Lead In/Out 2969 (pf_tml_pic): 25898 arc clearance, 25899 line length, 25900 start at center, 25901 perpendicular entry,
+    //      25902 / 25903 helical entry / exit at the top / bottom
+    void tmlead(QPainter &g, const CamParams &p, double W, double H) {
+        const bool id = p.thread_internal != 0;
+        const double clr = std::max(0.0, V(1668, 0)), len = std::max(0.0, V(1670, 0));
+        const bool centre = V(1714, 0) != 0, perp = V(1711, 0) != 0, top = V(1645, 0) != 0, bot = V(1671, 0) != 0;
+        if (id_ <= 25901) {   // plan: the thread circle, the tool's path circle, the entry from inside (ID) / outside (OD)
+            const QPointF c(W / 2, H * 0.5); const double R = std::min(W, H) * 0.38, tr = R * 0.22;
+            threadPlan(g, id, c, id ? R : R * 0.75, W, H);
+            const double rr = id ? R : R * 0.75, prr = id ? rr - tr : rr + tr;
+            g.setPen(pen1(FEED)); g.setBrush(Qt::NoBrush); g.drawEllipse(c, prr, prr);
+            // the entry: from S (the centre, or clearance + line inside the path) along a line, then an arc onto the path at angle 0
+            const QPointF P0 = c + QPointF(prr, 0); const double sgn = id ? -1 : 1;
+            const double ra = std::max(6.0, std::min(prr * 0.45, 10 + clr * 3)), la = id_ == 25899 || len > 0 ? std::max(8.0, std::min(prr * 0.4, 8 + len * 3)) : 0;
+            QPainterPath e; QPointF A;
+            if (perp || id_ == 25901) { A = P0 + QPointF(sgn * ra, 0); e.moveTo(A); e.lineTo(P0); }
+            else { QPointF ac = P0 + QPointF(sgn * ra, 0); e = arcPath(ac, ra, id ? -M_PI / 2 : M_PI / 2, id ? 0 : M_PI); A = e.pointAtPercent(0); }
+            QPointF S = A + QPointF(sgn * la, 0);
+            if (centre || id_ == 25900) S = c;
+            QPainterPath full; full.moveTo(S); full.lineTo(A); full.connectPath(e);
+            movePath(g, full, id_ == 25900 || id_ == 25901 ? NEGC : FEED);
+            toolTop(g, S, tr * 0.6);
+            if (id_ == 25898) dim(g, P0, P0 + QPointF(sgn * ra, 0), num(clr));
+            if (id_ == 25899) dim(g, A + QPointF(0, 6), S + QPointF(0, 6), num(len));
+            text(g, QPointF(3, 11), id_ == 25898 ? QString("Arc clearance %1").arg(num(clr)) : id_ == 25899 ? QString("Line length %1").arg(num(len))
+                                   : id_ == 25900 ? QString(centre ? "Start at center" : "Start at center: off") : QString(perp ? "Perpendicular entry" : "Perpendicular entry: off"));
+            return;
+        }
+        // section: the helix with its helical entry / exit (25902 top, 25903 bottom) drawn as a widening ramp turn
+        const double yt = H * 0.16, yb = H * 0.84, cx = W * 0.45, R = W * 0.3; const int turns = 4;
+        const double pp = (yb - yt) / turns, dp = std::min(pp * 0.45, R * 0.18);
+        threadBody(g, id, cx, R, yt, yb, pp, dp, 0, W);
+        const double hr = id ? R - dp * 1.5 : R + dp * 0.5;
+        threadHelix(g, cx, hr, std::min(pp * 0.3, hr * 0.2), yt + pp * 0.25, yb - pp * 0.25, turns, p.thread_rh != 0, FEED);
+        const bool on = id_ == 25902 ? top : bot; const double y = id_ == 25902 ? yt + pp * 0.25 : yb - pp * 0.25;
+        QPainterPath ramp; const double x0 = cx + hr, dir = id_ == 25902 ? -1 : 1;
+        for (int k = 0; k <= 16; k++) { double f = k / 16.0; QPointF q(x0 + f * W * 0.18, y + dir * f * pp * 0.5 - std::sin(f * M_PI) * 3); if (!k) ramp.moveTo(q); else ramp.lineTo(q); }
+        if (on) movePath(g, id_ == 25902 ? ramp : ramp.toReversed(), NEGC);
+        else { g.setPen(pen1(LEVEL, Qt::DotLine)); g.drawPath(ramp); }
+        text(g, QPointF(3, 11), QString(id_ == 25902 ? "Helical entry / exit at top" : "Helical entry / exit at bottom") + (on ? "" : ": off"));
+    }
+
+    // ---- Multi Passes 2825 (pf_tmm_pic): the thread's profile in section, one tool position per radial pass
+    //      25739 / 25740 off / on, 25738 / 25733 rough number / stepover, 25736 / 25737 finish number / stepover, 25732 spring passes
+    void tmmulti(QPainter &g, const CamParams &p, double W, double H) {
+        const bool on = id_ == 25739 ? false : id_ == 25740 ? true : V(2945, p.mc_mp_on) != 0;
+        const int nr = on ? std::max(0, (int)V(1264, p.mc_mp_nr)) : 0, nf = on ? std::max(1, (int)V(1271, p.mc_mp_nf)) : 1, ns = std::max(0, (int)V(580, 0));
+        const double rs = V(1267, p.mc_mp_rs), fs = V(1275, p.mc_mp_fs);
+        // a plan of the hole wall's arc (ID): material outside, one path circle per pass (rough green, finish purple, spring dashed red)
+        const QPointF c(W / 2, H * 0.55); const double R = std::min(W, H) * 0.42;
+        threadPlan(g, true, c, R, W, H);
+        const int n = std::min(nr + nf, 10); const double step = R * 0.5 / std::max(1, n);
+        for (int i = 0; i < n; i++) {
+            const bool fin = i >= n - nf; const double r = R * 0.45 + step * (i + 1);
+            const bool hl = (id_ == 25738 || id_ == 25733) ? !fin : (id_ == 25736 || id_ == 25737) ? fin : false;
+            g.setPen(pen1(hl ? NEGC : fin ? FIN : FEED)); g.setBrush(Qt::NoBrush); g.drawEllipse(c, r, r);
+        }
+        const double rl = R * 0.45 + step * n;
+        if (ns > 0 || id_ == 25732) { g.setPen(pen1(id_ == 25732 ? NEGC : FIN, Qt::DashLine)); g.drawEllipse(c, rl + 2, rl + 2); }
+        if (id_ == 25733 && n >= 2) dim(g, c + QPointF(0, -(R * 0.45 + step)), c + QPointF(0, -(R * 0.45 + 2 * step)), num(rs), true);
+        if (id_ == 25737 && n >= 2) dim(g, c + QPointF(0, -(rl - step)), c + QPointF(0, -rl), num(fs), true);
+        text(g, QPointF(3, 11), !on ? QString("Multi passes off") : id_ == 25732 ? QString("%1 spring pass%2").arg(ns).arg(ns == 1 ? "" : "es")
+                               : QString("%1 rough, %2 finish").arg(nr).arg(nf));
+    }
+
+    // ---- the point-based Toolpath Type page 2800 (TMUI-4): one example of each type, in section (Drill, Helix Bore, Thread Mill) or in
+    //      plan (Circle Mill, Point) - an illustration of the type picked, not of the op's values
+    void pttype(QPainter &g, double W, double H) {
+        const int t = id_ - 25934;
+        static const char *NM[5] = { "Drill", "Circle Mill", "Point", "Helix Bore", "Thread Mill" };
+        if (t == 1 || t == 2) {                                   // plan
+            QRectF b(8, 18, W - 16, H - 26);
+            QPainterPath m; m.addRect(b);
+            if (t == 1) {
+                const QPointF c = b.center(); const double R = std::min(b.width(), b.height()) * 0.36;
+                QPainterPath h; h.addEllipse(c, R, R); material(g, m.subtracted(h));
+                g.setPen(pen1(OUTL)); g.drawEllipse(c, R, R);
+                const double tr = R * 0.22;
+                QPainterPath sp; for (int k = 0; k <= 96; k++) { double f = k / 96.0, a = f * 4 * M_PI, r = (R - tr) * std::min(1.0, f * 1.6);
+                    QPointF q = c + QPointF(r * std::cos(a), r * std::sin(a)); if (!k) sp.moveTo(q); else sp.lineTo(q); }
+                movePath(g, sp, FEED);
+                toolTop(g, c + QPointF(R - tr, 0), tr);
+            } else {
+                material(g, m);
+                const QPointF P[4] = { QPointF(b.left() + b.width() * 0.18, b.top() + b.height() * 0.7), QPointF(b.left() + b.width() * 0.42, b.top() + b.height() * 0.3),
+                                       QPointF(b.left() + b.width() * 0.66, b.top() + b.height() * 0.62), QPointF(b.left() + b.width() * 0.86, b.top() + b.height() * 0.26) };
+                for (int i = 0; i < 3; i++) stroke(g, P[i], P[i + 1], i == 1 ? FEED : RAPID, i != 1);
+                g.setPen(pen1(INK)); for (const QPointF &q : P) { g.drawLine(q - QPointF(4, 4), q + QPointF(4, 4)); g.drawLine(q - QPointF(-4, 4), q + QPointF(-4, 4)); }
+                toolTop(g, P[3], 7);
+            }
+        } else {                                                  // section: a block with the hole, the tool above / in it
+            const double top = H * 0.42, bot = H * 0.92, cx = W / 2, R = W * 0.12;
+            if (t == 4) {
+                const double pp = (bot - top) / 7;
+                threadBody(g, true, cx, R, top, bot, pp, pp * 0.35, 0, W);
+                threadHelix(g, cx, R * 0.55, std::min(pp * 0.3, R * 0.15), top + pp * 0.5, bot - pp * 0.5, 5, true, FEED);
+                threadTool(g, QPointF(cx, bot - pp * 0.5), R * 0.9, pp, 3, top - 8, false);
+            } else {
+                const double hb = t == 0 ? bot - (bot - top) * 0.45 : bot - (bot - top) * 0.1;
+                QPainterPath m; m.addRect(QRectF(3, top, W - 6, bot - top));
+                QPainterPath h; h.moveTo(QPointF(cx - R, top - 1)); h.lineTo(QPointF(cx + R, top - 1)); h.lineTo(QPointF(cx + R, hb));
+                if (t == 0) h.lineTo(QPointF(cx, hb + R * 0.6)); else h.lineTo(QPointF(cx, hb));
+                h.lineTo(QPointF(cx - R, hb)); h.closeSubpath();
+                material(g, m.subtracted(h));
+                if (t == 0) {
+                    stroke(g, QPointF(cx + R * 1.6, 14), QPointF(cx + R * 1.6, top - 4), RAPID, true);
+                    stroke(g, QPointF(cx + R * 1.6, top - 4), QPointF(cx + R * 1.6, hb + R * 0.6), FEED, false);
+                    drill(g, QPointF(cx, hb + R * 0.6), R * 1.9, (hb + R * 0.6) - 14, 118);
+                } else {
+                    const double pp = (hb - top) / 4;
+                    threadHelix(g, cx, R * 0.6, std::min(pp * 0.3, R * 0.2), top, hb - 2, 4, true, FEED);
+                    endmill(g, QPointF(cx, hb - 2), R * 0.8, hb - 16);
+                }
+            }
+        }
+        text(g, QPointF(3, 11), NM[std::clamp(t, 0, 4)]);
+    }
+
+    // ---- Linking 2837 (0x6530): the thread mill above a tapped hole, the levels Clearance / Feed plane / Top of thread / Thread depth
+    //      with a leader to each row (no Retract: the page has none)
+    void tmlink(QPainter &g, const CamParams &p, double W, double H) {
+        const double kx = W / 183.0, ky = H / 453.0;
+        auto P = [&](double x, double y) { return QPointF(x * kx, y * ky); };
+        const double LV[5] = { 196, 0, 272, 328, 420 }, COL[5] = { 140, 0, 152, 158, 164 };
+        const char *TAG[5] = { "C", "", "F", "T", "D" };
+        const double pp = 16 * ky;
+        threadBody(g, true, 71 * kx, 40 * kx, LV[3] * ky, LV[4] * ky, pp, 6 * kx, 0, 132 * kx);
+        threadTool(g, P(71, LV[0]), 26 * kx, 10 * ky, 3, 150 * ky, false);
+        for (int i : { 0, 2, 3, 4 }) { g.setPen(pen1(LEVEL, Qt::DotLine)); g.drawLine(P(i == 3 || i == 4 ? 112 : 34, LV[i]), P(COL[i], LV[i])); }
+        stroke(g, P(62, LV[0] + 2), P(62, LV[2] - 1), RAPID, true); stroke(g, P(62, LV[2] + 1), P(62, LV[4] - 4), FEED, false);
+        stroke(g, P(80, LV[4] - 4), P(80, LV[2] + 1), FEED, false); stroke(g, P(80, LV[2] - 1), P(80, LV[0] + 2), RAPID, true);
+        const double tagR = 6, tagX = 183 - tagR - 1;
+        QFont f = font(); f.setPixelSize(std::max(7, (int)std::lround(8 * ky))); f.setBold(true); g.setFont(f);
+        for (int i : { 0, 2, 3, 4 }) {
+            double ry = LV[i];
+            if (rows_[i]) { QPoint c = mapFromGlobal(rows_[i]->mapToGlobal(rows_[i]->rect().center())); ry = c.y() / ky; }
+            ry = std::clamp(ry, tagR + 1.0, 453.0 - tagR - 1);
+            QPainterPath lp; const double r = 3, x = COL[i], y0 = LV[i], d = ry < y0 ? -1 : 1;
+            lp.moveTo(P(x - r, y0));
+            if (std::fabs(ry - y0) > 2 * r) { lp.quadTo(P(x, y0), P(x, y0 + d * r)); lp.lineTo(P(x, ry - d * r)); lp.quadTo(P(x, ry), P(x + r, ry)); }
+            else lp.lineTo(P(x, ry));
+            lp.lineTo(P(tagX - tagR, ry));
+            g.setPen(pen1(rows_[i] && !rows_[i]->isEnabled() ? LEVEL : INK)); g.setBrush(Qt::NoBrush); g.drawPath(lp);
+            QRectF tc(P(tagX - tagR, ry - tagR), P(tagX + tagR, ry + tagR));
+            g.setBrush(Qt::white); g.drawEllipse(tc); g.setBrush(Qt::NoBrush); g.drawText(tc, Qt::AlignCenter, TAG[i]);
+        }
+        (void)p;
+    }
 };
 
 } // namespace
@@ -557,6 +846,29 @@ QWidget *make(QWidget *parent, const QRect &r, const QString &file) {
     Kind k = kindOf(file); if (k == K_NONE || r.isEmpty()) return nullptr;
     static const QRegularExpression re("_(\\d+)\\.png$"); int id = re.match(file).captured(1).toInt();
     return new Diagram(parent, r, k, id);
+}
+// the type list's 24 x 24 images (2800's list 25468: opmanres PNG 25062..25066 Drill / Circle Mill / Point / Helix Bore / Thread Mill)
+QPixmap typeIcon(int id) {
+    const int t = id - 25062; if (t < 0 || t > 4) return QPixmap();
+    QPixmap pm(48, 48); pm.setDevicePixelRatio(2); pm.fill(Qt::transparent);
+    QPainter g(&pm); g.setRenderHint(QPainter::Antialiasing);
+    const QPointF c(12, 12);
+    if (t == 1) { g.setPen(pen1(OUTL)); g.setBrush(QColor(220, 230, 240)); g.drawEllipse(c, 9, 9);
+                  QPainterPath sp; for (int k = 0; k <= 40; k++) { double f = k / 40.0, a = f * 3 * M_PI, r = 6.5 * f; QPointF q = c + QPointF(r * std::cos(a), r * std::sin(a)); if (!k) sp.moveTo(q); else sp.lineTo(q); }
+                  g.setBrush(Qt::NoBrush); g.setPen(pen1(FEED)); g.drawPath(sp); }
+    else if (t == 2) { const QPointF P[3] = { QPointF(4, 18), QPointF(11, 6), QPointF(20, 14) };
+                  g.setPen(pen1(RAPID, Qt::DashLine)); g.drawLine(P[0], P[1]); g.setPen(pen1(FEED)); g.drawLine(P[1], P[2]);
+                  g.setPen(pen1(INK)); for (const QPointF &q : P) { g.drawLine(q - QPointF(2.5, 2.5), q + QPointF(2.5, 2.5)); g.drawLine(q - QPointF(-2.5, 2.5), q + QPointF(-2.5, 2.5)); } }
+    else {
+        material(g, poly({ QPointF(1, 11), QPointF(23, 11), QPointF(23, 23), QPointF(1, 23) }));
+        g.setPen(Qt::NoPen); g.setBrush(Qt::white); g.drawRect(QRectF(8, 10.5, 8, t == 0 ? 9 : 10)); g.setBrush(Qt::NoBrush);
+        if (t == 0) drill(g, QPointF(12, 21), 6, 20, 118);
+        else if (t == 3) { endmill(g, QPointF(12, 19.5), 4, 19); g.setPen(pen1(FEED)); for (double y = 12; y < 20; y += 3) g.drawLine(QPointF(8.5, y + 1.5), QPointF(15.5, y)); }
+        else { g.setPen(pen1(OUTL)); for (double y = 11; y < 21; y += 2.5) { g.drawLine(QPointF(8, y), QPointF(9.5, y + 1.25)); g.drawLine(QPointF(16, y), QPointF(14.5, y + 1.25)); }
+               QLinearGradient gr(QPointF(10, 0), QPointF(14, 0)); gr.setColorAt(0, STEEL2); gr.setColorAt(0.45, STEEL1); gr.setColorAt(1, STEEL2);
+               g.setBrush(gr); g.drawRect(QRectF(10.5, 1, 3, 19)); g.setBrush(Qt::NoBrush); }
+    }
+    return pm;
 }
 void setRow(QWidget *d, int i, QWidget *row) { if (auto *x = dynamic_cast<Diagram *>(d)) x->setRow(i, row); }
 void updateAll() {

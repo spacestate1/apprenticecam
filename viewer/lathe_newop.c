@@ -120,20 +120,21 @@ const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t wh
         own = f->lgrp[k]; own.g119c = f->grp_fs_mode; own.g11a0 = f->grp_feed; own.g11b0 = f->grp_rpm;
         return &own;
     }
-    /* GetActiveLatheGroup (reset_lathe_op_prm_defaults 0x1801d3170): the active machine group = the last top-level machine group
-       (op_group +0x134 == 1; COpMgrTree::LoadTree / COperationsArray::InitGroups; mcam_load.c stock_grp) when its type op_group +0x19e8
-       is 1 (lathe) */
-    /* LATHE_NEWOP_TEST_MILLTURN=1 (TESTS ONLY - tools/tests/lathe_groove_new_test.sh; user decision PENDING LGN-2): the first top-level Mill-Turn
-       group (type 6) accepted as the active lathe group, so that a new op can be made on the one part with a stored chain Groove (TUTORIAL #1
-       TURNING TOOLPATHS.mcam, Q-LGR1). Since mdef-ui4 (2026-12-03) its group 1 'Integrex' (Mill-Turn, ops 1..21) is the active group
-       without the switch too (its group 3 has +0x134 = 0: not a machine group, InitGroups leaves it out); what the switch still adds
-       is taking a type-6 group here, where GetActiveLatheGroup wants type 1 - not Mastercam's behaviour as decoded */
-    int stock_grp = f->stock_grp, mt = 0;   /* mt: the switch chose a type-6 group (it may be the active one itself since mdef-ui4) */
+    /* GetActiveLatheGroup 0x1801c4000 (reset_lathe_op_prm_defaults 0x1801d3170; mclathe_all.c l.320028): OMgetCurrentGroup() - the active machine
+       group = the last top-level machine group (op_group +0x134 == 1; COpMgrTree::LoadTree / COperationsArray::InitGroups; mcam_load.c stock_grp) -
+       when its type op_group +0x19e8 is 1 (lathe) or 6 (Mill-Turn). A Mill-Turn group's Operations Manager menu is MENU 1119 (opmanres.dll,
+       opmanager_menu.md): its "Turning toolpaths" popup holds the same commands as MENU 780's "Lathe toolpaths" (Face 3680, Rough 3676, Finish 3677,
+       ..: the same FTs, lathe_face 0x1801a3290 ..), so a new op there is made as in a lathe group; what differs is the machine from MC extensions
+       (the tool's axis combination: lfn_tool_step's la_from_mcx branch).
+       LATHE_NEWOP_TEST_MILLTURN=1 (TESTS ONLY - tools/tests/lathe_groove_new_test.sh): the first top-level Mill-Turn group taken as the active
+       one (TUTORIAL #1 TURNING TOOLPATHS.mcam opens with it active since mdef-ui4: the switch changes nothing there) */
+    int stock_grp = f->stock_grp, mt = 0;
     { const char *t = getenv("LATHE_NEWOP_TEST_MILLTURN");
       if (t && t[0] == '1') for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].parent == 0 && f->lgrp[k].gtype == 6) { stock_grp = f->lgrp[k].id; mt = 1; break; } }
+    (void)mt;
     for (int k = 0; k < f->nlgrp; k++) if (f->lgrp[k].id == stock_grp) {
         const struct McGrpLathe *g = &f->lgrp[k];
-        if (g->gtype == 1 || (g->gtype == 6 && mt)) {
+        if (g->gtype == 1 || g->gtype == 6) {
             /* the group's Feed Calculation (+0x119c) and its user values (+0x11a0 feed / +0x11b0 rpm) as they are now: the
                Group Properties' Tool Settings page edits them in F's grp_* fields (core_ui/cui_grpprops.c) for the group grp_id */
             if (!f->have_grp || f->grp_id != g->id) return g;
@@ -141,8 +142,7 @@ const struct McGrpLathe *lfn_lathe_group(const McamFile *f, char *why, size_t wh
             live = *g; live.g119c = f->grp_fs_mode; live.g11a0 = f->grp_feed; live.g11b0 = f->grp_rpm;
             return &live;
         }
-        if (why) snprintf(why, whyn, g->gtype == 6 ? "new lathe operations in a Mill-Turn machine group are not supported yet"   /* its menu 1119 and machine definition are NOT DECODED */
-                                                : "the active machine group is not a lathe group (op_group +0x19e8 = %d)", g->gtype);
+        if (why) snprintf(why, whyn, "the active machine group is not a lathe group (op_group +0x19e8 = %d)", g->gtype);
         return NULL;
     }
     if (why) snprintf(why, whyn, "the part has no active machine group");
@@ -362,10 +362,7 @@ static int lfn_tool_step(const McamFile *f, int opcode, const struct McGrpLathe 
     /* op +0x520 / +0x528 / +0x530 / +0x531 = pclsLTool +0xbc8 / +0xbd0 / +0xbd8 / +0xbd9 (SetOpAngles, Make_op_tool's Get_ltool_rec quadrant) */
     { double c8 = 0, d0 = 0; int q8 = 0, q9 = 0; lt_op_angles(body, bn, &cx, &c8, &d0, &q8, &q9);
       wdd(op + 0x520, c8); wdd(op + 0x528, d0); op[0x530] = (uint8_t)q8; op[0x531] = (uint8_t)q9; }
-    /* (LATHE_NEWOP_TEST_MILLTURN=1, TESTS ONLY, PENDING LGN-2: a new op on the Mill-Turn group keeps the defaults file's combination, planes and spindle /
-       turret) */
-    if (g->gtype == 6 && !ctx_grp) { /* only reached with the test stand-in (lfn_lathe_group) */ }
-    else if (r32(body) != r32(prev + 0x264) && la_from_mcx(f, g->id)) {
+    if (r32(body) != r32(prev + 0x264) && la_from_mcx(f, g->id)) {
         /* a machine from MC extensions (a Mill-Turn group). The tool's ActiveTurret (LATHETOOL +0x759) is the one of the tool before (op_tool_info +0x260 =
            op +0x540): nothing more. Another turret: the combination is AxisCombinationFromID(op +0x11bc) - the op's own, never the tool's: its id and the
            Tplane stay -, and the rest of the step (GetToolProperty 0x1801ab7f0) is run with it: spindle, turret and stream from the combination,
@@ -691,6 +688,31 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
         if (max == 0 || mx < max) { max = (int32_t)mx; memcpy(op + 0x548, &max, 4); }
     }
 
+    /* ---- the page's own OnInitDialog before its InitLTool (CLToolProp::OnInitDialog 0x1801a6eb0, decomp/mclathe_all.c l.297093-297096, a Lathe
+       group; CLToolPropMt::OnInitDialog 0x1802678b0 l.438996-438999, Mill-Turn; InitLTool at l.297146 / l.439042): op +0x570 = 1, op +0x11bc =
+       the page's combination (this +0x2b768 = AxisCombinationFromID(op +0x11bc, 0) from CLToolProp::CLToolProp: one the machine does not hold ->
+       its first), then CLtlPgCmn::SetOpDefaultTplane 0x1801af890 (l.303914-303945) with newOp = 1: the op's Tplane (op +0x570 op_view) =
+       LatheTplane::GetOpTplane of GetACTplanePtr(combination, GetDefaultACTplaneId(cur_op, combination, machine, MTPg3Params)). So a new
+       lathe op takes its combination's default lathe Tplane whatever plane is active (with Top active the Finish engine refused the op) */
+    {
+        op[0x570] = 1;
+        LaCombo c0; int type0 = 0;
+        if (!la_combo_info(f, g->id, r32(op + 0x11bc), &c0, &type0, err, errn)) { free(r); return 0; }
+        memcpy(op + 0x11bc, &c0.id, 4);
+        double cm[9], co[3];
+        for (int k = 0; k < 9; k++) cm[k] = rdd(op + 0x6d8 + 8 * k);
+        for (int k = 0; k < 3; k++) co[k] = rdd(op + 0x720 + 8 * k);
+        int pid = 0; double m0[9], org0[3];
+        int rr = la_default_tplane(f, g->id, op_place(f), &c0, cm, co, &pid, m0, org0, err, errn);
+        if (!rr) { free(r); return 0; }
+        if (getenv("LATHE_NEWOP_DEBUG")) fprintf(stderr, "lnop OnInitDialog: combo %d rr %d plane %d org %g %g %g (cplane org %g %g %g)\n", c0.id, rr, pid, org0[0], org0[1], org0[2], co[0], co[1], co[2]);   /* ours (tests) */
+        if (rr == 1) {
+            if (tplane) *tplane = pid;
+            pl.tplane = pid; memcpy(pl.torg, org0, sizeof pl.torg);
+            { McamPlaneInfo gp; if (la_generated_tplane(pid, &gp)) cam_plane_register(gp.id, gp.m); }   /* not in the part yet (GenerateDefaultLatheTplane) */
+            cam_planes_to_record(r, &pl);
+        }
+    }
     /* ---- the tool page (CLToolPropBase::OnInitDialog 0x180263a50 -> CLtlPgCmn::InitLTool 0x1801abdc0 -> GetToolProperty
        0x1801ab7f0 for the picked row) */
     if (ltl >= 0) {
@@ -706,7 +728,7 @@ int lnop_build_st(const McamFile *f, int opcode, int32_t src_id, int ltl, const 
         int keep_fmode = feed_mode(op);                                              /* the feed field's mode from MapToDlg (+0x22360) */
         LfnToolStep ts; memset(&ts, 0, sizeof ts);
         if (!lfn_tool_step(f, opcode, g, body, bn, prev, op, &ts, err, errn)) { free(r); return 0; }
-        if (tplane) *tplane = ts.tplane;
+        if (tplane && ts.tplane > 0) *tplane = ts.tplane;
         if (ts.tplane > 0) {                                                         /* SetOpDefaultTplane -> LatheTplane::GetOpTplane */
             pl.tplane = ts.tplane; memcpy(pl.torg, ts.torg, sizeof pl.torg);
             { McamPlaneInfo gp; if (la_generated_tplane(ts.tplane, &gp)) cam_plane_register(gp.id, gp.m); }   /* not in the part yet (GenerateDefaultLatheTplane) */

@@ -1135,7 +1135,7 @@ searched. Reuse the other agent's surface-pick (u, v) decode. P-5: port the soli
   and +0xa5..+0xa7 hold leftovers of the converted 2017 record; what Mastercam 2018 writes for a record it makes itself is not measured
   (no such record at hand). Keep 0?
 ## 2026-12-02 (Router Block Drilling, branch router-blockdrill; formats/router_blockdrill.md) - PENDING
-- RBD-1 PENDING: bnci_multi_drill's head placement (FUN_18019fbd0) uses GetActiveViewNo(1), the session's active view: hole arcs in
+- RBD-1 (user 2026-12-21: "Keep Top only (Recommended)"; was PENDING): bnci_multi_drill's head placement (FUN_18019fbd0) uses GetActiveViewNo(1), the session's active view: hole arcs in
   another view are converted to it and a spindle's +0x440 view is compared with it. That is not stored in the op. Ours: Top (1), and
   holes in another view / a Tplane other than Top are refused. Options: (a) keep Top + refuse (implemented); (b) take the part's
   stored active view (header) - would need decoding where Mastercam keeps it; (c) the op's Tplane. Recommendation: (a) until a sample
@@ -2905,3 +2905,155 @@ selected", not a Mastercam string).
   offsets by dVar39 on the 0x5d2 side as FUN_18005b340 / FUN_180051990 do; ball / bull chamfer (record 0x1298 Depth, aa_ints) and the
   drill types' tip diameter 0 (TlToolDrill::SetToOldTool) ported; the NCI saved for chamfer ops (NS-4 gate lifted, nci_save.md 7.6).
   A difference in the user's posted NC programs still has to be shown to the user before shipping.
+
+## 2026-12-18: manager trees (branch mgr-tree-look)
+- MGR-COL-1 (user request 2026-12-18: "user-settable colours for the Toolpaths and Solids manager windows"; approved deviation - Mastercam 2017
+  has no such setting, its trees take the Windows colours): per manager tree Background, Text, Selected background, Selected text, Lines and
+  buttons, in <config dir>/managers.conf, edited in "Manager Colors (ours)" from File > Configuration. Unset = the theme's colour (today's look).
+  formats/mcamui_dialogs.md 5a.
+- The trees' lines and buttons (user: "why doesn't ours have the tree lines", "can we make our own in Qt so it works"): drawn by our own code
+  (MgrTree) as Mastercam's templates ask (TVS_HASBUTTONS | HASLINES | LINESATROOT, opmanres 145 / 148) - Mastercam behaviour, not a deviation;
+  the line colour (mid-grey of text and background for COLOR_GRAYTEXT) is ours. formats/mcamui_dialogs.md 5a.
+- Coordinator answers 2026-12-18: the colours are set from File > Configuration only (no right-click item - user); under the Mastercam-default
+  rule the op dialog's page tree (mccoreres 6544 / 25455, 0x50910037) gets the same lines and buttons, and every MgrTree tree highlights the
+  selected item's label only (no TVS_FULLROWSELECT in the templates). formats/mcamui_dialogs.md 5a.
+
+## 2026-12-18: basic drawing video (branch video-1yGH)
+- BC-1 (user answer 2026-12-18: "Port floating dialog (Recommended)"): Bolt Circle is ported as Mastercam 2017's own floating dialog
+  (mccad OnBoltCircle / FUN_180063460 ...) with all its controls: Rotary Axis group, Reverse, removing single holes, the combos' recent
+  values and the settings kept between sessions (%TEMP% .prm). Replaces our function-panel stand-in.
+- PP-1 (user answer 2026-12-18: "Decode now"): Point Position's Thread Point and Cut Point (lathe point kinds) are decoded and ported now.
+- BC-2 (user answer 2026-12-18: "Config folder (Recommended)"): BoltCircleParams.prm lives in the config folder (config_file(), as
+  AutoDril.prm), so it survives between sessions as Mastercam's %TEMP% copy does.
+- PP-2 (user answer 2026-12-18: "Yes, decode it (Recommended)"): decode and port how lathe operations use Thread / Cut Points (chain bit
+  0x10, chaining config 6010, change_thrd_cut FUN_18021ed20).
+- BC-3 (user answer 2026-12-18: "Yes, decode them (Recommended)"): decode Bolt Circle's leftovers as Mastercam: OK / Apply / Help
+  bitmaps, the yellow field colours, expressions in the fields, the recent-values lists across sessions, the status-bar codes, ending
+  the loop from outside the dialog.
+
+## 2026-12-18: posting 100% (branch post-full) and the simulation video (branch video-c2Yh)
+- POST-WO2 (user answer: "Number as Mastercam (Recommended)"; supersedes the refusal POST-WO1): the LinuxCNC post numbers automatic
+  work offsets of a WCS other than Top as Mastercam's RenumberWorkOffsets (G54, then one per distinct WCS). Programs refused today only.
+- POST-MG1 (user answer: "Each group own NC (Recommended)"): a part with several machine groups posts each group to its own NC file,
+  as Mastercam.
+- POST-LNCI (user answer: "Port it (Recommended)"): port the lathe NCI writer so lathe ops made / edited here post as Mastercam's
+  (checked against mp.dll).
+- POST-ROT1 (user answer: "Decode, allow w/ warning (Recommended)"): decode the C-axis tool-change side of rotary drill positioning until
+  it matches mp.dll, then allow it behind the existing "not proved on a machine" warning (the warning stays).
+- SIM-OPT1 (user answer: "Port all of it (Recommended)"): port Backplot/Verify Options (both tabs: Stock source incl. stock models,
+  Fixtures by level / solid / file, read from the .mcam) and draw fixtures in Verify, as Mastercam.
+- SIM-FIX1 (user answer: "Draw fixture, try decode (Recommended)"): draw the fixture; decode Mastercam's 'Check against fixture' and
+  port it only if decoded; no check of ours meanwhile.
+- SIM-TRAV1 (user answer: "Leave it (Recommended)"): no machine travel-limit check (Mastercam 2017 Verify / Backplot have none).
+- SIM-TIME1 (user answer: "Decode it (Recommended)"): decode the machine definition fields rapid time needs; show rapid + total time in
+  Verify and Backplot's Info as Mastercam.
+- SIM-FIX2 (user answer 2026-12-19: "Off until checked (Recommended)"): fixtures are read from Mastercam files and used in the session,
+  but NOT written into .mcam until a part saved by Mastercam with a fixture confirms the FixtureEnt record (the user will send one).
+- SIM-TIME2 (user answer 2026-12-19: "Decode ModuleWorks"): decode the ModuleWorks feed-rate / time function so Verify's Move List shows
+  Rapid / Total Time as Mastercam (a long native-code job).
+- SIM-SM1 (user answer 2026-12-19: "Keep with the note (Recommended)"): Verify started from a stock model keeps our engine's rebuilt
+  result with the amber note (an approved deviation until Mastercam's stored result is decoded).
+- SIM-FIX3 (user answer 2026-12-19: "Decode it, guess meanwhile (Recommended)"): fixtures by level use surfaces / solids / meshes,
+  labelled ours, until the real rule (the undecoded call) is decoded; then follow Mastercam.
+- POST-WO3 (user answer 2026-12-19: "Mastercam's + a warning"): when two different WCS get the same work offset (Mastercam compares each
+  Tplane with its own WCS: Top/Top and Bottom/Bottom both G54), post Mastercam's numbers and warn about it (replaces the refusal).
+- POST-MG2 (user answer 2026-12-19: "As Mastercam (Recommended)"): two machine groups writing the same NC name follow Mastercam's
+  Overwrite / Ask setting.
+- POST-MG3 (user answer 2026-12-19: "One file per group (Recommended)"): the LinuxCNC post writes one NC file per machine group, as
+  Mastercam's posts; one-group parts unchanged.
+- UI-1b (user answer 2026-12-19: "Decode, follow Mastercam (Recommended)"; supersedes UI-1 for floating dialogs): decode where Mastercam
+  places floating dialogs (top-left of a main-window pane) and follow it.
+- BC-4 (user answer 2026-12-19: "As Mastercam (Recommended)"): Bolt Circle recent values are not kept between sessions, as Mastercam.
+- WIRE-1 (user answer 2026-12-19: "Out of scope (Recommended)"): Wire EDM is out of scope; PP-2 is closed as "nothing to port" for lathe.
+- SIM-VIS1 (user answer 2026-12-19: "Port them (Recommended)"): Verify's Tool / Workpiece / Stock / Initial Stock get Mastercam's three
+  states (on / translucent / off), as Fixtures.
+- SIM-MESH1 (user answer 2026-12-19: "Decode it (Recommended)"): decode Mastercam's fixture mesher (FUN_180831560, workpiece tolerance)
+  and follow it; the "ours" note goes once done.
+- POST-MG4 (user answer 2026-12-19: "Part name + group name"; approved deviation, ours): each machine group's LinuxCNC program is named
+  "<part> - <machine group name>.nc" (e.g. "part - Machine Group-1.nc"); one-group parts keep their current name.
+- POST-MG5 (user answer 2026-12-19: "Split like the app (Recommended)"): cam_cli's post splits per machine group with the same rule.
+- POST-NEXT (user answer 2026-12-19: "Router items, then lathe (Recommended)"): the "(MATERIAL ...)" header for ops made here, then the
+  save's export of solid-picked chains (so their Automatic work offsets post), then the lathe NCI writer (POST-LNCI).
+- SIM-MW1 (user 2026-12-19: "lets also work on stock cutting and geometry and the simulation and display"): decode Mastercam 2017's
+  ModuleWorks engine (mwverifier stock cutting, mwgeolib geometry, mwcncsim simulation, mwcncsimvisualization display) to replace our
+  Verify engine step by step. Supersedes the earlier docs' "third-party engine, not to be decompiled" (simulator.md 14.1). Start with a
+  survey + plan and an mp.dll-style oracle (the native DLLs run under peloader), then the stock model and cutting.
+- MW-1 (user 2026-12-19: "Mesh, as Mastercam (Recommended)"): the ModuleWorks port takes the stock as a mesh (SetMesh), Mastercam's path.
+- MW-2 (user: "One at a time (Recommended)"): OpenMesh / Wild Magic 5 / SOLID / qhull inside the engine are decided per library when the
+  port reaches them (after checking whether ModuleWorks modified its copy).
+- MW-3 (user: "Cutting first (Recommended)"): order = nail field, flat / ball / bull linear cuts, arcs, then display mesh, Compare,
+  collision (formats/mw_engine.md 7).
+- MW-4 (user: "Out of scope (Recommended)"): mwsimutil.dll (MachSim's 2013 build) is out of scope.
+- MW-5 (ours, no visible effect): the port runs single-threaded first (as the oracle); the OpenMP loops later if speed needs them.
+- SIM-WP1 (user 2026-12-19: "Keep decoding (Recommended)"): Verify's Workpiece box stays greyed until the call that sends the workpiece
+  during Verify is decoded (definition 0 decoded: machsim CreateWorkpiece @1800c9f10).
+- TESTPART-1 (user 2026-12-19: "Can't right now"): no Mastercam-saved parts with a fixture / a blanked solid for now; fixture saving
+  stays off (SIM-FIX2), blanked solids rely on the decode.
+- MW-6 (user 2026-12-19: "Arcs first, then default on (Recommended)"): port arc moves (flat + ball) before the bull; then the ModuleWorks
+  port becomes Verify's default for flat + ball tools (MCAM_MW_ENGINE on by default, our engine for everything not ported yet).
+- PL-1 (standing rule, 2026-12-19): ops in a Tplane other than Top keep the engine's arcs (written in the op's frame) in the session post
+  and the NCI writer, as Mastercam (NS-3), instead of the chord re-fit; postreg must stay 0/16.
+- MW-7 (user 2026-12-19: "Port tool parts next (Recommended)"): decode and port the engine's own tool parts (shoulder / shank / holder
+  intersectors) before the bull, so real tools go through the ModuleWorks port; arc sign convention and the precision slider follow
+  Mastercam (decode; the slider may be added to the Verify window now).
+- PL-1 (coordinator 2026-12-19, under the standing rule "do as Mastercam"): (a) an op in a Tplane other than Top keeps the engines' arc
+  records (centres in op coordinates; cam2d.c), so the session post (nc_post.c camop_events) and the NCI writer (nci_write.c) write
+  them as Mastercam's stored NCI does (NS-3; BRACKET4 op 10MM-HOLES: a full circle = two 180-degree G3) - no refit from chords there.
+- MW-8 (user 2026-12-19: "Display mesh next (Recommended)"): port Mastercam's display mesh / nail handling next (Verify shows and measures
+  ModuleWorks' own field, replacing the nearest-nail bridge); then shaft cone, holder, bull, stock fill.
+- POST-2018 (user 2026-12-19: "Decode from records"): approved exception to the no-improvisation rule for Mastercam 2018 machine
+  definitions (ASSOC 42 records, e.g. tien.mcam components 374 / 377-379): decode them from the stored records alone (no 2018 decompile),
+  mapping each field onto its 2017 counterpart where one exists; every such field is marked "from 2018 records, no decompile" in the
+  format notes. Tool folder in 20112: Mastercam 2017's %MCAMDIR% (standing rule); 999 +0xc: the 2017 writer's 0.
+- MW-9 (user 2026-12-20: "lets work on getting the full engine ported ... work on the parts here to get them verifying correctly"):
+  goal = the full ModuleWorks Verify engine ported (every tool type, move type, stock type, collision, Compare), checked
+  part by part. Test set: the user's pcr-sorter parts (copies in local/test-parts/pcr-sorter, from <code>/pcr-sorter,
+  e.g. PCR-RACK-96-10MM-SOLID-ENGRAVED.mcam.mcamui) plus the existing test parts; "verifying correctly" = every move through the
+  port (0 "# ours" lines in MCAM_MW_TRACE), the field shown, volumes equal to mwverifier.dll on the same moves.
+- MW-10 (user 2026-12-20: "I still want everything but lets start with the core parts"): order for MW-9 — first the 3-axis core
+  (cone wiring, drill cycles, stock from solid / STL, torus / bull nose, rapids + collision, Compare), driven by the test parts;
+  then everything else (5-axis / DataModel 3 dexel, lathe rotational field, the rest). Machine-simulation display stays ours (MW-5).
+- POST-ATN2 (user 2026-12-20: "nc yes make it go in"): arc start / end angles through CPostMath::atn2 @1800c2590 as
+  LegacyCircularProcess @180034b80 (post-lnci-15 8524c127); thread-test.mcx-9 with MPFAN / Generic Fanuc 3X / 3X router:
+  N410 / N482 helix Z.156 -> Z.157 (= mp.dll). Approved to ship.
+- POST-LTOL (user 2026-12-20: "Ship it (Recommended)"): linked tolerance variables (SetLinkedVarTolerance @1800c0cd0) — the
+  Techno 4X router post's last arc piece loses its repeated coordinate (buckle-v6..v12, NAKTO; = mp.dll). Approved to ship.
+- POST-PCP (user 2026-12-20: "Port Windows' rule (Recommended)"): comment_fx mode 1 shortens long paths as Windows'
+  PathCompactPathExA does (Haas lathe MCX FILE / NC FILE comments); approved exception — Windows API behaviour, not a Mastercam
+  decompile; cite the Windows documentation / observed behaviour in the code.
+- POST-MTAX (user 2026-12-20: "Ship it (Recommended)"): IsValidForCutting's EnoughMachineAxes(0x3d) lathe-axis test + updstr()
+  SelectString fix (post-lnci-18 ce2b36e2) — CAMSHAFT's 4X mill posts write the B axis, lathe posts on the 9 lathe parts gain
+  V0. / Y0. / G18 (= mp.dll). Approved to ship.
+- POST-G82 (user 2026-12-21: "Post G82 with P (Recommended)"): the LinuxCNC post writes a drill op with a dwell as
+  G82 ... P<dwell> instead of refusing it (Auto Drill's spot drill now takes the tool's 0.5 s dwell as mccore
+  init_op_tool_info does). Approved NC change for ops with a dwell; the 16 existing programs must stay 0/16.
+- POST-TAPW (user 2026-12-21: "No warning, as Mastercam (Recommended)"): a Drill op given a tap tool with the group's
+  "Use tool's step, peck, coolant" off stays Drill/Counterbore (ToolPageBase::GetToolProperty @1808850f0 ->
+  init_op_tool_info); the LinuxCNC post adds no warning.
+- MW-VOL (user 2026-12-21: "Remove, as Mastercam (Recommended)"): Verify's status line shows no stock / removed volume for any
+  stock (Mastercam's Simulator shows none: no caller of slots 243/244, nothing in ubvs / the help / the resources).
+- MW-SOLID (user 2026-12-21: "OCCT triangles, marked (Recommended)"): stock from a solid is meshed with OCCT and run through the
+  ported engine; an approved approximation of Mastercam's Parasolid faceting (not nail-exact), marked as such in code and docs.
+- TM-TEETH (user 2026-12-21: "Ship it (Recommended)"): a new Thread Mill op takes teeth = ceil(cutting length / pitch) and the
+  pitch from the tool (init_op_tool_info thread branch 0x18004c100); new ops' NC changes (tmr_id 46 -> 23 lines), stored ops
+  unchanged. Approved to ship. Also (standing rule): the "N circle(s) / 0 points defined!" status lines (ours) are removed.
+- ENG-MX (user 2026-12-21: "no on multi axis and surface for now"): no job on porting the multiaxis (381 stored ops) and
+  surface / 3D (34 ops) toolpath engines for now (post_gaps.md 6.3). Stored copies of those ops still post exactly.
+- FUZZ-F8 (user 2026-12-21: "Background + cancel (Recommended)"): converting a part solid to an OCCT shape (xt_occt) runs on a
+  worker thread with a progress / Cancel box, not on the UI thread (ours: Mastercam uses Parasolid directly, no such step).
+- FUZZ-F9 (user 2026-12-21: "Coarser shading, no crash (Recommended)"): shading a huge surface caps the triangle count by
+  shading at a coarser tolerance (display only, geometry exact) instead of crashing in OCCT's mesher.
+- TMUI-6a (user 2026-12-22: "o-word sub + call"): the LinuxCNC post writes a Subprograms drill op's repeated points once
+  as an o-word subroutine and calls it (as Mastercam's post does with M98).
+- TMUI-6b (user 2026-12-22: "Post M0 / M8-M9 / (text)"): a drill point's own Stop / coolant / text posts on LinuxCNC as M0,
+  M8 / M9 and a ( comment ), placed where Mastercam's post puts them.
+- MW-DM3 (user 2026-12-22: "Port all of DataModel 3"): port ModuleWorks DataModel 3 (the dexel / complex engine Mastercam
+  picks for lathe parts, solid / STL stock, multi-plane jobs - mcverify FUN_180030940); 4/5-axis toolpaths stay parked (ENG-MX).
+- DPM-17 (user 2026-12-22: "Copy Mastercam exactly"): Drill Point Manager Sort / Reverse on an op with kind 0x17
+  "points from op" records behaves as Mastercam: the sorted points are written into all record slots and the references are
+  lost (FUN_18006cdc0 / FUN_180071a70).
+- POST-LOOP (user 2026-12-22: "Keep the guard (Recommended)"): our post engine stops a runaway `while` (e.g. on an
+  unreadable condition, which hangs mp.dll) with a message instead of hanging (ours; Mastercam hangs).
+- TMUI-7a (user 2026-12-22: "Keep M0"): a drill point's own Stop posts on LinuxCNC as M0 at the end of that point's block
+  (ours: Mastercam stores it, MPFAN writes nothing).
+- TMUI-7b (user 2026-12-22: "Drop it"): a further drill point's own dwell is not posted on LinuxCNC (as MPFAN's pdrill_2$).

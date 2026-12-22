@@ -47,6 +47,10 @@ static void lmed_apply(int i, int s) {
     for (int k = 0; k < e->p.nrpatch; k++) if ((uint32_t)e->p.rpatch[k].off + e->p.rpatch[k].n <= o->raw_n) memcpy(o->raw + e->p.rpatch[k].off, e->p.rpatch[k].v, e->p.rpatch[k].n);
     if (strncmp((const char *)o->raw + 0x6e, e->name, 0x77)) { memset(o->raw + 0x6e, 0, 0x78); snprintf((char *)o->raw + 0x6e, 0x78, "%s", e->name); }
 }
+/* the pending edits of stored ops, for the entity rewrites (cui_undo.c chains_repoint): K's op, and op +0x94 = 1 for it */
+int sed_count(void) { return nsed; }
+CamOp *sed_op_at(int k) { return k >= 0 && k < nsed ? sed[k].op : NULL; }
+void sed_mark_at(int k) { if (k < 0 || k >= nsed) return; for (int q = 0; q < F.nops; q++) if (F.ops[q].id == sed[k].id) F.ops[q].regen = 1; }
 static CamOp *sed_take(int id) {                 /* removes the entry; the caller owns the op */
     int k = sed_find(id); if (k < 0) return NULL;
     CamOp *o = sed[k].op; o->p.lf_clean = 0; free(sed[k].org); sed[k] = sed[--nsed]; return o;
@@ -116,6 +120,47 @@ void op_points_order(int i, const int *perm, const Hole *h, int n, const CamPara
         o->p.r_plane = tpl->r_plane; o->p.clearance = tpl->clearance; o->p.final_z = tpl->final_z; o->p.top_z = tpl->top_z; o->p.dep_cz = tpl->dep_cz;
     } else if (!mcam_tp_reorder(&F, F.ops[i].id, perm, n)) return;
     doc_dirty = 1;
+}
+/* DPM-17 (user 2026-12-22, "Copy Mastercam exactly"): FUN_18006cdc0 (decomp/mcmill_all.c l.72673-72760, see mcam_load.c tp_slots_write) on the
+   Drill Point Manager's list of an op with kind 0x17 "points from operation" records (CamOp.opref_*, both control records for FUN_18006caf0 /
+   tp_ent_is_control). The slots are the points OLD[0 .. N-1] and those records in list order (a record with opref_at J stands before hole J,
+   past the last when J >= N: mcam_saveops.c's placement); the point OLD[ORD[k]] goes to slot k, the slots from N on keep what they held - a
+   0x17 record stays a reference there, a point is now a second copy of itself (its references before are gone). *H (malloc'd, CAP free rows
+   kept) and *N, RAT / RID / *NR are the list after. */
+void holes_slot_write(Hole **h, int *n, int cap, int *rat, int32_t *rid, int *nr, const int *ord) {
+    int np = *n, ns = np + *nr, *lay = malloc(sizeof *lay * (size_t)(ns + 1)), w = 0;   /* >= 0 a hole of OLD, < 0 reference -1-j */
+    for (int hk = 0; hk <= np; hk++) {
+        for (int j = 0; j < *nr; j++) if (rat[j] == hk || (hk == np && rat[j] > np)) lay[w++] = -1 - j;
+        if (hk < np) lay[w++] = hk;
+    }
+    int *src = malloc(sizeof *src * (size_t)(ns + 1)), *pt = malloc(sizeof *pt * (size_t)(np + 1));
+    for (int s = 0; s < ns; s++) if (lay[s] >= 0) pt[lay[s]] = s;
+    tp_slots_write(ns, pt, np, ord, src);
+    Hole *o = *h, *nh = malloc(sizeof *nh * (size_t)(ns + cap + 1)); int nn = 0, nrr = 0, at2[16]; int32_t id2[16];
+    for (int s = 0; s < ns; s++) { int e = lay[src[s]];
+        if (e >= 0) nh[nn++] = o[e];
+        else if (nrr < 16) { at2[nrr] = nn; id2[nrr++] = rid[-1 - e]; } }
+    for (int j = 0; j < nrr; j++) { rat[j] = at2[j]; rid[j] = id2[j]; }
+    free(o); *h = nh; *n = nn; *nr = nrr;
+    free(lay); free(src); free(pt);
+}
+/* the write of holes_slot_write for op I without a change of the op (a sort; Reverse makes the op dirty and goes in at close): a stored op its
+   records (mcam_tp_reorder: PERM over the NP0 points before), changed parameters their CamOp. 1 written, 0 not (FUN_18006cdc0's l.72721 test), -1
+   the op holds records the write is not ported for */
+int op_points_slots(int i, const int *perm, int np0, const Hole *h, int n, const int *rat, const int32_t *rid, int nr, const CamParams *tpl) {
+    if (!loaded || i < 0 || i >= F.nops) return 0;
+    int k = camop_of(i), s = k < 0 ? sed_find(F.ops[i].id) : -1;
+    if (k >= 0) return 0;                              /* an op made here has no 0x17 records */
+    int r;
+    if (s >= 0 && sed[s].op) {
+        CamOp *o = sed[s].op; free(o->holes); o->holes = malloc(sizeof(Hole) * (size_t)(n + 1)); memcpy(o->holes, h, sizeof(Hole) * (size_t)n); o->nholes = n;
+        o->nopref = nr; for (int j = 0; j < nr; j++) { o->opref_at[j] = rat[j]; o->opref_id[j] = rid[j]; }
+        o->holes_edited = 1;
+        o->p.r_plane = tpl->r_plane; o->p.clearance = tpl->clearance; o->p.final_z = tpl->final_z; o->p.top_z = tpl->top_z; o->p.dep_cz = tpl->dep_cz;
+        r = 1;
+    } else r = mcam_tp_reorder(&F, F.ops[i].id, perm, np0);
+    if (r > 0) doc_dirty = 1;
+    return r;
 }
 /* validate_toolpath (mccore, formats/align_geo.md 1.3): every op whose chain / points used entity ENT gets op +0x94 = 1 (dirty) and
    keeps its toolpath; ours: the op's CamOp dirty flag, stored ops F.ops[].regen (written as record +0xfc = 1). Its dependents
@@ -204,6 +249,31 @@ int dirty_solid_users(int kind, int idx, int mark) {
     }
     free(got);
     return n;
+}
+/* config 8000 "Add new operations before trailing toolpath operations?" = sldAddBeforeToolp (mccore config reader case 8000,
+   decomp/mccore_wfhighlight.c l.11-12 / l.112; the user's mcamx.config: y). MCAMUI_TEST_CFG8000 overrides it (tests) */
+int cfg_sld_add_before_toolp(void) {
+    char v[32]; const char *t = getenv("MCAMUI_TEST_CFG8000");
+    if (t) snprintf(v, sizeof v, "%s", t); else mcam_config_value(mcam_is_metric(&F), 8000, v, sizeof v);
+    if (!v[0]) return 1;                                  /* absent: the variable's initial value, mcgeomsld.dll .data 0x1803baa63 = 1 */
+    return v[0] == 'y' || v[0] == 'Y' || atoi(v) == 1;
+}
+/* a NEW solid op (Chamfer, Fillet, a Cut / Boss on the body ...) on solid KIND / IDX (0 part solid, 1 a body made here). Mastercam adds it with
+   FUN_180262b50 -> FUN_180267170 (McOpsFile add, decomp/sld_regen/regen_rename.c l.1102-1222): the op goes in at FUN_180268fd0
+   (decomp/mcgeomsld_basic_primitive.c) = the active count (ops +0x14), stepped back over the trailing toolpath ops (mc_opType_is_toolpath,
+   SldToolPOp 0x18) when sldAddBeforeToolp; then every ACTIVE op after it that is a toolpath op is regenerated (vfunc 200 = FUN_18028f030), and
+   that regeneration calls list_op_check_ent(solid, eptr, op id): every op with a TP record of the solid goes dirty (solid_history.md 10.1).
+   The closing list_op_check_ent(solid, eptr, -2) only takes FBM ops. The SldToolPOps are the chains picked on the solid (FUN_1801df360 ->
+   sld_chains_to_new_tp_ops, formats/chaining.md "Solid chaining"); FUN_180267170 puts a toolpath op at the active count, so they trail. So:
+   config 8000 = y and an operation has a chain picked on the solid -> every operation that uses the solid (its TP records: chains, drive /
+   check picks) is dirty, the operations on other solids are not; 8000 = n -> the new op goes after the toolpath ops, nothing is regenerated,
+   nothing is dirty. Here a body made here (KIND 1; it has no stored history: its toolpath ops are the chains with src_solid = -(IDX + 1)).
+   A part solid's history: cui_pedit.c pe_append_op / pe_commit_raw. */
+void dirty_after_new_sld_op(int kind, int idx) {
+    if (kind != 1 || !cfg_sld_add_before_toolp()) return;
+    int tp = 0;
+    for (int j = 0; j < ncamops && !tp; j++) for (int c = 0; c < camops[j]->nchains && !tp; c++) if (camops[j]->chains[c].src_solid == -(idx + 1)) tp = 1;
+    if (tp) dirty_solid_users(kind, idx, 1);
 }
 void dirty_clear_doc(void) {
     op_buffers_reset(); probenew_reset();                                  /* the Toolpaths manager delete / cut / copy buffers (cui_ops.c) */
@@ -360,7 +430,7 @@ static int regen_finish(RgJob *j, char *err, size_t errn) {
             o->dirty = CAM_DIRTY_PARAMS; camops_detach(); camops_attach(); doc_dirty = 1; scene_reupload();
             quit_report(o->op_index); return 0; }
         gen_report(o, j->ok);                         /* T1: mcmillres 2388 boxes; T1-2 our box for an undecoded failure */
-        if (!j->ok) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(o), o->error); snprintf(err, errn, "%s", cam_msg); return 0; }
+        if (!j->ok) { snprintf(cam_msg, sizeof cam_msg, "%s: %s", cam_op_label(o), gen_err(o)); snprintf(err, errn, "%s", cam_msg); return 0; }
         if (o->warning[0]) snprintf(cam_msg, sizeof cam_msg, "%s: warning: %s", cam_op_label(o), o->warning);   /* dec1 (ours) */
         camops_detach(); camops_attach(); doc_dirty = 1; scene_reupload();
         o->dirty = 0; for (int q = 0; q < ncamops; q++) if (camops[q] == o) xfop_mark_dependents(q, 0);
@@ -651,7 +721,7 @@ void dirty_read_project(const char *proj, CamOp *(*camop_of_k)(int k, void *ctx)
         if (!strncmp(ln, "OPGONE ", 7)) { op_gone_apply(atoi(ln + 7)); continue; }
         if (!strncmp(ln, "TPORDER ", 8)) {
             char *q = ln + 8; int op = (int)strtol(q, &q, 10), m = (int)strtol(q, &q, 10);
-            if (m > 0 && m < 100000) { int *pm = malloc(sizeof(int) * (size_t)m); for (int j = 0; j < m; j++) pm[j] = (int)strtol(q, &q, 10); mcam_tp_reorder(&F, op, pm, m); free(pm); }
+            if (m > 0 && m < 100000) { int *pm = malloc(sizeof(int) * (size_t)m); for (int j = 0; j < m; j++) pm[j] = (int)strtol(q, &q, 10); mcam_tp_slots_apply(&F, op, pm, m); free(pm); }   /* McTpOrd: the slots' sources (DPM-17) */
             continue; }
         if (strncmp(ln, "DIRTY ", 6)) continue;
         char kind = ln[6]; int a = atoi(ln + 7), fl = 1; const char *sp = strchr(ln + 7, ' '); if (sp) fl = atoi(sp + 1);

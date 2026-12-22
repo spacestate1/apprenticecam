@@ -89,6 +89,37 @@ them.
   `mdef_a38_uid_off` walks to the MdComponentId. The walk is checked: the own id there equals ent +0x34 in all 44 ClassEnt records on
   the disc.
 
+### 2.4 Mastercam 2018 archives (ASSOC 38 schema 2, ASSOC 42) - from 2018 records, no decompile (user decision POST-2018)
+
+Measured on tien.mcam (the one 2018 part with a lathe machine): ASSOC 38 turrets 382 / 388 and ASSOC 42 linear axes 374, 377 .. 379,
+383 .. 385 ("Lathe Left Spindle Z Axis (-->+)", ...). Every field below is **from 2018 records, no decompile**; each is put at its 2017
+offset (2.2, the CLinearAxisComponent accessors of mcmachinedef 2017, mdef_all.c l.132860-134729) where the 2017 layout has one.
+Read by mdef_read.c `a42_params` (through `mdef_a38_params`, which returns 2 when the UParams were read); 2017 archives (schema 0) keep
+the 2017 walk. ASSOC 42 is taken as a component subtype like 0x25..0x28 (`MDEF_CLASSENT_SUB`; the combinations' lists name these ids).
+
+| # | field (2018 records) | 2017 counterpart |
+|---|---|---|
+| 1 | class tags `CMachineComponent` (schema 0), `MdComponent` **schema 2** (2017: 0) | - |
+| 2 | CString (empty in every record) | this +0xa50 |
+| 3 | CString name | Params +0 |
+| 4 | u32, u32 type, u8 | +0x78, +0x7c, +0x80 |
+| 5 | 9 doubles, 3x3 doubles | +0x88 .. +0xc8, +0xd0 |
+| 6 | u8, u16 | +0x181, +0x182 view; 2017's u8 +0x184 is **not there** |
+| 7 | MdComponentId [24], ent idns own / prev / next / child, u32 machine | +0x218, +0x230, +0x240 (the own idn = the record's in all 9) |
+| 8 | 5 bytes (0 in every record) | 2017 writes 6 (u8 +0x244, u8 +0x245, u32 +0x248): which one is missing does not show - not mapped |
+| 9 | u32 count + bytes (0x250) | the +0x250 blob (not read, as 2017) |
+| 10 | f64 (0.1 in every record) | none (2018 only) - not mapped |
+| 11 | class tag `CLinearAxisComponent` (schema 0); UParams = Params +0x4a0: | |
+| 11a | CString, CString (the same letter twice: "Z", "X", "Y") | AxisLabel(0) +0x120, AxisLabel(1) +0x15c |
+| 11b | per k = 0, 1: i32 (Z 1, X 2, Y 3), 33 bytes (0), i32 (2), 4 f64 (-1000, 1000, -1000, 1000) | Common(k) = UParams + 0x90 k: +0 WCSAxis / AxisDir (the 2017 records' values: Z 1, X 2, Y 3); the 33 bytes and the i32 not mapped; +0x18 .. +0x30 TravelLimits (inch min, max, metric min, max) |
+| 11c | 2 bytes (0) | not mapped |
+| 11d | i32 (Z 3, X 1, Y 2) | +0x198 MachineAxis (2017 records: Z 3, X 1, Y 2) |
+| 11e | f64 1000, f64 25000; the archive ends here | +0x1a0 / +0x1a8 MaxFeedrate inch / metric |
+
+Check: RapidFeedrate (lathe_axis.c la_rapid_feedrate) of tien's combination 412 (list 1 = 377 378 379 380 382) = 25000 = the G0 feed
+of every stored tien op; InitToPostText's machine read (mdef_machine_read_ro) goes through 374: 1011 / 1012 = the stored ones
+(lathe_toolnci_test.sh). The 2018 turrets (CTurretComponent after field 10) give their MdComponent part only.
+
 ### 2.3 Groups, parameter lists, combinations
 
 - ASSOC 13 group, ent offsets: +0xe4 first parameter list, +0xe8 first component, +0xec own, +0xf0 next, +0xf4 previous.

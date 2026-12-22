@@ -68,4 +68,6 @@ int lmisc_chain(const McamFile *f, const CamOp *const *ops, int n, int32_t first
                 char *warn, size_t warnn);
 void lmisc_chain_free(uint8_t *prev[6], uint32_t prevn[6]);
 int lmisc_tailstock_info(const McamFile *f, const uint8_t *rec, int *zok, double *z, int *tdef, double *tminx, char *err, size_t errn);
+/* GetSetupStockSize 0x18010e090 as bnci_wr_l1020 writes it for the op OP (record + 0x68): S = length, diameter, centre x (see lathe_misc.c) */
+int lmisc_setup_stock_size(const McamFile *f, const uint8_t *op, double s[3], int *nsi, char *err, size_t errn);
 #endif

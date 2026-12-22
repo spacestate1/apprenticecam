@@ -97,6 +97,12 @@ int la_active_comp_params(const McamFile *f, int32_t machine_group_id, int type,
    CLinearAxisComponent::GetAxisVec(v, 0, 0). Writes row k of V only when that axis is found (the others keep the caller's values: TOP's
    rows); returns the bit mask of the rows written, 0 also without a machine / axis combination (why says so). Any machine type. */
 int la_linear_axis_rows(const McamFile *f, int32_t grp, double V[9], char *why, size_t nwhy);
+/* RapidMoveTime's inputs (formats/backplot.md 13.6): the X / Y / Z max feedrates of the combination COMBO_ID (op +0x11bc) of machine
+   group GRP's machine, per minute, in inch or mm (METRIC); *TYPE = CCNCMachine::Type(). 0 = not known (WHY) */
+int la_rapid_rates(const McamFile *f, int32_t grp, int32_t combo_id, int metric, double feed[3], int *type, char *why, size_t nwhy);
+/* mcmachinedef RapidFeedrate(op, machine) @1800ffaa0 (decomp/mdef_lrapid.c l.195-262; lathe_axis.c): the smallest WCSAxis-matched linear axis
+   MaxFeedrate of axes 1 .. 2 (1 .. 3 for MILL = op_is_mill), else 300 / 7500. 1 = *FEED set; 0 = not known (WHY: an axis stored as an archive) */
+int la_rapid_feedrate(const McamFile *f, int32_t grp, int32_t combo_id, int metric, int mill, double *feed, char *why, size_t nwhy);
 
 /* ---- for op_compat.c: the machine's axis combinations (CCNCMachine::InitAxisCombinationsFromDb): the record body, its ent id, the two
    component groups' records and the components (Params) of its two lists */

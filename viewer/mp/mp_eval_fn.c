@@ -53,8 +53,38 @@
 /* t_list: the NCI loop's tool list (mp_nciloop_tt.c); absent -> -1 */
 extern int mp_nci_t_list(MpRun *r, int mode, int has_idx, int *idx, int *set_idx, double *status, double *value)
     __attribute__((weak));
+/* PathCompactPathExA (shlwapi; user decision POST-PCP: Windows' documented rule, the one approved exception to "decompiled only").
+   Microsoft Learn, "PathCompactPathExA function (shlwapi.h)": cchMax = the maximum number of characters including the terminating
+   null; a path that fits is returned as it is; "If pszSrc points to a file name that is too long, instead of a path, the file name
+   will be truncated to cchMax characters, including the ellipsis and the terminating NULL character" ("My Filename", 10 ->
+   "My Fil..."); "The '/' separator will be used instead of '\' if the original string used it". "PathCompactPathA function": the
+   path is not compacted "beyond the base file name preceded by ellipses", its example output keeps the start of the path and the
+   file name: "C:\path1\...\sample.txt", "C:\pat...\sample.txt", "C:\p...\sample.txt", "...\sample.txt". So: start of the
+   directory part (as many characters as fit) + "..." + separator + file name. Not documented (ours): a path whose
+   "...\file name" does not fit -> the file name rule on its file name. */
+static int pcp_compact(char *o, const char *s, unsigned n)
+{
+    if (!o || !s) return 0;
+    *o = 0;
+    if (n < 2) return 1;
+    size_t len = strlen(s);
+    if (len + 1 <= n) { memcpy(o, s, len + 1); return 1; }
+    const char *f = NULL;
+    for (const char *p = s; *p; p++) if (*p == '\\' || *p == '/') f = p;
+    size_t m = n - 1;                                   /* characters available */
+    if (!f || len - (size_t)(f + 1 - s) + 4 > m) {      /* a file name (or one too long for "...\name") */
+        const char *nm = f ? f + 1 : s; size_t nl = strlen(nm);
+        if (nl <= m) { memcpy(o, nm, nl + 1); return 1; }
+        if (m <= 3) { memset(o, '.', m); o[m] = 0; return 1; }
+        memcpy(o, nm, m - 3); memcpy(o + m - 3, "...", 4); return 1;
+    }
+    size_t fl = len - (size_t)(f + 1 - s), head = m - 4 - fl;   /* head + "..." + sep + name */
+    memcpy(o, s, head); memcpy(o + head, "...", 3); o[head + 3] = *f; memcpy(o + head + 4, f + 1, fl + 1);
+    return 1;
+}
 /* comment_fx numeric modes 5..9 (mp_nciloop_probe.c) */
 extern int mp_nci_comment_fx(MpRun *r, int mode, int a, double *res) __attribute__((weak));
+extern int mp_nci_comment_list(MpRun *r, int probe) __attribute__((weak));   /* comment_fx modes 3 / 4: the NCI comment lists' lengths (mp_nciloop_probe.c) */
 /* ---- optional hooks the interpreter may provide (weak: absent -> the NOT DECODED fallback is used) ---- */
 /* CPostFstrsel::SelectString @18009a2e0 for updstr(): select string `str` (an fstrsel target) by its selector.
    returns 1 when a string was selected */
@@ -68,8 +98,10 @@ extern int mp_buf_text_out(MpRun *r, int b) __attribute__((weak));
 /* fclose("name.ext"): close the NC / sub / aux / ext / lcc stream whose snameXX$+sextXX$ matches (which: 0 nc, 1 sub,
    2 aux, 3 ext, 4 lcc). return 1 closed */
 extern int mp_out_close_stream(MpRun *r, int which) __attribute__((weak));
-/* remove("file") of a sub / aux / ext / lcc stream of this run: -1 not one */
+/* remove("file") of a sub / aux / ext / lcc stream of this run or of its NC file: -1 not one */
 extern int mp_out_remove_stream(MpRun *r, const char *path) __attribute__((weak));
+/* rename("from", "to") of a closed sub / aux / ext / lcc stream onto the removed NC file: -1 not that case */
+extern int mp_out_rename_stream(MpRun *r, const char *from, const char *to) __attribute__((weak));
 /* CPostOutput +0x1c0: the end-of-line string appended by AppendEndOfBlock @1800d9660 */
 extern const char *mp_out_eol(MpRun *r) __attribute__((weak));
 
@@ -480,7 +512,7 @@ static void h_select(Fn *f)
         int sel = 0, si = A(f, 0)->str;
         if (f->r->strs[si].sel >= 0) {
             if (mp_fstrsel_update) sel = mp_fstrsel_update(f->r, si) ? 1 : 0;
-            /* NOT DECODED here: CPostFstrsel::SelectString @18009a2e0 (selection is the interpreter's) */
+            /* mp_out.c mp_fstrsel_update: CPostFstrsel::SelectString @18009a2e0 */
         }
         if (!real) r_str(f, mp_get_str(f->r, si));
         else r_num(f, sel ? 1.0 : 0.0);
@@ -1401,8 +1433,32 @@ static void h_variable(Fn *f)
                 char *c = sdup(""); if (n > 0) { free(c); c = sdup(s); if ((int)strlen(c) > n) c[n] = 0; }   /* Left(n) */
                 r_str(f, c); free(c); return;
             }
-            if ((short)mode == 1) { r_str(f, ""); return; }   /* NOT DECODED: PathCompactPathExA(n + 1) (Win32 shell) */
-            if ((short)mode == 2 || (short)mode == 3 || (short)mode == 4) { r_str(f, ""); return; }   /* NOT DECODED: translation table / NCI comment list */
+            if ((short)mode == 1) {   /* FUN_180084d70 @180084d70: the string := PathCompactPathExA(out, s, n + 1, 0) (shlwapi; cchMax counts
+                                         the NUL; pcp_compact above: Microsoft's documented rule, POST-PCP) */
+                char *c = malloc(strlen(s) + 8);
+                if (n > 0) pcp_compact(c, s, (unsigned)n + 1); else c[0] = 0;
+                r_str(f, c); free(c); return;
+            }
+            if ((short)mode == 2) {
+                /* SolveFormula @ mcpost_parse.c l.29598: CPostRunFileUtil::ReadTranslationTable @18011d960 reads 256 "%hd" lines of
+                   <application directory (GetApp vtable +0x268, id 2)>\mptrans.tbl into components +0x1488 (flag +0x1588), then
+                   CPostStringUtil::TranslateString @18014e410 maps each character through it; SetValue(first argument, 1 / 0).
+                   Ours has no Mastercam application directory, so the read fails as it does when the file is missing:
+                   the result stays "" and the first argument gets 0 (the read's message 0x2714 is not reported) */
+                int ai = a_var(r, A(f, 0), 0);
+                if (ai >= 0) var_put(r, ai, A(f, 0)->prv, 0, 0.0);
+                r_str(f, ""); return;
+            }
+            if ((short)mode == 3 || (short)mode == 4) {
+                /* SolveFormula (mcpost_parse.c l.29622-29733; objdump 18009320a-180093496): the head of components +0x20 (mode 3: the
+                   comment list at +0x18) / +0x90 (mode 4: the probe comment list at +0x88) - an empty list: the result "" (je 1800935d7,
+                   SetString); else the walk (eqtol of the node's +0x08 line with the first argument, the text +0x20 or a re-read of the
+                   NCI line at +0x04 between SaveNciPosition / RestoreNciPosition) ends, found or not, at 180093496: status 0x80000 and
+                   return - the string it found is dropped */
+                int nl = mp_nci_comment_list ? mp_nci_comment_list(r, (short)mode == 4) : 0;
+                if (nl > 0) { bad(f, 0x80000); return; }
+                r_str(f, ""); return;
+            }
             bad(f, 0x80000); return;
         }
         double res = 0.0;
@@ -1715,7 +1771,12 @@ static void h_file(Fn *f)
     const char *nm = f->name;
     MpRun *r = f->r;
     if (!tgt_real(f)) { bad(f, 0x80000); return; }
-    if (!strcmp(nm, "rename")) { rename(gs(f, A(f, 0)), gs(f, A(f, 1))); r_num(f, 1.0); return; }
+    if (!strcmp(nm, "rename")) {   /* SolveFormulaFile @18008a320: CRT rename(old, new), result 1 whatever it returns */
+        /* ours: the NC file and the sub / aux / ext / lcc streams are not files on disk while the post runs (mp_out.c) */
+        int k = mp_out_rename_stream ? mp_out_rename_stream(r, gs(f, A(f, 0)), gs(f, A(f, 1))) : -1;
+        if (k < 0) rename(gs(f, A(f, 0)), gs(f, A(f, 1)));
+        r_num(f, 1.0); return;
+    }
     if (!strcmp(nm, "remove")) {
         /* a sub / aux / ext / lcc file of this run (mp_out.c: kept in memory, never on disk) is dropped there */
         int k = mp_out_remove_stream ? mp_out_remove_stream(r, gs(f, A(f, 0))) : -1;
@@ -1743,7 +1804,7 @@ static void h_file(Fn *f)
             snprintf(cand, sizeof cand, "%s%s", a >= 0 && r->strs[a].val ? r->strs[a].val : "", b >= 0 && r->strs[b].val ? r->strs[b].val : "");
             upcase(cand);
             if (strstr(cand, nmx)) {
-                if (mp_out_close_stream) mp_out_close_stream(r, w);
+                if (mp_out_close_stream) mp_out_close_stream(r, w);   /* w 0: the NC CFile's Close (vtable +0xb0) */
                 /* NOT DECODED without the hook: the stream is not closed (interpreter's output files) */
                 res = 1.0; break;
             }

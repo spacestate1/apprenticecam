@@ -569,6 +569,7 @@ static void params_from_record(McamFile *f, const Op *o, int type, double cz, Ca
     if (type == CAM_DRILL) {
         int cyc = S16(0x1228);
         p->drill_cycle = cyc; p->peck = cyc == 1 || cyc == 2 ? D(0x1230) : 0;
+        p->drill_peck2 = D(0x1238); p->drill_cb_retract = D(0x1248);   /* bnci_wr_81 +0x50 / +0x60 */
         p->drill_sort = S16(0x126a);                          /* op +0x1202 (FUN_1800711b0); above 0x2d = 0 (FUN_180076d20) */
         if (p->drill_sort < 0 || p->drill_sort > 45) p->drill_sort = 0;
         p->tip_comp = B(0x1268);                             /* u8: HSTDrillTipCompPage::MapToOpEnt 0x180165720 writes one byte */
@@ -1053,6 +1054,15 @@ static int op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t 
             ow[0] = t->tab_w; ow[1] = t->tab_h; ow[2] = t->tab_ang; ow[3] = t->tab_full; ow[4] = t->tab_ramp;
             p->ntab_xy++; continue;
         }
+        if (hole_type && t->kind == 0x17) {                   /* points from another operation (tp_get_just_opid's records): kept in place for the save */
+            if (op->nopref >= 16) {
+                for (int c = 0; c < nch; c++) cam_chain_free(&chains[c]);
+                free(ids); free(revs); free(op->holes); op->holes = NULL; op->nholes = 0;
+                snprintf(err, errn, "operation %d: more than 16 \"points from operation\" references (TP kind 0x17); it stays as stored", op_index + 1);
+                return 0;
+            }
+            op->opref_at[op->nopref] = op->nholes; op->opref_id[op->nopref++] = t->chain; continue;
+        }
         if (hole_type && (t->kind == 1 || t->kind == 27 || t->kind == 0x1c)) {   /* holes in Mastercam's order */
             Hole h = { 0 }; int ok = 0, k = ent_by_idn(f, t->ent);
             if (type == CAM_POINT) {                              /* bnci_point_toolpath: world_to_op of the TP's own position, (int)(+0xd8) */
@@ -1130,10 +1140,12 @@ static int op_from_file(McamFile *f, int op_index, CamOp *op, char *err, size_t 
             return 0;
         }
     }
-    /* chain Z: the first entity's start (or centre), in op coordinates (get_chain_depth_op: wpt_to_op) */
+    /* chain Z: the chain's start (the first curve's entered end: a reversed line's end, chain_endpoint decomp/mccore_chain_depth_op.c;
+       an arc: its centre), in op coordinates (get_chain_depth_op: wpt_to_op) */
     double cz = hole_z;
-    if (op->nchains) { const Ent *e0 = &f->ents[op->chains[0].ent[0]]; cz = e0->type == E_ARC ? e0->c.z : e0->a.z;
-        if (!cam_op_top(p)) { const V3 *q = e0->type == E_ARC ? &e0->c : &e0->a; double w[3] = { q->x, q->y, q->z }, v[3]; cam_plane_w2v(p->tplane, p->torg, w, v); cz = v[2]; } }
+    if (op->nchains) { const Ent *e0 = &f->ents[op->chains[0].ent[0]];
+        const V3 *q = e0->type == E_ARC ? &e0->c : e0->type == E_LINE && op->chains[0].rev && op->chains[0].rev[0] ? &e0->b : &e0->a; cz = q->z;
+        if (!cam_op_top(p)) { double w[3] = { q->x, q->y, q->z }, v[3]; cam_plane_w2v(p->tplane, p->torg, w, v); cz = v[2]; } }
     else if (op->nholes && !cam_op_top(p)) { double w[3] = { op->holes[0].x, op->holes[0].y, hole_z }, v[3]; cam_plane_w2v(p->tplane, p->torg, w, v); cz = v[2]; }
 
     params_from_record(f, o, type, cz, op);
@@ -1439,10 +1451,11 @@ int cam_defaults_from_file(CamParams *p, int type, int metric, const Tool *tool)
             double pct; memcpy(&pct, o->raw + 0x1608, 8); p->link_retract = pct * p->tool_dia * 0.01; }
         p->tip_angle = keep.tip_angle; p->tip_dia = keep.tip_dia; p->flute_len = keep.flute_len; p->coolant = keep.coolant;
         if (tool) { if (tool->rpm > 0) p->rpm = tool->rpm; if (tool->feed > 0) p->feed = tool->feed; if (tool->plunge > 0) p->plunge_feed = tool->plunge;
-                    if (tool->pitch > 0) p->thread_pitch = tool->pitch;
                     if (tool->retract > 0) p->mc_rrate = tool->retract; }   /* regen-consistency 2026-11-19: the retract rate with the feeds -
                     GetFeedsAndSpeedsFromTool (mccore 0x180884bf0) takes feed / plunge / retract / rpm of the tool's op_tool_info (+0x30 /
-                    +0x38 / +0x40 / +0x48; cui_ops.c fs_from_source); the save writes the tool's block (toollib.c tool_op_info) */
+                    +0x38 / +0x40 / +0x48; cui_ops.c fs_from_source); the save writes the tool's block (toollib.c tool_op_info). The thread pitch is
+                    not among them (it was, uncited, until threadmill-ui 2026-12-21): the defaults op's record 0x1258 stays; a Thread Mill tool
+                    sets teeth / pitch in init_op_tool_info (cam2d.c cam_init_op_tool_thread, called with the op's tool) */
         /* regen-consistency 2026-11-19: 2D High Speed back feed 0 = the op's feed (params_from_record, LoadDynPockParm) - the feed the op
            has now (the tool's), not the default op's */
         if ((type == CAM_DYNAMIC || type == CAM_AREA || type == CAM_DYNCONTOUR || type == CAM_PEEL) && o->raw_n > 0x1250) {

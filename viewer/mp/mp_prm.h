@@ -91,4 +91,26 @@ int mp_cd_seq(const McamFile *f, double *start, double *inc, double *max);
 /* debugging: the raw records found (0 = missing) */
 typedef struct { int mach, ctl, pages, grp; } MpPrmFound;
 MpPrmFound mp_prm_found(const McamFile *f);
+
+/* the oracle (tools/peloader --mcpost --cd, mp_cli --cd-blob): the raw records the lists above are read from - which = -1 the
+   machine record (sub 22), -2 the control record (sub 23), -3 the active op_group record (0x1ae0), 0..11 control page n (sub 24);
+   returns 1 and sets *p / *n, 0 when the part has none */
+int mp_prm_raw(const McamFile *f, int which, const unsigned char **p, unsigned *n);
+/* the same lists rd_md$ (0) / rd_cd$ / rd_tlpathgrp$ deliver, before ReadCDInfoLoop's walk: which 0 = PrmMachine (machine base),
+   1 = PrmControl, 2 = PrmGroup. A callback per entry: kind 'H' header (code, string), 'N' numeric (ascending code, the value as
+   "%.17g"), 'S' string (ascending code), 'F' footer (code, "%.17g"). Returns 1, 0 = no such object (mcpost: NULL object) */
+typedef void (*MpPrmListCb)(void *ctx, int kind, int code, const char *s);
+int mp_prm_list(const McamFile *f, int which, MpPrmListCb cb, void *ctx);
+/* machine component i (0..): its PrmMachineComponent list, first a 'U' line (code = component id, text = its uid in upper case) */
+int mp_prm_list_comp(const McamFile *f, int i, MpPrmListCb cb, void *ctx);
+/* operation F.ops[op_index]'s PrmAppMPParameter list (mp_prm_op), first a 'U' line (code = the op id) */
+int mp_prm_list_op(const McamFile *f, int op_index, MpPrmListCb cb, void *ctx);
+/* the machine definition's objects for the oracle: every component (id, record) then every axis combination (id, PartComps ids,
+   ToolComps ids) */
+/* the NCI's 20600 / 20601 lines of the part's machine (mccore WriteComponentUIDsToNCI / WriteAxisCombinationsToNCI): each
+   line through `line`; -1 no machine, 0 = 20601 not written (NOT DECODED: *nd = 1), 1 = all */
+int mp_prm_list_ac(const McamFile *f, int i, MpPrmListCb cb, void *ctx);   /* the oracle: combination i's list (2 = skipped) */
+int mp_prm_nci_machine_lines(const McamFile *f, void (*line)(void *, const char *), void *ctx, int *nd);
+int mp_prm_md_objects(const McamFile *f, void (*comb)(void *, int id, const int *part, int np, const int *tool, int nt),
+                      void (*comp)(void *, int id, const unsigned char *rec, unsigned n), void *ctx);
 #endif

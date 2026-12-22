@@ -169,7 +169,7 @@ static int lmc_slot(unsigned id, int *real) {
 void lmc_text(const LmTpl *t, char *out, size_t n) {
     out[0] = 0; int real, k = lmc_slot(t->id, &real);
     if (!lmc_open || t->kind != 'E' || k < 0) return;
-    if (real) { double v; memcpy(&v, lmc_blk + 0x30 + 8 * k, 8); snprintf(out, n, "%.4f", v); }
+    if (real) { double v; memcpy(&v, lmc_blk + 0x30 + 8 * k, 8); mcreal_text(out, n, v, 6); }   /* FUN_1800ca200 DDX MCReals, Init(.., -1): 6 places (lathe.md 19.11) */
     else { int32_t v; memcpy(&v, lmc_blk + 4 + 4 * k, 4); snprintf(out, n, "%d", v); }
 }
 /* an edit (VALUE) or OK (1) / Cancel (2) - Help (9) NOT DECODED. 0 = refused (cam_msg) */
@@ -243,8 +243,8 @@ void lmisc_ctl_text(const LmTpl *t, char *out, size_t n) {
     if (!b || !lm_rec || t->kind != 'E') return;
     if (lms_text(b, out, n)) return;
     switch (b->kind) {
-    case LB_REAL: snprintf(out, n, "%.4f", rd(b->off)); break;
-    case LB_DIAM: snprintf(out, n, "%.4f", fabs(rd(b->off)) * 2.0); break;   /* MapToDlg: |y| * 2 */
+    case LB_REAL: mcreal_text(out, n, rd(b->off), 6); break;               /* the pages' DDX MCReals: 6 places (TMUI-3a, lathe.md 19.11) */
+    case LB_DIAM: mcreal_text(out, n, fabs(rd(b->off)) * 2.0, 6); break;   /* MapToDlg: |y| * 2 */
     case LB_I32: snprintf(out, n, "%d", ri(b->off)); break;
     case LB_I16: { int16_t v; memcpy(&v, PRM(b->off), 2); snprintf(out, n, "%d", v); break; }
     }

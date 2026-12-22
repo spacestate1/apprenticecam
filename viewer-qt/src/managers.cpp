@@ -1,6 +1,7 @@
 #include <QPainter>
 #include "retire.h"
 #include "managers.h"
+#include "mgrtree.h"
 #include "icons.h"
 #include "uilayout.h"
 #include "core_bridge.h"
@@ -63,15 +64,27 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
         }
         v->addWidget(bar); bars_ << bar;
     }
-    tree_ = new QTreeWidget(this);
-    tree_->setHeaderHidden(true); tree_->setRootIsDecorated(true); tree_->setIndentation(16);
+    /* opmanres dialog 145 control 197, style 0x5091082f: TVS_HASBUTTONS | HASLINES | LINESATROOT | EDITLABELS | SHOWSELALWAYS |
+       INFOTIP; the lines and buttons drawn by MgrTree (mgrtree.h), the colours ours (MGR-COL-1) */
+    tree_ = new MgrTree(MgrTree::TVS_HASBUTTONS | MgrTree::TVS_HASLINES | MgrTree::TVS_LINESATROOT, MgrColours::Toolpaths, this);
+    tree_->setHeaderHidden(true); tree_->setIndentation(16);
     tree_->setIconSize(QSize(16, 16)); tree_->setUniformRowHeights(true);
     tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);   /* the rows show core_ui's op multi-selection (refresh) */
     v->addWidget(tree_, 1);
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
-        if (filling_) return;
+        if (filling_ || !it) return;
         int op = it->data(0, ROLE_OP).toInt();
+        /* everything this handler needs from the row, read now: geomRow / mg_arrow_after_op / refresh() can rebuild the tree and
+           delete `it` (a click on a row under an op after a solid feature was added crashed here, use after free) */
+        QTreeWidgetItem *par = it->parent();
+        const bool hasPar = par != nullptr;
+        const int parOp = hasPar ? par->data(0, ROLE_OP).toInt() : -1;
+        const int parIdx = hasPar ? par->indexOfChild(it) : 0;
+        const int grp = it->data(0, ROLE_GRP).toInt();
+        const bool geom = it->data(0, ROLE_GEOM).toInt() != 0;
+        const bool lbl = onLabel(it);
+        it = nullptr; par = nullptr;
         /* the Toolpaths tree has TVS_EDITLABELS (opmanres dialog 145, control 197, style 0x5091082f): a click on the LABEL of the item
            that is already the selected one (the tree's caret) starts its label edit after the double-click time, unless a double click
            comes first (the Windows tree control's rule, TVHT_ONITEMLABEL); OnBeginlabeledit @1803609f0 refuses it with Ctrl / Shift
@@ -81,25 +94,25 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
         /* another machine group's rows (formats/machine_group.md 7, COpMgrTree::Selchanged): a Properties page opens THAT group's sheet
            (EditGroup with the row's group id) without moving the insert arrow; its row, Properties and toolpath group rows only select
            (SelectGroup: NOT PORTED for another group) */
-        if (op == -33) { emit propsRow(it->parent() ? it->parent()->indexOfChild(it) : 0, it->data(0, ROLE_GRP).toInt()); return; }
+        if (op == -33) { emit propsRow(parIdx, grp); return; }
         if (op <= -30) return;
         /* a row under an op (Parameters, tool, geometry, toolpath): MoveInsertItem(op) - the arrow after the op, its machine group the
            active one (core_ui mg_arrow_after_op); the op row itself does not move it */
-        if ((op == -3 || op == -4 || op == -2) && it->parent() && it->parent()->data(0, ROLE_OP).toInt() >= 0) {
+        if ((op == -3 || op == -4 || op == -2) && hasPar && parOp >= 0) {
             /* the geometry row: Selchanged case -5 -> EditSelectedGeometry (opman_tree_all.c l.42221 / l.15851): a drill op's Drill Point Manager */
-            if (it->data(0, ROLE_GEOM).toInt()) emit geomRow(it->parent()->data(0, ROLE_OP).toInt());
-            CuiMgRow rows[2]; if (cui_mg_rows(rows, 2)) { mg_arrow_after_op(it->parent()->data(0, ROLE_OP).toInt()); if (op == -2) { refresh(); emit selectionChanged(); return; } }
+            if (geom) emit geomRow(parOp);
+            CuiMgRow rows[2]; if (cui_mg_rows(rows, 2)) { mg_arrow_after_op(parOp); if (op == -2) { refresh(); emit selectionChanged(); return; } }
         }
-        int key = op >= 0 ? op : op == -1 ? -1 : !it->parent() ? -100 : -999;   /* -100: the machine group row */
-        bool slow = !ctrl && !shift && key != -999 && (op >= 0 ? sel == op : key == prevClick_) && onLabel(it);
+        int key = op >= 0 ? op : op == -1 ? -1 : !hasPar ? -100 : -999;   /* -100: the machine group row */
+        bool slow = !ctrl && !shift && key != -999 && (op >= 0 ? sel == op : key == prevClick_) && lbl;
         prevClick_ = key;
         if (slow) { editOp_ = key; editTimer_->start(QApplication::doubleClickInterval()); }
         if (key == -100) return;
         if (op == -1) { sel = -1; msel_owner = -9; }    /* the toolpath group row: every operation (sel < 0) */
         else if (op >= 0) op_click(op, ctrl, shift);    /* COpMgrTree::Selchanged: Ctrl toggles, Shift a range (core_ui op_click) */
-        else if (op == -3) { int o = it->parent() ? it->parent()->data(0, ROLE_OP).toInt() : -1;   /* the Parameters row: sel, then the op dialog (mcamui) */
+        else if (op == -3) { int o = parOp;   /* the Parameters row: sel, then the op dialog (mcamui) */
             if (o >= 0) { sel = o; msel_owner = -9; sim = -1; refresh(); emit selectionChanged(); emit paramsRow(o); } return; }
-        else if (op == -4) { int o = it->parent() ? it->parent()->data(0, ROLE_OP).toInt() : -1; if (o >= 0) emit toolRow(o); refresh(); return; }   /* the tool row (mcamui: show_tm, tm_part_sel) */
+        else if (op == -4) { int o = parOp; if (o >= 0) emit toolRow(o); refresh(); return; }   /* the tool row (mcamui: show_tm, tm_part_sel) */
         else if (op <= -10 && op >= -12) { emit propsRow(-10 - op, 0); return; }   /* COpMgrTree::Selchanged -0x10..-0x12 -> EditGroup(page 0..2) (core_ui st_open) */
         else return;
         sim = -1;
@@ -111,7 +124,9 @@ ToolpathsManager::ToolpathsManager(const UiLayout &ui, CommandSink sink, QWidget
         editOp_ = -999; });
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *it, int) {   /* a double click on an op row: its parameters (mcamui) */
         editTimer_->stop(); editOp_ = -999;             /* no label edit (the Windows tree control: a double click is not a slow click) */
-        if (filling_) return;
+        if (!it && (qEnvironmentVariableIsSet("MCAMUI_FUZZ") || qEnvironmentVariableIsSet("MCAMUI_FUZZ_REPLAY"))) fprintf(stderr, "    (F13: a double click with no item)\n");   /* tests: the case's check */
+        if (filling_ || !it) return;                   /* FUZZ-F13: QTreeView emits doubleClicked for an invalid index (a double click right of a row's
+                                                          text, a row at that height but no item under the point): itemFromIndex = NULL */
         int op = it->data(0, ROLE_OP).toInt(); if (op >= 0) emit paramsRow(op);
     });
     /* the right-click (mcamui draw_manager): an op row selects the operation first (a selected one keeps the set), the
@@ -451,12 +466,15 @@ void ToolpathsManager::setOpExpanded(int op, bool on) {
 enum { ROLE_SMK = Qt::UserRole + 2, ROLE_SMI };          /* row kind (1 body, 2 feature, 3 part solid, 4 its op = solid * 1024 + op, 5 its Stop Op), index */
 SolidsManager::SolidsManager(QWidget *p) : QWidget(p) {
     auto *v = new QVBoxLayout(this); v->setContentsMargins(2, 2, 2, 2);
-    tree_ = new QTreeWidget(this); tree_->setHeaderHidden(true); tree_->setIconSize(QSize(16, 16)); tree_->setIndentation(16);
+    /* opmanres dialog 148 "Solids" control 199 (SolidsMgrBar, IDD 0x94; DDX_Control 0xc7 @180486740), style 0x5091082f: TVS_HASBUTTONS |
+       HASLINES | LINESATROOT | EDITLABELS | SHOWSELALWAYS | INFOTIP; lines / buttons by MgrTree, the colours ours (MGR-COL-1) */
+    tree_ = new MgrTree(MgrTree::TVS_HASBUTTONS | MgrTree::TVS_HASLINES | MgrTree::TVS_LINESATROOT, MgrColours::Solids, this);
+    tree_->setHeaderHidden(true); tree_->setIconSize(QSize(16, 16)); tree_->setIndentation(16);
     tree_->setUniformRowHeights(true); tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     v->addWidget(tree_);
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it, int) {
-        if (filling_) return;
+        if (filling_ || !it) return;
         sm_sel_kind = it->data(0, ROLE_SMK).toInt(); sm_sel_idx = it->data(0, ROLE_SMI).toInt();
         { int taken = 0; auto fn = [&taken] { taken = mpc_tree_click(sm_sel_kind, sm_sel_idx); }; if (withGL) withGL(fn); else fn();   /* Clear / Set Feature: an op row (core_ui cui_mpcolor.c) */
           if (taken) { QMetaObject::invokeMethod(this, [this] { refresh(); emit acted(); }, Qt::QueuedConnection); return; } }
@@ -655,6 +673,12 @@ LevelsManager::LevelsManager(QWidget *p) : QWidget(p) {
         if (c != 1 || (QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) return;
         QTableWidgetItem *n = tab_->item(r, 0); if (!n) return;
         qc_level_vis_click(n->text().toInt()); refresh(); emit levelsChanged(); });
+    /* NM_DBLCLK on subitem 0 (LevelListCtl FUN_180248f50 -> CSelLevel FUN_180479c20): the row's level made the main level, the form
+       refilled (core_ui level_mgr_dblclick); other subitems' in-place edits NOT PORTED */
+    connect(tab_, &QTableWidget::cellDoubleClicked, this, [this](int r, int c) {
+        if (c != 0) return;
+        QTableWidgetItem *n = tab_->item(r, 0); if (!n) return;
+        level_mgr_dblclick(n->text().toInt()); num_->clearFocus(); name_->clearFocus(); refresh(); emit levelsChanged(); });
     connect(tab_, &QTableWidget::itemSelectionChanged, this, [this] { if (!filling_) refresh(); });   /* the main row's fill follows the selection */
     auto *form = new QWidget(this); auto *g = new QGridLayout(form); g->setContentsMargins(4, 4, 4, 4);
     static const char *lab[3] = { "Number:", "Name:", "Level set:" };
@@ -733,6 +757,9 @@ bool LevelsManager::testSet(const QString &key, const QString &v) {
     if (key == "num") { num_->setFocus(); num_->setText(v); num_->setModified(true); emit num_->editingFinished(); num_->clearFocus(); return true; }
     if (key == "name") { name_->setFocus(); for (int i = 1; i <= v.size(); i++) { name_->setText(v.left(i)); emit name_->textEdited(name_->text()); } name_->clearFocus(); return true; }
     if (key == "radio") { radio_[qBound(0, v.toInt(), 3)]->click(); return true; }
+    if (key == "dblclick") {   /* ours (tests): a double-click on the Number cell of the row of level v */
+        for (int r = 0; r < tab_->rowCount(); r++) if (tab_->item(r, 0) && tab_->item(r, 0)->text().toInt() == v.toInt()) { emit tab_->cellDoubleClicked(r, 0); return true; }
+        return false; }
     return false;
 }
 void LevelsManager::dump() const {

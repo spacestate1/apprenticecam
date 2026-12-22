@@ -66,6 +66,8 @@ static int m4_inv(const float *m, float *inv);
 static GLuint gprog; static GLint ug_mvp, ug_ctr, ug_base, ug_org, ug_target, ug_fade, ug_col, ug_axes;
 static GLuint mprog, mvao, mvbo; static GLint um_mvp, um_light, um_color, um_tintz, um_zrange, um_flat, um_stip, um_smask; static int mesh_verts;
 static GLuint vfao, vfbo; static int vf_n; static float vf_rgb[3]; static double vf_z[2];   /* the verify stock mesh (scene_set_verify) */
+static float *vfl_v; static int vfl_n; static float vfl_width = 1;   /* their width (scene_set_verify_line_width) */   /* its edge lines (scene_set_verify_lines: x y z r g b, world coords) */
+enum { VF_NTR = 4 }; static int vf_ntr, vf_trf[VF_NTR], vf_trn[VF_NTR]; static float vf_tra[VF_NTR];   /* its translucent ranges (scene_set_verify_alpha), ascending */
 /* The shaded face highlight of a surface (formats/ui.md "Shaded face highlight (GAF stipple)"). Mastercam draws a shaded surface
    through gafgr's GrOGLPipe; the face's GrRender carries the flags SetGrRenderAutoHighlighted (bit 1) / SetGrRenderSelected
    (bit 2) and a colour (SetGrRenderColor), all set by MaintainGrRenderSurface (mastercam.dll 0x180322560). A flagged face is
@@ -281,6 +283,7 @@ const char *scene_solid_msg(void) { return solid_msg; }
 int sel = -1;                                    /* -1 = all ops, else index into F.ops */
 long sim = -1; int playing; float sim_speed = 2000; /* toolpath points per second */
 int bp_tool_on, bp_tool_num; double bp_tool_pos[3], bp_tool_m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; Tool bp_tool_op;
+int scene_sim_pass, scene_tool_sim, scene_drawn[2][SCENE_DRAWN_N];   /* ours: the Simulator's share of the scene (scene.h) */
 int bp_lines_on; const float *bp_lv[2]; int bp_ln[2];
 int bp_draw_cutter, bp_draw_holder, bp_tool_shaded; float bp_tool_rgba[4] = { 1, 1, 1, 1 }, bp_holder_rgba[4] = { 1, 0, 0, 1 }; double bp_spin_deg;
 const float *bp_ep; int bp_nep;
@@ -477,6 +480,12 @@ int scene_srfdl_gen;
 int scene_part_gen;
 void (*scene_part_closing)(void);
 void (*scene_fit_extra)(void (*acc)(void *u, double x, double y, double z), void *u);
+/* triangle t of the part solids' mesh belongs to a blanked solid (not drawn: draw_ent's sel 0x100 rule, solid_hidden below) */
+int scene_part_tri_blanked(int t) {
+    for (int si = 0; si < solid_nmeshed && si < F.nsolids && solid_tfirst; si++)
+        if (t >= solid_tfirst[si] && t < solid_tfirst[si] + solid_tn[si]) return F.solids[si].blanked != 0;
+    return 0;
+}
 int scene_part_solid_tris(int i, const float **tri) {   /* F.solids[i]'s triangles (ours: per-solid ranges of the mesh above) */
     if (i < 0 || i >= solid_nmeshed || i >= F.nsolids || !solid_tfirst || !solid_tn) { *tri = NULL; return 0; }
     *tri = solid_tri + (size_t)solid_tfirst[i] * 18; return solid_tn[i];
@@ -583,7 +592,7 @@ static void surf_jobs_run(SurfJobs *J) {
     for (;;) {
         int k = __atomic_fetch_add(&J->next, 1, __ATOMIC_RELAXED); if (k >= J->n) return;
         const Surf *s = &F.surfs[J->i0 + k]; char e[160];
-        if (!s->blanked) J->nt[k] = mcs_mesh(&F, s, J->defl, &J->t[k], NULL, NULL, e, sizeof e);
+        if (!s->blanked) J->nt[k] = mcs_mesh_display(&F, s, J->defl, &J->t[k], e, sizeof e);   /* (a huge surface shaded coarser: FUZZ-F9) */
         load_tick();
     }
 }
@@ -670,23 +679,29 @@ static int solid_tri_color_run(int t, int *fe) {
 }
 static int solid_tri_color(int t) { return solid_tri_color_run(t, NULL); }
 static void set_solid_col(int c) { float sc[3]; mc_col(c, sc); glUniform4f(um_color, sc[0], sc[1], sc[2], 1); }
+/* a part solid is drawn only when not blanked: draw_ent (mastercam.dll 0x1803312e0, decomp/surfdraw/drawent.c l.52-54) tests
+   `UnBlanking() != !(sel & 0x100)` before its solid branch (l.62-66: type 0x10000 -> sld_draw_solid); McSolid.blanked = the SOLID_ID
+   record's sel bit 0x100 (UnBlank's selection inverts it while it runs, cui_delhome.c ub_swap) */
+static int solid_hidden(int si) { return si >= 0 && si < F.nsolids && F.solids[si].blanked; }
 static void draw_tris(int first, int n) {            /* triangles [first, first + n), split at the solids' boundaries, each in its solid's colour */
     int t = first, end = first + n;
     while (t < end) {
-        int e = end, c = cfg_solid_color;
+        int e = end, c = cfg_solid_color, skip = 0;
         for (int si = 0; si < solid_nmeshed && si < F.nsolids; si++) {
             int a = solid_tfirst[si], b = a + solid_tn[si];
-            if (t >= a && t < b) { int fe = b; c = solid_tri_color_run(t, &fe); if (fe > t && fe < b) b = fe; if (b < e) e = b; break; }   /* (mp-colors: per face) */
+            if (t >= a && t < b) { if (solid_hidden(si)) { skip = 1; if (b < e) e = b; break; }
+                int fe = b; c = solid_tri_color_run(t, &fe); if (fe > t && fe < b) b = fe; if (b < e) e = b; break; }   /* (mp-colors: per face) */
             if (a > t && a < e) e = a;
         }
-        set_solid_col(c); glDrawArrays(GL_TRIANGLES, t * 3, (e - t) * 3); t = e;
+        if (!skip) { set_solid_col(c); glDrawArrays(GL_TRIANGLES, t * 3, (e - t) * 3); }
+        t = e;
     }
 }
 static void draw_solid_mesh(void) {
     HlRange *r = NULL; int nr = 0, cap = 0;
     if (solid_mode == 1 && scene_sld_hl) {
         for (int si = 0; si < solid_nmeshed && si < F.nsolids && solid_nf; si++)
-            for (int f = 0; f < solid_nf[si]; f++) {
+            for (int f = 0; f < solid_nf[si] && !solid_hidden(si); f++) {
                 int k = solid_f0[si] + f; if (!sf_n[k]) continue;
                 int look = scene_sld_look(0, si, f); if (!look) continue;
                 if (nr == cap) { cap = cap ? cap * 2 : 16; HlRange *q = realloc(r, sizeof *r * (size_t)cap); if (!q) break; r = q; }
@@ -1024,6 +1039,7 @@ static void mesh_solids_run(void *unused) {
             else { if (a < (&F.lo.x)[k]) (&F.lo.x)[k] = a; if (b > (&F.hi.x)[k]) (&F.hi.x)[k] = b; }
         }
     }
+    if (getenv("MCAM_3D_DEBUG")) for (int i = 0; i < F.nsolids; i++) if (F.solids[i].blanked) fprintf(stderr, "mesh_solids: solid %d (idn %d) blanked: not drawn\n", i, F.solids[i].idn);
     snprintf(solid_msg, sizeof solid_msg, "solids: %d/%d meshed, %d/%d faces, %d triangles%s%s", solids_ok, F.nsolids,
              solid_meshed, solid_faces, solid_ntri, nfail ? " - " : "", nfail ? err : "");
     if (mtime) {                                     /* tests (load_mesh_test.sh): the arrays' checksum (FNV-1a), as mesh_surfs' */
@@ -1035,7 +1051,18 @@ static void mesh_solids_run(void *unused) {
                 (double)(clock() - mt0) / CLOCKS_PER_SEC, (double)(q1.tv_sec - q0.tv_sec) + (q1.tv_nsec - q0.tv_nsec) * 1e-9);
     }
 }
-static void mesh_solids(void) { if (F.nsolids) load_step(mesh_solids_run, NULL, "Building solids", F.nsolids); else mesh_solids_run(NULL); }
+/* FUZZ-LOAD (ours, the user's answer 2b): the open's "Building solids" window has a Cancel - the XT -> OpenCASCADE translations still running or to come
+   in this step stop at their next check (ocs_abort_set, as F8's Cancel) and fail with "cancelled": those solids are shown by xt_mesh, the path a solid
+   the translator refuses takes (mesh_xt_occt 0), the mesh not kept (occt_mesh.cpp display_keep), so a later use translates it again */
+void ocs_abort_set(int on);
+static int mesh_solids_cancelled;
+static void mesh_solids_cancel(void) { mesh_solids_cancelled = 1; ocs_abort_set(1); }
+static void mesh_solids(void) {
+    if (!F.nsolids) { mesh_solids_run(NULL); return; }
+    mesh_solids_cancelled = 0;
+    load_step_c(mesh_solids_run, NULL, "Building solids", F.nsolids, mesh_solids_cancel);
+    if (mesh_solids_cancelled) { ocs_abort_set(0); mesh_solids_cancelled = 0; }
+}
 
 /* drafting entities (dimensions / notes / labels / leaders, viewer/draft.c - mccore GetDraftWireframe): world lines and filled
    arrowheads in the entity's colour (draw_dimension / draw_note: find_color of the entity), drawn with the geometry. The stroke
@@ -1137,6 +1164,8 @@ static void draft_draw(float cx, float cy, float cz) {
 
 int part_file_units = -1;
 void csn_reset(void) __attribute__((weak));   /* mcpartline.c: CSplineNodeMgr::AllocateMem at dbinit / init_db (CS-5) */
+void chain_last_file_delete(void) __attribute__((weak));   /* core_ui cui_chain.c: init_db -> delete_last_chain_file (mastercam.dll 0x18033ae30, decomp/
+                                                             mastercam_filenew.c l.154): Last's lastchn.tmp emptied (FUZZ-F19) */
 int load_file(const char *p) {
     McamFile nf;                                 /* load into a fresh model: a failed open keeps the current part */
     if (!mcam_load(&nf, p)) { snprintf(status, sizeof status, "%s", mcam_error()); return 0; }
@@ -1145,6 +1174,9 @@ int load_file(const char *p) {
     if (loaded) mcam_free(&F);
     F = nf; loaded = 1; scene_part_gen++; mcam_views_src = &F;
     if (csn_reset) csn_reset();                    /* dbinit -> CSplineNodeMgr::AllocateMem (mccore 0x1802c4770) */
+    if (F.major && F.major < 0x13 && chain_last_file_delete) chain_last_file_delete();   /* a part of an older release opens through its importer
+                                                   (DoFileOpen 0x1803475b0 -> FUN_180345830 -> init_db: Last emptied); a 2017 part through
+                                                   FUN_1803509a0 -> dbinit, which keeps lastchn.tmp (core_ui cui_chain.c, FUZZ-F19) */
     /* ProcessVersionEntity (mccore FUN_1802d5f60): header units < 2 that differ from IsMetric() -> ChangeConfiguration(units):
        the system units follow the part (formats/units.md 2); unknown / mixed (-1 / 2) keep the current ones */
     if (F.metric == 0 || F.metric == 1) mc_units_metric = F.metric;
@@ -1168,7 +1200,12 @@ void new_file(void) {                     /* an empty part (File > New), ready f
     if (loaded && scene_part_closing) scene_part_closing();
     if (loaded) mcam_free(&F);
     mcam_new_empty(&F); lock_ctr = 0; scene_part_gen++; mcam_views_src = &F;
+    F.main_level = 1; mcam_level_set(&F, 1, 1);   /* init_db -> LevelData::resetLevels @180246980 (decomp/mastercam_filenew.c 92, 441-462): the
+                                                     list emptied, main_level = 1, setLevel(1, visible, 1) - the Level Manager lists level 1 visible */
+    F.lvl_dirty = 1;                              /* the session's list is not the base file's: save_db writes the in-memory list (mcam_saveops.c
+                                                     lvl_seg); before this the first stored entity's lvl_store set it */
     if (csn_reset) csn_reset();           /* init_db -> CSplineNodeMgr::AllocateMem (mastercam.dll 0x18033ae30) */
+    if (chain_last_file_delete) chain_last_file_delete();   /* init_db -> delete_last_chain_file (FUZZ-F19) */
     F.metric = mc_units_metric;           /* init_db keeps the system units: the new part is IsMetric() (formats/units.md 3) */
     part_file_units = -1;
     loaded = 1; sel = -1; sim = -1; playing = 0; keep_view = 0;
@@ -1359,8 +1396,20 @@ static void bp_draw_tool(const M4 *mvp, float lx, float ly, float lz) {
    lines along the world X / Y / Z axes, +-u * 0.01388889 (1/72). Styles 3-6 use d = u * 0.01 in the screen plane
    (FUN_180236dc0: point + V^T * offset): 3 plus (+-d horizontal / vertical), 4 X (diagonals +-d), 5 circle of radius d
    (21 chords of 18 degrees from (d, 0)), 6 square of side 2d. Style 2 = FUN_18021b550 (a bare GL point; its size,
-   FUN_18021b780, NOT DECODED: 1 px). 7 / 8 = the same point + draw_thread_point_no_off / draw_cut_point_no_off (sketcher
-   only; their glyphs NOT DECODED: the point alone). */
+   FUN_18021b780, NOT DECODED: 1 px). 7 / 8 = the same point + draw_thread_point_no_off / draw_cut_point_no_off (mastercam.dll
+   0x1803366c0 -> FUN_1801d8ed0 / 0x180330670 -> FUN_1801d7610; PP-1, video-1yGH-b): segments (x1, y1, x2, y2) of the tables
+   DAT_1808866a0 (6, the thread point) / DAT_180886960 (14, the cut point) times gview +0x3ac0 (0.01, the ctor FUN_1801b8f10 at
+   1801b9369) x vht, added in the graphics view's x / y to the point (FUN_1801d90f0: world_to_view, + offsets, view_to_world;
+   colour = the entity's, style 1, width 1; decomp/mastercam_point_thread_cut.c). */
+static const double PT_THREAD_SEG[6][4] = {   /* DAT_1808866a0 */
+    { -0.734342, 1.05873, -0.234341, 0.558733 }, { -0.234341, 0.558733, -0.234341, -1.49755 }, { 0.265659, -1.49755, 0.265662, 0.558733 },
+    { 0.265662, 0.558733, 0.765658, 1.05873 }, { -0.1, 0, 0.1, 0 }, { 0, 0.1, 0, -0.1 } };
+static const double PT_CUT_SEG[14][4] = {     /* DAT_180886960 */
+    { -0.651448, 1.30173, 0.348046, -0.695472 }, { 0.348046, -0.695472, 0.589719, -0.750632 }, { 0.589719, -0.750632, 0.697274, -0.973971 },
+    { 0.697274, -0.973971, 0.589719, -1.19731 }, { 0.589719, -1.19731, 0.348046, -1.25247 }, { 0.348046, -1.25247, 0.15424, -1.09792 },
+    { 0.15424, -1.09792, 0.15424, -0.850028 }, { -1.32952, 0.592685, 0.710316, -0.316652 }, { 0.710316, -0.316652, 0.77621, -0.555622 },
+    { 0.77621, -0.555622, 1.00413, -0.653099 }, { 1.00413, -0.653099, 1.22244, -0.535681 }, { 1.22244, -0.535681, 1.26676, -0.291787 },
+    { 1.26676, -0.291787, 1.10371, -0.105073 }, { 1.10371, -0.105073, 0.856065, -0.116139 } };
 static void draw_point_markers(void) {
     int np = 0; for (int i = 0; i < F.nents; i++) if (F.ents[i].type == E_POINT) np++;
     if (!np) return;
@@ -1375,7 +1424,10 @@ static void draw_point_markers(void) {
         float c[3]; mc_col(e->first_poly >= 0 && e->first_poly < F.npolys ? F.polys[e->first_poly].color : e->color, c);
         V3 p = e->a; int st = e->pt_style;
         switch (st) {
-        case 2: case 7: case 8: { float *q = pts + nd * 6; q[0] = (float)(p.x - ctrx); q[1] = (float)(p.y - ctry); q[2] = (float)(p.z - ctrz); q[3] = c[0]; q[4] = c[1]; q[5] = c[2]; nd++; } break;
+        case 2: case 7: case 8: { float *q = pts + nd * 6; q[0] = (float)(p.x - ctrx); q[1] = (float)(p.y - ctry); q[2] = (float)(p.z - ctrz); q[3] = c[0]; q[4] = c[1]; q[5] = c[2]; nd++;
+            if (st == 7) for (int k = 0; k < 6; k++) { SV(d * PT_THREAD_SEG[k][0], d * PT_THREAD_SEG[k][1]); SV(d * PT_THREAD_SEG[k][2], d * PT_THREAD_SEG[k][3]); }
+            if (st == 8) for (int k = 0; k < 14; k++) { SV(d * PT_CUT_SEG[k][0], d * PT_CUT_SEG[k][1]); SV(d * PT_CUT_SEG[k][2], d * PT_CUT_SEG[k][3]); }
+        } break;
         case 3: SV(-d, 0); SV(d, 0); SV(0, -d); SV(0, d); break;
         case 4: SV(d, d); SV(-d, -d); SV(-d, d); SV(d, -d); break;
         case 5: { double a = 0; for (int k = 0; k < 21; k++) { SV(d * cos(a), d * sin(a)); a += 0.3141592653589792; SV(d * cos(a), d * sin(a)); } } break;
@@ -1407,6 +1459,20 @@ static int dashed_style(int s) { s &= 0xff; return (s >= 2 && s <= 7 && s != 5) 
 
 void draw_scene(int x, int y, int w, int h) {
     if (scene_draw_hook) scene_draw_hook();
+    /* ours (formats/simulator.md 6): Mastercam's Simulator draws the stock and its tool in its own viewport only (the listener
+       hands Mastercam the camera alone: IMcamUbvsEventListener.UpdateViewToMcam); the main view keeps drawing the part as before */
+    const int simp = scene_sim_pass != 0, vf_draw = simp ? vf_n : 0, vfl_draw = simp ? vfl_n : 0;
+    const int tool_on = bp_tool_on && simp == (scene_tool_sim != 0);
+    /* the Simulator gets the part's solids, surfaces and polygon meshes only as its workpiece (MachSim mcamMachSimParams::GetWorkpieceAllEnts, cui_verify.c
+       vf_wp_build -> the verify mesh, its Workpiece box): its pass draws none of the part's own bodies, faces or their wireframe. Its
+       Wireframe box draws what MachSim FUN_18082fb70 sends (AddGeometries): get_ent mask 0x8f (points, lines, arcs, splines, NURBS
+       curves), visible and not hidden (FUN_1808336e0), each as a polyline in its colour (ent +6) and width (ent +0x10) - no line
+       style (mcamWireframeGeo: geometry, mwColor +16, width +28; WireframeRendering draws plain lines). So in its pass the dashed
+       entities are drawn solid and nothing else of the main view's is drawn: no drafting, lathe setup boundaries, Stock Setup
+       display, grid, F9 axes, previews, selection overlay or gnomon (formats/simulator.md 6). parts = 0 in its pass. */
+    const int parts = !simp;
+    { int *d = scene_drawn[simp]; d[SCENE_DRAWN_VF_TRIS] = vf_draw / 3; d[SCENE_DRAWN_VF_LINES] = vfl_draw / 2; d[SCENE_DRAWN_TOOL] = tool_on;
+      d[SCENE_DRAWN_TOOLPATHS] = show_tp; d[SCENE_DRAWN_WIRE] = show_geom; d[SCENE_DRAWN_AXES] = show_axes; d[SCENE_DRAWN_SOLID] = parts ? solid_mode : -1; }
     glViewport(x, y, w, h);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
@@ -1428,7 +1494,7 @@ void draw_scene(int x, int y, int w, int h) {
     glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp.m);
     static float buf[6 * 8192]; int n = 0;
 #define VTX(X, Y, Z, R, G, B) do { float *q = buf + n * 6; q[0] = X; q[1] = Y; q[2] = Z; q[3] = R; q[4] = G; q[5] = B; n++; } while (0)
-    if (show_grid && grid.style == 0 && grid.dx > 1e-9) {
+    if (parts && show_grid && grid.style == 0 && grid.dx > 1e-9) {
         /* infinite fading grid under the part (its lowest Z), so the part stands on it. The lines are the grid's X/Y
            positions exactly (spacing from the grid origin, Top plane): the same points snapping uses. */
         float gz = (float)grid_z() - ctrz;
@@ -1461,7 +1527,7 @@ void draw_scene(int x, int y, int w, int h) {
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         glUseProgram(prog);
     }
-    if (show_grid && grid.style == 1 && grid.dx > 1e-9 && grid.dy > 1e-9) {
+    if (parts && show_grid && grid.style == 1 && grid.dx > 1e-9 && grid.dy > 1e-9) {
         /* Mastercam's display_sel_grid: a point at every grid node, size/2 each way from the origin, in the grid colour;
            plus dashed lines on the outline and through the origin. Construction plane Top, depth 0. */
         float gc[3]; mc_col(grid.color, gc);                  /* grid colour (config 5032) through the palette */
@@ -1486,6 +1552,7 @@ void draw_scene(int x, int y, int w, int h) {
             float L = hypotf(seg[l][2] - seg[l][0], seg[l][3] - seg[l][1]); int nd = (int)(L / dash);
             if (nd > 1800) nd = 1800;
             for (int d = 0; d < nd; d += 2) {
+                if (n + 2 > 8192) { glLineWidth(1.0f); draw_dynamic(buf, n, GL_LINES); n = 0; }   /* buf full (6 lines of up to 900 dashes): drawn so far, then on (ui_fuzz F6) */
                 float t0 = (float)d / nd, t1 = (float)(d + 1) / nd;
                 VTX(ox + seg[l][0] + (seg[l][2] - seg[l][0]) * t0, oy + seg[l][1] + (seg[l][3] - seg[l][1]) * t0, gz, gc[0], gc[1], gc[2]);
                 VTX(ox + seg[l][0] + (seg[l][2] - seg[l][0]) * t1, oy + seg[l][1] + (seg[l][3] - seg[l][1]) * t1, gz, gc[0], gc[1], gc[2]);
@@ -1495,7 +1562,7 @@ void draw_scene(int x, int y, int w, int h) {
         draw_dynamic(buf, n, GL_LINES);
         n = 0;
     }
-    if (show_info_axes) {   /* F9: X / Y / Z lines through the system origin, across the whole view */
+    if (parts && show_info_axes) {   /* F9: X / Y / Z lines through the system origin, across the whole view */
         float L = ((float)vht + ext) * 200.0f;
         const float *c = origin_col;
         VTX(-ctrx - L, -ctry, -ctrz, c[0], c[1], c[2]); VTX(-ctrx + L, -ctry, -ctrz, c[0], c[1], c[2]);
@@ -1530,7 +1597,7 @@ void draw_scene(int x, int y, int w, int h) {
     V3 toolpos = { 0 }; int have_tool = 0, curtool = 0;
     for (int i = 0; i < F.npolys && i < ngfirst; i++) {   /* ngfirst: polys added since the last upload have no GPU offset yet (until 2026-12-17 the array's size, left large by the part before: the driver read past the new buffer) */
         const Poly *p = &F.polys[i];
-        if (p->kind == K_GEOM) { if (show_geom && p->count > 0 && GEOM_SHOWN(p) && !dashed_style(p->ln_style) && p->width <= 1) { firsts[m] = gfirst[i]; counts[m++] = p->count; mgeom = m; } continue; }   /* count 0 = deleted (undo ent_off): an all-deleted part left an empty buffer that the GL driver crashed on */
+        if (p->kind == K_GEOM) { if (show_geom && p->count > 0 && GEOM_SHOWN(p) && (!parts || !dashed_style(p->ln_style)) && p->width <= 1) { firsts[m] = gfirst[i]; counts[m++] = p->count; mgeom = m; } continue; }   /* count 0 = deleted (undo ent_off): an all-deleted part left an empty buffer that the GL driver crashed on */
         if (!show_tp || bp_lines_on) break;                 /* Backplot draws its own motions (below) */
         if (TP_OP_FILTERED(p)) continue;
         if (scene_tp_hide_id && p->op == scene_tp_hide_id) continue;   /* Q20: the op dialog's preview is drawn instead (core_ui cui_preview.c) */
@@ -1541,8 +1608,9 @@ void draw_scene(int x, int y, int w, int h) {
         firsts[m] = gfirst[i]; counts[m++] = c;
         if (c > 0) { have_tool = 1; curtool = p->tool; toolpos = F.pts[p->first + c - 1]; }
     }
+    scene_drawn[simp][SCENE_DRAWN_GEOM] = mgeom; scene_drawn[simp][SCENE_DRAWN_DASH] = parts && show_geom ? ndash : 0;
     float cxl = (float)vmat[6], cyl = (float)vmat[7], czl = (float)vmat[8];   /* headlight: towards the viewer */
-    if ((solid_mode == 1 || (solid_mode == 0 && scene_force_mesh)) && mesh_verts) {
+    if (parts && (solid_mode == 1 || (solid_mode == 0 && scene_force_mesh)) && mesh_verts) {
         glUseProgram(mprog);
         glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl);
         glUniform1f(um_tintz, 0);
@@ -1552,7 +1620,7 @@ void draw_scene(int x, int y, int w, int h) {
         glDisable(GL_POLYGON_OFFSET_FILL);
         glUseProgram(prog);
     }
-    if (surf_ntri && show_geom && solid_mode != 0) {   /* the surfaces' faces, each in its entity colour (see mesh_surfs) */
+    if (parts && surf_ntri && show_geom && solid_mode != 0) {   /* the surfaces' faces, each in its entity colour (see mesh_surfs) */
         glUseProgram(mprog);
         glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl); glUniform1f(um_tintz, 0);
         int ghost = solid_mode == 2;
@@ -1600,7 +1668,7 @@ void draw_scene(int x, int y, int w, int h) {
        with GrToolpath::SetAlpha(7, 0.5) (FUN_1801d0c80), then alpha 1.0 again - wp 0 below (its depth writes NOT DECODED: ours off).
        The temporary objects (chain arrows, GrTemp_DrawAll(2) at the start of FUN_1801dbc80) come before any face depth: always
        seen - ours the overlay, drawn without depth test as before. */
-    int hid = scene_wire_hidden();
+    int hid = parts ? scene_wire_hidden() : 0;
     for (int wp = hid == 2 ? 0 : 1; wp < 2; wp++) {
     if (wp == 0) { glEnable(GL_BLEND); glBlendColor(0, 0, 0, 0.25f); glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA); glDepthMask(GL_FALSE); }
     if (wp == 1 && hid) {                           /* the depth-only faces */
@@ -1615,11 +1683,11 @@ void draw_scene(int x, int y, int w, int h) {
         glDisable(GL_POLYGON_OFFSET_FILL);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     }
-    if (F.nsurfs && show_geom) { build_surf_wire(); upload_surf_wire(); }
-    if (surf_nseg && show_geom) {                  /* their wireframe (flowlines / outline) */
+    if (parts && F.nsurfs && show_geom) { build_surf_wire(); upload_surf_wire(); }
+    if (parts && surf_nseg && show_geom) {                  /* their wireframe (flowlines / outline) */
         glBindVertexArray(sevao); glDrawArrays(GL_LINES, 0, surf_nseg * 2);
     }
-    if (F.nmeshes && show_geom) {                  /* polygonal meshes (FUN_180216f30): faces when shaded, triangle outlines otherwise */
+    if (parts && F.nmeshes && show_geom) {        /* polygonal meshes (FUN_180216f30): faces when shaded, triangle outlines otherwise */
         pm_upload();
         if (pm_ntri && solid_mode != 0) {
             glUseProgram(mprog);
@@ -1639,22 +1707,39 @@ void draw_scene(int x, int y, int w, int h) {
             for (int i = 0; i < pm_nm; i++) if (pm_n[i] && pm_shown(i)) glDrawArrays(GL_LINES, pm_first[i] * 6, pm_n[i] * 6);
         }
     }
-    if (vf_n && wp == 1) {                        /* the verify stock mesh (lit like the solids, depth-tested) */
+    if (vf_draw && wp == 1) {                     /* the verify stock mesh (lit like the solids, depth-tested) */
         glUseProgram(mprog);
         glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl);
         glUniform4f(um_color, vf_rgb[0], vf_rgb[1], vf_rgb[2], 1);
         glUniform1f(um_tintz, 1); glUniform2f(um_zrange, (float)(vf_z[0] - ctrz), (float)(vf_z[1] - ctrz));   /* depth tint: ours */
-        glBindVertexArray(vfao); glDrawArrays(GL_TRIANGLES, 0, vf_n);
-        glUseProgram(prog);
+        glBindVertexArray(vfao);
+        int at = 0;                               /* the opaque gaps between the translucent ranges first */
+        /* SimStreamAbstractRenderer.DrawAbstractRendererData: the triangles with GL_POLYGON_OFFSET_FILL, glPolygonOffset(1, 1), the
+           edge lines after it with the offset off (so the lines lie in front of the faces they run along) */
+        glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1, 1);
+        for (int r = 0; r <= vf_ntr; r++) { int e = r < vf_ntr ? vf_trf[r] : vf_n; if (e > at) glDrawArrays(GL_TRIANGLES, at, e - at); if (r < vf_ntr) at = vf_trf[r] + vf_trn[r]; }
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glUseProgram(prog);                       /* the translucent ranges: after the tool, below */
     }
-    if (bfl_n && wp == 1) {                       /* the lathe setup boundaries, shaded (glu_Polygon_Tesselation: set_gl_color, unlit) */
+    if (vfl_draw && wp == 1) {                    /* the verify mesh's edge lines (ShowEdges; mwverifier's line batches, renderer slot 7):
+                                                     SimStreamAbstractRenderer.DrawAbstractRendererData -> DrawDisplayListData<1,..>:
+                                                     glLineWidth(GetLineWidthScale() = RenderingSettings.LineWidthScale, 1), GL_LINES with
+                                                     the vertices' own colour, after the faces (drawn with polygon offset 1, 1); the depth
+                                                     test is the view's (Mastercam's own depth func there is not traced: ours GL_LESS) */
+        float *tv = malloc((size_t)vfl_n * 24);
+        if (tv) {
+            for (int i = 0; i < vfl_n; i++) { memcpy(tv + i * 6, vfl_v + i * 6, 24); tv[i * 6] -= (float)ctrx; tv[i * 6 + 1] -= (float)ctry; tv[i * 6 + 2] -= (float)ctrz; }
+            glLineWidth(vfl_width > 0 ? vfl_width : 1); draw_dynamic(tv, vfl_n, GL_LINES); glLineWidth(1); free(tv);
+        }
+    }
+    if (parts && bfl_n && wp == 1) {                       /* the lathe setup boundaries, shaded (glu_Polygon_Tesselation: set_gl_color, unlit) */
         float *tv = malloc((size_t)bfl_n * 24);
         if (tv) {
             for (int i = 0; i < bfl_n; i++) { memcpy(tv + i * 6, bfl_v + i * 6, 24); tv[i * 6] -= (float)ctrx; tv[i * 6 + 1] -= (float)ctry; tv[i * 6 + 2] -= (float)ctrz; }
             glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1, 1); draw_dynamic(tv, bfl_n, GL_TRIANGLES); glDisable(GL_POLYGON_OFFSET_FILL); free(tv);
         }
     }
-    if (user_nedge && scene_render_cfg() != 3) {  /* Shaded (render_cfg 3): no edges - its GAF draw sequence DAT_18099fec8 (FUN_1801c11d0)
+    if (parts && user_nedge && scene_render_cfg() != 3) {  /* Shaded (render_cfg 3): no edges - its GAF draw sequence DAT_18099fec8 (FUN_1801c11d0)
                                                      has only the triangle items (user masks 0xc / 0x34), render_cfg 4's DAT_18099fea8
                                                      adds the line items 0xa / 0x32; sld_draw_solid's translucent outline (0xc9) is for
                                                      _render_cfg 4 only */
@@ -1685,10 +1770,10 @@ void draw_scene(int x, int y, int w, int h) {
         float base = theme ? 1.8f : 1.4f;
         for (int i = 0; i < F.npolys && i < ngfirst; i++) { const Poly *p = &F.polys[i];
             if (p->kind != K_GEOM) break;
-            if (p->width > 1 && p->count > 0 && GEOM_SHOWN(p) && !dashed_style(p->ln_style)) { glLineWidth(base + p->width - 1); glDrawArrays(GL_LINE_STRIP, gfirst[i], p->count); } }
+            if (p->width > 1 && p->count > 0 && GEOM_SHOWN(p) && (!parts || !dashed_style(p->ln_style))) { glLineWidth(base + p->width - 1); glDrawArrays(GL_LINE_STRIP, gfirst[i], p->count); } }
         glLineWidth(base);
     }
-    if (ndash && show_geom) {                        /* non-solid line styles, baked screen-space by core_ui (build_overlay) */
+    if (parts && ndash && show_geom) {                        /* non-solid line styles, baked screen-space by core_ui (build_overlay) */
         if (dash_ctr[0] != ctrx || dash_ctr[1] != ctry || dash_ctr[2] != ctrz) {   /* the model centre moved: shift in place */
             for (int i = 0; i < ndash; i++) { dashv[i * 6] += dash_ctr[0] - ctrx; dashv[i * 6 + 1] += dash_ctr[1] - ctry; dashv[i * 6 + 2] += dash_ctr[2] - ctrz; }
             dash_ctr[0] = ctrx; dash_ctr[1] = ctry; dash_ctr[2] = ctrz;
@@ -1696,7 +1781,7 @@ void draw_scene(int x, int y, int w, int h) {
         draw_dynamic(dashv, ndash, GL_LINES);
     }
     glLineWidth(1.0f);
-    if (show_geom) draft_draw(ctrx, ctry, ctrz);       /* drafting entities */
+    if (parts && show_geom) draft_draw(ctrx, ctry, ctrz);       /* drafting entities */
     if (show_geom) draw_point_markers();
     if (wp == 0) { glDepthMask(GL_TRUE); glDisable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); }
     }
@@ -1710,7 +1795,7 @@ void draw_scene(int x, int y, int w, int h) {
         glLineWidth(1.0f);
         bp_draw_endpoints();
     }
-    if (solid_mode == 2 && mesh_verts) {            /* ghost: translucent, no depth writes, drawn last */
+    if (parts && solid_mode == 2 && mesh_verts) {   /* ghost: translucent, no depth writes, drawn last */
         glUseProgram(mprog);
         glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl);
         glUniform1f(um_tintz, 0);
@@ -1720,7 +1805,7 @@ void draw_scene(int x, int y, int w, int h) {
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         glUseProgram(prog);
     }
-    if (stk_n) {                                     /* the shaded stock model (FUN_18033fe70): translucent, no depth writes */
+    if (parts && stk_n) {                            /* the shaded stock model (FUN_18033fe70): translucent, no depth writes */
         if (!skvao) {
             glGenVertexArrays(1, &skvao); glGenBuffers(1, &skvbo);
             glBindVertexArray(skvao); glBindBuffer(GL_ARRAY_BUFFER, skvbo);
@@ -1750,8 +1835,23 @@ void draw_scene(int x, int y, int w, int h) {
         glUseProgram(prog);
         }
     }
-    if (bp_tool_on) bp_draw_tool(&mvp, cxl, cyl, czl);       /* Backplot: tool / holder (formats/backplot.md 13.4) */
-    else if (show_tool && sim >= 0 && have_tool) {   /* tool: its side outline (cutter + holder) revolved; outline math: tool_profiles.md */
+    int vf_trlast = vf_draw && vf_ntr;    /* translucent verify items: the transparent list, drawn after the opaque items */
+    int tool_tr = vf_trlast && tool_on && bp_tool_rgba[3] < 1;   /* (a CV_TRANSPARENT milling tool goes with them) */
+    if (tool_on && !tool_tr) bp_draw_tool(&mvp, cxl, cyl, czl);       /* Backplot: tool / holder (formats/backplot.md 13.4) */
+    if (vf_trlast) {                              /* the CV_TRANSPARENT items (RenderingComponent.RenderItem: the transparent list after the rest):
+                                                     blended at their alpha (RenderableMesh.Draw), no depth writes */
+        glUseProgram(mprog);
+        glUniformMatrix4fv(um_mvp, 1, GL_FALSE, mvp.m); glUniform3f(um_light, cxl, cyl, czl);
+        glUniform1f(um_tintz, 1); glUniform2f(um_zrange, (float)(vf_z[0] - ctrz), (float)(vf_z[1] - ctrz));
+        glBindVertexArray(vfao);
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);   /* the view image keeps alpha 1 (as gaf_face_draw) */
+        for (int r = 0; r < vf_ntr; r++) { glUniform4f(um_color, vf_rgb[0], vf_rgb[1], vf_rgb[2], vf_tra[r]); glDrawArrays(GL_TRIANGLES, vf_trf[r], vf_trn[r]); }
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        glUseProgram(prog);
+    }
+    if (tool_tr) bp_draw_tool(&mvp, cxl, cyl, czl);
+    if (!bp_tool_on && show_tool && sim >= 0 && have_tool) {   /* tool: its side outline (cutter + holder) revolved; outline math: tool_profiles.md */
         const Tool *tl = mcam_tool(&F, curtool);
         /* backplotbnci FUN_67d1a2e0 builds the tool from the NCI tool attributes the op carries (tool_type, tool_dia, ...),
        not from the part's tool list; when the list has no such tool the op's own tool data is used (bp_tool_op, set by
@@ -1782,7 +1882,7 @@ void draw_scene(int x, int y, int w, int h) {
         draw_dynamic(buf, n, GL_LINES);
         glLineWidth(1.0f);
     }
-    if (hpv_tn || hpv_ln) {                              /* the 2D HST chain preview (Tessellate: fill, hatch, outline per object, in order) */
+    if (parts && (hpv_tn || hpv_ln)) {                              /* the 2D HST chain preview (Tessellate: fill, hatch, outline per object, in order) */
         if (!hp_prog) {
             const char *vs = "#version 330 core\nlayout(location=0) in vec3 pos; layout(location=1) in vec4 col; layout(location=2) in vec2 ht;\n"
                              "uniform mat4 mvp; out vec4 c; out vec2 h; void main(){ c = col; h = ht; gl_Position = mvp * vec4(pos,1); }\n";
@@ -1816,7 +1916,7 @@ void draw_scene(int x, int y, int w, int h) {
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         glUseProgram(prog);
     }
-    if (novl) {                                          /* selection / chaining overlay on top of everything */
+    if (parts && novl) {                                 /* selection / chaining overlay on top of everything */
         float *tv = malloc((size_t)novl * 24);
         if (tv) for (int i = 0; i < novl; i++) { memcpy(tv + i * 6, ovl + i * 6, 24); tv[i * 6] -= ctrx; tv[i * 6 + 1] -= ctry; tv[i * 6 + 2] -= ctrz; }
         glDisable(GL_DEPTH_TEST);
@@ -1826,7 +1926,7 @@ void draw_scene(int x, int y, int w, int h) {
         glEnable(GL_DEPTH_TEST);
         free(tv);
     }
-    if (gnt_n || gnl_n) {                                /* the Dynamic gnomon over everything (its own depth: GetAxesDrawOrder's
+    if (parts && (gnt_n || gnl_n)) {                                /* the Dynamic gnomon over everything (its own depth: GetAxesDrawOrder's
                                                            painter order replaced, ours); lighting = the mesh shader's (ours: render
                                                            type 8 NOT DECODED) */
         if (!gn_prog) {
@@ -2342,8 +2442,19 @@ void scene_set_overlay(const float *v, int n) {
 
 /* the verify simulation's stock mesh (verify.c vf_mesh: 9 floats per vertex, world coords); n = 0 hides it. Z0/Z1 = the stock's
    world z range for the depth tint (ours). */
+void scene_set_verify_alpha(int first, int n, float alpha) {   /* in ascending order, not overlapping */
+    if (first < 0 || n <= 0 || first + n > vf_n || vf_ntr >= VF_NTR || (vf_ntr && first < vf_trf[vf_ntr - 1] + vf_trn[vf_ntr - 1])) return;
+    vf_trf[vf_ntr] = first; vf_trn[vf_ntr] = n; vf_tra[vf_ntr++] = alpha; }
+int scene_verify_translucent(int i, int *first, float *alpha) {
+    if (i < 0 || i >= vf_ntr) return 0;
+    if (first) *first = vf_trf[i]; if (alpha) *alpha = vf_tra[i]; return vf_trn[i]; }
+void scene_set_verify_line_width(float w) { vfl_width = w; }
+void scene_set_verify_lines(const float *v, int n) {
+    free(vfl_v); vfl_v = NULL; vfl_n = 0;
+    if (n > 0 && v && (vfl_v = malloc((size_t)n * 24))) { memcpy(vfl_v, v, (size_t)n * 24); vfl_n = n; }   /* no memory: no lines (ours) */
+}
 void scene_set_verify(const float *v, int n, const float rgb[3], double z0, double z1) {
-    vf_n = 0;
+    vf_n = 0; vf_ntr = 0;
     if (rgb) memcpy(vf_rgb, rgb, 12);
     vf_z[0] = z0; vf_z[1] = z1;
     if (n <= 0) return;

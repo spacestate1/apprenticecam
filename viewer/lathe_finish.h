@@ -12,8 +12,12 @@
    G2 / G3 (arc = 1, centre cx / cy, cw = clockwise in that frame) at feed (the NCI feed: negative = per revolution); ctf = the
    contour flags (1 = the pass's 2nd record, 2 = its last) */
 typedef struct { int rapid; double x, y, feed; int ctf; int arc; double cx, cy; int cw;
-                 int nci; double v[4]; int16_t ids[20]; int src; int ep; } LfinMove;   /* src: lathe_rapid.c's clearance pass: which move / record it came from (1 ..), 0 = added; ep = 1: a Finish's
-                                   move to an entry point (wr_lin_move's own, before enter_contour) */
+                 int nci; double v[4]; int16_t ids[20]; int src; int ep; int blk; int aft; } LfinMove;   /* src: lathe_rapid.c's clearance pass: which move / record it came from (1 ..), 0 = added; ep = 1: a Finish's
+                                   move to an entry point (wr_lin_move's own, before enter_contour); blk != 0: the engine wrote a section-start block
+                                   CLNciFmt::lwr_sof_opcode 0x1800c0960(op, machine, BLK, first = 1) just before this move (Groove's finish cuts:
+                                   CLGrooveTp::finish_one_cut 0x180063f90, BLK = 0x3d; the block's overrides are the op's own: nci_write.c); aft != 0: records the engine
+                                   writes right after this move (200 = the thread cycle's 200 / 201: CLNciFmt::wr_thread_cycle 0x1800c2c50, CamOp.lthr_rec;
+                                   81 = the drill cycle's 82 / 81: CLNciFmt::wr_ldrill_cycle 0x1800c2150, CamOp.ldrl_hz), -1 = a displayed line only (draw_llin_move: no record) */
 /* nci != 0: not a move but another NCI record the engine writes between the moves (Lathe Cutoff, lathe_cutoff.c): 1025 = canned text (ids,
    bnci_wr_l1025), 4 = the spindle change (bnci_wr_l4: v = 0, speed, direction, radius), 1009 = a dwell (CLNciFmt::wr_dwell_ss: v = time, unit,
    limit, y). The lathe NCI is not written by this app (nci_write.c P4): the callers skip them when they make the toolpath's moves */

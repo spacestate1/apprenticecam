@@ -99,6 +99,8 @@ static int ld_cyc(void) { int c = r16(OPB(0x11c0)); return c < 0 ? 0 : c > 19 ? 
 int ldrill_can_start(char *why, size_t n) { return loaded && lnop_can_start(&F, 0x40, (const CamOp *const *)camops, ncamops, why, n); }
 static void ld_set_page(int pg);
 void ldrill_open(void) {
+    lco_command(0);                                  /* FUZZ-F18: the Cutoff's pending cut point pick ends as Esc (cui_lcutoff.inc) */
+    if (show_lface) return;                          /* FUZZ-F18: the sheet is modal (edit_lathe_operation's CLTpSheet DoModal: the main frame disabled) - no command while it is up */
     char why[300];
     lface_opcode = 0x40;
     /* IsLatheOpSupported(1, 0x40) / MtJobSetupComplete / CheckInsertInLockedGroup (NOT DECODED: taken as passed, as Face / Finish) -> newOp = 1,

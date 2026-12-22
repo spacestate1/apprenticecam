@@ -38,10 +38,15 @@ private:
 
 // The hold: every user input event (mouse, keys, wheel, shortcuts, drag and drop, window close) is dropped unless it
 // goes to the progress window - a QWidget inside it or its QWindow (Qt delivers input to the QWidgetWindow first).
+// A refused press (a mouse button, a key other than a modifier: Ctrl+S, File > Save's click) is not silent: the beep of a
+// click beside a modal window, and onRefuse (the op dialog's OK shows its window then instead of after 400 ms).
 extern QPointer<QWidget> g_ask_allow;                     // latheaskdlg.cpp
 class InputHold : public QObject {
 public:
     QWidget *allow = nullptr;
+    int refused = 0;                                      // presses refused (tests)
+    std::function<void()> onRefuse;
+    static bool modifierKey(int k) { return k == Qt::Key_Control || k == Qt::Key_Shift || k == Qt::Key_Alt || k == Qt::Key_Meta || k == Qt::Key_AltGr || k == Qt::Key_Super_L || k == Qt::Key_Super_R; }
     bool eventFilter(QObject *o, QEvent *e) override {
         switch (e->type()) {
         case QEvent::MouseButtonPress: case QEvent::MouseButtonRelease: case QEvent::MouseButtonDblClick: case QEvent::MouseMove:
@@ -61,6 +66,10 @@ public:
                     QWidget *pw = qobject_cast<QWidget *>(o->parent()); if (pw && pw->window() == allow) return false; }
             }
             if (e->type() == QEvent::Close) e->ignore();
+            if (e->type() == QEvent::MouseButtonPress || (e->type() == QEvent::KeyPress && !static_cast<QKeyEvent *>(e)->isAutoRepeat() && !modifierKey(static_cast<QKeyEvent *>(e)->key()))) {
+                refused++; QApplication::beep();          /* not silent (2026-12-21): a click / key the hold refuses (a Save among them) rings, */
+                if (onRefuse) onRefuse();                 /* and the caller shows its progress window at once if it is not up yet */
+            }
             return true; }
         default: return false;
         }

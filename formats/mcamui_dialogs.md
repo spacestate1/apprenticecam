@@ -559,6 +559,64 @@ text, a click runs the command; newest first, up to mcamxm.config 4023 "Number o
 when 4023 is not in the config the count is 10 (`cfg_mru_n`, no source cited), and the list holds at most 16
 (array size).
 
+## 5a. Manager trees: lines, buttons, colours (2026-12-18, branch mgr-tree-look)
+
+**Styles (decoded).** `tools/pe_dialogs.py` with `PE_CSTYLE=1` on opmanres.dll:
+
+| manager | template | control | style | TVS bits |
+|---|---|---|---|---|
+| Toolpaths | dialog 145 "Toolpaths" | 197 SysTreeView32 | 0x5091082f | HASBUTTONS 1, HASLINES 2, LINESATROOT 4, EDITLABELS 8, SHOWSELALWAYS 0x20, INFOTIP 0x800 (+ WS_CHILD / VISIBLE / BORDER / HSCROLL) |
+| Solids | dialog 148 "Solids" | 199 SysTreeView32 | 0x5091082f | the same |
+| Planes | dialog 457 | 1391 / 1392 SysListView32 | 0x5081020d | a list view - no tree lines |
+| Levels | dialog 459 | 1389 / 1390 SysListView32 | 0x50810801 | a list view - no tree lines |
+
+Which class uses which template (mastercam.dll, objdump + RTTI): `ToolpathMgrBar` ctor @180497250 calls the CDialog ctor
+0x1802ed270 with IDD 0x91 (145); `SolidsMgrBar` ctor @180486570 with IDD 0x94 (148), and its DoDataExchange @180486740
+subclasses control 0xc7 (199) into the tree member at +0x8b0 (DDX_Control). No run-time change of these styles was found:
+mastercam.dll has no TVM_SETBKCOLOR / TVM_SETTEXTCOLOR / TVM_SETLINECOLOR (0x111d / 0x111e / 0x1128) message constant and does
+not import SetWindowTheme; decomp/opman_tree_all.c, mastercam_histdlg.c and mastercam_solidsmgr.c have no ModifyStyle /
+GWL_STYLE / custom draw for these trees (opman_tree_all.c l.19768 only sets the image list's background, 0xffffff). mastercam.exe's
+manifest asks for Common Controls 6.0 (a themed tree: the same dotted lines, the +/- box buttons).
+
+**Ours (Qt, viewer-qt/src/mgrtree.cpp `MgrTree`).** Qt's styles on Linux (Fusion, Breeze) draw no tree lines, so both trees are a
+QTreeWidget subclass whose `drawBranches` draws the Windows tree's: a 1-px dotted line (every other pixel, phase by the content
+position so the dots meet from row to row) down through the siblings, a stub to each item, the lines between the root items
+(LINESATROOT = `setRootIsDecorated(true)`), and a 9 x 9 box with - / + on every item with children (HASBUTTONS); the expand click is
+Qt's own (the item's branch column), so it works under every style. Same under any Qt style and in light / dark themes; drawn in
+logical pixels, so it follows Qt's scale factor (QT_SCALE_FACTOR). Line colour: the Windows default is COLOR_GRAYTEXT; ours is the
+mid-grey between the tree's text and background colours (an approximation, not decoded pixels). The indentation stays 16 px as
+before (row positions in the test dumps unchanged). A selected row's lines area keeps the tree's background.
+
+**Selection on the label only** (all MgrTree trees): none of the templates has TVS_FULLROWSELECT (0x1000), so the Windows tree
+highlights only the item's text. Ours: MgrTree::drawRow draws the row with a clear highlight (no style fills the full row) and
+its item delegate (LabelSelDelegate) fills the label's rectangle (the text width + the style's text margins) with the tree's
+Highlight, the text in HighlightedText; no full-width focus frame.
+
+**The op dialog's page tree** (mccoreres dialog 6544, control 25455, style 0x50910037 = HASBUTTONS 1 | HASLINES 2 | LINESATROOT 4 |
+DISABLEDRAGDROP 0x10 | SHOWSELALWAYS 0x20): an MgrTree too (no colour settings), so it has the root column, the lines and the
++/- buttons (HASBUTTONS is in 0x37). Its pages stay open as before (`expandAll`): FUN_18014a700 (mcmill) inserts the page items
+with mask 0x27 (no TVIF_STATE) and nothing in the decoded code collapses them; FUN_18014c4a0 (the HST trees) inserts with
+TVIF_STATE and `ExpandedState`, which ToolpathTree::OnItemexpanded (mccore 0x18089ba60) toggles between 0x20 (TVIS_EXPANDED) and 0
+- its first value and the main tree's first expansion are NOT DECODED. The dotted-line images in front of the page names are
+Mastercam's own page bitmap (mccoreres 1477, "Parameter document"), not tree lines.
+
+**Colours.** Mastercam 2017 has **no** colour setting for these windows: the trees take the Windows system colours (window,
+window text, highlight). Looked at: mcamxm.config [COLORS] (5000-5065: graphics colours only) and [TOOLPATH MANAGER] (22000-22019:
+group / NC names), the Toolpaths manager's Display Options (opmanres 821: its colours are the graphics-area "Highlight geometry"
+colours of an op's wire frame / drive / check surfaces, edits 1486-1488), the user's hive (`...\Mastercam 2017\Change Recognition`:
+"Up-to-date / Affected / Dirty operation Color" 11 / 12 / 13 and "Current / Incoming File Color" are the graphics colours of
+Change Recognition (the Compare dialog), not the tree's - tools/regf.py). Nothing to port.
+
+**Ours (user decision MGR-COL-1).** Per manager tree (Toolpaths, Solids): Background, Text, Selected background, Selected text,
+Lines and buttons. Stored in `<config dir>/managers.conf` as `toolpaths.background=#rrggbb` (keys toolpaths / solids x background /
+text / selected / selectedtext / lines); an absent key = the desktop theme's colour, so nothing changes until the user sets one.
+Edited in "Manager Colors (ours)" (`MgrColours::openDialog`): File > Configuration (our System Configuration dialog) > "Manager
+Colors..." (the button is marked as ours, UI-3). Mastercam keeps its colour settings on System Configuration's Colors page, hence
+this place; the managers' right-click menus stay Mastercam's (decoded) menus. OK applies at once and writes the file; Cancel
+changes nothing; Restore Defaults / Default = the theme's colour. Test runs (MCAMUI_SCRIPT / EVENTS / --shot) neither read nor
+write the file unless MCAMUI_KEEP_SETTINGS=1 (as startup.conf). Script steps (ours): `mgrcol:toolpaths.background=#rrggbb|default`,
+`mgrcoldlg[:ok|cancel|defaults|<button name>]`, `mgrcoldump`. Test: tools/tests/mgr_colours_test.sh.
+
 ## 6. NOT DECODED summary (this file)
 - Op dialog: HST tree nesting FUN_18014c4a0, drill title post text, Help, the graphics listed in 1 "Graphics",
   Dynamic Contour wall settings; the not-ported pages listed in 1.

@@ -507,6 +507,8 @@ static int an_compute(void) {
     if (an_cmd == AN_ANGLE) return 1;
     if (an_cmd == AN_AREA) { an_area_recompute(); return 1; }   /* the combos' FUN_180076e50 / FUN_180076dc0 -> slot 115 */
     if (an_cmd == AN_POS) return an_pos_compute();
+    for (int k = 0; k < 2; k++) if (an_k[k].e >= 0 && an_k[k].e < F.nents) an_k[k].en = &F.ents[an_k[k].e];   /* ours: the picks' geometry from
+                                                                                                        their entity numbers now (F.ents may have moved) */
     int done = 0;
     if (an_k[0].en && an_k[1].en) {
         if (an_lines_apart(&an_k[0], &an_k[1])) done = an_lines_perp(&an_k[0], &an_k[1], an_P[0], an_P[1]);
@@ -571,6 +573,7 @@ const char *an_pick(int e, double t, const double p[3]) {
     }
     if (e >= 0 && !an_ent_ok(e)) return NULL;
     if (an_dlg) { an_dlg = 0; an_phase = 0; }  /* a pick with the dialog up: slot 112 ends it, the pick is the new first one */
+    if (an_phase && an_k[0].e >= 0 && (an_k[0].e >= F.nents || !F.ents[an_k[0].e].type)) an_phase = 0;   /* ours: the first pick's entity is gone */
     AnPick k = { e, e >= 0 ? &F.ents[e] : NULL, t, { 0, 0, 0 } }; if (e < 0) memcpy(k.p, p, sizeof k.p);
     if (an_phase == 0) { an_k[0] = k; memcpy(an_P[0], k.p, sizeof k.p); an_phase = 1; an_prompt(); overlay_dirty = 1; an_gen++; return NULL; }
     if (e >= 0 && an_k[0].e == e) return NULL;   /* the same entity again: not taken (bVar9 = !(eptr2 == eptr1)) */

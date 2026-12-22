@@ -211,7 +211,11 @@ static int thd_longhand(Nci *N, Thd *t)
 {
     double *pass = VR(N->r, "thdpass$", 0);
     double zcur = 0.0, d19 = 0.0, d20 = 0.0, zfirst = 0.0;
-    V("thddepth$") = 0.0;
+    {   /* SetVarValue(var_thddepth_, 0.0, 1) (l.38038): k 1 = the PREVIOUS value (+0x18), skipped when +0x68 bit 0x8 (CPostMath::SetVarValue
+           @1800c17f0, mcpost_run.c); the current value stays (a G76 thread's pg76$ outputs it: mp.dll P4330, before 2026-12-19 ours P0) */
+        int vi_ = vi(N->r, "thddepth$");
+        if (vi_ >= 0 && vi_ < N->r->nvars && !(N->r->vars[vi_].f68 & 0x8)) N->r->vars[vi_].v[1] = 0.0;
+    }
     for (int run = 0; run < 2; run++) {           /* 0: positions only (the last z), 1: output */
         double zoff = run == 0 ? 0.0 : (t->zclr + t->z1) - zcur;
         for (int i = 1; i <= t->ncuts; i++) {

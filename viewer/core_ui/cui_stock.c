@@ -1179,7 +1179,7 @@ int st_pick_solid_at(float mx, float my) {
     for (int k = 0; k < 3; k++) d[k] = o2[k] - o[k];
     int best = -1; double bt = 1e300;
     for (int i = 0; i < F.nsolids; i++) {
-        if (F.solids[i].idn <= 0) continue;
+        if (F.solids[i].idn <= 0 || F.solids[i].blanked) continue;   /* a blanked solid is not drawn, so not picked (draw_ent's sel 0x100 rule) */
         const float *t; int nt = scene_part_solid_tris(i, &t);
         for (int k = 0; k < nt; k++) { double h; if (ray_tri(o, d, t + 18 * k, t + 18 * k + 6, t + 18 * k + 12, &h) && h < bt) { bt = h; best = i; } }
     }

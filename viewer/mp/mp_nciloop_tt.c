@@ -663,7 +663,15 @@ static int wrtt(Nci *N, int cmdvar)
             case 0x3f2: break;                           /* rd1010w (wire): NOT DECODED */
             case 0x3f3:
                 if (bvar4) { done = 1; break; }
-                rd1011(N, p);                            /* CPostNciPreProcess::rd1011 @1800cd070 */
+                {   /* CPostNciPreProcess::rd1011 @1800cd070: its post type is GetPosttypeToolOp(0, 1, scan 1, from 1016 1)
+                       (decomp/mcpost_nciread.c l.16358): from the NCI position on, the op type of the next 1016 (rd1016_tool_op
+                       @18010c6f0: "%lf %lf %d", the third field), none -> 0 - not the main loop's last 999 (a C-axis op of a lathe
+                       program is a mill op here: MPLFAN pcut_cctyp's cuttype); the rest as the main loop's rd1011 */
+                    int op = 0, keep = N->tool_op;
+                    for (int j = i + 1; j < N->nraw; j++) if (N->raw[j].g == 0x3f8) {
+                        double a, b; int t; if (sscanf(N->raw[j].prm, "%lf %lf %d", &a, &b, &t) == 3) op = t; break; }
+                    N->tool_op = op; rd1011(N, p); N->tool_op = keep;
+                }
                 if (pass != 0 && !BC(r, "pmiscreal$")) ok = 0;
                 break;
             case 0x3f4:

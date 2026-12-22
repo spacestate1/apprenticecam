@@ -27,6 +27,7 @@ extern "C" {
 #include <QCloseEvent>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -39,9 +40,50 @@ extern "C" {
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <cstdio>
+#include <cstring>
 
 static const char *NOT_SUPPORTED = "Not supported in apprenticeCAM (our Verify engine / window) - greyed";
 static const char *NOT_DECODED = "NOT DECODED - greyed";
+
+/* The position bar (ubvs GrayOutColorProgressBar -> ColorProgressBar, formats/simulator.md 3.2): the ColorIntervals of vf_bar side by
+   side, each as wide as its moves (Grid column Star = Maximum = its end - the previous end), framed grey 0.5 left / right; inside
+   (ColorProgressBar.OnValidateColorIntervalsProperty / UpdateBarValue) column 0 Star = the segment's value in its colour, column 1 =
+   the 2 px black marker (ShouldPlaceMarker), column 2 Star = the rest in the light shade. Segment value = ComputeSegmentValue =
+   max(0, min(Maximum, Maximum - TotalMaximum + Value)). */
+class SimColorBar : public QWidget {
+public:
+    explicit SimColorBar(QWidget *p) : QWidget(p) { setAttribute(Qt::WA_TransparentForMouseEvents); }
+    void set(const QVector<VfBarSeg> &s, int v) { seg_ = s; val_ = v; update(); }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        if (seg_.isEmpty()) return;
+        QPainter p(this);
+        QRectF r = QRectF(rect()).adjusted(4, 0, -4, 0);           /* BorderThickness 4,0,4,0 */
+        double tot = 0; int prev = 0;
+        for (const VfBarSeg &g : seg_) { tot += g.end - prev; prev = g.end; }
+        double x = r.left(); prev = 0;
+        for (int i = 0; i < seg_.size(); i++) {
+            const VfBarSeg &g = seg_[i];
+            int tmax = g.end, mx = g.end - prev; prev = g.end;
+            double w = tot > 0 ? r.width() * mx / tot : 0;
+            int sv = std::max(0, std::min(mx, mx - tmax + val_));
+            bool mark = (val_ == 0 && tmax == mx) || val_ == tmax || (sv != 0 && sv != mx);
+            QRectF in(x + 0.5, r.top(), std::max(0.0, w - 1.0), r.height());
+            double mw = mark ? 2.0 : 0.0, rest = std::max(0.0, in.width() - mw);
+            double a = mx > 0 ? rest * sv / mx : 0;
+            if (mx == 0) { a = 0; rest = 0; }
+            p.fillRect(QRectF(in.left(), in.top(), a, in.height()), QColor(g.fg[0], g.fg[1], g.fg[2]));
+            if (mark) p.fillRect(QRectF(in.left() + a, in.top(), mw, in.height()), Qt::black);
+            p.fillRect(QRectF(in.left() + a + mw, in.top(), rest - a, in.height()), QColor(g.bg[0], g.bg[1], g.bg[2]));
+            p.setPen(QPen(Qt::gray, 0.5));                             /* Border Gray, 0.5,0,0.5,0 */
+            p.drawLine(QPointF(x + 0.25, r.top()), QPointF(x + 0.25, r.bottom()));
+            p.drawLine(QPointF(x + w - 0.25, r.top()), QPointF(x + w - 0.25, r.bottom()));
+            x += w;
+        }
+    }
+private:
+    QVector<VfBarSeg> seg_; int val_ = 0;
+};
 
 static QIcon ubvsIcon(const QString &base, int sz) { return base.isEmpty() ? QIcon() : Icons::icon("#file:ubvs_" + base + ".png", sz, sz); }
 
@@ -53,7 +95,20 @@ SimViewport::SimViewport(ViewApi *main, QWidget *parent) : QWidget(parent), main
 template <class F> void SimViewport::sized(F f) {          /* the view size globals = this viewport while it handles input */
     int sw = view_w, sh = view_h; view_w = width(); view_h = height(); f(); view_w = sw; view_h = sh; update();
 }
-QImage SimViewport::grabView() { QImage im; qreal r = devicePixelRatioF(); main_->withGL([&] { im = renderSceneImage(width(), height(), r); }); return im; }
+/* ours (formats/simulator.md 6): the Simulator's own look on the shared scene, for one pass. Mastercam's Simulator draws in its
+   own viewport (ubvs MainWindow: only the camera goes to and from Mastercam, UpdateViewFromMcam / UpdateViewToMcam), so its
+   toggles and its stock never reach the main view: here its Toolpath / Wireframe / Axes boxes (vf_set) and the verify stock /
+   tool / workpiece, without the part's own bodies (scene_sim_pass, scene.c), hold only while F runs. */
+template <class F> static void simPass(F f) {
+    if (!vf_on) { f(); return; }
+    const int sv[3] = { show_tp, show_geom, show_axes };
+    show_tp = vf_set.toolpath_vis != 0; show_geom = vf_set.wire_vis != 0; show_axes = vf_set.axes_vis != 0;
+    vf_sync_tool();                                       /* its tool in the shared bp_tool_* globals; Backplot's back after (both may be open) */
+    scene_sim_pass = 1; f(); scene_sim_pass = 0;
+    if (bp_on) bp_sync_tool();
+    show_tp = sv[0]; show_geom = sv[1]; show_axes = sv[2];
+}
+QImage SimViewport::grabView() { QImage im; qreal r = devicePixelRatioF(); main_->withGL([&] { simPass([&] { im = renderSceneImage(width(), height(), r); }); }); return im; }
 void SimViewport::paintEvent(QPaintEvent *) {
     QPainter p(this);
     QImage im = grabView();
@@ -93,11 +148,23 @@ QAction *SimulatorWindow::checkAct(const QString &id, const QString &label, cons
     if (flag) { flags_.insert(id, flag); connect(a, &QAction::toggled, this, [this, flag](bool on) { if (filling_) return; *flag = on; vf_apply_visibility(); emit changed(); }); }
     return a;
 }
-QCheckBox *SimulatorWindow::check(SARibbonPanel *p, const QString &id, const QString &label, const QString &tip, int *flag, bool enabled) {
-    QCheckBox *c = new QCheckBox(label);
+/* a three-state ribbon box (mainwindow.baml IsThreeState="True", bound to a bool?: MainWindowViewModel.ConvertVisibility true = CV_SHOW,
+   null = CV_TRANSPARENT, false = CV_HIDE). A click cycles as WPF's ToggleButton.OnToggle: checked -> indeterminate -> unchecked ->
+   checked ("Click to cycle through three states: on, translucent, or off.") */
+namespace { class TriCheck : public QCheckBox {
+public:
+    explicit TriCheck(const QString &t) : QCheckBox(t) { setTristate(true); }
+protected:
+    void nextCheckState() override { setCheckState(checkState() == Qt::Checked ? Qt::PartiallyChecked : checkState() == Qt::PartiallyChecked ? Qt::Unchecked : Qt::Checked); }
+}; }
+static Qt::CheckState vis_state(int v) { return v == 2 ? Qt::PartiallyChecked : v ? Qt::Checked : Qt::Unchecked; }
+QCheckBox *SimulatorWindow::check(SARibbonPanel *p, const QString &id, const QString &label, const QString &tip, int *flag, bool enabled, bool three) {
+    QCheckBox *c = three ? new TriCheck(label) : new QCheckBox(label);
     c->setObjectName(id); c->setEnabled(enabled && flag);
     c->setToolTip(enabled && flag ? (tip.isEmpty() ? label : tip) : (tip.isEmpty() ? label : tip) + "\n" + (flag ? NOT_DECODED : NOT_SUPPORTED));
-    if (flag) { flags_.insert(id, flag); connect(c, &QCheckBox::toggled, this, [this, flag](bool on) { if (filling_) return; *flag = on; vf_apply_visibility(); emit changed(); }); }
+    if (flag && three) { flags_.insert(id, flag); connect(c, &QCheckBox::stateChanged, this, [this, flag](int s) { if (filling_) return;
+        *flag = s == Qt::PartiallyChecked ? 2 : s == Qt::Checked ? 1 : 0; vf_apply_visibility(); emit changed(); }); }
+    else if (flag) { flags_.insert(id, flag); connect(c, &QCheckBox::toggled, this, [this, flag](bool on) { if (filling_) return; *flag = on; vf_apply_visibility(); emit changed(); }); }
     checks_.insert(id, c);
     p->addSmallWidget(c);
     return c;
@@ -173,11 +240,16 @@ void SimulatorWindow::buildRibbon() {
     g->addLargeAction(act("ToolComponentsMenu", "Tool Components", "tool32", 32, "Tool Components (Holder / Shank / Shoulder / Cutting Length)", false));
     g->addSeparator();
     check(g, "ToolpathVisibility", "Toolpath", "", &vf_set.toolpath_vis, true);
-    check(g, "ToolVisibility", "Tool", "", &vf_set.tool_vis, true);
-    check(g, "WorkpieceVisibility", "Workpiece", "Workpiece (IsEnabled = IsWorkpieceSet: no workpiece is passed)", nullptr, false);
-    check(g, "StockVisibility", "Stock", "", &vf_set.stock_vis, true);
-    check(g, "InitialStockVisibility", "Initial Stock", "", nullptr, false);
-    check(g, "FixtureVisibility", "Fixtures", "", &vf_set.fixture_vis, true);   /* the lathe chucks, tailstock, steady rest (formats/simulator.md 14); a milling job has none here */
+    /* Tool / Workpiece / Stock / Initial Stock: three-state like Fixtures (IsThreeState, ScreenTipDescription texts of
+       UbvsResources.MainWindowXaml.resx); CV_TRANSPARENT draws at MillingToolAlpha / LatheToolAlpha, StockAlpha, InitialStockAlpha */
+    check(g, "ToolVisibility", "Tool", "Displays the tool during backplot or verification. Click to cycle through three states: on, translucent, or off.", &vf_set.tool_vis, true, true);
+    /* Workpiece: IsEnabled = IsWorkpieceSet (machsim's AddWorkpiece at the session's start, cui_verify.c vf_wp_build) - set in refresh() */
+    check(g, "WorkpieceVisibility", "Workpiece", "Displays the final part shape during backplot or verification. Click to cycle through three states: on, translucent, or off.",
+          &vf_set.workpiece_vis, true, true);
+    check(g, "StockVisibility", "Stock", "Displays the in-process stock. Click to cycle through three states: on, translucent, or off.", &vf_set.stock_vis, true, true);
+    check(g, "InitialStockVisibility", "Initial Stock", "Displays the stock before machining. Click to cycle through three states: on, translucent, or off.", &vf_set.initial_stock_vis, true, true);
+    check(g, "FixtureVisibility", "Fixtures", "Displays fixtures during backplot or verification. Click to cycle through three states: on, translucent, or off.",
+          &vf_set.fixture_vis, true, true);   /* the lathe chucks, tailstock, steady rest (formats/simulator.md 14) and the Backplot/Verify Options fixtures; three-state (FixtureVisAlpha) */
     check(g, "WireframeGeometryVisibility", "Wireframe", "", &vf_set.wire_vis, true);
     check(g, "GnomonVisibility", "Gnomon", "", nullptr, false);
     check(g, "CoordianteSystemVisibility", "Axes", "", &vf_set.axes_vis, true);
@@ -216,7 +288,7 @@ void SimulatorWindow::buildRibbon() {
         QAction *a = act(id, label, icon, sz, tip, true);
         connect(a, &QAction::triggered, this, [this, std] {
             int sw = view_w, sh = view_h; view_w = vp_->width(); view_h = vp_->height();
-            main_->withGL([std] { if (std) view_std(std); view_fit(0); });   /* ours: our view_std / view_fit on the shared camera */
+            main_->withGL([std] { simPass([std] { if (std) view_std(std); view_fit(0); }); });   /* ours: our view_std / view_fit on the shared camera (with the Simulator's toggles) */
             view_w = sw; view_h = sh; emit changed(); vp_->update(); });
         return a; };
     g->addLargeAction(viewBtn("ViewFitToScreenCommand", "Fit", "fit32", 32, "Fit", 0));
@@ -283,7 +355,10 @@ void SimulatorWindow::buildRibbon() {
     g = vt->addPanel("Quality");
     g->addLargeAction(act("VerifierZoomButton", "Accurate Zoom", "applyrefine32", 32, "", false));
     g->addLargeAction(act("ResetVerifierZoomButton", "Reset Zoom", "resetrefine32", 32, "", false));
-    g->addSmallAction(checkAct("ToggleShowEdgesCommand", "Show Edges", "showedges16", 16, "Show Edges", false, nullptr));
+    /* ToggleShowEdgesCommand: ShowEdges = !ShowEdges (VerifySettings.ShowEdges; CanApplyToggleShowEdges: a Verify / Backplot
+       simulation) -> RenderOptions ShowEdges at high mesh quality (SimStreamAbstractRenderer.UpdateRenderSettings): the ModuleWorks
+       field's edge lines (ours: only while the field is the stock, MW-8 Q1 a) */
+    g->addSmallAction(checkAct("ToggleShowEdgesCommand", "Show Edges", "showedges16", 16, "Show Edges\nHighlights the edges of the verification results.", true, &vf_set.show_edges));
     g->addSmallAction(checkAct("ToggleFastRenderingCommand", "Turbo Mode", "fastrender16", 16, "Turbo Mode", false, nullptr));
     g->addSmallAction(checkAct("ToggleTrueThreadingCommand", "True Thread", "truethread16", 16, "True Thread", false, nullptr));
     rb->showContextCategory(verifyCtx_);
@@ -312,12 +387,15 @@ void SimulatorWindow::buildWorkspace() {
     vp_ = new SimViewport(main_, ws);
     v->addWidget(vp_, 1);
     QWidget *row = new QWidget(ws); row->setFixedHeight(22);
-    row->setStyleSheet("background: #F7F7F7; border-top: 1px solid #CCC;");
-    QHBoxLayout *rh = new QHBoxLayout(row); rh->setContentsMargins(4, 0, 4, 0);
+    row->setObjectName("simrow"); row->setAttribute(Qt::WA_StyledBackground);
+    row->setStyleSheet("#simrow { background: #F7F7F7; border-top: 1px solid #CCC; }");
+    QGridLayout *rh = new QGridLayout(row); rh->setContentsMargins(0, 1, 0, 0); rh->setSpacing(0);
+    bar_ = new SimColorBar(row);                              /* GrayOutColorProgressBar ZIndex 1, the slider over it (ZIndex 2) */
+    rh->addWidget(bar_, 0, 0);
     pos_ = new QSlider(Qt::Horizontal, row);                  /* Slider Minimum 1, Maximum OverallToolpathLength, Value SliderValueOneBased */
     pos_->setMinimum(1); pos_->setTickPosition(QSlider::TicksBelow);
     connect(pos_, &QSlider::valueChanged, this, [this](int val) { if (filling_) return; main_->withGL([val] { vf_slider_set(val); vf_frame_still(); }); emit changed(); });
-    rh->addWidget(pos_);
+    rh->addWidget(pos_, 0, 0); pos_->raise();
     v->addWidget(row);
     QWidget *bar = new QWidget(ws);
     bar->setObjectName("simbar");
@@ -325,10 +403,16 @@ void SimulatorWindow::buildWorkspace() {
     QHBoxLayout *bh = new QHBoxLayout(bar); bh->setContentsMargins(5, 4, 5, 4);
     QWidget *left = new QWidget(bar), *mid = new QWidget(bar), *right = new QWidget(bar);
     QHBoxLayout *lh = new QHBoxLayout(left); lh->setContentsMargins(0, 0, 0, 0);
-    QLabel *pl = new QLabel("Precision: ", left); pl->setEnabled(false);
-    prec_ = new QSlider(Qt::Horizontal, left); prec_->setFixedWidth(100); prec_->setRange(0, 10); prec_->setEnabled(false);
-    prec_->setTickPosition(QSlider::TicksBelow); prec_->setTickInterval(1);
-    prec_->setToolTip(QString("Precision (VerifySettings PrecisionIndex): the ModuleWorks model precision\n") + NOT_SUPPORTED);
+    QLabel *pl = new QLabel("Precision: ", left);
+    prec_ = new QSlider(Qt::Horizontal, left); prec_->setFixedWidth(100); prec_->setRange(0, 10);   /* UBVS.LazySlider: WPF range 0..10, snap to tick */
+    prec_->setTickPosition(QSlider::TicksBelow); prec_->setTickInterval(1); prec_->setSingleStep(1); prec_->setPageStep(1);
+    prec_->setTracking(false);                                 /* LazyValue: the value is taken when the thumb is let go */
+    prec_->setToolTip("Precision (VerifySettings PrecisionIndex): the ModuleWorks model precision");
+    connect(prec_, &QSlider::valueChanged, this, [this](int val) {
+        if (filling_) return;
+        int ok = 0; main_->withGL([val, &ok] { ok = vf_precision_set(val); vf_frame_still(); });
+        if (!ok) { filling_ = true; prec_->setValue(vf_set.precision); filling_ = false; }
+        emit changed(); });
     lh->addWidget(pl); lh->addWidget(prec_); lh->addStretch(1);
     QHBoxLayout *mh = new QHBoxLayout(mid); mh->setContentsMargins(10, 0, 10, 0); mh->setSpacing(4); mh->addStretch(1);
     for (int k = 0; k < 8; k++) {                             /* GlassButton 32 x 32 (Play 48 x 48), Background #FF1D5BBA, 16 px images */
@@ -351,7 +435,7 @@ void SimulatorWindow::buildWorkspace() {
     gh->addWidget(speed_);
     bh->addWidget(left, 1); bh->addWidget(mid, 2); bh->addWidget(right, 1);
     v->addWidget(bar);
-    status_ = new QLabel(ws);                                  /* ours: the engine's status (removed volume, rapid warnings) */
+    status_ = new QLabel(ws);                                  /* ours: the engine's status (rapid warnings, collisions; no volume: MW-VOL) */
     status_->setContentsMargins(6, 2, 6, 2);
     status_->setToolTip("apprenticeCAM's Verify engine (ours)");
     v->addWidget(status_);
@@ -500,23 +584,40 @@ void SimulatorWindow::refresh() {
     pos_->setMaximum(vfnm > 1 ? vfnm : 1);                     /* TickFrequency = OverallToolpathLength * 0.1 */
     pos_->setTickInterval(vfnm / 10 > 0 ? vfnm / 10 : 1);
     pos_->setValue(vf_pos < 1 ? 1 : vf_pos);
+    { QVector<VfBarSeg> g(4096); int v = 0; g.resize(vf_bar(g.data(), g.size(), &v)); static_cast<SimColorBar *>(bar_)->set(g, v); }
     speed_->setValue(vf_set.speed);
     prec_->setValue(vf_set.precision);
     for (int k = 0; k < 8; k++) {
         if (VF_BTNS[k].id == 1) vcr_[k]->setIcon(ubvsIcon(vf_run ? "ubvsstop16" : "ubvsplay16", 16));   /* the Play image: UBVSPlay16 / UBVSStop16 */
         if (VF_BTNS[k].id == 9) vcr_[k]->setChecked(vf_set.loop != 0);
     }
+    if (QCheckBox *c = checks_.value("WorkpieceVisibility")) c->setEnabled(vf_workpiece_set() != 0);   /* IsWorkpieceSet */
     for (auto it = flags_.begin(); it != flags_.end(); ++it) {
         if (QAction *a = acts_.value(it.key())) a->setChecked(*it.value() != 0);
-        if (QCheckBox *c = checks_.value(it.key())) c->setChecked(*it.value() != 0);
+        if (QCheckBox *c = checks_.value(it.key())) { if (c->isTristate()) c->setCheckState(vis_state(*it.value())); else c->setChecked(*it.value() != 0); }
     }
+    /* the PropertyGrid's categories (mainwindow.baml twMoveInfo: Category "Move Info" for Move ID .. Tool Tip Position, "Toolpath Info"
+       for Feed Length .. Total Time, "Verbose" for Coolant .. Spindle Speed; MainWindowXaml.resx MoveListToolWindow*PropertyItem_Category):
+       a bold header row before each group (ours: a table row; Actipro's category look / expander NOT DECODED). Header rows hold
+       Qt::UserRole 1 and are left out of the dump. */
     char rows[VF_MI_N][2][128]; int n = vf_moveinfo(rows);
-    grid_->setRowCount(n);
-    for (int i = 0; i < n; i++) {
+    static const struct { const char *first, *cat; } CATS[] = { { "Move ID", "Move Info" }, { "Feed Length", "Toolpath Info" }, { "Coolant", "Verbose" } };
+    int nh = 0; for (int i = 0; i < n; i++) for (const auto &c : CATS) if (!strcmp(rows[i][0], c.first)) nh++;
+    grid_->setRowCount(n + nh);
+    for (int i = 0, r = 0; i < n; i++, r++) {
+        for (const auto &cat : CATS) if (!strcmp(rows[i][0], cat.first)) {
+            QTableWidgetItem *h = grid_->item(r, 0);
+            if (!h) { h = new QTableWidgetItem; grid_->setItem(r, 0, h); }
+            h->setText(cat.cat); h->setData(Qt::UserRole, 1); QFont f = h->font(); f.setBold(true); h->setFont(f);
+            if (grid_->columnSpan(r, 0) != 2) grid_->setSpan(r, 0, 1, 2);
+            r++;
+        }
+        if (grid_->columnSpan(r, 0) != 1) grid_->setSpan(r, 0, 1, 1);
         for (int c = 0; c < 2; c++) {
-            QTableWidgetItem *it = grid_->item(i, c);
-            if (!it) { it = new QTableWidgetItem; grid_->setItem(i, c, it); }
-            it->setText(QString::fromUtf8(rows[i][c]));
+            QTableWidgetItem *it = grid_->item(r, c);
+            if (!it) { it = new QTableWidgetItem; grid_->setItem(r, c, it); }
+            it->setText(QString::fromUtf8(rows[i][c])); it->setData(Qt::UserRole, 0);
+            QFont f = it->font(); f.setBold(false); it->setFont(f);
         }
     }
     if (cmp_) {                                                  /* ShowStockCompareToolWindow: shown and brought to the front */
@@ -573,10 +674,11 @@ void SimulatorWindow::dump() const {
     if (!warn_->isHidden()) printf("    simulator warning shown: %s\n", warn_->text().replace('\n', " | ").toUtf8().constData());
     QStringList on, off;
     for (auto it = acts_.begin(); it != acts_.end(); ++it) (it.value()->isEnabled() ? on : off) << it.key() + (it.value()->isCheckable() ? (it.value()->isChecked() ? "[x]" : "[ ]") : "");
-    for (auto it = checks_.begin(); it != checks_.end(); ++it) (it.value()->isEnabled() ? on : off) << it.key() + (it.value()->isChecked() ? "[x]" : "[ ]");
+    for (auto it = checks_.begin(); it != checks_.end(); ++it) (it.value()->isEnabled() ? on : off) << it.key() + (it.value()->checkState() == Qt::PartiallyChecked ? "[~]" : it.value()->isChecked() ? "[x]" : "[ ]");
     on.sort(); off.sort();
     printf("    simulator live: %s\n    simulator greyed: %s\n", on.join(' ').toUtf8().constData(), off.join(' ').toUtf8().constData());
-    for (int i = 0; i < grid_->rowCount(); i++) printf("    simulator move list %s = %s\n", grid_->item(i, 0)->text().toUtf8().constData(), grid_->item(i, 1)->text().toUtf8().constData());
+    for (int i = 0; i < grid_->rowCount(); i++) if (grid_->item(i, 0)->data(Qt::UserRole).toInt() != 1)   /* not the category rows */
+        printf("    simulator move list %s = %s\n", grid_->item(i, 0)->text().toUtf8().constData(), grid_->item(i, 1)->text().toUtf8().constData());
     if (cmp_ && !cmp_->isHidden()) {
         QStringList it; for (int i = 0; i < csrc_->count(); i++) it << csrc_->itemText(i);
         printf("    simulator compare: stock to leave %g, refresh %s, items [%s] current %d\n", cstl_->value(), crefresh_->isEnabled() ? "enabled" : "disabled", it.join(" | ").toUtf8().constData(), csrc_->currentIndex());
@@ -584,15 +686,22 @@ void SimulatorWindow::dump() const {
                cgrid_->item(r, 1)->text().toUtf8().constData(), cgrid_->item(r, 2)->text().toUtf8().constData());
     }
 }
+void SimulatorWindow::dumpCategories() {                   /* tests (simcats): the Move List's category rows and what follows each */
+    refresh();
+    for (int i = 0; i < grid_->rowCount(); i++) if (grid_->item(i, 0)->data(Qt::UserRole).toInt() == 1)
+        printf("    simulator move list category %s (row %d, first %s)\n", grid_->item(i, 0)->text().toUtf8().constData(), i,
+               i + 1 < grid_->rowCount() ? grid_->item(i + 1, 0)->text().toUtf8().constData() : "-");
+}
 bool SimulatorWindow::testSet(const QString &id, const QString &v) {
     refresh();                                                /* the controls show vf_* first (no frame between script steps) */
-    if (QCheckBox *c = checks_.value(id)) { if (!c->isEnabled()) return false; c->setChecked(v.toInt() != 0); return true; }
+    if (QCheckBox *c = checks_.value(id)) { if (!c->isEnabled()) return false; if (c->isTristate()) c->setCheckState(vis_state(v.toInt())); else c->setChecked(v.toInt() != 0); return true; }
     if (QAction *a = acts_.value(id)) {
         if (!a->isEnabled()) return false;
         if (a->isCheckable() && !v.isEmpty()) a->setChecked(v.toInt() != 0); else a->trigger();
         return true;
     }
     if (id == "speed") { speed_->setValue(v.toInt()); return true; }
+    if (id == "precision") { prec_->setValue(v.toInt()); return true; }
     if (cmp_) {                                                  /* the Compare tool window's controls by their object names */
         if (QToolButton *b = cmp_->findChild<QToolButton *>(id)) { if (!b->isEnabled()) return false;
             if (b->isCheckable() && !v.isEmpty()) b->setChecked(v.toInt() != 0); else b->click(); return true; }

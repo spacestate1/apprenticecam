@@ -149,6 +149,17 @@ int level_mgr_set_main(const char *txt) {
     mcam_level_set(&F, n, 1); F.lvl_dirty = 1;
     return 1;
 }
+/* the Level Manager's double-click on a row's Number cell: LevelListCtl::OnNMDblclk FUN_180248f50 (decomp/level_picker d3.txt 1871-1910)
+   posts the "OnDoubleClick" message for subitem 0 (other subitems start the in-place edit, not ported); CSelLevel FUN_1804763b0 ->
+   FUN_180479c20 (d3.txt 1268-1300, manager mode af313 = 0): Number = the row's level, Name / Level set = its cells, SetMainLevel(n),
+   the row's Visible cell drawn checked (FUN_180249e00(row, 1, 1): r9d = 1, mastercam.dll 180479d28) - the list mark only, the level's
+   own visibility is not written; FUN_180474f60 = the "only main visible" restore (check box not ported, off: nothing to restore);
+   UpdateData(FALSE). Returns 1 when the main level changed */
+int level_mgr_dblclick(int level) {
+    if (level <= 0) return 0;
+    int was = geo_level; geo_level = level;
+    return was != level;
+}
 /* the Level Manager's Name edit: EN_UPDATE (FUN_180477b20 d2.txt 599-705, each keystroke of a modified edit) and Enter / kill focus
    (FUN_180476bb0 d2.txt 851-897): the level of the Number edit renamed to the trimmed text, its level set kept as "~~~" + set */
 void level_mgr_rename(int level, const char *txt) {
@@ -255,7 +266,7 @@ const BsCtl AZ_6494[] = {
    OK / Esc commit (one undo step), Cancel / X restore the original; Previous / Next commit and step through the list
    with wrap (hidden, with Propagate, for one entity - the dialog then moves up by 0x20 DLU); Propagate gives the
    other listed entities the dialog's level (and its colour when that changed). AutoCursor: pick a new point position
-   (5342). Here the entity is rewritten as a new record (mod_del + new) and the view number is the Top view's.
+   (5342). Here the entity is rewritten as a new record that keeps the id and the users (mod_pair, az_rewrite) and the view number is the Top view's.
    Color button: the Colors picker (sel_color_dialog, color_dialog). Level button: the Levels picker (sel_level_dialog).
    NOT DONE (greyed): Style / Width combos (line style and width are not modelled), arc resize AutoCursor (FUN_1800734d0),
    Flip view, Help, dialog position. */
@@ -331,11 +342,22 @@ static int az_new(const Ent *e) {
         return mcam_new_arc_view(&F, e->vw, m, cv, e->r, e->a0, e->sw, e->level, e->color); }
     return mcam_new_ent(&F, e->type, e->a, e->b, e->c, e->r, e->a0, e->sw, e->level, e->color);
 }
-static int az_rewrite(Ent ne) {                             /* rewrite the current entity (mod transaction) */
-    mod_del(az_ent);
+/* rewrite the current entity (mod transaction): Mastercam's Apply rewrites the same record (FUN_180083000 -> FUN_180082f30 rewrite_ent(ent, 0),
+   decomp/analyze/first.c l.653-667; the arc's slot 116 edits the working ent, arc.c) and OK adds list_op_check_ent + mc_op_test_and_modify_entity
+   (first.c l.283-290): the entity keeps its eptr / id, so the ops' chains and points and the solid ops' chains (op +0xb0 eptrs) still name it and
+   their regeneration reads the new geometry. Ours: a new record that takes the id and the users (mod_pair, as replace_ent's port in cui_geo.c
+   replace_keep); a second Apply on that record moves the pair on (mod_repair). rewrite_ent marks no op: the ops / solids using it are marked at OK
+   (az_mark_users), Cancel marks nothing (ent_mark_hold) */
+static int az_rewrite(Ent ne) {
+    int cur = az_ent, fresh = mod_from >= 0 && cur >= mod_from;   /* already rewritten in this edit */
+    ent_mark_hold = 1;
+    if (fresh) { ent_off(cur); if (ent_sel && cur < ent_sel_n && ent_sel[cur]) { ent_sel[cur] = 0; nselected--; } }
+    else mod_del(cur);
     int k = az_new(&ne);
-    if (k < 0) return 0;
+    if (k < 0) { ent_mark_hold = 0; return 0; }
     F.ents[k].pt_style = ne.pt_style;
+    if (fresh) mod_repair(cur, k); else mod_pair(cur, k);
+    ent_mark_hold = 0;
     az_ent = az_list[az_i] = k; az_changed = 1; doc_dirty = 1; scene_reupload(); overlay_dirty = 1;
     return 1;
 }
@@ -402,6 +424,8 @@ static void az_begin_ent(void) {                            /* open the dialog f
     if (F.ents[az_ent].type != E_SURF) mod_begin();      /* a surface: its record edits go through the surface transaction (cui_surf.c) */
     az_fill(); az_open_new = 1;
 }
+/* OK with a change (FUN_1800825a0, decomp/analyze/first.c l.283-290): rewrite_ent, then for a non-solid list_op_check_ent + mc_op_test_and_modify_entity */
+static void az_mark_users(void) { if (az_ent >= 0 && az_ent != az_orig_ent && F.ents[az_ent].type != E_SURF) ent_users_mark(az_ent); }
 void az_close(int commit) {                                 /* OK / Esc (1), Cancel / X (0) */
     if (az_i < 0) return;
     if (az_sol >= 0) {   /* Cancel: the values at open back (the solid dialog changes no geometry; no undo step here - NOT PORTED) */
@@ -413,17 +437,20 @@ void az_close(int commit) {                                 /* OK / Esc (1), Can
         scene_surfs_update(0); overlay_dirty = 1;
         if (mod_from >= 0 && commit) mod_end();
     }
-    else if (commit) mod_end();
+    else if (commit) { az_mark_users(); mod_end(); }
     else {                                                  /* restore: drop the rewrites, switch the originals back on */
+        ent_mark_hold = 1;                                  /* Cancel marks nothing (first.c l.204-279, no list_op_check_ent) */
+        mod_unpair();                                       /* the chains / points go back to the original (first.c l.204-279: the ORIGINAL rewritten) */
         for (int i = mod_from; i >= 0 && i < F.nents; i++) ent_off(i);
         for (int k = 0; k < mod_rec.nd; k++) ent_on(mod_rec.dents[k], mod_rec.dtypes[k]);
+        ent_mark_hold = 0;
         urec_free(&mod_rec); mod_from = -1; memset(&mod_rec, 0, sizeof mod_rec);
         scene_reupload(); overlay_dirty = 1;
     }
     az_i = -1; az_ent = -1; az_pick = 0; cam_msg[0] = 0;
 }
 void az_step(int dir) {                                     /* Previous / Next: commit, then the next list entry with wrap */
-    if (az_ent >= 0 && F.ents[az_ent].type == E_SURF) srf_tx_commit(); else mod_end();
+    if (az_ent >= 0 && F.ents[az_ent].type == E_SURF) srf_tx_commit(); else { az_mark_users(); mod_end(); }
     az_i = (az_i + dir + az_n) % az_n;
     az_begin_ent();
 }

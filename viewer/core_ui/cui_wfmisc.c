@@ -811,7 +811,7 @@ void wm_let_gpset(const char *k, double x, const char *sv) {
     else if (!strcmp(k, "text") && sv) snprintf(let.text, sizeof let.text, "%s", sv);
 }
 void wm_let_panel(const CuiPanelOps *ops, void *u) {
-    if (ops->exp(u, "Font")) { int ix = let.mode - 1, ix0 = ix; ops->combo(u, let_fonts, 15, &ix, 0); if (ix != ix0) let.mode = ix + 1;
+    if (ops->exp(u, "Font")) { int ix = let.mode - 1, ix0 = ix; ops->combo(u, let_fonts, 15, &ix, 0); if (ix != ix0) { let.mode = ix + 1; if ((ix == 14) != (ix0 == 14)) geo_panel_layout++; }   /* FUZZ-F16: the TrueType note row below comes / goes: the panel is rebuilt */
         if (ops->text) ops->text(u, "Font folder", "letfolder", let.folder, (int)sizeof let.folder, let.mode == 5);
         ops->toggle(u, "TrueType(R) ...", 1, -1);            /* 3726: NOT PORTED (decision N9-21) */
         if (let.mode == 15) ops->label(u, "TrueType: NOT PORTED (decision N9-21)"); ops->end(u); }

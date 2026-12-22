@@ -1955,7 +1955,8 @@ int ltg_make(const LtgIn *in, LtgTool *o) {
     }
     memcpy(ins->m + 8, t->m + 0xb0, 0x1f0);              /* INSERTCLASS::InfoPtr 0x1801501a0: 3 * 0x80 + 0x70 bytes */
     memcpy(hld->m + 8, t->m + 0x320, 0x150);             /* HOLDERCLASS::InfoPtr 0x180150190: 2 * 0x80 + 0x50 bytes */
-    if (I(ins, 0x58) < 0) { ERR(t, "lathe tool: insert shape index < 0 (INSERTCLASS::Shape 0x18015c8c0 reads before the string) NOT DECODED"); goto done; }
+    /* INSERTCLASS::Shape 0x18015c8c0 returns 'T' / 'D' for insert types 1 / 4 before it reads the index: only the other types read the name at it */
+    if (I(ins, 0x58) < 0 && ins_type(ins) != 1 && ins_type(ins) != 4) { ERR(t, "lathe tool: insert shape index %d < 0, insert type %d (INSERTCLASS::Shape 0x18015c8c0 reads before the string) NOT DECODED", I(ins, 0x58), ins_type(ins)); goto done; }
     if (B(t, 0x6d2) == 6) { ERR(t, "lathe tool: this+0x6d2 = 6 (MakeGeo: CUSTOMLTOOLCLASS::SetOrient branch) NOT PORTED"); goto done; }
     {
         char hs = h_shape(hld), is = ins_shape(ins);
@@ -1998,6 +1999,8 @@ int ltg_make(const LtgIn *in, LtgTool *o) {
     if (!lt_make_ents(t)) goto done;
     if (I(t, 0xa64) != 0 || fabs(lt_turret_angle(t) - 0.0) < fabs(in->tol)) lt_position_geo(t);
     if (t->bad) goto done;
+    memcpy(o->cls, t->m + 8, 0xa48); memcpy(o->cls + 0xa8, ins->m + 8, 0x1f0); memcpy(o->cls + 0x318, hld->m + 8, 0x150);
+    o->hld_trim = B(hld, 0x71c); o->have_cls = 1;
     o->nraw = I(t, 0xb60);
     o->raw = malloc(((size_t)o->nraw + 1) * sizeof(LbEnt));
     if (o->raw) memcpy(o->raw, t->b08, (size_t)o->nraw * sizeof(LbEnt));

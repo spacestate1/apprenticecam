@@ -1036,6 +1036,226 @@ Corner-type ButtonTabControl images (tooltips from [<View>Xaml.CornerButton*_Too
 
 `CornerTypeList` enum: 0 None, 1 Chamfer, 2 Corner Radius, 3 Full Radius, 4 Roundover (DB/…Resources/CornerTypeList.cs; texts in DatabaseEnumStrings `CornerTypeList_*`).
 
+### 2.5a Define Tool Geometry: the GAF frame, the groups and the preview (decoded 2026-12-21, branch threadmill-ui4-twiz)
+
+Sources besides 2.5's: `UX/…` = `~/mastercam-re/dotnet/uxsharedresources/…` (ilspycmd of uxsharedresources.dll; its WPF resources
+read with tools/dotnet_resources.py, bamls with tools/baml_dump.py), `GAFI/…` = `~/mastercam-re/dotnet/gafcontrol.interop/…`,
+`MBM/…` = `~/mastercam-re/dotnet/machinebuilder.models/…`, `IOP/…` = `~/mastercam-re/dotnet/toolmanager.interop/…`,
+`IPR/…` = `~/mastercam-re/dotnet/toolmanager.interprocess/…` (all decompiled 2026-12-21 except the last two).
+
+**Toolbar** (tooldefinepageview.baml `GAFToolbarBorder`: Background #F7F7F7, bottom border #999, height 30; a StackPanel of Actipro
+Ribbon Buttons, `VariantSize="Small"`, `Margin="4"`, then the right-aligned «Scalable» CheckBox, Margin 0,0,5,0):
+
+| # | Control (Name) | Icon key → file (UX icons/icons.toolmanager.baml) | Tooltip [WizardStrings] | Command / CanExecute | Ours |
+|---|---|---|---|---|---|
+| 0 | CustomLayer | ImageLinkProfileFromLevel16 → LinkProfileFromLevel16.png | «Import and link to custom geometry from a level.» [ToolWizardGAFToolbar_Level_ToolTip] | CustomLevelClick → OnCustomLayerClick → ImportCustomProfile(LoadCustomToolProfileFromLayerIntoTool); CanSelectCustomLevelClick = IsMastercamAvailable && CanWizardFinish (GeometryPageViewModel) | greyed, NOT DECODED (RetrieveCustomProfileFromLevel: Mastercam's own chaining of the level into the callback buffer) |
+| 1 | SaveToLevel | ImageLinkProfileToLevel16 → LinkProfileToLevel16.png | «Save profile geometry to a level and link to that level.» [ToolWizardGAFToolbar_Save_To_Level_ToolTip] | SaveToLevelClick → OnSaveToLayerClick → ExportToolProfileToLayer; CanSaveToLevelClick = IsMastercamAvailable && CanWizardFinish | ported (TMUI-5, 2.5b) |
+| 2 | CustomFile | ImageLinkProfileFromFile16 → LinkProfileFromFile16.png | «Import and link to custom geometry from a file.» [ToolWizardGAFToolbar_File_ToolTip] | CustomFileClick → OnCustomFileClick → ImportCustomProfile(LoadCustomToolProfileFromFileIntoTool); CanSelectCustomFileClick = CanWizardFinish | ported for .dxf (TMUI-5, 2.5b); other files NOT DECODED |
+| 3 | BreakLink | ImageProfileLinkBreak16 → Link-Break16.png | «Break the link to the custom tool profile source.» [ToolWizardGAFToolBar_BreakLink_ToolTip] | BreakProfileLinkCommand: CanBreakProfileLink = CanWizardFinish && IsCustom && CustomDisplayType ∈ {1, 2}; BreakCustomProfileLink: warning BreakToolProfileLink (2.10) → CustomDisplayType 3, ToolFileName "", CustomLevel 0, ModelIsDirty | ported (tool's TlLib display_type; ToolFileName / CustomLevel are not kept by this program's tool) |
+| 4 | DropCustomProfile | ImageRemoveProfile16 → RemoveProfile16.png | «Reset profile geometry.» [ToolWizardGAFToolbar_Reset_ToolTip] | DropCustomProfileClick: CanDropProfile = !IsReadOnly && IsCustom && (MCToolType ≠ 0 or TlProfileDatas.Count ≠ 0); OnDropProfileClick: TlProfileDatas.Clear(), IsCustom false, CustomLevel 0, CustomDisplayType 0, ToolFileName "", ResetError, ModelIsDirty | ported (TlLib nprof / is_custom / display_type) |
+| 5 | SplitButton_1 | ImageRenderMastercamTool16 → rendered-view-buttonMC16.png | «Render Mastercam Tool» [ToolWizardGAFToolbar_RenderMastercamTool_Text] | RenderMastercamToolCommand; menu: «Render Mastercam Tool» (same command), «Render Imported Tool» (ImageRenderImportedTool16 → rendered-view-buttonIMP16.png, RenderImportedToolCommand). CanRender* = TlProfileDatas.Count ≠ 0 or IsCustom. OnRender*: GeneralOptions.RenderImportedToolInWizard false / true (only when it changes), ApplicationOptionsUpdatedEvent, UpdateGraphicsWindow | ported (session global; Mastercam keeps it in the Tool Manager options) |
+| 6 | CheckBox_1 «Scalable» [ToolWizardGAFToolbar_Scalable_Label] | – | – | IsChecked ⇄ EntitySelected.IsScalable; IsEnabled = DropCustomProfile.IsEnabled | ported (TlLib is_scalable) |
+
+In MCfSW (Mastercam for SOLIDWORKS) the level buttons become sketch buttons (DataTriggers on IsMCfSW); not applicable here.
+`IsMastercamAvailable` = `ApplicationCallback != null && !IsMcfSwAvailable` (IOP/Services/MastercamProfileLoaderBase.cs): true in
+Mastercam. The wizard here is never read-only, so CanWizardFinish is true.
+
+**Import from file (decode; the .dxf branch ported in TMUI-5, 2.5b).** `LoadCustomToolProfileFromFileIntoTool(tool, prompt)` (IOP/Services/MastercamToolProfileLoader.cs =
+IPR/CustomToolProfileLoader.cs): inside Mastercam the file is picked by the native callback `IMastercamCallback.RetrieveCustomProfileFile(
+GeometryFile, hwnd)`; empty / missing → nothing. A `.dxf` → (after `prompt()`, the ImportingProfileOverwritingToolParametricData
+warning of 2.10 when editing) `RetrieveProfileFromDxf`: `ProfileBuilder.BuildCustomDxfToolProfile(file, install folder,
+MCDXFToToolProfile.dll, isMetric, ref bbox values)` (native), `UpdateToolData(file, maintainLink false)` → IsCustom, ToolFileName =
+GeometryFile = file, CustomDisplayType 3 (stored), and with the prompt's yes `UpdateValuesFromBoundingBox(2 · max X rounded to 4 / 3
+places, …)`. Any other file → `prompt()`, `RetrieveCustomProfileFromFile(file)` (native: reads the file's geometry into the
+callback's segment buffer; a result > 0 = InvalidToolCode thrown), `StoreProfile`: the buffer's segments (`RetrieveProfileThroughCallback`)
+→ `StoreProfileInItem` (`ProfileModifier.ChainAndOrderProfile`, `ValidateQuadrant`, else InvalidToolCode 50
+«Problem with custom geometry file or data. Check for gaps, overlaps, or blanked/hidden entities.») → `ReplaceSegments`;
+CustomDisplayType 1 (linked) when the extension contains "mcx" or "mcam", else 3; the model data file
+(`RetrieveTransmitFilePath`) into `ModelData`; with the prompt's yes `UpdateValuesFromBoundingBox(2 · max X, max Y)`. Without
+Mastercam (stand-alone Tool Manager) `SelectFilepath` offers the filters DXF, STEP, Mastercam (and SOLIDWORKS in MCfSW)
+(FileImportExportStrings «DXF File» / «STEP File» / «Mastercam File»). Then ToolWizardPageViewModel.ImportCustomProfile resets
+the view state and sets ModelIsDirty. NOT PORTED: the native readers, and this program's tool record has no TlProfileData rows
+(a stored profile is only counted, TlLib.nprof). Import from level / Save to level need the same native callbacks
+(RetrieveLevelData + SelectMastercamLayerService.SelectLevel, RetrieveCustomProfileFromLevel, ExportProfileToLevel): NOT PORTED.
+
+**Groups (UX/themes/advancedexpander.baml, UX/UXSharedResources/AdvancedExpander.cs).** `AdvancedExpander` = Border #999999 1 px,
+Margin 0,0,0,4, holding an Expander (style GroupBoxExpander: header row 24 px, background #F1F1F1, the HeaderText (a CheckBox
+instead when HasCheckBox), the toggle on the right (3 px from the edge): a 17 px circle filled #F0F0F0 → #E5E5E5, stroke #A6A6A6
+(hover #D6E6F2 → #C8DCEB / #1E95ED, pressed #98BEDA → #ADCCE3 / #0068B4) with a 2 px black chevron, Path M1,1.5 L4.5,5 L8,1.5
+collapsed and M1,5 L4.5,1.5 L8,5 expanded (XamlPathDataSerializer data decoded); body #F1F1F1). Its content: BasicContent
+(Margin 4, always shown when expanded) and an inner Expander `AdvancedContentExpander` (style AdvancedExpander: background
+#DEDEDE, top border #CCCCCC, a 16 px bar with the same chevron, hover #CCCCCC / pressed #B7B7B7, ToolTip «Show More Options» /
+«Hide» [AdvancedExpanderXaml]) holding AdvancedContent; the whole inner part is collapsed when AdvancedContent is null.
+IsExpanded defaults: the group true (AdvancedExpander static ctor), the inner Expander false (not set). Thread mill:
+threadmillview.baml «Overall dimensions» and noncuttinggeometryview.baml «Non-cutting geometry» have **BasicContent only** (no
+AdvancedContent: every row basic, no inner bar). Views with AdvancedContent: boring, chamfer mill, dove mill, feed mill, reamer,
+slot mill, tap (toolwiz.c rows marked BA), and toolpropertiesview. Ours (viewer-qt toolwiz.cpp): every Define page group so; the
+expanded state per group kept while the view is loaded (type / tool), reset when it is loaded again.
+
+**Rows (thread mill).** threadmillview Grid_1 (130 / * / 150): «Thread form:» + the 150 px ComboBox (tooltip «Set the thread form
+of the threads on the tool.»); Grid_2 (200 / * / 80, row gaps 4): ThreadPer, CuttingDiameter, OverallLength, CuttingLength.
+ThreadMillView.DefineToolPageOnLoaded focuses CuttingDiameter (also BarrelMill, Boring, ChamferMill, Counterbore, CounterSink,
+CustomDXF, DoveMill, Endmill, EngraveMill, Facemill, FeedMill, LollipopMill, RadiusMill, Reamer, SlotMill, TaperMill views).
+
+**Shank styles (noncuttinggeometryview.baml ButtonTabControl_1; toolmanager.shared controls/buttontabcontrol.baml).** A TabControl
+whose items are RadioButtons in ToggleButton style in a one-row UniformGrid, a 4 px row, then the selected tab's content. Headers
+= Images 16 × 16: StraightShank16.png «Straight Shank», TaperedShank16.png «Tapered Shank» (IsEnabled TaperedShankPossible),
+ReducedShank16.png «Reduced Neck Shank» (ReducedNeckPossible) [NonCuttingGeometryViewXaml.NonCutGeomButton*_ToolTip]. The
+tapered tab (Grid_5: 200 / * / 60 / Auto) has 60 px boxes and LinkedFields.png (20 × 34, RowSpan 3) right of them.
+
+**Icons.** The pack: tools/extract_icons.py `uxshared_icons` puts uxsharedresources.dll's `icons/bitmaps.toolmanager/*.png` (WPF
+g.resources) into the pack as `uxshared_<file>.png`. No pack: ours, drawn in viewer-qt/src/toolwiz.cpp (twIconGaf / twIconShank /
+twIconLinked) - the same idea, never Mastercam's bitmaps.
+
+**Preview (GAFControl3DView).** Decoded chain: ToolWizardPageViewModel.UpdateGraphicsWindow → ToolProfileGenerator.GenerateWithOutline
+(DB/ProfileUtilities/ToolProfileGenerator.cs): no TlProfileDatas and not IsCustom → `Generate`: CheckToolValidity, the parametric
+profile (ProfileBuilder.BuildParametricToolProfile = tlcore TlProfileBuilderParametric: ours viewer/toolprofile.c tp_build; for the
+thread mill makeThreadMill: teeth of the thread form up to the cutting length, so the threaded part follows Cutting length), then
+`FillProfile`: TrimProfileToYValue at y = CuttingDepth (lower part = CuttingSegments) and at y = ShoulderLength (ShoulderSegments,
+the rest NonCuttingSegments); custom type 0 also AddGaugeCylinder. Else LoadCustomToolProfile (empty / bad quadrant →
+InvalidToolCode CustomToolProblemWithFileOrData), IsScalable → ScaleProfile to OverallDiameter / 2, TrimOrExtendProfile to OAL; the
+rendered one is the custom profile when RenderImportedToolInWizard, the other drawn as the outline (ToolGaugeRevolution, Opacity
+0.5). Then AddDimensionLines, SetProfileSource (the caption texts of 2.5) and the model to View3D. Rendering (GAFI/GAFControl.Interop/
+MachineGAFManager.cs AddProfileTool / AddProfileMillTool): units inch / mm by MetricDisplay, `SetDisplayScaleUnits(true)` (the scale
+bar), the dimension (SetDimensionLineValues(x1, y1, x2, y2, offset, length, GrLeaderMode)), angle / radius dimensions, the gauge
+revolution, then the three parts as revolutions (`AddProfileRevolution(…, π / 32)`) in MastercamConfigReader colours: cutting
+config 5064 «Mill - Tool cutting color?» (default palette 55), shoulder 5063 (103), shank 5062 (156); imported cutting 5065 (3).
+MastercamConfigReader (GAFI/-Module-.cs l.5361-5990): the startup config file (registry StartUp\UserCfg, else
+UserDir\CONFIG\mcamxm.config or mcamx.config by Startup-Units); background 5007 (gradient start) → 5009 (end) when 5041 is 1..3
+(GrGradientStyle {0, 0, 1, 2}[5041]), defaults UtColor(0.4, 0.4, 0.5 / 0.8, 0.8, 0.9); palette overrides 5500-5755 into Wd_colors.
+The user's mcamxm.config: 5007 111, 5009 15, 5041 1, 5062 156, 5063 103, 5064 55, 5065 3. Camera: ToolDefinePageView.OnPageLoadedEvent
+CameraView "Isometric" then "Top", FitSpacing 15; PersistViewState keeps the camera after the first redraw.
+
+**Dimension line.** `WizardEditBoxBehavior.DimensionType` of the focused box (per view baml) → `VisibleDimensionLine` →
+AddDimensionLines (TW/ViewModels.ToolPages/ToolWizardPageViewModel.cs), YStartPosition 0, num2 = FindMaxRadius of all parts. The
+thread mill page's boxes:
+
+| Box (Name / Uid) | DimensionType | Call (MBM/ToolProfile.cs) |
+|---|---|---|
+| ThreadPer | ThreadPitch (30) | AddLengthDimension(num2, 0, ThreadPitch, 10, 20, 0) (TlToolThreading only) |
+| CuttingDiameter | CuttingDiameter (2) | AddDiameterDimension(0, D, leaderBelow true, 10, 20, 0): (−D/2, 0) → (D/2, 0) |
+| OverallLength | OverallLength (7) | AddLengthDimension(num2, 0, OAL, 10, 20, 0): (num2, 0) → (num2, OAL) |
+| CuttingLength | CuttingLength (1) | AddLengthDimension(num2, 0, CuttingDepth, 10, 20, 0) |
+| ShoulderLength | ShoulderLength (6) | AddLengthDimension(num2, 0, ShoulderLength, 10, 20, 0) |
+| ShoulderDiameter | ShoulderDiameter (20) | AddDiameterDimension(SL − (SL − D)/2 (literal), Dsh, false, 0, 0, 2) |
+| ShankDiameter | ShankDiameter (4) | AddDiameterDimension(OAL, Da, false, 10, 20, 0): (Da/2, OAL) → (−Da/2, OAL) |
+| ChamferAngle (taper angle) | ShoulderTaper (5) | when (Da − Dsh)/2 ≥ 5e-5 and TL ≥ 5e-5: AddUpwardAngleDimension(Dsh/2, SL, Da/2, 90 − atan(((Da − Dsh)/2) / TL), false, −10, −20) |
+| ChamferLength (taper length), neck length | ShoulderTaperLength (21) | AddLengthDimension(num2, SL, TL, 10, 20, 0) |
+| neck diameter | NeckDiameter (31) | AddDiameterDimension(SL + TL/2, Dn, false, 0, 0, 2) |
+
+AddLengthDimension / AddDiameterDimension skip a distance ≤ 5e-5; AddUpwardAngleDimension: CX = startR, CY = h − startR·tan(a),
+ends (startR, h + tan(a)(endR − startR)) / (endR, same), Clockwise, GR_LEADER_OUT. GrLeaderMode: 0 auto, 1 in, 2 out
+(MBM/DimensionAngle.cs LeaderModes). FindMaxRadius: lines max(X0, X1); arcs: start normalized into (−2π, 2π], X0 + R when start
+and end straddle 0, else X0 + R·cos of both ends (literal).
+
+**Ours (viewer-qt/src/toolwiz.cpp GafView; core viewer/core_ui/cui_toolwiz.c tw_gaf_*, viewer/toolwiz.c tw_dim_*).** Ported as
+above; **approximated** (the drawing is native gafcontrol.dll, not decoded): a QPainter side view of the revolution - each profile
+band a trapezoid with a horizontal gradient from one light (upper left front: Lambert + a specular term), the background gradient
+drawn bottom (start) to top (end) (GrGradientStyle's meaning NOT DECODED), the fit = the whole tool with 15 px margins + 24 px room for a
+dimension, on every redraw (Mastercam keeps its camera after the first fit), the dimension's arrows / leaders (auto: arrows inside when the line is
+longer than 24 px, else outside), the angle dimension's arc. **Not drawn**: the
+glow. The scale bar, the backdrop and custom profiles (rendered / outline): TMUI-5, 2.5b. Custom tools: IsCustom with no profile
+rows → the decoded error text. The box → DimensionType map covers
+the non-cutting geometry view (types 10, 11, 18, 19, 23, 24, 25), the CuttingDiameter / OverallLength / CuttingLength boxes of
+types 10, 11, 19, 23, 24, 25, 7, 16, 14 and the own ShankDiameter / ShoulderLength boxes of 7, 16, 14 (viewer/toolwiz.c
+tw_dim_type, from the bamls' WizardEditBoxBehavior.DimensionType); other boxes (code-behind
+DimensionEditboxGotFocus and the remaining DimensionTypes) draw no dimension (NOT DONE).
+
+### 2.5b TMUI-5: scale bar, backdrop, RenderImportedToolInWizard, custom tool profiles (branch threadmill-ui5-twiz, 2026-12-21)
+
+**Scale bar** (viewer-qt/src/toolwiz.cpp `gafScaleBar`, core `tw_gaf_scale_text` / `tw_gaf_scale_black` in cui_toolwiz.c).
+MachineGAFManager.AddProfileTool → `GAFControlWindow::SetDisplayScaleUnits(true)` 0x180018f40 (GrIBeam::SetUnits from the model's
+length type); the GrIBeam(8) is made by `GAFControlWindow::InitGraphics` 0x180007c80 and drawn by `CncGaf::GrIBeam` (its Tessellate
+body is cut short in decomp/gafgr_ibeam.c, so the geometry is taken from the TMUI-5 brief): h = 8, s = 1, the right end at
+(W - 23, H - 23), 96 px long to the left, a 24 px vertical tick at each end, solid width-1 lines; the number L / (pixels per model unit)
+as "%.4lf in" / "%.3lf mm" (gafres 218 / 223) centred just above the bar, «Inch» / «Metric» (217 / 222) just below it by the tool's
+units; redrawn on every paint. Font Tahoma bold -8: ours a pixel size of 8 (the -8 LOGFONT height taken as the character height:
+assumed). Colour: `CalculateForegroundColor` 0x180019060 (via SetupScaleUnitsColor 0x180018fd0): the background's second colour when
+it differs from the first, else the first; int(0.3 R + 0.59 G + 0.11 B) > 0xa0 → black, else white.
+
+**Backdrop.** `SetBackdropPosition` 0x18000de90: `Load((pos == 1) + 0x8c)` = GAFControlRes.dll PNG 140 (141 for position 1), drawn
+by `GrOGLPipe::Draw(GrBitmap*)` 0x10e8c8d0 with placement 6 (tiling): cols = ceil(W / w); rows = H / w as an integer (the tile
+WIDTH: kept), + 1 when h · rows < H; x0 = W/2 - w·cols/2, y0 = H/2 - h·rows/2; scale 1; glBlendFunc with 0x302 (SRC_ALPHA); behind the
+tool. tools/extract_icons.py stores PNG 140 / 141 as `gafcontrolres_PNG_<id>.png`; the preview draws "#file:gafcontrolres_PNG_140.png"
+when the icon pack has it. Without it (the default icons): ours, a 216 × 207 tile of a faint diagonal «apprenticeCAM» (white,
+alpha 51) - never Mastercam's bitmap or name. `twdlg:gaf` prints `twpreview scale ppu .. "num" "units" black|white backdrop
+pack|ours COLSxROWS`.
+
+**RenderImportedToolInWizard.** Mastercam: DB/Options/GeneralOptions.cs:130 (default true, :105), kept in Default.options, loaded
+once by MastercamExtensionsInterop.InitializeInterop (:152 → :262-268) and saved only by FinalizeInterop (:167 → :286-291). Ours:
+the config file `toolmanager.options` (line `GeneralOptions.RenderImportedToolInWizard=true|false`), `tw_options_load` at start
+(viewer-qt/src/main.cpp) and `tw_options_save` at exit (atexit). Tests: show:twoptsave / show:twoptload.
+
+**Storage of the profile rows.** TlLib (viewer/mcam_load.h): `prof` = an immutable heap block of at most TL_PROF_MAX = 128 TlProfSeg, shared by every copy of the Tool and replaced only by `tl_prof_set` (never freed: an inline array made McamFile ~3 MB and overflowed its stack copies), each {type 2 line / 4 arc, color, x0,
+y0, x1, y1, r, a0, sw} as the TlProfileData columns (line: x0..y1; arc: x0, y0 = centre, radius, start, sweep - ConvertToExtensions
+ProfileSegments), `prof_over` (more rows than kept: not drawn, not written), `geom_level` (TlTool +0x14c), `prof_edit` (ours: the
+wizard changed the data).
+- .tooldb (viewer/toollib.c): read with the tool's rows by Segment; written only when prof_edit: TlTool IsCustom / CustomDisplayType,
+  TlToolMill IsScalable / ToolFileName, TlAssemblyItem GeometryFile, the item's TlProfileData rows replaced (Segment = index, the
+  unused columns NULL). delete_tool still leaves the rows (as before).
+- Part tool archive (viewer/part_tools.c): reader - TlAssemblyItem v6/7/9 4th CString = GeometryFile, TlTool v13/15/17 IsCustom +0x148
+  / GeometryLevel +0x14c / DisplayType +0x150 (and the X8 form), TlToolMill v10/12 IsScalable +0x86b, the embedded TlProfile's
+  segments (line / arc levels, segment colour +0x48). Writer - `apply_edit` sets those items and replaces the stored profile's
+  segment list (new TlProfileLineSegment / TlProfileArcSegment objects: arc start +0x70, sweep +0x78, r +0x68, centre +0x58 / +0x60,
+  the v1 writer 0x180003a8a); `part_tools_add` builds a library tool's rows (PTN_PROFILE now only for prof_over).
+- Project file (viewer/core_ui/cui_doc.c): ours, a `TOOLPROF custom display level scalable edit over n g=<hex path> type,color,x0,y0,
+  x1,y1,r,a0,sw ...` line after the tool's TOOL / TOOLLIB lines.
+
+**Profile operations** (viewer/toolprofile.c `tpc_*`, tlcore tl_all.c): SortProfile 0x18000a1cd (l.32933; tolerance FUN_18012fe30
+from the TlProfile +0x68 = 1e-6), SwapSegments / Reverse, ValidateProfileQuadrant 0x18000f7b8 (l.54985; line l.10086, arc l.34704),
+OrientProfile 0x18000a196 (l.32809), SplitAtYValue l.4669 / SplitAtXValue l.5182 with SplitSegmentAt*ValueIntoProfiles, the
+Crossing90 / 270 / 180 / 360 arc splits (SplitArcAtAngle l.52038), DoTrimAt{Y,X}Value (line l.3219 / l.47710, arc l.29531),
+AddSegmentToProfile l.17109, AddHorizontalConnectors l.14065 (the top one), TrimToYValue l.5856, TrimToXValue l.56159,
+ExtendToYValue l.7197, GetHeight (l.8534 / l.27654), TrimOrExtendToYValue l.44257 (export FUN_180134f80 sorts first), Scale l.25473.
+NOT DECODED and taken as the code around them implies (marked in the source): the two TrimAt bools of a split, the arc split angle
+(an XMM argument), ExtendToYValue's PointsEqualTol first argument and its else-branch start point; left out: the bottom connector
+of AddHorizontalConnectors (its y and AddToBottomOfProfile's insertion test are lost). Arc roots: ours by bisection (Mastercam's
+GetYValueIntersectionAngles is closed form; the same angle to rounding).
+
+**Preview.** ToolProfileGenerator.GenerateWithOutline / LoadCustomToolProfile (ToolProfileGenerator.cs:58-72): rows empty or
+ValidateQuadrant false → code 50 (the error panel); IsScalable → ScaleProfile(D / 2) (TlProfileScale); TrimOrExtendProfile(OAL);
+the parametric tool is checked (CheckToolValidity) and built too. RenderImportedToolInWizard on: the custom profile rendered (its
+cutting part in the imported colour, config 5065) and the parametric one as the outline; off: the other way round. The outline
+(ToolGaugeRevolution, Opacity 0.5) is ours: its silhouette at half opacity (the gauge drawing is native, NOT DECODED). The fit
+covers both.
+
+**Import from a .dxf** (core `tw_import_file` → `do_import`, cui_toolwiz.c). MastercamToolProfileLoader.LoadCustomToolProfileFrom
+FileIntoTool (:162-210): empty / missing / no extension → nothing; `.dxf` → PromptOverwriteParametricValues (ToolWizardPageViewModel
+:724-731: creating → yes; editing → the ImportingProfileOverwritingToolParametricData warning of 2.10, «Do not show ...» → yes; No →
+no dimension update, the import still runs) → RetrieveProfileFromDxf (:89-105). The native part, RetrieveDXFToolProfile FUN_18013e860
+(l.247256) and its lambda FUN_18013c580 (l.245699): MCDXFToToolProfile.dll's DXFFileToToolProfile / ...AndSort are NOT DECODED;
+ours reads the file with dxf_read and takes the ENTITIES LINE / ARC records on layers CUT and NOCUT (the brief's names: the two
+literals are lost in the decompile; the DLL's entity filter and its isMetric scaling NOT DECODED), OrientProfile(all, its max x),
+the CUT (A) / NOCUT (B) entities oriented together by their combined max x (TMUI-6 correction), dia = 2 maxX(A), len = max(maxY(A), maxY(B)), cut = maxY(A); then
+SortProfile (false → 50), TrimToXValue(0, false), ValidateProfileQuadrant (false → 50). UpdateToolData(maintainLink false):
+StoreProfileInItem (:68-82: ChainAndOrderProfile = TlProfileSort, then empty / invalid → 50), IsCustom, ToolFileName =
+GeometryFile = the path, CustomDisplayType 3. With the prompt's yes UpdateValuesFromBoundingBox(Round(2 · max X of the rows),
+Round(len), Round(dia), Round(cut)) with Math.Round (to even) to 3 places metric / 4 inch → TlToolViewModel.DoUpdateValuesFromBounding
+Box (:1051-1070: OD = SD = AD = ND = d, OAL = L, CuttingDepth = Round(L / 3, 5 metric / 6 inch) = ShoulderLength, shank straight,
+taper 0; the endmill override TlToolEndmillViewModel.cs:284-302: flat → no corner, bull → r = Round(OD / 4), ball → full radius
+OD / 2), then OD = cutDiameter, CuttingDepth = ShoulderLength = cutLength. Code 50 → ShowErrorMessage (the error panel; ResetError
+clears it). The file dialog (RetrieveCustomProfileFile) is ours: .dxf only, its native filter / title NOT DECODED. Other extensions
+(RetrieveCustomProfileFromFile: STEP / Mastercam) NOT DECODED: nothing happens.
+
+**Save to level** (core `tw_save_level`; Qt `openLevelDialog`). OnSaveToLayerClick (ToolWizardPageViewModel :780-799) →
+ExportProfileToLayer (MastercamToolProfileLoader.cs:140-160): GetProfileFromTool (:70-82: custom with no rows → none → true, nothing;
+not custom → the parametric profile; else the rows); SelectLevel (SelectMastercamLayerService / SelectLevelViewModel, canAdd):
+«Select Level», columns «Number» / «Level Name» / «# Entities» (RetrieveLevelData, MastercamCallback.cs:238), «Level number:» /
+«Level name:» with their tooltips, OK / Cancel / Help (75010; ours greyed); the first row selected; a typed number that is no level
+adds a row with an editable empty name, else the closest level; Cancel → level 0 → false, no message. ExportProfileToLevel
+(:401-437): a missing level → setLevel(n, 0, 1) + setName(the typed name); SaveProfileToEntDB (:649-780): lines skipped when
+|p2 - p1| < tol, arcs: start restricted to [0, 2π), sweep clamped to [-2π, 2π], skipped when |sw| · r < tol or r < 0; store_ent with the
+row's colour, the level, main attributes style 1 / width 1 (ours mcam_new_ent; one undo step). False → «Exporting tool profile
+failed.» (ApplicationStrings.ExportToolProfileFailure_Message, error icon); true → UpdateToolData(maintainLink true): IsCustom,
+CustomLevel = n, CustomDisplayType 2. The BAML layout of SelectLevelDlg is NOT DECODED (ours a list over the two fields).
+
+**Not done here:** Import from a level (greyed, NOT DECODED), STEP / Mastercam file import, the TlProfileData colours of a sorted
+profile (stored rows get colour 0 after a sort: TpSeg has no colour), the .tooldb rows left by delete_tool.
+
+Tests (tools/tests/tool_scenes.txt; fixtures tools/tests/fixtures/toolprof/*.dxf, ours): w_gaf_scale, w_gaf_opts, w_dxf_new,
+w_dxf_edit, w_save_level, w_dxf_lib. Steps: show:twfile:PATH, show:twimpwarn:[d]Y|n, show:twlevel:N,NAME (0 = Cancel),
+show:twlevels, show:twprofdump.
+
 ### 2.6 Per-tool-type Define page fields
 
 Columns: **Label** (resx text; the resx class is the view's `…ViewXaml`), **Box Name**, **Binding**, **Dim** (DimensionType shown on focus). Every value box uses `ToolEditBoxConverter` unless noted. Each per-view section cites its baml file.
@@ -1955,3 +2175,29 @@ contact your Mastercam Reseller for assistance.» [ConnectionTimeOut], «Failed 
 «Invalid Required Reamer Tool Properties», «Invalid Required Threading Tool Properties»; bad-tool entry format
 `DatabaseErrorStrings.ErrorLoadingTool + ": " + ProfileErrorMessage + "; " + DatabaseErrorStrings.ToolNumber + "=" + n + " DB(" + name + ")"`
 (ToolDatabase.cs `UpdateBadToolList`).
+
+### 2.5c TMUI-6: profile import from a level / a file, save to level, the DXF DLL (decoded 2026-12-22, branch threadmill-ui6)
+Spec with all addresses: the decode notes of this branch (mccore core_imp*, MCDXFToToolProfile.dll imported read-only into Ghidra, not saved).
+- **Save to level** (ported): LevelData::setLevel(n, visible, create) 0x180246ba0 (decomp/levels/mastercam_leveldata.c l.146-210) - setLevel(n, 0, 1)
+  = created hidden, appended, not active; an existing level only gets its visibility (ExportProfileToLevel calls it only when !levelExists(n));
+  setName 0x180246f10 cuts to 300 characters, no change flag (cui_toolwiz.c tw_save_level).
+- **Import from level** (not ported): the Select Level dialog in import mode (Cancel / level 0: nothing), the overwrite prompt,
+  RetrieveCustomProfileFromLevel; native ImportFromLayer(level, 1.0) (mccore 0x180b5b420) -> FUN_180b5e6e0: the database's lines / arcs on that
+  level with line style 1 (ent +0x18; get_raw_ent mask 6 NOT DECODED), lines (x, y) + colour, arcs mapped to Top (map_arc_to_parallel_view) then
+  centre / radius / start / sweep / colour, in database order; none -> 51. Then for every source: a line on the Y axis -> 65, sort failure -> 50,
+  TrimToXValue(0), quadrant failure -> 50; the tool IsCustom, CustomLevel n, CustomDisplayType 2; yes to the prompt -> dimensions from 2 max x / max y.
+- **File dialog** GetImportFile 0x180b5acf0: title mccoreres 990 "Select file to import from:", filters 9921-9926 (DXF, STEP, Mastercam, "All
+  Supported Files (*.*)" = *.dxf;*.stp;*.step;*.mcam;*.mcx;*.mcx-* selected); starts at the tool's geometry file. By extension: .step / .stp STEP;
+  .mcam / .mcx-9 .. .mcx-5 / .mcx Mastercam; .level levels; else 99 "Unknown database error.".
+- **Mastercam file** (FUN_180b60fb0, not ported, portable): read (not merged), every solid-style line / arc on all levels as above; an educational
+  file in an industrial seat -> 50; CustomDisplayType 1.
+- **STEP** (0x180b5fc00, not ported): merged into the part, all but solids deleted (none -> 50), a Parasolid transmit file saved as the tool's
+  model data, CreateSilhouetteBoundaryGeometryMS (tol 0.005 in / 0.127 mm), splines converted, moved to the lowest point. Quirk: the transmit
+  path is never cleared by a level import (MastercamCallback.cs) - a later level import in the session reads that model data again.
+- **DXF** (MCDXFToToolProfile.dll, Teigha): layer names "CUT" / "NOCUT" by _stricmp (0x1800298a1 / 0x1800298c6; tlcore FUN_18013c580 upper-cases
+  and compares, .rdata 0x1801f31ec / 0x1801f31f0); invisible entities skipped; LINE, ARC, CIRCLE (0..2pi), LWPOLYLINE / 2D POLYLINE (bulge arcs),
+  3D POLYLINE (lines), INSERT / MINSERT (transformed), POINT; ELLIPSE / SPLINE NOT DECODED. Units by the drawing's measurement (inferred
+  $MEASUREMENT: the Teigha DLL is not in the extraction): inch drawing in a metric tool x25.4, metric in inch / 25.4. Tolerances inch / metric
+  0.001 / 0.01, 0.2 / 5.0, 0.0001 / 0.002. Codes: 51 no entities, 53 NOCUT missing, 52 CUT missing, 54 the same layer, 55 not closed, 63 more than
+  one boundary (texts 50-65, 99 in the spec). Each layer chained into closed boundaries, joined by mcce.dll MCCECalcPockUnion - NOT DECODED
+  (with ~7 chaining / cleanup / ordering helpers): ours (cui_toolwiz.c dxf_profile) keeps taking the CUT / NOCUT entities directly, every failure 50.

@@ -41,6 +41,15 @@ extern int scene_force_mesh;   /* draw the solid mesh even in Wireframe display 
 extern int solid_ntri, solid_faces, solid_meshed, solids_ok; extern double solid_scale; extern char solid_msg[160];
 extern int sel; extern long sim; extern int playing; extern float sim_speed;
 extern int bp_tool_on, bp_tool_num; extern double bp_tool_pos[3];
+/* ours (formats/simulator.md 6): the Simulator window shares this scene. scene_sim_pass = its viewport's image is being drawn
+   (simwin.cpp SimViewport::grabView): the verify stock mesh and its edge lines are drawn then only. scene_tool_sim = the bp_tool_*
+   globals hold the Simulator's tool (set by cui_verify.c vf_sync_tool, cleared by cui_backplot.c bp_sync_tool): drawn in its pass
+   only, Backplot's in the main view only. scene_drawn[0] main view / [1] Simulator: what the last draw_scene of that view drew
+   (SCENE_DRAWN_*; SOLID = solid_mode, -1 = the part's bodies not drawn; GEOM = wireframe polylines drawn, dashed ones
+   included; DASH = baked dash vertices drawn; tests) */
+extern int scene_sim_pass, scene_tool_sim;
+enum { SCENE_DRAWN_VF_TRIS, SCENE_DRAWN_VF_LINES, SCENE_DRAWN_TOOL, SCENE_DRAWN_TOOLPATHS, SCENE_DRAWN_WIRE, SCENE_DRAWN_AXES, SCENE_DRAWN_SOLID, SCENE_DRAWN_GEOM, SCENE_DRAWN_DASH, SCENE_DRAWN_N };
+extern int scene_drawn[2][SCENE_DRAWN_N];
 extern double bp_tool_m[9];   /* the tool's axes in the world (rows; the last = tip -> spindle): identity for Backplot, Verify's tool plane (ours) */
 extern Tool bp_tool_op;   /* the op's own tool data when the part has no such tool (dia 0 = none) */
 /* Backplot tool look (formats/backplot.md 13.4): display flag 7 tool / 8 holder; shaded = lit, blended, two culling
@@ -111,6 +120,7 @@ void scene_meshes_changed(void);                        /* a mesh was added / de
 void scene_surf_wire_build(void);                      /* (re)build the surfaces' wireframe for the current view if needed */
 int scene_surf_skipped(void);                          /* surfaces not drawn (kinds other than NURBS) */
 int scene_part_solid_tris(int i, const float **tri);   /* F.solids[i]'s triangles (count; 18 floats each) */
+int scene_part_tri_blanked(int t);                     /* triangle t of scene_part_tris belongs to a blanked solid */
 int scene_part_face_tris(int i, int f, const float **tri);   /* solid-mesh: its face F as shaded (count, -1 = no such face range) */
 int scene_part_face_count(int i);
 void scene_take_stock_mesh(float *v, int n, const float rgba[4]);   /* the shaded stock model (x y z nx ny nz, n vertices; the buffer becomes the scene's) */
@@ -134,6 +144,10 @@ void scene_set_dash(const float *v, int n);
 void scene_take_dash(float *v, int n);
 extern int scene_gl_skipped;                                  /* a GL upload was skipped for lack of memory (ours) */                        /* the same, the buffer becomes the scene's (no copy) */                   /* dashed line-style geometry (x y z r g b, GL_LINES), depth-tested */
 void scene_set_verify(const float *v, int n, const float rgb[3], double z0, double z1);   /* the verify stock mesh (x y z nx ny nz); n = 0 hides */
+int scene_verify_translucent(int i, int *first, float *alpha);   /* translucent range I of the verify mesh: its vertex count (0: none; tests) */
+void scene_set_verify_line_width(float w);         /* their glLineWidth (RenderingSettings LineWidthScale, 1) */
+void scene_set_verify_lines(const float *v, int n);   /* the verify stock mesh's edge lines (ShowEdges: x y z r g b, 2 per line); n = 0 hides */
+void scene_set_verify_alpha(int first, int n, float alpha);   /* after scene_set_verify: vertices FIRST..+N drawn translucent at ALPHA (blended, after the opaque ones; ascending ranges, at most 4) */
 int scene_to_screen(int w, int h, double x, double y, double z, float *sx, float *sy);
 int view_std_matrix(int n, double m[9]);
 unsigned scene_view_serial(int w, int h);                  /* changes whenever the projection of a w x h view changes (ours) */                   /* standard view n (1 Top .. 8) rows: x, y, z axes */

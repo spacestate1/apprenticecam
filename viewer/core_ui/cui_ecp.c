@@ -13,6 +13,7 @@
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,8 +33,17 @@ const char *const ECP_FTC_S[2] = { "Force tool change = On", "Force tool change 
 const char *const ECP_BATCH_S[2] = { "To batch", "No batch" };                                           /* 3784, 3785 */
 const char *const ECP_DIR_S[2] = { "CW", "CCW" };                                                        /* 3804, 3806 */
 
-void ecp_real_str(char *b, size_t n, double v) {      /* make_mcreal_str: "%.6f", trailing zeros cut to one */
-    snprintf(b, n, "%.6f", v);
+void ecp_real_str(char *b, size_t n, double v) { mcreal_text(b, n, v, 6); }   /* make_mcreal_str: "%.6f", trailing zeros cut to one */
+/* An MCReal edit's text (TMUI-3): DDX_ProcessEditReal (mccore 0x1804dbd20, decomp/opaudit_mccore_pages.c l.1750) shows
+   make_mcreal_str(value (x 57.29577951308233 for an angle MCReal +0xd84), places, +0xd88, +0xd9c). places = MCReal +0xd94
+   when > 0 (else prec_tol(-1) + +0xd96): MCReal::MCReal(void) 0x18050f570 writes 6 there (8-byte store: +0xd96 = 0), the
+   virtual MCReal::Init(value, min, max, short places) 0x18050faa0 the given places (-1 -> 6), MCReal::SetPrecision
+   0x180510820 1..16 (decompiles: scratchpad Ghidra dump of mccore, 2026-12-21); +0xd88 (sign) 0 and +0xd9c (cut zeros) 1
+   from both ctors. make_mcreal_str (mccore 0x1804dd8d0, decomp/analyze/realan.c l.650): |v| >= 1e38 -> "$$$$$$$$$$$$$$$",
+   else sprintf "%.*f" (the '+' forms only for sign mode 1 / 2), then trailing '0's cut while the character before is not '.'. */
+void mcreal_text(char *b, size_t n, double v, int places) {
+    if (fabs(v) >= 1e+38) { snprintf(b, n, "$$$$$$$$$$$$$$$"); return; }
+    snprintf(b, n, "%.*f", places, v);
     size_t l = strlen(b);
     while (l > 1 && b[l - 1] == '0' && b[l - 2] != '.') b[--l] = 0;
 }

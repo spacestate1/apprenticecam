@@ -636,6 +636,8 @@ FeatPack *feats_commit(ExFeat *fs, int nf, Body *before, int nbefore, Body *tmp,
     q->b[0] = before; q->nb[0] = nbefore; q->nf[0] = nfeats < 4096 ? nfeats : 4096; q->fb[0] = malloc(sizeof(int) * (q->nf[0] + 1)); memcpy(q->fb[0], feat_body, sizeof(int) * q->nf[0]);
     for (int i = 0; i < nf; i++) { feat_push(&fs[i]); if (nfeats - 1 < 4096) { feat_body[nfeats - 1] = fbody ? fbody[i] : -1; feat_fail[nfeats - 1] = feat_stop[nfeats - 1] = feat_mark[nfeats - 1] = 0; } }
     bodies_free(&sbodies, &nsbodies); sbodies = tmp; nsbodies = nt;
+    for (int i = 0; i < nf && fbody; i++) if (fbody[i] >= 0 && fbody[i] < nbefore && fbody[i] < nt) dirty_after_new_sld_op(1, fbody[i]);   /* an op on a body
+                                                                    that was there: FUN_180267170's toolpath regeneration (cui_dirty.c) */
     q->nb[1] = nt; q->b[1] = malloc(sizeof(Body) * (nt ? nt : 1)); for (int i = 0; i < nt; i++) q->b[1][i] = body_copy(&tmp[i]);
     q->nf[1] = nfeats < 4096 ? nfeats : 4096; q->fb[1] = malloc(sizeof(int) * (q->nf[1] + 1)); memcpy(q->fb[1], feat_body, sizeof(int) * q->nf[1]);
     k->n = nf; k->f = fs; k->snap = q;

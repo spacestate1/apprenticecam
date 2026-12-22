@@ -25138,9 +25138,17 @@ static char *g15(char *b, size_t n, double v) { snprintf(b, n, "%.15g", v); retu
    param_5 = footer) / ReadOpInfoLoop @180124640: one call for the header, then numerics then strings, one per loop
    pass; when both lists are empty the do-while still makes one call with the header's code and string left in
    prmcode$ / sparameter$; the footer after the loop even when rd_exit$ stopped it. */
+static MpPrmListCb g_lcb;              /* mp_prm_list_op: deliver hands the list over instead of walking it */
 static int deliver(PList *l, int hdr, int hcode, const char *hstr, int ftr, double fval, MpPrmCb cb, void *ctx) {
     char b[64]; int code = hcode; const char *sp = hstr ? hstr : "";
     qsort(l->num, l->nn, sizeof *l->num, cmp_num); qsort(l->str, l->ns, sizeof *l->str, cmp_str);
+    if (g_lcb) {
+        g_lcb(ctx, 'H', hcode, sp);
+        for (int i = 0; i < l->nn; i++) { snprintf(b, sizeof b, "%.17g", l->num[i].v); g_lcb(ctx, 'N', l->num[i].code, b); }
+        for (int i = 0; i < l->ns; i++) g_lcb(ctx, 'S', l->str[i].code, l->str[i].s);
+        snprintf(b, sizeof b, "%.17g", fval); g_lcb(ctx, 'F', 19999, b);
+        return 1;
+    }
     if (hdr && cb(ctx, hcode, sp) < 0) return 0;
     int i = 0, j = 0, stop = 0;
     char *last = strdup(sp);
@@ -25182,6 +25190,30 @@ int mp_prm_group(const McamFile *f, MpPrmCb cb, void *ctx) {
     return r;
 }
 
+int mp_prm_raw(const McamFile *f, int which, const unsigned char **p, unsigned *n) {
+    load(f);
+    const Rec *r = which == -1 ? &C.mach : which == -2 ? &C.ctl : which == -3 ? &C.grp : which >= 0 && which < 12 ? &C.pg[which] : NULL;
+    if (!r || !r->p) return 0;
+    *p = r->p; *n = r->n; return 1;
+}
+
+/* the lists of mp_prm_md(0) / mp_prm_cd / mp_prm_group (same rows, same headers / footers) for the oracle */
+int mp_prm_list(const McamFile *f, int which, MpPrmListCb cb, void *ctx) {
+    load(f);
+    PList l = { 0 }; char name[0x105] = "", b[64]; int hc = 0;
+    if (which == 0) { if (!C.mach.p) return 0; rows(&l, MCH_ROWS, sizeof MCH_ROWS / sizeof *MCH_ROWS, NULL); hc = 19960; snprintf(name, sizeof name, "MACHINE"); }
+    else if (which == 1) { if (!C.ctl.p) return 0; rows(&l, CTL_ROWS, sizeof CTL_ROWS / sizeof *CTL_ROWS, NULL); if (C.grp.p) { cstrf(&C.grp, 4, name, sizeof name); hc = 19990; } }
+    else if (which == 2) { if (!C.grp.p) return 0; rows(&l, GRP_ROWS, sizeof GRP_ROWS / sizeof *GRP_ROWS, NULL); cstrf(&C.grp, 4, name, sizeof name); hc = 19970; }
+    else return 0;
+    qsort(l.num, l.nn, sizeof *l.num, cmp_num); qsort(l.str, l.ns, sizeof *l.str, cmp_str);
+    cb(ctx, 'H', hc, name);
+    for (int i = 0; i < l.nn; i++) { snprintf(b, sizeof b, "%.17g", l.num[i].v); cb(ctx, 'N', l.num[i].code, b); }
+    for (int i = 0; i < l.ns; i++) cb(ctx, 'S', l.str[i].code, l.str[i].s);
+    cb(ctx, 'F', 19999, "0");
+    pl_free(&l);
+    return 1;
+}
+
 int mp_prm_md(const McamFile *f, int ent, MpPrmCb cb, void *ctx) {
     load(f);
     if (!C.mach.p) return 0;              /* GetMachineObjectParam NULL -> CallMDInfoLoopBase message 0x2331 (0x200) */
@@ -25194,6 +25226,14 @@ int mp_prm_md(const McamFile *f, int ent, MpPrmCb cb, void *ctx) {
     return r;
 }
 
+static int no_cb(void *ctx, int code, const char *s) { (void)ctx; (void)code; (void)s; return 0; }
+int mp_prm_list_op(const McamFile *f, int op_index, MpPrmListCb cb, void *ctx) {
+    if (op_index < 0 || op_index >= f->nops || !f->ops[op_index].raw) return 0;
+    char b[32]; snprintf(b, sizeof b, "%d", f->ops[op_index].id);
+    cb(ctx, 'U', f->ops[op_index].id, b);
+    g_lcb = cb; int r = mp_prm_op(f, op_index, no_cb, ctx); g_lcb = NULL;
+    return r;
+}
 int mp_prm_op(const McamFile *f, int op_index, MpPrmCb cb, void *ctx) {
     if (op_index < 0 || op_index >= f->nops || !f->ops[op_index].raw) return 0;   /* ReadOpInfo: OpByID failed -> 0x2331 */
     const Op *o = &f->ops[op_index];
@@ -25356,8 +25396,7 @@ static void md_build(const McamFile *f) {
         /* IsValidForCutting @180014c20 */
         a->valid = 0;
         if (a->part >= 0 && a->tool >= 0) {
-            if (M.type == 5 || M.type == 2) a->valid = -1;  /* wire branch (LinearAxis WCSAxis / MachineAxis test) and the
-                                                             lathe op 0x3d (op_is_multiax jump table) - NOT DECODED */
+            if (M.type == 5) a->valid = -1;                 /* wire branch (LinearAxis WCSAxis / MachineAxis test) - NOT DECODED */
             else {
                 /* FindListComponentsByType(i = 0..2, 4) and, for Type 1 / 3, (i, 5); list 2 is empty (see above);
                    AxesTo_machine_axis_data @180066990: linear WCSAxis (UParams +0 @1800a9c60) 1/7 -> [1], 2/8 -> [2],
@@ -25377,6 +25416,13 @@ static void md_build(const McamFile *f) {
                    op - 28 > 0x7e), op_is_caxis(1) = 0 (@1800c5c90: op - 50 <= 7), op_is_mill(1) = 1 (@1800c6150:
                    op <= 0x39) -> the mill test, transcribed */
                 int x = cnt[1], y = cnt[2], z = cnt[3], aa = cnt[4], b = cnt[5], c = cnt[6];
+                if (M.type == 2) {
+                    /* Type 2: EnoughMachineAxes(0x3d): op_is_multiax(0x3d) = 0 (@1800c6700's table: 0x1c 0x1d 0x2d 0x2e 0x30 0x31
+                       0x6e 0x70 0x71 0x9a), op_is_caxis = 0, op_is_mill / op_is_router = 0, op_is_lathe(0x3d) = 1 (@1800c6060:
+                       op - 0x3c <= 12) -> the lathe test (mcmachinedef_all.c EnoughMachineAxes: param_2[1] and param_2[2] != 0) */
+                    a->valid = x != 0 && y != 0;
+                    continue;
+                }
                 int fail = ((x == 0 || y == 0 || z == 0) && (aa == 0 || b == 0 || c == 0)) && (x == 0 || b == 0 || c == 0) &&
                            (y == 0 || aa == 0 || c == 0) && (z == 0 || aa == 0 || b == 0) &&
                            (x == 0 || ((y == 0 || (aa == 0 && b == 0)) && (x == 0 || z == 0 || (aa == 0 && c == 0)))) &&
@@ -25526,6 +25572,98 @@ static int md_deliver(PList *l, int hdr, int hcode, const char *hname, double v5
 out:
     free(last);
     return ok;
+}
+/* the oracle: machine component i's PrmMachineComponent list (md_comp_params) keyed by its uid (record +0x280, upper case) -
+   'U' uid, 'H' header, 'N' / 'S' params, 'F' footer; 0 = no component i */
+int mp_prm_list_comp(const McamFile *f, int i, MpPrmListCb cb, void *ctx) {
+    load(f); if (!C.mach.p) return 0;
+    md_build(f);
+    if (i < 0 || i >= M.ncomp) return 0;
+    const MdComp *c = &M.comp[i];
+    char g[64], b[64]; if (!uuidf(c->r, 0x280, 1, g, sizeof g)) return 0;
+    PList l = { 0 }; int hc; const char *hn;
+    md_comp_params(c, &l, &hc, &hn);
+    qsort(l.num, l.nn, sizeof *l.num, cmp_num); qsort(l.str, l.ns, sizeof *l.str, cmp_str);
+    cb(ctx, 'U', c->id, g); cb(ctx, 'H', hc, hn);
+    snprintf(b, sizeof b, "%d", c->id); cb(ctx, 'G', 19959, b); snprintf(b, sizeof b, "%d", c->type); cb(ctx, 'G', 19958, b);
+    for (int k = 0; k < l.nn; k++) { snprintf(b, sizeof b, "%.17g", l.num[k].v); cb(ctx, 'N', l.num[k].code, b); }
+    for (int k = 0; k < l.ns; k++) cb(ctx, 'S', l.str[k].code, l.str[k].s);
+    cb(ctx, 'F', 19999, "0");
+    pl_free(&l);
+    return 1;
+}
+/* the oracle: axis combination i's PrmPostAxisComboType list (md_ac_params; only combinations with a post circuit, as
+   BuildAxisComboMap) keyed by its uid (record +0x1e58, upper case): 'U', 'H' 19960 MACHINE_AXIS, 'G' 19959 Id / 19958 -1, 'N' / 'S',
+   'F'; 0 = no combination i, 2 = skipped */
+int mp_prm_list_ac(const McamFile *f, int i, MpPrmListCb cb, void *ctx) {
+    load(f); if (!C.mach.p) return 0;
+    md_build(f);
+    if (i < 0 || i >= M.nac) return 0;
+    const MdAc *a = &M.ac[i];
+    char g[64], b[64]; if (a->ncirc < 1 || !uuidf(a->r, 0x1e58, 1, g, sizeof g)) return 2;
+    PList l = { 0 };
+    md_ac_params(a, &l);
+    qsort(l.num, l.nn, sizeof *l.num, cmp_num); qsort(l.str, l.ns, sizeof *l.str, cmp_str);
+    cb(ctx, 'U', a->id, g); cb(ctx, 'H', 19960, "MACHINE_AXIS");
+    snprintf(b, sizeof b, "%d", a->id); cb(ctx, 'G', 19959, b); cb(ctx, 'G', 19958, "-1");
+    for (int k = 0; k < l.nn; k++) { snprintf(b, sizeof b, "%.17g", l.num[k].v); cb(ctx, 'N', l.num[k].code, b); }
+    for (int k = 0; k < l.ns; k++) cb(ctx, 'S', l.str[k].code, l.str[k].s);
+    cb(ctx, 'F', 19999, "0");
+    pl_free(&l);
+    return 1;
+}
+/* the oracle: the machine's axis combinations (id, PartComps ids, ToolComps ids: MdAc part / tool lists) and components
+   (id, record) for tools/peloader's CAxisCombination / CMachineComponent stand-ins; returns the counts through the callbacks */
+int mp_prm_md_objects(const McamFile *f, void (*comb)(void *, int id, const int *part, int np, const int *tool, int nt),
+                      void (*comp)(void *, int id, const unsigned char *rec, unsigned n), void *ctx) {
+    load(f); if (!C.mach.p) return 0;
+    md_build(f);
+    for (int i = 0; i < M.ncomp; i++) comp(ctx, M.comp[i].id, M.comp[i].r->p, M.comp[i].r->n);
+    for (int i = 0; i < M.nac; i++) {
+        const MdAc *a = &M.ac[i];
+        comb(ctx, a->id, a->part >= 0 ? a->list[a->part] : NULL, a->part >= 0 ? a->nlist[a->part] : 0,
+             a->tool >= 0 ? a->list[a->tool] : NULL, a->tool >= 0 ? a->nlist[a->tool] : 0);
+    }
+    return 1;
+}
+/* The NCI's machine lines (mccore's NCI writer, mccore_nciwriters.c l.968: before an op's 999 while CCNCMachine +0x10 is set):
+   CCNCMachine::WriteComponentUIDsToNCI @18006eda0 -> WriteComponentUIDToNCI @18006ecc0 (the tree from MachineBase: the node's
+   WriteUIDToNCI, its children, then its next sibling - md_tree's order), then WriteAxisCombinationsToNCI @18006ec10 (every
+   combination by index with !IsMapped @180014940: CAxisCombination::WriteToNCI @180018df0, then MappedAxisCombo(1, NULL)
+   @180015f10's). Lines:
+   20600 = 0x5078: CMachineComponent::WriteUIDToNCI @180090380 (not for Type 2) "%d %s \"%s\" \"%s\" %s" = Ent_idns()[0], uid,
+         "", "" (DAT_1801f05c0 = an empty string), Name; CLinearAxisComponent @1800a9c70 / CRotaryAxisComponent @1800afcf0 (Type
+         4 / 5): the same with AxisLabel(0), AxisLabel(1) (linear @1800a77d0 = UParams +0x120 / +0x15c = record +0x628 / +0x664;
+         rotary @1800ae030 = UParams +0 / +0x3c = record +0x508 / +0x544);
+   20601 = 0x5079 (only IsValidForCutting @180014c20): "%d %s %d %s" = Id, uid (record +0x1e58), IsMapped, Descriptor
+         @180013280 (= Name, record +0x68, for a combination not mapped).
+   uid = MdComponentId::ToString(false) = upper case. MappedAxisCombo(1) is the object's +0x3db0, not in the record: with a mapped
+   combination (or IsMapped / IsValidForCutting NOT DECODED, -1) the 20601 lines are not written and 0 is returned (*nd = 1);
+   else 1. Returns -1 without a machine. */
+int mp_prm_nci_machine_lines(const McamFile *f, void (*line)(void *, const char *), void *ctx, int *nd) {
+    load(f); *nd = 0; if (!C.mach.p) return -1;
+    md_build(f);
+    char b[1024], g[64], nm[0x200], l0[0x40], l1[0x40];
+    for (int i = 0; i < M.ncomp; i++) {
+        const MdComp *c = &M.comp[i];
+        if (c->type == 2) continue;
+        if (!uuidf(c->r, 0x280, 1, g, sizeof g)) g[0] = 0;
+        cstrf(c->r, 0x68, nm, sizeof nm); l0[0] = l1[0] = 0;
+        if (c->type == 4) { cstrf(c->r, 0x628, l0, sizeof l0); cstrf(c->r, 0x664, l1, sizeof l1); }
+        else if (c->type == 5) { cstrf(c->r, 0x508, l0, sizeof l0); cstrf(c->r, 0x544, l1, sizeof l1); }
+        line(ctx, "20600");
+        snprintf(b, sizeof b, "%d %s \"%s\" \"%s\" %s", i32(c->r, 0x298), g, l0, l1, nm); line(ctx, b);
+    }
+    for (int i = 0; i < M.nac; i++) if (M.ac[i].mapped != 0 || M.ac[i].valid < 0) { *nd = 1; return 0; }
+    for (int i = 0; i < M.nac; i++) {
+        const MdAc *a = &M.ac[i];
+        if (!a->valid) continue;
+        if (!uuidf(a->r, 0x1e58, 1, g, sizeof g)) g[0] = 0;
+        cstrf(a->r, 0x68, nm, sizeof nm);
+        line(ctx, "20601");
+        snprintf(b, sizeof b, "%d %s %d %s", a->id, g, a->mapped, nm); line(ctx, b);
+    }
+    return 1;
 }
 /* CallMDInfoLoop @1801219b0 for a component id (NULL param -> message 0x2331, 0) */
 static int md_call_comp(int id, int hdr, int ftr, MpPrmCb cb, void *ctx) {

@@ -548,6 +548,18 @@ dirty_solid_users; it now also takes an op taken over here whose own references 
 GetOperationsByGeometry reads the TP records). NOT PORTED: the opcode 0x88 / FBM / 0x8b special cases, the -2 FBM pass, the stock-model
 pass. Test: op_scenes.txt `pe_toolpath_dirty` (test-cube with a Raster on a side face, saved, reopened, regenerated: no op dirty; Extrude
 6 -> 12: op 5 dirty; regenerated again: clean).
+**A NEW op (2026-12-18, video-7V3-b).** sld_fillet / sld_chamfer / sld_thicken / sld_extrude on an existing solid do not replay: the op is
+made on the body and added by `FUN_180262b50` -> `FUN_180267170` (McOpsFile add, decomp/sld_regen/regen_rename.c l.1102-1222). Its index is
+`FUN_180268fd0` (decomp/mcgeomsld_basic_primitive.c): the active count (ops +0x14), stepped back over the trailing toolpath ops
+(mc_opType_is_toolpath) when `sldAddBeforeToolp` (config 8000 "Add new operations before trailing toolpath operations?", reader case 8000
+decomp/mccore_wfhighlight.c l.11-12; initial value 1, mcgeomsld .data 0x1803baa63); a toolpath op itself goes in at the active count, so the
+SldToolPOps (one per solid chain, sld_chains_to_new_tp_ops) trail. After the insert every later op gets its index (FUN_1802654e0 on its
+records), HistDlg_updateOps, and each active toolpath op after the insert is regenerated (vfunc 200 = FUN_18028f030; a failure sets the
+file's +0xc): list_op_check_ent as above - every op using the solid goes dirty. Then HistDlg_addOp; a sheet solid: every op group's ops get
+vfunc +0x28 (not read); `list_op_check_ent(solid, eptr, -2)` (FBM only). So with 8000 = n (or no chain on the solid) a new op dirties no
+toolpath. Ported: cui_pedit.c pe_new_regen (a part solid's new Fillet / Chamfer / Thicken: the trailing SldToolPOps counted before the
+append) and cui_dirty.c dirty_after_new_sld_op (feats_commit: a body made here with a chain picked on it). NOT PORTED: the insert position
+itself (our block keeps the new op last) and FUN_1802654e0's renumbering. Tests: solid_scenes.txt newfeat_dirty_8000y / _8000n.
 
 ### 10.2 An edit that changes the records (SPE-2 item 2; decomp/sld_regen/regen_rename.c)
 `FUN_180265240` is not a renaming: after an op's regenerate it resolves the op's bit-27 records (kinds 0x13-0x1e / 0x3f / 0x53 / 0x54: both refs,
